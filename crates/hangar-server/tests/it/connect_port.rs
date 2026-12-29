@@ -260,8 +260,9 @@ async fn busy_connect_port_keeps_the_owner_listeners_up() {
     let writer = log.clone();
     // O teste roda numa thread só: as tarefas do servidor veem este assinante.
     let _log = tracing::subscriber::set_default(tracing_subscriber::fmt().with_writer(move || writer.clone()).finish());
-    let busy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let connect = busy.local_addr().unwrap();
+    // Reservada: solta no meio do teste, ela não pode cair com o servidor de outro.
+    let connect = free_port();
+    let busy = std::net::TcpListener::bind(connect).unwrap();
     let (_python, main, device) = start(connect, "127.0.0.1").await;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     while !String::from_utf8_lossy(&log.0.lock().unwrap()).contains("connect_port_failed") {

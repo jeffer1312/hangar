@@ -233,7 +233,7 @@ fn reopen_keeps_what_the_change_does_not_name() {
         model: Some("opus".into()), effort: Some("high".into()), service_tier: None,
         permission_mode: Some(PermissionMode::Manual), subagent_model: None, customizations: None, jev: true, code_mode: false,
         read_only: false, worktree: None, creator: None, created_at: 1.0, conversation: None,
-        name_auto: None, rename_suggestion: None, rename_weak_at: None, rename_dismissed: false, description: None, description_suggestion: None, description_auto_done: false, hooks_off: false,
+        name_auto: None, rename_suggestion: None, rename_weak_at: None, rename_dismissed: false, cwd_origin: None, description: None, description_suggestion: None, description_auto_done: false, hooks_off: false,
         auto_continue_off: false,
         scheduled_task: None,
         bench_env: None,
@@ -2334,7 +2334,7 @@ fn the_codex_open_follows_the_cases() {
         let command = argv.last().unwrap();
         // O config.toml da fixture não fixa a janela: o pane pede o 1M padrão do Hangar.
         let wanted = format!("hangar-server codex-tui{launcher} --approval-policy never --sandbox danger-full-access{} \
-            --config model_context_window=1000000 --config model_auto_compact_token_limit=900000",
+            --config model_context_window=1000000 --config model_auto_compact_token_limit=900000 --config features.tool_suggest=false",
             prompt.map(|p| format!(" --prompt {p}")).unwrap_or_default());
         assert!(command.ends_with(&wanted), "{name}: {command}\nesperado no fim: {wanted}");
         let body = &raw["steps"][0]["body"];

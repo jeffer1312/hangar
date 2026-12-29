@@ -131,6 +131,7 @@ export function SettingsCategoryRow({ sealPage, title, subtitle, badge, dot, isF
         onPress={onPress}
         accessibilityRole="button"
         accessibilityLabel={[title, dot?.label, badge].filter(Boolean).join(', ')}
+        accessibilityHint={subtitle}
         style={({ pressed }) => [styles.categoryRow, pressed && { backgroundColor: c.hover }]}
       >
         {({ pressed }) => (
@@ -138,7 +139,7 @@ export function SettingsCategoryRow({ sealPage, title, subtitle, badge, dot, isF
             <SettingsSeal page={sealPage} size={36} />
             <View style={styles.rowText}>
               <Text style={[styles.rowTitle, { color: c.text }]}>{title}</Text>
-              {subtitle ? <Text style={[styles.rowSub, { color: c.muted }]} numberOfLines={2}>{subtitle}</Text> : null}
+              {subtitle ? <Text style={[styles.rowSub, { color: c.muted }]}>{subtitle}</Text> : null}
             </View>
             <View style={styles.rowRight}>
               {dot ? <View style={[styles.dot, { backgroundColor: dot.color }]} /> : null}
@@ -241,15 +242,15 @@ const styles = StyleSheet.create((theme) => ({
   },
   sectionSpaced: { marginTop: theme.base.space[6] },
   rowWrap: { position: 'relative' },
-  dividerRoot: { position: 'absolute', top: 0, left: 64, right: 16, height: 1 },
+  dividerRoot: { position: 'absolute', top: 0, left: 60, right: 16, height: 1 },
   dividerSub: { position: 'absolute', top: 0, left: 52, right: 16, height: 1 },
   categoryRow: {
-    minHeight: 64,
+    minHeight: 60,
     flexDirection: 'row',
     alignItems: 'center',
     gap: theme.base.space[3],
     paddingVertical: theme.base.space[3],
-    paddingHorizontal: theme.base.space[4],
+    paddingHorizontal: theme.base.space[3],
   },
   pageRow: {
     minHeight: 56,

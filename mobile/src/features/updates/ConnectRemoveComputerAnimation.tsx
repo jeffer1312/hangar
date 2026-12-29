@@ -72,8 +72,7 @@ export function ConnectRemoveComputerAnimation({ width }: { width: number }) {
     {frame.detail ? <Animated.View entering={still ? undefined : SlideInDown.duration(280)} exiting={still ? undefined : SlideOutDown.duration(240)}
       style={[styles.sheet, { backgroundColor: `rgba(${theme.tokens.glass.panelRgb.join(',')},0.97)`, borderColor: c.border }]}>
       <MachineSheetHeading title={target} onClose={noop} />
-      <ComputerDetail online={false} inApp={false} next={null} busy={frame.removing} canEnter={false} removeDisabled={frame.removing}
-        onOpen={noop} onEnter={noop} onRemove={noop} />
+      <ComputerDetail next={null} busy={frame.removing} removeDisabled={frame.removing} onLeave={noop} onRemove={noop} />
     </Animated.View> : null}
   </View>;
 }

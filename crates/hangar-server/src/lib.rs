@@ -21,6 +21,7 @@ pub mod config;
 pub mod config_sync;
 pub mod connect;
 pub mod commands;
+mod own_assistant;
 mod owner_ask;
 pub use hangar_orq::storage as orq_storage;
 pub mod claude_customizations;
@@ -83,6 +84,7 @@ pub mod placement;
 pub mod session_sleep;
 pub mod session_visibility;
 pub mod hide_children;
+pub mod main_machine;
 pub mod notice_ignores;
 pub mod themes_routes;
 pub mod night;
@@ -207,6 +209,16 @@ fn shutdown_signal() -> impl std::future::Future<Output = &'static str> + Send +
             _ = shutdown.recv() => "ctrl_shutdown",
         }
     }
+}
+
+/// Sai com `code` sem rodar os encerramentos da libc: o da `aws-lc` solta o gerador de números aleatórios, e a thread
+/// que ainda abre uma conexão TLS nessa hora aborta o processo. No Windows o `process::exit` já não os roda.
+pub fn leave(code: i32) -> ! {
+    #[cfg(unix)]
+    // SAFETY: `_exit` só encerra o processo; o que precisa ir ao disco é gravado antes por quem chama.
+    unsafe { libc::_exit(code) }
+    #[cfg(not(unix))]
+    std::process::exit(code)
 }
 
 /// `routes::serve` até `stop` terminar. Sem esperar as conexões abertas: SSE nunca fecha sozinho.

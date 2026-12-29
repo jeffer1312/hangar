@@ -98,6 +98,8 @@ struct Parsed {
     from: u64,
     /// Até esta hora faltam notas que a leitura do começo traria.
     unsure_until: f64,
+    /// Última linha regravada pelo `--resume` que o filtro tirou.
+    rewritten_at: Option<u64>,
 }
 
 /// `merged_history` + o corte `evs[-limit:]` da rota. Transcript ausente dá histórico vazio.
@@ -108,7 +110,17 @@ pub fn merged_history(req: &HistoryRequest) -> io::Result<Vec<ChatEvent>> {
 /// O histórico do chat, com as notas dos avisos da CLI do Claude com terminal. Só o chat as pede: quem lê a
 /// última resposta (lista, retorno da filha, ditado, leitura em voz) tomaria uma nota `⚙️` pela resposta.
 pub fn merged_history_with_notices(req: &HistoryRequest) -> io::Result<Vec<ChatEvent>> {
-    merged_history_impl(req, u64::MAX, true, true)
+    Ok(merged_history_resumable(req)?.0)
+}
+
+/// `merged_history_with_notices` e a linha de onde o chat ao vivo continua: a do último evento devolvido. Tudo o que vem
+/// antes dela já foi lido. `None` sem evento do transcript, ou quando depois dela há linha regravada pelo `--resume`: o
+/// leitor que começa ali não tem com o que compará-la e a mostraria de novo.
+pub fn merged_history_resumable(req: &HistoryRequest) -> io::Result<(Vec<ChatEvent>, Option<u64>)> {
+    let (dated, rewritten_at) = merged_dated(req, u64::MAX, true, true)?;
+    let events: Vec<ChatEvent> = dated.into_iter().map(|(_, ev)| ev).collect();
+    let last = events.iter().filter_map(|ev| ev.offset).max();
+    Ok((events, last.filter(|at| rewritten_at.is_none_or(|rewritten| rewritten < *at))))
 }
 
 /// Uma página do meio da conversa, lida do fim para trás até bastar. `page` recebe os últimos eventos e a posição a partir
@@ -236,12 +248,12 @@ fn scan_times(path: &Path, from: u64, end: u64, mut mark: impl FnMut(u64, Option
 /// eventos: quem só quer o fim (a última resposta da lista) não relê o transcript inteiro quando
 /// a cauda é só anexo e tool_result.
 pub fn merged_history_capped(req: &HistoryRequest, max_window: u64) -> io::Result<Vec<ChatEvent>> {
-    merged_history_impl(req, max_window, true, false)
+    merged_history_impl(req, max_window, true)
 }
 
 /// A sugestão de tarefa conserva a janela lida inteira, como o consumidor original do histórico.
 pub fn merged_history_window(req: &HistoryRequest) -> io::Result<Vec<ChatEvent>> {
-    merged_history_impl(req, u64::MAX, false, false)
+    merged_history_impl(req, u64::MAX, false)
 }
 
 /// As últimas `n` mensagens com texto (pedido e resposta), lidas pelo fim em blocos incrementais sem
@@ -315,16 +327,17 @@ fn settle_coord<'a>(req: &HistoryRequest, cut: usize, trusted: usize, evs: impl 
     guessed
 }
 
-fn merged_history_impl(req: &HistoryRequest, max_window: u64, truncate: bool, notices: bool) -> io::Result<Vec<ChatEvent>> {
-    Ok(merged_dated(req, max_window, truncate, notices)?.into_iter().map(|(_, ev)| ev).collect())
+fn merged_history_impl(req: &HistoryRequest, max_window: u64, truncate: bool) -> io::Result<Vec<ChatEvent>> {
+    Ok(merged_dated(req, max_window, truncate, false)?.0.into_iter().map(|(_, ev)| ev).collect())
 }
 
 /// Os eventos com a hora da linha ao lado: pedido digitado só tem essa hora.
 pub fn dated_history_capped(req: &HistoryRequest, max_window: u64) -> io::Result<Vec<(f64, ChatEvent)>> {
-    merged_dated(req, max_window, true, false)
+    Ok(merged_dated(req, max_window, true, false)?.0)
 }
 
-fn merged_dated(req: &HistoryRequest, max_window: u64, truncate: bool, notices: bool) -> io::Result<Vec<(f64, ChatEvent)>> {
+/// Os eventos com a hora e o `rewritten_at` da leitura.
+fn merged_dated(req: &HistoryRequest, max_window: u64, truncate: bool, notices: bool) -> io::Result<(Vec<(f64, ChatEvent)>, Option<u64>)> {
     let mut parsed = match req.limit {
         Some(limit) => read_incremental_tail(req, max_window, notices, limit, false, |_| true)?,
         None => parse_from(req, 0, 0.0, notices)?,
@@ -338,7 +351,7 @@ fn merged_dated(req: &HistoryRequest, max_window: u64, truncate: bool, notices: 
     let cut = req.limit.filter(|_| truncate).map_or(0, |limit| evs.len().saturating_sub(limit));
     settle_coord(req, cut, 0, evs.iter_mut().map(|(_, ev)| ev));
     evs.drain(..cut);
-    Ok(evs)
+    Ok((evs, parsed.rewritten_at))
 }
 
 /// Cada evento do transcript em ordem, até `visit` devolver `false`: quem só quer o início da conversa
@@ -759,6 +772,8 @@ struct ChunkItem {
 
 #[derive(Clone)]
 struct Chunk {
+    /// Até onde a leitura foi.
+    end: u64,
     items: Vec<ChunkItem>,
     first_ts: f64,
     last_ts: f64,
@@ -770,6 +785,7 @@ struct Chunk {
     /// Alguma nota do bloco depende do turno que começou no anterior.
     notice_unsynced_at_start: bool,
     unsure_until: f64,
+    rewritten_at: Option<u64>,
     final_notices: Option<claude::NoticeFold>,
     /// Para Pi/omp: evento retido na fronteira direita de um bloco intermediário.
     pi_tail: Option<(super::PiStream, f64, bool, u64)>,
@@ -903,6 +919,7 @@ fn assemble_chunks(chunks: Vec<Chunk>, start_ts: f64) -> Parsed {
 
     for mut chunk in chunks {
         p.unsure_until = p.unsure_until.max(chunk.unsure_until);
+        p.rewritten_at = p.rewritten_at.max(chunk.rewritten_at);
         if let Some((at, hook_val)) = chunk.pi_head.take()
             && let Some((mut pi, tail_ts, tail_needs_carry, tail_order)) = pending_pi.take()
         {
@@ -963,15 +980,17 @@ fn parse_range(req: &HistoryRequest, offset: u64, end_at: Option<u64>, notices: 
 /// Quanto o filtro do `--resume` olha para trás: quem lê do meio começa esse tempo antes.
 pub const REWRITE_WINDOW_S: f64 = claude::WINDOW_S;
 
-/// A hora da linha cobre mensagens sem data própria, sem carregar todo o histórico.
-/// `offset` é o início de uma linha.
-pub fn each_dated_event(req: &HistoryRequest, offset: u64, mut visit: impl FnMut(f64, ChatEvent)) -> io::Result<()> {
-    parse_range_with(req, offset, None, false, Some(&mut visit)).map(|_| ())
+/// A hora da linha cobre mensagens sem data própria, sem carregar todo o histórico. `visit` recebe a hora do evento e a
+/// do relógio do filtro do `--resume`, que só anda com fala e resposta; sem o filtro, as duas são a mesma.
+/// `offset` é o início de uma linha. Para no fim da linha em que `visit` devolve `false`; o retorno é até onde leu.
+pub fn each_dated_event(req: &HistoryRequest, offset: u64, mut visit: impl FnMut(f64, f64, ChatEvent) -> bool) -> io::Result<u64> {
+    parse_range_with(req, offset, None, false, Some(&mut visit)).map(|chunk| chunk.end)
 }
 
 fn parse_range_with(req: &HistoryRequest, offset: u64, end_at: Option<u64>, notices: bool,
-                    mut visit: Option<&mut dyn FnMut(f64, ChatEvent)>) -> io::Result<Chunk> {
+                    mut visit: Option<&mut dyn FnMut(f64, f64, ChatEvent) -> bool>) -> io::Result<Chunk> {
     let mut chunk = Chunk {
+        end: offset,
         items: Vec::new(),
         first_ts: 0.0,
         last_ts: 0.0,
@@ -980,6 +999,7 @@ fn parse_range_with(req: &HistoryRequest, offset: u64, end_at: Option<u64>, noti
         rewrite_kept: Vec::new(),
         notice_unsynced_at_start: false,
         unsure_until: 0.0,
+        rewritten_at: None,
         final_notices: None,
         pi_tail: None,
         pi_head: None,
@@ -1077,6 +1097,7 @@ fn parse_range_with(req: &HistoryRequest, offset: u64, end_at: Option<u64>, noti
                 }
                 if let Some(rw) = rewrite.as_mut() {
                     if !rw.keep(obj) {
+                        chunk.rewritten_at = Some(line_at);
                         continue;
                     }
                     if visit.is_none() { chunk.rewrite_kept.extend(rw.last_kept()); }
@@ -1089,7 +1110,7 @@ fn parse_range_with(req: &HistoryRequest, offset: u64, end_at: Option<u64>, noti
                         evs
                     }
                     Provider::Codex => codex::parse_rollout_obj(&value),
-                    Provider::Pi | Provider::Omp => pi.feed(&value),
+                    Provider::Pi | Provider::Omp => pi.feed_with_offset(&value, Some(line_at)),
                     Provider::Kimi => super::parse_kimi_object(&value),
                     Provider::Antigravity => agy.feed(&value),
                     Provider::Orq => super::parse_orq(&value, req.jsonl.parent()),
@@ -1116,14 +1137,21 @@ fn parse_range_with(req: &HistoryRequest, offset: u64, end_at: Option<u64>, noti
         let needs_carry_ts = line_ts == 0.0 && prev_ts == 0.0;
         let ts = if line_ts != 0.0 { line_ts } else { prev_ts };
         prev_ts = ts;
+        let mut more = true;
         for ev in evs {
             if let Some(visit) = visit.as_mut() {
-                visit(ev.ts.filter(|t| *t != 0.0).unwrap_or(ts), ev);
+                let ts = ev.ts.filter(|t| *t != 0.0).unwrap_or(ts);
+                more &= visit(ts, rewrite.as_ref().map_or(ts, claude::RewriteFilter::max_ts), ev);
             } else {
                 chunk.items.push(ChunkItem { ts, needs_carry_ts, order: line_at, ev });
             }
         }
+        if !more {
+            chunk.end = next_at;
+            return Ok(chunk);
+        }
     }
+    chunk.end = next_at;
     chunk.notice_unsynced_at_start &= notices_fold.as_ref().is_some_and(claude::NoticeFold::guessed_turn);
     chunk.last_ts = prev_ts;
     if let Some(rw) = &rewrite {
@@ -1134,7 +1162,8 @@ fn parse_range_with(req: &HistoryRequest, offset: u64, end_at: Option<u64>, noti
         let needs_carry_ts = prev_ts == 0.0;
         for ev in pi.flush() {
             if let Some(visit) = visit.as_mut() {
-                visit(ev.ts.filter(|t| *t != 0.0).unwrap_or(prev_ts), ev);
+                let ts = ev.ts.filter(|t| *t != 0.0).unwrap_or(prev_ts);
+                visit(ts, ts, ev);
             } else {
                 chunk.items.push(ChunkItem { ts: prev_ts, needs_carry_ts, order: next_at, ev });
             }
@@ -1663,6 +1692,36 @@ mod tests {
     fn answered(id: &str, text: &str) -> serde_json::Value {
         serde_json::json!({"type":"user","uuid":format!("r-{id}"),"entrypoint":"cli","message":{"role":"user",
             "content":[{"type":"tool_result","tool_use_id":format!("t-{id}"),"content":text}]}})
+    }
+
+    #[test]
+    fn the_resume_line_is_the_last_event_unless_a_rewritten_line_comes_after_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let jsonl = dir.path().join("resume_line.jsonl");
+        let req = HistoryRequest { provider: Provider::Claude, jsonl: jsonl.clone(), queue: None, limit: Some(400), tail_window: TAIL_WINDOW };
+        let read = |text: &str| {
+            std::fs::write(&jsonl, text).unwrap();
+            let (events, at) = super::merged_history_resumable(&req).unwrap();
+            (events.into_iter().map(|event| event.id).collect::<Vec<_>>(), at)
+        };
+        assert_eq!(super::merged_history_resumable(&req).unwrap(), (Vec::new(), None), "transcript que ainda não existe");
+        let first = stamped(said("user", "u1", "pedido"), 0);
+        let (_, only) = read(&first);
+        assert_eq!(only, Some(0));
+
+        let mut text = first.clone() + &stamped(said("assistant", "a1", "resposta"), 400);
+        let answer = first.len() as u64;
+        let (shown, at) = read(&text);
+        assert_eq!((shown.len(), at), (2, Some(answer)));
+        // Linha que não vira evento e linha ainda em gravação não mudam a retomada.
+        let (_, at) = read(&format!("{text}{}{{\"type\":\"user\"", stamped(serde_json::json!({"type":"progress"}), 401)));
+        assert_eq!(at, Some(answer));
+
+        text += &stamped(said("user", "copia", "pedido"), 0);
+        assert_eq!(read(&text), (shown, None), "a cópia não aparece e segura a retomada");
+        let next = text.len() as u64;
+        text += &stamped(said("user", "u2", "outro pedido"), 500);
+        assert_eq!(read(&text).1, Some(next), "com evento novo depois dela, volta a valer");
     }
 
     fn page_of(events: &[ChatEvent], before: &str, summary: bool, limit: usize, trusted: usize) -> Option<Vec<ChatEvent>> {

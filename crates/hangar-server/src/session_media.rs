@@ -7,9 +7,8 @@ use std::{
 };
 
 use axum::{
-    body::Body,
     extract::{ConnectInfo, Path as RoutePath, Request, State},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderMap, StatusCode},
     response::Response,
 };
 use hangar_api::computer_use::{self, ComputerPhase};
@@ -155,7 +154,14 @@ pub async fn transcript_image(
     if !caller.is_some_and(|c| c.can(&name, req.method())) {
         return pass(&st, req, &fwd).await;
     }
-    serve_transcript_image(&st, &name, uuid, &idx, req.headers()).await
+    let query = axum::extract::Query::<std::collections::HashMap<String, String>>::try_from_uri(req.uri())
+        .map(|axum::extract::Query(q)| q)
+        .unwrap_or_default();
+    let width = match crate::thumbnail::parse_width(query.get("w")) {
+        Ok(w) => w,
+        Err(response) => return response,
+    };
+    serve_transcript_image(&st, &name, uuid, &idx, width, req.headers()).await
 }
 
 /// O 503 `erro_lista_indisponivel` do Python, com a causa no diário.
@@ -164,7 +170,7 @@ fn list_unavailable(st: &AppState, event: &'static str, name: &str, code: &'stat
     json_response(StatusCode::SERVICE_UNAVAILABLE, detail_body("erro_lista_indisponivel", "a lista de sessões está indisponível", json!({"detalhe": code})))
 }
 
-async fn serve_transcript_image(st: &AppState, name: &str, uuid: String, idx: &str, headers: &HeaderMap) -> Response {
+async fn serve_transcript_image(st: &AppState, name: &str, uuid: String, idx: &str, width: Option<u32>, headers: &HeaderMap) -> Response {
     let Ok(idx) = idx.trim().parse::<i64>() else { return int_parsing(idx) };
     let info = match st.info(name).await {
         Ok(info) => info,
@@ -193,12 +199,7 @@ async fn serve_transcript_image(st: &AppState, name: &str, uuid: String, idx: &s
     }).await;
     match found {
         Ok(Ok(Some((raw, media)))) => {
-            let mut response = Response::new(Body::from(raw));
-            let headers = response.headers_mut();
-            headers.insert(header::CONTENT_TYPE, HeaderValue::from_str(&media).unwrap_or_else(|_|HeaderValue::from_static("application/octet-stream")));
-            headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("max-age=31536000, immutable"));
-            headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-            response
+            crate::thumbnail::serve_bytes(raw, &media, width, "max-age=31536000, immutable").await
         }
         Ok(Ok(None)) => json_response(StatusCode::NOT_FOUND, detail_body("erro_imagem_nao_encontrada", "image not found", json!({}))),
         Ok(Err(_)) => route_failed(st, headers, "rust.transcript_image_failed", name, "transcript_image_io", "o transcript não pôde ser lido"),

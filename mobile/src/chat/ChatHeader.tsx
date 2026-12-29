@@ -92,9 +92,16 @@ export function ChatHeader({
   const subagent = useSessions((s) => { const r = s.rows.find((x) => x.serverId === serverId && x.name === name); return r && isSubagent(r) ? r : null; });
   const title = subagent ? subagentTitle(name, subagent) : name;
   const detail = subagent ? subagentDetail(subagent) : '';
+  const phone = header === 'phone';
+  // No celular a descrição ocupa a largura da conversa sem deslocar os botões da linha do avatar.
+  const descriptionRow = !subagent && (description || onEditDescription) ? (
+    <TourAnchor id={onEditDescription ? 'session-description' : null} style={phone ? styles.phoneDescription : styles.descriptionSlot}>
+      <SessionDescriptionLine text={description} onEdit={onEditDescription} phone={phone} />
+    </TourAnchor>
+  ) : null;
   return (
     <View style={styles.wrap}>
-      <View style={styles.bar}>
+      <View style={[styles.bar, phone && descriptionRow != null && styles.barWithDescription]}>
         {header === 'phone' || subagent ? <EdgeButton onPress={onBack} hitSlop={8} style={styles.back}
           accessibilityLabel={subagent?.linked_by ? m.par_abrir_conversa_de({ nome: subagent.linked_by }) : m.chat_voltar_sessoes()}>
           <Icon name="ChevronLeft" size={22} color={theme.tokens.text.primary} />
@@ -150,11 +157,7 @@ export function ChatHeader({
             ) : null}
           </View>
         </Pressable>
-        {!subagent && (description || onEditDescription) ? (
-          <TourAnchor id={onEditDescription ? 'session-description' : null} style={styles.descriptionSlot}>
-            <SessionDescriptionLine text={description} onEdit={onEditDescription} />
-          </TourAnchor>
-        ) : null}
+        {!phone ? descriptionRow : null}
         {serverId ? <PairAccessChips serverId={serverId} name={name} /> : null}
         </View>
         {header === 'phone' && serverId ? <LiveVoiceChatButton serverId={serverId} name={name} /> : null}
@@ -176,6 +179,7 @@ export function ChatHeader({
           </Pressable>
         </TourAnchor></TourAnchor>
       </View>
+      {phone ? descriptionRow : null}
       {chipLoop || subagents ? <View style={[styles.chips, header === 'tablet' && !subagent && styles.chipsTablet, header === 'phone' && onHome && !subagent && styles.chipsHome]}>
         {subagents ? <SubagentsButton testID="chat-subagents-pill" variant="outlined" count={subagents.count} since={subagents.since} onPress={onSubagents} /> : null}
         {chipLoop}
@@ -186,13 +190,15 @@ export function ChatHeader({
 
 /** Linha da descrição sob o nome; com `onEdit`, ela é o botão de editar e, vazia, convida a escrever (escondida,
  * ninguém descobria que dava). A animação da novidade usa a mesma. */
-export function SessionDescriptionLine({ text, onEdit }: { text: string | null; onEdit?: () => void }) {
+export function SessionDescriptionLine({ text, onEdit, phone = false }: { text: string | null; onEdit?: () => void; phone?: boolean }) {
   const { theme } = useUnistyles();
+  const numberOfLines = phone ? 2 : 1;
+  const hitSlop = phone ? undefined : { bottom: 20 };
   if (!text) {
     if (!onEdit) return null;
     return (
-      <Pressable onPress={onEdit} hitSlop={{ bottom: 20 }}
-                 style={({ pressed }) => [styles.description, styles.descriptionAdd, pressed && styles.tocado]}
+      <Pressable onPress={onEdit} hitSlop={hitSlop}
+                 style={({ pressed }) => [styles.description, phone && styles.phoneEdit, styles.descriptionAdd, pressed && styles.tocado]}
                  accessibilityRole="button" accessibilityLabel={m.session_description_add()}>
         <Icon name="Pencil" size={12} color={theme.tokens.text.muted} />
         <Text style={[styles.descriptionText, { color: theme.tokens.text.muted }]} numberOfLines={1}>{m.session_description_add()}</Text>
@@ -201,13 +207,13 @@ export function SessionDescriptionLine({ text, onEdit }: { text: string | null; 
   }
   const label = `${m.session_description_aria()}, ${text}`;
   return onEdit ? (
-    <Pressable onPress={onEdit} hitSlop={{ bottom: 20 }}
-               style={({ pressed }) => [styles.description, pressed && styles.tocado]}
+    <Pressable onPress={onEdit} hitSlop={hitSlop}
+               style={({ pressed }) => [styles.description, phone && styles.phoneEdit, pressed && styles.tocado]}
                accessibilityRole="button" accessibilityLabel={label}>
-      <Text style={[styles.descriptionText, { color: theme.tokens.text.muted }]} numberOfLines={1}>{text}</Text>
+      <Text style={[styles.descriptionText, { color: theme.tokens.text.muted }]} numberOfLines={numberOfLines}>{text}</Text>
     </Pressable>
   ) : (
-    <Text style={[styles.descriptionText, { color: theme.tokens.text.muted }]} numberOfLines={1}
+    <Text style={[styles.descriptionText, { color: theme.tokens.text.muted }]} numberOfLines={numberOfLines}
           accessibilityLabel={label}>{text}</Text>
   );
 }
@@ -225,6 +231,8 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.base.space[1],
     minHeight: 48,
   },
+  barWithDescription: { paddingBottom: 0 },
+  phoneDescription: { paddingHorizontal: theme.base.space[4], minHeight: 24, justifyContent: 'center' },
   // Linha discreta do loop, alinhada ao nome (depois do ‹ e da marca).
   chips: {
     flexDirection: 'row',
@@ -237,7 +245,8 @@ const styles = StyleSheet.create((theme) => ({
   tituloCol: { flex: 1, minWidth: 0 },
   // Sob pasta e máquina, na coluna do nome: recuo do título + avatar + vão.
   descriptionSlot: { minWidth: 0, paddingLeft: theme.base.space[1] + 30 + theme.base.space[2], marginTop: -theme.base.space[1] },
-  // Do tamanho do texto, 24 de altura que o hitSlop de baixo leva a 44 sem invadir o título.
+  // A âncora do tour limita o hitSlop, então o botão do celular reserva o alvo todo.
+  phoneEdit: { minHeight: 44, minWidth: 44 },
   description: { alignSelf: 'flex-start', maxWidth: '100%', minHeight: 24, justifyContent: 'center', borderRadius: theme.base.radius.sm },
   // Vazia: o convite fica mais apagado que uma descrição de verdade.
   descriptionAdd: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], opacity: 0.7 },

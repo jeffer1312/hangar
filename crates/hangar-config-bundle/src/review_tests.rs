@@ -1,12 +1,13 @@
 use crate::{
-    Services,
-    bundle::{Blob, Bundle, Error},
+    ErasedFromAccounts, Services, TakenFromAccount,
+    apply::{placement_hash, worktrees_hash},
+    bundle::{Blob, Bundle, Error, Fingerprint, Outcome},
     files,
     paths::{self, Roots},
-    source::Context,
+    source::{Context, Edit},
 };
-use serde_json::{Value, json};
-use std::{collections::BTreeSet, path::Path};
+use serde_json::{Map, Value, json};
+use std::{cell::Cell, collections::BTreeSet, path::Path, rc::Rc};
 
 type Apply = crate::apply::Apply<UnusedServices>;
 struct UnusedServices;
@@ -23,13 +24,37 @@ impl Services for UnusedServices {
     fn apply_account(_: &mut Apply, _: &str, _: &Value) -> Result<(), Error> {
         panic!("serviço de conta inesperado")
     }
-    fn apply_preferences(_: &mut Apply) -> Result<(), Error> {
-        panic!("serviço de preferências inesperado")
+    fn apply_preferences(apply: &mut Apply) -> Result<(), Error> {
+        assert!(apply.bundle.items["hangar_prefs"].get("prefs").is_none(), "serviço de preferências inesperado");
+        Ok(())
     }
     fn status_line_command(&self) -> Option<String> {
         None
     }
-    async fn edit_codex(&self, _: &Context, _: &Path, _: &Value) -> Result<Vec<String>, Error> {
+    fn edit_values(&self, _: &Context, _: &Bundle, _: &str, _: Edit) -> Result<(), Error> {
+        panic!("serviço de valores inesperado")
+    }
+    fn accept_value(
+        &self,
+        _: &Context,
+        _: &str,
+        _: &str,
+        _: Value,
+        _: &Map<String, Value>,
+        _: bool,
+    ) -> Result<Value, &'static str> {
+        panic!("serviço de valores inesperado")
+    }
+    fn fingerprint(_: &Context, _: &str, _: &str) -> Result<Option<Fingerprint>, Error> {
+        panic!("impresso inesperado")
+    }
+    fn erase_from_accounts(&self, _: &Context, _: &str, _: &[(Vec<String>, Value)], _: &BTreeSet<String>) -> ErasedFromAccounts {
+        panic!("serviço de contas inesperado")
+    }
+    fn give_back_to_accounts(&self, _: &Context, _: &str, _: &[TakenFromAccount]) {
+        panic!("serviço de contas inesperado")
+    }
+    async fn edit_codex(&self, _: &Context, _: &Path, _: &Value, _: bool) -> Result<Vec<String>, Error> {
         panic!("serviço Codex inesperado")
     }
 }
@@ -55,6 +80,88 @@ fn malformed_warnings_are_discarded_before_application() {
     decoded.warn("engines", "added", json!({}));
     assert_eq!(decoded.warnings["codex"], source.warnings["codex"]);
     assert_eq!(decoded.warnings["engines"][0]["code"], "added");
+}
+
+#[test]
+fn what_to_erase_travels_only_when_asked() {
+    let mut bundle = Bundle::default();
+    bundle.items.insert("engines".into(), json!({"engines":{}}));
+    let manual = Bundle::unpack(&bundle.pack().unwrap()).unwrap();
+    assert!(manual.removed.is_empty());
+    bundle.remove("api_keys/ak_1");
+    let decoded = Bundle::unpack(&bundle.pack().unwrap()).unwrap();
+    assert_eq!(decoded.removed, [("api_keys".to_owned(), ["ak_1".to_owned()].into())].into());
+    assert!(decoded.items.contains_key("api_keys"), "o item só com o que apagar também é aplicado");
+}
+
+#[test]
+fn a_preference_file_is_checked_and_replaced_under_the_lock_of_its_routes() {
+    use hangar_placement::{PlacementConfig, UiMode, store};
+    use hangar_workspace::worktree_settings::WorktreeSettings;
+    for (key, erase) in [("placement", false), ("placement", true), ("worktrees", true)] {
+        let home = tempfile::tempdir().unwrap();
+        let context = Context::new(roots(home.path()));
+        let worktrees = home.path().join(".hangar/worktree-settings.json");
+        store::save(home.path(), &PlacementConfig::default()).unwrap();
+        WorktreeSettings::default().save_at(&worktrees, home.path()).unwrap();
+        let (file, hash) = if key == "placement" {
+            (store::path(home.path()), placement_hash(&context).unwrap())
+        } else {
+            (worktrees, worktrees_hash(&context).unwrap())
+        };
+        let entry = format!("hangar_prefs/{key}");
+        let mut bundle = Bundle::default();
+        if erase {
+            bundle.remove(&entry);
+        } else {
+            let config = PlacementConfig { ui_mode: UiMode::Ask, ..Default::default() };
+            bundle.items.insert("hangar_prefs".into(), json!({"placement": config}));
+        }
+        let mut apply = Apply::new(context, bundle, "trava", Default::default());
+        apply.expected = Some([(entry.clone(), hash)].into());
+        let lock = file.with_extension("lock");
+        let checked = Rc::new(Cell::new(false));
+        let seen = checked.clone();
+        let held = move || {
+            let lock = std::fs::OpenOptions::new().read(true).write(true).open(lock).unwrap();
+            assert!(matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock)), "a rota gravaria no meio");
+            seen.set(true);
+        };
+        files::with_publication_race(&file, held, || apply.apply_item("hangar_prefs")).unwrap();
+        assert!(checked.get(), "{entry}");
+        assert!(matches!(apply.outcomes[&entry], Outcome::Applied { replaced: true, .. }), "{entry}");
+    }
+}
+
+#[test]
+fn a_status_bar_without_the_command_of_this_machine_is_refused_and_the_local_one_stays() {
+    let home = tempfile::tempdir().unwrap();
+    let context = Context::new(roots(home.path()));
+    let settings = home.path().join(".claude/settings.json");
+    let own = json!({"statusLine": {"type": "command", "command": "bash ~/minha.sh"}});
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, own.to_string()).unwrap();
+    let mut bundle = Bundle::default();
+    let bar = json!({"type": "command", "command": hangar_harness_hooks::status_line::PORTABLE});
+    bundle.items.insert("claude_hooks".into(), json!({"statusLine": bar}));
+    let mut apply = Apply::new(context, bundle, "barra", Default::default());
+    let entry = "claude_hooks/statusLine";
+    apply.expected = Some([(entry.to_owned(), Some("antes".to_owned()))].into());
+    apply.apply_item("claude_hooks").unwrap();
+    assert!(matches!(apply.outcomes[entry], Outcome::Refused { .. }));
+    let warnings = apply.result("claude_hooks")["warnings"].as_array().unwrap();
+    assert!(warnings.iter().any(|warning| warning["code"] == "config_sync_item_failed"));
+    assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(&settings).unwrap()).unwrap(), own);
+}
+
+#[test]
+fn the_plain_print_ignores_only_the_execution_permission() {
+    let files = |mode: u32, data: &[u8]| [("run.sh".to_owned(), Blob { data: data.to_vec(), mode })].into();
+    let (exec, plain) = (Fingerprint::of(&files(0o755, b"x")), Fingerprint::of(&files(0o644, b"x")));
+    assert_ne!(exec.full, plain.full);
+    assert_eq!(exec.plain, plain.plain);
+    assert_eq!(plain.plain, plain.full);
+    assert_ne!(plain.plain, Fingerprint::of(&files(0o644, b"y")).plain);
 }
 
 #[test]
@@ -109,6 +216,7 @@ fn unchanged_bytes_still_tighten_private_permissions() {
         &path,
         "file",
         &incoming,
+        false,
         &roots(home.path()),
         &home.path().join("backups"),
     )
@@ -116,6 +224,57 @@ fn unchanged_bytes_still_tighten_private_permissions() {
     assert!(changed);
     assert_eq!(files::mode(&path).unwrap(), 0o600);
     assert_eq!(std::fs::read(&path).unwrap(), b"secret");
+}
+
+#[test]
+fn a_folder_that_cannot_be_given_back_stays_whole_on_both_sides() {
+    let home = tempfile::tempdir().unwrap();
+    let (at, from) = (home.path().join("skill"), home.path().join("antes"));
+    let backups = home.path().join("backups");
+    for (path, text) in [(at.join("SKILL.md"), "do lote"), (at.join(".git/HEAD"), "ref: main"), (from.join("SKILL.md"), "de antes")] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    // O lugar no backup já está ocupado: o segundo movimento falha, com o repositório já fora da pasta.
+    let taken = files::backup_path(&at, &roots(home.path()), &backups).unwrap();
+    std::fs::create_dir_all(taken.join("ocupado")).unwrap();
+    let read = |path: std::path::PathBuf| std::fs::read_to_string(path).unwrap();
+    assert!(files::put_back(&at, &from, &roots(home.path()), &backups).is_err());
+    assert_eq!((read(at.join("SKILL.md")), read(at.join(".git/HEAD"))), ("do lote".to_owned(), "ref: main".to_owned()));
+    assert_eq!((read(from.join("SKILL.md")), from.join(".git").exists()), ("de antes".to_owned(), false));
+    std::fs::remove_dir_all(&taken).unwrap();
+    // O que ia voltar some depois de o do lote sair: o do lote volta para o lugar.
+    let gone = from.clone();
+    let vanish = move || std::fs::remove_file(gone.join("SKILL.md")).and_then(|()| std::fs::remove_dir(gone)).unwrap();
+    std::fs::remove_dir_all(at.join(".git")).unwrap();
+    assert!(files::with_publication_race(&at, vanish, || files::put_back(&at, &from, &roots(home.path()), &backups)).is_err());
+    assert_eq!(read(at.join("SKILL.md")), "do lote");
+}
+
+#[cfg(unix)]
+#[test]
+fn what_returns_from_another_disk_is_copied_whole_before_the_current_one_leaves() {
+    let home = tempfile::tempdir().unwrap();
+    let disk = home.path().join("disco");
+    let (at, from, backups) = (home.path().join("skills/x"), disk.join("x"), home.path().join("backups"));
+    for (path, text) in [(at.join("SKILL.md"), "do lote"), (at.join(".git/HEAD"), "ref: main"), (from.join("SKILL.md"), "de antes")] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let read = |path: std::path::PathBuf| std::fs::read_to_string(path).unwrap();
+    let back = || files::with_other_disk(&disk, || files::put_back(&at, &from, &roots(home.path()), &backups));
+    // Um soquete não se copia: a cópia para no meio.
+    let stuck = from.join("z");
+    drop(std::os::unix::net::UnixListener::bind(&stuck).unwrap());
+    assert!(back().is_err());
+    assert_eq!((read(at.join("SKILL.md")), read(at.join(".git/HEAD"))), ("do lote".to_owned(), "ref: main".to_owned()));
+    assert!(!backups.exists(), "o que está no lugar nem saiu");
+    std::fs::remove_file(&stuck).unwrap();
+    back().unwrap();
+    assert_eq!((read(at.join("SKILL.md")), read(at.join(".git/HEAD"))), ("de antes".to_owned(), "ref: main".to_owned()));
+    assert_eq!(read(from.join(".git/HEAD")), "ref: main", "o repositório passa pelo backup, onde a retomada o acha");
+    let left: Vec<_> = std::fs::read_dir(at.parent().unwrap()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+    assert_eq!(left, ["x"], "nada sobra ao lado");
 }
 
 #[test]

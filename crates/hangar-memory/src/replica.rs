@@ -16,7 +16,7 @@ use crate::store::{self, Kind, Note, Store, Unreadable, Validity};
 use crate::{Error, fingerprint};
 use journal::Journal;
 
-pub(crate) use journal::{dirty, has_conflict, recover};
+pub(crate) use journal::{conflicts, dirty, has_conflict, recover};
 
 const VERSION: u8 = 1;
 const MAX_BYTES: usize = 180 * 1024;

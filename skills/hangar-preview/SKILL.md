@@ -3,9 +3,9 @@ name: hangar-preview
 description: |
   Navegador embutido da sessão (`hangar-preview` / MCP `browser_*` e `visual_check`). Use sempre para ver, ler,
   clicar, testar, ler console, tirar screenshot ou comparar antes e depois de mudanças de front com diff de pixels
-  (inclusive em subagente e mesmo sem mencionar preview/navegador); vence agent-browser e ver-front. Não usar quando
-  o `open` responder que o app desktop está fechado (use agent-browser avisando uma vez), nem para gravar vídeo,
-  múltiplos navegadores, navegador isolado ou túnel de porta do celular (PreviewSheet).
+  (inclusive em subagente e mesmo sem mencionar preview/navegador). agent-browser só com autorização do usuário,
+  pedida antes de cada uso, mesmo com o app desktop fechado. Não usar para gravar vídeo nem para túnel de porta do
+  celular (PreviewSheet).
 allowed-tools: Bash(hangar-preview:*)
 ---
 
@@ -48,7 +48,8 @@ No CLI: saída `ok: ...` ou `erro: ...` (exit 1 em `erro:` ou falha de transport
   `url`, a mudança, `after`; o `after` pode ser chamado de novo no mesmo turno. O `after` devolve
   em `compare` o caminho da comparação em HTML (página inteira, o que mudou marcado), que o dono abre
   pelo cartão e o agente abre com `browser_open`. Tool ausente nos primeiros segundos da sessão: o MCP
-  ainda está conectando; procure de novo.
+  ainda está conectando; procure de novo. Com o par pronto, mostre-o ao dono por `html_render` com
+  `before_after` (as duas imagens por caminho absoluto; vale para qualquer tela, não só site).
 - **`batch`** — várias ações com refs já conhecidas (linhas no stdin; para no 1º erro; ignora
   vazias e `#`; `fill`, `type`, `eval` e `wait` tomam o resto da linha como 1 arg sem aspas).
 
@@ -155,10 +156,13 @@ hangar-preview objetivo "cadastrar serviço e salvar" --dados '{"nome":"Exames"}
 - **Pausa do usuário:** ações e `open` retornam `erro: o usuario pausou o navegador...`; leituras
   continuam normais. Finalize o que dá para ler, avise que aguarda Retomar e confira com `estado`.
 - **Falha não autoriza trocar de navegador:** siga no mesmo navegador pelos passos de recuperação
-  abaixo (não troque para agent-browser, Playwright, Chrome ou clique por JS). Única exceção: o
-  `open` responder que o app desktop está fechado — avise o usuário uma vez e siga com
-  agent-browser. Se o desktop fechar/reiniciar (ex.: atualização), tente uma única vez após 15 s
-  sem repetir `open` em laço.
+  abaixo (não troque para agent-browser, Playwright, Chrome ou clique por JS). App desktop
+  fechado: tente uma única vez após 15 s (pode ser atualização), sem repetir `open` em laço; persistiu,
+  pergunte uma vez ao usuário se ele abre o app ou autoriza o agent-browser (com `close` no fim). Se
+  ele abrir o app, repita o `open` uma vez; sem app nem autorização, siga sem navegador.
+- **Vários ao mesmo tempo:** subagentes dividem o navegador da sessão, então um por vez: a aba ativa é a
+  mesma para todos. Em paralelo, uma sessão filha para cada, que tem o navegador dela. Os logins são os
+  mesmos em todas as sessões: dois usuários do mesmo site ao mesmo tempo pedem outro navegador, com autorização.
 - **Recuperação de falha:** (1) confira se a ação já surtiu efeito (especialmente envio de
   formulário; `ok: click` não prova efeito — confirme com `wait`); (2) renove `snapshot` ou
   aguarde com `wait`; (3) ação sem efeito → inspecione `console` e

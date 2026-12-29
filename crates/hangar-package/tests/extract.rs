@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use hangar_package::{extract, extract_with, rename_with_retry};
+#[cfg(windows)]
+use hangar_package::UNPACK_WAIT;
+use hangar_package::{UNPACK_TRIES, extract, extract_with, rename_with_retry};
 
 const SHA_HELLO: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
 const SHA_EMPTY: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
@@ -284,6 +286,66 @@ fn failed_rename_leaves_nothing() {
     let err = extract_with(&a, &versions, &mut |_, _| Err(io::Error::other("injected")), &mut |_| {}).unwrap_err();
     assert_eq!(err.code(), "package_rename_failed");
     assert_no_version_dirs(&versions);
+}
+
+/// O arquivo `bin` cai em cima da pasta `bin/` já extraída: o sistema recusa dentro do `tar`.
+fn blocked_archive(dir: &Path) -> PathBuf {
+    let m = good_manifest();
+    archive(
+        dir,
+        &[
+            Entry::File("manifest.json", m.as_bytes()),
+            Entry::File("bin/hangar-server", b"hello"),
+            Entry::File("bin", b"tool"),
+        ],
+    )
+}
+
+#[test]
+fn unpack_error_tells_the_system_cause() {
+    let t = tempfile::tempdir().unwrap();
+    let versions = t.path().join("versions");
+    let a = blocked_archive(t.path());
+    let mut waits = 0;
+    let err = extract_with(&a, &versions, &mut |a, b| fs::rename(a, b), &mut |_| waits += 1).unwrap_err();
+    assert_eq!(err.code(), "package_io");
+    assert!(err.to_string().contains("os error"), "{err}");
+    // No Windows a recusa é acesso negado, que tenta de novo; no Unix ela é definitiva.
+    assert_eq!(waits, if cfg!(windows) { UNPACK_TRIES - 1 } else { 0 });
+    assert_no_version_dirs(&versions);
+}
+
+#[cfg(windows)]
+#[test]
+fn unpack_starts_over_after_access_denied() {
+    let t = tempfile::tempdir().unwrap();
+    let versions = t.path().join("versions");
+    let a = blocked_archive(t.path());
+    let mut waits = Vec::new();
+    let dir = extract_with(&a, &versions, &mut |a, b| fs::rename(a, b), &mut |d| {
+        waits.push(d);
+        good_archive(t.path());
+    })
+    .unwrap();
+    assert_eq!(waits, vec![UNPACK_WAIT]);
+    assert_eq!(fs::read(dir.join("bin/hangar-server")).unwrap(), b"hello");
+}
+
+#[cfg(windows)]
+#[test]
+fn blocked_cleanup_keeps_the_unpack_error() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let t = tempfile::tempdir().unwrap();
+    let versions = t.path().join("versions");
+    let a = blocked_archive(t.path());
+    let written = versions.join("0.1.0.5.tmp/bin/hangar-server");
+    let mut held = None;
+    let err = extract_with(&a, &versions, &mut |a, b| fs::rename(a, b), &mut |_| {
+        held.get_or_insert_with(|| fs::OpenOptions::new().read(true).share_mode(0).open(&written).unwrap());
+    })
+    .unwrap_err();
+    assert_eq!(err.code(), "package_io");
+    assert!(err.to_string().contains("failed to unpack"), "{err}");
 }
 
 #[test]

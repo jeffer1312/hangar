@@ -43,11 +43,12 @@ const CODIGO_FABRICA = 14;
 // Tema do markdown mapeado dos tokens do app (cores/links/code) — a lib recebe um
 // MarkdownStyle plano; sem ele usa defaults pretos que somem no tema escuro.
 // Tamanho, entrelinha e código vêm de Aparência › Texto da conversa (`theme.conversa`).
-export function mkMarkdownStyle(t: TemaApp): MarkdownStyle {
+export function mkMarkdownStyle(t: TemaApp, conversation = false): MarkdownStyle {
   const { texto, linha, codigo } = t.conversa;
+  const spacing = conversation ? { marginBottom: t.base.space[3] } : undefined;
   const bloco = (size: number, lh: number) => ({ fontSize: size * texto, lineHeight: Math.round(lh * texto * linha) });
   return {
-    paragraph: { color: t.tokens.text.primary, ...bloco(t.base.text.base, LH.p) },
+    paragraph: { color: t.tokens.text.primary, ...bloco(t.base.text.base, LH.p), ...spacing },
     h1: { color: t.tokens.text.primary, ...bloco(t.base.text.xl, LH.h1), fontWeight: t.base.weight.bold },
     h2: { color: t.tokens.text.primary, ...bloco(t.base.text.lg, LH.h2), fontWeight: t.base.weight.bold },
     h3: { color: t.tokens.text.primary, ...bloco(t.base.text.base, LH.h3), fontWeight: t.base.weight.semibold },
@@ -90,7 +91,10 @@ export function mkMarkdownStyle(t: TemaApp): MarkdownStyle {
       },
     },
     blockquote: { borderColor: t.tokens.border.default, backgroundColor: 'transparent', color: t.tokens.text.secondary, ...bloco(t.base.text.base, LH.quote) },
-    list: { bulletColor: t.tokens.text.muted, color: t.tokens.text.primary, ...bloco(t.base.text.base, LH.list) },
+    list: {
+      bulletColor: t.tokens.text.muted, color: t.tokens.text.primary, ...bloco(t.base.text.base, LH.list),
+      ...spacing, ...(conversation && { itemSpacing: t.base.space[2] }),
+    },
     table: {
       headerBackgroundColor: superficie(t, 0.8),
       headerTextColor: t.tokens.text.primary,
@@ -105,8 +109,8 @@ export function mkMarkdownStyle(t: TemaApp): MarkdownStyle {
 }
 
 // Markdown secundário (prévia em voo, trecho citado): o mesmo estilo com o parágrafo esmaecido.
-export function mkMutedMarkdownStyle(t: TemaApp): MarkdownStyle {
-  const base = mkMarkdownStyle(t);
+export function mkMutedMarkdownStyle(t: TemaApp, conversation = false): MarkdownStyle {
+  const base = mkMarkdownStyle(t, conversation);
   return { ...base, paragraph: { ...base.paragraph, color: t.tokens.text.secondary } };
 }
 
@@ -143,7 +147,8 @@ export const AssistantBubble = memo(function AssistantBubble({
     const d = planDisplayText(text);
     return drawsLocal ? hideAttachmentPaths(d, paths) : d;
   }, [text, drawsLocal, paths]);
-  const md = useMemo(() => mkMarkdownStyle(theme), [theme]);
+  const inConversation = !!sessionName;
+  const md = useMemo(() => mkMarkdownStyle(theme, inConversation), [theme, inConversation]);
   // Anexos: mídia/pdf/html citados por caminho (precisam da sessão) + mídia remota por URL, que o web desenha igual.
   const remote = useMemo(() => parseMediaUrls(text), [text]);
   const abrirArquivo = useCallback(

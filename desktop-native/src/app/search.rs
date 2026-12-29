@@ -745,7 +745,7 @@ impl Hangar {
         self.open_target(target, window, cx);
     }
 
-    /// Fecha as páginas que tomam o lugar da conversa (busca, custos, worktrees, revisões, missão, modo noite, Configurações), para
+    /// Fecha as páginas que tomam o lugar da conversa (busca, custos, worktrees, revisões, missão, modo noite, mapa da memória, Configurações), para
     /// a conversa aberta de fora da lista aparecer. O foco vai à conversa, não ao que estava antes da busca.
     pub(super) fn close_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search.previous_focus = None;
@@ -754,6 +754,8 @@ impl Hangar {
         self.close_worktrees(window, cx);
         self.close_reviews(window, cx);
         self.close_night(window, cx);
+        self.close_memory_map(window, cx);
+        self.close_own_assistant(window, cx);
         self.close_mission(window, cx);
         self.close_settings(window, cx);
     }

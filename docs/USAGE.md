@@ -123,7 +123,8 @@ Algo não abriu? `hangar-doctor` diz o que falta e como consertar.
 
 ### O assistente de instalação
 
-O assistente do app de desktop roda o mesmo instalador, sem terminal, em cinco etapas:
+O app de desktop, aberto num computador sem o Hangar, pergunta por onde começar: **Instalar neste computador** ou
+**Já uso o Hangar**. A instalação roda o mesmo instalador, sem terminal, nestas etapas:
 
 1. **Escolhas**, uma pergunta por vez: quais assistentes de código usar (cada cartão diz se ele
    já está no computador ou se a gente instala), como usar fora de casa (**Hangar Connect**, o padrão, ou
@@ -135,15 +136,19 @@ O assistente do app de desktop roda o mesmo instalador, sem terminal, em cinco e
    mostra os detalhes. Se uma etapa passa de alguns minutos sem novidade, a tela avisa e oferece
    **Esperar mais**, **Parar** e, quando a etapa é a Tailscale ou um assistente de código,
    **Pular por agora**. **Parar** encerra a instalação e devolve as escolhas.
-3. **Acesso de fora**: com o Connect, você cria a conta ou entra numa que já tem (qualquer e-mail
-   serve) e o app liga o Connect desta máquina quando o servidor está de pé; **Fazer depois** deixa
+3. **Sua conta**: o botão **Entrar** de cada assistente escolhido abre o login no navegador. Uma conta basta para seguir;
+   as outras ficam para **Configurações › Contas**. **Fazer depois** pula a etapa.
+4. **Suas pastas**: as pastas de projeto achadas na sua pasta pessoal já vêm marcadas, e **Escolher outra pasta…** abre o
+   seletor do computador. A nova conversa abre na primeira marcada.
+5. **Acesso de fora**, quando não é só no Wi-Fi: com o Connect, você entra com o Google, com o código que chega no
+   e-mail ou com a senha (a conta nasce na hora se ainda não existir) e o app liga o Connect desta máquina quando o servidor está de pé; **Fazer depois** deixa
    uma pendência com o atalho para **Configurações › Máquinas e acesso › Connect**. Com a
    Tailscale, qualquer conta dela serve (Google, Microsoft, GitHub); se o HTTPS do tailnet estiver
    desligado, o link para ligar aparece na tela, com **Abrir o link** e **Já fiz**, e
    **Usar o Connect no lugar** resolve sem rodar a Tailscale de novo.
-4. **Celular**: com o Connect, o celular entra pela conta e você aprova o pedido de acesso no
+6. **Celular**: com o Connect, o celular entra pela conta e você aprova o pedido de acesso no
    computador; o QR fica para quando o celular está no mesmo Wi-Fi.
-5. **Tudo pronto**, com os próximos passos e o que ficou pendente, uma linha cada.
+7. **Tudo pronto**, com os próximos passos e o que ficou pendente, uma linha cada.
 
 Pode fechar o app quando quiser: ao reabrir, ele oferece **Continuar acompanhando** a instalação
 que ainda roda ou **Parar e recomeçar** com as escolhas livres. Erro vem com a explicação em
@@ -236,7 +241,7 @@ ou em `backend/.env`):
 | `CP_PORT` | `8765` | porta do backend |
 | `CP_PUBLIC_URL` | — | sobrescreve a URL base do QR (ex: hostname Tailscale) |
 | `CP_TERM_ORIGINS` | — | origens EXTRAS de onde o convidado com login pode abrir o terminal (csv). O dono não precisa: o acesso dele (`?token=`) abre o terminal de qualquer endereço. Vale quando o convidado usa um app servido de um host que não é este backend, nem a `CP_PUBLIC_URL`, nem um peer. |
-| `CP_SCAN_ROOTS` | — | pastas que o seletor "Nova sessão" pode listar (csv) |
+| `CP_SCAN_ROOTS` | — | pastas que o seletor "Nova sessão" pode listar (csv). A escolha feita em Configurações › Pastas de projetos vale no lugar desta |
 
 > Guarda de segurança: com `CP_AUTH_TOKEN=change-me` ele **recusa** subir num bind não-loopback.
 
@@ -251,8 +256,18 @@ ou em `backend/.env`):
 
 É o padrão do instalador para fora de casa e não instala nada a mais no celular. No computador,
 ligue em **Configurações › Máquinas e acesso › Connect** (o assistente de instalação já
-oferece isso); no celular, entre com a mesma conta e aprove o pedido no computador. Passo a passo
-no manual: [Conectar o celular](manual/conectar-celular.md).
+oferece isso); no celular, entre com a mesma conta. Com o Google ou com o código que chega no
+e-mail, os computadores aparecem e conectam sozinhos; com a senha, libere o celular uma vez em
+qualquer aparelho que já está na conta. No iPhone, o app da App Store também entra com a Apple e com o Google; o do SideStore, só pelo código ou pela senha.
+Quem entra pela Apple cadastra um e-mail na tela Connect, quando ela pedir, para entrar no computador.
+Passo a passo no manual: [Conectar o celular](manual/conectar-celular.md).
+
+Quem já tem conta liga o Google a ela em **Vincular**, na linha **Google** da tela Connect (computador,
+Android e iPhone com o app da App Store): **Entrar com Google** passa a abrir essa conta, mesmo com outro e-mail, e a senha continua valendo.
+
+Para pedir liberação também a quem entra pelo e-mail, ligue **Exigir aprovação de novos aparelhos**
+na tela Connect. Quem entra aparece num aviso nos outros aparelhos, com **Não fui eu**, que tira o
+acesso na hora.
 
 ### Opção C — Tailscale (de qualquer lugar, com HTTPS)
 
@@ -293,8 +308,8 @@ tailscale serve status         # mostra a URL exata
 
 ### Instalar o app do celular
 - **iPhone:** [App Store](https://apps.apple.com/app/id6843352272).
-- **Android:** [Google Play](https://play.google.com/store/apps/details?id=br.dev.hangar). O .apk fora da loja continua no app do computador, em
-  **Configurações › Instalar no celular**.
+- **Android:** [Google Play](https://play.google.com/store/apps/details?id=br.dev.hangar).
+- **Pelo computador:** **Configurações › Instalar no celular** mostra o QR das duas lojas.
 - **Ainda sem o Hangar no computador:** toque em **Experimentar a demonstração** na tela de entrada. É uma sessão de exemplo que roda no
   próprio celular, sem conta. A tela **Instalar no computador** traz o comando de cada sistema e manda o link para você.
 
@@ -378,6 +393,7 @@ conexão do celular ficam acima dos guias. A busca inclui os vídeos e os guias 
 ### Enviar
 - **Texto:** digite e envie. **Multi-linha** funciona (Shift+Enter / colar — vai por bracketed paste).
 - **Imagem / arquivo:** 📎 no campo de mensagem (upload) — ou cole no terminal do Claude que o app mostra o thumbnail.
+  Até 100 MiB por arquivo; vídeo enviado pelo celular, até 4 GiB, e o computador compacta os `mp4`, `mov` e `m4v` acima de 100 MiB quando dá.
 - **Áudio (transcrição):** o botão de microfone grava (toque grava, outro toque para); ou anexe
   um arquivo de áudio. O texto aparece ao final, sem transcrição em tempo real. **Enviar encerra
   a gravação**, espera a transcrição e a organização do texto e envia uma mensagem com o texto
@@ -594,7 +610,8 @@ servidor**, informe o endereço (ou cole o link de pareamento do QR) e o token d
 Tailscale** acha as máquinas da tailnet que respondem. Escolha se a máquina entra na lista deste
 aparelho (**Mostrar as sessões dele**) e/ou se as sessões das duas trocam recados: isso grava
 endereço e token de uma no `backend/peers.json` da outra, e cada uma precisa de `CP_SERVER_ID`.
-As sessões de todas aparecem numa lista só.
+As sessões de todas aparecem numa lista só. Para ajustes, chaves e regras valerem em todas, escolha a
+[máquina principal](#máquina-principal-a-mesma-configuração-em-todas).
 
 ### Balanceamento (em qual máquina a sessão nasce)
 
@@ -725,20 +742,27 @@ login OAuth nativo por código de dispositivo: o Hangar mostra um endereço HTTP
 marca o login como concluído depois da confirmação do Codex. **Chave de API** segue o caminho
 separado de cadastro de chave para provedores; ela não é login OAuth da assinatura ChatGPT.
 
-A conta padrão usa o `CODEX_HOME` atual. Cada conta adicional recebe seu próprio `CODEX_HOME` e,
-ao ser preparada, herda seletivamente preferências, referências de agentes/skills/hooks e plugins
+A conta padrão usa o `CODEX_HOME` atual, e cada conta adicional recebe o seu.
+
+**No Linux**, as contas dividem a configuração da padrão por atalho: modelo, instruções, agentes, skills, hooks e plugins são os
+mesmos, e uma troca de configuração numa conta vale em todas. Skill nova na padrão chega às outras na próxima
+sincronização ao fundo. A skill criada ou o agente mudado numa conta adicional fica só nela; se a padrão ganhar uma skill com o
+mesmo nome, vale a da padrão, e a outra fica guardada como abaixo. Login, histórico, sessões e plugins remotos continuam de cada conta. Uma conta que já
+existia só troca as pastas dela quando nenhum Codex estiver aberto nela, e o que ela tinha fica guardado em `.hangar-before-links`,
+na pasta da conta. Conta com provedor, endereço, forma de login ou pasta de banco próprios no `config.toml` continua com a cópia abaixo.
+
+**No Windows e no macOS**, a conta adicional, ao ser preparada, herda seletivamente preferências, referências de agentes/skills/hooks e plugins
 da conta padrão. A autenticação, o histórico, as sessões, os rollouts, os bancos locais, caches e
 o estado de confiança ficam no diretório da conta escolhida. Uma preparação parcial ou com erro
 mostra as pendências; o Hangar não aprova hooks automaticamente. Se aparecer o aviso de confiança,
 confirme os itens no próprio Codex antes de usar a conta.
 
-Os plugins continuam instalados por conta. O Hangar não liga o cache da secundária ao da padrão por
-symlink: o Codex exige que o catálogo embutido pertença ao `CODEX_HOME` atual, e compartilhar o cache
-permitiria que uma atualização numa conta alterasse o código executado pela outra.
+Com a cópia, os plugins continuam instalados por conta.
 
 Ao criar uma sessão pelo Hangar, escolha **Codex** e a conta no campo **Conta do Codex**. A conta
 padrão vem marcada quando está disponível, mas a seleção é explícita e acompanha a criação até o
-processo do Codex. O formulário bloqueia uma conta sem login confirmado ou sem preparação pronta.
+processo do Codex. O formulário bloqueia uma conta sem login confirmado. A primeira sessão de uma conta
+nova pode abrir antes de os plugins e as skills terminarem de sincronizar.
 OAuth e chave de API aparecem apenas como método de autenticação; a origem da conversa é a conta
 Codex selecionada.
 
@@ -784,7 +808,8 @@ O Hangar não atualiza o OpenCode sozinho.
 Com ele instalado, escolha **OpenCode** ao criar a sessão, a pasta e, se quiser, o modelo e o esforço. Sem modelo, vale o
 padrão do próprio OpenCode. A lista agrupa os modelos pelo provedor, a busca acha pelos dois, e a estrela põe o modelo em
 **Favoritos**, no topo. Os favoritos ficam no aparelho em que você os marcou. **Grátis** é o modelo que o próprio OpenCode
-oferece sem custo.
+oferece sem custo, e não precisa de chave. Se houver uma chave do próprio OpenCode guardada, ele a usa também no grátis: vencida, ela
+dá erro até você trocá-la ou desconectá-la em **Configurações → Contas**.
 
 Para ligar um provedor, abra **Configurações → Contas**: no computador, **Adicionar conta… → Provedor para o OpenCode**; no
 celular, **+ Provedor do OpenCode**. A lista e as formas de entrar (chave ou login) vêm do OpenCode instalado no servidor. A
@@ -881,7 +906,7 @@ navegador por baixo). O instalador já o baixa; para baixar à mão, use a
 - **Sem assinatura digital.** No Windows o SmartScreen avisa na primeira vez: **Mais informações →
   Executar assim mesmo**. No macOS, clique com o botão direito → **Abrir** na primeira vez.
 - **Instala o servidor se faltar (Linux e Windows).** Aberto numa máquina onde não acha o Hangar,
-  o app oferece um assistente que instala o servidor em poucas telas, sem terminal; se achar, só
+  o app abre perguntando se é para instalar ali ou entrar numa conta que você já usa; se achar, só
   conecta. Ver [O assistente de instalação](#o-assistente-de-instalação).
 - **Atualiza sozinho.** Quando há versão nova do app, a barra de cima oferece **Atualizar**: ele
   baixa, confere o sha256 da release e reinicia; se a versão nova não abrir, a anterior volta.
@@ -1626,41 +1651,86 @@ sem modelo soltando as Tasks e abrindo executor e revisor; o árbitro só acorda
 
 **Bandeja no desktop:** a do próprio app nativo ([App de desktop](#app-de-desktop-nativo)).
 
-## 6. Sincronização entre aparelhos (opcional)
+## 6. Várias máquinas
 
-A sincronização permite cadastrar suas máquinas uma vez e recuperar a lista e os
-tokens de acesso em outros celulares, PCs e notebooks. As conversas continuam nas
-máquinas onde as sessões rodam. O servidor principal pode ser qualquer computador
-com Hangar; escolha um que costume ficar ligado e acessível pelos outros aparelhos.
+**A mesma lista em outro aparelho.** Entre com a conta do Hangar Connect: os computadores dela aparecem sozinhos, e o que está
+desligado entra quando ligar ([Conectar o celular](#3-conectar-o-celular)). **Tirar deste app** tira um deles só daquele aparelho. Sem o Connect, cada aparelho guarda a própria lista.
 
-**Ativar e criar o acesso pela tela:**
+A tela **Sincronização** saiu dos apps. No celular, conta criada nela continua entrando em **Outras formas de entrar ›
+Endereço e token › Entrar com usuário e senha**, com o endereço `https` da máquina. Para desligar esse acesso, rode na
+própria máquina, com o token dela. Se ela escuta só num IP da rede, ponha esse IP no lugar de `127.0.0.1`. De outro aparelho, só
+pelo endereço `https` dela, porque em `http` o token passa aberto pela rede:
 
-1. Abra **Configurações → Sincronização** e selecione a máquina que será a principal.
-   Você precisa já ter acesso a ela pelo token normal do Hangar.
-2. Preencha usuário, senha e confirmação. Clique em **Ativar sincronização**.
-3. O Hangar cria o acesso e salva sua lista atual criptografada nessa máquina.
-   Não é preciso editar arquivos, usar um token de ativação ou reiniciar o servidor.
-4. No celular, abra o app, informe o endereço mostrado
-   na tela e entre com o mesmo usuário e senha. Existe um único cadastro por servidor principal.
+```bash
+curl -X POST -H "Authorization: Bearer <token>" http://127.0.0.1:8765/api/sync/setup/disable
+```
 
-A senha não é enviada ao servidor, e a lista de acessos é cifrada no aparelho. Guarde a senha: não há recuperação pelo Hangar.
+### Máquina principal: a mesma configuração em todas
 
-**Desativar e reativar:**
+Com duas ou mais máquinas no app, o Hangar pergunta, ao abrir, qual delas é a **principal**. Dali em diante, o que você
+mudar na principal chega às outras sozinho. Ajustes, chaves e regras podem ser mudados em qualquer uma.
 
-Na mesma tela, clique em **Desativar sincronização** e confirme. Isso interrompe o
-serviço de sincronização dessa máquina imediatamente, preservando a conta, a lista
-cifrada e as sessões. Os acessos já salvos em cada aparelho continuam disponíveis.
-Ao reativar, o Hangar reutiliza o mesmo cadastro e senha; não cria outra conta.
+| Vai de qualquer máquina para todas | Vai da principal para as outras | Fica em cada máquina |
+|---|---|---|
+| Ajustes do Hangar (voz, ditado, atalhos, avisos, padrões das sessões novas) | Skills, agentes, comandos e estilos | Login das contas |
+| Chaves de API e provedores | Hooks e plugins | Serviço instalado na própria máquina ou na rede de casa |
+| Regras pessoais (`CLAUDE.md`, `AGENTS.md` e `rules` da pasta `~/.claude`) | Servidores MCP e variáveis de ambiente | Pastas, editor e comandos escolhidos nela |
+| | Preferências do Claude Code e do Codex | `CLAUDE.local.md` e a aparência |
 
-**Sem sincronização:** cada aparelho mantém sua lista local. A abertura lembra
-o modo conhecido desse endereço e verifica alterações em segundo plano. No primeiro
-acesso, a verificação tem prazo e mostra uma opção de tentar novamente se a conexão
-falhar, em vez de deixar apenas o papel de parede.
+**Escolher.** Toque na máquina que será a principal. As outras aparecem marcadas: desmarque a que deve ficar separada e toque
+em **Ligar**. Máquina desligada recebe quando ligar. Na primeira vez, onde houver diferença vale o que está na principal, e o
+Hangar guarda uma cópia do que foi trocado.
 
-Instalações antigas com `CP_SYNC=1` e `CP_SYNC_BOOTSTRAP` continuam compatíveis.
-As escolhas feitas na tela ficam salvas na configuração do Hangar.
+**Trocar a principal.** Em **Configurações → Máquinas**, abra a máquina e use **Tornar principal**.
+
+**Deixar uma separada.** Em **Configurações → Máquinas**, abra a máquina e desligue **Receber ajustes da principal**. Ela não
+recebe nem manda nada. Ligando de novo, vale o que está na principal.
+
+**Skills, plugins e o resto da coluna do meio** saem sozinhos da principal: o que você cria ou edita nela chega às outras em
+alguns minutos, e cada máquina guarda uma cópia da versão que saiu em `~/.hangar/config-sync/backups/`. O Hangar só pergunta quando
+a outra máquina também mudou a mesma coisa, quando algo nasceu fora da principal, quando algo foi apagado ou quando não deu para
+gravar em alguma.
+
+**Decidir o que é diferente.** Depois de ligar as máquinas, se elas não forem iguais, o Hangar mostra um cartão para cada tipo de coisa e pergunta o que fazer. Nada é copiado antes de você confirmar:
+
+- **O que a principal não tem:** **Deixar só lá** (já vem marcado), **Trazer para todas** ou **Apagar de lá**.
+- **O que só a principal tem:** **Mandar para as outras** (já vem marcado) ou **Não mandar**. O que foi apagado em outra máquina
+  já vem em **Não mandar**.
+- **O que existe em mais de uma e não é igual:** usar a da principal (já vem marcado), **Usar a de lá** ou **Cada uma com a sua**.
+
+**Ver quais** abre a lista, com o que cada coisa faz, e ali dá para escolher item por item. Em seguida, **Vai acontecer isto** resume
+tudo antes de fazer. Máquina desligada recebe quando ligar.
+
+**Desfazer.** No fim, e depois em **Configurações → Máquinas**, **Desfazer** devolve todas as máquinas ao que eram antes daquela
+mudança, também a que estiver desligada, quando ligar. O que você tiver mudado depois não é tocado, e aparece na lista do que não
+voltou. Um plugin apagado é instalado de novo, e pode vir em versão mais nova. O Hangar guarda as cinco últimas mudanças por sete
+dias. Se uma máquina ficar desligada enquanto você desfaz mais de 50 mudanças, ela não desfaz as mais antigas. Só funciona com todas
+as máquinas atualizadas.
+
+**Decidir depois** fecha a tela sem mudar nada. O aviso **Falta decidir** continua em Configurações, e **Ver e decidir**, em
+**Máquinas**, abre de novo. O que você mandou deixar como está nunca é trocado sozinho, e só volta a
+aparecer se mudar.
+
+Se não der certo em alguma máquina, o motivo aparece ali e nada é tentado de novo até você tocar.
+
+**Quando o mesmo ajuste, chave ou regra muda em duas máquinas ao mesmo tempo**, vale a versão da principal. Um aviso em **Máquinas** diz o que foi
+trocado e em que pasta ficou a outra versão. Copie de lá o que quiser de volta e toque em **Entendi**.
+
+**Apagar.** Apagar em uma máquina não apaga nas outras: a diferença volta a aparecer para você decidir. **Apagar de lá** tira das
+outras máquinas o que a principal não tem, também das contas que copiam a configuração dela, e cada máquina guarda uma cópia do que
+tirou. O plugin é desinstalado e os dados dele ficam. O que não dá para apagar por aqui fica só lá, e o cartão diz quantos são.
+
+Se uma skill, agente, hook, plugin, MCP ou ajuste do Claude que você mandou apagar voltar igual, por exemplo porque um script o copia a cada sessão, o
+Hangar apaga de novo sozinho. Um aviso em **Máquinas**, no máximo um por dia, conta que ele voltou e, quando dá para descobrir, quem o
+traz. Para voltar a usar, coloque-o na máquina principal.
+
+**Se uma máquina não fica em dia**, abra-a em **Configurações → Máquinas**: o motivo aparece ali. Os mais comuns são a principal
+desligada, a máquina sem ligação com a principal (**Falta ligar**) e um Hangar antigo, que precisa ser atualizado.
 
 ### Configuração compartilhada entre máquinas
+
+Para manter ajustes, chaves e regras iguais o tempo todo, use a [máquina principal](#máquina-principal-a-mesma-configuração-em-todas).
+Esta tela é a cópia feita na hora, de uma máquina para as que você escolher, e leva também as contas e a aparência.
 
 Configurações → Servidor → **Configuração compartilhada** leva a configuração do Claude Code e do
 Codex de uma máquina para outras: skills, agents, hooks (com os arquivos que eles usam), barra de

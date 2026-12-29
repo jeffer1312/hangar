@@ -977,6 +977,7 @@ impl Hangar {
         self.close_reviews(window, cx);
         self.close_night(window, cx);
         self.close_mission(window, cx);
+        self.close_memory_map(window, cx);
         self.restore_files();
         // Com abas não há barra; as ocultas moram no fim de cada coluna da bandeja das máquinas.
         if appearance::get().navigation.tabs() { self.open_machines_tray(window, cx); }
@@ -1013,6 +1014,8 @@ impl Hangar {
         self.clear_hover();
         // Clique vindo de dentro da conversa ao lado: a aberta é a principal.
         self.leave_tab_preview_event();
+        // Também quando a escolhida já era a aberta: a aba do assistente cobria a conversa.
+        self.own_assistant_leave(cx);
         if self.selected_target().as_ref() != Some(target) && self.target_session(target).is_some_and(SessionInfo::is_subagent) { return self.open_subagent(target, window, cx); }
         if let Some(session) = self.select_target(target, window, cx) { self.focus_composer_for(&session, window, cx); }
     }
@@ -2170,16 +2173,16 @@ pub(crate) fn menu_item_height() -> Pixels { px(28.25) }
 pub(crate) fn menu_label(label: String) -> Div { popup::title(label, Some("esc")).w_full() }
 
 /// A moldura e a seta que os cabeçalhos de grupo dividem.
-pub(super) fn group_header_frame<E: Styled + ParentElement>(el: E, turn: f32) -> E {
+pub(super) fn group_header_frame<E: Styled + ParentElement>(el: E, turn: f32, arrow: Hsla) -> E {
     el.flex_shrink_0().px(px(7.)).pt(px(11.)).pb(px(4.)).rounded(px(8.)).border_1().border_color(transparent_black())
         .flex().items_center().gap(px(9.)).text_size(px(13.)).line_height(px(20.)).text_color(theme::muted())
-        .child(chrome::fold_triangle(turn))
+        .child(chrome::fold_triangle_colored(turn, arrow))
 }
 
 /// O cabeçalho de grupo da barra sem foco nem clique: ▾, rótulo, contagem e quantos aguardam. A tela o veste num
 /// `AccordionTrigger`; a miniatura da novidade, num `div`.
 pub(crate) fn group_header_look<E: Styled + ParentElement + IntoElement>(el: E, label: String, turn: f32, count: usize, awaiting: usize) -> E {
-    group_header_frame(el, turn)
+    group_header_frame(el, turn, theme::faint())
         .child(div().min_w_0().truncate().child(label))
         .child(div().flex_shrink_0().text_size(px(12.)).text_color(theme::faint()).child(count.to_string()))
         .when(awaiting > 0, |el| el.child(div().ml_auto().flex_shrink_0().text_size(px(12.)).text_color(theme::warning())

@@ -93,11 +93,56 @@ fn inventory(items: Vec<Value>) -> Result<Value, Error> {
     }
     Ok(Value::Object(out))
 }
+/// Os instalados destes catálogos. O catálogo recusado não responde, e o registro ainda diz com que nome o plugin
+/// está nele: sem isso o já instalado passaria por ausente, com o nome do Claude. Se o nome é outro, o catálogo da mesma
+/// origem que respondeu com o plugin vale mais que o registro.
+async fn listed(
+    a: &mut impl Actions,
+    marketplaces: &[String],
+    market: &Value,
+    previous: &Value,
+    paths: &Paths<'_>,
+) -> Result<Value, Error> {
+    let found = a.installed(marketplaces).await?;
+    let mut out = inventory(found.plugins)?;
+    let source = |name: &str| {
+        selection::origin(market.get(name).unwrap_or(&Value::Null), false, paths.home).ok().flatten()
+    };
+    for (claude, id) in object(previous)?.iter().filter_map(|(claude, v)| Some((claude, v.get("id_codex")?.as_str()?))) {
+        let Some((plugin, name)) = id.rsplit_once('@') else { continue };
+        let answered = |other: &String| {
+            other.rsplit_once('@').is_some_and(|(other, from)| other == plugin && source(from) == source(name))
+        };
+        if found.refused.iter().any(|refused| refused == name) && (id == claude || !object(&out)?.keys().any(answered)) {
+            out[id] = json!({"pluginId":id});
+        }
+    }
+    Ok(out)
+}
 fn origin(id: &str, known: &Value, paths: &Paths<'_>) -> Result<selection::Origin, Error> {
     let market = id.rsplit_once('@').expect("Identidade validada").1;
     selection::origin(known.get(market).unwrap_or(&json!({})), true, paths.home)
         .map_err(selected)?
         .ok_or_else(|| error("ValueError", "Origem do marketplace indisponível"))
+}
+/// Os catálogos configurados que podem ter um destes plugins: a origem decide, porque o nome muda entre as CLIs.
+fn relevant(
+    ids: &BTreeSet<String>,
+    known: &Value,
+    market: &Value,
+    paths: &Paths<'_>,
+) -> Result<Vec<String>, Error> {
+    let origins = ids
+        .iter()
+        .map(|id| origin(id, known, paths))
+        .collect::<Result<BTreeSet<_>, _>>()?;
+    Ok(object(market)?
+        .iter()
+        .filter(|(_, data)| {
+            matches!(selection::origin(data, false, paths.home), Ok(Some(found)) if origins.contains(&found))
+        })
+        .map(|(name, _)| name.clone())
+        .collect())
 }
 fn timestamp(reg: &Value, key: &str, default: f64) -> Result<f64, Error> {
     match reg.get(key) {
@@ -179,7 +224,7 @@ async fn reconcile(
         .cloned()
         .collect::<BTreeSet<_>>();
     stage(state, a.now(), "etapa_lendo_plugins", json!({}));
-    let mut installed = inventory(a.installed().await?)?;
+    let mut installed = listed(a, &relevant(&candidates, &known, &market, paths)?, &market, &previous, paths).await?;
     let mut present = BTreeSet::new();
     for id in &candidates {
         match selection::identity(
@@ -269,7 +314,7 @@ async fn reconcile(
             }
         }
         market = markets(paths)?;
-        installed = inventory(a.installed().await?)?;
+        installed = listed(a, &relevant(&candidates, &known, &market, paths)?, &market, &previous, paths).await?;
     }
     let mut identities = BTreeMap::new();
     for id in &candidates {
@@ -315,7 +360,8 @@ async fn reconcile(
         for (i, name) in targets.iter().enumerate() {
             progress(state, i + 1, total);
             let source = markets(paths)?;
-            if source[name]["source_type"].as_str() != Some("git") {
+            // Baixar de novo o catálogo em pausa estouraria o mesmo prazo a cada rodada; o botão Reconciliar tenta.
+            if source[name]["source_type"].as_str() != Some("git") || !force && hangar_codex_account_sync::marketplaces::paused(paths.codex, name) {
                 continue;
             }
             stage(
@@ -342,7 +388,8 @@ async fn reconcile(
         if failed.is_empty() {
             reg["marketplaces_em"] = json!(now);
         }
-        installed = inventory(a.installed().await?)?;
+        market = markets(paths)?;
+        installed = listed(a, &relevant(&candidates, &known, &market, paths)?, &market, &previous, paths).await?;
     } else {
         for name in old_failed {
             report(

@@ -1,0 +1,16 @@
+[package]
+name = "hangar-stall-trace"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+# Mesmas features do hangar-server: sem elas o target guarda outra cópia de cada dependência.
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+hangar-telemetry-marks.workspace = true
+hangar-usage-diary.workspace = true
+libc.workspace = true
+tracing.workspace = true
+
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dev-dependencies]
+hangar-telemetry.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "io-std", "process", "sync", "time", "fs", "signal"] }

@@ -53,15 +53,20 @@ impl Hangar {
         let (project_cap, month_cap, key_input) = (d.input(Field::ProjectCap).clone(), d.input(Field::MonthCap).clone(), d.input(Field::Key).clone());
         let error_of = |field: Field| field_error.as_ref().filter(|(f, _)| *f == field).map(|(_, e)| div().px(px(16.)).pb(px(10.)).text_size(px(12.))
             .text_color(theme::danger_text()).whitespace_normal().child(e.clone()));
-        let money_row = |label: &str, desc: Option<&str>, input: &Entity<InputState>, field: Field, window: &mut Window, cx: &App| {
+        let number_row = |label: &str, desc: Option<&str>, unit: Option<&'static str>, input: &Entity<InputState>, field: Field, window: &mut Window, cx: &App| {
             let focused = input.read(cx).focus_handle(cx).contains_focused(window, cx);
             let control = div().w(px(150.)).flex_shrink_0().flex().items_center().rounded(px(8.)).bg(theme::page_backdrop()).overflow_hidden().shadow(focus_ring(focused))
-                .child(div().px(px(8.)).py(px(5.)).text_size(px(12.5)).text_color(theme::faint()).border_r_1().border_color(theme::settings_card_border()).child("US$"))
+                .children(unit.map(|unit| div().px(px(8.)).py(px(5.)).text_size(px(12.5)).text_color(theme::faint()).border_r_1().border_color(theme::settings_card_border()).child(unit)))
                 .child(div().flex_1().min_w_0().px(px(8.)).text_size(px(13.)).child(Input::new(input).appearance(false).xsmall().disabled(busy).aria_label(tr(label))));
             div().flex().flex_col().child(field_row(tr(label), desc.map(tr), control)).children(error_of(field))
         };
-        let month_row = money_row("memory_page_dream_month_cap", Some("memory_page_dream_month_cap_sub"), &month_cap, Field::MonthCap, window, cx);
-        let project_row = money_row("memory_page_dream_project_cap", None, &project_cap, Field::ProjectCap, window, cx);
+        let month_row = number_row("memory_page_dream_month_cap", Some("memory_page_dream_month_cap_sub"), Some("US$"), &month_cap, Field::MonthCap, window, cx);
+        let project_row = number_row("memory_page_dream_project_cap", None, Some("US$"), &project_cap, Field::ProjectCap, window, cx);
+        // Servidor de antes não guarda o limite: sem linha para ele.
+        let rounds_row = config.rounds_per_night.is_some().then(|| {
+            let input = d.input(Field::Rounds).clone();
+            number_row("memory_page_dream_rounds_night", Some("memory_page_dream_rounds_night_sub"), None, &input, Field::Rounds, window, cx)
+        });
         let reload_dream = dream.clone();
         let reload: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |window, cx| reload_dream.update(cx, |d, cx| d.load(window, cx)));
         let unset = if config.api_key.is_empty() { tr("memory_page_no_key") } else { config.api_key.clone() };
@@ -80,7 +85,7 @@ impl Hangar {
             .children(key_error.map(|e| div().px(px(16.)).pb(px(10.)).text_size(px(12.)).text_color(theme::danger_text()).whitespace_normal().child(e)));
         let payer = field_row(tr("memory_page_spend_payer"), Some(tr("memory_page_dream_cap_hint")), small("memory-spend-payer", Look::Plain).child(tr("memory_page_choose"))
             .on_click(cx.listener(|this, _, _, cx| this.memory_show_tab(MemoryTab::Projects, cx))));
-        panel().child(month_row).children([project_row, key, payer].map(ruled))
+        panel().child(month_row).children([Some(project_row), rounds_row, Some(key), Some(payer)].into_iter().flatten().map(ruled))
     }
 
     fn render_rounds(&mut self, dream: &Entity<DreamPage>, status: &mem::Status, cx: &mut Context<Self>) -> Div {

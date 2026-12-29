@@ -293,6 +293,49 @@ async fn transcript_image_of_a_complete_transfer_comes_from_the_frozen_source_wi
     assert_eq!(response.bytes().await.unwrap().as_ref(), b"\x89PNG\r\n\x1a\n");
 }
 
+// --- prints de antes e depois ---
+
+#[tokio::test]
+async fn visual_width_shrinks_before_and_after_but_never_the_diff() {
+    let home = tempfile::tempdir().unwrap();
+    let visual = Arc::new(hangar_server::visual::Visual::new(home.path().join("visual")));
+    let png = |image: image::DynamicImage| {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    };
+    let opaque = png(image::DynamicImage::ImageRgb8(image::RgbImage::new(640, 400)));
+    let alpha = png(image::DynamicImage::ImageRgba8(image::RgbaImage::new(640, 400)));
+    for (side, bytes) in [("before", &opaque), ("after", &alpha), ("diff", &opaque)] {
+        visual.store.save("s", "1-0", side, bytes).unwrap();
+    }
+    let (base, task) = crate::common::serve_home(home.path(), |state| state.visual = visual.clone()).await;
+    let get = |file: &str| client().get(format!("{base}/api/sessions/s/visual/1-0/{file}")).bearer_auth("fixture-owner").send();
+
+    const FIXED: &str = "private, max-age=31536000, immutable";
+    for (file, media) in [("before.png?w=174", "image/jpeg"), ("after.png?w=174", "image/png")] {
+        let response = get(file).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{file}");
+        assert_eq!(response.headers()["content-type"], media, "{file}");
+        assert_eq!(response.headers()["cache-control"], FIXED, "{file}");
+        let thumb = image::load_from_memory(&response.bytes().await.unwrap()).unwrap();
+        assert_eq!((thumb.width(), thumb.height()), (278, 174), "{file}");
+    }
+    for (file, cache, original) in [("before.png", FIXED, &opaque), ("after.png", FIXED, &alpha),
+        ("diff.png?m=1&w=174", "private, no-cache", &opaque), ("diff.png?w=abc", "private, no-cache", &opaque)] {
+        let response = get(file).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{file}");
+        assert_eq!(response.headers()["content-type"], "image/png", "{file}");
+        assert_eq!(response.headers()["cache-control"], cache, "{file}");
+        assert_eq!(response.bytes().await.unwrap().as_ref(), original.as_slice(), "{file}");
+    }
+    for width in ["15", "1025", "abc"] {
+        let response = get(&format!("before.png?w={width}")).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY, "{width}");
+    }
+    task.abort();
+}
+
 // --- anexos ---
 
 impl Scene {

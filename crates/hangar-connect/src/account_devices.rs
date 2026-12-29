@@ -7,7 +7,7 @@ use std::time::Duration;
 use axum::http::StatusCode;
 
 use hangar_connect_client::{AccountSession, Code, ConnectClient, Error, ReqwestTransport};
-pub use hangar_connect_client::{AccountDevice, AccountEmail};
+pub use hangar_connect_client::{AccountDevice, AccountEmail, AccountSettings, GoogleLink};
 
 use super::ConnectError;
 use super::devices::Store;
@@ -33,6 +33,8 @@ pub enum Failure {
     DeviceRefused,
     DeviceUnknown,
     DeviceRevoked,
+    /// Este computador entrou no mesmo login do aparelho que se quer tirar.
+    SameLogin,
     /// 404 na remoção de máquina sem o corpo do serviço: quem respondeu não foi ele.
     MachineRemoveUnavailable,
     Busy,
@@ -56,6 +58,7 @@ impl From<hangar_connect_client::Error> for Failure {
             Some(403) if error.code() == Code::ConnectDevicePending => Self::MachinePending,
             Some(403) => Self::DeviceRefused,
             Some(404) => Self::DeviceUnknown,
+            Some(409) if error.code() == Code::ConnectSameLogin => Self::SameLogin,
             Some(409) => Self::DeviceRevoked,
             Some(429) => Self::Busy,
             Some(status) => Self::Failed(status),
@@ -80,6 +83,8 @@ impl From<Failure> for ConnectError {
             Failure::DeviceRefused => Self::new(StatusCode::FORBIDDEN, "connect_account_device_refused", "o serviço do Connect recusou o pedido para esse aparelho"),
             Failure::DeviceUnknown => Self::new(StatusCode::NOT_FOUND, "connect_account_device_unknown", "esse aparelho não está na conta"),
             Failure::DeviceRevoked => Self::new(StatusCode::CONFLICT, "connect_account_device_revoked", "esse aparelho foi revogado na conta"),
+            Failure::SameLogin => Self::new(StatusCode::CONFLICT, "connect_same_login",
+                "esse aparelho entrou junto com este computador: tire-o por outro aparelho da conta"),
             Failure::MachineRemoveUnavailable => Self::new(StatusCode::BAD_GATEWAY, "connect_machine_remove_unavailable",
                 "o serviço do Connect não atendeu a remoção"),
             Failure::Busy => Self::new(StatusCode::TOO_MANY_REQUESTS, "connect_service_busy", "o serviço do Connect pediu para esperar; tente mais tarde"),
@@ -133,6 +138,48 @@ pub async fn revoke(linked: &Linked, id: &str) -> Result<(), Failure> {
     }
 }
 
+/// "Não fui eu": sai o aparelho, o que entrou no mesmo login e o que esses liberaram.
+pub async fn deny(linked: &Linked, id: &str) -> Result<(), Failure> {
+    checked(id)?;
+    let (client, session) = connect(linked)?;
+    client.deny_account_device(&session, id).await.or_else(deny_outcome)
+}
+
+/// Só o 404 do próprio serviço diz que o aparelho já saiu; o de quem está no caminho, ou de serviço sem a rota, não tirou nada.
+fn deny_outcome(error: Error) -> Result<(), Failure> {
+    match error.status() {
+        Some(404) if error.from_service() => Ok(()),
+        Some(404) => Err(Failure::Failed(404)),
+        _ => Err(error.into()),
+    }
+}
+
+pub async fn settings(linked: &Linked) -> Result<AccountSettings, Failure> {
+    let (client, session) = connect(linked)?;
+    Ok(client.account_settings(&session).await?)
+}
+
+pub async fn set_require_approval(linked: &Linked, on: bool) -> Result<AccountSettings, Failure> {
+    let (client, session) = connect(linked)?;
+    Ok(client.set_require_approval(&session, on).await?)
+}
+
+/// `challenge` e `redirect` são de quem abre o navegador: o retorno e o segredo ficam no aparelho dele.
+pub async fn start_google_link(linked: &Linked, challenge: &str, redirect: &str) -> Result<String, Failure> {
+    let (client, session) = connect(linked)?;
+    Ok(client.start_google_link(&session, challenge, redirect).await?)
+}
+
+pub async fn finish_google_link(linked: &Linked, code: &str, verifier: &str) -> Result<GoogleLink, Failure> {
+    let (client, session) = connect(linked)?;
+    Ok(client.finish_google_link(&session, code, verifier).await?)
+}
+
+pub async fn unlink_google(linked: &Linked) -> Result<AccountSettings, Failure> {
+    let (client, session) = connect(linked)?;
+    Ok(client.unlink_google(&session).await?)
+}
+
 /// O aviso de e-mail do desktop lê pela máquina, que já está ligada, sem pedir a senha da conta.
 pub async fn email(linked: &Linked) -> Result<AccountEmail, Failure> {
     let (client, session) = connect(linked)?;
@@ -184,6 +231,13 @@ pub async fn apply_revocations_from(rows: &[AccountDevice], devices: &Arc<Store>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// "Não fui eu" que não chegou ao serviço não pode parecer feito.
+    #[test]
+    fn only_the_service_says_the_denied_device_is_already_gone() {
+        assert!(matches!(deny_outcome(Error::new(Code::ConnectRequestFailed, Some(404))), Err(Failure::Failed(404))));
+        assert!(matches!(deny_outcome(Error::new(Code::ConnectSameLogin, Some(409))), Err(Failure::SameLogin)));
+    }
 
     #[test]
     fn a_revoked_answer_to_the_list_refuses_this_machine() {

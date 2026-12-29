@@ -90,11 +90,11 @@ export const ToolGroup = memo(function ToolGroup({
     setVirado((v) => !v);
   };
   return (
-    <View style={styles.wrap}>
+    <View style={[styles.wrap, !work && !aberto && styles.compact]}>
       {work ? <PauseOffScreen><WorkingLine {...work} done={doneSoFar(folded)} open={aberto} onPress={virar} /></PauseOffScreen> : <Pressable
         onPress={virar}
-        hitSlop={6}
-        style={({ pressed }) => [styles.head, pressed && { backgroundColor: theme.tokens.bg.hover }]}
+        hitSlop={aberto ? 6 : undefined}
+        style={({ pressed }) => [styles.head, !aberto && styles.collapsed, pressed && { backgroundColor: theme.tokens.bg.hover }]}
         accessibilityRole="button"
         accessibilityLabel={[titulo + chamadas, memorias, falhas].filter(Boolean).join(', ')}
         accessibilityState={{ expanded: aberto }}
@@ -126,9 +126,13 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: 'center',
     gap: theme.base.space[1.5],
     minHeight: 32,
-    paddingHorizontal: theme.base.space[1],
+    marginLeft: -theme.base.space[1],
+    paddingRight: theme.base.space[1],
     borderRadius: theme.base.radius.sm,
   },
+  // A área de toque aproveita o vão entre itens sem afastar o resumo da resposta.
+  compact: { marginBottom: -theme.base.space[2] },
+  collapsed: { minHeight: 44, paddingTop: theme.base.space[3] },
   titulo: { flex: 1, minWidth: 0, ...theme.type.meta },
   // Fio à esquerda em vez de caixa: o trabalho é aparte da conversa, não um cartão — superfície
   // própria aqui viraria retângulo chapado por cima do papel de parede.

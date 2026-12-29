@@ -1,10 +1,9 @@
 import { baseOf, configureApi, configureLocale, decidirRota, definirArmazem, estaDesligado, isServerParked, respondeuRecentemente, retryAfterMs, rotaDecidida } from '@hangar/core';
 import Constants from 'expo-constants';
-import { getLocales } from 'expo-localization';
 import { Dimensions } from 'react-native';
 import { useServers } from '../stores/servers';
 import { prefs } from '../stores/prefs';
-import { configureBootSnapshotStorage, connectAccountChanged, setConnectAccount, setHideChildrenChoice, setPairNotice } from '../stores/sessions';
+import { configureBootSnapshotStorage, connectAccountChanged, setConnectAccount, setHideChildrenChoice, setMachineOnline, setPairNotice } from '../stores/sessions';
 import { useConnect } from '../features/connect/connectStore';
 import { receiveHideChildren } from '../features/sessions/hideChildren';
 import { useAparencia } from '../stores/aparencia';
@@ -15,6 +14,7 @@ import { useHandsFree } from '../stores/handsFree';
 import { useDeliveryMode } from '../chat/useQueueDelivery';
 import { CONVERSA_PADRAO } from '../theme/aplicarMaterial';
 import { TABLET_MIN_SIDE } from '../features/tablet/layout';
+import { resolveLocale } from './bootstrapLocale';
 import { settingsValues } from './settingsSnapshot';
 import { updateDeviceId } from '../features/updates/pending';
 import { createEventSource } from './sse';
@@ -35,11 +35,7 @@ export function configureCore() {
   configureBootSnapshotStorage(prefs);
   // O app usa o runtime do paraglide do core: configureLocale vale para as mensagens dos dois.
   // Escolha manual em Configurações vence o idioma do aparelho; `system` volta a segui-lo.
-  const locale = (): 'pt' | 'en' => {
-    const escolhido = useAparencia.getState().idioma;
-    if (escolhido !== 'system') return escolhido;
-    return getLocales()[0]?.languageCode === 'pt' ? 'pt' : 'en';
-  };
+  const locale = () => resolveLocale(useAparencia.getState().idioma);
   configureApi({
     getBaseUrl: () => {
       const a = useServers.getState().active();
@@ -74,6 +70,7 @@ export function configureCore() {
     await useConnect.getState().load();
     return useConnect.getState().account;
   });
+  setMachineOnline(() => { void useConnect.getState().syncAccount(); });
   // Sair ou trocar de conta fecha na hora o stream de avisos da anterior, com o token dela.
   useConnect.subscribe((state, previous) => {
     if (state.account?.token !== previous.account?.token || state.account?.serviceUrl !== previous.account?.serviceUrl) connectAccountChanged();

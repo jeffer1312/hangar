@@ -1,5 +1,5 @@
 require('./src/net/appStart');
-require('expo');
+const { requireOptionalNativeModule } = require('expo');
 const { Platform } = require('react-native');
 const Constants = require('expo-constants').default;
 const Updates = require('expo-updates');
@@ -7,7 +7,8 @@ const { installFatalErrorCapture, installNativeCrashCapture } = require('./src/n
 
 const fatalMetadata = {
   platform: Platform.OS,
-  version: Constants.expoConfig?.version,
+  // A do binário, a mesma que o iOS informa na queda nativa; a do `expoConfig` muda com a OTA.
+  version: requireOptionalNativeModule('ExponentConstants')?.manifest?.version ?? Constants.expoConfig?.version,
   runtime: typeof Constants.expoConfig?.runtimeVersion === 'string' ? Constants.expoConfig.runtimeVersion : undefined,
   updateId: Updates.updateId ?? undefined,
   embedded: Updates.isEmbeddedLaunch,
@@ -20,6 +21,9 @@ installFatalErrorCapture({
 });
 // A queda nativa (SIGABRT…) chega do iOS na abertura seguinte; binário sem o módulo dá null e nada muda.
 installNativeCrashCapture(require('./modules/native-crash-report').default, fatalMetadata);
+
+// Define o idioma antes de qualquer import do `@hangar/core` (como draftAttachments/servers) para o outro idioma não ser parseado no boot.
+require('./src/net/bootstrapLocale').bootstrapLocale();
 
 // Antes de qualquer tela ou store ler os endereços guardados.
 require('./src/chat/draftAttachments').relocateStoredFiles();

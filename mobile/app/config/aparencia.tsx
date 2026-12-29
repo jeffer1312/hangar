@@ -1,7 +1,5 @@
-import { useRef, useState } from 'react';
-import { Platform, ScrollView, Text, View } from 'react-native';
+import { Platform, Text, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { useHeaderHeight } from 'expo-router/react-navigation';
 import { useRouter } from 'expo-router';
 import * as ImagePicker from 'expo-image-picker';
 import * as DocumentPicker from 'expo-document-picker';
@@ -10,9 +8,9 @@ import { MenuView } from '@react-native-menu/menu';
 import type { ReactNode } from 'react';
 import { ROW_OPTIONS, type BackgroundEffect, type PensamentoTools, type RowOption } from '@hangar/core';
 import { Pagina } from '../../src/features/config/Pagina';
-import { PageHeader, Pill } from '../../src/features/config/PageHeader';
+import { Pill } from '../../src/features/config/PageHeader';
 import { SectionCard } from '../../src/features/config/SectionCard';
-import { SectionTabs } from '../../src/features/config/SectionTabs';
+import { useAppearanceSections } from '../../src/features/config/AppearanceTabs';
 import { SettingsRow } from '../../src/features/config/SettingsRow';
 import { CheckRow } from '../../src/features/config/CheckRow';
 import { Segmented, type Option } from '../../src/features/config/Segmented';
@@ -49,8 +47,6 @@ import { useRowOptions } from '../../src/stores/rowOptions';
 const ACCENTS_DARK = ['#7c87e8', '#9b7cf0', '#f08a4b', '#e9b93f', '#3fbf6f', '#3cc4d6', '#e070b0'];
 const ACCENTS_LIGHT = ['#5b6ad0', '#7a55d6', '#c8622a', '#a87a12', '#238a4f', '#1a8a9a', '#b8457f'];
 
-type SectionKey = 'theme' | 'color' | 'background' | 'reading' | 'text' | 'conversation' | 'list' | 'tablet';
-
 // Mapa explícito, nunca `m[key]`: o acesso dinâmico perde o tipo gerado pelo Paraglide.
 const ROW_OPTION_TEXT: Record<RowOption, () => { title: string; hint: string }> = {
   waiting_group_on_top: () => ({ title: m.row_option_waiting_group_on_top(), hint: m.row_option_waiting_group_on_top_hint() }),
@@ -64,13 +60,10 @@ const ROW_OPTION_TEXT: Record<RowOption, () => { title: string; hint: string }> 
   collapse_all: () => ({ title: m.row_option_collapse_all(), hint: m.row_option_collapse_all_hint() }),
   current_tool: () => ({ title: m.row_option_current_tool(), hint: m.row_option_current_tool_hint() }),
 };
-// Altura do trilho de abas preso no topo: a seção rolada para no pé dele, não embaixo.
-const TABS_HEIGHT = 56;
 
 export default function Aparencia() {
   const c = useSettingsColors();
   const router = useRouter();
-  const header = useHeaderHeight();
   const tema = useAparencia((s) => s.tema);
   const fundo = useAparencia((s) => s.fundo);
   const imagemUri = useAparencia((s) => s.imagemUri);
@@ -106,19 +99,7 @@ export default function Aparencia() {
   const rowOptions = useRowOptions((s) => s.options);
   const allRowOptions = ROW_OPTIONS.every((o) => rowOptions[o]);
 
-  const scroll = useRef<ScrollView>(null);
-  const offsets = useRef<Partial<Record<SectionKey, number>>>({});
-  const [current, setCurrent] = useState<SectionKey | null>(null);
-  const at = (k: SectionKey) => (e: { nativeEvent: { layout: { y: number } } }) => {
-    offsets.current[k] = e.nativeEvent.layout.y;
-  };
-  // No iOS o conteúdo rola por baixo do cabeçalho transparente; no Android a rolagem começa abaixo dele.
-  const jump = (k: SectionKey) => {
-    setCurrent(k);
-    const y = offsets.current[k];
-    if (y === undefined) return;
-    scroll.current?.scrollTo({ y: y - TABS_HEIGHT - (Platform.OS === 'ios' ? header : 0), animated: true });
-  };
+  const { scroll, scrollSize, onScroll, onScrollBeginDrag, at, shortcuts, floatingHeader } = useAppearanceSections();
 
   const TEMAS: ReadonlyArray<Option<Tema>> = [
     { v: 'system', label: m.native_settings_theme_auto(), aria: m.config_idioma_sistema() },
@@ -273,41 +254,24 @@ export default function Aparencia() {
   );
 
   return (
-    <Pagina scrollRef={scroll} stickyHeaderIndices={[1]}>
-      <PageHeader
-        subtitle={m.config_aparencia_lead()}
-        actions={[{ label: m.native_settings_reset(), icon: 'RotateCcw', onPress: () => ap().redefinir() }]}
-      />
-      <SectionTabs
-        tabs={[
-          { key: 'theme', label: m.config_tema_curto() },
-          { key: 'color', label: m.native_settings_color() },
-          { key: 'background', label: m.native_settings_background_group() },
-          { key: 'reading', label: m.native_settings_reading_group() },
-          { key: 'text', label: m.native_settings_text_group() },
-          { key: 'conversation', label: m.native_settings_conversation_group() },
-          { key: 'list', label: m.row_options_title() },
-          { key: 'tablet', label: m.tablet_landscape() },
-        ]}
-        current={current}
-        onPick={jump}
-      />
+    <Pagina scrollRef={scroll} scrollSize={scrollSize} onScroll={onScroll} onScrollBeginDrag={onScrollBeginDrag}
+      contentStyle={styles.content} floatingHeader={floatingHeader}>
+      <View style={styles.lead}>
+        <Text style={[styles.leadText, { color: c.muted }]}>{m.config_aparencia_lead()}</Text>
+        <Pill label={m.native_settings_reset()} icon="RotateCcw" onPress={() => ap().redefinir()} />
+      </View>
+      {shortcuts}
 
-      <SectionCard
-        icon="Sparkles"
-        title={m.native_settings_style()}
-        subtitle={compacto ? m.native_settings_style_applied() : m.config_aparencia_estilo_dica()}
-        extra={<Pill icon={compacto ? 'Check' : undefined} label={m.native_settings_style_compact()} onPress={() => ap().aplicarCompacto()} />}
-      />
-
-      <SectionCard icon="List" title={m.home_open_app()}>
-        <View style={styles.tiles}>
-          <Segmented options={HOME_SCREENS} value={homeScreen} onChange={(value) => ap().setHomeScreen(value)} label={m.home_open_app()} />
-        </View>
-      </SectionCard>
-
-      <SectionCard>
-        <SettingsRow icon="LayoutList" title={m.native_settings_row_layout()} description={m.mobile_row_layout_settings_hint()}
+      <SectionCard icon="Sparkles" title={m.native_settings_style()}
+        extra={<Pill icon={compacto ? 'Check' : undefined} label={m.native_settings_style_compact()} onPress={() => ap().aplicarCompacto()} />}>
+        <Text style={[styles.styleHint, { color: c.muted }]}>
+          {compacto ? m.native_settings_style_applied() : m.config_aparencia_estilo_dica()}
+        </Text>
+        <SettingsRow section icon="List" title={m.home_open_app()}>
+          <Segmented options={HOME_SCREENS} value={homeScreen} onChange={(value) => ap().setHomeScreen(value)}
+            label={m.home_open_app()} minHeight={44} />
+        </SettingsRow>
+        <SettingsRow section icon="LayoutList" title={m.native_settings_row_layout()} description={m.mobile_row_layout_settings_hint()}
           onPress={() => router.push('/row-layout' as never)} />
       </SectionCard>
 
@@ -378,7 +342,7 @@ export default function Aparencia() {
             ) : null}
           </View>
         </SettingsRow>
-        <SettingsRow title={m.config_fundo_transparencia()} description={m.config_fundo_transparencia_detalhe()}>
+        <SettingsRow title={m.config_fundo_transparencia()} description={m.config_fundo_transparencia_detalhe()} right={pct(transparenciaDe(panelAlpha))}>
           {/* O valor guardado é a OPACIDADE do vidro; o slider mostra o que o rótulo diz (direita = mais transparente). */}
           <Slider
             valor={transparenciaDe(panelAlpha)}
@@ -388,7 +352,7 @@ export default function Aparencia() {
             label={m.config_fundo_transparencia()}
           />
         </SettingsRow>
-        <SettingsRow title={m.config_fundo_solidez()} description={m.config_fundo_solidez_detalhe()}>
+        <SettingsRow title={m.config_fundo_solidez()} description={m.config_fundo_solidez_detalhe()} right={pct(surfaceAlpha)}>
           <Slider
             valor={surfaceAlpha}
             min={0}
@@ -569,6 +533,11 @@ export default function Aparencia() {
 }
 
 const styles = StyleSheet.create((theme) => ({
+  content: { paddingHorizontal: theme.base.space[4], gap: theme.base.space[3] },
+  lead: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.base.space[3], minHeight: 44 },
+  leadText: { flexGrow: 1, flexBasis: 164, fontSize: theme.base.text.sm },
+  styleHint: { paddingLeft: theme.base.space[4] + 32 + theme.base.space[3], paddingRight: theme.base.space[4],
+    paddingBottom: theme.base.space[3], fontSize: theme.base.text.xs },
   tiles: { paddingHorizontal: theme.base.space[4], paddingBottom: theme.base.space[4] },
   imageLine: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.base.space[2] },
   thumb: { width: 48, height: 32, borderRadius: theme.base.radius.xs },

@@ -178,6 +178,36 @@ fn by_key(home: &Path, key: &str) -> Option<String> {
         .and_then(|(_, m)| text(m, "name"))
 }
 
+/// A sessão do Hangar dona de uma conversa do OpenCode: pelo `conversation_id` do sidecar ou, num
+/// subagente, pela cópia dele na pasta do espelho da conversa que o abriu. O OpenCode manda o id em
+/// `_meta["ai.opencode/sessionID"]` porque o serviço dele é um só para todas as sessões.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpencodeSession { pub name: String, pub key: String, pub jev: bool }
+
+pub fn by_opencode(home: &Path, session: &str) -> Option<OpencodeSession> {
+    if !hangar_opencode::client::valid_id("ses_", session) { return None; }
+    let directory = home.join(".hangar/opencode-sessions");
+    let find = |conversation: &str| {
+        std::fs::read_dir(&directory).ok()?.flatten()
+            .filter(|entry| entry.path().extension().and_then(|ext| ext.to_str()) == Some("json"))
+            .find_map(|entry| {
+                let raw = std::fs::read_to_string(entry.path()).ok()?;
+                let value: Value = serde_json::from_str(&raw).ok()?;
+                (value["conversation_id"].as_str() == Some(conversation)).then_some(())?;
+                let name = value["name"].as_str().filter(|text| !text.is_empty())?.to_owned();
+                let key = value["key"].as_str().filter(|text| !text.is_empty())?.to_owned();
+                Some(OpencodeSession { name, key, jev: value["jev"].as_bool() == Some(true) })
+            })
+    };
+    if let Some(found) = find(session) { return Some(found); }
+    let transcripts = home.join(".hangar/opencode-transcripts");
+    std::fs::read_dir(&transcripts).ok()?.flatten().find_map(|entry| {
+        let path = entry.path();
+        if !path.is_dir() || !path.join("subagents").join(format!("agent-{session}.jsonl")).is_file() { return None; }
+        find(entry.file_name().to_str()?)
+    })
+}
+
 /// `~/.hangar/session-specs/<chave>.json`, que o Rust grava ao abrir (32 hex).
 fn record_exists(home: &Path, key: &str) -> bool {
     crate::session_open::record::path(home, key).is_ok_and(|path| path.is_file())
@@ -258,6 +288,24 @@ mod tests {
         }
         assert!(!voice_signature_valid(sign("", "0a1b").as_bytes(), ""), "sem segredo nenhuma assinatura vale");
         assert!(!voice_signature_valid(b"\xf1.\xff", "s3"));
+    }
+
+    #[test]
+    fn opencode_session_meta_resolves_the_root_and_its_subagent() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let sessions = home.join(".hangar/opencode-sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::write(sessions.join("k1.json"), r#"{"name":"minha","key":"k1","conversation_id":"ses_raiz","jev":true}"#).unwrap();
+        std::fs::write(sessions.join("outra.json"), r#"{"name":"outra","key":"k2","conversation_id":"ses_outra"}"#).unwrap();
+        assert_eq!(by_opencode(home, "ses_raiz"), Some(OpencodeSession { name: "minha".into(), key: "k1".into(), jev: true }));
+        assert_eq!(by_opencode(home, "ses_outra"), Some(OpencodeSession { name: "outra".into(), key: "k2".into(), jev: false }));
+        assert_eq!(by_opencode(home, "ses_nao_existe"), None);
+        assert_eq!(by_opencode(home, "../k1"), None);
+        let child = home.join(".hangar/opencode-transcripts/ses_raiz/subagents/agent-ses_filha.jsonl");
+        std::fs::create_dir_all(child.parent().unwrap()).unwrap();
+        std::fs::write(&child, "{}\n").unwrap();
+        assert_eq!(by_opencode(home, "ses_filha"), Some(OpencodeSession { name: "minha".into(), key: "k1".into(), jev: true }));
     }
 
     proptest::proptest! {

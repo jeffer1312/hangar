@@ -645,6 +645,30 @@ fn archive_rows_carry_the_head_and_the_last_message() {
 }
 
 #[test]
+fn cwd_activity_counts_conversations_a_person_wrote_in() {
+    let env = Env::small(quiet());
+    let path = env.write(SID, &[line("oi", "u1", "user"), line("feito", "a1", "assistant")], false);
+    set_mtime(&path, T0);
+    env.write("22222222-2222-4222-8222-222222222222", &[line("sem pessoa", "a2", "assistant")], false);
+    env.index.update().unwrap();
+    assert_eq!(env.index.cwd_activity(), [("/home/u/proj".to_owned(), T0 as f64)]);
+}
+
+#[test]
+fn codex_subagents_do_not_count_as_conversations() {
+    let env = Env::agents(quiet());
+    let dir = env.home().join(CODEX_B).parent().unwrap().to_owned();
+    for (n, source) in [json!("cli"), json!({"subagent": {"thread_spawn": {"parent_thread_id": "x"}}})].into_iter().enumerate() {
+        let sid = format!("01a0f000-0000-7000-8000-00000000000{n}");
+        let meta = json!({"type": "session_meta", "payload": {"id": sid, "cwd": "/tmp/uso-codex", "source": source}});
+        let user = json!({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "oi"}]}});
+        fs::write(dir.join(format!("rollout-2026-10-31T10-00-00-{sid}.jsonl")), format!("{meta}\n{user}\n")).unwrap();
+    }
+    env.index.update().unwrap();
+    assert_eq!(env.index.cwd_activity().iter().filter(|(cwd, _)| cwd == "/tmp/uso-codex").count(), 1);
+}
+
+#[test]
 fn a_linked_child_preview_is_the_request_not_the_child_line() {
     // A linha que abre o prompt de toda filha ligada sai do resumo, que vira título na Busca e no Arquivo.
     let env = Env::small(quiet());

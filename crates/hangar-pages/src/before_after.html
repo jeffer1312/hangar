@@ -1,0 +1,55 @@
+<style>
+.ba{margin:0 0 28px}.ba:last-child{margin-bottom:0}
+.ba-top{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin-bottom:10px}
+.ba-top h3{flex:1;min-width:0;margin:0;font-size:15px;font-weight:600;overflow-wrap:anywhere}
+.ba-modes{display:inline-flex;padding:3px;border-radius:var(--radius);background:var(--muted)}
+.ba-modes button{border:0;padding:5px 12px;border-radius:calc(var(--radius) - 3px);background:none;color:var(--muted-foreground);font:inherit;font-size:13px;cursor:pointer}
+.ba-modes button[aria-pressed=true]{background:var(--background);color:var(--foreground)}
+.ba-modes button:focus-visible{outline:2px solid var(--ring)}
+.ba-stage{--at:50%;position:relative;display:grid;margin:0 auto;cursor:ew-resize;touch-action:pan-y;user-select:none;-webkit-user-select:none;border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}
+.ba-stage figure{grid-area:1/1;margin:0;background:var(--card)}
+.ba-stage img{-webkit-user-drag:none;display:block;width:100%;height:auto}
+.ba-stage figcaption{position:absolute;top:10px;padding:3px 10px;border-radius:999px;background:rgba(0,0,0,.72);color:#fff;font-size:12px;font-weight:600;pointer-events:none}
+.ba-before figcaption{left:10px}.ba-after figcaption{right:10px}
+.ba-stage .ba-before{z-index:1;clip-path:inset(0 calc(100% - var(--at)) 0 0)}
+.ba-line{position:absolute;z-index:2;top:0;bottom:0;left:var(--at);width:2px;margin-left:-1px;background:#fff;box-shadow:0 0 0 1px rgba(0,0,0,.45);pointer-events:none}
+.ba-line:after{content:"\2194";position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);display:grid;place-items:center;width:34px;height:34px;border-radius:50%;background:#fff;color:#111;font-size:18px;box-shadow:0 1px 6px rgba(0,0,0,.5)}
+.ba-stage input{position:absolute;z-index:3;inset:0;width:100%;height:100%;margin:0;opacity:0;pointer-events:none}
+.ba-stage:has(input:focus-visible){outline:2px solid var(--ring)}
+.ba.side .ba-stage{grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:12px;border:0;border-radius:0;overflow:visible;max-width:none!important;cursor:auto;touch-action:auto}
+.ba.side .ba-stage figure{grid-area:auto;position:relative;clip-path:none;border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}
+.ba.side .ba-after figcaption{right:auto;left:10px}
+.ba.side .ba-line,.ba.side input{display:none}
+</style>
+{{SCREENS}}
+<script>
+(() => {
+  const english = navigator.language.toLowerCase().startsWith('en');
+  const words = english ? ['Before', 'After', 'Curtain', 'Side by side', 'Drag to compare'] : ['Antes', 'Depois', 'Cortina', 'Lado a lado', 'Arraste para comparar'];
+  document.querySelectorAll('[data-word]').forEach(el => { el.textContent = words[el.dataset.word]; });
+  document.querySelectorAll('.ba').forEach(screen => {
+    const stage = screen.querySelector('.ba-stage'), range = screen.querySelector('input'), images = [...screen.querySelectorAll('img')];
+    range.setAttribute('aria-label', words[4]);
+    images[0].alt = words[0]; images[1].alt = words[1];
+    const show = () => stage.style.setProperty('--at', range.value + '%');
+    range.addEventListener('input', show);
+    // O iPhone só arrasta um range pela bolinha: o palco inteiro arrasta, e o range fica para o teclado.
+    let dragging = false;
+    const drag = e => { const box = stage.getBoundingClientRect(); range.value = (e.clientX - box.left) / box.width * 100; show(); };
+    stage.addEventListener('pointerdown', e => {
+      if (e.button || screen.classList.contains('side')) return;
+      dragging = true; stage.setPointerCapture(e.pointerId); drag(e); e.preventDefault();
+    });
+    stage.addEventListener('pointermove', e => { if (dragging) drag(e); });
+    ['pointerup', 'pointercancel'].forEach(end => stage.addEventListener(end, () => { dragging = false; }));
+    // Print pequeno não estica além do tamanho dele.
+    const fit = () => { const wide = Math.max(...images.map(i => i.naturalWidth)); if (wide) stage.style.maxWidth = wide + 'px'; };
+    images.forEach(i => i.addEventListener('load', fit)); fit();
+    const modes = [...screen.querySelectorAll('button')];
+    modes.forEach((mode, at) => mode.addEventListener('click', () => {
+      screen.classList.toggle('side', at === 1);
+      modes.forEach(other => other.setAttribute('aria-pressed', other === mode));
+    }));
+  });
+})();
+</script>

@@ -57,6 +57,9 @@ pub struct Library {
 static SHARED: Mutex<Option<Arc<Library>>> = Mutex::new(None);
 
 impl Library {
+    /// Há libmpv nesta máquina. Carrega na primeira pergunta, e o player aproveita a mesma.
+    pub fn available() -> bool { Self::shared().is_ok() }
+
     pub fn shared() -> Result<Arc<Library>, VideoError> {
         let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(lib) = shared.as_ref() { return Ok(lib.clone()); }

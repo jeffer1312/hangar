@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
-import { accountEmail, addMachine, approveAccountDevice, askHelp, changeAccountPassword, changeEmail, confirmEmail, confirmPasswordReset, deleteAccount, deviceStatus,
-  endAccountSessions, listAccountDevices, listMachines, lookupName, registerDevice, removeAccountMachine, requestPasswordReset, revokeAccountDevice, signIn,
+import { accountEmail, addMachine, approveAccountDevice, askHelp, changeAccountPassword, changeEmail, confirmEmail, confirmLoginCode, confirmPasswordReset, deleteAccount, denyAccountDevice, deviceStatus,
+  endAccountSessions, finishAppleLink, finishAppleLogin, finishGoogleLink, finishGoogleLogin, listAccountDevices, listMachines, lookupName, registerDevice, removeAccountMachine, requestLoginCode, requestPasswordReset, revokeAccountDevice, setRequireApproval, signIn, startAppleDeletion, startAppleLink, startAppleLogin, startGoogleLink, startGoogleLogin, unlinkApple, unlinkGoogle,
   openMachineEvents, parseMachineOnline, signInAnywhere, signUp, upgradeToDevice, type AccountSession, type ConnectMachine } from './connectAccount';
 import { installCode } from './installCode';
 import { _resetRotasForTests } from './rota';
@@ -351,7 +351,7 @@ describe('aparelho da conta', () => {
 
   it('registra o aparelho com a sessão da conta', async () => {
     const calls = network(() => json({ device_id: 'ad1', device_secret: 'ad-secret', status: 'pending' }, 201));
-    expect(await registerDevice(session, 'iPhone', 'install-1')).toEqual({ id: 'ad1', secret: 'ad-secret' });
+    expect(await registerDevice(session, 'iPhone', 'install-1')).toEqual({ device: { id: 'ad1', secret: 'ad-secret' }, status: 'pending' });
     expect(calls.map((call) => `${call.method} ${call.url.href} ${call.auth}`)).toEqual([`POST ${SERVICE}/v1/devices Bearer account-token`]);
     expect(calls[0].body).toEqual({ name: 'iPhone', install_id: 'install-1' });
     await registerDevice(session, 'iPhone');
@@ -363,6 +363,93 @@ describe('aparelho da conta', () => {
       network(() => json(body, 201));
       await expect(registerDevice(session, 'iPhone')).rejects.toMatchObject({ code: 'connect_response_invalid' });
     });
+
+  it('quem provou o e-mail já entra liberado', async () => {
+    network(() => json({ device_id: 'ad1', device_secret: 'ad-secret', status: 'approved' }, 201));
+    expect((await registerDevice(session, 'iPhone')).status).toBe('approved');
+  });
+
+  it('entra pelo código do e-mail e pelo Google', async () => {
+    const calls = network((url) => (url.pathname === '/v1/login/email' ? json({ request_id: 'r1' })
+      : url.pathname === '/v1/login/google' ? json({ url: 'https://accounts.google.com/o/oauth2/v2/auth?state=s' })
+        : json({ token: 't', name: 'c1', created: true })));
+    expect(await requestLoginCode(SERVICE, 'ana@casa.dev')).toBe('r1');
+    const entered = { account: { serviceUrl: SERVICE, token: 't', name: 'c1' }, name: 'c1', created: true };
+    expect(await confirmLoginCode(SERVICE, 'r1', 'ana@casa.dev', '123456')).toEqual(entered);
+    expect(calls[1].body).toEqual({ request_id: 'r1', email: 'ana@casa.dev', code: '123456' });
+    expect(await startGoogleLogin(SERVICE, 'c', 'hangar://connect-login')).toContain('state=s');
+    expect(await finishGoogleLogin(SERVICE, 'k', 'v')).toEqual(entered);
+    network(() => json({ error: 'x', reason: null }, 401));
+    await expect(confirmLoginCode(SERVICE, 'r1', 'ana@casa.dev', '000000')).rejects.toMatchObject({ code: 'connect_code_mismatch' });
+  });
+
+  it('só abre endereço do próprio Google', async () => {
+    network(() => json({ url: 'https://accounts.google.com.evil.example/' }));
+    await expect(startGoogleLogin(SERVICE, 'c', 'r')).rejects.toMatchObject({ code: 'connect_response_invalid' });
+  });
+
+  it('vincula e desvincula o Google com a credencial do aparelho', async () => {
+    const settings = { require_approval: false, has_password: true, google_available: true, google: { email: 'ana@gmail.com', removable: true },
+      apple_available: false, apple: null };
+    const answers: unknown[] = [{ url: 'https://accounts.google.com/o/oauth2/v2/auth?state=s' }, settings, { taken: 'bia@gmail.com' }, { ...settings, google: null }];
+    const calls = network(() => json(answers.shift()));
+    expect(await startGoogleLink(released, 'c', 'hangar://connect-login')).toContain('state=s');
+    expect(await finishGoogleLink(released, 'k', 'v')).toEqual({ settings });
+    expect(await finishGoogleLink(released, 'k', 'v')).toEqual({ taken: 'bia@gmail.com' });
+    expect((await unlinkGoogle(released)).google).toBeNull();
+    expect(calls.map((call) => `${call.method} ${call.url.pathname}`)).toEqual(['POST /v1/accounts/google', 'POST /v1/accounts/google/finish',
+      'POST /v1/accounts/google/finish', 'DELETE /v1/accounts/google']);
+    expect(calls.map(credential)).toEqual(Array(4).fill(['Bearer account-token', 'ad1', 'ad-secret']));
+  });
+
+  const proof = { identityToken: 'id-token', authorizationCode: 'auth-code' };
+  const proofBody = { identity_token: 'id-token', authorization_code: 'auth-code' };
+
+  it('entra pela Apple com o nonce do serviço', async () => {
+    const calls = network((url) => (url.pathname === '/v1/login/apple' ? json({ nonce: 'n1' }) : json({ token: 't', name: 'c1', created: true })));
+    expect(await startAppleLogin(SERVICE)).toBe('n1');
+    expect(await finishAppleLogin(SERVICE, proof)).toEqual({ account: { serviceUrl: SERVICE, token: 't', name: 'c1' }, name: 'c1', created: true });
+    expect(calls.map((call) => [call.method, call.url.pathname, call.body])).toEqual([['POST', '/v1/login/apple', {}], ['POST', '/v1/login/apple/finish', proofBody]]);
+    network(() => json({}));
+    await expect(startAppleLogin(SERVICE)).rejects.toMatchObject({ code: 'connect_response_invalid' });
+  });
+
+  it.each([[503, 'apple_unavailable'], [409, 'apple_email_has_account']])('recusa %i da Apple sai com o código do motivo', async (status, reason) => {
+    network(() => json({ error: 'x', reason }, status));
+    await expect(finishAppleLogin(SERVICE, proof)).rejects.toMatchObject({ code: `connect_${reason}`, status });
+  });
+
+  it('vincula e desvincula a Apple com a credencial do aparelho', async () => {
+    const settings = { require_approval: false, has_password: true, google_available: true, google: null, apple_available: true,
+      apple: { email: 'ana@icloud.com', removable: true } };
+    const answers: unknown[] = [{ nonce: 'n1' }, settings, { taken: 'bia@icloud.com' }, { ...settings, apple: null }];
+    const calls = network(() => json(answers.shift()));
+    expect(await startAppleLink(released)).toBe('n1');
+    expect(await finishAppleLink(released, proof)).toEqual({ settings });
+    expect(await finishAppleLink(released, proof)).toEqual({ taken: 'bia@icloud.com' });
+    expect((await unlinkApple(released)).apple).toBeNull();
+    expect(calls.map((call) => `${call.method} ${call.url.pathname}`)).toEqual(['POST /v1/accounts/apple', 'POST /v1/accounts/apple/finish',
+      'POST /v1/accounts/apple/finish', 'DELETE /v1/accounts/apple']);
+    expect(calls[1].body).toEqual(proofBody);
+    expect(calls.map(credential)).toEqual(Array(4).fill(['Bearer account-token', 'ad1', 'ad-secret']));
+  });
+
+  it('exclui pela Apple a conta que só entra por ela', async () => {
+    const calls = network((url) => (url.pathname === '/v1/accounts/deletion-apple' ? json({ nonce: 'n1' }) : new Response(null, { status: 204 })));
+    expect(await startAppleDeletion(session)).toBe('n1');
+    await deleteAccount(session, { apple: proof });
+    expect(calls.map((call) => [call.method, call.url.pathname, call.auth, call.body])).toEqual([
+      ['POST', '/v1/accounts/deletion-apple', 'Bearer account-token', {}], ['DELETE', '/v1/accounts', 'Bearer account-token', { apple: proofBody }]]);
+  });
+
+  it('exige aprovação e recusa quem entrou com a credencial do aparelho', async () => {
+    const calls = network((url) => (url.pathname.endsWith('/settings') ? json({ require_approval: true, has_password: false }) : new Response(null, { status: 204 })));
+    expect(await setRequireApproval(released, true)).toEqual({ require_approval: true, has_password: false, google_available: false, google: null,
+      apple_available: false, apple: null });
+    await denyAccountDevice(released, 'a/b');
+    expect(calls.map((call) => `${call.method} ${call.url.pathname}`)).toEqual(['PUT /v1/accounts/settings', 'POST /v1/devices/a%2Fb/deny']);
+    expect(calls.map(credential)).toEqual([['Bearer account-token', 'ad1', 'ad-secret'], ['Bearer account-token', 'ad1', 'ad-secret']]);
+  });
 
   it('consulta o próprio status com a credencial do aparelho', async () => {
     const calls = network(() => json({ status: 'approved' }));

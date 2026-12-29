@@ -71,7 +71,7 @@ pub(super) async fn run(
         let raw_out=stdout.clone();let raw_err=stderr.clone();
         let _=tokio::task::spawn_blocking(move ||diagnose(&env,&codex,&args,code,&raw_out,&raw_err)).await;
     }
-    if !status.success() {return Err(Failure {message:format!("O comando do Codex falhou (código {code})."),stderr:tail});}
+    if !status.success() {return Err(Failure {message:format!("O comando do Codex falhou (código {code})."),stderr:tail,refused:true});}
     let mut value=parsed.map_err(|_|Failure::from("O comando do Codex não retornou JSON válido.".to_owned()))?;
     if !value.is_object() {return Err("O comando do Codex retornou um resultado inválido.".to_owned().into());}
     Ok(value.take())

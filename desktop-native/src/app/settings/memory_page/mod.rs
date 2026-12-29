@@ -309,6 +309,7 @@ impl Hangar {
             Field::Hour => (MemoryTab::Dream, "memory_page_dream_hour"),
             Field::MonthCap => (MemoryTab::Spend, "memory_page_dream_month_cap"),
             Field::ProjectCap => (MemoryTab::Spend, "memory_page_dream_project_cap"),
+            Field::Rounds => (MemoryTab::Spend, "memory_page_dream_rounds_night"),
             Field::Key => (MemoryTab::Spend, "memory_page_dream_key"),
         };
         if self.settings_ui.memory_page.tab == tab { return; }

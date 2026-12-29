@@ -350,6 +350,7 @@ impl Receiver for ServerReceiver {
         if cloned.leftover.is_some() {
             self.0.diag.report("rust.machine_move_clone_leftover", "", "placement_clone_tmp_left", "pasta temporária do clone ficou no disco");
         }
+        if cloned.result.is_ok() { hangar_workspace::worktrees::discovery_changed(); }
         cloned.result.map_err(|r| OpenError::new(r.status, r.code, r.msg).with_params(r.params))
     }
 

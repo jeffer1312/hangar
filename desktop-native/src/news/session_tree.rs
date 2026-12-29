@@ -22,9 +22,9 @@ fn until_next_step(t: f32) -> f32 { [ASK, ANSWER, CYCLE].into_iter().filter(|b| 
 fn row_top(i: usize) -> f32 { HEAD + SLOT * i as f32 }
 
 fn header() -> Div {
-    div().h(px(36.)).pt(px(12.)).pb(px(5.)).px(px(8.)).flex().items_center().gap(px(9.)).text_size(px(13.)).line_height(px(20.))
+    div().h(px(36.)).pt(px(12.)).pb(px(5.)).flex().items_center().gap(px(12.)).text_size(px(12.)).line_height(px(20.))
         .child(chrome::fold_triangle(1.))
-        .child(div().flex_shrink_0().font_weight(FontWeight::MEDIUM).text_color(theme::accent_text()).child(CODE))
+        .child(div().flex_shrink_0().font_weight(FontWeight::MEDIUM).text_color(theme::muted()).child(CODE))
         .child(div().min_w_0().truncate().text_color(theme::muted()).child(tr_shared("news_linked_sample_parent", &[])))
 }
 
@@ -38,12 +38,11 @@ fn row(i: usize, asking: bool) -> Stateful<Div> {
     };
     let names = ["news_linked_sample_parent", "news_linked_sample_child_tests", "news_linked_sample_child_docs"];
     let look = chrome::AvatarLook::new(if i == ASKS { "codex" } else { "claude" }, None, state, false).calm(theme::background(), 1., false);
-    let color = if state == "idle" { theme::muted() } else { theme::text() };
     let el = app::session_row_frame(SharedString::from(format!("news-tree-row-{i}")), false).items_start()
         .child(chrome::session_avatar(&look, 20., None))
         .child(app::session_row_text()
-            .child(app::session_row_name(tr_shared(names[i], &[])).text_color(color))
-            .child(app::session_row_summary(sub, if asks { theme::waiting() } else { theme::faint() }, 1)));
+            .child(app::list_session_name(tr_shared(names[i], &[]), false))
+            .child(app::session_row_summary(sub, if asks { theme::waiting() } else { theme::muted() }, 1)));
     app::group_edge(el, GroupLines::Tree, i == names.len() - 1, None, false)
 }
 

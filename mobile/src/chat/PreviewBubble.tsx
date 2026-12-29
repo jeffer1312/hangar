@@ -40,7 +40,7 @@ export function PreviewBubble({ text, md, streaming = true }: Props) {
   const todo = useMemo(() => splitTodoBlock(text), [text]);
   const prose = todo ? todo.rest : text;
   // prévia distinguível da bolha commitada: texto secondary
-  const mdStyle = useMemo(() => mkMutedMarkdownStyle(theme), [theme]);
+  const mdStyle = useMemo(() => mkMutedMarkdownStyle(theme, true), [theme]);
 
   return (
     <View style={styles.wrap}>

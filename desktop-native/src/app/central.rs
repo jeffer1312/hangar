@@ -4,6 +4,7 @@
 mod bento;
 mod blocks;
 mod clock;
+mod map_card;
 mod shortcuts;
 mod sparkline;
 mod composer_glow;
@@ -29,9 +30,9 @@ use hangar_api::central::{
 };
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use tunnel_logo::{TunnelLogo, TunnelLook};
+use tunnel_logo::TunnelLook;
 
-/// Peças reutilizadas pelas animações de novidade (`src/news/central_*.rs`).
+/// Peças da Central usadas fora dela: nas animações de novidade (`src/news/central_*.rs`) e no que `panes.rs` pinta por fora da área.
 pub(crate) mod parts {
     pub(crate) use super::blocks::{hud_button, render_blocks};
     pub(crate) use super::composer_glow::{ComposerGlow, GlowLook};
@@ -45,12 +46,13 @@ const USAGE_TTL: Duration = Duration::from_secs(60);
 /// Intervalo mínimo entre revalidações automáticas dos widgets remotos com a Central aberta.
 const REMOTE_MIN_REFRESH: Duration = Duration::from_secs(45);
 
-const DEFAULT_WIDGET_ORDER: [&str; 14] = [
+const DEFAULT_WIDGET_ORDER: [&str; 15] = [
     "quotas",
     "machine",
     "attention-inbox",
     "usage",
     "usage-breakdown",
+    "memory-map",
     "git-worktrees",
     "docker-ports",
     "ci-pipelines",
@@ -206,6 +208,8 @@ impl From<&CentralWidgetsResponse> for CentralConfigReply {
 
 #[derive(Default)]
 pub(super) struct Central {
+    /// A rolagem da tela: diz se um cartão está à vista.
+    pub(super) scroll: ScrollHandle,
     catalog_open: bool,
     /// O campo de conversa já ganhou o foco nesta visita à Central.
     composer_focused: bool,
@@ -276,6 +280,7 @@ struct WeekUsage {
     cost: f64,
     sessions: f64,
     rate: Option<f64>,
+    through: NaiveDate,
     series: Vec<f64>,
     by_project: Vec<BreakdownRow>,
     by_source: Vec<BreakdownRow>,
@@ -359,6 +364,7 @@ impl WeekUsage {
             cost: report.totals.cost,
             sessions: report.totals.sessions,
             rate: report.usd_brl,
+            through: today,
             series,
             by_project,
             by_source,
@@ -396,6 +402,7 @@ impl Hangar {
         if self.worktrees.view.is_some() { self.close_worktrees(window, cx); }
         if self.reviews.view.is_some() { self.close_reviews(window, cx); }
         self.close_night(window, cx);
+        self.close_memory_map(window, cx);
         if self.mission.open { self.close_mission(window, cx); }
         self.go_home(window, cx);
     }
@@ -408,14 +415,14 @@ impl Hangar {
     /// O logo do túnel no começo do campo de conversa da Central, no mesmo estado do logo grande.
     pub(super) fn central_composer_logo(&self) -> Option<AnyElement> {
         let look = self.central.composer_look?;
-        Some(div().flex_shrink_0().size(px(26.)).mt(px(-1.)).child(TunnelLogo::new("central-composer-logo", 26., 26., look)).into_any_element())
+        Some(div().mt(px(-1.)).child(self.tunnel_slot("central-composer-logo", 26., 26., look)).into_any_element())
     }
 
     /// Os pontinhos da borda do campo de conversa da Central, que acendem conforme o texto cresce.
     pub(super) fn central_composer_glow(&self, chars: usize, focused: bool) -> Option<AnyElement> {
         let look = self.central.composer_look?;
         let glow = composer_glow::GlowLook { base: look.color, warm: theme::warning(), chars, focused, paused: look.paused };
-        Some(composer_glow::ComposerGlow::new("central-composer-glow", glow).into_any_element())
+        Some(self.glow_slot("central-composer-glow", glow))
     }
 
     fn central_opened(&mut self, cx: &mut Context<Self>) {
@@ -473,6 +480,8 @@ impl Hangar {
             self.central.scheduled_loaded_conn = Some(self.connection);
             self.scheduled_opened(cx);
         }
+        // O catálogo só lista o mapa depois que o servidor mostra que o conhece, mesmo com o cartão desligado.
+        if self.central.catalog_open || self.widget_visible("memory-map", widgets) { self.memory_map_wanted(cx); }
         let wanted_remote = self.current_remote_widget_ids(widgets, cx);
         let sig = wanted_remote.join(",");
         let remote_stale = self.central.remote_refreshed_at.is_some_and(|at| at.elapsed() >= REMOTE_MIN_REFRESH);
@@ -1562,8 +1571,11 @@ impl Hangar {
     fn move_central_widget(&mut self, id: &str, delta: isize, cx: &mut Context<Self>) {
         let mut order = self.current_widget_order();
         let v39_ok = self.central_v39_supported(cx);
-        let visible_in_catalog = |wid: &str| {
-            v39_ok || !matches!(wid, "git-worktrees" | "docker-ports" | "ci-pipelines")
+        let map_ok = self.memory_map_offered();
+        let visible_in_catalog = |wid: &str| match wid {
+            "git-worktrees" | "docker-ports" | "ci-pipelines" => v39_ok,
+            "memory-map" => map_ok,
+            _ => true,
         };
         let Some(pos) = order.iter().position(|x| x == id) else { return };
         let step: isize = if delta < 0 { -1 } else if delta > 0 { 1 } else { return };
@@ -1672,6 +1684,7 @@ impl Hangar {
                 "github-activity" => next.central_widgets.github_activity = !next.central_widgets.github_activity,
                 "gitlab-activity" => next.central_widgets.gitlab_activity = !next.central_widgets.gitlab_activity,
                 "kubernetes" => next.central_widgets.kubernetes = !next.central_widgets.kubernetes,
+                "memory-map" => next.central_widgets.memory_map = !next.central_widgets.memory_map,
                 _ => return,
             }
             self.apply_appearance(next, true, cx);
@@ -1784,7 +1797,8 @@ impl Hangar {
         let tabs_h = if app_look.navigation.tabs() { session_tabs::bar_height() } else { 0. };
         let min_stage_h = (viewport_h - top_h - tabs_h - pad_y * 2.).max(440.);
         let inner_w = (avail_w - pad_x * 2.).max(280.);
-        let grid_cols = bento::effective_columns(inner_w, self.current_grid_columns());
+        let preferred_cols = self.current_grid_columns();
+        let grid_cols = bento::effective_columns(inner_w, preferred_cols);
 
         let widgets = app_look.central_widgets;
         let (machines, live_sessions) = self.collect_fleet(cx);
@@ -1818,7 +1832,7 @@ impl Hangar {
         }
         self.central.composer_look = Some(tunnel_look);
         let composer = self.render_central_new_chat(window, cx);
-        let hero = self.render_central_hero(avail_w, tunnel_look, state_text, online_count, machines.len(), voice_live, app_look.central_motion_paused, composer, cx);
+        let hero = self.render_central_hero(inner_w, tunnel_look, state_text, online_count, machines.len(), voice_live, app_look.central_motion_paused, composer, cx);
         let profile_bar = bento_supported.then(|| self.render_central_profile_bar(grid_cols, cx));
         let legacy_error = (!bento_supported)
             .then(|| self.central_notice())
@@ -1844,6 +1858,11 @@ impl Hangar {
                 .cloned()
         };
 
+        let mut spans = self.current_widget_spans();
+        if let Some(drag) = &self.central.resize_drag && drag.preview_span != drag.start_span {
+            spans.insert(drag.id.clone(), drag.preview_span);
+        }
+        let span = |id: &str| spans.get(id).copied().unwrap_or_else(|| bento::default_span(id));
         let mut visible_items: Vec<(String, WidgetSpan)> = Vec::new();
         for id in &order {
             let show = match id.as_str() {
@@ -1853,6 +1872,7 @@ impl Hangar {
                 "git-worktrees" | "docker-ports" | "ci-pipelines" => {
                     v39_supported && self.widget_visible(id, widgets)
                 }
+                "memory-map" => self.memory_map_offered() && self.widget_visible(id, widgets),
                 plugin_id if plugin_id.starts_with("connector:") => {
                     self.widget_visible(plugin_id, widgets)
                         && remote_resp
@@ -1862,7 +1882,7 @@ impl Hangar {
                 _ => false,
             };
             if show {
-                visible_items.push((id.clone(), self.span_for_widget(id)));
+                visible_items.push((id.clone(), span(id)));
             }
         }
         let visible_ids: Vec<String> = visible_items.iter().map(|(id, _)| id.clone()).collect();
@@ -1880,33 +1900,35 @@ impl Hangar {
                 .child(tr("central_all_hidden"))
                 .into_any_element()
         } else {
-            let layout = bento::pack_bento(
-                &visible_items,
-                grid_cols,
-                inner_w,
-                bento::ROW_HEIGHT,
-                bento::GRID_GAP,
-            );
+            let mut inbox = visible_ids.iter().any(|id| id == "attention-inbox")
+                .then(|| self.render_central_attention_inbox(&live_sessions, cx));
+            let pending = inbox.as_ref().map_or(0, |(count, _)| *count);
+            let automatic = preferred_cols == 0;
+            // Na grade automática, reserve o cabeçalho, a faixa de perfis e os três intervalos entre linhas.
+            let row_h = if automatic && grid_cols == 6 {
+                ((min_stage_h - 210. - bento::GRID_GAP * 3.) / 4.).clamp(146., bento::ROW_HEIGHT)
+            } else {
+                bento::ROW_HEIGHT
+            };
+            let arrange = |items: &[(String, WidgetSpan)]| {
+                let mut layout = bento::pack_bento(items, grid_cols, inner_w, row_h, bento::GRID_GAP);
+                if automatic { bento::balance_pairs(&mut layout, pending, &spans); }
+                layout
+            };
+            let layout = arrange(&visible_items);
             // Prévia visual da célula resultante durante o arraste de um cartão sobre outro.
             let drop_preview_card = if cx.has_active_drag()
                 && let (Some(dragged), Some(target)) =
                     (self.central.dragged_id.as_deref(), self.central.drag_over_id.as_deref())
             {
-                let spans = self.current_widget_spans();
                 bento::reorder_widget_in_bento(&order, &spans, &visible_ids, grid_cols, dragged, target)
                     .and_then(|next_order| {
                         let preview_items: Vec<(String, WidgetSpan)> = next_order
                             .iter()
                             .filter(|id| visible_ids.iter().any(|v| v == *id))
-                            .map(|id| (id.clone(), self.span_for_widget(id)))
+                            .map(|id| (id.clone(), span(id)))
                             .collect();
-                        let preview_layout = bento::pack_bento(
-                            &preview_items,
-                            grid_cols,
-                            inner_w,
-                            bento::ROW_HEIGHT,
-                            bento::GRID_GAP,
-                        );
+                        let preview_layout = arrange(&preview_items);
                         preview_layout.placed.into_iter().find(|c| c.id == dragged)
                     })
             } else {
@@ -1927,12 +1949,13 @@ impl Hangar {
                 };
                 let content = match card.id.as_str() {
                     "quotas" => self.render_central_quotas(cx),
-                    "machine" => self.render_central_machine(cx),
+                    "machine" => self.render_central_machine(card.width, cx),
                     "attention-inbox" => {
-                        self.render_central_attention_inbox(&live_sessions, cx)
+                        let Some((_, body)) = inbox.take() else { continue };
+                        body
                     }
-                    "usage" => self.render_central_usage(spark_h, cx),
-                    "usage-breakdown" => self.render_central_usage_breakdown(card.row_span, cx),
+                    "usage" => self.render_central_usage(spark_h, card.width, cx),
+                    "usage-breakdown" => self.render_central_usage_breakdown(card.row_span, card.width, cx),
                     "git-worktrees" => self.render_central_remote_card(
                         "git-worktrees",
                         &tr("central_widget_git_worktrees"),
@@ -1962,6 +1985,7 @@ impl Hangar {
                     ),
                     "fleet" => self.render_central_fleet(&machines, &live_sessions, card.row_span, cx),
                     "scheduled" => self.render_central_scheduled(window, card.row_span, cx),
+                    "memory-map" => self.render_central_memory_map(cx),
                     "github-trending" => self.render_central_remote_card(
                         "github-trending",
                         &tr("central_widget_github_trending"),
@@ -2072,6 +2096,7 @@ impl Hangar {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.central.scroll)
                     .px(px(pad_x))
                     .py(px(pad_y))
                     .child(
@@ -2266,10 +2291,9 @@ impl Hangar {
             .gap(px(6.))
             .child(
                 div()
-                    .font_family(theme::MONO)
-                    .text_size(px(10.))
-                    .text_color(theme::faint())
-                    .child(tr("central_profiles_label").to_uppercase()),
+                    .text_size(px(12.))
+                    .text_color(theme::muted())
+                    .child(tr("central_profiles_label")),
             );
 
         for (idx, profile) in profiles.iter().enumerate() {
@@ -2357,10 +2381,9 @@ impl Hangar {
             .gap(px(5.))
             .child(
                 div()
-                    .font_family(theme::MONO)
-                    .text_size(px(10.))
-                    .text_color(theme::faint())
-                    .child(format!("{} ({effective_cols})", tr("central_grid_columns").to_uppercase())),
+                    .text_size(px(12.))
+                    .text_color(theme::muted())
+                    .child(format!("{} ({effective_cols})", tr("central_grid_columns"))),
             )
             .children([(0u8, tr("central_grid_auto")), (4, "4".into()), (6, "6".into()), (8, "8".into())].into_iter().map(|(cols, label)| {
                 hud_button(
@@ -2444,9 +2467,9 @@ impl Hangar {
     ) -> AnyElement {
         let compact = avail_w < 860.;
         let (logo_w, logo_h) = if avail_w >= 1400. {
-            (152., 104.)
-        } else if avail_w >= 960. {
-            (138., 96.)
+            (100., 80.)
+        } else if !compact {
+            (88., 72.)
         } else {
             (116., 82.)
         };
@@ -2455,8 +2478,10 @@ impl Hangar {
 
         let identity = div()
             .flex()
-            .flex_col()
-            .gap(px(4.))
+            .flex_wrap()
+            .items_center()
+            .gap(px(14.))
+            .gap_y(px(4.))
             .child(
                 div()
                     .flex()
@@ -2555,11 +2580,11 @@ impl Hangar {
                 })),
             );
 
-        let logo = TunnelLogo::new("central-tunnel-logo-view", logo_w, logo_h, tunnel_look);
+        let logo = self.tunnel_slot("central-tunnel-logo-view", logo_w, logo_h, tunnel_look);
 
         // Âncora própria por fora: o compositor já registra a dele (`COMPOSER`) no quadro de dentro.
         let command_block = popup::anchor(
-            div().relative().w_full().when(!compact, |el| el.max_w(px(1040.))).pt(px(4.)),
+            div().relative().w_full(),
             crate::tour::anchors::CENTRAL_COMPOSER,
         )
         .child(composer);
@@ -2585,7 +2610,7 @@ impl Hangar {
                                 .flex_col()
                                 .items_end()
                                 .gap(px(6.))
-                                .child(clock::LiveClock::new("central-live-clock"))
+                                .child(clock::LiveClock::new(false))
                                 .child(controls),
                         ),
                 )
@@ -2596,11 +2621,11 @@ impl Hangar {
             // Três zonas de mesma altura (`logo_h`): portal à esquerda, identidade + barra de comando no centro
             // e relógio + controles ancorados topo-a-topo e base-a-base na direita.
             hud_card(Some(tunnel_look.color.opacity(0.68)), true)
-                .px(px(20.))
-                .py(px(16.))
+                .px(px(14.))
+                .py(px(12.))
                 .flex()
                 .items_stretch()
-                .gap(px(20.))
+                .gap(px(14.))
                 .child(
                     div()
                         .flex_shrink_0()
@@ -2608,7 +2633,6 @@ impl Hangar {
                         .items_center()
                         .child(logo),
                 )
-                .child(div().w(px(1.)).my(px(4.)).flex_shrink_0().bg(theme::border()))
                 .child(
                     div()
                         .flex_1()
@@ -2617,7 +2641,7 @@ impl Hangar {
                         .flex()
                         .flex_col()
                         .justify_between()
-                        .gap(px(12.))
+                        .gap(px(8.))
                         .child(identity)
                         .child(command_block),
                 )
@@ -2630,7 +2654,7 @@ impl Hangar {
                         .items_end()
                         .justify_between()
                         .gap(px(12.))
-                        .child(clock::LiveClock::new("central-live-clock"))
+                        .child(clock::LiveClock::new(true))
                         .child(controls),
                 )
                 .into_any_element()
@@ -2663,6 +2687,7 @@ impl Hangar {
                 "kubernetes" => Some((id.to_owned(), tr("central_widget_kubernetes"), tr("central_widget_kubernetes_hint"), visible)),
                 "fleet" => Some((id.to_owned(), tr("central_widget_fleet"), tr("central_widget_fleet_hint"), visible)),
                 "scheduled" => Some((id.to_owned(), tr("central_widget_scheduled"), tr("central_widget_scheduled_hint"), visible)),
+                "memory-map" if self.memory_map_offered() => Some((id.to_owned(), tr("memory_map_title"), tr("central_widget_memory_map_hint"), visible)),
                 plugin_id if plugin_id.starts_with("connector:") => plugin_snaps
                     .iter()
                     .find(|w| w.plugin && w.id == plugin_id)
@@ -2937,7 +2962,7 @@ impl Hangar {
         let refresh_id = snap.id.clone();
         let refresh_tip = tr("central_refresh_tip");
 
-        let mut controls = div().flex().items_center().gap(px(6.));
+        let mut controls = div().max_w_full().flex().flex_wrap().items_center().gap(px(6.));
         if snap.id == "github-trending" {
             let daily = self.current_trending_since() != "weekly";
             controls = controls
@@ -3255,12 +3280,12 @@ impl Hangar {
                     .flex()
                     .flex_col()
                     .justify_between()
-                    .gap(px(10.))
+                    .gap(px(8.))
                     .child(
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(10.))
+                            .gap(px(7.))
                             .children(accounts.into_iter().map(|acc| {
                                 let is_best = best_id.as_deref() == Some(acc.id.as_str()) && count > 1;
                                 render_quota_account_row(&acc, is_best)
@@ -3268,10 +3293,12 @@ impl Hangar {
                     )
                     .child(
                         div()
-                            .font_family(theme::MONO)
-                            .text_size(px(10.))
-                            .text_color(theme::faint())
-                            .child(tr("central_quotas_count").replace("{n}", &count.to_string())),
+                            .pt(px(6.)).border_t_1().border_color(theme::border())
+                            .flex().flex_wrap().gap(px(8.)).items_center()
+                            .text_size(px(11.)).text_color(theme::muted())
+                            .child(div().flex_1().child(tr("central_quotas_count").replace("{n}", &count.to_string())))
+                            .child(div().w(px(36.)).text_right().child(tr("central_quota_used")))
+                            .child(div().w(px(82.)).text_right().child(tr("central_quota_renews"))),
                     )
                     .into_any_element()
             }
@@ -3282,7 +3309,7 @@ impl Hangar {
             .into_any_element()
     }
 
-    fn render_central_machine(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_central_machine(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let header = widget_header_draggable(
             "machine",
             tr("central_widget_machine"),
@@ -3345,166 +3372,44 @@ impl Hangar {
                             .child(label)
                     }));
 
-                let disk_section = m.disk_pct.map(|pct| {
-                    let fill_pct = (pct.clamp(0., 100.) as f32) / 100.;
-                    let bar_color = quota_bar_color(pct);
-                    let mut details: Vec<String> = vec![
-                        tr("central_machine_free").replace("{size}", &m.disk_free),
-                    ];
-                    if let Some(hg) = &m.disk_hangar {
-                        details.push(format!("~/.hangar {hg}"));
-                    }
-                    if let Some(cache) = &m.disk_cache {
-                        details.push(format!("cache {cache}"));
-                    }
-                    div()
-                        .pt(px(10.))
-                        .border_t_1()
-                        .border_color(theme::border())
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.))
-                        .child(
-                            div()
-                                .flex()
-                                .items_baseline()
-                                .justify_between()
-                                .gap(px(8.))
-                                .font_family(theme::MONO)
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_baseline()
-                                        .gap(px(6.))
-                                        .child(div().text_size(px(10.5)).text_color(theme::faint()).child(tr("central_machine_disk").to_uppercase()))
-                                        .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(format!("{} / {}", m.disk_used, m.disk_total))),
-                                )
-                                .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(bar_color).child(format!("{}%", pct.round()))),
-                        )
-                        .child(
-                            div()
-                                .w_full()
-                                .h(px(6.))
-                                .rounded_full()
-                                .bg(theme::border().opacity(0.65))
-                                .overflow_hidden()
-                                .child(div().h_full().rounded_full().bg(bar_color).w(relative(fill_pct))),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap(px(10.))
-                                .font_family(theme::MONO)
-                                .text_size(px(10.))
-                                .text_color(theme::muted())
-                                .children(details.into_iter().map(|d| div().child(d))),
-                        )
-                        .when_some(m.tmp_pct, |el, tp| {
-                            let tmp_fill = (tp.clamp(0., 100.) as f32) / 100.;
-                            let tmp_color = quota_bar_color(tp);
-                            el.child(
-                                div()
-                                    .mt(px(2.))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.))
-                                    .font_family(theme::MONO)
-                                    .text_size(px(10.))
-                                    .text_color(theme::faint())
-                                    .child(tr("central_machine_tmp"))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .h(px(4.))
-                                            .rounded_full()
-                                            .bg(theme::border().opacity(0.65))
-                                            .overflow_hidden()
-                                            .child(div().h_full().rounded_full().bg(tmp_color).w(relative(tmp_fill))),
-                                    )
-                                    .child(div().text_color(theme::muted()).child(format!("{} / {} ({}%)", m.tmp_used, m.tmp_total, tp.round()))),
-                            )
-                        })
-                });
-
-                div()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .justify_between()
-                    .gap(px(14.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(12.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(16.))
-                                    .child(super::status::central_health_glyph(64., &m.ring_memory, &m.ring_cpu))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .flex()
-                                            .flex_col()
-                                            .gap(px(10.))
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .flex_col()
-                                                    .gap(px(4.))
-                                                    .child(
-                                                        div()
-                                                            .flex()
-                                                            .items_baseline()
-                                                            .justify_between()
-                                                            .gap(px(6.))
-                                                            .font_family(theme::MONO)
-                                                            .child(
-                                                                div()
-                                                                    .flex()
-                                                                    .items_baseline()
-                                                                    .gap(px(6.))
-                                                                    .child(div().text_size(px(10.)).text_color(theme::faint()).child(tr("central_machine_cpu")))
-                                                                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(m.cpu_value)),
-                                                            )
-                                                            .child(div().text_size(px(10.)).text_color(theme::muted()).child(m.cpu_total)),
-                                                    )
-                                                    .child(band_bar(m.cpu_bands)),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .flex_col()
-                                                    .gap(px(4.))
-                                                    .child(
-                                                        div()
-                                                            .flex()
-                                                            .items_baseline()
-                                                            .justify_between()
-                                                            .gap(px(6.))
-                                                            .font_family(theme::MONO)
-                                                            .child(
-                                                                div()
-                                                                    .flex()
-                                                                    .items_baseline()
-                                                                    .gap(px(6.))
-                                                                    .child(div().text_size(px(10.)).text_color(theme::faint()).child(tr("central_machine_memory")))
-                                                                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(m.mem_value)),
-                                                            )
-                                                            .child(div().text_size(px(10.)).text_color(theme::muted()).child(format!("{} {}", m.mem_note, m.mem_total))),
-                                                    )
-                                                    .child(band_bar(m.mem_bands)),
-                                            ),
-                                    ),
-                            )
-                            .child(legend),
-                    )
-                    .children(disk_section)
+                let wide = width >= 410.;
+                let metric = |label: String, value: String, capacity: String, color: Hsla, bar: Div, glyph: Option<Div>| {
+                    div().min_w_0().when(wide, |el| el.flex_1()).flex().flex_col().gap(px(4.))
+                        .p(px(9.)).rounded(px(8.)).bg(theme::inset()).border_1().border_color(theme::border())
+                        .child(div().flex().items_center().justify_between().min_h(px(16.))
+                            .text_xs().text_color(theme::muted()).child(label).children(glyph))
+                        .child(div().font_family(theme::MONO).font_weight(FontWeight::MEDIUM)
+                            .text_size(px(if width >= 440. { 21. } else { 17. })).text_color(color).child(value))
+                        .child(div().font_family(theme::MONO).text_size(px(10.5)).text_color(theme::muted()).child(capacity))
+                        .child(div().mt_auto().pt(px(4.)).child(bar))
+                };
+                let usage_bar = |pct: f64| {
+                    div().w_full().h(px(6.)).rounded_full().bg(theme::border().opacity(0.65)).overflow_hidden()
+                        .child(div().h_full().rounded_full().bg(quota_bar_color(pct)).w(relative((pct / 100.).clamp(0., 1.) as f32)))
+                };
+                let cpu = metric(tr("central_machine_cpu"), m.cpu_value, m.cpu_total, theme::text(), band_bar(m.cpu_bands),
+                    Some(super::status::central_health_glyph(18., &m.ring_memory, &m.ring_cpu)));
+                let memory = metric(tr("central_machine_memory"), m.mem_value, format!("{} {}", m.mem_note, m.mem_total),
+                    theme::text(), band_bar(m.mem_bands), None);
+                let disk = m.disk_pct.map(|pct| metric(tr("central_machine_disk"), format!("{}%", pct.round()),
+                    format!("{} / {}", m.disk_used, m.disk_total), quota_bar_color(pct), usage_bar(pct), None));
+                div().flex().flex_col().gap(px(9.))
+                    .child(div().flex().items_stretch().when(!wide, |el| el.flex_col()).gap(px(8.))
+                        .child(cpu).child(memory).children(disk))
+                    .child(legend)
+                    .when(m.disk_pct.is_some(), |el| el.child(
+                        div().pt(px(8.)).border_t_1().border_color(theme::border())
+                            .flex().flex_wrap().items_center().justify_between().gap(px(6.))
+                            .font_family(theme::MONO).text_size(px(11.)).text_color(theme::muted())
+                            .child(tr("central_machine_free").replace("{size}", &m.disk_free))
+                            .when_some(m.disk_hangar, |row, size| row.child(format!("~/.hangar {size}")))
+                            .when_some(m.disk_cache, |row, size| row.child(format!("cache {size}")))))
+                    .when_some(m.tmp_pct, |el, pct| el.child(
+                        div().flex().items_center().gap(px(8.))
+                            .font_family(theme::MONO).text_size(px(10.5)).text_color(theme::muted())
+                            .child(tr("central_machine_tmp"))
+                            .child(div().flex_1().min_w_0().child(usage_bar(pct)))
+                            .child(format!("{} / {} ({}%)", m.tmp_used, m.tmp_total, pct.round()))))
                     .into_any_element()
             }
         };
@@ -3514,7 +3419,7 @@ impl Hangar {
             .into_any_element()
     }
 
-    fn render_central_usage(&self, spark_h: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn render_central_usage(&self, spark_h: f32, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let header = widget_header_draggable(
             "usage",
             tr("central_widget_usage"),
@@ -3541,36 +3446,22 @@ impl Hangar {
                 Some(Ok(summary)) => {
                     let avg_day = if summary.series.is_empty() { 0. } else { summary.tokens / summary.series.len() as f64 };
                     let peak_day = summary.series.iter().copied().fold(0.0_f64, f64::max);
+                    let total = |label: String, value: String, color: Hsla| {
+                        div().min_w_0().flex().flex_col().gap(px(2.))
+                            .child(div().text_xs().text_color(theme::muted()).child(label))
+                            .child(div().font_family(theme::MONO).font_weight(FontWeight::MEDIUM)
+                                .text_size(px(if width >= 430. { 20. } else { 16. })).text_color(color).child(value))
+                    };
                     div()
                         .flex_1()
                         .flex()
                         .flex_col()
                         .justify_between()
                         .gap(px(12.))
-                        .child(
-                            div()
-                                .flex()
-                                .items_baseline()
-                                .justify_between()
-                                .gap(px(8.))
-                                .child(
-                                    div()
-                                        .font_family(theme::MONO)
-                                        .text_size(px(26.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme::text())
-                                        .child(tok(summary.tokens)),
-                                )
-                                .child(
-                                    div()
-                                        .font_family(theme::MONO)
-                                        .text_size(px(13.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(theme::accent_text())
-                                        .child(money2(summary.cost, summary.rate)),
-                                ),
-                        )
-                        .child(sparkline::sparkline(summary.series.clone(), theme::accent(), spark_h))
+                        .child(div().flex().flex_wrap().justify_between().items_start().gap(px(10.))
+                            .child(total(tr("central_tokens"), tok(summary.tokens), theme::text()))
+                            .child(total(tr_shared("uso_custo", &[]), money2(summary.cost, summary.rate), theme::accent_text())))
+                        .child(usage_trend(summary, spark_h, width, peak_day))
                         .child(
                             div()
                                 .pt(px(6.))
@@ -3614,7 +3505,7 @@ impl Hangar {
         &self,
         live_sessions: &[(String, SessionInfo)],
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> (usize, AnyElement) {
         struct AttentionItem {
             is_review: bool,
             target: sidebar::Target,
@@ -3759,17 +3650,17 @@ impl Hangar {
 
         let list_area = if shown.is_empty() {
             div()
-                .flex_1()
                 .flex()
                 .items_center()
                 .gap(px(8.))
                 .px(px(10.))
                 .py(px(8.))
-                .rounded(px(5.))
+                .rounded(px(6.))
                 .bg(theme::inset())
                 .border_1()
                 .border_color(theme::border())
-                .when(total_count == 0, |el| el.child(div().size(px(8.)).rounded_full().bg(theme::success())))
+                .when(total_count == 0, |el| el.border_color(theme::success().opacity(0.35))
+                    .child(chrome::small_icon(IconName::Check, 15., theme::success())))
                 .child(div().text_xs().text_color(theme::muted()).child(empty_text))
                 .into_any_element()
         } else {
@@ -3778,20 +3669,20 @@ impl Hangar {
                 .flex()
                 .flex_col()
                 .gap(px(5.))
-                .children(shown.into_iter().enumerate().map(|(idx, item)| {
+                .children(shown.into_iter().map(|item| {
                     let accent = if item.is_review { theme::accent() } else { theme::warning() };
                     let target = item.target;
                     let is_review = item.is_review;
+                    let (headline, context) = if is_review { (item.title, item.detail) } else { (item.detail, item.title) };
                     div()
-                        .id(SharedString::from(format!("central-att-item-{idx}")))
+                        .id(SharedString::from(format!("central-att-item-{is_review}-{}", target.id())))
                         .px(px(8.))
                         .py(px(6.))
                         .rounded(px(5.))
                         .bg(theme::inset())
                         .border_1()
-                        .border_color(theme::border())
                         .cursor_pointer()
-                        .hover(|s| s.border_color(theme::border_strong()))
+                        .hover(|s| s.bg(theme::hover()))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if is_review {
                                 this.open_work_review(&target, window, cx);
@@ -3799,60 +3690,18 @@ impl Hangar {
                                 let _ = this.select_target(&target, window, cx);
                             }
                         }))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .flex_1()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.))
-                                        .child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(accent))
-                                        .child(
-                                            div()
-                                                .min_w_0()
-                                                .truncate()
-                                                .text_xs()
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(theme::text())
-                                                .child(item.title),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.))
-                                        .font_family(theme::MONO)
-                                        .text_size(px(10.))
-                                        .text_color(theme::faint())
-                                        .child(div().flex_shrink_0().text_color(theme::muted()).child(item.machine))
-                                        .child(div().min_w_0().truncate().child(item.detail)),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .px(px(6.))
-                                .py(px(2.))
-                                .rounded(px(4.))
-                                .bg(accent.opacity(0.14))
-                                .border_1()
-                                .border_color(accent.opacity(0.38))
-                                .font_family(theme::MONO)
-                                .text_size(px(9.5))
-                                .text_color(accent)
-                                .whitespace_nowrap()
-                                .child(item.badge),
-                        )
+                        .flex().flex_col().items_start().gap(px(4.))
+                        .border_l_2().border_color(accent.opacity(0.54))
+                        .child(div().flex().items_center().gap(px(6.)).text_xs().text_color(accent)
+                            .child(div().size(px(6.)).rounded_full().bg(accent))
+                            .child(item.badge))
+                        .child(div().w_full().truncate().text_sm().font_weight(FontWeight::MEDIUM).text_color(theme::text())
+                            .child(headline))
+                        .child(div().w_full().flex().flex_wrap().gap(px(8.)).items_center().text_xs().text_color(theme::muted())
+                            .child(div().min_w_0().truncate().child(context))
+                            .child(div().min_w_0().truncate().child(item.machine))
+                            .when(!is_review, |el| el.child(div().ml_auto().text_color(theme::accent_text())
+                                .child(tr("assistant_open_session")))))
                 }))
                 .into_any_element()
         };
@@ -3866,17 +3715,18 @@ impl Hangar {
             .child(list_area)
             .into_any_element();
 
-        widget_shell(false)
+        let card = widget_shell(false)
             .child(header)
             .child(widget_body_scroll("attention-inbox", body))
-            .into_any_element()
+            .into_any_element();
+        (total_count, card)
     }
 
-    fn render_central_usage_breakdown(&self, row_span: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn render_central_usage_breakdown(&self, row_span: usize, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let projects_tab = self.central.breakdown_tab == BreakdownTab::Projects;
         let header = widget_header_draggable(
             "usage-breakdown",
-            tr("central_widget_usage_breakdown"),
+            tr(if projects_tab { "central_widget_usage_breakdown" } else { "central_breakdown_by_agent" }),
             tr("central_source_native"),
             false,
             Some(
@@ -3979,7 +3829,13 @@ impl Hangar {
                                     .flex()
                                     .flex_col()
                                     .gap(px(8.))
-                                    .child(tab_bar)
+                                    .child(tab_bar.child(div().ml_auto().text_size(px(11.)).text_color(theme::muted())
+                                        .child(tr(if use_cost { "central_bars_cost" } else { "central_bars_tokens" }))))
+                                    .when(width >= 320., |el| el.child(div().flex().items_center().gap(px(8.))
+                                        .text_size(px(11.)).text_color(theme::muted())
+                                        .child(div().flex_1().min_w_0().child(tr_shared(if projects_tab { "uso_linha_projeto" } else { "atividade_agente" }, &[])))
+                                        .child(div().w(px(74.)).text_right().child(tr("central_tokens")))
+                                        .child(div().w(px(112.)).text_right().child(tr_shared("uso_custo", &[])))))
                                     .children(displayed.into_iter().enumerate().map(|(idx, row)| {
                                         let metric = if use_cost { row.cost } else { row.tokens };
                                         let fill = (metric / max_val).clamp(0.04, 1.0) as f32;
@@ -3995,14 +3851,14 @@ impl Hangar {
                                             .child(
                                                 div()
                                                     .flex()
-                                                    .items_baseline()
+                                                    .map(|el| if width < 320. { el.flex_col() } else { el.items_baseline() })
                                                     .justify_between()
                                                     .gap(px(8.))
                                                     .font_family(theme::MONO)
                                                     .child(
                                                         div()
                                                             .min_w_0()
-                                                            .flex_1()
+                                                            .when(width >= 320., |el| el.flex_1())
                                                             .truncate()
                                                             .text_xs()
                                                             .text_color(theme::text())
@@ -4011,13 +3867,14 @@ impl Hangar {
                                                     .child(
                                                         div()
                                                             .flex_shrink_0()
-                                                            .flex()
+                                                            .flex().flex_wrap().max_w_full()
                                                             .items_center()
                                                             .gap(px(8.))
                                                             .text_size(px(10.5))
-                                                            .child(div().text_color(theme::muted()).child(tok(row.tokens)))
+                                                            .child(div().when(width >= 320., |el| el.w(px(74.)).text_right()).text_color(theme::muted()).child(tok(row.tokens)))
                                                             .child(
                                                                 div()
+                                                                    .when(width >= 320., |el| el.w(px(112.)).text_right())
                                                                     .font_weight(FontWeight::MEDIUM)
                                                                     .text_color(color)
                                                                     .child(money2(row.cost, summary.rate)),
@@ -4099,13 +3956,27 @@ impl Hangar {
         let body = if machines.is_empty() {
             div().text_xs().text_color(theme::muted()).child(tr("central_fleet_empty")).into_any_element()
         } else {
-            let active_list: Vec<_> = live_sessions.iter().take(max_sessions).enumerate().collect();
+            let active_list = live_sessions.iter().take(max_sessions);
+            let online = machines.iter().filter(|m| m.online).count();
+            let working = machines.iter().map(|m| m.working).sum::<usize>();
+            let waiting = machines.iter().map(|m| m.waiting).sum::<usize>();
+            let totals = [
+                (tr_shared("company_member_online", &[]), format!("{online}/{}", machines.len()), theme::success()),
+                (tr("central_state_working"), working.to_string(), theme::accent()),
+                (tr("central_state_attention"), waiting.to_string(), theme::warning()),
+            ];
             div()
                 .flex_1()
                 .flex()
                 .flex_col()
                 .justify_between()
                 .gap(px(10.))
+                .child(div().flex().flex_wrap().gap(px(6.)).children(totals.into_iter().map(|(label, value, color)| {
+                    div().flex_1().min_w(px(98.)).flex().flex_col().p(px(8.)).gap(px(3.)).rounded(px(6.)).bg(theme::inset())
+                        .child(div().text_size(px(11.)).text_color(theme::muted()).child(label))
+                        .child(div().flex().items_center().justify_between().font_family(theme::MONO).text_sm()
+                            .child(value).child(div().size(px(6.)).rounded_full().bg(color)))
+                })))
                 .child(
                     div()
                         .flex()
@@ -4131,11 +4002,9 @@ impl Hangar {
                                 tr("central_fleet_idle").replace("{n}", &m.idle.to_string())
                             };
                             div()
-                                .px(px(10.))
-                                .py(px(7.))
-                                .rounded_md()
-                                .bg(theme::inset())
-                                .border_1()
+                                .px(px(2.))
+                                .pb(px(5.))
+                                .border_b_1()
                                 .border_color(theme::border())
                                 .flex()
                                 .items_center()
@@ -4161,7 +4030,7 @@ impl Hangar {
                                 )
                         })),
                 )
-                .when(!active_list.is_empty(), |el| {
+                .when(!live_sessions.is_empty(), |el| {
                     el.child(
                         div()
                             .pt(px(8.))
@@ -4172,12 +4041,11 @@ impl Hangar {
                             .gap(px(5.))
                             .child(
                                 div()
-                                    .font_family(theme::MONO)
-                                    .text_size(px(10.))
-                                    .text_color(theme::faint())
-                                    .child(tr("central_fleet_sessions_title").to_uppercase()),
+                                    .text_xs()
+                                    .text_color(theme::muted())
+                                    .child(tr("central_fleet_sessions_title")),
                             )
-                            .children(active_list.into_iter().map(|(idx, (server_key, session))| {
+                            .children(active_list.map(|(server_key, session)| {
                                 let dot = match session.shown_state() {
                                     "awaiting_input" => theme::warning(),
                                     "working" => theme::accent(),
@@ -4186,7 +4054,7 @@ impl Hangar {
                                 let machine = self.machine_tag_of(server_key).name;
                                 let target = sidebar::Target { server: server_key.clone(), name: session.name.clone() };
                                 div()
-                                    .id(SharedString::from(format!("central-fleet-sess-{idx}")))
+                                    .id(SharedString::from(format!("central-fleet-sess-{}", target.id())))
                                     .px(px(8.))
                                     .py(px(5.))
                                     .rounded_md()
@@ -4386,6 +4254,7 @@ fn native_widget_enabled(widgets: CentralWidgets, id: &str) -> bool {
         "github-activity" => widgets.github_activity,
         "gitlab-activity" => widgets.gitlab_activity,
         "kubernetes" => widgets.kubernetes,
+        "memory-map" => widgets.memory_map,
         _ => true,
     }
 }
@@ -4407,7 +4276,28 @@ fn central_widgets_from_hidden(hidden: &[String]) -> CentralWidgets {
         github_activity: shown("github-activity"),
         gitlab_activity: shown("gitlab-activity"),
         kubernetes: shown("kubernetes"),
+        memory_map: shown("memory-map"),
     }
+}
+
+// A escala acompanha o máximo da mesma série que o gráfico desenha.
+fn usage_trend(summary: &WeekUsage, height: f32, width: f32, peak: f64) -> Div {
+    let days = summary.series.len();
+    let max = peak.max(1.);
+    let number = |label: String| div().whitespace_nowrap().font_family(theme::MONO).text_size(px(10.)).text_color(theme::muted()).child(label);
+    let marks = div().flex().justify_between().children((0..days).filter_map(|i| {
+        if width < 350. && i != 0 && i != days / 2 && i + 1 != days { return None; }
+        let day = summary.through - ChronoDuration::days((days - 1 - i) as i64);
+        Some(number(day.format("%d/%m").to_string()))
+    }));
+    div().flex_1().flex().flex_col().gap(px(4.)).min_h(px(height + 18.))
+        .child(div().flex_1().flex().items_stretch().gap(px(8.))
+            .when(width >= 320., |el| el.child(
+                div().w(px(54.)).flex_shrink_0().flex().flex_col().items_end().justify_between()
+                    .child(number(tok(max))).child(number(tok(max / 2.))).child(number(tok(0.)))))
+            .child(div().flex_1().min_w_0().flex().flex_col()
+                .child(sparkline::sparkline(summary.series.clone(), theme::accent(), height))))
+        .child(marks.when(width >= 320., |el| el.ml(px(48.))))
 }
 
 fn widget_body_scroll(id: &str, body: AnyElement) -> AnyElement {
@@ -4467,10 +4357,11 @@ fn widget_shell(featured: bool) -> Div {
         .min_w_0()
         .min_h_0()
         .overflow_hidden()
-        .p(px(14.))
+        .px(px(14.))
+        .py(px(11.))
         .flex()
         .flex_col()
-        .gap(px(10.))
+        .gap(px(8.))
 }
 
 fn hud_tag(label: String, accent: bool) -> Div {
@@ -4572,6 +4463,21 @@ fn widget_header_draggable(
     trailing: Option<AnyElement>,
     cx: &mut Context<Hangar>,
 ) -> Div {
+    let icon = match id {
+        "quotas" => IconName::Wallet,
+        "machine" => IconName::Cpu,
+        "attention-inbox" => IconName::MessageCircle,
+        "usage" => IconName::ChartColumn,
+        "usage-breakdown" => IconName::Layers,
+        "memory-map" => IconName::Workflow,
+        "fleet" | "kubernetes" => IconName::Server,
+        "scheduled" => IconName::Clock,
+        "git-worktrees" => IconName::GitBranch,
+        "docker-ports" => IconName::HardDrive,
+        "github-trending" => IconName::Star,
+        "github-activity" | "gitlab-activity" => IconName::GitPullRequest,
+        _ => IconName::Globe,
+    };
     let drag_tip = tr("central_drag_tip");
     let weak = cx.entity().downgrade();
     let drag_payload = CentralCardDrag {
@@ -4604,37 +4510,37 @@ fn widget_header_draggable(
         .pb(px(6.))
         .border_b_1()
         .border_color(theme::border())
-        .flex()
+        .flex().flex_wrap().gap_y(px(4.))
         .items_center()
         .justify_between()
         .gap(px(8.))
         .child(
             div()
-                .min_w_0()
+                .min_w(px(116.))
                 .flex_1()
                 .flex()
                 .items_center()
                 .gap(px(5.))
                 .child(grip)
+                .child(chrome::small_icon(icon, 15., theme::muted()))
                 .child(
                     div()
                         .min_w_0()
                         .truncate()
-                        .font_family(theme::MONO)
-                        .text_size(px(11.))
+                        .text_size(px(13.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme::text())
-                        .child(title.to_uppercase()),
+                        .child(title),
                 ),
         )
         .child(
             div()
-                .flex_shrink_0()
-                .flex()
+                .max_w_full()
+                .flex().flex_wrap()
                 .items_center()
                 .gap(px(6.))
-                .children(trailing)
-                .child(hud_tag(source, accent_tag)),
+                .child(hud_tag(source, accent_tag))
+                .children(trailing),
         )
 }
 
@@ -4659,7 +4565,7 @@ fn render_quota_account_row(acc: &CentralAccountQuota, is_best: bool) -> Div {
     div()
         .flex()
         .flex_col()
-        .gap(px(5.))
+        .gap(px(2.))
         .child(
             div()
                 .flex()
@@ -4673,13 +4579,12 @@ fn render_quota_account_row(acc: &CentralAccountQuota, is_best: bool) -> Div {
                         .flex()
                         .items_center()
                         .gap(px(6.))
-                        .child(chrome::provider_glyph(&acc.kind, 12.))
+                        .child(chrome::provider_glyph(&acc.kind, 14.))
                         .child(
                             div()
                                 .min_w_0()
                                 .truncate()
-                                .font_family(theme::MONO)
-                                .text_xs()
+                                .text_size(px(13.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme::text())
                                 .child(acc.name.clone()),
@@ -4713,7 +4618,7 @@ fn render_quota_account_row(acc: &CentralAccountQuota, is_best: bool) -> Div {
                     .child(
                         div()
                             .flex_1()
-                            .min_w(px(60.))
+                            .min_w_0()
                             .h(px(6.))
                             .rounded_full()
                             .bg(theme::border().opacity(0.65))
@@ -4721,7 +4626,7 @@ fn render_quota_account_row(acc: &CentralAccountQuota, is_best: bool) -> Div {
                             .child(div().h_full().rounded_full().bg(bar_color).w(relative(fill_pct))),
                     )
                     .child(div().w(px(36.)).flex_shrink_0().text_right().whitespace_nowrap().text_color(theme::text()).child(pct_text))
-                    .child(div().w(px(94.)).flex_shrink_0().text_right().whitespace_nowrap().text_color(theme::muted()).child(reset_text)),
+                    .child(div().w(px(82.)).flex_shrink_0().text_right().whitespace_nowrap().text_color(theme::muted()).child(reset_text)),
             ),
         })
 }
@@ -4749,6 +4654,7 @@ mod tests {
             "usage".to_owned(),
             "kubernetes".to_owned(),
             "docker-ports".to_owned(),
+            "memory-map".to_owned(),
             "connector:a:b".to_owned(),
         ];
         let w = central_widgets_from_hidden(&hidden);
@@ -4761,6 +4667,7 @@ mod tests {
         assert!(!w.docker_ports);
         assert!(w.ci_pipelines);
         assert!(!w.kubernetes);
+        assert!(!w.memory_map);
         assert!(w.fleet);
     }
 

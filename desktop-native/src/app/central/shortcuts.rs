@@ -100,7 +100,7 @@ fn corner_action(id: String, icon: IconName, tip: String) -> Stateful<Div> {
 
 
 fn section_label(text: String) -> Div {
-    div().font_family(theme::MONO).text_size(px(10.)).text_color(theme::faint()).child(text.to_uppercase())
+    div().text_size(px(12.)).text_color(theme::muted()).child(text)
 }
 
 fn divider() -> Div {

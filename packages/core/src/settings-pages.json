@@ -49,11 +49,11 @@
   },
   "groups": {
     "preferences": ["general", "appearance", "notifications", "shortcuts", "voice"],
-    "projects": ["sessions", "placement", "worktrees", "attachments"],
+    "projects": ["project_folders", "sessions", "placement", "worktrees", "attachments"],
     "agents": ["assistant", "memory", "harnesses", "scheduled", "orchestration", "orchestration_history", "windows", "jev", "bench"],
     "accounts": ["accounts", "limit_switch", "api_keys", "vault"],
     "integrations": ["integrations", "whatsapp", "webhooks", "plugins", "resource_catalog"],
-    "machines": ["servers", "connect", "devices", "sync", "shared_config", "guests", "company"],
+    "machines": ["servers", "connect", "devices", "shared_config", "guests", "company"],
     "system": ["status", "diary", "updates", "beta", "advanced", "manual"]
   },
   "pages": {
@@ -100,10 +100,6 @@
     "servers": {
       "area": "blue",
       "icon": "server"
-    },
-    "sync": {
-      "area": "teal",
-      "icon": "refresh-cw"
     },
     "guests": {
       "area": "blue",
@@ -200,6 +196,10 @@
     "shortcuts": {
       "area": "sky",
       "icon": "keyboard"
+    },
+    "project_folders": {
+      "area": "sky",
+      "icon": "folder"
     },
     "attachments": {
       "area": "sky",

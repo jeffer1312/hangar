@@ -50,11 +50,16 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/api/connect/account-devices/self", post(account_device_self).options(preflight))
         .route("/api/connect/account-devices/{id}", delete(account_device_revoke).options(preflight))
         .route("/api/connect/account-devices/{id}/approve", post(account_device_approve).options(preflight))
+        .route("/api/connect/account-devices/{id}/deny", post(account_device_deny).options(preflight))
+        .route("/api/connect/account-settings", get(account_settings).put(account_settings_save).options(preflight))
+        .route("/api/connect/account-google", post(google_link_start).delete(google_unlink).options(preflight))
+        .route("/api/connect/account-google/finish", post(google_link_finish).options(preflight))
         .route("/api/connect/email", get(account_email).options(preflight))
         .route("/api/connect/preview", get(preview_state).post(open_preview).delete(close_preview).options(preflight))
         .route("/api/connect/peers", get(peer_links).options(preflight))
         .route("/api/connect/machines", get(account_list).options(preflight))
         .route("/api/connect/machines/{id}", delete(account_machine_remove).options(preflight))
+        .route("/api/connect/machines/{id}/ticket", post(app_ticket).options(preflight))
         .route("/api/connect/peers/{id}/link", post(link_peer).options(preflight))
 }
 
@@ -232,7 +237,11 @@ async fn connect_state(State(st): State<Arc<AppState>>, ConnectInfo(peer): Conne
     if let Err(response) = owner_gate(&st, peer, &req).await {
         return with_cors(&headers, response);
     }
-    reply(&headers, StatusCode::OK, json!(st.connect_supervisor.status()))
+    let mut body = json!(st.connect_supervisor.status());
+    // O app só liga sem senha onde `POST /api/connect/link` aceita a sessão: servidor antigo recusa o corpo inteiro.
+    body["link_session"] = json!(true);
+    if body["host"].is_null() && let Some(previous) = st.connect_supervisor.previous_name().await { body["previous"] = json!(previous); }
+    reply(&headers, StatusCode::OK, body)
 }
 
 fn finished(st: &AppState, headers: &HeaderMap, outcome: Result<Result<(), ConnectError>, tokio::task::JoinError>) -> Response {
@@ -511,21 +520,45 @@ async fn account_list(State(st): State<Arc<AppState>>, ConnectInfo(peer): Connec
     reply(&headers, StatusCode::OK, json!({"this": {"machine_id": linked.machine_id, "host": linked.host, "city": own_city}, "machines": rows}))
 }
 
-/// Volta na hora com 202. Só a senha, como `link`: esta máquina emite uma credencial sem cartão dela, e
-/// aparelho que pedisse isso deixaria credencial fora da cascata de quem o aprovou.
+#[derive(Deserialize)]
+struct AppTicketBody { device_name: String, verifier: String }
+
+/// O bilhete para o app que pede entrar em outra máquina da conta com credencial própria, sem abrir a conta nele.
+async fn app_ticket(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Path(id): Path<String>, req: Request) -> Response {
+    let headers = req.headers().clone();
+    let linked = match account_gate(&st, peer, &req).await { Ok(linked) => linked, Err(response) => return response };
+    if !valid_label(&id) || id == linked.machine_id {
+        return error(&headers, StatusCode::BAD_REQUEST, "connect_peer_invalid", "máquina inválida");
+    }
+    let body: AppTicketBody = match parse(req).await { Ok(body) => body, Err(response) => return response };
+    if body.device_name.trim().is_empty() || body.verifier.len() != 64 || !body.verifier.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return error(&headers, StatusCode::BAD_REQUEST, "connect_body_invalid", "corpo inválido");
+    }
+    match peers::issue_ticket(&linked, &id, &body.device_name, &body.verifier).await {
+        Ok(issued) => reply(&headers, StatusCode::OK, json!(issued)),
+        Err(failure) => failed(&headers, failure),
+    }
+}
+
+/// `renews`: a chave e o token da entrada que a ligação refaz sozinha; tirada ou trocada pelo dono no caminho, ela fica como ele deixou.
+pub(crate) async fn peer_linker(st: &AppState, linked: Linked, store: crate::machine_peers::store::Store, renews: Option<(String, String)>) -> PeerLinker {
+    let former = st.connect_supervisor.previous_name().await.and_then(|previous| peers::FormerName::of(&linked, &previous));
+    PeerLinker { linked, devices: st.connect_devices.clone(), server_id: st.current_server_id(), links: st.connect_supervisor.peer_links().clone(), former,
+        save: Arc::new(move |entry: &Value| {
+            if let Some((id, token)) = &renews && (entry["id"] != id.as_str() || store.tolerant().get(id).is_none_or(|kept| kept["token"] != token.as_str())) {
+                return Err(ConnectError::new(StatusCode::CONFLICT, "connect_peer_entry_changed", format!("a entrada de '{id}' mudou durante a ligação")));
+            }
+            store.put_from(entry, entry["connect_return_device"].as_str()).map(|_| ()).map_err(|failure| {
+                ConnectError::new(StatusCode::from_u16(failure.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE), failure.code, failure.msg)
+            })
+        }) }
+}
+
+/// Volta na hora com 202. O aparelho do dono também liga: a credencial emitida aqui vai direto à outra
+/// máquina da conta, nunca a ele, e por isso não cai com ele.
 async fn link_peer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Path(id): Path<String>, req: Request) -> Response {
     let headers = req.headers().clone();
-    if let Some(response) = owner_secret_refusal(&req) {
-        return response;
-    }
-    if let Err(response) = owner_gate(&st, peer, &req).await {
-        return with_cors(&headers, response);
-    }
-    let linked = match st.connect_supervisor.read_linked().await {
-        Ok(Some(linked)) => linked,
-        Ok(None) => return error(&headers, StatusCode::CONFLICT, "connect_not_linked", "esta máquina não está ligada ao Connect"),
-        Err(failure) => return error(&headers, failure.status, failure.code, &failure.msg),
-    };
+    let linked = match account_gate(&st, peer, &req).await { Ok(linked) => linked, Err(response) => return response };
     let server_id = st.current_server_id();
     if server_id.is_empty() {
         return error(&headers, StatusCode::CONFLICT, "connect_peer_no_identity", "esta máquina não tem identificador");
@@ -544,11 +577,7 @@ async fn link_peer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
         return error(&headers, StatusCode::CONFLICT, "peers_other_address", "essa máquina já está em outro endereço");
     }
     drop(book);
-    let linker = PeerLinker { linked, devices: st.connect_devices.clone(), server_id, links: st.connect_supervisor.peer_links().clone(),
-        save: Arc::new(move |entry: &Value| store.put_from(entry, entry["connect_return_device"].as_str()).map(|_| ()).map_err(|failure| {
-            ConnectError::new(StatusCode::from_u16(failure.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE), failure.code, failure.msg)
-        })) };
-    if !linker.start(id.clone()) {
+    if !peer_linker(&st, linked, store, None).await.start(id.clone()) {
         return error(&headers, StatusCode::CONFLICT, "connect_peer_linking", "esta ligação já está em curso");
     }
     reply(&headers, StatusCode::ACCEPTED, json!({"machine_id": id, "stage": "requesting"}))
@@ -620,6 +649,80 @@ async fn account_device_approve(State(st): State<Arc<AppState>>, ConnectInfo(pee
     let linked = match account_gate(&st, peer, &req).await { Ok(linked) => linked, Err(response) => return response };
     match account_devices::approve(&linked, &id).await {
         Ok(()) => reply(&headers, StatusCode::OK, json!({"ok": true})),
+        Err(failure) => failed(&headers, failure.into()),
+    }
+}
+
+async fn account_settings(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+    let headers = req.headers().clone();
+    let linked = match account_gate(&st, peer, &req).await { Ok(linked) => linked, Err(response) => return response };
+    match account_devices::settings(&linked).await {
+        Ok(settings) => reply(&headers, StatusCode::OK, json!(settings)),
+        Err(failure) => failed(&headers, failure.into()),
+    }
+}
+
+#[derive(Deserialize)]
+struct AccountSettingsBody { require_approval: bool }
+
+async fn account_settings_save(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+    let headers = req.headers().clone();
+    let linked = match account_gate(&st, peer, &req).await { Ok(linked) => linked, Err(response) => return response };
+    let body: AccountSettingsBody = match parse(req).await { Ok(body) => body, Err(response) => return response };
+    match account_devices::set_require_approval(&linked, body.require_approval).await {
+        Ok(settings) => reply(&headers, StatusCode::OK, json!(settings)),
+        Err(failure) => failed(&headers, failure.into()),
+    }
+}
+
+#[derive(Deserialize)]
+struct GoogleLinkStart { challenge: String, redirect: String }
+
+/// O navegador, o retorno e o segredo ficam em quem pede; aqui só entra a chave desta máquina.
+async fn google_link_start(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+    let headers = req.headers().clone();
+    let linked = match account_gate(&st, peer, &req).await { Ok(linked) => linked, Err(response) => return response };
+    let body: GoogleLinkStart = match parse(req).await { Ok(body) => body, Err(response) => return response };
+    match account_devices::start_google_link(&linked, &body.challenge, &body.redirect).await {
+        Ok(url) => reply(&headers, StatusCode::OK, json!({"url": url})),
+        Err(failure) => failed(&headers, failure.into()),
+    }
+}
+
+#[derive(Deserialize)]
+struct GoogleLinkFinish { code: String, verifier: String }
+
+async fn google_link_finish(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+    let headers = req.headers().clone();
+    let linked = match account_gate(&st, peer, &req).await { Ok(linked) => linked, Err(response) => return response };
+    let body: GoogleLinkFinish = match parse(req).await { Ok(body) => body, Err(response) => return response };
+    match account_devices::finish_google_link(&linked, &body.code, &body.verifier).await {
+        Ok(answer) => reply(&headers, StatusCode::OK, json!(answer)),
+        Err(failure) => failed(&headers, failure.into()),
+    }
+}
+
+async fn google_unlink(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+    let headers = req.headers().clone();
+    let linked = match account_gate(&st, peer, &req).await { Ok(linked) => linked, Err(response) => return response };
+    match account_devices::unlink_google(&linked).await {
+        Ok(settings) => reply(&headers, StatusCode::OK, json!(settings)),
+        Err(failure) => failed(&headers, failure.into()),
+    }
+}
+
+/// A resposta não diz quem mais saiu: a conta é relida para os aparelhos locais deles caírem já. Falhou, a leitura
+/// periódica os tira.
+async fn account_device_deny(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Path(id): Path<String>, req: Request) -> Response {
+    let headers = req.headers().clone();
+    let linked = match account_gate(&st, peer, &req).await { Ok(linked) => linked, Err(response) => return response };
+    match account_devices::deny(&linked, &id).await {
+        Ok(()) => {
+            if account_devices::apply_revocations(&linked, &st.connect_devices).await.is_err() {
+                tracing::warn!(code = "connect_deny_local_pending", "recusa aceita; os aparelhos locais saem na próxima leitura da conta");
+            }
+            reply(&headers, StatusCode::OK, json!({"ok": true}))
+        }
         Err(failure) => failed(&headers, failure.into()),
     }
 }

@@ -2,7 +2,7 @@
 //! escolhas moram no mesmo rascunho do servidor das outras telas da Bancada.
 use super::*;
 use super::super::super::result::{short_name, strip_effort};
-use crate::app::{composer_mic, send_button};
+use crate::app::{composer_mic, dictation::{bench_key, voice_request}, send_button};
 use crate::composer::basename;
 
 /// Largura da coluna da tela de escrever.
@@ -83,7 +83,10 @@ impl Hangar {
         if ui.start.loading || ui.files.uploading > 0 || bench.new_run.agents.busy() || bench.pill(&self.active_key()).is_some() { return false; }
         let Some((input, _)) = &ui.field else { return false };
         let mic = self.field_mic(&AnyInputState::Textarea(input.clone()), cx);
-        if mic.recording || mic.transcribing || bench.new_run.ask_request().is_none() || !complete(choice) { return false; }
+        if mic.recording || mic.transcribing || bench.new_run.ask_request().is_none() { return false; }
+        // A fala à espera conta como texto: o pedido de transcrevê-la entra quando ela sobe.
+        let spoken = self.dictation.sendable(&bench_key()).then(|| RequestChoice { text: format!("{} {}", choice.text, voice_request(None)), ..choice.clone() });
+        if !complete(spoken.as_ref().unwrap_or(choice)) { return false; }
         !bench.new_run.no_balance(&choice.competitors, chrono::Utc::now().timestamp() as f64)
     }
 
@@ -95,8 +98,13 @@ impl Hangar {
     }
 
     /// Envia para todos: já havendo rodada (aqui ou noutro aparelho), a tela vai para ela.
-    fn send_bench_request(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn send_bench_request(&mut self, cx: &mut Context<Self>) {
         if self.api.is_none() { return; }
+        if self.dictation.sendable(&bench_key()) {
+            let bench = &self.settings_ui.bench;
+            if self.request_ready(&bench.new_run.current_request(bench.overview.ok()), cx) { self.attach_request_voices(cx); }
+            return;
+        }
         let Some(body) = self.request_body(cx) else { return };
         let seq = self.settings_ui.bench.duel.request.start.start();
         self.bench_send(reqwest::Method::POST, &["bench", "requests"], Some(body), cx, move |this: &mut Self, result, cx| {
@@ -173,6 +181,7 @@ impl Hangar {
             .child(div().min_h(px(76.)).text_size(px(16.)).line_height(relative(1.5))
                 .child(Textarea::new(&input).appearance(false).disabled(sending).aria_label(tr("bench_duel_own_label"))))
             .when(!files.is_empty(), |el| el.child(div().mt(px(8.)).flex().flex_wrap().gap(px(6.)).children(files)))
+            .children(self.render_voices(&bench_key(), cx))
             .child(controls).into_any_element()
     }
 

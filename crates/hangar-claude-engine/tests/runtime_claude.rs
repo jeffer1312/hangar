@@ -200,6 +200,89 @@ fn pending_plan_rules() {
     assert_eq!(engine.view()["pending"].as_array().unwrap().len(),5);
 }
 
+fn ask(id:u64,tool:&str,input:Value) -> Value {
+    json!({"type":"control_request","request_id":id,"request":{"subtype":"can_use_tool","tool_name":tool,"input":input}})
+}
+
+#[test]
+fn bypass_releases_what_the_cli_still_asks_and_says_so() {
+    let mut engine = engine(json!({"name":"session","permission_mode":"bypassPermissions","initialized":true}));
+    let input = json!({"command":"make limpar"});
+    let effects = line(&mut engine,ask(1,"Bash",input.clone()),10.0);
+    let answer = &writes(&effects)[0]["response"];
+    assert_eq!((&answer["request_id"],&answer["response"]["behavior"],&answer["response"]["updatedInput"]),(&json!(1),&json!("allow"),&input));
+    assert!(format!("{effects:?}").contains("make limpar") && format!("{effects:?}").contains("local_output"));
+    assert!(engine.view()["pending"].as_array().unwrap().is_empty());
+    // A pergunta do agente e a aprovação do plano continuam da pessoa.
+    assert!(writes(&line(&mut engine,ask(2,"ExitPlanMode",json!({"plan":"# P"})),11.0)).is_empty());
+    assert!(writes(&line(&mut engine,ask(3,"AskUserQuestion",json!({"questions":[{"question":"Q?","options":[]}]})),12.0)).is_empty());
+    assert_eq!(engine.view()["pending"].as_array().unwrap().len(),1);
+    assert!(engine.view()["question"].is_object());
+}
+
+fn unchecked(id:u64,command:&str) -> Value {
+    let mut event = ask(id,"Bash",json!({"command":command}));
+    event["request"]["decision_reason_type"] = json!("safetyCheck");
+    event["request"]["decision_reason"] = json!("MOTIVO");
+    event
+}
+fn behavior(effects:&[Effect]) -> Option<Value> { writes(effects).first().map(|frame|frame["response"]["response"]["behavior"].clone()) }
+
+#[test]
+fn bypass_returns_an_unchecked_command_every_time_and_never_asks_the_person() {
+    for mode in ["bypassPermissions","plan"] {
+        let mut engine = engine(json!({"name":"session","permission_mode":mode,"previous_non_plan":"bypassPermissions","initialized":true}));
+        let first = writes(&line(&mut engine,unchecked(1,"cd x; rm y/*"),10.0));
+        let answer = &first[0]["response"]["response"];
+        assert_eq!(answer["behavior"],"deny");
+        assert!(answer["message"].as_str().unwrap().starts_with("MOTIVO"));
+        let mut other_agent = unchecked(2,"cd x; rm y/*");
+        other_agent["request"]["agent_id"] = json!("a1");
+        let other = writes(&line(&mut engine,other_agent,11.0));
+        assert_eq!(other[0]["response"]["response"],*answer,"o outro agente ainda não insistiu");
+        let mut no_reason = unchecked(3,"rm z/*");
+        no_reason["request"].as_object_mut().unwrap().remove("decision_reason");
+        assert_eq!(behavior(&line(&mut engine,no_reason,11.0)),Some(json!("deny")));
+        for id in 4..6 {
+            let again = writes(&line(&mut engine,unchecked(id,"cd x; rm y/*"),12.0));
+            let again = &again[0]["response"]["response"];
+            assert_eq!(again["behavior"],"deny");
+            assert_ne!(again["message"],answer["message"],"a insistência recebe outra orientação");
+        }
+        assert!(engine.view()["pending"].as_array().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn reconnecting_keeps_the_saved_mode_and_returns_the_lost_answer_again() {
+    let retained = |ask:Value| { let mut raw = snapshot();
+        raw.init = Some(json!({"type":"system","subtype":"init","session_id":"sid","permissionMode":"bypassPermissions"}).to_string());
+        raw.pendentes = vec![ask.to_string()]; raw };
+    // A pessoa saiu do bypass no meio do turno; o `init` guardado ainda diz bypass.
+    let mut manual = engine(json!({"name":"session","session_id":"sid","permission_mode":"manual","initialized":true}));
+    let effects = manual.hydrate(retained(ask(1,"Bash",json!({"command":"ls"})))).unwrap();
+    assert!(!format!("{effects:?}").contains("\"allow\""),"{effects:?}");
+    assert_eq!(manual.view()["pending"].as_array().unwrap().len(),1);
+    assert_eq!(manual.view()["permission_mode"],"manual");
+    let mut bypass = engine(json!({"name":"session","session_id":"sid","permission_mode":"bypassPermissions","initialized":true}));
+    line(&mut bypass,unchecked(1,"rm z/*"),10.0);
+    bypass.reattach(retained(unchecked(1,"rm z/*"))).unwrap();
+    assert!(bypass.view()["pending"].as_array().unwrap().is_empty(),"a devolução perdida na queda não é insistência");
+}
+
+#[test]
+fn entering_bypass_releases_what_was_waiting() {
+    let mut engine = engine(json!({"name":"session","permission_mode":"manual","initialized":true}));
+    for event in [ask(1,"Bash",json!({"command":"ls"})),ask(2,"ExitPlanMode",json!({"plan":"# P"}))] {
+        assert!(writes(&line(&mut engine,event,10.0)).is_empty(),"fora do bypass, pergunta");
+    }
+    let effects = line(&mut engine,json!({"type":"system","subtype":"status","permissionMode":"bypassPermissions"}),11.0);
+    let sent = writes(&effects);
+    assert_eq!(sent.len(),1,"{sent:?}");
+    assert_eq!((&sent[0]["response"]["request_id"],&sent[0]["response"]["response"]["behavior"]),(&json!(1),&json!("allow")));
+    assert_eq!(engine.view()["pending"].as_array().unwrap().len(),1);
+}
+
 /// Sem terminal, o cartão publicado é o que o app responde: o ID sai do próprio estado.
 fn identified(engine:&mut ClaudeEngine) {
     engine.set_interactions("key".into(),std::sync::Arc::new(hangar_interactions::InteractionStore::default())).unwrap();

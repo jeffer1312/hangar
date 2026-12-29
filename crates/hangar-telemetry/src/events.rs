@@ -76,6 +76,8 @@ named_enum!(Event {
     MachineMove => "machine_move",
     ConnectLink => "connect_link",
     MemoryUse => "memory_use",
+    ListReturn => "list_return",
+    AppMemory => "app_memory",
 });
 
 named_enum!(
@@ -252,10 +254,10 @@ pub const MOBILE_SCREENS: &[&str] = &[
     "config.jev", "config.limit-switch", "config.manual", "config.maquina", "config.maquinas", "config.memoria", "config.memoria-call", "config.memoria-note", "config.memoria-place", "config.memoria-team-access",
     "config.memoria-calls", "config.memoria-folders", "config.memoria-habits", "config.memoria-how", "config.memoria-machines", "config.memoria-outside", "config.memoria-project", "config.memoria-run", "config.memoria-search", "config.memoria-writer",
     "config.memoria.ajustes", "config.memoria.gasto", "config.memoria.projetos", "config.memoria.sonho", "config.notifications",
-    "config.orchestration", "config.orchestration-history", "config.placement", "config.plugin", "config.plugins",
+    "config.orchestration", "config.orchestration-history", "config.placement", "config.plugin", "config.plugins", "config.project-folders",
     "config.resource-catalog", "config.scheduled-tasks", "config.sessions", "config.shared-config", "config.shortcuts",
     "config.sobre", "config.status", "config.sync", "config.usage-log", "config.voice", "config.webhooks", "config.whatsapp",
-    "config.worktrees", "connect", "convite", "costs", "costs.comparar", "costs.gastos", "costs.quem", "costs.semana", "create", "help", "home", "importar", "install", "login",
+    "config.worktrees", "connect", "connect-login", "convite", "costs", "costs.comparar", "costs.gastos", "costs.quem", "costs.semana", "create", "help", "home", "importar", "install", "login",
     "night", "night-history", "night-list", "night-report", "reviews",
     "reviews.detail", "row-layout", "s", "s.account", "s.activity", "s.ask", "s.attachments", "s.bastao", "s.codex-limits",
     "s.files", "s.git", "s.loop", "s.machine-move", "s.orchestration", "s.orchestration-team", "s.page", "s.pair", "s.port", "s.share",
@@ -888,7 +890,7 @@ pub enum Kind {
     Number,
     /// Lugar de um pânico no código do Hangar (`crates.hangar-server.src.x:12`, `desktop-native.src.x:12`) ou `dependency` (no app de desktop, `dependency.<crate>`).
     Site,
-    /// Quadro da queda nativa do iPhone, `<binário>+0x<deslocamento>`, que sai como `<binário>:<deslocamento>`.
+    /// Quadro da queda nativa do iPhone ou do servidor travado, `<binário>+0x<deslocamento>`, que sai como `<binário>:<deslocamento>`.
     Frame,
 }
 
@@ -1023,6 +1025,15 @@ pub fn ram_band(bytes: u64) -> Code {
     Code::fixed(match bytes / G { 0..4 => "lt4g", 4..8 => "4-8g", 8..16 => "8-16g", 16..32 => "16-32g", 32..64 => "32-64g", _ => "ge64g" })
 }
 
+/// Memória que o sistema cobra do app do celular.
+pub fn app_mem_band(mb: u64) -> Code {
+    Code::fixed(match mb { 0..300 => "lt300m", 300..600 => "lt600m", 600..1000 => "lt1g", 1000..1500 => "lt1_5g", 1500..2000 => "lt2g", _ => "ge2g" })
+}
+/// Maior congelamento da tela do app numa transição.
+pub fn freeze_band(ms: u64) -> Code {
+    Code::fixed(match ms { 0..50 => "lt50ms", 50..100 => "lt100ms", 100..300 => "lt300ms", 300..700 => "lt700ms", 700..2000 => "lt2s", _ => "ge2s" })
+}
+
 /// Falha que o servidor percebe sozinho: código, evento do diário, causas possíveis e descrição fixa.
 pub struct Health { pub code: &'static str, pub event: &'static str, pub causes: &'static [&'static str], pub description: &'static str }
 
@@ -1067,6 +1078,8 @@ pub const HEALTH: &[Health] = &[
     Health { code: "server_exit", event: "health.server_exit", description: "O servidor do Hangar parou.",
         causes: &["out_of_memory", "timeout", "signal", "exit_code", "core_dump", "watchdog", "resources", "start_limit_hit",
             "serve_failed", "panic", "os_reboot", "launcher_gone", "launch_wait_failed", "none"] },
+    Health { code: "server_stalled", event: "health.server_stalled", description: "O servidor do Hangar parou de responder ao sistema.",
+        causes: &["thread_running", "thread_disk", "all_waiting", "threads_unread"] },
     Health { code: "erro_criacao_sessao", event: "health.session_open", description: "A sessão pedida não pôde ser criada.",
         causes: &["name_invalid", "headless_provider_unsupported", "headless_read_only", "omp_profile_invalid",
             "permission_mode_invalid", "fast_unsupported", "ultrafast_refused", "branch_name_missing", "root_not_allowed",
@@ -1118,7 +1131,7 @@ pub const MCP_CAUSES: &[&str] = &[
 pub const CLIENT_CODES: &[&str] = &[
     "route_timeout", "aborted", "type_error", "panic", "native_crash", "rede", "timeout", "silencio", "servidor_fechou", "abertura",
     "http_4xx", "http_5xx", "primeiro_quadro_timeout", "stream_fechado", "stream_interrompido", "json_invalido",
-    "produtor_falhou", "conexao", "sincronia", "par_attach", "page",
+    "produtor_falhou", "conexao", "sincronia", "par_attach", "page", "list_base_unknown",
     "http_2xx", "http_3xx", "http_400", "http_401", "http_403", "http_404", "http_405", "http_408", "http_409", "http_410",
     "http_413", "http_422", "http_429", "http_500", "http_501", "http_502", "http_503", "http_504",
     "js_error", "cancelled", "network", "erro", "server_parked", "server_identity_unconfirmed",
@@ -1128,7 +1141,8 @@ pub const CLIENT_CODES: &[&str] = &[
     "connect_install_id_invalid", "connect_install_id_no_random", "connect_install_id_unreadable", "connect_install_id_unsaved",
     "pending_corrupt", "save_failed", "state_missing",
     "connect_account_unreadable", "connect_account_delete_failed", "connect_events", "connect_online", "connect_route_store_failed", "connect_screen_failed",
-    "connect_vouch_network", "device_identity_timeout", "dictation_already_left", "dictation_audio_not_stored",
+    "connect_vouch_network", "connect_apple_network", "connect_apple_unavailable", "connect_google_session_failed", "err_request_unknown", "err_request_failed",
+    "device_identity_timeout", "dictation_already_left", "dictation_audio_not_stored",
     "ack_mismatch", "record_invalid", "organized_not_stored", "pieces_failed", "pieces_upload_failed", "recording_status_failed", "wav_prepare_failed", "notifications_denied",
     "session_hold_failed", "session_hold_not_playing",
     "connection_lost", "audio_restore", "sync_vault_missing", "sync_vault_unreadable", "servers_vault_read_failed",
@@ -1136,7 +1150,7 @@ pub const CLIENT_CODES: &[&str] = &[
     "etapa_inventariando", "termos_prazo", "asset_failed", "asset_failed_after_retry", "media_services_reset", "recording_error",
     "row_layout_bad_json", "row_layout_save_failed", "row_layout_unreadable", "page_exception", "company_inbox_poll_failed", "campo_ilegivel",
     "ai_consent_host_missing", "ai_consent_present_timeout", "ai_consent_save_failed", "camera_permission_request_failed", "night_seen_failed",
-    "expo_push_register_failed",
+    "expo_push_register_failed", "main_machine_failed", "app_memory_failed",
     "leftover_unreadable", "stored_files_not_relocated", "renamed_draft_unread", "ownerless_audio_unread", "pending_audio_missing",
     "pending_audio_unreadable", "pending_unreadable", "pending_not_stored", "local_copy_failed", "local_copy_not_removed", "retry_failed",
 ];
@@ -1146,7 +1160,7 @@ pub const CLIENT_CODES: &[&str] = &[
 pub const FAMILIES: &[&str] = &[
     "acao", "leitura", "activity", "ai_consent", "anexos", "aparelho", "api", "app", "atualizacao", "atualizar", "auto_report", "busca",
     "chat", "connect", "cota", "cotacao", "dictation", "docs", "esfriamento", "gallery", "guests", "integrations", "js",
-    "lista", "login", "machines", "night", "orientation", "page", "push", "rede", "rota", "row_layout", "servidor", "servidores", "sse", "status", "sync", "tela", "telemetry",
+    "lista", "login", "machines", "main_machine", "night", "orientation", "page", "push", "rede", "rota", "row_layout", "servidor", "servidores", "sse", "status", "sync", "tela", "telemetry",
     "tour", "update", "update_all", "voice", "voz", "work_review",
 ];
 
@@ -1182,6 +1196,7 @@ pub const WARN_CAUSES: &[&str] = &[
     "no_runtime_entry", "unbound_duplicate_name", "unbound_terminal_stale", "unbound_conversation_empty",
     "unbound_live_missing", "unbound_live_error", "unbound_binding_missing", "unbound_binding_key",
     "unbound_binding_generation", "conversation_mismatch", "life_mismatch", "live_binding_changed",
+    "billing", "auth", "parameter_refused", "model_not_found", "prompt_too_long", "request_invalid",
     "http_400", "http_401", "http_403", "http_404", "http_405", "http_408", "http_409", "http_410", "http_413",
     "http_422", "http_429", "http_4xx", "http_500", "http_501", "http_502", "http_503", "http_504", "http_5xx",
     "other",
@@ -1310,6 +1325,10 @@ mod tests {
         assert_eq!(validity_band(Some(100.0), 100.0).as_str(), "expired");
         assert_eq!(validity_band(Some(1000.0), 100.0).as_str(), "lt1h");
         assert_eq!(validity_band(Some(100_000.0), 100.0).as_str(), "ok");
+        assert_eq!(app_mem_band(299).as_str(), "lt300m");
+        assert_eq!(app_mem_band(1_900).as_str(), "lt2g");
+        assert_eq!(freeze_band(650).as_str(), "lt700ms");
+        assert_eq!(freeze_band(3_000).as_str(), "ge2s");
         assert_eq!(history_band(0).as_str(), "0");
         assert_eq!(history_band(49).as_str(), "lt50");
         assert_eq!(history_band(120).as_str(), "lt200");

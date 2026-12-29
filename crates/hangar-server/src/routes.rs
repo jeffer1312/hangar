@@ -24,11 +24,12 @@ use tokio::sync::{broadcast, mpsc};
 use crate::auth::{self, Auth};
 use crate::config::Config;
 use crate::proxy::Forward;
+use hangar_runtime::live_delta::LiveSent;
 use crate::share::caller::{Caller, SessionPath};
 use crate::share::pair_routes::PairState;
 use crate::side::{Binding, Hub, Hubs, Lease, Out, Queued, SideCtx};
 use crate::tail::{self, Watchers};
-use crate::transcript::{InternalInfo, SKIPPED_LINES, history_etag, merged_history_with_notices};
+use crate::transcript::{InternalInfo, SKIPPED_LINES, history_etag, merged_history_resumable};
 
 const PING_EVERY: Duration = Duration::from_secs(10);
 const COMMENT_EVERY: Duration = Duration::from_secs(15);
@@ -200,6 +201,8 @@ pub struct AppState {
     pub placement_reservations: Arc<crate::placement::context::Reservations>,
     /// Cache em memória + disco da frota de máquinas do dono.
     pub fleet: Arc<crate::fleet::Fleet>,
+    /// A máquina principal: o papel desta e o andamento da rodada com ela.
+    pub main_machine: Arc<crate::main_machine::MainMachine>,
     /// Cache de `TerminalEnv::local` para evitar chamar `systemctl --user` a cada abertura de sessão.
     pub terminal_env: Arc<crate::session_open::server::TerminalEnvCache>,
     /// O Assistente: o banco e o token de cada rodada em curso (`/mcp/assistant/`).
@@ -399,6 +402,7 @@ impl AppState {
             connect_devices,
             connect_supervisor,
             fleet: Arc::default(),
+            main_machine: Arc::default(),
             update_release_base: crate::update::RELEASE_BASE.to_owned(),
             diag_report_base: crate::diag_report::WORKER_BASE.to_owned(),
             vault: Arc::new(crate::vault::Vault::system()),
@@ -591,6 +595,7 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     let _dream_clock = crate::AbortOnDrop(crate::dream::spawn(state.memory_state()));
     let _memory_sync = crate::AbortOnDrop(crate::memory::replication::spawn(state.memory_state()));
     let _hide_children = crate::AbortOnDrop(crate::hide_children::spawn(state.clone()));
+    let _main_machine = crate::AbortOnDrop(crate::main_machine::cycle::spawn(state.clone()));
     let _memory_embeddings = crate::AbortOnDrop(crate::memory::embedding::spawn(state.memory_state()));
     let _memory_summary = crate::AbortOnDrop(crate::memory::summary::spawn(state.memory_state()));
     let _memory_habits = crate::AbortOnDrop(crate::memory::habits::spawn(state.memory_state()));
@@ -1035,21 +1040,28 @@ fn router_with(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router {
 /// `/api/*` já davam (`share::gate::preflight`): recusa rede privada e aceita qualquer método pedido.
 async fn edge_rules(State(st): State<Arc<AppState>>, req: Request, next: axum::middleware::Next) -> Response {
     if let Some(response) = crate::share::gate::preflight(&req) { return response; }
-    body_cap_and_access_line(&st, req, next).await
+    let cap = crate::uploads::http::body_cap(&req);
+    body_cap_and_access_line(&st, req, next, cap).await
 }
 
-/// A 8766 tem o preflight do porteiro dela (`share::gate::preflight`); o teto e a linha são os mesmos.
+/// A 8766 tem o preflight do porteiro dela (`share::gate::preflight`); a linha é a mesma, e o teto é sempre o comum.
 async fn guest_edge_rules(State(st): State<Arc<AppState>>, req: Request, next: axum::middleware::Next) -> Response {
-    body_cap_and_access_line(&st, req, next).await
+    body_cap_and_access_line(&st, req, next, crate::http_body_limit::MAX_BYTES).await
 }
 
-async fn body_cap_and_access_line(st: &AppState, req: Request, next: axum::middleware::Next) -> Response {
-    if crate::http_body_limit::precheck(req.headers()).is_some() {
-        return declared_too_large(req);
+fn capped(req: Request, cap: usize) -> Request {
+    let mut req = req.map(|body| Body::new(http_body_util::Limited::new(body, cap)));
+    req.extensions_mut().insert(crate::uploads::http::AppliedCap(cap as u64));
+    req
+}
+
+async fn body_cap_and_access_line(st: &AppState, req: Request, next: axum::middleware::Next, cap: usize) -> Response {
+    if crate::http_body_limit::precheck_with_limit(req.headers(), cap).is_some() {
+        return declared_too_large(req, cap);
     }
     let (method, path, correlation) = (req.method().clone(), req.uri().path().to_owned(), diag_req(&req));
     // Corpo em partes acima do teto: o leitor recebe o erro de limite, que vira 413.
-    let req = req.map(|body| Body::new(http_body_util::Limited::new(body, crate::http_body_limit::MAX_BYTES)));
+    let req = capped(req, cap);
     let started = Instant::now();
     let response = next.run(req).await;
     access_line(st, &method, &path, &correlation, response, started.elapsed()).await
@@ -1058,23 +1070,27 @@ async fn body_cap_and_access_line(st: &AppState, req: Request, next: axum::middl
 /// Corpo declarado acima do teto: a recusa tem o formato que a rota dava (anexo, o do Assistente também, e
 /// transcrição em JSON, o resto em texto), com tamanho fixo. O resto do corpo é lido e descartado por um tempo
 /// curto: fechar com dados ainda chegando vira RST, e o cliente perde a resposta.
-fn declared_too_large(req: Request) -> Response {
+fn declared_too_large(req: Request, cap: usize) -> Response {
     let path = req.uri().path();
     let file = *req.method() == Method::POST
         && (crate::uploads::http::tail(path).is_some_and(|(_, tail)| matches!(tail, "upload" | "transcribe"))
             || matches!(path, "/api/assistant/uploads" | "/api/assistant/uploads/"));
     let mut response = if file {
-        crate::uploads::http::failure(413, "erro_arquivo_grande", "arquivo maior que 100 MiB")
+        crate::uploads::http::too_large(cap as u64)
     } else {
         hangar_core::http::too_large(req.headers())
     };
     crate::http_cors::apply(req.headers(), &mut response);
-    let mut body = req.into_body();
+    drain(req.into_body());
+    response
+}
+
+/// Lê e descarta por um tempo curto o corpo de um pedido recusado, para a resposta chegar.
+pub(crate) fn drain(mut body: Body) {
     tokio::spawn(tokio::time::timeout(Duration::from_secs(2), async move {
         use http_body_util::BodyExt;
         while let Some(Ok(_)) = body.frame().await {}
     }));
-    response
 }
 
 /// A linha `api.servidor` de todo pedido: só 5xx ou 1 s até os cabeçalhos. O diário da tela fica de
@@ -1266,6 +1282,7 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/claude/code-mode", get(crate::claude_defaults::code_mode).fallback(pass_registered))
         .route("/api/session-defaults", axum::routing::get(crate::session_defaults::handle).put(crate::session_defaults::handle))
         .route("/api/session-options", axum::routing::get(crate::session_defaults::handle_options).put(crate::session_defaults::handle_options))
+        .route("/api/own-assistant", axum::routing::get(crate::own_assistant::handle).put(crate::own_assistant::handle))
         .route("/api/coordination/beta", axum::routing::get(crate::coordination_beta::handle).put(crate::coordination_beta::handle))
         // Navegador Ardia (Beta): detecção, preferência e instalação automática (só do dono).
         .route("/api/ardia", axum::routing::get(crate::ardia::routes::handle).put(crate::ardia::routes::handle))
@@ -1334,6 +1351,17 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/session-auto-hide", axum::routing::get(crate::session_visibility::auto::route).put(crate::session_visibility::auto::route))
         .route("/api/tags", axum::routing::get(crate::tags::handle).put(crate::tags::handle))
         .route("/api/hide-children", axum::routing::get(crate::hide_children::handle).put(crate::hide_children::handle))
+        .route("/api/main-machine", axum::routing::get(crate::main_machine::routes::handle).put(crate::main_machine::routes::handle))
+        .route("/api/main-machine/conflicts/seen", axum::routing::post(crate::main_machine::routes::handle))
+        .route("/api/main-machine/entries", get(crate::main_machine::routes::handle))
+        .route("/api/main-machine/deposit", axum::routing::post(crate::main_machine::routes::handle))
+        .route("/api/main-machine/wake", axum::routing::post(crate::main_machine::routes::handle))
+        .route("/api/main-machine/heavy", get(crate::main_machine::routes::handle).post(crate::main_machine::routes::handle))
+        .route("/api/main-machine/differences/sync", axum::routing::post(crate::main_machine::routes::handle))
+        .route("/api/main-machine/heavy/copy", axum::routing::post(crate::main_machine::routes::handle))
+        .route("/api/main-machine/differences/copy", axum::routing::post(crate::main_machine::routes::handle))
+        .route("/api/main-machine/differences/ignore", axum::routing::post(crate::main_machine::routes::handle))
+        .route("/api/main-machine/undo", axum::routing::post(crate::main_machine::routes::handle))
         .route("/api/notice-ignores", axum::routing::get(crate::notice_ignores::handle).put(crate::notice_ignores::handle))
         // Temas do app nativo (tool `theme` do MCP): só o dono, nunca repassada (o Python não tem a rota).
         .route("/api/themes", axum::routing::get(crate::themes_routes::collection).post(crate::themes_routes::collection))
@@ -1470,6 +1498,7 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .fallback(without_route)
         .with_state(state.clone())
         .merge(owner_share_router(&state, pair))
+        .layer(axum::middleware::from_fn_with_state(state.clone(), crate::main_machine::routes::notice_writes))
         .layer(axum::middleware::from_fn(request_auth))
         .layer(axum::middleware::from_fn_with_state(state.clone(),crate::engines::cors_layer))
 }
@@ -1700,6 +1729,16 @@ pub(crate) use hangar_core::edge::on_guest_port;
 
 pub(crate) use hangar_core::http::{cors, gzip_with_minimum, maybe_gzip, maybe_gzip_async, not_found};
 
+/// JSON comprimido para quem aceita.
+pub(crate) async fn json_compressed(headers: &HeaderMap, body: Vec<u8>) -> Response {
+    let mut resp = Response::new(Body::empty());
+    resp.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    let body = maybe_gzip_async(headers, resp.headers_mut(), body).await;
+    *resp.body_mut() = Body::from(body);
+    cors(headers, resp.headers_mut());
+    resp
+}
+
 /// Chegou pela entrada do Connect: o `ConnectConn` só existe nesse listener.
 pub(crate) fn on_connect_port(req: &Request) -> bool {
     req.extensions().get::<ConnectInfo<crate::connect::gate::ConnectConn>>().is_some()
@@ -1908,6 +1947,12 @@ async fn dispatch(st: Arc<AppState>, peer: SocketAddr, mut req: Request, registe
         match who(&st, peer, &req).await { Ok((_, caller)) => caller, Err(e) => return crate::auth::unavailable(e) }
     } else { None };
     if matches!(&caller, Some(Caller::Owner)) || (uploads && session_ok(&caller)) {
+        // A borda dá o teto do vídeo antes de saber quem pede; ele é só do dono.
+        let req = if uploads && !matches!(&caller, Some(Caller::Owner)) {
+            let cap = crate::http_body_limit::MAX_BYTES;
+            if crate::http_body_limit::precheck_with_limit(req.headers(), cap).is_some() { return declared_too_large(req, cap); }
+            capped(req, cap)
+        } else { req };
         let upload_epoch = crate::telemetry_hooks::upload_epoch(&st, &req, caller.as_ref());
         let headers = req.headers().clone();
         let path = req.uri().path().to_owned();
@@ -2075,7 +2120,7 @@ pub(crate) async fn history(
     if !no_reopen {
         st.request_reopen(&name);
     }
-    if matches!(info.provider.as_str(), "pi" | "omp" | "kimi" | "antigravity") && info.jsonl.is_none() {
+    if Binding::awaits_transcript(&info) {
         let home = st.state.runtime.get().map(|runtime| runtime.codex_environment().home);
         let log_name = name.clone();
         let events = match tokio::task::spawn_blocking(move || history_without_jsonl(home.as_deref(), &log_name, &info, read_limit)).await {
@@ -2092,7 +2137,7 @@ pub(crate) async fn history(
         let Some(events) = cut.apply(events, limit, 0) else { return history_cursor_missing(req.headers()) };
         let mut response = crate::session_write::json_response(StatusCode::OK, serde_json::json!(crate::transcript::wire::clip_page(events)));
         cors(req.headers(), response.headers_mut());
-        if let Some(mark) = cut.mark() { mark_history_page(req.headers(), response.headers_mut(), mark); }
+        if let Some(mark) = cut.mark() { mark_history(req.headers(), response.headers_mut(), HISTORY_PAGE_HEADER, HeaderValue::from_static(mark)); }
         return response;
     }
     if info.jsonl.as_ref().is_none_or(|path| path.as_os_str().is_empty()) { return missing(req.headers()) }
@@ -2102,8 +2147,10 @@ pub(crate) async fn history(
     // Com o chat ao vivo aberto, vale o transcript que o hub já confirmou: uma leitura solta da
     // descoberta não pode mostrar outra conversa que a do canal ao vivo.
     let fresh = Binding::from_info(&info);
+    let mut key = fresh.as_ref().map(|b| b.key.clone());
     if let Some(bound) = st.side.hubs.bound(&name).filter(|b| fresh.as_ref().is_some_and(|f| !b.changes_at_once(f))) {
         hreq.jsonl = bound.jsonl;
+        key = Some(bound.key);
     }
     tracing::debug!(session = %name, req = %diag_req(&req), "history");
     let inm = req.headers().get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).map(str::to_owned);
@@ -2115,11 +2162,11 @@ pub(crate) async fn history(
     );
     let mark = cut.mark();
     // `None` = o evento do cursor não está no histórico.
-    let done = tokio::task::spawn_blocking(move || -> std::io::Result<Option<(Option<String>, Option<Vec<u8>>)>> {
+    let done = tokio::task::spawn_blocking(move || -> std::io::Result<Option<(Option<String>, Option<Vec<u8>>, Option<u64>)>> {
         // A página depende do cursor, que o ETag não cobre.
         let etag = if cut == HistoryCut::Tail { history_etag(&hreq) } else { None };
         if etag.is_some() && etag == inm {
-            return Ok(Some((etag, None)));
+            return Ok(Some((etag, None, None)));
         }
         let skipped = SKIPPED_LINES.load(Ordering::Relaxed);
         // Já vem com o corte `evs[-limit:]` da rota (Task 9).
@@ -2136,21 +2183,22 @@ pub(crate) async fn history(
                 cut.apply(events, limit, trusted)
             })?;
             tail::log_skipped(&log_name, skipped);
-            return page.map(|page| Ok((None, Some(serde_json::to_vec(&crate::transcript::wire::clip_page(page))?)))).transpose();
+            return page.map(|page| Ok((None, Some(serde_json::to_vec(&crate::transcript::wire::clip_page(page))?), None))).transpose();
         }
         let was_composed = composed.is_some();
-        let mut evs = match composed { Some(events)=>events, None=>merged_history_with_notices(&hreq)? };
+        // Conversa montada de mais de uma fonte não tem posição única no arquivo que o chat ao vivo lê.
+        let (mut evs, mut resume_at) = match composed { Some(events)=>(events, None), None=>merged_history_resumable(&hreq)? };
         let mut etag = etag;
         // O ETag não cobre o registro da troca: lido antes de a troca concluir, a resposta não vira cache.
         if let Some(home) = &handoff_home && !was_composed && !crate::speech::history::transfer_history::insert_handoff_divider(home, &log_name, &hreq.jsonl, &mut evs) {
-            etag = None;
+            (etag, resume_at) = (None, None);
         }
         tail::log_skipped(&log_name, skipped);
         let Some(evs) = cut.apply(evs, limit, 0) else { return Ok(None) };
-        Ok(Some((etag, Some(serde_json::to_vec(&crate::transcript::wire::clip_page(evs))?))))
+        Ok(Some((etag, Some(serde_json::to_vec(&crate::transcript::wire::clip_page(evs))?), resume_at)))
     })
     .await;
-    let (etag, body) = match done {
+    let (etag, body, resume_at) = match done {
         Ok(Ok(Some(v))) => v,
         Ok(Ok(None)) => return history_cursor_missing(req.headers()),
         Ok(Err(e)) => {
@@ -2177,7 +2225,11 @@ pub(crate) async fn history(
         resp.headers_mut().insert(header::ETAG, v);
     }
     cors(req.headers(), resp.headers_mut());
-    if let Some(mark) = mark { mark_history_page(req.headers(), resp.headers_mut(), mark); }
+    if let Some(mark) = mark { mark_history(req.headers(), resp.headers_mut(), HISTORY_PAGE_HEADER, HeaderValue::from_static(mark)); }
+    if let Some((key, at)) = key.filter(|key| !key.is_empty()).zip(resume_at)
+        && let Ok(cursor) = HeaderValue::from_str(&format!("{key}:{at}")) {
+        mark_history(req.headers(), resp.headers_mut(), HISTORY_CURSOR_HEADER, cursor);
+    }
     resp
 }
 
@@ -2232,7 +2284,7 @@ pub(crate) async fn peek(
         response
     };
     let want = tail.saturating_add(1);
-    let (raw_events, exact_count) = if matches!(info.provider.as_str(), "pi" | "omp" | "kimi" | "antigravity") && info.jsonl.is_none() {
+    let (raw_events, exact_count) = if Binding::awaits_transcript(&info) {
         let home = st.state.runtime.get().map(|runtime| runtime.codex_environment().home);
         let log_name = name.clone();
         match tokio::task::spawn_blocking(move || history_without_jsonl(home.as_deref(), &log_name, &info, None)).await {
@@ -2332,7 +2384,11 @@ fn history_handoff_home(
 }
 
 /// Diz ao cliente que a resposta é a parte pedida: servidor antigo ignora o parâmetro e devolveria a cauda ou tudo.
-const HISTORY_PAGE_HEADER: &str = "x-hangar-history-page";
+const HISTORY_PAGE_HEADER: HistoryHeader = ("x-hangar-history-page", "ETag, X-Hangar-History-Page");
+/// Onde o `/events` continua sem reenviar o que esta resposta já trouxe, no formato do `last_event_id`.
+const HISTORY_CURSOR_HEADER: HistoryHeader = ("x-hangar-history-cursor", "ETag, X-Hangar-History-Cursor");
+/// O cabeçalho e o que a resposta com ele expõe ao navegador de outra origem.
+type HistoryHeader = (&'static str, &'static str);
 
 /// A parte do histórico pedida na rota.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2377,10 +2433,10 @@ impl HistoryCut {
 }
 
 /// Depois do `cors`: o navegador de outra origem só lê o cabeçalho exposto.
-fn mark_history_page(req: &HeaderMap, resp: &mut HeaderMap, mark: &'static str) {
-    resp.insert(HISTORY_PAGE_HEADER, HeaderValue::from_static(mark));
+fn mark_history(req: &HeaderMap, resp: &mut HeaderMap, (name, exposed): HistoryHeader, value: HeaderValue) {
+    resp.insert(name, value);
     if req.contains_key(header::ORIGIN) {
-        resp.insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, HeaderValue::from_static("ETag, X-Hangar-History-Page"));
+        resp.insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, HeaderValue::from_static(exposed));
     }
 }
 
@@ -2450,6 +2506,8 @@ pub(crate) async fn events(
     tracing::debug!(session = %name, req = %diag_req(&req), retomada = resume.is_some(), "events: abriu");
     // O app que sabe juntar a diferença da vista dos mods anuncia; app antigo segue com a vista inteira.
     let deltas = auth::query_param(req.uri().query(), "ui_delta").as_deref() == Some("1");
+    // O mesmo para a prévia, o pensamento e a ferramenta ao vivo.
+    let live = auth::query_param(req.uri().query(), "live_delta").as_deref() == Some("1");
     // Cliente que já lê `/history` em paralelo pode pedir menos linhas de backfill na abertura fria.
     let backfill_lines = auth::query_param(req.uri().query(), "backfill")
         .and_then(|v| v.parse::<usize>().ok())
@@ -2465,7 +2523,7 @@ pub(crate) async fn events(
     // Pedido de navegador ainda vivo: o aparelho do dono que abre a conversa agora também o recebe.
     if !guest && !observer && let Some(frame) = crate::nav_requests::chat_frame(&st, &name) { let _ = tx.try_send(frame.into()); }
     tokio::spawn(client_loop(lease, resume, backfill_lines, emit_caught_up, tx));
-    let mut resp = Response::new(Body::from_stream(device_stream(rx, hub, deltas, guest).map(Ok::<Bytes, Infallible>)));
+    let mut resp = Response::new(Body::from_stream(device_stream(rx, hub, deltas, live.then(LiveSent::default), guest).map(Ok::<Bytes, Infallible>)));
     let h = resp.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream; charset=utf-8"));
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -2478,13 +2536,16 @@ pub(crate) async fn events(
 /// O que a conexão de um aparelho escreve, na ordem da fila. O marcador do `plugin_ui` só vira quadro
 /// aqui, quando o corpo da resposta pede o próximo: o aparelho lento recebe a vista mais nova, e a fila
 /// guarda marcadores, não cópias de até ~400 KB.
+/// `sent`: a prévia, o pensamento e a ferramenta saem como diferença do que esta conexão já escreveu; medida aqui,
+/// na saída, ela parte sempre do quadro que o aparelho recebeu por último.
 /// `guest`: retrato e ao vivo sem `plugin_toast` e `nav` (texto do dono, url com o token dele).
-fn device_stream(rx: mpsc::Receiver<Queued>, hub: Arc<Hub>, deltas: bool, guest: bool) -> impl futures_util::Stream<Item = Bytes> {
-    futures_util::stream::unfold((rx, hub, None), move |(mut rx, hub, mut ui)| async move {
+fn device_stream(rx: mpsc::Receiver<Queued>, hub: Arc<Hub>, deltas: bool, sent: Option<LiveSent>, guest: bool) -> impl futures_util::Stream<Item = Bytes> {
+    futures_util::stream::unfold((rx, hub, None, sent), move |(mut rx, hub, mut ui, mut sent)| async move {
         loop {
             let item = rx.recv().await?;
             if let Some(frame) = hub.resolve(item, &mut ui, deltas).filter(|f| !(guest && crate::side::owner_only(f))) {
-                return Some((frame, (rx, hub, ui)));
+                let frame = match &mut sent { Some(sent) => sent.encode(frame), None => frame };
+                return Some((frame, (rx, hub, ui, sent)));
             }
         }
     })
@@ -2897,6 +2958,10 @@ mod tests {
     }
 
     async fn device_with(dir: &std::path::Path, deltas: bool) -> (SideCtx, std::pin::Pin<Box<dyn futures_util::Stream<Item = Bytes> + Send>>) {
+        device_announcing(dir, deltas, false).await
+    }
+
+    async fn device_announcing(dir: &std::path::Path, deltas: bool, live: bool) -> (SideCtx, std::pin::Pin<Box<dyn futures_util::Stream<Item = Bytes> + Send>>) {
         let ctx = SideCtx {
             watchers: Watchers::default(),
             hubs: Hubs::default(),
@@ -2920,7 +2985,7 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), async {
             while hub.tx.receiver_count() == 0 { tokio::time::sleep(Duration::from_millis(5)).await; }
         }).await.unwrap();
-        (ctx, Box::pin(device_stream(rx, hub, deltas, false)))
+        (ctx, Box::pin(device_stream(rx, hub, deltas, live.then(LiveSent::default), false)))
     }
 
     /// Os próximos quadros sem `ping`, como (evento, dado), até o evento `until` inclusive.
@@ -3048,7 +3113,7 @@ mod tests {
         let hub = lease.hub.clone();
         let receivers = hub.tx.receiver_count();
         tokio::spawn(client_loop(lease, None, tail::BACKFILL_LINES, false, tx));
-        let mut late = Box::pin(device_stream(rx, hub.clone(), true, false));
+        let mut late = Box::pin(device_stream(rx, hub.clone(), true, None, false));
         assert_eq!(read_until(&mut late, ("plugin_ui", &first)).await.last().unwrap().1, first);
         tokio::time::timeout(Duration::from_secs(5), async {
             while hub.tx.receiver_count() == receivers { tokio::time::sleep(Duration::from_millis(5)).await; }
@@ -3056,6 +3121,57 @@ mod tests {
         ctx.hubs.deliver("s", "plugin_ui", &mods_view("2", "x"));
         ctx.hubs.deliver("s", "state", "1");
         assert_eq!(read_until(&mut late, ("state", "1")).await[0].0, "plugin_ui_delta");
+    }
+
+    fn live_text(tail: &str) -> String { format!("{{\"text\":\"{}{tail}\"}}", "a".repeat(200)) }
+
+    #[tokio::test]
+    async fn device_that_announced_live_gets_the_first_frame_whole_then_differences_even_when_slow() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ctx, mut stream) = device_announcing(dir.path(), false, true).await;
+        // Tudo entregue antes da primeira leitura: cada diferença parte do quadro escrito antes dela.
+        for (event, data) in [("preview", live_text("")), ("preview", live_text("b")), ("pensamento", live_text("")),
+                              ("preview", live_text("bc")), ("preview", "{\"text\":\"\"}".into()), ("preview", live_text("z")), ("state", "1".into())] {
+            ctx.hubs.deliver("s", event, &data);
+        }
+        assert_eq!(read_until(&mut stream, ("state", "1")).await, pairs(&[
+            ("preview", &live_text("")),
+            ("preview_delta", r#"{"base":211,"ops":[[209,0,"b"]]}"#),
+            ("pensamento", &live_text("")),
+            ("preview_delta", r#"{"base":212,"ops":[[210,0,"c"]]}"#),
+            ("preview", "{\"text\":\"\"}"),
+            ("preview", &live_text("z")),
+            ("state", "1")]));
+    }
+
+    #[tokio::test]
+    async fn device_that_reconnects_starts_from_the_whole_live_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ctx, mut early) = device_announcing(dir.path(), false, true).await;
+        ctx.hubs.deliver("s", "preview", &live_text(""));
+        ctx.hubs.deliver("s", "preview", &live_text("b"));
+        read_until(&mut early, ("preview_delta", r#"{"base":211,"ops":[[209,0,"b"]]}"#)).await;
+        let (tx, rx) = mpsc::channel::<Queued>(64);
+        let lease = ctx.hubs.acquire("s", Binding { provider: crate::transcript::Provider::Claude, jsonl: dir.path().join("t.jsonl"),
+            key: "k".into(), headless: false, life: None }, &ctx);
+        let hub = lease.hub.clone();
+        tokio::spawn(client_loop(lease, None, tail::BACKFILL_LINES, false, tx));
+        let mut late = Box::pin(device_stream(rx, hub, false, Some(LiveSent::default()), false));
+        assert_eq!(read_until(&mut late, ("preview", &live_text("b"))).await, pairs(&[("preview", &live_text("b"))]));
+        ctx.hubs.deliver("s", "preview", &live_text("bc"));
+        let next = ("preview_delta", r#"{"base":212,"ops":[[210,0,"c"]]}"#);
+        assert_eq!(read_until(&mut early, next).await, pairs(&[next]));
+        assert_eq!(read_until(&mut late, next).await, pairs(&[next]));
+    }
+
+    #[tokio::test]
+    async fn device_that_did_not_announce_live_gets_every_frame_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ctx, mut stream) = device_with(dir.path(), true).await;
+        for tail in ["", "b", "bc"] {
+            ctx.hubs.deliver("s", "preview", &live_text(tail));
+            assert_eq!(read_until(&mut stream, ("preview", &live_text(tail))).await, pairs(&[("preview", &live_text(tail))]));
+        }
     }
 
     #[test]
@@ -3068,6 +3184,27 @@ mod tests {
         cors(&req, &mut resp);
         assert_eq!(resp[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
         assert_eq!(resp[header::ACCESS_CONTROL_EXPOSE_HEADERS], "ETag");
+    }
+
+    #[tokio::test]
+    async fn json_is_compressed_only_for_who_accepts() {
+        let shown = serde_json::json!({"prompt": "faça a tarefa ".repeat(800)}).to_string().into_bytes();
+        let plain = json_compressed(&HeaderMap::new(), shown.clone()).await;
+        assert_eq!((plain.status(), &plain.headers()[header::CONTENT_TYPE]), (StatusCode::OK, &HeaderValue::from_static("application/json")));
+        assert!(!plain.headers().contains_key(header::CONTENT_ENCODING), "cliente antigo recebe como antes");
+        let raw = axum::body::to_bytes(plain.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(raw, shown);
+
+        let asks = HeaderMap::from_iter([(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip")), (header::ORIGIN, HeaderValue::from_static("http://outra"))]);
+        let packed = json_compressed(&asks, shown.clone()).await;
+        assert_eq!(packed.headers()[header::CONTENT_ENCODING], "gzip");
+        assert_eq!(packed.headers()[header::CONTENT_TYPE], "application/json");
+        assert_eq!(packed.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
+        let body = axum::body::to_bytes(packed.into_body(), usize::MAX).await.unwrap();
+        assert!(body.len() < raw.len());
+        let mut unpacked = Vec::new();
+        flate2::read::GzDecoder::new(body.as_ref()).read_to_end(&mut unpacked).unwrap();
+        assert_eq!(unpacked, raw);
     }
 
     #[test]

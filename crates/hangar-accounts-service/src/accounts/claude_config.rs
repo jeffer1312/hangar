@@ -9,6 +9,7 @@ use super::storage::{self, CLAUDE_MARKER, PENDING};
 use super::{AccountKey, AccountLocks, AccountService, GuardMode, LockError, Provider};
 use hangar_transcript::{py, pyjson};
 use serde_json::{Map, Value, json};
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
@@ -418,11 +419,27 @@ fn py_eq_map(a: &Map<String, Value>, b: &Map<String, Value>) -> bool {
     a.len() == b.len() && a.iter().all(|(k, v)| b.get(k).is_some_and(|w| py_eq(v, w)))
 }
 
-/// Grava por temporário e troca: um CLI vivo lendo o arquivo no meio receberia JSON truncado.
+/// Grava por temporário e troca: um CLI vivo lendo o arquivo no meio receberia JSON truncado. O temporário nasce só do
+/// dono, porque o texto pode ter credencial, e sai com a permissão que o arquivo já tinha.
 fn write_replacing(path: &Path, text: &str) -> Result<()> {
     let temp = sibling(path);
-    fs::write(&temp, text).at(&temp)?;
-    hangar_core::fs::replace(&temp, path).between(&temp, path)
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let written = options.open(&temp).and_then(|mut file| {
+        file.write_all(text.as_bytes())?;
+        #[cfg(unix)]
+        match fs::metadata(path) {
+            Ok(before) => file.set_permissions(before.permissions())?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        Ok(())
+    });
+    let replaced = written.at(&temp).and_then(|()| hangar_core::fs::replace(&temp, path).between(&temp, path));
+    if replaced.is_err() { let _ = fs::remove_file(&temp); }
+    replaced
 }
 
 // ── travas ────────────────────────────────────────────────────────────────────────────────────
@@ -434,19 +451,7 @@ impl Drop for Held {
     fn drop(&mut self) { let _ = self.0.unlock(); }
 }
 
-/// Quanto as travas esperam: cada uma até `Each` (o comando e a criação), ou as duas dentro do prazo da
-/// abertura (`Within`), que, passado, não deixa a reconciliação começar: a abertura já recusou.
-#[derive(Clone, Copy, Debug)]
-pub enum Wait { Each(Duration), Within { limit: Duration, deadline: Instant } }
-
-impl Wait {
-    pub fn within(limit: Duration) -> Self { Wait::Within { limit, deadline: Instant::now() + limit } }
-
-    /// Até quando esperar a próxima trava.
-    fn deadline(self) -> Instant {
-        match self { Wait::Each(each) => Wait::within(each).deadline(), Wait::Within { deadline, .. } => deadline }
-    }
-}
+pub use super::wait::Wait;
 
 /// A recusa no limite com o fim dela no diário: sem ele, a reconciliação que não terminou não deixava rastro.
 pub fn late_outcome(limit: Duration) -> Outcome {
@@ -940,16 +945,10 @@ fn mirror_settings(target: &Path, destination: &Path) -> Result<Option<String>> 
 /// Leva o settings.json principal às contas da home sem esperar a próxima sessão de cada uma. Devolve as que ficaram sem
 /// ele, com o motivo.
 pub fn mirror_to_accounts(home: &Path, wait: Wait) -> Vec<String> {
-    let held = |path: &Path, create: bool| lock(path, create, wait.deadline())?.ok_or_else(|| refused(format!("a trava {} está ocupada", path.display())));
     list(home).into_iter().filter_map(|name| {
         let mirror = || -> Result<Option<String>> {
             let dir = account_dir(home, &name)?;
-            // A guarda vem antes das travas, como na abertura; a exclusão da conta a pede exclusiva.
-            let guarded = guard(home, &dir, wait);
-            if !is_account(&dir) { return Ok(None); }
-            let _guarded = guarded?;
-            let _shared = held(&home.join(".hangar-contas.lock"), true)?;
-            let _own = held(&dir.join(CLAUDE_MARKER), false)?;
+            let Some(_held) = hold(home, &dir, wait)? else { return Ok(None) };
             seed_settings(home, &dir)
         };
         match mirror() {
@@ -957,6 +956,150 @@ pub fn mirror_to_accounts(home: &Path, wait: Wait) -> Vec<String> {
             Err(error) => Some(format!("{name}: {}", error.cause())),
         }
     }).collect()
+}
+
+/// O que uma limpeza das contas fez, cada conta pelo nome.
+#[derive(Debug, Default)]
+pub struct Erased {
+    /// O que saiu de cada uma, para `give_back_to_accounts`.
+    pub taken: Vec<(String, Vec<(Vec<String>, Value)>)>,
+    /// As que não se leem ou não se regravam: ficam como estão, com o motivo.
+    pub unread: Vec<String>,
+    /// As que têm o valor e estavam ocupadas ou recusaram a gravação, com o motivo.
+    pub blocked: Vec<String>,
+}
+
+/// Por que uma conta ficou como estava.
+enum Missed { Unread(String), Blocked(String) }
+
+impl From<ConfigError> for Missed {
+    fn from(error: ConfigError) -> Self { Missed::Blocked(error.cause()) }
+}
+
+/// Tira das contas da home o que está saindo do principal, só onde `leaves` deixa: o espelho nunca apaga. `principal` é o
+/// arquivo de onde saiu, `file` o nome da cópia na pasta da conta, e cada item, o caminho dentro dela e o valor. As contas de
+/// `spared` não são tocadas.
+pub fn erase_from_accounts(home: &Path, principal: &Path, file: &str, gone: &[(Vec<String>, Value)], spared: &BTreeSet<String>, wait: Wait) -> Erased {
+    let mut erased = Erased::default();
+    for name in list(home).into_iter().filter(|name| !spared.contains(name)) {
+        let erase = || -> std::result::Result<Vec<(Vec<String>, Value)>, Missed> {
+            let dir = account_dir(home, &name)?;
+            let copy = dir.join(file);
+            // A conta que não tem o valor não precisa dar a vez, nem impede a remoção.
+            if !holds(principal, &copy, gone).map_err(Missed::Unread)? { return Ok(Vec::new()); }
+            if wait.left().is_zero() { return Err(Missed::Blocked("o prazo das contas acabou".to_owned())); }
+            let Some(_held) = hold(home, &dir, wait)? else { return Ok(Vec::new()) };
+            erase_values(&copy, gone, wait)
+        };
+        match erase() {
+            Ok(values) if values.is_empty() => {}
+            Ok(values) => erased.taken.push((name, values)),
+            Err(Missed::Unread(error)) => erased.unread.push(format!("{name}: {error}")),
+            Err(Missed::Blocked(error)) => erased.blocked.push(format!("{name}: {error}")),
+        }
+    }
+    erased
+}
+
+/// O principal não mudou: devolve às contas o que `erase_from_accounts` tirou, só onde a chave continua ausente. Devolve as
+/// que ficaram sem, com o motivo; o espelho as repõe na próxima sessão delas.
+pub fn give_back_to_accounts(home: &Path, file: &str, taken: &[(String, Vec<(Vec<String>, Value)>)], wait: Wait) -> Vec<String> {
+    taken.iter().filter_map(|(name, values)| {
+        let give = || -> std::result::Result<(), Missed> {
+            let dir = account_dir(home, name)?;
+            let copy = dir.join(file);
+            let Some(_held) = hold(home, &dir, wait)? else { return Ok(()) };
+            let _lock = lock_copy(&copy, wait)?;
+            let Some(mut found) = read_copy(&copy).map_err(Missed::Unread)? else { return Ok(()) };
+            let mut changed = false;
+            for (path, value) in values {
+                let Some((key, parents)) = path.split_last() else { continue };
+                let parent = parents.iter().try_fold(&mut found, |at, key| Some(at.as_object_mut()?.entry(key.clone()).or_insert_with(|| json!({}))));
+                if let Some(parent) = parent.and_then(Value::as_object_mut) && !parent.contains_key(key) {
+                    parent.insert(key.clone(), value.clone());
+                    changed = true;
+                }
+            }
+            if changed { save_copy(&copy, &found) } else { Ok(()) }
+        };
+        give().err().map(|(Missed::Unread(error) | Missed::Blocked(error))| format!("{name}: {error}"))
+    }).collect()
+}
+
+/// As travas de quem mexe no arquivo de uma conta. A guarda vem antes, como na abertura; a exclusão da conta a pede
+/// exclusiva. `None`: ela deixou de ser conta.
+fn hold(home: &Path, dir: &Path, wait: Wait) -> Result<Option<(Held, Held, super::AccountGuard)>> {
+    let held = |path: &Path, create: bool| lock(path, create, wait.deadline())?.ok_or_else(|| refused(format!("a trava {} está ocupada", path.display())));
+    let guarded = guard(home, dir, wait);
+    if !is_account(dir) { return Ok(None); }
+    let guarded = guarded?;
+    let shared = held(&home.join(".hangar-contas.lock"), true)?;
+    let own = held(&dir.join(CLAUDE_MARKER), false)?;
+    Ok(Some((own, shared, guarded)))
+}
+
+/// As contas da home cuja cópia de `file` já tem algo em `path`, com qualquer valor. A que não se lê conta como tendo.
+pub fn accounts_with(home: &Path, principal: &Path, file: &str, path: &[String]) -> BTreeSet<String> {
+    list(home).into_iter().filter(|name| {
+        let Ok(dir) = account_dir(home, name) else { return true };
+        let copy = dir.join(file);
+        if is_principal(principal, &copy) { return false; }
+        read_copy(&copy).map_or(true, |found| {
+            found.is_some_and(|found| path.iter().try_fold(&found, |at, key| at.get(key)).is_some())
+        })
+    }).collect()
+}
+
+/// O atalho de versão antiga, ou a pasta desta conta como padrão: o arquivo é o próprio principal. O que não existe também não
+/// guarda nada da conta.
+fn is_principal(principal: &Path, copy: &Path) -> bool {
+    is_symlink(copy) || !exists(copy) || hangar_core::fs::same_file(principal, copy)
+}
+
+fn read_copy(copy: &Path) -> std::result::Result<Option<Value>, String> {
+    if copy.file_name().is_some_and(|name| name == ".claude.json") { read_claude_json(copy) } else { read_json(copy) }
+}
+
+/// A cópia da conta tem um dos valores, e não é o próprio principal.
+fn holds(principal: &Path, copy: &Path, gone: &[(Vec<String>, Value)]) -> std::result::Result<bool, String> {
+    if is_principal(principal, copy) { return Ok(false); }
+    let found = read_copy(copy)?;
+    Ok(found.is_some_and(|found| gone.iter().any(|(path, value)| path.iter().try_fold(&found, |at, key| at.get(key)).is_some_and(|now| leaves(path, now, value)))))
+}
+
+/// O valor da conta sai com o do principal. Plugin sai ligado ou desligado: o "ligado" que sobrasse numa conta faria o Claude
+/// instalá-lo de novo na próxima sessão dela.
+fn leaves(path: &[String], now: &Value, value: &Value) -> bool {
+    path.first().is_some_and(|key| key == "enabledPlugins") || py_eq(now, value)
+}
+
+/// Uma sessão viva da conta grava o mesmo arquivo. A espera cabe no que resta do prazo.
+fn lock_copy(copy: &Path, wait: Wait) -> Result<hangar_core::config_lock::ConfigLock> {
+    let left = wait.left().min(hangar_core::config_lock::WAIT);
+    hangar_core::config_lock::lock_config_within(copy, left).map_err(|error| refused(error.to_string()))
+}
+
+fn erase_values(copy: &Path, gone: &[(Vec<String>, Value)], wait: Wait) -> std::result::Result<Vec<(Vec<String>, Value)>, Missed> {
+    let _lock = lock_copy(copy, wait)?;
+    let Some(mut found) = read_copy(copy).map_err(Missed::Unread)? else { return Ok(Vec::new()) };
+    let mut taken = Vec::new();
+    for (path, value) in gone {
+        let Some((key, parents)) = path.split_last() else { continue };
+        let parent = parents.iter().try_fold(&mut found, |at, key| at.get_mut(key)).and_then(Value::as_object_mut);
+        if let Some(parent) = parent && parent.get(key).is_some_and(|now| leaves(path, now, value)) {
+            taken.extend(parent.shift_remove(key).map(|old| (path.clone(), old)));
+        }
+    }
+    if !taken.is_empty() { save_copy(copy, &found)?; }
+    Ok(taken)
+}
+
+fn save_copy(copy: &Path, found: &Value) -> std::result::Result<(), Missed> {
+    let claude_json = copy.file_name().is_some_and(|name| name == ".claude.json");
+    let text = pyjson::dumps_indent(found, 2, claude_json) + if claude_json { "" } else { "\n" };
+    // Lida e com o valor: sem poder gravar, ela impede, como a ocupada.
+    if text.chars().any(py::is_marker) { return Err(Missed::Blocked("o arquivo tem texto com surrogate solto".to_owned())); }
+    Ok(write_replacing(copy, &text)?)
 }
 
 /// `ours` com as chaves de `theirs` por cima (a chave que já existia fica no lugar dela) e as que
@@ -1541,6 +1684,112 @@ mod tests {
         assert_eq!(failed.len(), 1);
         assert!(failed[0].starts_with("b: "));
         assert_eq!(fs::read_to_string(home.join(".claude-b/settings.json")).unwrap(), "quebrado");
+    }
+
+    #[test]
+    fn erasing_reaches_only_the_accounts_with_the_same_value_and_names_the_one_that_failed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        for (path, text) in [(".claude/settings.json", r#"{"env": {"COR": "azul"}}"#),
+            (".claude-a/.hangar-conta", ""), (".claude-a/settings.json", r#"{"env": {"COR": "azul", "B": "1"}, "so_da_conta": 1}"#),
+            (".claude-b/.hangar-conta", ""), (".claude-b/settings.json", r#"{"env": {"COR": "verde"}}"#),
+            (".claude-c/.hangar-conta", ""), (".claude-c/settings.json", "quebrado"),
+            (".claude-alheia/settings.json", r#"{"env": {"COR": "azul"}}"#)] {
+            fs::create_dir_all(home.join(path).parent().unwrap()).unwrap();
+            fs::write(home.join(path), text).unwrap();
+        }
+        let gone = [(vec!["env".to_owned(), "COR".to_owned()], json!("azul"))];
+        let principal = home.join(".claude/settings.json");
+        let holders = accounts_with(home, &principal, "settings.json", &gone[0].0);
+        assert_eq!(holders, BTreeSet::from(["a", "b", "c"].map(str::to_owned)), "a ilegível pode ter o valor");
+        let erase = |spared: &BTreeSet<String>, wait: Wait| erase_from_accounts(home, &principal, "settings.json", &gone, spared, wait);
+        let spared = erase(&holders, Wait::Each(LOCK_WAIT));
+        assert!(spared.taken.is_empty() && spared.unread.is_empty() && spared.blocked.is_empty());
+        assert_eq!(fs::read_to_string(home.join(".claude-a/settings.json")).unwrap(), r#"{"env": {"COR": "azul", "B": "1"}, "so_da_conta": 1}"#);
+        let others = accounts_with(home, &principal, "settings.json", &["env".to_owned(), "OUTRA".to_owned()]);
+        assert_eq!(others, BTreeSet::from(["c".to_owned()]));
+        let text = |path: &str| fs::read_to_string(home.join(path)).unwrap();
+        let read = |path: &str| -> Value { serde_json::from_str(&text(path)).unwrap() };
+        // Com o prazo já no fim, nem a primeira conta com o valor é tocada; as outras não impedem.
+        let late = erase(&BTreeSet::new(), Wait::within(Duration::ZERO));
+        assert!(late.taken.is_empty() && late.blocked.len() == 1 && late.blocked[0].starts_with("a: "), "{late:?}");
+        assert_eq!(read(".claude-a/settings.json")["env"], json!({"COR": "azul", "B": "1"}));
+        for first in [true, false] {
+            let Erased { taken, unread, blocked } = erase(&BTreeSet::new(), Wait::Each(LOCK_WAIT));
+            assert_eq!(taken, if first { vec![("a".to_owned(), gone.to_vec())] } else { Vec::new() });
+            assert!(blocked.is_empty(), "{blocked:?}");
+            assert_eq!(read(".claude-a/settings.json"), json!({"env": {"B": "1"}, "so_da_conta": 1}));
+            assert_eq!(read(".claude-b/settings.json"), json!({"env": {"COR": "verde"}}));
+            assert_eq!(read(".claude-alheia/settings.json"), json!({"env": {"COR": "azul"}}), "a pasta que não é conta do Hangar fica como está");
+            assert!(unread.len() == 1 && unread[0].starts_with("c: "), "{unread:?}");
+            assert_eq!(text(".claude-c/settings.json"), "quebrado");
+        }
+    }
+
+    #[test]
+    fn an_erased_plugin_leaves_every_account_whatever_its_value() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        for (path, text) in [(".claude/settings.json", r#"{"enabledPlugins": {"p@loja": false}}"#),
+            (".claude-a/.hangar-conta", ""), (".claude-a/settings.json", r#"{"enabledPlugins": {"p@loja": true, "q@loja": true}}"#)] {
+            fs::create_dir_all(home.join(path).parent().unwrap()).unwrap();
+            fs::write(home.join(path), text).unwrap();
+        }
+        let path = vec!["enabledPlugins".to_owned(), "p@loja".to_owned()];
+        let erased = erase_from_accounts(home, &home.join(".claude/settings.json"), "settings.json", &[(path.clone(), json!(false))], &BTreeSet::new(), Wait::Each(LOCK_WAIT));
+        assert_eq!(erased.taken, [("a".to_owned(), vec![(path, json!(true))])], "volta com o valor que era dela");
+        let copy: Value = serde_json::from_str(&fs::read_to_string(home.join(".claude-a/settings.json")).unwrap()).unwrap();
+        assert_eq!(copy, json!({"enabledPlugins": {"q@loja": true}}));
+    }
+
+    #[test]
+    fn an_account_that_has_the_value_and_cannot_be_rewritten_blocks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (home, dir) = (tmp.path(), tmp.path().join(".claude-a"));
+        let kept = r#"{"env": {"COR": "azul"}, "outro": "\ud800"}"#;
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(".hangar-conta"), "").unwrap();
+        fs::write(dir.join("settings.json"), kept).unwrap();
+        let gone = [(vec!["env".to_owned(), "COR".to_owned()], json!("azul"))];
+        let erased = erase_from_accounts(home, &home.join(".claude/settings.json"), "settings.json", &gone, &BTreeSet::new(), Wait::Each(LOCK_WAIT));
+        assert!(erased.taken.is_empty() && erased.unread.is_empty() && erased.blocked.len() == 1, "{erased:?}");
+        assert_eq!(fs::read_to_string(dir.join("settings.json")).unwrap(), kept);
+    }
+
+    #[test]
+    fn what_was_taken_returns_only_where_the_account_still_lacks_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        for (path, text) in [(".claude-a/.hangar-conta", ""), (".claude-a/settings.json", r#"{"model": "x"}"#),
+            (".claude-b/.hangar-conta", ""), (".claude-b/settings.json", r#"{"env": {"COR": "verde"}}"#)] {
+            fs::create_dir_all(home.join(path).parent().unwrap()).unwrap();
+            fs::write(home.join(path), text).unwrap();
+        }
+        let values = vec![(vec!["env".to_owned(), "COR".to_owned()], json!("azul"))];
+        let taken = ["a", "b"].map(|name| (name.to_owned(), values.clone()));
+        assert!(give_back_to_accounts(home, "settings.json", &taken, Wait::Each(LOCK_WAIT)).is_empty());
+        let read = |path: &str| -> Value { serde_json::from_str(&fs::read_to_string(home.join(path)).unwrap()).unwrap() };
+        assert_eq!(read(".claude-a/settings.json"), json!({"model": "x", "env": {"COR": "azul"}}));
+        assert_eq!(read(".claude-b/settings.json"), json!({"env": {"COR": "verde"}}), "a conta ganhou outro valor no meio");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rewriting_a_file_of_the_account_keeps_who_can_read_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        for before in [0o600, 0o640] {
+            let path = tmp.path().join(format!("{before:o}.json"));
+            fs::write(&path, "{}").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(before)).unwrap();
+            write_replacing(&path, r#"{"a": 1}"#).unwrap();
+            assert_eq!((fs::read_to_string(&path).unwrap().as_str(), mode(&path)), (r#"{"a": 1}"#, before));
+        }
+        let new = tmp.path().join("novo.json");
+        write_replacing(&new, "{}").unwrap();
+        assert_eq!(mode(&new), 0o600);
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 3, "nenhum temporário fica para trás");
     }
 
     /// O `--prep` de terminal não espelha: o ambiente do shell pode não ser o do servidor, e as duas

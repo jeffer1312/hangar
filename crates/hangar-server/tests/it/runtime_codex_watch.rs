@@ -490,7 +490,7 @@ async fn the_relaunch_pane_is_the_creation_launcher_with_the_session_environment
     let command = args.last().unwrap();
     assert!(!command.contains("--session-relaunch"),"sem o auxiliar com IPC: {command}");
     let launcher = format!("hangar-server codex-tui --cwd {} --codex-home {} --codex-account default --resume thread-1 --approval-policy never --sandbox danger-full-access \
-        --config model_context_window=1000000 --config model_auto_compact_token_limit=900000",
+        --config model_context_window=1000000 --config model_auto_compact_token_limit=900000 --config features.tool_suggest=false",
         fx.root.display(),fx.home.join(".codex").display());
     assert!(command.starts_with("exec env ") && command.ends_with(&launcher),"{command}");
 }
@@ -1475,7 +1475,51 @@ async fn closing_by_a_name_that_is_no_longer_this_life_kills_nothing() {
     assert_eq!(refused.code,"close_kill_stale");
     assert!(app.try_wait().unwrap().is_none());
     assert!(fx.sidecar("cx-proof").is_some() && fx.queue_exists(&key));
+
+    // Esta vida acabou e outra sessão já ocupa o nome: fechar derrubaria a outra.
+    std::fs::remove_file(fx.sidecar_path("cx-proof")).unwrap();
+    tui.kill().unwrap(); tui.wait().unwrap();
+    let refused = registry.kill_codex_terminal("cx-proof").await.expect("vida aberta aqui").unwrap_err();
+    assert_eq!(refused.code,"close_kill_stale");
+    assert!(std::fs::read_to_string(&fx.panes).unwrap().starts_with("cx-proof\t"),"a outra sessão segue aberta");
+    finish(&mut [&mut app]);
+}
+
+/// Sair do Codex no terminal: o lançador já apagou o sidecar e o pane fechou quando o `DELETE` do
+/// `hangar-codex` chega, antes de a vigia dar a sessão por encerrada.
+#[tokio::test]
+async fn closing_a_session_whose_launcher_already_cleaned_up_succeeds() {
+    let fx = fixture();
+    let server = fake_app_server(true).await;
+    let (mut app,mut tui) = (app_server_process(&server.endpoint),tui());
+    let mut meta = fx.meta("cx-proof",&server.endpoint,Some(app.id()),&tui);
+    meta["rollout_path"] = json!(fx.root.join("rollout-1.jsonl"));
+    fx.put_sidecar("cx-proof",meta);
+    fx.panes(&["cx-proof"]);
+    let registry = registry().await;
+    let watcher = fx.watcher();
+    registry.bind_watcher(watcher.clone());
+    watcher.round(&registry).await;
+    server.wait_method(1,"thread/resume").await;
+    let key = key_of(&fx.sidecar("cx-proof").unwrap());
+    // Um `/new` antes de sair: a conversa atual não é mais a da adoção.
+    let mut meta = fx.sidecar("cx-proof").unwrap();
+    meta["thread_id"] = json!("thread-2");
+    meta["rollout_path"] = json!(fx.root.join("rollout-2.jsonl"));
+    fx.put_sidecar("cx-proof",meta);
+    server.drop_connection(1);
+    assert_eq!(server.wait_method(2,"thread/resume").await["params"]["threadId"],"thread-2");
+
     finish(&mut [&mut app,&mut tui]);
+    std::fs::remove_file(fx.sidecar_path("cx-proof")).unwrap();
+    // Outra sessão viva, nascida no mesmo segundo.
+    fx.panes_born(&[("other","%8",1_700_000_000)]);
+    let closed = registry.kill_codex_terminal("cx-proof").await.expect("vida aberta aqui").expect("a sessão já tinha acabado");
+    assert_eq!(closed["closed"],true);
+    assert_eq!(closed["transcript"],json!(fx.root.join("rollout-2.jsonl")),"o nome fechado fica na conversa atual");
+    assert!(std::fs::read_to_string(&fx.panes).unwrap().starts_with("other\t"),"a outra sessão segue aberta");
+    assert!(!registry.owns_codex_terminal("cx-proof"),"o ator saiu");
+    assert!(!fx.queue_exists(&key),"a fila dela saiu");
 }
 
 #[tokio::test]

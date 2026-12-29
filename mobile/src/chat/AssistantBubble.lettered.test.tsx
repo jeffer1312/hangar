@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { act, createElement, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
+import type { MarkdownStyle } from 'react-native-enriched-markdown';
 import { afterEach, expect, it, vi } from 'vitest';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -8,7 +9,10 @@ import * as m from '@hangar/core/src/paraglide/messages';
 
 const picked = vi.hoisted(() => vi.fn());
 vi.mock('./pickLetter', () => ({ pickLetter: picked }));
-vi.mock('react-native-enriched-markdown', () => ({ EnrichedMarkdownText: ({ markdown }: { markdown: string }) => createElement('article', null, markdown) }));
+vi.mock('react-native-enriched-markdown', () => ({
+  EnrichedMarkdownText: ({ markdown, markdownStyle }: { markdown: string; markdownStyle: MarkdownStyle }) =>
+    createElement('article', { 'data-spacing': markdownStyle.list?.itemSpacing, 'data-margin': markdownStyle.paragraph?.marginBottom }, markdown),
+}));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('../stores/servers', () => ({ useServers: () => null }));
 vi.mock('../stores/aparencia', () => ({ useAparencia: () => false }));
@@ -36,6 +40,7 @@ vi.mock('react-native', async (original) => {
 });
 
 const { AssistantBubble } = await import('./AssistantBubble');
+const { PreviewBubble } = await import('./PreviewBubble');
 const { useLetteredPicks } = await import('../stores/letteredPicks');
 const { useComposerSend } = await import('./composerSend');
 
@@ -51,6 +56,26 @@ function render(lettered: boolean) {
   return container;
 }
 
+it('mantém a lista inteira e com o mesmo espaçamento da prévia à resposta, só na conversa', () => {
+  const text = 'Resumo\n\n- Um\n- Dois\n\nFim.';
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  for (const bubble of [
+    createElement(PreviewBubble, { text, md: true, streaming: false }),
+    createElement(AssistantBubble, { text, sessionName: 'n', serverId: 's', eventId: 'm1' }),
+  ]) {
+    act(() => root.render(bubble));
+    const articles = container.querySelectorAll('article');
+    expect(articles).toHaveLength(1);
+    expect(articles[0].textContent).toBe(text);
+    expect(articles[0].dataset.spacing).toBe('8');
+    expect(articles[0].dataset.margin).toBe('12');
+  }
+  act(() => root.render(createElement(AssistantBubble, { text, serverId: 's' })));
+  expect(container.querySelector('article')!.dataset.spacing).toBeUndefined();
+});
+
 it('cada pergunta ganha as letras logo abaixo dela, e o resto da resposta continua inteiro', () => {
   const container = render(true);
   const order = [...container.querySelectorAll('article, button')].map((el) => (el.tagName === 'BUTTON' ? `[${el.textContent}]` : el.textContent?.trim()));
@@ -64,13 +89,13 @@ it('sem ser a última resposta, a resposta é um texto só e sem letras', () => 
   expect(container.querySelectorAll('article')).toHaveLength(1);
 });
 
-it('o toque escolhe a letra da pergunta certa, e a marcada aparece selecionada', () => {
+it('o toque escolhe a letra da pergunta certa, e as marcadas aparecem selecionadas', () => {
   const container = render(true);
   const buttons = [...container.querySelectorAll('button')];
   act(() => buttons[3].click());
   expect(picked).toHaveBeenCalledWith('s', 'n', 'm1', 2, 'B');
-  act(() => useLetteredPicks.setState({ 's::n': { message: 'm1', picks: new Map([[2, 'B']]), composed: '2B' } }));
-  expect([...container.querySelectorAll('button')].map((b) => b.getAttribute('aria-selected'))).toEqual(['false', 'false', 'false', 'true']);
+  act(() => useLetteredPicks.setState({ 's::n': { message: 'm1', picks: new Map([[2, 'AB']]) } }));
+  expect([...container.querySelectorAll('button')].map((b) => b.getAttribute('aria-selected'))).toEqual(['false', 'false', 'true', 'true']);
 });
 
 it('o Enviar respostas só aparece com letra em todas as perguntas e manda o campo pelo Enviar dele', async () => {
@@ -78,9 +103,9 @@ it('o Enviar respostas só aparece com letra em todas as perguntas e manda o cam
   useComposerSend.setState({ 's::n': { text: '1A 2B e mais isto', send } });
   const container = render(true);
   const sendButton = () => [...container.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === m.mobile_lettered_send());
-  act(() => useLetteredPicks.setState({ 's::n': { message: 'm1', picks: new Map([[1, 'A']]), composed: '1A' } }));
+  act(() => useLetteredPicks.setState({ 's::n': { message: 'm1', picks: new Map([[1, 'A']]) } }));
   expect(sendButton()).toBeUndefined();
-  act(() => useLetteredPicks.setState({ 's::n': { message: 'm1', picks: new Map([[1, 'A'], [2, 'B']]), composed: '1A 2B' } }));
+  act(() => useLetteredPicks.setState({ 's::n': { message: 'm1', picks: new Map([[1, 'A'], [2, 'B']]) } }));
   expect(container.textContent).toContain('1A 2B e mais isto');
   await act(async () => { sendButton()!.click(); });
   expect(send).toHaveBeenCalledTimes(1);
@@ -92,6 +117,6 @@ it('o Enviar respostas só aparece com letra em todas as perguntas e manda o cam
 
 it('sem o campo de mensagem aberto não há Enviar, mesmo com tudo marcado', () => {
   const container = render(true);
-  act(() => useLetteredPicks.setState({ 's::n': { message: 'm1', picks: new Map([[1, 'A'], [2, 'B']]), composed: '1A 2B' } }));
+  act(() => useLetteredPicks.setState({ 's::n': { message: 'm1', picks: new Map([[1, 'A'], [2, 'B']]) } }));
   expect(container.textContent).not.toContain(m.mobile_lettered_send());
 });

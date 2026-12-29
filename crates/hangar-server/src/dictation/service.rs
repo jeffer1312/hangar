@@ -136,6 +136,26 @@ fn external_target<'a>(url: &'a str, model: &'a str) -> (&'a str, &'a str) {
 
 const EXTERNAL_BODY_LIMIT: usize = 1024 * 1024;
 
+fn external_body(effort: &str, endpoint: &str, model: &str, system_prompt: &str, input: &str) -> Value {
+    let mut body = json!({
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": input}
+        ]
+    });
+    if hangar_core::llm_request::accepts_temperature(model) {
+        body["temperature"] = json!(0);
+    }
+    if !effort.is_empty() {
+        body["reasoning_effort"] = json!(effort);
+    }
+    if openrouter_by_throughput(endpoint, model) {
+        body["provider"] = json!({"sort": "throughput"});
+    }
+    body
+}
+
 async fn send_external_chat(
     state: &crate::routes::AppState,
     config: &OrganizationConfig,
@@ -146,20 +166,7 @@ async fn send_external_chat(
     input: &str,
     deadline: tokio::time::Instant,
 ) -> Result<String, (&'static str, Option<u16>)> {
-    let mut body = json!({
-        "model": model,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": input}
-        ],
-        "temperature": 0
-    });
-    if !config.llm_reasoning_effort.is_empty() {
-        body["reasoning_effort"] = json!(config.llm_reasoning_effort);
-    }
-    if openrouter_by_throughput(endpoint, model) {
-        body["provider"] = json!({"sort": "throughput"});
-    }
+    let body = external_body(&config.llm_reasoning_effort, endpoint, model, system_prompt, input);
     let client = crate::http_client()
         .redirect(reqwest::redirect::Policy::none())
         .build()
@@ -190,13 +197,27 @@ async fn send_external_chat(
         200..=299 => {}
         401 | 403 => return Err(("dictation_api_auth_rejected", Some(status))),
         429 => return Err(("dictation_api_rate_limited", Some(status))),
-        _ => return Err(("dictation_api_unavailable", Some(status))),
+        _ => {
+            // Só estes dois dizem o motivo no corpo; o resto não espera por ele.
+            let body = if matches!(status, 400 | 422) { refusal_body(response, deadline).await } else { Vec::new() };
+            return Err((hangar_core::llm_request::refusal(status, &body).unwrap_or("dictation_api_unavailable"), Some(status)));
+        }
     }
     let bytes = read_limited_body(response, EXTERNAL_BODY_LIMIT, deadline, status).await?;
     serde_json::from_slice::<Value>(&bytes)
         .ok()
         .and_then(|value| value.pointer("/choices/0/message/content").and_then(Value::as_str).map(str::to_owned))
         .ok_or(("dictation_api_invalid_response", Some(status)))
+}
+
+/// O começo do erro basta para escolher o código; leitura que falha deixa o status decidir.
+async fn refusal_body(mut response: reqwest::Response, deadline: tokio::time::Instant) -> Vec<u8> {
+    let deadline = deadline.min(tokio::time::Instant::now() + std::time::Duration::from_secs(5));
+    let mut body = Vec::new();
+    while body.len() < 8192 && let Ok(Ok(Some(chunk))) = tokio::time::timeout_at(deadline, response.chunk()).await {
+        body.extend_from_slice(&chunk);
+    }
+    body
 }
 
 async fn read_limited_body(
@@ -234,6 +255,8 @@ fn external_failed(original: OrganizationResult, code: &str, status: Option<u16>
         _ => {
             // Só a causa e o status vão ao diário: nunca a chave nem a transcrição.
             tracing::warn!(code, status, "API externa de organização do ditado falhou");
+            // A tela não separa por que o pedido foi recusado: o motivo fica no diário.
+            let code = if code.starts_with("dictation_") { code } else { "dictation_api_unavailable" };
             let detail = match code {
                 "dictation_api_auth_rejected" => "A API de organização recusou a chave configurada; foi mantida a transcrição original.",
                 "dictation_api_rate_limited" => "A API de organização atingiu o limite de uso; foi mantida a transcrição original.",
@@ -254,6 +277,13 @@ fn openrouter_by_throughput(endpoint: &str, model: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_new_claude_gets_no_temperature() {
+        let body = |model: &str| super::external_body("", "https://api.anthropic.com/v1", model, "s", "p");
+        assert!(body("claude-haiku-5-5").get("temperature").is_none());
+        assert_eq!(body("claude-haiku-4-5")["temperature"], 0);
+    }
+
     #[test]
     fn openrouter_without_suffix_asks_for_throughput() {
         assert!(super::openrouter_by_throughput("https://openrouter.ai/api/v1", "openai/gpt-oss-120b"));

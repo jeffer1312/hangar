@@ -6,7 +6,7 @@
 use crate::fake;
 use crate::list_support;
 
-use fake::{OWNER, client, next_named};
+use fake::{Events, OWNER, client, next_named};
 use hangar_server::list::hub::HeadlessSource;
 use list_support::*;
 use serde_json::{Value, json};
@@ -39,6 +39,61 @@ async fn one_producer_for_many_clients() {
     // Aguarda um tique completo sem clientes (usando o próprio `timeout` sobre pending) e confere 0 varreduras extras.
     let _ = tokio::time::timeout(Duration::from_millis(250), std::future::pending::<()>()).await;
     assert_eq!(calls(dir.path(), "list-panes"), after, "sem cliente, o produtor para");
+}
+
+/// Aplica o quadro `sessions` seguinte como o app: a diferença vale sobre o retrato que ele tem. Devolve o `base`.
+async fn apply_next(es: &mut Events, seq: &mut String, rows: &mut Vec<Value>) -> Option<String> {
+    let frame: Value = serde_json::from_str(&next_named(es, "sessions").await.data).unwrap();
+    let sent = frame["rows"].as_array().unwrap();
+    let base = frame["base"].as_str().map(str::to_owned);
+    if let Some(base) = &base {
+        assert_eq!(base, seq, "diferença sobre outro retrato");
+        assert_eq!(frame["removed"], json!([]));
+        for row in sent {
+            *rows.iter_mut().find(|old| old["name"] == row["name"]).unwrap() = row.clone();
+        }
+    } else {
+        *rows = sent.clone();
+    }
+    *seq = frame["seq"].as_str().unwrap().to_owned();
+    base
+}
+
+/// A lista ao vivo parte do retrato que o `GET` entregou e, com `list_delta=1`, segue só com o que muda.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_live_list_continues_from_the_get() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = server(dir.path(), 1).await;
+    // Sem tela nem transcript, estas linhas não mudam entre uma rodada e outra: só a `s0` pode vir na diferença.
+    let hl = dir.path().join("home/.hangar/claude-headless");
+    std::fs::create_dir_all(&hl).unwrap();
+    let still = ["h0", "h1", "h2", "h3"];
+    for name in still {
+        std::fs::write(hl.join(format!("{name}.json")), json!({"name": name, "session_id": format!("sid-{name}"),
+            "cwd": dir.path(), "key": format!("k{name}")}).to_string()).unwrap();
+    }
+    srv.list.set_runtime(Arc::new(Runtime(still.iter().map(|name| (format!("k{name}"),
+        json!({"view": {"alive": true, "public_state": {"state": "idle"}}}))).collect())));
+    let read = |query: &str| client().get(format!("http://{}/api/sessions{query}", srv.addr)).bearer_auth(OWNER).send();
+    assert!(!read("").await.unwrap().headers().contains_key("x-hangar-list-rev"), "quem não pede não ocupa vaga");
+    let got = read("?list_delta=1").await.unwrap();
+    let mut seq = got.headers()["x-hangar-list-rev"].to_str().unwrap().to_owned();
+    let mut rows: Vec<Value> = serde_json::from_str(&got.text().await.unwrap()).unwrap();
+    let url = format!("http://{}/api/sessions/events?token={OWNER}&list_delta=1&list_rev={seq}", srv.addr);
+    let mut es = fake::sse(client().get(url).send().await.unwrap());
+    let rev = seq.clone();
+    assert_eq!(apply_next(&mut es, &mut seq, &mut rows).await, Some(rev), "o primeiro quadro continua o retrato do GET");
+    let changed = rows.iter().position(|row| row["name"] == "s0").unwrap();
+    write_marker(dir.path(), 0, "working");
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while rows[changed]["state"] != "working" { apply_next(&mut es, &mut seq, &mut rows).await; }
+    }).await.expect("a mudança não chegou em 15 s");
+    let mut listed = names(&json!(rows)).into_iter().map(str::to_owned).collect::<Vec<_>>();
+    listed.sort();
+    assert_eq!(listed, ["h0", "h1", "h2", "h3", "s0"]);
+    let mut whole = open(srv.addr).await;
+    let whole: Value = serde_json::from_str(&next_named(&mut whole, "sessions").await.data).unwrap();
+    assert_eq!(names(&whole), names(&json!(rows)), "quem não anuncia recebe o array inteiro");
 }
 
 /// Falha vira `list_error` uma vez; a volta reemite a mesma lista para limpar o erro na tela.

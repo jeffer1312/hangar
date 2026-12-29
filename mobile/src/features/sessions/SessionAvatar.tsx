@@ -1,7 +1,7 @@
-import { useContext, useEffect, useMemo } from 'react';
-import { View } from 'react-native';
+import { useContext, useMemo } from 'react';
+import { Animated, Easing, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import Animated, { cancelAnimation, Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
+import { useReducedMotion } from 'react-native-reanimated';
 import { agentGlyph, sessionCompactPct, sessionContextPct, shownState, subagentsRunning, type AggSession } from '@hangar/core';
 import { ContextRing } from '../../chat/ContextRing';
 import { ProviderGlyph } from '../../ui/ProviderGlyph';
@@ -9,13 +9,18 @@ import { HangarMark } from '../../ui/HangarMark';
 import { Icon } from '../../ui/Icon';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { BotMark } from '../../ui/BotMark';
-import { useLoop } from '../../ui/useLoop';
+import { loopCurve, thereAndBack, useNativeLoop } from '../../ui/useNativeLoop';
+import { useOnScreen } from '../../ui/onScreen';
 import Svg, { Circle } from 'react-native-svg';
 
 type AvatarSession = Pick<AggSession, 'provider' | 'engine' | 'limited' | 'status_line' | 'context' | 'awaiting_reply' | 'subagents_running'> & { state: AggSession['state'] | null; helper?: string };
 
 // Abaixo disso o anel não se distingue da borda (filhos do grupo na aba).
 const RING_MIN_SIZE = 22;
+const breath = thereAndBack(Easing.inOut(Easing.quad));
+const glowOpacity = (t: number) => 0.12 + breath(t) * 0.2;
+const glowScale = (t: number) => 0.9 + breath(t) * 0.18;
+const TURN = { inputRange: [0, 1], outputRange: ['0deg', '360deg'] };
 
 // `ctxPct`: quem já calculou (a linha da lista) passa; ausente, calcula aqui.
 export function SessionAvatar({ session, size = 36, ctxPct: given }: { session: AvatarSession; size?: number; ctxPct?: number | null }) {
@@ -42,34 +47,28 @@ export function SessionAvatar({ session, size = 36, ctxPct: given }: { session: 
   const orbiting = !!helper && !!state && !working && !waiting && !limitedBadge && size >= RING_MIN_SIZE;
   const reduced = useReducedMotion();
   const paused = useContext(WorkingMarkPaused);
-  const pulse = useSharedValue(0);
-  const turn = useSharedValue(0);
-  const running = working && !reduced && !paused;
-  const { value: slowTurn } = useLoop(orbiting, 7000, { to: 360 });
-  useEffect(() => {
-    if (!running) return;
-    // A inversão do ciclo usa o valor de partida; retomar no pico apagaria a respiração.
-    pulse.value = 0;
-    pulse.value = withRepeat(withTiming(1, { duration: 800, easing: Easing.inOut(Easing.quad) }), -1, true);
-    turn.value = withRepeat(withTiming(turn.value + 360, { duration: 1400, easing: Easing.linear }), -1, false);
-    return () => {
-      cancelAnimation(pulse);
-      cancelAnimation(turn);
-    };
-  }, [running, pulse, turn]);
-  const glow = useAnimatedStyle(() => ({
-    opacity: reduced ? 0.2 : 0.12 + pulse.value * 0.2,
-    transform: [{ scale: reduced ? 1 : 0.9 + pulse.value * 0.18 }],
-  }));
-  const orbit = useAnimatedStyle(() => ({ transform: [{ rotate: `${reduced ? 0 : turn.value}deg` }] }));
-  const slowOrbit = useAnimatedStyle(() => ({ transform: [{ rotate: `${slowTurn.value}deg` }] }));
+  const needsAnimation = (working || orbiting) && !reduced && !paused;
+  const { ref: screenRef, onLayout: onScreenLayout, visible } = useOnScreen(needsAnimation);
+  const moving = needsAnimation && visible;
+  const pulse = useNativeLoop(moving && working, 1600);
+  const turn = useNativeLoop(moving && working, 1400);
+  const slowTurn = useNativeLoop(moving && orbiting, 7000);
+  const glow = useMemo(() => (reduced ? { opacity: 0.2 } : {
+    opacity: loopCurve(pulse, glowOpacity),
+    transform: [{ scale: loopCurve(pulse, glowScale) }],
+  }), [reduced, pulse]);
+  const orbit = useMemo(() => ({ transform: [{ rotate: turn.interpolate(TURN) }] }), [turn]);
+  const slowOrbit = useMemo(() => ({ transform: [{ rotate: slowTurn.interpolate(TURN) }] }), [slowTurn]);
   const dashR = size / 2 - 1.75;
   // Nove traços na volta, como no desenho aprovado, em qualquer tamanho de marca.
   const dashStep = (dashR * 2 * Math.PI) / 9;
   return (
-    <View testID="session-avatar" style={[styles.avatar, { width: size, height: size }]} pointerEvents="none"
+    <View ref={screenRef} onLayout={onScreenLayout} collapsable={false} testID="session-avatar" style={[styles.avatar, { width: size, height: size }]} pointerEvents="none"
       accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-      {working ? <Animated.View style={[styles.glow, { borderRadius: size / 2, backgroundColor: accent, boxShadow: `0px 0px 10px ${accent}` }, glow]} /> : null}
+      {/* No iOS, cada opacidade nova refaz a sombra da própria view: a sombra fica numa parada, dentro da que anima. */}
+      {working ? <Animated.View style={[styles.glow, glow]}>
+        <View testID="session-avatar-glow" style={[styles.glowFill, { borderRadius: size / 2, backgroundColor: accent, boxShadow: `0px 0px 10px ${accent}` }]} />
+      </Animated.View> : null}
       {orbiting ? <Animated.View testID="session-avatar-subagents-ring" style={[styles.orbit, slowOrbit]}>
         <Svg width={size} height={size}>
           <Circle cx={size / 2} cy={size / 2} r={dashR} fill="none" stroke={accent} strokeWidth={1.5}
@@ -103,7 +102,8 @@ export function SessionAvatar({ session, size = 36, ctxPct: given }: { session: 
 const styles = StyleSheet.create((theme) => ({
   avatar: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
   ring: { position: 'absolute', inset: 1, borderWidth: 1.5, borderRadius: theme.base.radius.full },
-  glow: { position: 'absolute', inset: 3, borderRadius: theme.base.radius.full },
+  glow: { position: 'absolute', inset: 3 },
+  glowFill: { position: 'absolute', inset: 0 },
   orbit: { position: 'absolute', inset: 0 },
   context: { position: 'absolute', top: 0, left: 0 },
   dot: { position: 'absolute', top: -0.75, left: 15.5, width: 5, height: 5, borderRadius: theme.base.radius.full },

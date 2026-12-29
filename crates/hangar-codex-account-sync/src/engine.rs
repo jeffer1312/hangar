@@ -85,7 +85,7 @@ fn destination_paths(state: &Value) -> BTreeSet<String> {
     paths.extend(object(&state["profiles"]).into_iter().map(|(key, _)| key));
     paths
 }
-fn profile_names(source: &Path) -> Result<BTreeSet<String>, Error> {
+pub(crate) fn profile_names(source: &Path) -> Result<BTreeSet<String>, Error> {
     let mut names = BTreeSet::new();
     let entries = match fs::read_dir(source) {
         Ok(entries) => entries,
@@ -186,7 +186,7 @@ fn source_inventory(paths: Paths<'_>) -> Result<(String, Vec<Value>), Error> {
         issues,
     ))
 }
-fn source_config(native: &impl Native, root: &Path, relative: &str) -> Result<Value, Error> {
+pub(crate) fn source_config(native: &impl Native, root: &Path, relative: &str) -> Result<Value, Error> {
     let raw = read(&root.join(relative))?;
     if relative == "config.toml" && raw.is_none() {
         return Ok(json!({}));
@@ -424,7 +424,7 @@ async fn run(
         &source_snapshot,
         &backups,
         &mut issues,
-        source_issues.is_empty(),
+        &source_issues,
     );
     state["resources"] = resources.clone();
     checkpoint(paths, state)?;

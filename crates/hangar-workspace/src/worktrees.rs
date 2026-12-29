@@ -155,6 +155,37 @@ pub fn main_repo_of(root: &str) -> String {
     root.to_owned()
 }
 
+/// O repositório principal de `tree`, só quando `tree` é a raiz de uma worktree e ele a lista: o ponteiro `.git`
+/// da pasta, sozinho, pode ter sido escrito por qualquer um. Submódulo e repositório bare ficam sem resposta. Erro é
+/// leitura que falhou sem ser por ausência: não diz se a pasta é ou não uma worktree.
+pub fn linked_main(tree: &str) -> std::io::Result<Option<String>> {
+    fn present<T>(read: std::io::Result<T>) -> std::io::Result<Option<T>> {
+        match read {
+            Ok(found) => Ok(Some(found)),
+            Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+    let dot = Path::new(tree).join(".git");
+    if !present(std::fs::metadata(&dot))?.is_some_and(|found| found.is_file()) { return Ok(None); }
+    std::fs::read(&dot)?;
+    let main = main_repo_of(tree);
+    if main == tree { return Ok(None); }
+    // O ponteiro é de worktree, mas o repositório não está lá (disco desmontado): não dá para desmentir nada.
+    std::fs::metadata(Path::new(&main).join(".git"))?;
+    let real = std::fs::canonicalize(tree).ok();
+    let listed = worktree_paths(&main).iter().any(|path| {
+        let path = Path::new(path);
+        same_path(path, &normpath(Path::new(tree))) || (real.is_some() && std::fs::canonicalize(path).ok() == real)
+    });
+    if listed { return Ok(Some(main)); }
+    // Fora da lista só vale como resposta se a lista inteira pôde ser lida.
+    if let Some(entries) = present(std::fs::read_dir(Path::new(&main).join(".git/worktrees")))? {
+        for entry in entries { present(std::fs::read(entry?.path().join("gitdir")))?; }
+    }
+    Ok(None)
+}
+
 /// `(pasta de administração, worktree)` de `.git/worktrees/*`, na ordem do nome.
 fn admin_entries(main: &str) -> Vec<(PathBuf, String)> {
     let Ok(dir) = std::fs::read_dir(Path::new(main).join(".git").join("worktrees")) else {
@@ -208,6 +239,16 @@ pub fn try_removed_at(file: &Path) -> std::io::Result<HashMap<String, String>> {
         .into_iter()
         .filter_map(|(k, v)| v.as_str().map(|v| (k, v.to_owned())))
         .collect())
+}
+
+/// O repositório principal de uma pasta de trabalho, que pode já não existir, com o mapa de remoções já lido e sem varrer
+/// as vizinhas como `main_of_missing`. A worktree removida vale pelo mapa mesmo que a pasta dela tenha ficado; fora de
+/// repositório, a própria pasta.
+pub fn main_of(path: &str, removed: &HashMap<String, String>) -> String {
+    Path::new(path).ancestors()
+        .find_map(|dir| removed.get(dir.to_str()?).filter(|_| !dir.join(".git").exists())).cloned()
+        .or_else(|| repo_root_of(path).map(|root| main_repo_of(&root)))
+        .unwrap_or_else(|| path.to_owned())
 }
 
 /// Pasta sumida: o repo que ainda a lista, pelo mapa de remoções, pela irmã ou subindo.
@@ -849,6 +890,8 @@ pub fn status_of(path: &str, sessions: &[Session], measure: bool, bases: &[Strin
 pub struct Discovery {
     pub repos: Vec<String>,
     pub partial: bool,
+    /// Pastas percorridas.
+    inspected: usize,
 }
 
 struct Cached {
@@ -857,6 +900,10 @@ struct Cached {
     done: Instant,
     generation: u64,
     scan: Discovery,
+    /// O mais longe que uma busca desta lista já foi, em pastas.
+    reach: usize,
+    /// Incompleta (prazo, teto ou pasta ilegível) e ainda avançando sobre a anterior: repetir logo vale a pena.
+    unfinished: bool,
 }
 
 type DiscoveryCache = HashMap<Vec<String>, Cached>;
@@ -879,10 +926,10 @@ static SCAN_POOL: LazyLock<std::result::Result<rayon::ThreadPool, rayon::ThreadP
 });
 const DISCOVERY_THREADS: usize = 2;
 /// Repositório novo fora do Hangar é raro; a lista velha responde e a busca refaz por trás.
-const DISCOVERY_FRESH: Duration = Duration::from_secs(10 * 60);
+const DISCOVERY_FRESH: Duration = Duration::from_secs(30 * 60);
 /// A tela de worktrees pede a lista de novo a cada abertura e no Atualizar.
 pub const DISCOVERY_SCREEN_FRESH: Duration = Duration::from_secs(30);
-const DISCOVERY_PARTIAL_FRESH: Duration = Duration::from_secs(5 * 60);
+const DISCOVERY_UNFINISHED_FRESH: Duration = Duration::from_secs(5 * 60);
 const DISCOVERY_LIMIT: usize = 1_000_000;
 const DISCOVERY_BUDGET: Duration = Duration::from_secs(5);
 
@@ -949,7 +996,7 @@ fn walk_repositories(locations: &[String], roots: &[String], budget: Duration) -
         .into_iter()
         .collect::<Vec<_>>();
     repos.sort();
-    Discovery { repos, partial: walk.partial.into_inner() }
+    Discovery { repos, partial: walk.partial.into_inner(), inspected: walk.inspected.into_inner() }
 }
 
 fn skipped_artifact(name: &str) -> bool {
@@ -1093,10 +1140,10 @@ fn discovery_key(roots: &[String]) -> (Vec<String>, Vec<String>) {
     (key, locations)
 }
 
-/// Lista incompleta (prazo ou teto estourado) vale menos que a completa. Numa pasta pessoal grande toda
-/// busca para no prazo: com a validade da tela, cada pedido dos fatos refazia a varredura.
-fn fresh_for(scan: &Discovery, fresh: Duration) -> Duration {
-    if scan.partial { fresh.min(DISCOVERY_PARTIAL_FRESH) } else { fresh }
+/// Numa pasta pessoal grande toda busca para no prazo: a que não avançou sobre a anterior vale como a
+/// completa, senão a varredura se repetiria para sempre.
+fn fresh_for(cached: &Cached, fresh: Duration) -> Duration {
+    if cached.unfinished { fresh.min(DISCOVERY_UNFINISHED_FRESH) } else { fresh }
 }
 
 /// A lista guardada e se ela ainda vale.
@@ -1106,7 +1153,7 @@ fn cached(key: &[String], fresh: Duration) -> Option<(Discovery, bool)> {
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .get(key)
-        .map(|c| (c.scan.clone(), c.generation == generation && c.at.elapsed() < fresh_for(&c.scan, fresh)))
+        .map(|c| (c.scan.clone(), c.generation == generation && c.at.elapsed() < fresh_for(c, fresh)))
 }
 
 /// Uma varredura por lista de raízes: quem chega durante ela espera e lê o resultado, e outra
@@ -1132,15 +1179,21 @@ fn rescan(key: &[String], locations: &[String], roots: &[String], asked: Instant
     let mut scan = scan_repositories(locations, roots, DISCOVERY_BUDGET);
     let mut cache = DISCOVERY.lock().unwrap_or_else(|error| error.into_inner());
     // Busca que não chegou ao fim não tira da lista o que a anterior achou.
+    let (mut unfinished, mut reach) = (scan.partial, scan.inspected);
     if scan.partial && let Some(old) = cache.get(key) {
         scan.repos.extend(old.scan.repos.iter().cloned());
         scan.repos.sort();
         scan.repos.dedup();
+        // A folga cobre a oscilação de quanto cabe no prazo; depois de um clone, a busca precisa chegar até ele.
+        unfinished = scan.repos.len() > old.scan.repos.len()
+            || scan.inspected > old.reach + old.reach / 10
+            || old.generation != generation;
+        reach = reach.max(old.reach);
     }
     if cache.len() >= 16 {
         cache.clear();
     }
-    cache.insert(key.to_vec(), Cached { at, done: Instant::now(), generation, scan: scan.clone() });
+    cache.insert(key.to_vec(), Cached { at, done: Instant::now(), generation, scan: scan.clone(), reach, unfinished });
     scan
 }
 
@@ -1785,14 +1838,32 @@ mod tests {
     }
 
     #[test]
-    fn an_incomplete_discovery_is_searched_again_sooner() {
-        let fresh = Duration::from_secs(600);
-        let complete = Discovery { repos: vec![], partial: false };
-        let incomplete = Discovery { repos: vec![], partial: true };
-        assert_eq!(fresh_for(&complete, fresh), fresh);
-        assert_eq!(fresh_for(&incomplete, fresh), Duration::from_secs(5 * 60));
-        assert_eq!(fresh_for(&incomplete, DISCOVERY_SCREEN_FRESH), DISCOVERY_SCREEN_FRESH);
-        assert_eq!(fresh_for(&incomplete, Duration::ZERO), Duration::ZERO);
+    fn an_incomplete_search_is_repeated_soon_only_while_it_advances() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("projects");
+        new_repo(&root.join("a"));
+        // Raiz que não existe deixa toda busca desta lista incompleta.
+        let roots = [text(&root), text(&root.join("ausente"))];
+        let (key, _) = discovery_key(&roots);
+        let valid = || fresh_for(&DISCOVERY.lock().unwrap()[&key], DISCOVERY_FRESH);
+        let again = || {
+            refresh_discovery(&roots, Duration::ZERO);
+            wait_for_refresh(&roots);
+        };
+        assert!(discover_repositories(&roots).partial);
+        assert_eq!(valid(), DISCOVERY_UNFINISHED_FRESH, "a primeira pode ter parado no meio");
+        again();
+        assert_eq!(valid(), DISCOVERY_FRESH, "não achou nada novo");
+        new_repo(&root.join("b"));
+        again();
+        assert_eq!(valid(), DISCOVERY_UNFINISHED_FRESH, "achou mais um");
+        again();
+        assert_eq!(valid(), DISCOVERY_FRESH);
+        for folder in 0..20 {
+            std::fs::create_dir(root.join(format!("dados-{folder}"))).unwrap();
+        }
+        again();
+        assert_eq!(valid(), DISCOVERY_UNFINISHED_FRESH, "foi mais longe, mesmo sem repositório novo");
     }
 
     fn t4_isolated(name: &str) -> bool {

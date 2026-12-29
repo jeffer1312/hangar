@@ -874,6 +874,7 @@ impl Hangar {
         self.load_reach(cx);
         self.load_saved_ids(cx);
         self.load_peers(cx);
+        self.main_machine_page_opened(cx);
         if let Some(updater) = cx.try_global::<crate::update::Handle>().map(|handle| handle.0.clone()) {
             updater.update(cx, |updater, cx| updater.refresh_machine_updates(cx));
         }
@@ -903,6 +904,11 @@ impl Hangar {
         join_lines(&self.servers, &m.ids, &m.reasons, m.peers.ok().map(Vec::as_slice).unwrap_or_default(), &active)
     }
 
+    /// As entradas deste aparelho que são o servidor conectado.
+    fn this_machine_ids(&self) -> Vec<String> {
+        self.machine_lines().into_iter().find(|l| l.this).map(|l| l.entries.into_iter().map(|e| e.id).collect()).unwrap_or_default()
+    }
+
     fn line_of_peer(&self, id: &str) -> Option<Line> {
         self.machine_lines().into_iter().find(|l| l.peer.as_ref().is_some_and(|p| p.id == id))
     }
@@ -915,8 +921,22 @@ impl Hangar {
         self.start_remote_lists(cx);
     }
 
-    /// Tira de vez as entradas deste aparelho de uma máquina.
-    fn forget_entries(&mut self, entry_ids: &[String], cx: &mut Context<Self>) {
+    /// Tira de vez as entradas deste aparelho de uma máquina; a da conta do Connect não volta sozinha.
+    pub(super) fn forget_entries(&mut self, entry_ids: &[String], window: &mut Window, cx: &mut Context<Self>) {
+        let hosts = self.servers.iter().filter(|s| entry_ids.contains(&s.id)).flat_map(super::account_machines::connect_hosts).collect();
+        self.keep_out(hosts, window, cx);
+        self.drop_entries(entry_ids, window, cx);
+    }
+
+    /// Só tira da lista, sem anotar que a pessoa tirou.
+    pub(super) fn drop_entries(&mut self, entry_ids: &[String], window: &mut Window, cx: &mut Context<Self>) {
+        // Ainda conectada, a gravação da lista a devolveria ao arquivo: sai como no "Remover".
+        if self.servers.iter().any(|s| entry_ids.contains(&s.id) && self.is_active_key(&servers::norm(&s.address))) {
+            if !self.leave_connection(Leave::Remove, entry_ids, window, cx) {
+                window.push_notification(Notification::error(tr("machines_remove_error")), cx);
+            }
+            return;
+        }
         self.servers.retain(|s| !entry_ids.contains(&s.id));
         for id in entry_ids { self.machines.ids.remove(id); self.machines.reasons.remove(id); }
         self.servers_rev += 1;
@@ -1038,7 +1058,7 @@ impl Hangar {
                 // Só deste aparelho: sai na hora. O painel só deixa a máquina se era ela que estava aberta.
                 None => {
                     let _ = this.update(cx, |this, cx| {
-                        this.forget_entries(&entries, cx);
+                        this.forget_entries(&entries, window, cx);
                         if this.machines.peer_open.as_deref() == Some(open_key.as_str()) { this.machines.peer_open = None; }
                         cx.notify();
                     });
@@ -1064,6 +1084,12 @@ impl Hangar {
         if m.peer_error.as_ref().is_some_and(|(_, spot, _)| *spot != Spot::Row) { m.peer_error = None; }
         if m.stacked { self.jump_to("machines_detail"); }
         cx.notify();
+    }
+
+    /// Abre o detalhe da máquina guardada na entrada `id`; a deste servidor já é a que a página mostra sozinha.
+    pub(super) fn open_saved_machine(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let key = self.machine_lines().into_iter().find(|l| !l.this && l.entries.iter().any(|e| e.id == id)).map(|l| l.open_key().to_owned());
+        if let Some(key) = key { self.open_line_detail(key, window, cx); }
     }
 
     fn start_machine_rename(&mut self, ids: Vec<String>, label: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -1683,7 +1709,7 @@ impl Hangar {
                         if write == PeerWrite::Removed {
                             m.checks.remove(&id);
                             m.far_failed = far_failed;
-                            if !entries.is_empty() { self.forget_entries(&entries, cx); }
+                            if !entries.is_empty() { self.forget_entries(&entries, window, cx); }
                             let m = &mut self.machines;
                             // A máquina aberta saiu (por onde for): o painel volta a este servidor, e a chave velha não reabre
                             // sozinha se ela voltar à lista.
@@ -1725,7 +1751,8 @@ impl Hangar {
                 m.peer_busy = None;
                 // Gravou aqui: a lista nova traz o registro, e a medição dela mostra como ficou cada ponta.
                 match result {
-                    Ok(_) => { m.checks.remove(&id); self.load_peers(cx); }
+                    // Ligar as duas pontas é o que faltava a quem estava "Falta ligar" à principal.
+                    Ok(_) => { m.checks.remove(&id); self.load_peers(cx); self.main_machine_changed(cx); }
                     Err(error) => m.peer_error = Some((id, Spot::Messages, error)),
                 }
             }
@@ -1782,12 +1809,20 @@ impl Hangar {
     /// Sair apaga o arquivo das conexões; remover tira dele só esta máquina. Nos dois a conexão acaba. Falso quando o disco
     /// recusou; aí nada muda na tela além do aviso.
     fn forget_connection(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.machines.leave_error = None;
         let leaving = if leave == Leave::Remove { connected_entries(&self.machine_lines()) } else { Vec::new() };
+        let hosts = self.servers.iter().filter(|s| leaving.contains(&s.id)).flat_map(super::account_machines::connect_hosts).collect();
+        let left = self.leave_connection(leave, &leaving, window, cx);
+        if left { self.keep_out(hosts, window, cx); }
+        left
+    }
+
+    /// `leaving`: as entradas que saem junto com a conexão, no Remover.
+    fn leave_connection(&mut self, leave: Leave, leaving: &[String], window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.machines.leave_error = None;
         let removed = saved_connection_path().map_or(Ok(()), |path| save_in_order(&LAST_SAVE, save_ticket(), || match (leave, &self.saved_unread) {
             // O arquivo ainda não foi lido: a lista da memória não tem as outras máquinas, e gravá-la as apagaria.
             (Leave::Remove, Some(reason)) => Err(std::io::Error::other(reason.clone())),
-            (Leave::Remove, None) => forget_saved(&path, &self.servers, &leaving, &self.readded),
+            (Leave::Remove, None) => forget_saved(&path, &self.servers, leaving, &self.readded),
             (Leave::SignOut, _) => match std::fs::remove_file(path) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
                 _ => Ok(()),
@@ -1803,7 +1838,9 @@ impl Hangar {
         self.drop_connection(window, cx);
         (self.api, self.server, self.unsaved_connection) = (None, None, None);
         // Só depois de a conexão acabar: com ela ativa, a gravação da lista devolveria a máquina ao arquivo.
-        if leave == Leave::Remove { self.forget_entries(&leaving, cx); }
+        if leave == Leave::Remove { self.drop_entries(leaving, window, cx); }
+        // Com a conta guardada, os computadores dela voltariam sozinhos na próxima abertura.
+        else { self.sign_in_forget(window, cx); }
         self.reset_device(window, cx);
         self.server_config.reconnected(String::new());
         // Voltar pede o token de novo, como no web.
@@ -1893,7 +1930,10 @@ impl Hangar {
         // O painel mostra a máquina aberta; sem uma (ou se ela saiu da lista), este servidor.
         let open_line = self.machines.peer_open.clone()
             .and_then(|key| self.machine_lines().into_iter().find(|l| !l.this && l.open_key() == key));
+        let open_ids = open_line.as_ref().map(|l| l.entries.iter().map(|e| e.id.clone()).collect::<Vec<_>>());
+        let differences = self.render_main_machine_panel(open_ids.as_deref(), cx);
         let detail = if open_line.is_some() { self.render_peer_detail(cx) } else { self.render_machine_detail(cx) };
+        let this_note = self.main_machine_note(&self.this_machine_ids());
         let this_selected = open_line.is_none();
         let open_key = open_line.as_ref().map(|l| l.open_key().to_owned());
 
@@ -1906,7 +1946,8 @@ impl Hangar {
             self.api.as_ref().filter(|_| !self.active_invite()).and_then(|api| handle.0.read(cx).machine_update_text(api)));
         // O nome do botão substitui o conteúdo para o leitor de tela: o estado que o farol pinta vai junto.
         let spoken = [Some(tr("machines_open").replace("{nome}", &name)), (!id.is_empty()).then(|| id.clone()),
-            Some(format!("{} · {summary}", tr("machines_this_server"))), no_id.then(|| tr("machines_no_id_short")), update.clone()]
+            Some(format!("{} · {summary}", tr("machines_this_server"))), no_id.then(|| tr("machines_no_id_short")), update.clone(),
+            this_note.as_ref().map(|note| note.spoken())]
             .into_iter().flatten().collect::<Vec<_>>().join(". ");
         // Buscar um ajuste: identificador e origens moram no detalhe, e a busca (como no web) só abre a página e aponta o cartão.
         let card_hit = self.search_hit("machines_id") || self.search_hit("server_term_origins");
@@ -1924,8 +1965,10 @@ impl Hangar {
                             .font_family(theme::MONO).text_size(px(11.)).text_color(theme::muted()).child(id.clone()))))
                     .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(summary))
                     .when_some(update, |el, text| el.child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(text)))
+                    .when_some(this_note.as_ref(), |el, note| el.child(div().text_size(px(12.5)).text_color(note.color).whitespace_normal().child(note.text.clone())))
                     .when(no_id, |el| el.child(div().text_size(px(12.5)).text_color(theme::warning_text())
                         .child(tr("machines_no_id_short")))))
+                .children(this_note.as_ref().and_then(|note| note.chip()))
                 .child(chrome::small_icon(IconName::ChevronRight, 16., if this_selected { theme::accent_text() } else { theme::muted() })));
         let this = cx.entity().downgrade();
         let card = FocusOnClick { id: "machines-this".into(), button: card, open: Rc::new(move |window, cx| {
@@ -1952,7 +1995,7 @@ impl Hangar {
             .child(actions);
         // Fundo mais fundo que as caixas do detalhe: no mesmo tom elas sumiriam dentro do painel.
         let pane = self.mark(div().flex_1().min_w_0().p(px(22.)).rounded(px(16.)).border_1().border_color(theme::border())
-            .bg(theme::inset()).child(detail), "machines_detail").id("machines-detail-pane");
+            .bg(theme::inset()).children(differences).child(detail), "machines_detail").id("machines-detail-pane");
         let body = match list_w {
             Some(w) => div().flex().items_start().gap(px(24.)).child(div().w(px(w)).flex_shrink_0().child(list)).child(pane),
             None => div().flex().flex_col().gap(px(24.)).child(list).child(pane),
@@ -2028,6 +2071,7 @@ impl Hangar {
         let invite = line.entry.as_ref().is_some_and(|e| e.invite);
         let update = cx.try_global::<crate::update::Handle>().and_then(|handle|
             line.entries.iter().find_map(|entry| handle.0.read(cx).machine_entry_update_text(&entry.id)));
+        let note = self.main_machine_note(&line.entries.iter().map(|e| e.id.clone()).collect::<Vec<_>>());
         let face = if invite { chrome::small_icon(IconName::Link, 17., theme::muted()).into_any_element() }
             else { div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::muted()).child(initial(&name)).into_any_element() };
         let key = SharedString::from(format!("machines-peer-{id}"));
@@ -2036,7 +2080,7 @@ impl Hangar {
                 .foreground(theme::text()).hover(theme::hover()).active(theme::hover()))
             .w_full().h_auto().min_h(px(60.)).px(px(12.)).py(px(10.)).rounded(px(10.))
             .accessibility_label([Some(tr("machines_open").replace("{nome}", &name)), chip.clone(), Some(phrase.clone()), route.clone(), repeated.clone(),
-                update.clone()]
+                update.clone(), note.as_ref().map(|note| note.spoken())]
                 .into_iter().flatten().collect::<Vec<_>>().join(". "))
             .child(div().w_full().flex().items_center().gap(px(12.))
                 .child(tile(face, 38., theme::inset(), Some(dot)))
@@ -2047,7 +2091,9 @@ impl Hangar {
                     .child(div().text_size(px(12.5)).text_color(color).whitespace_normal().child(phrase))
                     .when_some(route, |el, text| el.child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(text)))
                     .when_some(update, |el, text| el.child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(text)))
+                    .when_some(note.as_ref(), |el, note| el.child(div().text_size(px(12.5)).text_color(note.color).whitespace_normal().child(note.text.clone())))
                     .when_some(repeated, |el, text| el.child(div().text_size(px(12.5)).text_color(theme::warning_text()).child(text))))
+                .children(note.as_ref().and_then(|note| note.chip()))
                 .when(!silent, |el| el.child(chrome::small_icon(IconName::ChevronRight, 16., if selected { theme::accent_text() } else { theme::muted() }))));
         let this = cx.entity().downgrade();
         let open_id = id.clone();
@@ -2293,6 +2339,7 @@ impl Hangar {
             else { div().text_size(px(19.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::muted()).child(initial(&name)).into_any_element() };
         let tag_entry = line.entry.clone().filter(|entry| !entry.invite);
         let tag_title = format!("{} · {name}", tr_shared("tags_machine_title", &[]));
+        let main_machine = self.main_machine_controls(&line.entries.iter().map(|e| e.id.clone()).collect::<Vec<_>>(), cx);
         div().flex().flex_col().gap(px(16.)).pb(px(8.))
             .child(div().mb(px(4.)).flex().items_center().gap(px(14.))
                 .child(tile(face, 46., theme::inset(), Some(head_dot)))
@@ -2314,6 +2361,7 @@ impl Hangar {
                         }
                     }))))
             .children(rename_editor)
+            .children(main_machine)
             .child(device)
             .child(messages)
             .children(advanced)
@@ -2567,10 +2615,12 @@ impl Hangar {
             .when(!id.is_empty(), |el| el.child(div().flex_shrink_0().px(px(10.)).py(px(2.)).rounded_full().border_1().border_color(theme::border())
                 .font_family(theme::MONO).text_size(px(12.)).text_color(theme::muted()).child(id.clone())));
         let scope_env = chip(tr("machines_scope_env"), theme::muted(), theme::inset()).flex_shrink_0().into_any_element();
+        let main_machine = self.main_machine_controls(&self.this_machine_ids(), cx);
         div().flex().flex_col().gap(px(16.)).pb(px(8.))
             .child(head)
             .children(rename_editor)
             .children(verdict)
+            .children(main_machine)
             .child(settings_box().child(section_head(IconName::Hash, tr("machines_id"), None, Some(scope_env), px(16.)))
                 .child(div().px_4().pb_4().child(identifier)))
             .child(addresses)

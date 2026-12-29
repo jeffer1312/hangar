@@ -12,6 +12,7 @@ use gpui_kit::component::{color_picker::{ColorPicker, ColorPickerEvent, ColorPic
 mod navigation;
 pub(crate) use navigation::settings_groups_preview;
 mod appearance_page;
+pub(crate) use appearance_page::appearance_preview;
 mod themes_gallery;
 mod row_layout_box;
 mod beta_page;
@@ -21,7 +22,7 @@ pub(super) mod memory_page;
 mod bench_page;
 // As partes que a animação da novidade `bancada-de-agentes` desenha.
 pub(crate) use bench_page::{duel_view as bench_duel_view, pill_view as bench_pill_view, verdict_card_view as bench_verdict_card_view};
-pub(super) mod page_kit;
+pub(crate) mod page_kit;
 pub(super) mod page_seal;
 mod guide;
 pub(super) use guide::markdown_block;
@@ -51,7 +52,7 @@ pub(super) enum PageScope {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Page {
     General, Appearance, Sessions, Assistant, Beta, Updates, Manual, Diary, About,
-    Servers, Sync, Guests, Connect, Webhooks, Company, Devices, SharedConfig, Accounts, LimitSwitch, Status, Plugins, Scheduled, Memory, ApiKeys, Vault, Integrations, WhatsApp, ResourceCatalog, Orchestration, Harnesses, Voice, Jev, Windows, Notifications, Shortcuts, Attachments, Worktrees, Placement, Advanced, Bench,
+    Servers, Guests, Connect, Webhooks, Company, Devices, SharedConfig, Accounts, LimitSwitch, Status, Plugins, Scheduled, Memory, ApiKeys, Vault, Integrations, WhatsApp, ResourceCatalog, Orchestration, Harnesses, Voice, Jev, Windows, Notifications, Shortcuts, Attachments, ProjectFolders, Worktrees, Placement, Advanced, Bench,
 }
 
 impl Page {
@@ -59,8 +60,8 @@ impl Page {
     // O Assistente e a Memória também: o interruptor de cada um vale para todas as máquinas.
     const DEVICE: [Page; 9] = [Page::General, Page::Appearance, Page::Sessions, Page::Assistant, Page::Memory, Page::Beta, Page::Updates, Page::Manual, Page::About];
     // O diário é do servidor escolhido no seletor ("O registro de uso de <servidor>"), não do aparelho.
-    const SERVER: [Page; 31] = [Page::Diary, Page::Servers, Page::Sync, Page::Guests, Page::Connect, Page::Webhooks, Page::Company, Page::Devices, Page::SharedConfig, Page::Accounts, Page::LimitSwitch, Page::Status, Page::Plugins, Page::ResourceCatalog, Page::Scheduled, Page::ApiKeys, Page::Vault, Page::Integrations, Page::WhatsApp, Page::Orchestration, Page::Harnesses,
-        Page::Voice, Page::Jev, Page::Bench, Page::Windows, Page::Notifications, Page::Shortcuts, Page::Attachments, Page::Worktrees, Page::Placement, Page::Advanced];
+    const SERVER: [Page; 31] = [Page::Diary, Page::Servers, Page::Guests, Page::Connect, Page::Webhooks, Page::Company, Page::Devices, Page::SharedConfig, Page::Accounts, Page::LimitSwitch, Page::Status, Page::Plugins, Page::ResourceCatalog, Page::Scheduled, Page::ApiKeys, Page::Vault, Page::Integrations, Page::WhatsApp, Page::Orchestration, Page::Harnesses,
+        Page::Voice, Page::Jev, Page::Bench, Page::Windows, Page::Notifications, Page::Shortcuts, Page::ProjectFolders, Page::Attachments, Page::Worktrees, Page::Placement, Page::Advanced];
 
     /// Onde a configuração faz efeito: só neste computador, em todas as máquinas ou no servidor ativo.
     pub(super) fn scope(self) -> PageScope {
@@ -77,9 +78,9 @@ impl Page {
     pub(super) fn key(self) -> &'static str {
         match self {
             Page::General => "general", Page::Appearance => "appearance", Page::Sessions => "sessions", Page::Assistant => "assistant", Page::Beta => "beta", Page::Updates => "updates", Page::Manual => "manual", Page::Diary => "diary", Page::About => "about",
-            Page::Servers => "servers", Page::Sync => "sync", Page::Guests => "guests", Page::Connect => "connect", Page::Webhooks => "webhooks", Page::Company => "company", Page::Devices => "devices", Page::SharedConfig => "shared_config", Page::Accounts => "accounts", Page::LimitSwitch => "limit_switch", Page::Status => "status", Page::Plugins => "plugins", Page::ResourceCatalog => "resource_catalog", Page::Scheduled => "scheduled", Page::Memory => "memory", Page::ApiKeys => "api_keys", Page::Vault => "vault", Page::Integrations => "integrations", Page::WhatsApp => "whatsapp", Page::Orchestration => "orchestration",
+            Page::Servers => "servers", Page::Guests => "guests", Page::Connect => "connect", Page::Webhooks => "webhooks", Page::Company => "company", Page::Devices => "devices", Page::SharedConfig => "shared_config", Page::Accounts => "accounts", Page::LimitSwitch => "limit_switch", Page::Status => "status", Page::Plugins => "plugins", Page::ResourceCatalog => "resource_catalog", Page::Scheduled => "scheduled", Page::Memory => "memory", Page::ApiKeys => "api_keys", Page::Vault => "vault", Page::Integrations => "integrations", Page::WhatsApp => "whatsapp", Page::Orchestration => "orchestration",
             Page::Harnesses => "harnesses", Page::Voice => "voice", Page::Jev => "jev", Page::Windows => "windows", Page::Notifications => "notifications",
-            Page::Shortcuts => "shortcuts", Page::Attachments => "attachments", Page::Worktrees => "worktrees", Page::Placement => "placement", Page::Advanced => "advanced", Page::Bench => "bench",
+            Page::Shortcuts => "shortcuts", Page::Attachments => "attachments", Page::ProjectFolders => "project_folders", Page::Worktrees => "worktrees", Page::Placement => "placement", Page::Advanced => "advanced", Page::Bench => "bench",
         }
     }
 
@@ -87,7 +88,7 @@ impl Page {
     /// Contas e Agentes estão no modo de grade.
     fn width(self, roomy: bool) -> PageWidth {
         match self {
-            Page::Status | Page::Servers | Page::Webhooks => PageWidth::Wide,
+            Page::Appearance | Page::Status | Page::Servers | Page::Webhooks => PageWidth::Wide,
             Page::Accounts | Page::Harnesses if roomy => PageWidth::Wide,
             Page::Assistant | Page::Memory | Page::Integrations | Page::Bench => PageWidth::Full,
             _ => PageWidth::Comfortable,
@@ -99,12 +100,12 @@ impl Page {
         match self {
             Page::General | Page::Manual | Page::About | Page::Advanced => SealArea::Graphite,
             Page::Assistant | Page::Orchestration | Page::Harnesses | Page::Voice | Page::Jev | Page::Bench => SealArea::Violet,
-            Page::Memory | Page::Diary | Page::Sync | Page::SharedConfig => SealArea::Teal,
+            Page::Memory | Page::Diary | Page::SharedConfig => SealArea::Teal,
             Page::Webhooks | Page::Plugins | Page::ResourceCatalog | Page::Integrations => SealArea::Amber,
             Page::Updates | Page::Servers | Page::Guests | Page::Connect | Page::Company | Page::Devices => SealArea::Blue,
             Page::Appearance | Page::ApiKeys | Page::Vault | Page::Notifications => SealArea::Rose,
             Page::Accounts | Page::LimitSwitch | Page::Status | Page::WhatsApp => SealArea::Green,
-            Page::Sessions | Page::Scheduled | Page::Windows | Page::Shortcuts | Page::Attachments | Page::Worktrees | Page::Placement => SealArea::Sky,
+            Page::ProjectFolders | Page::Sessions | Page::Scheduled | Page::Windows | Page::Shortcuts | Page::Attachments | Page::Worktrees | Page::Placement => SealArea::Sky,
             Page::Beta => SealArea::Lime,
         }
     }
@@ -115,7 +116,7 @@ impl Page {
             Page::Integrations => Glyph::Asset(crate::GLYPH_INTEGRATIONS), Page::About => Glyph::Asset(crate::HANGAR_MARK),
             Page::General => Glyph::Icon(IconName::Settings), Page::Appearance => Glyph::Icon(IconName::Palette), Page::Sessions => Glyph::Icon(IconName::MessagesSquare),
             Page::Beta => Glyph::Icon(IconName::FlaskConical), Page::Updates => Glyph::Icon(IconName::CircleArrowDown), Page::Manual => Glyph::Icon(IconName::BookOpen),
-            Page::Diary => Glyph::Icon(IconName::NotebookPen), Page::Servers => Glyph::Icon(IconName::Server), Page::Sync => Glyph::Icon(IconName::RefreshCw),
+            Page::Diary => Glyph::Icon(IconName::NotebookPen), Page::Servers => Glyph::Icon(IconName::Server),
             Page::Guests => Glyph::Icon(IconName::Users), Page::Connect => Glyph::Icon(IconName::RadioTower), Page::Webhooks => Glyph::Icon(IconName::Webhook),
             Page::Company => Glyph::Icon(IconName::Building2), Page::Devices => Glyph::Icon(IconName::Smartphone), Page::SharedConfig => Glyph::Icon(IconName::Share2),
             Page::Accounts => Glyph::Icon(IconName::UserRound), Page::LimitSwitch => Glyph::Icon(IconName::Repeat), Page::Status => Glyph::Icon(IconName::Activity),
@@ -124,7 +125,7 @@ impl Page {
             Page::Orchestration => Glyph::Icon(IconName::Workflow), Page::Harnesses => Glyph::Icon(IconName::SquareTerminal), Page::Voice => Glyph::Icon(IconName::Mic),
             Page::Jev => Glyph::Icon(IconName::Zap), Page::Windows => Glyph::Icon(IconName::AppWindow), Page::Notifications => Glyph::Icon(IconName::Bell),
             Page::Shortcuts => Glyph::Icon(IconName::Keyboard), Page::Attachments => Glyph::Icon(IconName::Paperclip), Page::Worktrees => Glyph::Icon(IconName::GitBranch),
-            Page::Placement => Glyph::Icon(IconName::PanelsTopLeft), Page::Advanced => Glyph::Icon(IconName::SlidersHorizontal),
+            Page::ProjectFolders => Glyph::Icon(IconName::Folder), Page::Placement => Glyph::Icon(IconName::PanelsTopLeft), Page::Advanced => Glyph::Icon(IconName::SlidersHorizontal),
             Page::Bench => Glyph::Icon(IconName::FlaskConical),
         }
     }
@@ -200,11 +201,9 @@ const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
     (Page::Servers, &[("machines_others", None), ("machines_id", Some("machines_id_legend")),
         ("server_term_origins", Some("server_term_origins_help")), ("machines_sign_out_title", None), ("machines_reconnect", None),
         ("machines_search_tailscale", Some("machines_search_tailscale_help"))]),
-    (Page::Sync, &[("sync_config_ativa", Some("sync_config_ganho")), ("sync_config_ativar", Some("sync_config_direta")),
-        ("sync_config_desativar", Some("sync_config_desativar_aviso")), ("sync_config_copiar", None)]),
     (Page::Guests, &[("convidados_adicionar", Some("guests_connect_description")), ("convidados_ve_minhas", None),
         ("guests_legacy_title", Some("guests_legacy_bring"))]),
-    (Page::Connect, &[("connect_computers_title", Some("connect_computers_help")), ("connect_phones_title", Some("connect_phones_help")),
+    (Page::Connect, &[("connect_computers_title", Some("connect_computers_subtitle")), ("connect_phones_title", Some("connect_phones_help")),
         ("connect_local_title_plain", Some("connect_local_help")), ("connect_site_title", Some("connect_site_tip"))]),
     (Page::Webhooks, &[("webhooks_new", Some("webhooks_subtitle")), ("webhooks_section_machine", None),
         ("webhooks_section_session", None)]),
@@ -267,6 +266,7 @@ const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
         ("voice_local_cmd", Some("voice_local_cmd_help")), ("voice_max_chars", Some("voice_max_chars_help"))]),
     (Page::Notifications, &[("server_notify_finished", Some("server_notify_finished_help")), ("server_short_turn", Some("server_short_turn_help")),
         ("server_notify_dead", Some("server_notify_dead_help")), ("server_stall", Some("server_stall_help")), ("server_quiet", Some("server_quiet_why"))]),
+    (Page::ProjectFolders, &[("project_folders_listed", Some("project_folders_lead")), ("project_folders_found", None), ("project_folders_type", None)]),
     (Page::Worktrees, &[("worktree_settings_location", Some("worktree_settings_location_help")),
         ("worktree_settings_inactive", Some("worktree_settings_inactive_help")), ("worktree_settings_merged", Some("worktree_settings_merged_help")),
         ("worktree_settings_unchanged", Some("worktree_settings_unchanged_help")), ("worktree_settings_keep", Some("worktree_settings_keep_help"))]),
@@ -278,7 +278,7 @@ const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
         ("server_compact_limit", Some("server_compact_limit_help")),
         ("server_idle_compaction", Some("server_idle_compaction_help")), ("server_idle_compaction_min", Some("server_idle_compaction_min_help")),
         ("server_editor", Some("server_editor_help")),
-        ("server_roots", Some("server_roots_help")), ("server_machine_only", Some("server_machine_only_help")), ("server_env", Some("server_env_help"))]),
+        ("server_machine_only", Some("server_machine_only_help")), ("server_env", Some("server_env_help"))]),
     (Page::Jev, &[("server_jev_key", Some("server_jev_key_help")), ("server_jev_default", Some("server_jev_default_help")),
         ("server_jev_endpoint", Some("server_jev_endpoint_help")), ("server_jev_model", Some("server_jev_model_help")),
         ("server_jev_aux_mode", Some("server_jev_aux_mode_session_help")),
@@ -512,8 +512,7 @@ pub(super) struct SettingsUi {
     reveal: Rc<Cell<bool>>,
     /// Seção da Aparência levada pelo atalho: rola até ela como a busca, sem o destaque.
     jump: Option<&'static str>,
-    /// Seção da Aparência que a prévia ao lado mostra: a do último atalho ou clique.
-    preview: Option<&'static str>,
+    appearance_section: appearance_page::SectionSelection,
     /// A Aparência numa caixa sobre a conversa, em vez da página.
     pub live: bool,
     /// Arrasto da caixa: ponto onde começou e o canto que ela tinha.
@@ -734,7 +733,7 @@ impl SettingsUi {
         }));
         Self { navigation: Default::default(), sliders, fonts, type_picks, custom_sizes, custom_open: Vec::new(), tab_width_input,
             accent_picker, tint_picker, theme_save_open: false, theme_save_name, search, found: Vec::new(), pick: 0, hit: None, scroll: ScrollHandle::new(),
-            reveal: Rc::new(Cell::new(false)), jump: None, preview: None, live: false, drag: None, blur_hint: false, row_flash: None, row_editor: None, row_notice: None,
+            reveal: Rc::new(Cell::new(false)), jump: None, appearance_section: Default::default(), live: false, drag: None, blur_hint: false, row_flash: None, row_editor: None, row_notice: None,
             row_open: HashSet::from(["code", "appearance"]), row_arrange: false, row_hit: None, row_scroll: ScrollHandle::new(), row_reveal: Rc::new(Cell::new(false)), code_mode_settings: None, memory_epoch: 0, memory_news: None, engines_news: None, memory_page: Default::default(), bench: Default::default(), session_options: None, session_options_error: None, session_options_saving: None, conversation_pending: None, ardia_status: None, ardia_error: None, ardia_saving: None, ardia_poll: None, ardia_seq: 0, coordination_beta: None, coordination_beta_error: None, coordination_beta_saving: None, _subscriptions: subscriptions,
             _disk_watch: watch_disk(window, cx) }
     }
@@ -755,6 +754,7 @@ impl Hangar {
         self.close_reviews(window, cx);
         self.close_night(window, cx);
         self.mission.open = false;
+        self.close_memory_map(window, cx);
         // O ícone de saúde sai da tela com a página: o popover dele fecharia sem desenho e voltaria ao fechar a página.
         if std::mem::take(&mut self.health_open) { self.popup_tip_closed(); }
         // A navegação entre páginas também passa por aqui; o que é por abertura só roda saindo de fechadas.
@@ -773,6 +773,7 @@ impl Hangar {
         self.settings_ui.memory_news = None;
         self.settings_ui.engines_news = None;
         self.settings_ui.hit = None;
+        if page == Page::Appearance { self.settings_ui.appearance_section = Default::default(); }
         // Toda página abre do topo; a rolagem é uma só para todas as páginas.
         self.settings_ui.scroll.set_offset(point(px(0.), px(0.)));
         // Busca de uma abertura anterior não volta no lugar da navegação.
@@ -842,7 +843,6 @@ impl Hangar {
         if left(Page::Vault) && let Some((_, page)) = self.vault_page.clone() { page.update(cx, |page, cx| page.left(window, cx)); }
         if left(Page::Memory) && let Some((_, page)) = self.settings_ui.memory_page.dream_page.clone() { page.update(cx, |page, cx| page.left(window, cx)); }
         if left(Page::Accounts) { self.accounts_page_left(window, cx); }
-        if left(Page::Sync) { self.sync_page_left(window, cx); }
         if left(Page::Guests) { self.guests_page_left(window, cx); }
         if left(Page::Connect) { self.connect_page_left(window, cx); }
         if left(Page::Shortcuts) { self.shortcuts_page_left(window, cx); }
@@ -1174,6 +1174,8 @@ impl Hangar {
             })))
     }
 
+    pub(super) fn settings_server_label(&self, cx: &App) -> String { self.server_scope_context(cx).label }
+
     /// Resumo do servidor conectado e das máquinas elegíveis para troca nas páginas de servidor.
     fn server_scope_context(&self, cx: &App) -> ServerScopeContext {
         // Deriva o servidor ativo da API conectada para não divergir do campo de conexão editado/cancelado ou desconectado.
@@ -1277,6 +1279,7 @@ impl Hangar {
         let selected = if floating { theme::accent().alpha(0.26) } else { theme::selected_row() };
         let new_count = self.guide.new_count();
         let status_dot = self.status_nav_dot();
+        let differing = self.machines_differ();
         let searching = !self.settings_ui.search.read(cx).value().trim().is_empty();
         let guides = self.guide_visible(Page::Updates);
         let server_scope = self.server_scope_context(cx);
@@ -1289,7 +1292,7 @@ impl Hangar {
                 .role(Role::Tab).aria_selected(on).accessibility_id(format!("settings-tab-{}", page_item.key()))
                 .custom(ButtonCustomVariant::new(cx).color(if on { selected } else { transparent_black() })
                     .foreground(if on { theme::text() } else { theme::muted() }).hover(theme::hover()).active(theme::hover()))
-                .w_full().h_auto().min_h(px(31.)).pl(px(10.)).pr(px(9.)).rounded(px(7.))
+                .w_full().h_auto().min_h(px(31.)).pl(px(if page_item == Page::About { 10. } else { navigation::ITEM_INSET })).pr(px(9.)).rounded(px(7.))
                 .when(on, |el| el.bg(selected))
                 .child(navigation::page_label(page_item, on)
                     // Não vistas desde a última visita; some com a página aberta, que as marca vistas.
@@ -1298,6 +1301,8 @@ impl Hangar {
                             theme::on_accent(), theme::accent()).rounded_full())))
                     .when(page_item == Page::WhatsApp && !on && super::whatsapp::show_new_badge(), |el| el.child(div().ml_auto()
                         .child(super::vault::chip(tr("settings_nav_new"), theme::on_accent(), theme::accent()).rounded_full())))
+                    .when(page_item == Page::Servers && differing, |el| el.child(div().ml_auto()
+                        .child(super::vault::chip(crate::api::main_machine::pending_text(), theme::warning_text(), theme::warning().opacity(0.16)).rounded_full())))
                     // Só o estado do servidor selecionado; de pé, sem ponto.
                     .when_some(status_dot.clone().filter(|_| page_item == Page::Status), |el, (color, _)| el.child(div().ml_auto()
                         .size(px(7.)).flex_shrink_0().rounded_full().bg(color))))
@@ -1322,6 +1327,7 @@ impl Hangar {
                 let dot = match block.key {
                     "settings_group_system" if !block.open => status_dot.as_ref().map(|(color, _)| *color)
                         .or_else(|| (guides && new_count > 0).then(theme::accent)),
+                    "settings_group_machines" if !block.open && differing => Some(theme::warning()),
                     "settings_group_integrations" if !block.open && super::whatsapp::show_new_badge() => Some(theme::accent()),
                     _ => None,
                 };
@@ -1368,7 +1374,10 @@ impl Hangar {
         let view = match page {
             Page::Updates => self.render_updates(window, cx),
             Page::Manual => self.render_manual(window, cx),
-            Page::Appearance => self.render_appearance(wide, cx),
+            Page::Appearance => {
+                let available = panel_width(f32::from(window.viewport_size().width)) - if floating { 2. } else { 0. };
+                self.render_appearance(wide, appearance_width(available, wide), cx)
+            }
             Page::General => self.render_general(cx),
             Page::Sessions => self.render_sessions_settings(window, cx),
             Page::Assistant => self.render_assistant_page(window, cx),
@@ -1389,24 +1398,25 @@ impl Hangar {
             Page::ResourceCatalog => self.render_resource_catalog(window, cx),
             Page::Orchestration => self.render_orchestration(cx),
             Page::Shortcuts => self.render_shortcuts_page(cx),
+            Page::ProjectFolders => self.render_project_folders(cx),
             Page::Worktrees => self.render_worktree_settings(window, cx),
             Page::Placement => self.render_placement(window, cx),
             Page::Harnesses => self.render_harness(cx),
             Page::Voice | Page::Jev | Page::Notifications | Page::Attachments | Page::Advanced => self.render_server_page(page, f32::from(window.viewport_size().width), cx),
             Page::Servers => self.render_machines(window.viewport_size().width, cx),
-            Page::Sync => self.render_sync(cx),
             Page::Guests => self.render_guests_page(cx),
-            Page::Connect => self.render_connect(cx),
+            Page::Connect => self.render_connect(window, cx),
             Page::Webhooks => self.render_webhooks(window, cx),
             Page::Company => self.render_company(window, cx),
             Page::SharedConfig => self.render_shared_config(cx),
             Page::Windows => self.render_computer(cx),
-            Page::Devices => self.render_devices(cx),
+            Page::Devices => self.render_devices(window),
         };
         let roomy = match page { Page::Accounts => accounts_wide, Page::Harnesses => self.harness.detail_open(), _ => false };
         let width = page.width(roomy);
         let column = move || match (article, width) {
             (Some(width), _) => reading_column(div(), width),
+            (None, PageWidth::Wide) if wide => wide_column(div()).pr(px(PREVIEW_GAP / 2.)),
             (None, PageWidth::Wide) => wide_column(div()),
             (None, PageWidth::Full) => full_column(div()),
             (None, PageWidth::Comfortable) => page_column(div()),
@@ -1422,6 +1432,7 @@ impl Hangar {
                 .when_some(scope_badge, |header, badge| header.scope_badge(badge))
                 .when_some(server_bar, |header, bar| header.scope_bar(bar));
             div().id("settings-header").flex_shrink_0().max_h(relative(0.45)).overflow_y_scroll().border_b_1().border_color(theme::border()).bg(theme::settings_header_bg())
+                .when(wide, |el| el.pr(px(PREVIEW_RAIL)))
                 .child(motion::fade_quick(column().pt(px(20.)).pb(px(14.)), body_in).child(header))
         });
         let scroll = div().id("settings-content").role(Role::TabPanel).aria_label(page.title())
@@ -1429,8 +1440,9 @@ impl Hangar {
             .child(motion::fade_quick(column().map(|el| if open_top { el.pt(px(28.)).pb(px(80.)) } else { el.pt(px(20.)).pb(px(36.)) }), body_in).child(body));
         // A prévia fica fora da rolagem, ao lado dentro do mesmo painel: continua à vista enquanto a página desce.
         let middle = div().relative().flex_1().min_h_0().flex().children(sidebar).child(scroll).children(aside)
-            .when(wide, |el| el.child(div().id("appearance-aside").w(px(360.)).flex_shrink_0().h_full().overflow_y_scroll()
-                .border_l_1().border_color(theme::border()).px(px(20.)).pt(px(20.)).pb(px(36.)).child(self.render_appearance_aside(cx))))
+            .when(wide, |el| el.max_w(px(WIDE_WIDTH + PREVIEW_RAIL))
+                .child(div().id("appearance-aside").w(px(PREVIEW_RAIL)).flex_shrink_0().h_full().overflow_y_scroll()
+                    .pl(px(PREVIEW_GAP / 2.)).pr(px(20.)).pt(px(20.)).pb(px(36.)).child(self.render_appearance_aside(window, cx))))
             .children(over);
         // Teto do rodapé, como o do cabeçalho: falhas acumuladas (uma por máquina) não tiram a altura do corpo.
         let footer = footer.map(|footer| div().id("settings-footer").flex_shrink_0().max_h(relative(0.3)).overflow_y_scroll().border_t_1().border_color(theme::border())
@@ -1499,7 +1511,8 @@ impl Hangar {
         // O atalho de seção só vale sem busca: os dois disputariam o mesmo pedido de rolagem.
         let jump = self.settings_ui.hit.is_none() && self.settings_ui.jump == Some(key);
         if !hit && !jump { return el; }
-        el.relative().when(hit, |el| el.bg(theme::accent_dim())).child(reveal_here(self.settings_ui.scroll.clone(), self.settings_ui.reveal.clone()))
+        let target = (self.settings == Some(Page::Appearance)).then(|| self.settings_ui.appearance_section.target.clone());
+        el.relative().when(hit, |el| el.bg(theme::accent_dim())).child(reveal_marked(self.settings_ui.scroll.clone(), self.settings_ui.reveal.clone(), target))
     }
 
     /// O destaque da busca para o que mora no cabeçalho fixo: não há o que rolar até ela; o corpo volta ao topo, onde a página
@@ -1528,14 +1541,10 @@ impl Hangar {
             }))
             .child(div().flex_1().text_sm().font_weight(FontWeight::SEMIBOLD).child(tr("settings_page_appearance")))
             .child(chrome::icon_button("live-page", IconName::Maximize, tr("settings_live_back"), cx)
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.settings_ui.live = false;
-                    this.root_focus.focus(window, cx);
-                    cx.notify();
-                })))
+                .on_click(cx.listener(|this, _, window, cx| this.set_appearance_live(false, window, cx))))
             .child(chrome::icon_button("live-close", IconName::Close, tr("close"), cx)
                 .on_click(cx.listener(|this, _, window, cx| this.close_settings(window, cx))));
-        let body = self.render_appearance(false, cx).into_body();
+        let body = self.render_appearance(false, LIVE_WIDTH - 24., cx).into_body();
         div().id("live-box").absolute().right(px(right)).bottom(px(bottom - 2. * (1. - shown))).opacity(shown).w(px(LIVE_WIDTH)).max_h(px(height))
             // Opaca mesmo na caixa solta: a conversa atrás não pode atravessar as linhas.
             .flex().flex_col().rounded(px(14.)).border_1().border_color(theme::border_strong()).bg(theme::raised())
@@ -1633,15 +1642,22 @@ fn server_entry_label(entry: &ServerEntry) -> String {
     if entry.label.trim().is_empty() { servers::default_label(&entry.address) } else { entry.label.clone() }
 }
 
+const REVEAL_MARGIN: f32 = 96.;
+
 /// Rola a página até o elemento (`relative`) que leva este filho, uma vez por pedido em `reveal`.
 pub(super) fn reveal_here(scroll: ScrollHandle, reveal: Rc<Cell<bool>>) -> impl IntoElement {
+    reveal_marked(scroll, reveal, None)
+}
+
+fn reveal_marked(scroll: ScrollHandle, reveal: Rc<Cell<bool>>, target: Option<Rc<Cell<Option<Pixels>>>>) -> impl IntoElement {
     canvas(move |bounds, window, _| {
         if !reveal.get() { return; }
         let area = scroll.bounds();
         // O contêiner ainda não foi medido neste desenho: tenta de novo no próximo.
         if area.size.height <= px(0.) { window.refresh(); return; }
         let (offset, max) = (scroll.offset(), scroll.max_offset());
-        let y = (offset.y - (bounds.top() - area.top()) + px(96.)).clamp(-max.y, px(0.));
+        if let Some(target) = &target { target.set(Some(bounds.top())); }
+        let y = (offset.y - (bounds.top() - area.top()) + px(REVEAL_MARGIN)).clamp(-max.y, px(0.));
         scroll.set_offset(point(offset.x, y));
         reveal.set(false);
         window.refresh();
@@ -1684,6 +1700,14 @@ pub(crate) const COMFORT_WIDTH: f32 = 960.;
 /// Teto das páginas em grade de cartões (máquinas, cotas, Status).
 pub(crate) const WIDE_WIDTH: f32 = 1240.;
 const COLUMN_INSET: f32 = 28.;
+const PREVIEW_GAP: f32 = 24.;
+const PREVIEW_RAIL: f32 = 368. + PREVIEW_GAP / 2. + 20.;
+
+/// O corpo e a faixa de atalhos terminam juntos, mesmo quando a prévia fica ao lado.
+fn appearance_width(panel: f32, wide: bool) -> f32 {
+    let (rail, right) = if wide { (PREVIEW_RAIL, PREVIEW_GAP / 2.) } else { (0., COLUMN_INSET) };
+    (panel - rail).min(WIDE_WIDTH) - COLUMN_INSET - right
+}
 
 /// Coluna padrão das páginas de Configurações, encostada à esquerda do painel; página nova não define largura própria.
 pub(crate) fn page_column(el: Div) -> Div {
@@ -1745,13 +1769,17 @@ pub(crate) fn settings_box() -> Div {
 /// páginas parecerem da mesma família; seção nova usa este, não um desenho próprio. Com recuo, mora no topo de uma caixa
 /// e ganha o tom que o separa das linhas.
 pub(super) fn section_head(icon: IconName, title: impl IntoElement, subtitle: Option<String>, extra: Option<AnyElement>, inset: Pixels) -> Div {
+    section_heading(icon, title, subtitle, extra, inset, READING_WIDTH)
+}
+
+fn section_heading(icon: IconName, title: impl IntoElement, subtitle: Option<String>, extra: Option<AnyElement>, inset: Pixels, width: f32) -> Div {
     div().flex().items_center().gap(px(12.)).px(inset).py(px(14.))
         .when(inset > px(0.), |el| el.bg(theme::settings_section_head_bg()))
         .child(div().size(px(32.)).flex_shrink_0().rounded(px(9.)).bg(theme::accent_dim()).flex().items_center().justify_center()
             .child(chrome::small_icon(icon, 17., theme::accent_text())))
         .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
             .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(title))
-            .when_some(subtitle, |el, s| el.child(div().max_w(px(READING_WIDTH)).text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(s))))
+            .when_some(subtitle, |el, s| el.child(div().max_w(px(width)).text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(s))))
         .children(extra)
 }
 
@@ -2132,9 +2160,6 @@ mod tests {
         assert!(super::Page::sections().any(|page| page == super::Page::Guests), "Convidados fora da navegação");
         let (_, rows) = super::PAGE_ROWS.iter().find(|(page, _)| *page == super::Page::Guests).expect("Convidados na busca");
         assert!(rows.iter().any(|(row, _)| *row == "convidados_adicionar"));
-        // Saiu de dentro da Sincronização: a busca dela não aponta mais para os convidados.
-        let (_, sync) = super::PAGE_ROWS.iter().find(|(page, _)| *page == super::Page::Sync).expect("Sincronização na busca");
-        assert!(!sync.iter().any(|(row, _)| row.starts_with("convidados_")));
     }
 
     #[test]
@@ -2151,6 +2176,8 @@ mod tests {
         for label in ["connect_computers_title", "connect_phones_title", "connect_local_title_plain", "connect_site_title"] {
             assert!(rows.iter().any(|(row, _)| *row == label), "{label} fora da busca");
         }
+        let subtitle = rows.iter().find(|(row, _)| *row == "connect_computers_title").and_then(|(_, desc)| *desc).expect("subtítulo na busca");
+        assert_eq!(super::row_text(subtitle), crate::i18n::tr_shared("connect_computers_subtitle", &[]), "a busca lê o subtítulo que está na tela");
     }
 
     #[test]

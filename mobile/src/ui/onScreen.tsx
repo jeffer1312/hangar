@@ -17,23 +17,31 @@ export function useScrollWatch() {
 // Escondido, confere de novo sozinho: o conteúdo pode voltar à vista sem rolagem.
 const HIDDEN_CHECK_MS = 1000;
 
-/** Se o elemento está à vista na lista que rola: `ref` e `onLayout` vão nele. */
-export function useOnScreen() {
+/** Se o elemento está à vista na lista que rola: `ref` e `onLayout` vão nele. Com `active = false`, não mede nem agenda timer. */
+export function useOnScreen(active = true) {
   const ref = useRef<View>(null);
   const watch = useContext(ScrollWatch);
-  const { height: screen } = useWindowDimensions();
+  const { width: screenW, height: screenH } = useWindowDimensions();
   const [visible, setVisible] = useState(true);
-  // Pelo menos 15% à vista, dele ou da tela quando ele é mais alto que ela. Antes do primeiro layout não há medida: continua como estava.
-  const measure = useCallback(() => ref.current?.measureInWindow((_x, y, _w, h) => {
-    if (h > 0) setVisible(Math.min(y + h, screen) - Math.max(y, 0) >= Math.min(h, screen) * 0.15);
-  }), [screen]);
-  useEffect(() => (watch ? watch.subscribe(measure) : undefined), [watch, measure]);
+  // Pelo menos 15% à vista em ambos os eixos (cobre listas verticais e barras horizontais). Antes do primeiro layout não há medida.
+  const measure = useCallback(() => ref.current?.measureInWindow?.((x, y, w, h) => {
+    if (w > 0 && h > 0) {
+      const visX = Math.min(x + w, screenW) - Math.max(x, 0) >= Math.min(w, screenW) * 0.15;
+      const visY = Math.min(y + h, screenH) - Math.max(y, 0) >= Math.min(h, screenH) * 0.15;
+      setVisible(visX && visY);
+    }
+  }), [screenW, screenH]);
   useEffect(() => {
-    if (visible) return;
+    if (!active || !watch) return;
+    measure();
+    return watch.subscribe(measure);
+  }, [active, watch, measure]);
+  useEffect(() => {
+    if (!active || !watch || visible) return;
     const timer = setInterval(measure, HIDDEN_CHECK_MS);
     return () => clearInterval(timer);
-  }, [visible, measure]);
-  return { ref, onLayout: watch ? measure : undefined, visible };
+  }, [active, watch, visible, measure]);
+  return { ref, onLayout: active && watch ? measure : undefined, visible: !active || !watch || visible };
 }
 
 /** Para as animações de dentro enquanto elas estão fora da vista na lista que rola. */

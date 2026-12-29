@@ -28,6 +28,12 @@ pub enum Code {
     ConnectEmailUnavailable,
     /// Código do e-mail errado ou vencido.
     ConnectCodeMismatch,
+    /// O serviço está sem a entrada pelo Google.
+    ConnectGoogleUnavailable,
+    /// Já há um computador com esse nome na conta.
+    ConnectMachineTaken,
+    /// O aparelho entrou no mesmo login de quem pede para tirá-lo.
+    ConnectSameLogin,
     ConnectOrgTaken,
     /// Recusa quando a remoção ou rebaixamento deixaria a empresa sem administrador.
     ConnectLastAdmin,
@@ -72,6 +78,9 @@ impl Code {
             Self::ConnectEmailInvalid => "connect_email_invalid",
             Self::ConnectEmailUnavailable => "connect_email_unavailable",
             Self::ConnectCodeMismatch => "connect_code_mismatch",
+            Self::ConnectGoogleUnavailable => "connect_google_unavailable",
+            Self::ConnectMachineTaken => "connect_machine_taken",
+            Self::ConnectSameLogin => "connect_same_login",
             Self::ConnectOrgTaken => "connect_org_taken",
             Self::ConnectLastAdmin => "connect_last_admin",
             Self::ConnectAlreadyMember => "connect_already_member",

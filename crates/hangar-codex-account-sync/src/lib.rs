@@ -34,11 +34,12 @@ pub trait Native: Send {
 }
 
 mod preferences;
-pub use preferences::{project_preferences, project_trust_edits};
+pub use preferences::project_preferences;
 
 mod common;
 mod config;
 mod engine;
+pub mod links;
 pub mod marketplaces;
 pub mod personal_hooks;
 pub mod plugins;

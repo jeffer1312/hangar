@@ -14,6 +14,7 @@ impl Hangar {
     pub(in crate::app) fn close_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.setup = None;
         self.setup_hidden = None;
+        self.sign_in_leave(super::super::sign_in::LinkPlace::Setup, window, cx);
         if self.api.is_none() { self.open_connection(window, cx); }
         cx.notify();
     }
@@ -22,6 +23,7 @@ impl Hangar {
     /// continuarem. Reabrir pelo menu reaproveita `setup_hidden`.
     pub(in crate::app) fn hide_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.setup_hidden = self.setup.take();
+        if !self.sign_in.proven() { self.sign_in_leave(super::super::sign_in::LinkPlace::Setup, window, cx); }
         if let Some(hidden) = &self.setup_hidden { hidden.update(cx, |wizard, cx| wizard.set_hidden(true, cx)); }
         // O foco ficaria no assistente escondido: as teclas do app não chegariam.
         if self.api.is_none() { self.open_connection(window, cx); } else { self.root_focus.focus(window, cx); }
@@ -95,6 +97,7 @@ impl Hangar {
 
     /// O conteúdo do cartão de conexão enquanto há entrada; `None` mostra o cartão de endereço + token de sempre.
     pub(in crate::app) fn render_entry(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if self.welcome_door == Some(super::Door::Address) { return None; }
         let entry = self.entry.as_ref()?;
         let title = |text: String| div().text_base().font_weight(FontWeight::SEMIBOLD).child(text);
         let muted = |text: String| div().text_sm().text_color(theme::muted()).whitespace_normal().child(text);

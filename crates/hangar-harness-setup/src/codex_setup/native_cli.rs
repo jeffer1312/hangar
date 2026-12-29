@@ -22,10 +22,13 @@ struct Operation {
     done: tokio::sync::watch::Receiver<Option<Result<(),String>>>,
     directory: Mutex<Option<PathBuf>>,
 }
+/// Os plugins dos catálogos que responderam e os catálogos que a CLI recusou.
+#[derive(Debug,Default)]
+pub struct Installed { pub plugins:Vec<Value>, pub refused:Vec<String> }
 #[derive(Debug)]
-struct Failure { message:String, stderr:String }
+struct Failure { message:String, stderr:String, refused:bool }
 impl From<String> for Failure {
-    fn from(message:String)->Self { Self {message,stderr:String::new()} }
+    fn from(message:String)->Self { Self {message,stderr:String::new(),refused:false} }
 }
 
 impl AdminCli {
@@ -45,8 +48,28 @@ impl AdminCli {
         self.run(vec!["plugin".into(),"add".into(),id.into(),"--json".into()],timeout).await
     }
     pub async fn plugins(&self,timeout:Duration)->Result<Vec<Value>,String> {
-        let result = self.run(vec!["plugin".into(),"list".into(),"--json".into()],timeout).await?;
-        inventory(result,"installed","O Codex retornou um inventário de plugins inválido.")
+        self.plugin_list(None,timeout).await.map_err(|error|error.message)
+    }
+    async fn plugin_list(&self,marketplace:Option<&str>,timeout:Duration)->Result<Vec<Value>,Failure> {
+        let mut args:Vec<String>=vec!["plugin".into(),"list".into()];
+        args.extend(marketplace.map(|name|format!("--marketplace={name}")));
+        args.push("--json".into());
+        let result=self.execute(args,timeout,"").await?;
+        Ok(inventory(result,"installed","O Codex retornou um inventário de plugins inválido.")?)
+    }
+    /// Os instalados destes catálogos. Sem o filtro, a CLI baixa antes o catálogo remoto inteiro do ChatGPT e
+    /// passa do prazo, e um catálogo quebrado derruba a lista toda.
+    pub async fn plugins_from(&self,marketplaces:&[String],timeout:Duration)->Result<Installed,String> {
+        let (mut found,mut last)=(Installed::default(),None);
+        for name in marketplaces {
+            match self.plugin_list(Some(name),timeout).await {
+                Ok(plugins)=>found.plugins.extend(plugins),
+                // Só o catálogo que a CLI recusou fica de fora: prazo e encerramento param a rodada.
+                Err(error) if error.refused=>{found.refused.push(name.clone());last=Some(error.message);},
+                Err(error)=>return Err(error.message),
+            }
+        }
+        match last {Some(message) if found.refused.len()==marketplaces.len()=>Err(message),_=>Ok(found)}
     }
     pub async fn marketplaces(&self,timeout:Duration)->Result<Vec<Value>,String> {
         let result = self.run(vec!["plugin".into(),"marketplace".into(),"list".into(),"--json".into()],timeout).await?;

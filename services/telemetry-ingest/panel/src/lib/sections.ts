@@ -32,7 +32,7 @@ export const SECTIONS: { id: string; ask: string; name: string; menu?: string; h
   { id: "env", ask: "Em que computadores o Hangar roda?", name: "Computadores", hue: "#b48cf0", icon: Laptop, explain: "O que cada máquina tem: memória, processador, agentes instalados e como o Hangar roda.", tab: "machines" },
   { id: "health", ask: "O servidor está saudável?", name: "Saúde do servidor", menu: "Servidor", hue: "#7fc98a", icon: HeartPulse, explain: "O que o servidor do Hangar registrou sobre si mesmo no período.", tab: "machines" },
   { id: "settings", ask: "Como as pessoas configuram?", name: "Preferências", hue: "#e88ab8", icon: Settings2, explain: "Quantas máquinas escolheram cada opção. Cada app manda o retrato uma vez por dia.", tab: "machines" },
-  { id: "connect", ask: "Todo mundo consegue entrar?", name: "Connect", hue: "#e0c97a", icon: KeyRound, explain: "Contas, máquinas e aparelhos do Hangar Connect e as tentativas de entrada. Vem do serviço do Connect, fora dos dados anônimos e sem cruzar com eles.", tab: "machines" },
+  { id: "connect", ask: "Quem está usando o Connect?", name: "Connect", hue: "#e0c97a", icon: KeyRound, explain: "Contas, máquinas e aparelhos do Hangar Connect, como cada pessoa entra e as entradas que falharam. Vem do serviço do Connect, fora dos dados anônimos e sem cruzar com eles.", tab: "machines" },
   { id: "raw", ask: "Quer conferir um número?", name: "Dados brutos", hue: "#a9a0a4", icon: Table2, explain: "Cada contador como chegou, para conferir um número.", tab: "machines" },
 ];
 export const section = (id: string) => SECTIONS.find(s => s.id === id)!;

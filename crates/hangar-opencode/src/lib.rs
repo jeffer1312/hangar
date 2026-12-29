@@ -2,6 +2,7 @@
 #![deny(unsafe_code)]
 
 pub mod client;
+pub mod config;
 pub mod events;
 pub mod mirror;
 pub mod modes;

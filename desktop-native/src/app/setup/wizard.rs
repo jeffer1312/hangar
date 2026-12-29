@@ -7,7 +7,8 @@ use super::codes::{self, Fix};
 use super::failure::{AgentPhase, Failure, FailureAction, Outbox};
 use super::repo;
 use super::report::{self, Outcome, Payload};
-use super::flow::{self, PasswordMode, PasswordProblem, PhoneOutcome, Primary, Question, Runs, Screen, View};
+use super::flow::{self, PasswordMode, PasswordProblem, PhoneOutcome, Primary, Question, Runs, Screen, StepOutcome, View};
+use super::folders_step::Folders;
 use super::local::{self, LocalInstall};
 use super::marks::{End, ItemRow, Progress};
 use super::phone::{self, Qr};
@@ -62,6 +63,10 @@ pub(super) struct AccountLink {
     seq: u64,
     pub(super) saving: bool,
     pub(super) error: Option<String>,
+    /// O servidor entra na conta pela sessão do app: a tela pede só o e-mail ou o Google.
+    pub(super) link_session: bool,
+    /// "Entrar com senha": o formulário no lugar da entrada pelo e-mail.
+    pub(super) password: bool,
     /// "Já tenho conta"; o padrão é criar.
     pub(super) login: bool,
     pub(super) form: Option<connect::LinkForm>,
@@ -96,6 +101,9 @@ pub(super) struct AccountLink {
 
 impl AccountLink {
     pub(super) fn ready(&self) -> bool { matches!(self.status, Some(Ok(connect::Shown::Ready))) }
+
+    /// A entrada pelo Google ou pelo e-mail no lugar do formulário de conta e senha.
+    pub(super) fn offers_sign_in(&self) -> bool { self.link_session && !self.password }
 
     fn next_seq(&mut self) -> u64 { self.seq += 1; self.seq }
 
@@ -160,7 +168,7 @@ enum AfterPassword { InstallGit, RefreshPackages }
 enum Watch { Grew, Quiet(u32, String, bool), Stop }
 
 pub(crate) struct SetupWizard {
-    hangar: WeakEntity<Hangar>,
+    pub(super) hangar: WeakEntity<Hangar>,
     runtime: tokio::runtime::Handle,
     /// Lido ao abrir: depois de uma troca o Linux responde "<caminho> (deleted)" (`update.rs`).
     exe: Option<PathBuf>,
@@ -252,9 +260,14 @@ pub(crate) struct SetupWizard {
     pub(super) install_since: Option<SystemTime>,
     pub(super) link: AccountLink,
     pub(super) phone: Option<PhoneOutcome>,
+    account: Option<StepOutcome>,
+    /// Uma conta já entrou: relido a cada quadro (`sync_account`).
+    pub(super) account_ready: bool,
+    pub(super) folders: Option<StepOutcome>,
+    pub(super) folder: Folders,
     pub(super) qr: Qr,
-    /// Conta as execuções para o QR: a resposta de um pedido feito antes do `clear_run` não entra na tela.
-    qr_gen: u64,
+    /// Conta as execuções: a resposta de um pedido feito antes do `clear_run` (QR, pastas) não entra na tela.
+    pub(super) run_gen: u64,
     /// A conta Tailscale já respondeu `Running` ao `tailscale status`.
     pub(super) tailscale_running: bool,
     tailscale_checking: bool,
@@ -584,8 +597,8 @@ impl SetupWizard {
             fix_mouse_wheel: false, vault: Vault::default(), waiting: Vec::new(), prompt: None, after_password: None,
             opened_link: None, app_copy: None, connection: None, connect_later: false, resumed_ended: false, viewing: Screen::Choices(Question::Agents), details_open: false, report_open: false, slide: 0,
             slide_at: super::screens::clock(), sliding: false, ring: super::screens::Tween::default(), celebration: super::screens::Celebration::default(),
-            install_since: None, link, phone: None,
-            qr: Qr::Idle, qr_gen: 0, tailscale_running: false, tailscale_checking: false, ticks: 0,
+            install_since: None, link, phone: None, account: None, account_ready: false, folders: None, folder: Folders::default(),
+            qr: Qr::Idle, run_gen: 0, tailscale_running: false, tailscale_checking: false, ticks: 0,
             last_news: None, stall_shown: false, stopping: None, elevated: None, restart_after_elevated: false, elevated_busy: false, resume_choice: false,
             launched_here: false, poll_gen: 0, https_ack: false,
             focus: cx.focus_handle(), window: window.window_handle(), _subscriptions: subscriptions,
@@ -724,7 +737,8 @@ impl SetupWizard {
     pub(super) fn view(&self) -> View<'_> {
         View { started: self.started, precheck_blocked: self.precheck.as_deref().is_some_and(precheck::blocked), access: self.access,
             agents: &self.agents, runs: &self.runs, failed_at: self.failure.as_ref().map(|f| f.screen), connect_ready: self.link.ready(),
-            connect_deferred: self.link.deferred, phone: self.phone }
+            connect_deferred: self.link.deferred, phone: self.phone, account: self.account, account_ready: self.account_ready,
+            folders: self.folders, folders_ready: self.folder.ready() }
     }
 
     fn frontier_now(&self) -> Screen { flow::frontier(flow::steps(self.access), &self.view()) }
@@ -1137,8 +1151,10 @@ impl SetupWizard {
         (self.check_tail, self.install_tail, self.records) = (None, None, (None, None));
         (self.app_copy, self.connection, self.opened_link, self.connect_later, self.resumed_ended) = (None, None, None, false, false);
         (self.qr, self.tailscale_running, self.phone, self.https_ack, self.report_open) = (Qr::Idle, false, None, false, false);
-        self.qr_gen += 1;
+        self.run_gen += 1;
         (self.link.deferred, self.link.qr_open, self.link.api) = (false, false, None);
+        // Repetir a instalação não refaz as etapas que a pessoa já fechou; só a lista de pastas é relida do servidor.
+        self.folder = Folders::default();
         self.link.invalidate_local_devices();
         (self.link.machine_pending, self.link.requests, self.link.local_devices) = (false, None, None);
         self.restart_after_elevated = false;
@@ -1148,6 +1164,7 @@ impl SetupWizard {
     fn restart_fresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         run::clear_state();
         self.clear_run();
+        (self.account, self.folders) = (None, None);
         (self.started, self.polling, self.resume_choice, self.launched_here, self.bootstrap) = (false, false, false, false, None);
         (self.last_news, self.stall_shown, self.install_since) = (None, false, None);
         (self.token, self.vault, self.git_ready) = (None, Vault::default(), false);
@@ -1373,6 +1390,14 @@ impl SetupWizard {
         if hidden_while_connected || resumed_over_saved { self.connect_later = true; return; }
         self.connection = Some(Ok(address.clone()));
         let _ = self.hangar.update(cx, |hangar, cx| hangar.setup_connect(address, token, window, cx));
+    }
+
+    /// "Conectar a este computador" na etapa da conta: a pessoa escolheu trocar o servidor do app.
+    pub(super) fn connect_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        (self.connect_later, self.resumed_ended) = (false, false);
+        self.connect_local(window, cx);
+        self.want_account(cx);
+        cx.notify();
     }
 
     /// O elevado do Windows segue vivo depois do "Parar": um script novo bateria na trava que ele segura.
@@ -1783,17 +1808,23 @@ impl SetupWizard {
 
     fn follow(&mut self, before: Screen, cx: &mut Context<Self>) {
         let next = flow::follow(self.viewing, before, self.frontier_now());
-        if next != self.viewing { self.go(next, cx); } else { self.want_qr(cx); self.want_connect(false, cx); self.want_slides(cx); }
+        if next != self.viewing { self.go(next, cx); } else { self.want_screen(false, cx); }
     }
 
     pub(super) fn go(&mut self, screen: Screen, cx: &mut Context<Self>) {
         self.viewing = screen;
         if self.failure.is_none() && screen != Screen::Install { self.outbox.clear_sent(); }
-        // A tela 5 pede o QR ao abrir, só depois do fim da instalação (o backend está de pé).
-        self.want_qr(cx);
-        self.want_connect(true, cx);
-        self.want_slides(cx);
+        self.want_screen(true, cx);
         cx.notify();
+    }
+
+    /// O que a tela à vista precisa ler, só depois do fim da instalação (o backend está de pé). `entering`: ela acabou de abrir.
+    fn want_screen(&mut self, entering: bool, cx: &mut Context<Self>) {
+        self.want_qr(cx);
+        self.want_connect(entering, cx);
+        self.want_slides(cx);
+        self.want_account(cx);
+        self.want_folders(cx);
     }
 
     /// Só pede o código quando ele ainda não foi pedido: Failed e NoAddress esperam o botão da tela. Com o Connect, só
@@ -1805,7 +1836,7 @@ impl SetupWizard {
     }
 
     /// O servidor desta instalação, pela senha do `.env`, lido só na primeira chamada; sem ela, a frase de onde ela deveria estar.
-    fn local_api(&mut self) -> Result<Api, String> {
+    pub(super) fn local_api(&mut self) -> Result<Api, String> {
         if let Some(api) = &self.link.api { return Ok(api.clone()); }
         let install = local::read_install(&self.dest);
         let api = install.token.as_ref().and_then(|token| crate::api::Api::new(&local::address(install.port), token).ok())
@@ -1813,6 +1844,9 @@ impl SetupWizard {
         self.link.api = Some(api.clone());
         Ok(api)
     }
+
+    /// O endereço dele, depois da primeira leitura.
+    pub(super) fn local_server(&self) -> Option<String> { self.link.api.as_ref().map(|api| servers::norm(&api.identity())) }
 
     /// A senha do servidor faltando no `.env`: a frase diz onde ela deveria estar.
     fn connection_missing(&self) -> String {
@@ -1829,14 +1863,14 @@ impl SetupWizard {
             Err(why) => { self.qr = Qr::Failed(why); return cx.notify(); }
         };
         self.qr = Qr::Loading;
-        let generation = self.qr_gen;
+        let generation = self.run_gen;
         let (done, result) = tokio::sync::oneshot::channel();
         self.runtime.spawn(async move { let _ = done.send(phone::load(api, access).await); });
         cx.spawn(async move |this, cx| {
             let loaded = result.await.unwrap_or_else(|_| Err(tr("connection_failed")));
             let _ = this.update(cx, |w, cx| {
                 // Outra execução já limpou o QR (e pode ter pedido o dela): esta resposta é velha.
-                if w.qr_gen != generation { return; }
+                if w.run_gen != generation { return; }
                 // O acesso mudou durante o pedido: o código é do outro; a tela volta a pedir o certo.
                 if w.access != access { w.qr = Qr::Idle; w.want_qr(cx); return cx.notify(); }
                 w.qr = match loaded {
@@ -1852,7 +1886,7 @@ impl SetupWizard {
     }
 
     /// Roda no tokio do app (o `reqwest` precisa dele) e entrega a resposta de volta na janela.
-    fn on_runtime<R: Send + 'static>(&self, task: impl Future<Output = R> + Send + 'static, cx: &mut Context<Self>,
+    pub(super) fn on_runtime<R: Send + 'static>(&self, task: impl Future<Output = R> + Send + 'static, cx: &mut Context<Self>,
         done: impl FnOnce(&mut Self, R, &mut Context<Self>) + 'static) {
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.runtime.spawn(async move { let _ = tx.send(task.await); });
@@ -1926,7 +1960,9 @@ impl SetupWizard {
             w.link.reading = false;
             w.link.forget_refused(&result);
             if seq != w.link.seq { return; }
-            w.link.status_read(result.map_err(|error| connect::failure_text(&error)).and_then(connect::parse_status).map(|status| connect::shown(&status)));
+            let status = result.map_err(|error| connect::failure_text(&error)).and_then(connect::parse_status);
+            if let Ok(status) = &status { w.link.link_session = status.link_session; }
+            w.link.status_read(status.map(|status| connect::shown(&status)));
             // Sem o Connect ligado o celular volta ao QR, que esperava esta resposta.
             w.want_qr(cx);
             cx.notify();
@@ -2053,6 +2089,31 @@ impl SetupWizard {
         cx.notify();
     }
 
+    /// O e-mail foi provado na entrada: o servidor a ligar, com as etapas já na tela. A resposta volta por `linked`.
+    pub(in crate::app) fn link_started(&mut self, cx: &mut Context<Self>) -> Option<Api> {
+        if self.link.saving { return None; }
+        cx.notify();
+        let api = match self.local_api() {
+            Ok(api) => api,
+            Err(why) => { self.link.error = Some(why); return None; }
+        };
+        (self.link.saving, self.link.error) = (true, None);
+        self.link.next_seq();
+        self.want_connect(false, cx);
+        Some(api)
+    }
+
+    /// O formulário de conta e senha no lugar da entrada; `error` diz por que ele abriu.
+    pub(in crate::app) fn link_by_password(&mut self, error: Option<String>, cx: &mut Context<Self>) {
+        (self.link.password, self.link.login, self.link.error) = (true, true, error);
+        cx.notify();
+    }
+
+    pub(super) fn leave_password(&mut self, cx: &mut Context<Self>) {
+        (self.link.password, self.link.error) = (false, None);
+        cx.notify();
+    }
+
     /// "Tentar de novo" da ligação que parou, sem pedir a senha (a ligação está gravada).
     pub(super) fn retry_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.link.saving { return; }
@@ -2066,7 +2127,7 @@ impl SetupWizard {
         cx.notify();
     }
 
-    fn linked(&mut self, result: Result<Value, crate::api::Failure>, creating: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::app) fn linked(&mut self, result: Result<Value, crate::api::Failure>, creating: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.link.forget_refused(&result);
         self.link.saving = false;
         self.link.next_seq();
@@ -2117,8 +2178,9 @@ impl SetupWizard {
     pub(super) fn close_email(&mut self, cx: &mut Context<Self>) { self.link.email_step = None; cx.notify(); }
 
     /// "Fazer depois": o Hangar já funciona em casa, e o Connect fica lembrado em "Tudo pronto" (pendência `connect`).
-    pub(super) fn defer_connect(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn defer_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.link.deferred = true;
+        let _ = self.hangar.update(cx, |hangar, cx| hangar.sign_in_leave(super::super::sign_in::LinkPlace::Setup, window, cx));
         let next = flow::next(flow::screens(self.access), Screen::Outside);
         self.go(next, cx);
     }
@@ -2203,7 +2265,10 @@ impl SetupWizard {
         match flow::primary(self.viewing, self.started && self.failure.is_none()) {
             Primary::Start if self.failure.is_some() => self.retry(window, cx),
             Primary::Start => self.start(window, cx),
+            // Segue sozinha depois de gravar.
+            Primary::Continue if self.viewing == Screen::Folders => self.save_folders(cx),
             Primary::Continue => {
+                if self.viewing == Screen::Account { self.close_account(StepOutcome::Done, cx); }
                 // Depois de começar, as perguntas só mostram as escolhas: Continuar volta ao andamento.
                 let target = match self.viewing {
                     Screen::Choices(_) if self.started && self.failure.is_none() => self.frontier_now(),
@@ -2220,6 +2285,21 @@ impl SetupWizard {
     /// sozinho quando ela aceitar.
     pub(super) fn https_done(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.runs.end().is_some() { self.send_before_leaving(cx); self.retry(window, cx); } else { self.https_ack = true; cx.notify(); }
+    }
+
+    fn close_account(&mut self, outcome: StepOutcome, cx: &mut Context<Self>) {
+        self.account = Some(outcome);
+        let _ = self.hangar.update(cx, |hangar, cx| hangar.first_login_leave(cx));
+    }
+
+    /// "Fazer depois" em Sua conta e Suas pastas.
+    pub(super) fn skip_step(&mut self, cx: &mut Context<Self>) {
+        match self.viewing {
+            Screen::Account => self.close_account(StepOutcome::Skipped, cx),
+            Screen::Folders => self.folders = Some(StepOutcome::Skipped),
+            _ => return,
+        }
+        self.go(flow::next(flow::screens(self.access), self.viewing), cx);
     }
 
     pub(super) fn finish_phone(&mut self, outcome: PhoneOutcome, cx: &mut Context<Self>) {
@@ -2373,6 +2453,7 @@ impl SetupWizard {
         self.installed = vec!["claude", "codex", "omp", "antigravity"];
         self.agents_touched = true;
         self.precheck = Some(Vec::new());
+        if mode.starts_with("phone") || mode.starts_with("done") { (self.account, self.folders) = (Some(StepOutcome::Done), Some(StepOutcome::Done)); }
         match mode.as_str() {
             "q1" => { self.viewing = Screen::Choices(Question::Agents); }
             "q2" => { self.access = Access::Connect; self.viewing = Screen::Choices(Question::Access); }
@@ -2416,6 +2497,7 @@ impl SetupWizard {
                     "connect-ready" => connect::Shown::Ready,
                     _ => connect::Shown::Unlinked,
                 }));
+                self.link.link_session = true;
                 self.viewing = Screen::Outside;
             }
             "tailscale" => {
@@ -2588,5 +2670,12 @@ mod tests {
             assert_eq!(link.error.as_deref(), Some("senha errada"));
             assert!(link.status.is_some());
         }
+    }
+
+    #[test]
+    fn the_email_sign_in_needs_a_server_that_takes_the_session() {
+        assert!(!AccountLink::default().offers_sign_in(), "servidor antigo, ou ainda não lido: só o formulário de senha");
+        assert!(AccountLink { link_session: true, ..AccountLink::default() }.offers_sign_in());
+        assert!(!AccountLink { link_session: true, password: true, ..AccountLink::default() }.offers_sign_in(), "\"Entrar com senha\"");
     }
 }

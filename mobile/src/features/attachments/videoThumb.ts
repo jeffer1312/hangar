@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Platform } from 'react-native';
 import { createVideoPlayer, type VideoPlayer, type VideoThumbnail } from 'expo-video';
 import { registrarDiag } from '@hangar/core';
+import { registerMemoryTrimmer } from '../../net/memoryTrim';
 
 // Quadros guardados enquanto o app vive; cada um é um bitmap nativo, por isso o teto.
 const MAX_THUMBS = 40;
@@ -19,9 +20,24 @@ let running = false;
 function prune() {
   for (const [k, s] of slots) {
     if (slots.size <= MAX_THUMBS) break;
-    if (s.done) slots.delete(k);
+    if (s.done) {
+      if (s.wanted <= 0) s.value?.release?.();
+      slots.delete(k);
+    }
   }
 }
+
+/** Libera os quadros nativos sem ninguém na tela (ex.: ao ir para segundo plano). */
+export function clearVideoThumbCache(): void {
+  for (const [k, s] of slots) {
+    if (s.done && s.wanted <= 0) {
+      s.value?.release?.();
+      slots.delete(k);
+    }
+  }
+}
+
+registerMemoryTrimmer(clearVideoThumbCache);
 
 function remember(uri: string, slot: Slot) {
   slots.delete(uri);
@@ -100,9 +116,14 @@ export function useVideoThumb(uri: string, headers?: Record<string, string>): Vi
   useEffect(() => {
     let slot = slots.get(uri);
     if (slot?.done) {
-      remember(uri, slot);
-      setThumb({ uri, value: slot.value });
-      return;
+      const s = slot;
+      s.wanted++;
+      remember(uri, s);
+      setThumb({ uri, value: s.value });
+      return () => {
+        s.wanted--;
+        if (s.wanted <= 0 && slots.get(uri) !== s) s.value?.release?.();
+      };
     }
     if (!slot) {
       slot = { value: null, done: false, wanted: 0, waiters: [] };
@@ -114,7 +135,11 @@ export function useVideoThumb(uri: string, headers?: Record<string, string>): Vi
     s.wanted++;
     s.waiters.push((v) => { if (alive) setThumb({ uri, value: v }); });
     void pump();
-    return () => { alive = false; s.wanted--; };
+    return () => {
+      alive = false;
+      s.wanted--;
+      if (s.done && s.wanted <= 0 && slots.get(uri) !== s) s.value?.release?.();
+    };
   }, [uri]);
   return thumb.uri === uri ? thumb.value : null;
 }

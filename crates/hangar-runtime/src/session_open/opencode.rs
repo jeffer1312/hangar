@@ -7,7 +7,7 @@ use crate::accounts::environment::AccountEnvironment;
 use crate::runtime::protocol::RuntimeError;
 
 /// O arquivo da sessão. `headless`: o ator nunca depende de pane; o terminal é um cliente à parte.
-pub(crate) fn sidecar(spec: &SessionSpec) -> Value {
+pub fn sidecar(spec: &SessionSpec) -> Value {
     let mut meta = json!({"name": spec.name, "provider": "opencode", "headless": true, "key": spec.key, "cwd": spec.cwd, "conversation_id": spec.conversation,
         "model": spec.model, "effort": spec.effort, "permission_mode": spec.permission_mode.map(PermissionMode::name), "jev": spec.jev,
         "created": crate::accounts::quotas::now()});

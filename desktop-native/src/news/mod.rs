@@ -57,6 +57,7 @@ mod dictation_pill;
 mod login_browser;
 mod login_expiring;
 mod memory_dream;
+mod memory_map;
 mod private_memory;
 mod model_handoff;
 mod model_mention;
@@ -66,6 +67,7 @@ mod new_chat_mode;
 mod new_conversation;
 mod no_project;
 mod new_folder_root;
+mod own_assistant;
 mod password_vault;
 mod placement_suggest;
 mod plugins;
@@ -73,6 +75,7 @@ mod plugin_float;
 mod question_pill;
 mod questions_panel;
 mod ready_themes;
+mod appearance_sections;
 mod resource_catalog;
 mod proxy_update;
 mod adopt_cliproxy;
@@ -164,6 +167,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "custos-limite-contas" => Some(costs_limit::render),
         "historico-compositor" => Some(composer_history::render),
         "computer-steps" => Some(computer_steps::render),
+        "assistente-proprio" => Some(own_assistant::render),
         "assistente-motores" => Some(assistant_engines::render),
         "my-messages" => Some(my_messages::render),
         "comparacao-em-pagina" => Some(visual_page::render),
@@ -262,6 +266,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "cartao-em-chips" => Some(context_chips::render),
         "botoes-da-tela-grande" => Some(expanded_top_actions::render),
         "temas-prontos" => Some(ready_themes::render),
+        "appearance-sections" => Some(appearance_sections::render),
         "webhooks-connect" => Some(webhooks_connect::render),
         "mcps-dos-agentes" => Some(agent_mcps::render),
         "slack-um-clique" => Some(slack_app::render),
@@ -272,6 +277,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "central-bento" => Some(central_bento::render),
         "central-caixa-de-conversa" => Some(central_composer::render),
         "central-widgets" => Some(central_widgets::render),
+        "mapa-da-memoria" => Some(memory_map::render),
         "janela-de-plugin" => Some(plugin_float::render),
         "acoes-arvore-arquivos" => Some(tree_actions::render),
         "api-keys" => Some(api_keys::render),
@@ -290,6 +296,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "linha-ao-vivo" => Some(live_line::render),
         "modelo-com-arroba" => Some(model_mention::render),
         "modelos-transcricao" => Some(transcription_models::render),
+        "maquina-principal" => Some(crate::app::main_machine::news::render),
         _ => None,
     }
 }

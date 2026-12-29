@@ -6,6 +6,7 @@ import type { FsRoot, FsEntry, FsScanError, Server, WorktreeRepo, WorktreeStatus
 import { groupFolders, type FolderRow } from './folderGroups';
 import { displayTitle } from '../worktrees/worktreeUi';
 import { readProject } from '../../stores/createPreferences';
+import { addRootError } from './addRootError';
 import { loadErrorText } from './loadError';
 import { useCanceledLoadRetry } from './useCanceledLoadRetry';
 import {
@@ -45,16 +46,6 @@ type Item =
   | { kind: 'merged'; repo: string; count: number };
 // O servidor recusa nome vazio, começado por ponto ou com barra: nem manda o pedido.
 const folderNameOk = (name: string) => !!name && !name.startsWith('.') && !/[/\\]/.test(name);
-
-// A recusa do servidor em frase; 405 é o servidor de antes da rota.
-function addRootError(cause: unknown): string {
-  const code = (cause as { status?: number } | null)?.status;
-  if (code === 409) return m.native_create_add_root_exists();
-  if (code === 404) return m.native_create_add_root_missing();
-  if (code === 400) return m.native_create_add_root_comma();
-  if (code === 405) return m.native_create_add_root_old_server();
-  return m.native_create_add_root_failed({ erro: loadErrorText(cause, String(cause)) });
-}
 
 function mkdirError(cause: unknown): string {
   const code = (cause as { status?: number } | null)?.status;

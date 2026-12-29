@@ -7,7 +7,8 @@ export type FolderRow = { entry: FsEntry; visible: WorktreeRow[]; merged: Worktr
 const time = (e: FsEntry) => e.mtime ?? -Infinity;
 
 // Worktrees soltas na raiz enchiam a lista (dezenas de pastas por repositório): elas entram dentro do
-// repositório principal quando ele está na mesma lista; o grupo ordena pelo uso mais recente dele.
+// repositório principal quando ele está na mesma lista. Os mais usados vêm primeiro (o servidor já conta a worktree no
+// repositório) e, no empate, o de data mais recente.
 export function groupFolders(entries: FsEntry[], repos: WorktreeRepo[]): FolderRow[] {
   const statusByPath = new Map<string, WorktreeStatus>();
   for (const r of repos) for (const w of r.worktrees) statusByPath.set(w.path, w);
@@ -25,7 +26,7 @@ export function groupFolders(entries: FsEntry[], repos: WorktreeRepo[]): FolderR
   }
   for (const row of rows.values()) row.visible.sort((a, b) => Number(!!b.status.sessions.length) - Number(!!a.status.sessions.length));
   const latest = new Map([...rows.values()].map((r) => [r, Math.max(time(r.entry), ...[...r.visible, ...r.merged].map((w) => time(w.entry)))]));
-  return [...rows.values()].sort((a, b) => latest.get(b)! - latest.get(a)!);
+  return [...rows.values()].sort((a, b) => (b.entry.usage ?? 0) - (a.entry.usage ?? 0) || latest.get(b)! - latest.get(a)!);
 }
 
 const insidePath = (path: string, parent: string) => pickFolderRoot([{ path: parent }], path) !== null;

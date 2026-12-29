@@ -2,10 +2,11 @@
 use crate::codex_setup::{
     files, instructions_toml, native::Native as Admin, native_cli::AdminCli, plugins, service::Service, trust,
 };
-use hangar_accounts_service::accounts::{AccountService, Provider, catalog::Account, environment::AccountEnvironment, preparation::CodexSetup};
+use hangar_accounts_service::accounts::{AccountKey, Provider, bridge::settle_usage, catalog::Account, environment::AccountEnvironment, preparation::CodexSetup};
 use futures_util::future::BoxFuture;
 use hangar_codex_account_sync::{
     ConfigPlan, Native, Paths,
+    links::{self, Step},
     plugins::{Inventory, NativeError, PluginsNative},
 };
 use serde_json::{Value, json};
@@ -17,6 +18,8 @@ use std::{
 };
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
+/// A herança precisa também dos plugins remotos, e a primeira listagem depois do cache vencido baixa o catálogo inteiro.
+const PLUGIN_LIST_TIMEOUT: Duration = Duration::from_secs(300);
 const CONFIG_TIMEOUT: Duration = Duration::from_secs(60);
 const INHERIT_ATTEMPTS: usize = 3;
 
@@ -39,10 +42,7 @@ impl CodexSetup for Service {
         Box::pin(async move { self.prepare_project(&account.home, Path::new(&cwd)).await })
     }
     fn inherit(self: Arc<Self>, account: Account, force: bool) -> futures_util::future::BoxFuture<'static, Result<Value, String>> {
-        Box::pin(async move { Ok(inherit(&self.accounts, &account, force).await) })
-    }
-    fn trust_project(self: Arc<Self>, account: Account, cwd: String) -> futures_util::future::BoxFuture<'static, Result<(), String>> {
-        Box::pin(async move { pretrust(&self.accounts, &account, &cwd).await })
+        Box::pin(async move { Ok(inherit(&self, &account, force).await) })
     }
     fn wake(&self) { self.wake.notify_one(); }
 }
@@ -52,7 +52,48 @@ struct Adapter {
     destination: PathBuf,
 }
 
-async fn inherit(service: &AccountService, account: &Account, force: bool) -> Value {
+const UNUSED_WAIT: Duration = Duration::from_secs(5);
+
+/// A conta por atalho; `None` = segue a cópia. Fora do Linux o Codex por atalho ainda não foi testado.
+async fn by_link(setup: &Service, account: &Account, paths: Paths<'_>, adapter: &mut Adapter) -> Option<Value> {
+    if account.is_default || !cfg!(target_os = "linux") { return None; }
+    match links::next(paths, adapter) {
+        Step::Copy => None,
+        Step::Link => Some(links::link(paths, adapter, false).await),
+        Step::Convert => {
+            let mut free = unused(setup, account).await;
+            if free {
+                // Abre um Codex e demora: a conta é conferida de novo antes de sair pasta dela.
+                links::carry(paths, adapter).await;
+                free = unused(setup, account).await;
+            }
+            // Conta já ligada nunca volta à cópia, que gravaria na padrão através dos atalhos.
+            if !free && !links::active(&account.home) { return None; }
+            Some(links::link(paths, adapter, free).await)
+        }
+        Step::Undo(_) if !unused(setup, account).await => Some(links::waiting()),
+        Step::Undo(key) => {
+            tracing::info!(code = "codex_account_unlinked", account = %account.id, key, "a conta Codex voltou à cópia: a chave é só de uma das contas");
+            links::undo(paths).await
+        }
+    }
+}
+
+/// Nenhum processo do Codex na conta: sessão adormecida não segura arquivo nenhum.
+async fn unused(setup: &Service, account: &Account) -> bool {
+    let Ok(key) = AccountKey::new(Provider::Codex, &account.home) else { return false };
+    if let Some(runtime) = &setup.runtime { runtime.drain_codex_pool(&account.home).await; }
+    // O app-server que acabou de sair do pool ainda fecha os MCPs dele.
+    let facts = settle_usage(|| async {
+        let mut facts = setup.accounts.usage(setup.runtime.as_deref(), &key).await;
+        facts.sessions.clear();
+        facts
+    }, UNUSED_WAIT).await;
+    facts.complete && facts.pids.is_empty()
+}
+
+async fn inherit(setup: &Service, account: &Account, force: bool) -> Value {
+    let service = &setup.accounts;
     let source = match service.resolve(Provider::Codex, "default") {
         Ok(account) => account.home,
         Err(_) => {
@@ -68,6 +109,7 @@ async fn inherit(service: &AccountService, account: &Account, force: bool) -> Va
         source: &source,
         destination: &account.home,
     };
+    if let Some(result) = by_link(setup, account, paths, &mut adapter).await { return result; }
     let mut result = Value::Null;
     // Uma sessão Codex aberta grava o config.toml no meio do preparo; refazer lê o conteúdo novo.
     for _ in 0..INHERIT_ATTEMPTS {
@@ -79,44 +121,6 @@ async fn inherit(service: &AccountService, account: &Account, force: bool) -> Va
         }
     }
     result
-}
-
-async fn pretrust(
-    service: &AccountService,
-    account: &Account,
-    cwd: &str,
-) -> Result<(), String> {
-    let _guard = files::exclusive(&account.home.join(".hangar-integracao.lock"))
-        .await
-        .map_err(|e| e.to_string())?;
-    let directory = std::path::absolute(cwd).map_err(|e| e.to_string())?;
-    if !Path::new(cwd).is_absolute() || !directory.is_dir() {
-        return Err("Pasta de trabalho inválida".into());
-    }
-    let cwd = directory.to_str().ok_or("Pasta de trabalho não é UTF-8")?;
-    let config = account.home.join("config.toml");
-    let private = crate::codex_setup::status::root(&service.env.home, &account.home)
-        .map_err(|e| e.message)?;
-    files::edit_config(
-        &service.env,
-        &config,
-        &private.join("backups"),
-        &private,
-        |current| Ok(hangar_codex_account_sync::project_trust_edits(current, cwd)),
-    )
-    .await?;
-    let raw = std::fs::read_to_string(config).map_err(|e| e.to_string())?;
-    let config = instructions_toml::parse(&raw).map_err(|e| e.to_string())?;
-    if config
-        .get("projects")
-        .and_then(|p| p.get(cwd))
-        .and_then(|p| p.get("trust_level"))
-        .and_then(Value::as_str)
-        != Some("trusted")
-    {
-        return Err("Confiança da pasta não foi confirmada".into());
-    }
-    Ok(())
 }
 
 fn native_error() -> NativeError {
@@ -224,7 +228,7 @@ impl PluginsNative for Adapter {
         Box::pin(async move {
             let cli = self.admin_cli(account);
             let (plugins, marketplaces) = futures_util::join!(
-                cli.plugins(COMMAND_TIMEOUT),
+                cli.plugins(PLUGIN_LIST_TIMEOUT),
                 cli.marketplaces(COMMAND_TIMEOUT)
             );
             cli.close().await.map_err(|_| native_error())?;
@@ -237,7 +241,7 @@ impl PluginsNative for Adapter {
     fn plugins<'a>(&'a self, account: &'a Path) -> BoxFuture<'a, Result<Vec<Value>, NativeError>> {
         Box::pin(async move {
             let cli = self.admin_cli(account);
-            let result = cli.plugins(COMMAND_TIMEOUT).await;
+            let result = cli.plugins(PLUGIN_LIST_TIMEOUT).await;
             cli.close().await.map_err(|_| native_error())?;
             result.map_err(|_| native_error())
         })

@@ -13,17 +13,24 @@ caminhos abaixo. Dá para usar mais de um no mesmo celular.
 
 Funciona no 4G e em qualquer Wi-Fi, sem VPN e sem mexer no roteador.
 
-1. No computador, abra **Configurações › Connect**.
-2. Entre com a sua conta do Hangar Connect, ou crie uma, e dê um nome a este computador. É com esse
-   nome que ele aparece no celular. Clique em **Entrar e ligar** (ou **Criar conta e ligar**).
-3. No celular, a tela de entrada já abre no Connect: digite a conta e a senha e toque em **Entrar**.
-   Não precisa de endereço.
-4. Da primeira vez, o celular espera ser liberado. Em qualquer aparelho ou computador que já está na
-   conta, abra **Aparelhos da conta**, confira se o código é o mesmo e toque em **Liberar**. Vale uma
-   vez, para todas as máquinas da conta.
-5. Marque as máquinas e toque em **Entrar**.
+1. No computador, abra o Hangar e toque em **Entrar com Google**, ou digite o seu e-mail e o código que chega nele. Se ele já
+   mostra as suas sessões, a mesma entrada fica em **Configurações › Máquinas e acesso › Connect**.
+2. No celular, entre do mesmo jeito, com o mesmo e-mail. No iPhone, o app da App Store também entra com a Apple.
+   Se você já tem conta, entre pelo código ou pelo Google e vincule a Apple depois. Se começou pela Apple e a tela **Connect**
+   do celular pedir um e-mail, cadastre: é com ele que você entra no computador.
+3. Os computadores da conta aparecem e conectam sozinhos. Repita o passo 1 em cada computador novo: ele aparece em todos os
+   aparelhos. O que está desligado mostra **Entra quando ligar**.
 
-O computador entra do mesmo jeito: na primeira tela do app, entre com a conta do Connect.
+Se preferir a senha, toque em **Outras formas de entrar**. Quem entra com ela pela primeira vez espera ser liberado: em qualquer
+aparelho que já está na conta, abra a tela **Connect**, confira se o código é o mesmo e toque em **Liberar**.
+
+Já tem conta e quer entrar com o Google? Na tela **Connect**, toque em **Vincular** na linha **Google** (no computador, no
+Android ou no app da App Store) e escolha a sua conta dele, que pode ter outro e-mail. Daí em diante **Entrar com Google** abre a conta de sempre, e a
+senha continua valendo. Recuperar a senha desfaz o vínculo com um Google de outro e-mail: vincule de novo.
+No iPhone, a linha **Apple** funciona do mesmo jeito.
+
+Quando alguém entra na sua conta, os outros aparelhos avisam. Se não foi você, toque em **Não fui eu**. Para liberar cada um à
+mão, ligue **Exigir aprovação de novos aparelhos** na tela **Connect**.
 
 ## Convidados
 

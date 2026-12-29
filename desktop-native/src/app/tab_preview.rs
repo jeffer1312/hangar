@@ -195,7 +195,8 @@ pub(super) struct TabPreview {
     _events: Option<tokio::task::JoinHandle<()>>,
 }
 
-fn near_top(list: &ListState) -> bool { -f32::from(list.scroll_px_offset_for_scrollbar().y) < OLDER_NEAR }
+/// Só vale depois do layout do quadro: linha acima da tela ainda sem medida conta 0 px, e o meio passaria por topo.
+pub(super) fn near_top(list: &ListState) -> bool { -f32::from(list.scroll_px_offset_for_scrollbar().y) < OLDER_NEAR }
 
 /// A primeira das linhas `held` que continua em `now`, com o lugar dela nas duas. O grupo do topo troca de id quando a
 /// página anterior traz o começo dele.
@@ -539,7 +540,9 @@ impl Hangar {
         let api = (!self.is_active_key(&target.server)).then(|| self.machine_api(&target.server)).flatten();
         let server=self.machine_api(&target.server).map(|api|api.identity()).unwrap_or_else(||target.server.clone());
         let composer = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 10).submit_on_enter(true));
-        if let Some(draft)=SessionKey::for_open_chat(&server,&session).and_then(|key|self.drafts.get(&key).cloned()) {
+        let key=SessionKey::for_open_chat(&server,&session);
+        if let Some(key)=&key {self.adopt_renamed_field(key);}
+        if let Some(draft)=key.and_then(|key|self.drafts.get(&key).cloned()) {
             composer.update(cx,|input,cx|input.set_value(draft,window,cx));
         }
         let composer_sub = cx.subscribe_in(&composer, window, |this, _, event: &InputEvent, window, cx| {
@@ -933,6 +936,22 @@ mod tests {
         assert!(near_top(200, Some(0)));
         assert!(!near_top(200, None));
         assert!(!near_top(200, Some(100)));
+    }
+
+    /// Página anterior recém-chegada ainda não tem altura: a linha que ficou na tela não está no topo.
+    #[gpui::test]
+    fn a_page_just_added_above_does_not_count_as_the_top(cx: &mut gpui::TestAppContext) {
+        let cx = cx.add_empty_window();
+        let state = ListState::new(40, ListAlignment::Bottom, px(300.));
+        state.scroll_to(ListOffset { item_ix: 2, offset_in_item: px(0.) });
+        let mut near_top = |state: &ListState| {
+            let drawn = state.clone();
+            cx.draw(point(px(0.), px(0.)), size(px(100.), px(400.)), move |_, cx| cx.new(|_| Conversation(drawn)).into_any_element());
+            super::near_top(state)
+        };
+        assert!(near_top(&state));
+        state.splice(0..0, 100);
+        assert!(!near_top(&state));
     }
 
     #[test]

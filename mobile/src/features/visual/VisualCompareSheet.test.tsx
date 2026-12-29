@@ -28,8 +28,8 @@ vi.mock('react-native', async (original) => {
 });
 // A imagem vira um <img> com a URL e o token da fonte, para o teste ler o que seria buscado.
 vi.mock('expo-image', () => ({
-  Image: ({ source, onError }: { source: { uri: string; headers: Record<string, string> }; onError?: () => void }) =>
-    createElement('img', { src: source.uri, 'data-auth': source.headers.Authorization, onError }),
+  Image: ({ source, placeholder, onError }: { source: { uri: string; headers: Record<string, string> }; placeholder?: { uri: string }; onError?: () => void }) =>
+    createElement('img', { src: source.uri, 'data-placeholder': placeholder?.uri, 'data-auth': source.headers.Authorization, onError }),
 }));
 vi.mock('@react-native-community/slider', () => ({ default: () => null }));
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
@@ -45,7 +45,7 @@ vi.mock('@hangar/core', async (original) => ({
 }));
 
 import { VisualCompareSheet } from './VisualCompareSheet';
-import { VisualThumb, VisualTurnCard } from './VisualCard';
+import { VisualPairLine, VisualThumb, VisualTurnCard } from './VisualCard';
 import { _resetVisualForTests, useVisualStore, visualKey } from './store';
 
 const pair = (id: string, url: string, extra: Record<string, unknown> = {}): VisualPair => parseVisualPair({
@@ -92,6 +92,9 @@ describe('VisualCompareSheet', () => {
   it('cada modo monta no palco medido as imagens do par', () => {
     open();
     expect(images()).toEqual([src(first, 'before'), src(first, 'after')]);
+    // Enquanto o original baixa, aparece a miniatura que o cartão já buscou (58 pt na escala 3 do mock).
+    expect([...container.querySelectorAll('img')].map((img) => img.getAttribute('data-placeholder')))
+      .toEqual([`${src(first, 'before')}?w=174`, `${src(first, 'after')}?w=174`]);
     act(() => button(m.visual_mode_side())!.click());
     expect(images()).toEqual([src(first, 'before'), src(first, 'after')]);
     act(() => button(m.visual_mode_onion())!.click());
@@ -161,6 +164,14 @@ describe('VisualThumb', () => {
     act(() => { container.querySelector('img')!.dispatchEvent(new Event('error')); });
     thumb('http://pc/b.png', 'novo');
     expect(container.querySelector('img')?.getAttribute('data-auth')).toBe('Bearer novo');
+  });
+});
+
+describe('VisualPairLine', () => {
+  // Escala 3 do mock: 58 pt no cartão da conversa e 92 pt na aba Revisão.
+  it.each([[58, 174], [92, 276]])('miniatura de %i pt pede %i px ao servidor', (thumb, pixels) => {
+    act(() => root.render(createElement(VisualPairLine, { pair: first, server: srv, name: 'sess', index: 0, thumb, onPress: vi.fn() })));
+    expect(images()).toEqual([`${src(first, 'before')}?w=${pixels}`, `${src(first, 'after')}?w=${pixels}`]);
   });
 });
 

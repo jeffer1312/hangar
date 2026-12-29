@@ -940,6 +940,18 @@ mod tests {
     }
 
     #[test]
+    fn steer_during_a_turn_enters_as_steer_without_cutting() {
+        let mut engine = opened(None);
+        let frame = frames(&command(&mut engine,"m1",OperationKind::Input,json!({"entry_id":"q1","text":"oi"}))).remove(0);
+        assert!(replies(&accept(&mut engine,&frame)).iter().any(|(id,disposition)| id == "m1" && *disposition == Disposition::Accepted));
+        event(&mut engine,"session.execution.started",json!({"sessionID":CONVERSATION}));
+        let steer = command(&mut engine,"s1",OperationKind::Steer,json!({"entry_id":"q2","text":"agora"}));
+        let frame = frames(&steer).remove(0);
+        assert_eq!(frame["calls"][0]["body"],json!({"id":opencode_message_id("q2"),"text":"agora","delivery":"steer"}));
+        assert!(replies(&accept(&mut engine,&frame)).iter().any(|(id,disposition)| id == "s1" && *disposition == Disposition::Accepted));
+    }
+
+    #[test]
     fn subagents_reach_the_view_as_the_service_tells_them() {
         let mut engine = opened(None);
         assert!(engine.control_view()["subagents"].is_null(),"ainda não se sabe quem são");

@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement, type ReactNode } from 'react';
+import { act, createElement, Profiler, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { create } from 'zustand';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -36,7 +36,7 @@ vi.mock('react-native', async (original) => {
 vi.mock('expo-router', () => ({ useNavigation: () => h.navigation, useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('../net/uploadFromDisk', () => ({ sendFromDisk: () => h.diskUpload, diskFileSize: async () => undefined }));
 vi.mock('../stores/chat', async (original) => ({
-  ...await original<typeof import('../stores/chat')>(), chatStore: () => h.chat, filaCount: () => 0,
+  ...await original<typeof import('../stores/chat')>(), chatStore: () => h.chat,
 }));
 vi.mock('../stores/sessions', () => {
   const value = { rows: [{ serverId: 'srv', name: 'sess', provider: 'claude', jsonl: '/sessions/current' },
@@ -63,8 +63,8 @@ vi.mock('../features/ditado/dictationRun', () => ({
 }));
 vi.mock('./draftAttachments', () => ({ retainDraftAttachment: vi.fn(async (attachment: unknown) => attachment), removeDraftAttachment: vi.fn() }));
 vi.mock('./ComposerField', () => ({
-  ComposerBox: ({ children, field, below, footer }: { children: ReactNode; field?: ReactNode; below?: ReactNode; footer?: ReactNode }) =>
-    createElement('div', null, children, field, below, footer),
+  ComposerBox: ({ popup, children, field, below, footer }: { popup?: ReactNode; children: ReactNode; field?: ReactNode; below?: ReactNode; footer?: ReactNode }) =>
+    createElement('div', null, popup, children, field, below, footer),
   ComposerInput: ({ value, marks, onChangeText, onFocus, onBlur, onCancelRecording }: {
     value: string; marks?: typeof h.marks; onChangeText: (text: string) => void; onFocus: () => void; onBlur: () => void; onCancelRecording?: () => void;
   }) => {
@@ -353,6 +353,27 @@ it.each([true, false])('Orientar leva as citações da bandeja e só as tira com
   await act(async () => container.querySelector<HTMLElement>(`[aria-label="${m.composer_steer_current_text()}"]`)!.click());
   expect(h.chat.send).toHaveBeenCalledWith(composeWithContextRefs([quote], 'e diga ok'), expect.any(Number), { kind: 'direct', terminalClaude: true });
   expect(contextRefsSnapshot('srv::agy')).toHaveLength(accepted ? 0 : 1);
+});
+
+it.each(['claude', 'kimi'])('%s: evento novo na conversa não redesenha o campo; só a fila do Kimi entra na contagem', async (sessionProvider) => {
+  // Sem resposta: a leitura do Jev redesenharia o campo no meio da conta.
+  vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})));
+  h.chat.use.setState({ stateEvent: { state: 'working' } });
+  const commits = vi.fn();
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  roots.push(root);
+  await act(async () => root.render(createElement(Profiler, { id: 'composer', onRender: commits },
+    createElement(Composer, { ...props, sessionProvider }))));
+  expect(commits).toHaveBeenCalled();
+  commits.mockClear();
+  const reply = { id: 'a1', kind: 'assistant_msg', text: 'resposta' };
+  await act(async () => h.chat.use.setState({ events: [reply] }));
+  expect(commits).not.toHaveBeenCalled();
+  await act(async () => h.chat.use.setState({ events: [reply, { id: 'queued-1', kind: 'user_msg', text: 'depois', queued_delivered: false }] }));
+  const counted = sessionProvider === 'kimi';
+  expect(commits.mock.calls.length > 0).toBe(counted);
+  expect(container.textContent!.includes(m.composer_fila_contagem({ n: 1 }))).toBe(counted);
 });
 
 it('Jev salvo e sem configuração avisa no envio que foi pela fila', async () => {

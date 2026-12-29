@@ -1,4 +1,4 @@
-//! As telas do assistente (mock `2026-12-18-instalador-amigavel/mock.html`): lateral com as cinco etapas, conteúdo rolável e
+//! As telas do assistente (mock `2026-12-18-instalador-amigavel/mock.html`): lateral com as etapas, conteúdo rolável e
 //! rodapé com o progresso, Voltar e a ação principal. Cores de `theme`, medidas pelos helpers rem do GPUI.
 use super::*;
 use super::codes::{self, Fix};
@@ -16,16 +16,14 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// Botão primário em pílula de alto contraste (mock `.ray .btn.pri`: branco no escuro, escuro no claro).
-fn pill_primary(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) -> Button {
+pub(super) fn pill_primary(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) -> Button {
     Button::new(id).rounded_full().label(label).active(press(cx))
         .font_weight(FontWeight::SEMIBOLD)
-        .custom(ButtonCustomVariant::new(cx).color(theme::text()).foreground(theme::background())
-            .hover(theme::text().opacity(0.88)).active(theme::text().opacity(0.8)))
-        .bg(theme::text()).text_color(theme::background())
+        .custom(chrome::contrast(cx)).bg(theme::text()).text_color(theme::background())
 }
 
 /// Botão secundário em pílula (mock `.ray .btn`).
-fn pill_outline(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) -> Button {
+pub(super) fn pill_outline(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) -> Button {
     Button::new(id).rounded_full().label(label).active(press(cx))
         .border_1().border_color(theme::border_strong())
         .custom(ButtonCustomVariant::new(cx).color(theme::hover()).foreground(theme::text())
@@ -39,7 +37,7 @@ fn pill_ghost(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App
 }
 
 /// Selo colorido do assistente no estilo do mock (`.bo .ai`, `.agc .ci`, `.chip .ci`): fundo 22% e borda 35% da cor da marca.
-fn provider_badge(id: &str, box_size: f32, icon_size: f32, radius: f32) -> Div {
+pub(super) fn provider_badge(id: &str, box_size: f32, icon_size: f32, radius: f32) -> Div {
     let (color, glyph) = theme::provider(id);
     let seal = div().size(px(box_size)).flex_shrink_0().rounded(px(radius))
         .bg(color.opacity(0.22)).border_1().border_color(color.opacity(0.35))
@@ -160,6 +158,8 @@ fn step_names(step: Screen, access: Access) -> (String, String) {
     match step {
         Screen::Choices(_) => (tr("setup_step_choices"), tr("setup_step_choices_sub")),
         Screen::Install => (tr("setup_step_install"), tr("setup_step_install_sub")),
+        Screen::Account => (tr("setup_step_account"), tr("setup_step_account_sub")),
+        Screen::Folders => (tr("setup_step_folders"), tr("setup_step_folders_sub")),
         Screen::Outside if access == Access::Tailscale => (tr("setup_step_outside"), tr("setup_step_outside_tailscale")),
         Screen::Outside => (tr("setup_step_outside"), tr("setup_step_outside_connect")),
         Screen::Phone if access == Access::Connect => (tr("setup_step_phone"), tr("setup_step_phone_account")),
@@ -174,6 +174,8 @@ fn screen_copy(screen: Screen, access: Access) -> (String, String) {
         Screen::Choices(Question::Access) => (tr("setup_access_title"), tr("setup_access_lead")),
         Screen::Choices(Question::Summary) => (tr("setup_summary_title"), tr("setup_summary_lead")),
         Screen::Install => (tr("setup_install_title"), String::new()),
+        Screen::Account => (tr("setup_account_title"), tr("setup_account_lead")),
+        Screen::Folders => (tr("setup_folders_title"), tr("setup_folders_lead")),
         Screen::Outside if access == Access::Tailscale => (tr("setup_tailscale_title"), tr("setup_tailscale_lead")),
         Screen::Outside => (tr("setup_connect_title"), tr("setup_connect_lead")),
         Screen::Phone => (tr("setup_phone_title"), tr("setup_phone_lead")),
@@ -234,9 +236,21 @@ fn phase_copy(phase: Phase) -> (IconName, String, String, String) {
     }
 }
 
-fn agent_name(id: &'static str) -> &'static str { AGENTS.iter().find(|(a, _)| *a == id).map_or(id, |(_, name)| *name) }
+pub(super) fn agent_name(id: &'static str) -> &'static str { AGENTS.iter().find(|(a, _)| *a == id).map_or(id, |(_, name)| *name) }
 
-fn muted_line(id: &'static str, spinner: bool, text: String) -> Stateful<Div> {
+/// Uma linha das etapas "Sua conta" e "Suas pastas": cada uma no próprio cartão, com a borda clara na marcada.
+pub(super) fn step_row(id: SharedString, on: bool) -> Stateful<Div> {
+    div().id(id).flex().items_center().gap(px(14.)).min_h(px(74.)).px(px(16.)).py(px(14.)).rounded(px(13.)).border_1()
+        .border_color(if on { theme::text().opacity(0.8) } else { theme::border() }).bg(theme::boxed())
+}
+
+pub(super) fn step_text(title: String, detail: String) -> Div {
+    div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
+        .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).whitespace_normal().child(title))
+        .child(div().text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(detail))
+}
+
+pub(super) fn muted_line(id: &'static str, spinner: bool, text: String) -> Stateful<Div> {
     div().id(id).role(Role::Status).flex().items_center().gap_2().text_sm().text_color(theme::muted())
         .when(spinner, |el| el.child(chrome::Spinner::new(SharedString::from(format!("{id}-spin")), IconName::LoaderCircle, px(14.), theme::muted())))
         .child(text)
@@ -245,7 +259,7 @@ fn muted_line(id: &'static str, spinner: bool, text: String) -> Stateful<Div> {
 pub(super) const TAILSCALE_DNS: &str = "https://login.tailscale.com/admin/dns";
 
 /// Aviso que pede a pessoa (mock `.warn`): fundo em degrau com borda amarela sutil, ícone, título, linhas e ações em pílula.
-fn callout(id: &'static str, title: String, lines: Vec<String>, actions: Vec<AnyElement>) -> Stateful<Div> {
+pub(super) fn callout(id: &'static str, title: String, lines: Vec<String>, actions: Vec<AnyElement>) -> Stateful<Div> {
     div().id(id).role(Role::Alert).flex().gap_3().px(px(18.)).py(px(16.)).rounded(px(14.))
         .border_1().border_color(theme::warning().opacity(0.35)).bg(theme::boxed())
         .child(div().pt(px(2.)).child(chrome::small_icon(IconName::CircleAlert, 16., theme::warning())))
@@ -746,7 +760,8 @@ impl SetupWizard {
         let stoppable = self.is_running() && self.active_run().is_some();
         let stopping = self.stopping.is_some();
         let label = match flow::primary(self.viewing, self.started && self.failure.is_none()) {
-            Primary::Start => tr("setup_install_now"), Primary::Continue => tr("setup_continue"),
+            Primary::Start => tr("setup_install_now"), Primary::Continue if self.folder.saving => tr("setup_folders_saving"),
+            Primary::Continue => tr("setup_continue"),
             Primary::PhoneConnected => tr("setup_continue"), Primary::OpenHangar => tr("setup_open_hangar"),
         };
         let first = flow::screens(self.access).first() == Some(&self.viewing);
@@ -759,6 +774,9 @@ impl SetupWizard {
             .when(self.viewing == Screen::Outside && self.access == Access::Tailscale, |el| el.child(
                 pill_ghost("setup-tailscale-later", tr("setup_tailscale_later"), cx)
                     .on_click(cx.listener(|w, _, window, cx| w.press_primary(window, cx)))))
+            .when(self.viewing == Screen::Folders || (self.viewing == Screen::Account && !self.account_ready), |el| el.child(
+                pill_ghost("setup-step-later", tr("setup_phone_skip"), cx).disabled(!self.finished || self.folder.saving)
+                    .on_click(cx.listener(|w, _, _, cx| w.skip_step(cx)))))
             .when(self.viewing == Screen::Phone, |el| el.child(pill_ghost("setup-phone-skip", tr("setup_phone_skip"), cx)
                 .disabled(!enabled).on_click(cx.listener(|w, _, _, cx| w.finish_phone(PhoneOutcome::Skipped, cx)))))
             .when(!first, |el| el.child(pill_ghost("setup-back", tr("setup_back"), cx).on_click(cx.listener(|w, _, _, cx| w.back(cx)))))
@@ -810,6 +828,8 @@ impl SetupWizard {
             Screen::Choices(Question::Access) => self.render_access(window, cx),
             Screen::Choices(Question::Summary) => self.render_summary(cx),
             Screen::Install => self.render_install(eyebrow, window, cx),
+            Screen::Account => self.render_account(window, cx),
+            Screen::Folders => self.render_folders(cx),
             Screen::Outside if self.access == Access::Tailscale => self.render_tailscale(window, cx),
             Screen::Outside => self.render_connect(window, cx),
             Screen::Phone => self.render_phone(window, cx),
@@ -1238,19 +1258,26 @@ impl SetupWizard {
             let hero = this.connect_hero(cx);
             stagger_in("setup-in-connect-hero", 0, hero, window, cx)
         };
-        let form = |this: &Self, relink: bool, waiting: bool, window: &mut Window, cx: &mut Context<Self>| {
-            this.connect_form(relink, waiting, cx).map(|form| stagger_in("setup-in-connect-form", 1, form, window, cx))
+        let form = |this: &Self, relink: bool, window: &mut Window, cx: &mut Context<Self>| {
+            this.connect_form(relink, cx).map(|form| stagger_in("setup-in-connect-form", 1, form, window, cx))
         };
         let main = match &view {
-            ConnectView::Waiting => div().flex().flex_col().gap(px(14.)).child(hero(self, window, cx)).children(form(self, false, true, window, cx))
+            // Só o servidor de pé diz se a conta entra pelo e-mail ou pelo formulário.
+            ConnectView::Waiting => div().flex().flex_col().gap(px(14.)).child(hero(self, window, cx))
                 .child(muted_line("setup-connect-waiting", true, tr("setup_connect_waiting"))),
             ConnectView::Reading => div().child(muted_line("setup-connect-reading", true, tr("setup_connect_reading"))),
             ConnectView::ReadFailed(why) => div().flex().flex_col().gap_2()
                 .child(div().id("setup-connect-read-error").role(Role::Alert).text_sm().text_color(theme::danger_text()).whitespace_normal().child(why.clone()))
                 .child(div().child(pill_outline("setup-connect-read-retry", tr("setup_phone_retry"), cx).small()
                     .on_click(cx.listener(|w, _, _, cx| w.read_connect(cx))))),
+            ConnectView::Form { relink: false } if self.link.offers_sign_in() => {
+                let sign_in = self.connect_sign_in(window, cx);
+                div().flex().flex_col().gap(px(14.)).child(hero(self, window, cx)).child(stagger_in("setup-in-connect-sign-in", 1, sign_in, window, cx))
+            }
             ConnectView::Form { relink } => div().flex().flex_col().gap(px(14.)).when(!relink, |el| el.child(hero(self, window, cx)))
-                .children(form(self, *relink, false, window, cx)),
+                .children(form(self, *relink, window, cx))
+                .when(!relink && self.link.link_session, |el| el.child(div().flex().child(Button::new("setup-connect-back").ghost().small().disabled(saving)
+                    .label(crate::i18n::tr_shared("comum_voltar", &[])).on_click(cx.listener(|w, _, _, cx| w.leave_password(cx)))))),
             ConnectView::Linking(at) => self.connect_progress(Some(*at), window, cx),
             ConnectView::Failed(text) => div().flex().flex_col().gap_3()
                 .child(div().id("setup-connect-failed").role(Role::Alert).p_4().rounded(px(14.)).border_1().border_color(theme::danger().opacity(0.4))
@@ -1274,7 +1301,7 @@ impl SetupWizard {
                 .when(show_later, |el| el.child(div().pt(px(4.)).flex().flex_col().items_start().gap_1()
                     .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(tr("setup_connect_later")))
                     .child(Button::new("setup-connect-later").ghost().small().p_0().underline().label(tr("setup_connect_do_later"))
-                        .on_click(cx.listener(|w, _, _, cx| w.defer_connect(cx)))))))
+                        .on_click(cx.listener(|w, _, window, cx| w.defer_connect(window, cx)))))))
     }
 
     /// A abertura do Connect (mock `.chero`): brilho accent suave à esquerda, marca animada 64px, "Grátis" e 3 benefícios.
@@ -1293,8 +1320,15 @@ impl SetupWizard {
                 .child(connect::connect_perks().pt(px(2.))))
     }
 
+    /// Google ou código no e-mail: a mesma entrada do primeiro acesso, guardada no `Hangar`.
+    fn connect_sign_in(&self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let sign_in = self.hangar.update(cx, |hangar, cx| hangar.render_link_entry(super::super::sign_in::LinkPlace::Setup, window, cx)).ok();
+        div().id("setup-connect-sign-in").flex().flex_col().p(px(16.)).rounded(px(14.)).border_1().border_color(theme::border()).bg(theme::boxed())
+            .children(sign_in)
+    }
+
     /// O formulário real da conta (mock `.card` + `.seg` em pílula + botão primário branco).
-    fn connect_form(&self, relink: bool, waiting: bool, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    fn connect_form(&self, relink: bool, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let form = self.link.form.as_ref()?;
         let saving = self.link.saving;
         let create = self.creating_account();
@@ -1315,7 +1349,7 @@ impl SetupWizard {
                 .on_click(cx.listener(|w, _, _, cx| w.set_login(false, cx))))
             .child(tab("setup-connect-login", !create, crate::i18n::tr_shared("connect_have_account", &[]))
                 .on_click(cx.listener(|w, _, _, cx| w.set_login(true, cx))));
-        let submit_disabled = saving || waiting || !ready;
+        let submit_disabled = saving || !ready;
         Some(div().id("setup-connect-form").flex().flex_col().gap(px(10.)).p(px(16.)).rounded(px(14.))
             .border_1().border_color(theme::border()).bg(theme::boxed())
             .when(!relink, |el| el.child(div().flex().child(tabs)))
@@ -1574,13 +1608,18 @@ impl SetupWizard {
     }
 }
 
+/// No Windows a barra do sistema some (`appears_transparent`): faixa de arrasto + botões minimizar/maximizar/fechar.
+pub(super) fn window_bar(id: &'static str, window: &Window) -> Option<Stateful<Div>> {
+    cfg!(target_os = "windows").then(|| div().id(id).h(px(32.)).flex_shrink_0()
+        .flex().items_center().justify_end().window_control_area(WindowControlArea::Drag)
+        .child(super::super::topbar::window_buttons(window, false)))
+}
+
 impl Render for SetupWizard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.step_motion(window, cx);
-        // No Windows a barra do sistema some (`appears_transparent`): faixa de arrasto + botões minimizar/maximizar/fechar.
-        let win_bar = cfg!(target_os = "windows").then(|| div().id("setup-window-bar").h(px(32.)).flex_shrink_0()
-            .flex().items_center().justify_end().window_control_area(WindowControlArea::Drag)
-            .child(super::super::topbar::window_buttons(window, false)));
+        self.sync_account(cx);
+        let win_bar = window_bar("setup-window-bar", window);
         div().id("setup").track_focus(&self.focus).size_full().overflow_hidden().flex().items_stretch()
             .child(self.render_side(cx))
             .child(div().flex_1().min_w_0().h_full().overflow_hidden().flex().flex_col()

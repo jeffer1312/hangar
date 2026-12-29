@@ -302,6 +302,28 @@ async fn add_root(st: &Arc<AppState>, session: &str, tail: &str, method: &Method
     }
 }
 
+/// `DELETE /api/fs/roots?entry=&path=`: a pasta sai do `scan_roots`; no disco nada muda.
+async fn remove_root(st: &Arc<AppState>, session: &str, tail: &str, method: &Method, query: Option<&str>) -> Response {
+    let mut params = match crate::workspace_http::query(tail, method, query) { Ok(params) => params, Err(response) => return response };
+    let (entry, shown) = (params.remove("entry").unwrap_or_default(), params.remove("path"));
+    let source = st.clone();
+    match tokio::task::spawn_blocking(move || crate::worktree_context::remove_root(&source, &entry, shown.as_deref())).await {
+        Ok(Ok(())) => response(json!({"ok":true}), 200),
+        Ok(Err(reason)) => refuse(st, session, tail, CONTEXT, reason),
+        Err(_) => refuse(st, session, tail, CONTEXT, "gravacao"),
+    }
+}
+
+/// `GET /api/fs/project-folders`: o que a página "Pastas de projetos" mostra.
+async fn project_folders(st: &Arc<AppState>, session: &str, tail: &str) -> Response {
+    let source = st.clone();
+    match tokio::task::spawn_blocking(move || crate::worktree_context::project_folders(&source)).await {
+        Ok(Ok(folders)) => response(json!(folders), 200),
+        Ok(Err(reason)) => refuse(st, session, tail, CONTEXT, reason),
+        Err(_) => refuse(st, session, tail, CONTEXT, "leitura"),
+    }
+}
+
 pub(crate) fn login_fs_path(req: &Request) -> Option<String> {
     if req.method() != Method::GET
         || req.extensions().get::<crate::login_guests::gate::Login>().is_none()
@@ -374,15 +396,20 @@ async fn public_inner(st: Arc<AppState>, peer: SocketAddr, req: Request) -> Resp
             Ok(_) => response(json!({"detail":{"code":"erro_fora_do_convite","params":{},"msg":"fora da sessao compartilhada"}}), 403),
         };
     }
-    // Acrescentar pasta grava a configuração da máquina: só o dono.
-    if name.is_none() && tail == "/api/fs/roots" && auth_request.method() == Method::POST {
+    // Mudar a lista grava a configuração da máquina, e a página dela mostra a home: só o dono.
+    let folders_page = tail == "/api/fs/project-folders";
+    if name.is_none() && (folders_page || tail == "/api/fs/roots" && matches!(*auth_request.method(), Method::POST | Method::DELETE)) {
         if !owner {
             return match crate::routes::owner_gate(&st, peer, &auth_request).await {
                 Err(response) => response,
-                Ok(_) => response(json!({"detail":{"code":"erro_so_dono","params":{},"msg":"só o dono acrescenta pastas"}}), 403),
+                Ok(_) => response(json!({"detail":{"code":"erro_so_dono","params":{},"msg":"só o dono muda as pastas de projetos"}}), 403),
             };
         }
-        return add_root(&st, &session, &tail, auth_request.method(), &raw).await;
+        if folders_page { return project_folders(&st, &session, &tail).await; }
+        return match *auth_request.method() {
+            Method::DELETE => remove_root(&st, &session, &tail, auth_request.method(), auth_request.uri().query()).await,
+            _ => add_root(&st, &session, &tail, auth_request.method(), &raw).await,
+        };
     }
     let (parts, _) = auth_request.into_parts();
     let guest = parts.extensions.get::<crate::login_guests::gate::Login>()
@@ -575,6 +602,10 @@ async fn run(
     } else {
         execute(st, op, ingress).await?
     };
+    // O convidado segue na ordem da data: o uso contaria a ele em que pastas o dono trabalha.
+    if tail == "/api/fs/scan" && ctx["guest"] != true && let Some(entries) = result["entries"].as_array_mut().map(std::mem::take) {
+        result["entries"] = Value::Array(hangar_search::folder_usage::sort_by_usage(&st.search, entries).await);
+    }
     if tail == "git/files" {
         let cwd = git_cwd(&ctx).unwrap_or("");
         let sequencer = execute(st, Operation::SequencerState { cwd: cwd.into() }, ingress).await?;
@@ -845,7 +876,21 @@ fn resolve_many(
 ) -> hangar_workspace::Result<Value> {
     use hangar_workspace::citations::Transcript;
     let source = rows.map(Transcript::Rows).or_else(|| jsonl.map(|p| Transcript::File(Path::new(p))));
-    let cited = source.map(|source| hangar_workspace::citations::cwds(source, paths)).unwrap_or(json!({}));
+    // O caminho que está direto na pasta de quem o citou por último não precisa do que veio antes na conversa.
+    let direct = |base: &str, path: &str| {
+        hangar_workspace::files::resolver(Path::new(base), &[path.to_owned()], false).is_ok_and(|found| found["ok"].get(path).is_some())
+    };
+    // As menções saem da mesma leitura, para o caminho que as pastas podem não resolver.
+    let mut mentioned: Vec<String> = Vec::new();
+    for path in paths {
+        if !mentioned.contains(path) && !direct(cwd, path) {
+            mentioned.push(path.clone());
+        }
+    }
+    let (cited, mentions) = source.map_or_else(
+        || (json!({}), Vec::new()),
+        |source| hangar_workspace::citations::trace(source, paths, &mentioned, &|path, base| base.is_some_and(|base| direct(base, path))),
+    );
     // Primeiro o que as pastas da sessão resolvem, por caminho: as pastas e o achado.
     let mut local = Vec::with_capacity(paths.len());
     for path in paths {
@@ -880,18 +925,7 @@ fn resolve_many(
         }
         local.push((bases, hit));
     }
-    // As menções dos que sobraram saem de uma leitura só da conversa. Só 30 procuras cabem no pedido, e cada
-    // caminho gasta uma na primeira vez: os 30 primeiros distintos cobrem todas.
-    let mut pending: Vec<String> = Vec::new();
-    for (path, (_, hit)) in paths.iter().zip(&local) {
-        if hit.is_none() && cited.get(path).is_some() && pending.len() < 30 && !pending.contains(path) {
-            pending.push(path.clone());
-        }
-    }
-    let mentions = match source {
-        Some(source) if !pending.is_empty() => hangar_workspace::citations::elsewhere_many(source, &pending),
-        _ => Vec::new(),
-    };
+    // Só 30 procuras fora das pastas cabem no pedido.
     let mut found = serde_json::Map::new();
     let mut outside = 0;
     for (path, (bases, hit)) in paths.iter().zip(local) {
@@ -899,7 +933,7 @@ fn resolve_many(
             found.insert(path.clone(), hangar_workspace::files::with_stat(target));
         } else if !found.contains_key(path) && cited.get(path).is_some() && outside < 30 {
             outside += 1;
-            if let Some(at) = pending.iter().position(|p| p == path)
+            if let Some(at) = mentioned.iter().position(|p| p == path)
                 && let Some(mentioned) = mentions.get(at)
                 && let Some(p) = hangar_workspace::citations::locate(mentioned, Path::new(cwd), path, &bases, true)
             {

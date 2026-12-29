@@ -3,10 +3,13 @@ import { Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Image } from 'expo-image';
 import { EnrichedMarkdownText, type MarkdownStyle } from 'react-native-enriched-markdown';
-import { mermaidFailureText, mermaidSourceTooLong, pngDataUri, renderMermaid, type MermaidFailure, type MermaidResult } from '@hangar/core';
+import { clearMermaidCache, mermaidFailureText, mermaidSourceTooLong, pngDataUri, renderMermaid, type MermaidFailure, type MermaidResult } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { LightboxModal } from '../features/attachments/LightboxModal';
 import { useServers } from '../stores/servers';
+import { registerMemoryTrimmer } from '../net/memoryTrim';
+
+registerMemoryTrimmer(clearMermaidCache);
 
 // Bloco ```mermaid de uma resposta pronta: a imagem que o servidor desenha, no tema do app e na
 // largura da coluna. Enquanto desenha e no erro, o código continua à mostra; o toque abre o visor.

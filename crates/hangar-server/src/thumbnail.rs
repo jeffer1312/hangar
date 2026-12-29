@@ -17,10 +17,10 @@ const MAX_SOURCE_BYTES: u64 = 64 << 20;
 const MAX_LONG_SIDE: u32 = 2048;
 // Uma página com dezenas de fotos pediria todas juntas; duas por vez seguram CPU e memória.
 static DECODES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+// GIF animado perderia o movimento ao passar pelo decodificador estático.
 const RASTER: &[&str] = &[
     "image/png",
     "image/jpeg",
-    "image/gif",
     "image/webp",
     "image/bmp",
 ];
@@ -103,6 +103,47 @@ pub(crate) async fn serve(
     h.insert("x-content-type-options", "nosniff".parse().unwrap());
     h.insert("referrer-policy", "no-referrer".parse().unwrap());
     r
+}
+
+/// Serve a miniatura quando dá a partir de bytes já em memória; em qualquer outro caso, o original.
+pub(crate) async fn serve_bytes(
+    bytes: Vec<u8>,
+    media: &str,
+    width: Option<u32>,
+    cache_control: &'static str,
+) -> Response {
+    let raw_response = |body: Vec<u8>, content_type: &str| {
+        let mut r = axum::response::Response::new(axum::body::Body::from(body));
+        let h = r.headers_mut();
+        h.insert(
+            header::CONTENT_TYPE,
+            header::HeaderValue::from_str(content_type)
+                .unwrap_or_else(|_| header::HeaderValue::from_static("application/octet-stream")),
+        );
+        h.insert(header::CACHE_CONTROL, header::HeaderValue::from_static(cache_control));
+        h.insert(header::X_CONTENT_TYPE_OPTIONS, header::HeaderValue::from_static("nosniff"));
+        r
+    };
+    let Some(width) = width.filter(|_| RASTER.contains(&media) && bytes.len() as u64 <= MAX_SOURCE_BYTES) else {
+        return raw_response(bytes, media);
+    };
+    let Ok(_permit) = DECODES.acquire().await else {
+        return raw_response(bytes, media);
+    };
+    let reduced = tokio::task::spawn_blocking(move || {
+        let out = reduce(&bytes, width);
+        (bytes, out)
+    })
+    .await;
+    match reduced {
+        Ok((_, Ok(Some((thumb, content_type))))) => raw_response(thumb, content_type),
+        Ok((orig, Ok(None))) => raw_response(orig, media),
+        Ok((orig, Err(error))) => {
+            tracing::warn!(%error, "miniatura falhou; servindo o original");
+            raw_response(orig, media)
+        }
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 
 /// O arquivo já foi lido até o fim: volta ao início antes de servir o original.
@@ -222,5 +263,31 @@ mod tests {
         assert!(parse_width(Some(&"15".into())).is_err());
         assert!(parse_width(Some(&"1025".into())).is_err());
         assert!(parse_width(Some(&"abc".into())).is_err());
+    }
+
+    #[tokio::test]
+    async fn serve_bytes_reduces_png_and_preserves_gif_and_original() {
+        let png = encode(DynamicImage::ImageRgba8(RgbaImage::new(600, 300)), ImageFormat::Png);
+        let r = serve_bytes(png.clone(), "image/png", Some(150), "max-age=31536000, immutable").await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(r.headers().get(header::CONTENT_TYPE).unwrap(), "image/png");
+        assert_eq!(r.headers().get(header::CACHE_CONTROL).unwrap(), "max-age=31536000, immutable");
+        let body = axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(dims_and_format(&body), (300, 150, ImageFormat::Png));
+
+        let mut raw_gif = Vec::new();
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut raw_gif);
+            encoder.encode_frame(image::Frame::new(RgbaImage::new(200, 200))).unwrap();
+            encoder.encode_frame(image::Frame::new(RgbaImage::new(200, 200))).unwrap();
+        }
+        let gif_r = serve_bytes(raw_gif.clone(), "image/gif", Some(150), "max-age=31536000, immutable").await;
+        assert_eq!(gif_r.headers().get(header::CONTENT_TYPE).unwrap(), "image/gif");
+        let gif_body = axum::body::to_bytes(gif_r.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(gif_body.as_ref(), raw_gif.as_slice());
+
+        let orig_r = serve_bytes(png.clone(), "image/png", None, "max-age=31536000, immutable").await;
+        let orig_body = axum::body::to_bytes(orig_r.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(orig_body.as_ref(), png.as_slice());
     }
 }

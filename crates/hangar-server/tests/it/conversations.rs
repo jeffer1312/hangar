@@ -200,6 +200,33 @@ async fn codex_clear_resets_history_before_the_new_rollout_exists() {
     assert!(received[0].data.contains("mensagem nova") && !received[0].data.contains("mensagem anterior"));
 }
 
+/// O Codex sem terminal só diz onde fica a conversa depois de aberto: até lá a tela fica ligada, sem 404.
+#[tokio::test]
+async fn codex_opened_before_its_transcript_follows_it_without_a_404() {
+    let dir = tempfile::tempdir().unwrap();
+    let rollout = dir.path().join("rollout.jsonl");
+    std::fs::write(&rollout, format!("{}\n", json!({"type":"response_item","payload":{"type":"message","role":"user",
+        "content":[{"type":"input_text","text":"primeira mensagem"}]}}))).unwrap();
+    let (fake, _) = spawn_fake().await;
+    fake.set_info(json!({"provider": "codex", "session_key": "", "history": {}, "headless": true}));
+    let srv = spawn_server_for(&fake, config("127.0.0.1")).await;
+    let opened = open_events(srv, "s", "", &[]).await;
+    assert_eq!(opened.status(), 200);
+    let mut events = sse(opened);
+    let history = || async { client().get(format!("http://{srv}/api/sessions/s/history")).bearer_auth(OWNER).send().await.unwrap() };
+    let empty = history().await;
+    assert_eq!(empty.status().as_u16(), 200);
+    assert_eq!(empty.json::<Value>().await.unwrap(), json!([]));
+
+    let mut ready = info_json("codex", &rollout);
+    ready["headless"] = json!(true);
+    fake.set_info(ready);
+    // O hub ainda pode estar ligado ao vazio: vale o arquivo que a descoberta já conhece.
+    assert!(history().await.text().await.unwrap().contains("primeira mensagem"));
+    next_named(&mut events, "reset").await;
+    assert!(messages(&mut events, 1).await[0].data.contains("primeira mensagem"));
+}
+
 /// A descoberta apontou outro arquivo por uma leitura só: ninguém perde a conversa da tela.
 #[tokio::test]
 async fn transcript_read_once_keeps_the_conversation() {
@@ -236,6 +263,29 @@ async fn reading_without_transcript_keeps_the_conversation() {
     readings(&fake, 2).await;
     append_lines(&jsonl, 1..2);
     no_reset_until_line(&mut a, "u1").await;
+}
+
+#[tokio::test]
+async fn a_codex_reading_without_transcript_keeps_the_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    let rollout = dir.path().join("rollout.jsonl");
+    let message = |text: &str| format!("{}\n", json!({"type":"response_item","payload":{"type":"message","role":"user",
+        "content":[{"type":"input_text","text":text}]}}));
+    std::fs::write(&rollout, message("antes")).unwrap();
+    let (fake, _) = spawn_fake().await;
+    fake.set_info(info_json("codex", &rollout));
+    let srv = spawn_server_for(&fake, config("127.0.0.1")).await;
+    let mut events = sse(open_events(srv, "s", "", &[]).await);
+    messages(&mut events, 1).await;
+    fake.set_info(json!({"provider": "codex", "session_key": "", "history": {}}));
+    readings(&fake, 2).await;
+    // Acrescenta: reescrever o arquivo passaria por ele vazio, que é truncamento e reinicia a conversa.
+    std::io::Write::write_all(&mut std::fs::OpenOptions::new().append(true).open(&rollout).unwrap(), message("depois").as_bytes()).unwrap();
+    loop {
+        let event = next_non_ping(&mut events).await;
+        assert_ne!(event.event, "reset", "a leitura sem arquivo apagou a conversa");
+        if event.data.contains("depois") { break; }
+    }
 }
 
 #[tokio::test]
@@ -333,7 +383,7 @@ async fn history_is_served_by_rust_with_etag_limit_gzip_and_cors() {
     assert_eq!(r.status(), 200);
     assert_eq!(r.headers()["content-type"], "application/json");
     assert_eq!(r.headers()["access-control-allow-origin"], "*");
-    assert_eq!(r.headers()["access-control-expose-headers"], "ETag");
+    assert_eq!(r.headers()["access-control-expose-headers"], "ETag, X-Hangar-History-Cursor");
     let etag = r.headers().get("etag").expect("etag").to_str().unwrap().to_owned();
     let got: Value = serde_json::from_str(&r.text().await.unwrap()).unwrap();
     assert_eq!(got, expected);
@@ -349,6 +399,111 @@ async fn history_is_served_by_rust_with_etag_limit_gzip_and_cors() {
     let tail: Value = serde_json::from_str(&rl.text().await.unwrap()).unwrap();
     let all = expected.as_array().unwrap();
     assert_eq!(tail.as_array().unwrap().as_slice(), &all[all.len() - 5..]);
+}
+
+async fn history_tail(srv: SocketAddr) -> (Option<String>, Vec<String>) {
+    let r = client().get(format!("http://{srv}/api/sessions/s/history?limit=400")).bearer_auth(OWNER).send().await.unwrap();
+    assert_eq!(r.status(), 200);
+    let cursor = r.headers().get("x-hangar-history-cursor").map(|v| v.to_str().unwrap().to_owned());
+    let events: Vec<Value> = serde_json::from_str(&r.text().await.unwrap()).unwrap();
+    (cursor, events.iter().map(|e| e["id"].as_str().unwrap().to_owned()).collect())
+}
+
+#[tokio::test]
+async fn history_cursor_resumes_the_stream_with_only_the_last_line_repeated() {
+    let (_dir, jsonl, offs, _, srv) = setup(0..250, "sess-cur").await;
+    let (cursor, shown) = history_tail(srv).await;
+    let cursor = cursor.expect("cursor do histórico");
+    assert_eq!(cursor, format!("sess-cur:{}", offs[249]));
+    assert_eq!(shown.len(), 250);
+
+    // Gravadas entre a leitura e a conexão.
+    append_lines(&jsonl, 250..253);
+    let mut es = sse(open_events(srv, "s", &format!("last_event_id={cursor}&settled=1"), &[]).await);
+    let mut sent = Vec::new();
+    loop {
+        let ev = next_any(&mut es).await;
+        match ev.event.as_str() {
+            "message" => sent.push(id_of(&ev)),
+            "caught_up" => break,
+            other => assert_ne!(other, "reset"),
+        }
+    }
+    assert_eq!(sent, ["u249", "u250", "u251", "u252"]);
+    append_lines(&jsonl, 253..254);
+    assert_eq!(id_of(&messages(&mut es, 1).await[0]), "u253");
+}
+
+#[tokio::test]
+async fn history_cursor_of_the_conversation_before_clear_falls_back_to_the_new_tail() {
+    let (dir, _jsonl, _offs, fake, srv) = setup(0..10, "sess-antes").await;
+    let cursor = history_tail(srv).await.0.expect("cursor da conversa antiga");
+    let nova = dir.path().join("sess-depois.jsonl");
+    append_lines(&nova, 100..130);
+    fake.set_info(info_json("claude", &nova));
+
+    let mut es = sse(open_events(srv, "s", &format!("last_event_id={cursor}"), &[]).await);
+    let first = messages(&mut es, 1).await.remove(0);
+    assert_eq!((id_of(&first).as_str(), first.id.as_str()), ("u100", "sess-depois:0"));
+    let (cursor, _) = history_tail(srv).await;
+    assert!(cursor.is_some_and(|cursor| cursor.starts_with("sess-depois:")));
+}
+
+#[tokio::test]
+async fn history_without_a_provable_position_offers_no_cursor() {
+    let (dir, _jsonl, _offs, fake, srv) = setup(0..1, "sess-x").await;
+    let vazio = dir.path().join("sess-vazio.jsonl");
+    std::fs::write(&vazio, "").unwrap();
+    fake.set_info(info_json("claude", &vazio));
+    assert_eq!(history_tail(srv).await, (None, Vec::new()));
+
+    let regravado = dir.path().join("sess-regravado.jsonl");
+    let line = |id: &str, minute: u32, text: &str| format!("{}\n", json!({"type": "user", "uuid": id,
+        "timestamp": format!("2026-10-02T10:{minute:02}:00.000Z"), "message": {"role": "user", "content": text}}));
+    append_raw(&regravado, &(line("a", 0, "um") + &line("b", 10, "dois") + &line("copia", 0, "um")));
+    fake.set_info(info_json("claude", &regravado));
+    assert_eq!(history_tail(srv).await, (None, vec!["a".to_owned(), "b".to_owned()]));
+}
+
+/// A conversa que veio de outro agente junta dois arquivos: nenhuma posição de um deles vale pela resposta.
+#[tokio::test]
+async fn composed_history_offers_no_cursor() {
+    use hangar_conversation_transfer::{ConversationSource, ImportBoundary, Store, TransferPhase, TransferRecord, digest};
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let origin = home.join("origem.jsonl");
+    let origin_row = format!("{}\n", json!({"uuid": "u1", "parentUuid": null, "type": "user", "timestamp": "2026-12-02T10:00:00Z",
+        "message": {"role": "user", "content": [{"type": "text", "text": "Pedido na origem"}]}}));
+    std::fs::write(&origin, &origin_row).unwrap();
+    let key = "session_12345678-1234-4234-8234-123456789abc";
+    let main = home.join("kimi").join(key).join("agents/main");
+    std::fs::create_dir_all(&main).unwrap();
+    let wire = main.join("wire.jsonl");
+    append_raw(&wire, &format!("{}\n", json!({"type": "context.append_message", "time": 1_796_205_700_000_i64,
+        "message": {"id": "m1", "role": "user", "origin": {"kind": "user"}, "content": [{"type": "text", "text": "Continue"}]}})));
+    let (fake, _) = spawn_fake().await;
+    fake.set_info(json!({"provider": "kimi", "jsonl": wire, "session_key": key, "history": {}, "lifecycle_id": "k:key"}));
+    let env = hangar_server::accounts::environment::AccountEnvironment::from_map([("HOME".to_owned(), home.to_string_lossy().into_owned())].into());
+    let state = hangar_server::routes::AppState::new(config("127.0.0.1"));
+    assert!(state.state.runtime.set(Arc::new(hangar_server::runtime::gateway::RuntimeRegistry::new("i".into()).with_codex_environment(env))).is_ok());
+    let srv = spawn_state_for(&fake, state).await;
+    let (cursor, shown) = history_tail(srv).await;
+    assert!(cursor.is_some_and(|cursor| cursor.starts_with(key)), "sem transferência, a mesma conversa tem cursor");
+    assert_eq!(shown, ["m1"]);
+
+    Store::new(home.join(".hangar/conversation-transfers")).save(&TransferRecord {
+        id: "33333333-3333-4333-8333-333333333333".into(), name: "s".into(), source_life: "k:key".into(), phase: TransferPhase::Complete,
+        source: Some(ConversationSource { path: origin.to_string_lossy().into_owned(), provider: "claude".into(),
+            digest: digest(origin_row.as_bytes()), selected_uuids: vec!["u1".into()] }),
+        origin_meta: json!({"provider": "claude", "key": "key"}),
+        destination_meta: Some(json!({"provider": "kimi", "key": "key", "lifecycle_id": "k:key"})),
+        boundary: Some(ImportBoundary { thread_id: key.into(), rollout_path: wire.to_string_lossy().into_owned(), min_offset: 0,
+            imported_item_ids: Vec::new(), prefix_digest: None }),
+        error_code: None, inline_pending: None,
+    }).unwrap();
+    let (cursor, shown) = history_tail(srv).await;
+    assert_eq!(shown.len(), 3, "origem, divisor e destino: {shown:?}");
+    assert_eq!(cursor, None);
 }
 
 #[tokio::test]
@@ -368,6 +523,7 @@ async fn history_before_pages_back_from_an_event_without_etag() {
     assert_eq!(r.headers()["x-hangar-history-page"], "before");
     assert_eq!(r.headers()["access-control-expose-headers"], "ETag, X-Hangar-History-Page");
     assert!(r.headers().get("etag").is_none(), "a página depende do cursor, que o ETag não cobre");
+    assert!(r.headers().get("x-hangar-history-cursor").is_none(), "a página antiga não diz onde o chat ao vivo está");
     let got: Value = serde_json::from_str(&r.text().await.unwrap()).unwrap();
     assert_eq!(got.as_array().unwrap().as_slice(), &all[15..20]);
 

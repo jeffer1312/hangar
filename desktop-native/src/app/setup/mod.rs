@@ -1,8 +1,9 @@
 //! Assistente de instalação (spec `2026-10-06-instalador-grafico-design.md`): a entrada que acha o Hangar deste computador e
-//! as cinco etapas que o instalam pelos scripts de sempre no modo `--app`. Só Linux e Windows; no macOS o app segue no cartão
+//! as etapas que o instalam pelos scripts de sempre no modo `--app`. Só Linux e Windows; no macOS o app segue no cartão
 //! de endereço + token.
 use super::*;
 
+mod account_step;
 pub(crate) mod agent;
 mod app_copy;
 mod askpass;
@@ -10,6 +11,7 @@ mod codes;
 mod entry;
 mod failure;
 mod flow;
+mod folders_step;
 mod local;
 mod marks;
 mod phone;
@@ -20,8 +22,10 @@ pub(crate) mod run;
 mod screens;
 pub(crate) mod system;
 mod tail;
+mod welcome;
 mod wizard;
 
+pub(super) use welcome::Door;
 pub(super) use wizard::SetupWizard;
 pub(crate) use app_copy::target as installed_app_target;
 pub(crate) use report::{Secrets, scrub};
@@ -35,6 +39,24 @@ pub(crate) fn local_token() -> Option<String> { local::find_install().and_then(|
 pub(crate) fn local_install_token() -> Option<(u16, String)> {
     let install = local::find_install()?;
     Some((install.port, install.token?))
+}
+
+/// O Hangar deste computador, perguntado ao sistema.
+pub(super) enum LocalServer {
+    /// Responde com o token do `.env`.
+    Ready { address: String, token: String },
+    /// Está aqui, mas não respondeu ou recusou o token.
+    Unreachable,
+    Missing,
+}
+
+pub(super) async fn local_server() -> LocalServer {
+    let install = tokio::task::spawn_blocking(local::find_install).await.ok().flatten();
+    match local::probe(install).await {
+        local::Found::Ready { address, token, .. } => LocalServer::Ready { address, token },
+        local::Found::NeedsToken { .. } | local::Found::Silent { install: Some(_) } => LocalServer::Unreachable,
+        local::Found::Silent { install: None } => LocalServer::Missing,
+    }
 }
 
 /// O assistente existe onde há script de instalação com modo `--app`.

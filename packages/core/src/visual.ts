@@ -128,11 +128,12 @@ function masksVersion(masks: readonly VisualRect[]): string {
 /**
  * Imagem do par com o token no cabeçalho, como as imagens da conversa. A diferença é refeita com a
  * máscara na mesma URL: a versão das máscaras na query impede o cache do aparelho de mostrar a antiga.
+ * `width` pede a miniatura reduzida no servidor; só antes e depois têm.
  */
-export function visualImageSource(server: Server, name: string, pair: Pick<VisualPair, 'id' | 'masks'>, image: VisualImage):
+export function visualImageSource(server: Server, name: string, pair: Pick<VisualPair, 'id' | 'masks'>, image: VisualImage, width?: number):
   { uri: string; headers: Record<string, string> } {
-  const version = image === 'diff' ? `?m=${masksVersion(pair.masks)}` : '';
-  return { uri: `${baseOf(server)}${pairRoute(name, pair.id)}/${image}.png${version}`, headers: fileAuthHeader(server) };
+  const query = image === 'diff' ? `?m=${masksVersion(pair.masks)}` : width ? `?w=${width}` : '';
+  return { uri: `${baseOf(server)}${pairRoute(name, pair.id)}/${image}.png${query}`, headers: fileAuthHeader(server) };
 }
 
 const decimal = (locale: Locale) => (locale === 'en' ? '.' : ',');

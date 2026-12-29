@@ -316,7 +316,7 @@ fn bundled(item: &Value) -> bool {
             .and_then(Value::as_str)
             .is_some_and(bundled_path)
 }
-fn edit(key: &[&str], value: Value) -> Value {
+pub(crate) fn edit(key: &[&str], value: Value) -> Value {
     json!({"keyPath":key.iter().map(|part|serde_json::to_string(part).unwrap()).collect::<Vec<_>>().join("."),"value":value,"mergeStrategy":"replace"})
 }
 async fn write_enabled(

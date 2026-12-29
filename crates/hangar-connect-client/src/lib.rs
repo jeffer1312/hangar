@@ -22,7 +22,7 @@ mod fake;
 mod tests;
 
 pub use account::{
-    AccountDevice, AccountEmail, AccountSession, ConnectMachine, DeviceKey, DeviceStatus, MachineRegistration, NameLookup, SignInResult,
+    AccountDevice, AccountEmail, AccountSession, AccountSettings, ConnectMachine, DeviceKey, DeviceStatus, GoogleLink, LinkedGoogle, MachineRegistration, NameLookup, SignInResult, SignedIn,
     derive_hook_host, install_code, normalize_name, valid_guest_user,
 };
 pub use client::{CONNECT_SERVICE_URL, ConnectClient};
@@ -32,6 +32,6 @@ pub use orgs::{
     CreatedOrgSessionInvite, NewOrgSessionInvite, OrgAvatar, OrgAvatarSaved, OrgInfo, OrgJoinInvite, OrgMember, OrgMembersResponse,
     OrgProfile, OrgProfilePatch, OrgSessionInvite, OrgSessionInviteLink, OrgSessionInvitesResponse, OrgSummary,
 };
-pub use redeem::MachineEntry;
+pub use redeem::{EntrySecret, MachineEntry};
 pub use sync_login::VaultServer;
 pub use transport::{Method, ReqwestTransport, Request, Response, Transport};

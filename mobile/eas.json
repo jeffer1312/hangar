@@ -26,7 +26,8 @@
       "autoIncrement": true,
       "env": {
         "HANGAR_IOS_PUSH": "1",
-        "HANGAR_IOS_SHARE": "1"
+        "HANGAR_IOS_SHARE": "1",
+        "HANGAR_IOS_APPLE": "1"
       }
     }
   },

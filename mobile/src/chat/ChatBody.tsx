@@ -6,6 +6,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { chatStore } from '../stores/chat';
 import { useServers } from '../stores/servers';
+import { serverIdents } from '../stores/serverIdents';
 import { useDemoCard } from '../features/demo/useDemoCard';
 import { useSessions } from '../stores/sessions';
 import { confirmFirstInput, readFirstInput, useNewConversation } from '../stores/newConversation';
@@ -43,13 +44,15 @@ import { SessionPickerSheet } from './SessionPickerSheet';
 import { useLiveVoice } from '../features/voice/liveVoiceStore';
 import { PlanActions } from './PlanActions';
 import { ensureAiConsent, hasAiConsent, requireAiConsent } from '../features/aiConsent/aiConsent';
-import { askPayloadFromToolUse, canChooseSurface, directChat, setSessionDescription, codexSubagentState, fetchSessionsForServer, hasAgentIdentity, isOrq, matchAgentSubagent, selectOptionForServer, submitSelectedForServer, interrupt, recarregarSessao, setModoExecucao, implementCodexPlan, setPermissionMode, projectSubagentActivity, reachedAgent, subagentEnded, subagentsRunning, isEmptyBand } from '@hangar/core';
+import { askPayloadFromToolUse, canChooseSurface, directChat, setSessionDescription, codexSubagentState, fetchSessionsForServer, hasAgentIdentity, isOrq, linkedChildrenForParent, matchAgentSubagent, selectOptionForServer, submitSelectedForServer, interrupt, recarregarSessao, setModoExecucao, implementCodexPlan, setPermissionMode, projectSubagentActivity, reachedAgent, subagentEnded, subagentsRunning, isEmptyBand } from '@hangar/core';
 import { agentIdentities, runningSubsApart, SUBAGENT_CLOCK_MS, subagentParents, subagentStatus } from '../features/activity/agentModel';
 import { publishOpenSubagents } from '../stores/openSubagents';
 import { useNow } from '../ui/useNow';
 import { createEventProjection } from './eventProjection';
+import { openingView } from './openingView';
 import type { AgentRun, AskQuestionPayload, LivePage, Provider, SessionInfo, StateEvent, SubagentRun, VisualPair } from '@hangar/core';
 import { useVisual } from '../features/visual/store';
+import { useCoordinationBeta } from '../stores/coordinationBeta';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { toast } from '../ui/Toast';
 import { haptic } from '../ui/haptics';
@@ -76,16 +79,18 @@ function LiveMessageList({ chat, ...rest }: LiveListProps) {
   const work = useMemo(() => ({ details, load: chat.loadWork }), [details, chat.loadWork]);
   // Antes do histórico inicial não há como saber se o transcript já traz o cartão.
   const livePages = chat.use((s) => (s.loading ? NO_LIVE_PAGES : s.livePages));
+  const loading = chat.use((s) => s.loading);
   // A conversa aberta lê os prints uma vez; o SSE `visual` do chat pede a releitura.
   const visual = useVisual(rest.serverId ?? '', rest.sessionName ?? '');
   const visiblePairs = useMemo(() => {
     const pairs = visual.listing?.pairs;
-    if (!pairs?.length) return NO_VISUAL_PAIRS;
+    // Só com o fim da conversa na tela não há como saber de que turno cada par é.
+    if (loading || !pairs?.length) return NO_VISUAL_PAIRS;
     if (!visual.dismissed?.length) return pairs;
     const hidden = new Set(visual.dismissed);
     const kept = pairs.filter((p) => !hidden.has(p.id));
     return kept.length ? kept : NO_VISUAL_PAIRS;
-  }, [visual.listing?.pairs, visual.dismissed]);
+  }, [loading, visual.listing?.pairs, visual.dismissed]);
   return <WorkDetailContext.Provider value={work}><MessageList {...rest} preview={preview} previewMd={previewMd} pensamento={pensamento} ferramenta={ferramenta} livePages={livePages}
     visualPairs={visiblePairs} messageRail hasOlder={hasOlder} coordinationEnabled /></WorkDetailContext.Provider>;
 }
@@ -158,6 +163,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
   const owner = useServers((s) => s.servers.some((x) => x.id === serverId && !x.invite && !x.removed));
   // Sem mods, a conversa passa sob o vidro; com eles, a lista precisa parar antes da faixa.
   const [dockH, setDockH] = useState(0);
+  const [roomyComposer, setRoomyComposer] = useState(false);
   const [modsH, setModsH] = useState(0);
   // Pelo conteúdo, não só pela medida: espremidos pela caixa de mensagem, os mods podem medir 0 e a lista pularia.
   const modsVisible = useMods(s => s.visible);
@@ -209,6 +215,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
   // sabe que ele segue rodando.
   const transcriptActivity = useActivity(events, eventsRevision);
   const loading = chat.use((s) => s.loading);
+  const openingEvents = chat.use((s) => s.opening);
   const error = chat.use((s) => s.error);
   const olderFailed = chat.use((s) => s.olderFailed);
   const olderLoading = chat.use((s) => s.olderLoading);
@@ -262,21 +269,23 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     return () => { if (avisoTimer.current) clearTimeout(avisoTimer.current); };
   }, [askFallback, serverId, name]);
 
-  // Sem SSE adicional: acompanha a abertura e o Git do Codex pela lista.
+  // Sem SSE adicional: a abertura e a linha do Codex vêm da lista ao vivo; a leitura avulsa cobre a lista em falha.
   const rowsProvider = useSessions((s) => s.rows.find((r) => r.serverId === serverId && r.name === name)?.provider ?? null) as Provider | null;
   const [fetchedSession, setFetchedSession] = useState<SessionInfo | null | undefined>(undefined);
   // Só os campos que a tela lê: a linha inteira muda de identidade a cada publicação da lista.
   const listSession = useSessions(useShallow((s) => {
     const r = s.rows.find((x) => x.serverId === serverId && x.name === name);
-    return r ? { provider: r.provider, tracked: r.tracked, state: r.state, problema: r.problema, startup_steps: r.startup_steps,
+    return r ? { name: r.name, provider: r.provider, tracked: r.tracked, state: r.state, problema: r.problema, startup_steps: r.startup_steps,
       label: r.label, question: r.question, guest_kind: r.guest_kind, headless: r.headless, ask_form: r.ask_form,
-      orq_arbiter: r.orq_arbiter, bench_env: r.bench_env } : null;
+      orq_arbiter: r.orq_arbiter, bench_env: r.bench_env, cwd: r.cwd } : null;
   }));
+  const listLive = useSessions((s) => !!s.byServer?.some((b) => b.server.id === serverId && b.loaded && !b.error));
+  const liveCodex = listLive && listSession?.provider === 'codex' ? listSession : null;
+  const sessionKey = `${serverId}\n${name}`;
   const currentSession = fetchedSession === undefined ? listSession : fetchedSession;
   const codexPreThread = currentSession?.provider === 'codex' && currentSession.tracked === false;
   // A linha sumir da lista não é troca de agente: só um provedor conhecido diferente pede outra leitura. A linha que
   // volta depois de uma leitura sem a sessão também pede (`epoch`), senão o chat ficaria como encerrado.
-  const sessionKey = `${serverId}\n${name}`;
   const knownProvider = useRef({ key: sessionKey, provider: rowsProvider, missing: false, epoch: 0 });
   if (knownProvider.current.key !== sessionKey) {
     knownProvider.current = { key: sessionKey, provider: rowsProvider, missing: false, epoch: 0 };
@@ -298,6 +307,15 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     const timer = setTimeout(() => setAbsentConfirmed((n) => n + 1), 2000);
     return () => clearTimeout(timer);
   }, [leftList, sessionKey]);
+  // Vale quem escreveu por último: a linha ao vivo que muda ou a leitura avulsa começada depois dela. "Encerrada" só
+  // sai com outra leitura.
+  const live = useRef({ row: liveCodex, changes: 0 });
+  useEffect(() => {
+    live.current.row = liveCodex;
+    if (!liveCodex) return;
+    live.current.changes++;
+    setFetchedSession((current) => (current === null ? null : liveCodex));
+  }, [liveCodex]);
   // Relida também quando o provedor da lista muda: a troca de agente faz a sessão Claude virar Codex.
   useEffect(() => {
     if (!ready || servidorSumiu) return;
@@ -306,21 +324,34 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     let active = (AppState.currentState ?? 'active') === 'active';
     let generation = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = (ms: number) => { clearTimeout(timer); timer = setTimeout(tick, ms); };
+    // Com a lista ao vivo não há rede: só adota a linha dela. Se a última leitura discorda dela, uma das duas é velha: relê.
+    let disputed = false;
+    const tick = () => {
+      const row = live.current.row;
+      if (!row || disputed) { void refresh(); return; }
+      setFetchedSession(row);
+      schedule(5000);
+    };
     const refresh = async () => {
       if (!alive || !active) return;
       const server = useServers.getState().servers.find((s) => s.id === serverId);
       if (!server) return;
       const g = generation;
+      const changes = live.current.changes;
       try {
         const all = await fetchSessionsForServer(server);
         if (!alive || !active || g !== generation) return;
+        if (changes !== live.current.changes) { schedule(5000); return; }
         const hit = all.find((s) => s.name === name);
+        const row = live.current.row;
+        disputed = !!hit && !!row && (hit.tracked === false) !== (row.tracked === false);
         setFetchedSession(hit ?? null);
-        if (hit?.provider === 'codex') timer = setTimeout(refresh, hit.tracked === false ? 2000 : 5000);
+        if (hit?.provider === 'codex') schedule(hit.tracked === false && !live.current.row ? 2000 : 5000);
       } catch {
         if (alive && active && g === generation) {
           console.warn('fetchSessionsForServer falhou');
-          timer = setTimeout(refresh, 5000);
+          schedule(5000);
         }
       }
     };
@@ -420,6 +451,18 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     () => projectEvents(events, eventsRevision, provider, serverQueue),
     [projectEvents, events, eventsRevision, provider, serverQueue],
   );
+  // As filhas ligadas, quando a Nova coordenação esconde as falas internas. Lido só quando o fim da conversa chega: a resposta tardia
+  // dela não tira da tela o que já apareceu.
+  const hiddenChildren = useMemo(() => {
+    const s = useCoordinationBeta.getState();
+    if (!s.enabledByServer[serverId] || s.showAllBySession[rota]) return null;
+    const idents = serverIdents(useServers.getState().servers);
+    return new Set(linkedChildrenForParent(useSessions.getState().rows, { serverId, serverIdent: idents.get(serverId) ?? null, name }, idents)
+      .map((child) => child.displayName));
+  }, [openingEvents, serverId, rota, name]);
+  // Só a lista desenha o fim da conversa; o resto da tela segue esperando a cauda inteira.
+  const opening = useMemo(() => openingView(openingEvents, { pending, serverQueue, provider, hiddenChildren }),
+    [openingEvents, pending, serverQueue, provider, hiddenChildren]);
   const orq = isOrq({ provider });
   // Par em "ver e mandar recado": a conversa é de outra pessoa e só se acompanha.
   // O nível segue a linha da lista quando ela existe: a leitura avulsa fica velha quando o dono libera ou baixa o acesso.
@@ -703,7 +746,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
       {demoCard}
     </View>
   ) : undefined;
-  // Antes da thread o SSE da conversa ainda não publica o problema; a lista (repetida a cada 2 s) sim.
+  // Antes da thread o SSE da conversa ainda não publica o problema; a lista sim.
   const problem = codexPreThread ? currentSession.problema : stateEvent?.problema ?? listOnlyProblem(listSession?.problema);
   const problemDetail = codexPreThread ? null : stateEvent?.problema_detalhe;
   // Mesma condição que monta o Composer (e o painel "Na fila" dentro dele), com mensagem esperando.
@@ -768,9 +811,10 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
       <SessionPickerSheet open={pickerOpen} onClose={() => setPickerOpen(false)} atual={name} serverId={serverId} />
       {/* Faixas, lista e Composer no mesmo KAV: a lista termina acima do composer e as faixas não deslocam a origem dele. */}
       <KeyboardAvoidingView behavior="padding" automaticOffset style={styles.body}>
-        <RenameSuggestion serverId={serverId} name={name} userMessages={userMessages} />
-        <HandoffBand serverId={serverId} name={name} />
-        <ComposerViewport>
+        <ComposerViewport above={<>
+          <RenameSuggestion serverId={serverId} name={name} userMessages={userMessages} />
+          <HandoffBand serverId={serverId} name={name} />
+        </>}>
         {stateEvent?.codex_buffering ? (
           <Text style={styles.notice} accessibilityLiveRegion="polite">{m.chat_codex_buffering()}</Text>
         ) : null}
@@ -828,7 +872,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
                 {m.chat_abrir_terminal_codex()}
               </Text>
             </View>
-          ) : loading && !error ? (
+          ) : loading && !error && !opening ? (
             <View style={styles.carregando}>
               <ActivityIndicator />
               <Text style={styles.hint}>{m.chat_carregando_historico()}</Text>
@@ -844,13 +888,14 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
             <LiveMessageList
               maxReading={maxReading}
               chat={chat}
-              events={events}
-              eventsRevision={eventsRevision}
+              events={opening?.events ?? events}
+              // Sem revisão, outra leitura do fim refaz a lista em vez de contar como continuação.
+              eventsRevision={opening ? undefined : eventsRevision}
               session={currentSession}
               olderFailed={olderFailed}
-              olderLoading={olderLoading}
+              olderLoading={olderLoading || !!opening}
               onLoadOlder={chat.loadOlder}
-              pending={pending}
+              pending={opening?.pending ?? pending}
               optionsSlot={optionsSlot}
               floating={!servidorSumiu && !ofBench && !askOpen && askPayload && askPending(askPayload, stateEvent)
                 ? <AskReopenPill total={askPayload.questions?.length ?? 0} step={readAskDraft(askDraftScope(serverId, name), askPayload)?.step ?? 0}
@@ -860,17 +905,21 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
               bottomInset={overlayH}
               stateEvent={stateEvent}
               turnSeen={turnSeen}
-              agentesRodando={agentesRodando}
-              agentRuns={agentRuns}
+              agentesRodando={opening?.agentesRodando ?? agentesRodando}
+              agentRuns={opening?.agentRuns ?? agentRuns}
               agentSubagents={agentData}
               onOpenAgent={onOpenAgent}
               subagents={subagents}
-              queuePanel={queuePanel}
-              canQuote={!servidorSumiu && fetchedSession !== null && !dead && !orq && !soLeitura}
+              queuePanel={opening?.queuePanel ?? queuePanel}
+              canQuote={!opening && !servidorSumiu && fetchedSession !== null && !dead && !orq && !soLeitura}
             />
           )}
         </View>
-        <ComposerDock onLayout={(e) => setDockH(e.nativeEvent.layout.height)}>
+        <ComposerDock onLayout={({ nativeEvent: { layout } }) => {
+          setDockH(layout.height);
+          // No tablet os painéis podem deixar a conversa mais estreita que a tela do celular.
+          setRoomyComposer(layout.width >= 360);
+        }}>
         {!servidorSumiu && !dead && stateEvent?.codex_commands?.length
           ? <CodexCommandsChip commands={stateEvent.codex_commands} onPress={onAbrirAgentes} /> : null}
         {sseRecusado && !servidorSumiu && !codexPreThread ? (
@@ -917,7 +966,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
             : (
               <>
                 <PairAccessRequestBanner serverId={serverId} name={name} />
-                <MemoComposer key={rota} serverId={serverId} name={name} draft={draft?.route === rota ? draft.text : undefined}
+                <MemoComposer key={rota} serverId={serverId} name={name} roomy={roomyComposer} draft={draft?.route === rota ? draft.text : undefined}
                           returned={returned?.route === rota ? returned.value : undefined}
                           onReturnedAdopted={onReturnedAdopted}
                           settingsRequest={settingsRequest?.route === rota ? settingsRequest : null}

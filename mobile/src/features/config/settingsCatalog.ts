@@ -17,6 +17,8 @@ export type SettingsPageEntry = {
   scope: PageScope;
   anchor?: string;
   title: () => string;
+  /** O que a página faz, no lugar de onde ela vale. */
+  hint?: () => string;
   rows: Array<() => string>;
 };
 
@@ -107,7 +109,6 @@ export const SERVER_PAGES: SettingsPageEntry[] = [
     rows: [m.sessao_adicionar_servidor, m.config_maquinas_testar] },
   { route: STATUS_ROUTE, page: 'status', scope: 'server', title: m.status_title,
     rows: [m.status_days_title, m.status_machines_title, m.status_sessions_title, m.status_slow_title, m.status_host_title, m.status_outside_title] },
-  { route: '/config/sync', page: 'sync', scope: 'server', title: m.native_settings_page_sync, rows: [] },
   { route: '/config/convidados', page: 'guests', scope: 'server', title: m.convidados_titulo,
     rows: [m.convidados_adicionar, m.guests_legacy_title] },
   { route: '/config/company', page: 'company', scope: 'server', anchor: 'settings-company', title: m.native_settings_page_company,
@@ -141,6 +142,8 @@ export const SERVER_PAGES: SettingsPageEntry[] = [
   { route: '/config/notifications', page: 'notifications', scope: 'server', title: m.native_settings_page_notifications, rows: [] },
   { route: '/config/shortcuts', page: 'shortcuts', scope: 'server', title: m.native_settings_page_shortcuts, rows: [] },
   { route: '/config/attachments', page: 'attachments', scope: 'server', title: m.native_settings_page_attachments, rows: [] },
+  { route: '/config/project-folders', page: 'project_folders', scope: 'server', anchor: 'settings-project-folders', title: m.native_settings_page_project_folders,
+    hint: m.mobile_project_folders_hint, rows: [m.native_project_folders_add, m.native_project_folders_listed, m.native_project_folders_type] },
   { route: '/config/worktrees', page: 'worktrees', scope: 'server', title: m.worktrees_titulo, rows: [] },
   { route: '/config/placement', page: 'placement', scope: 'server', title: m.native_settings_page_placement,
     rows: [m.native_placement_when, m.native_placement_limits, m.native_placement_projects, m.native_placement_schedules, m.native_placement_clone] },

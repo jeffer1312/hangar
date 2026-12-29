@@ -10,7 +10,7 @@
 # sem expor as chaves S3 no $GITHUB_ENV dos passos de teste.
 set -euo pipefail
 
-VERSION="v0.21.0"
+VERSION="v0.23.0"
 case "${1:-}" in
     "") RW_MODE="READ_WRITE" ;;
     "--read-only") RW_MODE="READ_ONLY" ;;
@@ -34,22 +34,22 @@ arch="${RUNNER_ARCH:-$(uname -m)}"
 case "$os:$arch" in
     Linux:X64|Linux:x86_64)
         target="x86_64-unknown-linux-musl"
-        sha="178e37c0b0d48f8f95f72b6ea9e1f2c1327be93822dc98de36d25c851dc65c80"
+        sha="14a7dbbc66390341a5107c442d01e2c79b384d9730eaa5e480c7fbb75133fecb"
         bin="sccache"
         ;;
     Windows:X64|Windows:x86_64|MINGW*:x86_64|MSYS*:x86_64)
         target="x86_64-pc-windows-msvc"
-        sha="70c0123db19dca4599c572908846b974c4e1a24525e34a311ce2c6476504ca22"
+        sha="46af930d69ee37e5a2153813d726b77597517c77a01d0744c56e2d19a4e7bc9d"
         bin="sccache.exe"
         ;;
     macOS:ARM64|Darwin:arm64)
         target="aarch64-apple-darwin"
-        sha="64d017986906adbec6cadbae46d3c43ede9ce9a330c5a79fc4f00aaa80abecb1"
+        sha="7fb58b9f629842d2922912ba81ef27b06c41f32e2b5b44db389b4a98da55753b"
         bin="sccache"
         ;;
     macOS:X64|Darwin:x86_64)
         target="x86_64-apple-darwin"
-        sha="6147262d206bc0ab3ceff0bae4abdcbc22e9e0ff9993aea1f1d56217b84157de"
+        sha="39bb185430daf7bb3fce6e1ddc5be4d97a1cb6824031818d29a1e10ebd1ebf37"
         bin="sccache"
         ;;
     *)
@@ -142,4 +142,6 @@ fi
 if [[ -n "${GITHUB_ENV:-}" ]]; then
     echo "RUSTC_WRAPPER=$export_exe" >> "$GITHUB_ENV"
     echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
+    # Sem isto as macros das dependências (serde_derive, zbus_macros...) recompilam em todo job.
+    echo "SCCACHE_CACHE_PROC_MACROS=1" >> "$GITHUB_ENV"
 fi

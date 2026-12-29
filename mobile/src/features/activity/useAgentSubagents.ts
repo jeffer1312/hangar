@@ -23,6 +23,7 @@ export function useAgentSubagents(serverId: string | undefined, name: string | u
   activeKey.current = enabled ? key : null;
   const [snapshot, setSnapshot] = useState({ key, subs: EMPTY, error: '', loaded: false });
   const [attempt, setAttempt] = useState(0);
+  const readAttempt = useRef(attempt);
   const read = useActivityRequest();
   const retry = useCallback(() => {
     setSnapshot(current => ({ ...current, error: '' }));
@@ -36,6 +37,9 @@ export function useAgentSubagents(serverId: string | undefined, name: string | u
     let rerun = false;
     let retryAfter = 0;
     let timeouts = 0;
+    // Com a lista na tela, uma falha sozinha espera a releitura; a do toque em "Tentar novamente" aparece logo.
+    let failures = readAttempt.current === attempt ? 0 : 1;
+    readAttempt.current = attempt;
     let failureRetry: ReturnType<typeof setTimeout> | undefined;
     // A mesma falha vai ao diário uma vez.
     let logged = '';
@@ -45,9 +49,10 @@ export function useAgentSubagents(serverId: string | undefined, name: string | u
       clearTimeout(failureRetry);
       busy = true;
       try {
-        const subs = await read(getSubagents(name, server));
+        const subs = await read(() => getSubagents(name, server));
         if (stopped || activeKey.current !== key) return;
         timeouts = 0;
+        failures = 0;
         retryAfter = 0;
         if (!stopped) setSnapshot(current => {
           if (current.key === key && current.loaded && !current.error && JSON.stringify(current.subs) === JSON.stringify(subs)) return current;
@@ -56,15 +61,17 @@ export function useAgentSubagents(serverId: string | undefined, name: string | u
       } catch (error) {
         if (stopped || activeKey.current !== key) return;
         const timedOut = error instanceof ActivityTimeout;
+        const single = ++failures === 1;
         if (timedOut) retryAfter = Date.now() + Math.min(60_000, 5_000 * 2 ** Math.min(timeouts++, 4));
         const detail = error instanceof Error ? error.message : String(error);
-        if (!timedOut && detail !== logged) {
+        if (detail !== logged) {
           logged = detail;
           registrarDiag({ evento: 'activity.subagents_failed', nivel: 'erro', codigo: 'subagents_read_failed', detalhe: detail });
         }
-        if (!stopped) setSnapshot(current => ({ key, subs: current.key === key ? current.subs : EMPTY, loaded: current.key === key && current.loaded,
-          error: error instanceof ActivityTimeout ? error.message : m.atividade_erro_subagentes() }));
-        if (codex) failureRetry = setTimeout(() => void refresh(), Math.max(5_000, retryAfter - Date.now()));
+        if (!stopped) setSnapshot(current => single && current.key === key && current.loaded ? current : {
+          key, subs: current.key === key ? current.subs : EMPTY, loaded: current.key === key && current.loaded,
+          error: timedOut ? error.message : m.atividade_erro_subagentes() });
+        if (codex || (single && !poll)) failureRetry = setTimeout(() => void refresh(), Math.max(5_000, retryAfter - Date.now()));
       } finally {
         busy = false;
         if (rerun && !stopped) { rerun = false; void refresh(); }

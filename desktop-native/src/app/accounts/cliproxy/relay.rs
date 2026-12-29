@@ -10,7 +10,7 @@ const HEAD_LIMIT: usize = 16 * 1024;
 const READ_LIMIT: Duration = Duration::from_secs(5);
 
 /// Para de escutar ao sair de cena.
-pub(super) struct Relay(pub(super) tokio::task::JoinHandle<()>);
+pub(in crate::app) struct Relay(pub(in crate::app) tokio::task::JoinHandle<()>);
 
 impl Drop for Relay {
     fn drop(&mut self) { self.0.abort(); }
@@ -62,7 +62,7 @@ where D: Fn(CliproxyReply) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + 
     }).await;
 }
 
-async fn read_head(socket: &mut tokio::net::TcpStream) -> Option<String> {
+pub(in crate::app) async fn read_head(socket: &mut tokio::net::TcpStream) -> Option<String> {
     let mut head = Vec::new();
     let mut chunk = [0u8; 2048];
     while !head.windows(4).any(|w| w == b"\r\n\r\n") {
@@ -82,7 +82,8 @@ fn matching_query(head: &str, back: &Return) -> Option<String> {
     (method == "GET" && path == back.path && state.as_deref() == Some(back.state.as_str())).then(|| query.to_owned())
 }
 
-fn page(text: &str) -> String {
+/// A resposta inteira, com a frase no meio da página.
+pub(in crate::app) fn page(text: &str) -> String {
     let text = text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     let body = format!("<!doctype html><meta charset=\"utf-8\"><title>Hangar</title>\
         <body style=\"font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:90vh;margin:0\"><p>{text}</p></body>");

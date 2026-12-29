@@ -1,10 +1,12 @@
 // @vitest-environment happy-dom
 import { act, createElement, useEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { AppState, type AppStateStatus } from 'react-native';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { agentIdentities, projectSubagentActivity, type Activity, type AgentRun, type ChatEvent, type CodexSubagents, type SubagentRun } from '@hangar/core';
 import { AgentGroup, AgentRunsContext, RunningAgents } from './AgentGroup';
 import { useAgentSubagents } from '../features/activity/useAgentSubagents';
+import { ScrollWatch } from '../ui/onScreen';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const api = vi.hoisted(() => ({ getSubagents: vi.fn(), registrarDiag: vi.fn() }));
@@ -14,6 +16,9 @@ vi.mock('@hangar/core', async (original) => ({ ...await original<typeof import('
 vi.mock('expo-router', () => ({ useFocusEffect: (effect: () => void | (() => void)) => useEffect(() => route.focused ? effect() : undefined, [effect, route.focused]) }));
 vi.mock('../stores/servers', () => ({ useServers: (select: (state: unknown) => unknown) => select({ servers: [server] }) }));
 vi.mock('../ui/Icon', () => ({ Icon: () => null }));
+const motion = vi.hoisted(() => ({ reduced: true }));
+vi.mock('react-native-reanimated', async (original) => ({
+  ...await original<typeof import('react-native-reanimated')>(), useReducedMotion: () => motion.reduced }));
 vi.mock('expo-linear-gradient', async () => ({ LinearGradient: (await import('react-native')).View }));
 
 const agent: AgentRun = { id: 'launch', kind: 'agent', description: 'Conferir tela', subagentType: 'Explore', model: 'opus', prompt: 'Conferir a tela', running: true };
@@ -44,6 +49,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.useFakeTimers();
   route.focused = true;
+  motion.reduced = true;
   api.getSubagents.mockResolvedValue([]);
 });
 afterEach(async () => {
@@ -83,6 +89,34 @@ it.each(['running', 'ended'] as const)('o grupo nasce fechado, mesmo com falha, 
   expect(el.textContent).toContain('Achei os três pontos.');
   expect(el.textContent).toContain('limite de uso');
   expect(el.textContent).not.toContain('log');
+});
+
+it('a linha de segundo plano para com o fim da conversa fora da tela, e volta com ele', async () => {
+  motion.reduced = false;
+  const proto = HTMLElement.prototype as HTMLElement & { measureInWindow?: (cb: (x: number, y: number, w: number, h: number) => void) => void };
+  let y = 100;
+  proto.measureInWindow = (cb) => cb(0, y, 300, 2);
+  const checks = new Set<() => void>();
+  const subscribe = (check: () => void) => { checks.add(check); return () => { checks.delete(check); }; };
+  const scroll = (to: number) => act(async () => { y = to; checks.forEach((check) => check()); });
+  try {
+    const el = document.createElement('div');
+    const root = createRoot(el);
+    roots.push(root);
+    await act(async () => root.render(createElement(ScrollWatch.Provider, { value: { subscribe } },
+      createElement(RunningAgents, { held: [], running: [run('1', true)], count: 1, since: null, working: false }))));
+    const line = el.querySelector('[testid="subagents-running-line"]')!;
+    // O mock do react-native não mede: a largura entra pelo handler que o React guardou no nó.
+    const props = Object.entries(line).find(([key]) => key.startsWith('__reactProps'))![1] as { onLayout: (e: unknown) => void };
+    await act(async () => props.onLayout({ nativeEvent: { layout: { width: 300 } } }));
+    expect(line.childElementCount).toBe(1);
+    await scroll(5000);
+    expect(line.childElementCount).toBe(0);
+    await scroll(100);
+    expect(line.childElementCount).toBe(1);
+  } finally {
+    delete proto.measureInWindow;
+  }
 });
 
 it('uma linha aberta por vez, e a fechada pela pessoa não reabre sozinha', async () => {
@@ -147,6 +181,8 @@ it('atualiza modelo, mostra erro sem apagar o conhecido e pausa fora de foco', a
   expect(el.textContent).toContain('gpt-6.1-sol');
   api.getSubagents.mockRejectedValue(new Error('503'));
   await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+  expect(el.querySelector('[role="alert"]')).toBeNull();
+  await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
   expect(el.querySelector('[role="alert"]')).not.toBeNull();
   expect(el.textContent).toContain('gpt-6.1-sol');
   const count = api.getSubagents.mock.calls.length;
@@ -170,6 +206,33 @@ it('falha da consulta registra a causa original uma vez e mostra o aviso com ten
     evento: 'activity.subagents_failed', nivel: 'erro', detalhe: 'HTTP 503 upstream' }));
   expect(el.querySelector('[role="alert"]')).not.toBeNull();
   expect(el.querySelector('[role="alert"] + button')).not.toBeNull();
+});
+
+it.each(['o prazo vence', 'a rede cai'])('na volta do segundo plano relê sem acusar erro quando %s com o app parado', async (cause) => {
+  const listeners = new Set<(state: AppStateStatus) => void>();
+  const spy = vi.spyOn(AppState, 'addEventListener').mockImplementation((_type, listener) => {
+    listeners.add(listener);
+    return { remove: () => { listeners.delete(listener); } } as ReturnType<typeof AppState.addEventListener>;
+  });
+  const emit = (state: AppStateStatus) => act(async () => {
+    Object.assign(AppState, { currentState: state });
+    for (const listener of [...listeners]) listener(state);
+  });
+  try {
+    const pending = Promise.withResolvers<SubagentRun[]>();
+    api.getSubagents.mockReturnValue(pending.promise);
+    const { el } = await mount();
+    await emit('background');
+    await act(async () => {
+      if (cause === 'a rede cai') pending.reject(new Error('fetch failed'));
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    expect(el.querySelector('[role="alert"]')).toBeNull();
+    api.getSubagents.mockResolvedValue([sub]);
+    await emit('active');
+    expect(el.textContent).toContain('gpt-6.1-sol');
+    expect(el.querySelector('[role="alert"]')).toBeNull();
+  } finally { spy.mockRestore(); }
 });
 
 it('permite tentar de novo após timeout e ignora a resposta atrasada anterior', async () => {

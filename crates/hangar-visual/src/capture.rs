@@ -793,7 +793,8 @@ impl Visual {
         }
         if lines.is_empty() { return None }
         Some(format!("[hangar] Prints de antes e depois da página aberta no navegador desta sessão:\n{}\nNa imagem da diferença, rosa são os pixels \
-que mudaram e as caixas vermelhas, as regiões. Confira com Read se a tela mudou só onde devia; se sim, encerre sem repetir este aviso.",
+que mudaram e as caixas vermelhas, as regiões. Confira com Read se a tela mudou só onde devia; se sim, mostre ao dono uma vez, por html_render com before_after (before.png e after.png estão na \
+pasta da diferença), e encerre sem repetir este aviso.",
             lines.join("\n")))
     }
 }

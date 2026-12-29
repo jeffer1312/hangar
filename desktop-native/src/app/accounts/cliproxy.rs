@@ -6,7 +6,7 @@ use crate::app::settings::Disclosure;
 use gpui_kit::component::{IndexPath, radio::Radio, select::{Select, SelectEvent, SelectState}, searchable_list::SearchableVec,
     stepper::{Stepper, StepperItem}, switch::Switch};
 
-mod relay;
+pub(super) mod relay;
 
 /// As quatro etapas do instalador, na ordem do `step` do servidor.
 const INSTALL_STEPS: [(&str, &str); 4] = [("download", "cliproxy_wizard_item_download"), ("config", "cliproxy_wizard_item_config"),

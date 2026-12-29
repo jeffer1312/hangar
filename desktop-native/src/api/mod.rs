@@ -8,7 +8,9 @@ pub mod diary;
 pub mod orgs;
 pub mod webhooks;
 mod local;
+pub(crate) mod main_machine;
 mod recent;
+pub(crate) use local::is_loopback;
 pub use recent::RecentFailure;
 pub mod route;
 pub mod sse;
@@ -326,7 +328,7 @@ fn connect_refuses(method: &Method, path: &[&str]) -> bool {
         ["alcance", "pareamento"] | ["peers", _, .., "token"] => true,
         ["peers", "app-list"] => method == Method::PUT,
         ["connect"] => method == Method::DELETE,
-        ["connect", "link" | "retry"] | ["connect", "devices", "self"] | ["connect", "peers", _, "link"] => method == Method::POST,
+        ["connect", "link" | "retry"] | ["connect", "devices", "self"] => method == Method::POST,
         // Pelo Connect o aparelho só revoga a si, o que ele aprovou e pedido pendente.
         ["connect", "devices", _] => method == Method::DELETE,
         _ => false,
@@ -1327,6 +1329,16 @@ impl Api {
         self.send_to(method, target, body, seconds, message.then_some("person")).await
     }
 
+    /// `path` sai agora por um endereço em que ninguém da rede lê o corpo.
+    pub(crate) fn sends_privately(&self, path: &[&str]) -> bool { route::private_url(&self.server_url(path, &[])) }
+
+    /// POST que não sai em claro pela rede: a rota é a do próprio envio, que pode ter mudado desde a tela.
+    pub(crate) async fn server_send_private(&self, path: &[&str], body: Value, seconds: u64) -> Result<Value, Failure> {
+        let target = self.server_target(&Method::POST, path, &[]).await;
+        if !route::private_url(&target) { return Err(Failure { code: Some("connect_link_insecure".into()), ..Failure::local("connect_link_insecure") }); }
+        self.send_to(Method::POST, target, Some(body), seconds, None).await
+    }
+
     /// `server_send` para uma URL já montada.
     async fn send_to(&self, method: reqwest::Method, target: Url, body: Option<Value>, seconds: u64, source: Option<&str>) -> Result<Value, Failure> {
         let label = method.clone();
@@ -1667,6 +1679,7 @@ async fn checked_response(response: Response, post: bool, method: &str, identity
 /// - `GET /api/cotas/sugestao` 404: nenhuma conta Claude elegível para sugerir agora;
 /// - `GET /api/orgs/invites` 409 `connect_not_linked`/`connect_unlinked`: máquina sem Connect ligado;
 /// - `GET /api/transcription/models` 404 ou 405: servidor anterior à lista, que fica com o campo de texto;
+/// - `GET /api/memory/graph` 404 ou 405: servidor anterior ao mapa da memória, que não aparece;
 /// - `PUT /api/sessions/prewarm` 422 `erro_prewarm_nao_suportado`: máquina/pedido fora do escopo (ex.: Memória ligada).
 fn is_expected_http(method: &str, path: &str, status: u16, code: Option<&str>) -> bool {
     let path = path.rfind("/api/").map_or(path, |at| &path[at..]);
@@ -1675,6 +1688,7 @@ fn is_expected_http(method: &str, path: &str, status: u16, code: Option<&str>) -
         ("GET", "/api/fs/branches", 404, _)
             | ("GET", "/api/cotas/sugestao", 404, _)
             | ("GET", "/api/transcription/models", 404 | 405, _)
+            | ("GET", "/api/memory/graph", 404 | 405, _)
             | ("GET", "/api/orgs/invites", 409, Some("connect_not_linked" | "connect_unlinked"))
             | ("PUT", "/api/sessions/prewarm", 422, Some("erro_prewarm_nao_suportado"))
     )

@@ -120,10 +120,10 @@ export function uploadUrlNativeAt(owner: string, filename: string, server?: Serv
   return `${base}${owner}/uploads/${encodeURIComponent(filename)}${width ? `?w=${width}` : ''}`;
 }
 
-// O token vai no header (fileAuthHeader), nunca na URL.
-export function transcriptImageUrlNative(name: string, id: string, idx: number, server?: Server): string {
+// O token vai no header (fileAuthHeader), nunca na URL. `width` pede miniatura reduzida no servidor.
+export function transcriptImageUrlNative(name: string, id: string, idx: number, server?: Server, width?: number): string {
   const base = server ? baseOf(server) : apiEnv().getBaseUrl();
-  return `${base}/api/sessions/${encodeURIComponent(name)}/transcript-image/${encodeURIComponent(id)}/${idx}`;
+  return `${base}/api/sessions/${encodeURIComponent(name)}/transcript-image/${encodeURIComponent(id)}/${idx}${width ? `?w=${width}` : ''}`;
 }
 
 // URL do mp3 gerado. `?token` porque <audio> nao manda header Authorization e o front vem de outra
@@ -2173,15 +2173,19 @@ export async function getWorkDetail(name: string, from: string, to: string, limi
  *  Medido em 06/09/2026 na `pr-junior`: a cauda são 313 KB, pagos a cada entrada na sessão.
  *
  *  `etag: null` no retorno = servidor sem validador (transcript que não dá pra medir) — o chamador
- *  guarda os eventos mesmo assim, só não terá o que perguntar na próxima. */
+ *  guarda os eventos mesmo assim, só não terá o que perguntar na próxima.
+ *
+ *  `cursor` é a posição do transcript de onde o `/events` continua sem reenviar o que veio aqui
+ *  (`lastEventId` do `openEventStreamForServer`); ausente = servidor antigo ou posição que ele não prova. */
 export async function getHistoryDesde(
   name: string, limit: number, etag: string | null, signal?: AbortSignal, timeoutMs = 45_000,
   server?: Server,
-): Promise<{ eventos: ChatEvent[]; etag: string | null } | 'igual'> {
+): Promise<{ eventos: ChatEvent[]; etag: string | null; cursor?: string } | 'igual'> {
   const res = await fetchHistory(name, `?limit=${limit}`, signal, timeoutMs, server,
     { headers: etag ? { 'If-None-Match': etag } : {}, pass: 304 });
   if (res.status === 304) return 'igual';
-  return { eventos: (await res.json()) as ChatEvent[], etag: res.headers.get('ETag') };
+  return { eventos: (await res.json()) as ChatEvent[], etag: res.headers.get('ETag'),
+    cursor: res.headers.get('x-hangar-history-cursor') ?? undefined };
 }
 
 export function getCommands(name: string, server?: Server | null): Promise<CommandInfo[]> {
@@ -2246,10 +2250,41 @@ export function makeDir(root: string, path: string | null, name: string, server?
   return server ? apiFetchForServer<FsEntry>(server, '/api/fs/mkdir', init, 20_000) : apiFetch<FsEntry>('/api/fs/mkdir', init);
 }
 
-// Acrescenta `path` às pastas mapeadas (`scan_roots`) da máquina: o servidor confere a pasta, grava e devolve a aba
+// Acrescenta `path` às pastas de projetos (`scan_roots`) da máquina: o servidor confere a pasta, grava e devolve a aba
 // nova, no caminho real. 409 = já listada, 404 = não existe, 400 = vírgula; servidor antigo responde 405.
 export function addRootForServer(server: Server, path: string): Promise<FsRoot> {
   return apiFetchForServer<FsRoot>(server, '/api/fs/roots', { method: 'POST', body: JSON.stringify({ path }) }, 20_000);
+}
+
+/** Uma pasta da página "Pastas de projetos". `entry` é o texto gravado, por onde ela sai da lista. */
+export interface ProjectFolder {
+  entry: string;
+  path: string;
+  shown: string;   // o caminho com `~` no lugar da home do servidor
+  name: string;
+  exists: boolean;
+  folders: number;
+  repos: number;
+  own: boolean;   // a própria pasta é um projeto
+  unreadable: boolean;   // sem permissão de leitura: as contagens não dizem nada
+}
+export interface ProjectFolders { listed: ProjectFolder[]; found: ProjectFolder[] }
+
+export function projectFoldersForServer(server: Server, signal?: AbortSignal): Promise<ProjectFolders> {
+  return apiFetchForServer(server, '/api/fs/project-folders', { signal: comTeto(signal, 30_000) }, 30_000);
+}
+
+// Tira a pasta da lista; no disco nada muda. O `path` mostrado vai junto: um atalho que mudou de destino não leva outra pasta.
+export function removeRootForServer(server: Server, { entry, path }: Pick<ProjectFolder, 'entry' | 'path'>): Promise<{ ok: boolean }> {
+  return apiFetchForServer(server, `/api/fs/roots?${new URLSearchParams({ entry, path })}`, { method: 'DELETE' }, 20_000);
+}
+
+export interface FolderList { path: string; entries: { name: string; path: string; is_dir: boolean; is_git?: boolean }[]; truncated?: boolean }
+
+/** O que há numa pasta qualquer da home do servidor (`~` é a home), fora da lista de pastas de projetos. */
+export function listFolderForServer(server: Server, path: string, signal?: AbortSignal): Promise<FolderList> {
+  const query = new URLSearchParams({ path, max_entries: '500' });
+  return apiFetchForServer(server, `/api/fs/list?${query}`, { signal: comTeto(signal, 15_000) }, 15_000);
 }
 
 export interface ArchiveEntry {
@@ -2689,7 +2724,7 @@ export async function getUpdateNotesEm(s: Server | null, fetcher?: typeof fetch)
 }
 
 /** Sobe junto com o `NEWS_APP_LEVEL` de `desktop-native/src/update/confirm.rs`. */
-export const NEWS_APP_LEVEL = 29;
+export const NEWS_APP_LEVEL = 35;
 
 /** Novidades das atualizações que este aparelho ainda não viu e este app sabe mostrar; `through` é o que marcar
  *  visto. Servidor sem a rota (404/405): `null`. */
@@ -3635,23 +3670,8 @@ export interface SyncSetup {
   user: string | null;
 }
 
-export interface SyncSetupBody {
-  user: string;
-  salt: string;
-  auth_hash: string;
-  enc_blob: { iv: string; data: string };
-}
-
 export function getSyncSetupForServer(server: Server, signal?: AbortSignal): Promise<SyncSetup> {
   return apiFetchForServer(server, '/api/sync/setup', { signal: comTeto(signal, 8000) });
-}
-
-export function setupSyncForServer(server: Server, body?: SyncSetupBody): Promise<SyncSetup> {
-  return apiFetchForServer(server, '/api/sync/setup', { method: 'POST', body: JSON.stringify(body ?? {}) });
-}
-
-export function disableSyncForServer(server: Server): Promise<SyncSetup> {
-  return apiFetchForServer(server, '/api/sync/setup/disable', { method: 'POST' });
 }
 
 export type Me = { role: 'owner' | 'guest'; name: string | null };
@@ -3679,7 +3699,8 @@ export function deleteGuestForServer(server: Server, id: string): Promise<{ ok: 
 // EventSource da LISTA de UM servidor (baseUrl/token explícitos). ?token cross-origin (EventSource
 // não manda header e cross-origin não leva cookie); withCredentials same-origin. Por-servidor:
 // cada um tem o seu, falha isolada.
-export function openSessionsStream(s: Server, req = novoReq()): EventSourceLike {
+// `delta`: quem lê os quadros por `applyListFrame`; `rev` é o retrato que o `GET /api/sessions` acabou de entregar.
+export function openSessionsStream(s: Server, req = novoReq(), delta?: { rev?: string | null }): EventSourceLike {
   const o = apiEnv().origin;
   const base = baseOf(s);
   ensureConfirmedRoute(base);
@@ -3690,6 +3711,8 @@ export function openSessionsStream(s: Server, req = novoReq()): EventSourceLike 
   // Só o dono registra aparelho: token de convidado não conta. Vale o alvo, não o servidor ativo.
   const device = s.invite ? null : apiEnv().deviceIdentity?.();
   if (device) params.set('device', `${device.kind};${device.id}`);
+  if (delta) params.set('list_delta', '1');
+  if (delta?.rev) params.set('list_rev', delta.rev);
   const qs = params.toString();
   const url = `${base}/api/sessions/events${qs ? `?${qs}` : ''}`;
   return apiEnv().createEventSource(url, { withCredentials: isSameOrigin });
@@ -3713,6 +3736,8 @@ export function openEventStreamForServer(s: Server, name: string, req = novoReq(
   if (req) params.set('diag_req', req);
   // O app junta a diferença da vista dos mods (`plugin_ui_delta`, `applyPluginUiDelta`).
   params.set('ui_delta', '1');
+  // E a do texto ao vivo (`preview_delta`, `pensamento_delta`, `ferramenta_delta`, `applyLiveDelta`).
+  params.set('live_delta', '1');
   if (settled) params.set('settled', '1');
   const qs = params.toString();
   const url = `${base}${path}${qs ? `?${qs}` : ''}`;

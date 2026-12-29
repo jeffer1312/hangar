@@ -53,6 +53,9 @@ pub struct PlaceChange {
     /// As notas de `after` que a rodada tirou de vigência; o registro de antes não separa.
     #[serde(default)]
     pub retired: BTreeSet<String>,
+    /// As notas em que a rodada só trocou o endereço de um link: a evidência delas continua a de quem escreveu.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub relinked: BTreeSet<String>,
     pub written: bool,
     pub error: Option<String>,
 }
@@ -363,6 +366,20 @@ async fn night(st: &MemoryState, start: &[(PathBuf, f64)]) -> (Vec<(PathBuf, f64
         st.diag.record_line(json!({"evento": "dream.night_cap", "nivel": "info", "accounts": now.len() - room.len()}));
     }
     (without_small_plans(room.clone(), &rows), room)
+}
+
+/// Se alguma conta do provedor ainda tem folga na semana. Conta sem leitura não conta como folga.
+async fn provider_room(st: &MemoryState, provider: &str) -> bool {
+    let Some(rows) = st.host.quotas(false).await else { return false };
+    rows.as_array().into_iter().flatten().any(|r| {
+        r["provedor"] == provider
+            && r["estado"] == "lida"
+            && !hangar_claude_p::exhausted(r)
+            && r["janelas"].as_array().is_some_and(|windows| {
+                let week: Vec<f64> = windows.iter().filter(|j| j["rotulo"] == "7d").filter_map(|j| j["pct"].as_f64()).collect();
+                !week.is_empty() && week.iter().all(|pct| *pct < budget::FALLBACK_MAX_WEEK_PCT)
+            })
+    })
 }
 
 /// Tira a Pro quando uma conta maior também paga: `budget::decide` só usa conta abaixo de
@@ -688,6 +705,7 @@ fn place(machine: &str, root: &str, dir: Option<&Path>, files: BTreeMap<String, 
         before: files,
         after: BTreeMap::new(),
         retired: BTreeSet::new(),
+        relinked: BTreeSet::new(),
         written: false,
         error: None,
     }

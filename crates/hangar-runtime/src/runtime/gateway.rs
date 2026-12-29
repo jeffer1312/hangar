@@ -359,8 +359,8 @@ async fn launch_if_needed_with_prepared(policy:&PolicyClient,target:&mut Runtime
 
 async fn launch_if_needed_with_prep(policy:&PolicyClient,target:&mut RuntimeTarget,sidecar_dir:&std::path::Path,prep:Option<ClaudeLaunchPrep>) -> Result<Option<(process::Cano, cano::CanoConnection)>,RuntimeError> {
     let recorded = target.binding.pid;
-    let (key,probe,home) = (target.key.clone(),target.metadata.clone(),policy.codex_environment().home);
-    let (state,cwd) = tokio::task::spawn_blocking(move||((recorded != 0).then(||process::liveness(recorded,&key)),super::launch_cwd::resolve(&home,&probe)))
+    let (key,name,probe,env) = (target.key.clone(),target.name.clone(),target.metadata.clone(),policy.codex_environment());
+    let (state,cwd) = tokio::task::spawn_blocking(move||((recorded != 0).then(||process::liveness(recorded,&key)),super::launch_cwd::resolve(&env,&name,&key,&probe)))
         .await.map_err(|_|failure("launch_job"))?;
     if state == Some(process::Liveness::Ours) {
         // Processo de antes de reiniciar o servidor: o ator manda a pasta em uso, não a da worktree apagada.
@@ -402,9 +402,14 @@ async fn launch_if_needed_with_prep(policy:&PolicyClient,target:&mut RuntimeTarg
         }).await.map_err(|_|failure("launch_job"))??
     };
     if target.provider == "codex" {
-        policy.prepare_codex(env.get("CODEX_HOME").ok_or_else(||failure("codex_account_invalid"))?).await?;
+        let home = env.get("CODEX_HOME").ok_or_else(||failure("codex_account_invalid"))?;
+        policy.prepare_codex(home).await?;
+        // O envelope da bancada liga por atalho só o que a conta já tem: antes do preparo, mediria sem plugins e skills, calado.
+        if !target.metadata["bench_isolation"].is_null() && !std::path::Path::new(home).join(crate::accounts::preparation::PREPARED_MARKER).is_file() {
+            return Err(RuntimeError::new("codex_account_preparing","a conta Codex ainda não terminou o primeiro preparo; repita a rodada da bancada quando ele terminar"));
+        }
     }
-    // Também no comando reaproveitado (reabertura); no Codex, depois de preparar a conta, que o envelope liga por atalho.
+    // Também no comando reaproveitado (reabertura).
     let program = {
         let (provider,meta,base,env) = (target.provider.clone(),target.metadata.clone(),policy.codex_environment(),env.clone());
         tokio::task::spawn_blocking(move||super::bench_isolation::wrap(&provider,&meta,&base.home,&base.claude_base.join("projects"),&env,program))
@@ -546,13 +551,13 @@ pub(super) async fn acquire_codex_pool(
     allow_surviving: bool,
 ) -> Result<super::codex_pool::AcquireOutcome, RuntimeError> {
     let (base, dir, mut meta) = (policy.codex_environment(), sidecar_dir.to_owned(), target.metadata.clone());
-    let home = base.home.clone();
+    let (name, key) = (target.name.clone(), target.key.clone());
     if let Value::Object(fields) = &mut meta {
         fields.insert("name".into(), json!(target.name));
         fields.insert("key".into(), json!(target.key));
     }
     let (cwd, pool_key, launch) = tokio::task::spawn_blocking(move || {
-        let cwd = super::launch_cwd::resolve(&home, &meta)?;
+        let cwd = super::launch_cwd::resolve(&base, &name, &key, &meta)?;
         let (pool_key, launch) = super::codex_launch::pool_launch_env(&base, &dir, &meta)?;
         Ok::<_, RuntimeError>((cwd, pool_key, launch))
     })
@@ -3444,8 +3449,17 @@ impl RuntimeRegistry {
             Arc::new(recipe)
         };
         let sidecar_dir=self.policy.claude_sidecar_dir()?;
-        let (probe,home)=(target.metadata.clone(),self.policy.codex_environment().home);
-        let cwd=tokio::task::spawn_blocking(move||super::launch_cwd::resolve(&home,&probe)).await.map_err(|_|failure("relaunch_recipe"))??;
+        let (probe,env,owned,life)=(target.metadata.clone(),self.policy.codex_environment(),name.to_owned(),key.to_owned());
+        let to_bypass=requested==Some("bypassPermissions");
+        let cwd=tokio::task::spawn_blocking(move||{
+            let cwd=super::launch_cwd::resolve(&env,&owned,&life,&probe)?;
+            // A receita leu a política na pasta do processo antigo: com a worktree apagada, vale a de onde a sessão vai subir.
+            if to_bypass && probe["cwd"].as_str().is_none_or(|recorded|cwd!=std::path::Path::new(recorded)) {
+                let config=probe["config_dir"].as_str().map_or_else(||env.claude_base.clone(),std::path::PathBuf::from);
+                super::claude_reopen::bypass_policy(&config,&cwd,None,&env.base)?;
+            }
+            Ok::<_,RuntimeError>(cwd)
+        }).await.map_err(|_|failure("relaunch_recipe"))??;
         reconcile_sidecar_account(&self.policy,&target.metadata,&cwd).await?;
         // A vida nova sai do spec da sessão com a configuração de agora, nunca da receita do processo que
         // morre: a mesma conversa, o modo pedido e o modelo e o esforço que ela usava.
@@ -5706,7 +5720,7 @@ mod tests {
             permission_mode: Some(crate::session_open::PermissionMode::BypassPermissions),
             subagent_model: None, customizations: None, jev: true, code_mode: false, read_only: false,
             worktree: None, creator: None, created_at: 1.0, conversation: None, name_auto: None,
-            rename_suggestion: None, rename_weak_at: None, rename_dismissed: false,
+            rename_suggestion: None, rename_weak_at: None, rename_dismissed: false, cwd_origin: None,
             description: None, description_suggestion: None, description_auto_done: false,
             hooks_off: false, auto_continue_off: false, scheduled_task: None, bench_env: None, bench_isolation: None,
         };

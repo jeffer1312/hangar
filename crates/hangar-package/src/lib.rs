@@ -143,7 +143,11 @@ impl fmt::Display for ExtractError {
             | ExtractError::ExistingDiffers(d) => {
                 write!(f, "{}: {d}", self.code())
             }
-            ExtractError::RenameFailed(e) | ExtractError::Io(e) => write!(f, "{}: {e}", self.code()),
+            ExtractError::RenameFailed(e) | ExtractError::Io(e) => {
+                write!(f, "{}: {e}", self.code())?;
+                // O `tar` embrulha o erro do sistema e não o põe no próprio texto.
+                sources(e).try_for_each(|cause| write!(f, ": {cause}"))
+            }
         }
     }
 }
@@ -152,6 +156,9 @@ impl std::error::Error for ExtractError {}
 
 pub const RENAME_TRIES: u32 = 20;
 pub const RENAME_WAIT: Duration = Duration::from_millis(500);
+/// Menos que na troca de nome: cada tentativa extrai o pacote inteiro de novo.
+pub const UNPACK_TRIES: u32 = 5;
+pub const UNPACK_WAIT: Duration = Duration::from_secs(2);
 
 const MANIFEST_MAX: u64 = 4 << 20;
 
@@ -183,7 +190,12 @@ fn retry_transient(op: &mut dyn FnMut() -> io::Result<()>, wait: &mut dyn FnMut(
 /// Só no Windows: 5/32/33 = acesso negado, arquivo em uso, trecho travado. No Unix permissão
 /// negada é permanente.
 fn is_transient(e: &io::Error) -> bool {
-    cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33))
+    let code = e.raw_os_error().or_else(|| sources(e).find_map(|cause| cause.downcast_ref::<io::Error>()?.raw_os_error()));
+    cfg!(windows) && matches!(code, Some(5 | 32 | 33))
+}
+
+fn sources(e: &io::Error) -> impl Iterator<Item = &(dyn std::error::Error + 'static)> {
+    std::iter::successors(std::error::Error::source(e), |cause| cause.source())
 }
 
 fn read_manifest(reader: impl Read) -> Result<Manifest, ExtractError> {
@@ -239,19 +251,7 @@ pub fn extract_with(
     }
 
     let tmp = versions_dir.join(format!("{}.tmp", manifest.version));
-    // Sobra de uma extração interrompida.
-    if fs::symlink_metadata(&tmp).is_ok() {
-        retry_transient(&mut || fs::remove_dir_all(&tmp), wait).map_err(ExtractError::Io)?;
-    }
-    fs::create_dir_all(&tmp).map_err(ExtractError::Io)?;
-    let result = unpack(archive, &tmp)
-        .and_then(|()| {
-            let extracted = read_manifest_file(&tmp.join(MANIFEST_FILE))?;
-            if extracted != manifest {
-                return Err(ExtractError::ManifestInvalid("archive has more than one manifest".into()));
-            }
-            verify_tree(&tmp, &manifest)
-        })
+    let result = unpack_with_retry(archive, &tmp, &manifest, wait)
         .and_then(|()| rename_with_retry(&tmp, &final_dir, rename, wait));
     if let Err(e) = result {
         // Melhor esforço: o erro original é o que importa, e a próxima extração apaga a sobra.
@@ -259,6 +259,39 @@ pub fn extract_with(
         return Err(e);
     }
     Ok(final_dir)
+}
+
+/// O antivírus também pode segurar o arquivo durante a gravação; a entrada do `tar` já foi lida em
+/// parte, então a tentativa seguinte recomeça do zero.
+fn unpack_with_retry(archive: &Path, tmp: &Path, manifest: &Manifest, wait: &mut dyn FnMut(Duration)) -> Result<(), ExtractError> {
+    let mut attempt = 1;
+    let mut last = None;
+    loop {
+        // Sobra de uma extração interrompida ou da tentativa anterior.
+        if fs::symlink_metadata(tmp).is_ok()
+            && let Err(e) = retry_transient(&mut || fs::remove_dir_all(tmp), wait)
+        {
+            // O erro da limpeza não diz qual arquivo a tentativa anterior não gravou.
+            return Err(ExtractError::Io(last.unwrap_or(e)));
+        }
+        match unpack_verified(archive, tmp, manifest) {
+            Err(ExtractError::Io(e)) if attempt < UNPACK_TRIES && is_transient(&e) => {
+                wait(UNPACK_WAIT);
+                attempt += 1;
+                last = Some(e);
+            }
+            other => return other,
+        }
+    }
+}
+
+fn unpack_verified(archive: &Path, tmp: &Path, manifest: &Manifest) -> Result<(), ExtractError> {
+    fs::create_dir_all(tmp).map_err(ExtractError::Io)?;
+    unpack(archive, tmp)?;
+    if read_manifest_file(&tmp.join(MANIFEST_FILE))? != *manifest {
+        return Err(ExtractError::ManifestInvalid("archive has more than one manifest".into()));
+    }
+    verify_tree(tmp, manifest)
 }
 
 fn open_archive(archive: &Path) -> Result<tar::Archive<GzDecoder<fs::File>>, ExtractError> {

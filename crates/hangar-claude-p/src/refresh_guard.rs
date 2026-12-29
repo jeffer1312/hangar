@@ -1,6 +1,6 @@
 //! Matar um Claude no meio da renovação do token apaga o login da conta: o servidor já trocou o token e
 //! o novo não chega ao `.credentials.json`. Quem termina um Claude espera antes a trava de renovação dele.
-use hangar_core::terminal_process::{self, CommandTree, OwnedTree};
+use hangar_core::{fs::off_runtime, terminal_process::{self, CommandTree, OwnedTree}};
 use std::{path::{Path, PathBuf}, time::Duration};
 
 /// A renovação medida leva menos de 1 s; trava que passa disso é de processo preso.
@@ -14,23 +14,15 @@ const STALE: Duration = Duration::from_secs(20);
 /// Trava recém-criada cujo `.owner` ainda é o do dono anterior: o atual não o gravou ainda.
 const FRESH: Duration = Duration::from_secs(2);
 
-/// Disco e `/proc` fora da thread do runtime quando ele tem várias.
-fn blocking<T>(work: impl FnOnce() -> T) -> T {
-    match tokio::runtime::Handle::try_current() {
-        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => tokio::task::block_in_place(work),
-        _ => work(),
-    }
-}
-
 /// Espera as renovações de token Claude em curso na máquina terminarem, até [`SETTLE_LIMIT`]. Olha todas
 /// as pastas de conta: quem chama não precisa saber de qual conta é o processo que vai matar.
 pub async fn settle() {
-    settle_in(&blocking(account_dirs)).await
+    settle_in(&off_runtime(account_dirs)).await
 }
 
 async fn settle_in(dirs: &[PathBuf]) {
     let deadline = tokio::time::Instant::now() + SETTLE_LIMIT;
-    while let Some(dir) = blocking(|| dirs.iter().find(|dir| live_lock(dir)).cloned()) {
+    while let Some(dir) = off_runtime(|| dirs.iter().find(|dir| live_lock(dir)).cloned()) {
         if tokio::time::Instant::now() >= deadline {
             tracing::warn!(code = "claude_refresh_settle_timeout", dir = %dir.display(),
                 "a trava de renovação do Claude não saiu no prazo; o término segue");
@@ -124,12 +116,12 @@ impl SettlingChild {
 
 /// O `finish` da árvore depois da renovação em curso; árvore que já saiu não espera.
 pub async fn finish(tree: &mut impl OwnedTree) {
-    finish_in(tree, || blocking(account_dirs)).await
+    finish_in(tree, || off_runtime(account_dirs)).await
 }
 
 async fn finish_in(tree: &mut impl OwnedTree, dirs: impl FnOnce() -> Vec<PathBuf>) {
     // Árvore que já saiu: nada a esperar nem a matar.
-    if matches!(blocking(|| tree.active()), Ok(false)) {
+    if matches!(off_runtime(|| tree.active()), Ok(false)) {
         return;
     }
     settle_in(&dirs()).await;

@@ -381,10 +381,11 @@ impl Hangar {
             Page::ResourceCatalog => self.load_resource_catalog(cx),
             Page::Orchestration => self.orchestration_opened(cx),
             Page::Scheduled => self.scheduled_opened(cx),
+            Page::ProjectFolders => self.project_folders_opened(cx),
             Page::Worktrees => self.worktree_settings_opened(cx),
             Page::Placement => self.placement_opened(cx),
             Page::Sessions => self.auto_hide_opened(cx),
-            Page::Assistant => self.assistant_page_opened(cx),
+            Page::Assistant => { self.own_options_opened(); self.assistant_page_opened(cx); }
             Page::Memory => self.memory_page_opened(),
             Page::Bench => self.bench_page_opened(cx),
             Page::Updates => self.updates_opened(cx),
@@ -395,7 +396,6 @@ impl Hangar {
             // As origens do terminal moram no Avançado do detalhe e usam o rascunho do servidor.
             Page::Servers => { self.machines_opened(cx); self.server_config_opened(page, cx); }
             Page::Windows => self.computer_opened(cx),
-            Page::Sync => self.sync_opened(cx),
             Page::Guests => self.guests_opened(cx),
             Page::Connect => self.connect_opened(cx),
             Page::Webhooks => self.webhooks_opened(cx),
@@ -611,7 +611,7 @@ impl Hangar {
         if self.device.notes_loading { return; }
         self.device.notes_loading = true;
         cx.notify();
-        crate::update::confirm::load_then_open(api, &self.runtime, window, cx, move |this, state, notes, window, cx| {
+        crate::update::confirm::load_then_open(api, None, &self.runtime, window, cx, move |this, state, notes, window, cx| {
             this.device.notes_loading = false;
             cx.notify();
             let weak = cx.entity().downgrade();
@@ -841,6 +841,7 @@ impl Hangar {
         self.chat.invalidate();
         self.sync_rows(cx);
         self.list_state.remeasure();
+        self.retranslate_abouts(cx);
         cx.refresh_windows();
     }
 
@@ -1133,7 +1134,7 @@ impl Hangar {
             crate::update::AppCheck::Never => (None, theme::muted()),
             crate::update::AppCheck::Checking => (Some(tr("settings_about_searching")), theme::muted()),
             crate::update::AppCheck::UpToDate => (Some(tr("settings_about_app_up_to_date")), theme::muted()),
-            crate::update::AppCheck::Available(version) => (Some(tr("app_update_available").replace("{version}", version)), theme::text()),
+            crate::update::AppCheck::Available(text) => (Some(text.clone()), theme::text()),
             crate::update::AppCheck::Failed(reason) => (Some(tr("settings_about_failed").replace("{reason}", reason)), theme::danger_text()),
             // A procura respondeu, só não há app da branch: não é falha de conexão, e o app atual continua.
             crate::update::AppCheck::NoRelease(text) => (Some(text.clone()), theme::danger_text()),

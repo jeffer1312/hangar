@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -13,6 +13,8 @@ import { useSessions } from '../../src/stores/sessions';
 import { useDocsEntry } from '../../src/features/updates/docs';
 import { useBenchAvailable } from '../../src/features/bench/benchFeed';
 import { useWhatsAppSeen } from '../../src/features/config/whatsappSeen';
+import { useUnequal, useMainMachineFollow } from '../../src/features/mainMachine/store';
+import { WorkingMarkPaused } from '../../src/ui/WorkingMark';
 import { TourAnchor, TourHidden } from '../../src/features/tour/TourAnchor';
 import { usePageScroll } from '../../src/features/tour/usePageScroll';
 import {
@@ -53,6 +55,9 @@ export default function ConfigIndex() {
 
   const whatsappSeen = useWhatsAppSeen((s) => s.seen);
   const newBadge = docs.count === 1 ? m.updates_history_new_one() : docs.count > 1 ? m.updates_history_new_count({ n: String(docs.count) }) : undefined;
+  const away = useContext(WorkingMarkPaused);
+  useMainMachineFollow(focused && !away, 60_000);
+  const unequal = useUnequal();
   const server = useActiveSettingsServer();
   useEffect(() => {
     if (!server?.canSwitch && serverSheetOpen) setServerSheetOpen(false);
@@ -88,7 +93,8 @@ export default function ConfigIndex() {
 
   function renderGroupRow(id: Group, index: number) {
     const pages = groupPages(id, available);
-    const badge = id === 'system' ? newBadge : id === 'integrations' && !whatsappSeen ? m.native_settings_nav_new() : undefined;
+    const badge = id === 'system' ? newBadge : id === 'integrations' && !whatsappSeen ? m.native_settings_nav_new()
+      : id === 'machines' && unequal ? m.main_machine_decide_pending() : undefined;
     const dot = id === 'system' ? statusDot : undefined;
     const row = (
       <SettingsCategoryRow
@@ -115,6 +121,7 @@ export default function ConfigIndex() {
   return (
     <Screen edges={['left', 'right']}>
       <Stack.Screen options={{
+        headerLeft: () => <SettingsHeaderAction icon="ChevronLeft" label={m.comum_voltar()} onPress={() => router.back()} />,
         headerTitle: () => <SettingsHeaderTitle title={m.config_modal_titulo()} server={server} onOpenServer={openServerSheet} />,
         headerRight: () => <SettingsHeaderAction icon="Search" label={m.native_settings_search()} onPress={openSearch} />,
       }} />

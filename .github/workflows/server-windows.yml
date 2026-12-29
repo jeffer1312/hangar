@@ -1,8 +1,8 @@
 # hangar-server e hangar-cano no Windows, em run próprio ao lado do server.yml (Linux), com os mesmos gatilhos e os
 # jobs do server-jobs.yml. Run próprio porque o Package só dispara quando um run termina: no mesmo run, o Linux pronto
 # esperava os testes do Windows, que são os mais lentos. Publica as entradas de Windows na mesma release
-# (server-latest ou server-<branch>), pelas fontes por sistema do publish. Windows é experimental: falha dele não
-# segura nada, só não publica.
+# (server-latest ou server-<branch>), pelas fontes por sistema do publish. Falha dele não segura o Linux, só não
+# publica, e deixa este run vermelho: é o que avisa quem espera o pacote do Windows.
 name: Server Windows
 
 on:
@@ -97,7 +97,7 @@ jobs:
       sistemas: >-
         [
           {"os": "windows-latest", "platform": "windows-x86_64", "exe": ".exe", "target": "", "zigbuild": false,
-           "dir": "target", "experimental": true}
+           "dir": "target", "experimental": false}
         ]
       cache_release: >-
         [

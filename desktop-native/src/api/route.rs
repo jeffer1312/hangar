@@ -116,6 +116,9 @@ pub(crate) fn tailscale_host(base: &str) -> Option<String> {
     tailscale.then(|| url.host_str().unwrap_or_default().to_owned())
 }
 
+/// O que abre a conta inteira pode ir a este endereço: cifrado, dentro deste computador ou pela tailnet.
+pub(super) fn private_url(url: &Url) -> bool { url.scheme() == "https" || super::is_loopback(url) || tailscale_host(url.as_str()).is_some() }
+
 fn kind_of(known: &Known, route: &Url) -> RouteKind {
     match route.host() {
         Some(url::Host::Ipv4(ip)) if ip.is_loopback() => RouteKind::Here,
@@ -1293,6 +1296,14 @@ mod tests {
         for task in [saved_server, lan_server, connect_server] { task.abort(); }
         assert_eq!(chosen, route_of(&lan));
         assert_eq!(count.load(Ordering::SeqCst), 0, "o salvo nem é tentado");
+    }
+
+    #[test]
+    fn the_account_session_only_goes_where_the_network_cannot_read_it() {
+        let private = |url: &str| private_url(&Url::parse(url).unwrap());
+        for url in ["https://192.168.0.10:8765", "https://casa.jeff.hangar.dev.br", "http://127.0.0.1:8765", "http://localhost:8765", "http://[::1]:8765",
+            "http://100.64.0.2:8765", "http://casa.tail0000.ts.net:8765"] { assert!(private(url), "{url}"); }
+        for url in ["http://192.168.0.10:8765", "http://casa:8765", "http://100.128.0.1:8765", "http://ts.net.exemplo.com"] { assert!(!private(url), "{url}"); }
     }
 
     #[test]

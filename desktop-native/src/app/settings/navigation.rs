@@ -1,6 +1,6 @@
 use super::*;
 
-const PROJECTS: (&str, &[Page]) = ("settings_group_projects", &[Page::Sessions, Page::Placement, Page::Worktrees, Page::Attachments]);
+const PROJECTS: (&str, &[Page]) = ("settings_group_projects", &[Page::ProjectFolders, Page::Sessions, Page::Placement, Page::Worktrees, Page::Attachments]);
 const AGENTS: (&str, &[Page]) = ("settings_group_agents", &[Page::Assistant, Page::Memory, Page::Harnesses, Page::Scheduled, Page::Orchestration, Page::Windows, Page::Jev, Page::Bench]);
 const GROUPS: &[(&str, &[Page])] = &[
     ("settings_group_preferences", &[Page::General, Page::Appearance, Page::Notifications, Page::Shortcuts, Page::Voice]),
@@ -8,7 +8,7 @@ const GROUPS: &[(&str, &[Page])] = &[
     AGENTS,
     ("settings_group_accounts", &[Page::Accounts, Page::LimitSwitch, Page::ApiKeys, Page::Vault]),
     ("settings_group_integrations", &[Page::Integrations, Page::WhatsApp, Page::Webhooks, Page::Plugins, Page::ResourceCatalog]),
-    ("settings_group_machines", &[Page::Servers, Page::Connect, Page::Devices, Page::Sync, Page::SharedConfig, Page::Guests, Page::Company]),
+    ("settings_group_machines", &[Page::Servers, Page::Connect, Page::Devices, Page::SharedConfig, Page::Guests, Page::Company]),
     ("settings_group_system", &[Page::Status, Page::Diary, Page::Updates, Page::Beta, Page::Advanced, Page::Manual]),
 ];
 
@@ -20,6 +20,14 @@ const PAGE_ROW_HEIGHT: f32 = 32.;
 const SCOPE_LABEL_HEIGHT: f32 = 24.;
 const SECTION_DIVIDER_HEIGHT: f32 = 15.;
 const GROUP_SEAL_SIZE: f32 = 24.;
+pub(super) const ITEM_INSET: f32 = 30.;
+
+/// O traço liga os filhos ao centro do selo sem tirar a área de clique da linha.
+fn tree_row(row: Div, last: bool) -> Div {
+    row.relative()
+        .child(div().absolute().left(px(16.)).top_0().bottom(relative(if last { 0.5 } else { 0. })).w(px(1.)).bg(theme::border_strong()))
+        .child(div().absolute().left(px(16.)).top(relative(0.5)).h(px(1.)).w(px(8.)).bg(theme::border_strong()))
+}
 
 /// Página representativa que fornece o selo oficial e a cor de cada grupo na barra lateral.
 pub(super) fn group_seal_page(key: &str) -> Page {
@@ -48,6 +56,7 @@ impl Shown {
 pub(super) fn nav_anchor(page: Page) -> Option<&'static str> {
     use crate::tour::anchors;
     Some(match page {
+        Page::ProjectFolders => anchors::PROJECT_FOLDERS,
         Page::Scheduled => anchors::SCHEDULED_TASKS,
         Page::ResourceCatalog => anchors::RESOURCE_CATALOG,
         Page::LimitSwitch => anchors::LIMIT_SWITCH,
@@ -194,18 +203,19 @@ pub(super) struct GroupBlock {
 
 /// Rótulo suave de escopo dentro de um grupo misto ("Neste computador", "Em todas as máquinas" ou "Em <servidor>").
 pub(super) fn scope_subheading(scope: PageScope, server_dot: Option<Hsla>, server_label: &str, spaced: bool) -> Div {
-    let mut row = div().flex().items_center().gap(px(5.)).pl(px(10.)).pr(px(8.)).pt(px(if spaced { 10. } else { 5. })).pb(px(3.))
-        .text_size(px(10.5)).font_weight(FontWeight::MEDIUM).text_color(theme::faint());
+    let mut row = div().flex().items_center().gap(px(10.)).pl(px(ITEM_INSET)).pr(px(8.)).pt(px(if spaced { 10. } else { 5. })).pb(px(3.))
+        .text_size(px(11.5)).font_weight(FontWeight::MEDIUM).text_color(theme::faint());
+    let slot = div().w(px(LIST_GLYPH)).flex_shrink_0().flex().justify_center();
     match scope {
-        PageScope::App => row = row.child(chrome::small_icon(IconName::Monitor, 11., theme::faint())).child(tr("settings_desktop_scope_app")),
-        PageScope::Fleet => row = row.child(chrome::small_icon(IconName::Globe, 11., theme::faint())).child(tr("settings_desktop_scope_fleet")),
+        PageScope::App => row = row.child(slot.child(chrome::small_icon(IconName::Monitor, 11., theme::faint()))).child(tr("settings_desktop_scope_app")),
+        PageScope::Fleet => row = row.child(slot.child(chrome::small_icon(IconName::Globe, 11., theme::faint()))).child(tr("settings_desktop_scope_fleet")),
         PageScope::Server => {
-            row = row.when_some(server_dot, |el, color| el.child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(color)));
+            row = row.child(slot.when_some(server_dot, |el, color| el.child(div().size(px(6.)).rounded_full().bg(color))));
             if server_label.is_empty() {
                 row = row.child(tr("settings_group_server"));
             } else {
                 row = row
-                    .child(tr("settings_desktop_scope_in"))
+                    .gap(px(5.)).child(div().ml(px(5.)).child(tr("settings_desktop_scope_in")))
                     .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(theme::muted()).child(server_label.to_owned()));
             }
         }
@@ -255,16 +265,21 @@ pub(super) fn group_container(
         let non_server: Vec<Page> = block.pages.iter().copied().filter(|p| p.scope() != PageScope::Server).collect();
         let only_server: Vec<Page> = block.pages.iter().copied().filter(|p| p.scope() == PageScope::Server).collect();
         let mixed = !non_server.is_empty() && !only_server.is_empty();
-        let mut items = div().flex().flex_col().gap(px(1.)).pt(px(3.));
+        let mut items = div().flex().flex_col().pt(px(3.));
+        let item = |page, last, cx: &mut Context<Hangar>| tree_row(render_item(page, cx).min_h(px(PAGE_ROW_HEIGHT)), last);
         if mixed {
-            let first_scope = non_server[0].scope();
-            items = items
-                .child(scope_subheading(first_scope, None, server_label, false))
-                .children(non_server.into_iter().map(|page| render_item(page, cx)))
-                .child(scope_subheading(PageScope::Server, server_dot, server_label, true))
-                .children(only_server.into_iter().map(|page| render_item(page, cx)));
+            // O bloco da primeira página do grupo vem na frente, senão ela apareceria no meio.
+            let server_first = block.pages[0].scope() == PageScope::Server;
+            let mut parts = [(non_server[0].scope(), non_server), (PageScope::Server, only_server)];
+            if server_first { parts.reverse(); }
+            for (n, (scope, pages)) in parts.into_iter().enumerate() {
+                let last = pages.len() - 1;
+                items = items
+                    .child(tree_row(scope_subheading(scope, server_dot.filter(|_| scope == PageScope::Server), server_label, n > 0), false))
+                    .children(pages.into_iter().enumerate().map(|(i, page)| item(page, n == 1 && i == last, cx)));
+            }
         } else {
-            items = items.children(block.pages.iter().copied().map(|page| render_item(page, cx)));
+            items = items.children(block.pages.iter().enumerate().map(|(i, &page)| item(page, i + 1 == block.pages.len(), cx)));
         }
         box_el = box_el.child(items);
     }
@@ -274,7 +289,7 @@ pub(super) fn group_container(
 
 fn group_label(key: &str, seal_page: Page, open: bool, active: bool, dot: Option<Hsla>) -> Div {
     let pip = dot.or_else(|| (!open && active).then(|| seal_page.area().list_color()));
-    div().w_full().flex().items_center().gap(px(10.)).px(px(if open { 6. } else { 8. })).min_h(px(if open { 34. } else { 36. }))
+    div().w_full().flex().items_center().gap(px(8.)).px(px(if open { 4. } else { 8. })).min_h(px(if open { 34. } else { 36. }))
         .child(seal_page.seal(GROUP_SEAL_SIZE))
         .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).text_color(theme::text()).font_weight(FontWeight::SEMIBOLD).child(tr(key)))
         .when_some(pip, |el, color| el.child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(color)))
@@ -299,7 +314,8 @@ pub(crate) fn settings_groups_preview(open: bool) -> Div {
     if open {
         card = card.child(div().flex().flex_col().gap(px(1.)).pt(px(3.)).children(pages.iter().map(|&page| {
             let on = Some(page) == first;
-            page_label(page, on).min_h(px(30.)).px(px(10.)).rounded(px(6.)).when(on, |el| el.bg(theme::selected_row()).text_color(theme::text()))
+            tree_row(page_label(page, on).min_h(px(30.)).pl(px(ITEM_INSET)).pr(px(10.)).rounded(px(6.))
+                .when(on, |el| el.bg(theme::selected_row()).text_color(theme::text())), Some(page) == pages.last().copied())
         })));
     }
     div().flex().flex_col().gap(px(4.)).text_color(theme::muted())

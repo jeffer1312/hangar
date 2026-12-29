@@ -643,6 +643,81 @@ test('linha que não mudou mantém o mesmo objeto quando outra sessão do servid
   expect(useSessions.getState().byServer[0].sessions).toContain(pick(before, 'beta'));
 });
 
+describe('lista ao vivo só com o que mudou', () => {
+  const row = (name: string, state = 'idle') => ({ name, state, jsonl: `/tmp/${name}.jsonl` });
+  const names = () => useSessions.getState().rows.map((r) => r.name);
+  const find = (name: string) => useSessions.getState().rows.find((r) => r.name === name);
+  const query = (es: FakeES) => new URL(es.url).searchParams;
+  const send = (es: FakeES, frame: unknown) => es.trigger('sessions', JSON.stringify(frame));
+
+  async function open(headers: Record<string, string> = { 'x-hangar-list-rev': 'r1' }) {
+    fetchMock.mockResolvedValue({ ...response([row('a'), row('b'), row('c')]), headers: new Headers(headers) });
+    const release = useSessions.getState().retain();
+    await settle();
+    return release;
+  }
+
+  test('parte do retrato do GET, troca só a linha que veio e segue a ordem e a saída', async () => {
+    const release = await open();
+    expect([query(created[0]).get('list_delta'), query(created[0]).get('list_rev')]).toEqual(['1', 'r1']);
+    const [a, b, c] = ['a', 'b', 'c'].map(find);
+    send(created[0], { base: 'r1', seq: 'r2', rows: [row('a', 'working')], removed: [] });
+    expect(names()).toEqual(['a', 'b', 'c']);
+    expect(find('a')).not.toBe(a);
+    expect(find('a')?.state).toBe('working');
+    expect(find('b')).toBe(b);
+    send(created[0], { base: 'r2', seq: 'r3', rows: [row('d')], removed: ['b'], order: ['d', 'c', 'a'] });
+    expect(names()).toEqual(['d', 'c', 'a']);
+    expect(find('c')).toBe(c);
+    expect(created).toHaveLength(1);
+    release();
+  });
+
+  test('diferença vazia limpa o erro sem trocar as linhas', async () => {
+    const release = await open();
+    const a = find('a');
+    created[0].trigger('sessions', '{torto');
+    expect(useSessions.getState().byServer[0].error).toBe(m.sessao_erro_servidor());
+    send(created[0], { base: 'r1', seq: 'r2', rows: [], removed: [] });
+    expect(useSessions.getState().byServer[0].error).toBeNull();
+    expect(names()).toEqual(['a', 'b', 'c']);
+    expect(find('a')).toBe(a);
+    release();
+  });
+
+  test('diferença sobre um retrato desconhecido reabre a conexão com a lista inteira, sem tirar as linhas da tela', async () => {
+    const release = await open();
+    send(created[0], { base: 'r9', seq: 'r10', rows: [row('a', 'working')], removed: ['b'] });
+    expect(created[0].close).toHaveBeenCalled();
+    expect(names()).toEqual(['a', 'b', 'c']);
+    expect(find('a')?.state).toBe('idle');
+    await settle();
+    expect(created).toHaveLength(2);
+    expect(query(created[1]).has('list_delta')).toBe(false);
+    send(created[1], [row('a', 'working'), row('c')]);
+    expect(names()).toEqual(['a', 'c']);
+    // Só aquela conexão: a seguinte volta a pedir a diferença.
+    useSessions.getState().setForeground(false);
+    useSessions.getState().setForeground(true);
+    await settle();
+    expect(created).toHaveLength(3);
+    expect(query(created[2]).get('list_delta')).toBe('1');
+    release();
+  });
+
+  test('servidor antigo não dá retrato e manda a lista inteira a cada mudança', async () => {
+    const release = await open({});
+    expect(query(created[0]).has('list_rev')).toBe(false);
+    const b = find('b');
+    send(created[0], [row('a', 'working'), row('b')]);
+    send(created[0], [row('a'), row('b')]);
+    expect(names()).toEqual(['a', 'b']);
+    expect(find('b')).toBe(b);
+    expect(created).toHaveLength(1);
+    release();
+  });
+});
+
 test('app.pronto sai uma vez, com a primeira lista do servidor ativo', async () => {
   const registrar = vi.fn();
   configureDiag({ registrar, novoReq: () => 'pronto' });
@@ -828,7 +903,7 @@ test.each([false, true])('rota antiga é descartada mesmo com retorno antes de r
   expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
     'http://10.0.0.1:8765/api/peers/identificador',
     'http://10.0.0.1:8765/api/peers/identificador',
-    'http://10.0.0.1:8765/api/sessions',
+    'http://10.0.0.1:8765/api/sessions?list_delta=1',
   ]);
   rel();
 });
@@ -865,13 +940,13 @@ test.each([
     if (url === `${target.baseUrl}/api/peers/identificador`) {
       return Promise.resolve(response({ identificador: 'home', lan_url: lan?.url }));
     }
-    if (url === `${target.baseUrl}/api/sessions`) {
+    if (url === `${target.baseUrl}/api/sessions?list_delta=1`) {
       return Promise.resolve(response([{ name: 'principal', state: 'working', jsonl: '/j/principal.jsonl' }]));
     }
     unexpected.push(url);
     return Promise.reject(new Error(`unexpected_request: ${url}`));
   });
-  const listRequests = () => fetchMock.mock.calls.filter(([url]) => url === `${target.baseUrl}/api/sessions`);
+  const listRequests = () => fetchMock.mock.calls.filter(([url]) => url === `${target.baseUrl}/api/sessions?list_delta=1`);
   const release = useSessions.getState().retain();
   try {
     await settle();
@@ -980,7 +1055,7 @@ test('volta do segundo plano: com a lista já aberta, a segunda prova do Connect
     if (parsed.pathname === '/api/sessions') return Promise.resolve(response([{ name: 'principal', state: 'working', jsonl: '/j/principal.jsonl' }]));
     return Promise.reject(new Error(`unexpected_request: ${url}`));
   });
-  const listReads = () => fetchMock.mock.calls.filter(([url]) => url === `${connect}/api/sessions`).length;
+  const listReads = () => fetchMock.mock.calls.filter(([url]) => url === `${connect}/api/sessions?list_delta=1`).length;
   const release = useSessions.getState().retain();
   try {
     await settle();
@@ -1066,7 +1141,7 @@ test('prova LAN tardia do token antigo não autoriza rota do token novo', async 
     // A prova pode chegar entre o GET principal e a abertura do stream.
     currentList.resolve(response([{ name: 'new-token', state: 'working', jsonl: '/j/new-token.jsonl' }]));
     await settle();
-    expect(listRequests().map(([url]) => url)).toEqual([`${target.baseUrl}/api/sessions`]);
+    expect(listRequests().map(([url]) => url)).toEqual([`${target.baseUrl}/api/sessions?list_delta=1`]);
     expect(new Headers(listRequests()[0][1].headers).get('Authorization')).toBe('Bearer new-token');
     expect(created).toHaveLength(1);
     expect(new URL(created[0].url).origin).toBe(target.baseUrl);
@@ -1119,13 +1194,13 @@ test('troca de endereço inativo cancela GET antigo sem registrar queda falsa e 
   const diagnostics: unknown[] = [];
   configureDiag({ registrar: (entry) => { if (entry.nivel === 'erro') diagnostics.push(entry); }, novoReq: () => 'lista-teste' });
   fetchMock.mockImplementation((url: string, init?: RequestInit) => {
-    if (url === `${second.baseUrl}/api/sessions`) {
+    if (url === `${second.baseUrl}/api/sessions?list_delta=1`) {
       oldSignal = init?.signal ?? undefined;
       oldSignal?.addEventListener('abort', () => old.reject(new TypeError('cancelled_fetch')), { once: true });
       return old.promise;
     }
-    if (url === `${nextBase}/api/sessions`) return current.promise;
-    if (url === `${first.baseUrl}/api/sessions`) return Promise.resolve(response([{ name: 'healthy', state: 'working' }]));
+    if (url === `${nextBase}/api/sessions?list_delta=1`) return current.promise;
+    if (url === `${first.baseUrl}/api/sessions?list_delta=1`) return Promise.resolve(response([{ name: 'healthy', state: 'working' }]));
     if (new URL(url).pathname === '/api/external-pairs') return Promise.resolve(response([]));
     unexpected.push(url);
     return Promise.reject(new Error(`unexpected_request: ${url}`));
@@ -1142,7 +1217,7 @@ test('troca de endereço inativo cancela GET antigo sem registrar queda falsa e 
     expect(useServers.getState().activeId).toBe(first.id);
     expect.soft(retryAfterMs(second.id)).toBe(0);
     expect.soft(estaDesligado(second.id)).toBe(false);
-    expect(fetchMock.mock.calls.filter(([url]) => url === `${nextBase}/api/sessions`)).toHaveLength(1);
+    expect(fetchMock.mock.calls.filter(([url]) => url === `${nextBase}/api/sessions?list_delta=1`)).toHaveLength(1);
     expect(healthyStream?.close).not.toHaveBeenCalled();
     current.resolve(response([{ name: 'new-address', state: 'working' }]));
     await settle();
@@ -1673,7 +1748,7 @@ describe('recusas e recuperação da lista', () => {
         if (!state.up) throw new TypeError('offline');
         return response([]);
       });
-      const attempts = () => fetchMock.mock.calls.filter(([url]) => url === `${machine.baseUrl}/api/sessions`).length;
+      const attempts = () => fetchMock.mock.calls.filter(([url]) => url === `${machine.baseUrl}/api/sessions?list_delta=1`).length;
       return { state, attempts };
     }
 
@@ -1955,7 +2030,7 @@ describe('recusas e recuperação da lista', () => {
         if (url.startsWith(parked.baseUrl) && !state.up) throw new TypeError('offline');
         return response([]);
       });
-      const attempts = () => fetchMock.mock.calls.filter(([url]) => url === `${parked.baseUrl}/api/sessions`).length;
+      const attempts = () => fetchMock.mock.calls.filter(([url]) => url === `${parked.baseUrl}/api/sessions?list_delta=1`).length;
       const rel = useSessions.getState().retain();
       await settle();
       machineStreams().find((es) => !es.url.includes('8766'))!.trigger('sessions', '[]');
@@ -2100,11 +2175,11 @@ describe('recusas e recuperação da lista', () => {
     useSessions.getState().setForeground(true);
     await settle();
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
-      'http://localhost:8765/api/sessions',
-      'http://localhost:8766/api/sessions',
-      'http://localhost:8765/api/sessions',
-      'http://localhost:8766/api/sessions',
-      'http://localhost:8767/api/sessions',
+      'http://localhost:8765/api/sessions?list_delta=1',
+      'http://localhost:8766/api/sessions?list_delta=1',
+      'http://localhost:8765/api/sessions?list_delta=1',
+      'http://localhost:8766/api/sessions?list_delta=1',
+      'http://localhost:8767/api/sessions?list_delta=1',
     ]);
     expect(retryAfterMs('srv3')).toBe(0);
     rel();

@@ -82,6 +82,34 @@ fn antigravity_stats_count_usage_per_response_and_pair_tool_output_by_order() {
     assert_eq!(snapshot["tok_s"], 9.2);
 }
 
+#[test]
+fn opencode_stats_count_reasoning_as_output_and_speed() {
+    let rows = [
+        json!({"type":"user","timestamp":"2026-12-27T12:00:00.000Z","message":{"role":"user","content":"pedido"}}),
+        json!({"type":"assistant","timestamp":"2026-12-27T12:00:10.000Z","message":{"id":"msg_a","role":"assistant","content":[],
+            "model":"openrouter/vendor/x","usage":{"input_tokens":1000,"cache_read_input_tokens":500,"cache_creation_input_tokens":0,
+                "output_tokens":100,"output_tokens_details":{"thinking_tokens":300}}}}),
+    ];
+    let snapshot = agent_snapshot(Provider::OpenCode, &rows);
+    assert_eq!(snapshot["steps"], 1);
+    assert_eq!(snapshot["in_tok"], 1500);
+    assert_eq!(snapshot["out_tok"], 400, "o raciocínio do OpenCode entra na saída");
+    assert_eq!(snapshot["llm_ms"], 10000);
+    assert_eq!(snapshot["tok_s"], 40.0);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.jsonl");
+    std::fs::write(&path, rows.iter().map(|row| format!("{row}\n")).collect::<String>()).unwrap();
+    let lease = acquire(Provider::OpenCode, &path);
+    let totals = lease.acc.lock().unwrap().usage_totals().unwrap();
+    assert_eq!(totals["output"], 400);
+    let claude = [
+        json!({"type":"user","timestamp":"2026-12-27T12:00:00.000Z","message":{"role":"user","content":"pedido"}}),
+        json!({"type":"assistant","timestamp":"2026-12-27T12:00:10.000Z","message":{"id":"msg_c","role":"assistant","content":[],
+            "usage":{"input_tokens":1000,"output_tokens":400,"output_tokens_details":{"thinking_tokens":300}}}}),
+    ];
+    assert_eq!(agent_snapshot(Provider::Claude, &claude)["out_tok"], 400, "no Claude o output_tokens já inclui o raciocínio");
+}
+
 fn pi_message(role: &str, timestamp: i64, extra: serde_json::Value) -> serde_json::Value {
     let mut message = json!({"role":role,"timestamp":timestamp});
     message

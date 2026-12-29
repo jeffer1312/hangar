@@ -1651,6 +1651,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "hangar-core",
+ "hangar-opencode",
  "hangar-update-news",
  "proptest",
  "regex",
@@ -1671,8 +1672,10 @@ dependencies = [
  "hangar-core",
  "hangar-harness-hooks",
  "hangar-placement",
+ "hangar-registration",
  "hangar-workspace",
  "regex",
+ "serde",
  "serde_json",
  "tar",
  "tempfile",
@@ -1990,6 +1993,7 @@ dependencies = [
  "hangar-costs",
  "hangar-harness-hooks",
  "hangar-jev-aux-usage",
+ "hangar-main-machine",
  "hangar-memory",
  "hangar-opencode",
  "hangar-optional-skills",
@@ -2196,6 +2200,16 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "hangar-main-machine"
+version = "0.1.0"
+dependencies = [
+ "hangar-core",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -2705,6 +2719,7 @@ dependencies = [
  "base64 0.23.1",
  "hangar-antigravity",
  "hangar-core",
+ "hangar-opencode",
  "hangar-optional-skills",
  "libc",
  "proptest",
@@ -2998,6 +3013,7 @@ dependencies = [
  "hangar-limit-switch",
  "hangar-local-server",
  "hangar-machine-move",
+ "hangar-main-machine",
  "hangar-managed-binary",
  "hangar-mcp-stdio",
  "hangar-memory",
@@ -3048,6 +3064,7 @@ dependencies = [
  "hangar-shortcut-transfer",
  "hangar-sidecar-prune",
  "hangar-speech",
+ "hangar-stall-trace",
  "hangar-status",
  "hangar-telemetry",
  "hangar-telemetry-marks",
@@ -3267,6 +3284,18 @@ dependencies = [
  "serde_json",
  "sysinfo",
  "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "hangar-stall-trace"
+version = "0.1.0"
+dependencies = [
+ "hangar-telemetry",
+ "hangar-telemetry-marks",
+ "hangar-usage-diary",
+ "libc",
  "tokio",
  "tracing",
 ]
@@ -3632,6 +3661,7 @@ version = "0.1.0"
 dependencies = [
  "hangar-api",
  "libc",
+ "memchr",
  "rayon",
  "regex",
  "ring",

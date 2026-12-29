@@ -74,7 +74,15 @@ struct Event {
     id: String,
     #[serde(skip)]
     source: String,
+    /// Horário na conversa, para medir a atividade da revisão durável.
+    #[serde(skip)]
+    ts: Option<f64>,
 }
+
+/// Começo de um lote ainda não resumido, para a próxima leitura continuar dele. Só vive na memória do
+/// processo: tem o texto da conversa.
+#[derive(Clone, Default)]
+pub struct Kept(Vec<Event>);
 
 #[derive(Deserialize, Serialize)]
 struct Evidence {
@@ -135,6 +143,9 @@ struct Reply {
 #[serde(deny_unknown_fields)]
 struct SkippedCursor {
     since: u64,
+    /// Onde parou o resumo apagado que este lote continuava.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    after: Option<String>,
     cursor: Evidence,
 }
 
@@ -211,6 +222,18 @@ fn candidate(note: &Note, summary_id: &str) -> bool {
     note.kind != Kind::Summary && note.validity == Validity::Current && note.id != summary_id
 }
 
+/// Resumo de conversa mexida há menos dias que isto ainda é reescrito pela captura dela.
+const IDLE_DAYS: i64 = 7;
+
+/// Se a conversa resumida em `note` ainda pode reescrevê-la.
+pub fn in_use(note: &crate::store::Note) -> bool {
+    in_use_at(note, chrono::Utc::now())
+}
+
+fn in_use_at(note: &crate::store::Note, at: chrono::DateTime<chrono::Utc>) -> bool {
+    note.kind == Kind::Summary && at - note.updated_at < chrono::Duration::days(IDLE_DAYS)
+}
+
 pub struct Capture {
     id: String,
     key_hash: String,
@@ -220,18 +243,18 @@ pub struct Capture {
     previous: String,
     pinned: bool,
     cursor: Option<Cursor>,
+    /// O cursor veio de um resumo já apagado, e parou aqui.
+    inherited: Option<String>,
     events: Vec<Event>,
     bytes: usize,
     more: bool,
-    /// Horário do primeiro e do último evento do lote, para medir a atividade da revisão durável.
-    first_ts: Option<f64>,
-    last_ts: Option<f64>,
 }
 impl Capture {
     /// A chave lógica sobrevive a renomeações e transferências. Um fork recebe chave própria.
     ///
     /// # Errors
-    /// Impede recaptura de uma nota excluída ou revisada sem a referência de origem.
+    /// Impede recaptura de uma nota excluída ou revisada sem a referência de origem. O resumo parado há mais de
+    /// [IDLE_DAYS] que saiu do acervo não volta: a conversa retomada abre outro, do ponto em que ele parou.
     pub fn begin(store: &Store, key: &str, name: &str) -> Result<Self, Error> {
         if key.is_empty() || name.trim().is_empty() {
             return Err(Error::UnknownProject);
@@ -240,15 +263,30 @@ impl Capture {
         let suffix = &key_hash[..8];
         let preferred_id = slug_id(Kind::Summary, name, Some(suffix));
         // Sobrevive a renomeações da sessão, exclusões e ao formato legado de 64-hex.
-        let id = store
-            .known_ids()?
-            .into_iter()
-            .find(|existing| {
-                existing == &preferred_id
-                    || existing == &key_hash
-                    || (existing.starts_with("sessions/") && existing.ends_with(&format!("-{suffix}")))
-            })
-            .unwrap_or(preferred_id);
+        let mut known = Vec::new();
+        for existing in store.known_ids()? {
+            if existing == preferred_id
+                || existing == key_hash
+                || (existing.starts_with("sessions/") && existing.ends_with(&format!("-{suffix}")))
+            {
+                let gone = store.is_deleted(&existing)?;
+                known.push((gone, existing));
+            }
+        }
+        let mut cursor: Option<Cursor> = None;
+        // A vigente vale antes das excluídas.
+        let id = match known.iter().min_by_key(|(gone, _)| *gone) {
+            None => preferred_id,
+            Some((false, id)) => id.clone(),
+            Some((true, id)) => match Self::idle_since(store, &known)? {
+                Some(last) => {
+                    cursor = Some(last.into());
+                    slug_id(Kind::Summary, name, Some(&format!("{}-{suffix}", known.len() + 1)))
+                }
+                None => id.clone(),
+            },
+        };
+        let inherited = cursor.as_ref().map(|cursor| cursor.original.clone());
         let mut capture = Self {
             id,
             key_hash,
@@ -257,12 +295,11 @@ impl Capture {
             revision: 0,
             previous: String::new(),
             pinned: false,
-            cursor: None,
+            cursor,
+            inherited,
             events: Vec::new(),
             bytes: 0,
             more: false,
-            first_ts: None,
-            last_ts: None,
         };
         if let Some((note, last)) = Self::read_current(store, &capture.id)? {
             capture.cursor = Some(last.into());
@@ -310,6 +347,38 @@ impl Capture {
         self.cursor.is_some()
     }
 
+    /// Impressão da chave lógica da sessão.
+    pub fn key(&self) -> &str {
+        &self.key_hash
+    }
+
+    /// A última posição resumida, enquanto ainda é procurada.
+    pub fn cursor(&self) -> Option<&str> {
+        self.cursor.as_ref().map(|cursor| cursor.original.as_str())
+    }
+
+    /// Eventos no lote.
+    pub fn count(&self) -> usize {
+        self.events.len()
+    }
+
+    /// A posição que o lote deixa resumida quando é gravado.
+    pub fn last(&self) -> Option<&str> {
+        self.events.last().map(|event| event.id.as_str())
+    }
+
+    /// Os `count` primeiros eventos do lote.
+    pub fn keep(&self, count: usize) -> Kept {
+        Kept(self.events.iter().take(count).cloned().collect())
+    }
+
+    /// Continua um lote cuja leitura parou depois da posição já resumida.
+    pub fn restore(&mut self, kept: Kept) {
+        self.cursor = None;
+        self.bytes = kept.0.iter().map(|event| event.text.len()).sum();
+        self.events = kept.0;
+    }
+
     /// Mantém apenas o próximo lote em memória, mesmo ao reler um transcript longo.
     pub fn observe(&mut self, id: &str, role: Role, text: &str) {
         let source = id;
@@ -348,6 +417,7 @@ impl Capture {
                 text: part.to_owned(),
                 id: event_id,
                 source: format!("{source}#{start}"),
+                ts: None,
             });
         }
     }
@@ -356,11 +426,8 @@ impl Capture {
     pub fn observe_at(&mut self, id: &str, role: Role, text: &str, ts: f64) {
         let before = self.events.len();
         self.observe(id, role, text);
-        if self.events.len() > before && ts.is_finite() {
-            if self.first_ts.is_none() {
-                self.first_ts = Some(ts);
-            }
-            self.last_ts = Some(ts);
+        for event in &mut self.events[before..] {
+            event.ts = Some(ts).filter(|ts| ts.is_finite());
         }
     }
 
@@ -525,6 +592,7 @@ impl Capture {
         let path = self.skipped_path(dir)?;
         let data = SkippedCursor {
             since,
+            after: self.inherited.clone(),
             cursor: Evidence {
                 provider: provider.into(),
                 conversation: conversation.into(),
@@ -546,7 +614,8 @@ impl Capture {
     /// # Errors
     /// Marcador ilegível bloqueia em vez de reenviar o lote já descartado.
     pub fn resume_skipped(&mut self, dir: &Path, since: u64) -> Result<(), Error> {
-        if self.cursor.is_some() || (self.revision > 0 && self.conversation.is_none()) {
+        // O cursor herdado de um resumo apagado ainda anda pelos descartes feitos depois dele.
+        if (self.cursor.is_some() && self.inherited.is_none()) || (self.revision > 0 && self.conversation.is_none()) {
             return Ok(());
         }
         let bytes = match std::fs::read(self.skipped_path(dir)?) {
@@ -563,7 +632,7 @@ impl Capture {
         {
             return Ok(());
         }
-        if skipped.since == since {
+        if skipped.since == since && (self.cursor.is_none() || skipped.after == self.inherited) {
             self.cursor = Some(skipped.cursor.into());
         }
         Ok(())
@@ -738,12 +807,33 @@ impl Capture {
         Ok(CommitOutcome::Saved)
     }
 
+    /// Onde parou o resumo excluído mais novo desta conversa, se ele já estava arquivado ou parado há [IDLE_DAYS] quando saiu. O
+    /// que a pessoa apagou continua sem recaptura.
+    fn idle_since(store: &Store, gone: &[(bool, String)]) -> Result<Option<Evidence>, Error> {
+        let mut last: Option<crate::store::Note> = None;
+        for (_, id) in gone {
+            let newest = store.deleted_history(id)?.notes.into_iter().next();
+            if newest.as_ref().is_some_and(|note| last.as_ref().is_none_or(|l| note.updated_at > l.updated_at)) {
+                last = newest;
+            }
+        }
+        let Some(last) = last else { return Ok(None) };
+        if store.deleted_by_person(&last.id)? {
+            return Ok(None);
+        }
+        let gone_at = store.deleted_at(&last.id)?;
+        Ok(Some(last)
+            .filter(|note| note.validity != Validity::Current || gone_at.is_some_and(|at| !in_use_at(note, at)))
+            .and_then(|note| serde_json::from_str(note.evidence.as_deref()?).ok()))
+    }
+
+    /// O arquivado também vale: a conversa retomada antes de ele ser apagado volta a escrever nele.
     fn read_current(
         store: &Store,
         id: &str,
     ) -> Result<Option<(crate::store::Note, Evidence)>, Error> {
         match store.get(id) {
-            Ok(note) if note.kind == Kind::Summary && note.validity == Validity::Current => {
+            Ok(note) if note.kind == Kind::Summary && matches!(note.validity, Validity::Current | Validity::Superseded) => {
                 let evidence: Evidence =
                     serde_json::from_str(note.evidence.as_deref().ok_or(Error::Conflict)?)
                         .map_err(|_| Error::Conflict)?;
@@ -890,6 +980,14 @@ fn write_entries(
         if shown.is_none() {
             for _ in 0..SUFFIX_ATTEMPTS {
                 match store.get(&entry_id) {
+                    // Saiu pelo Sonho, que junta e eleva: o que a conversa ensina de novo ainda entra. A que a pessoa
+                    // apagou continua sem voltar.
+                    Err(Error::NotFound) if store.is_deleted(&entry_id)? && !store.deleted_by_person(&entry_id)? => {
+                        // O mesmo sufixo de quando ela estava arquivada: o tema segue numa nota só.
+                        let revision = store.deleted_revision(&entry_id)?.unwrap_or_default();
+                        let suffix = fingerprint(format!("{entry_id}:{revision}").as_bytes());
+                        entry_id = slug_id(asked, &slug, Some(&suffix[..8]));
+                    }
                     Ok(existing) if existing.validity != Validity::Current => {
                         let suffix = fingerprint(format!("{entry_id}:{}", existing.revision).as_bytes());
                         entry_id = slug_id(asked, &slug, Some(&suffix[..8]));

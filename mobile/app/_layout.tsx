@@ -1,7 +1,7 @@
 import 'react-native-url-polyfill/auto';
 import '../src/theme/unistyles';
 import { Component, Suspense, lazy, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { AppState, Dimensions, Platform, type AppStateStatus } from 'react-native';
+import { AppState, Dimensions, Platform, View, type AppStateStatus } from 'react-native';
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider, useGlobalSearchParams, usePathname, useRouter, useSegments } from 'expo-router';
 import { useUnistyles } from 'react-native-unistyles';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
@@ -24,8 +24,9 @@ import * as m from '@hangar/core/src/paraglide/messages';
 import { installNotificationHandler, pushRegistrationKey, registerExpoPush, retryExpoPushIfDenied, useNotificationNavigation } from '../src/features/push/expoPush';
 import { reportPushError } from '../src/features/push/reportPushError';
 import { getLocale } from '@hangar/core/src/paraglide/runtime';
-import { autoReportUnanswered, registrarDiag, telemetryUnanswered } from '@hangar/core';
+import { autoReportUnanswered, ownUpdatableServers, registrarDiag, telemetryUnanswered } from '@hangar/core';
 import { askAutoReport, askTelemetry } from '../src/features/machines/startupQuestions';
+import { askMainMachine, retryMainMachine, useMainMachine } from '../src/features/mainMachine/store';
 import { dropLegacyPendingNews, loadArrivedNews, whatsNewHref } from '../src/features/updates/pending';
 import { configureVideoCache } from '../src/features/attachments/videoCache';
 import { trackStateSince } from '../src/features/sessions/rowParts';
@@ -33,8 +34,10 @@ import { useNightWatch } from '../src/features/night/useNightWatch';
 import { AiConsentHost } from '../src/features/aiConsent/AiConsentSheet';
 import { createForegroundReturnTracker } from '../src/net/foregroundTracker';
 import { holdDiagUploads } from '../src/net/diagHold';
+import { trimMemoryOnBackground } from '../src/net/memoryTrim';
 import { scheduleAfterFirstSessions } from '../src/net/startupDeferral';
 import { WorkingMarkPaused } from '../src/ui/WorkingMark';
+import { screenRemoved } from '../src/net/uiRuntime';
 
 const DeferredOverlays = lazy(() => import('../src/features/layout/DeferredOverlays'));
 
@@ -68,7 +71,7 @@ export default function Layout() {
   const router = useRouter();
   const segments = useSegments();
   // Instalar e Ajuda abrem também no meio do cadastro, antes de existir máquina.
-  const withoutServer = segments[0] === 'login' || segments[0] === 'connect' || segments[0] === 'convite' || segments[0] === 'importar'
+  const withoutServer = segments[0] === 'login' || segments[0] === 'connect' || segments[0] === 'connect-login' || segments[0] === 'convite' || segments[0] === 'importar'
     || segments[0] === 'install' || segments[0] === 'help';
   const pathname = usePathname();
   const params = useGlobalSearchParams<{ server?: string | string[]; name?: string | string[] }>();
@@ -179,6 +182,7 @@ export default function Layout() {
         setChatsForeground(false);
         setQueueDeliveryForeground(false);
         useSessions.getState().setForeground(false);
+        void trimMemoryOnBackground();
       } else if (returnedFromBackground) {
         holdDiagUploads();
         setAppForeground(true);
@@ -203,6 +207,16 @@ export default function Layout() {
     });
   }, [ready, withoutServer, startupDeferredReady]);
 
+  // A máquina principal vem antes das novidades e das perguntas. Máquina que entra depois recebe a escolha, ou abre a pergunta.
+  const ownMachines = ownUpdatableServers(servers).map((s) => s.id).join('|');
+  const choosingMain = useMainMachine((s) => s.asking || s.deciding !== null);
+  const mainChecked = useMainMachine((s) => s.checked);
+  const mainMachine = useRef<Promise<void>>(Promise.resolve());
+  useEffect(() => {
+    if (!ready || withoutServer || !startupDeferredReady) return;
+    mainMachine.current = askMainMachine();
+  }, [ready, withoutServer, startupDeferredReady, ownMachines]);
+
   // O que chegou ao servidor ativo, inclusive pela atualização automática: após a primeira lista e no retorno real do fundo.
   useEffect(() => {
     if (!ready || withoutServer || !startupDeferredReady) return;
@@ -213,10 +227,13 @@ export default function Layout() {
       const server = list.find((s) => s.id === activeId);
       if (server) void loadArrivedNews(server).then((show) => { if (show && alive) router.push(whatsNewHref(server.id)); });
     };
-    check();
+    const checkAfterMain = () => { void mainMachine.current.then(() => { if (alive) check(); }); };
+    checkAfterMain();
     const tracker = createForegroundReturnTracker(AppState.currentState ?? 'active');
     const subscription = AppState.addEventListener('change', (state) => {
-      if (tracker.onChange(state).returnedFromBackground) check();
+      if (!tracker.onChange(state).returnedFromBackground) return;
+      mainMachine.current = retryMainMachine();
+      checkAfterMain();
     });
     return () => { alive = false; subscription.remove(); };
   }, [ready, withoutServer, startupDeferredReady]);
@@ -231,9 +248,10 @@ export default function Layout() {
   useEffect(() => {
     if (!ready || withoutServer || !startupDeferredReady || autoReportAsked.current) return;
     autoReportAsked.current = true;
-    const currentServers = useServers.getState().servers;
-    const telemetryPending = telemetryUnanswered(currentServers);
     void (async () => {
+      await mainMachine.current;
+      const currentServers = useServers.getState().servers;
+      const telemetryPending = telemetryUnanswered(currentServers);
       const report = await autoReportUnanswered(currentServers);
       if (report.length) await askAutoReport(report);
       const telemetry = await telemetryPending;
@@ -286,10 +304,13 @@ export default function Layout() {
     <WorkingMarkPaused.Provider value={!appForeground}>
     <KeyboardProvider>
       <TabletTextScaleSync />
-      <GestureHandlerRootView style={{ flex: 1 }}>
+      {/* Entre uma tela sair e a outra ser desenhada aparece o que está atrás: sem cor, era o cinza do sistema. */}
+      <GestureHandlerRootView style={{ flex: 1, backgroundColor: windowColor }}>
+        {/* Com a pergunta por cima, o leitor de tela não entra no que ela cobre. `collapsable`: sem view própria sempre, as telas trocariam de pai ao abrir a pergunta. */}
+        <View collapsable={false} style={{ flex: 1 }} accessibilityElementsHidden={choosingMain} importantForAccessibility={choosingMain ? 'no-hide-descendants' : 'auto'}>
         <TabletShell active={tablet && !withoutServer} selected={selected}>
         <ThemeProvider value={windowTheme}>
-        <Stack screenOptions={{ headerShown: false }}>
+        <Stack screenOptions={{ headerShown: false }} screenListeners={{ beforeRemove: screenRemoved }}>
           {/* Android: o formSheet sobe a folha com o teclado (o KeyboardAvoidingView compensava de novo)
               e retém os eventos de animação do teclado, e aí a folha de Opções nunca abria. */}
           <Stack.Screen
@@ -333,6 +354,7 @@ export default function Layout() {
         </Stack>
         </ThemeProvider>
         </TabletShell>
+        </View>
         {/* Fora dos overlays adiados: o primeiro envio pode sair antes deles montarem, e sem a folha ele é recusado. */}
         <OverlayBoundary>
           <AiConsentHost />
@@ -340,7 +362,7 @@ export default function Layout() {
         {overlaysReady ? (
           <OverlayBoundary>
             <Suspense fallback={null}>
-              <DeferredOverlays tourEnabled={!withoutServer} />
+              <DeferredOverlays tourEnabled={!withoutServer && mainChecked && !choosingMain} />
             </Suspense>
           </OverlayBoundary>
         ) : null}

@@ -16,6 +16,10 @@ const harness = vi.hoisted(() => ({
   navigate: null as ((destination: LiveVoiceDestination) => void) | null,
   sheetRenders: 0,
   focused: true,
+  routeBase: null as string | null,
+}));
+vi.mock('../../net/routeBase', () => ({
+  useRouteBase: (server: { baseUrl?: string } | null | undefined) => harness.routeBase ?? server?.baseUrl ?? '',
 }));
 vi.mock('expo-router', () => {
   const router = { replace: harness.replace, push: harness.push };
@@ -213,4 +217,22 @@ test('botão da conversa usa A com B ativo; falha de settings continua visível 
   });
   expect(button(container, 'open-call')).toBeNull();
   expect(harness.loadSettings).not.toHaveBeenCalled();
+});
+
+test('recarrega settings quando a rota ativa muda (ex.: externa → rede local)', async () => {
+  harness.routeBase = a.baseUrl;
+  try {
+    act(() => useLiveVoice.setState({ settingsByServer: { [a.id]: { server: a, view: { ...idle().settings, error: 'tls_error' } } } }));
+    const { root } = await mount(<LiveVoiceChatButton serverId={a.id} name="session-a" />);
+    expect(harness.loadSettings).toHaveBeenCalledTimes(1);
+    expect(harness.loadSettings).toHaveBeenCalledWith(a);
+    harness.loadSettings.mockClear();
+
+    harness.routeBase = 'http://192.168.1.5:8765';
+    await act(async () => root.render(<LiveVoiceChatButton serverId={a.id} name="session-a" />));
+    expect(harness.loadSettings).toHaveBeenCalledTimes(1);
+    expect(harness.loadSettings).toHaveBeenCalledWith(a);
+  } finally {
+    harness.routeBase = null;
+  }
 });

@@ -164,6 +164,10 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   sem processo próprio nem cano. Por isso o vínculo é sempre sem terminal (`locate.rs`), abrir ou fechar o terminal
   não toca na conversa, e o `headless` da linha só diz se há pane. O pane roda `opencode --session <id>` e só abre
   depois da conversa pronta: com id desconhecido o OpenCode criaria outra.
+  O id da conversa nova é sempre o que o OpenCode escolhe (`create_conversation`, na abertura e na troca de agente), nunca um
+  gerado aqui: com id de outro formato, o servidor dele recusa o modelo grátis como limite esgotado. A exceção é a conversa que
+  sumiu antes da primeira mensagem: ela é recriada com o id já gravado no arquivo da sessão. Ver
+  [O id da conversa é do OpenCode](#o-id-da-conversa-é-do-opencode-27122026).
   O serviço sobe só por quem precisa (abrir a sessão, mensagem na fila, troca de modelo ou de modo, lista de modelos, conectar provedor),
   fora do cgroup do servidor, sem variável de sessão e sem os segredos do servidor, que chegariam às ferramentas; o que nasceu dentro de uma sessão é recusado
   (`opencode_service_in_session`). O chat lê um espelho no formato do Claude
@@ -215,6 +219,13 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   **A tela Custos lê o espelho** (`hangar-costs/simple.rs`), que leva o `cost` de cada resposta e de cada compactação. Ele vale
   no lugar da tabela quando é maior que zero, ou zero no provedor `opencode`; nos outros casos o custo sai dos tokens.
   Ver [Custos do OpenCode](#custos-do-opencode-24122026).
+  **O MCP `hangar` e o Computer Use chegam ao OpenCode pelo `mcp-register` e pelo registro do hcu**, que
+  gravam `mcp.servers` no `opencode.json(c)` global (`hangar-mcp-stdio` para o `hangar`, binário do hcu para
+  o Computer Use). O OpenCode usa um serviço só para todas as sessões: a identidade de cada chamada vem do
+  `_meta["ai.opencode/sessionID"]` do `tools/call`, casado com o sidecar do Hangar (ou com o espelho do
+  subagente). **O raciocínio do OpenCode entra na saída das estatísticas**, como no `output_tokens` do Claude;
+  o espelho guarda `output_tokens` sem ele e `thinking_tokens` à parte, e só o OpenCode precisa da soma.
+  Ver [MCP e estatísticas do OpenCode](#mcp-e-estatísticas-do-opencode-27122026).
 
 - **Troca entre agentes usa contexto portável nos cinco harnesses; trocar só a conta no mesmo agente mantém a conversa nativa.**
   As origens dos cinco harnesses (`Claude`, `Antigravity`, `Codex`, `Kimi` e `OpenCode`) são normalizadas pelo
@@ -278,7 +289,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   remoções do Hangar e o repositório que ainda lista a worktree (`main_of_missing`). Por último, só para a
   pasta no formato `<pasta de worktrees>/<repo>/<nome>`, vale o único repositório de mesmo nome que as outras
   sessões usam e que resolve a `base` gravada da worktree. Dois de mesmo nome, ou nenhum, dão
-  `launch_cwd_missing`, definitiva. Ver
+  `launch_cwd_missing`, definitiva. A worktree criada à mão tem a origem em `cwd_origin` do registro, gravada só
+  quando o repositório principal a lista. A sessão de convidado só sobe numa origem dentro da pasta dele. Ver
   [worktree apagada](#sessão-sem-terminal-com-a-worktree-apagada-04122026).
 - **O acordar não abre o Claude numa conta sem login, e a subida que não confirma guarda o que a tela dizia.**
   O acordar (`ParkWake`) confere o login no disco (`LoginFacts::needs_login`): acabado, nada abre e a sessão
@@ -581,9 +593,14 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 - **Integração nativa do Codex: o Codex converte e o servidor decide quando, ao fundo.** A manutenção
   (`codex_setup/maintenance.rs`) roda com o servidor pronto, de hora em hora e depois de uma abertura
   (nunca a menos de 10 min da anterior): catálogos, integração da padrão e herança das adicionais,
-  nessa ordem. Só em conta já preparada; com turno em andamento espera até 6 h. Integração e herança
+  nessa ordem. Só em conta já preparada; com turno em andamento espera até 6 h, e a padrão espera também os turnos das contas por
+  atalho, que não têm catálogo próprio a conferir. Integração e herança
   obedecem a `sync_enabled()`; os catálogos, não. O botão Reconciliar força. Fonte inválida nunca
-  significa remoção. Enquanto ela roda, a conta mostra o resultado anterior, e login, saída e
+  significa remoção: com algo ilegível na origem, a herança só remove o que sumiu dela de fato, fora do caminho ilegível, e
+  o `hooks.json` ou o TOML de agente que ficou na versão anterior segura o que ele chama.
+  Catálogo cuja cópia passa dos 30 s fixos do Codex espera 24 h, e os outros seguem de hora em hora. Cada rodada grava
+  `codex_maintenance_round` com a duração, e cada falha de hook, `codex_hook_failed` sem o texto. Ver
+  [sobras da cópia](#sobras-da-cópia-entre-contas-codex-28122026). Enquanto ela roda, a conta mostra o resultado anterior, e login, saída e
   exclusão esperam até 20 s pela guarda em vez de recusar. Catálogo e escolha de hooks moram no
   `hangar-codex-account-sync` (`marketplaces`, `personal_hooks`). Ver [integração sem espera](#integração-do-codex-sem-espera-02122026).
 - **Hook pessoal do Claude só vai ao Codex quando a pessoa o liga, um a um**
@@ -759,13 +776,37 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `~/.hangar/claude-headless/`, Codex em `~/.hangar/codex-sessions/`; tmux só identifica sessões com
   terminal. Rename e `/clear` preservam a chave; `HANGAR_CANO_KEY` cobre sessões Codex já abertas
   antes dessa identidade comum.
+- **Sessão Codex sobe com `features.tool_suggest=false`**, com e sem terminal, salvo escolha escrita no `config.toml` da
+  conta: a sugestão de plugin relê o catálogo remoto inteiro antes de cada pedido ao modelo. Na bancada, só a limpa fica
+  sem ela. Ver [a entrada](#sugestão-de-plugins-do-codex-desligada-28122026).
+- **Em conta preparada, o app-server da sessão não atualiza os catálogos Git**: a subida passa cada um como `local`, apontando para a
+  cópia já baixada, e quem atualiza é a manutenção ao fundo. O `openai-bundled` vai com a pasta da própria conta. Vale com e sem terminal, menos na bancada limpa. Ver
+  [a entrada](#catálogo-git-lido-da-cópia-local-na-subida-do-codex-28122026).
 - **Contas Codex adicionais têm `CODEX_HOME` próprio**; a identidade é `credential_id=codex:<home>`,
   nunca a chave. Sem migração, rotação ou troca automática por cota.
-- **Só o primeiro preparo de uma conta Codex segura a abertura**, com e sem terminal: sem
-  `.hangar-prepared-v1`, falha (`error`) ou prazo vencido recusam antes de criar a sessão. Com a marca,
-  a sessão abre com o estado gravado, mesmo `partial`, `error` ou com preparo em andamento, e o novo
-  preparo segue ao fundo; só um preparo que terminou bem ou parcial troca a marca, e falha não a apaga.
-  As pendências do `partial` saem em `avisos` e no pane; o `error` anterior, só no log. A confiança do novo `cwd` é local, em toda conta, sem o
+- **No Linux, a conta Codex adicional usa a configuração da padrão por atalho, sem cópia** (`hangar-codex-account-sync/links.rs`):
+  `config.toml` e perfis, hooks, `AGENTS.md`, catálogos, cada skill e o cache de cada catálogo. Trocar o modelo numa troca em
+  todas; skill nova da padrão chega na passada seguinte, e a criada na adicional fica só nela, até a padrão ter outra
+  com o mesmo nome, que vence. Login, conversas, bancos,
+  `skills/.system` e plugins remotos continuam da conta. Nunca vira atalho o `plugins/cache` inteiro, a
+  pasta de versão do plugin nem o `SKILL.md`. A pasta `agents` também não: os agentes da padrão são copiados para ela, e o que a
+  conta mudou fica como está. Pasta da conta só dá lugar ao atalho com ela sem processo (arquivo troca na hora), e o que havia fica em
+  `<conta>/.hangar-before-links/<n>/`. Continua na cópia a conta em que ela ou a padrão tem `cli_auth_credentials_store` diferente de `file`,
+  `model_provider` de outro provedor, `openai_base_url`, `chatgpt_base_url`, `forced_login_method`, `forced_chatgpt_workspace_id` ou
+  `sqlite_home`. Quem grava em arquivo da conta
+  grava no alvo (`hangar_core::fs::through_links`): trocar o atalho por arquivo separaria as contas. No Windows e no macOS vale a cópia. Ver
+  [a entrada](#conta-codex-por-atalho-28122026).
+- **Sessão aberta sem arquivo de conversa responde histórico vazio e mantém a conexão ao vivo, nunca 404** (Pi, omp, Kimi,
+  Antigravity e Codex): o app não tenta de novo depois de um 404. Agente novo que cria o arquivo depois de abrir entra em
+  `Binding::awaits_transcript`. Ver [a entrada](#codex-aberto-antes-do-arquivo-da-conversa-28122026).
+- **O preparo de uma conta Codex nunca segura nem recusa a abertura**, com e sem terminal, nem na primeira vez da
+  conta: a sessão abre com o que a conta já tem, com o preparo parado, em andamento, `partial` ou `error`, e com o
+  servidor fora no lançador do terminal. A abertura só o pede, e ele roda ao fundo. Recusa só a conta em login, saída ou
+  exclusão (`account_busy`) ou que não existe mais, e a sessão isolada da bancada em conta sem a marca. A marca `.hangar-prepared-v1` diz
+  que um preparo já terminou bem ou parcial; falha não a apaga. Pendências do `partial`, e qualquer estado antes da
+  primeira marca, saem em `avisos` e no pane; o `error` de conta já marcada, só no log. A falha do preparo grava
+  `codex_account_prepare_failed` com o motivo. Ver
+  [a entrada](#o-primeiro-preparo-do-codex-não-segura-a-abertura-27122026). A confiança do novo `cwd` é local, em toda conta, sem o
   portão do preparo nem a `.hangar-integracao.lock`. O parcial é reaproveitado por 5 minutos. Ver [a entrada](#preparo-parcial-abre-a-sessão-31102026). O runtime do ECC é conferido antes
   de registrar a conta pronta, com dependências de produção sem scripts de instalação ou links de
   binários. O passo de máquina `2026-10-29-codex-preparo-unico` repara as instalações anteriores uma
@@ -792,10 +833,18 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   Onde existe `AGENTS.md` de verdade, ele deixa de ser lido.
 - **A ponte de skills é a ÚNICA dona das pastas de ponte**, é stdlib-only, e só mexe em symlink
   cujo alvo está numa fonte conhecida. Config alheia é conferida, nunca editada.
+- **A sincronização de skills do Codex nunca carrega uma skill inteira na memória nem lê disco na thread do runtime.** A
+  comparação entre `~/.claude/skills` e `~/.agents/skills` para no mais barato: mesma pasta depois dos links, nomes,
+  tamanhos e só então o conteúdo, em pedaços, até a primeira diferença. `node_modules`, `.git` e as outras `HEAVY_DIRS`
+  ficam fora da comparação e da assinatura da fase; a cópia leva `node_modules`, sem `node_modules/.cache`.
+  [Motivo](#skill-gigante-travava-o-servidor-27122026).
 - **A versão das skills de um plugin é a registrada em `installed_plugins.json`.** Kimi,
   Antigravity, Pi e a ponte do Codex usam os `installPath` do registro do Claude, sem ordenar
   nomes de pastas do cache. Registro ilegível interrompe a descoberta e preserva os espelhos.
   Ver [seleção da versão instalada](#skills-seguem-a-versão-instalada-28112026).
+- **Plugin desligado no Claude não entra nas pontes, mesmo instalado.** Vale o `enabledPlugins` do `settings.json` principal, também
+  para as skills da pasta da loja. Sem a lista, vale o que está instalado; ilegível, nada muda.
+  [Motivo](#plugin-desligado-sai-das-pontes-27122026).
 - **Com a cópia do pmedico feita pelo PPC no cliente, a ponte do Antigravity e a do Kimi não ligam as
   skills que a cópia já traz.** A marca é `.pmedico-copia.json` em `~/.gemini/config/plugins/pmedico`
   e em `~/.kimi-code/plugins/managed/pmedico`; o filtro é pelo nome das pastas de `skills/` da cópia.
@@ -828,8 +877,10 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 - **"Na conversa" entra no turno sem cortá-lo, só onde o turno é do processo.** O `/input` com
   `"delivery":"conversation"` (nunca junto de `steer:true` nem do Jev: 422) grava a linha com a marca
   `conversation` (`AppendConversation`) e, com turno, a orienta sem `now`: no Claude sem terminal a CLI
-  a guarda até a pausa entre ferramentas; no Codex, com e sem terminal, vai pelo `turn/steer`. No
-  Claude com terminal (o Orientar ali é `ctrl+x ctrl+s`, que corta), em Pi, omp e Kimi e em comando
+  a guarda até a pausa entre ferramentas; no Codex, com e sem terminal, vai pelo `turn/steer`; no
+  OpenCode, pelo prompt com `"delivery":"steer"`, que também entra no turno em curso sem cortar o
+  trabalho (o cliente já tratava OpenCode assim, mas o caminho do servidor o mandava para a fila).
+  No Claude com terminal (o Orientar ali é `ctrl+x ctrl+s`, que corta), em Pi, omp e Kimi e em comando
   de barra, o pedido vira a fila comum, sem marca, e a resposta diz `conversation: false`. Com
   `/goal`, `/plan`, `/pwd` e `/cwd` do Codex, a resposta também diz `conversation: false` e o controle
   é executado sem criar uma entrada na fila. O eco `isReplay` confirma a linha marcada que abriu o turno (sessão parada), como qualquer entrada; a
@@ -851,6 +902,14 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   quando a conta não define nenhum: campo nulo virava flag ausente, e a sessão nascia no que a
   máquina tivesse. **Em plano, sessão cuja base é bypass não pergunta por ferramenta** — só o
   `ExitPlanMode`, que é o cartão do plano. Quem nasce no plano grava a base.
+- **Em bypass, o Claude sem terminal não para num cartão de ferramenta** (28/12/2026). A CLI tem travas que perguntam mesmo assim, quando
+  não sabe o que será apagado: `cd` antes do `rm` com curinga, variável que pode estar vazia, comando que ela não terminou de analisar.
+  Esse pedido (`decision_reason_type: safetyCheck`) o motor nega com o `decision_reason`, que já diz como reescrever
+  (`settle_in_bypass`), também em plano com base em bypass; o mesmo comando do mesmo agente, de novo no turno, volta outra vez, com a
+  mensagem que manda tentar outro caminho (sem sugerir script gravado em arquivo, que contornaria a trava) ou seguir sem ele. Até 29/12/2026 a repetição virava cartão, e a sessão parava até alguém ver. Os outros
+  pedidos ele permite. Cada resposta deixa uma linha na conversa; pergunta do agente e `ExitPlanMode` continuam da pessoa. Liberar tudo
+  foi descartado: perdia a proteção contra o `rm` com variável vazia. Na reconexão vale o modo gravado, não o do `init` guardado pelo
+  cano, que é do começo do turno e liberaria comando de quem já saiu do bypass. No terminal, a trava segue como a CLI a mostra.
 - **Codex sem terminal: `thread/start` leva o modelo, o esforço não** — não existe campo pra ele
   ali. Sem um `thread/settings/update` depois, o nível escolhido some no `model_reasoning_effort`
   do `config.toml`.
@@ -943,6 +1002,11 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   confirmada identificam um alias (o mesmo pacote tem nome diferente em cada manifesto);
   associar só pelo nome deixa o plugin antigo executando. Hook de arquivo em subpasta preserva
   o caminho relativo inteiro — homônimo na raiz não o substitui.
+- **A sincronização lista os plugins do Codex por catálogo (`plugin list --marketplace=<nome> --json`), nunca a lista
+  inteira.** A inteira baixa antes o catálogo remoto, que a sincronização não usa, e um catálogo quebrado derruba a
+  resposta de todos. Entram só os catálogos do `config.toml` com a origem de um plugin desejado; o que o CLI recusa fica de
+  fora e os outros seguem, com o nome que o registro guarda para os plugins dele, e todos recusados é falha. A preparação da conta adicional precisa dos plugins remotos: usa a
+  lista inteira, com prazo maior. Ver [medição](#lista-de-plugins-do-codex-por-catálogo-27122026).
 - **A conta Codex padrão vence na origem do catálogo da adicional**: `marketplace remove` e `add`
   nativos, com `config.toml` e catálogo copiados antes e devolvidos se o `add` falhar. Não troca quando
   um plugin só da adicional não existe na origem nova, nem catálogo embutido ou plugin remoto. O
@@ -1702,7 +1766,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `bench_env: "user_no_memory"` é o ambiente do usuário (`user`: settings, plugins, MCP, skills, instruções globais)
   só sem a memória de conversas antigas. Claude: `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` e sem `HANGAR_MEMORY_BETA` (a
   memória privada do Hangar põe na conversa o resumo das notas na partida e as lembranças a cada turno, pelos hooks).
-  Codex: as `-c` do usuário (o 1M de contexto do Hangar) mais `features.memories=false` e
+  Codex: as `-c` do usuário (o 1M de contexto do Hangar e a sugestão de plugins desligada) mais `features.memories=false` e
   `features.external_agent_memory_import=false`, sem os hooks de lembrança da memória do Hangar no `thread/start`, e
   fora do app-server compartilhado como o limpo (as `-c` são do processo; `pool_launch_env` recusa com o mesmo
   `launch_bench_clean_pool`). Em toda sessão da bancada, `user` inclusive, a memória do Hangar recusa a sessão
@@ -1756,7 +1820,8 @@ banco dele.
   (RSS). A TUI sem servidor próprio usa o serviço da máquina, então chat e terminal na mesma conversa já saem de graça:
   mensagem mandada pela API apareceu na TUI e a digitada na TUI chegou pelos eventos.
 - **A linha 1 não serve.** A 1.19.6 não tem o serviço nem estas rotas, e a 2 converte o banco dela na primeira subida.
-- **Ids próprios.** `POST /api/session` e `/prompt` aceitam o id de quem chama, e repetir devolve o original.
+- **Ids próprios.** `POST /api/session` e `/prompt` aceitam o id de quem chama, e repetir devolve o original. O da conversa
+  deixou de ser escolhido pelo Hangar ([motivo](#o-id-da-conversa-é-do-opencode-27122026)); o da mensagem continua.
   `opencode --session <id>` com id que não existe cria uma conversa nova.
 - **O serviço herda quem o subiu.** `opencode service start` nasce no cgroup e com o ambiente de quem chamou: dentro de
   um pane, morreria com ele e agiria como aquela sessão. `service stop` e `start` voltam na mesma porta.
@@ -1770,8 +1835,8 @@ banco dele.
 - **Modelos.** Numa pasta que o serviço ainda não abriu, `GET /api/model` responde lista vazia e só depois a lista
   (10 modelos no laboratório); por isso a leitura repete por até 10 s. Cada item traz `settings.apiKey`.
 - **Fica de fora:** custo, cota, troca por limite, transferência entre agentes e entre máquinas, bancada, orquestração,
-  o MCP `hangar` dentro do OpenCode, `/clear` e os comandos de barra dele pelo chat, conversa que não nasceu no Hangar e
-  a troca de conversa dentro da TUI (`/new`), que o chat não acompanha. O terminal não reabre sozinho depois de reiniciar
+  `/clear` e os comandos de barra dele pelo chat, conversa que não nasceu no Hangar e a troca de conversa dentro da
+  TUI (`/new`), que o chat não acompanha. O terminal não reabre sozinho depois de reiniciar
   a máquina; a conversa volta no chat.
 - **Sem prova:** Windows e macOS, e o caminho inteiro com o servidor do Hangar no ar. As provas acima são da API, com o
   provedor falso.
@@ -1794,6 +1859,22 @@ banco dele.
   pergunta não volta em nenhuma conversa. O formulário seguinte a `choose` tem o mesmo `kind` e o campo `provider`: esse fica com a pessoa.
 - **Sem prova:** nada foi rodado com o OpenCode no ar, e o formato não foi conferido nas versões anteriores à
   2.6.7; formato diferente cai no cartão de sempre.
+
+## O id da conversa é do OpenCode (27/12/2026)
+
+- **O sintoma:** num computador recém-formatado, sem chave nenhuma, todo modelo grátis respondia "Free usage limit reached" pelo
+  Hangar e funcionava no OpenCode aberto direto.
+- **A causa:** o Hangar criava a conversa com `ses_` e 32 dígitos hexadecimais. O OpenCode manda o id ao servidor dele
+  (`x-opencode-session`), e o servidor devolve 429 `FreeUsageLimitError` para o modelo grátis quando o formato não é o dele.
+- **A medição:** OpenCode 2.6.7 com HOME próprio e sem chave, `opencode/deepseek-v4.1-flash-free`, sete conversas seguidas pela
+  API no mesmo serviço. Id criado pelo OpenCode: 4 de 4 responderam, uma delas com o id de mensagem do Hangar. Id de
+  conversa do Hangar: 3 de 3 com o 429. O mesmo 429 saiu numa sessão aberta pelo Hangar em outra máquina.
+- **O que mudou:** a abertura sobe o serviço e cria a conversa antes de gravar o arquivo da sessão, então serviço que não sobe recusa a
+  abertura com o motivo, em vez de abrir uma sessão com problema. Na troca de agente a conversa nasce antes de parar a origem.
+  Abertura ou troca que falha depois disso deixa uma conversa vazia no OpenCode.
+- **As antigas ficam como estão:** o id não muda depois de criado, então a conversa aberta antes disso continua sem modelo grátis.
+- **Chave vencida é outro erro:** com uma chave do próprio OpenCode guardada, ele a usa também no grátis, e vencida dá 401. Chave de
+  outro provedor não interfere.
 
 ## Provedores do OpenCode em Contas (24/12/2026)
 
@@ -1920,6 +2001,46 @@ A tela Custos não lia nada do OpenCode. Lido no código dele, 2.0.18 e 2.6.7; n
 - **Grátis se reconhece por `free_tokens`**, os tokens de custo conhecido e igual a zero que o servidor manda em cada grupo, combinação e
   sessão. A tarifa zero por nome de modelo não servia: o mesmo nome pode ser grátis no `opencode` e pago ou sem preço noutro provedor, e
   provedor, projeto e dia não têm modelo. Custo zero com token além desses é "sem preço" e aparece como traço.
+
+## MCP e estatísticas do OpenCode (27/12/2026)
+
+- **O MCP `hangar` no OpenCode é local, pelo `hangar-mcp-stdio`**, como no Antigravity; o `mcp-register` grava
+  `mcp.servers.hangar` no `opencode.json(c)` global e preserva os outros servidores e escolhas da pessoa. O
+  `opencode.jsonc` aceita vírgula sobrando; arquivo com comentários é deixado como está, com linha `erro:` e o
+  JSON pronto para colar em `mcp.servers`, para não apagá-los — o `mcp-register` sai 0 e o instalador conta a
+  pendência (saída 3), sem travar a atualização. Todo erro do OpenCode (comentários, arquivo inválido, trava
+  ocupada, pasta sem escrita) fica nessa pendência e não segura os outros agentes: o registro do hcu grava o
+  Claude primeiro e trata o OpenCode à parte, com trava própria, devolvendo o erro no fim (o campo `written` lista o
+  que já entrou). Comentários devolvem `erro_computer_control_opencode_comments` com a entrada pronta (segredos
+  e variáveis da pessoa mascarados com `***`, caminhos e modelos visíveis, e aviso para trocar os `***`); o
+  registro automático pula esse aviso sem gravar erro no diário a cada passada.
+  **O OpenCode 1.x anterior ao formato `mcp.servers` é pulado com aviso**, no `mcp-register` e no hcu: o
+  executável instalado (PATH ou `~/.opencode/bin` do instalador oficial) é consultado e a configuração só é
+  gravada quando a versão aceita o campo — a 1.18.24 é a primeira com o `v2-compat.ts` que lê `mcp.servers`
+  (o corte anterior, 1.19.6, era conservador demais; sem executável, grava para a instalação futura). O
+  `opencode.json(c)` é reescrito em UTF-8, sem escapar acentos.
+  `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR` e `XDG_CONFIG_HOME` são respeitados tanto pelo `mcp-register` quanto
+  pelo registro do hcu. O `mcp-register` cria a pasta e o `opencode.json` em toda máquina (mesmo sem OpenCode
+  aberto); o hcu registra o dele quando a pasta existe, então a máquina sem OpenCode fica com o `opencode.json`
+  com as duas entradas. A atualização que leva o registro aos já instalados é
+  `2026-12-27-mcp-hangar-no-opencode-posix` e `-windows`; o Computer Use entra na subida seguinte.
+  O Computer Use entra em `mcp.servers["hangar-computer-control"]` pelo registro do hcu, que só toca o arquivo
+  se a pasta do OpenCode existir, e o tira ao desligar; o repasse do Jev atualiza o ambiente dos dois.
+- **A identidade do MCP no OpenCode vem do `_meta["ai.opencode/sessionID"]`** que ele manda em cada `tools/call`,
+  porque o serviço dele é um só para todas as sessões. O `/mcp/` casa o id com o `conversation_id` do sidecar do
+  Hangar (ou com a pasta do espelho do subagente) e completa os cabeçalhos `X-Hangar-Key`, `X-Hangar-Session` e
+  `X-Hangar-Jev`; id presente vence e apaga cabeçalhos herdados do ambiente do serviço (pane de um tmux, chave
+  antiga), e id sem sidecar é recusado com `sessao_desconhecida` — nunca cai no dono. O `list_tools` também usa
+  o `_meta` quando o cliente o manda no `tools/list`; onde o OpenCode não manda, as integrações fixadas
+  (`int__*`) não aparecem no catálogo e valem `integrations_list`/`integration_call`. O `hangar-send` identifica
+  a sessão OpenCode pelo sidecar em `opencode-sessions`, como já fazia com Claude/Codex/Antigravity.
+- **O raciocínio do OpenCode entra na saída das estatísticas.** O OpenCode separa `output` de `reasoning`; o
+  espelho grava `output_tokens` e `output_tokens_details.thinking_tokens`, e o acumulador tratava OpenCode como
+  Claude, que soma só `output_tokens` porque nele o raciocínio já vem junto. Medido no espelho real de 27/12:
+  14.020 tokens de saída + 28.448 de raciocínio em 4m30s davam 52 tok/s na tela contra 157 tok/s reais (e 42,5 mil
+  de saída em vez de 14 mil). O conserto soma `thinking_tokens` para `Provider::OpenCode` no total, nos passos e
+  no `tok_s`, sem mudar o Claude; o custo, que já somava, fica igual. Sem prova: Windows não foi exercitado
+  (o lançador `.cmd` já é o usado no Antigravity).
 
 ## Hooks da memória do Codex no PowerShell (23/12/2026)
 
@@ -3988,6 +4109,17 @@ A regressão verifica uma versão instalada menor que a do cache, dois plugins d
 (incluindo revisão com hash), a troca de links antigos e a remoção de skills obsoletas nas pontes
 Kimi/Antigravity e no Codex. A CLI de sincronização é conferida com diretórios isolados.
 
+## Plugin desligado sai das pontes (27/12/2026)
+
+Depois de desligar 21 plugins pela tela da máquina principal, uma máquina ainda tinha 158 skills deles em `~/.codex/skills`, e outra
+513 no total, contra 40 na principal. Desligar um plugin no Claude não o desinstala: o `installed_plugins.json` e a pasta da loja
+continuam lá, e eram as duas fontes da ponte, que não olhava o `enabledPlugins`.
+
+- **O que só um projeto instalou continua**, salvo desligado no principal: quem o liga é a configuração do projeto.
+- **A pasta da loja entra se algum plugin dela está ligado.** As skills ficam na raiz dela, sem dizer de qual plugin são.
+- **Quem só cadastrou a loja, sem ligar plugin nenhum, deixa de ter as skills dela** no Pi, no Kimi, no Antigravity e no Codex. O
+  Claude também não as carrega.
+
 ## Pontes sem as skills que a cópia do PPC já traz (06/12/2026)
 
 O PPC (programa do plugin pmedico) instala no Antigravity e no Kimi uma cópia adaptada do plugin
@@ -4755,6 +4887,9 @@ isolada: `plugin_accepted`, marca ainda presente), então com algo guardado o es
 
 ## Contas Codex adicionais têm origem própria
 
+**No Linux, a herança por cópia foi trocada por [atalhos](#conta-codex-por-atalho-28122026)**: o "zero plugins" com atalho, abaixo, era do
+CLI 0.153.4 e do cache inteiro.
+
 (`app/codex_contas*.py`, 10/09/2026): a padrão usa
   o `CODEX_HOME` atual; cada secundária tem outro `CODEX_HOME` e herda seletivamente a configuração,
   recursos e plugins da padrão. O fluxo legado de login único — "Login do ChatGPT (Codex) é UM login pra três CLIs",
@@ -4817,6 +4952,170 @@ catálogos levou 6,8, 20,0 e 20,0 s, e o preparo, 0,1 s. Uma conta adicional tin
 se refazia. O filtro da importação não reconhecia `hangar-hooks`. Codex 0.172: `plugin marketplace
 remove` apaga só a seção do `config.toml`; `[plugins]` e `plugins/cache` ficam, e o plugin ausente da
 origem nova some do `plugin list`. A troca de versão do Codex continua na abertura, por escolha do dono.
+
+## O primeiro preparo do Codex não segura a abertura (27/12/2026)
+
+A decisão de 02/12 (a abertura não espera) valia só para conta com a marca `.hangar-prepared-v1`. Conta adicional recém-ligada
+num PC Linux: a primeira abertura voltou 503 `codex_account_preparing` depois de 61,2 s, e a seguinte, 503
+`codex_account_prepare_incomplete` em 25,6 s. Sem a marca, cada tentativa refazia o preparo e recusava de novo; como a conta era a
+primeira na ordem do dono, o `codex` do terminal também caía nela. O motivo da falha não ia a log nenhum. No app, a mesma
+espera apareceu como `HTTP 499`.
+
+- **O login basta para o Codex rodar.** O preparo copia preferências, MCP, skills, hooks e plugins da padrão; faltar isso é aviso.
+- **Custo aceito**: a primeira sessão de uma conta nova pode abrir sem os plugins e as skills.
+- **Recusa que ficou**: conta que não existe ou não é do Hangar, conta em login, saída ou exclusão (`account_busy`), que
+  ficaria sem dono debaixo da sessão, e a sessão isolada da bancada em conta sem a marca, que mediria sem plugins e skills
+  sem dizer. Essa sai na abertura, com 409: recusada só na subida ao fundo, a bancada
+  esperaria o prazo inteiro sem saber o motivo, e o 503 ela lê como "não sei se abriu".
+- **Plugin que chega depois**: o app-server já aberto o enxerga. Num processo do codex-cli 0.177.4 com `CODEX_HOME` vazio, a
+  segunda conversa listou as 3 skills e as 4 de plugin gravadas depois da primeira, igual a um processo novo.
+- **Nova tentativa**: cada abertura pede o preparo que falta, e a manutenção ao fundo refaz o que falhou ou foi cortado; a conta
+  que nunca foi pedida continua por conta da abertura.
+- **Instruções do projeto**: a confiança da pasta e o `AGENTS.override.md` valem também na conta ainda não preparada, sem
+  esperar o preparo.
+
+## Em bypass, o Claude sem terminal não para num cartão de ferramenta (29/12/2026)
+
+O comando que a CLI não confere, devolvido uma vez e repetido pelo agente, virava cartão, e a sessão em bypass ficava parada até
+alguém ver. Agora ele é devolvido sempre. Medido em 29/12/2026 só no motor, com pedidos `can_use_tool` montados
+(`bypass_returns_an_unchecked_command_every_time_and_never_asks_the_person`, em bypass e em plano com base em bypass): três
+devoluções seguidas do mesmo comando, nenhum cartão, e da segunda em diante a mensagem que não manda reescrever de novo.
+
+Sem prova: sessão real do Claude insistindo no comando. Não há limite de repetições; cada devolução deixa uma linha na conversa. A
+mensagem não sugere gravar o comando num script, porque a CLI não confere o que está dentro dele e a trava do `rm` se perderia.
+
+## Sugestão de plugins do Codex desligada (28/12/2026)
+
+Com `features.tool_suggest` (padrão ligado no codex-cli 0.177.4), o Codex lê `cache/remote_plugin_catalog/*.json` antes de cada
+pedido ao modelo, para oferecer plugin não instalado. Num PC Linux esse arquivo tem 341 MB e 25.280 plugins: no
+`logs_2.sqlite` de 20 a 27/12, a etapa custou 0,95 s de mediana e 2,43 s de p90 (195 pedidos).
+
+Medido com `CODEX_HOME` temporário, catálogo simulado de 336 MB, servidor local falso e `-c` alternado (5 rodadas, mediana),
+do `turn/start` até o pedido chegar ao modelo:
+
+| Turno | Sem a `-c` | Com `features.tool_suggest=false` |
+|---|---|---|
+| 1º | 654 ms | 38 ms |
+| 2º | 868 ms | 41 ms |
+| 3º | 717 ms | 29 ms |
+
+- **O pedido ao modelo saiu do mesmo tamanho** (42 KB) nos dois casos.
+- **O que se perde**: o Codex deixa de oferecer plugin que a conta não tem. Os instalados continuam.
+- **Atualização**: a `-c` entra na chave do app-server compartilhado, então a primeira subida com ela troca o processo das
+  sessões abertas, como já acontece quando a versão do Codex muda.
+- **Quem quer a sugestão** tem a tabela `[tool_suggest]` ou escreve `tool_suggest = true` em `[features]` no `config.toml` da conta.
+
+## Sobras da cópia entre contas Codex (28/12/2026)
+
+Num PC Linux, 155 das 196 skills gerenciadas na conta adicional já não existiam na padrão. Um atalho quebrado em `hooks/`
+gerava `codex_account_source_unreadable`, e qualquer pendência de leitura da origem desligava toda remoção.
+
+- **Remoção com pendência na origem**: só o arquivo que `symlink_metadata` diz não existir na origem, fora de todo caminho
+  citado nas pendências. O `hooks.json` retido segura `hooks/`, `.hangar-hooks/` e as skills que cita: script ausente sai com código 2, que o
+  Codex lê como bloqueio. O TOML de agente retido segura tudo. O que está sob um atalho quebrado ou uma pasta sem permissão fica. A cópia anterior vai para
+  `backups/`, como já ia.
+- **Catálogo grande demais**: noutro PC Linux, 616 falhas em 25 dias eram do mesmo catálogo, `git clone marketplace source timed
+  out after 30s`. O repositório tem 995 MB de `.git`, e o prazo é fixo no CLI 0.177.4. A falha também impedia a marca de
+  sucesso dos outros catálogos. Só essa mensagem pausa, por 24 h: rede fora falha antes, no `git ls-remote`.
+  A integração da padrão respeita a pausa, salvo no botão Reconciliar. Cada catálogo é conferido num comando próprio.
+- **Sem registro**: a falha de hook do Codex só aparecia na conversa, e a rodada não gravava duração nem fim.
+
+## Conta Codex por atalho (28/12/2026)
+
+A herança por cópia relia e regravava a conta inteira a cada hora, e cada diferença entre as duas virava pendência: num PC Linux, 155
+de 196 skills eram sobra, e cinco códigos de aviso apareciam na abertura. O dono decidiu uma configuração só para todas as contas.
+
+Medido no codex-cli 0.177.4, em Linux e com `CODEX_HOME` temporário:
+
+- **O que o Codex aceita em atalho**: `config.toml`, `hooks.json`, `hooks/`, `.tmp/marketplaces`, `plugins/cache/<catálogo>` e
+  `skills/<nome>`. `config/batchWrite`, `plugin add` e `remove`, `marketplace add`, `upgrade` e `remove` pela adicional mantêm os atalhos e
+  valem nas duas contas.
+- **O que ele ignora**: atalho no `SKILL.md` ou na pasta de versão do plugin.
+- **O que estraga a padrão**: com `plugins/cache` inteiro em atalho, a conta sem o plugin remoto apaga o da padrão. Por isso o atalho é por
+  catálogo, sem os remotos.
+- **Catálogo novo pela adicional** entra no `config.toml` comum, mas o cache nasce só nela. A passada seguinte o leva para a padrão,
+  salvo com as contas em discos diferentes: aí ele fica só na adicional.
+- **`openai-bundled`** só carrega com a origem igual, texto a texto, à pasta da própria conta: vai por `-c` na subida do app-server.
+- **As chaves que seguram a cópia** valeriam para todas as contas: um `openai_base_url` levaria o login de uma ao servidor da outra. `forced_login_method` de outro método fez o `codex exec` apagar o
+  `auth.json`. Chave que aparece depois da troca desfaz os atalhos, e a cópia volta.
+- **`cli_auth_credentials_store = "file"` é escrito na padrão**: é o valor de quando a chave falta, e a versão anterior do Hangar recusa a
+  conta sem ele.
+- **`agents` fica na conta**: um plugin que instala os próprios agentes recusa a pasta e os arquivos dele em atalho, e avisava a cada
+  abertura. O registro em `estado.json` guarda o hash de cada cópia: só ela segue a padrão e sai com ela.
+- **Conversão com sessão abrindo**: a conta é conferida de novo depois de gravar a padrão, os arquivos trocam de uma vez, e a troca do
+  `config.toml` divide a trava com a confiança de pasta da abertura (`links::CONFIG_WRITES`).
+- **Confiança**: a pasta em que só a adicional confiava passa para o arquivo comum. A aprovação de hook continua por conta, porque a chave
+  dela leva o caminho do `hooks.json`.
+
+Conferido com a cópia de uma conta real em Linux, num ambiente fechado e com o codex-cli 0.180.0. Sem prova no Windows e no macOS.
+
+## Catálogo Git lido da cópia local na subida do Codex (28/12/2026)
+
+O app-server atualiza sozinho os catálogos Git ao subir. Num PC Linux, o de 995 MB passou dos 30 s fixos do CLI e o aviso `Codex
+could not update marketplace` entrou na conversa a cada abertura. A pausa de 24 h segura só a conferência do Hangar.
+
+Pelo código da `rust-v0.177.4` e em `CODEX_HOME` temporário:
+
+- **O que não desliga**: `auto_update=false` clonou igual, e não achei variável de ambiente. `features.plugins=false` desliga,
+  mas tira todos os plugins.
+- **O que desliga**: `-c marketplaces.X.source_type="local"` com `-c marketplaces.X.source="<cópia em .tmp/marketplaces/X>"`.
+  Nenhum comando git rodou, o plugin seguiu instalado e ativo, com a skill, e o `config.toml` não mudou.
+- **As duas chaves juntas, e só com a cópia no lugar** (com o manifesto): uma só, ou pasta que não existe, some com o catálogo sem erro.
+- **Só na conta com `.hangar-prepared-v1`**: sem ela a manutenção não passa, e o catálogo ficaria velho sem ninguém atualizar.
+- **Onde entra**: no argv do app-server, com terminal pelo lançador. No comando do pane o psmux perde as aspas, e na chave do
+  app-server compartilhado cada catálogo novo abriria outro processo da mesma conta.
+- **Por que clonava sempre**: `plugin marketplace add` não grava `.codex-marketplace-install.json`, e sem ele a subida clona mesmo com
+  a revisão igual. Só a atualização que termina grava.
+- **Quem atualiza**: a manutenção ao fundo, com `codex plugin marketplace upgrade`, que lê o `config.toml` sem a `-c`. O catálogo
+  que não cabe nos 30 s continua na versão baixada, com a falha só no log, uma vez por dia.
+- **O que se perde**: em `/plugins` da TUI, atualizar ou remover um catálogo Git é recusado; `codex plugin marketplace …` num shell
+  funciona. Máquina com `restrict_to_allowed_sources` só por URL Git deixa de ver o catálogo na sessão.
+
+## Codex aberto antes do arquivo da conversa (28/12/2026)
+
+O Codex sem terminal nasce com `rollout_path` vazio: o caminho só vem na resposta do `thread/start`, depois de o app-server subir.
+Nesse vão `/history` e `/events` respondiam 404 `erro_sessao_inexistente`, e o celular para de tentar depois de um 404. Num PC Linux,
+a criação respondeu 200, a mensagem entrou 0,3 s depois, os dois 404 vieram em mais 0,4 s, e a tela ficou no erro com o turno
+rodando. O Pi, o omp, o Kimi e o Antigravity já abriam com histórico vazio e a conexão ligada; o Codex tinha ficado fora da lista.
+
+- **Um critério só**: `Binding::awaits_transcript` vale para o histórico, a espiada (`peek`) e a conexão ao vivo.
+- **O primeiro arquivo troca na hora**: sem ele não há conversa na tela que uma leitura solta apague. Troca de um arquivo por outro
+  continua esperando a segunda leitura.
+
+## Lista de plugins do Codex por catálogo (27/12/2026)
+
+Na telemetria de 21 a 27/12/2026, `codex_integration_failed` somou 1.321 ocorrências em 26 máquinas. Reproduzido com o
+codex-cli 0.177.4: com o cache do catálogo remoto vencido, `codex plugin list --json` levou 122,95 s e passou do prazo de
+120 s; com `--marketplace`, de 0,07 a 0,1 s; sem filtro logo depois, 0,85 s. O tempo é do download do catálogo remoto
+(cache de 331 MB), que o CLI só dispensa quando o filtro nomeia outro catálogo.
+
+- **A união dá a mesma lista.** Em 14 catálogos configurados, a união trouxe 26 instalados e a lista inteira, 30, com os
+  mesmos campos. Os 4 a mais são do próprio catálogo remoto (`openai-curated-remote`), que a sincronização não usa: ela só
+  casa plugin com catálogo configurado da mesma origem.
+- **Plugin de catálogo fora do `config.toml`**: a consulta filtrada responde lista vazia com saída 0.
+- **Catálogo quebrado** (pasta sumida ou manifesto inválido): a lista inteira falha toda, com saída 1; com o filtro, só
+  a consulta dele falha.
+- **CLI antiga**: pelo código das versões, `--marketplace` já existe na 0.132 e `--json` só chega na 0.138, então a CLI que
+  aceitava o comando de antes aceita o filtro.
+
+## Skill gigante travava o servidor (27/12/2026)
+
+Em 26/12/2026 o systemd encerrou um servidor de Linux que parou de avisar. O despejo de memória mostrou a única thread
+do Tokio ocupada em `codex_setup/skills.rs`, comparando duas pastas da mesma skill com o conteúdo das duas em
+`BTreeMap<String, Vec<u8>>`. A skill tinha 10 GB, 9,6 deles em `node_modules/.cache/webpack`, e as duas pastas eram
+atalhos para a mesma: ~20 GB lidos numa máquina de 24 GB para comparar uma pasta com ela mesma. A assinatura da fase
+também lia e resumia esses 10 GB a cada rodada, na mesma thread.
+
+- **Comparação sem `node_modules`**: a dependência instalada vem da lista do pacote, que está entre os arquivos comparados;
+  duas instalações da mesma skill diferem nela sem a skill ser outra.
+- **Cópia com `node_modules`**: só acontece onde o sistema nega o atalho (Windows), e o script da skill copiada roda dali,
+  então precisa das dependências. O `.cache` de dentro se refaz sozinho e fica de fora; o que uma versão anterior já
+  copiou é apagado sem leitura nem backup, que em hexadecimal ocuparia o dobro.
+- **Assinatura sem `node_modules`, só na fase de skills**: mudança só ali não refaz a sincronização. Na cópia, a
+  dependência nova chega junto com a próxima mudança de um arquivo da skill. Comandos e agentes são copiados inteiros, e
+  neles a pasta conta.
+- **`block_in_place`, e não `spawn_blocking`**: a trava da conta é do futuro da rodada; cancelada no meio, a tarefa solta
+  seguiria gravando depois de a trava ser devolvida.
 
 ## Herança Codex: catálogo sem origem no Windows (02/12/2026)
 

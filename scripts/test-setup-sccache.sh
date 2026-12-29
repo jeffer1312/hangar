@@ -36,6 +36,7 @@ roda() {
 confere() { [[ "$2" == "$3" ]] || { echo "FALHOU $1: \"$2\", esperado \"$3\""; falhou=1; }; }
 
 prepara linux sccache; roda Linux
+confere "macros no cache" "$(grep -c '^SCCACHE_CACHE_PROC_MACROS=1$' "$raiz/env")" 1
 confere "nome que o crate cc reconhece" "$(basename "$wrapper")" sccache
 saida="$(CARGO_PRIMARY_PACKAGE=1 "$wrapper" rustc "a b")"; codigo=$?
 confere "variável e argumentos" "$saida" "primary=ausente args=rustc a b"

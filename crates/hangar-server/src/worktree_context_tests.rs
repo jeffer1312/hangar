@@ -54,6 +54,52 @@ async fn runtime_roots_override_environment_and_drop_missing_paths() {
 }
 
 #[tokio::test]
+async fn the_first_folder_added_keeps_the_ones_from_the_environment_even_when_gone() {
+    let dir=tempfile::tempdir().unwrap(); let home=hangar_workspace::real(dir.path());
+    let st=state(&home,&[("CP_SCAN_ROOTS","~/roots,~/gone".into())]);
+    fs::create_dir(home.join("chosen")).unwrap();
+    assert!(add_root(&st,"~/chosen").is_ok());
+    let listed=project_folders(&st).unwrap().listed;
+    assert_eq!(listed.iter().map(|f|(f.name.as_str(),f.exists)).collect::<Vec<_>>(),vec![("roots",true),("gone",false),("chosen",true)]);
+}
+
+#[tokio::test]
+async fn removing_what_is_not_listed_writes_nothing() {
+    let dir=tempfile::tempdir().unwrap(); let home=hangar_workspace::real(dir.path());
+    let st=state(&home,&[]);
+    remove_root(&st,"~/other",None).unwrap();
+    assert!(!home.join(".claude/runtime-config.json").exists());
+    assert_eq!(roots(&st).unwrap(),vec![home.join("roots").to_string_lossy().into_owned()]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_link_that_moved_since_the_page_was_read_does_not_take_another_folder_with_it() {
+    let dir=tempfile::tempdir().unwrap(); let home=hangar_workspace::real(dir.path());
+    let st=state(&home,&[("CP_SCAN_ROOTS","~/link,~/other".into())]);
+    for name in ["old","other"] {fs::create_dir(home.join(name)).unwrap();}
+    std::os::unix::fs::symlink(home.join("old"),home.join("link")).unwrap();
+    let shown=project_folders(&st).unwrap().listed[0].path.clone();
+    fs::remove_file(home.join("link")).unwrap();
+    std::os::unix::fs::symlink(home.join("other"),home.join("link")).unwrap();
+    remove_root(&st,"~/link",Some(&shown)).unwrap();
+    assert_eq!(roots(&st).unwrap(),vec![home.join("other").to_string_lossy().into_owned()]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_link_and_its_folder_are_one_suggestion_and_none_once_listed() {
+    let dir=tempfile::tempdir().unwrap(); let home=hangar_workspace::real(dir.path());
+    let st=state(&home,&[]);
+    fs::create_dir_all(home.join("Projetos/site/.git")).unwrap();
+    std::os::unix::fs::symlink(home.join("Projetos"),home.join("dev")).unwrap();
+    let found=project_folders(&st).unwrap().found;
+    assert_eq!(found.iter().map(|f|f.path.as_str()).collect::<Vec<_>>(),vec![home.join("Projetos").to_str().unwrap()]);
+    assert!(add_root(&st,"~/Projetos").is_ok());
+    assert!(project_folders(&st).unwrap().found.is_empty());
+}
+
+#[tokio::test]
 async fn own_projects_override_is_included_after_catalog_bases() {
     let dir=tempfile::tempdir().unwrap(); let home=hangar_workspace::real(dir.path());
     let own=home.join("custom-projects");

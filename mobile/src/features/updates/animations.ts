@@ -53,6 +53,7 @@ import { SleepHiddenAnimation } from './SleepHiddenAnimation';
 import { SessionVaultAnimation } from './SessionVaultAnimation';
 import { TagsPlateAnimation } from './TagsPlateAnimation';
 import { SettingsGroupsAnimation } from './SettingsGroupsAnimation';
+import { AppearanceSectionsAnimation } from './AppearanceSectionsAnimation';
 import { UpdatesManualAnimation } from './UpdatesManualAnimation';
 import { VaultAnimation } from './VaultAnimation';
 import { WorktreeFreshAnimation } from './WorktreeFreshAnimation';
@@ -105,6 +106,7 @@ import { ModelMentionAnimation } from './ModelMentionAnimation';
 import { ActivityScreenAnimation } from './ActivityScreenAnimation';
 import { TranscriptionModelsAnimation } from './TranscriptionModelsAnimation';
 import { ShareIntoAnimation } from './ShareIntoAnimation';
+import { MainMachineAnimation } from './MainMachineAnimation';
 
 // Miniaturas feitas dos componentes reais (ex.: src/chat/ComposerField.tsx) entram aqui pelo nome da novidade.
 const animations: Record<string, ComponentType<{ width: number }>> = {
@@ -133,6 +135,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'avisos-do-claude': ClaudeNoticesAnimation,
   'acoes-dos-avisos': NoticeActionsAnimation,
   'settings-groups': SettingsGroupsAnimation,
+  'appearance-sections': AppearanceSectionsAnimation,
   'atualizacoes-e-manual': UpdatesManualAnimation,
   'branch-no-celular': FolderBranchAnimation,
   'painel-git-do-celular': GitPanelAnimation,
@@ -221,6 +224,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'computer-steps': ComputerStepsAnimation,
   'modelos-transcricao': TranscriptionModelsAnimation,
   'compartilhar-para-o-hangar': ShareIntoAnimation,
+  'maquina-principal': MainMachineAnimation,
 };
 
 export const animationFor = (name: string | null): ComponentType<{ width: number }> | null =>

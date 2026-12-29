@@ -63,8 +63,8 @@ const callable = (server: Server) => !server.invite && !server.inviteEnded && !s
 const inCall = (view: LiveVoiceView) => view.phase === 'connecting' || view.phase === 'live';
 const errorCode = (error: unknown) => typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string' ? error.code : 'connection_lost';
 const errorText = (error: unknown) => motivoDoServidor(error) ?? (error instanceof Error && 'status' in error && typeof error.status === 'number' ? error.message : m.native_network_error());
-const CONFIG_SECTIONS = new Set(['scheduled-tasks', 'geral', 'aparencia', 'usage-log', 'sobre', 'maquinas', 'sync', 'shared-config',
-  'contas', 'orchestration', 'harnesses', 'voice', 'jev', 'notifications', 'shortcuts', 'attachments', 'worktrees', 'advanced']);
+const CONFIG_SECTIONS = new Set(['scheduled-tasks', 'geral', 'aparencia', 'usage-log', 'sobre', 'maquinas', 'shared-config',
+  'contas', 'orchestration', 'harnesses', 'voice', 'jev', 'notifications', 'shortcuts', 'attachments', 'project-folders', 'worktrees', 'advanced']);
 
 function normalizedUrl(value: string | null | undefined): string | null {
   if (!value) return null;
@@ -97,7 +97,7 @@ export const useLiveVoice = create<LiveVoiceStore>((set, get) => {
   let modelsSequence = 0;
   let detailsSequence = 0;
   let memorySequence = 0;
-  const settingsRequests = new Map<string, { sequence: number; promise: Promise<void> }>();
+  const settingsRequests = new Map<string, { sequence: number; route: string; promise: Promise<void> }>();
 
   const updateView = (patch: Partial<LiveVoiceView>) => set(state => ({ view: { ...state.view, ...patch } }));
   function settingsFor(server: Server): SettingsView {
@@ -414,8 +414,9 @@ export const useLiveVoice = create<LiveVoiceStore>((set, get) => {
     loadSettings(server, force = false) {
       const captured = snapshot(server);
       if (settingsFor(captured).saving) return Promise.resolve();
+      const route = baseOf(captured);
       const pending = settingsRequests.get(server.id);
-      if (pending && !force && sameServer(get().settingsByServer[server.id]?.server, captured)) return pending.promise;
+      if (pending && !force && pending.route === route && sameServer(get().settingsByServer[server.id]?.server, captured)) return pending.promise;
       if (!force && settingsFor(captured).reply) return Promise.resolve();
       const sequence = ++settingsSequence;
       updateSettings(captured, view => ({ ...view, loading: true, error: null }));
@@ -432,7 +433,7 @@ export const useLiveVoice = create<LiveVoiceStore>((set, get) => {
           if (settingsRequests.get(captured.id)?.sequence === sequence) settingsRequests.delete(captured.id);
         }
       })();
-      settingsRequests.set(captured.id, { sequence, promise });
+      settingsRequests.set(captured.id, { sequence, route, promise });
       return promise;
     },
     async saveSettings(next) {

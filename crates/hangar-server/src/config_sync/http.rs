@@ -46,6 +46,13 @@ pub fn context(st: &AppState) -> Context {
     }
     context
 }
+/// O contexto com o cadastro de chaves e os ajustes de sessão deste servidor.
+pub fn full_context(st: &Arc<AppState>) -> Context {
+    Context {
+        owners: Some(Arc::new(super::owners::ServerOwners(st.clone()))),
+        ..context(st)
+    }
+}
 pub fn failure(status: StatusCode, error: Error) -> Response {
     json_response(
         status,
@@ -98,7 +105,7 @@ pub async fn handle(
     {
         manifest_stream(st.clone())
     } else if path.ends_with("/manifest") {
-        let ctx = context(&st);
+        let ctx = full_context(&st);
         let machine = st.current_server_id();
         match tokio::task::spawn_blocking(move || {
             export::export(
@@ -153,9 +160,14 @@ pub async fn handle(
         match (selected, keep) {
             (Err(error), _) | (_, Err(error)) => failure(StatusCode::BAD_REQUEST, error),
             (Ok(selected), Ok(keep)) => {
-                let ctx = context(&st);
+                let ctx = full_context(&st);
+                let sender = st.clone();
                 match tokio::task::spawn_blocking(move || {
-                    export::export(&ctx, &selected, keep.as_ref(), true)?.pack()
+                    let bundle = export::export(&ctx, &selected, keep.as_ref(), true)?;
+                    if let Some(keys) = &keep {
+                        sender.main_machine.sent(&bundle, keys);
+                    }
+                    bundle.pack()
                 })
                 .await
                 {
@@ -194,7 +206,7 @@ pub async fn handle(
 
 fn manifest_stream(st: Arc<AppState>) -> Response {
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel::<Value>();
-    let mut context = context(&st);
+    let mut context = full_context(&st);
     context.progress = Some(sender.clone());
     let machine = st.current_server_id();
     // A tarefa possui o trabalho; fechar a conexão só deixa de receber o progresso.

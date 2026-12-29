@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement, useEffect, useImperativeHandle, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { act, createElement, Fragment, useEffect, useImperativeHandle, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { create } from 'zustand';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -11,6 +11,7 @@ import type { ChatBodyProps } from './ChatBody';
 const h = vi.hoisted(() => ({
   size: { width: 390, height: 844, scale: 1, fontScale: 1 },
   os: 'android',
+  dockLayout: undefined as undefined | ((e: { nativeEvent: { layout: { width: number; height: number } } }) => void),
   keyboardVisible: false,
   keyboardListeners: new Set<() => void>(),
   retain: vi.fn(), release: vi.fn(), reopenAsk: vi.fn(), selectOption: vi.fn(), bodyMounts: 0,
@@ -47,7 +48,7 @@ vi.mock('@hangar/core', async (original) => ({
 }));
 vi.mock('../stores/chat', () => {
   const use = create<Partial<ChatState>>(() => ({
-    events: [], eventsRevision: 0, pending: [], loading: false, error: '',
+    events: [], eventsRevision: 0, opening: [], pending: [], loading: false, error: '',
     stateEvent: { session: 'chat', state: 'idle' }, askOpen: false,
   }));
   const chat = { use, retain: h.retain, release: h.release, reopenAsk: h.reopenAsk };
@@ -149,12 +150,15 @@ vi.mock('./LoopChip', () => ({ LoopChip: () => null }));
 vi.mock('./MessageList', () => ({ MessageList: ({ maxReading, floating, optionsSlot }: { maxReading?: number; floating?: ReactNode; optionsSlot?: ReactNode }) =>
   createElement('section', { 'data-max-reading': maxReading }, floating, optionsSlot) }));
 vi.mock('./ComposerField', () => ({
-  ComposerDock: ({ children }: { children: ReactNode }) => children,
-  ComposerViewport: ({ children }: { children: ReactNode }) => children,
+  ComposerDock: ({ children, onLayout }: { children: ReactNode; onLayout?: typeof h.dockLayout }) => {
+    h.dockLayout = onLayout;
+    return children;
+  },
+  ComposerViewport: ({ above, children }: { above?: ReactNode; children: ReactNode }) => createElement(Fragment, null, above, children),
 }));
-vi.mock('./Composer', () => ({ Composer: function DraftField() {
+vi.mock('./Composer', () => ({ Composer: function DraftField({ roomy }: { roomy?: boolean }) {
   const [text, setText] = useState('');
-  return createElement('textarea', { value: text, onInput: (e: React.FormEvent<HTMLTextAreaElement>) => setText(e.currentTarget.value) });
+  return createElement('textarea', { 'data-roomy': String(roomy), value: text, onInput: (e: React.FormEvent<HTMLTextAreaElement>) => setText(e.currentTarget.value) });
 } }));
 vi.mock('./ComposerStatusLine', () => ({ ComposerStatusLine: () => null }));
 vi.mock('./OrqFooter', () => ({ OrqFooter: () => null }));
@@ -203,6 +207,7 @@ beforeEach(() => {
   h.keyboardVisible = false;
   h.session.rename_suggestion = null;
   h.bodyMounts = 0;
+  h.dockLayout = undefined;
   useTabletPrefs.setState({ panelOpen: true });
   host = document.createElement('div');
   root = createRoot(host);
@@ -257,6 +262,19 @@ it.each(['android', 'ios'])('%s: girar e estreitar a janela conserva o ChatBody,
     expect(h.release).not.toHaveBeenCalled();
     expect(h.bodyMounts).toBe(1);
     expect(host.querySelectorAll('[data-wallpaper]')).toHaveLength(1);
+  }
+});
+
+it('o campo usa a largura da conversa no tablet e preserva a edição quando o painel muda', async () => {
+  h.size = { ...h.size, width: 900, height: 650 };
+  await act(async () => root.render(createElement(ChatBody, {
+    serverId: 'srv', name: 'chat', onBack: vi.fn(), deepStack: true, header: 'tablet',
+  })));
+  const field = host.querySelector('textarea')!;
+  for (const [width, roomy] of [[620, true], [318, false], [360, true]] as const) {
+    act(() => h.dockLayout!({ nativeEvent: { layout: { width, height: 120 } } }));
+    expect(host.querySelector('textarea')).toBe(field);
+    expect(field.dataset.roomy).toBe(String(roomy));
   }
 });
 

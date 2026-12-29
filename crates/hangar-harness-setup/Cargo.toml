@@ -20,6 +20,7 @@ hangar-core.workspace = true
 hangar-costs.workspace = true
 hangar-harness-hooks.workspace = true
 hangar-jev-aux-usage = { path = "../hangar-jev-aux-usage" }
+hangar-main-machine.workspace = true
 hangar-memory.workspace = true
 hangar-opencode.workspace = true
 hangar-optional-skills.workspace = true

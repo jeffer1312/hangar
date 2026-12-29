@@ -44,8 +44,11 @@ describe('fileUrls token handling', () => {
     const server: Server = { id: 'a', label: 'A', baseUrl: 'https://a.test', token: 'token-a' };
     expect(fileUrlNative('s', '/tmp/a.png', server, 288)).toBe('https://a.test/api/sessions/s/file?path=%2Ftmp%2Fa.png&w=288');
     expect(uploadUrlNative('s', 'a.png', server, 288)).toBe('https://a.test/api/sessions/s/uploads/a.png?w=288');
+    expect(transcriptImageUrlNative('s', 'msg', 1, server, 288)).toBe('https://a.test/api/sessions/s/transcript-image/msg/1?w=288');
     expect(uploadUrlNative('s', 'a.png', server, 288)).not.toContain('token=');
+    expect(transcriptImageUrlNative('s', 'msg', 1, server, 288)).not.toContain('token=');
     expect(fileUrlNative('s', '/tmp/a.png', server)).not.toContain('w=');
+    expect(transcriptImageUrlNative('s', 'msg', 1, server)).not.toContain('w=');
   });
 
   it('TTS fixa POST e áudio em A mesmo com outro servidor ativo durante a espera', async () => {

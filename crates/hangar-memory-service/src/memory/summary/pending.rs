@@ -26,7 +26,7 @@ pub(super) struct Job {
     proof: Option<String>,
 }
 
-fn proof(file: &Path, size: u64) -> std::io::Result<String> {
+pub(super) fn proof(file: &Path, size: u64) -> std::io::Result<String> {
     let mut source = fs::File::open(file)?;
     source.seek(SeekFrom::Start(size.saturating_sub(PROOF_BYTES)))?;
     let mut end = Vec::new();
