@@ -6,12 +6,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
+use hangar_core::terminal_process::{CommandTree, OwnedTree};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::client::conn::http1::SendRequest;
 use hyper_util::rt::TokioIo;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::process::{Child, Command};
+use tokio::task::JoinSet;
 use tokio::time::{Instant, timeout};
 use zeroize::Zeroizing;
 
@@ -21,14 +23,27 @@ use super::{CONNECT_TIMEOUT, Failed, PeerCfg, PeerClient, PeerError};
 #[derive(Clone, Debug)]
 pub struct SshLogin { pub program: PathBuf, pub keygen: Option<PathBuf>, pub env: Vec<(String, String)>, pub hosts: Vec<String> }
 
-/// Se o último exame achou o SSH, e quando.
-pub(super) type Slot = Arc<tokio::sync::Mutex<Option<(Instant, bool)>>>;
+/// O que o último exame viu, e quando.
+pub(super) type Slot = Arc<tokio::sync::Mutex<Option<(Instant, Exam)>>>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Exam {
+    /// O endereço salvo serve, ou é o do Connect: o SSH nem foi olhado.
+    Unneeded,
+    /// Nenhum nome do SSH leva à máquina.
+    Absent,
+    /// Tentado, e não serviu.
+    Refused,
+    Ready,
+}
 
 /// As sessões de um grupo perguntam juntas e saem em seguida: um exame serve a todas.
 const FOUND_FOR: Duration = Duration::from_secs(60);
 /// Do `ssh` lançado à prova do Hangar de lá.
 const LOGIN_IN: Duration = Duration::from_secs(10);
 const SEARCH: Duration = Duration::from_secs(20);
+/// A tela da mudança espera por este exame.
+const GLANCE: Duration = Duration::from_secs(8);
 const PROBE: Duration = Duration::from_secs(2);
 const HOSTS: usize = 3;
 /// Porta do Hangar de lá quando o endereço salvo passa pelo proxy do Tailscale.
@@ -36,6 +51,9 @@ const HANGAR_PORT: u16 = 8765;
 
 const OPTIONS: [&str; 10] = ["BatchMode=yes", "StrictHostKeyChecking=yes", "ConnectTimeout=5", "ServerAliveInterval=15", "ServerAliveCountMax=3",
     "ControlMaster=no", "ControlPath=none", "ForwardAgent=no", "PermitLocalCommand=no", "LogLevel=ERROR"];
+
+/// Com eles o `ssh` do salto (`ProxyJump`), que não herda as `OPTIONS`, abriria uma janela pedindo a senha.
+const WINDOWS_OF: [&str; 3] = ["DISPLAY", "WAYLAND_DISPLAY", "SSH_ASKPASS"];
 
 /// Nunca começa com `-`: o valor vai ao argv do `ssh`.
 fn plain(host: &str) -> bool {
@@ -51,7 +69,7 @@ impl Host {
         let field = |key: &str| text.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix(' ')).map(str::trim).filter(|value| !value.is_empty() && *value != "none");
         let (address, port) = (field("hostname")?.to_owned(), field("port").and_then(|port| port.parse().ok()).unwrap_or(22));
         let known_as = field("hostkeyalias").map_or_else(|| if port == 22 { address.clone() } else { format!("[{address}]:{port}") }, str::to_owned);
-        let known_files = ["userknownhostsfile", "globalknownhostsfile"].into_iter().filter_map(field).flat_map(str::split_whitespace).map(str::to_owned).collect();
+        let known_files = ["userknownhostsfile", "globalknownhostsfile"].into_iter().filter_map(field).flat_map(runs).collect();
         Some(Self { name: name.to_owned(), address, port, proxied: field("proxycommand").or(field("proxyjump")).is_some(), known_as, known_files })
     }
 
@@ -67,6 +85,12 @@ impl Host {
     async fn reachable(&self) -> bool {
         self.proxied || matches!(timeout(PROBE, TcpStream::connect((self.address.as_str(), self.port))).await, Ok(Ok(_)))
     }
+}
+
+/// O `ssh -G` separa os caminhos por espaço sem aspas, e um caminho pode ter espaço: toda sequência de pedaços vizinhos.
+fn runs(value: &str) -> Vec<String> {
+    let parts: Vec<&str> = value.split(' ').collect();
+    (0..parts.len()).flat_map(|from| (from + 1..=parts.len()).map(move |to| (from, to))).map(|(from, to)| parts[from..to].join(" ")).collect()
 }
 
 /// O endereço salvo; `None`: é o do Connect, que não é a máquina, ou o desta.
@@ -96,23 +120,33 @@ fn arguments(host: &str, target: &str) -> Vec<String> {
 impl SshLogin {
     fn command(&self, program: &PathBuf) -> Command {
         let mut command = Command::new(program);
-        command.env_clear().envs(self.env.iter().map(|(key, value)| (key, value))).stdin(Stdio::null()).kill_on_drop(true);
-        #[cfg(windows)]
-        command.creation_flags(0x0800_0000);
+        command.env_clear().envs(self.env.iter().filter(|(key, _)| !WINDOWS_OF.contains(&key.as_str())).map(|(key, value)| (key, value)))
+            .env("SSH_ASKPASS_REQUIRE", "never").stdin(Stdio::null()).kill_on_drop(true);
         command
     }
 
+    /// Se saiu bem, e o que escreveu.
+    async fn output(&self, program: &PathBuf, args: &[&str]) -> Option<(bool, Vec<u8>)> {
+        let run = async {
+            let mut running = Running::spawn(self.command(program).args(args).stdout(Stdio::piped()).stderr(Stdio::null())).ok()?;
+            let mut text = Vec::new();
+            running.child.stdout.take()?.read_to_end(&mut text).await.ok()?;
+            Some((running.child.wait().await.ok()?.success(), text))
+        };
+        timeout(CONNECT_TIMEOUT, run).await.ok().flatten()
+    }
+
     async fn resolve(&self, name: &str) -> Option<Host> {
-        let out = timeout(CONNECT_TIMEOUT, self.command(&self.program).args(["-G", "--", name]).output()).await.ok()?.ok()?;
-        Host::read(name, &String::from_utf8_lossy(&out.stdout))
+        let (_, text) = self.output(&self.program, &["-G", "--", name]).await?;
+        Host::read(name, &String::from_utf8_lossy(&text))
     }
 
     /// A chave da máquina já foi aceita. Sem `ssh-keygen` quem recusa é o próprio `ssh`.
     async fn knows(&self, host: &Host) -> bool {
         let Some(keygen) = &self.keygen else { return true };
         for file in &host.known_files {
-            let found = self.command(keygen).args(["-F", &host.known_as, "-f", file]).stdout(Stdio::null()).stderr(Stdio::null()).status();
-            if matches!(timeout(CONNECT_TIMEOUT, found).await, Ok(Ok(status)) if status.success()) { return true; }
+            if !tokio::fs::try_exists(file).await.unwrap_or(false) { continue; }
+            if matches!(self.output(keygen, &["-F", &host.known_as, "-f", file]).await, Some((true, _))) { return true; }
         }
         false
     }
@@ -123,31 +157,58 @@ impl SshLogin {
         for name in std::iter::once(server).chain(address).chain(self.hosts.iter().take(40).map(String::as_str)) {
             if plain(name) && !names.contains(&name) { names.push(name); }
         }
-        let mut found = Vec::new();
-        for name in names {
-            let Some(host) = self.resolve(name).await else { continue };
-            if let Some(rank) = host.rank(server, address) && self.knows(&host).await { found.push((rank, host)); }
+        // Juntos: um `Match exec` ou um DNS mudo atrasa cada nome em segundos.
+        let mut asking = JoinSet::new();
+        for (at, name) in names.into_iter().enumerate() {
+            let (login, name, server, address) = (self.clone(), name.to_owned(), server.to_owned(), address.map(str::to_owned));
+            asking.spawn(async move {
+                let host = login.resolve(&name).await?;
+                let rank = host.rank(&server, address.as_deref())?;
+                login.knows(&host).await.then_some((rank, at, host))
+            });
         }
-        found.sort_by_key(|(rank, _)| *rank);
-        found.into_iter().map(|(_, host)| host).take(HOSTS).collect()
+        let mut found: Vec<_> = asking.join_all().await.into_iter().flatten().collect();
+        found.sort_by_key(|(rank, at, _)| (*rank, *at));
+        found.into_iter().map(|(_, _, host)| host).take(HOSTS).collect()
+    }
+}
+
+/// Um programa aberto daqui. Solto, morre junto com o que ele abriu: o `ProxyCommand` e o salto não caem com o `ssh`.
+struct Running { tree: CommandTree, child: Child }
+
+impl Running {
+    fn spawn(command: &mut Command) -> std::io::Result<Self> {
+        let tree = CommandTree::configure_without_terminal(command)?;
+        let mut running = Self { tree, child: command.spawn()? };
+        running.tree.attach(&running.child)?;
+        Ok(running)
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        // Já recolhido, o número do grupo pode ser de outro programa.
+        if self.child.id().is_some() && let Err(error) = self.tree.terminate() {
+            tracing::warn!(code = "peer.ssh_cleanup", detail = %error, "um ssh do envio pode ter ficado aberto");
+        }
     }
 }
 
 /// Uma conexão HTTP com o Hangar de lá. Solta, o `ssh` termina; e ele também sai sozinho se este processo morrer.
-struct Wire { sender: SendRequest<Full<Bytes>>, target: String, _child: Option<Child> }
+struct Wire { sender: SendRequest<Full<Bytes>>, target: String, _running: Option<Running> }
 
 impl Wire {
-    async fn over(io: impl AsyncRead + AsyncWrite + Unpin + Send + 'static, target: &str, child: Option<Child>) -> Result<Self, String> {
+    async fn over(io: impl AsyncRead + AsyncWrite + Unpin + Send + 'static, target: &str, running: Option<Running>) -> Result<Self, String> {
         let (sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(io)).await.map_err(|error| error.to_string())?;
         tokio::spawn(conn);
-        Ok(Self { sender, target: target.to_owned(), _child: child })
+        Ok(Self { sender, target: target.to_owned(), _running: running })
     }
 
     /// Entra em `host` e só devolve a conexão depois da prova. O texto do erro é o do `ssh`, quando ele disse algo.
     async fn open(login: &SshLogin, host: &str, target: &str, server: &str, token: &str) -> Result<Self, String> {
-        let mut child = login.command(&login.program).args(arguments(host, target)).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
-            .spawn().map_err(|error| error.to_string())?;
-        let (Some(input), Some(output), Some(mut errors)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else { return Err("ssh sem entrada e saída".into()) };
+        let mut running = Running::spawn(login.command(&login.program).args(arguments(host, target)).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()))
+            .map_err(|error| error.to_string())?;
+        let (Some(input), Some(output), Some(mut errors)) = (running.child.stdin.take(), running.child.stdout.take(), running.child.stderr.take()) else { return Err("ssh sem entrada e saída".into()) };
         let said = Arc::new(Mutex::new(String::new()));
         let heard = said.clone();
         // Lido até o fim: com o cano cheio o `ssh` pararia.
@@ -158,7 +219,7 @@ impl Wire {
                 if heard.len() < 1024 { heard.push_str(&String::from_utf8_lossy(&chunk[..read])); }
             }
         });
-        let mut wire = Self::over(tokio::io::join(output, input), target, Some(child)).await?;
+        let mut wire = Self::over(tokio::io::join(output, input), target, Some(running)).await?;
         let failed = match timeout(LOGIN_IN, wire.proves(server, token)).await {
             Ok(Ok(true)) => return Ok(wire),
             Ok(Ok(false)) => "quem respondeu não é esta máquina".to_owned(),
@@ -206,10 +267,14 @@ impl SshRoute {
         let mut held = self.held.lock().await;
         if held.given_up { return None; }
         if held.wire.as_ref().is_none_or(|wire| wire.sender.is_closed()) {
-            held.wire = client.wire(server, &self.login, cfg, held.opened).await;
-            // Sem o Connect, o que já serviu uma vez é o único caminho: a repetição tenta de novo.
-            held.given_up = held.wire.is_none() && (!held.opened || cfg.connect.is_some());
-            held.opened |= held.wire.is_some();
+            held.wire = None;
+            match client.wire(server, &self.login, cfg, held.opened).await {
+                Ok(wire) => (held.wire, held.opened) = (Some(wire), true),
+                // O endereço salvo pode cair no meio do pacote: a parte seguinte olha de novo.
+                Err(Exam::Unneeded) => {}
+                // Sem o Connect, o que já serviu uma vez é o único caminho: a repetição tenta de novo.
+                Err(_) => held.given_up = !held.opened || cfg.connect.is_some(),
+            }
         }
         let wire = held.wire.as_mut()?;
         let body = body.map(|(body, kind)| (Bytes::copy_from_slice(body), kind));
@@ -234,19 +299,21 @@ impl PeerClient {
     pub async fn might_go_by_ssh(&self, server: &str, login: &SshLogin) -> bool {
         let slot = self.slot(server);
         let mut known = slot.lock().await;
-        if let Some((at, ssh)) = *known && at.elapsed() < FOUND_FOR { return ssh; }
+        if let Some((at, exam)) = *known && at.elapsed() < FOUND_FOR { return exam == Exam::Ready; }
         let (book, key) = (self.book.clone(), server.to_owned());
         let Some(cfg) = tokio::task::spawn_blocking(move || book.get(&key)).await.ok().flatten() else { return false };
-        let ssh = match self.unopened(server, &cfg).await {
-            None => false,
+        let exam = match self.unopened(server, &cfg).await {
+            None => Exam::Unneeded,
             Some(url) => {
-                let mut reachable = false;
-                for host in login.candidates(server, address_of(&url).as_deref()).await { reachable = reachable || host.reachable().await; }
-                reachable
+                let look = async {
+                    for host in login.candidates(server, address_of(&url).as_deref()).await { if host.reachable().await { return Exam::Ready; } }
+                    Exam::Absent
+                };
+                timeout(GLANCE, look).await.unwrap_or(Exam::Absent)
             }
         };
-        *known = Some((Instant::now(), ssh));
-        ssh
+        *known = Some((Instant::now(), exam));
+        exam == Exam::Ready
     }
 
     fn slot(&self, server: &str) -> Slot { self.connections.ssh.lock().unwrap_or_else(|e| e.into_inner()).entry(server.to_owned()).or_default().clone() }
@@ -262,36 +329,39 @@ impl PeerClient {
     }
 
     /// `again`: a conexão deste envio caiu, e o exame guardado não vale.
-    async fn wire(&self, server: &str, login: &SshLogin, cfg: &PeerCfg, again: bool) -> Option<Wire> {
+    async fn wire(&self, server: &str, login: &SshLogin, cfg: &PeerCfg, again: bool) -> Result<Wire, Exam> {
         let slot = self.slot(server);
         let mut known = slot.lock().await;
-        if !again && matches!(*known, Some((at, false)) if at.elapsed() < FOUND_FOR) { return None; }
+        if !again && matches!(*known, Some((at, Exam::Refused)) if at.elapsed() < FOUND_FOR) { return Err(Exam::Refused); }
         let wire = match self.unopened(server, cfg).await {
-            Some(url) => timeout(SEARCH, first_open(server, login, cfg, &url)).await.ok().flatten(),
-            None => None,
+            Some(url) => timeout(SEARCH, first_open(server, login, cfg, &url)).await.unwrap_or(Err(Exam::Refused)),
+            None => Err(Exam::Unneeded),
         };
-        *known = Some((Instant::now(), wire.is_some()));
+        *known = Some((Instant::now(), wire.as_ref().map_or_else(|exam| *exam, |_| Exam::Ready)));
         wire
     }
 }
 
-async fn first_open(server: &str, login: &SshLogin, cfg: &PeerCfg, url: &reqwest::Url) -> Option<Wire> {
+async fn first_open(server: &str, login: &SshLogin, cfg: &PeerCfg, url: &reqwest::Url) -> Result<Wire, Exam> {
+    let mut exam = Exam::Absent;
     for host in login.candidates(server, address_of(url).as_deref()).await {
+        exam = Exam::Refused;
         for target in targets(url) {
             match Wire::open(login, &host.name, &target, server, &cfg.token).await {
                 Ok(wire) => {
                     tracing::info!(code = "peer.ssh_route", peer = server, "o envio para '{server}' vai por SSH");
-                    return Some(wire);
+                    return Ok(wire);
                 }
                 Err(error) => {
-                    tracing::warn!(code = "peer.ssh_unavailable", peer = server, "SSH para '{server}' não serviu: {error}");
+                    // O texto do `ssh` traz usuário e nome de máquina: no campo `detail` ele não vai à telemetria.
+                    tracing::warn!(code = "peer.ssh_unavailable", peer = server, detail = %error, "SSH para outra máquina não serviu");
                     // Entrou, mas nada escuta neste endereço de lá: o outro ainda pode servir. Sem entrar, não.
                     if !error.contains("forwarding failed") { break; }
                 }
             }
         }
     }
-    None
+    Err(exam)
 }
 
 #[cfg(test)]
@@ -305,7 +375,7 @@ mod tests {
     fn a_name_is_read_as_ssh_resolves_it() {
         let host = Host::read("casa", "user eu\nhostname 192.168.0.7\nport 2222\nproxyjump none\nuserknownhostsfile /h/a /h/b\n").unwrap();
         assert_eq!((host.address.as_str(), host.port, host.proxied, host.known_as.as_str()), ("192.168.0.7", 2222, false, "[192.168.0.7]:2222"));
-        assert_eq!(host.known_files, ["/h/a", "/h/b"]);
+        assert_eq!(host.known_files, ["/h/a", "/h/a /h/b", "/h/b"], "o espaço pode ser do caminho");
         let host = Host::read("casa", "hostname casa\nport 22\nhostkeyalias nota\nproxycommand nc %h %p\n").unwrap();
         assert_eq!((host.proxied, host.known_as.as_str()), (true, "nota"));
         assert_eq!(Host::read("casa", "erro"), None);
@@ -334,7 +404,28 @@ mod tests {
         let args = arguments("casa", "127.0.0.1:8765");
         for option in ["BatchMode=yes", "StrictHostKeyChecking=yes", "ForwardAgent=no"] { assert!(args.iter().any(|arg| arg == option), "{option} em {args:?}"); }
         assert_eq!(args[args.len() - 4..], ["-W", "127.0.0.1:8765", "--", "casa"]);
+        let login = SshLogin { program: "ssh".into(), keygen: None, hosts: Vec::new(), env: ["HOME", "DISPLAY", "SSH_ASKPASS"].map(|key| (key.to_owned(), "x".to_owned())).into() };
+        let command = login.command(&login.program);
+        let mut env: Vec<_> = command.as_std().get_envs().filter_map(|(key, value)| Some((key.to_str()?, value?.to_str()?))).collect();
+        env.sort_unstable();
+        assert_eq!(env, [("HOME", "x"), ("SSH_ASKPASS_REQUIRE", "never")]);
         assert!(!plain("-oProxyCommand=x") && !plain("a b") && plain("note-1.casa_2"));
+    }
+
+    /// O endereço salvo que abria pode cair no meio do pacote: só um SSH que não serve encerra a procura.
+    #[tokio::test]
+    async fn an_address_that_opens_does_not_rule_ssh_out() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let cfg = PeerCfg { base_url: format!("http://{}", listener.local_addr().unwrap()), token: "dono".into(), connect: None };
+        let login = SshLogin { program: "/sem/ssh".into(), keygen: None, env: Vec::new(), hosts: Vec::new() };
+        let client = PeerClient::new(super::super::PeerBook::new(None)).with_ssh("lab", login);
+        let route = client.ssh.clone().unwrap();
+        let send = || route.send(&client, "lab", &cfg, &reqwest::Method::PUT, "/x", None, 1024, Duration::from_secs(5));
+        assert!(send().await.is_none());
+        assert!(!route.held.lock().await.given_up);
+        drop(listener);
+        assert!(send().await.is_none());
+        assert!(route.held.lock().await.given_up);
     }
 
     /// A senha só aparece depois da prova, na mesma conexão.
