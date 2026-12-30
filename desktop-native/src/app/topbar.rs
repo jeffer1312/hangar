@@ -27,8 +27,10 @@ const SEARCH_MIN: f32 = 140.;
 /// Abaixo disto a etiqueta da conta já não diz de quem é: fica só a cota.
 const ACCOUNT_MIN: f32 = 160.;
 const ACCOUNT_SHORT: f32 = 100.;
-/// As pílulas passageiras (limpeza, bancada, atualização, servidor desatualizado), pela maior delas.
+/// As pílulas passageiras (limpeza, bancada, servidor desatualizado), pela maior delas.
 const PILL: f32 = 190.;
+/// A pílula da atualização rodando, com a etapa mais comprida.
+const UPDATING: f32 = 240.;
 /// A chamada de voz sem o nome da sessão, com o estado mais comprido: o estado troca a cada fala e não pode mexer no degrau.
 const CALL: f32 = 510.;
 /// A chamada só com as ondas e o tempo.
@@ -53,7 +55,7 @@ pub(super) struct TopBar {
 enum Room { Full, ShortAccount, PagesInMenu, SearchIcon, Least }
 
 /// As larguras do que disputa a barra. As de texto são estimadas para mais: errar aqui só antecipa o menu.
-struct Pieces { left: f32, pills: usize, outdated: bool, call: Option<f32>, account_max: Option<f32>, presence: Option<f32>, night: f32, icons: usize, voice: bool }
+struct Pieces { left: f32, pills: usize, update: Option<f32>, outdated: bool, call: Option<f32>, account_max: Option<f32>, presence: Option<f32>, night: f32, icons: usize, voice: bool }
 
 impl Pieces {
     fn search(room: Room) -> f32 { if room < Room::SearchIcon { SEARCH_MIN } else { ICON } }
@@ -62,6 +64,7 @@ impl Pieces {
         let slot = |width: f32| width + GAP;
         let least = room == Room::Least;
         let mut need = self.left + Self::search(room) + SEARCH_GAPS + self.pills as f32 * slot(PILL) + self.icons as f32 * slot(ICON);
+        if let Some(width) = self.update { need += slot(width); }
         if self.outdated { need += slot(if room < Room::PagesInMenu { PILL } else { ICON }); }
         if let Some(width) = self.call { need += slot(if room == Room::Full { width } else { CALL_SHORT }); }
         if self.account_max.is_some() { need += slot(if room == Room::Full { ACCOUNT_MIN } else { ACCOUNT_SHORT }); }
@@ -195,8 +198,8 @@ impl Hangar {
             .into_any_element()
     }
 
-    /// O "…" com os botões que não couberam. Ele responde pelas âncoras de quem abre cartão ou tem passo no tour; as dicas
-    /// de "este ícone" ficam para quando o ícone estiver na barra.
+    /// O "…" com os botões que não couberam. Ele responde pelas âncoras de quem abre cartão, tem passo no tour ou foi pedido
+    /// no "Mostrar no app"; a dica das revisões ("este ícone…") espera o ícone voltar à barra.
     fn render_more_button(&self, room: Room, online: bool, cx: &mut Context<Self>) -> AnyElement {
         use crate::tour::anchors;
         let least = room == Room::Least;
@@ -227,7 +230,7 @@ impl Hangar {
                     None => menu,
                 }
             });
-        let hidden = [(least && self.night.open, anchors::TOPBAR_NIGHT), (voice, "topbar-voice"), (least, anchors::TOPBAR_TOURS)];
+        let hidden = [(self.tour.shows_news_at(anchors::TOPBAR_REVIEWS), anchors::TOPBAR_REVIEWS), (least, anchors::TOPBAR_NIGHT), (voice, "topbar-voice"), (least, anchors::TOPBAR_TOURS)];
         control(button).relative()
             .when(night_on, |el| el.child(div().absolute().right(px(1.)).top(px(1.)).size(px(8.)).rounded_full().bg(theme::accent())))
             .map(|el| hidden.into_iter().filter(|(hidden, _)| *hidden).fold(el, |el, (_, id)| popup::anchor(el, id))).into_any_element()
@@ -249,10 +252,12 @@ impl Hangar {
         let in_call = self.voice.call.is_some();
         let cleaning = cleanup.is_some() || bench.is_some();
         let invites = self.render_company_invites_button(online, cx);
-        let pills = [cleanup.is_some(), bench.is_some(), updater.as_ref().is_some_and(|u| u.read(cx).shows_button())];
+        let update = updater.as_ref().map(|u| u.read(cx)).filter(|u| u.shows_button())
+            .map(|u| u.idle_label().map_or(UPDATING, |label| 42. + text_width(&label)));
         let pieces = Pieces {
             left: if tabs { 108. } else { 0. } + if central_on { 50. + text_width(&tr("central_title")) } else { 0. } + if assistant_on { 130. } else { 0. },
-            pills: pills.into_iter().filter(|shown| *shown).count(),
+            pills: usize::from(cleanup.is_some()) + usize::from(bench.is_some()),
+            update,
             outdated: updater.as_ref().is_some_and(|u| u.read(cx).server_outdated()),
             call: in_call.then(|| CALL + self.voice_target().map_or(0., |name| text_width(&name))),
             account_max: focused.is_some().then_some(if crate::appearance::conversation_beta() && !proxy { 360. } else { 280. }),
@@ -418,6 +423,7 @@ impl Hangar {
             .on_click(|event, window, _| if event.click_count() == 2 && !cfg!(target_os = "windows") {
                 if cfg!(target_os = "macos") { window.titlebar_double_click() } else { window.zoom_window() }
             });
+        let over_chat = room == Room::Full && !cleaning && beside.is_some_and(|side| side > 0. && pieces.clears_search(available, side, search_width));
         let fixed_width = if room < Room::PagesInMenu { 1. } else { 2. } * (ICON + GAP);
         let row = div().flex_1().min_w_0().h_full().flex().items_center().gap(px(8.)).overflow_hidden()
             // Com abas não há barra lateral para levar a marca: ela fica no canto da barra de cima, como no topo da lateral.
@@ -430,7 +436,9 @@ impl Hangar {
                 let controls = div().flex().justify_end().gap(px(6.))
                     .children(cleanup.map(control))
                     .children(bench.map(|bench| popup::anchor(control(bench), crate::tour::anchors::TOPBAR_BENCH)))
-                    .children(account.map(|account| shrinking(popup::anchor(div().min_w_0(), "topbar-account").child(account))))
+                    .children(account.map(|account| shrinking(popup::anchor(div().min_w_0(), "topbar-account").child(account))
+                        // Sobre o painel, a conta é a única que encolhe: sem piso, sumiria mesmo com vazio ao lado.
+                        .when(over_chat, |el| el.justify_end().min_w(px(ACCOUNT_MIN)))))
                     .children(presence.map(|presence| popup::anchor(control(presence), crate::tour::anchors::TOPBAR_PRESENCE)))
                     .when(!least, |el| el.child(popup::anchor(control(self.render_night_button(cx)), crate::tour::anchors::TOPBAR_NIGHT)))
                     .children(invites.map(|invites| popup::anchor(control(invites), crate::tour::anchors::TOPBAR_COMPANY_INVITES)))
@@ -451,12 +459,12 @@ impl Hangar {
                     // ele, invadem o vazio do chat sem empurrar a busca enquanto houver vazio.
                     Some(side) if side > 0. => {
                         let beside = px((side.min(available - pieces.left - Pieces::search(room) - SEARCH_GAPS) - fixed_width).max(0.));
-                        let over_chat = room == Room::Full && !cleaning && pieces.clears_search(available, side, search_width);
                         el.child(div().flex_1().min_w_0().flex().child(div().flex_1()).child(search).child(div().flex_1()))
                             .child(if over_chat { controls.flex_shrink_0().w(beside) } else { controls.flex_shrink_0().min_w(beside) })
                     }
                     // Sem `min_w_0`: mais estreitos que os botões, os controles avançavam por cima da busca.
-                    _ => el.child(div().flex_1()).child(search).child(controls.flex_1()),
+                    // O espaço da engrenagem, que fica fora da fileira, volta à esquerda: a busca segue no meio.
+                    _ => el.child(div().flex_1().when(room == Room::Full, |el| el.pl(px(fixed_width)))).child(search).child(controls.flex_1()),
                 }
             });
         // Fora da fileira que corta: o que não couber some antes da engrenagem, do "…" e dos botões da janela.
@@ -487,7 +495,7 @@ impl Hangar {
 mod tests {
     use super::{ACCOUNT_SHORT, Pieces, Room};
 
-    fn pieces() -> Pieces { Pieces { left: 0., pills: 0, outdated: false, call: None, account_max: Some(280.), presence: Some(72.), night: 28., icons: 1, voice: true } }
+    fn pieces() -> Pieces { Pieces { left: 0., pills: 0, update: None, outdated: false, call: None, account_max: Some(280.), presence: Some(72.), night: 28., icons: 1, voice: true } }
 
     #[test]
     fn what_does_not_fit_leaves_the_bar_in_order_and_the_account_takes_what_is_left() {
@@ -521,7 +529,8 @@ mod tests {
     #[test]
     fn two_notices_at_once_fit_a_900_window() {
         let available = 900. - 268. - 16. - 144.;
-        let notices = Pieces { pills: 1, outdated: true, ..pieces() };
+        // "Atualizar" e "Servidor desatualizado".
+        let notices = Pieces { update: Some(107.), outdated: true, ..pieces() };
         let (room, _) = notices.fit(available);
         assert!(notices.need(room) <= available, "{room:?}: {} passa de {available}", notices.need(room));
     }
