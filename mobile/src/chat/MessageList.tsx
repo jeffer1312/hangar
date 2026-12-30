@@ -42,6 +42,7 @@ import { GalleryContext } from './galleryContext';
 import { collectKnownCoordinationChildren, currentTool, currentToolLabel, directChat, echoInQueuePanel, hexParaRgb, isCoordOnlyReply, isHiddenCoordinationEvent, isInternalCoordReply, midTurn, linkedChildrenForParent, needsCoordPrefixBuffer, pendingTool, planDisplayText, taskColumns, unseenLivePages, type LivePage, type AgentRun, type ChatEvent, type QueuePanel, type SessionInfo, type StateEvent, type SubagentsRunning, type VisualPair } from '@hangar/core';
 import { useShallow } from 'zustand/shallow';
 import { useServers } from '../stores/servers';
+import { backGestureListDragged, backGestureListGliding, backGestureTouch } from '../net/backGestureProbe';
 import { useSessions } from '../stores/sessions';
 import { useCoordinationBeta } from '../stores/coordinationBeta';
 import { CoordinationFloat } from './CoordinationFloat';
@@ -706,6 +707,7 @@ export function MessageList({
     clearTimeout(releaseTimer.current);
     dragging.current = false;
     coasting.current = false;
+    backGestureListGliding(false);
     const skipped = skippedWhileDragging.current;
     skippedWhileDragging.current = false;
     // Parou no fim depois de chegar linha durante o gesto: faz a ida ao fim que ficou para trás.
@@ -724,6 +726,7 @@ export function MessageList({
     scrollWatch.onScroll();
   }, [onScroll, armCoastingStall, scrollWatch.onScroll]);
   const onScrollBeginDrag = useCallback(() => {
+    backGestureListDragged();
     // O campo de uma página HTML da conversa fica fora do React Native, e o `keyboardDismissMode` não o solta.
     void KeyboardController.dismiss();
     clearTimeout(releaseTimer.current);
@@ -741,6 +744,7 @@ export function MessageList({
   const onMomentumScrollBegin = useCallback(() => {
     dragging.current = true;
     coasting.current = true;
+    backGestureListGliding(true);
     armCoastingStall();
   }, [armCoastingStall]);
   const onMomentumScrollEnd = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -831,7 +835,7 @@ export function MessageList({
     <ScrollWatch.Provider value={scrollWatch.value}>
     <AgentRunsContext.Provider value={agentData}>
     <WorkContext.Provider value={hosted}>
-    <View style={styles.area} onLayout={(e) => setBoxWidth(e.nativeEvent.layout.width)}>
+    <View style={styles.area} onLayout={(e) => setBoxWidth(e.nativeEvent.layout.width)} {...(messageRail ? backGestureTouch : null)}>
     {/* Leitura Folha: a folha atrás da conversa; a Solidez da folha diz quanto ela tapa o fundo. */}
     {folha !== null && elevado ? (
       <View
