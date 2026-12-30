@@ -85,7 +85,8 @@ impl Hangar {
             return;
         }
         let (hangar, runtime) = (cx.entity().downgrade(), self.runtime.handle().clone());
-        self.setup = Some(cx.new(|cx| SetupWizard::new(hangar, runtime, origin, at_launch, window, cx)));
+        let name = self.account.this.as_ref().and_then(|this| this.id.clone());
+        self.setup = Some(cx.new(|cx| SetupWizard::new(hangar, runtime, origin, at_launch, name, window, cx)));
         cx.notify();
     }
 

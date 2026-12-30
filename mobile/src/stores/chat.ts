@@ -1,10 +1,12 @@
 import { create } from 'zustand';
 import type { StoreApi, UseBoundStore } from 'zustand';
+import { registerMemoryWarningTrimmer } from '../net/memoryTrim';
 import {
   getHistory,
   getHistoryDesde,
   getHistoryPage,
   getWorkDetail,
+  fillCut,
   prependPage,
   openEventStreamForServer,
   baseOf,
@@ -29,6 +31,7 @@ import {
   parsePluginToast,
   parsePluginUi,
   applyPluginUiDelta,
+  applyLiveDelta,
   type PluginSurfaces,
   parseQueuePanel,
   queueEditPayload,
@@ -58,6 +61,7 @@ import {
   type LivePage,
   routeWaitMs,
   recordsPreview,
+  UNANCHORED_ID,
 } from '@hangar/core';
 import type { ChatEvent, StateEvent, PreviewEvent, AskQuestionPayload, StatsEvent, EventSourceLike, Server, QueuePanel, QueueEdit } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -70,7 +74,8 @@ import { forgetLetteredPicks, parkLetteredPicks, restoreLetteredPicks } from './
 import { CONTROL_CONSUMED, QUEUED_INSTEAD, sendWithDelivery, type DeliveryFeedback, type QueueSendMode } from '../chat/queueDelivery';
 import { hasAiConsent, requireAiConsent } from '../features/aiConsent/aiConsent';
 import { reloadVisual } from '../features/visual/store';
-import { WORK_PAGE, workKey, type WorkDetails } from '../chat/tools/workDetail';
+import { WORK_PAGE, workKey, type CallLoads, type WorkDetails } from '../chat/tools/workDetail';
+import type { SavedTail, StoredTail } from './chatTails';
 
 // Store vivo do chat de UMA sessão. Histórico janelado (cauda primeiro), merge SSE com dedup por id, preview ao
 // vivo full-replace, watchdog/reconexão.
@@ -83,16 +88,36 @@ import { WORK_PAGE, workKey, type WorkDetails } from '../chat/tools/workDetail';
 // Cauda da primeira carga: mesma régua da PWA (400 > _BACKFILL_LINES=200 do SSE, fecha o
 // buraco do resume sem re-baixar tudo).
 export const TAIL_FIRST = 400;
-// Ids que não marcam posição no transcript: a fila e a nota local não são dele, e os outros ele repete em linhas
-// novas (`is_dedup_id` no servidor).
-const UNANCHORED_ID = /^(queued-|local-|held:|delivery:|repl-eval:)/;
 
 const SSE_RETRY_MIN_MS = 3_000;
+const LOAD_RETRY_MIN_MS = 1_000;
+// Quanto a primeira leitura pode falhar em silêncio antes de a tela mostrar o aviso.
+const LOAD_ERROR_AFTER_MS = 5_000;
+// Respostas de servidor subindo, cheio ou atrás de um proxy sem ninguém: passam sem a pessoa fazer nada.
+const PASSING_STATUS = new Set([408, 429, 502, 503, 504]);
 // Nos testes a soltura fecha na hora (eles conferem o fechamento logo depois); o teste da espera a liga.
 let releaseGraceMs = process.env.VITEST ? 0 : 1_000;
+// Nos testes o fim da conversa não é pedido; os da abertura o ligam.
+let openingTail = process.env.VITEST ? 0 : 40;
+// Nos testes cada evento sai na hora; os do lote o ligam.
+let batchLive = !process.env.VITEST;
+const NO_OPENING: ChatEvent[] = [];
 // Prazo para o `queue` do retrato chegar depois de a conexão abrir.
 const QUEUE_SNAPSHOT_MS = 3_000;
 const SSE_RETRY_MAX_MS = 30_000;
+// Reenvio maior que isto vem de cursor velho e travaria o app: a cauda é relida de uma vez.
+const REPLAY_CAP = 40;
+// O disco só adianta o desenho: passado isto, a leitura do servidor sai sem ele.
+const TAIL_WAIT_MS = 100;
+const TAIL_SAVE_MS = 2_000;
+// Fila, eco e nota local não são do transcript: guardados, voltariam depois de já terem saído.
+const UNSAVED_ID = /^(queued-|held:|local-)/;
+// Sem a tela montada neste prazo, o toque não virou conversa aberta.
+const PREOPEN_MS = 5_000;
+// Ritmo do que chega ao vivo, prévia incluída: o primeiro sai na hora, o resto junta num quadro.
+const LIVE_FRAME_MS = 50;
+// O reenvio espera o retrato para sair inteiro; conexão que não o manda não segura a conversa além disto.
+const REPLAY_HOLD_MS = 300;
 
 // Edição da fila com as citações da mensagem: o campo mostra só o texto digitado e elas voltam na
 // frente ao gravar (com elas o Atualizar vale mesmo com o campo vazio).
@@ -128,6 +153,8 @@ export interface ChatState {
   pluginUi: PluginSurfaces | null;
   pluginUiError: string | null;
   loading: boolean;
+  // O fim da conversa, só para desenhar enquanto `loading`: `events` continua vazio até a cauda inteira chegar.
+  opening: ChatEvent[];
   error: string;
   // Carga do histórico antigo falhou ('failed' = rede/backend, tocar tenta de novo) ou veio
   // de outro transcript ('unjoinable' = sem costura, conversa truncada).
@@ -138,6 +165,8 @@ export interface ChatState {
   olderDone: boolean;
   // Detalhe dos trechos resumidos que a pessoa abriu.
   workDetails: WorkDetails;
+  // Pedido de cada chamada que a cauda trouxe cortada e a pessoa abriu.
+  callLoads: CallLoads;
   // O servidor recusou o stream de vez (401/404): insistir não muda a resposta, então paramos de
   // reconectar e a tela oferece tentar de novo. Sem isto o retry seguia para sempre, calado.
   sseRecusado: boolean;
@@ -165,13 +194,15 @@ export function filaCount(state: Pick<ChatState, 'events' | 'pending'>, provider
 
 export interface ChatApi {
   resetConversation: () => void;
-  setIdentity: (identity: { jsonl?: string | null; tracked?: boolean; lifecycle_id?: string | null; provider?: string | null; headless?: boolean }) => void;
+  setIdentity: (identity: { jsonl?: string | null; tracked?: boolean; lifecycle_id?: string | null; provider?: string | null; headless?: boolean; bench?: boolean }) => void;
   use: UseBoundStore<StoreApi<ChatState>>;
   retain: () => void;
   release: () => void;
   loadOlder: () => void;
   // Busca as chamadas de um trecho resumido; o que já veio ou está em voo não é pedido de novo.
   loadWork: (summary: ChatEvent, more?: boolean) => void;
+  // Busca inteira a chamada que veio cortada e a troca na conversa.
+  loadCall: (use: ChatEvent) => void;
   send: (text: string, draftRevision?: number, mode?: QueueSendMode) => Promise<void>;
   // Recarrega o histórico depois de falha da primeira carga (o SSE segue vivo por conta
   // própria — onerror reconecta —, então retry é só a parte REST).
@@ -206,8 +237,48 @@ let foregroundAtual = true;
 const submitting = new Set<string>();
 export const isSubmitting = (serverId: string, name: string) => submitting.has(`${serverId}::${name}`);
 
+type TailDisk = Pick<typeof import('./chatTails'), 'readTail' | 'saveTail' | 'removeTail' | 'onTailsCleared'>;
+// `ids`: tudo o que a resposta trouxe; `key`: a conversa que o servidor leu, tirada do cursor.
+type TailRead = Pick<SavedTail, 'etag' | 'cursor'> & { key: string | null; ids: ReadonlySet<string> };
+let tails: TailDisk | null = null;
+/** Liga o fim das conversas guardado no aparelho; sem ele a conversa vive só na memória. */
+export function configureChatTails(disk: TailDisk | null): void {
+  tails = disk;
+  disk?.onTailsCleared(() => { for (const api of chats.values()) chatEviction.get(api)?.tailCleared(); });
+}
+
+// Campo que falta num dos lados não diz nada: a linha pode vir incompleta.
+function conversationChange(before: ChatIdentity, now: ChatIdentity): 'agent' | 'cleared' | 'conversation' | null {
+  const differs = (a?: string | null, b?: string | null) => !!a && !!b && a !== b;
+  if (differs(before.provider, now.provider)) return 'agent';
+  // Só o Antigravity volta a `jsonl: null` num `/clear`; nos outros a linha sem transcript é um vão passageiro.
+  if (before.jsonl && now.jsonl === null && now.tracked === false && (now.provider || before.provider) === 'antigravity') return 'cleared';
+  return differs(before.jsonl, now.jsonl) || differs(before.lifecycle_id, now.lifecycle_id) ? 'conversation' : null;
+}
+
+// Reabrir a sessão muda a vida e continua o mesmo transcript: ela só decide quando falta o transcript de um lado.
+function storedChange(tail: ChatIdentity, now: ChatIdentity): ReturnType<typeof conversationChange> {
+  return conversationChange(tail.jsonl && now.jsonl ? { ...tail, lifecycle_id: null } : tail, now);
+}
+
+// A chave sai do caminho (`session_key` no servidor): o nome do arquivo, o fim dele ou a pasta da conversa. O que não
+// casar fica sem guardar.
+function isTranscriptOf(jsonl: string, key: string): boolean {
+  return jsonl.split(/[\\/]/).some((part) => {
+    const stem = part.replace(/\.jsonl$/, '');
+    return stem === key || stem.endsWith(`-${key}`);
+  });
+}
+
+// A resposta da pessoa é conferida contra o que a tela mostra: pergunta e troca de estado não esperam o quadro. O
+// rascunho confirmado também não: o campo regravaria como incerto um envio que já chegou.
+function answerChanged(next: ChatState, shown: ChatState): boolean {
+  return next.askPayload !== shown.askPayload || next.draftUpdate !== shown.draftUpdate || (next.stateEvent !== shown.stateEvent
+    && (next.stateEvent?.state !== shown.stateEvent?.state || next.stateEvent?.state === 'awaiting_input'));
+}
+
 function criarChatStore(serverId: string, name: string): ChatApi {
-  const useChatStore = create<ChatState>(() => ({
+  const shownStore = create<ChatState>(() => ({
     draftUpdate: 0,
     events: [],
     eventsRevision: 0,
@@ -228,11 +299,13 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     pluginUi: null,
     pluginUiError: null,
     loading: true,
+    opening: NO_OPENING,
     error: '',
     olderFailed: '',
     olderLoading: false,
     olderDone: false,
     workDetails: {},
+    callLoads: {},
     sseRecusado: false,
     pending: [],
     queuePanel: null,
@@ -243,11 +316,81 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     queueError: null,
   }));
 
+  // Evento ao vivo é aplicado na hora em `unpublished`; só o aviso à tela espera o quadro. Assim ordem, fila, cursor e
+  // confirmação seguem evento a evento, e qualquer mudança de fora do SSE leva junto o que esperava.
+  let unpublished: ChatState | null = null;
+  let collecting = false;
+  let holdingReplay = false;
+  let frameTimer: ReturnType<typeof setTimeout> | undefined;
+  const { setState: publish, getState: shown } = shownStore;
+  const useChatStore = {
+    getState: (): ChatState => unpublished ?? shown(),
+    getInitialState: shownStore.getInitialState,
+    setState(patch: Partial<ChatState> | ((state: ChatState) => Partial<ChatState>)): void {
+      if (!collecting && !unpublished) { publish(patch); return; }
+      const current = useChatStore.getState();
+      unpublished = { ...current, ...(typeof patch === 'function' ? patch(current) : patch) };
+      if (!collecting) publishLive();
+    },
+  };
+  // O hook lê o store por dentro e fica com o que está na tela; quem chama `use.getState()` para decidir recebe o de agora.
+  shownStore.setState = useChatStore.setState;
+  shownStore.getState = useChatStore.getState;
+
+  function publishLive(): void {
+    if (!unpublished) return;
+    const next = unpublished;
+    unpublished = null;
+    publish(next, true);
+  }
+
+  function clearFrame(): void {
+    clearTimeout(frameTimer);
+    frameTimer = undefined;
+  }
+
+  function flushLive(): void {
+    clearFrame();
+    publishLive();
+  }
+
+  function publishFrame(): void {
+    frameTimer = undefined;
+    holdingReplay = false;
+    if (!unpublished) return;
+    publishLive();
+    frameTimer = setTimeout(publishFrame, LIVE_FRAME_MS);
+  }
+
+  function scheduleLive(): void {
+    if (!unpublished) return;
+    if (answerChanged(unpublished, shown())) publishLive();
+    else if (holdingReplay) frameTimer ??= setTimeout(publishFrame, REPLAY_HOLD_MS);
+    else if (frameTimer === undefined) publishFrame();
+  }
+
+  function applyLive(apply: () => void): void {
+    if (!batchLive || collecting) { apply(); return; }
+    collecting = true;
+    try { apply(); } finally {
+      collecting = false;
+      scheduleLive();
+    }
+  }
+
+  function replayEnded(): void {
+    if (!holdingReplay) return;
+    holdingReplay = false;
+    clearFrame();
+  }
+
   // internos — fora do set() para não virar proxy
   let es: EventSourceLike | null = null;
   let lastEventId: string | null = null;
+  // Cursor que veio com o histórico: conexão que parte dele ainda precisa provar que segue na mesma conversa.
+  let historyCursor: string | null = null;
   let etag: string | null = null;
-  // Último evento que a tela tinha ao conectar sem cursor, enquanto não há prova de que o reenvio o alcançou.
+  // Último evento que a tela tinha ao conectar sem cursor do SSE, enquanto não há prova de que o reenvio o alcançou.
   let unprovenAfter: string | null = null;
   // Espera própria da releitura que falha: `retryDelay` volta ao mínimo a cada conexão aberta.
   let gapRetryDelay = SSE_RETRY_MIN_MS;
@@ -255,6 +398,11 @@ function criarChatStore(serverId: string, name: string): ChatApi {
   // Com base carregada a volta pede só a cauda; sem ela (primeira carga falhou, reset) recarrega tudo.
   let baseLoaded = false;
   let replaceOnHistory = false;
+  let loadRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  let loadErrorTimer: ReturnType<typeof setTimeout> | undefined;
+  // A falha mais recente: é ela que o aviso explica quando o prazo vence.
+  let lateLoadError = () => {};
+  let loadFailures = 0;
   // Conversa trocada: os ids guardados por envio anterior a isto eram da outra.
   let resetAt = 0;
   let convGen = 0;
@@ -266,29 +414,50 @@ function criarChatStore(serverId: string, name: string): ChatApi {
   let sseAttempt = 0;
   let alive = false;
   let refs = 0;
-  let identity: { jsonl?: string | null; tracked?: boolean; lifecycle_id?: string | null; provider?: string | null; headless?: boolean } | undefined;
+  let identity: ChatIdentity | undefined;
+  // O fim da conversa lido do aparelho, até a cauda do servidor chegar; `undefined` = ainda não procurado.
+  let stored: StoredTail | null | undefined;
+  // O que já foi interpretado dele: o fim primeiro, o resto em fatias.
+  let storedEvents: ChatEvent[] = [];
+  // Da última cauda aplicada, tudo da mesma resposta: `etag` e `historyCursor` são zerados separados.
+  let tailRead: TailRead | null = null;
+  // O que já está no disco: só os eventos gravados, para não segurar a conversa inteira.
+  let saved: { events: ChatEvent[]; read: TailRead | null } | null = null;
+  let saveTimer: ReturnType<typeof setTimeout> | undefined;
   // A conversa já estava no aparelho quando a tela abriu: desenhada antes da resposta do servidor.
   let openedWarm = false;
   let releaseTimer: ReturnType<typeof setTimeout> | null = null;
+  const chatKey = `${serverId}::${name}`;
   function teardown() {
     releaseTimer = null;
+    flushLive();
     alive = false;
     histGen++;
     sseAttempt++;
     histAbort?.abort();
+    // Antes de `dropOlder`: é ele que esquece quais eventos vieram por página.
+    saveTail();
     dropOlder();
     es?.close();
     es = null;
     clearTimeout(retryTimer);
+    forgetLoadFailure();
     clearTimeout(queueAbsentTimer);
     showDeliveryFeedback(null);
-    if (previewQueued) useChatStore.setState(previewQueued);
-    dropQueuedPreview();
+    // Poda páginas antigas de conversas inativas para não reter transcripts inteiros na RAM.
+    const cur = useChatStore.getState();
+    if (cur.events.length > INACTIVE_EVENT_CAP && cur.pending.length === 0 && !cur.queueBusy && !submitting.has(chatKey)) {
+      publishEvents(cur.events.slice(-INACTIVE_EVENT_CAP), 'rebuild', { olderDone: false, olderFailed: '' });
+    } else if (cur.olderFailed) useChatStore.setState({ olderFailed: '' });
+    evictInactiveChats();
     // Soltar a tela fecha leituras; POST, ecos e identidade continuam na origem.
   }
   // Uma geração por carga: resposta velha nunca cai na sessão nova (padrão do Chat.svelte).
   let histGen = 0;
   let histAbort: AbortController | null = null;
+  // O que a tela tinha quando a leitura em curso começou; vazio sem leitura.
+  let shownBefore = new Set<ChatEvent>();
+  const readEnded = (shown: Set<ChatEvent>) => { if (shownBefore === shown) shownBefore = new Set(); };
   // A página antiga tem cancelamento próprio: a sincronia da cauda não a corta; o fundo e o fechamento cortam.
   let olderAbort: AbortController | null = null;
   // Cortada pelo fundo: a volta retoma, porque a lista só pede o topo de novo quando o conteúdo muda.
@@ -321,42 +490,16 @@ function criarChatStore(serverId: string, name: string): ChatApi {
   let queueErrorTimer: ReturnType<typeof setTimeout> | undefined;
   let deliveryFeedbackTimer: ReturnType<typeof setTimeout> | undefined;
   const pluginToastsSeen = new Set<string>();
-  // Um setState por token re-renderizava a conversa a cada caractere: o primeiro sai na hora, o resto
-  // junta num quadro.
-  let previewQueued: { preview: string; previewMd: boolean } | null = null;
-  let previewFlushTimer: ReturnType<typeof setTimeout> | undefined;
-  const PREVIEW_FRAME_MS = 50;
-  function currentPreview(): string {
-    return previewQueued?.preview ?? useChatStore.getState().preview;
-  }
-  function flushPreview(): void {
-    previewFlushTimer = undefined;
-    if (!previewQueued) return;
-    const patch = previewQueued;
-    previewQueued = null;
-    useChatStore.setState(patch);
-    previewFlushTimer = setTimeout(flushPreview, PREVIEW_FRAME_MS);
-  }
-  function publishPreview(patch: { preview: string; previewMd: boolean }): void {
-    previewQueued = patch;
-    if (previewFlushTimer === undefined) flushPreview();
-  }
-  function dropQueuedPreview(): void {
-    clearTimeout(previewFlushTimer);
-    previewFlushTimer = undefined;
-    previewQueued = null;
-  }
 
   function limparPreview(): void {
     clearTimeout(previewDropTimer);
     previewDropTimer = undefined;
-    dropQueuedPreview();
     previewMd = false;
     previewFull = false;
     useChatStore.setState({ preview: '', previewMd: false });
   }
   function dropPreviewSoon(): void {
-    if (previewDropTimer !== undefined || !currentPreview()) return;
+    if (previewDropTimer !== undefined || !useChatStore.getState().preview) return;
     previewDropTimer = setTimeout(limparPreview, 5000);
   }
   function cancelPreviewDrop(): void {
@@ -440,21 +583,197 @@ function criarChatStore(serverId: string, name: string): ChatApi {
   }
 
   function novaLeitura(): { g: number; signal: AbortSignal } {
+    flushLive();
     histGen++;
     histAbort?.abort();
     histAbort = new AbortController();
+    clearTimeout(loadRetryTimer);
     return { g: histGen, signal: histAbort.signal };
+  }
+
+  function forgetLoadFailure(): void {
+    clearTimeout(loadRetryTimer);
+    clearTimeout(loadErrorTimer);
+    loadErrorTimer = undefined;
+    loadFailures = 0;
+  }
+
+  // A pessoa pediu ou voltou à tela: o aviso da tentativa anterior dá lugar ao carregando.
+  function startLoadOver(): void {
+    forgetLoadFailure();
+    if (!baseLoaded && useChatStore.getState().error) useChatStore.setState({ error: '', loading: true });
+  }
+
+  function showLoadError(error: string): void {
+    clearTimeout(loadErrorTimer);
+    loadErrorTimer = undefined;
+    useChatStore.setState({ error, loading: false, opening: NO_OPENING });
+  }
+
+  /** `answered`: o histórico chegou inteiro, e a falha é do app ao montá-lo; ler de novo daria no mesmo. */
+  function loadFailed(err: unknown, answered: boolean): void {
+    const { status, code } = (err ?? {}) as { status?: number; code?: string };
+    const raw = err instanceof Error ? err.message : m.chat_nao_carregou_historico();
+    const target = destino();
+    const unproven = code === 'server_identity_unconfirmed';
+    const passing = !!target && !answered && !(err instanceof SyntaxError)
+      && (status === undefined || unproven || PASSING_STATUS.has(status));
+    const report = () => {
+      if (target) registrarDiag({ evento: 'chat.sincronia_falhou', nivel: 'erro', tela: 'chat', detalhe: raw }, target.baseUrl);
+    };
+    // Releitura de conversa que já está na tela: ela continua válida.
+    if (baseLoaded) report();
+    else if (isTimeoutError(err)) showLoadError(m.chat_historico_sem_resposta());
+    else if (!passing) showLoadError(raw);
+    else {
+      lateLoadError = () => {
+        showLoadError(unproven ? raw : m.chat_carga_tentando());
+        // A tela troca o texto técnico pelo simples: o motivo fica no diário.
+        report();
+      };
+      if (!useChatStore.getState().error) loadErrorTimer ??= setTimeout(() => lateLoadError(), LOAD_ERROR_AFTER_MS);
+    }
+    // Na troca de harness o SSE só abre depois do histórico novo: sem esta nova leitura, nada mais reconecta.
+    if (!passing && !replaceOnHistory) { loadFailures = 0; return; }
+    loadRetryTimer = setTimeout(sincronizar, Math.min(LOAD_RETRY_MIN_MS * 2 ** loadFailures, SSE_RETRY_MAX_MS));
+    loadFailures++;
+  }
+
+  function tailEvents(): ChatEvent[] {
+    return useChatStore.getState().events.filter((event) => !olderIds.has(event.id) && !UNSAVED_ID.test(event.id)).slice(-TAIL_FIRST);
+  }
+
+  const readOf = (r: { eventos: ChatEvent[]; etag: string | null; cursor?: string }, trustCursor = true): TailRead => ({
+    etag: r.etag, cursor: trustCursor ? r.cursor ?? null : null, key: wirePosition(r.cursor)?.stem ?? null, ids: new Set(r.eventos.map((event) => event.id)) });
+
+  function saveTail(atOnce = false): void {
+    clearTimeout(saveTimer);
+    const jsonl = identity?.jsonl;
+    const read = tailRead;
+    // No `/clear`, a lista e a conexão trocam de conversa em momentos diferentes: só grava com as duas na mesma.
+    if (!tails || !baseLoaded || replaceOnHistory || !jsonl || !read?.key || !isTranscriptOf(jsonl, read.key) || identity?.bench) return;
+    const kept = tailEvents();
+    const before = saved;
+    if (!kept.length || (before?.read === read && before.events.length === kept.length && kept.every((event, i) => event === before.events[i]))) return;
+    // O 304 confirma a resposta: bolha que ficou de fora ou evento que chegou depois já fazem outra lista.
+    const own = useChatStore.getState().events.filter((event) => !olderIds.has(event.id));
+    const from = own.findIndex((event) => read.ids.has(event.id));
+    const whole = from >= 0 && own.slice(from).every((event) => read.ids.has(event.id) && !UNSAVED_ID.test(event.id));
+    void tails.saveTail(serverId, name, { jsonl, provider: identity?.provider, lifecycle_id: identity?.lifecycle_id, key: read.key,
+      etag: whole ? read.etag : null, cursor: whole ? read.cursor : null, events: kept }, atOnce)
+      .then((done) => { if (done) saved = { events: kept, read }; });
+  }
+
+  // A resposta vazia, ou sem nada do que está no aparelho: aquela cópia é de outra conversa ou ficou para trás.
+  function dropUnrelated(tail: ChatEvent[], kept: ChatEvent[]): void {
+    if (tail.length && hasSeam(tail, kept)) return;
+    saved = null;
+    tails?.removeTail(serverId, name);
+  }
+
+  function saveTailSoon(): void {
+    clearTimeout(saveTimer);
+    if (tails) saveTimer = setTimeout(() => saveTail(), TAIL_SAVE_MS);
+  }
+
+  // Outra conversa, ou nenhuma: o que está no aparelho não vale mais.
+  function forgetTail(): void {
+    clearTimeout(saveTimer);
+    stored = tailRead = saved = null;
+    storedEvents = [];
+    tails?.removeTail(serverId, name);
+  }
+
+  function showStored(): void {
+    const { loading, opening } = useChatStore.getState();
+    if (stored && loading && !opening.length) useChatStore.setState({ opening: storedEvents });
+  }
+
+  // Atrasada, a leitura do disco ainda desenha, se nada chegou antes.
+  async function findStored(disk: TailDisk): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const reading = disk.readTail(serverId, name).then((tail) => {
+      if (stored !== undefined) return;
+      stored = tail;
+      if (!tail) return;
+      if (identity && storedChange(tail, identity)) { forgetTail(); return; }
+      storedEvents = tail.end;
+      showStored();
+      void tail.all.then((events) => {
+        if (stored !== tail) return;
+        if (!events) { stored = null; return; }
+        storedEvents = events;
+        const { loading, opening } = useChatStore.getState();
+        if (!loading || !opening.length) return;
+        // O que está na tela pode ter vindo do servidor antes do disco: sem nada em comum, é outra conversa ou ficou longe.
+        if (hasSeam(opening, events)) useChatStore.setState({ opening: prependPage(events, opening) });
+        else stored = null;
+      });
+    });
+    await Promise.race([reading, new Promise<void>((resolve) => { timer = setTimeout(resolve, TAIL_WAIT_MS); })]);
+    clearTimeout(timer);
+  }
+
+  // A chamada inteira do aparelho pode ter sido regravada no servidor: só completa a cortada o que veio dele agora.
+  function notStored(events: ChatEvent[]): ChatEvent[] {
+    const disk = new Set(storedEvents);
+    return events.filter((event) => !disk.has(event));
+  }
+
+  async function readOpening(g: number, signal: AbortSignal, target: Server): Promise<void> {
+    try {
+      const read = await getHistory(name, openingTail, signal, undefined, target, true);
+      if (g !== histGen || !useChatStore.getState().loading) return;
+      const shown = useChatStore.getState().opening;
+      const filled = fillCut(read, notStored(shown));
+      const joins = filled.length > 0 && hasSeam(filled, shown);
+      // Nada em comum: o que o aparelho guardou é de outra conversa ou ficou longe demais.
+      if (!joins) stored = null;
+      const opening = joins ? prependPage(shown, filled) : filled;
+      // O servidor respondeu: o aviso não pode cobrir o que acabou de aparecer.
+      if (opening.length) {
+        clearTimeout(loadErrorTimer);
+        loadErrorTimer = undefined;
+      }
+      useChatStore.setState({ opening });
+    } catch {
+      // A leitura da cauda inteira, que corre junto, é quem mostra a falha.
+    }
   }
 
   async function loadHistory(): Promise<void> {
     const { g, signal } = novaLeitura();
     const replacing = replaceOnHistory;
-    const cachedEvents = new Set(useChatStore.getState().events);
+    const cachedEvents = shownBefore = new Set(useChatStore.getState().events);
+    let answered = false;
     try {
       const target = destino();
       if (!target) throw new Error(m.chat_servidor_removido());
-      const tail = await getHistory(name, TAIL_FIRST, signal, undefined, target);
+      // Pedida antes, para não esperar a banda da grande.
+      if (openingTail && useChatStore.getState().loading) void readOpening(g, signal, target);
+      if (tails && stored === undefined && !baseLoaded && !cachedEvents.size) {
+        await findStored(tails);
+        if (g !== histGen) return;
+      } else showStored();
+      const known = stored;
+      const ask = (validator: string | null) => getHistoryDesde(name, TAIL_FIRST, validator, signal, undefined, target, true);
+      let answer = await ask(known?.etag ?? null);
+      let unchanged: ChatEvent[] | null = null;
+      if (answer === 'igual' && known) {
+        unchanged = await known.all;
+        if (g !== histGen) return;
+        // O arquivo estava estragado depois do cabeçalho: o 304 não tem o que confirmar.
+        if (!unchanged) answer = await ask(null);
+      }
+      answered = true;
       if (g !== histGen) return;
+      // Nada mudou desde a leitura guardada: os eventos e o cursor são os dela, e só por isso o cursor vale.
+      const r = unchanged && known ? { eventos: unchanged, etag: known.etag, cursor: known.cursor ?? undefined } : answer;
+      if (r === 'igual') throw new Error(m.chat_nao_carregou_historico());
+      // A chamada aberta antes de a cauda chegar já está inteira.
+      const shownOpening = useChatStore.getState().opening;
+      const tail = fillCut(r.eventos, unchanged ? shownOpening : notStored(shownOpening));
+      if (!unchanged) dropUnrelated(r.eventos, storedEvents);
       replaceOnHistory = false;
       for (const event of useChatStore.getState().events) if (olderIds.has(event.id)) cachedEvents.add(event);
       olderIds.clear();
@@ -466,109 +785,125 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         { cachedEvents: replacing ? new Set() : cachedEvents, removedIds: retiredQueuedIds, retireQueuedFromCurrent: true });
       for (const id of merged.retired) retiredQueuedIds.add(id);
       aplicarEvents(tail.length ? merged.events : base.filter((event) => replacing || !cachedEvents.has(event)));
+      etag = r.etag;
+      resumeAfter(r.cursor);
       baseLoaded = true;
+      stored = null;
+      storedEvents = [];
+      if (unchanged && known) {
+        // A lista ainda pode não ter chegado: com a identidade do guardado, ela não relê tudo, e diferente reinicia. A vida
+        // fica para ela: reabrir a sessão muda a vida e mantém o transcript que o 304 confirmou.
+        identity = { ...identity, jsonl: identity?.jsonl || known.jsonl, provider: identity?.provider || known.provider };
+        tailRead = { ...readOf(r), key: known.key };
+        saved = { events: tailEvents(), read: tailRead };
+      } else {
+        tailRead = readOf(r);
+        saveTailSoon();
+      }
+      forgetLoadFailure();
       useChatStore.setState({ error: '', olderFailed: '', olderDone: false });
       // Histórico antigo NÃO vem automático (diferente da PWA): entra sob demanda no
       // loadOlder(), chamado pelo onStartReached da lista — menos banda em link móvel.
-      useChatStore.setState({ loading: false });
+      useChatStore.setState({ loading: false, opening: NO_OPENING });
     } catch (err) {
       if (isAbortError(err) || g !== histGen || !alive) return;
-      const msg = isTimeoutError(err)
-        ? m.chat_historico_sem_resposta()
-        : err instanceof Error
-          ? err.message
-          : m.chat_nao_carregou_historico();
-      useChatStore.setState({ error: msg, loading: false });
-      // Na troca de harness o SSE só abre depois do histórico novo: sem esta nova leitura, nada mais reconecta.
-      if (replaceOnHistory) {
-        clearTimeout(retryTimer);
-        retryTimer = setTimeout(() => { if (alive && foreground && g === histGen) sincronizar(); }, retryDelay);
-        retryDelay = Math.min(retryDelay * 2, SSE_RETRY_MAX_MS);
-      }
-    }
+      if ((err as { status?: number } | null)?.status === 404) forgetTail();
+      loadFailed(err, answered);
+    } finally { readEnded(cachedEvents); }
   }
 
   // Volta do fundo: com costura a cauda do servidor acerta a ordem e a fila; sem costura ela vira a
   // verdade, e o antigo volta pelo loadOlder.
-  async function syncTail(): Promise<void> {
+  function applyTail(tail: ChatEvent[], cachedEvents: Set<ChatEvent>, edge: string | null): void {
+    const atual = useChatStore.getState().events;
+    for (const event of atual) if (olderIds.has(event.id)) cachedEvents.add(event);
+    if (!tail.length) {
+      lastEventId = null;
+      applied = null;
+      olderIds.clear();
+      aplicarEvents(atual.filter(event => !cachedEvents.has(event)));
+      useChatStore.setState({ olderFailed: '', olderDone: false });
+      return;
+    }
+    const shown = new Set(atual.map((event) => event.id));
+    const returned = new Set(tail.map((event) => event.id));
+    // A cauda nem chega ao que a tela tinha antes do reenvio: costurar por ele deixaria o buraco no meio.
+    const gap = edge !== null && !returned.has(edge);
+    if (!atual.length || gap || !hasSeam(tail, atual)) {
+      // Lista trocada pela cauda: o cursor antigo reenviaria o buraco DEPOIS dela, fora de ordem.
+      lastEventId = null;
+      applied = null;
+      olderIds.clear();
+      const merged = mergeHistoryWithLiveRetiring(tail, atual,
+        { cachedEvents, removedIds: retiredQueuedIds, retireQueuedFromCurrent: true, dropStaleQueued: gap });
+      for (const id of merged.retired) retiredQueuedIds.add(id);
+      // No buraco, o que já estava na tela só fica se o servidor o devolveu: a sobra viraria cursor da parte antiga.
+      // Sai depois da junção, onde a bolha que sumiu ainda é a dona da mensagem real de mesmo texto.
+      const had = new Set([...cachedEvents].map((event) => event.id));
+      aplicarEvents(gap ? merged.events.filter((event) => returned.has(event.id) || !had.has(event.id)) : merged.events);
+      if (gap) clearLiveAfterShown(useChatStore.getState().events, shown);
+      useChatStore.setState({ olderFailed: '', olderDone: false });
+      return;
+    }
+    // A costura põe na ordem do servidor o que faltou no meio e acerta a fila que mudou com o app no fundo.
+    const merged = mergeHistoryWithLiveRetiring(tail, atual,
+      { cachedEvents, removedIds: retiredQueuedIds, retireQueuedFromCurrent: true, dropStaleQueued: true });
+    for (const id of merged.retired) retiredQueuedIds.add(id);
+    // Um lote só: evento a evento, o caminho do SSE descarta a bolha da fila com o texto de uma mensagem antiga.
+    // O eco pendente só se reconcilia com o que chegou agora: uma mensagem antiga de mesmo texto não confirma o envio
+    // novo. O que entrou tem os efeitos da chegada pelo SSE.
+    const events = merged.events.filter((e) => !retiredQueuedIds.has(e.id));
+    const appended = atual.every((event, i) => events[i] === event);
+    if (appended && events.length === atual.length) return;
+    const arrived = events.filter((e) => !shown.has(e.id));
+    const order = new Map(events.map((e, i) => [e.id, i]));
+    if (appended) rebuildIndex(events);
+    publishEvents(events, appended ? 'append' : 'rebuild', { pending: arrived.reduce((p, e) => reconcilePending(p, e, order), useChatStore.getState().pending) });
+    confirmSubmission(arrived);
+    for (const ev of arrived) {
+      const pending = useChatStore.getState().pending;
+      const bound = pending.length && useChatStore.getState().queuePanel ? bindQueued(pending, ev) : pending;
+      if (bound !== pending) { useChatStore.setState({ pending: bound }); settleEcho(ev.id); }
+      if (edge === null) clearLiveFor(ev);
+    }
+    if (edge !== null) clearLiveAfterShown(events, shown);
+  }
+
+  // `trustCursor` falso na leitura que substitui um reenvio longo: se o cursor dela também for velho, o reenvio recomeçaria.
+  async function syncTail(trustCursor = true): Promise<void> {
     const { g, signal } = novaLeitura();
-    const cachedEvents = new Set(useChatStore.getState().events);
+    const cachedEvents = shownBefore = new Set(useChatStore.getState().events);
     const target = destino();
     try {
       if (!target) throw new Error(m.chat_servidor_removido());
-      const r = await getHistoryDesde(name, TAIL_FIRST, etag, signal, undefined, target);
+      const r = await getHistoryDesde(name, TAIL_FIRST, etag, signal, undefined, target, true);
       if (g !== histGen || !alive) return;
       const edge = unprovenAfter;
       unprovenAfter = null;
       if (r === 'igual') return;
       etag = r.etag;
-      const atual = useChatStore.getState().events;
-      for (const event of atual) if (olderIds.has(event.id)) cachedEvents.add(event);
-      if (!r.eventos.length) {
-        lastEventId = null;
-        applied = null;
-        olderIds.clear();
-        aplicarEvents(atual.filter(event => !cachedEvents.has(event)));
-        useChatStore.setState({ olderFailed: '', olderDone: false });
-        return;
-      }
-      const shown = new Set(atual.map((event) => event.id));
-      const returned = new Set(r.eventos.map((event) => event.id));
-      // A cauda nem chega ao que a tela tinha antes do reenvio: costurar por ele deixaria o buraco no meio.
-      const gap = edge !== null && !returned.has(edge);
-      if (!atual.length || gap || !hasSeam(r.eventos, atual)) {
-        // Lista trocada pela cauda: o cursor antigo reenviaria o buraco DEPOIS dela, fora de ordem.
-        lastEventId = null;
-        applied = null;
-        olderIds.clear();
-        const merged = mergeHistoryWithLiveRetiring(r.eventos, atual,
-          { cachedEvents, removedIds: retiredQueuedIds, retireQueuedFromCurrent: true, dropStaleQueued: gap });
-        for (const id of merged.retired) retiredQueuedIds.add(id);
-        // No buraco, o que já estava na tela só fica se o servidor o devolveu: a sobra viraria cursor da parte antiga.
-        // Sai depois da junção, onde a bolha que sumiu ainda é a dona da mensagem real de mesmo texto.
-        const had = new Set([...cachedEvents].map((event) => event.id));
-        aplicarEvents(gap ? merged.events.filter((event) => returned.has(event.id) || !had.has(event.id)) : merged.events);
-        if (gap) clearLiveAfterShown(useChatStore.getState().events, shown);
-        useChatStore.setState({ olderFailed: '', olderDone: false });
-        return;
-      }
-      // A costura põe na ordem do servidor o que faltou no meio e acerta a fila que mudou com o app no fundo;
-      // a tela só atrasada recebe o novo pelo caminho do SSE, como antes.
-      const merged = mergeHistoryWithLiveRetiring(r.eventos, atual,
-        { cachedEvents, removedIds: retiredQueuedIds, retireQueuedFromCurrent: true, dropStaleQueued: true });
-      for (const id of merged.retired) retiredQueuedIds.add(id);
-      if (atual.every((event, i) => merged.events[i] === event)) {
-        for (const ev of merged.events.slice(atual.length)) ingest(ev);
-        return;
-      }
-      // A lista reordenada sai inteira, mas o eco pendente só se reconcilia com o que chegou agora: uma mensagem
-      // antiga de mesmo texto não confirma o envio novo. O que entrou tem os efeitos da chegada pelo SSE.
-      const events = merged.events.filter((e) => !retiredQueuedIds.has(e.id));
-      const arrived = events.filter((e) => !shown.has(e.id));
-      const order = new Map(events.map((e, i) => [e.id, i]));
-      publishEvents(events, 'rebuild', { pending: arrived.reduce((p, e) => reconcilePending(p, e, order), useChatStore.getState().pending) });
-      confirmSubmission(arrived);
-      for (const ev of arrived) {
-        const pending = useChatStore.getState().pending;
-        const bound = pending.length && useChatStore.getState().queuePanel ? bindQueued(pending, ev) : pending;
-        if (bound !== pending) { useChatStore.setState({ pending: bound }); settleEcho(ev.id); }
-        if (edge === null) clearLiveFor(ev);
-      }
-      if (edge !== null) clearLiveAfterShown(events, shown);
+      applyTail(r.eventos, cachedEvents, edge);
+      if (trustCursor) resumeAfter(r.cursor);
+      dropUnrelated(r.eventos, saved?.events ?? []);
+      tailRead = readOf(r, trustCursor);
+      saveTailSoon();
     } catch (err) {
       if (isAbortError(err) || g !== histGen || !alive) return;
+      if ((err as { status?: number } | null)?.status === 404) forgetTail();
       // A conversa na tela continua válida e o SSE reabre com o cursor; a falha fica no diário.
       if (target) registrarDiag({ evento: 'chat.sincronia_falhou', nivel: 'erro', tela: 'chat',
         detalhe: err instanceof Error ? err.message : String(err) }, target.baseUrl);
-    }
+    } finally { readEnded(cachedEvents); }
   }
 
-  function sincronizar(): void {
+  function sincronizar(trustCursor = true): void {
     if (!alive || !foreground) return;
-    const load = baseLoaded ? syncTail() : loadHistory();
+    const load = baseLoaded ? syncTail(trustCursor) : loadHistory();
     const g = histGen;
     void load.then(() => {
-      if (alive && foreground && g === histGen && !es && !replaceOnHistory && !useChatStore.getState().sseRecusado) connectSSE();
+      // Da segunda falha seguida em diante, a conexão já tem a própria espera: abrir a cada leitura a atropelaria, e cortaria a
+      // decisão da rota no meio.
+      if (alive && foreground && g === histGen && !es && !replaceOnHistory && loadFailures < 2 && !useChatStore.getState().sseRecusado) connectSSE();
       if (olderResume && alive && foreground && g === histGen) { olderResume = false; loadOlder(); }
     });
   }
@@ -578,8 +913,9 @@ function criarChatStore(serverId: string, name: string): ChatApi {
   // Cada item pode resumir dezenas de ferramentas: página maior fazia o servidor ler centenas de MB.
   const OLDER_PAGE = 100;
   function loadOlder(): void {
-    const { olderLoading, olderFailed, olderDone } = useChatStore.getState();
-    if (olderLoading || olderDone || olderFailed === 'unjoinable' || !alive || !foreground) return;
+    const { loading, olderLoading, olderFailed, olderDone } = useChatStore.getState();
+    // Durante a carga a lista já está na tela com só o fim da conversa: a página sairia de um cursor que vai mudar.
+    if (loading || olderLoading || olderDone || olderFailed === 'unjoinable' || !alive || !foreground) return;
     const target = destino();
     const cursor = pageCursor(useChatStore.getState().events);
     if (!target || !cursor) return;
@@ -607,13 +943,31 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     olderIds.clear();
     workAbort.abort();
     workAbort = new AbortController();
-    useChatStore.setState({ workDetails: {} });
+    useChatStore.setState({ workDetails: {}, callLoads: {} });
   }
 
   // Um pedido por vez: cada um relê a conversa inteira no servidor.
   let workQueue: Promise<void> = Promise.resolve();
   // Cortado quando a conversa muda ou a tela fecha: o que esperava na fila não é mais pedido.
   let workAbort = new AbortController();
+  function askDetail(from: string, to: string, limit: number, place: (events: ChatEvent[]) => void, failed: () => void): void {
+    const { signal } = workAbort;
+    workQueue = workQueue.then(async () => {
+      if (signal.aborted) return;
+      const target = destino();
+      try {
+        if (!target) throw new Error(m.chat_servidor_removido());
+        const events = await getWorkDetail(name, from, to, limit, signal, target);
+        if (!signal.aborted) place(events);
+      } catch (err) {
+        if (signal.aborted) return;
+        if (target) registrarDiag({ evento: 'chat.work_detail_failed', nivel: 'erro', tela: 'chat',
+          detalhe: err instanceof Error ? err.message : String(err) }, target.baseUrl);
+        failed();
+      }
+    });
+  }
+
   function loadWork(summary: ChatEvent, more = false): void {
     const to = summary.work?.to;
     const key = workKey(summary);
@@ -621,26 +975,43 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     if (!to || known?.state === 'loading' || (known?.state === 'ready' && !more)) return;
     const got = known?.events ?? [];
     const last = got.findLast((event) => event.kind !== 'tool_result')?.id;
-    const { signal } = workAbort;
-    const put = (detail: WorkDetails[string]) => {
-      if (!signal.aborted) useChatStore.setState((s) => ({ workDetails: { ...s.workDetails, [key]: detail } }));
-    };
+    const put = (detail: WorkDetails[string]) => useChatStore.setState((s) => ({ workDetails: { ...s.workDetails, [key]: detail } }));
     put({ state: 'loading', events: got });
-    workQueue = workQueue.then(async () => {
-      if (signal.aborted) return;
-      const target = destino();
-      try {
-        if (!target) throw new Error(m.chat_servidor_removido());
-        // A parte seguinte começa no último item já recebido, que vem repetido.
-        const page = await getWorkDetail(name, last ?? summary.id, to, last ? WORK_PAGE + 1 : WORK_PAGE, signal, target);
-        const ids = new Set(got.map((event) => event.id));
-        put({ state: 'ready', events: [...got, ...page.filter((event) => !ids.has(event.id))] });
-      } catch (err) {
-        if (target && !signal.aborted) registrarDiag({ evento: 'chat.work_detail_failed', nivel: 'erro', tela: 'chat',
-          detalhe: err instanceof Error ? err.message : String(err) }, target.baseUrl);
-        put({ state: 'failed', events: got });
-      }
-    });
+    // A parte seguinte começa no último item já recebido, que vem repetido.
+    askDetail(last ?? summary.id, to, last ? WORK_PAGE + 1 : WORK_PAGE, (page) => {
+      const ids = new Set(got.map((event) => event.id));
+      put({ state: 'ready', events: [...got, ...page.filter((event) => !ids.has(event.id))] });
+    }, () => put({ state: 'failed', events: got }));
+  }
+
+  function loadCall(use: ChatEvent): void {
+    if (useChatStore.getState().callLoads[use.id] === 'loading') return;
+    const put = (state?: CallLoads[string]) => {
+      const { [use.id]: _, ...rest } = useChatStore.getState().callLoads;
+      useChatStore.setState({ callLoads: state ? { ...rest, [use.id]: state } : rest });
+    };
+    put('loading');
+    askDetail(use.id, use.id, 1, (call) => {
+      const { events, opening } = useChatStore.getState();
+      const got = new Set(call.filter((event) => event.tool_use_id === use.tool_use_id).map((event) => event.id));
+      // Sem a chamada pedida, ou sem o resultado que veio cortado, a linha continuaria esperando.
+      const shown = [...events, ...opening];
+      const waiting = shown.filter((event) => event.lite && event.tool_use_id === use.tool_use_id);
+      // Fora da conversa não há onde pôr a inteira: a folha ainda aberta pediria de novo sem parar.
+      if (!shown.some((event) => event.id === use.id) || [use, ...waiting].some((event) => !got.has(event.id))) throw new Error('work_detail_unavailable');
+      placeWhole(call);
+      put();
+    }, () => put('failed'));
+  }
+
+  function placeWhole(call: ChatEvent[]): void {
+    const { events, opening } = useChatStore.getState();
+    const next = fillCut(events, call);
+    const patch = { opening: fillCut(opening, call) };
+    if (next === events) { useChatStore.setState(patch); return; }
+    // Uma leitura em curso separa o que já estava na tela pelo objeto: o trocado continua sendo o de antes, não um que chegou ao vivo.
+    next.forEach((event, i) => { if (event !== events[i] && shownBefore.has(events[i])) shownBefore.add(event); });
+    publishEvents(next, 'replace', patch);
   }
 
   // `resume`: cortada pelo fundo, a volta pede de novo.
@@ -720,6 +1091,15 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     else applied.offset = Math.max(applied.offset, pos.offset);
   }
 
+  // Só depois de o histórico entrar na lista: antes, uma falha no meio pularia o que ele trazia. Sem o cursor
+  // (servidor antigo) fica o que já valia, e o SSE pode já estar mais adiante que o retrato.
+  function resumeAfter(cursor: string | undefined): void {
+    const pos = wirePosition(cursor);
+    if (!cursor || !pos || (applied?.stem === pos.stem && pos.offset < applied.offset)) return;
+    lastEventId = historyCursor = cursor;
+    noteApplied(pos);
+  }
+
   function ingest(ev: ChatEvent): void {
     let { events } = useChatStore.getState();
     let removedQueued = false;
@@ -795,7 +1175,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     if (ev.kind === 'thinking' && useChatStore.getState().pensamento) limparPensamento();
     if (ev.kind === 'tool_use' && useChatStore.getState().ferramenta) limparFerramenta();
     // Swap prévia->bolha: o bloco real chegou, a prévia sai no MESMO flush.
-    if (currentPreview() && ((ev.kind === 'assistant_msg' && ev.text) || recordsPreview(ev, currentPreview()))) limparPreview();
+    if (useChatStore.getState().preview && ((ev.kind === 'assistant_msg' && ev.text) || recordsPreview(ev, useChatStore.getState().preview))) limparPreview();
   }
 
   // Com a conexão aberta, o que entrou no meio é mais velho que o estado ao vivo na tela: só o que veio depois o substitui.
@@ -817,7 +1197,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       useChatStore.setState({ pending: pending.filter((p) => p !== echo) });
     };
     // Um pouco depois do painel: um instante com a mensagem nos dois lugares, nunca um sem ela.
-    setTimeout(() => drop(true), QUEUE_APPEAR_MS + 60);
+    setTimeout(() => drop(true), QUEUE_APPEAR_MS + LIVE_FRAME_MS + 60);
     // A entrada listada tarde recomeça o prazo final: o antigo tiraria o eco antes de o painel aparecer.
     clearTimeout(echoDeadlines.get(entry));
     echoDeadlines.set(entry, setTimeout(() => { echoDeadlines.delete(entry); drop(false); }, ECHO_SETTLE_MS));
@@ -839,6 +1219,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
 
   function connectSSE(): void {
     if (!alive || !foreground) return;
+    flushLive();
     const target = destino();
     const base = target?.baseUrl;
     const quadroFalhou = (codigo: string) => {
@@ -850,7 +1231,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     es = null;
     if (!target) return;
     const attempt = ++sseAttempt;
-    catchingUp = true;
+    catchingUp = holdingReplay = true;
     // Sem a máquina provada a abertura lança, e a reconexão pararia ali até o app voltar do fundo.
     if (baseOf(target) === UNCONFIRMED_BASE) {
       // O fetch pode ignorar o abort: sem prazo, uma decisão presa pararia a reconexão do mesmo jeito.
@@ -863,6 +1244,8 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         const current = destino();
         // O histórico falhou pela mesma rota: recarregar tira o erro da tela antes de reabrir o SSE.
         if (current && baseOf(current) !== UNCONFIRMED_BASE) {
+          // Esta decisão acabou: se a leitura falhar de novo, é ela que reabre a conexão.
+          loadFailures = 0;
           sincronizar();
           return;
         }
@@ -872,13 +1255,16 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     }
 
     const lastShown = useChatStore.getState().events.findLast((e) => !UNANCHORED_ID.test(e.id))?.id;
-    const unanchored = !lastEventId && baseLoaded && lastShown !== undefined;
+    const unanchored = (!lastEventId || lastEventId === historyCursor) && baseLoaded && lastShown !== undefined;
     // Primeiro quadro já na tela = o reenvio alcançou o histórico. Só vale se nada entrou depois de uma falta anterior.
     let proving = unanchored && (unprovenAfter === null || unprovenAfter === lastShown);
     if (unanchored && unprovenAfter === null) {
       unprovenAfter = lastShown;
       gapRetryDelay = SSE_RETRY_MIN_MS;
     }
+    const resumed = baseLoaded && lastEventId !== null;
+    let replaying = true;
+    let replayed = 0;
     const opened = openingChat({
       provider: identity?.provider ?? undefined,
       surface: identity?.headless === undefined ? undefined : identity.headless ? 'headless' : 'terminal',
@@ -889,7 +1275,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     // O adapter pode entregar um quadro já enfileirado depois do close.
     es = {
       addEventListener: (type, listener) => opened.addEventListener(type, event => {
-        if (es === source && alive) listener(event);
+        if (es === source && alive) applyLive(() => listener(event));
       }),
       close: () => opened.close(),
       get readyState() { return opened.readyState; },
@@ -899,6 +1285,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     const source = es;
     let queueSeen = false;
     let pluginUiRaw: unknown = null;
+    const liveData = new Map<string, string>();
 
     for (const type of ['plugin_ui', 'plugin_ui_delta']) {
       es.addEventListener(type, (e) => {
@@ -917,6 +1304,26 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       });
     }
 
+    // O quadro inteiro e a diferença chegam ao mesmo ouvinte, já como quadro inteiro.
+    const onLive = (type: 'preview' | 'pensamento' | 'ferramenta', listener: (e: { data: string }) => void) => {
+      source.addEventListener(type, (e) => {
+        liveData.set(type, e.data);
+        listener(e);
+      });
+      source.addEventListener(`${type}_delta`, (e) => {
+        let data: string;
+        try {
+          data = applyLiveDelta(liveData.get(type), e.data);
+        } catch {
+          quadroFalhou(`${type}_delta`);
+          onStreamError(new Error(`${type}_delta`));
+          return;
+        }
+        liveData.set(type, data);
+        listener({ data });
+      });
+    };
+
     // Prova de vida pro watchdog do adapter: SEM listener registrado o wrap do adapter
     // não roda rearmar() e o stream saudável morre aos 25s (mesmo padrão do sessions.ts).
     es.addEventListener('ping', () => {});
@@ -929,9 +1336,12 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         const own = transcript && !ev.id.startsWith('queued-') && !ev.id.startsWith('local-');
         const wire = wirePosition(e.lastEventId);
         const pos = own ? wire : null;
-        if (proving && transcript && !UNANCHORED_ID.test(ev.id)) {
+        // A linha do próprio cursor é prova, mesmo que só gere ids que o transcript repete.
+        const atCursor = own && historyCursor !== null && e.lastEventId === historyCursor;
+        if (proving && transcript && (atCursor || !UNANCHORED_ID.test(ev.id))) {
           proving = false;
-          if (idIndex.has(ev.id)) unprovenAfter = null;
+          // Provado, o cursor vale como o do SSE: a reconexão não pede a prova de novo.
+          if (atCursor || idIndex.has(ev.id)) unprovenAfter = historyCursor = null;
         }
         if (replayedFromOldCursor(ev, pos)) {
           // Um aviso por transcript: o reenvio de cursor velho traz muitos quadros seguidos.
@@ -940,6 +1350,17 @@ function criarChatStore(serverId: string, name: string): ChatApi {
             registrarDiag({ evento: 'chat.replay_dropped', nivel: 'aviso', tela: 'chat',
               detalhe: `${pos!.offset} < ${applied.offset}` }, base);
           }
+          return;
+        }
+        if (resumed && replaying && own && !idIndex.has(ev.id) && ++replayed > REPLAY_CAP) {
+          if (base !== undefined) registrarDiag({ evento: 'chat.replay_dropped', nivel: 'aviso', tela: 'chat', detalhe: 'replay_too_long' }, base);
+          source.close();
+          es = null;
+          lastEventId = historyCursor = etag = null;
+          applied = null;
+          // Guardado, o mesmo cursor pediria o reenvio de novo na próxima abertura.
+          forgetTail();
+          sincronizar(false);
           return;
         }
         // Cursor não recua, nem pelo id herdado: quadro de posição menor já está na tela.
@@ -956,11 +1377,10 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         // evento ilegível não derruba o stream
       }
     };
-    // O retrato (estado, fila, faixa) vem logo depois do reenvio: daí em diante a conexão está em dia.
-    for (const type of ['state', 'queue', 'stats']) es.addEventListener(type, () => { catchingUp = false; });
     // Reenvio que não alcançou o histórico: a releitura da cauda põe no lugar o que ficou entre os dois.
     const closeGap = () => {
-      proving = false;
+      proving = replaying = false;
+      replayEnded();
       if (es !== source || unprovenAfter === null) return;
       void syncTail().then(() => {
         if (es !== source || !alive || !foreground || unprovenAfter === null) return;
@@ -1009,6 +1429,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
           prevState !== 'idle' && ev.state === 'idle' && curPending.some((p) => !p.solid)
             ? { pending: curPending.map((p) => ({ ...p, solid: true })) }
             : {};
+        if (prevState === 'working' && ev.state !== 'working') saveTailSoon();
         prevState = ev.state;
         // Sessão parada: as páginas que esperavam o transcript saem (script interrompido nunca grava o resultado).
         const waiting = useChatStore.getState().livePages;
@@ -1026,11 +1447,11 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       }
     });
 
-    es.addEventListener('preview', (e) => {
+    onLive('preview', (e) => {
       try {
         const ev = JSON.parse(e.data as string) as PreviewEvent;
         const t = ev.text ?? '';
-        const atual = currentPreview();
+        const atual = useChatStore.getState().preview;
         // Frame transitório do pane às vezes chega como PREFIXO do texto já mostrado:
         // ignorar, senão o texto recua e re-cresce. Só vale DENTRO da mesma fonte
         // (md/full trocados = fonte nova, passa sempre).
@@ -1052,14 +1473,14 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         cancelPreviewDrop();
         previewMd = !!ev.md;
         previewFull = !!ev.full;
-        publishPreview({ preview: t, previewMd: !!ev.md });
+        useChatStore.setState({ preview: t, previewMd: !!ev.md });
       } catch {
         quadroFalhou('preview');
         // frame ilegível: mantém o último bom
       }
     });
 
-    es.addEventListener('pensamento', (e) => {
+    onLive('pensamento', (e) => {
       try {
         const t = (JSON.parse(e.data as string) as { text?: string }).text ?? '';
         if (t) {
@@ -1074,7 +1495,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       }
     });
 
-    es.addEventListener('ferramenta', (e) => {
+    onLive('ferramenta', (e) => {
       try {
         const t = (JSON.parse(e.data as string) as { text?: string }).text ?? '';
         if (t) {
@@ -1135,6 +1556,10 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       }
     });
 
+    // O retrato (estado, fila, faixa) vem logo depois do reenvio: daí em diante a conexão está em dia. Registrado depois dos
+    // ouvintes deles, para o retrato sair no mesmo desenho do reenvio.
+    for (const type of ['state', 'queue', 'stats']) es.addEventListener(type, () => { catchingUp = replaying = false; replayEnded(); });
+
     // O Codex publica a mesma solicitação ao reconectar; só uma nova identidade reabre a folha.
     es.addEventListener('ask_question', (e) => {
       try {
@@ -1172,8 +1597,10 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     es.addEventListener('visual', () => reloadVisual(serverId, name));
 
     es.addEventListener('reset', () => {
+      replaying = false;
       convGen++;
       pluginUiRaw = null;
+      liveData.clear();
       useChatStore.setState({ pluginUi: null, pluginUiError: null });
       // Transcript trocado (/clear): ids do arquivo antigo não valem mais — zera e recarrega.
       lastEventId = null;
@@ -1183,13 +1610,14 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       baseLoaded = false;
       replaceOnHistory = false;
       resetAt = Date.now();
+      forgetTail();
       retiredQueuedIds.clear();
       dropOlder();
+      forgetLoadFailure();
       prevState = null;
       previewMd = false;
       previewFull = false;
       cancelPreviewDrop();
-      dropQueuedPreview();
       clearTimeout(pensamentoTimer);
       pensamentoTimer = undefined;
       clearTimeout(ferramentaTimer);
@@ -1219,6 +1647,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         error: '',
         olderFailed: '',
         loading: true,
+        opening: NO_OPENING,
       });
       void loadHistory();
     });
@@ -1227,7 +1656,9 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     es.onopen = () => {
       if (es !== source) return;
       // Também na reconexão que o próprio EventSource faz sozinho: ela recomeça do cursor.
-      catchingUp = true;
+      flushLive();
+      catchingUp = replaying = holdingReplay = true;
+      replayed = 0;
       retryDelay = SSE_RETRY_MIN_MS;
       // O evento `visual` perdido com a conexão caída não volta no retrato: a reconexão relê.
       reloadVisual(serverId, name);
@@ -1332,13 +1763,13 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     es?.close();
     es = null;
     clearTimeout(retryTimer);
+    forgetLoadFailure();
     clearTimeout(queueAbsentTimer);
     clearTimeout(pensamentoTimer);
     pensamentoTimer = undefined;
     clearTimeout(ferramentaTimer);
     ferramentaTimer = undefined;
     cancelPreviewDrop();
-    dropQueuedPreview();
     lastEventId = null;
     applied = null;
     etag = null;
@@ -1346,6 +1777,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     baseLoaded = false;
     replaceOnHistory = false;
     resetAt = Date.now();
+    forgetTail();
     retiredQueuedIds.clear();
     dropOlder();
     prevState = null;
@@ -1364,13 +1796,13 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     es = null;
     clearTimeout(retryTimer);
     retryDelay = SSE_RETRY_MIN_MS;
+    forgetLoadFailure();
     clearTimeout(queueAbsentTimer);
     clearTimeout(pensamentoTimer);
     pensamentoTimer = undefined;
     clearTimeout(ferramentaTimer);
     ferramentaTimer = undefined;
     cancelPreviewDrop();
-    dropQueuedPreview();
     lastEventId = null;
     applied = null;
     etag = null;
@@ -1378,6 +1810,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     baseLoaded = false;
     replaceOnHistory = true;
     resetAt = Date.now();
+    forgetTail();
     retiredQueuedIds.clear();
     dropOlder();
     prevState = null;
@@ -1409,28 +1842,29 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       error: '',
       olderFailed: '',
       loading: false,
+      opening: NO_OPENING,
     });
     sincronizar();
   }
 
-  return {
-    use: useChatStore,
+  const api: ChatApi = {
+    use: shownStore,
     resetConversation,
     setIdentity(next) {
-      // Só o Antigravity volta a `jsonl: null` num `/clear`; nos outros a linha sem transcript é um vão passageiro.
-      const cleared = Boolean(identity?.jsonl) && next.jsonl === null && next.tracked === false
-        && (next.provider || identity?.provider) === 'antigravity';
-      const harnessChanged = Boolean(identity?.provider && next.provider && next.provider !== identity.provider);
-      if (identity && harnessChanged) rebindConversation();
-      else if (identity && (cleared
-          || identity.jsonl && next.jsonl && next.jsonl !== identity.jsonl
-          || identity.lifecycle_id && next.lifecycle_id && next.lifecycle_id !== identity.lifecycle_id)) resetConversation();
-      else if (!identity?.jsonl && next.jsonl && baseLoaded && alive && foreground) void loadHistory();
+      const change = identity ? conversationChange(identity, next) : null;
+      if (change === 'agent') rebindConversation();
+      else if (change) resetConversation();
+      else if (stored && storedChange(stored, next)) {
+        // A lista ao vivo chegou depois do desenho: o que está na tela é de outra conversa.
+        forgetTail();
+        useChatStore.setState({ opening: NO_OPENING });
+        sincronizar();
+      } else if (!identity?.jsonl && next.jsonl && baseLoaded && alive && foreground) void loadHistory();
       // Linha sem um campo não apaga o que já se sabia: o próximo valor diferente ainda reinicia a conversa.
       // Só `/clear` voltando para Opening sem arquivo novo ou troca de harness limpa o jsonl anterior.
-      identity = { jsonl: (cleared || harnessChanged) ? (next.jsonl ?? null) : (next.jsonl || identity?.jsonl), tracked: next.tracked ?? identity?.tracked,
+      identity = { jsonl: change === 'cleared' || change === 'agent' ? (next.jsonl ?? null) : (next.jsonl || identity?.jsonl), tracked: next.tracked ?? identity?.tracked,
         lifecycle_id: next.lifecycle_id || identity?.lifecycle_id, provider: next.provider || identity?.provider,
-        headless: next.headless ?? identity?.headless };
+        headless: next.headless ?? identity?.headless, bench: next.bench ?? identity?.bench };
     },
     // Com um trecho ainda por reler, uma fala antiga igual pode chegar depois do envio e passar por ele.
     historyLoaded: () => baseLoaded && unprovenAfter === null,
@@ -1492,6 +1926,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     },
     retain() {
       refs++;
+      touchChat(chatKey);
       if (refs === 1 && releaseTimer !== null && !useChatStore.getState().sseRecusado) {
         // A tela voltou antes de a soltura valer: a conexão e a conversa continuam como estavam.
         clearTimeout(releaseTimer);
@@ -1506,6 +1941,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         retryDelay = SSE_RETRY_MIN_MS;
         // Recusa da abertura anterior (sessão morta, 404) não vale para a sessão recriada com o mesmo nome.
         useChatStore.setState({ sseRecusado: false });
+        startLoadOver();
         sincronizar();
       }
     },
@@ -1519,8 +1955,10 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     },
     loadOlder,
     loadWork,
+    loadCall,
     retry: () => {
       const recusado = useChatStore.getState().sseRecusado;
+      startLoadOver();
       sincronizar();
       // Recusa definitiva parou o laço de reconexão; tocar em "tentar de novo" é o único caminho
       // de volta, então o retry precisa reabrir o stream, não só recarregar o histórico.
@@ -1534,6 +1972,8 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       if (active === foreground) return;
       foreground = active;
       if (!active) {
+        flushLive();
+        if (alive) saveTail(true);
         // Só GET é descartável: POST em voo segue, e transcript, pergunta, pending e cursor ficam.
         histGen++;
         sseAttempt++;
@@ -1541,11 +1981,13 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         histAbort = null;
         stopOlder(true);
         clearTimeout(retryTimer);
+        forgetLoadFailure();
         es?.close();
         es = null;
         return;
       }
       retryDelay = SSE_RETRY_MIN_MS;
+      startLoadOver();
       sincronizar();
     },
     openAsk(payload: AskQuestionPayload, piId: string | null = null) {
@@ -1652,6 +2094,28 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       });
     },
   };
+  chatEviction.set(api, {
+    canEvict: () => {
+      const s = useChatStore.getState();
+      return refs === 0 && releaseTimer === null && !s.queueBusy && s.pending.length === 0
+        && !s.askOpen && !s.askPayload && !s.queueEdit && !submitting.has(chatKey);
+    },
+    tailCleared: () => {
+      clearTimeout(saveTimer);
+      saved = { events: tailEvents(), read: tailRead };
+    },
+    dispose: () => {
+      clearTimeout(saveTimer);
+      clearTimeout(previewDropTimer);
+      clearTimeout(pensamentoTimer);
+      clearTimeout(ferramentaTimer);
+      clearTimeout(queueErrorTimer);
+      clearTimeout(deliveryFeedbackTimer);
+      for (const timer of echoDeadlines.values()) clearTimeout(timer);
+      echoDeadlines.clear();
+    },
+  });
+  return api;
 }
 
 // Import tardio: o sistema de arquivos só entra quando há cópia a soltar, com ou sem o Composer montado.
@@ -1769,10 +2233,42 @@ export async function submitConversationDraft(serverId: string, name: string, te
   }
 }
 
+// Teto de conversas inativas retidas na RAM (ordem LRU): mantém as últimas conversas quentes e podadas
+// para reabertura instantânea; sob aviso real de memória do sistema, reduz para 1.
+const MAX_INACTIVE_CHATS = 10;
+const MAX_INACTIVE_CHATS_BG = 6;
+const MAX_INACTIVE_CHATS_WARNING = 1;
+// Menor que a cauda pedida na volta, o que chegou com a conversa fechada refaria a lista inteira na reabertura.
+const INACTIVE_EVENT_CAP = TAIL_FIRST;
+
 // Um store por sessão, registry global — remonta só quando todos os consumers soltam.
 const chats = new Map<string, ChatApi>();
+const chatEviction = new WeakMap<ChatApi, { canEvict: () => boolean; dispose: () => void; tailCleared: () => void }>();
 type ChatIdentity = Parameters<ChatApi['setIdentity']>[0];
 const chatIdentities = new Map<string, ChatIdentity>();
+
+function touchChat(key: string): void {
+  const existing = chats.get(key);
+  if (!existing) return;
+  chats.delete(key);
+  chats.set(key, existing);
+}
+
+function evictInactiveChats(excludeKey?: string, limitOverride?: number): void {
+  const limit = limitOverride ?? (foregroundAtual ? MAX_INACTIVE_CHATS : MAX_INACTIVE_CHATS_BG);
+  const evictable: Array<[string, ChatApi]> = [];
+  for (const [key, api] of chats) {
+    if (key !== excludeKey && chatEviction.get(api)?.canEvict()) evictable.push([key, api]);
+  }
+  const excess = evictable.length - limit;
+  for (let i = 0; i < excess; i++) {
+    const [key, api] = evictable[i];
+    chatEviction.get(api)?.dispose();
+    chats.delete(key);
+  }
+}
+
+registerMemoryWarningTrimmer(() => evictInactiveChats(undefined, MAX_INACTIVE_CHATS_WARNING));
 
 export function chatStore(serverId: string, name: string): ChatApi {
   const chave = `${serverId}::${name}`;
@@ -1782,19 +2278,39 @@ export function chatStore(serverId: string, name: string): ChatApi {
     const identity = chatIdentities.get(chave);
     if (identity) api.setIdentity(identity);
     chats.set(chave, api);
+    evictInactiveChats(chave);
+  } else {
+    touchChat(chave);
   }
   return api;
 }
 
 /** A criação confirmada começa outra vida, mesmo quando reaproveita o nome. */
 export function resetCreatedChat(serverId: string, name: string): void {
-  chats.get(`${serverId}::${name}`)?.resetConversation();
+  const chat = chats.get(`${serverId}::${name}`);
+  if (chat) chat.resetConversation();
+  else tails?.removeTail(serverId, name);
 }
 
-export function syncChatTranscripts(rows: readonly { serverId: string; name: string; jsonl?: string | null; tracked?: boolean; lifecycle_id?: string | null; provider?: string | null; headless?: boolean }[]): void {
+let dropPreopened = () => {};
+/** No toque que abre a conversa: a carga começa enquanto a tela entra, e a tela a retém por conta própria. */
+export function preopenChat(serverId: string, name: string): void {
+  if (!useServers.getState().servers.some((s) => s.id === serverId)) return;
+  dropPreopened();
+  const chat = chatStore(serverId, name);
+  chat.retain();
+  const timer = setTimeout(() => dropPreopened(), PREOPEN_MS);
+  dropPreopened = () => {
+    clearTimeout(timer);
+    dropPreopened = () => {};
+    chat.release();
+  };
+}
+
+export function syncChatTranscripts(rows: readonly { serverId: string; name: string; jsonl?: string | null; tracked?: boolean; lifecycle_id?: string | null; provider?: string | null; headless?: boolean; bench_env?: string | null }[]): void {
   for (const row of rows) {
     const key = `${row.serverId}::${row.name}`;
-    const identity = { jsonl: row.jsonl ?? null, tracked: row.tracked, lifecycle_id: row.lifecycle_id, provider: row.provider, headless: !!row.headless };
+    const identity = { jsonl: row.jsonl ?? null, tracked: row.tracked, lifecycle_id: row.lifecycle_id, provider: row.provider, headless: !!row.headless, bench: !!row.bench_env };
     chatIdentities.set(key, identity);
     chats.get(key)?.setIdentity(identity);
   }
@@ -1803,14 +2319,19 @@ export function syncChatTranscripts(rows: readonly { serverId: string; name: str
 export function setChatsForeground(active: boolean): void {
   foregroundAtual = active;
   for (const api of chats.values()) api.setForeground(active);
+  if (!active) evictInactiveChats();
 }
 
-/** `graceMs`: a espera da soltura nos testes seguintes; zero fecha na hora, como os testes antigos esperam. */
-export function _resetChatsForTests(graceMs = 0): void {
+/** `graceMs`: a espera da soltura nos testes seguintes; zero fecha na hora, como os testes antigos esperam. `opening`: o fim
+ *  da conversa pedido antes da cauda; zero não pede. `batch`: junta o que chega ao vivo, como no app. */
+export function _resetChatsForTests(graceMs = 0, opening = 0, batch = false): void {
   releaseGraceMs = 0;
+  dropPreopened();
   for (const api of chats.values()) api.release();
   chats.clear();
   chatIdentities.clear();
   foregroundAtual = true;
   releaseGraceMs = graceMs;
+  openingTail = opening;
+  batchLive = batch;
 }

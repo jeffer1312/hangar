@@ -444,10 +444,9 @@ impl Hangar {
         self.music_command(action, command, window, cx);
     }
 
-    /// Cartão, faixa ou nada, pelos botões do próprio player; desligado, o aviso diz onde ele volta.
-    fn set_music_player(&mut self, look: MusicPlayer, window: &mut Window, cx: &mut Context<Self>) {
+    /// Cartão, faixa ou nada, pelos botões do próprio player.
+    fn set_music_player(&mut self, look: MusicPlayer, cx: &mut Context<Self>) {
         self.apply_appearance(appearance::Appearance { music_player: look, ..appearance::get() }, true, cx);
-        if look == MusicPlayer::Hidden { window.push_notification(Notification::info(tr("music_hidden_notice")), cx); }
     }
 
     /// O cartão do player; `None` sem player ou com ele desligado. `popover`: o do trilho e das abas, sem borda própria e
@@ -574,7 +573,7 @@ impl CardWire for Live<'_, '_> {
     }
 
     fn look(&self, button: Button, look: MusicPlayer) -> Button {
-        button.on_click(self.cx.listener(move |this, _, window, cx| this.set_music_player(look, window, cx)))
+        button.on_click(self.cx.listener(move |this, _, _, cx| this.set_music_player(look, cx)))
     }
 
     fn walking(&self, key: SharedString, walk: Walk) -> Option<AnyElement> {

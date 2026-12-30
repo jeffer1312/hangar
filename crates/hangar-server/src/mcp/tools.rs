@@ -355,7 +355,8 @@ const VOICE_NEEDS_TARGET: &str = "quem chama (a voz ou o Assistente) não é uma
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ScheduledTasks { action: String, #[serde(default)] id: Option<String>, #[serde(default)] revision: Option<u64>,
-    #[serde(default)] task: Option<Map<String, Value>>, #[serde(default)] request_id: Option<String>, #[serde(default)] repo: Option<String> }
+    #[serde(default)] task: Option<Map<String, Value>>, #[serde(default)] request_id: Option<String>, #[serde(default)] repo: Option<String>,
+    #[serde(default)] code: Option<String> }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -366,6 +367,17 @@ struct NotifyOwner {
     kind: Option<String>,
     #[serde(default)]
     replies: Vec<String>,
+    #[serde(default)]
+    keep_hidden: bool,
+}
+
+/// Só o que veio: o servidor recusa campo que não conhece.
+fn notify_owner_body(a: NotifyOwner) -> Value {
+    let mut body = json!({});
+    for (key, value) in [("reason", a.reason), ("kind", a.kind)] { if let Some(value) = value { body[key] = json!(value); } }
+    if !a.replies.is_empty() { body["replies"] = json!(a.replies); }
+    if a.keep_hidden { body["keep_hidden"] = json!(true); }
+    body
 }
 
 #[derive(Deserialize)]
@@ -529,7 +541,11 @@ fn scheduled_request(a: ScheduledTasks, me: &str, voice: bool) -> Result<(Method
             let repo = a.repo.as_deref().filter(|repo| !repo.is_empty()).ok_or("scheduled_tasks connect_github: informe `repo` como dono/nome")?;
             (Method::POST, format!("{ROOT}/{}/webhook/github", id()?), Some(json!({"repo": repo})))
         }
-        other => return Err(format!("scheduled_tasks: ação desconhecida `{other}` (list, create, update, enable, disable, delete, run, deliveries, connect_github)")),
+        "connect_panel" => {
+            let code = a.code.as_deref().filter(|code| !code.is_empty()).ok_or("scheduled_tasks connect_panel: informe em `code` o código que o painel mostrou")?;
+            (Method::POST, format!("{ROOT}/{}/webhook/panel", id()?), Some(json!({"code": code})))
+        }
+        other => return Err(format!("scheduled_tasks: ação desconhecida `{other}` (list, create, update, enable, disable, delete, run, deliveries, connect_github, connect_panel)")),
     })
 }
 
@@ -565,14 +581,14 @@ struct NewSession {
     codex_account: Option<String>, subagent_model: Option<String>, initial_prompt: Option<String>, engine_account: Option<String>,
     omp_profile: Option<String>, claude_customizations: Option<Value>, inherit: Option<bool>, #[serde(default)] remember_provider: bool,
     resume: Option<String>, link: Option<bool>, #[serde(default)] forcar_conta: bool, machine: Option<String>,
-    bench_env: Option<String>, #[serde(default)] subagent: bool,
+    bench_env: Option<String>, #[serde(default)] subagent: bool, #[serde(default)] assistant_folder: bool,
 }
 
 impl NewSession {
     /// O corpo da retomada; o que ela não aceita é recusado pelo nome.
     fn clone_for_resume(&self) -> Result<Value, String> {
         // O subagente pede a ligação sozinho: a recusa nomeia o que foi pedido.
-        let unsupported = [("subagent", self.subagent), ("effort", self.effort.is_some()), ("permissao", self.permissao.is_some()), ("read_only", self.read_only),
+        let unsupported = [("subagent", self.subagent), ("assistant_folder", self.assistant_folder), ("effort", self.effort.is_some()), ("permissao", self.permissao.is_some()), ("read_only", self.read_only),
             ("jev", self.jev.is_some()), ("code_mode", self.code_mode.is_some()), ("service_tier", self.service_tier.is_some()), ("branch", self.branch.as_deref().is_some_and(|b| !b.is_empty())),
             ("new_branch", self.new_branch), ("subagent_model", self.subagent_model.is_some()), ("initial_prompt", self.initial_prompt.is_some()),
             ("omp_profile", self.omp_profile.is_some()), ("claude_customizations", self.claude_customizations.is_some()),
@@ -590,7 +606,8 @@ impl NewSession {
 
     /// O corpo do `POST /api/sessions` com o que veio explícito; `creator` é desta máquina e quem chama acrescenta.
     fn create_body(self, cwd: String) -> Value {
-        let mut body = json!({"name": self.nome, "cwd": cwd});
+        let mut body = json!({"name": self.nome});
+        if self.assistant_folder { body["assistant_folder"] = json!(true); } else { body["cwd"] = json!(cwd); }
         let optional = [("provider", self.provider.map(Value::from)), ("engine", self.engine.map(Value::from)), ("model", self.model.map(Value::from)),
             ("effort", self.effort.map(Value::from)), ("permission_mode", self.permissao.map(Value::from)), ("headless", self.headless.map(Value::from)),
             ("config_dir", self.conta.map(Value::from)), ("jev", self.jev.map(Value::from)), ("code_mode", self.code_mode.map(Value::from)),
@@ -1911,10 +1928,7 @@ impl Tools {
             return Err("notify_owner só pode ser chamado de dentro de uma sessão".into());
         }
         let path = format!("/api/sessions/{}/notify-owner", segment(&me));
-        let mut body = json!({});
-        for (key, value) in [("reason", a.reason), ("kind", a.kind)] { if let Some(value) = value { body[key] = json!(value); } }
-        if !a.replies.is_empty() { body["replies"] = json!(a.replies); }
-        self.ok_from(Some(&me), Method::POST, &path, Some(body)).await.map(dict)
+        self.ok_from(Some(&me), Method::POST, &path, Some(notify_owner_body(a))).await.map(dict)
     }
 
     /// Temas do app nativo pelas rotas do dono; `server` leva a outra máquina do `peers.json`, onde o app de lá aplica.
@@ -1967,6 +1981,10 @@ impl Tools {
         }
         // Quem chama precisa ser resolvido também para abrir noutra máquina, mesmo sem herdar nada.
         let (me, voice) = self.caller(headers).await?;
+        if a.assistant_folder && a.cwd.as_deref().is_some_and(|c| !c.is_empty()) {
+            fail("erro_corpo_invalido");
+            return Err("use `cwd` ou `assistant_folder`, não os dois".into());
+        }
         // O subagente exige a ligação; com `link: false` quem recusa é a abertura.
         if a.subagent && a.link.is_none() { a.link = Some(true); }
         if let Some((server, name)) = remote_target(&a.nome)? {
@@ -3061,14 +3079,20 @@ impl Tools {
         let cwd = agent.cwd.clone().ok_or("erro_cofre_sem_pasta: a pasta de trabalho da sessão é desconhecida")?;
         let env = agent.env.ok_or(exec::NO_ENV)?;
         let owner = exec::Owner::of(self.st.vault_service())?;
+        let turn = crate::vault_host::turn(&self.st, &name).await;
         let req = UseReq { origin_server: self.vault_origin(), session_key: key, session: name, entry: a.entry, kind: UseKind::Exec,
-            reason: a.reason, target: a.command.clone() };
-        let value = exec::secret(&owner, req, deadline).await?;
+            reason: a.reason, target: a.command.clone(), turn };
+        let released = exec::secret(&owner, req, deadline).await?;
+        let site = exec::proxied(&released);
+        let value = released.value;
+        let given = exec::Given::new(site, &value, &env).await?;
         let asked = a.timeout_s.map_or(exec::DEFAULT_TIMEOUT, |s| Duration::from_secs(s.max(1)));
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
         if left.is_zero() { return Err(exec::NO_ANSWER.into()); }
-        let (exit, output) = exec::run(&a.command, &cwd, env, &a.env, &value, asked.min(left)).await;
-        Ok(dict(json!({"exit": exit, "output": output})))
+        let (exit, output) = exec::run(&a.command, &cwd, env, &a.env, &value, &given, asked.min(left)).await;
+        let mut reply = json!({"exit": exit, "output": output});
+        if let Some(note) = given.note() { reply["note"] = json!(note); }
+        Ok(dict(reply))
     }
 
     async fn vault_file(&self, headers: &HeaderMap, a: VaultFile) -> Outcome {
@@ -3077,9 +3101,10 @@ impl Tools {
         self.vault_agent(&name).await?;
         let dir = files::base().ok_or("erro_cofre_sem_pasta_privada: o servidor não tem XDG_RUNTIME_DIR (Linux) nem LOCALAPPDATA (Windows)")?;
         let owner = exec::Owner::of(self.st.vault_service())?;
+        let turn = crate::vault_host::turn(&self.st, &name).await;
         let req = UseReq { origin_server: self.vault_origin(), session_key: key.clone(), session: name.clone(), entry: a.entry,
-            kind: UseKind::File, reason: a.reason, target: "arquivo".into() };
-        let value = exec::secret(&owner, req, deadline).await?;
+            kind: UseKind::File, reason: a.reason, target: "arquivo".into(), turn };
+        let value = exec::secret(&owner, req, deadline).await?.value;
         files::sweep_live(&self.st.vault_service()).await;
         // Tarefa própria: quem desiste da chamada não tira o prazo de um arquivo já gravado.
         let written = tokio::spawn(async move {
@@ -3127,13 +3152,14 @@ impl Tools {
         let ((), (host, remote), entries) = tokio::try_join!(long_enough, self.fill_host(&home, &name), owner.entries())?;
         let entry = entries.iter().find(|e| crate::vault::same_name(&e.name, &a.entry)).ok_or_else(|| exec::vault_text(VaultError::UnknownEntry))?;
         if let Some(refusal) = exec::fill_refusal(entry.url.as_deref(), &host) { return Err(refusal); }
+        let turn = if password { crate::vault_host::turn(&self.st, &name).await } else { None };
         let req = password.then(|| UseReq { origin_server: self.vault_origin(), session_key: key, session: name.clone(), entry: a.entry,
-            kind: UseKind::Fill, reason: a.reason, target: host.clone() });
+            kind: UseKind::Fill, reason: a.reason, target: host.clone(), turn });
         let ready = if remote { self.st.browser_host.can_fill_secret(&name) } else { Ok(()) };
         let owner = &owner;
         let value = fill_value(ready, move || async move {
             match req {
-                Some(req) => exec::secret(owner, req, deadline).await,
+                Some(req) => exec::secret(owner, req, deadline).await.map(|released| released.value),
                 None => entry.username.clone().map(Zeroizing::new).ok_or_else(|| "erro_cofre_sem_usuario: esta senha não tem usuário cadastrado".to_owned()),
             }
         }).await?;
@@ -3587,6 +3613,16 @@ mod tests {
     }
 
     #[test]
+    fn notify_owner_sends_only_what_was_asked() {
+        let body = |raw: Value| notify_owner_body(serde_json::from_value(raw).unwrap());
+        assert_eq!(body(json!({"kind": "done", "reason": "Pronto", "keep_hidden": true})), json!({"kind": "done", "reason": "Pronto", "keep_hidden": true}));
+        assert_eq!(body(json!({"kind": "done", "reason": "Pronto"})), json!({"kind": "done", "reason": "Pronto"}));
+        let catalog: Value = serde_json::from_str(include_str!("catalog.json")).unwrap();
+        let tool = catalog.as_array().unwrap().iter().find(|t| t["name"] == "notify_owner").unwrap();
+        assert!(tool["inputSchema"]["properties"]["keep_hidden"].is_object());
+    }
+
+    #[test]
     fn scheduled_tasks_maps_each_action_to_its_route() {
         let call = |raw: Value, voice: bool| scheduled_request(serde_json::from_value(raw).unwrap(), "pai", voice)
             .map(|(method, path, body)| (method.to_string(), path, body));
@@ -3609,8 +3645,10 @@ mod tests {
         assert_eq!(call(json!({"action": "deliveries", "id": "t"}), false).unwrap(), ("GET".into(), "/api/scheduled-tasks/t/webhook/deliveries".into(), None));
         assert_eq!(call(json!({"action": "connect_github", "id": "t", "repo": "dono/repo"}), false).unwrap(),
             ("POST".into(), "/api/scheduled-tasks/t/webhook/github".into(), Some(json!({"repo": "dono/repo"}))));
+        assert_eq!(call(json!({"action": "connect_panel", "id": "t", "code": "codigo-1"}), false).unwrap(),
+            ("POST".into(), "/api/scheduled-tasks/t/webhook/panel".into(), Some(json!({"code": "codigo-1"}))));
         for missing in [json!({"action": "delete", "id": "t"}), json!({"action": "run"}), json!({"action": "update", "id": "t", "revision": 1}),
-            json!({"action": "connect_github", "id": "t"}), json!({"action": "apagar"})] {
+            json!({"action": "connect_github", "id": "t"}), json!({"action": "connect_panel", "id": "t"}), json!({"action": "apagar"})] {
             assert!(call(missing.clone(), false).is_err(), "{missing}");
         }
     }

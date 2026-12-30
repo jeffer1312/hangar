@@ -383,7 +383,7 @@ async fn history_is_served_by_rust_with_etag_limit_gzip_and_cors() {
     assert_eq!(r.status(), 200);
     assert_eq!(r.headers()["content-type"], "application/json");
     assert_eq!(r.headers()["access-control-allow-origin"], "*");
-    assert_eq!(r.headers()["access-control-expose-headers"], "ETag");
+    assert_eq!(r.headers()["access-control-expose-headers"], "ETag, X-Hangar-History-Cursor");
     let etag = r.headers().get("etag").expect("etag").to_str().unwrap().to_owned();
     let got: Value = serde_json::from_str(&r.text().await.unwrap()).unwrap();
     assert_eq!(got, expected);
@@ -399,6 +399,161 @@ async fn history_is_served_by_rust_with_etag_limit_gzip_and_cors() {
     let tail: Value = serde_json::from_str(&rl.text().await.unwrap()).unwrap();
     let all = expected.as_array().unwrap();
     assert_eq!(tail.as_array().unwrap().as_slice(), &all[all.len() - 5..]);
+}
+
+/// A cauda `lite` traz os mesmos eventos sem o texto que a linha fechada não mostra, e a chamada inteira vem pelo id dela.
+#[tokio::test]
+async fn lite_tail_leaves_tool_output_behind_and_the_plain_one_does_not_change() {
+    let (_dir, jsonl, _offs, _, srv) = setup(0..3, "sess-lite").await;
+    let output = "linha de saída\n".repeat(200);
+    for i in 0..12 {
+        append_raw(&jsonl, &format!("{}\n{}\n",
+            json!({"type": "assistant", "uuid": format!("c{i}"), "timestamp": format!("2026-10-23T12:01:{:02}Z", i * 2), "message": {"id": format!("m{i}"), "role": "assistant",
+                "content": [{"type": "tool_use", "id": format!("t{i}"), "name": "Bash", "input": {"command": "cargo check"}}]}}),
+            json!({"type": "user", "uuid": format!("r{i}"), "timestamp": format!("2026-10-23T12:01:{:02}Z", i * 2 + 1), "message": {"role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": format!("t{i}"), "content": output}]}})));
+    }
+    let info: InternalInfo = serde_json::from_value(info_json("claude", &jsonl)).unwrap();
+    let whole = merged_history(&info.history_request(Some(400)).unwrap()).unwrap();
+    let get = |query: &str, etag: Option<String>| {
+        let request = client().get(format!("http://{srv}/api/sessions/s/history?{query}")).bearer_auth(OWNER).header("origin", "http://outra");
+        let request = if let Some(etag) = etag { request.header("if-none-match", etag) } else { request };
+        request.send()
+    };
+
+    let plain = get("limit=400", None).await.unwrap();
+    let plain_etag = plain.headers()["etag"].to_str().unwrap().to_owned();
+    let cursor = plain.headers()["x-hangar-history-cursor"].clone();
+    assert_eq!(plain.text().await.unwrap(), serde_json::to_string(&whole).unwrap(), "sem o parâmetro, byte a byte");
+
+    // O validador da resposta inteira não vale para a cortada, nem o contrário.
+    let lite = get("limit=400&lite=1", Some(plain_etag.clone())).await.unwrap();
+    assert_eq!(lite.status(), 200);
+    assert_eq!(lite.headers()["x-hangar-history-cursor"], cursor);
+    let lite_etag = lite.headers()["etag"].to_str().unwrap().to_owned();
+    assert_ne!(lite_etag, plain_etag);
+    assert_eq!(get("limit=400&lite=1", Some(lite_etag.clone())).await.unwrap().status(), 304);
+    assert_eq!(get("limit=400", Some(lite_etag)).await.unwrap().status(), 200);
+
+    let events: Vec<Value> = serde_json::from_str(&lite.text().await.unwrap()).unwrap();
+    assert_eq!(events.iter().map(|event| event["id"].as_str().unwrap()).collect::<Vec<_>>(), whole.iter().map(|event| event.id.as_str()).collect::<Vec<_>>());
+    let cut: Vec<&Value> = events.iter().filter(|event| event.get("lite").is_some()).collect();
+    assert_eq!(cut.len(), 4, "das 12 chamadas, as 8 últimas vão inteiras");
+    assert!(cut.iter().all(|event| event["result"].is_null() && event["lite"]["result_lines"] == 200), "{cut:?}");
+
+    // A linha aberta pede a chamada pelas duas pontas iguais.
+    let call = events.iter().find(|event| event["kind"] == "tool_use").unwrap();
+    let id: String = form_urlencoded::byte_serialize(call["id"].as_str().unwrap().as_bytes()).collect();
+    let detail = get(&format!("work_from={id}&work_to={id}&limit=1&lite=1"), None).await.unwrap();
+    assert_eq!(detail.headers()["x-hangar-history-page"], "work");
+    let detail: Vec<Value> = serde_json::from_str(&detail.text().await.unwrap()).unwrap();
+    assert_eq!((detail.len(), &detail[0]["id"], &detail[1]["id"]), (2, &call["id"], &cut[0]["id"]));
+    assert_eq!(detail[1]["result"].as_str().unwrap().lines().count(), 200);
+}
+
+async fn history_tail(srv: SocketAddr) -> (Option<String>, Vec<String>) {
+    let r = client().get(format!("http://{srv}/api/sessions/s/history?limit=400")).bearer_auth(OWNER).send().await.unwrap();
+    assert_eq!(r.status(), 200);
+    let cursor = r.headers().get("x-hangar-history-cursor").map(|v| v.to_str().unwrap().to_owned());
+    let events: Vec<Value> = serde_json::from_str(&r.text().await.unwrap()).unwrap();
+    (cursor, events.iter().map(|e| e["id"].as_str().unwrap().to_owned()).collect())
+}
+
+#[tokio::test]
+async fn history_cursor_resumes_the_stream_with_only_the_last_line_repeated() {
+    let (_dir, jsonl, offs, _, srv) = setup(0..250, "sess-cur").await;
+    let (cursor, shown) = history_tail(srv).await;
+    let cursor = cursor.expect("cursor do histórico");
+    assert_eq!(cursor, format!("sess-cur:{}", offs[249]));
+    assert_eq!(shown.len(), 250);
+
+    // Gravadas entre a leitura e a conexão.
+    append_lines(&jsonl, 250..253);
+    let mut es = sse(open_events(srv, "s", &format!("last_event_id={cursor}&settled=1"), &[]).await);
+    let mut sent = Vec::new();
+    loop {
+        let ev = next_any(&mut es).await;
+        match ev.event.as_str() {
+            "message" => sent.push(id_of(&ev)),
+            "caught_up" => break,
+            other => assert_ne!(other, "reset"),
+        }
+    }
+    assert_eq!(sent, ["u249", "u250", "u251", "u252"]);
+    append_lines(&jsonl, 253..254);
+    assert_eq!(id_of(&messages(&mut es, 1).await[0]), "u253");
+}
+
+#[tokio::test]
+async fn history_cursor_of_the_conversation_before_clear_falls_back_to_the_new_tail() {
+    let (dir, _jsonl, _offs, fake, srv) = setup(0..10, "sess-antes").await;
+    let cursor = history_tail(srv).await.0.expect("cursor da conversa antiga");
+    let nova = dir.path().join("sess-depois.jsonl");
+    append_lines(&nova, 100..130);
+    fake.set_info(info_json("claude", &nova));
+
+    let mut es = sse(open_events(srv, "s", &format!("last_event_id={cursor}"), &[]).await);
+    let first = messages(&mut es, 1).await.remove(0);
+    assert_eq!((id_of(&first).as_str(), first.id.as_str()), ("u100", "sess-depois:0"));
+    let (cursor, _) = history_tail(srv).await;
+    assert!(cursor.is_some_and(|cursor| cursor.starts_with("sess-depois:")));
+}
+
+#[tokio::test]
+async fn history_without_a_provable_position_offers_no_cursor() {
+    let (dir, _jsonl, _offs, fake, srv) = setup(0..1, "sess-x").await;
+    let vazio = dir.path().join("sess-vazio.jsonl");
+    std::fs::write(&vazio, "").unwrap();
+    fake.set_info(info_json("claude", &vazio));
+    assert_eq!(history_tail(srv).await, (None, Vec::new()));
+
+    let regravado = dir.path().join("sess-regravado.jsonl");
+    let line = |id: &str, minute: u32, text: &str| format!("{}\n", json!({"type": "user", "uuid": id,
+        "timestamp": format!("2026-10-02T10:{minute:02}:00.000Z"), "message": {"role": "user", "content": text}}));
+    append_raw(&regravado, &(line("a", 0, "um") + &line("b", 10, "dois") + &line("copia", 0, "um")));
+    fake.set_info(info_json("claude", &regravado));
+    assert_eq!(history_tail(srv).await, (None, vec!["a".to_owned(), "b".to_owned()]));
+}
+
+/// A conversa que veio de outro agente junta dois arquivos: nenhuma posição de um deles vale pela resposta.
+#[tokio::test]
+async fn composed_history_offers_no_cursor() {
+    use hangar_conversation_transfer::{ConversationSource, ImportBoundary, Store, TransferPhase, TransferRecord, digest};
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let origin = home.join("origem.jsonl");
+    let origin_row = format!("{}\n", json!({"uuid": "u1", "parentUuid": null, "type": "user", "timestamp": "2026-12-02T10:00:00Z",
+        "message": {"role": "user", "content": [{"type": "text", "text": "Pedido na origem"}]}}));
+    std::fs::write(&origin, &origin_row).unwrap();
+    let key = "session_12345678-1234-4234-8234-123456789abc";
+    let main = home.join("kimi").join(key).join("agents/main");
+    std::fs::create_dir_all(&main).unwrap();
+    let wire = main.join("wire.jsonl");
+    append_raw(&wire, &format!("{}\n", json!({"type": "context.append_message", "time": 1_796_205_700_000_i64,
+        "message": {"id": "m1", "role": "user", "origin": {"kind": "user"}, "content": [{"type": "text", "text": "Continue"}]}})));
+    let (fake, _) = spawn_fake().await;
+    fake.set_info(json!({"provider": "kimi", "jsonl": wire, "session_key": key, "history": {}, "lifecycle_id": "k:key"}));
+    let env = hangar_server::accounts::environment::AccountEnvironment::from_map([("HOME".to_owned(), home.to_string_lossy().into_owned())].into());
+    let state = hangar_server::routes::AppState::new(config("127.0.0.1"));
+    assert!(state.state.runtime.set(Arc::new(hangar_server::runtime::gateway::RuntimeRegistry::new("i".into()).with_codex_environment(env))).is_ok());
+    let srv = spawn_state_for(&fake, state).await;
+    let (cursor, shown) = history_tail(srv).await;
+    assert!(cursor.is_some_and(|cursor| cursor.starts_with(key)), "sem transferência, a mesma conversa tem cursor");
+    assert_eq!(shown, ["m1"]);
+
+    Store::new(home.join(".hangar/conversation-transfers")).save(&TransferRecord {
+        id: "33333333-3333-4333-8333-333333333333".into(), name: "s".into(), source_life: "k:key".into(), phase: TransferPhase::Complete,
+        source: Some(ConversationSource { path: origin.to_string_lossy().into_owned(), provider: "claude".into(),
+            digest: digest(origin_row.as_bytes()), selected_uuids: vec!["u1".into()] }),
+        origin_meta: json!({"provider": "claude", "key": "key"}),
+        destination_meta: Some(json!({"provider": "kimi", "key": "key", "lifecycle_id": "k:key"})),
+        boundary: Some(ImportBoundary { thread_id: key.into(), rollout_path: wire.to_string_lossy().into_owned(), min_offset: 0,
+            imported_item_ids: Vec::new(), prefix_digest: None }),
+        error_code: None, inline_pending: None,
+    }).unwrap();
+    let (cursor, shown) = history_tail(srv).await;
+    assert_eq!(shown.len(), 3, "origem, divisor e destino: {shown:?}");
+    assert_eq!(cursor, None);
 }
 
 #[tokio::test]
@@ -418,6 +573,7 @@ async fn history_before_pages_back_from_an_event_without_etag() {
     assert_eq!(r.headers()["x-hangar-history-page"], "before");
     assert_eq!(r.headers()["access-control-expose-headers"], "ETag, X-Hangar-History-Page");
     assert!(r.headers().get("etag").is_none(), "a página depende do cursor, que o ETag não cobre");
+    assert!(r.headers().get("x-hangar-history-cursor").is_none(), "a página antiga não diz onde o chat ao vivo está");
     let got: Value = serde_json::from_str(&r.text().await.unwrap()).unwrap();
     assert_eq!(got.as_array().unwrap().as_slice(), &all[15..20]);
 

@@ -22,6 +22,9 @@ installFatalErrorCapture({
 // A queda nativa (SIGABRT…) chega do iOS na abertura seguinte; binário sem o módulo dá null e nada muda.
 installNativeCrashCapture(require('./modules/native-crash-report').default, fatalMetadata);
 
+// Define o idioma antes de qualquer import do `@hangar/core` (como draftAttachments/servers) para o outro idioma não ser parseado no boot.
+require('./src/net/bootstrapLocale').bootstrapLocale();
+
 // Antes de qualquer tela ou store ler os endereços guardados.
 require('./src/chat/draftAttachments').relocateStoredFiles();
 

@@ -17,4 +17,5 @@ pub mod plan;
 pub mod plugin_tools;
 pub mod procs;
 pub mod session_effort;
+pub mod session_list;
 pub mod sig;

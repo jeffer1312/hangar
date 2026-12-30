@@ -1,7 +1,9 @@
-import { createContext, useContext, useEffect } from 'react';
-import { View } from 'react-native';
-import Animated, { cancelAnimation, Easing, useAnimatedProps, useAnimatedStyle, useReducedMotion, useSharedValue, withDelay, withRepeat, withTiming, type SharedValue } from 'react-native-reanimated';
+import { createContext, useContext, useEffect, useMemo } from 'react';
+import { Animated as NativeAnimated, View } from 'react-native';
+import Animated, { cancelAnimation, Easing, useAnimatedProps, useReducedMotion, useSharedValue, withTiming, type SharedValue } from 'react-native-reanimated';
 import Svg, { Path } from 'react-native-svg';
+import { useOnScreen } from './onScreen';
+import { loopCurve, useNativeLoop } from './useNativeLoop';
 
 // A marca "trabalhando" do app de PC (WorkingMark em desktop-native/src/app/chrome.rs), no quadro
 // de 24: raio, abertura, atraso de entrada e atraso do giro de cada arco. Mesmos números de lá.
@@ -17,12 +19,15 @@ export const WorkingMarkPaused = createContext(false);
 
 const AnimatedPath = Animated.createAnimatedComponent(Path);
 
+// O giro tem trechos curtos e rápidos. Em centésimos, o começo de cada um (0,15, 0,30, 0,63, 0,78, 0,9) cai num ponto da curva.
+const TURN_STEPS = 100;
+
 function span(c: number, from: number, to: number) {
-  'worklet';
   return ease(Math.min(1, Math.max(0, (c - from) / (to - from))));
 }
 
-// Só a entrada altera o traço; o giro usa Views para não redesenhar a geometria do SVG.
+// Só a entrada altera o traço; o giro usa Views para não redesenhar a geometria do SVG. O giro fica fora do Reanimated: a
+// marca que sai da tela no meio dele travava o Android por segundos (reanimated#10434).
 function arcPath(k: number, t: number) {
   'worklet';
   const [radius, gap, enter] = ARCS[k];
@@ -43,55 +48,52 @@ function arcPath(k: number, t: number) {
   };
 }
 
+/** Giro (em graus) do arco `k` no ponto `whole` do ciclo. Só cresce: voltar de 360 a 0 no meio viraria o arco para trás. */
+export function arcTurn(k: number, whole: number): number {
+  const from = ARCS[k][3] / CYCLE;
+  return 360 * span(whole, from, from + 0.33) + 360 * (k + 1) * span(whole, 0.63, 1);
+}
+
+function arcScale(whole: number): number {
+  if (whole < 0.63) return 1;
+  if (whole < 0.78) return 1 - 0.56 * span(whole, 0.63, 0.78);
+  if (whole < 0.9) return 0.44 + 0.62 * span(whole, 0.78, 0.9);
+  return 1.06 - 0.06 * span(whole, 0.9, 1);
+}
+
 function Arc({ k, entry, phase, size, color }: {
-  k: number; entry: SharedValue<number>; phase: SharedValue<number>; size: number; color: string;
+  k: number; entry: SharedValue<number>; phase: NativeAnimated.Value; size: number; color: string;
 }) {
   const props = useAnimatedProps(() => arcPath(k, entry.value));
-  const style = useAnimatedStyle(() => {
-    const whole = (phase.value % CYCLE) / CYCLE;
-    let scale = 1;
-    if (whole >= 0.63 && whole < 0.78) scale = 1 - 0.56 * span(whole, 0.63, 0.78);
-    else if (whole >= 0.78 && whole < 0.9) scale = 0.44 + 0.62 * span(whole, 0.78, 0.9);
-    else if (whole >= 0.9) scale = 1.06 - 0.06 * span(whole, 0.9, 1);
-    const elapsed = phase.value - ARCS[k][3];
-    const p = elapsed >= 0 ? (elapsed % CYCLE) / CYCLE : -1;
-    let turn = p >= 0 && p < 0.33 ? 360 * span(p, 0, 0.33) : 0;
-    if (whole >= 0.63) turn += 360 * (k + 1) * span(whole, 0.63, 1);
-    return { transform: [{ rotate: `${turn}deg` }, { scale }] };
-  });
+  const style = useMemo(() => ({ transform: [
+    { rotate: loopCurve(phase, (t) => `${arcTurn(k, t)}deg`, TURN_STEPS) },
+    { scale: loopCurve(phase, arcScale, TURN_STEPS) },
+  ] }), [k, phase]);
   return (
-    <Animated.View style={[{ position: 'absolute', width: size, height: size }, style]}>
+    <NativeAnimated.View style={[{ position: 'absolute', width: size, height: size }, style]}>
       <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeLinecap="round">
         <AnimatedPath animatedProps={props} />
       </Svg>
-    </Animated.View>
+    </NativeAnimated.View>
   );
 }
 
-// Relógios e estilos ficam na UI; o JS só inicia e cancela ao mudar a visibilidade.
+// Os relógios ficam na UI; o JS só inicia e cancela ao mudar a visibilidade.
 export function WorkingMark({ size = 16, color }: { size?: number; color: string }) {
   const reduced = useReducedMotion();
   const paused = useContext(WorkingMarkPaused);
-  const running = !reduced && !paused;
+  const { ref: screenRef, onLayout: onScreenLayout, visible } = useOnScreen(!reduced && !paused);
+  const running = !reduced && !paused && visible;
   const entry = useSharedValue(reduced ? LOOP : 0);
-  const phase = useSharedValue(0);
+  const phase = useNativeLoop(running, CYCLE * 1000, { delayMs: LOOP * 1000 });
   useEffect(() => {
-    if (reduced) {
-      entry.value = LOOP;
-      phase.value = 0;
-    }
+    if (reduced) entry.value = LOOP;
     if (!running) return;
-    const remaining = Math.max(0, LOOP - entry.value) * 1000;
-    entry.value = withTiming(LOOP, { duration: remaining, easing: Easing.linear });
-    const loop = withRepeat(withTiming(phase.value + CYCLE, { duration: CYCLE * 1000, easing: Easing.linear }), -1, false);
-    phase.value = remaining > 0 ? withDelay(remaining, loop) : loop;
-    return () => {
-      cancelAnimation(entry);
-      cancelAnimation(phase);
-    };
-  }, [running, reduced, entry, phase]);
+    entry.value = withTiming(LOOP, { duration: Math.max(0, LOOP - entry.value) * 1000, easing: Easing.linear });
+    return () => cancelAnimation(entry);
+  }, [running, reduced, entry]);
   return (
-    <View style={{ width: size, height: size }} pointerEvents="none">
+    <View ref={screenRef} onLayout={onScreenLayout} collapsable={false} style={{ width: size, height: size }} pointerEvents="none">
       {ARCS.map((_, k) => <Arc key={k} k={k} entry={entry} phase={phase} size={size} color={color} />)}
     </View>
   );

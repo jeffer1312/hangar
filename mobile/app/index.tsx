@@ -28,6 +28,8 @@ import { useSessions } from '../src/stores/sessions';
 import { listedRows } from '../src/features/bench/listedSessions';
 import { useAparencia, type HomeScreen } from '../src/stores/aparencia';
 import { hasDemo } from '../src/net/demo';
+import { listFocused } from '../src/net/listReturn';
+import { useRestartHold } from '../src/net/restartHold';
 import { InstallSteps } from '../src/features/demo/InstallScreen';
 
 export default function Index() {
@@ -52,6 +54,8 @@ export default function Index() {
   const demo = useServers((s) => hasDemo(s.servers));
   const mode = demo ? 'sessions' : chosenMode;
   const [serversOpen, setServersOpen] = useState(false);
+  // A nova conversa divide a rota com a lista; no tablet ela está sempre à vista.
+  useRestartHold(tablet || mode !== 'sessions' || serversOpen);
   const closeDrawer = useCallback(() => drawer.current?.closeDrawer(), []);
   const showSessions = useCallback(() => { Keyboard.dismiss(); setMode('sessions'); }, []);
   const openConversation = useCallback((focus: boolean) => {
@@ -84,6 +88,8 @@ export default function Index() {
     });
     return () => sub.remove();
   }, [tablet, mode, showSessions]));
+
+  useEffect(() => { if (focused) listFocused(); }, [focused]);
 
   // Só o cabeçalho inicia o gesto: lista, campo e controles de uso conservam os seus movimentos.
   const swipe = useMemo(() => PanResponder.create({

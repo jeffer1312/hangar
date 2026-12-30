@@ -4,7 +4,8 @@
 //!
 //! O hub segue o `ListHub`: um produtor por servidor, ligado enquanto há assinante (a tela ou o ícone de saúde) e por
 //! `STOP_GRACE` depois do último, para quem volta logo manter as séries. Com `?light=1`
-//! (quem não mostra a tela) o retrato sai sem as séries longas das faixas e das partes. Servidor e
+//! (quem não mostra a tela) o retrato sai sem as séries longas das faixas e das partes; com `icon=1` junto (o ícone
+//! fechado do celular), só com o que o ícone lê. Servidor e
 //! máquina a cada 5 s, processos e sessões a cada 15 s, peers e atualização a cada 30 s; diário e
 //! pastas pelos caches do crate. O amostrador do processo roda sempre (`spawn_sampler`). Bloco que
 //! falha sai ausente e vai ao diário uma vez por episódio (`rust.status_bloco_falhou`), nunca à tela.
@@ -27,7 +28,7 @@ use futures_util::future::BoxFuture;
 use hangar_api::session::SessionRow;
 use hangar_api::status::{
     BandPoint, ConnectState, ExitsBlock, HostBlock, LeftoversBlock, Machine, MachineState, NamedUse, OutsideBlock, Part, PcBlock,
-    ServerBlock, SessionsBlock, SlowBlock, StatusSnapshot, UpdateBlock, UpdateResult,
+    ServerBlock, SessionsBlock, Severity, SlowBlock, StatusSnapshot, UpdateBlock, UpdateResult,
 };
 use hangar_status::history::{BAND_POINTS, Ring, SESSION_POINTS, Series};
 use hangar_status::leftovers::MuxSession;
@@ -46,6 +47,10 @@ const MEDIUM_EVERY: u64 = 3;
 const SLOW_EVERY: u64 = 6;
 const PING_EVERY: Duration = Duration::from_secs(10);
 const COMMENT_EVERY: Duration = Duration::from_secs(15);
+/// Sem novidade para o ícone, o retrato dele sai neste passo: metade do prazo em que o cliente o dá por vencido.
+const ICON_EVERY: Duration = Duration::from_secs(15);
+/// Quantos pontos a borda de um anel anda para não esperar o passo.
+const RING_JUMP: f64 = 5.0;
 /// Envio preso por 30 s fecha a conexão, como na lista.
 const SEND_TIMEOUT: Duration = Duration::from_secs(30);
 /// Sem assinante, o produtor espera isto antes de parar: a troca leve↔completo e o `GET` seguido do SSE soltam
@@ -110,21 +115,88 @@ pub(crate) type Report = Arc<dyn Fn(&'static str, &'static str) + Send + Sync>;
 #[derive(Default)]
 struct Refs { subscribers: u32, running: bool }
 
-/// O retrato publicado, em JSON pronto: inteiro e leve (sem `pc.cpu_history` nem a série de cada parte).
+/// Quanto do retrato o cliente pede: a tela, quem não a mostra e o ícone fechado.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Level { Full, Light, Icon }
+
+/// O retrato publicado, em JSON pronto: inteiro, leve (sem `pc.cpu_history` nem a série de cada parte) e do ícone.
 #[derive(Clone)]
-pub(crate) struct Frames { full: Arc<str>, light: Arc<str> }
+pub(crate) struct Frames { full: Arc<str>, light: Arc<str>, icon: Arc<str>, shown: Arc<IconShown> }
+
+/// O que se vê no ícone fechado, sem a hora nem os detalhes que ele não lê.
+struct IconShown {
+    attention: Vec<(Severity, String)>,
+    machines: Vec<(String, String, bool, MachineState)>,
+    /// Em pontos: onde acaba cada faixa do anel da memória e do da CPU, ou só o uso total sem as faixas.
+    rings: Vec<f64>,
+    /// O brilho amarelo da CPU; o da memória já vem como aviso, no mesmo limite.
+    hot: bool,
+}
+
+impl IconShown {
+    fn of(icon: &StatusSnapshot) -> Self {
+        use hangar_status::attention::{MEM_WARN_PCT, memory_pct};
+        let host = icon.host.as_ref();
+        let rings = match (host.filter(|host| host.mem_total > 0), &icon.pc) {
+            (None, _) => Vec::new(),
+            (Some(host), None) => vec![memory_pct(host), host.cpu_pct.unwrap_or(0.0)],
+            (Some(host), Some(pc)) => {
+                let shares = [pc.hangar, pc.agents, pc.rest];
+                let memory = shares.map(|s| s.rss_bytes as f64 * 100.0 / host.mem_total as f64);
+                [memory, shares.map(|s| s.cpu_pct.unwrap_or(0.0))].into_iter()
+                    .flat_map(|[hangar, agents, rest]| [hangar, hangar + agents, hangar + agents + rest]).collect()
+            }
+        };
+        Self {
+            attention: icon.attention.iter().map(|a| (a.severity, a.code.clone())).collect(),
+            machines: icon.machines.iter().flatten().map(|m| (m.id.clone(), m.label.clone(), m.this_machine, m.state)).collect(),
+            rings,
+            hot: host.and_then(|host| host.cpu_pct).is_some_and(|cpu| cpu >= MEM_WARN_PCT),
+        }
+    }
+
+    /// O enviado ainda serve no lugar de `next`: os anéis andam a cada leitura, e só um salto deles tem pressa.
+    fn holds(&self, next: &Self) -> bool {
+        let still = self.rings.len() == next.rings.len()
+            && self.rings.iter().zip(&next.rings).all(|(before, now)| (before - now).abs() < RING_JUMP);
+        still && self.hot == next.hot && self.attention == next.attention && self.machines == next.machines
+    }
+}
+
+/// Só o que o ícone fechado lê. Os aparelhos (`app:`) saem: ele não os conta entre as máquinas.
+fn icon_of(snapshot: &StatusSnapshot) -> StatusSnapshot {
+    StatusSnapshot {
+        generated_at: snapshot.generated_at.clone(),
+        machines: snapshot.machines.as_ref().map(|list| list.iter().filter(|m| !m.id.starts_with("app:"))
+            .map(|m| Machine { down_since: None, latency_ms: None, server_version: None, app: None, ..m.clone() }).collect()),
+        host: snapshot.host.clone(),
+        pc: snapshot.pc.as_ref().map(|pc| PcBlock { hangar: pc.hangar, agents: pc.agents, rest: pc.rest,
+            hangar_parts: Vec::new(), rest_top: Vec::new(), cpu_history: Vec::new() }),
+        attention: snapshot.attention.clone(),
+        ..StatusSnapshot::default()
+    }
+}
 
 impl Frames {
     /// `full` é o `snapshot` já serializado.
     fn of(full: String, snapshot: &StatusSnapshot) -> serde_json::Result<Self> {
-        let Some(pc) = &snapshot.pc else { let full: Arc<str> = full.into(); return Ok(Self { light: full.clone(), full }) };
+        let full: Arc<str> = full.into();
+        let icon = icon_of(snapshot);
+        let (shown, icon) = (Arc::new(IconShown::of(&icon)), serde_json::to_string(&icon)?.into());
+        let Some(pc) = &snapshot.pc else { return Ok(Self { light: full.clone(), full, icon, shown }) };
         let mut light = snapshot.clone();
         light.pc = Some(PcBlock { cpu_history: Vec::new(),
             hangar_parts: pc.hangar_parts.iter().map(|part| Part { cpu_series: Vec::new(), ..part.clone() }).collect(), ..pc.clone() });
-        Ok(Self { full: full.into(), light: serde_json::to_string(&light)?.into() })
+        Ok(Self { full, light: serde_json::to_string(&light)?.into(), icon, shown })
     }
 
-    fn pick(&self, light: bool) -> Arc<str> { if light { self.light.clone() } else { self.full.clone() } }
+    fn pick(&self, level: Level) -> Arc<str> {
+        match level {
+            Level::Full => self.full.clone(),
+            Level::Light => self.light.clone(),
+            Level::Icon => self.icon.clone(),
+        }
+    }
 }
 
 /// O produtor único e o último retrato publicado.
@@ -146,8 +218,8 @@ impl Default for Hub {
     }
 }
 
-/// Uma tela aberta (ou um `GET` esperando o retrato); solta a contagem ao cair. `light`: recebe a versão leve.
-pub(crate) struct Subscription { hub: Arc<Hub>, rx: watch::Receiver<Option<Frames>>, light: bool }
+/// Uma tela aberta (ou um `GET` esperando o retrato); solta a contagem ao cair.
+pub(crate) struct Subscription { hub: Arc<Hub>, rx: watch::Receiver<Option<Frames>>, level: Level }
 
 impl Drop for Subscription {
     fn drop(&mut self) {
@@ -160,22 +232,22 @@ impl Drop for Subscription {
 impl Subscription {
     /// O retrato atual, ou o primeiro que o produtor publicar.
     async fn first(&mut self) -> Option<Arc<str>> {
-        let light = self.light;
-        self.rx.wait_for(Option::is_some).await.ok().and_then(|current| current.as_ref().map(|frames| frames.pick(light)))
+        let level = self.level;
+        self.rx.wait_for(Option::is_some).await.ok().and_then(|current| current.as_ref().map(|frames| frames.pick(level)))
     }
 
-    fn current(&mut self) -> Option<Arc<str>> { self.rx.borrow_and_update().as_ref().map(|frames| frames.pick(self.light)) }
+    fn current(&mut self) -> Option<Frames> { self.rx.borrow_and_update().clone() }
 }
 
 impl Hub {
-    pub(crate) fn subscribe(self: &Arc<Self>, make: impl FnOnce() -> Arc<dyn Collect>, report: Report, light: bool) -> Subscription {
+    pub(crate) fn subscribe(self: &Arc<Self>, make: impl FnOnce() -> Arc<dyn Collect>, report: Report, level: Level) -> Subscription {
         let start = {
             let mut refs = lock(&self.refs);
             refs.subscribers += 1;
             !std::mem::replace(&mut refs.running, true)
         };
         if start { tokio::spawn(supervise(self.clone(), make(), report)); } else { self.back.notify_one(); }
-        Subscription { hub: self.clone(), rx: self.tx.subscribe(), light }
+        Subscription { hub: self.clone(), rx: self.tx.subscribe(), level }
     }
 
     #[cfg(test)]
@@ -397,19 +469,25 @@ impl Status {
         }
     }
 
-    fn subscribe(&self, st: &Arc<AppState>, light: bool) -> Subscription {
+    fn subscribe(&self, st: &Arc<AppState>, level: Level) -> Subscription {
         let diag = st.diag.clone();
         let report: Report = Arc::new(move |block, code| {
             diag.report_episode("rust.status_bloco_falhou", block, code, "bloco da tela Status sem leitura", json!({}), true);
         });
         let (make, st) = (self.make.clone(), st.clone());
-        self.hub.subscribe(move || make(st), report, light)
+        self.hub.subscribe(move || make(st), report, level)
     }
 }
 
-/// `?light=1`: o cliente não está com a tela de Status aberta.
-fn wants_light(req: &Request) -> bool {
-    req.uri().query().is_some_and(|query| query.split('&').any(|pair| matches!(pair, "light=1" | "light=true")))
+/// `?light=1`: o cliente não está com a tela de Status aberta; `icon=1` junto: só o ícone fechado. O cliente manda os
+/// dois porque servidor antigo ignora o segundo e responde o leve.
+fn wanted_level(req: &Request) -> Level {
+    let asks = |on: [&str; 2]| req.uri().query().is_some_and(|query| query.split('&').any(|pair| on.contains(&pair)));
+    match (asks(["light=1", "light=true"]), asks(["icon=1", "icon=true"])) {
+        (false, _) => Level::Full,
+        (true, false) => Level::Light,
+        (true, true) => Level::Icon,
+    }
 }
 
 /// O amostrador do processo, ligado desde a subida: uma leitura agora e uma por minuto.
@@ -448,11 +526,11 @@ fn admit(st: &AppState, peer: SocketAddr, req: &Request) -> impl Future<Output =
 /// `GET /api/status`: o retrato atual; com a tela fechada, liga o produtor até o primeiro.
 pub async fn snapshot(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let headers = req.headers().clone();
-    let light = wants_light(&req);
+    let level = wanted_level(&req);
     let mut response = match admit(&st, peer, &req).await {
         Err(response) => response,
         Ok(()) => {
-            let mut subscription = st.status.subscribe(&st, light);
+            let mut subscription = st.status.subscribe(&st, level);
             match tokio::time::timeout(FIRST_WAIT, subscription.first()).await {
                 Ok(Some(json)) => json_no_store(json.to_string()),
                 _ => crate::session_write::detail(StatusCode::SERVICE_UNAVAILABLE, "status_unavailable",
@@ -469,7 +547,7 @@ pub async fn snapshot(State(st): State<Arc<AppState>>, ConnectInfo(peer): Connec
 pub async fn peer(State(st): State<Arc<AppState>>, ConnectInfo(addr): ConnectInfo<SocketAddr>, UrlPath(id): UrlPath<String>,
     req: Request) -> Response {
     let headers = req.headers().clone();
-    let path = if wants_light(&req) { "/api/status?light=1" } else { "/api/status" };
+    let path = if wanted_level(&req) == Level::Full { "/api/status" } else { "/api/status?light=1" };
     let mut response = match admit(&st, addr, &req).await {
         Err(response) => response,
         // A outra máquina pode esperar até FIRST_WAIT pelo primeiro retrato: o prazo de leitura comum (8 s) cortaria antes.
@@ -523,16 +601,17 @@ fn peer_failed(error: Option<&crate::groups::peers::PeerError>) -> Response {
     }
 }
 
-/// `GET /api/status/events`: `status` a cada retrato novo, `ping` a cada 10 s.
+/// `GET /api/status/events`: `status` a cada retrato novo (no nível do ícone, a cada `ICON_EVERY` ou na hora em
+/// que `IconShown::holds` nega), `ping` a cada 10 s.
 pub async fn events(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let headers = req.headers().clone();
-    let light = wants_light(&req);
+    let level = wanted_level(&req);
     if let Err(mut response) = admit(&st, peer, &req).await {
         cors(&headers, response.headers_mut());
         return response;
     }
     let (tx, rx) = mpsc::channel::<Bytes>(16);
-    tokio::spawn(client_loop(st.status.subscribe(&st, light), tx));
+    tokio::spawn(client_loop(st.status.subscribe(&st, level), tx));
     let stream = futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|b| (Ok::<Bytes, Infallible>(b), rx)) });
     let mut response = Response::new(Body::from_stream(stream));
     let h = response.headers_mut();
@@ -556,15 +635,23 @@ async fn client_loop(mut subscription: Subscription, out: mpsc::Sender<Bytes>) {
     let mut comment = tokio::time::interval_at(start + COMMENT_EVERY, COMMENT_EVERY);
     // O retrato só sai ao assinar e a cada mudança: o ping volta ao topo do laço e não reenvia o mesmo.
     let mut fresh = true;
+    // No nível do ícone: o que ele mostra e quando saiu; e até quando o retrato sem pressa espera.
+    let mut sent: Option<(Arc<IconShown>, tokio::time::Instant)> = None;
+    let mut held: Option<tokio::time::Instant> = None;
     loop {
-        if std::mem::take(&mut fresh) {
-            let current = subscription.current();
-            if let Some(json) = current && !push(&out, sse_frame("status", &json, None)).await { return; }
+        if std::mem::take(&mut fresh) && let Some(frames) = subscription.current() {
+            let now = tokio::time::Instant::now();
+            held = sent.as_ref().filter(|(shown, _)| shown.holds(&frames.shown)).map(|(_, at)| *at + ICON_EVERY).filter(|until| now < *until);
+            if held.is_none() {
+                if subscription.level == Level::Icon { sent = Some((frames.shown.clone(), now)); }
+                if !push(&out, sse_frame("status", &frames.pick(subscription.level), None)).await { return; }
+            }
         }
         tokio::select! {
             () = out.closed() => return,
             _ = ping.tick() => if !push(&out, ping_frame()).await { return },
             _ = comment.tick() => if !push(&out, comment_frame()).await { return },
+            () = tokio::time::sleep_until(held.unwrap_or(start)), if held.is_some() => { held = None; fresh = true; }
             changed = subscription.rx.changed() => { if changed.is_err() { return } fresh = true; }
         }
     }

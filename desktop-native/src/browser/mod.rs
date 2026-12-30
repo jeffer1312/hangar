@@ -69,14 +69,118 @@ impl PageStyle {
     }
 }
 
+/// O endereço do assistente próprio já pronto para abrir.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssistantSite {
+    pub url: String,
+    /// A única origem que abre o microfone e fala com o app.
+    pub origin: String,
+    /// A faixa: sem fundo, a conversa por baixo aparece.
+    pub transparent: bool,
+    pub dark: bool,
+    /// Vai na frente de cada mensagem do script do app: um quadro de fora tem a mesma ponte, mas não lê o script.
+    pub token: String,
+}
+
+impl AssistantSite {
+    #[cfg(not(target_os = "macos"))]
+    pub fn style(&self) -> PageStyle { PageStyle { background: (!self.transparent).then_some((255, 255, 255)), dark: Some(self.dark) } }
+
+    /// `None` quando não é um endereço web (`http`/`https`, sem usuário e senha). Leva `hangar=1` para a página saber que
+    /// está dentro do app.
+    pub fn new(address: &str, transparent: bool, dark: bool) -> Option<Self> {
+        let mut url = url::Url::parse(address.trim()).ok()?;
+        if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() || !url.username().is_empty() || url.password().is_some() { return None; }
+        if !url.query_pairs().any(|(key, _)| key == "hangar") { url.query_pairs_mut().append_pair("hangar", "1"); }
+        Some(Self { origin: url.origin().ascii_serialization(), url: url.into(), transparent, dark, token: String::new() })
+    }
+}
+
+/// O lado da página: `window.hangarAssistant.postMessage(texto)`, só no quadro principal da origem configurada, e o ícone
+/// dela, desenhado em PNG para o botão da barra. Conta também o documento que começa (`document`) e o que o servidor não
+/// conseguiu entregar (`down`). `send` é a chamada que entrega o texto `m` ao app neste sistema.
+pub fn assistant_script(site: &AssistantSite, send: &str) -> String {
+    let (origin, token) = (serde_json::Value::from(site.origin.as_str()), serde_json::Value::from(site.token.as_str()));
+    format!(r#"(()=>{{
+if(window!==top||location.origin!=={origin}||window.hangarAssistant)return;
+const send=t=>{{const m={token}+t;{send}}};
+send('{{"type":"document"}}');
+addEventListener('DOMContentLoaded',()=>{{if(performance.getEntriesByType('navigation')[0]?.responseStatus>=500)send('{{"type":"down"}}')}});
+Object.defineProperty(window,'hangarAssistant',{{value:Object.freeze({{postMessage:m=>send(String(m))}})}});
+addEventListener('load',()=>{{
+const links=[...document.querySelectorAll('link[rel~="icon"][href]')];
+const pick=links.find(l=>/svg/.test(l.type+l.href))||links[links.length-1];
+const img=new Image();
+img.onload=()=>{{try{{const c=document.createElement('canvas');c.width=c.height=64;c.getContext('2d').drawImage(img,0,0,64,64);send(JSON.stringify({{type:'icon',data:c.toDataURL('image/png')}}))}}catch{{}}}};
+img.src=pick?pick.href:'/favicon.ico';
+}});
+}})()"#)
+}
+
+/// Roda antes dos scripts de todo documento, em todo quadro: fora da origem configurada, o microfone, a câmera e a tela somem.
+/// Vale para o que não tem resposta de rede onde pôr a política (`blob:`) e para o quadro que o motor não identifica. A
+/// janela nova já vira navegação na própria aba; aqui ela não é devolvida, porque nasceria sem este script.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn foreign_guard(origin: &str) -> String {
+    let origin = serde_json::Value::from(origin);
+    format!(r#"(()=>{{
+if(self.origin==={origin})return;
+const no=()=>Promise.reject(new DOMException('','NotAllowedError'));
+const cut=(t,k,value)=>{{if(t&&k in t)Object.defineProperty(t,k,{{value,writable:false,configurable:false}})}};
+if(typeof MediaDevices!=='undefined')for(const k of ['getUserMedia','getDisplayMedia'])cut(MediaDevices.prototype,k,no);
+for(const k of ['getUserMedia','webkitGetUserMedia'])cut(Navigator.prototype,k,(_,ok,bad)=>{{if(bad)bad(new DOMException('','NotAllowedError'))}});
+cut(window,'open',u=>{{if(u)location.href=u;return null}});
+}})()"#)
+}
+
+/// O Chromium sem janela não tem onde pedir a chave de acesso: o Chrome completo e o Ardia esperam para sempre e, no meio
+/// tempo, ignoram o clique na página. Sem a API, ela oferece outra forma de entrar; quem não confere recebe a recusa na hora.
+#[cfg(target_os = "linux")]
+pub const NO_PASSKEY: &str = r#"(()=>{
+delete self.PublicKeyCredential;
+const c=self.CredentialsContainer&&CredentialsContainer.prototype;
+if(c)for(const k of ['get','create']){const own=c[k];Object.defineProperty(c,k,{configurable:true,writable:true,value:function(o){
+return o&&o.publicKey?Promise.reject(new DOMException('','NotAllowedError')):own.apply(this,arguments)}})}
+})()"#;
+
+/// O pedido do app à página: `talk` ou `stop`.
+pub fn assistant_call(action: &str) -> String {
+    format!("window.dispatchEvent(new CustomEvent('hangar-assistant',{{detail:{{action:{}}}}}))", serde_json::Value::from(action))
+}
+
+/// JS que preenche o primeiro campo de senha VISÍVEL e o texto/email antes dele. Valor como literal JSON (nunca
+/// concatenado na string do script): senha com aspas, barra ou template não vira código. Devolve `true` se achou.
+/// Antes de tudo confere a origem: entre a leitura e a injeção a aba pode ter ido para outro site.
+#[cfg(not(target_os = "macos"))]
+pub fn inject_login_js(origin: &str, user: &str, pass: &str) -> String {
+    let arg = serde_json::json!({"origem": origin, "usuario": user, "senha": pass}).to_string();
+    let mut js = String::from("(() => { const {origem, usuario, senha} = ");
+    js.push_str(&arg);
+    js.push_str(
+        r#";
+if (!isSecureContext || location.origin !== origem) return false;
+const vis = (el) => el && el.offsetParent !== null && !el.disabled && !el.readOnly;
+const inputs = [];
+const walk = (root) => { for (const el of root.querySelectorAll('*')) { if (el.tagName === 'INPUT') inputs.push(el); if (el.shadowRoot) walk(el.shadowRoot); } };
+walk(document);
+const pw = inputs.find((el) => el.type === 'password' && vis(el));
+if (!pw) return false;
+const set = (el, v) => { const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype; Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, v); el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); };
+set(pw, senha);
+if (usuario) { const before = inputs.slice(0, inputs.indexOf(pw)); const user = before.reverse().find((el) => vis(el) && /^(text|email|tel|)$/i.test(el.type)); if (user) set(user, usuario); }
+return true;
+})()"#,
+    );
+    js
+}
+
 pub enum Event {
     State(model::PageState),
     /// Quadro novo para desenhar; só o motor que pinta pela GPUI manda.
     // Fica em todo sistema para o `if let` de quem recebe não virar padrão irrefutável.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Frame,
-    /// Mensagem da página da conversa (`window.hangarHost`), JSON cru no formato do MCP Apps.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    /// Mensagem da página da conversa (`window.hangarHost`), JSON cru no formato do MCP Apps, ou da do assistente próprio.
     Host(String),
     /// Clique ou tecla da pessoa dentro da página nativa (Windows): a GPUI não os vê.
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -99,6 +203,9 @@ pub enum Event {
     /// Endereço de app da máquina (`slack://…`, `mailto:…`) que a página pediu: a página fica onde está e o sistema
     /// o abre (`model::external_url`).
     External(String),
+    /// Texto que a página copiou (botão "Copiar"): o Chromium sem janela só o põe na área de transferência dele.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    Copied(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -277,6 +384,18 @@ pub fn frame_rect(bounds: gpui_kit::Bounds<gpui_kit::Pixels>, (w, h): (f32, f32)
 mod tests {
     use super::{DownloadSink, TabRoom, frame_rect, model, tabs::MAX_TABS, unzoom, valid_zoom};
     use std::{cell::Cell, rc::Rc};
+
+    #[test]
+    fn the_assistant_address_is_web_only_and_says_it_runs_inside_the_app() {
+        let site = |address: &str| super::AssistantSite::new(address, false, true);
+        let plain = site(" https://assistant.test/desk?tab=a#top ").unwrap();
+        assert_eq!((plain.url.as_str(), plain.origin.as_str()), ("https://assistant.test/desk?tab=a&hangar=1#top", "https://assistant.test"));
+        assert_eq!(site("http://localhost:8080").unwrap().origin, "http://localhost:8080");
+        assert_eq!(site("https://assistant.test/?hangar=1").unwrap().url, "https://assistant.test/?hangar=1", "não repete");
+        for bad in ["", "assistant.test", "file:///etc/passwd", "javascript:alert(1)", "https://me:pw@assistant.test/", "hangar://assistant/talk"] {
+            assert_eq!(site(bad), None, "{bad}");
+        }
+    }
 
     #[cfg(not(target_os = "macos"))]
     #[test]

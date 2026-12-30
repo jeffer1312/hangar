@@ -27,8 +27,10 @@ const ART: &str = "/api/music/art";
 /// Caminho e método de cada rota; 404, 405 e barra final saem daqui pelo mecanismo comum.
 const ROUTES: &[(&str, &str)] = &[(STATE, "GET"), (COMMAND, "POST"), (ACTIVE, "PUT"), (ART, "GET")];
 const BODY_LIMIT: usize = 64 * 1024;
-/// O `?v=art_key` quebra o cache do cliente quando a capa muda: a mesma URL pode durar.
+/// O `?v=art_key` quebra o cache do cliente quando a capa muda: a mesma URL pode durar. Sem ele, a URL é a mesma para
+/// toda faixa.
 const ART_CACHE: &str = "private, max-age=86400";
+const ART_NO_CACHE: &str = "private, no-store";
 const NO_ART: &str = "music_no_art";
 
 /// O caminho é uma rota da música, com ou sem a barra final e em qualquer método (os recusados também são
@@ -123,8 +125,9 @@ pub(crate) async fn handle(service: &Arc<MusicService>, method: &Method, path: &
             let Some(player) = query_param(Some(query), "player").filter(|p| !p.is_empty()) else {
                 return invalid("falta o player da capa");
             };
-            match service.art(&PlayerId(player), query_param(Some(query), "v").as_deref()).await {
-                Ok(Some(art)) => image(art),
+            let version = query_param(Some(query), "v");
+            match service.art(&PlayerId(player), version.as_deref()).await {
+                Ok(Some(art)) => image(art, if version.is_some() { ART_CACHE } else { ART_NO_CACHE }),
                 Ok(None) => detail(StatusCode::NOT_FOUND, NO_ART, "o player não tem capa", json!({})),
                 // A capa de quem não existe é só uma imagem que não há.
                 Err(error) if error.code == code::NO_PLAYER => detail(StatusCode::NOT_FOUND, error.code, &error.msg, json!({})),
@@ -136,11 +139,11 @@ pub(crate) async fn handle(service: &Arc<MusicService>, method: &Method, path: &
     }
 }
 
-fn image(art: Art) -> Response {
+fn image(art: Art, cache: &'static str) -> Response {
     let mut response = (StatusCode::OK, art.bytes).into_response();
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(art.mime));
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(ART_CACHE));
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     response
 }

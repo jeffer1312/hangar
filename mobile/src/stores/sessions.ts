@@ -1,8 +1,8 @@
 import { create } from 'zustand';
-import { errorClass, listMachines, openMachineEvents, parseMachineOnline, openSessionsStream, deviceIdentityReady, aggregateSessions, parseWhatsAppOutboxEvent, jsonlDaSessao, sweepHidden, registrarDiag, decidirRota, routeLabel, routeWaitMs, discoverConnectRoute, discoverRemoteRoute, upgradeToDevice, esquecerRota, forgetReach, routeKind, parseConnectEvent, rotaDecidida, baseOf, UNCONFIRMED_BASE, probeServerResponse, comTeto, parseTagsEvent, parseWorkReviewsEvent, parseBenchEvent, parseHideChildren, parseIntegrationApprovalEvent, parseLoginExpiringEvent, patchSlot, placeExternalRows, listExternalPairs, attachGuest, createExternalPairSync, knownMachineId } from '@hangar/core';
+import { errorClass, listMachines, openMachineEvents, parseMachineOnline, openSessionsStream, deviceIdentityReady, aggregateSessions, parseWhatsAppOutboxEvent, jsonlDaSessao, sweepHidden, registrarDiag, decidirRota, routeLabel, routeWaitMs, discoverConnectRoute, discoverRemoteRoute, upgradeToDevice, esquecerRota, forgetReach, routeKind, parseConnectEvent, rotaDecidida, baseOf, UNCONFIRMED_BASE, probeServerResponse, comTeto, parseTagsEvent, parseWorkReviewsEvent, parseBenchEvent, parseHideChildren, parseIntegrationApprovalEvent, parseLoginExpiringEvent, patchSlot, applyListFrame, placeExternalRows, listExternalPairs, attachGuest, createExternalPairSync, knownMachineId } from '@hangar/core';
 import type { AccountSession, EventSourceLike, HideChildrenChoice, SessionInfo, Server, AggSession, ExternalPair, TagsEvent, VaultEvent, VaultRequest, IntegrationApprovalEvent, WhatsAppOutboxEvent, LoginExpiringEvent } from '@hangar/core';
 import { RETRY_DELAYS_MS, definirArmazem, definirProtegido, definirSemPrazo, isServerParked, parkServer, registrarFalha, registrarSucesso, retryAfterMs, estaDesligado, startOutage, endOutage, respondeuRecentemente, retentarAgora, esquecerServidor, onServerRecovered, _limparEsfriamentoParaTestes } from '@hangar/core';
-import type { Slot, ServerBucket, Aggregate } from '@hangar/core';
+import type { ListSnapshot, Slot, ServerBucket, Aggregate } from '@hangar/core';
 import { serverIdents } from './serverIdents';
 import { useServers } from './servers';
 import { checkPeer } from '../features/machines/api';
@@ -118,6 +118,8 @@ let machineEventsRefused: string | null = null;
 // Máquinas já tentadas pelo aviso de online nesta queda: o diário leva uma volta por queda, não uma por consulta.
 const connectRetried = new Set<string>();
 const refused = new Map<string, number>();
+// Máquinas que mandaram diferença sobre um retrato que o app não tem: a conexão seguinte pede a lista sempre inteira.
+const fullListOnly = new Set<string>();
 const warmResumePending = new Set<string>();
 // Janela curta de coalescência no warm resume com >1 servidor habilitado: evita N re-renders em cascata da Home.
 export const WARM_RESUME_COALESCE_MS = 350;
@@ -557,19 +559,16 @@ function scheduleRetry(id: string, get: () => SessionsState, set: (p: Partial<Se
 const sessionJson = new WeakMap<SessionInfo, string>();
 function reuseUnchanged(prev: SessionInfo[] | null | undefined, next: SessionInfo[]): SessionInfo[] {
   const byName = new Map((prev ?? []).map((p) => [p.name, p]));
-  let same = !!prev && prev.length === next.length;
-  const out = next.map((item, i) => {
-    const json = JSON.stringify(item);
+  const out = next.map((item) => {
     const old = byName.get(item.name);
-    if (old && sessionJson.get(old) === json) {
-      if (prev![i] !== old) same = false;
-      return old;
-    }
-    same = false;
+    // A diferença já traz o mesmo objeto na linha que não mudou.
+    if (item === old) return item;
+    const json = JSON.stringify(item);
+    if (old && sessionJson.get(old) === json) return old;
     sessionJson.set(item, json);
     return item;
   });
-  return same ? prev! : out;
+  return prev && prev.length === out.length && out.every((row, i) => row === prev[i]) ? prev : out;
 }
 
 let stableRows = new Map<string, AggSession>();
@@ -723,6 +722,8 @@ function newPairSync() {
       throw error;
     }),
     onLeft: (p) => pairNotice(m.pair_left_notice({ dono: p.owner })),
+    // A espera da lista de fora vem das falhas de quando ela não abria: volta já.
+    onBack: (entry) => { if (storeGet && storeSet) retryNow(entry.id, storeGet, storeSet); },
     onAttached: (entry) => {
       disconnect(entry.id);
       if (storeGet && storeSet) connect(serversCache, storeGet, storeSet);
@@ -785,6 +786,8 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
   let connectFound = false;
   let connectRetry: ReturnType<typeof setTimeout> | undefined;
   let connectRetries = 0;
+  // O retrato sobre o qual a próxima diferença vale: o do GET e, depois, o de cada quadro.
+  let listed: ListSnapshot | null = null;
   const failed = (alreadyCounted = false) => {
     if (countedFailure) return;
     countedFailure = true;
@@ -941,7 +944,7 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
       // Lê o corpo JSON ainda sob o teto da sonda/corrida: no Android/iOS, cabeçalho recebido com
       // corpo travado não dispara timeout nativo e deixaria `connecting` preso indefinidamente.
       const readProbe = async (signal: AbortSignal, headers?: Record<string, string>): Promise<ProbeOutcome> => {
-        const response = await probeServerResponse(s, '/api/sessions', headers ? { signal, headers } : { signal });
+        const response = await probeServerResponse(s, '/api/sessions?list_delta=1', headers ? { signal, headers } : { signal });
         headersReceived = true;
         if (!response.ok) return { response };
         try {
@@ -972,7 +975,8 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
       const sessions = outcome.sessions;
       if (!Array.isArray(sessions)) throw new Error('invalid_sessions');
       endOutage(s.id);
-      slots.set(s.id, patchSlot(slots, s.id, { sessions: reuseUnchanged(slots.get(s.id)?.sessions, sessions), error: null, keyring: undefined }));
+      listed = { seq: response.headers?.get('x-hangar-list-rev') ?? null, rows: reuseUnchanged(slots.get(s.id)?.sessions, sessions) };
+      slots.set(s.id, patchSlot(slots, s.id, { sessions: listed.rows, error: null, keyring: undefined }));
       recomputeFromServer(set, s.id, true, attempt.generation);
     } catch (error) {
       if (!isCurrent(attempt)) return;
@@ -1006,7 +1010,7 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
     ]).finally(() => clearTimeout(identityTimer));
     if (!isCurrent(attempt)) return;
     if (identityLate) registrarDiag({ evento: 'aparelho.atrasou', nivel: 'aviso', tela: 'lista', codigo: 'device_identity_timeout' }, s.baseUrl);
-    const es = openSessionsStream(s);
+    const es = openSessionsStream(s, undefined, fullListOnly.delete(s.id) ? undefined : { rev: listed?.seq });
     const active = () => isCurrent(attempt) && streams.get(s.id) === es;
     let falhaDados = false;
     // ping mantém o watchdog do adapter vivo (wrap rearma). Sem listener,
@@ -1020,10 +1024,17 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
       if (!active()) return;
       answered();
       try {
-        const sessions: unknown = JSON.parse(e.data);
-        if (!Array.isArray(sessions)) throw new Error('invalid_sessions');
+        const next = applyListFrame(e.data, listed);
+        if (!next) {
+          registrarDiag({ evento: 'lista.falhou', nivel: 'aviso', tela: 'lista', codigo: 'list_base_unknown' }, s.baseUrl);
+          fullListOnly.add(s.id);
+          disconnect(s.id);
+          connect(serversCache, get, set, s.id);
+          return;
+        }
         receivedList();
-        slots.set(s.id, patchSlot(slots, s.id, { sessions: reuseUnchanged(slots.get(s.id)?.sessions, sessions as SessionInfo[]), error: null }));
+        listed = { seq: next.seq, rows: reuseUnchanged(slots.get(s.id)?.sessions, next.rows) };
+        slots.set(s.id, patchSlot(slots, s.id, { sessions: listed.rows, error: null }));
         if (falhaDados) registrarDiag({ evento: 'lista.voltou', tela: 'lista' }, s.baseUrl);
         falhaDados = false;
       } catch {
@@ -1457,6 +1468,7 @@ export function _resetSessionsForTests(options?: { reloadSnapshot?: boolean }) {
   httpRetryAt.clear();
   lastFailureHttp.clear();
   refused.clear();
+  fullListOnly.clear();
   warmResumePending.clear();
   streams.clear();
   slots.clear();

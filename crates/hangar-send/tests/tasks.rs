@@ -24,12 +24,15 @@ fn the_webhook_actions_reach_their_routes() {
     let home = Home::new(server.port, "");
     assert_eq!(home.run(&["--tasks", "deliveries", "t1"], &[], &plain_host()).code, 0);
     assert_eq!(home.run(&["--tasks", "connect-github", "t1", "dono/repo"], &[], &plain_host()).code, 0);
+    assert_eq!(home.run(&["--tasks", "connect-panel", "t1", "codigo-1"], &[], &plain_host()).code, 0);
     let requests = server.requests();
     assert_eq!((requests[0].method.as_str(), requests[0].path.as_str()), ("GET", "/api/scheduled-tasks/t1/webhook/deliveries"));
     assert_eq!((requests[1].method.as_str(), requests[1].path.as_str()), ("POST", "/api/scheduled-tasks/t1/webhook/github"));
     assert_eq!(serde_json::from_slice::<Value>(&requests[1].body).unwrap(), json!({"repo": "dono/repo"}));
+    assert_eq!((requests[2].method.as_str(), requests[2].path.as_str()), ("POST", "/api/scheduled-tasks/t1/webhook/panel"));
+    assert_eq!(serde_json::from_slice::<Value>(&requests[2].body).unwrap(), json!({"code": "codigo-1"}));
     assert_eq!(as_session(&home, &["--tasks", "deliveries", "t1"]).code, 0);
-    assert_eq!(server.requests()[2].header("x-hangar-session"), Some("eu"), "é por ela que o servidor recusa a sessão compartilhada");
+    assert_eq!(server.requests()[3].header("x-hangar-session"), Some("eu"), "é por ela que o servidor recusa a sessão compartilhada");
 }
 
 #[test]

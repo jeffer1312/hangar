@@ -140,12 +140,12 @@ async fn http_art_is_served_with_the_mime_the_reader_gave_and_cached_by_art_key(
     let rig = rig(vec![player("a", Playback::Playing)]).await;
     rig.system.set_art(Ok(Some(Art { mime: "image/png", bytes: PNG.into() })));
     call(&rig.service, Method::GET, "/state", "", "").await;
-    for query in ["player=a&v=capa-a", "player=a"] {
+    for (query, cache) in [("player=a&v=capa-a", "private, max-age=86400"), ("player=a", "private, no-store")] {
         let response = handle(&rig.service, &Method::GET, "/api/music/art", query, b"").await;
         assert_eq!(response.status().as_u16(), 200);
         let headers = response.headers().clone();
         assert_eq!(headers[header::CONTENT_TYPE], "image/png");
-        assert!(headers[header::CACHE_CONTROL].to_str().unwrap().starts_with("private, max-age="));
+        assert_eq!(headers[header::CACHE_CONTROL], cache);
         let raw = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
         assert_eq!(&raw[..], PNG);
     }

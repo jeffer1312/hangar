@@ -6,7 +6,9 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { groupGlobal, type AggSession } from '@hangar/core';
 import { Sheet } from '../ui/Sheet';
+import { ScrollWatch, useScrollWatch } from '../ui/onScreen';
 import { superficie } from '../theme/superficie';
+import { preopenChat } from '../net/chatOpen';
 import { useSessions } from '../stores/sessions';
 import { useListedRows } from '../features/sessions/useListedRows';
 import { useIdentities } from '../features/pair/identities';
@@ -96,13 +98,17 @@ function PickerList({ onClose, atual, serverId }: { onClose: () => void; atual: 
   }), [hiddenOpen]);
   const selectSession = useCallback((session: AggSession) => {
     if (session.name === atual && session.serverId === serverId) return;
+    preopenChat(session.serverId, session.name);
     onClose();
     router.replace(`/s/${session.serverId}/${session.name}` as never);
   }, [atual, serverId, onClose, router]);
+  const scrollWatch = useScrollWatch();
 
   return (
     <KeyboardAvoidingView behavior="padding" automaticOffset style={styles.container}>
+    <ScrollWatch.Provider value={scrollWatch.value}>
     <ScrollView style={styles.container}
+      onScroll={scrollWatch.onScroll} scrollEventThrottle={100}
       contentContainerStyle={[styles.inner, { paddingBottom: insets.bottom + theme.base.space[3] }]}
       keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
       <Text style={[styles.title, { color: theme.tokens.text.primary }]}>{m.sessao_trocar_de()}</Text>
@@ -150,6 +156,7 @@ function PickerList({ onClose, atual, serverId }: { onClose: () => void; atual: 
         })}
       </View>)}
     </ScrollView>
+    </ScrollWatch.Provider>
     </KeyboardAvoidingView>
   );
 }

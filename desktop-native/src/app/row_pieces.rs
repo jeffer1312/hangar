@@ -11,17 +11,21 @@ pub(super) const FLASH: Duration = Duration::from_millis(1600);
 
 /// As peças prontas de uma linha; a que não tem dado nesta sessão não entra.
 #[derive(Default)]
-pub(super) struct Parts(Vec<(ItemKind, AnyElement)>);
+pub(super) struct Parts {
+    pieces: Vec<(ItemKind, AnyElement)>,
+    // A worktree pertence à branch no editor, mas pode descer com os números do Git.
+    pub(super) worktree: Option<AnyElement>,
+}
 
 impl Parts {
     pub(super) fn put(&mut self, kind: ItemKind, element: Option<impl IntoElement>) {
-        if let Some(element) = element { self.0.push((kind, element.into_any_element())); }
+        if let Some(element) = element { self.pieces.push((kind, element.into_any_element())); }
     }
 
     /// Na faixa do nome, as outras peças é que cedem quando falta largura: encolhem e cortam, e o nome fica com o mínimo dele.
     pub(super) fn yield_to_name(&mut self, view: &ViewLayout) {
         let Some((slot, _)) = view.find(ItemKind::Name) else { return };
-        for (kind, element) in &mut self.0 {
+        for (kind, element) in &mut self.pieces {
             if matches!(kind, ItemKind::Name | ItemKind::Summary) || view.find(*kind).is_none_or(|(at, _)| at != slot) { continue; }
             let inner = std::mem::replace(element, Empty.into_any_element());
             let mut yielding = div().min_w_0().overflow_hidden().flex().items_center().child(inner);
@@ -31,16 +35,25 @@ impl Parts {
         }
     }
 
-    fn has(&self, kind: ItemKind) -> bool { kind == ItemKind::Spacer || self.0.iter().any(|(k, _)| *k == kind) }
+    fn has(&self, kind: ItemKind) -> bool { kind == ItemKind::Spacer || self.pieces.iter().any(|(k, _)| *k == kind) }
 
     fn take(&mut self, kind: ItemKind) -> Option<AnyElement> {
-        let at = self.0.iter().position(|(k, _)| *k == kind)?;
-        Some(self.0.remove(at).1)
+        let at = self.pieces.iter().position(|(k, _)| *k == kind)?;
+        Some(self.pieces.remove(at).1)
     }
 }
 
 /// Uma faixa montada; `name_at` diz onde o nome caiu, para a aba pôr ali o título com a linha de baixo.
 pub(super) struct Line { pub(super) slot: Slot, pub(super) elements: Vec<AnyElement>, pub(super) name_at: Option<usize> }
+
+/// Só faixas técnicas de altura natural podem ocupar outra linha. O espaçador fixa a distribuição escolhida.
+pub(super) fn wraps_details(view: &ViewLayout, slot: Slot) -> bool {
+    use ItemKind::*;
+    let items = view.items(slot);
+    view.height == row_layout::Height::Fit && matches!(slot, Slot::Line2 | Slot::Line3 | Slot::Line4 | Slot::Line5)
+        && items.iter().any(|item| matches!(item.kind(), Folder | Branch))
+        && items.iter().all(|item| matches!(item.kind(), Orphan | Engine | Machine | Folder | Branch | Sync | Diff | Dirty))
+}
 
 /// As faixas à vista com os elementos na ordem; a peça que acabou de mudar ganha o brilho que some.
 pub(super) fn assemble(view: &ViewLayout, mut parts: Parts, flash: Option<Change>) -> Vec<Line> {
@@ -48,12 +61,24 @@ pub(super) fn assemble(view: &ViewLayout, mut parts: Parts, flash: Option<Change
     lines.into_iter().map(|(slot, items)| {
         let mut name_at = None;
         let mut elements = Vec::new();
+        let mut worktree: Option<Div> = None;
         for item in items {
             if item == row_layout::Item::Spacer { elements.push(div().flex_1().min_w(px(4.)).into_any_element()); continue; }
             let Some(element) = parts.take(item.kind()) else { continue };
             if item.kind() == ItemKind::Name { name_at = Some(elements.len()); }
-            elements.push(match flash.filter(|c| c.piece == Some(item.kind())) { Some(c) => flashing(element, item.kind(), c.generation), None => element });
+            let element = match flash.filter(|c| c.piece == Some(item.kind())) { Some(c) => flashing(element, item.kind(), c.generation), None => element };
+            if matches!(item.kind(), ItemKind::Sync | ItemKind::Diff) && let Some(chip) = worktree.take() {
+                worktree = Some(chip.child(element));
+                continue;
+            }
+            elements.extend(worktree.take().map(IntoElement::into_any_element));
+            elements.push(element);
+            if item.kind() == ItemKind::Branch {
+                worktree = parts.worktree.take().map(|chip| div().min_w_0().max_w_full().flex().flex_wrap()
+                    .items_center().gap(px(10.)).gap_y(px(2.)).child(chip));
+            }
         }
+        elements.extend(worktree.map(IntoElement::into_any_element));
         Line { slot, elements, name_at }
     }).collect()
 }
@@ -374,6 +399,27 @@ impl Hangar {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn worktree_and_diff_can_wrap_after_the_branch_without_changing_the_saved_line() {
+        let mut view = row_layout::RowLayout::default_for(false).sidebar;
+        assert!(wraps_details(&view, Slot::Line3));
+        let mut parts = Parts::default();
+        for piece in [ItemKind::Folder, ItemKind::Branch, ItemKind::Sync, ItemKind::Diff] {
+            parts.put(piece, Some(Empty));
+        }
+        parts.worktree = Some(Empty.into_any_element());
+        let lines = assemble(&view, parts, None);
+        let details = lines.iter().find(|line| line.slot == Slot::Line3).unwrap();
+        // Pasta, branch e um bloco com a worktree e os dois indicadores do Git.
+        assert_eq!(details.elements.len(), 3);
+        assert_eq!(view.shown_in(ItemKind::Diff), Some(Slot::Line3));
+        view.height = row_layout::Height::Same;
+        assert!(!wraps_details(&view, Slot::Line3));
+        view.height = row_layout::Height::Fit;
+        view.add_spacer(Slot::Line3);
+        assert!(!wraps_details(&view, Slot::Line3));
+    }
 
     fn event(id: &str, tag: Option<tags::Tag>) -> tags::Event { tags::Event { machine_id: Some(id.into()), machine: tag, accounts: HashMap::new() } }
 

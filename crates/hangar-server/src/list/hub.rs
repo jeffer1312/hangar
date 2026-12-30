@@ -4,12 +4,13 @@
 //! só quando ela muda. Cada conexão só lê o último publicado. Contrato público do `list_events`
 //! (`sse.py`): `sessions`, `list_error` uma vez na transição, `shortcut_terminals`, `nav` uma vez
 //! por conexão, `ping` a cada 8 s e comentário a cada 15 s. O convidado da 8766 lê o mesmo produtor,
-//! recortado ao token dele, e não conta como lista do dono.
+//! recortado ao token dele, e não conta como lista do dono. Quem anuncia `list_delta=1` recebe em `sessions` só o que
+//! mudou desde o último quadro da própria conexão (`session_list`).
 //!
 //! Entre os tiques, o produtor observa as pastas de estado das contas (marcador, registro nativo,
 //! pergunta aberta): escrita nelas reclassifica só a sessão do arquivo e publica na hora, com a
 //! rajada juntada em 150 ms. O observador que falha vai ao diário e o tique continua valendo.
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -31,6 +32,7 @@ use tokio::sync::{mpsc, watch};
 pub use super::bridge::HeadlessSource;
 use super::bridge::{ListBridge, ListError, Partial, Produced, TICK};
 use super::facts_files;
+use super::session_list::ListView;
 use super::sig;
 use crate::connect::supervisor::{Status as ConnectStatus, Supervisor};
 use crate::devices::Registry;
@@ -56,6 +58,8 @@ const WAKE_QUEUE: usize = 256;
 struct Published {
     sessions: Option<Bytes>,
     sessions_seq: u64,
+    /// As linhas do quadro `sessions`, para quem recebe só a diferença.
+    view: Option<ListView>,
     /// A produção do quadro `sessions` (só `Arc`s): cada convidado recorta as linhas dele.
     rows: Option<Produced>,
     /// Código e quadro enquanto a lista está em erro.
@@ -127,9 +131,16 @@ impl Published {
 #[derive(Default)]
 struct Refs { clients: u32, guests: u32, music: u32, running: bool }
 
+/// Retratos do `GET` guardados à espera da lista ao vivo.
+const HANDED_MAX: usize = 8;
+/// O retrato entregue pelo `GET`, que a lista ao vivo aberta em seguida devolve em `list_rev`.
+const LIST_REV: &str = "x-hangar-list-rev";
+
 pub struct ListHub {
     tx: watch::Sender<Arc<Published>>,
     refs: Mutex<Refs>,
+    /// Quem leu (`viewer`) e o retrato que o `GET` lhe deu.
+    handed: Mutex<VecDeque<(String, ListView)>>,
     /// Pedidos do cofre (`vault::requests`); o padrão é um canal sem quem escreva.
     vault: watch::Receiver<Arc<crate::vault::requests::Feed>>,
     /// Pedidos de aprovação das integrações MCP; o padrão é um canal sem quem escreva.
@@ -159,6 +170,7 @@ impl Default for ListHub {
         Self {
             tx: watch::channel(Arc::default()).0,
             refs: Mutex::default(),
+            handed: Mutex::default(),
             vault: watch::channel(Arc::default()).1,
             integrations_approvals: watch::channel(Arc::default()).1,
             whatsapp: std::sync::OnceLock::new(),
@@ -213,6 +225,19 @@ impl ListHub {
     /// A primeira ligação vale: o Assistente do servidor é um só.
     pub fn bind_assistant(&self, assistant: &Arc<crate::assistant::Assistant>, hangar_dir: &Path) {
         let _ = self.assistant.set((assistant.clone(), hangar_dir.to_path_buf()));
+    }
+
+    fn hand_out(&self, viewer: String, view: &ListView) {
+        let mut handed = lock(&self.handed);
+        if handed.len() == HANDED_MAX { handed.pop_front(); }
+        handed.push_back((viewer, view.clone()));
+    }
+
+    /// Serve a uma conexão só: a URL repetida depois de uma queda traria um retrato que o cliente já trocou.
+    fn take_handed(&self, viewer: &str, rev: &str) -> Option<ListView> {
+        let mut handed = lock(&self.handed);
+        let at = handed.iter().position(|(owner, view)| owner == viewer && view.rev() == rev)?;
+        handed.remove(at).map(|(_, view)| view)
     }
 
     /// A primeira ligação vale: o produtor da música do servidor é um só.
@@ -694,6 +719,11 @@ fn visible(p: &Produced) -> Vec<&SessionRow> {
     p.rows.iter().filter(|r| !p.facts.hidden.contains(&r.name)).collect()
 }
 
+/// Retrato com identidade sorteada: um contador contaria ao convidado as mudanças que ele não vê.
+fn list_view<'a>(rows: impl IntoIterator<Item = &'a SessionRow>) -> serde_json::Result<ListView> {
+    ListView::new(&hangar_core::ids::random_hex(8), rows)
+}
+
 fn error_frame(code: &str) -> Bytes { sse_frame("list_error", &json!({"code": code}).to_string(), None) }
 
 fn publish(tx: &watch::Sender<Arc<Published>>, last: &mut Last, outcome: Result<Produced, &'static str>, diag: &DiagClient,
@@ -712,9 +742,10 @@ fn publish(tx: &watch::Sender<Arc<Published>>, last: &mut Last, outcome: Result<
             // Quem decide pela ausência só recebe a lista completa: a volta das transferências também reemite a mesma.
             let settled = prev.rows.as_ref().is_some_and(|before| before.facts.unknown != p.facts.unknown);
             if prev.error.is_some() || settled || last.sig.as_deref() != Some(sig.as_str()) {
-                match serde_json::to_string(&rows) {
-                    Ok(json) => {
-                        next.sessions = Some(sse_frame("sessions", &json, None));
+                match list_view(rows.iter().copied()) {
+                    Ok(view) => {
+                        next.sessions = Some(sse_frame("sessions", &view.array(), None));
+                        next.view = Some(view);
                         next.sessions_seq += 1;
                         next.rows = Some(p.clone());
                         next.error = None;
@@ -1132,9 +1163,40 @@ fn nav_entries(nav: &[(String, crate::nav_requests::Marker)]) -> Vec<(String, f6
     nav.iter().map(|(name, m)| (name.clone(), m.ts, sse_frame("nav", &json!({"name": name, "url": m.url}).to_string(), None))).collect()
 }
 
+fn wants_delta(query: Option<&str>) -> bool { crate::auth::query_param(query, "list_delta").as_deref() == Some("1") }
+
+/// Como a conexão recebe a lista: sempre inteira ou, com `list_delta=1`, a diferença sobre o último retrato que ela tem.
+#[derive(Default)]
+enum ListMode { #[default] Full, Delta(Option<ListView>) }
+
+impl ListMode {
+    fn of(hub: &ListHub, query: Option<&str>, viewer: &str) -> Self {
+        if !wants_delta(query) { return Self::Full; }
+        Self::Delta(crate::auth::query_param(query, "list_rev").and_then(|rev| hub.take_handed(viewer, &rev)))
+    }
+
+    fn frame(&mut self, view: &ListView) -> Bytes {
+        let body = match self {
+            Self::Full => view.array(),
+            Self::Delta(last) => {
+                let body = view.frame(last.as_ref());
+                *last = Some(view.clone());
+                body
+            }
+        };
+        sse_frame("sessions", &body, None)
+    }
+}
+
+/// De quem é o retrato do `GET`: o de um leitor nunca é base para outro.
+fn viewer(req: &Request, grant: Option<&Arc<hangar_core::guest::GuestGrant>>) -> String {
+    if let Some(login) = req.extensions().get::<crate::login_guests::gate::Login>() { return format!("login:{}", login.token); }
+    grant.map_or_else(|| "owner".to_owned(), |grant| format!("guest:{}", grant.token_hash))
+}
+
 /// O que uma conexão já entregou.
 #[derive(Default)]
-struct Sent { sessions: u64, error: u64, shortcuts: u64, keyring: u64, login_expiring: u64, tags: u64, notice_ignores: u64, hide_children: u64, floats: u64, work_reviews: u64, devices: u64, vault: u64, integrations_approvals: u64, whatsapp_outbox: u64, connect: u64, assistant: u64, bench: u64, music: u64, nav: HashMap<String, f64> }
+struct Sent { list: ListMode, sessions: u64, error: u64, shortcuts: u64, keyring: u64, login_expiring: u64, tags: u64, notice_ignores: u64, hide_children: u64, floats: u64, work_reviews: u64, devices: u64, vault: u64, integrations_approvals: u64, whatsapp_outbox: u64, connect: u64, assistant: u64, bench: u64, music: u64, nav: HashMap<String, f64> }
 
 /// Quadros que esta conexão ainda não mandou do que está publicado.
 fn frames(p: &Published, sent: &mut Sent) -> Vec<Bytes> {
@@ -1146,7 +1208,10 @@ fn frames(p: &Published, sent: &mut Sent) -> Vec<Bytes> {
         }
     } else if let Some(s) = p.sessions.as_ref().filter(|_| sent.sessions != p.sessions_seq) {
         sent.sessions = p.sessions_seq;
-        out.push(s.clone());
+        out.push(match &p.view {
+            Some(view) if matches!(sent.list, ListMode::Delta(_)) => sent.list.frame(view),
+            _ => s.clone(),
+        });
     }
     if let Some(sc) = p.shortcuts.as_ref().filter(|_| sent.shortcuts != p.shortcuts_seq) {
         sent.shortcuts = p.shortcuts_seq;
@@ -1227,7 +1292,7 @@ async fn push(out: &mpsc::Sender<Bytes>, frame: Bytes) -> bool {
     matches!(tokio::time::timeout(SEND_TIMEOUT, out.send(frame)).await, Ok(Ok(())))
 }
 
-async fn client_loop(mut sub: Subscription, out: mpsc::Sender<Bytes>) {
+async fn client_loop(mut sub: Subscription, out: mpsc::Sender<Bytes>, list: ListMode) {
     // O ping sai antes de qualquer lista: a primeira produção pode levar segundos.
     if !push(&out, ping_frame()).await {
         return;
@@ -1235,7 +1300,7 @@ async fn client_loop(mut sub: Subscription, out: mpsc::Sender<Bytes>) {
     let start = tokio::time::Instant::now();
     let mut ping = tokio::time::interval_at(start + PING_EVERY, PING_EVERY);
     let mut comment = tokio::time::interval_at(start + COMMENT_EVERY, COMMENT_EVERY);
-    let mut sent = Sent::default();
+    let mut sent = Sent { list, ..Sent::default() };
     loop {
         let p = sub.rx.borrow_and_update().clone();
         // Quem não pediu a música (celular, outra máquina) não recebe o quadro dela.
@@ -1293,14 +1358,14 @@ fn guest_requests(guest: &Guest, requests: &AccessRequests) -> HashMap<String, A
 
 /// A lista do convidado: o registro é relido a cada volta (sessão ligada ao token ou renomeada
 /// depois de aberto aparece), e só sai o que mudou no recorte dele. Sem atalhos e sem `nav`.
-async fn guest_loop(mut sub: Subscription, share: Arc<ShareState>, token: String, out: mpsc::Sender<Bytes>) {
+async fn guest_loop(mut sub: Subscription, share: Arc<ShareState>, token: String, out: mpsc::Sender<Bytes>, mut list: ListMode) {
     if !push(&out, ping_frame()).await {
         return;
     }
     let start = tokio::time::Instant::now();
     let mut ping = tokio::time::interval_at(start + PING_EVERY, PING_EVERY);
     let mut comment = tokio::time::interval_at(start + COMMENT_EVERY, COMMENT_EVERY);
-    let (mut last, mut error_seq) = (None::<String>, 0);
+    let (mut last, mut error_seq) = (None::<ListView>, 0);
     // Lista publicada e recorte do token da última volta: iguais, o quadro sairia igual.
     let mut seen: Option<(u64, Vec<(String, Option<Kind>, Option<AccessRequest>)>)> = None;
     loop {
@@ -1317,10 +1382,10 @@ async fn guest_loop(mut sub: Subscription, share: Arc<ShareState>, token: String
             view.sort_by(|a, b| a.0.cmp(&b.0));
             let key = (p.sessions_seq, view);
             if seen.as_ref() != Some(&key) {
-                match serde_json::to_string(&guest_rows(visible(produced), &guest, &requests)) {
-                    Ok(json) if last.as_deref() != Some(json.as_str()) => {
-                        if !push(&out, sse_frame("sessions", &json, None)).await { return }
-                        last = Some(json);
+                match list_view(&guest_rows(visible(produced), &guest, &requests)) {
+                    Ok(view) if !last.as_ref().is_some_and(|last| last.same_rows(&view)) => {
+                        if !push(&out, list.frame(&view)).await { return }
+                        last = Some(view);
                     }
                     Ok(_) => {}
                     Err(_) => return,
@@ -1356,8 +1421,9 @@ pub async fn events(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
         _ => return refuse_or_pass(&st, peer, req, &fwd).await,
     };
     let (tx, rx) = mpsc::channel::<Bytes>(16);
+    let mode = ListMode::of(&st.hub, req.uri().query(), &viewer(&req, grant.as_ref()));
     if let Some(login) = req.extensions().get::<crate::login_guests::gate::Login>() {
-        tokio::spawn(login_loop(st.hub.subscribe(&st.list, &st.devices, &st.diag, false, false), st.login_guests.clone(), login.token.clone(), tx));
+        tokio::spawn(login_loop(st.hub.subscribe(&st.list, &st.devices, &st.diag, false, false), st.login_guests.clone(), login.token.clone(), tx, mode));
     } else { match (grant, st.share.clone()) {
         (None, _) => {
             // Só o dono; pelo Connect, só com credencial de aparelho. Aparelho ilegível é ignorado sem afetar a lista.
@@ -1374,10 +1440,10 @@ pub async fn events(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
             st.hub.bind_connect(&st.connect_supervisor);
             st.hub.bind_assistant(&st.assistant, &st.hangar_dir);
             let music = wants_music(req.uri().query());
-            tokio::spawn(client_loop(st.hub.subscribe(&st.list, &st.devices, &st.diag, true, music), tx));
+            tokio::spawn(client_loop(st.hub.subscribe(&st.list, &st.devices, &st.diag, true, music), tx, mode));
         }
         (Some(grant), Some(share)) => {
-            tokio::spawn(guest_loop(st.hub.subscribe(&st.list, &st.devices, &st.diag, false, false), share, grant.token.clone(), tx));
+            tokio::spawn(guest_loop(st.hub.subscribe(&st.list, &st.devices, &st.diag, false, false), share, grant.token.clone(), tx, mode));
         }
         // Convidado sem convites no Rust não existe: o porteiro nem sobe.
         (Some(_), None) => return pass(&st, req, &fwd).await,
@@ -1413,9 +1479,9 @@ pub async fn list(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInf
         Ok(p) => p,
         Err(e) => return unavailable(&st, req.headers(), e),
     };
-    let body = if let Some(login) = login {
+    let view = if let Some(login) = login {
         match login_rows(st.login_guests.clone(), produced.clone(), login.guest).await {
-            Ok(rows) => serde_json::to_vec(&rows),
+            Ok(rows) => list_view(&rows),
             Err(()) => return unavailable(&st, req.headers(), ListError { code: "guests_worker_failed", detail: "" }),
         }
     } else { match &guest {
@@ -1423,17 +1489,22 @@ pub async fn list(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInf
             let mut rows = visible(&produced);
             let fallen = st.list.env().dirs.as_ref().map(|dirs| crate::session_open::fallen::rows(&dirs.home, &rows)).unwrap_or_default();
             rows.extend(fallen.iter());
-            serde_json::to_vec(&rows)
+            list_view(rows.iter().copied())
         }
-        Some((guest, share)) => serde_json::to_vec(&guest_rows(visible(&produced), guest, &guest_requests(guest, &share.access_requests))),
+        Some((guest, share)) => list_view(&guest_rows(visible(&produced), guest, &guest_requests(guest, &share.access_requests))),
     }};
-    let body = match body {
-        Ok(b) => b,
+    let view = match view {
+        Ok(view) => view,
         Err(_) => return unavailable(&st, req.headers(), ListError { code: "list_unserializable", detail: "" }),
     };
     let mut resp = Response::new(Body::empty());
     resp.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    let body = crate::routes::maybe_gzip_async(req.headers(), resp.headers_mut(), body).await;
+    // Quem não vai continuar pela diferença não ocupa a vaga de quem vai.
+    if wants_delta(req.uri().query()) && let Ok(rev) = HeaderValue::from_str(view.rev()) {
+        st.hub.hand_out(viewer(&req, who.as_ref().and_then(|c| c.grant())), &view);
+        resp.headers_mut().insert(LIST_REV, rev);
+    }
+    let body = crate::routes::maybe_gzip_async(req.headers(), resp.headers_mut(), view.array().into_bytes()).await;
     *resp.body_mut() = Body::from(body);
     cors(req.headers(), resp.headers_mut());
     resp
@@ -1463,12 +1534,12 @@ async fn login_rows(service:Arc<crate::login_guests::Service>,produced:Produced,
     tokio::task::spawn_blocking(move||produced.rows.iter().filter(|row|service.store.visible(Some(&guest),&row.name,row.lifecycle_id.as_deref())).map(|row|{let mut row=row.clone();crate::owner_ask::hide(&mut row);row}).map(|row|SessionRow{ports:Vec::new(),rename_suggestion:None,rename_weak:false,description_suggestion:None,scheduled:None,..row}).collect()).await.map_err(|_|())
 }
 
-async fn login_loop(mut sub:Subscription,service:Arc<crate::login_guests::Service>,token:String,out:mpsc::Sender<Bytes>) {
+async fn login_loop(mut sub:Subscription,service:Arc<crate::login_guests::Service>,token:String,out:mpsc::Sender<Bytes>,mut list:ListMode) {
     let start=tokio::time::Instant::now();
     let mut refresh=tokio::time::interval(TICK);
     let mut ping=tokio::time::interval_at(start+PING_EVERY,PING_EVERY);
     let mut comment=tokio::time::interval_at(start+COMMENT_EVERY,COMMENT_EVERY);
-    let mut previous=None;let mut error=None;
+    let mut previous=None::<ListView>;let mut error=None;
     loop {
         let read=service.clone();let credential=token.clone();
         let Some(guest)=tokio::task::spawn_blocking(move||read.store.lookup(credential.as_bytes())).await.ok().flatten() else{return};
@@ -1479,10 +1550,10 @@ async fn login_loop(mut sub:Subscription,service:Arc<crate::login_guests::Servic
         }else if let Some(rows)=&published.rows {
             error=None;
             let Ok(rows)=login_rows(service.clone(),rows.clone(),guest).await else{let _=push(&out,error_frame("guests_worker_failed")).await;return;};
-            let Ok(json)=serde_json::to_string(&rows) else{return};
-            if previous.as_deref()!=Some(json.as_str()) {
-                if !push(&out,sse_frame("sessions",&json,None)).await{return;}
-                previous=Some(json);
+            let Ok(view)=list_view(&rows) else{return};
+            if !previous.as_ref().is_some_and(|last|last.same_rows(&view)) {
+                if !push(&out,list.frame(&view)).await{return;}
+                previous=Some(view);
             }
         }
         tokio::select! {
@@ -1611,19 +1682,112 @@ mod tests {
         assert_eq!(renamed, json!({"reviews": {}}));
     }
 
+    fn share_state(home: &Path) -> Arc<ShareState> {
+        let dirs = crate::list::discover_other::Dirs { home: home.into(), claude: home.join(".claude"),
+            codex_home: home.join(".codex"), pi_sessions: home.join("pi"), omp_config: home.join("omp"),
+            omp_agent: home.join("omp/agent"), kimi_home: home.join("kimi") };
+        crate::share::from_env(Some(home.join("shares.json")), Some(&dirs), "missing-test-mux".into(), None).unwrap()
+    }
+
     /// O que o dono e o convidado recebem ao abrir a lista deste hub.
     async fn owner_and_guest_frames(hub: Arc<ListHub>) -> (Vec<Bytes>, Vec<Bytes>) {
         let tmp = tempfile::tempdir().unwrap();
-        let dirs = crate::list::discover_other::Dirs { home: tmp.path().into(), claude: tmp.path().join(".claude"),
-            codex_home: tmp.path().join(".codex"), pi_sessions: tmp.path().join("pi"), omp_config: tmp.path().join("omp"),
-            omp_agent: tmp.path().join("omp/agent"), kimi_home: tmp.path().join("kimi") };
-        let share = crate::share::from_env(Some(tmp.path().join("shares.json")), Some(&dirs), "missing-test-mux".into(), None).unwrap();
+        let share = share_state(tmp.path());
         let (owner_tx, owner_rx) = mpsc::channel(16);
-        tokio::spawn(client_loop(Subscription { hub: hub.clone(), rx: hub.tx.subscribe(), owner: true, music: false }, owner_tx));
+        tokio::spawn(client_loop(Subscription { hub: hub.clone(), rx: hub.tx.subscribe(), owner: true, music: false }, owner_tx, ListMode::Full));
         let (guest_tx, guest_rx) = mpsc::channel(16);
         let rx = hub.tx.subscribe();
-        tokio::spawn(guest_loop(Subscription { hub, rx, owner: false, music: false }, share, "tok".into(), guest_tx));
+        tokio::spawn(guest_loop(Subscription { hub, rx, owner: false, music: false }, share, "tok".into(), guest_tx, ListMode::Full));
         (drain(owner_rx).await, drain(guest_rx).await)
+    }
+
+    /// Uma produção boa com estas sessões e estados, nesta ordem.
+    fn listed(rows: &[(&str, &str)]) -> Produced {
+        let rows = rows.iter().map(|(name, state)| serde_json::from_value(json!({"name": name, "state": state})).unwrap()).collect();
+        Produced { rows: Arc::new(rows), facts: Arc::new(crate::list::facts::ListFacts { unknown: false, ..Default::default() }) }
+    }
+
+    /// O corpo do quadro `sessions`, se há um entre estes.
+    fn list_body(frames: &[Bytes]) -> Option<Value> {
+        let frame = std::str::from_utf8(frames.iter().find(|f| f.starts_with(b"event: sessions\r\n"))?).unwrap();
+        serde_json::from_str(frame.lines().find_map(|line| line.strip_prefix("data: "))?).ok()
+    }
+
+    fn row_names(rows: &Value) -> Vec<&str> { rows.as_array().unwrap().iter().map(|row| row["name"].as_str().unwrap()).collect() }
+
+    /// Quem demora e pula publicações recebe a diferença sobre o que recebeu de verdade; a volta do erro também.
+    #[test]
+    fn a_delta_connection_gets_what_changed_since_its_own_last_frame() {
+        let (tx, _rx) = watch::channel(Arc::new(Published::default()));
+        let (mut last, diag) = (Last::default(), DiagClient::new());
+        let mut publish = |outcome| publish(&tx, &mut last, outcome, &diag, None);
+        let mut sent = Sent { list: ListMode::Delta(None), ..Sent::default() };
+        publish(Ok(listed(&[("a", "idle"), ("b", "idle"), ("c", "idle")])));
+        let first = list_body(&frames(&tx.borrow(), &mut sent)).unwrap();
+        assert_eq!((first.get("base"), row_names(&first["rows"])), (None, vec!["a", "b", "c"]));
+        publish(Ok(listed(&[("a", "working"), ("b", "idle"), ("c", "idle")])));
+        publish(Ok(listed(&[("a", "working"), ("b", "working"), ("c", "idle")])));
+        let second = list_body(&frames(&tx.borrow(), &mut sent)).unwrap();
+        assert_eq!((&second["base"], row_names(&second["rows"]), &second["removed"]), (&first["seq"], vec!["a", "b"], &json!([])));
+        publish(Err("mux_unavailable"));
+        assert!(list_body(&frames(&tx.borrow(), &mut sent)).is_none(), "o erro não mexe na lista");
+        publish(Ok(listed(&[("a", "working"), ("b", "working"), ("c", "idle")])));
+        let back = list_body(&frames(&tx.borrow(), &mut sent)).expect("a volta reemite para limpar o erro");
+        assert_eq!((&back["base"], &back["rows"]), (&second["seq"], &json!([])));
+        let old = list_body(&frames(&tx.borrow(), &mut Sent::default())).unwrap();
+        assert_eq!(row_names(&old), ["a", "b", "c"], "quem não anuncia recebe o array de sempre");
+    }
+
+    #[test]
+    fn the_list_resumes_from_the_get_once_and_only_for_who_read_it() {
+        let hub = ListHub::default();
+        let read = list_view(listed(&[("a", "idle"), ("b", "idle"), ("c", "idle")]).rows.iter()).unwrap();
+        let now = list_view(listed(&[("a", "idle"), ("b", "working"), ("c", "idle")]).rows.iter()).unwrap();
+        hub.hand_out("owner".into(), &read);
+        let query = format!("list_delta=1&list_rev={}", read.rev());
+        let first = |hub: &ListHub, query: &str, viewer: &str| list_body(&[ListMode::of(hub, Some(query), viewer).frame(&now)]).unwrap();
+        assert!(first(&hub, &query, "guest:x").get("base").is_none(), "outro leitor não parte dele");
+        assert!(first(&ListHub::default(), &query, "owner").get("base").is_none(), "nem o servidor que reiniciou");
+        let resumed = first(&hub, &query, "owner");
+        assert_eq!((resumed["base"].as_str(), row_names(&resumed["rows"])), (Some(read.rev()), vec!["b"]));
+        assert!(first(&hub, &query, "owner").get("base").is_none(), "a mesma URL de novo recebe a lista inteira");
+        assert_eq!(row_names(&first(&hub, "device=ios%3Ba", "owner")), ["a", "b", "c"]);
+        for _ in 0..=HANDED_MAX { hub.hand_out("owner".into(), &now); }
+        assert_eq!(lock(&hub.handed).len(), HANDED_MAX, "o que ninguém busca não se acumula");
+    }
+
+    #[tokio::test]
+    async fn a_guest_delta_never_shows_a_session_outside_the_invite() {
+        async fn next_list(rx: &mut mpsc::Receiver<Bytes>) -> Value {
+            loop {
+                let frame = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("quadro em 5 s").expect("lista aberta");
+                let text = String::from_utf8_lossy(&frame).into_owned();
+                assert!(!text.contains("secret"), "{text}");
+                if let Some(body) = list_body(&[frame]) { return body; }
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let share = share_state(tmp.path());
+        let (_, token) = share.store.create_redeemed("mine", None, Kind::Share).unwrap();
+        let (_, other) = share.store.create_redeemed("also", None, Kind::Share).unwrap();
+        assert_eq!(share.store.attach(&token, &other).unwrap(), 1);
+        let hub = Arc::new(ListHub::default());
+        let (mut last, diag) = (Last::default(), DiagClient::new());
+        publish(&hub.tx, &mut last, Ok(listed(&[("secret", "idle"), ("mine", "idle"), ("also", "idle")])), &diag, None);
+        let (tx, mut rx) = mpsc::channel(16);
+        let sub = Subscription { hub: hub.clone(), rx: hub.tx.subscribe(), owner: false, music: false };
+        tokio::spawn(guest_loop(sub, share, token, tx, ListMode::Delta(None)));
+        let first = next_list(&mut rx).await;
+        assert_eq!(row_names(&first["rows"]), ["mine", "also"]);
+        // Só o que ele não vê mudou (estado, nome, lugar, saída): nada sai, e a mudança seguinte parte do primeiro quadro.
+        publish(&hub.tx, &mut last, Ok(listed(&[("mine", "idle"), ("secret-2", "working"), ("also", "idle")])), &diag, None);
+        publish(&hub.tx, &mut last, Ok(listed(&[("mine", "working"), ("also", "idle"), ("secret-3", "idle")])), &diag, None);
+        let second = next_list(&mut rx).await;
+        assert_eq!((&second["base"], row_names(&second["rows"]), &second["removed"]), (&first["seq"], vec!["mine"], &json!([])));
+        assert!(second.get("order").is_none(), "a ordem entre as dele não mudou");
+        publish(&hub.tx, &mut last, Ok(listed(&[("mine", "working")])), &diag, None);
+        let third = next_list(&mut rx).await;
+        assert_eq!((&third["base"], &third["rows"], &third["removed"]), (&second["seq"], &json!([]), &json!(["also"])));
     }
 
     #[tokio::test]
@@ -1793,12 +1957,12 @@ mod tests {
         let hub = Arc::new(ListHub::default());
         publish_music(&hub.tx, &mut Last::default(), Some(Arc::from(MUSIC_STATE)));
         let (owner_tx, owner_rx) = mpsc::channel(16);
-        tokio::spawn(client_loop(Subscription { hub: hub.clone(), rx: hub.tx.subscribe(), owner: true, music: true }, owner_tx));
+        tokio::spawn(client_loop(Subscription { hub: hub.clone(), rx: hub.tx.subscribe(), owner: true, music: true }, owner_tx, ListMode::Full));
         let (phone_tx, phone_rx) = mpsc::channel(16);
-        tokio::spawn(client_loop(Subscription { hub: hub.clone(), rx: hub.tx.subscribe(), owner: true, music: false }, phone_tx));
+        tokio::spawn(client_loop(Subscription { hub: hub.clone(), rx: hub.tx.subscribe(), owner: true, music: false }, phone_tx, ListMode::Full));
         let (guest_tx, guest_rx) = mpsc::channel(16);
         let rx = hub.tx.subscribe();
-        tokio::spawn(guest_loop(Subscription { hub, rx, owner: false, music: false }, share, "tok".into(), guest_tx));
+        tokio::spawn(guest_loop(Subscription { hub, rx, owner: false, music: false }, share, "tok".into(), guest_tx, ListMode::Full));
         let is_music = |f: &Bytes| f.starts_with(b"event: music\r\n");
         assert!(drain(owner_rx).await.iter().any(is_music));
         assert!(!drain(phone_rx).await.iter().any(is_music), "a lista do dono que não pediu a música");

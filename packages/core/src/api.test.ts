@@ -413,6 +413,7 @@ describe('getHistory', () => {
     await getHistory('sessao', 0);
 
     expect(fetchMock.mock.calls[0][0]).toBe('https://a.test/api/sessions/sessao/history?limit=0');
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({ cache: 'no-store' });
   });
 
   it('a página antiga vem resumida, e o trecho é buscado pelas duas pontas', async () => {
@@ -431,6 +432,14 @@ describe('getHistory', () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('[{"id":"a:1","kind":"user_msg"}]', { status: 200 }));
     await expect(getWorkDetail('sessao', 'a:1', 'a:9', 40)).rejects.toThrow('work_detail_unavailable');
   });
+
+  it('só quem pede recebe a cauda cortada', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('[]', { status: 200 }));
+    await getHistory('sessao', 40, undefined, undefined, undefined, true);
+    await getHistoryDesde('sessao', 400, null, undefined, undefined, undefined, true);
+    await getHistoryDesde('sessao', 400, null);
+    expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).search)).toEqual(['?limit=40&lite=1', '?limit=400&lite=1', '?limit=400']);
+  });
 });
 
 // No core o servidor vem do ambiente injetado (`configureApi` no beforeEach global), não do
@@ -445,6 +454,13 @@ describe('getHistoryDesde', () => {
 
     expect((fetchMock.mock.calls[0][1] as RequestInit).headers).not.toHaveProperty('If-None-Match');
     expect(r).toEqual({ eventos: [{ kind: 'user_msg', id: '1' }], etag: '"v1"' });
+  });
+
+  it('entrega a posição de onde o chat ao vivo continua', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response('[]', { status: 200, headers: { ETag: '"v1"', 'X-Hangar-History-Cursor': 'conversa:120' } }),
+    );
+    expect(await getHistoryDesde('sessao', 400, null)).toEqual({ eventos: [], etag: '"v1"', cursor: 'conversa:120' });
   });
 
   it('validador igual -> 304 vira "igual", sem tentar ler corpo nenhum', async () => {
@@ -847,6 +863,17 @@ describe('openSessionsStream — parâmetro do aparelho', () => {
     const deviceIdentity = () => ({ kind: 'pwa' as const, id: 'abc-1' });
     expect(new URL(urlOf({ deviceIdentity }, { ...target, invite: true })).searchParams.has('device')).toBe(false);
     expect(new URL(urlOf({ deviceIdentity, isInvite: () => true })).searchParams.get('device')).toBe('pwa;abc-1');
+  });
+
+  it('só quem pede a diferença a anuncia, com o retrato do GET quando há um', () => {
+    const create = vi.fn<import('./apiEnv').ApiEnv['createEventSource']>(() => stubEventSource());
+    configureApi({ getBaseUrl: () => 'https://a.test', getToken: () => 'token-a', onUnauthorized: onUnauthorizedSpy,
+      origin: 'https://app.test', createEventSource: create });
+    openSessionsStream(target, 'diag-x');
+    openSessionsStream(target, 'diag-x', {});
+    openSessionsStream(target, 'diag-x', { rev: 'r1' });
+    const sent = create.mock.calls.map(([url]) => new URL(url).searchParams);
+    expect(sent.map((params) => [params.get('list_delta'), params.get('list_rev')])).toEqual([[null, null], ['1', null], ['1', 'r1']]);
   });
 });
 

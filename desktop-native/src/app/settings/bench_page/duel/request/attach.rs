@@ -3,8 +3,7 @@
 use super::*;
 use crate::api::Api;
 use crate::app::dictation::{bench_key, voice_request};
-use crate::app::folder_picker::{FolderPicker, FolderPickerEvent, PickerReply, PickerSend};
-use crate::app::machines::enter_to_focused;
+use crate::app::folder_dialog::FolderAsk;
 use crate::app::read_file;
 use std::path::PathBuf;
 
@@ -26,65 +25,6 @@ async fn upload(api: Api, path: PathBuf) -> Result<FileRef, String> {
     let saved = api.assistant_upload(&name, bytes, |_, _| {}).await
         .map_err(|error| fill("bench_request_upload_failed", &[("name", &name), ("error", &Hangar::fetch_failure(&error))]))?;
     Ok(FileRef { file: saved.path, name })
-}
-
-/// O seletor de pasta da nova sessão, lendo a máquina em que a bancada roda.
-struct ProjectDialog {
-    picker: Entity<FolderPicker>,
-    machine: String,
-    _subscriptions: [Subscription; 2],
-}
-
-impl ProjectDialog {
-    fn new(api: Api, machine: String, runtime: Arc<Runtime>, owner: WeakEntity<Hangar>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (tx, rx) = async_channel::unbounded::<PickerReply>();
-        let send: PickerSend = {
-            let runtime = runtime.clone();
-            Rc::new(move |read| {
-                let tx = tx.clone();
-                runtime.spawn(async move { let _ = tx.send(read.await).await; });
-            })
-        };
-        // O seletor do sistema lista as pastas deste computador: só serve quando a bancada roda nele.
-        let computer = api.is_loopback();
-        let opened = api.identity();
-        let picker = cx.new(|cx| {
-            let mut picker = FolderPicker::new(api, runtime, send, window, cx);
-            (picker.computer, picker.use_root, picker.remember_roots, picker.submit_on_enter) = (computer, true, false, false);
-            picker.load(cx);
-            picker
-        });
-        cx.spawn(async move |this, cx| {
-            while let Ok(reply) = rx.recv().await {
-                if this.update(cx, |this, cx| this.picker.update(cx, |picker, cx| picker.receive(reply, cx))).is_err() { break; }
-            }
-        }).detach();
-        let subscriptions = [
-            cx.observe(&picker, |_, _, cx| cx.notify()),
-            cx.subscribe_in(&picker, window, move |_, _, event: &FolderPickerEvent, window, cx| {
-                let FolderPickerEvent::Picked(path) = event else { return };
-                window.close_dialog(cx);
-                let _ = owner.update(cx, |this, cx| {
-                    // O caminho é da máquina que abriu o seletor.
-                    if this.api.as_ref().is_none_or(|api| api.identity() != opened) { return; }
-                    let path = path.clone();
-                    this.edit_bench_request(move |choice| choice.project = Some(path), cx);
-                    cx.notify();
-                });
-            }),
-        ];
-        Self { picker, machine, _subscriptions: subscriptions }
-    }
-}
-
-impl Render for ProjectDialog {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let height = (window.viewport_size().height - px(220.)).clamp(px(320.), px(560.));
-        let machine = self.machine.clone();
-        div().h(height).flex().flex_col().gap(px(14.))
-            .child(div().flex_shrink_0().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(tr("bench_request_project_hint")))
-            .child(self.picker.update(cx, |picker, cx| picker.render_dialog(&machine, cx)))
-    }
 }
 
 impl Hangar {
@@ -182,12 +122,14 @@ impl Hangar {
 
     pub(super) fn open_request_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone() else { return };
-        let (machine, runtime, owner) = (self.server_scope_context(cx).label, self.runtime.clone(), cx.entity().downgrade());
-        let view = cx.new(|cx| ProjectDialog::new(api, machine, runtime, owner, window, cx));
-        let picker = view.read(cx).picker.clone();
-        window.open_dialog(cx, move |d, _, _| popup::dialog(d).title(tr("bench_request_project_title")).w(px(560.)).max_w_full()
-            .on_ok(enter_to_focused).child(view.clone()));
-        picker.update(cx, |picker, cx| picker.focus_search(window, cx));
+        let opened = api.identity();
+        let ask = FolderAsk { title: tr("bench_request_project_title"), hint: tr("bench_request_project_hint"), machine: self.server_scope_context(cx).label };
+        self.open_folder_dialog(api, ask, window, cx, move |this, path, _, cx| {
+            // O caminho é da máquina que abriu o seletor.
+            if this.api.as_ref().is_none_or(|api| api.identity() != opened) { return; }
+            this.edit_bench_request(move |choice| choice.project = Some(path), cx);
+            cx.notify();
+        });
     }
 }
 

@@ -76,9 +76,76 @@ const EXTERNAL_SCHEMES_JS: &str = r#"(() => {
     window.open = function (u, ...rest) { if (u != null && outside(String(u))) { go(String(u)); return null; } return open.call(this, u, ...rest); };
 })();"#;
 
-/// O script com a lista de `model::BROWSER_SCHEMES`: uma lista só decide o que fica na página e o que vai ao sistema.
-static EXTERNAL_SCHEMES: LazyLock<String> =
-    LazyLock::new(|| EXTERNAL_SCHEMES_JS.replace("__KEPT__", &format!("'{}'", model::BROWSER_SCHEMES.join("|"))));
+/// Começo do endereço inventado que leva ao app o texto copiado pela página, pelo mesmo caminho do `EXTERNAL_SCHEMES_JS`.
+/// O sorteio deixa só o `COPY_JS` mandar: anúncio em `iframe` também navega.
+static COPY_PREFIX: LazyLock<String> = LazyLock::new(|| {
+    let mut raw = [0u8; 16];
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut raw).expect("sorteio do sistema");
+    format!("hangar-copy:{}:", raw.iter().map(|b| format!("{b:02x}")).collect::<String>())
+});
+
+/// O Chromium sem janela tem área de transferência própria: o que a página copia não chega à do sistema. O texto sai
+/// numa navegação cancelada, escondida dos ouvintes do site. Sem `currentEntry` (página vazia, origem opaca) o
+/// `navigate` não dispara e a navegação sairia de verdade. As funções são guardadas antes do site, que poderia trocá-las
+/// para ler o prefixo ou fingir um gesto.
+const COPY_JS: &str = r#"(() => {
+    if (!globalThis.navigation) return;
+    const { apply } = Reflect, { navigate } = navigation, { preventDefault, stopImmediatePropagation } = Event.prototype;
+    const encode = encodeURIComponent, { toWellFormed } = String.prototype, activation = navigator.userActivation;
+    // Fora do `send`: o texto de uma função é legível pela página.
+    const prefix = '__COPY__';
+    const isActive = Object.getOwnPropertyDescriptor(UserActivation.prototype, 'isActive').get;
+    const clicked = () => apply(isActive, activation, []);
+    let sending = false;
+    for (const type of ['navigate', 'navigateerror']) navigation.addEventListener(type, (e) => {
+        if (sending) { apply(preventDefault, e, []); apply(stopImmediatePropagation, e, []); }
+    });
+    const send = async (text) => {
+        if (!text || !clicked() || !navigation.currentEntry) return;
+        // Navegar no meio de uma troca de tela do site a cancelaria.
+        await navigation.transition?.finished.catch(() => {});
+        const url = prefix + encode(apply(toWellFormed, text, []));
+        sending = true;
+        try { const r = apply(navigate, navigation, [url]); r.committed.catch(() => {}); r.finished.catch(() => {}); } finally { sending = false; }
+    };
+    const clipboard = globalThis.Clipboard?.prototype;
+    if (clipboard) {
+        const { writeText, write } = clipboard;
+        // Sem janela o Chromium pode negar a permissão que o Chrome dá no clique; o texto sai do mesmo jeito.
+        const attempt = async (original, self, args, hasText) => {
+            const forgive = hasText && clicked();
+            try { await apply(original, self, args); } catch (e) { if (!forgive || e.name !== 'NotAllowedError') throw e; }
+        };
+        Object.assign(clipboard, {
+            async writeText(text) { await attempt(writeText, this, arguments, true); send(text); },
+            async write(items) {
+                const item = Array.from(items).find((i) => i.types.includes('text/plain'));
+                await attempt(write, this, arguments, item);
+                if (item) try { send(await (await item.getType('text/plain')).text()); } catch {}
+            },
+        });
+    }
+    for (const type of ['copy', 'cut']) addEventListener(type, (e) => {
+        const data = e.clipboardData;
+        if (!e.isTrusted || !data) return;
+        const text = __SELECTED__(e.composedPath()[0]);
+        let own;
+        const setData = data.setData;
+        data.setData = (kind, value) => { if (/^text(\/plain.*)?$/i.test(kind)) own = String(value); return setData.call(data, kind, value); };
+        // Depois dos ouvintes do site, que podem trocar o texto: no Ctrl+C uma microtarefa rodaria antes deles.
+        setTimeout(() => send(e.defaultPrevented ? own : text));
+    }, true);
+})();"#;
+
+/// O texto que o `COPY_JS` mandou num endereço.
+fn copied_text(url: &str) -> Option<String> {
+    crate::composer::percent_decode(url.strip_prefix(COPY_PREFIX.as_str())?).filter(|text| !text.is_empty())
+}
+
+/// Os scripts da página de site. O de copiar vem antes, para o outro ouvinte não ver a navegação dele. A lista é a de
+/// `model::BROWSER_SCHEMES`: uma só decide o que fica na página e o que vai ao sistema.
+static SITE_SCRIPTS: LazyLock<String> =
+    LazyLock::new(|| COPY_JS.replace("__COPY__", &COPY_PREFIX).replace("__SELECTED__", model::SELECTED_TEXT) + "\n" + &EXTERNAL_SCHEMES_JS.replace("__KEPT__", &format!("'{}'", model::BROWSER_SCHEMES.join("|"))));
 
 /// Pool compartilhado de decodificação de quadros PNG: mantém poucas threads fixas em vez de uma por aba/cartão.
 struct FramePool {
@@ -646,6 +713,43 @@ impl Starter {
         }
     }
 
+    /// A página do assistente próprio, num Chromium só dela, com o login guardado no perfil dele. O microfone abre só para a
+    /// origem configurada, sem perguntar; a página e o app conversam por `window.hangarAssistant` (`assistant_script`).
+    pub fn start_assistant(self, site: crate::browser::AssistantSite, events: async_channel::Sender<Event>)
+        -> impl Future<Output = Result<Engine, String>> + use<> {
+        async move {
+            let engine = self.fresh(Kind::Assistant, async |browser| {
+                let shell = browser.is_shell();
+                if !shell {
+                    self.browser_call(browser, "Browser.setPermission",
+                        json!({"origin": site.origin, "permission": {"name": "microphone"}, "setting": "granted"})).await?;
+                }
+                let engine = self.open(browser, Context::Profile, None, events.clone(), None).await?;
+                let (script, style) = (crate::browser::assistant_script(&site, "window.hangarHost(m)"), site.style());
+                let mut calls = vec![
+                    ("Runtime.enable", json!({})),
+                    ("Runtime.addBinding", json!({"name": "hangarHost"})),
+                    ("Page.addScriptToEvaluateOnNewDocument", json!({"source": script})),
+                    ("Page.addScriptToEvaluateOnNewDocument", json!({"source": crate::browser::NO_PASSKEY})),
+                    ("Emulation.setDefaultBackgroundColorOverride", style.backdrop()),
+                ];
+                calls.extend(style.media().map(|media| ("Emulation.setEmulatedMedia", media)));
+                if shell {
+                    browser.guard_microphone(engine.session.id(), &site.origin);
+                    // Documento entregue por service worker não pausa no `Fetch` e escaparia do `mic_guard`; o desvio só
+                    // vale com o domínio Network ligado.
+                    calls.push(("Page.addScriptToEvaluateOnNewDocument", json!({"source": crate::browser::foreign_guard(&site.origin)})));
+                    calls.extend([("Network.enable", json!({})), ("Network.setBypassServiceWorker", json!({"bypass": true}))]);
+                }
+                let sent: Vec<_> = calls.into_iter().map(|(method, params)| (method, engine.session.call(method, params))).collect();
+                for (method, call) in sent { answer(&self.background, method, call).await?; }
+                Ok(engine)
+            }).await?;
+            engine.load(&site.url);
+            Ok(engine)
+        }
+    }
+
     /// Página da conversa: alvo num contexto próprio (sem os cookies do painel) e documento posto direto, sem travar a
     /// interface. Sem `style.background` o fundo é transparente; com ele, opaco nessa cor.
     pub fn start_page(self, html: Rc<str>, width: f32, style: crate::browser::PageStyle, events: async_channel::Sender<Event>)
@@ -798,11 +902,11 @@ impl Starter {
         };
         browser.release_auto_session(target);
         // Mesma regra de endereço do painel: só web (http/https sem usuário e senha); o resto não carrega. Na resposta, o
-        // redirecionamento do servidor para app da máquina (`Location: slack://…`), que o `EXTERNAL_SCHEMES` não vê.
+        // redirecionamento do servidor para app da máquina (`Location: slack://…`), que o `EXTERNAL_SCHEMES_JS` não vê.
         let mut patterns = vec![json!({"resourceType": "Document", "requestStage": "Request"})];
         let external = document.is_none().then(|| {
             patterns.push(json!({"resourceType": "Document", "requestStage": "Response"}));
-            session.call("Page.addScriptToEvaluateOnNewDocument", json!({"source": &*EXTERNAL_SCHEMES, "runImmediately": true}))
+            session.call("Page.addScriptToEvaluateOnNewDocument", json!({"source": &*SITE_SCRIPTS, "runImmediately": true}))
         });
         // Com SOCKS, `0.0.0.0` e `[::]` iriam direto a este computador: todo pedido a eles para e vira `localhost`.
         if proxied { patterns.extend(["*://0.0.0.0*", "*://[::]*"].map(|p| json!({"urlPattern": p, "requestStage": "Request"}))); }
@@ -921,6 +1025,24 @@ fn watch_new_pages(session: &Rc<Session>, main: &str, events: &async_channel::Se
     });
 }
 
+/// A resposta de um documento no Chromium do assistente: a câmera e a tela ficam negadas em toda página, pela política dela
+/// mesma, e o microfone também fora da origem configurada. `None` deixa a resposta como veio.
+fn mic_guard(origin: &str, paused: &Value) -> Option<Value> {
+    let status = paused["responseStatusCode"].as_i64()?;
+    let url = url::Url::parse(paused["request"]["url"].as_str()?).ok()?;
+    // Redirecionamento não vira documento: o destino passa por aqui de novo.
+    if (300..400).contains(&status) { return None; }
+    let own = url.origin().ascii_serialization() == origin;
+    let mut headers: Vec<Value> = paused["responseHeaders"].as_array().into_iter().flatten()
+        .filter(|h| own || !h["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case("permissions-policy"))).cloned().collect();
+    // Na origem configurada a política que a página já tem continua valendo; na chave repetida, a última vence.
+    let value = if own { "camera=(), display-capture=()" } else { "microphone=(), camera=(), display-capture=()" };
+    headers.push(json!({"name": "Permissions-Policy", "value": value}));
+    // Sem frase o CDP recusa o código fora do padrão (522 de um túnel) e a carga fica presa.
+    let phrase = paused["responseStatusText"].as_str().filter(|text| !text.is_empty()).unwrap_or("Unknown");
+    Some(json!({"requestId": paused["requestId"], "responseCode": status, "responsePhrase": phrase, "responseHeaders": headers}))
+}
+
 /// Para onde o documento redireciona (`Location`, já resolvido contra o endereço pedido), lido na pausa da resposta.
 fn redirect_target(paused: &Value) -> Option<String> {
     if !paused["responseStatusCode"].as_u64().is_some_and(|status| (300..400).contains(&status)) { return None; }
@@ -994,7 +1116,7 @@ fn listen(
         let url = failed.unwrap_or(frame["url"].as_str().unwrap_or("")).to_owned();
         let keep = failed.is_some();
         // A página de erro de uma navegação bloqueada traz o aviso do bloqueio: ele fica com ela.
-        p(&|page| { page.url = Some(url.clone()); page.dialog = None; if !keep { page.error = None; page.notice = None; } });
+        p(&|page| { page.url = Some(url.clone()); page.unreachable = keep; page.dialog = None; if !keep { page.error = None; page.notice = None; } });
         h();
     });
     let (p, h, m) = (publish.clone(), history.clone(), main.clone());
@@ -1017,7 +1139,10 @@ fn listen(
         if !params["responseStatusCode"].is_null() || !params["responseErrorReason"].is_null() {
             // Recusado (`smb:`, `ms-msdt:`) também não segue: o Chromium abriria o diálogo invisível que trava a aba.
             let Some(target) = redirect_target(&params).filter(|t| model::outside_browser(t)) else {
-                return drop(session.call("Fetch.continueRequest", json!({"requestId": id})));
+                return drop(match session.browser().mic_origin(session.id()).and_then(|origin| mic_guard(&origin, &params)) {
+                    Some(guarded) => session.call("Fetch.continueResponse", guarded),
+                    None => session.call("Fetch.continueRequest", json!({"requestId": id})),
+                });
             };
             drop(session.call("Fetch.failRequest", json!({"requestId": id, "errorReason": "Aborted"})));
             if let Some(app) = model::external_url(&target) { let _ = ev.try_send(Event::External(app)); }
@@ -1039,11 +1164,13 @@ fn listen(
             p(&|page| { page.notice = Some(text.clone()); page.notice_seq += 1; });
         }
     });
-    // A navegação para app da máquina que o `EXTERNAL_SCHEMES` cancelou: o sistema abre o endereço.
+    // As navegações que o `SITE_SCRIPTS` cancelou: texto copiado ou endereço de app da máquina.
     if !block_documents {
         let ev = events.clone();
         let _ = session.on("Page.frameScheduledNavigation", move |params| {
-            if let Some(app) = params["url"].as_str().and_then(model::external_url) { let _ = ev.try_send(Event::External(app)); }
+            let Some(url) = params["url"].as_str() else { return };
+            if let Some(text) = copied_text(url) { let _ = ev.try_send(Event::Copied(text)); }
+            else if let Some(app) = model::external_url(url) { let _ = ev.try_send(Event::External(app)); }
         });
     }
     // O diálogo fica aberto até alguém responder: o agente (verbo `dialog`) ou a pessoa (caixa do painel). Testar
@@ -1260,6 +1387,11 @@ impl Engine {
 
     /// Roda um script na página sem esperar o resultado.
     pub fn evaluate(&self, expression: &str) { self.send("Runtime.evaluate", json!({"expression": expression})); }
+
+    /// Pede algo à página do assistente. Vale como gesto da pessoa, que apertou o atalho: a página pode tocar som.
+    pub fn assistant_action(&self, action: &str) {
+        self.send("Runtime.evaluate", json!({"expression": crate::browser::assistant_call(action), "userGesture": true}));
+    }
 
     pub fn hide_scrollbars(&self, hidden: bool) { self.send("Emulation.setScrollbarsHidden", json!({"hidden": hidden})); }
 
@@ -1704,6 +1836,26 @@ mod tests {
     /// Listas como o Chromium manda no `Page.windowOpen` (conferidas no headless-shell e no Chrome completo).
     /// Sem `<title>` o Chromium devolve o endereço como título, inteiro ou sem `http://` e sem a barra do fim.
     #[test]
+    fn a_page_outside_the_assistant_origin_answers_without_microphone() {
+        let paused = |url: &str, status: i64| serde_json::json!({"requestId": "r1", "request": {"url": url}, "responseStatusCode": status,
+            "responseHeaders": [{"name": "permissions-policy", "value": "microphone=*"}, {"name": "Set-Cookie", "value": "a=1"}]});
+        let guard = |url, status| super::mic_guard("https://assistant.test", &paused(url, status));
+        let own = guard("https://assistant.test/talk?hangar=1", 200).unwrap();
+        let last = own["responseHeaders"].as_array().unwrap().last().unwrap();
+        assert_eq!(own["responsePhrase"], "Unknown", "sem frase o motor recusa um código como o 522");
+        assert_eq!(last["value"], "camera=(), display-capture=()", "a origem configurada perde a câmera e a tela, não o microfone");
+        assert!(guard("https://login.test/", 302).is_none(), "o redirecionamento segue");
+        for outside in ["https://login.test/", "http://assistant.test/", "https://assistant.test:8443/"] {
+            let guarded = guard(outside, 200).expect(outside);
+            let headers = guarded["responseHeaders"].as_array().unwrap();
+            let policies: Vec<&str> = headers.iter().filter(|h| h["name"].as_str().unwrap().eq_ignore_ascii_case("permissions-policy"))
+                .map(|h| h["value"].as_str().unwrap()).collect();
+            assert!(matches!(policies[..], [one] if one.contains("microphone=()")), "{outside}: {policies:?}");
+            assert!(headers.iter().any(|h| h["name"] == "Set-Cookie"), "o login dela segue valendo");
+        }
+    }
+
+    #[test]
     fn an_address_given_as_title_is_no_title() {
         let info = |url: &str, title: &str| json!({"url": url, "title": title});
         assert_eq!(super::shown_title(&info("http://127.0.0.1:8799/", "127.0.0.1:8799")), "");
@@ -1755,7 +1907,7 @@ mod tests {
     }
 
     /// Endereço de app da máquina: o redirecionamento do servidor (`Location: slack://…`) não navega e vai ao sistema, e a
-    /// navegação que o `EXTERNAL_SCHEMES` cancelou na página chega pelo `frameScheduledNavigation`. Esquema recusado
+    /// navegação que o `EXTERNAL_SCHEMES_JS` cancelou na página chega pelo `frameScheduledNavigation`. Esquema recusado
     /// (`smb:`) também não navega, e não vai a lugar nenhum. O resto segue.
     #[::gpui::test]
     fn an_address_of_a_machine_app_goes_to_the_system_and_the_page_stays(cx: &mut ::gpui::TestAppContext) {
@@ -1789,11 +1941,35 @@ mod tests {
         ]);
     }
 
+    /// O texto copiado pela página chega inteiro (acento, quebra de linha, `%`) e não é aberto como endereço de app. Sem o
+    /// prefixo sorteado, não vale: qualquer quadro da página pode navegar.
+    #[::gpui::test]
+    fn text_copied_by_the_page_reaches_the_app_and_is_not_opened(cx: &mut ::gpui::TestAppContext) {
+        use std::{cell::{Cell, RefCell}, rc::Rc};
+        use crate::browser::Event;
+        let (session, _reader) = super::Session::contract_peer("S");
+        let (events, received) = async_channel::unbounded();
+        let state = Rc::new(RefCell::new(crate::browser::model::PageState::default()));
+        let executor = cx.foreground_executor().clone();
+        let _publish = super::listen(&session, "MAIN", &state, &events, &executor, &Rc::new(Cell::new(false)), false, None, false, true, &Rc::new(Cell::new(false)));
+        let prefix = super::COPY_PREFIX.as_str();
+        for url in [format!("{prefix}ol%C3%A1%0A100%25%20certo"), prefix.to_owned(), "hangar-copy:de-outro-quadro".to_owned()] {
+            session.contract_event("Page.frameScheduledNavigation", json!({"frameId": "MAIN", "reason": "scriptInitiated", "url": url}));
+        }
+        let (mut copied, mut opened) = (vec![], vec![]);
+        while let Ok(event) = received.try_recv() {
+            match event { Event::Copied(text) => copied.push(text), Event::External(url) => opened.push(url), _ => {} }
+        }
+        assert_eq!(copied, ["olá\n100% certo"]);
+        assert!(opened.is_empty(), "{opened:?}");
+    }
+
     /// A página cancela exatamente o que o app manda ao sistema: o script leva a lista do `model`.
     #[test]
     fn the_page_script_keeps_the_same_schemes_the_app_keeps() {
-        assert!(!super::EXTERNAL_SCHEMES.contains("__KEPT__"));
-        assert!(super::EXTERNAL_SCHEMES.contains(&crate::browser::model::BROWSER_SCHEMES.join("|")));
+        for marker in ["__KEPT__", "__COPY__", "__SELECTED__"] { assert!(!super::SITE_SCRIPTS.contains(marker), "{marker}"); }
+        assert!(super::SITE_SCRIPTS.contains(super::COPY_PREFIX.as_str()));
+        assert!(super::SITE_SCRIPTS.contains(&crate::browser::model::BROWSER_SCHEMES.join("|")));
     }
 
     #[test]

@@ -28,6 +28,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `packages/core/src/letteredQuestions.fixtures.json`. [Motivo](#letras-marcadas-entram-depois-do-texto-28122026).
 - **Markdown NUNCA aparece cru.** Todo `.md` exibido passa pelo renderizador de Markdown do cliente. Texto com
   `**` e `##` à mostra é bug, não estilo.
+- **As pastas da nova conversa vêm das mais usadas para as menos, e quem ordena é o servidor.** `GET /api/fs/scan` manda `usage`
+  em cada pasta; empate e pasta sem conversa seguem pela data. O convidado não recebe `usage`. Os atalhos "Recentes" continuam
+  pela última atividade. [Motivo](#pastas-mais-usadas-primeiro-28122026).
 - **Tela ou lista nova trata os quatro estados: carregando, vazio, erro e sucesso.**
 - **Recurso de uso específico aparece só para quem usa: a página, a busca, a dica e a novidade seguem um campo de
   disponibilidade do servidor.** Hoje a Bancada de agentes: o `available` do evento `bench` e do overview (alguma
@@ -131,6 +134,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   salvo escolha da pessoa. Sem etapa separada pelo servidor, vale o desenho comum da ferramenta.
   [Motivo](harnesses.md#progresso-de-mcp-no-claude-sem-terminal) · mock em `desktop-native/mocks/computer-steps/`.
 
+- **Mensagem com `task_card` é cartão, não bolha, no nativo e no Expo.** O aplicativo não mascara nada: `text` já vem sem as chaves. O texto aberto rola dentro da caixa também no Expo, exceção
+  aprovada à altura natural. `source` ou `schedule.kind` desconhecido tira só a frequência. Entrada da fila com `task_request` não oferece Editar. [Motivo](#cartão-do-pedido-de-tarefa-29122026).
 - **Pastas da nova conversa ficam em Configurações › Pastas de projetos**, a primeira página de "Sessões e projetos" nos dois
   apps, e o menu de pastas do nativo leva até ela. Adicionar e tirar valem na hora, por `/api/fs/roots`, sem rascunho nem Salvar;
   a pasta que sumiu do disco aparece avisada, nunca some calada. [Motivo](#pastas-de-projetos-têm-página-própria-27122026).
@@ -233,6 +238,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 
 ### App Expo
 
+- **O prazo das leituras de atividade (subagentes e workflows) só conta com o app aberto.** Leitura cortada pelo segundo plano sai de
+  novo na volta, sem virar erro (`useActivityRequest`). Na linha dos subagentes da conversa, com a lista na tela, a
+  primeira falha espera a releitura; a segunda seguida aparece. [Motivo](#erro-falso-nos-subagentes-ao-voltar-ao-app-29122026).
 - **Quem espera a pessoa tem cor própria, `status.waiting`, a mesma do desktop; `status.warning` fica para limite e contexto
   cheio.** Na linha da sessão: balão no selo da marca (antes do robô e do logo da filha), "Esperando você" antes da resposta ou
   da pergunta, e fundo e faixa na mesma cor. Ninguém muda de lugar. [Motivo](#quem-espera-você-na-lista-do-celular-26122026).
@@ -264,7 +272,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Na linha embaixo da caixa de mensagem do Expo, cada item abre o que ele mostra:** pasta → Arquivos, branch → Git em Branches, linhas
   alteradas → Git em Alterações, modo e conta → Sessão, o resto → Uso. Convidado, que não tem o Git, vai ao Uso.
 - **`LayoutAnimation` só com a tela à vista.** Ele anima a próxima mudança do app inteiro, não a da tela que pediu; coberta
-  (`WorkingMarkPaused`), a tela não chama. Animação nova usa o Reanimated. [Motivo](#app-fechava-na-conversa-com-a-lista-animando-por-baixo-28122026).
+  (`WorkingMarkPaused`), a tela não chama. Animação nova usa o Reanimated; laço sem fim só de opacidade e transform usa o
+  `useNativeLoop`. [Motivo](#app-fechava-na-conversa-com-a-lista-animando-por-baixo-28122026). Na conversa isso é obrigatório: laço
+  do Reanimated que sai da tela rodando trava o Android. Fica fora só o que dura pouco (barras de voz na chamada). [Motivo](#animação-de-conversa-fechada-travava-o-android-30122026).
+- **O app do celular busca a OTA também ao voltar para a tela**, no máximo a cada 30 min, e reinicia com ela na volta seguinte, depois de 10 min fora,
+  só na lista, sem folha aberta, anexo por enviar, gravação ou chamada (`liveUpdate.ts` e `restartHold.ts`, em `mobile/src/net`). [Motivo](#animação-de-conversa-fechada-travava-o-android-30122026).
 - **App iOS (`mobile/`)** — interface e desempenho. Medição e exemplos em
   [frontend.md](#app-ios-mobile-interface-e-desempenho-16102026).
   - No chat, o arrasto para a direita é só o voltar do iOS: nenhum gesto do app ocupa a borda nem a faixa ao lado, e a gaveta abre pela tela
@@ -287,25 +299,67 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   - Tamanho de texto vem de `theme.base.text.*`, mínimo 11 pt; `fontScaleGuard.test.ts` barra número solto.
   - Ícone Lucide novo ganha SF Symbol em `src/ui/sfSymbols.ts` quando houver um de mesmo sentido.
   - Texto ao vivo (prévia) publica no máximo a cada ~50 ms; nunca um render por token.
+  - O que chega pelo SSE da conversa é aplicado evento a evento e desenhado em lote (`applyLive`, `stores/chat.ts`): o reenvio do começo da
+    conexão sai inteiro no `caught_up` ou no retrato, com prazo de 300 ms; ao vivo, o primeiro evento sai na hora e os seguintes a cada
+    50 ms. Pergunta, troca de estado e confirmação de envio não esperam. O hook (`chat.use(…)`) lê o que está na tela; `chat.use.getState()`, para decidir,
+    já inclui o que espera o quadro. [Motivo](#conversa-ao-vivo-desenhada-em-lote-no-celular-29122026).
   - Composer e ChatHeader ficam em `memo` com callbacks estáveis; quem lê a prévia é só quem a desenha.
   - Animação contínua para fora da tela e com a gaveta fechada. Na thread de UI, sem trabalho
     por quadro no JS, acompanha a taxa da tela; animação que passa pelo JS fica em no máximo ~20 fps.
+    Em linha de lista ela usa `useOnScreen` ou `PauseOffScreen`. Laço do Reanimated não fica na lista de sessões nem na barra dela, menos o
+    que dura pouco (barras de voz na chamada, giro do Assistente trabalhando, ponto do tour): um só já faz o app inteiro publicar quadros; ali vale o `useNativeLoop`. [Motivo](#laços-da-lista-do-celular-fora-do-reanimated-29122026). E `boxShadow` não fica
+    na view cuja opacidade anima, e sim numa parada dentro dela. [Motivo](#animação-da-lista-do-celular-fora-da-tela-e-sombra-29122026).
   - Lista, folha e vidro escondidos não montam: nascem na primeira abertura.
-  - A parte antiga da conversa sobe em páginas de 400 (`/history?before=<id>&limit=400`), com "Carregando
+  - Ao abrir, os 40 eventos mais novos desenham a tela enquanto a cauda de 400 vem. Eles ficam em `opening`, nunca em `events`: fila,
+    confirmação de envio e conexão só partem da cauda inteira, que toma o lugar deles. O que a lista tira deles sai de `openingView`.
+    O que entra em cima não acende o "Novas mensagens abaixo" nem troca a chave de um trecho de ferramentas.
+    [Motivo](#fim-da-conversa-aparece-antes-da-cauda-inteira-29122026).
+  - Conversa fechada guarda os 400 eventos mais novos, a mesma conta da leitura da volta: menos que isso refaz a lista na reabertura. No
+    iPhone, imagens, miniaturas, diagramas e páginas guardados só saem no aviso de falta de memória; no Android, também ao ir para o segundo plano.
+    [Motivo](#conversa-fechada-guarda-a-cauda-inteira-no-celular-29122026).
+  - O fim das conversas recentes fica também no aparelho (`stores/chatTails.ts`, na pasta de cache) e desenha antes da resposta. Ele entra em
+    `opening`, como os 40; só vira conversa, com o cursor guardado junto, se a mesma leitura responder 304 ao `ETag` dele. Com 200, o servidor
+    substitui tudo, e a cópia sem nada em comum com ele é apagada. Lista que não é a da resposta (bolha de fora, evento ao vivo, corte por
+    tamanho) vai sem `ETag` nem cursor. Só grava se a chave do cursor for a do transcript da lista. Fila, eco, prévia,
+    pergunta, convite, demonstração e bancada não são gravados. Troca de transcript, de vida ou de agente, 404 e nome reaproveitado apagam;
+    máquina removida, desligada ou com outro endereço, saída do Connect e o "Limpar" de Anexos também. Cofre ilegível não apaga nada. O que for
+    gravado a mais muda a política de privacidade nos dois idiomas. [Motivo](#fim-da-conversa-guardado-no-aparelho-30122026).
+  - A lista de sessões, a gaveta, as worktrees, a notificação, a barra do tablet e o seletor dentro da conversa chamam `preopenChat`
+    (`net/chatOpen.ts`) antes de navegar, no `onPress` e nunca no `onPressIn`, que dispara ao rolar. Sem tela em 5 s, a conexão é solta.
+  - Primeira leitura da conversa que falha por algo que passa (rede, servidor subindo) se repete sozinha, com o carregando na tela; o aviso
+    com botão só entra se durar, e a recusa aparece na hora. [Motivo](#conversa-que-abre-com-o-servidor-reiniciando-29122026).
+  - A parte antiga da conversa sobe em páginas de 100 (`/history?before=<id>&limit=100`), com "Carregando
     histórico" no topo, nunca o transcript inteiro. Servidor sem o cursor (resposta sem
     `x-hangar-history-page`) ou evento que saiu do transcript (409) caem no histórico inteiro.
     [Medição](#parte-antiga-da-conversa-em-páginas-no-celular-09122026).
+  - A conversa do par (`readPairHistory`) lê de cada membro a cauda e o resto numa página resumida só, sem limite; o histórico
+    inteiro só nas mesmas duas quedas.
+    [Medição](#conversa-do-par-lida-do-fim-no-celular-29122026).
   - A página antiga é pedida com `work=summary`: cada trecho de raciocínios e chamadas chega num evento `work` já contado, e
     o detalhe vem por `work_from`/`work_to`, 40 chamadas por vez, quando a pessoa abre a linha. O que a conversa desenha fora do trecho
     (subagente, página, arquivo enviado, tarefa, pergunta) continua inteiro: ferramenta nova com cartão próprio entra em
     `SHOWN_WHOLE` (`work_summary.rs`) e, se deve sobrar com as ferramentas escondidas, em `toolFilter`.
     [Motivo](#ferramentas-em-resumo-e-marcas-das-próprias-mensagens-no-celular-24122026).
+  - A abertura e a volta pedem a cauda com `lite=1`, sem a saída nem os textos grandes das chamadas antigas; abrir a linha ou a folha busca a
+    chamada inteira e a troca pelo id. Evento cortado nunca substitui o inteiro que já está na tela. O que a linha fechada passar a ler de
+    `result` ou `tool_input` ganha caso em `liteCall.fixtures.json`. [Motivo](#cauda-do-celular-sem-a-saída-das-ferramentas-29122026).
   - "Ferramentas na conversa" (⋯ e Aparência) tira os resumos na hora, sem mexer no ponto de leitura; a linha ao vivo fica.
   - As marcas das mensagens da pessoa aparecem só com a rolagem dela e somem 2 s depois; a conversa que anda sozinha não as mostra.
   - Linha que não mudou mantém o mesmo objeto (store e lista): evento novo não redesenha as outras.
-  - Conexão sem cursor só dispensa a releitura da cauda se o primeiro evento do reenvio que marca posição já está na tela (fila, nota
-    local e ids que o transcript repete não marcam: `UNANCHORED_ID`); sem essa prova, a cauda é relida no `caught_up`.
-    [Motivo](#mensagens-que-sumiam-ao-abrir-a-conversa-no-celular-26122026).
+  - Conversa aberta não relê o que a lista ao vivo já traz. No Codex a leitura avulsa da lista fica na abertura, na volta do app, na
+    troca de agente e na linha que sumiu; de tempo em tempo, só com a lista em erro, sem resposta ou sem a linha. O Composer assina o
+    número da fila, nunca `events`. [Motivo](#trabalho-repetido-com-a-conversa-só-aberta-29122026).
+  - Depois de aplicar a cauda do `/history`, a conexão parte do cursor que veio com ela (`x-hangar-history-cursor`), na abertura e
+    na volta do fundo; ele nunca recua a posição que o SSE já alcançou. Sem o cabeçalho, fica a posição da conexão anterior ou
+    nenhuma. O `ETag` da abertura é guardado, e a primeira volta já pergunta por ele.
+    [Medição](#histórico-diz-de-onde-a-conexão-continua-29122026).
+  - O `/history` nunca sai do cache HTTP do iOS (`cache: 'no-store'`, que o `httpFetch` troca por um endereço único), e o reenvio de
+    um cursor que passa de 40 eventos novos é cortado: a cauda é relida uma vez e a conexão segue sem o cursor dela.
+    [Motivo](#conversa-que-voltava-do-começo-e-travava-o-celular-29122026).
+  - Conexão sem cursor, ou com o que veio do histórico, só dispensa a releitura da cauda se o primeiro evento do reenvio que marca
+    posição já está na tela (fila, nota local e ids que o transcript repete não marcam: `UNANCHORED_ID`) ou se é a linha do próprio
+    cursor; sem essa prova, a cauda é relida no `caught_up`. Provado, o cursor do histórico vale como o do SSE, e a reconexão não
+    pede a prova de novo. [Motivo](#mensagens-que-sumiam-ao-abrir-a-conversa-no-celular-26122026).
 - **Atividade do Expo: a lista fica montada e o detalhe entra por cima dela.** Coberta, a lista sai do leitor de tela
   (`aria-hidden`) e para as animações; o tempo que corre mora num componente próprio (`Elapsed`), para o segundo não
   redesenhar a lista. Na coluna do tablet o detalhe só troca de lugar.
@@ -346,9 +400,15 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **O app Expo tem o TypeScript 7 instalado; o core fica no 6.** A checagem de tipos dos dois é do `tsrs`, não do `tsc`. No lock da
   raiz, o 6 fica em `node_modules` e o 7 em `mobile/node_modules`: atualizar um não pode subir nem descer o outro.
   [Motivo](#typescript-7-no-app-expo-25122026).
+- **O idioma do aparelho no Expo sai de `resolveLocale` (`net/bootstrapLocale.ts`), nunca de `getLocales()` direto.** A consulta é
+  nativa e síncrona; o valor fica guardado e é relido quando o app volta ao primeiro plano. Escolha manual vence na hora.
+  [Motivo](#idioma-do-aparelho-consultado-uma-vez-no-expo-29122026).
 
 ### Navegador embutido
 
+- **O agente usa o navegador embutido; `agent-browser` só com autorização do dono, pedida antes de cada uso.** Vale com o
+  app fechado, em subagente e em filha. Nenhum texto entregue ao agente (bloco do `CLAUDE.md`, ajuda do MCP, skill, mensagem de erro) o oferece
+  como saída livre. [Decisão](#agent-browser-só-com-autorização-do-dono-28122026).
 - **Aba ativa do navegador embutido é UMA só, compartilhada entre painel e CLI**; `--aba` age em
   outra sem trocar o que está na tela. O sidecar do navegador é ADITIVO: `url`/`targetId` no topo
   são os da aba ativa, e é só isso que o backend lê.
@@ -380,6 +440,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Chromium sem janela, o esquema externo abre um diálogo invisível que trava tecla e clique da aba. A página não manda
   `hangar://convite/` nem `hangar://par/`; o resto do `hangar://` volta à fila de links do próprio app.
   [Decisão](#navegador-embutido-endereço-de-app-da-máquina-vai-ao-sistema-15122026).
+- **No Linux, o que a página copia vai à área de transferência do sistema só até 5 s depois de um clique ou tecla da pessoa
+  naquela aba.** Clique do agente e página sozinha não trocam o que a pessoa copiou. No site aberto dentro da conversa o prazo é o de lá, 2 s.
+  O texto sai por navegação cancelada (`COPY_JS`), com prefixo sorteado, sem `Runtime.enable` nem binding em página de site.
+  [Decisão](#navegador-embutido-no-linux-o-botão-copiar-da-página-chega-ao-sistema-28122026).
 - **Arquivo para a página do navegador embutido vai por caminho (`upload`), nunca pelo canal de comandos.**
   O caminho passa antes pela rota `/file` da sessão (citado na conversa); o `/cmd` lê o corpo acima do
   teto antes de recusar. [Medição](#arquivo-para-a-página-do-navegador-embutido-vai-por-caminho-28112026).
@@ -392,6 +456,14 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   quem manda `changes: true` no `/cmd` (o MCP e o `hangar-preview`, em todo verbo: quem escolhe onde vale é o app); sem o campo a resposta é a de sempre. Diferença e `form`
   nunca renumeram as refs, e nenhum leitor mostra valor nem tamanho de senha.
   [Decisão](#navegador-embutido-ação-diz-o-que-mudou-e-abertura-espera-a-página-23122026).
+- **Assistente próprio: a página roda num Chromium só dela, e o microfone é só da origem configurada.** No Chrome completo e
+  no Ardia vale a permissão por origem do CDP (`Browser.setPermission`). O `chrome-headless-shell` a ignora: ele leva a opção
+  que libera o microfone para o processo inteiro, e toda resposta de documento de outra origem sai com
+  `Permissions-Policy: microphone=()` (`mic_guard`), com service worker desviado: o documento que ele entrega não passa pela
+  trava. O `foreign_guard` tira a API dos documentos sem resposta de rede (`blob:`) e, no macOS, dos quadros de fora. Câmera e
+  tela ficam negadas também na origem configurada. Essa opção nunca entra no Chromium do painel. A página fala por
+  `window.hangarAssistant` e ouve o evento `hangar-assistant`; página do navegador embutido não abre `hangar://assistant/`.
+  [Medição](#assistente-próprio-microfone-e-faixa-no-nativo-28122026).
 
 ### Eventos SSE do chat
 
@@ -399,13 +471,156 @@ O que os clientes ouvem em `/events`:
 
 - `message` — transcript events: `user_msg` / `assistant_msg` / `tool_use` / `tool_result`.
 - `state` — live state + status line (model / context / cost / rate badges).
-- `preview` — live in-flight assistant text (full-replace; dropped when the real block commits).
+- `preview` — live in-flight assistant text (dropped when the real block commits). `pensamento` e `ferramenta` são o mesmo
+  para o raciocínio e a ferramenta em voo. Os três levam o texto inteiro a cada quadro; ao app que anuncia `live_delta=1`, a
+  conexão manda o primeiro inteiro e depois `<evento>_delta`, `{base, ops: [[from, del, ins]…]}` em UTF-16 sobre o dado cru do
+  último quadro que ELA escreveu, sempre que for menor. O app refaz o quadro inteiro (`applyLiveDelta`) antes das regras da
+  tela; base que não confere reconecta. Texto `""` continua sendo o sinal de limpar. O formato mora em `live_delta.rs` e
+  `liveDelta.ts` e muda nos dois juntos, com `liveDelta.fixtures.json`.
+  [Medição](#texto-ao-vivo-da-conversa-vai-como-diferença-29122026).
 - `ask_question` — opens the native AskUserQuestion sheet.
 - `ping` — liveness heartbeat; resets a 25s watchdog that reconnects on half-open connections.
 - `reset` — transcript swapped (e.g. `/clear`) → wipe and reload history. Troca de provider
   também refaz parser, monitor e prévia via `__reprovider__`, sem esperar os polls de troca de
   arquivo. O drain resolve o adapter na hora. Ao mexer nesse fluxo, leia a
   [evidência de troca de provider](harnesses.md#troca-de-provider-durante-o-sse).
+
+## Conversa ao vivo desenhada em lote no celular (29/12/2026)
+
+- **Caso.** Cada mensagem do SSE avisava a tela em separado. O reenvio da reconexão, de até 40 eventos, e a rajada de um turno com muitas
+  ferramentas viravam um aviso por evento, e mensagem com efeito extra (a prévia que sai, a fila) dava mais de um.
+- **Junta o aviso, não a aplicação.** O evento entra na hora numa cópia do estado, e só o aviso à tela espera. Guardar os eventos crus e
+  aplicá-los depois obrigaria a rever ordem, fila, confirmação de envio e cursor; assim eles seguem o caminho de antes. Toda mudança que
+  não vem do SSE (toque, resposta HTTP, prazo) publica junto o que esperava, então nada passa à frente.
+- **Cursor.** Ele anda com a cópia, que nunca é jogada fora sem ele: abrir conexão, ler o histórico, ir ao fundo e soltar a tela
+  publicam antes, e o `reset` zera os dois.
+- **`getState()` nunca fica atrás.** Parar, Cancelar, o envio e o contexto do Jev decidem pelo que já chegou: lendo só o que está na tela, uma
+  mensagem entregue voltava ao campo e o Jev recebia o pedido anterior. Pedir que cada leitor publicasse antes deixava leitor de fora.
+- **Pergunta e troca de estado saem na hora:** a resposta da pessoa é conferida contra o que a tela mostra. A confirmação de um envio incerto
+  também: o rascunho já saiu do disco, e o campo que ainda não soube disso o gravaria de volta, com o envio em dobro no toque seguinte.
+- **A prévia usa o mesmo quadro.** Ela tinha o próprio ritmo de 50 ms, e os dois em série somavam até 100 ms.
+- **300 ms.** O retrato vem logo depois do reenvio, e o prazo só serve à conexão que não o manda. Vencido, ela segue no ritmo de 50 ms.
+- **Referência.** O T3 Code junta do mesmo jeito: retém o reenvio até o aviso de que acabou e publica uma vez.
+- **Sem prova ainda.** Nada foi medido no aparelho. O React já junta os eventos que chegam no mesmo pedaço da rede, então o ganho em
+  desenhos aparece nos que chegam em pedaços separados.
+
+## Trabalho repetido com a conversa só aberta (29/12/2026)
+
+- **Lista relida no Codex.** O `ChatBody` pedia `GET /api/sessions` a cada 5 s (2 s antes da conversa começar) enquanto a conversa Codex
+  estivesse aberta, e a mesma linha já chegava pelo evento `sessions`. Com 24 sessões a resposta tem cerca de 40 KB de JSON: 720 pedidos
+  e perto de 29 MB por hora de conversa parada, antes da compressão. Com a lista ao vivo respondendo, passam a zero.
+- **Nada chega mais tarde.** Os dois caminhos saem do mesmo produtor, e o evento sai no tique de 1,5 s em que a linha muda. Tudo o que a
+  tela lê da linha do Codex está na assinatura da lista (`list/sig.rs`), menos `bench_env`, que não muda depois da abertura.
+- **Vale quem escreveu por último:** a linha ao vivo que muda ou a leitura avulsa. Na volta do app a lista ainda guarda a linha de antes da
+  pausa, e a leitura nova vence; a que começou antes de uma mudança ao vivo é ignorada.
+- **Quando a lista cai,** a última linha escrita continua. Com a máquina fora do ar as linhas saem da lista, e cerca de 2 s depois a tela
+  larga essa linha e lê de novo; com erro do servidor elas ficam, e a releitura volta em até 5 s. Conexão que morre sem avisar leva
+  até 25 s para ser notada (o prazo do `ping`); nesse intervalo a linha fica parada.
+- **Só o Codex.** Os outros agentes já liam uma vez só, e usar a linha ao vivo neles mudaria quando o formulário da pergunta abre.
+- **Composer.** Assinava a lista inteira de eventos só para contar a fila da TUI do Kimi, que é 0 em todo outro agente: cada evento o
+  redesenhava, apesar do `memo`. Agora assina o número.
+- **`/subagents`.** Pedida a cada 5 s com agente rodando, era a única lista sem compressão. No levantamento que abriu esta mudança, 58 KB na
+  mediana e 225 KB no p90, com gzip de 4,3 vezes: cerca de 13 KB e 52 KB. O detalhe de um subagente sai pela mesma resposta e também
+  comprime. Quem não manda `Accept-Encoding` recebe como antes.
+- **Sem prova ainda.** Os totais por hora são conta, não medição; bateria, dados e redesenhos não foram medidos no aparelho.
+
+## Conversa do par lida do fim no celular (29/12/2026)
+
+A tela de parear baixava o histórico inteiro de cada membro para mostrar os 40 recados mais recentes. Agora lê a cauda de 40 eventos e
+o resto da conversa numa página com as ferramentas resumidas: dois pedidos por membro.
+
+Calculado em Python sobre transcripts do Claude deste notebook, que imita os eventos e o resumo do servidor (não é o tráfego real).
+JSON por membro, mediana e maior:
+
+| Amostra | Histórico inteiro | Cauda e resumo | Ganho mediano |
+|---|--:|--:|--:|
+| 30 maiores (até 400 MB) | 7,2 MB · 27,8 MB | 0,30 MB · 6,3 MB | 16× |
+| 33 com recado de outra sessão e 400 eventos ou mais, 2 a 200 MB | 1,9 MB · 8,4 MB | 0,19 MB · 0,51 MB | 11,8× |
+
+- **Vai sempre até o começo.** Só 1 das 30 maiores, e nenhuma das 33, tinha 40 recados com hora. O Claude entrega sem hora o recado que chega com a sessão
+  parada, e a lista põe esses antes de todos: parar neles deixaria de fora um recado mais antigo com hora, que fecha a lista. O ganho vem do resumo.
+- **Uma página só, sem limite,** porque o servidor relê o transcript do fim a cada pedido, e quase toda conversa precisa ir até o começo. Em páginas de 100
+  as 30 maiores iam a 32 pedidos no pior caso, com os mesmos bytes.
+- **A cauda é curta** porque vem com as ferramentas inteiras, que esta tela não mostra: com 400 eventos o ganho mediano cairia para 8,0× e
+  4,0×.
+- **Servidor de antes das páginas** ignora o cursor e já responde tudo; o app descarta essa resposta e pede o histórico inteiro de novo.
+- **A lista só aparece completa**, como antes: a tela não tem estado de "ainda chegando".
+- **Sem prova ainda.** Nada foi medido num aparelho. Em rede rápida, dois pedidos em sequência podem não ser mais rápidos que um só.
+
+## Animação da lista do celular fora da tela e sombra (29/12/2026)
+
+- **Laço esquecido.** O robô dos subagentes (`BotMark`) balançava a antena enquanto estivesse montado, e a lista mantém montadas até dez
+  telas para cada lado. A linha que corre sob os subagentes em segundo plano, no fim da conversa, fazia o mesmo. Um laço do Reanimated
+  basta para o app publicar um quadro por atualização da tela, até 120 por segundo. Agora os dois param fora da vista: cada robô escondido
+  passa de uma view animada por quadro para nenhuma, e confere uma vez por segundo se voltou.
+- **Sem salto.** Ao parar, a antena volta ao repouso, e é do repouso que ela recomeça. A parada vem com menos de 15% do robô à vista, e só cerca
+  de 1 pt da ponta da antena cabe nessa faixa, quando ele sai por baixo.
+- **Sombra refeita a cada quadro no iPhone.** No React Native 0.86.2, opacidade nova chama `invalidateLayer`
+  (`RCTViewComponentView.mm`), que joga fora e recria a camada da sombra, a máscara e quatro contornos. O brilho de quem trabalha
+  (`SessionAvatar`) tinha os três na mesma view: até 120 sombras por segundo por sessão à vista. Com fundo e sombra numa view parada
+  dentro da que anima, nenhuma.
+- **Mesmo desenho.** No iPhone a opacidade já valia para o grupo, porque a sombra é uma camada de dentro da view. No Android, sem
+  `needsOffscreenAlphaCompositing`, ela multiplica cada traço, também os das views de dentro. A sombra não cobre a área do fundo em nenhum
+  dos dois, e nada a recorta.
+- **Sem medida em aparelho.** Os números saem da leitura do código, na taxa máxima da tela. CPU, bateria e a comparação pixel a pixel não
+  foram medidas.
+
+## Idioma do aparelho consultado uma vez no Expo (29/12/2026)
+
+- **Caso.** Com o idioma em "sistema", o padrão, cada `m.chave()` chamava `getLocales()` do `expo-localization` duas vezes: ao pegar a
+  mensagem e ao executá-la. No iPhone, cada chamada monta um `MeasurementFormatter` por idioma preferido (`LocalizationModule.swift`).
+- **Contagem, lida no código:** 1.364 referências a `m.x` no nível do módulo em `mobile/src`, `mobile/app` e `packages/core/src`, sem os
+  testes. As dos módulos carregados na abertura custavam ao menos uma consulta cada.
+- **Agora.** Uma consulta por volta ao primeiro plano, qualquer que seja o número de textos. Pegar a mensagem não lê o idioma quando a
+  chave está no dicionário já carregado: `pt.json` e `en.json` têm as mesmas chaves, presas pelo `i18nGuard.test.ts`.
+- **Troca do idioma do sistema com o app aberto.** Vale na volta ao primeiro plano. Como antes, ela sozinha não redesenha a tela.
+- **Não medido.** O tempo ganho na abertura e na lista, em aparelho.
+
+## Assistente próprio: microfone e faixa no nativo (28/12/2026)
+
+Em Configurações › Assistente a pessoa troca o Assistente do Hangar pela página de um assistente dela: a aba, entre as barras
+do app, e a faixa, uma página de fundo transparente que `hangar://assistant/talk` mostra por cima de qualquer tela.
+
+**Permissão, medida com Chromium 159 (28/12/2026)**, chamando `getUserMedia` na origem permitida e em outra:
+
+| Motor | Permissão dada pelo CDP | Outra origem |
+|---|---|---|
+| Chrome completo e Ardia (`--headless`) | abre | `NotAllowedError` |
+| `chrome-headless-shell` | `NotSupportedError` | `NotSupportedError` |
+| `chrome-headless-shell` com `--use-fake-ui-for-media-stream` | abre | abre, mesmo com a permissão negada |
+| O mesmo, com `Permissions-Policy: microphone=()` nas outras origens | abre | `NotAllowedError`, também em iframe com `allow="microphone *"` |
+
+**Service worker**, no mesmo dia: um site de fora que respondia a navegação pelo service worker dele abria o microfone, porque
+essa resposta não pausa no `Fetch`. `Network.setBypassServiceWorker` fecha, mas só com `Network.enable` antes. O mesmo valia
+para o site que navegava para um `blob:` dele: ali um script que roda antes dos da página retira `getUserMedia`, e resistiu a
+iframe vazio, `srcdoc` e `blob:`. A janela de `window.open` escapava, por isso o script também não a devolve.
+
+**`Fetch.continueResponse` sem `responsePhrase`** recusa código fora do padrão (522 de um túnel), e a carga fica presa.
+
+**Som**, com microfone e saída virtuais num PipeWire à parte: os três motores captam o tom tocado no microfone, tocam a saída
+e cancelam o eco (de -31 dB para -75 a -84 dB só com o som da própria página no microfone, sem perder o tom de quem fala).
+
+**Foco emulado é obrigatório.** Sem ele, no Ardia, a página nasce `hidden` e o `<audio>` dela nunca começa a tocar; com
+`Emulation.setFocusEmulationEnabled`, que o motor já liga, toca. Por isso a página do assistente nunca é congelada fora da tela.
+
+**Login (28/12/2026).** Três travas no primeiro login de um porteiro OAuth, reproduzidas e corrigidas:
+
+- Aba e faixa no login ao mesmo tempo: o porteiro guarda um `state` por perfil, e o pedido da segunda invalida o da primeira
+  ("state mismatch"). Só uma página fica no login: a aba manda sair a faixa que ainda não entrou, e a faixa não carrega
+  enquanto a aba não estiver pronta.
+- Página parada no erro do login, noutra origem ou na mesma: recarregar o repete. Enquanto ela não fica pronta, F5, a barra da
+  aba e a volta da faixa vão ao endereço configurado.
+- Chave de acesso no Linux: sem janela, o Chrome completo e o Ardia nunca respondem ao `navigator.credentials.get` e ignoram o
+  clique do mouse enquanto isso; o `chrome-headless-shell` recusa na hora. O `NO_PASSKEY` tira a API, e a página oferece outra
+  forma de entrar. Prova só no `chrome-headless-shell` não mostra esse defeito.
+
+**Um processo à parte**, e não o do painel, porque a opção do `chrome-headless-shell` valeria para todo site aberto nele, e
+porque a conversa começa pelo atalho, sem clique na página (`--autoplay-policy`). O preço é um perfil próprio
+(`chromium-assistant`): o login do painel não vale nele.
+
+No Windows a página é pintada como a da conversa, numa WebView2 com pasta própria e `PermissionRequested` por origem. No macOS é
+janela filha, e o wry não diz qual origem pediu o microfone: vale a página à vista, com o `foreign_guard` nos quadros. O login
+fica num armazenamento próprio a partir do macOS 14; antes, é o mesmo do painel.
 
 ## Entrar com a Apple e com o Google no iPhone (28/12/2026)
 
@@ -443,15 +658,23 @@ O que os clientes ouvem em `/events`:
 ## Mapa da memória na Central (28/12/2026)
 
 Cartão da Central com as notas da memória e as ligações entre elas; o clique abre a página inteira. O dono pediu o grafo do Obsidian, girando
-e sem círculo perfeito.
+e sem círculo perfeito. No mesmo dia, depois de ver o mapa num plano que só rodava como um disco: "tem que ser 1 objeto 3d".
 
-- **Sem círculo:** com um centro só, os grupos pequenos fecham um anel em volta do maior. Cada grupo ligado tem o seu centro e a sua força
+- **É um objeto em três dimensões.** Cada nota tem x, y e z; arrastar rola o mapa como uma bola sob a mão, para os lados e para cima e para
+  baixo. Um ângulo só, com as notas num plano, não atende. A profundidade vem de quatro coisas juntas: perspectiva, frente mais viva que o
+  fundo, brilho nas bolinhas e pintura do fundo para a frente, em 8 camadas.
+- **Mover e aproximar seguram a nota na profundidade dela.** Pela profundidade do meio, a nota da frente fugia do ponteiro. E o clique segue a
+  pintura: com destaque, as acesas cobrem as outras; sem ele, a da frente cobre a de trás.
+- **A repulsão cai com o quadrado da distância**, e não com a distância, como no d3: em volume, a do d3 virou uma poeira de raio 1.800 com
+  942 notas, em que as bolinhas sumiam; com a nova, o raio é 550.
+- **Sem bola perfeita:** com um centro só, os grupos pequenos fecham uma casca em volta do maior. Cada grupo ligado tem o seu centro e a sua força
   (`memory_map/layout.rs`, `anchors`), sempre iguais para as mesmas notas.
 - **Notas sem ligação aparecem desde o começo**, com um botão para escondê-las. Nasceram escondidas, porque num projeto real eram 346 de 901;
   o dono pediu o contrário no mesmo dia. Escondidas, a busca conta as que achou entre elas.
 - **Arrastar gira**, no cartão e na página, e soltar em movimento dá embalo. Na página, mover o mapa é com o botão direito ou o do meio.
-- **As bolinhas são um traço por cor, não `paint_quad`:** ele encaixa cada uma no pixel inteiro, e no giro lento elas tremiam. Com 912 notas
-  e 726 ligações, montar o quadro leva cerca de 0,6 ms no Linux. O cartão anda a 30 passos por segundo, como os logos; a página, a 60.
+- **As bolinhas são um traço por cor, não `paint_quad`:** ele encaixa cada uma no pixel inteiro, e no giro lento elas tremiam. O custo
+  é o número de arcos: com 4 arcos nas bolinhas menores que 6 px, em vez de 8, o mapa em 3D custa o mesmo que o plano. Medido com 950 notas numa
+  tela virtual, rodadas alternadas de 10 s: página, 16% de um núcleo antes e 16 a 18% depois; cartão, 11 a 15% antes e 10 a 11% depois. O cartão anda a 30 passos por segundo, como os logos; a página, a 60.
 - **Resumo de sessão fica de fora:** é relato de conversa, não conhecimento ligado.
 - **A rota lê só o índice** (`Store::outline`), sem abrir os arquivos, para não segurar a trava que a busca dos agentes também usa.
 - **Memória desligada ou servidor sem a rota:** o cartão não aparece.
@@ -517,6 +740,30 @@ O tempo é o do aquecimento somado ao da carga. "Frio" tira do cache só os arqu
 - **O vendor não mudou.**
 - **No app inteiro o ganho é de 2,6x.** `app.pronto` em release, com os outros PRs da mesma série: 978 ms antes e 372 ms depois com
   as fontes fora do cache (cinco rodadas alternadas); quente, 254 e 258 ms (nove).
+
+## Texto ao vivo da conversa vai como diferença (29/12/2026)
+
+Com o agente escrevendo, `preview`, `pensamento` e `ferramenta` reenviavam o texto acumulado inteiro a cada 150 ms, sem compressão.
+O app agora anuncia `live_delta=1` e recebe só o que mudou.
+
+Calculado por simulação sobre conversas gravadas nesta máquina (só contagem), com 50 caracteres por quadro, bytes do SSE:
+
+| Amostra | Inteiro | Diferença |
+|---|---|---|
+| Uma resposta de 10 mil caracteres | 1,06 MB | 24 KB |
+| 60 conversas mais recentes de até 20 MB | 271 MB | 8,7 MB |
+| 60 conversas mais recentes, de qualquer tamanho | 16,3 GB | 0,32 GB |
+
+- **A ferramenta longa pede duas trocas, não uma.** Acima de 8 mil caracteres ela leva só o fim do texto, e a cada quadro o começo da
+  janela anda. Com uma troca só, a amostra de até 20 MB ficava em 222 MB: quase tudo era a janela reenviada. Por isso `ops` é uma
+  lista: tira do começo e põe no fim. O quanto a janela andou é procurado posição por posição, porque tabela e régua se repetem. Acima
+  de 64 KB não se procura, e vai uma troca só: cabe a janela inteira em chinês ou russo, que sai com cada letra escapada.
+- **Diferença medida na saída da conexão** (`device_stream`), sobre o último quadro que ela escreveu. A fila guarda os quadros inteiros
+  e não pula nenhum, então aparelho lento, que entrou depois ou que voltou de um `reset` parte sempre do que recebeu.
+- **Sobre o dado cru, não sobre o campo `text`.** As marcas `md` e `full` e as aspas que fecham o JSON da ferramenta entram na mesma
+  conta. O preço é escapar de novo as aspas e quebras do trecho novo.
+- **Compatível.** Servidor antigo ignora o parâmetro e manda inteiro; app antigo e desktop não anunciam e recebem inteiro.
+- **Não medido no aparelho.** Os números são de bytes; bateria, memória e CPU do celular não foram medidos.
 
 ## Conexão SSE do celular sem meio segundo de espera (26/12/2026)
 
@@ -2826,7 +3073,7 @@ Decisão:
   aba passou a descartar todo `Input.dispatchKeyEvent` e `Input.dispatchMouseEvent` (só `Input.insertText` passava)
   até o navegador fechar. Medido num Chrome 158 isolado: `location`, iframe, formulário e redirecionamento travam;
   `Fetch` não pausa o pedido de esquema externo; a flag `--disable-external-intent-requests` não muda nada.
-- **Mecanismo.** O script `EXTERNAL_SCHEMES` (engine.rs, com a lista de `model::BROWSER_SCHEMES`) cancela na página a
+- **Mecanismo.** O script `EXTERNAL_SCHEMES_JS` (engine.rs, com a lista de `model::BROWSER_SCHEMES`) cancela na página a
   navegação externa (link com e sem `target`, clique do meio, `location`, formulário, `window.open`, `iframe`), e o
   `Page.frameScheduledNavigation` entrega o endereço ao app. O redirecionamento do servidor sai da pausa de resposta
   do `Fetch` com `Aborted` (com 204 a aba ainda travava). Sem `Runtime.enable` nem binding: site que detecta
@@ -3133,7 +3380,39 @@ cache; com ela parada, os cerca de 580 arquivos editados entre 15 e 25/12 seriam
 - **Custo.** A abertura comum não ganha pedido novo; só a que ficou sem prova relê a cauda. Servidor sem `settled` não manda
   `caught_up`, e a conversa fica como era.
 - **O reenvio continua em 200 linhas.** Encurtar para 32 e guardar o ETag desde a abertura foi tentado no #1314 e fechado: no
-  Android o cache HTTP do sistema já evita baixar de novo, e o ganho medido no aparelho foi nenhum.
+  Android o cache HTTP do sistema já evita baixar de novo, e o ganho medido no aparelho foi nenhum. Desde 29/12/2026 as 200 linhas
+  só valem para conexão sem cursor, e o ETag da abertura é guardado:
+  [Histórico diz de onde a conexão continua](#histórico-diz-de-onde-a-conexão-continua-29122026).
+
+## Histórico diz de onde a conexão continua (29/12/2026)
+
+- **Caso.** O celular baixava o mesmo trecho duas vezes. Na volta do fundo ele lia os 400 últimos eventos e abria o SSE com a posição
+  de antes, e o servidor reenviava, sem compressão, tudo o que o `/history` acabara de trazer. Na abertura, a conexão sem posição
+  recebia as 200 últimas linhas, também repetidas. Bytes do reenvio, p50, levantados antes de implementar, sem aparelho nem o código novo:
+
+  | Conexão | Antes | Com o cursor do histórico |
+  |---|---|---|
+  | volta com 50 / 150 / 350 eventos perdidos | 43 / 155 / 427 KB | cerca de 1,3 KB |
+  | abertura | 54 KB | 1,6 KB |
+
+- **Cursor.** A cauda do `/history` leva em `x-hangar-history-cursor` a linha do último evento devolvido, no formato do
+  `last_event_id`. Ele sai da própria leitura, que é sequencial: tudo o que vem antes dessa linha já foi lido, e o que foi gravado
+  depois chega pela conexão. A linha do cursor volta, e a tela a reconhece pelo id ou pela própria posição (há linha
+  que só gera ids que o transcript repete): é ela que prova que nada ficou no meio.
+- **Texto que mudou.** O reenvio corrigia o evento que o histórico anterior trouxe incompleto (no Pi e no omp, o pedido lido antes da linha
+  de contexto que o acompanha). Com a conexão à frente, a correção é da costura: o que já estava na tela e o servidor devolve
+  diferente passa a ser o dele.
+- **Quando o cabeçalho não vem.** Página antiga e detalhe de trecho; conversa composta de mais de um agente; troca de agente que o
+  servidor não conseguiu conferir; resposta sem evento do transcript; e linha regravada pelo `--resume` depois do último evento,
+  porque o leitor que começa ali não tem com o que compará-la e a mostraria de novo. O app segue como antes.
+- **`/clear` entre a leitura e a conexão.** A chave do cursor é outra, o servidor manda a cauda da conversa nova, o primeiro quadro não
+  está na tela e a cauda é relida. Por isso o cursor do histórico passa pela mesma prova da conexão sem cursor.
+- **304.** Não traz cursor: o arquivo não mudou desde a leitura que o trouxe, e vale a posição que a conversa já alcançou.
+- **Recusado:** encurtar o reenvio para 32 linhas (#1314). Aqui a economia não depende de quantas linhas entraram no meio.
+- **Efeito do ETag guardado.** A conversa solta da memória fica com os 80 últimos eventos; reaberta sem mudança, o 304 a deixa assim e a
+  parte de cima vem ao subir, como já acontecia da segunda volta em diante.
+- **Sem prova ainda.** Nada foi medido em aparelho: nem o tempo de abertura e de volta, nem o tráfego real. No Android o cache HTTP já
+  poupava o corpo do `/history`; o reenvio do SSE não passa por ele.
 
 ## Ferramentas em resumo e marcas das próprias mensagens no celular (24/12/2026)
 
@@ -3292,3 +3571,265 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
 - **Nome da máquina.** O nome automático era o primeiro pedaço do endereço, e `127.0.0.1` virava "127". Agora é o nome do computador no loopback e o IP
   inteiro nos outros; "127" e "192" já gravados se consertam ao ler o arquivo.
 - **Sem prova ainda.** A tela aberta num computador de verdade, com o login de cada assistente: a compilação é do CI, e a folha da galeria não foi feita.
+
+## Pastas mais usadas primeiro (28/12/2026)
+
+- **Caso.** A lista vinha pela data de modificação da pasta, que muda com um arquivo criado na raiz e não com o trabalho dentro dela: repositório
+  parado ficava na frente do usado todo dia. O dono pediu as mais usadas primeiro, no celular e no desktop.
+- **Medida.** As conversas do índice da busca, de todos os agentes: cada uma vale 1 e perde metade do peso a cada 14 dias desde a última atividade.
+  Conta na pasta dela, nas de cima e no repositório principal da worktree, viva ou apagada pelo Hangar. Ler 1.384 conversas do índice levou 3 ms.
+- **Subagente do Codex não conta.** O rollout dele copia as mensagens de quem o abriu: eram 24 dos 115 com mensagem de usuário numa máquina.
+- **Prazo de 2 s, uma ordenação por vez.** O histórico cita pastas de qualquer disco, e uma montagem de rede parada prenderia a lista. Passou do prazo,
+  ela sai na ordem da data.
+- **O que ficou.** A data ordena quem não tem conversa e desempata; worktrees seguem dentro do repositório; "Recentes" segue pela última atividade;
+  a busca em todas as pastas segue a ordem das raízes.
+- **Convidado.** Continua na ordem da data: a ordem por uso contaria a ele em que pastas o dono trabalha.
+
+## agent-browser só com autorização do dono (28/12/2026)
+
+- **Caso.** Uma sessão dividiu a conferência de telas entre quatro subagentes e mandou cada um abrir o seu `agent-browser`. Os quatro Chromes
+  somavam cerca de 2,3 núcleos e até 7,5 GB (soma dos processos no `ps`, com memória compartilhada contada mais de uma vez), por mais de 20 minutos. O dono: "o
+  agente browser mata meu PC", "não pode usar ele sem permissão".
+- **Causa.** O bloco do `CLAUDE.md` e a ajuda do MCP liberavam o `agent-browser` para "vários navegadores", e as mensagens de app fechado diziam
+  "o agent-browser serve". O aviso contrário do hook vai só na mensagem do dono: o pedido que a sessão escreve ao subagente não o leva.
+- **Escolha.** Pedir autorização em todo caso, inclusive com o app fechado. Em paralelo, uma filha para cada, que tem o navegador
+  dela; subagentes usam o da sessão um por vez. Uma aba por subagente ficou de fora: `open`, `login`, `folha` e `close` não respeitam `--aba`, e
+  um agiria na página do outro.
+- **Limite.** É instrução, não trava: nada impede o comando de rodar.
+
+## Navegador embutido no Linux: o botão "Copiar" da página chega ao sistema (28/12/2026)
+
+- **Caso.** O dono tocou em "Copiar" numa página aberta no navegador da sessão e nada foi copiado. O Chromium sem janela tem área de
+  transferência própria, e só o Ctrl+C do painel escrevia na do sistema.
+- **Mecanismo.** O script `COPY_JS` acompanha `writeText`, `write` e os eventos `copy` e `cut`, e manda o texto numa navegação cancelada para
+  `hangar-copy:`, que chega pelo `Page.frameScheduledNavigation`, o caminho que os endereços de app já usavam. O site não vê essa navegação nem o erro dela, e ela espera a troca de tela que ele tenha em curso,
+  que seria cancelada. O prefixo é sorteado por processo e o gesto é conferido no próprio quadro: anúncio em `iframe` não copia pelo clique dado
+  na página.
+  O painel só aceita a cópia até 5 s depois de um gesto da pessoa na aba, o prazo que o Chrome dá à página.
+- **Medição.** `chrome-headless-shell` 158 isolado, com o script real: `writeText` com acento e quebra de linha, `write` com `ClipboardItem`,
+  `execCommand('copy')` de um campo e com `setData` próprio, Ctrl+C (também com o texto trocado pelo site) e um texto de 600 mil letras chegaram
+  inteiros. Campo de senha não saiu, `iframe` de outro site sem clique nele foi recusado, e a cópia no meio de uma troca de tela esperou por ela. A página seguiu no lugar e
+  recebendo tecla. Sem gesto, `writeText` continuou recusado. Esse Chromium negou `writeText` mesmo com clique, e por isso o script segue quando a
+  recusa é de permissão e houve gesto.
+- **Fica de fora.** Imagem copiada, `iframe` de outro site ou de origem opaca, e texto que passe de 2 MB no endereço. Windows e macOS usam a área de
+  transferência do próprio sistema. A cópia dentro do app aberto não foi testada.
+
+## Animação de conversa fechada travava o Android (30/12/2026)
+
+- **Caso.** Voltar para a lista e, às vezes, abrir uma conversa parava a tela. No aparelho, em 29 e 30/12: 162 voltas, mediana de 134 ms, 12 acima
+  de 600 ms e a pior de 3,8 s; 9 das 12 eram a primeira volta depois de reabrir o app.
+- **Causa, medida no logcat do aparelho.** Na volta de 3,8 s, 11.526 erros `synchronouslyUpdateUIProps failed for tag`, dos mesmos 21 elementos: as
+  tiras de luz do "Trabalhando" e os arcos da marca, já fora da tela. O Reanimated 4.6.0 guarda a atualização pendente deles; cada `Path` de SVG
+  desenhado na lista dispara um evento (`VirtualView.setClientRect`), e cada evento tentava aplicar tudo de novo, com um erro e a pilha inteira no log,
+  na thread de UI. Reabrir o app redesenha a lista toda, com todos os ícones, e por isso piorava ali. Ao abrir conversa, o rótulo trocado durante
+  a carga fazia o mesmo (2.095 erros, 0,9 s).
+- **Agora, por OTA.** Os arcos, a linha dos subagentes, o ponto vivo e o giro do computador usam o `useNativeLoop`, que não passa por essa fila. As tiras
+  usam o `useLightPass`: a luz delas e a da bolinha são soltas juntas a cada passada, porque dois laços sem fim se separam (segundos em 10 minutos, por conta).
+  A bolinha continua no Reanimated: ela muda o traço (`d`), que não entra na atualização síncrona.
+- **Agora, no próximo binário.** `mobile/scripts/patch-reanimated.cjs` traz o PR
+  [#10435](https://github.com/software-mansion/react-native-reanimated/pull/10435), publicado na 4.7.1, que pula a view que não existe mais. O `native-9` fica:
+  o contrato com o JS é o mesmo. `ANDROID_SYNCHRONOUSLY_UPDATE_UI_PROPS` não se liga sem ele.
+- **Correção que não chegava.** O expo-updates só procura atualização na abertura do zero e a usa na seguinte. O aparelho medido, aberto havia
+  16 h, rodava a OTA de 29/12 às 00:35, sem nenhuma das correções de desempenho publicadas depois.
+- **Sem prova ainda.** A volta no aparelho com a correção: sai do `lista.returned` e da contagem do erro no logcat.
+
+## Voltar para a lista lento no Android (28/12/2026)
+
+- **Caso.** Sair da conversa e voltar para a lista demorava e às vezes congelava, piorando com as horas de app aberto. No aparelho, com
+  quase 24 h aberto: 1,9 GB de memória (1,3 GB em swap), 30.737 views alocadas para cerca de 400 na tela e 12 WebViews. Reaberto: 470 MB
+  e 1.473 views. No vídeo da volta, 0,65 s de tela cinza entre a conversa sair e a lista aparecer.
+- **Conversas fechadas presas.** O retrato da memória aponta o `react-native-enriched-markdown` 1.0.2: ele registra um aviso de layout na
+  janela e tenta tirá-lo depois de sair dela, quando o observador já é outro. O aviso fica, segura o texto, e o texto segura a tela. O
+  `mobile/scripts/patch-enriched-markdown.cjs` traz a correção do PR
+  [#731](https://github.com/software-mansion/enriched-markdown/pull/731), publicada na 1.1.0. Atualizar a biblioteca fica para um
+  binário com `runtimeVersion` novo: ela muda o desenho do texto e o JS dela não roda no `native-9`.
+- **Memória nativa presa.** As animações do Reanimated deixam na thread de UI objetos pequenos que seguram a árvore nativa da tela
+  fechada, e o Hermes demora a coletar ([#11501](https://github.com/software-mansion/react-native-reanimated/issues/11501), aberta). O
+  app pede a coleta 3 s depois de qualquer tela sair da pilha, fora da transição e da janela em que a volta é medida. A pausa medida no emulador
+  foi de 2 a 6 ms, menos de um quadro.
+- **Medido no emulador, na demonstração, 34 visitas.** Views: 356 para 392, contra 2.831 sem o remendo em roteiro parecido. Memória
+  nativa: 101 MB, contra 125 MB sem a coleta.
+- **Cinza.** Era o fundo padrão da janela. A raiz do app agora tem a cor do tema.
+- **Medição.** `lista.returned` a cada volta (tempo, maior congelamento da thread de UI, memória, minutos aberto, conversas fechadas) e
+  `app.memory` a cada 5 min na tela e quando o sistema avisa que falta memória. Os números exatos ficam no diário da máquina; a
+  telemetria leva faixas (`list_return` e `app_memory`). A memória vem do módulo `mobile/modules/app-memory`: PSS com swap no Android,
+  `phys_footprint` no iPhone.
+- **iPhone.** O defeito do texto é do Android (`ViewTreeObserver`). O das animações existe lá também, por relato na mesma issue, e a
+  coleta vale para os dois. A memória do app no iPhone ainda não foi medida: é o que o `app.memory` passa a dizer.
+- **`native-9` mantido.** O remendo não muda o contrato com o JS, e o módulo de memória é opcional. Coleta, cor e tempos chegam por
+  OTA; o remendo e a memória, só com binário novo.
+- **Sem prova ainda.** O tempo da volta no aparelho depois da correção: sai do `lista.returned`.
+
+## Erro falso nos subagentes ao voltar ao app (29/12/2026)
+
+- **Caso.** Print do dono às 07:36: "O servidor não respondeu a tempo." embaixo de "2 subagentes", com a conversa parada no que
+  havia às 07:17. O diário mostra o app escondido às 07:17:47, com a lista de subagentes relida a cada 5 s.
+- **Causa.** O prazo de 15 s é um relógio do JS. Com o app suspenso ele não corre, mas vence assim que o app volta, e a leitura
+  pendente virava erro. No dia 28/12 uma dessas leituras ficou 1.333 s pendurada antes de falhar. O relógio é de 18/10 e o aviso
+  embaixo da linha, de 23/12.
+- **Falha isolada.** Na volta das 07:15 as primeiras leituras caíram com erro de TLS por 5 s e as seguintes passaram. Na
+  linha da conversa, com a lista já na tela, uma falha só não mostra nada e vai ao diário, inclusive o prazo
+  vencido, que antes não ia. A gaveta Agentes segue mostrando a primeira falha.
+- **Sem prova ainda.** O estouro do print não ficou no diário: a ligação com o print é pelos horários e pelo código. Nada foi medido no aparelho.
+
+## Fim da conversa aparece antes da cauda inteira (29/12/2026)
+
+- **Caso.** A abertura esperava os 400 eventos inteiros para desenhar alguma coisa. Numa conversa de exemplo, 190 KB até a primeira
+  tela; os 40 mais novos são 8,3 KB. Os números são calculados sobre transcripts gravados, não medidos no aparelho.
+- **Como.** Dois pedidos juntos, `limit=40` e `limit=400`, o pequeno primeiro. O pequeno só desenha. O custo é uma leitura curta a mais
+  por abertura.
+- **Descartado: abrir de verdade com 40 e completar por página.** O dono pediu velocidade sem perder nada. Com só 40 eventos na conversa,
+  as regras que comparam o que chega com o que a tela tem erravam: mensagem entregue voltava como "não chegou", envio incerto não
+  confirmava ou confirmava pela mensagem errada, e a página resumida escondia detalhe das ferramentas.
+- **O que a troca não pode mexer.** A cauda inteira entra em cima do que já está na tela. O botão de ir ao fim contava isso como mensagem
+  nova, e o trecho de ferramentas cortado no começo mudava de chave e fechava se a pessoa o tinha aberto.
+- **Nova coordenação.** Um recado de outra sessão abre turno de falas internas, e sem o que veio antes não dá para saber quais. Com
+  recado entre os 40, a lista começa na primeira mensagem do dono, e sem nenhuma espera a cauda inteira. Sem recado, os 40 aparecem todos,
+  mesmo que a mensagem do dono tenha ficado para trás. Antes a falta dela também fazia esperar, e isso era quase toda conversa
+  trabalhando: 8.939 de 10.514 instantes não tinham mensagem do dono nem recado nos 40, e só em 23 deles o turno era de recado, com fala
+  que apareceria para sumir (31 conversas do Claude de três dias, um instante a cada 3 eventos, classificação aproximada). Com a mensagem do
+  dono entre os 40, o que vem antes dela também aparece, e esse caso não foi contado. O recado de
+  uma filha já encerrada, cujo vínculo só está na parte mais antiga, também pode aparecer e sumir na troca.
+- **Descartado: procurar a mensagem do dono numa segunda leitura resumida.** No servidor ela varre o transcript desde o começo, e a prévia
+  podia mostrar mensagens de antes dos 400, que sumiam na troca.
+- **Medido no iPhone, no Wi-Fi, com a regra antiga.** Conversa parada: mensagens em 778 a 915 ms do toque, com a cauda inteira pronta em
+  1.013 a 1.293 ms. Conversa trabalhando, sem ganho: 1.536 a 2.088 ms, sempre depois da cauda. Em 1 de 5 gravações de conversa parada a
+  lista deslocou por um quadro (cerca de 50 ms) na troca.
+- **Medido no iPhone, no Wi-Fi, com a regra nova.** Conversa trabalhando, quatro aberturas: a tela abre em 724 a 808 ms já com a linha das
+  ferramentas, mas as mensagens só aparecem em 983 a 1.190 ms, logo depois da cauda (889 a 1.111 ms). Os 40 eventos eram todos de ferramenta.
+  Pelos transcripts de três dias, só 39% dos instantes no meio de um trabalho têm algum texto nos últimos 40 eventos (60% em 80, 78% em 200).
+- **Sem prova ainda.** A abertura no 4G.
+
+## Conversa que abre com o servidor reiniciando (29/12/2026)
+
+- **Relato.** A conversa abriu com "fetch failed: UnexpectedException: Um erro de TLS…" e "Tentar novamente". O diário mostra o servidor
+  fora do ar das 11:06:17 às 11:06:20, na atualização automática, e a leitura do histórico às 11:06:19.
+- **Causa.** A lista e a conexão ao vivo se refaziam sozinhas; a primeira leitura da conversa, não. O texto na tela era o do erro cru.
+- **Agora.** Falha sem resposta, rota ainda sem prova, 408, 429, 502, 503 e 504 se repetem em 1, 2, 4 s, até 30 s. O carregando fica por 5 s;
+  depois entra uma frase simples com o botão (a rota sem prova mantém o texto dela), e as tentativas seguem. O fim da conversa que já apareceu
+  não é coberto enquanto a cauda desce; se ela falhar por mais 5 s, é. Prazo de 45 s
+  estourado avisa na hora, porque já esperou. 4xx, 500, corpo ilegível e defeito ao montar a conversa aparecem na hora, com o motivo, e não
+  se repetem. O motivo escondido pela frase vai ao diário em `chat.sincronia_falhou`.
+- **Uma conexão só.** A leitura que falha abre a conexão ao vivo na primeira vez, ou na primeira depois de a rota ser provada; daí em diante
+  a conexão segue a própria espera, porque reabri-la a cada leitura cortaria a decisão da rota no meio.
+- **Custo aceito.** 503 que não passa (transcript ilegível no servidor) também vira a frase simples: o erro não traz o código até o app.
+- **Desktop.** Já se recupera: a primeira página que falha antes de a conexão abrir é pedida de novo quando ela abre.
+- **Sem prova ainda.** Um reinício de verdade com a conversa abrindo, no aparelho.
+
+## Laços da lista do celular fora do Reanimated (29/12/2026)
+
+- **Medido no iPhone** (build de release, app em primeiro plano, `sysmon` por 10 a 15 s). Lista de sessões parada: 39,7% de CPU. Rolada até
+  não ter linha trabalhando à vista: 31%. Configurações: 1,4%. Conversa parada: 1,1%.
+- **Causa, lida no código.** No Reanimated 4.6, com `IOS_SYNCHRONOUSLY_UPDATE_UI_PROPS` desligado, cada quadro de um laço clona o caminho até
+  a raiz, passa pelo layout e publica a árvore do app. O custo é por quadro, não por animação: a respiração do botão do Assistente
+  sozinha já o cobrava, com a lista vazia.
+- **Agora.** Respiração do Assistente, brilho, ponto e anel tracejado da marca da sessão, antena do robô e anel do servidor fora do ar usam o `Animated` do React Native
+  com `useNativeDriver`, que escreve direto na view. Mesmos tempos, curvas e amplitudes. A pausa segura o ponto do ciclo e a volta
+  segue dele, em vez de voltar ao repouso. O ponto sai do relógio: no iOS, `stopAnimation` com resposta (`getValue`) espera o próximo
+  redesenho para responder, e a animação não voltaria numa lista parada. O relógio não conta o quadro a mais que o lado nativo gasta a
+  cada volta, então depois de muito tempo à vista a retomada é aproximada.
+- **Custo aceito.** No Android o driver anda em passos de 60 por segundo, também em tela de 120 Hz.
+- **Alternativa.** Ligar a opção do Reanimated resolve para o app inteiro, mas pede build nativo. Ela segue combinada para o próximo.
+- **Medido depois, no mesmo iPhone.** Lista parada: mediana de 10,3% com três linhas trabalhando à vista e 6,9% com uma. Rolada, sem nenhuma: 5,1%.
+  O número de linhas à vista na medição de antes não foi anotado.
+
+## Cartão do pedido de tarefa (29/12/2026)
+
+- **Desenho aprovado pelo dono** em cima da tela dele (`desktop-native/mocks/task-card/`): o cartão ocupa o lugar da bolha, na largura máxima dela (78%) no nativo e na linha inteira no
+  celular, com o fundo da bolha. O estado aberto não está na pasta porque o print traz o pedido real de uma tarefa.
+- **Abrir.** No nativo, o botão "Ver detalhes", que entra na ordem do Tab; no celular, a faixa inteira, com o toque longo para copiar e compartilhar.
+- **Seta para cima no campo do nativo** pula o pedido de tarefa: não foi a pessoa que escreveu.
+- **Dia da semana** sai minúsculo em português e com maiúscula em inglês.
+- **Busca na conversa do nativo.** Lê também o nome, a etapa e o título, abre o cartão quando o achado está só no texto fechado e rola a caixa dos detalhes até ele. O marcador lateral de mensagens mostra o título.
+- **De onde vem o cartão:** [plataforma.md](plataforma.md#pedido-de-tarefa-agendada-vira-cartão-na-conversa-29122026).
+- **Sem prova ainda.** O cartão no aparelho, a rolagem dele dentro da lista do Android e o realce do achado além da parte à vista.
+
+## Conversa fechada guarda a cauda inteira no celular (29/12/2026)
+
+- **Relato.** "Quando gastava mais memória o app era mais rápido, agora parece meio travado."
+- **Causa, lida no código.** Ao sair, toda conversa era cortada em 80 eventos. A volta lê os 400 mais novos: se algo chegou com ela
+  fechada, ou enquanto a pessoa a usava, os 320 cortados entravam na frente e a lista inteira era refeita logo depois de abrir. Só escapava
+  a que não mudou desde a última leitura, porque o servidor responde que nada mudou. E cada ida ao segundo plano jogava fora as imagens
+  decodificadas, as miniaturas de vídeo, os diagramas e as páginas, que se refaziam na volta.
+- **Agora.** O corte é de 400, o mesmo número da leitura, e a volta só acrescenta o que chegou. O teto segue em 10 conversas guardadas
+  (6 no fundo, 1 no aviso de memória). Miniaturas, páginas e diagramas já tinham teto próprio (40, 20 e 64).
+- **Descartado: guardar as três últimas inteiras.** Quem subiu milhares de mensagens ficaria com todas na memória, e cada reabertura
+  pagaria pelo tamanho; da quarta conversa em diante a lista continuaria sendo refeita.
+- **O que chegou entra num lote.** Evento a evento, pelo caminho da conexão ao vivo, a mensagem da fila parecida com uma antiga ("continua")
+  era descartada, e cada um acordava a tela.
+- **Android fica como estava.** O aplicativo sem o módulo de memória não recebe aviso nenhum, e do Android 14 em diante o sistema quase
+  não avisa: sem a limpeza no segundo plano, os caches não sairiam.
+- **Custo aceito.** Mais memória que antes, também com o app no fundo, onde o iOS fecha primeiro quem gasta mais. Numa conversa de exemplo,
+  400 eventos são 190 KB de texto.
+- **Medido no iPhone, antes da mudança.** Conversa parada, cinco aberturas: 928 a 1.090 ms de CPU nos 3 s depois do toque. A primeira, com
+  400 eventos, custou o mesmo que as reaberturas, com 80. Memória do app: 256 MB.
+- **Sem prova ainda.** A reabertura de conversa que mudou com ela fechada, a volta do segundo plano (inclusive se o próprio iOS esvazia o
+  cache de imagens lá) e a memória com a mudança.
+
+## Conversa que voltava do começo e travava o celular (29/12/2026)
+
+- **Relato, com vídeo.** Uma conversa longa abriu na primeira mensagem e recebeu o resto uma a uma, cerca de 15 por segundo. O app ficou
+  uns 30 s sem responder, duas vezes, e as conversas abertas em seguida ficavam em branco.
+- **Causa, por eliminação.** O `/events` reenvia tudo o que vem depois do cursor, e a tela era refeita a cada evento. O servidor, lido na hora,
+  devolvia a cauda certa, e a conexão sem cursor manda só as últimas linhas: o reenvio inteiro pede um cursor do começo da conversa.
+- **De onde veio o cursor velho: suspeita.** O `expo/fetch` usa o cache do iOS e ignora `cache`, e o `/history` não manda
+  `Cache-Control`. Uma resposta guardada quando a conversa tinha uma mensagem explica o caso inteiro, mas não foi flagrada.
+- **Agora.** O histórico é pedido num endereço que não se repete, só no iOS: o Android revalida pelo `ETag` e manteria o 304. E um reenvio
+  de cursor com mais de 40 eventos novos é cortado, venha de onde vier: a cauda entra de uma vez e a conexão seguinte vai sem cursor, para
+  não repetir o reenvio se o da releitura também for velho.
+- **Custo aceito.** Queda de rede com mais de 40 eventos perdidos relê a cauda em vez de receber só a diferença.
+- **Sem prova ainda.** O conserto no aparelho. O gesto de voltar que falha com a conversa parada é outro defeito.
+
+## Cauda do celular sem a saída das ferramentas (29/12/2026)
+
+- **Caso.** A cauda de 400 eventos tem 301 KB na mediana de 60 conversas gravadas, e só 23 KB são fala e raciocínio. O resto é saída de
+  comando e texto de chamada que quase ninguém abre, baixado a cada abertura e a cada volta.
+- **Como.** Com `lite=1` os eventos continuam um a um, com os mesmos ids, ordem e cursor. A saída acima de 512 bytes vira a contagem de linhas
+  dela, e o texto grande da chamada fica só com o começo.
+- **O que vai inteiro.** As 8 últimas chamadas, erro, chamada sem resultado, resultado sem a chamada na cauda, ferramenta com cartão
+  próprio (`SHOWN_WHOLE`), `memory_save` e `ToolSearch`. Também a diferença da edição (e o texto da chamada, quando o resultado não a traz),
+  que o Terminal desenha com a linha fechada, e o comando, que ele lê todo para dizer se foi busca, leitura ou listagem.
+- **Medido.** Média de 263 conversas gravadas: cerca de 168 KB a menos por abertura. Resultados, 105 KB; texto de Write, 39 KB; código do
+  REPL, 17,5 KB. É conta sobre transcripts, não medição no aparelho.
+- **Descartado: cortar também o comando e a diferença.** Pouparia mais 1,65 KB no comando, 0,96 KB na diferença além do começo e 2,9 KB no
+  arquivo novo. Em troca, o servidor teria uma cópia da classificação de comandos do core e das contas da diferença.
+- **Descartado: o resumo `work` da página antiga também na cauda.** Ele troca os ids, e o que chega ao vivo entraria em dobro.
+- **Detalhe.** É o `work_from`/`work_to` que já existia, com as duas pontas no id da chamada.
+- **Custo aceito.** Abrir uma linha antiga espera a rede, e cada pedido de detalhe relê a conversa no servidor, um por vez. Se o agente
+  regravar com o mesmo id uma chamada que já estava inteira, a tela fica com a anterior até a conversa ser recarregada.
+- **Sem prova ainda.** O tempo de abertura no aparelho e a troca do conteúdo com a lista rolando. O desktop nativo não pede `lite`.
+
+## Fim da conversa guardado no aparelho (30/12/2026)
+
+- **Caso.** Com o app fechado, toda abertura começava em branco e esperava a rede, mesmo numa conversa que não mudou. E a carga só começava
+  depois de a tela montar.
+- **Nada foi medido no aparelho.** O ganho no tempo de abertura, a rolagem durante a gravação e o custo de ler o arquivo são hipótese.
+- **O disco desenha, o servidor decide.** O texto guardado passa por `opening`, que fila, confirmação de envio e conexão não leem. O `ETag` é o do
+  transcript e o da fila: 304 quer dizer que nada foi gravado desde aquela resposta, e só então os eventos e o cursor dela valem.
+- **Cursor.** Um cursor velho já fez o servidor reenviar uma conversa do começo. Por isso ele vai na mesma linha do `ETag`, nunca é usado sem
+  o 304, passa pela prova da conexão e, se pedir reenvio longo, a cópia inteira é apagada.
+- **O que chegou ao vivo depois da leitura** é gravado sem `ETag` nem cursor: a lista já não é a da resposta que eles validam. Desenha do mesmo
+  jeito, e a abertura seguinte recebe 200.
+- **Chamada cortada** na resposta nova não é completada com a do aparelho: o servidor pode ter regravado o texto dela.
+- **Lista depois do 304.** Com o app frio, transcript e agente vêm do arquivo guardado; senão a chegada da lista releria tudo. Se ela disser
+  outra coisa, a conversa reinicia. A vida não vem dele: reabrir a sessão muda a vida e mantém o transcript, e a conversa piscaria.
+- **Conversa errada.** O arquivo leva transcript, vida e agente, e é comparado com a lista ao vivo antes de desenhar, ou assim que ela chega;
+  a vida só decide quando falta o transcript de um lado.
+  Resta um caso: `/clear` feito no computador com o app fechado, aberto antes da lista. A conversa antiga aparece até a primeira resposta.
+- **No `/clear` com a conversa aberta** a lista e o `reset` chegam em qualquer ordem. O cursor traz a chave da conversa que o servidor leu
+  (`{chave}:{posição}`), e só grava se ela estiver no caminho do transcript da lista: nome do arquivo, fim dele no Codex, pasta no Kimi e no
+  Antigravity. Resposta sem esse cursor (servidor antigo, conversa trazida de outra sessão, troca de agente ainda não confirmada) não é guardada.
+- **Leitura em partes.** Os 40 últimos eventos são interpretados na hora e desenham; o resto vem em fatias de 2 ms e entra acima. O 304 espera por
+  ele; estragado, a conversa é pedida de novo sem `ETag`.
+- **Quando grava.** 2 s depois de aplicar a cauda, no fim do turno, ao soltar a tela e ao ir para o fundo. Fora do fundo, em fatias de 2 ms
+  e com a rolagem parada; no fundo, de uma vez, porque o sistema suspende o app em seguida.
+- **Limites.** 20 conversas, 512 mil caracteres cada, 6 MB no total e 7 dias. Saem as gravadas há mais tempo: abrir sem mudança não regrava.
+- **Arquivo, e não MMKV.** O MMKV grava em Documents no iPhone, que vai para o iCloud, e fica inteiro na memória. O arquivo novo é escrito
+  ao lado e trocado, porque a gravação direta pode parar no meio.
+- **Saída de ferramenta pode ter segredo.** Fica com a proteção padrão do sistema; a mais forte pede build novo. A política de privacidade diz isso.
+- **Sair do Connect apaga tudo,** porque as máquinas continuam na lista e nada mais as tiraria. Vale também para a sessão da conta que venceu.
+- **Servidor fora do ar.** Passados 5 s, o aviso continua cobrindo o que está na tela. Deixar a conversa guardada à vista muda a tela e
+  fica para decisão do dono.
+- **Tamanho em Anexos.** As conversas guardadas entram no total, que sem elas dizia não haver nada; ainda não têm linha própria na legenda.
+- **O desktop nativo não tem este recurso.**
+- **Falha de disco** vai ao diário como `chat.tail_failed`, com a operação e o nome do erro, sem caminho nem texto.

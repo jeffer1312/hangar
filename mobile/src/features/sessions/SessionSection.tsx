@@ -28,7 +28,8 @@ export type HeaderAction = { id: 'machine-up' | 'machine-down'; title: string; i
 
 // `move`: no cabeçalho de máquina, se ela pode subir e descer; o toque longo abre "Mover para cima/baixo" (`onMove`).
 // `menu` embrulha o cabeçalho no menu nativo do Android; vem de fora para esta peça, que as animações reaproveitam, não carregar o módulo nativo.
-export function SessionSectionHeader({ section, onToggle, move = null, onMove, menu }: {
+export function SessionSectionHeader({ section, onToggle, move = null, onMove, menu, home = false }: {
+  home?: boolean;
   section: SessionSection; onToggle: (id: string) => void; move?: readonly [boolean, boolean] | null; onMove?: (id: string, step: -1 | 1) => void;
   menu?: (header: ReactNode, actions: HeaderAction[], act: (id: string) => void) => ReactNode;
 }) {
@@ -58,7 +59,7 @@ export function SessionSectionHeader({ section, onToggle, move = null, onMove, m
   const awaiting = section.awaiting > 0 ? `, ${section.awaiting} ${m.estado_aguardando()}` : '';
   const toggleHint = section.collapsed ? m.sessao_expandir() : m.sessao_recolher();
   const header = (
-    <Pressable onPress={() => onToggle(section.id)} style={styles.group}
+    <Pressable onPress={() => onToggle(section.id)} style={[styles.group, home && styles.homeGroup]}
       // no-op no Android: soltar o dedo depois do toque longo que abriu o menu não recolhe a seção
       onLongPress={actions.length ? (Platform.OS === 'ios' ? openIOS : () => {}) : undefined}
       accessibilityRole="button" accessibilityLabel={`${section.label}, ${section.total} ${m.lista_sessoes_plural()}${awaiting}`}
@@ -67,7 +68,7 @@ export function SessionSectionHeader({ section, onToggle, move = null, onMove, m
       accessibilityActions={actions.length ? actions.filter((a) => !a.attributes?.disabled).map((a) => ({ name: a.id, label: a.title })) : undefined}
       onAccessibilityAction={actions.length ? ({ nativeEvent }) => act(nativeEvent.actionName) : undefined}>
       <View style={[styles.dot, { backgroundColor: color }]} />
-      <Text accessibilityRole="header" style={[styles.label, { color: theme.tokens.text.primary }]} numberOfLines={1}>{section.label}</Text>
+      <Text accessibilityRole="header" style={[styles.label, home && styles.homeLabel, { color: home ? theme.tokens.text.secondary : theme.tokens.text.primary }]} numberOfLines={1}>{section.label}</Text>
       {awaiting ? <WaitingCount n={section.awaiting} /> : null}
       {/* "Ocultas (N)" já traz a contagem no nome. */}
       {section.id === HIDDEN_SECTION_ID ? null : <View style={[styles.badge, { backgroundColor: superficie(theme, 0.5) }]}>
@@ -88,7 +89,8 @@ export const groupHex = (head: Pick<GroupHead, 'gid' | 'tag'>) => TAG_COLOR_HEX[
 // Abre o bloco do grupo dentro da seção: rótulo (tarefa ou nomes) e, entre máquinas, quantas são.
 // Recolhido, quem espera resposta continua contado no cabeçalho. `colored`: "Cor por grupo" no ícone e no código;
 // `summary`: uma bolinha por membro no recolhido; `onLongPress`: abre a etiqueta do grupo.
-export function GroupBlockHeader({ head, onToggle, colored = false, summary = false, onLongPress, anchorId = null }: {
+export function GroupBlockHeader({ head, onToggle, colored = false, summary = false, onLongPress, anchorId = null, home = false }: {
+  home?: boolean;
   head: GroupHead; onToggle: (id: string) => void; colored?: boolean; summary?: boolean; onLongPress?: () => void; anchorId?: string | null;
 }) {
   const { theme } = useUnistyles();
@@ -104,18 +106,16 @@ export function GroupBlockHeader({ head, onToggle, colored = false, summary = fa
   const machines = head.machines > 1 ? m.grupo_selo_maquinas({ n: head.machines }) : null;
   const awaiting = head.awaiting > 0 ? `${head.awaiting} ${m.estado_aguardando()}` : null;
   const showSummary = summary && head.collapsed;
-  return (
-    <View ref={anchor.ref} onLayout={anchor.onLayout} collapsable={false}>
-    <Pressable onPress={() => onToggle(head.id)} onLongPress={onLongPress} style={styles.groupHead} accessibilityRole="button"
-      accessibilityLabel={[m.par_grupo_titulo({ n: head.size }), head.label, tagLabel, showSummary ? summaryLabel : null, machines, awaiting].filter(Boolean).join(', ')}
-      accessibilityState={{ expanded: !head.collapsed }}
-      accessibilityHint={head.collapsed ? m.sessao_expandir() : m.sessao_recolher()}
-      accessibilityActions={onLongPress ? [{ name: 'tag', label: m.group_tag_menu() }] : undefined}
-      onAccessibilityAction={onLongPress ? ({ nativeEvent }) => { if (nativeEvent.actionName === 'tag') onLongPress(); } : undefined}>
-      <GroupGlyph size={14} color={tint ?? muted} />
-      <Text accessibilityRole="header" style={[styles.groupHeadLabel, { color: theme.tokens.text.primary }]} numberOfLines={2}>
-        {code ? <Text style={{ color: tint ?? undefined }}>{code}</Text> : null}{code ? head.label.slice(code.length) : head.label}
-      </Text>
+  // Quando o título lista sessões de várias máquinas, a última divide a linha com os contadores.
+  const split = home && machines && !head.code && !head.members.some((row) => row.pair_task?.trim()) ? head.label.lastIndexOf(', ') : -1;
+  const prefix = split > 0 ? head.label.slice(0, split + 1) : null;
+  const title = (
+    <Text accessibilityRole="header" style={[styles.groupHeadLabel, home && styles.homeGroupLabel, { color: home ? muted : theme.tokens.text.primary }]} numberOfLines={home ? undefined : 2}>
+      {code ? <Text style={{ color: tint ?? undefined }}>{code}</Text> : null}{prefix ? head.label.slice(split + 2) : code ? head.label.slice(code.length) : head.label}
+    </Text>
+  );
+  const counters = (
+    <>
       {tagLabel ? <View style={[styles.tag, { borderColor: tagHexColor }]}>
         <Text style={[styles.count, styles.tagText, { color: tagHexColor }]} numberOfLines={1}>{tagLabel}</Text>
       </View> : null}
@@ -128,6 +128,24 @@ export function GroupBlockHeader({ head, onToggle, colored = false, summary = fa
       <View style={[styles.badge, { backgroundColor: superficie(theme, 0.5) }]}>
         <Text style={[styles.count, { color: muted }]}>{head.size}</Text>
       </View>
+    </>
+  );
+  return (
+    <View ref={anchor.ref} onLayout={anchor.onLayout} collapsable={false}>
+    <Pressable onPress={() => onToggle(head.id)} onLongPress={onLongPress} style={[styles.groupHead, home && styles.homeHead]} accessibilityRole="button"
+      accessibilityLabel={[m.par_grupo_titulo({ n: head.size }), head.label, tagLabel, showSummary ? summaryLabel : null, machines, awaiting].filter(Boolean).join(', ')}
+      accessibilityState={{ expanded: !head.collapsed }}
+      accessibilityHint={head.collapsed ? m.sessao_expandir() : m.sessao_recolher()}
+      accessibilityActions={onLongPress ? [{ name: 'tag', label: m.group_tag_menu() }] : undefined}
+      onAccessibilityAction={onLongPress ? ({ nativeEvent }) => { if (nativeEvent.actionName === 'tag') onLongPress(); } : undefined}>
+      <GroupGlyph size={14} color={tint ?? muted} />
+      {home ? <View style={styles.homeTitle}>
+        {prefix ? <Text style={[styles.homeGroupLabel, { color: muted }]}>{prefix}</Text> : null}
+        <View style={styles.homeTitleBottom}>
+          {title}
+          <View style={styles.homeCounters}>{counters}</View>
+        </View>
+      </View> : <>{title}{counters}</>}
       <View style={styles.arrow}>
         <Icon name={head.collapsed ? 'ChevronRight' : 'ChevronDown'} size={12} color={muted} />
       </View>
@@ -138,13 +156,13 @@ export function GroupBlockHeader({ head, onToggle, colored = false, summary = fa
 
 // `stripe`: cor do grupo do membro; cada cartão pinta a sua parte e a faixa sai contínua do cabeçalho ao último.
 // `nested`: a linha é recuada (`GroupLineRow`), e o separador recua junto.
-export function SessionSectionCard({ index, total, children, stripe = null, nested = false }: { index: number; total: number; children: ReactNode; stripe?: string | null; nested?: boolean }) {
+export function SessionSectionCard({ index, total, children, stripe = null, nested = false, homeMark }: { homeMark?: RowMark; index: number; total: number; children: ReactNode; stripe?: string | null; nested?: boolean }) {
   const { theme } = useUnistyles();
   return (
     <View style={[styles.card, { backgroundColor: superficie(theme, 0.4) }, index === 0 && styles.first,
       index === total - 1 && styles.last]}>
       {stripe ? <View testID="group-stripe" pointerEvents="none" style={[styles.stripe, { backgroundColor: stripe }]} /> : null}
-      {index > 0 ? <View style={[styles.divider, nested && styles.dividerNested, { backgroundColor: theme.tokens.border.subtle }]} /> : null}
+      {index > 0 ? <View style={[styles.divider, nested && styles.dividerNested, homeMark && { marginLeft: HOME_TEXT_START[homeMark] }, { backgroundColor: theme.tokens.border.subtle }]} /> : null}
       {children}
     </View>
   );
@@ -165,6 +183,7 @@ export function groupEdge(section: SessionSection, index: number, view: Pick<Row
 }
 
 const GROUP_INDENT = 24;
+const HOME_TEXT_START: Record<RowMark, number> = { large: 60, small: 48, none: 18 };
 // O eixo do ícone do cabeçalho do grupo: a linha desce dele.
 const LINE_LEFT = 18;
 const LINE_WIDTH = 1.5;
@@ -177,7 +196,8 @@ const MARK_MIDDLE: Record<RowMark, number> = { large: 19, small: 12, none: 11 };
  * os trechos se encontram na emenda. `first`: logo abaixo do cabeçalho, a linha sobe até perto do ícone dele.
  * Em `strip` ou fora de grupo (`line` nulo), a linha sai como veio.
  */
-export function GroupLineRow({ line, view, color = null, first = false, compact = false, children }: {
+export function GroupLineRow({ line, view, color = null, first = false, compact = false, children, home = false }: {
+  home?: boolean;
   line: GroupLine | null; view: Pick<RowViewLayout, 'groupLines' | 'mark'>; color?: string | null; first?: boolean; compact?: boolean; children: ReactNode;
 }) {
   const { theme } = useUnistyles();
@@ -186,12 +206,12 @@ export function GroupLineRow({ line, view, color = null, first = false, compact 
   const ink = color ?? theme.tokens.border.strong;
   // O separador entre as linhas fica no meio do caminho: a curva começa por cima dele.
   const top = first ? -theme.base.space[2] : -StyleSheet.hairlineWidth;
-  const middle = theme.base.space[compact ? 1.5 : 2] + MARK_MIDDLE[view.mark];
+  const middle = theme.base.space[home ? 1 : compact ? 1.5 : 2] + MARK_MIDDLE[view.mark];
   return (
-    <View style={styles.member}>
-      {tree && line !== 'through' ? <View testID="group-tree-elbow" pointerEvents="none" style={[styles.elbow, { borderColor: ink, top, height: middle - top }]} /> : null}
+    <View style={home ? styles.homeMember : styles.member}>
+      {tree && line !== 'through' ? <View testID="group-tree-elbow" pointerEvents="none" style={[styles.elbow, home && styles.homeElbow, { borderColor: ink, top, height: middle - top }]} /> : null}
       {/* Começa onde a curva se separa: a cor neutra é translúcida e escureceria na sobreposição. */}
-      {tree && line !== 'last' ? <View testID="group-tree-line" pointerEvents="none" style={[styles.trunk, { backgroundColor: ink, top: line === 'through' ? top : middle - LINE_CURVE }]} /> : null}
+      {tree && line !== 'last' ? <View testID="group-tree-line" pointerEvents="none" style={[styles.trunk, home && styles.homeTrunk, { backgroundColor: ink, top: line === 'through' ? top : middle - LINE_CURVE }]} /> : null}
       {children}
     </View>
   );
@@ -226,6 +246,16 @@ export function FilterChips({ chips, active, onPick, anchorId = null }: {
 
 const styles = StyleSheet.create((theme) => ({
   group: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], minHeight: 44, paddingTop: theme.base.space[3], paddingBottom: theme.base.space[1.5], paddingHorizontal: theme.base.space[1.5], backgroundColor: 'transparent' },
+  homeGroup: { paddingTop: theme.base.space[1.5] },
+  homeLabel: { fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold },
+  homeHead: { paddingVertical: theme.base.space[1], minHeight: 44 },
+  homeTitle: { flex: 1, minWidth: 0 },
+  homeGroupLabel: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium },
+  homeTitleBottom: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.base.space[1.5] },
+  homeCounters: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.base.space[1.5], maxWidth: '100%', marginLeft: 'auto' },
+  homeMember: { paddingLeft: theme.base.space[3] },
+  homeElbow: { left: theme.base.space[1.5], width: theme.base.space[2] },
+  homeTrunk: { left: theme.base.space[1.5] },
   label: { flexShrink: 1, fontSize: theme.base.text.lg, fontWeight: theme.base.weight.bold },
   dot: { width: 7, height: 7, borderRadius: theme.base.radius.xs },
   badge: { paddingHorizontal: theme.base.space[1.5], paddingVertical: theme.base.space[0.5], borderRadius: theme.base.radius.full },

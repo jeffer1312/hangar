@@ -1221,7 +1221,7 @@ async fn vault_fill_reaches_the_app_of_another_machine_inside_the_server() {
     s.state.vault.create(&s.state.hangar_dir).await.unwrap();
     s.state.vault.add(&s.state.hangar_dir, hangar_server::vault::NewEntry { name: "gh".into(), username: Some(USER.into()),
         password: zeroize::Zeroizing::new("senha-nao-usada".into()), url: Some("https://github.com".into()), notes: None,
-        policy: hangar_server::vault::Policy::Ask }).await.unwrap();
+        policy: hangar_server::vault::Policy::Ask, raw_env: false }).await.unwrap();
     // As páginas que o `url` responde, uma por leitura; a última se repete.
     let pages = Arc::new(Mutex::new(vec!["https://github.com/login".to_owned()]));
     let shown = pages.clone();

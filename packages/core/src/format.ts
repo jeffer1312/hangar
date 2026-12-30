@@ -653,15 +653,16 @@ export function toolPhase(result: { is_error?: boolean | null } | null | undefin
 // no pacote: bash diz "Done (N lines)", read diz "N lines loaded", o resto "N lines returned".
 // Erro mostra a PRIMEIRA LINHA do erro — é a informação que importa quando falhou. Resultado vazio
 // (comando mudo) -> só "Pronto". Sem resultado (ainda rodando) -> string vazia.
+// `lite`: o texto ficou no servidor, que mandou a contagem dele.
 export function summarizeToolResult(
-  result: { result?: string | null; is_error?: boolean | null } | null | undefined,
+  result: { result?: string | null; is_error?: boolean | null; lite?: { result_lines?: number } | null } | null | undefined,
   toolName?: string | null,
 ): string {
   if (result === null || result === undefined) return '';
   const raw = (result.result ?? '').trim();
   if (result.is_error) return raw ? summarizeText(raw.split('\n')[0], TOOL_MAX) : m.formato_tool_falhou();
-  if (!raw) return m.formato_tool_pronto();
-  const n = raw.split('\n').length;
+  const n = result.lite?.result_lines ?? (raw ? raw.split('\n').length : 0);
+  if (!n) return m.formato_tool_pronto();
   const linhas = n === 1 ? m.formato_linha_1() : m.formato_linhas({ n });
   if (toolName === 'Bash' || toolName === 'BashOutput' || toolName === 'PowerShell') return `${m.formato_tool_pronto()} (${linhas})`;
   if (toolName === 'Read') return n === 1 ? m.formato_linhas_carregadas_1() : m.formato_linhas_carregadas({ n });

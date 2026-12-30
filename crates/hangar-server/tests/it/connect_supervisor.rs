@@ -142,6 +142,7 @@ pub(crate) fn pid_of(dir: &Path, name: &str) -> u32 {
     read_pid(dir, name).unwrap()
 }
 
+/// Zumbi tem o `cmdline` vazio e conta como morto. No meio do `exec` ele também vem vazio: quem acabou de nascer se espera com `until`.
 fn alive(pid: u32) -> bool {
     hangar_server::runtime::process::argv(pid).is_some_and(|argv| !argv.is_empty())
 }
@@ -595,7 +596,8 @@ async fn caddy_stops_when_the_port_is_lost_and_comes_back_with_it() {
 
     supervisor.port_opened();
     until("o Caddy não voltou com a porta", || supervisor.status().enabled).await;
-    assert_ne!(pid_of(dir, "caddy"), caddy);
+    // Não compara com o pid de antes: o Windows reaproveita o número.
+    until("o Caddy novo não ficou vivo", || alive(pid_of(dir, "caddy"))).await;
     supervisor.stop().await;
 }
 
@@ -620,7 +622,8 @@ async fn caddy_waits_for_a_new_login_after_the_tunnel_falls() {
 
     frps.refuse_login(None);
     until("o Caddy não voltou com o login", || supervisor.status().enabled).await;
-    assert_ne!(pid_of(dir, "caddy"), caddy);
+    // Não compara com o pid de antes: o Windows reaproveita o número.
+    until("o Caddy novo não ficou vivo", || alive(pid_of(dir, "caddy"))).await;
     supervisor.stop().await;
 }
 

@@ -355,6 +355,9 @@ export function projectConversation(before: ConversationProjection | null, input
       const parts = rows.slice(from, to).flatMap((r) => r.type === 'fold' ? r.parts : r.type === 'page' ? [r.ev] : []);
       const replacement = foldConversation(agruparConversa(parts, { entraNoPensamento: (name) => entraNoPensamento(input.pref, name), groupMin }), input.merge, pageOf)
         .map((r) => ({ ...r, ...(r.type === 'fold' && { summary: appendFoldSummary(undefined, r.parts, resultOf(next.results)) }), resultOf: resultOf(next.results) }));
+      // O trecho que herdou a chave de antes da parte antiga não a perde no corte.
+      const [head] = replacement;
+      if (row.type === 'fold' && head?.type === 'fold' && !replacement.some((r) => r.id === row.id)) replacement[0] = { ...head, id: row.id };
       rows.splice(from, to - from, ...replacement);
     }
     next.toolRows.clear(); next.eventRows.clear();
@@ -399,7 +402,16 @@ export function projectConversation(before: ConversationProjection | null, input
   }
   if (!append && before) {
     const old = new Map(before.rows.map((row) => [row.id, row]));
+    const taken = new Set(rows.map((row) => row.id));
+    let foldOf: Map<string, string> | undefined;
     for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      // A parte antiga emenda no começo do trecho: ele guarda a chave que tinha, e com ela o que a pessoa abriu.
+      if (row.type === 'fold' && !old.has(row.id)) {
+        foldOf ??= new Map(before.rows.flatMap((r) => (r.type === 'fold' ? r.parts.map((part) => [part.id, r.id] as const) : [])));
+        const kept = row.parts.map((part) => foldOf!.get(part.id)).find((id) => id !== undefined && !taken.has(id));
+        if (kept) { taken.add(kept); rows[i] = { ...row, id: kept }; }
+      }
       const previous = old.get(rows[i].id);
       if (previous && sameRow(rows[i], previous, next.results, before.results)) rows[i] = previous;
     }

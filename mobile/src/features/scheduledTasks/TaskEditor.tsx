@@ -125,12 +125,14 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
     if (lock.current || waitingCatalog) return;
     const schedule = kind === 'weekly' ? { kind, time, weekdays: days } as const
       : kind === 'interval' ? { kind, minutes: Number(interval) * (unit === 'hours' ? 60 : 1) } as const
-      : kind === 'webhook' ? { kind, ...webhook } as const
+      // Numa sessão que já existe todo aviso já cai na mesma conversa, e o servidor recusa o campo.
+      : kind === 'webhook' ? { kind, ...webhook, ...(target.kind === 'session' ? { continue_by: undefined } : {}) } as const
       : { kind: 'once' as const, at: task?.schedule.kind === 'once' && date === once.date && time === once.time
         ? task.schedule.at : taskDateToInstant(date, time, timezone) ?? '' };
     const input: ScheduledTaskInput = { name: name.trim(), prompt: prompt.trim(), enabled, schedule,
       ...(visibility !== 'visible' || (task?.visibility && task.visibility !== 'visible') ? { visibility } : {}),
-      target: target.kind === 'new' ? { kind: 'new', launch: known ? { ...launch, provider: known } : launch, worktree, ...(base.trim() && worktree ? { base: base.trim() } : {}) } : target };
+      target: target.kind === 'new' ? { kind: 'new', launch: known ? { ...launch, provider: known } : launch, worktree, ...(base.trim() && worktree ? { base: base.trim() } : {}),
+        ...(target.session_name ? { session_name: target.session_name } : {}) } : target };
     const invalid = validateScheduledTask(input, Date.now() + clockOffset, task);
     if (invalid) { setError(validations[invalid]()); return; }
     // O pedido da tarefa vai para o agente quando ela rodar.
@@ -204,7 +206,7 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
     </MachineGroup>}
     <MachineGroup><SettingRow icon="MessageCircle" label={m.scheduled_where()} value={target.kind === 'new' ? m.scheduled_target_new() : m.scheduled_target_session()} disabled={busy}
       actions={[{ id: 'new', title: m.scheduled_target_new() }, { id: 'session', title: m.scheduled_target_session() }]}
-      onAction={(v) => change(setTarget)(v === 'new' ? { kind: 'new', launch, worktree } : { kind: 'session', name: '' })} /></MachineGroup>
+      onAction={(v) => change(setTarget)(v !== 'new' ? { kind: 'session', name: '' } : target.kind === 'new' ? target : { kind: 'new', launch, worktree })} /></MachineGroup>
     {target.kind === 'session' ? <>
       <MachineGroup><SettingRow icon="MessageCircle" label={m.scheduled_session()} value={target.name || m.scheduled_select_session()} disabled={busy || catalogLoading || !!catalogError}
         actions={sessions.map((s) => ({ id: s.name, title: s.name }))} onAction={(name) => change(setTarget)({ kind: 'session', name })} /></MachineGroup>

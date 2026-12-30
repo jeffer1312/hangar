@@ -1,6 +1,7 @@
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { Platform } from 'react-native';
 import { useIsFocused, useLocalSearchParams, useNavigation, useRoute, useRouter } from 'expo-router';
+import type { NativeStackNavigationProp } from 'expo-router';
 import { isSubagent } from '@hangar/core';
 import { ChatBody } from '../../../../src/chat/ChatBody';
 import { useViewing } from '../../../../src/chat/useViewing';
@@ -12,6 +13,9 @@ import { useSessions } from '../../../../src/stores/sessions';
 import { useTabletPrefs } from '../../../../src/stores/tabletPrefs';
 import { READING_MAX } from '../../../../src/chat/conversationColumn';
 import { WorkingMarkPaused } from '../../../../src/ui/WorkingMark';
+import { countClosedChat } from '../../../../src/net/appMemory';
+import { chatLeaving } from '../../../../src/net/listReturn';
+import { backGestureStill, backGestureTransition } from '../../../../src/net/backGestureProbe';
 
 export default function ChatScreen() {
   const router = useRouter();
@@ -26,7 +30,19 @@ export default function ChatScreen() {
   const panelOpen = useTabletPrefs(s => s.panelOpen);
   const togglePanel = useTabletPrefs(s => s.togglePanel);
   const deepStack = useStackPosition() >= 2;
-  const navigation = useNavigation();
+  const navigation = useNavigation<NativeStackNavigationProp<Record<string, object | undefined>>>();
+  useEffect(() => navigation.addListener('beforeRemove', chatLeaving), [navigation]);
+  useEffect(() => {
+    const subs = [
+      // No gesto a conversa ainda é a rota da frente; coberta por outra tela, já não é.
+      navigation.addListener('transitionStart', ({ data }) => { if (data.closing && navigation.isFocused()) backGestureTransition('started'); }),
+      navigation.addListener('gestureCancel', () => backGestureTransition('cancelled')),
+      navigation.addListener('transitionEnd', ({ data }) => { if (data.closing) backGestureTransition('done'); }),
+    ];
+    return () => subs.forEach((off) => off());
+  }, [navigation]);
+  useEffect(() => { backGestureStill(); return backGestureStill; }, []);
+  useEffect(() => countClosedChat, []);
   const { key } = useRoute();
   const parentNow = useSessions((s) => {
     const row = s.rows.find((r) => r.serverId === serverId && r.name === name);

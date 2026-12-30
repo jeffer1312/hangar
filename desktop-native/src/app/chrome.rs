@@ -494,7 +494,7 @@ impl Elapsed {
 
 /// O que já foi feito e, mais apagados, os tokens: faltando lugar, corta sem passar do fim da linha.
 pub fn work_details(done: &str, tokens: &str) -> Div {
-    div().flex_1().min_w_0().overflow_hidden().flex().items_center().gap(px(10.)).whitespace_nowrap().text_size(px(12.5))
+    div().min_w_0().overflow_hidden().flex().items_center().gap(px(12.)).whitespace_nowrap().text_size(px(12.5))
         .when(!done.is_empty(), |el| el.child(div().flex_none().text_color(theme::muted()).child(done.to_owned())))
         .when(!tokens.is_empty(), |el| el.child(div().min_w_0().truncate().text_color(theme::faint()).child(tokens.to_owned())))
 }
@@ -1185,7 +1185,10 @@ pub fn subagents_tag(count: usize, short: bool) -> Div {
 /// A vaga da revisão na linha ou na aba: a etiqueta dos subagentes antes da revisão; nada quando não há nenhuma.
 /// `short` é a aba, estreita: a etiqueta curta e o espaço menor.
 pub fn subagents_and_review(subagents: usize, short: bool, review: Option<impl IntoElement>) -> Option<Div> {
-    let tag = (subagents > 0).then(|| subagents_tag(subagents, short));
+    let tag = (subagents > 0).then(|| if short { subagents_tag(subagents, true) } else {
+        div().flex_shrink_0().flex().items_center().gap(px(4.)).text_size(px(11.)).text_color(theme::muted())
+            .child(bot_glyph(11., theme::muted(), 0.)).child(subagents_label(subagents))
+    });
     (tag.is_some() || review.is_some())
         .then(|| div().flex_shrink_0().flex().items_center().gap(px(if short { 4. } else { 6. })).children(tag).children(review))
 }
@@ -1458,6 +1461,10 @@ pub fn no_terminal_mark(size: f32, color: Hsla) -> Svg {
 
 /// O triângulo que abre e fecha um grupo: `turn` 0 aponta para a direita, 1 para baixo.
 pub fn fold_triangle(turn: f32) -> impl IntoElement {
+    fold_triangle_colored(turn, theme::faint())
+}
+
+pub(super) fn fold_triangle_colored(turn: f32, color: Hsla) -> impl IntoElement {
     canvas(|_, _, _| {}, move |bounds, _, window, _| {
         let (sin, cos) = (turn * std::f32::consts::FRAC_PI_2).sin_cos();
         let center = bounds.center();
@@ -1467,7 +1474,7 @@ pub fn fold_triangle(turn: f32) -> impl IntoElement {
         path.line_to(at(2.5, 0.));
         path.line_to(at(-2.5, 3.5));
         path.close();
-        if let Ok(path) = path.build() { window.paint_path(path, theme::faint()); }
+        if let Ok(path) = path.build() { window.paint_path(path, color); }
     }).size(px(9.)).flex_shrink_0()
 }
 

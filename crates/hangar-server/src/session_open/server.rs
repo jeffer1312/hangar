@@ -841,6 +841,14 @@ pub async fn create(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
         response
     };
     use crate::placement::suggest::Step;
+    // A sessão de convidado abre filha pelo token do dono: vale a mesma recusa, antes de a pasta nascer.
+    let by_guest = || guest.is_some() || request.creator.as_deref().is_some_and(|creator| match read_guests(&st.accounts.env.claude_base) {
+        Ok(raw) => raw.is_some_and(|raw| raw["sessions"].get(creator).is_some()),
+        Err(_) => true,
+    });
+    if request.assistant_folder && by_guest() {
+        return done(reply(&OpenError::new(403, "erro_fora_da_pasta", "o convidado só abre sessão dentro da pasta dele")));
+    }
     // Ligação recusada não chega a escolher máquina nem a clonar; a abertura aqui confere de novo.
     let link = match super::link_plan(&request, &caller) {
         Ok(link) => link,
@@ -859,6 +867,12 @@ pub async fn create(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
             return done(message.scope(forwarded(&st, &server, &body, placement, cloned, reserve, warnings, link)).await);
         }
     };
+    if std::mem::take(&mut request.assistant_folder) {
+        request.cwd = match crate::own_assistant::session_folder(&st, request.name.as_deref().unwrap_or("")).await {
+            Ok(folder) => folder,
+            Err(error) => return done(reply(&error)),
+        };
+    }
     match message.scope(decide_detached(&st, request, caller, guest, None)).await {
         Decision::Opened(mut opened) => {
             // O nome que vale em recado e fechamento: aqui, o próprio.

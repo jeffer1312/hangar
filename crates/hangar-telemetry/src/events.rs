@@ -76,6 +76,8 @@ named_enum!(Event {
     MachineMove => "machine_move",
     ConnectLink => "connect_link",
     MemoryUse => "memory_use",
+    ListReturn => "list_return",
+    AppMemory => "app_memory",
 });
 
 named_enum!(
@@ -1028,6 +1030,15 @@ pub fn ram_band(bytes: u64) -> Code {
     Code::fixed(match bytes / G { 0..4 => "lt4g", 4..8 => "4-8g", 8..16 => "8-16g", 16..32 => "16-32g", 32..64 => "32-64g", _ => "ge64g" })
 }
 
+/// Memória que o sistema cobra do app do celular.
+pub fn app_mem_band(mb: u64) -> Code {
+    Code::fixed(match mb { 0..300 => "lt300m", 300..600 => "lt600m", 600..1000 => "lt1g", 1000..1500 => "lt1_5g", 1500..2000 => "lt2g", _ => "ge2g" })
+}
+/// Maior congelamento da tela do app numa transição.
+pub fn freeze_band(ms: u64) -> Code {
+    Code::fixed(match ms { 0..50 => "lt50ms", 50..100 => "lt100ms", 100..300 => "lt300ms", 300..700 => "lt700ms", 700..2000 => "lt2s", _ => "ge2s" })
+}
+
 /// Falha que o servidor percebe sozinho: código, evento do diário, causas possíveis e descrição fixa.
 pub struct Health { pub code: &'static str, pub event: &'static str, pub causes: &'static [&'static str], pub description: &'static str }
 
@@ -1125,7 +1136,7 @@ pub const MCP_CAUSES: &[&str] = &[
 pub const CLIENT_CODES: &[&str] = &[
     "route_timeout", "aborted", "type_error", "panic", "native_crash", "rede", "timeout", "silencio", "servidor_fechou", "abertura",
     "http_4xx", "http_5xx", "primeiro_quadro_timeout", "stream_fechado", "stream_interrompido", "json_invalido",
-    "produtor_falhou", "conexao", "sincronia", "par_attach", "page",
+    "produtor_falhou", "conexao", "sincronia", "par_attach", "page", "list_base_unknown",
     "http_2xx", "http_3xx", "http_400", "http_401", "http_403", "http_404", "http_405", "http_408", "http_409", "http_410",
     "http_413", "http_422", "http_429", "http_500", "http_501", "http_502", "http_503", "http_504",
     "js_error", "cancelled", "network", "erro", "server_parked", "server_identity_unconfirmed",
@@ -1144,7 +1155,7 @@ pub const CLIENT_CODES: &[&str] = &[
     "etapa_inventariando", "termos_prazo", "asset_failed", "asset_failed_after_retry", "media_services_reset", "recording_error",
     "row_layout_bad_json", "row_layout_save_failed", "row_layout_unreadable", "page_exception", "company_inbox_poll_failed", "campo_ilegivel",
     "ai_consent_host_missing", "ai_consent_present_timeout", "ai_consent_save_failed", "camera_permission_request_failed", "night_seen_failed",
-    "expo_push_register_failed", "main_machine_failed",
+    "expo_push_register_failed", "main_machine_failed", "app_memory_failed",
     "leftover_unreadable", "stored_files_not_relocated", "renamed_draft_unread", "ownerless_audio_unread", "pending_audio_missing",
     "pending_audio_unreadable", "pending_unreadable", "pending_not_stored", "local_copy_failed", "local_copy_not_removed", "retry_failed",
 ];
@@ -1319,6 +1330,10 @@ mod tests {
         assert_eq!(validity_band(Some(100.0), 100.0).as_str(), "expired");
         assert_eq!(validity_band(Some(1000.0), 100.0).as_str(), "lt1h");
         assert_eq!(validity_band(Some(100_000.0), 100.0).as_str(), "ok");
+        assert_eq!(app_mem_band(299).as_str(), "lt300m");
+        assert_eq!(app_mem_band(1_900).as_str(), "lt2g");
+        assert_eq!(freeze_band(650).as_str(), "lt700ms");
+        assert_eq!(freeze_band(3_000).as_str(), "ge2s");
         assert_eq!(history_band(0).as_str(), "0");
         assert_eq!(history_band(49).as_str(), "lt50");
         assert_eq!(history_band(120).as_str(), "lt200");

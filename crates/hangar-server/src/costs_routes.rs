@@ -5,7 +5,7 @@ use crate::costs::index::IndexError;
 use crate::costs::py::LocalTs;
 use crate::costs::{CacheKey, codex, report_costs, report_uso, session_cost, week};
 use crate::costs_failure::FailureReason;
-use crate::routes::{AppState, cors, gate, maybe_gzip, maybe_gzip_async, pass, refuse_without_python, route_failed};
+use crate::routes::{AppState, cors, gate, json_compressed, maybe_gzip, pass, refuse_without_python, route_failed};
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Path, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
@@ -19,18 +19,6 @@ pub(crate) fn warming(read: usize, total: usize) -> Response {
         serde_json::json!({"aquecendo":true, "lidos":read, "total":total}).to_string(),
     )
         .into_response()
-}
-
-async fn response(headers: &HeaderMap, body: Vec<u8>) -> Response {
-    let mut response = Response::new(Body::empty());
-    response.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/json"),
-    );
-    let body = maybe_gzip_async(headers, response.headers_mut(), body).await;
-    *response.body_mut() = Body::from(body);
-    cors(headers, response.headers_mut());
-    response
 }
 
 fn dimension_finite(bucket: &report_costs::DimBucket) -> bool {
@@ -153,7 +141,7 @@ async fn finish(
     result: Result<Prepared, FailureReason>,
 ) -> Response {
     match result {
-        Ok(Prepared::Body(body)) => response(request.headers(), body).await,
+        Ok(Prepared::Body(body)) => json_compressed(request.headers(), body).await,
         Ok(Prepared::Warming(read, total)) => {
             let mut result = warming(read, total);
             cors(request.headers(), result.headers_mut());

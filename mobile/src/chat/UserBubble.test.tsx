@@ -149,4 +149,16 @@ describe('recados na bolha', () => {
     expect(container.querySelector('[data-file]')).toBeNull();
     act(() => root.unmount());
   });
+
+  it('imagem embutida do histórico pede miniatura reduzida e mantém o original no visor', async () => {
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    await act(async () => root.render(createElement(UserBubble, {
+      text: 'print colado', serverId: 'route', sessionName: 'sess', eventId: 'ev-1', imageCount: 1,
+    })));
+    const thumb = container.querySelector('[data-images]')!;
+    expect(thumb.getAttribute('data-images')).toBe('http://route.test/api/sessions/sess/transcript-image/ev-1/0');
+    expect(thumb.getAttribute('data-thumbs')).toBe('http://route.test/api/sessions/sess/transcript-image/ev-1/0?w=288');
+    act(() => root.unmount());
+  });
 });

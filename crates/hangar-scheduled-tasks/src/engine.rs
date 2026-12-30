@@ -278,12 +278,14 @@ impl Engine {
                 )),
                 session: Some(previous),
                 disable: false,
+                conversation: None,
             }),
             Err(error) => Some(Outcome {
                 status: Status::Failed,
                 error: Some(format!("Não foi possível conferir a conversa anterior: {}", error.message)),
                 session: Some(previous),
                 disable: false,
+                conversation: None,
             }),
         }
     }

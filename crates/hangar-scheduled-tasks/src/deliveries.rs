@@ -6,8 +6,11 @@ use chrono::{DateTime, TimeZone, Utc};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
-use crate::webhook::{Fields, Filter, FilterValue, HIDDEN, Kept, Notice, Op, render, secret_field};
-use crate::{Error, Status, Task};
+use hangar_task_cards::TAG_PREFIX;
+
+use crate::card::{self, Shown};
+use crate::webhook::{Fields, Filter, FilterValue, HIDDEN, Kept, Notice, Op, render, render_label, render_name, render_shown, secret_field};
+use crate::{Error, Status, Target, Task};
 
 const KEPT_ROWS: i64 = 100;
 /// Quem tem só o endereço não tira da lista o que importa.
@@ -17,6 +20,8 @@ const RUNS_PER_HOUR: i64 = 10;
 /// Prazo da caixa do serviço com folga: a entrega não confirmada volta dentro dele.
 const SEALED_MEMORY: i64 = 48 * 3_600_000;
 const REPLAY_MEMORY: i64 = 7 * 24 * 3_600_000;
+/// Conversas lembradas por tarefa; além disso sai a usada há mais tempo.
+const KEPT_THREADS: i64 = 500;
 
 pub(crate) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS webhook_endpoints (
@@ -32,9 +37,12 @@ CREATE TABLE IF NOT EXISTS webhook_seen (
     task_id TEXT NOT NULL, key TEXT NOT NULL, seq INTEGER, expires_at INTEGER NOT NULL, PRIMARY KEY (task_id, key));
 CREATE INDEX IF NOT EXISTS webhook_seen_expires ON webhook_seen(expires_at);
 CREATE INDEX IF NOT EXISTS webhook_seen_seq ON webhook_seen(seq);
+CREATE TABLE IF NOT EXISTS webhook_threads (
+    task_id TEXT NOT NULL, key TEXT NOT NULL, target TEXT NOT NULL, used_at INTEGER NOT NULL, PRIMARY KEY (task_id, key));
 DELETE FROM webhook_endpoints WHERE task_id NOT IN (SELECT id FROM scheduled_tasks);
 DELETE FROM webhook_deliveries WHERE task_id NOT IN (SELECT id FROM scheduled_tasks);
 DELETE FROM webhook_seen WHERE task_id NOT IN (SELECT id FROM scheduled_tasks);
+DELETE FROM webhook_threads WHERE task_id NOT IN (SELECT id FROM scheduled_tasks);
 ";
 
 /// O endereço de uma tarefa; o token só existe aqui como hash, e o segredo, cifrado.
@@ -159,9 +167,14 @@ pub(crate) fn set_github(tx: &Transaction<'_>, task_id: &str, github: &GithubHoo
 
 /// Tudo o que é do webhook sai com a tarefa ou com a troca para outro gatilho.
 pub(crate) fn forget(tx: &Transaction<'_>, task_id: &str) -> Result<(), Error> {
-    for table in ["webhook_endpoints", "webhook_deliveries", "webhook_seen"] {
+    for table in ["webhook_endpoints", "webhook_deliveries", "webhook_seen", "webhook_threads"] {
         db(tx.execute(&format!("DELETE FROM {table} WHERE task_id=?1"), [task_id]))?;
     }
+    Ok(())
+}
+
+pub(crate) fn forget_threads(tx: &Transaction<'_>, task_id: &str) -> Result<(), Error> {
+    db(tx.execute("DELETE FROM webhook_threads WHERE task_id=?1", [task_id]))?;
     Ok(())
 }
 
@@ -408,14 +421,67 @@ pub(crate) fn note_dropped(tx: &Transaction<'_>, task_id: &str, totals: &Dropped
     Ok(true)
 }
 
-fn prompt_of(task: &Task, request: &str) -> Result<String, Error> {
-    let kept: Kept = serde_json::from_str(request).map_err(|_| Error::unavailable())?;
-    let tag = format!("aviso-{}", hangar_core::ids::random_hex(6));
-    Ok(render(&task.input.prompt, &Fields::new(&kept), &tag))
+/// O que o aviso decide numa execução.
+pub(crate) struct Filled {
+    pub prompt: String,
+    /// O `session_name` com os valores do aviso, ainda sem sanear.
+    pub session_name: Option<String>,
+    /// A chave da conversa que os avisos com o mesmo `continue_by` dividem.
+    pub thread: Option<String>,
+    pub card: Shown,
 }
 
-/// Tira o próximo da fila e devolve o número dele e o pedido montado; `None` = nada vencido.
-pub(crate) fn take(tx: &Transaction<'_>, task: &Task, now: DateTime<Utc>) -> Result<Option<(i64, String)>, Error> {
+fn filled(task: &Task, request: &str) -> Result<Filled, Error> {
+    let kept: Kept = serde_json::from_str(request).map_err(|_| Error::unavailable())?;
+    let (fields, tag) = (Fields::new(&kept), format!("{TAG_PREFIX}{}", hangar_core::ids::random_hex(6)));
+    let (session_name, thread) = match &task.input.target {
+        Target::New { session_name, .. } => {
+            let path = task.input.schedule.webhook().and_then(|trigger| trigger.continue_by.as_deref());
+            let value = path.and_then(|path| Some((path, fields.text(path).filter(|value| !value.is_empty())?)));
+            (
+                session_name.as_deref().map(|name| render_name(name, &fields)),
+                // Só o hash, como nas outras chaves; o caminho entra porque o mesmo valor noutro campo é outro assunto.
+                value.map(|(path, value)| hangar_core::ids::sha256_hex(format!("{path}\0{value}").as_bytes())),
+            )
+        }
+        Target::Session { .. } => (None, None),
+    };
+    let prompt = render(&task.input.prompt, &fields, &tag);
+    let secrets = fields.hidden_values();
+    let label = |template: &Option<String>, limit| template.as_deref().and_then(|template| card::label(&render_label(template, &fields, &secrets), limit));
+    let card = Shown {
+        text: render_shown(&task.input.prompt, &fields, &secrets),
+        step: label(&task.input.card.step, card::STEP_LIMIT),
+        title: label(&task.input.card.title, card::TITLE_LIMIT),
+        tag: prompt.contains(tag.as_str()).then_some(tag),
+    };
+    Ok(Filled { prompt, session_name, thread, card })
+}
+
+/// A conversa que atende os avisos desta chave; vínculo que esta versão não lê vale como nenhum.
+pub(crate) fn thread(tx: &Transaction<'_>, task_id: &str, key: &str) -> Result<Option<Target>, Error> {
+    let target: Option<String> = db(tx
+        .query_row("SELECT target FROM webhook_threads WHERE task_id=?1 AND key=?2", [task_id, key], |row| row.get(0))
+        .optional())?;
+    Ok(target.and_then(|target| serde_json::from_str(&target).ok()).filter(|target| matches!(target, Target::Session { .. })))
+}
+
+pub(crate) fn keep_thread(tx: &Transaction<'_>, task_id: &str, key: &str, target: &Target, now: DateTime<Utc>) -> Result<(), Error> {
+    let target = serde_json::to_string(target).map_err(|_| Error::unavailable())?;
+    db(tx.execute(
+        "INSERT OR REPLACE INTO webhook_threads(task_id, key, target, used_at) VALUES(?1, ?2, ?3, ?4)",
+        params![task_id, key, target, now.timestamp_millis()],
+    ))?;
+    db(tx.execute(
+        "DELETE FROM webhook_threads WHERE task_id=?1 AND key NOT IN
+         (SELECT key FROM webhook_threads WHERE task_id=?1 ORDER BY used_at DESC, rowid DESC LIMIT ?2)",
+        params![task_id, KEPT_THREADS],
+    ))?;
+    Ok(())
+}
+
+/// Tira o próximo da fila e devolve o número dele e o que ele preenche; `None` = nada vencido.
+pub(crate) fn take(tx: &Transaction<'_>, task: &Task, now: DateTime<Utc>) -> Result<Option<(i64, Filled)>, Error> {
     let now = now.timestamp_millis();
     let row: Option<(i64, String)> = db(tx
         .query_row(
@@ -426,11 +492,11 @@ pub(crate) fn take(tx: &Transaction<'_>, task: &Task, now: DateTime<Utc>) -> Res
         .optional())?;
     let Some((seq, request)) = row else { return Ok(None) };
     db(tx.execute("UPDATE webhook_deliveries SET outcome='dispatching', run_at=?2 WHERE seq=?1", [seq, now]))?;
-    Ok(Some((seq, prompt_of(task, &request)?)))
+    Ok(Some((seq, filled(task, &request)?)))
 }
 
-/// O pedido do "Executar agora": o último aviso aceito, sem mexer na fila.
-pub(crate) fn latest(tx: &Transaction<'_>, task: &Task, now: DateTime<Utc>) -> Result<String, Error> {
+/// O do "Executar agora": o último aviso aceito, sem mexer na fila.
+pub(crate) fn latest(tx: &Transaction<'_>, task: &Task, now: DateTime<Utc>) -> Result<Filled, Error> {
     let request: Option<String> = db(tx
         .query_row(
             "SELECT request FROM webhook_deliveries WHERE task_id=?1 AND request IS NOT NULL AND received_at>=?2 ORDER BY seq DESC LIMIT 1",
@@ -438,7 +504,7 @@ pub(crate) fn latest(tx: &Transaction<'_>, task: &Task, now: DateTime<Utc>) -> R
             |row| row.get(0),
         )
         .optional())?;
-    prompt_of(task, &request.ok_or_else(|| Error {
+    filled(task, &request.ok_or_else(|| Error {
         status: 409,
         code: "scheduled_webhook_no_delivery",
         message: "Esta tarefa não aceitou nenhum aviso nos últimos 7 dias para executar.".into(),
@@ -452,6 +518,13 @@ pub(crate) fn retries(connection: &Connection, seq: i64) -> Result<u32, Error> {
 /// O aviso volta à fila para a nova tentativa.
 pub(crate) fn retry(tx: &Transaction<'_>, seq: i64, at: DateTime<Utc>) -> Result<(), Error> {
     db(tx.execute("UPDATE webhook_deliveries SET outcome='waiting', retries=retries+1, due_at=?2 WHERE seq=?1", [seq, at.timestamp_millis()]))?;
+    Ok(())
+}
+
+/// O aviso volta à fila sem ter sido tentado: não gasta tentativa nem o teto por hora. A janela de juntar já fechou: sem a
+/// chave, o aviso seguinte não troca o conteúdo deste.
+pub(crate) fn defer(tx: &Transaction<'_>, seq: i64, at: DateTime<Utc>) -> Result<(), Error> {
+    db(tx.execute("UPDATE webhook_deliveries SET outcome='waiting', run_at=NULL, coalesce_key=NULL, due_at=?2 WHERE seq=?1", [seq, at.timestamp_millis()]))?;
     Ok(())
 }
 
@@ -469,8 +542,9 @@ fn drop_requests(tx: &Transaction<'_>, task_id: &str) -> Result<(), Error> {
 pub(crate) fn settle(tx: &Transaction<'_>, task_id: &str, seq: i64, status: Status, error: Option<&str>, session: Option<&str>) -> Result<(), Error> {
     let outcome = match status {
         Status::Sent => "sent",
-        Status::Failed | Status::Skipped => "failed",
-        Status::Uncertain | Status::Never | Status::Dispatching => "uncertain",
+        Status::Failed => "failed",
+        // O adiado volta à fila antes daqui.
+        Status::Uncertain | Status::Skipped | Status::Never | Status::Dispatching => "uncertain",
     };
     db(tx.execute("UPDATE webhook_deliveries SET outcome=?2, detail=?3, session=?4 WHERE seq=?1", params![seq, outcome, error, session]))?;
     drop_requests(tx, task_id)?;
@@ -510,4 +584,27 @@ pub(crate) fn list(connection: &Connection, task_id: &str) -> Result<Vec<Deliver
         })
     }))?;
     db(rows.collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_recent_conversations_stay_linked() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch("CREATE TABLE scheduled_tasks (id TEXT PRIMARY KEY);").unwrap();
+        connection.execute_batch(SCHEMA).unwrap();
+        let tx = connection.transaction().unwrap();
+        let target = Target::Session { name: "video".into(), session_key: Some("k".into()), conversation: None };
+        for n in 0..=KEPT_THREADS {
+            keep_thread(&tx, "t1", &n.to_string(), &target, instant(n).unwrap()).unwrap();
+        }
+        assert_eq!(thread(&tx, "t1", "0").unwrap(), None, "sai a usada há mais tempo");
+        assert_eq!(thread(&tx, "t1", "1").unwrap(), Some(target.clone()));
+        keep_thread(&tx, "t1", "1", &target, instant(KEPT_THREADS + 1).unwrap()).unwrap();
+        keep_thread(&tx, "t1", "nova", &target, instant(KEPT_THREADS + 2).unwrap()).unwrap();
+        assert_eq!(thread(&tx, "t1", "1").unwrap(), Some(target), "seguir a conversa renova a vez dela");
+        assert_eq!(thread(&tx, "t1", "2").unwrap(), None);
+    }
 }

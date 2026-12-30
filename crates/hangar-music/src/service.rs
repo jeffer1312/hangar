@@ -26,6 +26,9 @@ pub struct MusicService {
     /// Reprodução de cada player na última leitura que deu certo; `None` antes da primeira, para a
     /// subida com algo tocando não soltar a escolha manual guardada.
     seen: Mutex<Option<HashMap<PlayerId, Seen>>>,
+    /// Uma leitura por vez: a que começou antes e terminou depois daria por parado quem já tocava, e a volta
+    /// dele soltaria a escolha manual.
+    reading: tokio::sync::Mutex<()>,
     /// Um comando por vez: clique duplo, agente e dono juntos não se cruzam no mesmo app.
     turn: tokio::sync::Mutex<()>,
     /// Acorda o produtor depois de um comando ou da troca do player, sem esperar a cadência.
@@ -59,6 +62,7 @@ impl MusicService {
             config: tokio::sync::Mutex::new(None),
             last: Mutex::new(None),
             seen: Mutex::new(None),
+            reading: tokio::sync::Mutex::new(()),
             turn: tokio::sync::Mutex::new(()),
             wake: Notify::new(),
             art: Mutex::new(None),
@@ -118,6 +122,7 @@ impl MusicService {
             let empty = MusicState { active: None, players: Vec::new(), at_ms: self.clock.now_ms() };
             return Ok(Arc::new(empty));
         };
+        let _reading = self.reading.lock().await;
         let players = system.list().await?;
         let state = Arc::new(self.settle(players).await?);
         *lock(&self.last) = Some(state.clone());

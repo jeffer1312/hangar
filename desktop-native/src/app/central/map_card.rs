@@ -33,7 +33,7 @@ impl Hangar {
             Ok(None) => note(tr("memory_map_empty")),
             Ok(Some((_, None))) => note(tr("loading")),
             Ok(Some((place, Some(graph)))) => {
-                let counts = format!("{} · {}", place.name(), counts_line(&place, graph.links.len()));
+                let counts = counts_line(&place, graph.links.len());
                 let look = MapLook { graph, paused: appearance::get().central_motion_paused, hangar: cx.entity().downgrade() };
                 div()
                     .flex_1()
@@ -41,6 +41,9 @@ impl Hangar {
                     .flex()
                     .flex_col()
                     .gap(px(8.))
+                    .child(div().flex().flex_wrap().justify_between().items_center().gap(px(8.))
+                        .child(div().min_w_0().truncate().text_xs().font_weight(FontWeight::MEDIUM).child(place.name()))
+                        .child(div().font_family(theme::MONO).text_size(px(11.)).text_color(theme::muted()).child(counts)))
                     .child(
                         div()
                             .id("central-memory-map-preview")
@@ -50,17 +53,6 @@ impl Hangar {
                             .rounded(px(6.))
                             .hover(|s| s.bg(theme::hover()))
                             .child(div().absolute().inset_0().child(self.memory_map_slot("central-memory-map", look))),
-                    )
-                    .child(
-                        div()
-                            .pt(px(6.))
-                            .border_t_1()
-                            .border_color(theme::border())
-                            .truncate()
-                            .font_family(theme::MONO)
-                            .text_size(px(10.5))
-                            .text_color(theme::muted())
-                            .child(counts),
                     )
             }
         };

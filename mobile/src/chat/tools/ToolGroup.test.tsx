@@ -7,7 +7,7 @@ import type { ChatEvent } from '@hangar/core';
 import { projectConversation, type ProjectionInput } from '../conversationProjection';
 import { ToolGroup } from './ToolGroup';
 import { ToolCard } from './ToolCard';
-import { WorkDetailContext, workKey, type WorkDetail } from './workDetail';
+import { CallLoadContext, WorkDetailContext, workKey, type CallLoads, type WorkDetail } from './workDetail';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 vi.mock('react-native', async (original) => {
@@ -167,6 +167,65 @@ it('Terminal desenha só o começo de uma linha gigante, no diff e na saída', (
   }
 });
 
+const numbered = (count: number) => Array.from({ length: count }, (_, i) => `line-${i + 1}`);
+// Cada par é a mesma chamada: inteira, e como a cauda cortada a manda.
+const ran: ChatEvent = { id: 'c', kind: 'tool_use', tool_use_id: 'c', tool_name: 'Bash', tool_input: { command: 'npm run build' } };
+const output: ChatEvent = { id: 'r', kind: 'tool_result', tool_use_id: 'c', result: numbered(90).join('\n') };
+const wholeRun: [ChatEvent, ChatEvent] = [ran, output];
+const cutRun: [ChatEvent, ChatEvent] = [ran, { ...output, result: null, lite: { result_lines: 90 } }];
+const edited: ChatEvent = { ...ran, tool_name: 'Edit', tool_input: { file_path: '/src/app.ts', old_string: 'old text', new_string: 'new' } };
+const patched: ChatEvent = { ...output, result: 'ok', patch: [{ old_start: 1, new_start: 1, lines: numbered(60).map((line) => `+${line}`) }] };
+const cutEdit: ChatEvent = { ...edited, tool_input: { ...edited.tool_input, old_string: 'old' }, lite: {} };
+
+function terminalCall() {
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const load = vi.fn(), onExpand = vi.fn();
+  return { container, load, onExpand, close: () => act(() => root.unmount()),
+    show: ([use, result]: [ChatEvent, ChatEvent], loads: CallLoads = {}) => act(() => root.render(createElement(CallLoadContext.Provider, { value: { loads, load } },
+      createElement(ToolCard, { use, result, look: 'terminal', onPress: vi.fn(), onExpand })))),
+    toggle: () => act(() => container.querySelector('button')!.click()),
+    retry: () => [...container.querySelectorAll('button')].find((b) => b.textContent === m.mobile_work_failed()) };
+}
+
+it('Terminal busca a chamada cortada ao abrir, mostra a falha e o conteúdo que chega', () => {
+  const { container, load, onExpand, close, show, toggle, retry } = terminalCall();
+  try {
+    show(wholeRun);
+    const closed = container.textContent;
+    show(cutRun);
+    expect(container.textContent).toBe(closed);
+    expect(load).not.toHaveBeenCalled();
+    toggle();
+    expect(load).toHaveBeenCalledExactlyOnceWith(ran);
+    show(cutRun, { c: 'loading' });
+    expect(retry()).toBeUndefined();
+    show(cutRun, { c: 'failed' });
+    expect(load).toHaveBeenCalledTimes(1);
+    act(() => retry()!.click());
+    expect(load).toHaveBeenCalledTimes(2);
+    onExpand.mockClear();
+    show(wholeRun);
+    expect(retry()).toBeUndefined();
+    expect(container.textContent).toContain('line-90');
+    expect(onExpand, 'o conteúdo que chega segura a lista de novo').toHaveBeenCalledTimes(1);
+  } finally { close(); }
+});
+
+it('Terminal abre a diferença de uma edição cortada sem pedir nada', () => {
+  const { container, load, close, show, toggle } = terminalCall();
+  try {
+    show([edited, patched]);
+    const closed = container.textContent;
+    show([cutEdit, patched]);
+    expect(container.textContent).toBe(closed);
+    expect(closed).not.toContain('line-60');
+    toggle();
+    expect(container.textContent).toContain('line-60');
+    expect(load).not.toHaveBeenCalled();
+  } finally { close(); }
+});
+
 it('Terminal mantém expostas as ferramentas dentro de um pensamento', () => {
   const container = document.createElement('div');
   const root = createRoot(container);
@@ -189,7 +248,10 @@ it('avisa antes de expandir o grupo real, mas não ao recolher', () => {
   try {
     act(() => root.render(createElement(ToolGroup, { parts, resultOf: () => null, onAbrir: () => {}, onExpand })));
     const head = container.querySelector('button')!;
+    const inset = head.style.marginLeft;
+    expect(parseFloat(head.style.minHeight)).toBeGreaterThanOrEqual(44);
     act(() => head.click());
+    expect(head.style.marginLeft).toBe(inset);
     expect(onExpand).toHaveBeenCalledTimes(1);
     expect(container.textContent).toContain('first-thought');
     act(() => head.click());

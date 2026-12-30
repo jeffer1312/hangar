@@ -5,7 +5,7 @@ mod asks;
 mod engine;
 mod finish;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -34,7 +34,15 @@ const DIARY: &str = "session.night";
 #[derive(Default)]
 pub struct Mode {
     asks: Mutex<HashMap<String, asks::Ask>>,
-    wrote: Mutex<HashSet<String>>,
+    wrote: Mutex<HashMap<String, f64>>,
+    /// A última resposta do modo a cada sessão, até a seguinte.
+    batches: Mutex<HashMap<String, asks::Batch>>,
+    /// A última resposta lida de cada sessão.
+    read: Mutex<HashMap<String, asks::Read>>,
+    /// Quantas vezes cada sessão parada já foi cobrada, e em que resposta.
+    nudged: Mutex<HashMap<String, (u8, f64)>>,
+    /// Quando saiu a última cobrança, de qualquer sessão.
+    nudged_at: Mutex<f64>,
     /// Quantas vezes cada sessão já ouviu "decida você" nesta noite.
     decided: Mutex<HashMap<String, u8>>,
     /// A noite a que `decided` pertence; outra (ou nenhuma, na subida) manda refazê-lo pelo diário.
@@ -137,7 +145,7 @@ async fn release(st: &Arc<AppState>) {
 
 /// O que acompanha a mensagem de quem não tem hook de contexto: a regra e, uma vez, o fim dela.
 pub(crate) async fn rule_for(home: &Path, key: &str, name: &str, provider: &str, text: &str) -> Option<String> {
-    if !matches!(provider, "kimi" | "pi" | "omp") || text.trim_start().starts_with('/') { return None; }
+    if !matches!(provider, "kimi" | "pi" | "omp") || text.trim_start().starts_with('/') || hangar_night::is_rule(text) { return None; }
     let (home, key, name) = (home.to_owned(), key.to_owned(), name.to_owned());
     tokio::task::spawn_blocking(move || hangar_night::notice(&home, Some(&key), Some(&name), wall_now())).await.ok().flatten()
 }
@@ -150,7 +158,7 @@ pub(crate) async fn told(home: &Path, key: &str) {
 
 /// O dono escreveu nesta sessão com o modo ligado: a pergunta dela passa a esperar mais.
 pub(crate) fn owner_wrote(st: &AppState, name: &str, text: &str) {
-    if !crate::session_write::input::is_relay(text) && !hangar_night::is_answer(text) { lock(&st.night.wrote).insert(name.to_owned()); }
+    if !crate::session_write::input::is_relay(text) && !hangar_night::is_answer(text) { lock(&st.night.wrote).insert(name.to_owned(), wall_now()); }
 }
 
 /// Recusa da ação que só o dono libera, com a linha no diário da noite. `None`: a sessão não está no modo.
@@ -193,7 +201,6 @@ pub(crate) fn owner_only_tool(name: &str, args: &serde_json::Map<String, Value>)
         "whatsapp_draft" | "org_pair_request" => "message",
         "webhooks" if !matches!(args.get("action").and_then(Value::as_str), Some("list" | "requests" | "pause")) => "message",
         "request_secret" | "vault_exec" | "vault_file" | "vault_fill" => "vault",
-        "browser_open" => "window",
         "continue_on_machine" => "restart",
         _ => return None,
     })
@@ -338,6 +345,9 @@ async fn start(st: &Arc<AppState>, wanted: NightStart) -> Response {
         lock(&st.night.asks).clear();
         lock(&st.night.wrote).clear();
         lock(&st.night.decided).clear();
+        lock(&st.night.batches).clear();
+        lock(&st.night.read).clear();
+        lock(&st.night.nudged).clear();
         *lock(&st.night.following) = Some(night.id.clone());
         let busy: Vec<(String, String, bool)> = rows.iter().filter(|(_, row)| row.state == "working" && row.linked_by.is_none() && row.orq_arbiter.is_none())
             .map(|(key, row)| (key, row, night.of(key, &row.name))).filter(|(_, _, m)| !m.excluded)
@@ -692,6 +702,6 @@ mod tests {
         assert_eq!(owner_only_tool("webhooks", &args(json!({"action": "list"}))), None);
         assert_eq!(owner_only_tool("webhooks", &args(json!({"action": "create"}))), Some("message"));
         assert_eq!(owner_only_tool("request_secret", &args(json!({}))), Some("vault"));
-        assert_eq!(owner_only_tool("html_render", &args(json!({}))), None);
+        for free in ["html_render", "browser_open"] { assert_eq!(owner_only_tool(free, &args(json!({}))), None, "{free}"); }
     }
 }

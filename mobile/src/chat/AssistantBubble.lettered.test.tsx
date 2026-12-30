@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { act, createElement, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
+import type { MarkdownStyle } from 'react-native-enriched-markdown';
 import { afterEach, expect, it, vi } from 'vitest';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -8,7 +9,10 @@ import * as m from '@hangar/core/src/paraglide/messages';
 
 const picked = vi.hoisted(() => vi.fn());
 vi.mock('./pickLetter', () => ({ pickLetter: picked }));
-vi.mock('react-native-enriched-markdown', () => ({ EnrichedMarkdownText: ({ markdown }: { markdown: string }) => createElement('article', null, markdown) }));
+vi.mock('react-native-enriched-markdown', () => ({
+  EnrichedMarkdownText: ({ markdown, markdownStyle }: { markdown: string; markdownStyle: MarkdownStyle }) =>
+    createElement('article', { 'data-spacing': markdownStyle.list?.itemSpacing, 'data-margin': markdownStyle.paragraph?.marginBottom }, markdown),
+}));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('../stores/servers', () => ({ useServers: () => null }));
 vi.mock('../stores/aparencia', () => ({ useAparencia: () => false }));
@@ -36,6 +40,7 @@ vi.mock('react-native', async (original) => {
 });
 
 const { AssistantBubble } = await import('./AssistantBubble');
+const { PreviewBubble } = await import('./PreviewBubble');
 const { useLetteredPicks } = await import('../stores/letteredPicks');
 const { useComposerSend } = await import('./composerSend');
 
@@ -50,6 +55,26 @@ function render(lettered: boolean) {
   unmount = () => act(() => root.unmount());
   return container;
 }
+
+it('mantém a lista inteira e com o mesmo espaçamento da prévia à resposta, só na conversa', () => {
+  const text = 'Resumo\n\n- Um\n- Dois\n\nFim.';
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  for (const bubble of [
+    createElement(PreviewBubble, { text, md: true, streaming: false }),
+    createElement(AssistantBubble, { text, sessionName: 'n', serverId: 's', eventId: 'm1' }),
+  ]) {
+    act(() => root.render(bubble));
+    const articles = container.querySelectorAll('article');
+    expect(articles).toHaveLength(1);
+    expect(articles[0].textContent).toBe(text);
+    expect(articles[0].dataset.spacing).toBe('8');
+    expect(articles[0].dataset.margin).toBe('12');
+  }
+  act(() => root.render(createElement(AssistantBubble, { text, serverId: 's' })));
+  expect(container.querySelector('article')!.dataset.spacing).toBeUndefined();
+});
 
 it('cada pergunta ganha as letras logo abaixo dela, e o resto da resposta continua inteiro', () => {
   const container = render(true);

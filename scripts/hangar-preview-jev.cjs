@@ -184,7 +184,7 @@ function chaveAlvo() {
 // --- cliente do servidor local (Task 5) ---
 const MSG_SHELL_FORA = externo
   ? 'erro: --cdp roda dentro do app desktop do Hangar, e ele nao esta aberto nesta maquina (ou esta reiniciando): abra o app e repita'
-  : 'o app desktop do Hangar nao esta rodando nesta maquina. Se ele estava reiniciando (atualizacao), tente uma vez daqui a 15 s; falhou de novo, repetir nao adianta: avise o usuario que ele precisa abrir o app e siga sem o navegador embutido (o agent-browser serve)';
+  : 'o app desktop do Hangar nao esta rodando nesta maquina. Se ele estava reiniciando (atualizacao), tente uma vez daqui a 15 s; falhou de novo, repetir nao adianta: avise o usuario que ele precisa abrir o app e siga sem o navegador embutido (agent-browser so se ele autorizar)';
 
 // O pid do `_srv.json` sabidamente sem processo, a mesma regra do MCP (`dead_pid` em crates/hangar-nav-client): sem pid, ou sem
 // resposta clara do sistema, não decide. Decidir "morto" sem pid mandaria o verbo ao app de outra máquina.
@@ -276,7 +276,7 @@ async function callServer(nome, verbo, cmdArgs, aba = flags.aba, sair = erro) {
   if (r.status === 409 && detalhe.code === 'browser_host_none') {
     return sair(localApp()
       ? 'a sessão foi usada por último no app desktop de outra máquina, e ele não está mais ligado: abra a sessão no app desktop que você está usando e repita'
-      : 'o app desktop não está aberto nesta máquina e nenhum app de outra máquina está com esta sessão aberta. Repetir não adianta: avise o usuário uma vez que ele precisa abrir a sessão no app desktop; até lá, siga sem o navegador embutido (o agent-browser serve)');
+      : 'o app desktop não está aberto nesta máquina e nenhum app de outra máquina está com esta sessão aberta. Repetir não adianta: avise o usuário uma vez que ele precisa abrir a sessão no app desktop; até lá, siga sem o navegador embutido (agent-browser só se ele autorizar)');
   }
   if (r.status === 403 && detalhe.code === 'browser_host_not_allowed') return sair('o app desktop recusou usar o navegador dele');
   return sair(detalhe.msg ? semToken(detalhe.msg) : `o servidor recusou: ${r.status} ${semToken(texto)}`);

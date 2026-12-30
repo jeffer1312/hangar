@@ -143,7 +143,7 @@ export function ActivityPanel({ serverId, name, focused, openAgent: requestedAge
     subRequest.current = request;
     const subGeneration = ++genSubs.current;
     try {
-      const subs = await readActivity(getSubagents(name, server));
+      const subs = await readActivity(() => getSubagents(name, server));
       if (generation !== genList.current || subGeneration !== genSubs.current) return;
       // A leitura periódica quase sempre traz o mesmo: sem troca, nada se redesenha.
       setList((current) => (!current.subLoading && !current.subError && JSON.stringify(current.subs) === JSON.stringify(subs) ? current
@@ -169,7 +169,7 @@ export function ActivityPanel({ serverId, name, focused, openAgent: requestedAge
     if (workflowRequest.current === generation) return subRefresh;
     workflowRequest.current = generation;
     await Promise.all([
-      readActivity(getWorkflows(name, server)).then(
+      readActivity(() => getWorkflows(name, server)).then(
         (workflows) => {
           if (generation === genList.current) setList((current) => ({ ...current, workflows, workflowLoading: false, workflowError: '' }));
         },
@@ -436,7 +436,7 @@ export function ActivityPanel({ serverId, name, focused, openAgent: requestedAge
     setWfLoading(true);
     setWfError('');
     try {
-      const d = await readActivity(getWorkflow(name, rid, server));
+      const d = await readActivity(() => getWorkflow(name, rid, server));
       if (g !== genWf.current) return;
       setDetail(d);
     } catch (error) {
@@ -457,7 +457,7 @@ export function ActivityPanel({ serverId, name, focused, openAgent: requestedAge
     setAgentLoading(true);
     setAgentError('');
     try {
-      const d = await readActivity(getWorkflowAgent(name, runId, agentId, server));
+      const d = await readActivity(() => getWorkflowAgent(name, runId, agentId, server));
       if (g !== genAgent.current) return;
       setAgentDetail(d);
     } catch (error) {

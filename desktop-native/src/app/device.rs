@@ -385,7 +385,7 @@ impl Hangar {
             Page::Worktrees => self.worktree_settings_opened(cx),
             Page::Placement => self.placement_opened(cx),
             Page::Sessions => self.auto_hide_opened(cx),
-            Page::Assistant => self.assistant_page_opened(cx),
+            Page::Assistant => { self.own_options_opened(); self.assistant_page_opened(cx); }
             Page::Memory => self.memory_page_opened(),
             Page::Bench => self.bench_page_opened(cx),
             Page::Updates => self.updates_opened(cx),

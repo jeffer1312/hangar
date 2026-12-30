@@ -190,6 +190,13 @@ async fn a_download_that_fails_ends_in_failed_with_its_code() {
     let read = connect_state(&machine).await;
     assert_eq!(read["stage"], json!({"step": "failed", "code": "connect_download_failed", "at": "downloading_caddy"}), "{read}");
     assert_eq!(machine.supervisor.reached(), Some(ConnectStep::DownloadingCaddy));
+    assert!(read["error"].is_string(), "{read}");
+
+    let (status, body) = retry(&machine).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["stage"], json!({"step": "downloading_caddy"}), "{body}");
+    assert_eq!(body["error"], Value::Null, "a resposta não leva o erro da tentativa anterior");
+    machine.supervisor.stop().await;
 }
 
 #[tokio::test]
@@ -252,14 +259,20 @@ async fn retry_starts_again_from_the_download_and_keeps_the_saved_link() {
     let mut stages = machine.supervisor.stages();
     assert_eq!(link(&machine, address).await.0, 200);
     until_stage(&mut stages, "o Caddy não subiu", |stage| stage.step == ConnectStep::Certificate).await;
+    // A tentativa anterior acaba em falha, um passo que a nova nunca mostra: o prazo do certificado corre com o relógio parado.
+    tokio::time::pause();
+    let failed = tokio::time::timeout(Duration::from_secs(600), stages.wait_for(|stage| stage.as_ref().is_some_and(|s| s.step == ConnectStep::Failed))).await;
+    failed.expect("o prazo do certificado não estourou").unwrap();
+    tokio::time::resume();
     certificate(dir);
     let saved = std::fs::read(dir.join("connect.json")).unwrap();
 
     let (status, body) = retry(&machine).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["host"], json!(HOST));
-    // Sem pacote a baixar, o download passa num instante e o `watch` guarda só o último passo: daqui só o fim é esperado.
-    assert_eq!(body["stage"], json!({"step": "downloading_caddy"}), "a resposta traz o passo desta tentativa, não o da anterior");
+    // Sem pacote a baixar, o download passa num instante: a resposta pode já trazer um passo seguinte, nunca o fim da anterior.
+    assert!(body["stage"]["step"].is_string(), "{body}");
+    assert_ne!(body["stage"]["step"], json!("failed"), "a resposta traz o passo desta tentativa, não o da anterior");
     until_stage(&mut stages, "a nova tentativa não chegou ao fim", |stage| stage.step == ConnectStep::Ready).await;
     assert_eq!(std::fs::read(dir.join("connect.json")).unwrap(), saved, "a ligação gravada ficou como estava");
     assert!(dir.join("caddy/certificates/acme-v02.api.letsencrypt.org-directory").join(HOST).join(format!("{HOST}.crt")).is_file(),

@@ -30,7 +30,8 @@ export function WebhookFields({ value, onChange, disabled, capability }: {
         onAction={(id) => { if (id !== value.source) replace(id === 'github' ? ciFailedTrigger() : otherTrigger()); }} />
       {github ? <SettingRow icon="Bell" label={m.scheduled_webhook_notice()} value={isCiFailed(value) ? m.scheduled_webhook_ci() : m.scheduled_webhook_custom()} disabled={disabled}
         actions={[{ id: 'ci', title: m.scheduled_webhook_ci(), state: checked(isCiFailed(value)) }, { id: 'custom', title: m.scheduled_webhook_custom(), state: checked(!isCiFailed(value)) }]}
-        onAction={(id) => { if (id === 'ci') replace(ciFailedTrigger()); else setOpen(true); }} /> : null}
+        // A tela não mostra o `continue_by`: escolher o aviso pronto de novo não o apaga.
+        onAction={(id) => { if (id === 'ci') replace({ ...ciFailedTrigger(), ...(value.continue_by ? { continue_by: value.continue_by } : {}) }); else setOpen(true); }} /> : null}
       <MachineRow title={m.scheduled_webhook_only_when()} value={conditionsText(value.filters.length)} expanded={open} disabled={disabled} onPress={() => setOpen(!open)} />
       {open ? <>
         {value.filters.map((filter, i) => {

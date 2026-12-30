@@ -96,7 +96,7 @@ function SubagentConversation({ server, sessionName, agentId, paiRodando = null,
     async function tick() {
       const myGen = ++gen;
       try {
-        const d = await readActivity(getSubagent(sessionName, agentId, limit, server));
+        const d = await readActivity(() => getSubagent(sessionName, agentId, limit, server));
         if (!active || myGen !== gen) return;
         if (!d.ilegivel && d.events === undefined) {
           setDetail(previous => ({ ...d, events: previous?.events }));

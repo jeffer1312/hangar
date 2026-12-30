@@ -155,7 +155,7 @@ pub(in crate::app) fn toggle_tri(id: SharedString, state: Option<bool>, disabled
 }
 
 /// O segmento pequeno (API/Assinatura, Todos/Ligados/Desligados do Sonho).
-pub(in crate::app) fn seg(options: Vec<AnyElement>) -> Div {
+pub(crate) fn seg(options: Vec<AnyElement>) -> Div {
     div().flex().flex_shrink_0().gap(px(2.)).p(px(2.)).rounded(px(9.)).bg(theme::page_backdrop()).border_1().border_color(theme::settings_card_border())
         .children(options)
 }

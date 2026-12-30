@@ -78,7 +78,7 @@ export function SessionDescriptionAnimation({ width }: { width: number }) {
     {/* Altura da linha reservada: o cabeçalho não pula quando a descrição entra. */}
     <View style={styles.descriptionRow}>
       {frame.saved ? <Animated.View entering={enter}>
-        <SessionDescriptionLine text={demo} />
+        <SessionDescriptionLine text={demo} phone />
       </Animated.View> : null}
     </View>
     {/* Altura reservada para a folha: o cartão não muda de tamanho entre os passos. */}
@@ -122,10 +122,9 @@ const styles = StyleSheet.create(theme => ({
   name: { flex: 1, minWidth: 0, fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold },
   more: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', borderRadius: theme.base.radius.md },
   pressed: { backgroundColor: theme.tokens.bg.hover },
-  // Na coluna do nome: recuo + avatar + vão.
   descriptionRow: {
-    minHeight: 24 + theme.base.space[1], justifyContent: 'center',
-    paddingLeft: theme.base.space[3] + 30 + theme.base.space[2], paddingRight: theme.base.space[2], paddingBottom: theme.base.space[1],
+    minHeight: theme.type.meta.lineHeight * 2 + theme.base.space[1], justifyContent: 'center',
+    paddingHorizontal: theme.base.space[4], paddingBottom: theme.base.space[1],
     borderBottomWidth: 1, borderBottomColor: theme.tokens.border.subtle,
   },
   sheetArea: { minHeight: 168, justifyContent: 'flex-end', padding: theme.base.space[2] },

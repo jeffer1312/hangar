@@ -74,7 +74,11 @@ async fn round(st: &Arc<AppState>, list: &mut Option<InternalSubscription>) -> b
     turn.sort_by_key(|(_, row)| depth(row, &rows));
     for (key, row) in turn {
         let held = parent_reads(row, &rows, &answered);
-        if follow(st, &night, key, row, held).await { answered.insert(row.name.as_str()); }
+        let read = asks::note_left(st, &night, key, row).await;
+        if follow(st, &night, key, row, held).await { answered.insert(row.name.as_str()); continue; }
+        // A mãe que espera uma filha trabalhando não está parada.
+        let waits = rows.iter().any(|(_, child)| child.state == "working" && child.linked_by.as_ref() == Some(&row.name));
+        if read.is_some_and(|read| !read.closed) && !waits { asks::nudge(st, &night, key, row).await; }
     }
     true
 }
@@ -139,15 +143,15 @@ async fn follow(st: &Arc<AppState>, night: &Night, key: &str, row: &SessionRow, 
             Ask { id, since: wall_now(), wait: 0.0, tries: 0, settled: false, answered: false, held, recommended: asks::has_recommended(&what, reply.as_deref()), what }
         }
     };
-    ask.wait = asks::wait_of(row, super::lock(&st.night.wrote).contains(&row.name));
+    ask.wait = asks::wait_of(row, super::lock(&st.night.wrote).contains_key(&row.name));
     ask.held = held;
     if ask.due(wall_now()) {
         let tired = !ask.recommended && super::lock(&st.night.decided).get(key).is_some_and(|n| *n >= MAX_DECIDES);
         let refused = if tired || matches!(ask.what, What::Owner(_)) { true } else {
             match asks::answer(st, night, key, row, &ask).await {
-                Ok(()) => {
+                Ok(went) => {
                     if !ask.recommended { *super::lock(&st.night.decided).entry(key.to_owned()).or_default() += 1; }
-                    (ask.settled, ask.answered, sent) = (true, true, true);
+                    (ask.settled, ask.answered, sent) = (true, true, went);
                     false
                 }
                 Err(code) => {

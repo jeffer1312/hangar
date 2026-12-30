@@ -48,7 +48,8 @@ function stepLine({ kind, event, phase }: Pick<SubagentStep, 'kind' | 'event' | 
   if (kind === 'speech') return said(firstSentence(text, LINE_MAX));
   if (kind === 'notice') return { before: isNoticeLine(event) ? noticeTitle(event) : noticePhrase(event), target: '', after: '', tool: '', more: false };
   if (kind === 'message') {
-    const attached = !!event.image_count || !!parseImageMessage(text);
+    // O cartão da tarefa só aparece com a etapa aberta.
+    const attached = !!event.task_card || !!event.image_count || !!parseImageMessage(text);
     return { before: mine ? m.native_you() : m.activity_step_message(), target: '', after: summarizeText(text, LINE_MAX), tool: '', more: attached || text.length > LINE_MAX };
   }
   const name = event.tool_name ?? '';
@@ -110,7 +111,7 @@ export const StepRow = memo(function StepRow({ id, kind, event, result, phase, o
       {open && line.more ? (
         <Animated.View entering={reduced ? undefined : FadeIn.duration(160)} style={styles.body}>
           {kind === 'tool' ? <ToolOutput event={event} result={result} phase={phase} />
-            : kind === 'message' ? <UserBubble text={event.text ?? ''} sessionName={sessionName} serverId={serverId} ts={event.ts} eventId={event.id} imageCount={event.image_count ?? 0} />
+            : kind === 'message' ? <UserBubble text={event.text ?? ''} sessionName={sessionName} serverId={serverId} ts={event.ts} eventId={event.id} imageCount={event.image_count ?? 0} card={event.task_card} />
               : <Box><Prose compact color={theme.tokens.text.secondary} markdown={event.text ?? ''} /></Box>}
         </Animated.View>
       ) : null}

@@ -63,6 +63,7 @@ import { contextRefsKey, contextRefsSnapshot, reconcileSessionContextRefs, remov
 import type { PastedFile } from '@mattermost/react-native-paste-input';
 
 interface Props {
+  roomy?: boolean;
   serverId: string;
   name: string;
   draft?: string;
@@ -173,7 +174,7 @@ const dictatedOf = (draft: ConversationDraft | null): DictatedText | null =>
   (draft && (draft.recordings?.length || draft.spans) ? draft : null);
 
 
-export function Composer({ serverId, name, draft, returned, onReturnedAdopted, settingsRequest, onSettingsRequestConsumed, firstInputId, firstInputSent = false, sessionProvider, headless = false, onStop, stopping = false, queuePanel: queueList }: Props) {
+export function Composer({ serverId, name, roomy = false, draft, returned, onReturnedAdopted, settingsRequest, onSettingsRequestConsumed, firstInputId, firstInputSent = false, sessionProvider, headless = false, onStop, stopping = false, queuePanel: queueList }: Props) {
   const { theme } = useUnistyles();
   const navigation = useNavigation<NativeStackNavigationProp<Record<string, object | undefined>>>();
   const inputRef = useRef<TextInput>(null);
@@ -220,7 +221,6 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
   const reducedMotion = useReducedMotion();
   // O envio feito com a sessão trabalhando nasce no painel "Na fila", até a entrada do servidor aparecer nele.
   const queueLocals = useMemo(() => pending.filter((p) => p.queue), [pending]);
-  const events = chat.use((s) => s.events);
   const draftUpdate = chat.use((s) => s.draftUpdate);
   const state = chat.use((s) => s.stateEvent?.state ?? 'idle');
   const deliveryStalled = chat.use((s) => s.stateEvent?.problema === DELIVERY_STALLED);
@@ -248,7 +248,8 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
   const isCodex = provider === 'codex';
   const isClaude = !provider || provider === 'claude';
   const isAgy = provider === 'antigravity';
-  const filaCount = filaCountOf({ events, pending }, provider);
+  // O número, não os eventos: evento novo na conversa não redesenha o campo.
+  const filaCount = chat.use((s) => filaCountOf(s, provider));
   // Um seletor por campo: objeto novo por render faz o zustand renderizar sem parar.
   const queueEdit = chat.use((s) => s.queueEdit) ?? null;
   const queueBusy = chat.use((s) => s.queueBusy) ?? false;
@@ -2153,6 +2154,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
   // fecham a linha. Com o Orientar, o chip encolhe o nome do modelo mas nada sai, como no PWA.
   const actions = (
     <ComposerActions
+      roomy={roomy}
       tour
       attach={{ onPress: () => setAttachMenuOpen(true), disabled: attachBlocked, busy: uploading }}
       mic={{ onPress: () => void handleMicPress(), disabled: micBlocked, busy: busyVoice, recording: gravando,
@@ -2386,7 +2388,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
 
   return (
     <>
-    <ComposerBox focused={focado || replySuggested} footer={actions} field={field} below={below} recording={gravando} lastMinute={limit?.lastMinute}
+    <ComposerBox roomy={roomy} focused={focado || replySuggested} footer={actions} field={field} below={below} recording={gravando} lastMinute={limit?.lastMinute}
       popup={!writing || gravando || (mentions.list.query === null && !slashListed) ? null : <>
         <SessionMentionSuggest {...mentions.list} />
         <SlashSuggest matches={suggestions} query={slashQuery ?? ''} onPick={pickSlash}

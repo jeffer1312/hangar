@@ -116,6 +116,7 @@ members = [
     "hangar-speech",
     "hangar-stall-trace",
     "hangar-status",
+    "hangar-task-cards",
     "hangar-telemetry",
     "hangar-telemetry-marks",
     "hangar-terminal-drive",
@@ -130,6 +131,7 @@ members = [
     "hangar-usage-diary",
     "hangar-vault",
     "hangar-vault-keys",
+    "hangar-vault-proxy",
     "hangar-video",
     "hangar-visual",
     "hangar-voice",
@@ -174,6 +176,7 @@ hangar-speech = { path = "hangar-speech" }
 hangar-plugin-state = { path = "hangar-plugin-state" }
 hangar-vault = { path = "hangar-vault" }
 hangar-vault-keys = { path = "hangar-vault-keys" }
+hangar-vault-proxy = { path = "hangar-vault-proxy" }
 hangar-restart-intent = { path = "hangar-restart-intent" }
 hangar-group-store = { path = "hangar-group-store" }
 hangar-interaction-policy = { path = "hangar-interaction-policy" }
@@ -187,6 +190,7 @@ portable-pty = "=0.9.0"
 chrono-tz = "=0.10.4"
 iana-time-zone = "=0.1.65"
 hangar-scheduled-tasks = { path = "hangar-scheduled-tasks" }
+hangar-task-cards = { path = "hangar-task-cards" }
 hangar-assistant = { path = "hangar-assistant" }
 hangar-assistant-service = { path = "hangar-assistant-service" }
 hangar-projects = { path = "hangar-projects" }
@@ -284,6 +288,8 @@ reqwest = { version = "=0.13.4", default-features = false, features = ["stream"]
 # Já vêm pelo reqwest/rustls; declarados aqui para o `hangar-core` compartilhar o `ClientConfig` em `OnceLock`.
 rustls = { version = "=0.23.45", default-features = false, features = ["std", "tls12", "aws_lc_rs"] }
 rustls-platform-verifier = "=0.7.1"
+rustls-native-certs = "=0.8.4"
+rcgen = { version = "=0.14.10", default-features = false, features = ["aws_lc_rs"] }
 subtle = "=2.6.1"
 tracing = "=0.1.44"
 tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["fmt", "std"] }

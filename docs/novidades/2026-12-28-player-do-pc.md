@@ -6,7 +6,7 @@ sistema: linux, windows
 experimente: Ligue em Configurações › Aparência › Player do PC e toque uma música ou um vídeo no computador.
 animacao: player-do-pc
 ancora: music-player
-app: 35
+app: 36
 ---
 
 Ligue o Player do PC em Configurações › Aparência, e o que toca no seu computador aparece no rodapé da barra lateral: capa, nome da faixa, tocar, pausar, pular, posição e volume. Funciona com qualquer app que mostre a música nos controles de mídia do sistema, como Spotify, VLC ou o navegador, sem login.

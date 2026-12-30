@@ -49,7 +49,7 @@ fn peers_for(dir: &std::path::Path, addr: SocketAddr) -> PeerClient { PeerClient
 
 fn use_req(entry: &str) -> UseReq {
     UseReq { origin_server: "delphi".into(), session_key: "k1".into(), session: "s1".into(), entry: entry.into(), kind: UseKind::Exec,
-        reason: "deploy".into(), target: "wrangler whoami".into() }
+        reason: "deploy".into(), target: "wrangler whoami".into(), turn: None }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -67,7 +67,7 @@ async fn wait_rides_a_real_25s_hold_then_gets_the_value() {
                 let _ = tokio::time::timeout(hold, std::future::pending::<()>()).await;
                 return js(200, json!({"status": "pending"}));
             }
-            js(200, json!({"status": "allowed", "value": VALUE}))
+            js(200, json!({"status": "allowed", "value": VALUE, "site": "https://api.exemplo.com"}))
         }
     }));
     let addr = serve_app(app).await;
@@ -78,7 +78,7 @@ async fn wait_rides_a_real_25s_hold_then_gets_the_value() {
     let first = remote.wait("abc123").await;
     assert!(matches!(first, Ok(WaitStatus::Pending)), "{:?}", first.err());
     match remote.wait("abc123").await {
-        Ok(WaitStatus::Allowed(value)) => assert_eq!(value.as_str(), VALUE),
+        Ok(WaitStatus::Allowed(got)) => assert_eq!((got.value.as_str(), got.site.as_deref()), (VALUE, Some("https://api.exemplo.com"))),
         other => panic!("esperava allowed: {:?}", other.err()),
     }
     assert_eq!(calls.load(Ordering::SeqCst), 2);
@@ -145,7 +145,7 @@ async fn use_ask_and_cancel_follow_the_contract() {
     let remote = Remote { peers: &peers, owner: "lab" };
     assert!(matches!(remote.use_(&use_req("Banco")).await, Ok(UseStart::Request(id)) if id == "r1"));
     match remote.use_(&use_req("Livre")).await {
-        Ok(UseStart::Value(value)) => assert_eq!(value.as_str(), VALUE),
+        Ok(UseStart::Value(got)) => assert_eq!((got.value.as_str(), got.site), (VALUE, None), "dona de versão anterior não manda o site"),
         other => panic!("esperava o valor: {:?}", other.err()),
     }
     let ask = AskReq { origin_server: "delphi".into(), session_key: "k1".into(), session: "s1".into(), label: "Token CF".into(),
@@ -157,6 +157,28 @@ async fn use_ask_and_cancel_follow_the_contract() {
     assert_eq!(bodies[0], json!({"origin_server": "delphi", "session_key": "k1", "session": "s1", "entry": "Banco", "kind": "exec",
         "reason": "deploy", "target": "wrangler whoami"}));
     assert_eq!(bodies[2], json!({"origin_server": "delphi", "session_key": "k1", "session": "s1", "label": "Token CF", "reason": "deploy"}));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_owner_gets_the_request_again_without_the_turn() {
+    let turns = Arc::new(Mutex::new(Vec::<Option<Value>>::new()));
+    let seen = turns.clone();
+    let app = Router::new().route("/api/vault/use", post(move |body: String| {
+        let seen = seen.clone();
+        async move {
+            let turn = serde_json::from_str::<Value>(&body).unwrap().get("turn").cloned();
+            seen.lock().unwrap().push(turn.clone());
+            if turn.is_some() { js(422, json!({"detail": {"code": "erro_corpo_invalido", "msg": "corpo inválido"}})) }
+            else { js(200, json!({"request_id": "r1"})) }
+        }
+    }));
+    let addr = serve_app(app).await;
+    let dir = tempfile::tempdir().unwrap();
+    let peers = peers_for(dir.path(), addr);
+    let remote = Remote { peers: &peers, owner: "lab" };
+    let asked = UseReq { turn: Some("t1".into()), ..use_req("Banco") };
+    assert!(matches!(remote.use_(&asked).await, Ok(UseStart::Request(id)) if id == "r1"));
+    assert_eq!(*turns.lock().unwrap(), [Some(json!("t1")), None]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

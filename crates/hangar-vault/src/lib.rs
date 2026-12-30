@@ -103,13 +103,16 @@ pub struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
     pub policy: Policy,
+    /// `None`: a dona é de versão anterior e não conhece o proxy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_env: Option<bool>,
     pub updated_at: f64,
 }
 
 impl From<&Entry> for Summary {
     fn from(e: &Entry) -> Self {
         Self { id: e.id.clone(), name: e.name.clone(), username: e.username.clone(), url: e.url.clone(),
-            notes: e.notes.clone(), policy: e.policy, updated_at: e.updated_at }
+            notes: e.notes.clone(), policy: e.policy, raw_env: Some(e.raw_env), updated_at: e.updated_at }
     }
 }
 
@@ -126,6 +129,8 @@ pub struct NewEntry {
     pub notes: Option<String>,
     #[serde(default)]
     pub policy: Policy,
+    #[serde(default)]
+    pub raw_env: bool,
 }
 
 /// Chave presente com `null` apaga o campo; chave ausente não toca.
@@ -148,6 +153,8 @@ pub struct EntryChange {
     pub notes: Option<Option<String>>,
     #[serde(default)]
     pub policy: Option<Policy>,
+    #[serde(default)]
+    pub raw_env: Option<bool>,
 }
 
 fn field_ok(value: &Option<String>, max: usize) -> bool { value.as_ref().is_none_or(|v| v.chars().count() <= max) }
@@ -277,7 +284,7 @@ impl Vault {
         let id = new_id()?;
         let at = now();
         let entry = Entry { id: id.clone(), name: new.name.trim().to_owned(), username: new.username, password: new.password,
-            url: new.url, notes: new.notes, policy: new.policy, created_at: at, updated_at: at };
+            url: new.url, notes: new.notes, policy: new.policy, raw_env: new.raw_env, created_at: at, updated_at: at };
         self.write(hangar_dir, move |doc| {
             if doc.entries.iter().any(|e| same_name(&e.name, &entry.name)) { return Err(VaultError::DuplicateName); }
             doc.entries.push(entry);
@@ -304,6 +311,7 @@ impl Vault {
             if let Some(url) = change.url { entry.url = url; }
             if let Some(notes) = change.notes { entry.notes = notes; }
             if let Some(policy) = change.policy { entry.policy = policy; }
+            if let Some(raw_env) = change.raw_env { entry.raw_env = raw_env; }
             entry.updated_at = now();
             Ok(())
         }).await

@@ -2,6 +2,7 @@
 //! são entidades próprias: o `open_dialog` desenha na hora, com o `Hangar` em atualização, e as respostas voltam a elas.
 //! A senha revelada só vive na memória da página enquanto ela está aberta; nunca vai a log nem a disco.
 use super::*;
+use gpui_kit::component::switch::Switch;
 use super::settings::{Page, PageHeader, SettingsPage, section_head, settings_alert_banner, settings_box};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -13,20 +14,23 @@ impl Policy {
 }
 
 #[derive(Clone, Debug, serde::Deserialize)]
-struct Entry {
-    id: String,
-    name: String,
+pub(super) struct Entry {
+    pub(super) id: String,
+    pub(super) name: String,
     #[serde(default)]
-    username: Option<String>,
+    pub(super) username: Option<String>,
     #[serde(default)]
     url: Option<String>,
     #[serde(default)]
     notes: Option<String>,
     policy: Policy,
+    /// Ausente: a dona é de versão anterior e não tem a opção.
+    #[serde(default)]
+    raw_env: Option<bool>,
 }
 
 #[derive(Clone, Debug, serde::Deserialize)]
-struct Status {
+pub(super) struct Status {
     role: String,
     #[serde(default)]
     owner: Option<String>,
@@ -185,11 +189,7 @@ impl VaultPage {
             let status = result.map_err(|e| vault_failure(&e))
                 .and_then(|v| serde_json::from_value::<Status>(v).map_err(|_| tr("invalid_response")));
             if let Ok(status) = &status {
-                this.writer = match (status.role.as_str(), &status.owner_url) {
-                    ("owner", _) => Some(this.api.clone()),
-                    ("remote", Some(url)) => this.hangar.upgrade().and_then(|h| h.read(cx).vault_owner_api(url)),
-                    _ => None,
-                };
+                this.writer = this.hangar.upgrade().and_then(|h| h.read(cx).vault_keeper(&this.api, status));
                 if status.state == "open" { this.load_entries(window, cx); }
             }
             if status_seq == this.status_seq { this.status = Some(status); }
@@ -630,6 +630,8 @@ pub(super) struct VaultForm {
     url: Entity<InputState>,
     notes: Entity<TextareaState>,
     policy: Policy,
+    /// `None` numa entrada de dona que não tem a opção.
+    raw_env: Option<bool>,
     saving: bool,
     error: Option<String>,
     _enter: Vec<Subscription>,
@@ -650,7 +652,7 @@ impl VaultForm {
             if let InputEvent::PressEnter { .. } = event { this.save(window, cx); }
         })).collect();
         Self { api, runtime, page, id: entry.as_ref().map(|e| e.id.clone()), name, username, password, url, notes,
-            policy: entry.map_or(Policy::Ask, |e| e.policy), saving: false, error: None, _enter }
+            policy: entry.as_ref().map_or(Policy::Ask, |e| e.policy), raw_env: entry.map_or(Some(false), |e| e.raw_env), saving: false, error: None, _enter }
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -665,6 +667,8 @@ impl VaultForm {
         let mut body = json!({"name": name, "username": optional(text(&self.username, cx)), "url": optional(text(&self.url, cx)),
             "notes": optional(self.notes.read(cx).value().trim().to_owned()), "policy": self.policy});
         if !password.is_empty() { body["password"] = json!(password); }
+        // Na entrada nova só vai ligada: a dona de versão anterior recusa o campo.
+        if let Some(raw_env) = self.raw_env.filter(|on| *on || self.id.is_some()) { body["raw_env"] = json!(raw_env); }
         (self.saving, self.error) = (true, None);
         let (api, id) = (self.api.clone(), self.id.clone());
         run(&self.runtime, async move {
@@ -708,6 +712,10 @@ impl Render for VaultForm {
                 .child(radio("vault-policy-ask", Policy::Ask, cx))
                 .child(radio("vault-policy-free", Policy::Free, cx))
                 .child(muted(tr("vault_policy_hint")).text_size(px(12.5))))
+            .children(self.raw_env.map(|on| div().flex().flex_col().gap(px(6.))
+                .child(Switch::new("vault-form-raw-env").checked(on).disabled(off).label(tr("vault_raw_env"))
+                    .on_click(cx.listener(|this, on: &bool, _, cx| { this.raw_env = Some(*on); cx.notify(); })))
+                .child(muted(tr("vault_raw_env_hint")).text_size(px(12.5)))))
             .children(self.error.clone().map(|error| alert("vault-form-error", error)))
             .child(div().flex().items_center().justify_end().gap(px(10.))
                 .child(Button::new("vault-form-cancel").ghost().small().label(tr("cancel")).disabled(off)
@@ -732,6 +740,15 @@ impl Hangar {
         // O cabeçalho sai da própria página: os cliques dele voltam a ela, como os do corpo.
         let header = page.update(cx, |page, cx| page.header(cx));
         SettingsPage::new(header, page)
+    }
+
+    /// Quem guarda as senhas, visto do cofre de `api`: ela mesma ou a dona para a qual aponta.
+    pub(super) fn vault_keeper(&self, api: &Api, status: &Status) -> Option<Api> {
+        match (status.role.as_str(), &status.owner_url) {
+            ("owner", _) => Some(api.clone()),
+            ("remote", Some(url)) => self.vault_owner_api(url),
+            _ => None,
+        }
     }
 
     /// A máquina deste aparelho que é a dona, pelo endereço que o `peers.json` do servidor conectado dá a ela.
@@ -763,7 +780,7 @@ mod tests {
     #[test]
     fn entry_reads_without_optional_fields() {
         let entry: Entry = serde_json::from_value(json!({"id": "a", "name": "GitHub", "policy": "free", "updated_at": 1.0})).unwrap();
-        assert_eq!((entry.policy, entry.username, entry.url), (Policy::Free, None, None));
+        assert_eq!((entry.policy, entry.username, entry.url, entry.raw_env), (Policy::Free, None, None, None));
         assert!(serde_json::from_value::<Entry>(json!({"id": "a", "name": "x", "policy": "other"})).is_err());
     }
 }

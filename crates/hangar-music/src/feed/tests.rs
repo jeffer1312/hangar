@@ -138,6 +138,18 @@ async fn feed_stopping_clears_the_frame_and_the_return_publishes_again() {
 }
 
 #[tokio::test]
+async fn feed_reading_from_before_a_stop_is_not_published_after_the_return() {
+    let (rig, feed, rx) = playing().await;
+    let stale = rig.service.last().unwrap();
+    let round = crate::lock(&feed.control).round;
+    feed.set_demand(false);
+    feed.set_demand(true);
+    assert!(!feed.publish(&mut None, stale, round));
+    assert!(rx.borrow().is_none(), "a leitura velha voltou à tela");
+    stop(&feed, &rig).await;
+}
+
+#[tokio::test]
 async fn feed_read_failure_goes_to_the_diary_and_never_to_the_screen() {
     let rig = rig(vec![player("a", Playback::Paused)]).await;
     rig.system.fail(Some(MusicError::unavailable("barramento fora")));

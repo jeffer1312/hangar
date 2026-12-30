@@ -262,7 +262,7 @@ impl Hangar {
         if self.night.open { return Some(Floating::Night); }
         // O player também: o botão mora no trilho ou na faixa de abas.
         if self.music_popover_open() { return Some(Floating::Music); }
-        if self.machines_tray.open && appearance::get().navigation.tabs() && !page && !self.work_page_open()
+        if self.machines_tray.open && appearance::get().navigation.tabs() && !page && !self.other_work_page_open()
             && !self.main_expanded() { return Some(Floating::Machines); }
         // O painel da voz também: a pílula mora na barra do topo. Sem a pílula, não há onde prendê-lo.
         if self.voice.open && (self.voice.enabled || self.voice.call.is_some()) { return Some(Floating::Voice); }

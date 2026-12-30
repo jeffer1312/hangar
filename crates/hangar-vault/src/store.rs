@@ -25,6 +25,9 @@ pub struct Entry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
     pub policy: Policy,
+    /// O comando do agente recebe a senha real, sem passar pelo proxy (`exec::proxied`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub raw_env: bool,
     pub created_at: f64,
     pub updated_at: f64,
 }

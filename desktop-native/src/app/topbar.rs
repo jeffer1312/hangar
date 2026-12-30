@@ -124,9 +124,12 @@ impl Hangar {
         let floating = theme::is_floating();
         let online = self.api.is_some();
         let settings_open = self.settings.is_some() && !self.settings_live();
+        let search_width = if self.selected.is_some() && appearance::conversation_beta() {
+            (f32::from(window.viewport_size().width) * 0.265).clamp(260., 420.)
+        } else { 420. };
         let search = Button::new("topbar-search")
             .custom(ButtonCustomVariant::new(cx).color(theme::inset()).foreground(theme::muted()).hover(theme::hover()).active(theme::hover()))
-            .w(px(420.)).max_w_full().min_w_0().h(px(26.)).px(px(10.)).rounded(px(8.)).border_1().border_color(theme::control_border()).disabled(!online)
+            .w(px(search_width)).max_w_full().min_w_0().h(px(26.)).px(px(10.)).rounded(px(8.)).border_1().border_color(theme::control_border()).disabled(!online)
             .accessibility_label(web("lista_buscar"))
             .child(div().w_full().flex().items_center().gap(px(8.))
                 .child(chrome::small_icon(IconName::Search, 14., theme::faint()))
@@ -239,8 +242,8 @@ impl Hangar {
                 .on_click(cx.listener(|this, _, window, cx| { this.close_assistant(window, cx); this.open_central(window, cx) }))
         });
         // O Assistente fica no Beta: fora dele, nem o botão nem a dica presa a ele.
-        let assistant = self.assistant_beta(cx)
-            .then(|| popup::anchor(control(self.render_assistant_button(online, cx)), crate::tour::anchors::TOPBAR_ASSISTANT));
+        let assistant = if self.own_assistant_active() { Some(control(self.render_own_assistant_button(cx)).into_any_element()) } else { self.assistant_beta(cx)
+            .then(|| popup::anchor(control(self.render_assistant_button(online, cx)), crate::tour::anchors::TOPBAR_ASSISTANT).into_any_element()) };
         // Colada, a barra continua a lateral que está embaixo dela: a de conversas tem superfície própria.
         let page_open = self.page_open();
         let wall = if !page_open && appearance::get().navigation == appearance::Navigation::Conversations { theme::conversation_sidebar().0 }

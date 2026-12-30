@@ -13,6 +13,7 @@ pub use antigravity::voice as agy_voice;
 pub use antigravity::{AgyStream, MAIN_SENDER as AGY_MAIN_SENDER, failed_subagent as agy_failed_subagent, is_force_cancellation as agy_is_force_cancellation, live_tool as agy_live_tool, pending_tool as agy_pending_tool, turn_failure as agy_turn_failure};
 pub mod history;
 pub mod images;
+pub mod lite;
 pub mod location;
 pub mod peek;
 pub mod plain;
@@ -35,7 +36,7 @@ use std::sync::{Once, OnceLock};
 use hangar_api::chat::{ChatEvent, ChatKind};
 use serde_json::Value;
 
-pub use history::{history_etag, merged_history, merged_history_with_notices, HistoryRequest, InternalInfo, TAIL_WINDOW};
+pub use history::{history_etag, merged_history, merged_history_resumable, merged_history_with_notices, HistoryRequest, InternalInfo, TAIL_WINDOW};
 pub use py::ts_of_iso;
 pub use claude::{hook_failure_reason, is_cli_note, is_command_meta, strip_meta_blocks, RewriteFilter};
 pub use code_mode::ReplLinks;

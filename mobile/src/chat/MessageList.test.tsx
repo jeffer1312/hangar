@@ -9,6 +9,7 @@ import { overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
 import { MessageList } from './MessageList';
 import { chatStore, _resetChatsForTests } from '../stores/chat';
 import { useCoordinationBeta } from '../stores/coordinationBeta';
+import { chatJumpRoute, requestChatJump, useChatJump } from '../stores/chatJump';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -73,7 +74,7 @@ vi.mock('./TaskList', () => ({ TaskList: () => null }));
 vi.mock('./tools/ToolCard', () => ({ ToolCard: () => null }));
 vi.mock('./tools/ToolDetailSheet', () => ({ ToolDetailSheet: () => null }));
 vi.mock('./tools/HtmlPageCard', () => ({ HtmlPageCard: () => null }));
-type ListHandle = Pick<LegendListRef, 'scrollToEnd'> & {
+type ListHandle = Pick<LegendListRef, 'scrollToEnd' | 'scrollToIndex'> & {
   getState: () => Partial<ReturnType<LegendListRef['getState']>>;
 };
 type ListProps = {
@@ -96,14 +97,14 @@ type ListProps = {
   onStartReached?: () => void;
 };
 const list = vi.hoisted(() => ({ memoRows: false, render: vi.fn(), data: vi.fn(), alignment: vi.fn(), props: vi.fn<(props: ListProps) => void>(),
-  scrollToEnd: vi.fn<LegendListRef['scrollToEnd']>(), geometry: {} as Partial<ReturnType<LegendListRef['getState']>> }));
+  scrollToEnd: vi.fn<LegendListRef['scrollToEnd']>(), scrollToIndex: vi.fn<LegendListRef['scrollToIndex']>(), geometry: {} as Partial<ReturnType<LegendListRef['getState']>> }));
 vi.mock('@legendapp/list/react-native', () => {
   // Como o real, com `list.memoRows`: a linha só é redesenhada quando o item muda.
   type RowProps = { item: { id: string }; renderItem: ListProps['renderItem'] };
   const Row = memo(({ item, renderItem }: RowProps) => renderItem({ item }), (a, b) => a.item === b.item);
   return { LegendList: (props: ListProps) => {
     const { data, renderItem, ListFooterComponent, alignItemsAtEnd, ref } = props;
-    useImperativeHandle(ref, () => ({ scrollToEnd: list.scrollToEnd, getState: () => list.geometry }));
+    useImperativeHandle(ref, () => ({ scrollToEnd: list.scrollToEnd, scrollToIndex: list.scrollToIndex, getState: () => list.geometry }));
     list.props(props);
     list.render(renderItem);
     list.data(data);
@@ -956,6 +957,47 @@ it('página antiga só com ferramentas escondidas pede a seguinte até chegar co
   draw([...tools, ...talk], true);
   draw([event({ id: 'u1' }), ...tools, ...talk], false);
   expect(onLoadOlder).toHaveBeenCalledTimes(1);
+});
+
+it('o pulo para uma mensagem que ainda não chegou acontece quando ela chega', () => {
+  const talk = [event({ id: 'u2' })];
+  const extra = { sessionName: 'sess', serverId: 'a' };
+  const { root } = mount(createElement(MessageList, props(talk, extra)));
+  act(() => requestChatJump(chatJumpRoute('a', 'sess'), 'u1'));
+  expect(useChatJump.getState().request).not.toBeNull();
+  act(() => root.render(createElement(MessageList, props([event({ id: 'u1' }), ...talk], extra))));
+  expect(useChatJump.getState().request).toBeNull();
+  expect(list.scrollToIndex).toHaveBeenLastCalledWith(expect.objectContaining({ index: 0 }));
+});
+
+it.each([false, true])('página antiga que entra em cima não vira novidade no botão de ir ao fim, ferramentas escondidas=%s', (hidden) => {
+  appearance.hideTools = hidden;
+  const talk = [event({ id: 'u2' }), event({ id: 'a2', kind: 'assistant_msg', text: 'feito' })];
+  const { container, root } = mount(createElement(MessageList, props(talk)));
+  const news = () => container.querySelector(`[aria-label="${m.msg_novas_abaixo()}"]`);
+  scrollList(0, 3000, 500);
+  const older = [event({ id: 'u1' }), event({ id: 'a1', kind: 'assistant_msg', text: 'antes' }), ...talk];
+  act(() => root.render(createElement(MessageList, props(older, { eventsRevision: 1 }))));
+  expect(news()).toBeNull();
+  act(() => root.render(createElement(MessageList, props([...older, event({ id: 'a3', kind: 'assistant_msg', text: 'nova' })], { eventsRevision: 1 }))));
+  expect(news()).not.toBeNull();
+});
+
+it('esconder e voltar a mostrar as falas internas não esconde a mensagem nova do botão de ir ao fim', () => {
+  const coordination = useCoordinationBeta.getState();
+  coordination.setServerEnabled('a', true);
+  coordination.toggleShowAll('a::sess');
+  const extra = { coordinationEnabled: true, serverId: 'a', sessionName: 'sess' };
+  const talk = [event({ id: 'c1', text: '[de: api] [filha] terminei' }), event({ id: 'u1' }), event({ id: 'a1', kind: 'assistant_msg', text: 'feito' })];
+  const { container, root } = mount(createElement(MessageList, props(talk, extra)));
+  const news = () => container.querySelector(`[aria-label="${m.msg_novas_abaixo()}"]`);
+  scrollList(0, 3000, 500);
+  act(() => coordination.toggleShowAll('a::sess'));
+  act(() => coordination.toggleShowAll('a::sess'));
+  expect(news()).toBeNull();
+  act(() => root.render(createElement(MessageList, props([...talk, event({ id: 'a2', kind: 'assistant_msg', text: 'nova' })], extra))));
+  expect(news()).not.toBeNull();
+  act(() => { coordination.toggleShowAll('a::sess'); coordination.setServerEnabled('a', false); });
 });
 
 it('com as ferramentas escondidas, só mensagem à vista vira novidade no botão de ir ao fim', () => {

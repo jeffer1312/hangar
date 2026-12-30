@@ -110,7 +110,7 @@ pub(super) fn pack(store: &Store) -> Result<Vec<u8>, Error> {
         return Err(Error::Invalid);
     }
     let mut archive = tar::Builder::new(Vec::new());
-    let indexes = okf::render_indexes(&notes);
+    let indexes = okf::render_indexes(&notes.iter().collect::<Vec<_>>());
     let categories_fit = indexes
         .categories
         .values()

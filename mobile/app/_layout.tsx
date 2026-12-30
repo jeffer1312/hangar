@@ -34,8 +34,13 @@ import { useNightWatch } from '../src/features/night/useNightWatch';
 import { AiConsentHost } from '../src/features/aiConsent/AiConsentSheet';
 import { createForegroundReturnTracker } from '../src/net/foregroundTracker';
 import { holdDiagUploads } from '../src/net/diagHold';
+import { trimMemoryOnBackground } from '../src/net/memoryTrim';
+import { updateOnReturn } from '../src/net/liveUpdate';
+import { restartHeld } from '../src/net/restartHold';
+import { useVoiceAudioState } from '../src/features/voice/audioSession';
 import { scheduleAfterFirstSessions } from '../src/net/startupDeferral';
 import { WorkingMarkPaused } from '../src/ui/WorkingMark';
+import { screenRemoved } from '../src/net/uiRuntime';
 
 const DeferredOverlays = lazy(() => import('../src/features/layout/DeferredOverlays'));
 
@@ -91,6 +96,8 @@ export default function Layout() {
   const name = Array.isArray(params.name) ? params.name[0] : params.name;
   const selected = pathname.startsWith('/s/') && serverId && name ? { serverId, name } : undefined;
   setFatalErrorRoute(segments);
+  const onList = useRef(false);
+  onList.current = pathname === '/';
   const ready = useServers((s) => s.ready);
   const vaultReadable = useServers((s) => s.vaultReadable);
   const loginWhileUnread = useRef(false);
@@ -169,6 +176,7 @@ export default function Layout() {
     const initial = AppState.currentState ?? 'active';
     const tracker = createForegroundReturnTracker(initial);
     const active = tracker.isForeground();
+    let leftAt = Date.now();
     setAppForeground(active);
     setChatsForeground(active);
     setQueueDeliveryForeground(active);
@@ -176,16 +184,23 @@ export default function Layout() {
     const subscription = AppState.addEventListener('change', (state: AppStateStatus) => {
       const { enteredBackground, returnedFromBackground } = tracker.onChange(state);
       if (enteredBackground) {
+        leftAt = Date.now();
         setAppForeground(false);
         setChatsForeground(false);
         setQueueDeliveryForeground(false);
         useSessions.getState().setForeground(false);
+        // O iPhone avisa quando falta memória e limpa ali; no Android o aviso pode não vir.
+        if (Platform.OS === 'android') void trimMemoryOnBackground();
       } else if (returnedFromBackground) {
         holdDiagUploads();
         setAppForeground(true);
         setChatsForeground(true);
         setQueueDeliveryForeground(true);
         useSessions.getState().setForeground(true);
+        void updateOnReturn(Date.now() - leftAt, () => {
+          const audio = useVoiceAudioState.getState();
+          return onList.current && !restartHeld() && !audio.voiceActive && audio.dictations === 0;
+        });
         retryExpoPushIfDenied(useServers.getState().servers).catch(reportPushError);
       }
     });
@@ -301,12 +316,13 @@ export default function Layout() {
     <WorkingMarkPaused.Provider value={!appForeground}>
     <KeyboardProvider>
       <TabletTextScaleSync />
-      <GestureHandlerRootView style={{ flex: 1 }}>
+      {/* Entre uma tela sair e a outra ser desenhada aparece o que está atrás: sem cor, era o cinza do sistema. */}
+      <GestureHandlerRootView style={{ flex: 1, backgroundColor: windowColor }}>
         {/* Com a pergunta por cima, o leitor de tela não entra no que ela cobre. `collapsable`: sem view própria sempre, as telas trocariam de pai ao abrir a pergunta. */}
         <View collapsable={false} style={{ flex: 1 }} accessibilityElementsHidden={choosingMain} importantForAccessibility={choosingMain ? 'no-hide-descendants' : 'auto'}>
         <TabletShell active={tablet && !withoutServer} selected={selected}>
         <ThemeProvider value={windowTheme}>
-        <Stack screenOptions={{ headerShown: false }}>
+        <Stack screenOptions={{ headerShown: false }} screenListeners={{ beforeRemove: screenRemoved }}>
           {/* Android: o formSheet sobe a folha com o teclado (o KeyboardAvoidingView compensava de novo)
               e retém os eventos de animação do teclado, e aí a folha de Opções nunca abria. */}
           <Stack.Screen

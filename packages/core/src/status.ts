@@ -402,12 +402,13 @@ export const STATUS_EVENT = 'status';
 
 /**
  * `light`: retrato sem `pc.cpu_history` nem a série de cada parte do Hangar (as das sessões ficam). O
- * cliente pede leve com a tela de Status fechada e completo com ela aberta.
+ * cliente pede leve com a tela de Status fechada e completo com ela aberta. `icon`, só junto de `light`: apenas o
+ * que o ícone fechado lê, sem repetir a cada leitura o que não mudou; servidor antigo o ignora e manda o leve.
  */
-export interface StatusRequestOptions { light?: boolean }
+export interface StatusRequestOptions { light?: boolean; icon?: boolean }
 
 export function getStatus(s: Server, opts: StatusRequestOptions = {}): Promise<StatusSnapshot> {
-  return apiFetchForServer<StatusSnapshot>(s, opts.light ? '/api/status?light=1' : '/api/status');
+  return apiFetchForServer<StatusSnapshot>(s, opts.light ? `/api/status?light=1${opts.icon ? '&icon=1' : ''}` : '/api/status');
 }
 
 /**
@@ -415,7 +416,7 @@ export function getStatus(s: Server, opts: StatusRequestOptions = {}): Promise<S
  * máquina saiu do `peers.json`; 502: fora do ar, recusou ou sem a tela de Status. O prazo é maior que o normal: o
  * servidor espera até 25 s pelo primeiro retrato da outra máquina.
  */
-export function getPeerStatus(s: Server, id: string, opts: StatusRequestOptions = {}): Promise<StatusSnapshot> {
+export function getPeerStatus(s: Server, id: string, opts: Pick<StatusRequestOptions, 'light'> = {}): Promise<StatusSnapshot> {
   const path = `/api/status/peer/${encodeURIComponent(id)}`;
   return apiFetchForServer<StatusSnapshot>(s, opts.light ? `${path}?light=1` : path, undefined, PEER_STATUS_TIMEOUT_MS);
 }
@@ -456,6 +457,7 @@ export function openStatusStream(s: Server, req = novoReq(), opts: StatusRequest
   if (!isSameOrigin) params.set('token', s.token);
   if (req) params.set('diag_req', req);
   if (opts.light) params.set('light', '1');
+  if (opts.light && opts.icon) params.set('icon', '1');
   const qs = params.toString();
   return apiEnv().createEventSource(`${base}/api/status/events${qs ? `?${qs}` : ''}`, { withCredentials: isSameOrigin });
 }

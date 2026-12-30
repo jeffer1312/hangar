@@ -36,6 +36,7 @@ vi.mock('../../stores/servers', () => ({ useServers: vi.fn() }));
 
 import { activateExpoPush, devicePushState, handleNotificationResponse, installNotificationHandler, onPushRoundEnd, openFromNotification, pushRegistrationKey, registerExpoPush, retryExpoPushIfDenied } from './expoPush';
 import { openWhatsAppDraft, useWhatsAppTarget } from '../whatsapp/target';
+import { setChatPreopener } from '../../net/chatOpen';
 
 const casa = { id: 'casa', label: 'Casa', baseUrl: 'https://casa.test', token: 't1' };
 const work = { id: 'work', label: 'Trabalho', baseUrl: 'https://work.test', token: 't2' };
@@ -195,6 +196,15 @@ describe('openFromNotification', () => {
   it('abre a conversa da sessão', () => {
     openFromNotification({ server: 'casa', session: 'minha sessão' }, [casa]);
     expect(h.push).toHaveBeenCalledWith({ pathname: '/s/[server]/[name]', params: { server: 'casa', name: 'minha sessão' } });
+  });
+
+  it('a carga da conversa começa antes de a tela entrar', () => {
+    const order: string[] = [];
+    setChatPreopener((server, name) => { order.push(`${server}/${name}`); });
+    h.push.mockImplementationOnce(() => { order.push('push'); });
+    openFromNotification({ server: 'casa', session: 'x' }, [casa]);
+    expect(order).toEqual(['casa/x', 'push']);
+    setChatPreopener(() => {});
   });
 
   it('push da lista agregada abre a lista', () => {

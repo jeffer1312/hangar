@@ -40,10 +40,26 @@ export const FlatList = (props: any) => React.createElement('div', null,
 export const ActivityIndicator =() => React.createElement('div', null, 'loading');
 // Animação parada: o teste olha o conteúdo, não o movimento.
 const animacao = () => ({ start: () => {}, stop: () => {} });
+class AnimatedValue {
+  constructor(public value: number) {}
+  setValue(value: number) { this.value = value; }
+  stopAnimation(done?: (value: number) => void) { done?.(this.value); }
+  interpolate({ inputRange, outputRange }: { inputRange: number[]; outputRange: (number | string)[] }) {
+    const at = inputRange.findIndex((x) => x >= this.value);
+    return outputRange[at < 0 ? outputRange.length - 1 : at];
+  }
+}
+const animatedNumber = (x: AnimatedValue | number) => (x instanceof AnimatedValue ? x.value : x);
 export const Animated = {
-  Value: class { constructor(public value: number) {} },
+  Value: AnimatedValue,
   View, Text,
+  multiply: (a: AnimatedValue | number, b: AnimatedValue | number) => new AnimatedValue(animatedNumber(a) * animatedNumber(b)),
   timing: animacao, sequence: animacao, loop: animacao,
+};
+type Curve = (t: number) => number;
+export const Easing = {
+  linear: ((t) => t) as Curve, quad: ((t) => t * t) as Curve, sin: ((t) => 1 - Math.cos((t * Math.PI) / 2)) as Curve,
+  inOut: (easing: Curve): Curve => (t) => (t < 0.5 ? easing(t * 2) / 2 : 1 - easing((1 - t) * 2) / 2),
 };
 export const Linking = { openURL: (_url: string) => Promise.resolve() };
 export const InteractionManager = { runAfterInteractions: (task: () => void) => { const t = setTimeout(task, 0); return { cancel: () => clearTimeout(t) }; } };

@@ -2,7 +2,7 @@
 titulo: O nome do repositório na linha da sessão
 tipo: melhoria
 onde: todos
-app: 35
+app: 36
 experimente: Nas configurações de aparência, abra o editor das linhas da sessão e mostre a peça Repositório.
 ---
 

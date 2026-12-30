@@ -205,6 +205,40 @@ fn store_approved_card_ends_sent_uncertain_or_failed_and_never_reopens() {
     assert_eq!(states, [CardState::Uncertain]);
 }
 
+#[test]
+fn the_panel_code_leaves_the_card_when_it_ends() {
+    let (_dir, store) = open();
+    let now = at("2026-12-15T12:00:00Z");
+    let propose = || {
+        let proposal = CardBody::Action {
+            integration: "Hangar".into(),
+            tool: "scheduled_tasks".into(),
+            arguments: serde_json::json!({"action": "connect_panel", "id": "t1", "code": "codigo-1"}),
+            preview: "Ligar ao painel".into(),
+            config_fingerprint: "Hangar".into(),
+        };
+        store.add_message(MessageKind::Assistant, "", None, Some(proposal), now).unwrap().card.unwrap()
+    };
+    let arguments = |id: &str| match store.card(id).unwrap().body {
+        CardBody::Action { arguments, .. } => arguments,
+        CardBody::Task { .. } => unreachable!(),
+    };
+    let without_code = serde_json::json!({"action": "connect_panel", "id": "t1"});
+    let used = propose().id;
+    store.set_card_state(&used, CardState::Approved, None).unwrap();
+    assert_eq!(arguments(&used)["code"], "codigo-1", "quem executa ainda precisa dele");
+    store.set_card_state(&used, CardState::Failed, Some("motivo")).unwrap();
+    assert_eq!(arguments(&used), without_code);
+
+    let replaced = propose();
+    assert_eq!(store.supersede_open_by_topic(&[replaced.topic_key.unwrap()], None, now).unwrap(), 1);
+    assert_eq!(arguments(&replaced.id), without_code);
+
+    let expired = propose().id;
+    assert_eq!(store.expire_due_cards(now + Duration::hours(49)).unwrap(), 1);
+    assert_eq!(arguments(&expired), without_code);
+}
+
 fn card_state(store: &Store, id: &str) -> CardState {
     store
         .messages(None, 200)

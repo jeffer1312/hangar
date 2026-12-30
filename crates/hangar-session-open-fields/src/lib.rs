@@ -30,6 +30,8 @@ const fn field(body: &'static str, mcp: &'static str, cli: &'static [&'static st
 pub const FIELDS: &[OpenField] = &[
     OpenField { body: "name", mcp: "nome", cli: Cli::Positional, server_default: false },
     OpenField { body: "cwd", mcp: "cwd", cli: Cli::Positional, server_default: false },
+    // A pasta do assistente próprio no lugar do `cwd`; os dois juntos são recusados.
+    field("assistant_folder", "assistant_folder", &["--assistant-folder"], false),
     field("branch", "branch", &["--branch", "b1"], false),
     field("new_branch", "new_branch", &["--branch", "b1", "--new-branch"], false),
     field("base", "base", &["--branch", "b1", "--new-branch", "--base", "main"], false),

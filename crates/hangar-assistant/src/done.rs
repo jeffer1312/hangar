@@ -159,6 +159,10 @@ pub fn proposal_preview(tool: &str, args: &Value, current_task: Option<&str>) ->
         DoneKind::TaskChange if text(args, "action").as_deref() == Some("connect_github") => (
             format!("Trocar o endereço de webhook da tarefa agendada {existing} e cadastrá-lo no GitHub"),
             &["action", "id", "revision", "task", "request_id"], &[]),
+        // O código fica fora do cartão, que guarda o que mostra.
+        DoneKind::TaskChange if text(args, "action").as_deref() == Some("connect_panel") => (
+            format!("Trocar o endereço de webhook da tarefa agendada {existing} e entregá-lo ao painel de vídeos com o código informado"),
+            &["action", "id", "revision", "task", "request_id", "code"], &[]),
         DoneKind::TaskChange => (task("Alterar"), &["action", "id", "task", "request_id"], &[]),
         DoneKind::TaskRun => (task("Executar agora"), &["action", "id", "revision", "task", "request_id"], &[]),
         DoneKind::TaskEnable => (task("Ativar"), &["action", "id", "task", "request_id"], &[]),
@@ -445,6 +449,9 @@ mod tests {
         assert!(!change.contains("revision: 1"), "a revisão de dentro da tarefa não vale: {change}");
         let unknown = proposal_preview("scheduled_tasks", &json!({"action": "update", "id": "t1", "revision": 3, "task": {"name": "Novo"}}), None).unwrap();
         assert!(unknown.starts_with("Alterar a tarefa agendada t1 (tarefa não encontrada):"), "{unknown}");
+        // O código do painel não fica na conversa.
+        let panel = proposal_preview("scheduled_tasks", &json!({"action": "connect_panel", "id": "t1", "code": "codigo-1"}), Some("Vídeos")).unwrap();
+        assert!(panel.contains("Vídeos (t1)") && panel.contains("painel de vídeos") && !panel.contains("codigo-1"), "{panel}");
         // Executar e apagar ignoram a tarefa; executar ignora também a revisão.
         let run = json!({"action": "run", "id": "t1", "revision": 3, "task": {"name": "Outra", "prompt": "x"}});
         assert_eq!(proposal_preview("scheduled_tasks", &run, Some("Resumo")).as_deref(), Some("Executar agora a tarefa agendada Resumo (t1)"));

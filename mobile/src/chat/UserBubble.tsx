@@ -3,11 +3,13 @@ import { Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { InlineText } from './InlineText';
 import type { MediaItem } from './ImageThumb';
+import { THUMB_BOX, thumbWidth } from './thumbs';
 import { AttachmentGallery, uploadedMedia } from './AttachmentGallery';
-import { childRequest, fileKind, hasContextRefs, parseImageMessage, parsePeerMessage, parseRealtimeDelegation, transcriptImageUrlNative, uploadUrlNative, userMessageFiles, fileAuthHeader, withoutSubagentTag, type QuoteRef } from '@hangar/core';
+import { childRequest, fileKind, hasContextRefs, parseImageMessage, parsePeerMessage, parseRealtimeDelegation, transcriptImageUrlNative, uploadUrlNative, userMessageFiles, fileAuthHeader, withoutSubagentTag, type QuoteRef, type TaskCard } from '@hangar/core';
 import { ContextRefView } from './ContextRefView';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { BubbleActions } from './BubbleActions';
+import { TaskCardBubble } from './TaskCardBubble';
 import { superficie } from '../theme/superficie';
 import { useServers } from '../stores/servers';
 import { Icon } from '../ui/Icon';
@@ -20,7 +22,7 @@ const VoiceMessageClip = lazy(async () => ({ default: (await import('./VoiceAtta
 // Bolha do usuário: pequena, à direita, no fundo superficie(0.8) — o mesmo degrau da bolha do nativo,
 // e por isso acompanha Transparência e Solidez. Se parseImageMessage(text) não nulo → legenda +
 // miniaturas. As ações (copiar, compartilhar) não ficam à mostra: o toque longo abre a linha embaixo.
-export const UserBubble = memo(function UserBubble({ text, sessionName, serverId, ts, eventId, imageCount = 0, onQuoteClick, bubbleRef, requestFrom }: {
+export const UserBubble = memo(function UserBubble({ text, sessionName, serverId, ts, eventId, imageCount = 0, onQuoteClick, bubbleRef, requestFrom, card }: {
   text: string;
   sessionName?: string;
   serverId?: string;
@@ -34,6 +36,8 @@ export const UserBubble = memo(function UserBubble({ text, sessionName, serverId
   bubbleRef?: Ref<View>;
   /** Na conversa do subagente: quem o abriu, dono do primeiro pedido. */
   requestFrom?: string;
+  /** `ChatEvent.task_card`: o pedido de uma tarefa agendada vira cartão. */
+  card?: TaskCard | null;
 }) {
   const { theme } = useUnistyles();
   const server = useServers((s) => s.servers.find((x) => x.id === serverId) ?? null);
@@ -76,7 +80,11 @@ export const UserBubble = memo(function UserBubble({ text, sessionName, serverId
   const galeria: MediaItem[] = hasImages && server ? [
     ...uploadedMedia(videos, filenames, uploadUrl, fileAuthHeader(server)),
     ...(doTerminal ? Array.from({ length: imageCount }, (_, i): MediaItem => ({
-      uri: transcriptImageUrlNative(sessionName!, eventId!, i, server), headers: fileAuthHeader(server), name: m.anexos_imagem_enviada(), kind: 'image',
+      uri: transcriptImageUrlNative(sessionName!, eventId!, i, server),
+      thumbUri: transcriptImageUrlNative(sessionName!, eventId!, i, server, thumbWidth(THUMB_BOX)),
+      headers: fileAuthHeader(server),
+      name: m.anexos_imagem_enviada(),
+      kind: 'image',
     })) : []),
   ] : [];
   const alternar = () => setAcoes((v) => !v);
@@ -108,6 +116,8 @@ export const UserBubble = memo(function UserBubble({ text, sessionName, serverId
       {acoes ? <BubbleActions text={emptyPeer ? text : textoAcoes} ts={ts} ouvir={false} defaultOpen align={voz || isRequest ? 'start' : 'end'} /> : null}
     </View>
   );
+
+  if (card) return <TaskCardBubble card={card} text={text} />;
 
   const request = requestFrom ? childRequest(text) : null;
   if (request !== null) {

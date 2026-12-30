@@ -241,6 +241,18 @@ describe('getStatus e openStatusStream', () => {
     expect(create.mock.calls[0][0]).toBe('https://b.test/api/status/events?light=1');
   });
 
+  it('o nível do ícone vai junto do leve, que é o que o servidor antigo entende', async () => {
+    const create = setup('https://b.test');
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify(MINIMAL)));
+    await getStatus(target, { light: true, icon: true });
+    expect(new URL(String(fetch.mock.calls[0][0]), 'https://b.test').search).toBe('?light=1&icon=1');
+    openStatusStream(target, '', { light: true, icon: true });
+    expect(create.mock.calls[0][0]).toBe('https://b.test/api/status/events?light=1&icon=1');
+    // Sozinho não vale: o completo não vira o do ícone.
+    await getStatus(target, { icon: true });
+    expect(new URL(String(fetch.mock.calls[1][0]), 'https://b.test').search).toBe('');
+  });
+
   it('fora da origem, o stream leva token e diag_req; na mesma origem, vai com cookie', () => {
     let create = setup('https://app.test');
     openStatusStream(target, 'diag-x');

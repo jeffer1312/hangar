@@ -1505,7 +1505,7 @@ fn a_resumed_conversation_opens_another_summary_after_the_idle_one_was_deleted()
     let mut old = store.current_notes().unwrap().into_iter().find(|n| n.kind == Kind::Summary).unwrap();
     old.revision += 1;
     old.updated_at -= chrono::Duration::days(IDLE_DAYS + 1);
-    store.publish_replica(&old).unwrap();
+    store.publish_replica(&old, &mut None).unwrap();
     store.delete_batch(&[(old.id.clone(), old.revision)]).unwrap();
 
     // Segue do ponto em que o apagado parou, noutro ID.

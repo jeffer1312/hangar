@@ -99,7 +99,7 @@ pub fn pair_externals(peers: &[String], pair_dir: &Path) -> Vec<PairExternal> {
     let text = |r: &Map<String, Value>, k: &str| r.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
     external_records_in(peers, pair_dir, |_| true).iter().map(|r| PairExternal {
         alias: text(r, "alias"), owner: text(r, "peer_owner"), session: text(r, "peer_session"),
-        address: text(r, "peer_address"), level: "view".into(), pending: false, requested: false, person: None,
+        address: text(r, "peer_address"), level: "view".into(), pending: false, requested: false, person: None, down: None,
     }).collect()
 }
 

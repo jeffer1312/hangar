@@ -10,6 +10,8 @@ import * as m from '@hangar/core/src/paraglide/messages';
 import { withAlpha } from '../../features/config/colors';
 import { useSelectableToggle } from './useSelectableToggle';
 import { ExitCodeLine } from './ExitCodeLine';
+import { CutCall, usePauseOnArrival } from './CutCall';
+import { isCut } from './workDetail';
 
 const MAX_LINES = 400;
 
@@ -63,6 +65,9 @@ export const TerminalTool = memo(function TerminalTool({ use, result, escrevendo
   const created = use.tool_name?.toLowerCase() === 'write' && !result?.patch?.length && diff?.del === 0;
   const limit = created ? 10 : 40;
   const total = diff?.hunks.reduce((n, hunk) => n + hunk.length, 0) ?? 0;
+  // A diferença vem sempre inteira, e aberta não mostra o resto da chamada.
+  const cut = !diff && isCut(use, result);
+  usePauseOnArrival(cut, open, onExpand);
   const expandable = !diff || total > limit;
   const dot = failed ? theme.tokens.status.error : phase === 'pending' ? theme.tokens.accent.base : theme.tokens.status.success;
   const outcome = diff && result ? editSummary(diff, created, arg)
@@ -74,7 +79,7 @@ export const TerminalTool = memo(function TerminalTool({ use, result, escrevendo
     <Text style={styles.mono}><Text style={styles.name}>{name}</Text>{`(${arg})`}</Text>
   </View>;
   const openApart = onOpen ? <Pressable onPress={() => onOpen(use)} style={styles.control} accessibilityRole="button"><Text style={styles.muted}>{m.tool_ver_separado()}</Text></Pressable> : null;
-  const raw = !diff && open ? [JSON.stringify(use.tool_input ?? {}, null, 2), result?.result || outcome] : [];
+  const raw = !diff && open && !cut ? [JSON.stringify(use.tool_input ?? {}, null, 2), result?.result || outcome] : [];
   const [input, output] = raw.map((text) => clipLongLines(text));
   let remaining = open ? MAX_LINES : limit;
   return (
@@ -113,7 +118,7 @@ export const TerminalTool = memo(function TerminalTool({ use, result, escrevendo
           {(open && total > MAX_LINES) || diff.clipped ? openApart : null}
           {open && expandable ? <Pressable onPress={toggle} style={styles.control} accessibilityRole="button"><Text style={styles.muted}>{m.term_recolher()}</Text></Pressable> : null}
         </View>
-      ) : open ? (
+      ) : open && cut ? <View style={styles.body}><CutCall use={use} /></View> : open ? (
         <Pressable style={styles.body} accessible={false} {...bodyPress}>
           <Text style={styles.muted}>{m.native_tool_input()}</Text>
           <Text style={styles.mono} selectable>{input}</Text>

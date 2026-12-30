@@ -244,9 +244,9 @@ async fn connect_state(State(st): State<Arc<AppState>>, ConnectInfo(peer): Conne
     reply(&headers, StatusCode::OK, body)
 }
 
-fn finished(st: &AppState, headers: &HeaderMap, outcome: Result<Result<(), ConnectError>, tokio::task::JoinError>) -> Response {
+fn finished(headers: &HeaderMap, outcome: Result<Result<super::supervisor::Status, ConnectError>, tokio::task::JoinError>) -> Response {
     match outcome {
-        Ok(Ok(())) => reply(headers, StatusCode::OK, json!(st.connect_supervisor.status())),
+        Ok(Ok(status)) => reply(headers, StatusCode::OK, json!(status)),
         Ok(Err(failure)) => error(headers, failure.status, failure.code, &failure.msg),
         Err(interrupted) => {
             tracing::error!(code = "connect_start_failed", "a operação do Connect foi interrompida: {interrupted}");
@@ -360,9 +360,11 @@ async fn link(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<So
         let linking = supervisor.begin_link(body).await;
         match linking {
             Ok(linking) => {
+                // Lido antes de soltar a subida: ela corre junto e já poderia estar noutro passo.
+                let accepted = supervisor.status();
                 spawn_finish(&state, linking);
                 tokio::spawn(count_link_end(state, epoch, started));
-                Ok(())
+                Ok(accepted)
             }
             Err(error) => {
                 // Só conta a falha na conta: a recusa de antes dela não chega a passo nenhum e deixa o da ligação em curso.
@@ -372,7 +374,7 @@ async fn link(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<So
             }
         }
     }).await;
-    finished(&st, &headers, outcome)
+    finished(&headers, outcome)
 }
 
 /// "Tentar de novo": sobe outra vez com a ligação gravada, sem a conta e sem apagar chave nem certificado.
@@ -387,10 +389,12 @@ async fn retry(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<S
     let (supervisor, state) = (st.connect_supervisor.clone(), st.clone());
     let outcome = tokio::spawn(async move {
         let linking = supervisor.begin_retry().await?;
+        // Lido antes de soltar a subida, como em `link`.
+        let accepted = supervisor.status();
         spawn_finish(&state, linking);
-        Ok(())
+        Ok(accepted)
     }).await;
-    finished(&st, &headers, outcome)
+    finished(&headers, outcome)
 }
 
 /// `connect_link` no primeiro fim da ligação: pronta, ou o passo em que falhou. Desligada no meio não conta.
@@ -541,21 +545,24 @@ async fn app_ticket(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
 }
 
 /// `renews`: a chave e o token da entrada que a ligação refaz sozinha; tirada ou trocada pelo dono no caminho, ela fica como ele deixou.
-pub(crate) async fn peer_linker(st: &AppState, linked: Linked, store: crate::machine_peers::store::Store, renews: Option<(String, String)>) -> PeerLinker {
+/// `auto`: ninguém pediu a ligação, e a máquina que o dono tirou não volta por ela.
+pub(crate) async fn peer_linker(st: &AppState, linked: Linked, store: crate::machine_peers::store::Store, renews: Option<(String, String)>, auto: bool) -> PeerLinker {
     let former = st.connect_supervisor.previous_name().await.and_then(|previous| peers::FormerName::of(&linked, &previous));
-    PeerLinker { linked, devices: st.connect_devices.clone(), server_id: st.current_server_id(), links: st.connect_supervisor.peer_links().clone(), former,
+    PeerLinker { linked, devices: st.connect_devices.clone(), server_id: st.current_server_id(), links: st.connect_supervisor.peer_links().clone(), former, auto,
         save: Arc::new(move |entry: &Value| {
             if let Some((id, token)) = &renews && (entry["id"] != id.as_str() || store.tolerant().get(id).is_none_or(|kept| kept["token"] != token.as_str())) {
                 return Err(ConnectError::new(StatusCode::CONFLICT, "connect_peer_entry_changed", format!("a entrada de '{id}' mudou durante a ligação")));
             }
-            store.put_from(entry, entry["connect_return_device"].as_str()).map(|_| ()).map_err(|failure| {
+            let mut asked = entry.clone();
+            asked["auto"] = json!(auto);
+            store.put_from(&asked, entry["connect_return_device"].as_str()).map(|_| ()).map_err(|failure| {
                 ConnectError::new(StatusCode::from_u16(failure.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE), failure.code, failure.msg)
             })
         }) }
 }
 
 /// Volta na hora com 202. O aparelho do dono também liga: a credencial emitida aqui vai direto à outra
-/// máquina da conta, nunca a ele, e por isso não cai com ele.
+/// máquina da conta, nunca a ele, e por isso não cai com ele. `{"auto": true}`: o app liga sem ninguém pedir.
 async fn link_peer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Path(id): Path<String>, req: Request) -> Response {
     let headers = req.headers().clone();
     let linked = match account_gate(&st, peer, &req).await { Ok(linked) => linked, Err(response) => return response };
@@ -572,12 +579,17 @@ async fn link_peer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
         Err(failure) => return error(&headers, StatusCode::SERVICE_UNAVAILABLE, failure.code, &failure.msg),
     };
     let expected = peers::expected_host(&linked, &id).map(|host| format!("https://{host}"));
+    let auto = parse::<Value>(req).await.is_ok_and(|body| body["auto"] == true);
     let book = store.tolerant();
     if book.get(&id).and_then(|entry| entry["base_url"].as_str()).is_some_and(|known| Some(known) != expected.as_deref()) {
         return error(&headers, StatusCode::CONFLICT, "peers_other_address", "essa máquina já está em outro endereço");
     }
+    let known = book.contains_key(&id);
     drop(book);
-    if !peer_linker(&st, linked, store, None).await.start(id.clone()) {
+    if auto && !known && store.kept_out(&id, expected.as_deref()) {
+        return error(&headers, StatusCode::CONFLICT, "peers_removed", "essa máquina foi tirada daqui; adicione de novo para ligar");
+    }
+    if !peer_linker(&st, linked, store, None, auto).await.start(id.clone()) {
         return error(&headers, StatusCode::CONFLICT, "connect_peer_linking", "esta ligação já está em curso");
     }
     reply(&headers, StatusCode::ACCEPTED, json!({"machine_id": id, "stage": "requesting"}))
@@ -596,10 +608,11 @@ async fn forget(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<
     let (supervisor, state) = (st.connect_supervisor.clone(), st.clone());
     let outcome = tokio::spawn(async move {
         let _addresses = crate::scheduled_tasks::webhook::leave(&state).await;
-        supervisor.forget().await
+        supervisor.forget().await?;
+        Ok(supervisor.status())
     })
     .await;
-    finished(&st, &headers, outcome)
+    finished(&headers, outcome)
 }
 
 /// Dono ou aparelho aprovado aqui, numa máquina ligada: as rotas da conta falam com a chave dela.
@@ -770,7 +783,7 @@ async fn remove_machine_peers(st: &Arc<AppState>, id: String, address: Option<St
         drop(book);
         let mut removed = Vec::new();
         for peer in found {
-            match service.remove_peer_entry(&peer) {
+            match service.remove_peer_entry(&peer, false) {
                 Ok(_) => removed.push(peer),
                 // Outro pedido a tirou no meio: ela já não está na lista.
                 Err(failure) if failure.code == "peers_desconhecido" => {}

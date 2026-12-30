@@ -602,6 +602,10 @@ async fn run(
     } else {
         execute(st, op, ingress).await?
     };
+    // O convidado segue na ordem da data: o uso contaria a ele em que pastas o dono trabalha.
+    if tail == "/api/fs/scan" && ctx["guest"] != true && let Some(entries) = result["entries"].as_array_mut().map(std::mem::take) {
+        result["entries"] = Value::Array(hangar_search::folder_usage::sort_by_usage(&st.search, entries).await);
+    }
     if tail == "git/files" {
         let cwd = git_cwd(&ctx).unwrap_or("");
         let sequencer = execute(st, Operation::SequencerState { cwd: cwd.into() }, ingress).await?;

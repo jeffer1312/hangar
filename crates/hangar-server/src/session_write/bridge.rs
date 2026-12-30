@@ -71,6 +71,7 @@ pub(crate) async fn close_session_guarded(st: &Arc<AppState>, name: &str, owner:
     let (children, unchecked) = children_to_stop(st, name, owner).await;
     // A chave antes do kill (depois dele o pane não a diz mais); os arquivos do cofre saem só no sucesso.
     let vault_files = crate::vault::files::before_close(name, st.list.env().mux.session_env(name, "CP_SESSION_KEY")).await;
+    crate::scheduled_tasks::keep_conversation(st, name).await;
     // Pi/omp/Kimi fecham pelo ator, sem a reserva do nome: a conferência fica colada nele.
     if let Some(guard) = guard && !guard().await { return Err(refused()); }
     if let Some(closed) = runtime.close_other(name).await {

@@ -98,6 +98,8 @@ struct Parsed {
     from: u64,
     /// Até esta hora faltam notas que a leitura do começo traria.
     unsure_until: f64,
+    /// Última linha regravada pelo `--resume` que o filtro tirou.
+    rewritten_at: Option<u64>,
 }
 
 /// `merged_history` + o corte `evs[-limit:]` da rota. Transcript ausente dá histórico vazio.
@@ -108,7 +110,17 @@ pub fn merged_history(req: &HistoryRequest) -> io::Result<Vec<ChatEvent>> {
 /// O histórico do chat, com as notas dos avisos da CLI do Claude com terminal. Só o chat as pede: quem lê a
 /// última resposta (lista, retorno da filha, ditado, leitura em voz) tomaria uma nota `⚙️` pela resposta.
 pub fn merged_history_with_notices(req: &HistoryRequest) -> io::Result<Vec<ChatEvent>> {
-    merged_history_impl(req, u64::MAX, true, true)
+    Ok(merged_history_resumable(req)?.0)
+}
+
+/// `merged_history_with_notices` e a linha de onde o chat ao vivo continua: a do último evento devolvido. Tudo o que vem
+/// antes dela já foi lido. `None` sem evento do transcript, ou quando depois dela há linha regravada pelo `--resume`: o
+/// leitor que começa ali não tem com o que compará-la e a mostraria de novo.
+pub fn merged_history_resumable(req: &HistoryRequest) -> io::Result<(Vec<ChatEvent>, Option<u64>)> {
+    let (dated, rewritten_at) = merged_dated(req, u64::MAX, true, true)?;
+    let events: Vec<ChatEvent> = dated.into_iter().map(|(_, ev)| ev).collect();
+    let last = events.iter().filter_map(|ev| ev.offset).max();
+    Ok((events, last.filter(|at| rewritten_at.is_none_or(|rewritten| rewritten < *at))))
 }
 
 /// Uma página do meio da conversa, lida do fim para trás até bastar. `page` recebe os últimos eventos e a posição a partir
@@ -236,12 +248,12 @@ fn scan_times(path: &Path, from: u64, end: u64, mut mark: impl FnMut(u64, Option
 /// eventos: quem só quer o fim (a última resposta da lista) não relê o transcript inteiro quando
 /// a cauda é só anexo e tool_result.
 pub fn merged_history_capped(req: &HistoryRequest, max_window: u64) -> io::Result<Vec<ChatEvent>> {
-    merged_history_impl(req, max_window, true, false)
+    merged_history_impl(req, max_window, true)
 }
 
 /// A sugestão de tarefa conserva a janela lida inteira, como o consumidor original do histórico.
 pub fn merged_history_window(req: &HistoryRequest) -> io::Result<Vec<ChatEvent>> {
-    merged_history_impl(req, u64::MAX, false, false)
+    merged_history_impl(req, u64::MAX, false)
 }
 
 /// As últimas `n` mensagens com texto (pedido e resposta), lidas pelo fim em blocos incrementais sem
@@ -315,16 +327,17 @@ fn settle_coord<'a>(req: &HistoryRequest, cut: usize, trusted: usize, evs: impl 
     guessed
 }
 
-fn merged_history_impl(req: &HistoryRequest, max_window: u64, truncate: bool, notices: bool) -> io::Result<Vec<ChatEvent>> {
-    Ok(merged_dated(req, max_window, truncate, notices)?.into_iter().map(|(_, ev)| ev).collect())
+fn merged_history_impl(req: &HistoryRequest, max_window: u64, truncate: bool) -> io::Result<Vec<ChatEvent>> {
+    Ok(merged_dated(req, max_window, truncate, false)?.0.into_iter().map(|(_, ev)| ev).collect())
 }
 
 /// Os eventos com a hora da linha ao lado: pedido digitado só tem essa hora.
 pub fn dated_history_capped(req: &HistoryRequest, max_window: u64) -> io::Result<Vec<(f64, ChatEvent)>> {
-    merged_dated(req, max_window, true, false)
+    Ok(merged_dated(req, max_window, true, false)?.0)
 }
 
-fn merged_dated(req: &HistoryRequest, max_window: u64, truncate: bool, notices: bool) -> io::Result<Vec<(f64, ChatEvent)>> {
+/// Os eventos com a hora e o `rewritten_at` da leitura.
+fn merged_dated(req: &HistoryRequest, max_window: u64, truncate: bool, notices: bool) -> io::Result<(Vec<(f64, ChatEvent)>, Option<u64>)> {
     let mut parsed = match req.limit {
         Some(limit) => read_incremental_tail(req, max_window, notices, limit, false, |_| true)?,
         None => parse_from(req, 0, 0.0, notices)?,
@@ -338,7 +351,7 @@ fn merged_dated(req: &HistoryRequest, max_window: u64, truncate: bool, notices: 
     let cut = req.limit.filter(|_| truncate).map_or(0, |limit| evs.len().saturating_sub(limit));
     settle_coord(req, cut, 0, evs.iter_mut().map(|(_, ev)| ev));
     evs.drain(..cut);
-    Ok(evs)
+    Ok((evs, parsed.rewritten_at))
 }
 
 /// Cada evento do transcript em ordem, até `visit` devolver `false`: quem só quer o início da conversa
@@ -772,6 +785,7 @@ struct Chunk {
     /// Alguma nota do bloco depende do turno que começou no anterior.
     notice_unsynced_at_start: bool,
     unsure_until: f64,
+    rewritten_at: Option<u64>,
     final_notices: Option<claude::NoticeFold>,
     /// Para Pi/omp: evento retido na fronteira direita de um bloco intermediário.
     pi_tail: Option<(super::PiStream, f64, bool, u64)>,
@@ -905,6 +919,7 @@ fn assemble_chunks(chunks: Vec<Chunk>, start_ts: f64) -> Parsed {
 
     for mut chunk in chunks {
         p.unsure_until = p.unsure_until.max(chunk.unsure_until);
+        p.rewritten_at = p.rewritten_at.max(chunk.rewritten_at);
         if let Some((at, hook_val)) = chunk.pi_head.take()
             && let Some((mut pi, tail_ts, tail_needs_carry, tail_order)) = pending_pi.take()
         {
@@ -984,6 +999,7 @@ fn parse_range_with(req: &HistoryRequest, offset: u64, end_at: Option<u64>, noti
         rewrite_kept: Vec::new(),
         notice_unsynced_at_start: false,
         unsure_until: 0.0,
+        rewritten_at: None,
         final_notices: None,
         pi_tail: None,
         pi_head: None,
@@ -1081,6 +1097,7 @@ fn parse_range_with(req: &HistoryRequest, offset: u64, end_at: Option<u64>, noti
                 }
                 if let Some(rw) = rewrite.as_mut() {
                     if !rw.keep(obj) {
+                        chunk.rewritten_at = Some(line_at);
                         continue;
                     }
                     if visit.is_none() { chunk.rewrite_kept.extend(rw.last_kept()); }
@@ -1093,7 +1110,7 @@ fn parse_range_with(req: &HistoryRequest, offset: u64, end_at: Option<u64>, noti
                         evs
                     }
                     Provider::Codex => codex::parse_rollout_obj(&value),
-                    Provider::Pi | Provider::Omp => pi.feed(&value),
+                    Provider::Pi | Provider::Omp => pi.feed_with_offset(&value, Some(line_at)),
                     Provider::Kimi => super::parse_kimi_object(&value),
                     Provider::Antigravity => agy.feed(&value),
                     Provider::Orq => super::parse_orq(&value, req.jsonl.parent()),
@@ -1327,9 +1344,10 @@ fn merge_queue(path: &Path, p: &mut Parsed) -> io::Result<()> {
 
 /// O painel da fila: as entradas que esperam a vez no Hangar, na ordem da fila. A regra de esperar é a da fila
 /// (`row_waits`); o recorte de conversa é o do `/history` (texto vazio fora, de antes da conversa atual fora).
-/// `start_ts` é o `transcript_start_ts` da conversa.
-pub fn queue_panel_entries(queue: &Path, start_ts: f64) -> io::Result<QueuePanel> {
-    let rows = load_queue(queue)?;
+/// `start_ts` é o `transcript_start_ts` da conversa. `session`: a chave da sessão, que diz qual entrada é um pedido de tarefa.
+pub fn queue_panel_entries(queue: &Path, session: Option<&str>, start_ts: f64) -> io::Result<QueuePanel> {
+    let rows: Vec<Value> = load_queue(queue)?.into_iter().map(Value::Object).collect();
+    let mut masked = hangar_task_cards::waiting(session, &hangar_task_cards::queued_entries(&rows, hangar_core::queue_row::row_waits));
     let present = rows.iter().map(|entry| entry.get("id").map_or_else(|| "None".to_string(), py::py_str)).collect();
     let entries = rows
         .into_iter()
@@ -1338,16 +1356,19 @@ pub fn queue_panel_entries(queue: &Path, start_ts: f64) -> io::Result<QueuePanel
             // A "Na conversa" ainda não escrita (limite, escrita incerta, adiada) espera como a da Fila: no
             // painel, onde pode ser cancelada. `row_waits` já tira a escrita, que vira bolha na conversa.
             entry.get("text").and_then(Value::as_str).is_some_and(|text| !strip(text).is_empty())
-                && (start_ts == 0.0 || from_current_session(entry, start_ts, ts))
+                && (start_ts == 0.0 || entry.as_object().is_some_and(|entry| from_current_session(entry, start_ts, ts)))
         })
-        .map(Value::Object)
         .filter(hangar_core::queue_row::row_waits)
         .map(|entry| {
-            serde_json::json!({
-                "id": entry.get("id").map_or_else(|| "None".to_string(), py::py_str),
-                "text": entry["text"].as_str().map(hangar_core::handoff::strip_inline_dossier),
-                "ts": entry.get("ts").and_then(py::number),
-            })
+            let id = entry.get("id").map_or_else(|| "None".to_string(), py::py_str);
+            let text = entry["text"].as_str().map(hangar_core::handoff::strip_inline_dossier).unwrap_or_default();
+            let ts = entry.get("ts").and_then(py::number);
+            let masked = masked.remove(&id);
+            let task_request = masked.is_some();
+            let mut row = serde_json::json!({"id": id, "text": masked.unwrap_or(text), "ts": ts});
+            // Editar por este texto mandaria ao agente o que está escondido: os aplicativos não oferecem, e o servidor recusa.
+            if task_request { row["task_request"] = true.into(); }
+            row
         })
         .collect();
     Ok(QueuePanel { entries, present })
@@ -1383,7 +1404,9 @@ pub fn history_etag(req: &HistoryRequest) -> Option<String> {
     let transcript = stamp(&req.jsonl)?;
     let queue_stamp = req.queue.as_deref().and_then(stamp).unwrap_or_else(|| "-".into());
     let limit = req.limit.map_or_else(|| "None".to_string(), |n| n.to_string());
-    Some(format!("\"rs-{transcript}-{queue_stamp}-{}-{limit}-{}\"", req.provider.as_str(), *CODE_MARK))
+    // O cartão de uma tarefa muda a resposta sem mudar o arquivo.
+    let cards = hangar_task_cards::mark(&super::session_key(&req.jsonl.to_string_lossy())).map_or_else(String::new, |mark| format!("-{mark:x}"));
+    Some(format!("\"rs-{transcript}-{queue_stamp}-{}-{limit}-{}{cards}\"", req.provider.as_str(), *CODE_MARK))
 }
 
 #[cfg(test)]
@@ -1397,7 +1420,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let queue = dir.path().join("fila.jsonl");
         std::fs::write(&queue, format!("{row}\n")).unwrap();
-        let panel = super::queue_panel_entries(&queue, 0.0).unwrap();
+        let panel = super::queue_panel_entries(&queue, None, 0.0).unwrap();
         assert_eq!(panel.entries[0]["text"], "Nada");
     }
 
@@ -1513,7 +1536,7 @@ mod tests {
             serde_json::json!({"id":"fila","text":"na fila","ts":11.0,"delivered":false}),
         ];
         std::fs::write(&queue, rows.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
-        let panel = queue_panel_entries(&queue, 0.0).unwrap();
+        let panel = queue_panel_entries(&queue, None, 0.0).unwrap();
         let ids: Vec<&str> = panel.entries.iter().map(|e| e["id"].as_str().unwrap()).collect();
         assert_eq!(ids, vec!["adiada", "fila"]);
         assert!(panel.present.contains("conv"), "segue na projeção: os aparelhos não tiram a bolha dela");
@@ -1540,7 +1563,7 @@ mod tests {
             serde_json::json!({"id":"blank","text":"  ","ts":start + 7.0,"delivered":false}),
         ];
         std::fs::write(&queue, rows.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
-        let panel = queue_panel_entries(&queue, start).unwrap();
+        let panel = queue_panel_entries(&queue, None, start).unwrap();
         let ids: Vec<&str> = panel.entries.iter().map(|e| e["id"].as_str().unwrap()).collect();
         assert_eq!(ids, vec!["b", "a"], "a ordem é a da fila, não a do relógio");
         assert_eq!(panel.entries[0], serde_json::json!({"id":"b","text":"segunda","ts":start + 2.0}));
@@ -1556,7 +1579,7 @@ mod tests {
             serde_json::json!({"id":"a","text":"primeira","ts":6.0,"delivered":false}),
         ];
         std::fs::write(&queue, rows.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
-        let panel = queue_panel_entries(&queue, transcript_start_ts(&jsonl)).unwrap();
+        let panel = queue_panel_entries(&queue, None, transcript_start_ts(&jsonl)).unwrap();
         let ids: Vec<&str> = panel.entries.iter().map(|e| e["id"].as_str().unwrap()).collect();
         assert_eq!(ids, vec!["a"], "a saída local não é mensagem esperando");
     }
@@ -1564,7 +1587,7 @@ mod tests {
     #[test]
     fn queue_panel_of_a_missing_queue_is_empty() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(queue_panel_entries(&dir.path().join("nada.jsonl"), transcript_start_ts(&dir.path().join("t.jsonl"))).unwrap().entries.is_empty());
+        assert!(queue_panel_entries(&dir.path().join("nada.jsonl"), None, transcript_start_ts(&dir.path().join("t.jsonl"))).unwrap().entries.is_empty());
     }
 
     #[test]
@@ -1675,6 +1698,36 @@ mod tests {
     fn answered(id: &str, text: &str) -> serde_json::Value {
         serde_json::json!({"type":"user","uuid":format!("r-{id}"),"entrypoint":"cli","message":{"role":"user",
             "content":[{"type":"tool_result","tool_use_id":format!("t-{id}"),"content":text}]}})
+    }
+
+    #[test]
+    fn the_resume_line_is_the_last_event_unless_a_rewritten_line_comes_after_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let jsonl = dir.path().join("resume_line.jsonl");
+        let req = HistoryRequest { provider: Provider::Claude, jsonl: jsonl.clone(), queue: None, limit: Some(400), tail_window: TAIL_WINDOW };
+        let read = |text: &str| {
+            std::fs::write(&jsonl, text).unwrap();
+            let (events, at) = super::merged_history_resumable(&req).unwrap();
+            (events.into_iter().map(|event| event.id).collect::<Vec<_>>(), at)
+        };
+        assert_eq!(super::merged_history_resumable(&req).unwrap(), (Vec::new(), None), "transcript que ainda não existe");
+        let first = stamped(said("user", "u1", "pedido"), 0);
+        let (_, only) = read(&first);
+        assert_eq!(only, Some(0));
+
+        let mut text = first.clone() + &stamped(said("assistant", "a1", "resposta"), 400);
+        let answer = first.len() as u64;
+        let (shown, at) = read(&text);
+        assert_eq!((shown.len(), at), (2, Some(answer)));
+        // Linha que não vira evento e linha ainda em gravação não mudam a retomada.
+        let (_, at) = read(&format!("{text}{}{{\"type\":\"user\"", stamped(serde_json::json!({"type":"progress"}), 401)));
+        assert_eq!(at, Some(answer));
+
+        text += &stamped(said("user", "copia", "pedido"), 0);
+        assert_eq!(read(&text), (shown, None), "a cópia não aparece e segura a retomada");
+        let next = text.len() as u64;
+        text += &stamped(said("user", "u2", "outro pedido"), 500);
+        assert_eq!(read(&text).1, Some(next), "com evento novo depois dela, volta a valer");
     }
 
     fn page_of(events: &[ChatEvent], before: &str, summary: bool, limit: usize, trusted: usize) -> Option<Vec<ChatEvent>> {

@@ -3,9 +3,8 @@
 use reqwest::Method;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use zeroize::Zeroizing;
 
-use super::{Status, Summary, wire::{AskReply, AskReq, UseReply, UseReq, WaitReply, WaitState, request_id_ok}};
+use super::{Status, Summary, wire::{AskReply, AskReq, Released, UseReply, UseReq, WaitReply, WaitState, request_id_ok}};
 use hangar_peer_store::client::{MAX_BODY, PeerClient, PeerError, json_body};
 
 /// Nenhuma variante leva valor de senha: o texto vem da rede ou da recusa da dona.
@@ -39,11 +38,11 @@ impl RemoteError {
 }
 
 /// Resposta do `use`: pedido aberto na dona ou, senha liberada, o valor.
-pub enum UseStart { Request(String), Value(Zeroizing<String>) }
+pub enum UseStart { Request(String), Value(Released) }
 
 pub enum WaitStatus {
     Pending,
-    Allowed(Zeroizing<String>),
+    Allowed(Released),
     Saved { entry: String, temporary: bool },
     Denied,
     Declined,
@@ -65,11 +64,20 @@ impl Remote<'_> {
     pub async fn entries(&self) -> Result<Vec<Summary>, RemoteError> { self.plain(Method::GET, "/api/vault/entries?local=1", None).await }
 
     pub async fn use_(&self, req: &UseReq) -> Result<UseStart, RemoteError> {
+        match self.start_use(req).await {
+            // Dona de versão anterior recusa o corpo com o turno: sem ele, cada uso pede de novo.
+            Err(RemoteError::Refused { code, .. }) if code == "erro_corpo_invalido" && req.turn.is_some() =>
+                self.start_use(&UseReq { turn: None, ..req.clone() }).await,
+            answer => answer,
+        }
+    }
+
+    async fn start_use(&self, req: &UseReq) -> Result<UseStart, RemoteError> {
         let body = serde_json::to_value(req).map_err(|_| self.unreadable())?;
         let reply = self.secret::<UseReply>(false, Method::POST, "/api/vault/use", Some(&body)).await?;
         self.same_owner(reply.server_id.as_deref())?;
         match reply {
-            UseReply { value: Some(value), .. } => Ok(UseStart::Value(value)),
+            UseReply { value: Some(value), site, .. } => Ok(UseStart::Value(Released { value, site })),
             UseReply { request_id: Some(id), .. } if request_id_ok(&id) => Ok(UseStart::Request(id)),
             _ => Err(self.unreadable()),
         }
@@ -89,7 +97,7 @@ impl Remote<'_> {
         self.same_owner(reply.server_id.as_deref())?;
         Ok(match (reply.status, reply.value) {
             (WaitState::Pending, _) => WaitStatus::Pending,
-            (WaitState::Allowed, Some(value)) => WaitStatus::Allowed(value),
+            (WaitState::Allowed, Some(value)) => WaitStatus::Allowed(Released { value, site: reply.site }),
             (WaitState::Allowed, None) => return Err(self.unreadable()),
             (WaitState::Saved, _) => match reply.entry {
                 Some(entry) => WaitStatus::Saved { entry, temporary: reply.temporary.unwrap_or(false) },

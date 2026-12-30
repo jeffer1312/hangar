@@ -27,12 +27,13 @@ it('instala captura antes de carregar rotas, inicia leitura do cofre e identific
       if (path === './modules/native-crash-report') return { default: native };
       if (path === 'react-native/Libraries/Core/ExceptionsManager') return { default: exceptions };
       if (path === './src/chat/draftAttachments') return { relocateStoredFiles: () => { order.push('files'); } };
+      if (path === './src/net/bootstrapLocale') return { bootstrapLocale: () => { order.push('locale'); } };
       if (path === './src/stores/servers') return { useServers: { getState: () => ({ load: loadServers }) } };
       if (path === 'expo-router/entry') { order.push('router'); return {}; }
       throw Error(`unexpected-module:${path}`);
     },
   }));
-  expect(order).toEqual(['start', 'expo', 'capture', 'native-capture', 'files', 'servers-load', 'router']);
+  expect(order).toEqual(['start', 'expo', 'capture', 'native-capture', 'locale', 'files', 'servers-load', 'router']);
   expect(loadServers).toHaveBeenCalledOnce();
   expect(install).toHaveBeenCalledWith({ errorUtils, exceptions, registerExceptionListener: listener,
     metadata: { platform: 'ios', version: '0.0.9', runtime: 'native-2', updateId: 'ota-one', embedded: false } });

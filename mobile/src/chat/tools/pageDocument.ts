@@ -6,6 +6,7 @@ import {
   baseOf, fetchPageSource, fileAuthHeader, pageFetchState, pageUrls, themedPageDocument, themeVariables, type HtmlPageRef, type PageFetchState,
 } from '@hangar/core';
 import { useServers } from '../../stores/servers';
+import { registerMemoryTrimmer } from '../../net/memoryTrim';
 import { openPageLink, showError, takeGesture } from './pageGesture';
 import { tokenVars } from './pageTheme';
 import { withDeviceViewport } from './pageViewport';
@@ -28,6 +29,13 @@ function remember(key: string, entry: { html: string; reported: number | null })
   cache.set(key, entry);
   if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value as string);
 }
+
+/** Libera o HTML guardado das páginas quando o app vai para segundo plano. */
+export function clearPageDocumentCache(): void {
+  cache.clear();
+}
+
+registerMemoryTrimmer(clearPageDocumentCache);
 
 // Altura nova da página: devolve se mudou, e guarda no cache para o cartão voltar sem pular.
 export function rememberReported(key: string, height: number): boolean {

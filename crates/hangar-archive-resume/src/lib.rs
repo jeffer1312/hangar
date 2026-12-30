@@ -44,6 +44,9 @@ pub struct ArchiveBody {
     /// A pasta que a pessoa escolheu quando a da conversa sumiu; vence a gravada.
     #[serde(default)]
     pub cwd: Option<String>,
+    /// Fora do fio: as escolhas de abertura que a retomada repete; o que a localização da conversa decide vence.
+    #[serde(skip)]
+    pub options: Option<Box<SessionOpenRequest>>,
 }
 
 fn claude() -> String { "claude".into() }
@@ -409,7 +412,8 @@ pub fn plan(
             Found { transcript, cwd: cwd.unwrap_or_default(), owner: lookup, codex_account: None }
         }
         AgentProvider::Pi | AgentProvider::Omp => {
-            let transcript = pi_jsonl(&agent_root(w, provider), sid)?;
+            let profile = body.options.as_ref().and_then(|options| options.omp_profile.as_deref());
+            let transcript = pi_jsonl(&sessions_root(w.home, w.env, provider, profile), sid)?;
             let cwd = header(&transcript, 5, |o| (o["type"] == "session").then(|| text(&o["cwd"])).flatten());
             Found { transcript, cwd: cwd.unwrap_or_default(), owner: None, codex_account: None }
         }
@@ -469,7 +473,7 @@ pub fn plan(
     let mut request = SessionOpenRequest { name: Some(name), cwd: found.cwd.clone(), config_dir, provider: Some(provider.name().into()),
         codex_account: found.codex_account.clone(), account_bound: provider == AgentProvider::Codex,
         engine: body.engine, engine_account: body.engine_account, model: body.model,
-        headless: body.headless, resume_existing: true, ..Default::default() };
+        headless: body.headless, resume_existing: true, ..body.options.map(|options| *options).unwrap_or_default() };
     if provider == AgentProvider::Claude
         && let Some(previous) = records.archived_claude(w.home, sid)
         && let hangar_session_open_policy::Account::Engine { name, account: Some(account), binding: Some(binding), .. } = previous.account {
@@ -619,6 +623,28 @@ mod tests {
         super::remember_folder(&file, "s1", "/outra");
         assert_eq!(super::chosen_folder(&file, "s1").as_deref(), Some("/outra"));
         assert_eq!(super::chosen_folder(&file, "s2").as_deref(), Some("/segunda"));
+    }
+
+    /// O perfil também diz onde o omp guarda a conversa.
+    #[test]
+    fn the_repeated_options_reach_the_opening_and_the_place_of_the_conversation_wins() {
+        struct NoRecords;
+        impl super::ArchiveRecords for NoRecords {
+            fn codex_accounts(&self, _: &std::collections::BTreeMap<String, String>, _: Option<&str>) -> Result<super::CodexAccounts, super::OpenError> { unreachable!() }
+            fn archived_claude(&self, _: &std::path::Path, _: &str) -> Option<super::SessionSpec> { None }
+        }
+        let home = tempfile::tempdir().unwrap();
+        let (env, sid) = (std::collections::BTreeMap::new(), "00000000-0000-4000-8000-000000000001");
+        let folder = super::omp_agent_dir(home.path(), &env, Some("trabalho")).join("sessions/w");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(format!("1_{sid}.jsonl")), r#"{"type":"session","cwd":"/w"}"#).unwrap();
+        let w = super::Where { home: home.path(), env: &env, server_projects: home.path(), config_dirs: &[], live: &[] };
+        let options = super::SessionOpenRequest { cwd: "/outra".into(), read_only: true, effort: Some("high".into()), omp_profile: Some("trabalho".into()),
+            ..Default::default() };
+        let body = super::ArchiveBody { provider: "omp".into(), options: Some(Box::new(options)), ..Default::default() };
+        let request = super::plan(&w, &NoRecords, |_| Ok(false), "-", sid, body).unwrap().request;
+        assert!(request.read_only && request.resume_existing);
+        assert_eq!((request.cwd.as_str(), request.effort.as_deref(), request.omp_profile.as_deref()), ("/w", Some("high"), Some("trabalho")));
     }
 
     #[test]

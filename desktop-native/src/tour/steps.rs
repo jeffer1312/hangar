@@ -223,6 +223,7 @@ pub const TIPS: [Tip; 90] = [
     sighted(step("integrations-remote", anchors::INTEGRATIONS_REMOTE, "tour_tip_integrations_remote_title", "tour_tip_integrations_remote_body")),
     sighted(step("central-home", anchors::TOPBAR_CENTRAL, "tour_tip_central_home_title", "tour_tip_central_home_body")),
     sighted(step("assistant", anchors::TOPBAR_ASSISTANT, "tour_tip_assistant_title", "tour_tip_assistant_body")),
+    sighted(step("own-assistant", anchors::OWN_ASSISTANT, "tour_tip_own_assistant_title", "tour_tip_own_assistant_body")),
     sighted(step("central-composer", anchors::CENTRAL_COMPOSER, "tour_tip_central_composer_title", "tour_tip_central_composer_body")),
     sighted(step("central-memory-map", anchors::CENTRAL_MEMORY_MAP, "tour_tip_central_memory_map_title", "tour_tip_central_memory_map_body")),
     sighted(step("ext-float-mark", anchors::EXT_FLOAT_MARK, "tour_tip_ext_float_mark_title", "tour_tip_ext_float_mark_body")),

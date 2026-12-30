@@ -2265,7 +2265,7 @@ mod tests {
     /// O modo noite responde a pergunta da filha no lugar do pai: o que ela faz depois volta a ele.
     #[test]
     fn a_night_answer_does_not_hide_the_parent_request() {
-        for reply in ["1A 2B", hangar_night::DECIDE] {
+        for reply in ["1A 2B", hangar_night::decide(false).as_str()] {
             let answered = |text: &str| turn(vec![ev(ChatKind::UserMsg, "[de: pai] x"), ev(ChatKind::AssistantMsg, "Como sigo?"),
                 ev(ChatKind::UserMsg, text), ev(ChatKind::AssistantMsg, "feito")], false);
             assert_eq!(decide(&check(), &answered(&hangar_night::answer(reply))).map(|(a, _)| a), Ok("feito"), "{reply}");

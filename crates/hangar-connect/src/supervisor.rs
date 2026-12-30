@@ -23,6 +23,7 @@ use tokio::task::JoinHandle;
 
 use super::account_devices;
 use super::binaries::Package;
+use super::certificate::{self, CertificateFailure};
 use super::devices::Store;
 use super::tunnel::{Dialer, Tunnel, TunnelConfig, TunnelHandle, TunnelState};
 use super::peers::Links;
@@ -171,6 +172,18 @@ impl Live {
     /// Queda do túnel ainda dentro de `TUNNEL_DOWN_ALERT`: reconexão, não aviso na tela.
     fn reconnecting(&self) -> bool {
         self.down_since.is_some_and(|since| since.elapsed() < TUNNEL_DOWN_ALERT)
+    }
+
+    /// O que só vale para o túnel e o Caddy desta subida.
+    fn clear_run(&mut self) {
+        self.tunnel = false;
+        self.login_error = None;
+        self.down_since = None;
+        self.proxy_error = None;
+        self.owner_up = false;
+        self.site_errors.clear();
+        self.program_error = None;
+        self.caddy = ChildState::default();
     }
 }
 
@@ -570,14 +583,7 @@ impl Supervisor {
         }
         let mut live = lock(&self.live);
         live.active = false;
-        live.tunnel = false;
-        live.login_error = None;
-        live.down_since = None;
-        live.proxy_error = None;
-        live.owner_up = false;
-        live.site_errors.clear();
-        live.program_error = None;
-        live.caddy = ChildState::default();
+        live.clear_run();
     }
 
     /// O Caddy e o pacote dele, para baixar de novo se o programa sumir.
@@ -808,6 +814,9 @@ impl Supervisor {
         {
             let mut live = lock(&self.live);
             live.host = Some(linked.host.clone());
+            // `start` só limparia a tentativa anterior depois da resposta, que sairia com o erro dela.
+            live.start_error = None;
+            live.clear_run();
             live.active = true;
         }
         self.stages.next_attempt();
@@ -911,6 +920,13 @@ impl Supervisor {
             return Err(refused);
         }
         Ok((linked.preview_host, !self.preview_reached.load(Ordering::Relaxed)))
+    }
+
+    /// Por que o site `host` está sem certificado; `None` com ele no disco ou sem recusa registrada.
+    pub async fn certificate_failure(&self, host: &str) -> Option<CertificateFailure> {
+        let (certs, log, host) = (self.dir.join("caddy").join("certificates"), self.log_dir.join("connect-caddy.log"), host.to_owned());
+        tokio::task::spawn_blocking(move || if has_certificate(&certs, &host) { None } else { certificate::last_failure(&log, &host) })
+            .await.ok().flatten()
     }
 
     /// O serviço recusou o endereço deste site: o link não abriria para ninguém.
@@ -2212,6 +2228,16 @@ mod tests {
             "a tarefa de passos da subida anterior regravou o passo dela");
         drop(linking);
         supervisor.stop().await;    }
+
+    #[tokio::test]
+    async fn a_new_attempt_does_not_show_the_errors_of_the_run_it_replaces() {
+        let (supervisor, _, _dir) = linked_supervisor("erro-anterior", None, "http://127.0.0.1:9");
+        lock(&supervisor.live).login_error = Some(ConnectError::new(StatusCode::BAD_GATEWAY, "connect_tunnel_login_refused", "recusada"));
+        assert!(supervisor.status().error.is_some());
+        let linking = supervisor.begin_retry().await.unwrap();
+        assert_eq!(supervisor.status().error, None);
+        drop(linking);
+    }
 
     #[tokio::test]
     async fn a_failed_download_shows_failed_without_waiting_for_the_account_read() {

@@ -22,6 +22,7 @@ import { AgentGroup, AgentRunsContext, RunningAgents, type AgentRuns } from './A
 import { SubagentCard } from './SubagentCard';
 import { workActivity } from './liveWork';
 import { PauseOffScreen, ScrollWatch, useScrollWatch } from '../ui/onScreen';
+import { noteScroll } from '../ui/scrollActivity';
 import { internalReplyFilter, placeVisualRows, projectConversation, toolFilter, turnStart, type ConversationProjection, type ListRow } from './conversationProjection';
 import { conversationInset } from './conversationColumn';
 import { ToolDetailSheet, type ToolDetailHandle } from './tools/ToolDetailSheet';
@@ -41,6 +42,7 @@ import { GalleryContext } from './galleryContext';
 import { collectKnownCoordinationChildren, currentTool, currentToolLabel, directChat, echoInQueuePanel, hexParaRgb, isCoordOnlyReply, isHiddenCoordinationEvent, isInternalCoordReply, midTurn, linkedChildrenForParent, needsCoordPrefixBuffer, pendingTool, planDisplayText, taskColumns, unseenLivePages, type LivePage, type AgentRun, type ChatEvent, type QueuePanel, type SessionInfo, type StateEvent, type SubagentsRunning, type VisualPair } from '@hangar/core';
 import { useShallow } from 'zustand/shallow';
 import { useServers } from '../stores/servers';
+import { backGestureListDragged, backGestureListGliding, backGestureTouch } from '../net/backGestureProbe';
 import { useSessions } from '../stores/sessions';
 import { useCoordinationBeta } from '../stores/coordinationBeta';
 import { CoordinationFloat } from './CoordinationFloat';
@@ -379,6 +381,8 @@ export function MessageList({
   const results = projection.results;
   const { details } = useContext(WorkDetailContext);
   const resultDe = useCallback((t: ChatEvent) => results.get(t.tool_use_id ?? '') ?? detailResult(details, t.tool_use_id), [results, details]);
+  const { tools } = projection;
+  const callDe = useCallback((t: ChatEvent) => tools.get(t.tool_use_id ?? '')?.find((ev) => ev.id === t.id) ?? t, [tools]);
   // Lidos na hora por referência: só o resultado de um subagente redesenha os grupos deles, não o de outra chamada.
   const latestResults = useRef(results);
   latestResults.current = results;
@@ -504,7 +508,7 @@ export function MessageList({
     if (!messageRail) return NO_OWN;
     // A mensagem digitada no Claude vem sem hora: vale a da primeira fala do turno dela.
     const own = data.flatMap((row, index): OwnMessage[] => (row.type === 'event' && isOwnMessage(row.ev)
-      ? [{ id: row.ev.id, index, at: turnStart(data, index), text: row.ev.text ?? '' }] : []));
+      ? [{ id: row.ev.id, index, at: turnStart(data, index), text: row.ev.task_card?.title ?? row.ev.text ?? '' }] : []));
     // A mesma lista enquanto só o agente trabalha: as marcas não são redesenhadas a cada chamada.
     const before = lastOwn.current;
     if (own.length !== before.length || own.some((item, i) => item.id !== before[i].id || item.index !== before[i].index
@@ -523,8 +527,12 @@ export function MessageList({
   const jump = useChatJump((s) => (jumpRoute && s.request?.route === jumpRoute ? s.request : null));
   useEffect(() => {
     // Outra lista da mesma sessão (a de um subagente) não acha a mensagem e deixa o pedido para esta.
-    if (jump && Date.now() - jump.at < JUMP_TTL_MS && goToEvent(jump.eventId)) consumeChatJump(jump.n);
-  }, [jump, goToEvent]);
+    if (jump && Date.now() - jump.at < JUMP_TTL_MS && goToEvent(jump.eventId)) {
+      reading.current.atEnd = false;
+      consumeChatJump(jump.n);
+    }
+    // `data`: a lista pode ter montado só com o fim da conversa, e a mensagem chega com o resto.
+  }, [jump, goToEvent, data]);
   const working = stateEvent?.state === 'working';
   const desde = !working ? null : projection.lastSent === null ? turnSeen
     : turnSeen === null ? projection.lastSent : Math.max(projection.lastSent, turnSeen);
@@ -619,7 +627,7 @@ export function MessageList({
             return <LiveQueued event={ev}
               provider={session?.provider} sessionName={sessionName} serverId={serverId} onQuoteClick={goToQuote} />;
           }
-          return <UserBubble text={ev.text ?? ''} sessionName={sessionName} serverId={serverId} ts={ev.ts} eventId={ev.id} imageCount={ev.image_count ?? 0} onQuoteClick={goToQuote} requestFrom={requestFrom} />;
+          return <UserBubble text={ev.text ?? ''} sessionName={sessionName} serverId={serverId} ts={ev.ts} eventId={ev.id} imageCount={ev.image_count ?? 0} onQuoteClick={goToQuote} requestFrom={requestFrom} card={ev.task_card} />;
         }
         if (isNoticeLine(ev) && (ev.kind === 'assistant_msg' || ev.kind === 'notice')) {
           if (isFixRunningNote(ev)) return null;
@@ -657,9 +665,17 @@ export function MessageList({
   const [longeDoFim, setLongeDoFim] = useState(false);
   const scrollWatch = useScrollWatch();
   // Com as ferramentas escondidas, só linha à vista é novidade.
-  const chegou = hideTools ? data.length : filteredEvents.length;
-  const vistoAte = useRef({ hideTools, n: chegou });
-  if (vistoAte.current.hideTools !== hideTools) vistoAte.current = { hideTools, n: chegou };
+  const contadas: readonly { id: string }[] = hideTools ? data : filteredEvents;
+  const chegou = contadas.length;
+  const topo = contadas[0]?.id;
+  const filtro = `${hideTools} ${filterChildChatter} ${showInternal}`;
+  const vistoAte = useRef({ filtro, n: chegou, topo });
+  if (vistoAte.current.filtro !== filtro) vistoAte.current = { filtro, n: chegou, topo };
+  else if (vistoAte.current.topo !== topo) {
+    // O que entra em cima é passado, não novidade.
+    const { n, topo: antes } = vistoAte.current;
+    vistoAte.current = { filtro, n: n + Math.max(contadas.findIndex((x) => x.id === antes), 0), topo };
+  }
   useEffect(() => {
     if (!longeDoFim) vistoAte.current.n = chegou;
   }, [longeDoFim, chegou]);
@@ -691,6 +707,7 @@ export function MessageList({
     clearTimeout(releaseTimer.current);
     dragging.current = false;
     coasting.current = false;
+    backGestureListGliding(false);
     const skipped = skippedWhileDragging.current;
     skippedWhileDragging.current = false;
     // Parou no fim depois de chegar linha durante o gesto: faz a ida ao fim que ficou para trás.
@@ -705,10 +722,11 @@ export function MessageList({
     if (coasting.current) armCoastingStall();
     onScroll(e);
     // Só a rolagem da pessoa mostra as marcas; a conversa que anda sozinha não.
-    if (dragging.current) rail.current?.scrolled();
+    if (dragging.current) { rail.current?.scrolled(); noteScroll(); }
     scrollWatch.onScroll();
   }, [onScroll, armCoastingStall, scrollWatch.onScroll]);
   const onScrollBeginDrag = useCallback(() => {
+    backGestureListDragged();
     // O campo de uma página HTML da conversa fica fora do React Native, e o `keyboardDismissMode` não o solta.
     void KeyboardController.dismiss();
     clearTimeout(releaseTimer.current);
@@ -726,6 +744,7 @@ export function MessageList({
   const onMomentumScrollBegin = useCallback(() => {
     dragging.current = true;
     coasting.current = true;
+    backGestureListGliding(true);
     armCoastingStall();
   }, [armCoastingStall]);
   const onMomentumScrollEnd = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -816,7 +835,7 @@ export function MessageList({
     <ScrollWatch.Provider value={scrollWatch.value}>
     <AgentRunsContext.Provider value={agentData}>
     <WorkContext.Provider value={hosted}>
-    <View style={styles.area} onLayout={(e) => setBoxWidth(e.nativeEvent.layout.width)}>
+    <View style={styles.area} onLayout={(e) => setBoxWidth(e.nativeEvent.layout.width)} {...(messageRail ? backGestureTouch : null)}>
     {/* Leitura Folha: a folha atrás da conversa; a Solidez da folha diz quanto ela tapa o fundo. */}
     {folha !== null && elevado ? (
       <View
@@ -932,7 +951,7 @@ export function MessageList({
       ) : null}
       </View>
     ) : null}
-    <ToolDetailSheet ref={detail} resultOf={resultDe} sessionName={sessionName} serverId={serverId} cwd={session?.cwd} />
+    <ToolDetailSheet ref={detail} resultOf={resultDe} callOf={callDe} sessionName={sessionName} serverId={serverId} cwd={session?.cwd} />
     {visualOpen && sessionName && serverId ? (
       <LazyVisualCompareSheet serverId={serverId} name={sessionName} ids={visualOpen.ids} index={visualOpen.index}
         onIndex={stepVisual} onClose={closeVisual} />

@@ -36,6 +36,8 @@ yarn-error.*
 # typescript
 *.tsbuildinfo
 /src/features/terminal/terminalDocument.generated.json
+/scripts/pt.generated.json
+/scripts/en.generated.json
 
 # generated native folders
 /ios

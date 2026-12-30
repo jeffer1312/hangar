@@ -26,10 +26,10 @@ pub const PAUSED: &str = "o usuario pausou o navegador; espere ele clicar em Ret
 /// Repetir sem o app não muda nada: a frase diz o que fazer no lugar da tentativa seguinte.
 const NOT_OPEN: &str = "o app desktop do Hangar não está aberto nesta máquina. Se ele estava reiniciando (atualização), tente uma vez \
     daqui a 15 s; falhou de novo, repetir não adianta: avise o usuário uma vez que ele precisa abrir o app e siga sem o navegador \
-    embutido (o agent-browser serve)";
+    embutido (agent-browser só se ele autorizar)";
 pub const NO_HOST: &str = "o app desktop não está aberto nesta máquina e nenhum app de outra máquina está com esta sessão aberta. \
     Repetir não adianta: avise o usuário uma vez que ele precisa abrir a sessão no app desktop; até lá, siga sem o navegador embutido \
-    (o agent-browser serve)";
+    (agent-browser só se ele autorizar)";
 pub const STALE_HOST: &str = "a sessão foi usada por último no app desktop de outra máquina, e ele não está mais ligado: \
     abra a sessão no app desktop que você está usando e repita";
 
@@ -147,7 +147,7 @@ fn server(home: &Path) -> Result<Option<(u64, String)>, Unavailable> {
     if dead_pid(&srv) {
         return Err(Unavailable::new("desktop_app_dead", format!("o app desktop do Hangar não está rodando nesta máquina: o registro em ~/.hangar/nav/_srv.json \
             aponta para o pid {}, que não está mais rodando. Se ele estava reiniciando (atualização), tente uma vez daqui a 15 s; \
-            falhou de novo, avise o usuário que ele precisa abrir o app e siga sem o navegador embutido (o agent-browser serve)",
+            falhou de novo, avise o usuário que ele precisa abrir o app e siga sem o navegador embutido (agent-browser só se ele autorizar)",
             srv["pid"])));
     }
     let port = srv["porta"].as_u64().or_else(|| srv["porta"].as_str().and_then(|p| p.parse().ok())).filter(|p| *p > 0);

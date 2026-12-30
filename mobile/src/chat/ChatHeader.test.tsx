@@ -16,7 +16,10 @@ vi.mock('../features/pair/PairAccess', () => ({ PairAccessChips: () => null }));
 vi.mock('../stores/sessions', () => ({ useSessions: (pick: (s: typeof store) => unknown) => pick(store) }));
 vi.mock('react-native', async (original) => {
   const native = await original<typeof import('react-native')>();
-  return { ...native, View: ({ testID, accessibilityElementsHidden, importantForAccessibility, ...props }: import('react-native').ViewProps) =>
+  return { ...native,
+    Text: (props: import('react-native').TextProps) =>
+      createElement(native.Text, { ...props, ...{ 'data-lines': props.numberOfLines } }),
+    View: ({ testID, accessibilityElementsHidden, importantForAccessibility, ...props }: import('react-native').ViewProps) =>
     createElement(native.View, { ...props, ...{ 'data-testid': testID, 'aria-hidden': accessibilityElementsHidden, 'data-important-for-accessibility': importantForAccessibility } }) };
 });
 vi.mock('react-native-svg', async (original) => ({
@@ -218,6 +221,19 @@ it.each([
   expect(descriptionButton()?.textContent).toBe(shown);
   act(() => descriptionButton()!.click());
   expect(onEditDescription).toHaveBeenCalledTimes(1);
+});
+
+it('a descrição comprida ganha uma segunda linha no celular e conserva o texto acessível no tablet', () => {
+  const description = 'Acompanhar os ajustes de espaçamento da conversa e dos controles do rodapé';
+  store.rows = [{ ...session, description }];
+  for (const header of ['phone', 'tablet'] as const) {
+    render(vi.fn(), { header, onEditDescription: vi.fn() });
+    const edit = descriptionButton()!;
+    expect(edit.getAttribute('aria-label')).toContain(description);
+    expect(edit.querySelector('span')?.dataset.lines).toBe(header === 'phone' ? '2' : '1');
+    expect(title()?.contains(edit)).toBe(false);
+    if (header === 'phone') expect(parseFloat(edit.style.minHeight)).toBeGreaterThanOrEqual(44);
+  }
 });
 
 it('sem descrição nem tarefa do grupo, quem pode editar vê o convite e ele abre a edição', () => {

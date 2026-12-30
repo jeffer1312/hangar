@@ -6,6 +6,7 @@ use axum::http::StatusCode;
 
 pub mod account_devices;
 pub mod binaries;
+pub mod certificate;
 pub mod config;
 pub mod devices;
 pub mod guests;

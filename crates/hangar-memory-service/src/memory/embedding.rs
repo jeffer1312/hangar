@@ -569,18 +569,19 @@ pub fn spawn(st: Arc<MemoryState>) -> tokio::task::JoinHandle<()> {
                 full_pass = Instant::now();
             }
             wait = Duration::from_secs(30);
-            let Ok(config) = settings::read(&st.hangar_dir) else {
+            let (state, forget) = (st.clone(), only.is_none());
+            // A trava do acesso pode ficar presa por muitos segundos enquanto outro trabalho a segura.
+            let round = tokio::task::spawn_blocking(move || {
+                let config = settings::read(&state.hangar_dir).ok().filter(|config| config.enabled)?;
+                if forget && let Err(error) = settings::forget_legacy_grants(&state.hangar_dir) {
+                    tracing::debug!(?error, "Permissões antigas da busca ainda não apagadas");
+                }
+                let projects = granted(&state, &config);
+                Some((config, projects))
+            });
+            let Ok(Some((config, projects))) = round.await else {
                 continue;
             };
-            if !config.enabled {
-                continue;
-            }
-            if only.is_none()
-                && let Err(error) = settings::forget_legacy_grants(&st.hangar_dir)
-            {
-                tracing::debug!(?error, "Permissões antigas da busca ainda não apagadas");
-            }
-            let projects = granted(&st, &config);
             // Sem chave nenhum lote sai: montá-lo releria as notas de todos os projetos para jogar fora.
             if projects.is_empty() || !available(&st).await {
                 continue;

@@ -338,6 +338,10 @@ async fn device(dir: &std::path::Path) -> (SideCtx, std::pin::Pin<Box<dyn future
 }
 
 async fn device_with(dir: &std::path::Path, deltas: bool) -> (SideCtx, std::pin::Pin<Box<dyn futures_util::Stream<Item = Bytes> + Send>>) {
+    device_announcing(dir, deltas, false).await
+}
+
+async fn device_announcing(dir: &std::path::Path, deltas: bool, live: bool) -> (SideCtx, std::pin::Pin<Box<dyn futures_util::Stream<Item = Bytes> + Send>>) {
     let ctx = SideCtx {
         watchers: Watchers::default(),
         hubs: Hubs::default(),
@@ -370,7 +374,7 @@ async fn device_with(dir: &std::path::Path, deltas: bool) -> (SideCtx, std::pin:
             }
         }
     }).await.unwrap();
-    (ctx, Box::pin(futures_util::stream::iter(early).chain(device_stream(rx, hub, deltas, false))))
+    (ctx, Box::pin(futures_util::stream::iter(early).chain(device_stream(rx, hub, deltas, live.then(LiveSent::default), false))))
 }
 
 /// Os próximos quadros sem `ping`, como (evento, dado), até o evento `until` inclusive.
@@ -495,12 +499,63 @@ async fn device_that_arrives_gets_the_whole_view_then_differences() {
         key: "k".into(), headless: false, life: None }, &ctx);
     let hub = lease.hub.clone();
     tokio::spawn(client_loop(lease, None, tail::BACKFILL_LINES, false, tx));
-    let mut late = Box::pin(device_stream(rx, hub, true, false));
+    let mut late = Box::pin(device_stream(rx, hub, true, None, false));
     // O retrato só sai depois de o `attach` assinar o canal: com ele lido, o que vier agora chega.
     assert_eq!(read_until(&mut late, ("plugin_ui", &first)).await.last().unwrap().1, first);
     ctx.hubs.deliver("s", "plugin_ui", &mods_view("2", "x"));
     ctx.hubs.deliver("s", "state", "1");
     assert_eq!(read_until(&mut late, ("state", "1")).await[0].0, "plugin_ui_delta");
+}
+
+fn live_text(tail: &str) -> String { format!("{{\"text\":\"{}{tail}\"}}", "a".repeat(200)) }
+
+#[tokio::test]
+async fn device_that_announced_live_gets_the_first_frame_whole_then_differences_even_when_slow() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, mut stream) = device_announcing(dir.path(), false, true).await;
+    // Tudo entregue antes da primeira leitura: cada diferença parte do quadro escrito antes dela.
+    for (event, data) in [("preview", live_text("")), ("preview", live_text("b")), ("pensamento", live_text("")),
+                          ("preview", live_text("bc")), ("preview", "{\"text\":\"\"}".into()), ("preview", live_text("z")), ("state", "1".into())] {
+        ctx.hubs.deliver("s", event, &data);
+    }
+    assert_eq!(read_until(&mut stream, ("state", "1")).await, pairs(&[
+        ("preview", &live_text("")),
+        ("preview_delta", r#"{"base":211,"ops":[[209,0,"b"]]}"#),
+        ("pensamento", &live_text("")),
+        ("preview_delta", r#"{"base":212,"ops":[[210,0,"c"]]}"#),
+        ("preview", "{\"text\":\"\"}"),
+        ("preview", &live_text("z")),
+        ("state", "1")]));
+}
+
+#[tokio::test]
+async fn device_that_reconnects_starts_from_the_whole_live_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, mut early) = device_announcing(dir.path(), false, true).await;
+    ctx.hubs.deliver("s", "preview", &live_text(""));
+    ctx.hubs.deliver("s", "preview", &live_text("b"));
+    read_until(&mut early, ("preview_delta", r#"{"base":211,"ops":[[209,0,"b"]]}"#)).await;
+    let (tx, rx) = mpsc::channel::<Queued>(64);
+    let lease = ctx.hubs.acquire("s", Binding { provider: crate::transcript::Provider::Claude, jsonl: dir.path().join("t.jsonl"),
+        key: "k".into(), headless: false, life: None }, &ctx);
+    let hub = lease.hub.clone();
+    tokio::spawn(client_loop(lease, None, tail::BACKFILL_LINES, false, tx));
+    let mut late = Box::pin(device_stream(rx, hub, false, Some(LiveSent::default()), false));
+    assert_eq!(read_until(&mut late, ("preview", &live_text("b"))).await, pairs(&[("preview", &live_text("b"))]));
+    ctx.hubs.deliver("s", "preview", &live_text("bc"));
+    let next = ("preview_delta", r#"{"base":212,"ops":[[210,0,"c"]]}"#);
+    assert_eq!(read_until(&mut early, next).await, pairs(&[next]));
+    assert_eq!(read_until(&mut late, next).await, pairs(&[next]));
+}
+
+#[tokio::test]
+async fn device_that_did_not_announce_live_gets_every_frame_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, mut stream) = device_with(dir.path(), true).await;
+    for tail in ["", "b", "bc"] {
+        ctx.hubs.deliver("s", "preview", &live_text(tail));
+        assert_eq!(read_until(&mut stream, ("preview", &live_text(tail))).await, pairs(&[("preview", &live_text(tail))]));
+    }
 }
 
 #[test]
@@ -513,6 +568,27 @@ fn cors_only_with_origin() {
     cors(&req, &mut resp);
     assert_eq!(resp[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
     assert_eq!(resp[header::ACCESS_CONTROL_EXPOSE_HEADERS], "ETag");
+}
+
+#[tokio::test]
+async fn json_is_compressed_only_for_who_accepts() {
+    let shown = serde_json::json!({"prompt": "faça a tarefa ".repeat(800)}).to_string().into_bytes();
+    let plain = json_compressed(&HeaderMap::new(), shown.clone()).await;
+    assert_eq!((plain.status(), &plain.headers()[header::CONTENT_TYPE]), (StatusCode::OK, &HeaderValue::from_static("application/json")));
+    assert!(!plain.headers().contains_key(header::CONTENT_ENCODING), "cliente antigo recebe como antes");
+    let raw = axum::body::to_bytes(plain.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(raw, shown);
+
+    let asks = HeaderMap::from_iter([(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip")), (header::ORIGIN, HeaderValue::from_static("http://outra"))]);
+    let packed = json_compressed(&asks, shown.clone()).await;
+    assert_eq!(packed.headers()[header::CONTENT_ENCODING], "gzip");
+    assert_eq!(packed.headers()[header::CONTENT_TYPE], "application/json");
+    assert_eq!(packed.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
+    let body = axum::body::to_bytes(packed.into_body(), usize::MAX).await.unwrap();
+    assert!(body.len() < raw.len());
+    let mut unpacked = Vec::new();
+    flate2::read::GzDecoder::new(body.as_ref()).read_to_end(&mut unpacked).unwrap();
+    assert_eq!(unpacked, raw);
 }
 
 #[test]

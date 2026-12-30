@@ -491,6 +491,12 @@
      "default": null,
      "title": "Machine"
     },
+    "assistant_folder": {
+     "default": false,
+     "description": "No lugar da pasta (cwd vazio): `<pasta de trabalho do assistente próprio>/<nome>`, criada pelo servidor",
+     "title": "Assistant Folder",
+     "type": "boolean"
+    },
     "forcar_conta": {
      "default": false,
      "title": "Forcar Conta",
@@ -1194,7 +1200,7 @@
  },
  {
   "name": "vault_exec",
-  "description": "Executa `command` no shell da sessão com a entrada `entry` do cofre na variável de ambiente `env`, mascarando o valor por `••••` na saída (últimos 8 KB; aguarda aprovação até 10 min quando `policy: ask`).",
+  "description": "Executa `command` no shell da sessão com a entrada `entry` do cofre na variável de ambiente `env`, mascarando o valor por `••••` na saída (últimos 8 KB; aguarda aprovação até 10 min quando `policy: ask`). No Linux, entrada com site HTTPS entrega um valor provisório, que só vale durante o comando (não grave em login), e a senha real só entra em cabeçalho de pedido a esse site; `note` diz por que não entrou. Fora do Linux, com site local, com a máquina do cofre em versão antiga ou se o dono ligou a entrega direta, vem a senha real.",
   "inputSchema": {
    "properties": {
     "entry": {
@@ -1372,7 +1378,7 @@
  },
  {
   "name": "scheduled_tasks",
-  "description": "Gerencia tarefas agendadas desta máquina (`list`, `create`, `update`, `enable`, `disable`, `delete`, `run`; por webhook, `deliveries` e `connect_github`) para sessão viva ou conversa nova, numa hora marcada ou quando chega um webhook, com controle de concorrência por `revision` e `request_id`. Formato de `schedule` e `target`: `hangar_help(topic=\"scheduled_tasks\")`.",
+  "description": "Gerencia tarefas agendadas desta máquina (`list`, `create`, `update`, `enable`, `disable`, `delete`, `run`; por webhook, `deliveries`, `connect_github` e `connect_panel`) para sessão viva ou conversa nova, numa hora marcada ou quando chega um webhook, com controle de concorrência por `revision` e `request_id`. Formato de `schedule` e `target`: `hangar_help(topic=\"scheduled_tasks\")`.",
   "inputSchema": {
    "properties": {
     "action": {
@@ -1385,10 +1391,24 @@
       "delete",
       "run",
       "deliveries",
-      "connect_github"
+      "connect_github",
+      "connect_panel"
      ],
      "title": "Action",
      "type": "string"
+    },
+    "code": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Só em `connect_panel`: o código que o painel de vídeos mostrou ao dono.",
+     "title": "Code"
     },
     "id": {
      "anyOf": [
@@ -1467,7 +1487,7 @@
  },
  {
   "name": "notify_owner",
-  "description": "Marca esta sessão como \"Esperando você\"; não manda notificação. `kind: \"needs_you\"`: você depende de resposta, escolha, aprovação ou ação dele, inclusive com outra parte do trabalho andando; `reason` é o pedido completo, com as opções (até 1.500 caracteres); ele só o vê resumido na lista, então escreva a pergunta também no texto da sua resposta. A marca aparece quando você para e fica até ele escrever qualquer mensagem ou dispensar: aí o pedido acabou, mesmo sem resposta. Enquanto ele está aberto, o que suas filhas mandam espera a resposta dele; `child_status` lê na hora. Não reabra pedido que ele deixou para trás; peça de novo só se o trabalho de agora depender disso; `replies` leva a resposta que ele provavelmente daria, nas palavras dele (até 120 caracteres): quando você para, aparece em cima do campo de mensagem, pronta para enviar, sem o pedido ao lado; por isso diz a ação, \"Pode mesclar\" e não \"Pode\". Mande uma sempre que uma frase curta responda; vindo mais de uma, aparece a última. Com opções A/B/C na conversa, não mande: elas já têm botões. Chame por iniciativa própria, na hora em que passar a depender dele, sem esperar ser perguntada; pergunta com opções segue na tool de pergunta. `kind: \"done\"`: tudo o que ele pediu terminou, sem filha, build ou etapa pendente; `reason` é o resultado. `kind: \"resolved\"`: o pedido aberto deixou de valer. Sem `kind`: revela esta sessão oculta (tarefa agendada) e avisa o celular com `reason`. O retorno traz `owner_view`: `here` (ele está com esta conversa na tela), `elsewhere` ou `away`.",
+  "description": "Marca esta sessão como \"Esperando você\"; não manda notificação. `kind: \"needs_you\"`: você depende de resposta, escolha, aprovação ou ação dele, inclusive com outra parte do trabalho andando; `reason` é o pedido completo, com as opções (até 1.500 caracteres); ele só o vê resumido na lista, então escreva a pergunta também no texto da sua resposta. A marca aparece quando você para e fica até ele escrever qualquer mensagem ou dispensar: aí o pedido acabou, mesmo sem resposta. Enquanto ele está aberto, o que suas filhas mandam espera a resposta dele; `child_status` lê na hora. Não reabra pedido que ele deixou para trás; peça de novo só se o trabalho de agora depender disso; `replies` leva a resposta que ele provavelmente daria, nas palavras dele (até 120 caracteres): quando você para, aparece em cima do campo de mensagem, pronta para enviar, sem o pedido ao lado; por isso diz a ação, \"Pode mesclar\" e não \"Pode\". Mande uma sempre que uma frase curta responda; vindo mais de uma, aparece a última. Com opções A/B/C na conversa, não mande: elas já têm botões. Chame por iniciativa própria, na hora em que passar a depender dele, sem esperar ser perguntada; pergunta com opções segue na tool de pergunta. `kind: \"done\"`: tudo o que ele pediu terminou, sem filha, build ou etapa pendente; `reason` é o resultado. `kind: \"resolved\"`: o pedido aberto deixou de valer. Sem `kind`: revela esta sessão oculta (tarefa agendada) e avisa o celular com `reason`. `keep_hidden: true`, só com `done`: avisa o celular e a sessão segue oculta. O retorno traz `owner_view`: `here` (ele está com esta conversa na tela), `elsewhere` ou `away`.",
   "inputSchema": {
    "properties": {
     "kind": {
@@ -1479,6 +1499,11 @@
       null
      ],
      "title": "Kind"
+    },
+    "keep_hidden": {
+     "default": false,
+     "title": "Keep Hidden",
+     "type": "boolean"
     },
     "reason": {
      "anyOf": [

@@ -117,7 +117,7 @@ pub fn get_subagent(provider: &str, jsonl: &Path, agent_id: &str, events: i64) -
         return Some(a);
     }
     // Falha de leitura deixa a chave ausente: lista vazia diria "nenhuma ferramenta chamada".
-    let page = if matches!(kind, Layout::Claude) { claude_events(&file, limit) } else { tail_events(&file, limit, kind).map(|ev| json!(clip_page(ev))) };
+    let page = if matches!(kind, Layout::Claude) { claude_events(&file, limit) } else { tail_events(&file, limit, kind).map(|ev| json!(clip_page(ev, None))) };
     if let Some(ev) = page {
         a.insert("events".into(), ev);
     }
@@ -600,7 +600,7 @@ impl ClaudeDetail {
             for mut ev in self.parser.feed(&line, at) {
                 crate::transcript::finish(&mut ev);
                 if self.events.len() == CACHED_EVENTS { self.events.pop_front(); }
-                self.events.push_back(clip_for_wire(ev));
+                self.events.push_back(clip_for_wire(ev, None));
             }
             self.live_names |= PEER_ASKED.take();
         }
@@ -614,7 +614,7 @@ static CLAUDE_DETAILS: Mutex<Vec<(PathBuf, Arc<Mutex<ClaudeDetail>>)>> = Mutex::
 /// A mesma página de `tail_events` já cortada para o aparelho, lendo só o que o arquivo cresceu. A primeira abertura lê
 /// o arquivo inteiro: o descarte de linha regravada depende de todas as anteriores.
 fn claude_events(f: &Path, limit: usize) -> Option<Value> {
-    let whole = || tail_events(f, limit, Layout::Claude).map(|ev| json!(clip_page(ev)));
+    let whole = || tail_events(f, limit, Layout::Claude).map(|ev| json!(clip_page(ev, None)));
     if limit == 0 || limit > CACHED_EVENTS {
         return whole();
     }
@@ -1473,7 +1473,7 @@ mod tests {
         for limit in [2, 200, 400, CACHED_EVENTS, count, 2] {
             let page = claude_events(&agent, limit).unwrap();
             assert_eq!(page.as_array().unwrap().len(), limit);
-            assert_eq!(page, json!(clip_page(tail_events(&agent, limit, Layout::Claude).unwrap())), "{limit}");
+            assert_eq!(page, json!(clip_page(tail_events(&agent, limit, Layout::Claude).unwrap(), None)), "{limit}");
         }
     }
 

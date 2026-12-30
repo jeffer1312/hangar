@@ -95,6 +95,13 @@ it('vazio diz que não há nada e não oferece limpar', async () => {
   expect(c.querySelector<HTMLButtonElement>('[aria-label="clear"]')!.disabled).toBe(true);
 });
 
+it('só com conversas guardadas não diz que está vazio e oferece limpar', async () => {
+  h.usage.mockResolvedValue({ ...usage({ image: 0, video: 0, audio: 0, document: 0 }, 0), total: 5 });
+  const c = await mount();
+  expect(c.textContent).not.toContain('empty');
+  expect(c.querySelector<HTMLButtonElement>('[aria-label="clear"]')!.disabled).toBe(false);
+});
+
 it('limpar confirma, apaga, avisa e relê', async () => {
   h.usage.mockResolvedValueOnce(usage({ image: 10 * MB, video: 0, audio: 0, document: 0 }))
     .mockResolvedValue(usage({ image: 0, video: 0, audio: 0, document: 0 }));

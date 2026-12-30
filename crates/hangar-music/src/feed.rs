@@ -50,6 +50,8 @@ pub struct Feed {
 struct Control {
     demand: bool,
     running: bool,
+    /// Sobe a cada vez que a lista volta a pedir: a leitura começada antes da parada não vale depois dela.
+    round: u64,
 }
 
 impl Feed {
@@ -69,6 +71,9 @@ impl Feed {
         let mut control = lock(&self.control);
         let changed = control.demand != on;
         control.demand = on;
+        if changed && on {
+            control.round += 1;
+        }
         if !on {
             self.clear();
         }
@@ -109,14 +114,15 @@ impl Feed {
         let mut woken = false;
         loop {
             let after_wake = std::mem::take(&mut woken);
-            {
+            let round = {
                 let mut control = lock(&self.control);
                 if !control.demand {
                     control.running = false;
                     self.clear();
                     return;
                 }
-            }
+                control.round
+            };
             let read = match self.fresh(after_wake, clock.now_ms()) {
                 Some(state) => Ok(state),
                 None => self.service.state().await,
@@ -127,7 +133,7 @@ impl Feed {
                     let playing = state.players.iter().any(|p| p.playback == Playback::Playing);
                     // A leitura do próprio comando pode já mudar o ativo sem o player ter mudado: só uma
                     // leitura feita aqui encerra a janela rápida.
-                    if self.publish(&mut last, state) && !after_wake {
+                    if self.publish(&mut last, state, round) && !after_wake {
                         hurry = 0;
                     }
                     let fast = playing || hurry > 0;
@@ -139,7 +145,7 @@ impl Feed {
                     failures = failures.saturating_add(1);
                     // Só quem tinha algo na tela precisa saber: parado ali, o cartão seguiria andando a faixa velha.
                     if failures == GONE_AFTER && last.is_some() {
-                        self.publish(&mut last, Arc::new(MusicState { active: None, players: Vec::new(), at_ms: clock.now_ms() }));
+                        self.publish(&mut last, Arc::new(MusicState { active: None, players: Vec::new(), at_ms: clock.now_ms() }), round);
                     }
                     IDLE_EVERY
                 }
@@ -161,12 +167,13 @@ impl Feed {
 
     /// Publica o estado se ele mudou para quem o mostra. Canal vazio (parada e volta sem o laço sair):
     /// a leitura sai mesmo igual à anterior. `true` quando publicou.
-    fn publish(&self, last: &mut Option<Arc<MusicState>>, state: Arc<MusicState>) -> bool {
+    fn publish(&self, last: &mut Option<Arc<MusicState>>, state: Arc<MusicState>, round: u64) -> bool {
         let empty = self.tx.borrow().is_none();
         // Preso até publicar: a parada que limpa o canal não pode cair entre a conferência e o quadro.
         let control = lock(&self.control);
         if (empty || last.as_ref().is_none_or(|previous| changed(previous, &state)))
             && control.demand
+            && control.round == round
             && let Ok(json) = serde_json::to_string(&*state)
         {
             self.tx.send_replace(Some(json.into()));

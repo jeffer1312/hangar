@@ -6,6 +6,7 @@ import { createMMKV } from 'react-native-mmkv';
 import { fileKind, registrarDiag } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { downloadedVersion, keptIsCurrent, type KeptVersion } from './attachmentUrls';
+import { clearTails, tailsSize } from '../../stores/chatTails';
 
 const FLAG_GRANT_READ_URI_PERMISSION = 1;
 
@@ -399,7 +400,7 @@ export type CacheKind = 'image' | 'video' | 'audio' | 'document';
 export interface CacheUsage {
   byKind: Record<CacheKind, number>;
   files: number;
-  /** Bytes dos anexos baixados (o teto é `MEDIA_CACHE_LIMIT`). */
+  /** Bytes dos anexos baixados (o teto é `MEDIA_CACHE_LIMIT`) e das conversas guardadas, que o "Limpar" também apaga. */
   total: number;
   /** Bytes de downloads interrompidos (`.hangar-part`): não são anexos, mas o "Limpar" os apaga. */
   leftover: number;
@@ -435,14 +436,15 @@ export async function cacheUsage(): Promise<CacheUsage> {
     // Sem o módulo nativo a linha mostra "—".
     diagCache('video_cache_size_failed', e);
   }
-  return { byKind, files, total: byKind.image + byKind.video + byKind.audio + byKind.document, leftover, video };
+  return { byKind, files, total: byKind.image + byKind.video + byKind.audio + byKind.document + tailsSize(), leftover, video };
 }
 
 /**
- * Apaga as cópias baixadas e o cache de reprodução. Falha ao apagar arquivo é exceção. O cache do
+ * Apaga as cópias baixadas, as conversas guardadas e o cache de reprodução. Falha ao apagar arquivo é exceção. O cache do
  * expo-video só se apaga sem nenhum player vivo: false = os arquivos saíram, ele ficou.
  */
 export async function clearMediaCache(): Promise<boolean> {
+  clearTails();
   for (const d of [MEDIA_DIR, ...SIDE_DIRS, ...LEGACY_DIRS]) {
     const dir = new Directory(Paths.cache, d);
     if (dir.exists) dir.delete();
