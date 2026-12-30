@@ -17061,7 +17061,7 @@
   "native_own_assistant_no_microphone": "Em http, só endereços deste computador abrem o microfone e recebem a senha do cofre. Use https.",
   "native_own_assistant_together": "Manter o Assistente do Hangar ligado",
   "native_own_assistant_together_sub": "Ele continua lendo e avisando, e a sua página mostra o que ele achou. Desligue se a página já faz isso sozinha.",
-  "native_own_assistant_both": "O Assistente do Hangar continua ligado. Os dois não atendem juntos.",
+  "native_own_assistant_both": "O Assistente do Hangar continua ligado. Desligue ele, ou marque acima para manter os dois.",
   "native_own_assistant_pause": "Desligar o do Hangar",
   "native_own_assistant_open": "Abrir",
   "native_own_assistant_shortcut": "Para falar por um atalho do sistema, faça ele abrir {link}. Apertado de novo, encerra.",

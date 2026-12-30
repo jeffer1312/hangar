@@ -1267,12 +1267,13 @@ impl Hangar {
         let master = toggle("assistant-page-master".into(), on, busy_master, tr("assistant_page_master_label"), window, cx, move |next, window, cx| {
             let _ = weak.update(cx, |this, cx| {
                 this.assistant.page.touch(Field::Master);
-                this.set_assistant_everywhere(next, window, cx, move |this, result, _, cx| match result {
-                    Ok(()) => {
-                        this.own_resume_settled(next);
-                        this.page_toast(tr(if next { "assistant_page_on_everywhere" } else { "assistant_page_off_everywhere" }), cx);
+                this.set_assistant_everywhere(next, window, cx, move |this, result, _, cx| {
+                    // O desligar volta com erro também quando só outra máquina não respondeu: a escolha da pessoa já vale.
+                    if !next || result.is_ok() { this.own_resume_settled(next); }
+                    match result {
+                        Ok(()) => this.page_toast(tr(if next { "assistant_page_on_everywhere" } else { "assistant_page_off_everywhere" }), cx),
+                        Err(error) => this.assistant.page.fail(Field::Master, error),
                     }
-                    Err(error) => this.assistant.page.fail(Field::Master, error),
                 })
             });
         });

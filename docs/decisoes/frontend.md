@@ -637,7 +637,8 @@ fica num armazenamento próprio a partir do macOS 14; antes, é o mesmo do paine
 - **Desligado por padrão.** Quem tem um assistente que lê o Slack sozinho receberia tudo em dobro.
 - **Com os dois ligados, a página de Configurações do Assistente do Hangar aparece embaixo do cartão.** Sem ela não haveria
   onde escolher os aplicativos e os horários dele. Desligá-lo ali desfaz a escolha dos dois juntos.
-- **`{"type":"session","session":"nome"}`** abre a sessão no app; a de outra máquina vem como `máquina::nome`. Não é link
+- **`{"type":"session","session":"nome"}`** abre a sessão no app; a de outra máquina vem como `máquina::nome`. A sessão recém-criada
+  pode chegar à lista depois do pedido, por isso o app espera até 3 s antes de avisar que ela não existe. Não é link
   `hangar://` porque qualquer site o chamaria. Escondida, a página não troca a conversa em que a pessoa está.
 
 ## Entrar com a Apple e com o Google no iPhone (28/12/2026)

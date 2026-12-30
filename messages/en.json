@@ -17061,7 +17061,7 @@
   "native_own_assistant_no_microphone": "Over http, only addresses on this computer get the microphone and the vault password. Use https.",
   "native_own_assistant_together": "Keep the Hangar Assistant on",
   "native_own_assistant_together_sub": "It keeps reading and warning you, and your page shows what it found. Turn it off if the page already does that on its own.",
-  "native_own_assistant_both": "The Hangar Assistant is still on. The two don't answer together.",
+  "native_own_assistant_both": "The Hangar Assistant is still on. Turn it off, or choose above to keep both.",
   "native_own_assistant_pause": "Turn Hangar's off",
   "native_own_assistant_open": "Open",
   "native_own_assistant_shortcut": "To talk from a system shortcut, have it open {link}. Pressed again, it ends the conversation.",

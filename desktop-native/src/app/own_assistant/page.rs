@@ -49,7 +49,7 @@ fn parse(raw: &str) -> Option<Message> {
         "down" => Some(Message::Down),
         "session" => {
             let target = message["session"].as_str()?.trim();
-            (!target.is_empty() && target.len() <= SESSION_MAX && !target.contains(char::is_control)).then(|| Message::Session(target.to_owned()))
+            (target.len() <= SESSION_MAX && !target.contains(char::is_control) && target.split("::").all(|part| !part.is_empty())).then(|| Message::Session(target.to_owned()))
         }
         "icon" => {
             use base64::Engine as _;
@@ -537,7 +537,7 @@ mod tests {
         assert_eq!(parse(r#"{"type":"document"}"#), Some(Message::Document));
         assert_eq!(parse(r#"{"type":"down"}"#), Some(Message::Down));
         assert_eq!(parse(r#"{"type":"session","session":" vps::site "}"#), Some(Message::Session("vps::site".into())));
-        for bad in ["", "ready", "{}", r#"{"type":"talk"}"#, r#"{"type":"session"}"#, r#"{"type":"session","session":"  "}"#, r#"{"type":"session","session":"a\nb"}"#, r#"{"type":"icon","data":"https://x.test/a.png"}"#, r#"{"type":"icon","data":"data:image/png;base64,***"}"#] {
+        for bad in ["", "ready", "{}", r#"{"type":"talk"}"#, r#"{"type":"session"}"#, r#"{"type":"session","session":"  "}"#, r#"{"type":"session","session":"vps::"}"#, r#"{"type":"session","session":"a\nb"}"#, r#"{"type":"icon","data":"https://x.test/a.png"}"#, r#"{"type":"icon","data":"data:image/png;base64,***"}"#] {
             assert_eq!(parse(bad), None, "{bad}");
         }
         let huge = format!(r#"{{"type":"icon","data":"data:image/png;base64,{}"}}"#, "A".repeat(ICON_MAX));

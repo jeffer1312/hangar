@@ -23,6 +23,8 @@ const LEAVE_WAIT: Duration = Duration::from_millis(1200);
 const WARM_UP: Duration = Duration::from_secs(5);
 /// Quanto a faixa que deu lugar à aba segura o motor: a aba já o pegou bem antes.
 const HAND_OVER: Duration = Duration::from_secs(5);
+const SESSION_WAIT: Duration = Duration::from_millis(250);
+const SESSION_TRIES: usize = 12;
 /// A faixa mostra a página ancorada na base; mais alta que isto ela só cobriria a conversa.
 const STRIP_HEIGHT: f32 = 560.;
 
@@ -93,6 +95,8 @@ pub(super) struct OwnAssistant {
     /// Quem tinha o teclado antes da faixa.
     back: Option<FocusHandle>,
     wait: Option<Task<()>>,
+    /// Sessão pedida pela página que ainda não chegou à lista; outro pedido toma o lugar.
+    session: Option<Task<()>>,
     warm: Option<Task<()>>,
     form: options::Form,
     /// O arquivo com o PID está no disco.
@@ -217,8 +221,7 @@ impl Hangar {
             Said::Closed => if matches!(self.own_assistant.strip, Strip::Up | Strip::Leaving) { self.drop_strip(window, cx); },
             Said::Escape => self.leave_strip(window, cx),
             Said::Icon(png) => self.keep_own_icon(png.clone(), cx),
-            // O nome vem do servidor desta conexão; o de outra máquina traz o dela (`máquina::sessão`).
-            Said::Session(target) => { let here = self.active_key(); self.open_session_mention_target(target, Some(&here), window, cx); }
+            Said::Session(session) => self.own_page_session(strip, session, window, cx),
             Said::Waiting => self.own_sign_in(page, cx),
             Said::Failed if strip => match self.own_assistant.strip {
                 Strip::Opening | Strip::Up => self.strip_gave_up(window, cx),
@@ -228,6 +231,37 @@ impl Hangar {
             },
             Said::Failed => {}
         }
+    }
+
+    /// A página pediu uma sessão. A que ela acabou de criar ainda não está na lista: espera um pouco antes de avisar que sumiu.
+    fn own_page_session(&mut self, strip: bool, session: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let session = session.to_owned();
+        if self.show_own_session(strip, &session, window, cx) { return; }
+        self.own_assistant.session = Some(cx.spawn_in(window, async move |this, cx| {
+            for _ in 0..SESSION_TRIES {
+                cx.background_executor().timer(SESSION_WAIT).await;
+                // A pessoa saiu da página no meio: a conversa em que ela está não troca.
+                let done = this.update_in(cx, |this, window, cx| {
+                    let there = if strip { this.own_assistant.strip == Strip::Up } else { this.own_assistant.open };
+                    !there || this.show_own_session(strip, &session, window, cx)
+                });
+                if done.unwrap_or(true) { return; }
+            }
+            let _ = this.update_in(cx, |this, window, cx| this.open_pending_session(&session, window, cx));
+        }));
+    }
+
+    /// Mostra a sessão, se já está na lista. A faixa cobriria o campo de mensagem dela, e a página aberta por baixo, a conversa.
+    fn show_own_session(&mut self, strip: bool, session: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((server, name)) = self.assistant_session_home(session) else { return false };
+        if self.target_session(&super::sidebar::Target::new(&server, &name)).is_none() { return false; }
+        self.own_assistant.session = None;
+        if strip {
+            self.leave_strip(window, cx);
+            self.close_pages(window, cx);
+        }
+        self.open_assistant_session_on(server, name, window, cx);
+        true
     }
 
     fn keep_own_icon(&mut self, png: Vec<u8>, cx: &mut Context<Self>) {
