@@ -424,6 +424,7 @@ fn failure_detail(body: Option<Value>, status: u16) -> String {
                     .map(|(k, v)| (k.clone(), v.as_str().map_or_else(|| v.to_string(), str::to_owned))).collect()).unwrap_or_default();
                 if let Some(message) = crate::i18n::tr_web(code, &params) { return Some(message); }
             }
+            if fields.get("code").and_then(Value::as_str) == Some("share_reach_failed") { return Some(reach_failure_text(reach_stage(fields.get("params")))); }
             // Configurações do servidor e ocultar da lista usam a frase compartilhada, com os parâmetros dela.
             if let Some(code) = fields.get("code").and_then(Value::as_str).filter(|code| code.starts_with("config_sync_") || code.starts_with("update_channel_")
                 || code.starts_with("session_hidden_") || code.starts_with("session_auto_hide_")) {
@@ -1136,6 +1137,11 @@ impl Api {
         self.act(name, &["pair-access"], Some(json!({"alias": alias, "level": level.wire()})), false, 30).await.map(|_| ())
     }
 
+    /// "Tentar agora" do par fora do ar: o servidor confere já as máquinas de fora; o estado novo chega pela lista.
+    pub async fn check_external_pairs(&self) -> Result<(), Failure> {
+        self.server_send(reqwest::Method::POST, &["external-pairs"], None, 60).await.map(|_| ())
+    }
+
     /// O "Recusar" do pedido de acesso completo que a máquina `alias` fez na sessão.
     pub async fn pair_access_decline(&self, name: &str, alias: &str) -> Result<(), Failure> {
         self.act(name, &["pair-access-decline"], Some(json!({"alias": alias})), false, 30).await.map(|_| ())
@@ -1624,6 +1630,21 @@ fn tailscale_link<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Strin
 /// existe (backend sem o servidor Rust).
 pub enum ShareFailure { Blocked(SharePrereqs), Unreachable { stage: String, detail: String }, NeedsRust, Other(Failure) }
 
+/// Onde o endereço desta máquina parou de abrir; certificado que não saiu vence a etapa, porque é o motivo dela.
+fn reach_stage(params: Option<&Value>) -> &'static str {
+    let field = |k: &str| params.and_then(|p| p.get(k)).and_then(Value::as_str).unwrap_or_default();
+    if field("cause").starts_with("connect_certificate_") { "certificate" } else if field("stage") == "dns" { "dns" } else { "funnel" }
+}
+
+pub fn reach_failure_text(stage: &str) -> String {
+    crate::i18n::tr_shared(match stage {
+        "certificate" => "share_reach_failed_certificate", "dns" => "share_reach_failed_dns", _ => "share_reach_failed_funnel",
+    }, &[])
+}
+
+/// No aceite, a conferência vem antes do resgate: a pessoa pode tentar de novo com o mesmo convite.
+pub fn invite_kept_text(refusal: &str) -> String { format!("{refusal} {}", crate::i18n::tr_shared("pair_accept_not_spent", &[])) }
+
 /// Recusa da criação que a tela trata à parte; o resto segue como falha comum.
 pub fn share_refusal(status: u16, body: &Value) -> Option<ShareFailure> {
     match status {
@@ -1636,7 +1657,7 @@ pub fn share_refusal(status: u16, body: &Value) -> Option<ShareFailure> {
             let detail = body.get("detail")?;
             if detail.get("code")?.as_str()? != "share_reach_failed" { return None; }
             let field = |k: &str| detail.get("params").and_then(|p| p.get(k)).and_then(Value::as_str).unwrap_or_default().to_owned();
-            Some(ShareFailure::Unreachable { stage: field("stage"), detail: field("detail") })
+            Some(ShareFailure::Unreachable { stage: reach_stage(detail.get("params")).to_owned(), detail: field("detail") })
         }),
         _ => None,
     }

@@ -95,6 +95,18 @@ it('nova sessão no aceite de par manda o pedido das escolhas da nova sessão, c
   });
 });
 
+it('endereço que não abre de fora fica explicado na folha e oferece tentar de novo com o mesmo convite', async () => {
+  calls.accept.mockRejectedValueOnce(Object.assign(new Error('sem certificado'), { code: 'share_reach_failed' }));
+  const { company_inbox_respond_pair, company_inbox_open_new, company_inbox_confirm_pair, share_reach_retry } = await import('@hangar/core/src/paraglide/messages');
+  await press(company_inbox_respond_pair());
+  await press(company_inbox_open_new());
+  await typeName('revisao-api');
+  await press(company_inbox_confirm_pair());
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe('sem certificado');
+  await press(share_reach_retry());
+  expect(calls.accept).toHaveBeenCalledTimes(2);
+});
+
 it('sem o pedido das escolhas pronto, Parear agora não manda nada', async () => {
   calls.pairBody = null;
   const { company_inbox_respond_pair, company_inbox_open_new, company_inbox_confirm_pair } = await import('@hangar/core/src/paraglide/messages');

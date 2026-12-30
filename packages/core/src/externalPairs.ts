@@ -58,6 +58,11 @@ export function personName(p: { account: string; display_name?: string | null | 
   return p.display_name?.trim() || p.account;
 }
 
+/** Por que a máquina do par não abre e o que acontece enquanto isso. */
+export function pairDownText(down: string): string {
+  return down === 'certificate' ? m.pair_down_certificate() : m.pair_down_offline();
+}
+
 /** O nome no selo do par: a pessoa da empresa, senão o de sempre (quem deu a sessão). */
 export function pairShownName(p: Pick<PairExternal, 'owner' | 'person'>): string {
   return p.person ? personName(p.person) : p.owner;
@@ -144,6 +149,8 @@ export interface ExternalPairSyncOptions {
   /** Par que sumiu sem ter sido desfeito aqui: "<dono> saiu do pareamento". */
   onLeft(pair: ExternalPair): void;
   onAttached?(entry: Server): void;
+  /** A máquina de fora de `entry` voltou a abrir: a lista dela pode religar já. */
+  onBack?(entry: Server): void;
   now?(): number;
 }
 
@@ -167,6 +174,19 @@ export function createExternalPairSync(o: ExternalPairSyncOptions) {
   const attachWaits = new Map<string, { delay: number; until: number }>();
   let sig = '';
   let run = 0;
+  let down = new Set<string>();
+
+  function noticeBack(servers: Server[], sessionsOf: (id: string) => readonly SessionInfo[] | null | undefined) {
+    const before = down;
+    const open = new Set<string>();
+    down = new Set();
+    for (const s of servers) if (!s.invite) for (const r of sessionsOf(s.id) ?? []) for (const p of pairExternals(r)) (p.down ? down : open).add(norm(p.address));
+    for (const address of before) {
+      if (down.has(address) || !open.has(address)) continue;
+      const entry = servers.find((s) => s.invite && norm(s.baseUrl) === address);
+      if (entry) o.onBack?.(entry);
+    }
+  }
 
   // Quem tinha par na última leitura é relido mesmo sem linha: é como se sabe que o par acabou.
   function plan(servers: Server[], sessionsOf: (id: string) => readonly SessionInfo[] | null | undefined) {
@@ -184,6 +204,7 @@ export function createExternalPairSync(o: ExternalPairSyncOptions) {
   }
 
   async function refresh(servers: Server[], sessionsOf: (id: string) => readonly SessionInfo[] | null | undefined): Promise<void> {
+    noticeBack(servers, sessionsOf);
     const p = plan(servers, sessionsOf);
     if (p.sig === sig) return;
     sig = p.sig;

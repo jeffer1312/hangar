@@ -9,6 +9,7 @@ import {
   completeOrgSessionInvite,
   declineOrgSessionInvite,
   getOrgSessionInviteLink,
+  isReachRefusal,
   listOrgSessionInvites,
   newReceivedInviteIds,
   parseInviteLink,
@@ -214,6 +215,8 @@ export function CompanyInvitesSheet() {
   // O pedido de abertura montado pelas escolhas da nova sessão (pasta, agente, conta, modo); `null` enquanto carrega.
   const [pairBody, setPairBody] = useState<PairOpenBody | null>(null);
   const [busy, setBusy] = useState(false);
+  // O endereço daqui não abriu de fora: fica na folha, junto do botão que tenta de novo com o mesmo convite.
+  const [reachError, setReachError] = useState<string | null>(null);
   const lastPairInviteIdRef = useRef<string | null>(null);
 
   // Limpa qualquer resposta em andamento quando o servidor de origem dos convites mudar.
@@ -319,6 +322,7 @@ export function CompanyInvitesSheet() {
   const confirmPair = async () => {
     if (!originServer || !responding || confirmDisabled) return;
     setBusy(true);
+    setReachError(null);
     try {
       let completePending = false;
       if (mode === 'new') {
@@ -365,6 +369,8 @@ export function CompanyInvitesSheet() {
         setMode('existing');
         setChosenKey(`${originServer.id}::${created}`);
         toast.erro(`${orgErrorText(err)} — ${m.company_inbox_session_created_retry({ session: created })}`);
+      } else if (isReachRefusal(err)) {
+        setReachError(err.message);
       } else {
         toast.erro(orgErrorText(err));
       }
@@ -517,6 +523,8 @@ export function CompanyInvitesSheet() {
             )}
 
             <LevelChoice level={level} onChange={setLevel} opens={pairOpens} />
+            {busy ? <Text style={[styles.hint, { color: theme.tokens.text.secondary }]}>{m.pair_accept_checking()}</Text> : null}
+            {reachError ? <Text style={[styles.hint, { color: theme.tokens.status.error }]} accessibilityRole="alert" selectable>{reachError}</Text> : null}
 
             <View style={styles.rowBtns}>
               <Pressable accessibilityRole="button" disabled={busy} onPress={() => setResponding(null)} style={[styles.modeBtn, { borderColor: theme.tokens.border.default }]}>
@@ -525,7 +533,7 @@ export function CompanyInvitesSheet() {
               <Pressable accessibilityRole="button" disabled={confirmDisabled} accessibilityState={{ disabled: confirmDisabled, busy }}
                 onPress={() => void confirmPair()} style={[styles.primaryBtn, { backgroundColor: theme.tokens.accent.base, opacity: confirmDisabled ? 0.5 : 1 }]}>
                 <Text style={[styles.primaryBtnText, { color: theme.tokens.text.inverse }]}>
-                  {busy ? m.company_inbox_working() : m.company_inbox_confirm_pair()}
+                  {busy ? m.pair_accept_preparing() : reachError ? m.share_reach_retry() : m.company_inbox_confirm_pair()}
                 </Text>
               </Pressable>
             </View>
@@ -593,6 +601,7 @@ export function CompanyInvitesSheet() {
                                   lastPairInviteIdRef.current = inv.id;
                                 }
                                 setResponding(inv);
+                                setReachError(null);
                                 setPairBody(null);
                                 setMode(ownRows.length > 0 ? 'existing' : 'new');
                                 setChosenKey(ownRows[0] ? `${ownRows[0].serverId}::${ownRows[0].name}` : null);

@@ -325,6 +325,22 @@ async fn funnel_stays_on_during_grace_then_drops() {
     assert!(!e.ts.on());
 }
 
+/// O aceite de par confere o endereço antes de existir registro que justifique o Funnel.
+#[tokio::test]
+async fn sweep_leaves_the_funnel_alone_while_an_accept_is_being_checked() {
+    let e = env();
+    let (s, _) = e.share.store.create("proj", Some("t:1".into()), Kind::Share, false).unwrap();
+    e.share.store.revoke(&s.id).unwrap();
+    *e.clock.lock().unwrap() += ENDED_GRACE.as_secs_f64() + 1.0;
+    e.ts.set(|s| s.on = true);
+    let checking = e.share.tunnel.hold();
+    sync_tunnel(&e.share).await;
+    assert!(e.ts.on());
+    drop(checking);
+    sync_tunnel(&e.share).await;
+    assert!(!e.ts.on());
+}
+
 #[tokio::test]
 async fn sync_skips_tailscale_once_funnel_is_known_off() {
     let e = env();
@@ -425,7 +441,7 @@ async fn prune_revoked_pairs_keeps_pairs_when_share_store_is_unreadable() {
         tailscale: Arc::new(FakeTs::default()),
         tunnel: Default::default(),
         connect: None,
-        access_requests: Default::default(),
+        access_requests: Default::default(), peer_reach: Default::default(),
     };
     let pruned = hangar_server::share::pair_routes::prune_revoked_pairs(
         &app,
@@ -443,7 +459,7 @@ async fn full_server(dir: &std::path::Path) -> (SocketAddr, Arc<ShareState>) {
         guests: dir.join("guests.json"), vault: dir.join("vault.json"), runtime_config: dir.join("runtime-config.json"),
         sync_enabled: false, bootstrap: String::new(), secret: b"fixture".to_vec(), secure: false, rate_max: 10.into(), rate_window: 300.into(),
     }));
-    let share = Arc::new(ShareState { access_requests: Default::default(),
+    let share = Arc::new(ShareState { access_requests: Default::default(), peer_reach: Default::default(),
         store: ShareStore::open(dir.join("shares.json"), Arc::new(|| 100.0)),
         pairs: PairStore::open(dir.join("external_pairs.json")),
         lives: Lives::new(Arc::new(FakeLife::default()), Arc::new(LifeFacts::default())),

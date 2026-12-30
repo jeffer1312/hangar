@@ -326,7 +326,8 @@ impl Api {
         if let Some(s) = session { body["session"] = json!(s); }
         if let Some(ns) = new_session { body["new_session"] = ns; }
         let url = self.server_url(&["orgs", "invites", id, "accept-pair"], &[]);
-        let resp = match self.client.post(url).json(&body).timeout(std::time::Duration::from_secs(90)).send_by(self).await {
+        // Até 3 min conferindo se o endereço desta máquina abre pela internet, mais a sessão nova e o resgate.
+        let resp = match self.client.post(url).json(&body).timeout(std::time::Duration::from_secs(270)).send_by(self).await {
             Ok(r) => r,
             Err(e) => return AcceptPairOutcome::Failed { error: Failure::lost("POST", &e, true), created_session: None },
         };
@@ -347,7 +348,8 @@ impl Api {
             .and_then(Value::as_str)
             .map(str::to_owned);
         let code = super::envelope_code(raw.as_ref());
-        let detail = super::failure_detail(raw, status).chars().take(500).collect();
+        let mut detail: String = super::failure_detail(raw, status).chars().take(500).collect();
+        if code.as_deref() == Some("share_reach_failed") { detail = super::invite_kept_text(&detail); }
         AcceptPairOutcome::Failed {
             error: Failure { status: Some(status), detail, retry_after: None, uncertain: false, code },
             created_session,

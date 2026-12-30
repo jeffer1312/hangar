@@ -161,6 +161,23 @@ describe('createExternalPairSync', () => {
     expect(read).toHaveBeenCalledTimes(2);
   });
 
+  it('máquina que volta a abrir avisa uma vez; par que acaba fora do ar não avisa', async () => {
+    const back: string[] = [];
+    const sync = createExternalPairSync({ read: async () => [par()], apply: () => [], attach: async () => {}, onLeft: () => {}, onBack: (entry) => back.push(entry.baseUrl) });
+    const servers: Server[] = [PROPRIO, { id: 'casa', label: 'Ana', baseUrl: `${CASA}/`, token: 't', invite: true }];
+    const tick = (down: string | null) => sync.refresh(servers, (id) => id !== PROPRIO.id ? [] : [{ name: 's', state: 'idle', pair_externals: [ext({ down })] }] as SessionInfo[]);
+    await tick(null);
+    await tick('offline');
+    await tick('certificate');
+    expect(back).toEqual([]);
+    await tick(null);
+    await tick(null);
+    expect(back).toEqual([`${CASA}/`]);
+    await tick('offline');
+    await sync.refresh(servers, () => []);
+    expect(back).toEqual([`${CASA}/`]);
+  });
+
   it('leitura falha fica com os pares de antes e espera para tentar de novo', async () => {
     const { read, left, sync, tick, avanca } = setup();
     await tick();

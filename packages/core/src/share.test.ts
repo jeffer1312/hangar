@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
-  parseInviteLink, parsePairLink, inviteAllows, redeemInvite, InviteRedeemError, SharePrerequisiteError, ShareReachError,
+  parseInviteLink, parsePairLink, inviteAllows, redeemInvite, InviteRedeemError, SharePrerequisiteError, ShareReachError, reachStage,
   tailscaleHost,
 } from './share';
 import * as m from './paraglide/messages';
@@ -250,6 +250,12 @@ describe('createShare', () => {
     expect((e as ShareReachError).stage).toBe('dns');
     expect((e as ShareReachError).detail).toBe('sem nome');
     expect((e as ShareReachError).message).toBe(m.share_reach_failed_dns());
+  });
+
+  it('certificado que não saiu vira o motivo, no lugar da etapa', () => {
+    expect(reachStage({ stage: 'funnel', cause: 'connect_certificate_rate_limited' })).toBe('certificate');
+    expect(reachStage({ stage: 'dns', cause: null })).toBe('dns');
+    expect(reachStage(undefined)).toBe('funnel');
   });
   it.each([404, 405])('%i na criação = servidor sem o Rust', async (status) => {
     ambiente();

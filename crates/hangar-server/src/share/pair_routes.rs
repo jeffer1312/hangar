@@ -18,10 +18,10 @@ use hangar_api::session::PairPerson;
 use serde_json::{Map, Value, json};
 
 use super::caller::Caller;
-use super::owner_routes::{OwnerShareState, io_failed, prereq_error, reach_or_revoke};
+use super::owner_routes::{OwnerShareState, io_failed, prereq_error, reach_or_revoke, sync_tunnel, unreached};
 use super::pairs::{self, ExternalPair};
 use super::store::{Kind, PeekError, Share};
-use super::tunnel::GUEST_PORT;
+use super::tunnel::{self, GUEST_PORT};
 use super::ShareState;
 use super::access_requests::Hold;
 use crate::session_write::{detail, json_response};
@@ -31,6 +31,7 @@ use crate::groups::routes::{ORQ_ARBITER_CODE, ORQ_ARBITER_MSG, ORQ_OUTSIDE_CODE,
 use crate::groups::service::GroupError;
 use crate::groups::store::file_stem;
 use crate::routes::AppState;
+use crate::share_reach::OPEN_PAGE;
 use crate::session_write::input::{deliver_text, write_input};
 use crate::transcript::py::py_str;
 use crate::workspace_routes::html_escape;
@@ -453,6 +454,13 @@ async fn pairs_reaching(app: &AppState, share: &ShareState, session: &str, alias
         .collect())
 }
 
+/// O "Tentar agora" do aviso de par fora do ar: confere já, sem esperar a volta do vigia. O estado novo chega pela lista.
+async fn check_pairs(State(st): St) -> Response {
+    let share = &st.owner.share;
+    super::peer_reach::check(share, &st.owner.reach.probe, std::time::Duration::ZERO).await;
+    json_response(StatusCode::OK, json!({"down": share.peer_reach.all_down()}))
+}
+
 /// "Sair do pareamento" e "Desfazer par": acaba o par `alias::session` para o grupo todo e avisa o
 /// outro lado.
 async fn undo_pair(State(st): St, Path(alias): Path<String>, RawQuery(query): RawQuery) -> Response {
@@ -592,12 +600,17 @@ async fn probe_pair_url(url: &str) -> Result<(), Response> {
     Ok(())
 }
 
-/// Valida porta e entrada pública do Hangar Connect para aceite de par da empresa antes de ler o convite.
+/// Valida porta e entrada pública do Hangar Connect para aceite de par da empresa antes de ler o convite. Quem aceita
+/// entrega o próprio endereço ao outro lado: sem abrir de fora, o par nasceria funcionando num sentido só.
 pub(crate) async fn check_connect_pair_prereqs(st: &PairState) -> Result<String, Response> {
     if st.owner.owner_port == GUEST_PORT {
         return Err(detail(StatusCode::CONFLICT, "erro_compartilhar_porta_do_convite", "porta do convite", json!({"port": GUEST_PORT})));
     }
-    st.owner.share.open_connect_guest_url().await.map_err(prereq_error)
+    let base = st.owner.share.open_connect_guest_url().await.map_err(prereq_error)?;
+    match unreached(&st.owner, &base, OPEN_PAGE.into()).await {
+        Some(refusal) => Err(refusal),
+        None => Ok(base),
+    }
 }
 
 /// Garante antes de resgatar o convite que a sessão local existe e aceita par externo, devolvendo a vida capturada.
@@ -657,9 +670,21 @@ pub async fn execute_pair_accept_with_base(
     if st.owner.owner_port == GUEST_PORT {
         return detail(StatusCode::CONFLICT, "erro_compartilhar_porta_do_convite", "porta do convite", json!({"port": GUEST_PORT}));
     }
+    // Vale até o par ter registro: antes dele a varredura desligaria o Funnel no meio da conferência.
+    let hold = share.tunnel.hold();
     let my_base = match prechecked_base {
         Some(base) => base,
-        None => match share.open_guest_url().await { Ok(b) => b, Err(e) => return prereq_error(e) },
+        None => {
+            let was_off = share.connect_entrance().await.is_none() && tunnel::funnel_on(&*share.tailscale).await == Ok(false);
+            let base = match share.open_guest_url().await { Ok(b) => b, Err(e) => return prereq_error(e) };
+            if was_off { share.tunnel.set_borrowed(true); }
+            if let Some(refusal) = unreached(&st.owner, &base, OPEN_PAGE.into()).await {
+                drop(hold);
+                sync_tunnel(share).await;
+                return refusal;
+            }
+            base
+        }
     };
     if share.lives.life(&name, true).await.as_deref() != Some(life.as_str()) {
         return detail(StatusCode::CONFLICT, "erro_sessao_substituida", "a sessão de destino mudou antes do pareamento", json!({}));
@@ -1025,7 +1050,7 @@ pub fn owner_pair_router(state: Arc<PairState>) -> Router {
         .route("/api/sessions/{name}/pair-accept", post(pair_accept))
         .route("/api/sessions/{name}/pair-access", post(pair_access))
         .route("/api/sessions/{name}/pair-access-decline", post(pair_access_decline))
-        .route("/api/external-pairs", get(list_pairs))
+        .route("/api/external-pairs", get(list_pairs).post(check_pairs))
         .route("/api/external-pairs/send", post(external_send))
         .route("/api/external-pairs/{alias}", delete(undo_pair))
         .with_state(state)

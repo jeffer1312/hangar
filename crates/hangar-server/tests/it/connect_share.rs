@@ -92,7 +92,7 @@ fn env_with(mode: Ts) -> Env {
     let facts = Arc::new(LifeFacts::default());
     facts.apply_transfer_snapshot(HashMap::new(), HashSet::new());
     let ts = Arc::new(FakeTs { mode, calls: AtomicUsize::new(0) });
-    let share = Arc::new(ShareState { access_requests: Default::default(),
+    let share = Arc::new(ShareState { access_requests: Default::default(), peer_reach: Default::default(),
         store: ShareStore::open(dir.join("shares.json"), Arc::new(|| 1_000.0)),
         pairs: PairStore::open(dir.join("external_pairs.json")),
         lives: Lives::new(Arc::new(FakeLife), facts),
@@ -173,6 +173,23 @@ async fn invite_is_checked_from_outside_before_showing() {
     assert!(!e.share.store.has_active(false), "o link nunca nasce sem abrir de fora");
     assert!(e.share.store.has_any(false));
     assert!(e.published(), "o site fica: refazer gastaria outro certificado");
+    e.supervisor.stop().await;
+}
+
+#[tokio::test]
+async fn refused_invite_says_why_the_certificate_is_missing() {
+    let e = env(false);
+    e.supervisor.guest_port_opened();
+    let base = e.owner(reach_dns_fails().await).await;
+    let logs = e.dir.join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    let line = json!({"level": "error", "ts": 1.0, "logger": "tls.obtain", "identifier": GUEST_HOST,
+        "error": "HTTP 429 urn:ietf:params:acme:error:rateLimited - too many certificates"});
+    std::fs::write(logs.join("connect-caddy.log"), format!("{line}\n")).unwrap();
+
+    let (status, body) = invite(&base).await;
+    assert_eq!((status, &body["detail"]["code"]), (409, &json!("share_reach_failed")), "{body}");
+    assert_eq!(body["detail"]["params"]["cause"], "connect_certificate_rate_limited");
     e.supervisor.stop().await;
 }
 

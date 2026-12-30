@@ -1,9 +1,9 @@
 import type { ReactNode } from 'react';
 import { ActivityIndicator, Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import type { PairLevel } from '@hangar/core';
+import { pairDownText, type PairLevel } from '@hangar/core';
 import { Chip } from '../../ui/Chip';
-import { Icon } from '../../ui/Icon';
+import { Icon, type IconName } from '../../ui/Icon';
 import { superficie } from '../../theme/superficie';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -16,6 +16,11 @@ export function PairLevelChip({ owner, level, photo }: { owner: string; level: P
   return <Chip tone="accent" icon="Link" leading={photo}>{`${owner} · ${levelText(level)}`}</Chip>;
 }
 
+/** No lugar do selo de nível enquanto a máquina dele não abre. */
+export function PairDownChip({ owner }: { owner: string }) {
+  return <Chip tone="warning" icon="WifiOff">{`${owner} · ${m.pair_down_badge()}`}</Chip>;
+}
+
 /** Selo de várias pessoas da empresa no mesmo cabeçalho: as fotos lado a lado e quantas são. */
 export function PairPeopleChip({ photos, label }: { photos: ReactNode[]; label: string }) {
   const faces = (
@@ -26,25 +31,42 @@ export function PairPeopleChip({ photos, label }: { photos: ReactNode[]; label: 
   return <Chip tone="accent" leading={faces}>{label}</Chip>;
 }
 
+function PairNoticeCard({ icon, color, title, body, children }: { icon: IconName; color: string; title: string; body: string; children: ReactNode }) {
+  const { theme } = useUnistyles();
+  return (
+    <View style={[styles.card, { borderColor: color, backgroundColor: superficie(theme, 0.8) }]} accessibilityRole="alert">
+      <View style={styles.cardHead}>
+        <Icon name={icon} size={18} color={color} />
+        <View style={styles.flex}>
+          <Text style={[styles.cardTitle, { color: theme.tokens.text.primary }]}>{title}</Text>
+          <Text style={[styles.hint, { color: theme.tokens.text.secondary }]}>{body}</Text>
+        </View>
+      </View>
+      <View style={styles.buttons}>{children}</View>
+    </View>
+  );
+}
+
 /** Cartão do pedido de acesso completo: o mesmo acima da caixa de texto e na animação da novidade. */
 export function PairRequestCard({ owner, name, disabled, busy, onDecline, onAllow }: {
   owner: string; name: string; disabled: boolean; busy: boolean; onDecline: () => void; onAllow: () => void;
 }) {
   const { theme } = useUnistyles();
   return (
-    <View style={[styles.card, { borderColor: theme.tokens.accent.base, backgroundColor: superficie(theme, 0.8) }]} accessibilityRole="alert">
-      <View style={styles.cardHead}>
-        <Icon name="KeyRound" size={18} color={theme.tokens.accent.base} />
-        <View style={styles.flex}>
-          <Text style={[styles.cardTitle, { color: theme.tokens.text.primary }]}>{m.pair_access_request_title({ dono: owner })}</Text>
-          <Text style={[styles.hint, { color: theme.tokens.text.secondary }]}>{m.pair_access_request_body({ sessao: name })}</Text>
-        </View>
-      </View>
-      <View style={styles.buttons}>
-        <PairButton label={m.pair_access_decline()} onPress={onDecline} disabled={disabled} />
-        <PairButton label={m.pair_access_allow()} onPress={onAllow} disabled={disabled} primary busy={busy} />
-      </View>
-    </View>
+    <PairNoticeCard icon="KeyRound" color={theme.tokens.accent.base} title={m.pair_access_request_title({ dono: owner })} body={m.pair_access_request_body({ sessao: name })}>
+      <PairButton label={m.pair_access_decline()} onPress={onDecline} disabled={disabled} />
+      <PairButton label={m.pair_access_allow()} onPress={onAllow} disabled={disabled} primary busy={busy} />
+    </PairNoticeCard>
+  );
+}
+
+/** Cartão do par cuja máquina não abre daqui: o motivo e o "Tentar agora". */
+export function PairDownCard({ owner, down, busy, onRetry }: { owner: string; down: string; busy: boolean; onRetry: () => void }) {
+  const { theme } = useUnistyles();
+  return (
+    <PairNoticeCard icon="WifiOff" color={theme.tokens.status.warning} title={m.pair_down_title({ dono: owner })} body={pairDownText(down)}>
+      <PairButton label={m.pair_down_retry()} onPress={onRetry} disabled={busy} busy={busy} />
+    </PairNoticeCard>
   );
 }
 

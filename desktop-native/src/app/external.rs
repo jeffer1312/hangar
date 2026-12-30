@@ -27,6 +27,13 @@ pub(super) fn reconcile_pair_entries(list: &mut Vec<servers::ServerEntry>, pairs
 /// Servidor próprio ligado: só ele tem pares lidos e entradas de par.
 pub(super) fn is_own(s: &servers::ServerEntry) -> bool { !s.invite && !s.disabled }
 
+/// Algum par que estava fora do ar entre duas listas (máquina, sessão, pares) voltou a abrir.
+fn came_back(before: &[(String, String, Vec<api::dto::PairExternalEntry>)], now: &[(String, String, Vec<api::dto::PairExternalEntry>)]) -> bool {
+    now.iter().any(|(key, name, pairs)| pairs.iter().filter(|p| p.down.is_none()).any(|p| before.iter()
+        .filter(|(k, n, _)| k == key && n == name).flat_map(|(_, _, old)| old)
+        .any(|old| old.down.is_some() && old.alias == p.alias && old.session == p.session)))
+}
+
 /// Donos dos pares que existiam e sumiram entre duas leituras: a outra pessoa saiu (ou o par acabou do lado dela).
 pub(super) fn left_owners(before: &[(String, api::ExternalPairDto)], after: &[(String, api::ExternalPairDto)]) -> Vec<String> {
     let same = |a: &(String, api::ExternalPairDto), b: &(String, api::ExternalPairDto)| a.0 == b.0 && a.1.alias == b.1.alias && a.1.session == b.1.session;
@@ -48,13 +55,19 @@ impl Hangar {
     /// A linha de verdade da sessão de fora, da lista da máquina dela, posta no grupo `gid` da lista própria `remote`.
     /// `None` enquanto a lista dela não chegou (ou servidor antigo, sem endereço no par).
     pub(super) fn outside_row(&self, gid: &str, pair: &api::dto::PairExternalEntry, remote: Option<&str>) -> Option<(SessionInfo, Option<String>)> {
-        if pair.address.is_empty() { return None; }
+        // Fora do ar, a lista guardada da máquina dela é passado: fica a linha simples, com o selo.
+        if pair.address.is_empty() || pair.down.is_some() { return None; }
         let key = servers::norm(&pair.address);
         let mut session = self.sessions_of(&key).iter().find(|s| s.name == pair.session)?.clone();
         session.pair_gid = Some(gid.to_owned());
         let own = remote.map(str::to_owned).unwrap_or_else(|| self.active_key());
         session.outside = Some(api::dto::OutsideMark { own, alias: pair.alias.clone(), owner: pair.shown_name().to_owned() });
         Some((session, (!self.is_active_key(&key)).then_some(key)))
+    }
+
+    /// O par `alias::session` da máquina própria `own`, quando a máquina da outra pessoa não abre.
+    pub(super) fn down_pair(&self, own: &str, alias: &str, session: &str) -> Option<&api::dto::PairExternalEntry> {
+        self.sessions_of(own).iter().flat_map(|s| s.outside_pairs()).find(|p| p.down.is_some() && p.alias == alias && p.session == session)
     }
 
     /// Sessões de fora na máquina `key`: aparecem só dentro do grupo, então a seção da máquina as esconde.
@@ -125,7 +138,10 @@ impl Hangar {
             seen.extend(list.into_iter().flatten().map(|x| (key.clone(), x.name.clone(), x.outside_pairs().to_vec())).filter(|(_, _, p)| !p.is_empty()));
         }
         if self.external_seen.as_ref() == Some(&seen) { return; }
+        let back = self.external_seen.as_deref().is_some_and(|before| came_back(before, &seen));
         self.external_seen = Some(seen);
+        // A lista da máquina que voltou religa já, sem esperar a próxima tentativa dela.
+        if back { self.restart_lists_for_pairs(cx); }
         self.refresh_external_pairs(window, cx);
     }
 
@@ -246,11 +262,12 @@ impl Hangar {
         let id = SharedString::from(format!("pair-ext-{own}-{gid}-{alias}-{session}"));
         let focus = window.use_keyed_state(SharedString::from(format!("{id}-focus")), cx, |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone();
         let label = format!("{owner} · {session}");
-        let mark = tr("par_externo");
+        let down = self.down_pair(&own, alias, session).is_some();
+        let (mark, mark_color) = if down { (tr_shared("pair_down_badge", &[]), theme::warning()) } else { (tr("par_externo"), theme::muted()) };
         // O acesso que eu tenho na sessão dela, lido da lista da máquina dela.
-        let level = self.external_pairs.iter().find(|(key, p)| *key == own && p.alias == alias && p.session == session)
+        let level = if down { None } else { self.external_pairs.iter().find(|(key, p)| *key == own && p.alias == alias && p.session == session)
             .and_then(|(_, p)| self.sessions_of(&servers::norm(&p.address)).iter().find(|s| s.name == session).and_then(|s| s.guest_kind.clone()))
-            .map(|kind| tr_shared(if kind == "share" { "pair_level_full_short" } else { "pair_level_view_short" }, &[]));
+            .map(|kind| tr_shared(if kind == "share" { "pair_level_full_short" } else { "pair_level_view_short" }, &[])) };
         let (click, key) = ((own.clone(), alias.to_owned(), session.to_owned()), (own, alias.to_owned(), session.to_owned()));
         let row_focus = focus.clone();
         super::grouping::group_edge(div().id(id).relative().flex_shrink_0().px(px(8.)), lines, last, color, false).py(px(7.)).rounded(px(10.))
@@ -261,7 +278,7 @@ impl Hangar {
             .child(div().size(px(20.)).flex_shrink_0().flex().items_center().justify_center().child(chrome::small_icon(IconName::Link, 14., theme::accent())))
             .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(label.clone()))
             .children(level.clone().map(|level| badge(level, theme::muted())))
-            .child(badge(mark.clone(), theme::muted()))
+            .child(badge(mark.clone(), mark_color))
             .role(Role::Button).aria_label(match &level { Some(level) => format!("{label} · {level} · {mark}"), None => format!("{label} · {mark}") })
             .on_click(cx.listener(move |this, _, window, cx| this.open_external_pair(&click.0, &click.1, &click.2, window, cx)))
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
@@ -296,6 +313,16 @@ mod tests {
         assert_eq!(left_owners(&[own(ana.clone()), own(bia.clone())], &[own(bia.clone())]), ["pc-ana"]);
         assert!(left_owners(&[], &[own(ana.clone())]).is_empty(), "primeira leitura não avisa nada");
         assert!(left_owners(&[own(ana.clone())], &[own(ana)]).is_empty());
+    }
+
+    #[test]
+    fn lists_restart_only_when_a_pair_that_was_down_opens_again() {
+        let row = |down: Option<&str>| vec![("own".to_owned(), "X".to_owned(), vec![api::dto::PairExternalEntry {
+            alias: "pc-ana".into(), session: "Y".into(), down: down.map(Into::into), ..Default::default() }])];
+        assert!(came_back(&row(Some("offline")), &row(None)));
+        assert!(!came_back(&row(None), &row(None)) && !came_back(&row(None), &row(Some("offline"))));
+        assert!(!came_back(&row(Some("offline")), &row(Some("certificate"))), "só o motivo mudou");
+        assert!(!came_back(&row(Some("offline")), &[]), "o par acabou");
     }
 
     #[test]
