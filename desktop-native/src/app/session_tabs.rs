@@ -278,6 +278,14 @@ impl TabPage {
             let scale = f32::from(available) / f32::from(base);
             (scale >= MIN_CLASSIC_SCALE).then_some(((first, count - 1 - last), ClassicFill { origin, start: view.left() + px(TAB_PAD), scale }))
         };
+        // O próprio +1 pode tirar da largura de base a penúltima aba. Confira a faixa sem os botões:
+        // se ela já comporta todas menos uma, experimente trazer a última na mesma passagem.
+        if left + right > 1 && count > 1 && let Some((hidden, fill)) = fit(0, count - 1) {
+            let full = room + counters.0 + counters.1;
+            let prefix = tab(count - 2).is_some_and(|b| b.right() - fill.origin <= full);
+            let suffix = tab(count - 1).zip(tab(1)).is_some_and(|(last, second)| last.right() - second.left() <= full);
+            if prefix || suffix { return Self { hidden, fill: Some(fill), ..self }; }
+        }
         // Se nenhuma cabe inteira no tamanho de base, cada candidata começa sozinha.
         let start = left;
         let end = count - right;
@@ -1655,6 +1663,22 @@ mod tests {
         assert_eq!(first.hidden, (0, 9));
         let settled = layout(12, 906., first.resized_offset(px(2744.)), (px(0.), px(60.)));
         assert_eq!(settled.hidden, (0, 9));
+    }
+
+    #[test]
+    fn growing_the_strip_reaches_the_same_classic_page_as_opening_it_wide() {
+        let bounds = |x: f32, width: f32| gpui::Bounds::new(gpui::point(px(x), px(0.)), gpui::size(px(width), px(40.)));
+        let tab = |i: usize| Some(bounds(3. + i as f32 * 244., 240.));
+        let layout = |width, counters| {
+            let view = bounds(0., width);
+            super::TabPage::measure(9, view, px(0.), px(2198. - width), tab).fill(TabWidth::Classic, 9, view, counters, tab)
+        };
+        let wide = layout(1982., Default::default());
+        assert_eq!(wide.hidden, (0, 0));
+        let grown = layout(1922., (px(0.), px(60.)));
+        assert_eq!(grown.hidden, wide.hidden);
+        assert!((grown.placed(8, tab(8).unwrap()).right() - px(1979.)).abs() <= px(1.));
+        assert_eq!(layout(1921., (px(0.), px(60.))).hidden, (0, 1));
     }
 
     #[test]
