@@ -728,6 +728,7 @@ const ERROS: Record<string, (params: Parametros) => string> = {
   queue_steer_uncertain: () => m.queue_steer_uncertain(),
   queue_steer_delivery_unproved: () => m.queue_steer_delivery_unproved(),
   queue_text_invalid: () => m.queue_text_invalid(),
+  queue_task_request: () => m.queue_task_request(),
   // Abertura, reabertura e ciclo de vida da sessão no Rust (session_open, session_write, runtime).
   codex_terminal_starting: () => m.codex_terminal_starting(),
   runtime_unhealthy: () => m.runtime_unhealthy(),

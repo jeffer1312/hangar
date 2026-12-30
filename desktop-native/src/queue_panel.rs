@@ -6,8 +6,9 @@ use serde_json::Value;
 
 const PREFIX: &str = "queued-";
 
+/// `task_request`: pedido de tarefa agendada com texto escondido; o servidor recusa a edição dele.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct QueueEntry { pub id: String, pub text: String, pub ts: Option<f64> }
+pub struct QueueEntry { pub id: String, pub text: String, pub ts: Option<f64>, pub task_request: bool }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 /// `actions`: tirar, editar e mover; `steer`: orientar, que pede o agente de pé (sem o campo, segue `actions`).
@@ -23,6 +24,7 @@ pub fn parse(data: &Value) -> Option<QueuePanel> {
         id: e.get("id")?.as_str().filter(|id| !id.is_empty())?.to_owned(),
         text: e.get("text")?.as_str()?.to_owned(),
         ts: e.get("ts").and_then(Value::as_f64),
+        task_request: e.get("task_request").and_then(Value::as_bool) == Some(true),
     })).collect();
     let actions = data.get("actions").and_then(Value::as_bool) == Some(true);
     Some(QueuePanel { entries, actions, steer: data.get("steer").and_then(Value::as_bool).unwrap_or(actions) })
@@ -64,7 +66,7 @@ pub fn label_excerpt(text: &str) -> String {
 /// Sem o evento (Pi, omp, Kimi, modo `python`): as bolhas da fila que ainda esperam, sem ações.
 pub fn derived(events: &[ChatEvent]) -> QueuePanel {
     let entries = events.iter().filter(|e| derived_entry(e))
-        .map(|e| QueueEntry { id: e.id[PREFIX.len()..].to_owned(), text: e.text.clone().unwrap_or_default(), ts: e.queued_ts })
+        .map(|e| QueueEntry { id: e.id[PREFIX.len()..].to_owned(), text: e.text.clone().unwrap_or_default(), ts: e.queued_ts, task_request: false })
         .collect();
     QueuePanel { entries, actions: false, steer: false }
 }
@@ -121,7 +123,7 @@ mod tests {
     use core::prelude::v1::test;
 
     fn panel(ids: &[&str]) -> QueuePanel {
-        QueuePanel { actions: true, steer: true, entries: ids.iter().map(|id| QueueEntry { id: (*id).into(), text: format!("t {id}"), ts: Some(1.0) }).collect() }
+        QueuePanel { actions: true, steer: true, entries: ids.iter().map(|id| QueueEntry { id: (*id).into(), text: format!("t {id}"), ts: Some(1.0), task_request: false }).collect() }
     }
     fn queued(id: &str, delivered: Option<bool>) -> ChatEvent {
         ChatEvent { kind: "user_msg".into(), id: format!("queued-{id}"), text: Some(format!("t {id}")), queued_delivered: delivered, ..Default::default() }
@@ -130,7 +132,8 @@ mod tests {
     #[test]
     fn parses_the_server_event_and_derives_without_it() {
         let parsed = parse(&serde_json::json!({"entries":[{"id":"a","text":"x","ts":2.0},{"id":1}],"actions":true})).unwrap();
-        assert_eq!(parsed.entries, vec![QueueEntry { id: "a".into(), text: "x".into(), ts: Some(2.0) }]);
+        assert_eq!(parsed.entries, vec![QueueEntry { id: "a".into(), text: "x".into(), ts: Some(2.0), task_request: false }]);
+        assert!(parse(&serde_json::json!({"entries":[{"id":"a","text":"x","task_request":true}]})).unwrap().entries[0].task_request);
         assert!(parsed.actions);
         assert!(!parse(&serde_json::json!({"entries":[],"actions":"yes"})).unwrap().actions);
         assert!(parse(&serde_json::json!({"entries":"x"})).is_none());

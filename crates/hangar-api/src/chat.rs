@@ -107,6 +107,26 @@ pub struct WorkSummary {
     pub memories: u32,
 }
 
+/// O pedido que uma tarefa agendada mandou: a tela mostra um cartão no lugar da bolha, e `text` do evento é a versão
+/// sem as chaves.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TaskCard {
+    pub task_id: String,
+    /// Nome da tarefa na hora do envio.
+    pub name: String,
+    /// `webhook` ou `schedule`. Texto solto: valor novo não pode derrubar a leitura do evento num aplicativo antigo.
+    pub source: String,
+    /// O horário no formato da lista de tarefas; ausente no webhook.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
+    /// Nunca vazio: sem o da tarefa, é a primeira frase do pedido.
+    pub title: String,
+    /// Segundos desde 1970.
+    pub sent_at: f64,
+}
+
 /// Campos na ordem de models.py: o JSON sai com as chaves na ordem do `model_dump_json`.
 /// Contagens sem sinal porque o Python nunca manda negativo, e são os tipos que o desktop já lia.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -157,6 +177,9 @@ pub struct ChatEvent {
     /// Só no resumo de um trecho de ferramentas (`kind: work`), que a página antiga traz a quem pede.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work: Option<WorkSummary>,
+    /// Só em `user_msg` que uma tarefa agendada mandou. Ausente no JSON quando não vale.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_card: Option<TaskCard>,
     /// Byte logo após a linha do transcript: vira o `id:` do SSE e nunca vai no JSON (`exclude=True`).
     #[serde(skip)]
     pub offset: Option<u64>,
@@ -164,6 +187,10 @@ pub struct ChatEvent {
     /// commit do `/history` além das linhas. Nunca vai no JSON (`exclude=True` no Python).
     #[serde(skip)]
     pub commit_blocks: Option<Vec<String>>,
+    /// Só em `user_msg` do Claude sem `ts`: a hora da linha, para casar o pedido de uma tarefa. Nunca vai no JSON: os
+    /// aplicativos tratam a mensagem sem `ts` como a digitada.
+    #[serde(skip)]
+    pub line_ts: Option<f64>,
 }
 
 /// Começo do id da nota que mostra um aviso guardado na hora em que ele chegou.

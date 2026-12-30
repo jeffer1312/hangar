@@ -37,8 +37,8 @@ pub async fn watch(hub: Weak<Hub>, ctx: SideCtx, wake: Arc<Notify>) {
     let mut bound: Option<((u64, Binding), PathBuf)> = None;
     let mut last: Option<String> = None;
     let mut waiting: Vec<String> = Vec::new();
-    // Carimbo da fila e início da conversa da última leitura boa, e o painel dela.
-    let mut read_key: Option<(Option<String>, f64)> = None;
+    // Carimbo da fila, início da conversa e chave da sessão na última leitura boa, e o painel dela.
+    let mut read_key: Option<(Option<String>, f64, Option<String>)> = None;
     let mut panel: Option<QueuePanel> = None;
     // O início da conversa não muda depois de achado: só se procura enquanto o transcript não o tem.
     let mut start_ts = 0.0;
@@ -62,10 +62,11 @@ pub async fn watch(hub: Weak<Hub>, ctx: SideCtx, wake: Arc<Notify>) {
         if let Some(sub) = subscription.as_mut() {
             sub.arm();
             let (path, jsonl, known, previous) = (sub.path.clone(), current.1.jsonl.clone(), start_ts, read_key.clone());
+            let session = match ctx.runtime.get() { Some(registry) => registry.queue_key(&live.name).await, None => None };
             let read = tokio::task::spawn_blocking(move || {
                 let start = if known > 0.0 { known } else { history::transcript_start_ts(&jsonl) };
-                let key = (history::stamp(&path), start);
-                let fresh = (previous.as_ref() != Some(&key)).then(|| history::queue_panel_entries(&path, start));
+                let key = (history::stamp(&path), start, session);
+                let fresh = (previous.as_ref() != Some(&key)).then(|| history::queue_panel_entries(&path, key.2.as_deref(), start));
                 (key, fresh)
             });
             let probe = ticked || read_key.is_none();

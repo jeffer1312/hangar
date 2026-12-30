@@ -6,7 +6,10 @@ use chrono::{DateTime, TimeZone, Utc};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
-use crate::webhook::{Fields, Filter, FilterValue, HIDDEN, Kept, Notice, Op, render, render_name, secret_field};
+use hangar_task_cards::TAG_PREFIX;
+
+use crate::card::{self, Shown};
+use crate::webhook::{Fields, Filter, FilterValue, HIDDEN, Kept, Notice, Op, render, render_label, render_name, render_shown, secret_field};
 use crate::{Error, Status, Target, Task};
 
 const KEPT_ROWS: i64 = 100;
@@ -425,11 +428,12 @@ pub(crate) struct Filled {
     pub session_name: Option<String>,
     /// A chave da conversa que os avisos com o mesmo `continue_by` dividem.
     pub thread: Option<String>,
+    pub card: Shown,
 }
 
 fn filled(task: &Task, request: &str) -> Result<Filled, Error> {
     let kept: Kept = serde_json::from_str(request).map_err(|_| Error::unavailable())?;
-    let (fields, tag) = (Fields::new(&kept), format!("aviso-{}", hangar_core::ids::random_hex(6)));
+    let (fields, tag) = (Fields::new(&kept), format!("{TAG_PREFIX}{}", hangar_core::ids::random_hex(6)));
     let (session_name, thread) = match &task.input.target {
         Target::New { session_name, .. } => {
             let path = task.input.schedule.webhook().and_then(|trigger| trigger.continue_by.as_deref());
@@ -442,7 +446,16 @@ fn filled(task: &Task, request: &str) -> Result<Filled, Error> {
         }
         Target::Session { .. } => (None, None),
     };
-    Ok(Filled { prompt: render(&task.input.prompt, &fields, &tag), session_name, thread })
+    let prompt = render(&task.input.prompt, &fields, &tag);
+    let secrets = fields.hidden_values();
+    let label = |template: &Option<String>, limit| template.as_deref().and_then(|template| card::label(&render_label(template, &fields, &secrets), limit));
+    let card = Shown {
+        text: render_shown(&task.input.prompt, &fields, &secrets),
+        step: label(&task.input.card.step, card::STEP_LIMIT),
+        title: label(&task.input.card.title, card::TITLE_LIMIT),
+        tag: prompt.contains(tag.as_str()).then_some(tag),
+    };
+    Ok(Filled { prompt, session_name, thread, card })
 }
 
 /// A conversa que atende os avisos desta chave; vínculo que esta versão não lê vale como nenhum.

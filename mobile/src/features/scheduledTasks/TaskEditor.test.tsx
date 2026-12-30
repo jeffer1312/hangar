@@ -135,6 +135,13 @@ it('editar devolve o nome da conversa e o campo que junta os avisos, que a tela 
   expect(writes[0]).toMatchObject({ schedule: { kind: 'webhook', continue_by: 'body.id' }, target: { session_name: 'video-{{body.id}}' } });
 });
 
+it('editar não manda a etapa e o título do cartão: sem o campo, o servidor os conserva', async () => {
+  await mount({ ...task, card: { step: '{{body.step}}', title: '{{body.title}}' } });
+  await act(async () => save().click());
+  expect(writes).toHaveLength(1);
+  expect(writes[0]).not.toHaveProperty('card');
+});
+
 it('escolher de novo o aviso do CI conserva o campo que junta os avisos', async () => {
   const target = { kind: 'new' as const, launch: { cwd: '/projeto' }, worktree: false };
   await mount({ ...task, schedule: { kind: 'webhook', ...ciFailedTrigger(), continue_by: 'body.id' }, target });

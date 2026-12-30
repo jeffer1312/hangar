@@ -1172,6 +1172,7 @@
   "queue_entry_gone": "The message already left the queue",
   "queue_action_unavailable": "This session can't change the queue right now",
   "queue_text_invalid": "A queued message needs text and can't start with /",
+  "queue_task_request": "A scheduled task request can't be edited in the queue. Change the task or remove the request",
   "queue_steer_not_delivered": "The agent didn't accept it now; the message stays queued",
   "queue_steer_question_open": "Answer the pending permission or question before steering",
   "queue_steer_uncertain": "Couldn't confirm the message arrived; check the conversation before repeating",
@@ -16918,5 +16919,13 @@
   "native_own_assistant_shortcut": "To talk from a system shortcut, have it open {link}. Pressed again, it ends the conversation.",
   "native_news_own_assistant_name": "My assistant",
   "native_tour_tip_own_assistant_title": "Use an assistant of yours",
-  "native_tour_tip_own_assistant_body": "Give the address of its page and it opens inside Hangar, with the microphone."
+  "native_tour_tip_own_assistant_body": "Give the address of its page and it opens inside Hangar, with the microphone.",
+  "task_card_every_hour": "every hour",
+  "task_card_every_hours": "every {hours} hours",
+  "task_card_every_minute": "every minute",
+  "task_card_every_minutes": "every {minutes} min",
+  "task_card_every_day": "every day at {time}",
+  "task_card_once": "once",
+  "task_card_service": "notice from a service",
+  "task_card_details_aria": "Request from the task {name}: {title}"
 }

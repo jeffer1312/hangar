@@ -216,6 +216,7 @@ pub(crate) fn silent_line_timestamp(line: &str, notices: bool) -> Option<Option<
 pub(crate) fn parse_obj(obj: &Map<String, Value>, resolve: PeerResolver) -> Vec<ChatEvent> {
     let mut out = parse_raw(obj, resolve);
     out.iter_mut().for_each(finish);
+    for ev in out.iter_mut().filter(|ev| ev.kind == ChatKind::UserMsg && ev.ts.is_none()) { ev.line_ts = ts(obj); }
     out
 }
 
