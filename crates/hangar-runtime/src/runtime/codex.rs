@@ -2246,12 +2246,14 @@ impl Engine {
                 if let Some(text) = self.preview.tick(clock.monotonic_s) { self.publish(text,&mut effects); }
                 if let Some(text) = self.thinking.tick(clock.monotonic_s) { self.publish_on("thinking",text,&mut effects); }
                 // Sai do mapa antes de repetir: a resposta tardia da primeira não abre a conversa duas vezes.
-                let late = self.rpc.iter().find(|(_,rpc)|!rpc.timed_out && clock.monotonic_s >= rpc.deadline && can_resume_lean(rpc)).map(|(id,_)|id.clone());
+                let late = self.rpc.iter().find(|(_,rpc)|self.alive && !rpc.timed_out && clock.monotonic_s >= rpc.deadline && can_resume_lean(rpc)).map(|(id,_)|id.clone());
                 if let Some(rpc) = late.and_then(|id|self.rpc.remove(&id)) {
                     if let Some(wire) = self.wires.get_mut(&rpc.operation_id) { wire.final_result = true; }
                     self.resume_lean(&rpc,Disposition::Unknown,"thread/resume sem resposta",&mut effects);
                 }
                 let transfer = self.metadata["transfer_id"].as_str().is_some_and(|id|!id.is_empty());
+                // Processo morto já tem o motivo da queda na tela: o prazo dos pedidos dele não o troca.
+                let alive = self.alive;
                 let mut opening_lost = None;
                 let mut effort_lost = None;
                 let mut subscribe_lost = false;
@@ -2272,8 +2274,8 @@ impl Engine {
                         sandbox_uncertain |= rpc.continuation.as_ref().is_some_and(|next|next["kind"] == "permission_live");
                         resync_expired |= rpc.continuation.as_ref().is_some_and(|next|next["kind"] == "permission_resync");
                         trust_expired |= hook_trust.is_some_and(|next|next["early"] != true);
-                        let effort = !transfer && rpc.continuation.as_ref().is_some_and(|next|next["kind"] == "bootstrap_ready");
-                        if !effort && opening_rpc(rpc) { opening_lost = Some(rpc.method.clone()); }
+                        let effort = alive && !transfer && rpc.continuation.as_ref().is_some_and(|next|next["kind"] == "bootstrap_ready");
+                        if alive && !effort && opening_rpc(rpc) { opening_lost = Some(rpc.method.clone()); }
                         subscribe_lost |= subscribe_rpc(rpc) && rpc.params["threadId"] == self.thread_id.as_str();
                         uncertain.extend(reserved_entry(rpc));
                         if in_queue(rpc) { effects.push(Effect::Reply { operation_id:rpc.operation_id.clone(),disposition:Disposition::Unknown,payload:json!({"error":"RPC sem resposta"}) }); }
@@ -3290,10 +3292,11 @@ fn can_resume_lean(rpc:&Rpc) -> bool {
 fn subscribe_rpc(rpc:&Rpc) -> bool { rpc.continuation.as_ref().is_some_and(|next|next["kind"] == "subscribe") }
 
 /// A reaprovação antecipada vencida fica para receber a resposta tardia. Ela só mexe nos hooks da
-/// configuração, enquanto pedidos de turno continuam exigindo confirmação.
+/// configuração, enquanto pedidos de turno continuam exigindo confirmação. O nível de esforço vencido da abertura
+/// também não segura a sessão, que já abriu sem ele.
 fn idle_rpc(rpc:&Rpc) -> bool {
-    rpc.timed_out && matches!(rpc.method.as_str(),"hooks/list" | "config/batchWrite")
-        && rpc.continuation.as_ref().is_some_and(|next|next["kind"] == "hook_trust" && next["early"] == true)
+    rpc.timed_out && rpc.continuation.as_ref().is_some_and(|next|next["kind"] == "bootstrap_ready"
+        || next["kind"] == "hook_trust" && next["early"] == true && matches!(rpc.method.as_str(),"hooks/list" | "config/batchWrite"))
 }
 /// O `turn/start` de uma mensagem comum (a resposta assíncrona tem continuação).
 fn input_turn(rpc:&Rpc) -> bool { rpc.method == "turn/start" && rpc.continuation.is_none() }

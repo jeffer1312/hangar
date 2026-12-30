@@ -1465,6 +1465,33 @@ fn effort_without_an_answer_opens_the_session_and_shows_it() {
 }
 
 #[test]
+fn an_effort_that_never_answers_does_not_hold_the_clear() {
+    let (mut engine,sent) = bootstrapped(json!({"name":"s","thread_id":"t1","headless":true,"cwd":"/p","effort":"max"}));
+    line(&mut engine,json!({"id":find_method(&sent,"thread/resume")["id"],"result":{"thread":{"id":"t1","status":{"type":"idle"},"turns":[]}}}),12.0);
+    engine.apply(EngineInput::Tick,clock(42.0)).unwrap();
+    let cleared = engine.command(command(OperationKind::Clear,json!({})),clock(43.0)).unwrap();
+    assert!(frames(&cleared).iter().any(|f|f["method"] == "thread/start"));
+}
+
+#[test]
+fn a_dead_process_keeps_its_own_reason_when_the_opening_deadline_passes() {
+    for effort in [false,true] {
+        let mut meta = json!({"name":"s","thread_id":"t1","headless":true,"cwd":"/p"});
+        if effort { meta["effort"] = json!("max"); }
+        let (mut engine,sent) = bootstrapped(meta);
+        if effort {
+            line(&mut engine,json!({"id":find_method(&sent,"thread/resume")["id"],"result":{"thread":{"id":"t1","status":{"type":"idle"},"turns":[]}}}),12.0);
+        }
+        line(&mut engine,json!({"type":"cano_saiu","rc":1}),13.0);
+        let reason = engine.view()["problema"].clone();
+        let expired = engine.apply(EngineInput::Tick,clock(60.0)).unwrap();
+        assert!(frames(&expired).is_empty(),"processo morto não recebe outra retomada");
+        assert_eq!(engine.view()["problema"],reason);
+        assert_eq!(engine.control_view()["ready"],false);
+    }
+}
+
+#[test]
 fn live_attach_refusal_is_a_visible_problem_and_effort_refusal_stays_a_failure() {
     let (mut engine,resume) = live_attach(json!({"name":"s","thread_id":"t1","headless":true,"cwd":"/p"}));
     let effects = line(&mut engine,json!({"id":resume["id"],"error":{"code":-32600,"message":"thread t1 not loaded"}}),12.0);
