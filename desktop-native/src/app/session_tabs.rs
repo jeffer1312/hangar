@@ -621,17 +621,14 @@ impl Hangar {
     }
 
     /// A aba sob `x` (posição na janela), pela mesma conta do `tab_anchor`; do grupo, a aba da mãe.
-    pub(super) fn tab_at(&self, x: Pixels) -> Option<Target> {
+    pub(super) fn tab_at(&self, x: Pixels, hidden: (usize, usize)) -> Option<Target> {
         let offset = self.tabs_offset();
-        for (index, group) in self.tab_groups().iter().enumerate() {
+        let groups = self.tab_groups();
+        for (index, group) in groups.iter().enumerate() {
+            if !tab_visible(index, groups.len(), hidden) { continue; }
             let Some(bounds) = self.tabs_scroll.bounds_for_item(index) else { continue; };
             let left = bounds.left() + offset;
-            if x < left || x >= left + bounds.size.width { continue; }
-            let view = self.tabs_scroll.bounds();
-            if bounds.size.width <= view.size.width && (left < view.left() - px(1.) || left + bounds.size.width > view.right() + px(1.)) {
-                return None;
-            }
-            return group.members.first().cloned();
+            if x >= left && x < left + bounds.size.width { return group.members.first().cloned(); }
         }
         None
     }
@@ -1311,6 +1308,9 @@ mod tests {
         assert_eq!(hidden_tabs([huge].into_iter(), view, middle), (1, 1));
         assert!(super::tab_visible(0, 1, (1, 1)));
         assert_eq!(super::page_offset(view, huge, middle, true), px(-676.));
+        let beside = hidden_tabs([huge, bounds(1197., 240.)].into_iter(), view, px(-920.));
+        assert!(!super::tab_visible(0, 2, beside));
+        assert!(super::tab_visible(1, 2, beside));
     }
 
     #[test]

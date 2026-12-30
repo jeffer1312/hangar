@@ -10507,7 +10507,7 @@ impl Hangar {
                         if phase != DispatchPhase::Bubble { return; }
                         let _ = moved.update(cx, |this, cx| {
                             let inside = this.tabs_scroll.bounds().contains(&event.position);
-                            let target = inside.then(|| this.tab_at(event.position.x)).flatten();
+                            let target = inside.then(|| this.tab_at(event.position.x, (hidden_left, hidden_right))).flatten();
                             this.tab_pointer(target, window, cx);
                         });
                     });
