@@ -2177,7 +2177,8 @@ pub(crate) fn menu_label(label: String) -> Div { popup::title(label, Some("esc")
 /// A moldura e a seta que os cabeçalhos de grupo dividem.
 pub(super) fn group_header_frame<E: Styled + ParentElement>(el: E, turn: f32, arrow: Hsla) -> E {
     el.flex_shrink_0().px(px(7.)).pt(px(11.)).pb(px(4.)).rounded(px(8.)).border_1().border_color(transparent_black())
-        .flex().items_center().gap(px(9.)).text_size(px(13.)).line_height(px(20.)).text_color(theme::muted())
+        .flex().items_center().gap(px(if theme::classic() { 5. } else { 9. })).text_size(px(if theme::classic() { 12.5 } else { 13. }))
+        .line_height(px(20.)).text_color(theme::muted())
         .child(chrome::fold_triangle_colored(turn, arrow))
 }
 
@@ -2812,7 +2813,8 @@ impl Hangar {
         let tip_text = tip.clone();
         let el = div().id(SharedString::from(format!("rail-{row_key}"))).relative().flex_shrink_0().w_full().min_h(px(44.)).pt(px(3.))
             .flex().flex_col().items_center().gap(px(2.)).rounded(px(8.)).cursor_pointer()
-            .when(selected, |el| el.bg(theme::accent_dim()).child(div().absolute().left_0().top_0().bottom_0().w(px(3.)).bg(theme::accent())))
+            .when(selected, |el| el.bg(if theme::classic() { theme::selected_row() } else { theme::accent_dim() })
+                .child(div().absolute().left_0().top_0().bottom_0().w(px(3.)).bg(if theme::classic() { theme::accent_focus() } else { theme::accent() })))
             .when(!selected, |el| el.hover(|el| el.bg(theme::hover())))
             .when_some(row_pieces::ask_fill(options.row_ask_fill, &session, selected), |el, fill| el.bg(fill))
             .role(Role::Button).aria_selected(selected).aria_label(self.session_number_label(&target, tip))

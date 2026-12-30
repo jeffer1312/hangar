@@ -794,11 +794,42 @@ pub fn tab_scroll_target(seen: Option<&str>, ids: &[String], active: Option<&str
     }
 }
 
-/// Conteúdo interno da faixa `above-prompt` sem a moldura externa, para embutir na barra única do rodapé.
-pub fn band_content(tree: &Value, view: &View, promote_tasks: bool, width: f32) -> Option<AnyElement> {
+/// Só uma ação curta pode dividir a linha com o grupo. O cartão de contexto pode ter absorvido o resto.
+fn single_action(tree: &Value, replaced: &[String]) -> Option<style::ActionSpec> {
+    if tree["type"] != "Box" || own_hover(tree).is_some() || task_card::in_host(tree).is_some() { return None; }
+    if let Some(spec) = strip::parse_direct(tree) {
+        let mut spec = strip::yield_to_cards(spec, replaced)?;
+        if !spec.only_actions() || spec.alert.is_some() || spec.actions.len() != 1 { return None; }
+        return spec.actions.pop().filter(|action| !action.label.contains(['\n', '\r']));
+    }
+    let mut visible = children(tree).iter().filter(|child| !static_hidden(child));
+    let only = visible.next()?;
+    if visible.next().is_some() { return None; }
+    single_action(only, replaced)
+}
+
+pub(crate) struct Band {
+    pub(crate) body: AnyElement,
+    pub(crate) action_width: Option<f32>,
+}
+
+/// A largura acompanha idioma e tamanho da fonte. A ação conserva o botão e o clique do mod.
+pub(crate) fn band_content(tree: &Value, view: &View, promote_tasks: bool, width: f32, inline: Option<&Window>) -> Option<Band> {
     let cleaned = shown_band(tree, promote_tasks, &view.replaced_strips)?;
     let c = Ctx { site: BAND_SITE, view, place: view.columns, band_width: Some(width), links: Default::default() };
-    Some(node(&cleaned, &c, &Spot::root()))
+    let action_width = inline.and_then(|window| {
+        let action = single_action(&cleaned, &view.replaced_strips)?;
+        if action.icon_only { return Some(24.); }
+        let mut style = window.text_style();
+        style.font_family = theme::ui_font().into();
+        style.font_weight = FontWeight::SEMIBOLD;
+        let run = style.to_run(action.label.len());
+        let size = 12.5 + crate::appearance::get().ui_text_offset as f32;
+        let line = window.text_system().shape_line(action.label.into(), px(size), &[run], None);
+        // Espaço do ícone, borda e recuos do botão.
+        Some(f32::from(line.width).ceil() + 40.)
+    });
+    Some(Band { body: node(&cleaned, &c, &Spot::root()), action_width })
 }
 
 /// Minimizar é uma preferência visual do app; o painel continua aberto no mod.
@@ -1770,6 +1801,33 @@ mod tests {
         header["children"][0]["children"][2]["children"][0]["children"] = json!(["feature"]);
         header["children"][1]["children"][0]["press"]["plugin"] = json!("another");
         assert!(super::pull_request_title(&header).is_none());
+    }
+
+    #[test]
+    fn single_action_requires_a_short_strip_without_other_visible_content() {
+        let payload = json!({
+            "lead": { "label": "LOG-482", "pane_prefix": "log-" },
+            "actions": [{ "label": "Novidade", "icon": "sparkle", "button_key": "news" }]
+        });
+        let band = |payload: Value| json!({ "type": "Box", "children": [
+            { "type": "engine" }, { "type": "Box", "children": [
+                { "type": "Box", "props": { "key": format!("{}{}", super::strip::STRIP_META_PREFIX, payload), "display": "none" } },
+                { "type": "Button", "props": { "key": "news" } }
+            ] }
+        ] });
+        let cards = ["log-".to_owned()];
+        let simple = band(payload.clone());
+        assert_eq!(super::single_action(&simple, &cards).unwrap().button_key.as_deref(), Some("news"));
+        assert!(super::single_action(&simple, &[]).is_none());
+        let mut alert = payload.clone();
+        alert["alert"] = json!({ "tone": "warn", "title": "Conflito" });
+        assert!(super::single_action(&band(alert), &cards).is_none());
+        let mut long = payload.clone();
+        long["actions"][0]["label"] = json!("Abrir as novidades\nda semana");
+        assert!(super::single_action(&band(long), &cards).is_none());
+        let mut mixed = simple;
+        mixed["children"][0] = json!({ "type": "Text", "children": ["Outro mod"] });
+        assert!(super::single_action(&mixed, &cards).is_none());
     }
 
     #[test]

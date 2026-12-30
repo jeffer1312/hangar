@@ -2,26 +2,38 @@
 
 Escopo: o app do computador (`desktop-native/`) e o do celular (`mobile/`).
 
-Source of truth: `packages/core/src/theme.ts` (phone app) and `desktop-native/src/theme.rs` (desktop app). This file
-summarizes the shared palette and principles; when they disagree, the code wins. Dark is the default.
+## Clássico
 
-## Theme rationale
-Scene: a developer glancing at a phone in a dim room to
-check whether a long-running agent is working, idle, or waiting on them. Dark is the default
-because the surface is glanced at in low light and must not glare; light is a first-class
-opt-in, not an afterthought (full paper palette, not inverted dark).
+No computador, [classic.json](crates/hangar-themes/builtin/classic.json) define as cores e
+[`theme.rs`](desktop-native/src/theme.rs) resolve o tema ativo. No celular,
+[`paleta.ts`](mobile/src/theme/paleta.ts) aplica as cores à base de
+[`theme.ts`](packages/core/src/theme.ts). A escolha de claro, escuro ou automático é independente da paleta.
+Os demais temas mantêm seus próprios estilos.
 
-## Color — strategy: Restrained
-Warm-tinted neutrals + one índigo accent used sparingly. Never `#000`/`#fff`; every neutral is
-tinted warm.
+| Uso | Claro | Escuro |
+| --- | --- | --- |
+| Conversa | `#fdfcfc` | `#111114` |
+| Laterais | `#f0eff1` | `#1d1d22` |
+| Balão da pessoa | `#eae9ef` | `#29292f` |
+| Texto principal | `#1c1b21` | `#f2f1f5` |
+| Texto secundário | `#46454f` | `#c5c3cc` |
+| Detalhes | `#595761` | `#aaa8b4` |
+| Seleção | `#e2e2f9` | `#303049` |
+| Ação preenchida | `#5256c2` | `#a1a5fb` |
+| Letra sobre a ação | `#fdfdfe` | `#17172b` |
+| Índigo para texto | `#4a50b9` | `#b8baff` |
 
-- Backgrounds (dark): base `#100e11` · surface `#1a171a` · elevated `#221d22` · hover `#2a242a`.
-- Text (dark): primary `#eee8e9` · secondary `#a0989b` · muted `#8d8489` (muted kept ≥4.5:1 on base).
-- Accent (índigo): `#7c87e8` (dark) / `#5b6ad0` (light). `--accent-dim` for tint fills.
-- User bubble: neutral gray `#2b2a2e` (not accent), Claude.ai-style.
-- Semantic: success `#34c759` · error `#ff453a` · warning `#ff9f0a`.
-- State pills: working (índigo), idle (green), awaiting_input (amber), dead (red) — bg + fg pairs
-  in `--pill-*`. These carry session state; keep them the vocabulary for any new state UI.
+O texto do corpo e os detalhes precisam de contraste de pelo menos 4,5:1 sobre o fundo em que
+aparecem, inclusive quando a linha está selecionada. Para controles e foco, o mínimo é 3:1.
+Use a cor de detalhes para reduzir a ênfase de informações como “Sem mudanças”. Baixar a opacidade
+da linha inteira também enfraquece o texto que já era discreto.
+
+## Leitura e resposta
+
+A pergunta tem mais peso que as alternativas. A letra identifica cada opção, e a recomendação só
+aparece quando indicada no próprio texto. Uma pergunta antiga continua legível sem voltar a pedir
+resposta. A apresentação preserva o Markdown original para cópia e citação. Mesmo quando o formato
+exige a apresentação comum, os botões continuam disponíveis nas perguntas que já aceitavam resposta.
 
 ## Typography
 - Mono for cwd, code, terminal and numeric badges.

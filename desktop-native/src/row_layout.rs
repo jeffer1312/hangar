@@ -359,6 +359,23 @@ impl ViewLayout {
         self.slots.iter().find(|(s, _)| *s == slot).map_or(&[], |(_, items)| items.as_slice())
     }
 
+    /// Só a cópia para desenho muda. Uma ordem escolhida à mão ganha do tema.
+    pub(crate) fn signals_below_name(&self, view: View) -> Option<Self> {
+        let factory = match view {
+            View::Sidebar => Self::sidebar_default(),
+            View::Conversations => Self::conversations_default(),
+            View::Tabs => return None,
+        };
+        for slot in [Slot::Line1, Slot::Line3] {
+            if self.items(slot).iter().map(|i| i.kind()).ne(factory.items(slot).iter().map(|i| i.kind())) { return None; }
+        }
+        let mut copy = self.clone();
+        let signals = |item: &Item| matches!(item, Item::Group | Item::Review);
+        copy.slot_mut(Slot::Line1)?.retain(|item| !signals(item));
+        copy.slot_mut(Slot::Line3)?.extend(self.items(Slot::Line1).iter().filter(|i| signals(i)).copied());
+        Some(copy)
+    }
+
     fn slot_mut(&mut self, slot: Slot) -> Option<&mut Vec<Item>> {
         self.slots.iter_mut().find(|(s, _)| *s == slot).map(|(_, items)| items)
     }

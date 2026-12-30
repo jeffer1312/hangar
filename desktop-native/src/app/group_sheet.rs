@@ -205,7 +205,7 @@ impl Hangar {
         };
         let paired_state = match peers.as_slice() { [one] => self.live(one).map(|s| s.state.clone()), _ => None };
         let tip = if peers.is_empty() { web("composer_parear_outra") } else { web_with("composer_grupo_voce", "n", &peers.join(", ")) };
-        let color = if peers.is_empty() { theme::faint() } else { theme::accent() };
+        let color = if peers.is_empty() { theme::faint() } else if theme::classic() { theme::body_text() } else { theme::accent() };
         let quiet = |id: &'static str| Button::new(id).custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::faint())
             .hover(theme::hover()).active(theme::hover())).flex_shrink_0().h(px(22.)).px(px(6.)).rounded(px(6.));
         let chip = quiet("composer-group").tooltip(tip).accessibility_label(web("composer_pareamento_sessoes"))
@@ -219,7 +219,8 @@ impl Hangar {
             let label = web(if peers.len() == 1 { "composer_pros_dois" } else { "composer_pro_grupo" });
             quiet("composer-send-group").when(on, |el| el.bg(theme::accent_dim())).selected(on).tooltip(tip)
                 .accessibility_label(web("composer_mandar_grupo"))
-                .child(div().flex().items_center().gap(px(5.)).text_xs().text_color(if on { theme::accent() } else { theme::faint() })
+                .child(div().flex().items_center().gap(px(5.)).text_xs().text_color(if on && theme::classic() { theme::accent_text() }
+                    else if on { theme::accent() } else { theme::faint() })
                     .child("⇄").when(on, |el| el.child(label)))
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_send_to_group(cx)))
         });
