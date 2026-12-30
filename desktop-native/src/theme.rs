@@ -154,10 +154,7 @@ fn build_look(theme: &ThemeFile, dark: bool, swatch: Option<u32>, system: Option
     let on_accent = match &palette.on_accent {
         Some(on) if accent == base_accent => solid(on),
         // No meio da escala até o quase preto pode perder contraste. A amostra da pessoa não muda.
-        _ if classic => {
-            let ink = readable_on(accent);
-            if contrast(ink, accent) >= 4.5 { ink } else { 0 }
-        }
+        _ if classic => readable_ink(accent),
         on if legacy => if luminance(accent) > 0.45 { 0x1a1718 } else { on.as_ref().map_or(0xffffff, solid) },
         _ => readable_on(accent),
     };
@@ -920,6 +917,18 @@ pub fn on_accent() -> Hsla {
     // O Desktop segue a regra de antes sobre o `onPrimary` do papel de parede; os temas já resolveram.
     if let Some(c) = desktop_active() { return rgb(if luminance(c.accent) > 0.45 { 0x1a1718 } else { c.on_accent }).into(); }
     rgb(look().colors.on_accent).into()
+}
+
+fn readable_ink(fill: u32) -> u32 {
+    let ink = hangar_themes::color::on_accent(fill);
+    if contrast(ink, fill) >= 4.5 { ink } else { 0 }
+}
+
+/// A letra escolhida deve continuar legível sobre o destaque do tema, inclusive durante o clique.
+pub fn letter_ink(fill: Hsla) -> Hsla {
+    let ink = on_accent();
+    let back = hsla_to_rgba(fill) >> 8;
+    if contrast(hsla_to_rgba(ink) >> 8, back) >= 4.5 { ink } else { rgb(readable_ink(back)).into() }
 }
 /// Controles que mantêm o branco original fora do Clássico.
 pub fn on_accent_or_white() -> Hsla { if classic() { on_accent() } else { on_press() } }

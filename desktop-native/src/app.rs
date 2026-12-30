@@ -434,7 +434,7 @@ fn turn_stop_button(stopping: bool, cx: &App) -> Button {
 }
 
 /// Botão "Carregar anteriores" acima da conversa e dos subagentes: segue a superfície do tema em vez do branco do kit.
-pub(crate) fn older_button(id: &'static str, disabled: bool, cx: &App) -> Button {
+pub(crate) fn older_button(id: &'static str, disabled: bool) -> Button {
     Button::new(id).ghost().small().text_size(px(12.5)).text_color(theme::body_text())
         .icon(chrome::small_icon(IconName::ArrowUp, 13., theme::body_text())).label(tr("older")).disabled(disabled)
 }
@@ -11925,7 +11925,7 @@ impl Hangar {
         let rule = || div().flex_1().min_w_0().h(px(1.)).bg(theme::border());
         div().flex().items_center().gap(px(8.)).min_w_0()
             .child(rule())
-            .when(self.has_older, |el| el.child(older_button("older", self.loading || self.replace_on_history, cx)
+            .when(self.has_older, |el| el.child(older_button("older", self.loading || self.replace_on_history)
                 .on_click(cx.listener(|this, _, _, cx| this.load_older(cx)))))
             .when(self.has_older, |el| el.child(div().min_w_0().truncate().text_xs().text_color(theme::muted())
                 .child(format!("{} {}", tr("history_window"), self.history_limit))))

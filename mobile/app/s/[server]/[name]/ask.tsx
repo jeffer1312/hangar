@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, Text, View } from 'react-native';
 import type { NativeStackNavigationProp } from 'expo-router';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { chatStore } from '../../../../src/stores/chat';
 import { useServers } from '../../../../src/stores/servers';
 import { AskStepper } from '../../../../src/features/ask/AskStepper';
+import { useAskColor } from '../../../../src/ui/AskFill';
 import { askDraftScope } from '../../../../src/features/ask/askDraft';
 import { NightAskCountdown } from '../../../../src/features/night/NightAskCountdown';
 import { answerQuestions, skipQuestion } from '@hangar/core';
@@ -21,6 +22,9 @@ const askKey = (payload: AskQuestionPayload) => JSON.stringify([
 ]);
 
 export default function AskSheet() {
+  const { theme } = useUnistyles();
+  const askColor = useAskColor();
+  const amber = askColor === theme.tokens.status.warning;
   const router = useRouter();
   const navigation = useNavigation<NativeStackNavigationProp<Record<string, object | undefined>>>();
   const headingRef = useRef<Text>(null);
@@ -179,8 +183,8 @@ export default function AskSheet() {
     <KeyboardAvoidingView behavior="padding" automaticOffset style={styles.root}>
       <View style={styles.inner} accessibilityViewIsModal onAccessibilityEscape={() => { if (router.canGoBack()) router.back(); }}>
         <View collapsable={false} style={styles.status}>
-          <View style={styles.symbol} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-            <Text style={styles.questionMark}>?</Text>
+          <View style={[styles.symbol, amber && { backgroundColor: theme.tokens.pill.input.bg }]} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+            <Text style={[styles.questionMark, amber && { color: askColor }]}>?</Text>
           </View>
           <Text ref={headingRef} accessible accessibilityRole="header" style={styles.statusTitle}>
             {m.board_precisa_de_voce()}

@@ -977,10 +977,11 @@ impl Hangar {
 
     fn render_ctx_warning(&self, status: Option<&StatusFields>, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (label, serious) = context::usage_notice(self.provider().0, status?)?;
-        Some(notice(tr(label), serious)
-            .child(div().flex().child(notice_button("side-compact", tr("side_compact"), serious, cx)
-                .on_click(cx.listener(|this, _, window, cx| this.fill_command("compact", true, window, cx)))))
-            .into_any_element())
+        let warning = notice(tr(label), serious);
+        if self.open_read_only() { return Some(warning.into_any_element()); }
+        let compact = notice_button("side-compact", tr("side_compact"), serious, cx)
+            .on_click(cx.listener(|this, _, window, cx| this.fill_command("compact", true, window, cx)));
+        Some(warning.child(div().flex().child(compact)).into_any_element())
     }
 
     /// "Limite até {reset}" quando a sessão bateu o limite de uso.

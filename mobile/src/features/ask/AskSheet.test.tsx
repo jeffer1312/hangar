@@ -6,11 +6,10 @@ import type { ViewProps } from 'react-native';
 import { configureApi } from '@hangar/core';
 import type { AskQuestionPayload } from '@hangar/core';
 import { chatStore, _resetChatsForTests } from '../../stores/chat';
+import { useAparencia } from '../../stores/aparencia';
+import { prefs } from '../../stores/prefs';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { useDeliveryMode } from '../../chat/useQueueDelivery';
-vi.mock('../../stores/prefs', () => ({
-  prefs: { getString: () => undefined, set: vi.fn(), remove: vi.fn() },
-}));
 vi.mock('../../stores/servers', () => {
   const state = { servers: [{ id: 'srv', baseUrl: 'http://teste' }, { id: 'other', baseUrl: 'http://other' }] };
   return { useServers: Object.assign((select: (value: typeof state) => unknown) => select(state), { getState: () => state }) };
@@ -18,12 +17,12 @@ vi.mock('../../stores/servers', () => {
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const mocks = vi.hoisted(() => ({ back: vi.fn(), replace: vi.fn(), dismissTo: vi.fn(), params: { server: 'srv', name: 'sess' } }));
-const appearance = vi.hoisted(() => ({ palette: 'classic' }));
 vi.mock('react-native-unistyles', async original => {
   const actual = await original<typeof import('react-native-unistyles')>();
   return { ...actual, useUnistyles: () => {
     const context = actual.useUnistyles();
-    return { ...context, theme: { ...context.theme, palette: appearance.palette } };
+    const palette = useAparencia(s => s.paleta);
+    return { ...context, theme: { ...context.theme, palette } };
   } };
 });
 const focusNavigation = vi.hoisted(() => ({
@@ -50,7 +49,7 @@ vi.mock('react-native', async (original) => {
   const actual = await original<typeof import('react-native')>();
   return {
     ...actual,
-    AccessibilityInfo: { sendAccessibilityEvent: focusNavigation.send },
+    AccessibilityInfo: { ...actual.AccessibilityInfo, sendAccessibilityEvent: focusNavigation.send },
     View: (props: ViewProps) => {
       if (props.accessibilityViewIsModal) focusNavigation.escape = props.onAccessibilityEscape;
       return React.createElement(actual.View, props);
@@ -67,9 +66,6 @@ vi.mock('react-native', async (original) => {
 const haptic = vi.hoisted(() => ({ selection: vi.fn(), success: vi.fn(), error: vi.fn() }));
 vi.mock('../../ui/haptics', () => ({ haptic }));
 vi.mock('../../ui/Toast', () => ({ toast: { ok: vi.fn(), erro: vi.fn() } }));
-vi.mock('../../stores/aparencia', () => ({
-  useAparencia: (select: (s: { destaquePergunta: string }) => unknown) => select({ destaquePergunta: 'accent' }),
-}));
 
 import AskSheet from '../../../app/s/[server]/[name]/ask';
 import { AskStepper } from './AskStepper';
@@ -86,7 +82,6 @@ const payload: AskQuestionPayload = {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  appearance.palette = 'classic';
   focusNavigation.escape = undefined;
   useDeliveryMode.setState({ mode: 'queued' });
   mocks.params = { server: 'srv', name: 'sess' };
@@ -105,6 +100,8 @@ afterEach(async () => {
   container.remove();
   _resetChatsForTests();
   _resetAskDraftsForTests();
+  useAparencia.setState(useAparencia.getInitialState(), true);
+  prefs.clearAll();
   vi.unstubAllGlobals();
 });
 
@@ -209,6 +206,16 @@ test('gesto de voltar do VoiceOver fecha a folha sem descartar a pergunta assín
   expect(fetch).not.toHaveBeenCalled();
 });
 
+test('o destaque âmbar continua visível no Neutro sem título opcional e na revisão', async () => {
+  useAparencia.setState({ paleta: 'neutral', destaquePergunta: 'amber' });
+  await open({ ...payload, questions: [{ ...payload.questions[0], header: '' }] });
+  const highlight = () => [...container.querySelectorAll('span')].find(el => el.textContent === '?')?.style.color;
+  expect(highlight()).toBe('#f90');
+  await click('Primeira');
+  expect(container.textContent).toContain(m.askq_revisar());
+  expect(highlight()).toBe('#f90');
+});
+
 test('trocar a paleta mantém o cabeçalho e as escolhas e só envia na ordem dos toques após revisar', async () => {
   const recommended = 'primeira (Recomendado)';
   const item = { ...payload.questions[0], multiSelect: true, options: [
@@ -230,8 +237,7 @@ test('trocar a paleta mantém o cabeçalho e as escolhas e só envia na ordem do
   await act(async () => boxes()[0].click());
   expect(checked()).toEqual(['true', 'false', 'true']);
   const heading = container.querySelector('[role="header"]');
-  appearance.palette = 'neutral';
-  await act(async () => root.render(React.createElement(AskSheet)));
+  act(() => useAparencia.setState({ paleta: 'neutral' }));
   expect(container.querySelector('[role="header"]')).toBe(heading);
   expect(container.textContent?.split(m.board_precisa_de_voce())).toHaveLength(2);
   expect(container.textContent).toContain(m.estado_aguardando());

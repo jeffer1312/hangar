@@ -786,13 +786,15 @@ struct LetterColors {
 
 fn letter_colors(prominent: bool, on: bool) -> LetterColors {
     let (fill, ink, hover, border) = if on {
-        (theme::accent(), theme::on_accent(), theme::accent(), theme::accent_focus())
+        let accent = theme::accent();
+        (accent, theme::letter_ink(accent), accent, theme::accent_focus())
     } else if prominent {
         (theme::accent_dim(), theme::accent_text(), theme::selected_row(), theme::accent_focus())
     } else {
         (theme::boxed(), theme::text(), theme::hover(), theme::border_strong())
     };
-    LetterColors { fill, ink, hover, border, pressed: (theme::accent_press(), theme::on_accent()) }
+    let press = theme::accent_press();
+    LetterColors { fill, ink, hover, border, pressed: (press, theme::letter_ink(press)) }
 }
 
 /// O botão de uma letra, sem o clique: `on` é a escolhida.
@@ -903,6 +905,8 @@ mod tests {
     fn lettered_buttons_follow_the_current_palette_and_preference() {
         use crate::appearance::{AnswerButtons, Appearance, with_test_appearance};
         use crate::theme;
+        use hangar_themes::color::contrast;
+        let rgb = |color: super::Hsla| u32::from(color.to_rgb()) >> 8;
         for palette in hangar_themes::builtin::all() {
             let mut appearance = crate::themes::applied(palette, Appearance::default());
             for (preference, prominent) in [(AnswerButtons::Subtle, false), (AnswerButtons::Prominent, true)] {
@@ -913,7 +917,10 @@ mod tests {
                     let expected = if prominent { (theme::accent_dim(), theme::accent_text()) } else { (theme::boxed(), theme::text()) };
                     assert_eq!((idle.fill, idle.ink), expected, "{}", palette.id);
                     let picked = super::letter_colors(prominent, true);
-                    assert_eq!((picked.fill, picked.ink), (theme::accent(), theme::on_accent()), "{}", palette.id);
+                    assert_eq!(picked.fill, theme::accent(), "{}", palette.id);
+                    for (fill, ink) in [(picked.fill, picked.ink), picked.pressed] {
+                        assert!(contrast(rgb(ink), rgb(fill)) >= 4.5, "{}", palette.id);
+                    }
                 });
             }
         }
