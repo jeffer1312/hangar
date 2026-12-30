@@ -33,7 +33,7 @@ export function ModeTiles({ label, modes, value, disabled = false, onPick }: {
     <View style={styles.grid} accessibilityRole="radiogroup" accessibilityLabel={label}>
       {rows.map((row) => <View key={row[0].id} style={styles.row}>{row.map((it) => {
         const on = it.id === shown;
-        const color = on ? theme.ink.onAccent : theme.tokens.text.secondary;
+        const color = on ? theme.ink.onAction : theme.tokens.text.secondary;
         return <Pressable key={it.id} disabled={disabled} onPress={() => pick(it.id)}
           accessibilityRole="radio" accessibilityLabel={it.label} accessibilityHint={it.hint} accessibilityState={{ selected: on, checked: on, disabled }}
           style={({ pressed }) => [styles.tile, { backgroundColor: on ? theme.tokens.accent.press : theme.tokens.fillSubtle }, pressed && styles.pressed, disabled && !on && !pending && styles.off]}>

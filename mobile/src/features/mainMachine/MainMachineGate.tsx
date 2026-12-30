@@ -326,7 +326,7 @@ function ChoiceRow({ machine, icon, lead, mode, checked, onPress }: {
       </View>
       {main ? <Text style={[styles.pill, { color: c.accentText, backgroundColor: c.accentDim }]}>{m.main_machine_badge()}</Text>
         : <View style={[mode === 'pick' ? styles.radio : styles.check, { borderColor: c.faint }]}>
-          <Reveal on={mode === 'check' && checked} from={0.7} style={[styles.checkOn, { backgroundColor: accent }]}><Icon name="Check" size={14} color={theme.ink.onAccent} /></Reveal>
+          <Reveal on={mode === 'check' && checked} from={0.7} style={[styles.checkOn, { backgroundColor: accent }]}><Icon name="Check" size={14} color={theme.ink.onAction} /></Reveal>
         </View>}
     </Pressable>
   </Animated.View>;
@@ -395,7 +395,7 @@ export function MainButton({ label, look, onPress, compact = false }: { label: s
   const { theme } = useUnistyles();
   const ramp = useAccentRamp();
   const success = theme.tokens.status.success;
-  const color = look === 'off' ? c.faint : look === 'accent' ? theme.ink.onAccent : look === 'busy' ? c.accentText : look === 'done' ? success : theme.tokens.text.inverse;
+  const color = look === 'off' ? c.faint : look === 'accent' ? theme.ink.onAction : look === 'busy' ? c.accentText : look === 'done' ? success : theme.tokens.text.inverse;
   return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled: !onPress, busy: look === 'busy' }} disabled={!onPress} onPress={onPress}
     style={({ pressed }) => [styles.button, compact && styles.compact, { backgroundColor: theme.tokens.fillSubtle, transform: [{ scale: pressed ? 0.97 : 1 }] }]}>
     <Reveal on={look === 'accent'} from={1} style={StyleSheet.absoluteFill}><LinearGradient colors={ramp} style={styles.flex} /></Reveal>

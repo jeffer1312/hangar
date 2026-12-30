@@ -136,7 +136,7 @@ fn two_rows() -> bool {
     appearance::get().navigation.tabs() && !small_window() && (680.0..1260.0).contains(&COLUMN_FRAME.get())
 }
 
-fn first_height() -> f32 { if theme::is_floating() { TOPBAR_FLOATING_HEIGHT } else { TOPBAR_HEIGHT } }
+fn first_height() -> f32 { if theme::is_floating() || theme::classic() { TOPBAR_FLOATING_HEIGHT } else { TOPBAR_HEIGHT } }
 
 /// A raiz e os painéis flutuantes precisam reservar a mesma altura da barra.
 pub(super) fn height() -> f32 { first_height() + if two_rows() { 36. } else { 0. } }
@@ -286,13 +286,15 @@ impl Hangar {
             (f32::from(window.viewport_size().width) * 0.265).clamp(260., 420.)
         } else { 420. };
         let search = Button::new("topbar-search")
-            .custom(ButtonCustomVariant::new(cx).color(theme::inset()).foreground(theme::muted()).hover(theme::hover()).active(theme::hover()))
+            .custom(ButtonCustomVariant::new(cx).color(if theme::classic() { theme::boxed() } else { theme::inset() })
+                .foreground(theme::muted()).hover(theme::hover()).active(theme::hover()))
             .w(px(search_width)).max_w_full().min_w_0().h(px(26.)).px(px(10.)).rounded(px(8.)).border_1().border_color(theme::control_border()).disabled(!online)
+            .when(theme::classic(), |el| el.h(px(30.)).border_color(theme::border()))
             .accessibility_label(web("lista_buscar"))
             .child(div().w_full().flex().items_center().gap(px(8.))
                 .child(chrome::small_icon(IconName::Search, 14., theme::faint()))
                 .child(div().flex_1().min_w_0().truncate().text_left().text_size(px(13.)).text_color(theme::faint()).child(format!("{}…", web("lista_buscar"))))
-                .child(chrome::kbd("Ctrl K")))
+                .child(chrome::kbd("Ctrl K").when(theme::classic(), |el| el.border_0().text_color(theme::muted()).text_size(px(11.5)))))
             .on_click(cx.listener(|this, _, window, cx| this.toggle_search(window, cx)));
         let search = if stacked || room < Room::SearchIcon { shrinking(search).min_w(px(SEARCH_MIN)) } else {
             control(Button::new("topbar-search").custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::muted())
@@ -415,6 +417,7 @@ impl Hangar {
                 else { el.pt(px(TOPBAR_TOP_PAD)).pl(px(10.)).pr(px(6.)) })
             // Ao lado da lateral, sem fundo próprio: o que está atrás é o do chat.
             .when(!floating && beside.is_none(), |el| el.bg(wall))
+            .when(theme::classic() && !floating, |el| el.pt(px(0.)).bg(wall).border_b_1().border_color(theme::border()))
             .window_control_area(WindowControlArea::Drag)
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                 this.topbar.should_move = true;

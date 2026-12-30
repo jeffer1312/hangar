@@ -12,7 +12,7 @@ import { haptic } from '../../ui/haptics';
 import { GrowFill, Segmented } from '../usage/CostsVisuals';
 import { Composition, useChartColors } from '../usage/ReportUI';
 import { useSettingsColors, withAlpha } from '../config/colors';
-import { INK, RADIUS, SPACE } from '../../theme/scale';
+import { RADIUS, SPACE } from '../../theme/scale';
 import { Block, SessionLine, Chip, Chips, HourColumns, Legend, Meter, MiniSpark, Mono, RingArcs, SegBar, Signal, Sparkline, bandParts, useBandColors, useSeriesColors, type HourColumn } from './StatusParts';
 import { attentionText, healthTitle, BANDS, bandName, bandsOf, bytes, duration, exitDetail, exitKindText, num, partName, pct, platformName, processName,
   sessionRows, since, updateLines, when, type MemoryGroup, type SessionFilter, type SessionSort } from './format';
@@ -211,7 +211,7 @@ function DaysBody({ exits, update, today }: { exits?: StatusExitsBlock; update?:
               ? <View style={{ width: head.kind === 'update' ? 10 : 12, height: head.kind === 'update' ? 10 : 12, backgroundColor: colorOf(head),
                 borderRadius: head.kind === 'update' ? 2 : RADIUS.full, borderWidth: chosen ? 2 : 0, borderColor: c.text,
                 transform: head.kind === 'update' ? [{ rotate: '45deg' }] : undefined }} />
-              : <Text style={{ color: INK.onAccent, fontSize: theme.base.text.xxxs, fontWeight: theme.base.weight.semibold }}>{String(g.length)}</Text>}
+              : <Text style={{ color: worst.kind === 'update' ? theme.ink.onAction : theme.ink.onStatus, fontSize: theme.base.text.xxxs, fontWeight: theme.base.weight.semibold }}>{String(g.length)}</Text>}
           </Pressable>;
         })}
       </View>

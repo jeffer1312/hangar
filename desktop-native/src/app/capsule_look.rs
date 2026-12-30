@@ -590,10 +590,11 @@ impl Hangar {
         } else {
             let (headline, preview) = live_preview(live_slice);
             (headline.is_some() || !preview.is_empty()).then(|| {
-                div().pl(px(37.)).pr(px(4.)).pb(px(4.)).flex().flex_col().gap(px(3.))
+                div().pl(px(if theme::classic() { 28. } else { 37. })).pr(px(4.)).pb(px(4.)).flex().flex_col().gap(px(3.))
                     .when_some(headline, |el, title| el.child(div().text_size(px(12.6)).font_weight(FontWeight::MEDIUM)
                         .text_color(theme::text()).truncate().child(title)))
                     .when(!preview.is_empty(), |el| el.child(div().text_size(px(12.6)).line_height(px(19.))
+                        .when(theme::classic(), |el| el.text_size(px(12.75)).line_height(px(18.)))
                         .text_color(theme::muted()).line_clamp(4).text_ellipsis().child(preview)))
                     .into_any_element()
             })
@@ -631,6 +632,7 @@ impl Hangar {
         let toggle_key = row.to_owned();
         let a11y_label = shown_meta.iter().chain(&memory_item).fold(headline.clone(), |label, item| format!("{label} · {item}"));
         let headline_el = div().min_w_0().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme::text())
+            .when(theme::classic(), |el| el.text_color(theme::body_text()))
             .child(headline);
         let clock_el = summary.duration.filter(|_| !live).map(|d| div().font_family(theme::CODE_MONO).text_size(px(11.5))
             .text_color(theme::muted()).child(chrome::format_elapsed(d)));
@@ -664,10 +666,11 @@ impl Hangar {
 
         // Prévia de 4 linhas do pensamento que chega, fechado (some ao abrir para nunca duplicar).
         let live_strip: Option<Div> = (!open && absorbed_live).then(|| live_preview(&self.chat.live_thinking)).map(|(title, preview)| {
-            div().pl(px(37.)).pr(px(4.)).pb(px(4.)).flex().flex_col().gap(px(5.))
+            div().pl(px(if theme::classic() { 28. } else { 37. })).pr(px(4.)).pb(px(4.)).flex().flex_col().gap(px(5.))
                 .when_some(title, |el, title| el.child(div().text_size(px(12.6)).font_weight(FontWeight::MEDIUM)
                     .text_color(theme::text()).truncate().child(title)))
                 .when(!preview.is_empty(), |el| el.child(div().text_size(px(12.6)).line_height(px(19.)).text_color(theme::muted())
+                    .when(theme::classic(), |el| el.text_size(px(12.75)).line_height(px(18.)))
                     .line_clamp(4).text_ellipsis().child(preview)))
         });
 

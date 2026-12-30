@@ -35,9 +35,12 @@ impl Hangar {
         static OFFERED: AtomicBool = AtomicBool::new(false);
         if !should_offer(&appearance::get()) || OFFERED.swap(true, Ordering::Relaxed) { return; }
         let scale = appearance::get().text_size as f32 / 100.;
-        let (current, new) = (17. * scale, 13. * scale);
+        let (size, line) = current_metrics(false);
+        let (current, new) = (17. * scale, size * scale);
         let label = |key: &str, size: f32| tr(key).replace("{px}", &format!("{}", size.round() as u32));
-        let (current_label, new_label) = (label("new_look_current", current), label("new_look_new", new));
+        let current_label = label("new_look_current", current);
+        let new_label = if theme::classic() { tr("new_look_new").replace("{px}", &format!("{new:.1}").replace('.', &tr("decimal"))) }
+            else { label("new_look_new", new) };
         let entity = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, _, _| {
             let (keep, try_new) = (entity.clone(), entity.clone());
@@ -46,7 +49,7 @@ impl Hangar {
                     .child(div().text_size(px(12.5)).line_height(px(18.)).text_color(theme::muted()).whitespace_normal().child(tr("new_look_body")))
                     .child(div().flex().gap(px(10.))
                         .child(sample(current_label.clone(), current, 1.7))
-                        .child(sample(new_label.clone(), new, 1.62)))
+                        .child(sample(new_label.clone(), new, line)))
                     .child(div().flex().items_center().gap(px(8.)).child(div().flex_1())
                         .child(Button::new("new-look-keep").outline().label(tr("new_look_keep")).on_click(move |_, window, cx| {
                             let _ = keep.update(cx, |this, cx| this.keep_current_look(cx));

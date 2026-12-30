@@ -2099,7 +2099,7 @@ impl Hangar {
                 .on_click(cx.listener(|this, _, window, cx| this.open_activity(window, cx))))
             // Selo no canto de fora do botão, sem cobrir as linhas do ícone.
             .when(badge > 0, |el| el.child(div().absolute().top(px(-6.)).right(px(-7.)).min_w(px(14.)).h(px(14.)).px(px(3.))
-                .rounded_full().bg(theme::accent()).text_color(gpui::white()).text_size(px(9.5)).font_weight(FontWeight::SEMIBOLD)
+                .rounded_full().bg(theme::accent()).text_color(theme::on_accent_or_white()).text_size(px(9.5)).font_weight(FontWeight::SEMIBOLD)
                 .flex().items_center().justify_center().child(badge.to_string())))
             .into_any_element())
     }

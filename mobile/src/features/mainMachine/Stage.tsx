@@ -349,7 +349,7 @@ function Tile({ icon, lit, steady = false, children }: { icon: IconName; lit: bo
     </View>
     {steady ? <TileLight /> : <Reveal on={lit} from={1} duration={400} delay={80} style={StyleSheet.absoluteFill}><TileLight /></Reveal>}
     {children}
-    <Icon name={icon} size={25} color={lit ? theme.ink.onAccent : c.text} />
+    <Icon name={icon} size={25} color={lit ? theme.ink.onAction : c.text} />
   </View>;
 }
 

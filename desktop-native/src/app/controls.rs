@@ -1066,7 +1066,7 @@ impl Hangar {
                 let aria = [Some(format!("{name}: {text}")), effort.clone().map(|e| format!("{}: {e}", tr("ctl_effort"))), fast.clone()]
                     .into_iter().flatten().collect::<Vec<_>>().join(" · ");
                 let id = SharedString::from(format!("ctl-{}", ctl.key()));
-                let pill = if crate::appearance::conversation_beta() {
+                let pill = if theme::classic() || crate::appearance::conversation_beta() {
                     let (model, size) = super::split_model_label(&text);
                     let rest = [size, effort.filter(|_| busy.is_none()), fast.filter(|_| busy.is_none())].into_iter().flatten().collect::<Vec<_>>();
                     super::beta_pill(id.clone(), self.provider().0, None, model, (!rest.is_empty()).then(|| rest.join(" · ")), cx)
@@ -1092,7 +1092,8 @@ impl Hangar {
             if ctl == Ctl::Mode {
                 let plan = self.ctl_label(ctl).as_deref() == Some("plan");
                 let aria = format!("{name}: {text}");
-                let pill = if crate::appearance::conversation_beta() { super::beta_mode_pill(id.clone(), text, cx) } else { super::menu_pill(id.clone(), text, plan, cx) };
+                let pill = if crate::appearance::conversation_beta() || theme::classic() && !plan { super::beta_mode_pill(id.clone(), text, cx) }
+                    else { super::menu_pill(id.clone(), text, plan, cx) };
                 mode = Some(popup::anchor(div(), id.clone()).child(pill.selected(open == Some(ctl)).disabled(!self.chat_online).loading(kimi_mode && busy == Some(ctl))
                     .tooltip(name.clone()).accessibility_label(aria)
                     .on_click(listener)).into_any_element());
@@ -1101,7 +1102,10 @@ impl Hangar {
             // A pílula do modelo sem esforço (Haiku, Pi sem níveis) também leva o símbolo do agente.
             let provider = (ctl == Ctl::Model).then(|| self.provider().0);
             let aria = format!("{name}: {text}");
-            pills.push(popup::anchor(div(), id.clone()).child(super::ctl_pill(id, text, provider, cx).selected(open == Some(ctl)).disabled(!self.chat_online)
+            let pill = if theme::classic() && let Some(provider) = provider {
+                super::beta_pill(id.clone(), provider, None, text, None, cx)
+            } else { super::ctl_pill(id.clone(), text, provider, cx) };
+            pills.push(popup::anchor(div(), id).child(pill.selected(open == Some(ctl)).disabled(!self.chat_online)
                 .tooltip(name.clone()).accessibility_label(aria)
                 .on_click(listener)).into_any_element());
         }

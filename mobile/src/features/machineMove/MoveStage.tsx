@@ -171,7 +171,7 @@ function Machine({ place, at, size, room, shade, lit = false, done = false, dela
           <View style={[StyleSheet.absoluteFill, round, light(theme.tokens.status.success), { backgroundColor: theme.tokens.status.success }]} />
         </Reveal>
       </> : null}
-      <Icon name={place.icon} size={size * 0.45} color={lit || done ? theme.ink.onAccent : c.text} />
+      <Icon name={place.icon} size={size * 0.45} color={done ? theme.ink.onStatus : lit ? theme.ink.onAction : c.text} />
     </Animated.View>
     <Text numberOfLines={1} maxFontSizeMultiplier={1.2} style={[styles.name, size === SMALL && styles.smallName, { color: c.text }]}>{place.name}</Text>
     {place.line && !(role === 'here' && done) ? <Text numberOfLines={role === 'other' ? 1 : 2} maxFontSizeMultiplier={1.2} style={[styles.line, { color: c.muted }]}>{place.line}</Text> : null}

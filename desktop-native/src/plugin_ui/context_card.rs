@@ -6,11 +6,12 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, button::{Button, ButtonCustomVariant, ButtonVariants}};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use serde_json::Value;
 
-use super::style::{BadgeIcon, BadgeSpec, non_empty_str, parse_badge, render_badge, render_badge_wrapping};
+use super::style::{BadgeIcon, BadgeSpec, Tone, non_empty_str, parse_badge, render_badge, render_badge_icon, render_badge_wrapping, tone_colors};
 use crate::theme;
 
 /// Linha clicável de um cartão na aba `Contexto`.
@@ -200,10 +201,7 @@ pub fn render_card(
         .id(SharedString::from(id_prefix.to_owned()))
         .w_full()
         .min_w_0()
-        .rounded(px(8.))
-        .border_1()
-        .border_color(theme::border())
-        .bg(theme::surface())
+        .when(!theme::classic(), |el| el.rounded(px(8.)).border_1().border_color(theme::border()).bg(theme::surface()))
         .overflow_hidden()
         .flex()
         .flex_col()
@@ -222,12 +220,13 @@ fn render_header(
     let header_pane = if expandable { None } else { spec.header_pane() };
     let header_clickable = expandable || header_pane.is_some();
     let mono_title = spec.mono_title || spec.layout == CardLayout::Chips;
+    let classic = theme::classic();
+    let key = classic && (spec.subtitle.is_some() || mono_title);
     div()
         .id(SharedString::from(format!("{id_prefix}-hd")))
         .w_full()
         .min_w_0()
-        .px(px(10.))
-        .py(px(8.))
+        .map(|el| if classic { el.py(px(4.)).rounded(px(6.)) } else { el.px(px(10.)).py(px(8.)) })
         .flex()
         .items_start()
         .justify_between()
@@ -251,14 +250,16 @@ fn render_header(
                         .flex()
                         .items_center()
                         .gap(px(6.))
+                        .when(key, |el| el.child(Icon::new(IconName::Ticket).size(px(16.)).text_color(theme::accent_text())))
                         .child(
                             div()
                                 .min_w_0()
-                                .truncate()
-                                .text_size(px(12.5))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme::text())
-                                .when(mono_title, |d| d.font_family(theme::CODE_MONO))
+                                .map(|el| if classic {
+                                    el.whitespace_normal().text_size(px(if key { 13. } else { 20. })).line_height(px(if key { 20. } else { 26. }))
+                                        .text_color(if key { theme::accent_text() } else { theme::text() })
+                                } else { el.truncate().text_size(px(12.5)).text_color(theme::text()) })
+                                .when(spec.mono_title || (mono_title && !classic), |d| d.font_family(theme::CODE_MONO))
                                 .child(spec.title.clone()),
                         )
                         .when_some(spec.badge.as_ref(), |el, badge| {
@@ -266,7 +267,10 @@ fn render_header(
                         }),
                 )
                 .when_some(spec.subtitle.as_ref(), |el, sub| {
-                    el.child(div().min_w_0().truncate().text_xs().text_color(theme::muted()).child(sub.clone()))
+                    el.child(div().min_w_0().map(|el| if classic {
+                        el.mt(px(3.)).text_size(px(20.)).line_height(px(26.)).font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme::text()).whitespace_normal()
+                    } else { el.truncate().text_xs().text_color(theme::muted()) }).child(sub.clone()))
                 }),
         )
         .when(header_clickable, |el| {
@@ -274,7 +278,7 @@ fn render_header(
                 div()
                     .flex_shrink_0()
                     .pt(px(2.))
-                    .child(Icon::new(IconName::Maximize).size(px(12.)).text_color(theme::faint())),
+                    .child(Icon::new(IconName::Maximize).size(px(if classic { 16. } else { 12. })).text_color(theme::faint())),
             )
         })
         .into_any_element()
@@ -293,7 +297,7 @@ fn render_item(
         .id(SharedString::from(format!("{id_prefix}-item-{idx}")))
         .w_full()
         .min_w_0()
-        .px(px(10.))
+        .when(!theme::classic(), |el| el.px(px(10.)))
         .py(px(6.))
         .border_t_1()
         .border_color(theme::border())
@@ -340,31 +344,37 @@ fn render_chips(
     on_open: Rc<dyn Fn(Option<String>, &mut Window, &mut App)>,
 ) -> AnyElement {
     let expandable = !spec.expand_panes.is_empty();
+    let classic = theme::classic();
     let chips = spec.items.iter().enumerate().map(|(idx, item)| {
         let target = item.pane_id.clone().or_else(|| spec.open_pane_id.clone());
         let clickable = expandable || target.is_some();
         let running = item.running();
         let on_open = on_open.clone();
-        div()
+        let chip = div()
             .id(SharedString::from(format!("{id_prefix}-chip-{idx}")))
             .flex_1()
-            .flex_basis(px(0.))
             .min_w_0()
-            .px(px(4.))
-            .py(px(6.))
             .rounded(px(6.))
-            .border_1()
-            // Rodando, a borda leva a cor de informação, como o cartão do build na tela grande; o spinner do selo gira.
-            .border_color(if running { theme::accent().alpha(0.6) } else { theme::border() })
-            .bg(theme::inset())
             .flex()
             .flex_col()
-            .gap(px(5.))
             .when(clickable, |el| {
                 el.cursor_pointer()
                     .hover(|d| d.bg(theme::hover()).border_color(theme::accent()))
                     .on_click(move |_, window, cx| on_open(target.clone(), window, cx))
-            })
+            });
+        if classic {
+            let label = div().w_full().min_w_0().flex().flex_wrap().items_baseline().gap_x(px(5.))
+                .text_size(px(12.)).line_height(px(16.)).text_color(theme::faint())
+                .child(div().min_w_0().whitespace_normal().child(item.label.clone()))
+                .when_some(item.detail.as_ref(), |el, text| el.child(div().min_w_0().whitespace_normal()
+                    .when(item.detail_mono, |d| d.font_family(theme::CODE_MONO)).child(text.clone())));
+            return chip.flex_basis(px(128.)).gap(px(4.)).child(label)
+                .when_some(item.badge.as_ref(), |el, badge| el.child(classic_badge(format!("{id_prefix}-chip-{idx}-badge"), badge)))
+                .into_any_element();
+        }
+        chip.flex_basis(px(0.)).px(px(4.)).py(px(6.)).gap(px(5.)).border_1()
+            .border_color(if running { theme::accent().alpha(0.6) } else { theme::border() })
+            .bg(theme::inset())
             .child(
                 div()
                     .w_full()
@@ -400,16 +410,49 @@ fn render_chips(
     div()
         .w_full()
         .min_w_0()
-        .px(px(8.))
-        .pb(px(8.))
         .flex()
         .flex_row()
         .items_stretch()
-        .gap(px(4.))
+        .map(|el| if classic { el.mt(px(13.)).flex_wrap().gap(px(14.)) } else { el.px(px(8.)).pb(px(8.)).gap(px(4.)) })
         .children(chips)
         // Cartão com menos itens guarda as vagas que faltam: um chip só fica do tamanho de um entre três, não a linha toda.
-        .children((spec.items.len()..CHIP_SLOTS).map(|_| div().flex_1().flex_basis(px(0.)).min_w_0()))
+        .when(!classic, |el| el.children((spec.items.len()..CHIP_SLOTS).map(|_| div().flex_1().flex_basis(px(0.)).min_w_0())))
         .into_any_element()
+}
+
+fn classic_badge(id: String, badge: &BadgeSpec) -> AnyElement {
+    let fg = tone_colors(badge.tone).2;
+    let icon = match stage_progress(badge) {
+        Some((current, total)) => Some(div().flex().items_center().flex_shrink_0().gap(px(3.))
+            .children((1..=total).map(|step| div().size(px(7.)).rounded(px(1.5))
+                .bg(if step < current { theme::success() } else { theme::border_strong() })
+                .when(step == current, |el| el.border_1().border_color(theme::accent_focus()).bg(theme::accent_dim()))))
+            .into_any_element()),
+        None => render_badge_icon(&id, badge.icon, fg),
+    };
+    div().id(SharedString::from(id)).min_w_0().flex().items_center().gap(px(6.))
+        .text_size(px(13.5)).line_height(px(20.)).text_color(fg)
+        .font_weight(if badge.tone == Tone::Info { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+        .when(badge.mono, |el| el.font_family(theme::CODE_MONO))
+        .children(icon)
+        .child(div().min_w_0().flex_1().whitespace_normal().child(badge.text.clone()))
+        .when_some(badge.tooltip.clone(), |el, tip| el.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)))
+        .into_any_element()
+}
+
+// Uma fração sozinha também pode ser uma contagem ou uma data. Sem etapa explícita, vale o selo do plugin.
+fn stage_progress(badge: &BadgeSpec) -> Option<(u8, u8)> {
+    if !matches!(badge.tone, Tone::Info | Tone::Neutral) || !matches!(badge.icon, BadgeIcon::Spinner | BadgeIcon::None) {
+        return None;
+    }
+    let mut words = badge.text.split_whitespace();
+    let name = words.next()?;
+    let current = words.next()?.parse::<u8>().ok()?;
+    let of = words.next()?;
+    let total = words.next()?.parse::<u8>().ok()?;
+    let stage = (name.eq_ignore_ascii_case("etapa") && of == "de")
+        || ((name.eq_ignore_ascii_case("stage") || name.eq_ignore_ascii_case("step")) && of == "of");
+    (stage && words.next().is_none() && (1..=total).contains(&current) && total <= 6).then_some((current, total))
 }
 
 /// Vagas mínimas da fileira de chips.
@@ -419,13 +462,13 @@ fn render_footer(footer: &str) -> AnyElement {
     div()
         .w_full()
         .min_w_0()
-        .px(px(10.))
+        .when(!theme::classic(), |el| el.px(px(10.)))
         .py(px(6.))
         .border_t_1()
         .border_color(theme::border())
         .text_size(px(11.))
         .text_color(theme::faint())
-        .truncate()
+        .map(|el| if theme::classic() { el.whitespace_normal() } else { el.truncate() })
         .child(footer.to_owned())
         .into_any_element()
 }
@@ -435,6 +478,34 @@ mod tests {
     use super::*;
     use core::prelude::v1::test;
     use serde_json::json;
+
+    #[test]
+    fn only_an_explicit_stage_can_replace_the_running_icon() {
+        let progress = |text: &str, icon: &str, tone: &str| {
+            let badge = parse_badge(&json!({"text": text, "icon": icon, "tone": tone})).expect("selo com texto");
+            stage_progress(&badge)
+        };
+        assert_eq!(progress("Etapa 3 de 5", "spinner", "info"), Some((3, 5)));
+        assert_eq!(progress("Stage 1 of 4", "", "neutral"), Some((1, 4)));
+        for text in ["3/5", "Tests 2/4", "Etapa 0 de 3", "Etapa 4 de 3", "Stage 2 of 4 failed", "Etapa 3"] {
+            assert_eq!(progress(text, "spinner", "info"), None, "{text}");
+        }
+        assert_eq!(progress("Etapa 2 de 4", "x", "err"), None);
+        assert_eq!(progress("Etapa 2 de 4", "check", "info"), None);
+    }
+
+    #[test]
+    fn no_task_and_multiple_tasks_keep_their_own_pane_targets() {
+        assert!(extract(&json!({})).is_empty());
+        let cards = extract(&json!({"context_cards": [
+            {"plugin": "one", "card": {"title": "one", "open_pane_id": "first"}},
+            {"plugin": "two", "card": {"title": "two", "layout": "chips", "expand_panes": ["second"]}}
+        ]}));
+        assert_eq!(cards.len(), 2);
+        let available = ["first".to_owned(), "second".to_owned()];
+        assert_eq!(cards[0].open_target(None, &available), Some(CardOpen::Panel("first".into())));
+        assert_eq!(cards[1].open_target(None, &available), Some(CardOpen::Expanded("second".into())));
+    }
 
     #[test]
     fn cards_cover_the_panes_only_when_every_published_pane_opens_in_the_big_screen() {

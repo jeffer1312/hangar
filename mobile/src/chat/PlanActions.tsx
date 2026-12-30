@@ -14,6 +14,7 @@ export function PlanActions({ plan, disabled, onImplement }: {
   onImplement: (plan: string) => Promise<void>;
 }) {
   const { theme } = useUnistyles();
+  const actionInk = theme.palette === 'classic' ? theme.ink.onAction : theme.tokens.text.inverse;
   const [dismissed, setDismissed] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
@@ -46,8 +47,8 @@ export function PlanActions({ plan, disabled, onImplement }: {
           accessibilityState={{ disabled: disabled || sending, busy: sending }}
           style={[styles.btn, { backgroundColor: theme.tokens.accent.base }, (disabled || sending) && styles.off]}
         >
-          {sending ? <ActivityIndicator size="small" color={theme.tokens.text.inverse} /> : null}
-          <Text style={[styles.btnText, { color: theme.tokens.text.inverse }]}>
+          {sending ? <ActivityIndicator size="small" color={actionInk} /> : null}
+          <Text style={[styles.btnText, { color: actionInk }]}>
             {sending ? m.chat_plan_iniciando() : m.chat_plan_implementar()}
           </Text>
         </Pressable>

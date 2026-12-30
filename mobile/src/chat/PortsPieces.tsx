@@ -5,7 +5,6 @@ import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-nati
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { PortEntry } from '@hangar/core';
 import { Icon } from '../ui/Icon';
-import { INK } from '../theme/scale';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 /** Uma porta da folha. `busy` é a porta que está abrindo; `onStop` mostra o "Parar servidor", e
@@ -101,7 +100,7 @@ export function PortTabs({ tabs, active, onSelect }: { tabs: number[]; active: n
       {tabs.map((p) => (
         <Pressable key={p} onPress={() => onSelect(p)} style={[styles.tab, p === active && { backgroundColor: theme.tokens.accent.base }]}
           accessibilityRole="tab" accessibilityState={{ selected: p === active }}>
-          <Text style={[styles.tabText, { color: p === active ? INK.onAccent : theme.tokens.text.primary }]}>{p}</Text>
+          <Text style={[styles.tabText, { color: p === active ? theme.ink.onAction : theme.tokens.text.primary }]}>{p}</Text>
         </Pressable>
       ))}
     </ScrollView>

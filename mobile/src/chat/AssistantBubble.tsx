@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Platform, Pressable, View, Text } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { UnistylesThemes } from 'react-native-unistyles';
@@ -8,7 +8,11 @@ import { toast } from '../ui/Toast';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import type { MarkdownStyle } from 'react-native-enriched-markdown';
 import { useRouter } from 'expo-router';
-import { codeCitation, hideAttachmentPaths, lerTabelaMarkdown, letteredComplete, letteredCuts, linkCodeReferences, parseCodePaths, parseFileLink, parseFilePaths, parseMediaUrls, proposedPlan, planDisplayText, splitMermaidBlocks, buildQuoteRef, quoteAffixesInMarkdown, quoteTooLong, type LetteredQuestion } from '@hangar/core';
+import {
+  codeCitation, hideAttachmentPaths, lerTabelaMarkdown, linkCodeReferences, parseCodePaths, parseFileLink, parseFilePaths,
+  parseMediaUrls, proposedPlan, planDisplayText, splitMermaidBlocks, buildQuoteRef, locateInMarkdown, quoteAffixes, quoteTooLong,
+  hasMarkdownDefinitions, letteredComplete, letteredCuts, letteredPresentation, type LetteredPresentation, type LetteredQuestion, type MarkdownPart,
+} from '@hangar/core';
 import type { TextContextMenuItem, TextSelectionMenuConfig } from 'react-native-enriched-markdown';
 import { MermaidBlock } from './MermaidBlock';
 import { contextRefsKey } from '../stores/contextRefs';
@@ -55,7 +59,7 @@ export function mkMarkdownStyle(t: TemaApp, conversation = false): MarkdownStyle
     h4: { color: t.tokens.text.primary, ...bloco(t.base.text.base, LH.h4), fontWeight: t.base.weight.semibold },
     h5: { color: t.tokens.text.primary, ...bloco(t.base.text.sm, LH.h5), fontWeight: t.base.weight.semibold },
     h6: { color: t.tokens.text.secondary, ...bloco(t.base.text.sm, LH.h6), fontWeight: t.base.weight.semibold },
-    link: { color: t.tokens.accent.base, underline: true },
+    link: { color: t.accentText, underline: true },
     strong: { color: t.tokens.text.primary },
     em: { color: t.tokens.text.primary },
     // Código inline é pílula na cor de destaque, sem contorno: sem `borderColor` a lib desenha a
@@ -63,8 +67,8 @@ export function mkMarkdownStyle(t: TemaApp, conversation = false): MarkdownStyle
     code: {
       fontFamily: t.base.fontMono,
       fontSize: codigo,
-      color: t.tokens.accent.base,
-      backgroundColor: t.tokens.accent.dim,
+      color: t.palette === 'classic' ? t.tokens.text.secondary : t.tokens.accent.base,
+      backgroundColor: t.palette === 'classic' ? t.tokens.bg.surface : t.tokens.accent.dim,
       borderColor: 'transparent',
     },
     codeBlock: {
@@ -78,14 +82,14 @@ export function mkMarkdownStyle(t: TemaApp, conversation = false): MarkdownStyle
       borderRadius: t.base.radius.sm,
       padding: t.base.space[2],
       syntaxColors: {
-        keyword: t.tokens.accent.base,
+        keyword: t.accentText,
         string: t.tokens.status.success,
         number: t.tokens.status.warning,
         constant: t.tokens.status.warning,
-        function: t.tokens.accent.base,
-        type: t.tokens.accent.base,
+        function: t.accentText,
+        type: t.accentText,
         property: t.tokens.text.secondary,
-        tag: t.tokens.accent.base,
+        tag: t.accentText,
         attribute: t.tokens.text.secondary,
         comment: t.tokens.text.muted,
       },
@@ -114,7 +118,8 @@ export function mkMutedMarkdownStyle(t: TemaApp, conversation = false): Markdown
   return { ...base, paragraph: { ...base.paragraph, color: t.tokens.text.secondary } };
 }
 
-type Part = { markdown: string; shown: string } | { mermaid: string } | { question: LetteredQuestion };
+type Part = MarkdownPart | { question: LetteredQuestion } | { layout: LetteredPresentation };
+type Span = LetteredPresentation['prompt'];
 
 export const AssistantBubble = memo(function AssistantBubble({
   text,
@@ -148,6 +153,7 @@ export const AssistantBubble = memo(function AssistantBubble({
     return drawsLocal ? hideAttachmentPaths(d, paths) : d;
   }, [text, drawsLocal, paths]);
   const inConversation = !!sessionName;
+  const classic = inConversation && theme.palette === 'classic';
   const md = useMemo(() => mkMarkdownStyle(theme, inConversation), [theme, inConversation]);
   // Anexos: mídia/pdf/html citados por caminho (precisam da sessão) + mídia remota por URL, que o web desenha igual.
   const remote = useMemo(() => parseMediaUrls(text), [text]);
@@ -162,21 +168,26 @@ export const AssistantBubble = memo(function AssistantBubble({
   // diagrama vira imagem entre dois trechos de texto. Esta bolha já é a resposta pronta (a do
   // streaming é a PreviewBubble), então nenhum diagrama é pedido pela metade.
   const parts = useMemo((): Part[] => {
-    const text = (piece: string): Part[] => splitMermaidBlocks(piece).map((p) => ('markdown' in p
-      ? { markdown: p.markdown, shown: podeAbrirArquivo ? linkCodeReferences(p.markdown) : p.markdown }
-      : p));
-    if (!lettered) return text(display);
-    // Cada pergunta com as letras logo abaixo dela, para responder lendo, sem descer até o fim da resposta.
+    const highlight = classic && display.includes('?') && !hasMarkdownDefinitions(display);
+    if (!lettered && !highlight) return splitMermaidBlocks(display);
+    // Só os cortes decidem onde há botões. No histórico, o Markdown fica inteiro até um destaque seguro.
     const out: Part[] = [];
-    let from = 0;
-    for (const [end, question] of [...letteredCuts(display), [display.length, null] as const]) {
-      const piece = display.slice(from, end).trimEnd();
-      if (piece.trim()) out.push(...text(piece));
-      if (question) out.push({ question });
+    let from = 0, pending = 0;
+    for (const [end, question] of letteredCuts(display)) {
+      const layout = highlight && letteredPresentation(display, from, end, question);
       from = end;
+      if (!lettered && !layout) continue;
+      const piece = display.slice(pending, layout ? layout.prompt[0] : end).trimEnd();
+      if (piece.trim()) out.push(...splitMermaidBlocks(piece, pending));
+      if (layout) out.push({ layout });
+      if (lettered) out.push({ question });
+      pending = end;
     }
+    if (!pending && !lettered) return splitMermaidBlocks(display);
+    const tail = display.slice(pending).trimEnd();
+    if (tail.trim()) out.push(...splitMermaidBlocks(tail, pending));
     return out;
-  }, [display, podeAbrirArquivo, lettered]);
+  }, [display, classic, lettered]);
   const firstQuestion = parts.findIndex((p) => 'question' in p);
   const picksKey = lettered && serverId && sessionName ? letteredRoute(serverId, sessionName) : null;
   const picks = useLetteredPicks((s) => {
@@ -204,18 +215,18 @@ export const AssistantBubble = memo(function AssistantBubble({
   // "Citar" no menu da seleção: abre o modal de resposta ao trecho; a bandeja só recebe ao confirmar.
   // A seleção é do texto desenhado (sem `**`); prefixo e sufixo saem da fonte, achada sem os marcadores.
   const quotable = !!eventId && canQuote;
-  const cite = useCallback((selected: string, source: string, near?: number) => {
+  const cite = useCallback((selected: string, source: string, offset: number, near?: number) => {
     if (!eventId) return;
     if (quoteTooLong(selected)) {
       toast.erro(m.cite_too_long_aria());
       return;
     }
-    const ref = buildQuoteRef({ source: eventId, text: selected, ...quoteAffixesInMarkdown(source, selected, near) });
+    // O mesmo título pode aparecer em duas opções. O contexto da citação inclui a letra e o texto ao redor.
+    const at = locateInMarkdown(source, selected, '', '', near);
+    const context = at && quoteAffixes(display, offset + at.start, offset + at.end);
+    const ref = buildQuoteRef({ source: eventId, text: selected, ...context });
     if (ref) openCiteDialog(contextRefsKey(serverId, sessionName), ref);
-  }, [eventId, serverId, sessionName]);
-  const menus = useMemo(() => parts.map((p): TextContextMenuItem[] | undefined => (quotable && 'markdown' in p
-    ? [{ text: m.cite_action(), icon: 'quote.opening', onPress: ({ text: sel, selection }) => cite(sel, p.markdown, selection?.start) }]
-    : undefined)), [parts, quotable, cite]);
+  }, [eventId, serverId, sessionName, display]);
   // Os itens da biblioteca no menu da seleção ("Copy", "Copy as Markdown") no idioma da tela.
   const selectionMenu = useMemo<TextSelectionMenuConfig>(() => ({
     copy: { label: m.selection_copy() },
@@ -235,6 +246,22 @@ export const AssistantBubble = memo(function AssistantBubble({
     }
     openTextLink(url);
   }, [abrirArquivo, podeAbrirArquivo]);
+  const content = useMemo(() => {
+    const render = ([offset, end]: Span, style: MarkdownStyle, key?: number) => {
+      const source = display.slice(offset, end);
+      const menu: TextContextMenuItem[] | undefined = quotable ? [{
+        text: m.cite_action(), icon: 'quote.opening',
+        onPress: ({ text, selection }) => cite(text, source, offset, selection?.start),
+      }] : undefined;
+      return <EnrichedMarkdownText key={key} markdown={podeAbrirArquivo ? linkCodeReferences(source) : source}
+        markdownStyle={style} flavor="github" onLinkPress={onLinkPress} contextMenuItems={menu} selectionMenuConfig={selectionMenu} />;
+    };
+    return parts.map((p, i) => {
+      if ('markdown' in p) return render([p.offset, p.offset + p.markdown.length], md, i);
+      if ('layout' in p) return <LetteredMarkdown key={i} layout={p.layout} md={md} render={render} />;
+      return null;
+    });
+  }, [parts, md, display, podeAbrirArquivo, quotable, cite, onLinkPress, selectionMenu]);
   // Arquivo de CÓDIGO citado na prosa (o parseFilePaths acima só pega mídia/pdf/html, que viram
   // miniatura). Só vira chip quando dá pra abrir na aba Arquivos. O `codeCitation` tira a mídia daqui:
   // com extensão aberta no absoluto o `parseCodePaths` casa `.png` e o arquivo saía nos dois.
@@ -256,8 +283,7 @@ export const AssistantBubble = memo(function AssistantBubble({
         ? <LetteredLine key={i} question={p.question} picked={picks?.get(p.question.number)} onPick={onPick} prominent={prominent} tour={i === firstQuestion} />
         : 'mermaid' in p
         ? <MermaidBlock key={i} source={p.mermaid} serverId={serverId} md={md} />
-        : <EnrichedMarkdownText key={i} markdown={p.shown} markdownStyle={md} flavor="github" onLinkPress={onLinkPress}
-                                contextMenuItems={menus[i]} selectionMenuConfig={selectionMenu} />))}
+        : content[i]))}
       {complete && picksKey
         ? <LetteredSendLive route={picksKey} onSend={onSendAnswers} prominent={prominent} busy={sendingAnswers} />
         : null}
@@ -272,7 +298,7 @@ export const AssistantBubble = memo(function AssistantBubble({
             style={[styles.chartBtn, { borderColor: theme.tokens.border.subtle, backgroundColor: superficie(theme) }]}
             accessibilityRole="button"
           >
-            <Text style={[styles.chartBtnText, { color: theme.tokens.accent.base }]}>
+            <Text style={[styles.chartBtnText, { color: theme.accentText }]}>
               {pref === 'chart' ? m.tabela_botao_tabela() : m.tabela_botao_grafico()}
             </Text>
           </Pressable>
@@ -315,9 +341,62 @@ export const AssistantBubble = memo(function AssistantBubble({
   );
 });
 
+function LetteredMarkdown({ layout, md, render }: {
+  layout: LetteredPresentation;
+  md: MarkdownStyle;
+  render: (span: Span, style: MarkdownStyle) => ReactNode;
+}) {
+  const { theme } = useUnistyles();
+  const { base, tokens, conversa, accentText } = theme;
+  // Um enunciado que começa em "1." é lista para o renderizador.
+  const heading = {
+    fontSize: base.text.xl * conversa.texto, lineHeight: Math.round(LH.h2 * conversa.texto * conversa.linha),
+    fontWeight: base.weight.semibold, color: tokens.text.primary,
+  };
+  const prompt = { ...md, paragraph: heading, list: { ...heading, markerColor: heading.color } };
+  const title = { ...md, paragraph: { ...md.paragraph, fontWeight: base.weight.semibold } };
+  const explanation = { ...md, paragraph: { ...md.paragraph, color: tokens.text.secondary } };
+  const label = {
+    fontSize: base.text.xs * conversa.texto, lineHeight: Math.round(theme.type.meta.lineHeight * conversa.texto * conversa.linha),
+    fontWeight: base.weight.semibold, color: tokens.text.secondary,
+  };
+  const letter = { ...md, paragraph: label };
+  const marked = { ...md, paragraph: { ...label, color: accentText } };
+  return <View style={styles.question}>
+    {render(layout.prompt, prompt)}
+    {layout.options.map((option) => (
+      <View key={option.letter[0]} style={styles.option}>
+        <View style={[styles.letter, option.recommendation && styles.recommended]}>
+          {render(option.letter, option.recommendation ? marked : letter)}
+        </View>
+        <View style={styles.optionBody}>
+          <View style={styles.optionTitle}>
+            <View style={styles.titleText}>{render(option.title, title)}</View>
+            {option.recommendation ? <View style={[styles.tag, styles.recommended]}>
+              {render(option.recommendation, marked)}
+            </View> : null}
+          </View>
+          {option.explanation[0] < option.explanation[1] ? render(option.explanation, explanation) : null}
+        </View>
+      </View>
+    ))}
+  </View>;
+}
+
 const styles = StyleSheet.create((theme) => ({
+  question: { gap: theme.base.space[3] },
+  option: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.base.space[3] },
+  letter: {
+    minWidth: theme.base.space[6], minHeight: theme.base.space[6], alignItems: 'center', justifyContent: 'center',
+    backgroundColor: theme.tokens.bg.surface, borderRadius: theme.base.radius.xs,
+  },
+  optionBody: { flex: 1, gap: theme.base.space[0.5] },
+  optionTitle: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.base.space[2], rowGap: theme.base.space[1] },
+  titleText: { maxWidth: '100%' },
+  tag: { maxWidth: '100%', paddingHorizontal: theme.base.space[1.5], paddingVertical: theme.base.space[0.5], borderRadius: theme.base.radius.xs },
+  recommended: { backgroundColor: theme.selection },
   planLabel: {
-    color: theme.tokens.accent.base,
+    color: theme.accentText,
     fontSize: theme.base.text.sm,
     fontWeight: theme.base.weight.semibold,
   },

@@ -10,7 +10,7 @@ export function DemoButton({ label, onPress, kind = 'outline', icon }: {
 }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
-  const color = kind === 'primary' ? theme.ink.onAccent : kind === 'link' ? c.accentText : c.text;
+  const color = kind === 'primary' ? theme.ink.onAction : kind === 'link' ? c.accentText : c.text;
   return <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={() => { haptic.selection(); onPress(); }}
     style={[styles.button, kind === 'primary' ? { backgroundColor: theme.tokens.accent.base } : kind === 'outline' ? [styles.outline, { borderColor: c.borderStrong }] : styles.link]}>
     {icon ? <Icon name={icon} size={18} color={color} /> : null}

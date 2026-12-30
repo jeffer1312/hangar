@@ -172,7 +172,7 @@ function Check({ label, spoken = label, checked, disabled, busy = false, centere
     style={({ pressed }) => [styles.check, centered && styles.centered, pressed && { backgroundColor: theme.tokens.fillSubtle }, disabled && styles.off]}>
     <View style={[styles.box, checked ? { backgroundColor: theme.tokens.accent.base, borderColor: theme.tokens.accent.base }
       : { borderColor: theme.tokens.text.muted }]}>
-      {checked ? <Icon name="Check" size={13} color={theme.ink.onAccent} /> : null}
+      {checked ? <Icon name="Check" size={13} color={theme.ink.onAction} /> : null}
     </View>
     <Text style={styles.label} numberOfLines={2}>{label}</Text>
   </Pressable>;

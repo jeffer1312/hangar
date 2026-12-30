@@ -31,7 +31,7 @@ export function RiderCard({ provider, name, note, on, width, onPress, onLayout }
     <Animated.View style={face}><MoveSphere provider={provider} size={40} /></Animated.View>
     <Text numberOfLines={1} maxFontSizeMultiplier={1.3} style={[styles.cardName, { color: on ? c.text : c.muted }]}>{name}</Text>
     <Text numberOfLines={1} maxFontSizeMultiplier={1.3} style={[styles.cardNote, { color: c.faint }]}>{note}</Text>
-    <Reveal on={on} from={0.7} spring style={[styles.tick, { backgroundColor: c.accent }]}><Icon name="Check" size={12} color={theme.ink.onAccent} /></Reveal>
+    <Reveal on={on} from={0.7} spring style={[styles.tick, { backgroundColor: c.accent }]}><Icon name="Check" size={12} color={theme.ink.onAction} /></Reveal>
   </Pressable>;
 }
 

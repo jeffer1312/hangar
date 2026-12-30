@@ -24,7 +24,6 @@ import { useSettingsColors } from '../config/colors';
 import { useServers } from '../../stores/servers';
 import { haptic } from '../../ui/haptics';
 import { toast } from '../../ui/Toast';
-import { INK } from '../../theme/scale';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { WebhookCard, WebhookRequestRow } from './WebhooksPieces';
 
@@ -215,7 +214,7 @@ export default function WebhooksScreen() {
             disabled={replaying}
             style={[styles.primaryBtn, { backgroundColor: theme.tokens.accent.base }]}
           >
-            <Text style={[styles.primaryBtnText, { color: INK.onAccent }]}>
+            <Text style={[styles.primaryBtnText, { color: theme.ink.onAction }]}>
               {replaying ? m.webhooks_inspector_replaying() : m.webhooks_inspector_replay()}
             </Text>
           </Pressable>
@@ -231,7 +230,7 @@ export default function WebhooksScreen() {
                 onPress={() => setDetailTab(t)}
                 style={[styles.tabBtn, detailTab === t && { backgroundColor: theme.tokens.accent.base }]}
               >
-                <Text style={[styles.tabText, { color: detailTab === t ? INK.onAccent : c.text }]}>
+                <Text style={[styles.tabText, { color: detailTab === t ? theme.ink.onAction : c.text }]}>
                   {t === 'req' ? m.webhooks_inspector_tab_req() : t === 'res' ? m.webhooks_inspector_tab_res() : m.webhooks_inspector_tab_curl()}
                 </Text>
               </Pressable>
@@ -340,7 +339,7 @@ export default function WebhooksScreen() {
           onPress={() => setShowCreate((v) => !v)}
           style={[styles.primaryBtn, { backgroundColor: theme.tokens.accent.base }]}
         >
-          <Text style={[styles.primaryBtnText, { color: INK.onAccent }]}>+ {m.webhooks_new()}</Text>
+          <Text style={[styles.primaryBtnText, { color: theme.ink.onAction }]}>+ {m.webhooks_new()}</Text>
         </Pressable>
       </View>
 
@@ -375,7 +374,7 @@ export default function WebhooksScreen() {
             disabled={busy}
             style={[styles.primaryBtn, { backgroundColor: theme.tokens.accent.base, alignSelf: 'flex-start' }]}
           >
-            <Text style={[styles.primaryBtnTextMd, { color: INK.onAccent }]}>
+            <Text style={[styles.primaryBtnTextMd, { color: theme.ink.onAction }]}>
               {busy ? m.webhooks_creating() : m.webhooks_create()}
             </Text>
           </Pressable>
@@ -395,7 +394,7 @@ export default function WebhooksScreen() {
             onPress={() => router.push('/connect' as never)}
             style={[styles.primaryBtn, { backgroundColor: theme.tokens.accent.base, alignSelf: 'flex-start' }]}
           >
-            <Text style={[styles.primaryBtnTextMd, { color: INK.onAccent }]}>{m.webhooks_open_connect()}</Text>
+            <Text style={[styles.primaryBtnTextMd, { color: theme.ink.onAction }]}>{m.webhooks_open_connect()}</Text>
           </Pressable>
         </SectionCard>
       ) : (

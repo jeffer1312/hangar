@@ -585,9 +585,10 @@ impl Hangar {
         if !self.loading && !self.deferred_session.visual_deferred(self.selection) {
             self.sync_visual(window, cx);
         }
+        let classic = theme::classic();
         let title = |count: Option<usize>| {
             let label = tr_shared("visual_section", &[]);
-            if beta_width.is_some() {
+            if classic || beta_width.is_some() {
                 return match count {
                     Some(n) => super::side::beta_count_title(label, n),
                     None => super::side::beta_title(label).mb_0(),
@@ -612,13 +613,15 @@ impl Hangar {
         };
         self.visual.images.next_frame();
         let toggling = self.visual.toggling;
-        let switch = div().flex_shrink_0().flex().items_center().gap(px(7.)).text_size(px(12.)).text_color(theme::muted())
+        let switch = div().flex().items_center().text_color(theme::muted())
+            .map(|el| if classic { el.min_w_0().gap(px(10.)).text_size(px(12.5)).whitespace_normal() }
+                else { el.flex_shrink_0().gap(px(7.)).text_size(px(12.)) })
             .child(tr_shared("visual_switch", &[]))
             .child(Switch::new("visual-session").checked(listing.enabled).disabled(toggling).tooltip(tr_shared("visual_switch_hint", &[]))
                 .accessibility_label(tr_shared("visual_switch", &[]))
                 .on_click(cx.listener(|this, _: &bool, window, cx| this.toggle_visual_session(window, cx))));
         let head = super::popup::anchor(div().relative().flex().items_center().gap_2()
-            .when(beta_width.is_some(), |el| el.flex_wrap().justify_between()), crate::tour::anchors::VISUAL_SCREENS)
+            .when(classic || beta_width.is_some(), |el| el.flex_wrap().justify_between()), crate::tour::anchors::VISUAL_SCREENS)
             .child(title(Some(listing.pairs.len()))).child(switch);
         let mut body = div().flex().flex_col().child(head);
         if let Some(error) = self.visual.toggle_error.clone() {
@@ -628,7 +631,14 @@ impl Hangar {
             return Some(body.child(div().mt(px(10.)).text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(tr_shared("visual_off", &[]))));
         }
         if listing.pairs.is_empty() {
-            return Some(body.child(div().mt(px(10.)).text_size(px(12.5)).text_color(theme::faint()).whitespace_normal().child(tr_shared("visual_empty", &[]))));
+            let empty = tr_shared("visual_empty", &[]);
+            let note = div().text_size(px(12.5)).text_color(theme::faint()).whitespace_normal();
+            let note = if classic {
+                let end = empty.find('.').map_or(empty.len(), |at| at + 1);
+                let lead = HighlightStyle { color: Some(theme::muted()), font_weight: Some(FontWeight::MEDIUM), ..Default::default() };
+                note.mt(px(8.)).line_height(px(18.)).child(StyledText::new(empty).with_highlights([(0..end, lead)]))
+            } else { note.mt(px(10.)).child(empty) };
+            return Some(body.child(note));
         }
         let ids: Rc<Vec<String>> = Rc::new(listing.pairs.iter().map(|p| p.id.clone()).collect());
         for pair in &listing.pairs {

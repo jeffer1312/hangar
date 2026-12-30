@@ -26,6 +26,8 @@ impl Hangar {
         let limited_now = if self.chat.state.state.is_empty() { self.selected.as_ref().and_then(|s| s.limited) == Some(true) } else { self.chat.state.limited };
         let chip_state = if limited_now && session_chip { "limited".to_owned() } else { header_state.clone() };
         let beta_header = appearance::conversation_beta();
+        let classic = theme::classic() && (self.selected.is_some() || opening.is_some());
+        let scale = appearance::get().text_size as f32 / 100.;
         // O cabeçalho é desenhado pela raiz, fora das áreas guardadas: a animação vai direto nele, numa view própria.
         let header_avatar = self.selected.as_ref().map(|s| {
             let look = sidebar::session_look_as(s, &header_state, limited_now).helper(self.selected_target().and_then(|target| self.helper_of(&target, s)));
@@ -51,15 +53,18 @@ impl Hangar {
         let terminal = self.selected.as_ref().is_some_and(|s| terminal::terminal_offered(s, self.has_shortcut_terms()));
         let activity = self.render_activity_button(window, cx);
         let extra = usize::from(terminal) + usize::from(header_parent.is_some()) + usize::from(activity.is_some());
+        let title_room = if classic { (scale - 1.).max(0.) * 220. + 36. } else { 0. };
         let rows = if self.selected.is_none() { HeaderRows::Inline }
-            else { header_rows(column.width, extra, header_subagents.is_some() || !pair_chips.is_empty()) };
+            else { header_rows(column.width - title_room, extra, header_subagents.is_some() || !pair_chips.is_empty()) };
         let stacked = rows != HeaderRows::Inline;
         let status_below = rows == HeaderRows::StatusBelow;
         let description = self.render_header_description(stacked, cx);
         let location = self.selected.as_ref().map(|session| {
             let host = self.session_label(cx);
             let label = place(session, &host);
-            let (size, ink, icon, separator) = if beta_header {
+            let (size, ink, icon, separator) = if classic {
+                (12.5, theme::muted(), IconName::Server, "·")
+            } else if beta_header {
                 (if stacked { 12. } else { 14. }, theme::muted(), IconName::Server, "·")
             } else { (12., theme::faint(), IconName::Monitor, "@") };
             div().id("session-place").min_w_0().overflow_hidden().flex().items_center().gap(px(if stacked { 4. } else { 6. }))
@@ -73,10 +78,11 @@ impl Hangar {
                 .child(chrome::small_icon(icon, size, ink))
                 .child(div().min_w_0().truncate().child(host))
         });
-        let status = (session_chip || header_state != "connected").then(|| if session_chip && beta_header {
+        let status = (session_chip || header_state != "connected").then(|| if session_chip && (beta_header || classic) {
             // Rodando, o tempo do turno vem junto; o próprio selo redesenha a raiz quando o texto vira.
             let since = (chip_state == "working").then(|| self.turn_start()).flatten();
-            chrome::beta_state_chip(&chip_state, tr(&format!("beta_chip_{chip_state}")), since)
+            let prefix = if beta_header { "beta_chip" } else { "chip" };
+            chrome::beta_state_chip(&chip_state, tr(&format!("{prefix}_{chip_state}")), since)
         } else if session_chip { chrome::state_chip(&chip_state, tr(&format!("chip_{chip_state}")), true) }
         else { div().flex_shrink_0().text_xs().text_color(theme::status(&header_state)).child(tr(&header_state)).into_any_element() });
         let mut chips = pair_chips;
@@ -85,7 +91,8 @@ impl Hangar {
         let mut title = div().min_w_0().flex().items_center().gap(px(10.))
             .children(self.selected.as_ref().map(|s| s.name.clone()).or_else(|| opening.as_ref().map(|o| o.name.clone()))
                 .map(|name| div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD)
-                    .when(beta_header, |el| el.text_size(px(17.))).child(name)));
+                    .when(beta_header, |el| el.text_size(px(17.)))
+                    .when(classic, |el| el.text_size(px(22. * scale)).line_height(px(31. * scale))).child(name)));
         let mut details = div().min_w_0().flex().flex_col().gap(px(2.));
         let mut heading = div().flex_1().min_w_0().flex().flex_col().justify_center();
         if stacked {
@@ -95,7 +102,11 @@ impl Hangar {
             heading = heading.child(title);
         } else {
             title = title.children(location);
-            heading = heading.child(title).children(description);
+            heading = heading.child(title);
+            if classic {
+                // Sob os botões também há espaço para a descrição e o campo de edição.
+                details = details.pl(px(if header_parent.is_some() { 74. } else { 36. })).children(description);
+            } else { heading = heading.children(description); }
         }
         let row = div().w_full().flex().items_center().gap(px(10.))
             .children(header_parent)
@@ -114,7 +125,10 @@ impl Hangar {
         Some(div().relative().min_h(px(SESSION_HEADER_HEIGHT)).flex_shrink_0().flex().flex_col().justify_center()
             .map(|el| if stacked { el.px(px(column.inset)).py(px(5.)).gap(px(2.)) }
                 else { el.pl(px(20.)).pr(px(12.)).when(theme::is_floating(), |el| el.mx(px(4.))) })
-            .child(row).when(stacked, |el| el.child(details))
+            .when(classic, |el| el.min_h(px(if small_window() { 56. } else { 88. }))
+                .when(!stacked, |el| el.pl(px(29.)).pr(px(24.)))
+                .border_b_1().border_color(theme::border()))
+            .child(row).when(stacked || classic, |el| el.child(details))
             .child(self.cap_measure(&self.panes.header_height)))
     }
 }

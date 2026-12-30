@@ -205,7 +205,7 @@ export function StopSlider({ label, stops, index, onChange, onMove, disabled = f
                 start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={styles.cover} /> : null}
             </Animated.View>
             <View style={styles.dots}>{stops.map((stop, i) => <Animated.View key={stop.id} style={[styles.dot,
-              { backgroundColor: !empty && i <= place ? theme.ink.onAccent : theme.tokens.text.muted }, dotStyle]} />)}</View>
+              { backgroundColor: !empty && i <= place ? theme.ink.onAction : theme.tokens.text.muted }, dotStyle]} />)}</View>
             {brain ? <Animated.View style={[styles.sweep, sweepStyle]}>
               <LinearGradient colors={['rgba(255,255,255,0)', '#ffffff', 'rgba(255,255,255,0)']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={styles.cover} />
             </Animated.View> : null}

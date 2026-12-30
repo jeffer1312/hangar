@@ -46,7 +46,7 @@ export const LetteredSend = memo(function LetteredSend({ preview, onSend, promin
   return <View style={styles.send}>
     <Pressable onPress={onSend} disabled={busy} hitSlop={{ top: 4, bottom: 4 }} accessibilityRole="button"
       accessibilityState={{ busy }} accessibilityLabel={m.mobile_lettered_send()} accessibilityHint={preview}
-      style={({ pressed }) => [styles.button, styles.sendButton, prominent && styles.on, pressed && styles.sendPressed]}>
+      style={({ pressed }) => [styles.button, styles.sendButton, prominent && styles.on, pressed && (prominent ? styles.sendPressed : styles.subtlePressed)]}>
       <Text style={[styles.letter, prominent && styles.letterOn]}>{m.mobile_lettered_send()}</Text>
     </Pressable>
     <Text style={styles.preview} numberOfLines={2}>{preview}</Text>
@@ -54,6 +54,7 @@ export const LetteredSend = memo(function LetteredSend({ preview, onSend, promin
 });
 
 const styles = StyleSheet.create((theme) => {
+  const classic = theme.palette === 'classic';
   const rgb = hexParaRgb(theme.tokens.accent.base);
   const accent = (alpha: number) => (rgb ? `rgba(${rgb.join(',')},${alpha})` : theme.tokens.accent.dim);
   return {
@@ -61,17 +62,19 @@ const styles = StyleSheet.create((theme) => {
     label: { fontSize: theme.base.text.sm, color: theme.tokens.text.muted },
     button: {
       minWidth: 40, height: 36, paddingHorizontal: theme.base.space[2], alignItems: 'center', justifyContent: 'center',
-      borderRadius: theme.base.radius.sm, borderWidth: 1, borderColor: theme.tokens.border.default, backgroundColor: superficie(theme),
+      borderRadius: theme.base.radius.sm, borderWidth: 1, borderColor: classic ? theme.tokens.border.strong : theme.tokens.border.default, backgroundColor: superficie(theme),
     },
-    prominent: { backgroundColor: accent(0.12), borderColor: accent(0.55) },
-    on: { backgroundColor: theme.tokens.accent.base, borderColor: theme.tokens.accent.base },
+    prominent: classic ? { backgroundColor: theme.selection, borderColor: theme.accentText }
+      : { backgroundColor: accent(0.12), borderColor: accent(0.55) },
+    on: { backgroundColor: theme.tokens.accent.base, borderColor: classic ? theme.accentText : theme.tokens.accent.base },
     pressed: { backgroundColor: theme.tokens.bg.hover },
     letter: { fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
-    letterProminent: { color: theme.tokens.accent.base },
-    letterOn: { color: theme.ink.onAccent },
+    letterProminent: { color: theme.accentText },
+    letterOn: { color: theme.ink.onAction },
     send: { gap: theme.base.space[1], alignItems: 'flex-start' },
     sendButton: { paddingHorizontal: theme.base.space[3] },
-    sendPressed: { opacity: 0.75 },
+    sendPressed: classic ? { backgroundColor: theme.tokens.accent.press } : { opacity: 0.75 },
+    subtlePressed: classic ? { backgroundColor: theme.tokens.bg.hover } : { opacity: 0.75 },
     preview: { fontSize: theme.base.text.sm, color: theme.tokens.text.muted },
   };
 });
