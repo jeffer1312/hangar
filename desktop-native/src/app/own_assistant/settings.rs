@@ -36,10 +36,11 @@ fn address(text: &str) -> Address {
 #[derive(Debug, PartialEq)]
 enum Handover { Off, On, Nothing }
 
+/// `asked`: a pessoa acabou de marcar que os dois ficam ligados; sem isso, desligado noutro aparelho ele fica desligado.
 /// `hangar_on`: ele está ligado em alguma máquina.
-fn handover(config: &Config, hangar_on: bool) -> Handover {
+fn handover(config: &Config, asked: bool, hangar_on: bool) -> Handover {
     match (config.on, config.together) {
-        (true, true) if !hangar_on => Handover::On,
+        (true, true) if !hangar_on && (asked || config.resume) => Handover::On,
         (true, false) if hangar_on && config.active() => Handover::Off,
         (false, _) if config.resume => Handover::On,
         _ => Handover::Nothing,
@@ -118,29 +119,32 @@ impl Hangar {
     /// desligado. Com outra troca em voo, espera por ela: o pedido feito no meio se perderia.
     fn hand_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Também espera a resposta das máquinas: antes dela não se sabe em qual o do Hangar está ligado.
-        let asking = self.own_assistant.config.on && self.assistant_owner_api().is_none() && !self.assistant.pending.is_empty();
+        let config = &self.own_assistant.config;
+        // Com os dois juntos, espera também a dona: logo depois de um desligar, a resposta dela ainda é a de antes.
+        let asking = config.on && (config.together || self.assistant_owner_api().is_none()) && !self.assistant.pending.is_empty();
         self.own_assistant.handover = (asking || self.assistant_switching()).then(|| cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(200)).await;
             let _ = this.update_in(cx, |this, window, cx| this.hand_over(window, cx));
         }));
         if self.own_assistant.handover.is_some() { return; }
-        match handover(&self.own_assistant.config, self.assistant_owner_api().is_some()) {
+        match handover(&self.own_assistant.config, self.own_assistant.asked, self.assistant_owner_api().is_some()) {
             Handover::Off => {
                 self.own_assistant.config.resume = true;
                 self.save_own_assistant();
                 self.set_assistant_everywhere(false, window, cx, |this, result, _, cx| this.own_switch_done(result, cx));
             }
             Handover::On => self.set_assistant_everywhere(true, window, cx, |this, result, _, cx| {
-                if result.is_ok() { this.own_assistant.config.resume = false; this.save_own_assistant(); }
+                if result.is_ok() { (this.own_assistant.config.resume, this.own_assistant.asked) = (false, false); this.save_own_assistant(); }
                 this.own_switch_done(result, cx);
             }),
-            Handover::Nothing => {}
+            Handover::Nothing => self.own_assistant.asked = false,
         }
     }
 
     /// A pessoa mexeu no interruptor do Assistente do Hangar: vale o que ela pôs, o religar pendente não o desfaz, e
     /// desligado ele não atende mais junto com o próprio.
     pub(in crate::app) fn own_resume_settled(&mut self, hangar_on: bool) {
+        self.own_assistant.asked = false;
         let config = &mut self.own_assistant.config;
         let mut changed = std::mem::take(&mut config.resume);
         if !hangar_on { changed |= std::mem::take(&mut config.together); }
@@ -243,6 +247,7 @@ impl Hangar {
         let weak = cx.entity().downgrade();
         let switch = toggle("own-assistant-together".into(), together, self.assistant_switching(), tr("own_assistant_together"), window, cx, move |next, window, cx| {
             let _ = weak.update(cx, |this, cx| {
+                this.own_assistant.asked = next;
                 let next = Config { together: next, ..this.own_assistant.config.clone() };
                 this.set_own_config(next, window, cx);
             });
@@ -255,7 +260,7 @@ impl Hangar {
         // Só depois de a troca assentar: durante ela a resposta das máquinas ainda é a de antes.
         // O do Hangar ficou ligado em alguma máquina: os dois não atendem juntos.
         let settling = self.own_assistant.handover.is_some() || self.assistant_switching() || !self.assistant.pending.is_empty();
-        let both = !settling && handover(&self.own_assistant.config, self.assistant_owner_api().is_some()) == Handover::Off;
+        let both = !settling && handover(&self.own_assistant.config, false, self.assistant_owner_api().is_some()) == Handover::Off;
         body.children(both.then(|| div().flex().flex_col().items_start().gap(px(8.))
                 .child(div().w_full().child(settings_alert_banner(theme::Alert::Warning, tr("own_assistant_both"))))
                 .child(press("own-assistant-pause", Look::Plain).child(tr("own_assistant_pause"))
@@ -298,12 +303,14 @@ mod tests {
     #[test]
     fn the_own_assistant_replaces_the_hangar_one_unless_both_stay_on() {
         let config = |on, together, resume| Config { on, together, resume, url: "https://assistant.test".into(), ..Default::default() };
-        assert_eq!(handover(&config(true, false, false), true), Handover::Off);
-        assert_eq!(handover(&config(true, false, true), false), Handover::Nothing, "já desligado");
-        assert_eq!(handover(&config(true, true, false), true), Handover::Nothing, "os dois ligados");
-        for resume in [false, true] { assert_eq!(handover(&config(true, true, resume), false), Handover::On, "manter os dois liga o que está desligado"); }
-        assert_eq!(handover(&config(false, false, true), false), Handover::On);
-        assert_eq!(handover(&config(false, false, false), false), Handover::Nothing);
+        assert_eq!(handover(&config(true, false, false), false, true), Handover::Off);
+        assert_eq!(handover(&config(true, false, true), false, false), Handover::Nothing, "já desligado");
+        assert_eq!(handover(&config(true, true, false), true, true), Handover::Nothing, "os dois ligados");
+        assert_eq!(handover(&config(true, true, false), true, false), Handover::On, "marcar liga o que estava desligado");
+        assert_eq!(handover(&config(true, true, true), false, false), Handover::On, "volta o que o próprio tinha desligado");
+        assert_eq!(handover(&config(true, true, false), false, false), Handover::Nothing, "desligado noutro aparelho");
+        assert_eq!(handover(&config(false, false, true), false, false), Handover::On);
+        assert_eq!(handover(&config(false, false, false), false, false), Handover::Nothing);
     }
 
     #[test]
