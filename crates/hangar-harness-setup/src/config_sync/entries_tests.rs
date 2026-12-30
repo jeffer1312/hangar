@@ -308,6 +308,8 @@ async fn the_files_the_rules_send_the_agent_to_read_travel_with_them() {
     main.write(".claude/docs/contas.md", "contas");
     main.write(".claude/docs/guias/a.md", "guia");
     main.write(".claude/docs/manual.pdf", "anexo");
+    std::fs::create_dir_all(main.path(".claude/docs/pasta.md")).unwrap();
+    main.write(".claude/docs/pasta.md/b.md", "guia");
     main.write(".claude/CLAUDE.local.md", "só desta máquina");
     let entries = ["claude_instructions/docs/contas.md"];
     assert_eq!(main.snapshot().sides.keys().collect::<Vec<_>>(), entries, "anexo e subpasta ficam");

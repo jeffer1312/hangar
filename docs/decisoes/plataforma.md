@@ -633,7 +633,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [Motivo](#a-principal-manda-sozinha-27122026). O toque vira uma liberação na principal, com o hash e um número: cada máquina a aplica uma vez, também a que estava desligada, e a edição posterior volta a ser diferença. "Deixar como está" vale
   até um dos lados mudar. Ficam em cada máquina (`portable.rs`): serviço, provedor e chave em endereço local, pasta, editor,
   comando, contas, `CLAUDE.local.md` e o bloco do Hangar no `CLAUDE.md`. As regras são os `.md` soltos do `~/.claude` e de
-  `~/.claude/docs/` e a pasta `rules/` inteira: o que o `AGENTS.md` manda ler vai junto com ele. Serviço externo é uma entrada só (endereço, chave e
+  `~/.claude/docs/` e o que há em `rules/` sem ponto no começo do nome: o que o `AGENTS.md` manda ler vai junto com ele. Serviço externo é uma entrada só (endereço, chave e
   modelo juntos) e vai no mesmo pacote da chave cadastrada. No `config.toml` do Codex, as variáveis de ambiente, o que a
   integração levou do Claude da máquina e o que o próprio Codex grava (`CodexLocal`) também ficam: não aparecem como diferença nem são trocados ao receber
   ([motivo](#o-que-o-hangar-põe-no-codex-não-é-diferença-27122026)). Valor de segredo só por `send_secret`/`send_heavy`: estado, log e
