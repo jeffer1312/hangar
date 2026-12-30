@@ -16,6 +16,7 @@ fn input() -> TaskInput {
             session_name: None,
         },
         visibility: Visibility::Visible,
+        card: Default::default(),
     }
 }
 #[test]
@@ -485,4 +486,41 @@ fn storage_unreadable_reason_leaves_the_stored_text_out() {
     let (_, unreadable) = store.list_all().unwrap();
     assert_eq!(unreadable.len(), 1);
     assert!(!unreadable[0].reason.contains("pessoa") && unreadable[0].reason.contains("boolean"), "{}", unreadable[0].reason);
+}
+
+#[test]
+fn storage_card_fields_survive_an_edit_that_does_not_mention_them() {
+    use hangar_scheduled_tasks::{CardFields, TaskPatch};
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("tasks.sqlite")).unwrap();
+    let now = at("2026-11-12T12:00:00Z");
+    let card = CardFields { step: Some("Fazer o vídeo".into()), title: None };
+    let task = store.create(TaskInput { card: card.clone(), ..input() }, now, &Utc).unwrap();
+    let patch = |raw: serde_json::Value, base: TaskInput| serde_json::from_value::<TaskPatch>(raw).unwrap().apply(base);
+    let renamed = store.update(&task.id, patch(serde_json::json!({"name": "Outro"}), task.input), true, task.revision, now, &Utc).unwrap();
+    assert_eq!(renamed.input.card, card);
+    let cleared = store.update(&task.id, patch(serde_json::json!({"card": {}}), renamed.input), true, renamed.revision, now, &Utc).unwrap();
+    assert!(cleared.input.card.is_empty());
+    assert!(!serde_json::to_value(&cleared).unwrap().as_object().unwrap().contains_key("card"), "versão anterior segue lendo a tarefa");
+    for bad in ["", " ", "a\nb", "x".repeat(257).as_str()] {
+        assert!(store.create(TaskInput { card: CardFields { step: None, title: Some(bad.into()) }, ..input() }, now, &Utc).is_err(), "{bad:?}");
+    }
+}
+
+/// O registro sai da reserva: é o que a conversa mostra quando o pedido chega.
+#[test]
+fn storage_card_of_a_timed_task_says_when_it_repeats_and_the_first_sentence() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("tasks.sqlite")).unwrap();
+    let now = at("2026-11-12T12:00:00Z");
+    let task = store.create(TaskInput { prompt: "Revise as mudanças. Depois avise.".into(), ..input() }, now, &Utc).unwrap();
+    let sent = store.reserve(&task.id, now, &Utc, true).unwrap().card;
+    assert_eq!((sent.tag, sent.shown.as_str()), (None, "Revise as mudanças. Depois avise."));
+    assert_eq!((sent.card.source.as_str(), sent.card.schedule), ("schedule", Some(serde_json::json!({"kind": "interval", "minutes": 5}))));
+    assert_eq!((sent.card.task_id, sent.card.title.as_str(), sent.card.step), (task.id, "Revise as mudanças.", None));
+    // A chave cruza o corte do rótulo.
+    let card = hangar_scheduled_tasks::CardFields { step: Some("Publicar com a chave password=hunter2-hunter2".into()), title: Some("Rode com password=hunter2".into()) };
+    let task = store.create(TaskInput { card, ..input() }, now, &Utc).unwrap();
+    let card = store.reserve(&task.id, now, &Utc, true).unwrap().card.card;
+    assert_eq!((card.step.as_deref(), card.title.as_str()), (Some("Publicar com a chave password=***"), "Rode com password=***"));
 }

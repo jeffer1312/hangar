@@ -24,7 +24,7 @@ describe('códigos com frase própria', () => {
     'erro_grupo_orq_par_externo', 'erro_par_repetido', 'erro_par_remetente_invalido',
     // Painel da fila.
     'queue_action_unavailable', 'queue_entry_gone', 'queue_steer_not_delivered', 'queue_steer_question_open',
-    'queue_steer_uncertain', 'queue_steer_delivery_unproved', 'queue_text_invalid',
+    'queue_steer_uncertain', 'queue_steer_delivery_unproved', 'queue_text_invalid', 'queue_task_request',
     // Abertura e ciclo de vida da sessão recusados pelo Rust.
     'codex_terminal_starting', 'runtime_unhealthy', 'erro_cliproxy_conta', 'erro_codex_catalogo_invalido',
     'erro_codex_escolha_invalida', 'erro_codex_nao_reiniciou', 'erro_codex_reiniciando', 'erro_conta_criadora',

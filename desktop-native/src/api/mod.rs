@@ -1356,7 +1356,9 @@ impl Api {
         let r = self.checked_as(r, true, label.as_str()).await?;
         // 204 não tem corpo para ler.
         if r.status() == StatusCode::NO_CONTENT { return Ok(Value::Null); }
-        r.json().await.map_err(|_| Failure::transport(true))
+        let bytes = r.bytes().await.map_err(|_| Failure::transport(true))?;
+        // Corpo que não é JSON é resposta dada, não queda: o código separa os dois.
+        serde_json::from_slice(&bytes).map_err(|_| Failure { code: Some("invalid_response".into()), ..Failure::transport(true) })
     }
 
     /// "Voltar aqui" da mudança de máquina: a recusa 409 volta com o corpo, que diz em `params.force` se dá para voltar

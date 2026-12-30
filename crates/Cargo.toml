@@ -115,6 +115,7 @@ members = [
     "hangar-speech",
     "hangar-stall-trace",
     "hangar-status",
+    "hangar-task-cards",
     "hangar-telemetry",
     "hangar-telemetry-marks",
     "hangar-terminal-drive",
@@ -186,6 +187,7 @@ portable-pty = "=0.9.0"
 chrono-tz = "=0.10.4"
 iana-time-zone = "=0.1.65"
 hangar-scheduled-tasks = { path = "hangar-scheduled-tasks" }
+hangar-task-cards = { path = "hangar-task-cards" }
 hangar-assistant = { path = "hangar-assistant" }
 hangar-assistant-service = { path = "hangar-assistant-service" }
 hangar-projects = { path = "hangar-projects" }

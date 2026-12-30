@@ -319,8 +319,24 @@ export interface ChatEvent {
   compacted_tokens?: number | null;
   /** Só no divisor da troca de agente: de qual agente e modelo para qual. */
   handoff?: HandoffDivider | null;
+  /** Só em `user_msg` que uma tarefa agendada mandou: a tela mostra o cartão, e `text` já vem sem as chaves. */
+  task_card?: TaskCard | null;
   /** Só em `work`: o que o trecho fez. O `id` do evento é o do primeiro item dele. */
   work?: WorkSummary | null;
+}
+
+/** O pedido de uma tarefa agendada, como estava na hora do envio. */
+export interface TaskCard {
+  task_id: string;
+  name: string;
+  /** `webhook` ou `schedule`; servidor mais novo pode mandar outro. */
+  source: string;
+  /** O horário no formato da lista de tarefas; ausente no webhook. */
+  schedule?: { kind: string; at?: string; minutes?: number; time?: string; weekdays?: number[] } | null;
+  step?: string | null;
+  title: string;
+  /** Segundos desde 1970. */
+  sent_at: number;
 }
 
 /** Raciocínios e chamadas de um trecho, contados pelo servidor; o detalhe vem por `getWorkDetail`. */

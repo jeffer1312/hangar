@@ -106,7 +106,7 @@ function Context({ server, project, sid, eventId, name, conversationTitle, provi
           style={isTarget ? styles.active : undefined}
           onLayout={isTarget ? (e) => setTargetY(e.nativeEvent.layout.y) : undefined}>
           {isTarget ? <Text style={styles.marker}>{m.busca_trecho_aqui()}</Text> : null}
-          {event.kind === 'user_msg' ? <UserBubble text={event.text ?? ''} serverId={server.id} ts={event.ts} eventId={event.id} />
+          {event.kind === 'user_msg' ? <UserBubble text={event.text ?? ''} serverId={server.id} ts={event.ts} eventId={event.id} card={event.task_card} />
             : <AssistantBubble text={event.text ?? ''} serverId={server.id} ts={event.ts} />}
         </View>;
       })}

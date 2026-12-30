@@ -7,7 +7,7 @@ use chrono::{DateTime, Duration, TimeZone, Utc};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::schedule::{parse_instant, validate_schedule};
-use crate::{Arrival, Attempt, DeliveryRow, Dropped, Endpoint, EndpointRow, Error, GithubHook, Outcome, Schedule, Status, Target, Task, TaskInput, Unreadable, deliveries, next_run};
+use crate::{Arrival, Attempt, DeliveryRow, Dropped, Endpoint, EndpointRow, Error, GithubHook, Outcome, Schedule, Status, Target, Task, TaskInput, Unreadable, card, deliveries, next_run};
 
 pub struct Store {
     connection: Mutex<Connection>,
@@ -463,8 +463,10 @@ impl Store {
             };
             write(tx, &task)?;
             // Só a execução leva o pedido montado: a tarefa gravada continua com o modelo.
-            if let Some(filled) = filled {
-                task.input.prompt = filled.prompt;
+            let (prompt, shown) = filled.map(|filled| (filled.prompt, filled.card)).unzip();
+            let card = card::sent(&task, shown, now);
+            if let Some(prompt) = prompt {
+                task.input.prompt = prompt;
             }
             Ok(Attempt {
                 task,
@@ -476,6 +478,7 @@ impl Store {
                 previous_session,
                 delivery,
                 thread,
+                card,
             })
         })
     }
@@ -771,6 +774,7 @@ pub(crate) fn repeated(task: Task, input: &TaskInput, guest: Option<&str>) -> Re
         && stored.prompt == input.prompt
         && stored.enabled == input.enabled
         && stored.visibility == input.visibility
+        && stored.card == input.card
         && same_schedule(&stored.schedule, &input.schedule)
     {
         Ok(task)
@@ -856,6 +860,7 @@ fn validate(input: &TaskInput) -> Result<(), Error> {
         ));
     }
     validate_schedule(&input.schedule)?;
+    input.card.validate()?;
     match &input.target {
         Target::Session {
             name,

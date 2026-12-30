@@ -504,7 +504,7 @@ export function MessageList({
     if (!messageRail) return NO_OWN;
     // A mensagem digitada no Claude vem sem hora: vale a da primeira fala do turno dela.
     const own = data.flatMap((row, index): OwnMessage[] => (row.type === 'event' && isOwnMessage(row.ev)
-      ? [{ id: row.ev.id, index, at: turnStart(data, index), text: row.ev.text ?? '' }] : []));
+      ? [{ id: row.ev.id, index, at: turnStart(data, index), text: row.ev.task_card?.title ?? row.ev.text ?? '' }] : []));
     // A mesma lista enquanto só o agente trabalha: as marcas não são redesenhadas a cada chamada.
     const before = lastOwn.current;
     if (own.length !== before.length || own.some((item, i) => item.id !== before[i].id || item.index !== before[i].index
@@ -623,7 +623,7 @@ export function MessageList({
             return <LiveQueued event={ev}
               provider={session?.provider} sessionName={sessionName} serverId={serverId} onQuoteClick={goToQuote} />;
           }
-          return <UserBubble text={ev.text ?? ''} sessionName={sessionName} serverId={serverId} ts={ev.ts} eventId={ev.id} imageCount={ev.image_count ?? 0} onQuoteClick={goToQuote} requestFrom={requestFrom} />;
+          return <UserBubble text={ev.text ?? ''} sessionName={sessionName} serverId={serverId} ts={ev.ts} eventId={ev.id} imageCount={ev.image_count ?? 0} onQuoteClick={goToQuote} requestFrom={requestFrom} card={ev.task_card} />;
         }
         if (isNoticeLine(ev) && (ev.kind === 'assistant_msg' || ev.kind === 'notice')) {
           if (isFixRunningNote(ev)) return null;

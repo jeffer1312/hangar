@@ -3760,6 +3760,11 @@ impl RuntimeRegistry {
             _ => self.write_health(name).await.map(|health|(health,health)),
         }
     }
+    /// A chave da fila do nome, na ordem em que as ações dela a procuram: a sessão viva e, sem ela, a adormecida.
+    pub async fn queue_key(&self,name:&str) -> Option<String> {
+        let live = self.entries.lock().await.iter().filter(|(_,e)|e.name==name).max_by_key(|(_,e)|e.generation).map(|(key,_)|key.clone());
+        match live { Some(key)=>Some(key), None=>self.asleep(name).await.map(|mark|mark.key) }
+    }
     /// A entrada mais nova do nome é de terminal? Sem retrato: serve a decisão que vem antes da porta.
     pub async fn is_terminal(&self,name:&str) -> bool {
         self.entries.lock().await.values().filter(|e|e.name==name).max_by_key(|e|e.generation)

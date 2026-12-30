@@ -14,6 +14,7 @@ hangar-core.workspace = true
 hangar-delegation.workspace = true
 hangar-night.workspace = true
 hangar-notice-actions.workspace = true
+hangar-task-cards.workspace = true
 memchr.workspace = true
 regex.workspace = true
 serde = { workspace = true, features = ["alloc"] }

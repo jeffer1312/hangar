@@ -18,6 +18,7 @@ fn new_conversation(schedule: Schedule) -> TaskInput {
         schedule,
         target: Target::New { launch: serde_json::json!({"cwd":"/project"}), worktree: false, base: None, session_name: None },
         visibility: Visibility::Visible,
+        card: Default::default(),
     }
 }
 
