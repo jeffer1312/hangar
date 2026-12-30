@@ -2177,7 +2177,7 @@ pub(crate) fn menu_label(label: String) -> Div { popup::title(label, Some("esc")
 /// A moldura e a seta que os cabeçalhos de grupo dividem.
 pub(super) fn group_header_frame<E: Styled + ParentElement>(el: E, turn: f32, arrow: Hsla) -> E {
     el.flex_shrink_0().px(px(7.)).pt(px(11.)).pb(px(4.)).rounded(px(8.)).border_1().border_color(transparent_black())
-        .flex().items_center().gap(px(if theme::classic() { 5. } else { 9. })).text_size(px(if theme::classic() { 12.5 } else { 13. }))
+        .flex().items_center().gap(px(5.)).text_size(px(12.5))
         .line_height(px(20.)).text_color(theme::muted())
         .child(chrome::fold_triangle_colored(turn, arrow))
 }

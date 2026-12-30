@@ -282,7 +282,7 @@ impl Hangar {
             let piece = match item {
                 RowItem::Name => {
                     let name = row_pieces::name_box(&text);
-                    let label = if view.is_list() { list_session_name(text, current.options.row_compact) }
+                    let label = if view.is_list() { list_session_name(text) }
                         else { session_row_name(text).text_color(theme::text()) };
                     parts.put(kind, Some(name.child(label)));
                     continue;

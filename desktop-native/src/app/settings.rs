@@ -1003,7 +1003,7 @@ impl Hangar {
             != (next.theme_id, next.palette, next.theme, next.font,
                 next.ui_text_offset, next.text_size, next.line_height);
         let dark = theme::is_dark();
-        let accent_changed = theme::classic() && before.colors(dark).accent != next.colors(dark).accent;
+        let accent_changed = before.colors(dark).accent != next.colors(dark).accent;
         if rows_changed || look_changed || accent_changed {
             self.restyle_conversation(cx);
         }
@@ -2154,17 +2154,15 @@ mod tests {
             assert!(Area::Text.sizes().contains(&107));
             assert_eq!(Area::Text.stored(30.), 150, "personalizado até 21 px");
         });
-        with_test_appearance(new, || {
-            assert_eq!(Area::Text.px(100), 16.5);
-            assert!(Area::Text.sizes().contains(&100));
-            assert_eq!(Area::Text.stored(16.5), 100);
-            assert_eq!(Area::Text.stored(7.), 50);
-            assert_eq!(Area::Text.stored(30.), 150);
-        });
-        with_test_appearance(Appearance { palette: Palette::Neutral, ..new }, || {
-            assert_eq!(Area::Text.sizes().len(), 11, "9 a 19 px");
-            assert_eq!(Area::Text.px(100), 13.);
-        });
+        for palette in [Palette::Classic, Palette::Neutral] {
+            with_test_appearance(Appearance { palette, ..new }, || {
+                assert_eq!(Area::Text.px(100), 16.5);
+                assert!(Area::Text.sizes().contains(&100));
+                assert_eq!(Area::Text.stored(16.5), 100);
+                assert_eq!(Area::Text.stored(7.), 50);
+                assert_eq!(Area::Text.stored(30.), 150);
+            });
+        }
     }
 
     #[test]

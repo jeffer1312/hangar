@@ -318,7 +318,7 @@ impl Hangar {
     }
 
     /// "Subagentes" e "Anteriores" da aba Contexto; nada em conversa que não abriu nenhum.
-    pub(super) fn render_linked_section(&self, beta: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_linked_section(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let parent = self.selected.as_ref()?.name.as_str();
         // Do mais novo ao mais antigo; no nome usado de novo, cada chamada sabe quantas mais novas o têm.
         let mut newer = HashMap::<String, usize>::new();
@@ -341,7 +341,7 @@ impl Hangar {
             let title = tr_shared(key, &[]);
             let rows = lines.iter().map(|line| self.render_linked_entry(line, cx)).collect::<Vec<_>>();
             body = body.child(div().when(key == "subagent_section_previous", |el| el.mt(px(12.)))
-                .child(if beta { side::beta_title(title.clone()).mb(px(4.)) } else { chrome::section_label(title.clone()).mb(px(4.)) })
+                .child(side::section_title(title.clone()).mb(px(4.)))
                 // A linha tem recuo próprio para o fundo do hover; o texto fica na margem da seção.
                 .child(div().id(key).role(Role::Group).aria_label(title).mx(px(-9.)).flex().flex_col().children(rows)));
         }

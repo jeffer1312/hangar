@@ -6,20 +6,19 @@ use hangar_api::lettered::{LetteredQuestion, Presentation, presentation};
 
 pub use hangar_api::lettered::{cuts, parse};
 
-/// O Markdown vive na mensagem preparada. Só a troca de tema ou de turno pode mudar os cortes dela.
+/// O Markdown vive na mensagem preparada. Só a permissão de responder muda os grupos dela.
 #[derive(Clone, Default)]
 pub(crate) struct InlineCache {
-    mode: Option<(bool, bool)>,
+    can_reply: Option<bool>,
     groups: Option<Rc<Vec<InlineGroup>>>,
 }
 
 impl InlineCache {
-    pub(crate) fn groups(&mut self, markdown: &str, classic: bool, can_reply: bool) -> (Option<Rc<Vec<InlineGroup>>>, bool) {
-        let mode = Some((classic, can_reply));
-        let changed = self.mode != mode;
+    pub(crate) fn groups(&mut self, markdown: &str, can_reply: bool) -> (Option<Rc<Vec<InlineGroup>>>, bool) {
+        let changed = self.can_reply != Some(can_reply);
         if changed {
-            self.groups = inline_groups(markdown, classic, can_reply).map(Rc::new);
-            self.mode = mode;
+            self.groups = inline_groups(markdown, can_reply).map(Rc::new);
+            self.can_reply = Some(can_reply);
         }
         (self.groups.clone(), changed)
     }
@@ -76,9 +75,9 @@ impl Picks {
 }
 
 /// O corte que recebe os botões é o mesmo com ou sem o desenho especial. No histórico só muda a leitura.
-pub(crate) fn inline_groups(markdown: &str, classic: bool, can_reply: bool) -> Option<Vec<InlineGroup>> {
+pub(crate) fn inline_groups(markdown: &str, can_reply: bool) -> Option<Vec<InlineGroup>> {
     if !can_reply {
-        if !classic || !markdown.contains('?') || !markdown.contains(')') { return None; }
+        if !markdown.contains('?') || !markdown.contains(')') { return None; }
         // A definição de um link pode vir só depois da última pergunta.
         if markdown.contains("]:") && markdown.lines().any(|line| line.trim_start().starts_with('[') && line.contains("]:")) {
             return None;
@@ -87,7 +86,7 @@ pub(crate) fn inline_groups(markdown: &str, classic: bool, can_reply: bool) -> O
     let mut groups = Vec::new();
     let mut from = 0;
     for (end, question) in cuts(markdown) {
-        let layout = if classic { presentation(markdown, from, end, &question) } else { None };
+        let layout = presentation(markdown, from, end, &question);
         let before = layout.as_ref().map_or(end, |q| q.prompt.start);
         groups.push(InlineGroup { markdown: from..before, layout, answer: can_reply.then_some(question) });
         from = end;
@@ -183,30 +182,35 @@ mod tests {
     use serde_json::Value;
 
     #[test]
-    fn prepared_questions_reuse_ranges_until_the_theme_or_turn_changes() {
+    fn prepared_questions_reuse_ranges_across_themes_but_drop_buttons_in_history() {
+        use crate::appearance::{Appearance, with_test_appearance};
         let text = "🗺️ Onde?\nA) Aqui\nB) Ali\nC) Lá";
         let mut cache = InlineCache::default();
-        let (active, changed) = cache.groups(text, true, true);
+        let (active, changed) = cache.groups(text, true);
         assert!(changed);
-        let active = active.unwrap();
-        let (same, changed) = cache.groups(text, true, true);
-        assert!(!changed && Rc::ptr_eq(&active, &same.unwrap()));
+        let mut active = active.unwrap();
         assert_eq!(active[0].answer.as_ref().unwrap().letters, ['A', 'B', 'C']);
-        let (history, changed) = cache.groups(text, true, false);
-        let history = history.unwrap();
-        assert!(changed && history[0].layout.is_some() && history[0].answer.is_none());
-        assert!(matches!(cache.groups(text, false, false), (None, true)));
-        assert!(matches!(cache.groups(text, false, false), (None, false)));
-        let (other, changed) = cache.groups(text, false, true);
-        let other = other.unwrap();
-        assert!(changed && other[0].layout.is_none());
-        assert_eq!(other[0].answer, active[0].answer);
+        for theme in hangar_themes::builtin::all() {
+            with_test_appearance(crate::themes::applied(theme, Appearance::default()), || {
+                let (same, changed) = cache.groups(text, true);
+                assert!(!changed && Rc::ptr_eq(&active, &same.unwrap()), "{}", theme.id);
+                let (history, changed) = cache.groups(text, false);
+                let history = history.unwrap();
+                assert!(changed && history[0].layout.is_some() && history[0].answer.is_none(), "{}", theme.id);
+                let (again, changed) = cache.groups(text, true);
+                let again = again.unwrap();
+                assert!(changed);
+                assert_eq!(&text[again[0].layout.as_ref().unwrap().prompt.clone()], "🗺️ Onde?");
+                assert_eq!(again[0].answer, active[0].answer);
+                active = again;
+            });
+        }
     }
 
     #[test]
     fn only_an_active_answer_offers_buttons_even_when_the_question_is_styled() {
         let text = "Antes.\n\n1. Qual direção?\n- **A) Norte** (Recomendado) — Subir\n- **B) Sul**\n- **C) Leste**\n\nDepois.";
-        let active = inline_groups(text, true, true).unwrap();
+        let active = inline_groups(text, true).unwrap();
         assert_eq!(&text[active[0].markdown.clone()], "Antes.\n\n");
         assert_eq!(&text[active[1].markdown.clone()], "\nDepois.");
         let layout = active[0].layout.as_ref().unwrap();
@@ -223,19 +227,15 @@ mod tests {
             assert_eq!(draft, expected);
             assert_eq!(all_picked(&[question.number], &picks.picks), expected != "Vou a pé.");
         }
-        let history = inline_groups(text, true, false).unwrap();
+        let history = inline_groups(text, false).unwrap();
         assert!(history[0].layout.is_some());
         assert!(history.iter().all(|part| part.answer.is_none()));
-        assert!(inline_groups(text, false, false).is_none());
-        let original = inline_groups(text, false, true).unwrap();
-        assert!(original[0].layout.is_none());
-        assert_eq!(original[0].answer.as_ref(), Some(question));
     }
 
     #[test]
     fn an_ambiguous_group_keeps_its_markdown_and_buttons_between_styled_questions() {
         let text = "1. Qual?\nA) X\nB) Y\n\n2. Qual? A) X; B) Y; C) Z\n\n3. Onde?\nA) Aqui\nB) Lá";
-        let groups = inline_groups(text, true, true).unwrap();
+        let groups = inline_groups(text, true).unwrap();
         assert_eq!(groups.len(), 3);
         assert!(groups[0].layout.is_some() && groups[1].layout.is_none() && groups[2].layout.is_some());
         assert_eq!(&text[groups[1].markdown.clone()], "\n2. Qual? A) X; B) Y; C) Z\n");
@@ -243,14 +243,18 @@ mod tests {
         assert_eq!(questions, parse(text));
         assert_eq!(questions[1].letters, ['A', 'B', 'C']);
         assert_eq!(questions[1].number, Some(2));
-        assert!(inline_groups("1. Qual? A) X; B) Y; C) Z", true, false).is_none());
+        let mut cache = InlineCache::default();
+        let inline = "1. Qual? A) X; B) Y; C) Z";
+        assert!(matches!(cache.groups(inline, false), (None, true)));
+        assert!(matches!(cache.groups(inline, false), (None, false)));
+        assert_eq!(cache.groups(inline, true).0.unwrap()[0].answer.as_ref().unwrap().letters, ['A', 'B', 'C']);
     }
 
     #[test]
     fn history_keeps_link_definitions_with_their_references_across_questions() {
         let text = "1. Onde?\nA) [Aqui][destino]\nB) Ali\n\n2. Como?\nA) Rápida\nB) Completa\nC) Manual\n\n[destino]: https://example.org";
-        assert!(inline_groups(text, true, false).is_none());
-        let active = inline_groups(text, true, true).unwrap();
+        assert!(inline_groups(text, false).is_none());
+        let active = inline_groups(text, true).unwrap();
         let questions: Vec<_> = active.into_iter().filter_map(|group| group.answer).collect();
         assert_eq!(questions.len(), 2);
         assert_eq!(questions[0].letters, ['A', 'B']);

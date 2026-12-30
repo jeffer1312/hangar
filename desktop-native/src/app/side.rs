@@ -1,6 +1,6 @@
 //! Painel direito da sessão: estado, contexto, limites, projeto e atalhos. Tudo lido de fontes do
 //! backend (stream, lista, rotas); nenhuma ação sai sem gesto, e desconhecido aparece como tal.
-mod classic;
+mod context;
 
 use super::*;
 use crate::status::StatusFields;
@@ -934,42 +934,9 @@ impl Hangar {
     }
 
     fn render_context(&self, status: Option<&StatusFields>, width: f32) -> AnyElement {
-        let classic = theme::classic();
-        let beta = appearance::conversation_beta();
-        if classic && beta {
-            return classic::usage(status).children(self.limited_line().map(|line| line.mt(px(10.)).text_size(px(12.5)))).into_any_element();
-        }
-        if beta {
-            let pct = status.and_then(|s| s.ctx_pct);
-            let level = status.and_then(chrome::ContextLevel::of);
-            let pct_color = chrome::level_text(level, theme::text());
-            let compacts = compact_line(status);
-            let used = status.and_then(|s| s.ctx_used).map(tokens);
-            let total = status.and_then(|s| s.ctx_total).map(tokens);
-            let number = div().flex_shrink_0().whitespace_nowrap().text_size(px(22.)).line_height(px(24.))
-                .font_weight(FontWeight::SEMIBOLD).text_color(pct_color)
-                .child(pct.map(|p| format!("{}%", p.round())).unwrap_or_else(|| "—".into()));
-            let caption = used.zip(total).map(|(used, total)| {
-                let available = status.and_then(context_available).map(|n| tr("side_context_available").replace("{tokens}", &tokens(n)));
-                div().mt(px(6.)).flex().flex_wrap().items_baseline().justify_between().gap(px(6.)).text_color(theme::muted())
-                    .child(div().flex().items_baseline().flex_wrap().gap(px(4.)).text_size(px(13.5))
-                        .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(used))
-                        .child(tr("beta_side_ctx_of")).child(total).child(tr("beta_side_ctx_tokens")))
-                    .when_some(available, |el, text| el.child(div().text_size(px(12.5)).child(text)))
-            });
-            let before = theme::before_themes();
-            // Só a marca de compactação muda a cor da barra.
-            let marked = level.filter(|l| l.compact.is_some());
-            let bar = div().relative().mt(px(12.)).h(px(6.)).w_full().rounded(px(3.))
-                .map(|el| if before { el.bg(theme::border_strong()) } else { el.bg(theme::inset()).border_1().border_color(theme::border()) })
-                .child(div().h_full().rounded(px(if before { 3. } else { 2. })).bg(marked.map_or_else(theme::accent, |l| l.color())).w(relative((pct.unwrap_or(0.).clamp(0., 100.) / 100.) as f32)))
-                .children(marked.and_then(|l| l.compact).map(chrome::compact_tick));
-            return div().flex().flex_col()
-                .child(div().flex().items_center().justify_between().gap(px(8.)).child(beta_title(tr("side_context_usage")).mb_0()).child(number))
-                .children(caption).child(bar)
-                .children(compacts.map(|text| div().mt(px(8.)).text_size(px(12.5)).text_color(theme::muted()).child(text)))
-                .children(self.limited_line().map(|line| line.mt(px(10.)).text_size(px(12.5))))
-                .into_any_element();
+        let usage = context::usage(status);
+        if appearance::conversation_beta() {
+            return usage.children(self.limited_line().map(|line| line.mt(px(10.)).text_size(px(12.5)))).into_any_element();
         }
         let cost = if self.provider().0 == "codex" {
             let owned = self.selected_key().and_then(|key| self.side.cost.as_ref().filter(|(owner, ..)| owner == &key));
@@ -997,11 +964,7 @@ impl Hangar {
         let cost = cost.map(|(value, note)| div().flex_shrink_0().flex().flex_col().items_end()
             .child(div().whitespace_nowrap().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(value))
             .when_some(note, |el, note| el.child(div().max_w(px(180.)).truncate().text_size(px(11.)).text_color(theme::faint()).child(note))));
-        let mut body = if classic {
-            classic::usage(status).children(cost.map(|cost| cost.mt_2()))
-        } else {
-            Self::context_summary(status, narrow, cost)
-        };
+        let mut body = usage.children(cost.map(|cost| cost.mt_2()));
         if !line.is_empty() {
             let texts = line.into_iter().map(|(text, mono)| div().min_w_0().when(!narrow, |el| el.truncate()).when(mono, |el| el.font_family(crate::theme::MONO)).child(text));
             body = body.child(div().mt_2().flex().text_size(px(11.)).text_color(theme::faint())
@@ -1012,55 +975,13 @@ impl Hangar {
         body.into_any_element()
     }
 
-    fn context_summary(status: Option<&StatusFields>, narrow: bool, cost: Option<Div>) -> Div {
-        let pct = status.and_then(|s| s.ctx_pct);
-        let level = status.and_then(chrome::ContextLevel::of);
-        let pct_color = chrome::level_text(level, theme::text());
-        let compacts = compact_line(status);
-        let used = status.and_then(|s| s.ctx_used).map(tokens);
-        let total = status.and_then(|s| s.ctx_total).map(tokens);
-        let window_text = match (used, total) {
-            (Some(u), Some(t)) => tr("side_ctx_of").replace("{used}", &u).replace("{total}", &t),
-            (None, Some(t)) => t,
-            _ => String::new(),
-        };
-        let big = 44.;
-        let number = div().flex_shrink_0().whitespace_nowrap().text_size(px(big)).line_height(px(big)).font_weight(FontWeight::SEMIBOLD).text_color(pct_color)
-            .child(pct.map(|p| format!("{}%", p.round())).unwrap_or_else(|| "—".into()));
-        let caption = div().min_w_0().flex().items_baseline().when(narrow, |el| el.flex_wrap()).text_xs().text_color(theme::faint())
-            .child(div().flex_shrink_0().whitespace_nowrap().child(tr("side_ctx_label")))
-            .when(!window_text.is_empty(), |el| el.child(div().min_w_0().when(!narrow, |el| el.truncate()).font_family(crate::theme::MONO).child(format!("\u{a0}· {window_text}"))));
-        let top = if narrow {
-            div().mb_2().flex().flex_col().gap(px(2.))
-                .child(div().flex().items_start().justify_between().gap_2().child(number).children(cost))
-                .child(caption)
-        } else {
-            div().mb_2().flex().items_end().justify_between().gap_3()
-                .child(div().min_w_0().flex().items_baseline().gap_2().child(number).child(caption))
-                .children(cost)
-        };
-        let body = div().flex().flex_col().child(top);
-        match level {
-            Some(level) => body.child(div().mt_3().child(chrome::context_meter(level)))
-                .children(compacts.map(|text| div().mt_2().text_size(px(11.)).text_color(theme::faint()).child(text))),
-            None => body.child(div().mt(px(3.)).text_xs().text_color(theme::faint()).child(tr("side_ctx_unknown"))),
-        }
-    }
-
-    /// Aviso do contexto cheio, no molde de `.aviso` do web: borda e fundo de alerta, texto e botão em pílula.
     fn render_ctx_warning(&self, status: Option<&StatusFields>, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !matches!(self.provider().0, "claude" | "codex") { return None; }
-        let status = status?;
-        let (label, serious) = if theme::classic() {
-            classic::usage_notice(status)?
-        } else {
-            let pct = status.ctx_pct.filter(|p| *p >= 60.)?;
-            if pct >= 85. { ("side_ctx_serious", true) } else { ("side_ctx_attention", false) }
-        };
-        Some(notice(tr(label), serious)
-            .child(div().flex().child(notice_button("side-compact", tr("side_compact"), serious, cx)
-                .on_click(cx.listener(|this, _, window, cx| this.fill_command("compact", true, window, cx)))))
-            .into_any_element())
+        let (label, serious) = context::usage_notice(self.provider().0, status?)?;
+        let warning = notice(tr(label), serious);
+        if self.open_read_only() { return Some(warning.into_any_element()); }
+        let compact = notice_button("side-compact", tr("side_compact"), serious, cx)
+            .on_click(cx.listener(|this, _, window, cx| this.fill_command("compact", true, window, cx)));
+        Some(warning.child(div().flex().child(compact)).into_any_element())
     }
 
     /// "Limite até {reset}" quando a sessão bateu o limite de uso.
@@ -1108,13 +1029,12 @@ impl Hangar {
         if no_repo { return None; }
         // Desligada a conversa nova, a lista que ela leu sozinha não vira a lista aberta pelo botão.
         if self.side.beta_files_sig.take().is_some() { self.side.files = None; }
-        let mut body = div().flex().flex_col().gap_2().child(if theme::classic() {
-            let list = self.side.files.as_ref().filter(|(owner, _)| owner == &key).and_then(|(_, slot)| slot.as_ref()?.as_ref().ok());
-            match list {
-                Some(list) => beta_count_title(tr("side_repositories"), list.visible().len()),
-                None => beta_title(tr("side_repository")).mb_0(),
-            }
-        } else { chrome::section_label(tr("side_repository")) });
+        let list = self.side.files.as_ref().filter(|(owner, _)| owner == &key).and_then(|(_, slot)| slot.as_ref()?.as_ref().ok());
+        let title = match list {
+            Some(list) => count_title(tr("side_repositories"), list.visible().len()),
+            None => section_title(tr("side_repository")).mb_0(),
+        };
+        let mut body = div().flex().flex_col().gap_2().child(title);
         if let Some(repo) = repo {
             let branch = status.and_then(|s| s.branch.clone()).unwrap_or_default();
             let dirty = status.and_then(|s| s.dirty) == Some(true);
@@ -1191,12 +1111,10 @@ impl Hangar {
         let failure = failure.map(|reason| div().mt(px(8.)).flex().items_center().gap(px(8.)).text_size(px(12.5)).text_color(theme::warning())
             .child(div().flex_1().min_w_0().child(reason))
             .child(Button::new("side-files-retry").xsmall().outline().label(tr("beta_retry")).on_click(cx.listener(|this, _, _, cx| this.load_files(cx)))));
-        let title = if theme::classic() {
-            match list.as_ref() {
-                Some(list) => beta_count_title(tr("side_repositories"), list.visible().len()),
-                None => beta_title(tr("side_repositories")).mb_0(),
-            }
-        } else { beta_title(tr("side_repository")).mb_0() };
+        let title = match list.as_ref() {
+            Some(list) => count_title(tr("side_repositories"), list.visible().len()),
+            None => section_title(tr("side_repositories")).mb_0(),
+        };
         let rows = list.map(|list| self.repo_rows(&list, width, cx));
         Some(div().flex().flex_col()
             .child(div().flex().items_center().justify_between().child(title).child(reload))
@@ -1206,11 +1124,9 @@ impl Hangar {
             .into_any_element())
     }
 
-    /// Uma linha por repositório: nome e branch em cima, com +N −M à direita; embaixo os arquivos da working tree, os
-    /// commits à frente e, na linha de uma filha, o nome dela. Sem nenhum alterado, só o da pasta da sessão.
+    /// Sem repositório alterado, fica só o da pasta da sessão.
     fn repo_rows(&self, list: &RepoList, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let rows = list.visible();
-        let classic = theme::classic();
         // Pela raiz: a pasta da sessão também abre a janela de Git dela quando a linha veio de uma filha.
         let panel_root = list.primary.as_ref().filter(|own| own.primary).map(|own| own.root.clone());
         div().id("side-repos-list").mt(px(6.)).max_h(px(260.)).overflow_y_scroll().flex().flex_col().gap(px(2.)).children(rows.iter().enumerate().map(|(n, row)| {
@@ -1219,39 +1135,21 @@ impl Hangar {
             let count = |one: &str, many: &str, value: u64| tr(if value == 1 { one } else { many }).replace("{n}", &value.to_string());
             let mut detail = Vec::new();
             if row.files > 0 { detail.push(count("beta_side_repo_files_one", "beta_side_repo_files", row.files)); }
-            else if classic && (row.added > 0 || row.removed > 0) { detail.push(tr("side_changes_local")); }
+            else if row.added > 0 || row.removed > 0 { detail.push(tr("side_changes_local")); }
             if row.ahead > 0 { detail.push(count("beta_side_repo_ahead_one", "beta_side_repo_ahead", row.ahead)); }
             if detail.is_empty() { detail.push(tr("side_changes_none")); }
-            let mono = |text: String, color: Hsla| div().flex_shrink_0().font_family(crate::theme::MONO).text_size(px(12.)).text_color(color).child(text);
             let target = row.clone();
-            let button = Button::new(SharedString::from(format!("side-repo-{n}"))).ghost().w_full().h_auto().p_0().disabled(!opens)
+            Button::new(SharedString::from(format!("side-repo-{n}"))).ghost().w_full().h_auto().p_0().disabled(!opens)
                 .tooltip(row.root.clone())
-                .on_click(cx.listener(move |this, _, window, cx| this.open_repo(&target, panel, window, cx)));
-            if classic {
-                return button.child(classic::repo(row, detail.join(" · "), beta_inner_width(width)));
-            }
-            button
-                .child(div().w_full().min_w_0().ml(px(-8.)).px(px(8.)).py(px(6.)).rounded(px(8.)).flex().flex_col().gap(px(2.)).text_left()
-                    .when(row.dim, |el| el.opacity(0.5))
-                    .child(div().w_full().min_w_0().flex().items_center().gap(px(8.))
-                        .child(div().flex_shrink_0().max_w(relative(0.5)).truncate().text_size(px(13.5)).font_weight(FontWeight::MEDIUM)
-                            .text_color(theme::text()).child(row.name.clone()))
-                        .child(div().flex_1().min_w_0().truncate().font_family(crate::theme::MONO).text_size(px(12.)).text_color(theme::muted())
-                            .child(row.branch.clone().unwrap_or_default()))
-                        .when(row.added + row.removed > 0, |el| el
-                            .child(mono(format!("+{}", row.added), theme::success()))
-                            .child(mono(format!("−{}", row.removed), theme::danger_text()))))
-                    .child(div().w_full().min_w_0().flex().items_center().gap(px(8.)).text_size(px(12.)).text_color(theme::muted())
-                        .child(div().flex_1().min_w_0().truncate().child(detail.join(" · ")))
-                        .when_some(row.child.clone(), |el, child| el.child(div().flex_shrink_0().max_w(px(150.)).truncate()
-                            .text_size(px(11.)).text_color(theme::faint()).child(child)))))
+                .on_click(cx.listener(move |this, _, window, cx| this.open_repo(&target, panel, window, cx)))
+                .child(context::repo(row, detail.join(" · "), inner_width(width)))
         })).into_any_element()
     }
 
     fn render_side_subagent(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         // A lista de atividade põe os que ainda rodam na frente, fora da ordem das chamadas.
         let agents = &self.conversation.activity.agents;
-        let latest = if theme::classic() { agents.iter().max_by_key(|agent| agent.call) } else { agents.last() };
+        let latest = agents.iter().max_by_key(|agent| agent.call);
         let agent = latest.filter(|agent| !self.side.beta_dismissed.contains(&agent.id)).cloned()?;
         let call = self.chat.events.get(agent.call)?;
         let request = super::activity::agent_request(call)?;
@@ -1285,13 +1183,13 @@ impl Hangar {
                 .child(div().w(px(22.)).pt(px(2.)).flex_shrink_0().child(icon))
                 .child(div().flex_1().min_w_0().flex().flex_col()
                     .child(div().truncate().text_size(px(14.5)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(request.1.clone()))
-                    .child(div().mt(px(2.)).map(|el| if theme::classic() { el.whitespace_normal().line_height(px(18.)) } else { el.truncate() })
+                    .child(div().mt(px(2.)).whitespace_normal().line_height(px(18.))
                         .text_size(px(12.5)).text_color(theme::muted()).child(meta))));
         let card = div().flex().items_start().gap(px(6.))
             .child(open_card)
             .child(chrome::icon_button("side-subagent-dismiss", IconName::Close, tr("beta_sub_dismiss"), cx).flex_shrink_0()
                 .on_click(cx.listener(move |this, _, _, cx| { this.side.beta_dismissed.insert(dismiss_id.clone()); cx.notify(); })));
-        Some(div().flex().flex_col().child(beta_title(tr("beta_side_subagent"))).child(card).into_any_element())
+        Some(div().flex().flex_col().child(section_title(tr("beta_side_subagent"))).child(card).into_any_element())
     }
 
     pub(super) fn render_shortcuts(&self, readable: bool, width: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1327,27 +1225,17 @@ impl Hangar {
         let project_tip = project.map(|p| tr("shortcuts_project_tip").replace("{name}", &p.name));
         let busy = key.as_ref().is_some_and(|key| self.uploading.contains_key(key));
         let running = self.side.run.as_ref().is_some_and(|(owner, on)| *on && Some(owner) == key.as_ref());
-        let beta = appearance::conversation_beta();
-        let classic = theme::classic();
         let count = list.len();
-        let small = small_window();
-        let tile = if classic || (beta && !small) { beta_tile_width(beta_inner_width(width), count) }
-            else if small { small_tile_width(if beta { beta_inner_width(width) } else { width - SIDE_PAD * 2. - PANEL_EDGE }, count) }
-            else { shortcut_grid(width - SIDE_PAD * 2. - PANEL_EDGE, count).1 };
+        let tile = tile_width(inner_width(width), count);
         // Uma linha por atalho No Hangar vivo que outra sessão abriu: vale também onde a dica do bloco não aparece.
         let notes = key.as_ref().map(|key| self.hangar_notes(&key.server, &key.name, &list)).unwrap_or_default();
-        // O respiro do topo é da GRADE, não do bloco: reservado só onde a marca "No Hangar" aparecia, ele empurrava
-        // aquele bloco para baixo e tirava ícone e rótulo do prumo dos vizinhos.
-        let lift = if !classic && !beta && key.as_ref().is_some_and(|key| list.iter().any(|(_, s, _)| self.tile_for(&key.server, &key.name, s).mark)) { 22. } else { 8. };
         let buttons: Vec<Button> = list.into_iter().map(|(id, shortcut, own)| {
             let live = key.as_ref().map(|key| self.tile_for(&key.server, &key.name, &shortcut)).unwrap_or_default();
-            let action = classic.then(|| classic::Action::new(&shortcut, running, &live, own));
-            let (size, ink) = if let Some(action) = &action { (18., action.ink()) }
-                else if small { (14., theme::text()) } else if beta { (16., theme::text()) } else { (18., theme::muted()) };
+            let action = context::Action::new(&shortcut, running, &live, own);
+            let (size, ink) = (18., action.ink());
             let icon = match &shortcut {
                 Shortcut::Attach => chrome::small_icon(IconName::Paperclip, size, ink).into_any_element(),
-                Shortcut::Run if classic && running => chrome::small_icon(IconName::SquareTerminal, size, ink).into_any_element(),
-                Shortcut::Run if running => chrome::small_icon(IconName::CircleStop, size, theme::accent()).into_any_element(),
+                Shortcut::Run if running => chrome::small_icon(IconName::SquareTerminal, size, ink).into_any_element(),
                 Shortcut::Run => chrome::small_icon(IconName::Play, size, ink).into_any_element(),
                 Shortcut::Terminal | Shortcut::External => chrome::small_icon(IconName::SquareTerminal, size, ink).into_any_element(),
                 Shortcut::Mode => chrome::small_icon(IconName::GitBranch, size, ink).into_any_element(),
@@ -1356,8 +1244,7 @@ impl Hangar {
             };
             let (label, tip) = match &shortcut {
                 Shortcut::Run if running => (tr("run_running"), tr("run_running_open")),
-                Shortcut::Run if classic => (format!("{}…", tr("run_project")), tr("run_project")),
-                Shortcut::Run => (shortcut.label(), tr("run_project")),
+                Shortcut::Run => (format!("{}…", tr("run_project")), tr("run_project")),
                 // O rótulo é o destino, como no menu da sessão; trocar reinicia o processo, então só parada.
                 Shortcut::Mode => {
                     let label = super::activity::web(if headless { "modo_abrir_no_terminal" } else { "modo_continuar_sem_terminal" });
@@ -1370,77 +1257,24 @@ impl Hangar {
             };
             let missing = shortcut.missing_secret();
             let tip = live.tip.clone().unwrap_or(tip);
-            let tip = if classic && live.state == hangar_live::TileState::Running && !live.line.is_empty() {
+            let tip = if live.state == hangar_live::TileState::Running && !live.line.is_empty() {
                 format!("{tip} · {}", live.line)
             } else { tip };
             // A credencial em branco vale mais que a dica: o clique não roda nada.
             let tip = missing.as_ref().map_or(tip, |name| tr("shortcut_secret_missing").replace("{name}", name));
             let disabled = shortcut.disabled(readable, busy, idle);
-            let output = running && shortcut == Shortcut::Run;
             let button = Button::new(SharedString::from(id)).tooltip(tip).disabled(disabled)
                 .when(missing.is_some(), |el| el.opacity(0.55))
                 .on_click(cx.listener(move |this, _, window, cx| this.run_shortcut(shortcut.clone(), false, window, cx)));
-            if let Some(action) = action {
-                return action.button(button, label, icon, tile, cx);
-            }
-            let tone = match live.state { hangar_live::TileState::Running => Some((theme::success(), 0.45)), hangar_live::TileState::Asking => Some((theme::warning(), 0.55)), _ => None };
-            let fill = tone.map_or_else(|| theme::raised().opacity(0.5), |(color, _)| color.opacity(0.08));
-            let text_tone = match live.state { hangar_live::TileState::Running => Some(theme::success_text()), hangar_live::TileState::Asking => Some(theme::warning_text()), _ => None };
-            let edge = tone.map_or_else(theme::control_border, |(color, alpha)| color.opacity(alpha));
-            let accessible = if live.line.is_empty() { label.clone() } else { format!("{label} · {}", live.line) };
-            if beta || small {
-                // Na janela pequena o bloco é uma linha baixa, em duas colunas: ícone ao lado do rótulo.
-                let (height, side, text, lines) = if small { (38., 8., 12.5, 1) } else { (52., 12., 13.5, 2) };
-                let fill = tone.map_or_else(theme::raised, |(color, _)| color.opacity(0.08));
-                let faint = text_tone.unwrap_or_else(theme::faint);
-                let status_color = if live.state == hangar_live::TileState::Exited { theme::danger_text() } else { faint };
-                let line = (!live.line.is_empty()).then(|| div().min_w_0().flex().items_center().gap(px(5.)).text_size(px(11.5)).line_height(px(16.)).text_color(status_color)
-                    .when(matches!(live.state, hangar_live::TileState::Running | hangar_live::TileState::Exited),
-                        |el| el.child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(status_color)))
-                    .child(div().min_w_0().truncate().child(live.line.clone())));
-                return button.accessibility_label(accessible)
-                    .custom(ButtonCustomVariant::new(cx).color(fill).foreground(theme::text()).hover(theme::hover()).active(theme::hover()))
-                    .w(px(tile)).flex_shrink_0().h_auto().min_h(px(height)).p_0().rounded(px(10.))
-                    .child(div().w_full().h_full().min_h(px(height)).rounded(px(10.)).border_1().border_color(if tone.is_some() { edge } else { theme::border_strong() })
-                        .px(px(side)).py(px(if small { 4. } else { 6. })).flex().items_center().gap(px(if small { 7. } else { 8. })).text_left().text_size(px(text))
-                        .child(div().flex_shrink_0().child(icon))
-                        .child(div().flex_1().min_w_0().flex().flex_col()
-                            .child(div().w_full().whitespace_normal().line_clamp(lines).text_ellipsis().line_height(px(17.)).child(label))
-                            .children(line))
-                        .when(own, |el| el.child(chrome::small_icon(IconName::Folder, 13., theme::faint()).flex_shrink_0()))
-                        .when(live.mark, |el| el.child(chrome::small_icon(IconName::Globe, 13., faint).flex_shrink_0())));
-            }
-            button.accessibility_label(accessible)
-                .custom(ButtonCustomVariant::new(cx).color(fill).foreground(if output { theme::accent() } else { theme::text() })
-                    .hover(theme::hover()).active(theme::hover()))
-                // Piso de altura em vez de caixa fixa para o rótulo: o bloco de uma linha deixava de sobra a segunda,
-                // e o ícone flutuava acima de um vão. Os da mesma linha se igualam pelo esticar do flex, como no web.
-                .w(px(tile)).flex_shrink_0().h_auto().min_h(px(58.)).px(px(4.)).pt(px(lift)).pb(px(8.)).rounded(px(10.)).border_1().border_color(edge)
-                .child(div().relative().w_full().min_w_0().flex().flex_col().items_center().justify_center().gap(px(if tone.is_some() { 6. } else { 4. }))
-                    // Marca de "deste projeto", no canto: o bloco segue igual aos outros e o motivo está na dica.
-                    .when(own, |el| el.child(div().absolute().top(px(9. - lift)).right(px(4.)).child(chrome::small_icon(IconName::Folder, 10., theme::faint()))))
-                    .when(live.mark, |el| el.child(div().absolute().top(px(8. - lift)).right(px(if own { 20. } else { 4. })).flex().items_center().gap(px(4.))
-                        .text_size(px(10.)).text_color(text_tone.unwrap_or_else(theme::faint))
-                        .child(chrome::small_icon(IconName::Globe, 11., text_tone.unwrap_or_else(theme::faint))).child(tr_shared("term_grupo_hangar", &[]))))
-                    .child(icon)
-                    // Duas linhas antes de cortar: "Iniciar sessão" e "delphi-vm ide" cabem inteiros num bloco estreito.
-                    // Sem `whitespace_normal` o rótulo não quebra: a caixa passa da largura do bloco e, centralizada, perde as
-                    // duas pontas ("car Review Au").
-                    .child(div().w_full().min_w_0().flex().items_center().justify_center()
-                        .child(div().w_full().whitespace_normal().text_center().line_clamp(2).text_ellipsis()
-                            .text_size(px(13.)).line_height(px(16.)).child(label)))
-                    .when(!live.line.is_empty(), |el| el.child(div().flex().items_center().justify_center().gap(px(5.)).text_size(px(11.))
-                        .text_color(text_tone.unwrap_or_else(theme::faint))
-                        .when(live.state == hangar_live::TileState::Running, |el| el.child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(theme::success())))
-                        .child(live.line.clone()))))
+            action.button(button, label, icon, tile, cx)
         }).collect();
-        let grid = div().flex().flex_wrap().gap(px(if classic || (beta && !small) { BETA_TILE_GAP } else { SHORTCUT_GAP })).children(buttons);
+        let grid = div().flex().flex_wrap().gap(px(TILE_GAP)).children(buttons);
         let add = Button::new("side-shortcut-add").ghost().xsmall().icon(IconName::Plus).tooltip(tr("shortcuts_add"))
             .accessibility_label(tr("shortcuts_add"))
             .on_click(cx.listener(|this, _, window, cx| this.open_settings(super::settings::Page::Shortcuts, window, cx)));
-        Some(div().flex().flex_col().gap(px(if classic { 8. } else { 10. }))
+        Some(div().flex().flex_col().gap(px(8.))
             .child(div().flex().items_center().justify_between()
-                .child(if classic || beta { beta_count_title(tr("side_actions"), count) } else { chrome::section_label(tr("side_actions")) })
+                .child(count_title(tr("side_actions"), count))
                 .child(div().flex().items_center().gap(px(2.)).child(self.transfer_menu_button(cx)).child(add)))
             .child(grid)
             // Uma nota só para todos os terminais abertos por outra sessão, com o nome do atalho em destaque.
@@ -1582,12 +1416,11 @@ impl Hangar {
         self.show_tree(tab == Some(SideTab::Files), None, cx);
         let tab_in = self.side_tab_in(window, cx);
         let beta = appearance::conversation_beta();
-        let classic = theme::classic();
         let mut plugin = (tab == Some(SideTab::Browser)).then(|| self.browser_float_slot(width)).flatten();
         let below = if width < 980. { plugin.take() } else { None };
         // O botão da aba já tem recuo interno. Em painéis estreitos as abas precisam de toda a largura.
         let header = div().flex_shrink_0().min_h(px(44.)).relative().flex().items_center().gap_2()
-            .map(|el| if (classic || beta) && width >= 380. { el.px(px(BETA_SIDE_PAD - 8.)) } else { el.px_2() })
+            .map(|el| if width >= 380. { el.px(px(SIDE_PAD - 8.)) } else { el.px_2() })
             .child(div().absolute().left_0().right_0().bottom_0().h(px(1.)).bg(theme::border()))
             .child(self.render_side_title(cx))
             .children(plugin)
@@ -1597,13 +1430,12 @@ impl Hangar {
             .child(chrome::icon_button("side-toggle", IconName::PanelRight, tr("side_hide"), cx).flex_shrink_0()
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_side(cx))));
         let orq = session.orq();
-        let section = move |body: AnyElement| div().map(|el| if classic { el.mx(px(BETA_SIDE_PAD)).py(px(14.)) }
-            else if beta { el.px(px(BETA_SIDE_PAD)).py(px(18.)) } else { el.px_4().py(px(14.)) })
+        let section = |body: AnyElement| div().mx(px(SIDE_PAD)).py(px(14.))
             .border_b_1().border_color(theme::border()).child(body);
         let detail = detail.filter(|_| !beta);
         let mut content = div().flex().flex_col();
-        if classic && readable {
-            content = content.children(self.render_plugin_context_cards(cx).map(|cards| div().px(px(BETA_SIDE_PAD)).pt(px(15.)).child(cards)));
+        if readable {
+            content = content.children(self.render_plugin_context_cards(cx).map(|cards| div().px(px(SIDE_PAD)).pt(px(15.)).child(cards)));
         }
         if detail.is_some() || self.loop_text().is_some() {
             content = content.child(div().px_4().pt_3().pb_2().flex().flex_col().gap(px(2.))
@@ -1624,34 +1456,23 @@ impl Hangar {
                     .into_any_element());
             }
             notices.extend(self.render_ctx_warning(status.as_ref(), cx));
-            let agent = if classic || beta { self.render_side_subagent(cx) } else { None };
+            let agent = self.render_side_subagent(cx);
             let context = self.render_context(status.as_ref(), width);
-            let linked = self.render_linked_section(classic || beta, cx);
+            let linked = self.render_linked_section(cx);
             let notices = (!notices.is_empty()).then(|| div().px_4().py_3().border_b_1().border_color(theme::border()).flex().flex_col().gap_2().children(notices));
             // A lista de telas e os cartões da conversa são lidos por fora do painel.
             let screens = if !read_only && tab == Some(SideTab::Context) && !orq {
-                self.render_visual_section(beta.then(|| beta_inner_width(width)), window, cx)
+                self.render_visual_section(beta.then(|| inner_width(width)), window, cx)
             } else { None };
             let project = if read_only { None } else { self.render_project(status.as_ref(), width, cx) };
-            if classic {
-                content = content.child(div().px(px(SIDE_PAD)).pt(px(15.)).pb(px(4.)).child(context))
-                    .children(notices)
-                    .children(project.map(section))
-                    .children(agent.map(section))
-                    .children(linked.map(section))
-                    .children(screens.map(|screens| section(screens.into_any_element())));
-            } else {
-                content = content.children(agent.map(section)).child(section(context))
-                    .children(linked.map(section)).children(notices).children(self.render_plugin_context_cards(cx).map(section));
-                match project {
-                    Some(project) => content = content.child(section(div().flex().flex_col().child(project)
-                        .children(screens.map(|screens| screens.mt(px(16.)))).into_any_element())),
-                    None => if let Some(screens) = screens { content = content.child(section(screens.into_any_element())); },
-                }
-            }
+            content = content.child(div().px(px(USAGE_PAD)).pt(px(15.)).pb(px(4.)).child(context))
+                .children(notices)
+                .children(project.map(section))
+                .children(agent.map(section))
+                .children(linked.map(section))
+                .children(screens.map(|screens| section(screens.into_any_element())));
             if !read_only && let Some(actions) = self.render_shortcuts(readable, width, cx) {
-                content = content.child(div().map(|el| if classic { el.px(px(BETA_SIDE_PAD)).py(px(11.)) }
-                    else if beta { el.px(px(BETA_SIDE_PAD)).py(px(18.)) } else { el.px(px(SIDE_PAD)).py(px(14.)) }).child(actions));
+                content = content.child(div().px(px(SIDE_PAD)).py(px(11.)).child(actions));
             }
         }
         let queued = if readable { self.pending_count() } else { 0 };
@@ -1722,17 +1543,13 @@ impl Hangar {
                         }
                     }
                 }))
-                .child(div().flex_shrink_0().map(|el| if classic || beta { el.px(px(BETA_SIDE_PAD)).py(px(14.)).text_size(px(12.5)) } else { el.px_4().py_3().text_size(px(11.)) })
+                .child(div().flex_shrink_0().px(px(SIDE_PAD)).py(px(14.)).text_size(px(12.5))
                     // O rodapé fala da sessão aberta, não da conversa ao lado.
                     .flex().when(linked, |el| el.hidden()).items_center().justify_between().gap_2().border_t_1().border_color(theme::border())
-                    .child(if classic || beta {
-                        div().min_w_0().flex().items_center().gap(px(7.)).text_color(theme::muted())
-                            .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(agent_label(&session.provider)))
-                            .child("·").child(chrome::small_icon(IconName::Monitor, 14., theme::muted()).flex_shrink_0())
-                            .child(div().min_w_0().truncate().child(tr("side_context_server").replace("{server}", &server)))
-                    } else {
-                        div().min_w_0().truncate().text_color(theme::faint()).child(format!("{} · {server}", agent_label(&session.provider)))
-                    })
+                    .child(div().min_w_0().flex().items_center().gap(px(7.)).text_color(theme::muted())
+                        .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(agent_label(&session.provider)))
+                        .child("·").child(chrome::small_icon(IconName::Monitor, 14., theme::muted()).flex_shrink_0())
+                        .child(div().min_w_0().truncate().child(tr("side_context_server").replace("{server}", &server))))
                     .when(queued > 0, |el| el.child(div().flex_shrink_0().text_color(theme::muted()).child(tr("side_queued").replace("{n}", &queued.to_string()))))),
                 px(if floating { theme::panel_radius() } else { 0. })))
             .child(handle)
@@ -1768,57 +1585,35 @@ impl Hangar {
     }
 }
 
-/// Recuo lateral das seções do painel (`px_4`) e espaço entre blocos de atalho.
-const SIDE_PAD: f32 = 16.;
-/// Conversa nova: recuo das seções e vão entre as ações, os do mockup.
-const BETA_SIDE_PAD: f32 = 22.;
-const BETA_TILE_GAP: f32 = 8.;
-const BETA_TILE_MIN: f32 = 184.;
+const USAGE_PAD: f32 = 16.;
+const SIDE_PAD: f32 = 22.;
+const TILE_GAP: f32 = 8.;
+const TILE_MIN: f32 = 184.;
 
-fn beta_inner_width(width: f32) -> f32 { width - BETA_SIDE_PAD * 2. - PANEL_EDGE }
+fn inner_width(width: f32) -> f32 { width - SIDE_PAD * 2. - PANEL_EDGE }
 
 /// O ícone e as marcas dividem a largura com o nome. A última coluna só entra se ainda couber o rótulo.
-fn beta_tile_width(inner: f32, count: usize) -> f32 {
-    let fitting = ((inner + BETA_TILE_GAP) / (BETA_TILE_MIN + BETA_TILE_GAP)).floor() as usize;
+fn tile_width(inner: f32, count: usize) -> f32 {
+    let fitting = ((inner + TILE_GAP) / (TILE_MIN + TILE_GAP)).floor() as usize;
     let columns = fitting.min(count).clamp(1, 3) as f32;
-    ((inner - BETA_TILE_GAP * (columns - 1.)) / columns).floor()
+    ((inner - TILE_GAP * (columns - 1.)) / columns).floor()
 }
 
-pub(super) fn beta_title(text: String) -> Div {
-    let classic = theme::classic();
-    div().min_w_0().mb(px(if classic { 7. } else { 12. })).text_size(px(if classic { 14.5 } else { 14. }))
+pub(super) fn section_title(text: String) -> Div {
+    div().min_w_0().mb(px(7.)).text_size(px(14.5))
         .font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(text)
 }
 
-pub(super) fn beta_count_title(text: String, count: usize) -> Div {
-    div().min_w_0().flex().items_center().gap(px(8.)).child(beta_title(text).mb_0())
+pub(super) fn count_title(text: String, count: usize) -> Div {
+    div().min_w_0().flex().items_center().gap(px(8.)).child(section_title(text).mb_0())
         .child(div().flex_shrink_0().line_height(px(16.))
-            .map(|el| if theme::classic() { el.text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme::faint()) }
-                else { el.rounded(px(5.)).border_1().border_color(theme::border()).bg(theme::raised())
-                    .px(px(6.)).text_size(px(11.)).font_family(theme::MONO).text_color(theme::muted()) })
+            .text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme::faint())
             .child(count.to_string()))
 }
-const SHORTCUT_GAP: f32 = 6.;
 
-fn small_tile_width(inner: f32, count: usize) -> f32 { if count < 2 { inner.floor() } else { ((inner - SHORTCUT_GAP) / 2.).floor() } }
-
-const SHORTCUT_MIN: f32 = 76.;
-
-/// Colunas e largura de cada bloco de atalho para a largura útil `inner` e `count` blocos: o máximo de colunas com bloco
-/// de pelo menos `SHORTCUT_MIN`, entre 2 e 5 (mais que cinco por linha fica miúdo), e os blocos dividindo a linha
-/// inteira. Coluna que ninguém ocupa sai da conta, como o `auto-fit` do web: três atalhos num painel largo dividem a
-/// linha em três, em vez de ficarem encostados à esquerda com um vão de bloco no fim.
 /// Recarregar pede a sessão parada; a de entrega parada aparece trabalhando e é justamente a que precisa.
 fn reload_ready(online: bool, state: &str, problem: Option<&str>, reloading: bool) -> bool {
     online && !reloading && (state == "idle" || problem == Some(STALLED))
-}
-
-fn shortcut_grid(inner: f32, count: usize) -> (usize, f32) {
-    let inner = inner.max(SHORTCUT_MIN);
-    let fitting = (((inner + SHORTCUT_GAP) / (SHORTCUT_MIN + SHORTCUT_GAP)).floor() as usize).clamp(2, 5);
-    let columns = fitting.min(count.max(1));
-    let tile = ((inner - SHORTCUT_GAP * (columns - 1) as f32) / columns as f32).floor();
-    (columns, tile)
 }
 
 /// Como cada emulador recebe o comando a rodar; `$TERMINAL` desconhecido segue a convenção do `-e`.
@@ -1871,8 +1666,8 @@ fn external_command(_name: &str) -> Option<std::process::Command> { None }
 #[cfg(test)]
 mod tests {
     // Sem glob: o `test` da gpui colide com o atributo padrão.
-    use super::{StatusFields, beta_inner_width, beta_tile_width, context_available};
-    use super::{CHAT_MIN, FLOATING_GAPS, MIN_WIDTH, PANEL_EDGE, RepoRow, SHORTCUT_GAP, SIDE_PAD, SMALL_WIDTH, Shortcut, Side, child_rows, duration, merge_repos, merged_tiles, parse_shortcuts, reload_ready, shortcut_grid, small_tile_width, tokens};
+    use super::{StatusFields, context_available, inner_width, tile_width};
+    use super::{CHAT_MIN, FLOATING_GAPS, MIN_WIDTH, RepoRow, SIDE_PAD, SMALL_WIDTH, Shortcut, Side, TILE_GAP, child_rows, duration, merge_repos, merged_tiles, parse_shortcuts, reload_ready, tokens};
     use crate::appearance;
 
     #[test]
@@ -2019,20 +1814,13 @@ mod tests {
     }
 
     #[test]
-    fn small_window_shortcuts_go_two_by_two_inside_the_panel() {
-        let inner = SMALL_WIDTH - SIDE_PAD * 2. - PANEL_EDGE;
-        let tile = small_tile_width(inner, 9);
-        assert!(tile * 2. + SHORTCUT_GAP <= inner && tile * 3. > inner);
-        assert_eq!(small_tile_width(inner, 1), inner.floor(), "um só ocupa a linha");
-    }
-
-    #[test]
-    fn beta_shortcuts_keep_room_for_labels_at_each_panel_width() {
-        assert_eq!(beta_tile_width(beta_inner_width(MIN_WIDTH), 9), 193.);
-        assert_eq!(beta_tile_width(beta_inner_width(447.6), 9), 196.);
-        assert_eq!(beta_tile_width(beta_inner_width(664.), 9), 200.);
-        assert_eq!(beta_tile_width(616., 2), 304.);
-        assert_eq!(beta_tile_width(616., 1), 616.);
+    fn shortcuts_keep_room_for_labels_at_each_panel_width() {
+        assert_eq!(tile_width(inner_width(SMALL_WIDTH), 9), 273.);
+        assert_eq!(tile_width(inner_width(MIN_WIDTH), 9), 193.);
+        assert_eq!(tile_width(inner_width(447.6), 9), 196.);
+        assert_eq!(tile_width(inner_width(664.), 9), 200.);
+        assert_eq!(tile_width(616., 2), 304.);
+        assert_eq!(tile_width(616., 1), 616.);
     }
 
     #[test]
@@ -2048,42 +1836,16 @@ mod tests {
     }
 
     #[test]
-    fn shortcut_grid_fills_the_row_and_grows_columns_with_the_panel() {
-        for inner in [150., 268., 400., 700., 2000.] {
-            let (columns, tile) = shortcut_grid(inner, 9);
-            assert!((2..=5).contains(&columns));
-            let used = tile * columns as f32 + SHORTCUT_GAP * (columns - 1) as f32;
-            assert!(used <= inner && inner - used < columns as f32, "{inner}: {columns}x{tile}");
-        }
-        assert!(shortcut_grid(268., 9).0 < shortcut_grid(700., 9).0);
-    }
-
-    #[test]
     fn shortcut_row_fits_inside_the_card_border() {
-        // A conta da grade é a da largura do painel; a borda do cartão come dela. Num painel de 300 as três colunas
-        // pediam 267 e só havia 266: a última caía para a linha de baixo e sobrava um vão do tamanho de um bloco.
-        for width in [272., 300., 328., 378.74, 480.] {
-            for count in [1, 3, 5, 9] {
-                let (columns, tile) = shortcut_grid(width - SIDE_PAD * 2. - PANEL_EDGE, count);
-                let used = tile * columns as f32 + SHORTCUT_GAP * (columns - 1) as f32;
-                let available = width - 2. - SIDE_PAD * 2.;
-                assert!(used <= available, "{width}/{count}: {columns}x{tile} passa de {available}");
+        for (width, fitting) in [(272., 1usize), (300., 1), (328., 1), (378.74, 1), (480., 2), (664., 3)] {
+            for count in [1, 2, 3, 5, 9] {
+                let inner = inner_width(width);
+                let tile = tile_width(inner, count);
+                let columns = fitting.min(count) as f32;
+                let used = tile * columns + TILE_GAP * (columns - 1.);
+                assert!(used <= width - 2. - SIDE_PAD * 2. && inner - used < columns, "{width}/{count}: {used}");
             }
         }
-    }
-
-    #[test]
-    fn few_shortcuts_split_the_whole_row() {
-        // O `auto-fit` do web derruba a coluna vazia: três atalhos num painel largo viram três blocos que enchem a
-        // linha, não três estreitos com um vão de bloco no fim.
-        let inner = 378.74 - SIDE_PAD * 2. - PANEL_EDGE;
-        for count in [1, 2, 3] {
-            let (columns, tile) = shortcut_grid(inner, count);
-            assert_eq!(columns, count, "{count} atalhos deveriam ocupar {count} colunas");
-            let leftover = inner - (tile * columns as f32 + SHORTCUT_GAP * (columns - 1) as f32);
-            assert!(leftover < columns as f32, "{count}: sobra {leftover}");
-        }
-        assert_eq!(shortcut_grid(inner, 9).0, 4);
     }
 
     #[test]

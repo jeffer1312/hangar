@@ -1156,8 +1156,7 @@ pub fn state_chip(state: &str, label: String, large: bool) -> AnyElement {
         .child(label).into_any_element()
 }
 
-/// Selo do estado no cabeçalho da conversa nova: pílula com borda na cor do estado, o arco do Hangar animado enquanto
-/// roda, o nome do estado em negrito e, rodando, há quanto tempo (`since`) o turno começou.
+/// Durante o trabalho, o selo do cabeçalho mostra há quanto tempo o turno começou.
 pub fn beta_state_chip(state: &str, label: String, since: Option<Instant>) -> AnyElement {
     let (bg, fg) = theme::pill(state);
     let icon = match state {
@@ -1168,14 +1167,12 @@ pub fn beta_state_chip(state: &str, label: String, since: Option<Instant>) -> An
         "dead" => Some(small_icon(IconName::CircleX, 14., fg).into_any_element()),
         _ => None,
     };
-    div().id("header-state").flex_shrink_0().h(px(28.)).px(px(12.)).flex().items_center().gap(px(8.)).rounded_full()
-        .bg(bg).border_1().border_color(fg.alpha(0.4)).text_color(fg).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).whitespace_nowrap()
-        .when(theme::classic(), |el| el.h(px(30.)).border_0().gap(px(7.)))
+    div().id("header-state").flex_shrink_0().h(px(30.)).px(px(12.)).flex().items_center().gap(px(7.)).rounded_full()
+        .bg(bg).text_color(fg).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).whitespace_nowrap()
         .children(icon).child(label)
         .when_some(since, |el, since| {
             let shown = format_ago(since.elapsed());
-            el.child(div().font_weight(FontWeight::NORMAL).text_color(theme::muted())
-                    .when(theme::classic(), |el| el.text_size(px(12.)))
+            el.child(div().font_weight(FontWeight::NORMAL).text_color(theme::muted()).text_size(px(12.))
                     .child(crate::i18n::tr("beta_ago").replace("{time}", &shown)))
                 // Sem a marca animada no selo, nada garante outro desenho da raiz durante um turno longo e calado.
                 .child(div().absolute().size_0().child(AgoTick { key: "header-state-tick".into(), since, shown }))
@@ -1203,7 +1200,7 @@ pub fn subagents_tag(count: usize, short: bool) -> Div {
 /// `short` é a aba, estreita: a etiqueta curta e o espaço menor.
 pub fn subagents_and_review(subagents: usize, short: bool, review: Option<impl IntoElement>) -> Option<Div> {
     let tag = (subagents > 0).then(|| if short { subagents_tag(subagents, true) } else {
-        div().flex_shrink_0().flex().items_center().gap(px(4.)).text_size(px(if theme::classic() { 11.5 } else { 11. })).text_color(theme::muted())
+        div().flex_shrink_0().flex().items_center().gap(px(4.)).text_size(px(11.5)).text_color(theme::muted())
             .child(bot_glyph(11., theme::muted(), 0.)).child(subagents_label(subagents))
     });
     (tag.is_some() || review.is_some())

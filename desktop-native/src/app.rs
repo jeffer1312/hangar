@@ -434,23 +434,9 @@ fn turn_stop_button(stopping: bool, cx: &App) -> Button {
 }
 
 /// Botão "Carregar anteriores" acima da conversa e dos subagentes: segue a superfície do tema em vez do branco do kit.
-pub(crate) fn older_button(id: &'static str, disabled: bool, cx: &App) -> Button {
-    if theme::classic() {
-        return Button::new(id).ghost().small().text_size(px(12.5)).text_color(theme::body_text())
-            .icon(chrome::small_icon(IconName::ArrowUp, 13., theme::body_text())).label(tr("older")).disabled(disabled);
-    }
-    if theme::before_themes() { return Button::new(id).small().outline().label(tr("older")).disabled(disabled); }
-    let fill = theme::raised();
-    let hover = theme::hover();
-    Button::new(id)
-        .small()
-        .custom(ButtonCustomVariant::new(cx).color(fill).foreground(theme::text()).hover(hover).active(hover))
-        .bg(fill)
-        .text_color(theme::text())
-        .border_1()
-        .border_color(theme::control_border())
-        .label(tr("older"))
-        .disabled(disabled)
+pub(crate) fn older_button(id: &'static str, disabled: bool) -> Button {
+    Button::new(id).ghost().small().text_size(px(12.5)).text_color(theme::body_text())
+        .icon(chrome::small_icon(IconName::ArrowUp, 13., theme::body_text())).label(tr("older")).disabled(disabled)
 }
 
 /// Tecla mostrada dentro de um botão da conversa nova, na cor do texto dele.
@@ -486,16 +472,15 @@ fn beta_send_button(enabled: bool, label: String, cx: &App) -> Button {
 /// rótulo apagado, o valor em negrito e a seta do menu. `provider` vazio deixa a pílula sem o símbolo do agente.
 pub(crate) fn beta_pill(id: impl Into<ElementId>, provider: &str, prefix: Option<String>, value: String, rest: Option<String>, cx: &App) -> Button {
     let ghost = appearance::get().composer_pills == appearance::ComposerPills::Ghost;
-    let classic = theme::classic();
     Button::new(id).custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::muted()).hover(theme::hover()).active(theme::hover()))
         .h(px(30.)).p_0().rounded(px(8.))
         .child(div().h_full().px(px(if ghost { 8. } else { 10. })).rounded(px(8.))
             .when(!ghost, |el| el.border_1().border_color(theme::border_strong()))
-            .flex().items_center().gap(px(6.)).text_size(px(13.)).text_color(theme::muted()).whitespace_nowrap()
-            .when(classic, |el| el.gap(px(5.)).text_color(theme::body_text()).text_size(px(if provider.is_empty() { 13. } else { 13.5 })))
+            .flex().items_center().gap(px(5.)).text_size(px(if provider.is_empty() { 13. } else { 13.5 }))
+            .text_color(theme::body_text()).whitespace_nowrap()
             .when(!provider.is_empty(), |el| el.child(chrome::provider_glyph(provider, 14.)))
             .when_some(prefix, |el, prefix| el.child(prefix))
-            .child(div().max_w(px(170.)).truncate().font_weight(if classic { FontWeight::MEDIUM } else { FontWeight::SEMIBOLD })
+            .child(div().max_w(px(170.)).truncate().font_weight(FontWeight::MEDIUM)
                 .text_color(theme::text()).child(value))
             .when_some(rest, |el, rest| el.child(rest))
             .child(chrome::small_icon(IconName::ChevronDown, 14., theme::muted())))
@@ -508,8 +493,7 @@ pub(crate) fn beta_mode_pill(id: impl Into<ElementId>, text: String, cx: &App) -
         .h(px(30.)).p_0().rounded(px(8.))
         .child(div().h_full().px(px(if ghost { 8. } else { 10. })).rounded(px(8.))
             .when(!ghost, |el| el.border_1().border_color(theme::border_strong()))
-            .flex().items_center().gap(px(6.)).text_size(px(13.)).text_color(theme::muted()).whitespace_nowrap()
-            .when(theme::classic(), |el| el.gap(px(5.)).text_color(theme::body_text()))
+            .flex().items_center().gap(px(5.)).text_size(px(13.)).text_color(theme::body_text()).whitespace_nowrap()
             .child(div().max_w(px(170.)).truncate().child(text)).child(chrome::small_icon(IconName::ChevronDown, 14., theme::muted())))
 }
 
@@ -532,7 +516,7 @@ pub(crate) fn composer_control_row(left: impl IntoIterator<Item = AnyElement>, r
 }
 
 fn control_groups(left: impl IntoIterator<Item = AnyElement>, right: impl IntoIterator<Item = AnyElement>, action: impl IntoElement, roomy: bool) -> Div {
-    let gap = if theme::classic() { 6. } else if roomy { 8. } else { 4. };
+    let gap = 6.;
     div().w_full().flex().flex_wrap().items_center().gap(px(gap)).gap_y(px(4.))
         .child(div().max_w_full().min_w_0().flex().flex_wrap().items_center().gap(px(gap)).children(left))
         .child(div().ml_auto().max_w_full().min_w_0().flex().flex_wrap().justify_end().items_center().gap(px(gap)).gap_y(px(4.))
@@ -680,12 +664,7 @@ fn apply_list_error(rows_on_screen: bool, shown: &mut Option<String>, data: &ser
 
 /// A prévia da troca de visual também precisa da tipografia nova enquanto a antiga está ativa.
 fn current_metrics(user: bool) -> (f32, f32) {
-    match (theme::classic(), user) {
-        (true, false) => (16.5, 26. / 16.5),
-        (true, true) => (15.5, 23. / 15.5),
-        (false, false) => (13., 1.62),
-        (false, true) => (13., 1.5),
-    }
+    if user { (15.5, 23. / 15.5) } else { (16.5, 26. / 16.5) }
 }
 
 pub(crate) fn conversation_metrics(user: bool) -> (f32, f32) {
@@ -2178,7 +2157,7 @@ impl Hangar {
             let was_dark = theme::is_dark();
             theme::set_system_dark(matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark));
             theme::sync_kit(Some(window), cx);
-            if theme::classic() && theme::is_dark() != was_dark { this.restyle_conversation(cx); }
+            if theme::is_dark() != was_dark { this.restyle_conversation(cx); }
             this.sync_sliders(window, cx);
             cx.notify();
         }).detach();
@@ -2257,10 +2236,9 @@ impl Hangar {
             window.push_notification(Notification::warning(tr("settings_desktop_failed").replace("{reason}", reason)), cx);
         }
         self.desktop_note = note;
-        let was_classic = theme::classic();
-        theme::set_desktop(parsed.ok());
+        let changed = theme::set_desktop(parsed.ok());
         theme::sync_kit(Some(window), cx);
-        if theme::classic() != was_classic { self.restyle_conversation(cx); }
+        if changed { self.restyle_conversation(cx); }
         self.sync_sliders(window, cx);
         cx.notify();
     }
@@ -7562,7 +7540,7 @@ impl Hangar {
             let act = live_label.unwrap_or_else(|| if thinking { tr("beta_thinking") } else { tr("beta_working") });
             let done = if done.is_empty() { String::new() } else { format!("· {}", done.join(" · ")) };
             let tokens = tokens.map(|t| turn_tokens_text(&t)).unwrap_or_default();
-            let size = if theme::classic() { 13.5 } else { 14.5 };
+            let size = 13.5;
             let act_el = self.orb_label_slot(panes::Area::Conversation, "working-orb", activity, act,
                 working_orb::OrbLabelStyle { gap: 10., size, weight: FontWeight::SEMIBOLD });
             let line = working_line_box().gap(px(12.))
@@ -7578,13 +7556,12 @@ impl Hangar {
         }
         let rest: Vec<String> = done.iter().cloned().chain(tokens).collect();
         let rest = (!rest.is_empty()).then(|| SharedString::from(rest.join(" · ")));
-        let style = if theme::classic() { working_orb::OrbLabelStyle { gap: 9., size: 13.5, weight: FontWeight::SEMIBOLD } }
-            else { working_orb::OrbLabelStyle { gap: 8., size: 12., weight: FontWeight::NORMAL } };
+        let style = working_orb::OrbLabelStyle { gap: 9., size: 13.5, weight: FontWeight::SEMIBOLD };
         let line = working_line_box().child(self.orb_label_slot(panes::Area::Conversation, "working-orb", activity, verb, style)).map(|el| match since {
             Some(since) => el.child(self.elapsed_slot(panes::Area::Conversation, "working-elapsed", since, rest)),
             // Sem começo conhecido não há segundos, mas o resto vale sozinho.
-            None => el.when_some(rest, |el, rest| el.child(div().min_w_0().truncate().pt(px(1.)).text_size(px(11.)).text_color(theme::faint())
-                .when(theme::classic(), |el| el.text_size(px(12.75)).text_color(theme::muted())).child(rest))),
+            None => el.when_some(rest, |el, rest| el.child(div().min_w_0().truncate().pt(px(1.))
+                .text_size(px(12.75)).text_color(theme::muted()).child(rest))),
         });
         (line, action, since.is_some())
     }
@@ -8702,9 +8679,9 @@ impl Hangar {
         // trocam a conversa, e trocam aqui mesmo para não agirem na sessão principal.
         let preview = self.in_tab_preview;
         let editable = readable || waiting_first || new_chat || reopen;
-        let classic = theme::classic() && !self.new_chat_screen();
+        let in_conversation = !self.new_chat_screen();
         let textarea = Textarea::new(&self.composer).accessibility_id("composer-input").appearance(false)
-            .when(classic, |el| el.text_size(px(16. * appearance::get().text_size as f32 / 100.)))
+            .when(in_conversation, |el| el.text_size(px(16. * appearance::get().text_size as f32 / 100.)))
             .disabled(!editable || creating || resuming).on_paste(move |item, window, cx| {
                 paste_target.update(cx, |this, cx| { if preview { this.enter_tab_preview_event(window, cx); } this.paste(item, cx) }).unwrap_or(false)
             });
@@ -8764,9 +8741,9 @@ impl Hangar {
         // A revisão da branch (PR ou MR), quando o servidor acha uma: o chip abre a aba dela no git.
         let review_chip = if session.is_some() { self.review_chip(cx) } else { None };
         let cache = crate::chat::last_cache(&self.chat.events).filter(|_| readable);
-        let beta = appearance::conversation_beta() && !self.new_chat_screen();
+        let beta = in_conversation && appearance::conversation_beta();
         let column = self.chat_column(window);
-        let narrow = (beta || classic) && column.inner < 720.;
+        let narrow = in_conversation && column.inner < 720.;
         let tight = narrow && column.inner < 440.;
         let footer = (repo.is_some() || ctx_level.is_some() || session.is_some() || cache.is_some()).then(|| {
             let branch = status.as_ref().and_then(|s| s.branch.clone()).or_else(|| session.as_ref().and_then(|s| s.branch.clone())).unwrap_or_default();
@@ -8795,15 +8772,14 @@ impl Hangar {
                 .accessibility_label(format!("{name}: {}", percent(level)))
                 .child(div().flex().items_center().gap(px(5.)).text_xs()
                     .child(chrome::ring(level))
-                    .child(div().max_w(px(160.)).truncate().text_color(if classic { theme::muted() } else { theme::faint() }).child(name))
+                    .child(div().max_w(px(160.)).truncate().text_color(if in_conversation { theme::muted() } else { theme::faint() }).child(name))
                     .child(div().font_weight(FontWeight::MEDIUM)
-                        .text_color(chrome::level_text(level, if classic { theme::text() } else { theme::muted() })).child(percent(level))));
+                        .text_color(chrome::level_text(level, if in_conversation { theme::text() } else { theme::muted() })).child(percent(level))));
             let has_git = !branch.is_empty();
-            // Conversa nova: o lado esquerdo do rodapé em 13 px, branch e contagens em mono, com mais ar entre as partes.
-            let ink = if beta || classic { theme::muted() } else { theme::faint() };
+            let ink = if in_conversation { theme::muted() } else { theme::faint() };
             let count = |el: Div| if beta { el.font_family(theme::MONO).text_size(px(12.)) } else { el };
-            let place = div().min_w_0().flex().items_center().gap(px(6.)).map(|el| if beta { el.text_size(px(13.)) } else { el.text_xs() }).text_color(ink)
-                .when(classic, |el| el.text_size(px(12.)).gap(px(5.)))
+            let place = div().min_w_0().flex().items_center().text_color(ink)
+                .map(|el| if in_conversation { el.text_size(px(12.)).gap(px(5.)) } else { el.text_xs().gap(px(6.)) })
                 .when_some(folder, |el, f| el.child(chrome::small_icon(IconName::Folder, 14., ink)).child(div().max_w(px(200.)).truncate().child(f)))
                 .when(has_git, |el| el.child(div().ml(px(if beta { 10. } else { 4. })).flex().items_center().gap(px(if beta { 6. } else { 4. })).min_w_0()
                     .child(chrome::small_icon(IconName::GitBranch, 14., ink))
@@ -8830,15 +8806,15 @@ impl Hangar {
                 .child(popup::anchor(div(), crate::tour::anchors::COMPOSER_ACCOUNT).child(ring("composer-account", self.focused_account().map(|(_, name, _)| name).unwrap_or_else(|| tr("ring_account")), account.map(chrome::ContextLevel::plain), self.accounts.card)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_usage_card(cx)))))
                 .when_some(cost, |el, cost| el.child(div().flex_shrink_0().flex().items_center()
-                    .when(!classic, |el| el.child(div().text_color(theme::faint()).opacity(0.6).child("·")))
+                    .when(!in_conversation, |el| el.child(div().text_color(theme::faint()).opacity(0.6).child("·")))
                     .child(div().h(px(22.)).px(px(6.)).flex().items_center().text_color(theme::muted()).child(cost))));
             // O par recebe o espaço até os próprios botões. Os anéis podem descer juntos e, se preciso, quebrar entre si.
             let peer_width = if narrow { (column.inner - 120.).max(80.) }
                 else if beta { (column.inner - 820.).clamp(160., 300.) } else { 160. };
             let group = session.as_ref().map(|s| self.render_group_chips(s, peer_width, cx));
             let artifacts = self.render_artifacts_button(cx);
-            let footer = composer_footer().when(beta || classic, |el| el.gap(px(if tight { 4. } else { 10. })).gap_y(px(4.)))
-                .when(classic, |el| el.px(px(10.)).pt(px(9.)).text_size(px(12.)).text_color(theme::muted()));
+            let footer = composer_footer().when(in_conversation, |el| el.gap(px(if tight { 4. } else { 10. })).gap_y(px(4.))
+                .px(px(10.)).pt(px(9.)).text_size(px(12.)).text_color(theme::muted()));
             if narrow && session.as_ref().is_some_and(|s| !s.peers().is_empty()) {
                 footer.children(group)
                     .child(div().w_full().min_w_0().flex().flex_wrap().items_center().gap(px(if tight { 4. } else { 10. }))
@@ -8941,20 +8917,18 @@ impl Hangar {
         } else {
             let control_row = control_groups(
                 [commands.into_any_element(), attach.into_any_element(), recent_btn.into_any_element(), microphone.into_any_element()].into_iter().chain(dictation_style),
-                steer_pill.into_iter().chain(pills).chain(mode), action, (beta || classic) && !narrow)
+                steer_pill.into_iter().chain(pills).chain(mode), action, in_conversation && !narrow)
                 .when(narrow, |el| el.flex_col().items_start());
             (field.into_any_element(), control_row)
         };
         let owner_ask = self.render_owner_ask(readable, blocked || stopping, cx);
         let card = composer_card(focused || owner_ask.is_some())
-            // Conversa nova: canto de 16 e o texto recuado como as caixas acima, com o filete da sugestão.
-            .when(beta, |el| el.rounded(px(16.)).pl(px(19.)).pr(px(10.)))
-            .when(classic, |el| el.rounded(px(17.)).pl(px(12.)).pr(px(14.)))
+            .when(in_conversation, |el| el.rounded(px(17.)).pl(px(12.)).pr(px(14.)))
             .when(narrow, |el| el.px(px(if tight { 5. } else { 10. })))
             .when(central, |el| el.gap(px(4.)).pt(px(6.)).pb(px(6.)))
-            .when(beta && !central && !new_chat, |el| el.gap(px(14.)).pt(px(14.)).pb(px(12.)))
-            .when(classic && !narrow, |el| el.gap(px(16.)).pt(px(11.)).pb(px(13.)))
-            .when(classic && !narrow && !small_window(), |el| el.min_h(px(110.)).justify_between())
+            .when(beta && narrow && !central && !new_chat, |el| el.gap(px(14.)).pt(px(14.)).pb(px(12.)))
+            .when(in_conversation && !narrow, |el| el.gap(px(16.)).pt(px(11.)).pb(px(13.)))
+            .when(in_conversation && !narrow && !small_window(), |el| el.min_h(px(110.)).justify_between())
             .when(small_window() && !central && !new_chat, |el| el.gap(px(4.)).pt(px(8.)).pb(px(6.)))
             .children(owner_ask)
             .children(refs_tray)
@@ -8966,10 +8940,10 @@ impl Hangar {
             .children(draft_hint)
             .children(dictation_strip)
             .child(controls);
-        let landing = self.new_chat_screen();
-        let inset = if central { 0. } else if landing { 36. } else if beta || classic { column.inset } else { 12. };
+        let landing = !in_conversation;
+        let inset = if central { 0. } else if landing { 36. } else { column.inset };
         let frame = if central { div().w_full() } else if landing { div().w_full().max_w(px(column_width())) } else { column_box() };
-        let panel = chrome::glass_panel(card, px(if classic { 17. } else if beta { 16. } else { 18. }));
+        let panel = chrome::glass_panel(card, px(if in_conversation { 17. } else { 18. }));
         // Na Central, os pontinhos da borda acendem a partir do logo conforme o texto cresce.
         let panel = if central {
             div().relative().child(panel).children(self.central_composer_glow(central_chars, focused)).into_any_element()
@@ -9492,8 +9466,7 @@ fn render_history_skeleton() -> Div {
 
 /// Bolha do usuário, na conversa, no subagente e na miniatura das novidades.
 pub(crate) fn user_bubble(content: impl IntoElement) -> Div {
-    div().max_w(relative(0.78)).px(px(14.)).py(px(10.)).rounded(px(18.)).bg(theme::user_bubble())
-        .when(theme::classic(), |el| el.px(px(18.)).py(px(14.)).rounded_br(px(5.)))
+    div().max_w(relative(0.78)).px(px(18.)).py(px(14.)).rounded(px(18.)).rounded_br(px(5.)).bg(theme::user_bubble())
         .child(content)
 }
 
@@ -9886,8 +9859,6 @@ impl Hangar {
         conversations.hash(&mut h);
         // As faixas, as peças e as opções de cada vista.
         crate::row_layout::generation().hash(&mut h);
-        let classic = theme::classic();
-        classic.hash(&mut h);
         sidebar_width_px.hash(&mut h);
         small_window().hash(&mut h);
         match item {
@@ -9915,11 +9886,9 @@ impl Hangar {
                 selected.hash(&mut h);
                 show_server.hash(&mut h);
                 machine_label.hash(&mut h);
-                if classic {
-                    seal.as_ref().map(|(label, _)| label).hash(&mut h);
-                    self.subagents_of(&target, session).0.hash(&mut h);
-                    self.work_review_badge(server_key, &session.name).map(|(label, _)| label).hash(&mut h);
-                } else { seal.is_some().hash(&mut h); }
+                seal.as_ref().map(|(label, _)| label).hash(&mut h);
+                self.subagents_of(&target, session).0.hash(&mut h);
+                self.work_review_badge(server_key, &session.name).map(|(label, _)| label).hash(&mut h);
                 std::mem::discriminant(place).hash(&mut h);
                 self.sidebar.moving.contains_key(&target).hash(&mut h);
                 self.sidebar.renaming.contains(&target).hash(&mut h);
@@ -10453,9 +10422,9 @@ impl Hangar {
         });
         div().w_full().min_h_0().flex().flex_col().when(!fit_content, |el| el.h_full())
             .child(div().h(px(44.)).flex_shrink_0().px(px(14.)).flex().items_center().gap_2()
-                .when(theme::classic(), |el| el.border_b_1().border_color(theme::border()))
+                .border_b_1().border_color(theme::border())
                 .child(self.render_health_icon(36., self.rail_progress().is_none_or(|p| p < 0.5), cx))
-                .child(div().flex_1().text_base().font_weight(FontWeight::SEMIBOLD).when(theme::classic(), |el| el.text_size(px(17.))).child(tr("brand")))
+                .child(div().flex_1().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).child(tr("brand")))
                 .children(self.render_hangar_chip(hangar_live::Chip::Label, cx))
                 .when(conversations && searchable, |el| el.child(chrome::icon_button("sidebar-search", IconName::Search, tr("sidebar_filter"), cx).flex_shrink_0()
                     .selected(search_open).on_click(cx.listener(move |this, _, window, cx| this.toggle_list_search(!search_open, window, cx)))))
@@ -10497,10 +10466,10 @@ impl Hangar {
                 .when(conversations, |el| el.mt(px(2.)).pr(px(2.)).text_size(px(12.5)).text_color(theme::muted()))
                 .when(!conversations, |el| el.mt(px(4.)).mb(px(8.)).font_weight(FontWeight::MEDIUM)
                     .child(chrome::small_icon(IconName::Server, 16., theme::muted())))
-                .child(div().min_w_0().truncate().when(theme::classic(), |el| el.text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()))
+                .child(div().min_w_0().truncate().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text())
                     .child(tr("sidebar_all_sessions")))
-                .child(div().flex_shrink_0().mr_auto().font_family(theme::MONO).text_size(px(11.)).text_color(theme::faint())
-                    .when(theme::classic(), |el| el.text_size(px(12.)).text_color(theme::muted())).child(total.to_string()))
+                .child(div().flex_shrink_0().mr_auto().font_family(theme::MONO).text_size(px(12.)).text_color(theme::muted())
+                    .child(total.to_string()))
                 .children(fold)
                 .child(self.render_group_picker(cx))
                 .child(self.row_editor_button("sidebar-row-layout", cx)))
@@ -10519,8 +10488,7 @@ impl Hangar {
                     .child(self.new_session_button(false, cx)))
                 .child(self.fold_button("sidebar-fold", cx)))
             // A engrenagem mora na barra do app, acima de tudo; o rodapé fica com a conexão.
-            .child(div().h(px(48.)).flex_shrink_0().px(px(8.)).flex().items_center().gap_1().border_t_1().border_color(theme::border())
-                .when(theme::classic(), |el| el.h(px(44.)).px(px(14.)))
+            .child(div().h(px(44.)).flex_shrink_0().px(px(14.)).flex().items_center().gap_1().border_t_1().border_color(theme::border())
                 .child(Button::new("connection").ghost().flex_1().min_w_0().h(px(32.)).px(px(6.))
                     .tooltip(tr("connection_tip")).accessibility_label(tr("connection"))
                     .child(div().w_full().min_w_0().flex().items_center().gap_2()
@@ -10752,8 +10720,8 @@ impl Hangar {
             None => {
                 let shown = trim.map_or_else(|| name.clone(), |t| t.name(&name).to_owned());
                 row_pieces::name_box(&shown).when(untracked, |el| el.opacity(0.45))
-                    .child(list_session_name(shown, compact && !asking)
-                        .when(classic && selected, |el| el.font_weight(FontWeight::SEMIBOLD).text_color(theme::accent_text())))
+                    .child(list_session_name(shown).when(selected, |el| el.font_weight(FontWeight::SEMIBOLD))
+                        .when(classic && selected, |el| el.text_color(theme::accent_text())))
                     .when(untracked, |el| el.child(badge(tr("untracked_badge"), theme::faint()))).into_any_element()
             }
         };
@@ -10912,8 +10880,7 @@ impl Hangar {
         // As mesmas notas do leitor de tela: a compacta e as peças ocultas não as mostram na linha.
         let folder_tip = conversations.then(|| spoken.join(" · "));
         let spoken = self.session_number_label(&target, spoken.join(" · "));
-        session_row_frame(SharedString::from(row_id), selected).items_start().pl(px(12.))
-            .when(classic, |el| el.pl(px(7.)).pr(px(9.)).rounded(px(8.)))
+        session_row_frame(SharedString::from(row_id), selected).items_start().pl(px(7.)).pr(px(9.)).rounded(px(8.))
             .when(selected, |el| el.bg(selection))
             .when_some(waiting_fill, |el, fill| el.bg(if selected { selection.blend(fill) } else { fill }))
             .when(classic && selected, |el| el.child(div().absolute().inset_0().rounded(px(8.)).border_1().border_color(theme::accent_text().alpha(0.29))))
@@ -11053,10 +11020,8 @@ pub(crate) fn session_row_name(name: String) -> Div {
     div().min_w_0().truncate().text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::MEDIUM).child(name)
 }
 
-pub(crate) fn list_session_name(name: String, compact: bool) -> Div {
-    let light = compact || theme::classic();
-    session_row_name(name).text_color(theme::text()).text_size(px(if light { 14.5 } else { 15. }))
-        .when(!light, |el| el.font_weight(FontWeight::SEMIBOLD))
+pub(crate) fn list_session_name(name: String) -> Div {
+    session_row_name(name).text_color(theme::text()).text_size(px(14.5))
 }
 
 /// A marca no centro do espaço do anel de contexto, que fica reservado mesmo sem porcentagem.
@@ -11066,7 +11031,7 @@ fn ring_seat(mark: AnyElement, side: f32) -> AnyElement {
 
 /// O Resumo como a lista o desenha.
 pub(crate) fn session_row_summary(text: String, color: Hsla, lines: usize) -> Div {
-    div().min_w_0().text_size(px(if theme::classic() { 13. } else { 12.5 })).line_height(px(18.)).text_color(color)
+    div().min_w_0().text_size(px(13.)).line_height(px(18.)).text_color(color)
         .map(|el| if lines == 2 { el.flex_1().whitespace_normal().line_clamp(2) } else { el.truncate() }).child(text)
 }
 
@@ -11085,8 +11050,8 @@ fn sidebar_line(slot: crate::row_layout::Slot, menu_room: bool) -> Div {
     let line = div().min_w_0().overflow_hidden().whitespace_nowrap().flex().items_center()
         .text_color(if classic { theme::muted() } else { theme::faint() }).when(menu_room, |el| el.pr(px(22.)));
     match slot {
-        Slot::Line2 | Slot::Line3 | Slot::Line4 | Slot::Line5 => line.gap(px(if classic { 8. } else { 10. }))
-            .min_h(px(18.)).text_size(px(if classic { 12.25 } else { 12.5 })).line_height(px(18.)),
+        Slot::Line2 | Slot::Line3 | Slot::Line4 | Slot::Line5 => line.gap(px(8.))
+            .min_h(px(18.)).text_size(px(12.25)).line_height(px(18.)),
         // A altura da marca do agente, para o nome ficar no meio dela.
         _ => line.gap(px(7.)).min_h(px(20.)).text_size(px(12.)).line_height(px(20.)),
     }
@@ -11956,22 +11921,16 @@ impl Hangar {
         if !self.connection_dialog && session.takes_messages() { self.composer.update(cx, |input, cx| input.focus(window, cx)); }
     }
 
-    fn history_in_header(&self, window: &Window) -> bool {
-        !theme::classic() && appearance::conversation_beta() && !self.in_tab_preview && !self.row_ids.is_empty()
-            && self.selected.as_ref().is_some_and(|s| !sidebar::fallen(s))
-            && self.task_list_width(window) >= 1000.
-    }
-
     fn history_controls(&self, cx: &Context<Self>) -> Div {
         let rule = || div().flex_1().min_w_0().h(px(1.)).bg(theme::border());
         div().flex().items_center().gap(px(8.)).min_w_0()
-            .when(theme::classic(), |el| el.child(rule()))
-            .when(self.has_older, |el| el.child(older_button("older", self.loading || self.replace_on_history, cx)
+            .child(rule())
+            .when(self.has_older, |el| el.child(older_button("older", self.loading || self.replace_on_history)
                 .on_click(cx.listener(|this, _, _, cx| this.load_older(cx)))))
             .when(self.has_older, |el| el.child(div().min_w_0().truncate().text_xs().text_color(theme::muted())
                 .child(format!("{} {}", tr("history_window"), self.history_limit))))
             .when(self.loading, |el| el.child(div().text_sm().text_color(theme::muted()).child(tr("loading"))))
-            .when(theme::classic(), |el| el.child(rule()))
+            .child(rule())
     }
 
     /// Entre o cabeçalho e a faixa de baixo: o cartão de antes da conversa, a lista ou o aviso de vazio.
@@ -12016,7 +11975,7 @@ impl Hangar {
             } else {
                 if self.row_ids.is_empty() && self.loading {
                     content = content.child(render_history_skeleton());
-                } else if (self.has_older || self.loading) && !self.history_in_header(window) {
+                } else if self.has_older || self.loading {
                     let history = self.history_controls(cx).py_2();
                     content = content.child(if appearance::conversation_beta() { self.chat_column(window).band(history).flex_shrink_0() }
                         else { in_column(history) });
@@ -14397,12 +14356,8 @@ mod tests {
 
     #[test]
     fn conversation_text_keeps_the_old_sizes_before_the_themes() {
-        use crate::appearance::{Appearance, Palette, with_test_appearance};
+        use crate::appearance::{Appearance, with_test_appearance};
         let new = Appearance::default();
-        with_test_appearance(Appearance { palette: Palette::Neutral, ..new }, || {
-            assert_eq!(super::conversation_metrics(false), (13., 1.62));
-            assert_eq!(super::conversation_metrics(true), (13., 1.5));
-        });
         with_test_appearance(Appearance { before_themes: true, ..new }, || {
             assert_eq!(super::conversation_metrics(false), (17., 1.7));
             assert_eq!(super::conversation_metrics(true), (16., 1.55));
@@ -14410,20 +14365,20 @@ mod tests {
     }
 
     #[test]
-    fn classic_conversation_scales_the_answer_and_bubble_in_both_modes() {
+    fn conversation_uses_the_same_hierarchy_at_each_themes_own_scale() {
         use crate::appearance::{Appearance, with_test_appearance};
-        for conversation_beta in [false, true] {
-            let look = Appearance { conversation_beta, ..Default::default() };
-            with_test_appearance(look, || {
-                assert_eq!(super::scaled_metrics(false).0, 16.5);
-                assert_eq!(super::scaled_metrics(true).0, 15.5);
-                assert!((super::conversation_line(false) - 26.).abs() < 0.001);
-                assert!((super::conversation_line(true) - 23.).abs() < 0.001);
-            });
-            with_test_appearance(Appearance { text_size: 120, line_height: 110, ..look }, || {
-                assert!((super::conversation_line(false) - 34.32).abs() < 0.001);
-                assert!((super::conversation_line(true) - 30.36).abs() < 0.001);
-            });
+        for theme in hangar_themes::builtin::all() {
+            let look = crate::themes::applied(theme, Appearance::default());
+            let size = look.text_size as f32 / 100.;
+            let scale = size * look.line_height as f32 / 100.;
+            for conversation_beta in [false, true] {
+                with_test_appearance(Appearance { conversation_beta, ..look }, || {
+                    assert!((super::scaled_metrics(false).0 - 16.5 * size).abs() < 0.001, "{}", theme.id);
+                    assert!((super::scaled_metrics(true).0 - 15.5 * size).abs() < 0.001, "{}", theme.id);
+                    assert!((super::conversation_line(false) - 26. * scale).abs() < 0.001, "{}", theme.id);
+                    assert!((super::conversation_line(true) - 23. * scale).abs() < 0.001, "{}", theme.id);
+                });
+            }
         }
     }
 

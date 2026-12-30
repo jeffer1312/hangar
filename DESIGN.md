@@ -2,6 +2,14 @@
 
 Escopo: o app do computador (`desktop-native/`) e o do celular (`mobile/`).
 
+## Organização da tela
+
+Cada componente organiza o conteúdo de acordo com o espaço disponível e as opções em uso.
+Por exemplo, uma barra lateral separa o nome da sessão dos indicadores em qualquer tema que a exiba.
+Um tema que usa abas inferiores conserva as abas nessa posição. O painel de contexto, o rodapé
+da conversa e as perguntas seguem a mesma hierarquia onde aparecerem, com as cores, fontes e
+escala do tema e das preferências da pessoa.
+
 ## Clássico
 
 No computador, [classic.json](crates/hangar-themes/builtin/classic.json) define as cores e

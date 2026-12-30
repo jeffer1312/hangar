@@ -452,6 +452,20 @@ mod tests {
     }
 
     #[test]
+    fn switching_from_claude_to_claro_restores_the_session_sidebar() {
+        use crate::appearance::Navigation;
+        let base = Appearance { sidebar_width: Some(320.), ..Default::default() };
+        let claude = applied(builtin::get("claude").unwrap(), base);
+        assert_eq!(claude.navigation, Navigation::BottomTabs);
+        let claro = applied(builtin::get("claro").unwrap(), claude);
+        assert_eq!(claro.navigation, Navigation::Sidebar);
+        assert_eq!(claro.full_sidebar_width(), 320.);
+        let back = applied(builtin::get("claude").unwrap(), claro);
+        assert_eq!(back.navigation, Navigation::BottomTabs);
+        assert_eq!(back.full_sidebar_width(), 0.);
+    }
+
+    #[test]
     fn without_a_snapshot_only_a_theme_setting_marks_the_theme_as_customized() {
         let tokyo = applied(builtin::get("tokyo-night").unwrap(), Appearance::default());
         assert_eq!(active_id(&tokyo), "tokyo-night");

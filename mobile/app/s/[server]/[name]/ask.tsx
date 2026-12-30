@@ -7,6 +7,7 @@ import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { chatStore } from '../../../../src/stores/chat';
 import { useServers } from '../../../../src/stores/servers';
 import { AskStepper } from '../../../../src/features/ask/AskStepper';
+import { useAskColor } from '../../../../src/ui/AskFill';
 import { askDraftScope } from '../../../../src/features/ask/askDraft';
 import { NightAskCountdown } from '../../../../src/features/night/NightAskCountdown';
 import { answerQuestions, skipQuestion } from '@hangar/core';
@@ -22,6 +23,8 @@ const askKey = (payload: AskQuestionPayload) => JSON.stringify([
 
 export default function AskSheet() {
   const { theme } = useUnistyles();
+  const askColor = useAskColor();
+  const amber = askColor === theme.tokens.status.warning;
   const router = useRouter();
   const navigation = useNavigation<NativeStackNavigationProp<Record<string, object | undefined>>>();
   const headingRef = useRef<Text>(null);
@@ -176,27 +179,21 @@ export default function AskSheet() {
     }
   };
 
-  const classic = theme.palette === 'classic';
-  const heading = (
-    <Text ref={headingRef} accessible accessibilityRole="header" style={classic ? styles.statusTitle : styles.heading}>
-      {m.board_precisa_de_voce()}
-    </Text>
-  );
   return (
     <KeyboardAvoidingView behavior="padding" automaticOffset style={styles.root}>
       <View style={styles.inner} accessibilityViewIsModal onAccessibilityEscape={() => { if (router.canGoBack()) router.back(); }}>
-        {classic ? (
-          <View collapsable={false} style={styles.status}>
-            <View style={styles.symbol} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-              <Text style={styles.questionMark}>?</Text>
-            </View>
-            {heading}
-            <View style={styles.wait}>
-              <View style={styles.dot} />
-              <Text style={styles.waitLabel}>{m.estado_aguardando()}</Text>
-            </View>
+        <View collapsable={false} style={styles.status}>
+          <View style={[styles.symbol, amber && { backgroundColor: theme.tokens.pill.input.bg }]} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+            <Text style={[styles.questionMark, amber && { color: askColor }]}>?</Text>
           </View>
-        ) : heading}
+          <Text ref={headingRef} accessible accessibilityRole="header" style={styles.statusTitle}>
+            {m.board_precisa_de_voce()}
+          </Text>
+          <View style={styles.wait}>
+            <View style={styles.dot} />
+            <Text style={styles.waitLabel}>{m.estado_aguardando()}</Text>
+          </View>
+        </View>
         <NightAskCountdown serverId={serverId} name={sessionName} style={styles.night} />
         <AskStepper key={request.generation} scope={askDraftScope(serverId, sessionName)} payload={payload} onSubmit={handleSubmit} onClose={handleCancel}
           sessionName={sessionName} serverId={serverId} />
@@ -217,13 +214,6 @@ const styles = StyleSheet.create((theme) => ({
   },
   inner: {
     flex: 1,
-  },
-  heading: {
-    color: theme.tokens.text.primary,
-    fontSize: theme.base.text.base,
-    fontWeight: theme.base.weight.semibold,
-    paddingHorizontal: theme.base.space[4],
-    paddingTop: theme.base.space[2],
   },
   status: {
     flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: theme.base.space[2],

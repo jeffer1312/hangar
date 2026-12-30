@@ -81,7 +81,12 @@ pub fn set_backdrop_ready(ready: bool) { BACKDROP_READY.store(ready, Ordering::R
 pub fn set_system_dark(dark: bool) { SYSTEM_DARK.store(dark, Ordering::Relaxed); }
 
 /// Paleta do papel de parede já traduzida; `None` volta a desenhar como Automático.
-pub fn set_desktop(colors: Option<Colors>) { *DESKTOP.write().unwrap_or_else(|e| e.into_inner()) = colors; }
+pub fn set_desktop(colors: Option<Colors>) -> bool {
+    let mut current = DESKTOP.write().unwrap_or_else(|e| e.into_inner());
+    if *current == colors { return false; }
+    *current = colors;
+    true
+}
 
 fn desktop() -> Option<Colors> { *DESKTOP.read().unwrap_or_else(|e| e.into_inner()) }
 
@@ -149,10 +154,7 @@ fn build_look(theme: &ThemeFile, dark: bool, swatch: Option<u32>, system: Option
     let on_accent = match &palette.on_accent {
         Some(on) if accent == base_accent => solid(on),
         // No meio da escala até o quase preto pode perder contraste. A amostra da pessoa não muda.
-        _ if classic => {
-            let ink = readable_on(accent);
-            if contrast(ink, accent) >= 4.5 { ink } else { 0 }
-        }
+        _ if classic => readable_ink(accent),
         on if legacy => if luminance(accent) > 0.45 { 0x1a1718 } else { on.as_ref().map_or(0xffffff, solid) },
         _ => readable_on(accent),
     };
@@ -916,6 +918,18 @@ pub fn on_accent() -> Hsla {
     if let Some(c) = desktop_active() { return rgb(if luminance(c.accent) > 0.45 { 0x1a1718 } else { c.on_accent }).into(); }
     rgb(look().colors.on_accent).into()
 }
+
+fn readable_ink(fill: u32) -> u32 {
+    let ink = hangar_themes::color::on_accent(fill);
+    if contrast(ink, fill) >= 4.5 { ink } else { 0 }
+}
+
+/// A letra escolhida deve continuar legível sobre o destaque do tema, inclusive durante o clique.
+pub fn letter_ink(fill: Hsla) -> Hsla {
+    let ink = on_accent();
+    let back = hsla_to_rgba(fill) >> 8;
+    if contrast(hsla_to_rgba(ink) >> 8, back) >= 4.5 { ink } else { rgb(readable_ink(back)).into() }
+}
 /// Controles que mantêm o branco original fora do Clássico.
 pub fn on_accent_or_white() -> Hsla { if classic() { on_accent() } else { on_press() } }
 pub fn limited() -> Hsla { rgb(if colors().dark { 0xc98cff } else { 0x8a45c7 }).into() }
@@ -994,14 +1008,14 @@ pub fn from_desktop(dark: bool, token: impl Fn(&str) -> Option<u32>) -> Option<C
 /// linguagem no código. Os dois últimos são campos da cópia do gpui-base que nenhuma outra tela liga.
 /// Guardado pelo que ele lê (idioma do rótulo e cores do tema): cada linha da conversa pede o estilo a cada quadro.
 pub fn conversation_markdown(cx: &App) -> gpui_kit::base::TextViewStyle {
-    type Key = (bool, bool, [Hsla; 8], Pixels, u16, u8, bool, bool);
+    type Key = (bool, bool, [Hsla; 9], Pixels, u16, u8, bool);
     thread_local! { static CACHED: std::cell::RefCell<Option<(Key, gpui_kit::base::TextViewStyle)>> = const { std::cell::RefCell::new(None) }; }
     let kit = Theme::global(cx);
     let radius = kit.semantic_tokens().radius.md;
     let a = appearance::get();
     let key: Key = (crate::i18n::english(), kit.is_dark(),
-        [kit.foreground, kit.muted_foreground, kit.link, kit.selection, elevated(), border(), inline_code().0, inline_code().1], radius,
-        a.text_size, a.ui_text_offset, before_themes(), classic());
+        [kit.foreground, kit.muted_foreground, kit.link, kit.selection, elevated(), border(), inline_code().0, inline_code().1, accent_text()], radius,
+        a.text_size, a.ui_text_offset, before_themes());
     CACHED.with_borrow_mut(|cached| match cached {
         Some((hit, style)) if *hit == key => style.clone(),
         _ => {
@@ -1044,8 +1058,7 @@ fn build_conversation_markdown(kit: &Theme, radius: Pixels) -> gpui_kit::base::T
         .with_list_style(StyleRefinement::default().w(px(26.)).pr(px(6.)).text_color(accent_text()))
         .with_code_language_band(Some(crate::i18n::tr_web("comum_codigo", &Default::default()).unwrap_or_default().into()));
     // Antes dos temas o código na linha herdava o tamanho do parágrafo.
-    let inline = if classic() { 13. } else { 12.2 };
-    if before { style } else { style.with_inline_code_style(StyleRefinement::default().text_size(px(inline * appearance::get().text_size as f32 / 100.))) }
+    if before { style } else { style.with_inline_code_style(StyleRefinement::default().text_size(px(13. * appearance::get().text_size as f32 / 100.))) }
 }
 
 /// Tamanho base do leitor de documentos (o 100% do A−/A+), o do preview de Markdown do VS Code.

@@ -153,7 +153,6 @@ export const AssistantBubble = memo(function AssistantBubble({
     return drawsLocal ? hideAttachmentPaths(d, paths) : d;
   }, [text, drawsLocal, paths]);
   const inConversation = !!sessionName;
-  const classic = inConversation && theme.palette === 'classic';
   const md = useMemo(() => mkMarkdownStyle(theme, inConversation), [theme, inConversation]);
   // Anexos: mídia/pdf/html citados por caminho (precisam da sessão) + mídia remota por URL, que o web desenha igual.
   const remote = useMemo(() => parseMediaUrls(text), [text]);
@@ -168,7 +167,7 @@ export const AssistantBubble = memo(function AssistantBubble({
   // diagrama vira imagem entre dois trechos de texto. Esta bolha já é a resposta pronta (a do
   // streaming é a PreviewBubble), então nenhum diagrama é pedido pela metade.
   const parts = useMemo((): Part[] => {
-    const highlight = classic && display.includes('?') && !hasMarkdownDefinitions(display);
+    const highlight = inConversation && display.includes('?') && !hasMarkdownDefinitions(display);
     if (!lettered && !highlight) return splitMermaidBlocks(display);
     // Só os cortes decidem onde há botões. No histórico, o Markdown fica inteiro até um destaque seguro.
     const out: Part[] = [];
@@ -187,7 +186,7 @@ export const AssistantBubble = memo(function AssistantBubble({
     const tail = display.slice(pending).trimEnd();
     if (tail.trim()) out.push(...splitMermaidBlocks(tail, pending));
     return out;
-  }, [display, classic, lettered]);
+  }, [display, inConversation, lettered]);
   const firstQuestion = parts.findIndex((p) => 'question' in p);
   const picksKey = lettered && serverId && sessionName ? letteredRoute(serverId, sessionName) : null;
   const picks = useLetteredPicks((s) => {
@@ -361,7 +360,7 @@ function LetteredMarkdown({ layout, md, render }: {
     fontWeight: base.weight.semibold, color: tokens.text.secondary,
   };
   const letter = { ...md, paragraph: label };
-  const marked = { ...md, paragraph: { ...label, color: accentText } };
+  const marked = { ...md, paragraph: { ...label, color: theme.palette === 'neutral' ? tokens.text.primary : accentText } };
   return <View style={styles.question}>
     {render(layout.prompt, prompt)}
     {layout.options.map((option) => (
