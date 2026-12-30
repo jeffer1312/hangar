@@ -267,7 +267,7 @@ pub(super) struct Assistant {
     /// O estado da página Configurações › Assistente.
     page: page::PageUi,
     /// Cartão novo chegou: o número dele (a animação do botão recomeça a cada um) e quando.
-    ping: Option<(u64, Instant)>,
+    pub(super) ping: Option<(u64, Instant)>,
     /// Cartões citados abertos por inteiro embaixo do link, pela mensagem e posição.
     cited_open: HashSet<String>,
     /// Atraso da entrada de cada mensagem (ms): as que chegam juntas entram uma de cada vez.
@@ -580,8 +580,11 @@ impl Hangar {
             .is_some_and(|level| level >= CARDS_INBOX_API)
     }
 
+    /// O que ele achou está na tela: na página dele ou na do próprio, com os dois ligados.
+    fn assistant_in_sight(&self, cx: &App) -> bool { self.assistant.open || self.own_assistant_shows_hangar(cx) }
+
     /// Marca os cartões e as pendências do Assistente como vistos no servidor (sincroniza o badge entre desktop e celular).
-    fn mark_assistant_seen(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn mark_assistant_seen(&mut self, cx: &mut Context<Self>) {
         let Some(owner) = self.assistant.owner.clone() else { return };
         let Some(machine) = self.assistant_owner() else { return };
         if std::env::var_os("HANGAR_NATIVE_PREVIEW").is_some() { return; }
@@ -615,7 +618,7 @@ impl Hangar {
                             cx.notify();
                         }
                         let recoverable = error.status.is_none_or(|status| status >= 500 || status == 408 || status == 429);
-                        if recoverable && this.assistant.open && !this.assistant.seen_retry_armed {
+                        if recoverable && this.assistant_in_sight(cx) && !this.assistant.seen_retry_armed {
                             this.assistant.seen_retry_armed = true;
                             run_no_window(
                                 &this.runtime,
@@ -626,7 +629,7 @@ impl Hangar {
                                 cx,
                                 move |this: &mut Self, _result, cx| {
                                     this.assistant.seen_retry_armed = false;
-                                    if this.assistant.open && this.assistant.owner.as_deref() == Some(owner.as_str())
+                                    if this.assistant_in_sight(cx) && this.assistant.owner.as_deref() == Some(owner.as_str())
                                         && this.assistant_unseen_cards() > 0
                                     {
                                         this.mark_assistant_seen(cx);
@@ -674,7 +677,7 @@ impl Hangar {
             running_changed = true;
         }
         self.sync_assistant_pendings(cx);
-        if is_owner && self.assistant.open && event.unseen_cards.is_some_and(|n| n > 0) {
+        if is_owner && self.assistant_in_sight(cx) && event.unseen_cards.is_some_and(|n| n > 0) {
             self.mark_assistant_seen(cx);
         }
         if self.assistant.open && self.assistant.cards_inbox.open && is_owner && (list_moved || event.messages_changed) && !self.inbox_sending() { self.reload_inbox(true, cx); }
@@ -849,9 +852,9 @@ impl Hangar {
             // A dona adotada já tem `settings.active()` (`enabled && beta`): mostra o Assistente sem esperar peers offline.
             self.assistant.beta = true;
         }
-        if self.assistant.owner.is_some() && self.assistant.open {
-            if read { self.load_assistant_messages(cx); }
-            self.mark_assistant_seen(cx);
+        if self.assistant.owner.is_some() {
+            if read && self.assistant.open { self.load_assistant_messages(cx); }
+            if self.assistant_in_sight(cx) { self.mark_assistant_seen(cx); }
         }
         cx.notify();
     }
@@ -1369,21 +1372,8 @@ impl Hangar {
 /// O botão ✦ Assistente da barra de cima com o que ainda não foi visto, sem o clique; a novidade desenha o mesmo. `ping` é o
 /// item novo (sequência, quando): a marca solta o pulso e o número pulsa.
 pub(crate) fn topbar_button(on: bool, count: usize, running: bool, ping: Option<(u64, Instant)>, online: bool, cx: &App) -> Button {
-    let label = match count {
-        0 => tr("assistant_title"),
-        1 => format!("{}, {}", tr("assistant_title"), tr_shared("assistant_unseen_one", &[])),
-        n => format!("{}, {}", tr("assistant_title"), tr_shared("assistant_unseen", &[("count", &n.to_string())])),
-    };
+    let label = unseen_label(tr("assistant_title"), count);
     let ink = if on { theme::accent_text() } else { theme::muted() };
-    let badge = div().min_w(px(16.)).h(px(16.)).px(px(4.)).rounded_full().bg(theme::accent())
-        .text_color(theme::on_accent()).text_size(px(10.5)).flex().items_center().justify_center().child(count.to_string());
-    // Item novo: o número pulsa duas vezes. A GPUI não escala `div`: cresce a pílula e a letra.
-    let badge = match ping.filter(|_| !cx.reduce_motion()) {
-        Some((seq, _)) => badge.with_animation(SharedString::from(format!("assistant-badge-{seq}")), Animation::new(motion::ASSISTANT_BADGE.duration()),
-            |el, t| { let bump = (t * std::f32::consts::TAU).sin().abs(); el.min_w(px(16. + 4. * bump)).h(px(16. + 4. * bump)).text_size(px(10.5 + 2. * bump)) })
-            .into_any_element(),
-        None => badge.into_any_element(),
-    };
     Button::new("topbar-assistant")
         .custom(ButtonCustomVariant::new(cx)
             .color(if on { theme::accent_dim() } else { transparent_black() })
@@ -1396,7 +1386,30 @@ pub(crate) fn topbar_button(on: bool, count: usize, running: bool, ping: Option<
             .child(AssistantMark::new("topbar-assistant-mark", 14., if running { MarkMode::Running } else { MarkMode::Still })
                 .colors(ink, ink).ping(ping.map(|(_, at)| at)))
             .child(tr("assistant_title"))
-            .when(count > 0, |el| el.child(badge)))
+            .children(unseen_badge(count, ping, cx)))
+}
+
+/// O nome do botão com o que ainda não foi visto, para o leitor de tela e a dica.
+pub(super) fn unseen_label(name: String, count: usize) -> String {
+    match count {
+        0 => name,
+        1 => format!("{name}, {}", tr_shared("assistant_unseen_one", &[])),
+        n => format!("{name}, {}", tr_shared("assistant_unseen", &[("count", &n.to_string())])),
+    }
+}
+
+/// O número do que ainda não foi visto; sem nada, nenhum.
+pub(super) fn unseen_badge(count: usize, ping: Option<(u64, Instant)>, cx: &App) -> Option<AnyElement> {
+    if count == 0 { return None; }
+    let badge = div().min_w(px(16.)).h(px(16.)).px(px(4.)).rounded_full().bg(theme::accent())
+        .text_color(theme::on_accent()).text_size(px(10.5)).flex().items_center().justify_center().child(count.to_string());
+    // Item novo: o número pulsa duas vezes. A GPUI não escala `div`: cresce a pílula e a letra.
+    Some(match ping.filter(|_| !cx.reduce_motion()) {
+        Some((seq, _)) => badge.with_animation(SharedString::from(format!("assistant-badge-{seq}")), Animation::new(motion::ASSISTANT_BADGE.duration()),
+            |el, t| { let bump = (t * std::f32::consts::TAU).sin().abs(); el.min_w(px(16. + 4. * bump)).h(px(16. + 4. * bump)).text_size(px(10.5 + 2. * bump)) })
+            .into_any_element(),
+        None => badge.into_any_element(),
+    })
 }
 
 impl Hangar {

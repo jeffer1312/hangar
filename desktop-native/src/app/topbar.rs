@@ -83,7 +83,7 @@ impl Pieces {
     }
 }
 
-fn text_width(text: &str) -> f32 { text.chars().count() as f32 * 7.2 }
+pub(super) fn text_width(text: &str) -> f32 { text.chars().count() as f32 * 7.2 }
 
 /// Item do menu "…": roda depois de o menu fechar, para o foco dele não tirar o que o item abriu.
 fn more_item(weak: &WeakEntity<Hangar>, icon: IconName, label: String, off: bool, act: fn(&mut Hangar, &mut Window, &mut Context<Hangar>)) -> PopupMenuItem {
@@ -257,7 +257,7 @@ impl Hangar {
         let update = updater.as_ref().map(|u| u.read(cx)).filter(|u| u.shows_button())
             .map(|u| u.idle_label().map_or(UPDATING, |label| 42. + text_width(&label)));
         let pieces = Pieces {
-            left: if tabs { 108. } else { 0. } + if central_on { 50. + text_width(&tr("central_title")) } else { 0. } + if assistant_on { 130. } else { 0. },
+            left: if tabs { 108. } else { 0. } + if central_on { 50. + text_width(&tr("central_title")) } else { 0. } + if own { self.own_assistant_button_width() } else if assistant_on { 130. } else { 0. },
             pills: usize::from(cleanup.is_some()) + usize::from(bench.is_some()),
             update,
             outdated: updater.as_ref().is_some_and(|u| u.read(cx).server_outdated()),

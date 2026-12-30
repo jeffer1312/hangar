@@ -138,8 +138,9 @@ fn store_icon(runtime: &tokio::runtime::Runtime, png: Option<Vec<u8>>) {
     });
 }
 
-/// O botão do assistente próprio na barra de cima, sem o clique; a novidade desenha o mesmo.
-pub(crate) fn topbar_button(on: bool, name: String, icon: Option<Arc<RenderImage>>, cx: &App) -> Button {
+/// O botão do assistente próprio na barra de cima, com o que o do Hangar achou e ainda não foi visto, sem o clique; a novidade desenha o mesmo.
+pub(crate) fn topbar_button(on: bool, name: String, icon: Option<Arc<RenderImage>>, unseen: usize, ping: Option<(u64, Instant)>, cx: &App) -> Button {
+    let label = super::assistant::unseen_label(name.clone(), unseen);
     let ink = if on { theme::accent_text() } else { theme::muted() };
     let icon = match icon {
         Some(icon) => img(icon).size(px(16.)).rounded(px(4.)).into_any_element(),
@@ -149,8 +150,9 @@ pub(crate) fn topbar_button(on: bool, name: String, icon: Option<Arc<RenderImage
         .custom(ButtonCustomVariant::new(cx).color(if on { theme::accent_dim() } else { transparent_black() }).foreground(ink).hover(theme::hover()).active(theme::hover()))
         .h(px(26.)).px(px(8.)).rounded(px(6.)).selected(on)
         .when(on, |el| el.bg(theme::accent_dim()).border_1().border_color(theme::accent().opacity(0.35)))
-        .accessibility_label(name.clone()).tooltip(name.clone())
-        .child(div().flex().items_center().gap(px(6.)).text_size(px(12.)).child(icon).child(div().max_w(px(160.)).truncate().child(name)))
+        .accessibility_label(label.clone()).tooltip(label)
+        .child(div().flex().items_center().gap(px(6.)).text_size(px(12.)).child(icon).child(div().max_w(px(160.)).truncate().child(name))
+            .children(super::assistant::unseen_badge(unseen, ping, cx)))
 }
 
 /// O aviso de que a faixa vem.
@@ -218,7 +220,10 @@ impl Hangar {
         match said {
             Said::Ready if strip => if self.own_assistant.strip == Strip::Opening { self.raise_strip(page, window, cx); },
             // Entrou pela aba: o login vale para a faixa, que tinha parado nele.
-            Said::Ready => if let Some(strip) = self.own_strip_page(window, cx) { strip.update(cx, |strip, cx| strip.revive(window, cx)); },
+            Said::Ready => {
+                if let Some(strip) = self.own_strip_page(window, cx) { strip.update(cx, |strip, cx| strip.revive(window, cx)); }
+                if self.own_assistant_shows_hangar(cx) { self.mark_assistant_seen(cx); }
+            }
             Said::Closed | Said::Escape if !strip => {}
             Said::Closed => if matches!(self.own_assistant.strip, Strip::Up | Strip::Leaving) { self.drop_strip(window, cx); },
             Said::Escape => self.leave_strip(window, cx),
@@ -382,6 +387,7 @@ impl Hangar {
         if self.own_assistant.tab.is_none() { self.own_assistant.tab = Some(self.own_page(site, window, cx)); }
         (self.own_assistant.open, self.own_assistant.selected) = (true, self.selected_key());
         if let Some((page, _)) = &self.own_assistant.tab { page.update(cx, |page, cx| { page.revive_failed(window, cx); window.focus(&page.focus, cx); }); }
+        if self.own_assistant_shows_hangar(cx) { self.mark_assistant_seen(cx); }
         self.redraw(panes::Area::Top, cx);
         cx.notify();
     }
@@ -440,6 +446,19 @@ impl Hangar {
         })
     }
 
+    /// A aba, carregada e à vista, mostra o que o Assistente do Hangar achou.
+    pub(super) fn own_assistant_shows_hangar(&self, cx: &App) -> bool {
+        self.own_assistant.open && !self.own_assistant_alone() && self.own_assistant.tab.as_ref().is_some_and(|(page, _)| page.read(cx).ready())
+    }
+
+    /// Só com os dois ligados: sozinho, o próprio avisa do jeito dele.
+    fn own_assistant_unseen(&self) -> usize { if self.own_assistant_alone() { 0 } else { self.assistant_unseen_cards() } }
+
+    /// A largura do botão dele, por alto, para a conta do que cabe na barra.
+    pub(super) fn own_assistant_button_width(&self) -> f32 {
+        38. + topbar::text_width(&self.own_assistant_name()).min(160.) + if self.own_assistant_unseen() > 0 { 22. } else { 0. }
+    }
+
     fn own_assistant_name(&self) -> String {
         let name = self.own_assistant.config.name.trim();
         if name.is_empty() { tr("assistant_title") } else { name.to_owned() }
@@ -447,7 +466,8 @@ impl Hangar {
 
     /// O botão da barra de cima, com o nome escolhido e o ícone da página.
     pub(super) fn render_own_assistant_button(&self, cx: &mut Context<Self>) -> AnyElement {
-        topbar_button(self.own_assistant.open, self.own_assistant_name(), self.own_assistant.icon.clone(), cx)
+        topbar_button(self.own_assistant.open, self.own_assistant_name(), self.own_assistant.icon.clone(),
+            self.own_assistant_unseen(), self.assistant.ping, cx)
             .on_click(cx.listener(|this, _, window, cx| this.toggle_own_assistant(window, cx)))
             .into_any_element()
     }
