@@ -639,7 +639,8 @@ fn owed(key: &str, when: &str, due: Option<&str>) -> Track {
 fn owed_waits_for_the_agreed_day_and_opens_when_it_passes() {
     let (_dir, store) = open();
     let (told, now) = ("2026-12-16T14:00:00Z", at("2026-12-16T15:00:00Z"));
-    let (kept, _) = store.track_pending(owed("owed:a", told, Some("2026-12-17")), now).unwrap();
+    let (kept, change) = store.track_pending(owed("owed:a", told, Some("2026-12-17")), now).unwrap();
+    assert_eq!(change, Change::Held);
     assert_eq!((kept.state, kept.snooze_until.as_deref()), (PendingState::Snoozed, Some("2026-12-18T03:00:00Z")), "vale o dia 17 inteiro, no fuso da máquina");
     assert_eq!(kept.owed.unwrap().due.as_deref(), Some("2026-12-17"));
     assert!(store.open_pendings(now).unwrap().is_empty());
@@ -668,6 +669,30 @@ fn owed_comes_back_after_the_charge_and_waits_again_for_a_new_day() {
 }
 
 #[test]
+fn owed_unsent_charge_dies_with_the_old_day_and_waits_when_ignored() {
+    let (_dir, store) = open();
+    let now = at("2026-12-18T12:00:00Z");
+    let charge = |key: &str| {
+        let card = store.add_message(MessageKind::Assistant, "", None, Some(reply()), now).unwrap().card.unwrap().id;
+        let (pending, _) = store.track_pending(Track { reply_card: Some(card.clone()), ..owed(key, "2026-12-16T14:00:00Z", Some("2026-12-17")) }, now).unwrap();
+        (pending.id, card)
+    };
+    let read = |id: &str, now| store.pendings(&[id.to_owned()], now).unwrap().pop().unwrap();
+
+    let (_, old) = charge("owed:a");
+    store.track_pending(owed("owed:a", "2026-12-18T11:00:00Z", Some("2026-12-22")), now).unwrap();
+    assert_eq!(store.card(&old).unwrap().state, CardState::Hidden, "a cobrança do prazo anterior não fica solta para enviar");
+
+    let (id, card) = charge("owed:b");
+    store.dismiss_card(&card, DismissReason::Later, Some("d1"), now).unwrap();
+    assert_eq!(read(&id, now).state, PendingState::Snoozed, "ignorada, não pede outra cobrança na rodada seguinte");
+    store.restore_card(&card, "d1", now).unwrap();
+    assert_eq!(read(&id, now).state, PendingState::Open, "o Desfazer a devolve");
+    store.dismiss_card(&card, DismissReason::Later, Some("d2"), now).unwrap();
+    assert_eq!(read(&id, at("2026-12-20T12:00:00Z")).state, PendingState::Open, "nada chegou em 2 dias");
+}
+
+#[test]
 fn owed_follows_its_own_switch() {
     let (_dir, store) = open();
     let now = at("2026-12-16T15:00:00Z");
@@ -676,6 +701,11 @@ fn owed_follows_its_own_switch() {
     assert_eq!(store.track_pending(owed("owed:b", "2026-12-16T14:00:00Z", None), now).unwrap_err().code, "assistant_pending_unwatched");
     let later = store.pendings(&[kept.id], at("2026-12-19T12:00:00Z")).unwrap().pop().unwrap();
     assert_eq!(later.state, PendingState::Resolved, "a guardada não abre depois de o dono desligar");
+    store.save_settings(Settings::default(), now).unwrap();
+    let (seen, _) = store.track_pending(owed("owed:d", "2026-12-10T14:00:00Z", None), now).unwrap();
+    store.save_settings(Settings { watch_owed: false, ..Settings::default() }, now).unwrap();
+    store.snooze_pending(&seen.id, at("2026-12-17T12:00:00Z"), now).unwrap();
+    assert_eq!(store.pendings(&[seen.id], at("2026-12-17T12:00:00Z")).unwrap()[0].state, PendingState::Open, "o adiamento do dono volta mesmo desligado");
     let nobody = Track { who: None, ..owed("owed:c", "2026-12-16T14:00:00Z", None) };
     assert_eq!(store.track_pending(nobody, now).unwrap_err().status, 400);
     assert!(Promise::new(Some("amanhã"), "2026-12-16T14:00:00Z", &chrono_tz::UTC).is_err());

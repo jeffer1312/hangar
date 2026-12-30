@@ -864,6 +864,12 @@ async fn assistant_routes_serve_and_change_pendings() {
     let (status, card) = scene.call(Method::POST, &format!("/api/assistant/cards/{reply_card}/edit"), Some(json!({"text": "Olho amanhã"}))).await;
     assert_eq!((status, &card["arguments"]["text"]), (200, &json!("Olho amanhã")), "{card}");
     assert_eq!(card["preview"], json!(format_arguments_preview(&draft("Olho amanhã"))));
+    let approve = format!("/api/assistant/cards/{reply_card}/approve");
+    let (status, body) = scene.call(Method::POST, &approve, Some(json!({"text": " "}))).await;
+    assert_eq!((status, code(&body)), (400, &json!("assistant_invalid")), "sem texto não sai: {body}");
+    assert_eq!(scene.card_state(&reply_card).await, "open");
+    let (status, card) = scene.call(Method::POST, &approve, Some(json!({"text": "Olho hoje"}))).await;
+    assert_eq!((status, &card["arguments"]["text"]), (200, &json!("Olho hoje")), "o texto mudado sai no mesmo pedido: {card}");
     let (status, body) = scene.call(Method::POST, &format!("/api/assistant/cards/{gone}/edit"), Some(json!({"text": "x"}))).await;
     assert_eq!((status, code(&body)), (409, &json!("assistant_card_stale")), "a ferramenta do cartão precisa existir: {body}");
     let (status, body) = scene.call(Method::POST, &format!("/api/assistant/cards/{task_card}/edit"), Some(json!({"text": "x"}))).await;

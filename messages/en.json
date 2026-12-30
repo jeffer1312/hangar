@@ -14561,6 +14561,7 @@
   "native_assistant_pending_task_title": "Do it in a session",
   "native_assistant_pending_dismiss": "Dismiss",
   "native_assistant_pending_remind": "Remind me tomorrow",
+  "native_assistant_owed_moved": "The message changed. Read it again before sending.",
   "native_assistant_pending_done": "Already handled",
   "native_assistant_pending_done_hint": "closes the pending item",
   "native_assistant_pending_later": "Not a priority",

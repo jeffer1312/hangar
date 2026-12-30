@@ -1410,8 +1410,7 @@ const writeCharge = (text: string) => act(async () => { chargeField()!.value = t
 const cardPosts = () => fetchMock.mock.calls.filter(([url, init]) => init?.method === 'POST' && String(url).includes('/api/assistant/cards/'))
   .map(([url, init]) => [new URL(String(url)).pathname.split('/').at(-1), init?.body ? JSON.parse(String(init.body)) : null]);
 
-it('Cobrar abre a mensagem num campo, e o texto mudado sai como edição e depois aprovação', async () => {
-  routes['POST /api/assistant/cards/k3/edit'] = (init) => json({ ...reply, arguments: { channel: 'D1', text: JSON.parse(String(init?.body)).text } });
+it('Cobrar abre a mensagem num campo, e o texto mudado sai junto da aprovação', async () => {
   routes['POST /api/assistant/cards/k3/approve'] = () => { waiting = waiting.filter((p) => p.id !== 'e1'); return json({ ...reply, state: 'sent' }); };
   await openInbox([owing('e1'), owing('e2', { reply_card: null })], [reply]);
   // Duas entregas da mesma pessoa contam uma; sem a cobrança das duas, a linha de apoio não a promete.
@@ -1436,13 +1435,16 @@ it('Cobrar abre a mensagem num campo, e o texto mudado sai como edição e depoi
   expect(chargeField()!.value).toBe('Ana, conseguiu ver?');
   await tap(send());
   await pass(5000);
-  await until(() => expect(cardPosts()).toEqual([['edit', { text: 'Ana, conseguiu ver?' }], ['approve', null]]));
+  await until(() => expect(cardPosts()).toEqual([['approve', { text: 'Ana, conseguiu ver?' }]]));
   await until(() => expect(host.textContent).not.toContain('Entrega e1'));
 });
 
-it('a cobrança sem mudança sai direto; a edição que falha não aprova, e o texto continua no campo', async () => {
-  routes['POST /api/assistant/cards/k3/edit'] = () => json({ detail: { code: 'boom', msg: 'x' } }, 400);
-  routes['POST /api/assistant/cards/k3/approve'] = () => { waiting = []; return json({ ...reply, state: 'sent' }); };
+it('a cobrança recusada continua no campo com o texto escrito; sem mudança, sai sem texto', async () => {
+  routes['POST /api/assistant/cards/k3/approve'] = (init) => {
+    if (init?.body) return json({ detail: { code: 'boom', msg: 'x' } }, 400);
+    waiting = [];
+    return json({ ...reply, state: 'sent' });
+  };
   await openInbox([owing('e1')], [reply]);
   expect(toggle(m.assistant_inbox_owed_one()).getAttribute('aria-label')).toContain(m.assistant_inbox_owed_hint());
   await tap(toggle(m.assistant_inbox_owed_one()));
@@ -1452,12 +1454,11 @@ it('a cobrança sem mudança sai direto; a edição que falha não aprova, e o t
   await tap(inSheet(`${m.assistant_inbox_send_one()} Entrega e1`));
   await pass(5000);
   await until(() => expect(host.querySelector('section [role="alert"]')?.textContent).toContain('boom'));
-  expect(cardPosts().map(([action]) => action)).toEqual(['edit']);
   expect(chargeField()!.value).toBe('Ana, conseguiu ver?');
   await writeCharge('Opa Ana');
   await tap(inSheet(`${m.assistant_inbox_send_one()} Entrega e1`));
   await pass(5000);
-  await until(() => expect(cardPosts().map(([action]) => action)).toEqual(['edit', 'approve']));
+  await until(() => expect(cardPosts()).toEqual([['approve', { text: 'Ana, conseguiu ver?' }], ['approve', null]]));
 });
 
 it('"Já veio" resolve a entrega, com Desfazer', async () => {

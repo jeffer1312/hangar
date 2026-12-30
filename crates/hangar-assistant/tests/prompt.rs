@@ -164,7 +164,7 @@ fn prompt_lists_the_tracked_pendings_and_the_owner_choices() {
     };
     let dismissed = Pending { id: "p2".into(), key: "slack:C9:9".into(), title: "Planilha do RH".into(), state: PendingState::Dismissed,
         ..pending.clone() };
-    let owed = Pending { id: "p3".into(), key: "owed:slack:C2:1".into(), state: PendingState::Snoozed, owed: Some(Owed { due: Some("2026-12-17".into()) }), ..pending.clone() };
+    let owed = Pending { id: "p3".into(), key: "owed:slack:C2:1".into(), state: PendingState::Snoozed, owed: Some(Owed { due: Some("2026-12-17".into()), held: true }), ..pending.clone() };
     let settings = Settings { watch_promised: false, watch_owed: false, pending_after_hours: 8, ignored: vec!["#alertas".into(), "news@x.com".into()],
         ..Settings::default() };
     let text = prompt(&Context { pendings: &[pending, owed], dismissed: &[dismissed], ..base_context(&settings) });

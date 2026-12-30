@@ -12,7 +12,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use chrono::Utc;
-use hangar_api::assistant::{AgentMessage, Card, CardBody, DoneAction, Filtered, FollowUpEvent, IntegrationLogo, Message, MessageKind, PendingAsk, PendingState, RoundCall,
+use hangar_api::assistant::{AgentMessage, Card, CardBody, DoneAction, Filtered, FollowUpEvent, IntegrationLogo, Message, MessageKind, PendingAsk, RoundCall,
     RoundTrigger};
 use hangar_assistant::zap::{NEWCOMER, ReplyRoute, ZAP_CALL_OWNER, ZAP_NOTIFY, ZAP_REPLY};
 use hangar_assistant::{
@@ -303,13 +303,13 @@ filtered: o que a rodada deixou de fora, com o motivo.", false,
                     "reason": {"type": "string", "enum": ["bot", "fyi", "dismissed", "other"]}}, "required": ["title", "reason"]}}}),
             &["text"]),
         tool("assistant_pending_track", "Registra uma pendência do dono pela key estável do assunto. Devolve pending_id, state e \
-change: new e reopened se avisam; updated e unchanged já foram avisadas. Dispensada nunca volta; resolvida ou adiada só volta com at \
+change: new e reopened se avisam; updated e unchanged já foram avisadas; held não se avisa. Dispensada nunca volta; resolvida ou adiada só volta com at \
 mais novo. session = a sessão que já trabalha no assunto (fica em andamento). urgent: true só no que não pode esperar o dono \
 abrir o app (o zap_call_owner liga por ela), nunca na rodada com mensagem de quem não é o dono; cada track diz de novo, e sem \
 ele a marca sai. ask: a sessão parada que espera a resposta do dono, question em uma linha e answers, as respostas prontas (uma \
 quando basta um sim, até 3 quando ele escolhe), escritas como o dono as mandaria, nunca comando de barra. stale: por que ela parece não precisar mais dele, \
 quando falta prova para fechar; sem ele a marca sai. kind=owed: o que outra pessoa ficou de entregar ao dono, com who = quem \
-prometeu e due = o dia combinado (AAAA-MM-DD; sem dia combinado, omita). Ainda no prazo volta state=snoozed: fica guardada, sem aviso, \
+prometeu e due = o dia combinado (AAAA-MM-DD; sem dia combinado, omita). Ainda no prazo volta change=held: fica guardada \
 e abre sozinha quando o prazo passa.", false,
             json!({"key": text, "kind": {"type": "string", "enum": ["waiting", "promised", "owed", "hangar"]}, "due": text, "source": text, "who": text,
                 "title": text, "why": text, "quote": text, "link": text, "at": text, "session": text, "reply_card": text,
@@ -667,8 +667,7 @@ impl Handler {
                 let (pending, change) = self
                     .in_round(round, move |store, _, writes| {
                         let tracked = store.track_pending(track, Utc::now())?;
-                        // A entrega guardada até o prazo ainda não é assunto do dono.
-                        writes.acted |= matches!(tracked.1, Change::New | Change::Reopened) && tracked.0.state != PendingState::Snoozed;
+                        writes.acted |= matches!(tracked.1, Change::New | Change::Reopened);
                         Ok(tracked)
                     })
                     .await?;

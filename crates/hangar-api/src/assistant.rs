@@ -191,10 +191,11 @@ pub struct Pending {
     /// campo, a lista entre as que esperam o dono em vez de recusar a lista inteira.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owed: Option<Owed>,
-    /// O cartão cujo "Já resolvi" a fechou: só o Desfazer dele a reabre, e um envio depois disso tira esse direito.
+    /// O cartão cujo "Já resolvi" a fechou, ou cujo Ignorar guardou a entrega (`owed`): só o Desfazer dele a reabre, e um
+    /// envio depois disso tira esse direito.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_by_card: Option<String>,
-    /// Como ela estava antes do "Já resolvi" de `resolved_by_card`: o Desfazer dele a devolve assim.
+    /// Como ela estava antes do descarte de `resolved_by_card`: o Desfazer dele a devolve assim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_from: Option<PendingBefore>,
     pub created_at: String,
@@ -207,6 +208,9 @@ pub struct Owed {
     /// O dia combinado (`AAAA-MM-DD`), quando a pessoa disse um.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due: Option<String>,
+    /// Guardada até o prazo passar: o dono ainda não a viu.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
 }
 
 /// Teto de `PendingAsk::answers`.

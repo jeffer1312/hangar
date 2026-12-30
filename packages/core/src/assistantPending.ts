@@ -3,6 +3,7 @@ import { errorText } from './errosApi';
 import type { ReviewTarget } from './reviews';
 import * as m from './paraglide/messages';
 import { intlLocale } from './i18n';
+import { measuredDaysAgo } from './transcriptionModels';
 
 /** O grupo da pendência no resumo: o tipo dela, ou o que ficaram de entregar ao dono. */
 export type AssistantPendingSection = AssistantPendingKind | 'owed';
@@ -18,19 +19,17 @@ export const citedAssistantPendings = (ids: readonly string[], known: Readonly<R
 export const groupAssistantPendings = (list: readonly AssistantPending[]) =>
   ASSISTANT_PENDING_SECTIONS.map((kind) => ({ kind, items: list.filter((p) => assistantPendingSection(p) === kind) })).filter((g) => g.items.length);
 
-const DAY_MS = 86_400_000;
-const localDay = (d: Date) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
 /** Desde quando a entrega está atrasada: "era para ontem" com dia combinado, "há 3 dias" sem ele. `null` com data ilegível. */
 export function assistantOwedWhen(p: Pick<AssistantPending, 'owed' | 'at'>, now = new Date()): string | null {
   const due = /^(\d{4})-(\d{2})-(\d{2})$/.exec(p.owed?.due ?? '');
   if (due) {
-    const day = Date.UTC(Number(due[1]), Number(due[2]) - 1, Number(due[3]));
-    if (localDay(now) - day === DAY_MS) return m.assistant_owed_due_yesterday();
-    return m.assistant_owed_due({ date: new Intl.DateTimeFormat(intlLocale(), { day: '2-digit', month: '2-digit', timeZone: 'UTC' }).format(day) });
+    const day = new Date(Number(due[1]), Number(due[2]) - 1, Number(due[3]));
+    if (measuredDaysAgo(day.getTime() / 1000, now.getTime()) === 1) return m.assistant_owed_due_yesterday();
+    return m.assistant_owed_due({ date: day.toLocaleDateString(intlLocale(), { day: '2-digit', month: '2-digit' }) });
   }
   const at = new Date(p.at);
   if (Number.isNaN(at.getTime())) return null;
-  const days = Math.max(1, Math.round((localDay(now) - localDay(at)) / DAY_MS));
+  const days = Math.max(1, measuredDaysAgo(at.getTime() / 1000, now.getTime()));
   return days === 1 ? m.assistant_owed_days_one() : m.assistant_owed_days_many({ count: days });
 }
 

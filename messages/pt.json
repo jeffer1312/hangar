@@ -14561,6 +14561,7 @@
   "native_assistant_pending_task_title": "Fazer numa sessão",
   "native_assistant_pending_dismiss": "Dispensar",
   "native_assistant_pending_remind": "Lembrar amanhã",
+  "native_assistant_owed_moved": "A mensagem mudou. Leia de novo antes de enviar.",
   "native_assistant_pending_done": "Já resolvi",
   "native_assistant_pending_done_hint": "fecha a pendência",
   "native_assistant_pending_later": "Não é prioridade",

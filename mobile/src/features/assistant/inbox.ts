@@ -1,7 +1,7 @@
 import { AppState } from 'react-native';
 import { create } from 'zustand';
 import {
-  answerAssistantPending, approveAssistantCard, assistantDraftText, assistantInboxErrorText, editAssistantCard, resolveAssistantPending,
+  answerAssistantPending, approveAssistantCard, assistantDraftText, assistantInboxErrorText, resolveAssistantPending,
   reviewActionErrorText, reviewActionForServer, snoozeAssistantPending,
   type AssistantCard, type AssistantPending, type ReviewTarget, type Server,
 } from '@hangar/core';
@@ -78,26 +78,21 @@ export const answerItem = (server: Server, pending: AssistantPending, text: stri
     },
   };
 };
-export const replyItem = (server: Server, pending: AssistantPending, cardId: string): InboxItem => ({
+export const replyItem = (server: Server, pending: AssistantPending, cardId: string, text?: string): InboxItem => ({
   pending, uncertain: m.assistant_send_uncertain(),
   run: async () => {
-    const card = await approveAssistantCard(server, cardId);
+    const card = await approveAssistantCard(server, cardId, text);
     return card.state === 'sent' ? null
       : card.state === 'uncertain' ? card.error ?? m.assistant_state_uncertain() : m.assistant_state_failed({ error: card.error ?? '' });
   },
 });
 /** A cobrança com o texto da tela; `text` nulo: o cartão não tem campo editável e sai como está. */
 export const chargeItem = (server: Server, pending: AssistantPending, card: Extract<AssistantCard, { type: 'action' }>, text: string | null): InboxItem => {
-  const send = replyItem(server, pending, card.id);
+  const changed = text !== null && text !== assistantDraftText(card)?.trim();
+  const send = replyItem(server, pending, card.id, changed ? text : undefined);
   return {
     ...send,
     run: async () => {
-      if (text !== null && text !== assistantDraftText(card)?.trim()) {
-        const { titulo } = card.arguments as { titulo?: unknown };
-        // Sem a edição confirmada nada saiu: o erro dela não leva o "pode ter chegado" do envio.
-        try { await editAssistantCard(server, card.id, text, typeof titulo === 'string' ? titulo : undefined); }
-        catch (e) { return assistantInboxErrorText(e); }
-      }
       const problem = await send.run();
       if (problem === null) writeAnswer(server.id, pending.id, null);
       return problem;

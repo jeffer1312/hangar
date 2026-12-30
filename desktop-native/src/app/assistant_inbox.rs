@@ -1,14 +1,14 @@
 //! "Esperando você": tudo o que está aberto no Assistente numa lista só, agrupado pelo que o dono precisa fazer. Responder,
 //! enviar e tirar esperam `UNDO_FOR` antes de sair, com Desfazer; o merge pede confirmação na linha e não volta.
 use super::*;
-use super::pending::{error_line, owed_when, parse_pendings};
+use super::pending::{card_draft, draft_box, error_line, owed_when, parse_pendings};
 use super::suggestion::{UNDO_FOR, session_place, undo_toast};
 use super::super::agent_group::{chevron, fold_turn, folding};
 use super::super::links::{change_request, change_request_parts};
 use super::super::reviews::{self, MergeState};
 use crate::i18n::tr_shared;
 use gpui_kit::base::Button as Press;
-use hangar_api::assistant::{OpenCardItem, PENDING_ANSWER_MAX, PENDING_INBOX_API, PendingKind, PendingState, editable_field, source_name};
+use hangar_api::assistant::{OpenCardItem, PENDING_ANSWER_MAX, PENDING_INBOX_API, PendingKind, PendingState, source_name};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// A resposta passa pela sessão, às vezes noutra máquina.
@@ -50,8 +50,8 @@ enum BatchKind { Answers, Messages, Clear }
 enum Outgoing {
     /// `reply`: a pergunta que estava na tela no clique; trocada no meio, o servidor recusa.
     Answer { text: String, reply: String },
-    /// `edit`: o corpo do `/edit` quando o dono mudou o texto; ele troca o cartão antes de aprovar.
-    Approve { card: String, edit: Option<Value> },
+    /// `text`: a mensagem que o dono mudou; vai no mesmo pedido, porque a saída do app só espera um.
+    Approve { card: String, text: Option<String> },
     Resolve,
 }
 
@@ -79,6 +79,8 @@ pub(in crate::app) struct Inbox {
     written_for: HashMap<String, String>,
     /// Os campos de resposta fora da tela: o que saiu e o Desfazer ou a falha devolve, e o que ficou para trás quando outro abriu.
     drafts: HashMap<String, Entity<TextareaState>>,
+    /// O campo de cada cobrança aberta nesta tela.
+    charges: HashMap<String, Charge>,
     /// Cartões abertos de pendência adiada ou fechada: não contam como soltos.
     held_cards: HashSet<String>,
     /// Sair do app no meio do prazo envia o que esperava.
@@ -107,7 +109,7 @@ impl Inbox {
 
     /// A resposta escrita que não saiu volta ao campo.
     fn restore_draft(&mut self, pending: &str) {
-        if !self.drafts.contains_key(pending) { return; }
+        if !self.drafts.contains_key(pending) && !self.charges.contains_key(pending) { return; }
         self.expanded.insert(pending.to_owned());
         if self.writing.is_none() && let Some(draft) = self.drafts.remove(pending) { self.writing = Some((pending.to_owned(), draft)); }
     }
@@ -122,6 +124,7 @@ impl Inbox {
 
     fn drop_row(&mut self, pending: &str) {
         self.drafts.remove(pending);
+        self.charges.remove(pending);
         self.written_for.remove(pending);
         if let Some(Ok(list)) = self.items.value.as_mut() { list.retain(|p| p.id != pending); }
     }
@@ -149,21 +152,23 @@ fn owed_people(group: &[&Pending]) -> usize {
     group.iter().map(|p| p.who.as_deref().unwrap_or(&p.id).trim().to_lowercase()).collect::<HashSet<_>>().len()
 }
 
-/// O corpo do `/edit` da cobrança com o texto `text`; `None` quando ele é o que já está no cartão.
-fn charge_edit(arguments: &Value, text: &str) -> Option<Value> {
-    if arguments[editable_field(arguments)?].as_str()?.trim() == text { return None; }
-    let mut body = json!({ "text": text });
-    if let Some(title) = arguments.get("titulo").and_then(Value::as_str) { body["title"] = json!(title); }
-    Some(body)
+/// O campo da cobrança e o cartão de onde o texto dele veio.
+struct Charge {
+    input: Entity<TextareaState>,
+    card: String,
+    text: String,
+}
+
+/// O cartão ainda é o que o dono leu no campo? Texto que ele mudou vale enquanto o cartão for o mesmo; cartão novo, ou o
+/// mesmo mudado em outro aparelho sem ele ter mexido aqui, se lê de novo.
+fn charge_fresh((card, text): (&str, &str), written: &str, (now_card, now_text): (&str, &str)) -> bool {
+    card == now_card && (text == now_text || written.trim() != text.trim())
 }
 
 async fn deliver(api: &Api, pending: &str, what: &Outgoing) -> Result<Value, Failure> {
-    if let Outgoing::Approve { card, edit: Some(body) } = what {
-        api.server_send(reqwest::Method::POST, &["assistant", "cards", card, "edit"], Some(body.clone()), TIMEOUT).await?;
-    }
     let (path, body) = match what {
         Outgoing::Answer { text, reply } => (["assistant", "pendings", pending, "answer"], Some(json!({ "text": text, "reply": reply }))),
-        Outgoing::Approve { card, .. } => (["assistant", "cards", card.as_str(), "approve"], None),
+        Outgoing::Approve { card, text } => (["assistant", "cards", card.as_str(), "approve"], text.as_ref().map(|text| json!({ "text": text }))),
         Outgoing::Resolve => (["assistant", "pendings", pending, "resolve"], None),
     };
     api.server_send(reqwest::Method::POST, &path, body, SEND_TIMEOUT).await
@@ -234,6 +239,7 @@ impl Hangar {
         let links: HashSet<String> = list.iter().filter_map(|p| p.link.clone()).collect();
         let inbox = &mut self.assistant.inbox;
         inbox.expanded.retain(|id| live.contains(id));
+        inbox.charges.retain(|id, _| live.contains(id));
         inbox.prs.retain(|link, _| links.contains(link));
         inbox.merged.retain(|id| live.contains(id));
         if inbox.confirm.as_ref().is_some_and(|(id, link)| !live.contains(id) || !links.contains(link)) { inbox.confirm = None; }
@@ -399,29 +405,32 @@ impl Hangar {
         cx.notify();
         if self.assistant.inbox.expanded.remove(pending) { return; }
         self.assistant.inbox.expanded.insert(pending.to_owned());
-        if self.charge_input(pending).is_some() { return; }
+        self.fill_charge(pending, window, cx);
+    }
+
+    /// Põe no campo a mensagem do cartão de agora; `false` quando o campo já era dele.
+    fn fill_charge(&mut self, pending: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let card = self.assistant.inbox.items.ok().and_then(|list| list.iter().find(|p| p.id == pending)).and_then(|p| self.inbox_card(p.reply_card.as_deref()));
-        let Some(CardBody::Action { arguments, .. }) = card.map(|card| &card.body) else { return };
-        let Some(text) = editable_field(arguments).and_then(|key| arguments[key].as_str()).map(str::to_owned) else { return };
+        let Some((card, text)) = card.and_then(|card| Some((card.id.clone(), card_draft(card)?.to_owned()))) else { return false };
+        if self.assistant.inbox.charges.get(pending).is_some_and(|c| charge_fresh((&c.card, &c.text), &c.input.read(cx).value(), (&card, &text))) { return false; }
         let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 8));
-        input.update(cx, |input, cx| input.set_value(text, window, cx));
+        input.update(cx, |input, cx| input.set_value(text.clone(), window, cx));
         // Mudar o texto liga e desliga o Enviar.
-        cx.observe(&input, |_, _, cx| cx.notify()).detach();
-        self.assistant.inbox.drafts.insert(pending.to_owned(), input);
+        cx.subscribe(&input, |_, _, event: &InputEvent, cx| if matches!(event, InputEvent::Change) { cx.notify(); }).detach();
+        self.assistant.inbox.charges.insert(pending.to_owned(), Charge { input, card, text });
+        true
     }
 
-    /// O campo da cobrança: o Desfazer o devolve por `writing`.
-    fn charge_input(&self, pending: &str) -> Option<Entity<TextareaState>> {
-        let inbox = &self.assistant.inbox;
-        inbox.writing.as_ref().filter(|(id, _)| id == pending).map(|(_, input)| input).or_else(|| inbox.drafts.get(pending)).cloned()
-    }
-
-    fn send_charge(&mut self, pending: String, card: String, cx: &mut Context<Self>) {
-        let Some(CardBody::Action { arguments, .. }) = self.inbox_card(Some(&card)).map(|card| &card.body) else { return };
-        let text = self.charge_input(&pending).map(|input| input.read(cx).value().trim().to_owned());
-        if text.as_ref().is_some_and(String::is_empty) { return; }
-        let edit = text.and_then(|text| charge_edit(arguments, &text));
-        self.queue_inbox(BatchKind::Messages, vec![(pending, Outgoing::Approve { card, edit })], cx);
+    fn send_charge(&mut self, pending: String, card: String, window: &mut Window, cx: &mut Context<Self>) {
+        // A mensagem trocou depois que ele a leu: mostra a nova, e o próximo clique a envia.
+        if self.fill_charge(&pending, window, cx) {
+            self.assistant.card_errors.insert(error_key(&pending), tr("assistant_owed_moved"));
+            return cx.notify();
+        }
+        let text = self.assistant.inbox.charges.get(&pending).map(|c| (c.input.read(cx).value().trim().to_owned(), c.text.trim()));
+        if text.as_ref().is_some_and(|(text, _)| text.is_empty()) { return; }
+        let text = text.and_then(|(text, before)| (text != before).then_some(text));
+        self.queue_inbox(BatchKind::Messages, vec![(pending, Outgoing::Approve { card, text })], cx);
     }
 
     // ------------------------------------------------------------------------------------------------- PRs
@@ -597,7 +606,7 @@ impl Hangar {
                 Some((p.id.clone(), Outgoing::Answer { text: ask.answers.first()?.clone(), reply: ask.reply.clone() }))
             }).collect()),
             Slot::Replies => (BatchKind::Messages, "send", free.filter(|p| p.reply_card.as_deref() != editing)
-                .filter_map(|p| Some((p.id.clone(), Outgoing::Approve { card: p.reply_card.clone()?, edit: None }))).collect()),
+                .filter_map(|p| Some((p.id.clone(), Outgoing::Approve { card: p.reply_card.clone()?, text: None }))).collect()),
             Slot::Stale => (BatchKind::Clear, "clear", free.map(|p| (p.id.clone(), Outgoing::Resolve)).collect()),
             // Cada cobrança se lê antes de sair.
             Slot::Owed | Slot::Prs | Slot::Singles => return None,
@@ -746,7 +755,7 @@ impl Hangar {
                 let Some(card) = pending.reply_card.clone() else { return Vec::new() };
                 // Em edição, quem manda é o Salvar: o texto do cartão ainda é o anterior.
                 if self.assistant.reply_edit.as_ref().is_some_and(|(editing, _)| *editing == card) { return Vec::new(); }
-                vec![queue("send", tr_shared("assistant_inbox_send_one", &[]), BatchKind::Messages, Outgoing::Approve { card, edit: None }, cx)]
+                vec![queue("send", tr_shared("assistant_inbox_send_one", &[]), BatchKind::Messages, Outgoing::Approve { card, text: None }, cx)]
             }
             Slot::Prs => {
                 if self.assistant.inbox.merged.contains(&pending.id) {
@@ -821,7 +830,7 @@ impl Hangar {
         if let Some(card) = send {
             let target = pending.id.clone();
             actions = actions.child(ghost("send-draft", tr_shared("assistant_inbox_send_one", &[])).disabled(held || self.assistant.busy.contains(&card)).on_click(cx.listener(move |this, _, _, cx|
-                this.queue_inbox(BatchKind::Messages, vec![(target.clone(), Outgoing::Approve { card: card.clone(), edit: None })], cx))));
+                this.queue_inbox(BatchKind::Messages, vec![(target.clone(), Outgoing::Approve { card: card.clone(), text: None })], cx))));
         }
         let (snooze, done) = (pending.id.clone(), pending.id.clone());
         let busy = self.assistant.busy.contains(&error_key(&pending.id));
@@ -842,7 +851,7 @@ impl Hangar {
     fn render_charge(&self, pending: &Pending, quote: Option<Div>, held: bool, cx: &mut Context<Self>) -> Div {
         let id = |what: &str| SharedString::from(format!("assistant-inbox-{what}-{}", pending.id));
         let card = self.inbox_card(pending.reply_card.as_deref());
-        let input = self.charge_input(&pending.id).filter(|_| card.is_some());
+        let input = self.assistant.inbox.charges.get(&pending.id).filter(|_| card.is_some()).map(|charge| &charge.input);
         let blank = input.as_ref().is_some_and(|input| input.read(cx).value().trim().is_empty());
         let label = pending.who.as_deref().map(|who| {
             let integrations = self.assistant_owner().and_then(|o| o.status.ready()).map(|s| s.integrations.as_slice()).unwrap_or_default();
@@ -850,17 +859,13 @@ impl Hangar {
         }).unwrap_or_else(|| tr("assistant_pending_reply_title"));
         let message = card.and_then(|card| {
             let CardBody::Action { preview, .. } = &card.body else { return None };
-            let field = div().p(px(8.)).rounded(px(8.)).text_size(px(13.)).text_color(theme::text());
-            let field = match &input {
-                Some(input) => field.bg(theme::elevated()).border_1().border_color(theme::border_strong()).child(Textarea::new(input).appearance(false).disabled(held).aria_label(label.clone())),
-                None => field.bg(theme::hover()).whitespace_normal().child(preview.clone()),
-            };
+            let field = draft_box(input, preview, label.clone(), held);
             Some(div().flex().flex_col().gap(px(5.)).child(div().text_size(px(11.5)).font_weight(FontWeight::MEDIUM).text_color(theme::faint()).child(label)).child(field))
         });
         let send = card.map(|card| {
             let (target, card) = (pending.id.clone(), card.id.clone());
             Button::new(id("charge-send")).small().primary().label(tr_shared("assistant_inbox_send_one", &[])).disabled(held || blank)
-                .on_click(cx.listener(move |this, _, _, cx| this.send_charge(target.clone(), card.clone(), cx)))
+                .on_click(cx.listener(move |this, _, window, cx| this.send_charge(target.clone(), card.clone(), window, cx)))
         });
         let snooze = pending.id.clone();
         let remind = Button::new(id("remind")).small().ghost().label(tr("assistant_pending_remind")).disabled(held).loading(self.assistant.busy.contains(&error_key(&pending.id)))
@@ -887,7 +892,7 @@ impl Inbox {
 
 #[cfg(test)]
 mod tests {
-    use super::{Inbox, Pending, Slot, Value, answer_cut, charge_edit, owed_people, slot};
+    use super::{Inbox, Pending, Slot, Value, answer_cut, charge_fresh, owed_people, slot};
     use serde_json::json;
 
     fn pending(fields: Value) -> Pending {
@@ -926,12 +931,11 @@ mod tests {
     }
 
     #[test]
-    fn assistant_inbox_charge_edits_the_card_only_when_the_text_changed() {
-        let arguments = json!({"channel": "D1", "text": "Conseguiu a planilha? "});
-        assert_eq!(charge_edit(&arguments, "Conseguiu a planilha?"), None);
-        assert_eq!(charge_edit(&arguments, "E a planilha?"), Some(json!({"text": "E a planilha?"})));
-        assert_eq!(charge_edit(&json!({"body": "a", "titulo": "Planilha"}), "b"), Some(json!({"text": "b", "title": "Planilha"})));
-        assert_eq!(charge_edit(&json!({"channel": "D1"}), "b"), None, "sem campo de texto não há o que mudar");
+    fn assistant_inbox_charge_is_read_again_when_the_card_moved() {
+        assert!(charge_fresh(("k1", "E a planilha?"), "E a planilha? ", ("k1", "E a planilha?")));
+        assert!(charge_fresh(("k1", "E a planilha?"), "Conseguiu ver?", ("k1", "Oi, e a planilha?")), "o que ele escreveu vale enquanto o cartão é o mesmo");
+        assert!(!charge_fresh(("k1", "E a planilha?"), "E a planilha?", ("k1", "Oi, e a planilha?")), "mudada em outro aparelho");
+        assert!(!charge_fresh(("k1", "E a planilha?"), "Conseguiu ver?", ("k2", "E a planilha?")), "cobrança nova");
     }
 
     #[test]

@@ -403,8 +403,10 @@ export async function restoreAssistantCardsBatch(
 /** Cartão que não está aberto: 409 `assistant_card_not_open`, a tela trata como já feito. */
 export const hideAssistantCard = (server: Server, id: string, dismissal?: string) =>
   apiFetchForServer<AssistantCard>(server, cardPath(id, 'hide'), dismissal ? json('POST', { dismissal }) : { method: 'POST' });
-/** Além do `assistant_card_not_open`, 409 `assistant_card_stale` quando a configuração da integração mudou. */
-export const approveAssistantCard = (server: Server, id: string) => apiFetchForServer<AssistantCard>(server, cardPath(id, 'approve'), { method: 'POST' });
+/** Além do `assistant_card_not_open`, 409 `assistant_card_stale` quando a configuração da integração mudou. `text`: a mensagem
+ * que o dono mudou, gravada e enviada no mesmo pedido (servidor com `owed`). */
+export const approveAssistantCard = (server: Server, id: string, text?: string) =>
+  apiFetchForServer<AssistantCard>(server, cardPath(id, 'approve'), text === undefined ? { method: 'POST' } : json('POST', { text }));
 /** Só depois que a sessão nasceu: cancelar o diálogo não marca o cartão. `session` grava no cartão a sessão aberta e `opened`
  * o que ela abriu de fato. Sem os dois o corpo fica vazio, como o servidor antigo espera. */
 export function startAssistantCard(server: Server, id: string, session?: string, opened?: AssistantOpened) {

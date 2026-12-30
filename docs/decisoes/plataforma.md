@@ -1642,9 +1642,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `OWED_API = 85`). A rodada registra a promessa quando a vê (`kind=owed` no `assistant_pending_track`, com `who` e, se houve,
   `due`); o servidor a guarda como `snoozed` e a abre na virada do dia seguinte ao combinado ou, sem dia, 2 dias depois da
   mensagem, no fuso da máquina. No JSON ela vai com `kind: waiting`: o app anterior lê a lista inteira numa vez e um tipo novo a
-  derrubaria. A cobrança é o `reply_card`, sem botão de grupo; o texto mudado sai como `/edit` antes do `/approve`. Enviada, a
-  pendência não fecha: volta a `snoozed` por 2 dias. "Já veio" é o `resolve`. Desligar o interruptor fecha as guardadas quando
-  elas venceriam. A ordem dos grupos e a regra de cada um seguem iguais em `assistant_inbox.rs::slot` e no core.
+  derrubaria. A cobrança é o `reply_card`, sem botão de grupo; o texto mudado vai no corpo do `/approve` (`text`), num pedido só.
+  Enviada ou ignorada pelo dono, a pendência não fecha: volta a `snoozed` por 2 dias. Prazo novo fecha a cobrança do anterior. "Já veio" é o `resolve`. Desligar o interruptor fecha,
+  quando venceriam, as que ele ainda não viu (`Owed::held`). A ordem dos grupos e a regra de cada um seguem iguais em `assistant_inbox.rs::slot` e no core.
   [Motivo](#o-que-ficaram-de-entregar-ao-dono-30122026).
 - **O cartão de tarefa do Assistente chega pronto para abrir.** `assistant_suggest_task` traz a frase inteira (máquina,
   pasta, agente, modelo, esforço, conta e os motivos de cada escolha), conferida antes de gravar em
@@ -12983,6 +12983,8 @@ O Assistente já via o que espera o dono e o que ele prometeu; faltava o outro l
   derruba a lista toda no app que ainda não atualizou. Com o campo à parte, ele mostra a entrega como "Esperando você".
 - **Por que a cobrança não fecha a pendência.** Mandar a mensagem não traz a entrega. Ela sai da lista e volta em 2 dias; quem fecha
   é a rodada que vê a entrega chegar ou o "Já veio".
+- **Por que o texto vai no `/approve`.** Em dois pedidos (`/edit` e depois `/approve`), fechar o app no prazo do Desfazer gravava a
+  edição e não mandava a mensagem: a saída do nativo espera pouco, e o servidor só termina o que já recebeu.
 - **Por que sem "cobrar todas".** Decisão do mock aprovado: cada mensagem vai para outra pessoa, em nome dele, e ele lê antes.
 - **Limite.** Entre a virada do dia e a rodada seguinte, a entrega aparece sem a mensagem escrita, só com "Já veio".
 

@@ -8,7 +8,7 @@ use hangar_api::assistant::{Card, CardBody, CardState, DismissReason, Filtered, 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
-use super::{Store, TEXT_MAX, card_message, read_bodies, read_settings, short};
+use super::{Store, TEXT_MAX, card_message, mark_superseded, notify_card_changed, read_bodies, read_settings, short, write_message};
 use crate::{Error, parse_stamp, stamp};
 
 /// Pendências e itens de fora citados por mensagem.
@@ -91,8 +91,8 @@ impl Promise {
         Ok(Self { due, opens })
     }
 
-    fn owed(self) -> Owed {
-        Owed { due: self.due.map(|due| due.format("%Y-%m-%d").to_string()) }
+    fn owed(self, held: bool) -> Owed {
+        Owed { due: self.due.map(|due| due.format("%Y-%m-%d").to_string()), held }
     }
 }
 
@@ -120,6 +120,8 @@ pub enum Change {
     New,
     /// Voltou: a pessoa escreveu de novo depois de fechada ou adiada.
     Reopened,
+    /// A entrega ainda no prazo: guardada, sem aviso ao dono.
+    Held,
     Updated,
     Unchanged,
 }
@@ -152,11 +154,11 @@ impl Store {
         check_track(&track)?;
         let at = parse_stamp(&track.at).ok_or_else(|| Error::invalid("`at` precisa ser uma data RFC 3339."))?;
         let urgent = track.urgent;
-        let owed = track.owed.map(Promise::owed);
+        let promise = track.owed;
         let held = track.owed.map(|promise| promise.opens).filter(|opens| *opens > now).map(stamp);
         self.transaction(|tx| {
             let tracked = (|| -> Result<(Pending, Change), Error> {
-                if watch_gate && !watched(&read_settings(tx)?, track.kind, owed.is_some()) {
+                if watch_gate && !watched(&read_settings(tx)?, track.kind, promise.is_some()) {
                     return Err(Error::new(409, "assistant_pending_unwatched", "O dono desligou o acompanhamento deste tipo de pendência."));
                 }
                 check_card(tx, track.reply_card.as_deref(), false)?;
@@ -169,6 +171,7 @@ impl Store {
                     } else {
                         PendingState::Open
                     };
+                    let change = if held.is_some() { Change::Held } else { Change::New };
                     let pending = Pending {
                         id: hangar_core::ids::random_hex(16),
                         key: track.key.clone(),
@@ -188,7 +191,7 @@ impl Store {
                         resolved_reason: None,
                         ask: track.ask,
                         stale: track.stale,
-                        owed,
+                        owed: promise.map(|promise| promise.owed(change == Change::Held)),
                         resolved_by_card: None,
                         resolved_from: None,
                         created_at: stamp(now),
@@ -196,7 +199,7 @@ impl Store {
                     };
                     tx.execute("INSERT INTO pendings(id, key, body) VALUES(?1, ?2, ?3)", params![pending.id, pending.key, serde_json::to_string(&pending)?])?;
                     bump(tx)?;
-                    return Ok((pending, Change::New));
+                    return Ok((pending, change));
                 };
                 let newer = parse_stamp(&old.at).is_none_or(|before| at > before);
                 let reopen = match old.state {
@@ -205,8 +208,9 @@ impl Store {
                     PendingState::Resolved | PendingState::Snoozed => true,
                     PendingState::Open | PendingState::Working => false,
                 };
+                // Prazo novo só com mensagem nova: volta a esperar.
+                let held = held.filter(|_| newer);
                 let mut next = old.clone();
-                let reply_card = track.reply_card.clone();
                 next.kind = track.kind;
                 next.source = track.source;
                 next.who = track.who.or(next.who);
@@ -217,7 +221,7 @@ impl Store {
                 next.link = track.link.or(if newer || track.ask.is_some() { None } else { next.link.take() });
                 next.ask = track.ask.or(if newer { None } else { next.ask.take() });
                 next.stale = track.stale;
-                next.owed = owed;
+                next.owed = promise.map(|promise| promise.owed(held.is_some()));
                 if newer {
                     next.at = stamp(at);
                 }
@@ -233,29 +237,35 @@ impl Store {
                     next.state = PendingState::Open;
                 } else {
                     next.session = track.session.or(next.session);
-                    next.reply_card = track.reply_card.or(next.reply_card);
+                    // A cobrança escrita para o prazo anterior não vale mais.
+                    next.reply_card = track.reply_card.or(next.reply_card.filter(|_| held.is_none()));
                     next.task_card = track.task_card.or(next.task_card);
                 }
                 if next.state == PendingState::Open && works(next.kind, next.session.as_deref()) {
                     next.state = PendingState::Working;
                 }
-                if let Some(until) = held.filter(|_| newer) {
-                    // Prazo novo: volta a esperar, e a cobrança escrita para o anterior não vale mais.
+                let change = if let Some(until) = held {
                     next.state = PendingState::Snoozed;
                     next.snooze_until = Some(until);
-                    next.reply_card = reply_card;
-                }
-                let change = match (reopen, next == old) {
-                    (true, _) => Change::Reopened,
-                    (false, true) => return Ok((old, Change::Unchanged)),
-                    (false, false) => Change::Updated,
+                    Change::Held
+                } else if reopen {
+                    Change::Reopened
+                } else if next == old {
+                    return Ok((old, Change::Unchanged));
+                } else {
+                    Change::Updated
                 };
+                if next.owed.is_some() && next.reply_card != old.reply_card
+                    && let Some(card) = &old.reply_card
+                {
+                    drop_charge(tx, card, now)?;
+                }
                 next.updated_at = stamp(now);
                 write(tx, &next)?;
                 Ok((next, change))
             })()?;
             mark_urgent(tx, &tracked.0, urgent)?;
-            if matches!(tracked.1, Change::New | Change::Reopened) && tracked.0.state != PendingState::Snoozed {
+            if matches!(tracked.1, Change::New | Change::Reopened) {
                 // O recado de ligação (sem `watch_gate`) já sai com aviso próprio na conversa.
                 tx.execute(
                     &format!("INSERT OR REPLACE INTO unseen_pendings(id, since) VALUES(?1, CASE WHEN ?2 THEN {LAST_SEQ} END)"),
@@ -334,6 +344,9 @@ impl Store {
             }
             pending.state = PendingState::Snoozed;
             pending.snooze_until = Some(stamp(until));
+            if let Some(owed) = &mut pending.owed {
+                owed.held = false;
+            }
             pending.updated_at = stamp(now);
             Ok(())
         })
@@ -453,6 +466,7 @@ impl Store {
     ///
     /// `assistant_unavailable` quando o banco falha.
     pub fn expire_due(&self, now: DateTime<Utc>) -> Result<(), Error> {
+        let at = now;
         let now = stamp(now);
         let due: bool = self.lock()?.query_row(&format!("SELECT EXISTS(SELECT 1 {DUE})"), [&now], |row| row.get(0))?;
         if !due {
@@ -460,10 +474,10 @@ impl Store {
         }
         let changed = self.transaction(|tx| {
             if !read_settings(tx)?.watch_owed {
-                close_owed(tx, &now)?;
+                close_held(tx, at)?;
             }
             tx.execute(&format!("INSERT OR REPLACE INTO unseen_pendings(id, since) SELECT id, {LAST_SEQ} {DUE}"), [&now])?;
-            let changed = tx.execute(&format!("UPDATE pendings SET body = json_set(body, '$.state', 'open', '$.updated_at', ?1) WHERE id IN (SELECT id {DUE})"), [&now])?;
+            let changed = tx.execute(&format!("UPDATE pendings SET body = json_remove(json_set(body, '$.state', 'open', '$.updated_at', ?1), '$.owed.held') WHERE id IN (SELECT id {DUE})"), [&now])?;
             if changed > 0 {
                 bump(tx)?;
             }
@@ -591,11 +605,13 @@ pub(super) fn check_cited(tx: &Transaction<'_>, ids: &[String], filtered: &[Filt
 }
 
 /// Os ganchos dos cartões: o Iniciar e o Mandar da tarefa põem a pendência em andamento na sessão; a resposta enviada
-/// a fecha, ou guarda por `OWED_DAYS` dias a entrega que ela cobrou; o "Já resolvi" a resolve e o Desfazer dele (o cartão
-/// de volta a `open`) a reabre.
+/// a fecha, ou guarda por `OWED_DAYS` dias a entrega que ela cobrou, como o Ignorar da cobrança; o "Já resolvi" a resolve.
+/// O Desfazer destes dois (o cartão de volta a `open`) a devolve como estava.
 pub(super) fn card_changed(tx: &Transaction<'_>, card: &Card, now: DateTime<Utc>) -> Result<(), Error> {
     match card.state {
         CardState::Hidden if card.dismissed == Some(DismissReason::Done) => return resolve_by_card(tx, &card.id, now),
+        // Só o Ignorar do dono: o cartão vencido ou substituído ganha outro na rodada seguinte.
+        CardState::Hidden if !card.is_expired() && !card.is_superseded() => return ignore_charge(tx, &card.id, now),
         CardState::Open => return reopen_by_card(tx, &card.id, now),
         _ => {}
     }
@@ -617,11 +633,7 @@ pub(super) fn card_changed(tx: &Transaction<'_>, card: &Card, now: DateTime<Utc>
             }
             PendingState::Dismissed | PendingState::Resolved => continue,
             // A cobrança enviada não traz a entrega: se nada chegar, volta.
-            _ if closes && pending.owed.is_some() => {
-                pending.state = PendingState::Snoozed;
-                pending.snooze_until = Some(stamp(now + Duration::days(OWED_DAYS)));
-                pending.updated_at = stamp(now);
-            }
+            _ if closes && pending.owed.is_some() => wait_delivery(&mut pending, now),
             _ if closes => close(&mut pending, PendingState::Resolved, None, now),
             _ => {
                 pending.state = PendingState::Working;
@@ -653,11 +665,43 @@ fn resolve_by_card(tx: &Transaction<'_>, card: &str, now: DateTime<Utc>) -> Resu
     Ok(())
 }
 
-/// O Desfazer do "Já resolvi": a pendência que este cartão fechou volta como estava (adiada volta adiada, até a mesma
-/// hora); a fechada por outro cartão, ou já confirmada por um envio depois, fica.
+/// O Ignorar da cobrança: o dono trata com a pessoa por fora, e a entrega volta em `OWED_DAYS` dias se nada chegar. Aberta,
+/// ela ganharia outra cobrança igual na rodada seguinte.
+fn ignore_charge(tx: &Transaction<'_>, card: &str, now: DateTime<Utc>) -> Result<(), Error> {
+    for mut pending in by_card(tx, card)? {
+        if pending.owed.is_none() || pending.state != PendingState::Open || pending.reply_card.as_deref() != Some(card) {
+            continue;
+        }
+        pending.resolved_from = Some(PendingBefore { state: pending.state, snooze_until: pending.snooze_until.take() });
+        pending.resolved_by_card = Some(card.to_owned());
+        wait_delivery(&mut pending, now);
+        write(tx, &pending)?;
+    }
+    Ok(())
+}
+
+/// Já cobrada, ou deixada com o dono: some por `OWED_DAYS` dias.
+fn wait_delivery(pending: &mut Pending, now: DateTime<Utc>) {
+    pending.state = PendingState::Snoozed;
+    pending.snooze_until = Some(stamp(now + Duration::days(OWED_DAYS)));
+    pending.updated_at = stamp(now);
+}
+
+/// A cobrança que a pendência deixou de citar: aberta, apareceria solta, pronta para sair fora de hora.
+fn drop_charge(tx: &Transaction<'_>, card: &str, now: DateTime<Utc>) -> Result<(), Error> {
+    let mut message = card_message(tx, card)?;
+    let Some(card) = message.card.as_mut().filter(|card| card.state == CardState::Open) else { return Ok(()) };
+    mark_superseded(card, "direct");
+    let saved = card.clone();
+    write_message(tx, &message)?;
+    notify_card_changed(tx, &saved, now)
+}
+
+/// O Desfazer do "Já resolvi" e do Ignorar da cobrança: a pendência que este cartão tirou volta como estava (adiada volta
+/// adiada, até a mesma hora); a tirada por outro cartão, ou já confirmada por um envio depois, fica.
 fn reopen_by_card(tx: &Transaction<'_>, card: &str, now: DateTime<Utc>) -> Result<(), Error> {
     for mut pending in by_card(tx, card)? {
-        if pending.state != PendingState::Resolved || pending.resolved_by_card.as_deref() != Some(card) {
+        if !matches!(pending.state, PendingState::Resolved | PendingState::Snoozed) || pending.resolved_by_card.as_deref() != Some(card) {
             continue;
         }
         match pending.resolved_from.take() {
@@ -693,16 +737,15 @@ fn cited(filter: &str) -> String {
 /// O adiamento vencido; o `stamp` grava em UTC até o segundo, e a comparação de texto vale como a de datas.
 const DUE: &str = "FROM pendings WHERE json_extract(body, '$.state') = 'snoozed' AND json_extract(body, '$.snooze_until') <= ?1";
 
-/// As entregas guardadas que venceriam agora: com o acompanhamento desligado, fecham sem chegar ao dono.
-fn close_owed(tx: &Transaction<'_>, now: &str) -> Result<(), Error> {
-    let closed = tx.execute(
-        &format!(
-            "UPDATE pendings SET body = json_set(body, '$.state', 'resolved', '$.snooze_until', NULL, '$.resolved_reason', ?2, '$.updated_at', ?1) \
-WHERE id IN (SELECT id {DUE} AND json_extract(body, '$.owed') IS NOT NULL)"
-        ),
-        [now, OWED_OFF],
-    )?;
-    if closed > 0 { bump(tx) } else { Ok(()) }
+/// As entregas guardadas que venceriam agora: com o acompanhamento desligado, fecham sem chegar ao dono. A que ele já viu
+/// e adiou volta.
+fn close_held(tx: &Transaction<'_>, now: DateTime<Utc>) -> Result<(), Error> {
+    let due: Vec<Pending> = read_bodies(tx, &format!("SELECT body {DUE} AND json_extract(body, '$.owed.held')"), [stamp(now)])?;
+    for mut pending in due {
+        close(&mut pending, PendingState::Resolved, Some(OWED_OFF.to_owned()), now);
+        write(tx, &pending)?;
+    }
+    Ok(())
 }
 
 fn bump(tx: &Transaction<'_>) -> Result<(), Error> {

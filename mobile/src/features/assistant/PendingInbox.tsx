@@ -372,7 +372,8 @@ function OwedDetail({ server, pending: p, card, handlers }: {
 }) {
   const c = usePalette();
   const [focused, setFocused] = useState(false);
-  const written = useInbox((s) => s.written[writtenKey(server.id, p.id)]?.text);
+  // O texto escrito para uma cobrança que já trocou não vai no lugar da nova.
+  const written = useInbox((s) => { const w = s.written[writtenKey(server.id, p.id)]; return w && w.reply === card?.id ? w.text : undefined; });
   const draft = card ? assistantDraftText(card) : null;
   const text = written ?? draft ?? '';
   const label = m.assistant_owed_to({ who: p.who ?? p.title, source: handlers.suggestion.sourceName(p.source) });

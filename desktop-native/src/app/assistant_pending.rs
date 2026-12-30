@@ -307,11 +307,7 @@ impl Hangar {
         let busy = self.assistant.busy.contains(&card.id);
         let editing = self.assistant.reply_edit.as_ref().filter(|(id, _)| *id == card.id).map(|(_, input)| input.clone());
         let id = |what: &str| SharedString::from(format!("assistant-pending-{what}-{}", card.id));
-        let draft = match &editing {
-            Some(input) => div().p(px(8.)).rounded(px(8.)).bg(theme::elevated()).border_1().border_color(theme::border_strong()).text_size(px(13.))
-                .child(Textarea::new(input).appearance(false).aria_label(tr("assistant_pending_reply_title"))),
-            None => div().p(px(8.)).rounded(px(8.)).bg(theme::hover()).text_size(px(13.)).text_color(theme::text()).whitespace_normal().child(preview.clone()),
-        };
+        let draft = draft_box(editing.as_ref(), preview, tr("assistant_pending_reply_title"), false);
         let actions = if card_open(card) {
             let (edit, approve) = (card.id.clone(), card.id.clone());
             let row = match editing {
@@ -499,6 +495,22 @@ impl Hangar {
     }
 }
 
+/// O texto que o dono pode mudar no cartão de ação; `None` quando ele não tem campo de texto.
+pub(super) fn card_draft(card: &Card) -> Option<&str> {
+    let CardBody::Action { arguments, .. } = &card.body else { return None };
+    arguments[editable_field(arguments)?].as_str()
+}
+
+/// A mensagem pronta: o campo, quando o dono a edita, ou a prévia.
+pub(super) fn draft_box(input: Option<&Entity<TextareaState>>, preview: &str, label: String, disabled: bool) -> Div {
+    let field = div().p(px(8.)).rounded(px(8.)).text_size(px(13.)).text_color(theme::text());
+    match input {
+        Some(input) => field.bg(theme::elevated()).border_1().border_color(theme::border_strong())
+            .child(Textarea::new(input).appearance(false).disabled(disabled).aria_label(label)),
+        None => field.bg(theme::hover()).whitespace_normal().child(preview.to_owned()),
+    }
+}
+
 /// As pendências de uma resposta (`messages` ou `pendings`): sem o campo (servidor antigo), nenhuma.
 pub(super) fn parse_pendings(value: &Value) -> Result<Vec<Pending>, String> {
     match value.get("pendings") {
@@ -524,7 +536,7 @@ mod tests {
     }
 
     fn owed(id: &str, due: Option<&str>) -> Pending {
-        Pending { owed: Some(Owed { due: due.map(str::to_owned) }), ..pending(id, PendingKind::Waiting, PendingState::Open) }
+        Pending { owed: Some(Owed { due: due.map(str::to_owned), held: false }), ..pending(id, PendingKind::Waiting, PendingState::Open) }
     }
 
     #[test]
