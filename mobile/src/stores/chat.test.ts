@@ -4153,6 +4153,7 @@ describe('o que chega ao vivo é desenhado em lote', () => {
   });
 
   test('a mensagem que confirma um envio incerto avisa o campo sem esperar o quadro', async () => {
+    vi.setSystemTime(1_800_000_000_000);
     const { chat, send } = await live();
     const history = globalThis.fetch;
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
@@ -4162,7 +4163,7 @@ describe('o que chega ao vivo é desenhado em lote', () => {
     await expect(chat.send('como está?')).rejects.toThrow(m.chat_envio_incerto());
     send(2);
     const before = chat.use.getState().draftUpdate;
-    send(3, { kind: 'user_msg', text: 'como está?', ts: Date.now() / 1000 });
+    send(3, { kind: 'user_msg', text: 'como está?', ts: 1_800_000_001 });
     expect(readDraft('srv1', 'lote')).toBeNull();
     expect(chat.use.getState().draftUpdate).toBeGreaterThan(before);
     expect(ids(chat)).toEqual(upTo(3));
