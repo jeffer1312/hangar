@@ -1467,10 +1467,12 @@ fn effort_without_an_answer_opens_the_session_and_shows_it() {
 #[test]
 fn an_effort_that_never_answers_does_not_hold_the_clear() {
     let (mut engine,sent) = bootstrapped(json!({"name":"s","thread_id":"t1","headless":true,"cwd":"/p","effort":"max"}));
-    line(&mut engine,json!({"id":find_method(&sent,"thread/resume")["id"],"result":{"thread":{"id":"t1","status":{"type":"idle"},"turns":[]}}}),12.0);
+    let opened = line(&mut engine,json!({"id":find_method(&sent,"thread/resume")["id"],"result":{"thread":{"id":"t1","status":{"type":"idle"},"turns":[]}}}),12.0);
     engine.apply(EngineInput::Tick,clock(42.0)).unwrap();
     let cleared = engine.command(command(OperationKind::Clear,json!({})),clock(43.0)).unwrap();
     assert!(frames(&cleared).iter().any(|f|f["method"] == "thread/start"));
+    line(&mut engine,json!({"id":find_method(&frames(&opened),"thread/settings/update")["id"],"result":{}}),44.0);
+    assert_eq!(engine.control_view()["ready"],false,"o nível tardio não libera o envio antes da conversa nova");
 }
 
 #[test]

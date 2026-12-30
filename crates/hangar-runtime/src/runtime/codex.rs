@@ -2680,7 +2680,10 @@ impl Engine {
         }
         if let Some(next) = rpc.continuation.clone() {
             // Mesmo após o prazo, a conversa que abriu precisa terminar de aplicar as escolhas e liberar o envio.
-            if rpc.timed_out && !matches!(next["kind"].as_str(),Some("clear_thread" | "clear_ready")) && (self.ready || !opening_rpc(&rpc)) {
+            // O nível fora de transferência já abriu a sessão no prazo: tardio, ele não a libera no meio de um `/clear`.
+            let transfer = self.metadata["transfer_id"].as_str().is_some_and(|id|!id.is_empty());
+            let opening = !self.ready && opening_rpc(&rpc) && (transfer || next["kind"] != "bootstrap_ready");
+            if rpc.timed_out && !opening && !matches!(next["kind"].as_str(),Some("clear_thread" | "clear_ready")) {
                 // O nível que passou do prazo valeu: o aviso dele já não é verdade.
                 if next["kind"] == "bootstrap_ready" && self.state.problema.as_deref() == Some("codex_esforco_nao_aplicado") {
                     self.state.problema = None; self.state.problema_detalhe = None;
