@@ -43,7 +43,7 @@ impl Hangar {
                     .gap(px(8.))
                     .child(div().flex().flex_wrap().justify_between().items_center().gap(px(8.))
                         .child(div().min_w_0().truncate().text_xs().font_weight(FontWeight::MEDIUM).child(place.name()))
-                        .child(div().font_family(theme::MONO).text_size(px(11.)).text_color(theme::muted()).child(counts)))
+                        .child(div().text_size(px(12.)).text_color(theme::muted()).child(counts)))
                     .child(
                         div()
                             .id("central-memory-map-preview")
@@ -58,7 +58,7 @@ impl Hangar {
         };
         // O cartão enche a caixa do lugar dele; a âncora mede esta.
         popup::anchor(div().relative().size_full(), crate::tour::anchors::CENTRAL_MEMORY_MAP)
-            .child(widget_shell(false).child(header).child(body))
+            .child(widget_shell().child(header).child(body))
             .into_any_element()
     }
 }

@@ -405,6 +405,14 @@
           "$ref": "#/$defs/color",
           "description": "Luz do fundo Luz; sem ela, o destaque translúcido."
         },
+        "logo_middle": {
+          "$ref": "#/$defs/color",
+          "description": "Luz do fundo Luz; sem ela, o destaque translúcido."
+        },
+        "logo_inner": {
+          "$ref": "#/$defs/color",
+          "description": "Luz do fundo Luz; sem ela, o destaque translúcido."
+        },
         "tab_text": {
           "$ref": "#/$defs/color",
           "description": "Nome das abas de sessão que não estão abertas; sem ele, a cor de sempre."

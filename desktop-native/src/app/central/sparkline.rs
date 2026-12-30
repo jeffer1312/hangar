@@ -1,5 +1,4 @@
 //! Sparkline vetorial nativo no GPUI (área suave + linha arredondada + ponto luminoso na última amostra).
-use crate::theme;
 use gpui_kit::*;
 
 /// Desenha uma série numérica positiva como sparkline com preenchimento translúcido e destaque na ponta.
@@ -77,6 +76,6 @@ fn paint_sparkline(bounds: Bounds<Pixels>, values: &[f64], color: Hsla, window: 
             origin: point(px(lx - 2.6), px(ly - 2.6)),
             size: size(px(5.2), px(5.2)),
         };
-        window.paint_quad(fill(dot, theme::text()).corner_radii(px(2.6)));
+        window.paint_quad(fill(dot, color).corner_radii(px(2.6)));
     }
 }

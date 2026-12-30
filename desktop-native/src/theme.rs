@@ -103,6 +103,7 @@ struct Look {
     neutral: bool,
     border: Option<u32>, border_strong: Option<u32>,
     accent_soft: Option<u32>, accent_text: Option<u32>, link: Option<u32>, glow: Option<u32>, tab_text: Option<u32>,
+    logo_middle: Option<u32>, logo_inner: Option<u32>,
     tab_active_background: Option<u32>, tab_active_border: Option<u32>, tab_background: Option<u32>, tab_border: Option<u32>,
     composer_background: Option<u32>, composer_border: Option<u32>, input_background: Option<u32>,
     code_background: Option<u32>, code_text: Option<u32>,
@@ -170,6 +171,7 @@ fn build_look(theme: &ThemeFile, dark: bool, swatch: Option<u32>, system: Option
     let fonts = &theme.fonts;
     let mut look = Look { colors, legacy, classic, neutral: theme.id == hangar_themes::builtin::NEUTRAL,
         border: None, border_strong: None, accent_soft: None, accent_text: None, link: None, glow: None, tab_text: None,
+        logo_middle: None, logo_inner: None,
         tab_active_background: None, tab_active_border: None, tab_background: None, tab_border: None,
         composer_background: None, composer_border: None, input_background: None,
         code_background: None, code_text: None,
@@ -186,6 +188,8 @@ fn build_look(theme: &ThemeFile, dark: bool, swatch: Option<u32>, system: Option
     look.accent_text = palette.accent_text.as_ref().filter(follows).map(solid).filter(readable);
     look.link = palette.link.as_ref().filter(follows).map(solid).filter(readable);
     look.glow = palette.glow.as_ref().filter(follows).map(raw);
+    look.logo_middle = palette.logo_middle.as_ref().filter(follows).map(solid);
+    look.logo_inner = palette.logo_inner.as_ref().filter(follows).map(solid);
     look.tab_text = palette.tab_text.as_ref().filter(independent).map(solid);
     look.tab_active_background = palette.tab_active_background.as_ref().filter(follows).map(raw);
     look.tab_active_border = palette.tab_active_border.as_ref().filter(follows).map(raw);
@@ -383,6 +387,7 @@ pub fn snapshot_palette(base: &ThemeFile, a: &appearance::Appearance) -> (bool, 
         for slot in [
             &mut palette.border, &mut palette.border_strong, &mut palette.accent_soft, &mut palette.accent_text, &mut palette.link,
             &mut palette.glow, &mut palette.tab_text, &mut palette.tab_active_background, &mut palette.tab_active_border,
+            &mut palette.logo_middle, &mut palette.logo_inner,
             &mut palette.tab_background, &mut palette.tab_border, &mut palette.composer_background, &mut palette.composer_border,
             &mut palette.input_background, &mut palette.code_background, &mut palette.code_text,
         ] { *slot = None; }
@@ -395,6 +400,7 @@ pub fn snapshot_palette(base: &ThemeFile, a: &appearance::Appearance) -> (bool, 
     } else if c.accent != base_accent {
         for slot in [
             &mut palette.accent_soft, &mut palette.accent_text, &mut palette.link, &mut palette.glow,
+            &mut palette.logo_middle, &mut palette.logo_inner,
             &mut palette.tab_text, &mut palette.tab_active_background, &mut palette.tab_active_border,
             &mut palette.tab_background, &mut palette.tab_border,
             &mut palette.composer_background, &mut palette.composer_border, &mut palette.input_background, &mut palette.code_text,
@@ -455,6 +461,12 @@ pub fn panels_thumbnail(floating: bool) -> (Hsla, Hsla, Hsla) {
     else { (rgb(c.inset).into(), rgb(c.chrome).into(), hex(c.line, 0.08)) }
 }
 
+/// Miniatura da moldura: cor das barras, do conteúdo e da linha.
+pub fn layout_thumbnail() -> (Hsla, Hsla, Hsla) {
+    let c = colors();
+    (rgb(c.chrome).into(), rgb(c.bg).into(), hex(c.line, 0.16))
+}
+
 fn floating() -> bool { appearance::get().panels == Panels::Floating }
 pub fn is_floating() -> bool { floating() }
 
@@ -464,8 +476,11 @@ fn backdrop_everywhere() -> bool {
     a.busy_background() && a.background_scope == BackgroundScope::Everywhere
 }
 
-/// Os painéis deixam passar o que está atrás: soltos sempre, colados só com fundo ocupado "em tudo".
-fn see_through() -> bool { floating() || backdrop_everywhere() }
+/// Painel solto de tema claro sobre fundo liso é cheio: translúcido, a própria sombra aparecia por baixo dele como mancha.
+fn solid_float() -> bool { floating() && sheet_filled() && !legacy() && !desktop_painting() && !colors().dark }
+
+/// Os painéis deixam passar o que está atrás: soltos quase sempre, colados só com fundo ocupado "em tudo".
+fn see_through() -> bool { floating() && !solid_float() || backdrop_everywhere() }
 
 fn hex(value: u32, alpha: f32) -> Hsla { Hsla::from(rgb(value)).alpha(alpha) }
 
@@ -593,6 +608,46 @@ pub fn chrome() -> Hsla {
     let c = colors();
     tinted(if floating() { c.float_chrome } else { c.chrome }, if see_through() { panel_alpha() } else { 1. })
 }
+/// Imagem ou área de trabalho atrás: a folha não pode tapar o fundo que a pessoa escolheu.
+pub fn busy_backdrop() -> bool { appearance::get().busy_background() }
+
+/// "Folha única" na Aparência; desligada, linhas separam as áreas e a Central volta às caixas.
+pub fn sheet_layout() -> bool { appearance::get().window_layout == appearance::WindowLayout::Sheet }
+
+/// A folha do conteúdo tem cor própria. Com Textura e Luz ela deixa ver a pintura da janela.
+pub fn sheet_filled() -> bool { sheet_layout() && appearance::get().background == Backdrop::Plain }
+
+/// Folha do conteúdo: o fundo da conversa, sem a cor da janela que aparece em volta dela nos painéis soltos.
+pub fn page_sheet() -> Hsla { tinted(colors().bg, 1.) }
+
+/// Canto da folha: o do painel solto, e nos colados um teto, para não comer o cabeçalho.
+pub fn page_radius() -> f32 { if floating() { panel_radius() } else { panel_radius().min(14.) } }
+
+/// No escuro a folha é mais funda que a moldura: sombra em volta dela pareceria mancha.
+pub fn page_shadow() -> Vec<BoxShadow> {
+    if floating() { return panel_shadow(); }
+    if colors().dark { return Vec::new(); }
+    vec![BoxShadow { color: hsla(0.66, 0.3, 0.15, 0.07), offset: point(px(0.), px(1.)), blur_radius: px(8.), spread_radius: px(0.), inset: false }]
+}
+
+/// Item aberto da moldura (sessão, Central) como um pedaço da folha: fundo claro e sombra curta. Só nos temas claros opacos.
+pub fn lifted() -> Option<(Hsla, Vec<BoxShadow>)> {
+    if !sheet_layout() || colors().dark || see_through() || legacy() || desktop_painting() { return None; }
+    let shadow = |y: f32, blur: f32, alpha: f32| BoxShadow { color: hsla(0.66, 0.3, 0.15, alpha), offset: point(px(0.), px(y)),
+        blur_radius: px(blur), spread_radius: px(0.), inset: false };
+    Some((tab_active_bg(boxed()), vec![shadow(0., 1., 0.10), shadow(2., 6., 0.07)]))
+}
+
+/// Fundo de botão e trilho sem contorno: um véu da tinta do texto, que aparece sobre a folha e sobre a moldura.
+pub fn quiet_fill() -> Hsla { let c = colors(); hex(c.text, if c.dark { 0.10 } else { 0.06 }) }
+
+/// Os três arcos do logo animado. Aviso e voz pintam todos na cor do estado.
+pub fn logo_arcs(state: Hsla) -> [Hsla; 3] {
+    if state != accent() { return [state; 3]; }
+    let look = look();
+    [state, look.logo_middle.map_or(state, |c| rgb(c).into()), look.logo_inner.map_or(state, |c| rgb(c).into())]
+}
+
 /// Visor de arquivo e cartões que cobrem a conversa: colados ficam cheios, o texto de baixo não atravessa.
 pub fn surface() -> Hsla { let c = colors(); tinted(if floating() { c.float_chrome } else { c.chrome }, 1.) }
 /// Caixas de conteúdo: compositor e grupos de configuração.
@@ -751,6 +806,9 @@ pub fn popup_content_fill() -> Hsla {
 /// Só a sombra da caixa solta, sem o brilho de borda: o compositor tem borda de foco própria.
 pub fn card_shadow() -> Vec<BoxShadow> {
     if !floating() { return Vec::new(); }
+    if solid_float() {
+        return vec![BoxShadow { color: hsla(0.66, 0.3, 0.15, 0.09), offset: point(px(0.), px(3.)), blur_radius: px(14.), spread_radius: px(0.), inset: false }];
+    }
     let alpha = if colors().dark { 0.35 } else { 0.13 };
     vec![BoxShadow { color: hsla(0., 0., 0., alpha), offset: point(px(0.), px(18.)), blur_radius: px(48.), spread_radius: px(0.), inset: false }]
 }
@@ -1262,6 +1320,20 @@ mod tests {
                 assert!(super::contrast(amber, super::hsla_to_rgba(super::on_press()) >> 8) >= 4.5);
             });
         }
+    }
+
+    #[test]
+    fn divided_layout_turns_the_sheet_off() {
+        use crate::appearance::{Appearance, Panels, ThemeId, ThemeMode, WindowLayout, with_test_appearance};
+        let light = Appearance { theme: ThemeMode::Light, theme_id: Some(ThemeId::intern("claro")), panels: Panels::Floating, ..Appearance::default() };
+        with_test_appearance(light, || {
+            assert!(super::sheet_filled() && super::lifted().is_some());
+            assert_eq!(super::chrome().a, 1.);
+        });
+        with_test_appearance(Appearance { window_layout: WindowLayout::Divided, ..light }, || {
+            assert!(!super::sheet_filled() && super::lifted().is_none());
+            assert!(super::chrome().a < 1.);
+        });
     }
 
     #[test]

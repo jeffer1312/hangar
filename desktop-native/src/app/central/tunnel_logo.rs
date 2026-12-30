@@ -265,8 +265,10 @@ fn paint_tunnel(bounds: Bounds<Pixels>, t: f32, yaw: f32, pitch: f32, look: Tunn
     let max_dist = (scale * 0.28).clamp(9., 15.);
     let max_dist_sq = max_dist * max_dist;
     let options = StrokeOptions { line_width: 0.65, line_cap: LineCap::Round, ..Default::default() };
-    let mut path = PathBuilder::stroke(px(0.65)).with_style(PathStyle::Stroke(options));
-    let mut any_edge = false;
+    let arcs = theme::logo_arcs(look.color);
+    // Um path por cor: com os três arcos iguais, segue um lote só.
+    let same = arcs[1] == arcs[0] && arcs[2] == arcs[0];
+    let mut paths: [Option<PathBuilder>; 3] = [None, None, None];
     for i in 0..projected.len() {
         let a = projected[i];
         let mut links = 0;
@@ -275,26 +277,29 @@ fn paint_tunnel(bounds: Bounds<Pixels>, t: f32, yaw: f32, pitch: f32, look: Tunn
             let dx = a.x - b.x;
             let dy = a.y - b.y;
             if dx * dx + dy * dy < max_dist_sq {
+                let path = paths[if same { 0 } else { usize::from(a.arc_idx) }]
+                    .get_or_insert_with(|| PathBuilder::stroke(px(0.65)).with_style(PathStyle::Stroke(options)));
                 path.move_to(point(px(a.x), px(a.y)));
                 path.line_to(point(px(b.x), px(b.y)));
-                any_edge = true;
                 links += 1;
                 if links >= 3 { break; }
             }
         }
     }
-    if any_edge && let Ok(built) = path.build() {
-        window.paint_path(built, look.color.opacity(0.24));
+    for (path, color) in paths.into_iter().zip(arcs) {
+        if let Some(Ok(built)) = path.map(PathBuilder::build) { window.paint_path(built, color.opacity(0.24)); }
     }
 
     // Partículas ordenadas por profundidade Z (mais distantes atrás).
     projected.sort_by(|a, b| a.z.total_cmp(&b.z));
-    let highlight = theme::text();
+    // No claro, a tinta do texto entre as partículas coloridas parecia sujeira: o brilho é a própria cor, cheia.
+    let highlight = theme::palette_dark().then(theme::text);
     for p in projected {
         let hot = p.wave > 0.80;
         let alpha = (0.34 + (p.z + 0.6) * 0.42 + p.wave * 0.22).clamp(0.20, 0.96);
         let radius = (p.size * if hot { 1.05 } else { 0.82 }).max(0.75);
-        let color = if hot { highlight.opacity(alpha) } else { look.color.opacity(alpha) };
+        let own = arcs[usize::from(p.arc_idx)];
+        let color = if hot { highlight.unwrap_or(own).opacity(alpha) } else { own.opacity(alpha) };
         let quad = Bounds {
             origin: point(px(p.x - radius), px(p.y - radius)),
             size: size(px(radius * 2.), px(radius * 2.)),

@@ -12,7 +12,7 @@ mod tunnel_logo;
 
 use super::accounts::{CentralAccountQuota, CentralQuotasState};
 use super::costs::{
-    Report, chart as cost_chart, dec, money2, project_label, source_color, source_name, tok, web,
+    Report, chart as cost_chart, compact_choice, dec, money2, project_label, source_color, source_name, tok, web,
     web_with,
 };
 use super::device::Remote;
@@ -45,6 +45,9 @@ pub(crate) mod parts {
 const USAGE_TTL: Duration = Duration::from_secs(60);
 /// Intervalo mínimo entre revalidações automáticas dos widgets remotos com a Central aberta.
 const REMOTE_MIN_REFRESH: Duration = Duration::from_secs(45);
+
+/// Densidades oferecidas na grade; 0 é a automática.
+const COLUMN_CHOICES: [u8; 4] = [0, 4, 6, 8];
 
 const DEFAULT_WIDGET_ORDER: [&str; 15] = [
     "quotas",
@@ -90,7 +93,6 @@ impl Render for CentralCardDragGhost {
             .child(chrome::small_icon(IconName::GripVertical, 12., theme::accent()))
             .child(
                 div()
-                    .font_family(theme::MONO)
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme::text())
@@ -1791,7 +1793,7 @@ impl Hangar {
             0.
         };
         let avail_w = (viewport - sidebar - side - floating_pad).max(320.);
-        let pad_x = (avail_w * 0.022).clamp(14., 36.);
+        let pad_x = (avail_w * 0.03).clamp(14., 40.);
         let pad_y = 14.;
         let top_h = topbar::height();
         let tabs_h = if app_look.navigation.tabs() { session_tabs::bar_height() } else { 0. };
@@ -1832,8 +1834,10 @@ impl Hangar {
         }
         self.central.composer_look = Some(tunnel_look);
         let composer = self.render_central_new_chat(window, cx);
-        let hero = self.render_central_hero(inner_w, tunnel_look, state_text, online_count, machines.len(), voice_live, app_look.central_motion_paused, composer, cx);
-        let profile_bar = bento_supported.then(|| self.render_central_profile_bar(grid_cols, cx));
+        let controls = self.render_central_controls(voice_live, app_look.central_motion_paused, cx);
+        let (bar_controls, hero_controls) = if bento_supported { (Some(controls), None) } else { (None, Some(controls)) };
+        let hero = self.render_central_hero(inner_w, tunnel_look, state_text, online_count, machines.len(), composer, hero_controls);
+        let profile_bar = bar_controls.map(|controls| self.render_central_profile_bar(grid_cols, controls, cx));
         let legacy_error = (!bento_supported)
             .then(|| self.central_notice())
             .flatten()
@@ -1906,12 +1910,12 @@ impl Hangar {
             let automatic = preferred_cols == 0;
             // Na grade automática, reserve o cabeçalho, a faixa de perfis e os três intervalos entre linhas.
             let row_h = if automatic && grid_cols == 6 {
-                ((min_stage_h - 210. - bento::GRID_GAP * 3.) / 4.).clamp(146., bento::ROW_HEIGHT)
+                ((min_stage_h - 210. - bento::grid_gap() * 3.) / 4.).clamp(146., bento::ROW_HEIGHT)
             } else {
                 bento::ROW_HEIGHT
             };
             let arrange = |items: &[(String, WidgetSpan)]| {
-                let mut layout = bento::pack_bento(items, grid_cols, inner_w, row_h, bento::GRID_GAP);
+                let mut layout = bento::pack_bento(items, grid_cols, inner_w, row_h, bento::grid_gap());
                 if automatic { bento::balance_pairs(&mut layout, pending, &spans); }
                 layout
             };
@@ -2148,8 +2152,9 @@ impl Hangar {
             div()
                 .id(SharedString::from(format!("central-resize-{id}")))
                 .absolute()
-                .bottom(px(3.))
-                .right(px(3.))
+                // Sem caixa em volta ela fica no vão entre os cartões: dentro do cartão cobria o texto do canto.
+                .bottom(px(if theme::sheet_layout() { -16. } else { 3. }))
+                .right(px(if theme::sheet_layout() { -16. } else { 3. }))
                 .size(px(18.))
                 .rounded(px(4.))
                 .cursor_nwse_resize()
@@ -2255,8 +2260,7 @@ impl Hangar {
                         .py(px(2.))
                         .rounded(px(4.))
                         .bg(theme::accent())
-                        .font_family(theme::MONO)
-                        .text_size(px(10.))
+                        .text_size(px(11.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme::on_accent())
                         .child(format!("{}×{}", card.col_span, card.row_span)),
@@ -2271,7 +2275,7 @@ impl Hangar {
         self.central.remote_last_ok.as_ref().and_then(config_unread_text).or_else(|| self.central.profile_action_error.clone())
     }
 
-    fn render_central_profile_bar(&self, effective_cols: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn render_central_profile_bar(&self, effective_cols: usize, controls: Div, cx: &mut Context<Self>) -> AnyElement {
         let profiles = self.current_profiles();
         let active_id = self.current_active_profile_id();
         let pref_cols = self.current_grid_columns();
@@ -2296,27 +2300,15 @@ impl Hangar {
                     .child(tr("central_profiles_label")),
             );
 
-        for (idx, profile) in profiles.iter().enumerate() {
-            let active = profile.id == active_id;
-            let pid = profile.id.clone();
-            let label = if profile.id == "default" && profile.name == "Padrão" {
-                tr("central_profile_default")
-            } else {
-                profile.name.clone()
-            };
-            left = left.child(
-                hud_button(
-                    SharedString::from(format!("central-profile-{idx}")),
-                    None,
-                    Some(label),
-                    active,
-                    true,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.switch_central_profile(pid.clone(), cx);
-                })),
-            );
-        }
+        let labels: Vec<String> = profiles.iter().map(|profile| if profile.id == "default" && profile.name == "Padrão" {
+            tr("central_profile_default")
+        } else {
+            profile.name.clone()
+        }).collect();
+        let ids: Vec<String> = profiles.iter().map(|profile| profile.id.clone()).collect();
+        let on = ids.iter().position(|id| *id == active_id).unwrap_or(0);
+        left = left.child(compact_choice("central-profiles", &labels, on,
+            move |this, n, _, cx| if let Some(id) = ids.get(n) { this.switch_central_profile(id.clone(), cx) }, cx));
 
         if form_mode.is_some() {
             let form = div()
@@ -2385,17 +2377,9 @@ impl Hangar {
                     .text_color(theme::muted())
                     .child(format!("{} ({effective_cols})", tr("central_grid_columns"))),
             )
-            .children([(0u8, tr("central_grid_auto")), (4, "4".into()), (6, "6".into()), (8, "8".into())].into_iter().map(|(cols, label)| {
-                hud_button(
-                    SharedString::from(format!("central-cols-{cols}")),
-                    None,
-                    Some(label),
-                    pref_cols == cols,
-                    true,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| this.set_central_grid_columns(cols, cx)))
-            }))
-            .child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(theme::border()))
+            .child(compact_choice("central-cols", &[tr("central_grid_auto"), "4".into(), "6".into(), "8".into()],
+                COLUMN_CHOICES.iter().position(|cols| *cols == pref_cols).unwrap_or(0),
+                |this, n, _, cx| this.set_central_grid_columns(COLUMN_CHOICES[n], cx), cx))
             .child(
                 hud_button(
                     "central-profile-rename",
@@ -2426,25 +2410,27 @@ impl Hangar {
                         gpui_kit::component::tooltip::Tooltip::new(reset_tip.clone()).build(w, cx)
                     })
                     .on_click(cx.listener(|this, _, _, cx| this.reset_central_layout(cx))),
-            );
+            )
+            .child(controls);
 
         let err = self.central_notice();
-        hud_card(None, false)
-            .px(px(12.))
-            .py(px(8.))
+        let bar = if theme::sheet_layout() { div().pb(px(10.)) } else { hud_card(None, false).px(px(12.)).py(px(8.)) };
+        bar.w_full()
             .flex()
             .flex_col()
+            .items_center()
             .gap(px(6.))
             .child(
                 div()
-                    .w_full()
+                    .max_w_full()
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .justify_between()
-                    .gap(px(10.))
-                    .child(left)
-                    .child(right),
+                    .justify_center()
+                    .gap_x(px(18.))
+                    .gap_y(px(8.))
+                    .child(left.flex_initial().justify_center())
+                    .child(right.flex_shrink_1().justify_center()),
             )
             .when_some(err, |el, msg| {
                 el.child(div().text_xs().text_color(theme::warning()).child(msg))
@@ -2460,21 +2446,11 @@ impl Hangar {
         state_text: String,
         online_count: usize,
         total_machines: usize,
-        voice_live: bool,
-        motion_paused: bool,
         composer: AnyElement,
-        cx: &mut Context<Self>,
+        controls: Option<Div>,
     ) -> AnyElement {
         let compact = avail_w < 860.;
-        let (logo_w, logo_h) = if avail_w >= 1400. {
-            (100., 80.)
-        } else if !compact {
-            (88., 72.)
-        } else {
-            (116., 82.)
-        };
-        let voice_available = self.voice.enabled || voice_live;
-        let pause_label = tr(if motion_paused { "central_resume_motion" } else { "central_pause_motion" });
+        let (logo_w, logo_h) = if compact { (116., 90.) } else { (148., 120.) };
 
         let identity = div()
             .flex()
@@ -2489,8 +2465,8 @@ impl Hangar {
                     .gap(px(8.))
                     .child(
                         div()
-                            .text_size(px(21.))
-                            .line_height(px(24.))
+                            .text_size(px(26.))
+                            .line_height(px(30.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme::text())
                             .child(tr("brand")),
@@ -2503,8 +2479,7 @@ impl Hangar {
                     .flex_wrap()
                     .items_center()
                     .gap(px(10.))
-                    .font_family(theme::MONO)
-                    .text_size(px(11.))
+                    .text_size(px(12.))
                     .child(
                         div()
                             .flex()
@@ -2538,15 +2513,66 @@ impl Hangar {
                     ),
             );
 
-        let controls = div()
-            .h(px(38.))
+        let logo = self.tunnel_slot("central-tunnel-logo-view", logo_w, logo_h, tunnel_look);
+
+        // Âncora própria por fora: o compositor já registra a dele (`COMPOSER`) no quadro de dentro.
+        let command_block = popup::anchor(
+            div().relative().w_full(),
+            crate::tour::anchors::CENTRAL_COMPOSER,
+        )
+        .child(composer);
+
+        let frame = if theme::sheet_layout() { div().max_w(px(1120.)).mx_auto().pt(px(if compact { 4. } else { 14. })).pb(px(6.)) }
+            else { hud_card(Some(tunnel_look.color.opacity(0.68)), true).p(px(14.)) };
+        let hero = frame.w_full().font_features(chrome::tabular()).flex();
+        if compact {
+            return hero
+                .flex_col()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .child(logo)
+                        .child(clock::LiveClock::new(false)),
+                )
+                .child(identity)
+                .child(command_block)
+                .children(controls)
+                .into_any_element();
+        }
+        hero.items_center()
+            .gap(px(24.))
+            .child(logo)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .child(div().w_full().flex().items_center().gap(px(12.)).child(identity.flex_1().min_w_0()).child(clock::LiveClock::new(true)))
+                    .child(command_block)
+                    .children(controls),
+            )
+            .into_any_element()
+    }
+
+    /// Voz, pausa das animações e lista de widgets: ficam na faixa de perfis, ou sob o campo com servidor sem perfis.
+    fn render_central_controls(&self, voice_live: bool, motion_paused: bool, cx: &mut Context<Self>) -> Div {
+        let voice_available = self.voice.enabled || voice_live;
+        let pause_label = tr(if motion_paused { "central_resume_motion" } else { "central_pause_motion" });
+        div()
             .flex()
             .items_center()
             .gap(px(6.))
             .when(voice_available, |el| {
                 let voice_tip = tr("central_quick_voice");
                 el.child(
-                    hud_button("central-quick-voice", Some(IconName::Mic), None, voice_live, false)
+                    hud_button("central-quick-voice", Some(IconName::Mic), None, voice_live, true)
                         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(voice_tip.clone()).build(window, cx))
                         .on_click(cx.listener(|this, _, window, cx| this.toggle_voice_panel(window, cx))),
                 )
@@ -2557,7 +2583,7 @@ impl Hangar {
                     Some(if motion_paused { IconName::Play } else { IconName::Pause }),
                     None,
                     motion_paused,
-                    false,
+                    true,
                 )
                 .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(pause_label.clone()).build(window, cx))
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -2578,87 +2604,7 @@ impl Hangar {
                     this.central.catalog_open = !this.central.catalog_open;
                     cx.notify();
                 })),
-            );
-
-        let logo = self.tunnel_slot("central-tunnel-logo-view", logo_w, logo_h, tunnel_look);
-
-        // Âncora própria por fora: o compositor já registra a dele (`COMPOSER`) no quadro de dentro.
-        let command_block = popup::anchor(
-            div().relative().w_full(),
-            crate::tour::anchors::CENTRAL_COMPOSER,
-        )
-        .child(composer);
-
-        if compact {
-            hud_card(Some(tunnel_look.color.opacity(0.68)), true)
-                .p(px(14.))
-                .flex()
-                .flex_col()
-                .gap(px(12.))
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(12.))
-                        .child(logo)
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .flex()
-                                .flex_col()
-                                .items_end()
-                                .gap(px(6.))
-                                .child(clock::LiveClock::new(false))
-                                .child(controls),
-                        ),
-                )
-                .child(identity)
-                .child(command_block)
-                .into_any_element()
-        } else {
-            // Três zonas de mesma altura (`logo_h`): portal à esquerda, identidade + barra de comando no centro
-            // e relógio + controles ancorados topo-a-topo e base-a-base na direita.
-            hud_card(Some(tunnel_look.color.opacity(0.68)), true)
-                .px(px(14.))
-                .py(px(12.))
-                .flex()
-                .items_stretch()
-                .gap(px(14.))
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .child(logo),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .min_h(px(logo_h))
-                        .flex()
-                        .flex_col()
-                        .justify_between()
-                        .gap(px(8.))
-                        .child(identity)
-                        .child(command_block),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .min_h(px(logo_h))
-                        .flex()
-                        .flex_col()
-                        .items_end()
-                        .justify_between()
-                        .gap(px(12.))
-                        .child(clock::LiveClock::new(true))
-                        .child(controls),
-                )
-                .into_any_element()
-        }
+            )
     }
 
     fn render_central_catalog(
@@ -2746,7 +2692,7 @@ impl Hangar {
                                     .flex_col()
                                     .gap(px(3.))
                                     .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(title))
-                                    .child(div().text_size(px(11.)).text_color(theme::muted()).whitespace_normal().child(hint)),
+                                    .child(div().text_size(px(12.)).text_color(theme::muted()).whitespace_normal().child(hint)),
                             )
                             .child(
                                 div()
@@ -2783,8 +2729,7 @@ impl Hangar {
                                             )
                                             .child(
                                                 div()
-                                                    .font_family(theme::MONO)
-                                                    .text_size(px(10.))
+                                                    .text_size(px(11.5))
                                                     .text_color(theme::muted())
                                                     .px(px(4.))
                                                     .child(format!("{}×{}", span.cols, span.rows)),
@@ -2945,7 +2890,7 @@ impl Hangar {
         } else {
             div().text_xs().text_color(theme::muted()).child(tr("loading")).into_any_element()
         };
-        widget_shell(false)
+        widget_shell()
             .child(header)
             .child(widget_body_scroll(id, body))
             .into_any_element()
@@ -2965,15 +2910,8 @@ impl Hangar {
         let mut controls = div().max_w_full().flex().flex_wrap().items_center().gap(px(6.));
         if snap.id == "github-trending" {
             let daily = self.current_trending_since() != "weekly";
-            controls = controls
-                .child(
-                    hud_button("central-trending-daily", None, Some(tr("central_trending_daily")), daily, true)
-                        .on_click(cx.listener(|this, _, _, cx| this.set_central_trending_since("daily", cx))),
-                )
-                .child(
-                    hud_button("central-trending-weekly", None, Some(tr("central_trending_weekly")), !daily, true)
-                        .on_click(cx.listener(|this, _, _, cx| this.set_central_trending_since("weekly", cx))),
-                );
+            controls = controls.child(compact_choice("central-trending", &[tr("central_trending_daily"), tr("central_trending_weekly")], usize::from(!daily),
+                |this, n, _, cx| this.set_central_trending_since(if n == 0 { "daily" } else { "weekly" }, cx), cx));
         } else if snap.id == "git-worktrees" {
             controls = controls.child(
                 hud_button("central-wt-open", None, Some(tr("central_worktrees_open")), false, true)
@@ -2983,8 +2921,7 @@ impl Hangar {
         if let Some(age_text) = age {
             controls = controls.child(
                 div()
-                    .font_family(theme::MONO)
-                    .text_size(px(9.5))
+                    .text_size(px(11.5))
                     .text_color(theme::faint())
                     .whitespace_nowrap()
                     .child(age_text),
@@ -3051,78 +2988,18 @@ impl Hangar {
             let sub_bar: Option<AnyElement> = match snap.id.as_str() {
                 "git-worktrees" => {
                     let all = self.central.worktrees_filter == WorktreesFilter::All;
-                    Some(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(4.))
-                            .child(
-                                hud_button("central-wt-all", None, Some(tr("central_filter_all")), all, true)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.central.worktrees_filter = WorktreesFilter::All;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                hud_button("central-wt-pending", None, Some(tr("central_filter_pending")), !all, true)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.central.worktrees_filter = WorktreesFilter::Pending;
-                                        cx.notify();
-                                    })),
-                            )
-                            .into_any_element(),
-                    )
+                    Some(div().flex().child(compact_choice("central-wt", &[tr("central_filter_all"), tr("central_filter_pending")], usize::from(!all),
+                        |this, n, _, cx| { this.central.worktrees_filter = if n == 0 { WorktreesFilter::All } else { WorktreesFilter::Pending }; cx.notify(); }, cx)).into_any_element())
                 }
                 "docker-ports" => {
                     let show_containers = self.central.docker_ports_tab == DockerPortsTab::Containers;
-                    Some(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(4.))
-                            .child(
-                                hud_button("central-dp-containers", None, Some(tr("central_docker_tab_containers")), show_containers, true)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.central.docker_ports_tab = DockerPortsTab::Containers;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                hud_button("central-dp-ports", None, Some(tr("central_docker_tab_ports")), !show_containers, true)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.central.docker_ports_tab = DockerPortsTab::Ports;
-                                        cx.notify();
-                                    })),
-                            )
-                            .into_any_element(),
-                    )
+                    Some(div().flex().child(compact_choice("central-dp", &[tr("central_docker_tab_containers"), tr("central_docker_tab_ports")], usize::from(!show_containers),
+                        |this, n, _, cx| { this.central.docker_ports_tab = if n == 0 { DockerPortsTab::Containers } else { DockerPortsTab::Ports }; cx.notify(); }, cx)).into_any_element())
                 }
                 "ci-pipelines" => {
                     let all = self.central.ci_filter == CiFilter::All;
-                    Some(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(4.))
-                            .child(
-                                hud_button("central-ci-all", None, Some(tr("central_filter_all")), all, true)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.central.ci_filter = CiFilter::All;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                hud_button("central-ci-failed", None, Some(tr("central_ci_failed")), !all, true)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.central.ci_filter = CiFilter::Failed;
-                                        cx.notify();
-                                    })),
-                            )
-                            .into_any_element(),
-                    )
+                    Some(div().flex().child(compact_choice("central-ci", &[tr("central_filter_all"), tr("central_ci_failed")], usize::from(!all),
+                        |this, n, _, cx| { this.central.ci_filter = if n == 0 { CiFilter::All } else { CiFilter::Failed }; cx.notify(); }, cx)).into_any_element())
                 }
                 _ => None,
             };
@@ -3233,7 +3110,7 @@ impl Hangar {
                 .into_any_element()
         };
 
-        widget_shell(snap.plugin)
+        widget_shell()
             .child(header)
             .child(widget_body_scroll(&snap.id, body))
             .into_any_element()
@@ -3295,7 +3172,7 @@ impl Hangar {
                         div()
                             .pt(px(6.)).border_t_1().border_color(theme::border())
                             .flex().flex_wrap().gap(px(8.)).items_center()
-                            .text_size(px(11.)).text_color(theme::muted())
+                            .text_size(px(12.)).text_color(theme::muted())
                             .child(div().flex_1().child(tr("central_quotas_count").replace("{n}", &count.to_string())))
                             .child(div().w(px(36.)).text_right().child(tr("central_quota_used")))
                             .child(div().w(px(82.)).text_right().child(tr("central_quota_renews"))),
@@ -3303,7 +3180,7 @@ impl Hangar {
                     .into_any_element()
             }
         };
-        widget_shell(true)
+        widget_shell()
             .child(header)
             .child(widget_body_scroll("quotas", body))
             .into_any_element()
@@ -3356,8 +3233,7 @@ impl Hangar {
                     .flex_wrap()
                     .items_center()
                     .gap(px(10.))
-                    .font_family(theme::MONO)
-                    .text_size(px(9.5))
+                    .text_size(px(11.5))
                     .text_color(theme::faint())
                     .children([
                         (colors[0], tr("status_pulse_band_hangar")),
@@ -3375,13 +3251,12 @@ impl Hangar {
                 let wide = width >= 410.;
                 let metric = |label: String, value: String, capacity: String, color: Hsla, bar: Div, glyph: Option<Div>| {
                     div().min_w_0().when(wide, |el| el.flex_1()).flex().flex_col().gap(px(4.))
-                        .p(px(9.)).rounded(px(8.)).bg(theme::inset()).border_1().border_color(theme::border())
-                        .child(div().flex().items_center().justify_between().min_h(px(16.))
-                            .text_xs().text_color(theme::muted()).child(label).children(glyph))
-                        .child(div().font_family(theme::MONO).font_weight(FontWeight::MEDIUM)
-                            .text_size(px(if width >= 440. { 21. } else { 17. })).text_color(color).child(value))
-                        .child(div().font_family(theme::MONO).text_size(px(10.5)).text_color(theme::muted()).child(capacity))
-                        .child(div().mt_auto().pt(px(4.)).child(bar))
+                        .child(div().flex().items_center().justify_between().min_h(px(18.))
+                            .text_size(px(12.5)).text_color(theme::muted()).child(label).children(glyph))
+                        .child(div().font_weight(FontWeight::MEDIUM)
+                            .text_size(px(if width >= 440. { 23. } else { 19. })).text_color(color).child(value))
+                        .child(div().py(px(3.)).child(bar))
+                        .child(div().text_size(px(12.)).text_color(theme::muted()).child(capacity))
                 };
                 let usage_bar = |pct: f64| {
                     div().w_full().h(px(6.)).rounded_full().bg(theme::border().opacity(0.65)).overflow_hidden()
@@ -3394,26 +3269,26 @@ impl Hangar {
                 let disk = m.disk_pct.map(|pct| metric(tr("central_machine_disk"), format!("{}%", pct.round()),
                     format!("{} / {}", m.disk_used, m.disk_total), quota_bar_color(pct), usage_bar(pct), None));
                 div().flex().flex_col().gap(px(9.))
-                    .child(div().flex().items_stretch().when(!wide, |el| el.flex_col()).gap(px(8.))
+                    .child(div().flex().items_stretch().when(!wide, |el| el.flex_col()).gap(px(if wide { 18. } else { 10. }))
                         .child(cpu).child(memory).children(disk))
                     .child(legend)
                     .when(m.disk_pct.is_some(), |el| el.child(
                         div().pt(px(8.)).border_t_1().border_color(theme::border())
                             .flex().flex_wrap().items_center().justify_between().gap(px(6.))
-                            .font_family(theme::MONO).text_size(px(11.)).text_color(theme::muted())
+                            .text_size(px(12.)).text_color(theme::muted())
                             .child(tr("central_machine_free").replace("{size}", &m.disk_free))
                             .when_some(m.disk_hangar, |row, size| row.child(format!("~/.hangar {size}")))
                             .when_some(m.disk_cache, |row, size| row.child(format!("cache {size}")))))
                     .when_some(m.tmp_pct, |el, pct| el.child(
                         div().flex().items_center().gap(px(8.))
-                            .font_family(theme::MONO).text_size(px(10.5)).text_color(theme::muted())
+                            .text_size(px(12.)).text_color(theme::muted())
                             .child(tr("central_machine_tmp"))
                             .child(div().flex_1().min_w_0().child(usage_bar(pct)))
                             .child(format!("{} / {} ({}%)", m.tmp_used, m.tmp_total, pct.round()))))
                     .into_any_element()
             }
         };
-        widget_shell(false)
+        widget_shell()
             .child(header)
             .child(widget_body_scroll("machine", body))
             .into_any_element()
@@ -3446,11 +3321,11 @@ impl Hangar {
                 Some(Ok(summary)) => {
                     let avg_day = if summary.series.is_empty() { 0. } else { summary.tokens / summary.series.len() as f64 };
                     let peak_day = summary.series.iter().copied().fold(0.0_f64, f64::max);
-                    let total = |label: String, value: String, color: Hsla| {
+                    let total = |label: String, value: String, color: Hsla, size: f32| {
                         div().min_w_0().flex().flex_col().gap(px(2.))
-                            .child(div().text_xs().text_color(theme::muted()).child(label))
-                            .child(div().font_family(theme::MONO).font_weight(FontWeight::MEDIUM)
-                                .text_size(px(if width >= 430. { 20. } else { 16. })).text_color(color).child(value))
+                            .child(div().font_weight(FontWeight::SEMIBOLD).line_height(px(size * 1.2))
+                                .text_size(px(size)).text_color(color).child(value))
+                            .child(div().text_size(px(12.5)).text_color(theme::muted()).child(label))
                     };
                     div()
                         .flex_1()
@@ -3458,9 +3333,9 @@ impl Hangar {
                         .flex_col()
                         .justify_between()
                         .gap(px(12.))
-                        .child(div().flex().flex_wrap().justify_between().items_start().gap(px(10.))
-                            .child(total(tr("central_tokens"), tok(summary.tokens), theme::text()))
-                            .child(total(tr_shared("uso_custo", &[]), money2(summary.cost, summary.rate), theme::accent_text())))
+                        .child(div().flex().flex_wrap().items_end().gap(px(28.))
+                            .child(total(tr_shared("uso_custo", &[]), money2(summary.cost, summary.rate), theme::text(), if width >= 430. { 27. } else { 22. }))
+                            .child(total(tr("central_tokens"), tok(summary.tokens), theme::muted(), if width >= 430. { 19. } else { 16. })))
                         .child(usage_trend(summary, spark_h, width, peak_day))
                         .child(
                             div()
@@ -3472,8 +3347,7 @@ impl Hangar {
                                 .items_center()
                                 .justify_between()
                                 .gap(px(8.))
-                                .font_family(theme::MONO)
-                                .text_size(px(10.5))
+                                .text_size(px(12.))
                                 .text_color(theme::muted())
                                 .child(tr("central_usage_sessions").replace("{n}", &dec(summary.sessions, 0)))
                                 .child(tr("central_usage_daily_avg").replace("{v}", &tok(avg_day)))
@@ -3495,7 +3369,7 @@ impl Hangar {
                 None => div().text_xs().text_color(theme::muted()).child(tr("loading")).into_any_element(),
             }
         };
-        widget_shell(false)
+        widget_shell()
             .child(header)
             .child(widget_body_scroll("usage", body))
             .into_any_element()
@@ -3595,50 +3469,11 @@ impl Hangar {
             cx,
         );
 
-        let filter_bar = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(4.))
-            .child(
-                hud_button(
-                    "central-att-all",
-                    None,
-                    Some(format!("{} ({total_count})", tr("central_filter_all"))),
-                    filter == AttentionFilter::All,
-                    true,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.central.attention_filter = AttentionFilter::All;
-                    cx.notify();
-                })),
-            )
-            .child(
-                hud_button(
-                    "central-att-q",
-                    None,
-                    Some(format!("{} ({q_count})", tr("central_attention_questions"))),
-                    filter == AttentionFilter::Questions,
-                    true,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.central.attention_filter = AttentionFilter::Questions;
-                    cx.notify();
-                })),
-            )
-            .child(
-                hud_button(
-                    "central-att-r",
-                    None,
-                    Some(format!("{} ({r_count})", tr("central_attention_reviews"))),
-                    filter == AttentionFilter::Reviews,
-                    true,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.central.attention_filter = AttentionFilter::Reviews;
-                    cx.notify();
-                })),
-            );
+        const FILTERS: [AttentionFilter; 3] = [AttentionFilter::All, AttentionFilter::Questions, AttentionFilter::Reviews];
+        let labels = [("central_filter_all", total_count), ("central_attention_questions", q_count), ("central_attention_reviews", r_count)]
+            .map(|(key, count)| format!("{} ({count})", tr(key)));
+        let filter_bar = div().flex().child(compact_choice("central-attention", &labels, FILTERS.iter().position(|f| *f == filter).unwrap_or(0),
+            |this, n, _, cx| { this.central.attention_filter = FILTERS[n]; cx.notify(); }, cx));
 
         // A altura do cartão limita a área visível; o resto se alcança pela rolagem, nunca some da lista.
         let shown: Vec<AttentionItem> = match filter {
@@ -3653,13 +3488,8 @@ impl Hangar {
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .px(px(10.))
-                .py(px(8.))
-                .rounded(px(6.))
-                .bg(theme::inset())
-                .border_1()
-                .border_color(theme::border())
-                .when(total_count == 0, |el| el.border_color(theme::success().opacity(0.35))
+                .py(px(4.))
+                .when(total_count == 0, |el| el
                     .child(chrome::small_icon(IconName::Check, 15., theme::success())))
                 .child(div().text_xs().text_color(theme::muted()).child(empty_text))
                 .into_any_element()
@@ -3678,9 +3508,8 @@ impl Hangar {
                         .id(SharedString::from(format!("central-att-item-{is_review}-{}", target.id())))
                         .px(px(8.))
                         .py(px(6.))
-                        .rounded(px(5.))
-                        .bg(theme::inset())
-                        .border_1()
+                        .rounded(px(8.))
+                        .bg(theme::quiet_fill())
                         .cursor_pointer()
                         .hover(|s| s.bg(theme::hover()))
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -3691,7 +3520,6 @@ impl Hangar {
                             }
                         }))
                         .flex().flex_col().items_start().gap(px(4.))
-                        .border_l_2().border_color(accent.opacity(0.54))
                         .child(div().flex().items_center().gap(px(6.)).text_xs().text_color(accent)
                             .child(div().size(px(6.)).rounded_full().bg(accent))
                             .child(item.badge))
@@ -3715,7 +3543,7 @@ impl Hangar {
             .child(list_area)
             .into_any_element();
 
-        let card = widget_shell(false)
+        let card = widget_shell()
             .child(header)
             .child(widget_body_scroll("attention-inbox", body))
             .into_any_element();
@@ -3741,20 +3569,11 @@ impl Hangar {
             .flex_wrap()
             .items_center()
             .gap(px(4.))
-            .child(
-                hud_button("central-bd-projects", None, Some(tr("central_breakdown_projects")), projects_tab, true)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.central.breakdown_tab = BreakdownTab::Projects;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                hud_button("central-bd-agents", None, Some(tr("central_breakdown_agents")), !projects_tab, true)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.central.breakdown_tab = BreakdownTab::Agents;
-                        cx.notify();
-                    })),
-            );
+            .child(compact_choice("central-breakdown", &[tr("central_breakdown_projects"), tr("central_breakdown_agents")], usize::from(!projects_tab),
+                |this, n, _, cx| {
+                    this.central.breakdown_tab = if n == 0 { BreakdownTab::Projects } else { BreakdownTab::Agents };
+                    cx.notify();
+                }, cx));
         let max_rows = match row_span {
             1 => 3,
             2 => 5,
@@ -3829,10 +3648,10 @@ impl Hangar {
                                     .flex()
                                     .flex_col()
                                     .gap(px(8.))
-                                    .child(tab_bar.child(div().ml_auto().text_size(px(11.)).text_color(theme::muted())
+                                    .child(tab_bar.child(div().ml_auto().text_size(px(12.)).text_color(theme::muted())
                                         .child(tr(if use_cost { "central_bars_cost" } else { "central_bars_tokens" }))))
                                     .when(width >= 320., |el| el.child(div().flex().items_center().gap(px(8.))
-                                        .text_size(px(11.)).text_color(theme::muted())
+                                        .text_size(px(12.)).text_color(theme::muted())
                                         .child(div().flex_1().min_w_0().child(tr_shared(if projects_tab { "uso_linha_projeto" } else { "atividade_agente" }, &[])))
                                         .child(div().w(px(74.)).text_right().child(tr("central_tokens")))
                                         .child(div().w(px(112.)).text_right().child(tr_shared("uso_custo", &[])))))
@@ -3854,7 +3673,6 @@ impl Hangar {
                                                     .map(|el| if width < 320. { el.flex_col() } else { el.items_baseline() })
                                                     .justify_between()
                                                     .gap(px(8.))
-                                                    .font_family(theme::MONO)
                                                     .child(
                                                         div()
                                                             .min_w_0()
@@ -3870,7 +3688,7 @@ impl Hangar {
                                                             .flex().flex_wrap().max_w_full()
                                                             .items_center()
                                                             .gap(px(8.))
-                                                            .text_size(px(10.5))
+                                                            .text_size(px(12.))
                                                             .child(div().when(width >= 320., |el| el.w(px(74.)).text_right()).text_color(theme::muted()).child(tok(row.tokens)))
                                                             .child(
                                                                 div()
@@ -3901,8 +3719,7 @@ impl Hangar {
                                     .items_center()
                                     .justify_between()
                                     .gap(px(8.))
-                                    .font_family(theme::MONO)
-                                    .text_size(px(10.5))
+                                    .text_size(px(12.))
                                     .text_color(theme::muted())
                                     .child(format!("7d · {}", money2(summary.cost, summary.rate)))
                                     .when_some(delta_text, |el, delta| {
@@ -3926,7 +3743,7 @@ impl Hangar {
                 None => div().text_xs().text_color(theme::muted()).child(tr("loading")).into_any_element(),
             }
         };
-        widget_shell(false)
+        widget_shell()
             .child(header)
             .child(widget_body_scroll("usage-breakdown", body))
             .into_any_element()
@@ -3972,10 +3789,10 @@ impl Hangar {
                 .justify_between()
                 .gap(px(10.))
                 .child(div().flex().flex_wrap().gap(px(6.)).children(totals.into_iter().map(|(label, value, color)| {
-                    div().flex_1().min_w(px(98.)).flex().flex_col().p(px(8.)).gap(px(3.)).rounded(px(6.)).bg(theme::inset())
-                        .child(div().text_size(px(11.)).text_color(theme::muted()).child(label))
-                        .child(div().flex().items_center().justify_between().font_family(theme::MONO).text_sm()
-                            .child(value).child(div().size(px(6.)).rounded_full().bg(color)))
+                    div().flex_1().min_w(px(98.)).flex().flex_col().gap(px(1.))
+                        .child(div().text_size(px(23.)).line_height(px(28.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(value))
+                        .child(div().flex().items_center().gap(px(6.)).text_size(px(12.5)).text_color(theme::muted())
+                            .child(div().size(px(6.)).rounded_full().bg(color)).child(label))
                 })))
                 .child(
                     div()
@@ -4018,13 +3835,12 @@ impl Hangar {
                                         .items_center()
                                         .gap(px(7.))
                                         .child(div().size(px(7.)).rounded_full().flex_shrink_0().bg(dot_color))
-                                        .child(div().min_w_0().truncate().font_family(theme::MONO).text_xs().text_color(theme::text()).child(m.name.clone())),
+                                        .child(div().min_w_0().truncate().text_xs().text_color(theme::text()).child(m.name.clone())),
                                 )
                                 .child(
                                     div()
                                         .flex_shrink_0()
-                                        .font_family(theme::MONO)
-                                        .text_size(px(10.5))
+                                        .text_size(px(12.))
                                         .text_color(if m.online { theme::muted() } else { theme::danger() })
                                         .child(detail),
                                 )
@@ -4075,13 +3891,12 @@ impl Hangar {
                                             .items_center()
                                             .gap(px(6.))
                                             .child(div().size(px(6.)).rounded_full().flex_shrink_0().bg(dot))
-                                            .child(div().min_w_0().truncate().font_family(theme::MONO).text_size(px(11.)).text_color(theme::text()).child(session.name.clone())),
+                                            .child(div().min_w_0().truncate().text_size(px(12.)).text_color(theme::text()).child(session.name.clone())),
                                     )
                                     .child(
                                         div()
                                             .flex_shrink_0()
-                                            .font_family(theme::MONO)
-                                            .text_size(px(10.))
+                                            .text_size(px(11.5))
                                             .text_color(theme::faint())
                                             .child(machine),
                                     )
@@ -4090,7 +3905,7 @@ impl Hangar {
                 })
                 .into_any_element()
         };
-        widget_shell(false)
+        widget_shell()
             .child(header)
             .child(widget_body_scroll("fleet", body))
             .into_any_element()
@@ -4150,9 +3965,7 @@ impl Hangar {
                                 .px(px(8.))
                                 .py(px(5.))
                                 .rounded_md()
-                                .bg(theme::inset())
-                                .border_1()
-                                .border_color(theme::border())
+                                .bg(theme::quiet_fill())
                                 .flex()
                                 .items_center()
                                 .justify_between()
@@ -4162,12 +3975,11 @@ impl Hangar {
                                         .min_w_0()
                                         .flex_1()
                                         .truncate()
-                                        .font_family(theme::MONO)
                                         .text_xs()
                                         .text_color(if item.enabled { theme::text() } else { theme::faint() })
                                         .child(item.name),
                                 )
-                                .child(div().flex_shrink_0().font_family(theme::MONO).text_size(px(10.5)).text_color(theme::muted()).child(right))
+                                .child(div().flex_shrink_0().text_size(px(12.)).text_color(theme::muted()).child(right))
                         })),
                 )
                 .child(
@@ -4176,7 +3988,7 @@ impl Hangar {
                 )
                 .into_any_element(),
         };
-        widget_shell(false)
+        widget_shell()
             .child(header)
             .child(widget_body_scroll("scheduled", body))
             .into_any_element()
@@ -4284,7 +4096,7 @@ fn central_widgets_from_hidden(hidden: &[String]) -> CentralWidgets {
 fn usage_trend(summary: &WeekUsage, height: f32, width: f32, peak: f64) -> Div {
     let days = summary.series.len();
     let max = peak.max(1.);
-    let number = |label: String| div().whitespace_nowrap().font_family(theme::MONO).text_size(px(10.)).text_color(theme::muted()).child(label);
+    let number = |label: String| div().whitespace_nowrap().text_size(px(11.5)).text_color(theme::muted()).child(label);
     let marks = div().flex().justify_between().children((0..days).filter_map(|i| {
         if width < 350. && i != 0 && i != days / 2 && i + 1 != days { return None; }
         let day = summary.through - ChronoDuration::days((days - 1 - i) as i64);
@@ -4311,6 +4123,23 @@ fn widget_body_scroll(id: &str, body: AnyElement) -> AnyElement {
         .flex_col()
         .child(body)
         .into_any_element()
+}
+
+/// Bloco da Central: na folha única, uma seção aberta só com a linha de cima; com divisórias, uma caixa. Com imagem atrás
+/// a seção volta a ter fundo, senão o texto disputaria com a foto.
+fn widget_shell() -> Div {
+    let shell = if !theme::sheet_layout() { hud_card(None, false).px(px(14.)).py(px(11.)) }
+        else if theme::busy_backdrop() { div().relative().rounded(px(12.)).bg(theme::boxed()).px(px(14.)).py(px(12.)) }
+        else { div().relative().border_t_1().border_color(theme::border()).pt(px(12.)).pb(px(4.)) };
+    shell
+        .size_full()
+        .min_w_0()
+        .min_h_0()
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .font_features(chrome::tabular())
 }
 
 pub(crate) fn hud_card(corner_accent: Option<Hsla>, is_hero: bool) -> Div {
@@ -4350,30 +4179,11 @@ pub(crate) fn hud_card(corner_accent: Option<Hsla>, is_hero: bool) -> Div {
         )
 }
 
-fn widget_shell(featured: bool) -> Div {
-    let corner = featured.then(|| theme::accent().opacity(0.60));
-    hud_card(corner, false)
-        .size_full()
-        .min_w_0()
-        .min_h_0()
-        .overflow_hidden()
-        .px(px(14.))
-        .py(px(11.))
-        .flex()
-        .flex_col()
-        .gap(px(8.))
-}
-
 fn hud_tag(label: String, accent: bool) -> Div {
     div()
-        .px(px(6.))
-        .py(px(1.5))
-        .rounded(px(4.))
-        .border_1()
-        .border_color(if accent { theme::accent().opacity(0.4) } else { theme::border() })
-        .font_family(theme::MONO)
-        .text_size(px(9.5))
+        .text_size(px(12.))
         .text_color(if accent { theme::accent_text() } else { theme::faint() })
+        .when(accent, |el| el.px(px(6.)).rounded(px(5.)).bg(theme::accent_dim()))
         .child(label)
 }
 
@@ -4414,8 +4224,7 @@ fn render_k8s_context_picker(
         .gap(px(6.))
         .child(
             div()
-                .font_family(theme::MONO)
-                .text_size(px(9.5))
+                .text_size(px(11.5))
                 .text_color(theme::faint())
                 .child(tr("central_k8s_pick").to_uppercase()),
         )
@@ -4507,9 +4316,8 @@ fn widget_header_draggable(
         });
 
     div()
-        .pb(px(6.))
-        .border_b_1()
-        .border_color(theme::border())
+        .min_h(px(26.))
+        .when(!theme::sheet_layout(), |el| el.pb(px(6.)).border_b_1().border_color(theme::border()))
         .flex().flex_wrap().gap_y(px(4.))
         .items_center()
         .justify_between()
@@ -4527,7 +4335,7 @@ fn widget_header_draggable(
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(13.))
+                        .text_size(px(14.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme::text())
                         .child(title),
@@ -4595,8 +4403,7 @@ fn render_quota_account_row(acc: &CentralAccountQuota, is_best: bool) -> Div {
                     el.child(
                         div()
                             .flex_shrink_0()
-                            .font_family(theme::MONO)
-                            .text_size(px(10.))
+                            .text_size(px(11.5))
                             .text_color(theme::success())
                             .child(tr("central_quotas_most_free")),
                     )
@@ -4604,15 +4411,14 @@ fn render_quota_account_row(acc: &CentralAccountQuota, is_best: bool) -> Div {
         )
         .map(|el| match &acc.note {
             Some(note) if acc.pct_7d.is_none() => {
-                el.child(div().text_size(px(10.5)).text_color(theme::muted()).child(note.clone()))
+                el.child(div().text_size(px(12.)).text_color(theme::muted()).child(note.clone()))
             }
             _ => el.child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .font_family(theme::MONO)
-                    .text_size(px(10.5))
+                    .text_size(px(12.))
                     .text_color(theme::faint())
                     .child(div().min_w(px(18.)).flex_shrink_0().child(acc.window_label.clone()))
                     .child(

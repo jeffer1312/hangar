@@ -67,13 +67,13 @@ impl OrbActivity {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Dot { x: f64, y: f64, z: f64, r: f64, white: f64, a: f64, l: f64 }
+struct Dot { x: f64, y: f64, z: f64, r: f64, white: f64, a: f64, l: f64, arc: usize }
 
 impl Dot {
     fn mix(self, to: Self, t: f64) -> Self {
         let m = |a: f64, b: f64| a + (b - a) * t;
         Self { x: m(self.x, to.x), y: m(self.y, to.y), z: m(self.z, to.z), r: m(self.r, to.r), white: m(self.white, to.white),
-            a: m(self.a, to.a), l: m(self.l, to.l) }
+            a: m(self.a, to.a), l: m(self.l, to.l), arc: to.arc }
     }
 }
 
@@ -182,7 +182,7 @@ fn frame(activity: OrbActivity, sec: f64, light: Option<f64>) -> Vec<Dot> {
                 }
                 let l = light.map_or(0., |light| (-((x / SIDE - light) / 0.17).powi(2)).exp());
                 dots.push(Dot { x, y, z, l, r: (r * (1. + grow) * (1. + 0.42 * l) * scale).max(0.26),
-                    white: (0.6 - 0.54 * depth - ink - 0.34 * l).clamp(0., 1.), a: alpha + (1. - alpha) * l });
+                    white: (0.6 - 0.54 * depth - ink - 0.34 * l).clamp(0., 1.), a: alpha + (1. - alpha) * l, arc: k });
             }
         }
     }
@@ -195,7 +195,14 @@ fn tone(dot: &Dot) -> (f32, f32) {
     ((0.42 * near * near).max(0.95 * dot.l) as f32, (dot.a * (0.3 + 0.7 * near)).clamp(0., 1.) as f32)
 }
 
-fn paint_dots(origin: Point<Pixels>, dots: &[Dot], colors: (Hsla, Hsla), window: &mut Window) {
+/// As cores do logo correndo pelos arcos, da esquerda para a direita, no passo da luz. O arco de dentro vai um tom à frente.
+fn flowing(arcs: [Hsla; 3], dot: &Dot, sec: f64) -> Hsla {
+    let at = (dot.x / SIDE * 0.9 + dot.arc as f64 * 0.7 - 3. * sec / (2. * LIGHT_PASS)).rem_euclid(3.);
+    let (from, t) = (at as usize % 3, at.fract());
+    arcs[from].blend(arcs[(from + 1) % 3].alpha((t * t * (3. - 2. * t)) as f32))
+}
+
+fn paint_dots(origin: Point<Pixels>, dots: &[Dot], colors: (Hsla, Hsla), flow: Option<([Hsla; 3], f64)>, window: &mut Window) {
     // Caminho, não `paint_quad`: o quad encaixa no pixel da tela, e um ponto deste tamanho tremeria ao andar.
     const SIDES: usize = 12;
     let circle: [(f32, f32); SIDES] = std::array::from_fn(|i| (i as f32 / SIDES as f32 * std::f32::consts::TAU).sin_cos());
@@ -204,7 +211,8 @@ fn paint_dots(origin: Point<Pixels>, dots: &[Dot], colors: (Hsla, Hsla), window:
         let mut path = PathBuilder::fill();
         path.add_polygon(&circle.map(|(s, c)| point(origin.x + px(x + r * c), origin.y + px(y + r * s))), true);
         let (lit, alpha) = tone(dot);
-        if let Ok(path) = path.build() { window.paint_path(path, colors.0.blend(colors.1.alpha(lit)).opacity(alpha)); }
+        let color = flow.map_or_else(|| colors.0.blend(colors.1.alpha(lit)), |(arcs, sec)| flowing(arcs, dot, sec));
+        if let Ok(path) = path.build() { window.paint_path(path, color.opacity(alpha)); }
     }
 }
 
@@ -258,7 +266,11 @@ impl Render for OrbLabelView {
         dots.sort_by(|a, b| a.z.total_cmp(&b.z));
         // Em repouso a palavra fica no tom apagado: com o contraste do texto alto o secundário encosta no claro e a luz some.
         let base = if theme::classic() { theme::accent_text() } else if still { theme::muted() } else { theme::faint() };
-        let lit = theme::text();
+        // Tema com as cores do logo: elas passam pela bolinha, e a luz da palavra é o destaque.
+        let arcs = theme::logo_arcs(theme::accent());
+        let flow = (arcs[1] != arcs[0] || arcs[2] != arcs[0]).then_some((arcs, sec));
+        let base = if flow.is_some() { theme::muted() } else { base };
+        let lit = if flow.is_some() { theme::accent() } else { theme::text() };
         let highlights = light.map(|light| lit_letters(&self.text, base, lit, |x| 1. - (text_at + x * text_width - light).abs() / LIGHT_HALF))
             .unwrap_or_default();
         let (visible, measured) = (self.visible.clone(), self.text_width.clone());
@@ -266,7 +278,7 @@ impl Render for OrbLabelView {
         div().size_full().min_w_0().flex().items_center().gap(px(self.style.gap))
             .child(div().size(px(ORB)).flex_shrink_0().child(canvas(
                 move |bounds, window, _| visible.set(window.content_mask().bounds.intersects(&bounds)),
-                move |bounds, _, window, _| paint_dots(bounds.origin, &dots, colors, window),
+                move |bounds, _, window, _| paint_dots(bounds.origin, &dots, colors, flow, window),
             ).size_full()))
             .child(div().relative().min_w_0().text_size(px(self.style.size)).font_weight(self.style.weight).text_color(base)
                 .child(div().min_w_0().truncate().child(StyledText::new(self.text.clone()).with_highlights(highlights)))

@@ -248,6 +248,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **No Linux, as fontes do sistema são aquecidas em paralelo antes do `gpui_kit::application()`** (`font_warmup.rs`), com as
   mesmas pastas, extensões e tabelas que o fontdb lê. Ao atualizar o `cosmic-text` ou o `fontdb`, confira se essa lista mudou.
   [Medição](#fontes-do-sistema-aquecidas-antes-da-janela-no-linux-26122026).
+- **A moldura da janela é escolha da pessoa, não do tema: `appearance.window_layout`, "Folha única" (padrão) ou "Com divisórias".**
+  Linha entre áreas, caixa na Central e fundo de campo da barra perguntam a `theme::sheet_layout()`; tela nova precisa ficar certa nos
+  dois. Tema muda cor, nunca liga nem desliga a folha. Na folha, painel solto de tema claro sobre fundo liso é opaco, e a Solidez não
+  age nele. [Decisão](#folha-única-como-opção-e-paleta-nova-do-claro-30122026).
 
 ### App Expo
 
@@ -3914,3 +3918,16 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
 - **Tamanho em Anexos.** As conversas guardadas entram no total, que sem elas dizia não haver nada; ainda não têm linha própria na legenda.
 - **O desktop nativo não tem este recurso.**
 - **Falha de disco** vai ao diário como `chat.tail_failed`, com a operação e o nome do erro, sem caminho nem texto.
+
+## Folha única como opção, e paleta nova do Claro (30/12/2026)
+
+- **Pedido.** O dono achou o tema Claro sem contraste e amador, e a animação da marca sem cor nele. Trocar só as cores não bastou: ele
+  aprovou, num protótipo e depois na galeria, as barras num plano só com o conteúdo numa folha, e a Central sem caixas.
+- **Opcional.** Ele não quer a folha em todo computador dele. Ela é o padrão, em todos os temas, e "Com divisórias" devolve as linhas entre
+  as áreas e as caixas da Central. Letras maiores e botões sem contorno da Central valem nos dois.
+- **Por que a animação era cinza.** O destaque do Claro era grafite, e logo e bolinha pintam com o destaque. Agora ele é índigo, e os tokens
+  opcionais `logo_middle` e `logo_inner` dão as cores dos outros arcos. Tema sem eles segue numa cor só.
+- **Painel solto manchado.** No Claro, o painel translúcido deixava ver por baixo a própria sombra. Sobre fundo liso não há o que mostrar
+  atrás, então na folha ele é opaco.
+- **Cantos da folha.** O GPUI só recorta em retângulo: `chrome::sheet_edge` cobre as pontas com a cor da moldura.
+- **Fora desta entrega.** O interior da conversa e o app do celular.

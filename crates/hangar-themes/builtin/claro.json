@@ -2,60 +2,64 @@
   "format": 1,
   "id": "claro",
   "name": "Claro",
-  "description": "Claro minimalista acromático com 3 planos tonais limpos, destaque grafite, bordas >= 3:1, seletores limpos e botão redondo único.",
+  "description": "Claro em folha única: barras no mesmo plano, conteúdo branco por cima, destaque índigo e botões sem contorno.",
   "author": "Hangar",
   "light": {
-    "background": "#f8f8f7",
-    "sidebar": "#f1f1ef",
+    "background": "#ffffff",
+    "floating_background": "#e9e9ef",
+    "floating_sidebar": "#f7f7fa",
+    "sidebar": "#ececf1",
     "surface": "#ffffff",
-    "inset": "#e6e6e2",
-    "hover": "#e7e7e3",
-    "user_bubble": "#eeeeea",
-    "selected": "#dfdfdb",
+    "inset": "#f3f3f7",
+    "hover": "#e6e6ed",
+    "user_bubble": "#eeeef3",
+    "selected": "#e1e1ea",
     "popover": "#ffffff",
-    "raised": "#f4f4f2",
-    "text": "#1d1d1b",
-    "text_muted": "#4f4f4b",
-    "text_faint": "#63635e",
-    "accent": "#1d1d1b",
+    "raised": "#f4f4f8",
+    "text": "#1b1b22",
+    "text_muted": "#4f4f5b",
+    "text_faint": "#62626e",
+    "accent": "#5256c2",
     "on_accent": "#ffffff",
-    "line": "#1d1d1b",
-    "border": "#e0e0dc",
-    "border_strong": "#888884",
-    "accent_soft": "#1d1d1b14",
-    "accent_text": "#1d1d1b",
-    "tab_text": "#4f4f4b",
+    "line": "#1b1b22",
+    "border": "#e3e3ea",
+    "border_strong": "#cfcfda",
+    "accent_soft": "#ecedfa",
+    "accent_text": "#3a3e9e",
+    "logo_middle": "#8a5ad6",
+    "logo_inner": "#e0663a",
+    "tab_text": "#4f4f5b",
     "tab_active_background": "#ffffff",
-    "tab_active_border": "#1d1d1b",
-    "tab_background": "#ecece8",
-    "tab_border": "#8c8c88",
+    "tab_active_border": "#c9cbee",
+    "tab_background": "#e4e4eb",
+    "tab_border": "#d3d3dd",
     "composer_background": "#ffffff",
-    "composer_border": "#8c8c88",
-    "link": "#1d1d1b",
-    "code_background": "#ecece8",
-    "code_text": "#262624",
+    "composer_border": "#cfcfda",
+    "link": "#4347ac",
+    "code_background": "#eeeef5",
+    "code_text": "#34368f",
     "success": {
-      "color": "#105b38",
-      "background": "#e8f5ee"
+      "color": "#127248",
+      "background": "#e2f4ea"
     },
     "warning": {
       "color": "#8f5100",
       "background": "#fcf3e4"
     },
     "danger": {
-      "color": "#b42318",
-      "background": "#fcebec"
+      "color": "#b8281d",
+      "background": "#fcecea"
     },
     "info": {
-      "color": "#3a3a36",
-      "background": "#ededeb"
+      "color": "#2a5fb8",
+      "background": "#e8effb"
     },
     "syntax": {
-      "keyword": "#141412",
-      "function": "#262624",
+      "keyword": "#4347ac",
+      "function": "#262630",
       "type": "#7c4d12",
       "string": "#14633a",
-      "comment": "#5f5f5a"
+      "comment": "#5f5f6b"
     }
   },
   "fonts": {
@@ -63,7 +67,7 @@
     "mono": "JetBrains Mono"
   },
   "radii": {
-    "panel": 12,
+    "panel": 14,
     "control": 8
   },
   "accent_source": "fixed",

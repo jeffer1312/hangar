@@ -137,7 +137,7 @@ impl Hangar {
         div().w(px(width)).h_full().flex_shrink_0().child(chrome::glass_panel(div().size_full().flex().flex_col().bg(theme::chrome())
             .overflow_hidden()
             .map(|el| if floating { el.rounded(px(theme::panel_radius())).border_1().border_color(theme::border()).shadow(theme::panel_shadow()) }
-                else { el.border_l_1().border_color(theme::border()) })
+                else if theme::sheet_layout() { el } else { el.border_l_1().border_color(theme::border()) })
             .child(div().flex_shrink_0().h(px(44.)).pl_4().pr(px(12.)).flex().items_center().font_weight(FontWeight::SEMIBOLD)
                 .child(tr("side_context")))
             .child(div().px_4().py(px(14.)).flex().flex_col().gap(px(10.))

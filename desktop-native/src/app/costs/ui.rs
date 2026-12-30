@@ -121,7 +121,7 @@ pub(super) fn fill_bar(id: String, height: f32, value: f32, color: Hsla, motion:
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Mark { Fill, Underline }
+enum Mark { Fill, Underline, Lifted }
 
 /// A fileira de opções com o marcador que desliza até a escolhida. A posição de cada opção é medida no próprio desenho,
 /// então o marcador acompanha rótulo que muda de tamanho sem ficar um quadro atrás.
@@ -147,6 +147,12 @@ impl RenderOnce for Sliding {
                 match mark {
                     Mark::Fill => window.paint_quad(fill(Bounds::new(point(x, end.origin.y), size(w, end.size.height)), track())
                         .corner_radii(end.size.height / 2.)),
+                    Mark::Lifted => {
+                        let thumb = Bounds::new(point(x, end.origin.y), size(w, end.size.height));
+                        window.paint_quad(fill(thumb, if theme::palette_dark() { theme::accent_dim() } else { theme::boxed().alpha(1.) })
+                            .corner_radii(px(6.)));
+                        window.paint_quad(outline(thumb, theme::border(), BorderStyle::Solid).corner_radii(px(6.)));
+                    }
                     Mark::Underline => window.paint_quad(fill(Bounds::new(point(x, end.origin.y + end.size.height - px(2.)), size(w, px(2.))), theme::accent())),
                 }
             }).absolute().inset_0()
@@ -161,6 +167,7 @@ impl RenderOnce for Sliding {
         }));
         match mark {
             Mark::Fill => row.flex_shrink_0().p(px(3.)).rounded_full().bg(theme::boxed()).border_1().border_color(theme::border()),
+            Mark::Lifted => row.flex_shrink_0().p(px(2.)).rounded(px(8.)).bg(theme::quiet_fill()),
             Mark::Underline => row.gap(px(2.)),
         }
     }
@@ -184,6 +191,17 @@ fn choices(id: &'static str, labels: &[String], selected: usize, available: usiz
             .on_click(cx.listener(move |this, _, window, cx| if enabled && !on { pick(this, n, window, cx) })).into_any_element()
     }).collect();
     Sliding { id: id.into(), items, on: Some(selected), mark }.into_any_element()
+}
+
+/// Seletor compacto da Central: trilho sem contorno e a opção escolhida em relevo, que desliza até o lugar novo.
+pub(in crate::app) fn compact_choice(id: &'static str, labels: &[String], selected: usize,
+    pick: impl Fn(&mut Hangar, usize, &mut Window, &mut Context<Hangar>) + Clone + 'static, cx: &mut Context<Hangar>) -> AnyElement {
+    let items = labels.iter().enumerate().map(|(n, label)| {
+        let (on, pick) = (n == selected, pick.clone());
+        option_button(format!("{id}-{n}"), label.clone(), on, true, cx).h(px(22.)).px(px(9.)).rounded(px(6.)).aria_selected(on)
+            .on_click(cx.listener(move |this, _, window, cx| if !on { pick(this, n, window, cx) })).into_any_element()
+    }).collect();
+    Sliding { id: id.into(), items, on: Some(selected), mark: Mark::Lifted }.into_any_element()
 }
 
 /// Uma escolha entre poucas, em pílula. `off_note`: a dica das opções além de `available`, dizendo por que estão desligadas.

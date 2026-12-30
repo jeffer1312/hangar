@@ -232,6 +232,7 @@ o aviso. Se um celular ou PC alternar entre três máquinas no mesmo dia, pode a
 |---|---|---|
 | `theme` | `auto`, `light`, `dark`, `desktop` | PC, celular (`system` do celular sai `auto`) |
 | `panels` | `attached`, `floating` | PC |
+| `window_layout` | `sheet`, `divided`: as barras num plano só com o conteúdo numa folha, ou uma linha entre as áreas | PC |
 | `palette` | `classic`, `neutral` | PC, celular |
 | `background` | `plain`, `texture`, `aurora`, `image`, `desktop` | PC, celular (o liso do celular sai `plain`; o fundo com luz do PC sai `aurora`) |
 | `background_effect` | `none`, `dither`, `ascii`, `halftone`, `scanlines` | PC, celular |

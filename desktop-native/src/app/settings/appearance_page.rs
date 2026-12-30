@@ -1,6 +1,7 @@
 //! Página Aparência: cada grupo num cartão com ícone próprio, as escolhas que mudam o desenho em miniatura, o ajuste
 //! que depende de outro logo abaixo dele, e a prévia ao lado mostrando onde a seção mexida aparece.
 use super::*;
+use crate::appearance::WindowLayout;
 
 /// Seções na ordem da página: a chave do título é também a âncora do atalho e o que a prévia acompanha.
 const SECTIONS: [&str; 8] = ["settings_themes_group", "settings_theme_panels_group", "settings_color", "settings_background_group", "settings_reading_group",
@@ -192,6 +193,22 @@ fn preview_card(section: &str, sample: Div) -> Div {
             .child(div().text_size(px(11.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::faint()).child(tr("settings_preview")))
             .child(div().min_w_0().truncate().text_size(px(12.)).text_color(theme::muted()).child(tr(section))))
         .child(sample)
+}
+
+/// Miniatura da moldura da janela, na escolha da Aparência e na animação da novidade.
+pub(crate) fn window_layout_thumbnail(layout: WindowLayout, width: f32, height: f32) -> Div {
+    let (bars, page, line) = theme::layout_thumbnail();
+    let (side, top) = (width * 0.28, height * 0.2);
+    let rows = |widths: [f32; 3]| widths.map(|w| div().h(px(height * 0.05)).w(relative(w)).rounded_full().bg(line));
+    let sheet = layout == WindowLayout::Sheet;
+    div().relative().w(px(width)).h(px(height)).flex_shrink_0().rounded(px(8.)).overflow_hidden().bg(bars)
+        .child(div().absolute().left_0().top(px(top)).w(px(side)).p(px(height * 0.09)).flex().flex_col().gap(px(height * 0.08)).children(rows([0.9, 0.7, 0.8])))
+        .child(div().absolute().left(px(side)).top(px(top)).right_0().bottom_0().bg(page).p(px(height * 0.12)).flex().flex_col().gap(px(height * 0.09))
+            .map(|el| if sheet { el.rounded_tl(px(height * 0.14)).border_l_1().border_t_1().border_color(line) } else { el })
+            .children(rows([0.6, 0.85, 0.4])))
+        .when(!sheet, |el| el
+            .child(div().absolute().left_0().right_0().top(px(top)).h(px(1.)).bg(line))
+            .child(div().absolute().top_0().bottom_0().left(px(side)).w(px(1.)).bg(line)))
 }
 
 pub(crate) fn appearance_preview(frame: usize) -> Div {
@@ -482,45 +499,61 @@ impl Hangar {
             .then(|| tr("settings_desktop_fallback").replace("{reason}", &self.desktop_note.clone()
                 .unwrap_or_else(|| tr(if self.api.is_none() { "settings_desktop_offline" } else { "settings_desktop_loading" }))));
 
-        let panel_card = |value: Panels, cx: &mut Context<Self>| {
-            let selected = a.panels == value;
-            let key = if value == Panels::Attached { "attached" } else { "floating" };
-            let loose = value == Panels::Floating;
-            let (backdrop, side_bg, side_line) = theme::panels_thumbnail(loose);
-            let side = || div().h_full().w(relative(if loose { 0.27 } else { 0.28 })).bg(side_bg)
-                .map(|el| if loose { el.rounded(px(7.)).border_1().border_color(side_line) } else { el })
-                .when(!loose, |el| el.border_color(side_line));
-            let mini = div().h(px(if live { 52. } else { 64. })).w(px(if live { 84. } else { 112. })).flex_shrink_0().flex().justify_between()
-                .rounded(px(8.)).overflow_hidden().bg(backdrop).when(loose, |el| el.p(px(6.)))
-                .child(side().when(!loose, |el| el.border_r_1().rounded_l(px(8.)))).child(side().when(!loose, |el| el.border_l_1().rounded_r(px(8.))));
-            // A moldura mora fora do botão: o hover do botão redefine a cor da própria borda.
+        // Cartão com miniatura de uma escolha de layout. A moldura mora fora do botão: o hover do botão redefine a cor da própria borda.
+        let layout_card = |id: String, name: String, selected: bool, mini: AnyElement, set: fn(&mut appearance::Appearance), cx: &mut Context<Self>| {
             div().flex_1().min_w_0().rounded(px(10.)).border_2().border_color(if selected { theme::accent() } else { theme::border_strong() })
-                .child(Button::new(SharedString::from(format!("panels-{key}")))
+                .child(Button::new(SharedString::from(id))
                 .custom(ButtonCustomVariant::new(cx).color(if selected { theme::accent_dim() } else { transparent_black() })
                     .foreground(theme::text()).hover(theme::hover()).active(theme::hover()))
                 .w_full().h_auto().p(px(10.)).rounded(px(8.))
-                .accessibility_label(tr(&format!("settings_panels_{key}")))
+                .accessibility_label(tr(&name))
                 .child(div().w_full().flex().items_center().gap(px(12.))
                     .child(mini)
                     .child(div().flex_1().min_w_0().flex().flex_col().gap(px(3.))
                         .child(div().flex().items_center().gap(px(5.)).text_size(px(13.5)).font_weight(FontWeight::MEDIUM)
                             .when(selected, |el| el.child(chrome::small_icon(IconName::Check, 13., theme::accent())))
-                            .child(tr(&format!("settings_panels_{key}"))))
+                            .child(tr(&name)))
                         .when(!live, |el| el.child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal()
-                            .child(tr(&format!("settings_panels_{key}_desc")))))))
+                            .child(tr(&format!("{name}_desc")))))))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let mut next = appearance::get();
-                    next.panels = value;
+                    set(&mut next);
                     this.apply_appearance(next, true, cx);
                 })))
         };
-        let panel_cards = div().px(inset).flex().gap(px(if live { 6. } else { 12. }))
-            .map(|el| if live { el.flex_col() } else { el })
+        let (mini_w, mini_h) = if live { (84., 52.) } else { (112., 64.) };
+        let window_card = |value: WindowLayout, cx: &mut Context<Self>| {
+            let (key, set): (_, fn(&mut appearance::Appearance)) = match value {
+                WindowLayout::Sheet => ("sheet", |a| a.window_layout = WindowLayout::Sheet),
+                WindowLayout::Divided => ("divided", |a| a.window_layout = WindowLayout::Divided),
+            };
+            layout_card(format!("window-layout-{key}"), format!("settings_window_layout_{key}"), a.window_layout == value,
+                window_layout_thumbnail(value, mini_w, mini_h).into_any_element(), set, cx)
+        };
+        let panel_card = |value: Panels, cx: &mut Context<Self>| {
+            let (key, set): (_, fn(&mut appearance::Appearance)) = match value {
+                Panels::Attached => ("attached", |a| a.panels = Panels::Attached),
+                Panels::Floating => ("floating", |a| a.panels = Panels::Floating),
+            };
+            let loose = value == Panels::Floating;
+            let (backdrop, side_bg, side_line) = theme::panels_thumbnail(loose);
+            let side = || div().h_full().w(relative(if loose { 0.27 } else { 0.28 })).bg(side_bg)
+                .map(|el| if loose { el.rounded(px(7.)).border_1().border_color(side_line) } else { el })
+                .when(!loose, |el| el.border_color(side_line));
+            let mini = div().h(px(mini_h)).w(px(mini_w)).flex_shrink_0().flex().justify_between()
+                .rounded(px(8.)).overflow_hidden().bg(backdrop).when(loose, |el| el.p(px(6.)))
+                .child(side().when(!loose, |el| el.border_r_1().rounded_l(px(8.)))).child(side().when(!loose, |el| el.border_l_1().rounded_r(px(8.))));
+            layout_card(format!("panels-{key}"), format!("settings_panels_{key}"), a.panels == value, mini.into_any_element(), set, cx)
+        };
+        let cards = || div().px(inset).flex().gap(px(if live { 6. } else { 12. })).map(|el| if live { el.flex_col() } else { el });
+        let window_cards = cards().child(window_card(WindowLayout::Sheet, cx)).child(window_card(WindowLayout::Divided, cx));
+        let panel_cards = cards()
             .child(panel_card(Panels::Attached, cx)).child(panel_card(Panels::Floating, cx));
         let theme_body = div().pb(px(16.))
             .child(self.sublabel("settings_theme")).child(theme_cards)
             .when_some(desktop_fallback, |el, note| el.child(div().px(inset).mt_3().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(note)))
-            .child(div().mt(px(14.)).child(self.sublabel("settings_panels"))).child(panel_cards);
+            .child(div().mt(px(14.)).child(self.sublabel("settings_panels"))).child(panel_cards)
+            .child(div().mt(px(14.)).child(self.sublabel("settings_window_layout"))).child(window_cards);
 
         // Destaque e tinta são do modo na tela; no Desktop as cores vêm do papel de parede.
         let dark = theme::is_dark();

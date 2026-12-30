@@ -131,6 +131,7 @@ mod week_limit;
 mod costs_renewal;
 mod costs_limit;
 mod night_mode;
+mod window_layout;
 mod working_orb;
 mod live_line;
 
@@ -294,6 +295,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "nova-coordenacao" => Some(new_coordination::render),
         "modo-noite" => Some(night_mode::render),
         "bolinha-do-trabalho" => Some(working_orb::render),
+        "folha-unica" => Some(window_layout::render),
         "linha-ao-vivo" => Some(live_line::render),
         "modelo-com-arroba" => Some(model_mention::render),
         "modelos-transcricao" => Some(transcription_models::render),

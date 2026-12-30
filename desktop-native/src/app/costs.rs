@@ -19,6 +19,7 @@ mod limit_compare;
 pub(crate) use week::{renewal_button, week_news, week_overview};
 pub(crate) use limit_compare::limit_news;
 use layout::{Hint, Section};
+pub(super) use ui::compact_choice;
 use ui::{chip, fill_bar, info, list_line, multi_pills, outline_pill, panel, partial_bar, panel_head, panel_title, pills, source_tint, tabs, thin_stack, tint, titled,
     toggle_pill, track};
 

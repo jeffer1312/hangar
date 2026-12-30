@@ -12,7 +12,7 @@ use gpui_kit::component::{color_picker::{ColorPicker, ColorPickerEvent, ColorPic
 mod navigation;
 pub(crate) use navigation::settings_groups_preview;
 mod appearance_page;
-pub(crate) use appearance_page::appearance_preview;
+pub(crate) use appearance_page::{appearance_preview, window_layout_thumbnail};
 mod themes_gallery;
 mod row_layout_box;
 mod beta_page;
@@ -156,10 +156,11 @@ impl Page {
 
 /// Linhas da Aparência que a busca acha: título e descrição, como chaves de tradução. O título é também
 /// o que a linha desenhada compara para se destacar.
-const APPEARANCE_ROWS: [(&str, Option<&str>); 47] = [
+const APPEARANCE_ROWS: [(&str, Option<&str>); 48] = [
     ("settings_live", None), ("settings_reset", Some("settings_reset_hint")),
     ("settings_style", Some("settings_style_hint")), ("settings_theme", None),
-    ("settings_panels", Some("settings_panels_floating_desc")), ("settings_themes_group", Some("settings_themes_desc")),
+    ("settings_panels", Some("settings_panels_floating_desc")), ("settings_window_layout", Some("settings_window_layout_sheet_desc")),
+    ("settings_themes_group", Some("settings_themes_desc")),
     ("settings_accent", None), ("settings_tint", Some("settings_tint_desc")), ("settings_tint_strength", None),
     ("settings_text_color", Some("settings_text_color_desc")), ("settings_background", None),
     ("settings_background_scope", None), ("settings_image", Some("settings_image_desc")),
@@ -827,6 +828,23 @@ impl Hangar {
             self.server_config.reveal(row);
         }
         cx.notify();
+    }
+
+    /// Só para fotografar no build de debug: `HANGAR_NATIVE_OPEN=session:<nome>` abre a conversa assim que ela chega na lista.
+    #[cfg(debug_assertions)]
+    pub(super) fn open_session_from_env(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = std::env::var("HANGAR_NATIVE_OPEN").ok().and_then(|open| open.strip_prefix("session:").map(str::to_owned)) else { return };
+        static OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if OPENED.swap(true, std::sync::atomic::Ordering::Relaxed) { return; }
+        cx.spawn_in(window, async move |this, cx| loop {
+            cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+            let opened = this.update_in(cx, |this, window, cx| {
+                let Some(session) = this.sessions.iter().find(|s| s.name == name && s.readable()).cloned() else { return false };
+                this.select(session, window, cx);
+                true
+            });
+            if !matches!(opened, Ok(false)) { return; }
+        }).detach();
     }
 
     /// Idioma trocado: o texto guardado no campo de busca acompanha.

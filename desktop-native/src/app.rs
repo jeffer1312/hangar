@@ -177,7 +177,7 @@ pub(crate) use voice_ui::{call_actions, call_footer, call_header, call_status, e
 pub(crate) use rename_suggest::{Strip as RenameStrip, beta_rename_strip, rename_strip};
 pub(crate) use session_description::{LINE_HEIGHT as DESCRIPTION_LINE_HEIGHT, description_button, description_edit_line, description_line};
 pub(crate) use controls::{SPEED_TIERS, speed_label, speed_texts};
-pub(crate) use settings::{appearance_preview, segments_preview, settings_groups_preview};
+pub(crate) use settings::{appearance_preview, segments_preview, settings_groups_preview, window_layout_thumbnail};
 pub(crate) use server_config::{ModelFace as TranscriptionModelFace, ModelTime as TranscriptionModelTime, measure_button as transcription_measure_button,
     model_button as transcription_model_button, model_row as transcription_model_row, models_bar as transcription_models_bar,
     models_controls as transcription_models_controls, models_head as transcription_models_head, models_narrow as transcription_models_narrow, models_table as transcription_models_table};
@@ -2162,7 +2162,7 @@ impl Hangar {
             this.sync_sliders(window, cx);
             cx.notify();
         }).detach();
-        chrome::set_window_active(window.is_window_active());
+        chrome::set_window_active(window.is_window_active() || gallery_motion());
         let software_gpu = window.gpu_specs().is_some_and(|gpu| gpu.is_software_emulated);
         chrome::set_software_gpu(software_gpu);
         // VM Windows com renderizador por software (WARP) costuma herdar ClientAreaAnimation=0 de sessões RDP anteriores.
@@ -2173,7 +2173,7 @@ impl Hangar {
         }
         cx.observe_window_activation(window, |this, window, cx| {
             let active = window.is_window_active();
-            chrome::set_window_active(active);
+            chrome::set_window_active(active || gallery_motion());
             // Redesenha áreas em cache para pausar/retomar animações `.repeat()` na troca de foco.
             if !cx.reduce_motion() {
                 this.redraw(panes::Area::Side, cx);
@@ -2545,6 +2545,8 @@ impl Hangar {
         if !self.active_invite() {
             #[cfg(debug_assertions)]
             self.open_settings_from_env(cx);
+            #[cfg(debug_assertions)]
+            self.open_session_from_env(window, cx);
             #[cfg(debug_assertions)]
             self.dictation_from_env(window, cx);
             self.refresh_default_account(cx);
@@ -9797,8 +9799,8 @@ impl Hangar {
             // A linha da janela estica os filhos; "Só o conteúdo" solta a barra do fundo.
             .map(|el| if fit_content { el.max_h_full() } else { el.h_full() })
             .map(|el| if floating { el.rounded(px(theme::panel_radius())).border_1().border_color(theme::border()).shadow(theme::panel_shadow()) }
-                else { el.border_r_1().border_color(theme::border()) })
-            .when(conversations, |el| el.border_color(border))
+                else if theme::sheet_layout() { el } else { el.border_r_1().border_color(theme::border()) })
+            .when(conversations && (floating || !theme::sheet_layout()), |el| el.border_color(border))
             .relative()
             .child(content)
             .children(handle),
@@ -9807,6 +9809,9 @@ impl Hangar {
         if fit_content { div().size_full().flex().flex_col().justify_center().child(panel).into_any_element() } else { panel }
     }
 }
+
+/// A galeria grava a janela sem foco, e sem foco as animações param: no build de debug `HANGAR_NATIVE_KEEP_MOTION` as mantém.
+fn gallery_motion() -> bool { cfg!(debug_assertions) && std::env::var_os("HANGAR_NATIVE_KEEP_MOTION").is_some() }
 
 /// Item leve da lista virtualizada da barra lateral (`gpui::list`): só o que está na janela de visão vira `AnyElement`.
 enum SidebarItem {
@@ -10418,6 +10423,7 @@ impl Hangar {
         let search_open = self.sidebar.search_open || !query.trim().is_empty();
         let filter = (searchable && (!conversations || search_open)).then(|| div().flex_shrink_0().px(px(8.)).pb(px(4.))
             .child(Input::new(&self.sidebar.filter).small().cleanable(true).prefix(chrome::small_icon(IconName::Search, 14., theme::faint()))
+                .when(theme::sheet_layout(), |el| el.bg(theme::quiet_fill()).border_color(transparent_black()))
                 .aria_label(tr("sidebar_filter")).accessibility_id("sidebar-filter")));
         let chips_row = self.render_list_chips(&chips, chip.as_deref(), cx);
         let fold = (!fold_keys.is_empty()).then(|| {
@@ -10427,11 +10433,11 @@ impl Hangar {
                 .tooltip(label.clone()).accessibility_label(label)
                 .on_click(cx.listener(move |this, _, _, cx| this.collapse_all(fold_keys.clone(), collapse, cx)))
         });
-        // A linha de baixo da marca continua a da barra de cima.
+        // Com divisórias, a linha de baixo da marca continua a da barra de cima.
         let brand_height = topbar::first_height();
         div().w_full().min_h_0().flex().flex_col().when(!fit_content, |el| el.h_full())
             .child(div().h(px(brand_height)).flex_shrink_0().px(px(14.)).flex().items_center().gap_2()
-                .border_b_1().border_color(theme::border())
+                .when(!theme::sheet_layout(), |el| el.border_b_1().border_color(theme::border()))
                 .child(self.render_health_icon(brand_height - 8., self.rail_progress().is_none_or(|p| p < 0.5), cx))
                 .child(div().flex_1().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).child(tr("brand")))
                 .children(self.render_hangar_chip(hangar_live::Chip::Label, cx))
@@ -10455,7 +10461,10 @@ impl Hangar {
                     .track_focus(&self.new_chat_focus)
                     .when(self.new_chat_focus.is_focused(window), |el| el.focus_ring_style(window, cx))
                     .role(Role::Button).aria_selected(on).aria_label(tr("new_chat_title"))
-                    .when(on, |el| el.bg(theme::selected_row()))
+                    .when(on, |el| match theme::lifted() {
+                        Some((fill, shadow)) => el.bg(fill).shadow(shadow),
+                        None => el.bg(theme::selected_row()),
+                    })
                     .when(!enabled, |el| el.opacity(0.5))
                     .when(enabled && !on, |el| el.cursor_pointer().hover(|el| el.bg(theme::hover())))
                     .child(chrome::small_icon(IconName::SquarePen, 16., theme::muted()))
@@ -10536,6 +10545,7 @@ impl Hangar {
         chrome::glass_panel(div().id("session-tabs-bar").h(px(session_tabs::bar_height())).w_full().flex_shrink_0().px(px(8.)).flex().items_center().gap(px(6.))
             .bg(theme::chrome()).border_color(theme::border())
             .map(|el| if floating { el.rounded(px(theme::panel_radius())).border_1().shadow(theme::panel_shadow()) }
+                else if theme::sheet_layout() { el }
                 else if appearance::get().navigation == appearance::Navigation::BottomTabs { el.border_t_1() } else { el.border_b_1() })
             // A prévia da aba segue a aba sob o mouse, pela posição. Ouvinte da janela, fora da faixa (lá ele contaria
             // como aba na rolagem): as abas da faixa de grupo bloqueiam o mouse para trás, e um ouvinte da faixa não as veria.
@@ -10609,6 +10619,8 @@ impl Hangar {
         let (surface, selection, hover_fill, _) = theme::conversation_sidebar();
         let classic = theme::classic();
         let (surface, selection, hover_fill) = if conversations || classic { (surface, selection, hover_fill) } else { (theme::chrome(), theme::selected_row(), theme::hover()) };
+        let lifted = theme::lifted();
+        let selection = lifted.as_ref().map_or(selection, |(fill, _)| *fill);
         // O logo já identifica o agente; o nome do motor ainda distingue a configuração usada.
         let engine = session.engine.clone().filter(|e| !e.is_empty() && session.provider == "claude" && !session.orq());
         let agent_label = (!session.orq()).then(|| match &engine {
@@ -10891,10 +10903,11 @@ impl Hangar {
         let spoken = self.session_number_label(&target, spoken.join(" · "));
         session_row_frame(SharedString::from(row_id), selected).items_start().pl(px(7.)).pr(px(9.)).rounded(px(8.))
             .when(selected, |el| el.bg(selection))
+            .when_some(lifted.as_ref().filter(|_| selected), |el, (_, shadow)| el.shadow(shadow.clone()))
             .when_some(waiting_fill, |el, fill| el.bg(if selected { selection.blend(fill) } else { fill }))
             .when(classic && selected, |el| el.child(div().absolute().inset_0().rounded(px(8.)).border_1().border_color(theme::accent_text().alpha(0.29))))
-            .when(selected && !classic || waiting_fill.is_some(), |el| el.child(div().absolute().left(px(1.)).top(px(8.)).bottom(px(8.)).w(px(3.))
-                .rounded_full().bg(if selected && !classic { theme::accent() } else { theme::waiting() })))
+            .when(selected && !classic && lifted.is_none() || waiting_fill.is_some(), |el| el.child(div().absolute().left(px(1.)).top(px(8.)).bottom(px(8.)).w(px(3.))
+                .rounded_full().bg(if selected && !classic && lifted.is_none() { theme::accent() } else { theme::waiting() })))
             .when_some(focus.as_ref(), |el, focus| el.track_focus(focus))
             .when(focus.as_ref().is_some_and(|f| f.is_focused(window)), |el| el.focus_ring_style(window, cx))
             .when(!selected, |el| el.hover(move |el| el.bg(waiting_fill.map_or(hover_fill, |fill| hover_fill.blend(fill)))))
@@ -13063,8 +13076,9 @@ impl Render for Hangar {
         let (tabs, bottom_tabs) = (navigation.tabs(), navigation == appearance::Navigation::BottomTabs);
         let cutout = chat_background && page.is_none() && !costs_page && !tool_page && (desktop_window || floating);
         let chat_bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
-        // Colados com barra lateral, ela sobe até o topo e a barra do app começa na borda dela, como no Zeron. O fundo
-        // do chat passa a ser da coluna que junta a barra e o chat, para a barra ter a cor dele.
+        // Colados com barra lateral, ela sobe até o topo e a barra do app começa na borda dela. Na folha única as duas têm a
+        // mesma cor e nenhuma linha entre si; com divisórias, o fundo do chat é da coluna que junta a barra do app e ele.
+        let sheet = theme::sheet_layout();
         let beside_sidebar = !floating && !tabs && page.is_none() && !costs_page && !tool_page;
         let chat_fill = |el: Div, this: &Self, window: &Window| el
             .when(chat_background, |el| el.bg(theme::window_fill()))
@@ -13116,8 +13130,12 @@ impl Render for Hangar {
             .then(|| self.render_integration_float_from(topbar::height() + 12., 0., window, cx))
             .flatten();
         let header = self.session_header(window, cx);
+        // Soltos sobre imagem, área de trabalho, Textura ou Luz, a conversa segue sem folha: ela taparia o fundo.
+        let sheet_filled = theme::sheet_filled();
         let content = div().relative().flex_1().min_w_0().h_full().flex().flex_col()
-            .when(!beside_sidebar, |el| chat_fill(el, self, window))
+            .when(sheet || !beside_sidebar, |el| chat_fill(el, self, window))
+            .when(sheet_filled, |el| el.bg(theme::page_sheet()).shadow(theme::page_shadow()))
+            .when(floating && sheet_filled, |el| el.rounded(px(theme::page_radius())))
             .child(self.column_measure(cx))
             .when_some(header, |el, header| el.child(header.opacity(shown).top(px(rise))))
             // Cada área é uma view própria, guardada entre quadros quando pode (`panes.rs`).
@@ -13166,7 +13184,7 @@ impl Render for Hangar {
         if beside_moved { self.redraw(panes::Area::Top, cx); }
         let topbar = self.pane_element_live(panes::Area::Top, StyleRefinement::default().w_full().h(px(topbar::height())).flex_shrink_0(),
             beside_moved || cfg!(target_os = "windows"));
-        let (topbar, topbar_beside) = if beside_sidebar { (None, Some(chat_fill(div(), self, window).relative().flex_1().min_w_0().h_full().flex().flex_col().child(topbar))) }
+        let (topbar, topbar_beside) = if beside_sidebar { (None, Some(div().when(!sheet, |el| chat_fill(el, self, window)).relative().flex_1().min_w_0().h_full().flex().flex_col().child(topbar))) }
             else { (Some(topbar), None) };
         let side = self.side_width(window).or(slide.map(|(width, _)| width)).map(|width| div().h_full().flex_shrink_0().relative().opacity(shown).top(px(rise))
             .when(chat_background, |el| el.bg(theme::background().alpha(1.)))
@@ -13183,6 +13201,14 @@ impl Render for Hangar {
             .or_else(|| self.opening_side_width(window).map(|width| div().h_full().flex_shrink_0().relative().opacity(shown).top(px(rise))
                 .when(chat_background, |el| el.bg(theme::background().alpha(1.))).child(self.render_opening_side(width)).into_any_element()));
         let side = side.filter(|_| !files_expanded);
+        let content = if !sheet { content } else if floating {
+            let all = chrome::SheetSides { top: true, right: true, bottom: true, left: true };
+            content.when(sheet_filled, |el| el.child(chrome::sheet_edge(all, theme::background().alpha(1.))))
+        } else {
+            let sides = chrome::SheetSides { top: true, right: side.is_some(), bottom: bottom_tabs, left: nav.is_some() && !tabs };
+            let frame = if navigation == appearance::Navigation::Conversations { theme::conversation_sidebar().0 } else { theme::chrome() };
+            content.child(chrome::sheet_edge(sides, frame))
+        };
         let dialog_top = window.viewport_size().height / 10.;
         let dialog_width = (window.viewport_size().width - px(32.)).min(px(480.));
         let entry = self.render_entry(cx);
