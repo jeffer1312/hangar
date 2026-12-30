@@ -632,9 +632,9 @@ impl RowLayout {
             self.view_mut(view).apply_preset(view, preset);
         } else {
             let layout = self.view_mut(view);
-            let Some(OwnRows { mut slots, mut below }) = layout.own.take() else { return false; };
+            let Some(OwnRows { mut slots, below }) = layout.own.take() else { return false; };
             // Uma peça pode ter mudado de ícone ou formato enquanto outro modelo estava ativo.
-            for item in slots.iter_mut().flat_map(|(_, items)| items).chain(below.iter_mut().flatten()) {
+            for item in slots.iter_mut().flat_map(|(_, items)| items) {
                 if let Some((slot, index)) = layout.find(item.kind()) { *item = layout.items(slot)[index]; }
             }
             layout.slots = slots;
@@ -670,10 +670,11 @@ impl RowLayout {
     /// Completa: volta o que estava, ou o padrão, tirando as peças de onde estiverem.
     pub fn tabs_full(&mut self) {
         if self.tabs.below_visible() { return; }
-        let wanted = self.tabs_below_saved.take().map(valid_saved).filter(|s| s.iter().any(|i| *i != Item::Spacer))
+        let mut wanted = self.tabs_below_saved.take().map(valid_saved).filter(|s| s.iter().any(|i| *i != Item::Spacer))
             .unwrap_or_else(|| [below_full(), vec![Item::NoTerminal]].concat());
-        for item in wanted.iter().filter(|i| **i != Item::Spacer) {
-            if let Some((slot, at)) = self.tabs.find(item.kind()) { self.tabs.slot_mut(slot).expect("achada").remove(at); }
+        // A linha guardada ou a de fábrica decide a ordem. A peça de hoje traz o último formato escolhido.
+        for item in wanted.iter_mut().filter(|i| **i != Item::Spacer) {
+            if let Some((slot, at)) = self.tabs.find(item.kind()) { *item = self.tabs.slot_mut(slot).expect("achada").remove(at); }
         }
         let (terminal, below): (Vec<Item>, Vec<Item>) = wanted.into_iter().partition(|i| *i == Item::NoTerminal);
         if let Some(slot) = self.tabs.slot_mut(Slot::Below) { *slot = below; }
@@ -1304,6 +1305,17 @@ mod tests {
         layout.tabs_full();
         assert!(layout.looks_like(&RowLayout::default_for(true)), "e volta igual");
         assert_eq!(layout.telemetry(true)[0], ("row_layout".into(), "default"));
+    }
+
+    #[test]
+    fn restoring_default_compact_tabs_keeps_the_new_branch_format_when_expanded() {
+        let mut layout = RowLayout::default_for(false);
+        assert!(layout.choose_preset(View::Tabs, Some(Preset::Balanced)));
+        let at = layout.tabs.find(ItemKind::Branch).unwrap();
+        layout.tabs.set_item(at, Branch(LabelLook::IconOnly)).unwrap();
+        assert!(layout.choose_preset(View::Tabs, None));
+        layout.tabs_full();
+        assert!(layout.tabs.items(Slot::Below).contains(&Branch(LabelLook::IconOnly)));
     }
 
     #[test]
