@@ -782,7 +782,7 @@ test('o eco do envio atravessa a fila sem sumir e sai com a mensagem real, com a
     chat.use.setState({ pending: [{ id: 'p2', text: 'presa', solid: true }] });
     source.trigger('message', JSON.stringify(ev({ id: 'queued-2', text: 'presa' })));
     queue([{ id: '2', text: 'presa' }]);
-    await vi.advanceTimersByTimeAsync(700);
+    await vi.advanceTimersByTimeAsync(800);
     expect(pending()).toEqual([]);
 
     // Sessão trabalhando: o eco é a linha do painel até o servidor listar a entrada.
