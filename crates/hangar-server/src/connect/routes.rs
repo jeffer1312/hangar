@@ -593,9 +593,8 @@ async fn link_peer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
     if auto && !known && store.kept_out(&id, expected.as_deref()) {
         return error(&headers, StatusCode::CONFLICT, "peers_removed", "essa máquina foi tirada daqui; adicione de novo para ligar");
     }
-    if crate::machine_peers::connect_auto_link::in_progress(&store.path, &id)
-        || !peer_linker(&st, linked, store, None, auto).await.start(id.clone())
-    {
+    crate::machine_peers::connect_auto_link::cancel(&store.path, &id);
+    if !peer_linker(&st, linked, store, None, auto).await.start(id.clone()) {
         return error(&headers, StatusCode::CONFLICT, "connect_peer_linking", "esta ligação já está em curso");
     }
     reply(&headers, StatusCode::ACCEPTED, json!({"machine_id": id, "stage": "requesting"}))

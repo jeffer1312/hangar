@@ -5,10 +5,12 @@
 //! `enabled: false`) e máquinas removidas manualmente (`peers-removed.json`).
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
+use tokio::task::AbortHandle;
 
 use super::Service;
 use super::store::{Book, Store, valid_id};
@@ -22,23 +24,28 @@ const COOLDOWN: Duration = Duration::from_secs(600);
 
 type Key = (PathBuf, String);
 
-enum State { Running, FailedAt(Instant) }
+enum State {
+    Running { token: u64, abort: Option<AbortHandle> },
+    FailedAt(Instant),
+}
 
 impl State {
     fn busy(&self, now: Instant) -> bool {
         match self {
-            State::Running => true,
+            State::Running { .. } => true,
             State::FailedAt(at) => now.saturating_duration_since(*at) < COOLDOWN,
         }
     }
 }
+
+static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
 
 fn states() -> MutexGuard<'static, HashMap<Key, State>> {
     static STATES: OnceLock<Mutex<HashMap<Key, State>>> = OnceLock::new();
     STATES.get_or_init(Mutex::default).lock().unwrap_or_else(|e| e.into_inner())
 }
 
-struct Slot(Key);
+struct Slot { key: Key, token: u64 }
 
 impl Slot {
     fn claim(path: &Path, id: &str) -> Option<Self> {
@@ -47,34 +54,40 @@ impl Slot {
         if states.get(&key).is_some_and(|state| state.busy(Instant::now())) {
             return None;
         }
-        states.insert(key.clone(), State::Running);
-        Some(Self(key))
+        let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
+        states.insert(key.clone(), State::Running { token, abort: None });
+        Some(Self { key, token })
     }
 
     fn finish(mut self, failed: bool) {
-        let key = std::mem::take(&mut self.0);
+        let key = std::mem::take(&mut self.key);
         let mut states = states();
-        if failed {
-            states.insert(key, State::FailedAt(Instant::now()));
-        } else if matches!(states.get(&key), Some(State::Running)) {
-            states.remove(&key);
+        if matches!(states.get(&key), Some(State::Running { token, .. }) if *token == self.token) {
+            if failed {
+                states.insert(key, State::FailedAt(Instant::now()));
+            } else {
+                states.remove(&key);
+            }
         }
     }
 }
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        if self.0.1.is_empty() { return; }
+        if self.key.1.is_empty() { return; }
         let mut states = states();
-        if matches!(states.get(&self.0), Some(State::Running)) {
-            states.remove(&self.0);
+        if matches!(states.get(&self.key), Some(State::Running { token, .. }) if *token == self.token) {
+            states.remove(&self.key);
         }
     }
 }
 
-/// Auto-link em curso para esta máquina: impede clique manual paralelo emitir bilhete duplicado.
-pub fn in_progress(path: &Path, id: &str) -> bool {
-    matches!(states().get(&(path.to_path_buf(), id.to_owned())), Some(State::Running))
+/// Cancela qualquer auto-link em curso ou espera de falha para esta máquina: pedido manual tem prioridade.
+pub fn cancel(path: &Path, id: &str) {
+    let removed = states().remove(&(path.to_path_buf(), id.to_owned()));
+    if let Some(State::Running { abort: Some(handle), .. }) = removed {
+        handle.abort();
+    }
 }
 
 /// Dispara o auto-link das máquinas online da conta que ainda não estão no `peers.json`.
@@ -112,8 +125,9 @@ async fn run(st: Arc<AppState>, machines: Option<Vec<AccountMachine>>) {
             continue;
         }
         let Some(slot) = Slot::claim(&store.path, &machine.machine_id) else { continue };
+        let (slot_key, slot_token) = (slot.key.clone(), slot.token);
         let (st, linked, store) = (st.clone(), linked.clone(), store.clone());
-        tokio::spawn(async move {
+        let handle = tokio::spawn(async move {
             let mut linker = crate::connect::routes::peer_linker(&st, linked, store, None, true).await;
             // O auto-link não polui a tabela de cliques manuais da tela do Connect quando falha em segundo plano.
             linker.links = Links::default();
@@ -129,6 +143,12 @@ async fn run(st: Arc<AppState>, machines: Option<Vec<AccountMachine>>) {
                 }
             }
         });
+        let mut map = states();
+        if let Some(State::Running { token, abort }) = map.get_mut(&slot_key) && *token == slot_token {
+            *abort = Some(handle.abort_handle());
+        } else {
+            handle.abort();
+        }
     }
 }
 
@@ -221,18 +241,17 @@ mod tests {
     }
 
     #[test]
-    fn failed_slot_holds_cooldown_and_success_releases_immediately() {
+    fn failed_slot_holds_cooldown_and_cancel_clears_running_or_cooldown() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("peers.json");
         let slot = Slot::claim(&path, "m1").unwrap();
-        assert!(in_progress(&path, "m1"));
         assert!(Slot::claim(&path, "m1").is_none(), "em curso não duplica");
         slot.finish(true);
-        assert!(!in_progress(&path, "m1"));
         assert!(Slot::claim(&path, "m1").is_none(), "falha segura pelo cooldown");
-        let ok = Slot::claim(&path, "m2").unwrap();
+        cancel(&path, "m1");
+        let ok = Slot::claim(&path, "m1").unwrap();
         ok.finish(false);
-        assert!(Slot::claim(&path, "m2").is_some(), "sucesso solta sem cooldown");
+        assert!(Slot::claim(&path, "m1").is_some(), "sucesso solta sem cooldown");
     }
 
     #[tokio::test(flavor = "multi_thread")]
