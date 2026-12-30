@@ -267,10 +267,14 @@ impl TabPage {
             let gaps = px((last - first) as f32 * TAB_GAP);
             let base = tab(last)?.right() - origin - gaps;
             if base <= px(0.) { return None; }
-            // A última aba escondida também libera o espaço do próprio botão +1.
-            let mut available = room - gaps;
-            if first == 0 { available += counters.0; }
-            if last == count - 1 { available += counters.1; }
+            // Só sobra espaço se um botão sai sem outro entrar na ponta oposta.
+            let returned = match (first == 0, last == count - 1) {
+                (true, true) => counters.0 + counters.1,
+                (true, false) if counters.1 > px(0.) => counters.0,
+                (false, true) if counters.0 > px(0.) => counters.1,
+                _ => px(0.),
+            };
+            let available = room - gaps + returned;
             let scale = f32::from(available) / f32::from(base);
             (scale >= MIN_CLASSIC_SCALE).then_some(((first, count - 1 - last), ClassicFill { origin, start: view.left() + px(TAB_PAD), scale }))
         };
@@ -1630,6 +1634,13 @@ mod tests {
         let small = layout(3, 280., px(0.), Default::default());
         assert_eq!(small.hidden, (0, 2));
         assert!((small.placed(0, tab(0)).size.width - px(274.)).abs() <= px(1.));
+
+        // Um +1 de cada vez, com a mesma largura: trocar de lado não cria espaço para uma segunda aba.
+        for buttons in [(px(60.), px(0.)), (px(0.), px(60.))] {
+            let single = layout(3, 524., px(-210.), buttons);
+            assert_eq!(single.hidden, (1, 1));
+            assert!((single.placed(1, tab(1)).size.width - px(518.)).abs() <= px(1.));
+        }
 
         let wider = layout(3, 764., px(0.), (px(0.), px(60.)));
         assert_eq!(wider.hidden, (0, 0));
