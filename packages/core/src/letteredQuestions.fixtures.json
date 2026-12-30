@@ -1,6 +1,114 @@
 {
   "cases": [
     {
+      "name": "one numbered question keeps its number only on screen",
+      "text": "Antes de seguir, confira a área.\n\n1. Como mostrar a seleção?\n\n- **A) Agrupar por `região`** (Recomendado) — Dá para ampliar.\n  Mantém o [filtro](https://example.org).\n- **B) Abrir a lista** — Mostra cada item.\n- **C) Usar a última visão**\n\nDepois da escolha.",
+      "expected": [{ "number": null, "letters": ["A", "B", "C"] }],
+      "presentation": [{
+        "prompt": "1. Como mostrar a seleção?",
+        "options": [
+          ["A", "Agrupar por `região`", "Recomendado", "Dá para ampliar.\n  Mantém o [filtro](https://example.org)."],
+          ["B", "Abrir a lista", null, "Mostra cada item."],
+          ["C", "Usar a última visão", null, ""]
+        ]
+      }],
+      "tail": "\nDepois da escolha."
+    },
+    {
+      "name": "multiple questions keep their labels and the agent's explicit marker",
+      "text": "🗺️\r\n**1. Onde?**\r\n**A) [Aqui](https://example.org)** — Não é recomendado.\r\n**B) Lá (Recommended)**\r\n\r\n2. Quando?\r\n- A) Hoje — `(Recomendado)`\r\n- B) Amanhã\r\n",
+      "expected": [{ "number": 1, "letters": ["A", "B"] }, { "number": 2, "letters": ["A", "B"] }],
+      "presentation": [
+        { "prompt": "**1. Onde?**", "options": [["A", "[Aqui](https://example.org)", null, "Não é recomendado."], ["B", "Lá", "Recommended", ""]] },
+        { "prompt": "2. Quando?", "options": [["A", "Hoje", null, "`(Recomendado)`"], ["B", "Amanhã", null, ""]] }
+      ],
+      "tail": ""
+    },
+    {
+      "name": "plain titles with no recommendation and repeated text",
+      "text": "Qual direção?\n- A) Norte\n- B) **Sul** — Norte\n  ou sul",
+      "expected": [{ "number": null, "letters": ["A", "B"] }],
+      "presentation": [{ "prompt": "Qual direção?", "options": [["A", "Norte", null, ""], ["B", "Sul", null, "Norte\n  ou sul"]] }],
+      "tail": ""
+    },
+    {
+      "name": "an inline question retains the existing buttons without a new layout",
+      "text": "1. Qual? A) azul; B) verde; C) cinza",
+      "expected": [{ "number": null, "letters": ["A", "B", "C"] }],
+      "presentation": [null],
+      "tail": ""
+    },
+    {
+      "name": "a regular list does not become a highlighted question",
+      "text": "Plano de trabalho:\n- **A) Fase 1**\n- **B) Fase 2**",
+      "expected": [{ "number": null, "letters": ["A", "B"] }],
+      "presentation": [null],
+      "tail": ""
+    },
+    {
+      "name": "an indented code sample is never restyled",
+      "text": "Como fica?\n\n    A) texto\n    B) texto\n    C) texto",
+      "expected": [{ "number": null, "letters": ["A", "B", "C"] }],
+      "presentation": [null],
+      "tail": ""
+    },
+    {
+      "name": "a nested letter is ambiguous and leaves the whole question intact",
+      "text": "Como fica?\n- A) texto\n  - A) detalhe\n- B) texto\n- C) texto",
+      "expected": [{ "number": null, "letters": ["A", "B", "C"] }],
+      "presentation": [null],
+      "tail": ""
+    },
+    {
+      "name": "a broken title keeps the original markdown and all buttons",
+      "text": "Como fica?\n- **A) texto\n- **B) texto**\n- **C) texto**",
+      "expected": [{ "number": null, "letters": ["A", "B", "C"] }],
+      "presentation": [null],
+      "tail": ""
+    },
+    {
+      "name": "a reference link cannot be detached from its definition",
+      "text": "Onde?\n- **A) [Aqui][destino]**\n- **B) Ali**\n\n[destino]: https://example.org",
+      "expected": [{ "number": null, "letters": ["A", "B"] }],
+      "presentation": [null],
+      "tail": "\n[destino]: https://example.org"
+    },
+    {
+      "name": "an option separator inside inline code cannot split the markdown",
+      "text": "Qual trecho?\n- A) Abrir `a — b` no editor\n- B) Manter",
+      "expected": [{ "number": null, "letters": ["A", "B"] }],
+      "presentation": [null],
+      "tail": ""
+    },
+    {
+      "name": "italic emphasis spanning the dash keeps all three buttons",
+      "text": "Como carregar?\nA) *Rápida — com cache*\nB) Completa\nC) Manual",
+      "expected": [{ "number": null, "letters": ["A", "B", "C"] }],
+      "presentation": [null],
+      "tail": ""
+    },
+    {
+      "name": "underscores spanning the dash keep the markdown intact",
+      "text": "Como carregar?\nA) Completa\nB) _Rápida – com cache_\nC) Manual",
+      "expected": [{ "number": null, "letters": ["A", "B", "C"] }],
+      "presentation": [null],
+      "tail": ""
+    },
+    {
+      "name": "double underscores spanning the dash keep the markdown intact",
+      "text": "Como carregar?\nA) Completa\nB) Manual\nC) __Rápida - com cache__",
+      "expected": [{ "number": null, "letters": ["A", "B", "C"] }],
+      "presentation": [null],
+      "tail": ""
+    },
+    {
+      "name": "strikethrough spanning the dash keeps the markdown intact",
+      "text": "Como carregar?\nA) ~~Rápida — com cache~~\nB) Completa\nC) Manual",
+      "expected": [{ "number": null, "letters": ["A", "B", "C"] }],
+      "presentation": [null],
+      "tail": ""
+    },
+    {
       "name": "single question",
       "text": "Qual caminho?\n\n**A) Manter** — sem mudança\n\n**B) Trocar** — refaz\n",
       "expected": [
@@ -488,6 +596,15 @@
     }
   ],
   "taps": [
+    {
+      "name": "single numbered display does not inject its number or marker into the draft",
+      "steps": [
+        { "number": null, "letter": "A", "draft": "Já conferi.", "expected": "Já conferi. A" },
+        { "number": null, "letter": "C", "expected": "Já conferi. AC" },
+        { "number": null, "letter": "A", "expected": "Já conferi. C" },
+        { "number": null, "letter": "C", "expected": "Já conferi." }
+      ]
+    },
     {
       "name": "the first answer of an empty field",
       "steps": [

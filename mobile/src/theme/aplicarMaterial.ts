@@ -1,6 +1,7 @@
 import { UnistylesRuntime } from 'react-native-unistyles';
 import { themeDark, themeLight } from '@hangar/core';
-import { tokensDe, type Paleta } from './paleta';
+import { paletteColors, type Paleta } from './paleta';
+import { INK } from './scale';
 import type { Fundo, Leitura } from '../stores/aparencia';
 
 /** Texto da conversa (Aparência › Texto da conversa): escalas sobre o tamanho e a entrelinha de fábrica. */
@@ -42,23 +43,26 @@ export function leituraEmVigor(s: { leitura?: Leitura; fundo?: Fundo; imagemUri?
   return hasImageBackground(s) ? 'text' : 'none';
 }
 
-// Deriva SEMPRE dos tokens de fábrica, nunca do tema atual: acumular acento sobre acento faria a
-// cor derivar a cada troca, e tirar o acento não teria como voltar ao original.
-// `reduzir` = "Reduzir transparência" do sistema: cola os dois alphas em 1 e some com o vidro de
-// tudo de uma vez. Vem por argumento, não do estado, porque não é preferência do app e não persiste.
-export function aplicarMaterial(s: Material, { reduzir = false, escalaTexto = 1 }: { reduzir?: boolean; escalaTexto?: number } = {}) {
-  const conversa = s.conversa ?? CONVERSA_PADRAO;
-  const cores = {
+// A partida e a troca de tema derivam das mesmas cores de fábrica, sem acumular o destaque anterior.
+export function materialColors(mode: 'light' | 'dark', s: Omit<Material, 'panelAlpha' | 'surfaceAlpha'>) {
+  const { onAction, onStatus, ...colors } = paletteColors(mode === 'light' ? themeLight : themeDark, mode, {
     paleta: s.paleta ?? 'classic',
     acento: s.acento,
     tinta: s.tinta ?? 0,
     forcaTinta: s.forcaTinta ?? 0.4,
     contraste: leituraEmVigor(s) === 'text' ? s.contraste ?? 0.3 : null,
-  };
-  for (const [nome, base] of [['light', themeLight], ['dark', themeDark]] as const) {
+  });
+  return { ...colors, ink: { ...INK, onAction, onStatus } };
+}
+
+// `reduzir` = "Reduzir transparência" do sistema: cola os dois alphas em 1 e some com o vidro de
+// tudo de uma vez. Vem por argumento, não do estado, porque não é preferência do app e não persiste.
+export function aplicarMaterial(s: Material, { reduzir = false, escalaTexto = 1 }: { reduzir?: boolean; escalaTexto?: number } = {}) {
+  const conversa = s.conversa ?? CONVERSA_PADRAO;
+  for (const nome of ['light', 'dark'] as const) {
     UnistylesRuntime.updateTheme(nome, (t) => ({
       ...t,
-      tokens: tokensDe(base, nome, cores),
+      ...materialColors(nome, s),
       panelAlpha: reduzir ? 1 : s.panelAlpha,
       surfaceAlpha: reduzir ? 1 : s.surfaceAlpha,
       conversa: { ...conversa, texto: conversa.texto * escalaTexto },

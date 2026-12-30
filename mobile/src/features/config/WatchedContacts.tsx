@@ -99,7 +99,7 @@ export function SmallButton({ label, onPress, disabled, tone = 'plain' }: {
 }) {
   const { theme } = useUnistyles();
   const c = useSettingsColors();
-  const color = tone === 'primary' ? theme.ink.onAccent : tone === 'danger' ? theme.tokens.status.error : c.text;
+  const color = tone === 'primary' ? theme.ink.onAction : tone === 'danger' ? theme.tokens.status.error : c.text;
   const look = tone === 'primary' ? { backgroundColor: c.accent, borderColor: c.accent }
     : { borderColor: tone === 'danger' ? withAlpha(theme.tokens.status.error, 0.35) : c.borderStrong };
   return <Pressable onPress={onPress} disabled={disabled} accessibilityRole="button" accessibilityLabel={label}

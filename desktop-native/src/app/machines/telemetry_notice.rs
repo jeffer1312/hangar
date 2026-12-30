@@ -48,7 +48,7 @@ fn hero() -> Div {
     let bar = |width: f32| div().h(px(6.)).w(relative(width)).rounded(px(3.)).bg(gpui_kit::white().opacity(0.16));
     let line = |end: AnyElement| div().flex().items_center().justify_between().gap(px(10.)).child(bar(0.55)).child(end);
     let switch = div().w(px(26.)).h(px(14.)).rounded(px(7.)).bg(theme::accent()).flex().items_center().justify_end().px(px(2.))
-        .child(div().size(px(10.)).rounded_full().bg(gpui_kit::white()));
+        .child(div().size(px(10.)).rounded_full().bg(theme::on_accent_or_white()));
     div().h(px(150.)).rounded_t(px(16.)).bg(graphite).flex().items_center().justify_center()
         .child(div().w(px(230.)).p(px(12.)).rounded(px(12.)).bg(gpui_kit::black().opacity(0.55)).flex().flex_col().gap(px(8.))
             .child(div().flex().items_center().gap(px(10.))

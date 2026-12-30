@@ -125,8 +125,8 @@ export function NightDial({ size, now, start, end, on, seconds, onStep, onCommit
         {HOURS.map((hour) => (
           <SvgText key={hour.text} x={DIAL_CENTER + hour.x} y={DIAL_CENTER + hour.y + 4.5} fill={c.faint} fontSize="12.5" textAnchor="middle">{hour.text}</SvgText>
         ))}
-        {on ? null : <G transform={`translate(${start24.x - 7} ${start24.y - 7}) scale(0.58)`}><Path d={MOON} fill={theme.ink.onAccent} /></G>}
-        {end !== null ? <AnimatedCircle animatedProps={tip} r={5} fill={theme.ink.onAccent} /> : null}
+        {on ? null : <G transform={`translate(${start24.x - 7} ${start24.y - 7}) scale(0.58)`}><Path d={MOON} fill={theme.ink.onAction} /></G>}
+        {end !== null ? <AnimatedCircle animatedProps={tip} r={5} fill={theme.ink.onAction} /> : null}
       </Svg>
       <View style={styles.center} pointerEvents="none">
         {on && seconds !== null ? <Text style={[styles.word, { color: c.muted }]} maxFontSizeMultiplier={FONT_CAP}>{m.night_left_label()}</Text> : null}

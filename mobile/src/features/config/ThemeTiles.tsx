@@ -3,14 +3,14 @@ import { StyleSheet } from 'react-native-unistyles';
 import { Icon } from '../../ui/Icon';
 import { useSettingsColors } from './colors';
 import type { Option } from './Segmented';
-import type { Paleta } from '../../theme/paleta';
+import { CLASSIC, type Paleta } from '../../theme/paleta';
 
 // Cores das miniaturas: chrome, fundo e linha de cada paleta do Rust (theme::thumbnail). Desenham o
 // tema da opção, não o que está na tela, por isso não vêm do tema atual.
 const MINI = {
   classic: {
-    dark: { side: '#18151a', main: '#121013', line: 'rgba(138,129,134,0.55)' },
-    light: { side: '#f6f3ee', main: '#fffdfa', line: 'rgba(111,102,96,0.55)' },
+    dark: { side: CLASSIC.dark.side, main: CLASSIC.dark.base, line: CLASSIC.dark.outline },
+    light: { side: CLASSIC.light.side, main: CLASSIC.light.base, line: CLASSIC.light.outline },
   },
   neutral: {
     dark: { side: '#1c1c1c', main: '#171717', line: 'rgba(138,138,138,0.55)' },

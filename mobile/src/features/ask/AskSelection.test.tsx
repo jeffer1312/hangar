@@ -9,7 +9,14 @@ import { OptionButtons } from '../../chat/OptionButtons';
 import { semEmoji } from '../../ui/semEmoji';
 import { _resetAskDraftsForTests } from './askDraft';
 
-const native = vi.hoisted(() => ({ options: [] as PressableProps[], texts: [] as TextProps[] }));
+const native = vi.hoisted(() => ({ options: [] as PressableProps[], texts: [] as TextProps[], palette: 'classic' }));
+vi.mock('react-native-unistyles', async original => {
+  const actual = await original<typeof import('react-native-unistyles')>();
+  return { ...actual, useUnistyles: () => {
+    const context = actual.useUnistyles();
+    return { ...context, theme: { ...context.theme, palette: native.palette } };
+  } };
+});
 vi.mock('react-native', async (original) => {
   const actual = await original<typeof import('react-native')>();
   return { ...actual, Text: (props: TextProps) => {
@@ -30,7 +37,8 @@ vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 describe('perguntas: selecionar sem responder', () => {
-  it('toque longo e arrasto não avançam; toque curto ainda responde', async () => {
+  it.each(['classic', 'neutral'])('%s preserva a seleção de texto e só o toque curto avança', async palette => {
+    native.palette = palette;
     const el = document.createElement('div'); const root = createRoot(el);
     const onSubmit = vi.fn();
     try {
@@ -51,18 +59,23 @@ describe('perguntas: selecionar sem responder', () => {
       await act(async () => { input.value = 'rascunho'; input.dispatchEvent(new Event('input', { bubbles: true })); });
       const event = (x: number) => ({ nativeEvent: { pageX: x, pageY: 10 } }) as Parameters<NonNullable<PressableProps['onPress']>>[0];
       await act(async () => { option.onPressIn?.(event(10)); option.onLongPress?.(event(10)); option.onPress?.(event(10)); });
-      expect(el.textContent).toContain('enunciado');
+      expect(el.textContent).not.toContain(m.askq_revisar());
       expect(el.querySelector('input')?.value).toBe('rascunho');
       expect(onSubmit).not.toHaveBeenCalled();
       await act(async () => {
         option.onTouchStart?.(event(10)); option.onPressIn?.(event(10));
         option.onTouchMove?.(event(80)); option.onPress?.(event(10));
       });
-      expect(el.textContent).toContain('enunciado');
+      expect(el.textContent).not.toContain(m.askq_revisar());
       await act(async () => { option.onTouchStart?.(event(10)); option.onPressIn?.(event(10)); option.onPress?.(event(10)); });
-      expect(el.textContent).not.toContain('enunciado');
+      expect(el.textContent).toContain(m.askq_revisar());
+      expect(el.textContent?.includes('enunciado')).toBe(palette === 'classic');
+      expect(el.textContent).toContain('header');
+      expect(el.textContent).toContain('copy-option');
+      await act(async () => [...el.querySelectorAll('button')].find(b => b.textContent === m.comum_voltar())!.click());
+      expect(el.querySelector('[role="radio"]')?.getAttribute('aria-checked')).toBe('true');
       expect(onSubmit).not.toHaveBeenCalled();
-    } finally { await act(async () => root.unmount()); native.options = []; native.texts = []; _resetAskDraftsForTests(); }
+    } finally { await act(async () => root.unmount()); native.options = []; native.texts = []; native.palette = 'classic'; _resetAskDraftsForTests(); }
   });
 
   it('o fallback não envia ao manter pressionado', async () => {

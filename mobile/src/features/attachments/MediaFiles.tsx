@@ -215,6 +215,7 @@ export const FileRow = memo(function FileRow({ item, server, sessionName, server
   const name = attachmentName(item);
   const { state, press, progress, cancel } = useKeptFile(item, server, sessionName, serverId);
   const ext = extOf(name);
+  const badge = badgeColor(ext, theme);
   const sub = subLine(state, progress, item);
   const urgent = state.kind === 'idle' && !progress && item.expiresInDays !== undefined && expiryText(item.expiresInDays).urgent;
   const viewer = item.kind === 'pdf' || item.kind === 'html';
@@ -222,8 +223,10 @@ export const FileRow = memo(function FileRow({ item, server, sessionName, server
     <View style={styles.row}>
       <Pressable onPress={() => (viewer ? onOpenDoc(item) : press())} style={styles.rowMain}
         accessibilityRole="button" accessibilityLabel={viewer ? m.anexos_visualizar({ nome: name }) : `${name}, ${sub.txt}`}>
-        <View style={[styles.typeBadge, { backgroundColor: badgeColor(ext, theme) }]}>
-          <Text style={styles.typeTxt} numberOfLines={1}>{ext.slice(0, 4).toUpperCase()}</Text>
+        <View style={[styles.typeBadge, { backgroundColor: badge }]}>
+          <Text style={[styles.typeTxt, { color: badge === theme.tokens.accent.base ? theme.ink.onAction : theme.ink.onStatus }]} numberOfLines={1}>
+            {ext.slice(0, 4).toUpperCase()}
+          </Text>
         </View>
         <View style={styles.rowText}>
           <Text style={[styles.rowName, { color: theme.tokens.text.primary }]} numberOfLines={1}>{name}</Text>
@@ -290,7 +293,6 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: 'center',
   },
   typeTxt: {
-    color: theme.ink.onAccent,
     fontSize: theme.base.text.xxxs,
     fontWeight: theme.base.weight.bold,
   },

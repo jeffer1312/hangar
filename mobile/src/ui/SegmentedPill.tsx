@@ -34,7 +34,7 @@ export function SegmentedPill({ items, onPick, label, disabled = false, role = '
           accessibilityRole={role} accessibilityLabel={it.label} accessibilityHint={it.hint} accessibilityValue={it.count === undefined ? undefined : { text: String(it.count) }}
           accessibilityState={role === 'tab' ? { selected: it.selected, disabled: off } : { selected: it.selected, checked: it.selected, disabled: off }}
           style={[styles.segment, off && !it.selected && styles.off]}>
-          <Text style={[styles.text, it.selected && { fontWeight: theme.base.weight.semibold, color: tone === 'accent' ? theme.ink.onAccent : theme.tokens.text.primary }]}
+          <Text style={[styles.text, it.selected && { fontWeight: theme.base.weight.semibold, color: tone === 'accent' ? theme.ink.onAction : theme.tokens.text.primary }]}
             numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>{it.label}{it.count === undefined ? null : ` ${it.count}`}</Text>
         </Pressable>;
       })}

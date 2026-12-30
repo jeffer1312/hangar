@@ -279,7 +279,7 @@ impl Hangar {
         }, &[]);
         let base = Button::new(SharedString::from(format!("hangar-{}-{id}", act as u8)));
         let button = match act {
-            Act::Go => base.custom(ButtonCustomVariant::new(cx).color(theme::accent_press()).foreground(theme::on_press())
+            Act::Go => base.custom(ButtonCustomVariant::new(cx).color(theme::accent_press()).foreground(theme::on_accent_or_white())
                 .hover(theme::accent()).active(theme::accent_press())),
             Act::Answer => base.custom(ButtonCustomVariant::new(cx).color(theme::warning_press()).foreground(theme::on_press())
                 .hover(theme::warning_press().opacity(0.88)).active(theme::warning_press().opacity(0.78))),

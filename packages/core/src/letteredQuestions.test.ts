@@ -1,12 +1,41 @@
 import { describe, expect, it } from 'vitest';
 import fixtures from './letteredQuestions.fixtures.json';
-import { composeLettered, letteredComplete, letteredCuts, pickLettered, toggleLettered, type LetteredEntry } from './letteredQuestions';
+import { composeLettered, hasMarkdownDefinitions, letteredComplete, letteredCuts, letteredPresentation, pickLettered, splitRecommendation, toggleLettered, type LetteredEntry } from './letteredQuestions';
 
 const questions = (text: string) => letteredCuts(text).map(([, question]) => question);
 
 describe('perguntas com letras', () => {
   it.each(fixtures.cases)('$name', ({ text, expected }) => {
     expect(questions(text)).toEqual(expected);
+  });
+
+  it.each(fixtures.cases.filter((c) => c.presentation))('apresentação: $name', ({ text, presentation, tail }) => {
+    let from = 0;
+    const groups = letteredCuts(text).map(([end, question]) => {
+      const layout = letteredPresentation(text, from, end, question);
+      from = end;
+      return layout && {
+        prompt: text.slice(...layout.prompt),
+        options: layout.options.map(({ letter, title, recommendation, explanation }) =>
+          [text.slice(...letter), text.slice(...title), recommendation && text.slice(...recommendation), text.slice(...explanation)]),
+      };
+    });
+    expect(groups).toEqual(presentation);
+    expect(text.slice(from)).toBe(tail);
+  });
+
+  it('reconhece uma definição depois de outra pergunta, sem confundir link direto', () => {
+    const text = '1. Onde?\nA) [Aqui][destino]\nB) Ali\n\n2. Como?\nA) Rápida\nB) Completa\nC) Manual\n\n[destino]: https://example.org';
+    expect(hasMarkdownDefinitions(text)).toBe(true);
+    expect(hasMarkdownDefinitions('Onde?\nA) [Aqui](https://example.org)\nB) Ali')).toBe(false);
+  });
+
+  it('só separa uma recomendação explícita ao fim do rótulo', () => {
+    expect(splitRecommendation('Opção (RECOMENDADA) ')).toEqual({ title: 'Opção', recommendation: 'RECOMENDADA' });
+    expect(splitRecommendation('Option (Recommended)')).toEqual({ title: 'Option', recommendation: 'Recommended' });
+    for (const text of ['Não recomendado', '(Recommended)', 'Usar (Recomendado) como exemplo', 'Usar `(Recomendado)`']) {
+      expect(splitRecommendation(text)).toBeNull();
+    }
   });
 
   it.each(fixtures.taps)('toques: $name', ({ steps }) => {

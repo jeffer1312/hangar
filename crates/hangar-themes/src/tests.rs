@@ -16,6 +16,30 @@ fn every_builtin_theme_passes_its_own_validation() {
 }
 
 #[test]
+fn classic_keeps_readable_text_and_controls_on_all_its_surfaces() {
+    let theme = builtin::get(builtin::CLASSIC).unwrap();
+    for dark in [false, true] {
+        let p = theme.palette(dark).unwrap();
+        let accent = p.accent.resolve(0) >> 8;
+        let on = p.on_accent.as_ref().unwrap().resolve(accent) >> 8;
+        assert!(contrast(on, accent) >= 4.5, "on_accent {dark}");
+        let bg = p.background.resolve(accent) >> 8;
+        let solid = |c: &Color| color::over(c.resolve(accent), bg);
+        for surface in [&p.background, &p.sidebar, &p.surface, &p.user_bubble, &p.hover, &p.selected,
+            &p.popover, &p.raised, p.accent_soft.as_ref().unwrap(), p.input_background.as_ref().unwrap()] {
+            let back = solid(surface);
+            for ink in [&p.text, &p.text_muted, &p.text_faint, p.accent_text.as_ref().unwrap(),
+                &p.success.as_ref().unwrap().color, &p.warning.as_ref().unwrap().color, &p.danger.as_ref().unwrap().color] {
+                assert!(contrast(solid(ink), back) >= 4.5, "{} sobre {back:06x}", ink.as_str());
+            }
+            for edge in [&p.accent, p.border_strong.as_ref().unwrap()] {
+                assert!(contrast(solid(edge), back) >= 3., "{} sobre {back:06x}", edge.as_str());
+            }
+        }
+    }
+}
+
+#[test]
 fn the_ready_themes_keep_the_approved_text_contrast() {
     // Os pares medidos na referência aprovada: texto, secundário e apagado sobre o fundo.
     for (id, dark, pairs) in [

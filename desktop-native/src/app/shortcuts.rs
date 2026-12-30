@@ -896,7 +896,7 @@ impl Hangar {
                 .child(Button::new("shortcut-form-cancel").outline().h(px(38.)).px(px(16.)).rounded(px(8.)).label(tr("cancel")).disabled(busy)
                     .on_click(cx.listener(|this, _, window, cx| this.close_shortcut_form(window, cx))))
                 .child(Button::new("shortcut-form-ok")
-                    .custom(ButtonCustomVariant::new(cx).color(theme::accent_press()).foreground(theme::on_press()).hover(theme::accent()).active(theme::accent_press()))
+                    .custom(ButtonCustomVariant::new(cx).color(theme::accent_press()).foreground(theme::on_accent_or_white()).hover(theme::accent()).active(theme::accent_press()))
                     .h(px(38.)).px(px(18.)).rounded(px(8.)).label(tr("shortcuts_form_ok")).loading(own)
                     .disabled(!form.valid(cx) || busy)
                     .on_click(cx.listener(|this, _, window, cx| this.submit_shortcut_form(window, cx)))))

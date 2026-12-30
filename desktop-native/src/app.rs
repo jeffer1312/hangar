@@ -2158,8 +2158,10 @@ impl Hangar {
         theme::sync_kit(Some(window), cx);
         popup::install_kit_surface(cx);
         cx.observe_window_appearance(window, |this, window, cx| {
+            let was_dark = theme::is_dark();
             theme::set_system_dark(matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark));
             theme::sync_kit(Some(window), cx);
+            if theme::classic() && theme::is_dark() != was_dark { this.restyle_conversation(cx); }
             this.sync_sliders(window, cx);
             cx.notify();
         }).detach();
@@ -2238,8 +2240,10 @@ impl Hangar {
             window.push_notification(Notification::warning(tr("settings_desktop_failed").replace("{reason}", reason)), cx);
         }
         self.desktop_note = note;
+        let was_classic = theme::classic();
         theme::set_desktop(parsed.ok());
         theme::sync_kit(Some(window), cx);
+        if theme::classic() != was_classic { self.restyle_conversation(cx); }
         self.sync_sliders(window, cx);
         cx.notify();
     }
@@ -9243,15 +9247,16 @@ impl Hangar {
             _ if segments.is_some() => segments.map(|message| self.render_ref_segments(&id, &message, long && !open, cx)).unwrap_or_default(),
             Some(tables) => self.render_charted(&id, &markdown, &tables, cx),
             // Cada pergunta com as letras logo abaixo dela, para responder lendo, sem descer até o fim da resposta.
-            None if lettered_text.is_some() && (!long || open) && let Some(pieces) = self.render_lettered_inline(&id, &markdown, cx) => {
+            None if plain && id != PREVIEW && (!long || open)
+                && let Some(pieces) = self.render_lettered_inline(&id, &markdown, lettered_text.is_some(), cx) => {
                 inline_letters = true;
                 pieces
             }
             None if !blank || (files.is_none() && thumbs.is_none()) => {
                 // Os trechos de quando a resposta tinha letras não ficam de sobra: a citação procuraria neles.
-                if self.rich.contains_key(&format!("{id}#q0")) {
+                if plain && !self.rich.contains_key(&id) {
                     let prefix = format!("{id}#q");
-                    self.rich.retain(|key, _| !key.starts_with(&prefix));
+                    self.rich.retain(|key, rich| rich.row != id || !key.starts_with(&prefix));
                 }
                 let runner = (plain && id != PREVIEW).then(|| cx.weak_entity());
                 // A resposta assentada desenha o Mermaid; a prévia e as outras linhas deixam o bloco como código.

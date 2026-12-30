@@ -11,5 +11,5 @@ export const noticeStyles = StyleSheet.create((theme) => ({
   input: { flex: 1, minHeight: 44, paddingHorizontal: theme.base.space[3], fontSize: theme.base.text.base },
   reveal: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   button: { minHeight: 44, borderRadius: theme.base.radius.full, alignItems: 'center', justifyContent: 'center' },
-  buttonText: { color: theme.ink.onAccent, fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
+  buttonText: { color: theme.ink.onAction, fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
 }));

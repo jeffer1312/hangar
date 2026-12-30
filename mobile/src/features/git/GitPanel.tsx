@@ -397,7 +397,7 @@ export function GitPanel({ server, name, initialTab = 'changes', menu }: { serve
             {index ? <View style={styles.hairline} /> : null}
             <Pressable disabled={busy} accessibilityRole="checkbox" accessibilityLabel={m.native_git_include({ path: item.path })} accessibilityState={{ checked: picked }}
               onPress={() => { haptic.selection(); setSelection((previous) => ({ ...previous, [item.path]: !(Object.hasOwn(previous, item.path) && previous[item.path]) })); }} style={styles.checkbox}>
-              <View style={[styles.box, picked && styles.boxOn]}>{picked ? <Icon name="Check" size={13} color={theme.ink.onAccent} /> : null}</View>
+              <View style={[styles.box, picked && styles.boxOn]}>{picked ? <Icon name="Check" size={13} color={theme.ink.onAction} /> : null}</View>
             </Pressable>
             <Pressable accessibilityRole="button" accessibilityLabel={item.path} accessibilityHint={m.git_ver_diff()} accessibilityValue={{ text: [status.label, added, removed].filter(Boolean).join(', ') }}
               onPress={() => { if (filePath !== item.path) { haptic.selection(); setFilePath(item.path); } }} style={({ pressed }) => [styles.fileEntry, styles.grow, pressed && styles.pressed]}>

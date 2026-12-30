@@ -110,7 +110,7 @@ function OptionButtonsContent({ question, options, interactionId, onSelect, onCa
                 style={[
                   styles.num,
                   { color: theme.tokens.text.secondary },
-                  isAllow && { color: theme.ink.onAccent },
+                  isAllow && { color: theme.ink.onAction },
                   isAlways && { color: theme.tokens.accent.base },
                   isDeny && { color: theme.tokens.status.error },
                 ]}
@@ -123,16 +123,16 @@ function OptionButtonsContent({ question, options, interactionId, onSelect, onCa
                   accessibilityElementsHidden
                   importantForAccessibility="no-hide-descendants"
                 >
-                  {!!boxes[i]?.checked ? <Icon name="Check" size={12} color={theme.ink.onAccent} /> : null}
+                  {!!boxes[i]?.checked ? <Icon name="Check" size={12} color={theme.ink.onAction} /> : null}
                 </View>
               ) : null}
               <QuestionText
                 onLinkError={setError}
-                linkColor={isAllow ? theme.ink.onAccent : undefined}
+                linkColor={isAllow ? theme.ink.onAction : undefined}
                 style={[
                   styles.optTxt,
                   { color: theme.tokens.text.primary },
-                  isAllow && { color: theme.ink.onAccent },
+                  isAllow && { color: theme.ink.onAction },
                   isAlways && { color: theme.tokens.accent.base },
                   isDeny && { color: theme.tokens.status.error },
                 ]}
@@ -150,8 +150,8 @@ function OptionButtonsContent({ question, options, interactionId, onSelect, onCa
             style={[styles.btn, { backgroundColor: theme.tokens.accent.base, borderColor: theme.tokens.accent.base }, marcadas === 0 && styles.off]}
             accessibilityRole="button"
           >
-            <Icon name="Send" size={14} color={theme.ink.onAccent} />
-            <Text style={[styles.optTxt, { color: theme.ink.onAccent }]}>{m.opcoes_enviar_marcadas({ n: marcadas })}</Text>
+            <Icon name="Send" size={14} color={theme.ink.onAction} />
+            <Text style={[styles.optTxt, { color: theme.ink.onAction }]}>{m.opcoes_enviar_marcadas({ n: marcadas })}</Text>
           </Pressable>
         ) : null}
         <Pressable

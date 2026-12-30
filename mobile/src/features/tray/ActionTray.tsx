@@ -2,7 +2,7 @@ import { Children, useEffect, useRef, type ReactNode } from 'react';
 import { Pressable, ScrollView, Text, View, useWindowDimensions } from 'react-native';
 import Animated, { FadeInDown, FadeInLeft, FadeInRight, useAnimatedStyle, useReducedMotion, useSharedValue, withSequence, withTiming } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { INK, SPACE } from '../../theme/scale';
+import { SPACE } from '../../theme/scale';
 import { superficie } from '../../theme/superficie';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon, type IconName } from '../../ui/Icon';
@@ -269,7 +269,7 @@ export function TrayButtons({ buttons }: { buttons: TrayButton[] }) {
       {buttons.map((b) => (
         <View key={b.id} style={stacked ? undefined : styles.tileSlot}>
           <Tap onPress={b.onPress} label={b.label} style={[styles.button, { backgroundColor: b.destructive ? theme.tokens.status.error : superficie(theme, 0.9) }]}>
-            <Text style={[styles.buttonText, { color: b.destructive ? INK.onAccent : theme.tokens.text.primary }]}>{b.label}</Text>
+            <Text style={[styles.buttonText, { color: b.destructive ? theme.ink.onStatus : theme.tokens.text.primary }]}>{b.label}</Text>
           </Tap>
         </View>
       ))}
@@ -297,7 +297,7 @@ const styles = StyleSheet.create((theme) => ({
   tile: { minHeight: 58, borderRadius: theme.base.radius.lg, borderCurve: 'continuous', alignItems: 'center', justifyContent: 'center', gap: theme.base.space[1], paddingHorizontal: theme.base.space[1] },
   tileText: { fontSize: theme.base.text.xxs, lineHeight: 15 },
   badge: { position: 'absolute', top: -4, left: 13, minWidth: 15, height: 15, borderRadius: theme.base.radius.full, paddingHorizontal: theme.base.space[1], alignItems: 'center', justifyContent: 'center' },
-  badgeText: { ...theme.type.badge, color: INK.onAccent },
+  badgeText: { ...theme.type.badge, color: theme.ink.onAction },
   row: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3], minHeight: 46 },
   rowTall: { minHeight: 54 },
   rowIcon: { width: TRAY_MARK, alignItems: 'center' },

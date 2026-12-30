@@ -33,7 +33,7 @@ export function PageHeader({ title, subtitle, actions }: { title?: string; subti
 export function Pill({ label, icon, onPress, disabled = false, danger = false }: PageAction) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
-  const tone = danger ? theme.ink.onAccent : c.text;
+  const tone = danger ? theme.ink.onStatus : c.text;
   return (
     <Pressable
       onPress={onPress}

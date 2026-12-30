@@ -994,7 +994,9 @@ impl Hangar {
             before.ui_text_offset, before.text_size, before.line_height)
             != (next.theme_id, next.palette, next.theme, next.font,
                 next.ui_text_offset, next.text_size, next.line_height);
-        if rows_changed || look_changed {
+        let dark = theme::is_dark();
+        let accent_changed = theme::classic() && before.colors(dark).accent != next.colors(dark).accent;
+        if rows_changed || look_changed || accent_changed {
             self.restyle_conversation(cx);
         }
         if (!next.tab_preview || !next.navigation.tabs()) && !self.subagent_beside() { self.close_tab_preview(cx); }

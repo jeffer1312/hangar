@@ -107,7 +107,7 @@ export function HelpScreen() {
       editable={!busy} maxLength={HELP_QUESTION_MAX} />
     <Pressable accessibilityRole="button" accessibilityLabel={m.pergunta_enviar()} accessibilityState={{ disabled: !ready, busy }} disabled={!ready}
       onPress={() => { haptic.selection(); void send(); }} style={[styles.send, { backgroundColor: ready ? theme.tokens.accent.base : c.inset }]}>
-      <Icon name="ArrowUp" size={18} color={ready ? theme.ink.onAccent : theme.tokens.text.muted} />
+      <Icon name="ArrowUp" size={18} color={ready ? theme.ink.onAction : theme.tokens.text.muted} />
     </Pressable>
   </View>}>
     <View style={styles.chat}>

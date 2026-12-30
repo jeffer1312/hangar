@@ -2,7 +2,15 @@
 //! letras existem é do `hangar_api::lettered`, o mesmo que o servidor usa para marcar a sessão esperando a escolha.
 use std::{collections::BTreeMap, ops::Range};
 
+use hangar_api::lettered::{LetteredQuestion, Presentation, presentation};
+
 pub use hangar_api::lettered::{cuts, parse};
+
+pub(crate) struct InlineGroup {
+    pub markdown: Range<usize>,
+    pub layout: Option<Presentation>,
+    pub answer: Option<LetteredQuestion>,
+}
 
 /// As letras de cada pergunta, em ordem alfabética (`AC`); `None` = pergunta única, sem número.
 pub type LetteredPicks = BTreeMap<Option<u8>, String>;
@@ -46,6 +54,30 @@ impl Picks {
         }
         steps
     }
+}
+
+/// O corte que recebe os botões é o mesmo com ou sem o desenho especial. No histórico só muda a leitura.
+pub(crate) fn inline_groups(markdown: &str, classic: bool, can_reply: bool) -> Option<Vec<InlineGroup>> {
+    if !can_reply {
+        if !classic || !markdown.contains('?') || !markdown.contains(')') { return None; }
+        // A definição de um link pode vir só depois da última pergunta.
+        if markdown.contains("]:") && markdown.lines().any(|line| line.trim_start().starts_with('[') && line.contains("]:")) {
+            return None;
+        }
+    }
+    let mut groups = Vec::new();
+    let mut from = 0;
+    for (end, question) in cuts(markdown) {
+        let layout = if classic { presentation(markdown, from, end, &question) } else { None };
+        let before = layout.as_ref().map_or(end, |q| q.prompt.start);
+        groups.push(InlineGroup { markdown: from..before, layout, answer: can_reply.then_some(question) });
+        from = end;
+    }
+    if groups.is_empty() || (!can_reply && groups.iter().all(|g| g.layout.is_none())) { return None; }
+    if from < markdown.len() {
+        groups.push(InlineGroup { markdown: from..markdown.len(), layout: None, answer: None });
+    }
+    Some(groups)
 }
 
 pub fn compose(picks: &LetteredPicks) -> String {
@@ -130,6 +162,60 @@ fn join_around(head: &str, tail: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn only_an_active_answer_offers_buttons_even_when_the_question_is_styled() {
+        let text = "Antes.\n\n1. Qual direção?\n- **A) Norte** (Recomendado) — Subir\n- **B) Sul**\n- **C) Leste**\n\nDepois.";
+        let active = inline_groups(text, true, true).unwrap();
+        assert_eq!(&text[active[0].markdown.clone()], "Antes.\n\n");
+        assert_eq!(&text[active[1].markdown.clone()], "\nDepois.");
+        let layout = active[0].layout.as_ref().unwrap();
+        assert_eq!(&text[layout.prompt.clone()], "1. Qual direção?");
+        assert_eq!(layout.options.len(), 3);
+        let question = active[0].answer.as_ref().unwrap();
+        assert_eq!(question.number, None);
+        assert_eq!(question.letters, ['A', 'B', 'C']);
+        assert_eq!(active.iter().filter(|part| part.answer.is_some()).count(), 1);
+        let mut picks = Picks::default();
+        let mut draft = "Vou a pé.".to_owned();
+        for (letter, expected) in [('A', "Vou a pé. A"), ('C', "Vou a pé. AC"), ('A', "Vou a pé. C"), ('C', "Vou a pé.")] {
+            draft = picks.pick("m", question.number, letter, &draft).pop().unwrap();
+            assert_eq!(draft, expected);
+            assert_eq!(all_picked(&[question.number], &picks.picks), expected != "Vou a pé.");
+        }
+        let history = inline_groups(text, true, false).unwrap();
+        assert!(history[0].layout.is_some());
+        assert!(history.iter().all(|part| part.answer.is_none()));
+        assert!(inline_groups(text, false, false).is_none());
+        let original = inline_groups(text, false, true).unwrap();
+        assert!(original[0].layout.is_none());
+        assert_eq!(original[0].answer.as_ref(), Some(question));
+    }
+
+    #[test]
+    fn an_ambiguous_group_keeps_its_markdown_and_buttons_between_styled_questions() {
+        let text = "1. Qual?\nA) X\nB) Y\n\n2. Qual? A) X; B) Y; C) Z\n\n3. Onde?\nA) Aqui\nB) Lá";
+        let groups = inline_groups(text, true, true).unwrap();
+        assert_eq!(groups.len(), 3);
+        assert!(groups[0].layout.is_some() && groups[1].layout.is_none() && groups[2].layout.is_some());
+        assert_eq!(&text[groups[1].markdown.clone()], "\n2. Qual? A) X; B) Y; C) Z\n");
+        let questions: Vec<_> = groups.into_iter().filter_map(|part| part.answer).collect();
+        assert_eq!(questions, parse(text));
+        assert_eq!(questions[1].letters, ['A', 'B', 'C']);
+        assert_eq!(questions[1].number, Some(2));
+        assert!(inline_groups("1. Qual? A) X; B) Y; C) Z", true, false).is_none());
+    }
+
+    #[test]
+    fn history_keeps_link_definitions_with_their_references_across_questions() {
+        let text = "1. Onde?\nA) [Aqui][destino]\nB) Ali\n\n2. Como?\nA) Rápida\nB) Completa\nC) Manual\n\n[destino]: https://example.org";
+        assert!(inline_groups(text, true, false).is_none());
+        let active = inline_groups(text, true, true).unwrap();
+        let questions: Vec<_> = active.into_iter().filter_map(|group| group.answer).collect();
+        assert_eq!(questions.len(), 2);
+        assert_eq!(questions[0].letters, ['A', 'B']);
+        assert_eq!(questions[1].letters, ['A', 'B', 'C']);
+    }
 
     #[test]
     fn taps_match_the_shared_cases() {

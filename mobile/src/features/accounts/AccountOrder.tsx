@@ -85,5 +85,5 @@ export function AccountOrderBadge({ place }: { place: number }) {
 const styles = StyleSheet.create((theme) => ({
   badge: { position: 'absolute', right: -5, bottom: -5, minWidth: 18, height: 18, paddingHorizontal: theme.base.space[1], borderRadius: theme.base.radius.full,
     alignItems: 'center', justifyContent: 'center', backgroundColor: theme.tokens.accent.base },
-  number: { fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.bold, color: theme.ink.onAccent },
+  number: { fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.bold, color: theme.ink.onAction },
 }));

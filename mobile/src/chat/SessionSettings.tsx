@@ -215,7 +215,7 @@ export const SessionSettingsButton = memo(function SessionSettingsButton({ serve
       <Pressable onPress={() => void handoff.start()} disabled={handoff.busy || !handoff.account} accessibilityRole="button"
         accessibilityLabel={m.mobile_picker_handoff_go({ agent: pendingAgent })} accessibilityState={{ disabled: handoff.busy || !handoff.account, busy: handoff.busy }}
         style={({ pressed }) => [styles.go, (pressed || handoff.busy || !handoff.account) && styles.busy]}>
-        {handoff.busy ? <ActivityIndicator size="small" color={theme.ink.onAccent} /> : <Text style={styles.goText}>{m.mobile_picker_handoff_go({ agent: pendingAgent })}</Text>}
+        {handoff.busy ? <ActivityIndicator size="small" color={theme.ink.onAction} /> : <Text style={styles.goText}>{m.mobile_picker_handoff_go({ agent: pendingAgent })}</Text>}
       </Pressable>
     </> : !elsewhere ? <EffortSection effort={{ ...effort, hidden: own === 'antigravity' }} />
       // Na aba de outro agente a barra seria a do modelo desta conversa.
@@ -318,5 +318,5 @@ const styles = StyleSheet.create((theme) => ({
   handoffNote: { marginBottom: theme.base.space[1.5], padding: theme.base.space[3], fontSize: theme.base.text.xs, color: theme.tokens.text.secondary,
     borderRadius: theme.base.radius.md, backgroundColor: theme.tokens.fillSubtle },
   go: { minHeight: 50, alignItems: 'center', justifyContent: 'center', borderRadius: theme.base.radius.md, backgroundColor: theme.tokens.accent.base },
-  goText: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold, color: theme.ink.onAccent },
+  goText: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold, color: theme.ink.onAction },
 }));
