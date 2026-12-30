@@ -580,8 +580,15 @@ impl Hangar {
             .is_some_and(|level| level >= CARDS_INBOX_API)
     }
 
-    /// O que ele achou está na tela: na página dele ou na do próprio, com os dois ligados.
-    fn assistant_in_sight(&self, cx: &App) -> bool { !self.window_tray.hidden && (self.assistant.open || self.own_assistant_shows_hangar(cx)) }
+    /// O que ele achou está na tela, com a janela em uso: na página dele ou na do próprio, com os dois ligados.
+    fn assistant_in_sight(&self, cx: &App) -> bool { chrome::window_active() && (self.assistant.open || self.own_assistant_shows_hangar(cx)) }
+
+    /// A janela voltou ao uso: o que chegou enquanto isso passa a estar à vista, se a página ainda é a da tela.
+    pub(super) fn assistant_back_in_sight(&mut self, cx: &mut Context<Self>) {
+        self.assistant_yield();
+        self.own_assistant_yield(cx);
+        if self.assistant_unseen_cards() > 0 { self.mark_assistant_seen(cx); }
+    }
 
     /// Marca os cartões e as pendências do Assistente como vistos no servidor (sincroniza o badge entre desktop e celular),
     /// só com eles à vista.
@@ -594,7 +601,12 @@ impl Hangar {
         let api = machine.api.clone();
         let event_gen = self.assistant.cards_event_gen;
         let prev_unseen = self.assistant.unseen_cards.get(&owner).copied().flatten();
+        // Nada a marcar, ou uma marcação ainda no caminho: outra guardaria o zero dela como o valor de antes.
+        if prev_unseen == Some(0) { return; }
         self.assistant.unseen_cards.insert(owner.clone(), Some(0));
+        // O evento do servidor pode chegar antes da resposta e não ver diferença: o número sai do botão já aqui.
+        self.redraw(panes::Area::Top, cx);
+        cx.notify();
         run_no_window(
             &self.runtime,
             async move { api.server_send(reqwest::Method::POST, &["assistant", "seen"], None, TIMEOUT).await },

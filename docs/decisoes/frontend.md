@@ -651,8 +651,8 @@ fica num armazenamento próprio a partir do macOS 14; antes, é o mesmo do paine
 - **Desligado por padrão.** Quem tem um assistente que lê o Slack sozinho receberia tudo em dobro.
 - **Com os dois ligados, a página de Configurações do Assistente do Hangar aparece embaixo do cartão.** Sem ela não haveria
   onde escolher os aplicativos e os horários dele. Desligá-lo ali desfaz a escolha dos dois juntos.
-- **O botão da barra é o do próprio e leva o número do que o do Hangar achou.** Só a aba pronta conta como visto: parada no
-  login ou com erro, ela não mostrou nada.
+- **O botão da barra é o do próprio e leva o número do que o do Hangar achou.** Só conta como visto com a
+  aba pronta (o `ready` da página) e a janela em uso: parada no login, com erro ou minimizada, ninguém viu nada.
 - **`{"type":"session","session":"nome"}`** abre a sessão no app, e `máquina::nome` diz de qual máquina. Só o
   nome vale para a dona do Assistente do Hangar ou, sem ela, para a máquina conectada. A sessão recém-criada
   pode chegar à lista depois do pedido, por isso o app espera até 3 s antes de avisar que ela não existe. Não é link

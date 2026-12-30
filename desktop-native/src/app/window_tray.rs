@@ -186,8 +186,7 @@ impl Hangar {
             self.sync_browser(window, cx);
             self.redraw(panes::Area::Conversation, cx);
             self.redraw(panes::Area::Side, cx);
-            // O que chegou com a janela escondida passa a estar à vista.
-            if self.assistant_unseen_cards() > 0 { self.mark_assistant_seen(cx); }
+            self.assistant_back_in_sight(cx);
         }
         self.notify_all(cx);
     }
