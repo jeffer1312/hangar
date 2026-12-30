@@ -29,6 +29,8 @@ enum Frame {
 }
 
 const REUSE_BUF_CAP: usize = 64 * 1024;
+/// Começo guardado da linha acima do teto: basta para saber a que pedido ela respondia.
+const OVERSIZED_HEAD: usize = 512;
 
 async fn read_frame<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R, limit: usize) -> io::Result<Option<Frame>> {
     let mut frame = Vec::new();
@@ -41,6 +43,7 @@ async fn read_frame<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R, limit: u
 
 enum ReadResult {
     Line,
+    /// O tamanho da linha pulada; o buffer fica só com o começo dela.
     Oversized(usize),
 }
 
@@ -63,7 +66,9 @@ async fn read_frame_into<R: tokio::io::AsyncBufRead + Unpin>(
             *size += take;
         } else if frame.len() + take > limit + 1 {
             skipped = Some(frame.len() + take);
-            frame.clear();
+            let missing = OVERSIZED_HEAD.saturating_sub(frame.len()).min(take);
+            frame.extend_from_slice(&bytes[..missing]);
+            frame.truncate(OVERSIZED_HEAD);
             frame.shrink_to(REUSE_BUF_CAP);
         } else {
             frame.extend_from_slice(&bytes[..take]);
@@ -306,6 +311,11 @@ async fn pump_stdout<R: AsyncRead + Unpin>(
             // O eco de um tool_result enorme (`--replay-user-messages`) passa do teto: só ele se perde.
             Ok(Some(ReadResult::Oversized(size))) => {
                 log(&format!("linha do claude acima do teto pulada: {size} bytes"));
+                if let Some(reply) = protocol::oversized_reply(&buf, size) {
+                    let mut st = inner.state();
+                    st.tracker.observe_child(&reply);
+                    st.send_bytes(false, || protocol::output_line(&reply));
+                }
                 continue;
             }
             Err(e) => {
@@ -923,6 +933,31 @@ mod tests {
         let exit: serde_json::Value = serde_json::from_str(&exit).unwrap();
         assert_eq!(exit["rc"], -9);
         assert!(exit["stderr_tail"][0].as_str().unwrap().contains("pipe quebrado"), "{exit}");
+    }
+
+    #[tokio::test]
+    async fn an_oversized_reply_reaches_the_server_as_an_error_and_other_lines_are_only_skipped() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (alive, _) = watch::channel(());
+        let (cancel, _) = watch::channel(false);
+        let mut state = State::default();
+        state.client = Some(Client { id: 1, tx, queued: Arc::new(AtomicUsize::new(0)), full_warned: false, cancel, _alive: alive });
+        let inner = Arc::new(Inner { state: Mutex::new(state), stdin: tokio::sync::Mutex::new(None),
+            delivered: Notify::new(), token: None, pid: 0 });
+        let pad = "x".repeat(protocol::MAX_FRAME);
+        let out = format!("{{\"type\":\"user\",\"x\":\"{pad}\"}}\n{{\"id\":\"hangar:1:2\",\"result\":{{\"x\":\"{pad}\"}}}}\n{{\"id\":3,\"result\":{{}}}}\n");
+        let (rc_tx, rc_rx) = watch::channel(None);
+        tokio::spawn(pump_stdout(inner, io::Cursor::new(out.into_bytes()), tokio::spawn(async {}), rc_rx));
+        let mut frames = Vec::new();
+        for _ in 0..2 {
+            let Some(Out::Line(line)) = tokio::time::timeout(Duration::from_secs(30), rx.recv()).await.unwrap() else { panic!("sem linha") };
+            let line: serde_json::Value = serde_json::from_slice(&line).unwrap();
+            frames.push(serde_json::from_str::<serde_json::Value>(line["frame"].as_str().unwrap()).unwrap());
+        }
+        assert_eq!(frames[0]["id"], "hangar:1:2");
+        assert_eq!(frames[0]["error"]["data"]["reason"], "oversized_line");
+        assert_eq!(frames[1], serde_json::json!({"id": 3, "result": {}}));
+        rc_tx.send(Some(0)).unwrap();
     }
 
     #[test]

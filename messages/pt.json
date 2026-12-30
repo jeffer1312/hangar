@@ -699,7 +699,7 @@
   "problema_codex_sem_login": "O Codex recusou o login desta conta — entre de novo na conta (`codex login`) e reenvie a mensagem",
   "problema_codex_turno_cortado": "O processo do Codex caiu no meio do turno e o turno foi cortado; pedidos de aprovação abertos se perderam — reenvie a mensagem para continuar",
   "problema_codex_esforco_nao_aplicado": "O Codex não aceitou o nível de esforço escolhido; a sessão segue no padrão do modelo",
-  "problema_codex_conversa_nao_abriu": "O Codex recusou abrir a conversa e a sessão não ficou pronta; reinicie a sessão ou crie outra",
+  "problema_codex_conversa_nao_abriu": "O Codex não abriu a conversa e a sessão não ficou pronta; reinicie a sessão ou crie outra",
   "problema_headless_caiu": "O processo da sessão caiu",
   "problema_headless_sem_resposta": "O Claude subiu mas não respondeu — costuma ser login ou confiança na pasta pendente; abra `claude` no terminal nessa pasta uma vez",
   "problema_headless_processo_caiu": "O processo do Claude caiu; o próximo prompt tenta de novo",
