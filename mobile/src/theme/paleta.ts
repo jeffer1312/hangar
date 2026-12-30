@@ -45,7 +45,7 @@ export const ACENTO_PALETA: Record<Paleta, Record<Modo, string>> = {
 /** Primeira amostra de Cor e de Tinta do Clássico anterior à paleta grafite. */
 export const CLASSIC_BEFORE = {
   accent: { dark: themeDark.accent.base, light: themeLight.accent.base },
-  noTint: { dark: '#18151a', light: '#f6f3ee' },
+  noTint: { dark: themeDark.bg.surface, light: themeLight.bg.surface },
 };
 
 function classicTokens(t: ThemeTokens, mode: Modo): ThemeTokens {
