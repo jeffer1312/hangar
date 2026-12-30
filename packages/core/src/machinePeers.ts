@@ -1,5 +1,5 @@
 // O cadastro de uma máquina em outra (`/api/peers`), pelo aparelho que conhece as duas.
-import { comTeto, errorDetail, probeServerResponse } from './api';
+import { comTeto, lerErro, probeServerResponse } from './api';
 import { isLocalMachineUrl, normalizeMachineUrl } from './machineImport';
 import type { Server } from './servers';
 import * as m from './paraglide/messages';
@@ -28,7 +28,10 @@ export async function machineRequest(server: Server, path: string, signal: Abort
   const response = await probeServerResponse(server, path, {
     method, signal: comTeto(signal, timeout), ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
-  if (!response.ok) throw Object.assign(new Error(`${response.status}: ${await errorDetail(response)}`), { status: response.status });
+  if (!response.ok) {
+    const { msg, code } = await lerErro(response);
+    throw Object.assign(new Error(`${response.status}: ${msg}`), { status: response.status, ...(code ? { code } : {}) });
+  }
   let value: unknown;
   try { value = await response.json(); }
   catch (error) {
@@ -51,13 +54,14 @@ export async function readMachinePeers(server: Server, signal: AbortSignal): Pro
   return parseMachinePeers(await machineRequest(server, '/api/peers', signal));
 }
 
-/** Grava em `server` o endereço e a senha da máquina `id`. */
-export async function registerPeer(server: Server, id: string, url: string, token: string, signal: AbortSignal): Promise<MachinePeer[]> {
+/** Grava em `server` o endereço e a senha da máquina `id`. `auto`: ninguém pediu, e quem a pessoa tirou de lá é recusada
+ *  (`peers_removed`). */
+export async function registerPeer(server: Server, id: string, url: string, token: string, signal: AbortSignal, auto = false): Promise<MachinePeer[]> {
   if (!id || !validMachineIdentifier(id)) throw new Error(m.mobile_machines_identifier_hint());
   const base_url = checkedMachineUrl(url);
   if (isLocalMachineUrl(base_url)) throw new Error(m.mobile_machines_no_reachable_address());
   if (!token.trim()) throw new Error(m.mobile_machines_token_required());
-  return parseMachinePeers(await machineRequest(server, '/api/peers', signal, 'POST', { id, base_url, token }));
+  return parseMachinePeers(await machineRequest(server, '/api/peers', signal, 'POST', { id, base_url, token, ...(auto ? { auto } : {}) }));
 }
 
 export async function readReach(server: Server, signal: AbortSignal): Promise<MachineReach> {

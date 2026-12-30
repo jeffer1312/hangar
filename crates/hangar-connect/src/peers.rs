@@ -383,7 +383,7 @@ impl PeerLinker {
         let rows: Vec<Value> = fetch(http.get(&peers).bearer_auth(token)).await?;
         let old = |row: &Value| row["id"] == self.server_id.as_str() && self.former.as_ref().is_some_and(|former| former.held_by(row));
         if !rows.iter().any(old) { return Err(Failure::Refused(409)); }
-        fetch::<Value>(http.delete(format!("{peers}/{}", self.server_id)).bearer_auth(token)).await?;
+        fetch::<Value>(http.delete(format!("{peers}/{}?renamed=true", self.server_id)).bearer_auth(token)).await?;
         // Sem a entrada antiga nem a nova, B deixaria de conhecer esta máquina.
         for wait in HANDOVER_WAITS {
             if send().await.is_ok() { return Ok(()); }

@@ -400,34 +400,40 @@ async fn peer_ids(entry: &ServerEntry) -> Result<Vec<String>, Failure> {
     Ok(rows.iter().filter_map(|row| row["id"].as_str()).map(str::to_owned).collect())
 }
 
-/// Grava em `entry` o endereço e a senha de `other`, que se apresenta como `id`.
-async fn register(entry: &ServerEntry, id: &str, other: &ServerEntry, secret: &str) -> Result<(), String> {
-    let body = json!({"id": id, "base_url": owner_address(other).await?, "token": secret});
+/// Grava em `entry` o endereço e a senha de `other`, que se apresenta como `id`. `auto`: ninguém pediu, e quem a pessoa tirou de
+/// `entry` continua fora, sem ser falha.
+async fn register(entry: &ServerEntry, id: &str, other: &ServerEntry, secret: &str, auto: bool) -> Result<(), String> {
+    let mut body = json!({"id": id, "base_url": owner_address(other).await?, "token": secret});
+    if auto { body["auto"] = json!(true); }
     let api = api_of(entry).map_err(|error| reason_of(&error))?;
-    api.server_send(Method::POST, &["peers"], Some(body), READ_SECS).await.map(|_| ()).map_err(|error| reason_of(&error))
+    match api.server_send(Method::POST, &["peers"], Some(body), READ_SECS).await {
+        Err(error) if !(auto && error.code.as_deref() == Some("peers_removed")) => Err(reason_of(&error)),
+        _ => Ok(()),
+    }
 }
 
 /// Liga `machine` à principal onde falta. A ligação que já existe não se regrava: trocar o endereço dela derruba a rota do
 /// Connect. Sem a senha da principal neste app nada é gravado, e a máquina aparece como "Falta ligar".
-async fn link(main: &ServerEntry, choice: &Choice, machine: Machine<'_>, main_peers: Option<&[String]>) -> Result<(), String> {
+async fn link(main: &ServerEntry, choice: &Choice, machine: Machine<'_>, main_peers: Option<&[String]>, auto: bool) -> Result<(), String> {
     let known = machine.view.is_some_and(|view| view.main_known && view.choice.as_ref().is_some_and(|theirs| theirs.main == choice.main));
     let linked = known || peer_ids(machine.entry).await.map_err(|error| reason_of(&error))?.contains(&choice.main);
-    if !linked && let Some(secret) = owner_secret(main) { register(machine.entry, &choice.main, main, secret).await?; }
+    if !linked && let Some(secret) = owner_secret(main) { register(machine.entry, &choice.main, main, secret, auto).await?; }
     let Some(back) = owner_secret(machine.entry) else { return Ok(()) };
     // O caminho de volta só adianta o aviso da principal: sem ele a máquina ainda a confere a cada minuto.
     if main_peers.is_some_and(|ids| !ids.iter().any(|id| id == machine.id))
-        && let Err(reason) = register(main, machine.id, machine.entry, back).await {
+        && let Err(reason) = register(main, machine.id, machine.entry, back, auto).await {
         crate::log_line(&format!("main_machine: volta da principal não gravada: {reason}"));
     }
     Ok(())
 }
 
-async fn deliver_one(main: Option<Machine<'_>>, main_peers: Option<&[String]>, machine: Machine<'_>, choice: &Choice) -> (Option<View>, Option<MachineFailure>) {
+async fn deliver_one(main: Option<Machine<'_>>, main_peers: Option<&[String]>, machine: Machine<'_>, choice: &Choice, auto: bool)
+    -> (Option<View>, Option<MachineFailure>) {
     let Some(view) = machine.view.filter(|view| !view.machine.is_empty()) else { return (None, None) };
     let mut reason = None;
     // A ligação vai antes da escolha: é a escolha que começa a primeira sincronização.
     if let Some(main) = main.filter(|main| main.id != machine.id) && !choice.apart.iter().any(|id| id == machine.id) {
-        reason = link(main.entry, choice, machine, main_peers).await.err();
+        reason = link(main.entry, choice, machine, main_peers, auto).await.err();
     }
     let mut saved = None;
     if view.choice.as_ref().is_none_or(|theirs| choice.newer(theirs)) {
@@ -440,7 +446,7 @@ async fn deliver_one(main: Option<Machine<'_>>, main_peers: Option<&[String]>, m
     (saved, reason.map(|reason| MachineFailure::new(machine.entry, reason)))
 }
 
-async fn deliver(servers: &[ServerEntry], mut reads: Reads, choice: Choice) -> Outcome {
+async fn deliver(servers: &[ServerEntry], mut reads: Reads, choice: Choice, auto: bool) -> Outcome {
     let mut failed = Vec::new();
     let mut saved = Vec::new();
     {
@@ -452,7 +458,7 @@ async fn deliver(servers: &[ServerEntry], mut reads: Reads, choice: Choice) -> O
             None => None,
         };
         let mut jobs = Vec::new();
-        for machine in &machines { jobs.push(deliver_one(main, main_peers.as_deref(), *machine, &choice)); }
+        for machine in &machines { jobs.push(deliver_one(main, main_peers.as_deref(), *machine, &choice, auto)); }
         for (machine, (view, failure)) in machines.iter().zip(join_all(jobs).await) {
             if let Some(view) = view { saved.push((machine.entry.id.clone(), Read::Ok(Box::new(view)))); }
             failed.extend(failure);
@@ -492,7 +498,7 @@ pub(crate) async fn choose_main(servers: &[ServerEntry], mut reads: Reads, remem
     match saved {
         Ok((view, choice)) => {
             reads.insert(entry.id.clone(), Read::Ok(Box::new(view)));
-            deliver(servers, reads, choice).await
+            deliver(servers, reads, choice, false).await
         }
         Err(error) => Outcome { choice: None, reads, failed: vec![MachineFailure::new(entry, reason_of(&error))] },
     }
@@ -502,7 +508,7 @@ pub(crate) async fn choose_main(servers: &[ServerEntry], mut reads: Reads, remem
 /// perguntar. Ao abrir o app e ao adicionar máquina. `None`: ainda não há escolha.
 pub(crate) async fn settle(servers: &[ServerEntry], reads: Reads, remembered: Option<&Choice>) -> Option<Outcome> {
     let choice = current_choice(servers, &reads, remembered)?.clone();
-    Some(deliver(servers, reads, choice).await)
+    Some(deliver(servers, reads, choice, true).await)
 }
 
 // ---- Andamento ----
@@ -1808,6 +1814,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn who_was_removed_stays_out_without_being_a_failure() {
+        let removed = || vec![("POST /api/peers", "409 Conflict", refusal("peers_removed"))];
+        let (casa, mesa) = (Fake::start("casa", view("casa"), removed()).await, Fake::start("mesa", view("mesa"), removed()).await);
+        let servers = [casa.entry.clone(), mesa.entry.clone()];
+        let outcome = settle(&servers, reads(&[view("casa"), blank("mesa")]), None).await.unwrap();
+        assert_eq!(outcome.failed, []);
+        for machine in [&casa, &mesa] {
+            let sent = machine.sent();
+            assert!(sent.iter().any(|(request, body)| request == "POST /api/peers" && body["auto"] == true), "{sent:?}");
+        }
+        // A pessoa escolhendo de novo é pedido dela.
+        let outcome = choose_main(&servers, reads(&[blank("casa"), blank("mesa")]), None, "casa", &[]).await;
+        assert_eq!(outcome.failed.iter().map(|failure| failure.server.as_str()).collect::<Vec<_>>(), ["mesa"]);
+        assert!(mesa.sent().iter().rev().find(|(request, _)| request == "POST /api/peers").unwrap().1.get("auto").is_none());
+    }
+
+    #[tokio::test]
     async fn the_remembered_choice_reaches_who_missed_it_while_the_main_is_off() {
         let mesa = Fake::start("mesa", view("mesa"), vec![]).await;
         let casa = ServerEntry { id: "casa".into(), label: "casa".into(), address: "http://192.0.2.1:8765".into(), token: "token-casa".into(),
@@ -1819,7 +1842,7 @@ mod tests {
         assert_eq!(outcome.failed, []);
         assert_eq!(mesa.sent(), [
             ("GET /api/peers".to_owned(), Value::Null),
-            ("POST /api/peers".to_owned(), json!({"id": "casa", "base_url": "http://192.0.2.1:8765", "token": "token-casa"})),
+            ("POST /api/peers".to_owned(), json!({"id": "casa", "base_url": "http://192.0.2.1:8765", "token": "token-casa", "auto": true})),
             ("PUT /api/main-machine".to_owned(), json!({"main": "casa", "apart": [], "version": {"stamp": 11, "origin": "casa"}})),
         ]);
     }

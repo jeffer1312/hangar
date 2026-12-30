@@ -338,12 +338,13 @@ pub(super) async fn link_this_computer(api: &Api, account: &str, token: &str, ba
 }
 
 /// Os dois computadores se ligam para as sessões de um falarem com as do outro, como o "Adicionar" da tela sempre fez.
-async fn link_computers(api: Api, machine: ConnectMachine) {
+/// Sem ninguém pedir, o que a pessoa tirou daqui continua fora.
+async fn link_computers(api: Api, machine: ConnectMachine, by_hand: bool) {
     let outcome = async {
         let list = api.server_read(&["connect", "machines"], &[], 15).await?;
         let apart = list["machines"].as_array().is_some_and(|rows| rows.iter().any(|row| row["host"] == machine.host.as_str() && row["added"] == false));
         if !apart { return Ok(()); }
-        api.server_send(reqwest::Method::POST, &["connect", "peers", &machine.machine_id, "link"], None, 15).await.map(drop)
+        api.server_send(reqwest::Method::POST, &["connect", "peers", &machine.machine_id, "link"], (!by_hand).then(|| json!({"auto": true})), 15).await.map(drop)
     };
     if let Err(error) = outcome.await {
         crate::log_line(&format!("connect: os computadores não se ligaram codigo={}", error.code.as_deref().unwrap_or("sem_resposta")));
@@ -689,7 +690,7 @@ impl Hangar {
             let entered = result.as_ref().is_ok_and(|(entry, _)| !entry.device_id.is_empty());
             // O token sai uma vez só: a lista o guarda antes de qualquer outro pedido.
             let _ = tx.send(result);
-            if entered && let Some(api) = link { link_computers(api, machine).await; }
+            if entered && let Some(api) = link { link_computers(api, machine, by_hand).await; }
         });
         cx.spawn_in(window, async move |this, cx| {
             if asked.await.is_ok() {

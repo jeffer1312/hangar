@@ -17,6 +17,8 @@ const CONNECT_ROUTE: [&str; 3] = ["connect_url", "connect_token", "connect_devic
 #[derive(Debug, PartialEq, Eq)]
 pub struct OldRoute { pub id: String, pub url: String, pub token: String, pub device: String }
 
+type Removed = std::collections::BTreeMap<String, Vec<String>>;
+
 #[derive(Default)]
 pub struct Book(Map<String, Value>);
 impl std::ops::Deref for Book {type Target=Map<String,Value>;fn deref(&self)->&Self::Target{&self.0}}
@@ -84,11 +86,42 @@ impl Store {
     pub fn list(&self) -> Value {
         list(&self.tolerant())
     }
+    fn removed_path(&self) -> PathBuf { self.path.with_file_name("peers-removed.json") }
+    /// Quem o dono tirou, com os endereços que tinha. Fora do `peers.json`, onde toda chave é uma máquina.
+    fn removed(&self) -> Removed {
+        let read = match hangar_core::fs::read_replaced(&self.removed_path()) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| error.to_string()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Removed::default(),
+            Err(error) => Err(error.to_string()),
+        };
+        read.unwrap_or_else(|error| {
+            tracing::warn!(code = "peers_removed_unreadable", "peers-removed.json ilegível: {error}");
+            Removed::default()
+        })
+    }
+    fn save_removed(&self, removed: &Removed) -> Result<(), Error> {
+        let bytes = serde_json::to_vec_pretty(removed).map_err(|_| Error::failed())?;
+        hangar_core::fs::atomic_write(&self.removed_path(), &bytes).map_err(|_| Error::unavailable())
+    }
+    /// O dono tirou esta máquina, pelo nome ou pelo endereço, e não a adicionou de novo.
+    pub fn kept_out(&self, id: &str, url: Option<&str>) -> bool {
+        self.removed().iter().any(|(name, urls)| name == id || url.is_some_and(|url| urls.iter().any(|known| known == url.trim_end_matches('/'))))
+    }
+    /// Adicionada por alguém: volta a valer. A marca que sobra não atrapalha a entrada que existe.
+    fn let_back(&self, id: &str, address: &str) {
+        let mut removed = self.removed();
+        let before = removed.len();
+        removed.retain(|name, urls| name != id && !urls.iter().any(|url| url == address));
+        if removed.len() != before && let Err(error) = self.save_removed(&removed) {
+            tracing::warn!(code = error.code, "a marca de máquina tirada não saiu: {}", error.msg);
+        }
+    }
     /// `device`: o aparelho de quem grava. A entrada fica marcada `connect`, e o anúncio nunca manda a
     /// senha do dono a um endereço que um aparelho escreveu. Com `connect: true` no corpo quem grava é
     /// a outra máquina, e `connect_return_device` vira esse aparelho, que o anúncio renova: o id nunca
     /// vem do corpo, e o app que só registra um par não tem o token trocado. Aparelho não muda o
-    /// endereço de um par. Só o dono muda, e mudar desfaz a marca.
+    /// endereço de um par. Só o dono muda, e mudar desfaz a marca. Com `auto: true` no corpo ninguém pediu:
+    /// a máquina que o dono tirou não volta (409 `peers_removed`).
     pub fn put_from(&self, body: &Value, device: Option<&str>) -> Result<Value, Error> {
         self.put_with_route(body, device).map(|(rows, _)| rows)
     }
@@ -120,6 +153,11 @@ impl Store {
         let address = base.trim_end_matches('/');
         let mut moved = None;
         self.change(|data| {
+            if !data.get(id).is_some_and(|known|truthy(&known["base_url"])) {
+                if body["auto"]==true {
+                    if self.kept_out(id,None) {return Err(Error{status:409,code:"peers_removed",msg:format!("'{id}' foi tirada desta máquina")});}
+                } else {self.let_back(id,address);}
+            }
             let same_address = data.get(id).and_then(|known|known["base_url"].as_str()).map(|known|known==address);
             if device.is_some() && same_address==Some(false) {
                 return Err(Error{status:409,code:"peers_other_address",msg:format!("'{id}' já está em outro endereço")});
@@ -201,7 +239,11 @@ impl Store {
     }
     /// Devolve as linhas e a entrada como estava ao sair, lida sob a mesma trava: o caminho do Connect gravado
     /// até o último instante também é revogado.
-    pub fn remove(&self, id: &str) -> Result<(Value, Book), Error> {
+    /// A máquina fica marcada: só volta quando alguém a adiciona.
+    pub fn remove(&self, id: &str) -> Result<(Value, Book), Error> { self.take(id, true) }
+    /// Como `remove`, sem a marca: a máquina só trocou de nome ou de endereço, ou saiu da conta.
+    pub fn forget(&self, id: &str) -> Result<(Value, Book), Error> { self.take(id, false) }
+    fn take(&self, id: &str, keep_out: bool) -> Result<(Value, Book), Error> {
         valid_id(&json!(id)).map_err(|e| Error::missing(e.msg))?;
         let mut removed = Book::default();
         self.change(|data| {
@@ -209,6 +251,11 @@ impl Store {
                 .get(id)
                 .filter(|v| is_peer(v))
                 .ok_or_else(|| unknown(id))?;
+            if keep_out {
+                let mut removed=self.removed();
+                removed.insert(id.to_owned(),["base_url","connect_url"].iter().filter_map(|key|entry[*key].as_str()).map(|url|url.trim_end_matches('/').to_owned()).collect());
+                self.save_removed(&removed)?;
+            }
             if let Some(app) = entry.get("app").filter(|v| v.is_object()) {
                 let mut retained=Map::new();retained.insert("app".into(),codec::clone_value(app));
                 if let Some(previous)=data.insert(id.to_owned(),Value::Object(retained)){removed.insert(id.to_owned(),previous);}
@@ -561,6 +608,37 @@ mod connect_route_tests {
         let (_, removed) = store.remove("note").unwrap();
         assert_eq!(removed.get("note").and_then(|entry| entry["connect_device"].as_str()), Some("abc"));
         assert!(saved(&store).get("note").is_none());
+    }
+
+    #[test]
+    fn a_removed_machine_returns_only_by_hand() {
+        let (_dir, store) = store_with(tailscale());
+        store.set_connect_route("note", NOTE, "https://note.acme.hangar.dev.br", "aparelho", "abc").unwrap();
+        let by_hand = json!({"id": "note", "base_url": NOTE.0, "token": NOTE.1});
+        let mut auto = by_hand.clone();
+        auto["auto"] = json!(true);
+        store.put_from(&auto, None).unwrap();
+        store.remove("note").unwrap();
+        for device in [None, Some("celular")] { assert_eq!(store.put_from(&auto, device).unwrap_err().code, "peers_removed"); }
+        assert!(store.kept_out("outro-nome", Some("https://note.acme.hangar.dev.br/")), "pelo Connect ela pode ter outro nome");
+        assert!(!store.kept_out("casa", Some("https://casa.acme.hangar.dev.br")));
+        assert_eq!(saved(&store), json!({}));
+
+        store.put_from(&by_hand, None).unwrap();
+        assert!(!store.kept_out("note", None));
+        assert!(saved(&store)["note"].get("auto").is_none());
+        store.forget("note").unwrap();
+        store.put_from(&auto, None).unwrap();
+        assert_eq!(saved(&store)["note"]["base_url"], NOTE.0, "troca de nome não é remoção");
+    }
+
+    #[test]
+    fn an_unreadable_removal_file_does_not_block_the_list() {
+        let (_dir, store) = store_with(tailscale());
+        std::fs::write(store.removed_path(), "{").unwrap();
+        assert!(!store.kept_out("note", None));
+        store.remove("note").unwrap();
+        assert!(store.kept_out("note", None));
     }
 
     /// Outro endereço pode ser outra máquina: o dono mudando tira o Connect da antiga e devolve o aparelho a revogar.

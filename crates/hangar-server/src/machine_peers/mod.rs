@@ -219,7 +219,7 @@ impl Service {
     /// Apagar o par revoga o aparelho emitido para ele. Quem renomeia grava a entrada nova e apaga a
     /// velha com o próprio aparelho: só esse caso poupa, senão uma entrada de sombra salvaria quem o
     /// dono removeu.
-    fn remove_peer(&self, id: &str) -> Result<(Value, store::Book), Error> {
+    fn remove_peer(&self, id: &str, keep_out: bool) -> Result<(Value, store::Book), Error> {
         let data = self.store.tolerant();
         let renaming = |device: &str| self.device_caller.as_deref() == Some(device)
             && data.iter().any(|(key, entry)| key != id && entry["connect_return_device"].as_str() == Some(device));
@@ -230,13 +230,14 @@ impl Service {
                 Err(_) => return Err(Error::unavailable()),
             }
         }
-        self.store.remove(id)
+        if keep_out { self.store.remove(id) } else { self.store.forget(id) }
     }
     /// O `DELETE /api/peers/{id}` inteiro: também a revogação do caminho do Connect lá, sem segurar quem chama.
     /// Bloqueia (fsync): fora do executor assíncrono, dentro do runtime do tokio.
-    pub(crate) fn remove_peer_entry(&self, id: &str) -> Result<Value, Error> {
+    /// `keep_out`: foi o dono que a tirou, e nada automático a traz de volta.
+    pub(crate) fn remove_peer_entry(&self, id: &str, keep_out: bool) -> Result<Value, Error> {
         // A entrada como saiu, sob a trava da remoção: a revogação usa o endereço e a senha dela.
-        let (rows, removed) = self.remove_peer(id)?;
+        let (rows, removed) = self.remove_peer(id, keep_out)?;
         // Fora do ar lá, a remoção daqui não espera.
         if let Some(revoke) = network::connect_device_revoke(&removed, id) { tokio::spawn(revoke); }
         Ok(rows)
@@ -533,6 +534,7 @@ pub async fn dispatch(
         _ => {
             let method = method.clone();
             let path = path.to_owned();
+            let renamed = q("renamed") == "true";
             tokio::task::spawn_blocking(move || match (method.as_str(), path.as_str()) {
                 ("GET", "/api/peers") => Ok(service.store.list()),
                 ("GET", "/api/peers/app-list") => service.store.app_list(),
@@ -553,7 +555,7 @@ pub async fn dispatch(
                     {
                         service.store.token(id)
                     } else if method == Method::DELETE {
-                        service.remove_peer_entry(decoded)
+                        service.remove_peer_entry(decoded, !renamed)
                     } else {
                         Err(Error {
                             status: 405,

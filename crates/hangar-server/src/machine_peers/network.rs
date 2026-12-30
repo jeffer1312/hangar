@@ -333,7 +333,7 @@ pub async fn announce(s: &Service, old: &str) -> Value {
                 .call(
                     &peer,
                     reqwest::Method::DELETE,
-                    &format!("/api/peers/{old}"),
+                    &format!("/api/peers/{old}?renamed=true"),
                     None,
                 )
                 .await
