@@ -562,7 +562,7 @@ pub(crate) async fn peer_linker(st: &AppState, linked: Linked, store: crate::mac
             store.put_from(&asked, entry["connect_return_device"].as_str()).map(|_| ()).map_err(|failure| {
                 ConnectError::new(StatusCode::from_u16(failure.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE), failure.code, failure.msg)
             })
-        }), cancel: None, rollback: None }
+        }), cancel: None, rollback: None, on_ambiguous_handover: None }
 }
 
 /// Volta na hora com 202. O aparelho do dono também liga: a credencial emitida aqui vai direto à outra
@@ -593,7 +593,9 @@ async fn link_peer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
     if auto && !known && store.kept_out(&id, expected.as_deref()) {
         return error(&headers, StatusCode::CONFLICT, "peers_removed", "essa máquina foi tirada daqui; adicione de novo para ligar");
     }
-    crate::machine_peers::connect_auto_link::cancel(&store.path, &id).await;
+    if !crate::machine_peers::connect_auto_link::cancel(&store.path, &id).await {
+        return error(&headers, StatusCode::CONFLICT, "connect_peer_linking", "esta ligação já está em curso");
+    }
     if !peer_linker(&st, linked, store, None, auto).await.start(id.clone()) {
         return error(&headers, StatusCode::CONFLICT, "connect_peer_linking", "esta ligação já está em curso");
     }

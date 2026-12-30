@@ -367,6 +367,7 @@ impl Hangar {
             let done = self.device_send_later();
             let sent = api.clone();
             self.runtime.spawn(async move {
+                api::route::ensure(&api).await;
                 let query: &[(&str, &str)] = if full { &[] } else { &[("light", "1")] };
                 let result = api.server_read(&["status"], query, TIMEOUT).await;
                 done(DeviceReply::Status(0, Feed::Peer(generation, PeerReply::Snapshot { id, api: sent, seq, full, result }))).await;

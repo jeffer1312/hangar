@@ -17,7 +17,7 @@ use super::Service;
 use super::store::{Book, Store, valid_id};
 use crate::connect::ConnectError;
 use crate::connect::config::valid_label;
-use crate::connect::peers::{AccountMachine, Links, account_machines};
+use crate::connect::peers::{AccountMachine, HandoverOutcome, Links, PendingHandover, account_machines};
 use crate::connect::state::Linked;
 use crate::routes::AppState;
 
@@ -50,6 +50,11 @@ fn states() -> MutexGuard<'static, HashMap<Key, State>> {
 fn pending_rollbacks() -> MutexGuard<'static, HashMap<Key, String>> {
     static PENDING: OnceLock<Mutex<HashMap<Key, String>>> = OnceLock::new();
     PENDING.get_or_init(Mutex::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn pending_handovers() -> MutexGuard<'static, HashMap<Key, PendingHandover>> {
+    static HANDOVERS: OnceLock<Mutex<HashMap<Key, PendingHandover>>> = OnceLock::new();
+    HANDOVERS.get_or_init(Mutex::default).lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn rollback_local(st: &AppState, store: &Store, id: &str, token: &str) {
@@ -123,22 +128,28 @@ impl Drop for Slot {
 }
 
 fn start_cancel(path: &Path, id: &str) -> Option<watch::Receiver<bool>> {
-    let removed = states().remove(&(path.to_path_buf(), id.to_owned()));
-    match removed {
+    let key = (path.to_path_buf(), id.to_owned());
+    pending_handovers().remove(&key);
+    let mut map = states();
+    match map.get(&key) {
+        // Mantém `Running` no mapa até o fim real da tarefa para que pedidos manuais concorrentes também aguardem.
         Some(State::Running { cancelled, done, .. }) => {
             cancelled.store(true, Ordering::Release);
-            Some(done)
+            Some(done.clone())
         }
-        _ => None,
+        Some(State::FailedAt(_)) => {
+            map.remove(&key);
+            None
+        }
+        None => None,
     }
 }
 
 /// Cancela qualquer auto-link em curso ou espera de falha para esta máquina: pedido manual tem prioridade.
-/// Usa sinal cooperativo e aguarda o término da limpeza para impedir corrida com a entrega recíproca manual.
-pub async fn cancel(path: &Path, id: &str) {
-    if let Some(mut done) = start_cancel(path, id) {
-        let _ = tokio::time::timeout(Duration::from_secs(20), done.wait_for(|finished| *finished)).await;
-    }
+/// Retorna `false` se o auto-link ainda estiver executando após o prazo, impedindo a ligação manual concorrente.
+pub async fn cancel(path: &Path, id: &str) -> bool {
+    let Some(mut done) = start_cancel(path, id) else { return true };
+    tokio::time::timeout(Duration::from_secs(20), done.wait_for(|finished| *finished)).await.is_ok()
 }
 
 /// Dispara o auto-link das máquinas online da conta que ainda não estão no `peers.json`.
@@ -161,6 +172,7 @@ async fn run(st: Arc<AppState>, machines: Option<Vec<AccountMachine>>) {
         },
     };
     let store = service.store.clone();
+    reconcile_pending_handovers(&st, &linked, &store).await;
     let (read_store, read_linked, read_id, read_machines) = (store.clone(), linked.clone(), server_id.clone(), machines);
     let pending = match tokio::task::spawn_blocking(move || {
         retry_pending_rollbacks(&read_store);
@@ -184,7 +196,7 @@ async fn run(st: Arc<AppState>, machines: Option<Vec<AccountMachine>>) {
             // O auto-link não polui a tabela de cliques manuais da tela do Connect quando falha em segundo plano.
             linker.links = Links::default();
             linker.cancel = Some(cancelled.clone());
-            let (save_store, save_cancelled) = (store.clone(), cancelled.clone());
+            let (save_st, save_store, save_cancelled) = (st.clone(), store.clone(), cancelled.clone());
             linker.save = Arc::new(move |entry: &Value| {
                 if save_cancelled.load(Ordering::Acquire) {
                     return Err(ConnectError::new(StatusCode::CONFLICT, "connect_peer_cancelled", "a ligação automática foi cancelada"));
@@ -192,6 +204,12 @@ async fn run(st: Arc<AppState>, machines: Option<Vec<AccountMachine>>) {
                 let mut asked = entry.clone();
                 asked["auto"] = json!(true);
                 save_store.put_if_absent(&asked, entry["connect_return_device"].as_str()).map(|_| ()).map_err(|failure| {
+                    // Em Unix, `atomic_write` pode falhar no `sync_all` do diretório depois de já ter publicado o arquivo.
+                    if failure.code != "peers_already_exists" && failure.code != "peers_removed"
+                        && let (Some(id), Some(token)) = (entry["id"].as_str(), entry["token"].as_str())
+                    {
+                        rollback_local(&save_st, &save_store, id, token);
+                    }
                     ConnectError::new(StatusCode::from_u16(failure.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE), failure.code, failure.msg)
                 })
             });
@@ -200,6 +218,10 @@ async fn run(st: Arc<AppState>, machines: Option<Vec<AccountMachine>>) {
                 if let (Some(id), Some(token)) = (entry["id"].as_str(), entry["token"].as_str()) {
                     rollback_local(&rollback_st, &rollback_store, id, token);
                 }
+            }));
+            let (pending_path, pending_id) = (store.path.clone(), machine.machine_id.clone());
+            linker.on_ambiguous_handover = Some(Arc::new(move |pending| {
+                pending_handovers().insert((pending_path.clone(), pending_id.clone()), pending);
             }));
             let id = machine.machine_id.clone();
             match linker.link_machine(&machine).await {
@@ -218,6 +240,47 @@ async fn run(st: Arc<AppState>, machines: Option<Vec<AccountMachine>>) {
                 }
             }
         });
+    }
+}
+
+/// Reconcilia entregas cuja resposta se perdeu antes de selecionar candidatos novos.
+async fn reconcile_pending_handovers(st: &Arc<AppState>, linked: &Linked, store: &Store) {
+    let items: Vec<(String, PendingHandover)> = pending_handovers().iter()
+        .filter(|((path, _), _)| *path == store.path)
+        .map(|((_, id), pending)| (id.clone(), pending.clone()))
+        .collect();
+    for (id, pending) in items {
+        let key = (store.path.clone(), id.clone());
+        if matches!(states().get(&key), Some(State::Running { .. })) {
+            continue;
+        }
+        let mut linker = crate::connect::routes::peer_linker(st, linked.clone(), store.clone(), None, true).await;
+        linker.links = Links::default();
+        let (rollback_st, rollback_store) = (st.clone(), store.clone());
+        linker.rollback = Some(Arc::new(move |entry: &Value| {
+            if let (Some(peer_id), Some(token)) = (entry["id"].as_str(), entry["token"].as_str()) {
+                rollback_local(&rollback_st, &rollback_store, peer_id, token);
+            }
+        }));
+        match linker.reconcile_handover(&pending).await {
+            HandoverOutcome::Done => {
+                let mut map = pending_handovers();
+                if map.get(&key).is_some_and(|cur| cur.token == pending.token) {
+                    map.remove(&key);
+                }
+                let mut s = states();
+                if matches!(s.get(&key), Some(State::FailedAt(_))) {
+                    s.remove(&key);
+                }
+            }
+            HandoverOutcome::RolledBack => {
+                let mut map = pending_handovers();
+                if map.get(&key).is_some_and(|cur| cur.token == pending.token) {
+                    map.remove(&key);
+                }
+            }
+            HandoverOutcome::StillUnreachable => {}
+        }
     }
 }
 
@@ -316,7 +379,7 @@ mod tests {
         assert!(Slot::claim(&path, "m1").is_none(), "em curso não duplica");
         slot.finish(true);
         assert!(Slot::claim(&path, "m1").is_none(), "falha segura pelo cooldown");
-        cancel(&path, "m1").await;
+        assert!(cancel(&path, "m1").await);
         let ok = Slot::claim(&path, "m1").unwrap();
         ok.finish(false);
         assert!(Slot::claim(&path, "m1").is_some(), "sucesso solta sem cooldown");
@@ -550,5 +613,129 @@ mod tests {
         retry_pending_rollbacks(&store);
         assert!(store.tolerant().get("pc-b").is_none(), "entrada obsoleta removida na nova tentativa");
         assert!(!pending_rollbacks().contains_key(&(path, "pc-b".into())));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn handover_lost_response_reconciles_without_revoking_delivered_token() {
+        use axum::routing::{get, post};
+        use std::sync::atomic::AtomicUsize;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        // Servidor cru para simular B gravando o `POST /api/peers` e derrubando a conexão antes da resposta nas 2 primeiras tentativas.
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let delivered = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let revoked = Arc::new(AtomicBool::new(false));
+        let peer_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let peer_addr = peer_listener.local_addr().unwrap();
+        let (attempts_srv, delivered_srv, revoked_srv) = (attempts.clone(), delivered.clone(), revoked.clone());
+        let peer_server = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = peer_listener.accept().await else { break };
+                let (attempts, delivered, revoked) = (attempts_srv.clone(), delivered_srv.clone(), revoked_srv.clone());
+                tokio::spawn(async move {
+                    let mut raw = Vec::new();
+                    let mut tmp = [0u8; 4096];
+                    let body_start = loop {
+                        let n = stream.read(&mut tmp).await.unwrap_or(0);
+                        if n == 0 { return; }
+                        raw.extend_from_slice(&tmp[..n]);
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos + 4;
+                        }
+                    };
+                    let head = String::from_utf8_lossy(&raw[..body_start]).into_owned();
+                    let expected: usize = head.lines()
+                        .find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("content-length")).and_then(|(_, v)| v.trim().parse().ok()))
+                        .unwrap_or(0);
+                    while raw.len() < body_start + expected {
+                        let n = stream.read(&mut tmp).await.unwrap_or(0);
+                        if n == 0 { break; }
+                        raw.extend_from_slice(&tmp[..n]);
+                    }
+                    let first = head.lines().next().unwrap_or("");
+                    let body = String::from_utf8_lossy(&raw[body_start..raw.len().min(body_start + expected)]);
+                    let reply = |status: &str, payload: &str| {
+                        format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{payload}", payload.len())
+                    };
+                    if first.starts_with("POST /api/connect/redeem/status ") {
+                        let _ = stream.write_all(reply("200 OK", r#"{"status":"approved","token":"tok-b"}"#).as_bytes()).await;
+                    } else if first.starts_with("POST /api/connect/redeem ") {
+                        let _ = stream.write_all(reply("200 OK", r#"{"device_id":"dev-b","status":"approved"}"#).as_bytes()).await;
+                    } else if first.starts_with("GET /api/peers/identificador ") {
+                        let _ = stream.write_all(reply("200 OK", r#"{"identificador":"pc-b"}"#).as_bytes()).await;
+                    } else if first.starts_with("POST /api/peers ") {
+                        if let Ok(v) = serde_json::from_str::<Value>(&body) {
+                            delivered.lock().unwrap().push(v);
+                        }
+                        if attempts.fetch_add(1, Ordering::SeqCst) < 2 {
+                            // B gravou a entrada, mas a resposta se perde no caminho.
+                            return;
+                        }
+                        let _ = stream.write_all(reply("200 OK", "[]").as_bytes()).await;
+                    } else if first.starts_with("DELETE /api/connect/devices/") {
+                        revoked.store(true, Ordering::SeqCst);
+                        let _ = stream.write_all(reply("204 No Content", "").as_bytes()).await;
+                    }
+                });
+            }
+        });
+        let svc_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let svc_addr = svc_listener.local_addr().unwrap();
+        let peer_reach = format!("http://{peer_addr}");
+        let ticket = json!({"account": "ana", "preapproved": true}).to_string();
+        let svc_app = axum::Router::new()
+            .route("/v1/machines", get(|| async {
+                json!([
+                    {"machine_id": "pc-a", "name": "pc-a", "host": "pc-a.ana.hangar.dev.br", "online": true},
+                    {"machine_id": "pc-b", "name": "pc-b", "host": "pc-b.ana.hangar.dev.br", "online": true}
+                ]).to_string()
+            }))
+            .route("/v1/machines/pc-b/devices", post(move || {
+                let (url, ticket) = (peer_reach.clone(), ticket.clone());
+                async move { json!({"url": url, "ticket": ticket, "signature": "sig"}).to_string() }
+            }));
+        let svc_server = tokio::spawn(async move { axum::serve(svc_listener, svc_app).await.unwrap() });
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join(".hangar/config");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join(".env"), "CP_SERVER_ID=pc-a\n").unwrap();
+        std::fs::write(config.join("peers.json"), "{}\n").unwrap();
+        let mut state = AppState::new(crate::config::Config {
+            listen: "127.0.0.1:0".parse().unwrap(), internal_secret: "s".into(), auth_token: "dono".into(),
+            log_path: None, trusted: crate::auth::TrustedHosts::parse("127.0.0.1"),
+        });
+        let home_text = home.path().to_string_lossy().into_owned();
+        state.accounts = crate::accounts::AccountService::new(crate::accounts::environment::AccountEnvironment::from_map(
+            [("HOME".into(), home_text.clone()), ("USERPROFILE".into(), home_text)].into(),
+        ));
+        state.set_server_id("pc-a".into());
+        let connect_dir = home.path().join("connect");
+        let linked = sample_linked(&format!("http://{svc_addr}"), "pc-a");
+        hangar_connect::state::write(&connect_dir, &linked).unwrap();
+        let devices = Arc::new(crate::connect::devices::Store::new(connect_dir.clone(), None));
+        state.connect_devices = devices.clone();
+        state.connect_supervisor = Arc::new(crate::connect::supervisor::Supervisor::new(connect_dir, home.path().join("logs"), devices.clone(), 0));
+        let st = Arc::new(state);
+        run(st.clone(), None).await;
+        let peers_path = config.join("peers.json");
+        let wait = match states().get(&(peers_path.clone(), "pc-b".into())) {
+            Some(State::Running { done, .. }) => Some(done.clone()),
+            _ => None,
+        };
+        if let Some(mut done) = wait {
+            tokio::time::timeout(Duration::from_secs(10), done.wait_for(|f| *f)).await.expect("auto-link não concluiu").unwrap();
+        }
+        assert!(pending_handovers().contains_key(&(peers_path.clone(), "pc-b".into())), "entrega ambígua fica pendente para reconciliação");
+        assert!(!revoked.load(Ordering::SeqCst), "não revoga em B antes de reconciliar");
+        assert_eq!(devices.list().len(), 1, "aparelho de volta permanece vivo para B");
+        // Segunda execução reconcilia a entrega com B sem revogar a credencial já entregue.
+        run(st, None).await;
+        svc_server.abort();
+        peer_server.abort();
+        assert!(!pending_handovers().contains_key(&(peers_path.clone(), "pc-b".into())));
+        assert!(!revoked.load(Ordering::SeqCst));
+        assert_eq!(devices.list().len(), 1);
+        let tokens: Vec<String> = delivered.lock().unwrap().iter().filter_map(|v| v["token"].as_str().map(str::to_owned)).collect();
+        assert!(tokens.len() >= 3 && tokens.iter().all(|t| t == &tokens[0]), "a reconciliação reenvia o mesmo token");
+        assert!(devices.verify(tokens[0].as_bytes()).is_some(), "o token entregue a B segue válido");
     }
 }

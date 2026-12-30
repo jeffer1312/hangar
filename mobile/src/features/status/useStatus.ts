@@ -408,6 +408,8 @@ const peerBusy = new Map<string, { manual: boolean; pending: boolean }>();
 // Falhas seguidas esperam cada vez mais antes de tentar de novo; a série some com leitura boa, "Tentar de novo" ou a
 // máquina saindo e voltando à lista. O diário leva uma linha por série, não uma por releitura.
 const PEER_BACKOFF_MS = [30_000, 60_000, 120_000, 300_000, 600_000];
+// Cobre a espera inicial de coleta do servidor (`FIRST_WAIT`) quando o ícone ficou fechado e o retrato expirou.
+const OTHER_SERVER_STATUS_TIMEOUT_MS = 30_000;
 const peerBackoff = new Map<string, { streak: number; until: number }>();
 // Máquinas que saíram da lista (fora do ar ou removidas): ao voltar, a série recomeça.
 const peerAway = new Set<string>();
@@ -568,7 +570,7 @@ export function useServersStatus(servers: readonly Server[], { mode, every, acti
     if (!active || !foreground || !sig) return;
     // Cada assinatura captura o próprio `Server`, então sair de uma lista não derruba outro assinante do mesmo servidor.
     const offs = entries.map(({ key, server }) =>
-      subscribePeer(key, { every, mode, fetch: (m) => getStatus(server, REQUEST[m]) }),
+      subscribePeer(key, { every, mode, fetch: (m) => getStatus(server, { ...REQUEST[m], timeoutMs: OTHER_SERVER_STATUS_TIMEOUT_MS }) }),
     );
     return () => offs.forEach((off) => off());
     // eslint-disable-next-line react-hooks/exhaustive-deps

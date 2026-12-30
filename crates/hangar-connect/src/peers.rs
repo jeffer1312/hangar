@@ -326,6 +326,20 @@ fn store_failed(_: Refusal) -> ConnectError {
     ConnectError::new(StatusCode::SERVICE_UNAVAILABLE, "connect_store_failed", "os aparelhos do Connect não foram gravados")
 }
 
+/// Entrega recíproca cuja resposta se perdeu na rede: o token local fica vivo até confirmar ou recusar na outra máquina.
+#[derive(Clone)]
+pub struct PendingHandover {
+    pub reach: String,
+    pub device_id: String,
+    pub token: String,
+    pub handed: Value,
+    pub entry: Value,
+}
+
+/// Resultado de reconciliar uma entrega recíproca pendente.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandoverOutcome { Done, StillUnreachable, RolledBack }
+
 /// O que a ligação precisa do servidor.
 pub struct PeerLinker {
     pub linked: Linked,
@@ -340,8 +354,10 @@ pub struct PeerLinker {
     pub save: Arc<dyn Fn(&Value) -> Result<(), ConnectError> + Send + Sync>,
     /// Sinal de cancelamento cooperativo: evita interromper gravação de disco ou limpeza de credenciais.
     pub cancel: Option<Arc<AtomicBool>>,
-    /// Desfaz a entrada gravada por `save` se a entrega recíproca falhar ou for cancelada após gravar.
+    /// Desfaz a entrada gravada por `save` se a entrega recíproca falhar com recusa definitiva ou for cancelada após gravar.
     pub rollback: Option<Arc<dyn Fn(&Value) + Send + Sync>>,
+    /// Registra uma entrega cuja resposta se perdeu sem confirmação de B, para reconciliar sem revogar um token possivelmente salvo lá.
+    pub on_ambiguous_handover: Option<Arc<dyn Fn(PendingHandover) + Send + Sync>>,
 }
 
 impl PeerLinker {
@@ -424,11 +440,26 @@ impl PeerLinker {
             return Err(Self::cancelled_error());
         }
         let handed = json!({"id": self.server_id, "base_url": format!("https://{}", self.linked.host), "token": back, "connect": true, "auto": self.auto});
-        if self.hand_over(&http, &reach, &token, &handed).await.is_err() {
-            if self.rollback.is_some() {
-                self.undo(&http, &reach, &redeemed.device_id, &token, &entry).await;
+        match self.hand_over(&http, &reach, &token, &handed).await {
+            Ok(()) => {}
+            Err(Failure::Unreachable) if !self.cancelled() && self.on_ambiguous_handover.is_some() => {
+                if let Some(record) = &self.on_ambiguous_handover {
+                    record(PendingHandover {
+                        reach: reach.clone(),
+                        device_id: redeemed.device_id.clone(),
+                        token: token.clone(),
+                        handed,
+                        entry: entry.clone(),
+                    });
+                }
+                return Err(ConnectError::new(StatusCode::BAD_GATEWAY, "connect_peer_handover_failed", "a outra máquina não respondeu à entrega da credencial de volta; será reconciliada na próxima tentativa"));
             }
-            return Err(ConnectError::new(StatusCode::BAD_GATEWAY, "connect_peer_handover_failed", "a outra máquina não recebeu a credencial de volta; anuncie de novo para repetir"));
+            Err(_) => {
+                if self.rollback.is_some() {
+                    self.undo(&http, &reach, &redeemed.device_id, &token, &entry).await;
+                }
+                return Err(ConnectError::new(StatusCode::BAD_GATEWAY, "connect_peer_handover_failed", "a outra máquina não recebeu a credencial de volta; anuncie de novo para repetir"));
+            }
         }
         if self.cancelled() {
             self.undo(&http, &reach, &redeemed.device_id, &token, &entry).await;
@@ -437,12 +468,29 @@ impl PeerLinker {
         Ok(entry)
     }
 
+    /// Reconcilia uma entrega cuja resposta se perdeu: reenvia a mesma credencial; só desfaz e revoga diante de recusa definitiva.
+    pub async fn reconcile_handover(&self, pending: &PendingHandover) -> HandoverOutcome {
+        let Ok(http) = client(LINK_TIMEOUT) else { return HandoverOutcome::StillUnreachable };
+        match self.hand_over(&http, &pending.reach, &pending.token, &pending.handed).await {
+            Ok(()) => HandoverOutcome::Done,
+            Err(Failure::Unreachable) => HandoverOutcome::StillUnreachable,
+            Err(_) => {
+                self.undo(&http, &pending.reach, &pending.device_id, &pending.token, &pending.entry).await;
+                HandoverOutcome::RolledBack
+            }
+        }
+    }
+
     /// Entrega a B a credencial de volta. B não deixa um aparelho trocar o endereço de uma máquina salva (409): a entrada com
     /// o endereço que esta teve antes sai de lá e entra de novo com o de agora.
     async fn hand_over(&self, http: &reqwest::Client, reach: &str, token: &str, handed: &Value) -> Result<(), Failure> {
         let peers = format!("{reach}/api/peers");
         let send = || fetch::<Value>(post(http, peers.as_str(), handed).bearer_auth(token));
-        match send().await {
+        let first = match send().await {
+            Err(Failure::Unreachable) if !self.cancelled() => send().await,
+            other => other,
+        };
+        match first {
             Err(Failure::Refused(409)) => {}
             sent => return sent.map(drop),
         }
@@ -686,7 +734,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let linker = PeerLinker { linked: linked("https://connect.hangar.dev.br"), devices: Arc::new(Store::new(dir.path().to_path_buf(), None)),
                 server_id: "pc".into(), links: Links::default(), former: former("acme", "nome-antigo"), auto: false, save: Arc::new(|_| Ok(())),
-                cancel: None, rollback: None };
+                cancel: None, rollback: None, on_ambiguous_handover: None };
             let handed = json!({"id": "pc", "base_url": "https://pc-a.acme.hangar.dev.br", "token": "volta", "connect": true});
             let sent = linker.hand_over(&client(LINK_TIMEOUT).unwrap(), &reach, "credencial", &handed).await;
             server.abort();
@@ -744,7 +792,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let linker = PeerLinker { linked: linked(&format!("http://{addr}")), devices: Arc::new(Store::new(dir.path().to_path_buf(), None)),
             server_id: "pc-a".into(), links: Links::default(), former: None, auto: true, save: Arc::new(|_| Ok(())),
-            cancel: None, rollback: None };
+            cancel: None, rollback: None, on_ambiguous_handover: None };
         let err = linker.link_account_machine("pc-b").await.unwrap_err();
         server.abort();
         assert_eq!(err.code, "connect_peer_pending");
