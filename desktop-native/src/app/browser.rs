@@ -3329,9 +3329,7 @@ impl Render for BrowserPanel {
             .capture_action(cx.listener(|this, _: &Escape, window, cx| { cx.stop_propagation(); this.restore_address(window, cx); }))
             .child(Input::new(&self.address).id("browser-address").small().aria_label(tr("browser_address"))
                 .when(self.page.loading, |el| el.suffix(chrome::Spinner::new("browser-loading", IconName::LoaderCircle, px(12.), theme::muted()))));
-        #[allow(unused_mut)]
-        let mut toolbar = div().id("browser-toolbar").flex_shrink_0().flex().items_center().gap_1().px_2().py(px(6.))
-            .border_b_1().border_color(theme::border())
+        let navigation = div().flex_grow(1.).flex_basis(px(410.)).min_w_0().flex().items_center().gap_1()
             .child(back).child(forward).child(reload).child(address)
             // O selo só aparece com erro: página limpa não ganha um zero na barra.
             .when(self.error_count > 0, |el| el.child(div().id("browser-errors-badge").flex_shrink_0().flex().items_center().gap_1()
@@ -3340,7 +3338,9 @@ impl Render for BrowserPanel {
                 .aria_label(tr("browser_errors_count").replace("{n}", &self.error_count.to_string()))
                 .child(div().size(px(6.)).rounded_full().bg(theme::danger()))
                 .child(if self.error_count == 1 { tr("browser_errors_one") } else { tr("browser_errors_count").replace("{n}", &self.error_count.to_string()) })
-                .on_click(cx.listener(|this, _, _, cx| { this.errors_open = !this.errors_open; cx.notify(); }))))
+                .on_click(cx.listener(|this, _, _, cx| { this.errors_open = !this.errors_open; cx.notify(); }))));
+        #[allow(unused_mut)]
+        let mut tools = div().ml_auto().max_w_full().flex().flex_wrap().items_center().justify_end().gap_1()
             .child(copy).child(open_out).children(cowatch)
             .child(self.maybe_anchor(div().flex_shrink_0(), crate::tour::anchors::VISUAL_MARK).child(self.visual_mark_button(ready, cx)));
         #[cfg(target_os = "linux")]
@@ -3351,23 +3351,25 @@ impl Render for BrowserPanel {
                 tr(if self.detached { "browser_dock" } else { "browser_popout" }),
                 cx,
             ).on_click(cx.listener(|this, _, _, cx| cx.emit(PanelEvent::TogglePopout { key: this.key.clone() })));
-            toolbar = toolbar.child(self.maybe_anchor(div().flex_shrink_0(), crate::tour::anchors::BROWSER_POPOUT).child(popout_btn));
+            tools = tools.child(self.maybe_anchor(div().flex_shrink_0(), crate::tour::anchors::BROWSER_POPOUT).child(popout_btn));
         }
         // Botão que traz o login do Chrome real do usuário (só onde o motor fala CDP).
         #[cfg(not(target_os = "macos"))]
         {
-            toolbar = toolbar.child(chrome::icon_button("browser-shot", IconName::Image, tr("browser_send_shot"), cx)
+            tools = tools.child(chrome::icon_button("browser-shot", IconName::Image, tr("browser_send_shot"), cx)
                 .disabled(!ready || self.page.url.is_none() || self.shooting)
                 .on_click(cx.listener(|this, _, _, cx| this.send_shot(cx))));
-            toolbar = toolbar.child(self.maybe_anchor(div().flex_shrink_0(), crate::tour::anchors::PICK_ELEMENT).child(self.pick_button(ready, cx)));
-            toolbar = toolbar.child(self.downloads_button(cx));
-            toolbar = toolbar.child(Button::new("browser-cookies")
+            tools = tools.child(self.maybe_anchor(div().flex_shrink_0(), crate::tour::anchors::PICK_ELEMENT).child(self.pick_button(ready, cx)));
+            tools = tools.child(self.downloads_button(cx));
+            tools = tools.child(Button::new("browser-cookies")
                 .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::muted())
                     .hover(theme::hover()).active(theme::hover()))
                 .icon(Icon::new(IconName::Key).size(px(14.))).label(tr("browser_cookies_bring"))
                 .h(px(28.)).px(px(8.)).rounded(px(6.)).text_size(px(12.)).flex_shrink_0()
                 .on_click(cx.listener(|this, _, window, cx| this.ask_chrome_login(window, cx))));
         }
+        let toolbar = div().id("browser-toolbar").flex_shrink_0().flex().flex_wrap().items_center().gap_1().px_2().py(px(6.))
+            .border_b_1().border_color(theme::border()).child(navigation).child(tools);
         // Com a página na tela, a falha dela fica numa linha; sem página, `render_page` a mostra no lugar dela.
         // A queda vence o endereço recusado: com a página branca, ela é o que explica a tela.
         let dead = self.engine().is_some_and(|e| !e.alive());

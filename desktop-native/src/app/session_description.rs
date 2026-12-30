@@ -60,17 +60,27 @@ fn saved_wins(saved: Option<&str>, age: Duration, row: Option<&str>) -> bool {
 /// O botão da linha parada: a descrição, ou o "Adicionar descrição" apagado quando não há. Sem clique: quem o põe na
 /// tela liga o seu; a miniatura da novidade o usa assim.
 pub(crate) fn description_button(text: Option<&str>, cx: &App) -> Button {
+    description_control(text, false, cx)
+}
+
+fn description_label(text: String, wrap: bool) -> Div {
+    div().min_w_0().map(|el| if wrap { el.whitespace_normal().line_height(px(LINE_HEIGHT)).line_clamp(2).text_ellipsis() }
+        else { el.truncate() }).child(text)
+}
+
+fn description_control(text: Option<&str>, wrap: bool, cx: &App) -> Button {
     let aria = tr_shared("session_description_aria", &[]);
     let label = text.map(str::to_owned).unwrap_or_else(|| tr_shared("session_description_add", &[]));
     Button::new("session-description")
         .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::muted()).hover(theme::hover()).active(theme::hover()))
-        .h(px(LINE_HEIGHT)).p_0().min_w_0().flex_shrink(1.).rounded(px(4.))
+        .map(|el| if wrap { el.h_auto().min_h(px(LINE_HEIGHT)).max_w_full() } else { el.h(px(LINE_HEIGHT)) })
+        .p_0().min_w_0().flex_shrink(1.).rounded(px(4.))
         .accessibility_label(match text { Some(text) => format!("{aria}: {text}"), None => label.clone() })
         .when_some(text.map(str::to_owned), |button, text| button.tooltip(text))
         .child(div().min_w_0().px(px(2.)).flex().items_center().gap(px(4.)).text_xs()
             .text_color(if text.is_none() { theme::faint() } else { theme::muted() })
             .when(text.is_none(), |el| el.child(chrome::small_icon(IconName::Pencil, 12., theme::faint())))
-            .child(div().min_w_0().truncate().child(label)))
+            .child(description_label(label, wrap)))
 }
 
 /// A linha em volta do botão; vazia também fica à vista, senão ninguém descobre que dá para escrever ali.
@@ -103,7 +113,7 @@ impl Hangar {
 
     /// A linha sob o nome. `None` sem sessão ou sem nada a mostrar para quem não pode escrever; quem pode ganha o espaço
     /// reservado, para o cabeçalho não mudar ao passar o ponteiro.
-    pub(super) fn render_header_description(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_header_description(&mut self, wrap: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let target = self.selected_target()?;
         let session = self.target_session(&target)?;
         let can_edit = editable(session);
@@ -119,16 +129,16 @@ impl Hangar {
         if !can_edit {
             let text = text?;
             let full = text.clone();
-            return Some(div().id("session-description").h(px(LINE_HEIGHT)).min_w_0().flex().items_center().text_xs()
+            return Some(div().id("session-description").min_h(px(LINE_HEIGHT)).min_w_0().flex().items_center().text_xs()
                 .text_color(theme::muted()).aria_label(format!("{aria}: {text}"))
                 .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx))
-                .child(div().min_w_0().truncate().child(text)).into_any_element());
+                .child(description_label(text, wrap)).into_any_element());
         }
         let open = target.clone();
         // Um botão do kit: entra no Tab e responde a Enter e Espaço como ao clique.
-        let button = description_button(text.as_deref(), cx)
+        let button = description_control(text.as_deref(), wrap, cx)
             .on_click(cx.listener(move |this, _, window, cx| this.start_description_edit(open.clone(), window, cx)));
-        let line = description_line(button);
+        let line = description_line(button).when(wrap, |el| el.h_auto().min_h(px(LINE_HEIGHT)));
         Some(popup::anchor(div().relative().min_w_0(), crate::tour::anchors::SESSION_DESCRIPTION).child(line).into_any_element())
     }
 

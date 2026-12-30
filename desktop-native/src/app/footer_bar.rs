@@ -116,12 +116,16 @@ impl Hangar {
             }
         };
 
+        let column = self.chat_column(window);
+        let beta = appearance::conversation_beta();
+        let width = if self.in_tab_preview { 0. } else { self.panes.band_width.get() };
         let band_inner = readable
             .then(|| {
                 crate::plugin_ui::band_content(
                     &self.plugin_band,
                     &self.plugin_view(cx),
                     promote_tasks,
+                    width,
                 )
             })
             .flatten();
@@ -138,12 +142,13 @@ impl Hangar {
             cx,
         );
 
+        let frame = |el| if beta { column.band(el).flex_shrink(1.) } else { in_column_with(el, true) };
         let mut out = Vec::with_capacity(2);
         if let Some(drawer) = drawer {
-            out.push(in_column_with(drawer, true).into_any_element());
+            out.push(frame(drawer).into_any_element());
         }
         out.push(
-            in_column_with(bar, true)
+            frame(bar)
                 .min_h(px(BAND_MIN_HEIGHT))
                 .into_any_element(),
         );
@@ -338,16 +343,27 @@ impl Hangar {
                 .child(self.slide_bar_slot(panes::Area::Bottom, "footer-bar-subagents-line", theme::accent()))
         });
         let band_el = view.band_inner.map(|inner| {
+            let width = self.panes.band_width.clone();
+            let bottom = self.panes.bottom.entity_id();
             div()
                 .id("plg-band")
+                .relative()
                 .flex_1()
-                .min_w(px(200.))
+                .flex_basis(px(260.))
+                .min_w_0()
                 .max_w_full()
                 .min_h_0()
                 .max_h(px(view.max_height))
                 .overflow_x_hidden()
                 .overflow_y_scroll()
                 .child(inner)
+                .when(!self.in_tab_preview, |el| el.child(canvas(move |bounds, _, cx| {
+                    let measured = f32::from(bounds.size.width);
+                    if (width.get() - measured).abs() > 0.5 {
+                        width.set(measured);
+                        App::notify(cx, bottom);
+                    }
+                }, |_, _, _, _| {}).absolute().inset_0()))
         });
 
         div()
