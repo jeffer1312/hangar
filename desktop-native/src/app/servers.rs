@@ -317,6 +317,7 @@ impl Hangar {
         self.main_machine_list_changed(cx);
         // A lista desta máquina que saiu aqui não passa pelo `Offline`, que é quem tira o cartão do player.
         self.music_source_check(cx);
+        self.status_ensure();
     }
 
     /// Lista boa da máquina `key`; devolve o mesmo que `receive_remote`.

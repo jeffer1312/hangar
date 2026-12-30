@@ -1,5 +1,6 @@
 //! Máquinas do dono, lista dos apps e alcance, sem passagem pelo backend Python.
 pub mod cli;
+pub mod connect_auto_link;
 pub mod connect_route;
 pub mod doctor;
 pub mod pairing;

@@ -55,7 +55,7 @@ const MachineButton = memo(function MachineButton({ item, on, onSelect, full }: 
       borderRadius: RADIUS.md, backgroundColor: on ? c.accentDim : pressed ? c.hover : 'transparent' })}>
     <MiniRings item={item} />
     {full ? <View style={{ flex: 1 }}>
-      <Text style={{ color: c.text, ...theme.type.control }}>{item.label === item.id ? item.id : `${item.label} · ${item.id}`}</Text>
+      <Text style={{ color: c.text, ...theme.type.control }}>{item.label}</Text>
       <Text style={{ color: c.muted, ...theme.type.caption }}>{detail}</Text>
     </View> : <Text numberOfLines={1} style={{ maxWidth: RAIL_WIDTH - SPACE[2], color: on ? c.text : c.muted, fontSize: theme.base.text.xxxs,
       fontWeight: on ? theme.base.weight.semibold : theme.base.weight.normal }}>{item.label}</Text>}
