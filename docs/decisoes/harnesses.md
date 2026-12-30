@@ -395,7 +395,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   recente primeiro), e o motor hidrata a página em ordem. Aprovação pendente vem do retrato do cano
   (`pendentes`); pergunta assíncrona mais antiga que a página fica no estado que o Hangar grava na
   vista (`async_*`). Sem `async_seeded` na vista (vida anterior a esta regra, conversa nova da TUI)
-  lê o histórico inteiro uma vez. Turno sem id e turno cortado saem de
+  lê o histórico inteiro uma vez. Sem terminal, a retomada que passa do teto do cano ou não responde em 30 s sai
+  de novo uma vez, só com `excludeTurns` ([medição](#retomada-do-codex-acima-do-teto-do-cano-30122026)). Turno sem id e turno cortado saem de
   `thread/turns/list {limit:1, itemsView:"notLoaded"}`, nunca de `thread/read` com turnos. Ver
   [retomada paginada](#retomada-codex-paginada-20112026).
 - **WebSocket local do Codex sem teto de 8 MB.**
@@ -625,8 +626,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   é permitido (destrava turno preso); trocar o sandbox com turno rodando recusa com
   `erro_permissao_ocupada` (409). `initialize` repetido responde "Already initialized" e é
   sucesso; thread sem turno não tem rollout e o `resume` a recusa — processo novo abre outra,
-  cano vivo segue pronto na mesma (ela já está carregada nele). Subida recusada vira
-  `codex_conversa_nao_abriu` com o motivo, nunca sessão ociosa calada. Só `on-request` e
+  cano vivo segue pronto na mesma (ela já está carregada nele). Subida recusada ou sem resposta vira
+  `codex_conversa_nao_abriu` com o motivo, nunca sessão ociosa calada. A resposta JSON-RPC acima do teto o cano troca
+  por um erro com o mesmo `id` (`data.reason: oversized_line`); as outras linhas acima dele só vão ao log. Só `on-request` e
   `never` existem (`untrusted` morreu); o sandbox vai no `-c` da subida e trocar de modo reabre o
   servidor ocioso. Todo pedido do servidor tem resposta. Têm tela ou resposta própria: cartões de
   permissão, URL como cartão de link, `requestUserInput`, formulário MCP como pergunta nativa e
@@ -2806,6 +2808,24 @@ A religação que achava o arquivo da sessão apagado (`session_patch_owner`, se
 com o processo caindo, visto em 05/11/2026) tentava as 3 subidas, e cada uma subia e matava um
 processo. Agora a primeira recusa para o ator como fechado e vai ao diário como
 `codex_sidecar_gone`.
+
+## Retomada do Codex acima do teto do cano (30/12/2026)
+
+**Relato (Windows, servidor 0.1.0.17974).** Conversa sem terminal com 38,9 MB de rollout, cheia de imagens em base64. Depois
+de o servidor religar, a resposta do `thread/resume` veio com 21.599.052 bytes, o cano a pulou (teto de 16 MiB por linha) e a
+sessão ficou `idle` com mensagem na fila, sem aviso. O relato não diz se foi a página de 20 rodadas ou o histórico inteiro
+(`async_seeded` falso): os dois passam do teto quando as rodadas têm imagem.
+
+**Causa.** O prazo de 30 s do pedido vencia, mas sem terminal só marcava a operação como incerta. A sessão nunca ficava
+pronta, a fila não saía, e reiniciar repetia o mesmo pedido.
+
+**Decisão.** A retomada enxuta (só a conversa, sem rodadas) abre a sessão com o que o Hangar já guardou de perguntas e
+filhas. O prazo cobre o cano antigo ainda vivo, que não avisa; o cano novo responde com erro e a repetição sai na hora. O teto
+não subiu: a conversa continua crescendo, cada linha é copiada várias vezes entre cano e servidor, e linha maior que
+16 MiB vinda só do cano encerra a leitura no servidor, que derruba todas as sessões do mesmo app-server.
+
+**Limite.** Pergunta assíncrona ou filha criada com o Hangar fora não aparece depois da retomada enxuta. Sem prova em uso
+real: a correção saiu de leitura do código e testes do motor e do cano.
 
 ## Troca de agente com a sessão trabalhando (20/11/2026)
 

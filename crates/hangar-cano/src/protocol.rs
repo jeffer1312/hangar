@@ -447,6 +447,38 @@ pub fn output_line(frame: &str) -> Vec<u8> {
     out
 }
 
+/// Resposta JSON-RPC pulada por passar do teto, trocada por um erro com o mesmo `id`: quem pediu sabe na hora que
+/// ela não vem. `head` é o começo da linha. Pedido, notificação e linha do Claude devolvem `None`.
+pub fn oversized_reply(head: &[u8], size: usize) -> Option<String> {
+    let mut rest = head.trim_ascii_start().strip_prefix(b"{")?;
+    let mut id = None;
+    loop {
+        let key = take_value(&mut rest)?;
+        rest = rest.trim_ascii_start().strip_prefix(b":")?;
+        match key.as_str()? {
+            "result" | "error" => break,
+            "id" => id = take_value(&mut rest).filter(|id| id.is_string() || id.is_number()),
+            "jsonrpc" => { take_value(&mut rest)?; }
+            _ => return None,
+        }
+        rest = rest.trim_ascii_start().strip_prefix(b",")?;
+    }
+    let id = id?;
+    let mib = |bytes: usize| bytes.div_ceil(1024 * 1024);
+    Some(serde_json::json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000,
+        "message": format!("a resposta tem {} MB e passa do limite de {} MB do Hangar", mib(size), mib(MAX_FRAME)),
+        "data": {"reason": "oversized_line", "bytes": size}}}).to_string())
+}
+
+/// Tira o próximo valor JSON do começo de `rest`.
+fn take_value(rest: &mut &[u8]) -> Option<Value> {
+    let input = *rest;
+    let mut values = serde_json::Deserializer::from_slice(input).into_iter::<Value>();
+    let value = values.next()?.ok()?;
+    *rest = &input[values.byte_offset()..];
+    Some(value)
+}
+
 /// `cano.py:101`.
 pub fn stderr_line(line: &str) -> String {
     to_json(&StderrLine { kind: "cano_stderr", linha: line })
@@ -669,6 +701,31 @@ mod tests {
                 ev.get("request_id").or_else(|| ev.get("id")).cloned().unwrap()
             })
             .collect()
+    }
+
+    #[test]
+    fn only_a_reply_above_the_ceiling_becomes_an_error_with_its_id() {
+        let reply = |head: &str| oversized_reply(head.as_bytes(), 21_599_052)
+            .map(|line| serde_json::from_str::<Value>(&line).unwrap());
+        for (head, id) in [
+            (r#"{"id":"hangar:1:2","result":{"thread":{"id":"t1"#, serde_json::json!("hangar:1:2")),
+            (r#"{ "jsonrpc": "2.0", "id": 7, "result": {"x":"#, serde_json::json!(7)),
+        ] {
+            let error = reply(head).unwrap();
+            assert_eq!(error["id"], id);
+            assert_eq!(error["error"]["data"], serde_json::json!({"reason": "oversized_line", "bytes": 21_599_052}));
+            assert!(error["error"]["message"].as_str().unwrap().contains("21 MB"), "{error}");
+        }
+        for head in [
+            r#"{"id":7,"method":"item/tool/call","params":{"x":"#,
+            r#"{"method":"item/completed","params":{"x":"#,
+            r#"{"type":"user","message":{"x":"#,
+            r#"{"result":{"x":"#,
+            r#"{"id":null,"result":{"x":"#,
+            "",
+        ] {
+            assert_eq!(reply(head), None, "{head}");
+        }
     }
 
     #[test]

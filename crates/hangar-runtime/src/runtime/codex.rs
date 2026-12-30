@@ -1459,7 +1459,7 @@ impl Engine {
             self.hydrate_agents(&result["thread"],rpc.subagent_revision);
             return;
         }
-        // Sem página (só a conferência do Fast) turno, perguntas e filhas ficam como estavam.
+        // Sem página (conferência do Fast, retomada enxuta) turno, perguntas e filhas ficam como estavam.
         let Some(page) = &response.initial_turns_page else { return self.restore_thread(&response.thread,None,rpc) };
         if !self.headless { crate::telemetry_hooks::terminal::codex_history(&self.state.session, &self.thread_id, &result["initialTurnsPage"]["data"]); }
         let mut turns = page.data.clone();
@@ -1652,7 +1652,7 @@ impl Engine {
             let request = ClientRequest::ThreadSettingsUpdate(wire::ThreadSettingsUpdateParams { thread_id:self.thread_id.clone(),
                 model:model.map(Some),effort:Some(Some(effort)),..Default::default() });
             self.send(format!("{parent}:effort"),request,Some(json!({"kind":"bootstrap_ready","parent":parent})),effects);
-        } else { self.ready = true; effects.push(Effect::Reply { operation_id:parent.into(),disposition:Disposition::Accepted,payload:json!({"ready":true}) }); effects.push(Effect::WakeQueue); }
+        } else { self.ready = true; self.opening_recovered(); effects.push(Effect::Reply { operation_id:parent.into(),disposition:Disposition::Accepted,payload:json!({"ready":true}) }); effects.push(Effect::WakeQueue); }
     }
 
     /// Processo novo sem terminal que devolve outro Fast que o gravado não sobe (o Python recusava): a
@@ -1661,6 +1661,25 @@ impl Engine {
         let parent = rpc.continuation.as_ref().filter(|next|next["kind"] == "bootstrap_thread")?["parent"].as_str()?.to_owned();
         let wanted = self.metadata["service_tier"].as_str().filter(|_|self.headless && self.fresh_process)?;
         (result.get("serviceTier")?.as_str().unwrap_or("default") != wanted).then_some(parent)
+    }
+
+    /// A retomada que não coube ou não voltou sai de novo sem rodada nenhuma: a conversa abre, e perguntas e filhas
+    /// ficam como o Hangar guardou. Uma vez só; a enxuta que falha é problema na tela.
+    fn resume_lean(&mut self,rpc:&Rpc,disposition:Disposition,reason:&str,effects:&mut Vec<Effect>) -> bool {
+        if !can_resume_lean(rpc) { return false; }
+        let Some(next) = rpc.continuation.clone() else { return false };
+        tracing::warn!(session=%self.state.session,reason,"codex: retomada sem o histórico; tentando só a conversa");
+        effects.push(Effect::Reply { operation_id:rpc.operation_id.clone(),disposition,payload:json!({"error":reason}) });
+        let mut params = rpc.params.clone();
+        params["excludeTurns"] = json!(true);
+        if let Some(params) = params.as_object_mut() { params.remove("initialTurnsPage"); }
+        self.rpc(format!("{}:lean",rpc.operation_id),"thread/resume",params,Some(next),effects);
+        true
+    }
+
+    /// A conversa abriu depois de um prazo vencido: o aviso da tela já não vale.
+    fn opening_recovered(&mut self) {
+        if self.state.problema.as_deref() == Some("codex_conversa_nao_abriu") { self.state.problema = None; self.state.problema_detalhe = None; }
     }
 
     /// Mesmos recuos da subida do Python: provedor sumido da config e conversa sem rollout. Transferência nunca recua.
@@ -1676,17 +1695,16 @@ impl Engine {
             return true;
         }
         if !self.fresh_process || rpc.method != "thread/resume" || self.metadata["transfer_id"].as_str().is_some_and(|id|!id.is_empty()) { return false }
-        let parent = next["parent"].as_str().unwrap_or("");
         let request = if message.contains("Model provider") && message.contains("not found") && rpc.params.get("modelProvider").is_none() {
             let mut params = rpc.params.clone();
             params["modelProvider"] = json!("openai");
-            self.rpc(format!("{parent}:thread"),"thread/resume",params,Some(next.clone()),effects);
+            self.rpc(rpc.operation_id.clone(),"thread/resume",params,Some(next.clone()),effects);
             return true;
         } else if message.contains("no rollout found") {
             tracing::warn!(session = %self.metadata["name"].as_str().unwrap_or("-"), thread_id = %self.thread_id, "Codex sem rollout para retomar; abrindo conversa nova (thread/start)");
             self.bootstrap_start()
         } else { return false };
-        self.send(format!("{parent}:thread"),request,Some(next.clone()),effects);
+        self.send(rpc.operation_id.clone(),request,Some(next.clone()),effects);
         true
     }
 
@@ -2211,6 +2229,14 @@ impl Engine {
                 if self.output_due.is_some_and(|due|clock.monotonic_s >= due) { self.publish_output(&mut effects); }
                 if let Some(text) = self.preview.tick(clock.monotonic_s) { self.publish(text,&mut effects); }
                 if let Some(text) = self.thinking.tick(clock.monotonic_s) { self.publish_on("thinking",text,&mut effects); }
+                // Sai do mapa antes de repetir: a resposta tardia da primeira não abre a conversa duas vezes.
+                let late = self.rpc.iter().find(|(_,rpc)|!rpc.timed_out && clock.monotonic_s >= rpc.deadline && can_resume_lean(rpc)).map(|(id,_)|id.clone());
+                if let Some(rpc) = late.and_then(|id|self.rpc.remove(&id)) {
+                    if let Some(wire) = self.wires.get_mut(&rpc.operation_id) { wire.final_result = true; }
+                    self.resume_lean(&rpc,Disposition::Unknown,"thread/resume sem resposta",&mut effects);
+                    self.changed(&mut effects,false);
+                }
+                let mut opening_lost = None;
                 let mut subscribe_lost = false;
                 let mut uncertain = Vec::new();
                 let mut trust_expired = false;
@@ -2229,6 +2255,9 @@ impl Engine {
                         sandbox_uncertain |= rpc.continuation.as_ref().is_some_and(|next|next["kind"] == "permission_live");
                         resync_expired |= rpc.continuation.as_ref().is_some_and(|next|next["kind"] == "permission_resync");
                         trust_expired |= hook_trust.is_some_and(|next|next["early"] != true);
+                        if rpc.continuation.as_ref().is_some_and(|next|matches!(next["kind"].as_str(),Some("bootstrap" | "bootstrap_thread" | "bootstrap_ready"))) {
+                            opening_lost = Some(rpc.method.clone());
+                        }
                         subscribe_lost |= subscribe_rpc(rpc) && rpc.params["threadId"] == self.thread_id.as_str();
                         uncertain.extend(reserved_entry(rpc));
                         if in_queue(rpc) { effects.push(Effect::Reply { operation_id:rpc.operation_id.clone(),disposition:Disposition::Unknown,payload:json!({"error":"RPC sem resposta"}) }); }
@@ -2255,6 +2284,14 @@ impl Engine {
                 if trust_expired && !self.hook_trust_settled {
                     self.hook_trust_settled = true;
                     self.hook_notice("hook_failed","o Codex não respondeu à reaprovação dos hooks alterados",&mut effects);
+                }
+                // Sem terminal a sessão não fica pronta e segura a fila: o motivo aparece em vez de ela parecer ociosa.
+                if let Some(method) = opening_lost {
+                    tracing::warn!(session=%self.state.session,method=%method,"o Codex não respondeu à abertura da conversa");
+                    self.state.problema = Some("codex_conversa_nao_abriu".into());
+                    self.state.problema_detalhe = Some(format!("{method} sem resposta"));
+                    effects.push(Effect::Diag { event:DiagEvent::CodexBootstrap,code:method });
+                    self.changed(&mut effects,false);
                 }
                 // Assinatura sem resposta é falha de protocolo, não "ainda sem rollout": aparece em vez de ficar ociosa.
                 if subscribe_lost && !self.subscribed {
@@ -2423,6 +2460,10 @@ impl Engine {
             let message = line["error"]["message"].as_str().unwrap_or("");
             if rpc.continuation.as_ref().is_some_and(|next|next["kind"] == "cut_check") {
                 tracing::warn!(session=%self.state.session,reason=%message,"codex: a conferência do turno cortado foi recusada; o estado fica como estava");
+            }
+            if line["error"]["data"]["reason"] == "oversized_line" && self.resume_lean(&rpc,Disposition::Rejected,message,effects) {
+                self.changed(effects,false);
+                return Ok(());
             }
             if self.bootstrap_fallback(&rpc,message,effects) { return Ok(()); }
             let transfer = self.metadata["transfer_id"].as_str().is_some_and(|id|!id.is_empty());
@@ -2681,7 +2722,7 @@ impl Engine {
                 }
                 Some("bootstrap_thread") => self.thread_opened(next["parent"].as_str().unwrap_or(""),effects),
                 Some("bootstrap_ready") => {
-                    self.ready = true;
+                    self.ready = true; self.opening_recovered();
                     effects.push(Effect::Reply { operation_id:next["parent"].as_str().unwrap_or("").into(),disposition:Disposition::Accepted,payload:json!({"ready":true}) });
                     effects.push(Effect::WakeQueue);
                 }
@@ -3217,6 +3258,12 @@ impl Engine {
 
 fn is_slash_rpc(rpc:&Rpc) -> bool {
     rpc.continuation.as_ref().is_some_and(|next|matches!(next["kind"].as_str(),Some("slash_goal" | "slash_pwd")))
+}
+
+/// Retomada sem terminal que ainda pede rodadas: a enxuta já não tem o que tirar.
+fn can_resume_lean(rpc:&Rpc) -> bool {
+    rpc.method == "thread/resume" && rpc.continuation.as_ref().is_some_and(|next|next["kind"] == "bootstrap_thread")
+        && (rpc.params["excludeTurns"] != true || rpc.params.get("initialTurnsPage").is_some())
 }
 
 fn subscribe_rpc(rpc:&Rpc) -> bool { rpc.continuation.as_ref().is_some_and(|next|next["kind"] == "subscribe") }
