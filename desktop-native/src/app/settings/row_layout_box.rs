@@ -183,8 +183,10 @@ impl Hangar {
         let rows: Vec<AnyElement> = RowOption::offered(view).iter().map(|&option| {
             let key = option.key();
             let title = tr_shared(&format!("row_option_{key}"), &[]);
+            let hint = if option == RowOption::RowAskFill && view.is_list() { tr("row_layout_waiting_fill_hint") }
+                else { tr_shared(&format!("row_option_{key}_hint"), &[]) };
             div().flex().items_center().gap(px(12.)).py(px(6.))
-                .child(setting_text(title.clone(), Some(tr_shared(&format!("row_option_{key}_hint"), &[])), false))
+                .child(setting_text(title.clone(), Some(hint), false))
                 .child(Switch::new(SharedString::from(format!("row-option-{view:?}-{key}"))).checked(current.get(option)).accessibility_label(title)
                     .on_click(cx.listener(move |this, on: &bool, _, cx| this.set_row_option(view, option, *on, cx))))
                 .into_any_element()
@@ -401,10 +403,16 @@ impl Hangar {
         let presets = track(["lean", "balanced", "full", "own"].into_iter().enumerate().map(|(at, key)| {
             let label = tr_shared(&format!("row_preset_{key}"), &[]);
             let button = choice_button(format!("row-editor-preset-{key}"), label.clone(), label, at == preset, 14., theme::muted(), cx);
-            match Preset::ALL.get(at).copied() {
-                Some(preset) => button.on_click(cx.listener(move |this, _, _, cx| this.edit_rows(view, |v| { v.apply_preset(view, preset); Ok(None) }, cx))),
-                None => button.disabled(at != preset).tooltip(tr("row_layout_own_hint")),
-            }
+            let choice = Preset::ALL.get(at).copied();
+            button.when(choice.is_none(), |button| button.disabled(at != preset && !current.has_own_rows())
+                .tooltip(tr(if current.has_own_rows() { "row_layout_own_restore" } else { "row_layout_own_hint" })))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let mut next = row_layout::get();
+                    if next.choose_preset(view, choice) {
+                        this.apply_row_layout(next, None, cx);
+                        this.redraw(panes::Area::Nav, cx);
+                    }
+                }))
         }).collect::<Vec<_>>());
         div().pt(px(6.)).pb(px(12.)).flex().flex_col().gap(px(6.)).child(div().text_size(px(13.)).text_color(theme::faint()).child(tr_shared("row_preset_title", &[]))).child(presets)
     }

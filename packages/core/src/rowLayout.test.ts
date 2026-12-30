@@ -334,6 +334,27 @@ describe('modelos da lista', () => {
     expect(activeRowPreset(applyRowPreset(applyRowPreset(after, 'full'), preset))).toBe(preset);
   });
 
+  it('volta ao último desenho personalizado depois de dois modelos e de reabrir o aplicativo', () => {
+    const original = addSpacer(custom(), 'line2');
+    const full = applyRowPreset(applyRowPreset(original, 'lean'), 'full');
+    const saved = parseRowLayout(JSON.stringify({ ...defaultRowLayout(true), list: full }), true).layout;
+    const restored = applyRowPreset(saved.list, null);
+    expect(restored.slots).toEqual(original.slots);
+    expect(activeRowPreset(restored)).toBeNull();
+    const edited = addSpacer(restored, 'line1');
+    expect(applyRowPreset(applyRowPreset(edited, 'balanced'), null).slots).toEqual(edited.slots);
+  });
+
+  it('mantém as escolhas recentes de aparência ao recuperar as linhas', () => {
+    const preset = applyRowPreset(custom(), 'lean');
+    const changed = setItemLook(preset, findPiece(preset, 'folder')!, { piece: 'folder', look: 'name_only' })!;
+    const restored = applyRowPreset({ ...changed, mark: 'none' }, null);
+    expect(restored.mark).toBe('none');
+    expect(slotItems(restored, findPiece(restored, 'folder')![0])).toContainEqual({ piece: 'folder', look: 'name_only' });
+    const plain = defaultRowLayout(true).list;
+    expect(applyRowPreset(plain, null)).toBe(plain);
+  });
+
   it('as linhas de cada um; o que não aparece fica em Ocultos', () => {
     const lines = (preset: typeof ROW_PRESETS[number]) => applyRowPreset(custom(), preset).slots
       .filter(([slot]) => slot !== 'hidden').map(([slot, items]) => [slot, pieces(items).join(' ')]);

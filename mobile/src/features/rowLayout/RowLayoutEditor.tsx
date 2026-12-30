@@ -140,9 +140,10 @@ function SettingMenu<T extends string>({ label, value, options, onChange }: {
 
 const PRESET_NAME: Record<RowPreset, () => string> = { lean: m.row_preset_lean, balanced: m.row_preset_balanced, full: m.row_preset_full };
 
-/** Modelos prontos da lista. "Do meu jeito" só acende quando as linhas não são as de nenhum: não há o que aplicar nele. */
-function PresetChips({ active, onPick }: { active: RowPreset | null; onPick: (preset: RowPreset) => void }) {
+function PresetChips({ current, onPick }: { current: RowViewLayout; onPick: (preset: RowPreset | null) => void }) {
   const c = useSettingsColors();
+  const active = activeRowPreset(current);
+  const canRestore = active !== null && !!current.ownSlots;
   const look = (on: boolean) => ({ borderColor: on ? c.accent : c.borderStrong, backgroundColor: on ? c.hover : c.inset });
   return <View style={styles.presets} accessibilityRole="radiogroup" accessibilityLabel={m.row_preset_title()}>
     {ROW_PRESETS.map((preset) => {
@@ -152,10 +153,12 @@ function PresetChips({ active, onPick }: { active: RowPreset | null; onPick: (pr
         <Text style={[styles.chipText, { color: on ? c.accentText : c.text }]}>{PRESET_NAME[preset]()}</Text>
       </Pressable>;
     })}
-    <View accessible accessibilityRole="radio" accessibilityState={{ checked: active === null, disabled: true }} accessibilityLabel={m.row_preset_own()}
+    <Pressable accessibilityRole="radio" accessibilityState={{ checked: active === null, disabled: !canRestore }} accessibilityLabel={m.row_preset_own()}
+      disabled={!canRestore} onPress={() => onPick(null)}
+      accessibilityHint={canRestore ? m.native_row_layout_own_restore() : m.native_row_layout_own_hint()}
       style={[styles.chip, styles.preset, styles.dashed, look(active === null)]}>
-      <Text style={[styles.chipText, { color: active === null ? c.accentText : c.muted }]}>{m.row_preset_own()}</Text>
-    </View>
+      <Text style={[styles.chipText, { color: active === null ? c.accentText : canRestore ? c.text : c.muted }]}>{m.row_preset_own()}</Text>
+    </Pressable>
   </View>;
 }
 
@@ -372,7 +375,7 @@ export function RowLayoutEditor({ onClose }: { onClose: () => void }) {
       <ScrollView style={styles.flex} contentContainerStyle={styles.scroll} scrollEnabled={!drag}>
         {view === 'list' ? <>
           <Text style={[styles.caption, { color: c.faint }]}>{m.row_preset_title()}</Text>
-          <PresetChips active={activeRowPreset(current)} onPick={(preset) => { setPieceAt(null); apply(applyRowPreset(current, preset), null); }} />
+          <PresetChips current={current} onPick={(preset) => { setPieceAt(null); apply(applyRowPreset(current, preset), null); }} />
         </> : null}
         <Text style={[styles.caption, { color: c.faint }]}>{m.mobile_row_layout_hint()}</Text>
         {lineGroups.map(group)}

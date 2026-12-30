@@ -28,6 +28,8 @@ export type RowSlots = [RowSlot, RowItem[]][];
 
 export interface RowViewLayout {
   slots: RowSlots;
+  /** Distribuição anterior à escolha de um modelo, sem sobrescrever a aparência atual. */
+  ownSlots?: RowSlots;
   mark: RowMark;
   state: RowStateShow;
   /** Anel de contexto em volta da marca; não tem lugar nas faixas. */
@@ -341,14 +343,15 @@ export function normalizeView(view: RowViewLayout, kind: RowView): RowViewLayout
 function readView(raw: unknown, kind: RowView, fallback: RowViewLayout): RowViewLayout {
   if (!raw || typeof raw !== 'object') return cloneView(fallback);
   const value = raw as Record<string, unknown>;
-  const slots: RowSlots = Array.isArray(value.slots)
-    ? value.slots.flatMap((pair): RowSlots => {
-      if (!Array.isArray(pair) || !isSlot(pair[0]) || !Array.isArray(pair[1])) return [];
-      return [[pair[0], pair[1].map(readItem).filter((i): i is RowItem => !!i)]];
-    })
-    : cloneSlots(fallback.slots);
+  const readSlots = (rows: unknown[]): RowSlots => rows.flatMap((pair): RowSlots => {
+    if (!Array.isArray(pair) || !isSlot(pair[0]) || !Array.isArray(pair[1])) return [];
+    return [[pair[0], pair[1].map(readItem).filter((i): i is RowItem => !!i)]];
+  });
+  const slots = Array.isArray(value.slots) ? readSlots(value.slots) : cloneSlots(fallback.slots);
+  const own = kind === 'list' && Array.isArray(value.ownSlots) ? readSlots(value.ownSlots) : [];
   return normalizeView({
     slots,
+    ...(own.some(([slot, items]) => LIST_LINE_SLOTS.includes(slot) && items.some((i) => i.piece === 'name')) ? { ownSlots: own } : {}),
     mark: pickOf(value.mark, ['large', 'small', 'none'] as const, fallback.mark),
     state: pickOf(value.state, ['auto', 'badge', 'end', 'text'] as const, fallback.state),
     ring: typeof value.ring === 'boolean' ? value.ring : fallback.ring,
@@ -456,14 +459,21 @@ const PRESET_LINES: Record<RowPreset, readonly (readonly RowPiece[])[]> = {
 const LIST_LINE_SLOTS: readonly RowSlot[] = ['line1', 'line2', 'line3', ...EXTRA_LINES];
 
 /** A lista arrumada pelo modelo: só muda as peças de lugar; o jeito de cada uma e a aparência ficam como estavam. */
-export function applyRowPreset(view: RowViewLayout, preset: RowPreset): RowViewLayout {
+export function applyRowPreset(view: RowViewLayout, preset: RowPreset | null): RowViewLayout {
   const current = new Map(view.slots.flatMap(([, items]) => items).filter((i) => i.piece !== 'spacer').map((i) => [i.piece, i]));
+  if (preset === null) {
+    const { ownSlots, ...layout } = view;
+    if (!ownSlots || activeRowPreset(view) === null) return view;
+    const slots: RowSlots = ownSlots.map(([slot, items]) => [slot, items.map((i) => ({ ...(current.get(i.piece) ?? i) }))]);
+    return normalizeView({ ...layout, slots }, 'list');
+  }
+  const ownSlots = activeRowPreset(view) === null ? cloneSlots(view.slots) : view.ownSlots;
   const lines = PRESET_LINES[preset];
   const slots: RowSlots = LIST_LINE_SLOTS.slice(0, Math.max(3, lines.length))
     .map((slot, i) => [slot, (lines[i] ?? []).map((piece) => ({ ...(current.get(piece) ?? firstItem(piece)) }))]);
   const shown = new Set(lines.flat());
   const hidden = [...current.values()].filter((i) => !shown.has(i.piece)).map((i) => ({ ...i }));
-  return normalizeView({ ...view, slots: [...slots, ['hidden', hidden]] }, 'list');
+  return normalizeView({ ...view, ...(ownSlots ? { ownSlots } : {}), slots: [...slots, ['hidden', hidden]] }, 'list');
 }
 
 /** O modelo que a lista segue agora; `null` é "do meu jeito". Linha vazia a mais e jeito das peças não contam. */
