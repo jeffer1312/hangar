@@ -1,8 +1,9 @@
 import { AppState } from 'react-native';
 import { create } from 'zustand';
 import {
-  answerAssistantPending, approveAssistantCard, assistantInboxErrorText, resolveAssistantPending, reviewActionErrorText, reviewActionForServer, snoozeAssistantPending,
-  type AssistantPending, type ReviewTarget, type Server,
+  answerAssistantPending, approveAssistantCard, assistantDraftText, assistantInboxErrorText, editAssistantCard, resolveAssistantPending,
+  reviewActionErrorText, reviewActionForServer, snoozeAssistantPending,
+  type AssistantCard, type AssistantPending, type ReviewTarget, type Server,
 } from '@hangar/core';
 import { haptic } from '../../ui/haptics';
 import { toast } from '../../ui/Toast';
@@ -32,8 +33,8 @@ export const useInbox = create<{
   settled: Record<string, number>;
   /** Quantas levas de cada servidor estão saindo: a lista só relê no fim delas. */
   sending: Record<string, number>;
-  /** A outra resposta que o dono escreveu, por `writtenKey`: fica até sair, com a linha fora da tela ou a folha fechada.
-   * `reply`: a pergunta (`ask.reply`) para a qual ele escreve. */
+  /** A outra resposta ou a cobrança que o dono escreveu, por `writtenKey`: fica até sair, com a linha fora da tela ou a folha
+   * fechada. `reply`: a pergunta (`ask.reply`) ou o cartão da cobrança para o qual ele escreve. */
   written: Record<string, { text: string; reply: string }>;
   /** O servidor da lista na tela; sem ela, a falha vira aviso do app. */
   shown: string | null;
@@ -85,8 +86,32 @@ export const replyItem = (server: Server, pending: AssistantPending, cardId: str
       : card.state === 'uncertain' ? card.error ?? m.assistant_state_uncertain() : m.assistant_state_failed({ error: card.error ?? '' });
   },
 });
+/** A cobrança com o texto da tela; `text` nulo: o cartão não tem campo editável e sai como está. */
+export const chargeItem = (server: Server, pending: AssistantPending, card: Extract<AssistantCard, { type: 'action' }>, text: string | null): InboxItem => {
+  const send = replyItem(server, pending, card.id);
+  return {
+    ...send,
+    run: async () => {
+      if (text !== null && text !== assistantDraftText(card)?.trim()) {
+        const { titulo } = card.arguments as { titulo?: unknown };
+        // Sem a edição confirmada nada saiu: o erro dela não leva o "pode ter chegado" do envio.
+        try { await editAssistantCard(server, card.id, text, typeof titulo === 'string' ? titulo : undefined); }
+        catch (e) { return assistantInboxErrorText(e); }
+      }
+      const problem = await send.run();
+      if (problem === null) writeAnswer(server.id, pending.id, null);
+      return problem;
+    },
+  };
+};
 export const clearItem = (server: Server, pending: AssistantPending): InboxItem => ({
-  pending, run: async () => { mergeAssistantPendings(server.id, [await resolveAssistantPending(server, pending.id)]); return null; },
+  pending,
+  run: async () => {
+    mergeAssistantPendings(server.id, [await resolveAssistantPending(server, pending.id)]);
+    // A pendência que reabrir não volta com o texto da vez passada.
+    writeAnswer(server.id, pending.id, null);
+    return null;
+  },
 });
 
 /** "Lembrar amanhã". */

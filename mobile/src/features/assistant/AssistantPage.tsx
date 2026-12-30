@@ -762,7 +762,7 @@ function CanCard() {
   );
 }
 
-/** O que ele acompanha: os três tipos de pendência, depois de quantas horas sem resposta e o que ele não lê. Servidor sem
+/** O que ele acompanha: os tipos de pendência, depois de quantas horas sem resposta e o que ele não lê. Servidor sem
  *  esses campos não mostra a seção: gravar um campo que ele não conhece seria recusado ou perdido. */
 function WatchCard({ settings, persist, setSettings, error, setError }: {
   settings: AssistantSettings; persist: Persist; setSettings: SetSettings; error: string; setError: (scope: Scope, text: string) => void;
@@ -789,6 +789,8 @@ function WatchCard({ settings, persist, setSettings, error, setError }: {
   const switches = [
     { key: 'watch_waiting' as const, title: m.assistant_watch_waiting(), hint: m.assistant_watch_waiting_hint() },
     { key: 'watch_promised' as const, title: m.assistant_watch_promised(), hint: m.assistant_watch_promised_hint() },
+    // Servidor antigo não manda o campo e recusaria a gravação dele.
+    ...(settings.watch_owed !== undefined ? [{ key: 'watch_owed' as const, title: m.assistant_watch_owed(), hint: m.assistant_watch_owed_hint() }] : []),
     { key: 'watch_hangar' as const, title: m.assistant_watch_hangar(), hint: m.assistant_watch_hangar_hint() },
   ];
   return (

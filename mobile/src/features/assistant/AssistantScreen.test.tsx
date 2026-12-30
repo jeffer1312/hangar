@@ -1402,6 +1402,95 @@ it('a recusa do merge dá lugar ao motivo quando o PR deixou de estar pronto', a
   await until(() => expect(host.textContent).not.toContain('sem permissão'));
 });
 
+// O que ficaram de entregar: Ana deve a entrega, com a cobrança no cartão k3.
+const owing = (id: string, over: Record<string, unknown> = {}) => pend({ id, key: id, title: `Entrega ${id}`, quote: 'te mando amanhã', task_card: null,
+  owed: { due: '2026-12-14' }, ...over });
+const chargeField = () => host.querySelector<HTMLTextAreaElement>(`section textarea[aria-label="${m.assistant_owed_to({ who: 'Ana', source: 'Slack' })}"]`);
+const writeCharge = (text: string) => act(async () => { chargeField()!.value = text; chargeField()!.dispatchEvent(new Event('input', { bubbles: true })); });
+const cardPosts = () => fetchMock.mock.calls.filter(([url, init]) => init?.method === 'POST' && String(url).includes('/api/assistant/cards/'))
+  .map(([url, init]) => [new URL(String(url)).pathname.split('/').at(-1), init?.body ? JSON.parse(String(init.body)) : null]);
+
+it('Cobrar abre a mensagem num campo, e o texto mudado sai como edição e depois aprovação', async () => {
+  routes['POST /api/assistant/cards/k3/edit'] = (init) => json({ ...reply, arguments: { channel: 'D1', text: JSON.parse(String(init?.body)).text } });
+  routes['POST /api/assistant/cards/k3/approve'] = () => { waiting = waiting.filter((p) => p.id !== 'e1'); return json({ ...reply, state: 'sent' }); };
+  await openInbox([owing('e1'), owing('e2', { reply_card: null })], [reply]);
+  // Duas entregas da mesma pessoa contam uma; sem a cobrança das duas, a linha de apoio não a promete.
+  const group = toggle(m.assistant_inbox_owed_one());
+  expect(group.getAttribute('aria-label')).toContain(m.assistant_inbox_owed_late());
+  await tap(group);
+  expect(inSheet(`${m.assistant_owed_charge()} Entrega e2`)).toBeUndefined();
+  expect(inSheet(`${m.assistant_owed_arrived()} Entrega e2`)).toBeTruthy();
+  await tap(inSheet(`${m.assistant_owed_charge()} Entrega e1`));
+  expect(host.textContent).toContain('te mando amanhã');
+  expect(host.textContent).not.toContain(m.assistant_pending_last_not_yours());
+  expect(chargeField()!.value).toBe('Opa Ana');
+  const send = () => inSheet(`${m.assistant_inbox_send_one()} Entrega e1`);
+  await writeCharge('  ');
+  expect(send().disabled).toBe(true);
+  await writeCharge('Ana, conseguiu ver?');
+  vi.useFakeTimers();
+  await tap(send());
+  await tap(inSheet(m.assistant_suggest_undo()));
+  await pass(5000);
+  expect(cardPosts()).toEqual([]);
+  expect(chargeField()!.value).toBe('Ana, conseguiu ver?');
+  await tap(send());
+  await pass(5000);
+  await until(() => expect(cardPosts()).toEqual([['edit', { text: 'Ana, conseguiu ver?' }], ['approve', null]]));
+  await until(() => expect(host.textContent).not.toContain('Entrega e1'));
+});
+
+it('a cobrança sem mudança sai direto; a edição que falha não aprova, e o texto continua no campo', async () => {
+  routes['POST /api/assistant/cards/k3/edit'] = () => json({ detail: { code: 'boom', msg: 'x' } }, 400);
+  routes['POST /api/assistant/cards/k3/approve'] = () => { waiting = []; return json({ ...reply, state: 'sent' }); };
+  await openInbox([owing('e1')], [reply]);
+  expect(toggle(m.assistant_inbox_owed_one()).getAttribute('aria-label')).toContain(m.assistant_inbox_owed_hint());
+  await tap(toggle(m.assistant_inbox_owed_one()));
+  await tap(inSheet(`${m.assistant_owed_charge()} Entrega e1`));
+  await writeCharge('Ana, conseguiu ver?');
+  vi.useFakeTimers();
+  await tap(inSheet(`${m.assistant_inbox_send_one()} Entrega e1`));
+  await pass(5000);
+  await until(() => expect(host.querySelector('section [role="alert"]')?.textContent).toContain('boom'));
+  expect(cardPosts().map(([action]) => action)).toEqual(['edit']);
+  expect(chargeField()!.value).toBe('Ana, conseguiu ver?');
+  await writeCharge('Opa Ana');
+  await tap(inSheet(`${m.assistant_inbox_send_one()} Entrega e1`));
+  await pass(5000);
+  await until(() => expect(cardPosts().map(([action]) => action)).toEqual(['edit', 'approve']));
+});
+
+it('"Já veio" resolve a entrega, com Desfazer', async () => {
+  routes['POST /api/assistant/pendings/e1/resolve'] = closes('e1');
+  await openInbox([owing('e1')], [reply]);
+  await tap(toggle(m.assistant_inbox_owed_one()));
+  vi.useFakeTimers();
+  await tap(inSheet(`${m.assistant_owed_arrived()} Entrega e1`));
+  expect(host.textContent).not.toContain('Entrega e1');
+  await tap(inSheet(m.assistant_suggest_undo()));
+  expect(host.textContent).toContain('Entrega e1');
+  await tap(inSheet(`${m.assistant_owed_arrived()} Entrega e1`));
+  await pass(5000);
+  await until(() => expect(posts()).toEqual(['/api/assistant/pendings/e1/resolve']));
+  await until(() => expect(host.textContent).toContain(m.assistant_inbox_empty()));
+});
+
+it('no resumo, a entrega tem grupo próprio; Cobrar abre o cartão, e "Já veio" resolve', async () => {
+  const owed = pend({ task_card: null, owed: {} });
+  messages = summary;
+  routes['GET /api/assistant/messages'] = () => json({ messages, pendings: [owed] });
+  routes['POST /api/assistant/pendings/p1/resolve'] = () => json({ ...owed, state: 'resolved' });
+  await mount(); await pendingsShown();
+  expect(host.textContent).toContain(m.assistant_pending_section_owed());
+  expect(host.textContent).not.toContain(m.assistant_pending_section_waiting());
+  await tap(button(m.assistant_owed_charge()));
+  expect(host.textContent).toContain('para Ana: Opa Ana');
+  expect(host.textContent).not.toContain(m.assistant_pending_last_not_yours());
+  await tap(button(m.assistant_owed_arrived()));
+  await until(() => expect(host.textContent).toContain(m.assistant_pending_resolved()));
+  expect(calls('/api/assistant/pendings/p1/resolve', 'POST')).toHaveLength(1);
+});
+
 it('a sessão que fechou sai da lista pelo "Já resolvi" do detalhe, com Desfazer', async () => {
   routes['POST /api/assistant/pendings/a/answer'] = () => json({ detail: { code: 'assistant_ask_gone', msg: 'x' } }, 409);
   routes['POST /api/assistant/pendings/a/resolve'] = closes('a');

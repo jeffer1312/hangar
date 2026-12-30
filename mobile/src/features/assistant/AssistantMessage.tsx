@@ -10,7 +10,7 @@ import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import {
   assistantDraftText, assistantFilteredText, assistantPendingPill, assistantPendingStatus, assistantUploadUrlNative, fileAuthHeader,
   groupAssistantPendings, hangarPreviewParts, hasCardLinks, isAssistantCardExpired, isAssistantCardSuperseded, splitCardLinks, type AssistantCard, type AssistantFiltered, type AssistantMessage,
-  type AssistantMessagePiece as MessagePiece, type AssistantPending, type AssistantPendingKind, type AssistantPendingPill, type AssistantRound,
+  type AssistantMessagePiece as MessagePiece, type AssistantPending, type AssistantPendingPill, type AssistantPendingSection, type AssistantRound,
   type AssistantIntegrationLogo, type AssistantRoundStep, type AssistantRoundStepApp,
 } from '@hangar/core';
 import { AssistantBubble, mkMarkdownStyle, mkMutedMarkdownStyle } from '../../chat/AssistantBubble';
@@ -64,8 +64,9 @@ type Markdown = ReturnType<typeof mkMarkdownStyle>;
 type Theme = ReturnType<typeof useUnistyles>['theme'];
 const NO_CARDS: ReadonlyMap<string, AssistantCard> = new Map();
 const NO_PENDINGS: readonly AssistantPending[] = [];
-const PENDING_SECTION: Record<AssistantPendingKind, () => string> = {
-  waiting: m.assistant_pending_section_waiting, promised: m.assistant_pending_section_promised, hangar: m.assistant_pending_section_hangar,
+const PENDING_SECTION: Record<AssistantPendingSection, () => string> = {
+  waiting: m.assistant_pending_section_waiting, promised: m.assistant_pending_section_promised, owed: m.assistant_pending_section_owed,
+  hangar: m.assistant_pending_section_hangar,
 };
 const pendingStatus = (p: AssistantPending) => assistantPendingStatus(p, (at) => pendingWhen(at));
 
@@ -422,6 +423,7 @@ function RowPill({ pill, pending, handlers, onOpen }: { pill: AssistantPendingPi
   const actions = handlers.pending;
   const sends = useSuggestionState((s) => pill.kind === 'start' && pill.card.type === 'task' && cardSends(pill.card, s.newSession));
   if (pill.kind === 'view') return <Button kind="primary" label={m.assistant_pending_view()} onPress={onOpen} />;
+  if (pill.kind === 'charge') return <Button kind="primary" label={m.assistant_owed_charge()} onPress={onOpen} />;
   if (pill.kind === 'reply') {
     return <Button label={pending.kind === 'promised' ? m.assistant_pending_draft() : m.assistant_pending_reply()} onPress={onOpen} />;
   }
@@ -445,8 +447,8 @@ export function PendingOrigin({ pending: p, sourceName }: { pending: AssistantPe
     <Text style={styles.tag}>{p.who ? m.assistant_pending_tag_who({ source, who: p.who, when }) : m.assistant_pending_tag({ source, when })}</Text>
     {p.quote ? <View style={[styles.quote, { borderLeftColor: c.borderStrong }]}>
       <Text selectable style={styles.quoteText}>{p.quote}</Text>
-      {/* Só quem espera resposta tem a última mensagem de outra pessoa; a promessa é do próprio dono. */}
-      {p.kind === 'waiting' ? <Text style={styles.quoteNote}>{m.assistant_pending_last_not_yours()}</Text> : null}
+      {/* Só quem espera resposta tem a última mensagem de outra pessoa; a promessa é do próprio dono, e a entrega não pede resposta. */}
+      {p.kind === 'waiting' && !p.owed ? <Text style={styles.quoteNote}>{m.assistant_pending_last_not_yours()}</Text> : null}
     </View> : null}
   </>;
 }
@@ -481,17 +483,19 @@ function PendingCard({ pending: p, reply, task, handlers }: {
   const replyBusy = !!reply && handlers.busy.has(reply.id);
   // Sem campo de texto nos argumentos o servidor não edita: o Editar some.
   const draftText = reply ? assistantDraftText(reply) : null;
+  const replyTitle = p.owed ? m.assistant_owed_to({ who: p.who ?? p.title, source: actions?.sourceName(p.source) ?? p.source }) : m.assistant_pending_reply_title();
   const menuItems = [
-    { action: 'resolve' as const, title: m.assistant_pending_done(), hint: m.assistant_pending_done_hint() },
+    // Na entrega, o "Já veio" fora do menu é esta mesma ação.
+    ...(p.owed ? [] : [{ action: 'resolve' as const, title: m.assistant_pending_done(), hint: m.assistant_pending_done_hint() }]),
     { action: 'week' as const, title: m.assistant_pending_later(), hint: m.assistant_pending_later_hint() },
     { action: 'mute' as const, title: m.assistant_pending_mute(), hint: m.assistant_pending_mute_hint() },
   ];
   return <Animated.View entering={reduced ? undefined : FadeIn.duration(160)} style={[styles.card, { borderColor: c.border }]}>
     <PendingOrigin pending={p} sourceName={actions?.sourceName ?? ((source) => source)} />
     {reply?.type === 'action' ? <View style={[styles.opt, { borderColor: c.border, backgroundColor: theme.tokens.bg.base }]}>
-      <Text style={styles.optTitle}>{m.assistant_pending_reply_title()}</Text>
+      <Text style={styles.optTitle}>{replyTitle}</Text>
       {editing !== null
-        ? <TextInput multiline autoFocus value={editing} onChangeText={setEditing} accessibilityLabel={m.assistant_pending_reply_title()}
+        ? <TextInput multiline autoFocus value={editing} onChangeText={setEditing} accessibilityLabel={replyTitle}
           style={[styles.draft, styles.draftInput, { borderColor: c.borderStrong }]} />
         : <Text selectable style={styles.draft}>{reply.preview}</Text>}
       {reply.state !== 'open' ? <CardStatus card={reply} handlers={handlers} />
@@ -513,6 +517,7 @@ function PendingCard({ pending: p, reply, task, handlers }: {
       <View style={styles.cardActions}>
         <Button kind="ghost" label={m.assistant_pending_dismiss()} onPress={() => setMenu((v) => !v)} disabled={busy} />
         <Button kind="ghost" label={m.assistant_pending_remind()} onPress={() => act('tomorrow')} busy={busy} />
+        {p.owed ? <Button label={m.assistant_owed_arrived()} onPress={() => act('resolve')} disabled={busy} /> : null}
       </View>
       {menu ? <View style={[styles.menu, { borderColor: c.borderStrong, backgroundColor: c.hover }]}>
         {menuItems.map((it) => <Pressable key={it.action} onPress={() => act(it.action)} disabled={busy} accessibilityRole="button"
@@ -686,7 +691,7 @@ const styles = StyleSheet.create((theme) => ({
   cardTitle: { fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
   cardBody: { fontSize: theme.base.text.sm, color: theme.tokens.text.secondary },
   proposalQuote: { borderLeftWidth: 2, paddingLeft: theme.base.space[2] },
-  cardActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: theme.base.space[2], marginTop: theme.base.space[1] },
+  cardActions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: theme.base.space[2], marginTop: theme.base.space[1] },
   reading: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingVertical: theme.base.space[1] },
   dots: { flexDirection: 'row', gap: theme.base.space[1], alignItems: 'center', height: 16 },
   dot: { width: 7, height: 7, borderRadius: theme.base.radius.full, backgroundColor: ASSISTANT_GLOW },
