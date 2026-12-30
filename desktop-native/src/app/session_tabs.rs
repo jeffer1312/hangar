@@ -230,6 +230,16 @@ struct ClassicFill {
 }
 
 impl ClassicFill {
+    /// Só sobra espaço se um botão sai sem outro entrar na ponta oposta.
+    fn released((left, right): (usize, usize), counters: (Pixels, Pixels)) -> Pixels {
+        match (left == 0, right == 0) {
+            (true, true) => counters.0 + counters.1,
+            (true, false) if counters.1 > px(0.) => counters.0,
+            (false, true) if counters.0 > px(0.) => counters.1,
+            _ => px(0.),
+        }
+    }
+
     fn offset(self, preceding_width: Pixels) -> Pixels {
         self.start - self.origin + preceding_width * (self.scale - 1.)
     }
@@ -245,7 +255,24 @@ impl TabPage {
             let hidden = hidden_tabs((0..count).filter_map(tab), view, offset);
             return Self { hidden, offset, shift: px(0.), fill: None };
         }
-        Self::measure(count, view, offset, max, tab).fill(mode, count, view, counters, tab)
+        let mut page = Self::measure(count, view, offset, max, tab).fill(mode, count, view, counters, tab);
+        if let Some(fill) = &mut page.fill {
+            // Até o segundo botão ser medido, reserve para ele a largura do que já está à vista.
+            let (left, right) = page.hidden;
+            if left > 0 && right > 0 && (counters.0 == px(0.)) != (counters.1 == px(0.)) {
+                let room = view.size.width - px(2. * TAB_PAD + (count - left - right - 1) as f32 * TAB_GAP);
+                let scale = f32::from(room - counters.0 - counters.1) / f32::from(room);
+                fill.scale = (fill.scale * scale).max(MIN_CLASSIC_SCALE);
+            }
+            // O GPUI limita a rolagem já no quadro em que um contador sai. Use o mesmo limite no desenho.
+            let released = ClassicFill::released(page.hidden, counters);
+            let raw = strip_offset(offset, (max - released).max(px(0.)));
+            // A aba extra pode entrar antes da primeira da página de base. Esta é a posição que deve
+            // sobreviver à nova medição, inclusive quando a rolagem termina no meio da lista.
+            page.offset = fill.offset(px(0.));
+            page.shift = page.offset - raw;
+        }
+        page
     }
 
     fn measure(count: usize, view: Bounds<Pixels>, raw: Pixels, max: Pixels, tab: impl Fn(usize) -> Option<Bounds<Pixels>>) -> Self {
@@ -277,16 +304,10 @@ impl TabPage {
             let gaps = px((last - first) as f32 * TAB_GAP);
             let base = tab(last)?.right() - origin - gaps;
             if base <= px(0.) { return None; }
-            // Só sobra espaço se um botão sai sem outro entrar na ponta oposta.
-            let returned = match (first == 0, last == count - 1) {
-                (true, true) => counters.0 + counters.1,
-                (true, false) if counters.1 > px(0.) => counters.0,
-                (false, true) if counters.0 > px(0.) => counters.1,
-                _ => px(0.),
-            };
-            let available = room - gaps + returned;
+            let hidden = (first, count - 1 - last);
+            let available = room - gaps + ClassicFill::released(hidden, counters);
             let scale = f32::from(available) / f32::from(base);
-            (scale >= MIN_CLASSIC_SCALE).then_some(((first, count - 1 - last), ClassicFill { origin, start: view.left() + px(TAB_PAD), scale }))
+            (scale >= MIN_CLASSIC_SCALE).then_some((hidden, ClassicFill { origin, start: view.left() + px(TAB_PAD), scale }))
         };
         // O próprio +1 pode tirar da largura de base a penúltima aba. Confira a faixa sem os botões:
         // se ela já comporta todas menos uma, experimente trazer a última na mesma passagem.
@@ -1502,7 +1523,7 @@ mod tests {
 
     #[::gpui::test]
     fn scrolling_away_from_the_last_tab_survives_the_right_counter_appearing(cx: &mut gpui::TestAppContext) {
-        use gpui::{IntoElement as _, ScrollDelta, ScrollEvent, TouchPhase, VisualTestContext, canvas, point, size};
+        use gpui::{IntoElement as _, ScrollDelta, ScrollEvent, StatefulInteractiveElement as _, TouchPhase, VisualTestContext, canvas, point, size};
         use std::{cell::Cell, rc::Rc};
 
         #[derive(Default)]
@@ -1510,6 +1531,7 @@ mod tests {
             strip: gpui::ScrollHandle,
             counters: Rc<Cell<(gpui::Pixels, gpui::Pixels)>>,
             painted: Rc<Cell<(usize, usize)>>,
+            clicked: Rc<Cell<Option<usize>>>,
         }
 
         impl gpui::Render for Bar {
@@ -1528,7 +1550,9 @@ mod tests {
                     let visible = super::tab_visible(index, widths.len(), page.hidden);
                     let base = TabSize::Fixed(width);
                     let (size, shift) = if visible { page.slot(base, &mut preceding) } else { (base, page.shift) };
-                    let body = div().debug_selector(move || format!("session-{index}")).h(px(40.));
+                    let clicked = self.clicked.clone();
+                    let body = div().id(("session", index)).debug_selector(move || format!("session-{index}")).h(px(40.))
+                        .on_click(move |_, _, _| clicked.set(Some(index)));
                     let slot = fit_tab(size, body, None, None);
                     crate::motion::Flip::new(index.to_string(), slot.into_any_element(), book.clone()).horizontal(visible, shift)
                 }));
@@ -1546,7 +1570,7 @@ mod tests {
         }
 
         let bar = Bar::default();
-        let painted = bar.painted.clone();
+        let (painted, clicked) = (bar.painted.clone(), bar.clicked.clone());
         let (_, cx) = cx.add_window_view(move |_, _| bar);
         cx.simulate_resize(size(px(1653.), px(64.)));
         for _ in 0..4 { draw(cx); }
@@ -1554,10 +1578,31 @@ mod tests {
         for _ in 0..4 { draw(cx); }
         assert_eq!(painted.get(), (6, 0), "fim da barra");
         wheel(cx, 240.);
-        for _ in 0..4 { draw(cx); }
-        assert_eq!(painted.get(), (5, 1), "o +1 da direita não pode desfazer o gesto");
-        assert!(cx.debug_bounds("session-5").is_some());
-        assert!(cx.debug_bounds("session-11").is_none());
+        for frame in 0..4 {
+            draw(cx);
+            assert_eq!(painted.get(), (5, 1), "o +1 da direita não pode desfazer o gesto no quadro {frame}");
+            assert!((cx.debug_bounds("session-5").unwrap().left() - px(57.)).abs() <= px(1.));
+            assert!((cx.debug_bounds("session-10").unwrap().right() - px(1596.)).abs() <= px(1.));
+            assert!(cx.debug_bounds("session-11").is_none());
+        }
+        cx.simulate_click(point(px(320.), px(32.)), gpui::Modifiers::default());
+        assert_eq!(clicked.get(), Some(5), "o clique fica na aba que chegou sob o ponteiro");
+
+        // Gestos curtos na mesma direção, inclusive nas duas trocas de contador.
+        for dx in [60., -60.] {
+            for _ in 0..40 {
+                let old = painted.get().0;
+                cx.simulate_event(ScrollEvent { position: point(px(320.), px(32.)), delta: ScrollDelta::Pixels(point(px(dx), px(0.))),
+                    touch_phase: TouchPhase::Moved, ..Default::default() });
+                draw(cx);
+                let new = painted.get();
+                assert!(if dx > 0. { new.0 <= old } else { new.0 >= old }, "a rolagem inverteu a direção");
+                draw(cx);
+                draw(cx);
+                assert_eq!(painted.get(), new, "o redesenho sozinho não troca a página");
+            }
+            if dx > 0. { assert_eq!(painted.get().0, 0); } else { assert_eq!(painted.get().1, 0); }
+        }
     }
 
     #[::gpui::test]
