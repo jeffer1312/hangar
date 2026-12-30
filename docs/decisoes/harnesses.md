@@ -2821,8 +2821,9 @@ pronta, a fila não saía, e reiniciar repetia o mesmo pedido.
 
 **Decisão.** A retomada enxuta (só a conversa, sem rodadas) abre a sessão com o que o Hangar já guardou de perguntas e
 filhas. O prazo cobre o cano antigo ainda vivo, que não avisa; o cano novo responde com erro e a repetição sai na hora. O teto
-não subiu: a conversa continua crescendo, cada linha é copiada várias vezes entre cano e servidor, e linha maior que
-16 MiB vinda só do cano encerra a leitura no servidor, que derruba todas as sessões do mesmo app-server.
+não subiu: a conversa continua crescendo, e cada linha é copiada várias vezes entre cano e servidor. Subir só no cano não
+resolve: o servidor também recusa linha acima de 16 MiB e encerra a leitura, o que derruba todas as sessões do mesmo app-server.
+Só o nível de esforço sem resposta abre a sessão assim mesmo, com `codex_esforco_nao_aplicado`, como na recusa dele.
 
 **Limite.** Pergunta assíncrona ou filha criada com o Hangar fora não aparece depois da retomada enxuta. Sem prova em uso
 real: a correção saiu de leitura do código e testes do motor e do cano.

@@ -467,7 +467,7 @@ pub fn oversized_reply(head: &[u8], size: usize) -> Option<String> {
     let mib = |bytes: usize| bytes.div_ceil(1024 * 1024);
     Some(serde_json::json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000,
         "message": format!("a resposta tem {} MB e passa do limite de {} MB do Hangar", mib(size), mib(MAX_FRAME)),
-        "data": {"reason": "oversized_line", "bytes": size}}}).to_string())
+        "data": {"reason": "oversized_line"}}}).to_string())
 }
 
 /// Tira o próximo valor JSON do começo de `rest`.
@@ -713,7 +713,7 @@ mod tests {
         ] {
             let error = reply(head).unwrap();
             assert_eq!(error["id"], id);
-            assert_eq!(error["error"]["data"], serde_json::json!({"reason": "oversized_line", "bytes": 21_599_052}));
+            assert_eq!(error["error"]["data"], serde_json::json!({"reason": "oversized_line"}));
             assert!(error["error"]["message"].as_str().unwrap().contains("21 MB"), "{error}");
         }
         for head in [

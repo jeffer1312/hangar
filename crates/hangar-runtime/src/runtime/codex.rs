@@ -1400,7 +1400,11 @@ impl Engine {
     fn subscription_failed(&mut self,detail:&str,effects:&mut Vec<Effect>) {
         self.subscribe_due = None;
         tracing::warn!(session = %self.metadata["name"].as_str().unwrap_or("-"), reason = %detail, "o Codex recusou assinar a thread da TUI");
-        effects.push(Effect::Diag { event:DiagEvent::CodexBootstrap,code:"thread/resume".into() });
+        self.opening_failed("thread/resume",detail,effects);
+    }
+
+    fn opening_failed(&mut self,method:&str,detail:&str,effects:&mut Vec<Effect>) {
+        effects.push(Effect::Diag { event:DiagEvent::CodexBootstrap,code:method.into() });
         self.state.problema = Some("codex_conversa_nao_abriu".into());
         self.state.problema_detalhe = Some(detail.chars().take(300).collect());
     }
@@ -1438,7 +1442,7 @@ impl Engine {
             return;
         };
         self.subscribed = true; self.ready = true; self.turn_known = true; self.subscribe_due = None; self.subscribe_wait = SUBSCRIBE_RETRY_BASE;
-        if self.state.problema.as_deref() == Some("codex_conversa_nao_abriu") { self.state.problema = None; self.state.problema_detalhe = None; }
+        self.opening_recovered();
         if let Some(path) = response.thread.path.clone().filter(|path|!path.is_empty()) { self.rollout_path = Some(path); }
         if rpc.settings_revision == self.settings_revision {
             self.model = self.model.clone().or(response.model.clone());
@@ -1460,7 +1464,11 @@ impl Engine {
             return;
         }
         // Sem página (conferência do Fast, retomada enxuta) turno, perguntas e filhas ficam como estavam.
-        let Some(page) = &response.initial_turns_page else { return self.restore_thread(&response.thread,None,rpc) };
+        let Some(page) = &response.initial_turns_page else {
+            // A enxuta não traz o histórico que fecharia a guarda das mensagens ao vivo: aberta, ela cresce sem fim.
+            if bootstrap_thread(rpc) && rpc.params.get("initialTurnsPage").is_none() { self.async_questions.during_load = None; }
+            return self.restore_thread(&response.thread,None,rpc);
+        };
         if !self.headless { crate::telemetry_hooks::terminal::codex_history(&self.state.session, &self.thread_id, &result["initialTurnsPage"]["data"]); }
         let mut turns = page.data.clone();
         turns.reverse();
@@ -1665,21 +1673,29 @@ impl Engine {
 
     /// A retomada que não coube ou não voltou sai de novo sem rodada nenhuma: a conversa abre, e perguntas e filhas
     /// ficam como o Hangar guardou. Uma vez só; a enxuta que falha é problema na tela.
-    fn resume_lean(&mut self,rpc:&Rpc,disposition:Disposition,reason:&str,effects:&mut Vec<Effect>) -> bool {
-        if !can_resume_lean(rpc) { return false; }
-        let Some(next) = rpc.continuation.clone() else { return false };
+    fn resume_lean(&mut self,rpc:&Rpc,disposition:Disposition,reason:&str,effects:&mut Vec<Effect>) {
         tracing::warn!(session=%self.state.session,reason,"codex: retomada sem o histórico; tentando só a conversa");
         effects.push(Effect::Reply { operation_id:rpc.operation_id.clone(),disposition,payload:json!({"error":reason}) });
         let mut params = rpc.params.clone();
         params["excludeTurns"] = json!(true);
         if let Some(params) = params.as_object_mut() { params.remove("initialTurnsPage"); }
-        self.rpc(format!("{}:lean",rpc.operation_id),"thread/resume",params,Some(next),effects);
-        true
+        self.rpc(format!("{}:lean",rpc.operation_id),"thread/resume",params,rpc.continuation.clone(),effects);
+        self.changed(effects,false);
     }
 
-    /// A conversa abriu depois de um prazo vencido: o aviso da tela já não vale.
+    /// A conversa abriu: o aviso de abertura já não vale.
     fn opening_recovered(&mut self) {
         if self.state.problema.as_deref() == Some("codex_conversa_nao_abriu") { self.state.problema = None; self.state.problema_detalhe = None; }
+    }
+
+    /// A conversa já está aberta: perder o nível escolhido é melhor que perder a sessão, mas aparece.
+    fn open_without_effort(&mut self,parent:&str,detail:&str,effects:&mut Vec<Effect>) {
+        self.state.problema = Some("codex_esforco_nao_aplicado".into());
+        self.state.problema_detalhe = Some(detail.chars().take(300).collect());
+        self.ready = true;
+        effects.push(Effect::Reply { operation_id:parent.into(),disposition:Disposition::Accepted,payload:json!({"ready":true}) });
+        effects.push(Effect::WakeQueue);
+        self.changed(effects,true);
     }
 
     /// Mesmos recuos da subida do Python: provedor sumido da config e conversa sem rollout. Transferência nunca recua.
@@ -2234,9 +2250,10 @@ impl Engine {
                 if let Some(rpc) = late.and_then(|id|self.rpc.remove(&id)) {
                     if let Some(wire) = self.wires.get_mut(&rpc.operation_id) { wire.final_result = true; }
                     self.resume_lean(&rpc,Disposition::Unknown,"thread/resume sem resposta",&mut effects);
-                    self.changed(&mut effects,false);
                 }
+                let transfer = self.metadata["transfer_id"].as_str().is_some_and(|id|!id.is_empty());
                 let mut opening_lost = None;
+                let mut effort_lost = None;
                 let mut subscribe_lost = false;
                 let mut uncertain = Vec::new();
                 let mut trust_expired = false;
@@ -2255,16 +2272,16 @@ impl Engine {
                         sandbox_uncertain |= rpc.continuation.as_ref().is_some_and(|next|next["kind"] == "permission_live");
                         resync_expired |= rpc.continuation.as_ref().is_some_and(|next|next["kind"] == "permission_resync");
                         trust_expired |= hook_trust.is_some_and(|next|next["early"] != true);
-                        if rpc.continuation.as_ref().is_some_and(|next|matches!(next["kind"].as_str(),Some("bootstrap" | "bootstrap_thread" | "bootstrap_ready"))) {
-                            opening_lost = Some(rpc.method.clone());
-                        }
+                        let effort = !transfer && rpc.continuation.as_ref().is_some_and(|next|next["kind"] == "bootstrap_ready");
+                        if !effort && opening_rpc(rpc) { opening_lost = Some(rpc.method.clone()); }
                         subscribe_lost |= subscribe_rpc(rpc) && rpc.params["threadId"] == self.thread_id.as_str();
                         uncertain.extend(reserved_entry(rpc));
                         if in_queue(rpc) { effects.push(Effect::Reply { operation_id:rpc.operation_id.clone(),disposition:Disposition::Unknown,payload:json!({"error":"RPC sem resposta"}) }); }
                         if let Some(parent) = rpc.continuation.as_ref().and_then(|next|next["parent"].as_str()) {
                             // Ler o catálogo não escreve nada no turno: a mensagem volta à fila em vez de ficar incerta.
                             let disposition = if skill_parent(rpc).is_some() { Disposition::Deferred } else { Disposition::Unknown };
-                            effects.push(Effect::Reply { operation_id:parent.into(),disposition,payload:json!({"error":"preparação sem resposta"}) });
+                            if effort { effort_lost = Some(parent.to_owned()); }
+                            else { effects.push(Effect::Reply { operation_id:parent.into(),disposition,payload:json!({"error":"preparação sem resposta"}) }); }
                         }
                     }
                 }
@@ -2288,11 +2305,10 @@ impl Engine {
                 // Sem terminal a sessão não fica pronta e segura a fila: o motivo aparece em vez de ela parecer ociosa.
                 if let Some(method) = opening_lost {
                     tracing::warn!(session=%self.state.session,method=%method,"o Codex não respondeu à abertura da conversa");
-                    self.state.problema = Some("codex_conversa_nao_abriu".into());
-                    self.state.problema_detalhe = Some(format!("{method} sem resposta"));
-                    effects.push(Effect::Diag { event:DiagEvent::CodexBootstrap,code:method });
+                    self.opening_failed(&method,&format!("{method} sem resposta"),&mut effects);
                     self.changed(&mut effects,false);
                 }
+                if let Some(parent) = effort_lost { self.open_without_effort(&parent,"thread/settings/update sem resposta",&mut effects); }
                 // Assinatura sem resposta é falha de protocolo, não "ainda sem rollout": aparece em vez de ficar ociosa.
                 if subscribe_lost && !self.subscribed {
                     self.subscription_failed("thread/resume sem resposta",&mut effects);
@@ -2461,20 +2477,14 @@ impl Engine {
             if rpc.continuation.as_ref().is_some_and(|next|next["kind"] == "cut_check") {
                 tracing::warn!(session=%self.state.session,reason=%message,"codex: a conferência do turno cortado foi recusada; o estado fica como estava");
             }
-            if line["error"]["data"]["reason"] == "oversized_line" && self.resume_lean(&rpc,Disposition::Rejected,message,effects) {
-                self.changed(effects,false);
+            if line["error"]["data"]["reason"] == "oversized_line" && can_resume_lean(&rpc) {
+                self.resume_lean(&rpc,Disposition::Rejected,message,effects);
                 return Ok(());
             }
             if self.bootstrap_fallback(&rpc,message,effects) { return Ok(()); }
             let transfer = self.metadata["transfer_id"].as_str().is_some_and(|id|!id.is_empty());
             if let Some(parent) = rpc.continuation.as_ref().filter(|next|next["kind"] == "bootstrap_ready" && !transfer).and_then(|next|next["parent"].as_str()) {
-                // A conversa já está aberta: perder o nível escolhido é melhor que perder a sessão, mas aparece.
-                self.state.problema = Some("codex_esforco_nao_aplicado".into());
-                self.state.problema_detalhe = Some(message.chars().take(300).collect());
-                self.ready = true;
-                effects.push(Effect::Reply { operation_id:parent.into(),disposition:Disposition::Accepted,payload:json!({"ready":true}) });
-                effects.push(Effect::WakeQueue);
-                self.changed(effects,true);
+                self.open_without_effort(parent,message,effects);
                 return Ok(());
             }
             // Subida recusada: a sessão nunca fica pronta, então a recusa aparece com o motivo em vez de ficar ociosa.
@@ -2668,7 +2678,11 @@ impl Engine {
         }
         if let Some(next) = rpc.continuation.clone() {
             // Mesmo após o prazo, a conversa que abriu precisa terminar de aplicar as escolhas e liberar o envio.
-            if rpc.timed_out && !matches!(next["kind"].as_str(),Some("clear_thread" | "clear_ready")) {
+            if rpc.timed_out && !matches!(next["kind"].as_str(),Some("clear_thread" | "clear_ready")) && (self.ready || !opening_rpc(&rpc)) {
+                // O nível que passou do prazo valeu: o aviso dele já não é verdade.
+                if next["kind"] == "bootstrap_ready" && self.state.problema.as_deref() == Some("codex_esforco_nao_aplicado") {
+                    self.state.problema = None; self.state.problema_detalhe = None;
+                }
                 effects.push(Effect::Reply { operation_id:rpc.operation_id,disposition:Disposition::Accepted,payload:result });
                 self.changed(effects,true); return Ok(());
             }
@@ -3260,9 +3274,16 @@ fn is_slash_rpc(rpc:&Rpc) -> bool {
     rpc.continuation.as_ref().is_some_and(|next|matches!(next["kind"].as_str(),Some("slash_goal" | "slash_pwd")))
 }
 
+fn bootstrap_thread(rpc:&Rpc) -> bool { rpc.continuation.as_ref().is_some_and(|next|next["kind"] == "bootstrap_thread") }
+
+/// Passo da abertura sem terminal: sem a resposta dele a sessão não fica pronta.
+fn opening_rpc(rpc:&Rpc) -> bool {
+    rpc.continuation.as_ref().is_some_and(|next|matches!(next["kind"].as_str(),Some("bootstrap" | "bootstrap_thread" | "bootstrap_ready")))
+}
+
 /// Retomada sem terminal que ainda pede rodadas: a enxuta já não tem o que tirar.
 fn can_resume_lean(rpc:&Rpc) -> bool {
-    rpc.method == "thread/resume" && rpc.continuation.as_ref().is_some_and(|next|next["kind"] == "bootstrap_thread")
+    rpc.method == "thread/resume" && bootstrap_thread(rpc)
         && (rpc.params["excludeTurns"] != true || rpc.params.get("initialTurnsPage").is_some())
 }
 
