@@ -1,7 +1,7 @@
 //! O pedido da rodada: as regras contra o conteúdo de terceiros, o `after:`, a data de agora e o resumo da manhã.
 use chrono::{TimeZone, Utc};
 use chrono_tz::Tz;
-use hangar_api::assistant::{AgentMessage, FollowUpEvent, Message, MessageKind, Pending, PendingKind, PendingState, RoundOrigin, RoundTrigger, Settings, WatchedChannel};
+use hangar_api::assistant::{AgentMessage, FollowUpEvent, Message, MessageKind, Owed, Pending, PendingKind, PendingState, RoundOrigin, RoundTrigger, Settings, WatchedChannel};
 use hangar_assistant::prompt::{Context, FollowUpContext, followup_prompt, is_morning, prompt};
 use hangar_assistant::{JournalEntry, JournalKind, JournalRecord, Store};
 
@@ -160,16 +160,18 @@ fn prompt_lists_the_tracked_pendings_and_the_owner_choices() {
         id: "p1".into(), key: "slack:C1:1.2".into(), kind: PendingKind::Waiting, source: "slack".into(), who: Some("Bruno".into()),
         title: "Revisar o PR".into(), why: "DM há 5 h".into(), quote: Some("trecho longo".into()), link: None,
         at: "2026-12-15T06:00:00Z".into(), state: PendingState::Working, session: Some("barra".into()), reply_card: None,
-        task_card: None, snooze_until: None, resolved_reason: None, ask: None, stale: None, resolved_by_card: None, resolved_from: None, created_at: "x".into(), updated_at: "x".into(),
+        task_card: None, snooze_until: None, resolved_reason: None, ask: None, stale: None, owed: None, resolved_by_card: None, resolved_from: None, created_at: "x".into(), updated_at: "x".into(),
     };
     let dismissed = Pending { id: "p2".into(), key: "slack:C9:9".into(), title: "Planilha do RH".into(), state: PendingState::Dismissed,
         ..pending.clone() };
-    let settings = Settings { watch_promised: false, pending_after_hours: 8, ignored: vec!["#alertas".into(), "news@x.com".into()],
+    let owed = Pending { id: "p3".into(), key: "owed:slack:C2:1".into(), state: PendingState::Snoozed, owed: Some(Owed { due: Some("2026-12-17".into()) }), ..pending.clone() };
+    let settings = Settings { watch_promised: false, watch_owed: false, pending_after_hours: 8, ignored: vec!["#alertas".into(), "news@x.com".into()],
         ..Settings::default() };
-    let text = prompt(&Context { pendings: std::slice::from_ref(&pending), dismissed: &[dismissed], ..base_context(&settings) });
+    let text = prompt(&Context { pendings: &[pending, owed], dismissed: &[dismissed], ..base_context(&settings) });
     let listed = text.split("Pendências abertas:\n").nth(1).unwrap_or_else(|| panic!("{text}"));
     assert!(listed.contains("\"key\":\"slack:C1:1.2\"") && listed.contains("\"state\":\"working\"") && listed.contains("\"session\":\"barra\""), "{text}");
     assert!(!listed.contains("trecho longo"), "o pedido não repete a citação: {text}");
+    assert!(listed.contains("\"kind\":\"owed\"") && listed.contains("\"due\":\"2026-12-17\"") && text.contains("owed não (não registre)"), "{text}");
     assert!(text.contains("promised não (não registre)") && text.contains("Prazo: 8 h"), "{text}");
     assert!(text.contains("Não leia (o dono pediu): #alertas, news@x.com") && text.contains("-in:#canal"), "{text}");
     let dismissed = text.split("Dispensadas pelo dono (não avise):\n").nth(1).unwrap_or_else(|| panic!("{text}"));
@@ -210,7 +212,7 @@ fn prompt_marks_the_pendings_back_from_snooze_since_the_last_round() {
         id: "p1".into(), key: "gmail:t1".into(), kind: PendingKind::Waiting, source: "gmail".into(), who: None,
         title: "Contrato".into(), why: "sem resposta".into(), quote: None, link: None, at: "2026-12-08T10:00:00Z".into(),
         state: PendingState::Open, session: None, reply_card: None, task_card: None,
-        snooze_until: Some("2026-12-15T09:00:00Z".into()), resolved_reason: None, ask: None, stale: None, resolved_by_card: None, resolved_from: None, created_at: "x".into(), updated_at: "x".into(),
+        snooze_until: Some("2026-12-15T09:00:00Z".into()), resolved_reason: None, ask: None, stale: None, owed: None, resolved_by_card: None, resolved_from: None, created_at: "x".into(), updated_at: "x".into(),
     };
     let old = Pending { id: "p2".into(), key: "gmail:t2".into(), snooze_until: Some("2026-12-10T09:00:00Z".into()), ..base.clone() };
     let pendings = [base, old];
@@ -410,7 +412,7 @@ fn owner_data_prompt(origin: &RoundOrigin) -> String {
     let pending = Pending {
         id: "p1".into(), key: "slack:C1:1.2".into(), kind: PendingKind::Waiting, source: "slack".into(), who: None,
         title: "PENDENCIA-DO-DONO".into(), why: "DM há 5 h".into(), quote: None, link: None, at: "2026-12-15T06:00:00Z".into(),
-        state: PendingState::Open, session: None, reply_card: None, task_card: None, snooze_until: None, resolved_reason: None, ask: None, stale: None,
+        state: PendingState::Open, session: None, reply_card: None, task_card: None, snooze_until: None, resolved_reason: None, ask: None, stale: None, owed: None,
         resolved_by_card: None, resolved_from: None, created_at: "x".into(), updated_at: "x".into(),
     };
     let journal = [hangar_assistant::JournalIndexItem {

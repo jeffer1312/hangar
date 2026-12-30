@@ -524,6 +524,16 @@ async fn assistant_mcp_tracks_pendings_and_posts_them() {
     let mut wrong = pending.clone();
     wrong["kind"] = json!("someday");
     assert!(failure(&round.call("assistant_pending_track", wrong).await).starts_with("assistant_invalid_arguments:"));
+    let mut owed = pending.clone();
+    owed["key"] = json!("owed:slack:C1:1.2");
+    owed["kind"] = json!("owed");
+    owed["due"] = json!("2999-01-01");
+    assert_eq!(success(&round.call("assistant_pending_track", owed.clone()).await)["state"], "snoozed", "no prazo ela fica guardada");
+    owed["due"] = json!("amanhã");
+    assert!(failure(&round.call("assistant_pending_track", owed).await).starts_with("assistant_invalid"));
+    let mut dated = pending.clone();
+    dated["due"] = json!("2026-12-17");
+    assert!(failure(&round.call("assistant_pending_track", dated).await).starts_with("assistant_invalid_arguments:"), "prazo só na entrega");
     let mut asked = pending.clone();
     asked["ask"] = json!({"session": "nao-existe", "question": "Aprova o mock?", "answers": ["Aprovo"]});
     assert!(failure(&round.call("assistant_pending_track", asked).await).starts_with("assistant_invalid_ask:"), "resposta pronta só para sessão conferida");
