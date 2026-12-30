@@ -153,6 +153,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   passos `2026-10-02-electron-removido-*` o tiram de quem ainda o tem, menos no macOS. O nativo atende o
   `hangar-preview` (um navegador por sessão, até 8 abas, repasse em `/cdp`): no Windows por CDP dentro do WebView2; no
   Linux por um Chromium sem janela com CDP por pipe, pintado no painel pelo screencast.
+- **No Clássico, as abas de sessões preenchem a barra quando há mais sessões do que espaço.** Pode entrar mais
+  uma aba se as larguras de base encolherem em até 10%. Caso contrário, as visíveis dividem o espaço livre.
+  Automático continua medindo o conteúdo e Personalizado conserva a largura digitada.
+  [Decisão](#encaixe-das-abas-no-clássico-30122026).
 - **Na barra de abas, "Esperando você" fica na placa de cima, antes da conta, e o agendamento na linha de baixo: nada disso
   divide a linha com o nome.** Vale para o estado "Automático" na conversa nova e "Ícone no fim"; aba com menos de 200 px
   mostra só o ícone. No Automático, só o avatar mostra que a sessão trabalha; sem avatar, o ícone fica no fim da linha.
@@ -1614,6 +1618,16 @@ O trilho e as abas mantêm o espaço e os indicadores próprios.
 Restaurar devolve as posições e os espaços sem desfazer ajustes posteriores de aparência. Cada vista guarda a sua cópia
 no aparelho. Voltar ao padrão limpa a cópia daquela vista.
 
+## Encaixe das abas no Clássico (30/12/2026)
+
+As capturas mostravam cerca de 210 px livres junto ao contador esquerdo ou direito. Esse espaço era menor que a
+largura de uma aba inteira. O dono escolheu aproveitar a sobra para exibir mais uma sessão se bastasse reduzir um
+pouco as larguras. O limite é 10%, preservando a proporção entre grupos e abas soltas. Quando a vizinha não cabe,
+a sobra se distribui entre as abas visíveis. Se todas já cabem no tamanho de base, os controles continuam logo após a última.
+
+As medidas de base guiam a rolagem. A posição e a largura ajustadas valem para o desenho, o clique e a prévia.
+A janela de filhas, a barra lateral, o seletor, a busca e o tablet não usam esse ajuste da faixa horizontal do desktop.
+
 ## Melhorias da lista de sessões nascem desligadas (30/11/2026)
 
 > O fundo de espera da lista mudou em [30/12](#modelos-e-espera-na-lista-de-sessões-30122026).
@@ -1657,7 +1671,8 @@ uma vez para quem já a usa. Quem quer liga uma a uma ou todas pelo "Ligar tudo"
   agente pela marca animada; com o contador também escondido, a marca vai para o fim da aba. Sem isso o grupo parecia
   parado até abrir a janela das filhas.
 - **A largura da aba do nativo é escolha** (23/12/2026, pedido do dono; no dia 22 o automático valia para todos e não
-  agradou): `Appearance.tab_width`, com `classic` de fábrica (240 px; 300 na solta da conversa nova), `auto` (mede o
+  agradou): `Appearance.tab_width`, com `classic` de fábrica (bases de 240 px e 300 px na solta da conversa nova,
+  [ajustadas à faixa](#encaixe-das-abas-no-clássico-30122026)), `auto` (mede o
   conteúdo, com a clássica de máximo) e `custom` (`tab_custom_width`, de 140 a 600 px). No automático, a placa e as
   etiquetas da borda contam na largura (`fit_tab`), senão cobririam a aba vizinha; na janela das filhas, em coluna, a largura continua fixa.
 - **O que não é opção.** A máquina na linha usa sempre nome, ícone e cor da etiqueta de `/api/tags` (era
