@@ -1300,7 +1300,7 @@ impl Hangar {
     }
 
     /// "Abrir sessão": a sessão na máquina `server`, como o clique na lista; a página sai com a troca.
-    fn open_assistant_session_on(&mut self, server: String, name: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_assistant_session_on(&mut self, server: String, name: String, window: &mut Window, cx: &mut Context<Self>) {
         let target = super::sidebar::Target::new(&server, &name);
         if self.target_session(&target).is_some() { self.open_target(&target, window, cx); }
         else if self.is_active_key(&server) { window.push_notification(Notification::warning(tr("search_session_gone").replace("{name}", &name)), cx); }

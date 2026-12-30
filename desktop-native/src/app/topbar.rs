@@ -247,7 +247,10 @@ impl Hangar {
         let focused = self.focused_account().or_else(|| proxy.then(|| ("codex".into(), tr("create_proxy_choose_account"), None)));
         let tabs = appearance::get().navigation.tabs();
         let central_on = self.central_enabled();
-        let assistant_on = self.own_assistant_active() || self.assistant_beta(cx);
+        // Os dois juntos: sem o botão do Assistente do Hangar na barra, a dona dele ainda precisa ser descoberta.
+        let own = self.own_assistant_active();
+        let beta = !(own && self.own_assistant_alone()) && self.assistant_beta(cx);
+        let assistant_on = own || beta;
         let in_call = self.voice.call.is_some();
         let cleaning = cleanup.is_some() || bench.is_some();
         let invites = self.render_company_invites_button(online, cx);
