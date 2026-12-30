@@ -134,6 +134,12 @@ pub struct CommandTree {group:i32}
 impl CommandTree {
     pub fn configure(command:&mut Command)->io::Result<Self> {command.process_group(0);Ok(Self {group:0})}
     pub fn configure_detached(command:&mut Command)->io::Result<Self> {Self::configure(command)}
+    /// Como `configure`, e sem terminal: nem o programa nem o que ele abrir pergunta algo em `/dev/tty`.
+    pub fn configure_without_terminal(command:&mut Command)->io::Result<Self> {
+        // SAFETY: `setsid` é async-signal-safe e não aloca.
+        unsafe {command.pre_exec(||if libc::setsid()<0 {Err(io::Error::last_os_error())} else {Ok(())});}
+        Ok(Self {group:0})
+    }
     pub fn attach(&mut self,child:&Child)->io::Result<()> {
         self.group=child.id().ok_or_else(||io::Error::other("auxiliar sem identidade"))? as i32;Ok(())
     }
@@ -216,6 +222,8 @@ mod windows {
             command.creation_flags(0x00000004 | 0x08000000);
             Self::create(false)
         }
+        /// O `CREATE_NO_WINDOW` do `configure` já deixa o programa sem console da pessoa.
+        pub fn configure_without_terminal(command:&mut Command)->io::Result<Self> {Self::configure(command)}
         pub fn configure_std(command: &mut std::process::Command) -> io::Result<Self> {
             use std::os::windows::process::CommandExt;
             command.creation_flags(0x00000004 | 0x08000000);

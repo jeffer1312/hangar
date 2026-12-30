@@ -9573,6 +9573,7 @@
   "machine_move_detached": "sem branch (HEAD solto)",
   "machine_move_route_lan": "rede local",
   "machine_move_route_saved": "endereço salvo",
+  "machine_move_route_ssh": "por SSH",
   "machine_move_route_connect": "Connect",
   "machine_move_deleted": "Somem desta máquina junto com a pasta: {files}",
   "machine_move_left": "Não vão: {files}",

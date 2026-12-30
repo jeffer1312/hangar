@@ -40,6 +40,7 @@ it('a prévia completa chega como o servidor mandou; tipo errado vira o vazio do
     conversation: { mode: 'native', reason: null }, ignored_deleted: ['.env'], ignored_left: [{ path: 'node_modules', bytes: 420 }],
     warnings: [{ code: 'share_closed', detail: 'convite' }] });
   expect(readMachineMovePreview({ ok: false, refusal: { code: 'merge_in_progress' } }, 'nb').refusal).toEqual({ code: 'merge_in_progress', detail: null });
+  expect(readMachineMovePreview({ route: 'ssh' }, 'nb').route).toBe('ssh');
   expect(readMachineMovePreview({ route: 'pombo', conversation: { mode: 'x' } }, 'nb')).toMatchObject({ route: null, conversation: { mode: null } });
 });
 

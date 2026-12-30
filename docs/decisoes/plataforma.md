@@ -219,10 +219,12 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   mesma conta do pacote. A falha fica na linha até a pessoa escrever na sessão e avisa no celular.
   Arquivo ignorado só vai marcado pela pessoa, e o que pode ter senha começa desmarcado; arquivo novo desmarcado
   fica, e a pasta daqui não é apagada. As do grupo na mesma máquina vão no mesmo pedido, cada uma com a sua mudança.
+  O pacote vai pelo endereço direto, depois por SSH com a chave que já existe, depois pelo Hangar Connect.
   O que a tela decide mora em `packages/core/src/machineMovePlan.ts` e `desktop-native/src/app/machine_move/plan.rs`: mude os dois.
   [Decisão](#continuar-a-sessão-em-outra-máquina-06122026) ·
   [Conversa grande](#conversa-grande-na-mudança-de-máquina-30122026) ·
-  [Grupo e arquivos](#grupo-e-arquivos-escolhidos-na-mudança-de-máquina-30122026).
+  [Grupo e arquivos](#grupo-e-arquivos-escolhidos-na-mudança-de-máquina-30122026) ·
+  [Envio por SSH](#envio-por-ssh-na-mudança-de-máquina-30122026).
 - **Balanceamento: a máquina da sessão nova é escolhida pelo servidor, só com `machine: "auto"`.**
   Passo antes do `decide()` no `POST /api/sessions` (`placement/`), com o `choose` puro no crate
   `hangar-placement`; nunca no `resolve_open()`. A tela pede `/api/placement/suggest` (sem efeito) e
@@ -3503,7 +3505,7 @@ Spec: `docs/specs/2026-12-06-continuar-em-outra-maquina-design.md`.
   `closing_source`, nada revive a sessão em A (`machine_move/guard.rs`); a recuperação roda antes do
   restore; B sem resposta nunca vale como desfeito; depois de `opened` em B só se anda para frente.
 - **Envio.** O pacote vai em fluxo do disco, com prazo pelo tamanho, rede local e endereço salvo antes
-  do Connect.
+  do Connect, com o [SSH](#envio-por-ssh-na-mudança-de-máquina-30122026) entre os dois.
 - **Grupo.** `OutboxItem::Move` aplicado pela dona como o rename; dona antiga recusa já no `checking`;
   ida e volta (A→B→A) resolvida pelo `since` e pelo 409 `group_move_pending`.
 - **Fora da v1.** `.env`, dependências, banco local (os três entraram em
@@ -3573,6 +3575,30 @@ tela só dizia que as mudanças passavam do tamanho.
 - **Uma ida por vez para cada máquina.** Quem volta a trabalhar durante a medida devolve a vez às outras do grupo.
 - **O pacote mora numa pasta fechada (0700)** nas duas máquinas: ele leva `.env` e a conversa.
 - **B antigo** não diz `package.files` na resposta da oferta: `files_room` sai nulo e a tela pede para atualizá-lo.
+
+## Envio por SSH na mudança de máquina (30/12/2026)
+
+Pedido do dono: se ele já entra na outra máquina por SSH, a mudança usa isso sozinha.
+
+- **Ordem.** Endereço salvo que abre, SSH, Hangar Connect. Só o pacote vai por SSH; a oferta, o andamento e o fim seguem o caminho
+  comum, que já respondeu na prévia. Sem SSH, o envio é o de antes.
+- **Nada é perguntado nem aceito de novo.** `BatchMode=yes` e `StrictHostKeyChecking=yes`: sem chave aceita, ou com máquina fora do
+  `known_hosts`, o SSH não serve. O `ssh` é filho do servidor: a chave com senha só vale se o `SSH_AUTH_SOCK` estiver no ambiente dele. A
+  prévia não entra em lugar nenhum, porque o agente de chaves pode pedir um toque: ela olha o `known_hosts` e se a porta abre. Por isso a
+  tela pode dizer "por SSH" e o envio seguir pelo Connect, quando o login falha.
+- **O salto também não pergunta.** O `ssh` do `ProxyJump` não herda as opções: os dois rodam sem terminal, com `SSH_ASKPASS_REQUIRE=never` e
+  sem `DISPLAY`, e o que o `ssh` abriu morre com ele. O texto de erro dele vai no campo `detail` do log, que a telemetria descarta.
+- **Quem é a máquina.** O `Host` do `~/.ssh/config` com o nome dela, o que aponta (`ssh -G`) para o endereço salvo, e o próprio
+  endereço, até três. A conexão só vale depois de `/api/peers/prova` responder com a identidade e a senha certas; antes disso a senha não sai
+  daqui. Máquina salva pelo endereço do Connect fica de fora: a entrada pode ter só a credencial de aparelho.
+- **`ssh -W`, e não `-L`.** Com uma porta local, o `ssh` que caísse deixaria a porta livre para outro programa receber a senha na parte
+  seguinte. No `-W` o pedido vai pelo cano do processo, na mesma conexão que provou quem é, o `ssh` sai sozinho se o servidor morrer e os
+  encaminhamentos do `~/.ssh/config` da pessoa não abrem.
+- **Alvo.** O loopback de lá e, se nada escuta nele, o endereço salvo.
+- **Quando desiste.** Sem nome que leve à máquina, ou com SSH que não serviu, aquele envio para de procurar; o que não serviu fica 60 s sem nova
+  tentativa. Endereço direto que abre é olhado de novo a cada parte, porque
+  pode cair no meio.
+- **Queda no meio.** A parte se repete e o SSH reabre; se não reabrir, o resto vai pelo Connect.
 
 ## Empresa no Hangar Connect (05/12/2026)
 
