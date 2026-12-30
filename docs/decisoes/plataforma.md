@@ -1642,7 +1642,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `OWED_API = 85`). A rodada registra a promessa quando a vê (`kind=owed` no `assistant_pending_track`, com `who` e, se houve,
   `due`); o servidor a guarda como `snoozed` e a abre na virada do dia seguinte ao combinado ou, sem dia, 2 dias depois da
   mensagem, no fuso da máquina. No JSON ela vai com `kind: waiting`: o app anterior lê a lista inteira numa vez e um tipo novo a
-  derrubaria. A cobrança é o `reply_card`, sem botão de grupo; o texto mudado vai no corpo do `/approve` (`text`), num pedido só.
+  derrubaria. A cobrança é o `reply_card`, sem botão de grupo; o texto lido na tela vai no corpo do `/approve` (`text`), num pedido só.
   Enviada ou ignorada pelo dono, a pendência não fecha: volta a `snoozed` por 2 dias. Prazo novo fecha a cobrança do anterior. "Já veio" é o `resolve`. Desligar o interruptor fecha,
   quando venceriam, as que ele ainda não viu (`Owed::held`). A ordem dos grupos e a regra de cada um seguem iguais em `assistant_inbox.rs::slot` e no core.
   [Motivo](#o-que-ficaram-de-entregar-ao-dono-30122026).

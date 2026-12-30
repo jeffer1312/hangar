@@ -88,8 +88,8 @@ export const replyItem = (server: Server, pending: AssistantPending, cardId: str
 });
 /** A cobrança com o texto da tela; `text` nulo: o cartão não tem campo editável e sai como está. */
 const chargeItem = (server: Server, pending: AssistantPending, card: Extract<AssistantCard, { type: 'action' }>, text: string | null): InboxItem => {
-  const changed = text !== null && text !== assistantDraftText(card)?.trim();
-  const send = replyItem(server, pending, card.id, changed ? text : undefined);
+  // Mesmo sem mudança: outro aparelho pode trocar o cartão no prazo do Desfazer, e sai o que ele leu aqui.
+  const send = replyItem(server, pending, card.id, text ?? undefined);
   return {
     ...send,
     run: async () => {

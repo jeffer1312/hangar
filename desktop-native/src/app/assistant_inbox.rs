@@ -50,7 +50,8 @@ enum BatchKind { Answers, Messages, Clear }
 enum Outgoing {
     /// `reply`: a pergunta que estava na tela no clique; trocada no meio, o servidor recusa.
     Answer { text: String, reply: String },
-    /// `text`: a mensagem que o dono mudou; vai no mesmo pedido, porque a saída do app só espera um.
+    /// `text`: a mensagem que o dono leu no campo, mudada ou não: outro aparelho pode ter trocado o cartão no prazo do Desfazer. Vai
+    /// no mesmo pedido, porque a saída do app só espera um.
     Approve { card: String, text: Option<String> },
     Resolve,
 }
@@ -432,9 +433,8 @@ impl Hangar {
             self.assistant.card_errors.insert(error_key(&pending), tr_shared("assistant_owed_moved", &[]));
             return cx.notify();
         }
-        let text = self.assistant.inbox.charges.get(&pending).map(|c| (c.input.read(cx).value().trim().to_owned(), c.text.trim()));
-        if text.as_ref().is_some_and(|(text, _)| text.is_empty()) { return; }
-        let text = text.and_then(|(text, before)| (text != before).then_some(text));
+        let text = self.assistant.inbox.charges.get(&pending).map(|c| c.input.read(cx).value().trim().to_owned());
+        if text.as_ref().is_some_and(String::is_empty) { return; }
         self.queue_inbox(BatchKind::Messages, vec![(pending, Outgoing::Approve { card, text })], cx);
     }
 

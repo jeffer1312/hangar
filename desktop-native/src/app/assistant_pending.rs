@@ -536,7 +536,8 @@ mod tests {
     }
 
     fn owed(id: &str, due: Option<&str>) -> Pending {
-        Pending { owed: Some(Owed { due: due.map(str::to_owned), held: false }), ..pending(id, PendingKind::Waiting, PendingState::Open) }
+        let at = chrono::NaiveDate::from_ymd_opt(2026, 12, 15).unwrap().and_hms_opt(12, 0, 0).unwrap().and_local_timezone(chrono::Local).unwrap();
+        Pending { owed: Some(Owed { due: due.map(str::to_owned), held: false }), at: at.to_rfc3339(), ..pending(id, PendingKind::Waiting, PendingState::Open) }
     }
 
     #[test]

@@ -1439,9 +1439,9 @@ it('Cobrar abre a mensagem num campo, e o texto mudado sai junto da aprovação'
   await until(() => expect(host.textContent).not.toContain('Entrega e1'));
 });
 
-it('a cobrança recusada continua no campo com o texto escrito; sem mudança, sai sem texto', async () => {
+it('a cobrança recusada continua no campo com o texto escrito', async () => {
   routes['POST /api/assistant/cards/k3/approve'] = (init) => {
-    if (init?.body) return json({ detail: { code: 'boom', msg: 'x' } }, 400);
+    if (JSON.parse(String(init?.body)).text === 'Ana, conseguiu ver?') return json({ detail: { code: 'boom', msg: 'x' } }, 400);
     waiting = [];
     return json({ ...reply, state: 'sent' });
   };
@@ -1458,7 +1458,7 @@ it('a cobrança recusada continua no campo com o texto escrito; sem mudança, sa
   await writeCharge('Opa Ana');
   await tap(inSheet(`${m.assistant_inbox_send_one()} Entrega e1`));
   await pass(5000);
-  await until(() => expect(cardPosts()).toEqual([['approve', { text: 'Ana, conseguiu ver?' }], ['approve', null]]));
+  await until(() => expect(cardPosts()).toEqual([['approve', { text: 'Ana, conseguiu ver?' }], ['approve', { text: 'Opa Ana' }]]));
 });
 
 it('a cobrança que trocou enquanto o dono escrevia não sai no primeiro toque', async () => {
@@ -1475,7 +1475,7 @@ it('a cobrança que trocou enquanto o dono escrevia não sai no primeiro toque',
   expect(cardPosts()).toEqual([]);
   await tap(inSheet(`${m.assistant_inbox_send_one()} Entrega e1`));
   await pass(5000);
-  await until(() => expect(cardPosts()).toEqual([['approve', null]]));
+  await until(() => expect(cardPosts()).toEqual([['approve', { text: 'Opa Ana' }]]));
 });
 
 it('"Já veio" resolve a entrega, com Desfazer', async () => {

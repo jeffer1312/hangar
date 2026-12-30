@@ -647,6 +647,9 @@ fn owed_waits_for_the_agreed_day_and_opens_when_it_passes() {
     let (free, _) = store.track_pending(owed("owed:b", told, None), now).unwrap();
     assert_eq!(free.snooze_until.as_deref(), Some("2026-12-18T03:00:00Z"), "sem dia combinado, dois dias depois da promessa");
     assert_eq!(store.open_pendings(at("2026-12-18T03:00:00Z")).unwrap().len(), 2);
+    let santiago = Promise::new(Some("2027-09-04"), told, &chrono_tz::America::Santiago).unwrap();
+    let (skipped, _) = store.track_pending(Track { owed: Some(santiago), ..track("owed:s", told) }, now).unwrap();
+    assert_eq!(skipped.snooze_until.as_deref(), Some("2027-09-05T04:00:00Z"), "a meia-noite que o horário de verão pula vira a 1h local");
     let (late, _) = store.track_pending(owed("owed:c", told, Some("2026-12-16")), at("2026-12-20T12:00:00Z")).unwrap();
     assert_eq!(late.state, PendingState::Open, "vista já vencida abre na hora");
 }
@@ -700,6 +703,12 @@ fn owed_unsent_charge_dies_with_the_old_day_and_waits_when_ignored() {
     assert_eq!(read(&id, now).state, PendingState::Open, "o Desfazer a devolve");
     store.dismiss_card(&card, DismissReason::Later, Some("d2"), now).unwrap();
     assert_eq!(read(&id, at("2026-12-20T12:00:00Z")).state, PendingState::Open, "nada chegou em 2 dias");
+
+    let (later, ignored) = charge("owed:f");
+    store.dismiss_card(&ignored, DismissReason::Later, Some("d3"), now).unwrap();
+    store.snooze_pending(&later, at("2026-12-25T12:00:00Z"), now).unwrap();
+    store.restore_card(&ignored, "d3", now).unwrap();
+    assert_eq!(read(&later, now).snooze_until.as_deref(), Some("2026-12-25T12:00:00Z"), "o Desfazer não apaga o adiamento feito depois");
 }
 
 #[test]

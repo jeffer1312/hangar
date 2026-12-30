@@ -86,8 +86,10 @@ impl Promise {
             .checked_add_signed(Duration::days(wait))
             .and_then(|day| day.and_hms_opt(0, 0, 0))
             .ok_or_else(|| Error::invalid("`due` está fora do calendário."))?;
-        // A meia-noite que não existe no fuso (mudança de horário) vira a mesma hora em UTC.
-        let opens = opens.and_local_timezone(*zone).earliest().map_or_else(|| opens.and_utc(), |at| at.with_timezone(&Utc));
+        // A meia-noite pode não existir no fuso (mudança de horário): vale o primeiro instante que existe depois dela.
+        let opens = (0..=96)
+            .find_map(|quarter| (opens + Duration::minutes(15 * quarter)).and_local_timezone(*zone).earliest())
+            .map_or_else(|| opens.and_utc(), |at| at.with_timezone(&Utc));
         Ok(Self { due, opens })
     }
 
@@ -347,6 +349,9 @@ impl Store {
             if let Some(owed) = &mut pending.owed {
                 owed.held = false;
             }
+            // O adiamento de agora vence o Ignorar da cobrança: o Desfazer dele não o apaga.
+            pending.resolved_by_card = None;
+            pending.resolved_from = None;
             pending.updated_at = stamp(now);
             Ok(())
         })
