@@ -116,7 +116,7 @@ fn cfg(value: &Value) -> Option<PeerCfg> {
     let entry = value.as_object()?;
     let field = |k: &str| entry.get(k).and_then(Value::as_str).filter(|v| !v.is_empty());
     let connect = match (field("connect_url"), field("connect_token")) {
-        (Some(url), Some(token)) if !crate::is_device_entry(value) =>
+        (Some(url), Some(token)) =>
             Some(ConnectRoute { url: url.trim_end_matches('/').to_owned(), token: token.to_owned() }),
         _ => None,
     };
@@ -906,6 +906,13 @@ mod connect_route_tests {
         let refused = Failed::refused(reqwest::StatusCode::NOT_FOUND, b"{}", true);
         let _ = client.after("lab", Route::Saved, "dono", true, false, Err::<(), _>(refused)).await;
         assert_eq!(client.attempts("lab", &cfg, true)[0].0, Route::Saved, "o salvo respondeu");
+    }
+
+    #[test]
+    fn an_entry_written_by_a_device_also_uses_its_connect_route() {
+        let entry = serde_json::json!({"base_url": "http://192.168.0.7:8765", "token": "dono", "connect": true,
+            "connect_url": "https://lab.acme.hangar.dev.br", "connect_token": "aparelho", "connect_device": "abc"});
+        assert_eq!(cfg(&entry).unwrap().connect.unwrap().url, "https://lab.acme.hangar.dev.br");
     }
 
     /// Porta que aceita e nunca fala TLS: para o cliente é o mesmo que o endereço de outra rede, que não recusa nem responde.
