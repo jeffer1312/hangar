@@ -151,8 +151,8 @@ pub trait Source: Send + Sync {
     fn wait_turn<'a>(&'a self, rec: &'a Outgoing) -> BoxFuture<'a, Result<bool, String>>;
     /// Passa a mudança de "esperando" a "em curso": dali o cancelamento não vale. `false`: cancelada antes.
     fn begin(&self, rec: &Outgoing) -> bool;
-    /// O git de agora cabe em B? Antes de parar a sessão: o que não cabe recusa com ela aberta.
-    fn fits<'a>(&'a self, rec: &'a Outgoing) -> BoxFuture<'a, Result<(), StepFailed>>;
+    /// O tamanho do pacote do git de agora, montado em `dir` e apagado.
+    fn measure<'a>(&'a self, rec: &'a Outgoing, dir: &'a Path) -> BoxFuture<'a, Result<u64, StepFailed>>;
     fn park<'a>(&'a self, rec: &'a Outgoing) -> BoxFuture<'a, Result<Parked, ParkFailed>>;
     fn pack<'a>(&'a self, rec: &'a Outgoing, dir: &'a Path) -> BoxFuture<'a, Result<Package, StepFailed>>;
     fn reopen<'a>(&'a self, rec: &'a Outgoing) -> BoxFuture<'a, Result<(), StepFailed>>;
@@ -516,7 +516,13 @@ pub async fn drive_once(home: &Path, id: &str, src: &dyn Source, dst: &dyn Targe
     };
     use OutgoingPhase::*;
     if rec.record.phase == WaitingIdle {
-        let waited = match src.wait_turn(&rec).await {
+        let (mut waited, mut measured) = (src.wait_turn(&rec).await, Ok(0));
+        if matches!(waited, Ok(true)) {
+            // Medir demora: ainda dá para cancelar, e o agente pode ter voltado a trabalhar no meio.
+            measured = src.measure(&rec, &crate::cache_dir(home).join(id)).await;
+            waited = src.wait_turn(&rec).await;
+        }
+        let waited = match waited {
             // O cancelamento que chegou depois do fim do turno ainda vale; depois de `begin`, não.
             Ok(true) if !src.begin(&rec) => Ok(false),
             other => other,
@@ -534,7 +540,10 @@ pub async fn drive_once(home: &Path, id: &str, src: &dyn Source, dst: &dyn Targe
             step(home, &mut rec, Failed);
             return finish(home, &rec, src);
         }
-        if let Err(error) = src.fits(&rec).await {
+        // O que não cabe lá recusa com a sessão ainda aberta.
+        let fits = measured.and_then(|bytes| crate::intake::git_refusal(rec.intake.as_ref(), bytes)
+            .map_or(Ok(()), |(code, msg)| Err(StepFailed { code: code.into(), msg: msg.into() })));
+        if let Err(error) = fits {
             fail(&mut rec, "waiting_idle", &error.code, error.msg);
             abort_quietly(dst, &mut rec).await;
             step(home, &mut rec, Failed);
@@ -595,6 +604,13 @@ pub async fn drive_once(home: &Path, id: &str, src: &dyn Source, dst: &dyn Targe
 /// O que a recuperação deixa para depois: falar com B não segura a subida.
 pub enum Later { Abort(Outgoing), Ask(String), Close(String) }
 
+/// O servidor que caiu montando o pacote deixa no repositório uma ref sem os objetos dela, e o `git gc` falha.
+fn forget_export(rec: &Outgoing) {
+    if let Err(error) = crate::git::forget_export(Path::new(&rec.origin.git_cwd), &rec.record.id) {
+        tracing::warn!(id = %rec.record.id, code = error.code, "a ref do pacote interrompido não saiu do repositório");
+    }
+}
+
 /// Subida do servidor, antes do restore: a parte daqui da tabela da spec. A sessão que nunca chegou a B
 /// (o `open` só sai com `opening` gravado) reabre já, e o `abort` a B vai para depois; `opening` e
 /// `closing_source` seguem presas pela trava até B responder.
@@ -625,12 +641,14 @@ pub async fn recover_here(home: &Path, src: &dyn Source, records: Vec<Result<Out
                 }
             }
             Recovery::Cancel => {
+                forget_export(&rec);
                 let end = if rec.record.phase == OutgoingPhase::Checking { OutgoingPhase::Failed } else { OutgoingPhase::RolledBack };
                 step(home, &mut rec, end);
                 finish(home, &rec, src);
                 later.push(Later::Abort(rec));
             }
             Recovery::ReopenHere | Recovery::AbortThenReopen => {
+                forget_export(&rec);
                 restore(home, &mut rec, src).await;
                 later.push(Later::Abort(rec));
             }
@@ -654,6 +672,8 @@ async fn recover_one(home: &Path, src: &dyn Source, dst: &dyn Target, item: Late
         Later::Abort(mut rec) => {
             // Sem `open` enviado, B não abre: só a reserva do nome lá fica até vencer.
             let aborted = abort_checked(dst, &rec).await;
+            // Relido: a pessoa pode ter escrito na sessão enquanto B respondia.
+            if let Ok(Some(now)) = load(home, &id) { rec = now; }
             if aborted == Aborted::Busy { tracing::error!(id, "a outra máquina diz abrir uma mudança que nunca recebeu o open"); }
             let pending = aborted == Aborted::Unknown;
             if rec.abort_pending != pending {
@@ -764,6 +784,8 @@ pub async fn reserve(home: &Path, rec: &mut Outgoing, dst: &dyn Target) -> Resul
         Ok(answer) => { rec.intake = Intake::of(&answer); Ok(answer) }
         Err(error) => {
             fail(rec, "checking", &remote_code(&error), remote_text(&error));
+            // Quem pediu recebe a recusa na resposta.
+            rec.failure_seen = true;
             step(home, rec, OutgoingPhase::Failed);
             // Sem resposta, B pode ter gravado a oferta: sem o `abort`, o nome lá fica reservado por uma hora.
             if matches!(error, Remote::Unreachable(_)) { withdraw(home, dst, rec).await; }

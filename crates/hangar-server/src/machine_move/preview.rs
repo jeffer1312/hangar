@@ -120,19 +120,6 @@ fn measure(path: &Path) -> (u64, bool) {
 /// `ignored`: caminho, tamanho e se não se refaz lá. Só a pasta que fica aqui (`sized`) é medida por dentro.
 struct Numbers { local_commits: u64, changed: usize, staged: usize, untracked: usize, ignored: Vec<(String, u64, bool)>, bytes: Result<u64, OpenError> }
 
-/// O tamanho de verdade é o do bundle (a estimativa pelos objetos soltos não conta a compressão do pacote, e o
-/// teto recusa por ele): montado numa pasta à parte e apagado. A máquina antiga recusa o teto dela na oferta.
-pub(super) fn git_bytes(home: &Path, dir: &Path) -> Result<u64, OpenError> {
-    // Id próprio: a ref do pacote é do repositório, e outra worktree dele pode montar a dela ao mesmo tempo.
-    let id = format!("preview-{}", hangar_core::ids::random_hex(8));
-    let scratch = super::cache_dir(home).join(&id);
-    let bytes = git::export_unchecked(dir, &id, &scratch, intake::MAX_WHOLE_BYTES)
-        .map(|export| export.manifest.bytes)
-        .map_err(|e| OpenError::new(409, e.code, e.detail).with_params(json!({"largest": e.largest})));
-    let _ = std::fs::remove_dir_all(&scratch);
-    bytes
-}
-
 /// Depois do `check` que já passou.
 fn numbers(home: &Path, git_cwd: &str, sized: bool) -> Numbers {
     let dir = Path::new(git_cwd);
@@ -143,7 +130,15 @@ fn numbers(home: &Path, git_cwd: &str, sized: bool) -> Numbers {
             let (bytes, keep) = if sized { measure(&dir.join(p)) } else { (0, irreplaceable(p)) };
             (p.to_owned(), bytes, keep)
         }).collect();
-    let bytes = git_bytes(home, dir);
+    // O tamanho de verdade é o do bundle (a estimativa pelos objetos soltos não conta a compressão do pacote, e o
+    // teto recusa por ele): montado numa pasta à parte e apagado. A máquina antiga recusa o teto dela na oferta.
+    // Id próprio: a ref do pacote é do repositório, e outra worktree dele pode montar a dela ao mesmo tempo.
+    let id = format!("preview-{}", hangar_core::ids::random_hex(8));
+    let scratch = super::cache_dir(home).join(&id);
+    let bytes = git::export_unchecked(dir, &id, &scratch, intake::MAX_WHOLE_BYTES)
+        .map(|export| export.manifest.bytes)
+        .map_err(|e| OpenError::new(409, e.code, e.detail).with_params(json!({"largest": e.largest})));
+    let _ = std::fs::remove_dir_all(&scratch);
     Numbers { local_commits, changed: count(&["diff", "--name-only", "-z"]), staged: count(&["diff", "--cached", "--name-only", "-z"]),
         untracked: count(&["ls-files", "--others", "--exclude-standard", "-z"]), ignored, bytes }
 }

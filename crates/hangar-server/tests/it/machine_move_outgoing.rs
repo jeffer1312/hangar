@@ -97,12 +97,12 @@ impl Target for FakeB {
 }
 
 /// `window`: a partir da segunda leitura, a fila traz uma linha que chegou depois da primeira.
-struct FakeA { home: PathBuf, fits: bool, reopens: bool, park: Option<Stopped>, waits: Result<bool, String>, begins: bool, calls: Mutex<Vec<String>>,
+struct FakeA { home: PathBuf, git: u64, reopens: bool, park: Option<Stopped>, waits: Result<bool, String>, begins: bool, calls: Mutex<Vec<String>>,
     blocked_while_closing: Mutex<Option<bool>>, window: bool, late_reads: AtomicUsize, moved_at_read: Mutex<Option<bool>> }
 
 impl FakeA {
     fn new(home: &Path) -> Self {
-        Self { home: home.to_owned(), fits: true, reopens: true, park: None, waits: Ok(true), begins: true, calls: Mutex::default(), blocked_while_closing: Mutex::default(),
+        Self { home: home.to_owned(), git: 1, reopens: true, park: None, waits: Ok(true), begins: true, calls: Mutex::default(), blocked_while_closing: Mutex::default(),
             window: false, late_reads: AtomicUsize::new(0), moved_at_read: Mutex::default() }
     }
     fn count(&self, what: &str) -> usize { self.calls.lock().unwrap().iter().filter(|c| *c == what).count() }
@@ -114,8 +114,9 @@ impl Source for FakeA {
         Box::pin(async move { self.waits.clone() })
     }
     fn begin(&self, _rec: &Outgoing) -> bool { self.begins }
-    fn fits<'a>(&'a self, _rec: &'a Outgoing) -> BoxFuture<'a, Result<(), StepFailed>> {
-        Box::pin(async { if self.fits { Ok(()) } else { Err(StepFailed { code: "machine_move_no_space".into(), msg: "não cabe".into() }) } })
+    fn measure<'a>(&'a self, _rec: &'a Outgoing, _dir: &'a Path) -> BoxFuture<'a, Result<u64, StepFailed>> {
+        self.calls.lock().unwrap().push("measure".into());
+        Box::pin(async { Ok(self.git) })
     }
     fn park<'a>(&'a self, _rec: &'a Outgoing) -> BoxFuture<'a, Result<Parked, ParkFailed>> {
         self.calls.lock().unwrap().push("park".into());
@@ -229,11 +230,11 @@ async fn an_abort_the_other_machine_did_not_hear_is_sent_again() {
 #[tokio::test(start_paused = true)]
 async fn changes_that_no_longer_fit_there_refuse_before_the_session_stops() {
     let home = home();
-    let (mut a, b) = (FakeA::new(home.path()), FakeB::new());
-    a.fits = false;
+    let (mut a, mut b) = (FakeA::new(home.path()), FakeB::new());
+    (a.git, b.package) = (100, json!({"part_bytes": 1024, "max_bytes": 4096, "free_bytes": 10}));
     let done = run(home.path(), OutgoingPhase::WaitingIdle, &a, &b).await;
     assert_eq!((done.record.phase, done.record.error.as_ref().map(|e| e.code.as_str())), (OutgoingPhase::Failed, Some("machine_move_no_space")));
-    assert_eq!((a.count("park"), a.count("reopen")), (0, 0));
+    assert_eq!(*a.calls.lock().unwrap(), ["wait", "measure", "wait"], "medida antes de parar, com o turno conferido de novo");
     assert!(b.called("/abort"), "a reserva do nome em B sai");
 }
 
@@ -250,6 +251,7 @@ async fn an_unanswered_abort_is_taken_up_again_after_a_restart() {
     b.aborts = Aborts::Undone;
     assert!(recover(home.path(), &a, &b).await.is_empty());
     assert!(!load(home.path(), "m1").unwrap().unwrap().abort_pending);
+    assert_eq!(a.count("show failure"), 0, "quem pediu já recebeu a recusa na resposta");
 }
 
 /// A falha volta à linha depois da subida até a pessoa a ver; a volta pedida que não reabriu também é falha.

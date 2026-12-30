@@ -372,13 +372,16 @@ impl Source for ServerSource {
         })
     }
 
-    fn fits<'a>(&'a self, rec: &'a Outgoing) -> BoxFuture<'a, Result<(), StepFailed>> {
+    fn measure<'a>(&'a self, rec: &'a Outgoing, dir: &'a Path) -> BoxFuture<'a, Result<u64, StepFailed>> {
+        use hangar_machine_move::{git, intake};
         Box::pin(async move {
-            let (home, dir, takes) = (self.home(), PathBuf::from(&rec.origin.git_cwd), rec.intake.clone());
-            let bytes = tokio::task::spawn_blocking(move || super::preview::git_bytes(&home, &dir)).await
-                .map_err(|_| step_failed("machine_move_task_failed", "as mudanças não foram medidas"))?
-                .map_err(|e| step_failed(e.code.unwrap_or("machine_move_failed"), e.msg))?;
-            hangar_machine_move::intake::git_refusal(takes.as_ref(), bytes).map_or(Ok(()), |(code, msg)| Err(step_failed(code, msg)))
+            let (cwd, id, dir, ceiling) = (PathBuf::from(&rec.origin.git_cwd), rec.record.id.clone(), dir.to_owned(), intake::git_ceiling(rec.intake.as_ref()));
+            tokio::task::spawn_blocking(move || {
+                let bytes = git::export(&cwd, &id, &dir, ceiling).map(|export| export.manifest.bytes);
+                let _ = std::fs::remove_dir_all(&dir);
+                bytes
+            }).await.map_err(|_| step_failed("machine_move_task_failed", "as mudanças não foram medidas"))?
+                .map_err(|e| step_failed(e.code, e.detail))
         })
     }
 
@@ -506,6 +509,7 @@ async fn start(st: &Arc<AppState>, name: &str, machine: &str, agent: bool) -> Re
     forget_failure(st, name);
     let Some(generation) = runtime.hold_handoff(name, handoff_view(&rec, OutgoingPhase::WaitingIdle)) else {
         fail(&mut rec, "checking", "session_transfer_busy", "outra troca já segura esta sessão");
+        rec.failure_seen = true;
         step(&home, &mut rec, OutgoingPhase::Failed);
         withdraw(&home, &dst, &mut rec).await;
         again(&rec);
@@ -514,6 +518,7 @@ async fn start(st: &Arc<AppState>, name: &str, machine: &str, agent: bool) -> Re
     if !step(&home, &mut rec, OutgoingPhase::WaitingIdle) {
         runtime.release_handoff(name, generation, true);
         fail(&mut rec, "checking", "machine_move_record_io", "o registro da mudança não foi gravado");
+        rec.failure_seen = true;
         step(&home, &mut rec, OutgoingPhase::Failed);
         withdraw(&home, &dst, &mut rec).await;
         again(&rec);

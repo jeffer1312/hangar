@@ -3524,7 +3524,8 @@ media o git, e a falha sumiu da tela em 30 segundos.
   pacote, para uma não prometer o que o outro não faz. Resumo quando passa do teto (`too_big`), quando B é
   antigo (`peer_outdated`) ou quando não cabe no disco de lá (`no_space`): 2 vezes a conversa, porque o
   pacote pode não encolher e fica junto do conteúdo aberto, mais 4 vezes o git, que já vem comprimido e lá vira
-  pacote, objetos e pasta. O git que sozinho não cabe recusa na prévia e, medido de novo, antes de parar a sessão. Branch,
+  pacote, objetos e pasta. O git que sozinho não cabe recusa na prévia e, medido de novo com a mudança ainda
+  cancelável, antes de parar a sessão; o turno é conferido outra vez depois da medida, que demora. Branch,
   commits e mudanças vão do mesmo jeito. No resumo a conversa inteira fica no Arquivo de A, porque só existe lá.
 - **O resumo lê a conversa uma linha por vez** (`text_history`) e guarda só o texto das mensagens: é justo na conversa
   grande que ele entra, e a leitura inteira multiplicava o tamanho dela na memória do servidor.
