@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use hangar_session_open_policy::OpenError;
 
 pub mod archive;
+pub mod extra;
 pub mod git;
 pub mod guard;
 pub mod incoming;

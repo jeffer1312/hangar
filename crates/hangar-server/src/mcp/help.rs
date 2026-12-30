@@ -248,7 +248,7 @@ Falta de tool não quer dizer que o Hangar não faz: o app chama rotas do servid
 - **Conta:** `GET …/conta` lista os destinos; `POST …/conta` `{"config_dir":"…"}` (Claude) ou `{"engine_account":"…"}` (motor).
 - **Terminal ou sem terminal:** `POST …/modo-execucao` `{"terminal":true}`. Recarregar: `POST …/recarregar`.
 - **Retomar e reabrir:** `POST …/resume` (`{"session_id":"<uuid>"}` opcional) retoma a conversa da sessão; sessão derrubada (estado `dead` em `sessions`): `POST …/reopen` (`?continue=1` segue o turno) ou `POST …/dismiss` para tirá-la da lista; com `lifecycle_id` na linha (queda do psmux no Windows), passe `?lifecycle_id=<valor>` nas duas (`&continue=1` junto para seguir o turno). Conversa arquivada: `new_session` com `resume`.
-- **Mover outra sessão de máquina:** `GET …/move/preview?machine=<id>`, depois `POST …/move` `{"machine":"<id>"}` com o mesmo destino. A própria: `continue_on_machine`.
+- **Mover outra sessão de máquina:** `GET …/move/preview?machine=<id>`, depois `POST …/move` `{"machine":"<id>"}` com o mesmo destino. Opcionais: `files` (itens de `ignored` da prévia que também vão; o que pode ter senha só com o sim do usuário), `leave` (itens de `fresh` que ficam aqui) e `also` `[{"name":"<outra do grupo>"}]`. A própria: `continue_on_machine`.
 - **Ocultar da lista (segue rodando):** `PUT …/hidden`; mostrar de novo: `DELETE …/hidden`.
 - **Encadear:** quando `<nome>` terminar o turno, `text` vai para `target`: `PUT …/then` `{"target":"<outra>","text":"…"}`; `DELETE …/then` desfaz.
 - **Têm tool:** renomear (`session_rename`), descrição (`session_description`), ligar filha já aberta (`pair` com `link: true`), fechar (`close_session`)."#,

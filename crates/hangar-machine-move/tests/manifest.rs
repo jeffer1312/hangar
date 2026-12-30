@@ -10,10 +10,11 @@ fn sample(conversation: Conversation) -> Manifest {
         },
         git: hangar_machine_move::git::GitManifest {
             id: "mv1".into(), branch: Some("feat".into()), tip: "a".repeat(40), index: "b".repeat(40),
-            worktree: "c".repeat(40), origin: "https://host/r.git".into(), bundle_sha256: "d".repeat(64), bytes: 10,
+            worktree: "c".repeat(40), origin: "https://host/r.git".into(), bundle_sha256: "d".repeat(64), bytes: 10, state: None,
         },
         conversation,
         queue: vec![serde_json::json!({"id": "q1", "text": "next"})],
+        files: Vec::new(),
         source: SourceManifest { machine: "a".into(), os: "linux".into(), cwd: "/src/work".into() },
     }
 }

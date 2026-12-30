@@ -297,7 +297,7 @@ dim_enum!(
 /// Etapa em que a mudança falhou: as fases de A e as etapas de B que voltam no erro dele.
 pub const MOVE_STAGES: &[&str] = &[
     "checking", "waiting_idle", "parked", "packed", "sent", "opening", "restoring", "recovery", "target",
-    "package", "clone", "name", "git", "resolve", "conversation", "open", "envelope", "queue",
+    "package", "clone", "name", "git", "files", "resolve", "conversation", "open", "envelope", "queue",
 ];
 /// Como a conversa foi: inteira (`native`) ou só o resumo (`summary`).
 pub const MOVE_CONVERSATIONS: &[&str] = &["native", "summary"];

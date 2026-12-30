@@ -96,6 +96,12 @@ pub struct Outgoing {
     /// A pessoa já escreveu na sessão depois da falha: ela não volta à linha na próxima subida.
     #[serde(default)]
     pub failure_seen: bool,
+    /// Os itens ignorados pelo git que a pessoa escolheu mandar.
+    #[serde(default)]
+    pub files: Vec<String>,
+    /// Os arquivos novos, sem commit, que ela deixou aqui: a pasta daqui fica com eles.
+    #[serde(default)]
+    pub leave: Vec<String>,
 }
 
 /// Quanto a falha fica na linha se ninguém escrever na sessão: quem pediu pode estar longe da tela.
@@ -118,7 +124,7 @@ impl Outgoing {
     pub fn new(id: &str, session: &str, target: &str, origin: Origin, cwd_there: &str, now: f64) -> Self {
         Self { record: OutgoingRecord::new(id, session, target, now), origin, cwd_there: cwd_there.into(), parked: None,
             package: None, target: None, detail: None, uncertain: false, left: Vec::new(), offer: None, intake: None, late: None, forwarded: 0,
-            queue_closed: false, name_reused: false, source_closed: false, abort_pending: false, failure_seen: false }
+            queue_closed: false, name_reused: false, source_closed: false, abort_pending: false, failure_seen: false, files: Vec::new(), leave: Vec::new() }
     }
 }
 
@@ -145,14 +151,23 @@ pub struct ParkFailed { pub stopped: Stopped, pub code: String, pub msg: String 
 #[derive(Clone, Debug)]
 pub struct StepFailed { pub code: String, pub msg: String }
 
+/// O que vai no pacote além da conversa, medido antes de parar a sessão.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Measured {
+    pub git: u64,
+    pub files: u64,
+    /// `GitManifest::state` de agora.
+    pub state: Option<String>,
+}
+
 /// Os efeitos em A.
 pub trait Source: Send + Sync {
     /// `Ok(false)`: cancelada enquanto esperava.
     fn wait_turn<'a>(&'a self, rec: &'a Outgoing) -> BoxFuture<'a, Result<bool, String>>;
     /// Passa a mudança de "esperando" a "em curso": dali o cancelamento não vale. `false`: cancelada antes.
     fn begin(&self, rec: &Outgoing) -> bool;
-    /// O tamanho do pacote do git de agora, montado em `dir` e apagado.
-    fn measure<'a>(&'a self, rec: &'a Outgoing, dir: &'a Path) -> BoxFuture<'a, Result<u64, StepFailed>>;
+    /// O pacote do git de agora, montado em `dir` e apagado, e os arquivos escolhidos.
+    fn measure<'a>(&'a self, rec: &'a Outgoing, dir: &'a Path) -> BoxFuture<'a, Result<Measured, StepFailed>>;
     fn park<'a>(&'a self, rec: &'a Outgoing) -> BoxFuture<'a, Result<Parked, ParkFailed>>;
     fn pack<'a>(&'a self, rec: &'a Outgoing, dir: &'a Path) -> BoxFuture<'a, Result<Package, StepFailed>>;
     fn reopen<'a>(&'a self, rec: &'a Outgoing) -> BoxFuture<'a, Result<(), StepFailed>>;
@@ -247,6 +262,11 @@ pub fn incoming(id: &str, action: &str) -> String {
     if action.is_empty() { format!("/api/machine-moves/incoming/{id}") } else { format!("/api/machine-moves/incoming/{id}/{action}") }
 }
 
+/// A rota da oferta. O estado da pasta vai na consulta, que a versão anterior ignora; o corpo dela recusa campo novo.
+pub fn offer_path(state: Option<&str>) -> String {
+    state.map_or_else(|| "/api/machine-moves/incoming".into(), |state| format!("/api/machine-moves/incoming?state={state}"))
+}
+
 /// B desfez ou nunca soube da mudança.
 async fn abort(dst: &dyn Target, machine: &str, id: &str) -> Result<(), Remote> {
     match dst.call(machine, "POST", incoming(id, "abort"), None).await {
@@ -268,9 +288,10 @@ async fn abort_checked(dst: &dyn Target, rec: &Outgoing) -> Aborted {
 }
 
 /// A oferta vence em 1 h e a espera do turno vai a 2 h: repetida antes de parar, ela renova a reserva do nome.
-async fn renew(dst: &dyn Target, rec: &mut Outgoing) -> Result<(), Remote> {
+/// `state`: o da pasta de agora, para B dizer se a outra sessão dela já chegou lá.
+async fn renew(dst: &dyn Target, rec: &mut Outgoing, state: Option<&str>) -> Result<(), Remote> {
     let Some(offer) = rec.offer.clone() else { return Ok(()) };
-    let view = dst.call(&rec.record.target, "POST", "/api/machine-moves/incoming".into(), Some(offer)).await?;
+    let view = dst.call(&rec.record.target, "POST", offer_path(state), Some(offer)).await?;
     if !matches!(view["phase"].as_str(), None | Some("offered" | "received")) {
         return Err(Remote::Refused { status: 409, code: Some("machine_move_offer_lost".into()), detail: "a outra máquina já não guarda a oferta".into() });
     }
@@ -506,6 +527,55 @@ fn pending(rec: &Outgoing) -> bool {
     (rec.uncertain && rec.record.phase == OutgoingPhase::Opening) || rec.record.phase == OutgoingPhase::ClosingSource
 }
 
+/// As mudanças que já passaram pelo fim do turno e esperam a vez.
+static RESTING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+struct Resting(String);
+
+impl Resting {
+    fn note(home: &Path, id: &str) -> Self {
+        let key = running_key(home, id);
+        RESTING.lock().unwrap_or_else(PoisonError::into_inner).insert(key.clone());
+        Self(key)
+    }
+}
+
+impl Drop for Resting {
+    fn drop(&mut self) { RESTING.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.0); }
+}
+
+/// Outra sessão da mesma pasta, também de mudança para lá, segue no turno e pode mexer nos arquivos: a primeira só sai
+/// quando as duas pararam, para a pasta chegar igual nas duas idas.
+fn folder_busy(home: &Path, rec: &Outgoing) -> bool {
+    let waiting: Vec<String> = store(home).list::<Outgoing>().unwrap_or_default().into_iter().flatten()
+        .filter(|other| other.record.phase == OutgoingPhase::WaitingIdle && other.record.id != rec.record.id
+            && other.record.target == rec.record.target && other.origin.git_cwd == rec.origin.git_cwd)
+        .map(|other| running_key(home, &other.record.id)).collect();
+    let resting = RESTING.lock().unwrap_or_else(PoisonError::into_inner);
+    waiting.iter().any(|key| !resting.contains(key))
+}
+
+type Lane = std::sync::Arc<tokio::sync::Mutex<()>>;
+
+/// Uma ida por vez para cada máquina: o grupo inteiro não disputa a rede nem o disco, e quem espera segue aberto.
+fn lane(home: &Path, target: &str) -> Lane {
+    static LANES: Mutex<std::collections::BTreeMap<String, Lane>> = Mutex::new(std::collections::BTreeMap::new());
+    LANES.lock().unwrap_or_else(PoisonError::into_inner).entry(running_key(home, target)).or_default().clone()
+}
+
+/// Espera o fim do turno e a vez; o cancelamento vale o tempo todo. A vaga volta quando a ida termina.
+async fn wait_lane(home: &Path, rec: &Outgoing, src: &dyn Source, timing: &Timing) -> (Result<bool, String>, Option<tokio::sync::OwnedMutexGuard<()>>) {
+    let mut waited = src.wait_turn(rec).await;
+    let _resting = matches!(waited, Ok(true)).then(|| Resting::note(home, &rec.record.id));
+    let lane = lane(home, &rec.record.target);
+    while matches!(waited, Ok(true)) {
+        if !folder_busy(home, rec) && let Ok(held) = lane.clone().try_lock_owned() { return (waited, Some(held)); }
+        tokio::time::sleep(timing.poll).await;
+        waited = src.wait_turn(rec).await;
+    }
+    (waited, None)
+}
+
 /// Anda a mudança da fase gravada até o fim, ou até B ficar mudo no `opening`.
 pub async fn drive_once(home: &Path, id: &str, src: &dyn Source, dst: &dyn Target, timing: &Timing) {
     let Some(_running) = Running::claim(home, id) else { return };
@@ -515,8 +585,12 @@ pub async fn drive_once(home: &Path, id: &str, src: &dyn Source, dst: &dyn Targe
         Err(error) => return tracing::error!(id, kind = error.code(), "registro da mudança de máquina ilegível"),
     };
     use OutgoingPhase::*;
+    // Segurada até o fim desta ida, com falha ou sem.
+    let _lane;
     if rec.record.phase == WaitingIdle {
-        let (mut waited, mut measured) = (src.wait_turn(&rec).await, Ok(0));
+        let (mut waited, held) = wait_lane(home, &rec, src, timing).await;
+        _lane = held;
+        let mut measured = Ok(Measured::default());
         if matches!(waited, Ok(true)) {
             // Medir demora: ainda dá para cancelar, e o agente pode ter voltado a trabalhar no meio.
             measured = src.measure(&rec, &crate::cache_dir(home).join(id)).await;
@@ -534,14 +608,14 @@ pub async fn drive_once(home: &Path, id: &str, src: &dyn Source, dst: &dyn Targe
             step(home, &mut rec, next);
             return finish(home, &rec, src);
         }
-        if let Err(error) = renew(dst, &mut rec).await {
+        if let Err(error) = renew(dst, &mut rec, measured.as_ref().ok().and_then(|now| now.state.as_deref())).await {
             fail(&mut rec, "waiting_idle", &remote_code(&error), remote_text(&error));
             abort_quietly(dst, &mut rec).await;
             step(home, &mut rec, Failed);
             return finish(home, &rec, src);
         }
         // O que não cabe lá recusa com a sessão ainda aberta.
-        let fits = measured.and_then(|bytes| crate::intake::git_refusal(rec.intake.as_ref(), bytes)
+        let fits = measured.and_then(|now| crate::intake::git_refusal(rec.intake.as_ref(), now.git, now.files)
             .map_or(Ok(()), |(code, msg)| Err(StepFailed { code: code.into(), msg: msg.into() })));
         if let Err(error) = fits {
             fail(&mut rec, "waiting_idle", &error.code, error.msg);
@@ -780,7 +854,7 @@ pub fn peer_refusal(error: &Remote) -> OpenError {
 pub async fn reserve(home: &Path, rec: &mut Outgoing, dst: &dyn Target) -> Result<Value, OpenError> {
     save(home, rec).map_err(record_error)?;
     let offer = rec.offer.clone().unwrap_or(Value::Null);
-    match dst.call(&rec.record.target, "POST", "/api/machine-moves/incoming".into(), Some(offer)).await {
+    match dst.call(&rec.record.target, "POST", offer_path(None), Some(offer)).await {
         Ok(answer) => { rec.intake = Intake::of(&answer); Ok(answer) }
         Err(error) => {
             fail(rec, "checking", &remote_code(&error), remote_text(&error));

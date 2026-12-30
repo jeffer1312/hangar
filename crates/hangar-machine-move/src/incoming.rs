@@ -110,6 +110,22 @@ pub struct Incoming {
     /// A abertura falhou sem saber se a sessão nasceu: fica em `opening`, nunca vira desfeita sozinha.
     #[serde(default)]
     pub uncertain: bool,
+    /// A pasta em que esta mudança pôs a sessão, para a outra sessão da mesma pasta de lá entrar nela.
+    #[serde(default)]
+    pub folder: Option<Folder>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Folder {
+    pub cwd: String,
+    /// `GitManifest::state` do pacote que a criou.
+    pub state: String,
+}
+
+/// As pastas que `source` já trouxe para cá e continuam aqui.
+pub fn folders_from<'a>(records: &'a [Incoming], source: &'a str) -> impl Iterator<Item = &'a Folder> {
+    records.iter().filter(move |record| record.record.source == source && matches!(record.record.phase, IncomingPhase::Opened | IncomingPhase::Committed))
+        .filter_map(|record| record.folder.as_ref()).filter(|folder| Path::new(&folder.cwd).exists())
 }
 
 pub fn unknown(id: &str) -> OpenError { OpenError::new(404, "machine_move_unknown", format!("mudança {id} desconhecida aqui")) }
@@ -282,6 +298,7 @@ fn unpack(home: &Path, record: &Incoming) -> Result<(PathBuf, Manifest), OpenErr
     if manifest.id != *id || manifest.session.name != record.record.session || manifest.session.provider != record.plan.provider {
         return Err(OpenError::new(422, "machine_move_manifest_mismatch", "o pacote é de outra mudança"));
     }
+    crate::extra::arrived(&unpacked, &manifest.files)?;
     if let Conversation::Native { files, .. } = &manifest.conversation {
         for file in files {
             // Só um caminho comum dentro da pasta da conversa: `..`, absoluto, `\\` e `:` sairiam dela no `place`.
@@ -316,9 +333,17 @@ async fn open_steps(host: &Arc<dyn Receiver>, home: &Path, id: &str) -> Result<V
     let (host2, n, i) = (host.clone(), name.clone(), id.to_owned());
     blocking(move || host2.name_free(&n, &i)).await.map_err(at("name"))?;
 
+    // A outra sessão desta pasta já a trouxe, no mesmo estado: as duas seguem na mesma, e o git não é importado de novo.
+    let (h, source, state) = (home.to_owned(), record.record.source.clone(), manifest.git.state.clone());
+    let joined = blocking(move || {
+        let _guard = lock();
+        let records: Vec<Incoming> = store(&h).list::<Incoming>().map_err(record_error)?.into_iter().flatten().collect();
+        Ok(folders_from(&records, &source).find(|folder| Some(&folder.state) == state.as_ref()).map(|folder| folder.cwd.clone()))
+    }).await.map_err(at("git"))?;
+
     // A pasta planejada pode ter sido ocupada desde a oferta: a primeira livre ao lado.
-    let mut cwd = PathBuf::from(&record.plan.cwd);
-    if cwd.exists() {
+    let mut cwd = PathBuf::from(joined.as_ref().unwrap_or(&record.plan.cwd));
+    if joined.is_none() && cwd.exists() {
         let folder = cwd.parent().and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let (h, s) = (home.to_owned(), stem(record.plan.branch.as_deref(), &name));
         cwd = blocking(move || planned_cwd(&h, &folder, &s)).await.map_err(at("git"))?;
@@ -328,18 +353,26 @@ async fn open_steps(host: &Arc<dyn Receiver>, home: &Path, id: &str) -> Result<V
             return Err(at("git")(OpenError::new(409, "machine_move_folder_taken", format!("a pasta {} desta máquina foi ocupada; a conversa não iria inteira", record.plan.cwd))));
         }
     }
-    let (h, i, git_manifest, bundle, dest, repo) = (home.to_owned(), id.to_owned(), manifest.git.clone(),
-        unpacked.join(crate::PACKAGE_BUNDLE), cwd.clone(), PathBuf::from(&root));
+    let native = matches!(manifest.conversation, Conversation::Native { .. });
+    let cwd_text = cwd.to_string_lossy().into_owned();
+    let (h, i, git_manifest, from, dest, text, repo) = (home.to_owned(), id.to_owned(), manifest.git.clone(), unpacked.clone(), cwd.clone(), cwd_text.clone(), PathBuf::from(&root));
+    let already_here = joined.is_some();
     blocking(move || {
         // O desfazer vai ao disco antes de cada efeito do import.
         let mut save = |done: &Imported| note(&h, &i, |record| record.undo.git = Some(done.clone()))
             .map_err(|e| git::GitError::new(git::FAILED, e.msg));
-        git::import(&repo, &bundle, &git_manifest, &dest, &mut save).map(drop)
-            .map_err(|e| OpenError::new(409, e.code, e.detail).with_params(json!({"nao_desfeito": e.not_undone})))
+        if !already_here {
+            git::import(&repo, &from.join(crate::PACKAGE_BUNDLE), &git_manifest, &dest, &mut save).map(drop)
+                .map_err(|e| OpenError::new(409, e.code, e.detail).with_params(json!({"nao_desfeito": e.not_undone})))?;
+        }
+        note(&h, &i, |record| record.folder = git_manifest.state.map(|state| Folder { cwd: text, state }))
     }).await.map_err(at("git"))?;
 
-    let native = matches!(manifest.conversation, Conversation::Native { .. });
-    let cwd_text = cwd.to_string_lossy().into_owned();
+    let (from, dest, files) = (unpacked.clone(), cwd.clone(), manifest.files.clone());
+    let files_left = blocking(move || crate::extra::place(&from, &dest, &files)
+        .map_err(|error| OpenError::new(500, "machine_move_files_io", format!("os arquivos fora do git não foram postos: {error}")))).await.map_err(at("files"))?;
+    if !files_left.is_empty() { tracing::warn!(id, count = files_left.len(), "atalhos que este sistema não cria ficaram de fora da mudança"); }
+
     // Sem modo gravado, a do OpenCode perguntava na origem: aqui ela não pode cair no padrão da máquina.
     let permission = manifest.session.permission.clone()
         .or_else(|| (record.plan.provider == AgentProvider::OpenCode).then(|| PermissionMode::Manual.name().to_owned()));
@@ -395,7 +428,7 @@ async fn open_steps(host: &Arc<dyn Receiver>, home: &Path, id: &str) -> Result<V
     }
 
     Ok(json!({"session": name, "key": key, "cwd": cwd_text, "conversation": if native { "native" } else { "summary" },
-        "session_id": session_id}))
+        "session_id": session_id, "files_left": files_left}))
 }
 
 /// Retomada pelo id da conversa posta, ou (Pi noutra pasta) o fork dela num id novo: `(resume, (arquivo, id))`.
@@ -509,9 +542,9 @@ mod tests {
                 session: SessionManifest { name: "s".into(), provider: AgentProvider::Claude, surface: Surface::Terminal, model: None, effort: None,
                     permission: None, engine: None },
                 git: crate::git::GitManifest { id: "m1".into(), branch: None, tip: "a".repeat(40), index: "a".repeat(40), worktree: "a".repeat(40),
-                    origin: "o".into(), bundle_sha256: String::new(), bytes: 0 },
+                    origin: "o".into(), bundle_sha256: String::new(), bytes: 0, state: None },
                 conversation: Conversation::Native { session_id: "c".into(), files: vec![ConversationFile { path: bad.into(), sha256: String::new(), bytes: 0 }] },
-                queue: Vec::new(),
+                queue: Vec::new(), files: Vec::new(),
                 source: SourceManifest { machine: "a".into(), os: "linux".into(), cwd: "/x".into() },
             };
             let raw = dir.join("manifest.json");
@@ -530,7 +563,7 @@ mod tests {
         let mut record = IncomingRecord::new(id, name, "casa", at);
         record.phase = phase;
         Incoming { record, plan: Plan { provider: AgentProvider::Claude, surface: Surface::Terminal, engine: None, origin: "o".into(), branch: None,
-            repo_root: None, clone_dir: None, cwd: "/x".into() }, package: None, undo: Undo::default(), target: None, detail: None, uncertain: false }
+            repo_root: None, clone_dir: None, cwd: "/x".into() }, package: None, undo: Undo::default(), target: None, detail: None, uncertain: false, folder: None }
     }
 
     /// Pi noutra pasta abre pelo fork do arquivo posto, com id novo; os outros retomam o id da conversa.

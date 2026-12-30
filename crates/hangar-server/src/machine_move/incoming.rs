@@ -97,8 +97,24 @@ fn name_free(st: &AppState, name: &str, id: &str) -> Result<(), OpenError> {
     Ok(())
 }
 
+/// A branch já está aberta aqui: só passa quando é a pasta que a outra sessão da mesma pasta trouxe. Sem `state`, A ainda
+/// não mediu a dela, e a oferta repetida antes de parar confere.
+fn joinable(records: &[Incoming], source: &str, state: Option<&str>, branch: &str, folder: &str) -> Result<String, OpenError> {
+    folders_from(records, source).find(|known| Path::new(&known.cwd) == Path::new(folder) && state.is_none_or(|state| state == known.state))
+        .map(|known| known.cwd.clone())
+        .ok_or_else(|| OpenError::new(409, git::BRANCH_CHECKED_OUT, format!("a branch {branch} já está aberta em {folder}")).with_params(json!({"path": folder})))
+}
+
+/// A pasta onde `branch` está aberta neste repositório, se esta mudança pode entrar nela.
+fn shared_folder(records: &[Incoming], source: &str, state: Option<&str>, root: Option<&str>, branch: Option<&str>) -> Result<Option<String>, OpenError> {
+    // Lista que não se lê não recusa aqui: o import confere de novo antes de criar a worktree.
+    let (Some(root), Some(branch)) = (root, branch) else { return Ok(None) };
+    let Ok(Some(folder)) = git::checked_out_at(Path::new(root), branch) else { return Ok(None) };
+    joinable(records, source, state, branch, &folder).map(Some)
+}
+
 /// Tudo que recusa a oferta, sem efeito: nome, agente, motor, conta, repositório e pasta.
-fn plan_offer(st: &AppState, body: &OfferBody) -> Result<Plan, OpenError> {
+fn plan_offer(st: &AppState, body: &OfferBody, records: &[Incoming], state: Option<&str>) -> Result<Plan, OpenError> {
     let env = &st.accounts.env;
     if crate::list::discover_other::sanitize_session_name(&body.session) != body.session || body.session.is_empty() {
         return Err(OpenError::new(422, "machine_move_invalid_name", "nome de sessão inválido"));
@@ -119,15 +135,15 @@ fn plan_offer(st: &AppState, body: &OfferBody) -> Result<Plan, OpenError> {
         return Err(OpenError::new(409, "machine_move_no_account", "nenhuma conta Codex nesta máquina"));
     }
     let (repo_root, clone_dir) = find_repo(st, &body.origin)?;
-    // Lista que não se lê não recusa aqui: o import confere de novo antes de criar a worktree.
-    if let (Some(root), Some(branch)) = (&repo_root, &body.branch) && let Ok(Some(folder)) = git::checked_out_at(Path::new(root), branch) {
-        return Err(OpenError::new(409, git::BRANCH_CHECKED_OUT, format!("a branch {branch} já está aberta em {folder}")).with_params(json!({"path": folder})));
-    }
+    let shared = shared_folder(records, &body.source, state, repo_root.as_deref(), body.branch.as_deref())?;
     let folder = match &repo_root {
         Some(root) => Path::new(root).file_name().map(|n| n.to_string_lossy().into_owned()),
         None => hangar_placement::clone::folder_name(&body.origin),
     }.ok_or_else(|| OpenError::new(422, "machine_move_invalid_origin", "origin sem nome de repositório"))?;
-    let cwd = planned_cwd(&env.home, &folder, &stem(body.branch.as_deref(), &body.session))?;
+    let cwd = match shared {
+        Some(cwd) => PathBuf::from(cwd),
+        None => planned_cwd(&env.home, &folder, &stem(body.branch.as_deref(), &body.session))?,
+    };
     Ok(Plan { provider: body.provider, surface: body.surface, engine: body.engine.clone(), origin: body.origin.clone(),
         branch: body.branch.clone(), repo_root, clone_dir, cwd: cwd.to_string_lossy().into_owned() })
 }
@@ -135,11 +151,12 @@ fn plan_offer(st: &AppState, body: &OfferBody) -> Result<Plan, OpenError> {
 /// `POST /api/machine-moves/incoming`: a oferta de A. Com `dry_run` só responde; sem ele grava a reserva.
 pub async fn offer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, request: Request) -> Response {
     if let Err(response) = owner_gate(&st, peer, &request).await { return response; }
+    let state = crate::auth::query_param(request.uri().query(), "state").as_deref().and_then(sha_of);
     let parsed = to_bytes(request.into_body(), 64 * 1024).await.ok().and_then(|raw| serde_json::from_slice::<OfferBody>(&raw).ok());
     let Some(body) = parsed else {
         return json_response(StatusCode::UNPROCESSABLE_ENTITY, detail_body("erro_corpo_invalido", "oferta de mudança inválida", json!({})));
     };
-    reply(blocking(move || make_offer(&st, body)).await)
+    reply(blocking(move || make_offer(&st, body, state.as_deref())).await)
 }
 
 /// A oferta aceita: o estado e o que esta máquina recebe (`package`), que A lê antes de montar o pacote.
@@ -149,7 +166,7 @@ fn offered(home: &Path, record: &Incoming) -> Value {
     out
 }
 
-fn make_offer(st: &AppState, body: OfferBody) -> Result<(StatusCode, Value), OpenError> {
+fn make_offer(st: &AppState, body: OfferBody, state: Option<&str>) -> Result<(StatusCode, Value), OpenError> {
     let home = home_of(st);
     let store = store(&home);
     store.path(&body.id).map_err(record_error)?;
@@ -161,10 +178,10 @@ fn make_offer(st: &AppState, body: OfferBody) -> Result<(StatusCode, Value), Ope
         st.diag.report("rust.machine_move_commit_assumed", session, "machine_move_commit_assumed", "mudança aberta sem a confirmação da origem há uma semana: dada por concluída");
     }
     let new = |plan| Incoming { record: IncomingRecord::new(&body.id, &body.session, &body.source, now()), plan, package: None,
-        undo: Undo::default(), target: None, detail: None, uncertain: false };
+        undo: Undo::default(), target: None, detail: None, uncertain: false, folder: None };
     if body.dry_run {
         drop(guard);
-        let mut out = offered(&home, &new(plan_offer(st, &body)?));
+        let mut out = offered(&home, &new(plan_offer(st, &body, &records, state)?));
         out["phase"] = Value::Null;
         return Ok((StatusCode::OK, out));
     }
@@ -175,7 +192,10 @@ fn make_offer(st: &AppState, body: OfferBody) -> Result<(StatusCode, Value), Ope
             existing.record.phase_at = now();
             // A pasta planejada ocupada desde a oferta: a primeira livre ao lado, que A confere antes de parar.
             let cwd = PathBuf::from(&existing.plan.cwd);
-            if cwd.exists() {
+            let shared = shared_folder(&records, &body.source, state, existing.plan.repo_root.as_deref(), existing.plan.branch.as_deref())?;
+            if let Some(shared) = shared {
+                existing.plan.cwd = shared;
+            } else if cwd.exists() {
                 let folder = cwd.parent().and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let planned = planned_cwd(&home, &folder, &stem(existing.plan.branch.as_deref(), &existing.record.session))?;
                 existing.plan.cwd = planned.to_string_lossy().into_owned();
@@ -184,7 +204,7 @@ fn make_offer(st: &AppState, body: OfferBody) -> Result<(StatusCode, Value), Ope
         }
         return Ok((StatusCode::OK, offered(&home, &existing)));
     }
-    let record = new(plan_offer(st, &body)?);
+    let record = new(plan_offer(st, &body, &records, state)?);
     if reserving(&records, &body.session, None, now()) {
         return Err(OpenError::new(409, "machine_move_name_taken", format!("o nome {} já está reservado", body.session)));
     }
@@ -522,7 +542,26 @@ mod tests {
         let mut record = IncomingRecord::new(id, name, "casa", at);
         record.phase = phase;
         Incoming { record, plan: Plan { provider: AgentProvider::Claude, surface: Surface::Terminal, engine: None, origin: "o".into(), branch: None,
-            repo_root: None, clone_dir: None, cwd: "/x".into() }, package: None, undo: Undo::default(), target: None, detail: None, uncertain: false }
+            repo_root: None, clone_dir: None, cwd: "/x".into() }, package: None, undo: Undo::default(), target: None, detail: None, uncertain: false, folder: None }
+    }
+
+    /// A segunda sessão da mesma pasta entra na que a primeira trouxe; outra pasta, outra origem ou outro estado, não.
+    #[test]
+    fn the_second_session_of_a_folder_joins_the_one_the_first_brought() {
+        let here = tempfile::Builder::new().prefix("t6-").tempdir().unwrap();
+        let cwd = here.path().to_string_lossy().into_owned();
+        let mut first = record("m1", "s", IncomingPhase::Committed, 1.0);
+        first.folder = Some(Folder { cwd: cwd.clone(), state: "a".into() });
+        let join = |records: &[Incoming], source: &str, state: Option<&str>, folder: &str| joinable(records, source, state, "feat", folder).map_err(|error| error.code);
+        let records = [first.clone()];
+        assert_eq!(join(&records, "casa", Some("a"), &cwd), Ok(cwd.clone()));
+        assert_eq!(join(&records, "casa", None, &cwd), Ok(cwd.clone()), "a pasta de lá ainda não foi medida");
+        let refused = Err(Some(git::BRANCH_CHECKED_OUT));
+        assert_eq!(join(&records, "casa", Some("b"), &cwd), refused);
+        assert_eq!(join(&records, "outra", Some("a"), &cwd), refused);
+        assert_eq!(join(&records, "casa", Some("a"), "/outra/pasta"), refused);
+        first.record.phase = IncomingPhase::Undone;
+        assert_eq!(join(&[first], "casa", Some("a"), &cwd), refused, "a desfeita não deixou pasta");
     }
 
     /// A abertura comum consulta os registros que chegam: a reserva viva ocupa o nome, menos para a própria mudança.

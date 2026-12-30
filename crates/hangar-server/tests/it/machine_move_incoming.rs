@@ -133,7 +133,7 @@ impl B {
     fn package_with(&self, id: &str, a: &Path, pack: fn(&Path, &[(&str, &Path)]) -> Result<archive::Packed, archive::ArchiveError>) -> (PathBuf, String) {
         let work = self.base.path().join(format!("pkg-{id}"));
         std::fs::create_dir_all(&work).unwrap();
-        let export = git::export(a, id, &work, git::MAX_PACKAGE_BYTES).unwrap();
+        let export = git::export(a, id, &work, git::MAX_PACKAGE_BYTES, &[]).unwrap();
         let transcript = self.base.path().join("a-claude/projects/-a").join(format!("{SID}.jsonl"));
         std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
         std::fs::write(&transcript, format!("{}\n", json!({"type": "user", "cwd": a, "sessionId": SID,
@@ -148,7 +148,7 @@ impl B {
                 model: None, effort: None, permission: None, engine: None },
             git: export.manifest,
             conversation: Conversation::Native { session_id: SID.into(), files },
-            queue: Vec::new(),
+            queue: Vec::new(), files: Vec::new(),
             source: SourceManifest { machine: "casa".into(), os: "linux".into(), cwd: a.to_string_lossy().into_owned() },
         };
         let manifest_path = work.join("manifest.json");

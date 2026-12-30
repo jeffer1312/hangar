@@ -18,10 +18,13 @@ pub struct Intake {
     /// Livre no disco de lá; `None` quando ela não soube dizer.
     #[serde(default)]
     pub free_bytes: Option<u64>,
+    /// Põe na pasta os arquivos fora do git e junta numa pasta só as sessões que dividiam uma na origem.
+    #[serde(default)]
+    pub files: bool,
 }
 
 impl Intake {
-    pub fn here(free_bytes: Option<u64>) -> Self { Self { part_bytes: PART_BYTES, max_bytes: MAX_WHOLE_BYTES, free_bytes } }
+    pub fn here(free_bytes: Option<u64>) -> Self { Self { part_bytes: PART_BYTES, max_bytes: MAX_WHOLE_BYTES, free_bytes, files: true } }
 
     /// O campo `package` da resposta da oferta.
     pub fn of(answer: &Value) -> Option<Self> {
@@ -32,27 +35,52 @@ impl Intake {
 /// O maior pacote do git que a outra máquina recebe.
 pub fn git_ceiling(intake: Option<&Intake>) -> u64 { intake.map_or(MAX_PACKAGE_BYTES, |intake| intake.max_bytes) }
 
+/// O pacote, o conteúdo aberto e a cópia na worktree, que pode morar em outro disco.
+const FILE_COPIES: u64 = 3;
+
+/// Lá ficam juntos o pacote, que pode não encolher, e o conteúdo aberto; o git ainda vira objetos e pasta.
+fn needed(git: u64, conversation: u64) -> u64 { git.saturating_mul(4).saturating_add(conversation.saturating_mul(2)) }
+
+/// Quanto cabe lá de arquivos fora do git, além do git e da conversa; `None`: ela não os recebe.
+pub fn files_room(intake: Option<&Intake>, git: u64, conversation: u64) -> Option<u64> {
+    let intake = intake.filter(|intake| intake.files)?;
+    let ceiling = intake.max_bytes.saturating_sub(git.saturating_add(conversation));
+    Some(intake.free_bytes.map_or(ceiling, |free| ceiling.min(free.saturating_sub(needed(git, conversation)) / FILE_COPIES)))
+}
+
+/// Quanto o git precisa encolher para ir com a conversa; zero = já cabe, `None` = a conversa sozinha não cabe.
+pub fn git_excess(intake: Option<&Intake>, git: u64, conversation: u64) -> Option<u64> {
+    let ceiling = git_ceiling(intake).checked_sub(conversation)?;
+    let room = match intake.and_then(|intake| intake.free_bytes) {
+        Some(free) => ceiling.min(free.checked_sub(conversation.saturating_mul(2))? / 4),
+        None => ceiling,
+    };
+    Some(git.saturating_sub(room))
+}
+
 /// Por que o pacote não vai inteiro, pelo tamanho antes de compactar; `None` = cabe.
-fn too_big(intake: Option<&Intake>, git: u64, conversation: u64) -> Option<SummaryReason> {
-    let bytes = git.saturating_add(conversation);
+fn too_big(intake: Option<&Intake>, git: u64, conversation: u64, files: u64) -> Option<SummaryReason> {
+    let bytes = git.saturating_add(conversation).saturating_add(files);
     let Some(intake) = intake else { return (bytes > MAX_PACKAGE_BYTES).then_some(SummaryReason::PeerOutdated) };
     if bytes > intake.max_bytes { return Some(SummaryReason::TooBig); }
-    // Lá ficam juntos o pacote, que pode não encolher, e o conteúdo aberto; o git ainda vira objetos e pasta.
-    let needed = git.saturating_mul(4).saturating_add(conversation.saturating_mul(2));
+    let needed = needed(git, conversation).saturating_add(files.saturating_mul(FILE_COPIES));
     intake.free_bytes.is_some_and(|free| free < needed).then_some(SummaryReason::NoSpace)
 }
 
 /// Como a conversa vai, por harness (`base`) e pelo que cabe lá: a prévia e o pacote decidem por aqui.
 pub fn fitted(base: ConversationMode, intake: Option<&Intake>, git: u64, conversation: u64) -> ConversationMode {
     if base != ConversationMode::Native { return base; }
-    too_big(intake, git, conversation).map_or(base, ConversationMode::Summary)
+    too_big(intake, git, conversation, 0).map_or(base, ConversationMode::Summary)
 }
 
-/// O git sozinho já não cabe lá: `(código, mensagem)` da recusa.
-pub fn git_refusal(intake: Option<&Intake>, git: u64) -> Option<(&'static str, &'static str)> {
-    Some(match too_big(intake, git, 0)? {
-        SummaryReason::NoSpace => ("machine_move_no_space", "as mudanças não cabem no disco da outra máquina"),
-        _ => ("machine_move_package_too_big", "as mudanças passam do que a outra máquina recebe"),
+/// O git e os arquivos escolhidos, que não têm versão menor, já não cabem lá: `(código, mensagem)` da recusa.
+pub fn git_refusal(intake: Option<&Intake>, git: u64, files: u64) -> Option<(&'static str, &'static str)> {
+    if files > 0 && !intake.is_some_and(|intake| intake.files) {
+        return Some(("machine_move_files_outdated", "a outra máquina ainda não recebe arquivos fora do git; atualize-a"));
+    }
+    Some(match too_big(intake, git, 0, files)? {
+        SummaryReason::NoSpace => ("machine_move_no_space", "as mudanças e os arquivos não cabem no disco da outra máquina"),
+        _ => ("machine_move_package_too_big", "as mudanças e os arquivos passam do que a outra máquina recebe"),
     })
 }
 

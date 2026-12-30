@@ -1,5 +1,5 @@
 use hangar_machine_move::git::MAX_PACKAGE_BYTES;
-use hangar_machine_move::intake::{fitted, git_ceiling, git_refusal, Intake, MAX_WHOLE_BYTES, PART_BYTES};
+use hangar_machine_move::intake::{files_room, fitted, git_ceiling, git_excess, git_refusal, Intake, MAX_WHOLE_BYTES, PART_BYTES};
 use hangar_machine_move::mode::{ConversationMode::{self, Native, Summary}, SummaryReason};
 use serde_json::json;
 
@@ -22,11 +22,39 @@ fn a_large_conversation_goes_whole_unless_the_other_machine_cannot_take_it() {
 
 #[test]
 fn local_changes_that_do_not_fit_are_refused_before_the_session_stops() {
-    let code = |intake: Option<&Intake>, git| git_refusal(intake, git).map(|(code, _)| code);
+    let code = |intake: Option<&Intake>, git| git_refusal(intake, git, 0).map(|(code, _)| code);
     assert_eq!(code(Some(&Intake::here(Some(1024 * MIB))), 2048 * MIB), Some("machine_move_no_space"));
     assert_eq!(code(Some(&Intake::here(None)), MAX_WHOLE_BYTES + 1), Some("machine_move_package_too_big"));
     assert_eq!(code(Some(&Intake::here(Some(1024 * MIB))), 10 * MIB), None);
     assert_eq!(code(None, MAX_PACKAGE_BYTES), None);
+}
+
+#[test]
+fn chosen_files_need_a_machine_that_takes_them_and_room_for_them() {
+    let code = |intake: Option<&Intake>, files| git_refusal(intake, MIB, files).map(|(code, _)| code);
+    let roomy = Intake::here(Some(1024 * MIB));
+    let before = Intake { files: false, ..roomy.clone() };
+    assert_eq!((code(None, 1), code(Some(&before), 1)), (Some("machine_move_files_outdated"), Some("machine_move_files_outdated")));
+    assert_eq!((code(Some(&roomy), 10 * MIB), code(Some(&roomy), 2048 * MIB)), (None, Some("machine_move_no_space")));
+    assert_eq!((files_room(None, 0, 0), files_room(Some(&before), 0, 0)), (None, None));
+    let room = files_room(Some(&roomy), MIB, 100 * MIB).unwrap();
+    assert_eq!((code(Some(&roomy), room), goes(Some(&roomy), MIB, 100 * MIB)), (None, Native), "o que a prévia diz que cabe não é recusado depois");
+    assert_eq!(files_room(Some(&Intake::here(Some(MIB))), MIB, 0), Some(0));
+    assert_eq!(files_room(Some(&Intake::here(None)), MIB, 0), Some(MAX_WHOLE_BYTES - MIB));
+}
+
+#[test]
+fn the_excess_says_how_much_of_the_new_files_must_stay() {
+    let roomy = Intake::here(None);
+    assert_eq!(git_excess(Some(&roomy), MAX_WHOLE_BYTES + 10, 0), Some(10));
+    assert_eq!(git_excess(None, MAX_PACKAGE_BYTES + 7, 0), Some(7), "a versão que só recebe o pacote cru");
+    let tight = Intake::here(Some(4_000));
+    assert_eq!((git_excess(Some(&tight), 1_500, 0), git_excess(Some(&tight), 900, 0)), (Some(500), Some(0)));
+    assert_eq!(git_excess(Some(&tight), 1_500, 1_000), Some(1_000), "a conversa divide o disco de lá com o git");
+    assert_eq!(git_excess(Some(&tight), 0, 3_000), None, "a conversa sozinha não cabe");
+    for (git, conversation) in [(1_000, 0), (500, 1_000)] {
+        assert_eq!((git_excess(Some(&tight), git, conversation), goes(Some(&tight), git, conversation)), (Some(0), Native));
+    }
 }
 
 #[test]

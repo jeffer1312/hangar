@@ -114,9 +114,9 @@ impl Source for FakeA {
         Box::pin(async move { self.waits.clone() })
     }
     fn begin(&self, _rec: &Outgoing) -> bool { self.begins }
-    fn measure<'a>(&'a self, _rec: &'a Outgoing, _dir: &'a Path) -> BoxFuture<'a, Result<u64, StepFailed>> {
+    fn measure<'a>(&'a self, _rec: &'a Outgoing, _dir: &'a Path) -> BoxFuture<'a, Result<Measured, StepFailed>> {
         self.calls.lock().unwrap().push("measure".into());
-        Box::pin(async { Ok(self.git) })
+        Box::pin(async { Ok(Measured { git: self.git, ..Default::default() }) })
     }
     fn park<'a>(&'a self, _rec: &'a Outgoing) -> BoxFuture<'a, Result<Parked, ParkFailed>> {
         self.calls.lock().unwrap().push("park".into());
@@ -186,6 +186,26 @@ async fn a_move_that_opens_there_closes_here_and_commits() {
     let at = |what: &str| calls.iter().position(|c| c.contains(what)).unwrap_or_else(|| panic!("{what} em {calls:?}"));
     assert!(at("/package") < at("/open") && at("/open") < at("/input") && at("/input") < at("/commit"), "{calls:?}");
     assert!(!guard::blocks(home.path(), NAME), "concluída, a trava sai");
+}
+
+/// As duas dividem a pasta: a primeira espera a outra parar, e uma só vai depois que a anterior terminou.
+#[tokio::test(start_paused = true)]
+async fn sessions_of_one_folder_leave_together_and_one_at_a_time() {
+    let home = home();
+    let (a, b) = (FakeA::new(home.path()), FakeB::new());
+    for id in ["m1", "m2"] { save(home.path(), &record(id, OutgoingPhase::WaitingIdle)).unwrap(); }
+    let phase = |id: &str| load(home.path(), id).unwrap().unwrap().record.phase;
+    let second = async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(phase("m1"), OutgoingPhase::WaitingIdle, "a outra da pasta ainda não parou");
+        drive(home.path(), "m2", &a, &b, &timing()).await;
+    };
+    tokio::join!(drive(home.path(), "m1", &a, &b, &timing()), second);
+    assert_eq!((phase("m1"), phase("m2")), (OutgoingPhase::Complete, OutgoingPhase::Complete));
+    let calls = b.calls();
+    let ends = |what: &str| calls.iter().enumerate().filter(|(_, call)| call.ends_with(what)).map(|(at, _)| at).collect::<Vec<_>>();
+    let (sent, done) = (ends("/package"), ends("/commit"));
+    assert!(sent.len() == 2 && done.len() == 2 && done[0] < sent[1], "{calls:?}");
 }
 
 /// O que B disse que recebe fica na mudança e decide como o pacote vai; a versão antiga não diz nada.

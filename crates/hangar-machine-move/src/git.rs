@@ -26,6 +26,9 @@ pub struct GitManifest {
     /// Vai vazio: ninguém compara, mas a versão anterior recusa o manifesto sem o campo.
     pub bundle_sha256: String,
     pub bytes: u64,
+    /// O estado exato da pasta (commit, stage e arquivos): duas sessões com o mesmo estado saíram da mesma pasta.
+    #[serde(default)]
+    pub state: Option<String>,
 }
 
 #[derive(Debug)]
@@ -250,9 +253,10 @@ fn in_ref(id: &str) -> String {
 }
 
 /// Monta o bundle em `out_dir` (absoluto) sem mudar refs, índice, pasta nem stash da origem.
-pub fn export(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64) -> Result<Export> {
+/// `leave`: os arquivos novos, sem commit, que ficam na origem.
+pub fn export(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64, leave: &[String]) -> Result<Export> {
     check(git_cwd)?;
-    export_unchecked(git_cwd, id, out_dir, max_bytes)
+    export_unchecked(git_cwd, id, out_dir, max_bytes, leave)
 }
 
 /// Tira a ref que um `export` interrompido deixou na origem; sem ela, não faz nada.
@@ -264,7 +268,7 @@ pub fn forget_export(git_cwd: &Path, id: &str) -> Result<()> {
 }
 
 /// O `export` para quem acabou de passar pelo `check`.
-pub fn export_unchecked(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64) -> Result<Export> {
+pub fn export_unchecked(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64, leave: &[String]) -> Result<Export> {
     if !valid_id(id) {
         return Err(fail(INVALID, "id inválido"));
     }
@@ -280,6 +284,7 @@ pub fn export_unchecked(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64
         cwd: git_cwd,
         id,
         max_bytes,
+        leave,
         temp_index: out_dir.join(format!("{id}.index")),
         bundle: out_dir.join(format!("{id}.bundle")),
         objects: out_dir.join(format!("{id}.objects")),
@@ -300,6 +305,7 @@ struct ExportJob<'a> {
     cwd: &'a Path,
     id: &'a str,
     max_bytes: u64,
+    leave: &'a [String],
     temp_index: PathBuf,
     bundle: PathBuf,
     /// Os objetos dos retratos: numa pasta à parte que lê os da origem, porque só o pacote os leva.
@@ -335,7 +341,11 @@ impl ExportJob<'_> {
         let tip = git_ok(cwd, &["rev-parse", "HEAD^{commit}"])?;
         let branch = branch_of(cwd)?;
         let index = snapshot_commit(&git, temp_index, &tip, &format!("hangar machine move {id} index"))?;
-        ok(git().env("GIT_INDEX_FILE", temp_index).args(["add", "--all", "--", ":/"]))?;
+        let mut add = git();
+        add.env("GIT_INDEX_FILE", temp_index).args(["add", "--all", "--", ":/"]);
+        // `literal`: nome com `*` ou `[` não vira padrão e não deixa outro arquivo para trás.
+        for path in self.leave { add.arg(format!(":(exclude,literal){}", path.trim_end_matches('/'))); }
+        ok(&mut add)?;
         // Pasta com repositório próprio dentro entra como submódulo no retrato.
         if has_gitlink(&ok(git().env("GIT_INDEX_FILE", temp_index).args(["ls-files", "-s", "-z"]))?) {
             return Err(fail(SUBMODULE, "há um repositório git dentro da pasta"));
@@ -354,9 +364,15 @@ impl ExportJob<'_> {
             e.largest = largest_new(&git, &worktree)?;
             return Err(e);
         }
+        let mut state = crate::archive::Sha256::new();
+        let tree_of = |commit: &str| ok(git().args(["rev-parse", &format!("{commit}^{{tree}}")]));
+        for part in [cwd.to_string_lossy().into_owned(), tip.clone(), tree_of(&index)?, tree_of(&worktree)?] {
+            state.update(part.as_bytes());
+            state.update(b"\0");
+        }
         Ok(Export {
             bundle: bundle.clone(),
-            manifest: GitManifest { id: id.to_owned(), branch, tip, index, worktree, origin, bundle_sha256: String::new(), bytes },
+            manifest: GitManifest { id: id.to_owned(), branch, tip, index, worktree, origin, bundle_sha256: String::new(), bytes, state: Some(state.hex()) },
         })
     }
 }

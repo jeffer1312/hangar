@@ -105,7 +105,7 @@ impl World {
     fn export_capped(&self, from: &Path, cap: u64) -> Result<Export, git::GitError> {
         let out = self.root.join("out");
         fs::create_dir_all(&out).unwrap();
-        git::export(from, ID, &out, cap)
+        git::export(from, ID, &out, cap, &[])
     }
 }
 
@@ -518,19 +518,40 @@ fn export_writes_no_object_into_the_origin() {
     }
 }
 
+/// O arquivo novo desmarcado fica na origem, não chega lá e não pesa; o que se parece com ele vai.
+#[test]
+fn new_files_left_behind_stay_here_and_do_not_travel() {
+    let w = World::new();
+    write(&w.a.join("videos/filme.mp4"), noise(200_000, 3));
+    write(&w.a.join("nota [1].txt"), "fica\n");
+    write(&w.a.join("nota 1.txt"), "vai\n");
+    write(&w.a.join("keep.txt"), "mudou\n");
+    assert_eq!(hangar_machine_move::extra::fresh(&w.a), [("videos/".to_owned(), 200_000), ("nota [1].txt".to_owned(), 5), ("nota 1.txt".to_owned(), 4)]);
+    let out = w.root.join("out");
+    let export = git::export(&w.a, ID, &out, 100_000, &["videos/".to_owned(), "nota [1].txt".to_owned()]).unwrap();
+    let b = w.clone("b");
+    sh(&b, &["checkout", "-q", "--detach"]);
+    let dest = w.root.join("b-main");
+    import(&b, &export, &dest).unwrap();
+    assert!(!dest.join("videos").exists() && !dest.join("nota [1].txt").exists());
+    assert_eq!(fs::read_to_string(dest.join("nota 1.txt")).unwrap(), "vai\n");
+    assert_eq!(fs::read_to_string(dest.join("keep.txt")).unwrap(), "mudou\n");
+    assert!(w.a.join("videos/filme.mp4").is_file(), "a origem fica como estava");
+}
+
 /// A pasta do pacote nasce no export: nenhum chamador precisa lembrar de criá-la.
 #[test]
 fn export_makes_its_own_package_folder() {
     let w = World::new();
     let out = w.root.join("novo").join("pacote");
-    let export = git::export(&w.a, ID, &out, git::MAX_PACKAGE_BYTES).unwrap();
+    let export = git::export(&w.a, ID, &out, git::MAX_PACKAGE_BYTES, &[]).unwrap();
     assert!(export.bundle.starts_with(&out) && export.bundle.is_file());
 }
 
 #[test]
 fn relative_paths_refuse() {
     let w = World::new();
-    assert_eq!(git::export(&w.a, ID, Path::new("out"), git::MAX_PACKAGE_BYTES).unwrap_err().code, git::INVALID);
+    assert_eq!(git::export(&w.a, ID, Path::new("out"), git::MAX_PACKAGE_BYTES, &[]).unwrap_err().code, git::INVALID);
     let export = feature(&w);
     let b = w.clone("b");
     let err = git::import(&b, Path::new("t2move.bundle"), &export.manifest, &w.root.join("b-feat"), &mut |_| Ok(()));
