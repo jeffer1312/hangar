@@ -595,7 +595,8 @@ async fn caddy_stops_when_the_port_is_lost_and_comes_back_with_it() {
 
     supervisor.port_opened();
     until("o Caddy não voltou com a porta", || supervisor.status().enabled).await;
-    assert_ne!(pid_of(dir, "caddy"), caddy);
+    // Não compara com o pid de antes: o Windows reaproveita o número.
+    assert!(alive(pid_of(dir, "caddy")));
     supervisor.stop().await;
 }
 
@@ -620,7 +621,8 @@ async fn caddy_waits_for_a_new_login_after_the_tunnel_falls() {
 
     frps.refuse_login(None);
     until("o Caddy não voltou com o login", || supervisor.status().enabled).await;
-    assert_ne!(pid_of(dir, "caddy"), caddy);
+    // Não compara com o pid de antes: o Windows reaproveita o número.
+    assert!(alive(pid_of(dir, "caddy")));
     supervisor.stop().await;
 }
 
