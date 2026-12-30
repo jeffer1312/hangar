@@ -345,8 +345,8 @@ impl TabPage {
         self
     }
 
-    /// Só a redução da faixa inteira autoriza trazer a seleção de volta. Um contador novo também
-    /// diminui a área de rolagem, mas foi a pessoa que rolou para longe da seleção.
+    /// Quando tudo cabia, o primeiro contador ainda pode cobrir a seleção depois de a janela
+    /// encolher. O segundo pode ser só a pessoa rolando para longe da seleção.
     fn after_layout(self, strip: &ScrollHandle, width: Pixels, area: Bounds<Pixels>, following: bool, counters: &mut (Pixels, Pixels)) -> bool {
         let previous = width + counters.0 + counters.1;
         let bounds = strip.bounds();
@@ -354,8 +354,9 @@ impl TabPage {
             let x = self.resized_offset(strip.max_offset().x);
             strip.set_offset(point(x, strip.offset().y));
         }
+        let available = if *counters == (px(0.), px(0.)) { bounds.size.width } else { area.size.width };
         *counters = ((bounds.left() - area.left()).max(px(0.)), (area.right() - bounds.right()).max(px(0.)));
-        area.size.width < previous - px(0.5)
+        available < previous - px(0.5)
     }
 
     /// Ao retirar o último contador de uma ponta, preserve a página que o retirou.
@@ -799,8 +800,8 @@ impl Hangar {
         canvas(move |area, _, cx| cx.defer(move |cx| {
             let _ = view.update(cx, |this, cx| {
                 let strip = &this.tabs_scroll;
-                let narrower = page.after_layout(strip, width, area, this.sidebar.tab_follow.get().is_some(), &mut this.sidebar.tab_counters);
-                if narrower && let Some(active) = active {
+                let keep_active = page.after_layout(strip, width, area, this.sidebar.tab_follow.get().is_some(), &mut this.sidebar.tab_counters);
+                if keep_active && let Some(active) = active {
                     this.reveal_target_tab(&active);
                 }
                 if this.tab_page(count) != page { this.redraw(panes::Area::Nav, cx); }
@@ -1539,7 +1540,7 @@ mod tests {
             strip: gpui::ScrollHandle,
             counters: Rc<Cell<(gpui::Pixels, gpui::Pixels)>>,
             painted: Rc<Cell<(usize, usize)>>,
-            narrower: Rc<Cell<bool>>,
+            keep_active_at: Rc<Cell<Option<gpui::Pixels>>>,
             clicked: Rc<Cell<Option<usize>>>,
         }
 
@@ -1548,11 +1549,11 @@ mod tests {
                 let widths = [300., 300., 300., 300., 300., 300., 300., 300., 240., 240., 300., 300.];
                 let page = super::TabPage::from_strip(&self.strip, widths.len(), false, TabWidth::Classic, self.counters.get());
                 self.painted.set(page.hidden);
-                let (strip, counters, narrower) = (self.strip.clone(), self.counters.clone(), self.narrower.clone());
+                let (strip, counters, keep_active_at) = (self.strip.clone(), self.counters.clone(), self.keep_active_at.clone());
                 let width = strip.bounds().size.width;
                 let measure = canvas(move |area, _, cx| cx.defer(move |_| {
                     let mut sizes = counters.get();
-                    if page.after_layout(&strip, width, area, false, &mut sizes) { narrower.set(true); }
+                    if page.after_layout(&strip, width, area, false, &mut sizes) { keep_active_at.set(Some(strip.bounds().size.width)); }
                     counters.set(sizes);
                 }), |_, _, _, _| {}).absolute().inset_0();
                 let book = Rc::new(std::cell::RefCell::new(crate::motion::FlipBook::default()));
@@ -1581,7 +1582,7 @@ mod tests {
         }
 
         let bar = Bar::default();
-        let (painted, clicked, narrower) = (bar.painted.clone(), bar.clicked.clone(), bar.narrower.clone());
+        let (painted, clicked, keep_active_at) = (bar.painted.clone(), bar.clicked.clone(), bar.keep_active_at.clone());
         let (_, cx) = cx.add_window_view(move |_, _| bar);
         cx.simulate_resize(size(px(1653.), px(64.)));
         for _ in 0..4 { draw(cx); }
@@ -1616,18 +1617,28 @@ mod tests {
         }
 
         // Aqui, a penúltima sessão sai da tela. O contador não pode pedir que a seleção volte.
-        narrower.set(false);
+        keep_active_at.set(None);
         cx.simulate_resize(size(px(1633.), px(64.)));
         for _ in 0..4 { draw(cx); }
-        assert!(narrower.replace(false), "a janela encolheu de verdade");
+        assert!(keep_active_at.take().is_some(), "a janela encolheu de verdade");
         wheel(cx, 240.);
         for _ in 0..4 {
             draw(cx);
             assert_eq!(painted.get(), (5, 2));
-            assert!(!narrower.get(), "o novo contador não redimensionou a janela");
+            assert_eq!(keep_active_at.get(), None, "o novo contador não redimensionou a janela");
             assert!((cx.debug_bounds("session-9").unwrap().right() - px(1576.)).abs() <= px(1.));
             assert!(cx.debug_bounds("session-10").is_none());
         }
+
+        // As três primeiras ainda cabem logo após encolher, mas a terceira perde o lugar para o primeiro +N.
+        cx.simulate_resize(size(px(3600.), px(64.)));
+        for _ in 0..4 { draw(cx); }
+        assert_eq!(painted.get(), (0, 0));
+        keep_active_at.set(None);
+        cx.simulate_resize(size(px(850.), px(64.)));
+        for _ in 0..4 { draw(cx); }
+        assert_eq!(painted.get(), (0, 10));
+        assert_eq!(keep_active_at.get(), Some(px(796.)), "rever a seleção já descontando o contador");
     }
 
     #[::gpui::test]
