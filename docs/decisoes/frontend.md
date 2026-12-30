@@ -143,6 +143,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 
 ### Desktop nativo
 
+- **A base do texto da conversa é 13 px, com entrelinha 1,62 na resposta e 1,5 no balão, em todos os temas** (`current_metrics`). Temas e
+  preferências guardam porcentagem dela, então mudar a base muda a letra de quem só atualizou. Título e alternativa
+  saem dela, o código na linha é 12,2 px para acompanhá-la; o campo de mensagem e o nome da sessão não seguem `text_size`. [Motivo](#base-do-texto-da-conversa-no-nativo-30122026).
 - **Sem Hangar no computador e sem conexão salva, o app abre em "Boas-vindas ao Hangar"**, em tela cheia, com **Instalar neste computador** em destaque e
   **Já uso o Hangar**; endereço e token ficam num link embaixo. Um Hangar achado no computador continua indo ao cartão "já está neste computador".
 - **O assistente só termina depois de passar por "Sua conta" e "Suas pastas".** As duas têm **Fazer depois**, que não segura as etapas seguintes. O
@@ -492,6 +495,17 @@ O que os clientes ouvem em `/events`:
   também refaz parser, monitor e prévia via `__reprovider__`, sem esperar os polls de troca de
   arquivo. O drain resolve o adapter na hora. Ao mexer nesse fluxo, leia a
   [evidência de troca de provider](harnesses.md#troca-de-provider-durante-o-sse).
+
+## Base do texto da conversa no nativo (30/12/2026)
+
+O PR #1508 passou a base do Clássico de 13 px para 16,5 px na resposta e 15,5 px no balão, e o #1511 levou os mesmos valores a todos os
+temas. As porcentagens gravadas continuaram iguais e passaram a multiplicar a base maior: +27% na resposta e +19% no balão, sem ninguém
+ter mudado nada. Quem tinha escolhido 16 px (123% de 13) passou a ler em 20,3 px, e Aparência mostrava 20,5. A altura da linha da resposta
+em 100% foi de 21 px para 26 px. O campo de mensagem e o nome da sessão também passaram a crescer com `text_size`.
+
+A base voltou a 13 px, 1,62 e 1,5, sem converter o que está gravado: quem escolheu um tamanho entre as duas
+versões guardou a porcentagem da base maior e precisa escolher de novo. A organização das perguntas ficou: o enunciado é 1,21 vez o texto
+da resposta (a proporção do desenho, 20 para 16,5), e as alternativas têm o tamanho e a entrelinha da resposta.
 
 ## Conversa ao vivo desenhada em lote no celular (29/12/2026)
 
