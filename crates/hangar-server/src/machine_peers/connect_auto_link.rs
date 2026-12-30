@@ -5,15 +5,16 @@
 //! `enabled: false`) e máquinas removidas manualmente (`peers-removed.json`).
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
-use serde_json::json;
-use tokio::task::AbortHandle;
+use axum::http::StatusCode;
+use serde_json::{Value, json};
 
 use super::Service;
 use super::store::{Book, Store, valid_id};
+use crate::connect::ConnectError;
 use crate::connect::config::valid_label;
 use crate::connect::peers::{AccountMachine, Links, account_machines};
 use crate::connect::state::Linked;
@@ -25,7 +26,7 @@ const COOLDOWN: Duration = Duration::from_secs(600);
 type Key = (PathBuf, String);
 
 enum State {
-    Running { token: u64, abort: Option<AbortHandle> },
+    Running { token: u64, cancelled: Arc<AtomicBool> },
     FailedAt(Instant),
 }
 
@@ -45,7 +46,7 @@ fn states() -> MutexGuard<'static, HashMap<Key, State>> {
     STATES.get_or_init(Mutex::default).lock().unwrap_or_else(|e| e.into_inner())
 }
 
-struct Slot { key: Key, token: u64 }
+struct Slot { key: Key, token: u64, cancelled: Arc<AtomicBool> }
 
 impl Slot {
     fn claim(path: &Path, id: &str) -> Option<Self> {
@@ -55,8 +56,9 @@ impl Slot {
             return None;
         }
         let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
-        states.insert(key.clone(), State::Running { token, abort: None });
-        Some(Self { key, token })
+        let cancelled = Arc::new(AtomicBool::new(false));
+        states.insert(key.clone(), State::Running { token, cancelled: cancelled.clone() });
+        Some(Self { key, token, cancelled })
     }
 
     fn finish(mut self, failed: bool) {
@@ -83,10 +85,11 @@ impl Drop for Slot {
 }
 
 /// Cancela qualquer auto-link em curso ou espera de falha para esta máquina: pedido manual tem prioridade.
+/// Usa sinal cooperativo para não interromper gravação de disco nem a limpeza de credenciais já emitidas.
 pub fn cancel(path: &Path, id: &str) {
     let removed = states().remove(&(path.to_path_buf(), id.to_owned()));
-    if let Some(State::Running { abort: Some(handle), .. }) = removed {
-        handle.abort();
+    if let Some(State::Running { cancelled, .. }) = removed {
+        cancelled.store(true, Ordering::Release);
     }
 }
 
@@ -125,30 +128,46 @@ async fn run(st: Arc<AppState>, machines: Option<Vec<AccountMachine>>) {
             continue;
         }
         let Some(slot) = Slot::claim(&store.path, &machine.machine_id) else { continue };
-        let (slot_key, slot_token) = (slot.key.clone(), slot.token);
         let (st, linked, store) = (st.clone(), linked.clone(), store.clone());
-        let handle = tokio::spawn(async move {
-            let mut linker = crate::connect::routes::peer_linker(&st, linked, store, None, true).await;
+        tokio::spawn(async move {
+            let cancelled = slot.cancelled.clone();
+            let mut linker = crate::connect::routes::peer_linker(&st, linked, store.clone(), None, true).await;
             // O auto-link não polui a tabela de cliques manuais da tela do Connect quando falha em segundo plano.
             linker.links = Links::default();
+            linker.cancel = Some(cancelled.clone());
+            let (save_store, save_cancelled) = (store.clone(), cancelled.clone());
+            linker.save = Arc::new(move |entry: &Value| {
+                if save_cancelled.load(Ordering::Acquire) {
+                    return Err(ConnectError::new(StatusCode::CONFLICT, "connect_peer_cancelled", "a ligação automática foi cancelada"));
+                }
+                let mut asked = entry.clone();
+                asked["auto"] = json!(true);
+                save_store.put_if_absent(&asked, entry["connect_return_device"].as_str()).map(|_| ()).map_err(|failure| {
+                    ConnectError::new(StatusCode::from_u16(failure.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE), failure.code, failure.msg)
+                })
+            });
+            linker.rollback = Some(Arc::new(move |entry: &Value| {
+                if let (Some(id), Some(token)) = (entry["id"].as_str(), entry["token"].as_str()) {
+                    let _ = store.remove_if_token(id, token);
+                }
+            }));
             let id = machine.machine_id.clone();
             match linker.link_machine(&machine).await {
                 Ok(_) => {
                     slot.finish(false);
                     tracing::info!(code = "connect.peer_auto_linked", peer = %id, "máquina '{id}' da conta ligada automaticamente");
                 }
+                Err(failure) if cancelled.load(Ordering::Acquire) => {
+                    drop(slot);
+                    let _ = failure;
+                }
                 Err(failure) => {
                     slot.finish(true);
                     tracing::warn!(code = "connect.peer_auto_link_failed", reason = failure.code, peer = %id, "auto-link com '{id}' não concluiu: {}", failure.msg);
+                    st.diag.report_with("connect.peer_auto_link_failed", "", failure.code, "auto-link da máquina da conta não concluiu", json!({"peer": id}));
                 }
             }
         });
-        let mut map = states();
-        if let Some(State::Running { token, abort }) = map.get_mut(&slot_key) && *token == slot_token {
-            *abort = Some(handle.abort_handle());
-        } else {
-            handle.abort();
-        }
     }
 }
 
@@ -176,7 +195,6 @@ fn candidates(book: &Book, store: &Store, linked: &Linked, server_id: &str, mach
 mod tests {
     use super::*;
     use base64::Engine as _;
-    use serde_json::Value;
 
     fn sample_linked(service_url: &str, machine_id: &str) -> Linked {
         let linked = Linked {
@@ -321,5 +339,68 @@ mod tests {
         assert_eq!(saved["connect"], true);
         assert_eq!(back["id"], "pc-a");
         assert_eq!(back["auto"], true);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn failed_handover_rolls_back_local_entry_and_revokes_credentials() {
+        use axum::routing::{delete, get, post};
+        let (revoked_tx, mut revoked_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let reach = format!("http://{addr}");
+        let ticket = json!({"account": "ana", "preapproved": true}).to_string();
+        let app = axum::Router::new()
+            .route("/v1/machines", get(|| async {
+                json!([
+                    {"machine_id": "pc-a", "name": "pc-a", "host": "pc-a.ana.hangar.dev.br", "online": true},
+                    {"machine_id": "pc-b", "name": "pc-b", "host": "pc-b.ana.hangar.dev.br", "online": true}
+                ]).to_string()
+            }))
+            .route("/v1/machines/pc-b/devices", post(move || {
+                let (url, ticket) = (reach.clone(), ticket.clone());
+                async move { json!({"url": url, "ticket": ticket, "signature": "sig"}).to_string() }
+            }))
+            .route("/api/connect/redeem", post(|| async { json!({"device_id": "dev-b", "status": "approved"}).to_string() }))
+            .route("/api/connect/redeem/status", post(|| async { json!({"status": "approved", "token": "tok-b"}).to_string() }))
+            .route("/api/peers/identificador", get(|| async { json!({"identificador": "pc-b"}).to_string() }))
+            .route("/api/peers", post(|| async { StatusCode::SERVICE_UNAVAILABLE }))
+            .route("/api/connect/devices/{id}", delete(move |axum::extract::Path(id): axum::extract::Path<String>| {
+                let revoked_tx = revoked_tx.clone();
+                async move {
+                    let _ = revoked_tx.send(id);
+                    StatusCode::NO_CONTENT
+                }
+            }));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join(".hangar/config");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join(".env"), "CP_SERVER_ID=pc-a\n").unwrap();
+        std::fs::write(config.join("peers.json"), "{}\n").unwrap();
+        let mut state = AppState::new(crate::config::Config {
+            listen: "127.0.0.1:0".parse().unwrap(), internal_secret: "s".into(), auth_token: "dono".into(),
+            log_path: None, trusted: crate::auth::TrustedHosts::parse("127.0.0.1"),
+        });
+        let home_text = home.path().to_string_lossy().into_owned();
+        state.accounts = crate::accounts::AccountService::new(crate::accounts::environment::AccountEnvironment::from_map(
+            [("HOME".into(), home_text.clone()), ("USERPROFILE".into(), home_text)].into(),
+        ));
+        state.set_server_id("pc-a".into());
+        let connect_dir = home.path().join("connect");
+        let linked = sample_linked(&format!("http://{addr}"), "pc-a");
+        hangar_connect::state::write(&connect_dir, &linked).unwrap();
+        let devices = Arc::new(crate::connect::devices::Store::new(connect_dir.clone(), None));
+        state.connect_devices = devices.clone();
+        state.connect_supervisor = Arc::new(crate::connect::supervisor::Supervisor::new(connect_dir, home.path().join("logs"), devices.clone(), 0));
+        let st = Arc::new(state);
+        run(st, None).await;
+        let revoked = tokio::time::timeout(Duration::from_secs(10), revoked_rx.recv()).await
+            .expect("credencial em pc-b não foi revogada")
+            .expect("canal fechado");
+        server.abort();
+        assert_eq!(revoked, "dev-b");
+        let store = Store::new(config.join("peers.json"));
+        assert!(store.tolerant().get("pc-b").is_none(), "entrada local desfeita permite nova tentativa");
+        assert!(devices.list().is_empty(), "aparelho de volta removido");
     }
 }

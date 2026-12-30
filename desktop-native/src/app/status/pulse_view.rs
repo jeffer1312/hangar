@@ -566,7 +566,11 @@ impl Hangar {
         let wave = (!still).then(|| phase(MACHINE_PULSE));
         let down = self.server_down();
         let rail = self.health_rail().to_vec();
-        let pick = self.status_feed.peers.selected.clone().filter(|id| rail.iter().any(|item| !item.this && item.id == *id));
+        let pick = self.status_feed.peers.selected.clone()
+            .filter(|id| rail.iter().any(|item| !item.this && item.id == *id))
+            .or_else(|| (!self.status_is_preview() && self.active_invite())
+                .then(|| self.status_own_servers().into_iter().next().map(|s| s.id))
+                .flatten());
         let (mut body, animate) = if let Some(id) = pick.as_deref() {
             let label = self.status_peer_label(id);
             let body = match self.status_peer_reading(id, false) {

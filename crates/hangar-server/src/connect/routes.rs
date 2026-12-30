@@ -562,7 +562,7 @@ pub(crate) async fn peer_linker(st: &AppState, linked: Linked, store: crate::mac
             store.put_from(&asked, entry["connect_return_device"].as_str()).map(|_| ()).map_err(|failure| {
                 ConnectError::new(StatusCode::from_u16(failure.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE), failure.code, failure.msg)
             })
-        }) }
+        }), cancel: None, rollback: None }
 }
 
 /// Volta na hora com 202. O aparelho do dono também liga: a credencial emitida aqui vai direto à outra

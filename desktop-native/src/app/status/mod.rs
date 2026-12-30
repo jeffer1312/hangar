@@ -403,6 +403,7 @@ impl Hangar {
     pub(super) fn status_opened(&mut self, cx: &mut Context<Self>) {
         self.status_left();
         self.device.status.detail_page = None;
+        self.status_page_peer();
         self.status_ensure();
         self.status_page_sync(cx);
     }
@@ -466,20 +467,33 @@ impl Hangar {
         }
     }
 
-    /// A outra máquina escolhida na página, enquanto ela continua nos servidores próprios do app (mesmo se o ativo cair).
+    /// A outra máquina escolhida na página, enquanto ela continua nos servidores próprios do app (mesmo se o ativo cair
+    /// ou for um convite, quando existem máquinas próprias cadastradas).
     pub(super) fn status_page_peer(&mut self) -> Option<String> {
-        let id = self.status_feed.peers.page.clone()?;
+        let id = match self.status_feed.peers.page.clone() {
+            Some(id) => id,
+            None if self.active_invite() && !self.status_is_preview() => {
+                let first = self.status_own_servers().into_iter().next()?.id;
+                self.status_feed.peers.page = Some(first.clone());
+                return Some(first);
+            }
+            None => return None,
+        };
         let keeps = if self.status_is_preview() {
             pulse::page_keeps(self.status_snapshot(), &id, self.server_down())
         } else {
             self.status_own_servers().iter().any(|s| !s.this && s.id == id)
         };
         if !keeps {
+            let fallback = (!self.status_is_preview() && self.active_invite())
+                .then(|| self.status_own_servers().into_iter().next().map(|s| s.id))
+                .flatten();
             let page = &mut self.device.status;
-            page.change_machine(&mut self.status_feed.peers.page, None);
-            if let Some(local) = self.status_feed.snapshot.as_deref() { page.show_snapshot(local); }
+            page.change_machine(&mut self.status_feed.peers.page, fallback.clone());
+            if fallback.is_none() && let Some(local) = self.status_feed.snapshot.as_deref() { page.show_snapshot(local); }
+            return fallback;
         }
-        keeps.then_some(id)
+        Some(id)
     }
 
     /// A página com o retrato completo de outra máquina: os mesmos blocos, o carregando ou a falha com o nome dela.

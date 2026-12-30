@@ -550,13 +550,60 @@ describe('tela Status', () => {
     expect(button(c, m.status_tab_overview())).not.toBeNull();
     expect(calls.getStatus).toHaveBeenCalledWith(b, FULL);
     expect(c.textContent).toContain('hangar-status');
-    // Como o outro PC está conectado direto no app, as sessões dele abrem direto.
-    expect(c.querySelector<HTMLButtonElement>('button[aria-label^="hangar-status, "]')?.disabled).toBe(false);
+    // Como o outro PC está conectado direto no app, as sessões dele abrem direto no servidor selecionado.
+    const nbSession = c.querySelector<HTMLButtonElement>('button[aria-label^="hangar-status, "]');
+    expect(nbSession?.disabled).toBe(false);
+    await act(async () => { nbSession!.click(); });
+    expect(calls.push).toHaveBeenCalledWith('/s/b/hangar-status');
     await tap(c, m.status_tab_overview());
     expect(c.textContent).toContain(m.status_host_hint_cpus({ cpus: '16' }));
     await tap(c, m.mobile_status_machine_unreachable({ name: 'VPS' }));
     expect(c.textContent).toContain(m.status_down_title({ server: 'VPS' }));
     expect(c.textContent).not.toContain(m.status_host_hint_cpus({ cpus: '16' }));
+  });
+
+  it('tablet com ícone e tela montados mantém a leitura de B no ícone quando a tela seleciona B', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse(FIXTURE.generated_at));
+    calls.servers = [a, b];
+    calls.byServer = [{ server: a, error: null }, { server: b, error: null }];
+    calls.openStream.mockImplementation(() => fakeSource());
+    calls.getStatus.mockImplementation((server: Server) =>
+      Promise.resolve(server.id === 'b' ? { ...FIXTURE, attention: [] } : FIXTURE),
+    );
+    const c = await mount(createElement('div', null, createElement(HealthIcon), createElement(StatusScreen)));
+    const iconReadsOfB = () => calls.getStatus.mock.calls.filter(([s, opts]) => s.id === 'b' && opts?.icon === true).length;
+    expect(iconReadsOfB()).toBe(1);
+    await tap(c, 'Notebook');
+    await act(async () => { await vi.advanceTimersByTimeAsync(25_000); });
+    expect(iconReadsOfB()).toBeGreaterThanOrEqual(2);
+  });
+
+  it('cartões de máquinas associam pela identidade estável e não por rótulo duplicado', async () => {
+    const dupA: Server = { ...a, label: 'Notebook' };
+    const dupB: Server = { ...b, label: 'Notebook' };
+    calls.servers = [dupA, dupB];
+    calls.byServer = [{ server: dupA, error: null }, { server: dupB, error: null }];
+    calls.openStream.mockImplementation(() => fakeSource());
+    const snapA: StatusSnapshot = {
+      ...FIXTURE,
+      machines: [
+        { id: 'pc-a', label: 'Notebook', this_machine: true, state: 'ok', server_version: '0.1.0' },
+        { id: 'pc-b', label: 'Notebook', this_machine: false, state: 'ok', server_version: '0.1.0' },
+        { id: 'pc-c', label: 'Notebook', this_machine: false, state: 'ok', server_version: '0.1.0' },
+      ],
+    };
+    const snapB: StatusSnapshot = {
+      ...FIXTURE,
+      machines: [{ id: 'pc-b', label: 'Notebook', this_machine: true, state: 'ok', server_version: '0.1.0' }],
+    };
+    calls.getStatus.mockImplementation((server: Server) => Promise.resolve(server.id === 'b' ? snapB : snapA));
+    const c = await mount();
+    await tap(c, m.status_machines_title());
+    const buttons = [...c.querySelectorAll<HTMLButtonElement>('button')].filter((el) => el.textContent?.includes('0.1.0'));
+    expect(buttons.length).toBe(2);
+    await act(async () => { buttons[1].click(); });
+    expect(calls.setParams).toHaveBeenLastCalledWith({ machine: 'b', jump: undefined });
   });
 
   it('sucesso: desenha os blocos da fixture, a lista de atenção e segue o SSE', async () => {

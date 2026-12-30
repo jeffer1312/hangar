@@ -4,6 +4,7 @@
 //! o dono aprovar o cartão em B (serviço antigo), e A entrega a B um aparelho que ela mesma emitiu. Aqui
 //! nada conhece o `peers.json`: quem liga passa `save`, e o `hangar-server` grava.
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -337,9 +338,34 @@ pub struct PeerLinker {
     pub auto: bool,
     /// Grava a entrada no `peers.json` desta máquina. Roda fora do executor assíncrono.
     pub save: Arc<dyn Fn(&Value) -> Result<(), ConnectError> + Send + Sync>,
+    /// Sinal de cancelamento cooperativo: evita interromper gravação de disco ou limpeza de credenciais.
+    pub cancel: Option<Arc<AtomicBool>>,
+    /// Desfaz a entrada gravada por `save` se a entrega recíproca falhar ou for cancelada após gravar.
+    pub rollback: Option<Arc<dyn Fn(&Value) + Send + Sync>>,
 }
 
 impl PeerLinker {
+    fn cancelled(&self) -> bool {
+        self.cancel.as_ref().is_some_and(|flag| flag.load(Ordering::Acquire))
+    }
+
+    fn cancelled_error() -> ConnectError {
+        ConnectError::new(StatusCode::CONFLICT, "connect_peer_cancelled", "a ligação automática foi cancelada")
+    }
+
+    async fn undo(&self, http: &reqwest::Client, reach: &str, device_id: &str, token: &str, entry: &Value) {
+        if let Some(rollback) = self.rollback.clone() {
+            let entry = entry.clone();
+            let _ = off_thread(move || { rollback(&entry); Ok::<(), ConnectError>(()) }).await;
+        }
+        if let Some(device) = entry["connect_return_device"].as_str().map(str::to_owned) {
+            let devices = self.devices.clone();
+            if let Err(kept) = off_thread(move || devices.remove(&device).map_err(store_failed)).await {
+                tracing::warn!(code = kept.code, "credencial emitida para outra máquina ficou sem uso: {}", kept.msg);
+            }
+        }
+        revoke_on_peer(http, reach, device_id, token).await;
+    }
     /// Em tarefa própria: o cartão leva minutos. `false`: esta ligação já está em curso. O andamento
     /// sai em `Links::list`.
     pub fn start(self, id: String) -> bool { self.run(id).is_some() }
@@ -370,6 +396,9 @@ impl PeerLinker {
         if self.auto && !issued.preapproved() {
             return Err(ConnectError::new(StatusCode::FORBIDDEN, "connect_peer_pending", "a outra máquina pediria a aprovação do dono: ligue-a pela tela"));
         }
+        if self.cancelled() {
+            return Err(Self::cancelled_error());
+        }
         let (reach, redeemed) = redeem(&http, &self.linked, machine, &issued, &secret).await?;
         if redeemed.status != "approved" {
             if self.auto {
@@ -378,6 +407,10 @@ impl PeerLinker {
             self.links.waiting(id);
         }
         let token = approved_token(&http, &reach, &redeemed.device_id, &secret, redeemed.status == "approved").await?;
+        if self.cancelled() {
+            revoke_on_peer(&http, &reach, &redeemed.device_id, &token).await;
+            return Err(Self::cancelled_error());
+        }
         let (entry, back) = match self.keep(&http, &reach, id, machine, &token).await {
             Ok(kept) => kept,
             Err(error) => {
@@ -386,10 +419,17 @@ impl PeerLinker {
                 return Err(error);
             }
         };
+        if self.cancelled() {
+            self.undo(&http, &reach, &redeemed.device_id, &token, &entry).await;
+            return Err(Self::cancelled_error());
+        }
         let handed = json!({"id": self.server_id, "base_url": format!("https://{}", self.linked.host), "token": back, "connect": true, "auto": self.auto});
-        self.hand_over(&http, &reach, &token, &handed).await.map_err(|_| {
-            ConnectError::new(StatusCode::BAD_GATEWAY, "connect_peer_handover_failed", "a outra máquina não recebeu a credencial de volta; anuncie de novo para repetir")
-        })?;
+        if self.hand_over(&http, &reach, &token, &handed).await.is_err() {
+            if self.rollback.is_some() {
+                self.undo(&http, &reach, &redeemed.device_id, &token, &entry).await;
+            }
+            return Err(ConnectError::new(StatusCode::BAD_GATEWAY, "connect_peer_handover_failed", "a outra máquina não recebeu a credencial de volta; anuncie de novo para repetir"));
+        }
         Ok(entry)
     }
 
@@ -632,7 +672,8 @@ mod tests {
             let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
             let dir = tempfile::tempdir().unwrap();
             let linker = PeerLinker { linked: linked("https://connect.hangar.dev.br"), devices: Arc::new(Store::new(dir.path().to_path_buf(), None)),
-                server_id: "pc".into(), links: Links::default(), former: former("acme", "nome-antigo"), auto: false, save: Arc::new(|_| Ok(())) };
+                server_id: "pc".into(), links: Links::default(), former: former("acme", "nome-antigo"), auto: false, save: Arc::new(|_| Ok(())),
+                cancel: None, rollback: None };
             let handed = json!({"id": "pc", "base_url": "https://pc-a.acme.hangar.dev.br", "token": "volta", "connect": true});
             let sent = linker.hand_over(&client(LINK_TIMEOUT).unwrap(), &reach, "credencial", &handed).await;
             server.abort();
@@ -689,7 +730,8 @@ mod tests {
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let dir = tempfile::tempdir().unwrap();
         let linker = PeerLinker { linked: linked(&format!("http://{addr}")), devices: Arc::new(Store::new(dir.path().to_path_buf(), None)),
-            server_id: "pc-a".into(), links: Links::default(), former: None, auto: true, save: Arc::new(|_| Ok(())) };
+            server_id: "pc-a".into(), links: Links::default(), former: None, auto: true, save: Arc::new(|_| Ok(())),
+            cancel: None, rollback: None };
         let err = linker.link_account_machine("pc-b").await.unwrap_err();
         server.abort();
         assert_eq!(err.code, "connect_peer_pending");

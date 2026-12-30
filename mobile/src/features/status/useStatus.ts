@@ -35,7 +35,7 @@ export type StatusView =
   | { kind: 'none' }
   | { kind: 'loading'; label: string }
   | { kind: 'down'; label: string; since?: number }
-  | { kind: 'error'; label: string; failure: StatusFailure }
+  | { kind: 'error'; label: string; failure: StatusFailure; refreshFailed?: boolean }
   | { kind: 'ok'; label: string; snap: StatusSnapshot; refreshing?: boolean; manualRefresh?: boolean; failure?: StatusFailure; refreshFailed?: boolean };
 
 const RETRY_MS = [1000, 2000, 5000, 10000];
@@ -287,6 +287,7 @@ export function _resetStatusFeedsForTests(): void {
 // Só em desenvolvimento: `EXPO_PUBLIC_STATUS_PREVIEW` com a URL de um retrato em JSON alimenta o ícone e a tela sem
 // servidor, relido a cada 5 s; `#ok` tira os problemas sérios, e a URL sem resposta mostra o servidor fora do ar.
 const PREVIEW = typeof __DEV__ !== 'undefined' && __DEV__ ? process.env.EXPO_PUBLIC_STATUS_PREVIEW : undefined;
+export const STATUS_PREVIEW = !!PREVIEW;
 
 let preview: { snap?: StatusSnapshot; downSince?: number } = {};
 let loadPreview = () => {};
@@ -386,14 +387,21 @@ function useLiveStatus(mode: Mode, active: boolean, targetId?: string): { view: 
   const shown = usable(state, mode);
   if (shown) return { view: { kind: 'ok', label, snap: shown.snap, failure: state?.failure,
     refreshing: state?.refreshing, manualRefresh: state?.manualRefresh, refreshFailed: state?.refreshFailed }, ...at };
-  if (state?.failure) return { view: { kind: 'error', label, failure: state.failure }, ...at };
+  if (state?.failure) return { view: { kind: 'error', label, failure: state.failure, refreshFailed: state.refreshFailed }, ...at };
   return { view: { kind: 'loading', label }, ...at };
+}
+
+/** Prévia de desenvolvimento: a outra máquina `id` vem de `peer-<id>.json` ao lado do retrato de `EXPO_PUBLIC_STATUS_PREVIEW`. */
+function previewPeer(id: string): Promise<StatusSnapshot> {
+  const [url] = (PREVIEW ?? '').split('#');
+  return fetch(new URL(`peer-${encodeURIComponent(id)}.json`, url).toString())
+    .then((r) => (r.ok ? r.json() as Promise<StatusSnapshot> : Promise.reject(new Error(`HTTP ${r.status}`))));
 }
 
 // Retratos dos outros servidores próprios do app, lidos direto em cada um (`GET /api/status`): um pedido por vez,
 // relido no menor intervalo pedido, no nível mais alto pedido (`screen` > `panel` > `icon`). O último bom fica depois de soltar.
-type PeerSub = { every: number; mode: Mode };
-type PeerFeed = { subs: Set<PeerSub>; fetch: (mode: Mode) => Promise<StatusSnapshot>; period?: number; timer?: ReturnType<typeof setInterval> };
+type PeerSub = { every: number; mode: Mode; fetch: (mode: Mode) => Promise<StatusSnapshot> };
+type PeerFeed = { subs: Set<PeerSub>; period?: number; timer?: ReturnType<typeof setInterval> };
 const peerFeeds = new Map<string, PeerFeed>();
 const peerStates = new Map<string, FeedState>();
 const peerBusy = new Map<string, { manual: boolean; pending: boolean }>();
@@ -433,9 +441,11 @@ function loadPeer(key: string, force = false) {
     publishPeer(key, { ...peerStates.get(key), refreshing: true, refreshFailed: false });
   } else if ((peerBackoff.get(key)?.until ?? 0) > Date.now()) return;
   const request = { manual: force, pending: false };
+  const fetcher = [...feed.subs][0]?.fetch;
+  if (!fetcher) return;
   peerBusy.set(key, request);
   const mode = wantedMode(feed);
-  feed.fetch(mode).then((snap) => {
+  fetcher(mode).then((snap) => {
     peerBackoff.delete(key);
     const level: Mode = mode === 'icon' && snap.sessions ? 'panel' : mode;
     const prev = peerStates.get(key);
@@ -463,11 +473,10 @@ function loadPeer(key: string, force = false) {
   });
 }
 
-function subscribePeer(key: string, fetch: PeerFeed['fetch'], sub: PeerSub): () => void {
-  const feed = peerFeeds.get(key) ?? { subs: new Set<PeerSub>(), fetch };
-  feed.fetch = fetch;
+function subscribePeer(key: string, sub: PeerSub): () => void {
+  const feed = peerFeeds.get(key) ?? { subs: new Set<PeerSub>() };
   peerFeeds.set(key, feed);
-  const before = wantedMode(feed);
+  const before = feed.subs.size ? wantedMode(feed) : 'icon';
   feed.subs.add(sub);
   const upgraded = RANK[wantedMode(feed)] > RANK[before];
   const retime = () => {
@@ -487,6 +496,35 @@ function subscribePeer(key: string, fetch: PeerFeed['fetch'], sub: PeerSub): () 
   };
 }
 
+/** Retratos das máquinas de `EXPO_PUBLIC_STATUS_PREVIEW` (`peer-<id>.json`) quando não há servidores reais no app. */
+export function usePreviewPeers(ids: readonly string[], { every, active }: { every: number; active: boolean }) {
+  const list = ids.join('\n');
+  const [version, setVersion] = useState(0);
+  useEffect(() => {
+    if (!PREVIEW || !list) return;
+    const offs = list.split('\n').map((id) => watch(`preview\n#${id}`, () => setVersion((v) => v + 1)));
+    return () => offs.forEach((off) => off());
+  }, [list]);
+  useEffect(() => {
+    if (!PREVIEW || !active || !list) return;
+    const offs = list.split('\n').map((id) =>
+      subscribePeer(`preview\n#${id}`, { every, mode: 'screen', fetch: () => previewPeer(id) }),
+    );
+    return () => offs.forEach((off) => off());
+  }, [active, list, every]);
+  const peers = useMemo(() => {
+    const out: Record<string, FeedState> = {};
+    if (PREVIEW && list) for (const id of list.split('\n')) {
+      const st = peerStates.get(`preview\n#${id}`);
+      if (st) out[id] = st;
+    }
+    return out;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [list, version]);
+  const reload = useCallback((id: string) => { if (PREVIEW) loadPeer(`preview\n#${id}`, true); }, []);
+  return { peers, reload };
+}
+
 /**
  * Retratos dos outros servidores próprios do app, lidos direto em cada um (`GET /api/status`), relidos a cada `every`
  * enquanto `active` e com o app em primeiro plano. Não depende do `peers.json` de nenhum outro servidor.
@@ -499,10 +537,10 @@ export function useServersStatus(servers: readonly Server[], { mode, every, acti
   }, []);
   const { entries, map } = useMemo(() => {
     const nextMap = new Map<string, Server>();
-    const keys: { id: string; key: string }[] = [];
+    const keys: { id: string; key: string; server: Server }[] = [];
     for (const s of servers) {
       nextMap.set(s.id, s);
-      keys.push({ id: s.id, key: peerKey(s) });
+      keys.push({ id: s.id, key: peerKey(s), server: s });
     }
     return { entries: keys, map: nextMap };
   }, [servers]);
@@ -528,11 +566,10 @@ export function useServersStatus(servers: readonly Server[], { mode, every, acti
   }, [sig]);
   useEffect(() => {
     if (!active || !foreground || !sig) return;
-    const sub = { every, mode };
-    const offs = entries.map(({ id, key }) => subscribePeer(key, (m) => {
-      const s = byId.current.get(id);
-      return s ? getStatus(s, REQUEST[m]) : Promise.reject(new Error('missing_server'));
-    }, sub));
+    // Cada assinatura captura o próprio `Server`, então sair de uma lista não derruba outro assinante do mesmo servidor.
+    const offs = entries.map(({ key, server }) =>
+      subscribePeer(key, { every, mode, fetch: (m) => getStatus(server, REQUEST[m]) }),
+    );
     return () => offs.forEach((off) => off());
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, foreground, sig, every, mode]);

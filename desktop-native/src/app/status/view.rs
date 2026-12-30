@@ -231,12 +231,12 @@ impl Hangar {
     pub(in crate::app) fn render_status(&mut self, window: &mut Window, cx: &mut Context<Self>) -> SettingsPage {
         self.status_ensure();
         let peer = self.status_page_peer();
-        let owner = self.api.is_some() && !self.active_invite();
+        let owner = (self.api.is_some() && !self.active_invite()) || peer.is_some();
         let down = if owner && peer.is_none() { self.status_down_body(cx) } else { None };
         let agent = if owner && peer.is_none() { self.render_agent(cx) } else { None };
         let normal = owner && down.is_none() && agent.is_none();
         let width = super::super::settings::wide_column_width(f32::from(window.viewport_size().width));
-        let aside = if owner && agent.is_none() { self.status_machine_rail(width, cx) } else { None };
+        let aside = if owner { self.status_machine_rail(width, cx) } else { None };
         let narrow = width - aside.as_ref().map_or(0., |(w, _)| *w) < NARROW;
         if normal && self.device.status.tab == StatusTab::Sessions && self.device.status.search.is_none() {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder(shared("status_session_search")));
@@ -264,8 +264,8 @@ impl Hangar {
             top.when(retry && matches!(page.view.value, Some(Ok(_))), |top| top.action(self.status_refresh_button(peer.as_deref(), true, cx)))
         });
         let body: Vec<AnyElement> = match (&self.api, &page.view.value) {
-            (None, _) => vec![note(tr("settings_offline")).into_any_element()],
-            _ if self.active_invite() => vec![note(tr("status_owner_only")).into_any_element()],
+            (None, _) if peer.is_none() => vec![note(tr("settings_offline")).into_any_element()],
+            _ if !owner => vec![note(tr("status_owner_only")).into_any_element()],
             _ if agent.is_some() => agent.unwrap_or_default(),
             _ if down.is_some() => down.unwrap_or_default(),
             (_, Some(Ok(blocks))) => self.status_grid(blocks, narrow, cx),
@@ -861,8 +861,14 @@ impl Hangar {
         card(flash).child(card_head(shared("status_machines_versions"), Some(m.summary.clone())))
             .child(div().flex().flex_col().gap(px(8.)).children(m.cards.iter().map(|card| {
                 let row = machine_row(card);
-                // Uma máquina conhecida só pelo servidor remoto não oferece rota daqui.
-                let Some(item) = self.health_rail().iter().find(|item| item.id == card.id || item.label.eq_ignore_ascii_case(&card.name)) else { return row };
+                // Associa apenas pela identidade estável da máquina, nunca pelo rótulo editável/duplicável.
+                let Some(item) = self.health_rail().iter().find(|item| item.id == card.id).or_else(|| {
+                    self.health_rail().iter().find(|item| {
+                        self.status_reading((!item.this).then_some(item.id.as_str()), false)
+                            .and_then(|snap| pulse::listed(snap).find(|m| m.this_machine))
+                            .is_some_and(|m| m.id == card.id)
+                    })
+                }) else { return row };
                 let id = (!item.this).then(|| item.id.clone());
                 row.role(Role::Button).aria_label(card.name.clone()).focusable().tab_stop(true).cursor_pointer()
                     .rounded(px(8.)).p(px(8.)).hover(|el| el.bg(theme::hover())).focus_visible(|el| el.bg(theme::accent_dim()))
