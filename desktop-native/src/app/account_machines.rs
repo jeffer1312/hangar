@@ -27,6 +27,8 @@ struct Memory {
     kept_out: BTreeSet<String>,
     /// Os avisos de aparelho novo já dispensados.
     dismissed: BTreeSet<String>,
+    /// O nome deste computador no Hangar, para reconhecê-lo na conta quando o Hangar daqui não responde.
+    this_name: Option<String>,
 }
 
 /// Gravações em ordem: a atrasada não desfaz a mais nova.
@@ -254,6 +256,8 @@ pub(super) struct ThisComputer {
     pub(super) unreachable: bool,
     /// Fora da conta: a conta e o nome em que ele já esteve.
     pub(super) previous: Option<(String, String)>,
+    /// O nome dele no Hangar, que é o que ele leva para a conta.
+    pub(super) id: Option<String>,
 }
 
 /// A conta e o nome que o Hangar daquele estado já teve; ligado, ou de antes deste campo, nenhum.
@@ -273,12 +277,17 @@ impl ThisComputer {
 
     /// Sem resposta agora, vale o endereço da última leitura.
     fn or_before(mut self, before: Option<Self>) -> Self {
-        if self.unread() { self.host = before.and_then(|this| this.host); }
+        let Some(before) = before else { return self };
+        if self.unread() { self.host = before.host; }
+        if self.id.is_none() && (self.api.is_some() || self.unreachable) { self.id = before.id; }
         self
     }
 
-    /// Pode ser este computador, pelo nome com que ele entraria na conta: adicionado, ele estaria na lista duas vezes.
-    fn may_be(&self, host: &str, name: &str) -> bool { self.unread() && split_host(host).is_some_and(|(machine, _)| is_name_of(machine, name)) }
+    /// Pode ser este computador, pelo nome dele no Hangar ou por `name`, o do sistema: adicionado, ele estaria na lista duas vezes.
+    fn may_be(&self, host: &str, name: &str) -> bool {
+        self.unread() && split_host(host).is_some_and(|(machine, _)| is_name_of(machine, name)
+            || self.id.as_deref().is_some_and(|id| is_name_of(machine, &super::sign_in::link_name(id))))
+    }
 }
 
 /// `Search` pergunta ao sistema pelo serviço instalado.
@@ -295,16 +304,23 @@ async fn read_this(local: Local) -> ThisComputer {
         },
     };
     let Some(api) = api else { return ThisComputer::default() };
-    match super::connect::read_status(&api).await {
-        Ok(status) => ThisComputer { host: status["host"].as_str().map(str::to_owned), link_session: status["link_session"] == true, previous: previous_link(&status),
+    let (status, id) = futures::future::join(super::connect::read_status(&api), super::placement::ident(&api)).await;
+    match status {
+        Ok(status) => ThisComputer { id, host: status["host"].as_str().map(str::to_owned), link_session: status["link_session"] == true, previous: previous_link(&status),
             read: true, api: Some(api), found, unreachable: false },
         // Hangar de antes do Connect: não está em conta nenhuma.
-        Err(error) if error.status == Some(404) => ThisComputer { read: true, api: Some(api), found, ..ThisComputer::default() },
+        Err(error) if error.status == Some(404) => ThisComputer { read: true, api: Some(api), found, id, ..ThisComputer::default() },
         Err(error) => {
             crate::log_line(&format!("connect: o estado deste computador não foi lido codigo={}", error.code.as_deref().unwrap_or("sem_resposta")));
-            ThisComputer { api: Some(api), found, ..ThisComputer::default() }
+            ThisComputer { api: Some(api), found, id, ..ThisComputer::default() }
         }
     }
+}
+
+/// O nome com que o servidor entra em `account`: o que ele já teve nela, o dele no Hangar ou `fallback`.
+fn name_in_account(previous: Option<(String, String)>, account: &str, id: Option<String>, fallback: &str) -> String {
+    previous.filter(|(owner, _)| owner == account).map(|(_, name)| name)
+        .or_else(|| id.map(|id| super::sign_in::link_name(&id))).unwrap_or_else(|| fallback.to_owned())
 }
 
 /// `base`, `base-2`, `base-3`…, sem passar dos 32 caracteres que o serviço aceita.
@@ -321,15 +337,18 @@ const LAST_NUMBER: usize = 9;
 /// `machine` é `base` ou um dos números que a ligação lhe daria; "casamento" não é "casa".
 fn is_name_of(machine: &str, base: &str) -> bool { (1..=LAST_NUMBER).any(|n| numbered_name(base, n) == machine) }
 
-/// Liga o Hangar de `api` à conta com a sessão do app e devolve o estado do Connect dele. O nome que ele já teve nela vem antes de
-/// `base`; o de outro computador nunca é tomado: tenta o seguinte.
-pub(super) async fn link_this_computer(api: &Api, account: &str, token: &str, base: &str) -> Result<Value, Failure> {
-    let before = super::connect::read_status(api).await.ok().as_ref().and_then(previous_link).filter(|(owner, _)| owner == account);
-    let base = before.as_ref().map_or(base, |(_, name)| name);
+/// Liga o Hangar de `api` à conta com a sessão do app e devolve o estado do Connect dele. O nome vem de
+/// `name_in_account` e vai por `named` antes do pedido; o de outro computador nunca é tomado: tenta o seguinte.
+pub(super) async fn link_this_computer(api: &Api, account: &str, token: &str, fallback: &str, named: futures::channel::oneshot::Sender<String>)
+    -> Result<Value, Failure> {
+    let (status, id) = futures::future::join(super::connect::read_status(api), super::placement::ident(api)).await;
+    if id.is_none() { crate::log_line("connect: o nome deste servidor no Hangar não foi lido; a ligação usa o que o app já sabia"); }
+    let base = name_in_account(status.ok().as_ref().and_then(previous_link), account, id, fallback);
+    let _ = named.send(base.clone());
     let mut n = 1;
     loop {
         let body = json!({"service_url": CONNECT_SERVICE_URL, "account": account, "session_token": token, "only_new": true,
-            "machine_name": numbered_name(base, n), "create_account": false});
+            "machine_name": numbered_name(&base, n), "create_account": false});
         match api.server_send_private(&super::connect::LINK_PATH, body, 180).await {
             Err(error) if n < LAST_NUMBER && error.code.as_deref() == Some("connect_machine_taken") => n += 1,
             reply => return reply,
@@ -535,7 +554,13 @@ impl Hangar {
     }
 
     fn account_was_read(&mut self, mut reading: Reading, computer: ThisComputer, window: &mut Window, cx: &mut Context<Self>) {
-        self.account.this = Some(computer.or_before(self.account.this.take()));
+        let mut computer = computer.or_before(self.account.this.take());
+        match computer.id.clone() {
+            Some(id) => if self.account_memory().is_some() { self.change_memory(|memory| memory.this_name = Some(id), window, cx); },
+            None if computer.unread() => computer.id = self.account_memory().and_then(|memory| memory.this_name.clone()),
+            None => {}
+        }
+        self.account.this = Some(computer);
         self.account_release_read(&mut reading, window, cx);
         let Reading { source, listed, .. } = reading;
         let entered = self.sign_in.entered();
@@ -914,7 +939,7 @@ impl Hangar {
 #[cfg(test)]
 mod tests {
     use super::{AccountWatch, Attempt, EnterFailure, Memory, Standing, ThisComputer, ahead, blocked_by, borrows, connect_hosts, enters_alone, gone_hosts,
-        is_name_of, memory_key, newcomers, numbered_name, previous_link, read_memory, retry_minutes, standing, unreleased};
+        is_name_of, memory_key, name_in_account, newcomers, numbered_name, previous_link, read_memory, retry_minutes, standing, unreleased};
     // O nome explícito vence qualquer `test` trazido por glob.
     use core::prelude::v1::test;
     use hangar_connect_client::{AccountDevice, Code, ConnectMachine, DeviceStatus, Error};
@@ -927,7 +952,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("nova").join("memoria.json");
         assert_eq!(read_memory(&path).unwrap(), Memory::default(), "sem arquivo, nada foi tirado");
-        let memory = Memory { kept_out: BTreeSet::from([memory_key(HOST).unwrap()]), dismissed: BTreeSet::from(["login-1".to_owned()]) };
+        let memory = Memory { kept_out: BTreeSet::from([memory_key(HOST).unwrap()]), dismissed: BTreeSet::from(["login-1".to_owned()]),
+            this_name: Some("casa".into()) };
         crate::appearance::save_json(Some(path.clone()), 1, &std::sync::Mutex::new(0), &memory).unwrap();
         assert_eq!(read_memory(&path).unwrap(), memory);
         assert_eq!(memory_key("Casa.Jeff.hangar.dev.br"), memory_key(HOST));
@@ -975,6 +1001,24 @@ mod tests {
         assert_eq!(silent().or_before(known()).host.as_deref(), Some(HOST));
         assert_eq!(stopped().or_before(known()).host.as_deref(), Some(HOST));
         assert_eq!(ThisComputer { api: api(), read: true, ..ThisComputer::default() }.or_before(known()).host, None);
+        // O nome do sistema e o do Hangar podem ser diferentes; com qualquer um dos dois ele pode estar na conta.
+        let named = || Some(ThisComputer { api: api(), id: Some("Notebook_Casa".into()), read: true, ..ThisComputer::default() });
+        for this in [silent().or_before(named()), stopped().or_before(named())] {
+            for own in ["notebook-casa.jeff.hangar.dev.br", "notebook-casa-2.jeff.hangar.dev.br", "desktop-abc.jeff.hangar.dev.br"] {
+                assert!(this.may_be(own, "desktop-abc"), "{own}");
+            }
+            assert!(!this.may_be("vps.jeff.hangar.dev.br", "desktop-abc"));
+        }
+        assert_eq!(ThisComputer::default().or_before(named()).id, None, "sem Hangar aqui não sobra o nome dele");
+    }
+
+    #[test]
+    fn a_computer_enters_the_account_with_the_name_it_has_in_hangar() {
+        let before = || Some(("jeff".to_owned(), "sala".to_owned()));
+        let id = || Some("Notebook_Casa".to_owned());
+        assert_eq!(name_in_account(before(), "jeff", id(), "desktop-abc"), "sala", "de volta à mesma conta, o nome que ele tinha nela");
+        assert_eq!(name_in_account(before(), "outra", id(), "desktop-abc"), "notebook-casa");
+        assert_eq!(name_in_account(None, "jeff", None, "desktop-abc"), "desktop-abc", "sem o do Hangar, o do sistema");
     }
 
     #[test]

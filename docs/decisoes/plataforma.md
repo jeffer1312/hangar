@@ -493,6 +493,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 
 ### Rede, Connect e convidados
 
+- **O computador entra na conta do Connect com o nome que tem no Hangar, e endereço do Tailscale não sobrevive ao Tailscale.**
+  Ordem do nome: o que ele já teve naquela conta, o identificador do servidor, o do sistema. `CP_PUBLIC_URL` em `.ts.net` vale
+  como vazio (`pairing::live_public_url`) só quando o próprio `tailscale` confirma que saiu e o endereço não atende; o `.env` não é reescrito.
+  [Decisão](#nome-no-connect-e-endereço-do-tailscale-que-saiu-29122026).
 - **Registro de peer nunca grava um endereço loopback, e endereço torto tem frase própria.**
   `127.0.0.1` gravado no outro lado aponta para ele mesmo: a volta bate nele, volta com o nome
   dele e o par falha PARECENDO registrado. Loopback → o endereço sai de `/api/alcance` do dono.
@@ -12544,6 +12548,24 @@ vista. O dono aprovou o cartão com o nome da tarefa, a etapa, o título e a hor
 **Limites.** Chave escrita à mão no pedido, sem nome nem formato que a denuncie, aparece. O registro é da máquina que enviou: noutra, o aviso perde o cartão e mostra os valores escondidos.
 O índice da busca não é refeito: o que entrou antes desta versão continua cru nele. O pedido por horário juntado a outra mensagem na fila fica como mensagem comum. A mensagem que chega ao aplicativo antes de o envio ter conversa sai sem cartão, e o que já foi publicado não é reenviado: o cartão aparece ao reabrir a conversa. Trocar de agente antes da primeira
 leitura tira o cartão do pedido por horário. Nada foi medido em uso real.
+
+## Nome no Connect e endereço do Tailscale que saiu (29/12/2026)
+
+Visto num PC com Windows que trocou de conta do Connect e desinstalou o Tailscale: ele entrou na conta como `desktop-…`, o nome do
+sistema, embora o Hangar o chamasse por outro nome, e a página Máquinas mostrava o endereço `.ts.net` com "Não respondeu".
+
+- **Nome.** `link_this_computer` lê o identificador do servidor na hora de ligar; se a leitura falha, vale o último que o app leu. Para não
+  entrar na lista como outra máquina enquanto liga ou não responde, este computador é reconhecido pelos dois nomes, o do Hangar e o do
+  sistema; o do Hangar fica em `connect-app-machines.json` (`this_name`) para valer também logo que o app abre. Quem já está ligado não muda.
+- **Endereço público.** Sai só com as duas provas: o `tailscale` não está instalado ou pede login (`BackendState` `NeedsLogin`), e o endereço não
+  atende. Subindo, parado ou sem resposta em 2 s ele fica. O comando fora do PATH do serviço (snap, WSL) também parece "não instalado", e por
+  isso o endereço que atende nunca sai. O Connect não entra no lugar dele no QR, porque a senha do dono é recusada lá.
+- **Par de fora** (`ephemeral`) não é linha da página Máquinas, a não ser quando é o servidor aberto.
+
+**Limites.** O convite comum continua em "Testando…" na página: ele não tem `/api/peers` para responder. No macOS, o atalho
+`~/.local/bin/tailscale` que o instalador cria sobrevive ao app, e o endereço antigo continua na lista. `somente_leitura.public_url` de
+`/api/config` mostra o valor do `.env` como está. Os testes foram escritos e não rodaram na
+máquina de quem escreveu.
 
 ## Par que funcionava num sentido só (29/12/2026)
 

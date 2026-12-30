@@ -240,14 +240,15 @@ pub(super) fn host_key(url: &str) -> String {
 /// ao de um registro do servidor. Pela URL inteira a mesma máquina virava duas linhas (IP da rede aqui, Tailscale lá).
 fn join_lines(servers: &[ServerEntry], ids: &HashMap<String, Option<String>>, reasons: &HashMap<String, Reason>, peers: &[Peer],
     active: &str) -> Vec<Line> {
+    let is_active = |s: &ServerEntry| servers::norm(&s.address) == active;
     let mut groups: Vec<(String, Vec<&ServerEntry>)> = Vec::new();
-    for s in servers {
+    // O par de fora é ligação de uma conversa, não máquina da pessoa.
+    for s in servers.iter().filter(|s| !s.ephemeral || is_active(s)) {
         let key = ids.get(&s.id).cloned().flatten()
             .or_else(|| peers.iter().find(|p| host_key(&p.url) == host_key(&s.address)).map(|p| p.id.clone()))
             .unwrap_or_else(|| format!("srv:{}", s.id));
         match groups.iter_mut().find(|(k, _)| *k == key) { Some((_, group)) => group.push(s), None => groups.push((key, vec![s])) }
     }
-    let is_active = |s: &ServerEntry| servers::norm(&s.address) == active;
     let mut lines: Vec<Line> = groups.into_iter().map(|(key, group)| {
         let ident = (!key.starts_with("srv:")).then_some(key);
         let peer = ident.as_ref().and_then(|id| peers.iter().find(|p| &p.id == id)).cloned();
@@ -1576,6 +1577,7 @@ impl Hangar {
                         let newest = m.id.start();
                         m.id.finish(newest, Ok(saved.clone()));
                         (m.id_saved, m.id_draft_kept) = (true, false);
+                        self.active_machine_renamed(&saved);
                         self.show_machine_id(saved, window, cx);
                     }
                     // A recusa do backend ("identificador invalido…") chega como veio; o digitado fica no campo.
@@ -2933,6 +2935,16 @@ mod tests {
         assert_eq!(lines.len(), 5);
         assert_eq!(host_key("https://casa.ts.net/hangar/"), host_key("http://CASA.ts.net/hangar"));
         assert_ne!(host_key("https://pocket.test/casa"), host_key("https://pocket.test/notebook"));
+    }
+
+    #[test]
+    fn an_outside_pair_is_not_a_machine_of_the_list() {
+        let pair = ServerEntry { invite: true, ephemeral: true, ..entry("par", "https://casa--guest.jeff.hangar.dev.br", false) };
+        let servers = [entry("pc", "http://127.0.0.1:8765", false), pair];
+        let keys = |active: &str| join_lines(&servers, &HashMap::new(), &HashMap::new(), &[], active).into_iter().map(|l| l.key).collect::<Vec<_>>();
+        assert_eq!(keys("http://127.0.0.1:8765"), ["srv:pc"]);
+        // Aberto nele, ele é o servidor conectado, e a página é sobre ele.
+        assert_eq!(keys("https://casa--guest.jeff.hangar.dev.br"), ["srv:par", "srv:pc"]);
     }
 
     #[test]

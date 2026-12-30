@@ -236,13 +236,11 @@ pub async fn reach(s: &Service) -> Value {
     ));
     let name = dns(&tailscale().await);
     if !name.is_empty() {
-        rows.push(("tailscale", vec![format!("https://{name}")]))
+        rows.push(("tailscale", vec![format!("https://{name}")]));
     }
-    rows.push((
-        "publico",
-        vec![s.value("CP_PUBLIC_URL").trim_end_matches('/').into()],
-    ));
-    let output = futures_util::future::join_all(rows.into_iter().map(|(kind, urls)| async move {
+    let public = s.value("CP_PUBLIC_URL").trim_end_matches('/').to_owned();
+    rows.push(("publico", vec![public.clone()]));
+    let mut output: Vec<Value> = futures_util::future::join_all(rows.into_iter().map(|(kind, urls)| async move {
         let results = futures_util::future::join_all(urls.iter().map(|u| probe(u))).await;
         let index = results
             .iter()
@@ -254,6 +252,14 @@ pub async fn reach(s: &Service) -> Value {
         row
     }))
     .await;
+    if name.is_empty()
+        && let Some(row) = output.iter_mut().find(|row| row["tipo"] == "publico" && row["estado"] == "falhou")
+        && super::pairing::left_by_tailscale(&crate::share::tunnel::Real, &public).await
+    {
+        *row = probe("").await;
+        row["tipo"] = json!("publico");
+        row["url"] = json!("");
+    }
     json!({"loopback":local,"bind":bind,"enderecos":output,"connect":s.connect})
 }
 /// Pela marca ou pelo endereço: o dono também grava par do Connect, e aí a marca não existe.
@@ -416,7 +422,7 @@ pub async fn pairing(s: &Service, kind: &str) -> Result<Value, Error> {
     }
     let url = match row["url"].as_str().filter(|value|!value.is_empty()) {
         Some(base)=>format!("{}/?token={}",base.trim_end_matches('/'),super::pairing::token_query(&s.token)),
-        None=>super::doctor::pairing_url(s),
+        None=>super::doctor::lan_pairing_url(s),
     };
     Ok(json!({"url":url,"qr_svg":qr_svg(&url)?}))
 }
