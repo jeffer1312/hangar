@@ -147,6 +147,11 @@ fn begin(st: &AppState, entry: &str, id: String, keep: Keep, phase: Phase) {
     st.main_machine.touch();
 }
 
+/// Um toque mais novo na entrada, ou outra principal, tira o anterior de lá.
+fn current(st: &AppState, entry: &str, id: &str) -> bool {
+    lock(&st.main_machine.taps).get(entry).is_some_and(|tap| tap.id == id)
+}
+
 /// Só enquanto o toque ainda é este.
 fn turn(st: &AppState, entry: &str, id: &str, phase: Phase) {
     if let Phase::Failed(failure) = &phase {
@@ -278,6 +283,10 @@ pub(super) fn start(st: &Arc<AppState>, standing: Standing, wanted: BTreeMap<Ent
         }
         let mut resends = RESENDS;
         for (entry, (wanted, seen)) in wanted {
+            // Outro toque tomou o lugar deste enquanto a entrada esperava a vez.
+            if !current(&st, &entry, &id) {
+                continue;
+            }
             if wanted.keep == Keep::Here && leans(&entry) {
                 arrived(&st, &id).await;
             }
@@ -556,8 +565,6 @@ async fn ask(
     let (body, store) = body.await.map_err(local)??;
     let body = Some((body, "application/octet-stream"));
     let path = if missing { COPY_ORDER } else { HEAVY };
-    // Um toque mais novo na entrada, ou outra principal, tira este de lá.
-    let current = || lock(&st.main_machine.taps).get(entry).is_some_and(|tap| tap.id == id);
     // Repetir é seguro: a principal reconhece o pedido pelo id.
     loop {
         let sent = Instant::now();
@@ -567,7 +574,7 @@ async fn ask(
         }
         *resends -= 1;
         tokio::time::sleep(SOON).await;
-        if !current() {
+        if !current(st, entry, id) {
             return Err(refused(st, &error).await);
         }
     }

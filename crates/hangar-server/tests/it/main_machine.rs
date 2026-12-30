@@ -1025,13 +1025,12 @@ async fn an_order_goes_again_when_the_connection_drops_once() {
     let (a, b) = pair().await;
     b.teach("da b");
     b.round().await;
-    let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let dropped = Arc::new(AtomicBool::new(false));
     let once = dropped.clone();
-    let (address, _between) =
-        through(a.address, move |path| path != "/api/main-machine/heavy" || once.swap(true, std::sync::atomic::Ordering::SeqCst)).await;
+    let (address, _between) = through(a.address, move |path| path != "/api/main-machine/heavy" || once.swap(true, Ordering::SeqCst)).await;
     b.knows(&[("a", address)]);
     assert_eq!(b.tap(SKILL, "here").await["state"], "done");
-    assert!(dropped.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(dropped.load(Ordering::SeqCst));
     assert_eq!(a.skill().as_deref(), Some("da b"));
 }
 
