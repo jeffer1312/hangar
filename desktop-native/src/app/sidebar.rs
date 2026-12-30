@@ -355,8 +355,8 @@ pub(super) struct Sidebar {
     pub(super) flip: Rc<RefCell<motion::FlipBook>>,
     /// O mesmo para as abas da barra de baixo, que deslizam de lado quando a ordem muda.
     pub(super) tab_flip: Rc<RefCell<motion::FlipBook>>,
-    /// Sobe a cada rolagem que acompanha a aba aberta: a anterior para e não briga com a nova.
-    pub(super) tab_follow: std::cell::Cell<u64>,
+    /// Início do deslize que acompanha a aba aberta. Outra ordem substitui o anterior.
+    pub(super) tab_follow: std::cell::Cell<Option<Instant>>,
     /// A linha desenhada agora está trocando de seção: o avatar dela fica parado (`nav_avatar`).
     pub(super) still_avatar: std::cell::Cell<bool>,
     /// Estado virtualizado da lista da barra lateral cheia (`gpui::list`) e as chaves do último quadro para `splice`.

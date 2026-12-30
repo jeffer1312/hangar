@@ -205,30 +205,44 @@ pub(super) struct TabPage {
 }
 
 impl TabPage {
-    fn from_strip(strip: &ScrollHandle, count: usize) -> Self {
-        Self::measure(count, strip.bounds(), strip.offset().x, strip.max_offset().x, |i| strip.bounds_for_item(i))
+    fn from_strip(strip: &ScrollHandle, count: usize, following: bool) -> Self {
+        let (view, max) = (strip.bounds(), strip.max_offset().x);
+        let offset = strip_offset(strip.offset().x, max);
+        let tab = |i| strip.bounds_for_item(i);
+        // A faixa já acompanha o deslocamento da sessão aberta durante a reordenação.
+        if following {
+            let hidden = hidden_tabs((0..count).filter_map(tab), view, offset);
+            return Self { hidden, offset, shift: px(0.) };
+        }
+        Self::measure(count, view, offset, max, tab)
     }
 
     fn measure(count: usize, view: Bounds<Pixels>, raw: Pixels, max: Pixels, tab: impl Fn(usize) -> Option<Bounds<Pixels>>) -> Self {
-        let offset = strip_offset(raw, max);
         let outside = |x| hidden_tabs((0..count).filter_map(&tab), view, x);
-        let hidden = outside(offset);
-        let fitted = fit_page(count, view, offset, hidden, &tab).map_or(offset, |x| strip_offset(x, max));
-        Self {
-            hidden: if fitted == offset { hidden } else { outside(fitted) },
-            offset: fitted,
-            shift: fitted - offset,
+        let mut offset = raw;
+        let mut hidden = outside(offset);
+        let (left, right) = hidden;
+        // Entre duas abas, escolhe uma para ancorar a página e ainda aproveita o espaço para as vizinhas.
+        if left > 0 && right > 0 && left + right == count
+            && let (Some(before), Some(after)) = (tab(left - 1), tab(left))
+            && let Some(x) = snap_between(view, offset, before, after) {
+            offset = strip_offset(x, max);
+            hidden = outside(offset);
         }
+        if let Some(x) = fit_page(count, view, offset, hidden, &tab) {
+            let fitted = strip_offset(x, max);
+            if fitted != offset { offset = fitted; hidden = outside(offset); }
+        }
+        Self { hidden, offset, shift: offset - raw }
     }
 }
 
 /// Preserva todas as abas que já cabem. Reúne as sobras das duas pontas para revelar a vizinha mais próxima.
 fn fit_page(count: usize, view: Bounds<Pixels>, offset: Pixels, (left, right): (usize, usize),
     tab: impl Fn(usize) -> Option<Bounds<Pixels>>) -> Option<Pixels> {
-    if left == 0 || right == 0 || left + right > count { return None; }
+    if left == 0 || right == 0 || left + right >= count { return None; }
     let before = tab(left - 1)?;
     let after = tab(count - right)?;
-    if left + right == count { return snap_between(view, offset, before, after); }
 
     let start = view.left() + px(3.);
     let end = view.right() - px(3.);
@@ -597,7 +611,7 @@ impl Hangar {
     }
 
     pub(super) fn tab_page(&self, count: usize) -> TabPage {
-        TabPage::from_strip(&self.tabs_scroll, count)
+        TabPage::from_strip(&self.tabs_scroll, count, self.sidebar.tab_follow.get().is_some())
     }
 
     /// Onde a aba de `target` começa na janela e a faixa de cima e de baixo dela, já com a rolagem; pela mesma conta do
@@ -627,7 +641,7 @@ impl Hangar {
                 let strip = &this.tabs_scroll;
                 let measured = strip.bounds().size.width;
                 // O +N que aparece muda a largura. Partir da página já exibida evita alternar entre duas contagens.
-                if measured != width && page.shift != px(0.) {
+                if measured != width && page.shift != px(0.) && this.sidebar.tab_follow.get().is_none() {
                     let x = strip_offset(page.offset, strip.max_offset().x);
                     strip.set_offset(point(x, strip.offset().y));
                 }
@@ -721,37 +735,32 @@ impl Hangar {
         }
     }
 
-    /// Rola a faixa o quanto a aba `index` andou desde `from` (onde ela estava antes da ordem nova), na curva do deslize
-    /// dela: as duas andam juntas e ela não sai do lugar na tela. `span` = rolagem de partida e de chegada, e a última
-    /// gravada por este laço. Para quando outra ordem começa outro (`seq`) ou quando alguém rolou a faixa no meio.
-    #[allow(clippy::too_many_arguments)]
-    fn follow_open_tab(&mut self, seq: u64, index: usize, from: Pixels, start: std::time::Instant, span: Option<(f32, f32, f32)>,
-        window: &mut Window, cx: &mut Context<Self>) {
-        if self.sidebar.tab_follow.get() != seq { return; }
+    /// A faixa acompanha a aba até o fim do deslize, a menos que a pessoa role ou outra ordem tome o lugar.
+    fn follow_open_tab(&mut self, start: Instant, begin: Pixels, end: Pixels, wrote: Pixels, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar.tab_follow.get() != Some(start) { return; }
         let offset = self.tabs_scroll.offset();
-        if span.is_some_and(|(_, _, wrote)| (f32::from(offset.x) - wrote).abs() > 0.5) { return; }
-        let Some((begin, end, _)) = span.or_else(|| {
-            let now = self.tabs_scroll.bounds_for_item(index)?;
-            let max = f32::from(self.tabs_scroll.max_offset().x);
-            let begin = f32::from(offset.x);
-            Some((begin, (begin + f32::from(from - now.left())).clamp(-max, 0.), begin))
-        }) else { return };
-        // Sem animação (pedido do sistema, janela fora de foco) a aba pula, e a faixa pula junto.
-        let still = cx.reduce_motion() || !window.is_window_active();
-        let raw = if still { 1. } else { motion::REORDER.raw_at(start, std::time::Instant::now()) };
-        let wrote = begin + (end - begin) * motion::REORDER.ease(raw);
-        self.tabs_scroll.set_offset(point(px(wrote), offset.y));
-        cx.notify();
-        if raw < 1. {
-            cx.on_next_frame(window, move |this, window, cx| this.follow_open_tab(seq, index, from, start, Some((begin, end, wrote)), window, cx));
+        if (offset.x - wrote).abs() > px(0.5) {
+            self.sidebar.tab_follow.set(None);
+            self.redraw(panes::Area::Nav, cx);
+            return;
         }
+        let still = cx.reduce_motion() || !window.is_window_active();
+        let raw = if still { 1. } else { motion::REORDER.raw_at(start, Instant::now()) };
+        let x = begin + (end - begin) * motion::REORDER.ease(raw);
+        self.tabs_scroll.set_offset(point(x, offset.y));
+        if raw < 1. {
+            cx.on_next_frame(window, move |this, window, cx| this.follow_open_tab(start, begin, end, x, window, cx));
+        } else {
+            self.sidebar.tab_follow.set(None);
+        }
+        cx.notify();
     }
 
     pub(super) fn render_tab_groups(&self, page: TabPage, bands: &[TabGroup], window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut order = 0;
         // Ordem nova (trabalhando primeiro, mais recente primeiro) desliza cada aba até o lugar novo, como na lista.
         let keys: Vec<String> = bands.iter().map(|g| g.members[0].id().to_string()).collect();
-        let open = self.selected_target().map(|t| self.tab_stop_of(&t)).and_then(|t| bands.iter().position(|g| g.members.contains(&t)));
+        let open = self.selected_target().and_then(|t| bands.iter().position(|g| g.members.contains(&t)));
         let moved = {
             let mut book = self.sidebar.tab_flip.borrow_mut();
             let moved = open.and_then(|new| book.index_of(&keys[new]).filter(|old| *old != new).map(|old| (old, new)));
@@ -761,11 +770,17 @@ impl Hangar {
         };
         // A aba aberta mudou de lugar: a faixa rola junto com ela, que fica parada onde a pessoa estava olhando.
         if let Some((old, new)) = moved && let Some(before) = self.tabs_scroll.bounds_for_item(old) {
-            let (from, start) = (before.left(), std::time::Instant::now());
-            let seq = self.sidebar.tab_follow.get() + 1;
-            self.sidebar.tab_follow.set(seq);
-            cx.on_next_frame(window, move |this, window, cx| this.follow_open_tab(seq, new, from, start, None, window, cx));
+            let start = Instant::now();
+            let from = before.left() + page.offset;
+            let raw = self.tabs_scroll.offset().x;
+            self.sidebar.tab_follow.set(Some(start));
+            cx.on_next_frame(window, move |this, window, cx| {
+                let strip = &this.tabs_scroll;
+                let end = strip.bounds_for_item(new).map_or(page.offset, |now| strip_offset(from - now.left(), strip.max_offset().x));
+                this.follow_open_tab(start, page.offset, end, raw, window, cx);
+            });
         }
+        let following = self.sidebar.tab_follow.get().is_some();
         let machines = self.plate_machines(cx);
         // Só uma aba-mãe leva a âncora da dica das filhas: duas com o mesmo id brigariam pela posição. Vai na primeira à
         // vista na faixa (posição do quadro anterior), senão a dica esperaria por uma aba rolada para fora.
@@ -792,7 +807,7 @@ impl Hangar {
                 },
             };
             motion::Flip::new(key, tab, self.sidebar.tab_flip.clone())
-                .horizontal(tab_visible(ix, bands.len(), page.hidden), page.shift).into_any_element()
+                .horizontal(following || tab_visible(ix, bands.len(), page.hidden), page.shift).into_any_element()
         }).collect()
     }
 
@@ -1357,7 +1372,7 @@ mod tests {
         impl gpui::Render for ScrolledTabs {
             fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
                 let widths = [220., 150., 140., 180., 140.];
-                let page = super::TabPage::from_strip(&self.strip, widths.len());
+                let page = super::TabPage::from_strip(&self.strip, widths.len(), false);
                 let book = Rc::new(std::cell::RefCell::new(crate::motion::FlipBook::default()));
                 let row = div().id("strip").w(px(500.)).h(px(40.)).px(px(3.)).flex().gap(px(4.))
                     .overflow_x_scroll().track_scroll(&self.strip);
@@ -1381,6 +1396,7 @@ mod tests {
         assert_eq!(cx.debug_bounds("tab-1").unwrap().left(), px(3.));
         assert_eq!(cx.debug_bounds("tab-3").unwrap().right(), px(481.));
         assert!(cx.debug_bounds("tab-0").is_none());
+        assert_eq!(super::TabPage::from_strip(&strip, 5, true).offset, px(-145.), "a animação mantém a rolagem contínua");
         cx.simulate_click(point(px(12.), px(20.)), gpui::Modifiers::default());
         assert_eq!(clicked.get(), Some(1));
     }
@@ -1421,6 +1437,11 @@ mod tests {
             assert_eq!(hidden_tabs(tabs.into_iter(), view, end), expected);
         }
         assert!(super::snap_between(view, px(-100.), bounds(3., 700.), bounds(707., 100.)).is_none());
+
+        let mixed = [bounds(3., 300.), bounds(307., 100.), bounds(411., 100.), bounds(515., 100.)];
+        let page = super::TabPage::measure(4, bounds(0., 306.), px(-90.), px(312.), |i| mixed.get(i).copied());
+        assert_eq!(page.hidden, (1, 1), "a terceira aba cabe junto da segunda");
+        assert_eq!(mixed[1].left() + page.offset, px(3.));
     }
 
     #[test]
