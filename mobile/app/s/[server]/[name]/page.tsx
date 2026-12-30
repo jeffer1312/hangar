@@ -16,7 +16,7 @@ import { HeaderBack, useGlassHeader } from '../../../../src/ui/glassHeader';
 import { Icon } from '../../../../src/ui/Icon';
 import { onlyInitial, usePageDocument, usePageWebView } from '../../../../src/chat/tools/pageDocument';
 import { usePresentation } from '../../../../src/chat/tools/usePresentation';
-import { one, pageFromParams } from '../../../../src/chat/tools/pageRoute';
+import { one, pageFromParams, sessionHref } from '../../../../src/chat/tools/pageRoute';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 // Libera a pinça mesmo em página que travou o zoom no viewport: ampliar é o motivo da tela cheia.
@@ -49,7 +49,7 @@ function Shell({ title, serverId, sessionName, actions, children }:
   const { theme } = useUnistyles();
   // Sobre a foto de fundo a página transparente perde a letra na imagem: fundo liso, como no cartão.
   const backed = useAparencia(hasImageBackground);
-  const back = useCallback(() => router.replace(`/s/${encodeURIComponent(serverId)}/${encodeURIComponent(sessionName)}` as never), [router, serverId, sessionName]);
+  const back = useCallback(() => router.replace(sessionHref(serverId, sessionName) as never), [router, serverId, sessionName]);
   const canGoBack = router.canGoBack();
   const headerOptions = useMemo(() => ({
     ...header,
@@ -72,7 +72,7 @@ function PageView({ page, serverId, sessionName }: { page: HtmlPageRef; serverId
   const router = useRouter();
   const leave = useCallback(() => {
     if (router.canGoBack()) router.back();
-    else router.replace(`/s/${encodeURIComponent(serverId)}/${encodeURIComponent(sessionName)}` as never);
+    else router.replace(sessionHref(serverId, sessionName) as never);
   }, [router, serverId, sessionName]);
   const deck = usePresentation({ page, sessionName, serverId, web, touchedAt, params, onSent: leave });
   const { onAsk } = deck;

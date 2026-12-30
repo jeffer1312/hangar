@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import type { WebView } from 'react-native-webview';
 import { apiFetchForServer, presentationReply, sendInputForServer, themedPageDocument, type HtmlPageRef, type PresentationAsk } from '@hangar/core';
 import { useServers } from '../../stores/servers';
@@ -27,8 +27,8 @@ export function usePresentation({ page, sessionName, serverId, web, touchedAt, p
     const call = <T,>(path: string, init?: RequestInit) => apiFetchForServer<T>(server, path, init, 15000);
     const own = `/api/sessions/${encodeURIComponent(sessionName)}/pages/${encodeURIComponent(page.id)}`;
     const saved = keptRef.current ? `/api/presentations/${encodeURIComponent(keptRef.current.id)}/state` : null;
-    // Só logo depois de um toque: sozinha a página não fala com a sessão.
-    if (ask.op === 'message' && !takeGesture(touchedAt as { current: number })) { reply(false); return; }
+    // Só logo depois de um toque: sozinha a página não fala com a sessão nem mexe nas guardadas.
+    if ((ask.op === 'message' || ask.op === 'kept_open' || ask.op === 'kept_delete') && !takeGesture(touchedAt as { current: number })) { reply(false); return; }
     reply(null);
     try {
       switch (ask.op) {
@@ -50,6 +50,9 @@ export function usePresentation({ page, sessionName, serverId, web, touchedAt, p
       reply(false);
     }
   }, [server, page.id, page.presentation?.key, sessionName, web, touchedAt, onSent]);
-  const doc = useMemo(() => (kept ? withDeviceViewport(themedPageDocument(kept.html, params.theme, params.styles.variables)) : null), [kept, params]);
+  // Trocar o tema não refaz o documento, que recarregaria sem as escolhas de agora: a cor nova chega pela ponte.
+  const paramsRef = useRef(params);
+  useEffect(() => { paramsRef.current = params; }, [params]);
+  const doc = useMemo(() => (kept ? withDeviceViewport(themedPageDocument(kept.html, paramsRef.current.theme, paramsRef.current.styles.variables)) : null), [kept]);
   return { onAsk, doc, title: kept?.title ?? null };
 }

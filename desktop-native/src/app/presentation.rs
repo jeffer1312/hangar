@@ -98,7 +98,10 @@ impl Hangar {
         self.action_feedback.remove(key);
         let timing = self.queue_timing(self.queue_sends_direct(), true, &text);
         let known = self.known_event_ids();
-        self.deliver(key.clone(), text, String::new(), timing, known, None, cx)
+        let sent = self.deliver(key.clone(), text.clone(), String::new(), timing, known, None, cx);
+        // A tela já fechou quando a falha chega: o texto volta ao campo da conversa.
+        if sent { self.delivery.mark_typed(key, text); }
+        sent
     }
 }
 

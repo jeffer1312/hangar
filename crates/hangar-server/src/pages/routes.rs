@@ -165,7 +165,7 @@ async fn publish(st: &AppState, b: PublishBody) -> Value {
         let mut presentation = None;
         let (html, missing) = if let Some(spec) = spec {
             let read = |path: &str| page_file(path);
-            let built = presentation::build(&title2, spec, draft, presentations::new_key(), &read).map_err(|e| match e {
+            let built = presentation::build(&title2, spec, draft, hangar_core::ids::random_hex(16), &read).map_err(|e| match e {
                 presentation::BuildError::Invalid(why) => fail("erro_pagina_invalida", &why),
                 presentation::BuildError::Image(e) => too_large(e),
             })?;
@@ -555,8 +555,7 @@ const STRIP_TOKEN: &str = "var q=new URLSearchParams(location.search);if(q.has(\
 pub(crate) fn isolated_shell(html: &str, title: &str) -> Response {
     let title = crate::workspace_routes::html_escape(title);
     // Sem `<` cru o conteúdo nunca fecha o `<script>` nem abre comentário dentro dele.
-    let data = serde_json::to_string(html).unwrap_or_default()
-        .replace('<', "\\u003c").replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029");
+    let data = presentation::embedded(&json!(html));
     // O token sai do endereço antes de tudo: `browser url`/abas/snapshot levariam ele ao transcript,
     // que convidado e par leem. Recarregar a casca depois dá 401; rascunho é de vida curta.
     let body = format!(

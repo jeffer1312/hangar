@@ -1,7 +1,7 @@
 (()=>{"use strict";
 const $=(s,r=document)=>r.querySelector(s),$$=(s,r=document)=>[...r.querySelectorAll(s)];
 const read=id=>{const el=document.getElementById(id);try{return el?JSON.parse(el.textContent):null}catch(_){return null}};
-const D=read("hangar-presentation")||{},S=Object.assign({scene:null,values:{},answers:{},ok:{},notes:{},order:{},out:{}},read("hangar-state")||{});
+const D=read("hangar-presentation")||{},S=Object.assign({scene:null,values:{},answers:{},ok:{},notes:{},order:{},out:{},more:{}},read("hangar-state")||{});
 const pt=/^pt/i.test(navigator.language||""),T=(p,e)=>pt?p:e;
 const still=matchMedia("(prefers-reduced-motion:reduce)").matches;
 const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
@@ -13,37 +13,45 @@ const post=m=>{const s=JSON.stringify(m);if(window.hangarHost)window.hangarHost(
 const ask=(op,params={})=>new Promise((ok,no)=>{const id=++seq;const late=setTimeout(()=>{waiting.delete(id);no(new Error("no-host"))},1500);waiting.set(id,{ok,no,late});post({jsonrpc:"2.0",method:"ui/presentation",params:{key:D.key,id,op,...params}})});
 // `ok` nulo: o pedido chegou e ainda anda.
 window.__hangarReply=(id,ok,data)=>{const w=waiting.get(id);if(!w)return;clearTimeout(w.late);if(ok===null)return;waiting.delete(id);ok?w.ok(data):w.no(new Error(String(data||"")))};
-let saving=0;const save=()=>{clearTimeout(saving);saving=setTimeout(()=>ask("state",{state:S}).catch(()=>{}),150)};
+/* Uma gravação de cada vez: numa rede lenta, a antiga chegaria depois e venceria. `now` é o envio, que fecha a tela em seguida. */
+let saving=0,last=Promise.resolve(),unsaved=()=>{};
+const put=()=>{saving=0;for(const k in placed)S.more[k]=placed[k]();return ask("state",{state:S}).catch(e=>{if(e.message!=="no-host")unsaved()})};
+const save=()=>{clearTimeout(saving);saving=setTimeout(()=>{last=last.then(put)},150)};
+const flush=()=>{if(saving){clearTimeout(saving);put()}};
 
 const subs={};const emit=(n,v)=>list(subs[n]).forEach(f=>{try{f(v)}catch(e){console.error(e)}});
-const scenes=list(D.scenes);
+/* O que cada peça interativa responde. As chaves saem da posição, não do texto: ele muda com {{id}} e se repete. */
+const ASKED={decisions:d=>list(d.items).map(x=>{const c=chosen(x).map(o=>o.label).join(", "),mine=S.values[x._k]!=null,free=S.values["f:"+x._k];return`${x.question} ${c||(free?"":T("(sem resposta)","(no answer)"))}${c&&!mine?T(" (sugestão mantida)"," (suggestion kept)"):""}${free?(c?" — ":"")+free:""}`}),
+ checklist:d=>list(d.items).filter(c=>c.question).map(c=>{const a=S.values[c._k];return`${c.title}: ${c.question} ${a==null?T("(sem resposta)","(no answer)"):opt(list(c.options)[a]).label}`}),
+ steps:d=>{const out=S.out[d._p]||{},l=ordered(d),later=l.filter(x=>out[x._k]);return[T("Ordem: ","Order: ")+l.filter(x=>!out[x._k]).map(x=>x.title).join(", "),...(later.length?[T("Para depois: ","Later: ")+later.map(x=>x.title).join(", ")]:[])]}};
+const tag=(kind,d,p)=>ASKED[kind]?{...d,_p:p,items:list(d.items).map((x,n)=>{const o=typeof x==="string"?{title:x}:x;return{...o,_k:kind==="decisions"&&o.id!=null?"d:"+o.id:kind==="steps"?String(n):`${kind[0]}:${p}.${n}`}})}:d;
+const scenes=list(D.scenes).map((s,i)=>tag(s.kind,s,s.id??i));
 const name=(s,i)=>s.title||s.headline||T("Cena ","Scene ")+(i+1);
 /* {{id}} no texto vira a opção escolhida na decisão de mesmo id, ou o valor de hangar.set. */
-const picks=()=>{const out={};for(const s of scenes)if(s.kind==="decisions")for(const d of list(s.items)){const c=chosen(d);out[d.id??d.question]=c.map(o=>o.label).join(", ")}return Object.assign(out,S.values)};
+const picks=()=>{const out={};for(const s of scenes)if(s.kind==="decisions")for(const d of s.items)out[d.id??d.question]=chosen(d).map(o=>o.label).join(", ");return Object.assign(out,S.values)};
 const fill=(v,p=picks())=>typeof v==="string"?v.replace(/\{\{\s*([^{}]+?)\s*\}\}/g,(a,k)=>k in p?String(p[k]):a):Array.isArray(v)?v.map(x=>fill(x,p)):v&&typeof v==="object"?Object.fromEntries(Object.entries(v).map(([k,x])=>[k,k==="html"||k==="js"||k==="css"?x:fill(x,p)])):v;
 const opt=o=>typeof o==="string"?{label:o}:o;
-const chosen=d=>{const ops=list(d.options).map(opt),mine=S.values["d:"+(d.id??d.question)];if(mine!=null)return list(mine).map(i=>ops[i]).filter(Boolean);const s=ops.filter(o=>o.suggested);return d.multiple?s:s.slice(0,1)};
+const chosen=d=>{const ops=list(d.options).map(opt),mine=S.values[d._k];if(mine!=null)return list(mine).map(i=>ops[i]).filter(Boolean);const s=ops.filter(o=>o.suggested);return d.multiple?s:s.slice(0,1)};
 
-const response=()=>{const out=[T("Resposta à apresentação","Reply to the presentation")+` "${D.title}"`,""];
- for(const s of scenes){
-  if(s.kind==="decisions")for(const d of list(s.items)){const c=chosen(d).map(o=>o.label).join(", "),mine=S.values["d:"+(d.id??d.question)]!=null,free=S.values["f:"+(d.id??d.question)];out.push(`${d.question} ${c||T("(sem resposta)","(no answer)")}${c&&!mine?T(" (sugestão mantida)"," (suggestion kept)"):""}${free?" — "+free:""}`)}
-  if(s.kind==="checklist")for(const c of list(s.items))if(c.question){const a=S.values["c:"+c.title];out.push(`${c.question} ${a==null?T("(sem resposta)","(no answer)"):opt(c.options[a]).label}`)}
-  if(s.kind==="steps"){const k=s.id??s.title,l=ordered(s);out.push(T("Ordem: ","Order: ")+l.filter(x=>!(S.out[k]||{})[x.title]).map(x=>x.title).join(", "));const f=l.filter(x=>(S.out[k]||{})[x.title]);if(f.length)out.push(T("Para depois: ","Later: ")+f.map(x=>x.title).join(", "))}}
+/* Peça montada pelo agente com `hangar.decisions(...)` e afins: o que ela responde vai junto com as escolhas gravadas. */
+const placed={};
+const place=kind=>(el,data)=>{const d=tag(kind,data,data.id??`${S.scene??""}:${kind}:${list(data.items).map(x=>x.question??x.title??x).join("|")}`);if(!el.closest(".hp"))el.classList.add("hp-in","hp-body");if(ASKED[kind]){placed[d._p]=()=>ASKED[kind](fill(d));S.more[d._p]=placed[d._p]()}KINDS[kind](el,d)};
+const response=()=>{const out=[T("Resposta à apresentação","Reply to the presentation")+` "${D.title}"`,""],shown=scenes.map(s=>fill(s));
+ for(const s of shown)if(ASKED[s.kind])out.push(...ASKED[s.kind](s));
+ for(const k in placed)S.more[k]=placed[k]();
+ for(const l of Object.values(S.more))out.push(...l);
  for(const[k,v]of Object.entries(S.answers))out.push(`${k}: ${v}`);
- const ok=scenes.filter((_,i)=>S.ok[i]).map(name);if(ok.length)out.push(T("Cenas aprovadas: ","Approved: ")+ok.map((n)=>n).join(", "));
- scenes.forEach((s,i)=>S.notes[i]&&out.push(T("Comentário em ","Comment on ")+`"${name(s,i)}": ${S.notes[i]}`));
+ const ok=shown.map((s,i)=>S.ok[i]?name(s,i):null).filter(Boolean);if(ok.length)out.push(T("Cenas aprovadas: ","Approved: ")+ok.join(", "));
+ shown.forEach((s,i)=>S.notes[i]&&out.push(T("Comentário em ","Comment on ")+`"${name(s,i)}": ${S.notes[i]}`));
  /* Lista: na conversa, linhas soltas virariam um parágrafo só. */
  return out.map((l,i)=>i<2?l:"- "+l).join("\n")};
-const ordered=s=>{const its=list(s.items).map(x=>typeof x==="string"?{title:x}:x),o=S.order[s.id??s.title];return o?o.map(t=>its.find(x=>x.title===t)).filter(Boolean).concat(its.filter(x=>!o.includes(x.title))):its};
+const ordered=s=>{const its=list(s.items),o=S.order[s._p];return o?o.map(k=>its.find(x=>x._k===k)).filter(Boolean).concat(its.filter(x=>!o.includes(x._k))):its};
 
-const send=async text=>{const t=String(text??response());try{await ask("message",{text:t,state:S});emit("sent",t);return true}catch(e){if(e.message!=="no-host")throw e;await navigator.clipboard.writeText(t).catch(()=>{});return false}};
+const send=async text=>{const t=String(text??response());flush();try{await ask("message",{text:t,state:S});emit("sent",t);return true}catch(e){if(e.message!=="no-host")throw e;await navigator.clipboard.writeText(t).catch(()=>{});return false}};
 const hangar=window.hangar={data:D,get state(){return S},get(k,d){return k in S.values?S.values[k]:d},set(k,v){S.values[k]=v;save();emit("change",k)},
  answer(label,value){value==null?delete S.answers[label]:S.answers[label]=typeof value==="string"?value:JSON.stringify(value);save()},
  response,send,save:()=>ask("keep",{state:S}),on(n,f){(subs[n]??=[]).push(f)},go(i){const n=typeof i==="number"?i:scenes.findIndex(s=>s.id===i||s.title===i);if(n>=0&&n<scenes.length)show(n)},next(){hangar.go(S.scene+1)},prev(){hangar.go(S.scene-1)},
- fill,map,flow,checklist,decisions,steps,reducedMotion:still};
-/* Apresentação toda escrita pelo agente: só a API. */
-if(!D.scenes){return}
-
+ fill,map:place("map"),flow:place("flow"),checklist:place("checklist"),decisions:place("decisions"),steps:place("steps"),reducedMotion:still};
 /* HTML do agente: `innerHTML` não roda script, então cada um é refeito na ordem. */
 async function mount(el,html){el.innerHTML=html;for(const old of $$("script",el)){const s=document.createElement("script");for(const a of old.attributes)s.setAttribute(a.name,a.value);s.textContent=old.textContent;const wait=s.src&&!s.async?new Promise(r=>{s.onload=s.onerror=r}):null;old.replaceWith(s);if(wait)await wait}}
 
@@ -94,26 +102,26 @@ function flow(el,data){const cases=list(data.cases||data);let c=0,i=0,playing=fa
 
 /* ---- conferência ---- */
 function checklist(el,data){const its=list(data.items),cols=list(data.columns),W=Object.assign({ok:T("Coberto","Covered"),pending:T("Falta decidir","To decide"),no:T("Falta","Missing")},data.labels);let f="all",q="",sel=null;
- const st=c=>c.question?(S.values["c:"+c.title]!=null?"ok":"pending"):c.status||"ok";
+ const st=c=>c.question?(S.values[c._k]!=null?"ok":"pending"):c.status||"ok";
  el.innerHTML=`<div class="hp-sum"></div><div class="hp-tiles"></div><div class="hp-tabs"><button class="hp-b" data-f="all">${T("Todos","All")}</button><button class="hp-b" data-f="open">${T("Em aberto","Open")}</button><input type="search" style="flex:1;min-width:150px" placeholder="${T("Buscar","Search")}" aria-label="${T("Buscar","Search")}"></div><div class="hp-scroll"></div>`;
  const draw=()=>{const open=its.filter(c=>st(c)!=="ok");
   $(".hp-sum",el).innerHTML=`<div><b>${its.length-open.length}/${its.length}</b><span class="hp-muted">${esc(W.ok)}</span></div>${open.length?`<div><b>${open.length}</b><span class="hp-muted">${T("Em aberto","Open")}</span></div>`:""}`;
   $(".hp-tiles",el).innerHTML=[...new Set(its.map(c=>c.group||""))].map(g=>`<div><small class="hp-muted">${esc(g)}</small><p>${its.map((c,i)=>(c.group||"")===g?`<button data-i="${i}" class="${st(c)} ${sel===i?"sel":""}" title="${esc(c.title)}" aria-label="${esc(c.title)}: ${esc(W[st(c)])}"></button>`:"").join("")}</p></div>`).join("");
   $$("[data-f]",el).forEach(b=>b.classList.toggle("on",b.dataset.f===f));
-  const rows=its.map((c,i)=>[c,i]).filter(([c,i])=>(f==="all"||st(c)!=="ok"||i===sel)&&JSON.stringify(c).toLowerCase().includes(q));
-  $(".hp-scroll",el).innerHTML=rows.length?`<table><thead><tr><th>${esc(data.item_label||"Item")}</th>${cols.map(c=>`<th>${esc(c)}</th>`).join("")}<th>${T("Situação","Status")}</th></tr></thead><tbody>${rows.map(([c,i])=>`<tr data-l="${i}" class="${sel===i?"sel":""}"><td><strong>${esc(c.title)}</strong>${c.text?`<br><span class="hp-muted">${esc(c.text)}</span>`:""}</td>${cols.map((_,k)=>`<td><code>${esc(list(c.cells)[k]||"—")}</code></td>`).join("")}<td class="st ${st(c)}">${esc(W[st(c)])}</td></tr>${c.question?`<tr><td colspan="${cols.length+2}"><div class="hp-ask">${esc(c.question)}<div>${list(c.options).map((o,k)=>`<button class="hp-b s ${S.values["c:"+c.title]===k?"on":""}" data-r="${i},${k}">${esc(opt(o).label)}</button>`).join("")}</div></div></td></tr>`:""}`).join("")}</tbody></table>`:`<p class="hp-muted">${T("Nada aqui.","Nothing here.")}</p>`;
-  $$("[data-r]",el).forEach(b=>b.onclick=()=>{const[i,k]=b.dataset.r.split(",").map(Number),key="c:"+its[i].title;S.values[key]===k?delete S.values[key]:S.values[key]=k;sel=i;save();draw()});
+  const rows=its.map((c,i)=>[c,i]).filter(([c,i])=>(f==="all"||st(c)!=="ok"||i===sel)&&JSON.stringify([c.title,c.text,c.group,c.cells,c.question]).toLowerCase().includes(q));
+  $(".hp-scroll",el).innerHTML=rows.length?`<table><thead><tr><th>${esc(data.item_label||"Item")}</th>${cols.map(c=>`<th>${esc(c)}</th>`).join("")}<th>${T("Situação","Status")}</th></tr></thead><tbody>${rows.map(([c,i])=>`<tr data-l="${i}" class="${sel===i?"sel":""}"><td><strong>${esc(c.title)}</strong>${c.text?`<br><span class="hp-muted">${esc(c.text)}</span>`:""}</td>${cols.map((_,k)=>`<td><code>${esc(list(c.cells)[k]||"—")}</code></td>`).join("")}<td class="st ${st(c)}">${esc(W[st(c)])}</td></tr>${c.question?`<tr><td colspan="${cols.length+2}"><div class="hp-ask">${esc(c.question)}<div>${list(c.options).map((o,k)=>`<button class="hp-b s ${S.values[c._k]===k?"on":""}" data-r="${i},${k}">${esc(opt(o).label)}</button>`).join("")}</div></div></td></tr>`:""}`).join("")}</tbody></table>`:`<p class="hp-muted">${T("Nada aqui.","Nothing here.")}</p>`;
+  $$("[data-r]",el).forEach(b=>b.onclick=()=>{const[i,k]=b.dataset.r.split(",").map(Number),key=its[i]._k;S.values[key]===k?delete S.values[key]:S.values[key]=k;sel=i;save();draw()});
   $$("[data-i]",el).forEach(b=>b.onclick=()=>{sel=+b.dataset.i;f="all";q=$("input",el).value="";draw();$(`[data-l="${sel}"]`,el).scrollIntoView({block:"center",behavior:still?"auto":"smooth"})})};
  $$("[data-f]",el).forEach(b=>b.onclick=()=>{f=b.dataset.f;sel=null;draw()});$("input",el).oninput=e=>{q=e.target.value.toLowerCase();draw()};draw()}
 
 /* ---- decisões ---- */
-function decisions(el,data){const draw=()=>{el.innerHTML=`<div class="hp-dec">${list(data.items).map((d,n)=>{const ops=list(d.options).map(opt),on=chosen(d);return`<section><h4>${esc(d.question)}</h4>${d.text?`<p class="txt">${esc(d.text)}</p>`:""}<div class="hp-ops">${ops.map((o,k)=>`<button class="hp-op" data-k="${n},${k}" aria-pressed="${on.some(x=>x.label===o.label)}">${o.image?`<img src="${esc(o.image)}" alt="">`:""}<strong>${esc(o.label)}</strong>${o.text?`<small>${esc(o.text)}</small>`:""}${o.suggested?`<em>${T("Sugestão do agente","Agent's suggestion")}</em>`:""}</button>`).join("")}</div>${d.free?`<input type="text" data-free="${n}" style="width:100%;margin-top:8px" placeholder="${T("Outra resposta ou detalhe","Another answer or detail")}" value="${esc(S.values["f:"+(d.id??d.question)]||"")}">`:""}</section>`}).join("")}</div>`;
- $$("[data-k]",el).forEach(b=>b.onclick=()=>{const[n,k]=b.dataset.k.split(",").map(Number),d=data.items[n],key="d:"+(d.id??d.question);if(d.multiple){const cur=S.values[key]??list(d.options).map((o,i)=>opt(o).suggested?i:-1).filter(i=>i>=0);S.values[key]=cur.includes(k)?cur.filter(x=>x!==k):[...cur,k].sort((a,b)=>a-b)}else S.values[key]=k;save();draw();emit("change",key);$(`[data-k="${n},${k}"]`,el)?.focus()});
- $$("[data-free]",el).forEach(x=>x.oninput=()=>{const d=data.items[+x.dataset.free];S.values["f:"+(d.id??d.question)]=x.value;save()})};draw()}
+function decisions(el,data){const draw=()=>{el.innerHTML=`<div class="hp-dec">${list(data.items).map((d,n)=>{const ops=list(d.options).map(opt),on=chosen(d);return`<section><h4>${esc(d.question)}</h4>${d.text?`<p class="txt">${esc(d.text)}</p>`:""}<div class="hp-ops">${ops.map((o,k)=>`<button class="hp-op" data-k="${n},${k}" aria-pressed="${on.some(x=>x.label===o.label)}">${o.image?`<img src="${esc(o.image)}" alt="">`:""}<strong>${esc(o.label)}</strong>${o.text?`<small>${esc(o.text)}</small>`:""}${o.suggested?`<em>${T("Sugestão do agente","Agent's suggestion")}</em>`:""}</button>`).join("")}</div>${d.free?`<input type="text" data-free="${n}" style="width:100%;margin-top:8px" placeholder="${T("Outra resposta ou detalhe","Another answer or detail")}" value="${esc(S.values["f:"+d._k]||"")}">`:""}</section>`}).join("")}</div>`;
+ $$("[data-k]",el).forEach(b=>b.onclick=()=>{const[n,k]=b.dataset.k.split(",").map(Number),d=data.items[n],key=d._k;if(d.multiple){const cur=S.values[key]??list(d.options).map((o,i)=>opt(o).suggested?i:-1).filter(i=>i>=0);S.values[key]=cur.includes(k)?cur.filter(x=>x!==k):[...cur,k].sort((a,b)=>a-b)}else S.values[key]=k;save();draw();emit("change",key);$(`[data-k="${n},${k}"]`,el)?.focus()});
+ $$("[data-free]",el).forEach(x=>x.oninput=()=>{const d=data.items[+x.dataset.free];S.values["f:"+d._k]=x.value;save()})};draw()}
 
 /* ---- etapas ---- */
-function steps(el,data){const key=data.id??data.title,gone=S.out[key]??={};const draw=()=>{const its=ordered(data);let n=0;el.innerHTML=`<div class="hp-steps">${its.map((x,i)=>`<div class="hp-step ${gone[x.title]?"out":""}"><b>${gone[x.title]?"–":++n}</b><div><strong>${esc(x.title)}</strong>${x.text?`<small>${esc(x.text)}</small>`:""}</div><div class="ac"><button class="hp-b s" data-m="${i},-1" ${i?"":"disabled"} aria-label="${T("Subir","Up")}: ${esc(x.title)}">↑</button><button class="hp-b s" data-m="${i},1" ${i<its.length-1?"":"disabled"} aria-label="${T("Descer","Down")}: ${esc(x.title)}">↓</button><button class="hp-b s" data-x="${i}">${gone[x.title]?T("Incluir","Include"):T("Deixar para depois","Later")}</button></div></div>`).join("")}</div>`;
- $$("[data-m]",el).forEach(b=>b.onclick=()=>{const[i,d]=b.dataset.m.split(",").map(Number),o=its.map(x=>x.title),[x]=o.splice(i,1);o.splice(i+d,0,x);S.order[key]=o;save();draw()});$$("[data-x]",el).forEach(b=>b.onclick=()=>{const t=its[b.dataset.x].title;gone[t]?delete gone[t]:gone[t]=1;save();draw()})};draw()}
+function steps(el,data){const key=data._p,gone=S.out[key]??={};const draw=()=>{const its=ordered(data);let n=0;el.innerHTML=`<div class="hp-steps">${its.map((x,i)=>`<div class="hp-step ${gone[x._k]?"out":""}"><b>${gone[x._k]?"–":++n}</b><div><strong>${esc(x.title)}</strong>${x.text?`<small>${esc(x.text)}</small>`:""}</div><div class="ac"><button class="hp-b s" data-m="${i},-1" ${i?"":"disabled"} aria-label="${T("Subir","Up")}: ${esc(x.title)}">↑</button><button class="hp-b s" data-m="${i},1" ${i<its.length-1?"":"disabled"} aria-label="${T("Descer","Down")}: ${esc(x.title)}">↓</button><button class="hp-b s" data-x="${i}">${gone[x._k]?T("Incluir","Include"):T("Deixar para depois","Later")}</button></div></div>`).join("")}</div>`;
+ $$("[data-m]",el).forEach(b=>b.onclick=()=>{const[i,d]=b.dataset.m.split(",").map(Number),o=its.map(x=>x._k),[x]=o.splice(i,1);o.splice(i+d,0,x);S.order[key]=o;save();draw()});$$("[data-x]",el).forEach(b=>b.onclick=()=>{const t=its[b.dataset.x]._k;gone[t]?delete gone[t]:gone[t]=1;save();draw()})};draw()}
 
 /* ---- moldura ---- */
 const KINDS={map,flow,checklist,decisions,steps};
@@ -121,8 +129,11 @@ const failed=(el,i,e)=>{console.error(`cena ${i+1}: ${e&&e.message||e}`);const p
 async function scene(host,i){const raw=scenes[i],s=fill(raw);host.innerHTML=`${s.headline||s.text||!raw.html?`<header>${s.headline!==""?`<h2>${esc(s.headline||name(s,i))}</h2>`:""}${s.text?`<p>${esc(s.text)}</p>`:""}</header>`:""}<div class="hp-body"></div>`;const body=$(".hp-body",host);
  try{if(raw.css){const st=document.createElement("style");st.textContent=raw.css;body.append(st)}
   if(raw.html){const free=document.createElement("div");free.className="hp-free";body.append(free);await mount(free,fill(raw.html))}
-  if(s.kind&&KINDS[s.kind]){const el=document.createElement("div");el.className="hp-body";body.append(el);KINDS[s.kind](el,{...s,id:raw.id,title:raw.title})}
+  if(s.kind&&KINDS[s.kind]){const el=document.createElement("div");el.className="hp-body";body.append(el);KINDS[s.kind](el,s)}
   if(raw.js)await new Function("el","hangar","scene",`"use strict";return(async()=>{${raw.js}\n})()`)(body,hangar,s)}catch(e){failed(body,i,e)}}
+/* Apresentação toda escrita pelo agente: sem moldura, só a API, a cor, o estilo e o script gerais. */
+if(!D.scenes){if(D.accent)document.documentElement.style.setProperty("--accent",D.accent);if(D.css){const st=document.createElement("style");st.textContent=D.css;document.head.append(st)}
+ if(D.js)addEventListener("DOMContentLoaded",()=>new Function("hangar",D.js)(hangar));return}
 const root=document.createElement("div");root.className="hp";if(D.accent)root.style.setProperty("--accent",D.accent);document.body.prepend(root);
 if(D.css){const st=document.createElement("style");st.textContent=D.css;document.head.append(st)}
 let running=Promise.resolve();
@@ -130,7 +141,7 @@ let running=Promise.resolve();
 if(D.draft){root.classList.add("all");running=(async()=>{for(let i=0;i<scenes.length;i++){const el=document.createElement("section");el.className="hp-scene";root.append(el);await scene(el,i)}})();if(D.js)running.then(()=>new Function("hangar",D.js)(hangar)).catch(e=>failed(root,-1,e));return}
 root.innerHTML=`<div class="hp-main ${scenes.length<2&&D.reply===false?"solo":""}"><nav class="hp-rail" aria-label="${T("Cenas","Scenes")}"></nav><section class="hp-scene"></section></div><div data-note></div><div class="hp-foot"></div>`;
 const ends=D.reply!==false,total=scenes.length+(ends?1:0);
-const rail=()=>{$(".hp-rail",root).innerHTML=[...scenes.map(name),...(ends?[T("Resposta","Reply")]:[])].map((n,i)=>`<button aria-current="${i===S.scene}"><i class="${S.notes[i]?"nt":S.ok[i]?"ok":""}"></i>${esc(n)}</button>`).join("");$$(".hp-rail button",root).forEach((b,i)=>b.onclick=()=>show(i));$$(".hp-rail button",root)[S.scene]?.scrollIntoView({block:"nearest",inline:"nearest"})};
+const rail=()=>{$(".hp-rail",root).innerHTML=[...scenes.map((s,i)=>name(fill(s),i)),...(ends?[T("Resposta","Reply")]:[])].map((n,i)=>`<button aria-current="${i===S.scene}"><i class="${S.notes[i]?"nt":S.ok[i]?"ok":""}"></i>${esc(n)}</button>`).join("");$$(".hp-rail button",root).forEach((b,i)=>b.onclick=()=>show(i));$$(".hp-rail button",root)[S.scene]?.scrollIntoView({block:"nearest",inline:"nearest"})};
 let said="";
 const foot=()=>{const f=$(".hp-foot",root),i=S.scene,end=i>=scenes.length,open=!!$(".hp-note",root),s=scenes[i]||{};
  f.innerHTML=`<button class="hp-b" data-a ${i?"":"disabled"}>← ${T("Voltar","Back")}</button><button class="hp-b" data-n ${i<total-1?"":"disabled"}>${T("Avançar","Next")} →</button><span class="hp-mono hp-muted">${i+1}/${total}</span><span class="sp"></span><span class="hp-muted" role="status">${esc(said)}</span><button class="hp-b" data-k>${T("Guardadas","Saved")}</button><button class="hp-b" data-s>${T("Salvar","Save")}</button>${end?`<button class="hp-b p" data-e>${esc(D.send_label||T("Enviar ao agente","Send to the agent"))}</button>`:ends&&s.approve!==false?`<button class="hp-b ${open||S.notes[i]?"on":""}" data-c>${S.notes[i]?T("Ver comentário","Comment"):T("Comentar","Comment")}</button><button class="hp-b ${S.ok[i]?"ok":""}" data-o>${S.ok[i]?T("Aprovada","Approved"):T("Aprovar","Approve")}</button>`:""}`;
@@ -139,13 +150,14 @@ const foot=()=>{const f=$(".hp-foot",root),i=S.scene,end=i>=scenes.length,open=!
  on("s",()=>hangar.save().then(()=>tell(T("Guardada","Saved")),e=>tell(e.message==="no-host"?T("Atualize o app para guardar","Update the app to save"):T("Não foi possível guardar","Could not save"))));
  on("e",e=>{e.target.disabled=true;send().then(ok=>tell(ok?T("Enviada","Sent"):T("Resposta copiada: cole na conversa","Reply copied: paste it in the chat")),()=>tell(T("Não foi possível enviar","Could not send")))})};
 const tell=t=>{said=t;foot();setTimeout(()=>{if(said===t){said="";foot()}},4000)};
+unsaved=()=>tell(T("As escolhas não foram gravadas","Your choices were not saved"));
 const approve=()=>{S.ok[S.scene]?delete S.ok[S.scene]:S.ok[S.scene]=1;save();rail();foot()};
 const comment=()=>{const h=$("[data-note]",root);if(h.firstChild){h.innerHTML="";return foot()}const i=S.scene;h.innerHTML=`<div class="hp-note"><textarea aria-label="${T("Comentário","Comment")}" placeholder="${T("O que mudar aqui?","What should change here?")}"></textarea><button class="hp-b p">${T("Guardar","Keep")}</button></div>`;const t=$("textarea",h);t.value=S.notes[i]||"";t.oninput=()=>{t.value.trim()?S.notes[i]=t.value.trim():delete S.notes[i];save()};$("button",h).onclick=()=>{h.innerHTML="";rail();foot()};foot();t.focus()};
 async function show(i){if(i<0||i>=total)return;S.scene=i;save();$("[data-note]",root).innerHTML="";rail();foot();const h=$(".hp-scene",root);h.scrollTop=0;
  if(i>=scenes.length)h.innerHTML=`<header><h2>${T("O que volta para o agente","What goes back to the agent")}</h2></header><div class="hp-body"><pre style="flex:1">${esc(response())}</pre></div>`;else await scene(h,i);emit("scene",i)}
 async function kept(){if($(".hp-drawer",root))return $(".hp-drawer",root).remove();let its;try{its=await ask("kept")}catch(e){return tell(e.message==="no-host"?T("Atualize o app para ver as guardadas","Update the app to see the saved ones"):T("Não foi possível ler as guardadas","Could not read the saved ones"))}
  const d=document.createElement("div");d.className="hp-drawer";d.innerHTML=`<header><h3>${T("Apresentações guardadas","Saved presentations")}</h3><button class="hp-b s" data-x>${T("Fechar","Close")}</button></header>${its.length?its.map(k=>`<div class="hp-kept"><strong>${esc(k.title)}</strong><small class="hp-muted">${esc(k.session)}, ${new Date(k.created*1000).toLocaleString()}</small><div><button class="hp-b s" data-op="${esc(k.id)}">${T("Abrir","Open")}</button><button class="hp-b s" data-del="${esc(k.id)}">${T("Apagar","Delete")}</button></div></div>`).join(""):`<p class="hp-muted">${T("Nada guardado ainda.","Nothing saved yet.")}</p>`}`;root.append(d);
- $("[data-x]",d).onclick=()=>d.remove();$$("[data-op]",d).forEach(b=>b.onclick=()=>ask("kept_open",{page:b.dataset.op}).catch(()=>tell(T("Não foi possível abrir","Could not open"))));$$("[data-del]",d).forEach(b=>b.onclick=()=>ask("kept_delete",{page:b.dataset.del}).then(()=>b.closest(".hp-kept").remove(),()=>tell(T("Não foi possível apagar","Could not delete"))))}
+ $("[data-x]",d).onclick=()=>d.remove();$$("[data-op]",d).forEach(b=>b.onclick=()=>ask("kept_open",{page:b.dataset.op}).catch(()=>tell(T("Não foi possível abrir","Could not open"))));$$("[data-del]",d).forEach(b=>b.onclick=()=>b.dataset.sure?ask("kept_delete",{page:b.dataset.del}).then(()=>b.closest(".hp-kept").remove(),()=>tell(T("Não foi possível apagar","Could not delete"))):(b.dataset.sure=1,b.textContent=T("Apagar mesmo?","Really delete?")))}
 addEventListener("keydown",e=>{if(e.defaultPrevented||e.ctrlKey||e.metaKey||e.altKey||/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)||e.target.isContentEditable)return;if(e.key==="ArrowRight"||e.key==="PageDown")show(S.scene+1);else if(e.key==="ArrowLeft"||e.key==="PageUp")show(S.scene-1)});
 show(Math.min(S.scene??(D.start||0),total-1)).then(()=>{if(D.js)new Function("hangar",D.js)(hangar)}).catch(e=>failed($(".hp-scene",root),-1,e));
 })();

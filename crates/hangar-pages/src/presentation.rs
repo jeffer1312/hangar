@@ -27,15 +27,15 @@ impl From<InlineError> for BuildError { fn from(e: InlineError) -> Self { BuildE
 fn invalid<T>(message: impl Into<String>) -> Result<T, BuildError> { Err(BuildError::Invalid(message.into())) }
 
 /// JSON dentro de `<script>`: sem `<` cru, o conteúdo nunca fecha a tag.
-fn embedded(value: &Value) -> String {
+pub fn embedded(value: &Value) -> String {
     value.to_string().replace('<', "\\u003c").replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029")
 }
 
-/// Imagem local citada em qualquer texto vira `data:`. O valor inteiro que é um caminho (`"image": "/abs/a.png"`) também.
-fn inline(value: &mut Value, draft: bool, missing: &mut Vec<String>) -> Result<(), BuildError> {
+/// Imagem local citada em HTML ou CSS vira `data:`. Caminho sozinho só no campo `image`: em outro, é texto a mostrar.
+fn inline(value: &mut Value, image: bool, draft: bool, missing: &mut Vec<String>) -> Result<(), BuildError> {
     match value {
         Value::String(text) => {
-            let bare = images::citable(text);
+            let bare = image && images::citable(text);
             let source = if bare { format!("\"{text}\"") } else { std::mem::take(text) };
             let out = if draft {
                 let scanned = images::scan(&source)?;
@@ -44,8 +44,8 @@ fn inline(value: &mut Value, draft: bool, missing: &mut Vec<String>) -> Result<(
             } else { images::inline(&source)? };
             *text = if bare { out.trim_matches('"').to_owned() } else { out };
         }
-        Value::Array(items) => for item in items { inline(item, draft, missing)?; },
-        Value::Object(fields) => for field in fields.values_mut() { inline(field, draft, missing)?; },
+        Value::Array(items) => for item in items { inline(item, false, draft, missing)?; },
+        Value::Object(fields) => for (name, field) in fields { inline(field, name == "image", draft, missing)?; },
         _ => {}
     }
     Ok(())
@@ -85,7 +85,7 @@ pub fn build(title: &str, spec: Value, draft: bool, key: String, read: &dyn Fn(&
     let summary = spec.get("summary").and_then(Value::as_str).map(str::to_owned);
     let mut missing = Vec::new();
     let mut spec = Value::Object(spec);
-    inline(&mut spec, draft, &mut missing)?;
+    inline(&mut spec, false, draft, &mut missing)?;
     spec["title"] = json!(title);
     spec["key"] = json!(key);
     spec["draft"] = json!(draft);
@@ -94,9 +94,9 @@ pub fn build(title: &str, spec: Value, draft: bool, key: String, read: &dyn Fn(&
     let html = match custom {
         Some(Value::String(own)) => {
             let mut own = Value::String(own);
-            inline(&mut own, draft, &mut missing)?;
+            inline(&mut own, false, draft, &mut missing)?;
             // A API antes do documento do agente, para os scripts dele já a acharem.
-            theme::insert_in_head(own.as_str().unwrap_or_default(), &format!("<meta charset=\"utf-8\">{data}<script>{JS}</script>"))
+            theme::insert_in_head(own.as_str().unwrap_or_default(), &format!("<meta charset=\"utf-8\"><style>{CSS}</style>{data}<script>{JS}</script>"))
         }
         Some(_) => return invalid("html precisa ser texto"),
         None => format!("<!doctype html><html><head><meta charset=\"utf-8\"><style>{CSS}</style></head><body>{data}<script>{JS}</script></body></html>"),
@@ -135,7 +135,7 @@ mod tests {
         std::fs::write(&shot, [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]).unwrap();
         let shot = shot.to_string_lossy().into_owned();
         let read = |path: &str| { assert_eq!(path, "/x/cena.html"); Ok(format!("<img src=\"{shot}\">")) };
-        let spec = json!({"scenes": [{"path": "/x/cena.html"}, {"kind": "decisions", "items": [{"question": "?", "options": [{"label": "a", "image": shot}]}]}]});
+        let spec = json!({"scenes": [{"path": "/x/cena.html"}, {"kind": "decisions", "items": [{"question": "?", "text": "/assets/logo.png", "options": [{"label": "a", "image": shot}]}]}]});
         let built = build("t", spec, false, "k".into(), &read).unwrap();
         assert_eq!(built.html.matches("data:image/png;base64,").count(), 2);
         assert!(!built.html.contains(&shot));

@@ -1032,7 +1032,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   a prova de que o arquivo apenas cresceu; sem ela, recomeça. O que vem de fora do transcript (`.meta.json`, data do
   arquivo, nome de outra sessão) não entra no que fica guardado. [Medição](#subagente-lido-de-onde-parou-26122026).
   A lista e o detalhe saem comprimidos para quem aceita ([motivo](frontend.md#trabalho-repetido-com-a-conversa-só-aberta-29122026)).
-- **Página da conversa mora no Rust e some com a sessão.** `html_render` publica dentro do processo
+- **Página da conversa mora no Rust e some com a sessão, menos a apresentação que a pessoa guardou.** `html_render` publica dentro do processo
   do Rust (`pages::routes::publish_value`); lê o dono, convidado não vê. Link e URL do rascunho nunca
   levam token ao transcript; o documento da página nunca tem `allow-same-origin` nem token na URL
   (casca `blob:`; no nativo, contexto de navegador próprio).
@@ -12855,7 +12855,7 @@ que sumia com a sessão.
 - **O agente manda dados ou manda tudo.** Cenas prontas (`map`, `flow`, `checklist`, `decisions`, `steps`), cena livre (`html`, `path`, `css`,
   `js`) ou a tela inteira dele no lugar das cenas. `window.hangar` dá a qualquer uma as escolhas, a gravação e o envio.
 - **O botão na conversa** substitui a página embutida: o motor de página só nasce quando a pessoa abre.
-- **A resposta é mensagem da pessoa** na sessão que publicou, e só sai com um toque recente nela.
+- **A resposta é mensagem da pessoa** na sessão que publicou, e só sai com um toque recente nela. Se o envio falha, o texto volta ao campo da conversa. Abrir e apagar guardada pede o mesmo toque.
 - **Chave por apresentação.** A moldura e o app a conhecem; o conteúdo de terceiro num iframe da cena também alcança a ponte e não a tem.
 - **Escolhas no servidor**, ao lado da página: abrir de novo, em qualquer aparelho, volta de onde parou.
 - **Guardar copia para `paginas/guardadas/`**, fora da varredura que apaga as páginas com a sessão. Só o dono lista, abre e apaga.

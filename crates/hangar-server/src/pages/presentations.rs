@@ -15,13 +15,6 @@ use super::presentation::{self, STATE_MAX};
 use super::store::{KEPT, Store};
 use crate::routes::AppState;
 
-pub(crate) fn new_key() -> String {
-    use ring::rand::SecureRandom;
-    let mut bytes = [0u8; 16];
-    ring::rand::SystemRandom::new().fill(&mut bytes).expect("gerador do sistema");
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 #[derive(Deserialize)]
 pub(crate) struct Choices { #[serde(default)] state: Option<Value> }
 

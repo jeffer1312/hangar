@@ -1,11 +1,9 @@
-import { useContext, useEffect, useRef, useState } from 'react';
-import { AppState, Text, View, useWindowDimensions } from 'react-native';
-import { useIsFocused } from 'expo-router';
-import Animated, { FadeIn, useReducedMotion } from 'react-native-reanimated';
+import { Text, View } from 'react-native';
+import Animated, { FadeIn } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { DeckCard } from '../../chat/tools/DeckCard';
-import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { useScriptStep } from './scriptStep';
+import { useStage } from './useStage';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 // O cartão chega na conversa, o botão abre a apresentação e uma opção é escolhida.
@@ -18,22 +16,7 @@ const noop = () => {};
 
 export function PresentationAnimation({ width }: { width: number }) {
   const { theme } = useUnistyles();
-  const paused = useContext(WorkingMarkPaused);
-  const reduced = useReducedMotion();
-  const focused = useIsFocused();
-  const stage = useRef<View>(null);
-  const window = useWindowDimensions();
-  const [inView, setInView] = useState(false);
-  const [active, setActive] = useState(AppState.currentState === 'active');
-  useEffect(() => { const sub = AppState.addEventListener('change', (state) => setActive(state === 'active')); return () => sub.remove(); }, []);
-  useEffect(() => {
-    if (!focused || !active || paused) return;
-    const check = () => stage.current?.measureInWindow((_x, y, _w, height) => setInView(height > 0 && y < window.height && y + height > 0));
-    check();
-    const timer = setInterval(check, 500);
-    return () => clearInterval(timer);
-  }, [focused, active, paused, window.height]);
-  const still = reduced || paused || !active || !focused || !inView;
+  const { stage, still } = useStage();
   const t = useScriptStep(STEPS, CYCLE, STILL, still);
   const step = STEPS.filter((at) => t >= at).length - 1;
   const line = { backgroundColor: theme.tokens.border.strong };

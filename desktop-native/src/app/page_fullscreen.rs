@@ -251,17 +251,20 @@ impl PageFullscreen {
             let _ = this.update_in(cx, |this, window, cx| {
                 if this.seq != seq { return; }
                 match result {
-                    Ok(html) => {
-                        this.source.html = Some(html.into());
-                        this.start(window, cx);
-                        // Reabrir depois de uma falha busca de novo, com o que foi gravado até lá.
-                        this.source.html = None;
-                    }
+                    Ok(html) => this.start_with(html, window, cx),
                     Err(error) => this.body = if miss(error.status, error.code.as_deref()) == Miss::Expired { Body::Expired } else { Body::Error },
                 }
                 cx.notify();
             });
         });
+    }
+
+    /// Mostra o documento que já chegou. Abrir de novo depois de uma falha busca outro, com o que foi gravado até lá.
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    fn start_with(&mut self, html: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.source.html = Some(html.into());
+        self.start(window, cx);
+        self.source.html = None;
     }
 
     #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -286,6 +289,10 @@ impl PageFullscreen {
                 cx.defer(move |cx| { let _ = window.update(cx, |_, window, cx| window.close_dialog(cx)); });
             }
             return;
+        }
+        // Script da página não abre nem apaga guardada de outra conversa sozinho.
+        if matches!(ask.op, Op::Open(_) | Op::Forget(_)) && !self.gesture.take().is_some_and(|at| at.elapsed() < GESTURE) {
+            return self.reply(id, Some(false), &Value::Null);
         }
         self.reply(id, None, &Value::Null);
         let (api, opened) = (self.host.api.clone(), match &ask.op { Op::Open(page) => Some(page.clone()), _ => None });
@@ -317,12 +324,12 @@ impl PageFullscreen {
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     fn show_kept(&mut self, id: u64, found: &Value, window: &mut Window, cx: &mut Context<Self>) {
         let deck = serde_json::from_value(found["presentation"].clone()).ok();
-        let (Some(deck), Some(page), Some(title)) = (deck, found["id"].as_str(), found["title"].as_str()) else {
+        let (Some(deck), Some(page), Some(title), Some(html)) = (deck, found["id"].as_str(), found["title"].as_str(), found["html"].as_str()) else {
             return self.reply(id, Some(false), &Value::Null);
         };
         self.source.page = PageRef { id: page.to_owned(), title: title.to_owned(), presentation: Some(deck), ..self.source.page.clone() };
         self.source.home = Home::Kept;
-        self.start(window, cx);
+        self.start_with(html.to_owned(), window, cx);
         cx.notify();
     }
 

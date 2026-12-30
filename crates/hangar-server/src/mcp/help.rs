@@ -75,7 +75,7 @@ O dono vê um botão na conversa, abre em tela cheia, percorre as cenas, escolhe
 - **Apresentação:** `summary`, `scenes`, `accent` (cor), `css`, `js` (roda uma vez, com `hangar`), `start` (cena inicial), `send_label`, `reply: false` (só mostrar, sem resposta). `checklist` aceita `labels: {ok, pending, no}` e `item_label`.
 - **Tela inteira sua:** `html` ou `path` no lugar de `scenes`. O documento é seu, a moldura não aparece e a API `hangar` já está carregada: ponha você o botão que chama `hangar.send()`.
 - **API `hangar`:** `answer(rótulo, valor)` (`null` tira), `get(chave, padrão)`, `set(chave, valor)`, `response()` (o texto montado), `send(texto?)`, `save()`, `go(índice, id ou título)`, `next()`, `prev()`, `on("change" | "scene" | "sent", função)`, `reducedMotion`, e as cenas prontas em `map`, `flow`, `checklist`, `decisions` e `steps`, cada uma `(el, dados)`. O que passa por `set` e `answer` volta quando a pessoa reabre.
-- **Aparência:** as variáveis de tema do `html_render`. Imagem local por caminho absoluto é embutida em qualquer campo. A cena ocupa a tela: altura em px ou flex, com largura fluida até ~390 px, para o celular.
+- **Aparência:** as variáveis de tema do `html_render`. Imagem local por caminho absoluto é embutida no campo `image` e dentro de `html` e `css`. A cena ocupa a tela: altura em px ou flex, com largura fluida até ~390 px, para o celular.
 - **App antigo** mostra a apresentação dentro da conversa, sem o botão; ali Enviar copia a resposta."##,
     },
     HelpEntry {

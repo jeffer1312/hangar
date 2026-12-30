@@ -1,12 +1,14 @@
 import type { HtmlPageRef } from '@hangar/core';
 
+export const sessionHref = (serverId: string, sessionName: string) => `/s/${encodeURIComponent(serverId)}/${encodeURIComponent(sessionName)}`;
+
 // Tela cheia da página: só o que a tela precisa para buscar o documento e mostrar o título.
 export function pageScreenHref(serverId: string, sessionName: string, page: HtmlPageRef): string {
   const q = new URLSearchParams({ id: page.id, title: page.title });
   if (page.ownTheme) q.set('own', '1');
   if (page.presentation) q.set('deck', page.presentation.key);
   // Segmentos codificados: nome com `/`, `?` ou `#` quebraria a rota; o expo-router entrega os parâmetros já decodificados.
-  return `/s/${encodeURIComponent(serverId)}/${encodeURIComponent(sessionName)}/page?${q.toString()}`;
+  return `${sessionHref(serverId, sessionName)}/page?${q.toString()}`;
 }
 
 // Parâmetro de rota do expo-router: repetido vira lista, e vale o primeiro.
@@ -28,7 +30,7 @@ export function tunnelPathFromParam(v: string | string[] | undefined): string {
 export function portTunnelHref(serverId: string, sessionName: string, port: number, path = '/'): string {
   const q = new URLSearchParams({ port: String(port) });
   if (path !== '/') q.set('path', path);
-  return `/s/${encodeURIComponent(serverId)}/${encodeURIComponent(sessionName)}/port?${q.toString()}`;
+  return `${sessionHref(serverId, sessionName)}/port?${q.toString()}`;
 }
 
 export function pageFromParams(p: { id?: string | string[]; title?: string | string[]; own?: string | string[]; deck?: string | string[] }): HtmlPageRef | null {

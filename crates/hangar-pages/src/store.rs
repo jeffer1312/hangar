@@ -136,15 +136,11 @@ impl Store {
         if self.meta(key, id)?.is_none() { return Ok(false); }
         // Dois salvamentos ao mesmo tempo escreveriam no mesmo temporário.
         let _turn = self.files.lock().unwrap_or_else(|e| e.into_inner());
-        std::fs::write(self.root.join(key).join(format!("{id}.state")), state).map(|()| true)
+        write_atomic(&self.root.join(key).join(format!("{id}.state")), state.as_bytes()).map(|()| true)
     }
 
     /// Copia a apresentação para as guardadas, no lugar da cópia anterior da mesma página. `None`: ela não existe mais.
     pub fn keep(&self, key: &str, id: &str, session: &str, state: Option<&str>) -> io::Result<Option<String>> {
-        if key == KEPT {
-            if let Some(state) = state && !self.set_state(key, id, state)? { return Ok(None); }
-            return Ok(Some(id.to_owned()));
-        }
         let (Some(mut meta), Some(html)) = (self.meta(key, id)?, self.html(key, id)?) else { return Ok(None) };
         let state = match state { Some(s) => Some(s.to_owned()), None => self.state(key, id)? };
         let _turn = self.files.lock().unwrap_or_else(|e| e.into_inner());
@@ -156,7 +152,7 @@ impl Store {
         meta.created = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
         meta.kept_from = Some(KeptFrom { session: session.to_owned(), page: id.to_owned() });
         write_atomic(&dir.join(format!("{copy}.html")), html.as_bytes())?;
-        if let Some(state) = state { std::fs::write(dir.join(format!("{copy}.state")), state)?; }
+        if let Some(state) = state { write_atomic(&dir.join(format!("{copy}.state")), state.as_bytes())?; }
         // Por último: a lista lê os `.json`, e cópia pela metade não aparece.
         write_atomic(&dir.join(format!("{copy}.json")), &serde_json::to_vec(&meta)?)?;
         Ok(Some(copy))
@@ -255,7 +251,10 @@ fn canonical(path: &str) -> String {
 }
 
 pub(crate) fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
-    let tmp = path.with_extension("tmp");
+    // A extensão inteira no nome: `.html`, `.json` e `.state` do mesmo id não dividem o temporário.
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
     std::fs::write(&tmp, bytes)?;
     std::fs::rename(&tmp, path)
 }
