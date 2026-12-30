@@ -161,10 +161,16 @@ async fn use_ask_and_cancel_follow_the_contract() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_older_owner_gets_the_request_again_without_the_turn() {
-    let app = Router::new().route("/api/vault/use", post(|body: String| async move {
-        let body: Value = serde_json::from_str(&body).unwrap();
-        if body.get("turn").is_some() { js(422, json!({"detail": {"code": "erro_corpo_invalido", "msg": "corpo inválido"}})) }
-        else { js(200, json!({"request_id": "r1"})) }
+    let turns = Arc::new(Mutex::new(Vec::<Option<Value>>::new()));
+    let seen = turns.clone();
+    let app = Router::new().route("/api/vault/use", post(move |body: String| {
+        let seen = seen.clone();
+        async move {
+            let turn = serde_json::from_str::<Value>(&body).unwrap().get("turn").cloned();
+            seen.lock().unwrap().push(turn.clone());
+            if turn.is_some() { js(422, json!({"detail": {"code": "erro_corpo_invalido", "msg": "corpo inválido"}})) }
+            else { js(200, json!({"request_id": "r1"})) }
+        }
     }));
     let addr = serve_app(app).await;
     let dir = tempfile::tempdir().unwrap();
@@ -172,6 +178,7 @@ async fn an_older_owner_gets_the_request_again_without_the_turn() {
     let remote = Remote { peers: &peers, owner: "lab" };
     let asked = UseReq { turn: Some("t1".into()), ..use_req("Banco") };
     assert!(matches!(remote.use_(&asked).await, Ok(UseStart::Request(id)) if id == "r1"));
+    assert_eq!(*turns.lock().unwrap(), [Some(json!("t1")), None]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

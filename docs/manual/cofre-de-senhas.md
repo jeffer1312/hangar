@@ -26,6 +26,8 @@ as senhas.
 2. Dê um nome e preencha a senha ou o token. Para um token, deixe usuário e site em branco.
 3. Em **Uso por agente**, escolha a regra:
    - **Pedir sempre**: o agente pede sua aprovação, aqui e no celular, uma vez por resposta.
+     No Kimi, Pi, omp e Antigravity com terminal, a cada uso. No Claude com terminal, ele pode pedir
+     de novo se continuar trabalhando depois de um hook de fim de resposta.
    - **Liberada**: o agente usa sem perguntar.
 4. Toque em **Salvar**.
 
@@ -38,6 +40,7 @@ qual senha, para quê e o motivo.
 
 - Para usar uma senha guardada: **Permitir** ou **Negar**. **Permitir** libera aquela senha até o agente
   terminar a resposta; na próxima, ele pede de novo. Se o cartão não disser isso, a permissão vale para um uso.
+  App de versão anterior não mostra esse aviso, mesmo quando a permissão vale até o fim da resposta.
 - Para uma senha que ainda não está no cofre: digite-a e escolha **Guardar no cofre**, **Só desta
   vez** ou **Recusar**.
 
