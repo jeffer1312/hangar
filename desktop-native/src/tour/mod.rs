@@ -355,6 +355,9 @@ impl Tour {
         self.tips.push_back(tip);
     }
 
+    /// A pessoa pediu "Mostrar no app" de uma novidade desta peça e o balão ainda não foi fechado.
+    pub fn shows_news_at(&self, anchor: &str) -> bool { self.news.as_ref().is_some_and(|(news, _)| news.anchor == anchor) }
+
     /// A dica ainda pode aparecer (pode já estar na fila): é o que decide desenhar a âncora dela.
     pub fn tip_pending(&self, id: &str) -> bool {
         !self.seen.tips_off() && !self.seen.tips.contains(id)

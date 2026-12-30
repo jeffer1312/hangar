@@ -6,6 +6,8 @@ use crate::appearance::SideTab;
 
 const RESIZE_WIDTH: f32 = 10.;
 const MIN_WIDTH: f32 = 240.;
+/// Teto de partida do painel na janela pequena; arrastar a borda passa dele, sem mudar a largura salva.
+const SMALL_WIDTH: f32 = 320.;
 // Navegador, como no web: abaixo de 400 uma página não serve, e nasce com 42% da janela.
 const BROWSER_MIN: f32 = 400.;
 const BROWSER_SHARE: f32 = 0.42;
@@ -228,6 +230,8 @@ pub(super) struct Side {
     /// O corpo mostra o menu de ferramentas: aberto pelo "+" das abas, fecha ao escolher uma linha, no "+" ou com Esc.
     pub(super) menu: bool,
     width: f32,
+    /// A largura arrastada na janela pequena: vale até fechar o app e não vira a preferência das telas maiores.
+    small_width: Option<f32>,
     /// A aba Navegador mantém uma largura própria e nasce com uma fração da janela.
     browser_width: Option<f32>,
     /// (x do início, largura do início, espaço que sobra para o painel).
@@ -295,7 +299,7 @@ pub(super) struct Side {
 impl Default for Side {
     fn default() -> Self {
         let saved = appearance::get();
-        Self { open: true, menu: false, width: saved.side_width, browser_width: saved.side_browser_width, drag: None, shortcuts: None, project: ProjectShortcuts::default(), cost: None, cost_task: None, cost_gen: 0, orq: Default::default(),
+        Self { open: true, menu: false, small_width: None, width: saved.side_width, browser_width: saved.side_browser_width, drag: None, shortcuts: None, project: ProjectShortcuts::default(), cost: None, cost_task: None, cost_gen: 0, orq: Default::default(),
             files: None, beta_files_sig: None, beta_files_failed: None, beta_files_last: None, files_gen: 0, files_auto: false, files_partial: None, beta_dismissed: HashSet::new(), reloading: HashSet::new(), run_code_pending: HashSet::new(), stop_pending: HashSet::new(), git: None, run: None, run_task: None, browsers: HashMap::new(), remote_browsers: HashMap::new(), detached_browsers: HashMap::new(), popouts_opening: HashSet::new(), browser_open: HashSet::new(), ports_open: HashSet::new(), tabs: HashMap::new(),
             #[cfg(target_os = "linux")] warm: None,
             shortcut_terms: HashMap::new(), shortcut_focus: HashMap::new(), shortcut_running: HashMap::new(), shortcut_recheck: HashMap::new() }
@@ -364,9 +368,11 @@ impl Side {
         (room >= MIN_WIDTH).then(|| if browser {
             self.browser_width.unwrap_or((viewport * BROWSER_SHARE).round()).max(BROWSER_MIN).min(room)
         } else {
-            self.width.max(MIN_WIDTH).min(room)
+            self.preferred(small_window()).max(MIN_WIDTH).min(room)
         })
     }
+
+    fn preferred(&self, small: bool) -> f32 { if small { self.small_width.unwrap_or(self.width.min(SMALL_WIDTH)) } else { self.width } }
 
     fn room(viewport: f32, floating: bool, sidebar_width: f32) -> f32 {
         viewport - sidebar_width - CHAT_MIN - if floating { FLOATING_GAPS } else { 0. }
@@ -515,7 +521,8 @@ impl Hangar {
         if self.side_browser() { self.side.browser_width = Some(wanted.clamp(BROWSER_MIN.min(room), room.max(MIN_WIDTH))); }
         else {
             let floor = if self.linked_tab_shown().is_some() { LINKED_MIN.min(room) } else { MIN_WIDTH };
-            self.side.width = wanted.clamp(floor.max(MIN_WIDTH), room.max(MIN_WIDTH));
+            let width = wanted.clamp(floor.max(MIN_WIDTH), room.max(MIN_WIDTH));
+            if small_window() { self.side.small_width = Some(width); } else { self.side.width = width; }
         }
         self.notify_areas(panes::AreaSet::SIDE | panes::AreaSet::TOP, cx);
     }
@@ -1274,7 +1281,9 @@ impl Hangar {
         let running = self.side.run.as_ref().is_some_and(|(owner, on)| *on && Some(owner) == key.as_ref());
         let beta = appearance::conversation_beta();
         let count = list.len();
-        let tile = if beta { beta_tile_width(beta_inner_width(width), count) }
+        let small = small_window();
+        let tile = if small { small_tile_width(if beta { beta_inner_width(width) } else { width - SIDE_PAD * 2. - PANEL_EDGE }, count) }
+            else if beta { beta_tile_width(beta_inner_width(width), count) }
             else { shortcut_grid(width - SIDE_PAD * 2. - PANEL_EDGE, count).1 };
         // Uma linha por atalho No Hangar vivo que outra sessão abriu: vale também onde a dica do bloco não aparece.
         let notes = key.as_ref().map(|key| self.hangar_notes(&key.server, &key.name, &list)).unwrap_or_default();
@@ -1283,7 +1292,7 @@ impl Hangar {
         let lift = if !beta && key.as_ref().is_some_and(|key| list.iter().any(|(_, s, _)| self.tile_for(&key.server, &key.name, s).mark)) { 22. } else { 8. };
         let buttons: Vec<Button> = list.into_iter().map(|(id, shortcut, own)| {
             // O ícone salvo (glifo ou emoji), como no web; anexos mantém o clipe e Rodar vira parada acesa com o run vivo.
-            let (size, ink) = if beta { (16., theme::text()) } else { (18., theme::muted()) };
+            let (size, ink) = if small { (14., theme::text()) } else if beta { (16., theme::text()) } else { (18., theme::muted()) };
             let icon = match &shortcut {
                 Shortcut::Attach => chrome::small_icon(IconName::Paperclip, size, ink).into_any_element(),
                 Shortcut::Run if running => chrome::small_icon(IconName::CircleStop, size, theme::accent()).into_any_element(),
@@ -1318,7 +1327,9 @@ impl Hangar {
             let text_tone = match live.state { hangar_live::TileState::Running => Some(theme::success_text()), hangar_live::TileState::Asking => Some(theme::warning_text()), _ => None };
             let edge = tone.map_or_else(theme::control_border, |(color, alpha)| color.opacity(alpha));
             let accessible = if live.line.is_empty() { label.clone() } else { format!("{label} · {}", live.line) };
-            if beta {
+            if beta || small {
+                // Na janela pequena o bloco é uma linha baixa, em duas colunas: ícone ao lado do rótulo.
+                let (height, side, text, lines) = if small { (38., 8., 12.5, 1) } else { (52., 12., 13.5, 2) };
                 let fill = tone.map_or_else(theme::raised, |(color, _)| color.opacity(0.08));
                 let faint = text_tone.unwrap_or_else(theme::faint);
                 let status_color = if live.state == hangar_live::TileState::Exited { theme::danger_text() } else { faint };
@@ -1328,14 +1339,14 @@ impl Hangar {
                     .child(div().min_w_0().truncate().child(live.line.clone())));
                 return Button::new(SharedString::from(id))
                     .custom(ButtonCustomVariant::new(cx).color(fill).foreground(theme::text()).hover(theme::hover()).active(theme::hover()))
-                    .w(px(tile)).flex_shrink_0().h_auto().min_h(px(52.)).p_0().rounded(px(10.))
+                    .w(px(tile)).flex_shrink_0().h_auto().min_h(px(height)).p_0().rounded(px(10.))
                     .tooltip(tip).accessibility_label(accessible).disabled(!readable || busy || (shortcut == Shortcut::Mode && !idle))
                     .when(missing.is_some(), |el| el.opacity(0.55))
-                    .child(div().w_full().h_full().min_h(px(52.)).rounded(px(10.)).border_1().border_color(if tone.is_some() { edge } else { theme::border_strong() })
-                        .px(px(12.)).py(px(6.)).flex().items_center().gap(px(8.)).text_left().text_size(px(13.5))
+                    .child(div().w_full().h_full().min_h(px(height)).rounded(px(10.)).border_1().border_color(if tone.is_some() { edge } else { theme::border_strong() })
+                        .px(px(side)).py(px(if small { 4. } else { 6. })).flex().items_center().gap(px(if small { 7. } else { 8. })).text_left().text_size(px(text))
                         .child(div().flex_shrink_0().child(icon))
                         .child(div().flex_1().min_w_0().flex().flex_col()
-                            .child(div().w_full().whitespace_normal().line_clamp(2).text_ellipsis().line_height(px(17.)).child(label))
+                            .child(div().w_full().whitespace_normal().line_clamp(lines).text_ellipsis().line_height(px(17.)).child(label))
                             .children(line))
                         .when(own, |el| el.child(chrome::small_icon(IconName::Folder, 13., theme::faint()).flex_shrink_0()))
                         .when(live.mark, |el| el.child(chrome::small_icon(IconName::Globe, 13., faint).flex_shrink_0())))
@@ -1369,7 +1380,7 @@ impl Hangar {
                         .child(live.line.clone()))))
                 .on_click(cx.listener(move |this, _, window, cx| this.run_shortcut(shortcut.clone(), false, window, cx)))
         }).collect();
-        let grid = div().flex().flex_wrap().gap(px(if beta { BETA_TILE_GAP } else { SHORTCUT_GAP })).children(buttons);
+        let grid = div().flex().flex_wrap().gap(px(if beta && !small { BETA_TILE_GAP } else { SHORTCUT_GAP })).children(buttons);
         let add = Button::new("side-shortcut-add").ghost().xsmall().icon(IconName::Plus).tooltip(tr("shortcuts_add"))
             .accessibility_label(tr("shortcuts_add"))
             .on_click(cx.listener(|this, _, window, cx| this.open_settings(super::settings::Page::Shortcuts, window, cx)));
@@ -1711,6 +1722,9 @@ pub(super) fn beta_count_title(text: String, count: usize) -> Div {
             .px(px(6.)).text_size(px(11.)).line_height(px(16.)).font_family(theme::MONO).text_color(theme::muted()).child(count.to_string()))
 }
 const SHORTCUT_GAP: f32 = 6.;
+
+fn small_tile_width(inner: f32, count: usize) -> f32 { if count < 2 { inner.floor() } else { ((inner - SHORTCUT_GAP) / 2.).floor() } }
+
 const SHORTCUT_MIN: f32 = 76.;
 
 /// Colunas e largura de cada bloco de atalho para a largura útil `inner` e `count` blocos: o máximo de colunas com bloco
@@ -1781,7 +1795,7 @@ fn external_command(_name: &str) -> Option<std::process::Command> { None }
 mod tests {
     // Sem glob: o `test` da gpui colide com o atributo padrão.
     use super::{StatusFields, beta_inner_width, beta_tile_width, context_available};
-    use super::{CHAT_MIN, FLOATING_GAPS, MIN_WIDTH, PANEL_EDGE, RepoRow, SHORTCUT_GAP, SIDE_PAD, Shortcut, Side, child_rows, duration, merge_repos, merged_tiles, parse_shortcuts, reload_ready, shortcut_grid, tokens};
+    use super::{CHAT_MIN, FLOATING_GAPS, MIN_WIDTH, PANEL_EDGE, RepoRow, SHORTCUT_GAP, SIDE_PAD, SMALL_WIDTH, Shortcut, Side, child_rows, duration, merge_repos, merged_tiles, parse_shortcuts, reload_ready, shortcut_grid, small_tile_width, tokens};
     use crate::appearance;
 
     #[test]
@@ -1914,6 +1928,25 @@ mod tests {
         assert_eq!(side.fitted(1920., false, tabs, true), Some(806.));
         assert_eq!(side.fitted(1000., false, tabs, true), Some(420.));
         assert_eq!(side.fitted(1100., false, sidebar, true), Some(1100. - sidebar - CHAT_MIN));
+    }
+
+    #[test]
+    fn a_small_window_starts_narrower_and_never_touches_the_saved_width() {
+        let mut side = Side::default();
+        side.width = 378.;
+        assert_eq!((side.preferred(false), side.preferred(true)), (378., SMALL_WIDTH));
+        side.small_width = Some(400.);
+        assert_eq!((side.preferred(false), side.preferred(true)), (378., 400.), "arrastar na janela pequena vale só para ela");
+        (side.width, side.small_width) = (280., None);
+        assert_eq!(side.preferred(true), 280., "quem já usa mais estreito fica como está");
+    }
+
+    #[test]
+    fn small_window_shortcuts_go_two_by_two_inside_the_panel() {
+        let inner = SMALL_WIDTH - SIDE_PAD * 2. - PANEL_EDGE;
+        let tile = small_tile_width(inner, 9);
+        assert!(tile * 2. + SHORTCUT_GAP <= inner && tile * 3. > inner);
+        assert_eq!(small_tile_width(inner, 1), inner.floor(), "um só ocupa a linha");
     }
 
     #[test]
