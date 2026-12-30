@@ -433,16 +433,16 @@ function arc(main: Point, to: Point): Curve {
   return [p, { x: p.x + side * 16, y: p.y - 20 }, { x: q.x - side * 16, y: q.y - 20 }, q];
 }
 
-/** A principal no meio e as outras aos lados. `shrink`: 0 é o fim da escolha, 1 o palco compacto. */
-export function DecideStage({ main, others, cargo, moving, width, shrink }: {
-  main: DecideStop; others: readonly DecideStop[]; cargo: readonly DecideCargo[]; moving: boolean; width: number; shrink: SharedValue<number>;
+/** A principal no meio e as outras aos lados. `shrink`: 0 é o fim da escolha, 1 o palco compacto. `outward`: tudo sai dela para uma só, da esquerda para a direita. */
+export function DecideStage({ main, others, cargo, moving, width, shrink, outward = false }: {
+  main: DecideStop; others: readonly DecideStop[]; cargo: readonly DecideCargo[]; moving: boolean; width: number; shrink: SharedValue<number>; outward?: boolean;
 }) {
   const { theme } = useUnistyles();
   const trip = useTrip(moving && cargo.length > 0);
   const [before, ...after] = stagePlaces([{ role: 'main' }, ...others.map(() => ({ role: 'receives' as const }))], width).map((place) => place.to);
   const alone = others.length < 2;
-  const hub = { x: width * (alone ? 0.7 : 0.5), y: DECIDE_Y };
-  const spots = others.map((_, index): Point => ({ x: width * (alone ? 0.3 : index ? 0.8 : 0.2), y: DECIDE_Y }));
+  const hub = { x: width * (alone ? outward ? 0.3 : 0.7 : 0.5), y: DECIDE_Y };
+  const spots = others.map((_, index): Point => ({ x: width * (alone ? outward ? 0.7 : 0.3 : index ? 0.8 : 0.2), y: DECIDE_Y }));
   const load = trip ? cargo[(trip - 1) % cargo.length] : null;
   const source = load ? others.findIndex((stop) => stop.id === load.from) : -1;
   // O segundo trecho sai da principal quando o primeiro chega nela.
@@ -453,7 +453,7 @@ export function DecideStage({ main, others, cargo, moving, width, shrink }: {
     <Svg width={width} height={STAGE_HEIGHT} style={styles.layer} fill="none" strokeLinecap="round">
       {others.map((stop, index) => <Link key={stop.id} from={[before, after[index]]} to={[hub, spots[index]]} shrink={shrink} />)}
     </Svg>
-    {others.map((stop, index) => <DecideNode key={stop.id} stop={stop} from={after[index]} to={spots[index]} gap={gap} order={index + 1} shrink={shrink} ring={theme.tokens.bg.base}
+    {others.map((stop, index) => <DecideNode key={stop.id} stop={stop} picked={outward} from={after[index]} to={spots[index]} gap={gap} order={index + 1} shrink={shrink} ring={theme.tokens.bg.base}
       trip={load && index !== source ? trip : 0} arrives={start + FLIGHT_MS * 0.8} />)}
     <DecideNode stop={main} lit from={before} to={hub} gap={gap} order={0} shrink={shrink} ring={theme.tokens.bg.base} trip={load && source >= 0 ? trip : 0} arrives={FLIGHT_MS * 0.8} />
     {load ? <Flight key={trip} icon={load.icon} first={source < 0 ? null : arc(hub, spots[source])} rest={spots.filter((_, index) => index !== source).map((spot) => arc(hub, spot))} start={start} /> : null}
@@ -488,8 +488,8 @@ function Link({ from, to, shrink }: { from: readonly [Point, Point]; to: readonl
   return <AnimatedPath stroke={theme.tokens.accent.base} strokeWidth={2.6} animatedProps={props} />;
 }
 
-function DecideNode({ stop, lit = false, from, to, gap, order, shrink, ring, trip, arrives }: {
-  stop: DecideStop; lit?: boolean; from: Point; to: Point; gap: number; order: number; shrink: SharedValue<number>; ring: string;
+function DecideNode({ stop, lit = false, picked = false, from, to, gap, order, shrink, ring, trip, arrives }: {
+  stop: DecideStop; lit?: boolean; picked?: boolean; from: Point; to: Point; gap: number; order: number; shrink: SharedValue<number>; ring: string;
   /** A viagem que chega aqui; zero, nenhuma. */
   trip: number; arrives: number;
 }) {
@@ -506,7 +506,7 @@ function DecideNode({ stop, lit = false, from, to, gap, order, shrink, ring, tri
   // Na escolha o nome da principal fica ao lado dela; aqui, embaixo como os outros.
   const name = useAnimatedStyle(() => ({ opacity: lit ? clamp(shrink.value * 2 - 1) : 1 }));
   return <Animated.View style={[styles.node, anim]}>
-    <Tile icon={stop.icon} lit={lit} steady={lit} />
+    <Tile icon={stop.icon} lit={lit} steady={lit}>{picked ? <View style={[StyleSheet.absoluteFill, styles.tile, styles.picked, { borderColor: c.accent, boxShadow: `0px 0px 0px 5px ${withAlpha(c.accent, 0.14)}` }]} /> : null}</Tile>
     <Animated.Text numberOfLines={1} style={[styles.under, { color: c.text, width: label, left: (TILE - label) / 2 }, name]}>{stop.name}</Animated.Text>
     {stop.badge ? <NodeBadge kind={stop.badge} delay={order * 100} ring={ring} /> : null}
   </Animated.View>;
@@ -516,6 +516,7 @@ const styles = StyleSheet.create((theme) => ({
   layer: { position: 'absolute', top: 0, left: 0, overflow: 'visible' },
   node: { position: 'absolute', left: -TILE / 2, top: -TILE / 2, width: TILE, height: TILE },
   tile: { width: TILE, height: TILE, borderRadius: TILE_RADIUS, borderCurve: 'continuous' },
+  picked: { borderWidth: 2 },
   center: { alignItems: 'center', justifyContent: 'center' },
   under: { position: 'absolute', top: TILE + 8, textAlign: 'center', fontSize: theme.base.text.xs, fontWeight: theme.base.weight.medium },
   beside: { position: 'absolute', top: 7, left: TILE + 11 },

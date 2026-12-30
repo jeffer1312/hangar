@@ -31,6 +31,8 @@ function domProps(props: any) {
 export const View = (props: any) => React.createElement('div', domProps(props), props.children);
 export const Text = (props: any) => React.createElement('span', domProps(props), props.children);
 export const Pressable = (props: any) => React.createElement('button', { ...domProps(props), disabled: props.disabled }, props.children);
+export const Switch = (props: any) => React.createElement('button', { role: 'switch', 'aria-label': props.accessibilityLabel, 'aria-checked': props.value, disabled: props.disabled,
+  onClick: () => props.onValueChange?.(!props.value) });
 export const ScrollView = (props: any) => React.createElement('div', domProps(props), props.children);
 export const FlatList = (props: any) => React.createElement('div', null,
   (props.data ?? []).map((item: any, index: number) => React.createElement(React.Fragment,

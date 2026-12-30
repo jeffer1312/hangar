@@ -2,7 +2,7 @@
 //! libera; cada máquina aplica a liberação uma vez. O que mudou só na principal vem sem pedido.
 use std::{collections::{BTreeMap, BTreeSet}, io, sync::Arc, time::{Duration, Instant}};
 
-use hangar_main_machine::{Conflict, Difference, Entry, Erased, Pair, Reason, Release, ReleaseAction, Role, Side, Sides, State, load_state, update_state};
+use hangar_main_machine::{Conflict, Difference, Entry, Erased, Failed, Kind, Pair, Reason, Release, ReleaseAction, Role, Side, Sides, State, load_state, update_state};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -11,7 +11,7 @@ use super::{
     Live, Standing, blocking, comeback,
     cycle::{self, CHANGED, FAILED, FRAGILE, MISSING, OFFLINE, PASSING, Remote, SOON, Stop},
     lock, now_ms,
-    routes::{COPY_ORDER, HEAVY, NOT_MAIN, OLDER},
+    routes::{COPY_ORDER, HEAVY, NOT_MAIN, OLDER, SEND_ORDER},
     snapshot, unavailable,
     undo::{self, UNDONE},
 };
@@ -68,6 +68,8 @@ pub(super) struct Wanted {
     pub keep: Keep,
     /// Só copiar para quem não tem: outra versão que apareça no caminho fica como está.
     pub missing: bool,
+    /// Só esta máquina recebe; as outras nem sabem.
+    pub alone: bool,
 }
 
 /// A versão de um lado que a tela mostrava quando a pessoa decidiu; `Some(None)`: ele não tinha a entrada. `None`: não disse.
@@ -167,7 +169,7 @@ fn turn(st: &AppState, entry: &str, id: &str, phase: Phase) {
 }
 
 /// O andamento como as telas o mostram. `pending`: as liberações que ainda não chegaram à vez delas.
-pub(super) fn rows(st: &AppState, pending: &[(Entry, ReleaseAction, u64)]) -> Vec<Value> {
+pub(super) fn rows(st: &AppState, pending: &[(Entry, ReleaseAction, u64)], failed: &BTreeMap<Entry, Failed>, differences: &[Difference]) -> Vec<Value> {
     let mut taps = lock(&st.main_machine.taps).clone();
     for (entry, action, number) in pending {
         // O toque daqui responde pelo id dele, também quando falhou; o fim de uma ordem anterior dá lugar à nova.
@@ -187,7 +189,16 @@ pub(super) fn rows(st: &AppState, pending: &[(Entry, ReleaseAction, u64)]) -> Ve
         row["keep"] = json!(tap.keep);
         row
     });
-    rows.collect()
+    // O que falhou antes de reiniciar, ou ao vir sozinho, e continua diferente.
+    let kept = failed.iter().filter(|(entry, _)| !taps.contains_key(*entry) && differences.iter().any(|found| found.entry == **entry));
+    let kept = kept.map(|(entry, Failed { code, detail })| {
+        let mut row = progress(&Phase::Failed(Failure { code: code.clone(), detail: detail.clone() }));
+        row["id"] = json!("");
+        row["entry"] = json!(entry);
+        row["keep"] = json!(Keep::Main);
+        row
+    });
+    rows.chain(kept).collect()
 }
 
 fn progress(phase: &Phase) -> Value {
@@ -338,7 +349,7 @@ fn is_shown(entry: &str, hash: Option<&String>, plain: &BTreeMap<Entry, String>,
 }
 
 /// O toque dado na própria principal: a versão que vale é a dela.
-async fn own(st: &Arc<AppState>, entry: &str, Wanted { keep, missing }: Wanted, batch: Option<String>) -> Result<Receipt, Failure> {
+async fn own(st: &Arc<AppState>, entry: &str, Wanted { keep, missing, .. }: Wanted, batch: Option<String>) -> Result<Receipt, Failure> {
     let name = entry.to_owned();
     let now = blocking(st, move |st| Ok(snapshot::fresh(st).sides.get(&name).cloned())).await.map_err(local)?;
     let expected = match now {
@@ -348,17 +359,18 @@ async fn own(st: &Arc<AppState>, entry: &str, Wanted { keep, missing }: Wanted, 
     };
     let keep = if keep == Keep::Delete { keep } else { Keep::Main };
     let origin = batch.map(|batch| Origin { batch, seen: expected.iter().cloned().collect() });
-    order(st, entry, Wanted { keep, missing }, expected, None, origin).await
+    order(st, entry, Wanted { keep, missing, alone: false }, expected, None, origin, None).await
 }
 
-/// Nesta máquina, a principal: grava a entrada como foi pedida, se ela ainda for `expected`, e a libera para todas.
+/// Nesta máquina, a principal: grava a entrada como foi pedida, se ela ainda for `expected`, e a libera para todas, ou só para `to`.
 pub(super) async fn order(
     st: &Arc<AppState>,
     entry: &str,
-    Wanted { keep, missing }: Wanted,
+    Wanted { keep, missing, .. }: Wanted,
     expected: Option<String>,
     bundle: Option<Bundle>,
     origin: Option<Origin>,
+    to: Option<String>,
 ) -> Result<Receipt, Failure> {
     let _turn = st.main_machine.ordering.lock().await;
     let batch = origin.as_ref().map(|origin| origin.batch.as_str());
@@ -409,6 +421,11 @@ pub(super) async fn order(
         // Editada entre a gravação e a liberação: ninguém escolheu esta versão.
         if full != wanted && (wanted.is_none() || now.plain.get(&name) != wanted.as_ref()) {
             return Ok(Err(CHANGED));
+        }
+        if let Some(machine) = to {
+            let Some(hash) = full else { return Ok(Err(CHANGED)) };
+            let batch = origin.map(|origin| origin.batch);
+            return update_state(&st.accounts.env.home, |state| state.send(&machine, &name, hash, missing, batch)).map(Ok);
         }
         let release = |state: &mut State| {
             // Duas ordens do mesmo lote para apagar a mesma entrada: vale o que a pessoa viu nas duas.
@@ -487,6 +504,9 @@ pub(super) struct Order {
     pub batch: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub seen: BTreeSet<String>,
+    /// Só na ordem para uma máquina: nas outras, quem diz é a rota.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub missing: bool,
 }
 
 /// Numa que segue: manda a ordem à principal e espera ela terminar.
@@ -495,7 +515,7 @@ async fn ask(
     standing: &Standing,
     id: &str,
     entry: &str,
-    (Wanted { keep, missing }, seen): (Wanted, Seen),
+    (Wanted { keep, missing, alone }, seen): (Wanted, Seen),
     batch: Option<String>,
     resends: &mut u32,
 ) -> Result<Phase, Failure> {
@@ -534,6 +554,7 @@ async fn ask(
         expected: shown.main,
         batch: batch.clone(),
         seen,
+        missing: alone && missing,
     };
     let body = blocking(st, move |st| {
         // O toque de agora vale mais que o "Deixar como está" de antes.
@@ -564,19 +585,31 @@ async fn ask(
     });
     let (body, store) = body.await.map_err(local)??;
     let body = Some((body, "application/octet-stream"));
-    let path = if missing { COPY_ORDER } else { HEAVY };
-    // Repetir é seguro: a principal reconhece o pedido pelo id.
-    loop {
+    let path = if alone { SEND_ORDER } else if missing { COPY_ORDER } else { HEAVY };
+    let began = Instant::now();
+    // Repetir é seguro: a principal reconhece o pedido pelo id, e a ordem para uma máquina só marca a mesma versão de novo.
+    let reply = loop {
         let sent = Instant::now();
-        let Err(error) = st.peers.send_heavy(main, Method::POST, path, body.clone(), cycle::MAX_REPLY).await else { break };
-        if cycle::refusal(&error, true) != OFFLINE || *resends == 0 || sent.elapsed() > DROPPED {
-            return Err(refused(st, &error).await);
+        let error = match st.peers.send_heavy(main, Method::POST, path, body.clone(), cycle::MAX_REPLY).await {
+            Ok((_, reply)) => break reply,
+            Err(error) => error,
+        };
+        // A principal ainda cumpre a ordem de antes: instalar um plugin leva minutos.
+        let queued = alone && cycle::refusal(&error, true) == BUSY && began.elapsed() < PATIENCE;
+        if !queued {
+            if cycle::refusal(&error, true) != OFFLINE || *resends == 0 || sent.elapsed() > DROPPED {
+                return Err(refused(st, &error).await);
+            }
+            *resends -= 1;
         }
-        *resends -= 1;
         tokio::time::sleep(SOON).await;
         if !current(st, entry, id) {
             return Err(refused(st, &error).await);
         }
+    };
+    if alone {
+        let receipt = serde_json::from_slice::<Value>(&reply).ok().and_then(|reply| serde_json::from_value::<Receipt>(reply["receipt"].clone()).ok());
+        return receipt.map(|receipt| Phase::Released(receipt.number)).ok_or_else(|| FAILED.into());
     }
     let receipt = follow_order(st, standing, id, entry).await?;
     if keep != Keep::Here {
@@ -628,6 +661,17 @@ async fn follow_order(st: &Arc<AppState>, standing: &Standing, id: &str, entry: 
     }
 }
 
+/// Na principal: a ordem para uma máquina só. Nada se grava aqui, e a resposta já é o fim dela: duas máquinas pedindo a mesma
+/// entrada não disputam a linha do andamento.
+pub(super) async fn send_to_one(st: &Arc<AppState>, order: Order) -> Result<Receipt, Failure> {
+    let Order { machine, entry, expected, batch, missing, .. } = order;
+    if tokio::time::timeout(HOLD, st.main_machine.ordering.lock()).await.is_err() {
+        return Err(BUSY.into());
+    }
+    let origin = batch.map(|batch| Origin { batch, seen: BTreeSet::new() });
+    self::order(st, &entry, Wanted { keep: Keep::Main, missing, alone: true }, expected, None, origin, Some(machine)).await
+}
+
 /// Na principal: aceita a ordem e a cumpre depois de responder. Instalar um plugin leva minutos.
 pub(super) fn accept(st: &Arc<AppState>, order: Order, missing: bool, bundle: Option<Bundle>) {
     let Order { version, id, entry, keep, expected, batch, seen, .. } = order;
@@ -640,7 +684,7 @@ pub(super) fn accept(st: &Arc<AppState>, order: Order, missing: bool, bundle: Op
     let st = st.clone();
     tokio::spawn(async move {
         let cut = keep == Keep::Here && FRAGILE.contains(&entry.as_str()) && snapshot::older(&version, &st.main_machine.version);
-        let taken = if cut { Err(OLDER.into()) } else { self::order(&st, &entry, Wanted { keep, missing }, expected, bundle, origin).await };
+        let taken = if cut { Err(OLDER.into()) } else { self::order(&st, &entry, Wanted { keep, missing, alone: false }, expected, bundle, origin, None).await };
         turn(&st, &entry, &id, taken.map_or_else(Phase::Failed, Phase::Done));
     });
 }
@@ -693,6 +737,29 @@ pub(super) fn ignore(st: &Arc<AppState>, entries: &[Entry], batch: Option<&str>)
     // A rodada em andamento ainda pode mostrar a lista de antes.
     st.main_machine.wake();
     Ok(true)
+}
+
+/// O que ficou em "Deixar como está" volta a esperar a pessoa. Sem a dúvida, a versão de um dos lados iria sozinha.
+pub(super) fn ask_again(st: &Arc<AppState>, entries: &[Entry]) -> io::Result<()> {
+    let back: Vec<Difference> = update_state(&st.accounts.env.home, |state| {
+        let mut back = Vec::new();
+        for entry in entries {
+            let Some((here, main)) = state.ignored.remove(entry) else { continue };
+            state.doubt(entry);
+            let kind = Kind::between(state.base.contains_key(entry), here.as_deref(), main.as_deref());
+            back.push(Difference { entry: entry.clone(), kind, here, main });
+        }
+        back
+    })?;
+    {
+        let mut live = lock(&st.main_machine.live);
+        // A que mudou desde então já está na lista, com as versões de agora.
+        let new: Vec<Difference> = back.into_iter().filter(|one| !live.differences.iter().any(|found| found.entry == one.entry)).collect();
+        live.differences.extend(new);
+        live.differences.sort_by(|a, b| a.entry.cmp(&b.entry));
+    }
+    st.main_machine.wake();
+    Ok(())
 }
 
 /// Os toques que esperavam esta rodada e não têm mais nada a aplicar nela.
@@ -801,8 +868,10 @@ pub(super) async fn apply_released(
         let reason = if *action == ReleaseAction::Take { Reason::Release } else { Reason::Delete };
         // Chegou algo que pode ser o script que faltava a um hook de outra rodada.
         let sides = (!leans(entry) && written.is_some()).then(|| compared.here.clone());
+        let failure = taken.as_ref().err().map(|Failure { code, detail }| Failed { code: code.clone(), detail: detail.clone() });
         let recorded = blocking(st, move |st| {
             update_state(&st.accounts.env.home, |state| {
+                state.failed.extend(failure.map(|failure| (name.clone(), failure)));
                 if let Some(Written { hashes, backup }) = written {
                     state.settle(&name, hashes);
                     if reason == Reason::Delete
@@ -893,6 +962,7 @@ pub(super) async fn erase_returned(
 /// Não deu para fazer sozinho: a entrada passa a esperar a pessoa.
 fn leave_to_person(state: &mut State, name: Entry, Failure { code, detail }: Failure, what: &str) {
     tracing::warn!(code = "main_machine_sync_failed", entry = name, cause = code, detail, "máquina principal: {what}, e espera a pessoa");
+    state.failed.insert(name.clone(), Failed { code, detail });
     state.rewound.insert(name);
 }
 

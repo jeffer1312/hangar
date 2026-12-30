@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use super::{
     Standing, blocking,
     cycle::FRAGILE,
+    git_login,
     differences::{self, JOB_UNKNOWN, Keep, Order, Seen as SeenVersions, Wanted},
     now_ms, publish, settle_choice, snapshot, unavailable,
     undo::{self, UNDONE},
@@ -47,7 +48,12 @@ pub(super) const HEAVY: &str = "/api/main-machine/heavy";
 pub(super) const COPY_ORDER: &str = "/api/main-machine/heavy/copy";
 const SYNC: &str = "/api/main-machine/differences/sync";
 const COPY: &str = "/api/main-machine/differences/copy";
+/// A versão da principal só para esta máquina. Rota própria, aqui e na principal: um Hangar anterior a recusa, em vez de levá-la a todas.
+const SEND: &str = "/api/main-machine/differences/send";
+pub(super) const SEND_ORDER: &str = "/api/main-machine/heavy/send";
 const IGNORE: &str = "/api/main-machine/differences/ignore";
+/// O contrário de `IGNORE`: a pergunta volta.
+const ASK: &str = "/api/main-machine/differences/ask";
 const UNDO: &str = "/api/main-machine/undo";
 /// Quanto a resposta de `entries` espera a liberação do que acabou de ser gravado; menos que o prazo de quem pergunta.
 const SETTLING: Duration = Duration::from_secs(5);
@@ -146,17 +152,17 @@ struct Deposit {
     bundle: String,
 }
 
-fn failure(status: StatusCode, code: &str, message: &str, choice: Option<&Choice>) -> Response {
+pub(super) fn failure(status: StatusCode, code: &str, message: &str, choice: Option<&Choice>) -> Response {
     let params = choice.map_or_else(|| json!({}), |choice| json!({"choice": choice}));
     json_response(status, detail_body(code, message, params))
 }
 
-fn unreadable(error: &io::Error) -> Response {
+pub(super) fn unreadable(error: &io::Error) -> Response {
     unavailable(error);
     failure(StatusCode::INTERNAL_SERVER_ERROR, UNAVAILABLE, "não foi possível ler ou guardar a máquina principal", None)
 }
 
-fn invalid() -> Response {
+pub(super) fn invalid() -> Response {
     failure(StatusCode::UNPROCESSABLE_ENTITY, "main_machine_invalid", "pedido inválido", None)
 }
 
@@ -180,8 +186,12 @@ async fn answer(st: &Arc<AppState>, request: Request) -> Result<Response, Respon
         HEAVY if request.method() == Method::POST => heavy(st, request, false).await,
         COPY_ORDER => heavy(st, request, true).await,
         HEAVY => job(st, query.as_deref()).await,
-        SYNC | COPY => {
-            let copy = path == COPY;
+        SEND_ORDER => send_order(st, request).await,
+        git_login::DELIVER => git_login::deliver(st, request).await,
+        git_login::PATH if request.method() == Method::POST => git_login::bring(st, request).await,
+        git_login::PATH => git_login::list(st, query.as_deref()).await,
+        SYNC | COPY | SEND => {
+            let (copy, alone) = (path == COPY, path == SEND);
             let tapped: Tapped = body(request).await?;
             if tapped.entries.iter().any(|tapped| (copy || tapped.missing) && tapped.keep == Keep::Delete) {
                 return Err(invalid());
@@ -191,12 +201,15 @@ async fn answer(st: &Arc<AppState>, request: Request) -> Result<Response, Respon
             }
             named(tapped.batch.as_deref())?;
             let standing = taking_part(st).await?;
+            if alone && (standing.role == Role::Main || tapped.entries.iter().any(|tapped| tapped.keep != Keep::Main)) {
+                return Err(invalid());
+            }
             // A principal não mostra diferenças, e o app sem lote não diz a versão: neles, a falta dela não diz nada.
             let told = !copy && tapped.batch.is_some() && standing.role != Role::Main;
             let shown = |version: Option<String>| (told || version.is_some()).then_some(version);
             let wanted = tapped.entries.into_iter().map(|TappedEntry { entry, keep, missing, version, main_version }| {
                 let seen = SeenVersions { here: shown(version), main: shown(main_version) };
-                (entry, (Wanted { keep, missing: copy || missing }, seen))
+                (entry, (Wanted { keep, missing: copy || missing, alone }, seen))
             });
             let wanted: BTreeMap<Entry, (Wanted, SeenVersions)> = wanted.collect();
             Ok(json_response(StatusCode::OK, json!({"id": differences::start(st, standing, wanted, tapped.batch)})))
@@ -209,6 +222,12 @@ async fn answer(st: &Arc<AppState>, request: Request) -> Result<Response, Respon
             if !kept.await.map_err(|error| unreadable(&error))? {
                 return Err(failure(StatusCode::CONFLICT, UNDONE, "essa confirmação já foi desfeita", None));
             }
+            shown(blocking(st, view).await)
+        }
+        ASK => {
+            let Ignored { entries, .. } = body(request).await?;
+            taking_part(st).await?;
+            blocking(st, move |st| differences::ask_again(st, &entries)).await.map_err(|error| unreadable(&error))?;
             shown(blocking(st, view).await)
         }
         UNDO => {
@@ -268,7 +287,7 @@ fn shown(view: io::Result<Value>) -> Result<Response, Response> {
     view.map(|view| json_response(StatusCode::OK, view)).map_err(|error| unreadable(&error))
 }
 
-async fn body<T: DeserializeOwned>(request: Request) -> Result<T, Response> {
+pub(super) async fn body<T: DeserializeOwned>(request: Request) -> Result<T, Response> {
     let raw = axum::body::to_bytes(request.into_body(), 256 * 1024).await.map_err(|_| invalid())?;
     serde_json::from_slice(&raw).map_err(|_| invalid())
 }
@@ -278,7 +297,7 @@ fn named(batch: Option<&str>) -> Result<(), Response> {
 }
 
 /// O papel desta máquina, se ela é a principal ou segue uma.
-async fn taking_part(st: &Arc<AppState>) -> Result<Standing, Response> {
+pub(super) async fn taking_part(st: &Arc<AppState>) -> Result<Standing, Response> {
     let refused = |code, message, choice| Err(failure(StatusCode::CONFLICT, code, message, choice));
     match blocking(st, super::standing).await.map_err(|error| unreadable(&error))? {
         Some(standing) if standing.role == Role::Apart => refused(APART, "esta máquina ficou separada da principal", Some(&standing.choice)),
@@ -288,7 +307,7 @@ async fn taking_part(st: &Arc<AppState>) -> Result<Standing, Response> {
 }
 
 /// A escolha em vigor, só se esta é a principal dela e `machine` não ficou separada.
-async fn commanding(st: &Arc<AppState>, machine: &str) -> Result<Choice, Response> {
+pub(super) async fn commanding(st: &Arc<AppState>, machine: &str) -> Result<Choice, Response> {
     let standing = blocking(st, super::standing).await.map_err(|error| unreadable(&error))?;
     match standing {
         Some(standing) if standing.role == Role::Main && standing.choice.apart.contains(machine) => {
@@ -315,6 +334,11 @@ async fn entries(st: &Arc<AppState>, query: Option<&str>) -> Result<Response, Re
     let published = blocking(st, publish).await.map_err(|error| unreadable(&error))?;
     drop(settled);
     let mut published = published.ok_or_else(busy)?;
+    for (entry, release) in published.sent.remove(&machine).unwrap_or_default() {
+        if published.released.get(&entry).is_none_or(|general| general.number < release.number) {
+            published.released.insert(entry, release);
+        }
+    }
     // Sem saber desfazer, ela apagaria ou trocaria algo que depois não teria volta. No que vai sozinho, a cópia só para quem
     // não tem segue: sem ela, a versão de lá, mudada nos dois lados, daria lugar à da principal.
     if asked("undo") != "1" {
@@ -349,6 +373,20 @@ async fn packed(request: Request) -> Result<Bytes, Response> {
     crate::http_body_limit::read(request.into_body()).await.map_err(|error| {
         if crate::http_body_limit::is_limit(&error) { crate::http_body_limit::rejected() } else { invalid() }
     })
+}
+
+/// A ordem de quem quer a versão da principal só para si.
+async fn send_order(st: &Arc<AppState>, request: Request) -> Result<Response, Response> {
+    let order: Order = body(request).await?;
+    let choice = commanding(st, &order.machine).await?;
+    let named = valid_batch(&order.id) && order.batch.as_deref().is_none_or(valid_batch);
+    if !named || order.machine.is_empty() || order.keep != Keep::Main || !snapshot::travels(&order.entry) {
+        return Err(invalid());
+    }
+    match differences::send_to_one(st, order).await {
+        Ok(receipt) => Ok(json_response(StatusCode::OK, json!({"receipt": receipt, "choice": choice}))),
+        Err(refused) => Err(failure(StatusCode::CONFLICT, &refused.code, "a principal não liberou a entrada", Some(&choice))),
+    }
 }
 
 /// Uma ordem de quem segue. Responde logo que a aceita: o resultado sai em `GET` pela mesma rota.

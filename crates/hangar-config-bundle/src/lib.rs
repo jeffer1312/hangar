@@ -20,6 +20,7 @@ use crate::{
 };
 
 pub use hangar_core::path_markers as paths;
+pub use install::login_site;
 
 /// O nome da conta e o que saiu dela: o caminho no arquivo e o valor.
 pub type TakenFromAccount = (String, Vec<(Vec<String>, Value)>);
