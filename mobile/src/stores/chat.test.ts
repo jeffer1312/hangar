@@ -643,8 +643,6 @@ test('ingestão ativa não relê histórico de 5000 eventos para 200 mensagens s
         source.trigger('preview', JSON.stringify({ text: `prévia ${i}` }));
         source.trigger('state', JSON.stringify({ session: `active-${size}`, state: 'working' }));
       }
-      expect(chat.use.getState().preview).toBe('prévia 0');
-      await vi.advanceTimersByTimeAsync(50);
       expect(chat.use.getState().preview).toBe('prévia 199');
     } finally {
       vi.clearAllTimers();
@@ -2516,12 +2514,14 @@ test.each(['codex', undefined])('interaction_id distingue formulários idêntico
 
 test('tokens de prévia seguidos viram um setState por quadro, com o primeiro na hora', async () => {
   vi.useFakeTimers();
+  _resetChatsForTests(0, 0, true);
   try {
     historyResponses = [[]];
     const chat = chatStore('srv1', 'sess');
     chat.retain();
     await vi.advanceTimersByTimeAsync(0);
     created[0].trigger('state', JSON.stringify({ session: 'sess', state: 'working' }));
+    await vi.advanceTimersByTimeAsync(100);
     const vistos: string[] = [];
     const unsub = chat.use.subscribe((s, prev) => { if (s.preview !== prev.preview) vistos.push(s.preview); });
     created[0].trigger('preview', JSON.stringify({ text: 'a' }));
@@ -4026,4 +4026,202 @@ test.each([
   } finally {
     vi.useRealTimers();
   }
+});
+
+describe('o que chega ao vivo é desenhado em lote', () => {
+  const line = (id: number, extra: Partial<ChatEvent> = {}) => ev({ id: `s:${id}`, kind: 'assistant_msg', text: `linha ${id}`, ...extra });
+  const upTo = (last: number) => Array.from({ length: last }, (_, i) => `s:${i + 1}`);
+  const ids = (chat: ReturnType<typeof chatStore>) => chat.use.getState().events.map((e) => e.id);
+
+  beforeEach(() => { vi.useFakeTimers(); _resetChatsForTests(0, 0, true); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  // Conversa com `s:1` do histórico; `draws` guarda o que a tela recebeu a cada aviso do store.
+  async function opened(...later: ChatEvent[][]) {
+    historyResponses = [[line(1)], ...later];
+    const chat = chatStore('srv1', 'lote');
+    chat.retain();
+    await vi.advanceTimersByTimeAsync(0);
+    const draws: { ids: string[]; preview: string }[] = [];
+    chat.use.subscribe((s) => { draws.push({ ids: s.events.map((e) => e.id), preview: s.preview }); });
+    const trigger = (type: string, data: unknown = {}, id?: string) => created.at(-1)!.trigger(type, JSON.stringify(data), id);
+    const send = (id: number, extra?: Partial<ChatEvent>) => trigger('message', line(id, extra), `s:${id}`);
+    return { chat, draws, trigger, send };
+  }
+
+  // A mesma, já em dia com o servidor e com o ritmo em silêncio.
+  async function live(...later: ChatEvent[][]) {
+    const open = await opened(...later);
+    open.send(1);
+    open.trigger('state', { session: 'lote', state: 'working' });
+    await vi.advanceTimersByTimeAsync(100);
+    open.draws.length = 0;
+    return open;
+  }
+
+  test('rajada vira dois desenhos, na ordem, com o primeiro evento na hora', async () => {
+    const { chat, draws, send } = await live();
+    const first = chat.use.getState().events[0];
+    for (let id = 2; id <= 31; id++) send(id);
+    expect(draws.map((d) => d.ids)).toEqual([upTo(2)]);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(draws.map((d) => d.ids)).toEqual([upTo(2), upTo(31)]);
+    expect(chat.use.getState().events[0]).toBe(first);
+    await vi.advanceTimersByTimeAsync(100);
+    send(32);
+    expect(draws).toHaveLength(3);
+    expect(ids(chat)).toEqual(upTo(32));
+    chat.release();
+  });
+
+  test.each([
+    ['caught_up', {}],
+    ['state', { session: 'lote', state: 'working' }],
+    ['queue', { entries: [], actions: true }],
+    ['stats', {}],
+  ])('reenvio do começo da conexão sai num desenho só, quando chega %s', async (type, data) => {
+    const { chat, draws, trigger, send } = await opened();
+    for (let id = 1; id <= 30; id++) send(id);
+    expect(draws).toEqual([]);
+    trigger(type, data);
+    expect(draws.map((d) => d.ids)).toEqual([upTo(30)]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(draws).toHaveLength(1);
+    chat.release();
+  });
+
+  test('reenvio sem o aviso do fim aparece no prazo, e daí segue o ritmo do ao vivo', async () => {
+    const { chat, draws, send } = await opened();
+    send(1); send(2); send(3);
+    await vi.advanceTimersByTimeAsync(299);
+    expect(draws).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(draws.map((d) => d.ids)).toEqual([upTo(3)]);
+    send(4);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(draws.map((d) => d.ids)).toEqual([upTo(3), upTo(4)]);
+    chat.release();
+  });
+
+  test('reenvio longo de cursor velho continua cortado no meio do lote', async () => {
+    const requests = fetchManual();
+    const chat = chatStore('srv1', 'lote');
+    chat.retain();
+    requests[0].responder([line(1)], { cursor: 's:1' });
+    await vi.advanceTimersByTimeAsync(0);
+    const draws = vi.fn();
+    chat.use.subscribe(draws);
+    for (let id = 1; id <= 300; id++) created[0].trigger('message', JSON.stringify(line(id)), `s:${id}`);
+    expect(requests).toHaveLength(2);
+    expect(draws).toHaveBeenCalledTimes(1);
+    expect(ids(chat).length).toBeLessThan(50);
+    chat.release();
+  });
+
+  test('a bolha da fila e a mensagem real no mesmo lote deixam só a real, no lugar dela', async () => {
+    const { chat, draws, trigger, send } = await live();
+    send(2);
+    trigger('message', ev({ id: 'queued-a', text: 'faz isso' }));
+    send(3, { kind: 'user_msg', text: 'faz isso' });
+    send(4);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(draws.map((d) => d.ids)).toEqual([upTo(2), upTo(4)]);
+    chat.release();
+  });
+
+  test.each(['na hora', 'no quadro seguinte'])('a prévia some no mesmo desenho em que a resposta entra: %s', async (when) => {
+    const { chat, draws, trigger, send } = await live();
+    trigger('preview', { text: 'escrevendo', md: true });
+    await vi.advanceTimersByTimeAsync(100);
+    if (when === 'no quadro seguinte') send(2, { kind: 'tool_use', tool_name: 'Bash' });
+    send(3);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(draws.at(-1)).toMatchObject({ preview: '' });
+    expect(ids(chat)).toContain('s:3');
+    for (const draw of draws) expect(draw.preview === 'escrevendo').toBe(!draw.ids.includes('s:3'));
+    chat.release();
+  });
+
+  test('pergunta não espera o quadro e leva junto o que veio antes dela', async () => {
+    const { chat, trigger, send } = await live();
+    send(2); send(3);
+    expect(ids(chat)).toEqual(upTo(2));
+    trigger('ask_question', { questions: [{ header: 'H', question: 'Q?', multiSelect: false, options: [{ label: 'A', description: 'd' }] }] });
+    expect(chat.use.getState().askOpen).toBe(true);
+    expect(ids(chat)).toEqual(upTo(3));
+    chat.release();
+  });
+
+  test('a mensagem que confirma um envio incerto avisa o campo sem esperar o quadro', async () => {
+    const { chat, send } = await live();
+    const history = globalThis.fetch;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith('/input')) throw new TypeError('Network request failed');
+      return history(url, init);
+    }));
+    await expect(chat.send('como está?')).rejects.toThrow(m.chat_envio_incerto());
+    send(2);
+    const before = chat.use.getState().draftUpdate;
+    send(3, { kind: 'user_msg', text: 'como está?', ts: Date.now() / 1000 });
+    expect(readDraft('srv1', 'lote')).toBeNull();
+    expect(chat.use.getState().draftUpdate).toBeGreaterThan(before);
+    expect(ids(chat)).toEqual(upTo(3));
+    chat.release();
+  });
+
+  test('reset no meio do lote esvazia na hora, e o que esperava não volta', async () => {
+    const { chat, draws, trigger, send } = await live([line(9)]);
+    send(2); send(3);
+    trigger('reset');
+    expect(chat.use.getState()).toMatchObject({ events: [], loading: true });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(ids(chat)).toEqual(['s:9']);
+    expect(draws.some((d) => d.ids.includes('s:3'))).toBe(false);
+    chat.release();
+  });
+
+  test('ida ao fundo no meio do lote mostra o que esperava, e a volta continua dele', async () => {
+    const { chat, send } = await live([1, 2, 3].map((id) => line(id)));
+    send(2); send(3);
+    chat.setForeground(false);
+    expect(ids(chat)).toEqual(upTo(3));
+    chat.setForeground(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(created).toHaveLength(2);
+    expect(created[1].url).toContain('last_event_id=s%3A3');
+    expect(ids(chat)).toEqual(upTo(3));
+    chat.release();
+  });
+
+  test('soltar a tela no meio do lote guarda o que esperava e não deixa desenho para depois', async () => {
+    const { chat, draws, send } = await live();
+    send(2); send(3);
+    chat.release();
+    expect(ids(chat)).toEqual(upTo(3));
+    const count = draws.length;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(draws).toHaveLength(count);
+  });
+
+  test('conexão que cai no meio do reenvio: o cursor da próxima é o do que já está na tela', async () => {
+    const { chat, send } = await opened();
+    send(1); send(2); send(3);
+    expect(ids(chat)).toEqual(upTo(1));
+    created[0].fail();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(created[1].url).toContain('last_event_id=s%3A3');
+    expect(ids(chat)).toEqual(upTo(3));
+    chat.release();
+  });
+
+  test('envio no meio do lote conta como já vista a mensagem igual que esperava o quadro', async () => {
+    const { chat, send } = await live();
+    send(2);
+    send(3, { kind: 'user_msg', text: 'sim' });
+    const sending = chat.send('sim');
+    expect(readDraft('srv1', 'lote')?.submission?.seenIds).toEqual(['s:3']);
+    expect(ids(chat)).toEqual(upTo(3));
+    await sending;
+    chat.release();
+  });
 });

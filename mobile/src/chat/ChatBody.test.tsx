@@ -51,7 +51,7 @@ vi.mock('../stores/chat', () => {
     events: [], eventsRevision: 0, opening: [], pending: [], loading: false, error: '',
     stateEvent: { session: 'chat', state: 'idle' }, askOpen: false,
   }));
-  const chat = { use, retain: h.retain, release: h.release, reopenAsk: h.reopenAsk };
+  const chat = { use, flushLive: () => {}, retain: h.retain, release: h.release, reopenAsk: h.reopenAsk };
   return { chatStore: () => chat, setChatsForeground: () => {}, syncChatTranscripts: () => {} };
 });
 vi.mock('../stores/servers', () => {

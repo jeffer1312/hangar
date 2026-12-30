@@ -98,12 +98,18 @@ const PASSING_STATUS = new Set([408, 429, 502, 503, 504]);
 let releaseGraceMs = process.env.VITEST ? 0 : 1_000;
 // Nos testes o fim da conversa não é pedido; os da abertura o ligam.
 let openingTail = process.env.VITEST ? 0 : 40;
+// Nos testes cada evento sai na hora; os do lote o ligam.
+let batchLive = !process.env.VITEST;
 const NO_OPENING: ChatEvent[] = [];
 // Prazo para o `queue` do retrato chegar depois de a conexão abrir.
 const QUEUE_SNAPSHOT_MS = 3_000;
 const SSE_RETRY_MAX_MS = 30_000;
-// Reenvio maior que isto redesenharia a conversa evento a evento e travaria o app: a cauda é relida de uma vez.
+// Reenvio maior que isto vem de cursor velho e travaria o app: a cauda é relida de uma vez.
 const REPLAY_CAP = 40;
+// Ritmo do que chega ao vivo, prévia incluída: o primeiro sai na hora, o resto junta num quadro.
+const LIVE_FRAME_MS = 50;
+// O reenvio espera o retrato para sair inteiro; conexão que não o manda não segura a conversa além disto.
+const REPLAY_HOLD_MS = 300;
 
 // Edição da fila com as citações da mensagem: o campo mostra só o texto digitado e elas voltam na
 // frente ao gravar (com elas o Atualizar vale mesmo com o campo vazio).
@@ -202,6 +208,8 @@ export interface ChatApi {
   markAskDismissed: () => void;
   // Geração da conversa (incrementada em reset/rebind) para descartar respostas atrasadas como `steerSession`.
   generation: () => number;
+  // Mostra já o que chegou ao vivo e ainda espera o quadro: quem lê `use` para decidir precisa do estado de agora.
+  flushLive: () => void;
   // Resposta do "mandar agora": marca as entregues e, com a fila já baixada, tira as bolhas na hora.
   applySteer: (result: { promoted?: boolean; queued_ids?: string[] }, expectedGen?: number) => void;
   // Painel "Na fila". Entrar na edição devolve o texto do composer; toda saída dela passa por `dropQueueEdit`, que
@@ -223,8 +231,15 @@ let foregroundAtual = true;
 const submitting = new Set<string>();
 export const isSubmitting = (serverId: string, name: string) => submitting.has(`${serverId}::${name}`);
 
+// A resposta da pessoa é conferida contra o que a tela mostra: pergunta e troca de estado não esperam o quadro. O
+// rascunho confirmado também não: o campo regravaria como incerto um envio que já chegou.
+function answerChanged(next: ChatState, shown: ChatState): boolean {
+  return next.askPayload !== shown.askPayload || next.draftUpdate !== shown.draftUpdate || (next.stateEvent !== shown.stateEvent
+    && (next.stateEvent?.state !== shown.stateEvent?.state || next.stateEvent?.state === 'awaiting_input'));
+}
+
 function criarChatStore(serverId: string, name: string): ChatApi {
-  const useChatStore = create<ChatState>(() => ({
+  const shownStore = create<ChatState>(() => ({
     draftUpdate: 0,
     events: [],
     eventsRevision: 0,
@@ -261,6 +276,72 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     queueBusy: false,
     queueError: null,
   }));
+
+  // Evento ao vivo é aplicado na hora em `unpublished`; só o aviso à tela espera o quadro. Assim ordem, fila, cursor e
+  // confirmação seguem evento a evento, e qualquer mudança de fora do SSE leva junto o que esperava.
+  let unpublished: ChatState | null = null;
+  let collecting = false;
+  let holdingReplay = false;
+  let frameTimer: ReturnType<typeof setTimeout> | undefined;
+  const publish = shownStore.setState;
+  const useChatStore = {
+    getState: (): ChatState => unpublished ?? shownStore.getState(),
+    getInitialState: shownStore.getInitialState,
+    setState(patch: Partial<ChatState> | ((state: ChatState) => Partial<ChatState>)): void {
+      if (!collecting && !unpublished) { publish(patch); return; }
+      const current = useChatStore.getState();
+      unpublished = { ...current, ...(typeof patch === 'function' ? patch(current) : patch) };
+      if (!collecting) publishLive();
+    },
+  };
+  shownStore.setState = useChatStore.setState;
+
+  function publishLive(): void {
+    if (!unpublished) return;
+    const next = unpublished;
+    unpublished = null;
+    publish(next, true);
+  }
+
+  function clearFrame(): void {
+    clearTimeout(frameTimer);
+    frameTimer = undefined;
+  }
+
+  function flushLive(): void {
+    clearFrame();
+    publishLive();
+  }
+
+  function publishFrame(): void {
+    frameTimer = undefined;
+    holdingReplay = false;
+    if (!unpublished) return;
+    publishLive();
+    frameTimer = setTimeout(publishFrame, LIVE_FRAME_MS);
+  }
+
+  function scheduleLive(): void {
+    if (!unpublished) return;
+    if (answerChanged(unpublished, shownStore.getState())) publishLive();
+    else if (holdingReplay) frameTimer ??= setTimeout(publishFrame, REPLAY_HOLD_MS);
+    else if (frameTimer === undefined) publishFrame();
+  }
+
+  function applyLive(apply: () => void): void {
+    if (!batchLive || collecting) { apply(); return; }
+    collecting = true;
+    try { apply(); } finally {
+      collecting = false;
+      scheduleLive();
+    }
+  }
+
+  function replayEnded(): void {
+    if (!holdingReplay) return;
+    holdingReplay = false;
+    clearFrame();
+  }
 
   // internos — fora do set() para não virar proxy
   let es: EventSourceLike | null = null;
@@ -299,6 +380,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
   const chatKey = `${serverId}::${name}`;
   function teardown() {
     releaseTimer = null;
+    flushLive();
     alive = false;
     histGen++;
     sseAttempt++;
@@ -310,8 +392,6 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     forgetLoadFailure();
     clearTimeout(queueAbsentTimer);
     showDeliveryFeedback(null);
-    if (previewQueued) useChatStore.setState(previewQueued);
-    dropQueuedPreview();
     // Poda páginas antigas de conversas inativas para não reter transcripts inteiros na RAM.
     const cur = useChatStore.getState();
     if (cur.events.length > INACTIVE_EVENT_CAP && cur.pending.length === 0 && !cur.queueBusy && !submitting.has(chatKey)) {
@@ -358,42 +438,16 @@ function criarChatStore(serverId: string, name: string): ChatApi {
   let queueErrorTimer: ReturnType<typeof setTimeout> | undefined;
   let deliveryFeedbackTimer: ReturnType<typeof setTimeout> | undefined;
   const pluginToastsSeen = new Set<string>();
-  // Um setState por token re-renderizava a conversa a cada caractere: o primeiro sai na hora, o resto
-  // junta num quadro.
-  let previewQueued: { preview: string; previewMd: boolean } | null = null;
-  let previewFlushTimer: ReturnType<typeof setTimeout> | undefined;
-  const PREVIEW_FRAME_MS = 50;
-  function currentPreview(): string {
-    return previewQueued?.preview ?? useChatStore.getState().preview;
-  }
-  function flushPreview(): void {
-    previewFlushTimer = undefined;
-    if (!previewQueued) return;
-    const patch = previewQueued;
-    previewQueued = null;
-    useChatStore.setState(patch);
-    previewFlushTimer = setTimeout(flushPreview, PREVIEW_FRAME_MS);
-  }
-  function publishPreview(patch: { preview: string; previewMd: boolean }): void {
-    previewQueued = patch;
-    if (previewFlushTimer === undefined) flushPreview();
-  }
-  function dropQueuedPreview(): void {
-    clearTimeout(previewFlushTimer);
-    previewFlushTimer = undefined;
-    previewQueued = null;
-  }
 
   function limparPreview(): void {
     clearTimeout(previewDropTimer);
     previewDropTimer = undefined;
-    dropQueuedPreview();
     previewMd = false;
     previewFull = false;
     useChatStore.setState({ preview: '', previewMd: false });
   }
   function dropPreviewSoon(): void {
-    if (previewDropTimer !== undefined || !currentPreview()) return;
+    if (previewDropTimer !== undefined || !useChatStore.getState().preview) return;
     previewDropTimer = setTimeout(limparPreview, 5000);
   }
   function cancelPreviewDrop(): void {
@@ -477,6 +531,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
   }
 
   function novaLeitura(): { g: number; signal: AbortSignal } {
+    flushLive();
     histGen++;
     histAbort?.abort();
     histAbort = new AbortController();
@@ -948,7 +1003,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     if (ev.kind === 'thinking' && useChatStore.getState().pensamento) limparPensamento();
     if (ev.kind === 'tool_use' && useChatStore.getState().ferramenta) limparFerramenta();
     // Swap prévia->bolha: o bloco real chegou, a prévia sai no MESMO flush.
-    if (currentPreview() && ((ev.kind === 'assistant_msg' && ev.text) || recordsPreview(ev, currentPreview()))) limparPreview();
+    if (useChatStore.getState().preview && ((ev.kind === 'assistant_msg' && ev.text) || recordsPreview(ev, useChatStore.getState().preview))) limparPreview();
   }
 
   // Com a conexão aberta, o que entrou no meio é mais velho que o estado ao vivo na tela: só o que veio depois o substitui.
@@ -970,7 +1025,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       useChatStore.setState({ pending: pending.filter((p) => p !== echo) });
     };
     // Um pouco depois do painel: um instante com a mensagem nos dois lugares, nunca um sem ela.
-    setTimeout(() => drop(true), QUEUE_APPEAR_MS + 60);
+    setTimeout(() => drop(true), QUEUE_APPEAR_MS + LIVE_FRAME_MS + 60);
     // A entrada listada tarde recomeça o prazo final: o antigo tiraria o eco antes de o painel aparecer.
     clearTimeout(echoDeadlines.get(entry));
     echoDeadlines.set(entry, setTimeout(() => { echoDeadlines.delete(entry); drop(false); }, ECHO_SETTLE_MS));
@@ -992,6 +1047,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
 
   function connectSSE(): void {
     if (!alive || !foreground) return;
+    flushLive();
     const target = destino();
     const base = target?.baseUrl;
     const quadroFalhou = (codigo: string) => {
@@ -1003,7 +1059,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     es = null;
     if (!target) return;
     const attempt = ++sseAttempt;
-    catchingUp = true;
+    catchingUp = holdingReplay = true;
     // Sem a máquina provada a abertura lança, e a reconexão pararia ali até o app voltar do fundo.
     if (baseOf(target) === UNCONFIRMED_BASE) {
       // O fetch pode ignorar o abort: sem prazo, uma decisão presa pararia a reconexão do mesmo jeito.
@@ -1047,7 +1103,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     // O adapter pode entregar um quadro já enfileirado depois do close.
     es = {
       addEventListener: (type, listener) => opened.addEventListener(type, event => {
-        if (es === source && alive) listener(event);
+        if (es === source && alive) applyLive(() => listener(event));
       }),
       close: () => opened.close(),
       get readyState() { return opened.readyState; },
@@ -1147,11 +1203,10 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         // evento ilegível não derruba o stream
       }
     };
-    // O retrato (estado, fila, faixa) vem logo depois do reenvio: daí em diante a conexão está em dia.
-    for (const type of ['state', 'queue', 'stats']) es.addEventListener(type, () => { catchingUp = replaying = false; });
     // Reenvio que não alcançou o histórico: a releitura da cauda põe no lugar o que ficou entre os dois.
     const closeGap = () => {
       proving = replaying = false;
+      replayEnded();
       if (es !== source || unprovenAfter === null) return;
       void syncTail().then(() => {
         if (es !== source || !alive || !foreground || unprovenAfter === null) return;
@@ -1221,7 +1276,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       try {
         const ev = JSON.parse(e.data as string) as PreviewEvent;
         const t = ev.text ?? '';
-        const atual = currentPreview();
+        const atual = useChatStore.getState().preview;
         // Frame transitório do pane às vezes chega como PREFIXO do texto já mostrado:
         // ignorar, senão o texto recua e re-cresce. Só vale DENTRO da mesma fonte
         // (md/full trocados = fonte nova, passa sempre).
@@ -1243,7 +1298,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         cancelPreviewDrop();
         previewMd = !!ev.md;
         previewFull = !!ev.full;
-        publishPreview({ preview: t, previewMd: !!ev.md });
+        useChatStore.setState({ preview: t, previewMd: !!ev.md });
       } catch {
         quadroFalhou('preview');
         // frame ilegível: mantém o último bom
@@ -1326,6 +1381,10 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       }
     });
 
+    // O retrato (estado, fila, faixa) vem logo depois do reenvio: daí em diante a conexão está em dia. Registrado depois dos
+    // ouvintes deles, para o retrato sair no mesmo desenho do reenvio.
+    for (const type of ['state', 'queue', 'stats']) es.addEventListener(type, () => { catchingUp = replaying = false; replayEnded(); });
+
     // O Codex publica a mesma solicitação ao reconectar; só uma nova identidade reabre a folha.
     es.addEventListener('ask_question', (e) => {
       try {
@@ -1383,7 +1442,6 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       previewMd = false;
       previewFull = false;
       cancelPreviewDrop();
-      dropQueuedPreview();
       clearTimeout(pensamentoTimer);
       pensamentoTimer = undefined;
       clearTimeout(ferramentaTimer);
@@ -1422,7 +1480,8 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     es.onopen = () => {
       if (es !== source) return;
       // Também na reconexão que o próprio EventSource faz sozinho: ela recomeça do cursor.
-      catchingUp = replaying = true;
+      flushLive();
+      catchingUp = replaying = holdingReplay = true;
       replayed = 0;
       retryDelay = SSE_RETRY_MIN_MS;
       // O evento `visual` perdido com a conexão caída não volta no retrato: a reconexão relê.
@@ -1535,7 +1594,6 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     clearTimeout(ferramentaTimer);
     ferramentaTimer = undefined;
     cancelPreviewDrop();
-    dropQueuedPreview();
     lastEventId = null;
     applied = null;
     etag = null;
@@ -1568,7 +1626,6 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     clearTimeout(ferramentaTimer);
     ferramentaTimer = undefined;
     cancelPreviewDrop();
-    dropQueuedPreview();
     lastEventId = null;
     applied = null;
     etag = null;
@@ -1613,7 +1670,8 @@ function criarChatStore(serverId: string, name: string): ChatApi {
   }
 
   const api: ChatApi = {
-    use: useChatStore,
+    use: shownStore,
+    flushLive,
     resetConversation,
     setIdentity(next) {
       // Só o Antigravity volta a `jsonl: null` num `/clear`; nos outros a linha sem transcript é um vão passageiro.
@@ -1737,6 +1795,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       if (active === foreground) return;
       foreground = active;
       if (!active) {
+        flushLive();
         // Só GET é descartável: POST em voo segue, e transcript, pergunta, pending e cursor ficam.
         histGen++;
         sseAttempt++;
@@ -1916,6 +1975,7 @@ export async function submitConversationDraft(serverId: string, name: string, te
     // O campo pode já ter outra edição (primeiro input, pedido de plano): essa fica onde está.
     const fromField = draftRevision === undefined ? current.text.trim() === text.trim() : current.revision === draftRevision;
     const store = chatStore(serverId, name);
+    store.flushLive();
     const live = store.use.getState();
     const same = (t: string | null | undefined) => !!t && sameMessage(text, t);
     // Um envio igual ainda a caminho ecoaria sem horário como se fosse este: aí só o horário confirma.
@@ -2064,8 +2124,8 @@ export function setChatsForeground(active: boolean): void {
 }
 
 /** `graceMs`: a espera da soltura nos testes seguintes; zero fecha na hora, como os testes antigos esperam. `opening`: o fim
- *  da conversa pedido antes da cauda; zero não pede. */
-export function _resetChatsForTests(graceMs = 0, opening = 0): void {
+ *  da conversa pedido antes da cauda; zero não pede. `batch`: junta o que chega ao vivo, como no app. */
+export function _resetChatsForTests(graceMs = 0, opening = 0, batch = false): void {
   releaseGraceMs = 0;
   for (const api of chats.values()) api.release();
   chats.clear();
@@ -2073,4 +2133,5 @@ export function _resetChatsForTests(graceMs = 0, opening = 0): void {
   foregroundAtual = true;
   releaseGraceMs = graceMs;
   openingTail = opening;
+  batchLive = batch;
 }
