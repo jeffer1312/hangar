@@ -298,8 +298,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   - Texto ao vivo (prévia) publica no máximo a cada ~50 ms; nunca um render por token.
   - O que chega pelo SSE da conversa é aplicado evento a evento e desenhado em lote (`applyLive`, `stores/chat.ts`): o reenvio do começo da
     conexão sai inteiro no `caught_up` ou no retrato, com prazo de 300 ms; ao vivo, o primeiro evento sai na hora e os seguintes a cada
-    50 ms. Pergunta, troca de estado e confirmação de envio não esperam. Dentro do store leia `useChatStore.getState()`; quem está fora e decide pelo que chegou
-    chama `flushLive()` antes. [Motivo](#conversa-ao-vivo-desenhada-em-lote-no-celular-29122026).
+    50 ms. Pergunta, troca de estado e confirmação de envio não esperam. O hook (`chat.use(…)`) lê o que está na tela; `chat.use.getState()`, para decidir,
+    já inclui o que espera o quadro. [Motivo](#conversa-ao-vivo-desenhada-em-lote-no-celular-29122026).
   - Composer e ChatHeader ficam em `memo` com callbacks estáveis; quem lê a prévia é só quem a desenha.
   - Animação contínua para fora da tela e com a gaveta fechada. Na thread de UI, sem trabalho
     por quadro no JS, acompanha a taxa da tela; animação que passa pelo JS fica em no máximo ~20 fps.
@@ -480,10 +480,10 @@ O que os clientes ouvem em `/events`:
 - **Junta o aviso, não a aplicação.** O evento entra na hora numa cópia do estado, e só o aviso à tela espera. Guardar os eventos crus e
   aplicá-los depois obrigaria a rever ordem, fila, confirmação de envio e cursor; assim eles seguem o caminho de antes. Toda mudança que
   não vem do SSE (toque, resposta HTTP, prazo) publica junto o que esperava, então nada passa à frente.
-- **Cursor.** Ele anda com a cópia, que nunca é jogada fora sem ele: abrir conexão, ler o histórico, ir ao fundo, soltar a tela e enviar
+- **Cursor.** Ele anda com a cópia, que nunca é jogada fora sem ele: abrir conexão, ler o histórico, ir ao fundo e soltar a tela
   publicam antes, e o `reset` zera os dois.
-- **O envio publica antes** porque anota as mensagens iguais já vistas: uma que ainda esperasse o quadro confirmaria depois um envio que
-  se perdeu.
+- **`getState()` nunca fica atrás.** Parar, Cancelar, o envio e o contexto do Jev decidem pelo que já chegou: lendo só o que está na tela, uma
+  mensagem entregue voltava ao campo e o Jev recebia o pedido anterior. Pedir que cada leitor publicasse antes deixava leitor de fora.
 - **Pergunta e troca de estado saem na hora:** a resposta da pessoa é conferida contra o que a tela mostra. A confirmação de um envio incerto
   também: o rascunho já saiu do disco, e o campo que ainda não soube disso o gravaria de volta, com o envio em dobro no toque seguinte.
 - **A prévia usa o mesmo quadro.** Ela tinha o próprio ritmo de 50 ms, e os dois em série somavam até 100 ms.

@@ -2525,12 +2525,11 @@ test('tokens de prévia seguidos viram um setState por quadro, com o primeiro na
     const vistos: string[] = [];
     const unsub = chat.use.subscribe((s, prev) => { if (s.preview !== prev.preview) vistos.push(s.preview); });
     created[0].trigger('preview', JSON.stringify({ text: 'a' }));
-    expect(chat.use.getState().preview).toBe('a');
+    expect(vistos).toEqual(['a']);
     created[0].trigger('preview', JSON.stringify({ text: 'ab' }));
     created[0].trigger('preview', JSON.stringify({ text: 'abc' }));
-    expect(chat.use.getState().preview).toBe('a');
+    expect(vistos).toEqual(['a']);
     await vi.advanceTimersByTimeAsync(50);
-    expect(chat.use.getState().preview).toBe('abc');
     expect(vistos).toEqual(['a', 'abc']);
     // O bloco real apaga também o que ainda esperava o quadro.
     created[0].trigger('preview', JSON.stringify({ text: 'abcd' }));
@@ -4142,13 +4141,21 @@ describe('o que chega ao vivo é desenhado em lote', () => {
     chat.release();
   });
 
-  test('pergunta não espera o quadro e leva junto o que veio antes dela', async () => {
-    const { chat, trigger, send } = await live();
+  test('quem lê o store para decidir recebe o que ainda espera o quadro', async () => {
+    const { chat, draws, send } = await live();
     send(2); send(3);
-    expect(ids(chat)).toEqual(upTo(2));
+    expect(draws.map((d) => d.ids)).toEqual([upTo(2)]);
+    expect(ids(chat)).toEqual(upTo(3));
+    chat.release();
+  });
+
+  test('pergunta não espera o quadro e leva junto o que veio antes dela', async () => {
+    const { chat, draws, trigger, send } = await live();
+    send(2); send(3);
+    expect(draws.at(-1)!.ids).toEqual(upTo(2));
     trigger('ask_question', { questions: [{ header: 'H', question: 'Q?', multiSelect: false, options: [{ label: 'A', description: 'd' }] }] });
     expect(chat.use.getState().askOpen).toBe(true);
-    expect(ids(chat)).toEqual(upTo(3));
+    expect(draws.at(-1)!.ids).toEqual(upTo(3));
     chat.release();
   });
 
@@ -4163,10 +4170,11 @@ describe('o que chega ao vivo é desenhado em lote', () => {
     await expect(chat.send('como está?')).rejects.toThrow(m.chat_envio_incerto());
     send(2);
     const before = chat.use.getState().draftUpdate;
+    const told: number[] = [];
+    chat.use.subscribe((s) => { told.push(s.draftUpdate); });
     send(3, { kind: 'user_msg', text: 'como está?', ts: 1_800_000_001 });
     expect(readDraft('srv1', 'lote')).toBeNull();
-    expect(chat.use.getState().draftUpdate).toBeGreaterThan(before);
-    expect(ids(chat)).toEqual(upTo(3));
+    expect(told.at(-1)).toBeGreaterThan(before);
     chat.release();
   });
 
@@ -4182,10 +4190,10 @@ describe('o que chega ao vivo é desenhado em lote', () => {
   });
 
   test('ida ao fundo no meio do lote mostra o que esperava, e a volta continua dele', async () => {
-    const { chat, send } = await live([1, 2, 3].map((id) => line(id)));
+    const { chat, draws, send } = await live([1, 2, 3].map((id) => line(id)));
     send(2); send(3);
     chat.setForeground(false);
-    expect(ids(chat)).toEqual(upTo(3));
+    expect(draws.at(-1)!.ids).toEqual(upTo(3));
     chat.setForeground(true);
     await vi.advanceTimersByTimeAsync(0);
     expect(created).toHaveLength(2);
@@ -4198,20 +4206,20 @@ describe('o que chega ao vivo é desenhado em lote', () => {
     const { chat, draws, send } = await live();
     send(2); send(3);
     chat.release();
-    expect(ids(chat)).toEqual(upTo(3));
+    expect(draws.at(-1)!.ids).toEqual(upTo(3));
     const count = draws.length;
     await vi.advanceTimersByTimeAsync(500);
     expect(draws).toHaveLength(count);
   });
 
   test('conexão que cai no meio do reenvio: o cursor da próxima é o do que já está na tela', async () => {
-    const { chat, send } = await opened();
+    const { chat, draws, send } = await opened();
     send(1); send(2); send(3);
-    expect(ids(chat)).toEqual(upTo(1));
+    expect(draws).toEqual([]);
     created[0].fail();
     await vi.advanceTimersByTimeAsync(3_000);
     expect(created[1].url).toContain('last_event_id=s%3A3');
-    expect(ids(chat)).toEqual(upTo(3));
+    expect(draws.at(-1)!.ids).toEqual(upTo(3));
     chat.release();
   });
 

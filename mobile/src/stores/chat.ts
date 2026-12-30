@@ -208,8 +208,6 @@ export interface ChatApi {
   markAskDismissed: () => void;
   // Geração da conversa (incrementada em reset/rebind) para descartar respostas atrasadas como `steerSession`.
   generation: () => number;
-  // Mostra já o que chegou ao vivo e ainda espera o quadro: quem lê `use` para decidir precisa do estado de agora.
-  flushLive: () => void;
   // Resposta do "mandar agora": marca as entregues e, com a fila já baixada, tira as bolhas na hora.
   applySteer: (result: { promoted?: boolean; queued_ids?: string[] }, expectedGen?: number) => void;
   // Painel "Na fila". Entrar na edição devolve o texto do composer; toda saída dela passa por `dropQueueEdit`, que
@@ -283,9 +281,9 @@ function criarChatStore(serverId: string, name: string): ChatApi {
   let collecting = false;
   let holdingReplay = false;
   let frameTimer: ReturnType<typeof setTimeout> | undefined;
-  const publish = shownStore.setState;
+  const { setState: publish, getState: shown } = shownStore;
   const useChatStore = {
-    getState: (): ChatState => unpublished ?? shownStore.getState(),
+    getState: (): ChatState => unpublished ?? shown(),
     getInitialState: shownStore.getInitialState,
     setState(patch: Partial<ChatState> | ((state: ChatState) => Partial<ChatState>)): void {
       if (!collecting && !unpublished) { publish(patch); return; }
@@ -294,7 +292,9 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       if (!collecting) publishLive();
     },
   };
+  // O hook lê o store por dentro e fica com o que está na tela; quem chama `use.getState()` para decidir recebe o de agora.
   shownStore.setState = useChatStore.setState;
+  shownStore.getState = useChatStore.getState;
 
   function publishLive(): void {
     if (!unpublished) return;
@@ -323,7 +323,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
 
   function scheduleLive(): void {
     if (!unpublished) return;
-    if (answerChanged(unpublished, shownStore.getState())) publishLive();
+    if (answerChanged(unpublished, shown())) publishLive();
     else if (holdingReplay) frameTimer ??= setTimeout(publishFrame, REPLAY_HOLD_MS);
     else if (frameTimer === undefined) publishFrame();
   }
@@ -1671,7 +1671,6 @@ function criarChatStore(serverId: string, name: string): ChatApi {
 
   const api: ChatApi = {
     use: shownStore,
-    flushLive,
     resetConversation,
     setIdentity(next) {
       // Só o Antigravity volta a `jsonl: null` num `/clear`; nos outros a linha sem transcript é um vão passageiro.
@@ -1975,7 +1974,6 @@ export async function submitConversationDraft(serverId: string, name: string, te
     // O campo pode já ter outra edição (primeiro input, pedido de plano): essa fica onde está.
     const fromField = draftRevision === undefined ? current.text.trim() === text.trim() : current.revision === draftRevision;
     const store = chatStore(serverId, name);
-    store.flushLive();
     const live = store.use.getState();
     const same = (t: string | null | undefined) => !!t && sameMessage(text, t);
     // Um envio igual ainda a caminho ecoaria sem horário como se fosse este: aí só o horário confirma.

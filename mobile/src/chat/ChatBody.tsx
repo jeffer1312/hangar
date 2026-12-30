@@ -591,7 +591,6 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     setStopVivo(tok);
     // O Claude Code mantém a mensagem enfileirada no campo dele ao interromper: ela volta para o
     // composer (editável) e o segundo Esc limpa o terminal. Sem pendente, interrupção simples.
-    chat.flushLive();
     const cur = chat.use.getState().pending;
     const last = cur.length ? cur[cur.length - 1] : null;
     void interrupt(name, !!last, target)
@@ -672,7 +671,6 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     if (!optionCurrent()) return;
     const target = destino();
     if (!target) return mostrarAviso(m.chat_servidor_removido());
-    chat.flushLive();
     const cur = chat.use.getState().pending;
     const last = cur.length ? cur[cur.length - 1] : null;
     try {

@@ -335,7 +335,7 @@ vi.mock('../stores/chat', async (original) => {
   });
   return { ...actual,
     chatStore: (serverId: string, name: string) => realFirstInput.enabled ? actual.chatStore(serverId, name)
-      : { use, flushLive: () => {}, send: composerChat.send, retain: () => {}, release: () => {}, retry: () => {},
+      : { use, send: composerChat.send, retain: () => {}, release: () => {}, retry: () => {},
         startQueueEdit: (_id: string, draft: string) => draft, cancelQueueEdit: () => {}, dropQueueEdit: () => {},
         submitQueueEdit: async () => {}, removeQueued: async () => {}, steerQueued: async () => {}, moveQueued: async () => {} },
     filaCount: (...args: Parameters<typeof actual.filaCount>) => realFirstInput.enabled ? actual.filaCount(...args) : 0,
