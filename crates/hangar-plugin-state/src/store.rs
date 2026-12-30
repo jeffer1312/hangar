@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -130,6 +131,8 @@ struct Session {
     closed: HashMap<String, (String, Option<Receipt>)>,
     state: Option<(Instant, String, Option<String>)>,
     state_revision: u64,
+    /// Turno aberto da conversa principal; pergunta ou aviso no meio não o fecha.
+    turn: Option<u64>,
     suggestion: String,
     plan: Option<PlanNotice>,
     agents: HashMap<String, AgentLife>,
@@ -260,7 +263,7 @@ impl Store {
         if let Some(old) = memory.sessions.remove(&binding.key) { finish_session(old); }
         memory.sessions.insert(binding.key.clone(), Session { binding: binding.clone(), owner: None, waiter: None,
             waiter_arrived: Arc::new(Notify::new()),
-            heartbeat: None, publication: None, questions: BTreeMap::new(), closed: HashMap::new(), state: None, state_revision: 0, suggestion: String::new(), plan: None,
+            heartbeat: None, publication: None, questions: BTreeMap::new(), closed: HashMap::new(), state: None, state_revision: 0, turn: None, suggestion: String::new(), plan: None,
             agents: HashMap::new(), foreground: HashSet::new(), turn_ended_ms: None, agent_waits: HashMap::new(), agent_late: VecDeque::new(), agent_outbox: VecDeque::new(), agent_next: 0, ended: None, reported: None });
         self.notify(&binding.key);
         Ok(())
@@ -681,6 +684,26 @@ impl Store {
         s.state_revision += 1;
         self.notify(&binding.key);
         Ok(())
+    }
+
+    /// `fresh`: mensagem nova, que abre outro turno mesmo sem o fim do anterior ter chegado.
+    pub fn note_turn(&self, binding: &InteractionBinding, state: &str, fresh: bool) -> Result<(), ServiceError> {
+        // Único no processo: renomear ou reabrir a sessão refaz o registro dela, e o número não pode voltar.
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let mut memory = self.memory.lock().map_err(|_| unavailable())?;
+        let s = session(&mut memory, binding)?;
+        match state {
+            "working" if fresh || s.turn.is_none() => s.turn = Some(NEXT.fetch_add(1, Ordering::Relaxed)),
+            "idle" | "fim" => s.turn = None,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// O turno aberto agora, do começo ao fim dele; `None` com a sessão parada.
+    pub fn open_turn(&self, binding: &InteractionBinding) -> Result<Option<u64>, ServiceError> {
+        let mut memory = self.memory.lock().map_err(|_| unavailable())?;
+        Ok(session(&mut memory, binding)?.turn)
     }
 
     /// Só eventos do plugin provam o turno terminal; polling e alterações da fila não trocam esta marca.
@@ -1284,6 +1307,28 @@ mod tests {
         drop(answer);
         let mut again = ask("expired"); again.janela_ms = Some(-1);
         assert_eq!(store.begin_ask(&binding, again, gate(), Instant::now() + CONFIRM + Duration::from_millis(1)).unwrap().wait().await, json!({"answers":null}));
+    }
+
+    #[test]
+    fn the_turn_survives_a_question_and_changes_with_the_next_message() {
+        let (store, binding) = setup();
+        let note = |state: &str, fresh: bool| { store.note_turn(&binding, state, fresh).unwrap(); store.open_turn(&binding).unwrap() };
+        assert_eq!(note("idle", false), None);
+        let first = note("working", true);
+        assert!(first.is_some());
+        assert_eq!(note("awaiting_input", false), first);
+        assert_eq!(note("working", false), first, "recarga do plugin no meio do turno");
+        assert_eq!(note("idle", false), None);
+        assert_eq!(note("awaiting_input", false), None, "aviso de sessão parada");
+        let second = note("working", true);
+        assert!(second.is_some() && second != first);
+        let third = note("working", true);
+        assert_ne!(third, second, "o fim do anterior não chegou");
+        store.forget(&binding.key).unwrap();
+        store.interactions.bind(&binding).unwrap();
+        store.bind(&binding).unwrap();
+        let reopened = note("working", true);
+        assert!(![first, second, third].contains(&reopened), "a sessão renomeada não repete um turno");
     }
 
     #[test]

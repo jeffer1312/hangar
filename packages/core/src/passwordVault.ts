@@ -91,6 +91,8 @@ export interface VaultRequest {
   use?: VaultUseKind;
   target?: string;
   placeholder?: string;
+  /** Permitir vale até o agente terminar a resposta; ausente, só para este uso. */
+  whole_turn?: boolean;
   /** Segundos desde a época. */
   expires_at: number;
 }

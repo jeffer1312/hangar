@@ -25,6 +25,9 @@ pub(super) struct Request {
     target: Option<String>,
     #[serde(default)]
     placeholder: Option<String>,
+    /// Permitir vale até o agente terminar a resposta.
+    #[serde(default)]
+    whole_turn: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -144,7 +147,7 @@ impl VaultRequests {
                 let allow = button("allow", tr("vault_request_allow")).primary().on_click(on(Decision::Allow, cx));
                 let deny = button("deny", tr("vault_request_deny")).outline().on_click(on(Decision::Deny, cx));
                 (approve_title(&r.origin, r.entry_name.as_deref().unwrap_or_default()),
-                    approve_body(r.usage.as_deref(), r.target.as_deref().unwrap_or_default(), allow, deny))
+                    approve_body(r.usage.as_deref(), r.target.as_deref().unwrap_or_default(), r.whole_turn, allow, deny))
             }
             Kind::Entry => {
                 let label = r.label.clone().unwrap_or_default();
@@ -200,7 +203,7 @@ pub(crate) fn request_pair(allow: Button, deny: Button) -> Div {
 }
 
 /// Corpo do cartão de aprovação: para que a senha vai ser usada, o comando e os dois botões. `usage` é `fill`, `exec` ou `file`.
-pub(crate) fn approve_body(usage: Option<&str>, target: &str, allow: Button, deny: Button) -> Div {
+pub(crate) fn approve_body(usage: Option<&str>, target: &str, whole_turn: bool, allow: Button, deny: Button) -> Div {
     let line = match usage {
         Some("fill") => tr("vault_request_use_fill").replace("{target}", target),
         Some("exec") => tr("vault_request_use_exec"),
@@ -211,6 +214,7 @@ pub(crate) fn approve_body(usage: Option<&str>, target: &str, allow: Button, den
     div().flex().flex_col().gap_1()
         .when(!line.is_empty(), |el| el.child(request_line(line)))
         .children(command)
+        .when(whole_turn, |el| el.child(request_line(tr("vault_request_whole_turn"))))
         .child(request_pair(allow, deny))
 }
 

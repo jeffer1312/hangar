@@ -25,6 +25,19 @@ impl KeyStore for Keys {
     }
 }
 
+#[test]
+fn the_turn_id_follows_the_turn_of_each_kind_of_session() {
+    let id = |view: Value| super::turn_id(1, 2, &view);
+    let headless = id(json!({"in_progress": true, "turn_id": "a"}));
+    assert!(headless.is_some());
+    assert_ne!(headless, id(json!({"in_progress": true, "turn_id": "b"})));
+    assert_eq!(id(json!({"in_progress": false, "turn_id": "a"})), None);
+    let asked = id(json!({"terminal": true, "working_revision": null, "open_turn": 7}));
+    assert_eq!(asked, id(json!({"terminal": true, "working_revision": 9, "open_turn": 7})), "a pergunta no meio não troca o turno");
+    assert_eq!(id(json!({"terminal": true, "working_revision": 9, "open_turn": null})), None);
+    assert_eq!(id(json!({"terminal": true, "in_progress": true, "working_revision": 9})), None, "turno lido da tela não serve");
+}
+
 async fn serve() -> (SocketAddr, tempfile::TempDir) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

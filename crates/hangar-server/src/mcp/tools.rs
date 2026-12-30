@@ -3029,8 +3029,9 @@ impl Tools {
         let cwd = agent.cwd.clone().ok_or("erro_cofre_sem_pasta: a pasta de trabalho da sessão é desconhecida")?;
         let env = agent.env.ok_or(exec::NO_ENV)?;
         let owner = exec::Owner::of(self.st.vault_service())?;
+        let turn = crate::vault_host::turn(&self.st, &name).await;
         let req = UseReq { origin_server: self.vault_origin(), session_key: key, session: name, entry: a.entry, kind: UseKind::Exec,
-            reason: a.reason, target: a.command.clone() };
+            reason: a.reason, target: a.command.clone(), turn };
         let value = exec::secret(&owner, req, deadline).await?;
         let asked = a.timeout_s.map_or(exec::DEFAULT_TIMEOUT, |s| Duration::from_secs(s.max(1)));
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -3045,8 +3046,9 @@ impl Tools {
         self.vault_agent(&name).await?;
         let dir = files::base().ok_or("erro_cofre_sem_pasta_privada: o servidor não tem XDG_RUNTIME_DIR (Linux) nem LOCALAPPDATA (Windows)")?;
         let owner = exec::Owner::of(self.st.vault_service())?;
+        let turn = crate::vault_host::turn(&self.st, &name).await;
         let req = UseReq { origin_server: self.vault_origin(), session_key: key.clone(), session: name.clone(), entry: a.entry,
-            kind: UseKind::File, reason: a.reason, target: "arquivo".into() };
+            kind: UseKind::File, reason: a.reason, target: "arquivo".into(), turn };
         let value = exec::secret(&owner, req, deadline).await?;
         files::sweep_live(&self.st.vault_service()).await;
         // Tarefa própria: quem desiste da chamada não tira o prazo de um arquivo já gravado.
@@ -3095,8 +3097,9 @@ impl Tools {
         let ((), (host, remote), entries) = tokio::try_join!(long_enough, self.fill_host(&home, &name), owner.entries())?;
         let entry = entries.iter().find(|e| crate::vault::same_name(&e.name, &a.entry)).ok_or_else(|| exec::vault_text(VaultError::UnknownEntry))?;
         if let Some(refusal) = exec::fill_refusal(entry.url.as_deref(), &host) { return Err(refusal); }
+        let turn = if password { crate::vault_host::turn(&self.st, &name).await } else { None };
         let req = password.then(|| UseReq { origin_server: self.vault_origin(), session_key: key, session: name.clone(), entry: a.entry,
-            kind: UseKind::Fill, reason: a.reason, target: host.clone() });
+            kind: UseKind::Fill, reason: a.reason, target: host.clone(), turn });
         let ready = if remote { self.st.browser_host.can_fill_secret(&name) } else { Ok(()) };
         let owner = &owner;
         let value = fill_value(ready, move || async move {

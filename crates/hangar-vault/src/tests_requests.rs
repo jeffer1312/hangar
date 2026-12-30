@@ -42,7 +42,7 @@ fn ask(key: &str, label: &str) -> AskReq {
 
 fn use_req(key: &str, entry: &str) -> UseReq {
     UseReq { origin_server: "delphi".into(), session_key: key.into(), session: "s1".into(), entry: entry.into(), kind: UseKind::Exec,
-        reason: "deploy".into(), target: "wrangler whoami".into() }
+        reason: "deploy".into(), target: "wrangler whoami".into(), turn: None }
 }
 
 fn decide(card: &Card, decision: Decision) -> Answer {
@@ -193,6 +193,66 @@ async fn saving_with_keep_grants_exactly_one_use_to_that_session() {
     assert_eq!(value(reqs.start_use(&vault, dir.path(), use_req("k1", "github")).await.unwrap()), VALUE);
     let second = opened(reqs.start_use(&vault, dir.path(), use_req("k1", "github")).await.unwrap());
     assert_eq!(second.entry_name.as_deref(), Some("github"), "o segundo uso já pede");
+}
+
+fn in_turn(key: &str, entry: &str, turn: &str) -> UseReq { UseReq { turn: Some(turn.into()), ..use_req(key, entry) } }
+
+#[tokio::test]
+async fn an_approval_lasts_until_the_turn_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, vault) = vault_in(dir.path()).await;
+    vault.add(dir.path(), entry("github", Policy::Ask)).await.unwrap();
+    vault.add(dir.path(), entry("outra", Policy::Ask)).await.unwrap();
+    let reqs = Arc::new(Requests::default());
+    let card = opened(reqs.start_use(&vault, dir.path(), in_turn("k1", "github", "t1")).await.unwrap());
+    assert!(card.whole_turn);
+    reqs.answer(&vault, dir.path(), &card.id, decide(&card, Decision::Allow)).await.unwrap();
+    for _ in 0..2 {
+        assert_eq!(value(reqs.start_use(&vault, dir.path(), in_turn("k1", "github", "t1")).await.unwrap()), VALUE);
+    }
+    opened(reqs.start_use(&vault, dir.path(), in_turn("k1", "outra", "t1")).await.unwrap());
+    opened(reqs.start_use(&vault, dir.path(), in_turn("k2", "github", "t1")).await.unwrap());
+    opened(reqs.start_use(&vault, dir.path(), in_turn("k1", "github", "t2")).await.unwrap());
+}
+
+#[tokio::test]
+async fn without_a_known_turn_an_approval_serves_one_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, vault) = vault_in(dir.path()).await;
+    vault.add(dir.path(), entry("github", Policy::Ask)).await.unwrap();
+    let reqs = Arc::new(Requests::default());
+    let card = opened(reqs.start_use(&vault, dir.path(), use_req("k1", "github")).await.unwrap());
+    assert!(!card.whole_turn);
+    reqs.answer(&vault, dir.path(), &card.id, decide(&card, Decision::Allow)).await.unwrap();
+    opened(reqs.start_use(&vault, dir.path(), use_req("k1", "github")).await.unwrap());
+}
+
+#[tokio::test]
+async fn one_answer_settles_the_open_requests_of_that_password_in_the_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, vault) = vault_in(dir.path()).await;
+    vault.add(dir.path(), entry("github", Policy::Ask)).await.unwrap();
+    vault.add(dir.path(), entry("outra", Policy::Ask)).await.unwrap();
+    let reqs = Arc::new(Requests::default());
+    let first = opened(reqs.start_use(&vault, dir.path(), in_turn("k1", "github", "t1")).await.unwrap());
+    let second = opened(reqs.start_use(&vault, dir.path(), in_turn("k1", "github", "t1")).await.unwrap());
+    let other = opened(reqs.start_use(&vault, dir.path(), in_turn("k1", "outra", "t1")).await.unwrap());
+    reqs.answer(&vault, dir.path(), &first.id, decide(&first, Decision::Allow)).await.unwrap();
+    assert!(matches!(reqs.wait(&second.id, Duration::ZERO).await, Ok(WaitStatus::Allowed(_))));
+    assert!(matches!(reqs.wait(&other.id, Duration::ZERO).await, Ok(WaitStatus::Pending)));
+}
+
+#[tokio::test]
+async fn the_first_use_after_saving_opens_the_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, vault) = vault_in(dir.path()).await;
+    let reqs = Arc::new(Requests::default());
+    let card = reqs.start_ask(dir.path(), ask("k1", "github")).unwrap();
+    reqs.answer(&vault, dir.path(), &card.id, save(&card, true)).await.unwrap();
+    for _ in 0..2 {
+        assert_eq!(value(reqs.start_use(&vault, dir.path(), in_turn("k1", "github", "t1")).await.unwrap()), VALUE);
+    }
+    opened(reqs.start_use(&vault, dir.path(), in_turn("k1", "github", "t2")).await.unwrap());
 }
 
 #[tokio::test]

@@ -65,6 +65,15 @@ impl Remote<'_> {
     pub async fn entries(&self) -> Result<Vec<Summary>, RemoteError> { self.plain(Method::GET, "/api/vault/entries?local=1", None).await }
 
     pub async fn use_(&self, req: &UseReq) -> Result<UseStart, RemoteError> {
+        match self.start_use(req).await {
+            // Dona de versão anterior recusa o corpo com o turno: sem ele, cada uso pede de novo.
+            Err(RemoteError::Refused { code, .. }) if code == "erro_corpo_invalido" && req.turn.is_some() =>
+                self.start_use(&UseReq { turn: None, ..req.clone() }).await,
+            answer => answer,
+        }
+    }
+
+    async fn start_use(&self, req: &UseReq) -> Result<UseStart, RemoteError> {
         let body = serde_json::to_value(req).map_err(|_| self.unreadable())?;
         let reply = self.secret::<UseReply>(false, Method::POST, "/api/vault/use", Some(&body)).await?;
         self.same_owner(reply.server_id.as_deref())?;
