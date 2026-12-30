@@ -24,6 +24,10 @@ pub struct UseReq {
     pub kind: UseKind,
     pub reason: String,
     pub target: String,
+    /// O turno do agente que pede: a aprovação vale até ele acabar. Ausente (turno desconhecido ou máquina de versão
+    /// anterior), vale só para este uso.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<String>,
 }
 
 /// O `server_id` das respostas é o da dona que atendeu: quem pede confere que falou com a máquina

@@ -37,7 +37,7 @@ async fn owner_state() -> (Arc<Service>, tempfile::TempDir) {
 
 fn use_req(entry: &str) -> UseReq {
     UseReq { origin_server: "dono".into(), session_key: "k1".into(), session: "s1".into(), entry: entry.into(), kind: UseKind::Exec,
-        reason: "deploy".into(), target: "wrangler whoami".into() }
+        reason: "deploy".into(), target: "wrangler whoami".into(), turn: None }
 }
 
 fn ask_req() -> AskReq {

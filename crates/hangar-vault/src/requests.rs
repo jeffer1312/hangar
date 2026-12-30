@@ -45,6 +45,9 @@ pub struct Card {
     pub target: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub placeholder: Option<String>,
+    /// A aprovação vale até o agente terminar o turno, e não só para este uso.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub whole_turn: bool,
     pub expires_at: f64,
 }
 
@@ -100,6 +103,7 @@ struct Request {
     card: Card,
     seq: u64,
     session_key: String,
+    turn: Option<String>,
     deadline: Instant,
     idle: Instant,
     /// Uma resposta em curso (lendo ou gravando o cofre): a segunda recebe `Answered`.
@@ -111,7 +115,8 @@ struct Request {
 
 struct Temporary { session_key: String, name: String, value: Zeroizing<String>, until: Instant }
 
-struct Grant { session_key: String, entry_id: String, until: Instant }
+/// Uso já aprovado. Com `turn`, vale até aquele turno da sessão acabar; sem ele, só para o próximo uso.
+struct Grant { session_key: String, entry_id: String, turn: Option<String>, until: Instant }
 
 #[derive(Default)]
 struct Inner { requests: HashMap<String, Request>, temporary: Vec<Temporary>, grants: Vec<Grant>, state: Option<State>, seq: u64,
@@ -134,6 +139,7 @@ fn origin(server: &str, session: &str) -> String { format!("{server}::{session}"
 fn use_ok(req: &UseReq) -> bool {
     super::config::valid_server_id(&req.origin_server) && text_ok(&req.session, 128) && text_ok(&req.session_key, MAX_KEY)
         && super::name_ok(&req.entry) && text_ok(&req.reason, MAX_TEXT) && req.target.chars().count() <= MAX_TEXT
+        && req.turn.as_deref().is_none_or(|turn| text_ok(turn, MAX_KEY))
 }
 
 fn ask_ok(req: &AskReq) -> bool {
@@ -216,7 +222,7 @@ impl Requests {
         self.feed.send_if_modified(|current| if **current == next { false } else { *current = Arc::new(next); true });
     }
 
-    fn open(self: &Arc<Self>, mut card: Card, session_key: String) -> Result<Card, RequestError> {
+    fn open(self: &Arc<Self>, mut card: Card, session_key: String, turn: Option<String>) -> Result<Card, RequestError> {
         let (id, interaction_id) = (super::new_id()?, super::new_id()?);
         let now = Instant::now();
         let mut inner = lock(&self.inner);
@@ -230,7 +236,7 @@ impl Requests {
         card.expires_at = super::now() + EXPIRES.as_secs_f64();
         inner.seq += 1;
         let seq = inner.seq;
-        inner.requests.insert(id.clone(), Request { card: card.clone(), seq, session_key, deadline: now + EXPIRES, idle: now + IDLE,
+        inner.requests.insert(id.clone(), Request { card: card.clone(), seq, session_key, turn, deadline: now + EXPIRES, idle: now + IDLE,
             claimed: false, outcome: None, changed: watch::channel(()).0 });
         self.publish(&inner);
         drop(inner);
@@ -256,17 +262,21 @@ impl Requests {
             self.publish(&inner);
             let entry = found?;
             if entry.policy == Policy::Free { return Ok(Start::Value(entry.password)); }
-            let grant = inner.grants.iter().position(|g| g.session_key == req.session_key && g.entry_id == entry.id);
+            // Sem o turno não dá para saber se o aprovado acabou: a liberação dele fica guardada, sem valer aqui.
+            if req.turn.is_some() { inner.grants.retain(|g| g.session_key != req.session_key || g.turn.is_none() || g.turn == req.turn); }
+            let grant = inner.grants.iter().position(|g| g.session_key == req.session_key && g.entry_id == entry.id
+                && (g.turn.is_none() || g.turn == req.turn));
             if let Some(at) = grant {
-                inner.grants.remove(at);
+                // O primeiro uso depois do cadastro abre o turno, como a aprovação.
+                if req.turn.is_some() { inner.grants[at].turn = req.turn; } else { inner.grants.remove(at); }
                 return Ok(Start::Value(entry.password));
             }
             entry.name.clone()
         };
         let card = Card { id: String::new(), interaction_id: String::new(), kind: Kind::Approve, origin: origin(&req.origin_server, &req.session),
             entry_name: Some(name), label: None, reason: req.reason, use_kind: Some(req.kind), target: Some(req.target), placeholder: None,
-            expires_at: 0.0 };
-        self.open(card, req.session_key).map(Start::Opened)
+            whole_turn: req.turn.is_some(), expires_at: 0.0 };
+        self.open(card, req.session_key, req.turn).map(Start::Opened)
     }
 
     /// Cadastro pelo cartão; sem cofre aqui não haveria onde guardar.
@@ -275,8 +285,8 @@ impl Requests {
         if !super::store::exists(&super::store::path(hangar_dir)) { return Err(VaultError::Absent.into()); }
         let card = Card { id: String::new(), interaction_id: String::new(), kind: Kind::Entry, origin: origin(&req.origin_server, &req.session),
             entry_name: None, label: Some(req.label.trim().to_owned()), reason: req.reason, use_kind: None, target: None,
-            placeholder: req.placeholder, expires_at: 0.0 };
-        self.open(card, req.session_key)
+            placeholder: req.placeholder, whole_turn: false, expires_at: 0.0 };
+        self.open(card, req.session_key, None)
     }
 
     /// Consulta longa: o desfecho assim que houver, ou `Pending` depois de `hold`. O desfecho
@@ -320,33 +330,37 @@ impl Requests {
     /// devolve o erro e deixa o pedido aberto. "Guardar" grava no cofre e libera o primeiro uso
     /// daquela sessão; sem guardar, a senha fica só na memória, para aquela sessão, por 24 h.
     pub async fn answer(&self, vault: &Vault, hangar_dir: &Path, id: &str, answer: Answer) -> Result<(), RequestError> {
-        let (session_key, entry_name, label) = {
+        let (session_key, turn, entry_name, label) = {
             let mut inner = lock(&self.inner);
             let request = inner.requests.get_mut(id).ok_or(RequestError::Lost)?;
             if request.outcome.is_some() || request.claimed { return Err(RequestError::Answered); }
             if request.card.interaction_id != answer.interaction_id { return Err(RequestError::Stale); }
             if !answer_ok(request.card.kind, &answer) { return Err(VaultError::Invalid.into()); }
             request.claimed = true;
-            (request.session_key.clone(), request.card.entry_name.clone(), request.card.label.clone())
+            (request.session_key.clone(), request.turn.clone(), request.card.entry_name.clone(), request.card.label.clone())
         };
         let mut claim = Claim { requests: self, id, armed: true };
         let name = answer.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(str::to_owned).or(label).unwrap_or_default();
         if answer.decision == Decision::Save && !super::name_ok(&name) { return Err(VaultError::Invalid.into()); }
         let mut password = answer.password;
-        let mut saved_id = None;
+        // A entrada que esta resposta gravou ou liberou.
+        let mut entry_id = None;
         let (result, touched) = match answer.decision {
             Decision::Deny => (Ok(WaitStatus::Denied), false),
             Decision::Decline => (Ok(WaitStatus::Declined), false),
             Decision::Allow => {
                 let found = vault.by_name(hangar_dir, entry_name.as_deref().unwrap_or_default()).await;
-                (found.map(|e| WaitStatus::Allowed(e.password)), true)
+                (found.map(|e| {
+                    entry_id = Some(e.id);
+                    WaitStatus::Allowed(e.password)
+                }), true)
             }
             Decision::Save if answer.keep == Some(true) => {
                 let Some(secret) = password.take() else { return Err(VaultError::Invalid.into()) };
                 let new = NewEntry { name: name.clone(), username: None, password: secret, url: None, notes: None,
                     policy: answer.policy.unwrap_or_default() };
                 (vault.add(hangar_dir, new).await.map(|id| {
-                    saved_id = Some(id);
+                    entry_id = Some(id);
                     WaitStatus::Saved { entry: name.clone(), temporary: false }
                 }), true)
             }
@@ -377,7 +391,7 @@ impl Requests {
         let now = Instant::now();
         match &outcome {
             WaitStatus::Saved { temporary: false, .. } => {
-                if let Some(entry_id) = saved_id { inner.grants.push(Grant { session_key, entry_id, until: now + TEMPORARY }); }
+                if let Some(entry_id) = entry_id { inner.grants.push(Grant { session_key, entry_id, turn: None, until: now + TEMPORARY }); }
             }
             WaitStatus::Saved { entry, temporary: true } => {
                 inner.temporary.retain(|t| !(t.session_key == session_key && super::same_name(&t.name, entry)));
@@ -385,12 +399,27 @@ impl Requests {
                     inner.temporary.push(Temporary { session_key, name: entry.clone(), value, until: now + TEMPORARY });
                 }
             }
+            WaitStatus::Allowed(value) => {
+                if let (Some(entry_id), Some(turn)) = (entry_id, turn) {
+                    // Outros usos da mesma senha que o turno já tinha pedido saem com esta resposta.
+                    for (other_id, other) in &mut inner.requests {
+                        if other_id == id || other.claimed || other.outcome.is_some() || other.session_key != session_key
+                            || other.turn.as_ref() != Some(&turn) || other.card.entry_name != entry_name { continue; }
+                        other.outcome = Some(WaitStatus::Allowed(value.clone()));
+                        other.idle = other.idle.max(now + IDLE);
+                        other.changed.send_replace(());
+                    }
+                    inner.grants.push(Grant { session_key, entry_id, turn: Some(turn), until: now + TEMPORARY });
+                }
+            }
             WaitStatus::Denied | WaitStatus::Declined => { inner.cooldown.insert(session_key, now + COOLDOWN); }
             _ => {}
         }
-        request.outcome = Some(outcome);
-        request.idle = request.idle.max(now + IDLE);
-        request.changed.send_replace(());
+        if let Some(request) = inner.requests.get_mut(id) {
+            request.outcome = Some(outcome);
+            request.idle = request.idle.max(now + IDLE);
+            request.changed.send_replace(());
+        }
         self.publish(inner);
         Ok(())
     }

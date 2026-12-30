@@ -1124,7 +1124,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [plataforma.md](#chaveiro-trancado-no-boot-o-rust-detecta-e-o-dono-destranca-de-outra-máquina-26102026).
 - **Cofre de senhas: um só, na máquina dona, chave no chaveiro dela; o valor nunca entra em
   transcript, evento, diário nem log.** As outras máquinas pedem pelos peers. Senha **pedir
-  sempre** só sai com aprovação do dono num cartão; **liberada** sai direto. O agente usa por
+  sempre** só sai com aprovação do dono num cartão, que
+  [vale até o fim do turno](#aprovação-do-cofre-vale-até-o-fim-do-turno-30122026); **liberada** sai direto. O agente usa por
   login preenchido no navegador da sessão, comando com variável de ambiente e saída apagada, ou
   arquivo 0600 de vida curta. O `guard-tmux` recusa ler esse arquivo (Claude: `Bash|PowerShell|Read|Grep` e mais;
   Kimi: `Bash`; Codex ainda não). Convidado não vê nem aprova. A aprovação não é barreira contra um
@@ -9175,12 +9176,33 @@ As mensagens corrigidas levam acentos, mantendo os códigos usados pelos cliente
 ela não comprova aceleração da inferência de fala ou do modelo externo. Não atribuir ao Rust
 ganho de ponta a ponta que não tenha sido medido.
 
+## Aprovação do cofre vale até o fim do turno (30/12/2026)
+
+**Regra.** Permitir numa senha "pedir sempre" libera aquela senha, para aquela sessão, até o turno do agente acabar;
+os outros pedidos dela já abertos no mesmo turno saem juntos. Outra senha, outra sessão e o turno seguinte pedem de
+novo. O primeiro uso depois do cadastro pelo cartão abre o turno do mesmo jeito.
+
+**Por quê.** Até aqui cada `vault_exec`, `vault_file` e `vault_fill` abria um cartão, inclusive no mesmo turno. Cartão
+repetido leva a aprovar sem ler ou a deixar a senha em "liberada".
+
+**Como o turno é reconhecido.** A máquina da sessão manda `turn` no `POST /api/vault/use` (`vault_host::turn`): a
+marca do servidor, a geração da sessão e o `turn_marker`. No Claude com terminal vai a contagem do plugin
+(`open_turn`), porque o `working_revision` some numa pergunta ou aviso no meio do turno. Kimi, Pi, omp e Antigravity
+com terminal ficam sem turno: o estado deles vem da tela, e dois turnos emendados parecem um só. Sem turno conhecido a
+aprovação vale para um uso, e o cartão não traz a linha "até o agente terminar" (`whole_turn`). Dona de versão anterior
+recusa o campo com `erro_corpo_invalido`; o pedido vai de novo sem ele e segue a regra antiga.
+
+**Limite.** Durante o turno o agente usa a senha em comandos que o dono não viu no cartão. App de versão anterior não
+mostra a linha do prazo. No Claude com terminal, a continuação depois de um hook de Stop conta como outro turno e pede
+de novo. Como o resto do pedido, o
+turno é declarado por quem pede.
+
 ## Cofre de senhas: uma máquina dona, chave no chaveiro, uso aprovado por senha (30/10/2026)
 
 **Regra.** O Hangar guarda as senhas do dono num **cofre** único, numa máquina dona; as outras máquinas pedem a ela pelos peers, por qualquer endereço que o
 `peers.json` dá, inclusive o `app.hangar.dev.br`. O arquivo é criptografado e a chave mora no
 chaveiro do sistema da dona. Cada senha é **pedir sempre** (padrão: o uso por agente abre cartão
-e push no celular, espera até 10 min) ou **liberada**. O agente usa por três caminhos: login
+e push no celular, espera até 10 min, e a aprovação [vale até o fim do turno](#aprovação-do-cofre-vale-até-o-fim-do-turno-30122026)) ou **liberada**. O agente usa por três caminhos: login
 preenchido pelo navegador da sessão (não vê o valor), comando no shell com o valor numa variável
 de ambiente e apagado da saída, e arquivo 0600 que some no fim da sessão ou em 24 h. Entrada pela
 tela dos três clientes e pelo cartão `request_secret`; ver e copiar não pedem confirmação extra.

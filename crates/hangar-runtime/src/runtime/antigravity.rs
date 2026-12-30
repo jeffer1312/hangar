@@ -1468,7 +1468,7 @@ impl Engine {
         self.in_progress = snapshot.aberto;
         self.progress_at = self.clock.monotonic_s;
         if !snapshot.aberto { self.rpc.retain(|_,rpc|rpc.call != Call::Prompt); self.turn_id = None; }
-        else if self.turn_id.is_none() { self.turn_id = Some(format!("agy:{}:retomado",self.generation)); }
+        else if self.turn_id.is_none() { self.turn_id = Some(format!("agy:{}:retomado:{}",self.generation,self.counter)); }
         let prefix = &snapshot.inflight["acp"];
         if snapshot.aberto && prefix["complete"] == true {
             let now = self.clock.monotonic_s;

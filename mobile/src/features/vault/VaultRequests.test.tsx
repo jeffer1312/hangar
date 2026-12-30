@@ -131,6 +131,19 @@ it('tocar no aviso do pedido pendente abre a folha compacta Passkey daquela máq
   expect(container.textContent).toContain(m.vault_app_allow_action());
 });
 
+it('o cartão diz que permitir vale até o fim da resposta só quando vale', async () => {
+  const open = async (extra: object) => {
+    useSessions.setState({ vault: { a: { state: 'open', requests: [approveReq('r1', extra)] } }, byServer: [bucket('a')] });
+    await renderList([bucket('a')]);
+    await act(async () => { container.querySelector<HTMLElement>(`button[aria-label="${noticeTitle('a')}"]`)?.click(); });
+    expect(container.textContent).toContain('gh auth status');
+  };
+  await open({});
+  expect(container.textContent).not.toContain(m.vault_app_whole_turn());
+  await open({ whole_turn: true });
+  expect(container.textContent).toContain(m.vault_app_whole_turn());
+});
+
 it('máquina com erro ou ainda carregando não mostra o aviso', async () => {
   await renderList([bucket('a', { error: 'offline' })]);
   expect(container.querySelector(`button[aria-label="${noticeTitle('a')}"]`)).toBeNull();

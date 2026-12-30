@@ -182,7 +182,7 @@ Quando o Ardia (Beta) está ligado e o navegador Ardia está aberto nesta máqui
 - **`vault_exec`:** executa `command` no shell da sessão com `entry` na variável de ambiente `env` (`$TOKEN`); saída limitada aos últimos 8 KB com o segredo mascarado por `••••` (`timeout_s` padrão 120).
 - **`vault_file`:** grava `entry` em arquivo privado temporário (0600 / ACL própria, some ao fechar a sessão ou em 24 h) e devolve `file`, `bytes`, `chars` e `ends_with_newline`. Passe apenas o caminho ao programa consumidor — nunca leia, conte, meça ou calcule hash do arquivo.
 - **`vault_fill`:** preenche campo `@eN` no navegador com `field: "username"` ou `"password"` (apenas no domínio/subdomínio da `url` da entrada); depois disso, `snapshot`/`eval`/`text`/`console` mascaram o valor com `••••`.
-- Entradas com `policy: ask` aguardam aprovação do dono por até 10 min."#,
+- Entradas com `policy: ask` aguardam aprovação do dono por até 10 min; aprovada, a mesma entrada sai sem novo pedido até o fim do turno, quando o Hangar reconhece o turno da sessão; senão (Kimi, Pi, omp e Antigravity com terminal, ou cofre em máquina de versão anterior), cada uso pede."#,
     },
     HelpEntry {
         topic: "whatsapp",

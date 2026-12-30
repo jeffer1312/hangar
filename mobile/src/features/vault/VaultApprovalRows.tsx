@@ -25,7 +25,7 @@ export function VaultApprovalRows({
   onAllow,
   onDeny,
 }: {
-  request: Pick<VaultRequest, 'entry_name' | 'origin' | 'use' | 'target' | 'reason'>;
+  request: Pick<VaultRequest, 'entry_name' | 'origin' | 'use' | 'target' | 'reason' | 'whole_turn'>;
   busy?: boolean;
   confirmed?: boolean;
   /** Nome da máquina dona do cofre; só aparece no cartão quando difere da máquina da sessão. */
@@ -145,6 +145,10 @@ export function VaultApprovalRows({
 
         {request.reason ? (
           <Text selectable style={[styles.reasonText, { color: c.muted }]}>{request.reason}</Text>
+        ) : null}
+
+        {request.whole_turn ? (
+          <Text style={[styles.reasonText, { color: c.muted }]}>{m.vault_app_whole_turn()}</Text>
         ) : null}
 
         {showDifferentOwner ? (
