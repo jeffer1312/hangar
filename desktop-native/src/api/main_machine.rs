@@ -160,6 +160,7 @@ fn code_key(code: &str) -> Option<&'static str> {
         "config_sync_bundle_too_big" => "main_machine_err_too_big",
         "config_sync_plugin_failed" => "main_machine_err_plugin",
         "config_sync_marketplace_failed" | "config_sync_marketplace_unknown" => "main_machine_err_marketplace",
+        "config_sync_marketplace_login" => "main_machine_err_git_login",
         "config_sync_missing_program" => "main_machine_err_program",
         "config_sync_hangar_skill_kept" => "main_machine_err_kept",
         "config_sync_script_differs" => "main_machine_err_script",
@@ -784,8 +785,12 @@ fn failed_in<'a>(view: &'a View, entry: &'a str) -> impl Iterator<Item = &'a str
 
 /// O que o programa respondeu, para embaixo do motivo.
 fn failure_detail(code: &str, detail: Option<&str>) -> String {
-    // No script diferente, o `detail` é o caminho dele, e não a resposta de um programa.
-    let key = if code == "config_sync_script_differs" { "main_machine_failure_script" } else { "main_machine_failure_detail" };
+    // Nos dois primeiros, o `detail` não é a resposta de um programa: é o caminho do script, ou o site sem login.
+    let key = match code {
+        "config_sync_script_differs" => "main_machine_failure_script",
+        "config_sync_marketplace_login" => "main_machine_failure_site",
+        _ => "main_machine_failure_detail",
+    };
     detail.filter(|detail| !detail.is_empty()).map(|detail| tr_shared(key, &[("detail", detail)])).unwrap_or_default()
 }
 
