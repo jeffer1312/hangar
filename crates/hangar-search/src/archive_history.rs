@@ -170,6 +170,7 @@ pub async fn history(State(host): State<Arc<dyn Host>>, ConnectInfo(peer): Conne
         // O agente pode ter recebido uma nota entre a autorização da cópia e o fim da leitura.
         if root.is_some() && hangar_memory::privacy::private_conversation(&worker.hangar_dir, &sid) { return Err(missing()); }
         let at = path.to_string_lossy();
+        let conversation = hangar_transcript::session_key(&at);
         Ok(match read {
             Ok(mut evs) => {
                 let encoded = if let Some(budget) = max_chars {
@@ -180,6 +181,7 @@ pub async fn history(State(host): State<Arc<dyn Host>>, ConnectInfo(peer): Conne
                     let exact = tail.is_none_or(|n| count < n);
                     let total_messages = (exact && !has_more).then_some(count);
                     let window: Vec<ChatEvent> = evs.into_iter().skip(count.saturating_sub(cap)).collect();
+                    let window = hangar_transcript::wire::clip_page(window, Some(&conversation));
                     let (events, char_truncated) = hangar_transcript::peek::clip_peek_events(window, budget);
                     let mut payload = serde_json::json!({
                         "events": events,
@@ -191,7 +193,7 @@ pub async fn history(State(host): State<Arc<dyn Host>>, ConnectInfo(peer): Conne
                     }
                     serde_json::to_vec(&payload)
                 } else {
-                    serde_json::to_vec(&hangar_transcript::wire::clip_page(evs))
+                    serde_json::to_vec(&hangar_transcript::wire::clip_page(evs, Some(&conversation)))
                 };
                 match encoded {
                     Ok(body) => Outcome::Done(([(header::CONTENT_TYPE, "application/json")], body).into_response()),

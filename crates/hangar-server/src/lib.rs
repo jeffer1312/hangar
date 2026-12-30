@@ -158,7 +158,7 @@ pub mod worktree_policy;
 use hangar_core::warn_limit;
 
 /// Versão interna anunciada na saúde e no pacote: é por ela que a atualização por git casa o código com o binário.
-pub const INTERNAL_PROTOCOL: u32 = 114;
+pub const INTERNAL_PROTOCOL: u32 = 115;
 
 pub use hangar_core::net::http_client;
 pub(crate) use hangar_core::net::{AbortOnDrop, nodelay};

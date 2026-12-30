@@ -677,7 +677,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   app adiciona sozinho os computadores da conta; o que a pessoa tirou do app não volta sozinho
   ([motivo](#entrar-com-o-e-mail-ou-o-google-libera-o-aparelho-27122026)). Credencial recusada (401) com o
   aparelho ainda liberado na conta é refeita sozinha pelo app, com 10 min entre duas; entre computadores, só a feita com o nome antigo
-  ([motivo](#acesso-recusado-se-refaz-pela-conta-28122026)). `sync-vault.json` e `/api/sync/*` ficam no servidor, sem tela nos apps
+  ([motivo](#acesso-recusado-se-refaz-pela-conta-28122026)). Entrada pela conta que cai duas vezes por rede usa, no nativo, a chave que o
+  servidor conectado já tem da máquina; a tela só pede um toque quando nada entrou, e diz o motivo
+  ([motivo](#a-chave-do-servidor-é-a-segunda-tentativa-29122026)). `sync-vault.json` e `/api/sync/*` ficam no servidor, sem tela nos apps
   ([motivo](frontend.md#a-tela-sincronização-saiu-dos-apps-27122026)). Evidência em
   [plataforma.md](#entrar-pelo-connect-e-convidados-pelo-connect-22112026).
 - **Empresa no Hangar Connect: visibilidade mínima e entrega sobre a porta `8766`.** O diretório
@@ -1777,14 +1779,16 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   SQLite roda fora das threads do servidor e a execução não sobe a revisão.** Intervalo com conversa
   nova não abre outra com a anterior aberta (`skipped`); falha comprovada se repete em 1, 5 e 15 min,
   incerta nunca; agentes usam a tool `scheduled_tasks` ou `hangar-send --tasks`. A conversa nova leva
-  o nome da tarefa (`-2`… em uso) e o id dela no spec; a linha do dono mostra `scheduled`. O destino
+  o `session_name` do destino, ou o nome da tarefa sem ele (`-2`… em uso), e o id dela no spec; a linha do dono mostra `scheduled`. O destino
   Sessão segue a sessão (`/clear`, outra vida no nome, retomada pelo Arquivo) e regrava o vínculo.
   O campo opcional `visibility` (`visible` | `hidden` | `hidden_notify`, só do dono) marca a conversa como oculta já na
   abertura (`START_HIDDEN`), silencia o push rotineiro de "terminou" e fecha automaticamente conversas novas que
   terminam sem precisar avisar; em `hidden_notify`, três camadas decidem se a conversa sobe à lista com push: sinais
   determinísticos (`awaiting_input`, `pending_questions`, `awaiting_reply`, cofre/WhatsApp, limite/queda), a tool MCP
-  `notify_owner` (`POST /api/sessions/{name}/notify-owner` / `hangar-send --avisar`) e a triagem pelo Jev no fim do turno
-  (que, se configurada e falhar, revela por segurança).
+  `notify_owner` (`POST /api/sessions/{name}/notify-owner` / `hangar-send --avisar`) e a triagem no fim do turno —
+  que fecha em silêncio de forma determinística (`silent_reply`) quando o único bloco textual após a última
+  ferramenta do turno (sem interrupção, aborto ou erro de hook depois dele) é apenas `watch::SILENT_REPLY`, e aciona
+  o Jev para o restante (que, se configurado e falhar, revela por segurança).
   Tarefa cujo corpo esta versão não lê não para as outras: fica intocada no arquivo (uma versão mais nova
   pode lê-la), sai em `unreadable` (`id`, `reason`, `name`) no `GET` para o dono dela e só aceita
   `DELETE` sem `revision`; a legível continua exigindo a revisão. O agente é decidido e gravado na criação, nunca o último usado:
@@ -1792,8 +1796,20 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   leva 409 `scheduled_paid_agent_unconfirmed` até repetir com `confirm_paid`, depois do sim do dono. Sem ler `CP_AUTOMACOES`, nada roda
   sozinho e a leitura insiste em segundo plano, sem esperar reinício.
   Tarefa com webhook: o aviso é entrada da internet. A assinatura é conferida nesta máquina, sobre o corpo cru; o texto dele só entra
-  no pedido marcado como dado; segredo e endereço saem uma vez, só ao app do dono, nunca a pedido com `creator`. O serviço guarda
+  no pedido marcado como dado; segredo e endereço saem uma vez, só ao app do dono ou direto ao painel de vídeos (`connect_panel`), nunca na resposta a pedido com `creator`. O serviço guarda
   cifrado e só recebe a confirmação depois da gravação aqui. `next_run_at` dela é sempre a menor hora pendente de `webhook_deliveries`.
+  Com `continue_by` (recusado no destino Sessão), avisos do mesmo valor seguem numa conversa só: o vínculo é gravado na transação do resultado, só a conversa que
+  sumiu ou mudou de conta abre outra, e a que o dono mostrou ou em que escreveu nunca volta a ser oculta nem fecha sozinha. A falha que
+  ainda se repete não a mostra; a última e a incerta mostram. A retomada usa a marca, a conta e as opções do registro mais recente da
+  conversa (`thread_record`), e só leitura em qualquer um deles vale; o que cita a conversa e não se lê faz a execução falhar. Aviso com a execução anterior ainda acompanhada volta à fila (`skipped`, sem erro na tarefa). O `session_name` só chega à
+  abertura saneado. Aviso da abertura (`avisos`) vai ao log e ao diário e não deixa a execução incerta nem revela: pedido que não entra recusa a abertura.
+  Entregar credencial a outro serviço (`connect_panel`) só vai a endereço fixo no código, uma entrega por tarefa de cada vez, e sem confirmação a de antes volta a valer, salvo troca mais nova; o código usado não fica no cartão nem na rodada do Assistente.
+  Avisar o celular sem revelar é `keep_hidden` no `notify_owner`, só com `kind: done` e em conversa oculta de tarefa, e a triagem do fim do turno não revela por ele.
+  Com o envio ao celular indisponível nesta máquina é recusado, e nada fica marcado.
+  O pedido entregue vira cartão: o envio é gravado em `hangar-task-cards` ANTES de sair, e sai do registro se for recusado com certeza, tirado ou editado na fila. Todo `ChatEvent` que vai a aplicativo passa por `clip_for_wire`, e o que vai à busca ou à
+  prévia por `clip_for_index`, com a chave da conversa: fora deles a credencial aparece. O texto do agente não muda. Entrada da fila cujo texto de tela difere do gravado leva
+  `task_request` e não se edita (409 `queue_task_request`). [Cartão do pedido](#pedido-de-tarefa-agendada-vira-cartão-na-conversa-29122026),
+  [Mesma conversa, nome e aviso](#tarefa-por-webhook-segue-na-mesma-conversa-29122026),
   [Webhook](#tarefa-agendada-que-roda-quando-chega-um-webhook-26122026),
   [Regras](#tarefas-agendadas-limite-nova-tentativa-e-acesso-dos-agentes-29112026),
   [destino e marca](#tarefas-agendadas-nome-da-conversa-marca-na-lista-e-destino-que-segue-a-sessão-06122026),
@@ -9748,6 +9764,32 @@ notebook e o celular, sem que ninguém tivesse trocado token.
   liberam na hora. Voltar sozinho deixaria um celular roubado voltar também. O nativo segue com "Pedir liberação de novo": lá a
   conta também é lida pelo Hangar do próprio computador.
 
+## A chave do servidor é a segunda tentativa (29/12/2026)
+
+O dono instalou o Hangar num Windows, entrou no Connect e, no notebook, a máquina nova apareceu com "falta o token neste aparelho" e o
+botão "Usar o token que o Notebook guarda". Os dois servidores já se falavam; só faltava o app, que guarda a própria lista.
+
+- **A causa daquela falha não foi achada.** O motivo ficava só na memória do app. Agora cada falha vai ao `native.log`.
+- **Primeiro a conta, depois o servidor.** A entrada pela conta dá ao app uma credencial própria, que se tira sem derrubar os recados
+  entre os servidores. Com a do servidor a máquina conta como dentro e a própria não é mais pedida, como no toque do botão. Por isso a
+  chave só entra depois de duas quedas seguidas, com 1 minuto entre elas (`BORROW_AFTER`).
+- **Pegar a chave e seguir pedindo a própria foi escrito e tirado.** A troca posterior derrubava a conexão em uso, reexibia máquina
+  escondida e apagava máquina que funcionava quando a liberação só vencia o prazo.
+- **Só a queda conta** (rede ou 5xx, `EnterFailure::dropped`). Qualquer outra resposta, da liberação pendente ao limite de pedidos, é um não
+  deste app ou da conta: a chave passaria por cima dele, também numa queda seguinte. Aí a tela mostra o motivo e o botão. Quem já está
+  no app e passou a ser recusado também não ganha a chave.
+- **Limite:** celular aprovado numa máquina aberta com a chave emprestada fica ligado ao servidor que a emprestou, e perde o acesso se os
+  dois computadores forem desligados um do outro.
+- **Só entra o que é da conta**, então o que a pessoa tirou do app continua fora, também com o pedido em voo. Máquina que o servidor
+  registrou pelo Tailscale ou pela rede local segue com o botão: `GET /api/peers` não devolve o endereço do Connect dela.
+- **A que já está no app por outro endereço não ganha a chave**: viraria uma segunda linha da mesma máquina. Entrada salva que ainda não
+  disse o nome, por estar escondida ou fora do ar, conta como possível.
+- **A tela diz o que a entrada está fazendo** (`entry_ahead`): "Entrando neste aparelho…", "Esperando liberação" ou o motivo da falha,
+  este com o botão. A queda que tenta de novo sozinha deixa só o botão, sem alerta. "Entrando" durante a espera foi escrito e tirado: com a
+  conta fora do ar a tentativa seguinte não sai, e a tela ficava presa sem o botão.
+- **Resposta que não se lê não é queda** (`invalid_response`, `connect_peer_invalid`): alguém respondeu. O app tenta de novo, sem a chave.
+- **O Expo não usa a segunda tentativa**: ele costuma chegar pelo Connect, e o servidor não entrega a chave de outra máquina a aparelho.
+
 ## Aparelho aprovado adiciona computador da conta (27/12/2026)
 
 "Adicionar a este app" respondia 401 a quem estava no servidor pelo Connect, e o nativo mostrava "Token recusado".
@@ -11187,7 +11229,7 @@ Issue #728. Antes, a conversa nova se chamava `task-<id>-<tentativa>` e o destin
 409 `scheduled_session_changed` ("Escolha o destino novamente") depois de `/clear`, de fechar ou de
 recriar a sessão. As regras de agora:
 
-- **A conversa nova leva o nome da tarefa.** `scheduled_base` (`hangar-session-open-policy`) saneia
+- **A conversa nova leva o nome da tarefa**, ou o [`session_name` do destino](#tarefa-por-webhook-segue-na-mesma-conversa-29122026), pelo mesmo caminho. `scheduled_base` (`hangar-session-open-policy`) saneia
   o nome (sem acento, minúsculas, `-` no lugar do resto, 64 bytes; vazio vira `tarefa`), e a abertura
   acrescenta `-2`, `-3`… pela mesma regra do nome da pasta (`name_in_use`, `name_claimed`,
   `name_has_leftovers`). O pedido leva isso em campos só do servidor (`name_base`, `branch_from_name`,
@@ -11750,6 +11792,7 @@ avisar falha quando o modelo esquece de chamar uma ferramenta.
      cofre/WhatsApp e falhas (`limited`, `stalled`, `dead`) revelam imediatamente e cancelam o fechamento silencioso.
   2. **Explícita:** o prompt despachado (nunca gravado no SQLite) instrui o agente a chamar a tool MCP `notify_owner`
      (ou `hangar-send --avisar`), que aciona `POST /api/sessions/{name}/notify-owner`, desoculta e envia `Notice::Scheduled`.
+     Com `keep_hidden`, [só avisa](#tarefa-por-webhook-segue-na-mesma-conversa-29122026).
   3. **Rede de segurança via Jev (`scheduled_tasks/jev.rs`):** ao assentar `idle` sem `notify_owner`, se o servidor
      tiver Jev configurado, o servidor classifica pedido + resposta final (`action = silent` com `p >= 0,80` e veto
      `problem = no` com `p >= 0,60`). Erro ou timeout do Jev revela por segurança (fail-open). Sem Jev configurado,
@@ -11771,6 +11814,21 @@ avisar falha quando o modelo esquece de chamar uma ferramenta.
   Revelação que não grava no disco fica pendente (`reveal_pending`) e o vigia a repete com backoff, sem refazer o gatilho
   nem a triagem a cada tique. Exceção: a execução que passa de 12 h sai do acompanhamento mesmo sem a revelação
   gravar (o push, se pedido, já saiu), para o acompanhamento não ficar preso para sempre.
+- **Curto-circuito determinístico para `SILENT_REPLY` (29/12/2026).** Mesmo quando o agente encerrava o turno com
+  `OK — nada a reportar`, `finish_settled_run` ainda enviava `task_prompt` + todos os `AssistantMsg` do turno ao Jev.
+  No diário de 23–29/12/2026, tarefas cujo pedido citava alertas/remediação revelaram sem motivo (`action=silent` com
+  `p` entre `0,51` e `0,78`, abaixo de `SILENT_MIN_P = 0,80`, ou `problem=yes` até `0,95` por notas intermediárias de
+  andamento antes de ferramentas/timers). Agora `turn_reply_with_coord` marca `last_is_silent` quando o início do
+  segmento final está visível na janela (`UserMsg` ou ferramenta presente) e o único bloco textual após a última
+  ferramenta do turno (`notice_meta.is_none()` e sem `Notice` de interrupção, aborto ou erro de hook após ele) casa com
+  `watch::is_silent_reply`; antes de liberar o atalho, `read_last_turn_reply` ainda verifica no transcript a partir do
+  marcador (`turn_facts::failed_or_interrupted_after`, cobrindo aborto/falha de todos os agentes e `hook_non_blocking_error` /
+  `refusal` / `api_error` no Claude mesmo repetidos) e na fila local (`hook_error` com `updated_ts`/`ts` explícito
+  posterior ao marcador, sem misturar notas de inicialização nem avisos retidos com a resposta)
+  (aceitando apenas variações triviais de espaço, caixa, crase, travessão/meia-risca/hífen e um ponto final, sem texto
+  extra); nesse caso `finish_settled_run` registra `scheduled_hidden.triage` com `codigo: "silent_reply"`, pula o Jev
+  e encerra em silêncio. Respostas com outro texto no segmento final ou sem `SILENT_REPLY` preservam todos os blocos
+  concatenados e seguem pelo caminho normal (`lettered_options` + Jev).
 - **Texto longo não revela por si (19/12/2026).** Pedido acima de 2.000 caracteres ou resposta acima de 12.000 vão ao
   Jev cortados (o começo do pedido, o fim da resposta, com `truncated`), em vez de revelar sem perguntar. Turno com mais
   eventos que a janela de leitura (execução com muitas ferramentas) fica sem o pedido nela; vale o fim da janela, que é
@@ -12000,7 +12058,7 @@ em segundo plano. Quem estava no app, em outra conversa, não recebia aviso nenh
   Opção de ligar e desligar foi feita e descartada por ele. O "Terminou" do fim do turno e, no celular, a pergunta com cartão seguem avisando
   pelas preferências; o desktop avisa a pergunta da conversa aberta e as opções em letras de qualquer sessão, como antes. Com pedido aberto, as letras
   não avisam: a parada sai só como "Terminou". A exceção é a tarefa
-  agendada oculta, que ninguém vê na lista: ela avisa ao se revelar.
+  agendada oculta, que ninguém vê na lista: ela avisa ao se revelar, ou sem se revelar com `done` e `keep_hidden`.
 - **Conversa à vista** (`POST /api/presence/viewing`): cada aparelho conta a sua, ao mudar e a cada 30 s, e some com 75 s de
   silêncio. No nativo e na web exige janela em foco e uso nos últimos 10 min, porque janela aberta não prova que há
   alguém olhando; página ou chat por cima da conversa também a tira de vista. A sessão lê `owner_view` (`here`, `elsewhere`, `away`) no `who_am_i` e no retorno do `notify_owner`.
@@ -12372,3 +12430,95 @@ atenção, a máquina, as três faixas e a lista de máquinas. Agora, com o pain
   `icon` e nada muda. As leituras das outras máquinas (25 s) seguem no leve, porque o painel as mostra ao abrir.
 
 **Limites.** Os números saem do retrato de exemplo e das cadências do código; o tráfego, a bateria e quanto o painel espera num aparelho não foram medidos.
+
+## Tarefa por webhook segue na mesma conversa (29/12/2026)
+
+Um painel de vídeos manda um aviso por etapa do mesmo vídeo (`body.id` igual), e cada aviso abria uma conversa, sem o contexto da
+anterior.
+
+- **`schedule.continue_by`** (opcional, caminho com as regras do `replay_key`, só em `target` `new`; com Sessão é recusado, e os
+  dois apps o tiram ao trocar o destino). O valor vira uma linha em
+  `webhook_threads` (tarefa, hash do caminho e do valor → sessão, chave e conversa), com as 500 usadas por último em cada tarefa. Excluir a tarefa ou
+  trocar o gatilho apaga os vínculos. Convidado já não cria tarefa por webhook (`scheduled_webhook_owner_only`).
+- **Dois avisos seguidos não abrem duas conversas.** A tarefa roda um aviso por vez, e o vínculo é gravado na mesma transação que a libera.
+  Escapa o servidor que para entre abrir a conversa e gravar o resultado: a execução fica incerta, e o aviso seguinte abre outra.
+- **Seguir é mais estrito que no destino Sessão.** O nome de uma conversa fechada pode já ser de outra, então só vale a mesma chave ou a mesma
+  conversa. Conversa, pasta ou conta que sumiu, ou conta que é outra, abre outra e troca o vínculo; sessão ocupada, registro ilegível e
+  recusa passageira falham e se repetem em 1, 5 e 15 min. Mudar pasta, agente, opção ou worktree do destino solta os vínculos; mudar só o
+  nome da conversa, não.
+- **O fechamento grava a conversa que faltava.** Codex, Kimi e Antigravity nascem sem ela no registro, e só a sessão viva a diz: todo
+  fechamento de sessão aberta por tarefa, do dono ou silencioso, a grava antes de encerrar (`keep_conversation`). Sem isso cada aviso abria outra.
+  Quem regrava o registro a partir de uma leitura anterior não a apaga; só a troca de agente a limpa.
+- **A retomada repete as opções do registro mais recente** (`record::of_conversation`), com a conta, o motor e o modelo dele: o do vínculo
+  podia levar a conversa de volta à conta estourada. Só leitura em qualquer registro vale, também no do vínculo que nasceu sem a conversa; registro
+  ilegível que cita a conversa faz a execução falhar e se repetir, e o de outra conversa não atrapalha. Voltam só leitura, permissão, esforço, velocidade, modelo dos subagentes, plugins, Code Mode, Jev e
+  perfil do omp. Só leitura que não dá para reaplicar recusa a execução. A de só leitura volta sempre com terminal, e o modo é o que essa
+  superfície aceita: o Codex fica sem modo, e o `manual` do Antigravity vira `plan`. A que está numa conta adicional do Antigravity, que o
+  terminal não abre, dá lugar a uma conversa nova. O "Retomar" do Arquivo e o destino Sessão seguem como eram.
+- **Um acompanhamento por conversa.** O aviso que chega com o anterior ainda acompanhado (trabalhando, em triagem ou fechando) volta à fila
+  por 1 min, sem gastar tentativa nem o teto por hora. Enviado no meio, trocaria o acompanhamento, e um alerta do primeiro se perderia.
+  Vale para a chave do vínculo e para a da conversa achada na lista. A espera não é erro da tarefa: o motivo vai ao log e ao diário
+  (`scheduled_thread_busy`). O aviso adiado já passou da janela de juntar, então o seguinte não troca o conteúdo dele.
+- **Oculta.** A conversa que ainda está oculta segue oculta e fecha ao terminar em silêncio. A que foi mostrada recebe o aviso à vista, sem
+  acompanhamento. Vale a marca do registro mais recente da conversa: a reaberta pelo Arquivo tem outra chave. Falha passageira com nova
+  tentativa pela frente (`Attempt::retries_left`) a deixa oculta, e a tentativa seguinte a acompanha; a última falha e a entrega incerta a
+  mostram, se ela estiver aberta. O dono que escreve pelo app
+  numa conversa aberta pela tarefa a revela, mesmo depois de o vigia soltá-la (limite de uso, 12 h): decidem a origem e a marca.
+- **`target.session_name`** (opcional): aceita os campos do aviso como o pedido, cada valor cortado em 80 caracteres, e passa pelo
+  saneamento do nome da tarefa. Sem nada que sobre, vale o nome da tarefa.
+- **"A conversa foi criada com um aviso" era falso alarme.** Três das quatro primeiras entregas da tarefa do painel ficaram incertas e
+  apareceram na lista porque a abertura avisou que a conta padrão passava de 95% de uso e a sessão nasceu em outra. Nenhum dos `avisos`
+  da abertura fala da entrega: o pedido que não entra na fila recusa a abertura. Abertura que deu certo agora é `sent`; o texto do aviso fica
+  no log e o diário marca a ocorrência (`scheduled_opening_warning`).
+- **`keep_hidden` no `notify_owner`** (`hangar-send --avisar --kind done --keep-hidden`): manda o texto ao celular e deixa a conversa
+  oculta. Com outro `kind` é recusado (`notify_owner_keep_hidden_done_only`), porque para responder o dono precisa achar a conversa. Só vale
+  em execução acompanhada ou em conversa que uma tarefa abriu; em outra oculta, o `done` age como sem o campo. Não gasta
+  o aviso único da execução, e a triagem do fim do turno não roda depois dele; espera por resposta, falha e queda seguem revelando.
+  O aviso que chega antes de o despacho registrar a execução conta para ela, e não para a seguinte. Sem remetente ou com as preferências do
+  push ilegíveis, a chamada é recusada (`scheduled_push_unavailable`) antes de marcar qualquer coisa: o agente repete, e a triagem segue valendo.
+- **`connect_panel`** (tool e `hangar-send --tasks connect-panel`; `POST …/webhook/panel`): troca endereço e segredo e os entrega ao painel de
+  vídeos com o código de uso único que ele mostrou ao dono. O destino é constante no código, sem redirecionamento, com prazo de 10 s; a
+  resposta diz só se deu certo. O painel testa a tarefa logo depois do 200, então as credenciais novas valem antes da entrega. Sem o 200, as
+  de antes voltam, na hora ou quando o Connect responder, e o erro diz qual dos dois; se o endereço foi trocado de novo no meio, vale o mais
+  novo. O serviço guarda um endereço por tarefa: durante a entrega, o de antes não recebe, e o remetente vê erro. A trava dos endereços fica
+  solta nesse tempo, para a busca dos avisos e as outras tarefas não esperarem o painel. A segunda
+  entrega da mesma tarefa espera a primeira terminar, senão guardaria como endereço de antes o que a primeira ainda pode desfazer. O código sai do
+  cartão e da rodada do Assistente ao terminar.
+
+**Limites.** Texto digitado direto no terminal não revela a conversa: só o que passa pelo servidor conta. Abertura que o multiplexador não
+confirmou (`session_open_uncertain`) não diz a chave, então o aviso seguinte do assunto abre outra conversa. Codex, Kimi ou Antigravity que
+morre sem passar pelo fechamento também. Aviso adiado pode ser passado por um mais novo do mesmo assunto. Entrega ao painel que estoura o
+prazo pode ter chegado: ele fica com credenciais que já não valem, o teste dele falha e um código novo resolve.
+Servidor que morre durante a entrega ao painel deixa a credencial nova gravada, sem desfazer. Falha do envio ao celular depois da
+conferência local (rede, serviço de push) não volta ao agente. Conversa que ficou oculta à espera da nova tentativa segue oculta e aberta se a tarefa for
+pausada ou apagada antes dela.
+O toque na notificação pode achar a conversa já fechada, no Arquivo. As duas edições (nativo e celular) devolvem `continue_by` e
+`session_name` como vieram e não os mostram. Nada foi medido em uso real.
+
+## Pedido de tarefa agendada vira cartão na conversa (29/12/2026)
+
+O pedido de uma tarefa aparecia como mensagem do dono: o texto inteiro que instrui o agente, com as etiquetas `<aviso-…>` e a chave da chamada à
+vista. O dono aprovou o cartão com o nome da tarefa, a etapa, o título e a hora, e o texto inteiro atrás de "Ver detalhes".
+
+- **Registro.** `~/.hangar/task-cards.sqlite3` guarda o cartão, o texto de tela e só a impressão digital do texto que foi ao agente. O índice fica na memória; só a mensagem que casa lê uma linha
+  do banco, e nada relê transcript. Ficam os últimos 20.000 avisos e 5.000 pedidos sem aviso.
+- **Pedido com valor de aviso** se acha pela etiqueta sorteada do envio, na linha final do Hangar, sem prazo. O registro diz quantas palavras há antes e depois dessa linha, e a impressão digital confere o
+  trecho. Só a mensagem que é o pedido inteiro vira cartão; na que a fila juntou com outra, o trecho é trocado e o resto fica. Sem registro legível, some o que está entre as etiquetas.
+- **Pedido sem valor de aviso** ("continue" de hora em hora) se casa pelo texto, pela hora (até 12 h) e pela conversa. A primeira mensagem fica com o envio (id e hora gravados), e a mesma frase depois dela é
+  bolha. O id conta porque o Claude grava a mensagem entregue no meio do turno duas vezes, com horas diferentes. O envio guarda a sessão de destino, e a conversa é gravada antes de enviar ou, em conversa nova
+  (Codex, Pi, omp e Kimi abrem sem ela), pela primeira lista de sessões que a mostra. Sem essa ligação nenhuma mensagem fica com o envio: a de texto igual, dentro da janela, só passa pelo limpador comum.
+- **Prévia do Arquivo e busca** mostram o texto de tela sem dar o envio a mensagem nenhuma: elas leem a conversa fora de ordem, e a frase da pessoa ficaria com ele.
+- **Pedido na fila.** Antes de dar o envio a uma mensagem, o registro lê a fila durável da sessão: o que ainda espera, ou saiu depois da hora da mensagem, não é ela. Tirar ou editar a entrada apaga o registro.
+  O que a fila entregou junto com outra mensagem fica sem cartão: só o trecho do pedido vira o texto de tela, e o que a pessoa escreveu em volta fica como está. Uma soma que se atualiza de palavra em palavra acha o trecho
+  numa passada, e a impressão digital confirma. O painel e a recusa de edição reconhecem a entrada pela sessão e pelo id dela, e não só pelo texto.
+- **Hora da mensagem do Claude.** A mensagem comum continua sem `ts` para os aplicativos; o leitor leva a hora da linha em `line_ts`, que não vai ao JSON.
+- **O que sai escondido.** Valor de campo com nome de credencial (`secret_name` mais `key`, `senha`, `auth`, `sig`…), também em JSON dentro de texto, `nome=valor` (com ou sem espaço em volta do sinal), `nome: valor` e `"nome": "valor"` (com as aspas escapadas ou não), `usuario:senha@host` e onde o valor se repete, trocado antes de o corpo virar JSON;
+  por cima, o limpador comum (`secrets::scrub`), que também passa no pedido, na etapa e no título por horário. No texto de quem criou a tarefa, `chave: palavra` só some com cara de chave (número ou 16 caracteres). O valor de nome que só
+  termina em `key` (`cache_key=production`) some no lugar, sem ser procurado no resto. Referência de shell (`API_KEY=$CHAVE`) e "Bearer token" de uma frase ficam: depois de `Bearer`, só uma lista de palavras que explicam (token, auth, autenticação…). `secret_name` não mudou: ele tira o campo do pedido, e o agente precisa da chave. O número de ticket
+  em `key` (`PROJ-1234`) só é escondido no próprio campo.
+- **`/history`.** O ETag leva a marca dos envios da conversa: o cartão pode mudar a resposta sem o arquivo mudar. A primeira leitura de um envio custa um download repetido.
+- **Edição da tarefa.** Sem `card`, os dois campos ficam: versão anterior dos aplicativos não os apaga.
+
+**Limites.** Chave escrita à mão no pedido, sem nome nem formato que a denuncie, aparece. O registro é da máquina que enviou: noutra, o aviso perde o cartão e mostra os valores escondidos.
+O índice da busca não é refeito: o que entrou antes desta versão continua cru nele. O pedido por horário juntado a outra mensagem na fila fica como mensagem comum. A mensagem que chega ao aplicativo antes de o envio ter conversa sai sem cartão, e o que já foi publicado não é reenviado: o cartão aparece ao reabrir a conversa. Trocar de agente antes da primeira
+leitura tira o cartão do pedido por horário. Nada foi medido em uso real.

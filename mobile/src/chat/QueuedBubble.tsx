@@ -111,7 +111,7 @@ export const QueuedBubble = memo(function QueuedBubble({ event, working, problem
     <View>
       <View style={working && waitsInQueue(event, provider, headless) ? styles.dim : undefined}>
         <UserBubble text={event.text ?? ''} sessionName={sessionName} serverId={serverId} ts={event.ts}
-          eventId={event.id} imageCount={event.image_count ?? 0} onQuoteClick={onQuoteClick} />
+          eventId={event.id} imageCount={event.image_count ?? 0} onQuoteClick={onQuoteClick} card={event.task_card} />
       </View>
       {notes.length ? <Text style={warning ? styles.noteWarning : styles.note}>{notes.join(' · ')}</Text> : null}
       {waiting ? <ConversationWaiting id={event.id.slice('queued-'.length)} text={event.text ?? ''} sessionName={sessionName} serverId={serverId}

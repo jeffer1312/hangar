@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::Schedule;
+use crate::{CardFields, Schedule};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
@@ -11,6 +11,9 @@ pub enum Target {
         worktree: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         base: Option<String>,
+        /// O nome da conversa, com `{{campo}}` do aviso como no pedido; sem ele, o da tarefa.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_name: Option<String>,
     },
     Session {
         name: String,
@@ -52,6 +55,8 @@ pub struct TaskInput {
     pub target: Target,
     #[serde(default, skip_serializing_if = "Visibility::is_visible")]
     pub visibility: Visibility,
+    #[serde(default, skip_serializing_if = "CardFields::is_empty")]
+    pub card: CardFields,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -105,14 +110,23 @@ pub enum Status {
 pub struct Attempt {
     pub task: Task,
     pub id: String,
-    /// A base do nome da conversa nova: o nome da tarefa saneado; a abertura acrescenta `-2`… se estiver em uso.
+    /// A base do nome da conversa nova: o `session_name` ou o nome da tarefa, saneado; a abertura acrescenta `-2`… se
+    /// estiver em uso.
     pub session_name: String,
+    /// A conversa que já atende avisos como este (`continue_by`): a execução segue nela em vez de abrir outra.
+    pub linked: Option<Target>,
     /// Pedida pelo "Executar agora": não é repetida nem pulada.
     pub manual: bool,
+    /// O aviso de webhook ainda volta sozinho se esta execução falhar.
+    pub retries_left: bool,
     /// A sessão que a execução anterior deixou, antes de esta reserva gravar a dela.
     pub previous_session: Option<String>,
     /// O aviso de webhook que esta execução atende; o pedido em `task` já vai montado com ele.
     pub(crate) delivery: Option<i64>,
+    /// A chave do vínculo que o resultado grava.
+    pub(crate) thread: Option<String>,
+    /// O cartão da mensagem na conversa: quem envia o grava antes, com o texto que vai ao agente.
+    pub card: hangar_task_cards::Sent,
 }
 
 /// A edição: o campo ausente fica como está gravado.
@@ -125,6 +139,8 @@ pub struct TaskPatch {
     pub schedule: Option<Schedule>,
     pub target: Option<Target>,
     pub visibility: Option<Visibility>,
+    /// Troca os dois campos de uma vez; `{}` os tira.
+    pub card: Option<CardFields>,
 }
 impl TaskPatch {
     pub fn apply(self, base: TaskInput) -> TaskInput {
@@ -135,6 +151,7 @@ impl TaskPatch {
             schedule: self.schedule.unwrap_or(base.schedule),
             target: self.target.unwrap_or(base.target),
             visibility: self.visibility.unwrap_or(base.visibility),
+            card: self.card.unwrap_or(base.card),
         }
     }
 }
@@ -146,6 +163,8 @@ pub struct Outcome {
     pub session: Option<String>,
     /// A tarefa nunca mais pode rodar (o convidado dono foi removido): sai desligada, sem nova tentativa.
     pub disable: bool,
+    /// A conversa que recebeu o pedido, para o próximo aviso do mesmo assunto segui-la.
+    pub conversation: Option<Target>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -190,6 +190,13 @@ async fn a_download_that_fails_ends_in_failed_with_its_code() {
     let read = connect_state(&machine).await;
     assert_eq!(read["stage"], json!({"step": "failed", "code": "connect_download_failed", "at": "downloading_caddy"}), "{read}");
     assert_eq!(machine.supervisor.reached(), Some(ConnectStep::DownloadingCaddy));
+    assert!(read["error"].is_string(), "{read}");
+
+    let (status, body) = retry(&machine).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["stage"], json!({"step": "downloading_caddy"}), "{body}");
+    assert_eq!(body["error"], Value::Null, "a resposta não leva o erro da tentativa anterior");
+    machine.supervisor.stop().await;
 }
 
 #[tokio::test]

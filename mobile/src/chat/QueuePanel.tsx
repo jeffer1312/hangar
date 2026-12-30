@@ -25,16 +25,18 @@ type MenuId = 'up' | 'down' | 'steer' | 'edit' | 'remove';
 interface MenuAction { id: MenuId; title: string; disabled: boolean; destructive?: boolean }
 
 // A linha em edição já está no composer: reabrir, orientar ou apagar por ela jogaria fora o que foi digitado.
-function menuActions({ index, count, busy, editing = false }: {
-  index: number; count: number; busy: boolean; editing?: boolean;
+// O pedido de tarefa com texto escondido não se edita: o servidor recusa.
+function menuActions({ index, count, busy, editing = false, taskRequest = false }: {
+  index: number; count: number; busy: boolean; editing?: boolean; taskRequest?: boolean;
 }): MenuAction[] {
-  return [
+  const actions: MenuAction[] = [
     { id: 'up', title: m.queue_panel_move_up(), disabled: busy || index === 0 },
     { id: 'down', title: m.queue_panel_move_down(), disabled: busy || index === count - 1 },
     { id: 'steer', title: m.codex_orientar(), disabled: busy || editing },
     { id: 'edit', title: m.atalhos_editar(), disabled: busy || editing },
     { id: 'remove', title: m.comum_apagar(), disabled: busy || editing, destructive: true },
   ];
+  return taskRequest ? actions.filter((action) => action.id !== 'edit') : actions;
 }
 
 // O iOS já vibra ao abrir o menu de contexto; o PopupMenu do Android não.
@@ -176,7 +178,7 @@ export function QueuePanel({ panel, editingId, busy, onEdit, onCancelEdit, onSte
           {panel.entries.map((entry, index) => {
             const editing = editingId === entry.id;
             const { label, images } = rowLabel(entry.text);
-            const actions = menuActions({ index, count: panel.entries.length, busy, editing }).filter((a) => a.id !== 'steer' || canSteer);
+            const actions = menuActions({ index, count: panel.entries.length, busy, editing, taskRequest: entry.taskRequest }).filter((a) => a.id !== 'steer' || canSteer);
             const enabled = actions.filter((a) => !a.disabled);
             const openIOS = () => {
               void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});

@@ -14,6 +14,7 @@ describe('queuePanel', () => {
   it('lê o evento do servidor e recusa forma torta', () => {
     expect(parseQueuePanel({ entries: [{ id: 'a', text: 'x', ts: 2 }], actions: true }))
       .toEqual({ actions: true, steer: true, entries: [{ id: 'a', text: 'x', ts: 2 }] });
+    expect(parseQueuePanel({ entries: [{ id: 'a', text: 'x', ts: 2, task_request: true }], actions: true })?.entries[0].taskRequest).toBe(true);
     expect(parseQueuePanel({ entries: 'x' })).toBeNull();
     expect(parseQueuePanel({ entries: [{ id: 1 }], actions: true })).toEqual({ actions: true, steer: true, entries: [] });
     // Agente fora do ar: tirar, editar e mover seguem; orientar não.

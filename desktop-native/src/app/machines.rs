@@ -7,6 +7,7 @@ mod pair;
 pub(super) mod telemetry_notice;
 
 use super::*;
+use super::account_machines::Standing;
 use std::{collections::HashMap, rc::Rc};
 use super::device::Remote;
 use crate::update::confirm::Launch;
@@ -291,6 +292,21 @@ fn parse_peers(value: &Value) -> Option<Vec<Peer>> {
         enabled: p.get("enabled").and_then(Value::as_bool).unwrap_or(true),
         route: match p.get("route").and_then(Value::as_str) { Some("saved") => Some(RouteKind::Saved), Some("connect") => Some(RouteKind::Connect), _ => None } }))
         .collect()
+}
+
+/// O id e o endereço do registro ligado que mora em `host`.
+pub(super) fn peer_at(list: &Value, host: &str) -> Option<(String, String)> {
+    parse_peers(list)?.into_iter().find(|p| p.enabled && crate::voice::host_of(&p.url).is_some_and(|at| at.eq_ignore_ascii_case(host))).map(|p| (p.id, p.url))
+}
+
+/// O token que o servidor guarda para os recados de uma máquina, já testado nela.
+pub(super) async fn server_key(api: &Api, peer_id: &str, url: &str) -> Result<String, String> {
+    let reason = |error: Failure| if error.status == Some(401) { tr("machines_short_token_refused") } else { Hangar::fetch_failure(&error) };
+    let value = api.server_read(&["peers", peer_id, "token"], &[], 15).await.map_err(reason)?;
+    let token = value.get("token").and_then(Value::as_str).filter(|t| !t.is_empty()).ok_or_else(|| tr("invalid_response"))?.to_owned();
+    let there = Api::new(url, &token).map_err(reason)?;
+    there.server_read(&["peers", "identificador"], &[], 15).await.map_err(reason)?;
+    Ok(token)
 }
 
 /// A ida (este servidor → ela), medida pelo servidor em `/api/peers/check`.
@@ -909,6 +925,9 @@ impl Hangar {
         self.machine_lines().into_iter().find(|l| l.this).map(|l| l.entries.into_iter().map(|e| e.id).collect()).unwrap_or_default()
     }
 
+    /// O identificador que a entrada respondeu à página Máquinas.
+    pub(super) fn known_id(&self, entry_id: &str) -> Option<&str> { self.machines.ids.get(entry_id)?.as_deref() }
+
     fn line_of_peer(&self, id: &str) -> Option<Line> {
         self.machine_lines().into_iter().find(|l| l.peer.as_ref().is_some_and(|p| p.id == id))
     }
@@ -958,17 +977,26 @@ impl Hangar {
         (m.adopting, m.adopt_error) = (Some(peer_id.clone()), None);
         let (seq, done) = (m.adopt_seq, self.machines_send_later());
         self.runtime.spawn(async move {
-            let reason = |error: Failure| if error.status == Some(401) { tr("machines_short_token_refused") } else { Hangar::fetch_failure(&error) };
-            let result = async {
-                let value = api.server_read(&["peers", &peer_id, "token"], &[], 15).await.map_err(reason)?;
-                let token = value.get("token").and_then(Value::as_str).filter(|t| !t.is_empty()).ok_or_else(|| tr("invalid_response"))?.to_owned();
-                let there = Api::new(&url, &token).map_err(reason)?;
-                there.server_read(&["peers", "identificador"], &[], 15).await.map_err(reason)?;
-                Ok(token)
-            }.await;
+            let result = server_key(&api, &peer_id, &url).await;
             done(MachinesReply::TokenAdopted(seq, peer_id, url, result)).await
         });
         cx.notify();
+    }
+
+    /// A máquina de `url` entrou neste aparelho, salva por `address`: a linha casa com o registro sem esperar outra leitura, e a
+    /// volta passa a ser medida. A medição em voo saiu sem o token. `peer_id`: o registro, quando já se sabe qual é.
+    pub(super) fn machine_entered(&mut self, peer_id: Option<String>, url: &str, address: &str, cx: &mut Context<Self>) {
+        // A que já tinha este endereço mantém o id dela na lista.
+        let Some(entry_id) = self.server_entry(&servers::norm(address)).map(|s| s.id.clone()) else { return };
+        let m = &mut self.machines;
+        let listed = || m.peers.ok().and_then(|list| list.iter().find(|p| host_key(&p.url) == host_key(url))).map(|p| p.id.clone());
+        let Some(peer_id) = peer_id.or_else(listed) else { return };
+        m.ids.insert(entry_id.clone(), Some(peer_id.clone()));
+        m.reasons.insert(entry_id, Reason::Empty);
+        m.checks.remove(&peer_id);
+        if m.adopt_error.as_ref().is_some_and(|(id, _)| *id == peer_id) { m.adopt_error = None; }
+        // Fechada, a página mede tudo de novo ao abrir.
+        if self.settings == Some(Page::Servers) { self.check_peer(&peer_id, cx); }
     }
 
     fn load_peers(&mut self, cx: &mut Context<Self>) {
@@ -1682,14 +1710,8 @@ impl Hangar {
                 match result {
                     Ok(token) => {
                         self.readded.insert(servers::norm(&url));
-                        self.merge_servers(vec![ServerEntry { id: servers::new_id(), label: peer_id.clone(), address: url.clone(), token, disabled: false, invite: false, lan: None, ephemeral: false, ..Default::default() }], cx);
-                        // O nome já foi conferido no teste: a linha casa com o registro sem esperar outra leitura.
-                        if let Some(entry) = self.servers.iter().find(|s| servers::norm(&s.address) == servers::norm(&url)) {
-                            self.machines.ids.insert(entry.id.clone(), Some(peer_id.clone()));
-                            self.machines.reasons.insert(entry.id.clone(), Reason::Empty);
-                        }
-                        // Com o token aqui a volta passa a ser medida.
-                        self.check_peer(&peer_id, cx);
+                        self.merge_servers(vec![ServerEntry { id: servers::new_id(), label: peer_id.clone(), address: url.clone(), token, ..Default::default() }], cx);
+                        self.machine_entered(Some(peer_id), &url, &url, cx);
                     }
                     Err(error) => self.machines.adopt_error = Some((peer_id, error)),
                 }
@@ -2044,20 +2066,31 @@ impl Hangar {
         div().flex().flex_col().child(list).children(silent_block)
     }
 
+    /// A máquina responde ao servidor e falta neste aparelho: o que a entrada sozinha pela conta está fazendo com ela.
+    fn line_ahead(&self, line: &Line, row: Row) -> Option<Standing> {
+        line.peer.as_ref().filter(|_| row == Row::NoToken).and_then(|p| self.entry_ahead(&p.url))
+    }
+
     /// Uma linha da lista: abre o detalhe. Recolhida ("não respondem"), ganha o Remover ao lado, como no web.
     fn peer_row(&self, line: &Line, row: Row, silent: bool, selected: bool, cx: &mut Context<Self>) -> Div {
+        let ahead = self.line_ahead(line, row);
         let (light, color, phrase) = match row {
             Row::Shown => (Light::Ok, theme::success(), tr("machines_row_shown")),
             Row::Testing => (Light::Test, theme::muted(), tr("machines_testing")),
             Row::TokenRefused => (Light::No, theme::danger_text(), tr("machines_row_token_refused")),
-            Row::NoToken => (Light::Ok, theme::warning_text(), tr("machines_peer_no_token")),
+            Row::NoToken => match ahead {
+                Some(Standing::Adding) => (Light::Test, theme::muted(), tr("machines_peer_entering")),
+                Some(Standing::Waiting) => (Light::Ok, theme::warning_text(), tr_shared("connect_row_waiting", &[])),
+                Some(Standing::Failed(_)) => (Light::Ok, theme::warning_text(), tr("machines_peer_not_entered")),
+                _ => (Light::Ok, theme::warning_text(), tr("machines_peer_no_token")),
+            },
             Row::Off => (Light::Neutral, theme::muted(), tr("machines_peer_off")),
             Row::OffHere => (Light::Neutral, theme::muted(), tr("machines_row_off_here")),
             Row::Silent => (Light::Neutral, theme::muted(),
                 tr(if line.entry.is_some() { "machines_row_silent" } else { "machines_peer_silent" })),
         };
         // Sem token aqui a máquina responde, mas o farol é o aviso: a bolinha leva a cor da frase.
-        let dot = if row == Row::NoToken { (theme::warning(), true) } else { light.dot() };
+        let dot = if row == Row::NoToken && light != Light::Test { (theme::warning(), true) } else { light.dot() };
         let id = line.open_key().to_owned();
         let (name, label) = (line.name.clone(), line.name.clone());
         let chip = line.ident.clone().filter(|ident| *ident != name);
@@ -2147,11 +2180,20 @@ impl Hangar {
         let scope = || chip(tr("server_scope"), theme::muted(), theme::inset());
         let peer_id = line.peer.as_ref().map(|p| p.id.clone());
         let adopting = peer_id.is_some() && m.adopting == peer_id;
-        let adopt_error = m.adopt_error.as_ref().filter(|(id, _)| Some(id) == peer_id.as_ref()).map(|(_, e)| e.clone()).filter(|_| !adopting);
+        let ahead = self.line_ahead(&line, row).filter(|_| !adopting);
+        let entering = ahead == Some(Standing::Adding);
+        // O pedido em curso já espera a liberação na outra máquina: usar o token agora o atropelaria.
+        let approving = ahead == Some(Standing::Waiting) && line.peer.as_ref().is_some_and(|p| self.entry_awaits_approval(&p.url));
+        let joining = adopting || entering || approving;
+        let adopt_error = if joining { None } else {
+            m.adopt_error.as_ref().filter(|(id, _)| Some(id) == peer_id.as_ref()).map(|(_, e)| e.clone())
+                .or_else(|| match ahead { Some(Standing::Failed(why)) => Some(tr("machines_peer_not_entered_why").replace("{motivo}", &why)), _ => None })
+        };
 
         // Neste aparelho: desligar só esconde (a entrada e o token ficam); ligar sem entrada usa o token que o servidor guarda.
         let saved = line.entry.is_some();
-        let legend = if adopting { tr("machines_testing") } else if !saved { tr("machines_peer_no_token_here") } else {
+        let legend = if adopting { tr("machines_testing") } else if entering { tr("machines_peer_entering") }
+            else if approving { tr_shared("connect_row_waiting", &[]) } else if !saved { tr("machines_peer_no_token_here") } else {
             tr(match row {
                 Row::Shown => "machines_row_shown", Row::Testing => "machines_testing", Row::Silent => "machines_row_silent",
                 Row::TokenRefused => "machines_row_token_refused", Row::NoToken => "machines_peer_no_token_here",
@@ -2160,8 +2202,8 @@ impl Hangar {
         };
         let entry_ids = line.entries.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
         let adopt_id = peer_id.clone();
-        let follow = Switch::new("machines-peer-follow-switch").checked(line.entries.iter().any(|s| !s.disabled) || adopting)
-            .disabled(adopting || (!saved && adopt_id.is_none()))
+        let follow = Switch::new("machines-peer-follow-switch").checked(line.entries.iter().any(|s| !s.disabled) || joining)
+            .disabled(joining || (!saved && adopt_id.is_none()))
             .accessibility_label(format!("{}. {legend}", tr("machines_peer_show_sessions")))
             .on_click(cx.listener(move |this, on: &bool, _, cx| {
                 if !entry_ids.is_empty() {
@@ -2211,6 +2253,7 @@ impl Hangar {
             .when_some(blocked, |el, why| el.tooltip(move |window, cx| Tooltip::new(why.clone()).build(window, cx)));
         let tone = match card {
             Card::Testing | Card::Off => theme::border(),
+            Card::MissingToken if entering || approving => theme::border(),
             Card::Ok => theme::success(),
             Card::OneWay | Card::MissingToken | Card::NoTheirId | Card::NoOwnId | Card::NoRegistration | Card::Paused => theme::warning(),
             _ => theme::danger(),
@@ -2227,6 +2270,9 @@ impl Hangar {
             .map(|el| match card {
                 Card::Testing => el.child(phrase(format!("◌ {}", tr("machines_peer_testing_both")))),
                 Card::Ok => el.child(phrase(format!("✓ {}", tr("machines_peer_ok")))),
+                Card::MissingToken if entering => el.child(phrase(fill("machines_peer_entering_title"))).child(muted(tr("machines_peer_entering_p"))),
+                Card::MissingToken if approving => el.child(phrase(tr_shared("connect_row_waiting", &[])))
+                    .child(muted(tr("connect_computer_approve_there").replace("{name}", &name))),
                 Card::MissingToken => el.child(phrase(fill("machines_peer_missing_token"))).child(muted(fill("machines_peer_missing_token_p")))
                     .when(!saved, |el| el.child(div().flex().child(Button::new("machines-peer-use-token").primary().small()
                         .label(if adopting { tr("machines_testing") } else { fill("machines_peer_use_token") }).loading(adopting).disabled(adopting)

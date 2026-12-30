@@ -355,7 +355,8 @@ const VOICE_NEEDS_TARGET: &str = "quem chama (a voz ou o Assistente) não é uma
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ScheduledTasks { action: String, #[serde(default)] id: Option<String>, #[serde(default)] revision: Option<u64>,
-    #[serde(default)] task: Option<Map<String, Value>>, #[serde(default)] request_id: Option<String>, #[serde(default)] repo: Option<String> }
+    #[serde(default)] task: Option<Map<String, Value>>, #[serde(default)] request_id: Option<String>, #[serde(default)] repo: Option<String>,
+    #[serde(default)] code: Option<String> }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -366,6 +367,17 @@ struct NotifyOwner {
     kind: Option<String>,
     #[serde(default)]
     replies: Vec<String>,
+    #[serde(default)]
+    keep_hidden: bool,
+}
+
+/// Só o que veio: o servidor recusa campo que não conhece.
+fn notify_owner_body(a: NotifyOwner) -> Value {
+    let mut body = json!({});
+    for (key, value) in [("reason", a.reason), ("kind", a.kind)] { if let Some(value) = value { body[key] = json!(value); } }
+    if !a.replies.is_empty() { body["replies"] = json!(a.replies); }
+    if a.keep_hidden { body["keep_hidden"] = json!(true); }
+    body
 }
 
 #[derive(Deserialize)]
@@ -497,7 +509,11 @@ fn scheduled_request(a: ScheduledTasks, me: &str, voice: bool) -> Result<(Method
             let repo = a.repo.as_deref().filter(|repo| !repo.is_empty()).ok_or("scheduled_tasks connect_github: informe `repo` como dono/nome")?;
             (Method::POST, format!("{ROOT}/{}/webhook/github", id()?), Some(json!({"repo": repo})))
         }
-        other => return Err(format!("scheduled_tasks: ação desconhecida `{other}` (list, create, update, enable, disable, delete, run, deliveries, connect_github)")),
+        "connect_panel" => {
+            let code = a.code.as_deref().filter(|code| !code.is_empty()).ok_or("scheduled_tasks connect_panel: informe em `code` o código que o painel mostrou")?;
+            (Method::POST, format!("{ROOT}/{}/webhook/panel", id()?), Some(json!({"code": code})))
+        }
+        other => return Err(format!("scheduled_tasks: ação desconhecida `{other}` (list, create, update, enable, disable, delete, run, deliveries, connect_github, connect_panel)")),
     })
 }
 
@@ -1879,10 +1895,7 @@ impl Tools {
             return Err("notify_owner só pode ser chamado de dentro de uma sessão".into());
         }
         let path = format!("/api/sessions/{}/notify-owner", segment(&me));
-        let mut body = json!({});
-        for (key, value) in [("reason", a.reason), ("kind", a.kind)] { if let Some(value) = value { body[key] = json!(value); } }
-        if !a.replies.is_empty() { body["replies"] = json!(a.replies); }
-        self.ok_from(Some(&me), Method::POST, &path, Some(body)).await.map(dict)
+        self.ok_from(Some(&me), Method::POST, &path, Some(notify_owner_body(a))).await.map(dict)
     }
 
     /// Temas do app nativo pelas rotas do dono; `server` leva a outra máquina do `peers.json`, onde o app de lá aplica.
@@ -3435,6 +3448,16 @@ mod tests {
     }
 
     #[test]
+    fn notify_owner_sends_only_what_was_asked() {
+        let body = |raw: Value| notify_owner_body(serde_json::from_value(raw).unwrap());
+        assert_eq!(body(json!({"kind": "done", "reason": "Pronto", "keep_hidden": true})), json!({"kind": "done", "reason": "Pronto", "keep_hidden": true}));
+        assert_eq!(body(json!({"kind": "done", "reason": "Pronto"})), json!({"kind": "done", "reason": "Pronto"}));
+        let catalog: Value = serde_json::from_str(include_str!("catalog.json")).unwrap();
+        let tool = catalog.as_array().unwrap().iter().find(|t| t["name"] == "notify_owner").unwrap();
+        assert!(tool["inputSchema"]["properties"]["keep_hidden"].is_object());
+    }
+
+    #[test]
     fn scheduled_tasks_maps_each_action_to_its_route() {
         let call = |raw: Value, voice: bool| scheduled_request(serde_json::from_value(raw).unwrap(), "pai", voice)
             .map(|(method, path, body)| (method.to_string(), path, body));
@@ -3457,8 +3480,10 @@ mod tests {
         assert_eq!(call(json!({"action": "deliveries", "id": "t"}), false).unwrap(), ("GET".into(), "/api/scheduled-tasks/t/webhook/deliveries".into(), None));
         assert_eq!(call(json!({"action": "connect_github", "id": "t", "repo": "dono/repo"}), false).unwrap(),
             ("POST".into(), "/api/scheduled-tasks/t/webhook/github".into(), Some(json!({"repo": "dono/repo"}))));
+        assert_eq!(call(json!({"action": "connect_panel", "id": "t", "code": "codigo-1"}), false).unwrap(),
+            ("POST".into(), "/api/scheduled-tasks/t/webhook/panel".into(), Some(json!({"code": "codigo-1"}))));
         for missing in [json!({"action": "delete", "id": "t"}), json!({"action": "run"}), json!({"action": "update", "id": "t", "revision": 1}),
-            json!({"action": "connect_github", "id": "t"}), json!({"action": "apagar"})] {
+            json!({"action": "connect_github", "id": "t"}), json!({"action": "connect_panel", "id": "t"}), json!({"action": "apagar"})] {
             assert!(call(missing.clone(), false).is_err(), "{missing}");
         }
     }

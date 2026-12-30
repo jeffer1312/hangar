@@ -16,8 +16,9 @@ fn new_conversation(schedule: Schedule) -> TaskInput {
         prompt: "Revise o projeto.".into(),
         enabled: true,
         schedule,
-        target: Target::New { launch: serde_json::json!({"cwd":"/project"}), worktree: false, base: None },
+        target: Target::New { launch: serde_json::json!({"cwd":"/project"}), worktree: false, base: None, session_name: None },
         visibility: Visibility::Visible,
+        card: Default::default(),
     }
 }
 
@@ -66,6 +67,7 @@ impl Host for ScriptedHost {
                 error: (status != Status::Sent).then(|| "A abertura foi recusada.".into()),
                 session: (status != Status::Failed).then_some(attempt.session_name),
                 disable: false,
+                conversation: None,
             }
         })
     }
@@ -266,7 +268,7 @@ impl Host for PanickingHost {
     fn dispatch(&self, attempt: Attempt) -> HostFuture<'_, Outcome> {
         Box::pin(async move {
             assert!(attempt.id.is_empty(), "host interrompido");
-            Outcome { status: Status::Sent, error: None, session: None, disable: false }
+            Outcome { status: Status::Sent, error: None, session: None, disable: false, conversation: None }
         })
     }
     fn is_open(&self, _name: &str) -> HostFuture<'_, Result<bool, Error>> {

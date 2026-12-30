@@ -1,4 +1,4 @@
-import { KeyRound, Mail, Smartphone } from "lucide-react";
+import { KeyRound, Mail, Minus, Plus, Smartphone } from "lucide-react";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { useState, type ReactNode } from "react";
 import { Block, BlockSkeleton, Empty, ErrorBox, Mono, Parts, Section, useQ } from "@/components/kit";
@@ -6,8 +6,8 @@ import { Figures } from "@/components/figures";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { HttpError, useConnect } from "@/lib/api";
-import { accountGroup, action, connectView, eventDay, eventMethod, joined, lastUse, METHOD, methods, nameLabel, outcome, runs, since, sortAccounts, stamp, type FailureGroup, type Method, type Sort } from "@/lib/connect";
+import { HttpError, useConnect, useLastLimit, useMachineLimit } from "@/lib/api";
+import { accountGroup, action, connectView, eventDay, eventMethod, joined, lastUse, machineUse, METHOD, methods, nameLabel, outcome, runs, since, sortAccounts, stamp, type FailureGroup, type Method, type Sort } from "@/lib/connect";
 import { clock, fmt, quantity } from "@/lib/format";
 import { section } from "@/lib/sections";
 import type { ConnectAccount, ConnectEvent } from "@/lib/types";
@@ -22,6 +22,7 @@ const ERRORS: Record<string, string> = {
   connect_off: "O painel não tem o endereço e a chave do Connect (CONNECT_ADMIN_URL e CONNECT_ADMIN_KEY).",
   connect_key: "O Connect recusou a chave do painel ou está sem HC_ADMIN_KEY.",
   connect_unreachable: "O serviço do Connect não respondeu.",
+  connect_missing: "Esta conta não existe mais no Connect.",
 };
 
 function Outcome({ value, kind }: { value: string; kind: string }) {
@@ -137,9 +138,46 @@ function PieceList({ title, empty, items }: { title: string; empty: string; item
 
 const Waiting = () => <span className="shrink-0 rounded-full bg-warn/15 px-2 py-0.5 text-[12.5px] text-warn">esperando liberação</span>;
 
+const DEFAULT_LIMIT = 3;
+const STEP = "grid h-full w-11 place-items-center text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40 sm:w-9";
+
+function MachineLimit({ a, limit }: { a: ConnectAccount; limit: number | null }) {
+  const last = useLastLimit(a);
+  const { save, forget } = useMachineLimit(a.name);
+  const [draft, setDraft] = useState<number | null>();
+  // Reaberta depois de uma falha, a conta volta com o valor que não foi salvo.
+  const pick = draft === undefined ? last.unsaved : draft;
+  const value = pick === undefined ? limit : pick, dirty = value !== limit, used = a.machines.length;
+  const change = (v: number | null) => { forget(); setDraft(v === limit ? undefined : v); };
+  const failed = !!last.error && dirty, saved = save.isSuccess && !dirty;
+  const code = last.error instanceof HttpError ? last.error.code ?? "" : "";
+  return (
+    <div role="group" aria-label={"Limite de máquinas de " + a.name} className="flex flex-wrap items-center gap-x-4 gap-y-2.5 rounded-lg border border-border-strong bg-background px-3.5 py-3">
+      <div className="min-w-0 flex-[1_1_220px]">
+        <b className="block text-[14px] font-medium">Limite de máquinas</b>
+        <span role="status" className={cn("block text-[12.5px]", failed ? "text-destructive" : saved ? "text-ok" : "text-muted-foreground")}>
+          {failed ? ERRORS[code] ?? "Não foi possível salvar." : saved ? "Salvo."
+            : value === null ? "Pode ligar quantas quiser." : value < used ? "Nenhuma máquina cai, só não entra outra." : "Celular não conta."}
+        </span>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="flex h-11 items-center overflow-hidden rounded-lg border border-input sm:h-9">
+          <button type="button" aria-label="Diminuir o limite" className={STEP} disabled={last.pending || value === null || value <= 1} onClick={() => value !== null && change(value - 1)}><Minus className="size-4" /></button>
+          <span aria-live="polite" className="min-w-8 text-center text-[15px] font-semibold tabular">{value ?? "—"}</span>
+          <button type="button" aria-label="Aumentar o limite" className={STEP} disabled={last.pending || value === null} onClick={() => value !== null && change(value + 1)}><Plus className="size-4" /></button>
+        </div>
+        <Button variant="outline" aria-pressed={value === null} disabled={last.pending} onClick={() => change(value === null ? limit ?? Math.max(DEFAULT_LIMIT, used) : null)}
+          className={cn("h-11 px-3 text-[13.5px] sm:h-9", value === null && "border-primary! bg-primary/20!")}>Sem limite</Button>
+        {dirty ? <Button disabled={last.pending} onClick={() => save.mutate(value, { onSuccess: () => setDraft(undefined) })} className="h-11 px-3.5 text-[13.5px] sm:h-9">{last.pending ? "Salvando…" : "Salvar"}</Button> : null}
+      </div>
+    </div>
+  );
+}
+
 function Pieces({ a, now }: { a: ConnectAccount; now: number }) {
   return (
-    <div className="space-y-2 pb-4 pl-[42px]">
+    <div className="space-y-2 pb-4 md:pl-[42px]">
+      {a.machine_limit === undefined ? null : <MachineLimit a={a} limit={a.machine_limit} />}
       <PieceList title="Máquinas" empty="Nenhuma máquina ligada." items={a.machines.map(m => ({
         key: m.name, linked: stamp(m.created_at, now), seen: m.online ? "agora" : m.last_seen ? since(m.last_seen) : "nunca conectou", city: m.city,
         name: <><Dot on={m.online} /><Mono>{m.name}</Mono>{m.status === "pending" ? <Waiting /> : null}</>,
@@ -157,7 +195,8 @@ const ROW = "md:grid md:grid-cols-[minmax(0,1.5fr)_minmax(0,1.15fr)_minmax(0,1.4
 
 function Account({ a, now, open, onToggle }: { a: ConnectAccount; now: number; open: boolean; onToggle: () => void }) {
   const [date, elapsed] = joined(a.created_at, now), use = lastUse(a), used = use ? since(use) : null, ways = methods(a);
-  const online = a.machines.filter(m => m.online).length, id = "conta-" + a.name;
+  const online = a.machines.filter(m => m.online).length, id = "conta-" + a.name, fleet = machineUse(a);
+  const unsaved = useLastLimit(a).unsaved !== undefined && !open;
   return (
     <div className={cn("transition-colors", open && "bg-primary/[0.07]")}>
       <button type="button" aria-expanded={open} aria-controls={open ? id : undefined} onClick={onToggle}
@@ -168,12 +207,18 @@ function Account({ a, now, open, onToggle }: { a: ConnectAccount; now: number; o
             <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"><Mono className={cn("min-w-0", !a.active && "text-muted-foreground")}>{a.name}</Mono>
               {a.active ? null : <span className="shrink-0 rounded-full bg-secondary px-2 py-0.5 text-[12.5px] text-muted-foreground">Desativada</span>}</span>
             <span className="block text-[12.5px] text-muted-foreground md:hidden">entrou <b className="font-medium text-foreground">{date}</b></span>
+            <span className={cn("block text-[12.5px] tabular md:hidden", fleet.full ? "text-warn" : "text-muted-foreground")}>máquinas: {fleet.text}</span>
+            {unsaved ? <span className="block text-[12.5px] text-destructive md:hidden">limite não salvo</span> : null}
           </span>
         </span>
         <span className="hidden tabular md:block"><b className="block font-medium leading-tight">{date}</b><span className="text-[12.5px] text-muted-foreground">{elapsed}</span></span>
         <span className="hidden flex-wrap gap-1.5 md:flex">{ways.length ? ways.map(w => <MethodChip key={w} of={w} />) : <span className="text-faint">—</span>}</span>
         <span className={cn("hidden text-[13.5px] md:block", !used && "text-faint")}><span className="sr-only">último uso </span>{used ?? "sem registro"}</span>
-        <span className="hidden items-center gap-2 text-[13.5px] text-muted-foreground tabular md:flex">{a.machines.length ? <><Dot on={online > 0} />{online} de {a.machines.length}<span className="sr-only"> máquinas online</span></> : "nenhuma"}</span>
+        <span className="hidden text-[13.5px] tabular md:block">
+          <span className={cn("block leading-tight", fleet.full ? "font-medium text-warn" : "text-foreground")}><span className="sr-only">máquinas: </span>{fleet.text}</span>
+          <span className="flex items-center gap-1.5 text-[12.5px] text-muted-foreground"><Dot on={online > 0} />{online} online</span>
+          {unsaved ? <span className="block text-[12.5px] text-destructive">limite não salvo</span> : null}
+        </span>
         <span className="hidden text-[13.5px] text-muted-foreground tabular md:block">{a.devices.length}<span className="sr-only">{a.devices.length === 1 ? " aparelho" : " aparelhos"}</span></span>
         <span className="shrink-0 text-right md:hidden">
           <span className="flex justify-end gap-1">{ways.map((w, i) => <MethodChip key={w} of={w} bare={i > 0} />)}</span>
@@ -207,7 +252,7 @@ const inside = (a: ConnectAccount) => [...a.machines.map(m => m.name), ...a.devi
 
 function Accounts({ accounts }: { accounts: ConnectAccount[] }) {
   return (
-    <Block flush title="Contas" explain="Quando a conta foi criada, como a pessoa entra e a última vez que ela entrou ou abriu o app. E-mail aparece quando ela entrou com o código nos últimos 30 dias ou quando é a única forma de entrar. Máquina online é a que falou com o Connect no último minuto e meio. Aparelho revogado não aparece. Cidade aproximada pelo endereço de rede, com dados da DB-IP."
+    <Block flush title="Contas" explain="Quando a conta foi criada, como a pessoa entra e a última vez que ela entrou ou abriu o app. E-mail aparece quando ela entrou com o código nos últimos 30 dias ou quando é a única forma de entrar. Em máquinas, quantas a conta tem e o limite dela, que muda ao abrir a conta; celular não conta. Online é a que falou com o Connect no último minuto e meio. Aparelho revogado não aparece. Cidade aproximada pelo endereço de rede, com dados da DB-IP."
       items={accounts} text={a => [a.name, ...methods(a).map(m => METHOD[m]), inside(a)].join(" ")}>
       {found => <AccountList found={found} />}
     </Block>
@@ -236,7 +281,7 @@ function AccountList({ found }: { found: ConnectAccount[] }) {
       </div>
       <div className={cn("hidden border-y bg-deep/40 px-5 py-2 text-[12.5px] text-faint", ROW)}>
         <span className={cn(sort === "name" && "font-medium text-foreground")}>Conta</span><span className={cn(sort === "joined" && "font-medium text-foreground")}>Entrou em</span><span>Como entra</span>
-        <span className={cn(sort === "used" && "font-medium text-foreground")}>Último uso</span><span>Máquinas online</span><span>Aparelhos</span>
+        <span className={cn(sort === "used" && "font-medium text-foreground")}>Último uso</span><span>Máquinas</span><span>Aparelhos</span>
       </div>
       {rows.length ? (
         <MotionConfig reducedMotion="user">

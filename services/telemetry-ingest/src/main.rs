@@ -276,6 +276,9 @@ mod tests {
         assert_eq!(call(app_with_panel(offline()), "GET", "/panel/data", None, None).await.0, StatusCode::UNAUTHORIZED);
         assert_eq!(call(app_with_panel(offline()), "GET", "/panel/events", None, None).await.0, StatusCode::UNAUTHORIZED);
         assert_eq!(call(app_with_panel(offline()), "GET", "/panel/connect", None, None).await.0, StatusCode::UNAUTHORIZED);
+        for body in [json!({"machine_limit": 5}), json!({})] {
+            assert_eq!(call(app_with_panel(offline()), "PUT", "/panel/connect/accounts/ana/machine-limit", None, Some(body)).await.0, StatusCode::UNAUTHORIZED);
+        }
         assert_eq!(call(app_with_panel(offline()), "POST", "/panel/api/invites", None, None).await.0, StatusCode::UNAUTHORIZED);
         assert_eq!(call(app_with_panel(offline()), "GET", "/panel/trail?machine=x&day=y", None, None).await.0, StatusCode::UNAUTHORIZED);
         // Consulta que nem desserializa também é 401 sem sessão.
@@ -385,6 +388,9 @@ mod tests {
         assert!(me.contains(&guest), "{me}");
         let (status, _, body) = call(app(), "GET", "/panel/connect", Some(&session_of(&headers)), None).await;
         assert_eq!((status, body.contains("connect_forbidden")), (StatusCode::FORBIDDEN, true), "convidado não vê o Connect");
+        let raise = Some(json!({"machine_limit": 5}));
+        let (status, _, body) = call(app(), "PUT", "/panel/connect/accounts/ana/machine-limit", Some(&session_of(&headers)), raise).await;
+        assert_eq!((status, body.contains("connect_forbidden")), (StatusCode::FORBIDDEN, true), "nem muda limite");
         let again = json!({"invite": invite, "email": format!("outro-{}@example.test", fresh_id()), "password": "senha-do-convidado"});
         assert_eq!(call(app(), "POST", "/panel/api/join", None, Some(again)).await.0, StatusCode::BAD_REQUEST, "convite é de uso único");
 

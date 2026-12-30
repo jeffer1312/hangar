@@ -1344,9 +1344,10 @@ fn merge_queue(path: &Path, p: &mut Parsed) -> io::Result<()> {
 
 /// O painel da fila: as entradas que esperam a vez no Hangar, na ordem da fila. A regra de esperar é a da fila
 /// (`row_waits`); o recorte de conversa é o do `/history` (texto vazio fora, de antes da conversa atual fora).
-/// `start_ts` é o `transcript_start_ts` da conversa.
-pub fn queue_panel_entries(queue: &Path, start_ts: f64) -> io::Result<QueuePanel> {
-    let rows = load_queue(queue)?;
+/// `start_ts` é o `transcript_start_ts` da conversa. `session`: a chave da sessão, que diz qual entrada é um pedido de tarefa.
+pub fn queue_panel_entries(queue: &Path, session: Option<&str>, start_ts: f64) -> io::Result<QueuePanel> {
+    let rows: Vec<Value> = load_queue(queue)?.into_iter().map(Value::Object).collect();
+    let mut masked = hangar_task_cards::waiting(session, &hangar_task_cards::queued_entries(&rows, hangar_core::queue_row::row_waits));
     let present = rows.iter().map(|entry| entry.get("id").map_or_else(|| "None".to_string(), py::py_str)).collect();
     let entries = rows
         .into_iter()
@@ -1355,16 +1356,19 @@ pub fn queue_panel_entries(queue: &Path, start_ts: f64) -> io::Result<QueuePanel
             // A "Na conversa" ainda não escrita (limite, escrita incerta, adiada) espera como a da Fila: no
             // painel, onde pode ser cancelada. `row_waits` já tira a escrita, que vira bolha na conversa.
             entry.get("text").and_then(Value::as_str).is_some_and(|text| !strip(text).is_empty())
-                && (start_ts == 0.0 || from_current_session(entry, start_ts, ts))
+                && (start_ts == 0.0 || entry.as_object().is_some_and(|entry| from_current_session(entry, start_ts, ts)))
         })
-        .map(Value::Object)
         .filter(hangar_core::queue_row::row_waits)
         .map(|entry| {
-            serde_json::json!({
-                "id": entry.get("id").map_or_else(|| "None".to_string(), py::py_str),
-                "text": entry["text"].as_str().map(hangar_core::handoff::strip_inline_dossier),
-                "ts": entry.get("ts").and_then(py::number),
-            })
+            let id = entry.get("id").map_or_else(|| "None".to_string(), py::py_str);
+            let text = entry["text"].as_str().map(hangar_core::handoff::strip_inline_dossier).unwrap_or_default();
+            let ts = entry.get("ts").and_then(py::number);
+            let masked = masked.remove(&id);
+            let task_request = masked.is_some();
+            let mut row = serde_json::json!({"id": id, "text": masked.unwrap_or(text), "ts": ts});
+            // Editar por este texto mandaria ao agente o que está escondido: os aplicativos não oferecem, e o servidor recusa.
+            if task_request { row["task_request"] = true.into(); }
+            row
         })
         .collect();
     Ok(QueuePanel { entries, present })
@@ -1400,7 +1404,9 @@ pub fn history_etag(req: &HistoryRequest) -> Option<String> {
     let transcript = stamp(&req.jsonl)?;
     let queue_stamp = req.queue.as_deref().and_then(stamp).unwrap_or_else(|| "-".into());
     let limit = req.limit.map_or_else(|| "None".to_string(), |n| n.to_string());
-    Some(format!("\"rs-{transcript}-{queue_stamp}-{}-{limit}-{}\"", req.provider.as_str(), *CODE_MARK))
+    // O cartão de uma tarefa muda a resposta sem mudar o arquivo.
+    let cards = hangar_task_cards::mark(&super::session_key(&req.jsonl.to_string_lossy())).map_or_else(String::new, |mark| format!("-{mark:x}"));
+    Some(format!("\"rs-{transcript}-{queue_stamp}-{}-{limit}-{}{cards}\"", req.provider.as_str(), *CODE_MARK))
 }
 
 #[cfg(test)]
@@ -1414,7 +1420,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let queue = dir.path().join("fila.jsonl");
         std::fs::write(&queue, format!("{row}\n")).unwrap();
-        let panel = super::queue_panel_entries(&queue, 0.0).unwrap();
+        let panel = super::queue_panel_entries(&queue, None, 0.0).unwrap();
         assert_eq!(panel.entries[0]["text"], "Nada");
     }
 
@@ -1530,7 +1536,7 @@ mod tests {
             serde_json::json!({"id":"fila","text":"na fila","ts":11.0,"delivered":false}),
         ];
         std::fs::write(&queue, rows.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
-        let panel = queue_panel_entries(&queue, 0.0).unwrap();
+        let panel = queue_panel_entries(&queue, None, 0.0).unwrap();
         let ids: Vec<&str> = panel.entries.iter().map(|e| e["id"].as_str().unwrap()).collect();
         assert_eq!(ids, vec!["adiada", "fila"]);
         assert!(panel.present.contains("conv"), "segue na projeção: os aparelhos não tiram a bolha dela");
@@ -1557,7 +1563,7 @@ mod tests {
             serde_json::json!({"id":"blank","text":"  ","ts":start + 7.0,"delivered":false}),
         ];
         std::fs::write(&queue, rows.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
-        let panel = queue_panel_entries(&queue, start).unwrap();
+        let panel = queue_panel_entries(&queue, None, start).unwrap();
         let ids: Vec<&str> = panel.entries.iter().map(|e| e["id"].as_str().unwrap()).collect();
         assert_eq!(ids, vec!["b", "a"], "a ordem é a da fila, não a do relógio");
         assert_eq!(panel.entries[0], serde_json::json!({"id":"b","text":"segunda","ts":start + 2.0}));
@@ -1573,7 +1579,7 @@ mod tests {
             serde_json::json!({"id":"a","text":"primeira","ts":6.0,"delivered":false}),
         ];
         std::fs::write(&queue, rows.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
-        let panel = queue_panel_entries(&queue, transcript_start_ts(&jsonl)).unwrap();
+        let panel = queue_panel_entries(&queue, None, transcript_start_ts(&jsonl)).unwrap();
         let ids: Vec<&str> = panel.entries.iter().map(|e| e["id"].as_str().unwrap()).collect();
         assert_eq!(ids, vec!["a"], "a saída local não é mensagem esperando");
     }
@@ -1581,7 +1587,7 @@ mod tests {
     #[test]
     fn queue_panel_of_a_missing_queue_is_empty() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(queue_panel_entries(&dir.path().join("nada.jsonl"), transcript_start_ts(&dir.path().join("t.jsonl"))).unwrap().entries.is_empty());
+        assert!(queue_panel_entries(&dir.path().join("nada.jsonl"), None, transcript_start_ts(&dir.path().join("t.jsonl"))).unwrap().entries.is_empty());
     }
 
     #[test]

@@ -1,7 +1,7 @@
 // Roda com `npm test`: falhas de entrada do Connect juntas por tipo, nome e resultado.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { accountGroup, action, connectView, eventDay, failureGroups, lastUse, methods, runs, sortAccounts } from "../src/lib/connect.ts";
+import { accountGroup, action, connectView, eventDay, failureGroups, lastUse, machineUse, methods, runs, sortAccounts } from "../src/lib/connect.ts";
 import type { ConnectAccount, ConnectEvent } from "../src/lib/types.ts";
 
 const ev = (at: string, kind: string, name: string, outcome: string, ip = "1.1.1.1"): ConnectEvent => ({ at, kind, name, ip, outcome });
@@ -53,6 +53,12 @@ test("formas de entrar: o e-mail só aparece quando foi usado ou é a única", (
   assert.deepEqual(of({ email_confirmed: true }), ["email"]);
   assert.deepEqual(of({ email_confirmed: true, has_password: true }), ["password"]);
   assert.deepEqual(of({}), []);
+});
+
+test("máquinas da conta contra o limite dela", () => {
+  const pc = { name: "pc", created_at: "", last_seen: null, online: false, status: null };
+  const of = (n: number, machine_limit?: number | null) => machineUse(account("ana", local(1, 9), { machines: Array(n).fill(pc), machine_limit })).full;
+  assert.deepEqual([of(2, 3), of(3, 3), of(4, 3), of(9, null), of(9)], [false, true, true, false, false]);
 });
 
 test("contas saem da mais nova para a mais velha, juntas por hoje, semana e mês", () => {

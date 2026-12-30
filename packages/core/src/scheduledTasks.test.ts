@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
+import { otherTrigger } from './webhookTrigger';
 import { createScheduledTask, deleteScheduledTask, deleteUnreadableTask, getScheduledTasks, getTaskDeliveries, rotateTaskWebhook, runScheduledTask, setScheduledTaskEnabled, updateScheduledTask, validateScheduledTask, taskDateToInstant, taskDateParts, reuseUnchangedTasks, scheduledBadgeTime, type ScheduledTask, type ScheduledTaskInput } from './scheduledTasks';
 
 const server = { id: 'test', label: 'Servidor', baseUrl: 'https://tasks.test', token: 'owner' };
@@ -35,6 +36,15 @@ it('envia revisão e identidade da conversa sem perder o servidor escolhido', as
     expect(init?.body ? JSON.parse(String(init.body)) : undefined).toEqual(body);
     expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer owner');
   }
+});
+
+it('leva inteiros o nome da conversa e o campo que junta os avisos do mesmo assunto', async () => {
+  const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}'));
+  const task: ScheduledTaskInput = { ...input, schedule: { kind: 'webhook', ...otherTrigger(), continue_by: 'body.id' },
+    target: { kind: 'new', launch: { cwd: '/projeto' }, worktree: false, session_name: 'video-{{body.id}}' } };
+  expect(validateScheduledTask(task, 0)).toBeNull();
+  await updateScheduledTask(server, 'a', 1, task);
+  expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({ ...task, revision: 1 });
 });
 
 it('preserva o código de edição concorrente para manter o rascunho no cliente', async () => {

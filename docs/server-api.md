@@ -45,12 +45,22 @@ sai a lista inteira. Vale igual para convidado, sobre as linhas que ele vê.
 das sessões nascem, para ler) e `PUT` grava `name` e/ou `folder` (`""` volta à padrão). `POST /api/sessions` com
 `assistant_folder: true` e `name`, sem `cwd`, abre em `<base>/<name>`, criada se faltar.
 
+**Pedido de tarefa na conversa:** em `/history`, `/events` e na conversa arquivada, a `user_msg` que uma tarefa agendada mandou leva `task_card`
+(`{"task_id", "name", "source": "webhook"|"schedule", "schedule"?, "step"?, "title", "sent_at"}`; `schedule` no formato da tarefa, ausente no webhook; `sent_at` em
+segundos), e o `text` dela, como o da entrada no evento `queue`, é o de tela: sem as etiquetas do aviso, as instruções do Hangar ao agente e as credenciais que o servidor reconhece pelo nome do campo ou pelo formato (a que não tem nenhum dos dois aparece). Mensagem que junta o pedido a outro texto não
+leva `task_card`: só o trecho do pedido é trocado. A entrada da fila cujo texto de tela difere do gravado leva `task_request: true`, e `PATCH …/queue/{id}` nela volta 409 `queue_task_request`.
+
 **Tarefas por horário (Rust, somente o dono):** `GET /api/scheduled-tasks` lista as tarefas e o
 fuso do servidor; `POST` cria (o `request_id` opcional faz a repetição devolver a mesma tarefa)
 e `PUT /api/scheduled-tasks/{id}` edita com revisão. A mesma tarefa
 oferece `PATCH /enabled`, `POST /run` e `DELETE` para ativar/pausar, executar agora e excluir.
 Na tarefa que roda com webhook, `POST /webhook/rotate` troca o endereço e o segredo (devolvidos uma vez só), `POST /webhook/github`
-(`{"repo"}`) cadastra o webhook no repositório pelo `gh` da máquina e `GET /webhook/deliveries` traz os últimos 100 avisos. A lista só
-mostra essas tarefas com `?webhooks=1`.
+(`{"repo"}`) cadastra o webhook no repositório pelo `gh` da máquina, `POST /webhook/panel` (`{"code"}`, só `source` `other` com assinatura) entrega
+endereço e segredo novos ao painel de vídeos e responde `{"ok": true}`, sem eles (código recusado:
+409 `scheduled_webhook_panel_code`; sem confirmação: 502 `scheduled_webhook_panel_failed`; nos dois os de antes voltam, já ou quando o Connect responder), e `GET /webhook/deliveries` traz os últimos 100 avisos. A lista só
+mostra essas tarefas com `?webhooks=1`. Em `schedule` do webhook, o opcional `continue_by` (caminho como o de `replay_key`) faz os
+avisos com o mesmo valor seguirem numa conversa só; em `target` `new`, o opcional `session_name` dá o nome da conversa e aceita
+`{{body.x}}`. Quem não manda esses campos numa edição do `schedule` ou do `target` os apaga. O opcional `card` (`{"step"?, "title"?}`, também com `{{body.x}}`,
+até 256 caracteres cada) diz a etapa e o título do cartão do pedido na conversa; sem ele na edição os dois ficam, e `{}` os tira.
 O app nativo e o app do celular apresentam a lista e o editor em Configurações > Tarefas agendadas.
 Veja [os horários, destinos e a retomada](USAGE.md#tarefas-agendadas).

@@ -13,7 +13,7 @@ export function registerMemoryWarningTrimmer(fn: () => void): () => void {
   return () => { warningTrimmers.delete(fn); };
 }
 
-/** Solta caches de mídia e HTML em RAM ao ir para segundo plano para diminuir a pressão do Jetsam no iOS. */
+/** Solta caches de mídia e HTML em RAM: no aviso de memória e, no Android, também ao ir para segundo plano. */
 export function trimMemoryOnBackground(): Promise<void> {
   for (const trim of trimmers) {
     try { trim(); } catch { /* limpeza de cache nunca interrompe a ida ao segundo plano */ }

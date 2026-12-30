@@ -376,7 +376,7 @@ export function bump() {
 
 // Retrato do Connect: contas com máquinas e aparelhos, e as tentativas de entrada dos últimos 30 dias.
 const isoAgo = (min: number) => new Date(Date.now() - min * 60000).toISOString().slice(0, 19) + "Z";
-export function connect(): ConnectOverview {
+export function connect(limits: ReadonlyMap<string, number | null>): ConnectOverview {
   const dev = (name: string, status: "approved" | "pending", createdMin: number, city: string | null = "Uberlândia, MG", usedMin = 5) =>
     ({ name, status, created_at: isoAgo(createdMin), approved_at: status === "approved" ? isoAgo(createdMin - 30) : null,
       last_used: isoAgo(usedMin), city, test: name.startsWith("sdk_") });
@@ -394,7 +394,7 @@ export function connect(): ConnectOverview {
       machines: [pc("recepcao", 0.3)], devices: [] },
     { name: "teste123", active: false, created_at: isoAgo(60 * 24 * 28), last_session: null, has_password: true, machines: [], devices: [] },
     { name: "beatriz", active: true, created_at: isoAgo(60 * 3), last_session: isoAgo(60 * 3), email_confirmed: true, google_linked_at: isoAgo(60 * 3), machines: [], devices: [] },
-  ];
+  ].map(a => ({ ...a, machine_limit: limits.has(a.name) ? limits.get(a.name)! : 3 }));
   const events: ConnectEvent[] = [];
   const e = (min: number, kind: string, name: string, outcome: string, ip: string) => events.push({ at: isoAgo(min), kind, name, ip, outcome, city: ip.startsWith("100.") ? null : "Uberlândia, MG" });
   // Uma rajada de senha errada contra uma conta, que termina bloqueada.

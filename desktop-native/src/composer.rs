@@ -129,10 +129,10 @@ impl InputHistory {
     }
 }
 
-/// Texto digitado pelo usuário num evento da conversa: ignora recados entre sessões, cartões automáticos,
+/// Texto digitado pelo usuário num evento da conversa: ignora recados entre sessões, cartões automáticos, tarefas agendadas,
 /// anexos e referências.
 pub fn history_entry_from_event(event: &crate::api::dto::ChatEvent) -> Option<String> {
-    if event.kind != "user_msg" || event.queued() || event.id.starts_with("held:") { return None; }
+    if event.kind != "user_msg" || event.queued() || event.id.starts_with("held:") || event.task_card.is_some() { return None; }
     let body = event.body();
     if crate::cards::codex_subagent(&body).is_some() || crate::cards::baton(&body).is_some()
         || body.trim_start().starts_with(crate::cards::BATON_PREFIX) { return None; }
@@ -1123,6 +1123,8 @@ mod tests {
         let baton = "[hangar: passagem de bastão]\nVocê continua o trabalho da sessão `origem`. Leia o plano e o resumo do trabalho em `/tmp/dossie.md`. Ela vinha de Claude — a anterior continua VIVA e NÃO move esses vínculos.";
         assert_eq!(history_entry_from_event(&user("u10", baton)), None);
         assert_eq!(history_entry_from_event(&user("held:1", "esperando")), None);
+        let task = crate::api::dto::ChatEvent { task_card: Some(Default::default()), ..user("u11", "Pedido da tarefa") };
+        assert_eq!(history_entry_from_event(&task), None);
     }
 
     #[test]

@@ -633,7 +633,7 @@ impl Hangar {
             Reply::Launch(target) => {
                 if let Some(editor) = self.scheduled.chooser.take() {
                     let _ = editor.update(cx, |editor, cx| {
-                        editor.target = target;
+                        editor.target = keep_session_name(&editor.target, target);
                         editor.choosing = false;
                         cx.notify();
                     });
@@ -643,6 +643,14 @@ impl Hangar {
         }
         cx.notify();
     }
+}
+
+/// A tela de abertura não mostra o nome que o agente deu à conversa: trocar a pasta ou o modelo não o apaga.
+fn keep_session_name(old: &Value, mut new: Value) -> Value {
+    if let Some(name) = old.get("session_name") {
+        new["session_name"] = name.clone();
+    }
+    new
 }
 
 impl TaskPage {
@@ -1455,6 +1463,14 @@ fn confirmation(
 mod unreadable_tests {
     use super::Snapshot;
     use serde_json::{from_value, json};
+
+    #[test]
+    fn a_new_launch_keeps_the_conversation_name_the_task_had() {
+        let launched = json!({"kind": "new", "launch": {"cwd": "/b"}, "worktree": false});
+        let named = json!({"kind": "new", "launch": {"cwd": "/a"}, "worktree": false, "session_name": "video-{{body.id}}"});
+        assert_eq!(super::keep_session_name(&named, launched.clone())["session_name"], "video-{{body.id}}");
+        assert_eq!(super::keep_session_name(&json!({"kind": "session", "name": "x"}), launched.clone()), launched);
+    }
 
     /// O servidor antigo não manda a lista à parte; o novo diz qual tarefa e por quê.
     #[test]
