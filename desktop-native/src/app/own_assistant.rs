@@ -40,6 +40,8 @@ struct Config {
     login: Option<(String, String)>,
     /// O Assistente do Hangar estava ligado quando este entrou no lugar dele: voltando, ele religa.
     resume: bool,
+    /// Os dois atendem: a página mostra o que o Assistente do Hangar achou.
+    together: bool,
 }
 
 impl Config {
@@ -215,6 +217,8 @@ impl Hangar {
             Said::Closed => if matches!(self.own_assistant.strip, Strip::Up | Strip::Leaving) { self.drop_strip(window, cx); },
             Said::Escape => self.leave_strip(window, cx),
             Said::Icon(png) => self.keep_own_icon(png.clone(), cx),
+            // O nome vem do servidor desta conexão; o de outra máquina traz o dela (`máquina::sessão`).
+            Said::Session(target) => { let here = self.active_key(); self.open_session_mention_target(target, Some(&here), window, cx); }
             Said::Waiting => self.own_sign_in(page, cx),
             Said::Failed if strip => match self.own_assistant.strip {
                 Strip::Opening | Strip::Up => self.strip_gave_up(window, cx),

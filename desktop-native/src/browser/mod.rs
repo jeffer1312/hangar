@@ -96,7 +96,7 @@ impl AssistantSite {
     }
 }
 
-/// O lado da página: `window.hangarAssistant.postMessage(texto)`, só no quadro principal da origem configurada, e o ícone
+/// O lado da página: `window.hangarAssistant.postMessage(texto)` e `features`, os pedidos que este app atende, só no quadro principal da origem configurada, e o ícone
 /// dela, desenhado em PNG para o botão da barra. Conta também o documento que começa (`document`) e o que o servidor não
 /// conseguiu entregar (`down`). `send` é a chamada que entrega o texto `m` ao app neste sistema.
 pub fn assistant_script(site: &AssistantSite, send: &str) -> String {
@@ -106,7 +106,7 @@ if(window!==top||location.origin!=={origin}||window.hangarAssistant)return;
 const send=t=>{{const m={token}+t;{send}}};
 send('{{"type":"document"}}');
 addEventListener('DOMContentLoaded',()=>{{if(performance.getEntriesByType('navigation')[0]?.responseStatus>=500)send('{{"type":"down"}}')}});
-Object.defineProperty(window,'hangarAssistant',{{value:Object.freeze({{postMessage:m=>send(String(m))}})}});
+Object.defineProperty(window,'hangarAssistant',{{value:Object.freeze({{postMessage:m=>send(String(m)),features:Object.freeze(['session'])}})}});
 addEventListener('load',()=>{{
 const links=[...document.querySelectorAll('link[rel~="icon"][href]')];
 const pick=links.find(l=>/svg/.test(l.type+l.href))||links[links.length-1];

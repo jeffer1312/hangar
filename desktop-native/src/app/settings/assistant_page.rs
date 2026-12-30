@@ -1101,7 +1101,7 @@ impl Hangar {
             self.load_assistant_zap_line(key, cx);
         }
         // No lugar dele, o próprio: a página inteira é do Assistente do Hangar, que fica desligado.
-        if self.own_assistant_chosen() {
+        if self.own_assistant_alone() {
             let errors: Vec<String> = self.assistant.page.errors.iter().map(|(_, error)| error.clone()).collect();
             return SettingsPage::bare(div().py(px(28.)).flex().flex_col().gap(px(16.))
                 .children(errors.into_iter().map(|error| settings_alert_banner(theme::Alert::Danger, error)))
@@ -1269,7 +1269,7 @@ impl Hangar {
                 this.assistant.page.touch(Field::Master);
                 this.set_assistant_everywhere(next, window, cx, move |this, result, _, cx| match result {
                     Ok(()) => {
-                        this.own_resume_settled();
+                        this.own_resume_settled(next);
                         this.page_toast(tr(if next { "assistant_page_on_everywhere" } else { "assistant_page_off_everywhere" }), cx);
                     }
                     Err(error) => this.assistant.page.fail(Field::Master, error),

@@ -469,6 +469,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   tela ficam negadas também na origem configurada. Essa opção nunca entra no Chromium do painel. A página fala por
   `window.hangarAssistant` e ouve o evento `hangar-assistant`; página do navegador embutido não abre `hangar://assistant/`.
   [Medição](#assistente-próprio-microfone-e-faixa-no-nativo-28122026).
+- **Assistente próprio: ele desliga o do Hangar, salvo com os dois juntos ligado pela pessoa (`together`).** A página só pede ao
+  app o que está em `window.hangarAssistant.features`; `session` abre uma sessão, e só com a página à vista.
+  [Motivo](#assistente-próprio-junto-com-o-do-hangar-30122026).
 
 ### Eventos SSE do chat
 
@@ -626,6 +629,16 @@ porque a conversa começa pelo atalho, sem clique na página (`--autoplay-policy
 No Windows a página é pintada como a da conversa, numa WebView2 com pasta própria e `PermissionRequested` por origem. No macOS é
 janela filha, e o wry não diz qual origem pediu o microfone: vale a página à vista, com o `foreign_guard` nos quadros. O login
 fica num armazenamento próprio a partir do macOS 14; antes, é o mesmo do painel.
+
+## Assistente próprio junto com o do Hangar (30/12/2026)
+
+- **Caso.** Uma página que só dá outra cara ao Assistente do Hangar, lendo as pendências e respondendo pela API dele, ficava
+  vazia: escolher o próprio desligava justamente quem ela mostra.
+- **Desligado por padrão.** Quem tem um assistente que lê o Slack sozinho receberia tudo em dobro.
+- **Com os dois ligados, a página de Configurações do Assistente do Hangar aparece embaixo do cartão.** Sem ela não haveria
+  onde escolher os aplicativos e os horários dele. Desligá-lo ali desfaz a escolha dos dois juntos.
+- **`{"type":"session","session":"nome"}`** abre a sessão no app; a de outra máquina vem como `máquina::nome`. Não é link
+  `hangar://` porque qualquer site o chamaria. Escondida, a página não troca a conversa em que a pessoa está.
 
 ## Entrar com a Apple e com o Google no iPhone (28/12/2026)
 
