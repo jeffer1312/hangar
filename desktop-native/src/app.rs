@@ -10490,8 +10490,10 @@ impl Hangar {
         self.schedule_tab_reveal(window, cx);
         let floating = theme::is_floating();
         // Medidas do quadro anterior: a faixa sabe o que ficou de fora depois de se desenhar.
-        let (hidden_left, hidden_right) = self.tabs_hidden();
-        let tabs = self.render_tab_groups((hidden_left, hidden_right), window, cx);
+        let groups = self.tab_groups();
+        let page = self.tab_page(groups.len());
+        let (hidden_left, hidden_right) = page.hidden;
+        let tabs = self.render_tab_groups(page, &groups, window, cx);
         let empty = tabs.is_empty();
         // A folga lateral deixa o anel de foco da primeira e da última aba fora do recorte da rolagem. A faixa mede o que
         // as abas medem e só encolhe (rolando) quando falta espaço, para os botões de criar ficarem logo depois da última.
@@ -10518,13 +10520,14 @@ impl Hangar {
             // como aba na rolagem): as abas da faixa de grupo bloqueiam o mouse para trás, e um ouvinte da faixa não as veria.
             .child({
                 let view = cx.entity().downgrade();
+                let groups = groups.clone();
                 canvas(|_, _, _| (), move |_, _, window, _| {
                     let (moved, wheeled, clicked) = (view.clone(), view.clone(), view.clone());
                     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                         if phase != DispatchPhase::Bubble { return; }
                         let _ = moved.update(cx, |this, cx| {
                             let inside = this.tabs_scroll.bounds().contains(&event.position);
-                            let target = inside.then(|| this.tab_at(event.position.x, (hidden_left, hidden_right))).flatten();
+                            let target = inside.then(|| this.tab_at(event.position.x, page, &groups)).flatten();
                             this.tab_pointer(target, window, cx);
                         });
                     });
@@ -10543,7 +10546,7 @@ impl Hangar {
                     });
                 }).absolute().size(px(0.))
             })
-            .child(self.tabs_hidden_check((hidden_left, hidden_right), cx))
+            .child(self.check_tab_page(page, &groups, cx))
             .child(div().w(px(4.)))
             .child(self.render_machines_tray_button(cx))
             .children(self.render_music_button(false, cx))
