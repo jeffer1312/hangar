@@ -265,7 +265,7 @@ describe('createShare', () => {
       code: 'share_reach_failed', params: { stage: 'funnel', detail: 'x', cause: 'connect_certificate_refused' }, msg: 'x' } }), { status: 409 }));
     const own: Server = { id: 'srv-o', label: 'note', baseUrl: 'https://note.ts.net', token: 'td' };
     await expect(acceptOrgPairInvite(own, 'inv-1', { session: 's', level: 'view' })).rejects
-      .toThrow(new Error(`${m.share_reach_failed_certificate()} ${m.pair_accept_not_spent()}`));
+      .toMatchObject({ message: `${m.share_reach_failed_certificate()} ${m.pair_accept_not_spent()}` });
   });
   it.each([404, 405])('%i na criação = servidor sem o Rust', async (status) => {
     ambiente();
