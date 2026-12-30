@@ -1389,6 +1389,116 @@ fn live_attach_to_thread_without_rollout_is_ready_on_the_same_thread() {
     assert_eq!(find_method(&frames(&effects),"turn/start")["params"]["threadId"],"t1");
 }
 
+fn oversized(id:&Value) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":"a resposta tem 21 MB e passa do limite de 16 MB do Hangar",
+        "data":{"reason":"oversized_line"}}})
+}
+
+#[test]
+fn resume_that_does_not_fit_or_never_answers_is_retried_without_turns_and_opens() {
+    for (seeded,late) in [(true,false),(true,true),(false,false),(false,true)] {
+        let (mut engine,resume) = live_attach(json!({"name":"s","thread_id":"t1","headless":true,"cwd":"/p","async_seeded":seeded,"async_questions":[],"async_during_load":[]}));
+        assert_eq!(resume["params"].get("initialTurnsPage").is_some(),seeded);
+        let effects = if late { engine.apply(EngineInput::Tick,clock(41.0)).unwrap() } else { line(&mut engine,oversized(&resume["id"]),12.0) };
+        let lean = find_method(&frames(&effects),"thread/resume");
+        assert_eq!(lean["params"],json!({"threadId":"t1","excludeTurns":true}),"seeded={seeded} late={late}");
+        assert!(engine.view()["problema"].is_null(),"ainda há uma tentativa em curso");
+        assert!(!effects.iter().any(|e|matches!(e,Effect::Reply { operation_id,.. } if operation_id == "boot")));
+        // A resposta da primeira, se chegar agora, não abre a conversa por conta própria.
+        let stale = line(&mut engine,json!({"id":resume["id"],"result":{"thread":{"id":"t1","status":{"type":"idle"}}}}),42.0);
+        assert!(frames(&stale).is_empty() && !stale.iter().any(|e|matches!(e,Effect::WakeQueue)));
+        assert_eq!(engine.control_view()["ready"],false);
+        let opened = line(&mut engine,json!({"id":lean["id"],"result":{"thread":{"id":"t1","status":{"type":"idle"}}}}),43.0);
+        assert!(opened.iter().any(|e|matches!(e,Effect::WakeQueue)));
+        assert_eq!(engine.control_view()["ready"],true);
+        assert_eq!(engine.control_view()["async_seeded"],seeded,"sem ler o histórico, a próxima vida ainda o pede");
+        assert!(engine.control_view()["async_during_load"].is_null(),"mensagem ao vivo não se acumula na vista");
+    }
+}
+
+#[test]
+fn lean_resume_keeps_the_launch_policy_of_a_fresh_process() {
+    let (mut engine,sent) = bootstrapped(json!({"name":"s","thread_id":"t1","headless":true,"cwd":"/p","permission_mode":"Ask for approval",
+        "async_seeded":true,"async_questions":[]}));
+    let mut expected = find_method(&sent,"thread/resume")["params"].clone();
+    let effects = line(&mut engine,oversized(&find_method(&sent,"thread/resume")["id"]),12.0);
+    expected.as_object_mut().unwrap().remove("initialTurnsPage");
+    assert_eq!(expected["sandbox"],"read-only");
+    assert_eq!(find_method(&frames(&effects),"thread/resume")["params"],expected);
+}
+
+#[test]
+fn lean_resume_without_an_answer_is_a_visible_problem_until_it_opens() {
+    let (mut engine,_) = live_attach(json!({"name":"s","thread_id":"t1","headless":true,"cwd":"/p","async_seeded":true,"async_questions":[]}));
+    let lean = find_method(&frames(&engine.apply(EngineInput::Tick,clock(41.0)).unwrap()),"thread/resume");
+    let effects = engine.apply(EngineInput::Tick,clock(71.0)).unwrap();
+    assert!(frames(&effects).is_empty(),"a enxuta não se repete");
+    assert_eq!(engine.view()["problema"],"codex_conversa_nao_abriu");
+    assert_eq!(engine.view()["problema_detalhe"],"thread/resume sem resposta");
+    line(&mut engine,json!({"id":lean["id"],"result":{"thread":{"id":"t1","status":{"type":"idle"}}}}),80.0);
+    assert!(engine.view()["problema"].is_null());
+    assert_eq!(engine.control_view()["ready"],true);
+}
+
+#[test]
+fn initialize_without_an_answer_is_a_visible_problem() {
+    let mut engine = Engine::new(json!({"name":"s","thread_id":"t1","headless":true}),1,clock(10.0));
+    let initialize = frames(&engine.bootstrap(true,"boot".into()).unwrap())[0].clone();
+    engine.apply(EngineInput::Tick,clock(40.0)).unwrap();
+    assert_eq!(engine.view()["problema"],"codex_conversa_nao_abriu");
+    assert_eq!(engine.view()["problema_detalhe"],"initialize sem resposta");
+    let late = line(&mut engine,json!({"id":initialize["id"],"result":{}}),41.0);
+    assert_eq!(find_method(&frames(&late),"thread/resume")["params"]["threadId"],"t1","a resposta tardia ainda abre a conversa");
+}
+
+#[test]
+fn effort_without_an_answer_opens_the_session_and_shows_it() {
+    let (mut engine,sent) = bootstrapped(json!({"name":"s","thread_id":"t1","headless":true,"cwd":"/p","effort":"max"}));
+    let opened = line(&mut engine,json!({"id":find_method(&sent,"thread/resume")["id"],"result":{"thread":{"id":"t1","status":{"type":"idle"},"turns":[]}}}),12.0);
+    let effort = find_method(&frames(&opened),"thread/settings/update");
+    let expired = engine.apply(EngineInput::Tick,clock(42.0)).unwrap();
+    assert!(expired.iter().any(|e|matches!(e,Effect::WakeQueue)));
+    assert_eq!(engine.control_view()["ready"],true);
+    assert_eq!(engine.view()["problema"],"codex_esforco_nao_aplicado");
+    line(&mut engine,json!({"id":effort["id"],"result":{}}),45.0);
+    assert!(engine.view()["problema"].is_null(),"a resposta tardia confirma o nível");
+}
+
+#[test]
+fn an_effort_that_never_answers_does_not_hold_the_clear() {
+    for (key,answer) in [("result",json!({})),("error",json!({"message":"nível recusado"}))] {
+        let (mut engine,sent) = bootstrapped(json!({"name":"s","thread_id":"t1","headless":true,"cwd":"/p","effort":"max"}));
+        let opened = line(&mut engine,json!({"id":find_method(&sent,"thread/resume")["id"],"result":{"thread":{"id":"t1","status":{"type":"idle"},"turns":[]}}}),12.0);
+        engine.apply(EngineInput::Tick,clock(42.0)).unwrap();
+        let cleared = engine.command(command(OperationKind::Clear,json!({})),clock(43.0)).unwrap();
+        assert!(frames(&cleared).iter().any(|f|f["method"] == "thread/start"));
+        let mut late = json!({"id":find_method(&frames(&opened),"thread/settings/update")["id"]});
+        late[key] = answer;
+        let effects = line(&mut engine,late,44.0);
+        assert_eq!(engine.control_view()["ready"],false,"{key}: o nível tardio não libera o envio antes da conversa nova");
+        assert!(!effects.iter().any(|e|matches!(e,Effect::WakeQueue)),"{key}: a fila espera a conversa nova");
+        assert_eq!(engine.view()["problema"],"codex_esforco_nao_aplicado","{key}: a conversa nova não recebe o nível");
+    }
+}
+
+#[test]
+fn a_dead_process_keeps_its_own_reason_when_the_opening_deadline_passes() {
+    for effort in [false,true] {
+        let mut meta = json!({"name":"s","thread_id":"t1","headless":true,"cwd":"/p"});
+        if effort { meta["effort"] = json!("max"); }
+        let (mut engine,sent) = bootstrapped(meta);
+        if effort {
+            line(&mut engine,json!({"id":find_method(&sent,"thread/resume")["id"],"result":{"thread":{"id":"t1","status":{"type":"idle"},"turns":[]}}}),12.0);
+        }
+        line(&mut engine,json!({"type":"cano_saiu","rc":1}),13.0);
+        let reason = engine.view()["problema"].clone();
+        let expired = engine.apply(EngineInput::Tick,clock(60.0)).unwrap();
+        assert!(frames(&expired).is_empty(),"processo morto não recebe outra retomada");
+        assert_eq!(engine.view()["problema"],reason);
+        assert_eq!(engine.control_view()["ready"],false);
+    }
+}
+
 #[test]
 fn live_attach_refusal_is_a_visible_problem_and_effort_refusal_stays_a_failure() {
     let (mut engine,resume) = live_attach(json!({"name":"s","thread_id":"t1","headless":true,"cwd":"/p"}));

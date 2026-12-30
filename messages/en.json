@@ -699,7 +699,7 @@
   "problema_codex_sem_login": "Codex rejected this account's login — sign in to the account again (`codex login`) and resend the message",
   "problema_codex_turno_cortado": "The Codex process died mid-turn and the turn was cut off; open approval requests were lost — resend the message to continue",
   "problema_codex_esforco_nao_aplicado": "Codex did not accept the chosen effort level; the session keeps the model default",
-  "problema_codex_conversa_nao_abriu": "Codex refused to open the conversation and the session is not ready; restart the session or create a new one",
+  "problema_codex_conversa_nao_abriu": "Codex did not open the conversation and the session is not ready; restart the session or create a new one",
   "problema_headless_caiu": "The session process died",
   "problema_headless_sem_resposta": "Claude started but never answered — usually a pending login or folder-trust prompt; open `claude` in a terminal in that folder once",
   "problema_headless_processo_caiu": "The Claude process died; the next prompt retries",
