@@ -6,7 +6,7 @@ import { PortsSheet } from './PortsSheet';
 import type { IconName } from '../ui/Icon';
 import { useAfterDismiss } from '../ui/useAfterDismiss';
 import * as m from '@hangar/core/src/paraglide/messages';
-import { isEmptyBand, subagentsCountLabel } from '@hangar/core';
+import { handoffBusy, isEmptyBand, subagentsCountLabel } from '@hangar/core';
 import { chatStore } from '../stores/chat';
 import { useAparencia } from '../stores/aparencia';
 import { useMods } from '../stores/mods';
@@ -83,7 +83,7 @@ function MoreMenu({ open, onClose, serverId, name, recarregar, trocarModo, orq, 
   // Precisa de outra máquina do dono no app; mudança em curso não pede outra.
   const otherMachine = useServers(s => moveMachines(s.servers).length > 1);
   const session = useSessions(s => s.rows.find(r => r.serverId === serverId && r.name === name));
-  const moving = !!session?.handoff;
+  const moving = handoffBusy(session?.handoff);
   const running = useSessionSubagents(session ?? { serverId, name }).subagents?.count ?? 0;
   const chat = chatStore(serverId, name);
   const surface = chat.use(s => s.pluginUi);

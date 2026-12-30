@@ -40,7 +40,7 @@ enum Aborts { Undone, AlreadyOpened, Opening, Mute }
 /// `mute_gets`, `mute_inputs`, `mute_commits`: quantas consultas do estado, repasses e `commit` ficam sem resposta
 /// antes de B responder.
 struct FakeB { upload_fails: bool, offer_mute: bool, opens: Opens, aborts: Aborts, mute_gets: AtomicUsize, mute_inputs: AtomicUsize,
-    mute_commits: AtomicUsize, calls: Mutex<Vec<String>> }
+    mute_commits: AtomicUsize, mute_aborts: AtomicUsize, package: Value, calls: Mutex<Vec<String>> }
 
 /// Gasta uma das respostas mudas que sobram.
 fn spend(left: &AtomicUsize) -> bool { left.try_update(SeqCst, SeqCst, |n| n.checked_sub(1)).is_ok() }
@@ -48,7 +48,7 @@ fn spend(left: &AtomicUsize) -> bool { left.try_update(SeqCst, SeqCst, |n| n.che
 impl FakeB {
     fn new() -> Self {
         Self { upload_fails: false, offer_mute: false, opens: Opens::Opened, aborts: Aborts::Undone, mute_gets: AtomicUsize::new(0),
-            mute_inputs: AtomicUsize::new(0), mute_commits: AtomicUsize::new(0), calls: Mutex::default() }
+            mute_inputs: AtomicUsize::new(0), mute_commits: AtomicUsize::new(0), mute_aborts: AtomicUsize::new(0), package: Value::Null, calls: Mutex::default() }
     }
     fn calls(&self) -> Vec<String> { self.calls.lock().unwrap().clone() }
     fn called(&self, what: &str) -> bool { self.calls().iter().any(|c| c.contains(what)) }
@@ -63,6 +63,7 @@ impl Target for FakeB {
         self.calls.lock().unwrap().push(format!("{method} {path}{text}"));
         Box::pin(async move {
             if path.ends_with("/abort") {
+                if spend(&self.mute_aborts) { return Err(mute()); }
                 return match self.aborts {
                     Aborts::Undone => Ok(json!({"phase": "undone"})),
                     Aborts::AlreadyOpened => Err(Remote::Refused { status: 409, code: Some("machine_move_already_opened".into()), detail: "já abriu".into() }),
@@ -81,7 +82,7 @@ impl Target for FakeB {
                 };
             }
             if path == "/api/machine-moves/incoming" {
-                return if self.offer_mute { Err(mute()) } else { Ok(json!({"phase": "offered", "cwd": "/b/renovada"})) };
+                return if self.offer_mute { Err(mute()) } else { Ok(json!({"phase": "offered", "cwd": "/b/renovada", "package": self.package})) };
             }
             if path.ends_with("/input") && spend(&self.mute_inputs) { return Err(mute()); }
             if path.ends_with("/commit") && spend(&self.mute_commits) { return Err(mute()); }
@@ -89,19 +90,19 @@ impl Target for FakeB {
         })
     }
 
-    fn upload<'a>(&'a self, _machine: &'a str, id: &'a str, _tar: &'a Path, _sha256: &'a str) -> BoxFuture<'a, Result<(), Remote>> {
+    fn upload<'a>(&'a self, _machine: &'a str, id: &'a str, _package: &'a Package) -> BoxFuture<'a, Result<(), Remote>> {
         self.calls.lock().unwrap().push(format!("PUT {id}/package"));
         Box::pin(async move { if self.upload_fails { Err(mute()) } else { Ok(()) } })
     }
 }
 
 /// `window`: a partir da segunda leitura, a fila traz uma linha que chegou depois da primeira.
-struct FakeA { home: PathBuf, park: Option<Stopped>, waits: Result<bool, String>, begins: bool, calls: Mutex<Vec<String>>,
+struct FakeA { home: PathBuf, git: u64, reopens: bool, park: Option<Stopped>, waits: Result<bool, String>, begins: bool, calls: Mutex<Vec<String>>,
     blocked_while_closing: Mutex<Option<bool>>, window: bool, late_reads: AtomicUsize, moved_at_read: Mutex<Option<bool>> }
 
 impl FakeA {
     fn new(home: &Path) -> Self {
-        Self { home: home.to_owned(), park: None, waits: Ok(true), begins: true, calls: Mutex::default(), blocked_while_closing: Mutex::default(),
+        Self { home: home.to_owned(), git: 1, reopens: true, park: None, waits: Ok(true), begins: true, calls: Mutex::default(), blocked_while_closing: Mutex::default(),
             window: false, late_reads: AtomicUsize::new(0), moved_at_read: Mutex::default() }
     }
     fn count(&self, what: &str) -> usize { self.calls.lock().unwrap().iter().filter(|c| *c == what).count() }
@@ -113,6 +114,10 @@ impl Source for FakeA {
         Box::pin(async move { self.waits.clone() })
     }
     fn begin(&self, _rec: &Outgoing) -> bool { self.begins }
+    fn measure<'a>(&'a self, _rec: &'a Outgoing, _dir: &'a Path) -> BoxFuture<'a, Result<u64, StepFailed>> {
+        self.calls.lock().unwrap().push("measure".into());
+        Box::pin(async { Ok(self.git) })
+    }
     fn park<'a>(&'a self, _rec: &'a Outgoing) -> BoxFuture<'a, Result<Parked, ParkFailed>> {
         self.calls.lock().unwrap().push("park".into());
         Box::pin(async move {
@@ -128,12 +133,12 @@ impl Source for FakeA {
             std::fs::create_dir_all(dir).unwrap();
             let tar = dir.join("package.tar");
             std::fs::write(&tar, b"x").unwrap();
-            Ok(Package { tar, sha256: "0".repeat(64), bytes: 1, queue: Vec::new(), mode: "native".into() })
+            Ok(Package { tar, sha256: "0".repeat(64), bytes: 1, queue: Vec::new(), mode: "native".into(), part_bytes: None })
         })
     }
     fn reopen<'a>(&'a self, _rec: &'a Outgoing) -> BoxFuture<'a, Result<(), StepFailed>> {
         self.calls.lock().unwrap().push("reopen".into());
-        Box::pin(async { Ok(()) })
+        Box::pin(async { if self.reopens { Ok(()) } else { Err(StepFailed { code: "machine_move_reopen_failed".into(), msg: "não reabriu".into() }) } })
     }
     fn late_lines<'a>(&'a self, _rec: &'a Outgoing) -> BoxFuture<'a, Vec<String>> {
         let read = self.late_reads.fetch_add(1, SeqCst);
@@ -148,6 +153,7 @@ impl Source for FakeA {
         Box::pin(async { Vec::new() })
     }
     fn show(&self, _rec: &Outgoing) {}
+    fn show_failure(&self, _rec: &Outgoing, _left: Duration) { self.calls.lock().unwrap().push("show failure".into()); }
 }
 
 fn spec() -> hangar_server::session_open::SessionSpec {
@@ -182,6 +188,19 @@ async fn a_move_that_opens_there_closes_here_and_commits() {
     assert!(!guard::blocks(home.path(), NAME), "concluída, a trava sai");
 }
 
+/// O que B disse que recebe fica na mudança e decide como o pacote vai; a versão antiga não diz nada.
+#[tokio::test]
+async fn the_reservation_keeps_what_the_other_machine_takes() {
+    let home = home();
+    for (package, intake) in [(json!({"part_bytes": 1024, "max_bytes": 4096, "free_bytes": 9000}), Some((1024, 4096, Some(9000)))), (Value::Null, None)] {
+        let mut b = FakeB::new();
+        b.package = package;
+        let mut rec = record("m1", OutgoingPhase::Checking);
+        reserve(home.path(), &mut rec, &b).await.unwrap();
+        assert_eq!(rec.intake.map(|i| (i.part_bytes, i.max_bytes, i.free_bytes)), intake);
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_upload_that_fails_aborts_there_and_reopens_here() {
     let home = home();
@@ -192,6 +211,66 @@ async fn an_upload_that_fails_aborts_there_and_reopens_here() {
     assert_eq!(done.record.error.as_ref().map(|e| e.stage.as_str()), Some("sent"));
     assert_eq!(a.count("reopen"), 1);
     assert!(b.called("/abort") && !b.called("/open"));
+}
+
+/// A rede que derrubou o envio derruba também o desfazer: repetido, ele solta o nome lá para a próxima tentativa.
+#[tokio::test(start_paused = true)]
+async fn an_abort_the_other_machine_did_not_hear_is_sent_again() {
+    let home = home();
+    let (a, mut b) = (FakeA::new(home.path()), FakeB::new());
+    b.upload_fails = true;
+    b.mute_aborts = AtomicUsize::new(2);
+    let done = run(home.path(), OutgoingPhase::WaitingIdle, &a, &b).await;
+    assert_eq!((done.record.phase, done.abort_pending), (OutgoingPhase::RolledBack, false));
+    assert_eq!(a.count("reopen"), 1, "a volta para cá não espera o desfazer");
+    assert_eq!(b.calls().iter().filter(|c| c.contains("/abort")).count(), 3);
+}
+
+/// O disco de lá encheu desde a prévia: a recusa vem com a sessão ainda aberta.
+#[tokio::test(start_paused = true)]
+async fn changes_that_no_longer_fit_there_refuse_before_the_session_stops() {
+    let home = home();
+    let (mut a, mut b) = (FakeA::new(home.path()), FakeB::new());
+    (a.git, b.package) = (100, json!({"part_bytes": 1024, "max_bytes": 4096, "free_bytes": 10}));
+    let done = run(home.path(), OutgoingPhase::WaitingIdle, &a, &b).await;
+    assert_eq!((done.record.phase, done.record.error.as_ref().map(|e| e.code.as_str())), (OutgoingPhase::Failed, Some("machine_move_no_space")));
+    assert_eq!(*a.calls.lock().unwrap(), ["wait", "measure", "wait"], "medida antes de parar, com o turno conferido de novo");
+    assert!(b.called("/abort"), "a reserva do nome em B sai");
+}
+
+/// O desfazer sem resposta sobrevive à subida, e só o que já teve resposta sai da lista de quem repetir.
+#[tokio::test(start_paused = true)]
+async fn an_unanswered_abort_is_taken_up_again_after_a_restart() {
+    let home = home();
+    let (a, mut b) = (FakeA::new(home.path()), FakeB::new());
+    (b.offer_mute, b.aborts) = (true, Aborts::Mute);
+    let mut rec = record("m1", OutgoingPhase::Checking);
+    assert!(reserve(home.path(), &mut rec, &b).await.is_err());
+    assert!(load(home.path(), "m1").unwrap().unwrap().abort_pending, "gravado com a falha");
+    assert_eq!(recover(home.path(), &a, &b).await, ["m1"], "muda ainda, segue em segundo plano");
+    b.aborts = Aborts::Undone;
+    assert!(recover(home.path(), &a, &b).await.is_empty());
+    assert!(!load(home.path(), "m1").unwrap().unwrap().abort_pending);
+    assert_eq!(a.count("show failure"), 0, "quem pediu já recebeu a recusa na resposta");
+}
+
+/// A falha volta à linha depois da subida até a pessoa a ver; a volta pedida que não reabriu também é falha.
+#[tokio::test(start_paused = true)]
+async fn a_failure_nobody_saw_comes_back_after_a_restart() {
+    let home = home();
+    let (mut a, b) = (FakeA::new(home.path()), FakeB::new());
+    a.reopens = false;
+    let mut rec = record("m1", OutgoingPhase::Opening);
+    rec.uncertain = true;
+    save(home.path(), &rec).unwrap();
+    back(home.path(), "m1", false, &a, &b).await.unwrap();
+    let failed = load(home.path(), "m1").unwrap().unwrap();
+    assert_eq!((failed.record.phase, failed.brought_back()), (OutgoingPhase::Failed, false));
+    recover(home.path(), &a, &b).await;
+    assert_eq!(a.count("show failure"), 1);
+    note_failure_seen(home.path(), "m1");
+    recover(home.path(), &a, &b).await;
+    assert_eq!(a.count("show failure"), 1, "vista, não volta");
 }
 
 #[tokio::test(start_paused = true)]

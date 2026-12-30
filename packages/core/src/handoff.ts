@@ -3,7 +3,7 @@
 import * as m from './paraglide/messages';
 import { mensagemDeErro } from './errosApi';
 import { machineMoveCodeText } from './machineMove';
-import { providerName } from './format';
+import { fmtBytes, providerName } from './format';
 import { rotuloModelo } from './statusline';
 import type { MachineMovePhase, SessionHandoff, SessionInfo } from './types';
 
@@ -45,6 +45,11 @@ const MOVE_PHASE_TEXT: Partial<Record<MachineMovePhase, () => string>> = {
   closing_source: m.machine_move_phase_closing,
 };
 
+const moveFailed = (h: SessionHandoff) => h.move_phase === 'failed' || h.move_phase === 'rolled_back' || h.state === 'failed';
+
+/** A mudança ou troca ainda anda; a mudança de máquina que falhou fica na linha e admite tentar de novo. */
+export const handoffBusy = (h: SessionHandoff | null | undefined): boolean => !!h && !(h.machine && moveFailed(h));
+
 /** `null` quando o `handoff` é troca de agente; `machine` é o nome da máquina de destino que a pessoa conhece. */
 export function machineMoveLine(handoff: SessionHandoff | null | undefined, machine: string): MachineMoveLine | null {
   if (!handoff?.machine) return null;
@@ -52,7 +57,7 @@ export function machineMoveLine(handoff: SessionHandoff | null | undefined, mach
   const line = (text: string, tone: MachineMoveTone, canCancel = false, canBack = false): MachineMoveLine =>
     ({ text, tone, canCancel, canBack, moveId: handoff.move_id ?? null });
   if (handoff.uncertain) return line(m.machine_move_uncertain({ machine }), 'uncertain', false, !!handoff.move_id);
-  if (phase === 'failed' || phase === 'rolled_back' || handoff.state === 'failed') {
+  if (moveFailed(handoff)) {
     const code = handoff.code ?? '';
     const failed = m.machine_move_failed({ reason: (code && (machineMoveCodeText(code) ?? mensagemDeErro(code))) || code || m.machine_move_failed_unknown() });
     const lost = handoff.not_undone?.filter(Boolean) ?? [];
@@ -61,6 +66,7 @@ export function machineMoveLine(handoff: SessionHandoff | null | undefined, mach
   if (phase === 'restoring') return line(m.machine_move_restoring(), 'progress');
   if (phase === 'complete') return line(m.machine_move_done({ machine }), 'done');
   const waiting = phase === 'waiting_idle' || (!phase && handoff.state === 'waiting');
-  const text = (phase && MOVE_PHASE_TEXT[phase]?.()) || (waiting ? m.machine_move_phase_waiting() : m.machine_move_phase_checking());
+  const known = (phase && MOVE_PHASE_TEXT[phase]?.()) || (waiting ? m.machine_move_phase_waiting() : m.machine_move_phase_checking());
+  const text = phase === 'sent' && handoff.package_bytes ? `${known} ${fmtBytes(handoff.package_bytes)}` : known;
   return line(m.machine_move_line({ machine, phase: text }), 'progress', waiting);
 }

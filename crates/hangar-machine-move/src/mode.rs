@@ -16,6 +16,12 @@ pub enum SummaryReason {
     OtherPath,
     /// Formato do Antigravity não documentado, e conversa do OpenCode no banco dele: não há cópia comprovada.
     UnprovenFormat,
+    /// A conversa passa do que a outra máquina recebe.
+    TooBig,
+    /// A versão de lá não recebe pacote grande.
+    PeerOutdated,
+    /// Não há espaço em disco lá.
+    NoSpace,
 }
 
 /// `planned_cwd_there` é o cwd que a oferta de B devolve.

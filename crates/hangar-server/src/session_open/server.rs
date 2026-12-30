@@ -315,6 +315,7 @@ impl OpenHost for ServerHost {
             self.st.side.hubs.forget_pages(name);
             crate::visual::forget(&self.st, name);
             self.st.list.forget(name);
+            crate::machine_move::outgoing::forget_failure(&self.st, name);
             // A marca de filha sem pai era da vida que acabou; a falha fica no diário e não impede abrir.
             crate::groups::link_orphans::reused(&self.st, name).await;
             self.st.list.invalidate();

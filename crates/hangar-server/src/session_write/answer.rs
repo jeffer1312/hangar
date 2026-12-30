@@ -89,7 +89,10 @@ pub async fn answer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
             result
         }
     };
-    if ctx.owner && result.0.is_success() { crate::owner_ask::answered(&st, &ctx.name, sent_at).await; }
+    if ctx.owner && result.0.is_success() {
+        crate::owner_ask::answered(&st, &ctx.name, sent_at).await;
+        if body.has_text() { super::input::person_wrote(&st, &ctx.name).await; }
+    }
     respond(&ctx, result)
 }
 

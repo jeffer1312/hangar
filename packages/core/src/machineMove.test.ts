@@ -123,6 +123,10 @@ it('os ignorados que não vão são contados depois dos primeiros', () => {
 
 it('o motivo do resumo sai no idioma do app; motivo novo aparece como veio', () => {
   expect(machineMoveConversationText({ mode: 'native', reason: null })).toBe(m.machine_move_conversation_native());
+  const whole = readMachineMovePreview({ conversation: { mode: 'native', bytes: 287 * 1024 * 1024 } }, 'nb').conversation;
+  expect(machineMoveConversationText(whole)).toBe(`${m.machine_move_conversation_native()} · 287 MB`);
+  expect(machineMoveConversationText({ mode: 'summary', reason: 'no_space' }))
+    .toBe(`${m.machine_move_conversation_summary()} · ${m.machine_move_reason_no_space()}`);
   expect(machineMoveConversationText({ mode: 'summary', reason: 'other_path' }))
     .toBe(`${m.machine_move_conversation_summary()} · ${m.machine_move_reason_other_path()}`);
   expect(machineMoveConversationText({ mode: 'summary', reason: 'motivo_novo' })).toBe(`${m.machine_move_conversation_summary()} · motivo_novo`);

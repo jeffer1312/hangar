@@ -67,6 +67,18 @@ fn load() -> Option<[f64; 3]> {
     Some([l.one, l.five, l.fifteen])
 }
 
+/// Bytes livres no disco que guarda `path`; `None` quando ele não responde.
+pub fn free_bytes(path: &Path) -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    let usage = disk_at(path)?.usage;
+    #[cfg(not(target_os = "linux"))]
+    let usage = {
+        let disks = Disks::new_with_refreshed_list_specifics(DiskRefreshKind::nothing().with_storage());
+        usage(disk_of(&disks, path)?)
+    };
+    Some(usage.total.saturating_sub(usage.used))
+}
+
 /// Memória e processador de agora, para quem escolhe a máquina de uma sessão nova.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlacementLoad {
