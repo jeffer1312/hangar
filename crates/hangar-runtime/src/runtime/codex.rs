@@ -2486,7 +2486,11 @@ impl Engine {
             if self.bootstrap_fallback(&rpc,message,effects) { return Ok(()); }
             let transfer = self.metadata["transfer_id"].as_str().is_some_and(|id|!id.is_empty());
             if let Some(parent) = rpc.continuation.as_ref().filter(|next|next["kind"] == "bootstrap_ready" && !transfer).and_then(|next|next["parent"].as_str()) {
-                self.open_without_effort(parent,message,effects);
+                // Vencido, o nível já abriu a sessão no prazo: a recusa tardia não a libera de novo no meio de um `/clear`.
+                if rpc.timed_out {
+                    effects.push(Effect::Reply { operation_id:rpc.operation_id.clone(),disposition:Disposition::Rejected,payload:json!({"error":line["error"]}) });
+                    self.changed(effects,false);
+                } else { self.open_without_effort(parent,message,effects); }
                 return Ok(());
             }
             // Subida recusada: a sessão nunca fica pronta, então a recusa aparece com o motivo em vez de ficar ociosa.
@@ -2684,8 +2688,9 @@ impl Engine {
             let transfer = self.metadata["transfer_id"].as_str().is_some_and(|id|!id.is_empty());
             let opening = !self.ready && opening_rpc(&rpc) && (transfer || next["kind"] != "bootstrap_ready");
             if rpc.timed_out && !opening && !matches!(next["kind"].as_str(),Some("clear_thread" | "clear_ready")) {
-                // O nível que passou do prazo valeu: o aviso dele já não é verdade.
-                if next["kind"] == "bootstrap_ready" && self.state.problema.as_deref() == Some("codex_esforco_nao_aplicado") {
+                // O nível que passou do prazo valeu nesta conversa: o aviso dele já não é verdade. No `/clear`, a nova não o recebe.
+                if next["kind"] == "bootstrap_ready" && self.ready && rpc.params["threadId"] == self.thread_id.as_str()
+                    && self.state.problema.as_deref() == Some("codex_esforco_nao_aplicado") {
                     self.state.problema = None; self.state.problema_detalhe = None;
                 }
                 effects.push(Effect::Reply { operation_id:rpc.operation_id,disposition:Disposition::Accepted,payload:result });
