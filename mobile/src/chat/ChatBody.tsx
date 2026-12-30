@@ -27,7 +27,7 @@ import { OrqFooter } from './OrqFooter';
 import { TuiPill } from './TuiPill';
 import { RecarregarPill } from './RecarregarPill';
 import { MoreSheet } from './MoreSheet';
-import { WorkDetailContext } from './tools/workDetail';
+import { CallLoadContext, WorkDetailContext } from './tools/workDetail';
 import { DescriptionSheet } from './DescriptionSheet';
 import { PluginUi } from './PluginUi';
 import { SessionVaultRequests } from '../features/vault/VaultRequests';
@@ -77,6 +77,8 @@ function LiveMessageList({ chat, ...rest }: LiveListProps) {
   const hasOlder = chat.use((s) => !s.loading && !s.olderDone);
   const details = chat.use((s) => s.workDetails);
   const work = useMemo(() => ({ details, load: chat.loadWork }), [details, chat.loadWork]);
+  const loads = chat.use((s) => s.callLoads);
+  const calls = useMemo(() => ({ loads, load: chat.loadCall }), [loads, chat.loadCall]);
   // Antes do histórico inicial não há como saber se o transcript já traz o cartão.
   const livePages = chat.use((s) => (s.loading ? NO_LIVE_PAGES : s.livePages));
   const loading = chat.use((s) => s.loading);
@@ -91,8 +93,8 @@ function LiveMessageList({ chat, ...rest }: LiveListProps) {
     const kept = pairs.filter((p) => !hidden.has(p.id));
     return kept.length ? kept : NO_VISUAL_PAIRS;
   }, [loading, visual.listing?.pairs, visual.dismissed]);
-  return <WorkDetailContext.Provider value={work}><MessageList {...rest} preview={preview} previewMd={previewMd} pensamento={pensamento} ferramenta={ferramenta} livePages={livePages}
-    visualPairs={visiblePairs} messageRail hasOlder={hasOlder} coordinationEnabled /></WorkDetailContext.Provider>;
+  return <WorkDetailContext.Provider value={work}><CallLoadContext.Provider value={calls}><MessageList {...rest} preview={preview} previewMd={previewMd} pensamento={pensamento} ferramenta={ferramenta} livePages={livePages}
+    visualPairs={visiblePairs} messageRail hasOlder={hasOlder} coordinationEnabled /></CallLoadContext.Provider></WorkDetailContext.Provider>;
 }
 const MemoChatHeader = memo(ChatHeader);
 const MemoComposer = memo(Composer);

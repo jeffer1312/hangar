@@ -2112,8 +2112,9 @@ export function isTimeoutError(e: unknown): boolean {
 // `signal` cancela de verdade: sem ele o fetch do histórico COMPLETO (medido: 1596 eventos num
 // jsonl de 136MB) seguia baixando depois de já ter sido descartado — banda e parse à toa no
 // celular, e vários em paralelo quando o usuário pula de sessão em sessão.
+// `lite`: a cauda sem os textos grandes das ferramentas (campo `lite` do evento); servidor antigo a manda inteira.
 export async function getHistory(name: string, limit?: number, signal?: AbortSignal,
-                           timeoutMs = 45_000, server?: Server): Promise<ChatEvent[]> {
+                           timeoutMs = 45_000, server?: Server, lite = false): Promise<ChatEvent[]> {
   // Teto largo (transcript grande em link lento existe), mas TETO: o resume do iOS chamava isto
   // sem timeout e um socket pendurado deixava o fetch em voo por minutos, sobrescrevendo estado
   // novo com foto velha quando enfim resolvia.
@@ -2121,7 +2122,7 @@ export async function getHistory(name: string, limit?: number, signal?: AbortSig
   // (medido no iPhone, 17/08/2026 — o pedido nem chegou no servidor) e a espera inteira sem nada na
   // tela. Ela pede 10s e tenta de novo; o resto do histórico, em segundo plano, mantém os 45s.
   // `!== undefined` e não truthy: limit=0 é um pedido explícito de zero, não um pedido do arquivo inteiro.
-  const q = limit !== undefined ? `?limit=${limit}` : '';
+  const q = limit !== undefined ? `?limit=${limit}${lite ? '&lite=1' : ''}` : '';
   return (await fetchHistory(name, q, signal, timeoutMs, server)).json() as Promise<ChatEvent[]>;
 }
 
@@ -2179,12 +2180,14 @@ export async function getWorkDetail(name: string, from: string, to: string, limi
  *  guarda os eventos mesmo assim, só não terá o que perguntar na próxima.
  *
  *  `cursor` é a posição do transcript de onde o `/events` continua sem reenviar o que veio aqui
- *  (`lastEventId` do `openEventStreamForServer`); ausente = servidor antigo ou posição que ele não prova. */
+ *  (`lastEventId` do `openEventStreamForServer`); ausente = servidor antigo ou posição que ele não prova.
+ *
+ *  `lite` como no `getHistory`; o `ETag` de uma forma não vale para a outra. */
 export async function getHistoryDesde(
   name: string, limit: number, etag: string | null, signal?: AbortSignal, timeoutMs = 45_000,
-  server?: Server,
+  server?: Server, lite = false,
 ): Promise<{ eventos: ChatEvent[]; etag: string | null; cursor?: string } | 'igual'> {
-  const res = await fetchHistory(name, `?limit=${limit}`, signal, timeoutMs, server,
+  const res = await fetchHistory(name, `?limit=${limit}${lite ? '&lite=1' : ''}`, signal, timeoutMs, server,
     { headers: etag ? { 'If-None-Match': etag } : {}, pass: 304 });
   if (res.status === 304) return 'igual';
   return { eventos: (await res.json()) as ChatEvent[], etag: res.headers.get('ETag'),

@@ -323,6 +323,14 @@ export interface ChatEvent {
   task_card?: TaskCard | null;
   /** Só em `work`: o que o trecho fez. O `id` do evento é o do primeiro item dele. */
   work?: WorkSummary | null;
+  /** Só na cauda pedida com `lite`: o evento veio sem os textos grandes, e isto é o que a linha fechada mostra deles. A
+   *  chamada inteira vem por `getWorkDetail` com as duas pontas no id dela. */
+  lite?: LiteCall | null;
+}
+
+export interface LiteCall {
+  /** Linhas do `result`, que não veio. */
+  result_lines?: number;
 }
 
 /** O pedido de uma tarefa agendada, como estava na hora do envio. */

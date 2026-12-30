@@ -16,6 +16,13 @@ export const workLines = (work: WorkSummary) => work.thoughts + work.read + work
 /** `more`: a parte seguinte de um trecho já aberto. */
 export const WorkDetailContext = createContext<{ details: WorkDetails; load: (summary: ChatEvent, more?: boolean) => void }>({ details: {}, load: () => {} });
 
+/** As chamadas que a cauda trouxe cortadas e a pessoa abriu, pelo id. Sem entrada: ainda não pedida, ou já inteira na conversa. */
+export type CallLoads = Readonly<Record<string, 'loading' | 'failed'>>;
+export const CallLoadContext = createContext<{ loads: CallLoads; load: (use: ChatEvent) => void }>({ loads: {}, load: () => {} });
+
+/** Falta texto desta chamada: ele ficou no servidor. */
+export const isCut = (use: ChatEvent, result: ChatEvent | null | undefined) => !!use.lite || !!result?.lite;
+
 /** O resultado de uma chamada que só existe no detalhe de um trecho aberto. */
 export function detailResult(details: WorkDetails, toolUseId: string | null | undefined): ChatEvent | null {
   if (!toolUseId) return null;

@@ -2104,6 +2104,8 @@ pub(crate) async fn history(
     // Página anterior a um evento: o celular sobe a conversa aos poucos, sem baixar o transcript inteiro.
     let cut = HistoryCut::from_query(req.uri().query());
     let read_limit = if cut == HistoryCut::Tail { limit } else { None };
+    // A página antiga já tem a forma resumida dela.
+    let lite = cut == HistoryCut::Tail && auth::query_param(req.uri().query(), "lite").as_deref() == Some("1");
     let Ok(info) = st.info(&name).await else {
         return route_failed(&st, req.headers(), "rust.history_failed", &name, "internal_info", INFO_REASON);
     };
@@ -2137,7 +2139,7 @@ pub(crate) async fn history(
             }
         };
         let Some(events) = cut.apply(events, limit, 0) else { return history_cursor_missing(req.headers()) };
-        let mut response = crate::session_write::json_response(StatusCode::OK, serde_json::json!(crate::transcript::wire::clip_page(events, Some(&conversation))));
+        let mut response = crate::session_write::json_response(StatusCode::OK, serde_json::json!(wire_page(events, Some(&conversation), lite)));
         cors(req.headers(), response.headers_mut());
         if let Some(mark) = cut.mark() { mark_history(req.headers(), response.headers_mut(), HISTORY_PAGE_HEADER, HeaderValue::from_static(mark)); }
         return response;
@@ -2167,7 +2169,7 @@ pub(crate) async fn history(
     // `None` = o evento do cursor não está no histórico.
     let done = tokio::task::spawn_blocking(move || -> std::io::Result<Option<(Option<String>, Option<Vec<u8>>, Option<u64>)>> {
         // A página depende do cursor, que o ETag não cobre.
-        let etag = if cut == HistoryCut::Tail { history_etag(&hreq) } else { None };
+        let etag = if cut == HistoryCut::Tail { history_etag(&hreq).map(|etag| if lite { lite_etag(&etag) } else { etag }) } else { None };
         if etag.is_some() && etag == inm {
             return Ok(Some((etag, None, None)));
         }
@@ -2198,7 +2200,7 @@ pub(crate) async fn history(
         }
         tail::log_skipped(&log_name, skipped);
         let Some(evs) = cut.apply(evs, limit, 0) else { return Ok(None) };
-        Ok(Some((etag, Some(serde_json::to_vec(&crate::transcript::wire::clip_page(evs, conversation.as_deref()))?), resume_at)))
+        Ok(Some((etag, Some(serde_json::to_vec(&wire_page(evs, conversation.as_deref(), lite))?), resume_at)))
     })
     .await;
     let (etag, body, resume_at) = match done {
@@ -2395,6 +2397,16 @@ const HISTORY_PAGE_HEADER: HistoryHeader = ("x-hangar-history-page", "ETag, X-Ha
 const HISTORY_CURSOR_HEADER: HistoryHeader = ("x-hangar-history-cursor", "ETag, X-Hangar-History-Cursor");
 /// O cabeçalho e o que a resposta com ele expõe ao navegador de outra origem.
 type HistoryHeader = (&'static str, &'static str);
+
+/// Os eventos da cauda como vão para o aparelho.
+fn wire_page(events: Vec<hangar_api::chat::ChatEvent>, conversation: Option<&str>, lite: bool) -> Vec<hangar_api::chat::ChatEvent> {
+    if lite { crate::transcript::lite::lite_page(events, conversation) } else { crate::transcript::wire::clip_page(events, conversation) }
+}
+
+/// A mesma conversa tem duas respostas: a guardada por um cliente que não pediu o corte não vale para a cortada.
+fn lite_etag(etag: &str) -> String {
+    format!("{}-lite\"", etag.strip_suffix('"').unwrap_or(etag))
+}
 
 /// A parte do histórico pedida na rota.
 #[derive(Clone, Debug, PartialEq, Eq)]

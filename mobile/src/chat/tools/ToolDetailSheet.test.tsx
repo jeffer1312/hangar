@@ -3,6 +3,7 @@ import { act, createElement, createRef, useImperativeHandle, type ReactNode, typ
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ChatEvent } from '@hangar/core';
+import { CallLoadContext, type CallLoads } from './workDetail';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -85,6 +86,28 @@ it('Bash mostra o código de saída na etiqueta e a saída sem a linha do códig
   expect(text).toContain('$ false');
   expect(text).toContain('boom');
   expect(text).not.toContain('Exit code 2');
+});
+
+it('chamada cortada busca o inteiro na folha, deixa repetir a falha e mostra o que chegou', async () => {
+  const cut: [ChatEvent, ChatEvent] = [{ id: 'c', kind: 'tool_use', tool_use_id: 'c', tool_name: 'REPL', tool_input: { code: 'const começo' }, lite: {} },
+    { id: 'r', kind: 'tool_result', tool_use_id: 'c', result: null, lite: { result_lines: 2 } }];
+  const whole: [ChatEvent, ChatEvent] = [{ ...cut[0], tool_input: { code: 'const começo = await fim();' }, lite: undefined }, { ...cut[1], result: 'primeira\nsegunda', lite: undefined }];
+  const load = vi.fn(), ref = createRef<ToolDetailHandle>(), container = document.createElement('div');
+  root = createRoot(container);
+  const show = ([use, result]: [ChatEvent, ChatEvent], loads: CallLoads = {}) => act(async () => root!.render(createElement(CallLoadContext.Provider, { value: { loads, load } },
+    createElement(ToolDetailSheet, { ref, resultOf: () => result, callOf: () => use }))));
+  const retry = () => [...container.querySelectorAll('button')].find((b) => b.textContent === m.mobile_work_failed());
+  await show(cut);
+  await act(async () => ref.current!.abrir(cut[0]));
+  expect(load).toHaveBeenCalledExactlyOnceWith(cut[0]);
+  expect(container.textContent).not.toContain('const começo');
+  await show(cut, { c: 'failed' });
+  await act(async () => retry()!.click());
+  expect(load).toHaveBeenCalledTimes(2);
+  await show(whole);
+  expect(retry()).toBeUndefined();
+  expect(container.textContent).toContain('await fim()');
+  expect(container.textContent).toContain('segunda');
 });
 
 const saved = JSON.stringify({

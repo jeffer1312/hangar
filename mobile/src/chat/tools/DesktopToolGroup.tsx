@@ -6,6 +6,8 @@ import { Icon } from '../../ui/Icon';
 import { callTarget, memoriesLabel } from './fold';
 import { desktopFamily, desktopSummary, savedMemories } from './desktopLook';
 import { ExitCodeLine } from './ExitCodeLine';
+import { CutCall, usePauseOnArrival } from './CutCall';
+import { isCut } from './workDetail';
 import { headLines } from './TerminalTool';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { useSelectableToggle } from './useSelectableToggle';
@@ -41,6 +43,8 @@ const DesktopCall = memo(function DesktopCall({ use, result, onExpand, onOpen }:
   const output = useMemo(() => open && result?.result ? headLines(result.result) : null, [open, result?.result]);
   const toggle = () => { if (!open) onExpand?.(); setOpen((value) => !value); };
   const bodyPress = useSelectableToggle(toggle);
+  const cut = isCut(use, result);
+  usePauseOnArrival(cut, open, onExpand);
   return <View>
     <Pressable onPress={toggle} style={({ pressed }) => [styles.row, pressed && { backgroundColor: theme.tokens.bg.hover }]}
       accessibilityRole="button" accessibilityState={{ expanded: open }}
@@ -50,7 +54,7 @@ const DesktopCall = memo(function DesktopCall({ use, result, onExpand, onOpen }:
       {failed ? <Text style={[styles.verb, { color: theme.tokens.status.warning }]}>{m.formato_tool_falhou()}</Text> : null}
       <Icon name={open ? 'ChevronDown' : 'ChevronRight'} size={14} color={theme.tokens.text.muted} />
     </Pressable>
-    {open ? (
+    {open && cut ? <View style={styles.body}><CutCall use={use} /></View> : open ? (
       <Pressable style={styles.body} accessible={false} {...bodyPress}>
         <Text style={[styles.code, { borderColor: theme.tokens.border.subtle, color: theme.tokens.text.primary }]} selectable>
           {clipLongLines(typeof command === 'string' ? command : JSON.stringify(use.tool_input ?? {}, null, 2))}

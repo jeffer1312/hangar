@@ -1012,6 +1012,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   transcript. Conversa composta, página antiga, troca de agente não conferida e linha regravada pelo `--resume` depois dele saem
   sem o cabeçalho. O 304 não o traz. Leitor novo do `/history` que mude o que a cauda devolve mantém essa garantia.
   [Medição](frontend.md#histórico-diz-de-onde-a-conexão-continua-29122026).
+- **`/history?lite=1` corta os textos das ferramentas só na cauda; sem o parâmetro a resposta não muda.** Contrato em
+  [server-api.md](../server-api.md), motivo em [frontend.md](frontend.md#cauda-do-celular-sem-a-saída-das-ferramentas-29122026).
 - **O subagente do Claude é lido de onde a leitura parou, e o resultado tem de ser o da leitura do zero.** O resumo e o
   detalhe guardam por arquivo a posição (`Cursor` em `subagents/read.rs`) e só avançam em linha terminada. Continuar exige
   a prova de que o arquivo apenas cresceu; sem ela, recomeça. O que vem de fora do transcript (`.meta.json`, data do

@@ -16,7 +16,9 @@ import { toast } from '../../ui/Toast';
 import { useServers } from '../../stores/servers';
 import { ToolGlyph } from './ToolGlyph';
 import { Kicker } from './ToolSheetParts';
-import { RawBody, SheetBody, sheetModel, type SheetNoteRef } from './ToolSheetBodies';
+import { RawBody, SheetBody, sheetLabel, sheetModel, type SheetNoteRef } from './ToolSheetBodies';
+import { CutCall } from './CutCall';
+import { isCut } from './workDetail';
 
 export interface ToolDetailHandle { abrir: (use: ChatEvent) => void }
 
@@ -25,20 +27,21 @@ export interface ToolDetailHandle { abrir: (use: ChatEvent) => void }
 // saída cruas.
 //
 // Guarda só o `use`: o resultado é lido de `resultOf` a cada render, senão uma chamada aberta
-// enquanto rodava ficava presa em "rodando" mesmo depois de o resultado chegar pelo SSE.
+// enquanto rodava ficava presa em "rodando" mesmo depois de o resultado chegar pelo SSE. `callOf` faz o mesmo
+// com a chamada: a que veio cortada é trocada pela inteira com a folha aberta.
 //
 // A ScrollView é a DONA da rolagem, e o `scrollable` da sheet a adota: no Android o true-sheet
 // PROCURA uma ScrollView descendente pra fixar (TrueSheetContentView.findScrollView) — sem ela o
 // flag não faz nada e o conteúdo longo não rola. A barra fica fora dela, presa embaixo.
 // `sessionName` liga a saída ao vivo do comando que ainda roda (sem ele, só o comando).
-export const ToolDetailSheet = forwardRef<ToolDetailHandle, { resultOf: (use: ChatEvent) => ChatEvent | null; sessionName?: string; serverId?: string; cwd?: string }>(
-  function ToolDetailSheet({ resultOf, sessionName, serverId, cwd }, ref) {
+export const ToolDetailSheet = forwardRef<ToolDetailHandle, { resultOf: (use: ChatEvent) => ChatEvent | null; callOf?: (use: ChatEvent) => ChatEvent; sessionName?: string; serverId?: string; cwd?: string }>(
+  function ToolDetailSheet({ resultOf, callOf, sessionName, serverId, cwd }, ref) {
     const { theme } = useUnistyles();
     const router = useRouter();
     const server = useServers((s) => s.servers.find((x) => x.id === serverId) ?? null);
     const memoryServer = useMemoryServer();
     const sheet = useRef<SheetRef>(null);
-    const [use, setUse] = useState<ChatEvent | null>(null);
+    const [opened, setOpened] = useState<ChatEvent | null>(null);
     const [aberto, setAberto] = useState(false);
     const [saidaViva, setSaidaViva] = useState<string | null>(null);
     const [erroVivo, setErroVivo] = useState<string | null>(null);
@@ -53,7 +56,7 @@ export const ToolDetailSheet = forwardRef<ToolDetailHandle, { resultOf: (use: Ch
     useImperativeHandle(ref, () => ({
       abrir: (ev) => {
         op.current += 1;
-        setUse(ev);
+        setOpened(ev);
         setSaidaViva(null);
         setErroVivo(null);
         setRaw(false);
@@ -68,9 +71,11 @@ export const ToolDetailSheet = forwardRef<ToolDetailHandle, { resultOf: (use: Ch
         });
       },
     }), []);
+    const use = opened && (callOf?.(opened) ?? opened);
     const result = use ? resultOf(use) : null;
     const fase = toolPhase(result);
-    const model = useMemo(() => (use ? sheetModel(use, result, fase) : null), [use, result, fase]);
+    const cut = !!use && isCut(use, result);
+    const model = useMemo(() => (use && !cut ? sheetModel(use, result, fase) : null), [use, result, fase, cut]);
     // A revisão da nota que o memory_save gravou: acima de 1, o rótulo mostra o ícone de atualizar.
     const savedRevision = model?.kind === 'memory' && model.view.verb === 'save' ? model.view.note.revision : null;
     const comando = use && typeof use.tool_input?.['command'] === 'string' ? String(use.tool_input['command']) : null;
@@ -169,17 +174,18 @@ export const ToolDetailSheet = forwardRef<ToolDetailHandle, { resultOf: (use: Ch
         setAberto(false);
         if (closing.current !== op.current) op.current += 1;
       }}>
-        {use && model && input ? (
+        {use ? (
           <View style={styles.body}>
             <ScrollView style={styles.scroll} contentContainerStyle={styles.content}>
-              <Kicker glyph={<ToolGlyph name={use.tool_name} revision={savedRevision} size={15} color={theme.tokens.accent.base} />} label={model.label} detail={model.detail} />
-              {raw ? <RawBody {...input} /> : <SheetBody model={model} {...input} />}
+              <Kicker glyph={<ToolGlyph name={use.tool_name} revision={savedRevision} size={15} color={theme.tokens.accent.base} />}
+                label={model?.label ?? sheetLabel(use.tool_name)} detail={model?.detail} />
+              {!model || !input ? <CutCall use={use} /> : raw ? <RawBody {...input} /> : <SheetBody model={model} {...input} />}
             </ScrollView>
-            <View style={styles.bar}>
+            {model ? <View style={styles.bar}>
               {primary ? <BarButton primary label={primary.label} icon={primary.icon} onPress={primary.onPress} disabled={'disabled' in primary && primary.disabled} /> : null}
               <BarButton label={m.mobile_tool_sheet_copy()} icon="Copy" onPress={copy} />
               <BarButton label={raw ? m.mobile_tool_sheet_formatted() : m.mobile_tool_sheet_raw()} icon="Code" selected={raw} onPress={() => setRaw((v) => !v)} />
-            </View>
+            </View> : null}
           </View>
         ) : null}
       </Sheet>
