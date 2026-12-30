@@ -236,7 +236,7 @@ impl Hangar {
         let agent = if owner && peer.is_none() { self.render_agent(cx) } else { None };
         let normal = owner && down.is_none() && agent.is_none();
         let width = super::super::settings::wide_column_width(f32::from(window.viewport_size().width));
-        let aside = if normal { self.status_machine_rail(width, cx) } else { None };
+        let aside = if owner && agent.is_none() { self.status_machine_rail(width, cx) } else { None };
         let narrow = width - aside.as_ref().map_or(0., |(w, _)| *w) < NARROW;
         if normal && self.device.status.tab == StatusTab::Sessions && self.device.status.search.is_none() {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder(shared("status_session_search")));
@@ -862,7 +862,7 @@ impl Hangar {
             .child(div().flex().flex_col().gap(px(8.)).children(m.cards.iter().map(|card| {
                 let row = machine_row(card);
                 // Uma máquina conhecida só pelo servidor remoto não oferece rota daqui.
-                let Some(item) = self.health_rail().iter().find(|item| item.id == card.id) else { return row };
+                let Some(item) = self.health_rail().iter().find(|item| item.id == card.id || item.label.eq_ignore_ascii_case(&card.name)) else { return row };
                 let id = (!item.this).then(|| item.id.clone());
                 row.role(Role::Button).aria_label(card.name.clone()).focusable().tab_stop(true).cursor_pointer()
                     .rounded(px(8.)).p(px(8.)).hover(|el| el.bg(theme::hover())).focus_visible(|el| el.bg(theme::accent_dim()))

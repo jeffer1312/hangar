@@ -1,9 +1,35 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { AppState } from 'react-native';
-import { STATUS_EVENT, baseOf, getPeerStatus, getStatus, isServerParked, openStatusStream, parseStatusEvent, registrarDiag,
+import { STATUS_EVENT, baseOf, getStatus, isServerParked, openStatusStream, parseStatusEvent, registrarDiag,
   type EventSourceLike, type PeerState, type Server, type StatusFailure, type StatusRequestOptions, type StatusSnapshot } from '@hangar/core';
 import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
+
+/** Servidores próprios habilitados no app, com o ativo primeiro. */
+export function statusServers(servers: readonly Server[], activeId: string | null): Server[] {
+  const own = servers.filter((s) => !s.invite && !s.disabled && !s.removed && !s.ephemeral);
+  const active = activeId ? own.find((s) => s.id === activeId) : undefined;
+  return active ? [active, ...own.filter((s) => s.id !== active.id)] : own;
+}
+
+export function useStatusServers(): Server[] {
+  const servers = useServers((s) => s.servers);
+  const activeId = useServers((s) => s.activeId);
+  return useMemo(() => statusServers(servers, activeId), [servers, activeId]);
+}
+
+/** Servidores fora do ar ou estacionados segundo a lista ao vivo. */
+export function useDownServerIds(servers: readonly Server[]): ReadonlySet<string> {
+  const byServer = useSessions((s) => s.byServer);
+  return useMemo(() => {
+    const down = new Set<string>();
+    for (const s of servers) {
+      const bucket = byServer?.find((b) => b.server.id === s.id);
+      if (bucket?.error === 'offline' || isServerParked(s.id)) down.add(s.id);
+    }
+    return down;
+  }, [servers, byServer]);
+}
 
 export type StatusView =
   | { kind: 'none' }
@@ -297,7 +323,7 @@ function watchPreview(fn: () => void) {
   return () => { previewWatchers.delete(fn); if (!previewWatchers.size) stopPreview(); };
 }
 
-function usePreviewStatus(): { view: StatusView; retry: () => void; serverId?: string; server?: Server; live?: boolean } {
+function usePreviewStatus(_mode?: Mode, _active?: boolean, _targetId?: string): { view: StatusView; retry: () => void; serverId?: string; server?: Server; live?: boolean } {
   const label = useServers((s) => s.servers.find((x) => x.id === s.activeId)?.label) ?? 'PC';
   const state = useSyncExternalStore(watchPreview, () => preview);
   const retry = () => loadPreview();
@@ -306,13 +332,17 @@ function usePreviewStatus(): { view: StatusView; retry: () => void; serverId?: s
 }
 
 /**
- * Retrato do servidor ativo e o SSE dele, com o app em primeiro plano e o servidor respondendo.
+ * Retrato de um servidor (por padrão o ativo) e o SSE dele, com o app em primeiro plano e o servidor respondendo.
  * `active` diz se quem chama está à vista (a tela em foco, o ícone sem nada por cima). `screen` pede o retrato
  * completo; `panel`, o leve; `icon` se contenta com o que o ícone fechado lê.
  * Estacionado ou fora do ar, nada sai do aparelho: quem assina só informa.
  */
-function useLiveStatus(mode: Mode, active: boolean): { view: StatusView; retry: () => void; serverId?: string; server?: Server; live?: boolean } {
-  const server = useServers((s) => s.servers.find((x) => x.id === s.activeId) ?? null);
+function useLiveStatus(mode: Mode, active: boolean, targetId?: string): { view: StatusView; retry: () => void; serverId?: string; server?: Server; live?: boolean } {
+  const server = useServers((s) => {
+    const own = statusServers(s.servers, s.activeId);
+    if (targetId) return own.find((x) => x.id === targetId) ?? null;
+    return own[0] ?? null;
+  });
   // O store recria o servidor quando muda outro campo (rótulo); a conexão só reabre quando muda o que ela
   // usa: id, token e endereço.
   const serverRef = useRef(server);
@@ -360,34 +390,31 @@ function useLiveStatus(mode: Mode, active: boolean): { view: StatusView; retry: 
   return { view: { kind: 'loading', label }, ...at };
 }
 
-/** Prévia de desenvolvimento: a outra máquina `id` vem de `peer-<id>.json` ao lado do retrato de `EXPO_PUBLIC_STATUS_PREVIEW`. */
-function previewPeer(id: string): Promise<StatusSnapshot> {
-  const [url] = (PREVIEW ?? '').split('#');
-  return fetch(new URL(`peer-${encodeURIComponent(id)}.json`, url).toString())
-    .then((r) => (r.ok ? r.json() as Promise<StatusSnapshot> : Promise.reject(new Error(`HTTP ${r.status}`))));
-}
-
-// Retratos de outras máquinas divididos entre o ícone e a tela, por servidor e máquina, como os do daqui: um pedido por vez,
-// relido no menor intervalo pedido, completo se alguém pede completo. O último bom fica depois de soltar.
-type PeerSub = { every: number; light: boolean };
-type PeerFeed = { subs: Set<PeerSub>; fetch: (light: boolean) => Promise<StatusSnapshot>; period?: number; timer?: ReturnType<typeof setInterval> };
+// Retratos dos outros servidores próprios do app, lidos direto em cada um (`GET /api/status`): um pedido por vez,
+// relido no menor intervalo pedido, no nível mais alto pedido (`screen` > `panel` > `icon`). O último bom fica depois de soltar.
+type PeerSub = { every: number; mode: Mode };
+type PeerFeed = { subs: Set<PeerSub>; fetch: (mode: Mode) => Promise<StatusSnapshot>; period?: number; timer?: ReturnType<typeof setInterval> };
 const peerFeeds = new Map<string, PeerFeed>();
 const peerStates = new Map<string, FeedState>();
 const peerBusy = new Map<string, { manual: boolean; pending: boolean }>();
 // Falhas seguidas esperam cada vez mais antes de tentar de novo; a série some com leitura boa, "Tentar de novo" ou a
-// máquina saindo e voltando à lista daqui. O diário leva uma linha por série, não uma por releitura.
+// máquina saindo e voltando à lista. O diário leva uma linha por série, não uma por releitura.
 const PEER_BACKOFF_MS = [30_000, 60_000, 120_000, 300_000, 600_000];
 const peerBackoff = new Map<string, { streak: number; until: number }>();
-// Máquinas que saíram da lista daqui (fora ou removidas): ao voltar, a série recomeça.
+// Máquinas que saíram da lista (fora do ar ou removidas): ao voltar, a série recomeça.
 const peerAway = new Set<string>();
-const peerKey = (conn: string, id: string) => `${conn}\n#${id}`;
+const peerKey = (s: Server) => `direct\n${connectionKey(s)}`;
 
 function publishPeer(key: string, next: FeedState) {
   peerStates.set(key, next);
   watchers.get(key)?.forEach((fn) => fn());
 }
 
-const wantsFull = (feed: PeerFeed) => [...feed.subs].some((s) => !s.light);
+const wantedMode = (feed: PeerFeed): Mode => {
+  let best: Mode = 'icon';
+  for (const s of feed.subs) if (RANK[s.mode] > RANK[best]) best = s.mode;
+  return best;
+};
 
 /** `force`: pedido da pessoa, que passa por cima da espera das falhas. */
 function loadPeer(key: string, force = false) {
@@ -407,10 +434,19 @@ function loadPeer(key: string, force = false) {
   } else if ((peerBackoff.get(key)?.until ?? 0) > Date.now()) return;
   const request = { manual: force, pending: false };
   peerBusy.set(key, request);
-  const light = !wantsFull(feed);
-  feed.fetch(light).then((snap) => {
+  const mode = wantedMode(feed);
+  feed.fetch(mode).then((snap) => {
     peerBackoff.delete(key);
-    publishPeer(key, { snap: keepUnchanged(peerStates.get(key)?.snap, snap), at: Date.now(), level: light ? 'panel' : 'screen', refreshing: request.pending && peerFeeds.has(key) });
+    const level: Mode = mode === 'icon' && snap.sessions ? 'panel' : mode;
+    const prev = peerStates.get(key);
+    const shown = keepUnchanged(prev?.snap, snap);
+    const older = prev?.snap && prev.level && prev.at !== undefined && RANK[prev.level] > RANK[level]
+      ? { snap: prev.snap, at: prev.at, level: prev.level }
+      : prev?.fuller && RANK[prev.fuller.level] > RANK[level] ? prev.fuller : undefined;
+    const fuller = older && older.snap.attention !== shown.attention
+      ? { ...older, snap: { ...older.snap, attention: shown.attention } }
+      : older;
+    publishPeer(key, { snap: shown, at: Date.now(), level, fuller, refreshing: request.pending && peerFeeds.has(key) });
   }, (e: unknown) => {
     const failure = failureOf(e);
     const streak = (peerBackoff.get(key)?.streak ?? 0) + 1;
@@ -420,17 +456,20 @@ function loadPeer(key: string, force = false) {
     publishPeer(key, { ...last, failure, refreshing: request.pending && peerFeeds.has(key), refreshFailed: force || last?.refreshFailed });
   }).finally(() => {
     peerBusy.delete(key);
-    // Leitura leve que terminou com alguém já pedindo a completa: a completa sai agora, sem esperar o intervalo.
+    // Leitura mais leve que terminou com alguém já pedindo mais detalhe: a mais detalhada sai agora, sem esperar.
     const now = peerFeeds.get(key);
     if (request.pending) loadPeer(key, true);
-    else if (light && now && wantsFull(now)) loadPeer(key);
+    else if (now && RANK[wantedMode(now)] > RANK[mode]) loadPeer(key);
   });
 }
 
 function subscribePeer(key: string, fetch: PeerFeed['fetch'], sub: PeerSub): () => void {
   const feed = peerFeeds.get(key) ?? { subs: new Set<PeerSub>(), fetch };
+  feed.fetch = fetch;
   peerFeeds.set(key, feed);
+  const before = wantedMode(feed);
   feed.subs.add(sub);
+  const upgraded = RANK[wantedMode(feed)] > RANK[before];
   const retime = () => {
     const period = Math.min(...[...feed.subs].map((s) => s.every));
     if (period === feed.period) return;
@@ -439,7 +478,7 @@ function subscribePeer(key: string, fetch: PeerFeed['fetch'], sub: PeerSub): () 
     feed.timer = setInterval(() => loadPeer(key), period);
   };
   retime();
-  loadPeer(key);
+  if (upgraded || feed.subs.size === 1) loadPeer(key);
   return () => {
     feed.subs.delete(sub);
     if (feed.subs.size) { retime(); return; }
@@ -449,50 +488,75 @@ function subscribePeer(key: string, fetch: PeerFeed['fetch'], sub: PeerSub): () 
 }
 
 /**
- * Retratos de outras máquinas pela rota do servidor ativo (`/api/status/peer/{id}`), relidos a cada `every` enquanto
- * `active`. Quem pede completo não recebe o leve: espera a primeira leitura completa.
+ * Retratos dos outros servidores próprios do app, lidos direto em cada um (`GET /api/status`), relidos a cada `every`
+ * enquanto `active` e com o app em primeiro plano. Não depende do `peers.json` de nenhum outro servidor.
  */
-export function usePeerStatus(server: Server | undefined, ids: readonly string[], { light, every, active }: { light: boolean; every: number; active: boolean }) {
-  const serverRef = useRef(server);
-  serverRef.current = server;
-  const conn = server ? connectionKey(server) : PREVIEW ? 'preview' : undefined;
-  // A lista vira texto: um array novo com as mesmas máquinas não reinicia a leitura.
-  const list = ids.join('\n');
+export function useServersStatus(servers: readonly Server[], { mode, every, active }: { mode: Mode; every: number; active: boolean }) {
+  const [foreground, setForeground] = useState(AppState.currentState === 'active');
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (next) => setForeground(next === 'active'));
+    return () => sub.remove();
+  }, []);
+  const { entries, map } = useMemo(() => {
+    const nextMap = new Map<string, Server>();
+    const keys: { id: string; key: string }[] = [];
+    for (const s of servers) {
+      nextMap.set(s.id, s);
+      keys.push({ id: s.id, key: peerKey(s) });
+    }
+    return { entries: keys, map: nextMap };
+  }, [servers]);
+  const byId = useRef(map);
+  byId.current = map;
+  // A lista vira texto: um array novo com os mesmos servidores/rotas não reinicia a leitura.
+  const sig = entries.map((e) => `${e.id}\t${e.key}`).join('\n\n');
   const [version, setVersion] = useState(0);
   useEffect(() => {
-    if (!conn || !list) return;
-    const offs = list.split('\n').map((id) => watch(peerKey(conn, id), () => setVersion((v) => v + 1)));
+    if (!sig) return;
+    const offs = entries.map(({ key }) => watch(key, () => setVersion((v) => v + 1)));
     return () => offs.forEach((off) => off());
-  }, [conn, list]);
-  // Máquina que saiu da lista com esta tela aberta e voltou: o estado dela mudou, a série de falhas recomeça.
-  const shown = useRef<string | null>(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sig]);
+  // Máquina que saiu da lista (offline ou removida) e voltou: a série de falhas recomeça.
+  const shown = useRef<Set<string>>(new Set());
   useEffect(() => {
-    if (!conn) return;
-    const now = new Set(list ? list.split('\n') : []);
-    for (const id of shown.current ? shown.current.split('\n') : []) if (!now.has(id)) peerAway.add(peerKey(conn, id));
-    for (const id of now) if (peerAway.delete(peerKey(conn, id))) peerBackoff.delete(peerKey(conn, id));
-    shown.current = list;
-  }, [conn, list]);
+    const now = new Set(entries.map((e) => e.key));
+    for (const k of shown.current) if (!now.has(k)) peerAway.add(k);
+    for (const k of now) if (peerAway.delete(k)) peerBackoff.delete(k);
+    shown.current = now;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sig]);
   useEffect(() => {
-    if (!active || !conn || !list) return;
-    const sub = { every, light };
-    const offs = list.split('\n').map((id) => subscribePeer(peerKey(conn, id), (asLight) => {
-      const s = serverRef.current;
-      return s ? getPeerStatus(s, id, { light: asLight }) : previewPeer(id);
+    if (!active || !foreground || !sig) return;
+    const sub = { every, mode };
+    const offs = entries.map(({ id, key }) => subscribePeer(key, (m) => {
+      const s = byId.current.get(id);
+      return s ? getStatus(s, REQUEST[m]) : Promise.reject(new Error('missing_server'));
     }, sub));
     return () => offs.forEach((off) => off());
-  }, [active, conn, list, every, light]);
-  const peers = useMemo(() => {
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, foreground, sig, every, mode]);
+  const { peers, iconPeers } = useMemo(() => {
     const out: Record<string, FeedState> = {};
-    if (conn && list) for (const id of list.split('\n')) {
-      const st = peerStates.get(peerKey(conn, id));
-      if (st) out[id] = light || st.level !== 'panel' ? st : { failure: st.failure, refreshing: st.refreshing };
+    const forIcon: Record<string, FeedState> = {};
+    for (const { id, key } of entries) {
+      const st = peerStates.get(key);
+      if (!st) continue;
+      forIcon[id] = st;
+      if (mode === 'icon') { out[id] = st; continue; }
+      const last = st.snap && st.level && st.at !== undefined ? { snap: st.snap, at: st.at, level: st.level } : undefined;
+      const best = [last, st.fuller].find((r) => r && RANK[r.level] >= RANK[mode]);
+      out[id] = best ? { ...st, snap: best.snap, at: best.at, level: best.level }
+        : { failure: st.failure, refreshing: st.refreshing, refreshFailed: st.refreshFailed };
     }
-    return out;
-    // `version` é o aviso de que um retrato mudou.
-  }, [conn, list, light, version]);
-  const reload = useCallback((id: string) => { if (conn) loadPeer(peerKey(conn, id), true); }, [conn]);
-  return { peers, reload };
+    return { peers: out, iconPeers: forIcon };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sig, mode, version]);
+  const reload = useCallback((id: string) => {
+    const s = byId.current.get(id);
+    if (s) loadPeer(peerKey(s), true);
+  }, []);
+  return { peers, iconPeers, reload };
 }
 
 export const useStatus: typeof useLiveStatus = PREVIEW ? usePreviewStatus : useLiveStatus;

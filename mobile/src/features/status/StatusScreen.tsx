@@ -4,7 +4,7 @@ import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-rou
 import { useHeaderHeight } from 'expo-router/react-navigation';
 import * as Clipboard from 'expo-clipboard';
 import { useUnistyles } from 'react-native-unistyles';
-import { healthOf, peerIds, railMachines, type StatusAttentionTarget, type StatusFailure, type StatusSnapshot } from '@hangar/core';
+import { healthOf, type StatusAttentionTarget, type StatusFailure, type StatusSnapshot } from '@hangar/core';
 import { Screen } from '../../ui/Screen';
 import { InfoNotice } from '../config/InfoNotice';
 import { useSettingsColors, withAlpha } from '../config/colors';
@@ -17,8 +17,8 @@ import { ActionButton, GroupTable, StatusRefresh } from './StatusParts';
 import { CpuLiveCard, DaysCard, dayStartOf, HangarPartsCard, HealthCard, HostCard, MachinesCard, MemoryCard, OutsideCard, PcCard, ServerTiles,
   SessionsCard, SessionsKindCard, SessionTableCard, SlowCard } from './StatusBlocks';
 import { bandsOf, bytes, duration, memoryGroups, pct, type SessionFilter, type SessionSort } from './format';
-import { usePeerStatus, useStatus } from './useStatus';
-import { useRailItems, type RailItem } from './machines';
+import { useDownServerIds, useServersStatus, useStatus, useStatusServers } from './useStatus';
+import { useServerRailItems, type RailItem } from './machines';
 import { MachineRail } from './MachineRail';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -42,31 +42,28 @@ export default function StatusScreen() {
   const [focused, setFocused] = useState(false);
   useFocusEffect(useCallback(() => { setFocused(true); return () => setFocused(false); }, []));
   const { machine, jump } = useLocalSearchParams<{ machine?: string; jump?: string }>();
-  const { view, retry, serverId, server, live } = useStatus(machine ? 'icon' : 'screen', focused);
+  const servers = useStatusServers();
+  const activeServer = servers[0];
+  const chosen = machine ? servers.find((s) => s.id === machine) : undefined;
+  const selectedServer = chosen ?? activeServer;
+  const { view, retry, serverId } = useStatus('screen', focused, selectedServer?.id);
   const c = useSettingsColors();
   const { theme } = useUnistyles();
   const header = useHeaderHeight();
   const router = useRouter();
-  const snap = view.kind === 'ok' ? view.snap : undefined;
-  const chosen = railMachines(snap)?.find((mc) => mc.id === machine && !mc.this_machine);
-  const machines = snap?.machines;
-  const others = useMemo(() => peerIds(machines).filter((id) => id !== chosen?.id), [machines, chosen?.id]);
-  const full = useMemo(() => (chosen?.state === 'ok' ? [chosen.id] : []), [chosen?.state, chosen?.id]);
-  const { peers: light } = usePeerStatus(server, others, { light: true, every: 25_000, active: focused && !!live });
-  const { peers: fullPeers, reload } = usePeerStatus(server, full, { light: false, every: 5_000, active: focused && !!live });
-  const merged = useMemo(() => ({ ...light, ...fullPeers }), [light, fullPeers]);
-  const items = useRailItems(snap, merged);
-  const remote = chosen ? items?.find((it) => it.id === chosen.id) : undefined;
-  const local = items?.find((it) => it.local);
-  const localId = local?.id;
-  const shown = remote ? remote.snap : machine ? undefined : snap;
-  const label = remote?.label ?? local?.label ?? (view.kind === 'none' ? '' : view.label);
-  const controls = useStatusControls(serverId, machine);
+  const downIds = useDownServerIds(servers);
+  const otherOnline = useMemo(() => servers.filter((s) => s.id !== selectedServer?.id && !downIds.has(s.id)), [servers, selectedServer?.id, downIds]);
+  const { peers: otherPeers } = useServersStatus(otherOnline, { mode: 'icon', every: 25_000, active: focused });
+  const items = useServerRailItems(servers, activeServer?.id, selectedServer?.id, view, otherPeers, downIds);
+  const localId = activeServer?.id;
+  const shown = view.kind === 'ok' ? view.snap : undefined;
+  const label = selectedServer?.label ?? (view.kind === 'none' ? '' : view.label);
+  const controls = useStatusControls(serverId, selectedServer?.id);
   const [tab, setTab] = useState<Tab>('overview');
   const [details, setDetails] = useState<(Detail | 'sessions')[]>([]);
   const detail = details.at(-1);
   const activeTab = detail === 'sessions' ? 'sessions' : tab;
-  const tabs = useTourAnchor(focused && snap ? 'status-tabs' : null);
+  const tabs = useTourAnchor(focused && shown ? 'status-tabs' : null);
   const rail = useTourAnchor(focused && items ? 'status-machines' : null);
   const offset = useRef(0);
   const alertsOffset = useRef(0);
@@ -84,8 +81,8 @@ export default function StatusScreen() {
   }, [router, localId]);
   // A máquina pode ter saído da lista entre abrir o resumo e chegar à tela.
   useEffect(() => {
-    if (machine && snap && !chosen) router.setParams({ machine: undefined, jump: undefined });
-  }, [machine, snap, chosen, router]);
+    if (machine && servers.length > 0 && !chosen) router.setParams({ machine: undefined, jump: undefined });
+  }, [machine, servers.length, chosen, router]);
   useEffect(() => {
     if (!jump || !shown) return;
     offset.current = 0;
@@ -100,18 +97,18 @@ export default function StatusScreen() {
     return () => sub.remove();
   }, [detail, back]));
 
-  const busy = remote ? remote.refreshing : view.kind === 'ok' && view.refreshing;
-  const staleRead = remote ? remote.staleRead : view.kind === 'ok' && view.failure;
-  const refreshFailed = remote ? remote.refreshFailed : view.kind === 'ok' && view.refreshFailed;
+  const busy = view.kind === 'ok' && view.refreshing;
+  const staleRead = view.kind === 'ok' && !!view.failure;
+  const refreshFailed = view.kind === 'ok' && !!view.refreshFailed;
   const count = shown?.sessions?.open;
   const options = { overview: m.status_tab_overview(), sessions: m.status_sessions_title(), diagnostics: m.status_tab_diagnostics() };
-  const selected = remote?.id ?? localId;
+  const selected = selectedServer?.id;
   const title = <Text style={{ flexShrink: 1, color: c.text, ...theme.type.control }}>{label}</Text>;
   return <Screen edges={['bottom', 'left', 'right']}>
     <Stack.Screen options={{ title: m.status_title(), headerRight: () => shown && focused
-      ? <StatusRefresh generatedAt={shown.generated_at} busy={busy} onPress={remote ? () => reload(remote.id) : retry} /> : null }} />
+      ? <StatusRefresh generatedAt={shown.generated_at} busy={busy} onPress={retry} /> : null }} />
     <View style={{ flex: 1, marginTop: header }}>
-      {snap ? <View ref={tabs.ref} onLayout={tabs.onLayout} collapsable={false} accessibilityRole="tablist"
+      {shown ? <View ref={tabs.ref} onLayout={tabs.onLayout} collapsable={false} accessibilityRole="tablist"
         style={{ flexDirection: 'row', borderBottomWidth: 1, borderBottomColor: c.border }}>
         {(Object.keys(options) as Tab[]).map((key) => <Pressable key={key} accessibilityRole="tab" accessibilityLabel={options[key]}
           accessibilityState={{ selected: key === activeTab }} accessibilityValue={key === 'sessions' && count !== undefined ? { text: String(count) } : undefined}
@@ -129,20 +126,18 @@ export default function StatusScreen() {
           <MachineRail items={items} selected={selected} onSelect={select} />
         </View> : null}
         <View style={{ flex: 1, minWidth: 0 }}>
-          {snap ? <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE[2], paddingHorizontal: SPACE[3], minHeight: 44 }}>
-            {shown?.machines?.length ? <Pressable accessibilityRole="button" accessibilityLabel={label}
+          {shown ? <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE[2], paddingHorizontal: SPACE[3], minHeight: 44 }}>
+            {shown.machines?.length ? <Pressable accessibilityRole="button" accessibilityLabel={label}
               onPress={() => { haptic.selection(); open('machines'); }}
               style={{ flex: 1, minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: SPACE[1] }}>
               {title}<Icon name="ChevronDown" size={14} color={c.muted} />
             </Pressable> : title}
-            {shown && !staleRead && !busy ? <Text style={{ color: theme.tokens.status.success, fontSize: theme.base.text.xxxs }}>{m.status_pc_live()}</Text> : null}
+            {!staleRead && !busy ? <Text style={{ color: theme.tokens.status.success, fontSize: theme.base.text.xxxs }}>{m.status_pc_live()}</Text> : null}
           </View> : null}
-          <PageScroll key={`${selected}:${detail ?? tab}`} position={detail === 'alerts' ? alertsOffset : detail ? undefined : offset} inset={!snap}>
+          <PageScroll key={`${selected}:${detail ?? tab}`} position={detail === 'alerts' ? alertsOffset : detail ? undefined : offset} inset={!shown}>
             {view.kind === 'none' ? <InfoNotice text={m.maquinas_vazio()} />
               : view.kind === 'down' ? <Down label={view.label} since={view.since} onRetry={retry} />
               : view.kind === 'error' ? <Failed label={view.label} failure={view.failure} onRetry={retry} />
-              : remote?.unreachable ? <Unreachable label={remote.label} onRetry={retry} updatingList={view.kind === 'ok' && view.manualRefresh} />
-              : remote?.failed ? <Unread onRetry={() => reload(remote.id)} />
               : shown ? <>
                 {refreshFailed ? <InfoNotice text={m.status_error_title()} /> : null}
                 {detail ? <Pressable accessibilityRole="button" accessibilityLabel={m.native_settings_back()} onPress={back}
@@ -150,7 +145,7 @@ export default function StatusScreen() {
                   <Icon name="ChevronLeft" size={16} color={c.accentText} />
                   <Text style={{ color: c.accentText, ...theme.type.meta }}>{m.native_settings_back()}</Text>
                 </Pressable> : null}
-                <Body snap={shown} controls={controls} serverId={remote ? undefined : serverId} page={detail ?? tab} machines={items}
+                <Body snap={shown} controls={controls} serverId={serverId} page={detail ?? tab} machines={items}
                   onSelect={select} onJump={open} />
               </> : <Loading />}
           </PageScroll>
@@ -292,25 +287,6 @@ function Failed({ label, failure, onRetry }: { label: string; failure: StatusFai
     <ActionButton icon="RefreshCw" label={m.status_retry()} onPress={onRetry} />
     <ActionButton icon="Copy" label={m.status_copy_detail()} onPress={copy} />
   </StateCard>;
-}
-
-/** Outra máquina que a lista desta marca fora do ar: o que fazer é com ela, não com o aparelho. */
-function Unreachable({ label, onRetry, updatingList }: { label: string; onRetry: () => void; updatingList?: boolean }) {
-  const c = useSettingsColors();
-  return <StateCard tone={c.muted} icon="X" title={m.mobile_status_machine_unreachable({ name: label })} body={m.mobile_status_machine_unreachable_body({ name: label })}>
-    {updatingList ? <Text accessibilityLiveRegion="polite" style={{ color: c.muted }}>{m.status_loading()}</Text>
-      : <ActionButton icon="RefreshCw" label={m.status_check_availability()} onPress={onRetry} />}
-  </StateCard>;
-}
-
-/** Leitura automática de outra máquina que falhou: acompanhamento, não alarme; só o texto neutro e o "Tentar de novo". */
-function Unread({ onRetry }: { onRetry: () => void }) {
-  const c = useSettingsColors();
-  const { theme } = useUnistyles();
-  return <View style={{ padding: SPACE[4], gap: SPACE[3], borderRadius: RADIUS.lg, backgroundColor: c.inset }}>
-    <Text style={{ color: c.muted, fontSize: theme.base.text.sm }}>{m.status_error_title()}</Text>
-    <View style={{ flexDirection: 'row' }}><ActionButton icon="RefreshCw" label={m.status_retry()} onPress={onRetry} /></View>
-  </View>;
 }
 
 /** Servidor parado: o celular não sobe nada, só diz onde resolver. */

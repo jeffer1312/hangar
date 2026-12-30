@@ -2,16 +2,17 @@ import { Suspense, lazy, useCallback, useContext, useMemo, useState } from 'reac
 import { Animated, Easing, Pressable, View } from 'react-native';
 import { useReducedMotion } from 'react-native-reanimated';
 import { useUnistyles } from 'react-native-unistyles';
-import { healthOf, peerIds } from '@hangar/core';
+import { healthOf } from '@hangar/core';
 import { loopCurve, useNativeLoop } from '../../ui/useNativeLoop';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { haptic } from '../../ui/haptics';
 import { useTourAnchor } from '../tour/TourAnchor';
 import { RADIUS, SPACE } from '../../theme/scale';
+import { useSessions } from '../../stores/sessions';
 import { HealthGlyph, type GlyphDims } from './StatusParts';
 import { bandsOf, healthTitle } from './format';
-import { usePeerStatus, useStatus } from './useStatus';
-import { mergedHealth, useRailItems } from './machines';
+import { useDownServerIds, useServersStatus, useStatus, useStatusServers } from './useStatus';
+import { mergedHealth, useServerRailItems } from './machines';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 // Carregado na primeira abertura: o painel (e o teclado do AnchoredPanel) só nasce quando alguém o pede.
@@ -44,7 +45,9 @@ export function HealthIcon({ tour = false, markColor, onNavigate }: { tour?: boo
   const { theme } = useUnistyles();
   // Tela coberta (conversa por cima da inicial): o ícone solta a conexão.
   const covered = useContext(WorkingMarkPaused);
-  const { view, retry, serverId, server, live } = useStatus('icon', !covered);
+  const servers = useStatusServers();
+  const activeServer = servers[0];
+  const { view, retry, serverId } = useStatus('icon', !covered, activeServer?.id);
   const anchor = useTourAnchor(tour ? 'health-icon' : null);
   const [node, setNode] = useState<View | null>(null);
   // A mesma função em todo retrato: uma nova faria o React soltar e prender a peça a cada leitura.
@@ -56,20 +59,22 @@ export function HealthIcon({ tour = false, markColor, onNavigate }: { tour?: boo
   const [pressing, setPressing] = useState(false);
   // Fechado, o servidor manda só o que o ícone lê; o painel pede o leve já no dedo encostado, para abrir preenchido.
   // Com a rede lenta ele carrega até o leve chegar, nunca com blocos vazios.
-  const { view: panelView } = useStatus('panel', !covered && (open || pressing));
+  const { view: panelView } = useStatus('panel', !covered && (open || pressing), activeServer?.id);
   const snap = view.kind === 'ok' ? view.snap : undefined;
   const health = snap ? healthOf(snap) : undefined;
   const down = view.kind === 'down';
-  // As outras máquinas: a cada 10 s com o painel aberto, a cada 25 s com ele fechado (abaixo dos 30 s em que a outra máquina para de produzir), só enquanto o ícone lê o daqui.
-  const machines = snap?.machines;
-  const ids = useMemo(() => peerIds(machines), [machines]);
-  const { peers, reload } = usePeerStatus(server, ids, { light: true, every: open ? 10_000 : 25_000, active: !covered && !!live && !!snap });
-  // Recalculado só com retrato novo, daqui ou de fora: o vencimento dos 90 s anda junto com as releituras.
-  const items = useRailItems(snap, peers);
+  const downIds = useDownServerIds(servers);
+  const otherOnline = useMemo(() => servers.filter((s) => s.id !== activeServer?.id && !downIds.has(s.id)), [servers, activeServer?.id, downIds]);
+  // As outras máquinas próprias do app: lidas direto em cada servidor, sem depender do `peers.json` nem de o ativo estar de pé.
+  const { peers, iconPeers, reload } = useServersStatus(otherOnline, { mode: open || pressing ? 'panel' : 'icon', every: open ? 10_000 : 25_000, active: !covered });
+  // O ícone usa `iconPeers` para não piscar o selo enquanto o painel espera o retrato `panel`; o painel usa `peers`.
+  const iconItems = useServerRailItems(servers, activeServer?.id, activeServer?.id, view, iconPeers, downIds);
+  const items = useServerRailItems(servers, activeServer?.id, activeServer?.id, panelView, peers, downIds);
   const bands = snap && !down ? bandsOf(snap) : null;
   // Com problema noutra máquina, o leitor de tela diz em qual.
-  const { badge, glow, where } = mergedHealth(health, items, down);
+  const { badge, glow, where } = mergedHealth(health, iconItems, down);
   const state = down ? m.status_dot_down() : where || (health ? healthTitle(health) : '');
+  const reconnect = useCallback(() => { useSessions.getState().reconnect(); }, []);
   return <>
     <Pressable
       ref={setRef}
@@ -90,7 +95,7 @@ export function HealthIcon({ tour = false, markColor, onNavigate }: { tour?: boo
       </HealthGlyph>
     </Pressable>
     {opened ? <Suspense fallback={null}>
-      <HealthPanel open={open} anchor={node} view={panelView} serverId={serverId} items={items} onRetry={retry} onReload={reload} onClose={() => setOpen(false)} onNavigate={onNavigate} />
+      <HealthPanel open={open} anchor={node} view={panelView} serverId={serverId} items={items} onRetry={retry} onReconnect={reconnect} onReload={reload} onClose={() => setOpen(false)} onNavigate={onNavigate} />
     </Suspense> : null}
   </>;
 }

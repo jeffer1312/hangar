@@ -1160,9 +1160,12 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   máquina ou o brilho, ou um anel salta 5 pontos ([motivo](#o-ícone-fechado-do-celular-recebe-só-o-que-mostra-29122026)).
   Campo novo que o ícone fechado passe a ler entra em `icon_of` e, se muda o desenho, em `IconShown` (`crates/hangar-server/src/status.rs`).
   O número do ícone conta só problema sério de agora (`exits_crash` e máquina remota fora nunca), somado o das outras
-  máquinas. O retrato de outra máquina vem pelo `GET /api/status/peer/{id}` do servidor local (o cliente não sabe qual servidor
-  dele é cada máquina), puxado só com o ícone ativo: 10 s com o popover aberto, 25 s fechado (abaixo dos 30 s em que o produtor de lá para), 5 s na
-  tela; o repasse espera até 25 s pelo primeiro retrato de lá e recusa o retrato que se diz desta máquina. O reinício recebe a intenção
+  máquinas. Nos dois apps (Expo e nativo), o trilho do Status lista todos os servidores próprios conectados no app
+  e lê `GET /api/status` direto em cada um (pela rota já resolvida do app, sem depender do `peers.json` de um servidor
+  ativo nem de o servidor ativo estar de pé); a rota `GET /api/status/peer/{id}` permanece no servidor para compatibilidade.
+  Com o Connect ligado, o servidor também liga automaticamente as outras máquinas online da mesma conta no `peers.json`
+  (`connect_auto_link`), respeitando entradas já presentes (inclusive `enabled: false`) e remoções em `peers-removed.json`
+  ([decisão](#status-direto-nos-pcs-do-app-e-auto-link-no-connect-30122026)). O reinício recebe a intenção
   (`Restarter::restart(RestartIntent)`, `restart_service` do motor git), e quem de fato derruba o
   servidor grava a marca antes (`update/stop_intent.rs`). Com o servidor parado ou travado, o nativo age pelo crate folha `hangar-local-server`, que guarda as
   primitivas do `current` e a `UpdateLock`; nenhuma dessas ações ganha rota. O reinício dali chama o mesmo
@@ -12880,3 +12883,22 @@ não registra gravação de máquina.
 **Limites.** App de antes desta versão não manda `auto` e continua trazendo a máquina de volta. A marca é de cada servidor. Quem foi tirado e
 continua no app de outro aparelho aparece lá como "Falta ligar". Tirada com a principal aberta e adicionada de novo com outra máquina aberta,
 ela fica sem ligação com a principal, com a mesma frase: escolher a principal de novo liga. Os testes foram escritos e não rodaram na máquina de quem escreveu.
+
+## Status direto nos PCs do app e auto-link no Connect (30/12/2026)
+
+Caso relatado pelo dono em 30/12/2026: no celular com cinco máquinas na conta do Connect, o trilho da tela de Status
+mostrava apenas duas (`jefferson-felizardo` e `notebook-jefferson`) porque (1) o trilho dependia do `peers.json` do
+servidor ativo e do repasse `GET /api/status/peer/{id}`, ignorando os outros PCs já conectados no próprio app, e (2) o
+Connect não ligava automaticamente no `peers.json` as máquinas da mesma conta — cada PC tinha uma lista de peers
+diferente dependendo de onde o dono clicou "Ligar".
+
+- **Trilho do Status direto nos servidores próprios do app (Expo e nativo).** O trilho lista todos os servidores próprios
+  habilitados no app (`!invite && !disabled`), com o ativo primeiro, e consulta `GET /api/status` direto em cada um (no
+  Expo, a máquina aberta na tela abre SSE completo; no nativo e no resumo, polling leve/completo direto na `Api` de cada
+  servidor). Funciona mesmo quando o servidor ativo está fora do ar e não depende do `peers.json` de nenhuma máquina.
+  `GET /api/status/peer/{id}` segue disponível no servidor para versões anteriores dos clientes.
+- **Auto-link das máquinas online da conta no Connect (`machine_peers/connect_auto_link.rs`).** Quando o Connect chega em
+  `ready` ou a lista da conta é lida (`GET /api/connect/machines`), o servidor liga automaticamente no `peers.json` as
+  outras máquinas online da mesma conta que ainda não estão presentes, usando o bilhete pré-aprovado (`auto: true`, sem
+  abrir cartão manual nem poluir `GET /api/connect/peers` em caso de falha). Entradas já existentes no `peers.json`
+  (inclusive desativadas com `enabled: false`) e máquinas removidas manualmente (`peers-removed.json`) são preservadas.

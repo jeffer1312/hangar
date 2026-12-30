@@ -1,4 +1,4 @@
-//! As outras máquinas no Status: o retrato de cada uma pedido ao servidor selecionado (`GET /api/status/peer/{id}`), para
+//! As outras máquinas no Status: o retrato de cada uma pedido direto ao servidor dela (`GET /api/status`), para
 //! o trilho do popover, o número do ícone e a página. Um pedido por máquina de cada vez; o último retrato bom vale 90 s.
 use std::collections::HashMap;
 use std::time::Instant;
@@ -20,7 +20,7 @@ const PAGE_EVERY: Duration = Duration::from_secs(5);
 const OPEN_EVERY: Duration = Duration::from_secs(10);
 /// Abaixo dos 30 s em que a outra máquina mantém o produtor do retrato depois do último pedido: não o religa a cada vez.
 const CLOSED_EVERY: Duration = Duration::from_secs(25);
-/// O primeiro pedido a uma máquina espera o produtor dela subir (o servidor desta espera até 25 s pelo retrato).
+/// O primeiro pedido a uma máquina espera o produtor dela subir (FIRST_WAIT) e a rede.
 const TIMEOUT: u64 = 30;
 
 /// O que o relógio e os pedidos mandam ao `Hangar`. `full`: o pedido foi do retrato completo, não do leve.
@@ -171,20 +171,67 @@ impl Peers {
 }
 
 impl Hangar {
-    /// O trilho das máquinas, montado a cada retrato (desta ou de outra); vazio com uma máquina só ou sem retrato.
+    /// Servidores próprios habilitados no app (ativo primeiro), fora da prévia de debug.
+    pub(super) fn status_own_servers(&self) -> Vec<pulse::RailServer> {
+        let mut seen = std::collections::HashSet::new();
+        let mut active = None;
+        let mut rest = Vec::new();
+        for entry in self.ordered_servers().into_iter().filter(|s| !s.invite && !s.disabled) {
+            let key = servers::norm(&entry.address);
+            if !seen.insert(key.clone()) { continue; }
+            let label = if entry.label.is_empty() { servers::default_label(&entry.address) } else { entry.label.clone() };
+            let this = self.is_active_key(&key);
+            let unreachable = !this && self.status_remote_unreachable(&key);
+            let item = pulse::RailServer { id: key, label, this, unreachable };
+            if this { active = Some(item); } else { rest.push(item); }
+        }
+        let mut out = Vec::with_capacity(rest.len() + usize::from(active.is_some()));
+        if let Some(first) = active { out.push(first); }
+        out.extend(rest);
+        out
+    }
+
+    fn status_remote_unreachable(&self, key: &str) -> bool {
+        self.remote.get(key).is_some_and(|list| list.unreachable || (!list.online && list.error.is_some()))
+    }
+
+    fn status_other_api(&self, key: &str) -> Option<Api> {
+        self.machine_api(key).or_else(|| {
+            self.servers.iter().find(|s| !s.invite && !s.disabled && servers::norm(&s.address) == key)
+                .and_then(|s| Api::new(&s.address, &s.token).ok())
+        })
+    }
+
+    #[cfg(debug_assertions)]
+    pub(super) fn status_is_preview(&self) -> bool { self.status_feed.peers.preview }
+    #[cfg(not(debug_assertions))]
+    pub(super) fn status_is_preview(&self) -> bool { false }
+
+    /// O trilho das máquinas, montado a partir dos servidores próprios do app (ou da fixture em prévia); vazio com uma máquina só.
     pub(in crate::app) fn health_rail(&self) -> &[RailItem] { &self.status_feed.rail }
 
     /// Remonta o trilho guardado: retrato novo, resposta de outra máquina, o relógio (retrato que envelheceu) ou o
     /// tentar de novo. Diz se mudou.
     pub(super) fn status_rail_refresh(&mut self) -> bool {
+        if self.status_is_preview() {
+            let feed = &mut self.status_feed;
+            let (peers, now) = (&feed.peers, Instant::now());
+            let rail = feed.snapshot.as_deref().map(|local| pulse::rail(local, |id| peers.reading(id, now, false))).unwrap_or_default();
+            let changed = rail != feed.rail;
+            feed.rail = rail;
+            return changed;
+        }
+        let list = self.status_own_servers();
+        let local_down = self.server_down();
         let feed = &mut self.status_feed;
-        // A máquina que mudou de estado na lista desta volta a ser pedida no ritmo normal.
-        for m in feed.snapshot.as_deref().into_iter().flat_map(pulse::listed).filter(|m| !m.this_machine) {
-            let peer = feed.peers.map.entry(m.id.clone()).or_default();
-            if peer.state.replace(m.state).is_some_and(|before| before != m.state) { peer.fails = 0; }
+        // Máquina que saiu de offline para online volta a ser pedida no ritmo normal.
+        for s in list.iter().filter(|s| !s.this) {
+            let state = if s.unreachable { MachineState::Down } else { MachineState::Ok };
+            let peer = feed.peers.map.entry(s.id.clone()).or_default();
+            if peer.state.replace(state).is_some_and(|before| before != state) { peer.fails = 0; }
         }
         let (peers, now) = (&feed.peers, Instant::now());
-        let rail = feed.snapshot.as_deref().map(|local| pulse::rail(local, |id| peers.reading(id, now, false))).unwrap_or_default();
+        let rail = pulse::rail_servers(&list, feed.snapshot.as_deref(), local_down, |id| peers.reading(id, now, false));
         let changed = rail != feed.rail;
         feed.rail = rail;
         changed
@@ -209,15 +256,23 @@ impl Hangar {
     /// O retrato de outra máquina para o corpo do popover e a página, com a mesma regra do trilho.
     pub(super) fn status_peer_reading(&self, id: &str, full: bool) -> (Reach, Option<&StatusSnapshot>) {
         let reading = self.status_feed.peers.reading(id, Instant::now(), full);
-        self.status_snapshot().map_or((Reach::Unreachable, None), |local| pulse::peer_view(local, id, reading))
+        if self.status_is_preview() {
+            return self.status_snapshot().map_or((Reach::Unreachable, None), |local| pulse::peer_view(local, id, reading));
+        }
+        if self.status_peer_up(id) { reading } else { (Reach::Unreachable, None) }
     }
 
-    /// A máquina está de pé na lista desta: só então vale pedir de novo.
-    pub(super) fn status_peer_up(&self, id: &str) -> bool { self.status_snapshot().is_some_and(|s| pulse::peer_ids(s).any(|m| m.id == id)) }
+    /// A máquina está cadastrada como própria no app e não está marcada fora do ar: só então vale pedir de novo.
+    pub(super) fn status_peer_up(&self, id: &str) -> bool {
+        if self.status_is_preview() {
+            return self.status_snapshot().is_some_and(|s| pulse::peer_ids(s).any(|m| m.id == id));
+        }
+        self.status_own_servers().iter().any(|s| !s.this && s.id == id && !s.unreachable)
+    }
 
-    /// Pede já todas as outras máquinas de pé, sem esperar o relógio (o popover abriu).
+    /// Pede já todas as outras máquinas próprias online, sem esperar o relógio (o popover abriu).
     pub(super) fn status_peers_now(&mut self) {
-        let ids: Vec<String> = self.status_snapshot().map(|s| pulse::peer_ids(s).map(|m| m.id.clone()).collect()).unwrap_or_default();
+        let ids: Vec<String> = self.status_own_servers().into_iter().filter(|s| !s.this && !s.unreachable).map(|s| s.id).collect();
         for id in &ids { self.status_feed.peers.soon(id, false); }
         self.status_rail_refresh();
         self.status_peers_poll();
@@ -230,15 +285,18 @@ impl Hangar {
         self.status_peers_poll();
     }
 
-    /// O nome de uma máquina da lista do retrato desta.
+    /// O nome de uma máquina do trilho.
     pub(super) fn status_peer_label(&self, id: &str) -> String {
-        self.status_snapshot().and_then(|s| pulse::listed(s).find(|m| m.id == id)).map_or_else(|| id.to_owned(), |m| m.label.clone())
+        if self.status_is_preview() {
+            return self.status_snapshot().and_then(|s| pulse::listed(s).find(|m| m.id == id)).map_or_else(|| id.to_owned(), |m| m.label.clone());
+        }
+        self.status_own_servers().into_iter().find(|s| s.id == id).map_or_else(|| id.to_owned(), |s| s.label)
     }
 
-    /// Liga o relógio das outras máquinas junto da conexão do retrato, só com outra máquina de pé na lista desta.
+    /// Liga o relógio das outras máquinas enquanto a janela está à vista e há outra máquina própria no app.
     pub(super) fn status_peers_ensure(&mut self) {
-        let wanted = feed_wanted(self.api.is_some(), self.active_invite(), self.window_tray.hidden)
-            && self.status_snapshot().is_some_and(|s| pulse::peer_ids(s).next().is_some());
+        let has_others = self.status_own_servers().iter().any(|s| !s.this);
+        let wanted = !self.active_invite() && !self.window_tray.hidden && has_others;
         match (wanted, self.status_feed.peers.ticker.is_some()) {
             (true, false) => {
                 let done = self.device_send_later();
@@ -257,31 +315,30 @@ impl Hangar {
         }
     }
 
-    /// Pede o retrato das máquinas de pé cujo prazo venceu: 5 s a da página (completo), 10 s com o popover aberto,
-    /// 25 s no resto do tempo (leve). Só pelo servidor de pé: é ele quem pede às outras.
+    /// Pede o retrato direto em cada outra máquina própria online (`GET /api/status`): 5 s a da página (completo),
+    /// 10 s com o popover aberto, 25 s no resto do tempo (leve). Não depende do servidor ativo estar de pé nem do `peers.json`.
     /// Retorna se o botão da máquina visível passou a indicar uma leitura em andamento.
     pub(super) fn status_peers_poll(&mut self) -> bool {
-        let Some(api) = self.api.clone() else { return false };
-        if self.status_feed.peers.ticker.is_none() || self.server_down() { return false; }
-        #[cfg(debug_assertions)]
-        if self.status_feed.peers.preview { return false; }
-        let Some(local) = self.status_feed.snapshot.as_deref() else { return false };
+        if self.status_feed.peers.ticker.is_none() || self.status_is_preview() { return false; }
         let page = self.status_feed.peers.page.clone().filter(|_| self.settings == Some(Page::Status));
         let open = self.health_open;
-        let ids: Vec<String> = pulse::peer_ids(local).map(|m| m.id.clone()).collect();
+        let targets: Vec<(String, Api)> = self.status_own_servers().into_iter()
+            .filter(|s| !s.this && !s.unreachable)
+            .filter_map(|s| self.status_other_api(&s.id).map(|api| (s.id, api)))
+            .collect();
         let now = Instant::now();
         let generation = self.status_feed.peers.generation;
         let mut visible = false;
-        for id in ids {
+        for (id, api) in targets {
             let full = page.as_deref() == Some(id.as_str());
             let every = if full { PAGE_EVERY } else if open { OPEN_EVERY } else { CLOSED_EVERY };
             let peer = self.status_feed.peers.map.entry(id.clone()).or_default();
             if !peer.start(now, every) { continue; }
             visible |= full || (open && self.status_feed.peers.selected.as_deref() == Some(id.as_str()));
-            let (api, done) = (api.clone(), self.device_send_later());
+            let done = self.device_send_later();
             self.runtime.spawn(async move {
                 let query: &[(&str, &str)] = if full { &[] } else { &[("light", "1")] };
-                let result = api.server_read(&["status", "peer", &id], query, TIMEOUT).await;
+                let result = api.server_read(&["status"], query, TIMEOUT).await;
                 done(DeviceReply::Status(0, Feed::Peer(generation, PeerReply::Snapshot { id, full, result }))).await;
             });
         }
@@ -292,7 +349,12 @@ impl Hangar {
         if generation != self.status_feed.peers.generation { return; }
         let mut started = false;
         let id = match reply {
-            PeerReply::Tick => { started = self.status_peers_poll(); None }
+            PeerReply::Tick => {
+                // Atualiza o estado online/offline antes do poll para zerar o recuo da máquina que acabou de voltar.
+                self.status_rail_refresh();
+                started = self.status_peers_poll();
+                None
+            }
             PeerReply::Snapshot { id, full, result } => {
                 // A página pede o completo; se o leve estava em curso quando ela abriu, o completo sai logo depois dele.
                 let page_wants_full = self.settings == Some(Page::Status) && self.status_feed.peers.page.as_deref() == Some(id.as_str());

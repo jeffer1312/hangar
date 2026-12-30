@@ -12,6 +12,8 @@ import * as m from '@hangar/core/src/paraglide/messages';
 
 const FIXTURE = JSON.parse(readFileSync(join(__dirname, '../../../../crates/hangar-api/tests/fixtures/status.json'), 'utf8')) as StatusSnapshot;
 const a: Server = { id: 'a', label: 'Casa', baseUrl: 'https://a.test', token: 'ta' };
+const b: Server = { id: 'b', label: 'Notebook', baseUrl: 'https://b.test', token: 'tb' };
+const vps: Server = { id: 'vps', label: 'VPS', baseUrl: 'https://vps.test', token: 'tv' };
 
 type Bucket = { server: Server; error: string | null; offlineSince?: number };
 const calls = vi.hoisted(() => ({
@@ -214,12 +216,49 @@ describe('leituras de Status', () => {
 });
 
 describe('tela Status', () => {
-  it.each(['tela', 'resumo'])('reconexão local mantém a máquina fora do ar e a ação de atualizar a lista (%s)', async (surface) => {
+  it('mostra todos os PCs próprios conectados no app mesmo sem peers no servidor ativo e sem chamar getPeerStatus', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(Date.parse(FIXTURE.generated_at));
+    calls.servers = [a, b, vps];
+    calls.byServer = [{ server: a, error: null }, { server: b, error: null }, { server: vps, error: 'offline' }];
+    const onlyLocal: StatusSnapshot = { ...FIXTURE, machines: FIXTURE.machines!.filter((x) => x.this_machine) };
+    const noteSnap: StatusSnapshot = { ...FIXTURE, attention: [], host: { ...FIXTURE.host!, cpus: 16 } };
+    calls.openStream.mockImplementation(() => fakeSource());
+    calls.getStatus.mockImplementation((server: Server) => Promise.resolve(server.id === 'b' ? noteSnap : onlyLocal));
+    const c = await mount();
+    expect(button(c, `Casa, ${m.status_pop_bad_one()}`)).not.toBeNull();
+    expect(button(c, 'Notebook')).not.toBeNull();
+    expect(button(c, m.mobile_status_machine_unreachable({ name: 'VPS' }))).not.toBeNull();
+    expect(calls.getPeerStatus).not.toHaveBeenCalled();
+    await tap(c, 'Notebook');
+    expect(calls.getStatus).toHaveBeenCalledWith(b, FULL);
+    expect(c.textContent).toContain(m.status_host_hint_cpus({ cpus: '16' }));
+    expect(calls.getPeerStatus).not.toHaveBeenCalled();
+  });
+
+  it('mantém o trilho acessível quando o servidor ativo está fora do ar e abre outro PC online', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse(FIXTURE.generated_at));
+    calls.servers = [a, b];
+    calls.byServer = [{ server: a, error: 'offline', offlineSince: Date.now() - 60_000 }, { server: b, error: null }];
+    const noteSnap: StatusSnapshot = { ...FIXTURE, attention: [], host: { ...FIXTURE.host!, cpus: 16 } };
+    calls.openStream.mockImplementation(() => fakeSource());
+    calls.getStatus.mockImplementation((server: Server) => server.id === 'b' ? Promise.resolve(noteSnap) : Promise.reject(new Error('offline')));
+    const c = await mount();
+    expect(c.textContent).toContain(m.status_down_title({ server: 'Casa' }));
+    expect(button(c, 'Notebook')).not.toBeNull();
+    await tap(c, 'Notebook');
+    expect(c.textContent).toContain(m.status_host_hint_cpus({ cpus: '16' }));
+  });
+
+  it.each(['tela', 'resumo'])('servidor offline não recebe leitura e botão tenta reconectar (%s)', async (surface) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse(FIXTURE.generated_at));
+    calls.servers = [a, b, vps];
+    calls.byServer = [{ server: a, error: null }, { server: b, error: null }, { server: vps, error: 'offline' }];
     const source = fakeSource();
     calls.openStream.mockReturnValue(source);
-    calls.getStatus.mockResolvedValueOnce(FIXTURE).mockReturnValue(new Promise(() => {}));
+    calls.getStatus.mockResolvedValue(FIXTURE);
     const unavailable = m.mobile_status_machine_unreachable({ name: 'VPS' });
     const c = document.createElement('div');
     const root = createRoot(c);
@@ -229,63 +268,53 @@ describe('tela Status', () => {
     if (surface === 'resumo') {
       await tap(c, m.status_icon_label());
       await tap(c, unavailable);
+      expect(c.textContent).toContain(unavailable);
+      await tap(c, m.status_check_availability());
+    } else {
+      expect(c.textContent).toContain(m.status_down_title({ server: 'VPS' }));
+      await tap(c, m.status_retry());
     }
-    expect(c.textContent).toContain(unavailable);
-    await act(async () => source.onerror?.(new Event('error')));
-    expect(c.textContent).toContain(unavailable);
-    expect(c.querySelector(`[aria-label="${m.status_loading()}"]`)).toBeNull();
-    await tap(c, m.status_check_availability());
-    expect(c.textContent).toContain(unavailable);
-    expect(c.textContent).toContain(m.status_loading());
-    expect(button(c, m.status_check_availability())).toBeNull();
-    expect(calls.getStatus).toHaveBeenLastCalledWith(a, surface === 'tela' ? CLOSED : { light: true });
-    expect(calls.getPeerStatus.mock.calls.some(([, id]) => id === 'vps')).toBe(false);
+    expect(calls.reconnect).toHaveBeenCalled();
+    expect(calls.getStatus.mock.calls.some(([s]) => s.id === 'vps')).toBe(false);
+    expect(calls.getPeerStatus).not.toHaveBeenCalled();
   });
 
-  it.each(['tela', 'resumo'])('nova tentativa remota (%s) indica espera e consulta disponibilidade pelo servidor', async (surface) => {
+  it('nova tentativa no resumo de outro servidor lê direto dele sem usar getPeerStatus', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(Date.parse(FIXTURE.generated_at));
+    calls.servers = [a, b];
+    calls.byServer = [{ server: a, error: null }, { server: b, error: null }];
     calls.openStream.mockImplementation(() => fakeSource());
-    calls.getStatus.mockResolvedValue(FIXTURE);
     let pending = false;
     let finish!: (value: StatusSnapshot) => void;
-    calls.getPeerStatus.mockImplementation((_server: Server, id: string, { light }: { light: boolean }) => {
-      if (id !== 'casa' || (surface === 'tela' && light)) return Promise.resolve(FIXTURE);
+    calls.getStatus.mockImplementation((server: Server) => {
+      if (server.id === 'a') return Promise.resolve(FIXTURE);
       if (!pending) return Promise.reject(new Error('offline'));
       return new Promise<StatusSnapshot>((resolve) => { finish = resolve; });
     });
-    const c = document.createElement('div');
-    const root = createRoot(c);
-    roots.add(root);
-    await act(async () => root.render(createElement(surface === 'tela' ? StatusScreen : HealthIcon)));
-    if (surface === 'resumo') await tap(c, m.status_icon_label());
-    await tap(c, surface === 'tela' ? `Casa, ${m.status_pop_bad_one()}` : `Casa, ${m.status_error_title()}`);
+    const c = await mount(createElement(HealthIcon));
+    await tap(c, m.status_icon_label());
+    await tap(c, `Notebook, ${m.status_error_title()}`);
     expect(c.textContent).toContain(m.status_error_title());
-    const machine = button(c, `Casa, ${m.status_error_title()}`);
+    const machine = button(c, `Notebook, ${m.status_error_title()}`);
     expect(machine).not.toBeNull();
     expect(machine?.querySelector('[data-warning]')).toBeNull();
     pending = true;
     await tap(c, m.status_retry());
     expect(button(c, m.status_retry())).toBeNull();
-    expect(c.textContent).not.toContain(m.status_error_title());
-    if (surface === 'tela') expect(c.querySelector(`[aria-label="${m.status_loading()}"]`)).not.toBeNull();
-    else expect(c.textContent).toContain(m.status_loading());
+    expect(c.textContent).toContain(m.status_loading());
     await act(async () => finish({ ...FIXTURE, host: { ...FIXTURE.host!, cpus: 16 } }));
     expect(c.textContent).toContain(m.status_host_hint_cpus({ cpus: '16' }));
-    await tap(c, m.mobile_status_machine_unreachable({ name: 'VPS' }));
-    calls.getStatus.mockReturnValue(new Promise(() => {}));
-    await tap(c, m.status_check_availability());
-    expect(button(c, m.status_check_availability())).toBeNull();
-    expect(calls.getStatus).toHaveBeenLastCalledWith(a, surface === 'tela' ? CLOSED : { light: true });
-    expect(calls.getPeerStatus.mock.calls.some(([, id]) => id === 'vps')).toBe(false);
+    expect(calls.getPeerStatus).not.toHaveBeenCalled();
   });
 
   it('preserva período, filtro e ordem entre detalhes e abas da mesma máquina', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(Date.parse(FIXTURE.generated_at));
-    calls.getStatus.mockResolvedValue(FIXTURE);
+    calls.servers = [a, b];
+    calls.byServer = [{ server: a, error: null }, { server: b, error: null }];
+    calls.getStatus.mockImplementation((server: Server) => Promise.resolve(server.id === 'b' ? { ...FIXTURE, attention: [] } : FIXTURE));
     calls.openStream.mockImplementation(() => fakeSource());
-    calls.getPeerStatus.mockResolvedValue({ ...FIXTURE, attention: [] });
     const c = await mount();
     await tap(c, m.status_cpu_1h());
     await tap(c, m.status_memory_title());
@@ -301,7 +330,7 @@ describe('tela Status', () => {
     await tap(c, m.status_sessions_title());
     expect(button(c, m.status_table_filter())?.textContent).toContain(m.status_table_without_terminal());
     expect(button(c, m.status_table_sort())?.textContent).toContain(m.status_table_sort_age());
-    await tap(c, 'Casa');
+    await tap(c, 'Notebook');
     expect(button(c, m.status_table_filter())?.textContent).toContain(m.status_table_all());
     expect(button(c, m.status_table_sort())?.textContent).toContain(m.status_server_cpu());
   });
@@ -379,45 +408,51 @@ describe('tela Status', () => {
     expect(refresh()?.textContent).toContain(m.status_updated_now());
   });
 
-  it.each(['sucesso', 'falha'])('atualização manual aguarda a leitura automática da mesma máquina (%s)', async (outcome) => {
+  it.each(['sucesso', 'falha'])('atualização manual no resumo aguarda a leitura automática do outro servidor (%s)', async (outcome) => {
     vi.useFakeTimers();
     vi.setSystemTime(Date.parse(FIXTURE.generated_at));
-    calls.params = { machine: 'casa' };
+    calls.servers = [a, b];
+    calls.byServer = [{ server: a, error: null }, { server: b, error: null }];
     calls.openStream.mockReturnValue(fakeSource());
-    calls.getStatus.mockResolvedValue(FIXTURE);
     let finish!: () => void;
-    const remote = { ...FIXTURE, host: { ...FIXTURE.host!, cpus: 16 } };
-    const casa = vi.fn().mockResolvedValueOnce(remote)
+    const remote = { ...FIXTURE, attention: [], host: { ...FIXTURE.host!, cpus: 16 } };
+    const note = vi.fn().mockResolvedValueOnce(remote)
       .mockImplementationOnce(() => new Promise((resolve, reject) => {
         finish = () => outcome === 'sucesso' ? resolve(remote) : reject(new Error('offline'));
       }))
       .mockRejectedValueOnce(new Error('unavailable'));
-    calls.getPeerStatus.mockImplementation((_server: Server, id: string) => id === 'casa' ? casa() : Promise.resolve(FIXTURE));
-    const c = await mount();
-    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    calls.getStatus.mockImplementation((server: Server) => server.id === 'b' ? note() : Promise.resolve(FIXTURE));
+    const c = await mount(createElement(HealthIcon));
+    await tap(c, m.status_icon_label());
+    await tap(c, 'Notebook');
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
     await tap(c, m.status_refresh());
-    expect(casa).toHaveBeenCalledTimes(2);
+    expect(note).toHaveBeenCalledTimes(2);
     expect(button(c, m.status_refresh())?.disabled).toBe(true);
     await act(async () => finish());
-    expect(casa).toHaveBeenCalledTimes(3);
+    expect(note).toHaveBeenCalledTimes(3);
     expect(c.textContent).toContain(m.status_error_title());
-    expect(c.textContent).toContain(m.status_host_hint_cpus({ cpus: '16' }));
     expect(button(c, m.status_refresh())?.disabled).toBe(false);
   });
 
-  it('só avisa sobre a falha remota com leitura válida se a atualização foi pedida', async () => {
+  it('só avisa sobre a falha de outro servidor com leitura válida se a atualização foi pedida', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(Date.parse(FIXTURE.generated_at));
-    calls.params = { machine: 'casa' };
+    calls.servers = [a, b];
+    calls.byServer = [{ server: a, error: null }, { server: b, error: null }];
     calls.openStream.mockReturnValue(fakeSource());
-    calls.getStatus.mockResolvedValue(FIXTURE);
-    const remote = { ...FIXTURE, host: { ...FIXTURE.host!, cpus: 16 } };
-    calls.getPeerStatus.mockResolvedValue(remote);
-    const c = await mount();
+    const remote = { ...FIXTURE, attention: [], host: { ...FIXTURE.host!, cpus: 16 } };
+    let fail = false;
+    calls.getStatus.mockImplementation((server: Server) => {
+      if (server.id === 'a') return Promise.resolve(FIXTURE);
+      return fail ? Promise.reject(new Error('offline')) : Promise.resolve(remote);
+    });
+    const c = await mount(createElement(HealthIcon));
+    await tap(c, m.status_icon_label());
+    await tap(c, 'Notebook');
     expect(c.textContent).toContain(m.status_host_hint_cpus({ cpus: '16' }));
-    calls.getPeerStatus.mockRejectedValue(new Error('offline'));
-    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
-    expect(c.textContent).not.toContain(m.status_pc_live());
+    fail = true;
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
     expect(c.textContent).not.toContain(m.status_error_title());
     await tap(c, m.status_refresh());
     expect(c.textContent).toContain(m.status_error_title());
@@ -478,10 +513,12 @@ describe('tela Status', () => {
   it('abas e detalhes mantêm a máquina, o destino do aviso e o retorno', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(Date.parse(FIXTURE.generated_at));
+    calls.servers = [a, b, vps];
+    calls.byServer = [{ server: a, error: null }, { server: b, error: null }, { server: vps, error: 'offline' }];
     const source = fakeSource();
-    calls.getStatus.mockResolvedValue(FIXTURE);
+    const noteSnap = { ...FIXTURE, attention: [], host: { ...FIXTURE.host!, cpus: 16 } };
+    calls.getStatus.mockImplementation((server: Server) => Promise.resolve(server.id === 'b' ? noteSnap : FIXTURE));
     calls.openStream.mockReturnValue(source);
-    calls.getPeerStatus.mockResolvedValue({ ...FIXTURE, attention: [], host: { ...FIXTURE.host!, cpus: 16 } });
     const c = await mount();
     expect(button(c, m.status_tab_overview())).not.toBeNull();
     expect(c.textContent).toContain(m.status_cpu_groups());
@@ -509,15 +546,16 @@ describe('tela Status', () => {
     expect(c.textContent).toContain(m.status_days_title());
     await tap(c, m.status_sessions_title());
     expect(c.querySelector<HTMLButtonElement>('button[aria-label^="hangar-status, "]')?.disabled).toBe(false);
-    await tap(c, 'Casa');
+    await tap(c, 'Notebook');
     expect(button(c, m.status_tab_overview())).not.toBeNull();
-    expect(calls.getPeerStatus).toHaveBeenCalledWith(a, 'casa', FULL);
+    expect(calls.getStatus).toHaveBeenCalledWith(b, FULL);
     expect(c.textContent).toContain('hangar-status');
-    expect(c.querySelector<HTMLButtonElement>('button[aria-label^="hangar-status, "]')?.disabled).toBe(true);
+    // Como o outro PC está conectado direto no app, as sessões dele abrem direto.
+    expect(c.querySelector<HTMLButtonElement>('button[aria-label^="hangar-status, "]')?.disabled).toBe(false);
     await tap(c, m.status_tab_overview());
     expect(c.textContent).toContain(m.status_host_hint_cpus({ cpus: '16' }));
     await tap(c, m.mobile_status_machine_unreachable({ name: 'VPS' }));
-    expect(c.textContent).toContain(m.mobile_status_machine_unreachable_body({ name: 'VPS' }));
+    expect(c.textContent).toContain(m.status_down_title({ server: 'VPS' }));
     expect(c.textContent).not.toContain(m.status_host_hint_cpus({ cpus: '16' }));
   });
 

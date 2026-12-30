@@ -266,6 +266,10 @@ impl Links {
         }
     }
 
+    pub fn in_progress(&self, id: &str) -> bool {
+        self.lock().get(id).is_some_and(|row| matches!(row.stage, Stage::Requesting | Stage::WaitingApproval))
+    }
+
     pub fn list(&self) -> Vec<LinkRow> {
         let mut rows: Vec<LinkRow> = self.lock().values().cloned().collect();
         rows.sort_by(|a, b| a.machine_id.cmp(&b.machine_id));
@@ -354,14 +358,26 @@ impl PeerLinker {
         let machines = account_machines(&self.linked).await?;
         let machine = machines.iter().find(|machine| machine.machine_id == id)
             .ok_or_else(|| ConnectError::new(StatusCode::NOT_FOUND, "connect_peer_unknown", "essa máquina não está nesta conta"))?;
+        self.link_machine(machine).await
+    }
+
+    /// Como [`Self::link_account_machine`], aproveitando a máquina já lida da conta.
+    pub async fn link_machine(&self, machine: &AccountMachine) -> Result<Value, ConnectError> {
+        let id = machine.machine_id.as_str();
         let http = client(LINK_TIMEOUT)?;
         let secret = credentials::token();
         let issued = issue_ticket(&self.linked, id, &self.linked.machine_id, &credentials::hash(secret.as_bytes())).await?;
+        if self.auto && !issued.preapproved() {
+            return Err(ConnectError::new(StatusCode::FORBIDDEN, "connect_peer_pending", "a outra máquina pediria a aprovação do dono: ligue-a pela tela"));
+        }
         let (reach, redeemed) = redeem(&http, &self.linked, machine, &issued, &secret).await?;
         if redeemed.status != "approved" {
+            if self.auto {
+                return Err(ConnectError::new(StatusCode::FORBIDDEN, "connect_peer_pending", "a outra máquina pede a aprovação do dono: ligue-a pela tela"));
+            }
             self.links.waiting(id);
         }
-        let token = approved_token(&http, &reach, &redeemed.device_id, &secret).await?;
+        let token = approved_token(&http, &reach, &redeemed.device_id, &secret, redeemed.status == "approved").await?;
         let (entry, back) = match self.keep(&http, &reach, id, machine, &token).await {
             Ok(kept) => kept,
             Err(error) => {
@@ -449,7 +465,7 @@ pub async fn account_route(linked: &Linked, machine: &AccountMachine, peer: &str
     if redeemed.status != "approved" {
         return Err(ConnectError::new(StatusCode::FORBIDDEN, "connect_peer_pending", "a outra máquina pede a aprovação do dono: ligue-a pela tela"));
     }
-    let token = approved_token(&http, &reach, &redeemed.device_id, &secret).await?;
+    let token = approved_token(&http, &reach, &redeemed.device_id, &secret, true).await?;
     if let Err(error) = knows_both(&http, &reach, &token, peer, server_id).await {
         revoke_on_peer(&http, &reach, &redeemed.device_id, &token).await;
         return Err(error);
@@ -491,11 +507,14 @@ fn watch_link(links: Links, id: String, link: JoinHandle<Result<Value, ConnectEr
     })
 }
 
-async fn approved_token(http: &reqwest::Client, base: &str, device_id: &str, secret: &str) -> Result<String, ConnectError> {
+async fn approved_token(http: &reqwest::Client, base: &str, device_id: &str, secret: &str, immediate: bool) -> Result<String, ConnectError> {
     let deadline = Instant::now() + APPROVAL_PATIENCE;
     let asked = json!({"device_id": device_id, "secret": secret});
+    let mut first = immediate;
     loop {
-        tokio::time::sleep(POLL_EVERY).await;
+        if !std::mem::take(&mut first) {
+            tokio::time::sleep(POLL_EVERY).await;
+        }
         match fetch::<Polled>(post(http, format!("{base}/api/connect/redeem/status"), &asked)).await {
             Ok(Polled { status, token: Some(token) }) if status == "approved" => return Ok(token),
             Ok(Polled { status, .. }) if status == "denied" => {
@@ -645,7 +664,36 @@ mod tests {
 
     async fn polled(status: &'static str, body: &'static str) -> Result<String, ConnectError> {
         let base = answering(status, body).await;
-        approved_token(&client(LINK_TIMEOUT).unwrap(), &base, "aparelho", "segredo").await
+        approved_token(&client(LINK_TIMEOUT).unwrap(), &base, "aparelho", "segredo", false).await
+    }
+
+    #[tokio::test]
+    async fn auto_link_refuses_unpreapproved_ticket_without_redeeming() {
+        use axum::routing::{get, post};
+        let redeemed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let redeemed_flag = redeemed.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let host = format!("http://{addr}");
+        let ticket = json!({"account": "acme"}).to_string();
+        let app = axum::Router::new()
+            .route("/v1/machines", get(|| async { json!([{"machine_id": "pc-b", "name": "pc-b", "host": "pc-b.acme.hangar.dev.br", "online": true}]).to_string() }))
+            .route("/v1/machines/pc-b/devices", post(move || {
+                let (url, ticket) = (host.clone(), ticket.clone());
+                async move { json!({"url": url, "ticket": ticket, "signature": "sig"}).to_string() }
+            }))
+            .route("/api/connect/redeem", post(move || {
+                redeemed_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                async { json!({"device_id": "d1", "status": "pending"}).to_string() }
+            }));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let linker = PeerLinker { linked: linked(&format!("http://{addr}")), devices: Arc::new(Store::new(dir.path().to_path_buf(), None)),
+            server_id: "pc-a".into(), links: Links::default(), former: None, auto: true, save: Arc::new(|_| Ok(())) };
+        let err = linker.link_account_machine("pc-b").await.unwrap_err();
+        server.abort();
+        assert_eq!(err.code, "connect_peer_pending");
+        assert!(!redeemed.load(std::sync::atomic::Ordering::SeqCst), "sem bilhete pré-aprovado o auto-link não aciona a outra máquina");
     }
 
     #[tokio::test]
