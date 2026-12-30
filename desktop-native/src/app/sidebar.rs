@@ -357,7 +357,7 @@ pub(super) struct Sidebar {
     pub(super) tab_flip: Rc<RefCell<motion::FlipBook>>,
     /// Início do deslize que acompanha a aba aberta. Outra ordem substitui o anterior.
     pub(super) tab_follow: std::cell::Cell<Option<Instant>>,
-    /// A largura que as abas dividem com os botões "+N", medida no último desenho.
+    /// O espaço que as abas podem dividir com os botões "+N", medido no último desenho.
     pub(super) tab_area: f32,
     /// A linha desenhada agora está trocando de seção: o avatar dela fica parado (`nav_avatar`).
     pub(super) still_avatar: std::cell::Cell<bool>,

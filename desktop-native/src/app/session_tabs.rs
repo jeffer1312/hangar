@@ -186,7 +186,9 @@ const MIN_CLASSIC_SCALE: f32 = 0.90;
 const TRACK_GAP: f32 = 6.;
 
 /// A largura do "+N" é fixa: a página precisa saber quanto ele ocupa antes de ele ser desenhado.
-pub(super) fn counter_width() -> f32 { 60. + 2. * f32::from(appearance::get().ui_text_offset) }
+fn counter_width() -> f32 { 60. + 2. * f32::from(appearance::get().ui_text_offset) }
+
+pub(super) fn counter_button(id: &'static str) -> Button { Button::new(id).ghost().small().flex_shrink_0().w(px(counter_width())).px_0() }
 
 /// O anel de foco da primeira e da última aba fica dentro do recorte da rolagem. `tail`: ver `TabPage::tail`.
 pub(super) fn tab_strip(scroll: &ScrollHandle, tail: f32) -> Stateful<Div> {
@@ -195,7 +197,7 @@ pub(super) fn tab_strip(scroll: &ScrollHandle, tail: f32) -> Stateful<Div> {
 }
 
 pub(super) fn tab_track() -> Div {
-    div().relative().min_w_0().h_full().flex().items_center().gap(px(TRACK_GAP))
+    div().min_w_0().h_full().flex().items_center().gap(px(TRACK_GAP))
 }
 
 /// As abas da faixa no tamanho de base, com o espaço total que elas dividem com os botões "+N". A página sai inteira daqui,
@@ -226,13 +228,13 @@ pub(super) struct TabPage {
 }
 
 impl TabLine {
-    fn of(strip: &ScrollHandle, count: usize, area: f32, mode: appearance::TabWidth, counter: f32) -> Self {
+    /// `new_tab`: a largura de uma aba que entrou agora e ainda não foi medida.
+    fn of(strip: &ScrollHandle, count: usize, area: f32, mode: appearance::TabWidth, counter: f32, new_tab: f32) -> Self {
         let origin = strip.bounds_for_item(0).map_or(px(0.), |tab| tab.left());
         let mut tabs: Vec<(f32, f32)> = Vec::with_capacity(count);
         for i in 0..count {
-            // A aba que acabou de entrar ainda não foi medida: ocupa a largura de sempre até o próximo quadro.
             tabs.push(strip.bounds_for_item(i).map_or_else(
-                || (tabs.last().map_or(0., |(x, width)| x + width + TAB_GAP), TAB_WIDTH),
+                || (tabs.last().map_or(0., |(x, width)| x + width + TAB_GAP), new_tab),
                 |tab| (f32::from(tab.left() - origin), f32::from(tab.size.width))));
         }
         // Só o Clássico ajusta a largura das abas ao espaço da página.
@@ -242,9 +244,9 @@ impl TabLine {
         Self { tabs, area, button: counter + TRACK_GAP, min_scale }
     }
 
-    fn room(&self, (left, right): (bool, bool)) -> f32 {
-        self.area - 2. * TAB_PAD - self.button * f32::from(u8::from(left) + u8::from(right))
-    }
+    fn buttons(&self, (left, right): (bool, bool)) -> f32 { self.button * f32::from(u8::from(left) + u8::from(right)) }
+
+    fn room(&self, sides: (bool, bool)) -> f32 { self.area - 2. * TAB_PAD - self.buttons(sides) }
 
     fn end(&self, i: usize) -> f32 { self.tabs[i].0 + self.tabs[i].1 }
 
@@ -324,7 +326,7 @@ impl TabLine {
         let step = self.room((true, true)).max(1.);
         let within = -page.offset - self.tabs[first].0;
         if forward {
-            if inner - within > 1. { return -(self.tabs[first].0 + (within + step).min(inner)); }
+            if inner > 0. && inner - within > 1. { return -(self.tabs[first].0 + (within + step).min(inner)); }
             -self.tabs[end.min(self.tabs.len() - 1)].0
         } else {
             if inner > 0. && within > 1. { return -(self.tabs[first].0 + (within - step).max(0.)); }
@@ -704,16 +706,20 @@ impl Hangar {
     }
 
     fn tab_line(&self, count: usize) -> TabLine {
-        TabLine::of(&self.tabs_scroll, count, self.sidebar.tab_area, appearance::get().tab_width, counter_width())
+        let look = appearance::get();
+        let new_tab = TabSize::of(&look, tab_width(false)).width();
+        TabLine::of(&self.tabs_scroll, count, self.sidebar.tab_area, look.tab_width, counter_width(), new_tab)
     }
 
-    pub(super) fn tab_page(&self, count: usize) -> TabPage {
-        let (line, offset) = (self.tab_line(count), f32::from(self.tabs_scroll.offset().x));
+    pub(super) fn tab_page(&self, count: usize) -> TabPage { self.page_of(&self.tab_line(count)) }
+
+    fn page_of(&self, line: &TabLine) -> TabPage {
+        let offset = f32::from(self.tabs_scroll.offset().x);
         // A faixa já acompanha o deslocamento da sessão aberta durante a reordenação.
         if self.sidebar.tab_follow.get().is_some() { line.sliding(offset) } else { line.page(offset) }
     }
 
-    fn scroll_tabs_to(&self, offset: f32) {
+    pub(super) fn scroll_tabs_to(&self, offset: f32) {
         self.tabs_scroll.set_offset(point(px(offset), self.tabs_scroll.offset().y));
     }
 
@@ -731,28 +737,31 @@ impl Hangar {
         None
     }
 
-    /// A largura de uma aba ou da janela pode mudar no próprio desenho.
+    /// O espaço que sobra depois dos controles da barra. Mede quanto as abas podem ocupar, mesmo com poucas abertas, e
+    /// confere a página: a largura de uma aba ou da janela pode mudar no próprio desenho.
     pub(super) fn check_tab_page(&self, page: TabPage, groups: &[TabGroup], cx: &Context<Self>) -> impl IntoElement + use<> {
         let view = cx.entity().downgrade();
         let count = groups.len();
         let active = self.selected_target().filter(|_| self.pending_tab_reveal.is_none())
             .filter(|target| groups.iter().enumerate().any(|(i, group)| group.members.contains(target) && page.shows(i)));
-        canvas(move |area, _, cx| cx.defer(move |cx| {
+        let buttons = self.tab_line(count).buttons((page.hidden.0 > 0, page.hidden.1 > 0));
+        canvas(move |rest, _, cx| cx.defer(move |cx| {
             let _ = view.update(cx, |this, cx| {
-                let width = f32::from(area.size.width);
+                let width = f32::from(this.tabs_scroll.bounds().size.width + rest.size.width) + buttons;
                 let narrower = width < this.sidebar.tab_area - 0.5;
                 this.sidebar.tab_area = width;
                 if narrower && let Some(active) = active { this.reveal_target_tab(&active); }
                 if !this.tab_page(count).same(page) { this.redraw(panes::Area::Nav, cx); }
             });
-        }), |_, _, _, _| {}).absolute().inset_0()
+        }), |_, _, _, _| {}).flex_1().min_w_0().h(px(0.)).ml(px(-TRACK_GAP))
     }
 
     pub(super) fn scroll_tabs(&mut self, forward: bool, cx: &mut Context<Self>) {
         self.sidebar.tab_follow.set(None);
         let count = self.tab_groups().len();
         if count == 0 { return; }
-        self.scroll_tabs_to(self.tab_line(count).turn(self.tab_page(count), forward));
+        let line = self.tab_line(count);
+        self.scroll_tabs_to(line.turn(self.page_of(&line), forward));
         cx.notify();
     }
 
@@ -808,7 +817,7 @@ impl Hangar {
             // Filha de um grupo com mãe não tem aba própria na faixa: vale a aba inteira da mãe.
             let part = (!group.mother).then(|| group.members.iter().position(|member| member == target).and_then(|i| group.slot(i))).flatten();
             let line = self.tab_line(groups.len());
-            self.scroll_tabs_to(line.reveal(self.tab_page(groups.len()), index, part));
+            self.scroll_tabs_to(line.reveal(self.page_of(&line), index, part));
             break;
         }
     }
@@ -881,17 +890,19 @@ impl Hangar {
             order += group.members.len();
             let visible = page.shows(ix);
             let base = TabSize::of(&look, tab_width(group.mother));
-            let (size, shift) = page.slot(ix, base, &mut preceding);
+            // A pilha é desenhada como uma aba só, da largura de todos os membros.
+            let stack = (group.label.is_some() && !group.mother).then(|| group.slot(group.members.len() - 1)).flatten().map(|(last, size)| last + size);
+            let (size, shift) = page.slot(ix, stack.map_or(base, TabSize::Fixed), &mut preceding);
             let tab = match group.label.as_deref() {
                 None => div().flex_shrink_0().children(self.render_session_tab(&group.members[0], None, None, false, first, size, &machines, window, cx)).into_any_element(),
                 Some(label) => match group.mother.then(|| self.render_mother_tab(group, label, first, kids_tip == Some(ix), size, &machines, window, cx)).flatten() {
                     Some(tab) => tab,
                     None => {
-                        let (last, size) = group.slot(group.members.len() - 1).expect("grupo com membro");
-                        let width = last + size;
+                        let width = stack.unwrap_or(base.width());
+                        let scale = if stack.is_some() { size.width() / width } else { 1. };
                         // Os de trás pintam primeiro; todos mantêm a mesma altura e deixam uma faixa clicável exposta.
                         let tabs = group.members.iter().enumerate().rev().filter_map(|(index, target)| {
-                            self.render_session_tab(target, (index == 0).then_some(label), group.slot(index), true, first + index, base, &machines, window, cx)
+                            self.render_session_tab(target, (index == 0).then_some(label), group.slot(index).map(|(x, w)| (x * scale, w * scale)), true, first + index, base, &machines, window, cx)
                         }).collect::<Vec<_>>();
                         div().id(SharedString::from(format!("tab-group-{}", group.members[0].id())))
                             .relative().flex_shrink_0().w(px(width)).h(px(tab_height())).children(tabs).into_any_element()
@@ -1440,7 +1451,7 @@ mod tests {
     impl gpui::Render for Bar {
         fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
             use gpui::{IntoElement as _, StatefulInteractiveElement as _, canvas, point};
-            let page = super::TabLine::of(&self.strip, self.widths.len(), self.area.get(), self.mode, 60.).page(f32::from(self.strip.offset().x));
+            let page = super::TabLine::of(&self.strip, self.widths.len(), self.area.get(), self.mode, 60., 300.).page(f32::from(self.strip.offset().x));
             self.strip.set_offset(point(px(page.offset), px(0.)));
             self.frames.borrow_mut().push(Vec::new());
             let area = self.area.clone();
@@ -1455,10 +1466,13 @@ mod tests {
                 crate::motion::Flip::new(index.to_string(), fit_tab(size, body, None, None).into_any_element(), book.clone()).horizontal(page.shows(index), shift)
             }));
             let counter = || div().flex_shrink_0().w(px(60.)).h(px(30.));
-            div().size_full().flex().child(super::tab_track()
-                .child(canvas(move |bounds, _, _| area.set(f32::from(bounds.size.width)), |_, _, _, _| {}).absolute().inset_0())
+            let (strip, buttons) = (self.strip.clone(), 66. * f32::from(u8::from(page.hidden.0 > 0) + u8::from(page.hidden.1 > 0)));
+            let rest = canvas(move |rest, _, cx| cx.defer(move |_| area.set(f32::from(strip.bounds().size.width + rest.size.width) + buttons)), |_, _, _, _| {})
+                .flex_1().min_w_0().h(px(0.)).ml(px(-super::TRACK_GAP));
+            div().size_full().flex().gap(px(super::TRACK_GAP)).child(super::tab_track()
                 .children((page.hidden.0 > 0).then(counter)).child(tabs)
                 .children((page.hidden.1 > 0).then(counter)))
+                .child(rest)
         }
     }
 
@@ -1471,13 +1485,13 @@ mod tests {
             let (strip, frames, clicked) = (bar.strip.clone(), bar.frames.clone(), bar.clicked.clone());
             let (_, cx) = cx.add_window_view(move |_, _| bar);
             let draw = |cx: &mut gpui::VisualTestContext| cx.update(|window, cx| { let _ = window.draw(cx); });
-            for view in (700..2500).step_by(83) {
+            for view in [905, 1330, 1725, 2094] {
                 strip.set_offset(point(px(0.), px(0.)));
                 cx.simulate_resize(size(px(view as f32), px(64.)));
                 for _ in 0..4 { draw(cx); }
                 let mut settled = frames.borrow().last().unwrap().clone();
                 for dy in [-120., 120.] {
-                    for _ in 0..45 {
+                    for _ in 0..34 {
                         frames.borrow_mut().clear();
                         cx.simulate_event(ScrollEvent { position: point(px(view as f32 / 2.), px(32.)), delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
                             touch_phase: TouchPhase::Moved, ..Default::default() });
@@ -1561,6 +1575,13 @@ mod tests {
         for (mode, widths) in lines() {
             for area in (500..2500).step_by(37) {
                 let line = line(&widths, area as f32, mode);
+                // A roda pode ter parado no meio de uma aba: o clique ainda tem de andar.
+                for x in (0..2000).step_by(80) {
+                    let page = line.page(-(x as f32));
+                    for forward in [true, false] {
+                        if if forward { page.hidden.1 } else { page.hidden.0 } > 0 { assert!(!line.page(line.turn(page, forward)).same(page), "{mode:?} {area} {x}"); }
+                    }
+                }
                 let mut page = line.page(0.);
                 for forward in [true, false] {
                     for _ in 0..40 {
@@ -1578,6 +1599,42 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Abre a faixa com estas abas e devolve o que o próximo quadro pinta depois de `change`.
+    fn repaint(cx: &mut gpui::TestAppContext, view: f32, before: &[f32], change: impl FnOnce(&mut Bar)) -> Vec<(usize, i32, i32)> {
+        let bar = Bar { mode: TabWidth::Classic, widths: before.to_vec(), strip: Default::default(), area: Default::default(), frames: Default::default(), clicked: Default::default() };
+        let frames = bar.frames.clone();
+        let (bar, cx) = cx.add_window_view(move |_, _| bar);
+        cx.simulate_resize(gpui::size(px(view), px(64.)));
+        for _ in 0..4 { cx.update(|window, cx| { let _ = window.draw(cx); }); }
+        frames.borrow_mut().clear();
+        bar.update(cx, |bar, cx| { change(bar); cx.notify(); });
+        cx.update(|window, cx| { let _ = window.draw(cx); });
+        let first = frames.borrow()[0].clone();
+        first
+    }
+
+    #[::gpui::test]
+    fn a_new_tab_that_fits_hides_no_other(cx: &mut gpui::TestAppContext) {
+        let tabs = repaint(cx, 1400., &[300.; 3], |bar| bar.widths.push(300.));
+        assert_eq!(tabs.iter().map(|tab| (tab.0, tab.2 - tab.1)).collect::<Vec<_>>(), [(0, 300), (1, 300), (2, 300), (3, 300)]);
+    }
+
+    /// No quadro da troca, a largura medida no lugar da aba ainda é a de quem estava ali.
+    #[::gpui::test]
+    fn swapped_tabs_of_different_widths_keep_the_gap_at_once(cx: &mut gpui::TestAppContext) {
+        let tabs = repaint(cx, 900., &[240., 300., 240., 300., 240.], |bar| bar.widths.swap(0, 1));
+        assert!(tabs[0].2 - tabs[0].1 > tabs[1].2 - tabs[1].1);
+        assert!((tabs[1].1 - tabs[0].2 - super::TAB_GAP as i32).abs() <= 1, "{tabs:?}");
+    }
+
+    #[test]
+    fn the_bar_draws_every_tab_where_the_scroll_is_while_it_follows_the_open_one() {
+        let line = line(&[300.; 6], 700., TabWidth::Classic);
+        let page = line.sliding(-145.);
+        assert_eq!((page.shown, page.offset), ((0, 6), -145.));
+        assert_eq!(edges(&line, page)[1], (162., 462.));
     }
 
     #[test]

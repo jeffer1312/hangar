@@ -10515,7 +10515,7 @@ impl Hangar {
         let groups = self.tab_groups();
         let page = self.tab_page(groups.len());
         // O giro além das pontas não se acumula: o próximo, na volta, já anda.
-        self.tabs_scroll.set_offset(point(px(page.offset), self.tabs_scroll.offset().y));
+        self.scroll_tabs_to(page.offset);
         let (hidden_left, hidden_right) = page.hidden;
         let tabs = self.render_tab_groups(page, &groups, window, cx);
         let empty = tabs.is_empty();
@@ -10574,19 +10574,19 @@ impl Hangar {
             .children(self.render_hangar_chip(hangar_live::Chip::Count, cx))
             .child(div().flex_1().min_w_0().h_full().flex().items_center().gap(px(6.))
                 .child(session_tabs::tab_track()
-                    .child(self.check_tab_page(page, &groups, cx))
                     // Abas fora da faixa não somem caladas: o canto diz quantas e rola até elas.
-                    .when(hidden_left > 0, |el| el.child(Button::new("tabs-more-left").ghost().small().flex_shrink_0().w(px(session_tabs::counter_width())).px_0()
+                    .when(hidden_left > 0, |el| el.child(session_tabs::counter_button("tabs-more-left")
                         .icon(IconName::ChevronLeft).label(format!("+{hidden_left}")).tooltip(tr("tabs_more_left"))
                         .on_click(cx.listener(|this, _, _, cx| this.scroll_tabs(false, cx)))))
                     .child(strip)
-                    .when(hidden_right > 0, |el| el.child(Button::new("tabs-more-right").ghost().small().flex_shrink_0().w(px(session_tabs::counter_width())).px_0()
+                    .when(hidden_right > 0, |el| el.child(session_tabs::counter_button("tabs-more-right")
                         .label(format!("+{hidden_right}")).icon(IconName::ChevronRight).tooltip(tr("tabs_more_right"))
                         .on_click(cx.listener(|this, _, _, cx| this.scroll_tabs(true, cx))))))
                 .child(self.row_editor_button("tabs-row-layout", cx))
                 .child(chrome::icon_button("tabs-new-chat", IconName::SquarePen, tr("new_chat_title"), cx).flex_shrink_0().selected(self.new_chat_screen() && self.reopen.is_none())
                     .disabled(self.api.is_none()).on_click(cx.listener(|this, _, window, cx| this.go_home(window, cx))))
-                .child(popup::anchor(div().flex_shrink_0(), crate::tour::anchors::NEW_SESSION).child(self.new_session_button(true, cx))))
+                .child(popup::anchor(div().flex_shrink_0(), crate::tour::anchors::NEW_SESSION).child(self.new_session_button(true, cx)))
+                .child(self.check_tab_page(page, &groups, cx)))
             .when_some(self.list_error.clone(), |el, text| el.child(div().flex_shrink_0().max_w(px(260.)).flex().items_center().gap_1()
                 .child(div().min_w_0().truncate().text_xs().text_color(theme::warning()).child(text))
                 .child(Button::new("reconnect").xsmall().ghost().label(tr("retry")).on_click(cx.listener(|this, _, window, cx| this.connect(window, cx))))))
