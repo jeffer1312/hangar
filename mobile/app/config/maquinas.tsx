@@ -1,6 +1,6 @@
 import { useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { Stack, useIsFocused, useRouter } from 'expo-router';
-import type { Server } from '@hangar/core';
+import { machineSendCount, type Server } from '@hangar/core';
 import { Pagina } from '../../src/features/config/Pagina';
 import { InfoNotice } from '../../src/features/config/InfoNotice';
 import { keptClear, keptGet, keptKey, useKept } from '../../src/features/config/keptState';
@@ -14,6 +14,7 @@ import { UpdateAllMachines } from '../../src/features/machines/UpdateAllMachines
 import { ConnectRecovery } from '../../src/features/connect/ConnectMachines';
 import { useDecisionRun } from '../../src/features/mainMachine/Decide';
 import { MachineDifferences, MachineStateRow, machinePill, machineStateText, useJustEqual, useMainMachineOverview } from '../../src/features/mainMachine/Differences';
+import { forgetSent, useJustSent } from '../../src/features/mainMachine/sendStore';
 import { useMachineIcons } from '../../src/features/mainMachine/MainMachineGate';
 import { forgetDone, pageReadMs, useMainMachine, useMainMachineFollow } from '../../src/features/mainMachine/store';
 import { TourAnchor } from '../../src/features/tour/TourAnchor';
@@ -46,12 +47,15 @@ export default function Maquinas() {
   const away = useContext(WorkingMarkPaused);
   const watching = useIsFocused() && !away;
   const { progress } = useMainMachineOverview();
-  const equal = useJustEqual();
+  const decided = useJustEqual();
+  const sent = useJustSent();
+  const equal = new Set([...decided, ...sent]);
+  const reads = useMainMachine((s) => s.reads);
   const { since } = useDecisionRun();
   // Com a tela de decidir por cima, é ela que relê.
   const deciding = useMainMachine((s) => s.deciding !== null);
   useMainMachineFollow(watching && !deciding, pageReadMs(progress, since));
-  useEffect(() => forgetDone, []);
+  useEffect(() => () => { forgetDone(); forgetSent(); }, []);
   const icons = useMachineIcons(useMemo(() => servers.map((s) => s.id), [servers]));
   const open = useCallback((id: string) => router.push({ pathname: '/config/maquina', params: { id } } as never), [router]);
 
@@ -66,7 +70,7 @@ export default function Maquinas() {
             const error = bucket?.error;
             const synced = progress.machines.find((machine) => machine.server === s.id);
             if (synced) {
-              return <MachineStateRow key={s.id} id={s.id} name={s.label} icon={icons[s.id] ?? 'Monitor'} text={machineStateText(synced)} {...machinePill(synced, equal)}
+              return <MachineStateRow key={s.id} id={s.id} name={s.label} icon={icons[s.id] ?? 'Monitor'} text={machineStateText(synced, machineSendCount(reads, s.id))} {...machinePill(synced, equal, machineSendCount(reads, s.id))}
                 dot={error ? 'error' : bucket?.loaded ? 'success' : 'idle'} dotLabel={error ? m.mobile_machines_offline() : bucket?.loaded ? m.mobile_machines_connected() : undefined} onOpen={open} />;
             }
             return <MachineListRow

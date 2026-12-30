@@ -134,6 +134,7 @@ pub fn follow(state: &mut State, main: &str, store: &str, trail: &[String], led_
         state.first.clear();
         state.blocked.clear();
         state.erased.clear();
+        state.failed.clear();
         state.end_batches();
         // A pessoa decidiu o lote por todas, também por quem chega depois.
         state.applied = existing(false);

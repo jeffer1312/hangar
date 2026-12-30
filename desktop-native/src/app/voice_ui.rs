@@ -955,7 +955,7 @@ impl Hangar {
                     Some(spoken) => {
                         let sections: Vec<settings::Page> = settings::Page::sections().collect();
                         let keys: Vec<&str> = sections.iter().map(|p| p.key()).collect();
-                        match pick_section(spoken, &keys) {
+                        match pick_section(settings::Page::current_key(spoken), &keys) {
                             Some(i) => sections[i],
                             None => return Err(format!("Seção desconhecida: {spoken}. Seções: {}.", keys.join(", "))),
                         }
@@ -1818,9 +1818,9 @@ mod tests {
 
     #[test]
     fn settings_section_is_picked_by_name_never_guessed() {
-        let keys = ["general", "appearance", "voice", "jev", "shared_config", "servers"];
+        let keys = ["general", "appearance", "voice", "jev", "resource_catalog", "servers"];
         assert_eq!(pick_section("Voice", &keys), Some(2));
-        assert_eq!(pick_section("shared config", &keys), Some(4), "separador não conta");
+        assert_eq!(pick_section("resource catalog", &keys), Some(4), "separador não conta");
         assert_eq!(pick_section("server", &keys), Some(5), "pedaço único");
         assert_eq!(pick_section("e", &keys), None, "várias casam: não é palpite");
         assert_eq!(pick_section("banana", &keys), None);

@@ -3,6 +3,7 @@ import { Alert, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   decisionCards, decisionCardTitle, fmtWhen, joinList, mainMachineConflicts, mainMachineDifferences, mainMachineFailures, mainMachineGate, mainMachineName, mainMachineProgress,
+  machineSendCountText,
   type MachineProgress, type MainMachineProgress, type Server,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -39,7 +40,9 @@ export function useJustEqual(): ReadonlySet<string> {
 
 // ---- A linha da máquina ----
 
-export function machineStateText(machine: MachineProgress): string {
+/** `missing`: quantos tipos da principal faltam nela. */
+export function machineStateText(machine: MachineProgress, missing = 0): string {
+  if (missing && machine.state !== 'sending' && machine.state !== 'unlinked' && !machine.reason) return machineSendCountText(missing);
   switch (machine.state) {
     case 'apart': return m.main_machine_apart();
     case 'unlinked': return m.main_machine_unlinked();
@@ -67,10 +70,11 @@ export const MachineStateRow = memo(function MachineStateRow({ id, name, icon, d
     trailing={pill ? <Text style={[styles.pill, { color, backgroundColor: tone === 'accent' ? c.accentDim : withAlpha(color, 0.16) }]}>{pill}</Text> : null} />;
 });
 
-/** A pílula de uma máquina: a principal, se falta decidir, ou que acabou de ficar igual. */
-export function machinePill(machine: MachineProgress, equal: ReadonlySet<string>): { pill?: string; tone: PillTone } {
+/** A pílula de uma máquina: a principal, se falta enviar ou decidir, ou que acabou de ficar igual. */
+export function machinePill(machine: MachineProgress, equal: ReadonlySet<string>, missing = 0): { pill?: string; tone: PillTone } {
   if (machine.role === 'main') return { pill: m.main_machine_badge(), tone: 'accent' };
   if (machine.state === 'unlinked') return { pill: m.main_machine_unlinked(), tone: 'warning' };
+  if (missing) return { pill: m.main_machine_send_missing(), tone: 'warning' };
   if (machine.differences) return { pill: m.main_machine_decide_pending(), tone: 'warning' };
   return { pill: equal.has(machine.server) ? m.main_machine_all_equal() : undefined, tone: 'success' };
 }
@@ -114,6 +118,8 @@ function Decisions() {
   const stayFailed = useMainMachine((s) => s.stayFailed);
   const main = useMemo(() => mainMachineName(servers, reads), [servers, reads]);
   const cards = useMemo(() => decisionCards(mainMachineDifferences(servers, reads), main), [servers, reads, main]);
+  // O que a principal tem e falta numa máquina se envia na tela dela; aqui fica o que pede uma escolha.
+  const asks = cards.some(({ kind }) => kind !== 'from_main') || (cards.length > 0 && Object.values(reads).some((read) => read.state === 'ok' && !read.view.sends));
   const last = <LastChange undo={undo} undone={undone} undoError={undoError} batch={batch} />;
   const missed = stayFailed.map((one) => <Notice key={one.server} error text={[`${one.name}: ${one.reason}`, one.detail].filter(Boolean).join('\n')} />);
   if (run && progress && (!undone || undone === 'failed')) {
@@ -128,7 +134,7 @@ function Decisions() {
     </>;
   }
   return <>
-    {cards.length && undone !== 'undoing' ? <Panel title={m.main_machine_decide_pending()} body={m.main_machine_decide_panel_body()}>
+    {asks && undone !== 'undoing' ? <Panel title={m.main_machine_decide_pending()} body={m.main_machine_decide_panel_body()}>
       <Text style={[styles.body, { color: c.text }]}>{joinList(cards.map((card) => decisionCardTitle(card, main)))}</Text>
       {missed}
       <View style={styles.actions}><MainButton compact label={m.main_machine_decide_open()} look="accent" onPress={open} /></View>
@@ -173,8 +179,8 @@ export function MachineDifferences() {
 
 // ---- No detalhe da máquina ----
 
-/** Tornar principal, separar ou voltar a receber, e o que não chegou nesta máquina. */
-export function MachineSync({ server, onNavigate }: { server: Server; onNavigate: (view: MachineView) => void }) {
+/** Tornar principal, separar ou voltar a receber, e o que não chegou nesta máquina. `sending`: o envio já está no alto da tela. */
+export function MachineSync({ server, onNavigate, sending = false }: { server: Server; onNavigate: (view: MachineView) => void; sending?: boolean }) {
   const { servers, progress } = useMainMachineOverview();
   const reads = useMainMachine((s) => s.reads);
   const saving = useMainMachine((s) => s.saving);
@@ -195,7 +201,7 @@ export function MachineSync({ server, onNavigate }: { server: Server; onNavigate
   const failures = mainMachineFailures(servers, reads).filter((one) => one.server === server.id);
   return <>
     <MachineGroup>
-      {machine ? <MachineRow title={machine.role === 'main' ? m.main_machine_badge() : m.main_machine_sync_title()} description={machine.state === 'unlinked' ? machine.reason : machineStateText(machine)}
+      {machine && (!sending || machine.state === 'unlinked') ? <MachineRow title={machine.role === 'main' ? m.main_machine_badge() : m.main_machine_sync_title()} description={machine.state === 'unlinked' ? machine.reason : machineStateText(machine)}
         onPress={machine.state === 'unlinked' ? () => onNavigate('peers') : undefined} /> : null}
       {machine?.role === 'main' ? null : <MachineRow title={m.main_machine_make_main()} action disabled={saving || !own.choosable}
         description={own.choosable ? m.main_machine_choose_body() : own.text} onPress={promote} />}

@@ -563,6 +563,8 @@ pub const API_ROUTES: &[(&str, &str)] = &[
     ("/api/main-machine/differences/copy", "main_machine.differences.copy"), ("/api/main-machine/heavy/copy", "main_machine.heavy.copy"),
     ("/api/main-machine/differences/ignore", "main_machine.differences.ignore"), ("/api/main-machine/differences/sync", "main_machine.differences.sync"),
     ("/api/main-machine/entries", "main_machine.entries"), ("/api/main-machine/heavy", "main_machine.heavy"),
+    ("/api/main-machine/differences/send", "main_machine.differences.send"), ("/api/main-machine/heavy/send", "main_machine.heavy.send"),
+    ("/api/main-machine/git-login", "main_machine.git_login"), ("/api/main-machine/git-login/deliver", "main_machine.git_login.deliver"),
     ("/api/main-machine/undo", "main_machine.undo"), ("/api/main-machine/wake", "main_machine.wake"), ("/api/manual", "manual"), ("/api/mermaid", "mermaid"),
     ("/api/mission", "mission"), ("/api/model-options", "model_options"), ("/api/news", "news"), ("/api/night", "night"), ("/api/night/reports", "night.reports"), ("/api/night/stop", "night.stop"),
     ("/api/notice-ignores", "notice_ignores"), ("/api/orq", "orq"),

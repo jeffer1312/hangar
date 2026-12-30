@@ -19,6 +19,8 @@ const HOOK: &str = "claude_hooks/hooks:Stop";
 const AUTO_HIDE: &str = "hangar_settings/auto_hide";
 const SYNC: &str = "/api/main-machine/differences/sync";
 const COPY: &str = "/api/main-machine/differences/copy";
+const SEND: &str = "/api/main-machine/differences/send";
+const GIT_LOGIN: &str = "/api/main-machine/git-login";
 const IGNORE: &str = "/api/main-machine/differences/ignore";
 const UNDO: &str = "/api/main-machine/undo";
 const BATCH: &str = "l1";
@@ -168,7 +170,7 @@ impl Machine {
         let view = self.view().await;
         // Num lote, as versões que a tela mostrou dos dois lados vão junto.
         let entries: Vec<Value> = picks.iter().map(|(entry, keep)| match batch.and_then(|_| difference(&view, entry)) {
-            Some(shown) if path == SYNC => json!({"entry": entry, "keep": keep, "version": shown["version"], "main_version": shown["main_version"]}),
+            Some(shown) if path != COPY => json!({"entry": entry, "keep": keep, "version": shown["version"], "main_version": shown["main_version"]}),
             _ => json!({"entry": entry, "keep": keep}),
         }).collect();
         let mut body = json!({"entries": entries});
@@ -772,6 +774,11 @@ async fn only_the_owner_touches_the_main_machine() {
         (Method::POST, "/api/main-machine/heavy/copy"),
         (Method::POST, SYNC),
         (Method::POST, COPY),
+        (Method::POST, SEND),
+        (Method::POST, "/api/main-machine/heavy/send"),
+        (Method::GET, GIT_LOGIN),
+        (Method::POST, GIT_LOGIN),
+        (Method::POST, "/api/main-machine/git-login/deliver"),
         (Method::POST, IGNORE),
         (Method::POST, UNDO),
     ];
@@ -833,6 +840,71 @@ async fn copying_what_is_missing_keeps_the_version_of_a_machine_that_was_off() {
     let view = c.view().await;
     assert_eq!(difference(&view, SKILL).unwrap()["kind"], "changed", "a pessoa escolhe depois");
     assert_eq!(view["conflicts"], json!([]));
+}
+
+#[tokio::test]
+async fn what_is_sent_to_one_machine_stays_off_the_others_and_is_undone() {
+    let (a, b, c) = three().await;
+    a.teach("1");
+    for machine in [&b, &c] {
+        machine.round().await;
+        assert_eq!(difference(&machine.view().await, SKILL).unwrap()["kind"], "only_main");
+    }
+    b.confirm(SEND, &[(SKILL, "main")]).await;
+    c.round().await;
+    assert_eq!((b.skill().as_deref(), c.skill()), (Some("1"), None));
+    assert_eq!(difference(&c.view().await, SKILL).unwrap()["kind"], "only_main", "a pergunta da outra continua");
+    // Já acertada, a mudança seguinte da principal chega sozinha.
+    a.teach("2");
+    b.round().await;
+    assert_eq!(b.skill().as_deref(), Some("2"));
+    c.confirm(SEND, &[(SKILL, "main")]).await;
+    a.undo().await;
+    c.round().await;
+    assert_eq!((a.skill().as_deref(), c.skill()), (Some("2"), None));
+}
+
+#[tokio::test]
+async fn only_the_version_of_the_main_machine_is_sent_to_one() {
+    let (a, b) = pair().await;
+    b.teach("1");
+    b.round().await;
+    for (machine, keep) in [(&b, "here"), (&b, "delete"), (&a, "main")] {
+        let body = json!({"entries": [{"entry": SKILL, "keep": keep}]});
+        assert_eq!(machine.ask(Method::POST, SEND, Some(body)).await.0, 422, "{keep}");
+    }
+}
+
+#[tokio::test]
+async fn why_an_entry_did_not_enter_is_shown_until_it_enters() {
+    let (a, b) = pair().await;
+    a.teach("1");
+    b.round().await;
+    let failed = hangar_main_machine::Failed { code: "config_sync_io".into(), detail: Some("cheio".into()) };
+    hangar_main_machine::update_state(b.home.path(), |state| drop(state.failed.insert(SKILL.into(), failed))).unwrap();
+    assert_eq!(b.view().await["syncs"], json!([{"state": "failed", "code": "config_sync_io", "detail": "cheio", "id": "", "entry": SKILL, "keep": "main", "name": "x"}]));
+    b.confirm(SEND, &[(SKILL, "main")]).await;
+    assert!(hangar_main_machine::load_state(b.home.path()).unwrap().failed.is_empty());
+}
+
+#[tokio::test]
+async fn a_git_login_goes_from_the_main_machine_and_no_app_reply_carries_it() {
+    let (a, b) = pair().await;
+    std::fs::write(a.path(".gitconfig"), "[credential]\n\thelper = store\n").unwrap();
+    std::fs::write(a.path(".git-credentials"), format!("https://{}:{}@git.example\n", "dona", "segredo")).unwrap();
+    std::fs::create_dir_all(a.path(".claude/plugins")).unwrap();
+    let shops = json!({"loja": {"source": {"source": "git", "url": "https://git.example/dona/loja.git"}}, "pasta": {"source": {"source": "directory", "path": "/x"}}});
+    std::fs::write(a.path(".claude/plugins/known_marketplaces.json"), shops.to_string()).unwrap();
+    assert_eq!(a.ask(Method::GET, GIT_LOGIN, None).await, (200, json!({"sites": [{"site": "git.example", "ready": true}]})));
+    let there = format!("{GIT_LOGIN}?sites=git.example");
+    assert_eq!(b.ask(Method::GET, &there, None).await.1["sites"][0]["ready"], false);
+    let (status, reply) = b.ask(Method::POST, GIT_LOGIN, Some(json!({"site": "outro.example"}))).await;
+    assert_eq!((status, &reply["detail"]["code"]), (409, &json!("main_machine_git_login_missing")));
+    assert_eq!(b.ask(Method::POST, GIT_LOGIN, Some(json!({"site": "git.example"}))).await, (200, json!({"stored": true})));
+    assert_eq!(b.ask(Method::GET, &there, None).await.1["sites"][0]["ready"], true);
+    assert!(std::fs::read_to_string(b.path(".git-credentials")).unwrap().contains("segredo"));
+    // A principal não busca login em ninguém.
+    assert_eq!(a.ask(Method::POST, GIT_LOGIN, Some(json!({"site": "git.example"}))).await.0, 422);
 }
 
 #[tokio::test]

@@ -694,19 +694,19 @@ async fn a_plugin_does_not_replace_the_marketplace_of_the_same_name() {
     main.write(".claude/plugins/known_marketplaces.json", shop("dona/loja"));
     main.write(".claude/settings.json", json!({"enabledPlugins": {"bom@loja": true}, "extraKnownMarketplaces": shop("dona/loja")}));
     main.write(".claude/plugins/installed_plugins.json", json!({"plugins": {"bom@loja": [{"scope": "user"}]}}));
-    // A daqui pode estar só no registro do programa, ou só nos ajustes.
-    for (registry, settings) in [(shop("outra/loja"), json!({})), (json!({}), json!({"extraKnownMarketplaces": shop("outra/loja")}))] {
+    // A daqui pode estar só no registro do programa, ou só nos ajustes: aí ela ainda não foi baixada, e é a daqui que se baixa.
+    for (registry, settings, downloaded) in [(shop("outra/loja"), json!({}), None), (json!({}), json!({"extraKnownMarketplaces": shop("outra/loja")}), Some("outra/loja\n"))] {
         let here = Machine::new();
         std::fs::create_dir_all(here.path(".claude/plugins")).unwrap();
         here.write(".claude/plugins/known_marketplaces.json", &registry);
         here.write(".claude/settings.json", &settings);
         let (claude, added) = (here.path("claude"), here.path("adicionou"));
-        let script = format!("#!/bin/sh\nif [ \"$2\" = marketplace ]; then : > '{}'; fi\n", added.display());
+        let script = format!("#!/bin/sh\nif [ \"$2\" = marketplace ]; then echo \"$4\" >> '{}'; fi\n", added.display());
         hangar_core::terminal_process::write_test_executable(&claude, script);
         tap(&here, Some(&main), "claude_plugins/plugin:bom@loja", Some(&claude)).await;
         let now = read_json(&here.path(".claude/settings.json")).unwrap();
         assert_eq!((now.get("extraKnownMarketplaces"), &now["enabledPlugins"]), (settings.get("extraKnownMarketplaces"), &json!({"bom@loja": true})));
-        assert!(!added.exists());
+        assert_eq!(std::fs::read_to_string(&added).ok().as_deref(), downloaded);
     }
 }
 

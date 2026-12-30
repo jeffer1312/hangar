@@ -1676,7 +1676,9 @@ mudar na principal chega às outras sozinho. Ajustes, chaves e regras podem ser 
 | Ajustes do Hangar (voz, ditado, atalhos, avisos, padrões das sessões novas) | Skills, agentes, comandos e estilos | Login das contas |
 | Chaves de API e provedores | Hooks e plugins | Serviço instalado na própria máquina ou na rede de casa |
 | Regras pessoais (`CLAUDE.md`, `AGENTS.md` e `rules` da pasta `~/.claude`) | Servidores MCP e variáveis de ambiente | Pastas, editor e comandos escolhidos nela |
-| | Preferências do Claude Code e do Codex | `CLAUDE.local.md` e a aparência |
+| | Preferências do Claude Code e do Codex | `CLAUDE.local.md` |
+
+As contas do Claude, a aparência e o login do Git só vão quando você os [envia](#enviar-o-que-falta-numa-máquina).
 
 **Escolher.** Toque na máquina que será a principal. As outras aparecem marcadas: desmarque a que deve ficar separada e toque
 em **Ligar**. Máquina desligada recebe quando ligar. Na primeira vez, onde houver diferença vale o que está na principal, e o
@@ -1728,38 +1730,35 @@ traz. Para voltar a usar, coloque-o na máquina principal.
 **Se uma máquina não fica em dia**, abra-a em **Configurações → Máquinas**: o motivo aparece ali. Os mais comuns são a principal
 desligada, a máquina sem ligação com a principal (**Falta ligar**) e um Hangar antigo, que precisa ser atualizado.
 
-### Configuração compartilhada entre máquinas
+### Enviar o que falta numa máquina
 
-Para manter ajustes, chaves e regras iguais o tempo todo, use a [máquina principal](#máquina-principal-a-mesma-configuração-em-todas).
-Esta tela é a cópia feita na hora, de uma máquina para as que você escolher, e leva também as contas e a aparência.
+Em **Configurações → Servidores**, a lista diz em qual máquina **falta enviar** alguma coisa. Toque nela:
 
-Configurações → Servidor → **Configuração compartilhada** leva a configuração do Claude Code e do
-Codex de uma máquina para outras: skills, agents, hooks (com os arquivos que eles usam), barra de
-status, plugins, MCPs, variáveis de ambiente, motores, preferências do Hangar e o `AGENTS.md` e o
-`config.toml` do Codex. Também leva as contas Claude e a aparência do app nativo:
+1. O Hangar compara com a principal e mostra, por tipo, só o que falta: skills, plugins, hooks, MCPs, variáveis, chaves, contas do
+   Claude e aparência. Toque no texto de um tipo para ver cada item e o que ele faz, e desmarque o que não quer enviar. O que foi
+   apagado naquela máquina e a aparência vêm desmarcados.
+2. **Enviar para…** mostra o que vai mudar e pede confirmação. Dá para sair da tela, o envio continua.
+3. Cada tipo mostra se entrou. O que não entrou diz o motivo, e **Tentar de novo** repete só ele.
 
-- **Contas Claude**: cada `~/.claude-<nome>` criada pelo Hangar chega ao destino com o mesmo nome,
-  o apelido e as chaves do `settings.json` que só ela tem. Conta nova nasce sem login (o destino
-  avisa e cada uma entra por Configurações → Contas e provedores); conta que já existe lá continua logada como
-  estava. Pasta `~/.claude-<nome>` que não é conta do Hangar fica intocada.
-- **Aparência do app nativo**: tema, cores, fundo (com a imagem), fontes e o jeito da conversa. O
-  app aberto no destino aplica sozinho em poucos segundos. Ficam em cada máquina os tamanhos
-  arrastados de painel, idioma, moeda, bandeja, preenchimento de senha e o aviso antes de comando
-  destrutivo.
+**Login do Git.** Plugin de repositório privado só instala onde o Git tem login no site dele. A linha **Login do Git** vem desligada.
+Ligue-a, ou toque em **Enviar o login e tentar de novo** quando o plugin falhar por isso: a máquina passa a baixar e enviar código
+naquele site com o seu usuário. O login vai direto da principal para ela, sem passar pelo app. Só vale para site https; o que aceita
+apenas chave SSH precisa da chave cadastrada lá, e login que vence logo pede um token de acesso do site.
 
-1. Escolha a **origem** (qualquer máquina cadastrada), os **destinos** e o que levar.
-2. **Comparar** mostra, por destino, o que é novo, o que mudou, o que já é igual e o que só
-   existe lá (isso fica).
-3. **Enviar** baixa o pacote da origem uma vez e aplica em cada destino. Quem envia vence; o
-   destino guarda uma cópia do que trocou em `~/.hangar/config-sync/backups/<data-hora>/`.
+**Contas do Claude** chegam com o mesmo nome, o apelido e as chaves do `settings.json` que só elas têm, sem o login: entre em cada uma
+em Configurações → Contas e provedores. Conta que já existe lá continua logada. **Aparência** leva tema, cores, fundo, fontes e o jeito
+da conversa do app de computador; os tamanhos de painel, o idioma, a moeda e a bandeja ficam em cada máquina.
+
+O que só aquela máquina tem espera em **Falta decidir**. **Desfazer**, em Servidores, devolve o que foi enviado, menos as contas, a
+aparência e o login. Antes de trocar qualquer coisa, a máquina guarda uma cópia em `~/.hangar/config-sync/backups/<data-hora>/`.
 
 Os caminhos são resolvidos no destino (inclusive Windows), e o programa de um hook que não existe
 lá (o `node` de outra versão, por exemplo) é trocado pelo que o destino tem no PATH. Não vão:
-credenciais (`.credentials.json`, `auth.json`), o login do Git, o login do `.claude.json` (nem o das contas), do
+credenciais (`.credentials.json`, `auth.json`), o login do `.claude.json` (nem o das contas), do
 `settings.json` de cada conta as credenciais (`env`, `apiKeyHelper`), hooks, plugins e permissões,
 o `CLAUDE.local.md`, os hooks e skills do próprio Hangar e o MCP `hangar` de cada máquina. As pastas `.venv`,
 `node_modules` e `.git` de uma skill ficam de fora e, no destino, as que já existiam continuam.
-Máquina com Hangar anterior a esta tela aparece como "atualize o Hangar lá".
+Máquina com Hangar anterior a esta tela pede para ser atualizada.
 
 ## 7. Problemas comuns
 

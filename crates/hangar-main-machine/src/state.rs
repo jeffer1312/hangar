@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::journal::Failed;
+
 /// `item/chave`; só `item` fala do item inteiro.
 pub type Entry = String;
 /// Os hashes daqui e da principal; `None` é o lado que não tem a entrada.
@@ -126,6 +128,9 @@ pub struct State {
     pub blocked: BTreeMap<Entry, Option<String>>,
     pub conflicts: BTreeMap<Entry, Conflict>,
     pub erased: BTreeMap<Entry, Erased>,
+    /// Por que a versão da principal não entrou aqui, até entrar: um reinício não apaga o motivo.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub failed: BTreeMap<Entry, Failed>,
     /// A última vez, em milissegundos, em que tudo daqui estava acertado com a principal.
     pub synced_at: i64,
     /// Preferências que a pessoa devolveu ao padrão nesta máquina.
@@ -142,6 +147,9 @@ pub struct State {
     pub led_trail: Vec<String>,
     pub led_counted: String,
     pub released: BTreeMap<Entry, Release>,
+    /// O que só uma máquina deve aplicar, por máquina. À parte: não pode tomar o lugar da liberação que outra, desligada, ainda espera.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub sent: BTreeMap<String, BTreeMap<Entry, Release>>,
 }
 
 impl State {
@@ -166,6 +174,7 @@ impl State {
         self.ignored.remove(entry);
         self.rewound.remove(entry);
         self.first.remove(entry);
+        self.failed.remove(entry);
     }
 
     pub fn settlement(&self, entry: &str) -> Settlement {
@@ -227,7 +236,10 @@ impl State {
 
     /// Na mesma gravação: as liberações do lote saem e ele passa a constar como desfeito.
     pub fn finish_undo(&mut self, batch: &str) {
-        self.released.retain(|_, release| release.batch.as_deref() != Some(batch));
+        for releases in self.sent.values_mut().chain([&mut self.released]) {
+            releases.retain(|_, release| release.batch.as_deref() != Some(batch));
+        }
+        self.sent.retain(|_, releases| !releases.is_empty());
         self.undoing.remove(batch);
         if !self.undone.iter().any(|undone| undone == batch) {
             self.undone.push(batch.to_owned());
@@ -272,6 +284,7 @@ impl State {
         self.first.clear();
         self.blocked.clear();
         self.erased.clear();
+        self.failed.clear();
         self.end_batches();
         self.synced_at = 0;
     }
@@ -292,8 +305,14 @@ impl State {
         self.led_mark.clear();
         self.first_done.clear();
         self.end_batches();
-        self.released.clear();
+        self.withdraw();
         self.step();
+    }
+
+    /// Nada do que ela liberou vale mais.
+    pub fn withdraw(&mut self) {
+        self.released.clear();
+        self.sent.clear();
     }
 
     /// `view` resume o que esta máquina oferece agora: o `counter` só anda quando ele muda, também depois de reiniciar.
@@ -315,6 +334,19 @@ impl State {
     pub fn release(&mut self, entry: &str, hash: Option<String>, missing: bool) -> u64 {
         self.step();
         self.released.insert(entry.to_owned(), Release { hash, number: self.counter, missing, from: None, batch: None, seen: BTreeSet::new() });
+        self.sent.retain(|_, releases| {
+            releases.remove(entry);
+            !releases.is_empty()
+        });
+        self.counter
+    }
+
+    /// Como `release`, só para `machine`.
+    pub fn send(&mut self, machine: &str, entry: &str, hash: String, missing: bool, batch: Option<String>) -> u64 {
+        self.step();
+        let from = missing.then(|| hash.clone());
+        let release = Release { hash: Some(hash), number: self.counter, missing, from, batch, seen: BTreeSet::new() };
+        self.sent.entry(machine.to_owned()).or_default().insert(entry.to_owned(), release);
         self.counter
     }
 }
@@ -375,6 +407,21 @@ mod tests {
         let last = state.trail.last().cloned();
         state.release("engines/x", None, false);
         assert_ne!(state.trail.last().cloned(), last, "a liberação também é um passo");
+    }
+
+    #[test]
+    fn what_goes_to_one_machine_does_not_take_the_place_of_what_all_wait_for() {
+        const SKILL: &str = "claude_skills/skills/x";
+        let mut state = State::default();
+        let all = state.release(SKILL, None, false);
+        let one = state.send("b", SKILL, "1".into(), true, Some("l1".into()));
+        assert_eq!((state.released[SKILL].number, state.sent["b"][SKILL].number), (all, one));
+        assert_eq!(state.sent["b"][SKILL].from.as_deref(), Some("1"));
+        state.finish_undo("l1");
+        assert!(state.sent.is_empty() && state.released.contains_key(SKILL));
+        state.send("b", SKILL, "1".into(), false, None);
+        state.release(SKILL, Some("2".into()), false);
+        assert!(state.sent.is_empty(), "a decisão por todas vale mais que a de antes para uma");
     }
 
     #[test]

@@ -41,6 +41,10 @@ export interface MainMachineView {
   compared: boolean;
   /** O Hangar dela sabe desfazer uma confirmação. */
   canUndo: boolean;
+  /** Ela traz da principal só para si. */
+  sends: boolean;
+  /** As entradas em "Deixar como está": não são diferença, e também não estão iguais. */
+  kept: string[];
   /** Do mais novo ao mais velho. */
   batches: BatchRow[];
 }
@@ -116,6 +120,8 @@ export function parseMainMachine(data: unknown): MainMachineView | null {
         ...(typeof row.detail === 'string' ? { detail: row.detail } : {}) } : null),
     compared: data.compared !== false,
     canUndo: data.can_undo === true,
+    sends: data.sends === true,
+    kept: Array.isArray(data.kept) ? data.kept.filter((entry): entry is string => typeof entry === 'string') : [],
     batches: batchRows(data.batches),
   };
 }
@@ -177,6 +183,11 @@ const CODES: Record<string, () => string> = {
   config_sync_marketplace_failed: m.main_machine_err_marketplace,
   config_sync_marketplace_unknown: m.main_machine_err_marketplace,
   config_sync_marketplace_login: m.main_machine_err_git_login,
+  config_sync_marketplace_key: m.main_machine_err_git_key,
+  main_machine_git_login_missing: m.main_machine_err_git_missing,
+  main_machine_git_login_temporary: m.main_machine_err_git_temporary,
+  main_machine_git_login_not_kept: m.main_machine_err_git_not_kept,
+  main_machine_git_login_unavailable: m.main_machine_err_git_unavailable,
   config_sync_missing_program: m.main_machine_err_program,
   config_sync_hangar_skill_kept: m.main_machine_err_kept,
   config_sync_script_differs: m.main_machine_err_script,
@@ -216,6 +227,9 @@ function gatewayDown(error: unknown): boolean {
   return typeof status === 'number' && status >= 502 && status <= 504 && !(typeof code === 'string' && own(CODES, code));
 }
 
+/** O motivo de um pedido recusado, em frase. */
+export const mainMachineRequestError = (error: unknown): string => reasonOf(error, mainMachineTapText);
+
 function reasonOf(error: unknown, codeText: (code: string) => string = mainMachineCodeText): string {
   const { status, code } = errorFields(error);
   if (typeof code === 'string' && own(CODES, code)) return codeText(code);
@@ -243,8 +257,8 @@ function failedRead(error: unknown): MainMachineRead {
 const READ_MS = 15_000;
 const WRITE_MS = 20_000;
 
-async function request(server: Server, path: string, init?: RequestInit): Promise<unknown> {
-  try { return await apiFetchForServer<unknown>(server, `/api/main-machine${path}`, init, init ? WRITE_MS : READ_MS, true); }
+export async function mainMachineRequest(server: Server, path: string, init?: RequestInit, ms = init ? WRITE_MS : READ_MS): Promise<unknown> {
+  try { return await apiFetchForServer<unknown>(server, `/api/main-machine${path}`, init, ms, true); }
   catch (error) {
     if (errorFields(error).status !== undefined || error instanceof SyntaxError) throw error;
     // O prazo estourado chega com um texto fixo, fora do idioma do app.
@@ -253,7 +267,7 @@ async function request(server: Server, path: string, init?: RequestInit): Promis
 }
 
 async function call(server: Server, path: string, init?: RequestInit): Promise<MainMachineView> {
-  const view = parseMainMachine(await request(server, path, init));
+  const view = parseMainMachine(await mainMachineRequest(server, path, init));
   if (!view) throw invalidReply();
   return view;
 }
@@ -633,8 +647,9 @@ export interface DifferenceSync { state: 'sending' | 'done' | 'failed'; failures
 const DETAIL_TEXT: Record<string, (params: { detail: string }) => string> = {
   config_sync_script_differs: m.main_machine_failure_script,
   config_sync_marketplace_login: m.main_machine_failure_site,
+  config_sync_marketplace_key: m.main_machine_failure_site,
 };
-const detailText = (code: string | undefined, detail: string): string => (own(DETAIL_TEXT, code ?? '') ?? m.main_machine_failure_detail)({ detail });
+export const mainMachineDetailText = (code: string | undefined, detail: string): string => (own(DETAIL_TEXT, code ?? '') ?? m.main_machine_failure_detail)({ detail });
 
 /** O envio de uma entrada, visto em todas as máquinas; `null`: ninguém mandou. Serve também depois que a diferença já saiu da lista. */
 export function mainMachineSync(servers: readonly Server[], reads: MainMachineReads, entry: string): DifferenceSync | null {
@@ -651,7 +666,7 @@ function syncIn(machines: readonly Machine[], entry: string): DifferenceSync | n
   // A ordem que a principal recusou volta como falha também de quem a mandou.
   const refused = new Set(failed.filter(({ leads }) => leads).map(({ sync }) => sync.id));
   const failures = failed.filter(({ leads, sync }) => leads || !refused.has(sync.id)).map(({ server, sync }) => ({
-    ...failureOf(server, mainMachineTapText(sync.code ?? '')), ...(sync.detail ? { detail: detailText(sync.code, sync.detail) } : {}),
+    ...failureOf(server, mainMachineTapText(sync.code ?? '')), ...(sync.detail ? { detail: mainMachineDetailText(sync.code, sync.detail) } : {}),
   }));
   return { failures, state: found.some(({ sync }) => sync.state === 'sending') ? 'sending' : failures.length ? 'failed' : 'done' };
 }
@@ -834,6 +849,8 @@ const COUNT: Record<DifferenceGroup, [() => string, (p: { count: number }) => st
   keys: [m.main_machine_decide_keys_one, m.main_machine_decide_keys_many],
   other: [m.main_machine_decide_other_one, m.main_machine_decide_other_many],
 };
+/** "2 skills". */
+export const differenceCount = (group: DifferenceGroup, count: number): string => counted(COUNT[group], count);
 const counted = ([one, many]: [() => string, (p: { count: number }) => string], count: number): string => (count === 1 ? one() : many({ count }));
 
 /** "37 skills", "3 só em Notebook". */
@@ -974,7 +991,7 @@ export async function sendDecision(servers: readonly Server[], tasks: readonly D
   await toEach(servers, tasks, async (server, mine) => {
     const posts: readonly DecisionPost[] = batch ? joinedPosts(server.id, mine, cards) : mine;
     await Promise.all(posts.map(async ({ path, entries }) => {
-      try { await request(server, `/differences/${path}`, send('POST', { entries, ...(batch ? { batch } : {}) })); }
+      try { await mainMachineRequest(server, `/differences/${path}`, send('POST', { entries, ...(batch ? { batch } : {}) })); }
       catch (error) { failed.push({ ...failureOf(server, reasonOf(error, mainMachineTapText)), entries: entries.map((one) => (typeof one === 'string' ? one : one.entry)) }); }
     }));
     // A releitura já traz o envio andando; se ela falhar, a volta seguinte da tela mostra.
@@ -1032,7 +1049,7 @@ export function mainMachineBatch(servers: readonly Server[], reads: MainMachineR
   // Quem já não mostra a falha respondeu, mesmo que a leitura em que mudou tenha se perdido.
   const stalled = retry.filter((server) => again.includes(server));
   const failures = found.filter(({ server }) => !stalled.includes(server.id)).flatMap(({ server, one }) => one.failures.map(({ entry, name, code, detail }) => ({
-    ...failureOf(server, code === 'config_sync_item_changed' ? m.main_machine_decide_undo_changed() : mainMachineTapText(code)), ...(detail ? { detail: detailText(code, detail) } : {}), entry, label: mainMachineEntryName(entry, name),
+    ...failureOf(server, code === 'config_sync_item_changed' ? m.main_machine_decide_undo_changed() : mainMachineTapText(code)), ...(detail ? { detail: mainMachineDetailText(code, detail) } : {}), entry, label: mainMachineEntryName(entry, name),
   })));
   const waiting = found.filter(({ server, one }) => stalled.includes(server.id) || one.state === 'applied' || one.state === 'undoing').map(({ server }) => server.label);
   const state = waiting.length ? 'undoing'

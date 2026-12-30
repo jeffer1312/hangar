@@ -64,7 +64,8 @@ pub struct Content {
     pub accounts: BTreeSet<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// O código e o motivo que o programa deu, já sem credencial.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Failed {
     pub code: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

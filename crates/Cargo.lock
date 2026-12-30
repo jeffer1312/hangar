@@ -1924,6 +1924,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-git-login"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "zeroize",
+]
+
+[[package]]
 name = "hangar-group-store"
 version = "0.1.0"
 dependencies = [
@@ -2998,6 +3009,7 @@ dependencies = [
  "hangar-docs",
  "hangar-dream",
  "hangar-ext-channel",
+ "hangar-git-login",
  "hangar-group-store",
  "hangar-guest-accounts",
  "hangar-guest-schema",

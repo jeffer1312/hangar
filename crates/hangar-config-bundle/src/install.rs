@@ -19,18 +19,42 @@ use crate::{
 /// O Git desta máquina não tem login no site de onde a loja é baixada.
 const LOGIN_MISSING: &str = "config_sync_marketplace_login";
 
+/// O site só aceita a chave SSH desta máquina: o login do Git não ajuda.
+const KEY_MISSING: &str = "config_sync_marketplace_key";
+
 /// O `claude` só diz isto em texto, em inglês, e às vezes pela resposta do próprio Git.
-fn login_missing(answer: &str) -> bool {
+fn closed_door(answer: &str) -> Option<&'static str> {
     let answer = answer.to_ascii_lowercase();
-    ["authentication failed", "could not read username", "permission denied (publickey"].iter().any(|text| answer.contains(text))
+    let says = |texts: &[&str]| texts.iter().any(|text| answer.contains(text));
+    if says(&["permission denied (publickey"]) {
+        Some(KEY_MISSING)
+    } else {
+        says(&["authentication failed", "could not read username", "terminal prompts disabled"]).then_some(LOGIN_MISSING)
+    }
 }
 
-/// O site de um endereço de Git, sem usuário, senha, porta nem caminho.
+/// O site de um endereço de Git, sem usuário, senha nem caminho. A porta fica no HTTPS, onde faz parte do login.
 fn site(address: &str) -> &str {
-    let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
+    let (scheme, rest) = address.split_once("://").unwrap_or(("", address));
     let rest = rest.split('/').next().unwrap_or_default();
     let host = rest.rsplit_once('@').map_or(rest, |(_, host)| host);
-    host.split(':').next().unwrap_or_default()
+    if scheme == "https" { host } else { host.split(':').next().unwrap_or_default() }
+}
+
+/// O que se passa ao `marketplace add` para esta origem, e o site dela.
+fn address(source: &Value) -> Option<(&str, &str)> {
+    let key = match source["source"].as_str() {
+        Some("git" | "url") => "url",
+        Some("github") => "repo",
+        Some("directory" | "file") => "path",
+        _ => return None,
+    };
+    let argument = source[key].as_str().filter(|text| !text.is_empty())?;
+    Some((argument, match key {
+        "url" => site(argument),
+        "repo" => "github.com",
+        _ => "",
+    }))
 }
 
 impl<S: Services> Apply<S> {
@@ -104,19 +128,19 @@ impl<S: Services> Apply<S> {
             .map(|name| format!("marketplace:{name}"))
             .collect();
         let sources: BTreeMap<_, _> = data["sources"].as_object().into_iter().flatten().collect();
-        let mut closed: BTreeMap<String, String> = BTreeMap::new();
+        // A origem de cada loja daqui e por que não abriu.
+        let mut closed: BTreeMap<String, (&str, String)> = BTreeMap::new();
         for (name, source) in sources {
-            if known.get(name).is_some() || kept.contains(&format!("marketplace:{name}")) {
+            if known.get(name).is_some() {
                 continue;
             }
-            let source = export::uncanon(source, &self.context.roots);
-            let key = match source["source"].as_str() {
-                Some("git" | "url") => "url",
-                Some("github") => "repo",
-                Some("directory" | "file") => "path",
-                _ => "",
+            // Só nos ajustes, o programa ainda não a baixou, e nenhum plugin dela se instala: vai a origem daqui, não a que veio.
+            let source = if kept.contains(&format!("marketplace:{name}")) {
+                settings["extraKnownMarketplaces"][name]["source"].clone()
+            } else {
+                export::uncanon(source, &self.context.roots)
             };
-            let Some(argument) = source[key].as_str().filter(|s| !s.is_empty()) else {
+            let Some((argument, site)) = address(&source) else {
                 self.warn(
                     item,
                     "config_sync_marketplace_unknown",
@@ -137,11 +161,11 @@ impl<S: Services> Apply<S> {
             .await;
             if ok {
                 self.changed(item, format!("marketplace:{name}"));
-            } else if login_missing(&detail) {
-                let site = if key == "repo" { "github.com" } else { site(argument) }.to_owned();
-                self.warn(item, LOGIN_MISSING, json!({"marketplace":name,"site":site}));
-                self.fail_plugin(&mut failed, format!("marketplace:{name}"), LOGIN_MISSING, Some(site.clone()));
-                closed.insert(name.clone(), site);
+            } else if let Some(code) = closed_door(&detail) {
+                let site = site.to_owned();
+                self.warn(item, code, json!({"marketplace":name,"site":site}));
+                self.fail_plugin(&mut failed, format!("marketplace:{name}"), code, Some(site.clone()));
+                closed.insert(name.clone(), (code, site));
             } else {
                 let detail = self.reason(&detail);
                 self.warn(
@@ -174,15 +198,21 @@ impl<S: Services> Apply<S> {
             if ok {
                 self.changed(item, format!("plugin:{plugin}"));
             } else {
+                let shop = plugin.rsplit_once('@').map_or("", |(_, shop)| shop);
+                // O repositório do plugin também pode pedir login; o site dele é o da loja, quando ela tem um.
+                let own = closed_door(&detail).and_then(|code| {
+                    let origin = [&known[shop]["source"], &data["sources"][shop]].into_iter().find(|source| source.is_object())?;
+                    Some((code, address(origin)?.1.to_owned())).filter(|(_, site)| !site.is_empty())
+                });
                 let detail = self.reason(&detail);
                 self.warn(
                     item,
                     "config_sync_plugin_failed",
                     json!({"plugin":plugin,"detail":detail.as_deref().unwrap_or("")}),
                 );
-                // A resposta seria só que a loja não existe aqui.
-                let (code, detail) = match plugin.rsplit_once('@').and_then(|(_, shop)| closed.get(shop)) {
-                    Some(site) => (LOGIN_MISSING, Some(site.clone())),
+                // Com a loja fechada, a resposta seria só que ela não existe aqui.
+                let (code, detail) = match closed.get(shop).cloned().or(own) {
+                    Some((code, site)) => (code, Some(site)),
                     None => ("config_sync_plugin_failed", detail),
                 };
                 self.fail_plugin(&mut failed, format!("plugin:{plugin}"), code, detail);
@@ -308,12 +338,20 @@ fn texts(value: &Value, found: &mut Vec<String>) {
 
 #[cfg(test)]
 mod tests {
-    use super::site;
+    use super::{KEY_MISSING, LOGIN_MISSING, closed_door, site};
 
     #[test]
     fn the_site_never_carries_the_user_the_password_or_the_path() {
-        for address in ["https://dona:senha@git.example:8443/loja.git", "ssh://git@git.example:22/loja.git", "git@git.example:grupo/loja.git", "https://git.example/loja"] {
+        for address in ["ssh://git@git.example:22/loja.git", "git@git.example:grupo/loja.git", &format!("https://{}:{}@git.example/loja", "dona", "senha")] {
             assert_eq!(site(address), "git.example", "{address}");
         }
+        assert_eq!(site(&format!("https://{}:{}@git.example:8443/loja.git", "dona", "senha")), "git.example:8443");
+    }
+
+    #[test]
+    fn a_missing_key_is_not_a_missing_login() {
+        assert_eq!(closed_door("git@git.example: Permission denied (publickey)."), Some(KEY_MISSING));
+        assert_eq!(closed_door("HTTPS authentication failed for git.example"), Some(LOGIN_MISSING));
+        assert_eq!(closed_door("repository not found"), None);
     }
 }
