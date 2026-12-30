@@ -1576,7 +1576,8 @@ comando configurado, a leitura usa o motor local automaticamente.
 
 O app de desktop nativo mostra e comanda o que toca no computador onde roda o servidor do Hangar,
 pelo controle de mídia do sistema (MPRIS no Linux, SMTC no Windows). Vale para qualquer app que
-apareça ali (Spotify, VLC, o navegador), sem login nem configuração.
+apareça ali (Spotify, VLC, o navegador), sem login. Vem desligado: ligue em **Configurações → Aparência →
+Player do PC**, escolhendo Cartão ou Faixa.
 
 - **Onde fica:** um cartão no rodapé da barra lateral, com capa, título, artista, posição, anterior,
   tocar ou pausar, próxima e volume. Com a barra recolhida ou no layout de abas, o botão de nota
@@ -1585,10 +1586,10 @@ apareça ali (Spotify, VLC, o navegador), sem login nem configuração.
   app e o título da faixa. A escolha vale até outro app começar a tocar.
 - **Agentes e voz:** os agentes e a voz ao vivo comandam pela ferramenta `music` do MCP do Hangar
   ("pausa a música", "pula essa").
-- **Encolher ou esconder:** a seta do cartão o encolhe para uma faixa (capa, nome, tocar ou pausar e
-  próxima), e a seta da faixa abre o cartão de novo. O **X** esconde o player. As três formas (Cartão, Faixa
-  e Escondido) ficam em **Configurações → Aparência → Player do PC**. Escondido só sai da tela: agentes e
-  voz continuam comandando.
+- **Encolher ou desligar:** a seta do cartão o encolhe para uma faixa (capa, nome, tocar ou pausar e
+  próxima), e a seta da faixa abre o cartão de novo. O **X** desliga o player. As três opções (Cartão, Faixa
+  e Desligado) ficam em **Configurações → Aparência → Player do PC**. Desligado, o servidor para de acompanhar o
+  que toca; agentes e voz ainda comandam, com uma leitura só na hora do pedido.
 
 **Limites:**
 

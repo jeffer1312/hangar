@@ -1792,7 +1792,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   isso não há busca, fila nem playlists. O crate `hangar-music` lê e comanda; o `hangar-server` monta
   `/api/music/*` só para o dono, publica o evento `music` na lista do dono e expõe a ferramenta `music`
   do MCP. Seek e volume seguem o `can` de cada player; o SMTC não tem volume por app; o macOS não tem
-  leitor. Motivo em [plataforma.md](#player-do-pc-pelo-controle-de-mídia-do-sistema-16122026).
+  leitor. O player vem desligado no app, e desligado o servidor não lê a música. Motivo em
+  [plataforma.md](#player-do-pc-pelo-controle-de-mídia-do-sistema-16122026).
 
 - **Integração mora numa máquina do dono; as outras usam por repasse ou por cópia com o mesmo login.**
   O repasse vem ligado para toda máquina do `peers.json` e se desliga por integração e por máquina; o
@@ -3150,8 +3151,12 @@ silêncio, por isso o seek lê o `trackid` na hora do comando. O `zbus` não põ
 pedido leva o prazo do relógio do serviço.
 
 **Quem recebe e onde se escolhe (28/12/2026).** O evento `music` só sai para a lista do dono que o pediu com
-`music=1`; celular e lista de outra máquina não o recebem. Cartão, faixa ou escondido é preferência do app
-(`music_player` na Aparência), não do servidor: escondido só sai da tela, e agentes e voz seguem comandando.
+`music=1`; celular e lista de outra máquina não o recebem. Cartão, faixa ou desligado é preferência do app
+(`music_player` na Aparência), não do servidor.
+
+**Desligado por padrão (30/12/2026).** Pedido do dono: quem atualiza não ganha o player sem escolher. Desligado, a
+lista não leva `music=1` e o servidor não lê nada; ligar ou desligar reconecta a lista desta máquina na hora. Agentes
+e voz seguem comandando, com a leitura feita no próprio pedido.
 
 **Não conferido:** o Windows numa máquina real (SMTC, AUMID de cada app, várias sessões com o mesmo AUMID).
 

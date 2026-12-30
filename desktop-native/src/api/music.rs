@@ -1,7 +1,17 @@
 //! Player do PC desta máquina (`/api/music/*`, crate `hangar-music` do servidor). O nativo não depende do crate: os
 //! tipos daqui espelham só o JSON das rotas e do evento `music`.
+use std::sync::LazyLock;
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 use super::{Api, Failure, parse};
+
+/// O player ligado na Aparência: só com ele a lista desta máquina pede a música, e o servidor a lê.
+static WANTED: LazyLock<watch::Sender<bool>> = LazyLock::new(|| watch::Sender::new(false));
+
+pub(crate) fn want(on: bool) { WANTED.send_if_modified(|was| std::mem::replace(was, on) != on); }
+
+/// Muda quando o player é ligado ou desligado: a lista desta máquina reconecta para pedir ou largar a música.
+pub(super) fn wanted() -> watch::Receiver<bool> { WANTED.subscribe() }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]

@@ -1533,8 +1533,8 @@ impl Api {
         Ok(body)
     }
 
-    /// O stream da conversa `name` ou, sem ela, o da lista.
-    fn stream_url(&self, name: Option<&str>, cursor: &str) -> Url {
+    /// O stream da conversa `name` ou, sem ela, o da lista. `music`: o player do PC está ligado.
+    fn stream_url(&self, name: Option<&str>, cursor: &str, music: bool) -> Url {
         let mut url = self.endpoint(name, Some("events"));
         // O app junta a diferença da vista dos mods (`plugin_ui::apply_delta`), reconhece `caught_up`
         // (`settled=1`) e, sem cursor prévio, pede backfill curto (`backfill=16`) pois já lê `/history` em paralelo.
@@ -1545,7 +1545,7 @@ impl Api {
             if cursor.is_empty() {
                 pairs.append_pair("backfill", "16");
             }
-        } else if self.is_loopback() {
+        } else if music && self.is_loopback() {
             // A música toca no computador do app: só a lista desta máquina liga o player no servidor.
             url.query_pairs_mut().append_pair("music", "1");
         }
@@ -1553,7 +1553,7 @@ impl Api {
     }
 
     async fn stream(&self, name: Option<&str>, cursor: &str) -> Result<Response, Failure> {
-        let url = self.stream_url(name, cursor);
+        let url = self.stream_url(name, cursor, *music::wanted().borrow());
         let route = self.endpoint(name, Some("events"));
         let mut req = self.client.get(url).header(header::ACCEPT, "text/event-stream");
         if !cursor.is_empty() { req = req.header("Last-Event-ID", cursor); }

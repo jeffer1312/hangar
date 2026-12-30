@@ -12537,6 +12537,13 @@ impl Hangar {
         if note.anchor == crate::tour::anchors::SLACK_APP || note.anchor == crate::tour::anchors::GOOGLE_APP {
             self.open_settings(settings::Page::Integrations, window, cx);
         }
+        // O player vem desligado, e sem ele não há cartão para apontar: abre onde ele se liga.
+        if note.anchor == crate::tour::anchors::MUSIC && appearance::get().music_player == appearance::MusicPlayer::Hidden {
+            self.open_settings(settings::Page::Appearance, window, cx);
+            self.jump_to("settings_music_player");
+            cx.notify();
+            return;
+        }
         if note.anchor == crate::tour::anchors::COSTS_WEEK || note.anchor == crate::tour::anchors::COSTS_WEEK_RENEWAL { self.open_costs(window, cx); }
         if note.anchor == crate::tour::anchors::COSTS_LIMIT_COMPARE { self.open_costs(window, cx); }
         // O cartão abre de todo jeito; com uma conta só de cada agente não há ordem para apontar.

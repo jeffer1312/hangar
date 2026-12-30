@@ -103,7 +103,7 @@ impl Music {
         state.active.as_ref().and_then(|active| state.players.iter().find(|p| &p.id == active)).or_else(|| state.players.first())
     }
 
-    /// O player à vista: nenhum com o player escondido na Aparência, que não para de receber o estado.
+    /// O player à vista: nenhum com o player desligado na Aparência.
     fn shown(&self, look: MusicPlayer) -> Option<&Player> { self.current().filter(|_| look != MusicPlayer::Hidden) }
 
     /// O seletor só existe com mais de um player.
@@ -269,6 +269,8 @@ impl RenderOnce for Walking {
 impl Hangar {
     /// Quadro `music` da lista da máquina `server` (a ativa ou outra); devolve se o cartão mudou.
     pub(super) fn receive_music(&mut self, server: &str, here: bool, data: &Value, cx: &mut Context<Self>) -> bool {
+        // Desligado agora há pouco: um quadro ainda pode chegar antes de a lista reconectar.
+        if appearance::get().music_player == MusicPlayer::Hidden { return false; }
         let changed = self.music.receive(server, here, data);
         if changed { self.music_changed(cx); }
         changed
@@ -300,6 +302,8 @@ impl Hangar {
 
     /// O estado do player ou a escolha da Aparência mudou.
     pub(super) fn music_changed(&mut self, cx: &mut Context<Self>) {
+        // Desligado, a leitura para: o estado guardado voltaria velho ao ligar de novo.
+        if appearance::get().music_player == MusicPlayer::Hidden && let Some(source) = self.music.source.clone() { self.music.clear(&source); }
         // Quem chama só redesenha a barra lateral, e o popover que fecha aqui mora na raiz.
         if self.music.open && self.music_shown().is_none() { self.music.open = false; self.notify_areas(panes::AreaSet::NAV, cx); }
         self.want_music_art(cx);
@@ -440,13 +444,13 @@ impl Hangar {
         self.music_command(action, command, window, cx);
     }
 
-    /// Cartão, faixa ou nada, pelos botões do próprio player; escondido, o aviso diz onde ele volta.
+    /// Cartão, faixa ou nada, pelos botões do próprio player; desligado, o aviso diz onde ele volta.
     fn set_music_player(&mut self, look: MusicPlayer, window: &mut Window, cx: &mut Context<Self>) {
         self.apply_appearance(appearance::Appearance { music_player: look, ..appearance::get() }, true, cx);
         if look == MusicPlayer::Hidden { window.push_notification(Notification::info(tr("music_hidden_notice")), cx); }
     }
 
-    /// O cartão do player; `None` sem player ou com ele escondido. `popover`: o do trilho e das abas, sem borda própria e
+    /// O cartão do player; `None` sem player ou com ele desligado. `popover`: o do trilho e das abas, sem borda própria e
     /// sempre inteiro.
     pub(super) fn render_music_card(&self, popover: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let state = self.music.state.as_ref()?;
@@ -462,7 +466,7 @@ impl Hangar {
         Some(card_view(view, &Live { hangar: self, popover, cx }))
     }
 
-    /// O botão do player no trilho e na faixa de abas; some sem player ou com ele escondido.
+    /// O botão do player no trilho e na faixa de abas; some sem player ou com ele desligado.
     pub(super) fn render_music_button(&self, rail: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let current = self.music_shown()?;
         let playing = current.playback == Playback::Playing;
@@ -515,7 +519,7 @@ pub(crate) trait CardWire {
     fn button(&self, button: Button, action: Action) -> Button;
     /// A barra de posição ou de volume; `enabled`: o app aceita mudar.
     fn bar(&self, el: Stateful<Div>, bar: Bar, enabled: bool) -> Stateful<Div>;
-    /// Encolher para a faixa, abrir o cartão ou esconder o player.
+    /// Encolher para a faixa, abrir o cartão ou desligar o player.
     fn look(&self, button: Button, look: MusicPlayer) -> Button;
     /// A posição andando sozinha; `None` a deixa parada na do desenho.
     fn walking(&self, _: SharedString, _: Walk) -> Option<AnyElement> { None }
@@ -770,7 +774,7 @@ mod tests {
     }
 
     #[test]
-    fn music_hidden_in_the_appearance_shows_nothing_and_comes_back_with_the_last_state() {
+    fn music_off_in_the_appearance_shows_nothing() {
         let mut music = Music::default();
         music.receive("pc", true, &state(1_000, Some("vlc"), vec![player("vlc", "VLC", "playing", Some("Faixa"))]));
         assert!(music.shown(MusicPlayer::Hidden).is_none());

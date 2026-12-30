@@ -139,9 +139,10 @@ fn same_credential_needs_address_and_token() {
 fn music_rides_only_on_the_list_stream_of_this_machine() {
     let here = Api::new("http://127.0.0.1:18771", "fixture-a").unwrap();
     let there = Api::new("http://10.9.8.7:18771", "fixture-a").unwrap();
-    assert_eq!(here.stream_url(None, "").query(), Some("music=1"));
-    assert_eq!(there.stream_url(None, "").query(), None);
-    assert!(!here.stream_url(Some("s"), "").query().unwrap_or_default().contains("music"), "o stream da conversa não liga o player");
+    assert_eq!(here.stream_url(None, "", true).query(), Some("music=1"));
+    assert_eq!(here.stream_url(None, "", false).query(), None, "player desligado não liga a leitura no servidor");
+    assert_eq!(there.stream_url(None, "", true).query(), None);
+    assert!(!here.stream_url(Some("s"), "", true).query().unwrap_or_default().contains("music"), "o stream da conversa não liga o player");
 }
 
 #[test]

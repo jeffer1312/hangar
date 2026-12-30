@@ -88,6 +88,7 @@ pub async fn run_from(api: Api, name: Option<String>, initial_cursor: Option<Str
     loop {
         // Assinado antes da decisão: a credencial que chegar durante ela também reconecta.
         let mut rerouted = super::route::rerouted(&api);
+        let mut music = super::music::wanted();
         super::route::ensure(&api).await;
         let connected_at = tokio::time::Instant::now();
         // Por que o fluxo já aberto caiu, para o `sse.caiu`; a abertura que falha `Api::stream` já levou.
@@ -208,6 +209,12 @@ pub async fn run_from(api: Api, name: Option<String>, initial_cursor: Option<Str
             outcome = session => outcome,
             // Rota decidida de novo (credencial do Connect nova): reconecta já, sem passar por fora do ar.
             Ok(()) = rerouted.changed() => {
+                if let Some((applied, reset, next)) = unconfirmed.take() && applied.await.unwrap_or(false) { advance(&mut cursor, reset, next); }
+                attempt = 0;
+                continue;
+            }
+            // Player do PC ligado ou desligado: a mesma reconexão, com ou sem o pedido da música.
+            Ok(()) = music.changed(), if name.is_none() && api.is_loopback() => {
                 if let Some((applied, reset, next)) = unconfirmed.take() && applied.await.unwrap_or(false) { advance(&mut cursor, reset, next); }
                 attempt = 0;
                 continue;
