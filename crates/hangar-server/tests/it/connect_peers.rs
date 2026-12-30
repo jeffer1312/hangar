@@ -18,6 +18,7 @@ use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
 use hangar_server::accounts::{AccountService, environment::AccountEnvironment};
 use hangar_server::connect::devices::{Status, Store};
+use hangar_server::connect::peers;
 use hangar_server::connect::state::{self, Linked};
 use hangar_server::connect::supervisor::Supervisor;
 use hangar_server::groups::outbox::{Outbox, OutboxItem, OutboxSend};
@@ -813,14 +814,15 @@ async fn removing_a_peer_still_deletes_when_the_other_machine_is_away() {
     assert!(w.b.store.verify(token.as_bytes()).is_some());
 }
 
-/// Com a marca `connect`, o `token` salvo é um aparelho de lá: a revogação nem é tentada. A senha no
+/// Com a marca `connect`, o `token` salvo é um aparelho de lá: a revogação não sai por ele. A senha no
 /// lugar dele aqui só mostra que nenhuma chamada saiu.
 #[tokio::test]
-async fn removing_a_connect_marked_peer_does_not_try_to_revoke() {
+async fn removing_a_connect_marked_peer_never_revokes_with_the_saved_token() {
     let w = world().await;
     let (device, token) = w.b.store.enroll("pc-a").unwrap();
     let mut peers = with_route(&format!("http://{}", w.b.main), OWNER, &device);
     peers["pc-b"]["connect"] = json!(true);
+    peers["pc-b"]["connect_url"] = json!(format!("http://127.0.0.1:{}", free_port()));
     write_peers(&w.a, &peers);
     assert_eq!(delete_peer(&w.a).await, 200);
     // A revogação roda depois da resposta: o prazo deixa ela chegar, se fosse sair.
@@ -898,6 +900,44 @@ async fn a_saved_machine_gains_the_connect_route_by_itself() {
     assert_eq!((entry["connect_token"].as_str(), entry["connect_device"].as_str()), (Some("aparelho-de-b"), Some("0a1b2c3d4e5f")));
     let enrolls: Vec<Value> = seen.lock().unwrap().iter().filter(|(kind, _)| kind == "enroll").map(|(_, body)| body.clone()).collect();
     assert_eq!(enrolls, vec![json!({"device_name": "máquina pc-a"})], "uma credencial só, com o nome desta máquina");
+}
+
+#[tokio::test]
+async fn a_machine_saved_on_an_unreachable_address_gains_the_route_through_the_account() {
+    for written_by_a_device in [true, false] {
+        let w = world().await;
+        w.account.preapproved.store(true, Ordering::Relaxed);
+        write_peers(&w.b, &json!({"pc-a": {"base_url": "http://10.0.0.9:8765", "token": "senha-de-a"}}));
+        let address = format!("http://127.0.0.1:{}", free_port());
+        write_peers(&w.a, &json!({"pc-b": {"base_url": address, "token": "senha-de-b", "connect": written_by_a_device}}));
+        let listed = client().get(format!("http://{}/api/connect/machines", w.a.main)).bearer_auth(OWNER).send().await.unwrap();
+        assert_eq!(listed.status(), 200);
+        wait_for("o caminho do Connect não chegou", || !peers_of(&w.a)["pc-b"]["connect_url"].is_null()).await;
+        let entry = peers_of(&w.a)["pc-b"].clone();
+        assert_eq!((entry["base_url"].as_str(), entry["token"].as_str()), (Some(address.as_str()), Some("senha-de-b")), "o endereço salvo fica");
+        assert_eq!(entry["connect_url"], format!("https://{}", host_of("pc-b")).as_str());
+        assert!(w.b.store.verify(entry["connect_token"].as_str().unwrap().as_bytes()).is_some());
+        assert_eq!(peers_of(&w.b)["pc-a"]["base_url"], "http://10.0.0.9:8765", "nada muda do outro lado");
+    }
+}
+
+/// Ninguém pediu o caminho: sem a liberação da conta, com outra máquina no nome ou sem esta na lista de lá, não sobra nada.
+#[tokio::test]
+async fn the_account_route_needs_the_release_and_a_machine_that_still_keeps_this_one() {
+    let w = world().await;
+    let linked = linked_as("pc-a", w.service);
+    let machine = peers::account_machines(&linked).await.unwrap().into_iter().find(|machine| machine.machine_id == "pc-b").unwrap();
+    for (preapproved, peer, back, code) in [
+        (false, "pc-b", json!({"pc-a": {"base_url": "http://10.0.0.9:8765", "token": "senha-de-a"}}), "connect_peer_pending"),
+        (true, "outra", json!({"pc-a": {"base_url": "http://10.0.0.9:8765", "token": "senha-de-a"}}), "connect_peer_unknown"),
+        (true, "pc-b", json!({}), "connect_peer_unknown"),
+    ] {
+        w.account.preapproved.store(preapproved, Ordering::Relaxed);
+        write_peers(&w.b, &back);
+        let refused = peers::account_route(&linked, &machine, peer, "pc-a").await.err().expect("o caminho não podia sair");
+        assert_eq!(refused.code, code);
+        assert!(w.b.store.list().is_empty(), "nem cartão nem credencial em B");
+    }
 }
 
 /// A outra máquina diz estar num host que não é desta conta: nada é emitido nem gravado.

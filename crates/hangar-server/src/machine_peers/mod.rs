@@ -418,8 +418,8 @@ async fn handle_inner(
         Ok(mut value) => {
             use crate::orchestration::codec;
             if device_caller && path=="/api/peers/app-list" {store::mask_app_tokens(&mut value);}
-            // Gravada pelo dono (ou anunciada por outra máquina com a senha): pode ganhar o Connect.
-            if method==Method::POST && path=="/api/peers" && !device_caller {connect_route::spawn(&st, None);}
+            // Máquina gravada: pode ganhar o Connect.
+            if method==Method::POST && path=="/api/peers" {connect_route::spawn(&st, None);}
             if method==Method::GET && path=="/api/peers" {with_routes(&st.peers,&mut value);}
             if codec::contains_surrogate(&value){codec::discard(value);crate::http_cors::internal_error()}
             else{codec::response(StatusCode::OK,codec::normalize_response(value))}
