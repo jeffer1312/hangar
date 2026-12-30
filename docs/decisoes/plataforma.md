@@ -1782,10 +1782,19 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   ainda esperam o pai parar. Sem recomendada, a
   sessão recebe "decida você", no máximo 5 vezes por noite. O pedido declarado pelo `notify_owner` segue a mesma regra
   e se encerra com a resposta; responder a um formulário não o encerra, e o que sobrar aberto vai ao relatório. Senha, token e pedido de permissão nunca são respondidos.
+- **A resposta do modo fala em nome do dono, que a deu ao ligar** (`hangar_night::answer`, `follow`): a sessão faz agora e não
+  pergunta de novo. A exceção vai no mesmo texto (merge sem a chave, apagar, reiniciar, produção, mensagem, escopo, tela nova): isso ela
+  não faz e termina na linha `Ficou para o dono: <números> — <o quê>`, que o servidor lê (`left`) e leva a "Esperando você", fora das
+  escolhas feitas. Pergunta repetida com a mesma opção não é respondida outra vez, e a em letras de mais de 24 h antes da noite fica como está.
+  `is_answer` reconhece também a marca antiga. [Motivo](#a-resposta-do-modo-noite-vale-como-do-dono-30122026).
+- **Sessão parada sem dizer que terminou é cobrada** (`asks::nudge`): 2 minutos depois de ligar, se já estava parada e foi usada nas
+  últimas 24 h, ou 15 minutos depois de parar durante a noite. Uma por minuto na máquina, até 3 por sessão e nunca duas vezes na mesma
+  resposta. A linha `Ficou para o dono`, mesmo com "nada", encerra. Filha, papel de orquestração, agendada, oculta, em loop, sem cota e quem espera um comando em segundo
+  plano ou uma filha trabalhando ficam de fora.
 - **O que espera o dono é barrado no servidor e no hook, não só pedido em texto:** merge sem a chave da sessão, EAS,
   apagar o que o git da própria branch não devolve, push forçado, reiniciar ou atualizar, abrir janela, escrever em
-  nome dele, cofre e mudar o próprio modo. A guarda é barreira contra descuido, não contra comando escondido em script.
-  Produção, mudança de escopo e tela sem mock aprovado ficam só no texto da regra. Convidado e conversa da
+  nome dele, cofre e mudar o próprio modo. O navegador da sessão é livre: ele fica dentro do app. A guarda é barreira contra descuido, não contra comando escondido em script.
+  Produção, mudança de escopo e tela nova ou redesenho sem mock aprovado ficam só no texto da regra. Convidado e conversa da
   bancada nunca entram no modo.
 - **Falha da noite aparece, nunca vira silêncio.** Relatório que não fecha chega ao app (`closing_failed`), e Desligar
   encerra a noite guardando o diário como `<id>.unreported.jsonl`. PR que não deu para consultar sai como não conferido,
@@ -2458,10 +2467,9 @@ rotina com opção recomendada, ou descobria que uma delas tinha feito algo que 
   ignora a resposta do modo: contada como do dono, ela impediria o resultado de voltar ao pai. O modo não responde essas letras enquanto o pai trabalha ou tem recado na fila, que ele ainda vai ler (o pai noutra máquina não se vê daqui, e valem só os 15 minutos), nem
   segue pergunta de filha feita mais de uma hora antes da noite. Fica de fora a filha que acorda sozinha antes dos 15
   minutos e troca a pergunta por um "sigo esperando": as opções saem da última resposta.
-- **A resposta do modo diz que não é do dono:** ela sai com a marca `[hangar] Resposta do modo noite` (`hangar_night::answer`). Em
-  24/12/2026 o "1A 2A" do modo chegou igual a uma mensagem do dono, e a sessão o leu como autorização para mesclar três PRs
-  quando a trava acabou. A opção escolhida num formulário não tem onde levar a marca; o aviso do fim do modo diz que ela pode
-  ter vindo dele.
+- **Resposta marcada (a marca de "não é do dono" [saiu em 30/12/2026](#a-resposta-do-modo-noite-vale-como-do-dono-30122026)):** em
+  24/12/2026 o "1A 2A" do modo chegou igual a uma mensagem do dono, e a sessão o leu como autorização para mesclar três PRs quando a trava
+  acabou. A opção escolhida num formulário não tem onde levar a marca; o aviso do fim do modo cobre as duas.
 - **Liberar merge de todas (`merge_all`):** vale também para as ocultas e as que abrirem durante a noite. A escolha de cada
   sessão fica guardada à parte, e desligar a chave a devolve. A máquina que não conhece a chave fica de fora, e a tela diz
   qual: mandar todas pelo nome gravaria isso como a escolha de cada uma, e desligar não revogaria. Um ajuste que não é da
@@ -2493,6 +2501,26 @@ Reconhecer o processo do próprio Hangar pelo PID só existe no Linux. No Window
 só no Git Bash (Claude e Kimi); no PowerShell, no Codex e no `cmd` é `C:\tmp`, e continua barrado. Aviso guardado fica na memória: reiniciar o servidor
 no meio da noite o perde. A dona de uma integração em versão anterior a esta não conhece o modo e executa a escrita pedida
 por sessão de outra máquina. `git switch -c x && git push origin HEAD` saindo da `main` é barrado, porque a branch é lida antes. Falta medir o hook com cada agente em permissão total.
+
+## A resposta do modo noite vale como do dono (30/12/2026)
+
+Na noite de 29/12/2026 as sessões recusaram as 4 respostas em letras que o modo deu no notebook, porque ela dizia "não do dono; não
+libera o que espera por ele", e pararam antes das 2h. Uma perguntou de novo e ouviu o mesmo. O relatório contou as 4 como seguidas.
+
+- **Em nome do dono, por decisão dele:** ligar o modo é mandar seguir a recomendada no que não tem problema. A marca de 24/12/2026
+  existia porque um "1A 2A" solto virou autorização de merge depois das 06:00; agora quem impede isso é a exceção escrita junto da
+  resposta, que continua na conversa quando a trava acaba, e o aviso do fim do modo.
+- **Linha fixa em vez de interpretar a resposta:** em texto livre o servidor não sabe se a sessão fez ou recusou. A linha só tira
+  uma escolha das feitas quando cita a pergunta; sem isso é outro assunto e vira um item próprio.
+- **Pergunta repetida é a que traz a opção com o mesmo texto inteiro** (e a mesma pergunta, quando a opção não tem descrição). Só o rótulo ("Seguir", "Apagar") repete em assuntos
+  diferentes e pararia uma sessão que avança por etapas.
+- **"Tela sem mock" virou "tela nova ou redesenho":** a sessão recusou trocar o texto de um aviso por causa dela.
+- **Cobrança:** o modo só respondia pergunta, então quem parava sem perguntar, ou já estava parado, ficava até de manhã.
+- **Navegador liberado:** contava como abrir janela, e a conferência de telas de uma PM ficou para a manhã. `open` não abre
+  janela: com a sessão à vista no app, só a aba Navegador vem para a frente.
+
+Limites: a sessão que ignora a linha e não pergunta de novo ainda aparece como escolha feita. A escolha num formulário não pede
+a linha. Reiniciar o servidor no meio da noite perde a ligação entre a linha e a pergunta e recomeça a conta das cobranças.
 
 ## Nota repetida e preferência na captura (24/12/2026)
 

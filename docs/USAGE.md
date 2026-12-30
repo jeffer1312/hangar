@@ -1177,9 +1177,10 @@ de voltar (até 12 horas) e use **Ligar**. Dá para desligar antes, a qualquer h
 - **Máquinas:** o modo liga em todas as suas que estiverem ligadas na hora.
 
 Com o modo ligado, a pergunta que tem opção recomendada espera 2 minutos e segue por ela (15 se você escreveu naquela
-sessão durante a noite). Sem recomendada, a sessão decide o que for de rotina e anota o resto. Isto espera por você mesmo
-assim: reiniciar ou atualizar o Hangar, abrir janela, apagar o que não volta, push forçado, build no EAS, mensagem em seu
-nome, produção, senha, mudança de escopo e tela sem mock aprovado. Kimi, Pi e omp podem parar numa pergunta se o terminal
+sessão durante a noite). A resposta vale como sua. Sem recomendada, a sessão decide o que for de rotina e anota o resto. Sessão usada
+nas últimas 24 horas que parou sem dizer que terminou recebe um pedido para continuar o que você já aprovou, até 3 vezes por noite.
+Isto espera por você mesmo assim: reiniciar ou atualizar o Hangar, abrir janela (o navegador do Hangar pode), apagar o que não volta,
+push forçado, build no EAS, mensagem em seu nome, produção, senha, mudança de escopo e tela nova sem mock aprovado. Kimi, Pi e omp podem parar numa pergunta se o terminal
 delas estiver aberto na tela.
 
 Na volta, o relatório **Bom dia** abre uma vez com o que espera por você, as escolhas feitas e o que terminou. O que espera

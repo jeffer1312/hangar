@@ -401,7 +401,6 @@ fn judge(name: &str, args: &[String], segment: &str, whole: &str, cwd: Option<&P
             return (targets.iter().filter_map(|t| t.parse().ok()).any(is_hangar) || !known && cites_server(whole)).then_some(What::Restart);
         }
         "hangar-send" => return hangar_send(args),
-        "hangar-preview" if subcommand(args, &["--sessao", "--aba"]).first() == Some(&"open") => return Some(What::Window),
         "hangar-launcher" | "hangar-launcher-command" if has(args, &["launch", "update", "restart"]) => return Some(What::Restart),
         "curl" | "wget" | "http" | "xh" | "invoke-webrequest" | "invoke-restmethod" | "iwr" | "irm" => {
             if lower.contains("/api/atualizacao/iniciar") || lower.contains("/api/atualizacao/reiniciar") { return Some(What::Restart); }
@@ -906,10 +905,8 @@ mod tests {
     }
 
     #[test]
-    fn opening_the_session_browser_waits_and_using_it_does_not() {
-        assert_eq!(seen("hangar-preview open http://localhost:3000", false), Some(What::Window));
-        assert_eq!(seen("hangar-preview --sessao x open /tmp/a.html", false), Some(What::Window));
-        for text in ["hangar-preview shot", "hangar-preview click @e1", "hangar-preview text open"] { assert_eq!(seen(text, false), None, "{text}"); }
+    fn the_session_browser_is_free() {
+        for text in ["hangar-preview open http://localhost:3000", "hangar-preview --sessao x open /tmp/a.html", "hangar-preview shot", "hangar-preview click @e1"] { assert_eq!(seen(text, false), None, "{text}"); }
     }
 
     #[test]
