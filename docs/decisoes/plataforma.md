@@ -548,7 +548,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   local via VPN é mais lento). No nativo, o que o Connect recusa ou atende só como aparelho (bilhete de
   página, pareamento, peers, Connect) sai pelo endereço salvo que respondeu (`route::owner_route`); com a rota no
   Connect e o salvo ainda não perguntado, ele é perguntado na hora, uma vez por decisão (`route::reach_owner`). Entre servidores a
-  ordem é a mesma, menos o pedido que pode levar senha (`send_secret`), que começa pelo endereço salvo.
+  ordem é a mesma, menos o pedido que pode levar senha (`send_secret`), que começa pelo endereço salvo. O prazo de conexão do
+  `PeerClient` é menor que o de leitura, senão o endereço salvo que não responde nunca passa a vez ao Connect
+  ([motivo](#endereço-salvo-de-outra-rede-passa-a-vez-ao-connect-29122026)).
   No Expo, a procura do Tailscale de máquina sem `remote` espera 30 s, 1, 2, 5, 10 e 30 min a cada "não achei"
   seguido (`discoverRemoteRoute`); `esquecerRota` (queda da conexão, volta ao app) traz a espera de volta a 30 s.
   Prova do Connect sem resposta (rede ou prazo de 4 s) é repetida uma vez, 1 s depois, antes de a decisão
@@ -9763,6 +9765,21 @@ notebook e o celular, sem que ninguém tivesse trocado token.
 - **O celular tirado da conta oferece "Entrar de novo"**, não "Pedir liberação de novo": o código ou o Google provam quem é e o
   liberam na hora. Voltar sozinho deixaria um celular roubado voltar também. O nativo segue com "Pedir liberação de novo": lá a
   conta também é lida pelo Hangar do próprio computador.
+
+## Endereço salvo de outra rede passa a vez ao Connect (29/12/2026)
+
+Um Windows recém-instalado guardou o notebook pelo IP do Wi-Fi da casa (`192.168.15.28`), que ele não alcança. O notebook chegava nele pela
+VPN, mas as configurações da máquina principal não vinham: `main_machine_main_unreachable` em toda partida.
+
+- **A passagem para o Connect não acontecia.** Ela só vale quando a conexão não abriu, para nenhum recado chegar em dobro. O
+  `PeerClient` dava 8 s para conectar e 8 s para ler, e o `PendingRequest` do reqwest conta a leitura desde o começo do pedido e a confere
+  antes da conexão: vencia sempre a leitura, que parece pedido já entregue.
+- **Os testes não viam** porque usavam porta fechada, que recusa na hora. Endereço de outra rede não recusa nem responde.
+- **5 s para conectar, 8 s para ler.** Os 5 s contam também o TLS. A chamada seguinte já começa pelo Connect, por 5 min (`CONNECT_RETRY`).
+- **Quem espera menos de 5 s também ensina o caminho** (`Cut`). A frota, a busca e o aviso de grupo largam o pedido em 3 a 5 s, antes de o
+  Connect ser tentado, e recomeçavam sempre pelo endereço morto. A primeira chamada ainda falha; a seguinte começa pelo outro caminho.
+- **Fora disto:** a tela de Status mede só o endereço salvo e segue mostrando a máquina fora do ar. O aviso de "Connect ligado" e a primeira
+  credencial do Connect saem pelo endereço salvo; quem nunca o alcançou não ganha o caminho sozinho.
 
 ## A chave do servidor é a segunda tentativa (29/12/2026)
 
