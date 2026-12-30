@@ -341,6 +341,18 @@ async fn sweep_leaves_the_funnel_alone_while_an_accept_is_being_checked() {
     assert!(!e.ts.on());
 }
 
+/// Aceite recusado não deixa registro: sem a marca, ninguém desligaria o Funnel que ele abriu.
+#[tokio::test]
+async fn funnel_opened_by_a_refused_accept_is_turned_off_without_any_record() {
+    let e = env();
+    e.ts.set(|s| s.on = true);
+    sync_tunnel(&e.share).await;
+    assert!(e.ts.on());
+    e.share.tunnel.set_borrowed(true);
+    sync_tunnel(&e.share).await;
+    assert!(!e.ts.on() && !e.share.tunnel.borrowed());
+}
+
 #[tokio::test]
 async fn sync_skips_tailscale_once_funnel_is_known_off() {
     let e = env();
