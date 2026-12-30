@@ -357,8 +357,8 @@ pub(super) struct Sidebar {
     pub(super) tab_flip: Rc<RefCell<motion::FlipBook>>,
     /// Início do deslize que acompanha a aba aberta. Outra ordem substitui o anterior.
     pub(super) tab_follow: std::cell::Cell<Option<Instant>>,
-    /// Quanto a faixa recupera quando o contador de uma ponta deixa de ser necessário.
-    pub(super) tab_counters: (Pixels, Pixels),
+    /// A largura que as abas dividem com os botões "+N", medida no último desenho.
+    pub(super) tab_area: f32,
     /// A linha desenhada agora está trocando de seção: o avatar dela fica parado (`nav_avatar`).
     pub(super) still_avatar: std::cell::Cell<bool>,
     /// Estado virtualizado da lista da barra lateral cheia (`gpui::list`) e as chaves do último quadro para `splice`.
@@ -395,7 +395,7 @@ impl Sidebar {
         cx.subscribe(&filter, |this, _, _: &InputEvent, cx| this.notify_areas(panes::AreaSet::NAV, cx)).detach();
         Self { filter, chip: None, collapsed: load_json(collapsed_path()), group_leads: load_json(group_leads_path()), leads_gen: 0, order: super::manual_order::load(), order_gen: 0, machine_order: super::machine_order::load(), machine_order_gen: 0, deleting: HashSet::new(), dismissing: HashSet::new(), revealed: HashMap::new(), editing: None, renaming: HashSet::new(), reopening: HashSet::new(), follow: None, lost: None, moving: HashMap::new(),
             menu: None, menu_seq: 0, rename_seq: 0, chain: None, chain_seq: 0, focus_tab: None, remote_focus: HashMap::new(), collapse_gen: 0, button_menu: None, hover: None, last_sub: Default::default(), press_seq: 0,
-            long_pressed: false, rail_anim: None, resize: None, grouping: Default::default(), flip: Default::default(), tab_flip: Default::default(), tab_follow: Default::default(), tab_counters: Default::default(), still_avatar: Default::default(),
+            long_pressed: false, rail_anim: None, resize: None, grouping: Default::default(), flip: Default::default(), tab_flip: Default::default(), tab_follow: Default::default(), tab_area: 0., still_avatar: Default::default(),
             list: ListState::new(0, ListAlignment::Top, px(160.)), list_keys: RefCell::new(Vec::new()),
             fit_list: ListState::new(0, ListAlignment::Top, px(2400.)), fit_list_keys: RefCell::new(Vec::new()),
             state_since: Default::default(), row_motion: Default::default(), opened_at: Instant::now(), list_key_at: Default::default(),

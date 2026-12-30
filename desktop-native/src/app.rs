@@ -10512,13 +10512,14 @@ impl Hangar {
     fn render_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.schedule_tab_reveal(window, cx);
         let floating = theme::is_floating();
-        // Medidas do quadro anterior: a faixa sabe o que ficou de fora depois de se desenhar.
         let groups = self.tab_groups();
         let page = self.tab_page(groups.len());
+        // O giro além das pontas não se acumula: o próximo, na volta, já anda.
+        self.tabs_scroll.set_offset(point(px(page.offset), self.tabs_scroll.offset().y));
         let (hidden_left, hidden_right) = page.hidden;
         let tabs = self.render_tab_groups(page, &groups, window, cx);
         let empty = tabs.is_empty();
-        let strip = session_tabs::tab_strip(&self.tabs_scroll)
+        let strip = session_tabs::tab_strip(&self.tabs_scroll, page.tail)
             .role(Role::TabList).aria_label(tr("sessions"))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let step = match event.keystroke.key.as_str() { "left" => -1, "right" => 1, _ => return };
@@ -10575,11 +10576,11 @@ impl Hangar {
                 .child(session_tabs::tab_track()
                     .child(self.check_tab_page(page, &groups, cx))
                     // Abas fora da faixa não somem caladas: o canto diz quantas e rola até elas.
-                    .when(hidden_left > 0, |el| el.child(Button::new("tabs-more-left").ghost().small().flex_shrink_0()
+                    .when(hidden_left > 0, |el| el.child(Button::new("tabs-more-left").ghost().small().flex_shrink_0().w(px(session_tabs::counter_width())).px_0()
                         .icon(IconName::ChevronLeft).label(format!("+{hidden_left}")).tooltip(tr("tabs_more_left"))
                         .on_click(cx.listener(|this, _, _, cx| this.scroll_tabs(false, cx)))))
                     .child(strip)
-                    .when(hidden_right > 0, |el| el.child(Button::new("tabs-more-right").ghost().small().flex_shrink_0()
+                    .when(hidden_right > 0, |el| el.child(Button::new("tabs-more-right").ghost().small().flex_shrink_0().w(px(session_tabs::counter_width())).px_0()
                         .label(format!("+{hidden_right}")).icon(IconName::ChevronRight).tooltip(tr("tabs_more_right"))
                         .on_click(cx.listener(|this, _, _, cx| this.scroll_tabs(true, cx))))))
                 .child(self.row_editor_button("tabs-row-layout", cx))
