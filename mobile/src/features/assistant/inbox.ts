@@ -87,7 +87,7 @@ export const replyItem = (server: Server, pending: AssistantPending, cardId: str
   },
 });
 /** A cobrança com o texto da tela; `text` nulo: o cartão não tem campo editável e sai como está. */
-export const chargeItem = (server: Server, pending: AssistantPending, card: Extract<AssistantCard, { type: 'action' }>, text: string | null): InboxItem => {
+const chargeItem = (server: Server, pending: AssistantPending, card: Extract<AssistantCard, { type: 'action' }>, text: string | null): InboxItem => {
   const changed = text !== null && text !== assistantDraftText(card)?.trim();
   const send = replyItem(server, pending, card.id, changed ? text : undefined);
   return {
@@ -99,6 +99,17 @@ export const chargeItem = (server: Server, pending: AssistantPending, card: Extr
     },
   };
 };
+/** Envia a cobrança com o texto do campo. Se a mensagem trocou enquanto o dono escrevia, avisa na linha e só o toque seguinte envia a nova. */
+export function sendCharge(server: Server, pending: AssistantPending, card: Extract<AssistantCard, { type: 'action' }>): void {
+  const written = useInbox.getState().written[writtenKey(server.id, pending.id)];
+  if (!free(server.id, pending.id)) return;
+  if (written && written.reply !== card.id) {
+    writeAnswer(server.id, pending.id, null);
+    fail(server.id, pending, m.assistant_owed_moved());
+    return;
+  }
+  queueInbox(server.id, 'messages', [chargeItem(server, pending, card, written?.text.trim() ?? assistantDraftText(card)?.trim() ?? null)]);
+}
 export const clearItem = (server: Server, pending: AssistantPending): InboxItem => ({
   pending,
   run: async () => {

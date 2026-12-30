@@ -403,7 +403,11 @@ impl Hangar {
     /// Cobrar: abre ou fecha a linha, com a mensagem pronta no campo. O texto mudado fica guardado ao fechar.
     fn toggle_charge(&mut self, pending: &str, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
-        if self.assistant.inbox.expanded.remove(pending) { return; }
+        if self.assistant.inbox.expanded.contains(pending) {
+            // Aberta antes de a cobrança chegar: o clique traz o campo em vez de fechar.
+            if self.assistant.inbox.charges.contains_key(pending) || !self.fill_charge(pending, window, cx) { self.assistant.inbox.expanded.remove(pending); }
+            return;
+        }
         self.assistant.inbox.expanded.insert(pending.to_owned());
         self.fill_charge(pending, window, cx);
     }
@@ -422,9 +426,10 @@ impl Hangar {
     }
 
     fn send_charge(&mut self, pending: String, card: String, window: &mut Window, cx: &mut Context<Self>) {
-        // A mensagem trocou depois que ele a leu: mostra a nova, e o próximo clique a envia.
-        if self.fill_charge(&pending, window, cx) {
-            self.assistant.card_errors.insert(error_key(&pending), tr("assistant_owed_moved"));
+        // A mensagem trocou depois que ele a leu: mostra a nova, e o próximo clique a envia. Sem campo, ele leu a prévia de agora.
+        let read = self.assistant.inbox.charges.contains_key(&pending);
+        if self.fill_charge(&pending, window, cx) && read {
+            self.assistant.card_errors.insert(error_key(&pending), tr_shared("assistant_owed_moved", &[]));
             return cx.notify();
         }
         let text = self.assistant.inbox.charges.get(&pending).map(|c| (c.input.read(cx).value().trim().to_owned(), c.text.trim()));

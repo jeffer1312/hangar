@@ -258,7 +258,7 @@ impl Store {
                 if next.owed.is_some() && next.reply_card != old.reply_card
                     && let Some(card) = &old.reply_card
                 {
-                    drop_charge(tx, card, now)?;
+                    drop_charge(tx, card, &old.id, now)?;
                 }
                 next.updated_at = stamp(now);
                 write(tx, &next)?;
@@ -687,14 +687,20 @@ fn wait_delivery(pending: &mut Pending, now: DateTime<Utc>) {
     pending.updated_at = stamp(now);
 }
 
-/// A cobrança que a pendência deixou de citar: aberta, apareceria solta, pronta para sair fora de hora.
-fn drop_charge(tx: &Transaction<'_>, card: &str, now: DateTime<Utc>) -> Result<(), Error> {
+/// A cobrança que a pendência `from` deixou de citar: aberta, ou ignorada ainda com Desfazer, apareceria solta, pronta para
+/// sair fora de hora. A que cobra também outra entrega em aberto fica.
+fn drop_charge(tx: &Transaction<'_>, card: &str, from: &str, now: DateTime<Utc>) -> Result<(), Error> {
+    if by_card(tx, card)?.iter().any(|p| p.id != from && !matches!(p.state, PendingState::Resolved | PendingState::Dismissed)) {
+        return Ok(());
+    }
     let mut message = card_message(tx, card)?;
-    let Some(card) = message.card.as_mut().filter(|card| card.state == CardState::Open) else { return Ok(()) };
+    let usable = |card: &&mut Card| card.state == CardState::Open || (card.state == CardState::Hidden && card.dismissal.is_some());
+    let Some(card) = message.card.as_mut().filter(usable) else { return Ok(()) };
+    let was_open = card.state == CardState::Open;
     mark_superseded(card, "direct");
     let saved = card.clone();
     write_message(tx, &message)?;
-    notify_card_changed(tx, &saved, now)
+    if was_open { notify_card_changed(tx, &saved, now) } else { Ok(()) }
 }
 
 /// O Desfazer do "Já resolvi" e do Ignorar da cobrança: a pendência que este cartão tirou volta como estava (adiada volta

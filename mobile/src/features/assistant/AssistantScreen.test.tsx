@@ -1461,6 +1461,23 @@ it('a cobrança recusada continua no campo com o texto escrito; sem mudança, sa
   await until(() => expect(cardPosts()).toEqual([['approve', { text: 'Ana, conseguiu ver?' }], ['approve', null]]));
 });
 
+it('a cobrança que trocou enquanto o dono escrevia não sai no primeiro toque', async () => {
+  routes['POST /api/assistant/cards/k3/approve'] = () => { waiting = []; return json({ ...reply, state: 'sent' }); };
+  useInbox.setState({ written: { 'casa:e1': { text: 'texto para a anterior', reply: 'k-antigo' } } });
+  await openInbox([owing('e1')], [reply]);
+  await tap(toggle(m.assistant_inbox_owed_one()));
+  await tap(inSheet(`${m.assistant_owed_charge()} Entrega e1`));
+  expect(chargeField()!.value).toBe('Opa Ana');
+  vi.useFakeTimers();
+  await tap(inSheet(`${m.assistant_inbox_send_one()} Entrega e1`));
+  await pass(5000);
+  expect(host.querySelector('section [role="alert"]')?.textContent).toContain(m.assistant_owed_moved());
+  expect(cardPosts()).toEqual([]);
+  await tap(inSheet(`${m.assistant_inbox_send_one()} Entrega e1`));
+  await pass(5000);
+  await until(() => expect(cardPosts()).toEqual([['approve', null]]));
+});
+
 it('"Já veio" resolve a entrega, com Desfazer', async () => {
   routes['POST /api/assistant/pendings/e1/resolve'] = closes('e1');
   await openInbox([owing('e1')], [reply]);

@@ -683,6 +683,16 @@ fn owed_unsent_charge_dies_with_the_old_day_and_waits_when_ignored() {
     store.track_pending(owed("owed:a", "2026-12-18T11:00:00Z", Some("2026-12-22")), now).unwrap();
     assert_eq!(store.card(&old).unwrap().state, CardState::Hidden, "a cobrança do prazo anterior não fica solta para enviar");
 
+    let (_, both) = charge("owed:c");
+    store.track_pending(Track { reply_card: Some(both.clone()), ..owed("owed:d", "2026-12-16T14:00:00Z", Some("2026-12-17")) }, now).unwrap();
+    store.track_pending(owed("owed:c", "2026-12-18T11:00:00Z", Some("2026-12-22")), now).unwrap();
+    assert_eq!(store.card(&both).unwrap().state, CardState::Open, "ainda cobra a outra entrega");
+
+    let (_, undone) = charge("owed:e");
+    store.dismiss_card(&undone, DismissReason::Later, Some("d0"), now).unwrap();
+    store.track_pending(owed("owed:e", "2026-12-18T11:00:00Z", Some("2026-12-22")), now).unwrap();
+    assert!(store.restore_card(&undone, "d0", now).is_err(), "o Desfazer não traz de volta a cobrança do prazo anterior");
+
     let (id, card) = charge("owed:b");
     store.dismiss_card(&card, DismissReason::Later, Some("d1"), now).unwrap();
     assert_eq!(read(&id, now).state, PendingState::Snoozed, "ignorada, não pede outra cobrança na rodada seguinte");

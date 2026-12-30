@@ -21,7 +21,7 @@ import { withAlpha } from '../config/colors';
 import { PendingOrigin } from './AssistantMessage';
 import { Button, Collapse, Spinner, usePalette } from './AssistantPageParts';
 import {
-  answerItem, chargeItem, clearItem, forgetMergeError, forgetRows, goneRows, mergeFailed, mergeInboxPr, queueInbox, refreshInbox, replyItem, sendWritten,
+  answerItem, clearItem, forgetMergeError, forgetRows, goneRows, mergeFailed, mergeInboxPr, queueInbox, refreshInbox, replyItem, sendCharge, sendWritten,
   snoozeItem, undoInbox, useInbox, writeAnswer, writtenKey,
   type InboxKind, type InboxRow,
 } from './inbox';
@@ -388,7 +388,7 @@ function OwedDetail({ server, pending: p, card, handlers }: {
     </> : null}
     <View style={styles.actions}>
       {card ? <Button kind="primary" {...inLine(m.assistant_inbox_send_one(), p.title)} disabled={draft !== null && !text.trim()}
-        onPress={() => queueInbox(server.id, 'messages', [chargeItem(server, p, card, draft === null ? null : text.trim())])} /> : null}
+        onPress={() => sendCharge(server, p, card)} /> : null}
       <Button kind="ghost" {...inLine(m.assistant_pending_remind(), p.title)} onPress={() => queueInbox(server.id, 'snooze', [snoozeItem(server, p)])} />
     </View>
   </View>;
