@@ -258,7 +258,7 @@ fn servers(list: Option<&str>, origin: &str) -> Vec<crate::app::ServerEntry> {
 pub fn changed(before: &Appearance, after: &Appearance, image: bool) -> Vec<&'static str> {
     let (b, a) = (before, after);
     [
-        ("settings_theme", (b.theme, b.palette, b.desktop_text) != (a.theme, a.palette, a.desktop_text)),
+        ("settings_theme", (b.theme, b.palette, b.classic_before, b.desktop_text) != (a.theme, a.palette, a.classic_before, a.desktop_text)),
         ("settings_panels", b.panels != a.panels),
         ("settings_color", (b.dark, b.light) != (a.dark, a.light)),
         ("settings_background_group", image || (b.background, b.wallpaper, b.transparency, b.solidity) != (a.background, a.wallpaper, a.transparency, a.solidity)),
