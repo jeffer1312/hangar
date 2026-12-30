@@ -1374,7 +1374,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   (`privacy::bind`, `disclose`, `exclude_guest_session`) têm trava própria, `memory/privacy.lock`. Quem tem o
   `access.lock` pode pegá-la por dentro; o contrário nunca, senão as duas se esperam. Conta demorada (comparar
   vetores, ler o acervo para o Sonho) roda fora do `access.lock`, e só a leitura do índice fica sob o `store.lock`
-  do projeto; a gravação confere a revisão.
+  do projeto; a gravação confere a revisão. Quem espera uma das duas faz isso em `spawn_blocking`, nunca na thread do
+  runtime, e um lote recebido lê o acervo uma vez só ([motivo](#servidor-mudo-durante-a-sincronização-da-memória-30122026)).
   As referências do Git de uma nota saem de `read_packed_refs`, que só relê o arquivo quando o Git o troca.
   [Medição](#trava-da-memória-e-troca-de-conta-24122026).
 - **Histórico quebrado da memória não se conserta sozinho.** Todo comando Git dela sai de `command()` (`store/git.rs`), que
@@ -2691,6 +2692,22 @@ lendo todas.
 
 Limites: a gravação das ações do Sonho ainda segura o `access.lock` pela soma das notas alteradas, e a busca de um
 agente continua esperando a gravação em curso de outro projeto.
+
+## Servidor mudo durante a sincronização da memória (30/12/2026)
+
+Um Windows de 8 processadores parou de responder várias vezes no dia, e o vigia reiniciou o servidor. Uma coleta na máquina gravou uma
+dessas paradas, de 25 s: uma thread em cerca de 75% de um processador, dentro de `Journal::accept`, interpretando o YAML das notas, com
+o `access.lock` na mão; e uma thread do runtime parada na mesma trava, dentro do laço da busca por significado.
+
+- **O laço esperava a trava na thread do runtime.** `forget_legacy_grants` roda a cada volta completa e toma o `access.lock`; o resto do
+  laço já ia para `spawn_blocking`. Uma thread presa dessas segura o que estiver na vez dela. Que isso baste para calar o servidor inteiro
+  é a explicação mais provável, não medida.
+- **O lote relia o acervo a cada nota.** Cada nota recebida refazia os `index.md` lendo todas as outras. Agora o lote lê uma vez
+  (`Catalog`) e ajusta só o que muda, sob a mesma trava.
+- **O detalhe de uma rodada do Sonho** (`run_detail`) esperava do mesmo jeito e também foi para `spawn_blocking`.
+- **Falta o Sonho:** `private::execute` ainda toma as duas travas e lê o acervo na thread do runtime, na rodada da noite e no "sonhar agora".
+- **Limites:** cada nota do lote ainda é um commit próprio, e a edição à mão feita no meio de um lote só entra no `index.md` na gravação
+  seguinte.
 
 ## Captura enxuta e faxina do Sonho (21/12/2026)
 
