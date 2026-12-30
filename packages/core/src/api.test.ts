@@ -413,6 +413,7 @@ describe('getHistory', () => {
     await getHistory('sessao', 0);
 
     expect(fetchMock.mock.calls[0][0]).toBe('https://a.test/api/sessions/sessao/history?limit=0');
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({ cache: 'no-store' });
   });
 
   it('a página antiga vem resumida, e o trecho é buscado pelas duas pontas', async () => {

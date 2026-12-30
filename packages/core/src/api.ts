@@ -2132,6 +2132,8 @@ async function fetchHistory(
 ): Promise<Response> {
   const cap = AbortSignal.timeout(timeoutMs);
   const res = await apiFetchRes(`/api/sessions/${encodeURIComponent(name)}/history${query}`, {
+    // Cauda guardada pelo aparelho traria um cursor velho, e o `/events` reenviaria a conversa inteira.
+    cache: 'no-store',
     signal: signal ? AbortSignal.any([signal, cap]) : cap,
     headers: opts.headers ?? {},
   }, server);

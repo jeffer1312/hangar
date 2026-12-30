@@ -312,7 +312,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
     [Motivo](#conversa-fechada-guarda-a-cauda-inteira-no-celular-29122026).
   - Primeira leitura da conversa que falha por algo que passa (rede, servidor subindo) se repete sozinha, com o carregando na tela; o aviso
     com botão só entra se durar, e a recusa aparece na hora. [Motivo](#conversa-que-abre-com-o-servidor-reiniciando-29122026).
-  - A parte antiga da conversa sobe em páginas de 400 (`/history?before=<id>&limit=400`), com "Carregando
+  - A parte antiga da conversa sobe em páginas de 100 (`/history?before=<id>&limit=100`), com "Carregando
     histórico" no topo, nunca o transcript inteiro. Servidor sem o cursor (resposta sem
     `x-hangar-history-page`) ou evento que saiu do transcript (409) caem no histórico inteiro.
     [Medição](#parte-antiga-da-conversa-em-páginas-no-celular-09122026).
@@ -334,6 +334,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
     na volta do fundo; ele nunca recua a posição que o SSE já alcançou. Sem o cabeçalho, fica a posição da conexão anterior ou
     nenhuma. O `ETag` da abertura é guardado, e a primeira volta já pergunta por ele.
     [Medição](#histórico-diz-de-onde-a-conexão-continua-29122026).
+  - O `/history` nunca sai do cache HTTP do iOS (`cache: 'no-store'`, que o `httpFetch` troca por um endereço único), e o reenvio de
+    um cursor que passa de 40 eventos novos é cortado: a cauda é relida uma vez e a conexão segue sem o cursor dela.
+    [Motivo](#conversa-que-voltava-do-começo-e-travava-o-celular-29122026).
   - Conexão sem cursor, ou com o que veio do histórico, só dispensa a releitura da cauda se o primeiro evento do reenvio que marca
     posição já está na tela (fila, nota local e ids que o transcript repete não marcam: `UNANCHORED_ID`) ou se é a linha do próprio
     cursor; sem essa prova, a cauda é relida no `caught_up`. Provado, o cursor do histórico vale como o do SSE, e a reconexão não
@@ -3699,3 +3702,17 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
   400 eventos, custou o mesmo que as reaberturas, com 80. Memória do app: 256 MB.
 - **Sem prova ainda.** A reabertura de conversa que mudou com ela fechada, a volta do segundo plano (inclusive se o próprio iOS esvazia o
   cache de imagens lá) e a memória com a mudança.
+
+## Conversa que voltava do começo e travava o celular (29/12/2026)
+
+- **Relato, com vídeo.** Uma conversa longa abriu na primeira mensagem e recebeu o resto uma a uma, cerca de 15 por segundo. O app ficou
+  uns 30 s sem responder, duas vezes, e as conversas abertas em seguida ficavam em branco.
+- **Causa, por eliminação.** O `/events` reenvia tudo o que vem depois do cursor, e a tela era refeita a cada evento. O servidor, lido na hora,
+  devolvia a cauda certa, e a conexão sem cursor manda só as últimas linhas: o reenvio inteiro pede um cursor do começo da conversa.
+- **De onde veio o cursor velho: suspeita.** O `expo/fetch` usa o cache do iOS e ignora `cache`, e o `/history` não manda
+  `Cache-Control`. Uma resposta guardada quando a conversa tinha uma mensagem explica o caso inteiro, mas não foi flagrada.
+- **Agora.** O histórico é pedido num endereço que não se repete, só no iOS: o Android revalida pelo `ETag` e manteria o 304. E um reenvio
+  de cursor com mais de 40 eventos novos é cortado, venha de onde vier: a cauda entra de uma vez e a conexão seguinte vai sem cursor, para
+  não repetir o reenvio se o da releitura também for velho.
+- **Custo aceito.** Queda de rede com mais de 40 eventos perdidos relê a cauda em vez de receber só a diferença.
+- **Sem prova ainda.** O conserto no aparelho. O gesto de voltar que falha com a conversa parada é outro defeito.
