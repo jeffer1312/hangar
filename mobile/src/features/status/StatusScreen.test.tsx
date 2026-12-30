@@ -588,14 +588,14 @@ describe('tela Status', () => {
     const snapA: StatusSnapshot = {
       ...FIXTURE,
       machines: [
-        { id: 'pc-a', label: 'Notebook', this_machine: true, state: 'ok', server_version: '0.1.0' },
-        { id: 'pc-b', label: 'Notebook', this_machine: false, state: 'ok', server_version: '0.1.0' },
-        { id: 'pc-c', label: 'Notebook', this_machine: false, state: 'ok', server_version: '0.1.0' },
+        { id: 'pc-a', label: 'Notebook', this_machine: true, state: 'ok', server_version: '0.1.0', outdated: false, lan: false },
+        { id: 'pc-b', label: 'Notebook', this_machine: false, state: 'ok', server_version: '0.1.0', outdated: false, lan: false },
+        { id: 'pc-c', label: 'Notebook', this_machine: false, state: 'ok', server_version: '0.1.0', outdated: false, lan: false },
       ],
     };
     const snapB: StatusSnapshot = {
       ...FIXTURE,
-      machines: [{ id: 'pc-b', label: 'Notebook', this_machine: true, state: 'ok', server_version: '0.1.0' }],
+      machines: [{ id: 'pc-b', label: 'Notebook', this_machine: true, state: 'ok', server_version: '0.1.0', outdated: false, lan: false }],
     };
     calls.getStatus.mockImplementation((server: Server) => Promise.resolve(server.id === 'b' ? snapB : snapA));
     const c = await mount();
