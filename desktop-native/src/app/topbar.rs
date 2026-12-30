@@ -12,7 +12,8 @@ use super::costs::web;
 use crate::tour::steps::TourId;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 
-const TOPBAR_HEIGHT: f32 = 44.;
+const TOPBAR_HEIGHT: f32 = 38.;
+const TOPBAR_FLOATING_HEIGHT: f32 = 44.;
 const ICON: f32 = 28.;
 const GAP: f32 = 6.;
 /// Os vãos em volta da busca.
@@ -130,8 +131,11 @@ fn two_rows() -> bool {
     appearance::get().navigation.tabs() && !small_window() && (680.0..1260.0).contains(&COLUMN_FRAME.get())
 }
 
+/// A primeira linha da barra, sem a segunda das abas.
+pub(super) fn first_height() -> f32 { if theme::is_floating() { TOPBAR_FLOATING_HEIGHT } else { TOPBAR_HEIGHT } }
+
 /// A raiz e os painéis flutuantes precisam reservar a mesma altura da barra.
-pub(super) fn height() -> f32 { TOPBAR_HEIGHT + if two_rows() { 36. } else { 0. } }
+pub(super) fn height() -> f32 { first_height() + if two_rows() { 36. } else { 0. } }
 
 impl Hangar {
     pub(super) fn schedule_account_refresh(&mut self, cx: &mut Context<Self>) {
@@ -283,7 +287,7 @@ impl Hangar {
         let search = Button::new("topbar-search")
             .custom(ButtonCustomVariant::new(cx).color(if theme::classic() { theme::boxed() } else { theme::inset() })
                 .foreground(theme::muted()).hover(theme::hover()).active(theme::hover()))
-            .w(px(search_width)).max_w_full().min_w_0().h(px(30.)).px(px(10.)).rounded(px(8.)).border_1()
+            .w(px(search_width)).max_w_full().min_w_0().h(px(26.)).px(px(10.)).rounded(px(8.)).border_1()
             .border_color(if theme::classic() { theme::border() } else { theme::control_border() }).disabled(!online)
             .accessibility_label(web("lista_buscar"))
             .child(div().w_full().flex().items_center().gap(px(8.))

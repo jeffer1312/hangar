@@ -8929,7 +8929,6 @@ impl Hangar {
             .when(central, |el| el.gap(px(4.)).pt(px(6.)).pb(px(6.)))
             .when(beta && narrow && !central && !new_chat, |el| el.gap(px(14.)).pt(px(14.)).pb(px(12.)))
             .when(in_conversation && !narrow, |el| el.gap(px(16.)).pt(px(11.)).pb(px(13.)))
-            .when(in_conversation && !narrow && !small_window(), |el| el.min_h(px(110.)).justify_between())
             .when(small_window() && !central && !new_chat, |el| el.gap(px(4.)).pt(px(8.)).pb(px(6.)))
             .children(owner_ask)
             .children(refs_tray)
@@ -9465,9 +9464,16 @@ fn render_history_skeleton() -> Div {
         .child(in_column(div().flex().flex_col().gap(px(28.)).children(turns)))
 }
 
+/// Recuo da bolha do usuário (lados, em cima), na proporção do desenho: 18 e 14 px para letra de 15,5.
+fn user_bubble_padding() -> (f32, f32) {
+    let scale = scaled_metrics(true).0 / 15.5;
+    ((18. * scale).round(), (14. * scale).round())
+}
+
 /// Bolha do usuário, na conversa, no subagente e na miniatura das novidades.
 pub(crate) fn user_bubble(content: impl IntoElement) -> Div {
-    div().max_w(relative(0.78)).px(px(18.)).py(px(14.)).rounded(px(18.)).rounded_br(px(5.)).bg(theme::user_bubble())
+    let (pad_x, pad_y) = user_bubble_padding();
+    div().max_w(relative(0.78)).px(px(pad_x)).py(px(pad_y)).rounded(px(18.)).rounded_br(px(5.)).bg(theme::user_bubble())
         .child(content)
 }
 
@@ -10421,10 +10427,12 @@ impl Hangar {
                 .tooltip(label.clone()).accessibility_label(label)
                 .on_click(cx.listener(move |this, _, _, cx| this.collapse_all(fold_keys.clone(), collapse, cx)))
         });
+        // A linha de baixo da marca continua a da barra de cima.
+        let brand_height = topbar::first_height();
         div().w_full().min_h_0().flex().flex_col().when(!fit_content, |el| el.h_full())
-            .child(div().h(px(44.)).flex_shrink_0().px(px(14.)).flex().items_center().gap_2()
+            .child(div().h(px(brand_height)).flex_shrink_0().px(px(14.)).flex().items_center().gap_2()
                 .border_b_1().border_color(theme::border())
-                .child(self.render_health_icon(36., self.rail_progress().is_none_or(|p| p < 0.5), cx))
+                .child(self.render_health_icon(brand_height - 8., self.rail_progress().is_none_or(|p| p < 0.5), cx))
                 .child(div().flex_1().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).child(tr("brand")))
                 .children(self.render_hangar_chip(hangar_live::Chip::Label, cx))
                 .when(conversations && searchable, |el| el.child(chrome::icon_button("sidebar-search", IconName::Search, tr("sidebar_filter"), cx).flex_shrink_0()
@@ -14389,6 +14397,16 @@ mod tests {
             close(super::scaled_metrics(true).0, 15.99, "balão");
             close(super::scaled_metrics(true).1, 1.575, "balão");
         });
+    }
+
+    #[test]
+    fn user_bubble_padding_follows_the_text_size() {
+        use crate::appearance::{Appearance, with_test_appearance};
+        for (text_size, padding) in [(100, (15., 12.)), (123, (19., 14.))] {
+            with_test_appearance(Appearance { text_size, ..Appearance::default() }, || {
+                assert_eq!(super::user_bubble_padding(), padding, "texto em {text_size}%");
+            });
+        }
     }
 
     #[test]

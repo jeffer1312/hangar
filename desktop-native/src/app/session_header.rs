@@ -112,7 +112,7 @@ impl Hangar {
         Some(div().relative().min_h(px(SESSION_HEADER_HEIGHT)).flex_shrink_0().flex().flex_col().justify_center()
             .map(|el| if stacked { el.px(px(column.inset)).py(px(5.)).gap(px(2.)) }
                 else { el.pl(px(20.)).pr(px(12.)).when(theme::is_floating(), |el| el.mx(px(4.))) })
-            .when(has_session, |el| el.min_h(px(if small_window() { 56. } else { 88. }))
+            .when(has_session, |el| el.min_h(px(if small_window() { 56. } else { 68. }))
                 .when(!stacked, |el| el.pl(px(29.)).pr(px(24.)))
                 .border_b_1().border_color(theme::border()))
             .child(row).when(has_session, |el| el.child(details.children(description)))
