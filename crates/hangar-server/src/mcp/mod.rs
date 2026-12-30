@@ -38,7 +38,7 @@ use crate::session_write::message_source::MessageContext;
 /// Índice por gatilho: o cliente corta as instruções longas, então o "quando usar" vem antes das
 /// assinaturas e o detalhe fica em `hangar_help`.
 const INDEX_HEAD: &str = "Hangar: sessões, frota, navegador e serviços do dono. Detalhe: `hangar_help(topic)`. Quando usar:\n\
-- Sem esperar pedido: antes e depois de qualquer tela → sempre `html_render` com `before_after` (fotos de site: `visual_check`); proposta, plano ou ideia para o dono ver e decidir → `html_render` com `presentation` (abre em tela cheia e ele responde nela); tendência, comparação ou fluxo → `html_render`.\n\
+- Sem esperar pedido, `html_render`: antes e depois de qualquer tela → sempre com `before_after` (site: `visual_check`); proposta ou plano → com `presentation`; tendência, comparação ou fluxo.\n\
 - Mockup (`.html`; celular ou app fechado → `html_render`) ou site → `browser_open`, `browser`, `browser_batch` (Jev: `browser_goal`, `browser_check`).\n\
 - Outra sessão → `sessions`, `send`, `group` (só aviso), `pair`/`unpair`, `contract`; filha sua → `new_session`, `child_status`, `child_answer`, `interrupt`, `close_session`.\n\
 - Contas e uso → `accounts`; prioridade → `account_order`. Modelo, permissão, reabrir, mover ou ocultar sessão → `hangar_help(\"app\")`.\n\

@@ -57,7 +57,7 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
                 .text_size(px(if compact { 10. } else { 12. })).text_color(theme::text()).child(title))
             .child(if step == 1 { map(compact) } else { options(step == 3, compact) })
             .when(!compact, |el| el.child(div().flex_shrink_0().flex().justify_end().px(px(10.)).py(px(6.)).border_t_1().border_color(theme::border())
-                .child(Button::new("news-presentation-send").primary().xsmall().tab_stop(false).icon(IconName::Send).label(tr_shared("news_presentation_send", &[])))))
+                .child(Button::new("news-presentation-send").primary().xsmall().tab_stop(false).icon(IconName::ArrowUp).label(tr_shared("news_presentation_send", &[])))))
             .into_any_element()
     };
     stage.child(body).child(shield).into_any_element()
