@@ -291,9 +291,9 @@ mod tests {
         assert!(s.set_state("k", &id, "{\"scene\":1}").unwrap());
         let copy = s.keep("k", &id, "plink", None).unwrap().unwrap();
         assert_eq!(s.keep("k", &id, "plink", Some("{\"scene\":2}")).unwrap().as_deref(), Some(copy.as_str()), "salvar de novo troca a mesma cópia");
-        let later = SystemTime::now() + Duration::from_secs(120);
-        s.sweep(&HashSet::new(), SystemTime::now());
-        s.sweep(&HashSet::new(), later);
+        let seen = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        s.sweep(&HashSet::new(), seen);
+        s.sweep(&HashSet::new(), seen + GONE_AFTER);
         assert!(s.html("k", &id).unwrap().is_none());
         assert_eq!(s.kept().unwrap().len(), 1);
         assert_eq!((s.html(KEPT, &copy).unwrap().unwrap(), s.state(KEPT, &copy).unwrap().unwrap()), ("<p>x</p>".into(), "{\"scene\":2}".into()));
