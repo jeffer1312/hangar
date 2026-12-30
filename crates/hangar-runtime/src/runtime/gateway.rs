@@ -540,7 +540,9 @@ async fn attach_terminal_mods(mods:&crate::mods::state::Mods,target:&super::term
 }
 
 /// Adquire uma conexão multiplexada no pool compartilhado da conta Codex, grava `cano` no sidecar
-/// quando muda e atualiza `target.binding`/`target.metadata`.
+/// quando muda e atualiza `target.binding`/`target.metadata`. `keep_recorded`: o pool gravado e vivo vale
+/// mesmo com a chave mudada (o ambiente da área de trabalho muda entre duas subidas do servidor).
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn acquire_codex_pool(
     policy: &PolicyClient,
     codex_pool: &super::codex_pool::CodexSharedPool,
@@ -549,6 +551,7 @@ pub(super) async fn acquire_codex_pool(
     known_threads: &std::collections::HashSet<String>,
     force_reload: bool,
     allow_surviving: bool,
+    keep_recorded: bool,
 ) -> Result<super::codex_pool::AcquireOutcome, RuntimeError> {
     let (base, dir, mut meta) = (policy.codex_environment(), sidecar_dir.to_owned(), target.metadata.clone());
     let (name, key) = (target.name.clone(), target.key.clone());
@@ -556,7 +559,7 @@ pub(super) async fn acquire_codex_pool(
         fields.insert("name".into(), json!(target.name));
         fields.insert("key".into(), json!(target.key));
     }
-    let (cwd, pool_key, launch) = tokio::task::spawn_blocking(move || {
+    let (cwd, mut pool_key, mut launch) = tokio::task::spawn_blocking(move || {
         let cwd = super::launch_cwd::resolve(&base, &name, &key, &meta)?;
         let (pool_key, launch) = super::codex_launch::pool_launch_env(&base, &dir, &meta)?;
         Ok::<_, RuntimeError>((cwd, pool_key, launch))
@@ -567,6 +570,12 @@ pub(super) async fn acquire_codex_pool(
     policy
         .prepare_codex(launch.env.get("CODEX_HOME").ok_or_else(|| failure("codex_account_invalid"))?)
         .await?;
+    if keep_recorded && let Some(recorded) = codex_pool.surviving_key(&target.metadata["cano"], &pool_key, sidecar_dir).await {
+        tracing::info!(session = %target.name, recorded = %recorded.cano_key(), current = %pool_key.cano_key(), "o app-server do Codex que sobreviveu segue em uso com a chave do pool mudada");
+        // Se ele não atender, o `acquire` sobe outro com esta chave, e o processo se prova por ela.
+        launch.env.insert("HANGAR_CANO_KEY".into(), recorded.cano_key());
+        pool_key = recorded;
+    }
     let released = codex_pool.release_stale(&target.metadata["cano"], &pool_key, sidecar_dir, known_threads).await?;
     if force_reload && !released && !known_threads.is_empty() {
         codex_pool.unsubscribe_threads(&pool_key, known_threads).await?;
@@ -2425,7 +2434,7 @@ impl RuntimeRegistry {
         let (launched_cano, connection, fresh): (Result<Option<process::Cano>,RuntimeError>, Option<super::actor::RuntimeConnection>, bool) = if let Some(sidecar_dir) = launch.filter(|_| use_codex_pool) {
             let known_threads = super::codex_pool::known_threads_from_meta(&metadata);
             // Na heap: o pool, a subida do cano e a captura do Claude juntos estouram a pilha do worker no build de debug.
-            match Box::pin(acquire_codex_pool(&self.policy,&self.codex_pool,&mut target,sidecar_dir,&known_threads,false,true)).await {
+            match Box::pin(acquire_codex_pool(&self.policy,&self.codex_pool,&mut target,sidecar_dir,&known_threads,false,true,true)).await {
                 Ok(outcome) => (Ok(None), Some(super::actor::RuntimeConnection::PooledCodex(outcome.connection)), outcome.fresh_thread),
                 Err(error) => {
                     if let Err(stop) = queue.shutdown().await {

@@ -3019,8 +3019,9 @@ fn start_respawn(respawn:&mut Respawn,engine:&RuntimeEngine,target:&RuntimeTarge
     };
     let codex_pool = engine.codex_pool.clone();
     let known_threads = engine.codex_known_threads();
+    let in_turn = engine.view()["in_progress"] == true;
     respawn.swallowed = false;
-    respawn.task = Some(tokio::spawn(relaunch(policy.clone(),codex_pool,target.clone(),launch.sidecar_dir.clone(),kill,patch,saved,known_threads)));
+    respawn.task = Some(tokio::spawn(relaunch(policy.clone(),codex_pool,target.clone(),launch.sidecar_dir.clone(),kill,patch,saved,known_threads,in_turn)));
     Ok(())
 }
 
@@ -3089,6 +3090,7 @@ async fn relaunch(
     patch:Value,
     saved:Option<SavedState>,
     known_threads:std::collections::HashSet<String>,
+    in_turn:bool,
 ) -> Result<Relaunched,(RuntimeError,Value)> {
     let shared = target.provider == "codex" && super::codex_pool::is_shared_cano(&target.metadata["cano"]);
     if kill && target.binding.pid != 0 && !shared {
@@ -3106,7 +3108,7 @@ async fn relaunch(
     }
     // A bancada limpa volta ao lançamento próprio, com as `-c` dela: o pool a recusaria.
     if super::codex_launch::shared_pool(&target.provider,&target.metadata,super::codex_pool::enabled()) && let Some(codex_pool) = codex_pool {
-        let outcome = super::gateway::acquire_codex_pool(&policy,&codex_pool,&mut target,&sidecar_dir,&known_threads,kill,false)
+        let outcome = super::gateway::acquire_codex_pool(&policy,&codex_pool,&mut target,&sidecar_dir,&known_threads,kill,false,in_turn)
             .await
             .map_err(|error|(error,patch.clone()))?;
         return Ok(Relaunched {
