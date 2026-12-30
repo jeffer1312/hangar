@@ -55,7 +55,8 @@ impl Site {
         if rule.contains('/') { return self.host.parse::<IpAddr>().is_ok(); }
         let name = rule.trim_start_matches(['*', '.']);
         let name = if name.parse::<IpAddr>().is_ok() { name } else { name.rsplit_once(':').map_or(name, |(host, _)| host).trim_matches(['[', ']']) };
-        name.is_empty() || name.contains('*') || self.host.ends_with(name) || name.ends_with(&self.host)
+        let within = |inner: &str, outer: &str| inner == outer || inner.strip_suffix(outer).is_some_and(|sub| sub.ends_with('.'));
+        name.is_empty() || name.contains('*') || within(&self.host, name) || within(name, &self.host)
     }
 }
 

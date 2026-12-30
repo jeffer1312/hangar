@@ -247,7 +247,7 @@ fn a_value_split_between_chunks_is_still_removed_and_the_rest_is_not_held() {
 fn session_exceptions_stay_unless_they_free_the_site() {
     let site = Site::parse("https://api.exemplo.com").unwrap();
     let session = |rules: &str| site.no_proxy(&[("NO_PROXY".into(), rules.into())]);
-    assert_eq!(session("servico.interno, 10.0.0.0/8,.corp"), "localhost,127.0.0.1,::1,servico.interno,10.0.0.0/8,.corp");
+    assert_eq!(session("servico.interno, 10.0.0.0/8,.corp,plo.com"), "localhost,127.0.0.1,::1,servico.interno,10.0.0.0/8,.corp,plo.com");
     for rule in ["*", "*.com", ".exemplo.com", "exemplo.com:443", "API.exemplo.com", "v1.api.exemplo.com"] {
         assert_eq!(session(rule), "localhost,127.0.0.1,::1", "{rule}");
     }
