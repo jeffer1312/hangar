@@ -67,7 +67,7 @@ async fn wait_rides_a_real_25s_hold_then_gets_the_value() {
                 let _ = tokio::time::timeout(hold, std::future::pending::<()>()).await;
                 return js(200, json!({"status": "pending"}));
             }
-            js(200, json!({"status": "allowed", "value": VALUE}))
+            js(200, json!({"status": "allowed", "value": VALUE, "site": "https://api.exemplo.com"}))
         }
     }));
     let addr = serve_app(app).await;
@@ -78,7 +78,7 @@ async fn wait_rides_a_real_25s_hold_then_gets_the_value() {
     let first = remote.wait("abc123").await;
     assert!(matches!(first, Ok(WaitStatus::Pending)), "{:?}", first.err());
     match remote.wait("abc123").await {
-        Ok(WaitStatus::Allowed(value)) => assert_eq!(value.as_str(), VALUE),
+        Ok(WaitStatus::Allowed(got)) => assert_eq!((got.value.as_str(), got.site.as_deref()), (VALUE, Some("https://api.exemplo.com"))),
         other => panic!("esperava allowed: {:?}", other.err()),
     }
     assert_eq!(calls.load(Ordering::SeqCst), 2);
@@ -145,7 +145,7 @@ async fn use_ask_and_cancel_follow_the_contract() {
     let remote = Remote { peers: &peers, owner: "lab" };
     assert!(matches!(remote.use_(&use_req("Banco")).await, Ok(UseStart::Request(id)) if id == "r1"));
     match remote.use_(&use_req("Livre")).await {
-        Ok(UseStart::Value(value)) => assert_eq!(value.as_str(), VALUE),
+        Ok(UseStart::Value(got)) => assert_eq!((got.value.as_str(), got.site), (VALUE, None), "dona de versão anterior não manda o site"),
         other => panic!("esperava o valor: {:?}", other.err()),
     }
     let ask = AskReq { origin_server: "delphi".into(), session_key: "k1".into(), session: "s1".into(), label: "Token CF".into(),

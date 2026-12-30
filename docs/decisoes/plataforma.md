@@ -1127,7 +1127,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   sempre** só sai com aprovação do dono num cartão, que
   [vale até o fim do turno](#aprovação-do-cofre-vale-até-o-fim-do-turno-30122026); **liberada** sai direto. O agente usa por
   login preenchido no navegador da sessão, comando com variável de ambiente e saída apagada, ou
-  arquivo 0600 de vida curta. O `guard-tmux` recusa ler esse arquivo (Claude: `Bash|PowerShell|Read|Grep` e mais;
+  arquivo 0600 de vida curta. No Linux, comando com entrada de site `https` recebe um valor provisório, e um proxy só dele põe a senha
+  real nos cabeçalhos dos pedidos a esse site; `raw_env` desliga por entrada
+  ([detalhe](#comando-do-agente-recebe-valor-provisório-e-o-proxy-põe-a-senha-30122026)). O `guard-tmux` recusa ler esse arquivo (Claude: `Bash|PowerShell|Read|Grep` e mais;
   Kimi: `Bash`; Codex ainda não). Convidado não vê nem aprova. A aprovação não é barreira contra um
   agente decidido: ele alcança o chaveiro. Decisão e limites em
   [plataforma.md](#cofre-de-senhas-uma-máquina-dona-chave-no-chaveiro-uso-aprovado-por-senha-30102026).
@@ -9183,7 +9185,8 @@ ganho de ponta a ponta que não tenha sido medido.
 pedido HTTPS ao host da entrada ou a um subdomínio, na porta dela, com o certificado do site conferido e o `Host` igual
 ao da conexão. Os outros sites passam por túnel cego. Proxy que não abre é erro: o comando não roda com a senha real no
 lugar. A opção **Entregar a senha real aos comandos** (`raw_env`) desliga por entrada; sem site, com `http://` ou com
-dona de versão anterior (`raw_env` ausente na lista) o comando recebe a real, como antes.
+dona de versão anterior o comando recebe a real, como antes. O site vem junto com a senha liberada (`Released`), da mesma
+leitura do cofre: renomear a entrada no meio não muda a entrega, e senha temporária funciona com o cofre trancado.
 
 **Por quê.** O pedido do dono é o agente não ler a senha. A saída mascarada não impede: o comando grava ou envia o
 valor. A ideia e parte das regras vêm do Varlock (MIT, `crates/hangar-vault-proxy/LICENSE-varlock`).

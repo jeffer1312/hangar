@@ -58,7 +58,7 @@ fn opened(start: Start) -> Card {
 }
 
 fn value(start: Start) -> String {
-    match start { Start::Value(v) => v.as_str().to_owned(), Start::Opened(_) => panic!("devia sair o valor, abriu pedido") }
+    match start { Start::Value(v) => v.value.as_str().to_owned(), Start::Opened(_) => panic!("devia sair o valor, abriu pedido") }
 }
 
 #[tokio::test]

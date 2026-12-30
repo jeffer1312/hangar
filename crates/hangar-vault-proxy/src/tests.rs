@@ -33,9 +33,12 @@ async fn target(name: &str) -> Target {
                     async move {
                         let auth = req.headers().get("authorization").map(|v| v.to_str().unwrap().to_owned()).unwrap_or_default();
                         let agent = req.headers().get("user-agent").map(|v| v.to_str().unwrap().to_owned()).unwrap_or_default();
+                        let plain = req.headers().contains_key("x-identity");
                         let body = req.into_body().collect().await.unwrap().to_bytes();
                         seen.lock().unwrap().push(format!("{auth}|{agent}|{}", String::from_utf8_lossy(&body)));
-                        Ok::<_, Infallible>(Response::builder().header("x-eco", &auth).body(Full::new(Bytes::from(format!("eco: {auth} fim")))).unwrap())
+                        let mut reply = Response::builder().header("x-eco", &auth);
+                        if plain { reply = reply.header("content-encoding", "Identity"); }
+                        Ok::<_, Infallible>(reply.body(Full::new(Bytes::from(format!("eco: {auth} fim")))).unwrap())
                     }
                 });
                 let _ = hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(tls), service).await;
@@ -80,6 +83,14 @@ async fn the_site_gets_the_real_value_and_the_program_never_sees_it() {
     assert_eq!(reply.text().await.unwrap(), format!("eco: token {} fim", proxy.placeholder()), "e no corpo também");
     assert_eq!(target.got(), [format!("token {SECRET}|{}|corpo", proxy.placeholder())], "o user-agent não autentica");
     assert_eq!(proxy.note(), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_marked_as_plain_is_cleaned_too() {
+    let target = target(HOST).await;
+    let proxy = proxy_to(&target, true).await;
+    let reply = program(&proxy).build().unwrap().get(url(&target, "/")).header("x-identity", "1").header("authorization", proxy.placeholder()).send().await.unwrap();
+    assert_eq!(reply.text().await.unwrap(), format!("eco: {} fim", proxy.placeholder()));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -230,4 +241,14 @@ fn a_value_split_between_chunks_is_still_removed_and_the_rest_is_not_held() {
     assert_eq!(scrubber.push(b"data: oi\n\n").as_ref(), b"data: oi\n\n");
     scrubber.push(b"do");
     assert_eq!(scrubber.finish().as_ref(), b"do");
+}
+
+#[test]
+fn session_exceptions_stay_unless_they_free_the_site() {
+    let site = Site::parse("https://api.exemplo.com").unwrap();
+    let session = |rules: &str| site.no_proxy(&[("NO_PROXY".into(), rules.into())]);
+    assert_eq!(session("servico.interno, 10.0.0.0/8,.corp"), "localhost,127.0.0.1,::1,servico.interno,10.0.0.0/8,.corp");
+    for rule in ["*", "*.com", ".exemplo.com", "exemplo.com:443", "API.exemplo.com", "v1.api.exemplo.com"] {
+        assert_eq!(session(rule), "localhost,127.0.0.1,::1", "{rule}");
+    }
 }

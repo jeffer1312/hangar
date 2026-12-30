@@ -14,8 +14,7 @@ pub(crate) struct Authority {
 fn params(names: Vec<String>, common: &str) -> Result<CertificateParams, rcgen::Error> {
     let mut params = CertificateParams::new(names)?;
     params.distinguished_name.push(DnType::CommonName, common);
-    // A chave some com o comando: a validade não protege nada, e datas fixas não dependem do relógio. Depois de 2049 o
-    // formato da data muda, e há verificador que o recusa.
+    // Datas fixas: a chave some com o comando, e o formato da data de anos depois destes é recusado por alguns programas.
     params.not_before = date_time_ymd(2020, 1, 1);
     params.not_after = date_time_ymd(2049, 12, 31);
     Ok(params)

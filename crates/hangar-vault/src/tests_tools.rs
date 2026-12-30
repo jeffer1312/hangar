@@ -111,13 +111,12 @@ async fn the_proxy_follows_the_site_the_switch_and_the_owner_version() {
     let id = vault.add(dir.path(), new("api", Some("https://api.exemplo.com"))).await.unwrap();
     vault.add(dir.path(), new("banco", None)).await.unwrap();
     vault.add(dir.path(), new("casa", Some("http://192.168.1.10"))).await.unwrap();
-    let mut entries = vault.list(dir.path()).await.unwrap();
-    assert!(exec::proxied(&entries, "API").is_some());
-    for real in ["banco", "casa", "nenhuma"] { assert!(exec::proxied(&entries, real).is_none(), "{real}"); }
-    entries.iter_mut().for_each(|e| e.raw_env = None);
-    assert!(exec::proxied(&entries, "api").is_none(), "dona de versão anterior não oferece a opção");
+    let goes = async |name: &str| exec::proxied(&crate::wire::Released::of(vault.by_name(dir.path(), name).await.unwrap())).is_some();
+    assert!(goes("API").await);
+    for real in ["banco", "casa"] { assert!(!goes(real).await, "{real}"); }
     vault.update(dir.path(), &id, crate::EntryChange { raw_env: Some(true), ..Default::default() }).await.unwrap();
-    assert!(exec::proxied(&vault.list(dir.path()).await.unwrap(), "api").is_none());
+    assert!(!goes("api").await);
+    assert!(exec::proxied(&crate::wire::Released::plain(Zeroizing::new(VALUE.into()))).is_none(), "temporária ou dona de versão anterior");
 }
 
 #[cfg(unix)]
@@ -311,7 +310,7 @@ async fn a_network_failure_in_the_wait_is_tried_again_within_60s() {
             match n {
                 0 | 1 => Err(WaitFail::Retry("erro_cofre_dona_fora: sem rede".into())),
                 2 => Ok(WaitStatus::Pending),
-                _ => Ok(WaitStatus::Allowed(Zeroizing::new(VALUE.into()))),
+                _ => Ok(WaitStatus::Allowed(crate::wire::Released::plain(Zeroizing::new(VALUE.into())))),
             }
         }
     };

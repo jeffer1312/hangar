@@ -136,7 +136,7 @@ export function VaultEntrySheet({ server, keep, entry, onClose, onChanged }: {
       <PolicyRows value={policy} onChange={setPolicy} disabled={busy} />
     </MachineGroup>
     {hasRawEnv ? <MachineGroup>
-      <MachineRow title={m.vault_app_raw_env()} description={m.vault_app_raw_env_hint()} checked={rawEnv} disabled={busy}
+      <MachineRow title={m.vault_app_raw_env()} description={m.vault_app_raw_env_hint()} checked={rawEnv} selected={rawEnv} disabled={busy}
         onPress={() => setRawEnv(!rawEnv)} />
     </MachineGroup> : null}
     {entry ? <MachineGroup>

@@ -195,6 +195,11 @@ async fn forward(req: Request<Incoming>, host: &str, shared: &Arc<Shared>) -> Re
 /// Senha mais curta que isto aparece em texto comum: tirá-la da resposta estragaria os dados (`admin` num JSON).
 const MIN_SCRUB: usize = 8;
 
+/// `identity` é texto puro, escrito por extenso.
+fn encoded(headers: &HeaderMap) -> bool {
+    headers.get_all(header::CONTENT_ENCODING).iter().any(|v| !v.as_bytes().trim_ascii().eq_ignore_ascii_case(b"identity"))
+}
+
 /// A resposta do site sem a senha, se ele a devolveu.
 fn back(answer: reqwest::Response, shared: &Shared) -> Reply {
     let (status, mut headers) = (answer.status(), answer.headers().clone());
@@ -205,7 +210,7 @@ fn back(answer: reqwest::Response, shared: &Shared) -> Reply {
             *value = HeaderValue::from_bytes(&clean).unwrap_or_else(|_| HeaderValue::from_static(""));
         }
     }
-    let chunks: BoxStream<'static, Result<Bytes, reqwest::Error>> = if !scrub || headers.contains_key(header::CONTENT_ENCODING) {
+    let chunks: BoxStream<'static, Result<Bytes, reqwest::Error>> = if !scrub || encoded(&headers) {
         answer.bytes_stream().boxed()
     } else {
         if shared.secret.len() != shared.placeholder.len() { headers.remove(header::CONTENT_LENGTH); }

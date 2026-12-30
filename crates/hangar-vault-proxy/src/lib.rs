@@ -38,6 +38,25 @@ impl Site {
     fn covers(&self, host: &str, port: u16) -> bool {
         port == self.port && (host == self.host || host.strip_suffix(&self.host).is_some_and(|sub| sub.ends_with('.')))
     }
+
+    /// As exceções da sessão, sem as que tirariam o site ou um subdomínio dele do proxy.
+    fn no_proxy(&self, session: &[(OsString, OsString)]) -> String {
+        let mut kept = vec!["localhost", "127.0.0.1", "::1"];
+        let own = session.iter().filter(|(k, _)| k == "NO_PROXY" || k == "no_proxy").filter_map(|(_, v)| v.to_str());
+        for rule in own.flat_map(|v| v.split([',', ' '])).filter(|rule| !rule.is_empty()) {
+            if !kept.contains(&rule) && !self.escapes(rule) { kept.push(rule); }
+        }
+        kept.join(",")
+    }
+
+    /// Os programas leem a regra de jeitos diferentes: na dúvida (curinga, faixa de IP com o site em IP), ela cai.
+    fn escapes(&self, rule: &str) -> bool {
+        let rule = rule.to_ascii_lowercase();
+        if rule.contains('/') { return self.host.parse::<IpAddr>().is_ok(); }
+        let name = rule.trim_start_matches(['*', '.']);
+        let name = if name.parse::<IpAddr>().is_ok() { name } else { name.rsplit_once(':').map_or(name, |(host, _)| host).trim_matches(['[', ']']) };
+        name.is_empty() || name.contains('*') || self.host.ends_with(name) || name.ends_with(&self.host)
+    }
 }
 
 /// Só IP ou nome de host, em minúsculas. `a.com/.site.com` termina como o site e, numa URL, é outro: todo nome que vem do
@@ -118,11 +137,12 @@ impl CommandProxy {
     /// O que o comando recebe no lugar da senha.
     pub fn placeholder(&self) -> &str { &self.shared.placeholder }
 
-    /// As variáveis que levam cada programa ao proxy e fazem ele confiar no certificado daqui.
-    pub fn env(&self) -> Vec<(OsString, OsString)> {
+    /// As variáveis que levam cada programa ao proxy e fazem ele confiar no certificado daqui. `session`: o ambiente que
+    /// elas completam, com as exceções de proxy que ele já tinha.
+    pub fn env(&self, session: &[(OsString, OsString)]) -> Vec<(OsString, OsString)> {
         let proxy = format!("http://{}", self.addr);
-        let local = "localhost,127.0.0.1,::1";
-        let mut env: Vec<(OsString, OsString)> = [("HTTPS_PROXY", proxy.as_str()), ("https_proxy", &proxy), ("NO_PROXY", local), ("no_proxy", local),
+        let direct = self.shared.site.no_proxy(session);
+        let mut env: Vec<(OsString, OsString)> = [("HTTPS_PROXY", proxy.as_str()), ("https_proxy", &proxy), ("NO_PROXY", &direct), ("no_proxy", &direct),
             ("NODE_USE_ENV_PROXY", "1")].into_iter().map(|(k, v)| (k.into(), v.into())).collect();
         env.extend(CA_VARS.iter().map(|name| (OsString::from(name), self.bundle.0.clone().into_os_string())));
         env

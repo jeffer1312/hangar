@@ -6,7 +6,7 @@ use std::{collections::HashMap, path::Path, sync::{Arc, Mutex, MutexGuard}, time
 use tokio::{sync::watch, time::Instant};
 use zeroize::Zeroizing;
 
-use super::{KeyError, NewEntry, Policy, Service, State, Vault, VaultError, remote::{UseStart, WaitStatus}, wire::{AskReq, UseKind, UseReq}};
+use super::{KeyError, NewEntry, Policy, Service, State, Vault, VaultError, remote::{UseStart, WaitStatus}, wire::{AskReq, Released, UseKind, UseReq}};
 
 /// Prazo para o dono responder.
 pub const EXPIRES: Duration = Duration::from_secs(10 * 60);
@@ -97,7 +97,7 @@ pub struct Answer {
 }
 
 /// O resultado de `start_use`: o valor na hora ou o pedido aberto (o cartão, para o aviso).
-pub enum Start { Value(Zeroizing<String>), Opened(Card) }
+pub enum Start { Value(Released), Opened(Card) }
 
 struct Request {
     card: Card,
@@ -252,7 +252,7 @@ impl Requests {
             let mut inner = lock(&self.inner);
             prune(&mut inner, Instant::now());
             if let Some(t) = inner.temporary.iter().find(|t| t.session_key == req.session_key && super::same_name(&t.name, &req.entry)) {
-                return Ok(Start::Value(t.value.clone()));
+                return Ok(Start::Value(Released::plain(t.value.clone())));
             }
         }
         let found = vault.by_name(hangar_dir, &req.entry).await;
@@ -261,7 +261,7 @@ impl Requests {
             Self::note(&mut inner, found.as_ref().map(drop).map_err(|e| *e));
             self.publish(&inner);
             let entry = found?;
-            if entry.policy == Policy::Free { return Ok(Start::Value(entry.password)); }
+            if entry.policy == Policy::Free { return Ok(Start::Value(Released::of(entry))); }
             // Sem o turno não dá para saber se o aprovado acabou: a liberação dele fica guardada, sem valer aqui.
             if req.turn.is_some() { inner.grants.retain(|g| g.session_key != req.session_key || g.turn.is_none() || g.turn == req.turn); }
             let grant = inner.grants.iter().position(|g| g.session_key == req.session_key && g.entry_id == entry.id
@@ -269,7 +269,7 @@ impl Requests {
             if let Some(at) = grant {
                 // O primeiro uso depois do cadastro abre o turno, como a aprovação.
                 if req.turn.is_some() { inner.grants[at].turn = req.turn; } else { inner.grants.remove(at); }
-                return Ok(Start::Value(entry.password));
+                return Ok(Start::Value(Released::of(entry)));
             }
             entry.name.clone()
         };
@@ -351,8 +351,8 @@ impl Requests {
             Decision::Allow => {
                 let found = vault.by_name(hangar_dir, entry_name.as_deref().unwrap_or_default()).await;
                 (found.map(|e| {
-                    entry_id = Some(e.id);
-                    WaitStatus::Allowed(e.password)
+                    entry_id = Some(e.id.clone());
+                    WaitStatus::Allowed(Released::of(e))
                 }), true)
             }
             Decision::Save if answer.keep == Some(true) => {

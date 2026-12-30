@@ -9,7 +9,7 @@ use tokio::{io::AsyncReadExt, time::Instant};
 use zeroize::Zeroizing;
 
 use super::{Env, Host, Service, Summary, VaultError, config::{self, Placement},
-    remote::{Remote, RemoteError, UseStart, WaitStatus}, requests::{self, RequestError}, wire::{AskReq, UseReq, WAIT_HOLD}};
+    remote::{Remote, RemoteError, UseStart, WaitStatus}, requests::{self, RequestError}, wire::{AskReq, Released, UseReq, WAIT_HOLD}};
 use hangar_core::terminal_process;
 use hangar_vault_proxy::{CommandProxy, Site};
 use hangar_peer_store::client::PeerClient;
@@ -160,13 +160,13 @@ impl Drop for Pending {
 }
 
 /// A senha liberada para um uso: na hora (`free`, entrada temporária) ou depois da aprovação.
-pub async fn secret(owner: &Owner, req: UseReq, deadline: Instant) -> Result<Zeroizing<String>, String> {
+pub async fn secret(owner: &Owner, req: UseReq, deadline: Instant) -> Result<Released, String> {
     let id = match owner.start_use(req).await? {
-        UseStart::Value(value) => return Ok(value),
+        UseStart::Value(released) => return Ok(released),
         UseStart::Request(id) => id,
     };
     match Pending::new(owner.clone(), id).settle(deadline).await? {
-        WaitStatus::Allowed(value) => Ok(value),
+        WaitStatus::Allowed(released) => Ok(released),
         WaitStatus::Denied => Err(DENIED.into()),
         WaitStatus::TimedOut => Err(NO_ANSWER.into()),
         _ => Err(off_contract()),
@@ -447,13 +447,11 @@ async fn read_tail(mut pipe: impl tokio::io::AsyncRead + Unpin) -> std::io::Resu
     }
 }
 
-/// O site que recebe a senha de `entry` pelo proxy; `None` quando o comando recebe a senha real: entrada sem site HTTPS,
-/// com essa opção ligada, ou numa dona de versão anterior.
+/// O site que recebe a senha pelo proxy; `None` quando o comando recebe a senha real.
 // shortcut: só no Linux. No Windows o PowerShell e o curl do sistema não leem as variáveis do proxy nem do certificado.
-pub fn proxied(entries: &[Summary], entry: &str) -> Option<Site> {
+pub fn proxied(released: &Released) -> Option<Site> {
     if !cfg!(target_os = "linux") { return None; }
-    let found = entries.iter().find(|e| super::same_name(&e.name, entry)).filter(|e| e.raw_env == Some(false))?;
-    Site::parse(found.url.as_deref()?)
+    Site::parse(released.site.as_deref()?)
 }
 
 /// A senha como o comando a recebe: a real, ou o valor provisório de um proxy que vive com ele.
@@ -480,9 +478,10 @@ pub async fn run(command: &str, cwd: &Path, base_env: Env, name: &str, value: &Z
     -> (i64, String) {
     if !cwd.is_dir() { return (-1, format!("a pasta da sessão não existe: {}", cwd.display())); }
     let mut child_cmd = shell(command);
+    let ours = given.proxy.as_ref().map(|proxy| proxy.env(&base_env)).unwrap_or_default();
     child_cmd.current_dir(cwd).env_clear()
         .envs(base_env.into_iter().filter(|(k, _)| !stripped(k)))
-        .envs(given.proxy.iter().flat_map(CommandProxy::env))
+        .envs(ours)
         .env(name, given.proxy.as_ref().map_or(value.as_str(), CommandProxy::placeholder))
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
     let tree = match terminal_process::CommandTree::configure(&mut child_cmd) {

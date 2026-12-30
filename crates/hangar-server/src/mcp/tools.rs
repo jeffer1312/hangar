@@ -3032,10 +3032,9 @@ impl Tools {
         let turn = crate::vault_host::turn(&self.st, &name).await;
         let req = UseReq { origin_server: self.vault_origin(), session_key: key, session: name, entry: a.entry, kind: UseKind::Exec,
             reason: a.reason, target: a.command.clone(), turn };
-        let entry = req.entry.clone();
-        let value = exec::secret(&owner, req, deadline).await?;
-        // Depois da aprovação: o dono pode ter acertado o site ou a opção com o cartão aberto.
-        let site = exec::proxied(&owner.entries().await?, &entry);
+        let released = exec::secret(&owner, req, deadline).await?;
+        let site = exec::proxied(&released);
+        let value = released.value;
         let given = exec::Given::new(site, &value, &env).await?;
         let asked = a.timeout_s.map_or(exec::DEFAULT_TIMEOUT, |s| Duration::from_secs(s.max(1)));
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -3055,7 +3054,7 @@ impl Tools {
         let turn = crate::vault_host::turn(&self.st, &name).await;
         let req = UseReq { origin_server: self.vault_origin(), session_key: key.clone(), session: name.clone(), entry: a.entry,
             kind: UseKind::File, reason: a.reason, target: "arquivo".into(), turn };
-        let value = exec::secret(&owner, req, deadline).await?;
+        let value = exec::secret(&owner, req, deadline).await?.value;
         files::sweep_live(&self.st.vault_service()).await;
         // Tarefa própria: quem desiste da chamada não tira o prazo de um arquivo já gravado.
         let written = tokio::spawn(async move {
@@ -3110,7 +3109,7 @@ impl Tools {
         let owner = &owner;
         let value = fill_value(ready, move || async move {
             match req {
-                Some(req) => exec::secret(owner, req, deadline).await,
+                Some(req) => exec::secret(owner, req, deadline).await.map(|released| released.value),
                 None => entry.username.clone().map(Zeroizing::new).ok_or_else(|| "erro_cofre_sem_usuario: esta senha não tem usuário cadastrado".to_owned()),
             }
         }).await?;
