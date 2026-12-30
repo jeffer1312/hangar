@@ -214,6 +214,14 @@ impl Hangar {
         if let Some(kind) = session.guest_kind.as_deref() {
             let full = kind == "share";
             let owner = self.outside_owner(&target.server, &session.name);
+            // Sem largura para os selos, fica o ícone do nível; de quem é e o que pode vão para a dica.
+            if super::small_window() || f32::from(window.viewport_size().width) < 1000. {
+                let tip = owner.map(|owner| tr_shared("pair_from_owner", &[("dono", &owner)])).into_iter().chain([level_text(full)]).collect::<Vec<_>>().join(" · ");
+                return vec![div().id("pair-access-level").flex_shrink_0().flex().items_center().justify_center().w(px(28.)).h(px(24.)).rounded_full()
+                    .border_1().border_color(theme::border_strong()).aria_label(tip.clone())
+                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                    .child(chrome::small_icon(if full { IconName::Pencil } else { IconName::Eye }, 13., theme::muted())).into_any_element()];
+            }
             return owner.map(|owner| tr_shared("pair_from_owner", &[("dono", &owner)])).into_iter()
                 .map(|text| badge(text, theme::accent()).into_any_element())
                 .chain(std::iter::once(div().flex_shrink_0().flex().items_center().gap(px(4.)).px(px(8.)).h(px(22.)).rounded_full()

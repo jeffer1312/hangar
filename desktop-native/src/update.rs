@@ -1048,6 +1048,9 @@ impl Updater {
 
     pub fn server_outdated(&self) -> bool { outdated(self.active_api) }
 
+    /// O botão da barra está à vista: a barra conta o lugar dele.
+    pub fn shows_button(&self) -> bool { self.all_running || !matches!(self.run, Run::Idle) || self.idle_visible(&self.plan()) }
+
     pub fn active_api(&self) -> Option<u32> { self.active_api }
 
     /// Versão do servidor ativo e a deste app, para a explicação do aviso.

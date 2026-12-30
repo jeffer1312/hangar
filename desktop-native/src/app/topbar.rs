@@ -7,16 +7,28 @@
 //! lateral à esquerda, a lateral sobe até o topo e esta começa na borda dela, com a cor do chat; nas abas e nas páginas
 //! vai de ponta a ponta com o material da lateral. Soltos, é a faixa do web: sem fundo, o papel de parede passa por
 //! trás, só uma linha fina embaixo, e os painéis flutuam abaixo dela com a margem deles.
+use std::rc::Rc;
+
 use super::*;
 use super::costs::web;
 use crate::tour::steps::TourId;
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 
 /// Colada, a altura e o respiro de cima da barra de título do Zeron.
 const TOPBAR_HEIGHT: f32 = 38.;
 const TOPBAR_TOP_PAD: f32 = 4.;
 /// Solta, a altura da faixa de abas do web.
 const TOPBAR_FLOATING_HEIGHT: f32 = 44.;
+const ICON: f32 = 28.;
+const GAP: f32 = 6.;
+const SEARCH_MIN: f32 = 140.;
+/// Abaixo disto a etiqueta da conta já não diz de quem é: fica só a cota.
+const ACCOUNT_MIN: f32 = 160.;
+const ACCOUNT_SHORT: f32 = 100.;
+/// As pílulas passageiras (limpeza, bancada, atualização), pela maior delas.
+const PILL: f32 = 190.;
+/// Os três botões da janela e o vão até os controles.
+const WINDOW_BUTTONS: f32 = 144.;
 /// A cota da pílula da conta é relida de tempos em tempos, além de ao conectar.
 const ACCOUNT_EVERY: Duration = Duration::from_secs(300);
 
@@ -26,6 +38,48 @@ pub(super) struct TopBar {
     account_tick: u64,
     /// Botão apertado na barra vazia: o próximo movimento com ele apertado passa o arrasto ao compositor.
     should_move: bool,
+}
+
+/// Quanto a barra mostra, do mais folgado ao mais apertado; o que sai vai para o menu "…".
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+enum Room { Full, ShortAccount, PagesInMenu, SearchIcon, Least }
+
+/// As larguras do que disputa a barra. As de texto são estimadas para mais: errar aqui só antecipa o menu.
+struct Pieces { left: f32, pills: f32, account_max: Option<f32>, presence: Option<f32>, night: f32, icons: usize, voice: bool }
+
+impl Pieces {
+    fn search(room: Room) -> f32 { if room < Room::SearchIcon { SEARCH_MIN } else { ICON } }
+
+    fn need(&self, room: Room) -> f32 {
+        let slot = |width: f32| width + GAP;
+        let least = room == Room::Least;
+        // Os vãos em volta da busca.
+        let mut need = self.left + self.pills + Self::search(room) + 16. + self.icons as f32 * slot(ICON);
+        if self.account_max.is_some() { need += slot(if room == Room::Full { ACCOUNT_MIN } else { ACCOUNT_SHORT }); }
+        if room < Room::PagesInMenu { need += 5. * slot(ICON); } else { need += slot(ICON); }
+        if let Some(width) = self.presence.filter(|_| !least) { need += slot(if room < Room::PagesInMenu { width } else { ICON }); }
+        if !least { need += slot(self.night) + slot(ICON) + if self.voice { slot(ICON) } else { 0. }; }
+        need
+    }
+
+    /// O primeiro degrau que cabe e a largura da conta nele.
+    fn fit(&self, available: f32) -> (Room, f32) {
+        let room = [Room::Full, Room::ShortAccount, Room::PagesInMenu, Room::SearchIcon].into_iter()
+            .find(|room| self.need(*room) <= available).unwrap_or(Room::Least);
+        let account = if room == Room::Full { (ACCOUNT_MIN + available - self.need(room)).min(self.account_max.unwrap_or(ACCOUNT_MIN)) } else { ACCOUNT_SHORT };
+        (room, account)
+    }
+}
+
+fn text_width(text: &str) -> f32 { text.chars().count() as f32 * 7.2 }
+
+/// Item do menu "…": roda depois de o menu fechar, para o foco dele não tirar o que o item abriu.
+fn more_item(weak: &WeakEntity<Hangar>, icon: IconName, label: String, off: bool, act: fn(&mut Hangar, &mut Window, &mut Context<Hangar>)) -> PopupMenuItem {
+    let weak = weak.clone();
+    PopupMenuItem::new(label).icon(icon).disabled(off).on_click(move |_, window, cx| {
+        let weak = weak.clone();
+        window.defer(cx, move |window, cx| { let _ = weak.update(cx, |this, cx| act(this, window, cx)); });
+    })
 }
 
 /// Controle dentro da barra: o apertar dele não chega à barra, que senão arrastaria a janela.
@@ -75,8 +129,8 @@ impl Hangar {
         }).detach();
     }
 
-    /// O "?" reúne os tours, os tutoriais em vídeo e a opção de mostrar dicas.
-    fn render_tours_button(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// Os tours, os tutoriais em vídeo e a opção de mostrar dicas: o menu do "?" e, sem espaço, um submenu do "…".
+    fn tours_menu(&self, cx: &mut Context<Self>) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + use<> {
         let weak = cx.entity().downgrade();
         let snapshot = self.tour_snapshot(cx);
         let overview = (crate::tour::steps::plan(TourId::Overview, &snapshot).len(), self.tour.seen.tour.is_some());
@@ -84,39 +138,79 @@ impl Hangar {
             .map(|&which| (which, crate::tour::steps::plan(which, &snapshot).len(), crate::tour::steps::unavailable(which, &snapshot)))
             .collect();
         let tips_on = !self.tour.seen.tips_off();
+        move |menu, _, cx| {
+            // Abrir o menu é a ação do passo da visão geral que aponta este botão.
+            let opened = weak.clone();
+            cx.defer(move |cx| { let _ = opened.update(cx, |this, cx| this.tour_event(crate::tour::TourEvent::ToursOpened, cx)); });
+            let item = |which: TourId, sub: String, off: bool| {
+                let weak = weak.clone();
+                PopupMenuItem::element(move |_, _| div().flex().flex_col().py(px(4.))
+                        .child(div().text_color(if off { theme::faint() } else { theme::text() }).child(tr(which.title_key())))
+                        .child(div().text_size(px(11.5)).text_color(theme::faint()).child(sub.clone())))
+                    .disabled(off)
+                    .on_click(move |_, _, cx| { let _ = weak.update(cx, |this, cx| this.start_tour(which, cx)); })
+            };
+            let (count, seen) = overview;
+            let overview_sub = if seen { format!("{} · {}", crate::tour::steps::steps_label(count), tr("tours_seen")) }
+                else { crate::tour::steps::steps_label(count) };
+            let menu = super::sidebar::menu_style(menu).min_w(px(290.)).label(tr("tours_menu_title"))
+                .item(item(TourId::Overview, overview_sub, false));
+            let menu = areas.iter().fold(menu, |menu, (which, count, off)| {
+                let sub = off.map_or_else(|| crate::tour::steps::steps_label(*count), tr);
+                menu.item(item(*which, sub, off.is_some()))
+            });
+            let toggle = weak.clone();
+            menu.separator()
+                .item(PopupMenuItem::new(tr_shared("tutorials_all", &[])).icon(IconName::Play)
+                    .on_click(|_, window, cx| tutorials::open_gallery(window, cx)))
+                .item(PopupMenuItem::new(tr("tour_tips_show")).checked(tips_on)
+                    .on_click(move |_, _, cx| { let _ = toggle.update(cx, |this, cx| this.set_tips_shown(!tips_on, cx)); }))
+        }
+    }
+
+    fn render_tours_button(&self, cx: &mut Context<Self>) -> AnyElement {
         Button::new("topbar-tours").custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::muted())
                 .hover(theme::hover()).active(theme::hover()))
             .icon(chrome::small_icon(IconName::CircleQuestionMark, 16., theme::muted())).size(px(28.)).rounded(px(6.))
             .accessibility_label(tr("tours_button")).tooltip(tr("tours_button"))
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
-                // Abrir o menu é a ação do passo da visão geral que aponta este botão.
-                let opened = weak.clone();
-                cx.defer(move |cx| { let _ = opened.update(cx, |this, cx| this.tour_event(crate::tour::TourEvent::ToursOpened, cx)); });
-                let item = |which: TourId, sub: String, off: bool| {
-                    let weak = weak.clone();
-                    PopupMenuItem::element(move |_, _| div().flex().flex_col().py(px(4.))
-                            .child(div().text_color(if off { theme::faint() } else { theme::text() }).child(tr(which.title_key())))
-                            .child(div().text_size(px(11.5)).text_color(theme::faint()).child(sub.clone())))
-                        .disabled(off)
-                        .on_click(move |_, _, cx| { let _ = weak.update(cx, |this, cx| this.start_tour(which, cx)); })
-                };
-                let (count, seen) = overview;
-                let overview_sub = if seen { format!("{} · {}", crate::tour::steps::steps_label(count), tr("tours_seen")) }
-                    else { crate::tour::steps::steps_label(count) };
-                let menu = super::sidebar::menu_style(menu).min_w(px(290.)).label(tr("tours_menu_title"))
-                    .item(item(TourId::Overview, overview_sub, false));
-                let menu = areas.iter().fold(menu, |menu, (which, count, off)| {
-                    let sub = off.map_or_else(|| crate::tour::steps::steps_label(*count), tr);
-                    menu.item(item(*which, sub, off.is_some()))
-                });
-                let toggle = weak.clone();
-                menu.separator()
-                    .item(PopupMenuItem::new(tr_shared("tutorials_all", &[])).icon(IconName::Play)
-                        .on_click(|_, window, cx| tutorials::open_gallery(window, cx)))
-                    .item(PopupMenuItem::new(tr("tour_tips_show")).checked(tips_on)
-                        .on_click(move |_, _, cx| { let _ = toggle.update(cx, |this, cx| this.set_tips_shown(!tips_on, cx)); }))
-            })
+            .dropdown_menu_with_anchor(Anchor::TopRight, self.tours_menu(cx))
             .into_any_element()
+    }
+
+    /// O "…" com os botões que não couberam. Ele responde pelas âncoras deles: cartão, tour e "Mostrar no app" apontam para cá.
+    fn render_more_button(&self, room: Room, online: bool, cx: &mut Context<Self>) -> AnyElement {
+        use crate::tour::anchors;
+        let least = room == Room::Least;
+        let weak = cx.entity().downgrade();
+        let presence = self.presence_item().filter(|_| least);
+        let night_off = self.night_unavailable();
+        let voice = least && self.voice.enabled && self.voice.call.is_none();
+        let tours = least.then(|| Rc::new(self.tours_menu(cx)));
+        let open = self.costs.view.is_some() || self.worktrees.view.is_some() || self.reviews.view.is_some() || self.mission.open;
+        let button = Button::new("topbar-more").custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::muted())
+                .hover(theme::hover()).active(theme::hover()))
+            .icon(chrome::small_icon(IconName::Ellipsis, 16., theme::muted())).size(px(ICON)).rounded(px(6.)).selected(open)
+            .accessibility_label(tr("topbar_more")).tooltip(tr("topbar_more"))
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
+                let item = |icon, label, off, act| more_item(&weak, icon, label, off, act);
+                let mut menu = super::sidebar::menu_style(menu).min_w(px(240.));
+                if let Some((icon, label, off)) = presence.clone() { menu = menu.item(item(icon, label, off, |this, _, _| this.toggle_presence())); }
+                if least { menu = menu.item(item(IconName::Moon, tr_shared("night_title", &[]), night_off, Hangar::night_click)); }
+                menu = menu.item(item(IconName::Clock, tr_shared("orq_history_title", &[]), !online, Hangar::open_orq_history))
+                    .item(item(IconName::LayoutDashboard, tr("mission_title"), !online, Hangar::toggle_mission))
+                    .item(item(IconName::GitBranch, tr_shared("worktrees_titulo", &[]), !online, Hangar::toggle_worktrees))
+                    .item(item(IconName::GitPullRequest, tr("review_title"), !online, Hangar::toggle_reviews))
+                    .item(item(IconName::ChartColumn, web("nav_custos"), !online, Hangar::toggle_costs));
+                if voice { menu = menu.item(item(IconName::Mic, tr_shared("codex_voice_title", &[]), false, Hangar::toggle_voice_panel)); }
+                match tours.clone() {
+                    Some(tours) => menu.submenu_with_icon(Some(Icon::new(IconName::CircleQuestionMark)), tr("tours_button"), window, cx,
+                        move |menu, window, cx| tours(menu, window, cx)),
+                    None => menu,
+                }
+            });
+        let hidden = [(true, anchors::TOPBAR_REVIEWS), (least, anchors::TOPBAR_PRESENCE), (least, anchors::TOPBAR_NIGHT),
+            (voice, "topbar-voice"), (least, anchors::TOPBAR_TOURS)];
+        control(button).relative().map(|el| hidden.into_iter().filter(|(hidden, _)| *hidden).fold(el, |el, (_, id)| popup::anchor(el, id))).into_any_element()
     }
 
     /// `beside`: ao lado da barra lateral, com a largura do painel direito aberto (0 fechado); a busca fica no meio do chat.
@@ -124,6 +218,31 @@ impl Hangar {
         let floating = theme::is_floating();
         let online = self.api.is_some();
         let settings_open = self.settings.is_some() && !self.settings_live();
+        let updater = cx.try_global::<crate::update::Handle>().map(|handle| handle.0.clone());
+        let cleanup = self.render_worktree_cleanup_trigger(cx);
+        let bench = self.render_bench_pill(cx);
+        let proxy = self.has_proxy_session();
+        let focused = self.focused_account().or_else(|| proxy.then(|| ("codex".into(), tr("create_proxy_choose_account"), None)));
+        let tabs = appearance::get().navigation.tabs();
+        let central_on = self.central_enabled();
+        let assistant_on = self.own_assistant_active() || self.assistant_beta(cx);
+        let in_call = self.voice.call.is_some();
+        let pills = [cleanup.is_some(), bench.is_some(), in_call, updater.as_ref().is_some_and(|u| u.read(cx).shows_button()),
+            updater.as_ref().is_some_and(|u| u.read(cx).server_outdated())].into_iter().filter(|shown| *shown).count();
+        let pieces = Pieces {
+            left: if tabs { 108. } else { 0. } + if central_on { 50. + text_width(&tr("central_title")) } else { 0. } + if assistant_on { 130. } else { 0. },
+            pills: pills as f32 * (PILL + GAP),
+            account_max: focused.is_some().then_some(if crate::appearance::conversation_beta() && !proxy { 360. } else { 280. }),
+            presence: self.presence_item().map(|(_, label, _)| 36. + text_width(&label)),
+            night: if self.night_unavailable() || !self.night_running() { ICON } else { 130. },
+            // Convites e engrenagem não saem da barra: os dois avisam de coisa pendente.
+            icons: 1 + usize::from(self.render_company_invites_button(online, cx).is_some()),
+            voice: self.voice.enabled && !in_call,
+        };
+        let available = f32::from(window.viewport_size().width) - if beside.is_some() { self.nav_width() } else { 0. } - 16.
+            - if cfg!(target_os = "windows") { WINDOW_BUTTONS } else { 0. };
+        let (room, account_width) = pieces.fit(available);
+        let least = room == Room::Least;
         let search_width = if self.selected.is_some() && appearance::conversation_beta() {
             (f32::from(window.viewport_size().width) * 0.265).clamp(260., 420.)
         } else { 420. };
@@ -136,7 +255,14 @@ impl Hangar {
                 .child(div().flex_1().min_w_0().truncate().text_left().text_size(px(13.)).text_color(theme::faint()).child(format!("{}…", web("lista_buscar"))))
                 .child(chrome::kbd("Ctrl K")))
             .on_click(cx.listener(|this, _, window, cx| this.toggle_search(window, cx)));
-        let search = popup::anchor(shrinking(search), crate::tour::anchors::TOPBAR_SEARCH);
+        let search = if room < Room::SearchIcon { shrinking(search).min_w(px(SEARCH_MIN)) } else {
+            control(Button::new("topbar-search").custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::muted())
+                    .hover(theme::hover()).active(theme::hover()))
+                .icon(chrome::small_icon(IconName::Search, 16., theme::muted())).size(px(ICON)).rounded(px(6.)).disabled(!online)
+                .accessibility_label(web("lista_buscar")).tooltip(web("lista_buscar"))
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_search(window, cx))))
+        };
+        let search = popup::anchor(search, crate::tour::anchors::TOPBAR_SEARCH);
         let pill = Button::new("topbar-cost").custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::muted())
                 .hover(theme::hover()).active(theme::hover()))
             .icon(chrome::small_icon(IconName::ChartColumn, 16., theme::muted())).size(px(28.)).rounded(px(6.))
@@ -162,9 +288,7 @@ impl Hangar {
             .accessibility_label(tr("mission_title")).tooltip_with_action(tr("mission_title"), &OpenMission, None)
             .on_click(cx.listener(|this, _, window, cx| this.toggle_mission(window, cx)));
         // A conta da sessão em foco, como a pílula de cota do web: glifo, anel e "44% 5h · nome"; clique abre o cartão de contas.
-        let proxy = self.has_proxy_session();
-        let account = self.focused_account().or_else(|| proxy.then(|| ("codex".into(), tr("create_proxy_choose_account"), None)))
-            .map(|(kind, name, window)| {
+        let account = focused.map(|(kind, name, window)| {
             let quota = self.focused_proxy_quota();
             let quota = if quota.is_empty() { tr("no_data") } else { quota };
             // Conversa nova: a etiqueta curta da conta ("claude-7") em mono, e o uso dito pela janela ("na semana").
@@ -177,18 +301,21 @@ impl Hangar {
                 Some((label, pct)) => format!("{}% {label} · {name}", pct.round()),
                 None => format!("{} · {name}", tr("no_data")),
             } };
+            let short = (room > Room::Full).then(|| if proxy { quota.clone() } else {
+                window.as_ref().map_or_else(|| tr("no_data"), |(label, pct)| format!("{}% {label}", pct.round())) });
             Button::new("topbar-account").ghost().small().selected(self.accounts.card && self.accounts.card_top).disabled(!online)
-                .h(px(26.)).px(px(8.)).rounded_full().max_w(px(if beta { 360. } else { 280. })).min_w_0()
+                .h(px(26.)).px(px(8.)).rounded_full().max_w(px(account_width)).min_w_0()
                 .child(div().min_w_0().flex().items_center().gap(px(6.)).text_size(px(12.5))
                     .child(chrome::provider_glyph(&kind, 14.))
                     .child(chrome::ring(window.as_ref().map(|w| chrome::ContextLevel::plain(w.1))))
-                    .when(proxy, |el| el.child(div().min_w_0().truncate().text_color(theme::muted()).child(name))
+                    .when_some(short.clone(), |el, short| el.child(div().min_w_0().truncate().text_color(theme::muted()).child(short)))
+                    .when(proxy && short.is_none(), |el| el.child(div().min_w_0().truncate().text_color(theme::muted()).child(name))
                         .child(div().flex_shrink_0().text_color(theme::muted()).child(quota)))
-                    .when(beta, |el| el.child(div().min_w_0().truncate().font_family(theme::MONO).text_color(theme::text()).child(beta_name.clone()))
+                    .when(beta && short.is_none(), |el| el.child(div().min_w_0().truncate().font_family(theme::MONO).text_color(theme::text()).child(beta_name.clone()))
                         // Sem janela de cota, o "sem dados" fica à vista como no desenho de sempre.
                         .child(div().min_w_0().truncate().text_color(theme::muted())
                             .child(format!("· {}", beta_usage.clone().unwrap_or_else(|| tr("no_data"))))))
-                    .when(!proxy && !beta, |el| el.child(div().min_w_0().truncate().text_color(theme::muted()).child(label.clone()))))
+                    .when(!proxy && !beta && short.is_none(), |el| el.child(div().min_w_0().truncate().text_color(theme::muted()).child(label.clone()))))
                 .accessibility_label(format!("{}: {label}", tr("ring_account")))
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_top_usage_card(cx)))
         });
@@ -207,14 +334,10 @@ impl Hangar {
         let gear = div().relative().child(gear).when(differing, |el| popup::anchor(el, crate::tour::anchors::MACHINE_DIFFERENCES)
             .child(div().absolute().right(px(1.)).top(px(1.)).size(px(8.)).rounded_full().bg(theme::warning())
                 .shadow(vec![BoxShadow { color: theme::background(), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(2.), inset: false }])));
-        let tours = self.render_tours_button(cx);
-        let voice = self.render_voice_pill(cx);
-        let presence = self.render_presence_button(cx);
+        let tours = (!least).then(|| self.render_tours_button(cx));
+        let voice = self.render_voice_pill(cx).filter(|_| !least || self.voice.call.is_some());
+        let presence = self.render_presence_button(room >= Room::PagesInMenu, cx).filter(|_| !least);
         let invites = self.render_company_invites_button(online, cx);
-        let cleanup = self.render_worktree_cleanup_trigger(cx);
-        let bench = self.render_bench_pill(cx);
-        let cleaning = cleanup.is_some() || bench.is_some();
-        let updater = cx.try_global::<crate::update::Handle>().map(|handle| handle.0.clone());
         let outdated = updater.as_ref().filter(|u| u.read(cx).server_outdated()).map(|u| {
             let (running, app) = u.read(cx).outdated_versions();
             let tip = tr("app_server_outdated_tip").replace("{server}", &self.server_label(cx)).replace("{running}", &running).replace("{app}", &app);
@@ -225,7 +348,6 @@ impl Hangar {
                 .accessibility_label(tip.clone()).tooltip(tip)
                 .on_click(cx.listener(|this, _, window, cx| this.open_settings(settings::Page::Servers, window, cx)))
         });
-        let central_on = self.central_enabled();
         let central_active = central_on && self.new_chat_screen() && self.reopen.is_none() && !self.page_open();
         let central_btn = central_on.then(|| {
             Button::new("topbar-central")
@@ -272,9 +394,10 @@ impl Hangar {
             // No Windows a barra é legenda do sistema, que já alterna maximizar no duplo clique.
             .on_click(|event, window, _| if event.click_count() == 2 && !cfg!(target_os = "windows") {
                 if cfg!(target_os = "macos") { window.titlebar_double_click() } else { window.zoom_window() }
-            })
+            });
+        let row = div().flex_1().min_w_0().h_full().flex().items_center().gap(px(8.)).overflow_hidden()
             // Com abas não há barra lateral para levar a marca: ela fica no canto da barra de cima, como no topo da lateral.
-            .when(appearance::get().navigation.tabs(), |el| el.child(div().flex_shrink_0().pl(px(4.)).flex().items_center().gap_2()
+            .when(tabs, |el| el.child(div().flex_shrink_0().pl(px(4.)).flex().items_center().gap_2()
                 .child(control(self.render_health_icon(30., true, cx)))
                 .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(tr("brand")))))
             .children(central_btn.map(|btn| popup::anchor(control(btn), crate::tour::anchors::TOPBAR_CENTRAL)))
@@ -285,31 +408,33 @@ impl Hangar {
                     .children(bench.map(|bench| popup::anchor(control(bench), crate::tour::anchors::TOPBAR_BENCH)))
                     .children(account.map(|account| shrinking(popup::anchor(div().min_w_0(), "topbar-account").child(account))))
                     .children(presence.map(|presence| popup::anchor(control(presence), crate::tour::anchors::TOPBAR_PRESENCE)))
-                    .child(popup::anchor(control(self.render_night_button(cx)), crate::tour::anchors::TOPBAR_NIGHT))
+                    .when(!least, |el| el.child(popup::anchor(control(self.render_night_button(cx)), crate::tour::anchors::TOPBAR_NIGHT)))
                     .children(invites.map(|invites| popup::anchor(control(invites), crate::tour::anchors::TOPBAR_COMPANY_INVITES)))
-                    .child(control(Button::new("topbar-orq-history").ghost().icon(IconName::Clock).size(px(28.)).disabled(!online)
-                        .tooltip(tr_shared("orq_history_title", &[])).accessibility_label(tr_shared("orq_history_title", &[]))
-                        .on_click(cx.listener(|this, _, window, cx| this.open_orq_history(window, cx)))))
-                    .child(control(mission))
-                    .child(control(worktrees))
-                    .child(popup::anchor(control(reviews), crate::tour::anchors::TOPBAR_REVIEWS))
-                    .child(control(pill))
+                    .when(room < Room::PagesInMenu, |el| el
+                        .child(control(Button::new("topbar-orq-history").ghost().icon(IconName::Clock).size(px(28.)).disabled(!online)
+                            .tooltip(tr_shared("orq_history_title", &[])).accessibility_label(tr_shared("orq_history_title", &[]))
+                            .on_click(cx.listener(|this, _, window, cx| this.open_orq_history(window, cx)))))
+                        .child(control(mission))
+                        .child(control(worktrees))
+                        .child(popup::anchor(control(reviews), crate::tour::anchors::TOPBAR_REVIEWS))
+                        .child(control(pill)))
                     .children(outdated.map(control))
                     .children(updater.map(control))
                     .children(voice.map(control))
-                    .child(popup::anchor(control(tours), crate::tour::anchors::TOPBAR_TOURS))
-                    .child(control(gear));
+                    .children(tours.map(|tours| popup::anchor(control(tours), crate::tour::anchors::TOPBAR_TOURS)))
+                    .child(control(gear))
+                    .when(room >= Room::PagesInMenu, |el| el.child(self.render_more_button(room, online, cx)));
                 match beside {
                     // Com o painel direito aberto, a busca centra no chat e os controles ficam sobre o painel; mais largos que
                     // ele, invadem o vazio do chat sem empurrar a busca.
-                    Some(side) if side > 0. => el.child(div().flex_1().min_w_0().flex().child(div().flex_1()).child(search.min_w(px(140.))).child(div().flex_1()))
-                        .child(if cleaning { controls.flex_shrink_0().min_w(px(side)) } else { controls.flex_shrink_0().w(px(side)) }),
+                    Some(side) if side > 0. => el.child(div().flex_1().min_w_0().flex().child(div().flex_1()).child(search).child(div().flex_1()))
+                        .child(controls.flex_shrink_0().min_w(px(side.min(available - pieces.left - Pieces::search(room) - 16.).max(0.)))),
                     // Sem `min_w_0`: mais estreitos que os botões, os controles avançavam por cima da busca.
-                    _ => el.child(div().flex_1()).child(search.min_w(px(140.)))
-                        .child(if cleaning { controls.flex_shrink_0() } else { controls.flex_1() }),
+                    _ => el.child(div().flex_1()).child(search).child(controls.flex_1()),
                 }
-            })
-            .when(cfg!(target_os = "windows"), |el| el.child(window_buttons(window, floating)));
+            });
+        // Fora da fileira que corta: o que não couber some antes de empurrar os botões da janela para fora dela.
+        let bar = bar.child(row).when(cfg!(target_os = "windows"), |el| el.child(window_buttons(window, floating)));
         if floating || beside.is_some() { bar.into_any_element() } else { chrome::glass_panel(bar, px(0.)) }
     }
 }
@@ -327,5 +452,32 @@ impl Hangar {
         let conta = self.selected.as_ref()?.conta.as_deref()?;
         // Só a máquina da sessão, pelo endereço normalizado: a etiqueta de outra ficaria ao lado da cota desta.
         self.tags.get(&self.open_server())?.accounts.get(conta).map(|badge| badge.name.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ACCOUNT_SHORT, Pieces, Room};
+
+    fn pieces() -> Pieces { Pieces { left: 0., pills: 0., account_max: Some(280.), presence: Some(72.), night: 28., icons: 1, voice: true } }
+
+    #[test]
+    fn what_does_not_fit_leaves_the_bar_in_order_and_the_account_takes_what_is_left() {
+        let pieces = pieces();
+        assert_eq!(pieces.fit(1600.), (Room::Full, 280.), "com folga a conta para no teto dela");
+        let tight = pieces.need(Room::Full);
+        assert_eq!(pieces.fit(tight + 40.), (Room::Full, 200.));
+        let rooms: Vec<Room> = [tight - 1., pieces.need(Room::ShortAccount) - 1., pieces.need(Room::PagesInMenu) - 1., pieces.need(Room::SearchIcon) - 1.]
+            .into_iter().map(|width| pieces.fit(width).0).collect();
+        assert_eq!(rooms, [Room::ShortAccount, Room::PagesInMenu, Room::SearchIcon, Room::Least]);
+    }
+
+    #[test]
+    fn a_710_window_beside_the_list_keeps_everything_reachable_inside_the_bar() {
+        // 268 da lista, 16 de respiro e 144 dos botões da janela no Windows.
+        let available = 710. - 268. - 16. - 144.;
+        let (room, account) = pieces().fit(available);
+        assert_eq!((room, account), (Room::Least, ACCOUNT_SHORT));
+        assert!(pieces().need(room) <= available, "{} passa de {available}", pieces().need(room));
     }
 }

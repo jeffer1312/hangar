@@ -21,6 +21,10 @@ const PANEL_GAP: f32 = 6.;
 const LIST_SIDE: f32 = 6.;
 const ROW_SIDE: f32 = 4.;
 const ROW_TEXT: f32 = 20.;
+/// Na janela pequena, a mensagem sozinha divide a linha do cabeçalho: a altura dessa linha e o lugar do "Na fila · 1".
+const MERGED_HEIGHT: f32 = 34.;
+const MERGED_PANEL: f32 = 2. * BORDER + MERGED_HEIGHT;
+const MERGED_LABEL: f32 = 78.;
 /// Miniaturas por linha: vídeo leva os quadros dele junto e encheria a linha.
 const ROW_IMAGES: usize = 3;
 
@@ -61,6 +65,8 @@ pub(super) struct QueueUi {
     last: Rc<[QueueEntry]>,
     /// Linhas à vista e se o painel pode deslizar, como no último desenho: a raiz faz a conta da altura por eles.
     shape: (usize, bool),
+    /// A mensagem está na linha do cabeçalho, no último desenho.
+    merged: bool,
     /// A altura deslizante com que o painel foi desenhado no último quadro, e a que a raiz já contou para este.
     drawn: Option<f32>,
     planned: Option<f32>,
@@ -97,7 +103,7 @@ impl QueueUi {
     fn sliding_height(&self) -> Option<f32> {
         let (rows, slides) = self.shape;
         (slides && self.slide.is_some_and(|(_, opening, at)| slide_spec(opening).raw(at) < 1.))
-            .then(|| (panel_height(rows) + PANEL_GAP) * self.fraction())
+            .then(|| (if self.merged { MERGED_PANEL } else { panel_height(rows) } + PANEL_GAP) * self.fraction())
     }
 }
 
@@ -128,9 +134,18 @@ fn row_place_above(card: Bounds<Pixels>) -> Bounds<Pixels> {
     Bounds::new(point(card.origin.x + px(side), card.origin.y - px(top)), size(card.size.width - px(2. * side), px(ROW_TEXT)))
 }
 
+/// O mesmo com a mensagem na linha do cabeçalho.
+fn merged_place_above(card: Bounds<Pixels>) -> Bounds<Pixels> {
+    let (left, side) = (BORDER + LIST_SIDE + MERGED_LABEL, BORDER + LIST_SIDE + ROW_SIDE);
+    let top = PANEL_GAP + BORDER + (MERGED_HEIGHT + ROW_TEXT) / 2.;
+    Bounds::new(point(card.origin.x + px(left), card.origin.y - px(top)), size(card.size.width - px(left + side), px(ROW_TEXT)))
+}
+
 /// O lugar da linha local do painel agora, pelo cartão do composer do último quadro; `None` sem ele na tela.
-pub(super) fn row_place() -> Option<Bounds<Pixels>> {
-    popup::anchor_peek(crate::tour::anchors::COMPOSER).map(row_place_above)
+/// `alone`: nada esperava na fila antes dela.
+pub(super) fn row_place(alone: bool) -> Option<Bounds<Pixels>> {
+    let place = if alone && small_window() { merged_place_above } else { row_place_above };
+    popup::anchor_peek(crate::tour::anchors::COMPOSER).map(place)
 }
 
 /// Quem entra no turno em andamento por mensagem: os modos de entrega valem para ele.
@@ -399,6 +414,8 @@ impl Hangar {
         if self.queue.collapsed || entries.len() != 1 && !entries.iter().any(|e| e.id == send_flight::LOCAL_QUEUE) { self.flight_places.queue.set(None); }
         let rows = if self.queue.collapsed { 0 } else { entries.len() };
         self.queue.shape = (rows, slides);
+        let merged = small_window() && rows == 1 && slides;
+        self.queue.merged = merged;
         let expanded = !self.queue.collapsed;
         let header_focus = window.use_keyed_state("queue-panel-header-focus", cx, |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone();
         let weak = cx.entity().downgrade();
@@ -412,13 +429,23 @@ impl Hangar {
             .child(div().flex_1().min_w_0().child(tr("queued")))
             .child(div().font_family(theme::MONO).text_color(theme::faint()).child(entries.len().to_string()))
             .child(chrome::small_icon(if expanded { IconName::ChevronDown } else { IconName::ChevronUp }, 14., theme::faint()));
-        let list = (expanded && !entries.is_empty()).then(|| {
+        let list = (expanded && !merged && !entries.is_empty()).then(|| {
             let rows: Vec<AnyElement> = (0..entries.len()).map(|i| self.render_queue_row(&entries, (actions, steer), i, window, cx)).collect();
             div().id("queue-panel-list").max_h(px(LIST_MAX)).overflow_y_scroll().flex().flex_col().gap(px(ROW_GAP)).px(px(LIST_SIDE)).pb(px(LIST_PAD))
                 .children(rows)
         });
-        let top = div().h(px(HEAD_HEIGHT)).flex_shrink_0().flex().flex_wrap().items_center().gap(px(6.)).pr(px(10.))
-            .child(div().flex_1().min_w_0().child(header));
+        let top = if merged {
+            let row = self.render_queue_row(&entries, (actions, steer), 0, window, cx);
+            div().h(px(MERGED_HEIGHT)).flex_shrink_0().flex().items_center().px(px(LIST_SIDE))
+                .child(div().w(px(MERGED_LABEL)).flex_shrink_0().pl(px(6.)).truncate().text_size(px(12.5)).text_color(theme::muted()).child(format!("{} · 1", tr("queued"))))
+                .child(div().flex_1().min_w_0().child(row))
+                .child(Button::new("queue-panel-collapse").ghost().xsmall().icon(IconName::ChevronDown)
+                    .tooltip(tr_shared("queue_panel_collapse", &[])).accessibility_label(tr_shared("queue_panel_collapse", &[]))
+                    .on_click(cx.listener(|this, _, _, cx| { this.queue.collapsed = true; cx.notify(); })))
+        } else {
+            div().h(px(HEAD_HEIGHT)).flex_shrink_0().flex().flex_wrap().items_center().gap(px(6.)).pr(px(10.))
+                .child(div().flex_1().min_w_0().child(header))
+        };
         // Fora da lista: com o painel recolhido o aviso e o Reabrir continuam à vista.
         let stalled = stalled.then(|| div().id("queue-stalled").flex().flex_wrap().items_center().gap(px(8.)).px(px(12.)).pb(px(6.))
             .child(div().flex_1().min_w_0().text_size(px(12.5)).text_color(theme::warning())
@@ -553,7 +580,7 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::{DeliveryMode, effective_mode, panel_height, row_label, row_place_above, sends_direct, stalled_notice};
+    use super::{DeliveryMode, MERGED_PANEL, effective_mode, merged_place_above, panel_height, row_label, row_place_above, sends_direct, stalled_notice};
     use crate::api::dto::ChatEvent;
     use gpui_kit::{Bounds, point, px, size};
 
@@ -570,6 +597,16 @@ mod tests {
         // O cartão do composer em (22, 735), com 1320 de largura: a linha medida na tela ficou em (33, 699), 1298 x 20.
         let card = Bounds::new(point(px(22.), px(735.)), size(px(1320.), px(90.)));
         assert_eq!(row_place_above(card), Bounds::new(point(px(33.), px(699.)), size(px(1298.), px(20.))));
+    }
+
+    #[test]
+    fn in_a_small_window_the_only_message_shares_the_header_line() {
+        let card = Bounds::new(point(px(22.), px(600.)), size(px(700.), px(70.)));
+        let place = merged_place_above(card);
+        // O texto fica no meio da linha única: painel de 36, a 6 do compositor.
+        assert_eq!(place.center().y, px(600. - 6. - MERGED_PANEL / 2.));
+        assert_eq!(place.right(), row_place_above(card).right());
+        assert!(MERGED_PANEL < panel_height(1));
     }
 
     #[test]
