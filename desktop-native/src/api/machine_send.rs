@@ -73,6 +73,8 @@ pub(crate) struct MachineSendView {
     /// Alguma diferença espera: em "Falta decidir" ela também pode ficar como está, ou valer a versão desta máquina.
     pub asks: bool,
     pub kept: usize,
+    /// As contas e a aparência não foram comparadas.
+    pub missed: bool,
     /// Os sites em que falta o login do Git para algo que falhou.
     pub sites: Vec<String>,
 }
@@ -88,8 +90,11 @@ pub(crate) struct Extra { pub entry: String, pub kind: SendKind }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub(crate) struct SendMemory {
     pub sent: BTreeMap<String, Sent>,
-    /// `None`: ainda comparando; vazio também quando a leitura falhou.
+    /// `None`: ainda comparando; vazio também quando não deu para comparar.
     pub extras: Option<Vec<Extra>>,
+    /// Por que não deu para comparar as contas e a aparência: sem isso, não são iguais nem diferentes.
+    #[serde(default, rename = "extrasError")]
+    pub extras_error: String,
 }
 
 fn counted(key: &str, count: usize) -> String {
@@ -151,7 +156,7 @@ pub(crate) fn machine_send_view(servers: &[ServerEntry], reads: &Reads, remember
     let main = progress.machines.iter().find(|one| one.role == MachineRole::Main);
     let base = |state: ViewState, reason: String| MachineSendView {
         state, reason, main: main.map_or_else(|| choice.main.clone(), |main| main.name.clone()), machine: mine.name.clone(),
-        rows: Vec::new(), equal: Vec::new(), decide: 0, asks: false, kept: 0, sites: Vec::new(),
+        rows: Vec::new(), equal: Vec::new(), decide: 0, asks: false, kept: 0, missed: !memory.extras_error.is_empty(), sites: Vec::new(),
     };
     let blocked = |reason: String| Some(base(ViewState::Blocked, reason));
     match mine.role {
@@ -177,7 +182,7 @@ pub(crate) fn machine_send_view(servers: &[ServerEntry], reads: &Reads, remember
     }).collect();
     let waiting: Vec<&str> = view.differences.iter().filter(|one| SendKind::of(one.kind).is_none()).map(|one| one.entry.as_str()).collect();
     let other: HashSet<&str> = rows.iter().map(|row| row.item).chain(waiting.iter().map(|entry| item_of(entry))).chain(view.kept.iter().map(|entry| item_of(entry)))
-        .chain(view.failures.iter().map(|failure| item_of(&failure.entry))).collect();
+        .chain(view.failures.iter().map(|failure| item_of(&failure.entry))).chain(EXTRAS.into_iter().filter(|_| !memory.extras_error.is_empty())).collect();
     let equal: Vec<String> = ITEMS.into_iter().filter(|item| !other.contains(item)).map(item_label).collect();
     let sites: BTreeSet<String> = entries.iter().filter_map(|(_, site)| site.clone()).collect();
     Some(MachineSendView { rows, equal, decide: waiting.len(), asks: !view.differences.is_empty(), kept: view.kept.len(), sites: sites.into_iter().collect(), ..base(ViewState::Ready, String::new()) })
@@ -192,6 +197,11 @@ pub(crate) fn machine_send_count(reads: &Reads, server: &str) -> usize {
 /// Falta decidir algo que não é só mandar: o que só ela tem, o que a principal apagou ou as duas versões de uma coisa.
 pub(crate) fn machine_decides(reads: &Reads, server: &str) -> bool {
     reads.get(server).and_then(Read::view).is_some_and(|view| view.differences.iter().any(|one| !view.sends || matches!(SendKind::of(one.kind), None | Some(SendKind::Changed))))
+}
+
+/// A última leitura dela diz que nada difere da principal.
+pub(crate) fn machine_equal(reads: &Reads, server: &str) -> bool {
+    reads.get(server).and_then(Read::view).is_some_and(|view| view.compared && view.differences.is_empty())
 }
 
 /// Algo ainda chega a esta máquina.
@@ -250,7 +260,7 @@ pub(crate) fn send_headline(view: &MachineSendView, phase: SendPhase) -> (String
         }
         SendPhase::Done => {
             let accounts = view.rows.iter().any(|row| row.item == "claude_accounts" && row.entries.iter().any(|one| one.kind == SendKind::New));
-            (if view.decide > 0 || view.kept > 0 { text("main_machine_send_all_sent") } else { tr_shared("main_machine_send_equal", &[main]) },
+            (if view.decide > 0 || view.kept > 0 || view.missed { text("main_machine_send_all_sent") } else { tr_shared("main_machine_send_equal", &[main]) },
                 if accounts { text("main_machine_send_account_login") } else if view.kept > 0 { counted("kept", view.kept) } else { String::new() })
         }
     }

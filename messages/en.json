@@ -16801,6 +16801,7 @@
   "main_machine_send_pick": "Pick a machine to see what it is missing",
   "main_machine_send_more": "Connection, name and maintenance",
   "main_machine_send_extras_failed": "Could not compare the accounts and the appearance. {reason}",
+  "main_machine_send_extras_no_main": "The accounts and the appearance were not compared: the main machine is not in this app.",
   "main_machine_err_git_key": "The plugin's site only takes an SSH key, and that machine has none registered there. Add its key on the site and try again.",
   "main_machine_err_git_missing": "The main machine has no Git login on that site either. Sign in there first and try again.",
   "main_machine_err_git_temporary": "The main machine's Git login on that site expires soon and only renews there. Use an access token from the site and try again.",

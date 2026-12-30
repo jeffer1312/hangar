@@ -2205,7 +2205,9 @@ algo, e a tela dela mostra o que falta, envia e conta o resultado.
 - **O login é buscado, não empurrado.** Quem precisa pede à principal pela ligação que já existe entre as duas, com `send_secret`: o app
   só diz o site. Empurrar faria a senha passar pelo celular. `git credential fill` lê na principal; no destino, `approve` grava e um novo
   `fill` confirma, porque o gravador `cache` e o Git sem gravador aceitam o `approve` e esquecem. Login com prazo (OAuth) é recusado,
-  porque só se renova na máquina de origem. Se o novo não fica guardado, o login que o destino já tinha volta. Site só com SSH tem
+  porque só se renova na máquina de origem. Sem gravador que guarde, entra o `store` do Git só para aquele
+  site: a senha fica em texto puro em `~/.git-credentials`, com leitura só do dono, porque sem isso o plugin não se atualizaria sozinho.
+  Se o novo não fica guardado, o login que o destino já tinha volta. Site só com SSH tem
   código próprio: senha não resolve. O site pedido é o que o Git diz ter recusado, porque o de um submódulo não é o da loja.
 - **Limites aceitos:** quem não tem principal, ou deixou a máquina separada, não copia mais nada pela tela (as rotas `/api/config-sync`
   ficam). Enviar para várias de uma vez é só por "Falta decidir". Contas e aparência não entram no Desfazer.

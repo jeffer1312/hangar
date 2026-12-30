@@ -30,11 +30,12 @@ const EQUAL: &str = "equal";
 pub(super) struct Slot {
     memory: SendMemory,
     picks: SendPicks,
-    extras_error: String,
     /// Por que o que ficou como estava não voltou a ser perguntado.
     kept_error: String,
     /// As contas, a aparência e os logins já foram pedidos nesta abertura.
     asked: bool,
+    /// A principal com que eles foram comparados.
+    compared_with: Option<String>,
     /// O interruptor do login do Git.
     login: bool,
     /// Os sites em que só a principal tem login.
@@ -51,8 +52,8 @@ pub(super) struct Slot {
 impl Slot {
     /// O que já terminou sai; o comparado fica até a leitura nova.
     fn start_over(&mut self) {
-        let extras = self.memory.extras.take();
-        *self = Self { memory: SendMemory { extras, ..Default::default() }, extras_error: std::mem::take(&mut self.extras_error), offered: std::mem::take(&mut self.offered), ..Default::default() };
+        let memory = SendMemory { extras: self.memory.extras.take(), extras_error: std::mem::take(&mut self.memory.extras_error), ..Default::default() };
+        *self = Self { memory, offered: std::mem::take(&mut self.offered), compared_with: self.compared_with.take(), ..Default::default() };
     }
 
     fn mark(&mut self, entries: &[SendEntry], waiting: bool, failed: impl Fn(&str) -> String) {
@@ -166,7 +167,7 @@ impl SendPane {
     fn order(&self) -> Order {
         // O que ficou sem login só entra com ele: vai junto, e o que falhou é repetido.
         if self.phase == SendPhase::Failed && !self.view.sites.is_empty() {
-            let failed = self.view.rows.iter().flat_map(|row| &row.entries).filter(|one| one.state == SendState::Failed).cloned().collect();
+            let failed = send::send_chosen(&self.view, &self.slot.picks).into_iter().filter(|one| one.state == SendState::Failed).collect();
             return Order { chosen: failed, sites: self.view.sites.clone(), login: true };
         }
         let chosen = send::send_chosen(&self.view, &self.slot.picks);
@@ -479,7 +480,7 @@ impl Render for SendPane {
         let login = if comparing { None } else { self.login_row(clock, cx) };
         let decide = (!comparing && !self.locked() && self.view.asks).then(|| self.decide_row(cx));
         let kept = (!comparing && !self.locked() && self.view.kept > 0).then(|| self.kept_row(cx));
-        let extras_error = [self.slot.extras_error.as_str(), self.slot.kept_error.as_str()].into_iter().filter(|error| !error.is_empty()).collect::<Vec<_>>().join("\n");
+        let extras_error = [self.slot.memory.extras_error.as_str(), self.slot.kept_error.as_str()].into_iter().filter(|error| !error.is_empty()).collect::<Vec<_>>().join("\n");
         div().id("machine-send").debug_selector(|| "machine-send".into()).relative().flex().flex_col().text_color(theme::text())
             // O clarão vai até a borda do painel, que recua 22.
             .child(div().absolute().left(px(-22.)).right(px(-22.)).top(px(-22.)).h(px(260.)).rounded_t(px(15.))
@@ -533,7 +534,7 @@ impl Hangar {
     }
 
     /// Acabou de ficar igual por um envio daqui.
-    pub(super) fn just_sent(&self, server: &str) -> bool { self.main_machine.sends.get(server).is_some_and(Slot::landed) && !self.send_moving(server) }
+    pub(super) fn just_sent(&self, server: &str) -> bool { self.main_machine.sends.get(server).is_some_and(Slot::landed) && !self.send_moving(server) && send::machine_equal(&self.main_machine.reads, server) }
 
     /// De quantos em quantos segundos ler as máquinas por causa de um envio.
     pub(super) fn sending_pace(&self) -> Option<u64> {
@@ -589,22 +590,32 @@ impl Hangar {
         let ready = matches!(m.reads.get(server), Some(rules::Read::Ok(_))) && main.as_ref().is_none_or(|main| m.reads.contains_key(main));
         if m.sample || !receives || !ready { return; }
         let slot = m.sends.entry(server.to_owned()).or_default();
-        if slot.asked || slot.busy { return; }
+        if slot.busy { return; }
+        if slot.compared_with != main {
+            // O que se comparou com a principal de antes não vale para a de agora.
+            (slot.asked, slot.memory.extras, slot.compared_with) = (false, None, main.clone());
+            slot.offered.clear();
+        }
+        if slot.asked { return; }
         slot.asked = true;
         let Some((main, machine)) = main.and_then(|main| self.send_entry(&main)).zip(self.send_entry(server)) else {
             // Sem a principal na lista, não há de quem comparar isso; o resto a máquina busca sozinha.
-            if let Some(slot) = self.main_machine.sends.get_mut(server) { slot.memory.extras.get_or_insert_default(); }
+            if let Some(slot) = self.main_machine.sends.get_mut(server) {
+                (slot.memory.extras, slot.memory.extras_error) = (Some(Vec::new()), tr_shared("main_machine_send_extras_no_main", &[]));
+            }
             return;
         };
+        let with = main.id.clone();
         let job = self.runtime.spawn(async move { futures::future::join(send::read_send_extras(&main, &machine), send::read_git_logins(&main, &machine)).await });
         let server = server.to_owned();
         cx.spawn(async move |this, cx| {
             let (extras, logins) = job.await.unwrap_or_else(|_| { let failed = || tr_shared("main_machine_tap_failed", &[]); (Err(failed()), Err(failed())) });
             let _ = this.update(cx, |this, cx| this.change_send(&server, cx, |slot| {
+                if slot.compared_with.as_ref() != Some(&with) { return; }
                 // Sem saber dos logins, a linha só aparece quando uma falha pedir por ele.
                 match logins { Ok(sites) => slot.offered = sites, Err(error) => crate::log_line(&format!("machine_send: logins do Git não lidos: {error}")) }
                 if slot.busy { return; }
-                (slot.memory.extras, slot.extras_error) = match extras {
+                (slot.memory.extras, slot.memory.extras_error) = match extras {
                     Ok(extras) => (Some(extras), String::new()),
                     Err(reason) => (Some(Vec::new()), tr_shared("main_machine_send_extras_failed", &[("reason", reason.as_str())])),
                 };
@@ -619,24 +630,28 @@ impl Hangar {
     }
 
     fn ask_send(&mut self, server: String, view: &MachineSendView, order: Order, window: &mut Window, cx: &mut Context<Self>) {
+        // Com as versões que a tela mostrava: a máquina recusa o que mudar daqui até o envio.
+        let request = send::send_body(&self.main_machine.reads, &server, &order.chosen);
+        let main = self.main_of();
         let (title, body, ok) = if order.login {
-            (tr_shared("main_machine_send_login_title", &[]), send::send_login_text(&view.machine, &order.sites), "main_machine_send_login_confirm")
+            let body = if order.chosen.is_empty() { send::send_login_text(&view.machine, &order.sites) } else { send::send_confirm_text(view, &order.chosen, &order.sites) };
+            (tr_shared("main_machine_send_login_title", &[]), body, "main_machine_send_login_confirm")
         } else {
             (tr_shared("main_machine_send_confirm_title", &[("machine", view.machine.as_str())]), send::send_confirm_text(view, &order.chosen, &order.sites), "main_machine_send_confirm")
         };
         let this = cx.entity().downgrade();
         chrome::confirm_alert_or(window, cx, title, body, tr_shared("main_machine_send_not_now", &[]), tr_shared(ok, &[]), move |_, cx| {
-            let _ = this.update(cx, |this, cx| this.start_send(&server, order.clone(), cx));
+            // Trocada a principal, o que foi escolhido era da outra.
+            let _ = this.update(cx, |this, cx| if this.main_of() == main { this.start_send(&server, order.clone(), request.clone(), cx) });
             true
         });
     }
 
     /// Leva o que foi confirmado, mesmo com a tela fechada. O login do Git vai antes; sem ele guardado lá, o resto não sai.
-    fn start_send(&mut self, server: &str, order: Order, cx: &mut Context<Self>) {
+    fn start_send(&mut self, server: &str, order: Order, body: Option<Value>, cx: &mut Context<Self>) {
         let main = self.main_of().and_then(|main| self.send_entry(&main));
         let Some(machine) = self.send_entry(server).filter(|_| !self.main_machine.sample) else { return };
         let m = &mut self.main_machine;
-        let body = send::send_body(&m.reads, server, &order.chosen);
         let slot = m.sends.entry(server.to_owned()).or_default();
         if slot.busy { return; }
         (slot.busy, slot.since, slot.bringing) = (true, Some(Instant::now()), !order.sites.is_empty());

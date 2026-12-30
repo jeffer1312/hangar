@@ -1744,7 +1744,9 @@ Em **Configurações → Servidores**, a lista diz em qual máquina **falta envi
 
 **Login do Git.** Plugin de repositório privado só instala onde o Git tem login no site dele. A linha **Login do Git** vem desligada.
 Ligue-a, ou toque em **Enviar o login e tentar de novo** quando o plugin falhar por isso: a máquina passa a baixar e enviar código
-naquele site com o seu usuário. O login vai direto da principal para ela, sem passar pelo app. Só vale para site https; o que aceita
+naquele site com o seu usuário. O login vai direto da principal para ela, sem passar pelo app. Ela o guarda onde o Git dela já guarda
+logins. Se o Git dela não guarda nenhum, ou guarda só por alguns minutos (`cache`), o login daquele site fica no arquivo
+`~/.git-credentials`, em texto puro, que só o seu usuário lê. Só vale para site https; o que aceita
 apenas chave SSH precisa da chave cadastrada lá, e login que vence logo pede um token de acesso do site.
 
 **Contas do Claude** chegam com o mesmo nome, o apelido e as chaves do `settings.json` que só elas têm, sem o login: entre em cada uma

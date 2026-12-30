@@ -21,7 +21,7 @@ import { Notice } from '../machines/parts';
 import { GROUP_ICON, useAbouts } from './Decide';
 import { GhostButton, Glow, MainButton, useMachineIcons } from './MainMachineGate';
 import { DECIDE_HEIGHT, DecideStage, OUT, Reveal, useClock, type DecideCargo, type DecideStop } from './Stage';
-import { loadSend, pickEntries, reviewKept, sendNow, switchLogin, useSendSlot, type SendSlot } from './sendStore';
+import { loadSend, pickEntries, reviewKept, sendNow, switchLogin, useSendSlot, type SendOrder, type SendSlot } from './sendStore';
 import { openDecision, useMainMachine } from './store';
 
 const ICON: Partial<Record<SendRow['item'], IconName>> = { claude_plugins: 'Plug', claude_accounts: 'User', hangar_appearance: 'Palette' };
@@ -105,7 +105,7 @@ export function MachineSend({ server, sending: { view, phase, slot } }: { server
   </>;
 }
 
-interface Asked { title: string; body: string; confirm: string; chosen: readonly SendEntry[]; sites: readonly string[] }
+interface Asked extends SendOrder { title: string; body: string; confirm: string; main: string }
 
 /** O botão parado embaixo e a confirmação dele. */
 export function SendBar({ server, sending: { view, phase, slot }, onDone }: { server: Server; sending: Sending; onDone: () => void }) {
@@ -116,26 +116,30 @@ export function SendBar({ server, sending: { view, phase, slot }, onDone }: { se
   const [open, setOpen] = useState(false);
   if (view.state === 'blocked') return null;
   const needsLogin = phase === 'failed' && view.sites.length > 0;
-  const chosen = needsLogin ? view.rows.flatMap(({ entries }) => entries.filter(({ state }) => state === 'failed')) : sendChosen(view, slot.picks);
+  const marked = sendChosen(view, slot.picks);
+  const chosen = needsLogin ? marked.filter(({ state }) => state === 'failed') : marked;
   const sites = needsLogin ? view.sites : slot.login ? slot.offered : [];
   const loginOnly = sites.length > 0 && (needsLogin || !chosen.length);
   const ask = () => {
     haptic.selection();
-    setAsked({ chosen, sites, ...(loginOnly ? { title: m.main_machine_send_login_title(), body: sendLoginText(view.machine, sites), confirm: m.main_machine_send_login_confirm() }
+    setAsked({ chosen, sites, main: view.mainServer, reads: useMainMachine.getState().reads, ...(loginOnly
+      ? { title: m.main_machine_send_login_title(), body: chosen.length ? sendConfirmText(view, chosen, sites) : sendLoginText(view.machine, sites), confirm: m.main_machine_send_login_confirm() }
       : { title: m.main_machine_send_confirm_title({ machine: view.machine }), body: sendConfirmText(view, chosen, sites), confirm: m.main_machine_send_confirm() }) });
     setOpen(true);
   };
-  const confirm = () => { if (!asked || !open) return; haptic.selection(); setOpen(false); void sendNow(server.id, asked.chosen, asked.sites); };
+  // Trocada a principal, o que foi escolhido era da outra: a folha fecha.
+  const asking = open && asked?.main === view.mainServer;
+  const confirm = () => { if (!asked || !asking) return; haptic.selection(); setOpen(false); void sendNow(server.id, asked); };
   const button = phase === 'comparing' ? <MainButton label={m.main_machine_send_comparing()} look="off" />
     : phase === 'sending' || phase === 'login' ? <MainButton label={m.main_machine_send_sending()} look="busy" />
       : phase === 'done' && !loginOnly ? <MainButton label={m.main_machine_send_done()} look="plain" onPress={() => { haptic.selection(); onDone(); }} />
         : <MainButton look={chosen.length || loginOnly ? 'accent' : 'off'} onPress={chosen.length || loginOnly ? ask : undefined}
-          label={needsLogin ? m.main_machine_send_button_login() : loginOnly ? m.main_machine_send_login_confirm()
+          label={needsLogin && chosen.length ? m.main_machine_send_button_login() : loginOnly ? m.main_machine_send_login_confirm()
             : chosen.length && chosen.every(({ state }) => state === 'failed') ? m.main_machine_send_button_retry() : m.main_machine_send_button({ machine: view.machine })} />;
   return <View style={styles.foot}>
     <LinearGradient pointerEvents="none" colors={[withAlpha(theme.tokens.bg.base, 0), theme.tokens.bg.base]} style={styles.fade} />
     <View style={styles.actions}>{button}</View>
-    <Sheet open={open} sizes={['auto']} onDismiss={() => setOpen(false)}>
+    <Sheet open={asking} sizes={['auto']} onDismiss={() => setOpen(false)}>
       {asked ? <View style={styles.sheet}>
         <Text accessibilityRole="header" style={[styles.sheetTitle, { color: c.text }]}>{asked.title}</Text>
         <Text style={[styles.sheetBody, { color: c.muted }]}>{asked.body}</Text>

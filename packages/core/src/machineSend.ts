@@ -45,6 +45,8 @@ export interface MachineSendView {
   /** Alguma diferença espera: em "Falta decidir" ela também pode ficar como está, ou valer a versão desta máquina. */
   asks: boolean;
   kept: number;
+  /** As contas e a aparência não foram comparadas. */
+  missed: boolean;
   /** Os sites em que falta o login do Git para algo que falhou. */
   sites: string[];
 }
@@ -53,8 +55,10 @@ export interface MachineSendView {
 export interface SendMemory {
   /** O que foi mandado daqui; `waiting` até o servidor aceitar. */
   sent: Readonly<Record<string, { kind: SendKind; waiting: boolean; failed: string }>>;
-  /** `null`: ainda comparando; vazio também quando a leitura falhou. */
+  /** `null`: ainda comparando; vazio também quando não deu para comparar. */
   extras: readonly { entry: string; kind: SendKind }[] | null;
+  /** Por que não deu para comparar as contas e a aparência: sem isso, não são iguais nem diferentes. */
+  extrasError?: string;
 }
 
 const KIND: Readonly<Record<string, SendKind>> = { only_main: 'new', changed: 'changed', gone_here: 'gone' };
@@ -110,7 +114,7 @@ export function machineSendView(servers: readonly Server[], reads: MainMachineRe
   const mine = progress.machines.find((one) => one.server === server);
   const main = progress.machines.find((one) => one.role === 'main');
   if (!mine || !progress.choice) return null;
-  const base: MachineSendView = { state: 'ready', reason: '', main: main?.name ?? progress.choice.main, mainServer: main?.server ?? '', machine: mine.name, rows: [], equal: [], decide: 0, asks: false, kept: 0, sites: [] };
+  const base: MachineSendView = { state: 'ready', reason: '', main: main?.name ?? progress.choice.main, mainServer: main?.server ?? '', machine: mine.name, rows: [], equal: [], decide: 0, asks: false, kept: 0, missed: !!memory.extrasError, sites: [] };
   if (mine.role !== 'receives') return { ...base, state: mine.role };
   const read = reads[server];
   if (!read) return { ...base, state: 'comparing' };
@@ -131,7 +135,7 @@ export function machineSendView(servers: readonly Server[], reads: MainMachineRe
     return [{ item, name: configSyncItemLabel(item), state, text: rowText(item, state, own, own.some((one) => one.site)), entries: own.map(({ code: _code, site: _site, ...one }) => one) }];
   });
   const waiting = view.differences.filter(({ kind }) => !KIND[kind]);
-  const other = new Set([...rows.map(({ item }) => item), ...waiting.map(({ entry }) => itemOf(entry)), ...view.kept.map(itemOf), ...view.failures.map(({ entry }) => itemOf(entry))]);
+  const other = new Set([...rows.map(({ item }) => item), ...waiting.map(({ entry }) => itemOf(entry)), ...view.kept.map(itemOf), ...view.failures.map(({ entry }) => itemOf(entry)), ...(memory.extrasError ? SEND_EXTRAS : [])]);
   return {
     ...base, rows, decide: waiting.length, asks: view.differences.length > 0, kept: view.kept.length, equal: CONFIG_SYNC_ITEMS.filter((item) => !other.has(item)).map(configSyncItemLabel),
     sites: [...new Set(entries.flatMap(({ site }) => (site ? [site] : [])))].sort(),
@@ -147,6 +151,11 @@ export function machineSendCount(reads: MainMachineReads, server: string): numbe
 export function machineDecides(reads: MainMachineReads, server: string): boolean {
   const read = reads[server];
   return read?.state === 'ok' && read.view.differences.some(({ kind }) => !read.view.sends || kind === 'changed' || !KIND[kind]);
+}
+/** A última leitura dela diz que nada difere da principal. */
+export function machineEqual(reads: MainMachineReads, server: string): boolean {
+  const read = reads[server];
+  return read?.state === 'ok' && read.view.compared && !read.view.differences.length;
 }
 /** Algo ainda chega a esta máquina. */
 export function machineReceiving(reads: MainMachineReads, server: string): boolean {
@@ -179,7 +188,7 @@ export function sendPhase(view: MachineSendView, logins: boolean): SendPhase {
 }
 
 export function sendHeadline(view: MachineSendView, phase: SendPhase): { title: string; body: string } {
-  const { main, machine, rows, sites, kept, decide } = view;
+  const { main, machine, rows, sites, kept, decide, missed } = view;
   switch (phase) {
     case 'comparing': return { title: m.main_machine_send_comparing(), body: m.main_machine_send_comparing_body({ main, machine }) };
     case 'pending': {
@@ -196,7 +205,7 @@ export function sendHeadline(view: MachineSendView, phase: SendPhase): { title: 
     }
     case 'done': {
       const accounts = rows.some(({ item, entries }) => item === 'claude_accounts' && entries.some((one) => one.kind === 'new'));
-      return { title: decide || kept ? m.main_machine_send_all_sent() : m.main_machine_send_equal({ main }),
+      return { title: decide || kept || missed ? m.main_machine_send_all_sent() : m.main_machine_send_equal({ main }),
         body: accounts ? m.main_machine_send_account_login() : kept ? said([m.main_machine_send_kept_one, m.main_machine_send_kept_many], kept)[0] : '' };
     }
   }

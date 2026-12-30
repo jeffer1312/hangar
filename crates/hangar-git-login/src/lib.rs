@@ -123,8 +123,10 @@ impl Git {
         let key = format!("credential.https://{site}.helper");
         let (_, before) = self.run(&["config", "--global", "--get-all", &key], "").await?;
         // O valor vazio tira da vez os ajudantes gerais, que responderiam antes com o login velho.
-        self.helpers(&key, &["", "store"]).await?;
-        let kept = self.keep(site, login).await;
+        let kept = match self.helpers(&key, &["", "store"]).await {
+            Ok(()) => self.keep(site, login).await,
+            Err(refused) => Err(refused),
+        };
         if kept == Ok(true) {
             tracing::info!(site, "login do Git: guardado pelo store, só para este site");
             return Ok(());

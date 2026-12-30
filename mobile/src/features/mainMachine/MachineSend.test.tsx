@@ -130,6 +130,33 @@ it('a refused Git login says why and nothing is sent again', async () => {
   expect(target(m.main_machine_send_button_login())).toBeTruthy();
 });
 
+it('what the person unmarks after a failure does not go with the Git login', async () => {
+  const other = { ...PLUGIN, entry: 'claude_plugins/tarefas@loja' };
+  const failed = (entry: string) => ({ id: entry, entry, state: 'failed', code: 'config_sync_marketplace_login', detail: SITE });
+  const machines = network({ differences: [PLUGIN, other], syncs: [failed(PLUGIN.entry), failed(other.entry)] });
+  const calls = fakeNetwork(machines);
+  await render();
+  await click(m.shared_config_item_claude_plugins());
+  const boxes = [...container.querySelectorAll<HTMLElement>('[role="checkbox"]')];
+  expect(boxes).toHaveLength(2);
+  await act(async () => { boxes[1].click(); });
+  await click(m.main_machine_send_button_login());
+  await click(m.main_machine_send_login_confirm());
+  await tick(1_000);
+  expect(posts(calls).filter(({ path }) => path === 'differences/send').map(({ body }) => body.entries.map((one: { entry: string }) => one.entry))).toEqual([[PLUGIN.entry]]);
+});
+
+it('without the main machine in the app, the differences still go', async () => {
+  useServers.setState({ servers: [fakeServer('mesa')], activeId: 'mesa' });
+  const calls = fakeNetwork(network({ differences: [SKILL] }));
+  await render();
+  expect(container.textContent).toContain(m.main_machine_send_extras_no_main());
+  await click(m.main_machine_send_button({ machine: 'mesa' }));
+  await click(m.main_machine_send_confirm());
+  await tick(500);
+  expect(posts(calls).map(({ path }) => path)).toEqual(['differences/send']);
+});
+
 it('what was left as it was can be reviewed', async () => {
   const machines = network({ kept: [SKILL.entry] });
   const calls = fakeNetwork(machines, () => { Object.assign(machines.mesa, { kept: [], differences: [SKILL] }); });

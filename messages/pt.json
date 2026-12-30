@@ -16801,6 +16801,7 @@
   "main_machine_send_pick": "Escolha uma máquina para ver o que falta nela",
   "main_machine_send_more": "Conexão, nome e manutenção",
   "main_machine_send_extras_failed": "Não deu para comparar as contas e a aparência. {reason}",
+  "main_machine_send_extras_no_main": "As contas e a aparência não foram comparadas: a máquina principal não está neste app.",
   "main_machine_err_git_key": "O site do plugin só aceita uma chave SSH, e essa máquina não tem uma cadastrada lá. Cadastre a chave dela no site e tente de novo.",
   "main_machine_err_git_missing": "A principal também não tem login do Git nesse site. Entre nele por ela e tente de novo.",
   "main_machine_err_git_temporary": "O login do Git da principal nesse site vence logo e só se renova nela. Use um token de acesso do site e tente de novo.",

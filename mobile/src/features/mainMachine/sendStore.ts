@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import {
-  askKept, bringGitLogin, machineReceiving, mainMachineProgress, readGitLogins, readSendExtras, sendExtra, sendExtras, sendToMachine, type SendEntry, type SendMemory, type SendPicks, type Server,
+  askKept, bringGitLogin, machineEqual, machineReceiving, mainMachineProgress, readGitLogins, readSendExtras, sendExtra, sendExtras, sendToMachine, type MainMachineReads, type SendEntry, type SendMemory, type SendPicks, type Server,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { useServers } from '../../stores/servers';
@@ -10,6 +10,8 @@ import { readOne, useMainMachine } from './store';
 export interface SendSlot extends SendMemory {
   picks: SendPicks;
   extrasError: string;
+  /** A principal com que as contas, a aparência e os logins foram comparados. */
+  comparedWith: string;
   /** O interruptor do login do Git. */
   login: boolean;
   /** Os sites em que só a principal tem login. */
@@ -22,7 +24,7 @@ export interface SendSlot extends SendMemory {
   /** Por que o que ficou como estava não voltou a ser perguntado. */
   keptError: string;
 }
-const EMPTY: SendSlot = { sent: {}, extras: null, picks: {}, extrasError: '', login: false, offered: [], brought: [], bringing: false, loginError: '', busy: false, keptError: '' };
+const EMPTY: SendSlot = { sent: {}, extras: null, picks: {}, extrasError: '', comparedWith: '', login: false, offered: [], brought: [], bringing: false, loginError: '', busy: false, keptError: '' };
 
 export const useSendSlots = create<Readonly<Record<string, SendSlot>>>(() => ({}));
 const slotOf = (id: string): SendSlot => useSendSlots.getState()[id] ?? EMPTY;
@@ -50,13 +52,17 @@ export async function loadSend(id: string, opening: boolean): Promise<void> {
   if (opening && !slotOf(id).busy && !machineReceiving(useMainMachine.getState().reads, id)) patch(id, () => ({ sent: {}, picks: {}, login: false, brought: [], loginError: '', keptError: '' }));
   const both = pair(id);
   // Sem a principal na lista do app, não há de quem comparar isso; o resto a máquina busca sozinha.
-  if (!both) { patch(id, ({ extras }) => ({ extras: extras ?? [] })); return; }
+  const comparedWith = both?.[0].id ?? '';
+  // O que se comparou com a principal de antes não vale para a de agora.
+  if (slotOf(id).comparedWith !== comparedWith) patch(id, () => ({ comparedWith, extras: null, offered: [] }));
+  if (!both) { patch(id, () => ({ extras: [], extrasError: m.main_machine_send_extras_no_main() })); return; }
+  const current = () => pair(id)?.[0].id === comparedWith;
   // Sem saber dos logins, a linha só aparece quando uma falha pedir por ele.
-  void readGitLogins(...both).then((offered) => patch(id, () => ({ offered })), () => {});
+  void readGitLogins(...both).then((offered) => { if (current()) patch(id, () => ({ offered })); }, () => {});
   const read = await readSendExtras(...both).then((extras) => ({ extras, extrasError: '' }), (error: unknown) => ({
     extras: [], extrasError: m.main_machine_send_extras_failed({ reason: error instanceof Error ? error.message : String(error) }),
   }));
-  if (!slotOf(id).busy) patch(id, () => read);
+  if (!slotOf(id).busy && current()) patch(id, () => read);
 }
 
 export const pickEntries = (id: string, entries: readonly string[], on: boolean) =>
@@ -70,11 +76,13 @@ export async function reviewKept(machine: Server): Promise<void> {
   patch(machine.id, () => ({ keptError }));
 }
 
+/** O que a pessoa confirmou. `reads`: o que a tela mostrava, para a máquina recusar o que mudou desde então. */
+export interface SendOrder { chosen: readonly SendEntry[]; sites: readonly string[]; reads: MainMachineReads }
+
 /** Leva o que foi confirmado. Com `sites`, o login do Git vai antes; sem ele guardado lá, o resto não sai. */
-export async function sendNow(id: string, chosen: readonly SendEntry[], sites: readonly string[]): Promise<void> {
-  const both = pair(id);
-  if (!both || slotOf(id).busy) return;
-  const [main, machine] = both;
+export async function sendNow(id: string, { chosen, sites, reads }: SendOrder): Promise<void> {
+  const machine = useServers.getState().servers.find((one) => one.id === id);
+  if (!machine || slotOf(id).busy) return;
   patch(id, () => ({ busy: true, loginError: '' }));
   try {
     if (sites.length) {
@@ -92,13 +100,14 @@ export async function sendNow(id: string, chosen: readonly SendEntry[], sites: r
     mark(chosen, true, () => '');
     const extras = chosen.filter(sendExtra);
     if (extras.length) {
-      const refused = await sendExtras(main, machine, extras);
+      const main = pair(id)?.[0];
+      const refused = main ? await sendExtras(main, machine, extras) : Object.fromEntries(extras.map(({ entry }) => [entry, m.main_machine_send_extras_no_main()]));
       mark(extras, false, (entry) => refused[entry] ?? '');
       patch(id, (slot) => ({ extras: slot.extras?.filter(({ entry }) => refused[entry] || !extras.some((one) => one.entry === entry)) ?? null }));
     }
     const rest = chosen.filter((one) => !sendExtra(one));
     if (!rest.length) return;
-    const error = await sendToMachine(machine, useMainMachine.getState().reads, rest);
+    const error = await sendToMachine(machine, reads, rest);
     // Lido antes de soltar: sem o envio à vista, a linha voltaria a "falta enviar" por um instante.
     await readOne(machine, true);
     mark(rest, false, () => error);
@@ -109,10 +118,8 @@ export async function sendNow(id: string, chosen: readonly SendEntry[], sites: r
 export const useJustSent = (): ReadonlySet<string> => {
   const slots = useSendSlots();
   const reads = useMainMachine((s) => s.reads);
-  return new Set(Object.entries(slots).filter(([id, { sent, busy }]) => {
-    const read = reads[id];
-    return !busy && Object.keys(sent).length > 0 && !Object.values(sent).some(({ failed }) => failed) && read?.state === 'ok' && read.view.compared && !read.view.differences.length;
-  }).map(([id]) => id));
+  return new Set(Object.entries(slots).filter(([id, { sent, busy }]) =>
+    !busy && Object.keys(sent).length > 0 && !Object.values(sent).some(({ failed }) => failed) && machineEqual(reads, id)).map(([id]) => id));
 };
 /** Ao sair da lista: o que terminou não volta a ser dito. */
 export const forgetSent = () => useSendSlots.setState((slots) => Object.fromEntries(Object.entries(slots).map(([id, slot]) => [id, slot.busy ? slot : { ...slot, sent: {}, brought: [] }])), true);

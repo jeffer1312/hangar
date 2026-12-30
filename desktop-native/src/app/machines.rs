@@ -834,6 +834,11 @@ impl Machines {
     /// Um executor por vez no servidor: reiniciar, atualizar e trocar de modo se excluem.
     fn executor_busy(&self) -> bool { self.restart.asking || self.restart.waiting || self.upgrade.busy() || self.dev_switch.busy() }
 
+    /// O último deles terminou, e o resultado está no detalhe.
+    fn executor_told(&self) -> bool {
+        self.restart.at.is_some() || self.restart.error.is_some() || [&self.upgrade, &self.dev_switch].into_iter().any(|job| job.at.is_some() || job.error.is_some())
+    }
+
     /// Guarda a leitura do modo, se for do último pedido. Depois de uma leitura boa, "sem a troca"
     /// vira erro: a linha fica, para desligar um checkout de uma versão sem a troca pela tela.
     fn dev_mode_read(&mut self, seq: u64, result: Result<Value, Failure>) -> bool {
@@ -892,7 +897,7 @@ impl Hangar {
         self.machines.reopened();
         let m = &mut self.machines;
         if moving { m.peer_open = open; }
-        m.this_open = m.peer_open.is_none() && this_open && (moving || m.executor_busy());
+        m.this_open = m.peer_open.is_none() && this_open && (moving || m.executor_busy() || m.executor_told());
         m.more_open &= m.peer_open.is_some() || m.this_open;
         if !self.machines.id_saving { self.load_machine_id(cx); }
         for kind in [Consent::AutoReport, Consent::Telemetry] {

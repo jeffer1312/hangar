@@ -858,6 +858,7 @@ async fn what_is_sent_to_one_machine_stays_off_the_others_and_is_undone() {
     a.teach("2");
     b.round().await;
     assert_eq!(b.skill().as_deref(), Some("2"));
+    c.round().await;
     c.confirm(SEND, &[(SKILL, "main")]).await;
     a.undo().await;
     c.round().await;

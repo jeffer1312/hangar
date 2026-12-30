@@ -1,4 +1,4 @@
-// O pacote de configuração (`/api/config-sync`): forma das respostas, comparação de dois manifestos e textos.
+// O pacote de configuração (/api/config-sync): forma das respostas, comparação de dois manifestos e textos.
 import * as m from './paraglide/messages';
 
 export const CONFIG_SYNC_ITEMS = [
