@@ -182,6 +182,8 @@ pub struct RowOptions {
 }
 
 impl RowOptions {
+    fn for_view(view: View) -> Self { Self { row_ask_fill: view.is_list(), ..Self::default() } }
+
     fn field(&mut self, option: RowOption) -> &mut bool {
         match option {
             RowOption::WaitingGroupOnTop => &mut self.waiting_group_on_top, RowOption::GroupColors => &mut self.group_colors, RowOption::MachineRemoteOnly => &mut self.machine_remote_only,
@@ -197,7 +199,7 @@ impl RowOptions {
 
     /// Leitura tolerante: só o que a vista oferece e com valor booleano; o resto fica como de fábrica.
     fn read(value: Option<&Value>, view: View) -> Self {
-        let mut options = Self::default();
+        let mut options = Self::for_view(view);
         for option in RowOption::offered(view) {
             if let Some(on) = value.and_then(|v| v.get(option.key())).and_then(Value::as_bool) { *options.field(*option) = on; }
         }
@@ -215,6 +217,16 @@ pub struct ViewLayout {
     pub height: Height,
     pub group_lines: GroupLines,
     pub options: RowOptions,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    own: Option<OwnRows>,
+}
+
+/// Os modelos mudam a posição das peças. Aparência e opções da vista continuam as de agora.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+struct OwnRows {
+    slots: Vec<(Slot, Vec<Item>)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    below: Option<Vec<Item>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -322,7 +334,7 @@ impl ViewLayout {
         let line1 = vec![Number, Name, NoTerminal, Badges, Group, Review, Questions, Spacer, Account(AccountLook::DotAndName), Time(TimeLook::Short)];
         let line3 = vec![Orphan, Engine, Machine(LabelLook::IconAndName), Folder(LabelLook::IconAndName), Branch(LabelLook::IconAndName), Sync, Diff];
         Self { slots: vec![(Slot::Line1, line1), (Slot::Line2, vec![Summary(SummaryLook::OneLine)]), (Slot::Line3, line3), (Slot::Hidden, [vec![ContextPercent], newer()].concat())],
-            mark: MarkSize::Large, state: StateShow::Auto, ring: false, height: Height::Fit, group_lines: GroupLines::Tree, options: RowOptions::default() }
+            mark: MarkSize::Large, state: StateShow::Auto, ring: false, height: Height::Fit, group_lines: GroupLines::Tree, options: RowOptions::for_view(View::Sidebar), own: None }
     }
 
     fn conversations_default() -> Self {
@@ -340,7 +352,7 @@ impl ViewLayout {
         let below = if full { below_full() } else { hidden.splice(0..0, [NoTerminal].into_iter().chain(below_full())); vec![] };
         Self { slots: vec![(Slot::Main, main), (Slot::Below, below), (Slot::Plate, vec![Machine(LabelLook::IconAndName), Account(AccountLook::DotAndName)]),
             (Slot::Hidden, hidden)], mark: MarkSize::Large, state: StateShow::Auto, ring: true, height: Height::Fit, group_lines: GroupLines::Strip,
-            options: RowOptions::default() }
+            options: RowOptions::default(), own: None }
     }
 
     pub fn items(&self, slot: Slot) -> &[Item] {
@@ -479,6 +491,8 @@ impl ViewLayout {
         self.normalize(view);
     }
 
+    pub fn has_own_rows(&self) -> bool { self.own.is_some() }
+
     /// O modelo que as linhas de agora repetem; `None` quando a pessoa montou o próprio.
     pub fn preset(&self, view: View) -> Option<Preset> {
         let kinds = |items: &[Item]| items.iter().map(|i| i.kind()).collect::<Vec<_>>();
@@ -542,14 +556,24 @@ impl ViewLayout {
     }
 
     /// Leitura tolerante: peça, faixa ou valor desconhecidos ficam de fora em vez de perder o arquivo inteiro.
-    fn from_value(value: &Value, view: View, fallback: &ViewLayout) -> Self {
-        let slots = value.get("slots").and_then(Value::as_array).map(|slots| slots.iter().filter_map(|pair| {
+    fn read_slots(value: &Value) -> Option<Vec<(Slot, Vec<Item>)>> {
+        value.get("slots").and_then(Value::as_array).map(|slots| slots.iter().filter_map(|pair| {
             let pair = pair.as_array()?;
             let slot: Slot = serde_json::from_value(pair.first()?.clone()).ok()?;
             let items = pair.get(1)?.as_array()?.iter().filter_map(|i| serde_json::from_value::<Item>(i.clone()).ok()).collect();
             Some((slot, items))
-        }).collect()).unwrap_or_else(|| fallback.slots.clone());
-        let mut layout = Self { slots, mark: pick(value, "mark").unwrap_or(fallback.mark), state: pick(value, "state").unwrap_or(fallback.state),
+        }).collect())
+    }
+
+    fn from_value(value: &Value, view: View, fallback: &ViewLayout) -> Self {
+        let slots = Self::read_slots(value).unwrap_or_else(|| fallback.slots.clone());
+        let own = value.get("own").and_then(|saved| {
+            let slots = Self::read_slots(saved)?;
+            if !slots.iter().any(|(slot, items)| items.contains(&Item::Name)
+                && (view.slots().contains(slot) || view.is_list() && EXTRA_LINES.contains(slot))) { return None; }
+            Some(OwnRows { slots, below: pick(saved, "below") })
+        });
+        let mut layout = Self { slots, own, mark: pick(value, "mark").unwrap_or(fallback.mark), state: pick(value, "state").unwrap_or(fallback.state),
             ring: pick(value, "ring").unwrap_or(fallback.ring), height: pick(value, "height").unwrap_or(fallback.height),
             group_lines: pick(value, "group_lines").unwrap_or(fallback.group_lines), options: RowOptions::read(value.get("options"), view) };
         layout.normalize(view);
@@ -583,12 +607,49 @@ impl RowLayout {
         }
     }
 
+    /// A altura da aba não muda o modelo. Só recompõe a linha se as peças ainda estiverem guardadas.
+    pub fn active_preset(&self, view: View) -> Option<Preset> {
+        if view == View::Tabs && !self.tabs.below_visible()
+            && let Some(below) = &self.tabs_below_saved
+            && below.iter().all(|item| *item == Item::Spacer || self.tabs.shown_in(item.kind()).is_none()) {
+            let mut full = self.clone();
+            full.tabs_full();
+            return full.tabs.preset(view);
+        }
+        self.view(view).preset(view)
+    }
+
+    /// Passar por vários modelos prontos não substitui o último desenho da pessoa.
+    pub fn choose_preset(&mut self, view: View, choice: Option<Preset>) -> bool {
+        let current = self.active_preset(view);
+        if current == choice { return false; }
+        if let Some(preset) = choice {
+            let below = if view == View::Tabs { self.tabs_below_saved.take() } else { None };
+            if current.is_none() {
+                let layout = self.view_mut(view);
+                layout.own = Some(OwnRows { slots: layout.slots.clone(), below });
+            }
+            self.view_mut(view).apply_preset(view, preset);
+        } else {
+            let layout = self.view_mut(view);
+            let Some(OwnRows { mut slots, below }) = layout.own.take() else { return false; };
+            // Uma peça pode ter mudado de ícone ou formato enquanto outro modelo estava ativo.
+            for item in slots.iter_mut().flat_map(|(_, items)| items) {
+                if let Some((slot, index)) = layout.find(item.kind()) { *item = layout.items(slot)[index]; }
+            }
+            layout.slots = slots;
+            layout.normalize(view);
+            if view == View::Tabs { self.tabs_below_saved = below; }
+        }
+        true
+    }
+
     /// Voltar ao padrão só da vista aberta; as abas voltam na altura em que estão, e as Conversas, na densidade.
     pub fn reset(&mut self, view: View) {
         match view {
             View::Sidebar => self.sidebar = ViewLayout::sidebar_default(),
             View::Conversations => self.conversations = ViewLayout { options: RowOptions { row_compact: self.conversations.options.row_compact,
-                ..RowOptions::default() }, ..ViewLayout::conversations_default() },
+                ..RowOptions::for_view(view) }, ..ViewLayout::conversations_default() },
             View::Tabs => { self.tabs = ViewLayout::tabs_default(self.tabs.below_visible()); self.tabs_below_saved = None; }
         }
     }
@@ -609,10 +670,11 @@ impl RowLayout {
     /// Completa: volta o que estava, ou o padrão, tirando as peças de onde estiverem.
     pub fn tabs_full(&mut self) {
         if self.tabs.below_visible() { return; }
-        let wanted = self.tabs_below_saved.take().map(valid_saved).filter(|s| s.iter().any(|i| *i != Item::Spacer))
+        let mut wanted = self.tabs_below_saved.take().map(valid_saved).filter(|s| s.iter().any(|i| *i != Item::Spacer))
             .unwrap_or_else(|| [below_full(), vec![Item::NoTerminal]].concat());
-        for item in wanted.iter().filter(|i| **i != Item::Spacer) {
-            if let Some((slot, at)) = self.tabs.find(item.kind()) { self.tabs.slot_mut(slot).expect("achada").remove(at); }
+        // A linha guardada ou a de fábrica decide a ordem. A peça de hoje traz o último formato escolhido.
+        for item in wanted.iter_mut().filter(|i| **i != Item::Spacer) {
+            if let Some((slot, at)) = self.tabs.find(item.kind()) { *item = self.tabs.slot_mut(slot).expect("achada").remove(at); }
         }
         let (terminal, below): (Vec<Item>, Vec<Item>) = wanted.into_iter().partition(|i| *i == Item::NoTerminal);
         if let Some(slot) = self.tabs.slot_mut(Slot::Below) { *slot = below; }
@@ -788,7 +850,7 @@ mod tests {
         let file = tmp("tree-off", br#"{"sidebar":{"group_lines":"Strip","options":{"waiting_on_top":true}},"conversations":{"group_lines":"Cipo"}}"#);
         let read = load_at(&file, false);
         assert_eq!(read.sidebar.group_lines, GroupLines::Strip);
-        assert_eq!(read.sidebar.options, RowOptions::default(), "a opção que saiu fica sem efeito no arquivo");
+        assert_eq!(read.sidebar.options, RowOptions::for_view(View::Sidebar), "a opção que saiu fica sem efeito no arquivo");
         assert_eq!(read.conversations.group_lines, GroupLines::Tree, "valor desconhecido fica com o de fábrica");
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
@@ -800,6 +862,62 @@ mod tests {
         for kind in ItemKind::ALL.into_iter().filter(|k| !matches!(k, ItemKind::Name | ItemKind::Spacer)) {
             assert_eq!(listed.iter().filter(|k| **k == kind).count(), 1, "{kind:?}");
         }
+    }
+
+    #[test]
+    fn own_rows_survive_multiple_presets_and_a_restart_per_view() {
+        let mut layout = RowLayout::default_for(true);
+        layout.tabs_compact();
+        for view in View::ALL {
+            layout.view_mut(view).add_spacer(view.slots()[0]);
+        }
+        let before = layout.clone();
+        for view in View::ALL {
+            assert!(layout.choose_preset(view, Some(Preset::Lean)));
+            assert!(layout.choose_preset(view, Some(Preset::Full)));
+        }
+        let mut read = RowLayout::from_value(&serde_json::to_value(layout).unwrap(), true);
+        for view in View::ALL {
+            assert!(read.choose_preset(view, None));
+            assert_eq!(read.view(view).slots, before.view(view).slots);
+        }
+        assert_eq!(read.tabs_below_saved, before.tabs_below_saved);
+        read.tabs_full();
+        assert_eq!(read.tabs.items(Slot::Below), below_full());
+    }
+
+    #[test]
+    fn compacting_a_preset_does_not_overwrite_the_saved_tabs() {
+        let mut layout = RowLayout::default_for(true);
+        layout.tabs.add_spacer(Slot::Below);
+        layout.tabs_compact();
+        assert!(layout.choose_preset(View::Tabs, Some(Preset::Balanced)));
+        layout.tabs_compact();
+        let mut read = RowLayout::from_value(&serde_json::to_value(layout).unwrap(), false);
+        assert_eq!(read.active_preset(View::Tabs), Some(Preset::Balanced));
+        assert!(read.choose_preset(View::Tabs, Some(Preset::Full)));
+        let at = read.tabs.find(ItemKind::Branch).unwrap();
+        read.tabs.set_item(at, Branch(LabelLook::IconOnly)).unwrap();
+        assert!(read.choose_preset(View::Tabs, None));
+        assert!(!read.tabs.below_visible());
+        read.tabs_full();
+        assert_eq!(read.tabs.items(Slot::Below), [Folder(LabelLook::IconAndName), Branch(LabelLook::IconOnly), Sync, Spacer]);
+    }
+
+    #[test]
+    fn restoring_the_layout_keeps_new_appearance_choices_and_reset_is_local() {
+        let mut layout = RowLayout::default_for(true);
+        assert!(!layout.choose_preset(View::Conversations, None));
+        layout.choose_preset(View::Sidebar, Some(Preset::Lean));
+        layout.choose_preset(View::Tabs, Some(Preset::Lean));
+        layout.reset(View::Tabs);
+        assert!(!layout.tabs.has_own_rows());
+        let at = layout.sidebar.find(ItemKind::Folder).unwrap();
+        layout.sidebar.set_item(at, Folder(LabelLook::IconOnly)).unwrap();
+        layout.sidebar.state = StateShow::Text;
+        assert!(layout.choose_preset(View::Sidebar, None));
+        assert_eq!(layout.sidebar.state, StateShow::Text);
+        assert!(layout.sidebar.items(Slot::Line3).contains(&Folder(LabelLook::IconOnly)));
     }
 
     #[test]
@@ -968,16 +1086,18 @@ mod tests {
     }
 
     #[test]
-    fn row_options_start_off_and_old_file_reads_off() {
+    fn waiting_fill_defaults_to_lists_and_respects_an_explicit_choice() {
         let layout = RowLayout::default_for(false);
-        for view in [View::Sidebar, View::Tabs] {
-            assert!(RowOption::ALL.iter().all(|o| !layout.view(view).options.get(*o)), "{view:?} nasce desligada");
+        for view in View::ALL {
+            for option in RowOption::ALL {
+                assert_eq!(layout.view(view).options.get(option), view.is_list() && option == RowOption::RowAskFill);
+            }
         }
-        let file = tmp("old-options", br#"{"sidebar":{"slots":[["Line1",["Name"]]],"mark":"Small"},"tabs":{"ring":false}}"#);
-        let read = load_at(&file, false);
-        assert_eq!(read.sidebar.options, RowOptions::default());
-        assert_eq!(read.tabs.options, RowOptions::default());
-        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        let old = serde_json::json!({"sidebar":{"mark":"Small"},"conversations":{"options":{"row_ask_fill":false}}});
+        let read = RowLayout::from_value(&old, false);
+        assert!(read.sidebar.options.row_ask_fill);
+        assert!(!read.conversations.options.row_ask_fill);
+        assert!(!read.tabs.options.row_ask_fill);
     }
 
     #[test]
@@ -1000,7 +1120,7 @@ mod tests {
         assert!(!read.tabs.options.get(RowOption::RowCompact) && read.tabs.options.get(RowOption::RowAskFill));
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
         let file = tmp("options-wrong", br#"{"sidebar":{"options":[true]}}"#);
-        assert_eq!(load_at(&file, false).sidebar.options, RowOptions::default());
+        assert_eq!(load_at(&file, false).sidebar.options, RowOptions::for_view(View::Sidebar));
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 
@@ -1024,7 +1144,7 @@ mod tests {
         assert!(layout.set_option(View::Sidebar, RowOption::GroupColors, false));
         assert!(!layout.sidebar.options.get(RowOption::GroupColors) && layout.tabs.options.get(RowOption::GroupColors), "cada vista guarda a sua");
         layout.reset(View::Sidebar);
-        assert_eq!(layout.sidebar.options, RowOptions::default(), "voltar ao padrão desliga");
+        assert_eq!(layout.sidebar.options, RowOptions::for_view(View::Sidebar));
     }
 
     #[test]
@@ -1185,6 +1305,17 @@ mod tests {
         layout.tabs_full();
         assert!(layout.looks_like(&RowLayout::default_for(true)), "e volta igual");
         assert_eq!(layout.telemetry(true)[0], ("row_layout".into(), "default"));
+    }
+
+    #[test]
+    fn restoring_default_compact_tabs_keeps_the_new_branch_format_when_expanded() {
+        let mut layout = RowLayout::default_for(false);
+        assert!(layout.choose_preset(View::Tabs, Some(Preset::Balanced)));
+        let at = layout.tabs.find(ItemKind::Branch).unwrap();
+        layout.tabs.set_item(at, Branch(LabelLook::IconOnly)).unwrap();
+        assert!(layout.choose_preset(View::Tabs, None));
+        layout.tabs_full();
+        assert!(layout.tabs.items(Slot::Below).contains(&Branch(LabelLook::IconOnly)));
     }
 
     #[test]

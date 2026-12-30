@@ -296,9 +296,21 @@ pub(super) fn ask_fill(on: bool, session: &SessionInfo, selected: bool) -> Optio
     asks(on, session, selected).then(|| theme::ask_highlight().opacity(0.14))
 }
 
-/// O mesmo na linha da lista, na cor da pergunta que ela mostra.
-pub(super) fn row_ask_fill(on: bool, session: &SessionInfo, selected: bool) -> Option<Hsla> {
-    asks(on, session, selected).then(|| theme::waiting().opacity(0.12))
+/// A espera tem linha própria, mesmo sem resumo, marca ou espaço ao lado do nome.
+pub(super) fn waiting_position(layout: &ViewLayout, lines: &[Line]) -> usize {
+    let summary = layout.shown_in(ItemKind::Summary);
+    lines.iter().position(|line| Some(line.slot) == summary)
+        .or_else(|| lines.iter().position(|line| line.name_at.is_some()).map(|i| i + 1))
+        .unwrap_or(0)
+}
+
+/// Uma pergunta na sessão compartilhada para leitura espera o dono dela.
+pub(super) fn waiting_for_me(session: &SessionInfo) -> bool {
+    !session.read_only() && session.waits_for_user()
+}
+
+pub(super) fn row_ask_fill(on: bool, session: &SessionInfo) -> Option<Hsla> {
+    (on && waiting_for_me(session)).then(|| theme::waiting().opacity(0.17))
 }
 
 fn asks(on: bool, session: &SessionInfo, selected: bool) -> bool { on && !selected && session.shown_state() == "awaiting_input" }
@@ -526,6 +538,35 @@ mod tests {
             assert_eq!(key, case["key"].as_str().unwrap(), "{case}");
             assert_eq!(target.as_deref(), case["params"].get("target").and_then(Value::as_str), "{case}");
         }
+    }
+
+    #[test]
+    fn waiting_label_stays_above_the_question_or_below_the_name_without_a_summary() {
+        let mut view = row_layout::RowLayout::default_for(false).sidebar;
+        let line = |slot, name_at| Line { slot, name_at, elements: Vec::new() };
+        let lines = [line(Slot::Line1, Some(0)), line(Slot::Line2, None), line(Slot::Line3, None)];
+        assert_eq!(waiting_position(&view, &lines), 1);
+        view.place(ItemKind::Summary, Slot::Line3).unwrap();
+        assert_eq!(waiting_position(&view, &lines), 2);
+        assert_eq!(waiting_position(&view, &lines[..1]), 1);
+        view.place(ItemKind::Summary, Slot::Hidden).unwrap();
+        assert_eq!(waiting_position(&view, &lines), 1);
+    }
+
+    #[test]
+    fn pending_questions_and_lettered_replies_get_the_same_background_as_a_prompt() {
+        for session in [
+            SessionInfo { state: "working".into(), pending_questions: 1, ..Default::default() },
+            SessionInfo { state: "idle".into(), awaiting_reply: true, ..Default::default() },
+            SessionInfo { state: "awaiting_input".into(), ..Default::default() },
+        ] {
+            assert!(row_ask_fill(true, &session).is_some());
+            assert!(row_ask_fill(false, &session).is_none());
+        }
+        let guest = SessionInfo { guest_kind: Some("pair".into()), state: "awaiting_input".into(), ..Default::default() };
+        assert!(!waiting_for_me(&guest));
+        assert!(row_ask_fill(true, &guest).is_none());
+        assert!(row_ask_fill(true, &SessionInfo { state: "idle".into(), ..Default::default() }).is_none());
     }
 
     #[test]

@@ -17,10 +17,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   "Máquinas e convidados", seletor de sessões e busca. Expo: lista, barra do tablet e seletor. Cada uma recebe a
   mudança ou fica fora com o motivo dito no plano.
   [Motivo](#mudança-numa-lista-de-sessões-vale-para-todas-31102026).
-- **Melhorias da lista de sessões nascem desligadas, e cada vista tem as suas; as linhas do grupo em árvore
-  nascem ligadas.** As opções moram em `row_layout::ViewLayout.options` no nativo (barra lateral e
-  Conversas todas, cada uma com as dela; abas quatro mais `hide_child_tags` e `hide_child_count`, só delas) e em
-  `stores/rowOptions.ts` no Expo, onde `row_ask_fill` nasce ligada; opção nova entra desligada, salvo mock aprovado que a
+- **Cada vista tem suas opções. As linhas do grupo em árvore e o fundo de espera da lista começam ligados.**
+  O nativo guarda as escolhas de Barra lateral, Conversas e Abas em `row_layout::ViewLayout.options`. O Expo usa
+  `stores/rowOptions.ts`. Na Barra lateral e em Conversas, “Esperando você” aparece por extenso mesmo na compacta.
+  A opção `row_ask_fill` controla o fundo e a faixa. Uma escolha gravada prevalece sobre o padrão.
+  [Modelos e espera](#modelos-e-espera-na-lista-de-sessões-30122026). Opção nova entra desligada, salvo mock aprovado que a
   traga ligada, com chave própria e na telemetria. [Decisão](#melhorias-da-lista-de-sessões-nascem-desligadas-30112026) ·
   [Árvore](#barra-lateral-em-árvore-e-conversas-com-vista-própria-23122026).
 - **Pergunta com letras aceita mais de uma por pergunta (`1AC`), e a resposta nova entra no fim do que a pessoa já escreveu.**
@@ -1602,8 +1603,20 @@ ilegíveis. Navegação, painel e cartões das Configurações passam a 94 % de 
 Configurações › Assistente deixa o teto centralizado de 1040 px e ocupa o painel inteiro (`full_column`); a partir de
 1240 px úteis a coluna da esquerda se divide em duas.
 
+## Modelos e espera na lista de sessões (30/12/2026)
+
+No modo Automático da barra, uma pergunta podia aparecer só pela cor do texto e pelo ponto na marca. O dono aprovou
+uma linha própria para “Esperando você” acima da pergunta. A frase também aparece sem o resumo e quando há uma pergunta
+pendente durante o trabalho. O destaque vem ligado na Barra lateral e em Conversas se a vista ainda não tiver uma escolha.
+O trilho e as abas mantêm o espaço e os indicadores próprios.
+
+“Do meu jeito” guarda a distribuição personalizada ao entrar num modelo pronto. Trocar entre modelos mantém a cópia.
+Restaurar devolve as posições e os espaços sem desfazer ajustes posteriores de aparência. Cada vista guarda a sua cópia
+no aparelho. Voltar ao padrão limpa a cópia daquela vista.
+
 ## Melhorias da lista de sessões nascem desligadas (30/11/2026)
 
+> O fundo de espera da lista mudou em [30/12](#modelos-e-espera-na-lista-de-sessões-30122026).
 > As linhas do grupo em árvore nascem ligadas, e o modo Conversas ganhou vista própria:
 > [barra em árvore](#barra-lateral-em-árvore-e-conversas-com-vista-própria-23122026).
 

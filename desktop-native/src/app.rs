@@ -9908,6 +9908,8 @@ impl Hangar {
                 session.git_dirty.hash(&mut h);
                 session.engine.hash(&mut h);
                 session.pending_questions.hash(&mut h);
+                session.awaiting_reply.hash(&mut h);
+                session.read_only().hash(&mut h);
                 session.queue_waiting.hash(&mut h);
                 self.move_phase(session).map(|p| p.text).hash(&mut h);
             }
@@ -10611,13 +10613,20 @@ impl Hangar {
             let outcome = selected.then(|| self.selected_key()).flatten().and_then(|key| self.delivery.outcome(&key));
             conversation_row_state(&session, outcome, selected && self.history_installed && self.pending_count() > 0)
         });
-        let mut state_label = match sent { Some(sent) => tr(&format!("sidebar_state_{sent}")), None => tr(&format!("chip_{}", if limited { "limited" } else { session.shown_state() })) };
+        let waiting_for_me = row_pieces::waiting_for_me(&session);
+        let waiting_state = sent.map_or(!limited && session.shown_state() == "awaiting_input", |label| label == "input");
+        let mut state_label = match sent {
+            _ if waiting_for_me && waiting_state => tr("sidebar_awaiting"),
+            Some(sent) => tr(&format!("sidebar_state_{sent}")),
+            None => tr(&format!("chip_{}", if limited { "limited" } else { session.shown_state() })),
+        };
         if let Some(note) = session.unread_note().filter(|_| conversations) { state_label.push_str(&format!(" · {note}")); }
         // Parada com opções em letras: a segunda linha segue sendo a resposta, que traz as opções.
         // Com a Nova coordenação (Beta) ligada, coordenadora parada com filhas ativas mostra "Aguardando N filhas".
         let coord_waiting = self.coord_waiting_subtitle(&target.server, &session.name, state);
         let reply = session.last_reply.as_deref().filter(|r| state == "idle" && !r.trim().is_empty() && !self.hides_session_reply(r));
         let asking = session.waits_for_user();
+        let waiting_fill = row_pieces::row_ask_fill(options.row_ask_fill, &session);
         let fresh = if let Some(label) = coord_waiting {
             Some((label, sidebar::Sub::Working))
         } else {
@@ -10781,7 +10790,9 @@ impl Hangar {
         }
         let state_mark = (layout.state == StateShow::IconAtEnd && working)
             .then(|| self.working_mark_slot(panes::Area::Nav, format!("row-state-{row_key}"), 14., theme::accent()));
-        let state_end = row_pieces::state_end(layout.state, &session, false, state_mark);
+        // A linha de espera já traz o estado por extenso. Mantém o ícone escolhido e qualquer outro estado.
+        let state_end = if waiting_for_me && layout.state == StateShow::Text && !limited && session.shown_state() == "awaiting_input" { None }
+            else { row_pieces::state_end(layout.state, &session, asking && layout.state == StateShow::IconAtEnd, state_mark) };
         parts.yield_to_name(layout);
         let mut lines = row_pieces::assemble(layout, parts, self.row_flash());
         // Lista compacta: a linha do nome só, e a pergunta de quem espera; os detalhes ficam na selecionada.
@@ -10809,18 +10820,27 @@ impl Hangar {
             }
         }
         if let Some((end, first)) = state_end.zip(lines.first_mut()) { first.elements.push(end); }
-        // O ⋯ fica por cima do fim da primeira linha: ela cede o espaço dele.
-        let text = session_row_text().children(lines.into_iter().enumerate().map(|(at, line)| {
-            sidebar_line(line.slot, at == 0 && show_menu)
-                .when(columns && at == 0 && when.is_none(), |el| el.pr(px(46.)))
+        let waiting_at = waiting_for_me.then(|| row_pieces::waiting_position(layout, &lines));
+        let waiting_label = || div().min_w_0().text_size(px(13.)).line_height(px(21.)).text_color(theme::waiting())
+            .font_weight(FontWeight::SEMIBOLD).whitespace_normal().child(tr("sidebar_awaiting"));
+        let mut text = session_row_text();
+        let count = lines.len();
+        for (at, line) in lines.into_iter().enumerate() {
+            if waiting_at == Some(at) { text = text.child(waiting_label()); }
+            // O ⋯ ocupa o fim da primeira linha, mesmo quando o resumo vem antes do nome.
+            let first = at == 0 && waiting_at != Some(0);
+            text = text.child(sidebar_line(line.slot, first && show_menu)
+                .when(columns && first && when.is_none(), |el| el.pr(px(46.)))
                 .when(!compact && row_pieces::wraps_details(layout, line.slot), |el| el.flex_wrap().gap_y(px(2.)))
-                .children(line.elements)
-        }));
+                .children(line.elements));
+        }
+        if waiting_at == Some(count) { text = text.child(waiting_label()); }
         let (hover_target, press_target, menu_target, key_open, click_target) = (target.clone(), target.clone(), target.clone(), target.clone(), target.clone());
         let row_id = row_key.clone();
         let mut spoken = vec![name.clone()];
         if let Some(label) = &agent_label { spoken.push(label.clone()); }
-        spoken.push(state_label.clone());
+        if waiting_for_me && !waiting_state { spoken.push(tr("sidebar_awaiting")); }
+        spoken.push(state_label);
         if session.asleep { spoken.push(tr_shared("session_asleep_badge", &[])); }
         if outside_night { spoken.push(tr_shared("night_outside_short", &[])); }
         if let Some(mark) = &session.scheduled { spoken.push(row_pieces::scheduled_text(mark)); }
@@ -10834,12 +10854,13 @@ impl Hangar {
         let folder_tip = conversations.then(|| spoken.join(" · "));
         let spoken = self.session_number_label(&target, spoken.join(" · "));
         session_row_frame(SharedString::from(row_id), selected).items_start().pl(px(12.))
-            .when(selected, |el| el.bg(selection).child(div().absolute().left(px(1.)).top(px(8.)).bottom(px(8.)).w(px(3.))
-                .rounded_full().bg(theme::accent())))
-            .when_some(row_pieces::row_ask_fill(options.row_ask_fill, &session, selected), |el, fill| el.bg(fill))
+            .when(selected, |el| el.bg(selection))
+            .when_some(waiting_fill, |el, fill| el.bg(if selected { selection.blend(fill) } else { fill }))
+            .when(selected || waiting_fill.is_some(), |el| el.child(div().absolute().left(px(1.)).top(px(8.)).bottom(px(8.)).w(px(3.))
+                .rounded_full().bg(if selected { theme::accent() } else { theme::waiting() })))
             .when_some(focus.as_ref(), |el, focus| el.track_focus(focus))
             .when(focus.as_ref().is_some_and(|f| f.is_focused(window)), |el| el.focus_ring_style(window, cx))
-            .when(!selected, |el| el.hover(|el| el.bg(hover_fill)))
+            .when(!selected, |el| el.hover(move |el| el.bg(waiting_fill.map_or(hover_fill, |fill| hover_fill.blend(fill)))))
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| this.row_hover(hover_target.clone(), *hovered, cx)))
             .when_some(folder_tip, |el, tip| el.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)))
             .when(!conversations, |el| el
@@ -10900,7 +10921,7 @@ fn conversation_row_state(session: &SessionInfo, outcome: Option<&SendOutcome>, 
     else if session.limited == Some(true) { "limited" }
     else if matches!(outcome, Some(SendOutcome::Uncertain)) { "uncertain" }
     else if queued { "queued" }
-    else { match session.state.as_str() {
+    else { match session.shown_state() {
         "working" => "working", "awaiting_input" => "input", "idle" => "idle", "dead" => "dead", _ => "unknown",
     } }
 }
@@ -13845,6 +13866,8 @@ mod tests {
         assert_eq!(conversation_row_state(&session, None, true), "limited");
         session.problema = Some("broken config".into());
         assert_eq!(conversation_row_state(&session, None, true), "problem");
+        let options = SessionInfo { state: "idle".into(), awaiting_reply: true, ..Default::default() };
+        assert_eq!(conversation_row_state(&options, None, false), "input");
         let partial = SessionInfo { unread: Some("ports".into()), ..Default::default() };
         assert_eq!(conversation_row_state(&partial, None, false), "problem");
         session.problema = Some(" ".into());
