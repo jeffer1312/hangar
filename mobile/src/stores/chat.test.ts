@@ -3076,6 +3076,39 @@ describe('primeiro plano', () => {
       chat.release();
     });
 
+    test('reenvio longo de um cursor velho é cortado e a cauda entra de uma vez, sem repetir o cursor', async () => {
+      const { requests, chat, send } = await openedWith({ etag: '"v1"', cursor: 's:1' }, 1);
+      for (const id of range(1, 300)) send(id);
+      expect(requests).toHaveLength(2);
+      expect(shown(chat).length).toBeLessThan(50);
+      expect(new Headers(requests[1].init?.headers).get('If-None-Match')).toBeNull();
+      requests[1].responder(range(101, 500).map(line), { cursor: 's:1' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(created).toHaveLength(2);
+      expect(created[1].url).not.toContain('last_event_id');
+      expect(shown(chat)).toEqual(range(101, 500).map((id) => `s:${id}`));
+      chat.release();
+    });
+
+    test('conversa que recomeça no meio da conexão não é tomada por reenvio longo', async () => {
+      const { requests, chat } = await openedWith({ cursor: 's:5' }, 1, 5);
+      created[0].trigger('reset', '{}');
+      for (const id of range(1, 100)) created[0].trigger('message', JSON.stringify(line(`n:${id}`)), `n:${id}`);
+      expect(requests).toHaveLength(2);
+      expect(created).toHaveLength(1);
+      chat.release();
+    });
+
+    test('muitos eventos ao vivo, depois do retrato, não são tomados por reenvio', async () => {
+      const { requests, chat, send } = await openedWith({ cursor: 's:1' }, 1);
+      send(1);
+      created[0].trigger('state', JSON.stringify({ state: 'working' }));
+      for (const id of range(2, 100)) send(id);
+      expect(requests).toHaveLength(1);
+      expect(shown(chat)).toEqual(range(1, 100).map((id) => `s:${id}`));
+      chat.release();
+    });
+
     test('volta do fundo continua do cursor da cauda, não do que a conexão antiga tinha alcançado', async () => {
       const { requests, chat, send } = await openedWith({ cursor: 's:2' }, 1, 2);
       send(2); send(3);

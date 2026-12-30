@@ -101,6 +101,8 @@ const NO_OPENING: ChatEvent[] = [];
 // Prazo para o `queue` do retrato chegar depois de a conexão abrir.
 const QUEUE_SNAPSHOT_MS = 3_000;
 const SSE_RETRY_MAX_MS = 30_000;
+// Reenvio maior que isto redesenharia a conversa evento a evento e travaria o app: a cauda é relida de uma vez.
+const REPLAY_CAP = 40;
 
 // Edição da fila com as citações da mensagem: o campo mostra só o texto digitado e elas voltam na
 // frente ao gravar (com elas o Atualizar vale mesmo com o campo vazio).
@@ -633,7 +635,8 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     if (edge !== null) clearLiveAfterShown(events, shown);
   }
 
-  async function syncTail(): Promise<void> {
+  // `trustCursor` falso na leitura que substitui um reenvio longo: se o cursor dela também for velho, o reenvio recomeçaria.
+  async function syncTail(trustCursor = true): Promise<void> {
     const { g, signal } = novaLeitura();
     const cachedEvents = new Set(useChatStore.getState().events);
     const target = destino();
@@ -646,7 +649,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       if (r === 'igual') return;
       etag = r.etag;
       applyTail(r.eventos, cachedEvents, edge);
-      resumeAfter(r.cursor);
+      if (trustCursor) resumeAfter(r.cursor);
     } catch (err) {
       if (isAbortError(err) || g !== histGen || !alive) return;
       // A conversa na tela continua válida e o SSE reabre com o cursor; a falha fica no diário.
@@ -655,9 +658,9 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     }
   }
 
-  function sincronizar(): void {
+  function sincronizar(trustCursor = true): void {
     if (!alive || !foreground) return;
-    const load = baseLoaded ? syncTail() : loadHistory();
+    const load = baseLoaded ? syncTail(trustCursor) : loadHistory();
     const g = histGen;
     void load.then(() => {
       // Da segunda falha seguida em diante, a conexão já tem a própria espera: abrir a cada leitura a atropelaria, e cortaria a
@@ -985,6 +988,9 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       unprovenAfter = lastShown;
       gapRetryDelay = SSE_RETRY_MIN_MS;
     }
+    const resumed = baseLoaded && lastEventId !== null;
+    let replaying = true;
+    let replayed = 0;
     const opened = openingChat({
       provider: identity?.provider ?? undefined,
       surface: identity?.headless === undefined ? undefined : identity.headless ? 'headless' : 'terminal',
@@ -1072,6 +1078,15 @@ function criarChatStore(serverId: string, name: string): ChatApi {
           }
           return;
         }
+        if (resumed && replaying && own && !idIndex.has(ev.id) && ++replayed > REPLAY_CAP) {
+          if (base !== undefined) registrarDiag({ evento: 'chat.replay_dropped', nivel: 'aviso', tela: 'chat', detalhe: 'replay_too_long' }, base);
+          source.close();
+          es = null;
+          lastEventId = historyCursor = etag = null;
+          applied = null;
+          sincronizar(false);
+          return;
+        }
         // Cursor não recua, nem pelo id herdado: quadro de posição menor já está na tela.
         if (e.lastEventId && !(wire && applied?.stem === wire.stem && wire.offset < applied.offset)) lastEventId = e.lastEventId;
         // Entrada já consumida que a tela não tem: o reenvio a traria de um trecho não carregado, para o fim da conversa.
@@ -1087,10 +1102,10 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       }
     };
     // O retrato (estado, fila, faixa) vem logo depois do reenvio: daí em diante a conexão está em dia.
-    for (const type of ['state', 'queue', 'stats']) es.addEventListener(type, () => { catchingUp = false; });
+    for (const type of ['state', 'queue', 'stats']) es.addEventListener(type, () => { catchingUp = replaying = false; });
     // Reenvio que não alcançou o histórico: a releitura da cauda põe no lugar o que ficou entre os dois.
     const closeGap = () => {
-      proving = false;
+      proving = replaying = false;
       if (es !== source || unprovenAfter === null) return;
       void syncTail().then(() => {
         if (es !== source || !alive || !foreground || unprovenAfter === null) return;
@@ -1302,6 +1317,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     es.addEventListener('visual', () => reloadVisual(serverId, name));
 
     es.addEventListener('reset', () => {
+      replaying = false;
       convGen++;
       pluginUiRaw = null;
       liveData.clear();
@@ -1360,7 +1376,8 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     es.onopen = () => {
       if (es !== source) return;
       // Também na reconexão que o próprio EventSource faz sozinho: ela recomeça do cursor.
-      catchingUp = true;
+      catchingUp = replaying = true;
+      replayed = 0;
       retryDelay = SSE_RETRY_MIN_MS;
       // O evento `visual` perdido com a conexão caída não volta no retrato: a reconexão relê.
       reloadVisual(serverId, name);
