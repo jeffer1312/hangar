@@ -1,5 +1,5 @@
 //! O Connect como caminho a mais das máquinas que já estão no `peers.json`. Corre por evento (Connect
-//! ligado aqui, lista da conta lida, máquina gravada pelo dono), nunca por varredura periódica.
+//! ligado aqui, lista da conta lida, máquina gravada), nunca por varredura periódica.
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -20,7 +20,7 @@ use crate::routes::AppState;
 /// novo: abrir a tela do Connect não repete a chamada nem enche o diário.
 const COOLDOWN: Duration = Duration::from_secs(600);
 
-/// Connect ligado nesta máquina, máquina gravada pelo dono ou a tela que acabou de ler a lista da conta
+/// Connect ligado nesta máquina, máquina gravada ou a tela que acabou de ler a lista da conta
 /// (`machines`). Sem ela, a lista só é lida se houver o que fazer.
 pub fn spawn(st: &Arc<AppState>, machines: Option<Vec<AccountMachine>>) {
     tokio::spawn(run(st.clone(), machines, None, None));
@@ -417,7 +417,7 @@ mod tests {
             "refused": {"base_url": "https://x.tail.ts.net", "token": "senha", "connect_refused": true},
             "app": {"app": {"nome": "celular"}},
         }));
-        assert_eq!(candidates(&peers, Some("https://a.acme.hangar.dev.br")), vec!["device_on_lan".to_owned(), "tailscale".to_owned()]);
+        assert_eq!(candidates(&peers, Some("https://a.acme.hangar.dev.br")), vec!["tailscale".to_owned(), "device_on_lan".to_owned()]);
     }
 
     /// `/api/peers` diz o caminho só da máquina que já atendeu uma chamada de verdade.

@@ -380,8 +380,10 @@ impl PeerClient {
                 if route == Route::Connect || last { self.remember(server, None); }
                 ControlFlow::Continue((error, true))
             }
-            Err(Failed { error: error @ PeerError::Refused { status: 401, .. }, .. }) if route == Route::Connect => {
-                self.refuse_connect(server, token).await;
+            Err(Failed { error: PeerError::Refused { status: 401, detail }, .. }) if route == Route::Connect => {
+                // Suspensa lá até a conta confirmar: o caminho volta a valer sozinho.
+                if detail["params"]["suspended"] == true { self.remember(server, None); } else { self.refuse_connect(server, token).await; }
+                let error = PeerError::Refused { status: 401, detail };
                 ControlFlow::Continue((error, true))
             }
             // Conectou e caiu ou passou do prazo: o pedido não se repete, mas o próximo começa pelo salvo.

@@ -79,12 +79,14 @@ pub async fn device_token_layer(State(st): State<Arc<AppState>>, mut req: Reques
     if let Some(response) = preflight(&req) {
         return response;
     }
-    refusal(&req, StatusCode::UNAUTHORIZED, "erro_nao_autorizado", "unauthorized")
+    // Outra máquina apagaria de vez o caminho até aqui se tomasse a suspensão por revogação.
+    let suspended = token.as_ref().is_some_and(|token| st.connect_devices.is_suspended(token));
+    refusal(&req, StatusCode::UNAUTHORIZED, "erro_nao_autorizado", if suspended { json!({"suspended": true}) } else { json!({}) }, "unauthorized")
 }
 
 async fn serve_device(st: &AppState, mut req: Request, next: Next, id: DeviceId, token: &[u8], connect: bool) -> Response {
     if refused_to_device(req.method(), req.uri().path()) {
-        return refusal(&req, StatusCode::FORBIDDEN, "connect_owner_secret_refused", "rota só do dono");
+        return refusal(&req, StatusCode::FORBIDDEN, "connect_owner_secret_refused", json!({}), "rota só do dono");
     }
     // A origem do Connect é de todos que entram por ela; quem encheu o contador não foi este aparelho.
     if connect && let Err(error) = st.auth.clear_if_blocked(CONNECT_PEER).await {
@@ -158,8 +160,8 @@ fn refused_to_device(method: &Method, path: &str) -> bool {
         || (method == Method::PUT && path == "/api/peers/app-list")
 }
 
-fn refusal(req: &Request, status: StatusCode, code: &str, msg: &str) -> Response {
-    let mut response = json_response(status, json!({"detail": {"code": code, "params": {}, "msg": msg}}));
+fn refusal(req: &Request, status: StatusCode, code: &str, params: serde_json::Value, msg: &str) -> Response {
+    let mut response = json_response(status, json!({"detail": {"code": code, "params": params, "msg": msg}}));
     if is_websocket(req) {
         response.headers_mut().insert(header::CONNECTION, HeaderValue::from_static("close"));
     }

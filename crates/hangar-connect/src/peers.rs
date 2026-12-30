@@ -357,10 +357,7 @@ impl PeerLinker {
         let http = client(LINK_TIMEOUT)?;
         let secret = credentials::token();
         let issued = issue_ticket(&self.linked, id, &self.linked.machine_id, &credentials::hash(secret.as_bytes())).await?;
-        let reach = machine_base(&self.linked, machine, &issued.url)?;
-        let ticket = json!({"ticket": issued.ticket, "signature": issued.signature, "secret": secret});
-        let redeemed: Redeemed = fetch(post(&http, format!("{reach}/api/connect/redeem"), &ticket)).await
-            .map_err(|failure| failure.error(MACHINE))?;
+        let (reach, redeemed) = redeem(&http, &self.linked, machine, &issued, &secret).await?;
         if redeemed.status != "approved" {
             self.links.waiting(id);
         }
@@ -427,6 +424,14 @@ impl PeerLinker {
     }
 }
 
+/// Resgata o bilhete em `machine`; devolve também por onde falar com ela.
+async fn redeem(http: &reqwest::Client, linked: &Linked, machine: &AccountMachine, issued: &Issued, secret: &str) -> Result<(String, Redeemed), ConnectError> {
+    let reach = machine_base(linked, machine, &issued.url)?;
+    let ticket = json!({"ticket": issued.ticket, "signature": issued.signature, "secret": secret});
+    let redeemed = fetch(post(http, format!("{reach}/api/connect/redeem"), &ticket)).await.map_err(|failure| failure.error(MACHINE))?;
+    Ok((reach, redeemed))
+}
+
 /// A credencial que outra máquina da conta emitiu para esta.
 pub struct AccountRoute { pub url: String, pub token: String, pub device: String }
 
@@ -439,9 +444,7 @@ pub async fn account_route(linked: &Linked, machine: &AccountMachine, peer: &str
     if !issued.preapproved() {
         return Err(ConnectError::new(StatusCode::FORBIDDEN, "connect_peer_pending", "a outra máquina pediria a aprovação do dono: ligue-a pela tela"));
     }
-    let reach = machine_base(linked, machine, &issued.url)?;
-    let ticket = json!({"ticket": issued.ticket, "signature": issued.signature, "secret": secret});
-    let redeemed: Redeemed = fetch(post(&http, format!("{reach}/api/connect/redeem"), &ticket)).await.map_err(|failure| failure.error(MACHINE))?;
+    let (reach, redeemed) = redeem(&http, linked, machine, &issued, &secret).await?;
     // Hangar antigo lá não conhece a liberação e mostra o cartão: ninguém espera por ele aqui.
     if redeemed.status != "approved" {
         return Err(ConnectError::new(StatusCode::FORBIDDEN, "connect_peer_pending", "a outra máquina pede a aprovação do dono: ligue-a pela tela"));
@@ -454,14 +457,14 @@ pub async fn account_route(linked: &Linked, machine: &AccountMachine, peer: &str
     Ok(AccountRoute { url: format!("https://{}", machine.host), token, device: redeemed.device_id })
 }
 
-/// Quem respondeu é `peer`, e o dono de lá não tirou esta máquina.
+/// Quem respondeu é `peer`, e o dono de lá não tirou nem desligou esta máquina.
 async fn knows_both(http: &reqwest::Client, reach: &str, token: &str, peer: &str, server_id: &str) -> Result<(), ConnectError> {
     let identity: Identity = fetch(http.get(format!("{reach}/api/peers/identificador")).bearer_auth(token)).await.map_err(|failure| failure.error(MACHINE))?;
     if identity.identificador != peer {
         return Err(ConnectError::new(StatusCode::CONFLICT, "connect_peer_unknown", format!("a máquina da conta não é '{peer}'")));
     }
     let rows: Vec<Value> = fetch(http.get(format!("{reach}/api/peers")).bearer_auth(token)).await.map_err(|failure| failure.error(MACHINE))?;
-    if !rows.iter().any(|row| row["id"] == server_id) {
+    if !rows.iter().any(|row| row["id"] == server_id && row["enabled"] != false) {
         return Err(ConnectError::new(StatusCode::CONFLICT, "connect_peer_unknown", format!("'{peer}' não guarda esta máquina")));
     }
     Ok(())

@@ -9797,6 +9797,8 @@ VPN, mas as configurações da máquina principal não vinham: `main_machine_mai
   conta emite a credencial pelo próprio Connect, sem mexer no endereço salvo.
 - **Ninguém pediu, então nada aparece do outro lado.** Só com a liberação da conta (`preapproved`), sem cartão, e só se a outra máquina
   responde pelo nome da entrada e ainda guarda esta: o dono que a tirou de lá não a vê voltar. Senão a credencial é revogada.
+- **Suspensão não é revogação.** Essa credencial é da conta, e a outra máquina a suspende na subida e enquanto a conta não confirma. O 401 leva
+  `params.suspended`, e o caminho fica; sem isso ele sumia com a marca que só o dono desfaz.
 - **Limites:** a máquina precisa ter na conta o mesmo nome do `peers.json`. Hangar antigo do outro lado, que não conhece a liberação, ainda
   mostra o cartão.
 - **Fora disto:** a tela de Status mede só o endereço salvo e segue mostrando a máquina fora do ar. O aviso de "Connect ligado" também sai

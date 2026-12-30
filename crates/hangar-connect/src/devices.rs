@@ -471,6 +471,15 @@ impl Store {
         }).collect()
     }
 
+    /// Aparelho aprovado que só espera a conta confirmar a liberação: a recusa dele é passageira.
+    pub fn is_suspended(&self, token: &[u8]) -> bool {
+        let presented = credentials::hash(token);
+        let state = self.lock();
+        let suspended = self.lock_suspended();
+        suspended.as_ref().is_some_and(|ids| state.devices.iter()
+            .any(|d| d.status == Status::Approved && ids.contains(&d.id) && d.accepts(&presented)))
+    }
+
     /// `last_seen` vai ao disco no primeiro uso e depois no máximo uma vez por [`LAST_SEEN_SAVE_EVERY`]; falha
     /// de gravação só vai ao log, nunca recusa quem apresentou o token.
     pub fn verify(&self, token: &[u8]) -> Option<DeviceId> {
@@ -829,12 +838,14 @@ mod tests {
         let released = redeem(&store, "n1", "s1", json!({"preapproved": true, "account_device": "D"})).unwrap();
         let Poll::Approved(Some(token)) = store.status(&released, "s1").unwrap() else { panic!("D sem token") };
         assert_eq!(store.verify(token.as_bytes()), None, "aparelho da conta resgatado com a suspensão ligada fica de fora");
+        assert!(store.is_suspended(token.as_bytes()) && !store.is_suspended(local_token.as_bytes()) && !store.is_suspended(b"outro"));
         let child = redeem(&store, "n2", "s2", json!({})).unwrap();
         store.approve(&child, Some(&released)).unwrap();
         let Poll::Approved(Some(child_token)) = store.status(&child, "s2").unwrap() else { panic!("filho sem token") };
         assert_eq!(store.verify(child_token.as_bytes()), None, "o que ele aprovou aqui também");
         assert_eq!(store.verify(local_token.as_bytes()), Some(local), "aprovado nesta máquina não depende da conta");
         assert!(store.suspend_account_devices(false));
+        assert!(!store.is_suspended(token.as_bytes()));
         assert_eq!(store.verify(token.as_bytes()), Some(released));
     }
 
