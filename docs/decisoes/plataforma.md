@@ -3583,14 +3583,17 @@ Pedido do dono: se ele já entra na outra máquina por SSH, a mudança usa isso 
 - **Ordem.** Endereço salvo que abre, SSH, Hangar Connect. Só o pacote vai por SSH; a oferta, o andamento e o fim seguem o caminho
   comum, que já respondeu na prévia. Sem túnel, o envio é o de antes.
 - **Nada é perguntado nem aceito de novo.** `BatchMode=yes` e `StrictHostKeyChecking=yes`: sem chave aceita, ou com máquina fora do
-  `known_hosts`, não há túnel. O `ssh` é filho do servidor: a chave com senha só serve se o `SSH_AUTH_SOCK` estiver no ambiente dele.
+  `known_hosts`, o SSH não serve. O `ssh` é filho do servidor: a chave com senha só vale se o `SSH_AUTH_SOCK` estiver no ambiente dele. A
+  prévia não entra em lugar nenhum, porque o agente de chaves pode pedir um toque: ela olha o `known_hosts` e se a porta abre. Por isso a
+  tela pode dizer "por SSH" e o envio seguir pelo Connect, quando o login falha.
 - **Quem é a máquina.** O `Host` do `~/.ssh/config` com o nome dela, o que aponta (`ssh -G`) para o endereço salvo, e o próprio
-  endereço, até três. O túnel só vale depois de `/api/peers/prova` responder com a identidade e a senha certas; antes disso a senha não sai
-  daqui.
-- **O túnel aponta para o loopback de lá e para o endereço salvo**, porque o Hangar pode escutar só no da rede. `ExitOnForwardFailure` fica
-  de fora: um `LocalForward` da pessoa já aberto em outra conexão derrubaria o nosso.
-- **Custo.** O endereço salvo é conferido antes, e o resultado serve à tela por 60 segundos. O túnel dura só o envio e cai com ele; se cair no
-  meio, a parte seguinte vai pelo Connect.
+  endereço, até três. A conexão só vale depois de `/api/peers/prova` responder com a identidade e a senha certas; antes disso a senha não sai
+  daqui. Máquina salva pelo endereço do Connect fica de fora: a entrada pode ter só a credencial de aparelho.
+- **`ssh -W`, e não `-L`.** Com uma porta local, o `ssh` que caísse deixaria a porta livre para outro programa receber a senha na parte
+  seguinte. No `-W` o pedido vai pelo cano do processo, na mesma conexão que provou quem é, o `ssh` sai sozinho se o servidor morrer e os
+  encaminhamentos do `~/.ssh/config` da pessoa não abrem.
+- **Alvo.** O loopback de lá e, se nada escuta nele, o endereço salvo.
+- **Queda no meio.** A parte se repete e o SSH reabre; se não reabrir, o resto vai pelo Connect.
 
 ## Empresa no Hangar Connect (05/12/2026)
 

@@ -71,10 +71,9 @@ impl Target for PeerTarget {
 
     fn upload<'a>(&'a self, machine: &'a str, id: &'a str, package: &'a Package) -> BoxFuture<'a, Result<(), Remote>> {
         Box::pin(async move {
-            let (peers, _tunnel) = super::ssh::sender(&self.0, machine).await;
-            if let Some(part_bytes) = package.part_bytes { return self.upload_parts(&peers, machine, id, package, part_bytes).await; }
+            if let Some(part_bytes) = package.part_bytes { return self.upload_parts(machine, id, package, part_bytes).await; }
             let headers = [(super::incoming::SHA_HEADER, package.sha256.clone())];
-            peers.upload(machine, &incoming(id, "package"), &package.tar, &headers).await.map(drop).map_err(|error| remote(machine, error))
+            self.0.peers.upload(machine, &incoming(id, "package"), &package.tar, &headers).await.map(drop).map_err(|error| remote(machine, error))
         })
     }
 }
@@ -83,22 +82,23 @@ impl Target for PeerTarget {
 const PART_RETRIES: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(10), Duration::from_secs(30)];
 
 impl PeerTarget {
-    async fn upload_parts(&self, peers: &crate::groups::peers::PeerClient, machine: &str, id: &str, package: &Package, part_bytes: u64) -> Result<(), Remote> {
+    async fn upload_parts(&self, machine: &str, id: &str, package: &Package, part_bytes: u64) -> Result<(), Remote> {
         use tokio::io::AsyncReadExt;
         let unread = |error: std::io::Error| Remote::Unreachable(format!("o pacote não foi lido aqui: {error}"));
         let mut file = tokio::fs::File::open(&package.tar).await.map_err(unread)?;
+        let peers = super::ssh::sender(&self.0, machine).await;
         let mut parts = 0u32;
         loop {
             let mut chunk = Vec::new();
             (&mut file).take(part_bytes).read_to_end(&mut chunk).await.map_err(unread)?;
             if chunk.is_empty() { break; }
             let path = format!("{}?sha256={}", incoming(id, &format!("package/{parts}")), hangar_core::ids::sha256_hex(&chunk));
-            send_again(peers, machine, reqwest::Method::PUT, &path, &chunk, "application/octet-stream").await?;
+            send_again(&peers, machine, reqwest::Method::PUT, &path, &chunk, "application/octet-stream").await?;
             parts += 1;
             self.show_sent(id, (u64::from(parts) * part_bytes).min(package.bytes));
         }
         let end = json!({"sha256": package.sha256, "bytes": package.bytes, "parts": parts}).to_string();
-        send_again(peers, machine, reqwest::Method::POST, &incoming(id, "package"), end.as_bytes(), "application/json").await
+        send_again(&peers, machine, reqwest::Method::POST, &incoming(id, "package"), end.as_bytes(), "application/json").await
     }
 
     /// O andamento do envio na linha da sessão.
