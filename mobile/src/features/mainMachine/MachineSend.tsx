@@ -5,7 +5,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { useIsFocused } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  differenceGroup, joinList, machineSendView, mainMachineProgress, sendChosen, sendConfirmText, sendHeadline, sendLoginText, sendPhase, sendPicked,
+  differenceGroup, joinList, machineSendView, sendable, sendChosen, sendConfirmText, sendHeadline, sendLoginText, sendPhase, sendPicked,
   type MachineSendView, type SendEntry, type SendPhase, type SendRow, type Server,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -21,13 +21,13 @@ import { Notice } from '../machines/parts';
 import { GROUP_ICON, useAbouts } from './Decide';
 import { GhostButton, Glow, MainButton, useMachineIcons } from './MainMachineGate';
 import { DECIDE_HEIGHT, DecideStage, OUT, Reveal, useClock, type DecideCargo, type DecideStop } from './Stage';
-import { loadSend, pickEntries, sendNow, switchLogin, useSendSlot, type SendSlot } from './sendStore';
+import { loadSend, pickEntries, reviewKept, sendNow, switchLogin, useSendSlot, type SendSlot } from './sendStore';
 import { openDecision, useMainMachine } from './store';
 
 const ICON: Partial<Record<SendRow['item'], IconName>> = { claude_plugins: 'Plug', claude_accounts: 'User', hangar_appearance: 'Palette' };
 const iconOf = (item: SendRow['item']): IconName => ICON[item] ?? GROUP_ICON[differenceGroup(item)];
 
-interface Sending { view: MachineSendView; phase: SendPhase; slot: SendSlot; main: string }
+interface Sending { view: MachineSendView; phase: SendPhase; slot: SendSlot }
 
 /** O envio para esta máquina; `null` na principal, na que fica separada e enquanto ninguém escolheu a principal. */
 export function useMachineSend(server: Server): Sending | null {
@@ -36,18 +36,24 @@ export function useMachineSend(server: Server): Sending | null {
   const remembered = useMainMachine((s) => s.remembered);
   const slot = useSendSlot(server.id);
   const view = useMemo(() => machineSendView(servers, reads, remembered, server.id, slot), [servers, reads, remembered, server.id, slot]);
-  const main = useMemo(() => mainMachineProgress(servers, reads, remembered, []).machines.find((one) => one.role === 'main')?.server ?? '', [servers, reads, remembered]);
+  const main = view?.mainServer;
   const shown = !!view && view.state !== 'main' && view.state !== 'apart';
   // Desligada ou antiga, comparar só daria a falha que a tela já mostra.
   const ready = shown && view.state !== 'blocked';
-  useEffect(() => { if (ready) void loadSend(server.id); }, [ready, main, server.id]);
+  // A conexão que cai e volta compara de novo, sem desmarcar o que a pessoa escolheu.
+  const opened = useRef('');
+  useEffect(() => {
+    if (!ready) return;
+    void loadSend(server.id, opened.current !== server.id);
+    opened.current = server.id;
+  }, [ready, main, server.id]);
   if (!view || !shown) return null;
   const phase = sendPhase(view, slot.bringing);
-  return { view, main, slot, phase: slot.busy && phase !== 'login' ? 'sending' : phase };
+  return { view, slot, phase: slot.busy && phase !== 'login' ? 'sending' : phase };
 }
 
 /** O palco, o que falta por tipo e o login do Git. */
-export function MachineSend({ server, sending: { view, phase, slot, main } }: { server: Server; sending: Sending }) {
+export function MachineSend({ server, sending: { view, phase, slot } }: { server: Server; sending: Sending }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
   const still = useReducedMotion();
@@ -56,7 +62,7 @@ export function MachineSend({ server, sending: { view, phase, slot, main } }: { 
   const clock = useClock(!still && live);
   const shrink = useSharedValue(1);
   const [width, setWidth] = useState(0);
-  const icons = useMachineIcons(useMemo(() => [main, server.id], [main, server.id]));
+  const icons = useMachineIcons(useMemo(() => [view.mainServer, server.id], [view.mainServer, server.id]));
   const { title, body } = sendHeadline(view, phase);
   const said = `${title}. ${body}`;
   useEffect(() => { AccessibilityInfo.announceForAccessibility(said); }, [said]);
@@ -75,7 +81,7 @@ export function MachineSend({ server, sending: { view, phase, slot, main } }: { 
     <View onLayout={(event) => setWidth(event.nativeEvent.layout.width)} style={styles.top}>
       <View pointerEvents="none" style={styles.glow}><Glow clock={clock} color={theme.tokens.accent.base} steady /></View>
       <View style={styles.stage}>
-        {width ? <DecideStage outward main={stop(main, view.main, null)} others={[stop(server.id, view.machine, phase === 'done' ? 'ok' : phase === 'failed' ? 'warn' : null)]}
+        {width ? <DecideStage outward main={stop(view.mainServer, view.main, null)} others={[stop(server.id, view.machine, phase === 'done' ? 'ok' : phase === 'failed' ? 'warn' : null)]}
           cargo={cargo} moving={locked && live} width={width} shrink={shrink} /> : null}
       </View>
       <Animated.View key={title} entering={still ? undefined : FadeInDown.duration(350).easing(OUT).withInitialValues({ transform: [{ translateY: 8 }] })} style={styles.heading}>
@@ -89,9 +95,13 @@ export function MachineSend({ server, sending: { view, phase, slot, main } }: { 
     {phase !== 'comparing' && view.equal.length ? <Equal names={view.equal} /> : null}
     {phase === 'comparing' ? null : <Login id={server.id} view={view} slot={slot} locked={locked} />}
     <Notice error text={slot.extrasError} />
-    {view.decide ? <MachineGroup>
-      <MachineRow title={view.decide === 1 ? m.main_machine_send_decide_row_one() : m.main_machine_send_decide_row_many({ count: view.decide })} onPress={() => { haptic.selection(); openDecision(); }} />
+    {!locked && (view.asks || view.kept) ? <MachineGroup>
+      {view.asks ? <MachineRow title={!view.decide ? m.main_machine_send_decide_other() : view.decide === 1 ? m.main_machine_send_decide_row_one() : m.main_machine_send_decide_row_many({ count: view.decide })}
+        onPress={() => { haptic.selection(); openDecision(); }} /> : null}
+      {view.kept ? <MachineRow title={view.kept === 1 ? m.main_machine_send_kept_row_one() : m.main_machine_send_kept_row_many({ count: view.kept })}
+        onPress={() => { haptic.selection(); void reviewKept(server); }} /> : null}
     </MachineGroup> : null}
+    <Notice error text={slot.keptError} />
   </>;
 }
 
@@ -146,7 +156,7 @@ function TypeRow({ server, row, picks, locked }: { server: Server; row: SendRow;
   const [open, setOpen] = useState(false);
   const abouts = useAbouts(server, open ? row.entries.map(({ about }) => about) : []);
   const { success, warning } = theme.tokens.status;
-  const free = row.entries.filter(({ state }) => state === 'idle' || state === 'failed');
+  const free = row.entries.filter(sendable);
   const on = free.filter((entry) => sendPicked(entry, picks)).length;
   const checked = !on ? false : on === free.length ? true : 'mixed' as const;
   return <View style={[styles.type, { borderTopColor: c.border }, row.state === 'failed' && { backgroundColor: withAlpha(warning, 0.1) }]}>
@@ -173,7 +183,7 @@ function TypeRow({ server, row, picks, locked }: { server: Server; row: SendRow;
 
 function EntryRow({ entry, about, picked, locked, onPick }: { entry: SendEntry; about: string; picked: boolean; locked: boolean; onPick: (picked: boolean) => void }) {
   const c = useSettingsColors();
-  const free = entry.state === 'idle' || entry.state === 'failed';
+  const free = sendable(entry);
   return <View style={[styles.entry, { borderTopColor: c.border }]}>
     <View style={styles.texts}>
       <Text style={[styles.entryName, { color: c.text }]}>{entry.name}</Text>

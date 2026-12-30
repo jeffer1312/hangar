@@ -70,6 +70,8 @@ pub(crate) struct MachineSendView {
     pub equal: Vec<String>,
     /// O que só existe nela, ou foi apagado na principal: espera em "Falta decidir".
     pub decide: usize,
+    /// Alguma diferença espera: em "Falta decidir" ela também pode ficar como está, ou valer a versão desta máquina.
+    pub asks: bool,
     pub kept: usize,
     /// Os sites em que falta o login do Git para algo que falhou.
     pub sites: Vec<String>,
@@ -149,7 +151,7 @@ pub(crate) fn machine_send_view(servers: &[ServerEntry], reads: &Reads, remember
     let main = progress.machines.iter().find(|one| one.role == MachineRole::Main);
     let base = |state: ViewState, reason: String| MachineSendView {
         state, reason, main: main.map_or_else(|| choice.main.clone(), |main| main.name.clone()), machine: mine.name.clone(),
-        rows: Vec::new(), equal: Vec::new(), decide: 0, kept: 0, sites: Vec::new(),
+        rows: Vec::new(), equal: Vec::new(), decide: 0, asks: false, kept: 0, sites: Vec::new(),
     };
     let blocked = |reason: String| Some(base(ViewState::Blocked, reason));
     match mine.role {
@@ -178,7 +180,7 @@ pub(crate) fn machine_send_view(servers: &[ServerEntry], reads: &Reads, remember
         .chain(view.failures.iter().map(|failure| item_of(&failure.entry))).collect();
     let equal: Vec<String> = ITEMS.into_iter().filter(|item| !other.contains(item)).map(item_label).collect();
     let sites: BTreeSet<String> = entries.iter().filter_map(|(_, site)| site.clone()).collect();
-    Some(MachineSendView { rows, equal, decide: waiting.len(), kept: view.kept.len(), sites: sites.into_iter().collect(), ..base(ViewState::Ready, String::new()) })
+    Some(MachineSendView { rows, equal, decide: waiting.len(), asks: !view.differences.is_empty(), kept: view.kept.len(), sites: sites.into_iter().collect(), ..base(ViewState::Ready, String::new()) })
 }
 
 /// Quantos tipos faltam numa máquina, para a lista: só o que o servidor dela já diz.
@@ -187,9 +189,9 @@ pub(crate) fn machine_send_count(reads: &Reads, server: &str) -> usize {
     view.into_iter().flat_map(|view| &view.differences).filter(|one| SendKind::of(one.kind).is_some()).map(|one| item_of(&one.entry)).collect::<HashSet<_>>().len()
 }
 
-/// Falta decidir algo que só ela tem, ou que a principal apagou.
+/// Falta decidir algo que não é só mandar: o que só ela tem, o que a principal apagou ou as duas versões de uma coisa.
 pub(crate) fn machine_decides(reads: &Reads, server: &str) -> bool {
-    reads.get(server).and_then(Read::view).is_some_and(|view| view.differences.iter().any(|one| !view.sends || SendKind::of(one.kind).is_none()))
+    reads.get(server).and_then(Read::view).is_some_and(|view| view.differences.iter().any(|one| !view.sends || matches!(SendKind::of(one.kind), None | Some(SendKind::Changed))))
 }
 
 /// Algo ainda chega a esta máquina.
@@ -306,26 +308,37 @@ pub(crate) async fn read_send_extras(main: &ServerEntry, machine: &ServerEntry) 
     Ok(extras_between(&from, &to))
 }
 
+const LOST: [&str; 3] = ["config_sync_account_failed", "config_sync_account_not_hangar", "config_sync_invalid_entry"];
+
+/// O motivo de cada escolhida que não entrou. A conta que ficou de fora só aparece no aviso: o item termina bem com as outras.
+fn refused_in(report: &Value, chosen: &[&SendEntry]) -> BTreeMap<String, String> {
+    chosen.iter().filter_map(|one| {
+        let result = &report["items"][item_of(&one.entry)];
+        let warnings = || result["warnings"].as_array().into_iter().flatten();
+        let told: Vec<String> = if result["status"].as_str().is_some_and(|status| status != "failed") {
+            let of_it = |params: &Value| [&params["account"], &params["entry"]].into_iter().any(|name| *name == key_of(one));
+            let lost: Vec<String> = warnings().filter(|warning| LOST.iter().any(|code| warning["code"] == *code) && of_it(&warning["params"])).map(super::warning_text).collect();
+            if lost.is_empty() { return None; }
+            lost
+        } else { warnings().map(super::warning_text).collect() };
+        Some((one.entry.clone(), if told.is_empty() { text("main_machine_tap_failed") } else { told.join("\n") }))
+    }).collect()
+}
+
 /// Leva as contas e a aparência escolhidas. Devolve o motivo de cada uma que não foi.
 pub(crate) async fn send_extras(main: &ServerEntry, machine: &ServerEntry, chosen: &[SendEntry]) -> BTreeMap<String, String> {
+    let extras: Vec<&SendEntry> = chosen.iter().filter(|one| send_extra(one)).collect();
     let mut keys: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for one in chosen.iter().filter(|one| send_extra(one)) { keys.entry(item_of(&one.entry)).or_default().push(key_of(one)); }
+    for one in &extras { keys.entry(item_of(&one.entry)).or_default().push(key_of(one)); }
     if keys.is_empty() { return BTreeMap::new(); }
-    let failed = |of: &dyn Fn(&str) -> Option<String>| chosen.iter().filter(|one| keys.contains_key(item_of(&one.entry)))
-        .filter_map(|one| Some((one.entry.clone(), of(item_of(&one.entry))?))).collect::<BTreeMap<_, _>>();
     let items = keys.keys().copied().collect::<Vec<_>>().join(",");
     let carry = async {
         let (from, to): (Api, Api) = (rules::api_of(main)?, rules::api_of(machine)?);
         to.config_sync_apply(&items, from.config_sync_bundle(&items, &json!(keys).to_string()).await?).await
     };
     match carry.await {
-        Ok(report) => failed(&|item| {
-            let result = &report["items"][item];
-            if result["status"].as_str().is_some_and(|status| status != "failed") { return None; }
-            let warnings: Vec<String> = result["warnings"].as_array().into_iter().flatten().map(super::warning_text).collect();
-            Some(if warnings.is_empty() { text("main_machine_tap_failed") } else { warnings.join("\n") })
-        }),
-        Err(error) => { let reason = request_error(&error); failed(&|_| Some(reason.clone())) }
+        Ok(report) => refused_in(&report, &extras),
+        Err(error) => { let reason = request_error(&error); extras.iter().map(|one| (one.entry.clone(), reason.clone())).collect() }
     }
 }
 
@@ -349,6 +362,16 @@ pub(crate) fn send_body(reads: &Reads, server: &str, chosen: &[SendEntry]) -> Op
 pub(crate) async fn send_to_machine(machine: &ServerEntry, body: Value) -> Result<Read, String> {
     rules::ask(machine, Method::POST, &["differences", "send"], body).await.map_err(|error| request_error(&error))?;
     Ok(rules::read_one(machine).await)
+}
+
+/// O que ficou como estava volta a esperar a pessoa. Aceito, volta a leitura que já traz a pergunta.
+pub(crate) async fn ask_kept(machine: &ServerEntry, kept: Vec<String>) -> Result<Read, String> {
+    rules::ask(machine, Method::POST, &["differences", "ask"], json!({"entries": kept})).await.map_err(|error| request_error(&error))?;
+    Ok(rules::read_one(machine).await)
+}
+
+pub(crate) fn kept_entries(reads: &Reads, server: &str) -> Vec<String> {
+    reads.get(server).and_then(Read::view).map(|view| view.kept.clone()).unwrap_or_default()
 }
 
 /// Cada site e se o Git desta máquina tem login nele. Sem `sites`, os das lojas de plugins dela.
@@ -452,6 +475,18 @@ mod tests {
             {"entry": "claude_skills/publicar", "keep": "main", "version": "b1", "main_version": "b2"},
             {"entry": "claude_plugins/notas@loja", "keep": "main", "missing": true, "main_version": "c1"},
         ]));
+    }
+
+    #[test]
+    fn an_account_that_stayed_out_is_named_even_when_the_rest_of_the_item_went_in() {
+        let account = |name: &str| SendEntry { entry: format!("claude_accounts/{name}"), name: name.into(), about: String::new(), kind: SendKind::New, state: SendState::Idle, reason: String::new(), detail: String::new() };
+        let (work, home) = (account("trabalho"), account("casa"));
+        let report = json!({"items": {"claude_accounts": {"status": "applied", "warnings": [
+            {"code": "config_sync_account_failed", "params": {"account": "trabalho", "error": "cheio"}}, {"code": "config_sync_account_needs_login", "params": {"account": "casa"}},
+        ]}}});
+        let refused = refused_in(&report, &[&work, &home]);
+        assert_eq!(refused.keys().collect::<Vec<_>>(), ["claude_accounts/trabalho"]);
+        assert_eq!(refused_in(&json!({"items": {}}), &[&home]).len(), 1);
     }
 
     #[test]

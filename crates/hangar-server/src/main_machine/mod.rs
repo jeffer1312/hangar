@@ -284,8 +284,8 @@ struct Published {
     store_id: String,
     trail: Vec<String>,
     led_trail: Vec<String>,
-    /// Igual enquanto nada muda aqui. Leva a marca além do número, que um backup antigo repetiria, e as mudanças que só
-    /// esta máquina vê: elas podem desfazer o motivo de uma recusa.
+    /// Igual enquanto nada muda aqui para todas. Leva a marca, e não o número, que um backup antigo repetiria, e as mudanças que
+    /// só esta máquina vê: elas podem desfazer o motivo de uma recusa.
     revision: String,
     snapshot: Snapshot,
     released: BTreeMap<Entry, Release>,
@@ -339,7 +339,7 @@ fn publish_with(st: &Arc<AppState>, before: &State) -> io::Result<Option<Publish
             store_id: state.store_id.clone(),
             trail: state.trail.clone(),
             led_trail: state.led_trail.clone(),
-            revision: format!("{}:{}:{}:{changes}:{whole}", state.store_id, state.counter, state.trail.last().map_or("", String::as_str)),
+            revision: format!("{}:{}:{changes}:{whole}", state.store_id, state.trail.last().map_or("", String::as_str)),
             snapshot,
             released: state.released.clone(),
             sent: state.sent.clone(),

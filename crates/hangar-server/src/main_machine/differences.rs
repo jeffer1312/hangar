@@ -2,7 +2,7 @@
 //! libera; cada máquina aplica a liberação uma vez. O que mudou só na principal vem sem pedido.
 use std::{collections::{BTreeMap, BTreeSet}, io, sync::Arc, time::{Duration, Instant}};
 
-use hangar_main_machine::{Conflict, Difference, Entry, Erased, Failed, Pair, Reason, Release, ReleaseAction, Role, Side, Sides, State, load_state, update_state};
+use hangar_main_machine::{Conflict, Difference, Entry, Erased, Failed, Kind, Pair, Reason, Release, ReleaseAction, Role, Side, Sides, State, load_state, update_state};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -405,6 +405,7 @@ pub(super) async fn order(
             (None, None)
         }
     };
+    let everyone = to.is_none();
     let (name, wanted, from) = (entry.to_owned(), stored.clone(), received.clone().filter(|_| missing));
     let released = blocking(st, move |st| {
         if super::standing(st)?.is_none_or(|standing| standing.role != Role::Main) {
@@ -445,7 +446,10 @@ pub(super) async fn order(
         update_state(&st.accounts.env.home, release).map(Ok)
     });
     let number = released.await.map_err(local)??;
-    st.main_machine.wake();
+    // A ordem de uma só já responde a ela, e as outras não têm o que buscar.
+    if everyone {
+        st.main_machine.wake();
+    }
     Ok(Receipt { number, stored, received })
 }
 
@@ -737,6 +741,29 @@ pub(super) fn ignore(st: &Arc<AppState>, entries: &[Entry], batch: Option<&str>)
     // A rodada em andamento ainda pode mostrar a lista de antes.
     st.main_machine.wake();
     Ok(true)
+}
+
+/// O que ficou em "Deixar como está" volta a esperar a pessoa. Sem `rewound`, a versão da principal viria sozinha.
+pub(super) fn ask_again(st: &Arc<AppState>, entries: &[Entry]) -> io::Result<()> {
+    let back: Vec<Difference> = update_state(&st.accounts.env.home, |state| {
+        let mut back = Vec::new();
+        for entry in entries {
+            let Some((here, main)) = state.ignored.remove(entry) else { continue };
+            state.rewound.insert(entry.clone());
+            let kind = Kind::between(state.base.contains_key(entry), here.as_deref(), main.as_deref());
+            back.push(Difference { entry: entry.clone(), kind, here, main });
+        }
+        back
+    })?;
+    {
+        let mut live = lock(&st.main_machine.live);
+        // A que mudou desde então já está na lista, com as versões de agora.
+        let new: Vec<Difference> = back.into_iter().filter(|one| !live.differences.iter().any(|found| found.entry == one.entry)).collect();
+        live.differences.extend(new);
+        live.differences.sort_by(|a, b| a.entry.cmp(&b.entry));
+    }
+    st.main_machine.wake();
+    Ok(())
 }
 
 /// Os toques que esperavam esta rodada e não têm mais nada a aplicar nela.

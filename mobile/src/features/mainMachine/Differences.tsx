@@ -3,7 +3,7 @@ import { Alert, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   decisionCards, decisionCardTitle, fmtWhen, joinList, mainMachineConflicts, mainMachineDifferences, mainMachineFailures, mainMachineGate, mainMachineName, mainMachineProgress,
-  machineSendCountText,
+  machineDecides, machineSendCountText,
   type MachineProgress, type MainMachineProgress, type Server,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -119,7 +119,7 @@ function Decisions() {
   const main = useMemo(() => mainMachineName(servers, reads), [servers, reads]);
   const cards = useMemo(() => decisionCards(mainMachineDifferences(servers, reads), main), [servers, reads, main]);
   // O que a principal tem e falta numa máquina se envia na tela dela; aqui fica o que pede uma escolha.
-  const asks = cards.some(({ kind }) => kind !== 'from_main') || (cards.length > 0 && Object.values(reads).some((read) => read.state === 'ok' && !read.view.sends));
+  const asks = cards.length > 0 && Object.keys(reads).some((id) => machineDecides(reads, id));
   const last = <LastChange undo={undo} undone={undone} undoError={undoError} batch={batch} />;
   const missed = stayFailed.map((one) => <Notice key={one.server} error text={[`${one.name}: ${one.reason}`, one.detail].filter(Boolean).join('\n')} />);
   if (run && progress && (!undone || undone === 'failed')) {

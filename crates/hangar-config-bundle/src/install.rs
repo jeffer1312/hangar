@@ -8,6 +8,7 @@ use std::{
 use serde_json::{Value, json};
 
 use hangar_core::pycompat::truthy;
+use hangar_git_login::site_of;
 
 use crate::{
     Services, TakenFromAccount,
@@ -33,16 +34,34 @@ fn closed_door(answer: &str) -> Option<&'static str> {
     }
 }
 
-/// O site de um endereço de Git, sem usuário, senha nem caminho. A porta fica no HTTPS, onde faz parte do login.
-fn site(address: &str) -> &str {
-    let (scheme, rest) = address.split_once("://").unwrap_or(("", address));
+/// O site que o Git diz ter recusado: o de um submódulo ou de um redirecionamento não é o da loja.
+fn refused_site(answer: &str) -> Option<String> {
+    let lower = answer.to_ascii_lowercase();
+    ["could not read username for '", "authentication failed for '"].into_iter().find_map(|text| {
+        let start = lower.find(text)? + text.len();
+        site_of(answer[start..].split('\'').next()?)
+    })
+}
+
+/// O site cujo login do Git abre a loja desta origem; por SSH, nenhum.
+pub fn login_site(source: &Value) -> Option<String> {
+    match source["source"].as_str()? {
+        "github" => Some("github.com".to_owned()),
+        "git" | "url" => site_of(source["url"].as_str()?),
+        _ => None,
+    }
+}
+
+/// A máquina de um endereço que não é HTTPS, sem usuário, porta nem caminho.
+fn host(address: &str) -> &str {
+    let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
     let rest = rest.split('/').next().unwrap_or_default();
     let host = rest.rsplit_once('@').map_or(rest, |(_, host)| host);
-    if scheme == "https" { host } else { host.split(':').next().unwrap_or_default() }
+    host.split(':').next().unwrap_or_default()
 }
 
 /// O que se passa ao `marketplace add` para esta origem, e o site dela.
-fn address(source: &Value) -> Option<(&str, &str)> {
+fn address(source: &Value) -> Option<(&str, String)> {
     let key = match source["source"].as_str() {
         Some("git" | "url") => "url",
         Some("github") => "repo",
@@ -50,11 +69,8 @@ fn address(source: &Value) -> Option<(&str, &str)> {
         _ => return None,
     };
     let argument = source[key].as_str().filter(|text| !text.is_empty())?;
-    Some((argument, match key {
-        "url" => site(argument),
-        "repo" => "github.com",
-        _ => "",
-    }))
+    let site = login_site(source).unwrap_or_else(|| if key == "url" { host(argument).to_owned() } else { String::new() });
+    Some((argument, site))
 }
 
 impl<S: Services> Apply<S> {
@@ -162,7 +178,7 @@ impl<S: Services> Apply<S> {
             if ok {
                 self.changed(item, format!("marketplace:{name}"));
             } else if let Some(code) = closed_door(&detail) {
-                let site = site.to_owned();
+                let site = refused_site(&detail).unwrap_or(site);
                 self.warn(item, code, json!({"marketplace":name,"site":site}));
                 self.fail_plugin(&mut failed, format!("marketplace:{name}"), code, Some(site.clone()));
                 closed.insert(name.clone(), (code, site));
@@ -201,8 +217,9 @@ impl<S: Services> Apply<S> {
                 let shop = plugin.rsplit_once('@').map_or("", |(_, shop)| shop);
                 // O repositório do plugin também pode pedir login; o site dele é o da loja, quando ela tem um.
                 let own = closed_door(&detail).and_then(|code| {
-                    let origin = [&known[shop]["source"], &data["sources"][shop]].into_iter().find(|source| source.is_object())?;
-                    Some((code, address(origin)?.1.to_owned())).filter(|(_, site)| !site.is_empty())
+                    let origin = || address([&known[shop]["source"], &data["sources"][shop]].into_iter().find(|source| source.is_object())?).map(|(_, site)| site);
+                    let site = refused_site(&detail).or_else(origin)?;
+                    Some((code, site)).filter(|(_, site)| !site.is_empty())
                 });
                 let detail = self.reason(&detail);
                 self.warn(
@@ -338,14 +355,18 @@ fn texts(value: &Value, found: &mut Vec<String>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{KEY_MISSING, LOGIN_MISSING, closed_door, site};
+    use serde_json::json;
+
+    use super::{KEY_MISSING, LOGIN_MISSING, address, closed_door, refused_site};
 
     #[test]
     fn the_site_never_carries_the_user_the_password_or_the_path() {
-        for address in ["ssh://git@git.example:22/loja.git", "git@git.example:grupo/loja.git", &format!("https://{}:{}@git.example/loja", "dona", "senha")] {
-            assert_eq!(site(address), "git.example", "{address}");
+        let private = format!("https://{}:{}@git.example:8443/loja.git", "dona", "senha");
+        for (url, site) in [("ssh://git@git.example:22/loja.git", "git.example"), ("git@git.example:grupo/loja.git", "git.example"), (private.as_str(), "git.example:8443")] {
+            assert_eq!(address(&json!({"source": "git", "url": url})), Some((url, site.to_owned())));
         }
-        assert_eq!(site(&format!("https://{}:{}@git.example:8443/loja.git", "dona", "senha")), "git.example:8443");
+        assert_eq!(refused_site(&format!("fatal: Authentication failed for '{private}/'")).as_deref(), Some("git.example:8443"));
+        assert_eq!(refused_site("HTTPS authentication failed."), None);
     }
 
     #[test]

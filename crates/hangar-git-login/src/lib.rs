@@ -136,14 +136,23 @@ impl Git {
 
     async fn keep(&self, site: &str, login: &Login) -> Result<bool, Refused> {
         let told = |login: &Login| Zeroizing::new(format!("protocol=https\nhost={site}\nusername={}\npassword={}\n\n", login.username, login.password.as_str()));
+        let old = self.read(site).await.ok().filter(|old| old != login);
         // O de outro usuário não dá lugar ao novo: os dois ficariam, e o velho responde antes.
-        if let Ok(old) = self.read(site).await
-            && old != *login
-        {
-            self.run(&["credential", "reject"], &told(&old)).await?;
+        if let Some(old) = &old {
+            self.run(&["credential", "reject"], &told(old)).await?;
         }
-        self.run(&["credential", "approve"], &told(login)).await?;
-        Ok(self.read(site).await.is_ok_and(|kept| kept == *login))
+        let kept = match self.run(&["credential", "approve"], &told(login)).await {
+            Ok(_) => Ok(self.read(site).await.is_ok_and(|kept| kept == *login)),
+            Err(refused) => Err(refused),
+        };
+        // O que não ficou inteiro não pode custar o login que esta máquina já tinha. A falha daqui já está no log de `run`.
+        if kept != Ok(true) {
+            let _ = self.run(&["credential", "reject"], &told(login)).await;
+            if let Some(old) = &old {
+                let _ = self.run(&["credential", "approve"], &told(old)).await;
+            }
+        }
+        kept
     }
 
     /// O único ajudante daqui é o `cache`, que esquece em minutos.
@@ -245,6 +254,20 @@ mod tests {
         git.store(SITE, &login("novo")).await.unwrap();
         assert_eq!(git.read(SITE).await, Ok(login("novo")));
         assert_eq!(git.read("outro.example").await.unwrap().username, "velha");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_new_login_that_is_not_kept_gives_the_old_one_back() {
+        let home = tempfile::tempdir().unwrap();
+        // Guarda qualquer um, menos o novo.
+        let helper = "case $1 in\nget) cat kept 2>/dev/null ;;\nerase) rm -f kept ;;\nstore) cat > told; grep -q password=novo told || cp told kept ;;\nesac\n";
+        std::fs::write(home.path().join("helper.sh"), helper).unwrap();
+        config(home.path(), "[credential]\n\thelper = \"!sh helper.sh\"\n");
+        let git = Git::new(home.path());
+        assert_eq!(git.keep(SITE, &login("velho")).await, Ok(true));
+        assert_eq!(git.keep(SITE, &login("novo")).await, Ok(false));
+        assert_eq!(git.read(SITE).await, Ok(login("velho")));
     }
 
     #[cfg(unix)]

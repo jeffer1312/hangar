@@ -106,7 +106,9 @@ function put(id: string, next: MainMachineRead, steady = false): void {
     const known = choiceOf(before);
     const stale = next.state === 'ok' && !!known && (next.view.choice?.stamp ?? 0) < known.stamp;
     if (stale || (steady && next.state === 'offline' && before?.state === 'ok')) return state;
-    const reads = { ...state.reads, [id]: carried(next, before) };
+    const read = carried(next, before);
+    // Cada leitura é um objeto novo: a que não mudou nada não redesenha as telas.
+    const reads = JSON.stringify(read) === JSON.stringify(before) ? state.reads : { ...state.reads, [id]: read };
     const undo = state.undo?.again.includes(id) && answeredAgain(state.undo, before, next) ? { ...state.undo, again: state.undo.again.filter((one) => one !== id) } : state.undo;
     const remembered = mainChoiceToRemember(servers(), reads, state.remembered);
     // Toda leitura traz a escolha num objeto novo: só a que mudou conta, em disco e na tela.

@@ -16,6 +16,8 @@ export interface FakeMachine {
   can_undo?: boolean;
   /** Um Hangar antigo não recebe só para si. */
   sends?: boolean;
+  /** O que ficou em "Deixar como está". */
+  kept?: string[];
   /** Os logins do Git que ela conhece. */
   logins?: { site: string; ready: boolean }[];
   /** As contas e a aparência dela, por item; sem isto, a leitura falha. */
@@ -66,8 +68,8 @@ export function fakeNetwork(machines: Record<string, FakeMachine>, onPost: (mach
       if (code) return refused(code);
     }
     if (/\/differences\/(sync|copy)$/.test(url.pathname)) return json({ id: 'sync-1' });
-    const { choice, main_known = !!choice, steps = STEPS_DONE, error = null, differences = [], conflicts = [], syncs = [], compared = true, can_undo = true, sends = false, batches = [] } = machine;
-    return json({ machine: name, choice, main_known, role: null, steps, synced_at: null, error, failures: [], conflicts, differences, syncs, compared, can_undo, sends, batches });
+    const { choice, main_known = !!choice, steps = STEPS_DONE, error = null, differences = [], conflicts = [], syncs = [], compared = true, can_undo = true, sends = false, kept = [], batches = [] } = machine;
+    return json({ machine: name, choice, main_known, role: null, steps, synced_at: null, error, failures: [], conflicts, differences, syncs, compared, can_undo, sends, kept, batches });
   }));
   return calls;
 }

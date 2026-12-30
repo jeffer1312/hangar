@@ -653,11 +653,17 @@ async fn a_private_marketplace_without_a_git_login_says_which_site_asks_for_it()
     main.write(".claude/settings.json", json!({"enabledPlugins": {"bom@loja": true}}));
     main.write(".claude/plugins/installed_plugins.json", json!({"plugins": {"bom@loja": [{"scope": "user"}]}}));
     let claude = here.path("claude");
-    let script = "#!/bin/sh\nif [ \"$2\" = marketplace ]; then echo 'Failed to clone: HTTPS authentication failed.' >&2; else echo 'Plugin not found' >&2; fi\nexit 1\n";
-    hangar_core::terminal_process::write_test_executable(&claude, script);
-    let expected = Outcome::Refused { code: "config_sync_marketplace_login".into(), detail: Some("git.example".into()) };
-    for entry in ["claude_plugins/marketplace:loja", "claude_plugins/plugin:bom@loja"] {
-        assert_eq!(tap(&here, Some(&main), entry, Some(&claude)).await, expected, "{entry}");
+    // O Git diz qual site recusou; sem isso, é o da loja.
+    for (said, site) in [
+        ("Failed to clone: HTTPS authentication failed.", "git.example"),
+        ("fatal: could not read Username for 'https://Outro.example:8443': terminal prompts disabled", "outro.example:8443"),
+    ] {
+        let script = format!("#!/bin/sh\nif [ \"$2\" = marketplace ]; then echo \"{said}\" >&2; else echo 'Plugin not found' >&2; fi\nexit 1\n");
+        hangar_core::terminal_process::write_test_executable(&claude, script);
+        let expected = Outcome::Refused { code: "config_sync_marketplace_login".into(), detail: Some(site.into()) };
+        for entry in ["claude_plugins/marketplace:loja", "claude_plugins/plugin:bom@loja"] {
+            assert_eq!(tap(&here, Some(&main), entry, Some(&claude)).await, expected, "{entry}");
+        }
     }
 }
 

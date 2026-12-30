@@ -937,6 +937,21 @@ async fn a_difference_left_as_it_is_returns_when_a_side_changes() {
 }
 
 #[tokio::test]
+async fn what_was_left_as_it_is_can_be_asked_again_and_still_waits_for_the_person() {
+    let (a, b) = pair().await;
+    a.teach("1");
+    b.round().await;
+    let entries = json!({"entries": [SKILL]});
+    let (_, view) = b.ask(Method::POST, "/api/main-machine/differences/ignore", Some(entries.clone())).await;
+    assert_eq!((difference(&view, SKILL), &view["kept"]), (None, &json!([SKILL])));
+    let (status, view) = b.ask(Method::POST, "/api/main-machine/differences/ask", Some(entries)).await;
+    assert_eq!((status, &view["kept"]), (200, &json!([])));
+    assert_eq!(difference(&view, SKILL).unwrap()["kind"], "only_main", "aparece antes da rodada seguinte");
+    b.round().await;
+    assert_eq!((difference(&b.view().await, SKILL).unwrap()["kind"].as_str(), b.skill()), (Some("only_main"), None));
+}
+
+#[tokio::test]
 async fn the_chosen_version_wins_on_the_three_and_a_later_edit_is_not_undone() {
     let (a, b, c) = three().await;
     for (machine, text) in [(&a, "da principal"), (&b, "da b"), (&c, "da c")] {

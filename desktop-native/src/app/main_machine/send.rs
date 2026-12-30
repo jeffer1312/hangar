@@ -31,6 +31,8 @@ pub(super) struct Slot {
     memory: SendMemory,
     picks: SendPicks,
     extras_error: String,
+    /// Por que o que ficou como estava não voltou a ser perguntado.
+    kept_error: String,
     /// As contas, a aparência e os logins já foram pedidos nesta abertura.
     asked: bool,
     /// O interruptor do login do Git.
@@ -119,7 +121,7 @@ impl SendPane {
         let mut pane = Self {
             hangar, server, view, slot, icons, phase, said, said_before: None, said_at: LONG_AGO, foot: Foot { label: String::new(), look: Look::Off }, foot_before: None,
             foot_at: LONG_AGO, pressed_at: LONG_AGO, listed_at: 0., going_at: 0., ended_at: LONG_AGO, opened: HashMap::new(), texts: HashMap::new(), created: Instant::now(),
-            lively: if moving(phase) || phase == SendPhase::Comparing { WORKING } else { LIVELY }, button: cx.focus_handle().tab_stop(true),
+            lively: if moving(phase) { WORKING } else { LIVELY }, button: cx.focus_handle().tab_stop(true),
         };
         pane.foot = pane.current_foot();
         pane
@@ -128,7 +130,7 @@ impl SendPane {
     fn clock(&self, cx: &App) -> Clock { Clock { now: self.created.elapsed().as_secs_f32(), still: !chrome::motion_allowed(cx) } }
 
     fn touched(&mut self, now: f32, cx: &mut Context<Self>) {
-        self.lively = self.lively.max(now + if moving(self.phase) || self.phase == SendPhase::Comparing { WORKING } else { LIVELY });
+        self.lively = self.lively.max(now + if moving(self.phase) { WORKING } else { LIVELY });
         cx.notify();
     }
 
@@ -321,13 +323,12 @@ impl SendPane {
     }
 
     /// As linhas no lugar, enquanto as duas se comparam.
-    fn skeleton(&self, clock: Clock) -> Div {
+    fn skeleton(&self) -> Div {
         settings_box().rounded(px(16.)).children([92., 78., 118.].into_iter().enumerate().map(|(index, width)| {
-            let pulse = if clock.still { 1. } else { 0.65 + 0.35 * (clock.now * 6. - index as f32 * 0.8).sin() };
-            let fill = theme::text().opacity(0.08 * pulse);
+            let bar = |key: &'static str| chrome::Skeleton::new((key, index)).row(index);
             div().h(px(60.)).px(px(14.)).flex().items_center().gap(px(12.)).when(index > 0, |el| el.border_t_1().border_color(theme::border()))
-                .child(div().size(px(36.)).rounded(px(10.)).bg(fill))
-                .child(div().flex().flex_col().gap(px(8.)).child(div().w(px(width)).h(px(12.)).rounded(px(6.)).bg(fill)).child(div().w(px(width * 0.65)).h(px(9.)).rounded(px(5.)).bg(fill)))
+                .child(bar("machine-send-icon").size(px(36.)).rounded(px(10.)))
+                .child(div().flex().flex_col().gap(px(8.)).child(bar("machine-send-name").w(px(width)).h(px(12.)).rounded(px(6.))).child(bar("machine-send-text").secondary().w(px(width * 0.65)).h(px(9.)).rounded(px(5.))))
         }))
     }
 
@@ -383,8 +384,17 @@ impl SendPane {
     /// O que não é da principal para mandar espera na tela de decidir.
     fn decide_row(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let count = self.view.decide.to_string();
-        let text = if self.view.decide == 1 { tr_shared("main_machine_send_decide_row_one", &[]) } else { tr_shared("main_machine_send_decide_row_many", &[("count", count.as_str())]) };
+        let text = tr_shared(match self.view.decide { 0 => "main_machine_send_decide_other", 1 => "main_machine_send_decide_row_one", _ => "main_machine_send_decide_row_many" }, &[("count", count.as_str())]);
         link_row("machine-send-decide", text, None).on_click(cx.listener(|this, _, window, cx| this.hand(window, cx, |hangar, window, cx| hangar.open_decider(false, window, cx))))
+    }
+
+    fn kept_row(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (count, server) = (self.view.kept.to_string(), self.server.clone());
+        let text = tr_shared(if self.view.kept == 1 { "main_machine_send_kept_row_one" } else { "main_machine_send_kept_row_many" }, &[("count", count.as_str())]);
+        link_row("machine-send-kept", text, None).on_click(cx.listener(move |this, _, window, cx| {
+            let server = server.clone();
+            this.hand(window, cx, move |hangar, _, cx| hangar.ask_kept(server, cx));
+        }))
     }
 
     fn footer(&self, clock: Clock, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -461,14 +471,15 @@ impl Render for SendPane {
         let accent = theme::accent();
         let comparing = self.phase == SendPhase::Comparing;
         let rows = if comparing { Vec::new() } else { self.view.rows.clone() };
-        let list = if comparing { Some(self.skeleton(clock)) } else if rows.is_empty() { None } else {
+        let list = if comparing { Some(self.skeleton()) } else if rows.is_empty() { None } else {
             let rows: Vec<Div> = rows.iter().enumerate().map(|(index, row)| self.type_row(row, index, clock, cx)).collect();
             Some(settings_box().rounded(px(16.)).children(rows))
         };
         let equal = (!comparing && !self.view.equal.is_empty()).then(|| self.equal_line(clock, cx));
         let login = if comparing { None } else { self.login_row(clock, cx) };
-        let decide = (!comparing && self.view.decide > 0).then(|| self.decide_row(cx));
-        let extras_error = self.slot.extras_error.clone();
+        let decide = (!comparing && !self.locked() && self.view.asks).then(|| self.decide_row(cx));
+        let kept = (!comparing && !self.locked() && self.view.kept > 0).then(|| self.kept_row(cx));
+        let extras_error = [self.slot.extras_error.as_str(), self.slot.kept_error.as_str()].into_iter().filter(|error| !error.is_empty()).collect::<Vec<_>>().join("\n");
         div().id("machine-send").debug_selector(|| "machine-send".into()).relative().flex().flex_col().text_color(theme::text())
             // O clarão vai até a borda do painel, que recua 22.
             .child(div().absolute().left(px(-22.)).right(px(-22.)).top(px(-22.)).h(px(260.)).rounded_t(px(15.))
@@ -479,7 +490,7 @@ impl Render for SendPane {
             .map(|el| match equal { Some(equal) => el.child(equal), None => el.child(div().h(px(14.))) })
             .children(login)
             .when(!comparing && !extras_error.is_empty(), |el| el.child(settings_alert_banner(theme::Alert::Warning, extras_error).mt(px(12.)).id("machine-send-extras-error").role(Role::Status)))
-            .children(decide.map(|row| row.mt(px(12.))))
+            .children([decide, kept].into_iter().flatten().map(|row| row.mt(px(12.))))
             .child(div().mt(px(16.)).child(self.footer(clock, cx)))
     }
 }
@@ -656,6 +667,22 @@ impl Hangar {
                 None => Some(Err(tr_shared("main_machine_err_no_answer", &[]))),
             };
             let _ = this.update(cx, |this, cx| this.send_accepted(&server, &rest, reply, cx));
+        }).detach();
+    }
+
+    /// O que a pessoa deixou como estava volta a esperar por ela.
+    fn ask_kept(&mut self, server: String, cx: &mut Context<Self>) {
+        let kept = send::kept_entries(&self.main_machine.reads, &server);
+        let Some(machine) = self.send_entry(&server).filter(|_| !self.main_machine.sample && !kept.is_empty()) else { return };
+        let job = self.runtime.spawn(async move { send::ask_kept(&machine, kept).await });
+        cx.spawn(async move |this, cx| {
+            let reply = job.await.unwrap_or_else(|_| Err(tr_shared("main_machine_tap_failed", &[])));
+            let _ = this.update(cx, |this, cx| {
+                let error = match reply { Ok(read) => { this.main_machine.reads.insert(server.clone(), read); String::new() } Err(error) => error };
+                this.main_machine.sends.entry(server).or_default().kept_error = error;
+                this.refresh_main_machine(cx);
+                cx.notify();
+            });
         }).detach();
     }
 

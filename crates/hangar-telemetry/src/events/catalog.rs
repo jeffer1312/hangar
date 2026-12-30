@@ -560,6 +560,7 @@ pub const API_ROUTES: &[(&str, &str)] = &[
     ("/api/jev/delivery", "jev.delivery"), ("/api/limit-switch/config", "limit_switch.config"),
     ("/api/main-machine", "main_machine"), ("/api/main-machine/conflicts/seen", "main_machine.conflicts.seen"),
     ("/api/main-machine/deposit", "main_machine.deposit"),
+    ("/api/main-machine/differences/ask", "main_machine.differences.ask"),
     ("/api/main-machine/differences/copy", "main_machine.differences.copy"), ("/api/main-machine/heavy/copy", "main_machine.heavy.copy"),
     ("/api/main-machine/differences/ignore", "main_machine.differences.ignore"), ("/api/main-machine/differences/sync", "main_machine.differences.sync"),
     ("/api/main-machine/entries", "main_machine.entries"), ("/api/main-machine/heavy", "main_machine.heavy"),

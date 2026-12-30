@@ -341,9 +341,9 @@ impl State {
         self.counter
     }
 
-    /// Como `release`, só para `machine`.
+    /// Como `release`, só para `machine`: não é um passo da trilha, que as outras também leem.
     pub fn send(&mut self, machine: &str, entry: &str, hash: String, missing: bool, batch: Option<String>) -> u64 {
-        self.step();
+        self.counter += 1;
         let from = missing.then(|| hash.clone());
         let release = Release { hash: Some(hash), number: self.counter, missing, from, batch, seen: BTreeSet::new() };
         self.sent.entry(machine.to_owned()).or_default().insert(entry.to_owned(), release);
@@ -417,6 +417,7 @@ mod tests {
         let one = state.send("b", SKILL, "1".into(), true, Some("l1".into()));
         assert_eq!((state.released[SKILL].number, state.sent["b"][SKILL].number), (all, one));
         assert_eq!(state.sent["b"][SKILL].from.as_deref(), Some("1"));
+        assert_eq!((one > all, state.trail.len()), (true, 1), "quem não recebe nada não vê passo novo");
         state.finish_undo("l1");
         assert!(state.sent.is_empty() && state.released.contains_key(SKILL));
         state.send("b", SKILL, "1".into(), false, None);

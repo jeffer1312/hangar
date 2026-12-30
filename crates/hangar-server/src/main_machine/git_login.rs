@@ -3,7 +3,7 @@
 use std::{collections::BTreeSet, io, path::Path, sync::Arc};
 
 use axum::{extract::Request, http::{Method, StatusCode}, response::{IntoResponse, Response}};
-use hangar_git_login::{Git, Login, Refused, site_of, valid_site};
+use hangar_git_login::{Git, Login, Refused, valid_site};
 use hangar_main_machine::Role;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -13,7 +13,7 @@ use super::{
     differences::Failure,
     routes::{body, commanding, failure, invalid, taking_part, unreadable},
 };
-use crate::{config_sync::{http::context, source::read_json}, routes::AppState, session_write::json_response};
+use crate::{config_sync::{http::context, login_site, source::read_json}, routes::AppState, session_write::json_response};
 
 pub(super) const PATH: &str = "/api/main-machine/git-login";
 /// A entrega de uma máquina a outra: a única resposta que leva a senha.
@@ -39,12 +39,7 @@ fn shops(claude: &Path) -> io::Result<BTreeSet<String>> {
     let known = read(&claude.join("plugins/known_marketplaces.json"))?;
     let settings = read(&claude.join("settings.json"))?;
     let shops = [&known, &settings["extraKnownMarketplaces"]].into_iter().filter_map(Value::as_object).flat_map(|shops| shops.values());
-    let site = |shop: &Value| match shop["source"]["source"].as_str() {
-        Some("github") => Some("github.com".to_owned()),
-        Some("git" | "url") => site_of(shop["source"]["url"].as_str()?),
-        _ => None,
-    };
-    Ok(shops.filter_map(site).collect())
+    Ok(shops.filter_map(|shop| login_site(&shop["source"])).collect())
 }
 
 /// Em quais sites o Git daqui tem login: nos perguntados ou, sem pergunta, nos das lojas daqui.

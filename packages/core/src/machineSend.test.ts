@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import { _limparEsfriamentoParaTestes } from './esfriamento';
 import {
-  bringGitLogin, machineDecides, machineSendCount, machineSendView, readGitLogins, readSendExtras, sendChosen, sendConfirmText, sendExtras, sendHeadline, sendPhase, sendToMachine,
+  askKept, bringGitLogin, machineDecides, machineSendCount, machineSendView, readGitLogins, readSendExtras, sendChosen, sendConfirmText, sendExtras, sendHeadline, sendPhase, sendToMachine,
   type SendEntry, type SendMemory, type SendPicks,
 } from './machineSend';
 import fixtures from './machineSend.fixtures.json';
@@ -122,6 +122,22 @@ describe('requests', () => {
     expect(Object.keys(failed)).toEqual(['claude_accounts/trabalho']);
     expect(asked('/bundle').map(({ machine }) => machine)).toEqual(['casa']);
     expect(asked('/apply').map(({ machine }) => machine)).toEqual(['mesa']);
+  });
+
+  it('an account that stayed out is named even when the rest of the item went in', async () => {
+    const account = (name: string): SendEntry => ({ entry: `claude_accounts/${name}`, name, about: '', kind: 'new', state: 'idle', reason: '', detail: '' });
+    reply = (machine, path) => (machine === 'mesa' && path.includes('/apply')
+      ? { body: { items: { claude_accounts: { status: 'applied', changed: ['casa'], warnings: [
+        { code: 'config_sync_account_failed', params: { account: 'trabalho', error: 'cheio' } }, { code: 'config_sync_account_needs_login', params: { account: 'casa' } },
+      ] } } } } : { body: {} });
+    expect(await sendExtras(casa, mesa, [account('trabalho'), account('casa')])).toEqual({ 'claude_accounts/trabalho': messages.config_sync_account_failed({ account: 'trabalho', error: 'cheio' }) });
+  });
+
+  it('asks again for what the person had left as it was', async () => {
+    const one = caseOf('nothing to send, but something was kept');
+    const [, reads] = setup(one.machines);
+    expect(await askKept(mesa, reads)).toBe('');
+    expect(asked('/differences/ask')).toEqual([{ machine: 'mesa', path: '/api/main-machine/differences/ask', method: 'POST', body: { entries: ['claude_skills/minha'] } }]);
   });
 
   it('appearance only shows where there is an app to receive it', async () => {

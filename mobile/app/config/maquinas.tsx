@@ -70,7 +70,8 @@ export default function Maquinas() {
             const error = bucket?.error;
             const synced = progress.machines.find((machine) => machine.server === s.id);
             if (synced) {
-              return <MachineStateRow key={s.id} id={s.id} name={s.label} icon={icons[s.id] ?? 'Monitor'} text={machineStateText(synced, machineSendCount(reads, s.id))} {...machinePill(synced, equal, machineSendCount(reads, s.id))}
+              const missing = machineSendCount(reads, s.id);
+              return <MachineStateRow key={s.id} id={s.id} name={s.label} icon={icons[s.id] ?? 'Monitor'} text={machineStateText(synced, missing)} {...machinePill(synced, equal, missing)}
                 dot={error ? 'error' : bucket?.loaded ? 'success' : 'idle'} dotLabel={error ? m.mobile_machines_offline() : bucket?.loaded ? m.mobile_machines_connected() : undefined} onOpen={open} />;
             }
             return <MachineListRow

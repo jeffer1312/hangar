@@ -33,6 +33,19 @@ pub enum Kind {
     GoneMain,
 }
 
+impl Kind {
+    /// `met`: os dois lados já estiveram acertados.
+    pub fn between(met: bool, here: Option<&str>, there: Option<&str>) -> Self {
+        match (here, there) {
+            (Some(_), None) if met => Self::GoneMain,
+            (Some(_), None) => Self::OnlyHere,
+            (None, _) if met => Self::GoneHere,
+            (None, _) => Self::OnlyMain,
+            _ => Self::Changed,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Difference {
     pub entry: Entry,
@@ -353,14 +366,7 @@ impl Plan {
             if here.is_none() || !met {
                 self.spared.push(entry.to_owned());
             }
-            let kind = match (here, there) {
-                (Some(_), None) if base.is_some() => Kind::GoneMain,
-                (Some(_), None) => Kind::OnlyHere,
-                (None, _) if base.is_some() => Kind::GoneHere,
-                (None, _) => Kind::OnlyMain,
-                _ => Kind::Changed,
-            };
-            self.differ(entry, kind, here, there);
+            self.differ(entry, Kind::between(base.is_some(), here, there), here, there);
             return;
         }
         let rewound = state.rewound.contains(entry);

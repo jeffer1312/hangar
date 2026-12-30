@@ -1670,6 +1670,7 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "hangar-core",
+ "hangar-git-login",
  "hangar-harness-hooks",
  "hangar-placement",
  "hangar-registration",

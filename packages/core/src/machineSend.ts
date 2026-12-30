@@ -34,12 +34,16 @@ export interface MachineSendView {
   state: 'main' | 'apart' | 'comparing' | 'blocked' | 'ready';
   reason: string;
   main: string;
+  /** O id dela no app; vazio quando não está na lista. */
+  mainServer: string;
   machine: string;
   rows: SendRow[];
   /** Os tipos sem nada a enviar nem a decidir. */
   equal: string[];
   /** O que só existe nela, ou foi apagado na principal: espera em "Falta decidir". */
   decide: number;
+  /** Alguma diferença espera: em "Falta decidir" ela também pode ficar como está, ou valer a versão desta máquina. */
+  asks: boolean;
   kept: number;
   /** Os sites em que falta o login do Git para algo que falhou. */
   sites: string[];
@@ -52,7 +56,6 @@ export interface SendMemory {
   /** `null`: ainda comparando; vazio também quando a leitura falhou. */
   extras: readonly { entry: string; kind: SendKind }[] | null;
 }
-export const NO_SEND: SendMemory = { sent: {}, extras: null };
 
 const KIND: Readonly<Record<string, SendKind>> = { only_main: 'new', changed: 'changed', gone_here: 'gone' };
 const LOGIN = 'config_sync_marketplace_login';
@@ -107,7 +110,7 @@ export function machineSendView(servers: readonly Server[], reads: MainMachineRe
   const mine = progress.machines.find((one) => one.server === server);
   const main = progress.machines.find((one) => one.role === 'main');
   if (!mine || !progress.choice) return null;
-  const base: MachineSendView = { state: 'ready', reason: '', main: main?.name ?? progress.choice.main, machine: mine.name, rows: [], equal: [], decide: 0, kept: 0, sites: [] };
+  const base: MachineSendView = { state: 'ready', reason: '', main: main?.name ?? progress.choice.main, mainServer: main?.server ?? '', machine: mine.name, rows: [], equal: [], decide: 0, asks: false, kept: 0, sites: [] };
   if (mine.role !== 'receives') return { ...base, state: mine.role };
   const read = reads[server];
   if (!read) return { ...base, state: 'comparing' };
@@ -130,7 +133,7 @@ export function machineSendView(servers: readonly Server[], reads: MainMachineRe
   const waiting = view.differences.filter(({ kind }) => !KIND[kind]);
   const other = new Set([...rows.map(({ item }) => item), ...waiting.map(({ entry }) => itemOf(entry)), ...view.kept.map(itemOf), ...view.failures.map(({ entry }) => itemOf(entry))]);
   return {
-    ...base, rows, decide: waiting.length, kept: view.kept.length, equal: CONFIG_SYNC_ITEMS.filter((item) => !other.has(item)).map(configSyncItemLabel),
+    ...base, rows, decide: waiting.length, asks: view.differences.length > 0, kept: view.kept.length, equal: CONFIG_SYNC_ITEMS.filter((item) => !other.has(item)).map(configSyncItemLabel),
     sites: [...new Set(entries.flatMap(({ site }) => (site ? [site] : [])))].sort(),
   };
 }
@@ -140,10 +143,15 @@ export function machineSendCount(reads: MainMachineReads, server: string): numbe
   const read = reads[server];
   return read?.state === 'ok' && read.view.sends ? new Set(read.view.differences.filter(({ kind }) => KIND[kind]).map(({ entry }) => itemOf(entry))).size : 0;
 }
-/** Falta decidir algo que só ela tem, ou que a principal apagou. */
+/** Falta decidir algo que não é só mandar: o que só ela tem, o que a principal apagou ou as duas versões de uma coisa. */
 export function machineDecides(reads: MainMachineReads, server: string): boolean {
   const read = reads[server];
-  return read?.state === 'ok' && read.view.differences.some(({ kind }) => !read.view.sends || !KIND[kind]);
+  return read?.state === 'ok' && read.view.differences.some(({ kind }) => !read.view.sends || kind === 'changed' || !KIND[kind]);
+}
+/** Algo ainda chega a esta máquina. */
+export function machineReceiving(reads: MainMachineReads, server: string): boolean {
+  const read = reads[server];
+  return read?.state === 'ok' && read.view.syncs.some(({ state }) => state === 'sending');
 }
 export const machineSendCountText = (count: number): string => (count === 1 ? m.main_machine_send_count_one() : m.main_machine_send_count_many({ count }));
 
@@ -154,9 +162,14 @@ export type SendPicks = Readonly<Record<string, boolean>>;
 /** O apagado lá e a aparência, que é gosto de cada tela, só vão se a pessoa marcar. */
 export const sendPicked = ({ entry, kind }: Pick<SendEntry, 'entry' | 'kind'>, picks: SendPicks): boolean => picks[entry] ?? (kind !== 'gone' && itemOf(entry) !== 'hangar_appearance');
 
+/** Dá para marcar e enviar agora. */
+export const sendable = ({ state }: Pick<SendEntry, 'state'>): boolean => state === 'idle' || state === 'failed';
+/** Conta ou aparência: vai pelo pacote, e não pelo pedido das diferenças. */
+export const sendExtra = ({ entry }: Pick<SendEntry, 'entry'>): boolean => isExtra(itemOf(entry));
+
 /** O que o botão envia: o que falta e o que falhou, se marcado. */
 export const sendChosen = (view: MachineSendView, picks: SendPicks): SendEntry[] =>
-  view.rows.flatMap(({ entries }) => entries.filter((one) => (one.state === 'idle' || one.state === 'failed') && sendPicked(one, picks)));
+  view.rows.flatMap(({ entries }) => entries.filter((one) => sendable(one) && sendPicked(one, picks)));
 
 export type SendPhase = 'comparing' | 'pending' | 'sending' | 'login' | 'failed' | 'done';
 /** `logins`: algum login do Git está indo. */
@@ -224,6 +237,8 @@ export async function readSendExtras(main: Server, machine: Server): Promise<Non
   ]);
 }
 
+const LOST: ReadonlySet<string> = new Set(['config_sync_account_failed', 'config_sync_account_not_hangar', 'config_sync_invalid_entry']);
+
 /** Leva as contas e a aparência escolhidas. Devolve o motivo de cada uma que não foi. */
 export async function sendExtras(main: Server, machine: Server, chosen: readonly SendEntry[]): Promise<Record<string, string>> {
   const items = SEND_EXTRAS.filter((item) => chosen.some(({ entry }) => itemOf(entry) === item));
@@ -234,7 +249,10 @@ export async function sendExtras(main: Server, machine: Server, chosen: readonly
     const report = await applyConfigSyncForServer(machine, items, await getConfigSyncBundleForServer(main, items, undefined, keys));
     return Object.assign({}, ...items.map((item) => {
       const result = report.items[item];
-      if (result && result.status !== 'failed') return {};
+      // A conta que não entrou só aparece no aviso: o item termina bem com as outras.
+      if (result && result.status !== 'failed') {
+        return Object.fromEntries(result.warnings.filter(({ code }) => LOST.has(code)).map((warning) => [`${item}/${warning.params?.account ?? warning.params?.entry}`, configSyncWarningText(warning)]));
+      }
       return all(result?.warnings.map(configSyncWarningText).join('\n') || m.main_machine_tap_failed(), [item]);
     })) as Record<string, string>;
   } catch (error) { return all(mainMachineRequestError(error)); }
@@ -250,6 +268,14 @@ export async function sendToMachine(machine: Server, reads: MainMachineReads, ch
   });
   if (!entries.length) return '';
   try { await mainMachineRequest(machine, '/differences/send', { method: 'POST', body: JSON.stringify({ entries, ...(read.view.canUndo ? { batch: newDecisionBatch() } : {}) }) }); return ''; }
+  catch (error) { return mainMachineRequestError(error); }
+}
+
+/** O que ficou como estava volta a esperar a pessoa. Vazio: aceito. */
+export async function askKept(machine: Server, reads: MainMachineReads): Promise<string> {
+  const read = reads[machine.id];
+  if (read?.state !== 'ok') return m.main_machine_err_no_answer();
+  try { await mainMachineRequest(machine, '/differences/ask', { method: 'POST', body: JSON.stringify({ entries: read.view.kept }) }); return ''; }
   catch (error) { return mainMachineRequestError(error); }
 }
 

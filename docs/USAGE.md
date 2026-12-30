@@ -1739,6 +1739,8 @@ Em **Configurações → Servidores**, a lista diz em qual máquina **falta envi
    apagado naquela máquina e a aparência vêm desmarcados.
 2. **Enviar para…** mostra o que vai mudar e pede confirmação. Dá para sair da tela, o envio continua.
 3. Cada tipo mostra se entrou. O que não entrou diz o motivo, e **Tentar de novo** repete só ele.
+4. Não quer enviar e não quer mais ver o aviso, ou prefere a versão daquela máquina? Toque em **Deixar algo como está ou usar o que
+   esta máquina tem**. O que ficou como estava volta a aparecer em **Rever**, na mesma tela.
 
 **Login do Git.** Plugin de repositório privado só instala onde o Git tem login no site dele. A linha **Login do Git** vem desligada.
 Ligue-a, ou toque em **Enviar o login e tentar de novo** quando o plugin falhar por isso: a máquina passa a baixar e enviar código

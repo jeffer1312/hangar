@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import {
-  bringGitLogin, mainMachineProgress, readGitLogins, readSendExtras, sendExtras, SEND_EXTRAS, sendToMachine, type SendEntry, type SendMemory, type SendPicks, type Server,
+  askKept, bringGitLogin, machineReceiving, mainMachineProgress, readGitLogins, readSendExtras, sendExtra, sendExtras, sendToMachine, type SendEntry, type SendMemory, type SendPicks, type Server,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { useServers } from '../../stores/servers';
@@ -19,15 +19,15 @@ export interface SendSlot extends SendMemory {
   bringing: boolean;
   loginError: string;
   busy: boolean;
+  /** Por que o que ficou como estava não voltou a ser perguntado. */
+  keptError: string;
 }
-const EMPTY: SendSlot = { sent: {}, extras: null, picks: {}, extrasError: '', login: false, offered: [], brought: [], bringing: false, loginError: '', busy: false };
+const EMPTY: SendSlot = { sent: {}, extras: null, picks: {}, extrasError: '', login: false, offered: [], brought: [], bringing: false, loginError: '', busy: false, keptError: '' };
 
 export const useSendSlots = create<Readonly<Record<string, SendSlot>>>(() => ({}));
 const slotOf = (id: string): SendSlot => useSendSlots.getState()[id] ?? EMPTY;
 export const useSendSlot = (id: string): SendSlot => useSendSlots((s) => s[id] ?? EMPTY);
 const patch = (id: string, next: (slot: SendSlot) => Partial<SendSlot>) => useSendSlots.setState((s) => ({ [id]: { ...(s[id] ?? EMPTY), ...next(s[id] ?? EMPTY) } }));
-
-const isExtra = (entry: string) => SEND_EXTRAS.some((item) => entry.startsWith(`${item}/`));
 
 /** A principal e a máquina, enquanto as duas estão na lista do app. */
 function pair(id: string): [Server, Server] | null {
@@ -39,22 +39,18 @@ function pair(id: string): [Server, Server] | null {
   return main && machine && main !== machine ? [main, machine] : null;
 }
 
-const serverSending = (id: string): boolean => {
-  const read = useMainMachine.getState().reads[id];
-  return read?.state === 'ok' && read.view.syncs.some(({ state }) => state === 'sending');
-};
 /** Algo desta tela ainda anda para a máquina. */
 export function useSendMoving(id: string): boolean {
-  const server = useMainMachine((s) => { const read = s.reads[id]; return read?.state === 'ok' && read.view.syncs.some(({ state }) => state === 'sending'); });
+  const server = useMainMachine((s) => machineReceiving(s.reads, id));
   return useSendSlot(id).busy || server;
 }
 
-/** Ao abrir a tela da máquina: o que já terminou sai, e as contas, a aparência e os logins são comparados. */
-export async function loadSend(id: string): Promise<void> {
+/** Compara as contas, a aparência e os logins. `opening`: a tela acabou de abrir, e o que já terminou sai. */
+export async function loadSend(id: string, opening: boolean): Promise<void> {
+  if (opening && !slotOf(id).busy && !machineReceiving(useMainMachine.getState().reads, id)) patch(id, () => ({ sent: {}, picks: {}, login: false, brought: [], loginError: '', keptError: '' }));
   const both = pair(id);
   // Sem a principal na lista do app, não há de quem comparar isso; o resto a máquina busca sozinha.
   if (!both) { patch(id, ({ extras }) => ({ extras: extras ?? [] })); return; }
-  if (!slotOf(id).busy && !serverSending(id)) patch(id, () => ({ sent: {}, picks: {}, login: false, brought: [], loginError: '' }));
   // Sem saber dos logins, a linha só aparece quando uma falha pedir por ele.
   void readGitLogins(...both).then((offered) => patch(id, () => ({ offered })), () => {});
   const read = await readSendExtras(...both).then((extras) => ({ extras, extrasError: '' }), (error: unknown) => ({
@@ -66,6 +62,13 @@ export async function loadSend(id: string): Promise<void> {
 export const pickEntries = (id: string, entries: readonly string[], on: boolean) =>
   patch(id, ({ picks }) => ({ picks: { ...picks, ...Object.fromEntries(entries.map((entry) => [entry, on])) } }));
 export const switchLogin = (id: string, login: boolean) => patch(id, () => ({ login, loginError: '' }));
+
+/** O que a pessoa deixou como estava volta a esperar por ela. */
+export async function reviewKept(machine: Server): Promise<void> {
+  const keptError = await askKept(machine, useMainMachine.getState().reads);
+  if (!keptError) await readOne(machine, true);
+  patch(machine.id, () => ({ keptError }));
+}
 
 /** Leva o que foi confirmado. Com `sites`, o login do Git vai antes; sem ele guardado lá, o resto não sai. */
 export async function sendNow(id: string, chosen: readonly SendEntry[], sites: readonly string[]): Promise<void> {
@@ -87,13 +90,13 @@ export async function sendNow(id: string, chosen: readonly SendEntry[], sites: r
     const mark = (entries: readonly SendEntry[], waiting: boolean, failed: (entry: string) => string) => patch(id, ({ sent }) => ({
       sent: { ...sent, ...Object.fromEntries(entries.map(({ entry, kind }) => [entry, { kind, waiting, failed: failed(entry) }])) } }));
     mark(chosen, true, () => '');
-    const extras = chosen.filter(({ entry }) => isExtra(entry));
+    const extras = chosen.filter(sendExtra);
     if (extras.length) {
       const refused = await sendExtras(main, machine, extras);
       mark(extras, false, (entry) => refused[entry] ?? '');
       patch(id, (slot) => ({ extras: slot.extras?.filter(({ entry }) => refused[entry] || !extras.some((one) => one.entry === entry)) ?? null }));
     }
-    const rest = chosen.filter(({ entry }) => !isExtra(entry));
+    const rest = chosen.filter((one) => !sendExtra(one));
     if (!rest.length) return;
     const error = await sendToMachine(machine, useMainMachine.getState().reads, rest);
     // Lido antes de soltar: sem o envio à vista, a linha voltaria a "falta enviar" por um instante.

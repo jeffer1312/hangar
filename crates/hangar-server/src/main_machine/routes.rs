@@ -52,6 +52,8 @@ const COPY: &str = "/api/main-machine/differences/copy";
 const SEND: &str = "/api/main-machine/differences/send";
 pub(super) const SEND_ORDER: &str = "/api/main-machine/heavy/send";
 const IGNORE: &str = "/api/main-machine/differences/ignore";
+/// O contrário de `IGNORE`: a pergunta volta.
+const ASK: &str = "/api/main-machine/differences/ask";
 const UNDO: &str = "/api/main-machine/undo";
 /// Quanto a resposta de `entries` espera a liberação do que acabou de ser gravado; menos que o prazo de quem pergunta.
 const SETTLING: Duration = Duration::from_secs(5);
@@ -222,6 +224,12 @@ async fn answer(st: &Arc<AppState>, request: Request) -> Result<Response, Respon
             }
             shown(blocking(st, view).await)
         }
+        ASK => {
+            let Ignored { entries, .. } = body(request).await?;
+            taking_part(st).await?;
+            blocking(st, move |st| differences::ask_again(st, &entries)).await.map_err(|error| unreadable(&error))?;
+            shown(blocking(st, view).await)
+        }
         UNDO => {
             let undo: Undo = body(request).await?;
             named(Some(&undo.batch))?;
@@ -326,7 +334,12 @@ async fn entries(st: &Arc<AppState>, query: Option<&str>) -> Result<Response, Re
     let published = blocking(st, publish).await.map_err(|error| unreadable(&error))?;
     drop(settled);
     let mut published = published.ok_or_else(busy)?;
-    for (entry, release) in published.sent.remove(&machine).unwrap_or_default() {
+    let sent = published.sent.remove(&machine).unwrap_or_default();
+    // Só esta máquina pergunta de novo pelo que foi mandado só para ela.
+    if let Some(last) = sent.values().map(|release| release.number).max() {
+        published.revision.push_str(&format!(":{last}"));
+    }
+    for (entry, release) in sent {
         if published.released.get(&entry).is_none_or(|general| general.number < release.number) {
             published.released.insert(entry, release);
         }

@@ -130,6 +130,35 @@ it('a refused Git login says why and nothing is sent again', async () => {
   expect(target(m.main_machine_send_button_login())).toBeTruthy();
 });
 
+it('what was left as it was can be reviewed', async () => {
+  const machines = network({ kept: [SKILL.entry] });
+  const calls = fakeNetwork(machines, () => { Object.assign(machines.mesa, { kept: [], differences: [SKILL] }); });
+  await render();
+  expect(target(m.main_machine_send_button({ machine: 'mesa' }))).toBeNull();
+  await click(m.main_machine_send_kept_row_one());
+  await tick(500);
+  expect(posts(calls)).toEqual([{ machine: 'mesa', path: 'differences/ask', body: { entries: [SKILL.entry] } }]);
+  expect(target(m.main_machine_send_button({ machine: 'mesa' }))).toBeTruthy();
+  expect(target(m.main_machine_send_decide_other())).toBeTruthy();
+});
+
+it('a connection that drops and returns keeps what the person unmarked', async () => {
+  const machines = network({ differences: [SKILL] });
+  const calls = fakeNetwork(machines);
+  await render();
+  const box = container.querySelector<HTMLElement>(`[role="checkbox"][aria-label="${m.shared_config_item_claude_skills()}"]`);
+  await act(async () => { box!.click(); });
+  machines.mesa.error = 'main_machine_main_offline';
+  await tick(2_000);
+  expect(container.querySelector('[role="checkbox"]')).toBeNull();
+  machines.mesa.error = null;
+  await tick(2_000);
+  await click(m.main_machine_send_button({ machine: 'mesa' }));
+  await tick(500);
+  expect(container.querySelector('[role="dialog"]')).toBeNull();
+  expect(posts(calls)).toEqual([]);
+});
+
 it('a machine with an old Hangar says so instead of offering to send', async () => {
   fakeNetwork(network({ differences: [SKILL], sends: false }));
   await render();

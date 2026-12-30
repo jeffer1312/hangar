@@ -2196,6 +2196,10 @@ algo, e a tela dela mostra o que falta, envia e conta o resultado.
 - **`State::sent` é um mapa por máquina, e não uma marca na liberação.** Com a marca, a versão mandada a uma máquina tomaria o lugar da
   liberada para todas, e quem estava desligado deixaria de receber a dela. Os dois mapas numeram pela mesma contagem, e a máquina recebe
   o de número maior.
+- **O envio a uma máquina não acorda as outras.** Ele não é passo da trilha, e a `revision` que `entries` devolve só muda para quem
+  recebe.
+- **"Deixar como está" tem volta** (`differences/ask`): sem ela, o que a pessoa dispensou só voltava quando um lado mudasse, e a tela
+  dizia que não havia nada a enviar. A entrada vai para `rewound`, e não vem sozinha da principal.
 - **A falha fica no estado da máquina** (`State::failed`) até a entrada entrar. Antes sumia no reinício, e a tela voltava a dizer só
   que faltava enviar.
 - **Loja escrita nos ajustes e nunca baixada agora é baixada.** O `settings.json` levado antes já trazia a loja, o Hangar a dava por
@@ -2203,7 +2207,8 @@ algo, e a tela dela mostra o que falta, envia e conta o resultado.
 - **O login é buscado, não empurrado.** Quem precisa pede à principal pela ligação que já existe entre as duas, com `send_secret`: o app
   só diz o site. Empurrar faria a senha passar pelo celular. `git credential fill` lê na principal; no destino, `approve` grava e um novo
   `fill` confirma, porque o gravador `cache` e o Git sem gravador aceitam o `approve` e esquecem. Login com prazo (OAuth) é recusado,
-  porque só se renova na máquina de origem. Site só com SSH tem código próprio: senha não resolve.
+  porque só se renova na máquina de origem. Se o novo não fica guardado, o login que o destino já tinha volta. Site só com SSH tem
+  código próprio: senha não resolve. O site pedido é o que o Git diz ter recusado, porque o de um submódulo não é o da loja.
 - **Limites aceitos:** quem não tem principal, ou deixou a máquina separada, não copia mais nada pela tela (as rotas `/api/config-sync`
   ficam). Enviar para várias de uma vez é só por "Falta decidir". Contas e aparência não entram no Desfazer.
 - **Não medido:** nenhum envio real entre duas máquinas até o registro desta entrada.
