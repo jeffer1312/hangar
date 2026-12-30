@@ -21,14 +21,21 @@ const TOPBAR_TOP_PAD: f32 = 4.;
 const TOPBAR_FLOATING_HEIGHT: f32 = 44.;
 const ICON: f32 = 28.;
 const GAP: f32 = 6.;
+/// Os vãos em volta da busca.
+const SEARCH_GAPS: f32 = 16.;
 const SEARCH_MIN: f32 = 140.;
 /// Abaixo disto a etiqueta da conta já não diz de quem é: fica só a cota.
 const ACCOUNT_MIN: f32 = 160.;
 const ACCOUNT_SHORT: f32 = 100.;
-/// As pílulas passageiras (limpeza, bancada, atualização), pela maior delas.
+/// As pílulas passageiras (limpeza, bancada, atualização, servidor desatualizado), pela maior delas.
 const PILL: f32 = 190.;
+/// A chamada de voz sem o nome da sessão, com o estado mais comprido: o estado troca a cada fala e não pode mexer no degrau.
+const CALL: f32 = 510.;
+/// A chamada só com as ondas e o tempo.
+const CALL_SHORT: f32 = 100.;
+const WINDOW_BUTTON: f32 = 46.;
 /// Os três botões da janela e o vão até os controles.
-const WINDOW_BUTTONS: f32 = 144.;
+const WINDOW_BUTTONS: f32 = 3. * WINDOW_BUTTON + 6.;
 /// A cota da pílula da conta é relida de tempos em tempos, além de ao conectar.
 const ACCOUNT_EVERY: Duration = Duration::from_secs(300);
 
@@ -40,12 +47,13 @@ pub(super) struct TopBar {
     should_move: bool,
 }
 
-/// Quanto a barra mostra, do mais folgado ao mais apertado; o que sai vai para o menu "…".
+/// Quanto a barra mostra, do mais folgado ao mais apertado; o que sai vai para o menu "…". Botão novo na barra entra também
+/// em `Pieces::need` e, se puder sair, em `render_more_button`.
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
 enum Room { Full, ShortAccount, PagesInMenu, SearchIcon, Least }
 
 /// As larguras do que disputa a barra. As de texto são estimadas para mais: errar aqui só antecipa o menu.
-struct Pieces { left: f32, pills: f32, account_max: Option<f32>, presence: Option<f32>, night: f32, icons: usize, voice: bool }
+struct Pieces { left: f32, pills: usize, outdated: bool, call: Option<f32>, account_max: Option<f32>, presence: Option<f32>, night: f32, icons: usize, voice: bool }
 
 impl Pieces {
     fn search(room: Room) -> f32 { if room < Room::SearchIcon { SEARCH_MIN } else { ICON } }
@@ -53,8 +61,9 @@ impl Pieces {
     fn need(&self, room: Room) -> f32 {
         let slot = |width: f32| width + GAP;
         let least = room == Room::Least;
-        // Os vãos em volta da busca.
-        let mut need = self.left + self.pills + Self::search(room) + 16. + self.icons as f32 * slot(ICON);
+        let mut need = self.left + Self::search(room) + SEARCH_GAPS + self.pills as f32 * slot(PILL) + self.icons as f32 * slot(ICON);
+        if self.outdated { need += slot(if room < Room::PagesInMenu { PILL } else { ICON }); }
+        if let Some(width) = self.call { need += slot(if room == Room::Full { width } else { CALL_SHORT }); }
         if self.account_max.is_some() { need += slot(if room == Room::Full { ACCOUNT_MIN } else { ACCOUNT_SHORT }); }
         if room < Room::PagesInMenu { need += 5. * slot(ICON); } else { need += slot(ICON); }
         if let Some(width) = self.presence.filter(|_| !least) { need += slot(if room < Room::PagesInMenu { width } else { ICON }); }
@@ -68,6 +77,12 @@ impl Pieces {
             .find(|room| self.need(*room) <= available).unwrap_or(Room::Least);
         let account = if room == Room::Full { (ACCOUNT_MIN + available - self.need(room)).min(self.account_max.unwrap_or(ACCOUNT_MIN)) } else { ACCOUNT_SHORT };
         (room, account)
+    }
+
+    /// Com o painel direito de largura `side` aberto: os controles cabem no vazio ao lado da busca centrada no chat.
+    fn clears_search(&self, available: f32, side: f32, search: f32) -> bool {
+        let controls = self.need(Room::Full) - self.left - SEARCH_MIN - SEARCH_GAPS;
+        controls <= (available - self.left - side - search) / 2. + side
     }
 }
 
@@ -97,7 +112,7 @@ fn shrinking(el: impl IntoElement) -> Div {
 /// consumido pelo GPUI nunca vira clique de botão do sistema.
 pub(super) fn window_buttons(window: &Window, floating: bool) -> Div {
     let button = |id: &'static str, icon: IconName, area: WindowControlArea, close: bool| div().id(id)
-        .w(px(46.)).h_full().flex().items_center().justify_center().text_color(theme::muted())
+        .w(px(WINDOW_BUTTON)).h_full().flex().items_center().justify_center().text_color(theme::muted())
         .hover(move |el| if close { el.bg(gpui::rgb(0xc42b1c)).text_color(gpui::white()) } else { el.bg(theme::hover()).text_color(theme::text()) })
         // Sem tapar a barra, o teste de área do GPUI acha primeiro o Drag dela (pintada antes) e o sistema recebe barra
         // de título em vez de botão.
@@ -129,8 +144,9 @@ impl Hangar {
         }).detach();
     }
 
-    /// Os tours, os tutoriais em vídeo e a opção de mostrar dicas: o menu do "?" e, sem espaço, um submenu do "…".
-    fn tours_menu(&self, cx: &mut Context<Self>) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + use<> {
+    /// Os tours, os tutoriais em vídeo e a opção de mostrar dicas: o menu do "?" e, sem espaço, um submenu do "…". O
+    /// submenu é montado junto com o "…", antes de alguém o ver: só o "?" conta como aberto (`own_button`).
+    fn tours_menu(&self, own_button: bool, cx: &mut Context<Self>) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + use<> {
         let weak = cx.entity().downgrade();
         let snapshot = self.tour_snapshot(cx);
         let overview = (crate::tour::steps::plan(TourId::Overview, &snapshot).len(), self.tour.seen.tour.is_some());
@@ -140,8 +156,10 @@ impl Hangar {
         let tips_on = !self.tour.seen.tips_off();
         move |menu, _, cx| {
             // Abrir o menu é a ação do passo da visão geral que aponta este botão.
-            let opened = weak.clone();
-            cx.defer(move |cx| { let _ = opened.update(cx, |this, cx| this.tour_event(crate::tour::TourEvent::ToursOpened, cx)); });
+            if own_button {
+                let opened = weak.clone();
+                cx.defer(move |cx| { let _ = opened.update(cx, |this, cx| this.tour_event(crate::tour::TourEvent::ToursOpened, cx)); });
+            }
             let item = |which: TourId, sub: String, off: bool| {
                 let weak = weak.clone();
                 PopupMenuItem::element(move |_, _| div().flex().flex_col().py(px(4.))
@@ -173,19 +191,20 @@ impl Hangar {
                 .hover(theme::hover()).active(theme::hover()))
             .icon(chrome::small_icon(IconName::CircleQuestionMark, 16., theme::muted())).size(px(28.)).rounded(px(6.))
             .accessibility_label(tr("tours_button")).tooltip(tr("tours_button"))
-            .dropdown_menu_with_anchor(Anchor::TopRight, self.tours_menu(cx))
+            .dropdown_menu_with_anchor(Anchor::TopRight, self.tours_menu(true, cx))
             .into_any_element()
     }
 
-    /// O "…" com os botões que não couberam. Ele responde pelas âncoras deles: cartão, tour e "Mostrar no app" apontam para cá.
+    /// O "…" com os botões que não couberam. Ele responde pelas âncoras de quem abre cartão ou tem passo no tour; as dicas
+    /// de "este ícone" ficam para quando o ícone estiver na barra.
     fn render_more_button(&self, room: Room, online: bool, cx: &mut Context<Self>) -> AnyElement {
         use crate::tour::anchors;
         let least = room == Room::Least;
         let weak = cx.entity().downgrade();
         let presence = self.presence_item().filter(|_| least);
-        let night_off = self.night_unavailable();
+        let (night_off, night_on, night_label) = (self.night_unavailable(), least && self.night_running(), self.night_label());
         let voice = least && self.voice.enabled && self.voice.call.is_none();
-        let tours = least.then(|| Rc::new(self.tours_menu(cx)));
+        let tours = least.then(|| Rc::new(self.tours_menu(false, cx)));
         let open = self.costs.view.is_some() || self.worktrees.view.is_some() || self.reviews.view.is_some() || self.mission.open;
         let button = Button::new("topbar-more").custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::muted())
                 .hover(theme::hover()).active(theme::hover()))
@@ -195,7 +214,7 @@ impl Hangar {
                 let item = |icon, label, off, act| more_item(&weak, icon, label, off, act);
                 let mut menu = super::sidebar::menu_style(menu).min_w(px(240.));
                 if let Some((icon, label, off)) = presence.clone() { menu = menu.item(item(icon, label, off, |this, _, _| this.toggle_presence())); }
-                if least { menu = menu.item(item(IconName::Moon, tr_shared("night_title", &[]), night_off, Hangar::night_click)); }
+                if least { menu = menu.item(item(IconName::Moon, night_label.clone(), night_off, Hangar::night_click)); }
                 menu = menu.item(item(IconName::Clock, tr_shared("orq_history_title", &[]), !online, Hangar::open_orq_history))
                     .item(item(IconName::LayoutDashboard, tr("mission_title"), !online, Hangar::toggle_mission))
                     .item(item(IconName::GitBranch, tr_shared("worktrees_titulo", &[]), !online, Hangar::toggle_worktrees))
@@ -208,9 +227,10 @@ impl Hangar {
                     None => menu,
                 }
             });
-        let hidden = [(true, anchors::TOPBAR_REVIEWS), (least, anchors::TOPBAR_PRESENCE), (least, anchors::TOPBAR_NIGHT),
-            (voice, "topbar-voice"), (least, anchors::TOPBAR_TOURS)];
-        control(button).relative().map(|el| hidden.into_iter().filter(|(hidden, _)| *hidden).fold(el, |el, (_, id)| popup::anchor(el, id))).into_any_element()
+        let hidden = [(least && self.night.open, anchors::TOPBAR_NIGHT), (voice, "topbar-voice"), (least, anchors::TOPBAR_TOURS)];
+        control(button).relative()
+            .when(night_on, |el| el.child(div().absolute().right(px(1.)).top(px(1.)).size(px(8.)).rounded_full().bg(theme::accent())))
+            .map(|el| hidden.into_iter().filter(|(hidden, _)| *hidden).fold(el, |el, (_, id)| popup::anchor(el, id))).into_any_element()
     }
 
     /// `beside`: ao lado da barra lateral, com a largura do painel direito aberto (0 fechado); a busca fica no meio do chat.
@@ -227,16 +247,19 @@ impl Hangar {
         let central_on = self.central_enabled();
         let assistant_on = self.own_assistant_active() || self.assistant_beta(cx);
         let in_call = self.voice.call.is_some();
-        let pills = [cleanup.is_some(), bench.is_some(), in_call, updater.as_ref().is_some_and(|u| u.read(cx).shows_button()),
-            updater.as_ref().is_some_and(|u| u.read(cx).server_outdated())].into_iter().filter(|shown| *shown).count();
+        let cleaning = cleanup.is_some() || bench.is_some();
+        let invites = self.render_company_invites_button(online, cx);
+        let pills = [cleanup.is_some(), bench.is_some(), updater.as_ref().is_some_and(|u| u.read(cx).shows_button())];
         let pieces = Pieces {
             left: if tabs { 108. } else { 0. } + if central_on { 50. + text_width(&tr("central_title")) } else { 0. } + if assistant_on { 130. } else { 0. },
-            pills: pills as f32 * (PILL + GAP),
+            pills: pills.into_iter().filter(|shown| *shown).count(),
+            outdated: updater.as_ref().is_some_and(|u| u.read(cx).server_outdated()),
+            call: in_call.then(|| CALL + self.voice_target().map_or(0., |name| text_width(&name))),
             account_max: focused.is_some().then_some(if crate::appearance::conversation_beta() && !proxy { 360. } else { 280. }),
             presence: self.presence_item().map(|(_, label, _)| 36. + text_width(&label)),
             night: if self.night_unavailable() || !self.night_running() { ICON } else { 130. },
             // Convites e engrenagem não saem da barra: os dois avisam de coisa pendente.
-            icons: 1 + usize::from(self.render_company_invites_button(online, cx).is_some()),
+            icons: 1 + usize::from(invites.is_some()),
             voice: self.voice.enabled && !in_call,
         };
         let available = f32::from(window.viewport_size().width) - if beside.is_some() { self.nav_width() } else { 0. } - 16.
@@ -335,16 +358,16 @@ impl Hangar {
             .child(div().absolute().right(px(1.)).top(px(1.)).size(px(8.)).rounded_full().bg(theme::warning())
                 .shadow(vec![BoxShadow { color: theme::background(), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(2.), inset: false }])));
         let tours = (!least).then(|| self.render_tours_button(cx));
-        let voice = self.render_voice_pill(cx).filter(|_| !least || self.voice.call.is_some());
+        let voice = self.render_voice_pill(room > Room::Full, cx).filter(|_| !least || in_call);
         let presence = self.render_presence_button(room >= Room::PagesInMenu, cx).filter(|_| !least);
-        let invites = self.render_company_invites_button(online, cx);
         let outdated = updater.as_ref().filter(|u| u.read(cx).server_outdated()).map(|u| {
             let (running, app) = u.read(cx).outdated_versions();
             let tip = tr("app_server_outdated_tip").replace("{server}", &self.server_label(cx)).replace("{running}", &running).replace("{app}", &app);
             Button::new("topbar-server-outdated").ghost().small().h(px(26.)).px(px(10.)).rounded_full().border_1().border_color(theme::warning())
                 .child(div().flex().items_center().gap(px(6.)).text_size(px(12.5))
                     .child(Icon::new(IconName::TriangleAlert).size(px(14.)).text_color(theme::warning()))
-                    .child(tr("app_server_outdated")))
+                    .when(room < Room::PagesInMenu, |el| el.child(tr("app_server_outdated"))))
+                .when(room >= Room::PagesInMenu, |el| el.w(px(ICON)).px(px(0.)))
                 .accessibility_label(tip.clone()).tooltip(tip)
                 .on_click(cx.listener(|this, _, window, cx| this.open_settings(settings::Page::Servers, window, cx)))
         });
@@ -395,6 +418,7 @@ impl Hangar {
             .on_click(|event, window, _| if event.click_count() == 2 && !cfg!(target_os = "windows") {
                 if cfg!(target_os = "macos") { window.titlebar_double_click() } else { window.zoom_window() }
             });
+        let fixed_width = if room < Room::PagesInMenu { 1. } else { 2. } * (ICON + GAP);
         let row = div().flex_1().min_w_0().h_full().flex().items_center().gap(px(8.)).overflow_hidden()
             // Com abas não há barra lateral para levar a marca: ela fica no canto da barra de cima, como no topo da lateral.
             .when(tabs, |el| el.child(div().flex_shrink_0().pl(px(4.)).flex().items_center().gap_2()
@@ -421,20 +445,24 @@ impl Hangar {
                     .children(outdated.map(control))
                     .children(updater.map(control))
                     .children(voice.map(control))
-                    .children(tours.map(|tours| popup::anchor(control(tours), crate::tour::anchors::TOPBAR_TOURS)))
-                    .child(control(gear))
-                    .when(room >= Room::PagesInMenu, |el| el.child(self.render_more_button(room, online, cx)));
+                    .children(tours.map(|tours| popup::anchor(control(tours), crate::tour::anchors::TOPBAR_TOURS)));
                 match beside {
                     // Com o painel direito aberto, a busca centra no chat e os controles ficam sobre o painel; mais largos que
-                    // ele, invadem o vazio do chat sem empurrar a busca.
-                    Some(side) if side > 0. => el.child(div().flex_1().min_w_0().flex().child(div().flex_1()).child(search).child(div().flex_1()))
-                        .child(controls.flex_shrink_0().min_w(px(side.min(available - pieces.left - Pieces::search(room) - 16.).max(0.)))),
+                    // ele, invadem o vazio do chat sem empurrar a busca enquanto houver vazio.
+                    Some(side) if side > 0. => {
+                        let beside = px((side.min(available - pieces.left - Pieces::search(room) - SEARCH_GAPS) - fixed_width).max(0.));
+                        let over_chat = room == Room::Full && !cleaning && pieces.clears_search(available, side, search_width);
+                        el.child(div().flex_1().min_w_0().flex().child(div().flex_1()).child(search).child(div().flex_1()))
+                            .child(if over_chat { controls.flex_shrink_0().w(beside) } else { controls.flex_shrink_0().min_w(beside) })
+                    }
                     // Sem `min_w_0`: mais estreitos que os botões, os controles avançavam por cima da busca.
                     _ => el.child(div().flex_1()).child(search).child(controls.flex_1()),
                 }
             });
-        // Fora da fileira que corta: o que não couber some antes de empurrar os botões da janela para fora dela.
-        let bar = bar.child(row).when(cfg!(target_os = "windows"), |el| el.child(window_buttons(window, floating)));
+        // Fora da fileira que corta: o que não couber some antes da engrenagem, do "…" e dos botões da janela.
+        let fixed = div().flex_shrink_0().flex().gap(px(GAP)).ml(px(GAP - 8.)).child(control(gear))
+            .when(room >= Room::PagesInMenu, |el| el.child(self.render_more_button(room, online, cx)));
+        let bar = bar.child(row).child(fixed).when(cfg!(target_os = "windows"), |el| el.child(window_buttons(window, floating)));
         if floating || beside.is_some() { bar.into_any_element() } else { chrome::glass_panel(bar, px(0.)) }
     }
 }
@@ -459,7 +487,7 @@ impl Hangar {
 mod tests {
     use super::{ACCOUNT_SHORT, Pieces, Room};
 
-    fn pieces() -> Pieces { Pieces { left: 0., pills: 0., account_max: Some(280.), presence: Some(72.), night: 28., icons: 1, voice: true } }
+    fn pieces() -> Pieces { Pieces { left: 0., pills: 0, outdated: false, call: None, account_max: Some(280.), presence: Some(72.), night: 28., icons: 1, voice: true } }
 
     #[test]
     fn what_does_not_fit_leaves_the_bar_in_order_and_the_account_takes_what_is_left() {
@@ -479,5 +507,29 @@ mod tests {
         let (room, account) = pieces().fit(available);
         assert_eq!((room, account), (Room::Least, ACCOUNT_SHORT));
         assert!(pieces().need(room) <= available, "{} passa de {available}", pieces().need(room));
+    }
+
+    #[test]
+    fn a_voice_call_shrinks_before_anything_leaves_the_bar() {
+        // 1366 com a lista aberta no Windows.
+        let available = 1366. - 268. - 16. - 144.;
+        assert_eq!(pieces().fit(available).0, Room::Full);
+        let call = Pieces { call: Some(480.), voice: false, ..pieces() };
+        assert_eq!(call.fit(available).0, Room::ShortAccount);
+    }
+
+    #[test]
+    fn two_notices_at_once_fit_a_900_window() {
+        let available = 900. - 268. - 16. - 144.;
+        let notices = Pieces { pills: 1, outdated: true, ..pieces() };
+        let (room, _) = notices.fit(available);
+        assert!(notices.need(room) <= available, "{room:?}: {} passa de {available}", notices.need(room));
+    }
+
+    #[test]
+    fn the_side_panel_pushes_the_search_only_when_the_chat_has_no_room_left() {
+        let available = |window: f32| window - 268. - 16. - 144.;
+        assert!(pieces().clears_search(available(1920.), 300., 420.), "em Full HD a busca segue no meio do chat");
+        assert!(!pieces().clears_search(available(1366.), 300., 420.));
     }
 }

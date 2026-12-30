@@ -230,9 +230,9 @@ pub(super) struct Side {
     /// O corpo mostra o menu de ferramentas: aberto pelo "+" das abas, fecha ao escolher uma linha, no "+" ou com Esc.
     pub(super) menu: bool,
     width: f32,
-    /// A aba Navegador mantém uma largura própria e nasce com uma fração da janela.
     /// A largura arrastada na janela pequena: vale até fechar o app e não vira a preferência das telas maiores.
     small_width: Option<f32>,
+    /// A aba Navegador mantém uma largura própria e nasce com uma fração da janela.
     browser_width: Option<f32>,
     /// (x do início, largura do início, espaço que sobra para o painel).
     drag: Option<(f32, f32, f32)>,

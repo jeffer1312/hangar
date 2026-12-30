@@ -554,6 +554,13 @@ impl Hangar {
 
     pub(super) fn night_running(&self) -> bool { self.night.on() }
 
+    /// O nome no menu "…": ligado, diz até quando.
+    pub(super) fn night_label(&self) -> String {
+        let night = &self.night;
+        night.clocked().filter(|_| night.on()).map_or_else(|| tr_shared("night_title", &[]),
+            |_| tr_shared("night_until_long", &[("time", &calc::clock(&night.end(&Local::now())))]))
+    }
+
     /// A lua da barra do topo; ligada, a pílula com a hora do fim.
     pub(super) fn render_night_button(&self, cx: &mut Context<Self>) -> Button {
         let night = &self.night;
