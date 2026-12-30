@@ -265,6 +265,8 @@ pub async fn package_part(State(st): State<Arc<AppState>>, ConnectInfo(peer): Co
     // O registro lido primeiro: só um id que existe vira pasta.
     let checked = blocking(move || receiving(&load(&h, &i)?.ok_or_else(|| unknown(&i))?, None)).await;
     if let Err(error) = checked { return reply(Err(error)); }
+    // Sem tamanho declarado, só o corpo diz que passou.
+    let request = request.map(|body| axum::body::Body::new(http_body_util::Limited::new(body, PART_BYTES as usize)));
     let dir = parts_dir(&home, &id);
     let arriving = dir.join(format!("{part:05}.{}.part", hangar_core::ids::random_hex(8)));
     if let Err(response) = receive_checked(request, &dir, &arriving, &expected).await { return response; }
@@ -272,7 +274,7 @@ pub async fn package_part(State(st): State<Arc<AppState>>, ConnectInfo(peer): Co
         let result = change(&home, &id, |record| {
             receiving(record, None)?;
             std::fs::rename(&arriving, archive::part_path(&dir, part)).map_err(|_| OpenError::new(500, "machine_move_package_io", "não consegui gravar o pacote"))?;
-            // Cada parte renova a reserva: em rede lenta o envio passa de uma hora.
+            // Cada parte renova a reserva: em rede lenta o envio passa do prazo dela.
             record.record.phase_at = now();
             Ok(view(record))
         });

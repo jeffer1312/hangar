@@ -266,15 +266,15 @@ pub async fn run_open(host: Arc<dyn Receiver>, id: String) {
 }
 
 /// Extrai o pacote e lê o manifesto, conferindo que é desta mudança e que a conversa veio. O conteúdo já foi
-/// conferido pelo sha256 na chegada, do pacote inteiro ou de cada parte: nada aqui é relido para isso.
+/// conferido pelo sha256 na chegada, do pacote inteiro ou de cada parte; a soma das partes sai da própria extração.
 fn unpack(home: &Path, record: &Incoming) -> Result<(PathBuf, Manifest), OpenError> {
     let id = &record.record.id;
     let dir = package_dir(home, id);
     let unpacked = dir.join("unpacked");
     // Sobra de uma tentativa que caiu: a extração exige pasta nova.
     let _ = std::fs::remove_dir_all(&unpacked);
-    match record.package.as_ref().and_then(|package| package.parts) {
-        Some(count) => archive::unpack_parts(&parts_dir(home, id), count, &unpacked),
+    match record.package.as_ref().and_then(|package| Some((package.parts?, &package.sha256))) {
+        Some((count, sha256)) => archive::unpack_parts(&parts_dir(home, id), count, sha256, &unpacked),
         None => archive::unpack(&dir.join("package.tar"), &unpacked),
     }.map_err(|e| OpenError::new(422, e.code(), e.to_string()))?;
     let raw = std::fs::read(unpacked.join(crate::PACKAGE_MANIFEST)).map_err(|_| OpenError::new(422, "machine_move_manifest_invalid", "o pacote não traz o manifesto"))?;

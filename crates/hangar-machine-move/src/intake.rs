@@ -1,6 +1,4 @@
 //! O que a outra máquina aceita receber, dito na resposta da oferta, e se a conversa inteira cabe nisso.
-use std::path::PathBuf;
-
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -39,8 +37,8 @@ fn too_big(intake: Option<&Intake>, git: u64, conversation: u64) -> Option<Summa
     let bytes = git.saturating_add(conversation);
     let Some(intake) = intake else { return (bytes > MAX_PACKAGE_BYTES).then_some(SummaryReason::PeerOutdated) };
     if bytes > intake.max_bytes { return Some(SummaryReason::TooBig); }
-    // Lá ficam juntos o pacote e o conteúdo aberto; o git, que já vem comprimido, ainda vira objetos e pasta.
-    let needed = git.saturating_mul(4).saturating_add(conversation).saturating_add(conversation / 2);
+    // Lá ficam juntos o pacote, que pode não encolher, e o conteúdo aberto; o git ainda vira objetos e pasta.
+    let needed = git.saturating_mul(4).saturating_add(conversation.saturating_mul(2));
     intake.free_bytes.is_some_and(|free| free < needed).then_some(SummaryReason::NoSpace)
 }
 
@@ -61,7 +59,5 @@ pub fn git_refusal(intake: Option<&Intake>, git: u64) -> Option<(&'static str, &
 /// Cabeçalhos e enchimento por arquivo no `tar`, com folga para nome longo.
 const TAR_ENTRY: u64 = 4096;
 
-/// O que as peças da conversa ocupam no pacote antes de compactar.
-pub fn pieces_bytes(pieces: &[(String, PathBuf)]) -> u64 {
-    pieces.iter().map(|(_, file)| std::fs::metadata(file).map_or(0, |meta| meta.len()) + TAR_ENTRY).sum()
-}
+/// O que as peças da conversa, pelo tamanho de cada uma, ocupam no pacote antes de compactar.
+pub fn pieces_bytes(sizes: impl IntoIterator<Item = u64>) -> u64 { sizes.into_iter().map(|bytes| bytes + TAR_ENTRY).sum() }

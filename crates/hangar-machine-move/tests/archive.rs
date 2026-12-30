@@ -51,7 +51,8 @@ fn a_compressed_package_in_parts_comes_back_whole_and_a_broken_one_leaves_nothin
     let archive = root.path().join("package.tar");
     let packed = pack_compressed(&archive, &[("conversation/sid.jsonl", &jsonl)]).unwrap();
     let raw = fs::read(&archive).unwrap();
-    assert_eq!((packed.bytes, packed.sha256), (raw.len() as u64, hangar_core::ids::sha256_hex(&raw)));
+    let sha = hangar_core::ids::sha256_hex(&raw);
+    assert_eq!((packed.bytes, &packed.sha256), (raw.len() as u64, &sha));
     assert!(raw.len() < text.len());
 
     let parts = root.path().join("parts");
@@ -60,18 +61,19 @@ fn a_compressed_package_in_parts_comes_back_whole_and_a_broken_one_leaves_nothin
     for (n, chunk) in chunks.iter().enumerate() { fs::write(part_path(&parts, n as u32), chunk).unwrap(); }
     let count = chunks.len() as u32;
     let dest = root.path().join("out");
-    assert_eq!(unpack_parts(&parts, count, &dest).unwrap(), ["conversation/sid.jsonl"]);
+    assert_eq!(unpack_parts(&parts, count, &sha, &dest).unwrap(), ["conversation/sid.jsonl"]);
     assert_eq!(fs::read_to_string(dest.join("conversation/sid.jsonl")).unwrap(), text);
 
     let broken = root.path().join("broken");
-    assert!(unpack_parts(&parts, count - 1, &broken).is_err(), "falta a última parte");
+    assert_eq!(unpack_parts(&parts, count, &"0".repeat(64), &broken).unwrap_err().code(), "machine_move_package_hash_mismatch");
+    assert!(unpack_parts(&parts, count - 1, &sha, &broken).is_err(), "falta a última parte");
     fs::remove_file(part_path(&parts, 1)).unwrap();
-    assert!(unpack_parts(&parts, count, &broken).is_err(), "falta uma do meio");
+    assert!(unpack_parts(&parts, count, &sha, &broken).is_err(), "falta uma do meio");
     let mut flipped = chunks[1].to_vec();
     let middle = flipped.len() / 2;
     flipped[middle] ^= 0xff;
     fs::write(part_path(&parts, 1), flipped).unwrap();
-    assert!(unpack_parts(&parts, count, &broken).is_err(), "parte corrompida");
+    assert!(unpack_parts(&parts, count, &sha, &broken).is_err(), "parte corrompida");
     assert!(!broken.exists());
 }
 

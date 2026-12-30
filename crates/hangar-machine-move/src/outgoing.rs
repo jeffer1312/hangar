@@ -93,10 +93,24 @@ pub struct Outgoing {
     /// B não respondeu ao desfazer: sem ele, o nome e o pacote ficam presos lá até a reserva vencer.
     #[serde(default)]
     pub abort_pending: bool,
+    /// A pessoa já escreveu na sessão depois da falha: ela não volta à linha na próxima subida.
+    #[serde(default)]
+    pub failure_seen: bool,
 }
 
+/// Quanto a falha fica na linha se ninguém escrever na sessão: quem pediu pode estar longe da tela.
+const FAILURE_SHOWN_SECS: f64 = 24.0 * 3600.0;
+
 impl Outgoing {
-    /// A própria pessoa trouxe a sessão de volta: não é falha.
+    /// Quanto a falha ainda fica na linha; `None`: não é falha, já foi vista ou venceu.
+    pub fn failure_left(&self, now: f64) -> Option<Duration> {
+        let failed = matches!(self.record.phase, OutgoingPhase::RolledBack | OutgoingPhase::Failed)
+            && self.record.error.as_ref().is_some_and(|e| e.code != "machine_move_cancelled");
+        let left = FAILURE_SHOWN_SECS - (now - self.record.phase_at).max(0.0);
+        (failed && !self.brought_back() && !self.failure_seen && left > 0.0).then(|| Duration::from_secs_f64(left))
+    }
+
+    /// A própria pessoa trouxe a sessão de volta: não é falha. A volta que não reabriu troca o código.
     pub fn brought_back(&self) -> bool {
         self.record.error.as_ref().is_some_and(|e| matches!(e.code.as_str(), "machine_move_back" | "machine_move_back_forced"))
     }
@@ -104,7 +118,7 @@ impl Outgoing {
     pub fn new(id: &str, session: &str, target: &str, origin: Origin, cwd_there: &str, now: f64) -> Self {
         Self { record: OutgoingRecord::new(id, session, target, now), origin, cwd_there: cwd_there.into(), parked: None,
             package: None, target: None, detail: None, uncertain: false, left: Vec::new(), offer: None, intake: None, late: None, forwarded: 0,
-            queue_closed: false, name_reused: false, source_closed: false, abort_pending: false }
+            queue_closed: false, name_reused: false, source_closed: false, abort_pending: false, failure_seen: false }
     }
 }
 
@@ -137,6 +151,8 @@ pub trait Source: Send + Sync {
     fn wait_turn<'a>(&'a self, rec: &'a Outgoing) -> BoxFuture<'a, Result<bool, String>>;
     /// Passa a mudança de "esperando" a "em curso": dali o cancelamento não vale. `false`: cancelada antes.
     fn begin(&self, rec: &Outgoing) -> bool;
+    /// O git de agora cabe em B? Antes de parar a sessão: o que não cabe recusa com ela aberta.
+    fn fits<'a>(&'a self, rec: &'a Outgoing) -> BoxFuture<'a, Result<(), StepFailed>>;
     fn park<'a>(&'a self, rec: &'a Outgoing) -> BoxFuture<'a, Result<Parked, ParkFailed>>;
     fn pack<'a>(&'a self, rec: &'a Outgoing, dir: &'a Path) -> BoxFuture<'a, Result<Package, StepFailed>>;
     fn reopen<'a>(&'a self, rec: &'a Outgoing) -> BoxFuture<'a, Result<(), StepFailed>>;
@@ -146,6 +162,8 @@ pub trait Source: Send + Sync {
     fn close<'a>(&'a self, rec: &'a Outgoing) -> BoxFuture<'a, Vec<String>>;
     /// A linha da lista acompanha a fase.
     fn show(&self, rec: &Outgoing);
+    /// A falha de antes da subida volta à linha, sem novo aviso.
+    fn show_failure(&self, rec: &Outgoing, left: Duration);
 }
 
 /// `retry`: primeira espera do reteste de B mudo além do prazo, que dobra até `retry_cap`; `retry_for` o encerra
@@ -279,13 +297,35 @@ pub async fn abort_quietly(dst: &dyn Target, rec: &mut Outgoing) {
     }
 }
 
+/// O `abort_quietly` de quem já gravou o fim: a pendência também vai ao disco, e `drive` a repete.
+pub async fn withdraw(home: &Path, dst: &dyn Target, rec: &mut Outgoing) {
+    abort_quietly(dst, rec).await;
+    if rec.abort_pending { persist(home, rec); }
+}
+
+/// Falta repetir o desfazer, e a reserva em B ainda não venceu.
+fn abort_due(rec: &Outgoing) -> bool { rec.abort_pending && now() - rec.record.phase_at < RESERVED_SECS }
+
 /// O desfazer que B não ouviu, de novo; `false`: já não há o que repetir.
 async fn abort_again(home: &Path, id: &str, dst: &dyn Target) -> bool {
-    let waiting = |rec: &Outgoing| rec.abort_pending && now() - rec.record.phase_at < RESERVED_SECS;
-    let Some(mut rec) = load(home, id).ok().flatten().filter(waiting) else { return false };
+    let Some(mut rec) = load(home, id).ok().flatten().filter(abort_due) else { return false };
     abort_quietly(dst, &mut rec).await;
-    persist(home, &rec);
-    rec.abort_pending
+    let pending = rec.abort_pending;
+    // Relido: a pessoa pode ter escrito na sessão enquanto B respondia.
+    if let Ok(Some(mut rec)) = load(home, id) {
+        rec.abort_pending = pending;
+        persist(home, &rec);
+    }
+    pending
+}
+
+/// A pessoa viu a falha, ou outra sessão ocupou o nome.
+pub fn note_failure_seen(home: &Path, id: &str) {
+    match load(home, id) {
+        Ok(Some(mut rec)) => { rec.failure_seen = true; persist(home, &rec); }
+        Ok(None) => {}
+        Err(error) => tracing::warn!(id, kind = error.code(), "registro da mudança que falhou não lido"),
+    }
 }
 
 /// Depois disto a reserva em B já venceu.
@@ -305,7 +345,9 @@ async fn restore(home: &Path, rec: &mut Outgoing, src: &dyn Source) {
     let next = match src.reopen(rec).await {
         Ok(()) => OutgoingPhase::RolledBack,
         Err(error) => {
+            let back = rec.brought_back();
             let failure = rec.record.error.get_or_insert_with(|| Failure { stage: "restoring".into(), code: error.code.clone(), not_undone: Vec::new() });
+            if back { (failure.stage, failure.code) = ("restoring".into(), error.code.clone()); }
             failure.not_undone.push(format!("a sessão não reabriu aqui ({}): {}", error.code, error.msg));
             OutgoingPhase::Failed
         }
@@ -492,6 +534,12 @@ pub async fn drive_once(home: &Path, id: &str, src: &dyn Source, dst: &dyn Targe
             step(home, &mut rec, Failed);
             return finish(home, &rec, src);
         }
+        if let Err(error) = src.fits(&rec).await {
+            fail(&mut rec, "waiting_idle", &error.code, error.msg);
+            abort_quietly(dst, &mut rec).await;
+            step(home, &mut rec, Failed);
+            return finish(home, &rec, src);
+        }
         if !step(home, &mut rec, Parked) { return src.show(&rec); }
         src.show(&rec);
     }
@@ -571,6 +619,9 @@ pub async fn recover_here(home: &Path, src: &dyn Source, records: Vec<Result<Out
                         Ok(()) => crate::guard::forget(home, &id),
                         Err(error) => tracing::warn!(id, kind = error.code(), "registro antigo de mudança não saiu"),
                     }
+                } else {
+                    if let Some(left) = rec.failure_left(now()) { src.show_failure(&rec, left); }
+                    if abort_due(&rec) { later.push(Later::Abort(rec)); }
                 }
             }
             Recovery::Cancel => {
@@ -590,8 +641,8 @@ pub async fn recover_here(home: &Path, src: &dyn Source, records: Vec<Result<Out
     later
 }
 
-/// A parte com B, uma consulta por mudança ao mesmo tempo. Devolve as mudanças que B ainda abre, para seguir
-/// consultando.
+/// A parte com B, uma consulta por mudança ao mesmo tempo. Devolve as que ainda dependem de B (abrindo lá, ou com
+/// o desfazer sem resposta), para seguir consultando.
 pub async fn recover_there(home: &Path, src: &dyn Source, dst: &dyn Target, later: Vec<Later>) -> Vec<String> {
     futures_util::future::join_all(later.into_iter().map(|item| recover_one(home, src, dst, item))).await.into_iter().flatten().collect()
 }
@@ -600,12 +651,16 @@ async fn recover_one(home: &Path, src: &dyn Source, dst: &dyn Target, item: Late
     let id = match &item { Later::Abort(rec) => rec.record.id.clone(), Later::Ask(id) | Later::Close(id) => id.clone() };
     let _running = Running::claim(home, &id)?;
     let mut rec = match item {
-        Later::Abort(rec) => {
+        Later::Abort(mut rec) => {
             // Sem `open` enviado, B não abre: só a reserva do nome lá fica até vencer.
-            if abort_checked(dst, &rec).await == Aborted::Busy {
-                tracing::error!(id, "a outra máquina diz abrir uma mudança que nunca recebeu o open");
+            let aborted = abort_checked(dst, &rec).await;
+            if aborted == Aborted::Busy { tracing::error!(id, "a outra máquina diz abrir uma mudança que nunca recebeu o open"); }
+            let pending = aborted == Aborted::Unknown;
+            if rec.abort_pending != pending {
+                rec.abort_pending = pending;
+                persist(home, &rec);
             }
-            return None;
+            return pending.then_some(id);
         }
         Later::Ask(id) | Later::Close(id) => load(home, &id).ok().flatten()?,
     };
@@ -711,7 +766,7 @@ pub async fn reserve(home: &Path, rec: &mut Outgoing, dst: &dyn Target) -> Resul
             fail(rec, "checking", &remote_code(&error), remote_text(&error));
             step(home, rec, OutgoingPhase::Failed);
             // Sem resposta, B pode ter gravado a oferta: sem o `abort`, o nome lá fica reservado por uma hora.
-            if matches!(error, Remote::Unreachable(_)) { abort_quietly(dst, rec).await; }
+            if matches!(error, Remote::Unreachable(_)) { withdraw(home, dst, rec).await; }
             Err(peer_refusal(&error))
         }
     }

@@ -727,7 +727,7 @@ async fn owner_wrote(st: &Arc<AppState>, name: &str, text: &str, sent_at: f64) {
 /// O dono escreveu ele mesmo, e não um recado em nome dele.
 pub(super) async fn person_wrote(st: &Arc<AppState>, name: &str) {
     crate::scheduled_tasks::watch::owner_wrote(st, name).await;
-    if st.state.runtime.get().is_some_and(|runtime| runtime.forget_failed_move(name)) { st.list.invalidate(); }
+    if crate::machine_move::outgoing::forget_failure(st, name) { st.list.invalidate(); }
 }
 
 /// No Claude, o ator terminal conduz o `/clear`; no Codex, ele é controle de conversa nova.

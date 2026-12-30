@@ -725,19 +725,29 @@ impl RuntimeRegistry {
     /// Registra a troca de agente à espera; devolve a geração dela. Pedido novo no mesmo nome substitui o que
     /// ainda espera; a troca que já transfere segue, e o pedido novo recebe `None`.
     pub fn hold_handoff(&self,name:&str,view:hangar_api::session::Handoff) -> Option<u64> {
-        static NEXT:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(1);
-        let generation = self.ingress.unless_provider_switch(name, || {
-            let mut all=self.handoffs.lock().unwrap_or_else(|e|e.into_inner());
-            if all.get(name).is_some_and(|p|p.view.state==HandoffState::Running) { return None; }
-            let generation=NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
-            all.insert(name.to_owned(),PendingHandoff { generation,view,cancelled:false });
-            Some(generation)
-        })?;
+        let generation = self.put_handoff(name,view)?;
         // ponytail: a troca vive só na memória; servidor reiniciado no meio a perde, e o diário e o log mostram o
         // início sem o "encerrada". Gravar em disco se isso acontecer de fato.
         tracing::info!(session=%name,generation,"troca de agente à espera do turno");
         self.diag.report("runtime.handoff_waiting",name,"handoff_waiting","troca de agente à espera do turno; vive só na memória do servidor");
         Some(generation)
+    }
+    fn put_handoff(&self,name:&str,view:hangar_api::session::Handoff) -> Option<u64> {
+        static NEXT:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(1);
+        self.ingress.unless_provider_switch(name, || {
+            let mut all=self.handoffs.lock().unwrap_or_else(|e|e.into_inner());
+            if all.get(name).is_some_and(|p|p.view.state==HandoffState::Running) { return None; }
+            let generation=NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+            // A que já entra falha não segura a fila, como a que falha no caminho.
+            let cancelled=view.state==HandoffState::Failed;
+            all.insert(name.to_owned(),PendingHandoff { generation,view,cancelled });
+            Some(generation)
+        })
+    }
+    /// A mudança de máquina que falhou antes desta subida volta à linha; ela já não segura a fila.
+    pub fn show_failed_move(&self,name:&str,view:hangar_api::session::Handoff) -> Option<u64> {
+        if view.state!=HandoffState::Failed || self.handoff_view(name).is_some() { return None; }
+        self.put_handoff(name,view)
     }
     /// O estado da troca, se ainda é a da geração `generation`.
     pub fn handoff_mark(&self,name:&str,generation:u64,state:HandoffState,code:Option<&str>) -> bool {
@@ -4104,6 +4114,12 @@ mod tests {
         let generation = registry.hold_handoff("s", handoff_view()).unwrap();
         registry.fail_handoff("s", generation, "session_transfer_login_required");
         assert!(!registry.forget_failed_move("s"), "a troca de agente tem o prazo dela");
+
+        let failed = || hangar_api::session::Handoff { state: HandoffState::Failed, ..moving() };
+        assert!(registry.show_failed_move("s", failed()).is_none(), "o que já está na linha fica");
+        assert!(registry.show_failed_move("t", moving()).is_none(), "só a que falhou volta");
+        assert!(registry.show_failed_move("t", failed()).is_some() && !registry.queue_held("t"), "a falha de antes da subida não segura a fila");
+        assert!(registry.forget_failed_move("t"));
     }
 
     #[tokio::test]

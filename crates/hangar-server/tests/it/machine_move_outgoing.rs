@@ -97,12 +97,12 @@ impl Target for FakeB {
 }
 
 /// `window`: a partir da segunda leitura, a fila traz uma linha que chegou depois da primeira.
-struct FakeA { home: PathBuf, park: Option<Stopped>, waits: Result<bool, String>, begins: bool, calls: Mutex<Vec<String>>,
+struct FakeA { home: PathBuf, fits: bool, reopens: bool, park: Option<Stopped>, waits: Result<bool, String>, begins: bool, calls: Mutex<Vec<String>>,
     blocked_while_closing: Mutex<Option<bool>>, window: bool, late_reads: AtomicUsize, moved_at_read: Mutex<Option<bool>> }
 
 impl FakeA {
     fn new(home: &Path) -> Self {
-        Self { home: home.to_owned(), park: None, waits: Ok(true), begins: true, calls: Mutex::default(), blocked_while_closing: Mutex::default(),
+        Self { home: home.to_owned(), fits: true, reopens: true, park: None, waits: Ok(true), begins: true, calls: Mutex::default(), blocked_while_closing: Mutex::default(),
             window: false, late_reads: AtomicUsize::new(0), moved_at_read: Mutex::default() }
     }
     fn count(&self, what: &str) -> usize { self.calls.lock().unwrap().iter().filter(|c| *c == what).count() }
@@ -114,6 +114,9 @@ impl Source for FakeA {
         Box::pin(async move { self.waits.clone() })
     }
     fn begin(&self, _rec: &Outgoing) -> bool { self.begins }
+    fn fits<'a>(&'a self, _rec: &'a Outgoing) -> BoxFuture<'a, Result<(), StepFailed>> {
+        Box::pin(async { if self.fits { Ok(()) } else { Err(StepFailed { code: "machine_move_no_space".into(), msg: "não cabe".into() }) } })
+    }
     fn park<'a>(&'a self, _rec: &'a Outgoing) -> BoxFuture<'a, Result<Parked, ParkFailed>> {
         self.calls.lock().unwrap().push("park".into());
         Box::pin(async move {
@@ -134,7 +137,7 @@ impl Source for FakeA {
     }
     fn reopen<'a>(&'a self, _rec: &'a Outgoing) -> BoxFuture<'a, Result<(), StepFailed>> {
         self.calls.lock().unwrap().push("reopen".into());
-        Box::pin(async { Ok(()) })
+        Box::pin(async { if self.reopens { Ok(()) } else { Err(StepFailed { code: "machine_move_reopen_failed".into(), msg: "não reabriu".into() }) } })
     }
     fn late_lines<'a>(&'a self, _rec: &'a Outgoing) -> BoxFuture<'a, Vec<String>> {
         let read = self.late_reads.fetch_add(1, SeqCst);
@@ -149,6 +152,7 @@ impl Source for FakeA {
         Box::pin(async { Vec::new() })
     }
     fn show(&self, _rec: &Outgoing) {}
+    fn show_failure(&self, _rec: &Outgoing, _left: Duration) { self.calls.lock().unwrap().push("show failure".into()); }
 }
 
 fn spec() -> hangar_server::session_open::SessionSpec {
@@ -219,6 +223,52 @@ async fn an_abort_the_other_machine_did_not_hear_is_sent_again() {
     assert_eq!((done.record.phase, done.abort_pending), (OutgoingPhase::RolledBack, false));
     assert_eq!(a.count("reopen"), 1, "a volta para cá não espera o desfazer");
     assert_eq!(b.calls().iter().filter(|c| c.contains("/abort")).count(), 3);
+}
+
+/// O disco de lá encheu desde a prévia: a recusa vem com a sessão ainda aberta.
+#[tokio::test(start_paused = true)]
+async fn changes_that_no_longer_fit_there_refuse_before_the_session_stops() {
+    let home = home();
+    let (mut a, b) = (FakeA::new(home.path()), FakeB::new());
+    a.fits = false;
+    let done = run(home.path(), OutgoingPhase::WaitingIdle, &a, &b).await;
+    assert_eq!((done.record.phase, done.record.error.as_ref().map(|e| e.code.as_str())), (OutgoingPhase::Failed, Some("machine_move_no_space")));
+    assert_eq!((a.count("park"), a.count("reopen")), (0, 0));
+    assert!(b.called("/abort"), "a reserva do nome em B sai");
+}
+
+/// O desfazer sem resposta sobrevive à subida, e só o que já teve resposta sai da lista de quem repetir.
+#[tokio::test(start_paused = true)]
+async fn an_unanswered_abort_is_taken_up_again_after_a_restart() {
+    let home = home();
+    let (a, mut b) = (FakeA::new(home.path()), FakeB::new());
+    (b.offer_mute, b.aborts) = (true, Aborts::Mute);
+    let mut rec = record("m1", OutgoingPhase::Checking);
+    assert!(reserve(home.path(), &mut rec, &b).await.is_err());
+    assert!(load(home.path(), "m1").unwrap().unwrap().abort_pending, "gravado com a falha");
+    assert_eq!(recover(home.path(), &a, &b).await, ["m1"], "muda ainda, segue em segundo plano");
+    b.aborts = Aborts::Undone;
+    assert!(recover(home.path(), &a, &b).await.is_empty());
+    assert!(!load(home.path(), "m1").unwrap().unwrap().abort_pending);
+}
+
+/// A falha volta à linha depois da subida até a pessoa a ver; a volta pedida que não reabriu também é falha.
+#[tokio::test(start_paused = true)]
+async fn a_failure_nobody_saw_comes_back_after_a_restart() {
+    let home = home();
+    let (mut a, b) = (FakeA::new(home.path()), FakeB::new());
+    a.reopens = false;
+    let mut rec = record("m1", OutgoingPhase::Opening);
+    rec.uncertain = true;
+    save(home.path(), &rec).unwrap();
+    back(home.path(), "m1", false, &a, &b).await.unwrap();
+    let failed = load(home.path(), "m1").unwrap().unwrap();
+    assert_eq!((failed.record.phase, failed.brought_back()), (OutgoingPhase::Failed, false));
+    recover(home.path(), &a, &b).await;
+    assert_eq!(a.count("show failure"), 1);
+    note_failure_seen(home.path(), "m1");
+    recover(home.path(), &a, &b).await;
+    assert_eq!(a.count("show failure"), 1, "vista, não volta");
 }
 
 #[tokio::test(start_paused = true)]

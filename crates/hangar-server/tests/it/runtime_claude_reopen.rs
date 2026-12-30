@@ -2083,7 +2083,7 @@ async fn a_headless_session_stopped_for_a_move_reopens_from_its_own_file() {
     assert!(!registry.has_entry(None,"s1").await,"parada");
     assert!(fx.sidecar_path("s1").exists(),"o arquivo da sessão fica");
     registry.open_claude_headless("s1",true).await.expect("o arquivo ainda é dela").map_err(|e|(e.code,e.message)).unwrap();
-    assert!(registry.has_entry(Some(&key),"s1").await,"a mesma sessão de volta");
+    registry.handle(&key,2).await.expect("a mesma sessão de volta, na vida seguinte");
     registry.close_with_kill(&key,2).await.unwrap();
 }
 

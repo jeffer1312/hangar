@@ -145,16 +145,34 @@ fn files_under(name: &str, path: &Path, out: &mut Vec<(String, PathBuf)>) -> std
     Ok(())
 }
 
-/// Os arquivos da conversa como estão no disco, sem gravar nada: o que a prévia mede.
-///
-/// # Errors
-/// As mesmas recusas do `collect`.
-pub fn listed(provider: AgentProvider, transcript: &Path) -> Result<Vec<(String, PathBuf)>, OpenError> {
+fn listed(provider: AgentProvider, transcript: &Path) -> Result<Vec<(String, PathBuf)>, OpenError> {
     let mut out = Vec::new();
     for (name, unit) in units(provider, transcript)? {
         files_under(&name, &unit, &mut out).map_err(|e| io_failed("não consegui ler", &unit, &e))?;
     }
     Ok(out)
+}
+
+/// O índice do Kimi e a linha desta sessão nele; os outros agentes não têm.
+fn index_line(provider: AgentProvider, transcript: &Path) -> Result<Option<String>, OpenError> {
+    if provider != AgentProvider::Kimi { return Ok(None); }
+    let session = transcript.ancestors().nth(3).unwrap_or(transcript);
+    let index = session.ancestors().nth(3).unwrap_or(session).join(INDEX);
+    let sid = name_of(session);
+    let raw = std::fs::read(&index).map_err(|e| io_failed("não consegui ler", &index, &e))?;
+    raw.split(|b| *b == b'\n').rev().filter_map(|l| serde_json::from_slice::<Value>(l).ok())
+        .find(|o| o["sessionId"] == sid.as_str()).map(|line| Some(format!("{line}\n")))
+        .ok_or_else(|| refused(404, "machine_move_conversation_unknown_layout", format!("a sessão {sid} não está no índice do Kimi")))
+}
+
+/// O tamanho de cada arquivo que o `collect` levaria, sem gravar nada: o que a prévia mede.
+///
+/// # Errors
+/// As mesmas recusas do `collect`.
+pub fn sizes(provider: AgentProvider, transcript: &Path) -> Result<Vec<u64>, OpenError> {
+    let files = listed(provider, transcript)?;
+    let index = index_line(provider, transcript)?.map(|line| line.len() as u64);
+    Ok(files.iter().map(|(_, file)| std::fs::metadata(file).map_or(0, |meta| meta.len())).chain(index).collect())
 }
 
 /// Os arquivos da conversa na origem, \`(nome no pacote, arquivo)\`. Sem \`file-history\` (com outra pasta o
@@ -164,16 +182,9 @@ pub fn listed(provider: AgentProvider, transcript: &Path) -> Result<Vec<(String,
 /// Antigravity (\`machine_move_conversation_not_portable\`), conversa fora do lugar esperado, falha de leitura.
 pub fn collect(provider: AgentProvider, transcript: &Path, staging: &Path) -> Result<Vec<(String, PathBuf)>, OpenError> {
     let mut out = listed(provider, transcript)?;
-    if provider == AgentProvider::Kimi {
-        let session = transcript.ancestors().nth(3).unwrap_or(transcript);
-        let index = session.ancestors().nth(3).unwrap_or(session).join(INDEX);
-        let sid = name_of(session);
-        let raw = std::fs::read(&index).map_err(|e| io_failed("não consegui ler", &index, &e))?;
-        let line = raw.split(|b| *b == b'\n').rev().filter_map(|l| serde_json::from_slice::<Value>(l).ok())
-            .find(|o| o["sessionId"] == sid.as_str())
-            .ok_or_else(|| refused(404, "machine_move_conversation_unknown_layout", format!("a sessão {sid} não está no índice do Kimi")))?;
+    if let Some(line) = index_line(provider, transcript)? {
         let staged = staging.join(INDEX);
-        std::fs::create_dir_all(staging).and_then(|()| std::fs::write(&staged, format!("{line}\n")))
+        std::fs::create_dir_all(staging).and_then(|()| std::fs::write(&staged, line))
             .map_err(|e| io_failed("não consegui gravar", &staged, &e))?;
         out.push((INDEX.to_owned(), staged));
     }

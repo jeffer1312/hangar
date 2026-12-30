@@ -24,8 +24,6 @@ use crate::session_write::{detail_body, json_response};
 
 /// Quanto o "Voltar aqui", que a própria pessoa pediu, fica na linha.
 const BACK_SHOWN: Duration = Duration::from_secs(30);
-/// Quanto a falha fica na linha se ninguém escrever na sessão: quem pediu pode estar longe da tela.
-const FAILED_SHOWN: Duration = Duration::from_secs(24 * 3600);
 
 fn phase_name(phase: OutgoingPhase) -> String {
     serde_json::to_value(phase).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()
@@ -141,10 +139,10 @@ fn summary(spec: &SessionSpec, transcript: &Path, sid: &str) -> Result<String, S
     use crate::session_open::AgentProvider as A;
     use hangar_conversation_transfer::SourceProvider as S;
     let failed = |e: hangar_conversation_transfer::TransferError| step_failed("machine_move_summary_failed", format!("o resumo da conversa não saiu: {}", e.code));
-    let raw = std::fs::read(transcript).map_err(|_| step_failed("machine_move_conversation_io", "a conversa não foi lida"))?;
-    let source = match spec.provider { A::Claude => None, A::Codex => Some(S::Codex), A::Kimi => Some(S::Kimi),
-        A::Antigravity => Some(S::Antigravity), A::Pi => Some(S::Pi), A::Omp => Some(S::Omp), A::OpenCode => Some(S::OpenCode) };
-    let normalized = match source { None => raw, Some(p) => hangar_conversation_transfer::normalize_source(p, &raw, sid, &spec.cwd).map_err(failed)? };
+    let raw = std::fs::File::open(transcript).map_err(|_| step_failed("machine_move_conversation_io", "a conversa não foi lida"))?;
+    let source = match spec.provider { A::Claude => S::Claude, A::Codex => S::Codex, A::Kimi => S::Kimi,
+        A::Antigravity => S::Antigravity, A::Pi => S::Pi, A::Omp => S::Omp, A::OpenCode => S::OpenCode };
+    let normalized = hangar_conversation_transfer::text_history(source, std::io::BufReader::new(raw), sid, &spec.cwd).map_err(failed)?;
     let header = crate::runtime::claude_reopen::dossier::collect_dossier_header(&spec.cwd, spec.provider.name(), &transcript.to_string_lossy());
     let context = hangar_conversation_transfer::portable_dossier(&normalized, &header, hangar_conversation_transfer::DEFAULT_HISTORY_BUDGET).map_err(failed)?;
     Ok(hangar_conversation_transfer::dossier_text(&context))
@@ -171,7 +169,8 @@ fn pack_package(env: &crate::accounts::environment::AccountEnvironment, me: &str
     let pieces = if base == mode::ConversationMode::Native {
         let pieces = portable::collect(spec.provider, &transcript, &dir.join("staging"))
             .map_err(|e| step_failed(e.code.unwrap_or("machine_move_conversation_io"), e.msg))?;
-        let whole = intake::fitted(base, rec.intake.as_ref(), export.manifest.bytes, intake::pieces_bytes(&pieces)) == base;
+        let sizes = pieces.iter().map(|(_, file)| std::fs::metadata(file).map_or(0, |meta| meta.len()));
+        let whole = intake::fitted(base, rec.intake.as_ref(), export.manifest.bytes, intake::pieces_bytes(sizes)) == base;
         whole.then_some(pieces)
     } else { None };
     let (conversation, kind) = match pieces {
@@ -288,7 +287,27 @@ impl ServerSource {
     }
 }
 
+/// A pessoa escreveu na sessão, ou outra ocupou o nome: a falha sai da linha e não volta na próxima subida.
+pub(crate) fn forget_failure(st: &Arc<AppState>, name: &str) -> bool {
+    let Some(runtime) = st.state.runtime.get() else { return false };
+    let id = runtime.handoff_view(name).and_then(|view| view.move_id);
+    if !runtime.forget_failed_move(name) { return false; }
+    let home = st.accounts.env.home.clone();
+    if let Some(id) = id { tokio::task::spawn_blocking(move || note_failure_seen(&home, &id)); }
+    true
+}
+
 impl ServerSource {
+    /// A linha com o fim da mudança sai depois de `wait`, se ainda for a mesma.
+    fn release_after(&self, name: String, generation: u64, wait: Duration) {
+        let (st, runtime) = (self.st.clone(), self.runtime.clone());
+        tokio::spawn(async move {
+            tokio::time::sleep(wait).await;
+            runtime.release_handoff(&name, generation, false);
+            st.list.invalidate();
+        });
+    }
+
     /// O 202 já respondeu ao pedido: a falha vai ao diário e ao celular.
     fn tell_failure(&self, rec: &Outgoing, code: &str) {
         let name = rec.record.session.as_str();
@@ -353,6 +372,16 @@ impl Source for ServerSource {
         })
     }
 
+    fn fits<'a>(&'a self, rec: &'a Outgoing) -> BoxFuture<'a, Result<(), StepFailed>> {
+        Box::pin(async move {
+            let (home, dir, takes) = (self.home(), PathBuf::from(&rec.origin.git_cwd), rec.intake.clone());
+            let bytes = tokio::task::spawn_blocking(move || super::preview::git_bytes(&home, &dir)).await
+                .map_err(|_| step_failed("machine_move_task_failed", "as mudanças não foram medidas"))?
+                .map_err(|e| step_failed(e.code.unwrap_or("machine_move_failed"), e.msg))?;
+            hangar_machine_move::intake::git_refusal(takes.as_ref(), bytes).map_or(Ok(()), |(code, msg)| Err(step_failed(code, msg)))
+        })
+    }
+
     fn pack<'a>(&'a self, rec: &'a Outgoing, dir: &'a Path) -> BoxFuture<'a, Result<Package, StepFailed>> {
         Box::pin(async move {
             let (env, me, rec, dir) = (self.st.accounts.env.clone(), self.st.current_server_id(), rec.clone(), dir.to_owned());
@@ -408,17 +437,20 @@ impl Source for ServerSource {
                     self.runtime.fail_handoff(&name, generation, code);
                     let asked = rec.brought_back();
                     if !asked { self.tell_failure(rec, code); }
-                    let (st, runtime) = (self.st.clone(), self.runtime.clone());
-                    tokio::spawn(async move {
-                        tokio::time::sleep(if asked { BACK_SHOWN } else { FAILED_SHOWN }).await;
-                        runtime.release_handoff(&name, generation, false);
-                        st.list.invalidate();
-                    });
+                    self.release_after(name, generation, rec.failure_left(now()).filter(|_| !asked).unwrap_or(BACK_SHOWN));
                 }
                 None => self.runtime.release_handoff(&name, generation, rec.record.phase != Complete),
             }
         }
         self.st.list.invalidate();
+    }
+
+    fn show_failure(&self, rec: &Outgoing, left: Duration) {
+        let name = rec.record.session.clone();
+        if let Some(generation) = self.runtime.show_failed_move(&name, handoff_view(rec, rec.record.phase)) {
+            self.release_after(name, generation, left);
+            self.st.list.invalidate();
+        }
     }
 }
 
@@ -464,17 +496,27 @@ async fn start(st: &Arc<AppState>, name: &str, machine: &str, agent: bool) -> Re
     let mut rec = Outgoing::new(&id, name, machine, checked.origin.clone(), "", now());
     rec.offer = Some(checked.offer(&id, name, &st.current_server_id(), false, 0));
     let dst = PeerTarget(st.clone());
-    let answer = reserve(&home, &mut rec, &dst).await?;
+    let again = |rec: &Outgoing| if rec.abort_pending { spawn_drive(st, &runtime, rec.record.id.clone(), false); };
+    let answer = match reserve(&home, &mut rec, &dst).await {
+        Ok(answer) => answer,
+        Err(error) => { again(&rec); return Err(error); }
+    };
     rec.cwd_there = answer["cwd"].as_str().unwrap_or_default().to_owned();
+    // A falha anterior sai com o pedido novo, que toma a linha dela.
+    forget_failure(st, name);
     let Some(generation) = runtime.hold_handoff(name, handoff_view(&rec, OutgoingPhase::WaitingIdle)) else {
         fail(&mut rec, "checking", "session_transfer_busy", "outra troca já segura esta sessão");
         step(&home, &mut rec, OutgoingPhase::Failed);
-        abort_quietly(&dst, &mut rec).await;
+        withdraw(&home, &dst, &mut rec).await;
+        again(&rec);
         return Err(OpenError::new(409, "session_transfer_busy", "outra troca já segura esta sessão"));
     };
     if !step(&home, &mut rec, OutgoingPhase::WaitingIdle) {
         runtime.release_handoff(name, generation, true);
-        abort_quietly(&dst, &mut rec).await;
+        fail(&mut rec, "checking", "machine_move_record_io", "o registro da mudança não foi gravado");
+        step(&home, &mut rec, OutgoingPhase::Failed);
+        withdraw(&home, &dst, &mut rec).await;
+        again(&rec);
         return Err(OpenError::new(500, "machine_move_record_io", "o registro da mudança não foi gravado"));
     }
     st.list.invalidate();

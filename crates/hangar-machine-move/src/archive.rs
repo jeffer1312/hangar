@@ -13,6 +13,8 @@ pub struct Packed {
 pub enum ArchiveError {
     #[error("entrada recusada {entry:?}: {reason}")]
     Unsafe { entry: String, reason: &'static str },
+    #[error("o pacote não confere com o sha256 enviado")]
+    Mismatch,
     #[error(transparent)]
     Io(#[from] io::Error),
 }
@@ -21,6 +23,7 @@ impl ArchiveError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::Unsafe { .. } => "machine_move_archive_unsafe_entry",
+            Self::Mismatch => "machine_move_package_hash_mismatch",
             Self::Io(_) => "machine_move_archive_io",
         }
     }
@@ -98,11 +101,11 @@ fn append<W: Write>(out: W, files: &[(&str, &Path)]) -> Result<W, ArchiveError> 
     Ok(builder.into_inner()?)
 }
 
-/// As partes numeradas de um pacote compactado, lidas em seguida como um arquivo só.
-struct Parts { dir: PathBuf, next: u32, count: u32, open: Option<File> }
+/// As partes numeradas de um pacote compactado, lidas em seguida como um arquivo só e somadas no caminho.
+struct Parts { dir: PathBuf, next: u32, count: u32, open: Option<File>, hash: Sha256 }
 
 impl Parts {
-    fn new(dir: &Path, count: u32) -> Self { Self { dir: dir.to_owned(), next: 0, count, open: None } }
+    fn new(dir: &Path, count: u32) -> Self { Self { dir: dir.to_owned(), next: 0, count, open: None, hash: Sha256::new() } }
 }
 
 pub fn part_path(dir: &Path, part: u32) -> PathBuf { dir.join(format!("{part:05}")) }
@@ -113,7 +116,10 @@ impl Read for Parts {
         loop {
             if let Some(file) = &mut self.open {
                 let n = file.read(buf)?;
-                if n > 0 { return Ok(n); }
+                if n > 0 {
+                    self.hash.update(&buf[..n]);
+                    return Ok(n);
+                }
             }
             if self.next == self.count { return Ok(0); }
             self.open = Some(File::open(part_path(&self.dir, self.next))?);
@@ -122,13 +128,31 @@ impl Read for Parts {
     }
 }
 
+/// O teto do conteúdo aberto: o do que vai, com folga para o manifesto, que leva a fila e o resumo.
+const MAX_OPENED: u64 = crate::intake::MAX_WHOLE_BYTES + 64 * 1024 * 1024;
+
+/// Pacote pequeno que abre enorme acaba em erro, não no disco cheio.
+struct Capped<R> { source: R, left: u64 }
+
+impl<R: Read> Read for Capped<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.source.read(buf)?;
+        self.left = self.left.checked_sub(n as u64).ok_or_else(|| io::Error::other("o conteúdo do pacote passa do teto"))?;
+        Ok(n)
+    }
+}
+
 /// Extrai numa pasta nova (`dest` não pode existir, então nada nela é atalho) e devolve os
 /// arquivos extraídos. Falha apaga a pasta.
 pub fn unpack(archive: &Path, dest: &Path) -> Result<Vec<String>, ArchiveError> { extract(File::open(archive)?, dest) }
 
-/// O `unpack` do pacote compactado que chegou em `count` partes na pasta `dir`.
-pub fn unpack_parts(dir: &Path, count: u32, dest: &Path) -> Result<Vec<String>, ArchiveError> {
-    extract(zstd::stream::read::Decoder::new(Parts::new(dir, count))?, dest)
+/// O `unpack` do pacote compactado que chegou em `count` partes na pasta `dir`, conferido inteiro por `sha256`.
+pub fn unpack_parts(dir: &Path, count: u32, sha256: &str, dest: &Path) -> Result<Vec<String>, ArchiveError> {
+    let mut decoder = zstd::stream::read::Decoder::new(Parts::new(dir, count))?;
+    let files = extract(Capped { source: &mut decoder, left: MAX_OPENED }, dest)?;
+    if decoder.finish().into_inner().hash.hex() == sha256 { return Ok(files); }
+    let _ = fs::remove_dir_all(dest);
+    Err(ArchiveError::Mismatch)
 }
 
 fn extract(source: impl Read, dest: &Path) -> Result<Vec<String>, ArchiveError> {
@@ -178,4 +202,16 @@ impl Sha256 {
 
 impl Default for Sha256 {
     fn default() -> Self { Self::new() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn content_over_the_ceiling_is_an_error_and_at_the_ceiling_is_not() {
+        let read = |left| io::copy(&mut Capped { source: io::repeat(7).take(1000), left }, &mut io::sink());
+        assert_eq!(read(1000).unwrap(), 1000);
+        assert!(read(999).is_err());
+    }
 }

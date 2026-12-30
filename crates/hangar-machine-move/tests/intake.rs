@@ -15,6 +15,7 @@ fn a_large_conversation_goes_whole_unless_the_other_machine_cannot_take_it() {
     assert_eq!(goes(Some(&Intake::here(None)), 1, large), Native, "disco que não se leu não recusa");
     assert_eq!(goes(Some(&roomy), 1, MAX_WHOLE_BYTES), Summary(SummaryReason::TooBig));
     assert_eq!(goes(Some(&Intake::here(Some(large))), 0, large), Summary(SummaryReason::NoSpace), "o pacote e o conteúdo aberto ficam juntos");
+    assert_eq!(goes(Some(&Intake::here(Some(850 * MIB))), 1, large), Summary(SummaryReason::NoSpace), "a que não encolhe também tem de caber");
     let other = Summary(SummaryReason::OtherPath);
     assert_eq!(fitted(other, Some(&roomy), 1, 1), other, "o que o agente não leva inteiro segue no resumo");
 }

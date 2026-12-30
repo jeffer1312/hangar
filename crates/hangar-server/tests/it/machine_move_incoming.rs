@@ -264,6 +264,11 @@ async fn machine_move_package_in_parts_is_checked_repeated_and_opened() {
     assert_eq!((status, code(&body)), (422, "machine_move_package_hash_mismatch"), "{body}");
     assert_eq!(b.put_part("naoexiste", 0, &hash(chunks[0]), chunks[0]).await.0, 404);
     assert_eq!(b.put_part(ID, 4096, &hash(chunks[0]), chunks[0]).await.0, 413, "acima do teto");
+    // Sem tamanho declarado, o corpo que passa de uma parte é recusado pelo que chega.
+    let over = vec![0u8; offered["package"]["part_bytes"].as_u64().unwrap() as usize + 1];
+    let url = b.url(&format!("/{ID}/package/0?sha256={}", hash(&over)));
+    let body = reqwest::Body::wrap_stream(futures_util::stream::once(async move { Ok::<_, std::io::Error>(over) }));
+    assert_eq!(reqwest::Client::new().put(url).bearer_auth(OWNER).body(body).send().await.unwrap().status(), 413);
     assert_eq!(b.put_part(ID, 0, &hash(chunks[0]), chunks[0]).await.0, 200);
     let (status, body) = b.call(reqwest::Method::POST, &format!("/{ID}/package"), Some(end.clone())).await;
     assert_eq!((status, code(&body)), (409, "machine_move_package_missing"), "{body}");

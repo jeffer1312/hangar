@@ -3515,19 +3515,24 @@ media o git, e a falha sumiu da tela em 30 segundos.
   0,9 s; 401 viram 93; 394 viram 73; 318 viram 45. A conversa ocupa de 14% a 23% do tamanho original.
 - **Envio.** `tar` em zstd com checksum, em partes de 16 MiB: `PUT …/incoming/{id}/package/{part}?sha256=` e, no
   fim, `POST …/incoming/{id}/package`. Cada parte é conferida, repetível e renova a reserva de B; a rede que cai
-  repete só a parte. Teto de 4 GiB antes de compactar.
+  repete só a parte. O sha256 do pacote inteiro é somado durante a extração, sem reler o disco. Teto de 4 GiB
+  antes de compactar, valendo também para o que sai da extração.
 - **Quem diz o que recebe é B**, no campo `package` da resposta da oferta (`part_bytes`, `max_bytes`,
   `free_bytes`). Campo novo no pedido de A não serve: o `OfferBody` recusa campo desconhecido, e B antigo
   devolveria 422. Sem o campo, A manda o `tar` cru de até 100 MiB.
 - **Inteira ou resumo** sai do tamanho antes de compactar (`intake::fitted`), a mesma conta na prévia e no
   pacote, para uma não prometer o que o outro não faz. Resumo quando passa do teto (`too_big`), quando B é
-  antigo (`peer_outdated`) ou quando não cabe no disco de lá (`no_space`): 1,5 vez a conversa mais 4 vezes o git, que já
-  vem comprimido e lá vira pacote, objetos e pasta. O git que sozinho não cabe recusa na prévia. Branch,
+  antigo (`peer_outdated`) ou quando não cabe no disco de lá (`no_space`): 2 vezes a conversa, porque o
+  pacote pode não encolher e fica junto do conteúdo aberto, mais 4 vezes o git, que já vem comprimido e lá vira
+  pacote, objetos e pasta. O git que sozinho não cabe recusa na prévia e, medido de novo, antes de parar a sessão. Branch,
   commits e mudanças vão do mesmo jeito. No resumo a conversa inteira fica no Arquivo de A, porque só existe lá.
+- **O resumo lê a conversa uma linha por vez** (`text_history`) e guarda só o texto das mensagens: é justo na conversa
+  grande que ele entra, e a leitura inteira multiplicava o tamanho dela na memória do servidor.
 - **Falha.** Fica na linha até a pessoa escrever na sessão, com teto de 24 h, vai ao diário
   (`rust.machine_move_failed`) e ao celular. O "Voltar aqui", que a própria pessoa pediu, segue com 30 s. A linha
   com falha sai também quando outra sessão ocupa o nome, e não segura o continuar sozinho nem um pedido novo de mudança.
-- **Desfazer que B não ouviu.** A repete o `abort` por até 1 h: sem ele, o nome ficava reservado em B e a nova
+  Vista ou não, fica no registro (`failure_seen`): a que ninguém viu volta à linha depois de o servidor reiniciar.
+- **Desfazer que B não ouviu.** A repete o `abort` por até 1 h, também depois de reiniciar: sem ele, o nome ficava reservado em B e a nova
   tentativa era recusada.
 - **`erro_nome_em_uso` ao reabrir era falso.** A parada do Claude sem terminal deixa o arquivo da sessão de
   propósito, e a volta passava pela abertura de sessão nova, que recusava o nome por causa desse arquivo. Agora
