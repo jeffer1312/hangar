@@ -3685,7 +3685,8 @@ async fn deferred_input_never_unclaims_entry_already_steered_by_steer_queue() {
 /// sofrer starvation e precisa confirmar a entrada pelo transcript enquanto o stream ainda corre.
 #[test]
 fn confirm_poll_does_not_starve_under_fast_streaming_burst() {
-    // Com uma thread de bloqueio só, a fila dela é em ordem: o `spawn_blocking` vazio do passo espera os do poll.
+    // Com uma thread de bloqueio só, a fila dela é em ordem: o `spawn_blocking` vazio de cada passo espera os já
+    // enfileirados pelo poll, e os passos seguintes cobrem o resto.
     tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).max_blocking_threads(1)
         .build().unwrap().block_on(confirm_during_streaming_burst());
 }
