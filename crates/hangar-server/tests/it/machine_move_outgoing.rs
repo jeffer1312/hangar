@@ -113,7 +113,7 @@ impl Source for FakeA {
         let measured = { let mut calls = self.calls.lock().unwrap(); let last = calls.last().is_some_and(|call| call == "measure"); calls.push("wait".into()); last };
         Box::pin(async move {
             // O agente voltou a trabalhar durante a medida: o turno só acaba bem depois.
-            if measured && spend(&self.busy_after_measure) { tokio::time::sleep(Duration::from_secs(60)).await; }
+            if measured && spend(&self.busy_after_measure) { std::future::pending::<()>().await; }
             self.waits.clone()
         })
     }
