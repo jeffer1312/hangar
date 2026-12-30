@@ -147,7 +147,7 @@ it('what the person unmarks after a failure does not go with the Git login', asy
 });
 
 it('without the main machine in the app, the differences still go', async () => {
-  useServers.setState({ servers: [fakeServer('mesa')], activeId: 'mesa' });
+  useServers.setState({ servers: [fakeServer('mesa'), fakeServer('sala')], activeId: 'mesa' });
   const calls = fakeNetwork(network({ differences: [SKILL] }));
   await render();
   expect(container.textContent).toContain(m.main_machine_send_extras_no_main());

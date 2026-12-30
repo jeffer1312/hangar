@@ -836,7 +836,7 @@ impl Machines {
 
     /// O último deles terminou, e o resultado está no detalhe.
     fn executor_told(&self) -> bool {
-        self.restart.at.is_some() || self.restart.error.is_some() || [&self.upgrade, &self.dev_switch].into_iter().any(|job| job.at.is_some() || job.error.is_some())
+        self.restart.at.is_some() || self.restart.error.is_some() || [&self.upgrade, &self.dev_switch].into_iter().any(|job| job.at.is_some() || job.error.is_some() || job.manual)
     }
 
     /// Guarda a leitura do modo, se for do último pedido. Depois de uma leitura boa, "sem a troca"

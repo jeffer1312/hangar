@@ -50,6 +50,8 @@ export function useSendMoving(id: string): boolean {
 /** Compara as contas, a aparência e os logins. `opening`: a tela acabou de abrir, e o que já terminou sai. */
 export async function loadSend(id: string, opening: boolean): Promise<void> {
   if (opening && !slotOf(id).busy && !machineReceiving(useMainMachine.getState().reads, id)) patch(id, () => ({ sent: {}, picks: {}, login: false, brought: [], loginError: '', keptError: '' }));
+  // Com um envio andando, quem compara é o fim dele.
+  if (slotOf(id).busy) return;
   const both = pair(id);
   // Sem a principal na lista do app, não há de quem comparar isso; o resto a máquina busca sozinha.
   const comparedWith = both?.[0].id ?? '';
@@ -83,6 +85,8 @@ export interface SendOrder { chosen: readonly SendEntry[]; sites: readonly strin
 export async function sendNow(id: string, { chosen, sites, reads }: SendOrder): Promise<void> {
   const machine = useServers.getState().servers.find((one) => one.id === id);
   if (!machine || slotOf(id).busy) return;
+  // A de quando a pessoa confirmou: o login demora, e a principal pode mudar no meio.
+  const main = pair(id)?.[0];
   patch(id, () => ({ busy: true, loginError: '' }));
   try {
     if (sites.length) {
@@ -100,7 +104,6 @@ export async function sendNow(id: string, { chosen, sites, reads }: SendOrder): 
     mark(chosen, true, () => '');
     const extras = chosen.filter(sendExtra);
     if (extras.length) {
-      const main = pair(id)?.[0];
       const refused = main ? await sendExtras(main, machine, extras) : Object.fromEntries(extras.map(({ entry }) => [entry, m.main_machine_send_extras_no_main()]));
       mark(extras, false, (entry) => refused[entry] ?? '');
       patch(id, (slot) => ({ extras: slot.extras?.filter(({ entry }) => refused[entry] || !extras.some((one) => one.entry === entry)) ?? null }));
@@ -111,7 +114,11 @@ export async function sendNow(id: string, { chosen, sites, reads }: SendOrder): 
     // Lido antes de soltar: sem o envio à vista, a linha voltaria a "falta enviar" por um instante.
     await readOne(machine, true);
     mark(rest, false, () => error);
-  } finally { patch(id, () => ({ busy: false, bringing: false })); }
+  } finally {
+    patch(id, () => ({ busy: false, bringing: false }));
+    const { extras, comparedWith } = slotOf(id);
+    if (!extras || comparedWith !== (pair(id)?.[0].id ?? '')) void loadSend(id, false);
+  }
 }
 
 /** As que acabaram de ficar iguais por aqui, para a lista dizer. */
