@@ -2735,11 +2735,12 @@ impl Hangar {
         vault_chips.extend(self.render_integration_chips(true, cx));
         vault_chips.extend(self.render_whatsapp_chips(true, cx));
         vault_chips.extend(self.render_login_expiring_rail(cx));
+        let brand_height = topbar::first_height();
         div().w_full().min_h_0().flex().flex_col().items_center().when(!fit_content, |el| el.h_full())
             // O ponto do chip "N no Hangar" fica no canto da marca.
-            .child(div().relative().h(px(44.)).w_full().flex_shrink_0().flex().items_center().justify_center()
-                .child(self.render_health_icon(34., self.rail_progress().is_none_or(|p| p >= 0.5), cx))
-                .children(self.render_hangar_chip(hangar_live::Chip::Dot, cx).map(|dot| div().absolute().top(px(6.)).right(px(8.)).child(dot))))
+            .child(div().relative().h(px(brand_height)).w_full().flex_shrink_0().flex().items_center().justify_center()
+                .child(self.render_health_icon(brand_height - 10., self.rail_progress().is_none_or(|p| p >= 0.5), cx))
+                .children(self.render_hangar_chip(hangar_live::Chip::Dot, cx).map(|dot| div().absolute().top(px(brand_height / 2. - 16.)).right(px(8.)).child(dot))))
             // A tela sem sessão da barra aberta, só com o ícone.
             .child(div().id("rail-new-chat").flex_shrink_0().size(px(36.)).mb(px(4.)).flex().items_center().justify_center().rounded(px(8.))
                 .role(Role::Button).aria_selected(on).aria_label(tr("new_chat_title"))

@@ -149,6 +149,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **A base do texto da conversa é 13 px, com entrelinha 1,62 na resposta e 1,5 no balão, em todos os temas** (`current_metrics`). Temas e
   preferências guardam porcentagem dela, então mudar a base muda a letra de quem só atualizou. Título e alternativa
   saem dela, o código na linha é 12,2 px para acompanhá-la; o campo de mensagem e o nome da sessão não seguem `text_size`. [Motivo](#base-do-texto-da-conversa-no-nativo-30122026).
+- **O recuo do balão acompanha a letra** (`user_bubble_padding`), e a cópia que voa do campo até a conversa usa o mesmo. A caixa
+  de mensagem da conversa cresce com o que é digitado, sem altura mínima. [Motivo](#base-do-texto-da-conversa-no-nativo-30122026).
 - **Sem Hangar no computador e sem conexão salva, o app abre em "Boas-vindas ao Hangar"**, em tela cheia, com **Instalar neste computador** em destaque e
   **Já uso o Hangar**; endereço e token ficam num link embaixo. Um Hangar achado no computador continua indo ao cartão "já está neste computador".
 - **O assistente só termina depois de passar por "Sua conta" e "Suas pastas".** As duas têm **Fazer depois**, que não segura as etapas seguintes. O
@@ -509,6 +511,11 @@ em 100% foi de 21 px para 26 px. O campo de mensagem e o nome da sessão também
 A base voltou a 13 px, 1,62 e 1,5, sem converter o que está gravado: quem escolheu um tamanho entre as duas
 versões guardou a porcentagem da base maior e precisa escolher de novo. A organização das perguntas ficou: o enunciado é 1,21 vez o texto
 da resposta (a proporção do desenho, 20 para 16,5), e as alternativas têm o tamanho e a entrelinha da resposta.
+
+Com a letra de volta aos 13 px, os espaços desenhados para a maior sobraram e a tela parecia vazia. O recuo do balão passou a guardar a
+proporção do desenho (18 e 14 px para letra de 15,5), e o cabeçalho da conversa foi de 88 para 68 px. A caixa de mensagem perdeu o mínimo de
+110 px, e a barra de cima com painéis colados e a busca voltaram a 38 e 26 px, porque o texto delas não tinha crescido. A marca, na lateral
+aberta e na recolhida, segue a altura da barra.
 
 ## Conversa ao vivo desenhada em lote no celular (29/12/2026)
 
