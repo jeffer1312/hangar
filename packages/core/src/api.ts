@@ -156,7 +156,7 @@ export async function errorDetail(res: Response): Promise<string> {
 
 // Mensagem traduzida + o CÓDIGO cru do backend (`erro_*`). O código é o que deixa quem chama
 // decidir por identidade e não por texto — a mensagem muda com o idioma.
-export async function lerErro(res: Response): Promise<{ msg: string; code?: string; envelope?: Record<string, unknown>; detail?: string }> {
+async function lerErro(res: Response): Promise<{ msg: string; code?: string; envelope?: Record<string, unknown>; detail?: string }> {
   const text = await res.text().catch(() => '');
   try {
     const j = JSON.parse(text);

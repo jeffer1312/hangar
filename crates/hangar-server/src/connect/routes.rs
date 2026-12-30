@@ -548,7 +548,7 @@ async fn app_ticket(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
 /// `auto`: ninguém pediu a ligação, e a máquina que o dono tirou não volta por ela.
 pub(crate) async fn peer_linker(st: &AppState, linked: Linked, store: crate::machine_peers::store::Store, renews: Option<(String, String)>, auto: bool) -> PeerLinker {
     let former = st.connect_supervisor.previous_name().await.and_then(|previous| peers::FormerName::of(&linked, &previous));
-    PeerLinker { linked, devices: st.connect_devices.clone(), server_id: st.current_server_id(), links: st.connect_supervisor.peer_links().clone(), former,
+    PeerLinker { linked, devices: st.connect_devices.clone(), server_id: st.current_server_id(), links: st.connect_supervisor.peer_links().clone(), former, auto,
         save: Arc::new(move |entry: &Value| {
             if let Some((id, token)) = &renews && (entry["id"] != id.as_str() || store.tolerant().get(id).is_none_or(|kept| kept["token"] != token.as_str())) {
                 return Err(ConnectError::new(StatusCode::CONFLICT, "connect_peer_entry_changed", format!("a entrada de '{id}' mudou durante a ligação")));
@@ -579,13 +579,13 @@ async fn link_peer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
         Err(failure) => return error(&headers, StatusCode::SERVICE_UNAVAILABLE, failure.code, &failure.msg),
     };
     let expected = peers::expected_host(&linked, &id).map(|host| format!("https://{host}"));
+    let auto = parse::<Value>(req).await.is_ok_and(|body| body["auto"] == true);
     let book = store.tolerant();
     if book.get(&id).and_then(|entry| entry["base_url"].as_str()).is_some_and(|known| Some(known) != expected.as_deref()) {
         return error(&headers, StatusCode::CONFLICT, "peers_other_address", "essa máquina já está em outro endereço");
     }
     let known = book.contains_key(&id);
     drop(book);
-    let auto = to_bytes(req.into_body(), BODY_LIMIT).await.ok().and_then(|body| serde_json::from_slice::<Value>(&body).ok()).is_some_and(|body| body["auto"] == true);
     if auto && !known && store.kept_out(&id, expected.as_deref()) {
         return error(&headers, StatusCode::CONFLICT, "peers_removed", "essa máquina foi tirada daqui; adicione de novo para ligar");
     }

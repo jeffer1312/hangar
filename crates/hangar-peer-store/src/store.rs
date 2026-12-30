@@ -155,7 +155,7 @@ impl Store {
         self.change(|data| {
             if !data.get(id).is_some_and(|known|truthy(&known["base_url"])) {
                 if body["auto"]==true {
-                    if self.kept_out(id,None) {return Err(Error{status:409,code:"peers_removed",msg:format!("'{id}' foi tirada desta máquina")});}
+                    if self.kept_out(id,Some(address)) {return Err(Error{status:409,code:"peers_removed",msg:format!("'{id}' foi tirada desta máquina")});}
                 } else {self.let_back(id,address);}
             }
             let same_address = data.get(id).and_then(|known|known["base_url"].as_str()).map(|known|known==address);
@@ -239,11 +239,8 @@ impl Store {
     }
     /// Devolve as linhas e a entrada como estava ao sair, lida sob a mesma trava: o caminho do Connect gravado
     /// até o último instante também é revogado.
-    /// A máquina fica marcada: só volta quando alguém a adiciona.
-    pub fn remove(&self, id: &str) -> Result<(Value, Book), Error> { self.take(id, true) }
-    /// Como `remove`, sem a marca: a máquina só trocou de nome ou de endereço, ou saiu da conta.
-    pub fn forget(&self, id: &str) -> Result<(Value, Book), Error> { self.take(id, false) }
-    fn take(&self, id: &str, keep_out: bool) -> Result<(Value, Book), Error> {
+    /// `keep_out`: a máquina fica marcada e só volta quando alguém a adiciona. Sem ele, ela só trocou de nome ou de endereço, ou saiu da conta.
+    pub fn remove(&self, id: &str, keep_out: bool) -> Result<(Value, Book), Error> {
         valid_id(&json!(id)).map_err(|e| Error::missing(e.msg))?;
         let mut removed = Book::default();
         self.change(|data| {
@@ -253,7 +250,7 @@ impl Store {
                 .ok_or_else(|| unknown(id))?;
             if keep_out {
                 let mut removed=self.removed();
-                removed.insert(id.to_owned(),["base_url","connect_url"].iter().filter_map(|key|entry[*key].as_str()).map(|url|url.trim_end_matches('/').to_owned()).collect());
+                removed.insert(id.to_owned(),["base_url","connect_url"].iter().filter_map(|key|entry[*key].as_str()).filter(|url|named(url)).map(|url|url.trim_end_matches('/').to_owned()).collect());
                 self.save_removed(&removed)?;
             }
             if let Some(app) = entry.get("app").filter(|v| v.is_object()) {
@@ -366,6 +363,10 @@ impl Store {
             app_response(data)
         })
     }
+}
+/// O IP da rede passa de uma máquina para outra; o nome, não.
+fn named(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|url| url.host_str().is_some_and(|host| host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_err()))
 }
 fn unknown(id: &str) -> Error {
     Error::missing(format!("servidor '{id}' não está no peers.json"))
@@ -605,7 +606,7 @@ mod connect_route_tests {
     fn removing_hands_back_the_entry_with_its_route() {
         let (_dir, store) = store_with(tailscale());
         store.set_connect_route("note", NOTE, "https://note.acme.hangar.dev.br", "aparelho", "abc").unwrap();
-        let (_, removed) = store.remove("note").unwrap();
+        let (_, removed) = store.remove("note", true).unwrap();
         assert_eq!(removed.get("note").and_then(|entry| entry["connect_device"].as_str()), Some("abc"));
         assert!(saved(&store).get("note").is_none());
     }
@@ -618,7 +619,7 @@ mod connect_route_tests {
         let mut auto = by_hand.clone();
         auto["auto"] = json!(true);
         store.put_from(&auto, None).unwrap();
-        store.remove("note").unwrap();
+        store.remove("note", true).unwrap();
         for device in [None, Some("celular")] { assert_eq!(store.put_from(&auto, device).unwrap_err().code, "peers_removed"); }
         assert!(store.kept_out("outro-nome", Some("https://note.acme.hangar.dev.br/")), "pelo Connect ela pode ter outro nome");
         assert!(!store.kept_out("casa", Some("https://casa.acme.hangar.dev.br")));
@@ -627,9 +628,16 @@ mod connect_route_tests {
         store.put_from(&by_hand, None).unwrap();
         assert!(!store.kept_out("note", None));
         assert!(saved(&store)["note"].get("auto").is_none());
-        store.forget("note").unwrap();
+        store.remove("note", false).unwrap();
         store.put_from(&auto, None).unwrap();
         assert_eq!(saved(&store)["note"]["base_url"], NOTE.0, "troca de nome não é remoção");
+
+        store.remove("note", true).unwrap();
+        let renamed = json!({"id": "outra", "base_url": NOTE.0, "token": NOTE.1, "auto": true});
+        assert_eq!(store.put_from(&renamed, None).unwrap_err().code, "peers_removed", "é a mesma máquina, com outro nome");
+        store.put_from(&json!({"id": "lan", "base_url": "http://192.0.2.7:8765", "token": "t"}), None).unwrap();
+        store.remove("lan", true).unwrap();
+        store.put_from(&json!({"id": "nova", "base_url": "http://192.0.2.7:8765", "token": "t", "auto": true}), None).unwrap();
     }
 
     #[test]
@@ -637,7 +645,7 @@ mod connect_route_tests {
         let (_dir, store) = store_with(tailscale());
         std::fs::write(store.removed_path(), "{").unwrap();
         assert!(!store.kept_out("note", None));
-        store.remove("note").unwrap();
+        store.remove("note", true).unwrap();
         assert!(store.kept_out("note", None));
     }
 

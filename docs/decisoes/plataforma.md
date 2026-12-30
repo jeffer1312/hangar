@@ -12598,10 +12598,14 @@ não registra gravação de máquina.
 
 - **Marca.** `peers-removed.json`, ao lado do `peers.json` e sob a mesma trava, guarda o nome e os endereços de quem saiu. Fica em arquivo
   separado porque no `peers.json` toda chave é máquina. Adicionar sem `auto` apaga a marca, pelo nome ou pelo endereço.
-- **Nome diferente no Connect.** A ligação pela conta compara também o endereço, antes de pedir a liberação na outra máquina.
+- **Outro nome, mesmo endereço.** A recusa compara os dois. Endereço que é só IP fica fora: na rede de casa ele passa de uma máquina para
+  outra. A ligação pela conta compara antes de pedir a liberação na outra máquina.
+- **O outro lado também conta.** A entrega da ligação automática e o anúncio de nome levam `auto`: quem tirou esta máquina não a recebe de volta.
+- **"Adicionar" num computador desligado** continua sendo pedido da pessoa quando ele entra depois (`wanted`), até o app fechar.
 - **O que não marca.** Troca de nome, troca de endereço na entrega do Connect e máquina que saiu da conta.
 - **Escolher a principal de novo** é pedido da pessoa e vai sem `auto`: liga até quem tinha sido tirado.
 - **Arquivo ilegível** não trava a lista: vai ao diário e vale como vazio.
 
 **Limites.** App de antes desta versão não manda `auto` e continua trazendo a máquina de volta. A marca é de cada servidor. Quem foi tirado e
-continua no app de outro aparelho aparece lá como "Falta ligar". Os testes foram escritos e não rodaram na máquina de quem escreveu.
+continua no app de outro aparelho aparece lá como "Falta ligar". Tirada com a principal aberta e adicionada de novo com outra máquina aberta,
+ela fica sem ligação com a principal, com a mesma frase: escolher a principal de novo liga. Os testes foram escritos e não rodaram na máquina de quem escreveu.

@@ -230,7 +230,7 @@ impl Service {
                 Err(_) => return Err(Error::unavailable()),
             }
         }
-        if keep_out { self.store.remove(id) } else { self.store.forget(id) }
+        self.store.remove(id, keep_out)
     }
     /// O `DELETE /api/peers/{id}` inteiro: também a revogação do caminho do Connect lá, sem segurar quem chama.
     /// Bloqueia (fsync): fora do executor assíncrono, dentro do runtime do tokio.

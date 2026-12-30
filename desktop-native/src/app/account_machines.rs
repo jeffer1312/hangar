@@ -425,6 +425,8 @@ pub(in crate::app) struct AccountWatch {
     tries: HashMap<String, usize>,
     /// Os que responderam não a este app desde a última entrada ou liberação.
     answered: HashSet<String>,
+    /// Os que a pessoa mandou adicionar e ainda não entraram: a entrada que vier depois também é pedido dela.
+    wanted: HashSet<String>,
     announced: HashSet<String>,
     denying: HashSet<String>,
     /// O nome com que este computador está entrando na conta: a máquina nova dela não pode entrar aqui como se fosse outra.
@@ -681,6 +683,7 @@ impl Hangar {
             self.change_memory(|memory| { memory.kept_out.remove(&key); }, window, cx);
         }
         self.account.attempts.remove(&machine.host);
+        self.account.wanted.insert(machine.host.clone());
         if machine.online && !unreleased(&machine) && let Some(source) = source.or_else(|| self.account_source(window, cx)) {
             self.enter_account_machine(source, machine, true, window, cx);
         }
@@ -698,6 +701,7 @@ impl Hangar {
         // Quem está no app e foi recusado pode ter sido tirado de propósito: a chave do servidor só entra em quem falta.
         let lender = self.api.clone().filter(|_| !self.active_invite() && !self.in_app_list(&host));
         let answered = self.account.answered.contains(&host);
+        let wanted = self.account.wanted.contains(&host);
         let (tx, rx) = futures::channel::oneshot::channel();
         let (waiting, asked) = futures::channel::oneshot::channel::<()>();
         self.runtime.spawn(async move {
@@ -715,7 +719,7 @@ impl Hangar {
             let entered = result.as_ref().is_ok_and(|(entry, _)| !entry.device_id.is_empty());
             // O token sai uma vez só: a lista o guarda antes de qualquer outro pedido.
             let _ = tx.send(result);
-            if entered && let Some(api) = link { link_computers(api, machine, by_hand).await; }
+            if entered && let Some(api) = link { link_computers(api, machine, wanted).await; }
         });
         cx.spawn_in(window, async move |this, cx| {
             if asked.await.is_ok() {
@@ -746,6 +750,7 @@ impl Hangar {
                         let url = entry.base_url.clone();
                         let entry = this.keep_entered(entry, machine_id, cx);
                         this.machine_entered(None, &url, &entry.address, cx);
+                        this.account.wanted.remove(&host);
                         let address = super::servers::norm(&entry.address);
                         if this.account.refused.remove(&address) {
                             this.account.reconnect.insert(address);
@@ -815,7 +820,10 @@ impl Hangar {
     pub(super) fn keep_out(&mut self, hosts: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         let keys: Vec<String> = hosts.iter().filter_map(|host| memory_key(host)).collect();
         if keys.is_empty() { return; }
-        for host in &hosts { self.account.attempts.remove(host); }
+        for host in &hosts {
+            self.account.attempts.remove(host);
+            self.account.wanted.remove(host);
+        }
         self.change_memory(|memory| memory.kept_out.extend(keys), window, cx);
     }
 
@@ -827,6 +835,7 @@ impl Hangar {
         account.attempts.clear();
         account.tries.clear();
         account.answered.clear();
+        account.wanted.clear();
         account.added_at.clear();
     }
 

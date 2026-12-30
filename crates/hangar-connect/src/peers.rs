@@ -322,6 +322,8 @@ pub struct PeerLinker {
     pub server_id: String,
     pub links: Links,
     pub former: Option<FormerName>,
+    /// Ninguém pediu esta ligação: a outra máquina recusa se o dono de lá tirou esta.
+    pub auto: bool,
     /// Grava a entrada no `peers.json` desta máquina. Roda fora do executor assíncrono.
     pub save: Arc<dyn Fn(&Value) -> Result<(), ConnectError> + Send + Sync>,
 }
@@ -364,7 +366,7 @@ impl PeerLinker {
                 return Err(error);
             }
         };
-        let handed = json!({"id": self.server_id, "base_url": format!("https://{}", self.linked.host), "token": back, "connect": true});
+        let handed = json!({"id": self.server_id, "base_url": format!("https://{}", self.linked.host), "token": back, "connect": true, "auto": self.auto});
         self.hand_over(&http, &reach, &token, &handed).await.map_err(|_| {
             ConnectError::new(StatusCode::BAD_GATEWAY, "connect_peer_handover_failed", "a outra máquina não recebeu a credencial de volta; anuncie de novo para repetir")
         })?;
@@ -561,7 +563,7 @@ mod tests {
             let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
             let dir = tempfile::tempdir().unwrap();
             let linker = PeerLinker { linked: linked("https://connect.hangar.dev.br"), devices: Arc::new(Store::new(dir.path().to_path_buf(), None)),
-                server_id: "pc".into(), links: Links::default(), former: former("acme", "nome-antigo"), save: Arc::new(|_| Ok(())) };
+                server_id: "pc".into(), links: Links::default(), former: former("acme", "nome-antigo"), auto: false, save: Arc::new(|_| Ok(())) };
             let handed = json!({"id": "pc", "base_url": "https://pc-a.acme.hangar.dev.br", "token": "volta", "connect": true});
             let sent = linker.hand_over(&client(LINK_TIMEOUT).unwrap(), &reach, "credencial", &handed).await;
             server.abort();

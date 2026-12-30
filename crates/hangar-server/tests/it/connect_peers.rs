@@ -443,6 +443,17 @@ async fn redelivery_keeps_the_old_token_until_it_arrives() {
 }
 
 #[tokio::test]
+async fn a_removed_machine_is_linked_again_only_by_hand() {
+    let w = linked_pair().await;
+    let at = |path: &str| format!("http://{}/api/{path}", w.a.main);
+    assert_eq!(client().delete(at("peers/pc-b")).bearer_auth(OWNER).send().await.unwrap().status(), 200);
+    let link = |body: Value| client().post(at("connect/peers/pc-b/link")).bearer_auth(OWNER).header("content-type", "application/json").body(body.to_string());
+    assert_eq!(link(json!({"auto": true})).send().await.unwrap().status(), 409);
+    assert!(peers_of(&w.a).get("pc-b").is_none());
+    assert_eq!(link(json!({})).send().await.unwrap().status(), 202);
+}
+
+#[tokio::test]
 async fn renaming_keeps_the_credential_and_removing_a_peer_revokes_it() {
     let w = linked_pair().await;
     point_at(&w.a, "pc-b", &format!("http://{}", w.b.connect));
