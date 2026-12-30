@@ -131,7 +131,7 @@ pub(super) fn short_names(names: &[&str]) -> Vec<String> {
     }).collect()
 }
 
-/// A largura clássica da aba, que é também o máximo da automática; dali em diante o nome e a linha de baixo cortam com reticências.
+/// Largura de base do Clássico e limite superior do Automático.
 const TAB_WIDTH: f32 = 240.;
 /// Na conversa nova o nome da aba solta tem letra maior: ela cresce para o nome caber inteiro.
 const BETA_TAB_WIDTH: f32 = 300.;
@@ -147,7 +147,7 @@ fn tab_width(grouped: bool) -> f32 { if appearance::conversation_beta() && !grou
 
 /// A largura da aba na faixa, pela escolha da Aparência.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum TabSize { Fixed(f32), UpTo(f32) }
+enum TabSize { Fixed(f32), UpTo(f32), Fitted { base: f32, width: f32 } }
 
 impl TabSize {
     /// `classic`: a largura de sempre desta aba (grupo ou solta).
@@ -161,7 +161,9 @@ impl TabSize {
 }
 
 impl TabSize {
-    fn width(self) -> f32 { let (Self::Fixed(width) | Self::UpTo(width)) = self; width }
+    fn width(self) -> f32 {
+        match self { Self::Fixed(width) | Self::UpTo(width) | Self::Fitted { width, .. } => width }
+    }
 
     /// Sem espaço para tudo o que não encolhe: o contador vira um número só, e o estado perde o texto.
     fn narrow(self) -> bool { self.width() < 180. }
@@ -176,6 +178,10 @@ impl TabSize {
         ((room / 48.) as usize).clamp(1, KID_CHIPS)
     }
 }
+
+pub(super) const TAB_PAD: f32 = 3.;
+pub(super) const TAB_GAP: f32 = 4.;
+const MIN_CLASSIC_SCALE: f32 = 0.90;
 
 /// A rolagem dentro do limite da faixa.
 fn strip_offset(x: Pixels, max: Pixels) -> Pixels { x.min(px(0.)).max(-max) }
@@ -202,19 +208,28 @@ pub(super) struct TabPage {
     pub(super) hidden: (usize, usize),
     offset: Pixels,
     shift: Pixels,
+    fill: Option<ClassicFill>,
+}
+
+/// A rolagem mede as larguras de base. Só a página à vista distribui o espaço entre as abas.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ClassicFill {
+    origin: Pixels,
+    start: Pixels,
+    scale: f32,
 }
 
 impl TabPage {
-    fn from_strip(strip: &ScrollHandle, count: usize, following: bool) -> Self {
+    fn from_strip(strip: &ScrollHandle, count: usize, following: bool, mode: appearance::TabWidth) -> Self {
         let (view, max) = (strip.bounds(), strip.max_offset().x);
         let offset = strip_offset(strip.offset().x, max);
         let tab = |i| strip.bounds_for_item(i);
         // A faixa já acompanha o deslocamento da sessão aberta durante a reordenação.
         if following {
             let hidden = hidden_tabs((0..count).filter_map(tab), view, offset);
-            return Self { hidden, offset, shift: px(0.) };
+            return Self { hidden, offset, shift: px(0.), fill: None };
         }
-        Self::measure(count, view, offset, max, tab)
+        Self::measure(count, view, offset, max, tab).fill(mode, count, view, tab)
     }
 
     fn measure(count: usize, view: Bounds<Pixels>, raw: Pixels, max: Pixels, tab: impl Fn(usize) -> Option<Bounds<Pixels>>) -> Self {
@@ -233,7 +248,56 @@ impl TabPage {
             let fitted = strip_offset(x, max);
             if fitted != offset { offset = fitted; hidden = outside(offset); }
         }
-        Self { hidden, offset, shift: offset - raw }
+        Self { hidden, offset, shift: offset - raw, fill: None }
+    }
+
+    fn fill(mut self, mode: appearance::TabWidth, count: usize, view: Bounds<Pixels>,
+        tab: impl Fn(usize) -> Option<Bounds<Pixels>>) -> Self {
+        let (left, right) = self.hidden;
+        if mode != appearance::TabWidth::Classic || left + right == 0 || left + right >= count { return self; }
+        let room = view.size.width - px(2. * TAB_PAD);
+        let fit = |first: usize, last: usize| {
+            let origin = tab(first)?.left();
+            let gaps = px((last - first) as f32 * TAB_GAP);
+            let base = tab(last)?.right() - origin - gaps;
+            if base <= px(0.) { return None; }
+            let scale = f32::from(room - gaps) / f32::from(base);
+            (scale >= MIN_CLASSIC_SCALE).then_some(ClassicFill { origin, start: view.left() + px(TAB_PAD), scale })
+        };
+        let last = count - 1 - right;
+        // A vizinha da direita entra primeiro. Na última página ainda pode caber uma à esquerda.
+        if right > 0 && let Some(next) = fit(left, last + 1) {
+            self.hidden.1 -= 1;
+            self.fill = Some(next);
+        } else if left > 0 && let Some(prev) = fit(left - 1, last) {
+            self.hidden.0 -= 1;
+            self.fill = Some(prev);
+        } else {
+            self.fill = fit(left, last);
+        }
+        self
+    }
+
+    /// As bordas da pintura, do clique e da prévia vêm da mesma conta. Os intervalos não crescem.
+    fn placed(self, index: usize, mut bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+        if let Some(fill) = self.fill && index >= self.hidden.0 {
+            let gaps = px((index - self.hidden.0) as f32 * TAB_GAP);
+            let before = bounds.left() - fill.origin - gaps;
+            bounds.origin.x = fill.start + gaps + before * fill.scale;
+            bounds.size.width *= fill.scale;
+        } else {
+            bounds.origin.x += self.offset;
+        }
+        bounds
+    }
+
+    fn slot(self, index: usize, bounds: Option<Bounds<Pixels>>, size: TabSize) -> (TabSize, Pixels) {
+        if let (Some(_), Some(bounds), TabSize::Fixed(base)) = (self.fill, bounds, size) {
+            let shown = self.placed(index, bounds);
+            let shift = self.shift + (shown.left() - bounds.left() - self.offset);
+            return (TabSize::Fitted { base, width: f32::from(shown.size.width) }, shift);
+        }
+        (size, self.shift)
     }
 }
 
@@ -244,8 +308,8 @@ fn fit_page(count: usize, view: Bounds<Pixels>, offset: Pixels, (left, right): (
     let before = tab(left - 1)?;
     let after = tab(count - right)?;
 
-    let start = view.left() + px(3.);
-    let end = view.right() - px(3.);
+    let start = view.left() + px(TAB_PAD);
+    let end = view.right() - px(TAB_PAD);
     let first = tab(left)?;
     let last = tab(count - right - 1)?;
     let room = end - start;
@@ -269,17 +333,17 @@ fn fit_page(count: usize, view: Bounds<Pixels>, offset: Pixels, (left, right): (
 
 /// Depois da rolagem livre pode não sobrar nenhuma aba inteira. Encaixa a mais próxima, sem prender uma pilha larga.
 fn snap_between(view: Bounds<Pixels>, offset: Pixels, before: Bounds<Pixels>, after: Bounds<Pixels>) -> Option<Pixels> {
-    let room = view.size.width - px(6.);
+    let room = view.size.width - px(2. * TAB_PAD);
     if before.size.width > room || after.size.width > room { return None; }
-    let back = view.left() + px(3.) - before.left();
-    let next = view.right() - px(3.) - after.right();
+    let back = view.left() + px(TAB_PAD) - before.left();
+    let next = view.right() - px(TAB_PAD) - after.right();
     Some(if (back - offset).abs() <= (next - offset).abs() { back } else { next })
 }
 
 /// A página seguinte começa na primeira aba escondida. Dentro de um grupo maior que a faixa, avança pelo próprio grupo.
 fn page_offset(viewport: Bounds<Pixels>, tab: Bounds<Pixels>, x: Pixels, forward: bool) -> Pixels {
-    let left = viewport.left() + px(3.);
-    let right = viewport.right() - px(3.);
+    let left = viewport.left() + px(TAB_PAD);
+    let right = viewport.right() - px(TAB_PAD);
     let step = (right - left).max(px(1.));
     if forward {
         let next = left - tab.left();
@@ -294,10 +358,16 @@ fn page_offset(viewport: Bounds<Pixels>, tab: Bounds<Pixels>, x: Pixels, forward
 /// automática, senão passariam por cima da aba vizinha. Vêm depois da aba porque cobrem a borda dela.
 fn fit_tab(size: TabSize, tab: impl IntoElement, plate: Option<Div>, legend: Option<Div>) -> Div {
     let plate = plate.map(|plate| div().h(px(PLATE_H)).my(px(-PLATE_H / 2.)).px(px(8.)).flex().justify_end().child(plate.min_w_0()));
-    div().relative().flex_shrink_0().flex().flex_col()
-        .map(|el| match size { TabSize::Fixed(width) => el.w(px(width)), TabSize::UpTo(max) => el.max_w(px(max)) })
+    let content = div().relative().flex_shrink_0().flex().flex_col()
         .child(div().flex().flex_col_reverse().child(tab).children(plate))
-        .children(legend.map(|legend| legend.h(px(KID_CHIP)).my(px(-KID_CHIP / 2.)).mx(px(8.)).flex().gap(px(4.))))
+        .children(legend.map(|legend| legend.h(px(KID_CHIP)).my(px(-KID_CHIP / 2.)).mx(px(8.)).flex().gap(px(4.))));
+    match size {
+        TabSize::Fixed(width) => content.w(px(width)),
+        TabSize::UpTo(max) => content.max_w(px(max)),
+        // Manter o tamanho medido pelo ScrollHandle impede que uma aba que entrou mude a conta do próximo quadro.
+        TabSize::Fitted { base, width } => div().relative().flex_shrink_0().w(px(base)).h(px(tab_height()))
+            .child(content.absolute().top_0().left_0().w(px(width))),
+    }
 }
 
 /// O nome da aba, com a largura que ele tem em negrito: abrir a aba muda o peso da letra, e sem a reserva as abas seguintes
@@ -611,7 +681,7 @@ impl Hangar {
     }
 
     pub(super) fn tab_page(&self, count: usize) -> TabPage {
-        TabPage::from_strip(&self.tabs_scroll, count, self.sidebar.tab_follow.get().is_some())
+        TabPage::from_strip(&self.tabs_scroll, count, self.sidebar.tab_follow.get().is_some(), appearance::get().tab_width)
     }
 
     /// Onde a aba de `target` começa na janela e a faixa de cima e de baixo dela, já com a rolagem; pela mesma conta do
@@ -623,7 +693,7 @@ impl Hangar {
         for (index, group) in groups.iter().enumerate() {
             if !group.members.contains(target) { continue; }
             let bounds = self.tabs_scroll.bounds_for_item(index)?;
-            return Some((bounds.left() + page.offset, viewport.top(), viewport.bottom()));
+            return Some((page.placed(index, bounds).left(), viewport.top(), viewport.bottom()));
         }
         None
     }
@@ -662,7 +732,7 @@ impl Hangar {
         let Some(index) = (if forward { groups.len().checked_sub(right) } else { left.checked_sub(1) }) else { return; };
         let Some(tab) = self.tabs_scroll.bounds_for_item(index) else { return; };
         // O contador que reaparece ocupa espaço. O próximo quadro confere a aba depois dessa medida.
-        if tab.size.width <= self.tabs_scroll.bounds().size.width - px(6.) {
+        if tab.size.width <= self.tabs_scroll.bounds().size.width - px(2. * TAB_PAD) {
             self.pending_tab_reveal = groups.get(index).and_then(|group| group.members.first()).cloned();
         }
         let offset = self.tabs_scroll.offset();
@@ -676,8 +746,8 @@ impl Hangar {
         for (index, group) in groups.iter().enumerate() {
             if !tab_visible(index, groups.len(), page.hidden) { continue; }
             let Some(bounds) = self.tabs_scroll.bounds_for_item(index) else { continue; };
-            let left = bounds.left() + page.offset;
-            if x >= left && x < left + bounds.size.width { return group.members.first().cloned(); }
+            let shown = page.placed(index, bounds);
+            if x >= shown.left() && x < shown.right() { return group.members.first().cloned(); }
         }
         None
     }
@@ -716,13 +786,16 @@ impl Hangar {
     }
 
     fn reveal_target_tab(&self, target: &Target) {
-        for (index, group) in self.tab_groups().iter().enumerate() {
+        let groups = self.tab_groups();
+        for (index, group) in groups.iter().enumerate() {
             if !group.members.contains(target) { continue; }
+            let page = self.tab_page(groups.len());
+            if page.fill.is_some() && tab_visible(index, groups.len(), page.hidden) { return; }
             let viewport = self.tabs_scroll.bounds();
             if let Some(bounds) = self.tabs_scroll.bounds_for_item(index) {
                 // Filha de um grupo com mãe não tem aba própria na faixa: vale a aba inteira da mãe.
                 let offset = self.tabs_scroll.offset();
-                let inset = px((f32::from(viewport.size.width) / 2.).min(3.));
+                let inset = px((f32::from(viewport.size.width) / 2.).min(TAB_PAD));
                 let slot = (!group.mother && bounds.size.width > viewport.size.width - inset * 2.)
                     .then(|| group.members.iter().position(|member| member == target).and_then(|i| group.slot(i))).flatten();
                 let left = f32::from(bounds.left());
@@ -781,7 +854,7 @@ impl Hangar {
         if let (Some((old, new)), Some(target)) = (moved, target) && tab_visible(old, bands.len(), page.hidden)
             && let Some(before) = self.tabs_scroll.bounds_for_item(old) {
             let start = Instant::now();
-            let from = before.left() + page.offset;
+            let from = page.placed(old, before).left();
             let raw = self.tabs_scroll.offset().x;
             self.sidebar.tab_follow.set(Some(start));
             cx.on_next_frame(window, move |this, window, cx| {
@@ -797,19 +870,23 @@ impl Hangar {
         let kids_tip = (!machines.frame.options.hide_child_count && self.tour.tip_pending("kids")).then(|| {
             bands.iter().enumerate().position(|(i, g)| g.mother && g.label.is_some() && tab_visible(i, bands.len(), page.hidden))
         }).flatten();
+        let look = appearance::get();
         bands.iter().zip(keys).enumerate().map(|(ix, (group, key))| {
             let first = order;
             order += group.members.len();
+            let visible = tab_visible(ix, bands.len(), page.hidden);
+            let base = TabSize::of(&look, tab_width(group.mother));
+            let (size, shift) = if visible { page.slot(ix, self.tabs_scroll.bounds_for_item(ix), base) } else { (base, page.shift) };
             let tab = match group.label.as_deref() {
-                None => div().flex_shrink_0().children(self.render_session_tab(&group.members[0], None, None, false, first, &machines, window, cx)).into_any_element(),
-                Some(label) => match group.mother.then(|| self.render_mother_tab(group, label, first, kids_tip == Some(ix), &machines, window, cx)).flatten() {
+                None => div().flex_shrink_0().children(self.render_session_tab(&group.members[0], None, None, false, first, size, &machines, window, cx)).into_any_element(),
+                Some(label) => match group.mother.then(|| self.render_mother_tab(group, label, first, kids_tip == Some(ix), size, &machines, window, cx)).flatten() {
                     Some(tab) => tab,
                     None => {
                         let (last, size) = group.slot(group.members.len() - 1).expect("grupo com membro");
                         let width = last + size;
                         // Os de trás pintam primeiro; todos mantêm a mesma altura e deixam uma faixa clicável exposta.
                         let tabs = group.members.iter().enumerate().rev().filter_map(|(index, target)| {
-                            self.render_session_tab(target, (index == 0).then_some(label), group.slot(index), true, first + index, &machines, window, cx)
+                            self.render_session_tab(target, (index == 0).then_some(label), group.slot(index), true, first + index, base, &machines, window, cx)
                         }).collect::<Vec<_>>();
                         div().id(SharedString::from(format!("tab-group-{}", group.members[0].id())))
                             .relative().flex_shrink_0().w(px(width)).h(px(tab_height())).children(tabs).into_any_element()
@@ -817,7 +894,7 @@ impl Hangar {
                 },
             };
             motion::Flip::new(key, tab, self.sidebar.tab_flip.clone())
-                .horizontal(following || tab_visible(ix, bands.len(), page.hidden), page.shift).into_any_element()
+                .horizontal(following || visible, shift).into_any_element()
         }).collect()
     }
 
@@ -910,7 +987,7 @@ impl Hangar {
 
     /// Grupo com mãe: uma aba só, a dela. As filhas viram etiquetas pequenas sobre o nome (o clique abre a filha); o clique no
     /// resto abre a mãe e a janela com as abas inteiras das filhas, para cima quando a faixa fica embaixo.
-    fn render_mother_tab(&self, group: &TabGroup, label: &str, tab_index: usize, kids_anchor: bool, machines: &PlateMachines, window: &mut Window,
+    fn render_mother_tab(&self, group: &TabGroup, label: &str, tab_index: usize, kids_anchor: bool, size: TabSize, machines: &PlateMachines, window: &mut Window,
         cx: &mut Context<Self>) -> Option<AnyElement> {
         let mother = &group.members[0];
         let session = self.target_session(mother)?;
@@ -941,7 +1018,6 @@ impl Hangar {
         let chip = || div().h(px(KID_CHIP)).px(px(4.)).flex().items_center().gap(px(3.)).rounded(px(KID_CHIP / 2.))
             .bg(theme::background().alpha(1.)).border_1().text_size(px(9.)).line_height(px(12.));
         let (hide_tags, hide_count) = (machines.frame.options.hide_child_tags, machines.frame.options.hide_child_count);
-        let size = TabSize::of(&appearance::get(), TAB_WIDTH);
         let look = machines.frame.look(mother, session);
         let group_tag = look.label().map(str::to_owned);
         let shown_kids = if hide_tags { 0 } else { size.kid_chips(group_tag.is_some()) };
@@ -1052,7 +1128,7 @@ impl Hangar {
             let tabs = kids.iter().enumerate().filter_map(|(i, (t, s, _))| {
                 let tab = match self.outside_owner(&t.server, &t.name) {
                     Some(owner) => self.render_outside_tab(t, s, &owner, window, cx),
-                    None => self.render_session_tab(t, None, None, true, tab_index + 1 + i, machines, window, cx)?,
+                    None => self.render_session_tab(t, None, None, true, tab_index + 1 + i, TabSize::Fixed(tab_width(false)), machines, window, cx)?,
                 };
                 // Fecha no clique, não ao soltar o mouse: o arraste da barra de rolagem solto sobre uma filha fecharia a janela.
                 Some(div().id(SharedString::from(format!("tab-kid-slot-{}", t.id()))).child(tab)
@@ -1161,7 +1237,7 @@ impl Hangar {
     #[allow(clippy::too_many_arguments)]
     /// `in_group`: a aba está na faixa de um grupo ou na janela das filhas, onde o "Enxugar linhas do grupo" vale.
     fn render_session_tab(&self, target: &Target, group_label: Option<&str>, slot: Option<(f32, f32)>, in_group: bool, tab_index: usize,
-        machines: &PlateMachines, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        size: TabSize, machines: &PlateMachines, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let session = self.target_session(target)?;
         let focus = self.row_focus(target)?.clone().tab_index(tab_index as isize);
         let on = self.selected_target().as_ref() == Some(target);
@@ -1208,9 +1284,6 @@ impl Hangar {
             if in_window { chrome::WorkingMark::new(SharedString::from(key), 14., theme::accent()).into_any_element() }
             else { self.working_mark_slot(panes::Area::Nav, key, 14., theme::accent()) }
         });
-        // A escolha da largura é da faixa: na janela das filhas as abas seguem a clássica.
-        let classic = tab_width(false);
-        let size = if in_window { TabSize::Fixed(classic) } else { TabSize::of(&appearance::get(), classic) };
         // A aba de trás de um grupo é posicionada pela faixa dele: sem placa.
         let on_plate = !grouped && waits_on_plate(state_show, beta);
         let note = (on_plate && waits(session)).then(|| waiting_note(size.narrow_plate()));
@@ -1377,25 +1450,48 @@ mod tests {
         use std::{cell::Cell, rc::Rc};
 
         #[derive(Default)]
-        struct ScrolledTabs { strip: gpui::ScrollHandle, clicked: Rc<Cell<Option<usize>>> }
+        struct ScrolledTabs {
+            strip: gpui::ScrollHandle,
+            clicked: Rc<Cell<Option<usize>>>,
+            classic: bool,
+        }
 
         impl gpui::Render for ScrolledTabs {
             fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
-                let widths = [220., 150., 140., 180., 140.];
-                let page = super::TabPage::from_strip(&self.strip, widths.len(), false);
+                let (mode, room, widths) = if self.classic { (TabWidth::Classic, 724., [240., 300., 240., 300., 240.]) }
+                    else { (TabWidth::Auto, 500., [220., 150., 140., 180., 140.]) };
+                let page = super::TabPage::from_strip(&self.strip, widths.len(), false, mode);
                 let book = Rc::new(std::cell::RefCell::new(crate::motion::FlipBook::default()));
-                let row = div().id("strip").w(px(500.)).h(px(40.)).px(px(3.)).flex().gap(px(4.))
+                let row = div().id("strip").w(px(room)).h(px(52.)).px(px(super::TAB_PAD)).flex().gap(px(super::TAB_GAP))
                     .overflow_x_scroll().track_scroll(&self.strip);
                 div().size_full().child(row.children(widths.into_iter().enumerate().map(|(index, width)| {
                     let clicked = self.clicked.clone();
+                    let (size, shift) = page.slot(index, self.strip.bounds_for_item(index), TabSize::Fixed(width));
                     let tab = div().id(("tab", index)).debug_selector(move || format!("tab-{index}"))
-                        .w(px(width)).h(px(40.)).flex_shrink_0()
-                        .on_click(move |_, _, _| clicked.set(Some(index)));
-                    crate::motion::Flip::new(index.to_string(), tab.into_any_element(), book.clone())
-                        .horizontal(super::tab_visible(index, widths.len(), page.hidden), page.shift)
+                        .h(px(40.)).flex_shrink_0().on_click(move |_, _, _| clicked.set(Some(index)));
+                    let slot = fit_tab(size, tab, None, None);
+                    crate::motion::Flip::new(index.to_string(), slot.into_any_element(), book.clone())
+                        .horizontal(super::tab_visible(index, widths.len(), page.hidden), shift)
                 })))
             }
         }
+
+        let tabs = ScrolledTabs { classic: true, ..Default::default() };
+        let (strip, clicked) = (tabs.strip.clone(), tabs.clicked.clone());
+        let (_, classic) = cx.add_window_view(move |_, _| tabs);
+        classic.update(|window, cx| { let _ = window.draw(cx); });
+        classic.update(|window, cx| { let _ = window.draw(cx); });
+        assert!((classic.debug_bounds("tab-2").unwrap().right() - px(721.)).abs() <= px(1.));
+        assert!(classic.debug_bounds("tab-3").is_none());
+        classic.simulate_click(point(px(708.), px(20.)), gpui::Modifiers::default());
+        assert_eq!(clicked.get(), Some(2));
+        strip.set_offset(point(-strip.max_offset().x, px(0.)));
+        classic.update(|window, cx| { let _ = window.draw(cx); });
+        assert!((classic.debug_bounds("tab-2").unwrap().left() - px(3.)).abs() <= px(1.));
+        assert!((classic.debug_bounds("tab-4").unwrap().right() - px(721.)).abs() <= px(1.));
+        clicked.set(None);
+        classic.simulate_click(point(px(12.), px(20.)), gpui::Modifiers::default());
+        assert_eq!(clicked.get(), Some(2));
 
         let tabs = ScrolledTabs::default();
         let (strip, clicked) = (tabs.strip.clone(), tabs.clicked.clone());
@@ -1406,7 +1502,7 @@ mod tests {
         assert_eq!(cx.debug_bounds("tab-1").unwrap().left(), px(3.));
         assert_eq!(cx.debug_bounds("tab-3").unwrap().right(), px(481.));
         assert!(cx.debug_bounds("tab-0").is_none());
-        assert_eq!(super::TabPage::from_strip(&strip, 5, true).offset, px(-145.), "a animação mantém a rolagem contínua");
+        assert_eq!(super::TabPage::from_strip(&strip, 5, true, TabWidth::Classic).offset, px(-145.), "a animação mantém a rolagem contínua");
         cx.simulate_click(point(px(12.), px(20.)), gpui::Modifiers::default());
         assert_eq!(clicked.get(), Some(1));
     }
@@ -1434,6 +1530,49 @@ mod tests {
         assert_eq!(page(f32::from(next)).hidden.0, 6);
         assert_eq!(page(-3570.).hidden.1, 0);
         assert_eq!(page(0.).hidden.0, 0);
+    }
+
+    #[test]
+    fn classic_fills_either_edge_without_compressing_by_more_than_a_tenth() {
+        let widths = [240., 300., 300., 240., 300.];
+        let mut x = 3.;
+        let tabs = widths.map(|width| {
+            let b = gpui::Bounds::new(gpui::point(px(x), px(0.)), gpui::size(px(width), px(40.)));
+            x += width + 4.;
+            b
+        });
+        let layout = |width: f32, at_end: bool, mode| {
+            let view = gpui::Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(width), px(40.)));
+            let max = px(1402. - width);
+            let at = |i| tabs.get(i).copied();
+            super::TabPage::measure(5, view, if at_end { -max } else { px(0.) }, max, at).fill(mode, 5, view, at)
+        };
+        // Sobram 200 px na ponta direita. Na esquerda, trocando o lado da rolagem, sobram 140 px.
+        for at_end in [false, true] {
+            let page = layout(1298., at_end, TabWidth::Classic);
+            assert_eq!(page.hidden, (0, 0));
+            let mut edge = px(3.);
+            for (i, bounds) in tabs.iter().enumerate() {
+                let shown = page.placed(i, *bounds);
+                assert!((shown.left() - edge).abs() < px(1.));
+                assert!(shown.size.width >= bounds.size.width * 0.9);
+                edge = shown.right() + px(4.);
+            }
+            assert!((edge - px(1299.)).abs() < px(1.));
+        }
+        // Faltaria reduzir mais que o limite. As quatro atuais ficam maiores, inclusive na última página.
+        for (at_end, first, last) in [(false, 0, 3), (true, 1, 4)] {
+            let page = layout(1210., at_end, TabWidth::Classic);
+            assert_eq!(page.hidden, (first, 4 - last));
+            assert!((page.placed(first, tabs[first]).left() - px(3.)).abs() < px(1.));
+            assert!((page.placed(last, tabs[last]).right() - px(1207.)).abs() < px(1.));
+            assert!(page.placed(first, tabs[first]).size.width > tabs[first].size.width);
+        }
+        for mode in [TabWidth::Custom, TabWidth::Auto] {
+            let page = layout(1298., false, mode);
+            assert_eq!(page.hidden, (0, 1));
+            assert_eq!(page.placed(0, tabs[0]).size.width, px(240.));
+        }
     }
 
     #[test]

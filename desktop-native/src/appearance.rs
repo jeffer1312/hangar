@@ -78,7 +78,7 @@ impl<'de> Deserialize<'de> for ThemeId {
 #[serde(rename_all = "snake_case")]
 pub enum SidebarHeight { Full, Content }
 
-/// Largura das abas: a fixa de sempre, a do conteúdo (com a fixa como máximo) ou a digitada em `tab_custom_width`.
+/// Clássico ajusta a faixa, Automático mede o conteúdo e Personalizado fixa `tab_custom_width`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TabWidth { Auto, Custom, #[serde(other)] Classic }

@@ -10497,7 +10497,8 @@ impl Hangar {
         let empty = tabs.is_empty();
         // A folga lateral deixa o anel de foco da primeira e da última aba fora do recorte da rolagem. A faixa mede o que
         // as abas medem e só encolhe (rolando) quando falta espaço, para os botões de criar ficarem logo depois da última.
-        let strip = div().id("tabs-strip").tab_group().flex_shrink_1().min_w_0().h_full().px(px(3.)).flex().items_center().gap(px(4.)).overflow_x_scroll().track_scroll(&self.tabs_scroll)
+        let strip = div().id("tabs-strip").tab_group().flex_shrink_1().min_w_0().h_full()
+            .px(px(session_tabs::TAB_PAD)).flex().items_center().gap(px(session_tabs::TAB_GAP)).overflow_x_scroll().track_scroll(&self.tabs_scroll)
             .role(Role::TabList).aria_label(tr("sessions"))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let step = match event.keystroke.key.as_str() { "left" => -1, "right" => 1, _ => return };
