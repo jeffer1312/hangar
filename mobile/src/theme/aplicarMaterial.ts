@@ -21,6 +21,7 @@ export interface Material {
   surfaceAlpha: number;
   acento: string | null;
   paleta?: Paleta;
+  classicBefore?: boolean;
   tinta?: number;
   forcaTinta?: number;
   /** Contraste da Leitura Texto: só pinta quando a leitura em vigor é Texto. */
@@ -47,6 +48,7 @@ export function leituraEmVigor(s: { leitura?: Leitura; fundo?: Fundo; imagemUri?
 export function materialColors(mode: 'light' | 'dark', s: Omit<Material, 'panelAlpha' | 'surfaceAlpha'>) {
   const { onAction, onStatus, ...colors } = paletteColors(mode === 'light' ? themeLight : themeDark, mode, {
     paleta: s.paleta ?? 'classic',
+    classicBefore: s.classicBefore,
     acento: s.acento,
     tinta: s.tinta ?? 0,
     forcaTinta: s.forcaTinta ?? 0.4,

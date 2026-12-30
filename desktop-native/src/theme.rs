@@ -145,7 +145,8 @@ fn build_look(theme: &ThemeFile, dark: bool, swatch: Option<u32>, system: Option
     let raw = |c: &hangar_themes::Color| c.resolve(accent);
     // Token fixo foi medido com o destaque da paleta; com outra amostra, só o que acompanha o destaque continua valendo.
     let follows = |c: &&hangar_themes::Color| c.uses_accent() || accent == base_accent;
-    let legacy = matches!(theme.id.as_str(), hangar_themes::builtin::CLASSIC | hangar_themes::builtin::NEUTRAL);
+    use hangar_themes::builtin::{CLASSIC, CLASSIC_BEFORE, NEUTRAL};
+    let legacy = matches!(theme.id.as_str(), CLASSIC | CLASSIC_BEFORE | NEUTRAL);
     let classic = theme.id == hangar_themes::builtin::CLASSIC && !plain;
     // Campo, legenda e código do Clássico são neutros mesmo com outra cor de ação.
     let independent = |c: &&hangar_themes::Color| classic || follows(c);
@@ -227,7 +228,7 @@ fn look() -> std::sync::Arc<Look> {
 
 fn look_for(a: &appearance::Appearance, dark: bool, swatch: Option<u32>, plain: bool) -> std::sync::Arc<Look> {
     static CACHE: RwLock<Vec<(LookKey, std::sync::Arc<Look>)>> = RwLock::new(Vec::new());
-    let id = crate::themes::active_id(a);
+    let id = crate::themes::drawn_id(a);
     let key: LookKey = (crate::themes::generation(), id, dark, swatch, crate::system_accent::get(), plain);
     if let Some((_, hit)) = CACHE.read().unwrap_or_else(|e| e.into_inner()).iter().find(|(k, _)| *k == key) { return hit.clone(); }
     let theme = crate::themes::entry_for(id);
@@ -1296,6 +1297,24 @@ mod tests {
                     });
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_recolored_classic_keeps_the_colors_it_was_chosen_over() {
+        use crate::appearance::{Appearance, Hex, Swatch, ThemeMode, with_test_appearance};
+        let mut a = Appearance { classic_before: true, ..Appearance::default() };
+        for mode in [&mut a.dark, &mut a.light] { mode.accent = Swatch::Custom(Hex(0x2f9e5b)); }
+        for (theme, bg, chrome, text) in [(ThemeMode::Dark, 0x121013, 0x18151a, 0xe6e0e2), (ThemeMode::Light, 0xfffdfa, 0xf6f3ee, 0x221d1b)] {
+            let a = Appearance { theme, ..a };
+            with_test_appearance(a, || {
+                let c = super::colors();
+                assert_eq!((c.bg, c.chrome, c.text, c.accent), (bg, chrome, text, 0x2f9e5b));
+                assert!(super::legacy() && !super::classic());
+            });
+            let base = crate::themes::entry_for(crate::themes::drawn_id(&a));
+            let (_, saved) = super::snapshot_palette(&base, &a);
+            assert_eq!(saved.background.resolve(0) >> 8, bg, "salvar como tema guarda o que está na tela");
         }
     }
 

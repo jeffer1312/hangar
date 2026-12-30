@@ -332,6 +332,8 @@ pub struct Appearance {
     /// Respondeu ao aviso do visual novo (`app::new_look`); só quem tem `before_themes` o vê.
     #[serde(default)]
     pub new_look_asked: bool,
+    /// Clássico com as cores anteriores à paleta grafite. Decidido uma vez, na leitura do arquivo que ainda não tem o campo.
+    pub classic_before: bool,
     /// Pixels somados a todo texto do app, interface e conversa (0–4).
     pub ui_text_offset: u8,
     pub line_height: u16,
@@ -447,7 +449,7 @@ pub struct Appearance {
 const DEFAULT: Appearance = Appearance { panels: Panels::Attached, theme: ThemeMode::Dark, palette: Palette::Classic, theme_id: None,
     desktop_text: DesktopText::Desktop, dark: MODE_COLORS, light: MODE_COLORS, transparency: 40, surface_material: SurfaceMaterial::Glass, solidity: 70,
     background: Background::Plain, background_effect: crate::effects::BackgroundEffect::None, background_scope: BackgroundScope::Everywhere, wallpaper: Wallpaper::Window, reading: Reading::Auto, sheet_solidity: 60, text_contrast: 30,
-    font: Font::System, text_size: 100, before_themes: false, new_look_asked: false, ui_text_offset: 0, line_height: 100, column: 100, sidebar_height: SidebarHeight::Full,
+    font: Font::System, text_size: 100, before_themes: false, new_look_asked: false, classic_before: false, ui_text_offset: 0, line_height: 100, column: 100, sidebar_height: SidebarHeight::Full,
     navigation: Navigation::Sidebar, show_remote_tabs: true, sidebar_width: None, ticket_detail_width: None, coord_panel_size: None, sidebar_compact: false, tabs_full: false, tab_width: TabWidth::Classic, tab_custom_width: 180, tab_preview: false, tabs_working_first: false, tabs_recent_first: false, manual_order: false, music_player: MusicPlayer::Hidden, live_corner: [16., 16.],
     side_width: 300., side_browser_width: None, terminal_height: 260.,
     tool_look: ToolLook::Classic, task_list: true, task_list_default_on: true, thinking_tools: ThinkingTools::Search, thinking_collapsed: true, table_chart: false, conversation_beta: false, claude_code_mode: false, central_beta: false, central_widgets: CENTRAL_WIDGETS_DEFAULT, central_motion_paused: false, ask_highlight: AskHighlight::Accent, answer_buttons: AnswerButtons::Prominent, composer_pills: ComposerPills::Bordered, composer_button: ComposerButton::Auto,
@@ -820,7 +822,14 @@ pub fn load() -> Result<Appearance, String> {
             Ok(first)
         }
         Err(e) => Err(e.to_string()),
-        Ok(bytes) => parse(&bytes),
+        Ok(bytes) => {
+            let appearance = parse(&bytes)?;
+            // Gravado já: a configuração compartilhada leva o arquivo campo a campo, e outra máquina decidiria sem as cores daqui.
+            if !classic_decided(&bytes) && let Err(e) = write(&path, &appearance) {
+                crate::log_line(&format!("appearance classic_before ({}): {e}", path.display()));
+            }
+            Ok(appearance)
+        }
     }
 }
 
@@ -852,14 +861,27 @@ fn has_state(dir: &std::path::Path) -> bool {
 /// Aparência de quem ainda não gravou nenhuma: instalação existente fica no visual de antes; a nova, no padrão novo.
 fn first_appearance(existing: bool) -> Appearance { Appearance { before_themes: existing, ..DEFAULT } }
 
-/// Lê o arquivo gravado: corta os valores fora da faixa e liga a lista de tarefas uma vez para quem a tinha desligada
-/// antes de ela nascer ligada.
+/// Destaque ou tinta escolhidos sobre o Clássico: o resto das cores vem do tema, e mudá-lo mudaria o que a pessoa montou.
+pub(crate) fn recolored_classic(a: &Appearance) -> bool {
+    crate::themes::active_id(a) == hangar_themes::builtin::CLASSIC
+        && [a.dark, a.light].iter().any(|c| c.accent != Swatch::Preset(0) || c.tint != Swatch::Preset(0))
+}
+
+fn classic_decided(bytes: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    struct Decided { classic_before: Option<bool> }
+    serde_json::from_slice::<Decided>(bytes).is_ok_and(|file| file.classic_before.is_some())
+}
+
+/// Lê o arquivo gravado: corta os valores fora da faixa, liga a lista de tarefas uma vez para quem a tinha desligada
+/// antes de ela nascer ligada e decide uma vez as cores do Clássico.
 fn parse(bytes: &[u8]) -> Result<Appearance, String> {
     let mut appearance = serde_json::from_slice::<Appearance>(bytes).map(Appearance::clamped).map_err(|e| e.to_string())?;
     if !appearance.task_list_default_on {
         appearance.task_list = true;
         appearance.task_list_default_on = true;
     }
+    if !classic_decided(bytes) { appearance.classic_before = recolored_classic(&appearance); }
     Ok(appearance)
 }
 
@@ -903,6 +925,28 @@ pub fn changed_on_disk() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_classic_recolored_before_the_new_palette_keeps_the_previous_colors() {
+        let accent = ModeColors { accent: Swatch::Preset(3), ..MODE_COLORS };
+        let tint = ModeColors { tint: Swatch::Preset(1), ..MODE_COLORS };
+        let without_field = |a: Appearance| {
+            let mut file = serde_json::to_value(a).unwrap();
+            file.as_object_mut().unwrap().remove("classic_before");
+            parse(&serde_json::to_vec(&file).unwrap()).unwrap().classic_before
+        };
+        for (kept, a) in [
+            (true, Appearance { dark: accent, ..DEFAULT }), (true, Appearance { light: tint, ..DEFAULT }),
+            (false, DEFAULT), (false, Appearance { text_size: 123, navigation: Navigation::BottomTabs, ..DEFAULT }),
+            (false, Appearance { dark: accent, palette: Palette::Neutral, ..DEFAULT }),
+            (false, Appearance { dark: accent, theme_id: Some(ThemeId::intern("claude")), ..DEFAULT }),
+        ] { assert_eq!(without_field(a), kept, "{a:?}"); }
+        // Já decidido: escolher uma cor depois não traz a paleta anterior.
+        for classic_before in [false, true] {
+            let a = Appearance { dark: accent, classic_before, ..DEFAULT };
+            assert_eq!(parse(&serde_json::to_vec(&a).unwrap()).unwrap(), a);
+        }
+    }
 
     #[test]
     fn an_existing_installation_keeps_the_look_from_before_the_themes() {

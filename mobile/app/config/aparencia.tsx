@@ -38,7 +38,7 @@ import {
 } from '../../src/stores/aparencia';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { opacidadeDe, transparenciaDe } from '../../src/theme/superficie';
-import { ACENTO_PALETA, SEM_TINTA, TINTAS, type Paleta } from '../../src/theme/paleta';
+import { ACENTO_PALETA, CLASSIC_BEFORE, SEM_TINTA, TINTAS, type Paleta } from '../../src/theme/paleta';
 import { useTabletPrefs, type SessionsBarPlacement, type TabsDetail } from '../../src/stores/tabletPrefs';
 import { useRowOptions } from '../../src/stores/rowOptions';
 
@@ -74,6 +74,7 @@ export default function Aparencia() {
   const efeito = useAparencia((s) => s.efeito);
   const processando = useAparencia((s) => s.efeitoProcessando);
   const paleta = useAparencia((s) => s.paleta);
+  const before = useAparencia((s) => s.classicBefore);
   const tinta = useAparencia((s) => s.tinta);
   const forcaTinta = useAparencia((s) => s.forcaTinta);
   const leitura = useAparencia((s) => s.leitura);
@@ -184,14 +185,14 @@ export default function Aparencia() {
   const dots = accents.map((color, i) => ({
     key: color,
     // A primeira amostra é o destaque da paleta (accent_swatches do Rust), não o escolhido agora.
-    color: i === 0 ? ACENTO_PALETA[paleta][modo] : color,
+    color: i === 0 ? (before ? CLASSIC_BEFORE.accent : ACENTO_PALETA[paleta])[modo] : color,
     label: i === 0 ? m.config_aparencia_voltar_padrao() : m.native_settings_accent_n({ n: i + 1 }),
     selected: i === 0 ? acento === null : acento?.toLowerCase() === color,
     onPress: () => useAparencia.getState().setAcento(i === 0 ? null : color),
   }));
   const tintDots = TINTAS[modo].map((color, i) => ({
     key: `tint-${i}`,
-    color: i === 0 ? SEM_TINTA[paleta][modo] : color,
+    color: i === 0 ? (before ? CLASSIC_BEFORE.noTint : SEM_TINTA[paleta])[modo] : color,
     label: i === 0 ? m.native_settings_tint_none() : m.native_settings_tint_n({ n: i }),
     selected: tinta === i,
     empty: i === 0,
@@ -277,13 +278,13 @@ export default function Aparencia() {
 
       <SectionCard icon="Monitor" title={m.config_tema_curto()} subtitle={m.config_aparencia_tema_desc()} onLayout={at('theme')}>
         <View style={styles.tiles}>
-          <ThemeTiles options={TEMAS} value={tema} onChange={(v) => useAparencia.getState().setTema(v)} label={m.config_tema_curto()} paleta={paleta} />
+          <ThemeTiles options={TEMAS} value={tema} onChange={(v) => useAparencia.getState().setTema(v)} label={m.config_tema_curto()} paleta={before ? 'classicBefore' : paleta} />
         </View>
       </SectionCard>
 
       <SectionCard icon="Palette" title={m.native_settings_color()} onLayout={at('color')}>
         <SettingsRow title={m.native_settings_palette()}>
-          <Segmented options={PALETAS} value={paleta} onChange={(v) => ap().setPaleta(v)} label={m.native_settings_palette()} />
+          <Segmented reselect={before} options={PALETAS} value={paleta} onChange={(v) => ap().setPaleta(v)} label={m.native_settings_palette()} />
         </SettingsRow>
         <SettingsRow title={m.native_settings_accent()} description={m.config_aparencia_destaque_desc()}>
           <ColorDots dots={dots} label={m.native_settings_accent()} />

@@ -992,9 +992,9 @@ impl Hangar {
             before.table_chart, before.code_font, before.code_size, before.conversation_beta)
             != (next.tool_look, next.task_list, next.thinking_collapsed,
                 next.table_chart, next.code_font, next.code_size, next.conversation_beta);
-        let look_changed = (before.theme_id, before.palette, before.theme, before.font,
+        let look_changed = (before.theme_id, before.palette, before.classic_before, before.theme, before.font,
             before.ui_text_offset, before.text_size, before.line_height)
-            != (next.theme_id, next.palette, next.theme, next.font,
+            != (next.theme_id, next.palette, next.classic_before, next.theme, next.font,
                 next.ui_text_offset, next.text_size, next.line_height);
         let dark = theme::is_dark();
         let accent_changed = before.colors(dark).accent != next.colors(dark).accent;

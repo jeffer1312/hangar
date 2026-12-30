@@ -169,7 +169,7 @@ fn map(local: &HashMap<String, String>, origin: &str, base: Appearance) -> Impor
     let palette = match get("cp_palette") { Some("neutro") => Palette::Neutral, _ => Palette::Classic };
     let image = on("cp_bg", "image").then(|| get("cp_bg_image")).flatten()
         .and_then(|url| url.split_once(";base64,")).and_then(|(_, data)| base64::engine::general_purpose::STANDARD.decode(data.trim()).ok());
-    let appearance = Appearance {
+    let mut appearance = Appearance {
         theme: match get("cp_theme") { Some("light") => ThemeMode::Light, Some("dark") => ThemeMode::Dark, Some("desktop") => ThemeMode::Desktop, _ => ThemeMode::Auto },
         palette,
         desktop_text: if on("cp_texto_desktop", "app") { DesktopText::App } else { DesktopText::Desktop },
@@ -216,6 +216,8 @@ fn map(local: &HashMap<String, String>, origin: &str, base: Appearance) -> Impor
         before_themes: true,
         ..base
     };
+    // As cores trazidas foram escolhidas sobre o Clássico anterior.
+    appearance.classic_before = crate::appearance::recolored_classic(&appearance);
     Imported { appearance, image, server: server(get("cp_servers"), get("cp_active"), origin), servers: servers(get("cp_servers"), origin) }
 }
 
