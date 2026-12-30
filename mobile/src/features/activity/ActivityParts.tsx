@@ -1,5 +1,5 @@
-import { useContext, useLayoutEffect, useRef, type ReactNode } from 'react';
-import { ActivityIndicator, Text, View, type StyleProp, type TextStyle } from 'react-native';
+import { useContext, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react';
+import { ActivityIndicator, Animated as NativeAnimated, Text, View, type StyleProp, type TextStyle } from 'react-native';
 import Animated, { useAnimatedStyle, useDerivedValue, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { formatDuration } from '@hangar/core';
@@ -7,6 +7,7 @@ import { superficie } from '../../theme/superficie';
 import { Icon } from '../../ui/Icon';
 import { ORB, ORB_PASS_MS, type OrbActivity } from '../../ui/orbFrame';
 import { useLoop } from '../../ui/useLoop';
+import { loopCurve, useNativeLoop } from '../../ui/useNativeLoop';
 import { useNow } from '../../ui/useNow';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { WorkingOrb } from '../../ui/WorkingOrb';
@@ -21,15 +22,17 @@ export function outcomeColors(theme: Theme, outcome: Outcome): { fg: string; bg:
   return { fg: theme.tokens.text.muted, bg: theme.tokens.fillSubtle };
 }
 
+const breath = (t: number) => Math.sin(Math.PI * t);
+
 /** Ponto que respira enquanto alguém roda. */
 export function LiveDot() {
   const { theme } = useUnistyles();
-  const { value } = useLoop(true, 2000);
-  const pulse = useAnimatedStyle(() => {
-    const low = Math.sin(Math.PI * value.value);
-    return { opacity: 1 - 0.55 * low, transform: [{ scale: 1 - 0.18 * low }] };
-  });
-  return <Animated.View style={[styles.liveDot, { backgroundColor: theme.tokens.accent.base }, pulse]} />;
+  const reduced = useReducedMotion();
+  const loop = useNativeLoop(!useContext(WorkingMarkPaused) && !reduced, 2000);
+  const pulse = useMemo(() => ({
+    opacity: loopCurve(loop, (t) => 1 - 0.55 * breath(t)), transform: [{ scale: loopCurve(loop, (t) => 1 - 0.18 * breath(t)) }],
+  }), [loop]);
+  return <NativeAnimated.View style={[styles.liveDot, { backgroundColor: theme.tokens.accent.base }, pulse]} />;
 }
 
 export function CountPill({ children }: { children: string | number }) {
