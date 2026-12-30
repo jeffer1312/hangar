@@ -2,24 +2,47 @@ import type { AssistantCard, AssistantFiltered, AssistantFilteredReason, Assista
 import { errorText } from './errosApi';
 import type { ReviewTarget } from './reviews';
 import * as m from './paraglide/messages';
+import { intlLocale } from './i18n';
 
+/** O grupo da pendência no resumo: o tipo dela, ou o que ficaram de entregar ao dono. */
+export type AssistantPendingSection = AssistantPendingKind | 'owed';
 /** A ordem dos grupos no resumo da manhã. */
-export const ASSISTANT_PENDING_KINDS: readonly AssistantPendingKind[] = ['waiting', 'promised', 'hangar'];
+export const ASSISTANT_PENDING_SECTIONS: readonly AssistantPendingSection[] = ['waiting', 'promised', 'owed', 'hangar'];
+export const assistantPendingSection = (p: AssistantPending): AssistantPendingSection => (p.owed ? 'owed' : p.kind);
 
 /** As pendências que a mensagem cita, na ordem dela; a que o servidor não devolveu fica de fora. */
 export const citedAssistantPendings = (ids: readonly string[], known: Readonly<Record<string, AssistantPending>>): AssistantPending[] =>
   ids.flatMap((id) => (known[id] ? [known[id]] : []));
 
-/** Os grupos do resumo, na ordem de `ASSISTANT_PENDING_KINDS`, sem grupo vazio. */
+/** Os grupos do resumo, na ordem de `ASSISTANT_PENDING_SECTIONS`, sem grupo vazio. */
 export const groupAssistantPendings = (list: readonly AssistantPending[]) =>
-  ASSISTANT_PENDING_KINDS.map((kind) => ({ kind, items: list.filter((p) => p.kind === kind) })).filter((g) => g.items.length);
+  ASSISTANT_PENDING_SECTIONS.map((kind) => ({ kind, items: list.filter((p) => assistantPendingSection(p) === kind) })).filter((g) => g.items.length);
+
+const DAY_MS = 86_400_000;
+const localDay = (d: Date) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+/** Desde quando a entrega está atrasada: "era para ontem" com dia combinado, "há 3 dias" sem ele. `null` com data ilegível. */
+export function assistantOwedWhen(p: Pick<AssistantPending, 'owed' | 'at'>, now = new Date()): string | null {
+  const due = /^(\d{4})-(\d{2})-(\d{2})$/.exec(p.owed?.due ?? '');
+  if (due) {
+    const day = Date.UTC(Number(due[1]), Number(due[2]) - 1, Number(due[3]));
+    if (localDay(now) - day === DAY_MS) return m.assistant_owed_due_yesterday();
+    return m.assistant_owed_due({ date: new Intl.DateTimeFormat(intlLocale(), { day: '2-digit', month: '2-digit', timeZone: 'UTC' }).format(day) });
+  }
+  const at = new Date(p.at);
+  if (Number.isNaN(at.getTime())) return null;
+  const days = Math.max(1, Math.round((localDay(now) - localDay(at)) / DAY_MS));
+  return days === 1 ? m.assistant_owed_days_one() : m.assistant_owed_days_many({ count: days });
+}
+
+/** Quantas pessoas diferentes devem entregas: a mesma pessoa com duas conta uma vez. */
+export const assistantOwedPeople = (list: readonly AssistantPending[]) => new Set(list.map((p) => (p.who ?? p.id).trim().toLowerCase())).size;
 
 /** O cartão ligado à pendência só conta aberto: o já usado não oferece a ação na linha. */
 const openCard = (card: AssistantCard | undefined, type: AssistantCard['type']) => (card?.type === type && card.state === 'open' ? card : undefined);
 
 export type AssistantPendingPill =
-  | { kind: 'view' } | { kind: 'reply' } | { kind: 'start'; card: AssistantCard } | { kind: 'session'; session: string };
-/** A pílula da linha. Aberta: Ver (resposta e tarefa), Responder, Iniciar ou, no Hangar sem cartão, Abrir sessão. Em andamento
+  | { kind: 'view' } | { kind: 'reply' } | { kind: 'charge' } | { kind: 'start'; card: AssistantCard } | { kind: 'session'; session: string };
+/** A pílula da linha. Aberta: Cobrar (a entrega com a cobrança escrita), Ver (resposta e tarefa), Responder, Iniciar ou, no Hangar sem cartão, Abrir sessão. Em andamento
  * pela tarefa que o dono iniciou: Abrir sessão, porque o cartão dela não aparece mais solto na conversa. */
 export function assistantPendingPill(p: AssistantPending, reply: AssistantCard | undefined, task: AssistantCard | undefined): AssistantPendingPill | null {
   if (p.state === 'working') {
@@ -28,6 +51,7 @@ export function assistantPendingPill(p: AssistantPending, reply: AssistantCard |
   if (p.state !== 'open') return null;
   const r = openCard(reply, 'action');
   const t = openCard(task, 'task');
+  if (p.owed) return r ? { kind: 'charge' } : null;
   if (r && t) return { kind: 'view' };
   if (r) return { kind: 'reply' };
   if (t) return { kind: 'start', card: t };
@@ -55,7 +79,7 @@ export function assistantPendingPr(p: Pick<AssistantPending, 'link'>): ReviewTar
 }
 
 /** Os grupos de "Esperando você", pela ação que o dono precisa fazer; `singles` é "Decidir um por um". */
-export type AssistantInboxGroup = 'asks' | 'replies' | 'prs' | 'stale' | 'singles';
+export type AssistantInboxGroup = 'asks' | 'replies' | 'owed' | 'prs' | 'stale' | 'singles';
 export type AssistantInbox = Record<AssistantInboxGroup, AssistantPending[]> & {
   /** Os cartões abertos que nenhuma pendência cita, aberta ou não. */
   loose: OpenAssistantCard[];
@@ -63,6 +87,7 @@ export type AssistantInbox = Record<AssistantInboxGroup, AssistantPending[]> & {
 
 function inboxGroup(p: AssistantPending, reply: AssistantCard | undefined, task: AssistantCard | undefined): AssistantInboxGroup {
   if (p.stale) return 'stale';
+  if (p.owed) return 'owed';
   if (assistantPendingPr(p)) return 'prs';
   // A sessão parada espera a resposta dela, não um rascunho: com escolha ou sem sugestão, o dono decide.
   if (p.ask) return p.ask.answers.length === 1 ? 'asks' : 'singles';
@@ -75,7 +100,7 @@ function inboxGroup(p: AssistantPending, reply: AssistantCard | undefined, task:
 export function assistantInbox(pendings: readonly AssistantPending[], cards: readonly OpenAssistantCard[], held: readonly string[] = []): AssistantInbox {
   const byId = new Map(cards.map((x) => [x.card.id, x.card]));
   const card = (id: string | null) => (id ? byId.get(id) : undefined);
-  const inbox: AssistantInbox = { asks: [], replies: [], prs: [], stale: [], singles: [], loose: [] };
+  const inbox: AssistantInbox = { asks: [], replies: [], owed: [], prs: [], stale: [], singles: [], loose: [] };
   for (const p of pendings) inbox[inboxGroup(p, card(p.reply_card), card(p.task_card))].push(p);
   const cited = new Set([...held, ...pendings.flatMap((p) => [p.reply_card, p.task_card])]);
   inbox.loose = cards.filter((x) => !cited.has(x.card.id));

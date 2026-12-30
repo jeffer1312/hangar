@@ -1,14 +1,14 @@
 //! "Esperando você": tudo o que está aberto no Assistente numa lista só, agrupado pelo que o dono precisa fazer. Responder,
 //! enviar e tirar esperam `UNDO_FOR` antes de sair, com Desfazer; o merge pede confirmação na linha e não volta.
 use super::*;
-use super::pending::{error_line, parse_pendings};
+use super::pending::{error_line, owed_when, parse_pendings};
 use super::suggestion::{UNDO_FOR, session_place, undo_toast};
 use super::super::agent_group::{chevron, fold_turn, folding};
 use super::super::links::{change_request, change_request_parts};
 use super::super::reviews::{self, MergeState};
 use crate::i18n::tr_shared;
 use gpui_kit::base::Button as Press;
-use hangar_api::assistant::{OpenCardItem, PENDING_ANSWER_MAX, PENDING_INBOX_API, PendingKind, PendingState};
+use hangar_api::assistant::{OpenCardItem, PENDING_ANSWER_MAX, PENDING_INBOX_API, PendingKind, PendingState, editable_field, source_name};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// A resposta passa pela sessão, às vezes noutra máquina.
@@ -27,14 +27,15 @@ const DETAIL_MAX_HEIGHT: f32 = 260.;
 
 /// O que o dono precisa fazer com a pendência: cada uma mora num grupo só.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum Slot { Asks, Replies, Prs, Stale, Singles }
+pub(super) enum Slot { Asks, Replies, Owed, Prs, Stale, Singles }
 
 /// Os grupos com cartão próprio, na ordem da tela; `Singles` vem solto depois deles.
-const GROUPS: [Slot; 4] = [Slot::Asks, Slot::Replies, Slot::Prs, Slot::Stale];
+const GROUPS: [Slot; 5] = [Slot::Asks, Slot::Replies, Slot::Owed, Slot::Prs, Slot::Stale];
 
 /// `reply`/`task`: o cartão ligado ainda está aberto.
 pub(super) fn slot(pending: &Pending, reply: bool, task: bool) -> Slot {
     if pending.stale.is_some() { return Slot::Stale; }
+    if pending.owed.is_some() { return Slot::Owed; }
     if pending.link.as_deref().is_some_and(change_request) { return Slot::Prs; }
     if let Some(ask) = &pending.ask { return if ask.answers.len() == 1 { Slot::Asks } else { Slot::Singles }; }
     // A promessa com tarefa pronta tem dois caminhos: quem escolhe é o dono.
@@ -49,7 +50,8 @@ enum BatchKind { Answers, Messages, Clear }
 enum Outgoing {
     /// `reply`: a pergunta que estava na tela no clique; trocada no meio, o servidor recusa.
     Answer { text: String, reply: String },
-    Approve(String),
+    /// `edit`: o corpo do `/edit` quando o dono mudou o texto; ele troca o cartão antes de aprovar.
+    Approve { card: String, edit: Option<Value> },
     Resolve,
 }
 
@@ -142,10 +144,26 @@ fn waiting(id: String, text: String) -> Div {
         .child(chrome::Spinner::new(SharedString::from(id), IconName::LoaderCircle, px(13.), theme::accent())).child(text)
 }
 
+/// Quantas pessoas diferentes ficaram de entregar: a mesma com duas entregas conta uma vez.
+fn owed_people(group: &[&Pending]) -> usize {
+    group.iter().map(|p| p.who.as_deref().unwrap_or(&p.id).trim().to_lowercase()).collect::<HashSet<_>>().len()
+}
+
+/// O corpo do `/edit` da cobrança com o texto `text`; `None` quando ele é o que já está no cartão.
+fn charge_edit(arguments: &Value, text: &str) -> Option<Value> {
+    if arguments[editable_field(arguments)?].as_str()?.trim() == text { return None; }
+    let mut body = json!({ "text": text });
+    if let Some(title) = arguments.get("titulo").and_then(Value::as_str) { body["title"] = json!(title); }
+    Some(body)
+}
+
 async fn deliver(api: &Api, pending: &str, what: &Outgoing) -> Result<Value, Failure> {
+    if let Outgoing::Approve { card, edit: Some(body) } = what {
+        api.server_send(reqwest::Method::POST, &["assistant", "cards", card, "edit"], Some(body.clone()), TIMEOUT).await?;
+    }
     let (path, body) = match what {
         Outgoing::Answer { text, reply } => (["assistant", "pendings", pending, "answer"], Some(json!({ "text": text, "reply": reply }))),
-        Outgoing::Approve(card) => (["assistant", "cards", card.as_str(), "approve"], None),
+        Outgoing::Approve { card, .. } => (["assistant", "cards", card.as_str(), "approve"], None),
         Outgoing::Resolve => (["assistant", "pendings", pending, "resolve"], None),
     };
     api.server_send(reqwest::Method::POST, &path, body, SEND_TIMEOUT).await
@@ -304,7 +322,7 @@ impl Hangar {
             if this.assistant.owner.as_deref() != Some(owner.as_str()) { return; }
             for (pending, what, result) in result.unwrap_or_default() {
                 match (what, result) {
-                    (Outgoing::Approve(_), Ok(value)) => {
+                    (Outgoing::Approve { .. }, Ok(value)) => {
                         let card = serde_json::from_value::<Card>(value).ok();
                         match card.as_ref().filter(|c| matches!(c.state, CardState::Failed | CardState::Uncertain)).map(state_text) {
                             Some(text) => this.inbox_failed(&pending, text.unwrap_or_else(|| tr("assistant_err_uncertain")), cx),
@@ -374,6 +392,36 @@ impl Hangar {
             return cx.notify();
         }
         self.queue_inbox(BatchKind::Answers, vec![(pending, Outgoing::Answer { text, reply })], cx);
+    }
+
+    /// Cobrar: abre ou fecha a linha, com a mensagem pronta no campo. O texto mudado fica guardado ao fechar.
+    fn toggle_charge(&mut self, pending: &str, window: &mut Window, cx: &mut Context<Self>) {
+        cx.notify();
+        if self.assistant.inbox.expanded.remove(pending) { return; }
+        self.assistant.inbox.expanded.insert(pending.to_owned());
+        if self.charge_input(pending).is_some() { return; }
+        let card = self.assistant.inbox.items.ok().and_then(|list| list.iter().find(|p| p.id == pending)).and_then(|p| self.inbox_card(p.reply_card.as_deref()));
+        let Some(CardBody::Action { arguments, .. }) = card.map(|card| &card.body) else { return };
+        let Some(text) = editable_field(arguments).and_then(|key| arguments[key].as_str()).map(str::to_owned) else { return };
+        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 8));
+        input.update(cx, |input, cx| input.set_value(text, window, cx));
+        // Mudar o texto liga e desliga o Enviar.
+        cx.observe(&input, |_, _, cx| cx.notify()).detach();
+        self.assistant.inbox.drafts.insert(pending.to_owned(), input);
+    }
+
+    /// O campo da cobrança: o Desfazer o devolve por `writing`.
+    fn charge_input(&self, pending: &str) -> Option<Entity<TextareaState>> {
+        let inbox = &self.assistant.inbox;
+        inbox.writing.as_ref().filter(|(id, _)| id == pending).map(|(_, input)| input).or_else(|| inbox.drafts.get(pending)).cloned()
+    }
+
+    fn send_charge(&mut self, pending: String, card: String, cx: &mut Context<Self>) {
+        let Some(CardBody::Action { arguments, .. }) = self.inbox_card(Some(&card)).map(|card| &card.body) else { return };
+        let text = self.charge_input(&pending).map(|input| input.read(cx).value().trim().to_owned());
+        if text.as_ref().is_some_and(String::is_empty) { return; }
+        let edit = text.and_then(|text| charge_edit(arguments, &text));
+        self.queue_inbox(BatchKind::Messages, vec![(pending, Outgoing::Approve { card, edit })], cx);
     }
 
     // ------------------------------------------------------------------------------------------------- PRs
@@ -549,9 +597,10 @@ impl Hangar {
                 Some((p.id.clone(), Outgoing::Answer { text: ask.answers.first()?.clone(), reply: ask.reply.clone() }))
             }).collect()),
             Slot::Replies => (BatchKind::Messages, "send", free.filter(|p| p.reply_card.as_deref() != editing)
-                .filter_map(|p| Some((p.id.clone(), Outgoing::Approve(p.reply_card.clone()?)))).collect()),
+                .filter_map(|p| Some((p.id.clone(), Outgoing::Approve { card: p.reply_card.clone()?, edit: None }))).collect()),
             Slot::Stale => (BatchKind::Clear, "clear", free.map(|p| (p.id.clone(), Outgoing::Resolve)).collect()),
-            Slot::Prs | Slot::Singles => return None,
+            // Cada cobrança se lê antes de sair.
+            Slot::Owed | Slot::Prs | Slot::Singles => return None,
         };
         (!rows.is_empty()).then_some((kind, label, rows))
     }
@@ -561,11 +610,16 @@ impl Hangar {
         let (name, icon, color) = match slot {
             Slot::Asks => ("asks", IconName::MessageCircleQuestionMark, theme::warning()),
             Slot::Replies => ("replies", IconName::MessageSquare, theme::info()),
+            Slot::Owed => ("owed", IconName::Hourglass, theme::warning()),
             Slot::Prs => ("prs", IconName::GitPullRequest, theme::accent()),
             Slot::Stale | Slot::Singles => ("stale", IconName::Check, theme::success()),
         };
-        let title = counted(name, group.len());
-        let hint = if slot == Slot::Prs { self.inbox_prs_hint(group) } else { tr_shared(&format!("assistant_inbox_{name}_hint"), &[]) };
+        let title = counted(name, if slot == Slot::Owed { owed_people(group) } else { group.len() });
+        let hint = match slot {
+            Slot::Prs => self.inbox_prs_hint(group),
+            Slot::Owed if group.iter().any(|p| self.inbox_card(p.reply_card.as_deref()).is_none()) => tr_shared("assistant_inbox_owed_late", &[]),
+            _ => tr_shared(&format!("assistant_inbox_{name}_hint"), &[]),
+        };
         let toggle = || cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
             if !this.assistant.inbox.toggled.remove(&slot) { this.assistant.inbox.toggled.insert(slot); }
             cx.notify();
@@ -611,7 +665,7 @@ impl Hangar {
         let who = pending.who.as_deref().and_then(some);
         let title = match (slot, &pending.ask) {
             (Slot::Asks, Some(ask)) => session_place(&ask.session, None).1.to_owned(),
-            (Slot::Replies, _) => who.clone().unwrap_or_else(|| pending.title.clone()),
+            (Slot::Replies | Slot::Owed, _) => who.clone().unwrap_or_else(|| pending.title.clone()),
             _ => pending.title.clone(),
         };
         let line = match slot {
@@ -623,7 +677,7 @@ impl Hangar {
                 Some(Ok(state)) if state.ready => some(&pending.why),
                 Some(Ok(state)) => Some(state.why.clone()),
             },
-            Slot::Replies if who.is_some() => some(&pending.title),
+            Slot::Replies | Slot::Owed if who.is_some() => some(&pending.title),
             _ => question.or_else(|| some(&pending.why)),
         };
         // A resposta que não cabe no botão aparece inteira.
@@ -631,12 +685,21 @@ impl Hangar {
         let cut = answers.iter().filter(|a| answer_cut(a)).map(|a| div().mt(px(3.)).text_size(px(12.)).text_color(theme::body_text()).whitespace_normal().child(format!("“{}”", a.trim())));
         let text = div().flex_1().min_w_0().flex().flex_col()
             .child(div().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).whitespace_normal().child(title.clone()))
-            .children(line.map(|line| div().text_size(px(12.5)).text_color(theme::body_text()).whitespace_normal().child(line)))
+            .children(line.map(|line| {
+                let late = (slot == Slot::Owed).then(|| owed_when(pending, chrono::Local::now().date_naive())).flatten();
+                let text = div().text_size(px(12.5)).text_color(theme::body_text());
+                match late {
+                    Some(late) => text.flex().flex_wrap().gap_x(px(4.)).child(div().min_w_0().whitespace_normal().child(format!("{line} ·")))
+                        .child(div().font_weight(FontWeight::MEDIUM).text_color(theme::warning_text()).child(late)),
+                    None => text.whitespace_normal().child(line),
+                }
+            }))
             .children(cut);
         let toggle_id = pending.id.clone();
         let press = Press::new(id("row")).flex_1().min_w_0().flex().text_left().rounded(px(6.)).cursor_pointer().hover(|s| s.bg(theme::hover())).focus_visible(|s| s.bg(theme::hover()))
             .accessibility_label(title).aria_expanded(expanded).child(text)
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if slot == Slot::Owed { return this.toggle_charge(&toggle_id, window, cx); }
                 if !this.assistant.inbox.expanded.remove(&toggle_id) { this.assistant.inbox.expanded.insert(toggle_id.clone()); }
                 cx.notify();
             }));
@@ -672,11 +735,18 @@ impl Hangar {
         }
         match slot {
             Slot::Stale => Vec::new(),
+            Slot::Owed => {
+                let target = pending.id.clone();
+                let charge = self.inbox_card(pending.reply_card.as_deref()).is_some().then(|| Button::new(id("charge")).small().outline()
+                    .label(tr_shared("assistant_owed_charge", &[])).selected(self.assistant.inbox.expanded.contains(&pending.id))
+                    .on_click(cx.listener(move |this, _, window, cx| this.toggle_charge(&target, window, cx))).into_any_element());
+                charge.into_iter().chain([queue("arrived", tr_shared("assistant_owed_arrived", &[]), BatchKind::Clear, Outgoing::Resolve, cx)]).collect()
+            }
             Slot::Replies => {
                 let Some(card) = pending.reply_card.clone() else { return Vec::new() };
                 // Em edição, quem manda é o Salvar: o texto do cartão ainda é o anterior.
                 if self.assistant.reply_edit.as_ref().is_some_and(|(editing, _)| *editing == card) { return Vec::new(); }
-                vec![queue("send", tr_shared("assistant_inbox_send_one", &[]), BatchKind::Messages, Outgoing::Approve(card), cx)]
+                vec![queue("send", tr_shared("assistant_inbox_send_one", &[]), BatchKind::Messages, Outgoing::Approve { card, edit: None }, cx)]
             }
             Slot::Prs => {
                 if self.assistant.inbox.merged.contains(&pending.id) {
@@ -724,6 +794,7 @@ impl Hangar {
         let held = self.assistant.inbox.held(&pending.id).is_some();
         let quote = pending.quote.as_deref().filter(|q| !q.trim().is_empty()).map(|quote| div().pl(px(10.)).py(px(1.)).border_l_2().border_color(theme::border_strong())
             .text_size(px(12.5)).text_color(theme::body_text()).whitespace_normal().child(quote.to_owned()));
+        if slot == Slot::Owed { return self.render_charge(pending, quote, held, cx); }
         let draft = self.inbox_card(pending.reply_card.as_deref());
         let reply = draft.map(|card| self.render_pending_reply(card, false, cx));
         // No grupo das mensagens o Enviar já está na linha; em edição, quem manda é o Salvar.
@@ -750,7 +821,7 @@ impl Hangar {
         if let Some(card) = send {
             let target = pending.id.clone();
             actions = actions.child(ghost("send-draft", tr_shared("assistant_inbox_send_one", &[])).disabled(held || self.assistant.busy.contains(&card)).on_click(cx.listener(move |this, _, _, cx|
-                this.queue_inbox(BatchKind::Messages, vec![(target.clone(), Outgoing::Approve(card.clone()))], cx))));
+                this.queue_inbox(BatchKind::Messages, vec![(target.clone(), Outgoing::Approve { card: card.clone(), edit: None })], cx))));
         }
         let (snooze, done) = (pending.id.clone(), pending.id.clone());
         let busy = self.assistant.busy.contains(&error_key(&pending.id));
@@ -765,6 +836,36 @@ impl Hangar {
                 .child(Button::new(id("other-cancel")).small().ghost().label(tr("cancel")).on_click(cx.listener(|this, _, _, cx| { this.assistant.inbox.writing = None; cx.notify(); })))
                 .child(Button::new(id("other-send")).small().primary().label(tr_shared("assistant_inbox_other_send", &[])).on_click(cx.listener(|this, _, _, cx| this.send_written_answer(cx))))));
         div().pt(px(9.)).flex().flex_col().gap(px(8.)).children(quote).children(reply).children(task).children(writing).child(actions)
+    }
+
+    /// O detalhe da entrega: o que a pessoa prometeu, a cobrança no campo (muda ali mesmo), Enviar e Lembrar amanhã.
+    fn render_charge(&self, pending: &Pending, quote: Option<Div>, held: bool, cx: &mut Context<Self>) -> Div {
+        let id = |what: &str| SharedString::from(format!("assistant-inbox-{what}-{}", pending.id));
+        let card = self.inbox_card(pending.reply_card.as_deref());
+        let input = self.charge_input(&pending.id).filter(|_| card.is_some());
+        let blank = input.as_ref().is_some_and(|input| input.read(cx).value().trim().is_empty());
+        let label = pending.who.as_deref().map(|who| {
+            let integrations = self.assistant_owner().and_then(|o| o.status.ready()).map(|s| s.integrations.as_slice()).unwrap_or_default();
+            tr_shared("assistant_owed_to", &[("who", who), ("source", source_name(&pending.source, integrations))])
+        }).unwrap_or_else(|| tr("assistant_pending_reply_title"));
+        let message = card.and_then(|card| {
+            let CardBody::Action { preview, .. } = &card.body else { return None };
+            let field = div().p(px(8.)).rounded(px(8.)).text_size(px(13.)).text_color(theme::text());
+            let field = match &input {
+                Some(input) => field.bg(theme::elevated()).border_1().border_color(theme::border_strong()).child(Textarea::new(input).appearance(false).disabled(held).aria_label(label.clone())),
+                None => field.bg(theme::hover()).whitespace_normal().child(preview.clone()),
+            };
+            Some(div().flex().flex_col().gap(px(5.)).child(div().text_size(px(11.5)).font_weight(FontWeight::MEDIUM).text_color(theme::faint()).child(label)).child(field))
+        });
+        let send = card.map(|card| {
+            let (target, card) = (pending.id.clone(), card.id.clone());
+            Button::new(id("charge-send")).small().primary().label(tr_shared("assistant_inbox_send_one", &[])).disabled(held || blank)
+                .on_click(cx.listener(move |this, _, _, cx| this.send_charge(target.clone(), card.clone(), cx)))
+        });
+        let snooze = pending.id.clone();
+        let remind = Button::new(id("remind")).small().ghost().label(tr("assistant_pending_remind")).disabled(held).loading(self.assistant.busy.contains(&error_key(&pending.id)))
+            .on_click(cx.listener(move |this, _, _, cx| this.assistant_pending_action(snooze.clone(), "snooze", Some(json!({ "until": "tomorrow" })), cx)));
+        div().pt(px(9.)).flex().flex_col().gap(px(8.)).children(quote).children(message).child(div().flex().flex_wrap().items_center().gap(px(6.)).children(send).child(remind))
     }
 }
 
@@ -786,7 +887,7 @@ impl Inbox {
 
 #[cfg(test)]
 mod tests {
-    use super::{Inbox, Pending, Slot, Value, answer_cut, slot};
+    use super::{Inbox, Pending, Slot, Value, answer_cut, charge_edit, owed_people, slot};
     use serde_json::json;
 
     fn pending(fields: Value) -> Pending {
@@ -809,6 +910,8 @@ mod tests {
         assert_eq!(of(json!({"link": pr, "ask": ask(&["Pode mesclar"])}), false, false), Slot::Prs, "merge não sai por resposta em lote");
         assert_eq!(of(json!({"link": pr, "stale": "Já foi mesclado"}), false, false), Slot::Stale);
         assert_eq!(of(json!({}), true, false), Slot::Replies);
+        assert_eq!(of(json!({"owed": {"due": "2026-12-16"}}), true, true), Slot::Owed, "a entrega se cobra uma por uma");
+        assert_eq!(of(json!({"owed": {}, "stale": "Já chegou"}), true, false), Slot::Stale);
         assert_eq!(of(json!({"kind": "promised"}), true, true), Slot::Singles);
         assert_eq!(of(json!({}), false, false), Slot::Singles, "rascunho já usado não é mensagem pronta");
     }
@@ -820,6 +923,21 @@ mod tests {
         assert!(inbox.confirming(&pending(json!({"link": shown}))));
         assert!(!inbox.confirming(&pending(json!({"link": other}))), "a pendência passou a apontar outro PR");
         assert!(!inbox.confirming(&pending(json!({"id": "b", "link": shown}))));
+    }
+
+    #[test]
+    fn assistant_inbox_charge_edits_the_card_only_when_the_text_changed() {
+        let arguments = json!({"channel": "D1", "text": "Conseguiu a planilha? "});
+        assert_eq!(charge_edit(&arguments, "Conseguiu a planilha?"), None);
+        assert_eq!(charge_edit(&arguments, "E a planilha?"), Some(json!({"text": "E a planilha?"})));
+        assert_eq!(charge_edit(&json!({"body": "a", "titulo": "Planilha"}), "b"), Some(json!({"text": "b", "title": "Planilha"})));
+        assert_eq!(charge_edit(&json!({"channel": "D1"}), "b"), None, "sem campo de texto não há o que mudar");
+    }
+
+    #[test]
+    fn assistant_inbox_counts_who_owes_and_not_the_deliveries() {
+        let list = [pending(json!({"who": "Marina"})), pending(json!({"id": "b", "who": "marina "})), pending(json!({"id": "c", "who": "Rafael"}))];
+        assert_eq!(owed_people(&list.iter().collect::<Vec<_>>()), 2);
     }
 
     #[test]

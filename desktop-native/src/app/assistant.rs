@@ -105,6 +105,7 @@ struct SettingsCapabilities {
     effort: bool,
     quota_ceiling: bool,
     watched_channels: bool,
+    watch_owed: bool,
 }
 
 impl SettingsCapabilities {
@@ -117,6 +118,7 @@ impl SettingsCapabilities {
             effort: settings.contains_key("effort"),
             quota_ceiling: settings.contains_key("quota_ceiling_pct"),
             watched_channels: settings.contains_key("watched_channels"),
+            watch_owed: settings.contains_key("watch_owed"),
         }
     }
 }
@@ -178,6 +180,10 @@ impl Machine {
 
     fn supports_watched_channels(&self) -> bool {
         self.api_level.map_or(self.capabilities.watched_channels, |level| level >= hangar_api::assistant::WATCHED_API)
+    }
+
+    fn supports_owed(&self) -> bool {
+        self.api_level.map_or(self.capabilities.watch_owed, |level| level >= hangar_api::assistant::OWED_API)
     }
 
     /// Piso mínimo de API comprovado pelos campos presentes no JSON de `GET /api/assistant` quando

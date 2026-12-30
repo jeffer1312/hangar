@@ -120,6 +120,8 @@ export interface AssistantPending {
   created_at: string; updated_at: string;
   /** Servidor anterior a `ASSISTANT_PENDING_INBOX_API` não manda os dois. `stale`: por que ela parece não precisar mais do dono. */
   ask?: AssistantPendingAsk; stale?: string;
+  /** O que `who` ficou de entregar ao dono (`ASSISTANT_OWED_API`), com `kind` `waiting`. `due`: o dia combinado (AAAA-MM-DD), se houve. */
+  owed?: { due?: string };
 }
 export type AssistantFilteredReason = 'bot' | 'fyi' | 'dismissed' | 'other';
 export interface AssistantFiltered { title: string; reason: AssistantFilteredReason }
@@ -178,7 +180,7 @@ export interface AssistantSettings {
   /** Integrações conectadas que o Assistente não usa; servidor antigo não manda. */
   excluded_integrations?: string[];
   /** O que ele acompanha e depois de quantas horas sem resposta vira pendência; servidor antigo não manda. */
-  watch_waiting?: boolean; watch_promised?: boolean; watch_hangar?: boolean; pending_after_hours?: number;
+  watch_waiting?: boolean; watch_promised?: boolean; watch_hangar?: boolean; watch_owed?: boolean; pending_after_hours?: number;
   /** Canais, pessoas ou e-mails que ele não lê, como o dono escreveu (até `IGNORED_MAX`, cada um até `IGNORED_ITEM_MAX`). */
   ignored?: string[];
   /** Canais do Slack que ele lê por inteiro (até `WATCHED_MAX`); servidor antigo não manda. */
