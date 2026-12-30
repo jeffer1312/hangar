@@ -276,6 +276,7 @@ impl RuntimeEngine {
     fn codex_known_threads(&self) -> std::collections::HashSet<String> {
         match &self.core { Core::Codex(core)=>core.known_threads(), _=>std::collections::HashSet::new() }
     }
+    fn codex_turn_running(&self) -> bool { matches!(&self.core,Core::Codex(core) if core.turn_running()) }
     fn deliverable(&self) -> bool { match &self.core { Core::Claude(core)=>core.deliverable(),Core::Codex(core)=>core.deliverable(),Core::Antigravity(core)=>core.deliverable(),Core::OpenCode(core)=>core.deliverable() } }
     /// Caminho do transcript sem clonar `engine.view()` (e o catálogo de comandos) no caminho quente do Claude.
     fn transcript_of(&self, target: &RuntimeTarget) -> std::path::PathBuf {
@@ -3019,7 +3020,7 @@ fn start_respawn(respawn:&mut Respawn,engine:&RuntimeEngine,target:&RuntimeTarge
     };
     let codex_pool = engine.codex_pool.clone();
     let known_threads = engine.codex_known_threads();
-    let in_turn = engine.view()["in_progress"] == true;
+    let in_turn = engine.codex_turn_running();
     respawn.swallowed = false;
     respawn.task = Some(tokio::spawn(relaunch(policy.clone(),codex_pool,target.clone(),launch.sidecar_dir.clone(),kill,patch,saved,known_threads,in_turn)));
     Ok(())

@@ -644,8 +644,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   de processo com turno em curso falha: o Codex confirma o `thread/unsubscribe`, mas só solta a thread no fim
   do turno, e o `thread/resume` no outro sai com "thread … already has an active writer". Por isso o
   `acquire_codex_pool` procura antes o `surviving_key` (pool gravado, da mesma conta, vivo) na abertura e no
-  Reiniciar com turno em curso. Ambiente e `-c` novos valem na sessão nova e no Reiniciar ou na troca de modo
-  com a sessão ociosa, que chamam `release_stale` (`thread/unsubscribe` no pool antigo) antes de abrir no novo. O slot
+  Reiniciar com turno em curso, da conversa ou de subagente. Ambiente e `-c` novos valem na sessão nova e no
+  Reiniciar com a sessão ociosa, que chama `release_stale` (`thread/unsubscribe` no pool antigo) antes de abrir no novo. O slot
   adotado só para soltar threads expira no prazo ocioso quando fica sem sessão e sem thread por religar, ou
   ao fim da janela de religação (30 s); o pool antigo que recusa soltar é encerrado só se nenhuma outra
   sessão o usa nem tem arquivo de sessão apontando para ele, senão o erro aparece. Ver
@@ -5048,8 +5048,8 @@ do `turn/start` até o pedido chegar ao modelo:
 
 - **O pedido ao modelo saiu do mesmo tamanho** (42 KB) nos dois casos.
 - **O que se perde**: o Codex deixa de oferecer plugin que a conta não tem. Os instalados continuam.
-- **Atualização**: a `-c` entra na chave do app-server compartilhado, então a primeira subida com ela troca o processo das
-  sessões abertas, como já acontece quando a versão do Codex muda.
+- **Atualização**: a `-c` entra na chave do app-server compartilhado, então vale na sessão nova; a aberta segue no processo
+  que sobreviveu até o Reiniciar ([motivo](#ambiente-da-área-de-trabalho-e-o-pool-do-codex-30122026)).
 - **Quem quer a sugestão** tem a tabela `[tool_suggest]` ou escreve `tool_suggest = true` em `[features]` no `config.toml` da conta.
 
 ## Sobras da cópia entre contas Codex (28/12/2026)

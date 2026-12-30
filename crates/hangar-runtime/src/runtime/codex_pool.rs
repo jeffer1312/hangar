@@ -664,9 +664,8 @@ impl CodexSharedPool {
         self.unsubscribe_threads(&pool_key, known_threads).await
     }
 
-    /// Chave do pool gravado no sidecar quando ele é outro, da mesma conta, e segue vivo. Voltar a ele, em vez de
-    /// passar ao da chave atual, é o que preserva o turno: com turno em curso o Codex confirma o
-    /// `thread/unsubscribe`, mas só solta a thread no fim dele, e o `thread/resume` no processo novo é recusado.
+    /// Chave do pool gravado no sidecar quando ele é outro, da mesma conta, e segue vivo. Com turno em curso o
+    /// Codex confirma o `thread/unsubscribe`, mas só solta a thread no fim dele: passar a outro processo falharia.
     pub async fn surviving_key(&self, recorded_cano: &Value, current: &PoolKey, sidecar_dir: &Path) -> Option<PoolKey> {
         let old = shared_pool_key(recorded_cano).filter(|old| *old != current.cano_key())?.to_owned();
         let pid = recorded_cano["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok()).filter(|pid| *pid != 0)?;

@@ -1762,7 +1762,7 @@ for line in sys.stdin:
     }
 
     /// A área de trabalho que reinicia muda o ambiente da subida seguinte: a sessão volta ao app-server que ficou
-    /// vivo, sem soltar a thread, e só o Reiniciar da pessoa passa para um com o ambiente novo.
+    /// vivo, sem soltar a thread, e só o Reiniciar com ela ociosa passa para um com o ambiente novo.
     #[tokio::test]
     async fn a_changed_environment_reattaches_to_the_surviving_app_server() {
         let dir = tempfile::tempdir().unwrap();
@@ -1787,9 +1787,20 @@ for line in sys.stdin:
         assert!(!calls(dir.path()).iter().any(|call|call["method"] == "thread/unsubscribe"),"a thread não é solta");
 
         let handle = after.handle(&key,1).await.unwrap();
-        let reply = handle.command(control("restart-1",OperationKind::Restart,json!({}))).await.unwrap();
-        assert!(reply.disposition == Disposition::Accepted,"{:?}",reply.payload);
-        assert_eq!(starts(dir.path()).len(),2,"o Reiniciar com a sessão ociosa leva ao ambiente novo");
+        handle.command(control("in-1",OperationKind::Input,json!({"text":"oi"}))).await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(20),async {
+            while handle.snapshot().await.unwrap()["view"]["in_progress"] != true { tokio::task::yield_now().await; }
+        }).await.expect("turno aberto");
+        let busy = handle.command(control("restart-1",OperationKind::Restart,json!({}))).await.unwrap();
+        assert!(busy.disposition == Disposition::Accepted,"{:?}",busy.payload);
+        until_ready(&after,&key).await;
+        until_idle(&handle).await;
+        assert_eq!(sidecar(dir.path())["cano"]["pid"],cano["pid"],"com turno em curso, o Reiniciar fica no mesmo processo");
+        assert_eq!(starts(dir.path()).len(),1);
+
+        let idle = handle.command(control("restart-2",OperationKind::Restart,json!({}))).await.unwrap();
+        assert!(idle.disposition == Disposition::Accepted,"{:?}",idle.payload);
+        until("subiu no ambiente novo",||starts(dir.path()).len() == 2).await;
         assert_ne!(sidecar(dir.path())["cano"]["shared_pool"],cano["shared_pool"]);
         cleanup(&after,&key,dir.path()).await;
     }
