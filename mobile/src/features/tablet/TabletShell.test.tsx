@@ -112,6 +112,7 @@ vi.mock('./ContextPanel', () => ({ ContextPanel: ({ name, focused, onPick }: { n
 } }));
 import { TabletShell } from './TabletShell';
 import { usePanelTabRequest } from './panelTab';
+import { setChatPreopener } from '../../net/chatOpen';
 import Index from '../../../app/index';
 import ChatScreen from '../../../app/s/[server]/[name]/index';
 import Layout from '../../../app/_layout';
@@ -232,6 +233,13 @@ it('troca a sessão sem empilhar e abre criação, busca, configuração e Iníc
   click(m.lista_buscar()); expect(h.router.push).toHaveBeenCalledWith('/search');
   click(m.config_modal_titulo()); expect(h.router.push).toHaveBeenCalledWith('/config');
   click(m.chat_ir_inicio()); expect(h.router.dismissTo).toHaveBeenCalledWith('/');
+});
+
+it('o toque na barra começa a carga da conversa', () => {
+  const preopen = vi.fn();
+  setChatPreopener(preopen);
+  render(); click('pick-b');
+  expect(preopen).toHaveBeenCalledExactlyOnceWith('srv', 'b');
 });
 
 it.each(['/s/srv/a', '/s/srv/a/files'])('o membro do painel usa a navegação da barra a partir de %s', pathname => {

@@ -64,6 +64,7 @@ import { useIdentities } from '../pair/identities';
 import { NightStrip } from '../night/NightStrip';
 import { DemoStrip, HelpRow } from '../demo/DemoStrip';
 import { hasDemo } from '../../net/demo';
+import { preopenChat } from '../../net/chatOpen';
 import { KeyringNotice } from './KeyringNotice';
 import { LoginExpiringNotice } from './LoginExpiringNotice';
 import { VaultRequests } from '../vault/VaultRequests';
@@ -191,6 +192,7 @@ export function SessionList({ onClose }: Props) {
 
   const abrir = useCallback((s: AggSession) => {
     onClose();
+    preopenChat(s.serverId, s.name);
     router.push(`/s/${s.serverId}/${s.name}` as never);
   }, [router, onClose]);
   const abrirGit = useCallback((s: AggSession) => {

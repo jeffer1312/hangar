@@ -3,6 +3,9 @@ import Constants from 'expo-constants';
 import { Dimensions } from 'react-native';
 import { useServers } from '../stores/servers';
 import { prefs } from '../stores/prefs';
+import { configureChatTails, preopenChat } from '../stores/chat';
+import * as chatTails from '../stores/chatTails';
+import { setChatPreopener } from './chatOpen';
 import { configureBootSnapshotStorage, connectAccountChanged, setConnectAccount, setHideChildrenChoice, setMachineOnline, setPairNotice } from '../stores/sessions';
 import { useConnect } from '../features/connect/connectStore';
 import { receiveHideChildren } from '../features/sessions/hideChildren';
@@ -33,6 +36,11 @@ export function configureCore() {
     removeItem: (key) => { prefs.remove(key); },
   });
   configureBootSnapshotStorage(prefs);
+  configureChatTails(chatTails);
+  setChatPreopener(preopenChat);
+  // O cofre pode já ter sido lido antes daqui.
+  chatTails.keepTailsOf(useServers.getState());
+  useServers.subscribe(chatTails.keepTailsOf);
   // O app usa o runtime do paraglide do core: configureLocale vale para as mensagens dos dois.
   // Escolha manual em Configurações vence o idioma do aparelho; `system` volta a segui-lo.
   const locale = () => resolveLocale(useAparencia.getState().idioma);
@@ -74,6 +82,10 @@ export function configureCore() {
   // Sair ou trocar de conta fecha na hora o stream de avisos da anterior, com o token dela.
   useConnect.subscribe((state, previous) => {
     if (state.account?.token !== previous.account?.token || state.account?.serviceUrl !== previous.account?.serviceUrl) connectAccountChanged();
+    // As máquinas continuam na lista depois da saída: as conversas guardadas não sairiam com elas.
+    if (previous.account && previous.account.name !== state.account?.name) {
+      try { chatTails.clearTails(); } catch { /* já está no diário, e a saída não volta atrás por isto */ }
+    }
   });
   configureLocale({ getLocale: locale });
   installHttpFetch();
