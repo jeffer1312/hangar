@@ -352,7 +352,7 @@ function FootButton({ look, label, onPress }: { look: Look; label: string; onPre
   const c = useSettingsColors();
   const ramp = useAccentRamp();
   const still = useReducedMotion();
-  const color = look === 'accent' ? theme.ink.onAccent : look === 'busy' ? c.accentText : look === 'plain' ? theme.tokens.text.inverse : look === 'off' ? c.faint : c.muted;
+  const color = look === 'accent' ? theme.ink.onAction : look === 'busy' ? c.accentText : look === 'plain' ? theme.tokens.text.inverse : look === 'off' ? c.faint : c.muted;
   return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled: !onPress, busy: look === 'busy' }} disabled={!onPress} onPress={onPress}
     style={({ pressed }) => [styles.button, { backgroundColor: theme.tokens.fillSubtle, transform: [{ scale: pressed ? 0.97 : 1 }] }]}>
     <Reveal on={look === 'accent'} from={1} style={StyleSheet.absoluteFill}><LinearGradient colors={ramp} style={styles.flex} /></Reveal>
