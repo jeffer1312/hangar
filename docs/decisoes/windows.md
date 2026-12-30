@@ -174,7 +174,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   reiniciar o servidor fecha as sessões e pede confirmação. Quando o psmux lançar versão com a
   variável, o build próprio sai e fica o winget.
 - **`ln -sf` do Git Bash COPIA e devolve 0**; confira com `test -L` depois. Script sem extensão é
-  invisível para o PowerShell, e a falha é muda.
+  invisível para o PowerShell, e a falha é muda. Junção que já existe no destino ele não troca, e o `cp -r` entra por
+  ela: deixe a certa ou tire só o link antes, e ligue pasta com `mklink //J`
+  ([motivo](#skill-copiada-para-dentro-dela-mesma-29122026)).
 - **O navegador embutido precisa da sessão gráfica ATIVA**: com a janela ocluída o teclado entrega
   e o mouse não. View escondido precisa de `setDeviceMetricsOverride` para ter viewport e print.
 - **Recado repetido no Windows não é o par insistindo** — é o oráculo de entrega: o argv entre
@@ -1500,3 +1502,23 @@ A 9 também muda como as falhas chegam. No Linux, a subpasta que não dá para v
 `Ok` no `watch`: a busca ignora só o link em laço (a pasta real já é vigiada) e trata as outras como queda do
 observador, para voltar a disparar passada. No Windows, a pasta que sumiu vem como `Io(NotFound)`, e as etiquetas
 a pulam; a que existe e não abre continua levando à assinatura por tique.
+
+## Skill copiada para dentro dela mesma (29/12/2026)
+
+Numa instalação nova do Windows (0.1.0.17860), a última tela mostrou "As sessões ainda não conversam entre si", com
+`cp: cannot copy a directory, '…/.hangar/current/skills/hangar-novidade', into itself,
+'…/.claude/skills/hangar-novidade/hangar-novidade'`.
+
+- **Quem criou a junção foi o servidor.** Ele sobe antes do `install-hangar-send.sh` e o `sync_claude_skills` liga cada skill por
+  `mklink /J`. O script via um link (`test -L` é verdadeiro na junção), o `ln -sfn` falhava em trocá-lo e o recuo para `cp -r`
+  escrevia dentro do destino da junção, que é a própria origem.
+- **Parava na primeira skill da lista.** Com `set -e`, as outras skills, os agentes e o bloco Sessões-irmãs não eram instalados, e
+  "Tentar de novo" repetia o erro, porque a junção continuava lá.
+- **A junção certa fica; a de outro lugar sai por `rmdir`**, que não toca no destino. A que aponta para `versions/<v>` conta como de
+  outro lugar mesmo sendo a versão em uso: a poda a quebraria.
+- **Quem liga a skill no Windows é o `mklink //J`, não o `ln`.** O `ln` copiava devolvendo 0, sem a marca `.hangar-managed`, e o
+  servidor tomava a cópia por skill da pessoa: ela nunca mais era atualizada.
+- **Link que não sai vira pendência** (linha `erro:` e saída 3), nunca cópia por cima dele.
+- **Sem passo de atualização:** quem já instalou com o erro usa "Tentar de novo" depois de atualizar. Nas outras máquinas nada muda.
+- **Prova:** `shell_install_hangar_send_keeps_the_junctions_the_server_made`, só no Windows. A causa foi lida no código e na mensagem;
+  a máquina do relato não foi acessada.
