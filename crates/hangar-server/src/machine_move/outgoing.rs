@@ -71,9 +71,10 @@ impl Target for PeerTarget {
 
     fn upload<'a>(&'a self, machine: &'a str, id: &'a str, package: &'a Package) -> BoxFuture<'a, Result<(), Remote>> {
         Box::pin(async move {
-            if let Some(part_bytes) = package.part_bytes { return self.upload_parts(machine, id, package, part_bytes).await; }
+            let (peers, _tunnel) = super::ssh::sender(&self.0, machine).await;
+            if let Some(part_bytes) = package.part_bytes { return self.upload_parts(&peers, machine, id, package, part_bytes).await; }
             let headers = [(super::incoming::SHA_HEADER, package.sha256.clone())];
-            self.0.peers.upload(machine, &incoming(id, "package"), &package.tar, &headers).await.map(drop).map_err(|error| remote(machine, error))
+            peers.upload(machine, &incoming(id, "package"), &package.tar, &headers).await.map(drop).map_err(|error| remote(machine, error))
         })
     }
 }
@@ -82,7 +83,7 @@ impl Target for PeerTarget {
 const PART_RETRIES: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(10), Duration::from_secs(30)];
 
 impl PeerTarget {
-    async fn upload_parts(&self, machine: &str, id: &str, package: &Package, part_bytes: u64) -> Result<(), Remote> {
+    async fn upload_parts(&self, peers: &crate::groups::peers::PeerClient, machine: &str, id: &str, package: &Package, part_bytes: u64) -> Result<(), Remote> {
         use tokio::io::AsyncReadExt;
         let unread = |error: std::io::Error| Remote::Unreachable(format!("o pacote não foi lido aqui: {error}"));
         let mut file = tokio::fs::File::open(&package.tar).await.map_err(unread)?;
@@ -92,12 +93,12 @@ impl PeerTarget {
             (&mut file).take(part_bytes).read_to_end(&mut chunk).await.map_err(unread)?;
             if chunk.is_empty() { break; }
             let path = format!("{}?sha256={}", incoming(id, &format!("package/{parts}")), hangar_core::ids::sha256_hex(&chunk));
-            self.send_again(machine, reqwest::Method::PUT, &path, &chunk, "application/octet-stream").await?;
+            send_again(peers, machine, reqwest::Method::PUT, &path, &chunk, "application/octet-stream").await?;
             parts += 1;
             self.show_sent(id, (u64::from(parts) * part_bytes).min(package.bytes));
         }
         let end = json!({"sha256": package.sha256, "bytes": package.bytes, "parts": parts}).to_string();
-        self.send_again(machine, reqwest::Method::POST, &incoming(id, "package"), end.as_bytes(), "application/json").await
+        send_again(peers, machine, reqwest::Method::POST, &incoming(id, "package"), end.as_bytes(), "application/json").await
     }
 
     /// O andamento do envio na linha da sessão.
@@ -109,17 +110,17 @@ impl PeerTarget {
         runtime.handoff_update(&rec.record.session, generation, view);
         self.0.list.invalidate();
     }
+}
 
-    /// B aceita repetição: a rede que cai no meio repete só este pedido.
-    async fn send_again(&self, machine: &str, method: reqwest::Method, path: &str, body: &[u8], kind: &'static str) -> Result<(), Remote> {
-        let mut waits = PART_RETRIES.iter();
-        loop {
-            let sent = self.0.peers.send_heavy(machine, method.clone(), path, Some((body.to_vec(), kind)), PART_ANSWER).await.map_err(|error| remote(machine, error));
-            match (sent, waits.next()) {
-                // 502 a 504 sem código vem do caminho até lá, não do Hangar de lá.
-                (Err(Remote::Unreachable(_) | Remote::Refused { status: 502..=504, code: None, .. }), Some(wait)) => tokio::time::sleep(*wait).await,
-                (sent, _) => return sent.map(drop),
-            }
+/// B aceita repetição: a rede que cai no meio repete só este pedido.
+async fn send_again(peers: &crate::groups::peers::PeerClient, machine: &str, method: reqwest::Method, path: &str, body: &[u8], kind: &'static str) -> Result<(), Remote> {
+    let mut waits = PART_RETRIES.iter();
+    loop {
+        let sent = peers.send_heavy(machine, method.clone(), path, Some((body.to_vec(), kind)), PART_ANSWER).await.map_err(|error| remote(machine, error));
+        match (sent, waits.next()) {
+            // 502 a 504 sem código vem do caminho até lá, não do Hangar de lá.
+            (Err(Remote::Unreachable(_) | Remote::Refused { status: 502..=504, code: None, .. }), Some(wait)) => tokio::time::sleep(*wait).await,
+            (sent, _) => return sent.map(drop),
         }
     }
 }

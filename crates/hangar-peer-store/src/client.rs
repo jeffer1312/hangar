@@ -11,6 +11,10 @@ use zeroize::Zeroizing;
 
 use hangar_transcript::py::py_str;
 
+mod tunnel;
+
+pub use tunnel::{SshLogin, Tunnel};
+
 /// Cada leitura do `call`: quem espera mais que isso por uma resposta recebe o erro do transporte, e o
 /// `call_unsent` diz se a conexão chegou a abrir.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(8);
@@ -232,6 +236,8 @@ pub struct PeerClient {
     child_return: Option<bool>,
     notice: bool,
     connections: Arc<Connections>,
+    /// `through`: a máquina e o endereço do túnel até ela.
+    tunnel: Option<(String, String)>,
 }
 
 /// Mudar a origem de um pedido preserva a rota aprendida e as conexões abertas.
@@ -255,6 +261,8 @@ struct Connections {
     /// `send_secret` (curto e longo): sem redirect.
     secret: OnceLock<reqwest::Client>,
     long: OnceLock<reqwest::Client>,
+    /// Por onde o envio pesado iria, por máquina.
+    ssh: Mutex<HashMap<String, tunnel::Slot>>,
 }
 
 /// Quem chama com prazo menor que o de conexão larga o pedido antes de o caminho seguinte ser tentado: a chamada de depois começa por ele.
@@ -270,7 +278,7 @@ impl Drop for Cut<'_> {
 impl PeerClient {
     pub fn new(book: PeerBook) -> Self {
         Self { diagnostics: None, book: Arc::new(book), connect_route: false, secret_timeouts: None,
-            message_source: None, child_return: None, notice: false, connections: Arc::default() }
+            message_source: None, child_return: None, notice: false, connections: Arc::default(), tunnel: None }
     }
 
     pub fn with_secret_timeouts(mut self, short: Duration, long: Duration) -> Self {
@@ -548,12 +556,19 @@ impl PeerClient {
         self.secret_over(http, server, &cfg, method, path, body, limit).await
     }
 
+    /// A entrada da máquina, com o túnel no lugar do endereço salvo.
+    async fn cfg_of(&self, server: &str) -> Result<PeerCfg, PeerError> {
+        let book = self.book.clone();
+        let key = server.to_owned();
+        let mut cfg = tokio::task::spawn_blocking(move || book.get(&key)).await.ok().flatten().ok_or(PeerError::Unknown)?;
+        if let Some((_, base)) = self.tunnel.as_ref().filter(|(to, _)| to == server) { cfg.base_url = base.clone(); }
+        Ok(cfg)
+    }
+
     /// Como `send_secret`, para o pacote pesado: o prazo total é pelo tamanho do que vai, ou de `limit` quando nada vai.
     pub async fn send_heavy(&self, server: &str, method: reqwest::Method, path: &str, body: Option<(Vec<u8>, &'static str)>, limit: usize)
         -> Result<(u16, Zeroizing<Vec<u8>>), PeerError> {
-        let book = self.book.clone();
-        let key = server.to_owned();
-        let cfg = tokio::task::spawn_blocking(move || book.get(&key)).await.ok().flatten().ok_or(PeerError::Unknown)?;
+        let cfg = self.cfg_of(server).await?;
         let bytes = body.as_ref().map_or(limit, |(body, _)| body.len()) as u64;
         let http = hangar_core::net::http_client().redirect(reqwest::redirect::Policy::none()).connect_timeout(CONNECT_TIMEOUT)
             .timeout(upload_timeout(bytes)).build().map_err(|e| transport(server, &e))?;
@@ -576,9 +591,7 @@ impl PeerClient {
     /// (rede local) vem antes do Connect, como no pedido com senha; o Connect só se o salvo não conectar.
     pub async fn upload(&self, server: &str, path: &str, file: &std::path::Path, headers: &[(&'static str, String)])
         -> Result<(u16, Option<Value>), PeerError> {
-        let book = self.book.clone();
-        let key = server.to_owned();
-        let cfg = tokio::task::spawn_blocking(move || book.get(&key)).await.ok().flatten().ok_or(PeerError::Unknown)?;
+        let cfg = self.cfg_of(server).await?;
         let bytes = tokio::fs::metadata(file).await.map_err(|e| transport(server, &e))?.len();
         let http = hangar_core::net::http_client().redirect(reqwest::redirect::Policy::none()).connect_timeout(CONNECT_TIMEOUT)
             .timeout(upload_timeout(bytes)).build().map_err(|e| transport(server, &e))?;

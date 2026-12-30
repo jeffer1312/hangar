@@ -4,5 +4,5 @@ pub use hangar_peer_store::client::{
     PeerCfg, PeerClient, PeerError, Route, TOO_LARGE,
 };
 pub(crate) use hangar_peer_store::client::{
-    chain, client, request, transport,
+    SshLogin, Tunnel, chain, client, request, transport,
 };

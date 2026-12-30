@@ -203,7 +203,7 @@ impl Preview {
     /// Por onde vai, na etiqueta do caminho.
     pub(super) fn route_name(&self) -> Option<String> {
         match self.route.as_deref()? {
-            route @ ("lan" | "saved" | "connect") => Some(tr_shared(&format!("machine_move_route_{route}"), &[])),
+            route @ ("lan" | "saved" | "ssh" | "connect") => Some(tr_shared(&format!("machine_move_route_{route}"), &[])),
             _ => None,
         }
     }
@@ -593,6 +593,7 @@ mod tests {
         assert_eq!((p.ignored.clone(), p.files_room), (None, None), "servidor de antes não oferece os arquivos nem o grupo");
         assert_eq!((p.whole_bytes(), p.summary_reason()), (300_941_312, None));
         assert!(p.route_name().is_some());
+        assert!(Preview { route: Some("ssh".into()), ..p.clone() }.route_name().is_some_and(|name| name.contains("SSH")));
         assert_eq!(p.left_line().as_deref(), Some("Não vão: node_modules (420,0 MB)"));
         let many = Preview { ignored_left: (0..300).map(|i| Left { path: format!("f{i}"), bytes: Some(1024), keep: None }).collect(), ..Preview::default() };
         assert_eq!(many.left_line().as_deref(), Some("Não vão: f0 (1,0 KB), f1 (1,0 KB), f2 (1,0 KB), f3 (1,0 KB) e mais 296 (296,0 KB)"));

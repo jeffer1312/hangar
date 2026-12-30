@@ -219,10 +219,12 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   mesma conta do pacote. A falha fica na linha até a pessoa escrever na sessão e avisa no celular.
   Arquivo ignorado só vai marcado pela pessoa, e o que pode ter senha começa desmarcado; arquivo novo desmarcado
   fica, e a pasta daqui não é apagada. As do grupo na mesma máquina vão no mesmo pedido, cada uma com a sua mudança.
+  O pacote vai pelo endereço direto, depois por SSH com a chave que já existe, depois pelo Hangar Connect.
   O que a tela decide mora em `packages/core/src/machineMovePlan.ts` e `desktop-native/src/app/machine_move/plan.rs`: mude os dois.
   [Decisão](#continuar-a-sessão-em-outra-máquina-06122026) ·
   [Conversa grande](#conversa-grande-na-mudança-de-máquina-30122026) ·
-  [Grupo e arquivos](#grupo-e-arquivos-escolhidos-na-mudança-de-máquina-30122026).
+  [Grupo e arquivos](#grupo-e-arquivos-escolhidos-na-mudança-de-máquina-30122026) ·
+  [Envio por SSH](#envio-por-ssh-na-mudança-de-máquina-30122026).
 - **Balanceamento: a máquina da sessão nova é escolhida pelo servidor, só com `machine: "auto"`.**
   Passo antes do `decide()` no `POST /api/sessions` (`placement/`), com o `choose` puro no crate
   `hangar-placement`; nunca no `resolve_open()`. A tela pede `/api/placement/suggest` (sem efeito) e
@@ -3503,7 +3505,7 @@ Spec: `docs/specs/2026-12-06-continuar-em-outra-maquina-design.md`.
   `closing_source`, nada revive a sessão em A (`machine_move/guard.rs`); a recuperação roda antes do
   restore; B sem resposta nunca vale como desfeito; depois de `opened` em B só se anda para frente.
 - **Envio.** O pacote vai em fluxo do disco, com prazo pelo tamanho, rede local e endereço salvo antes
-  do Connect.
+  do Connect, com o [SSH](#envio-por-ssh-na-mudança-de-máquina-30122026) entre os dois.
 - **Grupo.** `OutboxItem::Move` aplicado pela dona como o rename; dona antiga recusa já no `checking`;
   ida e volta (A→B→A) resolvida pelo `since` e pelo 409 `group_move_pending`.
 - **Fora da v1.** `.env`, dependências, banco local (os três entraram em
@@ -3573,6 +3575,22 @@ tela só dizia que as mudanças passavam do tamanho.
 - **Uma ida por vez para cada máquina.** Quem volta a trabalhar durante a medida devolve a vez às outras do grupo.
 - **O pacote mora numa pasta fechada (0700)** nas duas máquinas: ele leva `.env` e a conversa.
 - **B antigo** não diz `package.files` na resposta da oferta: `files_room` sai nulo e a tela pede para atualizá-lo.
+
+## Envio por SSH na mudança de máquina (30/12/2026)
+
+Pedido do dono: se ele já entra na outra máquina por SSH, a mudança usa isso sozinha.
+
+- **Ordem.** Endereço salvo que abre, SSH, Hangar Connect. Só o pacote vai por SSH; a oferta, o andamento e o fim seguem o caminho
+  comum, que já respondeu na prévia. Sem túnel, o envio é o de antes.
+- **Nada é perguntado nem aceito de novo.** `BatchMode=yes` e `StrictHostKeyChecking=yes`: sem chave aceita, ou com máquina fora do
+  `known_hosts`, não há túnel. O `ssh` é filho do servidor: a chave com senha só serve se o `SSH_AUTH_SOCK` estiver no ambiente dele.
+- **Quem é a máquina.** O `Host` do `~/.ssh/config` com o nome dela, o que aponta (`ssh -G`) para o endereço salvo, e o próprio
+  endereço, até três. O túnel só vale depois de `/api/peers/prova` responder com a identidade e a senha certas; antes disso a senha não sai
+  daqui.
+- **O túnel aponta para o loopback de lá e para o endereço salvo**, porque o Hangar pode escutar só no da rede. `ExitOnForwardFailure` fica
+  de fora: um `LocalForward` da pessoa já aberto em outra conexão derrubaria o nosso.
+- **Custo.** O endereço salvo é conferido antes, e o resultado serve à tela por 60 segundos. O túnel dura só o envio e cai com ele; se cair no
+  meio, a parte seguinte vai pelo Connect.
 
 ## Empresa no Hangar Connect (05/12/2026)
 

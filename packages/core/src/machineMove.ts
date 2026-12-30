@@ -5,7 +5,7 @@ import { fmtBytes } from './format';
 import type { Server } from './servers';
 import * as m from './paraglide/messages';
 
-export type MachineMoveRoute = 'lan' | 'saved' | 'connect';
+export type MachineMoveRoute = 'lan' | 'saved' | 'ssh' | 'connect';
 export interface MachineMoveRefusal { code: string; detail: string | null }
 export interface MachineMovePreview {
   machine: string;
@@ -67,7 +67,7 @@ export function readMachineMovePreview(raw: unknown, machine: string): MachineMo
   const o = obj(raw) ?? {};
   const conv = obj(o.conversation);
   const mode = conv?.mode === 'native' || conv?.mode === 'summary' ? conv.mode : null;
-  const route = o.route === 'lan' || o.route === 'saved' || o.route === 'connect' ? o.route : null;
+  const route = o.route === 'lan' || o.route === 'saved' || o.route === 'ssh' || o.route === 'connect' ? o.route : null;
   return {
     machine: str(o.machine) ?? machine,
     ok: o.ok === true,

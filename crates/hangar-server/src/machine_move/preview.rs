@@ -302,7 +302,7 @@ async fn preview(st: &Arc<AppState>, name: &str, machine: &str, agent: bool) -> 
     json!({
         "machine": machine, "ok": over.is_none(), "refusal": refused, "over": over, "branch": checked.branch, "local_commits": numbers.local_commits, "changed": numbers.changed,
         "staged": numbers.staged, "untracked": numbers.untracked, "bytes": bytes, "conversation": conversation,
-        "route": st.peers.upload_route(machine).await, "cwd_there": cwd_there, "clone": there["repo"]["clone_dir"].is_string(),
+        "route": super::ssh::route(st, machine).await, "cwd_there": cwd_there, "clone": there["repo"]["clone_dir"].is_string(),
         // Os dois seguintes são o que o cliente anterior lê; o novo usa `ignored`, `deletes` e `files_room`.
         "ignored_deleted": if deleted { ignored.iter().map(|item| item.path.clone()).collect::<Vec<_>>() } else { Vec::new() },
         "ignored_left": if deleted { Vec::new() } else { ignored.iter().map(|item| json!({"path": item.path, "bytes": item.bytes, "keep": item.keep})).collect::<Vec<_>>() },
