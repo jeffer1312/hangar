@@ -239,6 +239,8 @@ pub struct PeerClient {
 struct Connections {
     /// O caminho que vem à frente, por máquina, e desde quando.
     routes: Mutex<HashMap<String, (Route, Instant)>>,
+    /// O caminho a tentar primeiro depois de um pedido largado no meio; ainda não atendeu nada, e `route` não o mostra.
+    untried: Mutex<HashMap<String, (Route, Instant)>>,
     /// Desde quando o salvo não conecta: o pedido com senha não paga o prazo dele de novo.
     saved_down: Mutex<HashMap<String, Instant>>,
     http: OnceLock<reqwest::Client>,
@@ -261,8 +263,7 @@ struct Cut<'a> { client: &'a PeerClient, server: &'a str, next: Option<Route>, s
 impl Drop for Cut<'_> {
     fn drop(&mut self) {
         let Some(route) = self.next.filter(|_| self.since.elapsed() >= CUT_AFTER) else { return };
-        self.client.remember(self.server, None);
-        self.client.remember(self.server, Some(route));
+        self.client.connections.untried.lock().unwrap_or_else(|e| e.into_inner()).insert(self.server.to_owned(), (route, Instant::now()));
     }
 }
 
@@ -302,9 +303,11 @@ impl PeerClient {
     pub fn route(&self, server: &str) -> Option<Route> { self.connections.routes.lock().unwrap_or_else(|e| e.into_inner()).get(server).map(|(route, _)| *route) }
 
     fn remember(&self, server: &str, route: Option<Route>) {
+        // Entrou no lugar do preferido, que acabou de falhar: o prazo dele recomeça.
+        let stood_in = self.connections.untried.lock().unwrap_or_else(|e| e.into_inner()).remove(server).is_some();
         let mut routes = self.connections.routes.lock().unwrap_or_else(|e| e.into_inner());
         match route {
-            Some(route) if routes.get(server).is_some_and(|(known, _)| *known == route) => {}
+            Some(route) if !stood_in && routes.get(server).is_some_and(|(known, _)| *known == route) => {}
             Some(route) => { routes.insert(server.to_owned(), (route, Instant::now())); }
             None => { routes.remove(server); }
         }
@@ -316,7 +319,8 @@ impl PeerClient {
         let saved = (Route::Saved, cfg.base_url.as_str(), cfg.token.as_str());
         let Some(connect) = cfg.connect.as_ref().filter(|_| self.connect_route) else { return vec![saved] };
         let connect = (Route::Connect, connect.url.as_str(), connect.token.as_str());
-        let last = self.connections.routes.lock().unwrap_or_else(|e| e.into_inner()).get(server).copied();
+        let untried = self.connections.untried.lock().unwrap_or_else(|e| e.into_inner()).get(server).copied();
+        let last = untried.or_else(|| self.connections.routes.lock().unwrap_or_else(|e| e.into_inner()).get(server).copied());
         let connect_first = if secret {
             self.connections.saved_down.lock().unwrap_or_else(|e| e.into_inner()).get(server).is_some_and(|since| since.elapsed() < CONNECT_RETRY)
         } else {
@@ -936,7 +940,16 @@ mod connect_route_tests {
             client.remember("lab", Some(Route::Saved));
             assert!(tokio::time::timeout(wait, client.call("lab", reqwest::Method::GET, "/x", None)).await.is_err());
             assert_eq!(first(), then, "{wait:?}");
+            assert_eq!(client.route("lab"), Some(Route::Saved), "o caminho que ainda não atendeu não aparece");
         }
+        // Rede local: a preferida volta à frente a cada prazo, e o Connect que já era o da vez anterior precisa de um prazo novo.
+        let cfg = PeerCfg { base_url: "http://192.168.0.7:8765".into(), ..client.book.get("lab").unwrap() };
+        client.remember("lab", Some(Route::Connect));
+        tokio::time::advance(CONNECT_RETRY).await;
+        assert_eq!(client.attempts("lab", &cfg, false)[0].0, Route::Saved);
+        drop(Cut { client: &client, server: "lab", next: Some(Route::Connect), since: Instant::now() - CUT_AFTER });
+        client.remember("lab", Some(Route::Connect));
+        assert_eq!(client.attempts("lab", &cfg, false)[0].0, Route::Connect);
     }
 
     /// Resposta 200 que não é JSON: chegou de lá, então não é "nada chegou" nem falha de rede.
