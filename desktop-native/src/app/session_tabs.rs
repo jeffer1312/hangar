@@ -183,6 +183,16 @@ pub(super) const TAB_PAD: f32 = 3.;
 pub(super) const TAB_GAP: f32 = 4.;
 const MIN_CLASSIC_SCALE: f32 = 0.90;
 
+/// O anel de foco da primeira e da última aba fica dentro do recorte da rolagem.
+pub(super) fn tab_strip(scroll: &ScrollHandle) -> Stateful<Div> {
+    div().id("tabs-strip").tab_group().flex_shrink_1().min_w_0().h_full()
+        .px(px(TAB_PAD)).flex().items_center().gap(px(TAB_GAP)).overflow_x_scroll().track_scroll(scroll)
+}
+
+pub(super) fn tab_track() -> Div {
+    div().relative().min_w_0().h_full().flex().items_center().gap(px(6.))
+}
+
 /// A rolagem dentro do limite da faixa.
 fn strip_offset(x: Pixels, max: Pixels) -> Pixels { x.min(px(0.)).max(-max) }
 
@@ -306,6 +316,15 @@ impl TabPage {
         self.hidden = chosen.0;
         self.fill = Some(chosen.1);
         self
+    }
+
+    fn after_layout(self, strip: &ScrollHandle, width: Pixels, area: Bounds<Pixels>, following: bool) -> (Pixels, Pixels) {
+        let bounds = strip.bounds();
+        if bounds.size.width != width && (self.shift != px(0.) || self.fill.is_some()) && !following {
+            let x = self.resized_offset(strip.max_offset().x);
+            strip.set_offset(point(x, strip.offset().y));
+        }
+        ((bounds.left() - area.left()).max(px(0.)), (area.right() - bounds.right()).max(px(0.)))
     }
 
     /// Ao retirar o último contador de uma ponta, preserve a página que o retirou.
@@ -749,14 +768,8 @@ impl Hangar {
         canvas(move |area, _, cx| cx.defer(move |cx| {
             let _ = view.update(cx, |this, cx| {
                 let strip = &this.tabs_scroll;
-                let bounds = strip.bounds();
-                this.sidebar.tab_counters = ((bounds.left() - area.left()).max(px(0.)), (area.right() - bounds.right()).max(px(0.)));
-                let measured = bounds.size.width;
-                // O +N que aparece muda a largura. Partir da página já exibida evita alternar entre duas contagens.
-                if measured != width && (page.shift != px(0.) || page.fill.is_some()) && this.sidebar.tab_follow.get().is_none() {
-                    let x = page.resized_offset(strip.max_offset().x);
-                    strip.set_offset(point(x, strip.offset().y));
-                }
+                this.sidebar.tab_counters = page.after_layout(strip, width, area, this.sidebar.tab_follow.get().is_some());
+                let measured = strip.bounds().size.width;
                 // Redimensionar não perde a sessão à vista. Quem rolou para longe dela continua onde escolheu.
                 if measured < width && let Some(active) = active {
                     this.reveal_target_tab(&active);
@@ -1485,6 +1498,66 @@ mod tests {
         let beside = hidden_tabs([huge, bounds(1197., 240.)].into_iter(), view, px(-920.));
         assert!(!super::tab_visible(0, 2, beside));
         assert!(super::tab_visible(1, 2, beside));
+    }
+
+    #[::gpui::test]
+    fn scrolling_away_from_the_last_tab_survives_the_right_counter_appearing(cx: &mut gpui::TestAppContext) {
+        use gpui::{IntoElement as _, ScrollDelta, ScrollEvent, TouchPhase, VisualTestContext, canvas, point, size};
+        use std::{cell::Cell, rc::Rc};
+
+        #[derive(Default)]
+        struct Bar {
+            strip: gpui::ScrollHandle,
+            counters: Rc<Cell<(gpui::Pixels, gpui::Pixels)>>,
+            painted: Rc<Cell<(usize, usize)>>,
+        }
+
+        impl gpui::Render for Bar {
+            fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+                let widths = [300., 300., 300., 300., 300., 300., 300., 300., 240., 240., 300., 300.];
+                let page = super::TabPage::from_strip(&self.strip, widths.len(), false, TabWidth::Classic, self.counters.get());
+                self.painted.set(page.hidden);
+                let (strip, counters) = (self.strip.clone(), self.counters.clone());
+                let width = strip.bounds().size.width;
+                let measure = canvas(move |area, _, cx| cx.defer(move |_| {
+                    counters.set(page.after_layout(&strip, width, area, false));
+                }), |_, _, _, _| {}).absolute().inset_0();
+                let book = Rc::new(std::cell::RefCell::new(crate::motion::FlipBook::default()));
+                let mut preceding = px(0.);
+                let tabs = super::tab_strip(&self.strip).children(widths.into_iter().enumerate().map(|(index, width)| {
+                    let visible = super::tab_visible(index, widths.len(), page.hidden);
+                    let base = TabSize::Fixed(width);
+                    let (size, shift) = if visible { page.slot(base, &mut preceding) } else { (base, page.shift) };
+                    let body = div().debug_selector(move || format!("session-{index}")).h(px(40.));
+                    let slot = fit_tab(size, body, None, None);
+                    crate::motion::Flip::new(index.to_string(), slot.into_any_element(), book.clone()).horizontal(visible, shift)
+                }));
+                let counter = || div().flex_shrink_0().w(px(48.)).h(px(30.));
+                div().size_full().flex().child(super::tab_track().child(measure)
+                    .children((page.hidden.0 > 0).then(counter)).child(tabs)
+                    .children((page.hidden.1 > 0).then(counter)))
+            }
+        }
+
+        fn draw(cx: &mut VisualTestContext) { cx.update(|window, cx| { let _ = window.draw(cx); }); }
+        fn wheel(cx: &mut VisualTestContext, dy: f32) {
+            cx.simulate_event(ScrollEvent { position: point(px(320.), px(32.)), delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+                touch_phase: TouchPhase::Moved, ..Default::default() });
+        }
+
+        let bar = Bar::default();
+        let painted = bar.painted.clone();
+        let (_, cx) = cx.add_window_view(move |_, _| bar);
+        cx.simulate_resize(size(px(1653.), px(64.)));
+        for _ in 0..4 { draw(cx); }
+        wheel(cx, -4000.);
+        for _ in 0..4 { draw(cx); }
+        assert_eq!(painted.get(), (6, 0), "fim da barra");
+        wheel(cx, 240.);
+        for _ in 0..4 { draw(cx); }
+        assert_eq!(painted.get(), (5, 1), "o +1 da direita não pode desfazer o gesto");
+        assert!(cx.debug_bounds("session-5").is_some());
+        assert!(cx.debug_bounds("session-11").is_none());
     }
 
     #[::gpui::test]

@@ -10496,10 +10496,7 @@ impl Hangar {
         let (hidden_left, hidden_right) = page.hidden;
         let tabs = self.render_tab_groups(page, &groups, window, cx);
         let empty = tabs.is_empty();
-        // A folga lateral deixa o anel de foco da primeira e da última aba fora do recorte da rolagem. A faixa mede o que
-        // as abas medem e só encolhe (rolando) quando falta espaço, para os botões de criar ficarem logo depois da última.
-        let strip = div().id("tabs-strip").tab_group().flex_shrink_1().min_w_0().h_full()
-            .px(px(session_tabs::TAB_PAD)).flex().items_center().gap(px(session_tabs::TAB_GAP)).overflow_x_scroll().track_scroll(&self.tabs_scroll)
+        let strip = session_tabs::tab_strip(&self.tabs_scroll)
             .role(Role::TabList).aria_label(tr("sessions"))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let step = match event.keystroke.key.as_str() { "left" => -1, "right" => 1, _ => return };
@@ -10553,7 +10550,7 @@ impl Hangar {
             .children(self.render_music_button(false, cx))
             .children(self.render_hangar_chip(hangar_live::Chip::Count, cx))
             .child(div().flex_1().min_w_0().h_full().flex().items_center().gap(px(6.))
-                .child(div().relative().min_w_0().h_full().flex().items_center().gap(px(6.))
+                .child(session_tabs::tab_track()
                     .child(self.check_tab_page(page, &groups, cx))
                     // Abas fora da faixa não somem caladas: o canto diz quantas e rola até elas.
                     .when(hidden_left > 0, |el| el.child(Button::new("tabs-more-left").ghost().small().flex_shrink_0()
