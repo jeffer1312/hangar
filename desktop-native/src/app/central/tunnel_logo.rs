@@ -99,6 +99,7 @@ struct TunnelLogoView {
     width: f32,
     height: f32,
     look: TunnelLook,
+    arcs: [Hsla; 3],
     t: f32,
     last: Instant,
     hover_yaw: f32,
@@ -172,12 +173,15 @@ impl Render for TunnelLogoView {
 impl RenderOnce for TunnelLogo {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (width, height, look) = (self.width, self.height, self.look);
+        // Parado ele não se redesenha sozinho: tema que muda só as cores dos arcos precisa avisar.
+        let arcs = theme::logo_arcs(look.color);
         let view = chrome::keyed_view(self.key, window, cx, |cx| {
             chrome::pulse_every(chrome::SMOOTH_TICK, TunnelLogoView::awake, true, cx);
             TunnelLogoView {
                 width,
                 height,
                 look,
+                arcs,
                 t: 0.,
                 last: Instant::now(),
                 hover_yaw: 0.,
@@ -189,8 +193,8 @@ impl RenderOnce for TunnelLogo {
             }
         });
         view.update(cx, |view, cx| {
-            if view.width != width || view.height != height || view.look != look {
-                (view.width, view.height, view.look) = (width, height, look);
+            if view.width != width || view.height != height || view.look != look || view.arcs != arcs {
+                (view.width, view.height, view.look, view.arcs) = (width, height, look, arcs);
                 cx.notify();
             }
         });

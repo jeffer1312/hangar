@@ -17,8 +17,10 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
         layout_at(t)
     };
     let name = tr(if layout == WindowLayout::Sheet { "settings_window_layout_sheet" } else { "settings_window_layout_divided" });
+    // O cartão compacto da atualização reserva menos que a largura cheia da miniatura.
+    let mini = (f32::from(width) - 36.).clamp(0., 260.);
     div().w(width).p(px(18.)).flex().flex_col().items_center().gap(px(10.)).rounded(px(9.)).bg(theme::inset())
-        .child(app::window_layout_thumbnail(layout, 260., 150.))
+        .child(app::window_layout_thumbnail(layout, mini, mini * 150. / 260.))
         .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(name))
         .into_any_element()
 }
