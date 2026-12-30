@@ -678,7 +678,7 @@ impl Hangar {
         // A Transparência só deixa ver Imagem ou Desktop; com fundo Liso, Textura ou Luz a janela é opaca.
         let see_through = a.busy_background();
         // Colados só ficam translúcidos com o fundo ocupado atrás da janela inteira; no Vidro a Solidez também dá a tinta dos menus.
-        let panels_see_through = floating || a.busy_background() && a.background_scope == BackgroundScope::Everywhere
+        let panels_see_through = floating && !theme::solid_float() || a.busy_background() && a.background_scope == BackgroundScope::Everywhere
             || a.surface_material == SurfaceMaterial::Glass;
         let surface_material = segmented("surface-material", &[tr("settings_surface_glass"), tr("settings_surface_opaque")],
             if a.surface_material == SurfaceMaterial::Glass { 0 } else { 1 }, true,
@@ -726,7 +726,7 @@ impl Hangar {
                 self.slider_line("settings_transparency",
                     Some(tr(if see_through { "settings_transparency_desc" } else { "settings_transparency_off" })), Knob::Transparency, see_through, &a, false, cx),
                 self.slider_line("settings_solidity",
-                    Some(tr(if panels_see_through { "settings_solidity_desc" } else { "settings_solidity_off" })), Knob::Solidity, panels_see_through, &a, false, cx),
+                    Some(tr(if panels_see_through { "settings_solidity_desc" } else if theme::solid_float() { "settings_solidity_sheet" } else { "settings_solidity_off" })), Knob::Solidity, panels_see_through, &a, false, cx),
             ))
             .child(pair(
                 self.line("settings_surface_material", Some(tr("settings_surface_material_desc")), true, surface_material, false),

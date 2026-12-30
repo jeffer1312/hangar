@@ -989,19 +989,20 @@ pub fn glass_panel(panel: impl IntoElement, radius: Pixels) -> AnyElement {
     if theme::panel_glass() { Glass::new(panel, radius).into_any_element() } else { panel.into_any_element() }
 }
 
-/// Os lados em que a folha do conteúdo encosta na moldura; o canto só arredonda entre dois deles, ou como `round` manda.
-#[derive(Clone, Copy, Default)]
+/// Os lados em que a folha do conteúdo encosta na moldura; o canto só arredonda entre dois deles.
+#[derive(Clone, Copy)]
 pub struct SheetSides { pub top: bool, pub right: bool, pub bottom: bool, pub left: bool }
 
 /// Linha e cantos da folha, por cima do conteúdo: o GPUI só recorta em retângulo, então a cor da moldura cobre a ponta.
-pub fn sheet_edge(sides: SheetSides, frame: Hsla) -> Div {
+/// Sem `frame` as pontas ficam como estão: na folha solta a tampa apagaria a sombra dela.
+pub fn sheet_edge(sides: SheetSides, frame: Option<Hsla>) -> Div {
     let radius = theme::page_radius();
     let SheetSides { top, right, bottom, left } = sides;
     // Sem barra lateral a faixa de cima ou de baixo arredonda os dois cantos dela.
     let bars_only = !left && !right;
     let corners = [top && (left || bars_only), top && (right || bars_only), bottom && (right || bars_only), bottom && (left || bars_only)];
     div().absolute().inset_0()
-        .child(canvas(|_, _, _| {}, move |area, _, window, _| {
+        .children(frame.map(|frame| canvas(|_, _, _| {}, move |area, _, window, _| {
             let r = px(radius);
             for (at, _) in corners.iter().enumerate().filter(|(_, on)| **on) {
                 let (x, dx) = if matches!(at, 0 | 3) { (area.left(), 1.) } else { (area.right(), -1.) };
@@ -1015,7 +1016,7 @@ pub fn sheet_edge(sides: SheetSides, frame: Hsla) -> Div {
                 tip.close();
                 if let Ok(path) = tip.build() { window.paint_path(path, frame); }
             }
-        }).absolute().inset_0())
+        }).absolute().inset_0()))
         .child(div().absolute().inset_0().border_color(theme::border())
             .when(top, |el| el.border_t_1()).when(right, |el| el.border_r_1())
             .when(bottom, |el| el.border_b_1()).when(left, |el| el.border_l_1())

@@ -99,9 +99,10 @@ pub struct Palette {
     /// Luz do fundo "Luz"; sem ela, o destaque translúcido.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub glow: Option<Color>,
-    /// Arcos do meio e de dentro do logo animado da Central; ausentes, os três seguem o destaque.
+    /// Arco do meio do logo animado e da bolinha do trabalho; ausente, segue o destaque.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logo_middle: Option<Color>,
+    /// Arco de dentro dos dois; ausente, segue o destaque.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logo_inner: Option<Color>,
     /// Nome das abas de sessão que não estão abertas; sem ele, a cor de sempre.

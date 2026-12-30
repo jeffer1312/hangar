@@ -407,11 +407,11 @@
         },
         "logo_middle": {
           "$ref": "#/$defs/color",
-          "description": "Luz do fundo Luz; sem ela, o destaque translúcido."
+          "description": "Arco do meio do logo animado e da bolinha do trabalho; sem ele, o destaque."
         },
         "logo_inner": {
           "$ref": "#/$defs/color",
-          "description": "Luz do fundo Luz; sem ela, o destaque translúcido."
+          "description": "Arco de dentro do logo animado e da bolinha do trabalho; sem ele, o destaque."
         },
         "tab_text": {
           "$ref": "#/$defs/color",

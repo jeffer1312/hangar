@@ -5912,6 +5912,7 @@
   "native_settings_only_floating": "Floating boxes only.",
   "native_settings_solidity_desc": "How much panels and glass cover what is behind them.",
   "native_settings_solidity_off": "With Opaque, only with floating panels or with an image or the desktop everywhere.",
+  "native_settings_solidity_sheet": "With the single sheet, a light theme and a plain background, floating panels are opaque.",
   "native_settings_blur": "Background blur",
   "native_settings_blur_desc": "Handled by the system compositor.",
   "native_settings_blur_hint": "On Hyprland: decoration:blur plus a windowrule for Hangar.",

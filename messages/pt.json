@@ -5912,6 +5912,7 @@
   "native_settings_only_floating": "Só na caixa solta.",
   "native_settings_solidity_desc": "Quanto os painéis e o vidro tapam o que está atrás.",
   "native_settings_solidity_off": "Com Opaco, só com painéis soltos ou com imagem ou área de trabalho em tudo.",
+  "native_settings_solidity_sheet": "Na folha única, com tema claro e fundo liso, os painéis soltos são opacos.",
   "native_settings_blur": "Desfoque do fundo",
   "native_settings_blur_desc": "Fica com o compositor do sistema.",
   "native_settings_blur_hint": "No Hyprland: decoration:blur e uma windowrule para o Hangar.",

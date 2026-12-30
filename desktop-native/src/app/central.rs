@@ -2148,13 +2148,14 @@ impl Hangar {
         let start_span = WidgetSpan::new(card.col_span as u8, card.row_span as u8);
         let resize_tip = tr("central_resize_tip");
 
+        let handle_at = if theme::sheet_layout() && !theme::busy_backdrop() { -16. } else { 3. };
         let resize_handle = bento_supported.then(|| {
             div()
                 .id(SharedString::from(format!("central-resize-{id}")))
                 .absolute()
                 // Sem caixa em volta ela fica no vão entre os cartões: dentro do cartão cobria o texto do canto.
-                .bottom(px(if theme::sheet_layout() { -16. } else { 3. }))
-                .right(px(if theme::sheet_layout() { -16. } else { 3. }))
+                .bottom(px(handle_at))
+                .right(px(handle_at))
                 .size(px(18.))
                 .rounded(px(4.))
                 .cursor_nwse_resize()
@@ -2414,7 +2415,7 @@ impl Hangar {
             .child(controls);
 
         let err = self.central_notice();
-        let bar = if theme::sheet_layout() { div().pb(px(10.)) } else { hud_card(None, false).px(px(12.)).py(px(8.)) };
+        let bar = central_box(None, false).map_or_else(|| div().pb(px(10.)), |el| el.px(px(12.)).py(px(8.)));
         bar.w_full()
             .flex()
             .flex_col()
@@ -2522,8 +2523,8 @@ impl Hangar {
         )
         .child(composer);
 
-        let frame = if theme::sheet_layout() { div().max_w(px(1120.)).mx_auto().pt(px(if compact { 4. } else { 14. })).pb(px(6.)) }
-            else { hud_card(Some(tunnel_look.color.opacity(0.68)), true).p(px(14.)) };
+        let frame = central_box(Some(tunnel_look.color.opacity(0.68)), true).map_or_else(
+            || div().max_w(px(1120.)).mx_auto().pt(px(if compact { 4. } else { 14. })).pb(px(6.)), |el| el.p(px(14.)));
         let hero = frame.w_full().font_features(chrome::tabular()).flex();
         if compact {
             return hero
@@ -2890,7 +2891,7 @@ impl Hangar {
         } else {
             div().text_xs().text_color(theme::muted()).child(tr("loading")).into_any_element()
         };
-        widget_shell()
+        widget_shell(false)
             .child(header)
             .child(widget_body_scroll(id, body))
             .into_any_element()
@@ -3110,7 +3111,7 @@ impl Hangar {
                 .into_any_element()
         };
 
-        widget_shell()
+        widget_shell(snap.plugin)
             .child(header)
             .child(widget_body_scroll(&snap.id, body))
             .into_any_element()
@@ -3180,7 +3181,7 @@ impl Hangar {
                     .into_any_element()
             }
         };
-        widget_shell()
+        widget_shell(true)
             .child(header)
             .child(widget_body_scroll("quotas", body))
             .into_any_element()
@@ -3250,7 +3251,7 @@ impl Hangar {
 
                 let wide = width >= 410.;
                 let metric = |label: String, value: String, capacity: String, color: Hsla, bar: Div, glyph: Option<Div>| {
-                    div().min_w_0().when(wide, |el| el.flex_1()).flex().flex_col().gap(px(4.))
+                    inner_box(div().min_w_0().when(wide, |el| el.flex_1())).flex().flex_col().gap(px(4.))
                         .child(div().flex().items_center().justify_between().min_h(px(18.))
                             .text_size(px(12.5)).text_color(theme::muted()).child(label).children(glyph))
                         .child(div().font_weight(FontWeight::MEDIUM)
@@ -3288,7 +3289,7 @@ impl Hangar {
                     .into_any_element()
             }
         };
-        widget_shell()
+        widget_shell(false)
             .child(header)
             .child(widget_body_scroll("machine", body))
             .into_any_element()
@@ -3369,7 +3370,7 @@ impl Hangar {
                 None => div().text_xs().text_color(theme::muted()).child(tr("loading")).into_any_element(),
             }
         };
-        widget_shell()
+        widget_shell(false)
             .child(header)
             .child(widget_body_scroll("usage", body))
             .into_any_element()
@@ -3484,11 +3485,10 @@ impl Hangar {
         let empty_text = tr(if total_count == 0 { "central_attention_empty" } else { "central_attention_empty_filter" });
 
         let list_area = if shown.is_empty() {
-            div()
+            inner_box(div().py(px(4.)))
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .py(px(4.))
                 .when(total_count == 0, |el| el
                     .child(chrome::small_icon(IconName::Check, 15., theme::success())))
                 .child(div().text_xs().text_color(theme::muted()).child(empty_text))
@@ -3509,7 +3509,8 @@ impl Hangar {
                         .px(px(8.))
                         .py(px(6.))
                         .rounded(px(8.))
-                        .bg(theme::quiet_fill())
+                        .map(|el| if theme::sheet_layout() { el.bg(theme::quiet_fill()) }
+                            else { el.bg(theme::inset()).border_1().border_l_2().border_color(accent.opacity(0.54)) })
                         .cursor_pointer()
                         .hover(|s| s.bg(theme::hover()))
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -3543,7 +3544,7 @@ impl Hangar {
             .child(list_area)
             .into_any_element();
 
-        let card = widget_shell()
+        let card = widget_shell(false)
             .child(header)
             .child(widget_body_scroll("attention-inbox", body))
             .into_any_element();
@@ -3743,7 +3744,7 @@ impl Hangar {
                 None => div().text_xs().text_color(theme::muted()).child(tr("loading")).into_any_element(),
             }
         };
-        widget_shell()
+        widget_shell(false)
             .child(header)
             .child(widget_body_scroll("usage-breakdown", body))
             .into_any_element()
@@ -3789,7 +3790,7 @@ impl Hangar {
                 .justify_between()
                 .gap(px(10.))
                 .child(div().flex().flex_wrap().gap(px(6.)).children(totals.into_iter().map(|(label, value, color)| {
-                    div().flex_1().min_w(px(98.)).flex().flex_col().gap(px(1.))
+                    inner_box(div().flex_1().min_w(px(98.))).flex().flex_col().gap(px(1.))
                         .child(div().text_size(px(23.)).line_height(px(28.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(value))
                         .child(div().flex().items_center().gap(px(6.)).text_size(px(12.5)).text_color(theme::muted())
                             .child(div().size(px(6.)).rounded_full().bg(color)).child(label))
@@ -3905,7 +3906,7 @@ impl Hangar {
                 })
                 .into_any_element()
         };
-        widget_shell()
+        widget_shell(false)
             .child(header)
             .child(widget_body_scroll("fleet", body))
             .into_any_element()
@@ -3965,7 +3966,8 @@ impl Hangar {
                                 .px(px(8.))
                                 .py(px(5.))
                                 .rounded_md()
-                                .bg(theme::quiet_fill())
+                                .map(|el| if theme::sheet_layout() { el.bg(theme::quiet_fill()) }
+                                    else { el.bg(theme::inset()).border_1().border_color(theme::border()) })
                                 .flex()
                                 .items_center()
                                 .justify_between()
@@ -3988,7 +3990,7 @@ impl Hangar {
                 )
                 .into_any_element(),
         };
-        widget_shell()
+        widget_shell(false)
             .child(header)
             .child(widget_body_scroll("scheduled", body))
             .into_any_element()
@@ -4125,12 +4127,24 @@ fn widget_body_scroll(id: &str, body: AnyElement) -> AnyElement {
         .into_any_element()
 }
 
-/// Bloco da Central: na folha única, uma seção aberta só com a linha de cima; com divisórias, uma caixa. Com imagem atrás
-/// a seção volta a ter fundo, senão o texto disputaria com a foto.
-fn widget_shell() -> Div {
-    let shell = if !theme::sheet_layout() { hud_card(None, false).px(px(14.)).py(px(11.)) }
-        else if theme::busy_backdrop() { div().relative().rounded(px(12.)).bg(theme::boxed()).px(px(14.)).py(px(12.)) }
-        else { div().relative().border_t_1().border_color(theme::border()).pt(px(12.)).pb(px(4.)) };
+/// A caixa em volta de uma parte da Central: a moldura com divisórias; na folha única, só um fundo quando há imagem atrás,
+/// senão o texto disputaria com a foto. `None` é a parte aberta sobre a folha.
+fn central_box(corner: Option<Hsla>, is_hero: bool) -> Option<Div> {
+    if !theme::sheet_layout() { Some(hud_card(corner, is_hero)) }
+    else { theme::busy_backdrop().then(|| div().relative().rounded(px(12.)).bg(theme::boxed())) }
+}
+
+/// Com divisórias, os itens dentro de um bloco também têm caixa.
+fn inner_box(el: Div) -> Div {
+    el.when(!theme::sheet_layout(), |el| el.px(px(9.)).py(px(8.)).rounded(px(6.)).bg(theme::inset()).border_1().border_color(theme::border()))
+}
+
+/// Bloco da Central: uma caixa, ou uma seção aberta só com a linha de cima.
+fn widget_shell(featured: bool) -> Div {
+    let shell = match central_box(featured.then(|| theme::accent().opacity(0.60)), false) {
+        Some(el) => el.px(px(14.)).py(px(11.)),
+        None => div().relative().border_t_1().border_color(theme::border()).pt(px(12.)).pb(px(4.)),
+    };
     shell
         .size_full()
         .min_w_0()

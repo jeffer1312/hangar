@@ -10619,7 +10619,7 @@ impl Hangar {
         let (surface, selection, hover_fill, _) = theme::conversation_sidebar();
         let classic = theme::classic();
         let (surface, selection, hover_fill) = if conversations || classic { (surface, selection, hover_fill) } else { (theme::chrome(), theme::selected_row(), theme::hover()) };
-        let lifted = theme::lifted();
+        let lifted = selected.then(theme::lifted).flatten();
         let selection = lifted.as_ref().map_or(selection, |(fill, _)| *fill);
         // O logo já identifica o agente; o nome do motor ainda distingue a configuração usada.
         let engine = session.engine.clone().filter(|e| !e.is_empty() && session.provider == "claude" && !session.orq());
@@ -10903,7 +10903,7 @@ impl Hangar {
         let spoken = self.session_number_label(&target, spoken.join(" · "));
         session_row_frame(SharedString::from(row_id), selected).items_start().pl(px(7.)).pr(px(9.)).rounded(px(8.))
             .when(selected, |el| el.bg(selection))
-            .when_some(lifted.as_ref().filter(|_| selected), |el, (_, shadow)| el.shadow(shadow.clone()))
+            .when_some(lifted.as_ref(), |el, (_, shadow)| el.shadow(shadow.clone()))
             .when_some(waiting_fill, |el, fill| el.bg(if selected { selection.blend(fill) } else { fill }))
             .when(classic && selected, |el| el.child(div().absolute().inset_0().rounded(px(8.)).border_1().border_color(theme::accent_text().alpha(0.29))))
             .when(selected && !classic && lifted.is_none() || waiting_fill.is_some(), |el| el.child(div().absolute().left(px(1.)).top(px(8.)).bottom(px(8.)).w(px(3.))
@@ -13203,11 +13203,13 @@ impl Render for Hangar {
         let side = side.filter(|_| !files_expanded);
         let content = if !sheet { content } else if floating {
             let all = chrome::SheetSides { top: true, right: true, bottom: true, left: true };
-            content.when(sheet_filled, |el| el.child(chrome::sheet_edge(all, theme::background().alpha(1.))))
+            // Só o que tem fundo próprio e encosta no canto precisa da tampa.
+            let covered = self.terminal.is_some() || self.files_visible() || files_expanded;
+            content.when(sheet_filled, |el| el.child(chrome::sheet_edge(all, covered.then(|| theme::background().alpha(1.)))))
         } else {
             let sides = chrome::SheetSides { top: true, right: side.is_some(), bottom: bottom_tabs, left: nav.is_some() && !tabs };
             let frame = if navigation == appearance::Navigation::Conversations { theme::conversation_sidebar().0 } else { theme::chrome() };
-            content.child(chrome::sheet_edge(sides, frame))
+            content.child(chrome::sheet_edge(sides, Some(frame)))
         };
         let dialog_top = window.viewport_size().height / 10.;
         let dialog_width = (window.viewport_size().width - px(32.)).min(px(480.));

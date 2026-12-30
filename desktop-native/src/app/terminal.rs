@@ -766,7 +766,7 @@ impl Hangar {
             Some(slot) => self.terminal_body(panel, slot, cx),
             // Sessão sem pane e sem atalho aberto: nada a anexar.
             None => div().id("terminal-grid").track_focus(&panel.focus).key_context("Terminal").relative().flex_1().min_h_0()
-                .flex().items_center().justify_center().text_color(theme::muted()).bg(theme::background())
+                .flex().items_center().justify_center().text_color(theme::muted()).bg(theme::page_background())
                 .child(div().id("terminal-status").role(Role::Status).child(tr("term_shortcut_empty"))).into_any_element(),
         };
         let failed = panel.tabs.get(tab).is_some_and(|slot| slot.kind == Kind::Shell && panel.shell_error.is_some()
@@ -874,7 +874,7 @@ impl Hangar {
         let terminal = div().id("terminal-panel")
             .when(panel.maximized, |el| el.absolute().inset_0().occlude())
             .when(!panel.maximized, |el| el.size_full())
-            .flex().flex_col().min_h_0().border_t_1().border_color(theme::border()).bg(theme::background())
+            .flex().flex_col().min_h_0().border_t_1().border_color(theme::border()).bg(theme::page_background())
             .when(!panel.maximized, |el| el.child(div().id("term-resize").h(px(6.)).flex_shrink_0().cursor_row_resize()
                 .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                     // Parte do que aparece: com a guardada cortada pela coluna, a alça seguiria parada até descer a diferença.
@@ -906,7 +906,7 @@ impl Hangar {
         let failed = slot.kind == Kind::Shell && panel.shell_error.is_some() || matches!(slot.status, Status::Failed(_));
         div().id("terminal-grid").role(Role::Terminal).aria_label(tr("term_toggle"))
             .track_focus(&panel.focus).key_context("Terminal").relative().flex_1().min_h_0().overflow_hidden()
-            .bg(theme::background()).child(slot.view.element())
+            .bg(theme::page_background()).child(slot.view.element())
             .child(canvas(move |area, window, cx| {
                 if bounds.get() != area || typography_changed {
                     let entity = entity.clone();
@@ -959,7 +959,7 @@ impl Hangar {
             .when_some(message, |el, message| {
                 let notice = div().id("terminal-status").role(if failed { Role::Alert } else { Role::Status })
                     .absolute().text_color(if failed { theme::warning() } else { theme::muted() }).child(message);
-                el.child(notice.inset_0().flex().items_center().justify_center().bg(theme::background()))
+                el.child(notice.inset_0().flex().items_center().justify_center().bg(theme::page_background()))
             }).into_any_element()
     }
 }

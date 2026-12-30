@@ -246,19 +246,19 @@ impl Hangar {
             .on_click(cx.listener(move |this, _, window, cx| this.apply_central_shortcut(apply.clone(), window, cx)))
             .child(chrome::small_icon(if fixed { IconName::Folder } else { IconName::Clock }, 13., if current { fg } else { theme::muted() }))
             .child(div().max_w(px(140.)).truncate().child(shortcut.name.clone()))
-            .child(div().text_size(px(12.)).text_color(theme::faint()).whitespace_nowrap().child(agent))
-            .child(
+            // Sob o ponteiro a ação toma o lugar do nome do agente, para o clique nela não parecer clique no atalho.
+            .child(div().min_w(px(16.)).text_size(px(12.)).text_color(theme::faint()).whitespace_nowrap()
+                .when(action.is_some(), |el| el.group_hover(group.clone(), |s| s.opacity(0.))).child(agent))
+            .children(action.map(|action| {
                 div()
                     .absolute()
-                    .right(px(3.))
+                    .right(px(6.))
                     .top(px(5.))
                     .size(px(16.))
-                    .rounded(px(3.))
-                    .bg(theme::elevated())
                     .opacity(0.)
                     .group_hover(group, |s| s.opacity(1.))
-                    .children(action),
-            )
+                    .child(action)
+            }))
             .into_any_element()
     }
 

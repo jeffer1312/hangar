@@ -389,9 +389,7 @@ fn render_status_grid(items: &[StatusTile]) -> AnyElement {
         .gap(px(8.))
         .children(items.iter().map(|tile| {
             let color = tone_color(tile.tone);
-            div()
-                .flex_1()
-                .min_w(px(92.))
+            super::inner_box(div().flex_1().min_w(px(92.)))
                 .flex()
                 .flex_col()
                 .gap(px(3.))

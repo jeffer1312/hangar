@@ -476,8 +476,11 @@ fn backdrop_everywhere() -> bool {
     a.busy_background() && a.background_scope == BackgroundScope::Everywhere
 }
 
+/// Tema claro da galeria, fora do Clássico, do Neutro e das cores do papel de parede.
+fn light_theme() -> bool { !legacy() && !desktop_painting() && !colors().dark }
+
 /// Painel solto de tema claro sobre fundo liso é cheio: translúcido, a própria sombra aparecia por baixo dele como mancha.
-fn solid_float() -> bool { floating() && sheet_filled() && !legacy() && !desktop_painting() && !colors().dark }
+pub fn solid_float() -> bool { floating() && sheet_filled() && light_theme() }
 
 /// Os painéis deixam passar o que está atrás: soltos quase sempre, colados só com fundo ocupado "em tudo".
 fn see_through() -> bool { floating() && !solid_float() || backdrop_everywhere() }
@@ -608,7 +611,7 @@ pub fn chrome() -> Hsla {
     let c = colors();
     tinted(if floating() { c.float_chrome } else { c.chrome }, if see_through() { panel_alpha() } else { 1. })
 }
-/// Imagem ou área de trabalho atrás: a folha não pode tapar o fundo que a pessoa escolheu.
+/// Imagem ou área de trabalho atrás do texto.
 pub fn busy_backdrop() -> bool { appearance::get().busy_background() }
 
 /// "Folha única" na Aparência; desligada, linhas separam as áreas e a Central volta às caixas.
@@ -619,6 +622,9 @@ pub fn sheet_filled() -> bool { sheet_layout() && appearance::get().background =
 
 /// Folha do conteúdo: o fundo da conversa, sem a cor da janela que aparece em volta dela nos painéis soltos.
 pub fn page_sheet() -> Hsla { tinted(colors().bg, 1.) }
+
+/// O que está atrás do conteúdo da conversa: a folha, ou o fundo da janela sem ela.
+pub fn page_background() -> Hsla { if sheet_filled() { page_sheet() } else { background() } }
 
 /// Canto da folha: o do painel solto, e nos colados um teto, para não comer o cabeçalho.
 pub fn page_radius() -> f32 { if floating() { panel_radius() } else { panel_radius().min(14.) } }
@@ -632,7 +638,7 @@ pub fn page_shadow() -> Vec<BoxShadow> {
 
 /// Item aberto da moldura (sessão, Central) como um pedaço da folha: fundo claro e sombra curta. Só nos temas claros opacos.
 pub fn lifted() -> Option<(Hsla, Vec<BoxShadow>)> {
-    if !sheet_layout() || colors().dark || see_through() || legacy() || desktop_painting() { return None; }
+    if !sheet_layout() || !light_theme() || see_through() { return None; }
     let shadow = |y: f32, blur: f32, alpha: f32| BoxShadow { color: hsla(0.66, 0.3, 0.15, alpha), offset: point(px(0.), px(y)),
         blur_radius: px(blur), spread_radius: px(0.), inset: false };
     Some((tab_active_bg(boxed()), vec![shadow(0., 1., 0.10), shadow(2., 6., 0.07)]))

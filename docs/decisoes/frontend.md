@@ -3924,7 +3924,8 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
 - **Pedido.** O dono achou o tema Claro sem contraste e amador, e a animação da marca sem cor nele. Trocar só as cores não bastou: ele
   aprovou, num protótipo e depois na galeria, as barras num plano só com o conteúdo numa folha, e a Central sem caixas.
 - **Opcional.** Ele não quer a folha em todo computador dele. Ela é o padrão, em todos os temas, e "Com divisórias" devolve as linhas entre
-  as áreas e as caixas da Central. Letras maiores e botões sem contorno da Central valem nos dois.
+  as áreas e as caixas da Central. O resto da Central nova vale nos dois: letras e logo maiores, botões sem contorno, e a voz, a pausa e
+  os widgets na faixa de perfis.
 - **Por que a animação era cinza.** O destaque do Claro era grafite, e logo e bolinha pintam com o destaque. Agora ele é índigo, e os tokens
   opcionais `logo_middle` e `logo_inner` dão as cores dos outros arcos. Tema sem eles segue numa cor só.
 - **Painel solto manchado.** No Claro, o painel translúcido deixava ver por baixo a própria sombra. Sobre fundo liso não há o que mostrar

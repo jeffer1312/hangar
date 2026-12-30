@@ -58,7 +58,7 @@ impl Hangar {
         };
         // O cartão enche a caixa do lugar dele; a âncora mede esta.
         popup::anchor(div().relative().size_full(), crate::tour::anchors::CENTRAL_MEMORY_MAP)
-            .child(widget_shell().child(header).child(body))
+            .child(widget_shell(false).child(header).child(body))
             .into_any_element()
     }
 }

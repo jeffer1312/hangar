@@ -167,7 +167,7 @@ impl RenderOnce for Sliding {
         }));
         match mark {
             Mark::Fill => row.flex_shrink_0().p(px(3.)).rounded_full().bg(theme::boxed()).border_1().border_color(theme::border()),
-            Mark::Lifted => row.flex_shrink_0().p(px(2.)).rounded(px(8.)).bg(theme::quiet_fill()),
+            Mark::Lifted => row.flex_initial().min_w_0().max_w_full().flex_wrap().p(px(2.)).rounded(px(8.)).bg(theme::quiet_fill()),
             Mark::Underline => row.gap(px(2.)),
         }
     }
@@ -188,6 +188,7 @@ fn choices(id: &'static str, labels: &[String], selected: usize, available: usiz
         option_button(format!("{id}-{n}"), label.clone(), on, enabled, cx).aria_selected(on)
             .when(!enabled && !off_note.is_empty(), |el| el.tooltip(off_note.clone()))
             .when(mark == Mark::Underline, |el| el.h(px(40.)).rounded(px(0.)))
+            .when(mark == Mark::Lifted, |el| el.h(px(22.)).px(px(9.)).rounded(px(6.)))
             .on_click(cx.listener(move |this, _, window, cx| if enabled && !on { pick(this, n, window, cx) })).into_any_element()
     }).collect();
     Sliding { id: id.into(), items, on: Some(selected), mark }.into_any_element()
@@ -196,12 +197,7 @@ fn choices(id: &'static str, labels: &[String], selected: usize, available: usiz
 /// Seletor compacto da Central: trilho sem contorno e a opção escolhida em relevo, que desliza até o lugar novo.
 pub(in crate::app) fn compact_choice(id: &'static str, labels: &[String], selected: usize,
     pick: impl Fn(&mut Hangar, usize, &mut Window, &mut Context<Hangar>) + Clone + 'static, cx: &mut Context<Hangar>) -> AnyElement {
-    let items = labels.iter().enumerate().map(|(n, label)| {
-        let (on, pick) = (n == selected, pick.clone());
-        option_button(format!("{id}-{n}"), label.clone(), on, true, cx).h(px(22.)).px(px(9.)).rounded(px(6.)).aria_selected(on)
-            .on_click(cx.listener(move |this, _, window, cx| if !on { pick(this, n, window, cx) })).into_any_element()
-    }).collect();
-    Sliding { id: id.into(), items, on: Some(selected), mark: Mark::Lifted }.into_any_element()
+    choices(id, labels, selected, labels.len(), String::new(), Mark::Lifted, pick, cx)
 }
 
 /// Uma escolha entre poucas, em pílula. `off_note`: a dica das opções além de `available`, dizendo por que estão desligadas.
