@@ -8,7 +8,7 @@ const GROUPS: &[(&str, &[Page])] = &[
     AGENTS,
     ("settings_group_accounts", &[Page::Accounts, Page::LimitSwitch, Page::ApiKeys, Page::Vault]),
     ("settings_group_integrations", &[Page::Integrations, Page::WhatsApp, Page::Webhooks, Page::Plugins, Page::ResourceCatalog]),
-    ("settings_group_machines", &[Page::Servers, Page::Connect, Page::Devices, Page::SharedConfig, Page::Guests, Page::Company]),
+    ("settings_group_machines", &[Page::Servers, Page::Connect, Page::Devices, Page::Guests, Page::Company]),
     ("settings_group_system", &[Page::Status, Page::Diary, Page::Updates, Page::Beta, Page::Advanced, Page::Manual]),
 ];
 

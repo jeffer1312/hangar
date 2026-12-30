@@ -107,13 +107,18 @@ pub async fn handle(
     } else if path.ends_with("/manifest") {
         let ctx = full_context(&st);
         let machine = st.current_server_id();
+        // Sem dizer quais, todos: ler as skills e os hooks leva segundos.
+        let asked = crate::auth::query_param(query.as_deref(), "items").unwrap_or_else(|| ITEMS.join(","));
+        let asked = match items(&asked) {
+            Ok(asked) => asked,
+            Err(error) => {
+                let mut response = failure(StatusCode::BAD_REQUEST, error);
+                cors(&headers, response.headers_mut());
+                return response;
+            }
+        };
         match tokio::task::spawn_blocking(move || {
-            export::export(
-                &ctx,
-                &ITEMS.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
-                None,
-                false,
-            )
+            export::export(&ctx, &asked, None, false)
         })
         .await
         {

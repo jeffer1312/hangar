@@ -3,7 +3,7 @@
 use super::*;
 use super::differences::{card, icon_box, not_received, press};
 use super::stage::{self, Badge, Curve, Node, Spot, Stroke, mix};
-use crate::motion::MAIN_MACHINE_GLIDE as GLIDE;
+use crate::{api::machine_send::machine_decides, motion::MAIN_MACHINE_GLIDE as GLIDE};
 use rules::{Batch, BatchState, CardKind, Choices, Decision, DecisionCard, DecisionItem, DecisionTask, Difference, Effect, EffectLine, Group, Keep, MachineDifference, SyncState, TaskPath};
 use std::{collections::{BTreeMap, BTreeSet}, rc::Rc};
 
@@ -226,6 +226,8 @@ impl Undo {
 pub(super) struct Abouts { english: bool, known: HashMap<String, String>, asking: bool }
 
 impl Abouts {
+    pub(super) fn translated(&self, about: &str) -> Option<&String> { self.known.get(about) }
+
     /// Noutro idioma, o que se tinha não serve.
     fn speak(&mut self, english: bool) {
         if self.english != english { (self.english, self.known) = (english, HashMap::new()); }
@@ -695,7 +697,7 @@ impl Decider {
             let badge = if troubled.contains(tile.server.as_str()) { Badge::Trouble } else if tile.off { Badge::Later } else { Badge::Done };
             stage::node(Node {
                 at: spots[index], size: side * (1. + 0.07 * arrived[index] - 0.08 * dips[index]), icon: tile.icon, opacity: if tile.off { 0.62 } else { 1. },
-                lit: if tile.main { 1. } else { 0. }, label: Some((tile.name.clone(), room - 6., if tile.main { small } else { 1. })),
+                lit: if tile.main { 1. } else { 0. }, ring: 0., label: Some((tile.name.clone(), room - 6., if tile.main { small } else { 1. })),
                 side: tile.main.then(|| (tile.name.clone(), width / 2. - 58., 1. - small)),
                 badge: ended.then(|| (badge, clock.spring(self.step_at + 0.05, 0.45))),
             })
@@ -1035,7 +1037,7 @@ fn hop(part: f32, path: &Curve, back: bool) -> Option<(Spot, f32)> {
     Some((stage::on_curve(path, if back { 1. - far } else { far }), (part * 5.).min((1. - part) * 5.).min(1.)))
 }
 
-fn group_icon(group: Group) -> IconName {
+pub(super) fn group_icon(group: Group) -> IconName {
     match group {
         Group::Skills => IconName::Blocks,
         Group::Plugins => IconName::Puzzle,
@@ -1251,12 +1253,13 @@ impl Hangar {
     }
 
     /// Descrições no idioma da tela, pela principal ou por outra que responda. Até chegarem, vale a original.
-    fn translate_abouts(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn translate_abouts(&mut self, cx: &mut Context<Self>) {
         let m = &mut self.main_machine;
-        let Some(view) = m.decider.clone() else { return };
+        if m.decider.is_none() && m.shown.is_none() { return; }
         let english = crate::i18n::english();
         m.abouts.speak(english);
-        view.update(cx, |decider, cx| decider.translate(&m.abouts.known, cx));
+        self.abouts_translated(cx);
+        let m = &mut self.main_machine;
         if m.sample { return; }
         let texts: BTreeSet<String> = m.differences.iter().filter_map(|difference| difference.about.clone()).filter(|about| !m.abouts.known.contains_key(about)).collect();
         let on = |server: &str| matches!(m.reads.get(server), Some(rules::Read::Ok(_)));
@@ -1270,13 +1273,20 @@ impl Hangar {
             let _ = this.update(cx, |this, cx| {
                 let m = &mut this.main_machine;
                 m.abouts.speak(crate::i18n::english());
-                if m.abouts.arrived(english, translated) { view.update(cx, |decider, cx| decider.translate(&m.abouts.known, cx)); } else { this.retranslate_abouts(cx); }
+                if m.abouts.arrived(english, translated) { this.abouts_translated(cx); } else { this.retranslate_abouts(cx); }
             });
         }).detach();
     }
 
+    /// Leva as descrições às telas que as mostram.
+    fn abouts_translated(&mut self, cx: &mut Context<Self>) {
+        let m = &self.main_machine;
+        if let Some(view) = &m.decider { view.update(cx, |decider, cx| decider.translate(&m.abouts.known, cx)); }
+        self.inform_send(cx);
+    }
+
     /// O idioma mudou: com a tela aberta, as descrições mudam junto; fechada, na próxima abertura.
-    pub(in crate::app) fn retranslate_abouts(&mut self, cx: &mut Context<Self>) { if self.deciding(cx) { self.translate_abouts(cx); } }
+    pub(in crate::app) fn retranslate_abouts(&mut self, cx: &mut Context<Self>) { if self.deciding(cx) || self.main_machine.shown.is_some() { self.translate_abouts(cx); } }
 
     /// Só "deixar": sem resumo e sem lote, e a tela fecha.
     fn leave_everything(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1358,8 +1368,9 @@ impl Hangar {
         cx.notify();
     }
 
-    /// Em Configurações › Máquinas: o que falta decidir, o que está andando e a última mudança.
-    pub(super) fn decision_panel(&self, cx: &Context<Self>) -> Vec<AnyElement> {
+    /// Em Configurações › Máquinas: o que falta decidir, o que está andando e a última mudança. `sending`: o envio está no alto do
+    /// painel, com a linha dele para o que falta decidir.
+    pub(super) fn decision_panel(&self, sending: bool, cx: &Context<Self>) -> Vec<AnyElement> {
         let m = &self.main_machine;
         let text = |key: &str| tr_shared(key, &[]);
         let look = m.decider.as_ref().map(|view| view.read(cx));
@@ -1397,7 +1408,8 @@ impl Hangar {
         if let Some(error) = refused {
             rows.push(settings_alert_banner(theme::Alert::Danger, error).id("main-machine-undo-error").role(Role::Alert).into_any_element());
         }
-        if !m.differences.is_empty() {
+        // O que a principal só tem a mandar se envia no painel de cada máquina.
+        if !sending && !m.differences.is_empty() && m.reads.keys().any(|server| machine_decides(&m.reads, server)) {
             let main = rules::main_name(&self.servers, &m.reads);
             let kinds: Vec<String> = rules::decision_cards(&m.differences, &main).iter().map(|card| rules::card_title(card, &main)).collect();
             rows.push(row("main-machine-pending", icon_box(IconName::CircleQuestionMark, theme::warning_text(), theme::warning().opacity(0.14)).into_any_element(), text("main_machine_decide_pending"),

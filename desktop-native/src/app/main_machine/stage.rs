@@ -245,6 +245,8 @@ pub(super) struct Node {
     pub opacity: f32,
     /// Quanto do destaque: a escolhida e a que acabou de receber.
     pub lit: f32,
+    /// Quanto do contorno: a máquina aberta, que ainda vai receber.
+    pub ring: f32,
     /// O nome embaixo: texto, largura e opacidade.
     pub label: Option<(String, f32, f32)>,
     /// O nome ao lado, com "Principal" embaixo.
@@ -264,13 +266,16 @@ pub(super) fn halo(color: Hsla, blur: f32, spread: f32, down: f32) -> BoxShadow 
 }
 
 pub(super) fn node(node: Node) -> Div {
-    let Node { at, size: side_px, icon, opacity, lit, label, side, badge } = node;
+    let Node { at, size: side_px, icon, opacity, lit, ring, label, side, badge } = node;
     let (half, scale) = (side_px / 2., side_px / TILE);
     let radius = px(16. * scale);
     let accent = theme::accent();
+    let mut shadow = theme::card_shadow();
+    if ring > 0.01 { shadow.push(halo(accent.opacity(0.14 * ring), 0., 5. * scale, 0.)); }
     div().absolute().left(px(at.0 - half)).top(px(at.1 - half)).size(px(side_px)).opacity(opacity)
         .child(div().absolute().inset_0().rounded(radius).border_1().border_color(theme::glass_border())
-            .bg(linear_gradient(180., linear_color_stop(theme::elevated(), 0.), linear_color_stop(theme::raised(), 1.))).shadow(theme::card_shadow()))
+            .bg(linear_gradient(180., linear_color_stop(theme::elevated(), 0.), linear_color_stop(theme::raised(), 1.))).shadow(shadow))
+        .when(ring > 0.01, |el| el.child(div().absolute().inset_0().rounded(radius).border_2().border_color(accent.opacity(ring))))
         .when(lit > 0.01, |el| el.child(div().absolute().inset_0().rounded(radius).opacity(lit).bg(accent_fill())
             .shadow(vec![halo(accent.opacity(0.16), 0., 6. * scale, 0.), halo(accent.opacity(0.5), 34. * scale, 0., 10. * scale)])))
         .child(div().absolute().inset_0().flex().items_center().justify_center()
@@ -455,7 +460,7 @@ pub(super) fn stage(scene: &Scene) -> Div {
             .map(|(at, badge)| (badge, clock.spring(at + if badge == Badge::Later { 0.35 } else { 0.05 + order * 0.1 }, 0.45)));
         let is_main = Some(i) == main;
         node(Node {
-            at: (spots[i].0, spots[i].1 + (1. - shown) * 12. + float), size: tile * scale, icon: machine.icon, opacity, lit,
+            at: (spots[i].0, spots[i].1 + (1. - shown) * 12. + float), size: tile * scale, icon: machine.icon, opacity, lit, ring: 0.,
             label: Some((machine.name.clone(), space - 6., if is_main { 1. - linked.value(clock, 300, SHOW.lasting(200)) } else { 1. })),
             side: is_main.then(|| (machine.name.clone(), width / 2. - 58., linked.value(clock, 1000, SHOW.lasting(300)))),
             badge,

@@ -400,7 +400,6 @@ impl Hangar {
             Page::Connect => self.connect_opened(cx),
             Page::Webhooks => self.webhooks_opened(cx),
             Page::Company => self.company_opened(cx),
-            Page::SharedConfig => self.shared_config_opened(cx),
             Page::Status => self.status_opened(cx),
             Page::WhatsApp => self.whatsapp_opened(cx),
             _ => {}

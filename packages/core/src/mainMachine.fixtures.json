@@ -112,6 +112,11 @@
   ],
   "codes": {
     "main_machine_no_identifier": "main_machine_err_no_identifier",
+    "main_machine_git_login_missing": "main_machine_err_git_missing",
+    "main_machine_git_login_temporary": "main_machine_err_git_temporary",
+    "main_machine_git_login_not_kept": "main_machine_err_git_not_kept",
+    "main_machine_git_login_unavailable": "main_machine_err_git_unavailable",
+    "config_sync_marketplace_key": "main_machine_err_git_key",
     "main_machine_not_linked": "main_machine_err_not_linked",
     "main_machine_outdated": "main_machine_err_main_outdated",
     "main_machine_token_refused": "main_machine_err_token",

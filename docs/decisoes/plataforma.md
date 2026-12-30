@@ -610,6 +610,14 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   para quando um toque mais novo toma o lugar dele. Falta de login do Git tem código próprio (`config_sync_marketplace_login`), com o site
   no `detail`, e nunca o endereço inteiro.
   [Motivo](#o-envio-que-falha-diz-o-motivo-real-30122026).
+- **Enviar para uma máquina só não é liberação para todas.** O que vai para uma fica em `State::sent`, separado de `released`, e só
+  ela o recebe. O pedido vai por rota própria (`differences/send`, `heavy/send` na principal), que um Hangar anterior recusa. Contas
+  e aparência não são diferença: vão pelo pacote, só com o toque, e não se desfazem.
+  [Motivo](#o-envio-mora-na-tela-da-máquina-30122026).
+- **O login do Git só sai com o toque da pessoa, e nunca passa pelo app.** A máquina que precisa dele o busca na principal
+  (`git-login` e `git-login/deliver`), um site por vez e só https; a senha existe só nessa resposta e no gravador do Git. Login que
+  vence ou que o Git do destino não guarda é recusado com código próprio, nunca dado como feito.
+  [Motivo](#o-envio-mora-na-tela-da-máquina-30122026).
 - **Copiar para quem não tem nunca troca a versão de quem tem.** O pedido vai por rota própria (`differences/copy`, e
   `heavy/copy` até a principal), que um Hangar anterior recusa, e a liberação leva `missing`: a máquina que tem outra versão,
   mesmo desligada na hora do toque ou conhecendo a principal só depois, fica com a dela, e a diferença vira escolha. A origem de
@@ -2180,6 +2188,35 @@ Provas: `what_returns_after_being_erased_leaves_again_without_a_question` e
 `what_returns_different_answered_or_after_the_undo_is_still_a_question` em `plan.rs`,
 `an_erased_plugin_leaves_every_account_whatever_its_value` em `claude_config.rs` e
 `what_a_script_brings_back_after_the_deletion_leaves_again_and_the_person_learns_who_did_it` em `tests/it/main_machine.rs`.
+
+## O envio mora na tela da máquina (30/12/2026)
+
+(Pedido do dono, com o vídeo do mock aprovado por ele.) Havia duas telas para a mesma coisa: Servidores mostrava "Falta decidir" e a
+Configuração compartilhada copiava na hora. Ele mandou um plugin pela segunda, a cópia falhou por falta de login do Git no destino e a
+tela disse "a principal está desligada"; depois não achou onde mandar as chaves. As duas viraram uma: a lista diz em qual máquina falta
+algo, e a tela dela mostra o que falta, envia e conta o resultado.
+
+- **Só da principal para a máquina aberta.** Escolher a origem saiu, porque quem manda é sempre a principal. A versão que só a outra
+  tem, o que foi apagado na principal e as versões diferentes continuam em "Falta decidir", onde dá para trazer ou deixar como está.
+- **`State::sent` é um mapa por máquina, e não uma marca na liberação.** Com a marca, a versão mandada a uma máquina tomaria o lugar da
+  liberada para todas, e quem estava desligado deixaria de receber a dela. Os dois mapas numeram pela mesma contagem, e a máquina recebe
+  o de número maior.
+- **"Deixar como está" tem volta** (`differences/ask`): sem ela, o que a pessoa dispensou só voltava quando um lado mudasse, e a tela
+  dizia que não havia nada a enviar. A entrada fica em dúvida (`State::doubt`), e não anda sozinha.
+- **A falha fica no estado da máquina** (`State::failed`) até a entrada entrar. Antes sumia no reinício, e a tela voltava a dizer só
+  que faltava enviar.
+- **Loja escrita nos ajustes e nunca baixada agora é baixada.** O `settings.json` levado antes já trazia a loja, o Hangar a dava por
+  presente, pulava o download e o Claude Code recusava o plugin com "has an entry under extraKnownMarketplaces".
+- **O login é buscado, não empurrado.** Quem precisa pede à principal pela ligação que já existe entre as duas, com `send_secret`: o app
+  só diz o site. Empurrar faria a senha passar pelo celular. `git credential fill` lê na principal; no destino, `approve` grava e um novo
+  `fill` confirma, porque o gravador `cache` e o Git sem gravador aceitam o `approve` e esquecem. Login com prazo (OAuth) é recusado,
+  porque só se renova na máquina de origem. Sem gravador que guarde, entra o `store` do Git só para aquele
+  site: a senha fica em texto puro em `~/.git-credentials`, com leitura só do dono, porque sem isso o plugin não se atualizaria sozinho.
+  Se o novo não fica guardado, o login que o destino já tinha volta. Site só com SSH tem
+  código próprio: senha não resolve. O site pedido é o que o Git diz ter recusado, porque o de um submódulo não é o da loja.
+- **Limites aceitos:** quem não tem principal, ou deixou a máquina separada, não copia mais nada pela tela (as rotas `/api/config-sync`
+  ficam). Enviar para várias de uma vez é só por "Falta decidir". Contas e aparência não entram no Desfazer.
+- **Não medido:** nenhum envio real entre duas máquinas até o registro desta entrada.
 
 ## O envio que falha diz o motivo real (30/12/2026)
 
@@ -6047,8 +6084,8 @@ removida. A transferência de atalhos, último consumidor Python dos marcadores,
 em 13/11/2026 (crate `hangar-shortcut-transfer`), e os utilitários Python saíram com ela.
 
 **Só manual vale para quem não tem máquina principal (27/12/2026):** com ela, tudo menos as contas e a aparência
-[vai sozinho](#a-principal-manda-sozinha-27122026). A tela de copiar continua, para levar qualquer item, as contas e a
-aparência incluídas, de uma máquina a outra na hora.
+[vai sozinho](#a-principal-manda-sozinha-27122026). A tela de copiar [saiu](#o-envio-mora-na-tela-da-máquina-30122026), e as contas
+e a aparência vão pela tela de cada máquina.
 
 (25/09/2026, pedido do usuário.) Levar a configuração de uma máquina para outras, só manual.
 Decisões dele, que o desenho não pode amolecer: quem envia vence; segredos vão (variáveis `env`,

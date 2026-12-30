@@ -348,9 +348,9 @@ impl Hangar {
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_top_usage_card(cx)))
         });
         // Algo difere entre as máquinas: o ponto fica na engrenagem, e o clique leva direto a Máquinas.
-        let differing = self.machines_differ();
-        let gear_page = if differing { settings::Page::Servers } else { settings::Page::Appearance };
-        let gear_label = if differing { format!("{}. {}", tr("settings"), crate::api::main_machine::pending_text()) } else { tr("settings") };
+        let waiting = self.machines_waiting();
+        let gear_page = if waiting.is_some() { settings::Page::Servers } else { settings::Page::Appearance };
+        let gear_label = waiting.as_ref().map_or_else(|| tr("settings"), |text| format!("{}. {text}", tr("settings")));
         let gear = Button::new("topbar-settings").custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::muted())
                 .hover(theme::hover()).active(theme::hover()))
             .icon(chrome::small_icon(IconName::Settings, 16., theme::muted())).size(px(28.)).rounded(px(6.)).selected(settings_open)
@@ -359,7 +359,7 @@ impl Hangar {
                 if this.settings.is_some() && !this.settings_live() { this.close_settings(window, cx) }
                 else { this.open_settings(gear_page, window, cx) }
             }));
-        let gear = div().relative().child(gear).when(differing, |el| popup::anchor(el, crate::tour::anchors::MACHINE_DIFFERENCES)
+        let gear = div().relative().child(gear).when(waiting.is_some(), |el| popup::anchor(el, crate::tour::anchors::MACHINE_DIFFERENCES)
             .child(div().absolute().right(px(1.)).top(px(1.)).size(px(8.)).rounded_full().bg(theme::warning())
                 .shadow(vec![BoxShadow { color: theme::background(), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(2.), inset: false }])));
         let tours = (!least).then(|| self.render_tours_button(cx));

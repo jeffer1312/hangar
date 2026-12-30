@@ -281,7 +281,7 @@ function TextButton({ label, onPress }: { label: string; onPress: () => void }) 
 const translated = new Map<string, string>();
 
 /** As descrições no idioma da tela, pedidas só para a lista aberta. Até chegarem, e se não chegarem, vale o original. */
-function useAbouts(server: Server | undefined, texts: readonly string[]): { of: (text: string) => string; error: string } {
+export function useAbouts(server: Server | undefined, texts: readonly string[]): { of: (text: string) => string; error: string } {
   const lang = getLocale() === 'en' ? 'en' : 'pt';
   const [error, setError] = useState('');
   const [, redraw] = useState(0);
