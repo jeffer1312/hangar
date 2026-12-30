@@ -159,22 +159,24 @@ mod tests {
     use serde_json::Value;
 
     fn sample_linked(service_url: &str, machine_id: &str) -> Linked {
-        Linked {
+        let linked = Linked {
             service_url: service_url.into(),
             account: "ana".into(),
             machine_id: machine_id.into(),
-            machine_key: "chave-de-teste".into(),
+            machine_key: "chave-de-maquina-de-teste".into(),
             host: format!("{machine_id}.ana.hangar.dev.br"),
             guest_host: format!("{machine_id}--guest.ana.hangar.dev.br"),
             preview_host: format!("{machine_id}--preview.ana.hangar.dev.br"),
             hook_host: None,
             frps_addr: "frps.hangar.dev.br:443".into(),
-            frps_token: "tok".into(),
+            frps_token: "token-do-frps-de-teste".into(),
             service_public_key: base64::engine::general_purpose::STANDARD.encode([7u8; 32]),
             guest_published: false,
             preview_published: false,
             hook_published: false,
-        }
+        };
+        linked.validate().unwrap();
+        linked
     }
 
     fn machine(id: &str, online: bool) -> AccountMachine {
