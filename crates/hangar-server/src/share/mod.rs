@@ -2,6 +2,7 @@
 pub mod store;
 pub mod access_requests;
 pub mod pairs;
+pub mod peer_reach;
 pub mod tunnel;
 pub mod life;
 pub use hangar_runtime::share::life_probe;
@@ -23,6 +24,7 @@ pub struct ShareState {
     pub tunnel: tunnel::Memo,
     pub connect: Option<Arc<crate::connect::supervisor::Supervisor>>,
     pub access_requests: access_requests::AccessRequests,
+    pub peer_reach: peer_reach::PeerReach,
 }
 
 impl ShareState {
@@ -114,6 +116,7 @@ pub fn from_env(shares_file: Option<std::path::PathBuf>, dirs: Option<&crate::li
             tunnel: tunnel::Memo::default(),
             connect,
             access_requests: Default::default(),
+            peer_reach: Default::default(),
         }
     }))
 }

@@ -625,6 +625,7 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
             crate::share::owner_routes::sweep_loop(app, share, crate::share::owner_routes::SWEEP_EVERY),
         ))
     });
+    let _pair_reach = state.share.clone().map(|share| crate::AbortOnDrop(tokio::spawn(crate::share::peer_reach::watch(share))));
             std::future::pending::<()>().await;
         }
     }));

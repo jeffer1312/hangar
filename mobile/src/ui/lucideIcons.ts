@@ -224,6 +224,7 @@ import VolumeX from 'lucide-react-native/icons/volume-x';
 import Wallet from 'lucide-react-native/icons/wallet';
 import Webhook from 'lucide-react-native/icons/webhook';
 import Wifi from 'lucide-react-native/icons/wifi';
+import WifiOff from 'lucide-react-native/icons/wifi-off';
 import Workflow from 'lucide-react-native/icons/workflow';
 import Wrench from 'lucide-react-native/icons/wrench';
 import X from 'lucide-react-native/icons/x';
@@ -455,6 +456,7 @@ export const LUCIDE_ICONS = {
   Wallet,
   Webhook,
   Wifi,
+  WifiOff,
   Workflow,
   Wrench,
   X,

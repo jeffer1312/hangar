@@ -9,6 +9,8 @@ use crate::{Ctx, fields, identity, list, missing, msys_drive_path, parse, path_s
 
 const PAIR_USAGE: &str = "uso: hangar-send --pair <sessao|servidor::sessao> [tarefa...] [--substituir-tarefa] [--orq] | --pair --orq [tarefa...]";
 const ACCEPT_USAGE: &str = "uso: hangar-send --aceitar-par <link https://….ts.net:8443/par/… ou https://…--guest.….hangar.dev.br/par/…>";
+/// O servidor confere até 3 min se o endereço desta máquina abre pela internet antes de gastar o convite.
+const ACCEPT_TIMEOUT: f64 = 240.0;
 const CLOSE_USAGE: &str = "uso: hangar-send --close <sessao|servidor::sessao>";
 const CONTRACT_USAGE: &str = "uso: hangar-send --contrato [--gravar <arquivo> [--mtime <valor da leitura>]]";
 const GROUP_USAGE: &str = "uso: hangar-send --group [--tmux] <mensagem...>";
@@ -101,7 +103,7 @@ pub(crate) fn accept(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut d
     let mut body = Map::new();
     body.insert("link".into(), link.as_str().into());
     let path = format!("/api/sessions/{}/pair-accept", path_segment(&me));
-    let Ok(response) = cx.api(&cx.local(), "POST", &path, Some(&Value::Object(body).to_string()), err) else { return 1 };
+    let Ok(response) = cx.api(&cx.local().with_total(ACCEPT_TIMEOUT), "POST", &path, Some(&Value::Object(body).to_string()), err) else { return 1 };
     let Some(result) = object(&response) else { return unreadable(err, &path) };
     let [owner, session, alias] = match fields(&result, &["owner", "session", "alias"]) {
         Ok(found) => [text(found[0]), text(found[1]), text(found[2])],

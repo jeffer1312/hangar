@@ -10,6 +10,8 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 pub const FUNNEL_PORT: u16 = 8443;
+/// Página aberta da porta do convite: sai desta máquina para qualquer código, sem token e sem gastar nenhum.
+pub const OPEN_PAGE: &str = "/par/0";
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_PAGE: usize = 256 * 1024;
 const EVERY: Duration = Duration::from_secs(5);
@@ -101,6 +103,9 @@ async fn public_ips(probe: &Probe, host: &str, end: Option<Instant>) -> Result<V
     }
     Err(Failure::Dns { detail: last })
 }
+
+/// Esta máquina tem internet.
+pub async fn online(probe: &Probe) -> bool { public_ips(probe, "hangar.dev.br", None).await.is_ok() }
 
 async fn page(request: reqwest::RequestBuilder) -> Result<Vec<u8>, String> {
     let r = request.send().await.map_err(|e| e.to_string())?;

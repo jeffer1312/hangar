@@ -156,7 +156,8 @@ pub struct CurrentTool {
 /// Par de fora do grupo da sessão. `level` é o acesso DESTA sessão sob ele (`full`/`view`);
 /// `pending` = o par tem acesso completo e esta sessão ainda não (espera o "Liberar");
 /// `requested` = a outra pessoa pediu acesso completo a esta sessão e o dono ainda não respondeu;
-/// `person` = quem é, quando o par veio da empresa no Hangar Connect.
+/// `person` = quem é, quando o par veio da empresa no Hangar Connect;
+/// `down` = a máquina dele não abre daqui: `certificate` (o endereço está sem certificado) ou `offline`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairExternal {
     pub alias: String,
@@ -169,6 +170,8 @@ pub struct PairExternal {
     pub requested: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub person: Option<PairPerson>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub down: Option<String>,
 }
 
 /// A pessoa da empresa do outro lado de um par ou convite. `display_name` vazio = nome desconhecido: o

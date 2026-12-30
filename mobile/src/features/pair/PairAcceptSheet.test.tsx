@@ -15,7 +15,7 @@ vi.mock('../../ui/Toast', () => ({ toast: { ok: vi.fn(), erro: vi.fn() } }));
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), ...Object.fromEntries([
   'native_par_titulo', 'native_par_aceitar_ajuda', 'native_par_campo_aria', 'native_par_placeholder', 'native_par_qual_sessao',
-  'native_par_sem_sessao', 'native_par_aceitar', 'native_par_aceitando', 'native_par_aceito', 'erro_par_link_invalido',
+  'native_par_sem_sessao', 'native_par_aceitar', 'native_par_aceito', 'erro_par_link_invalido',
   'pair_level_title', 'pair_level_full', 'pair_level_full_hint', 'pair_level_view', 'pair_level_view_hint', 'pair_opens_sessions',
   'pair_level_received_full', 'pair_level_received_view', 'pair_not_transitive', 'sessao_fechar',
   'native_par_titulo_sessao', 'native_par_convidar', 'share_reach_checking', 'share_reach_retry', 'acesso_copiar', 'toast_copiado',
@@ -23,6 +23,7 @@ vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...a
 ].map((k) => [k, (p?: Record<string, unknown>) => (p ? `${k}:${Object.values(p).join(',')}` : k)])) }));
 vi.mock('@hangar/core', async (original) => ({ ...await original<typeof import('@hangar/core')>(), ...api }));
 import { PairAcceptSheet } from './PairAcceptSheet';
+import { toast } from '../../ui/Toast';
 
 const server = { id: 's1', label: 'casa', baseUrl: 'http://x', token: 't' };
 const sessao = (name: string, extra = {}) => ({ name, state: 'idle', serverId: 's1', serverLabel: 'casa', serverColor: '#000', ...extra });
@@ -67,7 +68,7 @@ describe('PairAcceptSheet', () => {
     expect(el.textContent).toContain('pair_not_transitive');
   });
 
-  it('resposta atrasada de uma abertura anterior não mexe no formulário novo', async () => {
+  it('resposta atrasada de uma abertura anterior não mexe no formulário novo e chega como aviso', async () => {
     let resolver!: (v: unknown) => void;
     api.acceptPair.mockReturnValue(new Promise((r) => { resolver = r; }));
     const el = document.createElement('div');
@@ -81,6 +82,7 @@ describe('PairAcceptSheet', () => {
     await render('web');
     await act(async () => { resolver({ alias: 'pc-ana', owner: 'Ana', session: 'web', level: 'view' }); });
     expect(el.textContent).not.toContain('native_par_aceito');
+    expect(toast.ok).toHaveBeenCalledWith('native_par_aceito:Ana,web');
   });
 
   it('sem sessão viva diz que não há o que parear', async () => {

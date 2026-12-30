@@ -540,6 +540,6 @@ impl Tailscale for OfflineTs {
 pub fn share_state(store: ShareStore, pairs: PairStore, life: Arc<dyn LifeProbe>, tailscale: Arc<dyn Tailscale>) -> Arc<ShareState> {
     let facts = Arc::new(LifeFacts::default());
     facts.apply_transfer_snapshot(Default::default(), Default::default());
-    Arc::new(ShareState { access_requests: Default::default(), store, pairs, lives: Lives::new(life, facts),
+    Arc::new(ShareState { access_requests: Default::default(), peer_reach: Default::default(), store, pairs, lives: Lives::new(life, facts),
         tailscale, tunnel: Default::default(), connect: None })
 }
