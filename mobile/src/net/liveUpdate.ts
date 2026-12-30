@@ -8,16 +8,20 @@ export const APPLY_AFTER_MS = 10 * 60_000;
 // O toque num aviso abre a conversa logo depois da volta: reiniciar antes disso perderia o destino.
 const SETTLE_MS = 400;
 
-let lastCheck = 0;
-let ready = false;
+// A rede costuma demorar um pouco depois da volta: a procura que falhou tenta de novo logo.
+const RETRY_AFTER_MS = 2 * 60_000;
+
+let nextCheck = 0;
+/** A atualização baixada à espera da troca. */
+let ready: string | undefined;
 let running = false;
 
 const failed = (error: unknown) => registrarDiag({ evento: 'app.update_failed', nivel: 'aviso', local_only: true,
   detalhe: error instanceof Error ? error.message : String(error) });
 
 /**
- * O app voltou para a tela depois de `awayMs` fora. Com atualização já baixada, reinicia com ela quando `idle` (na lista,
- * sem gravação nem chamada); sem, procura e baixa para a próxima volta.
+ * O app voltou para a tela depois de `awayMs` fora. Procura atualização e baixa para a próxima volta; com uma já baixada, e
+ * nenhuma mais nova, reinicia com ela quando `idle` (na lista, sem nada a perder).
  */
 export async function updateOnReturn(awayMs: number, idle: () => boolean, now = Date.now()): Promise<void> {
   if (running) return;
@@ -26,15 +30,20 @@ export async function updateOnReturn(awayMs: number, idle: () => boolean, now = 
     // Só na hora: o layout raiz carrega este arquivo, e o módulo nativo não entra na abertura.
     const { checkForUpdateAsync, fetchUpdateAsync, isEnabled, reloadAsync } = await import('expo-updates');
     if (!isEnabled) return;
-    if (ready) {
-      if (awayMs < APPLY_AFTER_MS) return;
-      await new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
-      if (idle()) await reloadAsync();
-      return;
+    if (now >= nextCheck) {
+      nextCheck = now + RETRY_AFTER_MS;
+      const found = await checkForUpdateAsync();
+      if (found.isAvailable && found.manifest.id !== ready) {
+        const fetched = await fetchUpdateAsync();
+        if (fetched.isNew) ready = fetched.manifest.id;
+        nextCheck = now + CHECK_EVERY_MS;
+        return;
+      }
+      nextCheck = now + CHECK_EVERY_MS;
     }
-    if (now - lastCheck < CHECK_EVERY_MS) return;
-    lastCheck = now;
-    if ((await checkForUpdateAsync()).isAvailable) ready = (await fetchUpdateAsync()).isNew;
+    if (!ready || awayMs < APPLY_AFTER_MS) return;
+    await new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
+    if (idle()) await reloadAsync();
   } catch (error) {
     failed(error);
   } finally {

@@ -33,7 +33,7 @@ vi.mock('react-native-svg', async () => {
   };
 });
 
-import { WorkingMark, WorkingMarkPaused } from './WorkingMark';
+import { arcTurn, WorkingMark, WorkingMarkPaused } from './WorkingMark';
 
 let root: ReturnType<typeof createRoot> | null = null;
 let container: HTMLDivElement;
@@ -103,4 +103,28 @@ it('Reduzir Movimento mostra os arcos completos e não inicia animação', () =>
   for (const view of container.querySelectorAll('[data-animated-view]')) {
     expect(JSON.parse(view.getAttribute('data-animated-view')!)).toEqual({ transform: [{ rotate: '0deg' }, { scale: 1 }] });
   }
+});
+
+it('o giro nunca anda para trás e fecha o ciclo em voltas inteiras', () => {
+  for (const k of [0, 1, 2]) {
+    let last = 0;
+    for (let i = 0; i <= 100; i++) {
+      const turn = arcTurn(k, i / 100);
+      expect(turn).toBeGreaterThanOrEqual(last - 1e-6);
+      last = turn;
+    }
+    expect(last % 360).toBeCloseTo(0);
+  }
+});
+
+it('coberta no meio da entrada, espera só o que faltava dela', () => {
+  render(false);
+  vi.advanceTimersByTime(600);
+  render(true);
+  vi.advanceTimersByTime(5000);
+  render(false);
+  vi.advanceTimersByTime(299);
+  expect(ui.start).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(2);
+  expect(ui.start).toHaveBeenCalledTimes(1);
 });

@@ -20,8 +20,8 @@ function bandAlpha(u: number): number {
   return 0;
 }
 
-/** O texto apagado com a faixa clara, que vai de `from` a `to` (borda esquerda dela, em px do começo do texto) a cada volta
- *  de `pass`, o `useNativeLoop` de quem chama: a mesma luz pode atravessar outra peça antes. `width` é a medida que `onWidth` devolveu.
+/** O texto apagado com a faixa clara, que vai de `from` a `to` (borda esquerda dela, em px do começo do texto) a cada passada
+ *  de `pass`, o `useLightPass` de quem chama: a mesma luz pode atravessar outra peça antes. `width` é a medida que `onWidth` devolveu.
  *  Fora do Reanimated: rótulo que sai da tela no meio da passada travava o Android por segundos (reanimated#10434). */
 export function LitText({ text, style, color, litColor, pass, from, to, running, width, onWidth }: {
   text: string; style?: StyleProp<TextStyle>; color: string; litColor: string;

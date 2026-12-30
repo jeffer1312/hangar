@@ -274,9 +274,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **`LayoutAnimation` só com a tela à vista.** Ele anima a próxima mudança do app inteiro, não a da tela que pediu; coberta
   (`WorkingMarkPaused`), a tela não chama. Animação nova usa o Reanimated; laço sem fim só de opacidade e transform usa o
   `useNativeLoop`. [Motivo](#app-fechava-na-conversa-com-a-lista-animando-por-baixo-28122026). Na conversa isso é obrigatório: laço
-  do Reanimated que sai da tela rodando trava o Android. [Motivo](#animação-de-conversa-fechada-travava-o-android-30122026).
+  do Reanimated que sai da tela rodando trava o Android. Fica fora só o que dura pouco (barras de voz na chamada). [Motivo](#animação-de-conversa-fechada-travava-o-android-30122026).
 - **O app do celular busca a OTA também ao voltar para a tela**, no máximo a cada 30 min, e reinicia com ela na volta seguinte, depois de 10 min fora,
-  só na lista e sem gravação nem chamada (`mobile/src/net/liveUpdate.ts`). [Motivo](#animação-de-conversa-fechada-travava-o-android-30122026).
+  só na lista, sem folha aberta, anexo por enviar, gravação ou chamada (`liveUpdate.ts` e `restartHold.ts`, em `mobile/src/net`). [Motivo](#animação-de-conversa-fechada-travava-o-android-30122026).
 - **App iOS (`mobile/`)** — interface e desempenho. Medição e exemplos em
   [frontend.md](#app-ios-mobile-interface-e-desempenho-16102026).
   - No chat, o arrasto para a direita é só o voltar do iOS: nenhum gesto do app ocupa a borda nem a faixa ao lado, e a gaveta abre pela tela
@@ -3617,7 +3617,8 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
   desenhado na lista dispara um evento (`VirtualView.setClientRect`), e cada evento tentava aplicar tudo de novo, com um erro e a pilha inteira no log,
   na thread de UI. Reabrir o app redesenha a lista toda, com todos os ícones, e por isso piorava ali. Ao abrir conversa, o rótulo trocado durante
   a carga fazia o mesmo (2.095 erros, 0,9 s).
-- **Agora, por OTA.** As tiras, os arcos, a linha dos subagentes, o ponto vivo e o giro do computador usam o `useNativeLoop`, que não passa por essa fila.
+- **Agora, por OTA.** Os arcos, a linha dos subagentes, o ponto vivo e o giro do computador usam o `useNativeLoop`, que não passa por essa fila. As tiras
+  usam o `useLightPass`: a luz delas e a da bolinha são soltas juntas a cada passada, porque dois laços sem fim se separam (segundos em 10 minutos, por conta).
   A bolinha continua no Reanimated: ela muda o traço (`d`), que não entra na atualização síncrona.
 - **Agora, no próximo binário.** `mobile/scripts/patch-reanimated.cjs` traz o PR
   [#10435](https://github.com/software-mansion/react-native-reanimated/pull/10435), publicado na 4.7.1, que pula a view que não existe mais. O `native-9` fica:

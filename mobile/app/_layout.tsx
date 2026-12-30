@@ -36,6 +36,7 @@ import { createForegroundReturnTracker } from '../src/net/foregroundTracker';
 import { holdDiagUploads } from '../src/net/diagHold';
 import { trimMemoryOnBackground } from '../src/net/memoryTrim';
 import { updateOnReturn } from '../src/net/liveUpdate';
+import { restartHeld } from '../src/net/restartHold';
 import { useVoiceAudioState } from '../src/features/voice/audioSession';
 import { scheduleAfterFirstSessions } from '../src/net/startupDeferral';
 import { WorkingMarkPaused } from '../src/ui/WorkingMark';
@@ -198,7 +199,7 @@ export default function Layout() {
         useSessions.getState().setForeground(true);
         void updateOnReturn(Date.now() - leftAt, () => {
           const audio = useVoiceAudioState.getState();
-          return onList.current && !audio.voiceActive && audio.dictations === 0;
+          return onList.current && !restartHeld() && !audio.voiceActive && audio.dictations === 0;
         });
         retryExpoPushIfDenied(useServers.getState().servers).catch(reportPushError);
       }

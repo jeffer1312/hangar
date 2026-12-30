@@ -3,19 +3,18 @@ import { Animated, Easing } from 'react-native';
 
 /** Progresso de um ciclo sem fim (cada volta soma 1), para opacidade e transform. Parado, segura o ponto; de volta, segue de perto dele.
  *  Fora do Reanimated porque lá cada quadro de um laço publica a árvore do app inteiro; o Animated escreve direto na view. */
-export function useNativeLoop(running: boolean, durationMs: number, { delayMs = 0, restart = false }: {
+export function useNativeLoop(running: boolean, durationMs: number, { delayMs = 0 }: {
   /** Espera antes da primeira volta. */
   delayMs?: number;
-  /** De volta à vista, recomeça do zero: para quem anda junto de um `useLoop`, que recomeça. */
-  restart?: boolean;
 } = {}): Animated.Value {
   const [progress] = useState(() => new Animated.Value(0));
   const stoppedAt = useRef<number | null>(null);
+  const waitLeft = useRef(delayMs);
   useEffect(() => {
     if (!running) return;
     const from = stoppedAt.current ?? 0;
-    if (restart || stoppedAt.current !== null) progress.setValue(from);
-    const wait = stoppedAt.current === null ? delayMs : 0;
+    if (stoppedAt.current !== null) progress.setValue(from);
+    const wait = waitLeft.current;
     const loop = Animated.loop(Animated.timing(progress, { toValue: from + 1, duration: durationMs, easing: Easing.linear, useNativeDriver: true, isInteraction: false }));
     const startedAt = performance.now() + wait;
     const timer = wait > 0 ? setTimeout(() => loop.start(), wait) : undefined;
@@ -24,11 +23,12 @@ export function useNativeLoop(running: boolean, durationMs: number, { delayMs = 
       clearTimeout(timer);
       loop.stop();
       const ran = performance.now() - startedAt;
-      if (restart || ran < 0) return;
+      waitLeft.current = Math.max(0, -ran);
+      if (ran < 0) return;
       // Pelo relógio: no iOS, perguntar o valor ao lado nativo só responde no próximo redesenho, e a volta ficaria presa.
       stoppedAt.current = (from + ran / durationMs) % 1;
     };
-  }, [running, durationMs, delayMs, restart, progress]);
+  }, [running, durationMs, progress]);
   return progress;
 }
 

@@ -17,8 +17,8 @@ beforeEach(async () => {
   vi.useFakeTimers();
   vi.resetModules();
   recorded.length = 0;
-  updates.checkForUpdateAsync.mockReset().mockResolvedValue({ isAvailable: true });
-  updates.fetchUpdateAsync.mockReset().mockResolvedValue({ isNew: true });
+  updates.checkForUpdateAsync.mockReset().mockResolvedValue({ isAvailable: true, manifest: { id: 'a' } });
+  updates.fetchUpdateAsync.mockReset().mockResolvedValue({ isNew: true, manifest: { id: 'a' } });
   updates.reloadAsync.mockReset().mockResolvedValue(undefined);
   mod = await import('./liveUpdate');
 });
@@ -43,12 +43,25 @@ it('aviso tocado que abre a conversa logo depois da volta não perde o destino',
   expect(updates.reloadAsync).not.toHaveBeenCalled();
 });
 
-it('sem novidade, não procura de novo a cada volta; falha fica registrada e a próxima tentativa funciona', async () => {
-  updates.checkForUpdateAsync.mockRejectedValueOnce(new Error('offline'));
+it('antes de reiniciar, troca a baixada pela mais nova; a mesma ainda no servidor não impede o reinício', async () => {
+  await back(0, () => true);
+  updates.checkForUpdateAsync.mockResolvedValue({ isAvailable: true, manifest: { id: 'b' } });
+  updates.fetchUpdateAsync.mockResolvedValue({ isNew: true, manifest: { id: 'b' } });
+  await back(mod.APPLY_AFTER_MS, () => true, T0 + mod.CHECK_EVERY_MS);
+  expect(updates.fetchUpdateAsync).toHaveBeenCalledTimes(2);
+  expect(updates.reloadAsync).not.toHaveBeenCalled();
+  await back(mod.APPLY_AFTER_MS, () => true, T0 + 2 * mod.CHECK_EVERY_MS);
+  expect(updates.fetchUpdateAsync).toHaveBeenCalledTimes(2);
+  expect(updates.reloadAsync).toHaveBeenCalledTimes(1);
+});
+
+it('falha fica registrada e tenta de novo logo; quem não achou nada espera o prazo inteiro', async () => {
+  updates.checkForUpdateAsync.mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ isAvailable: false });
   await back(0, () => true);
   expect(recorded.map((event) => event.evento)).toEqual(['app.update_failed']);
-  await back(0, () => true, T0 + mod.CHECK_EVERY_MS - 1);
-  expect(updates.checkForUpdateAsync).toHaveBeenCalledTimes(1);
-  await back(0, () => true, T0 + mod.CHECK_EVERY_MS);
-  expect(updates.fetchUpdateAsync).toHaveBeenCalledTimes(1);
+  const soon = T0 + mod.CHECK_EVERY_MS / 2;
+  await back(0, () => true, soon);
+  expect(updates.checkForUpdateAsync).toHaveBeenCalledTimes(2);
+  await back(0, () => true, soon + mod.CHECK_EVERY_MS - 1);
+  expect(updates.checkForUpdateAsync).toHaveBeenCalledTimes(2);
 });

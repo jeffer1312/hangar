@@ -19,8 +19,8 @@ export const WorkingMarkPaused = createContext(false);
 
 const AnimatedPath = Animated.createAnimatedComponent(Path);
 
-// O giro tem trechos curtos e rápidos: com menos retas a virada sai quebrada.
-const TURN_STEPS = 96;
+// O giro tem trechos curtos e rápidos. Em centésimos, o começo de cada um (0,15, 0,30, 0,63, 0,78, 0,9) cai num ponto da curva.
+const TURN_STEPS = 100;
 
 function span(c: number, from: number, to: number) {
   return ease(Math.min(1, Math.max(0, (c - from) / (to - from))));
@@ -48,11 +48,10 @@ function arcPath(k: number, t: number) {
   };
 }
 
-/** Giro (em graus) e escala do arco `k` no ponto `whole` do ciclo. */
-function arcTurn(k: number, whole: number): number {
-  const p = (whole - ARCS[k][3] / CYCLE + 1) % 1;
-  const turn = p < 0.33 ? 360 * span(p, 0, 0.33) : 0;
-  return whole >= 0.63 ? turn + 360 * (k + 1) * span(whole, 0.63, 1) : turn;
+/** Giro (em graus) do arco `k` no ponto `whole` do ciclo. Só cresce: voltar de 360 a 0 no meio viraria o arco para trás. */
+export function arcTurn(k: number, whole: number): number {
+  const from = ARCS[k][3] / CYCLE;
+  return 360 * span(whole, from, from + 0.33) + 360 * (k + 1) * span(whole, 0.63, 1);
 }
 
 function arcScale(whole: number): number {
