@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
-  parseInviteLink, parsePairLink, inviteAllows, redeemInvite, InviteRedeemError, SharePrerequisiteError, ShareReachError,
+  parseInviteLink, parsePairLink, inviteAllows, redeemInvite, InviteRedeemError, SharePrerequisiteError, ShareReachError, reachStage,
   tailscaleHost,
 } from './share';
 import * as m from './paraglide/messages';
@@ -9,6 +9,7 @@ import {
   getConfig, fetchSessionsForServer, getAtualizacao, createShare,
   createPairInvite, acceptPair, listExternalPairs, setPairAccess, leavePair, attachGuest,
 } from './api';
+import { acceptOrgPairInvite } from './orgs';
 import { _limparEsfriamentoParaTestes } from './esfriamento';
 import type { Server } from './servers';
 
@@ -250,6 +251,21 @@ describe('createShare', () => {
     expect((e as ShareReachError).stage).toBe('dns');
     expect((e as ShareReachError).detail).toBe('sem nome');
     expect((e as ShareReachError).message).toBe(m.share_reach_failed_dns());
+  });
+
+  it('certificado que não saiu vira o motivo, no lugar da etapa', () => {
+    expect(reachStage({ stage: 'funnel', cause: 'connect_certificate_rate_limited' })).toBe('certificate');
+    expect(reachStage({ stage: 'dns', cause: null })).toBe('dns');
+    expect(reachStage(undefined)).toBe('funnel');
+  });
+
+  it('aceite da empresa recusado diz o motivo e que o convite ficou, sem o número do status', async () => {
+    ambiente();
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ detail: {
+      code: 'share_reach_failed', params: { stage: 'funnel', detail: 'x', cause: 'connect_certificate_refused' }, msg: 'x' } }), { status: 409 }));
+    const own: Server = { id: 'srv-o', label: 'note', baseUrl: 'https://note.ts.net', token: 'td' };
+    await expect(acceptOrgPairInvite(own, 'inv-1', { session: 's', level: 'view' })).rejects
+      .toMatchObject({ message: `${m.share_reach_failed_certificate()} ${m.pair_accept_not_spent()}` });
   });
   it.each([404, 405])('%i na criação = servidor sem o Rust', async (status) => {
     ambiente();

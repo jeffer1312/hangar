@@ -1,6 +1,7 @@
 // Empresa no Hangar Connect: perfil, empresas, convites de entrada e caixa efêmera de convites de sessão.
 import { apiFetchForServer } from './api';
 import type { Server } from './servers';
+import { keepingInvite } from './share';
 
 export type OrgRole = 'admin' | 'member';
 export type OrgInviteKind = 'share' | 'pair';
@@ -458,10 +459,12 @@ export function acceptOrgPairInvite(
   complete_pending?: boolean;
   complete_error?: string;
 }> {
-  return apiFetchForServer(
+  return keepingInvite(apiFetchForServer(
     server,
     `/api/orgs/invites/${enc(id)}/accept-pair`,
     { method: 'POST', body: JSON.stringify(body) },
-    90_000,
-  );
+    // Até 3 min conferindo se o endereço desta máquina abre pela internet, mais a sessão nova e o resgate. O iOS mata
+    // o fetch em segundo plano, e essa queda não é do servidor (o mesmo do `postFunnel`).
+    290_000, true, undefined, false,
+  ));
 }

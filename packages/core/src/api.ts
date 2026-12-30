@@ -11,7 +11,7 @@ import { formataErro, type EnvelopeErro } from './errosApi';
 import { registrar as registrarDiag, novoReq, recordFailure, recentFailures, type RecentFailure } from './diag';
 import { dispensaPrazo, isServerParked, retryAfterMs, registrarFalha, registrarSucesso } from './esfriamento';
 import {
-  inviteAllows, parsePairLink, SharePrerequisiteError, ShareReachError, tailscaleEnableUrl, type ShareCreated, type ShareInfo,
+  inviteAllows, parsePairLink, keepingInvite, reachFailureText, reachStage, SharePrerequisiteError, ShareReachError, tailscaleEnableUrl, type ShareCreated, type ShareInfo,
 } from './share';
 import type { ExternalPair } from './externalPairs';
 import type { TagsChange, TagsDoc } from './tags';
@@ -428,7 +428,8 @@ const SESSION_FILE_TIMEOUT_MS = 60_000;
 
 // O erro leva o `code` e o `envelope` do servidor, como o do `apiFetch`: quem decide pela recusa
 // (nome em uso, conversa já aberta) decide pelo código, não pelo texto.
-export async function apiFetchForServer<T>(s: Server, path: string, init?: RequestInit, prazoMs = 8000, probe = false, fetcher?: typeof fetch): Promise<T> {
+export async function apiFetchForServer<T>(s: Server, path: string, init?: RequestInit, prazoMs = 8000, probe = false, fetcher?: typeof fetch,
+  countsOutage: boolean | 'network' = true): Promise<T> {
   let res: Response;
   // Prazo por PADRAO. Esta funcao fala com OUTRO servidor, e servidor offline atras de VPN nao
   // recusa a conexao — o socket fica pendurado e a promessa nunca resolve (o comentario do
@@ -437,7 +438,7 @@ export async function apiFetchForServer<T>(s: Server, path: string, init?: Reque
   // Antes do spread do `init`: quem precisar de outro prazo (ou de nenhum) passa o proprio sinal.
   const teto = AbortSignal.timeout(prazoMs);
   try {
-    res = await apiFetchRes(path, { signal: teto, ...init }, s, probe, true, fetcher);
+    res = await apiFetchRes(path, { signal: teto, ...init }, s, probe, countsOutage, fetcher);
   } catch (e) {
     // "signal timed out" (o texto que o navegador poe no TimeoutError) nao diz nada pra quem le a
     // tela. O WebKit ainda entrega o estouro como AbortError "Fetch is aborted": e o NOSSO teto
@@ -4229,12 +4230,17 @@ export async function acceptPair(name: string, link: string, level: PairLevel, s
   const ok = parsePairLink(link);
   if (!ok) throw Object.assign(new Error(m.erro_par_link_invalido()), { status: 400, code: 'erro_par_link_invalido' });
   // 404 aqui é sessão inexistente, com código: não é "servidor sem o Rust".
-  const r = await postFunnel<PairAccepted>(`/api/sessions/${encodeURIComponent(name)}/pair-accept`, { link: ok, level }, server, signal, false);
+  const r = await keepingInvite(postFunnel<PairAccepted>(`/api/sessions/${encodeURIComponent(name)}/pair-accept`, { link: ok, level }, server, signal, false));
   return { alias: r.alias, owner: r.owner, session: r.session, level: r.level === 'full' ? 'full' : 'view' };
 }
 
 export function listExternalPairs(server?: Server | null): Promise<ExternalPair[]> {
   return sessionFetch(server, '/api/external-pairs');
+}
+
+/** "Tentar agora" do par fora do ar: o servidor confere já as máquinas de fora; o estado novo chega pela lista. */
+export function checkExternalPairs(server?: Server | null): Promise<{ down: Record<string, string> }> {
+  return sessionFetch(server, '/api/external-pairs', { method: 'POST' });
 }
 
 /** Rota só do dono, chamada pelo clique "Liberar" ou pela confirmação ao pôr no grupo. */
@@ -4292,9 +4298,9 @@ async function postFunnel<T>(path: string, body: unknown, server: Server | null 
       );
     }
     if (d?.code === 'share_reach_failed') {
-      const stage = d.params?.stage === 'dns' ? 'dns' : 'funnel';
+      const stage = reachStage(d.params);
       throw new ShareReachError(stage, typeof d.params?.detail === 'string' ? d.params.detail : '',
-        stage === 'dns' ? m.share_reach_failed_dns() : m.share_reach_failed_funnel());
+        reachFailureText(stage));
     }
   }
   await ensureOk(res, server);

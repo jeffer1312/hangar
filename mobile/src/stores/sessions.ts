@@ -722,6 +722,8 @@ function newPairSync() {
       throw error;
     }),
     onLeft: (p) => pairNotice(m.pair_left_notice({ dono: p.owner })),
+    // A espera da lista de fora vem das falhas de quando ela não abria: volta já.
+    onBack: (entry) => { if (storeGet && storeSet) retryNow(entry.id, storeGet, storeSet); },
     onAttached: (entry) => {
       disconnect(entry.id);
       if (storeGet && storeSet) connect(serversCache, storeGet, storeSet);

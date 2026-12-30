@@ -674,6 +674,9 @@ impl Hangar {
         }
     }
 
+    /// Será lido de novo na próxima lista.
+    pub(super) fn forget_identity(&mut self, key: &str) { self.sidebar.grouping.ids.remove(key); }
+
     pub(super) fn receive_identity(&mut self, key: String, result: Result<Value, Failure>, window: &mut Window, cx: &mut Context<Self>) {
         let slot = match result {
             Ok(v) => id_slot(Some(&v)),
@@ -1552,7 +1555,7 @@ mod tests {
 
     fn ext(alias: &str, owner: &str, session: &str, level: &str, pending: bool) -> PairExternalEntry {
         PairExternalEntry { alias: alias.into(), owner: owner.into(), session: session.into(), requested: false, address: format!("https://{alias}.ts.net:8443"),
-            level: level.into(), pending, person: None }
+            level: level.into(), pending, person: None, down: None }
     }
 
     #[test]

@@ -185,6 +185,7 @@ export const SF_SYMBOLS: Partial<Record<IconName, SFSymbol>> = {
   Users: 'person.2',
   Volume2: 'speaker.wave.2',
   Wifi: 'wifi',
+  WifiOff: 'wifi.slash',
   Workflow: 'point.3.connected.trianglepath.dotted',
   Wrench: 'wrench.and.screwdriver',
   X: 'xmark',

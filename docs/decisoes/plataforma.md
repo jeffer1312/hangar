@@ -493,6 +493,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 
 ### Rede, Connect e convidados
 
+- **O computador entra na conta do Connect com o nome que tem no Hangar, e endereço do Tailscale não sobrevive ao Tailscale.**
+  Ordem do nome: o que ele já teve naquela conta, o identificador do servidor, o do sistema. `CP_PUBLIC_URL` em `.ts.net` vale
+  como vazio (`pairing::live_public_url`) só quando o próprio `tailscale` confirma que saiu e o endereço não atende; o `.env` não é reescrito.
+  [Decisão](#nome-no-connect-e-endereço-do-tailscale-que-saiu-29122026).
 - **Registro de peer nunca grava um endereço loopback, e endereço torto tem frase própria.**
   `127.0.0.1` gravado no outro lado aponta para ele mesmo: a volta bate nele, volta com o nome
   dele e o par falha PARECENDO registrado. Loopback → o endereço sai de `/api/alcance` do dono.
@@ -548,7 +552,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   local via VPN é mais lento). No nativo, o que o Connect recusa ou atende só como aparelho (bilhete de
   página, pareamento, peers, Connect) sai pelo endereço salvo que respondeu (`route::owner_route`); com a rota no
   Connect e o salvo ainda não perguntado, ele é perguntado na hora, uma vez por decisão (`route::reach_owner`). Entre servidores a
-  ordem é a mesma, menos o pedido que pode levar senha (`send_secret`), que começa pelo endereço salvo.
+  ordem é a mesma, menos o pedido que pode levar senha (`send_secret`), que começa pelo endereço salvo. O prazo de conexão do
+  `PeerClient` é menor que o de leitura, senão o endereço salvo que não responde nunca passa a vez ao Connect
+  ([motivo](#endereço-salvo-de-outra-rede-passa-a-vez-ao-connect-29122026)).
   No Expo, a procura do Tailscale de máquina sem `remote` espera 30 s, 1, 2, 5, 10 e 30 min a cada "não achei"
   seguido (`discoverRemoteRoute`); `esquecerRota` (queda da conexão, volta ao app) traz a espera de volta a 30 s.
   Prova do Connect sem resposta (rede ou prazo de 4 s) é repetida uma vez, 1 s depois, antes de a decisão
@@ -633,7 +639,12 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [plataforma.md](#compartilhar-sessão-a-porta-do-convidado-é-a-única-na-internet).
 - **Link de convite pela internet só aparece conferido de fora.** A criação (Rust) espera o nome no
   DNS público e a página do Funnel ou do Connect igual à de `127.0.0.1:8766`; não abriu, revoga e responde 409
-  `share_reach_failed` com a etapa. Os apps não chamam mais `/api/share/reachability`. Evidência em [plataforma.md](#link-de-convite-só-aparece-conferido-de-fora).
+  `share_reach_failed` com a etapa e, no Connect sem certificado, a causa lida do log do Caddy (`params.cause`). Os apps não chamam mais `/api/share/reachability`. Evidência em [plataforma.md](#link-de-convite-só-aparece-conferido-de-fora).
+- **O par só nasce com os dois lados abrindo, e o servidor vigia quem ficou de fora.** Quem aceita passa pela mesma
+  conferência antes de resgatar o código, que não é gasto na recusa. `share/peer_reach.rs` bate em `/par/0` de cada
+  máquina com par vivo a cada minuto, sem token, e põe `down` (`certificate` ou `offline`) no par da lista; os apps
+  mostram o aviso e religam a lista quando ele some. Sem internet aqui, ninguém é marcado.
+  [Motivo](#par-que-funcionava-num-sentido-só-29122026).
 - **Par externo: o token de entrada é a raiz `Share` de `kind: "pair"`, o de saída mora
   em `external_pairs.json`; os dois arquivos são só do Rust.** A pessoa da empresa mora no registro do
   convite (`shares.json`, campo `person`) e sai com ele
@@ -9764,6 +9775,21 @@ notebook e o celular, sem que ninguém tivesse trocado token.
   liberam na hora. Voltar sozinho deixaria um celular roubado voltar também. O nativo segue com "Pedir liberação de novo": lá a
   conta também é lida pelo Hangar do próprio computador.
 
+## Endereço salvo de outra rede passa a vez ao Connect (29/12/2026)
+
+Um Windows recém-instalado guardou o notebook pelo IP do Wi-Fi da casa (`192.168.15.28`), que ele não alcança. O notebook chegava nele pela
+VPN, mas as configurações da máquina principal não vinham: `main_machine_main_unreachable` em toda partida.
+
+- **A passagem para o Connect não acontecia.** Ela só vale quando a conexão não abriu, para nenhum recado chegar em dobro. O
+  `PeerClient` dava 8 s para conectar e 8 s para ler, e o `PendingRequest` do reqwest conta a leitura desde o começo do pedido e a confere
+  antes da conexão: vencia sempre a leitura, que parece pedido já entregue.
+- **Os testes não viam** porque usavam porta fechada, que recusa na hora. Endereço de outra rede não recusa nem responde.
+- **5 s para conectar, 8 s para ler.** Os 5 s contam também o TLS. A chamada seguinte já começa pelo Connect, por 5 min (`CONNECT_RETRY`).
+- **Quem espera menos de 5 s também ensina o caminho** (`Cut`). A frota, a busca e o aviso de grupo largam o pedido em 3 a 5 s, antes de o
+  Connect ser tentado, e recomeçavam sempre pelo endereço morto. A primeira chamada ainda falha; a seguinte começa pelo outro caminho.
+- **Fora disto:** a tela de Status mede só o endereço salvo e segue mostrando a máquina fora do ar. O aviso de "Connect ligado" e a primeira
+  credencial do Connect saem pelo endereço salvo; quem nunca o alcançou não ganha o caminho sozinho.
+
 ## A chave do servidor é a segunda tentativa (29/12/2026)
 
 O dono instalou o Hangar num Windows, entrou no Connect e, no notebook, a máquina nova apareceu com "falta o token neste aparelho" e o
@@ -12522,3 +12548,40 @@ vista. O dono aprovou o cartão com o nome da tarefa, a etapa, o título e a hor
 **Limites.** Chave escrita à mão no pedido, sem nome nem formato que a denuncie, aparece. O registro é da máquina que enviou: noutra, o aviso perde o cartão e mostra os valores escondidos.
 O índice da busca não é refeito: o que entrou antes desta versão continua cru nele. O pedido por horário juntado a outra mensagem na fila fica como mensagem comum. A mensagem que chega ao aplicativo antes de o envio ter conversa sai sem cartão, e o que já foi publicado não é reenviado: o cartão aparece ao reabrir a conversa. Trocar de agente antes da primeira
 leitura tira o cartão do pedido por horário. Nada foi medido em uso real.
+
+## Nome no Connect e endereço do Tailscale que saiu (29/12/2026)
+
+Visto num PC com Windows que trocou de conta do Connect e desinstalou o Tailscale: ele entrou na conta como `desktop-…`, o nome do
+sistema, embora o Hangar o chamasse por outro nome, e a página Máquinas mostrava o endereço `.ts.net` com "Não respondeu".
+
+- **Nome.** `link_this_computer` lê o identificador do servidor na hora de ligar; se a leitura falha, vale o último que o app leu. Para não
+  entrar na lista como outra máquina enquanto liga ou não responde, este computador é reconhecido pelos dois nomes, o do Hangar e o do
+  sistema; o do Hangar fica em `connect-app-machines.json` (`this_name`) para valer também logo que o app abre. Quem já está ligado não muda.
+- **Endereço público.** Sai só com as duas provas: o `tailscale` não está instalado ou pede login (`BackendState` `NeedsLogin`), e o endereço não
+  atende. Subindo, parado ou sem resposta em 2 s ele fica. O comando fora do PATH do serviço (snap, WSL) também parece "não instalado", e por
+  isso o endereço que atende nunca sai. O Connect não entra no lugar dele no QR, porque a senha do dono é recusada lá.
+- **Par de fora** (`ephemeral`) não é linha da página Máquinas, a não ser quando é o servidor aberto.
+
+**Limites.** O convite comum continua em "Testando…" na página: ele não tem `/api/peers` para responder. No macOS, o atalho
+`~/.local/bin/tailscale` que o instalador cria sobrevive ao app, e o endereço antigo continua na lista. `somente_leitura.public_url` de
+`/api/config` mostra o valor do `.env` como está. Os testes foram escritos e não rodaram na
+máquina de quem escreveu.
+
+## Par que funcionava num sentido só (29/12/2026)
+
+Um par da empresa entre dois PCs ficou pronto e só um lado alcançava o outro. O endereço de convidado de quem
+**aceitou** (`<máquina>--guest.<conta>.hangar.dev.br`) recusava o TLS com `internal_error` das 20:58 às 21:10, enquanto o
+endereço do dono do mesmo PC respondia. O envio falhava com `erro_par_fora_do_ar`, sem dizer o motivo, e a tela não
+mostrava nada.
+
+- Só quem convida passava por `reach_or_revoke`. Quem aceita entrega o próprio endereço no resgate e agora espera por ele
+  antes (`unreached`, até 180 s; o prazo dos apps fica acima disso). A recusa não gasta o convite.
+- O certificado do site de convite é pedido na primeira publicação. No mesmo dia, o outro PC teve o pedido recusado pelo
+  Let's Encrypt (`HTTP 404 Certificate not found`, `HTTP 403 authorizations for these identifiers not found`) e conseguiu
+  pouco depois. O Caddy espaça cada vez mais as tentativas. Por que o PC de quem aceitou ficou sem ele **não foi
+  confirmado**: o log está lá.
+- O Caddy roda com `admin off`, então o motivo só existe em `connect-caddy.log`. `hangar_connect::certificate` lê o fim
+  dele; a varredura de convites anota `connect.guest_certificate_failed` no diário uma vez por recusa.
+- Os dois casos se separam pelo alerta do TLS, medido com `curl`: Caddy sem certificado responde `internal_error`; o
+  `frps` sem túnel para o nome responde `unrecognized_name`, que é máquina desligada.
+- Uma falha isolada não vira aviso: a segunda batida, 5 s depois, precisa falhar também. Quem já está marcado leva uma só por volta.

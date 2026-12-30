@@ -1,5 +1,6 @@
 //! Pareamento impresso no boot e no CLI, sem iniciar o serviço.
 use super::dotenv::{SettingsEnvironment, SettingsSnapshot};
+use crate::share::tunnel::{self, Tailscale};
 use std::io::{IsTerminal, Write};
 
 pub struct Settings {
@@ -45,6 +46,31 @@ impl Settings {
         let front = if self.public_url.is_empty() {format!("http://{host}:{front_port}")} else {self.public_url.trim_end_matches('/').into()};
         (front,api)
     }
+}
+
+/// O endereço é do Tailscale e ele saiu desta máquina. Ainda subindo, parado ou sem resposta não é ter saído.
+pub(super) async fn left_by_tailscale(tailscale: &dyn Tailscale, url: &str) -> bool {
+    let on_tailnet = reqwest::Url::parse(url.trim()).is_ok_and(|url| url.host_str().is_some_and(|host| host.ends_with(".ts.net")));
+    if !on_tailnet { return false; }
+    match tokio::time::timeout(std::time::Duration::from_secs(2), tailscale.run(&["status", "--json"])).await {
+        Ok(Err(fix)) => tunnel::confirmed_absent(&fix),
+        Ok(Ok(output)) => serde_json::from_str::<serde_json::Value>(&output.stdout).is_ok_and(|status| status["BackendState"] == "NeedsLogin"),
+        Err(_) => false,
+    }
+}
+
+/// O endereço público do `.env`, ou vazio quando o Tailscale saiu e ele não atende. O `tailscale` fora do PATH do serviço também
+/// parece ausência: endereço que atende fica.
+pub(crate) async fn live_public_url(url: String) -> String {
+    let dead = left_by_tailscale(&tunnel::Real, &url).await && super::network::probe(url.trim_end_matches('/')).await["estado"] != "ok";
+    if dead { String::new() } else { url }
+}
+
+/// `live_public_url` para quem roda fora do servidor, pela linha de comando.
+pub(super) fn drop_dead_public_url(mut settings: Settings) -> Result<Settings, String> {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|error| error.to_string())?;
+    settings.public_url = runtime.block_on(live_public_url(settings.public_url));
+    Ok(settings)
 }
 
 /// A senha no QR vai codificada: `+`, `&`, `%` ou `#` crus quebram a leitura no celular.
@@ -96,13 +122,38 @@ pub fn cli(args:&[String])->std::process::ExitCode {
     let result=SettingsSnapshot::capture(&home,backend.as_deref(),environment)
         .map_err(|error|format!("pairing_config_unavailable: {error}"))
         .and_then(|snapshot|Settings::from_snapshot(&snapshot))
+        .and_then(drop_dead_public_url)
         .and_then(|settings|print(&settings,&super::network::lan_ip(),std::io::stdout().is_terminal(),&mut std::io::stdout().lock()));
     match result {Ok(())=>0.into(),Err(error)=>{eprintln!("{error}");1.into()}}
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Settings;
+    use super::{Settings, left_by_tailscale};
+    use crate::share::tunnel::{Output, Tailscale};
+    use futures_util::future::BoxFuture;
+
+    struct Answer(Result<&'static str, &'static str>);
+    impl Tailscale for Answer {
+        fn run<'a>(&'a self, _: &'a [&'a str]) -> BoxFuture<'a, Result<Output, String>> {
+            let reply = self.0.map(|text| Output { success: true, stdout: text.into(), stderr: String::new() }).map_err(str::to_owned);
+            Box::pin(async move { reply })
+        }
+    }
+
+    #[tokio::test]
+    async fn only_tailscale_itself_says_it_left() {
+        let left = async |answer, url: &str| left_by_tailscale(&Answer(answer), url).await;
+        let old = "https://casa.tail1.ts.net/";
+        for gone in [Err("tailscale nao encontrado"), Ok(r#"{"BackendState": "NeedsLogin", "Self": {"DNSName": ""}}"#)] {
+            assert!(left(gone, old).await, "{gone:?}");
+            assert!(!left(gone, "https://hangar.exemplo.com").await, "endereço próprio não depende do Tailscale");
+        }
+        for kept in [Err("tailscale timeout"), Ok(""), Ok(r#"{"BackendState": "Starting", "Self": {"DNSName": ""}}"#),
+            Ok(r#"{"BackendState": "Running", "Self": {"DNSName": "casa.tail1.ts.net."}}"#)] {
+            assert!(!left(kept, old).await, "{kept:?}");
+        }
+    }
 
     #[test]
     fn pairing_urls_encode_the_password() {

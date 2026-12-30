@@ -878,7 +878,7 @@ impl Hangar {
         }).absolute().size_0()
     }
 
-    fn machine_ident(&self, key: &str) -> Option<&str> {
+    pub(super) fn machine_ident(&self, key: &str) -> Option<&str> {
         match self.identity_slot(key) { Some(grouping::IdSlot::Known(id)) => Some(id), _ => None }
     }
 
