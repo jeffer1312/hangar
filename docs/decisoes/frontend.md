@@ -296,6 +296,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   - Tamanho de texto vem de `theme.base.text.*`, mínimo 11 pt; `fontScaleGuard.test.ts` barra número solto.
   - Ícone Lucide novo ganha SF Symbol em `src/ui/sfSymbols.ts` quando houver um de mesmo sentido.
   - Texto ao vivo (prévia) publica no máximo a cada ~50 ms; nunca um render por token.
+  - O que chega pelo SSE da conversa é aplicado evento a evento e desenhado em lote (`applyLive`, `stores/chat.ts`): o reenvio do começo da
+    conexão sai inteiro no `caught_up` ou no retrato, com prazo de 300 ms; ao vivo, o primeiro evento sai na hora e os seguintes a cada
+    50 ms. Pergunta, troca de estado e confirmação de envio não esperam. O hook (`chat.use(…)`) lê o que está na tela; `chat.use.getState()`, para decidir,
+    já inclui o que espera o quadro. [Motivo](#conversa-ao-vivo-desenhada-em-lote-no-celular-29122026).
   - Composer e ChatHeader ficam em `memo` com callbacks estáveis; quem lê a prévia é só quem a desenha.
   - Animação contínua para fora da tela e com a gaveta fechada. Na thread de UI, sem trabalho
     por quadro no JS, acompanha a taxa da tela; animação que passa pelo JS fica em no máximo ~20 fps.
@@ -468,6 +472,25 @@ O que os clientes ouvem em `/events`:
   também refaz parser, monitor e prévia via `__reprovider__`, sem esperar os polls de troca de
   arquivo. O drain resolve o adapter na hora. Ao mexer nesse fluxo, leia a
   [evidência de troca de provider](harnesses.md#troca-de-provider-durante-o-sse).
+
+## Conversa ao vivo desenhada em lote no celular (29/12/2026)
+
+- **Caso.** Cada mensagem do SSE avisava a tela em separado. O reenvio da reconexão, de até 40 eventos, e a rajada de um turno com muitas
+  ferramentas viravam um aviso por evento, e mensagem com efeito extra (a prévia que sai, a fila) dava mais de um.
+- **Junta o aviso, não a aplicação.** O evento entra na hora numa cópia do estado, e só o aviso à tela espera. Guardar os eventos crus e
+  aplicá-los depois obrigaria a rever ordem, fila, confirmação de envio e cursor; assim eles seguem o caminho de antes. Toda mudança que
+  não vem do SSE (toque, resposta HTTP, prazo) publica junto o que esperava, então nada passa à frente.
+- **Cursor.** Ele anda com a cópia, que nunca é jogada fora sem ele: abrir conexão, ler o histórico, ir ao fundo e soltar a tela
+  publicam antes, e o `reset` zera os dois.
+- **`getState()` nunca fica atrás.** Parar, Cancelar, o envio e o contexto do Jev decidem pelo que já chegou: lendo só o que está na tela, uma
+  mensagem entregue voltava ao campo e o Jev recebia o pedido anterior. Pedir que cada leitor publicasse antes deixava leitor de fora.
+- **Pergunta e troca de estado saem na hora:** a resposta da pessoa é conferida contra o que a tela mostra. A confirmação de um envio incerto
+  também: o rascunho já saiu do disco, e o campo que ainda não soube disso o gravaria de volta, com o envio em dobro no toque seguinte.
+- **A prévia usa o mesmo quadro.** Ela tinha o próprio ritmo de 50 ms, e os dois em série somavam até 100 ms.
+- **300 ms.** O retrato vem logo depois do reenvio, e o prazo só serve à conexão que não o manda. Vencido, ela segue no ritmo de 50 ms.
+- **Referência.** O T3 Code junta do mesmo jeito: retém o reenvio até o aviso de que acabou e publica uma vez.
+- **Sem prova ainda.** Nada foi medido no aparelho. O React já junta os eventos que chegam no mesmo pedaço da rede, então o ganho em
+  desenhos aparece nos que chegam em pedaços separados.
 
 ## Trabalho repetido com a conversa só aberta (29/12/2026)
 
