@@ -1324,7 +1324,7 @@ fn folder_entry<'a>(item: &str, name: &'a str) -> Option<(&'a str, &'a str)> {
     ((allowed.contains(&folder) || item == rules::ITEM && folder.is_empty())
         && !base.is_empty()
         && ![".", ".."].contains(&base)
-        && (!folder.is_empty() || base.ends_with(".md"))
+        && (item != rules::ITEM || rules::accepts(folder, base))
         && !escapes(name))
     .then_some((folder, base))
 }

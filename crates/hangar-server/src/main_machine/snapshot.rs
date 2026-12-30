@@ -84,10 +84,9 @@ impl Signature {
             }
             "claude_instructions" => {
                 let mut paths = vec![rules::copies_file(home)];
-                paths.extend(children(claude).into_iter().filter(|path| path.extension().is_some_and(|extension| extension == "md")));
-                for folder in rules::FOLDERS {
-                    tree(&claude.join(folder), &mut paths, &mut HashSet::new());
-                }
+                let loose = children(claude).into_iter().chain(children(&claude.join("docs")));
+                paths.extend(loose.filter(|path| path.extension().is_some_and(|extension| extension == "md")));
+                tree(&claude.join("rules"), &mut paths, &mut HashSet::new());
                 paths
             }
             "claude_hooks" => {

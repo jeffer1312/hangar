@@ -1675,7 +1675,7 @@ mudar na principal chega às outras sozinho. Ajustes, chaves e regras podem ser 
 |---|---|---|
 | Ajustes do Hangar (voz, ditado, atalhos, avisos, padrões das sessões novas) | Skills, agentes, comandos e estilos | Login das contas |
 | Chaves de API e provedores | Hooks e plugins | Serviço instalado na própria máquina ou na rede de casa |
-| Regras pessoais (`CLAUDE.md`, `AGENTS.md`, `rules` e `docs` da pasta `~/.claude`) | Servidores MCP e variáveis de ambiente | Pastas, editor e comandos escolhidos nela |
+| Regras pessoais (`CLAUDE.md`, `AGENTS.md`, `rules` e os `.md` de `docs`, na pasta `~/.claude`) | Servidores MCP e variáveis de ambiente | Pastas, editor e comandos escolhidos nela |
 | | Preferências do Claude Code e do Codex | `CLAUDE.local.md` e a aparência |
 
 **Escolher.** Toque na máquina que será a principal. As outras aparecem marcadas: desmarque a que deve ficar separada e toque

@@ -86,6 +86,14 @@ fn item(entry: &str) -> &str {
     entry.split_once('/').map_or(entry, |(item, _)| item)
 }
 
+/// Entrou nas regras depois delas: na máquina que já as comparou, também tem a sua primeira vez.
+const GUIDES: &str = "claude_instructions/docs";
+
+/// O que a primeira comparação conta como um conjunto.
+fn first_set(entry: &str) -> &str {
+    if entry.strip_prefix(GUIDES).is_some_and(|rest| rest.starts_with('/')) { GUIDES } else { item(entry) }
+}
+
 pub fn is_automatic(entry: &str) -> bool {
     AUTOMATIC.contains(&item(entry))
 }
@@ -291,7 +299,7 @@ pub fn plan(local: &Sides, main: &MainView, state: &State) -> Plan {
         }
         plan.compare(entry, here, there, state);
     }
-    plan.first_done = compared_items().filter(|item| !incomplete.contains(item)).map(str::to_owned).collect();
+    plan.first_done = compared_items().chain([GUIDES]).filter(|set| !incomplete.contains(item(set))).map(str::to_owned).collect();
     plan
 }
 
@@ -380,13 +388,13 @@ impl Plan {
             // Esperava o toque quando a principal ganhou outra versão: a pessoa escolhe, e nada daqui se troca sozinho.
             (None, Some(_), Some(_)) if rewound || state.held.contains(entry) => self.differ(entry, Kind::Changed, here, there),
             (None, Some(_), Some(_)) => {
-                if state.first.contains(entry) || !state.first_done.contains(item(entry)) {
+                if state.first.contains(entry) || !state.first_done.contains(first_set(entry)) {
                     self.first.push(entry.to_owned());
                 }
                 self.conflicts.push(entry.to_owned());
             }
             (None, Some(_), None) => {
-                if state.first_done.contains(item(entry)) && !state.held.contains(entry) {
+                if state.first_done.contains(first_set(entry)) && !state.held.contains(entry) {
                     self.send.push(entry.to_owned());
                 } else {
                     self.held.push(entry.to_owned());
@@ -550,6 +558,22 @@ mod tests {
         b.round(&mut main);
         let resting = b.round(&mut main);
         assert!(resting.take.is_empty() && resting.send.is_empty() && resting.differences.is_empty());
+    }
+
+    #[test]
+    fn guides_are_a_first_time_on_a_machine_that_already_compared_the_rules() {
+        const GUIDE: &str = "claude_instructions/docs/guia.md";
+        let mut main = Machine::main("a", &[(RULE, "1")]);
+        let mut b = Machine::default();
+        b.round(&mut main);
+        // O estado gravado por um Hangar que não conhecia os guias.
+        b.state.first_done.remove(GUIDES);
+        b.set(GUIDE, "1");
+        let first = b.round(&mut main);
+        assert!(first.send.is_empty());
+        assert_eq!(kinds(&first), [(GUIDE, Kind::OnlyHere)]);
+        b.set("claude_instructions/docs/novo.md", "1");
+        assert_eq!(b.round(&mut main).send, ["claude_instructions/docs/novo.md"], "criado depois da primeira vez");
     }
 
     #[test]

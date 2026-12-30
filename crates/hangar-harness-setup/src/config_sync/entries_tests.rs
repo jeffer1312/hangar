@@ -307,12 +307,13 @@ async fn the_files_the_rules_send_the_agent_to_read_travel_with_them() {
     std::fs::create_dir_all(main.path(".claude/docs/guias")).unwrap();
     main.write(".claude/docs/contas.md", "contas");
     main.write(".claude/docs/guias/a.md", "guia");
+    main.write(".claude/docs/manual.pdf", "anexo");
     main.write(".claude/CLAUDE.local.md", "só desta máquina");
-    let entries = ["claude_instructions/docs/contas.md", "claude_instructions/docs/guias"];
-    assert_eq!(main.snapshot().sides.keys().collect::<Vec<_>>(), entries);
+    let entries = ["claude_instructions/docs/contas.md"];
+    assert_eq!(main.snapshot().sides.keys().collect::<Vec<_>>(), entries, "anexo e subpasta ficam");
     let outcomes = here.take(&main, &entries).await;
     assert!(outcomes.len() == entries.len() && outcomes.values().all(applied), "{outcomes:?}");
-    assert_eq!((here.text(".claude/docs/contas.md"), here.text(".claude/docs/guias/a.md")), ("contas".into(), "guia".into()));
+    assert_eq!(here.text(".claude/docs/contas.md"), "contas");
     assert_eq!(here.snapshot().sides, main.snapshot().sides);
 }
 

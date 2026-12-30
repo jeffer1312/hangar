@@ -16671,7 +16671,7 @@
   "main_machine_step_keys": "API keys",
   "main_machine_step_keys_hint": "Transcription, Jev and models",
   "main_machine_step_rules": "Personal rules",
-  "main_machine_step_rules_hint": "CLAUDE.md, AGENTS.md and rules",
+  "main_machine_step_rules_hint": "CLAUDE.md, AGENTS.md, rules and docs",
   "main_machine_sending": "Sending…",
   "main_machine_sent": "Sent",
   "main_machine_step_failed": "Not everything went",

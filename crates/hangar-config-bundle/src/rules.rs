@@ -1,4 +1,4 @@
-//! As regras pessoais (`~/.claude/*.md`, `rules/` e `docs/`): link continua link, e o bloco que o Hangar escreve no
+//! As regras pessoais (`~/.claude/*.md`, `rules/` e `docs/*.md`): link continua link, e o bloco que o Hangar escreve no
 //! `CLAUDE.md` é o de cada máquina, porque muda com a versão.
 use std::{
     collections::BTreeMap,
@@ -20,6 +20,11 @@ pub const LOCAL: &str = "CLAUDE.local.md";
 /// As pastas que viajam com as regras: `docs` guarda o que elas mandam ler.
 pub const FOLDERS: &[&str] = &["rules", "docs"];
 
+/// Fora de `rules` só vai o `.md` solto: anexo e subpasta de `docs` podem ser grandes ou mudar sozinhos.
+pub fn accepts(folder: &str, base: &str) -> bool {
+    folder == "rules" || base.ends_with(".md")
+}
+
 /// Só os arquivos da raiz levam o bloco do Hangar.
 pub fn is_root(name: &str) -> bool {
     !name.contains('/')
@@ -28,8 +33,9 @@ pub fn is_root(name: &str) -> bool {
 /// O caminho pertence ao conjunto que viaja (`claude` já resolvido).
 fn in_set(claude: &Path, path: &Path) -> bool {
     path.strip_prefix(claude).is_ok_and(|rest| {
-        FOLDERS.iter().any(|folder| rest.starts_with(folder))
-            || rest.components().count() == 1
+        let depth = rest.components().count();
+        rest.starts_with("rules")
+            || (depth == 1 || depth == 2 && rest.starts_with("docs"))
                 && rest.extension().is_some_and(|e| e == "md")
                 && rest != Path::new(LOCAL)
     })
