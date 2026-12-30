@@ -212,6 +212,17 @@ fn research_case_arrives_with_the_same_status_and_the_source_unchanged() {
     git::verify(&dest, &export.manifest).unwrap();
 }
 
+/// O pacote interrompido deixa a ref sem os objetos dela, e o git do repositório passa a falhar.
+#[test]
+fn a_ref_left_by_an_interrupted_package_is_removed() {
+    let w = World::new();
+    let left = w.a.join(".git/refs/hangar/machine-move").join(ID);
+    write(&left, format!("{}\n", "1".repeat(40)));
+    fails(&w.a, &["for-each-ref", "--format=%(objecttype)", "refs/hangar"]);
+    for _ in 0..2 { git::forget_export(&w.a, ID).unwrap(); }
+    assert!(text(&w.a, &["for-each-ref", "refs/hangar"]).is_empty() && !left.exists());
+}
+
 fn refusal(w: &World, from: &Path) -> &'static str {
     w.export_capped(from, git::MAX_PACKAGE_BYTES).unwrap_err().code
 }

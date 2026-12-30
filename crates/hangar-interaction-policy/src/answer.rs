@@ -67,6 +67,11 @@ pub struct Body {
 }
 
 impl Body {
+    /// Há resposta digitada, e não só opção marcada.
+    pub fn has_text(&self) -> bool {
+        self.answers.iter().any(|item| item.value.as_deref().is_some_and(|text| !text.trim().is_empty()))
+    }
+
     pub fn interaction_id(&self) -> Option<&str> {
         self.interaction_id.as_deref()
     }

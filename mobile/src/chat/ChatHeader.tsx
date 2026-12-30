@@ -1,7 +1,7 @@
 import { Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useLocalSearchParams } from 'expo-router';
-import { cwdParts, isOrq, isSubagent, rotuloEstado, sessionHeaderDescription, shownState, subagentTitle, type State, type SubagentsRunning, type ThemeTokens } from '@hangar/core';
+import { cwdParts, handoffBusy, isOrq, isSubagent, rotuloEstado, sessionHeaderDescription, shownState, subagentTitle, type State, type SubagentsRunning, type ThemeTokens } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { TourAnchor } from '../features/tour/TourAnchor';
 import { Icon } from '../ui/Icon';
@@ -68,7 +68,7 @@ export function ChatHeader({
   const cwd = useSessions((s) => s.rows.find((r) => r.serverId === serverId && r.name === name)?.cwd);
   // A dica da mudança de máquina só aponta o ⋯ quando o item existe lá (as mesmas condições do MoreSheet).
   const orqRow = useSessions((s) => { const r = s.rows.find((x) => x.serverId === serverId && x.name === name); return r ? isOrq(r) : true; });
-  const moving = useSessions((s) => !!s.rows.find((r) => r.serverId === serverId && r.name === name)?.handoff);
+  const moving = useSessions((s) => handoffBusy(s.rows.find((r) => r.serverId === serverId && r.name === name)?.handoff));
   const canMove = useServers((s) => { const own = moveMachines(s.servers); return own.length > 1 && own.some((x) => x.id === serverId); })
     && !orqRow && state !== 'dead' && !moving;
   const provider = useSessions((s) => s.rows.find((r) => r.serverId === serverId && r.name === name)?.provider);

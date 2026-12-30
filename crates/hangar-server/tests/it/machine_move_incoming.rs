@@ -81,6 +81,13 @@ impl B {
         (status, serde_json::from_slice(&response.bytes().await.unwrap()).unwrap_or(Value::Null))
     }
 
+    async fn put_part(&self, id: &str, part: u32, sha: &str, bytes: &[u8]) -> (u16, Value) {
+        let response = reqwest::Client::new().put(self.url(&format!("/{id}/package/{part}?sha256={sha}"))).bearer_auth(OWNER)
+            .body(bytes.to_vec()).send().await.unwrap();
+        let status = response.status().as_u16();
+        (status, serde_json::from_slice(&response.bytes().await.unwrap()).unwrap_or(Value::Null))
+    }
+
     fn record_path(&self, id: &str) -> PathBuf { self.home.join(".hangar/machine-moves/incoming").join(format!("{id}.json")) }
 
     /// Muda o registro em disco por fora, como ficaria depois de uma fase que o teste não roda.
@@ -121,7 +128,9 @@ impl B {
     }
 
     /// O pacote que A mandaria: bundle, manifesto e a conversa do Claude, num `tar`.
-    fn package(&self, id: &str, a: &Path) -> (PathBuf, String) {
+    fn package(&self, id: &str, a: &Path) -> (PathBuf, String) { self.package_with(id, a, archive::pack) }
+
+    fn package_with(&self, id: &str, a: &Path, pack: fn(&Path, &[(&str, &Path)]) -> Result<archive::Packed, archive::ArchiveError>) -> (PathBuf, String) {
         let work = self.base.path().join(format!("pkg-{id}"));
         std::fs::create_dir_all(&work).unwrap();
         let export = git::export(a, id, &work, git::MAX_PACKAGE_BYTES).unwrap();
@@ -148,7 +157,7 @@ impl B {
         entries.extend(collected.into_iter().map(|(name, path)| (format!("conversation/{name}"), path)));
         let refs: Vec<(&str, &Path)> = entries.iter().map(|(name, path)| (name.as_str(), path.as_path())).collect();
         let tar = work.join("package.tar");
-        let packed = archive::pack(&tar, &refs).unwrap();
+        let packed = pack(&tar, &refs).unwrap();
         (tar, packed.sha256)
     }
 
@@ -235,6 +244,48 @@ async fn machine_move_package_checks_the_hash_repeats_and_refuses_above_the_ceil
     let mut reply = vec![0u8; 64];
     let read = stream.read(&mut reply).await.unwrap();
     assert!(String::from_utf8_lossy(&reply[..read]).starts_with("HTTP/1.1 413"), "{}", String::from_utf8_lossy(&reply[..read]));
+}
+
+/// O pacote compactado chega em partes: cada uma conferida e repetível, e só com todas a mudança passa a recebida e abre.
+#[tokio::test(flavor = "multi_thread")]
+async fn machine_move_package_in_parts_is_checked_repeated_and_opened() {
+    let b = B::start().await;
+    let (a, _) = b.repos();
+    let (status, offered) = b.call(reqwest::Method::POST, "", Some(b.offer_body(ID, &a))).await;
+    assert_eq!(status, 200, "{offered}");
+    assert!(offered["package"]["part_bytes"].as_u64().is_some_and(|n| n > 0) && offered["package"]["max_bytes"].as_u64() > Some(git::MAX_PACKAGE_BYTES), "{offered}");
+    let (tar, sha) = b.package_with(ID, &a, archive::pack_compressed);
+    let raw = std::fs::read(&tar).unwrap();
+    let chunks: Vec<&[u8]> = raw.chunks(raw.len() / 2 + 1).collect();
+    let hash = hangar_core::ids::sha256_hex;
+    let end = json!({"sha256": sha, "bytes": raw.len(), "parts": chunks.len()});
+
+    let (status, body) = b.put_part(ID, 0, &"0".repeat(64), chunks[0]).await;
+    assert_eq!((status, code(&body)), (422, "machine_move_package_hash_mismatch"), "{body}");
+    assert_eq!(b.put_part("naoexiste", 0, &hash(chunks[0]), chunks[0]).await.0, 404);
+    assert_eq!(b.put_part(ID, 4096, &hash(chunks[0]), chunks[0]).await.0, 413, "acima do teto");
+    // Sem tamanho declarado, o corpo que passa de uma parte é recusado pelo que chega.
+    let over = vec![0u8; offered["package"]["part_bytes"].as_u64().unwrap() as usize + 1];
+    let url = b.url(&format!("/{ID}/package/0?sha256={}", hash(&over)));
+    let body = reqwest::Body::wrap_stream(futures_util::stream::once(async move { Ok::<_, std::io::Error>(over) }));
+    assert_eq!(reqwest::Client::new().put(url).bearer_auth(OWNER).body(body).send().await.unwrap().status(), 413);
+    assert_eq!(b.put_part(ID, 0, &hash(chunks[0]), chunks[0]).await.0, 200);
+    let (status, body) = b.call(reqwest::Method::POST, &format!("/{ID}/package"), Some(end.clone())).await;
+    assert_eq!((status, code(&body)), (409, "machine_move_package_missing"), "{body}");
+    assert_eq!(b.put_part(ID, 0, &hash(chunks[0]), chunks[0]).await.0, 200, "a mesma parte de novo");
+    assert_eq!(b.put_part(ID, 1, &hash(chunks[1]), chunks[1]).await.0, 200);
+    for _ in 0..2 {
+        let (status, body) = b.call(reqwest::Method::POST, &format!("/{ID}/package"), Some(end.clone())).await;
+        assert_eq!((status, body["phase"].as_str()), (200, Some("received")), "{body}");
+    }
+
+    // A conversa daqui com o mesmo id para a abertura depois de o pacote ser lido: ele chegou inteiro.
+    let other = b.home.join(".claude/projects/-outra").join(format!("{SID}.jsonl"));
+    std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+    std::fs::write(&other, "outra conversa\n").unwrap();
+    assert_eq!(b.call(reqwest::Method::POST, &format!("/{ID}/open"), None).await.0, 202);
+    let done = b.wait_phase(ID, &["opened", "undone"]).await;
+    assert_eq!((done["error"]["stage"].as_str(), done["error"]["code"].as_str()), (Some("conversation"), Some("machine_move_conversation_diverged")), "{done}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

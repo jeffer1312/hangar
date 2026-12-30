@@ -12,7 +12,7 @@ mod dialog;
 pub(super) struct Moves { sizes: HashMap<String, u64>, follow: Option<Follow> }
 
 #[derive(Clone, Debug, PartialEq)]
-struct Follow { from: Target, to: Target }
+struct Follow { from: Target, to: Target, id: Option<String> }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Tone { Busy, Failed, Silent }
@@ -99,7 +99,7 @@ impl Notice {
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
 #[serde(default)]
-pub(super) struct Conversation { pub(super) mode: String, pub(super) reason: Option<String> }
+pub(super) struct Conversation { pub(super) mode: String, pub(super) reason: Option<String>, pub(super) bytes: Option<u64> }
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
 #[serde(default)]
@@ -153,7 +153,10 @@ impl Preview {
                 Some(reason) => format!("{}: {reason}", tr("machine_move_conv_summary")),
                 None => tr("machine_move_conv_summary"),
             }
-        } else { tr("machine_move_conv_native") };
+        } else {
+            let whole = tr("machine_move_conv_native");
+            conversation.bytes.map_or(whole.clone(), |bytes| format!("{whole} · {}", super::device::size_text(bytes)))
+        };
         if self.clone { text = format!("{text} ({})", tr("machine_move_clone_note")); }
         text
     }
@@ -235,7 +238,7 @@ impl Hangar {
     pub(super) fn move_phase(&self, session: &SessionInfo) -> Option<RowPhase> {
         let h = session.handoff.as_ref()?;
         let name = self.machine_name_of_id(h.machine.as_deref()?);
-        let bytes = h.move_id.as_ref().and_then(|m| self.machine_moves.sizes.get(m).copied());
+        let bytes = h.package_bytes.or_else(|| h.move_id.as_ref().and_then(|m| self.machine_moves.sizes.get(m).copied()));
         row_phase(h, &name, bytes)
     }
 
@@ -344,9 +347,9 @@ impl Hangar {
 
     /// O pedido saiu (202): guarda o tamanho para a fase "enviando" e passa a seguir a sessão.
     pub(super) fn machine_move_started(&mut self, from: Target, to_key: String, id: Option<String>, bytes: u64) {
-        if let Some(id) = id { self.machine_moves.sizes.insert(id, bytes); }
+        if let Some(id) = &id { self.machine_moves.sizes.insert(id.clone(), bytes); }
         let to = Target::new(&to_key, &from.name);
-        self.machine_moves.follow = Some(Follow { from, to });
+        self.machine_moves.follow = Some(Follow { from, to, id });
     }
 
     /// A cada lista: a sessão aberta que está mudando de máquina passa a ser seguida, e quando ela sai daqui e aparece lá, a
@@ -356,13 +359,21 @@ impl Hangar {
         if let Some(target) = &selected
             && let Some(h) = self.target_session(target).and_then(|s| s.handoff.as_ref()).filter(|h| moving(h))
             && let Some(key) = h.machine.as_deref().and_then(|id| self.machine_key_of_id(id)) {
-            let to = Target::new(&key, &target.name);
-            self.machine_moves.follow = Some(Follow { from: target.clone(), to });
+            let (to, id) = (Target::new(&key, &target.name), h.move_id.clone());
+            self.machine_moves.follow = Some(Follow { from: target.clone(), to, id });
         }
         let Some(follow) = self.machine_moves.follow.clone() else { return };
         if selected.as_ref().is_some_and(|s| *s != follow.from) { self.machine_moves.follow = None; return; }
-        match self.target_session(&follow.from).and_then(|s| s.handoff.as_ref()) {
-            Some(h) if h.machine.is_some() && failed(h) => { self.machine_moves.follow = None; return; }
+        let session = self.target_session(&follow.from);
+        match session.and_then(|s| s.handoff.as_ref()) {
+            // A linha ainda mostra a falha da tentativa anterior.
+            Some(h) if failed(h) && follow.id.is_some() && h.move_id != follow.id => return,
+            Some(h) if h.machine.is_some() && failed(h) => {
+                let text = session.and_then(|s| self.move_phase(s)).map(|phase| format!("{}: {}", follow.from.name, phase.text));
+                self.machine_moves.follow = None;
+                if let Some(text) = text { window.push_notification(Notification::error(text), cx); }
+                return;
+            }
             Some(h) if moving(h) => return,
             _ => {}
         }
@@ -534,11 +545,14 @@ mod tests {
         assert!(line.contains("f5") && !line.contains("f6"), "o que não se refaz lá aparece sempre: {line}");
         let old = Preview { ignored_left: (0..5).map(|i| Left { path: format!(".env.{i}"), bytes: Some(1024), keep: None }).collect(), ..Preview::default() };
         assert!(old.left_line().unwrap().contains(".env.4"), "servidor sem a marca: vale o nome");
-        let summary = Preview { conversation: Some(Conversation { mode: "summary".into(), reason: None }), clone: true, ..p };
+        let summary = Preview { conversation: Some(Conversation { mode: "summary".into(), ..Default::default() }), clone: true, ..p };
         assert_eq!(summary.conversation_line(), "Só um resumo da conversa vai junto (clone novo: instale as dependências lá)");
-        let reason = |r: &str| Preview { conversation: Some(Conversation { mode: "summary".into(), reason: Some(r.into()) }), ..Preview::default() }.conversation_line();
+        let reason = |r: &str| Preview { conversation: Some(Conversation { mode: "summary".into(), reason: Some(r.into()), bytes: None }), ..Preview::default() }.conversation_line();
         assert_eq!(reason("other_path"), "Só um resumo da conversa vai junto: a pasta lá tem outro caminho");
         assert_eq!(reason("unproven_format"), "Só um resumo da conversa vai junto: a cópia da conversa deste agente não foi comprovada");
+        assert_eq!(reason("no_space"), "Só um resumo da conversa vai junto: a conversa não cabe no disco de lá");
+        let whole: Preview = serde_json::from_value(json!({"ok": true, "conversation": {"mode": "native", "bytes": 300_941_312u64}})).unwrap();
+        assert_eq!(whole.conversation_line(), "Conversa inteira: o agente continua de onde parou · 287,0 MB");
         assert_eq!(reason("motivo_novo"), "Só um resumo da conversa vai junto: motivo_novo", "motivo novo aparece como veio");
     }
 }

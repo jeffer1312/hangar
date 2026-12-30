@@ -299,7 +299,7 @@ fn facts_of(row: &SessionRow, rows: &[SessionRow], queue: &[Value], stopped_at: 
         question_open: row.pending_questions > 0 || row.question.is_some() || row.ask_form.is_some(),
         orq: in_orq(row, rows),
         user_after_stop: stopped_at.is_some_and(|at| queue.iter().any(|entry| from_someone(entry) && entry["ts"].as_f64().is_some_and(|ts| ts > at))),
-        handoff: handoff || row.handoff.is_some(),
+        handoff,
     }
 }
 
@@ -486,6 +486,8 @@ mod tests {
         let asking = row(json!({"name": "s", "pending_questions": 1}));
         assert!(facts_of(&asking, &[], &[], None, false).question_open);
         assert!(facts_of(&asking, &[], &[], None, true).handoff);
+        let failed = row(json!({"name": "s", "handoff": {"state": "failed", "provider": "claude", "account": "", "machine": "b"}}));
+        assert!(!facts_of(&failed, &[], &[], None, false).handoff, "a falha na linha não segura o continuar sozinho");
         assert!(!facts.off && facts_of(&row(json!({"name": "s", "auto_continue_off": true})), &[], &[], None, false).off, "o interruptor vem da linha");
     }
 

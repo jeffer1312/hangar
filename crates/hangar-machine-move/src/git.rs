@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-/// Teto do pacote: o mesmo corpo máximo que o destino aceita.
+/// Teto do pacote num pedido só: o corpo máximo que o destino aceita. Em partes vale o `intake::MAX_WHOLE_BYTES`.
 pub const MAX_PACKAGE_BYTES: u64 = 100 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(600);
 const LARGEST_SHOWN: usize = 10;
@@ -255,6 +255,14 @@ pub fn export(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64) -> Resul
     export_unchecked(git_cwd, id, out_dir, max_bytes)
 }
 
+/// Tira a ref que um `export` interrompido deixou na origem; sem ela, não faz nada.
+pub fn forget_export(git_cwd: &Path, id: &str) -> Result<()> {
+    if !valid_id(id) {
+        return Err(fail(INVALID, "id inválido"));
+    }
+    git_ok(git_cwd, &["update-ref", "-d", &out_ref(id)]).map(drop)
+}
+
 /// O `export` para quem acabou de passar pelo `check`.
 pub fn export_unchecked(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64) -> Result<Export> {
     if !valid_id(id) {
@@ -265,7 +273,7 @@ pub fn export_unchecked(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64
     }
     fs::create_dir_all(out_dir).map_err(|e| fail(FAILED, format!("criar a pasta do pacote: {e}")))?;
     // Sobra de uma tentativa anterior com o mesmo id (processo que caiu no meio).
-    git_ok(git_cwd, &["update-ref", "-d", &out_ref(id)])?;
+    forget_export(git_cwd, id)?;
     let [index, real] = <[PathBuf; 2]>::try_from(git_paths(git_cwd, &["index", "objects"])?)
         .map_err(|_| fail(FAILED, "git rev-parse --git-path respondeu fora do esperado"))?;
     let job = ExportJob {

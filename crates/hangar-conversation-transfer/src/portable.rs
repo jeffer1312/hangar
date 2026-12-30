@@ -77,7 +77,7 @@ pub fn claude_has_context(raw: &[u8]) -> Result<bool, TransferError> {
 }
 
 fn has_portable_content(blocks: &Value) -> bool {
-    if has_image_block(blocks) {
+    if has_image_block(blocks.as_array().map_or(&[], Vec::as_slice)) {
         return true;
     }
     if let Some(text) = blocks.as_str() {
@@ -130,7 +130,7 @@ pub fn portable_dossier(
             .as_str()
             .ok_or_else(|| TransferError::new("session_transfer_invalid_source_schema"))?;
         let blocks = &row["message"]["content"];
-        if has_image_block(blocks) {
+        if has_image_block(blocks.as_array().map_or(&[], Vec::as_slice)) {
             omitted_images += 1;
         }
         let mut texts = Vec::new();
@@ -284,9 +284,9 @@ fn parse_records(raw: &[u8]) -> Result<Vec<Value>, TransferError> {
         .map_err(TransferError::from)
 }
 
-fn has_image_block(blocks: &Value) -> bool {
+pub(crate) fn has_image_block(blocks: &[Value]) -> bool {
     let is_image = |block: &Value| block["type"] == "image";
-    blocks.as_array().into_iter().flatten().any(|block| {
+    blocks.iter().any(|block| {
         is_image(block)
             || block["content"]
                 .as_array()
