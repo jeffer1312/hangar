@@ -239,13 +239,13 @@ impl Hangar {
     fn own_page_session(&mut self, strip: bool, session: &str, window: &mut Window, cx: &mut Context<Self>) {
         let session = session.to_owned();
         if self.show_own_session(strip, &session, window, cx) { return; }
-        let from = self.selected_key();
+        let from = (self.selected_key(), self.page_open());
         self.own_assistant.session = Some(cx.spawn_in(window, async move |this, cx| {
             for _ in 0..SESSION_TRIES {
                 cx.background_executor().timer(SESSION_WAIT).await;
-                // A pessoa foi para outra conversa no meio: ela não troca de novo. A faixa pode ter se despedido sozinha.
+                // A pessoa foi para outra conversa ou página no meio: a tela não troca de novo. A faixa pode ter se despedido sozinha.
                 let done = this.update_in(cx, |this, window, cx| {
-                    let left = this.selected_key() != from || !strip && !this.own_assistant.open;
+                    let left = (this.selected_key(), this.page_open()) != from || !strip && !this.own_assistant.open;
                     left || this.show_own_session(strip, &session, window, cx)
                 });
                 if done.unwrap_or(true) { return; }
@@ -257,16 +257,15 @@ impl Hangar {
     /// Mostra a sessão, se já está na lista ou se a lista da máquina dela ainda vem. A faixa cobriria o campo de mensagem
     /// dela, e a página aberta por baixo, a conversa.
     fn show_own_session(&mut self, strip: bool, session: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        // Só o nome: a sessão da dona do Assistente do Hangar, ou a que a página abriu na máquina conectada.
-        let here = (!session.contains("::")).then(|| (self.active_key(), session.to_owned()));
-        let Some((server, name)) = self.assistant_session_home(session).into_iter().chain(here).find(|(server, name)| {
+        let Some((server, name)) = self.assistant_session_home(session).filter(|(server, name)| {
             self.target_session(&super::sidebar::Target::new(server, name)).is_some()
-                || !self.is_active_key(server) && self.remote.get(server).is_some_and(|list| !list.loaded)
+                || !self.is_active_key(server) && self.remote.get(server).is_some_and(|list| !list.loaded && list.error.is_none())
         }) else { return false };
         self.own_assistant.session = None;
         if strip {
             if matches!(self.own_assistant.strip, Strip::Opening | Strip::Up) { self.leave_strip(window, cx); }
             self.close_pages(window, cx);
+            self.work_review.close_full();
             self.assistant.open = false;
         }
         self.open_assistant_session_on(server, name, window, cx);
@@ -324,6 +323,7 @@ impl Hangar {
     }
 
     fn leave_strip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.own_assistant.session = None;
         let Some((page, _)) = &self.own_assistant.strip_page else { return };
         page.update(cx, |page, _| page.stop());
         if self.own_assistant.strip != Strip::Up { return self.drop_strip(window, cx); }

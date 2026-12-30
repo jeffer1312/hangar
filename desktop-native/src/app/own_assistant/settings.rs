@@ -137,7 +137,12 @@ impl Hangar {
                 if result.is_ok() { (this.own_assistant.config.resume, this.own_assistant.asked) = (false, false); this.save_own_assistant(); }
                 this.own_switch_done(result, cx);
             }),
-            Handover::Nothing => self.own_assistant.asked = false,
+            Handover::Nothing => {
+                self.own_assistant.asked = false;
+                // Já ligado junto: a lembrança de religar não serve mais, e o ligaria depois de um desligar noutro aparelho.
+                let config = &mut self.own_assistant.config;
+                if config.on && config.together && std::mem::take(&mut config.resume) { self.save_own_assistant(); }
+            }
         }
     }
 
