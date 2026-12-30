@@ -939,7 +939,7 @@ impl Hangar {
 #[cfg(test)]
 mod tests {
     use super::{AccountWatch, Attempt, EnterFailure, Memory, Standing, ThisComputer, ahead, blocked_by, borrows, connect_hosts, enters_alone, gone_hosts,
-        is_name_of, memory_key, newcomers, numbered_name, previous_link, read_memory, retry_minutes, standing, unreleased};
+        is_name_of, memory_key, name_in_account, newcomers, numbered_name, previous_link, read_memory, retry_minutes, standing, unreleased};
     // O nome explícito vence qualquer `test` trazido por glob.
     use core::prelude::v1::test;
     use hangar_connect_client::{AccountDevice, Code, ConnectMachine, DeviceStatus, Error};
