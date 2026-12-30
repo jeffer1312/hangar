@@ -607,22 +607,34 @@ impl RowLayout {
         }
     }
 
+    /// A altura da aba não muda o modelo. Só recompõe a linha se as peças ainda estiverem guardadas.
+    pub fn active_preset(&self, view: View) -> Option<Preset> {
+        if view == View::Tabs && !self.tabs.below_visible()
+            && let Some(below) = &self.tabs_below_saved
+            && below.iter().all(|item| *item == Item::Spacer || self.tabs.shown_in(item.kind()).is_none()) {
+            let mut full = self.clone();
+            full.tabs_full();
+            return full.tabs.preset(view);
+        }
+        self.view(view).preset(view)
+    }
+
     /// Passar por vários modelos prontos não substitui o último desenho da pessoa.
     pub fn choose_preset(&mut self, view: View, choice: Option<Preset>) -> bool {
-        let current = self.view(view).preset(view);
+        let current = self.active_preset(view);
         if current == choice { return false; }
         if let Some(preset) = choice {
+            let below = if view == View::Tabs { self.tabs_below_saved.take() } else { None };
             if current.is_none() {
-                let below = if view == View::Tabs { self.tabs_below_saved.take() } else { None };
                 let layout = self.view_mut(view);
                 layout.own = Some(OwnRows { slots: layout.slots.clone(), below });
             }
             self.view_mut(view).apply_preset(view, preset);
         } else {
             let layout = self.view_mut(view);
-            let Some(OwnRows { mut slots, below }) = layout.own.take() else { return false; };
+            let Some(OwnRows { mut slots, mut below }) = layout.own.take() else { return false; };
             // Uma peça pode ter mudado de ícone ou formato enquanto outro modelo estava ativo.
-            for item in slots.iter_mut().flat_map(|(_, items)| items) {
+            for item in slots.iter_mut().flat_map(|(_, items)| items).chain(below.iter_mut().flatten()) {
                 if let Some((slot, index)) = layout.find(item.kind()) { *item = layout.items(slot)[index]; }
             }
             layout.slots = slots;
@@ -871,6 +883,24 @@ mod tests {
         assert_eq!(read.tabs_below_saved, before.tabs_below_saved);
         read.tabs_full();
         assert_eq!(read.tabs.items(Slot::Below), below_full());
+    }
+
+    #[test]
+    fn compacting_a_preset_does_not_overwrite_the_saved_tabs() {
+        let mut layout = RowLayout::default_for(true);
+        layout.tabs.add_spacer(Slot::Below);
+        layout.tabs_compact();
+        assert!(layout.choose_preset(View::Tabs, Some(Preset::Balanced)));
+        layout.tabs_compact();
+        let mut read = RowLayout::from_value(&serde_json::to_value(layout).unwrap(), false);
+        assert_eq!(read.active_preset(View::Tabs), Some(Preset::Balanced));
+        assert!(read.choose_preset(View::Tabs, Some(Preset::Full)));
+        let at = read.tabs.find(ItemKind::Branch).unwrap();
+        read.tabs.set_item(at, Branch(LabelLook::IconOnly)).unwrap();
+        assert!(read.choose_preset(View::Tabs, None));
+        assert!(!read.tabs.below_visible());
+        read.tabs_full();
+        assert_eq!(read.tabs.items(Slot::Below), [Folder(LabelLook::IconAndName), Branch(LabelLook::IconOnly), Sync, Spacer]);
     }
 
     #[test]

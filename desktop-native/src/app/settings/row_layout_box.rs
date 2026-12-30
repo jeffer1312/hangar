@@ -376,7 +376,7 @@ impl Hangar {
             .child(views).child(self.row_preview(view, &current, cx));
         let body = div().id("row-editor-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.settings_ui.row_scroll)
             // O conteúdo rola inteiro: na coluna com teto, os itens encolhiam.
-            .child(div().px(px(16.)).pb(px(12.)).flex().flex_col().child(self.row_presets(view, &current, cx)).child(content));
+            .child(div().px(px(16.)).pb(px(12.)).flex().flex_col().child(self.row_presets(view, &layout, cx)).child(content));
         let notice = self.settings_ui.row_notice.as_ref().filter(|(_, at)| at.elapsed() < NOTICE).map(|(text, _)| text.clone());
         let footer = div().flex_shrink_0().px(px(16.)).py(px(10.)).flex().flex_col().gap(px(8.)).border_t_1().border_color(separator())
             .child(div().text_size(px(11.5)).text_color(if notice.is_some() { theme::warning() } else { theme::faint() })
@@ -398,8 +398,9 @@ impl Hangar {
     }
 
     /// Os modelos prontos, à vista também ao arrastar.
-    fn row_presets(&self, view: View, current: &ViewLayout, cx: &mut Context<Self>) -> Div {
-        let preset = current.preset(view).and_then(|p| Preset::ALL.iter().position(|x| *x == p)).unwrap_or(Preset::ALL.len());
+    fn row_presets(&self, view: View, layout: &row_layout::RowLayout, cx: &mut Context<Self>) -> Div {
+        let current = layout.view(view);
+        let preset = layout.active_preset(view).and_then(|p| Preset::ALL.iter().position(|x| *x == p)).unwrap_or(Preset::ALL.len());
         let presets = track(["lean", "balanced", "full", "own"].into_iter().enumerate().map(|(at, key)| {
             let label = tr_shared(&format!("row_preset_{key}"), &[]);
             let button = choice_button(format!("row-editor-preset-{key}"), label.clone(), label, at == preset, 14., theme::muted(), cx);

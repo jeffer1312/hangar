@@ -304,8 +304,13 @@ pub(super) fn waiting_position(layout: &ViewLayout, lines: &[Line]) -> usize {
         .unwrap_or(0)
 }
 
+/// Uma pergunta na sessão compartilhada para leitura espera o dono dela.
+pub(super) fn waiting_for_me(session: &SessionInfo) -> bool {
+    !session.read_only() && session.waits_for_user()
+}
+
 pub(super) fn row_ask_fill(on: bool, session: &SessionInfo) -> Option<Hsla> {
-    (on && session.waits_for_user()).then(|| theme::waiting().opacity(0.17))
+    (on && waiting_for_me(session)).then(|| theme::waiting().opacity(0.17))
 }
 
 fn asks(on: bool, session: &SessionInfo, selected: bool) -> bool { on && !selected && session.shown_state() == "awaiting_input" }
@@ -558,6 +563,9 @@ mod tests {
             assert!(row_ask_fill(true, &session).is_some());
             assert!(row_ask_fill(false, &session).is_none());
         }
+        let guest = SessionInfo { guest_kind: Some("pair".into()), state: "awaiting_input".into(), ..Default::default() };
+        assert!(!waiting_for_me(&guest));
+        assert!(row_ask_fill(true, &guest).is_none());
         assert!(row_ask_fill(true, &SessionInfo { state: "idle".into(), ..Default::default() }).is_none());
     }
 

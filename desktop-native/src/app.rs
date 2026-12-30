@@ -9909,6 +9909,7 @@ impl Hangar {
                 session.engine.hash(&mut h);
                 session.pending_questions.hash(&mut h);
                 session.awaiting_reply.hash(&mut h);
+                session.read_only().hash(&mut h);
                 session.queue_waiting.hash(&mut h);
                 self.move_phase(session).map(|p| p.text).hash(&mut h);
             }
@@ -10612,7 +10613,13 @@ impl Hangar {
             let outcome = selected.then(|| self.selected_key()).flatten().and_then(|key| self.delivery.outcome(&key));
             conversation_row_state(&session, outcome, selected && self.history_installed && self.pending_count() > 0)
         });
-        let mut state_label = match sent { Some(sent) => tr(&format!("sidebar_state_{sent}")), None => tr(&format!("chip_{}", if limited { "limited" } else { session.shown_state() })) };
+        let waiting_for_me = row_pieces::waiting_for_me(&session);
+        let waiting_state = sent.map_or(!limited && session.shown_state() == "awaiting_input", |label| label == "input");
+        let mut state_label = match sent {
+            _ if waiting_for_me && waiting_state => tr("sidebar_awaiting"),
+            Some(sent) => tr(&format!("sidebar_state_{sent}")),
+            None => tr(&format!("chip_{}", if limited { "limited" } else { session.shown_state() })),
+        };
         if let Some(note) = session.unread_note().filter(|_| conversations) { state_label.push_str(&format!(" · {note}")); }
         // Parada com opções em letras: a segunda linha segue sendo a resposta, que traz as opções.
         // Com a Nova coordenação (Beta) ligada, coordenadora parada com filhas ativas mostra "Aguardando N filhas".
@@ -10784,7 +10791,7 @@ impl Hangar {
         let state_mark = (layout.state == StateShow::IconAtEnd && working)
             .then(|| self.working_mark_slot(panes::Area::Nav, format!("row-state-{row_key}"), 14., theme::accent()));
         // A linha de espera já traz o estado por extenso. Mantém o ícone escolhido e qualquer outro estado.
-        let state_end = if asking && layout.state == StateShow::Text && !limited && session.shown_state() == "awaiting_input" { None }
+        let state_end = if waiting_for_me && layout.state == StateShow::Text && !limited && session.shown_state() == "awaiting_input" { None }
             else { row_pieces::state_end(layout.state, &session, asking && layout.state == StateShow::IconAtEnd, state_mark) };
         parts.yield_to_name(layout);
         let mut lines = row_pieces::assemble(layout, parts, self.row_flash());
@@ -10813,7 +10820,7 @@ impl Hangar {
             }
         }
         if let Some((end, first)) = state_end.zip(lines.first_mut()) { first.elements.push(end); }
-        let waiting_at = asking.then(|| row_pieces::waiting_position(layout, &lines));
+        let waiting_at = waiting_for_me.then(|| row_pieces::waiting_position(layout, &lines));
         let waiting_label = || div().min_w_0().text_size(px(13.)).line_height(px(21.)).text_color(theme::waiting())
             .font_weight(FontWeight::SEMIBOLD).whitespace_normal().child(tr("sidebar_awaiting"));
         let mut text = session_row_text();
@@ -10832,8 +10839,8 @@ impl Hangar {
         let row_id = row_key.clone();
         let mut spoken = vec![name.clone()];
         if let Some(label) = &agent_label { spoken.push(label.clone()); }
-        if asking && session.shown_state() != "awaiting_input" { spoken.push(tr("sidebar_awaiting")); }
-        spoken.push(state_label.clone());
+        if waiting_for_me && !waiting_state { spoken.push(tr("sidebar_awaiting")); }
+        spoken.push(state_label);
         if session.asleep { spoken.push(tr_shared("session_asleep_badge", &[])); }
         if outside_night { spoken.push(tr_shared("night_outside_short", &[])); }
         if let Some(mark) = &session.scheduled { spoken.push(row_pieces::scheduled_text(mark)); }
@@ -10914,7 +10921,7 @@ fn conversation_row_state(session: &SessionInfo, outcome: Option<&SendOutcome>, 
     else if session.limited == Some(true) { "limited" }
     else if matches!(outcome, Some(SendOutcome::Uncertain)) { "uncertain" }
     else if queued { "queued" }
-    else { match session.state.as_str() {
+    else { match session.shown_state() {
         "working" => "working", "awaiting_input" => "input", "idle" => "idle", "dead" => "dead", _ => "unknown",
     } }
 }
@@ -13859,6 +13866,8 @@ mod tests {
         assert_eq!(conversation_row_state(&session, None, true), "limited");
         session.problema = Some("broken config".into());
         assert_eq!(conversation_row_state(&session, None, true), "problem");
+        let options = SessionInfo { state: "idle".into(), awaiting_reply: true, ..Default::default() };
+        assert_eq!(conversation_row_state(&options, None, false), "input");
         let partial = SessionInfo { unread: Some("ports".into()), ..Default::default() };
         assert_eq!(conversation_row_state(&partial, None, false), "problem");
         session.problema = Some(" ".into());
