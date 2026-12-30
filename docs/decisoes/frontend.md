@@ -273,7 +273,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   alteradas → Git em Alterações, modo e conta → Sessão, o resto → Uso. Convidado, que não tem o Git, vai ao Uso.
 - **`LayoutAnimation` só com a tela à vista.** Ele anima a próxima mudança do app inteiro, não a da tela que pediu; coberta
   (`WorkingMarkPaused`), a tela não chama. Animação nova usa o Reanimated; laço sem fim só de opacidade e transform usa o
-  `useNativeLoop`. [Motivo](#app-fechava-na-conversa-com-a-lista-animando-por-baixo-28122026).
+  `useNativeLoop`. [Motivo](#app-fechava-na-conversa-com-a-lista-animando-por-baixo-28122026). Na conversa isso é obrigatório: laço
+  do Reanimated que sai da tela rodando trava o Android. [Motivo](#animação-de-conversa-fechada-travava-o-android-30122026).
+- **O app do celular busca a OTA também ao voltar para a tela**, no máximo a cada 30 min, e reinicia com ela na volta seguinte, depois de 10 min fora,
+  só na lista e sem gravação nem chamada (`mobile/src/net/liveUpdate.ts`). [Motivo](#animação-de-conversa-fechada-travava-o-android-30122026).
 - **App iOS (`mobile/`)** — interface e desempenho. Medição e exemplos em
   [frontend.md](#app-ios-mobile-interface-e-desempenho-16102026).
   - No chat, o arrasto para a direita é só o voltar do iOS: nenhum gesto do app ocupa a borda nem a faixa ao lado, e a gaveta abre pela tela
@@ -3604,6 +3607,24 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
   recusa é de permissão e houve gesto.
 - **Fica de fora.** Imagem copiada, `iframe` de outro site ou de origem opaca, e texto que passe de 2 MB no endereço. Windows e macOS usam a área de
   transferência do próprio sistema. A cópia dentro do app aberto não foi testada.
+
+## Animação de conversa fechada travava o Android (30/12/2026)
+
+- **Caso.** Voltar para a lista e, às vezes, abrir uma conversa parava a tela. No aparelho, em 29 e 30/12: 162 voltas, mediana de 134 ms, 12 acima
+  de 600 ms e a pior de 3,8 s; 9 das 12 eram a primeira volta depois de reabrir o app.
+- **Causa, medida no logcat do aparelho.** Na volta de 3,8 s, 11.526 erros `synchronouslyUpdateUIProps failed for tag`, dos mesmos 21 elementos: as
+  tiras de luz do "Trabalhando" e os arcos da marca, já fora da tela. O Reanimated 4.6.0 guarda a atualização pendente deles; cada `Path` de SVG
+  desenhado na lista dispara um evento (`VirtualView.setClientRect`), e cada evento tentava aplicar tudo de novo, com um erro e a pilha inteira no log,
+  na thread de UI. Reabrir o app redesenha a lista toda, com todos os ícones, e por isso piorava ali. Ao abrir conversa, o rótulo trocado durante
+  a carga fazia o mesmo (2.095 erros, 0,9 s).
+- **Agora, por OTA.** As tiras, os arcos, a linha dos subagentes, o ponto vivo e o giro do computador usam o `useNativeLoop`, que não passa por essa fila.
+  A bolinha continua no Reanimated: ela muda o traço (`d`), que não entra na atualização síncrona.
+- **Agora, no próximo binário.** `mobile/scripts/patch-reanimated.cjs` traz o PR
+  [#10435](https://github.com/software-mansion/react-native-reanimated/pull/10435), publicado na 4.7.1, que pula a view que não existe mais. O `native-9` fica:
+  o contrato com o JS é o mesmo. `ANDROID_SYNCHRONOUSLY_UPDATE_UI_PROPS` não se liga sem ele.
+- **Correção que não chegava.** O expo-updates só procura atualização na abertura do zero e a usa na seguinte. O aparelho medido, aberto havia
+  16 h, rodava a OTA de 29/12 às 00:35, sem nenhuma das correções de desempenho publicadas depois.
+- **Sem prova ainda.** A volta no aparelho com a correção: sai do `lista.returned` e da contagem do erro no logcat.
 
 ## Voltar para a lista lento no Android (28/12/2026)
 

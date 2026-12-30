@@ -35,6 +35,8 @@ import { AiConsentHost } from '../src/features/aiConsent/AiConsentSheet';
 import { createForegroundReturnTracker } from '../src/net/foregroundTracker';
 import { holdDiagUploads } from '../src/net/diagHold';
 import { trimMemoryOnBackground } from '../src/net/memoryTrim';
+import { updateOnReturn } from '../src/net/liveUpdate';
+import { useVoiceAudioState } from '../src/features/voice/audioSession';
 import { scheduleAfterFirstSessions } from '../src/net/startupDeferral';
 import { WorkingMarkPaused } from '../src/ui/WorkingMark';
 import { screenRemoved } from '../src/net/uiRuntime';
@@ -93,6 +95,8 @@ export default function Layout() {
   const name = Array.isArray(params.name) ? params.name[0] : params.name;
   const selected = pathname.startsWith('/s/') && serverId && name ? { serverId, name } : undefined;
   setFatalErrorRoute(segments);
+  const onList = useRef(false);
+  onList.current = pathname === '/';
   const ready = useServers((s) => s.ready);
   const vaultReadable = useServers((s) => s.vaultReadable);
   const loginWhileUnread = useRef(false);
@@ -171,6 +175,7 @@ export default function Layout() {
     const initial = AppState.currentState ?? 'active';
     const tracker = createForegroundReturnTracker(initial);
     const active = tracker.isForeground();
+    let leftAt = Date.now();
     setAppForeground(active);
     setChatsForeground(active);
     setQueueDeliveryForeground(active);
@@ -178,6 +183,7 @@ export default function Layout() {
     const subscription = AppState.addEventListener('change', (state: AppStateStatus) => {
       const { enteredBackground, returnedFromBackground } = tracker.onChange(state);
       if (enteredBackground) {
+        leftAt = Date.now();
         setAppForeground(false);
         setChatsForeground(false);
         setQueueDeliveryForeground(false);
@@ -190,6 +196,10 @@ export default function Layout() {
         setChatsForeground(true);
         setQueueDeliveryForeground(true);
         useSessions.getState().setForeground(true);
+        void updateOnReturn(Date.now() - leftAt, () => {
+          const audio = useVoiceAudioState.getState();
+          return onList.current && !audio.voiceActive && audio.dictations === 0;
+        });
         retryExpoPushIfDenied(useServers.getState().servers).catch(reportPushError);
       }
     });

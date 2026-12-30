@@ -1,6 +1,6 @@
 import { createContext, memo, useContext, useMemo, useState, type ComponentProps, type ReactNode } from 'react';
-import { Pressable, Text, View } from 'react-native';
-import Animated, { Easing, FadeIn, useAnimatedStyle, useReducedMotion } from 'react-native-reanimated';
+import { Animated as NativeAnimated, Easing, Pressable, Text, View } from 'react-native';
+import Animated, { FadeIn, useReducedMotion } from 'react-native-reanimated';
 import { LinearGradient } from 'expo-linear-gradient';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { formatElapsed, matchAgentSubagent, subagentsCountLabel, type AgentRun, type ChatEvent, type SubagentRun } from '@hangar/core';
@@ -10,7 +10,8 @@ import { DisclosureChevron } from '../ui/DisclosureChevron';
 import { Icon, type IconName } from '../ui/Icon';
 import { ORB } from '../ui/orbFrame';
 import { PauseOffScreen } from '../ui/onScreen';
-import { useLoop } from '../ui/useLoop';
+import { loopCurve, useNativeLoop } from '../ui/useNativeLoop';
+import { WorkingMarkPaused } from '../ui/WorkingMark';
 import { useNow } from '../ui/useNow';
 import { agentLine, groupFacts, lineSummary, openLine, type AgentLine } from './agentLines';
 import { doneLabel, failedLabel, SubagentsButton } from './SubagentsButton';
@@ -117,23 +118,24 @@ function Appear({ children, style }: { children: ReactNode; style?: ComponentPro
   return <Animated.View style={style} entering={reduced ? undefined : FadeIn.duration(180)}>{children}</Animated.View>;
 }
 
-// Fora do componente: um easing novo a cada render reiniciaria o laço.
 const RUNNING_EASING = Easing.inOut(Easing.quad);
 
 // Linha fina indeterminada: um brilho atravessa a base de tempos em tempos; parada com movimento reduzido.
 // As pontas do brilho são a própria cor sem alfa: `transparent` puxa para o preto no meio do degradê do iOS.
 function RunningLine({ color, track }: { color: string; track: string }) {
   const [width, setWidth] = useState(0);
-  const { value: x, running } = useLoop(width > 0, 2400, { easing: RUNNING_EASING });
+  const reduced = useReducedMotion();
+  const running = !useContext(WorkingMarkPaused) && !reduced && width > 0;
+  const pass = useNativeLoop(running, 2400);
   const glow = width * 0.3;
-  const slide = useAnimatedStyle(() => ({ transform: [{ translateX: -glow + x.value * (width + glow) }] }));
+  const slide = useMemo(() => ({ transform: [{ translateX: loopCurve(pass, (t) => -glow + RUNNING_EASING(t) * (width + glow)) }] }), [pass, glow, width]);
   return (
     <View testID="subagents-running-line" style={[styles.runningLine, { backgroundColor: track }]} pointerEvents="none"
       onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
       {running ? (
-        <Animated.View style={[styles.runningGlow, { width: glow }, slide]}>
+        <NativeAnimated.View style={[styles.runningGlow, { width: glow }, slide]}>
           <LinearGradient colors={[`${color}00`, color, `${color}00`]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={styles.fill} />
-        </Animated.View>
+        </NativeAnimated.View>
       ) : null}
     </View>
   );
