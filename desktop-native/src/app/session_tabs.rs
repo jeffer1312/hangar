@@ -655,6 +655,7 @@ impl Hangar {
     }
 
     pub(super) fn scroll_tabs(&mut self, forward: bool, cx: &mut Context<Self>) {
+        self.sidebar.tab_follow.set(None);
         let groups = self.tab_groups();
         let page = self.tab_page(groups.len());
         let (left, right) = page.hidden;
@@ -696,6 +697,7 @@ impl Hangar {
     }
 
     pub(super) fn scroll_target_tab(&mut self, target: &Target) {
+        self.sidebar.tab_follow.set(None);
         self.pending_tab_reveal = Some(target.clone());
         self.reveal_target_tab(target);
     }
@@ -736,7 +738,8 @@ impl Hangar {
     }
 
     /// A faixa acompanha a aba até o fim do deslize, a menos que a pessoa role ou outra ordem tome o lugar.
-    fn follow_open_tab(&mut self, start: Instant, begin: Pixels, end: Pixels, wrote: Pixels, window: &mut Window, cx: &mut Context<Self>) {
+    fn follow_open_tab(&mut self, start: Instant, span: (Pixels, Pixels), target: Target, wrote: Pixels,
+        window: &mut Window, cx: &mut Context<Self>) {
         if self.sidebar.tab_follow.get() != Some(start) { return; }
         let offset = self.tabs_scroll.offset();
         if (offset.x - wrote).abs() > px(0.5) {
@@ -746,12 +749,17 @@ impl Hangar {
         }
         let still = cx.reduce_motion() || !window.is_window_active();
         let raw = if still { 1. } else { motion::REORDER.raw_at(start, Instant::now()) };
+        let (begin, end) = span;
         let x = begin + (end - begin) * motion::REORDER.ease(raw);
         self.tabs_scroll.set_offset(point(x, offset.y));
         if raw < 1. {
-            cx.on_next_frame(window, move |this, window, cx| this.follow_open_tab(start, begin, end, x, window, cx));
+            cx.on_next_frame(window, move |this, window, cx| this.follow_open_tab(start, span, target, x, window, cx));
         } else {
             self.sidebar.tab_follow.set(None);
+            // O contador que apareceu no caminho pode ter tomado parte da largura no destino.
+            if self.pending_tab_reveal.is_none() && self.selected_target().as_ref() == Some(&target) {
+                self.scroll_target_tab(&target);
+            }
         }
         cx.notify();
     }
@@ -760,7 +768,8 @@ impl Hangar {
         let mut order = 0;
         // Ordem nova (trabalhando primeiro, mais recente primeiro) desliza cada aba até o lugar novo, como na lista.
         let keys: Vec<String> = bands.iter().map(|g| g.members[0].id().to_string()).collect();
-        let open = self.selected_target().and_then(|t| bands.iter().position(|g| g.members.contains(&t)));
+        let target = self.selected_target();
+        let open = target.as_ref().and_then(|t| bands.iter().position(|g| g.members.contains(t)));
         let moved = {
             let mut book = self.sidebar.tab_flip.borrow_mut();
             let moved = open.and_then(|new| book.index_of(&keys[new]).filter(|old| *old != new).map(|old| (old, new)));
@@ -769,7 +778,8 @@ impl Hangar {
             moved
         };
         // A aba aberta mudou de lugar: a faixa rola junto com ela, que fica parada onde a pessoa estava olhando.
-        if let Some((old, new)) = moved && let Some(before) = self.tabs_scroll.bounds_for_item(old) {
+        if let (Some((old, new)), Some(target)) = (moved, target) && tab_visible(old, bands.len(), page.hidden)
+            && let Some(before) = self.tabs_scroll.bounds_for_item(old) {
             let start = Instant::now();
             let from = before.left() + page.offset;
             let raw = self.tabs_scroll.offset().x;
@@ -777,7 +787,7 @@ impl Hangar {
             cx.on_next_frame(window, move |this, window, cx| {
                 let strip = &this.tabs_scroll;
                 let end = strip.bounds_for_item(new).map_or(page.offset, |now| strip_offset(from - now.left(), strip.max_offset().x));
-                this.follow_open_tab(start, page.offset, end, raw, window, cx);
+                this.follow_open_tab(start, (page.offset, end), target, raw, window, cx);
             });
         }
         let following = self.sidebar.tab_follow.get().is_some();
