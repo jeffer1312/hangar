@@ -298,7 +298,7 @@ impl Hangar {
     }
 
     /// O player à vista neste momento.
-    fn music_shown(&self) -> Option<&Player> { self.music.shown(appearance::get().music_player) }
+    pub(super) fn music_shown(&self) -> Option<&Player> { self.music.shown(appearance::get().music_player) }
 
     /// O estado do player ou a escolha da Aparência mudou.
     pub(super) fn music_changed(&mut self, cx: &mut Context<Self>) {

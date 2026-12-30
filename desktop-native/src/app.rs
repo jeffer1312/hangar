@@ -12644,8 +12644,8 @@ impl Hangar {
         if note.anchor == crate::tour::anchors::SLACK_APP || note.anchor == crate::tour::anchors::GOOGLE_APP {
             self.open_settings(settings::Page::Integrations, window, cx);
         }
-        // O player vem desligado, e sem ele não há cartão para apontar: abre onde ele se liga.
-        if note.anchor == crate::tour::anchors::MUSIC && appearance::get().music_player == appearance::MusicPlayer::Hidden {
+        // Desligado (é como ele vem) ou sem nada tocando, não há cartão para apontar: abre onde o player se liga.
+        if note.anchor == crate::tour::anchors::MUSIC && self.music_shown().is_none() {
             self.open_settings(settings::Page::Appearance, window, cx);
             self.jump_to("settings_music_player");
             cx.notify();
