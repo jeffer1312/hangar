@@ -430,6 +430,10 @@ impl PeerLinker {
             }
             return Err(ConnectError::new(StatusCode::BAD_GATEWAY, "connect_peer_handover_failed", "a outra máquina não recebeu a credencial de volta; anuncie de novo para repetir"));
         }
+        if self.cancelled() {
+            self.undo(&http, &reach, &redeemed.device_id, &token, &entry).await;
+            return Err(Self::cancelled_error());
+        }
         Ok(entry)
     }
 
