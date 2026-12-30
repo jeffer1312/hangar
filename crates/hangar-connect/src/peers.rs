@@ -452,6 +452,10 @@ impl PeerLinker {
                         entry: entry.clone(),
                     });
                 }
+                if self.cancelled() {
+                    self.undo(&http, &reach, &redeemed.device_id, &token, &entry).await;
+                    return Err(Self::cancelled_error());
+                }
                 return Err(ConnectError::new(StatusCode::BAD_GATEWAY, "connect_peer_handover_failed", "a outra máquina não respondeu à entrega da credencial de volta; será reconciliada na próxima tentativa"));
             }
             Err(_) => {
@@ -468,12 +472,20 @@ impl PeerLinker {
         Ok(entry)
     }
 
-    /// Reconcilia uma entrega cuja resposta se perdeu: reenvia a mesma credencial; só desfaz e revoga diante de recusa definitiva.
+    /// Reconcilia uma entrega cuja resposta se perdeu: reenvia a mesma credencial; só desfaz e revoga diante de recusa definitiva ou cancelamento.
     pub async fn reconcile_handover(&self, pending: &PendingHandover) -> HandoverOutcome {
         let Ok(http) = client(LINK_TIMEOUT) else { return HandoverOutcome::StillUnreachable };
+        if self.cancelled() {
+            self.undo(&http, &pending.reach, &pending.device_id, &pending.token, &pending.entry).await;
+            return HandoverOutcome::RolledBack;
+        }
         match self.hand_over(&http, &pending.reach, &pending.token, &pending.handed).await {
+            Ok(()) if self.cancelled() => {
+                self.undo(&http, &pending.reach, &pending.device_id, &pending.token, &pending.entry).await;
+                HandoverOutcome::RolledBack
+            }
             Ok(()) => HandoverOutcome::Done,
-            Err(Failure::Unreachable) => HandoverOutcome::StillUnreachable,
+            Err(Failure::Unreachable) if !self.cancelled() => HandoverOutcome::StillUnreachable,
             Err(_) => {
                 self.undo(&http, &pending.reach, &pending.device_id, &pending.token, &pending.entry).await;
                 HandoverOutcome::RolledBack

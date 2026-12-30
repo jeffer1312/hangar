@@ -87,10 +87,15 @@ fn retry_pending_rollbacks(store: &Store) {
 struct Slot { key: Key, token: u64, cancelled: Arc<AtomicBool>, done: watch::Sender<bool> }
 
 impl Slot {
-    fn claim(path: &Path, id: &str) -> Option<Self> {
+    fn claim_inner(path: &Path, id: &str, ignore_cooldown: bool) -> Option<Self> {
         let mut states = states();
         let key = (path.to_path_buf(), id.to_owned());
-        if states.get(&key).is_some_and(|state| state.busy(Instant::now())) {
+        let busy = states.get(&key).is_some_and(|state| match state {
+            State::Running { .. } => true,
+            State::FailedAt(_) if ignore_cooldown => false,
+            State::FailedAt(_) => state.busy(Instant::now()),
+        });
+        if busy {
             return None;
         }
         let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
@@ -99,6 +104,10 @@ impl Slot {
         states.insert(key.clone(), State::Running { token, cancelled: cancelled.clone(), done: done_rx });
         Some(Self { key, token, cancelled, done: done_tx })
     }
+
+    fn claim(path: &Path, id: &str) -> Option<Self> { Self::claim_inner(path, id, false) }
+
+    fn claim_reconcile(path: &Path, id: &str) -> Option<Self> { Self::claim_inner(path, id, true) }
 
     fn finish(mut self, failed: bool) {
         let key = std::mem::take(&mut self.key);
@@ -129,20 +138,24 @@ impl Drop for Slot {
 
 fn start_cancel(path: &Path, id: &str) -> Option<watch::Receiver<bool>> {
     let key = (path.to_path_buf(), id.to_owned());
+    let wait = {
+        let mut map = states();
+        match map.get(&key) {
+            // Mantém `Running` no mapa até o fim real da tarefa para que pedidos manuais concorrentes também aguardem.
+            Some(State::Running { cancelled, done, .. }) => {
+                cancelled.store(true, Ordering::Release);
+                Some(done.clone())
+            }
+            Some(State::FailedAt(_)) => {
+                map.remove(&key);
+                None
+            }
+            None => None,
+        }
+    };
+    // Remove após publicar `cancelled` para fechar a janela com `on_ambiguous_handover`.
     pending_handovers().remove(&key);
-    let mut map = states();
-    match map.get(&key) {
-        // Mantém `Running` no mapa até o fim real da tarefa para que pedidos manuais concorrentes também aguardem.
-        Some(State::Running { cancelled, done, .. }) => {
-            cancelled.store(true, Ordering::Release);
-            Some(done.clone())
-        }
-        Some(State::FailedAt(_)) => {
-            map.remove(&key);
-            None
-        }
-        None => None,
-    }
+    wait
 }
 
 /// Cancela qualquer auto-link em curso ou espera de falha para esta máquina: pedido manual tem prioridade.
@@ -219,9 +232,12 @@ async fn run(st: Arc<AppState>, machines: Option<Vec<AccountMachine>>) {
                     rollback_local(&rollback_st, &rollback_store, id, token);
                 }
             }));
-            let (pending_path, pending_id) = (store.path.clone(), machine.machine_id.clone());
+            let (pending_path, pending_id, pending_cancelled) = (store.path.clone(), machine.machine_id.clone(), cancelled.clone());
             linker.on_ambiguous_handover = Some(Arc::new(move |pending| {
-                pending_handovers().insert((pending_path.clone(), pending_id.clone()), pending);
+                let mut map = pending_handovers();
+                if !pending_cancelled.load(Ordering::Acquire) {
+                    map.insert((pending_path.clone(), pending_id.clone()), pending);
+                }
             }));
             let id = machine.machine_id.clone();
             match linker.link_machine(&machine).await {
@@ -230,6 +246,7 @@ async fn run(st: Arc<AppState>, machines: Option<Vec<AccountMachine>>) {
                     tracing::info!(code = "connect.peer_auto_linked", peer = %id, "máquina '{id}' da conta ligada automaticamente");
                 }
                 Err(failure) if cancelled.load(Ordering::Acquire) => {
+                    pending_handovers().remove(&(store.path.clone(), id));
                     drop(slot);
                     let _ = failure;
                 }
@@ -244,18 +261,45 @@ async fn run(st: Arc<AppState>, machines: Option<Vec<AccountMachine>>) {
 }
 
 /// Reconcilia entregas cuja resposta se perdeu antes de selecionar candidatos novos.
+/// Serializado por `Slot` para não competir com outro `run` nem com `cancel`/ligação manual.
 async fn reconcile_pending_handovers(st: &Arc<AppState>, linked: &Linked, store: &Store) {
     let items: Vec<(String, PendingHandover)> = pending_handovers().iter()
         .filter(|((path, _), _)| *path == store.path)
         .map(|((_, id), pending)| (id.clone(), pending.clone()))
         .collect();
+    let ui_links = st.connect_supervisor.peer_links();
     for (id, pending) in items {
-        let key = (store.path.clone(), id.clone());
-        if matches!(states().get(&key), Some(State::Running { .. })) {
+        if ui_links.in_progress(&id) {
             continue;
         }
+        let Some(slot) = Slot::claim_reconcile(&store.path, &id) else { continue };
+        let key = (store.path.clone(), id.clone());
+        let (check_store, peer_id, expected_token) = (
+            store.clone(),
+            pending.entry["id"].as_str().unwrap_or(&id).to_owned(),
+            pending.token.clone(),
+        );
+        let still_matches = tokio::task::spawn_blocking(move || {
+            check_store.read().ok().map(|book| {
+                book.get(&peer_id).and_then(|v| v["token"].as_str()) == Some(expected_token.as_str())
+            })
+        }).await.ok().flatten();
+        match still_matches {
+            None => { drop(slot); continue; }
+            Some(false) => {
+                let mut map = pending_handovers();
+                if map.get(&key).is_some_and(|cur| cur.token == pending.token) {
+                    map.remove(&key);
+                }
+                drop(slot);
+                continue;
+            }
+            Some(true) => {}
+        }
+        let cancelled = slot.cancelled.clone();
         let mut linker = crate::connect::routes::peer_linker(st, linked.clone(), store.clone(), None, true).await;
         linker.links = Links::default();
+        linker.cancel = Some(cancelled.clone());
         let (rollback_st, rollback_store) = (st.clone(), store.clone());
         linker.rollback = Some(Arc::new(move |entry: &Value| {
             if let (Some(peer_id), Some(token)) = (entry["id"].as_str(), entry["token"].as_str()) {
@@ -268,18 +312,22 @@ async fn reconcile_pending_handovers(st: &Arc<AppState>, linked: &Linked, store:
                 if map.get(&key).is_some_and(|cur| cur.token == pending.token) {
                     map.remove(&key);
                 }
-                let mut s = states();
-                if matches!(s.get(&key), Some(State::FailedAt(_))) {
-                    s.remove(&key);
-                }
+                slot.finish(false);
             }
             HandoverOutcome::RolledBack => {
                 let mut map = pending_handovers();
                 if map.get(&key).is_some_and(|cur| cur.token == pending.token) {
                     map.remove(&key);
                 }
+                if cancelled.load(Ordering::Acquire) {
+                    drop(slot);
+                } else {
+                    slot.finish(true);
+                }
             }
-            HandoverOutcome::StillUnreachable => {}
+            HandoverOutcome::StillUnreachable => {
+                drop(slot);
+            }
         }
     }
 }
