@@ -39,8 +39,9 @@ O pedido aparece dentro da conversa de quem pediu, logo acima da caixa de mensag
 qual senha, para quê e o motivo.
 
 - Para usar uma senha guardada: **Permitir** ou **Negar**. **Permitir** libera aquela senha até o agente
-  terminar a resposta; na próxima, ele pede de novo. Se o cartão não disser isso, a permissão vale para um uso.
-  App de versão anterior não mostra esse aviso, mesmo quando a permissão vale até o fim da resposta.
+  terminar a resposta; na próxima, ele pede de novo. Com o app atualizado, se o cartão não disser
+  isso, a permissão vale para um uso. App de versão anterior não mostra o aviso, mesmo quando ela vale até
+  o fim da resposta.
 - Para uma senha que ainda não está no cofre: digite-a e escolha **Guardar no cofre**, **Só desta
   vez** ou **Recusar**.
 
