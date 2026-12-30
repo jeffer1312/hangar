@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { AssistantCard, AssistantPending, OpenAssistantCard } from './assistant';
-import { assistantFilteredText, assistantInbox, assistantInboxErrorText, assistantPendingPill, assistantPendingPr, assistantPendingStatus, groupAssistantPendings } from './assistantPending';
+import { assistantFilteredText, assistantInbox, assistantInboxErrorText, assistantOwedPeople, assistantOwedWhen, assistantPendingPill, assistantPendingPr, assistantPendingStatus, groupAssistantPendings } from './assistantPending';
 import * as m from './paraglide/messages';
 
 const pending = (over: Partial<AssistantPending> = {}): AssistantPending => ({
@@ -82,6 +82,25 @@ it('cada pendência cai em um grupo só, e o cartão que nenhuma cita fica solto
   expect(ids('replies')).toEqual(['resposta', 'promessa-sem-tarefa']);
   expect(ids('singles')).toEqual(['promessa', 'escolha', 'aberta', 'cartao-usado']);
   expect(inbox.loose.map((x) => x.card.id)).toEqual(['c9']);
+});
+
+it('a entrega que ficaram de fazer tem grupo próprio, e só oferece Cobrar com a mensagem escrita', () => {
+  const owed = pending({ id: 'entrega', owed: { due: '2026-12-15' }, reply_card: 'c1', task_card: 'c2' });
+  expect(assistantInbox([owed, pending({ id: 'velha', owed: {}, stale: 'já veio' })], []).owed.map((p) => p.id)).toEqual(['entrega']);
+  expect(groupAssistantPendings([owed, pending({ id: 'outra' })]).map((g) => g.kind)).toEqual(['waiting', 'owed']);
+  expect(assistantPendingPill(owed, reply, task)).toEqual({ kind: 'charge' });
+  expect(assistantPendingPill(owed, { ...reply, state: 'sent' } as AssistantCard, task)).toBeNull();
+  expect(assistantOwedPeople([owed, { ...owed, id: 'mais-uma', who: 'ana ' }, { ...owed, id: 'outra', who: 'Rafael' }])).toBe(2);
+});
+
+it('o atraso conta dias do calendário, com ou sem dia combinado', () => {
+  const at = new Date(2026, 11, 14, 23, 0).toISOString();
+  const now = new Date(2026, 11, 17, 0, 30);
+  const when = (due?: string) => assistantOwedWhen({ at, owed: { due } }, now);
+  expect(when('2026-12-16')).toBe(m.assistant_owed_due_yesterday());
+  expect(when('2026-12-10')).toContain('10');
+  expect(when()).toBe(m.assistant_owed_days_many({ count: 3 }));
+  expect(assistantOwedWhen({ at: 'ontem', owed: {} }, now)).toBeNull();
 });
 
 it('o cartão citado por pendência que não está mais aberta não fica solto', () => {

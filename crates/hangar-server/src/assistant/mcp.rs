@@ -17,7 +17,7 @@ use hangar_api::assistant::{AgentMessage, Card, CardBody, DoneAction, Filtered, 
 use hangar_assistant::zap::{NEWCOMER, ReplyRoute, ZAP_CALL_OWNER, ZAP_NOTIFY, ZAP_REPLY};
 use hangar_assistant::{
     Change, HangarToolKind as Kind, JOURNAL_SEARCH_MAX, JournalKind, JournalPatch, JournalRecord, JournalStatus,
-    OWNER_REQUEST_MAX_AGE_SECS, OWNER_REQUEST_WINDOW_LIMIT, Store, Track, hangar_tool_kind,
+    OWNER_REQUEST_MAX_AGE_SECS, OWNER_REQUEST_WINDOW_LIMIT, Promise, Store, Track, hangar_tool_kind,
 };
 use hangar_integrations::{
     DiscoveredTool, IntegrationConfig, MAX_ARGUMENTS_PREVIEW_CHARS, ToolAccess, classify_tool_access, config_fingerprint,
@@ -303,13 +303,15 @@ filtered: o que a rodada deixou de fora, com o motivo.", false,
                     "reason": {"type": "string", "enum": ["bot", "fyi", "dismissed", "other"]}}, "required": ["title", "reason"]}}}),
             &["text"]),
         tool("assistant_pending_track", "Registra uma pendência do dono pela key estável do assunto. Devolve pending_id, state e \
-change: new e reopened se avisam; updated e unchanged já foram avisadas. Dispensada nunca volta; resolvida ou adiada só volta com at \
+change: new e reopened se avisam; updated e unchanged já foram avisadas; held não se avisa. Dispensada nunca volta; resolvida ou adiada só volta com at \
 mais novo. session = a sessão que já trabalha no assunto (fica em andamento). urgent: true só no que não pode esperar o dono \
 abrir o app (o zap_call_owner liga por ela), nunca na rodada com mensagem de quem não é o dono; cada track diz de novo, e sem \
 ele a marca sai. ask: a sessão parada que espera a resposta do dono, question em uma linha e answers, as respostas prontas (uma \
 quando basta um sim, até 3 quando ele escolhe), escritas como o dono as mandaria, nunca comando de barra. stale: por que ela parece não precisar mais dele, \
-quando falta prova para fechar; sem ele a marca sai.", false,
-            json!({"key": text, "kind": {"type": "string", "enum": ["waiting", "promised", "hangar"]}, "source": text, "who": text,
+quando falta prova para fechar; sem ele a marca sai. kind=owed: o que outra pessoa ficou de entregar ao dono, com who = quem \
+prometeu e due = o dia combinado (AAAA-MM-DD; sem dia combinado, omita). Ainda no prazo volta change=held: fica guardada \
+e abre sozinha quando o prazo passa.", false,
+            json!({"key": text, "kind": {"type": "string", "enum": ["waiting", "promised", "owed", "hangar"]}, "due": text, "source": text, "who": text,
                 "title": text, "why": text, "quote": text, "link": text, "at": text, "session": text, "reply_card": text,
                 "task_card": text, "urgent": {"type": "boolean"}, "stale": text,
                 "ask": {"type": "object", "properties": {"session": text, "question": text, "answers": {"type": "array", "items": text}},
@@ -650,7 +652,11 @@ impl Handler {
                 Ok(dict(json!({"message_id": message.id})))
             }
             "assistant_pending_track" => {
+                let due = take_owed(&mut raw)?;
                 let mut track: Track = parse(raw)?;
+                if let Some(due) = due {
+                    track.owed = Some(Promise::new(due.as_deref(), &track.at, &super::round::local_zone()).map_err(store_error)?);
+                }
                 if track.urgent && round.serves_third_party() {
                     return Err(URGENT_THIRD_PARTY.to_owned());
                 }
@@ -1837,6 +1843,20 @@ fn zap_text(text: &str) -> Result<String, String> {
         return Err(format!("assistant_invalid_arguments: text precisa ter de 1 a {ZAP_TEXT_MAX} caracteres"));
     }
     Ok(text.to_owned())
+}
+
+/// `kind=owed` do `assistant_pending_track` vira `waiting` com o prazo à parte (`Pending::owed`); `Some(None)` é a entrega sem
+/// dia combinado.
+fn take_owed(raw: &mut JsonObject) -> Result<Option<Option<String>>, String> {
+    if raw.get("kind").and_then(Value::as_str) != Some("owed") {
+        return Ok(None);
+    }
+    raw.insert("kind".into(), json!("waiting"));
+    match raw.remove("due") {
+        None | Some(Value::Null) => Ok(Some(None)),
+        Some(Value::String(due)) => Ok(Some(Some(due))),
+        Some(_) => Err("assistant_invalid_arguments: `due` deve ser um dia AAAA-MM-DD".into()),
+    }
 }
 
 fn parse<T: DeserializeOwned>(raw: JsonObject) -> Result<T, String> {

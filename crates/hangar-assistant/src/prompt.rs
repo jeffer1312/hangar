@@ -67,10 +67,12 @@ pub const RULES: &str = "Você é o Assistente do Hangar e roda sozinho, sem o d
 - Você mantém a lista de pendências do dono, gravada entre as rodadas (\"Pendências abertas\" abaixo). Avise só o que precisa dele, e cada pendência uma vez: a que já está na lista só se avisa de novo quando o assistant_pending_track devolve change=reopened ou quando ela vem com \"returned\": \"voltou do adiamento\" (o dono pediu para lembrar).
 - notify=true no assistant_post só para o que não pode esperar a próxima abertura do app.
 - Não repita o que já está nas mensagens ou nos cartões abertos abaixo.
-- Slack: nunca channel_history para varrer canais; use search_messages, \"to:me after:<data>\" para o que chegou e \"from:me after:<data>\" para o que o dono escreveu (as datas estão abaixo). Agrupe por conversa (DM, canal ou thread): é pendência kind=waiting quando a mensagem para o dono mais nova é posterior à mais nova dele na mesma conversa e mais velha que o prazo do dono abaixo. Cada leitura traz até 15 mensagens e cabe cerca de 1 chamada por minuto: poucas buscas, bem escolhidas.
+- Slack: nunca channel_history para varrer canais; use search_messages, \"to:me after:<data>\" para o que chegou e \"from:me after:<data>\" para o que o dono escreveu (as datas estão abaixo). Agrupe por conversa (DM, canal ou thread): é pendência kind=waiting quando a mensagem para o dono mais nova é posterior à mais nova dele na mesma conversa e mais velha que o prazo do dono abaixo. Mensagem que só promete entregar algo ao dono é kind=owed, nunca waiting, também no Gmail. Cada leitura traz até 15 mensagens e cabe cerca de 1 chamada por minuto: poucas buscas, bem escolhidas.
 - Gmail: as conversas da caixa principal na mesma janela cuja última mensagem não é do dono, mais velhas que o mesmo prazo, também são kind=waiting.
-- As pendências abertas abaixo se reconferem só pela chave delas: houve mensagem do dono na conversa depois do at (from:me desde o at), ou mensagem nova da outra pessoa.
+- As pendências abertas abaixo se reconferem só pela chave delas: houve mensagem do dono na conversa depois do at (from:me desde o at), ou mensagem nova da outra pessoa. Na kind=owed só conta a entrega da outra pessoa: o \"beleza, obrigado\" do dono não fecha nada.
 - O que o dono prometeu nas conversas (\"mando amanhã\", \"vejo isso hoje\", \"vou arrumar\", \"deixa comigo\") e não entregou é kind=promised. Resposta do dono que promete não fecha a conversa: antes de pôr uma conversa em filtered como já respondida, confira se a última mensagem dele é uma promessa; se for, e a entrega não aparece depois (outra mensagem dele, a sessão que fez, o assunto resolvido), é pendência kind=promised, com at = a mensagem dele. Sessão esperando resposta ou aprovação do dono, sessão que travou ou caiu, tarefa agendada que falhou e máquina offline são kind=hangar.
+- O que outra pessoa ficou de entregar ao dono (\"te mando amanhã\", \"libero isso hoje\", \"vou te passar o acesso\") é kind=owed, com key = owed:<key da conversa>:<ts ou id da mensagem que prometeu> (duas promessas na mesma conversa são duas pendências; a que já está na lista e só mudou de prazo mantém a key dela), who = quem prometeu, title = só o que falta entregar (\"Planilha de custos\"), quote = o trecho da promessa, at = a mensagem da promessa e due = o dia combinado, contado da data da mensagem (\"amanhã\" escrito no dia 10 é o dia 11); sem dia combinado, omita due. Registre assim que vir a promessa, mesmo dentro do prazo: o servidor a guarda (change=held, state=snoozed) e abre sozinho quando o prazo passa. Enquanto estiver snoozed não avise, não cite em pendings nem prepare cobrança. Promessa feita a outra pessoa, de robô ou sem compromisso (\"vou ver\", \"qualquer coisa te aviso\") não é owed.
+- Das kind=owed abaixo, adiadas também, confira em toda rodada se a pessoa já entregou (o arquivo, o link ou o acesso prometido, em mensagem dela depois do at): entregou, feche com assistant_pending_resolve dizendo o que chegou; pediu mais prazo, assistant_pending_track com o at e o due novos. A que está open sem um reply_card entre os cartões abertos precisa da cobrança pronta: assistant_propose_action com uma mensagem curta e educada à pessoa, na mesma conversa, e track com o reply_card. Conversa com mais de uma entrega atrasada leva uma mensagem só, que cita todas, com o mesmo reply_card no track de cada uma: o cartão novo de uma conversa substitui o anterior. Quem envia é o dono; enviada ou ignorada por ele, ela volta sozinha se nada chegar em 2 dias.
 - assistant_pending_track só para assunto novo ou que mudou, com key estável do assunto (slack:<canal>:<thread_ts>, gmail:<thread_id>, hangar:<sessão>), at = a última mensagem da outra pessoa (na promessa, a dela; no Hangar, quando parou), why = uma linha com onde, há quanto tempo e por que, e quote = o trecho que pede. Quando der, prepare a resposta (assistant_propose_action, o reply_card) e/ou a tarefa (assistant_suggest_task, o task_card) e passe os card_id no track.
 - Sessão parada que espera a resposta do dono: leia o fim dela nesta rodada (session_read) e passe ask no track, com a pergunta em uma linha e as respostas prontas em answers, escritas como o dono as mandaria (\"Pode mesclar\", \"A em todas\"). Uma resposta só quando basta um sim e a própria sessão recomenda aquele caminho; de duas a três quando ele precisa escolher; sem ask quando falta algo que só ele faz (login, arquivo, testar no aparelho). Produção, apagar ou gastar dinheiro nunca vai com uma resposta só. Pendência hangar aberta sem ask que caiba nisto também recebe o track com ask, mesmo sem mudar o resto; se a sessão já fez outra pergunta, passe a nova com o at dela.
 - PR ou MR que espera o dono mesclar: link = o endereço do PR, sem ask. O app mostra se está pronto e mescla por ali.
@@ -334,9 +336,10 @@ fn single_line_clip(raw: &str, max: usize) -> String {
 fn watch(s: &Settings, slack: &[&str]) -> String {
     let yes = |on: bool| if on { "sim" } else { "não (não registre)" };
     let mut out = format!(
-        "\nO dono acompanha: waiting {}, promised {}, hangar {}. Prazo: {} h sem resposta para a conversa virar pendência.",
+        "\nO dono acompanha: waiting {}, promised {}, owed {}, hangar {}. Prazo: {} h sem resposta para a conversa virar pendência.",
         yes(s.watch_waiting),
         yes(s.watch_promised),
+        yes(s.watch_owed),
         yes(s.watch_hangar),
         s.pending_after_hours,
     );
@@ -369,6 +372,12 @@ fn brief(p: &Pending, since: Option<DateTime<Utc>>) -> Value {
         ("snooze_until", &p.snooze_until), ("stale", &p.stale), ("link", &p.link)] {
         if let Some(value) = value {
             out[name] = json!(value);
+        }
+    }
+    if let Some(owed) = &p.owed {
+        out["kind"] = json!("owed");
+        if let Some(due) = &owed.due {
+            out["due"] = json!(due);
         }
     }
     if let Some(ask) = &p.ask {

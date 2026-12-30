@@ -6,8 +6,8 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useShallow } from 'zustand/react/shallow';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import {
-  assistantInbox, assistantPendingPr, canMergeReview, errorText, getOpenAssistantPendings, getReviewForServer, listOpenAssistantCards, providerName,
-  reviewBlockedText, ASSISTANT_ANSWER_MAX,
+  assistantDraftText, assistantInbox, assistantOwedPeople, assistantOwedWhen, assistantPendingPr, canMergeReview, errorText, getOpenAssistantPendings,
+  getReviewForServer, listOpenAssistantCards, providerName, reviewBlockedText, ASSISTANT_ANSWER_MAX,
   type AssistantCard, type AssistantInboxGroup, type AssistantPending, type AssistantTaskSuggestion, type OpenAssistantPendings, type Provider, type ReviewDetail, type Server,
 } from '@hangar/core';
 import { mkMutedMarkdownStyle } from '../../chat/AssistantBubble';
@@ -21,8 +21,8 @@ import { withAlpha } from '../config/colors';
 import { PendingOrigin } from './AssistantMessage';
 import { Button, Collapse, Spinner, usePalette } from './AssistantPageParts';
 import {
-  answerItem, clearItem, forgetMergeError, forgetRows, goneRows, mergeFailed, mergeInboxPr, queueInbox, refreshInbox, replyItem, sendWritten, snoozeItem,
-  undoInbox, useInbox, writeAnswer, writtenKey,
+  answerItem, clearItem, forgetMergeError, forgetRows, goneRows, mergeFailed, mergeInboxPr, queueInbox, refreshInbox, replyItem, sendCharge, sendWritten,
+  snoozeItem, undoInbox, useInbox, writeAnswer, writtenKey,
   type InboxKind, type InboxRow,
 } from './inbox';
 import { counted, useAssistantLive } from './model';
@@ -111,12 +111,12 @@ export const PendingInbox = memo(function PendingInbox({ server, handlers, dismi
     const row = rows[p.id];
     return row?.phase === 'error' && row.updatedAt !== p.updated_at ? undefined : row;
   }, [rows]);
-  const { asks, replies, prs, stale, singles } = useMemo(() => {
+  const { asks, replies, owed, prs, stale, singles } = useMemo(() => {
     const listed = (group: AssistantInboxGroup) => inbox?.[group].filter((p) => !hidden(rowOf(p))) ?? [];
-    return { asks: listed('asks'), replies: listed('replies'), prs: listed('prs'), stale: listed('stale'), singles: listed('singles') };
+    return { asks: listed('asks'), replies: listed('replies'), owed: listed('owed'), prs: listed('prs'), stale: listed('stale'), singles: listed('singles') };
   }, [inbox, rowOf]);
   const loose = inbox?.loose ?? [];
-  const total = asks.length + replies.length + prs.length + stale.length + singles.length + loose.length;
+  const total = asks.length + replies.length + owed.length + prs.length + stale.length + singles.length + loose.length;
   // A que falhou não volta no lote: pode ter chegado, ou a sessão já andou.
   const idle = (list: readonly AssistantPending[]) => list.filter((p) => !rowOf(p));
   const group = (id: AssistantInboxGroup) => ({
@@ -161,6 +161,12 @@ export const PendingInbox = memo(function PendingInbox({ server, handlers, dismi
             action={<Button {...inLine(m.assistant_inbox_send_one(), title)} onPress={() => queueInbox(serverId, 'messages', [reply(p)])} />}
             detail={<PendingDetail server={server} pending={p} title={title} row={rowOf(p)} handlers={handlers} {...linked(p)} inRow={['send']} />} />;
         })}
+      </Group> : null}
+      {/* Sem botão de grupo: cada cobrança é lida antes de sair. */}
+      {owed.length ? <Group {...group('owed')} icon="Hourglass" tint={theme.tokens.status.warning}
+        hint={owed.every((p) => linked(p).reply?.type === 'action') ? m.assistant_inbox_owed_hint() : m.assistant_inbox_owed_late()}
+        title={counted(assistantOwedPeople(owed), m.assistant_inbox_owed_one, m.assistant_inbox_owed_many)}>
+        {owed.map((p) => <OwedRow key={p.id} server={server} pending={p} row={rowOf(p)} handlers={handlers} reply={linked(p).reply} onClear={() => clear([p])} />)}
       </Group> : null}
       {prs.length ? <PrGroup {...group('prs')} server={server} prs={prs} rowOf={rowOf} linked={linked} handlers={handlers} onClear={(p) => clear([p])} /> : null}
       {stale.length ? <Group {...group('stale')} icon="Eraser" tint={theme.tokens.status.success} hint={m.assistant_inbox_stale_hint()}
@@ -233,31 +239,35 @@ function progressOf(row: InboxRow | undefined): { text: string; done: boolean } 
   }
 }
 
-/** Uma linha: tocar nela abre o detalhe. `note` é texto do modelo em Markdown; `below` fica embaixo do texto, como as ações largas. */
-function InboxLine({ title, body, note, row, error, action, below, detail, first }: {
-  title: string; body?: string; note?: string; row?: InboxRow; error?: string; action?: ReactNode; below?: ReactNode; detail: ReactNode; first?: boolean;
+/** Uma linha: tocar nela abre o detalhe. `note` é texto do modelo em Markdown; `below` fica embaixo do texto, como as ações largas.
+ * `control`: quem chama abre e fecha o detalhe; nela o andamento toma o lugar das ações de baixo e do detalhe, que volta com o Desfazer. */
+function InboxLine({ title, body, note, row, error, action, below, detail, first, control }: {
+  title: string; body?: ReactNode; note?: string; row?: InboxRow; error?: string; action?: ReactNode; below?: ReactNode; detail: ReactNode; first?: boolean;
+  control?: { open: boolean; onToggle: () => void };
 }) {
   const { theme } = useUnistyles();
   const p = usePalette();
   const muted = useMemo(() => mkMutedMarkdownStyle(theme), [theme]);
-  const [open, setOpen] = useState(false);
+  const [own, setOwn] = useState(false);
   const progress = progressOf(row);
+  const open = control ? control.open && !progress : own;
   const problem = row?.phase === 'error' ? row.text : error;
+  const state = progress ? <View style={styles.progress} accessibilityLiveRegion="polite">
+    {progress.done ? <Icon name="Check" size={14} color={p.ok} /> : <Spinner size={12} />}
+    <Text style={[styles.body, progress.done ? { color: p.ok } : null]}>{progress.text}</Text>
+  </View> : null;
   return <View style={[styles.line, first ? null : { borderTopWidth: 1, borderTopColor: p.line }]}>
     <View style={styles.lineHead}>
-      <Pressable onPress={() => { haptic.selection(); setOpen((v) => !v); }} hitSlop={6} style={styles.texts} accessibilityRole="button"
-        accessibilityState={{ expanded: open }}>
+      <Pressable onPress={() => { haptic.selection(); if (control) control.onToggle(); else setOwn((v) => !v); }} disabled={!!control && !!progress}
+        hitSlop={6} style={styles.texts} accessibilityRole="button" accessibilityState={{ expanded: open }}>
         <Text style={styles.lineTitle}>{title}</Text>
         {body ? <Text style={styles.body}>{body}</Text> : null}
       </Pressable>
-      {progress ? <View style={styles.progress} accessibilityLiveRegion="polite">
-        {progress.done ? <Icon name="Check" size={14} color={p.ok} /> : <Spinner size={12} />}
-        <Text style={[styles.body, progress.done ? { color: p.ok } : null]}>{progress.text}</Text>
-      </View> : action}
+      {control ? action : state ?? action}
     </View>
     {note ? <EnrichedMarkdownText markdown={note} markdownStyle={muted} flavor="github" onLinkPress={({ url }) => openTextLink(url)} /> : null}
     {problem ? <Text selectable accessibilityRole="alert" style={[styles.error, { color: p.danger }]}>{problem}</Text> : null}
-    {progress ? null : below}
+    {control ? state ?? below : state ? null : below}
     <Collapse open={open}>{detail}</Collapse>
   </View>;
 }
@@ -336,6 +346,52 @@ function AskRow({ server, pending, row, handlers, reply, task }: LinkedCards & {
   return <InboxLine title={title} body={ask.question} row={row} action={short ? button : null}
     below={short ? null : <View style={styles.actions}>{button}</View>}
     detail={<PendingDetail server={server} pending={pending} title={title} row={row} handlers={handlers} reply={reply} task={task} answers />} />;
+}
+
+/** O que alguém ficou de entregar: Cobrar abre a mensagem pronta para ler e mudar, e só o Enviar de lá a manda. */
+function OwedRow({ server, pending: p, row, handlers, reply, onClear }: {
+  server: Server; pending: AssistantPending; row?: InboxRow; handlers: InboxHandlers; reply?: AssistantCard; onClear: () => void;
+}) {
+  const { theme } = useUnistyles();
+  const [open, setOpen] = useState(false);
+  const onToggle = () => setOpen((v) => !v);
+  const when = assistantOwedWhen(p);
+  const card = reply?.type === 'action' ? reply : undefined;
+  return <InboxLine title={p.who ?? p.title} row={row} control={{ open, onToggle }}
+    body={<>{p.title}{when ? <>{' · '}<Text style={[styles.when, { color: theme.tokens.status.warning }]}>{when}</Text></> : null}</>}
+    below={<View style={styles.actions}>
+      {card ? <Button {...inLine(m.assistant_owed_charge(), p.title)} selected={open} onPress={() => { haptic.selection(); onToggle(); }} /> : null}
+      <Button {...inLine(m.assistant_owed_arrived(), p.title)} onPress={onClear} />
+    </View>}
+    detail={<OwedDetail server={server} pending={p} card={card} handlers={handlers} />} />;
+}
+
+/** O que a pessoa disse e a cobrança, já num campo editável. */
+function OwedDetail({ server, pending: p, card, handlers }: {
+  server: Server; pending: AssistantPending; card?: Extract<AssistantCard, { type: 'action' }>; handlers: InboxHandlers;
+}) {
+  const c = usePalette();
+  const [focused, setFocused] = useState(false);
+  // O texto escrito para uma cobrança que já trocou não vai no lugar da nova.
+  const written = useInbox((s) => { const w = s.written[writtenKey(server.id, p.id)]; return w && w.reply === card?.id ? w.text : undefined; });
+  const draft = card ? assistantDraftText(card) : null;
+  const text = written ?? draft ?? '';
+  const label = m.assistant_owed_to({ who: p.who ?? p.title, source: handlers.suggestion.sourceName(p.source) });
+  return <View style={styles.detail}>
+    <PendingOrigin pending={p} sourceName={handlers.suggestion.sourceName} />
+    {card ? <>
+      <Text style={styles.body}>{label}</Text>
+      {draft === null ? <Text selectable style={[styles.draft, { backgroundColor: c.canvas }]}>{card.preview}</Text>
+        : <TextInput multiline value={text} onChangeText={(next) => writeAnswer(server.id, p.id, { text: next, reply: card.id })}
+          onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} accessibilityLabel={label}
+          style={[styles.draft, styles.input, { backgroundColor: c.canvas, borderColor: focused ? c.acc : c.line2 }]} />}
+    </> : null}
+    <View style={styles.actions}>
+      {card ? <Button kind="primary" {...inLine(m.assistant_inbox_send_one(), p.title)} disabled={draft !== null && !text.trim()}
+        onPress={() => sendCharge(server, p, card)} /> : null}
+      <Button kind="ghost" {...inLine(m.assistant_pending_remind(), p.title)} onPress={() => queueInbox(server.id, 'snooze', [snoozeItem(server, p)])} />
+    </View>
+  </View>;
 }
 
 /** "Decidir um por um": as respostas possíveis, a tarefa ou a conversa, e sempre o "Já resolvi". */
@@ -464,6 +520,7 @@ const styles = StyleSheet.create((theme) => ({
   lineHead: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3] },
   lineTitle: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
   body: { fontSize: theme.base.text.xs, color: theme.tokens.text.secondary },
+  when: { fontWeight: theme.base.weight.medium },
   progress: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5] },
   error: { fontSize: theme.base.text.xs },
   actions: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.base.space[2] },

@@ -86,7 +86,8 @@ pub(super) async fn prepare(st: &Arc<AppState>, call: &CallStart, settings: &Set
         return Prepared::message();
     }
     let pendings = match with_store(st, move |store| store.tracked_pendings(now)).await {
-        Ok(pendings) => pendings,
+        // A entrega ainda no prazo não pede nada: o dono nem a viu.
+        Ok(pendings) => pendings.into_iter().filter(|pending| !pending.owed.as_ref().is_some_and(|owed| owed.held)).collect(),
         Err(error) => {
             tracing::warn!(code = error.code, detail = ?error.detail, call = %call.id, "pendências ilegíveis; a ligação segue sem elas");
             Vec::new()
@@ -133,7 +134,8 @@ fn owner_instructions(settings: &Settings, pendings: &[Pending], memory: &[Strin
     if !pendings.is_empty() {
         out.push_str("\n\nPendências abertas dele:");
         for pending in pendings.iter().take(PENDINGS_MAX) {
-            let who = pending.who.as_deref().map(|who| format!(" ({})", clip(who))).unwrap_or_default();
+            let late = if pending.owed.is_some() { " ficou de entregar a ele e não entregou" } else { "" };
+            let who = pending.who.as_deref().map(|who| format!(" ({}{late})", clip(who))).unwrap_or_default();
             out.push_str(&format!("\n- {}{who}: {}", clip(&pending.title), clip(&pending.why)));
         }
     }
