@@ -176,6 +176,7 @@ const CODES: Record<string, () => string> = {
   config_sync_plugin_failed: m.main_machine_err_plugin,
   config_sync_marketplace_failed: m.main_machine_err_marketplace,
   config_sync_marketplace_unknown: m.main_machine_err_marketplace,
+  config_sync_marketplace_login: m.main_machine_err_git_login,
   config_sync_missing_program: m.main_machine_err_program,
   config_sync_hangar_skill_kept: m.main_machine_err_kept,
   config_sync_script_differs: m.main_machine_err_script,
@@ -628,9 +629,12 @@ export interface MainMachineDifference {
 }
 export interface DifferenceSync { state: 'sending' | 'done' | 'failed'; failures: MachineFailure[] }
 
-/** No script diferente, o `detail` é o caminho dele, e não a resposta de um programa. */
-const detailText = (code: string | undefined, detail: string): string =>
-  (code === 'config_sync_script_differs' ? m.main_machine_failure_script : m.main_machine_failure_detail)({ detail });
+/** Nestes códigos, o `detail` não é a resposta de um programa: é o caminho do script, ou o site sem login. */
+const DETAIL_TEXT: Record<string, (params: { detail: string }) => string> = {
+  config_sync_script_differs: m.main_machine_failure_script,
+  config_sync_marketplace_login: m.main_machine_failure_site,
+};
+const detailText = (code: string | undefined, detail: string): string => (own(DETAIL_TEXT, code ?? '') ?? m.main_machine_failure_detail)({ detail });
 
 /** O envio de uma entrada, visto em todas as máquinas; `null`: ninguém mandou. Serve também depois que a diferença já saiu da lista. */
 export function mainMachineSync(servers: readonly Server[], reads: MainMachineReads, entry: string): DifferenceSync | null {

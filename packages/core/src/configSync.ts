@@ -132,6 +132,7 @@ const WARNING: Record<string, (p: P) => string> = {
   config_sync_item_failed: (p) => m.config_sync_item_failed({ error: p.error ?? '' }),
   config_sync_marketplace_unknown: (p) => m.config_sync_marketplace_unknown({ marketplace: p.marketplace ?? '' }),
   config_sync_marketplace_failed: (p) => m.config_sync_marketplace_failed({ marketplace: p.marketplace ?? '', detail: p.detail ?? '' }),
+  config_sync_marketplace_login: (p) => m.config_sync_marketplace_login({ marketplace: p.marketplace ?? '', site: p.site ?? '' }),
   config_sync_plugin_failed: (p) => m.config_sync_plugin_failed({ plugin: p.plugin ?? '', detail: p.detail ?? '' }),
   config_sync_missing_program: (p) => m.config_sync_missing_program({ program: p.program ?? '', where: p.where ?? '' }),
   config_sync_hangar_outdated: (p) => m.config_sync_hangar_outdated({ file: p.file ?? '' }),

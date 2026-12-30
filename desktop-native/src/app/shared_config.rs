@@ -114,6 +114,7 @@ fn warning_text(w: &Warning) -> String {
         ("config_sync_heavy_dir_skipped", &["entry", "dir"]), ("config_sync_unreadable", &["entry", "error"]),
         ("config_sync_broken_link", &["entry"]), ("config_sync_invalid_json", &["file"]), ("config_sync_item_failed", &["error"]),
         ("config_sync_marketplace_unknown", &["marketplace"]), ("config_sync_marketplace_failed", &["marketplace", "detail"]),
+        ("config_sync_marketplace_login", &["marketplace", "site"]),
         ("config_sync_plugin_failed", &["plugin", "detail"]), ("config_sync_missing_program", &["program", "where"]),
         ("config_sync_hangar_outdated", &["file"]), ("config_sync_hangar_skill_kept", &["entry"]),
         ("config_sync_hook_replaced", &["event", "command"]), ("config_sync_invalid_entry", &["entry"]),

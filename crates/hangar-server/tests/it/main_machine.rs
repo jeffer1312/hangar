@@ -1021,6 +1021,21 @@ async fn an_order_that_ends_after_the_main_machine_changed_records_nothing() {
 }
 
 #[tokio::test]
+async fn an_order_goes_again_when_the_connection_drops_once() {
+    let (a, b) = pair().await;
+    b.teach("da b");
+    b.round().await;
+    let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let once = dropped.clone();
+    let (address, _between) =
+        through(a.address, move |path| path != "/api/main-machine/heavy" || once.swap(true, std::sync::atomic::Ordering::SeqCst)).await;
+    b.knows(&[("a", address)]);
+    assert_eq!(b.tap(SKILL, "here").await["state"], "done");
+    assert!(dropped.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(a.skill().as_deref(), Some("da b"));
+}
+
+#[tokio::test]
 async fn what_the_old_main_machine_released_is_not_what_the_new_one_releases() {
     let (a, b, c) = three().await;
     b.teach("da b");

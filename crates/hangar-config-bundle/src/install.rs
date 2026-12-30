@@ -16,6 +16,23 @@ use crate::{
     files, source as export,
 };
 
+/// O Git desta máquina não tem login no site de onde a loja é baixada.
+const LOGIN_MISSING: &str = "config_sync_marketplace_login";
+
+/// O `claude` só diz isto em texto, em inglês, e às vezes pela resposta do próprio Git.
+fn login_missing(answer: &str) -> bool {
+    let answer = answer.to_ascii_lowercase();
+    ["authentication failed", "could not read username", "permission denied (publickey"].iter().any(|text| answer.contains(text))
+}
+
+/// O site de um endereço de Git, sem usuário, senha, porta nem caminho.
+fn site(address: &str) -> &str {
+    let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
+    let rest = rest.split('/').next().unwrap_or_default();
+    let host = rest.rsplit_once('@').map_or(rest, |(_, host)| host);
+    host.split(':').next().unwrap_or_default()
+}
+
 impl<S: Services> Apply<S> {
     pub async fn apply_codex_config(&mut self) -> Result<(), Error> {
         let item = "codex";
@@ -87,6 +104,7 @@ impl<S: Services> Apply<S> {
             .map(|name| format!("marketplace:{name}"))
             .collect();
         let sources: BTreeMap<_, _> = data["sources"].as_object().into_iter().flatten().collect();
+        let mut closed: BTreeMap<String, String> = BTreeMap::new();
         for (name, source) in sources {
             if known.get(name).is_some() || kept.contains(&format!("marketplace:{name}")) {
                 continue;
@@ -119,6 +137,11 @@ impl<S: Services> Apply<S> {
             .await;
             if ok {
                 self.changed(item, format!("marketplace:{name}"));
+            } else if login_missing(&detail) {
+                let site = if key == "repo" { "github.com" } else { site(argument) }.to_owned();
+                self.warn(item, LOGIN_MISSING, json!({"marketplace":name,"site":site}));
+                self.fail_plugin(&mut failed, format!("marketplace:{name}"), LOGIN_MISSING, Some(site.clone()));
+                closed.insert(name.clone(), site);
             } else {
                 let detail = self.reason(&detail);
                 self.warn(
@@ -157,7 +180,12 @@ impl<S: Services> Apply<S> {
                     "config_sync_plugin_failed",
                     json!({"plugin":plugin,"detail":detail.as_deref().unwrap_or("")}),
                 );
-                self.fail_plugin(&mut failed, format!("plugin:{plugin}"), "config_sync_plugin_failed", detail);
+                // A resposta seria só que a loja não existe aqui.
+                let (code, detail) = match plugin.rsplit_once('@').and_then(|(_, shop)| closed.get(shop)) {
+                    Some(site) => (LOGIN_MISSING, Some(site.clone())),
+                    None => ("config_sync_plugin_failed", detail),
+                };
+                self.fail_plugin(&mut failed, format!("plugin:{plugin}"), code, detail);
             }
         }
         if !checked {
@@ -275,5 +303,17 @@ fn texts(value: &Value, found: &mut Vec<String>) {
         Value::Array(values) => values.iter().for_each(|value| texts(value, found)),
         Value::Object(values) => values.values().for_each(|value| texts(value, found)),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::site;
+
+    #[test]
+    fn the_site_never_carries_the_user_the_password_or_the_path() {
+        for address in ["https://dona:senha@git.example:8443/loja.git", "ssh://git@git.example:22/loja.git", "git@git.example:grupo/loja.git", "https://git.example/loja"] {
+            assert_eq!(site(address), "git.example", "{address}");
+        }
     }
 }

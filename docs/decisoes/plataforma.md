@@ -606,6 +606,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   resto de `FROM_MAIN` (`Plan::returned`), e o aviso, no máximo um por dia, diz quem o traz quando dá para saber. Outra versão, "Deixar
   só lá" e lote desfeito continuam como pergunta. O plugin apagado sai das contas com qualquer valor.
   [Motivo](#o-apagado-que-volta-sai-de-novo-28122026).
+- **Envio que falha diz o motivo real.** A ordem à principal se repete pelo mesmo `id` quando a conexão cai, com um limite por toque, e
+  para quando um toque mais novo toma o lugar dele. Falta de login do Git tem código próprio (`config_sync_marketplace_login`), com o site
+  no `detail`, e nunca o endereço inteiro.
+  [Motivo](#o-envio-que-falha-diz-o-motivo-real-30122026).
 - **Copiar para quem não tem nunca troca a versão de quem tem.** O pedido vai por rota própria (`differences/copy`, e
   `heavy/copy` até a principal), que um Hangar anterior recusa, e a liberação leva `missing`: a máquina que tem outra versão,
   mesmo desligada na hora do toque ou conhecendo a principal só depois, fica com a dela, e a diferença vira escolha. A origem de
@@ -2162,6 +2166,26 @@ Provas: `what_returns_after_being_erased_leaves_again_without_a_question` e
 `what_returns_different_answered_or_after_the_undo_is_still_a_question` em `plan.rs`,
 `an_erased_plugin_leaves_every_account_whatever_its_value` em `claude_config.rs` e
 `what_a_script_brings_back_after_the_deletion_leaves_again_and_the_person_learns_who_did_it` em `tests/it/main_machine.rs`.
+
+## O envio que falha diz o motivo real (30/12/2026)
+
+O dono mandou um plugin para uma máquina nova e leu "A principal está desligada", com ela ligada: uma queda de conexão no envio da ordem
+bastava para isso, sem outra tentativa. O motivo de fundo era outro, e não aparecia: o plugin mora num GitLab privado e aquela máquina
+não tem login do Git nele. A loja falhava, e o plugin também, por falta dela.
+
+- **A ordem sai de novo, a cada 2 s, até cinco vezes por toque.** A principal reconhece o pedido pelo id, então repetir não grava duas
+  vezes. O limite é do toque inteiro, senão a principal desligada seguraria um cartão de dezenas de skills por minutos. Quem gastou o prazo
+  inteiro da tentativa não repete.
+- **Um toque mais novo na mesma entrada encerra a repetição.** Sem isso, um "levar" antigo chegaria depois do "apagar" e traria de volta
+  o que saiu.
+- **Sem resposta não é "desligada".** Daqui não dá para distinguir as duas coisas, e a frase diz só que não deu para falar com ela.
+- **Falta de login tem código próprio**, `config_sync_marketplace_login`, com o site no `detail`. O `claude` só diz isso em texto: vale
+  "authentication failed", "could not read Username" ou "Permission denied (publickey". O plugin que veio junto repete o motivo da loja,
+  porque o dele seria só "não encontrado".
+- **O app anterior** mostra a frase geral com o site, e o código cru no relatório da cópia manual.
+
+Provas: `a_private_marketplace_without_a_git_login_says_which_site_asks_for_it` em `entries_tests.rs` e
+`an_order_goes_again_when_the_connection_drops_once` em `tests/it/main_machine.rs`.
 
 ## Deixar todas iguais só copia o que falta (27/12/2026)
 

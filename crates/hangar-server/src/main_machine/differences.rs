@@ -1,6 +1,6 @@
 //! O que muda em mais de um lugar anda com o toque: o pedido da pessoa vira uma ordem à principal, que grava a entrada como ela escolheu e a
 //! libera; cada máquina aplica a liberação uma vez. O que mudou só na principal vem sem pedido.
-use std::{collections::{BTreeMap, BTreeSet}, io, sync::Arc, time::Duration};
+use std::{collections::{BTreeMap, BTreeSet}, io, sync::Arc, time::{Duration, Instant}};
 
 use hangar_main_machine::{Conflict, Difference, Entry, Erased, Pair, Reason, Release, ReleaseAction, Role, Side, Sides, State, load_state, update_state};
 use reqwest::Method;
@@ -41,6 +41,11 @@ const HOLD: Duration = Duration::from_secs(5);
 const TRIES: u32 = 3;
 /// Perguntas sem resposta antes de desistir da ordem.
 const SILENT: u32 = 30;
+/// Quantos reenvios um toque tem, somando todas as entradas dele: uma queda de conexão não é máquina desligada, e com ela
+/// desligada mesmo as entradas seguintes não esperam tudo de novo.
+const RESENDS: u32 = 5;
+/// A tentativa que gastou mais que isto esperou o prazo inteiro: outra igual não ajuda.
+const DROPPED: Duration = Duration::from_secs(15);
 /// De quanto em quanto tempo a pessoa ouve de novo que a mesma coisa voltou: um script pode trazê-la a cada sessão.
 const TOLD: i64 = 24 * 60 * 60 * 1000;
 /// Por quantas rodadas o apagado que voltou espera uma recusa que passa sozinha, como uma conta ocupada, antes de virar pergunta.
@@ -271,6 +276,7 @@ pub(super) fn start(st: &Arc<AppState>, standing: Standing, wanted: BTreeMap<Ent
                 early.insert(entry.clone(), same.and_then(|()| main_unchanged(&st, &standing, entry, &main)));
             }
         }
+        let mut resends = RESENDS;
         for (entry, (wanted, seen)) in wanted {
             if wanted.keep == Keep::Here && leans(&entry) {
                 arrived(&st, &id).await;
@@ -284,7 +290,7 @@ pub(super) fn start(st: &Arc<AppState>, standing: Standing, wanted: BTreeMap<Ent
             } else if standing.role == Role::Main {
                 own(&st, &entry, wanted, batch.clone()).await.map(Phase::Done)
             } else {
-                ask(&st, &standing, &id, &entry, wanted, seen, batch.clone()).await
+                ask(&st, &standing, &id, &entry, (wanted, seen), batch.clone(), &mut resends).await
             };
             turn(&st, &entry, &id, taken.unwrap_or_else(Phase::Failed));
         }
@@ -475,8 +481,15 @@ pub(super) struct Order {
 }
 
 /// Numa que segue: manda a ordem à principal e espera ela terminar.
-async fn ask(st: &Arc<AppState>, standing: &Standing, id: &str, entry: &str, wanted: Wanted, seen: Seen, batch: Option<String>) -> Result<Phase, Failure> {
-    let Wanted { keep, missing } = wanted;
+async fn ask(
+    st: &Arc<AppState>,
+    standing: &Standing,
+    id: &str,
+    entry: &str,
+    (Wanted { keep, missing }, seen): (Wanted, Seen),
+    batch: Option<String>,
+    resends: &mut u32,
+) -> Result<Phase, Failure> {
     let main = &standing.choice.main;
     let live = cycle::shown(st, main);
     let shown = live.differences.into_iter().find(|found| found.entry == entry).ok_or(NO_DIFFERENCE)?;
@@ -543,8 +556,20 @@ async fn ask(st: &Arc<AppState>, standing: &Standing, id: &str, entry: &str, wan
     let (body, store) = body.await.map_err(local)??;
     let body = Some((body, "application/octet-stream"));
     let path = if missing { COPY_ORDER } else { HEAVY };
-    if let Err(error) = st.peers.send_heavy(main, Method::POST, path, body, cycle::MAX_REPLY).await {
-        return Err(refused(st, &error).await);
+    // Um toque mais novo na entrada, ou outra principal, tira este de lá.
+    let current = || lock(&st.main_machine.taps).get(entry).is_some_and(|tap| tap.id == id);
+    // Repetir é seguro: a principal reconhece o pedido pelo id.
+    loop {
+        let sent = Instant::now();
+        let Err(error) = st.peers.send_heavy(main, Method::POST, path, body.clone(), cycle::MAX_REPLY).await else { break };
+        if cycle::refusal(&error, true) != OFFLINE || *resends == 0 || sent.elapsed() > DROPPED {
+            return Err(refused(st, &error).await);
+        }
+        *resends -= 1;
+        tokio::time::sleep(SOON).await;
+        if !current() {
+            return Err(refused(st, &error).await);
+        }
     }
     let receipt = follow_order(st, standing, id, entry).await?;
     if keep != Keep::Here {
