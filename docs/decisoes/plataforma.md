@@ -1054,12 +1054,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   tool, porque os apps instalados só desenham a página da chamada `html_render`. Evidência em
   [plataforma.md](#antes-e-depois-grande-na-conversa-com-qualquer-imagem-28122026).
 - **Prints de antes e depois da tela são do Rust (`hangar-visual` e `visual.rs`), pelo navegador da sessão.**
-  O antes sai na primeira edição do turno (plugin do Claude, `tool.call` de Edit, Write, MultiEdit e
-  NotebookEdit) só com página local aberta; sempre ligado, sem interruptor geral, e só o da conversa (no
-  Contexto) desliga. O depois sai no `classic.Stop`, recarrega, volta à rolagem, congela animações por CSS e
-  compara. Nada abre sozinho: o resultado é o cartão no fim do turno e o item no Contexto. A diferença volta
-  ao agente como bloqueio do Stop, no máximo 3 vezes por turno; os outros agentes usam a tool
-  `visual_check`. A diferença é calculada e guardada no servidor (`diff.png`), refeita só quando as
+  Só saem por pedido: a tool `visual_check` (qualquer agente) ou os botões "Marcar antes" e "Comparar" do dono no
+  navegador. Nenhum hook de turno tira print nem devolve aviso ao agente
+  ([motivo](superado.md#prints-automáticos-de-antes-e-depois-no-turno-até-30122026)). O depois recarrega, volta à rolagem,
+  congela animações por CSS e compara. Nada abre sozinho: o resultado é o cartão no fim do turno e o item no Contexto. A
+  diferença é calculada e guardada no servidor (`diff.png`), refeita só quando as
   máscaras mudam; os clientes só exibem. Miniatura pede `?w=` (largura mostrada × densidade da tela), que só vale para
   `before.png` e `after.png`; a comparação aberta e a diferença usam o original.
   [Decisão](#prints-de-antes-e-depois-da-tela-05122026) e [miniaturas](#miniatura-dos-prints-reduzida-no-servidor-29122026).
@@ -11832,26 +11831,18 @@ O dono pediu várias vezes que todo antes e depois saísse numa comparação den
 
 ## Prints de antes e depois da tela (05/12/2026)
 
-Issue #771. Quando a sessão muda um front, o Hangar guarda um print de antes e um de depois da página aberta no
-navegador da sessão e mostra a diferença na conversa (cartão no fim do turno), no Contexto › Repositório do nativo
-e na Revisão do celular.
+Issue #771. O Hangar guarda um print de antes e um de depois da página aberta no navegador da sessão e mostra a
+diferença na conversa (cartão no fim do turno), no Contexto › Repositório do nativo e na Revisão do celular. A captura
+automática por turno e o interruptor da conversa saíram em 30/12/2026
+([superado](superado.md#prints-automáticos-de-antes-e-depois-no-turno-até-30122026)).
 
 - **Quem tira o print é o app que tem o navegador** (nativo ou o de outra máquina pelo `browser-host`); o servidor
-  só pede os verbos `url`, `eval`, `reload`/`goto` e `shot`. Sem app aberto não há print automático: o hook
-  segue calado e a tool `visual_check` devolve o motivo.
-- **Gatilho do Claude pelo plugin, não por hook de `settings.json`.** O `tool.call` de Edit, Write, MultiEdit e
-  NotebookEdit chama `/api/plugin/visual` (`moment` `before`) antes da primeira edição do turno, com prazo de 12 s (sem resposta, a
-  edição segue). O `classic.Stop` chama o depois, com prazo de 60 s, e devolve o relatório como `block`: o modelo
-  continua o mesmo turno, lê a imagem da diferença e confere. Outro Stop só pede depois de nova edição, no máximo 3
-  avisos por turno; bloqueio de outro hook recebe o aviso junto, nunca é trocado. Quando a captura automática dá 0%
-  (sem regiões mudadas), o par é descartado sem gravar, sem anunciar aos apps e sem bloquear o Stop; na tool
-  `visual_check`, o retorno de 0% é mantido. O servidor desiste do antes em 10 s
-  (o plugin em 12 s): um antes tirado com a edição já aplicada mostraria 0%. O `turn.start` descarta o antes de um
-  turno interrompido. O estilo que congela animações sai da página logo depois de cada print.
+  só pede os verbos `url`, `eval`, `reload`/`goto` e `shot`. Sem app aberto a tool
+  `visual_check` devolve o motivo.
+- **Turno novo descarta o antes pendente da tool** (`turn.start`); o do dono fica. O estilo que congela animações sai da
+  página logo depois de cada print, e o par de 0% é mantido, porque foi pedido.
 - **Os prints seguem a sessão:** renomear move a pasta; fechar ou reaproveitar o nome apaga. Nome de pasta com
   caractere trocado leva o hash do nome original, para "web.1" e "web-1" não dividirem pares.
-- **Página local** é `localhost`, `*.localhost`, loopback ou `0.0.0.0`, ou uma porta em que um processo da sessão
-  escuta (aba Portas). Outra página não é fotografada sozinha.
 - **Diferença falsa.** Antes de cada print o servidor injeta um estilo que desliga animação, transição e cursor
   piscando, e mede a posição do selo flutuante de dev do Next.js (`#__next-build-watcher`, `[data-nextjs-toast]`,
   `[data-next-badge-root]` e `[data-next-badge]`, inclusive dentro do shadow DOM de `<nextjs-portal>`, sem tocar em
@@ -11863,12 +11854,9 @@ e na Revisão do celular.
   virava uma caixa por palavra), e região com menos de 16 pixels
   é ruído. Máscaras (retângulos em pixels do print) tiram áreas da conta; mudar as máscaras refaz `diff.png`.
 - **Registro:** `~/.hangar/visual/<sessão>/<id>/` com `before.png`, `after.png`, `diff.png` e `pair.json`; 30 pares
-  por sessão. Sem interruptor geral (decisão do dono, 05/12/2026): o recurso é sempre ligado e só o interruptor da
-  conversa, no Contexto, desliga (`settings.json` da pasta da sessão; ausente = ligado). Nada abre sozinho: o
-  resultado aparece no cartão do fim do turno e no item do Contexto. Rotas só do dono; o evento `visual` do chat só
-  avisa que a lista mudou.
-- **Limites conhecidos:** o antes mostra a tela só no estado em que estava aberta; edição por Bash ou pelo Code Mode
-  não dispara o antes; o desktop nativo como tela a fotografar fica para outra etapa.
+  por sessão. Nada abre sozinho: o resultado aparece no cartão do fim do turno e no item do Contexto. Rotas só do dono; o evento
+  `visual` do chat só avisa que a lista mudou. O `GET` ainda manda `enabled: true`, que o app antigo exige.
+- **Limites conhecidos:** o antes mostra a tela só no estado em que estava aberta; o desktop nativo como tela a fotografar fica para outra etapa.
 
 ## Miniatura dos prints reduzida no servidor (29/12/2026)
 
@@ -11897,8 +11885,7 @@ lateral fixa sai só no topo e a coluna fica vazia embaixo; a cópia em HTML rol
 mouse e selecionar texto, e marca no próprio documento o que mudou. Ele escolheu o HTML, visto no modal e no
 navegador da sessão (também destacado), com o cartão e a seção Telas como hoje (nada abre sozinho).
 
-- **Captura.** `snapshot.js` roda depois do print, com prazo próprio (1,5 s no antes automático, que segura a
-  edição; 3 s nos demais). Percorre a página e o clone em paralelo e só escreve no clone. Copia as regras aplicadas
+- **Captura.** `snapshot.js` roda depois do print, com prazo próprio de 3 s. Percorre a página e o clone em paralelo e só escreve no clone. Copia as regras aplicadas
   de cada folha (inclusive `insertRule`) com `url()` absoluto, raiz de sombra aberta como template declarativo,
   canvas como imagem e imagens e fontes da mesma origem como `data:` até 8 MiB. Senha e campos com `autocomplete` de
   credencial saem vazios. Na página de teste: 22 ms, 44 KB, a página viva sem nenhuma marca.
@@ -11912,8 +11899,7 @@ navegador da sessão (também destacado), com o cartão e a seção Telas como h
 - **Aba nova sem campo novo no `nav`.** O app reconhece o caminho `/visual/<id>/compare` e abre ao lado: o pedido que
   volta depois de reconectar continua igual, e a aba da página em edição fica.
 - **Fácil de chamar.** O `after` repetido no mesmo turno virava "não há print de antes"; agora compara de novo (par
-  de id novo, porque os PNG de um id são `immutable`). O pendente copiado não é fechado pelo fim de turno automático.
-  O antes do dono fica à parte: o começo do turno e o Stop não o tocam; fechar ou trocar o nome da sessão o apaga.
+  de id novo, porque os PNG de um id são `immutable`). O antes do dono fica à parte: o começo do turno não o toca; fechar ou trocar o nome da sessão o apaga.
   Pasta sem par completo ainda sai em 24 h, inclusive a do antes do dono esquecido.
 - **Limites aceitos.** O JavaScript da página não roda na comparação; rolagem dentro de caixa interna não
   sincroniza; raiz de sombra fechada não aparece; recurso de outra origem pode faltar com o servidor de dev parado.

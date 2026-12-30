@@ -10,7 +10,6 @@ import { registerSuggest } from "./suggest";
 import { registerUi } from "./ui";
 import { registerUserMessage } from "./userMessage";
 import { registerVerificar } from "./verificar";
-import { registerVisual } from "./visual";
 
 // Um módulo por plugin é regra do engine (`hooks.json` recusa um segundo em
 // `modules`), então a divisão por assunto é por ARQUIVO, composta aqui. Dois
@@ -30,5 +29,4 @@ export const register: Register = (on) => {
   // Também depois do `ui.ts`, para a faixa e o painel do /andamento chegarem ao app.
   registerVerificar(on);
   registerUserMessage(on);
-  registerVisual(on);
 };

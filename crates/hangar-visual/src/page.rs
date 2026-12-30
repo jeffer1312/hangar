@@ -58,7 +58,7 @@ mod tests {
         store.save_doc("s", "1-0", "html-diff.json", br#"{"added":[],"changed":[1],"styled":[],"removed":[]}"#).unwrap();
         let none = ViewportMasks::default();
         store.complete_captured("s", CompleteMeta { id: "1-0", url: "http://localhost:5173/?a=<b>", source: "tool", created_at: 1,
-            life: store.life("s"), before_masks: &none, after_masks: &none, vw: 1280, html_error: None }, true).unwrap();
+            life: store.life("s"), before_masks: &none, after_masks: &none, vw: 1280, html_error: None }).unwrap();
         let page = compare_page(&store, "s", "1-0", "en", "n0nce").unwrap().unwrap();
         assert_eq!(page.matches("</script>").count(), 2, "só os dois scripts da própria casca");
         assert!(page.contains("<html lang=\"en\">"));

@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { errorText, getVisual, reuseVisualPairs, type Server, type VisualListing, type VisualPair } from '@hangar/core';
+import { errorText, getVisual, reuseVisualPairs, type Server, type VisualPair } from '@hangar/core';
 import { useServers } from '../../stores/servers';
 import { _resetVisualEntriesForTests, beginVisualRename, EMPTY, isVisualRenaming, renameVisualDismissed, useVisualStore, visualKey, type VisualEntry } from './entries';
 
@@ -74,16 +74,6 @@ export function watchVisual(server: Server, name: string): () => void {
     if (current.count > 1) watchers.set(key, { ...current, count: current.count - 1 });
     else watchers.delete(key);
   };
-}
-
-/** Resposta de uma gravação (interruptor da conversa): vale como leitura nova. */
-export function applyVisualListing(serverId: string, name: string, listing: VisualListing): void {
-  const key = visualKey(serverId, name);
-  const prev = useVisualStore.getState().entries[key];
-  const pairs = reuseVisualPairs(prev?.listing?.pairs, listing.pairs);
-  const dismissed = isVisualRenaming(key) ? prev?.dismissed : pruneDismissed(prev?.dismissed, pairs);
-  noteWrite(key);
-  patch(key, { listing: { ...listing, pairs }, dismissed, error: null });
 }
 
 /** Esconde o cartão da conversa para estes pares sem mexer na lista da aba Revisão. */
