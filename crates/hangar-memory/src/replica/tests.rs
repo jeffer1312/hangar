@@ -160,6 +160,27 @@ fn applying_a_remote_delete_reports_the_note_that_left() {
     assert!(!b.is_deleted("fila").unwrap());
 }
 
+/// O lote monta os `index.md` sem reler as notas a cada uma: o resultado é o mesmo de reler tudo no fim.
+#[test]
+fn a_batch_leaves_the_same_indexes_as_reading_every_note_again() {
+    let (_dir, a, b) = stores();
+    edit(&a, "rota", 0, "Inicial");
+    edit(&a, "fila", 0, "Sai depois");
+    edit(&a, "notes/pasta", 0, "Fica");
+    let import = import_source(&a);
+    send(&a, &b);
+    edit(&a, "nova", 0, "Entra antes da exclusão");
+    a.delete("fila", 1).unwrap();
+    crate::portable::undo(&a, &import).unwrap();
+    edit(&a, "rota", 1, "Texto trocado");
+    send(&a, &b);
+    let rebuilt = b.build_indexes(None, None).unwrap();
+    let saved = |path: &str| std::fs::read_to_string(b.root.join(path)).unwrap();
+    assert_eq!(saved("index.md"), rebuilt.root);
+    assert_eq!(saved("notes/index.md"), rebuilt.categories["notes"]);
+    assert!(rebuilt.root.contains("Texto trocado") && rebuilt.root.contains("nova.md") && !rebuilt.root.contains("fila.md"));
+}
+
 #[test]
 fn a_diverged_sender_restores_the_common_prefix_without_losing_local_notes() {
     let (dir, a, b) = stores();

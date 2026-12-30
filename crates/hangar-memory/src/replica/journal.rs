@@ -998,6 +998,8 @@ impl Journal {
     ) -> Result<(), Error> {
         let mut displaced = false;
         let mut removed = Vec::new();
+        // Relido a cada nota, um lote num acervo grande segurava a trava por minutos.
+        let mut catalog = None;
         for action in pending {
             match action {
                 Publish::Write(note) => {
@@ -1025,16 +1027,19 @@ impl Journal {
                             // Só com o lote registrado: a queda no meio ainda publica a versão nova.
                             store.set_aside(&note.id)?;
                         }
-                        store.publish_replica(note)?;
+                        store.publish_replica(note, &mut catalog)?;
                     }
                 }
                 Publish::Delete(id, revision) => {
                     store.set_aside(id)?;
+                    if let Some(catalog) = &mut catalog {
+                        catalog.remove(id);
+                    }
                     removed.push((id.clone(), *revision));
                 }
                 Publish::Undo(id, revision) => {
                     store.set_aside(id)?;
-                    store.undo_revision(id, *revision)?;
+                    store.undo_revision(id, *revision, &mut catalog)?;
                 }
             }
         }
@@ -1218,7 +1223,7 @@ fn republish(store: &Store, id: &str) -> Result<bool, Error> {
         return Ok(false);
     }
     dirty(store)?;
-    store.publish_replica(&note)?;
+    store.publish_replica(&note, &mut None)?;
     Ok(true)
 }
 

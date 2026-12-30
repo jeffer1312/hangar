@@ -1591,7 +1591,8 @@ impl Store {
     }
 
     // A réplica já conferiu a causalidade e mantém a trava até confirmar o cursor.
-    pub(crate) fn publish_replica(&self, note: &Note) -> Result<(), Error> {
+    /// `catalog`: o de um lote inteiro, lido na primeira publicação dele.
+    pub(crate) fn publish_replica(&self, note: &Note, catalog: &mut Option<Catalog>) -> Result<(), Error> {
         let _ = self.note_path(&note.id)?;
         private_directory(&self.root)?;
         if git::deleted(&self.root, &note.id)? {
@@ -1599,16 +1600,25 @@ impl Store {
         }
         index::invalidate(self, &note.id)?;
         let is_create = git::revisions(&self.root, &note.id)?.is_empty();
-        let indexes = self.build_indexes(Some(note), None)?;
-        git::commit_write(&self.root, note, is_create, &indexes)
+        let catalog = self.loaded(catalog)?;
+        catalog.put(note);
+        git::commit_write(&self.root, note, is_create, &catalog.render())
     }
 
-    pub(crate) fn undo_revision(&self, id: &str, revision: u64) -> Result<(), Error> {
+    pub(crate) fn undo_revision(&self, id: &str, revision: u64, catalog: &mut Option<Catalog>) -> Result<(), Error> {
         let _ = self.note_path(id)?;
         private_directory(&self.root)?;
         index::invalidate(self, id)?;
-        let indexes = self.build_indexes(None, Some(id))?;
-        git::commit_undo(&self.root, id, revision, &indexes)
+        let catalog = self.loaded(catalog)?;
+        catalog.remove(id);
+        git::commit_undo(&self.root, id, revision, &catalog.render())
+    }
+
+    fn loaded<'a>(&self, catalog: &'a mut Option<Catalog>) -> io::Result<&'a mut Catalog> {
+        if catalog.is_none() {
+            *catalog = Some(self.catalog(&Default::default())?);
+        }
+        Ok(catalog.as_mut().expect("catálogo recém-lido"))
     }
 
     /// Caminho do `.md` de uma nota (que pode ainda não existir), recusando atalho e ID inválido.
@@ -1724,7 +1734,16 @@ impl Store {
             .map(String::as_str)
             .chain(upsert.iter().map(|n| n.id.as_str()))
             .collect();
-        let mut notes = Vec::new();
+        let mut catalog = self.catalog(&skip)?;
+        for note in upsert {
+            catalog.put(note);
+        }
+        Ok(catalog.render())
+    }
+
+    /// As notas vigentes do arquivo de cada uma, menos as de `skip`. Lê o acervo inteiro.
+    fn catalog(&self, skip: &std::collections::HashSet<&str>) -> io::Result<Catalog> {
+        let mut catalog = Catalog::default();
         let snapshot = git::current_revisions_snapshot(&self.root)?;
         for id in self.active_ids()? {
             if skip.contains(id.as_str()) {
@@ -1742,15 +1761,32 @@ impl Store {
             if let Ok(note) = read
                 && note.validity == Validity::Current
             {
-                notes.push(note);
+                catalog.0.insert(id, note);
             }
         }
-        for note in upsert {
-            if note.validity == Validity::Current {
-                notes.push(note.clone());
-            }
+        Ok(catalog)
+    }
+}
+
+/// O que entra nos `index.md`. Vale enquanto a trava do projeto não for solta.
+#[derive(Default)]
+pub(crate) struct Catalog(std::collections::BTreeMap<String, Note>);
+
+impl Catalog {
+    fn put(&mut self, note: &Note) {
+        if note.validity == Validity::Current {
+            self.0.insert(note.id.clone(), note.clone());
+        } else {
+            self.0.remove(&note.id);
         }
-        Ok(okf::render_indexes(&notes))
+    }
+
+    pub(crate) fn remove(&mut self, id: &str) {
+        self.0.remove(id);
+    }
+
+    fn render(&self) -> okf::RenderedIndexes {
+        okf::render_indexes(&self.0.values().collect::<Vec<_>>())
     }
 }
 
