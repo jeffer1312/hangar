@@ -497,6 +497,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Ordem do nome: o que ele já teve naquela conta, o identificador do servidor, o do sistema. `CP_PUBLIC_URL` em `.ts.net` vale
   como vazio (`pairing::live_public_url`) só quando o próprio `tailscale` confirma que saiu e o endereço não atende; o `.env` não é reescrito.
   [Decisão](#nome-no-connect-e-endereço-do-tailscale-que-saiu-29122026).
+- **Máquina que o dono tirou só volta quando alguém a adiciona.** Gravação que ninguém pediu (igualar à principal, ligar as máquinas da
+  conta) manda `auto: true` e leva 409 `peers_removed`, que não é falha para a tela. Apagar por troca de nome vai com `?renamed=true`,
+  que não marca. [Decisão](#máquina-tirada-da-lista-não-volta-sozinha-29122026).
 - **Registro de peer nunca grava um endereço loopback, e endereço torto tem frase própria.**
   `127.0.0.1` gravado no outro lado aponta para ele mesmo: a volta bate nele, volta com o nome
   dele e o par falha PARECENDO registrado. Loopback → o endereço sai de `/api/alcance` do dono.
@@ -12585,3 +12588,20 @@ mostrava nada.
 - Os dois casos se separam pelo alerta do TLS, medido com `curl`: Caddy sem certificado responde `internal_error`; o
   `frps` sem túnel para o nome responde `unrecognized_name`, que é máquina desligada.
 - Uma falha isolada não vira aviso: a segunda batida, 5 s depois, precisa falhar também. Quem já está marcado leva uma só por volta.
+
+## Máquina tirada da lista não volta sozinha (29/12/2026)
+
+O dono tirou um computador da página Máquinas e ele voltou minutos depois. O servidor apagava a entrada do `peers.json` sem guardar que foi de
+propósito, e dois caminhos a regravam sem ninguém pedir: `settle`, que liga à principal quem falta (ao abrir o app e ao adicionar máquina), e
+a ligação entre os computadores da conta do Connect logo que um entra no app. Qual dos dois agiu naquele caso não foi confirmado: o diário
+não registra gravação de máquina.
+
+- **Marca.** `peers-removed.json`, ao lado do `peers.json` e sob a mesma trava, guarda o nome e os endereços de quem saiu. Fica em arquivo
+  separado porque no `peers.json` toda chave é máquina. Adicionar sem `auto` apaga a marca, pelo nome ou pelo endereço.
+- **Nome diferente no Connect.** A ligação pela conta compara também o endereço, antes de pedir a liberação na outra máquina.
+- **O que não marca.** Troca de nome, troca de endereço na entrega do Connect e máquina que saiu da conta.
+- **Escolher a principal de novo** é pedido da pessoa e vai sem `auto`: liga até quem tinha sido tirado.
+- **Arquivo ilegível** não trava a lista: vai ao diário e vale como vazio.
+
+**Limites.** App de antes desta versão não manda `auto` e continua trazendo a máquina de volta. A marca é de cada servidor. Quem foi tirado e
+continua no app de outro aparelho aparece lá como "Falta ligar". Os testes foram escritos e não rodaram na máquina de quem escreveu.
