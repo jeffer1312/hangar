@@ -1767,8 +1767,10 @@ pub struct Hangar {
     external_pairs: Vec<(String, api::ExternalPairDto)>,
     /// Sessões de fora por máquina (`servers::norm`), refeito no `apply_external_pairs`: a barra o lê a cada quadro.
     outside_names: HashMap<String, HashSet<String>>,
-    /// Sessões com par externo na última lista vista: a releitura dos pares só sai quando isto muda.
-    external_seen: Option<Vec<(String, String, Vec<api::dto::PairExternalEntry>)>>,
+    /// Sessões com par externo na última lista vista: a releitura dos pares só sai quando isto muda ou com `external_reread`.
+    external_seen: Vec<(String, String, Vec<api::dto::PairExternalEntry>)>,
+    /// Nada lido ainda, ou a última leitura falhou: a próxima lista relê mesmo igual.
+    external_reread: bool,
     /// Attach já feitos ou em voo (endereço, token da entrada, token do par).
     attached: HashSet<(String, String, String)>,
     external_seq: u64,
@@ -2106,7 +2108,7 @@ impl Hangar {
             new_chat: None, new_chat_focus: cx.focus_handle().tab_stop(true),
             new_chat_folders: Default::default(), pair_new_chat: None, landing: None, opening: None, held_send: None, side_seen: None, side_slide: None, arrived: HashMap::new(), tree_parts: HashSet::new(), part_arrived: HashMap::new(), tree_folds: HashMap::new(), tree_motion: false, active_token: String::new(), ready_sessions: None,
             machine_moves: Default::default(), servers: known_servers, saved_unread, readded: HashSet::new(), remote: HashMap::new(), remote_tasks: Vec::new(), remote_gen: 0, servers_rev: 0, invite_ended: HashSet::new(), pending_open: None, pending_remote: None,
-            external_pairs: Vec::new(), outside_names: HashMap::new(), external_seen: None, attached: HashSet::new(), external_seq: 0,
+            external_pairs: Vec::new(), outside_names: HashMap::new(), external_seen: Vec::new(), external_reread: true, attached: HashSet::new(), external_seq: 0,
             dictation: Default::default(),
             voice: voice_ui::VoiceUi { a11y_dump: Self::watch_a11y_dump(window, cx), ..Default::default() },
             player: Default::default(),

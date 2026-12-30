@@ -73,7 +73,8 @@ export async function keepingInvite<T>(accept: Promise<T>): Promise<T> {
   try {
     return await accept;
   } catch (e) {
-    if (isReachRefusal(e)) e.message = `${e.message} ${m.pair_accept_not_spent()}`;
+    // O `apiFetchForServer` põe o número do status na frente.
+    if (isReachRefusal(e)) e.message = `${e.message.replace(/^\d{3}: /, '')} ${m.pair_accept_not_spent()}`;
     throw e;
   }
 }

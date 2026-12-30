@@ -256,6 +256,8 @@ export function CompanyInvitesSheet() {
       : [];
 
   // Sessão nova só sai com as escolhas lidas da máquina da caixa.
+  // O aceite leva minutos: a folha pode fechar, e o resultado chega como aviso.
+  const accepting = busy && responding !== null;
   const confirmDisabled = busy || (mode === 'new' && !pairBody);
 
   const retryComplete = async (id: string) => {
@@ -349,8 +351,9 @@ export function CompanyInvitesSheet() {
         }
       }
       if (completePending) {
-        // Falha de `/complete` não exibe toast: mantém apenas a ação "Finalizar no Connect".
+        // Falha de `/complete` com a folha aberta não exibe toast: mantém apenas a ação "Finalizar no Connect".
         useCompanyInvites.getState().markPendingComplete(originRecoveryKey, responding.id);
+        if (!useCompanyInvites.getState().open) toast.ok(m.company_inbox_accepted_pair_pending());
         setResponding(null);
         setCreatedFallback(null);
       } else {
@@ -371,6 +374,7 @@ export function CompanyInvitesSheet() {
         toast.erro(`${orgErrorText(err)} — ${m.company_inbox_session_created_retry({ session: created })}`);
       } else if (isReachRefusal(err)) {
         setReachError(err.message);
+        if (!useCompanyInvites.getState().open) toast.erro(err.message);
       } else {
         toast.erro(orgErrorText(err));
       }
@@ -439,9 +443,9 @@ export function CompanyInvitesSheet() {
     <Sheet
       open={open}
       sizes={['auto', 'large']}
-      dismissible={!busy}
+      dismissible={!busy || accepting}
       onDismiss={() => {
-        setResponding(null);
+        if (!accepting) setResponding(null);
         setOpen(false);
       }}
       scrollable

@@ -13625,6 +13625,7 @@
   "company_inbox_working": "Working…",
   "company_inbox_accepted_share": "Shared session opened.",
   "company_inbox_accepted_pair": "Pairing complete.",
+  "company_inbox_accepted_pair_pending": "Paired. Open the company invites to finish on Connect.",
   "company_inbox_declined": "Invite declined.",
   "company_inbox_pending_sent": "Sent waiting for acceptance",
   "company_inbox_sent_badge": "{n} sent invite(s)",

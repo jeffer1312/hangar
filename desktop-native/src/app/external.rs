@@ -137,9 +137,9 @@ impl Hangar {
             let list = if self.is_active_key(&key) { Some(&self.sessions) } else { self.remote.get(&key).map(|l| &l.sessions) };
             seen.extend(list.into_iter().flatten().map(|x| (key.clone(), x.name.clone(), x.outside_pairs().to_vec())).filter(|(_, _, p)| !p.is_empty()));
         }
-        if self.external_seen.as_ref() == Some(&seen) { return; }
-        let back = self.external_seen.as_deref().is_some_and(|before| came_back(before, &seen));
-        self.external_seen = Some(seen);
+        if !self.external_reread && self.external_seen == seen { return; }
+        let back = came_back(&self.external_seen, &seen);
+        (self.external_seen, self.external_reread) = (seen, false);
         // A lista da máquina que voltou religa já, sem esperar a próxima tentativa dela.
         if back { self.restart_lists_for_pairs(cx); }
         self.refresh_external_pairs(window, cx);
@@ -170,7 +170,7 @@ impl Hangar {
                         Ok(list) => pairs.extend(list.into_iter().map(|p| (key.clone(), p))),
                         Err(error) => {
                             // Sem a marca, a próxima lista igual à de antes não releria: falha precisa poder tentar de novo.
-                            this.external_seen = None;
+                            this.external_reread = true;
                             eprintln!("pares externos de {key} não lidos: {}", error.detail);
                         }
                     }
@@ -216,7 +216,7 @@ impl Hangar {
                         Err(error) => {
                             // Fora do conjunto e sem a marca de lista vista: o próximo aviso de lista relê os pares e tenta de novo.
                             this.attached.remove(&attach);
-                            this.external_seen = None;
+                            this.external_reread = true;
                             eprintln!("attach do par em {} falhou: {}", attach.0, error.detail);
                         }
                     }

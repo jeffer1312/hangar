@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { acceptPair, isReachRefusal, parsePairLink, type AggSession, type PairAccepted, type PairLevel, type Server } from '@hangar/core';
 import { Sheet } from '../../ui/Sheet';
 import { Icon } from '../../ui/Icon';
+import { toast } from '../../ui/Toast';
 import { superficie } from '../../theme/superficie';
 import { LevelChoice } from './PairInviteSheet';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -24,7 +25,7 @@ export function PairAcceptSheet({ target, onClose }: { target: PairAcceptTarget 
   // O endereço daqui não abriu de fora: o convite continua valendo e o botão oferece tentar de novo.
   const [reach, setReach] = useState(false);
   const [feito, setFeito] = useState<PairAccepted | null>(null);
-  // Cada abertura (e a desmontagem) vira a época: resposta de tentativa de outra época é ignorada.
+  // Cada abertura (e a desmontagem) vira a época: resposta de tentativa de outra época não mexe no formulário e chega como aviso.
   const epoca = useRef(0);
 
   useEffect(() => {
@@ -55,8 +56,10 @@ export function PairAcceptSheet({ target, onClose }: { target: PairAcceptTarget 
     try {
       const r = await acceptPair(escolhida, link, level, target.server);
       if (minha === epoca.current) setFeito(r);
+      else toast.ok(m.native_par_aceito({ dono: r.owner, sessao: r.session }));
     } catch (e) {
       if (minha === epoca.current) { setErro(mensagemDe(e)); setReach(isReachRefusal(e)); }
+      else toast.erro(mensagemDe(e));
     } finally {
       if (minha === epoca.current) setBusy(false);
     }

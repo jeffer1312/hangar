@@ -124,6 +124,8 @@ pub(in crate::app) struct CompanyInbox {
     poll_seq: u64,
     /// Quando a última leitura disse que o Connect desta conexão não está ligado.
     connect_off: Option<std::time::Instant>,
+    /// A última janela da caixa: com um aceite andando, abrir de novo volta a ela.
+    dialog: Option<WeakEntity<CompanyInboxDialog>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -851,10 +853,11 @@ impl CompanyInboxDialog {
                         window.push_notification(Notification::info(tr_shared("company_inbox_accepted_pair", &[])), cx);
                     }
                     PairRunResult::Done { complete_pending: true } => {
-                        // Falha de `/complete` não abre aviso nem erro na tela: mantém apenas a ação "Finalizar no Connect".
+                        // Com a janela aberta, falha de `/complete` não abre aviso nem erro: mantém apenas a ação "Finalizar no Connect".
                         this.reload_seq += 1;
                         this.uncertain_pairs.remove(&invite_id);
                         this.mark_pending_complete(&invite_id, cx);
+                        if !shown { window.push_notification(Notification::info(tr_shared("company_inbox_accepted_pair_pending", &[])), cx); }
                         this.responding = None;
                         cx.notify();
                     }
@@ -1378,6 +1381,9 @@ impl Hangar {
     }
 
     fn show_company_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<CompanyInboxDialog>> {
+        let running = self.company_inbox.dialog.as_ref().and_then(WeakEntity::upgrade)
+            .filter(|d| { let d = d.read(cx); d.accepting && d.connection == self.connection });
+        if let Some(dialog) = running { return Some(Self::open_inbox_window(dialog, window, cx)); }
         let inbox_api = self.api.clone()?;
         let active_key = self.active_key();
         let active_label = self.server_label(cx);
@@ -1426,7 +1432,6 @@ impl Hangar {
             .cloned()
             .unwrap_or_default();
         let runtime = self.runtime.handle().clone();
-        let on_screen = std::rc::Rc::new(());
         let dialog = cx.new(|_| CompanyInboxDialog {
             hangar,
             inbox_api,
@@ -1446,11 +1451,18 @@ impl Hangar {
             load_error: None,
             busy: false,
             accepting: false,
-            on_screen: std::rc::Rc::downgrade(&on_screen),
+            on_screen: std::rc::Weak::new(),
             error: None,
             invite_kept: false,
         });
         dialog.update(cx, |d, cx| d.reload(cx));
+        self.company_inbox.dialog = Some(dialog.downgrade());
+        Some(Self::open_inbox_window(dialog, window, cx))
+    }
+
+    fn open_inbox_window(dialog: Entity<CompanyInboxDialog>, window: &mut Window, cx: &mut Context<Self>) -> Entity<CompanyInboxDialog> {
+        let on_screen = std::rc::Rc::new(());
+        dialog.update(cx, |d, _| d.on_screen = std::rc::Rc::downgrade(&on_screen));
         let title = tr_shared("company_inbox_title", &[]);
         let shown = dialog.clone();
         window.open_dialog(cx, move |d, window, cx| {
@@ -1466,7 +1478,7 @@ impl Hangar {
                 .overlay_closable(!locked)
                 .close_button(!locked)
         });
-        Some(shown)
+        shown
     }
 }
 
