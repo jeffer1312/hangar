@@ -49,7 +49,7 @@ export const OwnerAskBox = memo(function OwnerAskBox({ serverId, name, disabled,
       <Pressable onPress={answer} disabled={blocked} hitSlop={{ top: 4, bottom: 4, left: 2, right: 4 }} accessibilityRole="button" accessibilityLabel={`${m.pergunta_enviar()}: ${reply}`}
         accessibilityState={{ disabled: blocked }}
         style={({ pressed }) => [styles.send, pressed && styles.sendPressed, blocked && styles.off]}>
-        <Icon name="ArrowUp" size={15} color={theme.ink.onAccent} />
+        <Icon name="ArrowUp" size={15} color={theme.ink.onAction} />
         <Text style={styles.sendText}>{m.pergunta_enviar()}</Text>
       </Pressable>
     </View>
@@ -79,7 +79,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.tokens.accent.base,
   },
   sendPressed: { backgroundColor: theme.tokens.accent.press },
-  sendText: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold, color: theme.ink.onAccent },
+  sendText: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold, color: theme.ink.onAction },
   pressed: { backgroundColor: theme.tokens.bg.elevated },
   off: { opacity: 0.45 },
 }));

@@ -64,7 +64,8 @@ pub(crate) fn description_button(text: Option<&str>, cx: &App) -> Button {
 }
 
 fn description_label(text: String, wrap: bool) -> Div {
-    div().min_w_0().map(|el| if wrap { el.whitespace_normal().line_height(px(LINE_HEIGHT)).line_clamp(2).text_ellipsis() }
+    div().min_w_0().when(theme::classic(), |el| el.text_size(px(13.)))
+        .map(|el| if wrap { el.whitespace_normal().line_height(px(LINE_HEIGHT)).line_clamp(2).text_ellipsis() }
         else { el.truncate() }).child(text)
 }
 

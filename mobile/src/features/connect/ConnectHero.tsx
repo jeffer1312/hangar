@@ -66,7 +66,7 @@ export function ConnectHero({ notice, onCreate, onLogin }: { notice?: string; on
       </View>)}
     </View>
     <Pressable accessibilityRole="button" onPress={() => { haptic.selection(); onCreate(); }} style={[styles.primary, { backgroundColor: theme.tokens.accent.base }]}>
-      <Text style={[styles.primaryText, { color: theme.ink.onAccent }]}>{m.connect_create_free()}</Text>
+      <Text style={[styles.primaryText, { color: theme.ink.onAction }]}>{m.connect_create_free()}</Text>
     </Pressable>
     <Pressable accessibilityRole="button" onPress={() => { haptic.selection(); onLogin(); }} style={[styles.secondary, { borderColor: c.borderStrong }]}>
       <Text style={[styles.secondaryText, { color: c.text }]}>{m.connect_have_account()}</Text>

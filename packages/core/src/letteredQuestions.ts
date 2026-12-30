@@ -158,6 +158,111 @@ export function letteredCuts(markdown: string): [number, LetteredQuestion][] {
   return out;
 }
 
+/** Intervalos na fonte do corte, para desenhar a pergunta sem alterar o Markdown nem a resposta. */
+type Span = [number, number];
+export interface LetteredPresentation {
+  prompt: Span;
+  options: { letter: Span; title: Span; recommendation: Span | null; explanation: Span }[];
+}
+
+const recommendationTag = /^\((recomendad[oa]|recommended)\)$/i;
+
+/** No histórico, a definição de um link pode vir só depois da última pergunta. */
+export function hasMarkdownDefinitions(markdown: string): boolean {
+  return /^[ \t]*\[[^\r\n]+\]:/m.test(markdown);
+}
+
+/** O marcador é texto do agente, no idioma e na grafia que ele usou. */
+export function splitRecommendation(label: string): { title: string; recommendation: string } | null {
+  const suffix = label.trimEnd().split(/\s+/).at(-1) ?? '';
+  const recommendation = recommendationTag.exec(suffix)?.[1];
+  const title = label.trimEnd().slice(0, -suffix.length).trimEnd();
+  return title && recommendation ? { title, recommendation } : null;
+}
+
+/** Só aceita a forma inequívoca, com enunciado e uma opção por linha. Os botões vêm sempre de letteredCuts. */
+export function letteredPresentation(markdown: string, from: number, end: number, question: LetteredQuestion): LetteredPresentation | null {
+  if (from < 0 || end > markdown.length) return null;
+  let prompt: Span | null = null;
+  const starts: number[] = [];
+  for (let at = from; at < end;) {
+    const nl = markdown.indexOf('\n', at);
+    const next = nl < 0 || nl >= end ? end : nl + 1;
+    const raw = markdown.slice(at, next);
+    const line = raw.trim();
+    const start = at + raw.length - raw.trimStart().length;
+    at = next;
+    if (!line) continue;
+    // Código que atravessa linhas e links por referência precisam do Markdown inteiro.
+    if (/^(?: {4}| *\t)/.test(raw) || line.startsWith('~~~') || line.includes('``') || line.split('`').length % 2 === 0
+      || line.split('**').length % 2 === 0 || !completeLinks(line)) return null;
+    const letter = optionLetter(line);
+    if (letter) {
+      if (letter !== question.letters[starts.length]) return null;
+      starts.push(start);
+    } else if (!starts.length) {
+      prompt = [start, start + line.length];
+    }
+  }
+  if (!prompt || !starts.length || starts.length !== question.letters.length) return null;
+  const label = markdown.slice(...prompt);
+  if (!/\?(?:\*\*)?$/.test(label) || (question.number !== null && questionNumber(label)?.[0] !== question.number)) return null;
+  const options: LetteredPresentation['options'] = [];
+  for (const [i, start] of starts.entries()) {
+    const option = optionPresentation(markdown, start, starts[i + 1] ?? end);
+    if (!option) return null;
+    options.push(option);
+  }
+  return { prompt, options };
+}
+
+function optionPresentation(markdown: string, start: number, end: number): LetteredPresentation['options'][number] | null {
+  const source = markdown.slice(start, end).trimEnd();
+  const first = source.split('\n', 1)[0].trimEnd();
+  const match = /^(?:[-*+] )?(\*\*)?([A-F])\)[ \t]+/.exec(first);
+  if (!match) return null;
+  const letter = start + match[0].indexOf(match[2]);
+  let body = first.slice(match[0].length);
+  const bold = !!match[1] || body.startsWith('**');
+  if (!match[1] && bold) body = body.slice(2);
+  const titleStart = start + first.length - body.length;
+  // O hífen também pode ser uma subtração. Nesse caso, deixe a opção como veio.
+  if (body.includes(' - ')) return null;
+  const split = bold ? body.indexOf('**') : body.search(/ [—–] /);
+  if (bold && split < 0) return null;
+  const label = (split < 0 ? body : body.slice(0, split)).trimEnd();
+  const inside = splitRecommendation(label);
+  const title = inside?.title ?? label;
+  // Não parta uma ligação ou código que contenha o próprio separador.
+  if (!title || recommendationTag.test(title) || title.includes('**') || title.split('`').length % 2 === 0 || !completeLinks(title)) return null;
+  let rest = split < 0 ? '' : body.slice(split + (bold ? 2 : 0)).trimStart();
+  const outside = recommendationTag.exec(rest.split(/\s+/, 1)[0]);
+  if (inside && outside) return null;
+  let recommendation: Span | null = null;
+  if (inside) {
+    const close = titleStart + label.length - 1;
+    recommendation = [close - inside.recommendation.length, close];
+  } else if (outside) {
+    const open = start + first.length - rest.length + 1;
+    recommendation = [open, open + outside[1].length];
+    rest = rest.slice(outside[0].length).trimStart();
+  }
+  rest = rest.replace(/^[—–]\s+/, '');
+  const finish = start + source.length;
+  const explanation = source.slice(first.length - rest.length).trimStart();
+  // Dar um título ao trecho não pode deixar a ênfase aberta de um lado e fechada do outro.
+  if (['*', '_', '~'].some((m) => title.includes(m) && explanation.includes(m))) return null;
+  return {
+    letter: [letter, letter + 1], title: [titleStart, titleStart + title.length], recommendation,
+    explanation: [finish - explanation.length, finish],
+  };
+}
+
+function completeLinks(text: string): boolean {
+  return !/[\[\]]/.test(text) || (text.split('[').length === text.split(']').length
+    && !/\](?!\()/.test(text) && text.indexOf(')', text.lastIndexOf('](') + 2) !== -1);
+}
+
 export function composeLettered(picks: LetteredPicks): string {
   return [...picks].sort(([a], [b]) => (a ?? 0) - (b ?? 0))
     .map(([number, letters]) => answerOf(number, letters)).join(' ');

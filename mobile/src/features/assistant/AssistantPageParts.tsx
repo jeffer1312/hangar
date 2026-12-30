@@ -21,7 +21,7 @@ export function usePalette() {
   return {
     s1: superficie(theme, 0.6), s2: superficie(theme, 0.8), s3: c.hover, canvas: c.inset,
     line: c.border, line2: c.borderStrong, ink: c.text, sub: c.muted, ter: c.faint,
-    acc: c.accent, acc2: c.accentText, onAcc: theme.ink.onAccent, ok: theme.tokens.status.success, danger: theme.tokens.status.error,
+    acc: c.accent, acc2: c.accentText, onAcc: theme.ink.onAction, ok: theme.tokens.status.success, danger: theme.tokens.status.error,
     accA: (a: number) => withAlpha(c.accent, a),
   };
 }

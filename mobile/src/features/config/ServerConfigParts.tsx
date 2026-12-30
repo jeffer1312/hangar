@@ -282,7 +282,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   footerText: { flex: 1, fontSize: theme.base.text.xs },
   save: { height: 40, paddingHorizontal: theme.base.space[4], borderRadius: theme.base.radius.full, alignItems: 'center', justifyContent: 'center' },
-  saveText: { color: theme.ink.onAccent, fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
+  saveText: { color: theme.ink.onAction, fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
   box: { borderRadius: theme.base.radius.md, borderWidth: 1, overflow: 'hidden' },
   bare: { marginTop: -1 },
   chip: { paddingHorizontal: theme.base.space[1.5], paddingVertical: 1, borderRadius: theme.base.radius.full },

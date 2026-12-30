@@ -7,7 +7,6 @@ import { liveVoiceBackstageKeys, liveVoiceClock, liveVoiceSpeaker, liveVoiceStat
 import { Sheet } from '../../ui/Sheet';
 import { Icon, type IconName } from '../../ui/Icon';
 import { superficie } from '../../theme/superficie';
-import { INK } from '../../theme/scale';
 import { mkMarkdownStyle } from '../../chat/AssistantBubble';
 import { Segmented } from '../config/Segmented';
 import { QuietPill } from '../create/QuietPill';
@@ -216,7 +215,7 @@ function RoundAction({ title, label, icon, onPress, danger = false, selected = f
       accessibilityHint={title === label ? undefined : title}
       accessibilityState={{ selected, disabled, expanded }} style={[styles.round, disabled && styles.disabled]}>
       <View style={[styles.roundFace, selected && styles.roundOn, danger && styles.roundDanger]}>
-        <Icon name={icon} size={26} color={danger ? INK.onAccent : selected ? theme.tokens.bg.base : theme.tokens.text.primary} />
+        <Icon name={icon} size={26} color={danger ? theme.ink.onStatus : selected ? theme.tokens.bg.base : theme.tokens.text.primary} />
       </View>
       <Text style={styles.roundLabel} numberOfLines={2}>{label}</Text>
     </Pressable>
@@ -382,7 +381,7 @@ export function LiveVoiceSheet({ open, view, levels, servers, serverId, onSelect
     ) : (
       <View style={styles.dock}>
         {canStart ? <Pressable onPress={onStart} accessibilityRole="button" accessibilityLabel={m.live_voice_start()} style={styles.start}>
-          <Icon name="AudioLines" size={22} color={INK.onAccent} /><Text style={styles.startText}>{m.live_voice_start()}</Text>
+          <Icon name="AudioLines" size={22} color={theme.ink.onAction} /><Text style={styles.startText}>{m.live_voice_start()}</Text>
         </Pressable> : null}
         <Pressable onPress={toggleDetails} accessibilityRole="button" accessibilityLabel={m.native_live_voice_settings_memory()}
           accessibilityState={{ expanded: false }} style={styles.link}>
@@ -564,7 +563,7 @@ const styles = StyleSheet.create((theme) => ({
   roundLabel: { ...theme.type.caption, color: theme.tokens.text.secondary, textAlign: 'center' },
   start: { minHeight: 56, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: theme.base.space[2],
     borderRadius: theme.base.radius.full, backgroundColor: theme.tokens.accent.base },
-  startText: { ...theme.type.control, fontSize: theme.base.text.base, color: INK.onAccent },
+  startText: { ...theme.type.control, fontSize: theme.base.text.base, color: theme.ink.onAction },
   link: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   linkText: { ...theme.type.label, color: theme.tokens.accent.base },
   content: { gap: theme.base.space[5], paddingBottom: theme.base.space[6] },

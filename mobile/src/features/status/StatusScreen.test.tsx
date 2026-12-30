@@ -204,12 +204,15 @@ describe('leituras de Status', () => {
     expect(card.querySelector('button')?.getAttribute('aria-valuetext')).toBe(m.status_refresh());
   });
 
-  it('destaca o consumo da sessão no resumo sem usar fundo de aviso e mantém a curva e o valor', async () => {
-    const s = { ...FIXTURE.sessions!.items![0], cpu_pct: 51, cpu_series: [30, 51] };
+  it.each([
+    { cpu: 50, background: 'transparent' },
+    { cpu: 51, background: '#eef' },
+  ])('no resumo do Clássico, só acima de 50% usa o destaque suave e mantém a curva e o valor ($cpu%)', async ({ cpu, background }) => {
+    const s = { ...FIXTURE.sessions!.items![0], cpu_pct: cpu, cpu_series: [30, cpu] };
     const card = await mount(<SessionLine compact s={s} />);
-    expect(card.textContent).toContain(pct(51));
+    expect(card.textContent).toContain(pct(cpu));
     expect(card.querySelector('polyline')).not.toBeNull();
-    expect(card.querySelector('button')?.style.backgroundColor).toBe('#00f');
+    expect(card.querySelector('button')?.style.backgroundColor).toBe(background);
   });
 });
 

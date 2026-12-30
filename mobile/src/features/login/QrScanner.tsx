@@ -102,7 +102,7 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: 'center',
   },
   btnText: {
-    color: theme.ink.onAccent,
+    color: theme.ink.onAction,
     fontSize: theme.base.text.base,
     fontWeight: theme.base.weight.semibold,
   },

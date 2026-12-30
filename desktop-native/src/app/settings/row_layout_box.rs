@@ -313,7 +313,9 @@ impl Hangar {
                 .focusable().tab_stop(true).focus_visible(|el| el.bg(theme::hover())).role(Role::Button).aria_label(item_name(kind)).child(piece)
                 .on_click(cx.listener(move |this, _, _, cx| this.jump_to_piece(kind, cx)))));
         }
-        parts.yield_to_name(current);
+        let shifted = row_pieces::list_layout(current, view, current.options.row_compact);
+        let display = shifted.as_ref().unwrap_or(current);
+        parts.yield_to_name(display);
         let sample = SessionInfo { name: tr("row_layout_sample_name"), state: "working".into(), provider: "claude".into(), ..Default::default() };
         let mark = current.mark.side(if view.is_list() { 20. } else { 22. }, 14.).map(|size| {
             let look = row_pieces::look_for(current.state, &sample).calm(theme::inset(), 1., current.state == StateShow::BadgeOnMark);
@@ -322,7 +324,7 @@ impl Hangar {
         });
         let spinner = chrome::ring_canvas(14., 11., 1.5, [(0., 0.25, theme::accent())]).into_any_element();
         let end = row_pieces::state_end(current.state, &sample, false, Some(spinner));
-        let mut lines = row_pieces::assemble(current, parts, self.row_flash());
+        let mut lines = row_pieces::assemble(display, parts, self.row_flash());
         // A plaquinha fica em cima da borda da aba, fora das linhas.
         let plate = lines.iter().position(|l| l.slot == Slot::Plate).map(|at| lines.remove(at));
         if let Some((end, first)) = end.zip(lines.first_mut()) { first.elements.push(end); }

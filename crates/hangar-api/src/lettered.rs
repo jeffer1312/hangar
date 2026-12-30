@@ -2,10 +2,25 @@
 //! perguntas e letras existem, onde cada uma termina na fonte e se a resposta acaba esperando a escolha do dono. Os
 //! casos ficam em `packages/core` para o Expo ler os mesmos; a escolha das letras na tela é do `desktop-native`.
 
+use std::ops::Range;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LetteredQuestion {
     pub number: Option<u8>,
     pub letters: Vec<char>,
+}
+
+/// Intervalos em bytes na mesma fonte de [`cuts`]. O enunciado mantém o número, mesmo na pergunta única.
+pub struct Presentation {
+    pub prompt: Range<usize>,
+    pub options: Vec<OptionPresentation>,
+}
+
+pub struct OptionPresentation {
+    pub letter: Range<usize>,
+    pub title: Range<usize>,
+    pub recommendation: Option<Range<usize>>,
+    pub explanation: Range<usize>,
 }
 
 /// Linhas de texto comum depois da última pergunta que ainda contam como esperando a escolha: a partir de três, a
@@ -213,6 +228,106 @@ pub fn cuts(markdown: &str) -> Vec<(usize, LetteredQuestion)> {
     out
 }
 
+/// Só para desenho. Quando não dá para separar os trechos com segurança, os botões ainda são os de [`cuts`].
+pub fn presentation(markdown: &str, from: usize, end: usize, question: &LetteredQuestion) -> Option<Presentation> {
+    let mut prompt = None;
+    let mut starts = Vec::new();
+    let mut at = from;
+    for raw in markdown.get(from..end)?.split_inclusive('\n') {
+        at += raw.len();
+        let line = raw.trim();
+        if line.is_empty() { continue; }
+        // Código que atravessa linhas e links por referência precisam do Markdown inteiro.
+        if raw.starts_with("    ") || raw.trim_start_matches(' ').starts_with('\t')
+            || line.contains("``") || line.starts_with("~~~") || line.matches('`').count() % 2 != 0
+            || line.matches("**").count() % 2 != 0 || !complete_links(line) {
+            return None;
+        }
+        let start = at - raw.trim_start().len();
+        if let Some(letter) = option_letter(line) {
+            if question.letters.get(starts.len()) != Some(&letter) { return None; }
+            starts.push(start);
+        } else if starts.is_empty() {
+            prompt = Some(start..start + line.len());
+        }
+    }
+    if starts.is_empty() || starts.len() != question.letters.len() { return None; }
+    let prompt = prompt?;
+    let label = &markdown[prompt.clone()];
+    if !label.strip_suffix("**").unwrap_or(label).ends_with('?')
+        || (question.number.is_some() && question_number(label).map(|q| q.0) != question.number) {
+        return None;
+    }
+    starts.push(end);
+    let options = starts.windows(2).map(|pair| option_presentation(markdown, pair[0], pair[1])).collect::<Option<_>>()?;
+    Some(Presentation { prompt, options })
+}
+
+fn option_presentation(markdown: &str, start: usize, end: usize) -> Option<OptionPresentation> {
+    let source = markdown[start..end].trim_end();
+    let first = source.lines().next()?.trim_end();
+    let line = ["- ", "* ", "+ "].into_iter().find_map(|b| first.strip_prefix(b)).unwrap_or(first);
+    let outer = line.starts_with("**");
+    let line = line.strip_prefix("**").unwrap_or(line);
+    let letter = start + first.len() - line.len();
+    // A letra já foi conferida por option_letter.
+    let rest = line.get(1..)?.strip_prefix(')')?;
+    if !rest.starts_with([' ', '\t']) { return None; }
+    let body = rest.trim_start();
+    let bold = outer || body.starts_with("**");
+    let body = if outer { body } else { body.strip_prefix("**").unwrap_or(body) };
+    let title_start = start + first.len() - body.len();
+    // O hífen também pode ser uma subtração. Nesse caso, deixe a opção como veio.
+    if body.contains(" - ") { return None; }
+    let (label, rest) = if bold {
+        body.split_once("**")?
+    } else {
+        let split = [" — ", " – "].into_iter().filter_map(|dash| body.find(dash)).min().unwrap_or(body.len());
+        body.split_at(split)
+    };
+    let label = label.trim_end();
+    let last = label.split_whitespace().next_back()?;
+    let mut rest = rest.trim_start();
+    let outside = rest.split_whitespace().next().and_then(recommendation_tag);
+    let (title, recommendation) = if let Some(tag) = recommendation_tag(last) {
+        if outside.is_some() { return None; }
+        let close = title_start + label.len() - 1;
+        (label[..label.len() - last.len()].trim_end(), Some(close - tag.len()..close))
+    } else if let Some(tag) = outside {
+        let open = start + first.len() - rest.len() + 1;
+        rest = rest[tag.len() + 2..].trim_start();
+        (label, Some(open..open + tag.len()))
+    } else {
+        (label, None)
+    };
+    // Um separador dentro do código ou de um link não encerra o título.
+    if title.is_empty() || title.contains("**") || title.matches('`').count() % 2 != 0 || !complete_links(title) {
+        return None;
+    }
+    if let Some(after) = rest.strip_prefix(['—', '–']).filter(|s| s.starts_with(char::is_whitespace)) {
+        rest = after.trim_start();
+    }
+    let finish = start + source.len();
+    let explanation = source[first.len() - rest.len()..].trim_start();
+    // Dar um título ao trecho não pode deixar a ênfase aberta de um lado e fechada do outro.
+    if ['*', '_', '~'].into_iter().any(|m| title.contains(m) && explanation.contains(m)) { return None; }
+    Some(OptionPresentation {
+        letter: letter..letter + 1, title: title_start..title_start + title.len(), recommendation,
+        explanation: finish - explanation.len()..finish,
+    })
+}
+
+fn complete_links(text: &str) -> bool {
+    !text.contains(['[', ']']) || (text.matches('[').count() == text.matches(']').count()
+        && text.match_indices(']').all(|(i, _)| text[i + 1..].starts_with('('))
+        && text.rsplit_once("](").is_some_and(|(_, target)| target.contains(')')))
+}
+
+fn recommendation_tag(word: &str) -> Option<&str> {
+    let tag = word.strip_prefix('(')?.strip_suffix(')')?;
+    ["recomendado", "recomendada", "recommended"].into_iter().any(|name| tag.eq_ignore_ascii_case(name)).then_some(tag)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -227,6 +342,29 @@ mod tests {
                 letters: q["letters"].as_array().unwrap().iter().map(|l| l.as_str().unwrap().chars().next().unwrap()).collect(),
             }).collect();
             assert_eq!(parse(case["text"].as_str().unwrap()), expected, "{}", case["name"]);
+        }
+    }
+
+    #[test]
+    fn presentation_slices_the_same_source_as_the_phone() {
+        let fixtures: Value = serde_json::from_str(include_str!("../../../packages/core/src/letteredQuestions.fixtures.json")).unwrap();
+        for case in fixtures["cases"].as_array().unwrap() {
+            let Some(expected) = case.get("presentation") else { continue; };
+            let text = case["text"].as_str().unwrap();
+            let mut from = 0;
+            let mut groups = Vec::new();
+            for (end, question) in cuts(text) {
+                let group = presentation(text, from, end, &question).map(|layout| {
+                    let options: Vec<_> = layout.options.into_iter().map(|o| serde_json::json!([
+                        &text[o.letter], &text[o.title], o.recommendation.map(|r| &text[r]), &text[o.explanation]
+                    ])).collect();
+                    serde_json::json!({ "prompt": &text[layout.prompt], "options": options })
+                });
+                groups.push(group.unwrap_or(Value::Null));
+                from = end;
+            }
+            assert_eq!(&Value::Array(groups), expected, "{}", case["name"]);
+            assert_eq!(&text[from..], case["tail"].as_str().unwrap(), "{}", case["name"]);
         }
     }
 

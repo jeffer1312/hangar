@@ -308,7 +308,11 @@ pub(super) fn render_action_button(
 ) -> AnyElement {
     let height = if compact { px(24.) } else { px(28.) };
     let radius = if compact { px(6.) } else { px(7.) };
+    let news = compact && theme::classic() && action.icon == ActionIcon::Sparkle && !action.icon_only;
     let (bg, border, fg, hover_bg, hover_border) = match (action.variant, action.tone) {
+        (ActionVariant::Ghost, None | Some(Tone::Info)) if news => (
+            transparent_black(), transparent_black(), theme::accent_text(), theme::hover(), transparent_black(),
+        ),
         (ActionVariant::Primary, _) => (
             theme::accent(),
             theme::accent(),
@@ -345,6 +349,7 @@ pub(super) fn render_action_button(
     let base = div().flex_shrink_0().flex().flex_row().items_center().justify_center().gap(px(5.))
         .h(height).rounded(radius).border_1().border_color(border).bg(bg)
         .font_family(theme::ui_font()).text_size(px(if compact { 11.5 } else { 12. })).line_height(px(16.))
+        .when(news, |d| d.text_size(px(12.5)))
         .font_weight(if action.variant == ActionVariant::Primary { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
         .text_color(fg)
         .when(action.icon_only, |d| d.w(height))

@@ -182,7 +182,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.base.space[3],
   },
   primaryText: {
-    color: theme.ink.onAccent,
+    color: theme.ink.onAction,
     fontSize: theme.base.text.sm,
     fontWeight: theme.base.weight.semibold,
     textAlign: 'center',

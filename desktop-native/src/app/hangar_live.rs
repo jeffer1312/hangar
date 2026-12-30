@@ -210,9 +210,11 @@ impl Hangar {
                     .on_click(cx.listener(move |this, _, window, cx| toggle(this, window, cx))).into_any_element()
             }
             Chip::Label => Button::new("hangar-chip")
-                .custom(ButtonCustomVariant::new(cx).color(theme::accent().opacity(0.14)).foreground(theme::accent_text())
+                .custom(ButtonCustomVariant::new(cx).color(if theme::classic() { transparent_black() } else { theme::accent().opacity(0.14) })
+                    .foreground(if theme::classic() { theme::body_text() } else { theme::accent_text() })
                     .hover(theme::accent().opacity(0.2)).active(theme::accent().opacity(0.24)))
                 .h(px(30.)).px(px(12.)).rounded_full().border_1().border_color(theme::accent().opacity(0.5)).flex_shrink_0()
+                .when(theme::classic(), |el| el.border_0().px(px(4.)))
                 .selected(self.hangar_open).accessibility_label(label.clone()).tooltip(label.clone())
                 .child(div().flex().items_center().gap(px(8.)).child(div().size(px(7.)).rounded_full().bg(color))
                     .child(div().text_xs().whitespace_nowrap().child(label)))
@@ -279,7 +281,7 @@ impl Hangar {
         }, &[]);
         let base = Button::new(SharedString::from(format!("hangar-{}-{id}", act as u8)));
         let button = match act {
-            Act::Go => base.custom(ButtonCustomVariant::new(cx).color(theme::accent_press()).foreground(theme::on_press())
+            Act::Go => base.custom(ButtonCustomVariant::new(cx).color(theme::accent_press()).foreground(theme::on_accent_or_white())
                 .hover(theme::accent()).active(theme::accent_press())),
             Act::Answer => base.custom(ButtonCustomVariant::new(cx).color(theme::warning_press()).foreground(theme::on_press())
                 .hover(theme::warning_press().opacity(0.88)).active(theme::warning_press().opacity(0.78))),

@@ -22,6 +22,19 @@ fn running(value: Option<&Value>) -> Option<String> {
     value.filter(|r| !r.is_null()).map(|r| r.get("command").and_then(Value::as_str).unwrap_or("").to_owned())
 }
 
+#[derive(Debug, PartialEq)]
+enum RunStart { Picker, Remembered(String), Output(String) }
+
+fn run_start(value: &Value) -> RunStart {
+    match running(value.get("running")) {
+        Some(command) => RunStart::Output(command),
+        None => match value.get("remembered").and_then(Value::as_str).filter(|c| !c.trim().is_empty()) {
+            Some(command) => RunStart::Remembered(command.to_owned()),
+            None => RunStart::Picker,
+        },
+    }
+}
+
 struct Form { editing: Option<usize>, label: Entity<InputState>, command: Entity<InputState> }
 
 pub(super) struct RunPanel {
@@ -80,11 +93,11 @@ impl RunPanel {
                 Ok(value) => {
                     this.loaded = true;
                     (this.detected, this.custom) = (runners(value.get("detected")), runners(value.get("custom")));
-                    this.running = running(value.get("running"));
-                    let remembered = value.get("remembered").and_then(Value::as_str).filter(|c| !c.trim().is_empty()).map(str::to_owned);
-                    this.picking = this.running.is_none() && remembered.is_none();
+                    let start = run_start(&value);
+                    this.picking = start == RunStart::Picker;
+                    this.running = match &start { RunStart::Output(command) => Some(command.clone()), _ => None };
                     this.report(cx);
-                    if let (None, Some(command)) = (&this.running, remembered) { this.run(command, window, cx); }
+                    if let RunStart::Remembered(command) = start { this.run(command, window, cx); }
                 }
                 Err(error) => this.error = Some(Hangar::fetch_failure(&error)),
             }
@@ -287,5 +300,21 @@ impl Hangar {
     pub(super) fn receive_run_state(&mut self, key: SessionKey, result: Result<Value, Failure>) {
         // Só acende o indicador; leitura que falhou não diz nada sobre o processo e deixa o botão como está.
         if let Ok(value) = result { self.side.run = Some((key, running(value.get("running")).is_some())); }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{RunStart, run_start};
+
+    #[test]
+    fn opening_run_only_replays_a_remembered_command_when_the_project_is_stopped() {
+        assert_eq!(run_start(&json!({})), RunStart::Picker);
+        assert_eq!(run_start(&json!({"running": null, "remembered": "  "})), RunStart::Picker);
+        assert_eq!(run_start(&json!({"running": null, "remembered": "make dev"})), RunStart::Remembered("make dev".into()));
+        assert_eq!(run_start(&json!({"running": {"command": "make"}, "remembered": "make dev"})), RunStart::Output("make".into()));
+        assert_eq!(run_start(&json!({"running": {}, "remembered": "make dev"})), RunStart::Output(String::new()));
     }
 }

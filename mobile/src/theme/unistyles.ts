@@ -1,20 +1,27 @@
 import { StyleSheet } from 'react-native-unistyles';
-import { themeDark, themeLight, themeBase } from '@hangar/core';
+import { themeBase } from '@hangar/core';
 import { prefs } from '../stores/prefs';
-import { CONVERSA_PADRAO, type Conversa } from './aplicarMaterial';
-import { INK, MONO, RADIUS, SPACE, TEXT, TYPE, WEIGHT } from './scale';
+import { CONVERSA_PADRAO, materialColors, type Conversa } from './aplicarMaterial';
+import { MONO, RADIUS, SPACE, TEXT, TYPE, WEIGHT } from './scale';
 
 // Lê o MMKV cru, e não o store de aparência: este módulo é o primeiro import do _layout e precisa
 // rodar antes de qualquer coisa tocar o UnistylesRuntime — o store importa `aplicarMaterial`, que
 // mexe no runtime. Sem semear daqui, tudo pintava com alpha de fábrica até o primeiro
 // `aplicarMaterial()`, e a tela abria com um piscão de opacidade errada.
-const alphaSalvo = (chave: string, padrao: number, minimum = 0) => {
+const savedNumber = (chave: string, padrao: number, minimum = 0, maximum = 1) => {
   const v = prefs.getNumber(chave);
-  return typeof v === 'number' && Number.isFinite(v) ? Math.max(minimum, Math.min(1, v)) : padrao;
+  return typeof v === 'number' && Number.isFinite(v) ? Math.max(minimum, Math.min(maximum, v)) : padrao;
 };
 
-const mk = (t: typeof themeDark) => ({
-  tokens: t,
+const saved = {
+  paleta: prefs.getString('aparencia.paleta') === 'neutral' ? 'neutral' : 'classic',
+  acento: prefs.getString('aparencia.acento') ?? null,
+  tinta: savedNumber('aparencia.tinta', 0, 0, 3),
+  forcaTinta: savedNumber('aparencia.forcaTinta', 0.4, 0.05),
+} as const;
+
+const mk = (colors: ReturnType<typeof materialColors>) => ({
+  ...colors,
   // A JetBrains Mono do core não vem embutida no app: sem trocar, código cai na fonte proporcional.
   base: {
     ...themeBase,
@@ -26,14 +33,13 @@ const mk = (t: typeof themeDark) => ({
     weight: WEIGHT,
   },
   type: TYPE,
-  ink: INK,
-  panelAlpha: alphaSalvo('aparencia.panelAlpha', t.glass.panelAlpha, 0.3),
-  surfaceAlpha: alphaSalvo('aparencia.surfaceAlpha', 1),
+  panelAlpha: savedNumber('aparencia.panelAlpha', colors.tokens.glass.panelAlpha, 0.3),
+  surfaceAlpha: savedNumber('aparencia.surfaceAlpha', 1),
   // O valor salvo chega no primeiro `aplicarMaterial()` do _layout, antes da primeira tela.
   conversa: CONVERSA_PADRAO as Conversa,
 });
 
-const appThemes = { light: mk(themeLight), dark: mk(themeDark) };
+const appThemes = { light: mk(materialColors('light', saved)), dark: mk(materialColors('dark', saved)) };
 
 type AppThemes = typeof appThemes;
 

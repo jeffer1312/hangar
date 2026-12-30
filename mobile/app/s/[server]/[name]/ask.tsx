@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, Text, View } from 'react-native';
 import type { NativeStackNavigationProp } from 'expo-router';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { chatStore } from '../../../../src/stores/chat';
@@ -21,6 +21,7 @@ const askKey = (payload: AskQuestionPayload) => JSON.stringify([
 ]);
 
 export default function AskSheet() {
+  const { theme } = useUnistyles();
   const router = useRouter();
   const navigation = useNavigation<NativeStackNavigationProp<Record<string, object | undefined>>>();
   const headingRef = useRef<Text>(null);
@@ -175,12 +176,27 @@ export default function AskSheet() {
     }
   };
 
+  const classic = theme.palette === 'classic';
+  const heading = (
+    <Text ref={headingRef} accessible accessibilityRole="header" style={classic ? styles.statusTitle : styles.heading}>
+      {m.board_precisa_de_voce()}
+    </Text>
+  );
   return (
     <KeyboardAvoidingView behavior="padding" automaticOffset style={styles.root}>
       <View style={styles.inner} accessibilityViewIsModal onAccessibilityEscape={() => { if (router.canGoBack()) router.back(); }}>
-        <Text ref={headingRef} accessible accessibilityRole="header" style={styles.heading}>
-          {m.board_precisa_de_voce()}
-        </Text>
+        {classic ? (
+          <View collapsable={false} style={styles.status}>
+            <View style={styles.symbol} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+              <Text style={styles.questionMark}>?</Text>
+            </View>
+            {heading}
+            <View style={styles.wait}>
+              <View style={styles.dot} />
+              <Text style={styles.waitLabel}>{m.estado_aguardando()}</Text>
+            </View>
+          </View>
+        ) : heading}
         <NightAskCountdown serverId={serverId} name={sessionName} style={styles.night} />
         <AskStepper key={request.generation} scope={askDraftScope(serverId, sessionName)} payload={payload} onSubmit={handleSubmit} onClose={handleCancel}
           sessionName={sessionName} serverId={serverId} />
@@ -209,6 +225,20 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.base.space[4],
     paddingTop: theme.base.space[2],
   },
+  status: {
+    flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: theme.base.space[2],
+    marginHorizontal: theme.base.space[5], paddingVertical: theme.base.space[4],
+    borderBottomColor: theme.tokens.border.default, borderBottomWidth: 1,
+  },
+  symbol: {
+    minWidth: 28, minHeight: 28, borderRadius: theme.base.radius.full, alignItems: 'center', justifyContent: 'center',
+    backgroundColor: theme.tokens.accent.dim,
+  },
+  questionMark: { ...theme.type.control, color: theme.accentText },
+  statusTitle: { ...theme.type.body, fontWeight: theme.base.weight.medium, color: theme.tokens.text.primary, flexShrink: 1 },
+  wait: { flexDirection: 'row', alignItems: 'center', marginLeft: 'auto', gap: theme.base.space[1.5] },
+  dot: { width: 7, height: 7, borderRadius: theme.base.radius.full, backgroundColor: theme.tokens.status.warning },
+  waitLabel: { ...theme.type.label, color: theme.tokens.status.warning, textTransform: 'capitalize' },
   night: { marginHorizontal: theme.base.space[4], marginTop: theme.base.space[2] },
   empty: {
     flex: 1,

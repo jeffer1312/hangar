@@ -91,6 +91,7 @@ impl Hangar {
         // Com rolagem, quem pede resposta e quem trabalha vem primeiro; o nome desempata.
         if others.len() > LIST_ROWS { others.sort_by_key(|&i| rank(tone(members[i].1.shown_state()))); }
         let expanded = self.linked_children_open.contains(&current);
+        let flat = theme::classic() && !expanded;
         let total = (members.len() + away.len()).to_string();
         let title = tr_shared("native_group_panel_title", &[("count", &total)]);
         let working = others.iter().filter(|&&i| sidebar::working(members[i].1)).count();
@@ -110,6 +111,7 @@ impl Hangar {
                 // Como os chips da barra de abas; a máquina só quando é outra.
                 div().id(SharedString::from(format!("group-chip-{i}"))).flex_shrink_0().max_w_full().flex().items_center().gap(px(6.)).pl(px(3.)).pr(px(10.)).py(px(2.))
                     .rounded_full().bg(theme::hover()).border_1().border_color(theme::border()).text_size(px(12.5))
+                    .when(flat, |el| el.rounded(px(5.)).border_0().bg(transparent_black()).px(px(7.)).text_size(px(12.)).text_color(theme::body_text()))
                     .cursor_pointer().hover(|el| el.bg(theme::accent_dim()))
                     .on_click(cx.listener(move |this, _, window, cx| { cx.stop_propagation(); this.open_target(&pick, window, cx); }))
                     .child(self.linked_avatar("chip", t, s, 18.)).child(div().min_w_0().truncate().child(t.name.clone()))
@@ -120,9 +122,10 @@ impl Hangar {
                 .text_size(px(12.5)).text_color(theme::faint()).child(name.clone())));
         let mut heading = div().w_full().min_w_0().flex().items_center().gap(px(8.))
             .child(chrome::small_icon(if expanded { IconName::ChevronDown } else { IconName::ChevronRight }, 14., theme::muted()))
-            .child(super::grouping::glyph(16., theme::text()))
+            .child(super::grouping::glyph(if flat { 14. } else { 16. }, if flat { theme::muted() } else { theme::text() }))
             .child(div().flex_shrink_0().whitespace_nowrap().font_weight(FontWeight::SEMIBOLD).child(title))
-            .when(!label.is_empty() && !below, |el| el.child(div().flex_shrink_0().max_w(px(280.)).truncate().text_color(theme::muted()).child(label.clone())));
+            .when(!label.is_empty() && !below, |el| el.child(div().flex_shrink_0().max_w(px(280.)).truncate().text_color(theme::muted())
+                .when(flat, |el| el.max_w(relative(0.32))).child(label.clone())));
         let second_row = if below { Some(chips) } else { heading = heading.child(chips); None };
         let heading = heading.children(busy.map(|b| div().ml_auto().flex_shrink_0().flex().items_center().gap(px(6.)).whitespace_nowrap().text_color(theme::muted())
                 .child(div().size(px(8.)).rounded_full().bg(theme::success())).child(b)));
@@ -176,7 +179,8 @@ impl Hangar {
                 }))
         });
 
-        Some(linked_frame().child(header).children(list).into_any_element())
+        Some(linked_frame().when(flat, |el| el.border_0().bg(transparent_black()).rounded(px(6.)).mb_0().text_size(px(12.5)))
+            .child(header).children(list).into_any_element())
     }
 }
 

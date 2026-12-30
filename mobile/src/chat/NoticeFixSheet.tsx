@@ -23,7 +23,7 @@ export function NoticeFixSheet({ open, preview, busy, error, onConfirm, onClose 
           <Text style={styles.footer}>{preview.no_hooks ? m.notice_fix_footer_no_hooks() : m.notice_fix_footer()}</Text>
           {error ? <Text style={styles.error}>{m.notice_fix_start_failed({ why: error })}</Text> : null}
           <Pressable style={styles.primary} onPress={onConfirm} disabled={busy} accessibilityRole="button">
-            {busy ? <ActivityIndicator color={theme.ink.onAccent} /> : <Text style={styles.primaryText}>{m.notice_fix_open()}</Text>}
+            {busy ? <ActivityIndicator color={theme.ink.onAction} /> : <Text style={styles.primaryText}>{m.notice_fix_open()}</Text>}
           </Pressable>
           <Pressable style={styles.secondary} onPress={onClose} accessibilityRole="button">
             <Text style={styles.secondaryText}>{m.comum_cancelar()}</Text>
@@ -57,7 +57,7 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: 'center',
     marginTop: theme.base.space[3],
   },
-  primaryText: { ...theme.type.control, color: theme.ink.onAccent },
+  primaryText: { ...theme.type.control, color: theme.ink.onAction },
   secondary: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   secondaryText: { ...theme.type.label, color: theme.tokens.accent.base },
 }));

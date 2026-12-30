@@ -107,7 +107,7 @@ function NightSessionRow({ row, onEdit, first, last, surface }: { row: NightRow;
         accessibilityHint={row.included ? undefined : m.night_outside()}
         onPress={() => { haptic.selection(); onEdit({ included: !row.included }); }}>
         <View style={[styles.box, row.included ? { backgroundColor: c.accent, borderColor: c.accent } : { borderColor: c.borderStrong }]}>
-          {row.included ? <Icon name="Check" size={12} color={theme.ink.onAccent} /> : null}
+          {row.included ? <Icon name="Check" size={12} color={theme.ink.onAction} /> : null}
         </View>
         <View style={styles.texts}>
           <Text style={[styles.name, { color: row.included ? c.text : c.faint }]} numberOfLines={2}>{row.name}</Text>

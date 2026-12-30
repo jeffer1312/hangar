@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import type { ViewProps } from 'react-native';
 import { configureApi } from '@hangar/core';
 import type { AskQuestionPayload } from '@hangar/core';
 import { chatStore, _resetChatsForTests } from '../../stores/chat';
@@ -19,6 +20,7 @@ vi.mock('../../stores/servers', () => {
 const mocks = vi.hoisted(() => ({ back: vi.fn(), replace: vi.fn(), dismissTo: vi.fn(), params: { server: 'srv', name: 'sess' } }));
 const focusNavigation = vi.hoisted(() => ({
   listener: null as ((event: { data: { closing: boolean } }) => void) | null,
+  escape: undefined as ViewProps['onAccessibilityEscape'],
   focused: true, send: vi.fn(),
 }));
 const nativeNavigation = {
@@ -36,16 +38,23 @@ vi.mock('expo-router', () => ({
 vi.mock('react-native-keyboard-controller', () => ({
   KeyboardAvoidingView: ({ children }: { children: React.ReactNode }) => React.createElement('div', null, children),
 }));
-vi.mock('react-native', async (original) => ({
-  ...await original<object>(),
-  AccessibilityInfo: { sendAccessibilityEvent: focusNavigation.send },
-  TextInput: ({ secureTextEntry, value, onChangeText }: {
-    secureTextEntry?: boolean; value: string; onChangeText: (value: string) => void;
-  }) => React.createElement('input', {
-    type: secureTextEntry ? 'password' : 'text', value,
-    onInput: (event: React.FormEvent<HTMLInputElement>) => onChangeText(event.currentTarget.value),
-  }),
-}));
+vi.mock('react-native', async (original) => {
+  const actual = await original<typeof import('react-native')>();
+  return {
+    ...actual,
+    AccessibilityInfo: { sendAccessibilityEvent: focusNavigation.send },
+    View: (props: ViewProps) => {
+      if (props.accessibilityViewIsModal) focusNavigation.escape = props.onAccessibilityEscape;
+      return React.createElement(actual.View, props);
+    },
+    TextInput: ({ secureTextEntry, value, onChangeText }: {
+      secureTextEntry?: boolean; value: string; onChangeText: (value: string) => void;
+    }) => React.createElement('input', {
+      type: secureTextEntry ? 'password' : 'text', value,
+      onInput: (event: React.FormEvent<HTMLInputElement>) => onChangeText(event.currentTarget.value),
+    }),
+  };
+});
 
 const haptic = vi.hoisted(() => ({ selection: vi.fn(), success: vi.fn(), error: vi.fn() }));
 vi.mock('../../ui/haptics', () => ({ haptic }));
@@ -69,6 +78,7 @@ const payload: AskQuestionPayload = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  focusNavigation.escape = undefined;
   useDeliveryMode.setState({ mode: 'queued' });
   mocks.params = { server: 'srv', name: 'sess' };
   vi.stubGlobal('fetch', vi.fn(async () => new Response('{"ok":true}', { status: 200 })));
@@ -181,16 +191,47 @@ test('dois toques e cancelar durante resposta fazem só uma mutação', async ()
 
 test('gesto de voltar do VoiceOver fecha a folha sem descartar a pergunta assíncrona', async () => {
   await open({ ...payload, is_async: true, request_id: 'async-1' });
-  const modal = container.querySelector('[role="header"]')!.parentElement!;
-  const propsKey = Object.keys(modal).find((key) => key.startsWith('__reactProps'));
-  expect(propsKey).toBeDefined();
-  const props = (modal as unknown as Record<string, { onAccessibilityEscape: () => void }>)[propsKey!];
-  await act(async () => props.onAccessibilityEscape());
+  expect(focusNavigation.escape).toBeDefined();
+  await act(async () => focusNavigation.escape?.());
   expect(mocks.back).toHaveBeenCalledTimes(1);
   expect(fetch).not.toHaveBeenCalled();
   await act(async () => root.render(null));
   expect(chatStore('srv', 'sess').use.getState().askPayload?.request_id).toBe('async-1');
   expect(fetch).not.toHaveBeenCalled();
+});
+
+test('Clássico mantém as escolhas ao voltar e só envia a recomendação marcada, na ordem dos toques', async () => {
+  const recommended = 'primeira (Recomendado)';
+  const item = { ...payload.questions[0], multiSelect: true, options: [
+    { label: recommended, description: 'detalhe', preview: 'prévia' },
+    { label: 'segunda', description: '' },
+    { label: 'terceira', description: '' },
+  ] };
+  await open({ ...payload, questions: [item], more_after: 1 });
+  expect(container.querySelector('[role="header"]')?.textContent).toBe(m.board_precisa_de_voce());
+  expect(container.textContent?.split(m.board_precisa_de_voce())).toHaveLength(2);
+  expect(container.textContent).toContain(m.askq_more_after({ n: 1 }));
+  const boxes = () => [...container.querySelectorAll<HTMLButtonElement>('[role="checkbox"]')];
+  const checked = () => boxes().map(box => box.getAttribute('aria-checked'));
+  expect(checked()).toEqual(['false', 'false', 'false']);
+  expect(boxes()[0].textContent).toContain('Recomendado');
+  expect(boxes()[0].textContent).not.toContain('(Recomendado)');
+  expect(boxes()[0].textContent).toContain('prévia');
+  await act(async () => boxes()[2].click());
+  await act(async () => boxes()[0].click());
+  expect(checked()).toEqual(['true', 'false', 'true']);
+  await click(m.askq_proximo());
+  expect(container.textContent).toContain(item.header);
+  expect(container.textContent).toContain(item.question);
+  expect(container.textContent).toContain('terceira, primeira (Recomendado)');
+  await click(m.comum_voltar());
+  expect(checked()).toEqual(['true', 'false', 'true']);
+  await click(m.askq_proximo());
+  expect(fetch).not.toHaveBeenCalled();
+  await click(m.lista_enviar());
+  expect(JSON.parse(vi.mocked(fetch).mock.calls[0][1]?.body as string)).toMatchObject({
+    answers: [{ question_id: 'choice', kind: 'option', multi: true, indices: [2, 0], labels: ['terceira', recommended] }],
+  });
 });
 
 test('cancelamento assíncrono usa o servidor da rota e bloqueia a resposta', async () => {

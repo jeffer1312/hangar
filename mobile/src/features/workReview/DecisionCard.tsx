@@ -141,7 +141,7 @@ export function DecisionCard({ review, choices, index, sending, sendError, tall 
         <Pressable onPress={onSend} disabled={!ready || sending} accessibilityRole="button" accessibilityLabel={sendLabel}
           accessibilityState={{ disabled: !ready || sending, busy: sending }}
           style={[styles.send, { backgroundColor: theme.tokens.accent.base }, (!ready || sending) && styles.disabled]}>
-          {sending ? <ActivityIndicator color={theme.ink.onAccent} /> : null}
+          {sending ? <ActivityIndicator color={theme.ink.onAction} /> : null}
           <Text style={styles.sendText}>{sendLabel}</Text>
         </Pressable>
       </View>
@@ -200,6 +200,6 @@ const styles = StyleSheet.create((theme) => ({
   navText: { ...theme.type.meta, color: theme.tokens.text.primary },
   send: { marginLeft: 'auto', minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
     gap: theme.base.space[2], paddingHorizontal: theme.base.space[3], borderRadius: theme.base.radius.sm },
-  sendText: { ...theme.type.control, color: theme.ink.onAccent },
+  sendText: { ...theme.type.control, color: theme.ink.onAction },
   disabled: { opacity: 0.45 },
 }));

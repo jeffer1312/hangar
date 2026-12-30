@@ -14,7 +14,6 @@ import {
 } from './CwdPickerParts';
 import { haptic } from '../../ui/haptics';
 import { Icon } from '../../ui/Icon';
-import { INK } from '../../theme/scale';
 import { useSettingsColors } from '../config/colors';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -866,7 +865,7 @@ const styles = StyleSheet.create((theme) => ({
   cButton: { flex: 1, minWidth: 0, height: 44, paddingHorizontal: theme.base.space[3], borderRadius: theme.base.radius.md, alignItems: 'center', justifyContent: 'center' },
   cButtonOutline: { borderWidth: 1 },
   cButtonTxt: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
-  cPrimaryTxt: { color: INK.onAccent },
+  cPrimaryTxt: { color: theme.ink.onAction },
   cPill: { height: 32, paddingHorizontal: theme.base.space[3], borderRadius: theme.base.radius.full, borderWidth: 1, justifyContent: 'center' },
   cPillTxt: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium },
   cPressed: { opacity: 0.85 },

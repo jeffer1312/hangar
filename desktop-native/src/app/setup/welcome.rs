@@ -6,7 +6,7 @@ use super::*;
 pub(in crate::app) enum Door { Choosing, Account, Address }
 
 fn choice(id: &'static str, main: bool, icon: IconName, title: String, text: String, cx: &App) -> Button {
-    let (seal, ink) = if main { (theme::accent(), gpui::white()) } else { (theme::raised(), theme::text()) };
+    let (seal, ink) = if main { (theme::accent(), theme::on_accent_or_white()) } else { (theme::raised(), theme::text()) };
     Button::new(id).flex_1().min_w(px(260.)).h_auto().min_h(px(210.)).p(px(22.)).rounded(px(16.)).items_start().justify_start()
         .custom(ButtonCustomVariant::new(cx).color(if main { theme::hover() } else { theme::boxed() }).foreground(theme::text())
             .hover(theme::selected_row()).active(theme::selected_row()))

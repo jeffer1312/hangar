@@ -28,6 +28,7 @@ interface Props {
 
 export function PlanChoices({ options, busy, error, onLinkError, onSelect, onCancel }: Props) {
   const { theme } = useUnistyles();
+  const actionInk = theme.palette === 'classic' ? theme.ink.onAction : theme.tokens.text.inverse;
   // O pai remonta pelo ID do pedido. Voltar à decisão não descarta o que já foi escrito.
   const [editing, setEditing] = useState<number | null>(null);
   const [draft, setDraft] = useState('');
@@ -66,7 +67,7 @@ export function PlanChoices({ options, busy, error, onLinkError, onSelect, onCan
               style={styles.sendTarget}
             >
               <View style={[styles.send, (busy || !text) && styles.disabled]}>
-                <Icon name="ArrowUp" size={20} color={theme.tokens.text.inverse} />
+                <Icon name="ArrowUp" size={20} color={actionInk} />
               </View>
             </Pressable>
           </View>
@@ -83,9 +84,9 @@ export function PlanChoices({ options, busy, error, onLinkError, onSelect, onCan
                 onPress={() => key === 'changes' ? setEditing(option) : onSelect(option)}
                 style={[styles.choice, compact && styles.paired, primary && styles.primary, busy && styles.disabled]}
               >
-                {primary ? <Icon name="Check" size={17} color={theme.tokens.text.inverse} /> : null}
+                {primary ? <Icon name="Check" size={17} color={actionInk} /> : null}
                 {key === 'changes' ? <Icon name="Pencil" size={16} color={theme.tokens.text.primary} /> : null}
-                <QuestionText style={[styles.label, primary && styles.primaryLabel]} onLinkError={onLinkError}>{label}</QuestionText>
+                <QuestionText style={[styles.label, primary && { color: actionInk }]} onLinkError={onLinkError}>{label}</QuestionText>
               </SelectionPressable>
             );
           })}
@@ -123,7 +124,6 @@ const styles = StyleSheet.create((theme) => ({
   },
   primary: { backgroundColor: theme.tokens.accent.base },
   label: { ...theme.type.control, color: theme.tokens.text.primary, textAlign: 'center', flexShrink: 1 },
-  primaryLabel: { color: theme.tokens.text.inverse },
   row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: theme.base.space[2] },
   link: { minHeight: 44, minWidth: 44, justifyContent: 'center', alignItems: 'center', flexShrink: 1 },
   linkText: { ...theme.type.label, color: theme.tokens.text.primary },

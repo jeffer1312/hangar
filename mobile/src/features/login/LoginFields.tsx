@@ -49,7 +49,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.tokens.bg.hover,
   },
   buttonText: {
-    color: theme.ink.onAccent,
+    color: theme.ink.onAction,
     fontSize: theme.base.text.base,
     fontWeight: theme.base.weight.semibold,
   },

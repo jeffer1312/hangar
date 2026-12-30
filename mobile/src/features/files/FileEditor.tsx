@@ -55,7 +55,7 @@ export function FileEditor({ path, initialText, draft, onDraft, onSalvar, onDesc
           style={[styles.btnPrim, !sujo || salvando ? { opacity: 0.5 } : null]}
           accessibilityRole="button"
         >
-          <Text style={[styles.btnPrimTxt, { color: theme.ink.onAccent }]}>{salvando ? m.arq_salvando() : m.arq_salvar()}</Text>
+          <Text style={[styles.btnPrimTxt, { color: theme.ink.onAction }]}>{salvando ? m.arq_salvando() : m.arq_salvar()}</Text>
         </Pressable>
       </View>
       {salvo ? <Text style={[styles.salvo, { color: theme.tokens.status.success }]}>✓ {m.arq_salvo()}</Text> : null}

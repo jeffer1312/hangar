@@ -52,5 +52,5 @@ const styles = StyleSheet.create((theme) => ({
   button: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   badge: { position: 'absolute', top: theme.base.space[1], right: 0, minWidth: 18, minHeight: 18, borderRadius: theme.base.radius.full,
     paddingHorizontal: theme.base.space[1], alignItems: 'center', justifyContent: 'center', backgroundColor: theme.tokens.accent.base },
-  count: { fontSize: theme.base.text.xxxs, fontWeight: theme.base.weight.semibold, color: theme.ink.onAccent, fontVariant: ['tabular-nums'] },
+  count: { fontSize: theme.base.text.xxxs, fontWeight: theme.base.weight.semibold, color: theme.ink.onAction, fontVariant: ['tabular-nums'] },
 }));
