@@ -349,23 +349,12 @@ pub fn ascii(text: &str) -> String {
         .filter(char::is_ascii)
         .collect()
 }
-/// `public` é o endereço público que vale agora (`pairing::live_public_url`).
-pub fn pairing_url(service: &Service, public: &str) -> String {
-    let base = if public.is_empty() {
-        let port = super::pairing::proxy_port(&service.value("CP_FRONT_PORT")).unwrap_or(service.port);
-        let bind = service.value("CP_LAN_BIND_IP");
-        let host = if ["", "127.0.0.1", "localhost", "::1", "0.0.0.0", "::", "auto"]
-            .contains(&bind.as_str())
-        {
-            network::lan_ip()
-        } else {
-            bind
-        };
-        format!("http://{host}:{port}")
-    } else {
-        public.trim_end_matches('/').into()
-    };
-    format!("{base}/?token={}", super::pairing::token_query(&service.token))
+/// Pareamento pela rede local, para quem não tem endereço público que valha.
+pub fn lan_pairing_url(service: &Service) -> String {
+    let port = super::pairing::proxy_port(&service.value("CP_FRONT_PORT")).unwrap_or(service.port);
+    let bind = service.value("CP_LAN_BIND_IP");
+    let host = if ["", "127.0.0.1", "localhost", "::1", "0.0.0.0", "::", "auto"].contains(&bind.as_str()) { network::lan_ip() } else { bind };
+    format!("http://{host}:{port}/?token={}", super::pairing::token_query(&service.token))
 }
 pub fn print_url_qr(url: &str, tty: bool) -> u8 {
     if !tty {
@@ -386,11 +375,11 @@ pub fn cli(args: &[String]) -> std::process::ExitCode {
     let snapshot=match super::dotenv::SettingsSnapshot::capture(&home,backend.as_deref(),super::dotenv::SettingsEnvironment::capture()) {
         Ok(snapshot)=>snapshot,Err(error)=>{eprintln!("pairing_config_unavailable: {error}");return 1.into();}
     };
-    let mut settings=match super::pairing::Settings::from_snapshot(&snapshot) {
+    let settings=match super::pairing::Settings::from_snapshot(&snapshot) {
         Ok(settings)=>settings,Err(error)=>{eprintln!("{error}");return 1.into();}
     };
     if args.iter().any(|argument|argument=="--qr") {
-        if let Err(error)=super::pairing::drop_dead_public_url(&mut settings) {eprintln!("{error}");return 1.into();}
+        let settings=match super::pairing::drop_dead_public_url(settings) {Ok(settings)=>settings,Err(error)=>{eprintln!("{error}");return 1.into();}};
         return print_url_qr(&settings.urls(&super::network::lan_ip()).0,std::io::stdout().is_terminal()).into();
     }
     let port=match settings.port.parse::<u16>() {

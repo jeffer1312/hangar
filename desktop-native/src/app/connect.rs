@@ -1796,12 +1796,18 @@ impl Hangar {
         cx.notify();
     }
 
+    /// O nome novo vale já, sem esperar a próxima leitura; vazio, o servidor ficou sem nome.
+    pub(super) fn active_machine_renamed(&mut self, id: &str) {
+        let key = self.active_key();
+        if servers::is_this_computer(&key) && let Some(this) = &mut self.account.this { this.id = Some(id.to_owned()).filter(|id| !id.is_empty()); }
+        self.forget_identity(&key);
+    }
+
     /// O nome do servidor conectado no Hangar; ainda não lido, o que o app mostra.
     fn active_machine_name(&self, cx: &App) -> String {
         let key = self.active_key();
-        if let Some(super::grouping::IdSlot::Known(id)) = self.identity_slot(&key) { return id.clone(); }
-        self.account.this.as_ref().filter(|_| servers::is_this_computer(&key)).and_then(|this| this.id.clone())
-            .unwrap_or_else(|| self.vault_machine_label(&key, cx))
+        self.account.this.as_ref().filter(|_| servers::is_this_computer(&key)).and_then(|this| this.id.as_deref())
+            .or_else(|| self.machine_ident(&key)).map_or_else(|| self.vault_machine_label(&key, cx), str::to_owned)
     }
 
     /// Só com a página aberta: ligado e subindo vira pronto, e o aparelho que pede liberação aparece, sem ninguém clicar.

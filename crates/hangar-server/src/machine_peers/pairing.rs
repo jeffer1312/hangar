@@ -48,25 +48,29 @@ impl Settings {
     }
 }
 
-/// O endereço público do `.env`, ou vazio quando ele é do Tailscale e o Tailscale saiu desta máquina: nenhum aparelho o abre mais.
-/// Sem resposta a tempo não prova ausência, e ele fica.
-pub async fn live_public_url(tailscale: &dyn Tailscale, url: String) -> String {
-    if !on_tailnet(&url) { return url; }
-    match tokio::time::timeout(std::time::Duration::from_secs(2), tunnel::host(tailscale)).await {
-        Ok(Err(fix)) if tunnel::confirmed_absent(&fix) => String::new(),
-        _ => url,
+/// O endereço é do Tailscale e ele saiu desta máquina. Ainda subindo, parado ou sem resposta não é ter saído.
+pub(super) async fn left_by_tailscale(tailscale: &dyn Tailscale, url: &str) -> bool {
+    let on_tailnet = reqwest::Url::parse(url.trim()).is_ok_and(|url| url.host_str().is_some_and(|host| host.ends_with(".ts.net")));
+    if !on_tailnet { return false; }
+    match tokio::time::timeout(std::time::Duration::from_secs(2), tailscale.run(&["status", "--json"])).await {
+        Ok(Err(fix)) => tunnel::confirmed_absent(&fix),
+        Ok(Ok(output)) => serde_json::from_str::<serde_json::Value>(&output.stdout).is_ok_and(|status| status["BackendState"] == "NeedsLogin"),
+        Err(_) => false,
     }
 }
 
-fn on_tailnet(url: &str) -> bool {
-    reqwest::Url::parse(url.trim()).ok().and_then(|url| url.host_str().map(|host| host.ends_with(".ts.net"))).unwrap_or(false)
+/// O endereço público do `.env`, ou vazio quando o Tailscale saiu e ele não atende. O `tailscale` fora do PATH do serviço também
+/// parece ausência: endereço que atende fica.
+pub(crate) async fn live_public_url(url: String) -> String {
+    let dead = left_by_tailscale(&tunnel::Real, &url).await && super::network::probe(url.trim_end_matches('/')).await["estado"] != "ok";
+    if dead { String::new() } else { url }
 }
 
 /// `live_public_url` para quem roda fora do servidor, pela linha de comando.
-pub(super) fn drop_dead_public_url(settings: &mut Settings) -> Result<(), String> {
+pub(super) fn drop_dead_public_url(mut settings: Settings) -> Result<Settings, String> {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|error| error.to_string())?;
-    settings.public_url = runtime.block_on(live_public_url(&tunnel::Real, std::mem::take(&mut settings.public_url)));
-    Ok(())
+    settings.public_url = runtime.block_on(live_public_url(settings.public_url));
+    Ok(settings)
 }
 
 /// A senha no QR vai codificada: `+`, `&`, `%` ou `#` crus quebram a leitura no celular.
@@ -118,14 +122,14 @@ pub fn cli(args:&[String])->std::process::ExitCode {
     let result=SettingsSnapshot::capture(&home,backend.as_deref(),environment)
         .map_err(|error|format!("pairing_config_unavailable: {error}"))
         .and_then(|snapshot|Settings::from_snapshot(&snapshot))
-        .and_then(|mut settings|{drop_dead_public_url(&mut settings)?;Ok(settings)})
+        .and_then(drop_dead_public_url)
         .and_then(|settings|print(&settings,&super::network::lan_ip(),std::io::stdout().is_terminal(),&mut std::io::stdout().lock()));
     match result {Ok(())=>0.into(),Err(error)=>{eprintln!("{error}");1.into()}}
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Settings, live_public_url};
+    use super::{Settings, left_by_tailscale};
     use crate::share::tunnel::{Output, Tailscale};
     use futures_util::future::BoxFuture;
 
@@ -138,15 +142,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_tailscale_address_goes_when_tailscale_is_gone() {
-        let live = async |answer, url: &str| live_public_url(&Answer(answer), url.into()).await;
+    async fn only_tailscale_itself_says_it_left() {
+        let left = async |answer, url: &str| left_by_tailscale(&Answer(answer), url).await;
         let old = "https://casa.tail1.ts.net/";
-        for gone in [Err("tailscale nao encontrado"), Ok(r#"{"Self": {"DNSName": ""}}"#)] {
-            assert_eq!(live(gone, old).await, "");
-            assert_eq!(live(gone, "https://hangar.exemplo.com").await, "https://hangar.exemplo.com", "endereço próprio não depende do Tailscale");
+        for gone in [Err("tailscale nao encontrado"), Ok(r#"{"BackendState": "NeedsLogin", "Self": {"DNSName": ""}}"#)] {
+            assert!(left(gone, old).await, "{gone:?}");
+            assert!(!left(gone, "https://hangar.exemplo.com").await, "endereço próprio não depende do Tailscale");
         }
-        for kept in [Err("tailscale timeout"), Ok(r#"{"Self": {"DNSName": "casa.tail1.ts.net."}}"#)] {
-            assert_eq!(live(kept, old).await, old);
+        for kept in [Err("tailscale timeout"), Ok(""), Ok(r#"{"BackendState": "Starting", "Self": {"DNSName": ""}}"#),
+            Ok(r#"{"BackendState": "Running", "Self": {"DNSName": "casa.tail1.ts.net."}}"#)] {
+            assert!(!left(kept, old).await, "{kept:?}");
         }
     }
 

@@ -51,7 +51,7 @@ pub(crate) async fn maintenance(state: Arc<crate::routes::AppState>) {
     });
     match pairing {
         Ok(mut settings) => {
-            settings.public_url = crate::machine_peers::pairing::live_public_url(&crate::share::tunnel::Real, settings.public_url).await;
+            settings.public_url = crate::machine_peers::pairing::live_public_url(settings.public_url).await;
             let printed = tokio::task::spawn_blocking(move || {
                 use std::io::IsTerminal;
                 crate::machine_peers::pairing::print_boot(

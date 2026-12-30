@@ -27,6 +27,8 @@ struct Memory {
     kept_out: BTreeSet<String>,
     /// Os avisos de aparelho novo já dispensados.
     dismissed: BTreeSet<String>,
+    /// O nome deste computador no Hangar, para reconhecê-lo na conta quando o Hangar daqui não responde.
+    this_name: Option<String>,
 }
 
 /// Gravações em ordem: a atrasada não desfaz a mais nova.
@@ -302,7 +304,7 @@ async fn read_this(local: Local) -> ThisComputer {
         },
     };
     let Some(api) = api else { return ThisComputer::default() };
-    let (status, id) = futures::future::join(super::connect::read_status(&api), hangar_id(&api)).await;
+    let (status, id) = futures::future::join(super::connect::read_status(&api), super::placement::ident(&api)).await;
     match status {
         Ok(status) => ThisComputer { id, host: status["host"].as_str().map(str::to_owned), link_session: status["link_session"] == true, previous: previous_link(&status),
             read: true, api: Some(api), found, unreachable: false },
@@ -313,12 +315,6 @@ async fn read_this(local: Local) -> ThisComputer {
             ThisComputer { api: Some(api), found, id, ..ThisComputer::default() }
         }
     }
-}
-
-/// O nome que o servidor de `api` tem no Hangar.
-async fn hangar_id(api: &Api) -> Option<String> {
-    let value = api.server_read(&["peers", "identificador"], &[], 15).await.ok()?;
-    value["identificador"].as_str().filter(|id| !id.is_empty()).map(str::to_owned)
 }
 
 /// O nome com que o servidor entra em `account`: o que ele já teve nela, o dele no Hangar ou `fallback`.
@@ -345,7 +341,8 @@ fn is_name_of(machine: &str, base: &str) -> bool { (1..=LAST_NUMBER).any(|n| num
 /// `name_in_account` e vai por `named` antes do pedido; o de outro computador nunca é tomado: tenta o seguinte.
 pub(super) async fn link_this_computer(api: &Api, account: &str, token: &str, fallback: &str, named: futures::channel::oneshot::Sender<String>)
     -> Result<Value, Failure> {
-    let (status, id) = futures::future::join(super::connect::read_status(api), hangar_id(api)).await;
+    let (status, id) = futures::future::join(super::connect::read_status(api), super::placement::ident(api)).await;
+    if id.is_none() { crate::log_line("connect: o nome deste servidor no Hangar não foi lido; a ligação usa o que o app já sabia"); }
     let base = name_in_account(status.ok().as_ref().and_then(previous_link), account, id, fallback);
     let _ = named.send(base.clone());
     let mut n = 1;
@@ -557,7 +554,13 @@ impl Hangar {
     }
 
     fn account_was_read(&mut self, mut reading: Reading, computer: ThisComputer, window: &mut Window, cx: &mut Context<Self>) {
-        self.account.this = Some(computer.or_before(self.account.this.take()));
+        let mut computer = computer.or_before(self.account.this.take());
+        match computer.id.clone() {
+            Some(id) => if self.account_memory().is_some() { self.change_memory(|memory| memory.this_name = Some(id), window, cx); },
+            None if computer.unread() => computer.id = self.account_memory().and_then(|memory| memory.this_name.clone()),
+            None => {}
+        }
+        self.account.this = Some(computer);
         self.account_release_read(&mut reading, window, cx);
         let Reading { source, listed, .. } = reading;
         let entered = self.sign_in.entered();
@@ -949,7 +952,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("nova").join("memoria.json");
         assert_eq!(read_memory(&path).unwrap(), Memory::default(), "sem arquivo, nada foi tirado");
-        let memory = Memory { kept_out: BTreeSet::from([memory_key(HOST).unwrap()]), dismissed: BTreeSet::from(["login-1".to_owned()]) };
+        let memory = Memory { kept_out: BTreeSet::from([memory_key(HOST).unwrap()]), dismissed: BTreeSet::from(["login-1".to_owned()]),
+            this_name: Some("casa".into()) };
         crate::appearance::save_json(Some(path.clone()), 1, &std::sync::Mutex::new(0), &memory).unwrap();
         assert_eq!(read_memory(&path).unwrap(), memory);
         assert_eq!(memory_key("Casa.Jeff.hangar.dev.br"), memory_key(HOST));

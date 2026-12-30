@@ -1577,6 +1577,7 @@ impl Hangar {
                         let newest = m.id.start();
                         m.id.finish(newest, Ok(saved.clone()));
                         (m.id_saved, m.id_draft_kept) = (true, false);
+                        self.active_machine_renamed(&saved);
                         self.show_machine_id(saved, window, cx);
                     }
                     // A recusa do backend ("identificador invalido…") chega como veio; o digitado fica no campo.

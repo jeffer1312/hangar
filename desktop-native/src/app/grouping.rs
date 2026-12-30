@@ -674,6 +674,9 @@ impl Hangar {
         }
     }
 
+    /// Será lido de novo na próxima lista.
+    pub(super) fn forget_identity(&mut self, key: &str) { self.sidebar.grouping.ids.remove(key); }
+
     pub(super) fn receive_identity(&mut self, key: String, result: Result<Value, Failure>, window: &mut Window, cx: &mut Context<Self>) {
         let slot = match result {
             Ok(v) => id_slot(Some(&v)),
