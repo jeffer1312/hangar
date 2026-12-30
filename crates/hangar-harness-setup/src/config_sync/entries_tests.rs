@@ -776,6 +776,9 @@ fn a_script_of_one_side_shows_only_when_nobody_listed_brings_it() {
         let machine = Machine::new();
         std::fs::create_dir_all(machine.path("bin")).unwrap();
         std::fs::create_dir_all(machine.path(".claude/hooks")).unwrap();
+        std::fs::create_dir_all(machine.path(".claude/docs/guias")).unwrap();
+        machine.write(".claude/docs/guia.md", "guia");
+        machine.write(".claude/docs/guias/a.md", "guia");
         machine.write("bin/watch.sh", "echo 1");
         machine.write(".claude/hooks/aviso.sh", "echo 1");
         machine.write(".claude/hooks/.oculto.sh", "echo 1");
@@ -818,10 +821,13 @@ fn a_script_of_one_side_shows_only_when_nobody_listed_brings_it() {
     let other = machine(&[gate, ("Start", "bin/watch.sh")], true);
     assert_eq!(shown(&other, &broken, &[], &[]), ["claude_hooks/hooks:Start", GATE]);
     assert!(!shown(&other, &broken, &[], &[]).iter().any(|entry| entry == WATCH));
-    // O arquivo de `hooks/` já tem linha própria; o oculto não.
-    let own = machine(&[("Stop", ".claude/hooks/aviso.sh"), ("Start", ".claude/hooks/.oculto.sh")], false);
+    // O arquivo de `hooks/` e o guia solto já têm linha própria; o oculto e o guia de subpasta não.
+    let own = machine(
+        &[("Stop", ".claude/hooks/aviso.sh"), ("Start", ".claude/hooks/.oculto.sh"), ("SessionStart", ".claude/docs/guia.md"), ("SessionEnd", ".claude/docs/guias/a.md")],
+        false,
+    );
     let refs: Vec<&String> = own.sides.keys().filter(|entry| entry.contains("/ref:")).collect();
-    assert_eq!(refs, ["claude_hooks/ref:⟦CLAUDE⟧/hooks/.oculto.sh"]);
+    assert_eq!(refs, ["claude_hooks/ref:⟦CLAUDE⟧/docs/guias/a.md", "claude_hooks/ref:⟦CLAUDE⟧/hooks/.oculto.sh"]);
 }
 
 #[cfg(unix)]

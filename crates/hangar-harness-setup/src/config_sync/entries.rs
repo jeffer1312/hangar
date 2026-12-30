@@ -6,6 +6,7 @@ use std::{
 
 use hangar_config_bundle::{
     apply::{placement_hash, worktrees_hash},
+    rules,
     source::Context,
 };
 pub use hangar_config_bundle::apply::{can_delete, landing, mirrored, place, put_back};
@@ -217,6 +218,7 @@ fn has_own_entry(ctx: &Context, key: &str) -> bool {
         Some("hooks") => "claude_hooks",
         Some("skills") => "claude_skills",
         Some("agents" | "commands" | "output-styles") => "claude_agents",
+        Some(folder) if rules::FOLDERS.contains(&folder) => rules::ITEM,
         _ => return false,
     };
     let inside = |name: &String| path.strip_prefix(name.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
