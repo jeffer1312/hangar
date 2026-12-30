@@ -168,7 +168,7 @@ impl DiagEvent {
     pub fn reason(self) -> &'static str {
         match self {
             Self::CodexDecode => "formato inesperado do Codex: notificação ignorada (ciclo de vida lido cru), resposta com o padrão, pedido mostrado pela linha crua",
-            Self::CodexBootstrap => "o Codex recusou abrir a conversa na subida; a sessão não fica pronta e mostra o problema",
+            Self::CodexBootstrap => "o Codex recusou abrir a conversa na subida ou não respondeu; a sessão não fica pronta e mostra o problema",
             Self::CodexConnectionClosed => "a conexão de controle com o app-server do Codex com terminal caiu; o ator reconecta ao mesmo processo",
             Self::CodexSidecarGone => "o arquivo da sessão Codex sumiu ou é de outra vida; o ator parou sem subir o processo de novo",
             Self::ClaudeSidecarAbsent => "o sidecar da sessão sumiu (fechada pelo nome); a gravação do estado não foi feita",

@@ -653,11 +653,17 @@ async fn a_private_marketplace_without_a_git_login_says_which_site_asks_for_it()
     main.write(".claude/settings.json", json!({"enabledPlugins": {"bom@loja": true}}));
     main.write(".claude/plugins/installed_plugins.json", json!({"plugins": {"bom@loja": [{"scope": "user"}]}}));
     let claude = here.path("claude");
-    let script = "#!/bin/sh\nif [ \"$2\" = marketplace ]; then echo 'Failed to clone: HTTPS authentication failed.' >&2; else echo 'Plugin not found' >&2; fi\nexit 1\n";
-    hangar_core::terminal_process::write_test_executable(&claude, script);
-    let expected = Outcome::Refused { code: "config_sync_marketplace_login".into(), detail: Some("git.example".into()) };
-    for entry in ["claude_plugins/marketplace:loja", "claude_plugins/plugin:bom@loja"] {
-        assert_eq!(tap(&here, Some(&main), entry, Some(&claude)).await, expected, "{entry}");
+    // O Git diz qual site recusou; sem isso, é o da loja.
+    for (said, site) in [
+        ("Failed to clone: HTTPS authentication failed.", "git.example"),
+        ("fatal: could not read Username for 'https://Outro.example:8443': terminal prompts disabled", "outro.example:8443"),
+    ] {
+        let script = format!("#!/bin/sh\nif [ \"$2\" = marketplace ]; then echo \"{said}\" >&2; else echo 'Plugin not found' >&2; fi\nexit 1\n");
+        hangar_core::terminal_process::write_test_executable(&claude, script);
+        let expected = Outcome::Refused { code: "config_sync_marketplace_login".into(), detail: Some(site.into()) };
+        for entry in ["claude_plugins/marketplace:loja", "claude_plugins/plugin:bom@loja"] {
+            assert_eq!(tap(&here, Some(&main), entry, Some(&claude)).await, expected, "{entry}");
+        }
     }
 }
 
@@ -694,19 +700,19 @@ async fn a_plugin_does_not_replace_the_marketplace_of_the_same_name() {
     main.write(".claude/plugins/known_marketplaces.json", shop("dona/loja"));
     main.write(".claude/settings.json", json!({"enabledPlugins": {"bom@loja": true}, "extraKnownMarketplaces": shop("dona/loja")}));
     main.write(".claude/plugins/installed_plugins.json", json!({"plugins": {"bom@loja": [{"scope": "user"}]}}));
-    // A daqui pode estar só no registro do programa, ou só nos ajustes.
-    for (registry, settings) in [(shop("outra/loja"), json!({})), (json!({}), json!({"extraKnownMarketplaces": shop("outra/loja")}))] {
+    // A daqui pode estar só no registro do programa, ou só nos ajustes: aí ela ainda não foi baixada, e é a daqui que se baixa.
+    for (registry, settings, downloaded) in [(shop("outra/loja"), json!({}), None), (json!({}), json!({"extraKnownMarketplaces": shop("outra/loja")}), Some("outra/loja\n"))] {
         let here = Machine::new();
         std::fs::create_dir_all(here.path(".claude/plugins")).unwrap();
         here.write(".claude/plugins/known_marketplaces.json", &registry);
         here.write(".claude/settings.json", &settings);
         let (claude, added) = (here.path("claude"), here.path("adicionou"));
-        let script = format!("#!/bin/sh\nif [ \"$2\" = marketplace ]; then : > '{}'; fi\n", added.display());
+        let script = format!("#!/bin/sh\nif [ \"$2\" = marketplace ]; then echo \"$4\" >> '{}'; fi\n", added.display());
         hangar_core::terminal_process::write_test_executable(&claude, script);
         tap(&here, Some(&main), "claude_plugins/plugin:bom@loja", Some(&claude)).await;
         let now = read_json(&here.path(".claude/settings.json")).unwrap();
         assert_eq!((now.get("extraKnownMarketplaces"), &now["enabledPlugins"]), (settings.get("extraKnownMarketplaces"), &json!({"bom@loja": true})));
-        assert!(!added.exists());
+        assert_eq!(std::fs::read_to_string(&added).ok().as_deref(), downloaded);
     }
 }
 

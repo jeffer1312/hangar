@@ -41,6 +41,7 @@ members = [
     "hangar-docs",
     "hangar-dream",
     "hangar-ext-channel",
+    "hangar-git-login",
     "hangar-group-store",
     "hangar-guest-accounts",
     "hangar-guest-schema",
@@ -163,6 +164,7 @@ hangar-pane-list = { path = "hangar-pane-list" }
 hangar-claude-engine = { path = "hangar-claude-engine" }
 hangar-config-bundle = { path = "hangar-config-bundle" }
 hangar-main-machine = { path = "hangar-main-machine" }
+hangar-git-login = { path = "hangar-git-login" }
 hangar-workspace = { path = "hangar-workspace" }
 tar = { version = "=0.4.46", default-features = false }
 hangar-harness-hooks = { path = "hangar-harness-hooks" }

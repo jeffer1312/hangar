@@ -20,7 +20,7 @@ import type { Shortcut, ProjectShortcuts } from './shortcuts';
 import type { UsoFiltros, UsoReport } from './uso';
 import type { ModelOffer } from './openCodeOffers';
 import { isMissingRoute, type PluginControl } from './pluginUi';
-import type { ConfigSyncItem, ConfigSyncManifest, ConfigSyncProgress, ConfigSyncReport } from './configSync';
+import type { ConfigSyncItem, ConfigSyncManifest, ConfigSyncReport } from './configSync';
 import type {
   Atualizacao,
   AtualizacaoEstado,
@@ -4123,65 +4123,9 @@ export async function resolveLoopForServer(s: Server, name: string, accept: bool
   return res.json() as Promise<{ loop: LoopState }>;
 }
 
-// Com `stream=1` o backend manda uma linha por etapa e o resultado na última. Hangar antigo
-// ignora o parâmetro e devolve JSON puro: aí só o resultado, sem as etapas.
-async function readConfigSyncStream<T>(res: Response, onProgress: (p: ConfigSyncProgress) => void,
-  onPlain: () => void): Promise<T> {
-  if (!res.ok) throw Object.assign(new Error(`${res.status}: ${await errorDetail(res)}`), { status: res.status });
-  if (!res.headers.get('content-type')?.includes('ndjson') || !res.body) {
-    onPlain();
-    return res.json() as Promise<T>;
-  }
-  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
-  // Só a linha `error` é falha certa; corte, prazo ou linha ilegível no meio deixam o
-  // resultado em aberto (o servidor segue aplicando), e a mensagem diz para conferir a máquina.
-  let rest = '';
-  let last: { type: string; result?: T; status?: number; detail?: unknown } | null = null;
-  const take = (line: string) => {
-    if (!line.trim()) return;
-    const ev = JSON.parse(line);
-    if (ev.type === 'progress') onProgress(ev as ConfigSyncProgress);
-    else last = ev;
-  };
-  try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) {
-        take(rest);
-        break;
-      }
-      rest += value;
-      const lines = rest.split('\n');
-      rest = lines.pop() ?? '';
-      for (const line of lines) {
-        take(line);
-        if (last) break;
-      }
-      if (last) break;
-    }
-  } catch (e) {
-    // Cancelamento de quem chamou não é corte de stream; os demais guardam a causa.
-    if (isAbortError(e)) throw e;
-    throw new Error(m.shared_config_stream_cut(), { cause: e });
-  } finally {
-    void reader.cancel().catch(() => {});
-  }
-  const end = last as { type: string; result?: T; status?: number; detail?: unknown } | null;
-  if (end?.type === 'done') return end.result as T;
-  if (end?.type === 'error') {
-    const detail = formataErro(end.detail) ?? String(end.detail);
-    throw Object.assign(new Error(`${end.status}: ${detail}`), { status: end.status });
-  }
-  throw new Error(m.shared_config_stream_cut());
-}
-
-// Configuração compartilhada. O manifesto soma o disco inteiro de skills da máquina, e a
-// aplicação instala plugins no destino: os prazos são de minutos, não os 8s de uma leitura.
-export async function getConfigSyncManifestForServer(s: Server, signal?: AbortSignal,
-  onProgress?: (p: ConfigSyncProgress) => void, onPlain?: () => void): Promise<ConfigSyncManifest> {
-  if (!onProgress) return apiFetchForServer(s, '/api/config-sync/manifest', { signal: comTeto(signal, 60_000) }, 60_000);
-  const res = await apiFetchRes('/api/config-sync/manifest?stream=1', { signal: comTeto(signal, 180_000) }, s);
-  return readConfigSyncStream(res, onProgress, onPlain ?? (() => {}));
+// O pacote de configuração. Com `items`, um Hangar anterior ainda lê tudo: ali o prazo é de minutos.
+export function getConfigSyncManifestForServer(s: Server, items: readonly ConfigSyncItem[], signal?: AbortSignal): Promise<ConfigSyncManifest> {
+  return apiFetchForServer(s, `/api/config-sync/manifest?items=${encodeURIComponent(items.join(','))}`, { signal: comTeto(signal, 60_000) }, 60_000);
 }
 
 export async function getConfigSyncBundleForServer(s: Server, items: readonly ConfigSyncItem[], signal?: AbortSignal,
@@ -4203,15 +4147,13 @@ export function translateConfigSyncTextsForServer(s: Server, texts: string[], la
   }, 300_000);
 }
 
-export async function applyConfigSyncForServer(s: Server, items: readonly ConfigSyncItem[], bundle: Blob, signal?: AbortSignal,
-  onProgress?: (p: ConfigSyncProgress) => void, onPlain?: () => void): Promise<ConfigSyncReport> {
-  const res = await apiFetchRes(`/api/config-sync/apply?items=${encodeURIComponent(items.join(','))}${onProgress ? '&stream=1' : ''}`, {
+export async function applyConfigSyncForServer(s: Server, items: readonly ConfigSyncItem[], bundle: Blob, signal?: AbortSignal): Promise<ConfigSyncReport> {
+  const res = await apiFetchRes(`/api/config-sync/apply?items=${encodeURIComponent(items.join(','))}`, {
     method: 'POST',
     body: bundle,
     headers: { 'Content-Type': 'application/gzip' },
     signal: comTeto(signal, 600_000),
   }, s);
-  if (onProgress) return readConfigSyncStream(res, onProgress, onPlain ?? (() => {}));
   if (!res.ok) throw Object.assign(new Error(`${res.status}: ${await errorDetail(res)}`), { status: res.status });
   return res.json() as Promise<ConfigSyncReport>;
 }

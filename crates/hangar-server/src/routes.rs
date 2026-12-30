@@ -1369,7 +1369,12 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/main-machine/differences/sync", axum::routing::post(crate::main_machine::routes::handle))
         .route("/api/main-machine/heavy/copy", axum::routing::post(crate::main_machine::routes::handle))
         .route("/api/main-machine/differences/copy", axum::routing::post(crate::main_machine::routes::handle))
+        .route("/api/main-machine/differences/send", axum::routing::post(crate::main_machine::routes::handle))
+        .route("/api/main-machine/heavy/send", axum::routing::post(crate::main_machine::routes::handle))
+        .route("/api/main-machine/git-login", get(crate::main_machine::routes::handle).post(crate::main_machine::routes::handle))
+        .route("/api/main-machine/git-login/deliver", axum::routing::post(crate::main_machine::routes::handle))
         .route("/api/main-machine/differences/ignore", axum::routing::post(crate::main_machine::routes::handle))
+        .route("/api/main-machine/differences/ask", axum::routing::post(crate::main_machine::routes::handle))
         .route("/api/main-machine/undo", axum::routing::post(crate::main_machine::routes::handle))
         .route("/api/notice-ignores", axum::routing::get(crate::notice_ignores::handle).put(crate::notice_ignores::handle))
         // Temas do app nativo (tool `theme` do MCP): só o dono, nunca repassada (o Python não tem a rota).

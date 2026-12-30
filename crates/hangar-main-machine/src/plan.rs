@@ -33,6 +33,19 @@ pub enum Kind {
     GoneMain,
 }
 
+impl Kind {
+    /// `met`: os dois lados já estiveram acertados.
+    pub fn between(met: bool, here: Option<&str>, there: Option<&str>) -> Self {
+        match (here, there) {
+            (Some(_), None) if met => Self::GoneMain,
+            (Some(_), None) => Self::OnlyHere,
+            (None, _) if met => Self::GoneHere,
+            (None, _) => Self::OnlyMain,
+            _ => Self::Changed,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Difference {
     pub entry: Entry,
@@ -134,6 +147,7 @@ pub fn follow(state: &mut State, main: &str, store: &str, trail: &[String], led_
         state.first.clear();
         state.blocked.clear();
         state.erased.clear();
+        state.failed.clear();
         state.end_batches();
         // A pessoa decidiu o lote por todas, também por quem chega depois.
         state.applied = existing(false);
@@ -352,14 +366,7 @@ impl Plan {
             if here.is_none() || !met {
                 self.spared.push(entry.to_owned());
             }
-            let kind = match (here, there) {
-                (Some(_), None) if base.is_some() => Kind::GoneMain,
-                (Some(_), None) => Kind::OnlyHere,
-                (None, _) if base.is_some() => Kind::GoneHere,
-                (None, _) => Kind::OnlyMain,
-                _ => Kind::Changed,
-            };
-            self.differ(entry, kind, here, there);
+            self.differ(entry, Kind::between(base.is_some(), here, there), here, there);
             return;
         }
         let rewound = state.rewound.contains(entry);
@@ -1252,6 +1259,20 @@ mod tests {
         c.set(SKILL, "editada");
         assert!(c.round(&mut a).releases.is_empty());
         assert_eq!(c.get(SKILL), Some("editada"));
+    }
+
+    #[test]
+    fn a_setting_asked_again_after_the_main_role_moves_does_not_go_by_itself() {
+        let mut a = Machine::main("a", &[]);
+        let mut b = Machine::with(&[(RULE, "1")]);
+        b.round(&mut a);
+        b.state.ignored.insert(RULE.into(), (Some("1".into()), None));
+        let mut c = Machine::main("c", &[]);
+        assert!(b.round(&mut c).differences.is_empty());
+        b.state.ignored.remove(RULE);
+        b.state.doubt(RULE);
+        let plan = b.round(&mut c);
+        assert_eq!((kinds(&plan), plan.send.len()), (vec![(RULE, Kind::OnlyHere)], 0));
     }
 
     #[test]

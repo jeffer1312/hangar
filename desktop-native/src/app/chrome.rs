@@ -1021,6 +1021,13 @@ pub fn confirm_alert_with(window: &mut Window, cx: &mut App, title: String, desc
     confirm_dialog(window, cx, px(360.), px(150.), Some(title), Rc::new(body), Rc::new(|| true), ok, Some(variant), |d| d, act)
 }
 
+/// O mesmo alerta, mais largo e com o texto do Cancelar de quem chama.
+pub fn confirm_alert_or(window: &mut Window, cx: &mut App, title: String, description: String, cancel: String, ok: String,
+    act: impl Fn(&mut Window, &mut App) -> bool + 'static) {
+    let body = move |_: &mut Window, _: &mut App| alert_description(description.clone()).into_any_element();
+    confirm_dialog_or(window, cx, px(440.), px(170.), Some(title), Rc::new(body), Rc::new(|| true), cancel, ok, Some(ButtonVariant::Primary), |d| d, act)
+}
+
 /// Título do alerta de confirmação.
 pub fn alert_title(title: String) -> Div { div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(title) }
 
@@ -1060,6 +1067,14 @@ pub fn confirm_dialog(window: &mut Window, cx: &mut App, width: Pixels, height: 
     body: Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>, enabled: Rc<dyn Fn() -> bool>,
     ok: String, variant: Option<ButtonVariant>, restyle: fn(gpui_kit::component::dialog::Dialog) -> gpui_kit::component::dialog::Dialog,
     act: impl Fn(&mut Window, &mut App) -> bool + 'static) {
+    confirm_dialog_or(window, cx, width, height, title, body, enabled, crate::i18n::tr("cancel"), ok, variant, restyle, act)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn confirm_dialog_or(window: &mut Window, cx: &mut App, width: Pixels, height: Pixels, title: Option<String>,
+    body: Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>, enabled: Rc<dyn Fn() -> bool>, cancel: String,
+    ok: String, variant: Option<ButtonVariant>, restyle: fn(gpui_kit::component::dialog::Dialog) -> gpui_kit::component::dialog::Dialog,
+    act: impl Fn(&mut Window, &mut App) -> bool + 'static) {
     use gpui_kit::{base::actions::{Cancel, Confirm}, component::{WindowExt, dialog::DialogFooter}};
     let act = Rc::new(act);
     let pressed = Rc::new(Cell::new(false));
@@ -1078,7 +1093,7 @@ pub fn confirm_dialog(window: &mut Window, cx: &mut App, width: Pixels, height: 
             .child(body(window, cx))
             .footer(DialogFooter::new()
                 .child(OwnFocus { id: "cancel".into(), focus: Some(cancel_focus.clone()),
-                    button: alert_cancel_button().child(anchor(&cancel_from))
+                    button: alert_cancel_button().label(cancel.clone()).child(anchor(&cancel_from))
                         .on_key_down(swap_on_arrows(cancel_focus.clone(), ok_focus.clone()))
                         .on_click(move |_, window, cx| cancel_from.dispatch_action(&Cancel, window, cx)) })
                 .child(OwnFocus { id: "ok".into(), focus: Some(ok_focus.clone()),

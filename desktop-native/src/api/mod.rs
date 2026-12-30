@@ -10,6 +10,7 @@ pub mod webhooks;
 pub mod music;
 mod local;
 pub(crate) mod main_machine;
+pub(crate) mod machine_send;
 mod recent;
 pub(crate) use local::is_loopback;
 pub use recent::RecentFailure;
@@ -1442,74 +1443,18 @@ impl Api {
         self.checked_as(r, true, "DELETE").await?.json().await.map_err(|_| Failure::transport(true))
     }
 
-    /// Manifesto da configuração compartilhada, com as etapas da leitura em `on` (`None` = Hangar sem etapas).
-    pub async fn config_sync_manifest<F, Fut>(&self, on: F) -> Result<Value, Failure>
-    where F: FnMut(Option<Value>) -> Fut, Fut: std::future::Future<Output = ()> {
-        let req = self.client.get(self.server_url(&["config-sync", "manifest"], &[("stream", "1")]));
-        self.ndjson(req, false, 60, on).await
-    }
-
-    /// Pacote da origem (gzip). `keys` é o JSON `{item: [chaves]}` das entradas marcadas.
-    pub async fn config_sync_bundle(&self, items: &str, keys: Option<&str>) -> Result<Vec<u8>, Failure> {
-        let mut query = vec![("items", items)];
-        if let Some(keys) = keys { query.push(("keys", keys)); }
-        let r = self.client.get(self.server_url(&["config-sync", "bundle"], &query)).timeout(Duration::from_secs(180)).send_by(self).await
+    /// Pacote da origem (gzip). `keys` é o JSON `{item: [chaves]}` do que vai.
+    pub(crate) async fn config_sync_bundle(&self, items: &str, keys: &str) -> Result<Vec<u8>, Failure> {
+        let r = self.client.get(self.server_url(&["config-sync", "bundle"], &[("items", items), ("keys", keys)])).timeout(Duration::from_secs(180)).send_by(self).await
             .map_err(|_| Failure::transport(false))?;
         Self::capped_bytes(self.checked(r, false).await?).await
     }
 
-    /// Aplica o pacote no destino; o envio e a aplicação são o mesmo pedido, e as etapas chegam em `on`.
-    pub async fn config_sync_apply<F, Fut>(&self, items: &str, bundle: Vec<u8>, on: F) -> Result<Value, Failure>
-    where F: FnMut(Option<Value>) -> Fut, Fut: std::future::Future<Output = ()> {
-        let req = self.client.post(self.server_url(&["config-sync", "apply"], &[("items", items), ("stream", "1")]))
-            .header(header::CONTENT_TYPE, "application/gzip").body(bundle);
-        self.ndjson(req, true, 600, on).await
-    }
-
-    /// Resposta NDJSON: `progress` vai para `on`, `done` é o resultado e `error` a falha. Hangar antigo ignora `stream=1`
-    /// e responde JSON inteiro: `on(None)` e o corpo é o resultado. `seconds` vale para a resposta e para cada silêncio.
-    async fn ndjson<F, Fut>(&self, req: reqwest::RequestBuilder, post: bool, seconds: u64, mut on: F) -> Result<Value, Failure>
-    where F: FnMut(Option<Value>) -> Fut, Fut: std::future::Future<Output = ()> {
-        use futures::StreamExt;
-        let wait = Duration::from_secs(seconds);
-        let cut = || if post { Failure { uncertain: true, ..Failure::local("shared_config_stream_cut") } } else { Failure::transport(false) };
-        let r = tokio::time::timeout(wait, req.send_by(self)).await.map_err(|_| Failure::transport(post))?.map_err(|_| Failure::transport(post))?;
-        let r = self.checked(r, post).await?;
-        let ndjson = r.headers().get(header::CONTENT_TYPE).and_then(|h| h.to_str().ok()).is_some_and(|t| t.starts_with("application/x-ndjson"));
-        if !ndjson {
-            on(None).await;
-            return tokio::time::timeout(wait, r.json()).await.ok().and_then(Result::ok).ok_or_else(cut);
-        }
-        let mut chunks = std::pin::pin!(r.bytes_stream());
-        let mut buf: Vec<u8> = Vec::new();
-        loop {
-            while let Some(end) = buf.iter().position(|b| *b == b'\n') {
-                let line: Vec<u8> = buf.drain(..=end).collect();
-                let Ok(event) = serde_json::from_slice::<Value>(&line) else { continue };
-                match event.get("type").and_then(Value::as_str) {
-                    Some("progress") => on(Some(event)).await,
-                    Some("done") => return Ok(event.get("result").cloned().unwrap_or(Value::Null)),
-                    Some("error") => {
-                        let status = event.get("status").and_then(Value::as_u64).unwrap_or(500) as u16;
-                        let detail = failure_detail(Some(json!({"detail": event.get("detail")})), status);
-                        return Err(Failure { status: Some(status), detail: detail.chars().take(500).collect(), retry_after: None, uncertain: false, code: None });
-                    }
-                    _ => {}
-                }
-            }
-            match tokio::time::timeout(wait, chunks.next()).await {
-                Ok(Some(Ok(chunk))) => buf.extend_from_slice(&chunk),
-                Ok(None) => {
-                    // Última linha sem `\n` ainda é resposta; o stream não é lido de novo depois do fim.
-                    if let Ok(event) = serde_json::from_slice::<Value>(&buf)
-                        && event.get("type").and_then(Value::as_str) == Some("done") {
-                        return Ok(event.get("result").cloned().unwrap_or(Value::Null));
-                    }
-                    return Err(Failure { uncertain: post, ..Failure::local("shared_config_stream_cut") });
-                }
-                _ => return Err(cut()),
-            }
-        }
+    /// Aplica o pacote no destino; o envio e a aplicação são o mesmo pedido.
+    pub(crate) async fn config_sync_apply(&self, items: &str, bundle: Vec<u8>) -> Result<Value, Failure> {
+        let r = self.client.post(self.server_url(&["config-sync", "apply"], &[("items", items)])).header(header::CONTENT_TYPE, "application/gzip").body(bundle)
+            .timeout(Duration::from_secs(600)).send_by(self).await.map_err(|_| Failure::transport(true))?;
+        self.checked(r, true).await?.json().await.map_err(|_| Failure::transport(true))
     }
 
     /// Paleta do papel de parede desta máquina. O backend só responde a pedidos locais: ligado a outro

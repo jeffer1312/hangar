@@ -1670,6 +1670,7 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "hangar-core",
+ "hangar-git-login",
  "hangar-harness-hooks",
  "hangar-placement",
  "hangar-registration",
@@ -1921,6 +1922,17 @@ dependencies = [
  "tokio",
  "tracing",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "hangar-git-login"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "zeroize",
 ]
 
 [[package]]
@@ -3016,6 +3028,7 @@ dependencies = [
  "hangar-docs",
  "hangar-dream",
  "hangar-ext-channel",
+ "hangar-git-login",
  "hangar-group-store",
  "hangar-guest-accounts",
  "hangar-guest-schema",

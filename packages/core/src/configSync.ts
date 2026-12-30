@@ -1,5 +1,4 @@
-// Configuração compartilhada: forma das respostas do backend (/api/config-sync), a prévia entre
-// dois manifestos e os textos. Mora no core para o app nativo usar a mesma lógica depois.
+// O pacote de configuração (/api/config-sync): forma das respostas, comparação de dois manifestos e textos.
 import * as m from './paraglide/messages';
 
 export const CONFIG_SYNC_ITEMS = [
@@ -12,10 +11,6 @@ export type ConfigSyncItem = (typeof CONFIG_SYNC_ITEMS)[number];
 export interface ConfigSyncWarning { code: string; params: Record<string, string> }
 export interface ConfigSyncManifestItem {
   ok: boolean; hashes: Record<string, string>; bytes: number; warnings: ConfigSyncWarning[];
-  /** Scripts que cada evento de hook roda; servidor antigo não manda. */
-  labels?: Record<string, string[]>;
-  /** O que cada entrada faz, lido do próprio arquivo; servidor antigo não manda. */
-  descriptions?: Record<string, string>;
 }
 export interface ConfigSyncManifest { version: number; machine: string; items: Partial<Record<ConfigSyncItem, ConfigSyncManifestItem>> }
 export interface ConfigSyncItemResult { status: 'applied' | 'same' | 'failed'; changed: string[]; warnings: ConfigSyncWarning[] }
@@ -46,59 +41,11 @@ export function diffManifests(
   return out;
 }
 
-export type ConfigSyncRowStatus = 'added' | 'changed' | 'same' | 'onlyTarget';
-export type ConfigSyncGroup = 'settings' | 'files' | 'refs' | 'entries';
-export interface ConfigSyncScript { name: string; description: string }
-export interface ConfigSyncRow {
-  key: string; name: string; group: ConfigSyncGroup; status: ConfigSyncRowStatus;
-  description: string; scripts: ConfigSyncScript[]; selectable: boolean;
-}
-
 const MARKERS: Record<string, string> = { HOME: '~', CLAUDE: '~/.claude', CODEX: '~/.codex', HANGAR: 'hangar' };
 
 /** `⟦HOME⟧/x` como a pessoa escreveria: `~/x`. */
 export function configSyncPath(marked: string): string {
   return marked.replace(/⟦([A-Z]+)⟧/g, (all, name: string) => MARKERS[name] ?? all);
-}
-
-function rowOf(item: ConfigSyncItem, key: string): Pick<ConfigSyncRow, 'name' | 'group'> {
-  if (key.startsWith('ref:')) return { name: configSyncPath(key.slice(4)), group: 'refs' };
-  if (item === 'claude_skills') return { name: key.replace(/^skills\//, ''), group: 'entries' };
-  if (item !== 'claude_hooks') return { name: key, group: 'entries' };
-  if (key === 'statusLine') return { name: key, group: 'settings' };
-  if (key.startsWith('hooks:')) return { name: key.slice(6), group: 'settings' };
-  return { name: key.replace(/^hooks\//, ''), group: 'files' };
-}
-
-const RANK: Record<ConfigSyncRowStatus, number> = { added: 0, changed: 1, same: 2, onlyTarget: 3 };
-
-/** Uma linha por entrada, juntando os destinos: basta um destino sem a entrada para ela ser
- * "novo" (e alterada em um para ser "alterado"), porque é o que o envio muda em algum lugar. */
-export function configSyncRows(
-  item: ConfigSyncItem,
-  diffs: readonly ConfigSyncDiff[],
-  meta: Pick<ConfigSyncManifestItem, 'labels' | 'descriptions'> = {},
-): ConfigSyncRow[] {
-  const descriptions = meta.descriptions ?? {};
-  // Script de um evento: a descrição é a do arquivo com o mesmo nome (pasta hooks/ ou ref).
-  const scriptText = (name: string) =>
-    Object.entries(descriptions).find(([k]) => k.endsWith(`/${name}`))?.[1] ?? '';
-  const status = new Map<string, ConfigSyncRowStatus>();
-  const mark = (key: string, s: ConfigSyncRowStatus) => {
-    const now = status.get(key);
-    if (now === undefined || RANK[s] < RANK[now]) status.set(key, s);
-  };
-  for (const d of diffs) {
-    d.added.forEach((k) => mark(k, 'added'));
-    d.changed.forEach((k) => mark(k, 'changed'));
-    d.same.forEach((k) => mark(k, 'same'));
-  }
-  for (const d of diffs) d.onlyTarget.forEach((k) => { if (!status.has(k)) status.set(k, 'onlyTarget'); });
-  return [...status].map(([key, s]) => {
-    const { name, group } = rowOf(item, key);
-    const scripts = (meta.labels?.[key] ?? []).map((n) => ({ name: n, description: scriptText(n) }));
-    return { key, name, group, status: s, description: descriptions[key] ?? '', scripts, selectable: s !== 'onlyTarget' };
-  }).sort((a, b) => RANK[a.status] - RANK[b.status] || a.name.localeCompare(b.name));
 }
 
 const ITEM_LABEL: Record<ConfigSyncItem, () => string> = {
@@ -132,6 +79,7 @@ const WARNING: Record<string, (p: P) => string> = {
   config_sync_item_failed: (p) => m.config_sync_item_failed({ error: p.error ?? '' }),
   config_sync_marketplace_unknown: (p) => m.config_sync_marketplace_unknown({ marketplace: p.marketplace ?? '' }),
   config_sync_marketplace_failed: (p) => m.config_sync_marketplace_failed({ marketplace: p.marketplace ?? '', detail: p.detail ?? '' }),
+  config_sync_marketplace_key: (p) => m.config_sync_marketplace_key({ marketplace: p.marketplace ?? '', site: p.site ?? '' }),
   config_sync_marketplace_login: (p) => m.config_sync_marketplace_login({ marketplace: p.marketplace ?? '', site: p.site ?? '' }),
   config_sync_plugin_failed: (p) => m.config_sync_plugin_failed({ plugin: p.plugin ?? '', detail: p.detail ?? '' }),
   config_sync_missing_program: (p) => m.config_sync_missing_program({ program: p.program ?? '', where: p.where ?? '' }),
@@ -149,63 +97,6 @@ const WARNING: Record<string, (p: P) => string> = {
   config_sync_account_not_hangar: (p) => m.config_sync_account_not_hangar({ account: p.account ?? '' }),
   config_sync_account_failed: (p) => m.config_sync_account_failed({ account: p.account ?? '', error: p.error ?? '' }),
 };
-
-/** Linha `progress` do NDJSON do manifesto e da aplicação. `index`/`total` só vêm na troca de item. */
-export interface ConfigSyncProgress {
-  phase: 'read' | 'apply' | 'install' | 'after';
-  item: ConfigSyncItem | null;
-  entry: string | null;
-  index?: number;
-  total?: number;
-}
-
-export type ConfigSyncStage = 'waiting' | 'connecting' | 'read' | 'read_done' | 'packing' | 'packed'
-  | 'uploading' | 'apply' | 'install' | 'after' | 'applied' | 'partial' | 'failed';
-
-/** Onde uma máquina está. `detailed` falso = Hangar antigo, que só devolve o resultado no fim. */
-export interface ConfigSyncMachineStep {
-  stage: ConfigSyncStage;
-  item?: ConfigSyncItem | null;
-  entry?: string | null;
-  index?: number;
-  total?: number;
-  detailed?: boolean;
-  error?: string;
-  /** Itens com falha num relatório que terminou (`partial`). */
-  failed?: number;
-}
-
-/** Etapa final de um destino pelo relatório: `done` com item falho não é "aplicado". */
-export function configSyncReportStep(r: ConfigSyncReport): ConfigSyncMachineStep {
-  const failed = Object.values(r.items).filter((i) => i?.status === 'failed').length;
-  return failed ? { stage: 'partial', failed } : { stage: 'applied' };
-}
-
-const AFTER: Record<string, () => string> = {
-  skill_bridge: m.shared_config_step_after_skill_bridge,
-  hangar_hooks: m.shared_config_step_after_hangar_hooks,
-  codex_integration: m.shared_config_step_after_codex_integration,
-};
-
-export function configSyncStepText(s: ConfigSyncMachineStep): string {
-  const item = s.item ? configSyncItemLabel(s.item) : '';
-  switch (s.stage) {
-    case 'waiting': return m.shared_config_step_waiting();
-    case 'connecting': return m.shared_config_step_connecting();
-    case 'read': return m.shared_config_step_read({ item });
-    case 'read_done': return m.shared_config_step_read_done();
-    case 'packing': return m.shared_config_step_packing();
-    case 'packed': return m.shared_config_step_packed();
-    case 'uploading': return m.shared_config_step_uploading();
-    case 'apply': return m.shared_config_step_apply({ item });
-    case 'install': return m.shared_config_step_install({ entry: s.entry ?? '' });
-    case 'after': return Object.prototype.hasOwnProperty.call(AFTER, s.entry ?? '')
-      ? AFTER[s.entry!]() : m.shared_config_step_after_other({ step: s.entry ?? '' });
-    case 'applied': return m.shared_config_step_applied();
-    case 'partial': return m.shared_config_step_partial({ count: s.failed ?? 0 });
-    case 'failed': return m.shared_config_step_failed();
-  }
-}
 
 export function configSyncWarningText(w: ConfigSyncWarning): string {
   return Object.prototype.hasOwnProperty.call(WARNING, w.code) ? WARNING[w.code](w.params ?? {}) : w.code;
