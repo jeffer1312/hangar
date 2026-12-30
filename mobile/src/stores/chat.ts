@@ -1079,7 +1079,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
           return;
         }
         if (resumed && replaying && own && !idIndex.has(ev.id) && ++replayed > REPLAY_CAP) {
-          if (base !== undefined) registrarDiag({ evento: 'chat.replay_dropped', nivel: 'aviso', tela: 'chat', codigo: 'replay_too_long' }, base);
+          if (base !== undefined) registrarDiag({ evento: 'chat.replay_dropped', nivel: 'aviso', tela: 'chat', detalhe: 'replay_too_long' }, base);
           source.close();
           es = null;
           lastEventId = historyCursor = etag = null;
