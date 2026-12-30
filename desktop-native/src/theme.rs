@@ -1059,7 +1059,7 @@ fn build_conversation_markdown(kit: &Theme, radius: Pixels) -> gpui_kit::base::T
         .with_list_style(StyleRefinement::default().w(px(26.)).pr(px(6.)).text_color(accent_text()))
         .with_code_language_band(Some(crate::i18n::tr_web("comum_codigo", &Default::default()).unwrap_or_default().into()));
     // Antes dos temas o código na linha herdava o tamanho do parágrafo.
-    if before { style } else { style.with_inline_code_style(StyleRefinement::default().text_size(px(13. * appearance::get().text_size as f32 / 100.))) }
+    if before { style } else { style.with_inline_code_style(StyleRefinement::default().text_size(px(12.2 * appearance::get().text_size as f32 / 100.))) }
 }
 
 /// Tamanho base do leitor de documentos (o 100% do A−/A+), o do preview de Markdown do VS Code.

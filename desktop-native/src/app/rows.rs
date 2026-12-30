@@ -736,8 +736,10 @@ fn lettered_prompt(layout: &hangar_api::lettered::Presentation, style: gpui_kit:
     mut text: impl FnMut(std::ops::Range<usize>) -> gpui_kit::base::TextView) -> Div {
     let appearance = appearance::get();
     let scale = appearance.text_size as f32 / 100.;
-    let line = appearance.line_height as f32 / 100.;
-    let prompt = text(layout.prompt.clone()).font_weight(FontWeight::SEMIBOLD).text_size(px(20. * scale)).line_height(relative(1.4 * line))
+    // As alternativas são texto da resposta, no tamanho e na entrelinha dela; o enunciado é o título, um pouco maior.
+    let (size, line) = scaled_metrics(false);
+    let prompt = text(layout.prompt.clone()).font_weight(FontWeight::SEMIBOLD).text_size(px(1.21 * size))
+        .line_height(relative(1.4 * appearance.line_height as f32 / 100.))
         .style(style.clone().with_list_marker_width(Some(px(26. * scale)))
             .with_list_style(StyleRefinement::default().text_color(theme::text()).font_weight(FontWeight::MEDIUM).pr(px(7. * scale))));
     let options = layout.options.iter().map(|option| {
@@ -753,12 +755,12 @@ fn lettered_prompt(layout: &hangar_api::lettered::Presentation, style: gpui_kit:
         });
         let explanation = (!option.explanation.is_empty()).then(|| {
             div().relative().pl(px(9. * scale)).min_w_0().max_w_full()
-                .child(div().absolute().left_0().top(px((11. * line - 1.5) * scale)).size(px(3. * scale)).rounded_full().bg(theme::faint()))
+                .child(div().absolute().left_0().top(px(size * line / 2. - 1.5 * scale)).size(px(3. * scale)).rounded_full().bg(theme::faint()))
                 .child(text(option.explanation.clone()).style(style.clone().with_foreground(theme::muted())))
         });
         div().flex().items_start().gap(px(12. * scale)).child(letter)
             .child(div().flex_1().min_w_0().flex().flex_wrap().items_center().gap_x(px(7. * scale))
-                .text_size(px(15. * scale)).line_height(relative(22. / 15. * line))
+                .text_size(px(size)).line_height(relative(line))
                 .child(title).children(tag).children(explanation))
     });
     div().flex().flex_col().gap(px(14. * scale)).child(prompt)
