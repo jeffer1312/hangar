@@ -11,7 +11,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use serde_json::Value;
 
-use super::style::{BadgeIcon, BadgeSpec, Tone, non_empty_str, parse_badge, render_badge, render_badge_icon, render_badge_wrapping, tone_colors};
+use super::style::{BadgeIcon, BadgeSpec, Tone, non_empty_str, parse_badge, render_badge, render_badge_icon, tone_colors};
 use crate::theme;
 
 /// Linha clicável de um cartão na aba `Contexto`.
@@ -22,11 +22,6 @@ pub struct ContextCardItem {
     pub detail: Option<String>,
     pub detail_mono: bool,
     pub pane_id: Option<String>,
-}
-
-impl ContextCardItem {
-    /// Algo rodando agora (build, revisão, pipeline): o selo traz o spinner.
-    fn running(&self) -> bool { self.badge.as_ref().is_some_and(|badge| badge.icon == BadgeIcon::Spinner) }
 }
 
 /// Como os itens do cartão aparecem: uma linha cada (`rows`, o padrão) ou uma fileira de chips de mesma largura.
@@ -201,7 +196,6 @@ pub fn render_card(
         .id(SharedString::from(id_prefix.to_owned()))
         .w_full()
         .min_w_0()
-        .when(!theme::classic(), |el| el.rounded(px(8.)).border_1().border_color(theme::border()).bg(theme::surface()))
         .overflow_hidden()
         .flex()
         .flex_col()
@@ -219,14 +213,12 @@ fn render_header(
     let expandable = !spec.expand_panes.is_empty();
     let header_pane = if expandable { None } else { spec.header_pane() };
     let header_clickable = expandable || header_pane.is_some();
-    let mono_title = spec.mono_title || spec.layout == CardLayout::Chips;
-    let classic = theme::classic();
-    let key = classic && (spec.subtitle.is_some() || mono_title);
+    let key = spec.subtitle.is_some() || spec.mono_title || spec.layout == CardLayout::Chips;
     div()
         .id(SharedString::from(format!("{id_prefix}-hd")))
         .w_full()
         .min_w_0()
-        .map(|el| if classic { el.py(px(4.)).rounded(px(6.)) } else { el.px(px(10.)).py(px(8.)) })
+        .py(px(4.)).rounded(px(6.))
         .flex()
         .items_start()
         .justify_between()
@@ -255,11 +247,9 @@ fn render_header(
                             div()
                                 .min_w_0()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .map(|el| if classic {
-                                    el.whitespace_normal().text_size(px(if key { 13. } else { 20. })).line_height(px(if key { 20. } else { 26. }))
-                                        .text_color(if key { theme::accent_text() } else { theme::text() })
-                                } else { el.truncate().text_size(px(12.5)).text_color(theme::text()) })
-                                .when(spec.mono_title || (mono_title && !classic), |d| d.font_family(theme::CODE_MONO))
+                                .whitespace_normal().text_size(px(if key { 13. } else { 20. })).line_height(px(if key { 20. } else { 26. }))
+                                .text_color(if key { theme::accent_text() } else { theme::text() })
+                                .when(spec.mono_title, |d| d.font_family(theme::CODE_MONO))
                                 .child(spec.title.clone()),
                         )
                         .when_some(spec.badge.as_ref(), |el, badge| {
@@ -267,10 +257,8 @@ fn render_header(
                         }),
                 )
                 .when_some(spec.subtitle.as_ref(), |el, sub| {
-                    el.child(div().min_w_0().map(|el| if classic {
-                        el.mt(px(3.)).text_size(px(20.)).line_height(px(26.)).font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme::text()).whitespace_normal()
-                    } else { el.truncate().text_xs().text_color(theme::muted()) }).child(sub.clone()))
+                    el.child(div().min_w_0().mt(px(3.)).text_size(px(20.)).line_height(px(26.)).font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme::text()).whitespace_normal().child(sub.clone()))
                 }),
         )
         .when(header_clickable, |el| {
@@ -278,7 +266,7 @@ fn render_header(
                 div()
                     .flex_shrink_0()
                     .pt(px(2.))
-                    .child(Icon::new(IconName::Maximize).size(px(if classic { 16. } else { 12. })).text_color(theme::faint())),
+                    .child(Icon::new(IconName::Maximize).size(px(16.)).text_color(theme::faint())),
             )
         })
         .into_any_element()
@@ -297,7 +285,6 @@ fn render_item(
         .id(SharedString::from(format!("{id_prefix}-item-{idx}")))
         .w_full()
         .min_w_0()
-        .when(!theme::classic(), |el| el.px(px(10.)))
         .py(px(6.))
         .border_t_1()
         .border_color(theme::border())
@@ -336,19 +323,16 @@ fn render_item(
         .into_any_element()
 }
 
-/// Fileira de chips de mesma largura: rótulo pequeno em maiúsculas (com o `detail` em mono ao lado) e o selo embaixo,
-/// que quebra em mais linhas em vez de cortar.
+/// Rótulo e detalhe podem quebrar para caber no painel estreito.
 fn render_chips(
     spec: &ContextCardSpec,
     id_prefix: &str,
     on_open: Rc<dyn Fn(Option<String>, &mut Window, &mut App)>,
 ) -> AnyElement {
     let expandable = !spec.expand_panes.is_empty();
-    let classic = theme::classic();
     let chips = spec.items.iter().enumerate().map(|(idx, item)| {
         let target = item.pane_id.clone().or_else(|| spec.open_pane_id.clone());
         let clickable = expandable || target.is_some();
-        let running = item.running();
         let on_open = on_open.clone();
         let chip = div()
             .id(SharedString::from(format!("{id_prefix}-chip-{idx}")))
@@ -362,50 +346,13 @@ fn render_chips(
                     .hover(|d| d.bg(theme::hover()).border_color(theme::accent()))
                     .on_click(move |_, window, cx| on_open(target.clone(), window, cx))
             });
-        if classic {
-            let label = div().w_full().min_w_0().flex().flex_wrap().items_baseline().gap_x(px(5.))
-                .text_size(px(12.)).line_height(px(16.)).text_color(theme::faint())
-                .child(div().min_w_0().whitespace_normal().child(item.label.clone()))
-                .when_some(item.detail.as_ref(), |el, text| el.child(div().min_w_0().whitespace_normal()
-                    .when(item.detail_mono, |d| d.font_family(theme::CODE_MONO)).child(text.clone())));
-            return chip.flex_basis(px(128.)).gap(px(4.)).child(label)
-                .when_some(item.badge.as_ref(), |el, badge| el.child(classic_badge(format!("{id_prefix}-chip-{idx}-badge"), badge)))
-                .into_any_element();
-        }
-        chip.flex_basis(px(0.)).px(px(4.)).py(px(6.)).gap(px(5.)).border_1()
-            .border_color(if running { theme::accent().alpha(0.6) } else { theme::border() })
-            .bg(theme::inset())
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_x(px(4.))
-                    .text_size(px(10.))
-                    .line_height(px(13.))
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme::muted())
-                            .child(item.label.to_uppercase()),
-                    )
-                    .when_some(item.detail.as_ref(), |el, detail| {
-                        el.child(
-                            div()
-                                .flex_shrink_0()
-                                .font_family(theme::CODE_MONO)
-                                .text_color(theme::faint())
-                                .child(detail.clone()),
-                        )
-                    }),
-            )
-            .when_some(item.badge.as_ref(), |el, badge| {
-                el.child(render_badge_wrapping(format!("{id_prefix}-chip-{idx}-badge"), badge))
-            })
-            .into_any_element()
+        let label = div().w_full().min_w_0().flex().flex_wrap().items_baseline().gap_x(px(5.))
+            .text_size(px(12.)).line_height(px(16.)).text_color(theme::faint())
+            .child(div().min_w_0().whitespace_normal().child(item.label.clone()))
+            .when_some(item.detail.as_ref(), |el, text| el.child(div().min_w_0().whitespace_normal()
+                .when(item.detail_mono, |d| d.font_family(theme::CODE_MONO)).child(text.clone())));
+        chip.flex_basis(px(128.)).gap(px(4.)).child(label)
+            .when_some(item.badge.as_ref(), |el, badge| el.child(chip_badge(format!("{id_prefix}-chip-{idx}-badge"), badge)))
     });
     div()
         .w_full()
@@ -413,14 +360,12 @@ fn render_chips(
         .flex()
         .flex_row()
         .items_stretch()
-        .map(|el| if classic { el.mt(px(13.)).flex_wrap().gap(px(14.)) } else { el.px(px(8.)).pb(px(8.)).gap(px(4.)) })
+        .mt(px(13.)).flex_wrap().gap(px(14.))
         .children(chips)
-        // Cartão com menos itens guarda as vagas que faltam: um chip só fica do tamanho de um entre três, não a linha toda.
-        .when(!classic, |el| el.children((spec.items.len()..CHIP_SLOTS).map(|_| div().flex_1().flex_basis(px(0.)).min_w_0())))
         .into_any_element()
 }
 
-fn classic_badge(id: String, badge: &BadgeSpec) -> AnyElement {
+fn chip_badge(id: String, badge: &BadgeSpec) -> AnyElement {
     let fg = tone_colors(badge.tone).2;
     let icon = match stage_progress(badge) {
         Some((current, total)) => Some(div().flex().items_center().flex_shrink_0().gap(px(3.))
@@ -455,20 +400,16 @@ fn stage_progress(badge: &BadgeSpec) -> Option<(u8, u8)> {
     (stage && words.next().is_none() && (1..=total).contains(&current) && total <= 6).then_some((current, total))
 }
 
-/// Vagas mínimas da fileira de chips.
-const CHIP_SLOTS: usize = 3;
-
 fn render_footer(footer: &str) -> AnyElement {
     div()
         .w_full()
         .min_w_0()
-        .when(!theme::classic(), |el| el.px(px(10.)))
         .py(px(6.))
         .border_t_1()
         .border_color(theme::border())
         .text_size(px(11.))
         .text_color(theme::faint())
-        .map(|el| if theme::classic() { el.whitespace_normal() } else { el.truncate() })
+        .whitespace_normal()
         .child(footer.to_owned())
         .into_any_element()
 }
@@ -535,13 +476,16 @@ mod tests {
     }
 
     #[test]
-    fn a_chip_is_running_only_with_the_spinner_badge() {
-        let card = |icon: Value| extract(&json!({"context_cards": [{"plugin": "demo", "card": {"title": "PM", "layout": "chips",
-            "items": [{"label": "Jenkins", "detail": "#240", "badge": {"text": "Testes 2/4", "tone": "info", "icon": icon}}]}}]}));
-        assert!(card(json!("spinner")).remove(0).items[0].running());
-        assert!(card(json!("loading")).remove(0).items[0].running(), "o sinônimo do contrato também");
-        assert!(!card(json!("check")).remove(0).items[0].running());
-        assert!(!card(Value::Null).remove(0).items[0].running());
+    fn chips_keep_the_plugin_status_icon() {
+        let icon = |icon: Value| {
+            let cards = extract(&json!({"context_cards": [{"plugin": "demo", "card": {"title": "PM", "layout": "chips",
+                "items": [{"label": "Jenkins", "detail": "#240", "badge": {"text": "Testes 2/4", "tone": "info", "icon": icon}}]}}]}));
+            cards[0].items[0].badge.as_ref().unwrap().icon
+        };
+        assert_eq!(icon(json!("spinner")), BadgeIcon::Spinner);
+        assert_eq!(icon(json!("loading")), BadgeIcon::Spinner);
+        assert_eq!(icon(json!("check")), BadgeIcon::Check);
+        assert_eq!(icon(Value::Null), BadgeIcon::None);
     }
 
     #[test]

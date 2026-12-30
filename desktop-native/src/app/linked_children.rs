@@ -91,7 +91,7 @@ impl Hangar {
         // Com rolagem, quem pede resposta e quem trabalha vem primeiro; o nome desempata.
         if others.len() > LIST_ROWS { others.sort_by_key(|&i| rank(tone(members[i].1.shown_state()))); }
         let expanded = self.linked_children_open.contains(&current);
-        let flat = theme::classic() && !expanded;
+        let flat = !expanded;
         let total = (members.len() + away.len()).to_string();
         let title = tr_shared("native_group_panel_title", &[("count", &total)]);
         let working = others.iter().filter(|&&i| sidebar::working(members[i].1)).count();

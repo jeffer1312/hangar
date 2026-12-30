@@ -18,6 +18,14 @@ vi.mock('../../stores/servers', () => {
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const mocks = vi.hoisted(() => ({ back: vi.fn(), replace: vi.fn(), dismissTo: vi.fn(), params: { server: 'srv', name: 'sess' } }));
+const appearance = vi.hoisted(() => ({ palette: 'classic' }));
+vi.mock('react-native-unistyles', async original => {
+  const actual = await original<typeof import('react-native-unistyles')>();
+  return { ...actual, useUnistyles: () => {
+    const context = actual.useUnistyles();
+    return { ...context, theme: { ...context.theme, palette: appearance.palette } };
+  } };
+});
 const focusNavigation = vi.hoisted(() => ({
   listener: null as ((event: { data: { closing: boolean } }) => void) | null,
   escape: undefined as ViewProps['onAccessibilityEscape'],
@@ -78,6 +86,7 @@ const payload: AskQuestionPayload = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  appearance.palette = 'classic';
   focusNavigation.escape = undefined;
   useDeliveryMode.setState({ mode: 'queued' });
   mocks.params = { server: 'srv', name: 'sess' };
@@ -200,7 +209,7 @@ test('gesto de voltar do VoiceOver fecha a folha sem descartar a pergunta assín
   expect(fetch).not.toHaveBeenCalled();
 });
 
-test('Clássico mantém as escolhas ao voltar e só envia a recomendação marcada, na ordem dos toques', async () => {
+test('trocar a paleta mantém o cabeçalho e as escolhas e só envia na ordem dos toques após revisar', async () => {
   const recommended = 'primeira (Recomendado)';
   const item = { ...payload.questions[0], multiSelect: true, options: [
     { label: recommended, description: 'detalhe', preview: 'prévia' },
@@ -219,6 +228,14 @@ test('Clássico mantém as escolhas ao voltar e só envia a recomendação marca
   expect(boxes()[0].textContent).toContain('prévia');
   await act(async () => boxes()[2].click());
   await act(async () => boxes()[0].click());
+  expect(checked()).toEqual(['true', 'false', 'true']);
+  const heading = container.querySelector('[role="header"]');
+  appearance.palette = 'neutral';
+  await act(async () => root.render(React.createElement(AskSheet)));
+  expect(container.querySelector('[role="header"]')).toBe(heading);
+  expect(container.textContent?.split(m.board_precisa_de_voce())).toHaveLength(2);
+  expect(container.textContent).toContain(m.estado_aguardando());
+  expect(boxes()[0].textContent).not.toContain('(Recomendado)');
   expect(checked()).toEqual(['true', 'false', 'true']);
   await click(m.askq_proximo());
   expect(container.textContent).toContain(item.header);

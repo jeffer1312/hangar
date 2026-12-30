@@ -96,10 +96,9 @@ impl Hangar {
         let agents = self.drawer_agents();
         let working_live = self.chat.state.state == "working";
         let column = self.chat_column(window);
-        let band_layout = appearance::conversation_beta() || theme::classic();
         let width = if self.in_tab_preview { 0. } else { self.panes.band_width.get() };
         let mut group = self.render_linked_children(window, cx);
-        let can_inline = theme::classic() && group.is_some() && collapsed && task_lists.is_empty() && agents.is_empty()
+        let can_inline = group.is_some() && collapsed && task_lists.is_empty() && agents.is_empty()
             && self.selected_target().is_some_and(|key| !self.linked_children_open.contains(&key));
         let band = (readable && !crate::plugin_ui::is_empty(&self.plugin_band)).then(|| crate::plugin_ui::band_content(
             &self.plugin_band, &self.plugin_view(cx), promote_tasks, width, can_inline.then_some(&*window),
@@ -107,7 +106,7 @@ impl Hangar {
         let share = share_group_row(column.inner, band.as_ref().and_then(|band| band.action_width));
         let mut out = Vec::with_capacity(3);
         if !share && let Some(element) = group.take() {
-            let row = if band_layout { column.band(element).flex_shrink_0().pt(px(7.)).pb(px(3.)) } else { in_column(element) };
+            let row = column.band(element).flex_shrink_0().pt(px(7.)).pb(px(3.));
             out.push(row.into_any_element());
         }
         if !should_show_bar(!task_lists.is_empty(), !agents.is_empty(), band.is_some()) { return out; }
@@ -142,7 +141,7 @@ impl Hangar {
             cx,
         );
 
-        let frame = |el| if band_layout { column.band(el).flex_shrink(1.) } else { in_column_with(el, true) };
+        let frame = |el| column.band(el).flex_shrink(1.);
         if let Some(drawer) = drawer {
             out.push(frame(drawer).into_any_element());
         }

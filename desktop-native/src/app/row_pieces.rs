@@ -48,7 +48,7 @@ pub(super) struct Line { pub(super) slot: Slot, pub(super) elements: Vec<AnyElem
 
 /// A faixa de máquina e Git já quebra quando falta largura. Na compacta só o título fica visível.
 pub(super) fn list_layout(layout: &ViewLayout, view: row_layout::View, compact: bool) -> Option<ViewLayout> {
-    if !theme::classic() || compact || !wraps_details(layout, Slot::Line3) { return None; }
+    if compact || !wraps_details(layout, Slot::Line3) { return None; }
     layout.signals_below_name(view)
 }
 
@@ -419,53 +419,50 @@ mod tests {
     use core::prelude::v1::test;
 
     #[test]
-    fn classic_lists_make_room_for_a_long_name_without_losing_the_other_fields() {
+    fn lists_make_room_for_a_long_name_without_losing_the_other_fields_in_every_theme() {
         use crate::appearance::{Appearance, with_test_appearance};
         use row_layout::{RowLayout, View};
         use ItemKind::*;
         for (view, width) in [(View::Sidebar, 280.), (View::Conversations, 420.)] {
-            with_test_appearance(Appearance { sidebar_width: Some(width), ..Default::default() }, || {
-                let rows = RowLayout::default_for(false);
-                let layout = rows.view(view);
-                let mut parts = Parts::default();
-                parts.put(Name, Some(name_box("revisar-devolucoes-da-loja-principal")));
-                for kind in [Account, Time, Group, Review, Machine, Branch, Summary] { parts.put(kind, Some(Empty)); }
-                let shown = list_layout(layout, view, false).expect("faixa de detalhes flexível");
-                assert_eq!(layout.shown_in(Review), Some(Slot::Line1));
-                assert_eq!(shown.shown_in(Name), Some(Slot::Line1));
-                assert_eq!(shown.shown_in(Time), Some(Slot::Line1));
-                assert_eq!(shown.shown_in(Summary), Some(Slot::Line2));
-                assert_eq!(shown.shown_in(Review), Some(Slot::Line3));
-                assert_eq!(shown.shown_in(Group), (view == View::Sidebar).then_some(Slot::Line3));
-                assert_eq!(shown.shown_in(Account), layout.shown_in(Account));
-                let lines = assemble(&shown, parts, None);
-                assert_eq!(lines[2].elements.len(), if view == View::Sidebar { 4 } else { 3 });
-            });
+            for theme in hangar_themes::builtin::all() {
+                let look = crate::themes::applied(theme, Appearance { sidebar_width: Some(width), ..Default::default() });
+                with_test_appearance(look, || {
+                    let rows = RowLayout::default_for(false);
+                    let layout = rows.view(view);
+                    let mut parts = Parts::default();
+                    parts.put(Name, Some(name_box("revisar-devolucoes-da-loja-principal")));
+                    for kind in [Account, Time, Group, Review, Machine, Branch, Summary] { parts.put(kind, Some(Empty)); }
+                    let shown = list_layout(layout, view, false).expect("faixa de detalhes flexível");
+                    assert_eq!(layout.shown_in(Review), Some(Slot::Line1));
+                    assert_eq!(shown.shown_in(Name), Some(Slot::Line1));
+                    assert_eq!(shown.shown_in(Time), Some(Slot::Line1));
+                    assert_eq!(shown.shown_in(Summary), Some(Slot::Line2));
+                    assert_eq!(shown.shown_in(Review), Some(Slot::Line3));
+                    assert_eq!(shown.shown_in(Group), (view == View::Sidebar).then_some(Slot::Line3));
+                    assert_eq!(shown.shown_in(Account), layout.shown_in(Account));
+                    let lines = assemble(&shown, parts, None);
+                    assert_eq!(lines[2].elements.len(), if view == View::Sidebar { 4 } else { 3 });
+                });
+            }
         }
     }
 
     #[test]
-    fn classic_lists_leave_compact_fixed_custom_and_empty_rows_alone() {
-        use crate::appearance::{Appearance, Palette, with_test_appearance};
+    fn lists_leave_compact_fixed_custom_and_empty_rows_alone() {
         use row_layout::{Height, RowLayout, View};
         let mut layout = RowLayout::default_for(false).sidebar;
-        with_test_appearance(Appearance::default(), || {
-            let mut parts = Parts::default();
-            parts.put(ItemKind::Name, Some(Empty));
-            let shown = list_layout(&layout, View::Sidebar, false).unwrap();
-            assert_eq!(assemble(&shown, parts, None).len(), 1, "sem sinais não há faixa extra");
-            assert!(list_layout(&layout, View::Sidebar, true).is_none());
-            assert!(list_layout(&layout, View::Tabs, false).is_none());
-            layout.height = Height::Same;
-            assert!(list_layout(&layout, View::Sidebar, false).is_none());
-            layout.height = Height::Fit;
-            let from = layout.find(ItemKind::Review).unwrap();
-            layout.move_item(from, (Slot::Line1, 0)).unwrap();
-            assert!(list_layout(&layout, View::Sidebar, false).is_none());
-        });
-        with_test_appearance(Appearance { palette: Palette::Neutral, ..Default::default() }, || {
-            assert!(list_layout(&RowLayout::default_for(false).sidebar, View::Sidebar, false).is_none());
-        });
+        let mut parts = Parts::default();
+        parts.put(ItemKind::Name, Some(Empty));
+        let shown = list_layout(&layout, View::Sidebar, false).unwrap();
+        assert_eq!(assemble(&shown, parts, None).len(), 1, "sem sinais não há faixa extra");
+        assert!(list_layout(&layout, View::Sidebar, true).is_none());
+        assert!(list_layout(&layout, View::Tabs, false).is_none());
+        layout.height = Height::Same;
+        assert!(list_layout(&layout, View::Sidebar, false).is_none());
+        layout.height = Height::Fit;
+        let from = layout.find(ItemKind::Review).unwrap();
+        layout.move_item(from, (Slot::Line1, 0)).unwrap();
+        assert!(list_layout(&layout, View::Sidebar, false).is_none());
     }
 
     #[test]

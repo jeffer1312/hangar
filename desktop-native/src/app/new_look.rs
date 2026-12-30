@@ -37,10 +37,8 @@ impl Hangar {
         let scale = appearance::get().text_size as f32 / 100.;
         let (size, line) = current_metrics(false);
         let (current, new) = (17. * scale, size * scale);
-        let label = |key: &str, size: f32| tr(key).replace("{px}", &format!("{}", size.round() as u32));
-        let current_label = label("new_look_current", current);
-        let new_label = if theme::classic() { tr("new_look_new").replace("{px}", &format!("{new:.1}").replace('.', &tr("decimal"))) }
-            else { label("new_look_new", new) };
+        let current_label = tr("new_look_current").replace("{px}", &format!("{current:.0}"));
+        let new_label = tr("new_look_new").replace("{px}", &format!("{new:.1}").replace('.', &tr("decimal")));
         let entity = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, _, _| {
             let (keep, try_new) = (entity.clone(), entity.clone());

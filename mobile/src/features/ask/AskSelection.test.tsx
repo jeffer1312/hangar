@@ -53,7 +53,8 @@ describe('perguntas: selecionar sem responder', () => {
         expect(native.texts.find((props) => props.children === text)?.selectable).toBe(true);
       }
       const write = [...el.querySelectorAll('button')].find((b) => b.textContent === semEmoji(m.askq_digitar_resposta()));
-      expect(write).toBeDefined();
+      expect(write?.parentElement?.style.flexDirection).toBe('row');
+      expect(write?.parentElement?.textContent).toContain(semEmoji(m.askq_conversar_sobre()));
       await act(async () => write!.click());
       const input = el.querySelector('input')!;
       await act(async () => { input.value = 'rascunho'; input.dispatchEvent(new Event('input', { bubbles: true })); });
@@ -69,7 +70,7 @@ describe('perguntas: selecionar sem responder', () => {
       expect(el.textContent).not.toContain(m.askq_revisar());
       await act(async () => { option.onTouchStart?.(event(10)); option.onPressIn?.(event(10)); option.onPress?.(event(10)); });
       expect(el.textContent).toContain(m.askq_revisar());
-      expect(el.textContent?.includes('enunciado')).toBe(palette === 'classic');
+      expect(el.textContent).toContain('enunciado');
       expect(el.textContent).toContain('header');
       expect(el.textContent).toContain('copy-option');
       await act(async () => [...el.querySelectorAll('button')].find(b => b.textContent === m.comum_voltar())!.click());

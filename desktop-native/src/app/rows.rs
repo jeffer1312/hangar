@@ -638,14 +638,14 @@ impl Hangar {
         Some(div().flex().flex_col().gap(px(4.)).children(lines).children(send).into_any_element())
     }
 
-    /// O histórico pode ter o mesmo desenho, mas só a resposta atual recebe controles.
+    /// Só a resposta atual recebe controles.
     pub(super) fn render_lettered_inline(&mut self, id: &str, markdown: &str, can_reply: bool, cx: &mut Context<Self>) -> Option<Vec<AnyElement>> {
         let mut local = crate::lettered_questions::InlineCache::default();
         let cache = match self.prepared.get_mut(id) {
             Some(Prepared::Message { letters, .. }) => letters,
             _ => &mut local,
         };
-        let (groups, changed) = cache.groups(markdown, theme::classic(), can_reply);
+        let (groups, changed) = cache.groups(markdown, can_reply);
         let groups = groups?;
         let picks = picks_for(&self.lettered_picks, self.selected_key(), id);
         let mut numbers = Vec::new();
@@ -683,7 +683,7 @@ impl Hangar {
                 })).into_any_element());
             }
         }
-        // Ao mudar de tema ou encerrar o turno, a citação não pode encontrar a vista anterior.
+        // Ao trocar de turno, a citação não pode encontrar a vista anterior.
         if changed {
             self.rich.retain(|key, rich| rich.row != id || rich.touched > first_tick || (key != id && !key.starts_with(&prefix)));
         }
@@ -776,7 +776,7 @@ pub(crate) fn lettered_line(number: Option<u8>, buttons: impl IntoIterator<Item 
         .children(buttons)
 }
 
-struct ClassicLetterColors {
+struct LetterColors {
     fill: Hsla,
     ink: Hsla,
     hover: Hsla,
@@ -784,7 +784,7 @@ struct ClassicLetterColors {
     pressed: (Hsla, Hsla),
 }
 
-fn classic_letter_colors(prominent: bool, on: bool) -> ClassicLetterColors {
+fn letter_colors(prominent: bool, on: bool) -> LetterColors {
     let (fill, ink, hover, border) = if on {
         (theme::accent(), theme::on_accent(), theme::accent(), theme::accent_focus())
     } else if prominent {
@@ -792,7 +792,7 @@ fn classic_letter_colors(prominent: bool, on: bool) -> ClassicLetterColors {
     } else {
         (theme::boxed(), theme::text(), theme::hover(), theme::border_strong())
     };
-    ClassicLetterColors { fill, ink, hover, border, pressed: (theme::accent_press(), theme::on_accent()) }
+    LetterColors { fill, ink, hover, border, pressed: (theme::accent_press(), theme::on_accent()) }
 }
 
 /// O botão de uma letra, sem o clique: `on` é a escolhida.
@@ -801,26 +801,13 @@ pub(crate) fn lettered_button(message: &str, number: Option<u8>, letter: char, o
     let id = SharedString::from(format!("lettered-{message}-{choice}"));
     let label = tr("lettered_answer").replace("{choice}", &choice);
     let prominent = prominent_letters();
-    let button = if theme::classic() {
-        let colors = classic_letter_colors(prominent, on);
-        // O kit dilui a cor em repouso e usa a cor ativa na seleção. O Clássico mede o contraste contra o fundo cheio.
-        Button::new(id)
-            .custom(ButtonCustomVariant::new(cx).color(colors.fill).foreground(colors.ink).hover(colors.hover).active(colors.fill))
-            .bg(colors.fill).border_color(colors.border)
-            .active(|style| style.bg(colors.pressed.0).text_color(colors.pressed.1))
-    } else if prominent {
-        let accent = theme::accent();
-        let (fill, ink, hover) = if on { (accent, theme::on_accent(), accent) } else { (accent.opacity(0.12), accent, accent.opacity(0.2)) };
-        Button::new(id)
-            .custom(ButtonCustomVariant::new(cx).color(fill).foreground(ink).hover(hover).active(if on { accent } else { accent.opacity(0.28) }))
-            .border_color(if on { accent } else { accent.opacity(0.55) })
-    } else {
-        Button::new(id)
-            .custom(ButtonCustomVariant::new(cx).color(if on { theme::accent() } else { theme::boxed() })
-                .foreground(if on { theme::accent_text() } else { theme::text() }).hover(theme::hover()).active(theme::hover()))
-            .border_color(if on { theme::accent() } else { theme::border_strong() })
-    };
-    let button = button.small().border_1().selected(on).label(letter.to_string()).accessibility_label(label);
+    let colors = letter_colors(prominent, on);
+    // O kit dilui a cor em repouso e usa a cor ativa na seleção.
+    let button = Button::new(id)
+        .custom(ButtonCustomVariant::new(cx).color(colors.fill).foreground(colors.ink).hover(colors.hover).active(colors.fill))
+        .bg(colors.fill).border_color(colors.border)
+        .active(|style| style.bg(colors.pressed.0).text_color(colors.pressed.1))
+        .small().border_1().selected(on).label(letter.to_string()).accessibility_label(label);
     if prominent {
         button.h(px(30.)).min_w(px(36.)).rounded(px(8.)).font_weight(FontWeight::SEMIBOLD)
     } else {
@@ -913,6 +900,26 @@ pub(crate) fn task_columns(available_width: f32, count: usize) -> usize {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn lettered_buttons_follow_the_current_palette_and_preference() {
+        use crate::appearance::{AnswerButtons, Appearance, with_test_appearance};
+        use crate::theme;
+        for palette in hangar_themes::builtin::all() {
+            let mut appearance = crate::themes::applied(palette, Appearance::default());
+            for (preference, prominent) in [(AnswerButtons::Subtle, false), (AnswerButtons::Prominent, true)] {
+                appearance.answer_buttons = preference;
+                with_test_appearance(appearance, || {
+                    assert_eq!(super::prominent_letters(), prominent);
+                    let idle = super::letter_colors(prominent, false);
+                    let expected = if prominent { (theme::accent_dim(), theme::accent_text()) } else { (theme::boxed(), theme::text()) };
+                    assert_eq!((idle.fill, idle.ink), expected, "{}", palette.id);
+                    let picked = super::letter_colors(prominent, true);
+                    assert_eq!((picked.fill, picked.ink), (theme::accent(), theme::on_accent()), "{}", palette.id);
+                });
+            }
+        }
+    }
+
+    #[test]
     fn lettered_buttons_keep_contrast_with_a_custom_accent_matching_the_background() {
         use crate::appearance::{Appearance, Hex, Swatch, ThemeMode, with_test_appearance};
         use crate::theme;
@@ -925,7 +932,7 @@ mod tests {
                 with_test_appearance(appearance, || {
                     for prominent in [false, true] {
                         for on in [false, true] {
-                            let colors = super::classic_letter_colors(prominent, on);
+                            let colors = super::letter_colors(prominent, on);
                             if on {
                                 assert_eq!((colors.fill, colors.ink), (theme::accent(), theme::on_accent()));
                             } else if prominent {
@@ -962,7 +969,7 @@ mod tests {
         let event = ChatEvent { kind: "assistant_msg".into(), text: Some(text.into()), ..Default::default() };
         let super::Prepared::Message { markdown, map, .. } = super::prepare_message(&event, &Default::default()) else { panic!() };
         assert!(markdown.contains("&lt;antiga>"));
-        let groups = lettered_questions::inline_groups(&markdown, true, false).unwrap();
+        let groups = lettered_questions::inline_groups(&markdown, false).unwrap();
         let options = &groups[0].layout.as_ref().unwrap().options;
         assert_eq!(&markdown[options[0].explanation.clone()], "[Mapa](https://example.org)");
         let title = options[1].title.clone();

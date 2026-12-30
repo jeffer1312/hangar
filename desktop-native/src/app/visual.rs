@@ -579,24 +579,18 @@ impl Hangar {
         self.visual.compare = compare::open(compare::Images::Visual, pairs, at, labels, false, window, cx);
     }
 
-    /// Painel Contexto › Repositório: "TELAS · N", o interruptor da conversa e os pares, do mais novo para o mais velho.
+    /// Pares de telas do painel Contexto, do mais novo para o mais velho.
     /// `None` quando o servidor não tem a rota, enquanto a primeira leitura não chegou, ou sem sessão do dono.
     pub(super) fn render_visual_section(&mut self, beta_width: Option<f32>, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         if !self.loading && !self.deferred_session.visual_deferred(self.selection) {
             self.sync_visual(window, cx);
         }
-        let classic = theme::classic();
         let title = |count: Option<usize>| {
             let label = tr_shared("visual_section", &[]);
-            if classic || beta_width.is_some() {
-                return match count {
-                    Some(n) => super::side::beta_count_title(label, n),
-                    None => super::side::beta_title(label).mb_0(),
-                };
+            match count {
+                Some(n) => super::side::count_title(label, n),
+                None => super::side::section_title(label).mb_0(),
             }
-            let label = label.to_uppercase();
-            div().flex_1().min_w_0().truncate().text_size(px(11.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::faint())
-                .child(match count { Some(n) => format!("{label} \u{b7} {n}"), None => label })
         };
         let Some(value) = self.visual.read.value.clone() else {
             if !self.visual.read.loading { return None }
@@ -614,14 +608,13 @@ impl Hangar {
         self.visual.images.next_frame();
         let toggling = self.visual.toggling;
         let switch = div().flex().items_center().text_color(theme::muted())
-            .map(|el| if classic { el.min_w_0().gap(px(10.)).text_size(px(12.5)).whitespace_normal() }
-                else { el.flex_shrink_0().gap(px(7.)).text_size(px(12.)) })
+            .min_w_0().gap(px(10.)).text_size(px(12.5)).whitespace_normal()
             .child(tr_shared("visual_switch", &[]))
             .child(Switch::new("visual-session").checked(listing.enabled).disabled(toggling).tooltip(tr_shared("visual_switch_hint", &[]))
                 .accessibility_label(tr_shared("visual_switch", &[]))
                 .on_click(cx.listener(|this, _: &bool, window, cx| this.toggle_visual_session(window, cx))));
         let head = super::popup::anchor(div().relative().flex().items_center().gap_2()
-            .when(classic || beta_width.is_some(), |el| el.flex_wrap().justify_between()), crate::tour::anchors::VISUAL_SCREENS)
+            .flex_wrap().justify_between(), crate::tour::anchors::VISUAL_SCREENS)
             .child(title(Some(listing.pairs.len()))).child(switch);
         let mut body = div().flex().flex_col().child(head);
         if let Some(error) = self.visual.toggle_error.clone() {
@@ -632,12 +625,10 @@ impl Hangar {
         }
         if listing.pairs.is_empty() {
             let empty = tr_shared("visual_empty", &[]);
-            let note = div().text_size(px(12.5)).text_color(theme::faint()).whitespace_normal();
-            let note = if classic {
-                let end = empty.find('.').map_or(empty.len(), |at| at + 1);
-                let lead = HighlightStyle { color: Some(theme::muted()), font_weight: Some(FontWeight::MEDIUM), ..Default::default() };
-                note.mt(px(8.)).line_height(px(18.)).child(StyledText::new(empty).with_highlights([(0..end, lead)]))
-            } else { note.mt(px(10.)).child(empty) };
+            let end = empty.find('.').map_or(empty.len(), |at| at + 1);
+            let lead = HighlightStyle { color: Some(theme::muted()), font_weight: Some(FontWeight::MEDIUM), ..Default::default() };
+            let note = div().text_size(px(12.5)).text_color(theme::faint()).whitespace_normal()
+                .mt(px(8.)).line_height(px(18.)).child(StyledText::new(empty).with_highlights([(0..end, lead)]));
             return Some(body.child(note));
         }
         let ids: Rc<Vec<String>> = Rc::new(listing.pairs.iter().map(|p| p.id.clone()).collect());

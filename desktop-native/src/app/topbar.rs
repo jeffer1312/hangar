@@ -3,10 +3,8 @@
 //! duplo clique maximiza, como a barra de título do Zeron e do Zed: a janela não tem decoração no Linux. No Windows a
 //! barra do sistema some e os botões dela são desenhados aqui; no macOS fica a do sistema.
 //!
-//! Colados, ela é a barra de título do Zeron: sem linha embaixo e o conteúdo um pouco abaixo do meio. Com a barra
-//! lateral à esquerda, a lateral sobe até o topo e esta começa na borda dela, com a cor do chat; nas abas e nas páginas
-//! vai de ponta a ponta com o material da lateral. Soltos, é a faixa do web: sem fundo, o papel de parede passa por
-//! trás, só uma linha fina embaixo, e os painéis flutuam abaixo dela com a margem deles.
+//! Com a lateral à esquerda, a barra começa na borda dela. Nas abas e nas páginas, vai de ponta a ponta.
+//! Com painéis flutuantes, fica sem fundo para mostrar o papel de parede.
 use std::rc::Rc;
 
 use super::*;
@@ -14,11 +12,7 @@ use super::costs::web;
 use crate::tour::steps::TourId;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 
-/// Colada, a altura e o respiro de cima da barra de título do Zeron.
-const TOPBAR_HEIGHT: f32 = 38.;
-const TOPBAR_TOP_PAD: f32 = 4.;
-/// Solta, a altura da faixa de abas do web.
-const TOPBAR_FLOATING_HEIGHT: f32 = 44.;
+const TOPBAR_HEIGHT: f32 = 44.;
 const ICON: f32 = 28.;
 const GAP: f32 = 6.;
 /// Os vãos em volta da busca.
@@ -123,9 +117,9 @@ pub(super) fn window_buttons(window: &Window, floating: bool) -> Div {
         .window_control_area(area)
         .child(Icon::new(icon).size(px(14.)));
     let max = if window.is_maximized() { IconName::WindowRestore } else { IconName::WindowMaximize };
-    // Encostados no canto da janela, como os do sistema: desfazem o respiro da barra à direita e em cima.
+    // Encostados no canto da janela, como os do sistema: desfazem o respiro da barra à direita.
     div().flex_shrink_0().self_stretch().flex().ml(px(4.))
-        .mr(px(if floating { -8. } else { -6. })).mt(px(if floating { 0. } else { -TOPBAR_TOP_PAD }))
+        .mr(px(if floating { -8. } else { -6. }))
         .child(button("window-min", IconName::WindowMinimize, WindowControlArea::Min, false))
         .child(button("window-max", max, WindowControlArea::Max, false))
         .child(button("window-close", IconName::WindowClose, WindowControlArea::Close, true))
@@ -136,10 +130,8 @@ fn two_rows() -> bool {
     appearance::get().navigation.tabs() && !small_window() && (680.0..1260.0).contains(&COLUMN_FRAME.get())
 }
 
-fn first_height() -> f32 { if theme::is_floating() || theme::classic() { TOPBAR_FLOATING_HEIGHT } else { TOPBAR_HEIGHT } }
-
 /// A raiz e os painéis flutuantes precisam reservar a mesma altura da barra.
-pub(super) fn height() -> f32 { first_height() + if two_rows() { 36. } else { 0. } }
+pub(super) fn height() -> f32 { TOPBAR_HEIGHT + if two_rows() { 36. } else { 0. } }
 
 impl Hangar {
     pub(super) fn schedule_account_refresh(&mut self, cx: &mut Context<Self>) {
@@ -288,13 +280,13 @@ impl Hangar {
         let search = Button::new("topbar-search")
             .custom(ButtonCustomVariant::new(cx).color(if theme::classic() { theme::boxed() } else { theme::inset() })
                 .foreground(theme::muted()).hover(theme::hover()).active(theme::hover()))
-            .w(px(search_width)).max_w_full().min_w_0().h(px(26.)).px(px(10.)).rounded(px(8.)).border_1().border_color(theme::control_border()).disabled(!online)
-            .when(theme::classic(), |el| el.h(px(30.)).border_color(theme::border()))
+            .w(px(search_width)).max_w_full().min_w_0().h(px(30.)).px(px(10.)).rounded(px(8.)).border_1()
+            .border_color(if theme::classic() { theme::border() } else { theme::control_border() }).disabled(!online)
             .accessibility_label(web("lista_buscar"))
             .child(div().w_full().flex().items_center().gap(px(8.))
                 .child(chrome::small_icon(IconName::Search, 14., theme::faint()))
                 .child(div().flex_1().min_w_0().truncate().text_left().text_size(px(13.)).text_color(theme::faint()).child(format!("{}…", web("lista_buscar"))))
-                .child(chrome::kbd("Ctrl K").when(theme::classic(), |el| el.border_0().text_color(theme::muted()).text_size(px(11.5)))))
+                .child(chrome::kbd("Ctrl K").border_0().text_size(px(11.5)).when(theme::classic(), |el| el.text_color(theme::muted()))))
             .on_click(cx.listener(|this, _, window, cx| this.toggle_search(window, cx)));
         let search = if stacked || room < Room::SearchIcon { shrinking(search).min_w(px(SEARCH_MIN)) } else {
             control(Button::new("topbar-search").custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::muted())
@@ -412,12 +404,10 @@ impl Hangar {
         let wall = if !page_open && appearance::get().navigation == appearance::Navigation::Conversations { theme::conversation_sidebar().0 }
             else { theme::chrome() };
         let bar = div().id("topbar").w_full().flex_shrink_0().flex().items_center().gap(px(8.))
-            .h(px(height()))
-            .map(|el| if floating { el.px(px(8.)).border_b_1().border_color(theme::border_strong()) }
-                else { el.pt(px(TOPBAR_TOP_PAD)).pl(px(10.)).pr(px(6.)) })
-            // Ao lado da lateral, sem fundo próprio: o que está atrás é o do chat.
-            .when(!floating && beside.is_none(), |el| el.bg(wall))
-            .when(theme::classic() && !floating, |el| el.pt(px(0.)).bg(wall).border_b_1().border_color(theme::border()))
+            .h(px(height())).border_b_1()
+            .map(|el| if floating { el.px(px(8.)).border_color(theme::border_strong()) }
+                else { el.pl(px(10.)).pr(px(6.)).border_color(theme::border()) })
+            .when(!floating && (beside.is_none() || theme::classic()), |el| el.bg(wall))
             .window_control_area(WindowControlArea::Drag)
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                 this.topbar.should_move = true;

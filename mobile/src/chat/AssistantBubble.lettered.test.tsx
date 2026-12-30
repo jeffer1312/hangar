@@ -1,19 +1,23 @@
 // @vitest-environment happy-dom
-import { act, createElement, type ReactNode } from 'react';
+import { act, createContext, createElement, useContext, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { EnrichedMarkdownTextProps } from 'react-native-enriched-markdown';
 import { afterEach, expect, it, vi } from 'vitest';
 import { locateInMarkdown } from '@hangar/core';
+import { materialColors } from '../theme/aplicarMaterial';
+import type { Paleta } from '../theme/paleta';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const native = vi.hoisted(() => ({ palette: 'classic', texts: [] as EnrichedMarkdownTextProps[], push: vi.fn() }));
+const Palette = createContext<Paleta>('classic');
+const native = vi.hoisted(() => ({ texts: [] as EnrichedMarkdownTextProps[], push: vi.fn() }));
 vi.mock('react-native-unistyles', async (original) => {
   const actual = await original<typeof import('react-native-unistyles')>();
   return { ...actual, useUnistyles: () => {
     const context = actual.useUnistyles();
-    return { ...context, theme: { ...context.theme, palette: native.palette } };
+    const colors = materialColors('light', { paleta: useContext(Palette), acento: null });
+    return { ...context, theme: { ...context.theme, ...colors } };
   } };
 });
 vi.mock('react-native-enriched-markdown', () => ({
@@ -66,7 +70,6 @@ afterEach(() => {
   closeCiteDialog(false);
   _resetChatsForTests();
   clearDraft('s', 'n');
-  native.palette = 'classic';
   native.texts = [];
   native.push.mockClear();
 });
@@ -74,9 +77,11 @@ afterEach(() => {
 function render(lettered: boolean, text = TEXT) {
   const container = document.createElement('div');
   const root = createRoot(container);
-  act(() => root.render(createElement(AssistantBubble, { text, serverId: 's', sessionName: 'n', eventId: 'm1', lettered, canQuote: true })));
+  const bubble = createElement(AssistantBubble, { text, serverId: 's', sessionName: 'n', eventId: 'm1', lettered, canQuote: true });
+  const setPalette = (value: Paleta) => act(() => root.render(createElement(Palette.Provider, { value }, bubble)));
+  setPalette('classic');
   unmount = () => act(() => root.unmount());
-  return container;
+  return { container, setPalette };
 }
 
 it('mantém a lista inteira e com o mesmo espaçamento da prévia à resposta, só na conversa', () => {
@@ -99,36 +104,39 @@ it('mantém a lista inteira e com o mesmo espaçamento da prévia à resposta, s
   expect(container.querySelector('article')!.dataset.spacing).toBeUndefined();
 });
 
-it('no Neutro, cada pergunta mantém seu Markdown e as letras logo abaixo', () => {
-  native.palette = 'neutral';
-  const container = render(true);
-  const order = [...container.querySelectorAll('article, button')].map((el) => (el.tagName === 'BUTTON' ? `[${el.textContent}]` : el.textContent?.trim()));
-  expect(order).toEqual(['Feito.\n\n1. Onde?\n- A) Aqui\n- B) Ali', '[A]', '[B]', '2. Quando?\n**A) Hoje**\n**B) Amanhã**', '[A]', '[B]', 'Fim.']);
-  expect(container.querySelectorAll('button')[3].getAttribute('aria-label')).toBe(m.native_lettered_answer({ choice: '2B' }));
-});
-
-it('no Neutro, o histórico mantém um texto só, sem botões', () => {
-  native.palette = 'neutral';
-  const container = render(false);
-  expect(container.querySelectorAll('button')).toHaveLength(0);
-  expect(container.querySelectorAll('article')).toHaveLength(1);
-});
-
-it.each([true, false])('no Clássico, destaca perguntas no histórico e só dá botões à resposta ativa (%s)', (active) => {
-  const container = render(active);
-  const order = [...container.querySelectorAll('article, button')].map((el) => el.tagName === 'BUTTON' ? `[${el.textContent}]` : el.textContent?.trim());
+it.each([true, false])('trocar a paleta mantém a hierarquia e só dá botões à resposta ativa (%s)', (active) => {
+  const { container, setPalette } = render(active);
   const buttons = active ? ['[A]', '[B]'] : [];
-  expect(order).toEqual(['Feito.', '1. Onde?', 'A', 'Aqui', 'B', 'Ali', ...buttons, '2. Quando?', 'A', 'Hoje', 'B', 'Amanhã', ...buttons, 'Fim.']);
-  const prompt = native.texts.find((t) => t.markdown === '1. Onde?')!.markdownStyle!;
+  const order = () => [...container.querySelectorAll('article, button')].map(el => el.tagName === 'BUTTON' ? `[${el.textContent}]` : el.textContent?.trim());
+  const expected = ['Feito.', '1. Onde?', 'A', 'Aqui', 'B', 'Ali', ...buttons, '2. Quando?', 'A', 'Hoje', 'B', 'Amanhã', ...buttons, 'Fim.'];
+  expect(order()).toEqual(expected);
+  const prompt = native.texts.find(t => t.markdown === '1. Onde?')!.markdownStyle!;
   const prose = native.texts[0].markdownStyle!;
   expect(prompt.list!.fontSize).toBeGreaterThan(prose.list!.fontSize!);
   expect(prompt.paragraph!.fontSize).toBeGreaterThan(prose.paragraph!.fontSize!);
+  if (active) {
+    writeDraft('s', 'n', { version: 1, text: 'obs', revision: 1, transcript: null, attachments: [], submission: null });
+    act(() => container.querySelectorAll('button')[3].click());
+  }
+  native.texts = [];
+  setPalette('neutral');
+  expect(order()).toEqual(expected);
+  const next = native.texts.find(t => t.markdown === '1. Onde?')!.markdownStyle!;
+  expect(next.list!.fontSize).toBe(prompt.list!.fontSize);
+  expect(next.paragraph!.fontSize).toBe(prompt.paragraph!.fontSize);
+  expect(next.paragraph!.color).not.toBe(prompt.paragraph!.color);
+  if (active) {
+    const selected = container.querySelectorAll('button')[3];
+    expect(selected.getAttribute('aria-label')).toBe(m.native_lettered_answer({ choice: '2B' }));
+    expect(selected.getAttribute('aria-selected')).toBe('true');
+    expect(readDraft('s', 'n')?.text).toBe('obs 2B');
+  }
 });
 
 it('mantém links, seleção e citação na alternativa certa sem escolher a recomendada', () => {
   const text = '1. Onde?\n- **A) Abrir** — Não recomendado.\n- **B) Abrir (Recomendado)** — Use `src/app.ts`.\n- C) [Ver](https://example.org)';
   useLetteredPicks.setState({ 's::n': { message: 'm0', picks: new Map([[null, 'AB']]) } });
-  const container = render(true, text);
+  const { container } = render(true, text);
   expect(native.texts.map(t => t.markdown)).toEqual([
     '1. Onde?', 'A', 'Abrir', 'Não recomendado.', 'B', 'Abrir', 'Recomendado',
     'Use [`src/app.ts`](hangar-file:src%2Fapp.ts).', 'C', '[Ver](https://example.org)',
@@ -155,7 +163,7 @@ it.each([
   'Como fica?\n- **A) texto\n- **B) texto**\n- **C) texto**',
   'Qual?\n- A) `a — b`\n- B) b\n- C) c',
 ])('mantém o Markdown e todos os botões quando não dá para separar %s', text => {
-  const container = render(true, text);
+  const { container } = render(true, text);
   expect(native.texts.map(t => t.markdown)).toEqual([text]);
   const buttons = [...container.querySelectorAll('button')];
   expect(buttons.map(b => b.textContent)).toEqual(['A', 'B', 'C']);
@@ -181,13 +189,13 @@ it.each(['', '```mermaid\ngraph TD\nOK-->B\n```\n'])('a citação volta ao texto
 
 it('no histórico, não separa um link por referência da definição após outra pergunta', () => {
   const text = '1. Onde?\nA) [Aqui][destino]\nB) Ali\n\n2. Como?\nA) Rápida\nB) Completa\n\n[destino]: https://example.org';
-  const container = render(false, text);
+  const { container } = render(false, text);
   expect(native.texts.map(t => t.markdown)).toEqual([text]);
   expect(container.querySelectorAll('button')).toHaveLength(0);
 });
 
 it('o toque escolhe a letra da pergunta certa, e as marcadas aparecem selecionadas', () => {
-  const container = render(true);
+  const { container } = render(true);
   const buttons = [...container.querySelectorAll('button')];
   act(() => buttons[3].click());
   expect(readDraft('s', 'n')?.text).toBe('2B');
@@ -199,7 +207,7 @@ it('o toque escolhe a letra da pergunta certa, e as marcadas aparecem selecionad
 it('o Enviar respostas só aparece com letra em todas as perguntas e manda o campo pelo Enviar dele', async () => {
   const send = vi.fn(async () => true);
   useComposerSend.setState({ 's::n': { text: '', send } });
-  const container = render(true);
+  const { container, setPalette } = render(true);
   const buttons = [...container.querySelectorAll('button')];
   const sendButton = () => [...container.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === m.mobile_lettered_send());
   act(() => buttons[0].click());
@@ -210,6 +218,7 @@ it('o Enviar respostas só aparece com letra em todas as perguntas e manda o cam
   act(() => useComposerSend.setState({ 's::n': { text, send } }));
   expect(container.textContent).toContain('1AB 2B');
   act(() => useComposerSend.setState({ 's::n': { text: `${text} e mais isto`, send } }));
+  setPalette('neutral');
   expect(container.textContent).toContain('1AB 2B e mais isto');
   expect(send).not.toHaveBeenCalled();
   await act(async () => { sendButton()!.click(); });
@@ -221,7 +230,7 @@ it('o Enviar respostas só aparece com letra em todas as perguntas e manda o cam
 });
 
 it('sem o campo de mensagem aberto não há Enviar, mesmo com tudo marcado', () => {
-  const container = render(true);
+  const { container } = render(true);
   act(() => useLetteredPicks.setState({ 's::n': { message: 'm1', picks: new Map([[1, 'A'], [2, 'B']]) } }));
   expect(container.textContent).not.toContain(m.mobile_lettered_send());
 });

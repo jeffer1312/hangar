@@ -122,36 +122,23 @@ function AskStepperContent({ scope, payload, onSubmit, onClose, sessionName, ser
   const currentPick = picks[step] as PickState | undefined;
   const selectedIndices = currentPick?.kind === 'option' ? currentPick.indices : [];
   const askColor = useAskColor();
-  const classic = theme.palette === 'classic';
-  const accentText = classic ? theme.accentText : theme.tokens.accent.base;
+  const { accentText } = theme;
+  const surface = theme.palette === 'neutral' ? superficie(theme) : theme.tokens.bg.surface;
   const more = payload.more_after ? (
     <Text style={[styles.counter, { color: theme.tokens.text.muted }]}>{m.askq_more_after({ n: payload.more_after })}</Text>
   ) : null;
-  const statusHeader = classic ? more : (
-    <View style={styles.statusRow}>
-      <View style={[styles.statusGlyph, { backgroundColor: superficie(theme, 0.8) }]}>
-        <Text style={[styles.statusGlyphText, { color: askColor }]}>?</Text>
-      </View>
-      <Text style={[styles.statusLabel, { color: theme.tokens.text.secondary }]}>{m.board_precisa_de_voce()}</Text>
-      <View style={[styles.statusBadge, { backgroundColor: `${askColor}20` }]}>
-        <Text style={[styles.statusBadgeText, { color: askColor }]}>{m.estado_aguardando()}</Text>
-      </View>
-      {more}
-    </View>
-  );
   const back = (
     <Pressable onPress={goBack} hitSlop={8} disabled={sending} style={styles.backLink} accessibilityRole="button">
       <Icon name="ChevronLeft" size={18} color={accentText} />
       <Text style={[styles.backTxt, { color: accentText }]}>{m.comum_voltar()}</Text>
     </Pressable>
   );
-  const scroll = classic ? [styles.scroll, styles.classicScroll] : styles.scroll;
 
   // Revisão quando step fora das perguntas
   if (step >= questions.length) {
     return (
-      <ScrollView contentContainerStyle={scroll} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
-        {statusHeader}
+      <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
+        {more}
         {/* Escolha única avança sozinha ao tocar: sem esta volta, um toque errado na ÚLTIMA
             pergunta (ou na única) só tinha saída pelo cancelar, que descarta tudo. */}
         <View style={styles.stepNav}>
@@ -161,12 +148,10 @@ function AskStepperContent({ scope, payload, onSubmit, onClose, sessionName, ser
         <Text style={[styles.sheetTitle, { color: theme.tokens.text.primary }]}>{m.askq_revisar()}</Text>
         <View style={styles.reviewList}>
           {questions.map((q, qi) => (
-            <View key={qi} style={[styles.reviewItem, { backgroundColor: classic ? theme.tokens.bg.surface : superficie(theme), borderColor: theme.tokens.border.subtle }]}>
-              {classic && q.header && q.question && q.header !== q.question ? <QuestionText style={styles.topic}>{q.header}</QuestionText> : null}
-              <QuestionText style={classic ? styles.classicLabel : [styles.reviewQ, { color: theme.tokens.text.secondary }]}>
-                {classic ? q.question || q.header : q.header || q.question}
-              </QuestionText>
-              <QuestionText style={[styles.reviewA, { color: classic ? accentText : theme.tokens.text.primary }]}>{pickLabel(qi)}</QuestionText>
+            <View key={qi} style={[styles.reviewItem, { backgroundColor: surface, borderColor: theme.tokens.border.subtle }]}>
+              {q.header && q.question && q.header !== q.question ? <QuestionText style={styles.topic}>{q.header}</QuestionText> : null}
+              <QuestionText style={styles.label}>{q.question || q.header}</QuestionText>
+              <QuestionText style={[styles.reviewA, styles.answerText]}>{pickLabel(qi)}</QuestionText>
             </View>
           ))}
         </View>
@@ -205,66 +190,53 @@ function AskStepperContent({ scope, payload, onSubmit, onClose, sessionName, ser
   const directTextOnly = (isCodex || isAntigravity) && q.options.length === 0;
 
   return (
-    <ScrollView contentContainerStyle={scroll} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
-      {statusHeader}
-      <View style={[styles.stepNav, classic && styles.classicNav]}>
+    <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
+      {more}
+      <View style={styles.stepNav}>
         {step > 0 ? back : null}
-        {classic && q.header ? (
+        {q.header ? (
           <QuestionText style={[styles.topic, styles.navTopic, askColor === theme.tokens.status.warning && { color: askColor }]}>{q.header}</QuestionText>
         ) : step === 0 ? <View /> : null}
         <Text style={[styles.counter, { color: theme.tokens.text.muted }]}>{step + 1} / {questions.length}</Text>
       </View>
 
-      {!classic && q.header ? (
-        <View style={[styles.chip, { backgroundColor: theme.tokens.accent.dim }]}>
-          <QuestionText style={[styles.chipTxt, { color: theme.tokens.accent.base }]}>{q.header}</QuestionText>
-        </View>
-      ) : null}
-      <QuestionText style={classic ? styles.classicQuestion : [styles.question, { color: theme.tokens.text.primary }]}>{q.question}</QuestionText>
+      <QuestionText style={styles.question}>{q.question}</QuestionText>
       {sessionName && images.length ? (
         <Suspense fallback={null}><CitedFiles refs={images} sessionName={sessionName} serverId={serverId} /></Suspense>
       ) : null}
 
-      <View style={classic ? q.options.length > 0 && styles.group : styles.optionsList}>
+      <View style={q.options.length > 0 && [styles.group, { backgroundColor: surface }]}>
         {q.options.map((opt, i) => {
           const sel = selectedIndices.includes(i);
-          const marked = classic ? splitRecommendation(opt.label) : null;
+          const marked = splitRecommendation(opt.label);
           return (
             <SelectionPressable
               key={i}
               onPress={() => toggleOption(i)}
-              style={classic ? [styles.groupRow, sel && { backgroundColor: theme.selection }] : [
-                styles.optionBtn,
-                { backgroundColor: superficie(theme), borderColor: sel ? theme.tokens.accent.base : theme.tokens.border.default },
-                sel && { backgroundColor: theme.tokens.accent.dim },
-              ]}
+              style={[styles.groupRow, sel && { backgroundColor: theme.selection }]}
               accessibilityRole={q.multiSelect ? 'checkbox' : 'radio'}
               accessibilityState={{ checked: sel }}
             >
-              {classic && i > 0 && !sel && !selectedIndices.includes(i - 1) ? <View style={styles.rule} /> : null}
+              {i > 0 && !sel && !selectedIndices.includes(i - 1) ? <View style={styles.rule} /> : null}
               <View style={[
                 styles.choiceMark,
-                { borderColor: theme.tokens.border.strong },
+                { borderColor: sel ? accentText : theme.tokens.border.strong },
                 q.multiSelect && styles.checkBox,
-                classic && styles.classicMark,
-                q.multiSelect && sel && { backgroundColor: theme.tokens.accent.base, borderColor: theme.tokens.accent.base },
-                classic && sel && { borderColor: accentText },
+                q.multiSelect && sel && { backgroundColor: theme.tokens.accent.base },
               ]}>
                 {q.multiSelect ? (
-                  <Text style={[styles.checkMark, { color: classic ? theme.ink.onAction : theme.tokens.text.inverse }]}>{sel ? '✓' : ''}</Text>
+                  <Text style={styles.checkMark}>{sel ? '✓' : ''}</Text>
                 ) : sel ? (
                   <View style={[styles.radioDot, { backgroundColor: accentText }]} />
                 ) : null}
               </View>
               <View style={styles.optContent}>
-                {classic ? (
-                  <View style={styles.labelRow}>
-                    <QuestionText style={[styles.classicLabel, sel && { color: accentText }]}>{marked?.title ?? opt.label}</QuestionText>
-                    {marked ? <QuestionText style={styles.recommended}>{marked.recommendation}</QuestionText> : null}
-                  </View>
-                ) : <QuestionText style={[styles.optLabel, { color: theme.tokens.text.primary }]}>{opt.label}</QuestionText>}
+                <View style={styles.labelRow}>
+                  <QuestionText style={[styles.label, sel && styles.answerText]}>{marked?.title ?? opt.label}</QuestionText>
+                  {marked ? <QuestionText style={[styles.recommended, styles.answerText]}>{marked.recommendation}</QuestionText> : null}
+                </View>
                 {opt.description ? (
-                  <QuestionText style={[styles.optDesc, classic && styles.classicDesc, { color: classic && !sel ? theme.tokens.text.muted : theme.tokens.text.secondary }]}>{opt.description}</QuestionText>
+                  <QuestionText style={[styles.optDesc, sel && { color: theme.tokens.text.secondary }]}>{opt.description}</QuestionText>
                 ) : null}
                 {opt.preview ? (
                   <View style={[styles.previewBox, { backgroundColor: superficie(theme, 0.8), borderColor: theme.tokens.border.subtle }]}>
@@ -289,38 +261,35 @@ function AskStepperContent({ scope, payload, onSubmit, onClose, sessionName, ser
       ) : null}
 
       {!textOpen && !directTextOnly ? (
-        allowsText || allowsChat ? (
-        <View style={classic ? styles.support : [styles.escapes, { borderTopColor: theme.tokens.border.subtle }]}>
-          {allowsText ? (
-            <Pressable
-              onPress={() => setTextOpen(true)}
-              style={classic ? styles.supportAction : [styles.ghostOpt, { borderColor: theme.tokens.border.default }]}
-              accessibilityRole="button"
-            >
-              <Icon name="PenLine" size={classic ? 17 : 14} color={theme.tokens.text.secondary} />
-              <Text style={classic ? styles.supportText : [styles.ghostOptTxt, { color: theme.tokens.text.primary }]}>{semEmoji(m.askq_digitar_resposta())}</Text>
-            </Pressable>
-          ) : null}
-          {allowsChat ? (
-            <Pressable
-              onPress={setChat}
-              style={classic ? styles.supportAction : [styles.ghostOpt, { borderColor: theme.tokens.border.default }]}
-              accessibilityRole="button"
-            >
-              {classic && allowsText ? <View style={styles.supportRule} /> : null}
-              <Icon name="MessageCircle" size={classic ? 17 : 14} color={theme.tokens.text.secondary} />
-              <Text style={classic ? styles.supportText : [styles.ghostOptTxt, { color: theme.tokens.text.primary }]}>{semEmoji(m.askq_conversar_sobre())}</Text>
-            </Pressable>
-          ) : null}
-        </View>
-        ) : null
+        (allowsText || allowsChat) && (
+          <View style={styles.support}>
+            {allowsText ? (
+              <Pressable
+                onPress={() => setTextOpen(true)}
+                style={styles.supportAction}
+                accessibilityRole="button"
+              >
+                <Icon name="PenLine" size={17} color={theme.tokens.text.secondary} />
+                <Text style={styles.supportText}>{semEmoji(m.askq_digitar_resposta())}</Text>
+              </Pressable>
+            ) : null}
+            {allowsChat ? (
+              <Pressable
+                onPress={setChat}
+                style={styles.supportAction}
+                accessibilityRole="button"
+              >
+                {allowsText ? <View style={styles.supportRule} /> : null}
+                <Icon name="MessageCircle" size={17} color={theme.tokens.text.secondary} />
+                <Text style={styles.supportText}>{semEmoji(m.askq_conversar_sobre())}</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        )
       ) : (
         <View style={[styles.textEscape, { borderTopColor: theme.tokens.border.subtle }]}>
           <TextInput
-            style={[
-              styles.fieldInput,
-              { backgroundColor: superficie(theme), borderColor: classic ? theme.tokens.border.strong : theme.tokens.border.default, color: theme.tokens.text.primary },
-            ]}
+            style={styles.fieldInput}
             value={textValue}
             onChangeText={setTextValue}
             secureTextEntry={q.isSecret}
@@ -359,20 +328,19 @@ function AskStepperContent({ scope, payload, onSubmit, onClose, sessionName, ser
 
 const styles = StyleSheet.create((theme) => ({
   scroll: {
-    padding: theme.base.space[4],
-    gap: theme.base.space[3],
+    paddingHorizontal: theme.base.space[5],
+    paddingTop: theme.base.space[6],
     paddingBottom: theme.base.space[8],
+    gap: theme.base.space[3],
   },
-  classicScroll: { paddingHorizontal: theme.base.space[5], paddingTop: theme.base.space[6] },
-  classicNav: { gap: theme.base.space[2] },
   topic: { ...theme.type.control, color: theme.accentText },
   navTopic: { flexShrink: 1, marginRight: 'auto' },
-  classicQuestion: {
+  question: {
     fontSize: theme.base.text.xxl, lineHeight: 34, letterSpacing: -0.75, fontWeight: theme.base.weight.semibold,
     color: theme.tokens.text.primary,
   },
   group: {
-    marginTop: theme.base.space[3], backgroundColor: theme.tokens.bg.surface, borderColor: theme.tokens.border.default,
+    marginTop: theme.base.space[3], borderColor: theme.tokens.border.default,
     borderRadius: theme.base.radius.lg, borderWidth: 1, overflow: 'hidden',
   },
   groupRow: {
@@ -383,14 +351,13 @@ const styles = StyleSheet.create((theme) => ({
     position: 'absolute', top: 0, left: theme.base.space[4] + 20 + theme.base.space[3],
     right: theme.base.space[4], height: 1, backgroundColor: theme.tokens.border.default,
   },
-  classicMark: { width: 20, height: 20 },
   labelRow: {
     flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', justifyContent: 'space-between',
     columnGap: theme.base.space[2],
   },
-  classicLabel: { ...theme.type.heading, color: theme.tokens.text.primary, letterSpacing: -0.25, flexShrink: 1 },
-  recommended: { ...theme.type.meta, color: theme.accentText, fontWeight: theme.base.weight.medium },
-  classicDesc: { lineHeight: 21, marginTop: theme.base.space[0.5] },
+  label: { ...theme.type.heading, color: theme.tokens.text.primary, letterSpacing: -0.25, flexShrink: 1 },
+  answerText: { color: theme.palette === 'neutral' ? theme.tokens.text.primary : theme.accentText },
+  recommended: { ...theme.type.meta, fontWeight: theme.base.weight.medium },
   // O recorte esconde a divisória que cai fora da linha quando o segundo botão desce.
   support: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.base.space[2], overflow: 'hidden' },
   supportRule: { position: 'absolute', left: -theme.base.space[1], width: 1, height: 20, backgroundColor: theme.tokens.border.default },
@@ -399,38 +366,8 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.base.space[1.5], minHeight: 52, maxWidth: '100%',
   },
   supportText: { ...theme.type.label, color: theme.tokens.text.secondary, flexShrink: 1, textAlign: 'center' },
-  statusRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.base.space[2],
-  },
-  statusGlyph: {
-    width: 24,
-    height: 24,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderRadius: theme.base.radius.full,
-  },
-  statusGlyphText: {
-    fontSize: theme.base.text.xs,
-    fontWeight: theme.base.weight.bold,
-  },
-  statusLabel: {
-    flex: 1,
-    fontSize: theme.base.text.xs,
-    fontWeight: theme.base.weight.semibold,
-  },
-  statusBadge: {
-    paddingHorizontal: theme.base.space[2],
-    paddingVertical: theme.base.space[0.5],
-    borderRadius: theme.base.radius.full,
-  },
-  statusBadgeText: {
-    fontSize: theme.base.text.xxxs,
-    fontWeight: theme.base.weight.bold,
-    textTransform: 'uppercase',
-  },
   stepNav: {
+    gap: theme.base.space[2],
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
@@ -448,40 +385,13 @@ const styles = StyleSheet.create((theme) => ({
   counter: {
     fontSize: theme.base.text.sm,
   },
-  chip: {
-    alignSelf: 'flex-start',
-    borderRadius: theme.base.radius.full,
-    paddingHorizontal: theme.base.space[2],
-    paddingVertical: theme.base.space[1],
-  },
-  chipTxt: {
-    fontSize: theme.base.text.xs,
-    fontWeight: theme.base.weight.semibold,
-  },
   sheetTitle: {
     fontSize: theme.base.text.lg,
     fontWeight: theme.base.weight.semibold,
   },
-  question: {
-    fontSize: theme.base.text.base,
-    fontWeight: theme.base.weight.semibold,
-    lineHeight: 22,
-  },
-  optionsList: {
-    gap: theme.base.space[2],
-  },
-  optionBtn: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: theme.base.space[3],
-    minHeight: 52,
-    padding: theme.base.space[3],
-    borderWidth: 1,
-    borderRadius: theme.base.radius.md,
-  },
   choiceMark: {
-    width: 18,
-    height: 18,
+    width: 20,
+    height: 20,
     borderWidth: 1.5,
     borderRadius: theme.base.radius.full,
     alignItems: 'center',
@@ -489,8 +399,6 @@ const styles = StyleSheet.create((theme) => ({
     marginTop: theme.base.space[0.5],
   },
   checkBox: {
-    width: 20,
-    height: 20,
     borderRadius: theme.base.radius.xs,
     marginTop: 1,
   },
@@ -500,6 +408,7 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.base.radius.full,
   },
   checkMark: {
+    color: theme.palette === 'neutral' ? theme.tokens.text.inverse : theme.ink.onAction,
     fontSize: theme.base.text.xs,
     fontWeight: theme.base.weight.bold,
     lineHeight: 14,
@@ -508,13 +417,11 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     gap: theme.base.space[0.5],
   },
-  optLabel: {
-    fontSize: theme.base.text.base,
-    fontWeight: theme.base.weight.semibold,
-  },
   optDesc: {
+    color: theme.palette === 'neutral' ? theme.tokens.text.secondary : theme.tokens.text.muted,
     fontSize: theme.base.text.sm,
-    lineHeight: 18,
+    lineHeight: 21,
+    marginTop: theme.base.space[0.5],
   },
   previewBox: {
     marginTop: theme.base.space[2],
@@ -550,24 +457,6 @@ const styles = StyleSheet.create((theme) => ({
   ghostTxt: {
     fontSize: theme.base.text.sm,
   },
-  ghostOpt: {
-    height: 44,
-    flexDirection: 'row',
-    gap: theme.base.space[1.5],
-    justifyContent: 'center',
-    alignItems: 'center',
-    borderWidth: 1,
-    borderRadius: theme.base.radius.md,
-  },
-  ghostOptTxt: {
-    fontSize: theme.base.text.sm,
-  },
-  escapes: {
-    gap: theme.base.space[2],
-    marginTop: theme.base.space[2],
-    borderTopWidth: 1,
-    paddingTop: theme.base.space[3],
-  },
   textEscape: {
     gap: theme.base.space[3],
     marginTop: theme.base.space[2],
@@ -575,6 +464,9 @@ const styles = StyleSheet.create((theme) => ({
     paddingTop: theme.base.space[3],
   },
   fieldInput: {
+    backgroundColor: superficie(theme),
+    borderColor: theme.palette === 'neutral' ? theme.tokens.border.default : theme.tokens.border.strong,
+    color: theme.tokens.text.primary,
     height: 44,
     borderWidth: 1,
     borderRadius: theme.base.radius.md,
@@ -592,10 +484,6 @@ const styles = StyleSheet.create((theme) => ({
     borderWidth: 1,
     borderRadius: theme.base.radius.md,
     gap: theme.base.space[0.5],
-  },
-  reviewQ: {
-    fontSize: theme.base.text.sm,
-    fontWeight: theme.base.weight.medium,
   },
   reviewA: {
     fontSize: theme.base.text.base,

@@ -1,4 +1,4 @@
-//! Apresentação da aba Contexto no Clássico. As ações continuam nos botões do painel.
+//! Uso da janela de contexto, repositórios e ações da sessão.
 use super::*;
 use crate::app::hangar_live::{Tile, TileState};
 
@@ -88,7 +88,7 @@ pub(super) fn usage(status: Option<&StatusFields>) -> Div {
     div().flex().flex_col().px(px(16.)).py(px(14.)).rounded(px(13.)).bg(theme::elevated()).border_1().border_color(theme::border())
         .text_size(px(12.5)).line_height(px(18.)).text_color(theme::faint())
         .child(div().flex().items_baseline().justify_between().gap(px(7.))
-            .child(beta_title(tr("side_context_usage")).mb_0())
+            .child(section_title(tr("side_context_usage")).mb_0())
             .child(div().flex_shrink_0().text_size(px(23.)).line_height(px(26.)).font_weight(FontWeight::SEMIBOLD).text_color(ink).child(pct)))
         .children(meter).children(count)
         .when(unknown, |el| el.child(div().mt(px(8.)).child(tr("side_ctx_unknown"))))
@@ -134,7 +134,8 @@ fn usage_level(status: &StatusFields) -> Option<chrome::ContextLevel> {
     Some(chrome::ContextLevel::new(pct, status.ctx_total, compact))
 }
 
-pub(super) fn usage_notice(status: &StatusFields) -> Option<(&'static str, bool)> {
+pub(super) fn usage_notice(provider: &str, status: &StatusFields) -> Option<(&'static str, bool)> {
+    if !matches!(provider, "claude" | "codex") { return None; }
     let level = usage_level(status)?;
     level.alert()?;
     Some(if level.compact.is_some() { ("side_near_compact", false) }
@@ -178,7 +179,7 @@ fn compact_caption(status: &StatusFields) -> Option<(String, Option<String>)> {
 mod tests {
     use super::{Action, Shortcut, StatusFields, Tile, TileState, compact_caption, quantity, usage_caption, usage_level};
     use crate::app::hangar_live::{running_term, tile_of};
-    use crate::app::side::{RepoList, RepoRow, beta_inner_width, beta_tile_width, parse_shortcuts};
+    use crate::app::side::{RepoList, RepoRow, inner_width, parse_shortcuts, tile_width};
     use crate::app::terminal::{LiveTerm, ShortcutTerm, TermQuestion};
     use crate::{i18n, theme};
 
@@ -194,7 +195,7 @@ mod tests {
             status.ctx_used = Some(used);
             let level = usage_level(&status).expect("contagens da janela");
             assert_eq!((level.compact, level.alert()), (Some(50.), expected));
-            assert_eq!(super::usage_notice(&status), expected.map(|_| ("side_near_compact", false)));
+            assert_eq!(super::usage_notice("claude", &status), expected.map(|_| ("side_near_compact", false)));
             assert_eq!(compact_caption(&status).expect("limite conhecido").1.is_some(), used < 500_000.);
         }
         status.ctx_compact_at = None;
@@ -203,7 +204,29 @@ mod tests {
             status.ctx_pct = Some(pct);
             let level = usage_level(&status).expect("porcentagem conhecida");
             assert_eq!((level.compact, level.alert()), (None, expected));
-            assert_eq!(super::usage_notice(&status).map(|(_, serious)| serious), expected.map(|_| pct >= 90.));
+            assert_eq!(super::usage_notice("claude", &status).map(|(_, serious)| serious), expected.map(|_| pct >= 90.));
+        }
+    }
+
+    #[test]
+    fn context_warnings_follow_the_compaction_limit_in_every_theme() {
+        use crate::appearance::{Appearance, ThemeId, with_test_appearance};
+        for palette in hangar_themes::builtin::all() {
+            let id = &palette.id;
+            with_test_appearance(Appearance { theme_id: Some(ThemeId::intern(id)), ..Default::default() }, || {
+                let mut status = StatusFields { ctx_used: Some(450_000.), ctx_total: Some(1_000_000.),
+                    ctx_compact_at: Some(500_000.), ..Default::default() };
+                assert_eq!(super::usage_notice("claude", &status), Some(("side_near_compact", false)), "{id}");
+                status.ctx_used = None;
+                status.ctx_pct = Some(95.);
+                assert_eq!(super::usage_notice("claude", &status), Some(("side_near_compact", false)), "{id}");
+                status.ctx_compact_at = None;
+                for (pct, expected) in [(65., None), (85., Some(("side_context_high", false))), (90., Some(("side_context_full", true)))] {
+                    status.ctx_pct = Some(pct);
+                    assert_eq!(super::usage_notice("codex", &status), expected, "{id}: {pct}%");
+                }
+                assert_eq!(super::usage_notice("pi", &status), None);
+            });
         }
     }
 
@@ -262,8 +285,8 @@ mod tests {
         assert!(matches!(&shortcuts[0], Shortcut::Send { label, icon: Some(icon), direct: true, confirm: true, .. }
             if label == "Check the entire project" && icon == "glifo:rocket"));
         assert!(matches!(&shortcuts[1], Shortcut::Send { direct: false, .. }));
-        let inner = beta_inner_width(240.);
-        assert_eq!(beta_tile_width(inner, shortcuts.len()), inner);
+        let inner = inner_width(240.);
+        assert_eq!(tile_width(inner, shortcuts.len()), inner);
         assert!(shortcuts[0].disabled(false, false, true));
         assert!(shortcuts[1].disabled(true, true, true));
         assert!(Shortcut::Mode.disabled(true, false, false));
