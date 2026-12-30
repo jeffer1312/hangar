@@ -9776,6 +9776,8 @@ VPN, mas as configurações da máquina principal não vinham: `main_machine_mai
   antes da conexão: vencia sempre a leitura, que parece pedido já entregue.
 - **Os testes não viam** porque usavam porta fechada, que recusa na hora. Endereço de outra rede não recusa nem responde.
 - **5 s para conectar, 8 s para ler.** Os 5 s contam também o TLS. A chamada seguinte já começa pelo Connect, por 5 min (`CONNECT_RETRY`).
+- **Quem espera menos de 5 s também ensina o caminho** (`Cut`). A frota, a busca e o aviso de grupo largam o pedido em 3 a 5 s, antes de o
+  Connect ser tentado, e recomeçavam sempre pelo endereço morto. A primeira chamada ainda falha; a seguinte começa pelo outro caminho.
 - **Fora disto:** a tela de Status mede só o endereço salvo e segue mostrando a máquina fora do ar. O aviso de "Connect ligado" e a primeira
   credencial do Connect saem pelo endereço salvo; quem nunca o alcançou não ganha o caminho sozinho.
 

@@ -11,7 +11,7 @@ use zeroize::Zeroizing;
 
 use hangar_transcript::py::py_str;
 
-/// Conexão e cada leitura do `call`: quem espera mais que isso por uma resposta recebe o erro do transporte, e o
+/// Cada leitura do `call`: quem espera mais que isso por uma resposta recebe o erro do transporte, e o
 /// `call_unsent` diz se a conexão chegou a abrir.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(8);
 /// Menor que `READ_TIMEOUT`: o reqwest conta a leitura desde o começo do pedido, e com prazos iguais o endereço que não responde
@@ -20,6 +20,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(16);
 /// Quanto o caminho que atendeu no lugar do preferido fica à frente antes de o preferido ser tentado de novo.
 const CONNECT_RETRY: Duration = Duration::from_secs(300);
+/// Pedido largado antes disto não diz nada sobre o caminho.
+const CUT_AFTER: Duration = Duration::from_secs(1);
 /// Leitura e prazo total do pedido à dona que espera outras máquinas antes de responder (`op: join`
 /// espera até `federation::JOIN_WAIT`, `op: message` até `fed_notice::DELIVER_WAIT`): maior que as
 /// duas, senão quem pede desiste antes do resultado e relata o contrário do que a dona fez.
@@ -253,6 +255,17 @@ struct Connections {
     long: OnceLock<reqwest::Client>,
 }
 
+/// Quem chama com prazo menor que o de conexão larga o pedido antes de o caminho seguinte ser tentado: a chamada de depois começa por ele.
+struct Cut<'a> { client: &'a PeerClient, server: &'a str, next: Option<Route>, since: Instant }
+
+impl Drop for Cut<'_> {
+    fn drop(&mut self) {
+        let Some(route) = self.next.filter(|_| self.since.elapsed() >= CUT_AFTER) else { return };
+        self.client.remember(self.server, None);
+        self.client.remember(self.server, Some(route));
+    }
+}
+
 impl PeerClient {
     pub fn new(book: PeerBook) -> Self {
         Self { diagnostics: None, book: Arc::new(book), connect_route: false, secret_timeouts: None,
@@ -323,8 +336,12 @@ impl PeerClient {
         let attempts = self.attempts(server, cfg, secret);
         let last = attempts.len() - 1;
         let mut failure = (PeerError::Unknown, true);
-        for (at, (route, base, token)) in attempts.into_iter().enumerate() {
-            match self.after(server, route, token, at == last, secret, once(at, route, base, token).await).await {
+        for (at, &(route, base, token)) in attempts.iter().enumerate() {
+            let next = attempts.get(at + 1).filter(|_| !secret).map(|(route, ..)| *route);
+            let mut cut = Cut { client: self, server, next, since: Instant::now() };
+            let outcome = once(at, route, base, token).await;
+            cut.next = None;
+            match self.after(server, route, token, at == last, secret, outcome).await {
                 ControlFlow::Break(result) => return result.map_err(|e| (e, false)),
                 ControlFlow::Continue(error) => failure = error,
             }
@@ -902,6 +919,24 @@ mod connect_route_tests {
         client.connections.saved_down.lock().unwrap().clear();
         client.send_secret(false, "lab", reqwest::Method::POST, "/x", None, 1024).await.unwrap_err();
         assert!(client.connections.saved_down.lock().unwrap().contains_key("lab"), "o pedido com senha também");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_call_cut_from_outside_leaves_the_other_route_first() {
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("https://{}", silent.local_addr().unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("peers.json");
+        std::fs::write(&file, serde_json::json!({"lab": {"base_url": base, "token": "dono", "connect_url": "https://lab.acme.hangar.dev.br",
+            "connect_token": "aparelho", "connect_device": "abc"}}).to_string()).unwrap();
+        let client = PeerClient::new(PeerBook::new(Some(file))).with_connect_route();
+        let first = || client.attempts("lab", &client.book.get("lab").unwrap(), false)[0].0;
+        for (wait, then) in [(Duration::from_millis(500), Route::Saved), (Duration::from_secs(3), Route::Connect)] {
+            client.remember("lab", None);
+            client.remember("lab", Some(Route::Saved));
+            assert!(tokio::time::timeout(wait, client.call("lab", reqwest::Method::GET, "/x", None)).await.is_err());
+            assert_eq!(first(), then, "{wait:?}");
+        }
     }
 
     /// Resposta 200 que não é JSON: chegou de lá, então não é "nada chegou" nem falha de rede.
