@@ -1044,6 +1044,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Todo antes e depois de tela é mostrado por `html_render` com `before_after`**, de qualquer app ou aparelho; é parâmetro, e não
   tool, porque os apps instalados só desenham a página da chamada `html_render`. Evidência em
   [plataforma.md](#antes-e-depois-grande-na-conversa-com-qualquer-imagem-28122026).
+- **Proposta e plano são apresentação: `html_render` com `presentation`.** O Hangar desenha a moldura e as cenas prontas, o agente troca
+  o que quiser por HTML, CSS e JS dele, e a conversa mostra só o botão que abre em tela cheia. Evidência em
+  [plataforma.md](#apresentação-do-agente-com-resposta-na-sessão-30122026).
 - **Prints de antes e depois da tela são do Rust (`hangar-visual` e `visual.rs`), pelo navegador da sessão.**
   O antes sai na primeira edição do turno (plugin do Claude, `tool.call` de Edit, Write, MultiEdit e
   NotebookEdit) só com página local aberta; sempre ligado, sem interruptor geral, e só o da conversa (no
@@ -12842,3 +12845,21 @@ não registra gravação de máquina.
 **Limites.** App de antes desta versão não manda `auto` e continua trazendo a máquina de volta. A marca é de cada servidor. Quem foi tirado e
 continua no app de outro aparelho aparece lá como "Falta ligar". Tirada com a principal aberta e adicionada de novo com outra máquina aberta,
 ela fica sem ligação com a principal, com a mesma frase: escolher a principal de novo liga. Os testes foram escritos e não rodaram na máquina de quem escreveu.
+
+## Apresentação do agente com resposta na sessão (30/12/2026)
+
+O dono pediu uma ideia "visualmente e não por texto" e recebia uma página presa na conversa, em que as escolhas não voltavam ao agente e
+que sumia com a sessão.
+
+- **`presentation` no `html_render`**, e não ferramenta nova: os apps só desenham a página dessa chamada, como no `before_after`.
+- **O agente manda dados ou manda tudo.** Cenas prontas (`map`, `flow`, `checklist`, `decisions`, `steps`), cena livre (`html`, `path`, `css`,
+  `js`) ou a tela inteira dele no lugar das cenas. `window.hangar` dá a qualquer uma as escolhas, a gravação e o envio.
+- **O botão na conversa** substitui a página embutida: o motor de página só nasce quando a pessoa abre.
+- **A resposta é mensagem da pessoa** na sessão que publicou, e só sai com um toque recente nela.
+- **Chave por apresentação.** A moldura e o app a conhecem; o conteúdo de terceiro num iframe da cena também alcança a ponte e não a tem.
+- **Escolhas no servidor**, ao lado da página: abrir de novo, em qualquer aparelho, volta de onde parou.
+- **Guardar copia para `paginas/guardadas/`**, fora da varredura que apaga as páginas com a sessão. Só o dono lista, abre e apaga.
+- **Convidado não publica apresentação com arquivo do disco**, como no `path`.
+
+**Limites.** App de antes desta versão mostra a apresentação como página comum e o envio copia o texto. No macOS o cartão abre a página
+no navegador do sistema, sem gravar nem enviar.

@@ -12,6 +12,7 @@ import { toast } from '../../ui/Toast';
 import { Icon } from '../../ui/Icon';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { onlyInitial, rememberReported, usePageDocument, usePageWebView } from './pageDocument';
+import { DeckCard } from './DeckCard';
 import { pageScreenHref, portTunnelHref } from './pageRoute';
 
 // Página publicada pelo html_render no lugar da chamada, como o cartão do nativo (page_card.rs):
@@ -19,10 +20,20 @@ import { pageScreenHref, portTunnelHref } from './pageRoute';
 // erro e expirada viram uma linha de texto apagado. A mensagem da página é do agente, não confiável:
 // só altura finita, link http(s) e texto a copiar passam.
 export const HtmlPageCard = memo(function HtmlPageCard(props: { page: HtmlPageRef; sessionName: string; serverId?: string }) {
+  if (props.page.presentation) return <PresentationCard {...props} />;
   return props.page.url
     ? <SiteCard title={props.page.title} url={props.page.url} sessionName={props.sessionName} serverId={props.serverId} />
     : <LivePageCard {...props} />;
 });
+
+// A apresentação não carrega aqui: o botão a abre em tela própria. Conversa arquivada não tem sessão que a sirva.
+function PresentationCard({ page, sessionName, serverId }: { page: HtmlPageRef; sessionName: string; serverId?: string }) {
+  const router = useRouter();
+  const n = page.presentation?.scenes ?? 0;
+  const scenes = n === 0 ? null : n === 1 ? m.page_presentation_scene() : m.page_presentation_scenes({ n });
+  const detail = [page.presentation?.summary, scenes].filter(Boolean).join(' · ');
+  return <DeckCard tour title={page.title} detail={detail} onOpen={serverId ? () => router.push(pageScreenHref(serverId, sessionName, page) as never) : undefined} />;
+}
 
 // Site de verdade só vive no app desktop; aqui o cartão só abre o endereço. O local abre pelo túnel de portas, que leva
 // o localhost da máquina da sessão ao app; sem ele (porta fora da lista da sessão, conversa arquivada, convite ou

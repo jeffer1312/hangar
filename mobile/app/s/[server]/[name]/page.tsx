@@ -15,6 +15,7 @@ import { hasImageBackground } from '../../../../src/theme/aplicarMaterial';
 import { HeaderBack, useGlassHeader } from '../../../../src/ui/glassHeader';
 import { Icon } from '../../../../src/ui/Icon';
 import { onlyInitial, usePageDocument, usePageWebView } from '../../../../src/chat/tools/pageDocument';
+import { usePresentation } from '../../../../src/chat/tools/usePresentation';
 import { one, pageFromParams } from '../../../../src/chat/tools/pageRoute';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -29,8 +30,10 @@ const EDGES: Edge[] = ['bottom', 'left', 'right'];
 
 // Página publicada pelo agente em tela própria, como o T3 no celular: voltar no cabeçalho e no gesto, zoom por pinça.
 export default function PageScreen() {
-  const params = useLocalSearchParams<{ server: string; name: string; id: string; title: string; own?: string }>();
-  const page = pageFromParams(params);
+  const params = useLocalSearchParams<{ server: string; name: string; id: string; title: string; own?: string; deck?: string }>();
+  const { id, title, own, deck } = params;
+  // Estável entre desenhos: objeto novo a cada um buscaria a página de novo.
+  const page = useMemo(() => pageFromParams({ id, title, own, deck }), [id, title, own, deck]);
   const serverId = one(params.server);
   const sessionName = one(params.name);
   return page
@@ -65,7 +68,14 @@ function Shell({ title, serverId, sessionName, actions, children }:
 function PageView({ page, serverId, sessionName }: { page: HtmlPageRef; serverId: string; sessionName: string }) {
   const { theme } = useUnistyles();
   const { state, doc, load, params, loadSource } = usePageDocument(page, sessionName, serverId);
-  const { web, applyTheme, touched, openLink, copy: copyFromPage } = usePageWebView(params, page.ownTheme);
+  const { web, applyTheme, touched, touchedAt, openLink, copy: copyFromPage } = usePageWebView(params, page.ownTheme);
+  const router = useRouter();
+  const leave = useCallback(() => {
+    if (router.canGoBack()) router.back();
+    else router.replace(`/s/${encodeURIComponent(serverId)}/${encodeURIComponent(sessionName)}` as never);
+  }, [router, serverId, sessionName]);
+  const deck = usePresentation({ page, sessionName, serverId, web, touchedAt, params, onSent: leave });
+  const { onAsk } = deck;
   // Fonte: o código da página, para ler, copiar e compartilhar (no iOS como arquivo .html, que a folha salva em Arquivos).
   const [showingSource, setShowingSource] = useState(false);
   const [source, setSource] = useState<string | null>(null);
@@ -106,7 +116,8 @@ function PageView({ page, serverId, sessionName }: { page: HtmlPageRef; serverId
   const sourceActionLabel = showingSource ? m.page_view_page() : m.page_view_source();
   const copyLabel = m.page_copy_source();
   const shareLabel = m.page_share_file();
-  const actions = useMemo(() => state === 'ready' ? (
+  // O código da apresentação é quase todo moldura do Hangar: sem Fonte.
+  const actions = useMemo(() => state === 'ready' && !page.presentation ? (
     <View style={styles.actions}>
       <Pressable onPress={toggleSource} hitSlop={8} style={styles.action} accessibilityRole="button" accessibilityState={{ selected: showingSource }}>
         <Text style={[styles.actionText, { color: accent }]}>{sourceActionLabel}</Text>
@@ -122,13 +133,14 @@ function PageView({ page, serverId, sessionName }: { page: HtmlPageRef; serverId
         </>
       )}
     </View>
-  ) : undefined, [state, toggleSource, showingSource, accent, sourceActionLabel, source, copy, copyLabel, c, share, shareLabel]);
+  ) : undefined, [state, page.presentation, toggleSource, showingSource, accent, sourceActionLabel, source, copy, copyLabel, c, share, shareLabel]);
 
   const onMessage = useCallback((e: WebViewMessageEvent) => {
     const msg = parseHostMessage(e.nativeEvent.data);
     if (msg?.kind === 'link') openLink(msg.url);
     else if (msg?.kind === 'copy') copyFromPage(msg.text);
-  }, [openLink, copyFromPage]);
+    else if (msg?.kind === 'presentation') void onAsk(msg.ask);
+  }, [openLink, copyFromPage, onAsk]);
 
   let body: React.ReactNode;
   if (state === 'loading') {
@@ -168,7 +180,7 @@ function PageView({ page, serverId, sessionName }: { page: HtmlPageRef; serverId
       <View style={[styles.flex, showingSource && styles.hidden]} onTouchStart={touched}>
         <WebView
           ref={web}
-          source={{ html: doc }}
+          source={{ html: deck.doc ?? doc }}
           style={styles.web}
           // Mesmas travas do cartão: só o documento inicial carrega, sem janela nova.
           originWhitelist={['*']}
@@ -187,7 +199,7 @@ function PageView({ page, serverId, sessionName }: { page: HtmlPageRef; serverId
       </View>
     );
   }
-  return <Shell title={page.title} serverId={serverId} sessionName={sessionName} actions={actions}>{body}</Shell>;
+  return <Shell title={deck.title ?? page.title} serverId={serverId} sessionName={sessionName} actions={actions}>{body}</Shell>;
 }
 
 const styles = StyleSheet.create((theme) => ({

@@ -1166,7 +1166,7 @@ const NAMED_SEGMENTS: &[(&[&str], usize, usize)] = &[
     (&["api", "codex-contas"], 0, 1), (&["api", "antigravity-contas"], 0, 1), (&["api", "claude-configs"], 0, 1), (&["api", "guests"], 0, 1),
     (&["api", "external-pairs"], 0, 1), (&["api", "peers"], 0, 1), (&["api", "groups"], 0, 1),
     (&["api", "connect", "devices"], 0, 1), (&["api", "connect", "peers"], 0, 1), (&["api", "hangar-terminals"], 0, 1),
-    (&["api", "scheduled-tasks"], 0, 1), (&["api", "dream", "runs"], 0, 1), (&["api", "mission", "actions"], 0, 1),
+    (&["api", "scheduled-tasks"], 0, 1), (&["api", "presentations"], 0, 1), (&["api", "dream", "runs"], 0, 1), (&["api", "mission", "actions"], 0, 1),
     (&["api", "orq"], 0, 1), (&["api", "harness", "conserto"], 0, 1),
     (&["api", "orgs"], 0, 1), (&["api", "webhooks"], 0, 1),
 ];
@@ -1238,6 +1238,7 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         // Páginas HTML da conversa: só o dono; o convidado recebe o 404 de hoje.
         .route("/api/sessions/{name}/pages/{id}", get(crate::pages::routes::page).fallback(pass_registered))
         .route("/api/sessions/{name}/pages/{id}/shot", get(crate::pages::routes::shot).fallback(pass_registered))
+        .merge(crate::pages::presentations::routes().layer(axum::middleware::from_fn_with_state(state.clone(), owner_only)))
         // Diagramas Mermaid desenhados no Chromium do servidor: só o dono; os demais levam a recusa.
         .route("/api/mermaid", axum::routing::post(crate::mermaid::route).fallback(pass_any))
         // Encerrar a sessão: toda vida fecha aqui, pelo ator ou pelo nome.

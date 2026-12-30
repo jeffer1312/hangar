@@ -4,6 +4,7 @@ import type { HtmlPageRef } from '@hangar/core';
 export function pageScreenHref(serverId: string, sessionName: string, page: HtmlPageRef): string {
   const q = new URLSearchParams({ id: page.id, title: page.title });
   if (page.ownTheme) q.set('own', '1');
+  if (page.presentation) q.set('deck', page.presentation.key);
   // Segmentos codificados: nome com `/`, `?` ou `#` quebraria a rota; o expo-router entrega os parâmetros já decodificados.
   return `/s/${encodeURIComponent(serverId)}/${encodeURIComponent(sessionName)}/page?${q.toString()}`;
 }
@@ -30,8 +31,9 @@ export function portTunnelHref(serverId: string, sessionName: string, port: numb
   return `/s/${encodeURIComponent(serverId)}/${encodeURIComponent(sessionName)}/port?${q.toString()}`;
 }
 
-export function pageFromParams(p: { id?: string | string[]; title?: string | string[]; own?: string | string[] }): HtmlPageRef | null {
+export function pageFromParams(p: { id?: string | string[]; title?: string | string[]; own?: string | string[]; deck?: string | string[] }): HtmlPageRef | null {
   const id = one(p.id);
   if (!id) return null;
-  return { id, title: one(p.title) || id, height: null, heights: {}, ownTheme: one(p.own) === '1' };
+  const key = one(p.deck);
+  return { id, title: one(p.title) || id, height: null, heights: {}, ownTheme: one(p.own) === '1', ...(key ? { presentation: { key, scenes: 0 } } : {}) };
 }

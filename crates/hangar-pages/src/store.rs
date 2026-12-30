@@ -7,6 +7,7 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::Theme;
+use super::presentation::Presentation;
 
 const GONE_AFTER: Duration = Duration::from_secs(60);
 const DRAFT_TTL: Duration = Duration::from_secs(3600);
@@ -27,9 +28,20 @@ pub struct PageMeta {
     // Arquivo que o agente abriu no navegador (`save_file`): abrir de novo troca a página dele.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<Presentation>,
+    // Apresentação guardada: a sessão de onde veio e a página original, para salvar de novo trocar a cópia.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_from: Option<KeptFrom>,
 }
 
-pub struct NewPage { pub html: String, pub title: String, pub height: Option<u32>, pub heights: BTreeMap<u32, u32>, pub draft: bool, pub own_theme: bool, pub url: Option<String> }
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct KeptFrom { pub session: String, pub page: String }
+
+/// Pasta das apresentações que a pessoa guardou: não é de sessão nenhuma, e a varredura não a apaga.
+pub const KEPT: &str = "guardadas";
+
+pub struct NewPage { pub html: String, pub title: String, pub height: Option<u32>, pub heights: BTreeMap<u32, u32>, pub draft: bool, pub own_theme: bool, pub url: Option<String>, pub presentation: Option<Presentation> }
 
 pub struct Store {
     root: PathBuf,
@@ -67,7 +79,7 @@ impl Store {
         std::fs::write(dir.join("jsonl"), jsonl)?;
         let id = new_id();
         let created = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-        let meta = PageMeta { title: page.title.clone(), height: page.height, heights: page.heights.clone(), created, draft: page.draft, own_theme: page.own_theme, url: page.url.clone(), original: true, file };
+        let meta = PageMeta { title: page.title.clone(), height: page.height, heights: page.heights.clone(), created, draft: page.draft, own_theme: page.own_theme, url: page.url.clone(), original: true, file, presentation: page.presentation.clone(), kept_from: None };
         if page.url.is_none() { write_atomic(&dir.join(format!("{id}.html")), page.html.as_bytes())?; }
         write_atomic(&dir.join(format!("{id}.json")), &serde_json::to_vec(&meta)?)?;
         Ok(id)
@@ -113,6 +125,65 @@ impl Store {
         write_atomic(&self.root.join(key).join(format!("{id}.json")), &serde_json::to_vec(&meta)?)
     }
 
+    /// O que a pessoa escolheu na apresentação, como a página mandou.
+    pub fn state(&self, key: &str, id: &str) -> io::Result<Option<String>> {
+        let Some(dir) = self.dir(key).filter(|_| valid(id)) else { return Ok(None) };
+        absent_is_none(std::fs::read_to_string(dir.join(format!("{id}.state"))))
+    }
+
+    /// `false`: a página não existe mais.
+    pub fn set_state(&self, key: &str, id: &str, state: &str) -> io::Result<bool> {
+        if self.meta(key, id)?.is_none() { return Ok(false); }
+        // Dois salvamentos ao mesmo tempo escreveriam no mesmo temporário.
+        let _turn = self.files.lock().unwrap_or_else(|e| e.into_inner());
+        std::fs::write(self.root.join(key).join(format!("{id}.state")), state).map(|()| true)
+    }
+
+    /// Copia a apresentação para as guardadas, no lugar da cópia anterior da mesma página. `None`: ela não existe mais.
+    pub fn keep(&self, key: &str, id: &str, session: &str, state: Option<&str>) -> io::Result<Option<String>> {
+        if key == KEPT {
+            if let Some(state) = state && !self.set_state(key, id, state)? { return Ok(None); }
+            return Ok(Some(id.to_owned()));
+        }
+        let (Some(mut meta), Some(html)) = (self.meta(key, id)?, self.html(key, id)?) else { return Ok(None) };
+        let state = match state { Some(s) => Some(s.to_owned()), None => self.state(key, id)? };
+        let _turn = self.files.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = self.root.join(KEPT);
+        std::fs::create_dir_all(&dir)?;
+        #[cfg(unix)]
+        { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?; }
+        let copy = self.kept()?.into_iter().find(|(_, m)| m.kept_from.as_ref().is_some_and(|k| k.page == id)).map_or_else(new_id, |(copy, _)| copy);
+        meta.created = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+        meta.kept_from = Some(KeptFrom { session: session.to_owned(), page: id.to_owned() });
+        write_atomic(&dir.join(format!("{copy}.html")), html.as_bytes())?;
+        if let Some(state) = state { std::fs::write(dir.join(format!("{copy}.state")), state)?; }
+        // Por último: a lista lê os `.json`, e cópia pela metade não aparece.
+        write_atomic(&dir.join(format!("{copy}.json")), &serde_json::to_vec(&meta)?)?;
+        Ok(Some(copy))
+    }
+
+    /// As guardadas, da mais nova para a mais antiga.
+    pub fn kept(&self) -> io::Result<Vec<(String, PageMeta)>> {
+        let Some(entries) = absent_is_none(std::fs::read_dir(self.root.join(KEPT)))? else { return Ok(Vec::new()) };
+        let mut out: Vec<(String, PageMeta)> = entries.flatten().filter_map(|e| {
+            let path = e.path();
+            if path.extension()? != "json" { return None; }
+            let id = path.file_stem()?.to_str()?.to_owned();
+            match std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
+                Some(meta) => Some((id, meta)),
+                None => { tracing::warn!(file = %path.display(), "apresentação guardada ilegível, fora da lista"); None }
+            }
+        }).collect();
+        out.sort_by(|a, b| b.1.created.cmp(&a.1.created).then_with(|| a.0.cmp(&b.0)));
+        Ok(out)
+    }
+
+    pub fn forget(&self, id: &str) -> io::Result<()> {
+        if !valid(id) { return Ok(()); }
+        for kind in ["json", "html", "state"] { absent_is_none(std::fs::remove_file(self.root.join(KEPT).join(format!("{id}.{kind}"))))?; }
+        Ok(())
+    }
+
     pub fn shot_path(&self, key: &str, id: &str, theme: Theme, width: u32) -> PathBuf {
         self.root.join(key).join(format!("{id}.{}.{width}.png", theme.as_str()))
     }
@@ -130,6 +201,7 @@ impl Store {
         for entry in entries.flatten() {
             if !entry.file_type().is_ok_and(|t| t.is_dir()) { continue; }
             let key = entry.file_name().to_string_lossy().into_owned();
+            if key == KEPT { continue; }
             let dir = entry.path();
             seen.insert(key.clone());
             // Dono ilegível não é dono ausente: apagaria as páginas de uma sessão viva.
@@ -210,7 +282,25 @@ mod tests {
         for kept in [other, second, third] { assert!(store.html("k", &kept).unwrap().is_some(), "{kept}"); }
     }
 
-    fn page() -> NewPage { NewPage { html: "<p>x</p>".into(), title: "t".into(), height: None, heights: BTreeMap::new(), draft: false, own_theme: false, url: None } }
+    fn page() -> NewPage { NewPage { html: "<p>x</p>".into(), title: "t".into(), height: None, heights: BTreeMap::new(), draft: false, own_theme: false, url: None, presentation: None } }
+
+    #[test]
+    fn a_kept_presentation_outlives_its_session_with_the_choices() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::new(dir.path().into());
+        let id = s.save("k", "/t.jsonl", &page()).unwrap();
+        assert!(s.set_state("k", &id, "{\"scene\":1}").unwrap());
+        let copy = s.keep("k", &id, "plink", None).unwrap().unwrap();
+        assert_eq!(s.keep("k", &id, "plink", Some("{\"scene\":2}")).unwrap().as_deref(), Some(copy.as_str()), "salvar de novo troca a mesma cópia");
+        let later = SystemTime::now() + Duration::from_secs(120);
+        s.sweep(&HashSet::new(), SystemTime::now());
+        s.sweep(&HashSet::new(), later);
+        assert!(s.html("k", &id).unwrap().is_none());
+        assert_eq!(s.kept().unwrap().len(), 1);
+        assert_eq!((s.html(KEPT, &copy).unwrap().unwrap(), s.state(KEPT, &copy).unwrap().unwrap()), ("<p>x</p>".into(), "{\"scene\":2}".into()));
+        s.forget(&copy).unwrap();
+        assert!(s.kept().unwrap().is_empty() && s.html(KEPT, &copy).unwrap().is_none());
+    }
 
     #[test]
     fn save_and_read_back() {
