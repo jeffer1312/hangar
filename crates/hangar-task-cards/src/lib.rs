@@ -10,6 +10,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use hangar_api::chat::{ChatEvent, ChatKind, TaskCard};
 use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::Value;
 
 /// Começo da linha final de todo pedido com texto de aviso; a memória a reconhece para não aprender com terceiros.
 pub const NOTICE_MARK: &str = "[Hangar — aviso de webhook";
@@ -68,6 +69,24 @@ pub struct Queued {
     pub left_at: Option<f64>,
 }
 
+/// As linhas da fila como o registro as confere; o lote entregue dá uma entrada por mensagem que juntou.
+pub fn queued_entries(rows: &[Value], waits: impl Fn(&Value) -> bool) -> Vec<Queued> {
+    let mut entries = Vec::new();
+    for row in rows.iter().filter(|row| row["papel"] != "assistant") {
+        let members = row["batch_entries"].as_array().map_or(std::slice::from_ref(row), Vec::as_slice);
+        let left_at = if waits(row) { None } else if members.len() > 1 { Some(f64::INFINITY) } else {
+            Some(["claimed_ts", "dispatched_ts"].iter().find_map(|key| row[*key].as_f64()).unwrap_or(0.0))
+        };
+        entries.extend(members.iter().filter_map(|member| Some(Queued {
+            id: member["id"].as_str()?.to_owned(),
+            text: hangar_core::handoff::strip_inline_dossier(member["text"].as_str()?),
+            ts: member["ts"].as_f64().unwrap_or(0.0),
+            left_at,
+        })));
+    }
+    entries
+}
+
 /// As entradas da fila durável de uma sessão, pela chave dela.
 type QueueReader = Box<dyn Fn(&str) -> std::io::Result<Vec<Queued>> + Send + Sync>;
 
@@ -76,6 +95,8 @@ struct Repeated {
     seq: i64,
     key: String,
     words: usize,
+    /// A `rolling_sum` do texto que foi ao agente.
+    sum: u64,
     sent_at: f64,
     /// A chave da sessão que o recebeu.
     session: Option<String>,
@@ -167,26 +188,103 @@ fn rewrite<'t>(text: &'t str, lines: Vec<(usize, &'t str)>, find: impl Fn(usize,
     (out, card)
 }
 
-/// Se `text` traz o pedido de `words` palavras em linhas só dele: a fila junta as mensagens com quebra de linha.
-fn has_lines_of(text: &str, words: usize, key: &str) -> bool {
-    let offset = |part: &str| part.as_ptr() as usize - text.as_ptr() as usize;
-    text.lines().filter(|line| !line.trim().is_empty()).any(|line| {
-        let start = offset(line);
-        let Some(last) = words.checked_sub(1).and_then(|at| text[start..].split_whitespace().nth(at)) else { return false };
-        let end = offset(last) + last.len();
-        text[end..].lines().next().is_none_or(|rest| rest.trim().is_empty()) && text_key(&text[start..end]) == key
-    })
+/// `text` com os pedidos de aviso trocados pelo texto de tela, e o cartão; `None` quando não há nenhum.
+fn notices(cards: Option<&Cards>, text: &str) -> Option<(String, Option<TaskCard>)> {
+    let lines: Vec<_> = notice_lines(text).collect();
+    if lines.is_empty() { return None; }
+    Some(rewrite(text, lines, |at, tag| {
+        let cards = cards?;
+        let notice = lock(&cards.index).notices.get(tag).cloned()?;
+        let range = request_around(text, at, &notice)?;
+        let (card, shown) = cards.read(notice.seq)?;
+        Some((range, card, shown))
+    }))
+}
+
+fn read_at(event: &ChatEvent) -> Option<f64> {
+    event.ts.or(event.queued_ts).or(event.line_ts)
+}
+
+/// Módulo e base da soma que se atualiza de palavra em palavra.
+const SUM_PRIME: u64 = (1 << 61) - 1;
+const SUM_BASE: u64 = 0x0b4e_0ef3_7a6d_51c9;
+
+fn sum_times(a: u64, b: u64) -> u64 {
+    (u128::from(a) * u128::from(b) % u128::from(SUM_PRIME)) as u64
+}
+
+/// Vai ao banco: a conta não pode mudar entre versões.
+fn sum_with(sum: u64, word: &str) -> u64 {
+    let word = word.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3));
+    (sum_times(sum, SUM_BASE) + word % SUM_PRIME) % SUM_PRIME
+}
+
+fn rolling_sum(text: &str) -> u64 {
+    text.split_whitespace().fold(0, sum_with)
+}
+
+/// Uma palavra da mensagem.
+struct Word {
+    at: Range<usize>,
+    starts_line: bool,
+    /// A soma do começo do texto até ela.
+    sum: u64,
+}
+
+fn words_of(text: &str) -> Vec<Word> {
+    let (mut sum, mut read) = (0, None::<usize>);
+    text.split_whitespace().map(|word| {
+        let start = word.as_ptr() as usize - text.as_ptr() as usize;
+        let starts_line = read.is_none_or(|end| text[end..start].contains('\n'));
+        let end = start + word.len();
+        read = Some(end);
+        sum = sum_with(sum, word);
+        Word { at: start..end, starts_line, sum }
+    }).collect()
+}
+
+/// Um pedido procurado dentro de uma mensagem maior.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Wanted {
+    words: usize,
+    sum: u64,
+    key: String,
+    /// `None`: o envio ainda não tem conversa.
+    seq: Option<i64>,
+}
+
+impl Wanted {
+    /// Onde `text` traz o pedido em linhas só dele: a fila junta as mensagens com quebra de linha. A soma descarta cada linha
+    /// sem reler o pedido, que pode ser enorme; a impressão digital confirma. `taken`: as palavras que já são de outro.
+    fn find(&self, text: &str, words: &[Word], taken: &mut [bool]) -> Vec<Range<usize>> {
+        let mut found = Vec::new();
+        if self.words == 0 { return found; }
+        let shift = (0..self.words).fold(1, |power, _| sum_times(power, SUM_BASE));
+        let mut first = 0;
+        while first + self.words <= words.len() {
+            let end = first + self.words;
+            let range = words[first].at.start..words[end - 1].at.end;
+            let before = first.checked_sub(1).map_or(0, |at| words[at].sum);
+            let here = words[first].starts_line && words.get(end).is_none_or(|next| next.starts_line)
+                && !taken[first] && !taken[end - 1]
+                && (words[end - 1].sum + SUM_PRIME - sum_times(before, shift)) % SUM_PRIME == self.sum
+                && text_key(&text[range.clone()]) == self.key;
+            if !here { first += 1; continue; }
+            taken[first..end].fill(true);
+            found.push(range);
+            first = end;
+        }
+        found
+    }
 }
 
 /// O limpador comum do Hangar no texto do cartão. Ele mascara a palavra depois de `Bearer`, e "Bearer token" de quem explica
 /// a autenticação não é credencial.
 pub fn scrub(text: &str) -> String {
     const HELD: char = '\u{e002}';
-    let ordinary = |word: &str| {
-        let mut rest = word.chars();
-        rest.next();
-        word.chars().count() < 16 && word.chars().all(char::is_alphabetic) && (rest.all(char::is_lowercase) || word.chars().all(char::is_uppercase))
-    };
+    /// Só estas: qualquer outra palavra pode ser a credencial.
+    const EXPLAINS: [&str; 16] = ["token", "tokens", "auth", "authentication", "authorization", "autenticação", "autenticacao", "autorização", "autorizacao",
+        "header", "headers", "cabeçalho", "cabeçalhos", "scheme", "schemes", "esquema"];
     let lower = text.to_ascii_lowercase();
     let (mut held, mut copied) = (String::with_capacity(text.len()), 0);
     for (at, scheme) in lower.match_indices("bearer") {
@@ -194,7 +292,7 @@ pub fn scrub(text: &str) -> String {
         let next = text[end..].trim_start_matches([' ', '\t']);
         if next.len() == text.len() - end || lower[..at].trim_end().ends_with("authorization:") { continue; }
         let word = next.split(char::is_whitespace).next().unwrap_or_default().trim_matches(|c: char| !c.is_alphanumeric());
-        if !ordinary(word) { continue; }
+        if !EXPLAINS.contains(&word.to_lowercase().as_str()) { continue; }
         held.push_str(&text[copied..end]);
         held.push(HELD);
         copied = end;
@@ -224,7 +322,7 @@ impl Index {
     fn load(connection: &Connection) -> rusqlite::Result<Self> {
         let mut index = Self::default();
         let mut statement = connection.prepare(
-            "SELECT seq, tag, text_key, words_before, words_after, sent_at, conversation, seen_at, seen_id, session FROM task_cards ORDER BY sent_at, seq",
+            "SELECT seq, tag, text_key, words_before, words_after, sent_at, conversation, seen_at, seen_id, session, words_sum FROM task_cards ORDER BY sent_at, seq",
         )?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
@@ -235,7 +333,8 @@ impl Index {
                 continue;
             }
             let claim = row.get::<_, Option<f64>>(7)?.zip(row.get(8)?).map(|(ts, id)| Claim { ts, id });
-            index.repeated.push(Repeated { seq, key, words: words(4)?, sent_at: row.get(5)?, session: row.get(9)?, conversation: row.get(6)?, claim, waiting: None });
+            let sum = row.get::<_, i64>(10).map(|sum| u64::try_from(sum).unwrap_or(0))?;
+            index.repeated.push(Repeated { seq, key, words: words(4)?, sum, sent_at: row.get(5)?, session: row.get(9)?, conversation: row.get(6)?, claim, waiting: None });
         }
         Ok(index)
     }
@@ -283,7 +382,7 @@ impl Cards {
         connection.execute_batch(
             "CREATE TABLE IF NOT EXISTS task_cards (
                 seq INTEGER PRIMARY KEY AUTOINCREMENT, tag TEXT, text_key TEXT NOT NULL, words_before INTEGER NOT NULL,
-                words_after INTEGER NOT NULL, sent_at REAL NOT NULL, session TEXT, conversation TEXT, seen_at REAL, seen_id TEXT,
+                words_after INTEGER NOT NULL, words_sum INTEGER NOT NULL, sent_at REAL NOT NULL, session TEXT, conversation TEXT, seen_at REAL, seen_id TEXT,
                 card TEXT NOT NULL, shown TEXT NOT NULL
             );",
         )?;
@@ -301,15 +400,15 @@ impl Cards {
     /// envio, para [`Self::bind`] e [`Self::forget`].
     pub fn record(&self, sent: &Sent, dispatched: &str) -> rusqlite::Result<i64> {
         let card = serde_json::to_string(&sent.card).map_err(|error| rusqlite::Error::ToSqlConversionFailure(error.into()))?;
-        let (key, sent_at) = (text_key(dispatched), sent.card.sent_at);
+        let (key, sum, sent_at) = (text_key(dispatched), rolling_sum(dispatched), sent.card.sent_at);
         let words = |text: &str| text.split_whitespace().count();
         let (before, after) = sent.tag.as_deref()
             .and_then(|tag| notice_lines(dispatched).find(|(_, found)| *found == tag))
             .map_or_else(|| (0, words(dispatched)), |(at, _)| (words(&dispatched[..at]), words(&dispatched[at..])));
         let connection = lock(&self.connection);
         connection.execute(
-            "INSERT INTO task_cards(tag, text_key, words_before, words_after, sent_at, card, shown) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![sent.tag, key, before as i64, after as i64, sent_at, card, sent.shown],
+            "INSERT INTO task_cards(tag, text_key, words_before, words_after, words_sum, sent_at, card, shown) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![sent.tag, key, before as i64, after as i64, sum as i64, sent_at, card, sent.shown],
         )?;
         let seq = connection.last_insert_rowid();
         let mut index = lock(&self.index);
@@ -317,7 +416,7 @@ impl Cards {
             Some(tag) => { index.notices.insert(tag.clone(), Notice { seq, key, before, after }); }
             None => {
                 let at = index.repeated.partition_point(|row| row.sent_at <= sent_at);
-                index.repeated.insert(at, Repeated { seq, key, words: after, sent_at, session: None, conversation: None, claim: None, waiting: None });
+                index.repeated.insert(at, Repeated { seq, key, words: after, sum, sent_at, session: None, conversation: None, claim: None, waiting: None });
             }
         }
         prune(&connection, &mut index)?;
@@ -363,6 +462,29 @@ impl Cards {
         index.row(seq).filter(|row| row.claim.is_none()).map(|row| row.seq)
     }
 
+    /// O texto de tela de cada entrada que ainda espera e difere do gravado, pelo id dela: editar por ele mandaria ao agente o
+    /// texto mascarado. O texto igual ao de um envio de sessão ainda desconhecida só passa pelo limpador; `session` `None`: não
+    /// se sabe de quem é a fila.
+    pub fn waiting(&self, session: Option<&str>, entries: &[Queued]) -> HashMap<String, String> {
+        let of_request = |entry: &Queued| {
+            let near = {
+                let index = lock(&self.index);
+                index.repeated[index.around(entry.ts)].iter()
+                    .filter(|row| session.is_none() || row.session.is_none() || row.session.as_deref() == session)
+                    .map(|row| (row.key.clone(), session.is_none() || row.session.is_none())).collect::<Vec<_>>()
+            };
+            if near.is_empty() { return None; }
+            let own = session.and_then(|session| self.queued(session, &entry.id, entries)).and_then(|seq| self.read(seq));
+            if let Some((_, shown)) = own { return Some(shown); }
+            let key = text_key(&entry.text);
+            near.into_iter().any(|(near, unknown)| unknown && near == key).then(|| scrub(&entry.text))
+        };
+        entries.iter().filter(|entry| entry.left_at.is_none())
+            .filter_map(|entry| Some((entry, notices(Some(self), &entry.text).map(|(shown, _)| shown).or_else(|| of_request(entry))?)))
+            .filter(|(entry, shown)| *shown != entry.text)
+            .map(|(entry, shown)| (entry.id.clone(), shown)).collect()
+    }
+
     /// O envio foi recusado: a mesma frase que aparecer depois não é dele.
     pub fn forget(&self, seq: i64) -> rusqlite::Result<()> {
         let connection = lock(&self.connection);
@@ -378,25 +500,25 @@ impl Cards {
     pub fn apply(&self, event: &mut ChatEvent, conversation: Option<&str>) {
         if event.kind != ChatKind::UserMsg { return; }
         let Some(text) = event.text.as_deref() else { return };
-        let lines: Vec<_> = notice_lines(text).collect();
-        let (shown, card) = if !lines.is_empty() {
-            rewrite(text, lines, |at, tag| {
-                let notice = lock(&self.index).notices.get(tag).cloned()?;
-                let range = request_around(text, at, &notice)?;
-                let (card, shown) = self.read(notice.seq)?;
-                Some((range, card, shown))
-            })
-        } else {
+        let (shown, card) = if let Some(found) = notices(Some(self), text) { found } else {
             let conversation = conversation.filter(|id| !id.is_empty());
-            let Some(ts) = event.ts.or(event.queued_ts).or(event.line_ts) else { return };
+            let Some(ts) = read_at(event) else { return };
             match self.repeated(text, &event.id, ts, conversation).and_then(|seq| self.read(seq)) {
                 Some((card, shown)) => (shown, Some(card)),
-                None if self.carries(text, ts, conversation) => (scrub(text), None),
-                None => return,
+                None => match self.joined(text, ts, conversation) { Some(shown) => (shown, None), None => return },
             }
         };
         event.text = Some(shown);
         event.task_card = card;
+    }
+
+    /// Só o texto de tela, sem cartão. A prévia e a busca leem fora de ordem: por elas, o envio ficaria com a frase da pessoa.
+    pub fn mask(&self, event: &mut ChatEvent, conversation: Option<&str>) {
+        if event.kind != ChatKind::UserMsg { return; }
+        let Some(text) = event.text.as_deref() else { return };
+        let shown = notices(Some(self), text).map(|(shown, _)| shown)
+            .or_else(|| self.joined(text, read_at(event)?, conversation.filter(|id| !id.is_empty())));
+        if let Some(shown) = shown { event.text = Some(shown); }
     }
 
     /// O envio mais recente deste texto que a mensagem pode ser; ela fica com ele.
@@ -439,16 +561,46 @@ impl Cards {
         Some(first.into_iter().filter(|(_, entry)| entry.left_at.is_none_or(|left| ts < left - CLOCK_SLACK_S)).map(|(seq, _)| seq).collect())
     }
 
-    /// Se a mensagem traz um pedido desta conversa junto de outro texto.
-    fn carries(&self, text: &str, ts: f64, conversation: Option<&str>) -> bool {
-        let Some(conversation) = conversation else { return false };
-        let mut requests: Vec<_> = {
+    /// `text` com cada pedido desta conversa trocado pelo texto de tela dele; `None` quando não traz nenhum. O pedido que ainda
+    /// não tem conversa pode ser desta: o trecho igual passa pelo limpador.
+    fn joined(&self, text: &str, ts: f64, conversation: Option<&str>) -> Option<String> {
+        let conversation = conversation?;
+        let mut wanted: Vec<_> = {
             let index = lock(&self.index);
-            index.repeated[index.around(ts)].iter().filter(|row| row.conversation.as_deref() == Some(conversation)).map(|row| (row.words, row.key.clone())).collect()
+            let mut wanted = HashMap::new();
+            for row in &index.repeated[index.around(ts)] {
+                let here = row.conversation.as_deref().map(|own| own == conversation);
+                if here == Some(false) { continue; }
+                let found = wanted.entry(row.key.as_str()).or_insert_with(|| Wanted { words: row.words, sum: row.sum, key: row.key.clone(), seq: None });
+                if here == Some(true) { found.seq = Some(row.seq); }
+            }
+            wanted.into_values().collect()
         };
-        requests.sort_unstable();
-        requests.dedup();
-        requests.iter().any(|(words, key)| has_lines_of(text, *words, key))
+        if wanted.is_empty() { return None; }
+        // O maior primeiro: um pedido pode ser uma linha de outro.
+        wanted.sort_unstable_by(|a, b| b.cmp(a));
+        let words = words_of(text);
+        let mut taken = vec![false; words.len()];
+        let mut found = Vec::new();
+        for request in &wanted {
+            let ranges = request.find(text, &words, &mut taken);
+            if ranges.is_empty() { continue; }
+            let shown = request.seq.and_then(|seq| self.read(seq)).map(|(_, shown)| shown);
+            found.extend(ranges.into_iter().map(|range| {
+                let shown = shown.clone().unwrap_or_else(|| scrub(&text[range.clone()]));
+                (range, shown)
+            }));
+        }
+        if found.is_empty() { return None; }
+        found.sort_unstable_by_key(|(range, _)| range.start);
+        let (mut out, mut copied) = (String::with_capacity(text.len()), 0);
+        for (range, shown) in found {
+            out.push_str(&text[copied..range.start]);
+            out.push_str(&shown);
+            copied = range.end;
+        }
+        out.push_str(&text[copied..]);
+        Some(out)
     }
 
     /// Grava de quem é o envio agora: a última gravação sempre leva o que está na memória.
@@ -537,17 +689,23 @@ fn settled(done: Option<rusqlite::Result<()>>) {
 }
 
 pub fn apply(event: &mut ChatEvent, conversation: Option<&str>) {
-    if let Some(cards) = CARDS.get() { return cards.apply(event, conversation); }
-    let Some(text) = event.text.as_deref().filter(|_| event.kind == ChatKind::UserMsg) else { return };
-    let lines: Vec<_> = notice_lines(text).collect();
-    if !lines.is_empty() { event.text = Some(rewrite(text, lines, |_, _| None).0); }
+    match CARDS.get() { Some(cards) => cards.apply(event, conversation), None => hide_notices(event) }
 }
 
-/// O texto de tela da entrada `id` da fila, quando difere do gravado: editar por ele mandaria ao agente o texto mascarado.
-pub fn masked_waiting(id: &str, text: &str, ts: Option<f64>) -> Option<String> {
-    let mut event = ChatEvent { kind: ChatKind::UserMsg, id: format!("{WAITING}{id}"), text: Some(text.to_owned()), queued_ts: ts, ..Default::default() };
-    apply(&mut event, None);
-    event.text.filter(|shown| shown != text)
+pub fn mask(event: &mut ChatEvent, conversation: Option<&str>) {
+    match CARDS.get() { Some(cards) => cards.mask(event, conversation), None => hide_notices(event) }
+}
+
+/// Sem registro aberto.
+fn hide_notices(event: &mut ChatEvent) {
+    let Some(text) = event.text.as_deref().filter(|_| event.kind == ChatKind::UserMsg) else { return };
+    if let Some((shown, _)) = notices(None, text) { event.text = Some(shown); }
+}
+
+pub fn waiting(session: Option<&str>, entries: &[Queued]) -> HashMap<String, String> {
+    if let Some(cards) = CARDS.get() { return cards.waiting(session, entries); }
+    entries.iter().filter(|entry| entry.left_at.is_none())
+        .filter_map(|entry| Some((entry.id.clone(), notices(None, &entry.text)?.0))).collect()
 }
 
 pub fn mark(conversation: &str) -> Option<u64> {
@@ -557,6 +715,7 @@ pub fn mark(conversation: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     const START: f64 = 1_798_545_600.0;
     const HERE: Option<&str> = Some("conversa");
@@ -748,19 +907,103 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cards = open(&dir);
         let request = "Rode com\npassword=hunter2 agora";
-        let seq = cards.record(&sent("Tarefa", None, "x", START), request).unwrap();
+        let seq = cards.record(&sent("Tarefa", None, "PEDIDO", START), request).unwrap();
         cards.bind(seq, "k1", HERE).unwrap();
-        let event = applied(&cards, message("u1", &format!("antes\n{request}\ndepois"), START + 1.0));
-        assert_eq!((event.text.as_deref(), event.task_card), (Some("antes\nRode com\npassword=*** agora\ndepois"), None));
+        // O que a pessoa escreveu em volta fica como ela escreveu.
+        let event = applied(&cards, message("u1", &format!("use o Bearer abcdefghij\r\n{request}\r\n\n  token=abc\n{request}"), START + 1.0));
+        assert_eq!((event.text.as_deref(), event.task_card), (Some("use o Bearer abcdefghij\r\nPEDIDO\r\n\n  token=abc\nPEDIDO"), None));
         let own = format!("{request} mesmo");
         assert_eq!(applied(&cards, message("u2", &own, START + 2.0)).text, Some(own), "só o pedido inteiro, em linhas só dele");
     }
 
     #[test]
+    fn a_long_request_is_found_among_lines_that_repeat_its_beginning() {
+        let dir = tempfile::tempdir().unwrap();
+        let cards = open(&dir);
+        let long = format!("{}fim", "linha\n".repeat(500));
+        for (request, shown) in [(long.as_str(), "LONGO"), ("linha\nfim", "CURTO")] {
+            let seq = cards.record(&sent("Tarefa", None, shown, START), request).unwrap();
+            cards.bind(seq, "k1", HERE).unwrap();
+        }
+        let text = |cards: &Cards, text: String| applied(cards, message("u1", &text, START + 1.0)).text.unwrap();
+        for cards in [cards, open(&dir)] {
+            assert_eq!(text(&cards, format!("{}{long}\nlinha\nfim\ndepois", "linha\n".repeat(700))), format!("{}LONGO\nCURTO\ndepois", "linha\n".repeat(700)));
+            let near = format!("{}fim da linha", "linha\n".repeat(700));
+            assert_eq!(text(&cards, near.clone()), near);
+        }
+    }
+
+    #[test]
+    fn a_request_whose_conversation_is_unknown_only_loses_its_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        let cards = open(&dir);
+        let request = "Rode com password=hunter2 agora";
+        let seq = cards.record(&sent("Tarefa", None, "PEDIDO", START), request).unwrap();
+        for session in [None, Some("k1")] {
+            if let Some(session) = session { cards.bind(seq, session, None).unwrap(); }
+            let event = applied(&cards, message("u1", request, START + 1.0));
+            assert_eq!((event.text.as_deref(), event.task_card), (Some("Rode com password=*** agora"), None));
+        }
+        cards.appeared("k1", "conversa").unwrap();
+        assert!(is_card(&cards, message("u2", request, START + 2.0)), "ninguém tinha ficado com o envio");
+    }
+
+    #[test]
+    fn a_preview_or_the_search_never_takes_the_sending() {
+        let dir = tempfile::tempdir().unwrap();
+        let cards = open(&dir);
+        let seq = cards.record(&sent("Tarefa", None, "PEDIDO", START), "continue").unwrap();
+        cards.bind(seq, "k1", HERE).unwrap();
+        let mark = cards.mark("conversa");
+        let mut owner = message("pessoa", "continue", START + 60.0);
+        cards.mask(&mut owner, HERE);
+        assert_eq!((owner.text.as_deref(), owner.task_card), (Some("PEDIDO"), None));
+        assert_eq!(cards.mark("conversa"), mark);
+        for cards in [cards, open(&dir)] { assert!(is_card(&cards, message("u1", "continue", START + 90.0)), "a da tarefa chega depois e fica com ele"); }
+    }
+
+    #[test]
+    fn a_waiting_entry_is_masked_only_when_it_holds_the_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let cards = open(&dir);
+        let request = "Rode com password=hunter2 agora";
+        let seq = cards.record(&sent("Tarefa", None, "PEDIDO", START), request).unwrap();
+        let entries = [entry("q1", request, START + 1.0, None), entry("q2", request, START + 30.0, None), entry("q3", "outra coisa", START + 31.0, None),
+            entry("q4", &notice("aviso-zz"), 0.0, None), entry("q5", request, START + 32.0, Some(START + 40.0))];
+        let waiting = |session: Option<&str>| {
+            let mut found: Vec<_> = cards.waiting(session, &entries).into_iter().filter(|(id, _)| id != "q4").collect();
+            assert!(!cards.waiting(session, &entries)["q4"].contains("segredo-123"));
+            found.sort();
+            found
+        };
+        let scrubbed = ["q1", "q2"].map(|id| (id.to_owned(), "Rode com password=*** agora".to_owned()));
+        assert_eq!(waiting(Some("k1")), scrubbed, "o envio ainda não tem sessão");
+        cards.bind(seq, "k1", None).unwrap();
+        assert_eq!(waiting(Some("k1")), [("q1".to_owned(), "PEDIDO".to_owned())], "a segunda é a que a pessoa pôs na fila");
+        assert!(waiting(Some("k2")).is_empty(), "a fila é de outra sessão");
+        assert_eq!(waiting(None), scrubbed, "sem saber de quem é a fila");
+    }
+
+    #[test]
+    fn the_queue_says_which_requests_still_wait_and_which_left_alone() {
+        let rows = [
+            json!({"id": "a", "text": "confira", "ts": 10.0, "delivered": false}),
+            json!({"id": "b", "text": "confira", "ts": 11.0, "delivered": true, "claimed_ts": 40.0}),
+            json!({"id": "batch-1", "text": "um\ndois", "ts": 12.0, "delivered": true, "claimed_ts": 41.0,
+                "batch_entries": [{"id": "c", "text": "um", "ts": 12.0}, {"id": "d", "text": "dois", "ts": 13.0}]}),
+            json!({"id": "nota", "text": "confira", "ts": 14.0, "papel": "assistant", "delivered": true}),
+        ];
+        let entries = queued_entries(&rows, hangar_core::queue_row::row_waits);
+        let seen: Vec<_> = entries.iter().map(|entry| (entry.id.as_str(), entry.text.as_str(), entry.ts, entry.left_at)).collect();
+        assert_eq!(seen, [("a", "confira", 10.0, None), ("b", "confira", 11.0, Some(40.0)),
+            ("c", "um", 12.0, Some(f64::INFINITY)), ("d", "dois", 13.0, Some(f64::INFINITY))]);
+    }
+
+    #[test]
     fn a_sentence_about_bearer_tokens_is_not_a_credential() {
-        let plain = "Confira a autenticação Bearer token da API e o Bearer.";
+        let plain = "Confira a autenticação Bearer token da API, o Bearer Authentication e o Bearer.";
         assert_eq!(scrub(plain), plain);
-        assert_eq!(scrub("Authorization: Bearer abc; use Bearer a1b2c3d4"), "Authorization: Bearer ***; use Bearer ***");
+        assert_eq!(scrub("Authorization: Bearer abc; use Bearer a1b2c3d4 ou Bearer abcdefghij"), "Authorization: Bearer ***; use Bearer *** ou Bearer ***");
     }
 
     #[test]

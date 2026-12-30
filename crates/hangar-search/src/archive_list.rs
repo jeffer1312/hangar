@@ -833,7 +833,7 @@ fn last_message<'e>(events: impl Iterator<Item = &'e ChatEvent>, path: &Path) ->
     events.into_iter().find(|e| matches!(e.kind, ChatKind::UserMsg | ChatKind::AssistantMsg) && e.text.as_deref().is_some_and(|t| !t.is_empty()))
         .map(|e| {
             let conversation = hangar_transcript::session_key(&path.to_string_lossy());
-            let shown = hangar_transcript::wire::clip_for_wire(e.clone(), Some(&conversation));
+            let shown = hangar_transcript::wire::clip_for_index(e.clone(), Some(&conversation));
             crate::cut(&hangar_transcript::plain::plain_text(shown.text.as_deref().unwrap_or("")))
         })
 }

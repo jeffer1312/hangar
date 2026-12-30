@@ -21,6 +21,16 @@ const NOTICE_END: &str = " KB. O conteúdo inteiro está na conversa original, n
 /// evento saiu (`session_key`); `None` no transcript de um subagente, que não recebe pedido de tarefa.
 pub fn clip_for_wire(mut event: ChatEvent, conversation: Option<&str>) -> ChatEvent {
     hangar_task_cards::apply(&mut event, conversation);
+    clip(event)
+}
+
+/// O evento para a prévia e a busca, que não dão o pedido de tarefa à mensagem: elas leem a conversa fora de ordem.
+pub fn clip_for_index(mut event: ChatEvent, conversation: Option<&str>) -> ChatEvent {
+    hangar_task_cards::mask(&mut event, conversation);
+    clip(event)
+}
+
+fn clip(mut event: ChatEvent) -> ChatEvent {
     if let Some(input) = &mut event.tool_input { input.values_mut().for_each(clip_value); }
     if let Some(result) = &mut event.result { clip_text(result); }
     if let Some(hunks) = &mut event.patch {
@@ -173,6 +183,9 @@ mod tests {
         });
         let typed = |uuid: &str, at: &str| json!({"parentUuid": null, "isSidechain": false, "type": "user", "uuid": uuid, "timestamp": at,
             "message": {"role": "user", "content": "Confira a fila."}, "cwd": "/x", "sessionId": "conversa"});
+        let owner = crate::LineParser::new(crate::Provider::Claude).feed(typed("u4", "2026-12-29T12:10:00.000Z").to_string().as_bytes(), 0).remove(0);
+        let previewed = clip_for_index(owner, Some("conversa"));
+        assert_eq!((previewed.text.as_deref(), previewed.task_card), (Some("Confira a fila."), None), "a prévia não fica com o envio");
         let [task, owner] = lines([typed("u3", "2026-12-29T12:00:09.000Z"), typed("u4", "2026-12-29T12:10:00.000Z")]);
         assert_eq!((task.ts, task.task_card), (None, Some(timed.clone())));
         assert_eq!(owner.task_card, None);
@@ -185,7 +198,7 @@ mod tests {
         assert_eq!(removed.task_card, Some(timed));
         let queue = dir.path().join("fila.jsonl");
         std::fs::write(&queue, format!("{}\n", json!({"id": "q1", "text": raw, "ts": 100.0, "delivered": false}))).unwrap();
-        let panel = crate::history::queue_panel_entries(&queue, 0.0).unwrap();
+        let panel = crate::history::queue_panel_entries(&queue, Some("chave"), 0.0).unwrap();
         assert_eq!((&panel.entries[0]["text"], &panel.entries[0]["task_request"]), (&json!("Chave `•••`"), &json!(true)));
         let plain = ChatEvent { text: Some("oi".into()), ..crate::event(hangar_api::chat::ChatKind::UserMsg, "u2".into()) };
         assert_eq!(clip_for_wire(plain.clone(), Some("conversa")), plain);

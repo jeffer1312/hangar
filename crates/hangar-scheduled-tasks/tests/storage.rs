@@ -518,4 +518,9 @@ fn storage_card_of_a_timed_task_says_when_it_repeats_and_the_first_sentence() {
     assert_eq!((sent.tag, sent.shown.as_str()), (None, "Revise as mudanças. Depois avise."));
     assert_eq!((sent.card.source.as_str(), sent.card.schedule), ("schedule", Some(serde_json::json!({"kind": "interval", "minutes": 5}))));
     assert_eq!((sent.card.task_id, sent.card.title.as_str(), sent.card.step), (task.id, "Revise as mudanças.", None));
+    // A chave cruza o corte do rótulo.
+    let card = hangar_scheduled_tasks::CardFields { step: Some("Publicar com a chave password=hunter2-hunter2".into()), title: Some("Rode com password=hunter2".into()) };
+    let task = store.create(TaskInput { card, ..input() }, now, &Utc).unwrap();
+    let card = store.reserve(&task.id, now, &Utc, true).unwrap().card.card;
+    assert_eq!((card.step.as_deref(), card.title.as_str()), (Some("Publicar com a chave password=***"), "Rode com password=***"));
 }

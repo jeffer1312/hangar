@@ -48,7 +48,8 @@ function stepLine({ kind, event, phase }: Pick<SubagentStep, 'kind' | 'event' | 
   if (kind === 'speech') return said(firstSentence(text, LINE_MAX));
   if (kind === 'notice') return { before: isNoticeLine(event) ? noticeTitle(event) : noticePhrase(event), target: '', after: '', tool: '', more: false };
   if (kind === 'message') {
-    const attached = !!event.image_count || !!parseImageMessage(text);
+    // O cartão da tarefa só aparece com a etapa aberta.
+    const attached = !!event.task_card || !!event.image_count || !!parseImageMessage(text);
     return { before: mine ? m.native_you() : m.activity_step_message(), target: '', after: summarizeText(text, LINE_MAX), tool: '', more: attached || text.length > LINE_MAX };
   }
   const name = event.tool_name ?? '';

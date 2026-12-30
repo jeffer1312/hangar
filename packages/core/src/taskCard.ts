@@ -5,9 +5,10 @@ import type { TaskCard } from './types';
 const WEEKDAYS = [m.scheduled_weekday_sun, m.scheduled_weekday_mon, m.scheduled_weekday_tue, m.scheduled_weekday_wed,
   m.scheduled_weekday_thu, m.scheduled_weekday_fri, m.scheduled_weekday_sat];
 
-/** Quando a tarefa roda, para ler ao lado do nome dela; `null` em horário que este app não conhece. */
+/** Quando a tarefa roda, para ler ao lado do nome dela; `null` em origem ou horário que este app não conhece. */
 export function taskCardFrequency({ source, schedule }: Pick<TaskCard, 'source' | 'schedule'>): string | null {
   if (source === 'webhook') return m.task_card_service();
+  if (source !== 'schedule') return null;
   if (schedule?.kind === 'once') return m.task_card_once();
   if (schedule?.kind === 'interval' && schedule.minutes) {
     const { minutes } = schedule;

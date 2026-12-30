@@ -23,7 +23,7 @@ use super::{Ctx, Write, WriteRoute, admit, busy_body, detail_body, failed_status
 use crate::mods::state::random_hex;
 use crate::interactions::{ExpectedInteraction, InteractionError};
 use crate::routes::{AppState, cors};
-use crate::scheduled_tasks::{forget_card, queued_entries};
+use crate::scheduled_tasks::forget_card;
 use crate::runtime::gateway::{EntryHandle, RuntimeRegistry, WriteTarget};
 use crate::runtime::protocol::{Disposition, OperationKind, RuntimeCommand, RuntimeError, RuntimeReply};
 use crate::runtime::queue::{Action, queue_text_ok};
@@ -633,7 +633,7 @@ pub(super) async fn asleep_queue(runtime: &RuntimeRegistry, name: &str, route: W
             if !queue_text_ok(&text) { (StatusCode::UNPROCESSABLE_ENTITY, detail_body("queue_text_invalid", MSG_QUEUE_TEXT, json!({}))) }
             else {
                 let loaded = action(Action::Load).await;
-                if task_request(&loaded, &entry_id) { queue_refused("queue_task_request", MSG_QUEUE_TASK) } else {
+                if task_request(&loaded, key, &entry_id) { queue_refused("queue_task_request", MSG_QUEUE_TASK) } else {
                     let card = task_card(&loaded, key, &entry_id);
                     let done = queue_change_answer(&action(Action::Edit { entry_id, text }).await, "edited");
                     if done.0.is_success() { forget_card(card).await; }
@@ -744,15 +744,13 @@ fn task_card(loaded: &Result<Value, RuntimeError>, key: &str, entry_id: &str) ->
 }
 
 fn card_of(rows: &[Value], key: &str, entry_id: &str) -> Option<i64> {
-    hangar_task_cards::queued(key, entry_id, &queued_entries(rows, crate::runtime::queue::row_waits))
+    hangar_task_cards::queued(key, entry_id, &hangar_task_cards::queued_entries(rows, crate::runtime::queue::row_waits))
 }
 
 /// A entrada que o painel marca com `task_request`: gravar a edição mandaria ao agente o texto mascarado.
-fn task_request(loaded: &Result<Value, RuntimeError>, entry_id: &str) -> bool {
-    loaded.as_ref().ok().and_then(Value::as_array).into_iter().flatten()
-        .find(|row| row["id"] == entry_id)
-        .and_then(|row| row["text"].as_str().map(|text| (row, hangar_core::handoff::strip_inline_dossier(text))))
-        .is_some_and(|(row, text)| hangar_task_cards::masked_waiting(entry_id, &text, row["ts"].as_f64()).is_some())
+fn task_request(loaded: &Result<Value, RuntimeError>, key: &str, entry_id: &str) -> bool {
+    loaded.as_ref().ok().and_then(Value::as_array)
+        .is_some_and(|rows| hangar_task_cards::waiting(Some(key), &hangar_task_cards::queued_entries(rows, crate::runtime::queue::row_waits)).contains_key(entry_id))
 }
 
 pub async fn queue_edit(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
@@ -766,7 +764,7 @@ pub async fn queue_edit(State(st): State<Arc<AppState>>, ConnectInfo(peer): Conn
         return answer(&ctx, (StatusCode::UNPROCESSABLE_ENTITY, detail_body("queue_text_invalid", MSG_QUEUE_TEXT, json!({}))));
     }
     let loaded = ctx.target.handle.queue(random_hex(16), Action::Load).await;
-    if task_request(&loaded, &entry_id) {
+    if task_request(&loaded, &ctx.target.key, &entry_id) {
         return answer(&ctx, queue_refused("queue_task_request", MSG_QUEUE_TASK));
     }
     let card = task_card(&loaded, &ctx.target.key, &entry_id);

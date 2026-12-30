@@ -270,29 +270,11 @@ pub fn open_cards(home: &std::path::Path, claude: &std::path::Path) {
             let state = crate::runtime::queue::load_state(&crate::runtime::codex_terminal::queue_files(&queues, session).0)?;
             Ok(state.map(|state| {
                 let waiting = crate::runtime::queue::waiting_ids(&state, 0.0);
-                queued_entries(&state.rows, |row| waiting.iter().any(|id| row["id"] == *id))
+                hangar_task_cards::queued_entries(&state.rows, |row| waiting.iter().any(|id| row["id"] == *id))
             }).unwrap_or_default())
         })),
         Err(error) => tracing::warn!(code = "task_cards_unavailable", %error, "cartões das tarefas indisponíveis; os pedidos aparecem como mensagem comum"),
     }
-}
-
-/// As entradas da fila como o registro dos cartões as confere; o lote entregue dá uma por mensagem que juntou.
-pub(crate) fn queued_entries(rows: &[Value], waits: impl Fn(&Value) -> bool) -> Vec<hangar_task_cards::Queued> {
-    let mut entries = Vec::new();
-    for row in rows.iter().filter(|row| row["papel"] != "assistant") {
-        let members = row["batch_entries"].as_array().map_or(std::slice::from_ref(row), Vec::as_slice);
-        let left_at = if waits(row) { None } else if members.len() > 1 { Some(f64::INFINITY) } else {
-            Some(["claimed_ts", "dispatched_ts"].iter().find_map(|key| row[*key].as_f64()).unwrap_or(0.0))
-        };
-        entries.extend(members.iter().filter_map(|member| Some(hangar_task_cards::Queued {
-            id: member["id"].as_str()?.to_owned(),
-            text: hangar_core::handoff::strip_inline_dossier(member["text"].as_str()?),
-            ts: member["ts"].as_f64()?,
-            left_at,
-        })));
-    }
-    entries
 }
 
 /// Antes do envio: a mensagem pode aparecer na conversa antes de a entrega responder.
@@ -667,6 +649,8 @@ impl Host for SessionHost {
                                     asks_approval: guest.asks_approval,
                                 };
                                 let name = opened.body["name"].as_str().unwrap_or_default().to_owned();
+                                // Se a posse falhar e a sessão continuar aberta, daqui não sai mais a chave dela.
+                                bind_card(&state, card, &name, &opened.key).await;
                                 let claimed = host.claim(opened, &owner).await;
                                 state.login_guests.release_opening(&name);
                                 match claimed {
@@ -1769,21 +1753,6 @@ mod tests {
         let closed = crate::session_open::OpenError::new(500, "erro_criacao_sessao", "o dono da sessão não foi registrado")
             .with_params(json!({"session": "task-1", "cleanup": true}));
         assert_eq!(refused(&closed).session, None, "fechada, não há conversa a conferir");
-    }
-
-    #[test]
-    fn the_queue_says_which_requests_still_wait_and_which_left_alone() {
-        let rows = [
-            json!({"id": "a", "text": "confira", "ts": 10.0, "delivered": false}),
-            json!({"id": "b", "text": "confira", "ts": 11.0, "delivered": true, "claimed_ts": 40.0}),
-            json!({"id": "batch-1", "text": "um\ndois", "ts": 12.0, "delivered": true, "claimed_ts": 41.0,
-                "batch_entries": [{"id": "c", "text": "um", "ts": 12.0}, {"id": "d", "text": "dois", "ts": 13.0}]}),
-            json!({"id": "nota", "text": "confira", "ts": 14.0, "papel": "assistant", "delivered": true}),
-        ];
-        let entries = queued_entries(&rows, crate::runtime::queue::row_waits);
-        let seen: Vec<_> = entries.iter().map(|entry| (entry.id.as_str(), entry.text.as_str(), entry.ts, entry.left_at)).collect();
-        assert_eq!(seen, [("a", "confira", 10.0, None), ("b", "confira", 11.0, Some(40.0)),
-            ("c", "um", 12.0, Some(f64::INFINITY)), ("d", "dois", 13.0, Some(f64::INFINITY))]);
     }
 
     #[test]

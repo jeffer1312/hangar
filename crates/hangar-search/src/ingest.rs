@@ -500,7 +500,7 @@ fn absorb_events(st: &mut FileState, events: Vec<ChatEvent>, cwd: Option<&str>, 
     let msgs: Vec<_> = events.into_iter()
         .filter(|e| matches!(e.kind, ChatKind::UserMsg | ChatKind::AssistantMsg) && e.text.as_deref().is_some_and(|t| !t.is_empty()))
         // A chave de um serviço não vai à prévia nem ao índice.
-        .map(|e| hangar_transcript::wire::clip_for_wire(e, st.conversation.as_deref()))
+        .map(|e| hangar_transcript::wire::clip_for_index(e, st.conversation.as_deref()))
         .collect();
     let first_user = msgs.iter().find(|e| e.kind == ChatKind::UserMsg).and_then(|e| e.text.as_deref());
     if !st.head_done {
@@ -606,7 +606,7 @@ fn ingest(tx: &Transaction, path: &str, found: &Found, ino: i64, old: Option<&Kn
                 let tail = records.archived_claude_tail(record,Path::new(path),home,1)?;
                 st.preview = head.preview;st.has_user = true;st.head_done = true;st.cwd = found.cwd.clone();
                 st.last_text = tail.iter().rev().find(|event|event.text.as_ref().is_some_and(|text|!text.is_empty()))
-                    .and_then(|event|hangar_transcript::wire::clip_for_wire(event.clone(),st.conversation.as_deref()).text).unwrap_or_default();
+                    .and_then(|event|hangar_transcript::wire::clip_for_index(event.clone(),st.conversation.as_deref()).text).unwrap_or_default();
             }
             st.offset = st.offset.max(start);
             Some((record["id"].as_str().ok_or_else(invalid)?, imported))

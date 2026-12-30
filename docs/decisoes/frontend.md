@@ -3674,7 +3674,7 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
 - **Abrir.** No nativo, o botão "Ver detalhes", que entra na ordem do Tab; no celular, a faixa inteira, com o toque longo para copiar e compartilhar.
 - **Seta para cima no campo do nativo** pula o pedido de tarefa: não foi a pessoa que escreveu.
 - **Dia da semana** sai minúsculo em português e com maiúscula em inglês.
-- **Busca na conversa do nativo.** Lê também o nome, a etapa e o título, e abre o cartão quando o achado está só no texto fechado. O marcador lateral de mensagens mostra o título.
+- **Busca na conversa do nativo.** Lê também o nome, a etapa e o título, abre o cartão quando o achado está só no texto fechado e rola a caixa dos detalhes até ele. O marcador lateral de mensagens mostra o título.
 - **De onde vem o cartão:** [plataforma.md](plataforma.md#pedido-de-tarefa-agendada-vira-cartão-na-conversa-29122026).
 - **Sem prova ainda.** O cartão no aparelho, a rolagem dele dentro da lista do Android e o realce do achado além da parte à vista.
 

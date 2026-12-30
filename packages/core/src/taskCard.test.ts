@@ -17,4 +17,5 @@ it('diz quando a tarefa roda e não inventa para o horário que não conhece', (
   expect(weekly()).toContain('seg, qua');
   expect(taskCardFrequency({ source: 'webhook' })).toBe(m.task_card_service());
   expect(taskCardFrequency({ source: 'schedule', schedule: { kind: 'lunar' } })).toBeNull();
+  expect(taskCardFrequency({ source: 'email', schedule: { kind: 'interval', minutes: 60 } })).toBeNull();
 });

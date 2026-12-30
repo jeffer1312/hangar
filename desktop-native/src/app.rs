@@ -910,7 +910,9 @@ fn delivery_is_current(connection: u64, selection: Option<u64>, current_connecti
     connection == current_connection && selection.is_none_or(|selection| selection == current_selection)
 }
 /// `offset`: onde a fonte deste pedaço começa na fonte inteira da resposta desenhada em pedaços (`{id}#s0`…).
-struct RichText { source: String, view: Entity<TextViewState>, _observer: Subscription, touched: u64, row: String, offset: Option<usize> }
+struct RichText { source: String, view: Entity<TextViewState>, _observer: Subscription, touched: u64, row: String, offset: Option<usize>,
+    /// A rolagem da caixa que mostra este texto; só o cartão de tarefa tem uma.
+    scroll: ScrollHandle }
 enum ChatUpdate { Message(ChatEvent), NoticeUpdate(ChatEvent), Preview(Preview), State(SessionState), Question(Option<Ask>), Thinking(String), CommandOutput(HashMap<String, String>), Page(page_card::PageRef, f64), Reset }
 
 /// Coordena tarefas secundárias de `connect()` para rodarem só após a primeira lista da conexão assentar.
@@ -7211,7 +7213,7 @@ impl Hangar {
         });
         api::open_trace(|| format!("markdown start {row} {} bytes", source.len()));
         let observer = self.observe_text(&view, row.to_owned(), cx);
-        self.rich.insert(key.to_owned(), RichText { source, view: view.clone(), _observer: observer, touched: self.render_tick, row: row.to_owned(), offset: None });
+        self.rich.insert(key.to_owned(), RichText { source, view: view.clone(), _observer: observer, touched: self.render_tick, row: row.to_owned(), offset: None, scroll: ScrollHandle::new() });
         view
     }
 

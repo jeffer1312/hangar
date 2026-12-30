@@ -67,12 +67,13 @@ fn first_sentence(text: &str) -> Option<String> {
 /// O registro deste envio; quem despacha o grava junto com o texto que manda ao agente.
 pub(crate) fn sent(task: &Task, filled: Option<Shown>, now: DateTime<Utc>) -> Sent {
     let input = &task.input;
+    // Chave escrita à mão na tarefa. Antes do corte, que deixaria metade dela sem o formato que a denuncia.
+    let clean = |text: &Option<String>, limit| text.as_deref().and_then(|text| label(&hangar_task_cards::scrub(text), limit));
     let shown = filled.unwrap_or_else(|| Shown {
         tag: None,
-        // Chave escrita à mão no pedido.
         text: hangar_task_cards::scrub(&input.prompt),
-        step: input.card.step.as_deref().and_then(|step| label(step, STEP_LIMIT)),
-        title: input.card.title.as_deref().and_then(|title| label(title, TITLE_LIMIT)),
+        step: clean(&input.card.step, STEP_LIMIT),
+        title: clean(&input.card.title, TITLE_LIMIT),
     });
     let (source, schedule) = match &input.schedule {
         Schedule::Webhook(_) => ("webhook", None),

@@ -1,6 +1,7 @@
 //! O gatilho por webhook: regras gravadas na tarefa, leitura do aviso, assinatura, filtros e o texto que vai ao agente.
 //! O aviso vem da internet: nada dele chega ao pedido sem passar por [`render`].
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::ops::Range;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -308,18 +309,32 @@ fn collect_hidden(value: &Value, out: &mut Vec<String>) {
     }
 }
 
-/// `true`: escondeu algum. O JSON dentro de um texto só é remontado quando muda.
-fn hide_fields(value: &mut Value) -> bool {
+/// As credenciais do aviso onde se repetem.
+fn hide_known(mut text: String, secrets: &[String]) -> String {
+    for secret in secrets.iter().filter(|secret| !HIDDEN_KEY.contains(secret.as_str())) {
+        if text.contains(secret.as_str()) { text = text.replace(secret.as_str(), HIDDEN); }
+    }
+    text
+}
+
+/// `true`: escondeu algum. O JSON dentro de um texto só é remontado quando muda. `secrets` some aqui, e não depois: escrito em
+/// JSON, o valor com barra ou aspas já não é o mesmo texto.
+fn hide_fields(value: &mut Value, secrets: &[String]) -> bool {
     match value {
-        Value::Array(items) => items.iter_mut().fold(false, |hid, item| hide_fields(item) | hid),
+        Value::Array(items) => items.iter_mut().fold(false, |hid, item| hide_fields(item, secrets) | hid),
         Value::Object(fields) => fields.iter_mut().fold(false, |hid, (name, item)| {
-            if !hidden_name(name) { return hide_fields(item) | hid; }
+            if !hidden_name(name) { return hide_fields(item, secrets) | hid; }
             *item = HIDDEN.into();
             true
         }),
         Value::String(text) => {
-            let Some(mut inner) = embedded(text) else { return false };
-            let hid = hide_fields(&mut inner);
+            let Some(mut inner) = embedded(text) else {
+                let shown = hide_known(text.clone(), secrets);
+                let hid = shown != *text;
+                *text = shown;
+                return hid;
+            };
+            let hid = hide_fields(&mut inner, secrets);
             if hid { *text = inner.to_string(); }
             hid
         }
@@ -430,7 +445,7 @@ impl<'a> Fields<'a> {
             Some(json @ (Value::Object(_) | Value::Array(_))) if path == "body" => json.clone(),
             _ => found,
         };
-        hide_fields(&mut found);
+        hide_fields(&mut found, secrets);
         let text = match found {
             Value::String(text) => text,
             value => serde_json::to_string_pretty(&value).unwrap_or_default(),
@@ -506,8 +521,9 @@ fn defused(mut text: String, limit: usize) -> String {
     safe
 }
 
-/// Troca `{{campo}}` pelo que `value` devolve, em passada única: um valor que traga `{{…}}` não é expandido de novo.
-fn substitute(template: &str, mut value: impl FnMut(&str) -> String) -> String {
+/// Troca `{{campo}}` pelo que `value` devolve, em passada única: um valor que traga `{{…}}` não é expandido de novo. `None`
+/// para ali.
+fn substitute(template: &str, mut value: impl FnMut(&str) -> Option<String>) -> String {
     let mut out = String::with_capacity(template.len());
     let mut rest = template;
     while let Some(start) = rest.find("{{") {
@@ -518,7 +534,8 @@ fn substitute(template: &str, mut value: impl FnMut(&str) -> String) -> String {
         if path != "body" && !valid_path(path) {
             out.push_str(field);
         } else {
-            out.push_str(&value(path));
+            let Some(value) = value(path) else { return out };
+            out.push_str(&value);
         }
         rest = after;
     }
@@ -528,7 +545,7 @@ fn substitute(template: &str, mut value: impl FnMut(&str) -> String) -> String {
 
 /// O nome da conversa com os valores do aviso, ainda cru: quem usa o saneia. Campo ausente some.
 pub(crate) fn render_name(template: &str, fields: &Fields<'_>) -> String {
-    substitute(template, |path| fields.text(path).unwrap_or_default().chars().take(NAME_VALUE_LIMIT).collect())
+    substitute(template, |path| Some(fields.text(path).unwrap_or_default().chars().take(NAME_VALUE_LIMIT).collect()))
 }
 
 /// O valor de uma credencial no texto. `certain`: também se tira de onde ele se repete.
@@ -577,11 +594,16 @@ fn credentials(text: &str, prose: bool) -> Vec<Credential> {
         // Dentro de um valor já lido: relê-lo a cada sinal travaria num aviso feito para isso.
         if at < read { continue; }
         let colon = separator == ":";
-        let mut before = &text[..at];
-        let mut start = at + 1;
+        let mut before = text[..at].trim_end_matches([' ', '\t']);
+        let start = text.len() - text[at + 1..].trim_start_matches([' ', '\t']).len();
+        let (left, right) = (before.len() < at, start > at + 1);
+        let joined = !colon && !left && !right;
+        // `chave == x` compara, não atribui.
+        if !colon && !joined && text[start..].starts_with('=') { continue; }
+        // `CHAVE= comando` roda o comando sem a variável, e `chave = palavra` do pedido pode ser frase.
+        let loose = if colon || left { prose } else { right };
         if colon {
-            before = before.trim_end_matches([' ', '\t']).trim_end_matches(['"', '\'', '\\']);
-            start = text.len() - text[start..].trim_start_matches([' ', '\t']).len();
+            before = before.trim_end_matches(['"', '\'', '\\']);
             if text[start..].starts_with([':', '{', '[']) { continue; }
         }
         let (outside, name) = before.split_at(before.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')).len());
@@ -594,16 +616,17 @@ fn credentials(text: &str, prose: bool) -> Vec<Credential> {
         // Comando ou variável que busca a credencial não a mostra.
         if value.is_empty() || value == "null" || !hangar_core::secrets::literal(&value) { continue; }
         let likely = looks_secret(&value);
-        if colon && prose && !likely && !(quoted && !value.contains(|c: char| c.is_whitespace() || c == '<')) { continue; }
+        if loose && !likely && !(quoted && !value.contains(|c: char| c.is_whitespace() || c == '<')) { continue; }
         if is_identifier(&value) && (name.eq_ignore_ascii_case("key") || (colon && prose)) { continue; }
         read = at.end;
-        found.push(Credential { at, certain: certain_name(name) && (!colon || quoted || likely) });
+        found.push(Credential { at, certain: certain_name(name) && (joined || quoted || likely) });
     }
     found
 }
 
 fn repeated_credentials(text: &str) -> impl Iterator<Item = String> + '_ {
-    credentials(text, false).into_iter().filter(|found| found.certain).map(|found| text[found.at].to_owned())
+    credentials(text, false).into_iter().filter(|found| found.certain).map(|found| found.at)
+        .chain(login_passwords(text)).map(|at| text[at].to_owned())
 }
 
 /// A senha de cada `usuario:senha@host`. Fora de um link, só com cara de host depois do `@`.
@@ -636,10 +659,8 @@ fn mask(text: &str, hidden: Vec<Range<usize>>) -> String {
 }
 
 /// Tira as credenciais do texto: as do aviso onde se repetem, e as que o próprio texto denuncia.
-fn hide_in(mut text: String, secrets: &[String], prose: bool) -> String {
-    for secret in secrets.iter().filter(|secret| !HIDDEN_KEY.contains(secret.as_str())) {
-        if text.contains(secret.as_str()) { text = text.replace(secret.as_str(), HIDDEN); }
-    }
+fn hide_in(text: String, secrets: &[String], prose: bool) -> String {
+    let text = hide_known(text, secrets);
     let text = mask(&text, credentials(&text, prose).into_iter().map(|found| found.at).collect());
     mask(&text, login_passwords(&text))
 }
@@ -670,17 +691,26 @@ fn as_code(text: &str) -> String {
 
 /// A etapa ou o título do cartão, ainda sem corte.
 pub(crate) fn render_label(template: &str, fields: &Fields<'_>, secrets: &[String]) -> String {
-    screened(substitute(template, |path| fields.shown(path, secrets).unwrap_or_default()), secrets)
+    screened(substitute(template, |path| Some(fields.shown(path, secrets).unwrap_or_default())), secrets)
 }
 
 /// O pedido como a conversa o mostra: sem as etiquetas e as credenciais que o agente recebe em [`render`].
 pub(crate) fn render_shown(template: &str, fields: &Fields<'_>, secrets: &[String]) -> String {
-    let text = substitute(template, |path| match fields.shown(path, secrets) {
-        None => "(campo ausente no aviso)".into(),
-        Some(text) => as_code(&defused(text, VALUE_LIMIT)),
+    let (mut read, mut values, mut cut) = (HashMap::<String, String>::new(), 0, false);
+    let text = substitute(template, |path| {
+        // Daqui em diante o corte tira tudo, e o modelo pode repetir o corpo milhares de vezes.
+        cut = values > SHOWN_LIMIT;
+        if cut { return None; }
+        let value = read.entry(path.to_owned()).or_insert_with(|| match fields.shown(path, secrets) {
+            None => "(campo ausente no aviso)".into(),
+            // Já no tamanho de tela: a chave longa que ainda vai encolher não pode contar inteira.
+            Some(text) => as_code(&screened(defused(text, VALUE_LIMIT), secrets)),
+        });
+        values += value.len();
+        Some(value.clone())
     });
     let mut text = screened(text, secrets);
-    if text.len() > SHOWN_LIMIT {
+    if cut || text.len() > SHOWN_LIMIT {
         text.truncate(text.floor_char_boundary(SHOWN_LIMIT));
         text.push_str(" […]");
     }
@@ -692,14 +722,14 @@ pub(crate) fn render(template: &str, fields: &Fields<'_>, tag: &str) -> String {
     let (mut budget, mut framed) = (PROMPT_LIMIT.saturating_sub(template.len()), false);
     let mut out = substitute(template, |path| {
         let text = match fields.get(path) {
-            None => return "(campo ausente no aviso)".into(),
+            None => return Some("(campo ausente no aviso)".into()),
             Some(Value::String(text)) => text,
             Some(value) => serde_json::to_string_pretty(&value).unwrap_or_default(),
         };
         let text = defused(text, VALUE_LIMIT.min(budget));
         budget = budget.saturating_sub(text.len());
         framed = true;
-        format!("<{tag}>{text}</{tag}>")
+        Some(format!("<{tag}>{text}</{tag}>"))
     });
     if framed {
         out.push_str(&format!(
@@ -892,6 +922,64 @@ mod tests {
         }
         let handwritten = shown(r#"Use a chave: a1b2c3d4 e mande {"api_key": "abcdefgh"}."#, "{}");
         assert_eq!(handwritten, r#"Use a chave: ••• e mande {"api_key": "•••"}."#);
+    }
+
+    /// O valor com barra ou aspas muda de texto quando o corpo vira JSON.
+    #[test]
+    fn a_credential_that_json_escapes_is_hidden_in_the_whole_body() {
+        let secret = r#"seg\redo"1"#;
+        let inner = json!({"note": format!("dentro {secret}")}).to_string();
+        let body = json!({"key": secret, "note": format!("de novo {secret}"), "payload": inner, "list": [secret], "id": 7});
+        let kept = notice(&[], &body.to_string()).read();
+        let fields = Fields::new(&kept);
+        let shown = render_shown("{{body}}", &fields, &fields.hidden_values());
+        assert!(!shown.contains("redo") && shown.contains("de novo •••") && shown.contains("dentro •••") && shown.contains("\"id\": 7"), "{shown}");
+        assert!(render("{{body.note}}", &fields, "aviso-1").contains(secret), "o agente recebe o valor");
+    }
+
+    #[test]
+    fn a_credential_is_hidden_with_blanks_around_the_equals_sign() {
+        let shown = |template: &str, body: &str| {
+            let kept = notice(&[], body).read();
+            let fields = Fields::new(&kept);
+            render_shown(template, &fields, &fields.hidden_values())
+        };
+        for assigned in ["API_KEY = demo-pass123", "API_KEY= demo-pass123", "API_KEY =demo-pass123", "API_KEY = \"demo-pass123\""] {
+            let hidden = assigned.replace("demo-pass123", "•••");
+            assert_eq!(shown(&format!("Rode {assigned} agora."), "{}"), format!("Rode {hidden} agora."));
+            let text = shown("{{body.log}} / demo-pass123", &json!({"log": assigned}).to_string());
+            assert_eq!(text, format!("`{hidden}` / •••"));
+        }
+        assert_eq!(shown("{{body.log}}", &json!({"log": "password = segredo\nstep = 3"}).to_string()), "\n```\npassword = •••\nstep = 3\n```\n");
+        for plain in ["Rode API_KEY = $CHAVE agora.", "Rode TOKEN= npm test.", "Se token == valor, avise.", "A senha = a do cofre."] {
+            assert_eq!(shown(plain, "{}"), plain);
+        }
+    }
+
+    #[test]
+    fn a_password_of_a_link_is_hidden_where_it_repeats() {
+        // A trava do repositório recusa uma URL com senha escrita inteira.
+        let link = |password: &str| "https://ana:KEY@x.dev/".replace("KEY", password);
+        let shown = |password: &str| {
+            let kept = notice(&[], &json!({"link": link(password), "note": format!("a senha {password} vale")}).to_string()).read();
+            let fields = Fields::new(&kept);
+            render_shown("{{body.note}}", &fields, &fields.hidden_values())
+        };
+        assert_eq!(shown("segredo-5"), "`a senha ••• vale`");
+        assert_eq!(shown("curta"), "`a senha curta vale`", "abaixo do mínimo apagaria palavra comum");
+    }
+
+    #[test]
+    fn a_template_that_repeats_the_body_stops_at_the_screen_limit() {
+        let kept = notice(&[], &json!({"a": "é".repeat(20 * 1024), "long": format!("token={}", "x".repeat(30 * 1024))}).to_string()).read();
+        let fields = Fields::new(&kept);
+        let secrets = fields.hidden_values();
+        let shown = |template: &str| render_shown(template, &fields, &secrets);
+        let repeated = shown(&format!("Leia: {}", "{{body.a}} e ".repeat(16_384)));
+        assert_eq!(repeated, shown(&format!("Leia: {}", "{{body.a}} e ".repeat(3))), "o mesmo começo");
+        assert!(repeated.len() <= SHOWN_LIMIT + " […]".len() && repeated.ends_with(" […]"), "{}", repeated.len());
+        let short = shown(&format!("{}fim", "{{body.long}}".repeat(100)));
+        assert!(short.ends_with("fim"), "o valor que encolheu conta pelo que a tela mostra");
     }
 
     #[test]
