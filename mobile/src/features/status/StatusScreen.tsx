@@ -43,7 +43,7 @@ export default function StatusScreen() {
   useFocusEffect(useCallback(() => { setFocused(true); return () => setFocused(false); }, []));
   const { machine, jump } = useLocalSearchParams<{ machine?: string; jump?: string }>();
   const servers = useStatusServers();
-  const previewMode = STATUS_PREVIEW && servers.length === 0;
+  const previewMode = STATUS_PREVIEW;
   const activeServer = servers[0];
   const chosen = machine ? servers.find((s) => s.id === machine) : undefined;
   const selectedServer = chosen ?? activeServer;

@@ -474,7 +474,8 @@ impl Hangar {
             Some(id) => id,
             None if self.active_invite() && !self.status_is_preview() => {
                 let first = self.status_own_servers().into_iter().next()?.id;
-                self.status_feed.peers.page = Some(first.clone());
+                self.device.status.change_machine(&mut self.status_feed.peers.page, Some(first.clone()));
+                self.status_peer_page_sync(&first);
                 return Some(first);
             }
             None => return None,
@@ -488,9 +489,11 @@ impl Hangar {
             let fallback = (!self.status_is_preview() && self.active_invite())
                 .then(|| self.status_own_servers().into_iter().next().map(|s| s.id))
                 .flatten();
-            let page = &mut self.device.status;
-            page.change_machine(&mut self.status_feed.peers.page, fallback.clone());
-            if fallback.is_none() && let Some(local) = self.status_feed.snapshot.as_deref() { page.show_snapshot(local); }
+            self.device.status.change_machine(&mut self.status_feed.peers.page, fallback.clone());
+            match &fallback {
+                Some(next) => self.status_peer_page_sync(next),
+                None => if let Some(local) = self.status_feed.snapshot.as_deref() { self.device.status.show_snapshot(local); }
+            }
             return fallback;
         }
         Some(id)

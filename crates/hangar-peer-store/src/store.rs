@@ -257,13 +257,20 @@ impl Store {
             Ok(Value::Null)
         }).map(|_| refused)
     }
-    /// Remove `id` sem marcar em `peers-removed.json` apenas se o token gravado ainda for `token`.
+    /// Remove `id` sem marcar em `peers-removed.json` apenas se o token gravado ainda for `token`,
+    /// preservando o bloco `app` caso exista, como `remove`.
     pub fn remove_if_token(&self, id: &str, token: &str) -> Result<bool, Error> {
         valid_id(&json!(id)).map_err(|e| Error::missing(e.msg))?;
         let mut removed = false;
         self.change(|data| {
-            if data.get(id).and_then(|v| v.get("token")).and_then(Value::as_str) == Some(token) {
-                if let Some(previous) = data.remove(id) { codec::discard(previous); }
+            if let Some(entry) = data.get(id).filter(|v| v.get("token").and_then(Value::as_str) == Some(token)) {
+                if let Some(app) = entry.get("app").filter(|v| v.is_object()) {
+                    let mut retained = Map::new();
+                    retained.insert("app".into(), codec::clone_value(app));
+                    if let Some(previous) = data.insert(id.to_owned(), Value::Object(retained)) { codec::discard(previous); }
+                } else if let Some(previous) = data.remove(id) {
+                    codec::discard(previous);
+                }
                 removed = true;
             }
             Ok(Value::Null)
@@ -746,5 +753,11 @@ mod connect_route_tests {
         assert!(store.remove_if_token("pc-b", "tok-auto").unwrap());
         assert!(saved(&store).get("pc-b").is_none());
         assert!(!store.kept_out("pc-b", Some("https://pc-b.acme.hangar.dev.br")));
+        // Quando a chave já tinha metadado `app`, `remove_if_token` preserva `app` como `remove`.
+        std::fs::write(&store.path, json!({"app-only": {"app": {"version": "1.0"}}}).to_string()).unwrap();
+        let over_app = json!({"id": "app-only", "base_url": "https://app.acme.hangar.dev.br", "token": "tok-app", "connect": true, "auto": true});
+        store.put_if_absent(&over_app, Some("dev-3")).unwrap();
+        assert!(store.remove_if_token("app-only", "tok-app").unwrap());
+        assert_eq!(saved(&store)["app-only"], json!({"app": {"version": "1.0"}}));
     }
 }

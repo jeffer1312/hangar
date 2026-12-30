@@ -406,7 +406,7 @@ impl PeerLinker {
             }
             self.links.waiting(id);
         }
-        let token = approved_token(&http, &reach, &redeemed.device_id, &secret, redeemed.status == "approved").await?;
+        let token = approved_token(&http, &reach, &redeemed.device_id, &secret, redeemed.status == "approved", self.cancel.as_deref()).await?;
         if self.cancelled() {
             revoke_on_peer(&http, &reach, &redeemed.device_id, &token).await;
             return Err(Self::cancelled_error());
@@ -452,9 +452,12 @@ impl PeerLinker {
         fetch::<Value>(http.delete(format!("{peers}/{}?renamed=true", self.server_id)).bearer_auth(token)).await?;
         // Sem a entrada antiga nem a nova, B deixaria de conhecer esta máquina.
         for wait in HANDOVER_WAITS {
+            if self.cancelled() { return Err(Failure::Unreachable); }
             if send().await.is_ok() { return Ok(()); }
+            if self.cancelled() { return Err(Failure::Unreachable); }
             tokio::time::sleep(wait).await;
         }
+        if self.cancelled() { return Err(Failure::Unreachable); }
         send().await.map(drop)
     }
 
@@ -509,7 +512,7 @@ pub async fn account_route(linked: &Linked, machine: &AccountMachine, peer: &str
     if redeemed.status != "approved" {
         return Err(ConnectError::new(StatusCode::FORBIDDEN, "connect_peer_pending", "a outra máquina pede a aprovação do dono: ligue-a pela tela"));
     }
-    let token = approved_token(&http, &reach, &redeemed.device_id, &secret, true).await?;
+    let token = approved_token(&http, &reach, &redeemed.device_id, &secret, true, None).await?;
     if let Err(error) = knows_both(&http, &reach, &token, peer, server_id).await {
         revoke_on_peer(&http, &reach, &redeemed.device_id, &token).await;
         return Err(error);
@@ -551,13 +554,19 @@ fn watch_link(links: Links, id: String, link: JoinHandle<Result<Value, ConnectEr
     })
 }
 
-async fn approved_token(http: &reqwest::Client, base: &str, device_id: &str, secret: &str, immediate: bool) -> Result<String, ConnectError> {
+async fn approved_token(http: &reqwest::Client, base: &str, device_id: &str, secret: &str, immediate: bool, cancel: Option<&AtomicBool>) -> Result<String, ConnectError> {
     let deadline = Instant::now() + APPROVAL_PATIENCE;
     let asked = json!({"device_id": device_id, "secret": secret});
     let mut first = immediate;
     loop {
+        if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            return Err(PeerLinker::cancelled_error());
+        }
         if !std::mem::take(&mut first) {
             tokio::time::sleep(POLL_EVERY).await;
+            if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                return Err(PeerLinker::cancelled_error());
+            }
         }
         match fetch::<Polled>(post(http, format!("{base}/api/connect/redeem/status"), &asked)).await {
             Ok(Polled { status, token: Some(token) }) if status == "approved" => return Ok(token),
@@ -709,7 +718,7 @@ mod tests {
 
     async fn polled(status: &'static str, body: &'static str) -> Result<String, ConnectError> {
         let base = answering(status, body).await;
-        approved_token(&client(LINK_TIMEOUT).unwrap(), &base, "aparelho", "segredo", false).await
+        approved_token(&client(LINK_TIMEOUT).unwrap(), &base, "aparelho", "segredo", false, None).await
     }
 
     #[tokio::test]

@@ -229,8 +229,8 @@ impl RenderOnce for PulseDot {
 
 impl Hangar {
     pub(in crate::app) fn render_status(&mut self, window: &mut Window, cx: &mut Context<Self>) -> SettingsPage {
-        self.status_ensure();
         let peer = self.status_page_peer();
+        self.status_ensure();
         let owner = (self.api.is_some() && !self.active_invite()) || peer.is_some();
         let down = if owner && peer.is_none() { self.status_down_body(cx) } else { None };
         let agent = if owner && peer.is_none() { self.render_agent(cx) } else { None };

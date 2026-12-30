@@ -70,7 +70,11 @@ fn retry_pending_rollbacks(store: &Store) {
         .collect();
     for (id, token) in entries {
         if store.remove_if_token(&id, &token).is_ok() {
-            pending_rollbacks().remove(&(store.path.clone(), id));
+            let mut map = pending_rollbacks();
+            let key = (store.path.clone(), id);
+            if map.get(&key).is_some_and(|cur| cur == &token) {
+                map.remove(&key);
+            }
         }
     }
 }

@@ -46,7 +46,7 @@ export function HealthIcon({ tour = false, markColor, onNavigate }: { tour?: boo
   // Tela coberta (conversa por cima da inicial): o ícone solta a conexão.
   const covered = useContext(WorkingMarkPaused);
   const servers = useStatusServers();
-  const previewMode = STATUS_PREVIEW && servers.length === 0;
+  const previewMode = STATUS_PREVIEW;
   const activeServer = servers[0];
   const { view, retry, serverId } = useStatus('icon', !covered, activeServer?.id);
   const anchor = useTourAnchor(tour ? 'health-icon' : null);
