@@ -1480,7 +1480,8 @@ it('a cobrança que trocou enquanto o dono escrevia não sai no primeiro toque',
 
 it('"Já veio" resolve a entrega, com Desfazer', async () => {
   routes['POST /api/assistant/pendings/e1/resolve'] = closes('e1');
-  await openInbox([owing('e1')], [reply]);
+  // A cobrança segue aberta no servidor, citada pela entrega fechada: não volta como cartão solto.
+  await openInbox([owing('e1')], [reply], ['k3']);
   await tap(toggle(m.assistant_inbox_owed_one()));
   vi.useFakeTimers();
   await tap(inSheet(`${m.assistant_owed_arrived()} Entrega e1`));
