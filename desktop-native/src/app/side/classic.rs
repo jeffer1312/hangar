@@ -134,6 +134,14 @@ fn usage_level(status: &StatusFields) -> Option<chrome::ContextLevel> {
     Some(chrome::ContextLevel::new(pct, status.ctx_total, compact))
 }
 
+pub(super) fn usage_notice(status: &StatusFields) -> Option<(&'static str, bool)> {
+    let level = usage_level(status)?;
+    level.alert()?;
+    Some(if level.compact.is_some() { ("side_near_compact", false) }
+        else if level.pct >= 90. { ("side_context_full", true) }
+        else { ("side_context_high", false) })
+}
+
 fn usage_caption(status: &StatusFields) -> Option<Div> {
     let used = status.ctx_used.filter(|n| *n >= 0.).map(quantity);
     let total = status.ctx_total.filter(|n| *n > 0.).map(|n| {
@@ -186,6 +194,7 @@ mod tests {
             status.ctx_used = Some(used);
             let level = usage_level(&status).expect("contagens da janela");
             assert_eq!((level.compact, level.alert()), (Some(50.), expected));
+            assert_eq!(super::usage_notice(&status), expected.map(|_| ("side_near_compact", false)));
             assert_eq!(compact_caption(&status).expect("limite conhecido").1.is_some(), used < 500_000.);
         }
         status.ctx_compact_at = None;
@@ -194,6 +203,7 @@ mod tests {
             status.ctx_pct = Some(pct);
             let level = usage_level(&status).expect("porcentagem conhecida");
             assert_eq!((level.compact, level.alert()), (None, expected));
+            assert_eq!(super::usage_notice(&status).map(|(_, serious)| serious), expected.map(|_| pct >= 90.));
         }
     }
 

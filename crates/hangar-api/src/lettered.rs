@@ -277,10 +277,12 @@ fn option_presentation(markdown: &str, start: usize, end: usize) -> Option<Optio
     let bold = outer || body.starts_with("**");
     let body = if outer { body } else { body.strip_prefix("**").unwrap_or(body) };
     let title_start = start + first.len() - body.len();
+    // O hífen também pode ser uma subtração. Nesse caso, deixe a opção como veio.
+    if body.contains(" - ") { return None; }
     let (label, rest) = if bold {
         body.split_once("**")?
     } else {
-        let split = [" — ", " – ", " - "].into_iter().filter_map(|dash| body.find(dash)).min().unwrap_or(body.len());
+        let split = [" — ", " – "].into_iter().filter_map(|dash| body.find(dash)).min().unwrap_or(body.len());
         body.split_at(split)
     };
     let label = label.trim_end();
@@ -302,7 +304,7 @@ fn option_presentation(markdown: &str, start: usize, end: usize) -> Option<Optio
     if title.is_empty() || title.contains("**") || title.matches('`').count() % 2 != 0 || !complete_links(title) {
         return None;
     }
-    if let Some(after) = rest.strip_prefix(['—', '–', '-']).filter(|s| s.starts_with(char::is_whitespace)) {
+    if let Some(after) = rest.strip_prefix(['—', '–']).filter(|s| s.starts_with(char::is_whitespace)) {
         rest = after.trim_start();
     }
     let finish = start + source.len();

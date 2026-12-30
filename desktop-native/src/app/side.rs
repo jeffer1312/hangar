@@ -1049,12 +1049,15 @@ impl Hangar {
 
     /// Aviso do contexto cheio, no molde de `.aviso` do web: borda e fundo de alerta, texto e botão em pílula.
     fn render_ctx_warning(&self, status: Option<&StatusFields>, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let provider = self.provider().0;
-        let pct = status.and_then(|s| s.ctx_pct).filter(|p| *p >= 60. && matches!(provider, "claude" | "codex"))?;
-        let serious = if theme::classic() {
-            pct >= 90. && status.is_none_or(|s| s.ctx_compact_at.is_none())
-        } else { pct >= 85. };
-        Some(notice(tr(if serious { "side_ctx_serious" } else { "side_ctx_attention" }), serious)
+        if !matches!(self.provider().0, "claude" | "codex") { return None; }
+        let status = status?;
+        let (label, serious) = if theme::classic() {
+            classic::usage_notice(status)?
+        } else {
+            let pct = status.ctx_pct.filter(|p| *p >= 60.)?;
+            if pct >= 85. { ("side_ctx_serious", true) } else { ("side_ctx_attention", false) }
+        };
+        Some(notice(tr(label), serious)
             .child(div().flex().child(notice_button("side-compact", tr("side_compact"), serious, cx)
                 .on_click(cx.listener(|this, _, window, cx| this.fill_command("compact", true, window, cx)))))
             .into_any_element())

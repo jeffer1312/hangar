@@ -1241,7 +1241,7 @@ enum Prepared {
     /// `card`: o cartão já lido, para o desenho não reler o texto a cada quadro.
     /// `map`: onde cada trecho do desenhado está na fonte (`display_body`), para a citação levar a fonte.
     /// `refs`: a mensagem do usuário com citação ou elemento, já em pedaços.
-    Message { markdown: String, blank: bool, card: Option<cards::Card>, map: std::rc::Rc<source_map::SourceMap>, refs: Option<std::rc::Rc<quotes::RefMessage>> },
+    Message { markdown: String, blank: bool, card: Option<cards::Card>, map: std::rc::Rc<source_map::SourceMap>, refs: Option<std::rc::Rc<quotes::RefMessage>>, letters: crate::lettered_questions::InlineCache },
     Lines(usize),
     Detail { fenced: String, total: usize, clipped: bool, full: SharedString },
     /// O cartão de uma ferramenta de memória aberta; `None` quando o resultado não se lê e fica a vista crua.
@@ -11635,7 +11635,7 @@ fn prepare_message(event: &ChatEvent, dead: &HashSet<String>) -> Prepared {
     let markdown = safe_markdown_mapped(&source, &mut map.safe);
     // Mensagem do usuário com citação ou elemento: os blocos saem formatados, nunca crus.
     let refs = (event.kind == "user_msg" && peer_of(event).is_none()).then(|| quotes::ref_message(&body)).flatten().map(std::rc::Rc::new);
-    Prepared::Message { markdown, blank: body.trim().is_empty(), card, map: std::rc::Rc::new(map), refs }
+    Prepared::Message { markdown, blank: body.trim().is_empty(), card, map: std::rc::Rc::new(map), refs, letters: Default::default() }
 }
 
 // Identidade do conteúdo de uma linha que não é mensagem: muda quando chega resultado ou o grupo cresce.

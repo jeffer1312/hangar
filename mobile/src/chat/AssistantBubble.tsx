@@ -59,7 +59,7 @@ export function mkMarkdownStyle(t: TemaApp, conversation = false): MarkdownStyle
     h4: { color: t.tokens.text.primary, ...bloco(t.base.text.base, LH.h4), fontWeight: t.base.weight.semibold },
     h5: { color: t.tokens.text.primary, ...bloco(t.base.text.sm, LH.h5), fontWeight: t.base.weight.semibold },
     h6: { color: t.tokens.text.secondary, ...bloco(t.base.text.sm, LH.h6), fontWeight: t.base.weight.semibold },
-    link: { color: t.tokens.accent.base, underline: true },
+    link: { color: t.accentText, underline: true },
     strong: { color: t.tokens.text.primary },
     em: { color: t.tokens.text.primary },
     // Código inline é pílula na cor de destaque, sem contorno: sem `borderColor` a lib desenha a
@@ -67,8 +67,8 @@ export function mkMarkdownStyle(t: TemaApp, conversation = false): MarkdownStyle
     code: {
       fontFamily: t.base.fontMono,
       fontSize: codigo,
-      color: t.tokens.accent.base,
-      backgroundColor: t.tokens.accent.dim,
+      color: t.palette === 'classic' ? t.tokens.text.secondary : t.tokens.accent.base,
+      backgroundColor: t.palette === 'classic' ? t.tokens.bg.surface : t.tokens.accent.dim,
       borderColor: 'transparent',
     },
     codeBlock: {
@@ -82,14 +82,14 @@ export function mkMarkdownStyle(t: TemaApp, conversation = false): MarkdownStyle
       borderRadius: t.base.radius.sm,
       padding: t.base.space[2],
       syntaxColors: {
-        keyword: t.tokens.accent.base,
+        keyword: t.accentText,
         string: t.tokens.status.success,
         number: t.tokens.status.warning,
         constant: t.tokens.status.warning,
-        function: t.tokens.accent.base,
-        type: t.tokens.accent.base,
+        function: t.accentText,
+        type: t.accentText,
         property: t.tokens.text.secondary,
-        tag: t.tokens.accent.base,
+        tag: t.accentText,
         attribute: t.tokens.text.secondary,
         comment: t.tokens.text.muted,
       },
@@ -178,14 +178,14 @@ export const AssistantBubble = memo(function AssistantBubble({
       from = end;
       if (!lettered && !layout) continue;
       const piece = display.slice(pending, layout ? layout.prompt[0] : end).trimEnd();
-      if (piece.trim()) out.push(...splitMermaidBlocks(piece));
+      if (piece.trim()) out.push(...splitMermaidBlocks(piece, pending));
       if (layout) out.push({ layout });
       if (lettered) out.push({ question });
       pending = end;
     }
     if (!pending && !lettered) return splitMermaidBlocks(display);
     const tail = display.slice(pending).trimEnd();
-    if (tail.trim()) out.push(...splitMermaidBlocks(tail));
+    if (tail.trim()) out.push(...splitMermaidBlocks(tail, pending));
     return out;
   }, [display, classic, lettered]);
   const firstQuestion = parts.findIndex((p) => 'question' in p);
@@ -215,7 +215,7 @@ export const AssistantBubble = memo(function AssistantBubble({
   // "Citar" no menu da seleção: abre o modal de resposta ao trecho; a bandeja só recebe ao confirmar.
   // A seleção é do texto desenhado (sem `**`); prefixo e sufixo saem da fonte, achada sem os marcadores.
   const quotable = !!eventId && canQuote;
-  const cite = useCallback((selected: string, source: string, near?: number, offset?: number) => {
+  const cite = useCallback((selected: string, source: string, offset: number, near?: number) => {
     if (!eventId) return;
     if (quoteTooLong(selected)) {
       toast.erro(m.cite_too_long_aria());
@@ -223,7 +223,7 @@ export const AssistantBubble = memo(function AssistantBubble({
     }
     // O mesmo título pode aparecer em duas opções. O contexto da citação inclui a letra e o texto ao redor.
     const at = locateInMarkdown(source, selected, '', '', near);
-    const context = at && quoteAffixes(offset === undefined ? source : display, (offset ?? 0) + at.start, (offset ?? 0) + at.end);
+    const context = at && quoteAffixes(display, offset + at.start, offset + at.end);
     const ref = buildQuoteRef({ source: eventId, text: selected, ...context });
     if (ref) openCiteDialog(contextRefsKey(serverId, sessionName), ref);
   }, [eventId, serverId, sessionName, display]);
@@ -247,18 +247,17 @@ export const AssistantBubble = memo(function AssistantBubble({
     openTextLink(url);
   }, [abrirArquivo, podeAbrirArquivo]);
   const content = useMemo(() => {
-    const render = (piece: string | Span, style: MarkdownStyle, key?: number) => {
-      const source = typeof piece === 'string' ? piece : display.slice(...piece);
-      const offset = typeof piece === 'string' ? undefined : piece[0];
+    const render = ([offset, end]: Span, style: MarkdownStyle, key?: number) => {
+      const source = display.slice(offset, end);
       const menu: TextContextMenuItem[] | undefined = quotable ? [{
         text: m.cite_action(), icon: 'quote.opening',
-        onPress: ({ text, selection }) => cite(text, source, selection?.start, offset),
+        onPress: ({ text, selection }) => cite(text, source, offset, selection?.start),
       }] : undefined;
       return <EnrichedMarkdownText key={key} markdown={podeAbrirArquivo ? linkCodeReferences(source) : source}
         markdownStyle={style} flavor="github" onLinkPress={onLinkPress} contextMenuItems={menu} selectionMenuConfig={selectionMenu} />;
     };
     return parts.map((p, i) => {
-      if ('markdown' in p) return render(p.markdown, md, i);
+      if ('markdown' in p) return render([p.offset, p.offset + p.markdown.length], md, i);
       if ('layout' in p) return <LetteredMarkdown key={i} layout={p.layout} md={md} render={render} />;
       return null;
     });
@@ -299,7 +298,7 @@ export const AssistantBubble = memo(function AssistantBubble({
             style={[styles.chartBtn, { borderColor: theme.tokens.border.subtle, backgroundColor: superficie(theme) }]}
             accessibilityRole="button"
           >
-            <Text style={[styles.chartBtnText, { color: theme.tokens.accent.base }]}>
+            <Text style={[styles.chartBtnText, { color: theme.accentText }]}>
               {pref === 'chart' ? m.tabela_botao_tabela() : m.tabela_botao_grafico()}
             </Text>
           </Pressable>
@@ -349,25 +348,20 @@ function LetteredMarkdown({ layout, md, render }: {
 }) {
   const { theme } = useUnistyles();
   const { base, tokens, conversa, accentText } = theme;
-  const common = {
-    ...md,
-    link: { ...md.link, color: accentText },
-    code: { ...md.code, color: tokens.text.secondary, backgroundColor: tokens.bg.surface },
-  };
   // Um enunciado que começa em "1." é lista para o renderizador.
   const heading = {
     fontSize: base.text.xl * conversa.texto, lineHeight: Math.round(LH.h2 * conversa.texto * conversa.linha),
     fontWeight: base.weight.semibold, color: tokens.text.primary,
   };
-  const prompt = { ...common, paragraph: heading, list: { ...heading, markerColor: heading.color } };
-  const title = { ...common, paragraph: { ...md.paragraph, fontWeight: base.weight.semibold } };
-  const explanation = { ...common, paragraph: { ...md.paragraph, color: tokens.text.secondary } };
+  const prompt = { ...md, paragraph: heading, list: { ...heading, markerColor: heading.color } };
+  const title = { ...md, paragraph: { ...md.paragraph, fontWeight: base.weight.semibold } };
+  const explanation = { ...md, paragraph: { ...md.paragraph, color: tokens.text.secondary } };
   const label = {
     fontSize: base.text.xs * conversa.texto, lineHeight: Math.round(theme.type.meta.lineHeight * conversa.texto * conversa.linha),
     fontWeight: base.weight.semibold, color: tokens.text.secondary,
   };
-  const letter = { ...common, paragraph: label };
-  const marked = { ...common, paragraph: { ...label, color: accentText } };
+  const letter = { ...md, paragraph: label };
+  const marked = { ...md, paragraph: { ...label, color: accentText } };
   return <View style={styles.question}>
     {render(layout.prompt, prompt)}
     {layout.options.map((option) => (
@@ -402,7 +396,7 @@ const styles = StyleSheet.create((theme) => ({
   tag: { maxWidth: '100%', paddingHorizontal: theme.base.space[1.5], paddingVertical: theme.base.space[0.5], borderRadius: theme.base.radius.xs },
   recommended: { backgroundColor: theme.selection },
   planLabel: {
-    color: theme.tokens.accent.base,
+    color: theme.accentText,
     fontSize: theme.base.text.sm,
     fontWeight: theme.base.weight.semibold,
   },

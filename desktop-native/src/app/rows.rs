@@ -640,7 +640,13 @@ impl Hangar {
 
     /// O histórico pode ter o mesmo desenho, mas só a resposta atual recebe controles.
     pub(super) fn render_lettered_inline(&mut self, id: &str, markdown: &str, can_reply: bool, cx: &mut Context<Self>) -> Option<Vec<AnyElement>> {
-        let groups = crate::lettered_questions::inline_groups(markdown, theme::classic(), can_reply)?;
+        let mut local = crate::lettered_questions::InlineCache::default();
+        let cache = match self.prepared.get_mut(id) {
+            Some(Prepared::Message { letters, .. }) => letters,
+            _ => &mut local,
+        };
+        let (groups, changed) = cache.groups(markdown, theme::classic(), can_reply);
+        let groups = groups?;
         let picks = picks_for(&self.lettered_picks, self.selected_key(), id);
         let mut numbers = Vec::new();
         let mut out = Vec::new();
@@ -658,19 +664,19 @@ impl Hangar {
             if let Some(rich) = self.rich.get_mut(&key) { rich.offset = Some(offset); }
             chat_text_runnable(&view, cx, Some(cx.weak_entity()), &key).markdown_extensions(extensions)
         };
-        for group in groups {
+        for group in groups.iter() {
             if !markdown[group.markdown.clone()].trim().is_empty() {
-                out.push(text(group.markdown, cx).into_any_element());
+                out.push(text(group.markdown.clone(), cx).into_any_element());
             }
-            if let Some(layout) = group.layout {
+            if let Some(layout) = &group.layout {
                 let style = theme::conversation_markdown(cx);
                 out.push(lettered_prompt(layout, style, |range| text(range, cx)).into_any_element());
             }
-            if let Some(question) = group.answer {
+            if let Some(question) = &group.answer {
                 let number = question.number;
                 numbers.push(number);
                 // Logo abaixo da pergunta o número já está à vista: a linha leva só as letras.
-                out.push(lettered_line(None, question.letters.into_iter().map(|letter| {
+                out.push(lettered_line(None, question.letters.iter().map(|&letter| {
                     let message = id.to_owned();
                     lettered_button(id, number, letter, crate::lettered_questions::is_picked(&picks, number, letter), cx)
                         .on_click(cx.listener(move |this, _, window, cx| this.pick_letter(message.clone(), number, letter, window, cx)))
@@ -678,7 +684,9 @@ impl Hangar {
             }
         }
         // Ao mudar de tema ou encerrar o turno, a citação não pode encontrar a vista anterior.
-        self.rich.retain(|key, rich| rich.row != id || rich.touched > first_tick || (key != id && !key.starts_with(&prefix)));
+        if changed {
+            self.rich.retain(|key, rich| rich.row != id || rich.touched > first_tick || (key != id && !key.starts_with(&prefix)));
+        }
         if can_reply { out.extend(self.lettered_send(id, &numbers, &picks, cx)); }
         Some(out)
     }
@@ -724,29 +732,29 @@ fn picks_for(sessions: &HashMap<SessionKey, crate::lettered_questions::Picks>, s
         .map(|p| p.picks.clone()).unwrap_or_default()
 }
 
-fn lettered_prompt(layout: hangar_api::lettered::Presentation, style: gpui_kit::base::TextViewStyle,
+fn lettered_prompt(layout: &hangar_api::lettered::Presentation, style: gpui_kit::base::TextViewStyle,
     mut text: impl FnMut(std::ops::Range<usize>) -> gpui_kit::base::TextView) -> Div {
     let appearance = appearance::get();
     let scale = appearance.text_size as f32 / 100.;
     let line = appearance.line_height as f32 / 100.;
-    let prompt = text(layout.prompt).font_weight(FontWeight::SEMIBOLD).text_size(px(20. * scale)).line_height(relative(1.4 * line))
+    let prompt = text(layout.prompt.clone()).font_weight(FontWeight::SEMIBOLD).text_size(px(20. * scale)).line_height(relative(1.4 * line))
         .style(style.clone().with_list_marker_width(Some(px(26. * scale)))
             .with_list_style(StyleRefinement::default().text_color(theme::text()).font_weight(FontWeight::MEDIUM).pr(px(7. * scale))));
-    let options = layout.options.into_iter().map(|option| {
+    let options = layout.options.iter().map(|option| {
         let (ink, fill) = if option.recommendation.is_some() { (theme::accent_text(), theme::accent_dim()) }
             else { (theme::muted(), theme::boxed()) };
         let letter = div().flex().items_center().justify_center().flex_shrink_0().rounded(px(6.)).bg(fill)
             .w(px(24. * scale)).min_h(px(24. * scale))
-            .child(text(option.letter).style(style.clone().with_foreground(ink)).font_weight(FontWeight::SEMIBOLD).text_size(px(13. * scale)));
-        let title = text(option.title).font_weight(FontWeight::SEMIBOLD).min_w_0().max_w_full();
-        let tag = option.recommendation.map(|range| {
+            .child(text(option.letter.clone()).style(style.clone().with_foreground(ink)).font_weight(FontWeight::SEMIBOLD).text_size(px(13. * scale)));
+        let title = text(option.title.clone()).font_weight(FontWeight::SEMIBOLD).min_w_0().max_w_full();
+        let tag = option.recommendation.clone().map(|range| {
             div().rounded(px(5.)).bg(fill).px(px(7. * scale)).py(px(2. * scale))
                 .child(text(range).style(style.clone().with_foreground(ink)).font_weight(FontWeight::MEDIUM).text_size(px(12. * scale)))
         });
         let explanation = (!option.explanation.is_empty()).then(|| {
             div().relative().pl(px(9. * scale)).min_w_0().max_w_full()
                 .child(div().absolute().left_0().top(px((11. * line - 1.5) * scale)).size(px(3. * scale)).rounded_full().bg(theme::faint()))
-                .child(text(option.explanation).style(style.clone().with_foreground(theme::muted())))
+                .child(text(option.explanation.clone()).style(style.clone().with_foreground(theme::muted())))
         });
         div().flex().items_start().gap(px(12. * scale)).child(letter)
             .child(div().flex_1().min_w_0().flex().flex_wrap().items_center().gap_x(px(7. * scale))

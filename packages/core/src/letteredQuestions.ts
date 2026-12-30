@@ -226,7 +226,9 @@ function optionPresentation(markdown: string, start: number, end: number): Lette
   const bold = !!match[1] || body.startsWith('**');
   if (!match[1] && bold) body = body.slice(2);
   const titleStart = start + first.length - body.length;
-  const split = bold ? body.indexOf('**') : body.search(/ [—–-] /);
+  // O hífen também pode ser uma subtração. Nesse caso, deixe a opção como veio.
+  if (body.includes(' - ')) return null;
+  const split = bold ? body.indexOf('**') : body.search(/ [—–] /);
   if (bold && split < 0) return null;
   const label = (split < 0 ? body : body.slice(0, split)).trimEnd();
   const inside = splitRecommendation(label);
@@ -245,7 +247,7 @@ function optionPresentation(markdown: string, start: number, end: number): Lette
     recommendation = [open, open + outside[1].length];
     rest = rest.slice(outside[0].length).trimStart();
   }
-  rest = rest.replace(/^[—–-]\s+/, '');
+  rest = rest.replace(/^[—–]\s+/, '');
   const finish = start + source.length;
   const explanation = source.slice(first.length - rest.length).trimStart();
   // Dar um título ao trecho não pode deixar a ênfase aberta de um lado e fechada do outro.

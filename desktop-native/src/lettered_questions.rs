@@ -1,10 +1,29 @@
 //! A escolha das letras na última resposta e a resposta curta (`1A 2B`) que o composer recebe. Quais perguntas e
 //! letras existem é do `hangar_api::lettered`, o mesmo que o servidor usa para marcar a sessão esperando a escolha.
-use std::{collections::BTreeMap, ops::Range};
+use std::{collections::BTreeMap, ops::Range, rc::Rc};
 
 use hangar_api::lettered::{LetteredQuestion, Presentation, presentation};
 
 pub use hangar_api::lettered::{cuts, parse};
+
+/// O Markdown vive na mensagem preparada. Só a troca de tema ou de turno pode mudar os cortes dela.
+#[derive(Clone, Default)]
+pub(crate) struct InlineCache {
+    mode: Option<(bool, bool)>,
+    groups: Option<Rc<Vec<InlineGroup>>>,
+}
+
+impl InlineCache {
+    pub(crate) fn groups(&mut self, markdown: &str, classic: bool, can_reply: bool) -> (Option<Rc<Vec<InlineGroup>>>, bool) {
+        let mode = Some((classic, can_reply));
+        let changed = self.mode != mode;
+        if changed {
+            self.groups = inline_groups(markdown, classic, can_reply).map(Rc::new);
+            self.mode = mode;
+        }
+        (self.groups.clone(), changed)
+    }
+}
 
 pub(crate) struct InlineGroup {
     pub markdown: Range<usize>,
@@ -162,6 +181,27 @@ fn join_around(head: &str, tail: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn prepared_questions_reuse_ranges_until_the_theme_or_turn_changes() {
+        let text = "🗺️ Onde?\nA) Aqui\nB) Ali\nC) Lá";
+        let mut cache = InlineCache::default();
+        let (active, changed) = cache.groups(text, true, true);
+        assert!(changed);
+        let active = active.unwrap();
+        let (same, changed) = cache.groups(text, true, true);
+        assert!(!changed && Rc::ptr_eq(&active, &same.unwrap()));
+        assert_eq!(active[0].answer.as_ref().unwrap().letters, ['A', 'B', 'C']);
+        let (history, changed) = cache.groups(text, true, false);
+        let history = history.unwrap();
+        assert!(changed && history[0].layout.is_some() && history[0].answer.is_none());
+        assert!(matches!(cache.groups(text, false, false), (None, true)));
+        assert!(matches!(cache.groups(text, false, false), (None, false)));
+        let (other, changed) = cache.groups(text, false, true);
+        let other = other.unwrap();
+        assert!(changed && other[0].layout.is_none());
+        assert_eq!(other[0].answer, active[0].answer);
+    }
 
     #[test]
     fn only_an_active_answer_offers_buttons_even_when_the_question_is_styled() {

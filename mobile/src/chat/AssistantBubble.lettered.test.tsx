@@ -3,6 +3,7 @@ import { act, createElement, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { EnrichedMarkdownTextProps } from 'react-native-enriched-markdown';
 import { afterEach, expect, it, vi } from 'vitest';
+import { locateInMarkdown } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -165,6 +166,17 @@ it.each([
   expect(buttons.map(b => b.getAttribute('aria-selected'))).toEqual(['true', 'false', 'true']);
   act(() => buttons[0].click());
   expect(readDraft('s', 'n')?.text).toBe('obs C');
+});
+
+it.each(['', '```mermaid\ngraph TD\nOK-->B\n```\n'])('a citação volta ao texto repetido depois da pergunta e do diagrama (%s)', diagram => {
+  const text = 'OK\n\nOnde?\n- A) Aqui\n- B) Ali\n\n' + diagram + 'OK';
+  render(false, text);
+  const last = native.texts.at(-1)!;
+  expect(last.markdown.trim()).toBe('OK');
+  last.contextMenuItems![0].onPress({ text: 'OK', selection: { start: 0, end: 2 } });
+  const ref = useCiteDialog.getState().request!.ref;
+  if (ref.kind !== 'quote') throw new Error('Citação esperada');
+  expect(locateInMarkdown(text, ref.text, ref.before, ref.after)?.start).toBe(text.lastIndexOf('OK'));
 });
 
 it('no histórico, não separa um link por referência da definição após outra pergunta', () => {

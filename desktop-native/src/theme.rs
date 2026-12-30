@@ -94,6 +94,7 @@ struct Semantic { color: u32, text: Option<u32>, fill: Option<u32> }
 struct Look {
     colors: Colors,
     legacy: bool,
+    classic: bool,
     neutral: bool,
     border: Option<u32>, border_strong: Option<u32>,
     accent_soft: Option<u32>, accent_text: Option<u32>, link: Option<u32>, glow: Option<u32>, tab_text: Option<u32>,
@@ -164,7 +165,7 @@ fn build_look(theme: &ThemeFile, dark: bool, swatch: Option<u32>, system: Option
         text: solid(&palette.text), muted: solid(&palette.text_muted), faint: solid(&palette.text_faint),
         line, line_strong: palette.line_strong.as_ref().map_or(line, rgb_of), accent, on_accent };
     let fonts = &theme.fonts;
-    let mut look = Look { colors, legacy, neutral: theme.id == hangar_themes::builtin::NEUTRAL,
+    let mut look = Look { colors, legacy, classic, neutral: theme.id == hangar_themes::builtin::NEUTRAL,
         border: None, border_strong: None, accent_soft: None, accent_text: None, link: None, glow: None, tab_text: None,
         tab_active_background: None, tab_active_border: None, tab_background: None, tab_border: None,
         composer_background: None, composer_border: None, input_background: None,
@@ -260,17 +261,10 @@ pub fn is_dark() -> bool {
     }
 }
 
-/// Uma cópia salva e a paleta ativa do papel de parede têm desenho próprio.
-pub fn classic() -> bool {
-    let a = appearance::get();
-    classic_for(&a, a.theme == ThemeMode::Desktop && desktop().is_some())
-}
+/// Um tema removido volta ao Clássico. Cópias instaladas e a paleta do papel de parede têm desenho próprio.
+pub fn classic() -> bool { look().classic }
 
-fn classic_for(a: &appearance::Appearance, desktop_active: bool) -> bool {
-    crate::themes::active_id(a) == hangar_themes::builtin::CLASSIC && !desktop_active
-}
-
-fn legacy_colors() -> bool { look().legacy && !classic() }
+fn legacy_colors() -> bool { let look = look(); look.legacy && !look.classic }
 
 /// Superfície, seleção, hover e divisória exclusivos da barra de conversas.
 pub fn conversation_sidebar() -> (Hsla, Hsla, Hsla, Hsla) {
@@ -1212,15 +1206,17 @@ mod tests {
         let base = Appearance::default();
         with_test_appearance(base, || assert!(super::classic()));
         with_test_appearance(Appearance { palette: Palette::Neutral, ..base }, || assert!(!super::classic()));
-        for id in ["neutral", "claude", "claro", "classic-copy"] {
+        for id in ["neutral", "claude", "claro"] {
             with_test_appearance(Appearance { theme_id: Some(ThemeId::intern(id)), ..base }, || {
                 assert!(!super::classic(), "{id}");
                 assert_eq!(super::on_accent_or_white(), super::hex(0xffffff, 1.), "{id}");
             });
         }
         let desktop = Appearance { theme: ThemeMode::Desktop, ..base };
-        assert!(!super::classic_for(&desktop, true));
-        assert!(super::classic_for(&desktop, false));
+        assert!(!super::look_for(&desktop, true, None, true).classic);
+        assert!(super::look_for(&desktop, true, None, false).classic);
+        with_test_appearance(Appearance { theme_id: Some(ThemeId::intern("missing-for-classic-test")), ..base },
+            || assert!(super::classic()));
         with_test_appearance(Appearance { theme_id: Some(ThemeId::intern("classic")), palette: Palette::Neutral, ..base },
             || assert!(super::classic()));
     }
@@ -1306,7 +1302,7 @@ mod tests {
             assert_eq!(copy.accent_text, Some(super::hsla_to_rgba(super::accent_text()) >> 8));
             assert_eq!(copy.accent_soft, Some(super::hsla_to_rgba(super::accent_dim())));
         });
-        with_test_appearance(crate::themes::applied(&saved, a), || assert!(!super::classic()));
+        assert!(!copy.classic);
     }
 
     #[test]

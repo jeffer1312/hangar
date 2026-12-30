@@ -74,6 +74,13 @@
       "tail": "\n[destino]: https://example.org"
     },
     {
+      "name": "a minus sign is part of the answer",
+      "text": "Qual conta?\nA) 50 - 10\nB) 50 + 10\nC) 50 × 10",
+      "expected": [{ "number": null, "letters": ["A", "B", "C"] }],
+      "presentation": [null],
+      "tail": ""
+    },
+    {
       "name": "an option separator inside inline code cannot split the markdown",
       "text": "Qual trecho?\n- A) Abrir `a — b` no editor\n- B) Manter",
       "expected": [{ "number": null, "letters": ["A", "B"] }],

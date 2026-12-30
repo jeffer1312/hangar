@@ -165,22 +165,23 @@ describe('png', () => {
 
 describe('splitMermaidBlocks', () => {
   it('parte texto, diagrama e texto', () => {
-    expect(splitMermaidBlocks('antes\n```mermaid\ngraph TD\nA-->B\n```\ndepois')).toEqual([
-      { markdown: 'antes' }, { mermaid: 'graph TD\nA-->B' }, { markdown: 'depois' },
+    const md = 'antes\n```mermaid\ngraph TD\nA-->B\n```\ndepois';
+    expect(splitMermaidBlocks(md, 7)).toEqual([
+      { markdown: 'antes', offset: 7 }, { mermaid: 'graph TD\nA-->B' }, { markdown: 'depois', offset: 7 + md.indexOf('depois') },
     ]);
   });
 
   it('mermaid dentro de outra cerca continua texto', () => {
     const md = '````md\n```mermaid\nA\n```\n````';
-    expect(splitMermaidBlocks(md)).toEqual([{ markdown: md }]);
+    expect(splitMermaidBlocks(md)).toEqual([{ markdown: md, offset: 0 }]);
   });
 
   it('cerca sem fechamento continua texto', () => {
     const md = 'x\n```mermaid\nA-->B';
-    expect(splitMermaidBlocks(md)).toEqual([{ markdown: md }]);
+    expect(splitMermaidBlocks(md)).toEqual([{ markdown: md, offset: 0 }]);
   });
 
   it('sem mermaid devolve o markdown inteiro', () => {
-    expect(splitMermaidBlocks('só **texto**')).toEqual([{ markdown: 'só **texto**' }]);
+    expect(splitMermaidBlocks('só **texto**')).toEqual([{ markdown: 'só **texto**', offset: 0 }]);
   });
 });
