@@ -195,6 +195,7 @@ async fn only_a_free_vault_entry_is_lent_and_the_vault_waits_for_it() {
         url: None,
         notes: None,
         policy: vault::Policy::Free,
+        raw_env: false,
         created_at: 1.0,
         updated_at: 1.0,
     };

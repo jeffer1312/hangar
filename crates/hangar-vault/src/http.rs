@@ -7,7 +7,7 @@ use std::{net::SocketAddr, sync::Arc};
 use zeroize::Zeroizing;
 
 use super::{EntryChange, KeyError, NewEntry, Role, Service, Status, VaultError, backup::{self, RestoreError}, config::{self, ConfigError, Placement}, remote::{Remote, RemoteError, UseStart, WaitStatus},
-    requests::{Answer, RequestError}, store, wire::{AskReq, UseReply, UseReq, WAIT_HOLD, WaitReply, WaitState, own_id, request_id_ok}};
+    requests::{Answer, RequestError}, store, wire::{AskReq, Released, UseReply, UseReq, WAIT_HOLD, WaitReply, WaitState, own_id, request_id_ok}};
 use hangar_core::http::detail;
 
 const MAX_BODY: usize = 64 * 1024;
@@ -358,10 +358,10 @@ async fn use_entry(State(st): State<Arc<Service>>, ConnectInfo(peer): ConnectInf
         if let Err(resp) = allowed.await { break 'r resp; }
         let Some(asked) = body::<UseReq>(req).await else { break 'r invalid() };
         match super::requests::use_entry(&st, asked).await {
-            Ok(UseStart::Request(id)) => ok(json!(UseReply { request_id: Some(id), value: None, server_id: own_id(&st.server_id) })),
-            Ok(UseStart::Value(value)) => {
-                let len = value.len();
-                secret_json(&st, &UseReply { request_id: None, value: Some(value), server_id: own_id(&st.server_id) }, len)
+            Ok(UseStart::Request(id)) => ok(json!(UseReply { request_id: Some(id), server_id: own_id(&st.server_id), ..UseReply::default() })),
+            Ok(UseStart::Value(Released { value, site })) => {
+                let len = value.len() + site.as_ref().map_or(0, String::len);
+                secret_json(&st, &UseReply { request_id: None, value: Some(value), site, server_id: own_id(&st.server_id) }, len)
             }
             Err(error) => request_failure(&st, error),
         }
@@ -384,10 +384,10 @@ async fn ask_entry(State(st): State<Arc<Service>>, ConnectInfo(peer): ConnectInf
 }
 
 fn wait_reply(status: WaitStatus, server_id: &str) -> WaitReply {
-    let reply = |status| WaitReply { status, value: None, entry: None, temporary: None, server_id: own_id(server_id) };
+    let reply = |status| WaitReply { status, value: None, site: None, entry: None, temporary: None, server_id: own_id(server_id) };
     match status {
         WaitStatus::Pending => reply(WaitState::Pending),
-        WaitStatus::Allowed(value) => WaitReply { value: Some(value), ..reply(WaitState::Allowed) },
+        WaitStatus::Allowed(Released { value, site }) => WaitReply { value: Some(value), site, ..reply(WaitState::Allowed) },
         WaitStatus::Saved { entry, temporary } => WaitReply { entry: Some(entry), temporary: Some(temporary), ..reply(WaitState::Saved) },
         WaitStatus::Denied => reply(WaitState::Denied),
         WaitStatus::Declined => reply(WaitState::Declined),
@@ -405,7 +405,7 @@ async fn wait(State(st): State<Arc<Service>>, ConnectInfo(peer): ConnectInfo<Soc
         if !request_id_ok(&id) { break 'r lost(); }
         match st.vault_requests.wait(&id, WAIT_HOLD).await {
             Ok(status) => {
-                let len = match &status { WaitStatus::Allowed(value) => value.len(), _ => 0 };
+                let len = match &status { WaitStatus::Allowed(released) => released.value.len() + released.site.as_ref().map_or(0, String::len), _ => 0 };
                 secret_json(&st, &wait_reply(status, &st.server_id), len)
             }
             Err(error) => request_failure(&st, error),

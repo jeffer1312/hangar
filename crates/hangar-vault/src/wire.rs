@@ -34,6 +34,22 @@ pub struct UseReq {
 /// que o `vault.json` nomeia. Ausente (dona sem id configurado) é aceito.
 pub fn own_id(server_id: &str) -> Option<String> { (!server_id.is_empty()).then(|| server_id.to_owned()) }
 
+/// A senha liberada e como ela é entregue, decididos na mesma leitura: procurar a entrada depois, pelo nome, erraria
+/// se o dono a renomeasse no meio.
+#[derive(Clone)]
+pub struct Released {
+    pub value: Zeroizing<String>,
+    /// O site da entrada, quando o comando não deve receber a senha real. `None`: entrada sem site ou com a opção
+    /// ligada, senha temporária, ou dona de versão anterior.
+    pub site: Option<String>,
+}
+
+impl Released {
+    pub fn of(entry: super::store::Entry) -> Self { Self { site: entry.url.filter(|_| !entry.raw_env), value: entry.password } }
+
+    pub fn plain(value: Zeroizing<String>) -> Self { Self { value, site: None } }
+}
+
 /// Resposta do `use`: `{request_id}` (pedir sempre) ou `{value}` (liberada).
 #[derive(Default, Serialize, Deserialize)]
 pub struct UseReply {
@@ -41,6 +57,8 @@ pub struct UseReply {
     pub request_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<Zeroizing<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_id: Option<String>,
 }
@@ -69,12 +87,14 @@ pub struct AskReply {
 #[serde(rename_all = "snake_case")]
 pub enum WaitState { Pending, Allowed, Saved, Denied, Declined, TimedOut }
 
-/// `GET /api/vault/requests/{id}/wait`: `value` só em `allowed`; `entry` e `temporary` só em `saved`.
+/// `GET /api/vault/requests/{id}/wait`: `value` e `site` só em `allowed`; `entry` e `temporary` só em `saved`.
 #[derive(Serialize, Deserialize)]
 pub struct WaitReply {
     pub status: WaitState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<Zeroizing<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

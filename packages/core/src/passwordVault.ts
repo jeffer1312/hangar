@@ -53,6 +53,8 @@ export interface VaultEntry {
   url?: string;
   notes?: string;
   policy: VaultPolicy;
+  /** O comando do agente recebe a senha real, sem o proxy. Ausente: a dona é de versão anterior e não tem a opção. */
+  raw_env?: boolean;
   updated_at: number;
 }
 
@@ -63,6 +65,7 @@ export interface VaultNewEntry {
   url?: string | null;
   notes?: string | null;
   policy?: VaultPolicy;
+  raw_env?: boolean;
 }
 
 /** Campo ausente não muda; `null` apaga. */
@@ -73,6 +76,7 @@ export interface VaultEntryChange {
   url?: string | null;
   notes?: string | null;
   policy?: VaultPolicy;
+  raw_env?: boolean;
 }
 
 export type VaultRequestKind = 'approve' | 'entry';

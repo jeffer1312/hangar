@@ -33,7 +33,7 @@ async fn vault_in(dir: &std::path::Path) -> (Arc<Keys>, Vault) {
 }
 
 fn entry(name: &str, policy: Policy) -> NewEntry {
-    NewEntry { name: name.into(), username: None, password: Zeroizing::new(VALUE.into()), url: None, notes: None, policy }
+    NewEntry { name: name.into(), username: None, password: Zeroizing::new(VALUE.into()), url: None, notes: None, policy, raw_env: false }
 }
 
 fn ask(key: &str, label: &str) -> AskReq {
@@ -58,7 +58,7 @@ fn opened(start: Start) -> Card {
 }
 
 fn value(start: Start) -> String {
-    match start { Start::Value(v) => v.as_str().to_owned(), Start::Opened(_) => panic!("devia sair o valor, abriu pedido") }
+    match start { Start::Value(v) => v.value.as_str().to_owned(), Start::Opened(_) => panic!("devia sair o valor, abriu pedido") }
 }
 
 #[tokio::test]
