@@ -664,7 +664,8 @@ fn apply_list_error(rows_on_screen: bool, shown: &mut Option<String>, data: &ser
 
 /// A prévia da troca de visual também precisa da tipografia nova enquanto a antiga está ativa.
 fn current_metrics(user: bool) -> (f32, f32) {
-    if user { (15.5, 23. / 15.5) } else { (16.5, 26. / 16.5) }
+    // Tema e pessoa guardam porcentagem desta base: mudá-la aumenta ou diminui a letra de quem só atualizou.
+    (13., if user { 1.5 } else { 1.62 })
 }
 
 pub(crate) fn conversation_metrics(user: bool) -> (f32, f32) {
@@ -8681,7 +8682,6 @@ impl Hangar {
         let editable = readable || waiting_first || new_chat || reopen;
         let in_conversation = !self.new_chat_screen();
         let textarea = Textarea::new(&self.composer).accessibility_id("composer-input").appearance(false)
-            .when(in_conversation, |el| el.text_size(px(16. * appearance::get().text_size as f32 / 100.)))
             .disabled(!editable || creating || resuming).on_paste(move |item, window, cx| {
                 paste_target.update(cx, |this, cx| { if preview { this.enter_tab_preview_event(window, cx); } this.paste(item, cx) }).unwrap_or(false)
             });
@@ -14365,21 +14365,29 @@ mod tests {
     }
 
     #[test]
-    fn conversation_uses_the_same_hierarchy_at_each_themes_own_scale() {
+    fn conversation_keeps_its_base_size_and_line_under_themes_and_saved_choices() {
         use crate::appearance::{Appearance, with_test_appearance};
+        let close = |got: f32, want: f32, who: &str| assert!((got - want).abs() < 0.001, "{who}: {got} em vez de {want}");
         for theme in hangar_themes::builtin::all() {
             let look = crate::themes::applied(theme, Appearance::default());
             let size = look.text_size as f32 / 100.;
-            let scale = size * look.line_height as f32 / 100.;
+            let line = look.line_height as f32 / 100.;
             for conversation_beta in [false, true] {
                 with_test_appearance(Appearance { conversation_beta, ..look }, || {
-                    assert!((super::scaled_metrics(false).0 - 16.5 * size).abs() < 0.001, "{}", theme.id);
-                    assert!((super::scaled_metrics(true).0 - 15.5 * size).abs() < 0.001, "{}", theme.id);
-                    assert!((super::conversation_line(false) - 26. * scale).abs() < 0.001, "{}", theme.id);
-                    assert!((super::conversation_line(true) - 23. * scale).abs() < 0.001, "{}", theme.id);
+                    for (user, base_line) in [(false, 1.62), (true, 1.5)] {
+                        close(super::scaled_metrics(user).0, 13. * size, &theme.id);
+                        close(super::scaled_metrics(user).1, base_line * line, &theme.id);
+                    }
                 });
             }
         }
+        // Quem escolheu 16 px e entrelinha 105% continua com eles depois de atualizar.
+        with_test_appearance(Appearance { text_size: 123, line_height: 105, ..Appearance::default() }, || {
+            close(super::scaled_metrics(false).0, 15.99, "resposta");
+            close(super::scaled_metrics(false).1, 1.701, "resposta");
+            close(super::scaled_metrics(true).0, 15.99, "balão");
+            close(super::scaled_metrics(true).1, 1.575, "balão");
+        });
     }
 
     #[test]

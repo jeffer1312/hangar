@@ -4,9 +4,8 @@ use super::*;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum HeaderRows { Inline, PlaceBelow, StatusBelow }
 
-fn header_rows(width: f32, scale: f32, extra_buttons: usize, extra_chips: bool) -> HeaderRows {
-    let title_room = (scale - 1.).max(0.) * 220. + 36.;
-    let room = width - title_room - extra_buttons as f32 * 38.;
+fn header_rows(width: f32, extra_buttons: usize, extra_chips: bool) -> HeaderRows {
+    let room = width - 36. - extra_buttons as f32 * 38.;
     if room < 500. || extra_chips && room < 740. { HeaderRows::StatusBelow }
     else if room < 720. || extra_chips && room < 980. { HeaderRows::PlaceBelow }
     else { HeaderRows::Inline }
@@ -28,7 +27,6 @@ impl Hangar {
         let chip_state = if limited_now && session_chip { "limited".to_owned() } else { header_state.clone() };
         let beta_header = appearance::conversation_beta();
         let has_session = self.selected.is_some() || opening.is_some();
-        let scale = appearance::get().text_size as f32 / 100.;
         // O cabeçalho é desenhado pela raiz, fora das áreas guardadas: a animação vai direto nele, numa view própria.
         let header_avatar = self.selected.as_ref().map(|s| {
             let look = sidebar::session_look_as(s, &header_state, limited_now).helper(self.selected_target().and_then(|target| self.helper_of(&target, s)));
@@ -55,7 +53,7 @@ impl Hangar {
         let activity = self.render_activity_button(window, cx);
         let extra = usize::from(terminal) + usize::from(header_parent.is_some()) + usize::from(activity.is_some());
         let rows = if self.selected.is_none() { HeaderRows::Inline }
-            else { header_rows(column.width, scale, extra, header_subagents.is_some() || !pair_chips.is_empty()) };
+            else { header_rows(column.width, extra, header_subagents.is_some() || !pair_chips.is_empty()) };
         let stacked = rows != HeaderRows::Inline;
         let status_below = rows == HeaderRows::StatusBelow;
         let description = self.render_header_description(stacked, cx);
@@ -87,7 +85,7 @@ impl Hangar {
         let mut title = div().min_w_0().flex().items_center().gap(px(10.))
             .children(self.selected.as_ref().map(|s| s.name.clone()).or_else(|| opening.as_ref().map(|o| o.name.clone()))
                 .map(|name| div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(22. * scale)).line_height(px(31. * scale)).child(name)));
+                    .when(beta_header, |el| el.text_size(px(17.))).child(name)));
         let mut details = div().min_w_0().flex().flex_col().gap(px(2.));
         if stacked {
             let mut meta = div().w_full().flex().items_center().flex_wrap().gap_x(px(6.)).gap_y(px(2.)).children(location);
@@ -128,11 +126,10 @@ mod tests {
 
     #[test]
     fn the_status_yields_to_the_name_before_the_panel_covers_it() {
-        assert_eq!(header_rows(533., 1., 0, false), HeaderRows::StatusBelow);
-        assert_eq!(header_rows(569., 1., 0, false), HeaderRows::PlaceBelow);
-        assert_eq!(header_rows(569., 1., 1, false), HeaderRows::StatusBelow);
-        assert_eq!(header_rows(569., 1., 0, true), HeaderRows::StatusBelow);
-        assert_eq!(header_rows(569., 1.2, 0, false), HeaderRows::StatusBelow);
-        assert_eq!(header_rows(874., 1., 0, false), HeaderRows::Inline);
+        assert_eq!(header_rows(533., 0, false), HeaderRows::StatusBelow);
+        assert_eq!(header_rows(569., 0, false), HeaderRows::PlaceBelow);
+        assert_eq!(header_rows(569., 1, false), HeaderRows::StatusBelow);
+        assert_eq!(header_rows(569., 0, true), HeaderRows::StatusBelow);
+        assert_eq!(header_rows(874., 0, false), HeaderRows::Inline);
     }
 }
