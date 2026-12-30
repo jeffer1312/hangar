@@ -276,6 +276,7 @@ impl RuntimeEngine {
     fn codex_known_threads(&self) -> std::collections::HashSet<String> {
         match &self.core { Core::Codex(core)=>core.known_threads(), _=>std::collections::HashSet::new() }
     }
+    fn codex_turn_running(&self) -> bool { matches!(&self.core,Core::Codex(core) if core.turn_running()) }
     fn deliverable(&self) -> bool { match &self.core { Core::Claude(core)=>core.deliverable(),Core::Codex(core)=>core.deliverable(),Core::Antigravity(core)=>core.deliverable(),Core::OpenCode(core)=>core.deliverable() } }
     /// Caminho do transcript sem clonar `engine.view()` (e o catálogo de comandos) no caminho quente do Claude.
     fn transcript_of(&self, target: &RuntimeTarget) -> std::path::PathBuf {
@@ -3019,8 +3020,9 @@ fn start_respawn(respawn:&mut Respawn,engine:&RuntimeEngine,target:&RuntimeTarge
     };
     let codex_pool = engine.codex_pool.clone();
     let known_threads = engine.codex_known_threads();
+    let in_turn = engine.codex_turn_running();
     respawn.swallowed = false;
-    respawn.task = Some(tokio::spawn(relaunch(policy.clone(),codex_pool,target.clone(),launch.sidecar_dir.clone(),kill,patch,saved,known_threads)));
+    respawn.task = Some(tokio::spawn(relaunch(policy.clone(),codex_pool,target.clone(),launch.sidecar_dir.clone(),kill,patch,saved,known_threads,in_turn)));
     Ok(())
 }
 
@@ -3089,6 +3091,7 @@ async fn relaunch(
     patch:Value,
     saved:Option<SavedState>,
     known_threads:std::collections::HashSet<String>,
+    in_turn:bool,
 ) -> Result<Relaunched,(RuntimeError,Value)> {
     let shared = target.provider == "codex" && super::codex_pool::is_shared_cano(&target.metadata["cano"]);
     if kill && target.binding.pid != 0 && !shared {
@@ -3106,7 +3109,7 @@ async fn relaunch(
     }
     // A bancada limpa volta ao lançamento próprio, com as `-c` dela: o pool a recusaria.
     if super::codex_launch::shared_pool(&target.provider,&target.metadata,super::codex_pool::enabled()) && let Some(codex_pool) = codex_pool {
-        let outcome = super::gateway::acquire_codex_pool(&policy,&codex_pool,&mut target,&sidecar_dir,&known_threads,kill,false)
+        let outcome = super::gateway::acquire_codex_pool(&policy,&codex_pool,&mut target,&sidecar_dir,&known_threads,kill,false,in_turn)
             .await
             .map_err(|error|(error,patch.clone()))?;
         return Ok(Relaunched {

@@ -1761,6 +1761,50 @@ for line in sys.stdin:
         }
     }
 
+    /// A área de trabalho que reinicia muda o ambiente da subida seguinte: a sessão volta ao app-server que ficou
+    /// vivo, sem soltar a thread, e só o Reiniciar com ela ociosa passa para um com o ambiente novo.
+    #[tokio::test]
+    async fn a_changed_environment_reattaches_to_the_surviving_app_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = unique_key();
+        let before = lifecycle_session(dir.path(),&key,"Full Access",std::time::Duration::from_secs(5)).await;
+        until("thread no sidecar",||sidecar(dir.path())["thread_id"] == "thread-new").await;
+        let cano = sidecar(dir.path())["cano"].clone();
+        before.close(&key,1).await.unwrap();
+        drop(before);
+
+        let mut env = codex_env(dir.path());
+        env.base.insert("HYPRLAND_INSTANCE_SIGNATURE".into(),"after-restart".into());
+        let after = RuntimeRegistry::new("instance".into()).with_codex_environment(env);
+        let binding = CanoBinding { pid:cano["pid"].as_u64().unwrap() as u32,escuta:cano["escuta"].as_str().unwrap().into(),
+            token:cano["token"].as_str().unwrap().into(),versao:2 };
+        let mut again = target(dir.path(),&key,binding);
+        again.metadata = sidecar(dir.path());
+        after.open_with_launch(again,dir.path().into()).await.unwrap();
+        until_ready(&after,&key).await;
+        assert_eq!(sidecar(dir.path())["cano"]["pid"],cano["pid"],"segue no processo que sobreviveu");
+        assert_eq!(starts(dir.path()).len(),1,"nenhum outro app-server subiu");
+        assert!(!calls(dir.path()).iter().any(|call|call["method"] == "thread/unsubscribe"),"a thread não é solta");
+
+        let handle = after.handle(&key,1).await.unwrap();
+        handle.command(control("in-1",OperationKind::Input,json!({"text":"oi"}))).await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(20),async {
+            while handle.snapshot().await.unwrap()["view"]["in_progress"] != true { tokio::task::yield_now().await; }
+        }).await.expect("turno aberto");
+        let busy = handle.command(control("restart-1",OperationKind::Restart,json!({}))).await.unwrap();
+        assert!(busy.disposition == Disposition::Accepted,"{:?}",busy.payload);
+        until_ready(&after,&key).await;
+        until_idle(&handle).await;
+        assert_eq!(sidecar(dir.path())["cano"]["pid"],cano["pid"],"com turno em curso, o Reiniciar fica no mesmo processo");
+        assert_eq!(starts(dir.path()).len(),1);
+
+        let idle = handle.command(control("restart-2",OperationKind::Restart,json!({}))).await.unwrap();
+        assert!(idle.disposition == Disposition::Accepted,"{:?}",idle.payload);
+        until("subiu no ambiente novo",||starts(dir.path()).len() == 2).await;
+        assert_ne!(sidecar(dir.path())["cano"]["shared_pool"],cano["shared_pool"]);
+        cleanup(&after,&key,dir.path()).await;
+    }
+
     #[tokio::test]
     async fn cano_exit_respawns_with_backoff_up_to_three() {
         let dir = tempfile::tempdir().unwrap();

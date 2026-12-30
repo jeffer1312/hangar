@@ -536,6 +536,11 @@ impl Agent {
 }
 
 impl Engine {
+    /// Há turno aberto, da conversa ou de subagente: o app-server não solta a thread dele antes do fim.
+    pub(in crate::runtime) fn turn_running(&self) -> bool {
+        self.in_progress || self.subagents.values().any(|agent|agent.state.as_deref() == Some("running"))
+    }
+
     pub fn subagent_write_guard(&self,id:&str) -> Option<hangar_codex::client::RawWriteGuard> {
         let rpc=self.wires.get(id)?.request_id.as_ref().and_then(|id|self.rpc.get(id))?;
         rpc.continuation.as_ref().filter(|next|next["kind"].as_str().is_some_and(|kind|kind.starts_with("subagent_")))?;
