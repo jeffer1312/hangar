@@ -124,6 +124,8 @@ pub(in crate::app) struct CompanyInbox {
     poll_seq: u64,
     /// Quando a última leitura disse que o Connect desta conexão não está ligado.
     connect_off: Option<std::time::Instant>,
+    /// A última janela da caixa: com um aceite andando, abrir de novo volta a ela.
+    dialog: Option<WeakEntity<CompanyInboxDialog>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -180,7 +182,13 @@ struct CompanyInboxDialog {
     loading: bool,
     load_error: Option<String>,
     busy: bool,
+    /// Aceite de par andando: leva até 3 min, então a janela pode fechar e o resultado chega como aviso.
+    accepting: bool,
+    /// Vivo só enquanto a janela está na tela.
+    on_screen: std::rc::Weak<()>,
     error: Option<String>,
+    /// O aceite foi recusado antes do resgate: o mesmo convite ainda vale.
+    invite_kept: bool,
 }
 
 impl CompanyInboxDialog {
@@ -610,7 +618,7 @@ impl CompanyInboxDialog {
         let mode = if self.sessions.is_empty() { PairMode::NewSession } else { PairMode::Existing };
         let chosen = (!self.sessions.is_empty()).then_some(0);
         let new_name = cx.new(|cx| InputState::new(window, cx).placeholder(tr_shared("company_inbox_new_name_placeholder", &[])));
-        self.error = None;
+        (self.error, self.invite_kept) = (None, false);
         self.responding = Some(PairRespondState {
             invite,
             mode,
@@ -660,6 +668,7 @@ impl CompanyInboxDialog {
         if self.busy {
             return;
         }
+        self.invite_kept = false;
         let Some(state) = self.responding.as_ref() else { return };
         let invite_id = state.invite.id.clone();
         let level = state.level;
@@ -709,6 +718,7 @@ impl CompanyInboxDialog {
         };
 
         self.busy = true;
+        self.accepting = true;
         self.error = None;
         self.set_new_session_busy(true, cx);
         enum PairRunResult {
@@ -720,7 +730,7 @@ impl CompanyInboxDialog {
                 remote_session: String,
                 peer_addr: Option<String>,
             },
-            Failed { msg: String, created_session: Option<String> },
+            Failed { msg: String, created_session: Option<String>, invite_kept: bool },
         }
 
         let req_invite_id = invite_id.clone();
@@ -769,6 +779,7 @@ impl CompanyInboxDialog {
                     AcceptPairOutcome::Failed { error, created_session } => PairRunResult::Failed {
                         msg: org_failure_text(&error),
                         created_session,
+                        invite_kept: error.code.as_deref() == Some("share_reach_failed"),
                     },
                 },
                 Plan::ActiveNew(new_session) => {
@@ -782,6 +793,7 @@ impl CompanyInboxDialog {
                         AcceptPairOutcome::Failed { error, created_session } => PairRunResult::Failed {
                             msg: org_failure_text(&error),
                             created_session,
+                            invite_kept: error.code.as_deref() == Some("share_reach_failed"),
                         },
                     }
                 }
@@ -789,7 +801,7 @@ impl CompanyInboxDialog {
                     // Máquina destino diferente: busca o link na máquina com Connect, aceita na destino e finaliza.
                     let link_resp = match inbox_api.org_invite_link(&req_invite_id).await {
                         Ok(v) => v,
-                        Err(e) => return PairRunResult::Failed { msg: org_failure_text(&e), created_session: None },
+                        Err(e) => return PairRunResult::Failed { msg: org_failure_text(&e), created_session: None, invite_kept: false },
                     };
                     let peer_addr = parse_pair_origin(&link_resp.link);
                     if let Err(e) = target_api.accept_pair(&session, &link_resp.link, level).await {
@@ -798,13 +810,14 @@ impl CompanyInboxDialog {
                         {
                             return reconcile(target_api, inbox_api, req_invite_id, session, remote_session, peer_addr, org_failure_text(f)).await;
                         }
+                        let invite_kept = matches!(e, crate::api::ShareFailure::Unreachable { .. });
                         let msg = match e {
                             crate::api::ShareFailure::Other(f) => org_failure_text(&f),
                             crate::api::ShareFailure::NeedsRust => tr_shared("share_create_needs_rust", &[]),
                             crate::api::ShareFailure::Blocked(_) => tr_shared("compartilhar_pre_requisito", &[]),
-                            crate::api::ShareFailure::Unreachable { detail, .. } => detail,
+                            crate::api::ShareFailure::Unreachable { stage, .. } => crate::api::invite_kept_text(&crate::api::reach_failure_text(&stage)),
                         };
-                        return PairRunResult::Failed { msg, created_session: None };
+                        return PairRunResult::Failed { msg, created_session: None, invite_kept };
                     }
                     let complete_pending = inbox_api.org_invite_complete(&req_invite_id).await.is_err();
                     PairRunResult::Done { complete_pending }
@@ -812,11 +825,16 @@ impl CompanyInboxDialog {
             }
         });
 
+        // Janela fechada no meio do aceite: o estado segue vivo até o resultado chegar.
+        let keep = cx.entity();
         cx.spawn_in(window, async move |this, cx| {
-            let res = task.await.unwrap_or_else(|_| PairRunResult::Failed { msg: tr("network_error"), created_session: None });
+            let _keep = keep;
+            let res = task.await.unwrap_or_else(|_| PairRunResult::Failed { msg: tr("network_error"), created_session: None, invite_kept: false });
             let _ = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
+                this.accepting = false;
                 this.set_new_session_busy(false, cx);
+                let shown = this.on_screen.upgrade().is_some();
                 match res {
                     PairRunResult::Done { complete_pending: false } => {
                         this.reload_seq += 1;
@@ -831,14 +849,15 @@ impl CompanyInboxDialog {
                             h.redraw(panes::Area::Nav, cx);
                         });
                         this.sync_from_hangar(cx);
-                        window.close_all_dialogs(cx);
+                        if shown { window.close_all_dialogs(cx); }
                         window.push_notification(Notification::info(tr_shared("company_inbox_accepted_pair", &[])), cx);
                     }
                     PairRunResult::Done { complete_pending: true } => {
-                        // Falha de `/complete` não abre aviso nem erro na tela: mantém apenas a ação "Finalizar no Connect".
+                        // Com a janela aberta, falha de `/complete` não abre aviso nem erro: mantém apenas a ação "Finalizar no Connect".
                         this.reload_seq += 1;
                         this.uncertain_pairs.remove(&invite_id);
                         this.mark_pending_complete(&invite_id, cx);
+                        if !shown { window.push_notification(Notification::info(tr_shared("company_inbox_accepted_pair_pending", &[])), cx); }
                         this.responding = None;
                         cx.notify();
                     }
@@ -848,7 +867,7 @@ impl CompanyInboxDialog {
                         this.error = Some(msg);
                         cx.notify();
                     }
-                    PairRunResult::Failed { msg, created_session } => {
+                    PairRunResult::Failed { msg, created_session, invite_kept } => {
                         if let Some(created) = created_session {
                             let idx = match this.sessions.iter().position(|s| s.server_key == this.active_key && s.session_name == created) {
                                 Some(i) => i,
@@ -871,11 +890,12 @@ impl CompanyInboxDialog {
                                 tr_shared("company_inbox_session_created_retry", &[("session", &created)])
                             ));
                         } else {
-                            this.error = Some(msg);
+                            (this.error, this.invite_kept) = (Some(msg), invite_kept);
                         }
                         cx.notify();
                     }
                 }
+                if !shown && let Some(error) = this.error.clone() { window.push_notification(Notification::error(error), cx); }
             });
         })
         .detach();
@@ -1008,6 +1028,9 @@ impl Render for CompanyInboxDialog {
                     },
                     cx,
                 ))
+                .when(self.busy, |el| {
+                    el.child(div().id("company-pair-checking").role(Role::Status).text_xs().text_color(theme::muted()).whitespace_normal().child(tr_shared("pair_accept_checking", &[])))
+                })
                 .child(
                     div()
                         .flex()
@@ -1029,7 +1052,8 @@ impl Render for CompanyInboxDialog {
                             Button::new("company-pair-confirm")
                                 .primary()
                                 .small()
-                                .label(tr_shared(if self.busy { "company_inbox_working" } else { "company_inbox_confirm_pair" }, &[]))
+                                .label(tr_shared(if self.busy { "pair_accept_preparing" } else if self.invite_kept { "share_reach_retry" }
+                                    else { "company_inbox_confirm_pair" }, &[]))
                                 .disabled(self.busy || (mode == PairMode::NewSession && !new_session.as_ref().is_some_and(|view| view.read(cx).can_create(cx))))
                                 .on_click(cx.listener(|d, _, window, cx| d.confirm_respond_pair(window, cx))),
                         ),
@@ -1357,6 +1381,9 @@ impl Hangar {
     }
 
     fn show_company_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<CompanyInboxDialog>> {
+        let running = self.company_inbox.dialog.as_ref().and_then(WeakEntity::upgrade)
+            .filter(|d| { let d = d.read(cx); d.accepting && d.connection == self.connection });
+        if let Some(dialog) = running { return Some(Self::open_inbox_window(dialog, window, cx)); }
         let inbox_api = self.api.clone()?;
         let active_key = self.active_key();
         let active_label = self.server_label(cx);
@@ -1423,24 +1450,35 @@ impl Hangar {
             loading: true,
             load_error: None,
             busy: false,
+            accepting: false,
+            on_screen: std::rc::Weak::new(),
             error: None,
+            invite_kept: false,
         });
         dialog.update(cx, |d, cx| d.reload(cx));
+        self.company_inbox.dialog = Some(dialog.downgrade());
+        Some(Self::open_inbox_window(dialog, window, cx))
+    }
+
+    fn open_inbox_window(dialog: Entity<CompanyInboxDialog>, window: &mut Window, cx: &mut Context<Self>) -> Entity<CompanyInboxDialog> {
+        let on_screen = std::rc::Rc::new(());
+        dialog.update(cx, |d, _| d.on_screen = std::rc::Rc::downgrade(&on_screen));
         let title = tr_shared("company_inbox_title", &[]);
         let shown = dialog.clone();
         window.open_dialog(cx, move |d, window, cx| {
-            let busy = dialog.read(cx).busy;
+            let _on_screen = &on_screen;
+            let locked = { let d = dialog.read(cx); d.busy && !d.accepting };
             // As escolhas da sessão nova trazem o menu de modelos, com trilho e duas colunas: o diálogo alarga.
             let wide = dialog.read(cx).responding.as_ref().is_some_and(|r| r.mode == PairMode::NewSession);
             popup::dialog(d)
                 .w(px(if wide { 760. } else { 540. }).min(window.viewport_size().width * 0.94))
                 .title(title.clone())
                 .child(dialog.clone())
-                .keyboard(!busy)
-                .overlay_closable(!busy)
-                .close_button(!busy)
+                .keyboard(!locked)
+                .overlay_closable(!locked)
+                .close_button(!locked)
         });
-        Some(shown)
+        shown
     }
 }
 

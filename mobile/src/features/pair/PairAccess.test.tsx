@@ -24,7 +24,7 @@ vi.mock('./PairInviteSheet', () => ({ LevelChoice: () => null }));
 vi.mock('./PairPersonPhoto', () => ({
   PairPersonPhoto: ({ person }: { person: { account: string } }) => createElement('span', { 'data-photo': person.account }),
 }));
-import { PairAccessChips } from './PairAccess';
+import { PairAccessChips, PairAccessRequestBanner, PairGuestCard } from './PairAccess';
 
 const roots: Root[] = [];
 afterEach(() => { for (const r of roots.splice(0)) act(() => r.unmount()); });
@@ -54,6 +54,34 @@ const openPeople = (el: HTMLElement) => act(async () => {
 });
 const photos = (el: HTMLElement) => [...el.querySelectorAll('[data-photo]')].map((x) => x.getAttribute('data-photo'));
 const view = m.pair_level_view();
+
+describe('par fora do ar', () => {
+  const mount = async (el: ReturnType<typeof createElement>) => {
+    const box = document.createElement('div');
+    const root = createRoot(box);
+    roots.push(root);
+    await act(async () => { root.render(el); });
+    return box;
+  };
+
+  it('na sessão própria, o selo e o cartão dizem quem está fora do ar e por quê', async () => {
+    const chips = await render([pair('casa', { person: ana, down: 'certificate' })]);
+    expect(chips.textContent).toContain(`Ana Souza · ${m.pair_down_badge()}`);
+    const card = await mount(createElement(PairAccessRequestBanner, { serverId: 's1', name: 'api' }));
+    expect(card.textContent).toContain(m.pair_down_title({ dono: 'Ana Souza' }));
+    expect(card.textContent).toContain(m.pair_down_certificate());
+  });
+
+  it('na sessão de fora, o cartão toma o lugar do pedido de acesso', async () => {
+    state.rows = [
+      { serverId: 's1', name: 'api', pair_externals: [pair('casa', { down: 'offline' })] },
+      { serverId: 'fora', name: 'sessao-casa', guest_kind: 'pair', outside: { alias: 'casa', owner: 'maquina-casa', localServerId: 's1', localSession: 'api' } },
+    ];
+    const card = await mount(createElement(PairGuestCard, { serverId: 'fora', name: 'sessao-casa', fallback: null }));
+    expect(card.textContent).toContain(m.pair_down_offline());
+    expect(card.textContent).not.toContain(m.pair_access_ask());
+  });
+});
 
 describe('PairAccessChips', () => {
   it('sem pessoa da empresa, o selo continua com o nome de sempre e sem foto', async () => {

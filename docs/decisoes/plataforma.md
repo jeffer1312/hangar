@@ -633,7 +633,12 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [plataforma.md](#compartilhar-sessão-a-porta-do-convidado-é-a-única-na-internet).
 - **Link de convite pela internet só aparece conferido de fora.** A criação (Rust) espera o nome no
   DNS público e a página do Funnel ou do Connect igual à de `127.0.0.1:8766`; não abriu, revoga e responde 409
-  `share_reach_failed` com a etapa. Os apps não chamam mais `/api/share/reachability`. Evidência em [plataforma.md](#link-de-convite-só-aparece-conferido-de-fora).
+  `share_reach_failed` com a etapa e, no Connect sem certificado, a causa lida do log do Caddy (`params.cause`). Os apps não chamam mais `/api/share/reachability`. Evidência em [plataforma.md](#link-de-convite-só-aparece-conferido-de-fora).
+- **O par só nasce com os dois lados abrindo, e o servidor vigia quem ficou de fora.** Quem aceita passa pela mesma
+  conferência antes de resgatar o código, que não é gasto na recusa. `share/peer_reach.rs` bate em `/par/0` de cada
+  máquina com par vivo a cada minuto, sem token, e põe `down` (`certificate` ou `offline`) no par da lista; os apps
+  mostram o aviso e religam a lista quando ele some. Sem internet aqui, ninguém é marcado.
+  [Motivo](#par-que-funcionava-num-sentido-só-29122026).
 - **Par externo: o token de entrada é a raiz `Share` de `kind: "pair"`, o de saída mora
   em `external_pairs.json`; os dois arquivos são só do Rust.** A pessoa da empresa mora no registro do
   convite (`shares.json`, campo `person`) e sai com ele
@@ -12522,3 +12527,22 @@ vista. O dono aprovou o cartão com o nome da tarefa, a etapa, o título e a hor
 **Limites.** Chave escrita à mão no pedido, sem nome nem formato que a denuncie, aparece. O registro é da máquina que enviou: noutra, o aviso perde o cartão e mostra os valores escondidos.
 O índice da busca não é refeito: o que entrou antes desta versão continua cru nele. O pedido por horário juntado a outra mensagem na fila fica como mensagem comum. A mensagem que chega ao aplicativo antes de o envio ter conversa sai sem cartão, e o que já foi publicado não é reenviado: o cartão aparece ao reabrir a conversa. Trocar de agente antes da primeira
 leitura tira o cartão do pedido por horário. Nada foi medido em uso real.
+
+## Par que funcionava num sentido só (29/12/2026)
+
+Um par da empresa entre dois PCs ficou pronto e só um lado alcançava o outro. O endereço de convidado de quem
+**aceitou** (`<máquina>--guest.<conta>.hangar.dev.br`) recusava o TLS com `internal_error` das 20:58 às 21:10, enquanto o
+endereço do dono do mesmo PC respondia. O envio falhava com `erro_par_fora_do_ar`, sem dizer o motivo, e a tela não
+mostrava nada.
+
+- Só quem convida passava por `reach_or_revoke`. Quem aceita entrega o próprio endereço no resgate e agora espera por ele
+  antes (`unreached`, até 180 s; o prazo dos apps fica acima disso). A recusa não gasta o convite.
+- O certificado do site de convite é pedido na primeira publicação. No mesmo dia, o outro PC teve o pedido recusado pelo
+  Let's Encrypt (`HTTP 404 Certificate not found`, `HTTP 403 authorizations for these identifiers not found`) e conseguiu
+  pouco depois. O Caddy espaça cada vez mais as tentativas. Por que o PC de quem aceitou ficou sem ele **não foi
+  confirmado**: o log está lá.
+- O Caddy roda com `admin off`, então o motivo só existe em `connect-caddy.log`. `hangar_connect::certificate` lê o fim
+  dele; a varredura de convites anota `connect.guest_certificate_failed` no diário uma vez por recusa.
+- Os dois casos se separam pelo alerta do TLS, medido com `curl`: Caddy sem certificado responde `internal_error`; o
+  `frps` sem túnel para o nome responde `unrecognized_name`, que é máquina desligada.
+- Uma falha isolada não vira aviso: a segunda batida, 5 s depois, precisa falhar também. Quem já está marcado leva uma só por volta.

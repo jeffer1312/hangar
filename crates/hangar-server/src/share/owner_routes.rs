@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use super::store::Kind;
 use super::tunnel::{self, GUEST_PORT, TunnelError};
 use super::{ShareState, life};
+use crate::connect::certificate::CertificateFailure;
 use crate::query::bool_param;
 use crate::session_write::{detail, json_response};
 use crate::share_reach::{InviteLink, Probe, check_until};
@@ -78,16 +79,26 @@ pub(super) fn io_failed(e: impl std::fmt::Display) -> Response {
     (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response()
 }
 
-/// O link só sai depois de abrir pela internet; falhou, o convite `id` é revogado e a recusa volta.
-pub(super) async fn reach_or_revoke(st: &OwnerShareState, base: &str, path: String, id: &str) -> Option<Response> {
+/// Espera `path` abrir pela internet no endereço desta máquina; no prazo sem abrir, devolve a recusa com a etapa e,
+/// quando o Connect está sem certificado, o motivo.
+pub(super) async fn unreached(st: &OwnerShareState, base: &str, path: String) -> Option<Response> {
     let authority = base.strip_prefix("https://").unwrap_or("");
     let host = authority.rsplit_once(':').map_or(authority, |(h, _)| h);
     let target = InviteLink { host: host.into(), path };
     let failure = check_until(&st.reach.probe, &target, st.reach.every, st.reach.deadline).await.err()?;
-    if let Err(e) = st.share.store.revoke(id) { return Some(io_failed(e)) }
-    let params = serde_json::to_value(&failure).unwrap_or_default();
+    let mut params = serde_json::to_value(&failure).unwrap_or_default();
+    if let Some(supervisor) = &st.share.connect && let Some(cause) = supervisor.certificate_failure(&target.host).await {
+        params["cause"] = cause.code.into();
+    }
     let msg = format!("o link não abriu pela internet: {}", params["detail"].as_str().unwrap_or(""));
     Some(detail(StatusCode::CONFLICT, "share_reach_failed", &msg, params))
+}
+
+/// O link só sai depois de abrir pela internet; falhou, o convite `id` é revogado e a recusa volta.
+pub(super) async fn reach_or_revoke(st: &OwnerShareState, base: &str, path: String, id: &str) -> Option<Response> {
+    let refusal = unreached(st, base, path).await?;
+    if let Err(e) = st.share.store.revoke(id) { return Some(io_failed(e)) }
+    Some(refusal)
 }
 
 pub(super) fn prereq_error(e: TunnelError) -> Response {
@@ -103,7 +114,7 @@ pub(super) fn prereq_error(e: TunnelError) -> Response {
 /// Quem nunca compartilhou pela internet não passa pelo tailscale: o Funnel da 8443 pode ser dele.
 pub async fn sync_tunnel(share: &ShareState) {
     let store = &share.store;
-    if !store.has_any(true) {
+    if share.tunnel.held() || !(store.has_any(true) || share.tunnel.borrowed()) {
         return;
     }
     // O site do Connect fica de pé, e o `tailscale` ausente viraria um aviso por minuto.
@@ -116,7 +127,10 @@ pub async fn sync_tunnel(share: &ShareState) {
         return;
     }
     match tunnel::sync(&*share.tailscale, active).await {
-        Ok(known) => share.tunnel.set_applied(known.then_some(active)),
+        Ok(known) => {
+            share.tunnel.set_applied(known.then_some(active));
+            if known { share.tunnel.set_borrowed(false); }
+        }
         Err(e) => {
             share.tunnel.set_applied(None);
             tracing::warn!(fix = %e.fix, "[share] sincronizar funnel falhou");
@@ -141,13 +155,27 @@ pub async fn sweep_once_for_app(
     sync_tunnel(share).await;
 }
 
+/// Convite publicado sem certificado não abre para ninguém, e o motivo só existe no log do Caddy desta máquina.
+/// `reported`: a última recusa já anotada, para o diário não repetir a mesma a cada volta.
+async fn report_guest_certificate(app: &crate::routes::AppState, share: &ShareState, reported: &mut Option<CertificateFailure>) {
+    let Some(supervisor) = &share.connect else { return };
+    let Some(linked) = supervisor.linked().await.filter(|linked| linked.guest_published) else { return };
+    let Some(cause) = supervisor.certificate_failure(&linked.guest_host).await else { return };
+    if reported.as_ref() == Some(&cause) { return }
+    app.diag.report_with("connect.guest_certificate_failed", "", cause.code, "o endereço do convite está sem certificado",
+        json!({"detalhe": &cause.detail}));
+    *reported = Some(cause);
+}
+
 pub async fn sweep_loop(app: Arc<crate::routes::AppState>, share: Arc<ShareState>, every: Duration) {
     let remote: Arc<dyn super::pair_routes::Remote> = Arc::new(super::pair_routes::Direct);
+    let mut reported = None;
     loop {
         // Uma rodada ruim não mata o laço.
         if AssertUnwindSafe(sweep_once_for_app(&app, &share, remote.clone())).catch_unwind().await.is_err() {
             tracing::error!("[share] varredura entrou em pânico");
         }
+        report_guest_certificate(&app, &share, &mut reported).await;
         tokio::time::sleep(every).await;
     }
 }

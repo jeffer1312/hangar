@@ -8,6 +8,7 @@
 // e o errorDetail cai no `msg` — backend mais novo que o front mostra texto legivel em vez
 // de um codigo cru na tela.
 import * as m from './paraglide/messages';
+import { reachFailureText, reachStage } from './share';
 
 type Parametros = Record<string, unknown>;
 
@@ -414,6 +415,7 @@ const ERROS: Record<string, (params: Parametros) => string> = {
   erro_grupo_par_antigo: (p) => m.erro_grupo_par_antigo({ servidor: fmtParam(p.servidor) }),
   erro_contrato_mudou: () => m.erro_contrato_mudou(),
   erro_link_remoto: () => m.erro_link_remoto(),
+  share_reach_failed: (p) => reachFailureText(reachStage(p)),
   erro_par_repetido: () => m.erro_par_repetido(),
   erro_par_remetente_invalido: () => m.erro_par_remetente_invalido(),
   erro_peer_nao_avisado: (p) => m.erro_peer_nao_avisado({ peer: fmtParam(p.peer) }),

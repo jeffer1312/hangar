@@ -48,6 +48,7 @@ vi.mock('@hangar/core', async (original) => ({
   completeOrgSessionInvite: calls.complete,
 }));
 
+import { toast } from '../../ui/Toast';
 import { CompanyInvitesSheet, CONNECT_OFF_RECHECK_MS, shouldPollCompanyInvites, useCompanyInvites } from './CompanyInvites';
 
 let container: HTMLDivElement;
@@ -93,6 +94,33 @@ it('nova sessão no aceite de par manda o pedido das escolhas da nova sessão, c
     new_session: { provider: 'codex', codex_account: 'work', cwd: '/r/app', remember_provider: true, name: 'revisao-api' },
     level: 'view',
   });
+});
+
+it('endereço que não abre de fora fica explicado na folha e oferece tentar de novo com o mesmo convite', async () => {
+  calls.accept.mockRejectedValueOnce(Object.assign(new Error('sem certificado'), { code: 'share_reach_failed' }));
+  const { company_inbox_respond_pair, company_inbox_open_new, company_inbox_confirm_pair, share_reach_retry } = await import('@hangar/core/src/paraglide/messages');
+  await press(company_inbox_respond_pair());
+  await press(company_inbox_open_new());
+  await typeName('revisao-api');
+  await press(company_inbox_confirm_pair());
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe('sem certificado');
+  await press(share_reach_retry());
+  expect(calls.accept).toHaveBeenCalledTimes(2);
+});
+
+it('folha fechada no meio do aceite: a recusa chega como aviso e a folha reabre nela', async () => {
+  let refuse!: (error: Error) => void;
+  calls.accept.mockReturnValueOnce(new Promise((_, reject) => { refuse = reject; }));
+  const { company_inbox_respond_pair, company_inbox_open_new, company_inbox_confirm_pair } = await import('@hangar/core/src/paraglide/messages');
+  await press(company_inbox_respond_pair());
+  await press(company_inbox_open_new());
+  await typeName('revisao-api');
+  await press(company_inbox_confirm_pair());
+  await act(async () => useCompanyInvites.setState({ open: false }));
+  await act(async () => refuse(Object.assign(new Error('sem certificado'), { code: 'share_reach_failed' })));
+  expect(toast.erro).toHaveBeenCalledWith('sem certificado');
+  await act(async () => useCompanyInvites.setState({ open: true }));
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe('sem certificado');
 });
 
 it('sem o pedido das escolhas pronto, Parear agora não manda nada', async () => {

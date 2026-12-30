@@ -19,6 +19,7 @@ pub fn mark_pair_levels<'a>(rows: impl IntoIterator<Item = &'a mut SessionRow>, 
     }
     for row in rows {
         for e in row.pair_externals.iter_mut().flatten() {
+            e.down = share.peer_reach.down(&e.address).map(str::to_owned);
             let Some((root, local, full)) = by_address.get(&format!("{}::{}", e.alias, e.session)) else { continue };
             let mine = full.contains(&row.name);
             e.level = if mine { "full" } else { "view" }.into();

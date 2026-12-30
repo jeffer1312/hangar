@@ -501,7 +501,7 @@ impl ShareDialog {
         }
         Some(match self.created.as_ref()? {
             Ok(Created::Unreachable { stage, detail }) => div().id("share-reach").role(Role::Alert).flex().flex_col().gap_2()
-                .child(div().text_sm().text_color(theme::danger()).whitespace_normal().child(super::pair_accept::unreachable_text(stage)))
+                .child(div().text_sm().text_color(theme::danger()).whitespace_normal().child(crate::api::reach_failure_text(stage)))
                 .when(!detail.is_empty(), |el| el.child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(detail.clone())))
                 .into_any_element(),
             Ok(Created::Link(c) | Created::Pair(c, _)) => {

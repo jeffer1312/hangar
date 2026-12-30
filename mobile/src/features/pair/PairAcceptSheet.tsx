@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, Text, TextInput, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { acceptPair, parsePairLink, type AggSession, type PairAccepted, type PairLevel, type Server } from '@hangar/core';
+import { acceptPair, isReachRefusal, parsePairLink, type AggSession, type PairAccepted, type PairLevel, type Server } from '@hangar/core';
 import { Sheet } from '../../ui/Sheet';
 import { Icon } from '../../ui/Icon';
+import { toast } from '../../ui/Toast';
 import { superficie } from '../../theme/superficie';
 import { LevelChoice } from './PairInviteSheet';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -21,8 +22,10 @@ export function PairAcceptSheet({ target, onClose }: { target: PairAcceptTarget 
   const [level, setLevel] = useState<PairLevel>('view');
   const [busy, setBusy] = useState(false);
   const [erro, setErro] = useState('');
+  // O endereço daqui não abriu de fora: o convite continua valendo e o botão oferece tentar de novo.
+  const [reach, setReach] = useState(false);
   const [feito, setFeito] = useState<PairAccepted | null>(null);
-  // Cada abertura (e a desmontagem) vira a época: resposta de tentativa de outra época é ignorada.
+  // Cada abertura (e a desmontagem) vira a época: resposta de tentativa de outra época não mexe no formulário e chega como aviso.
   const epoca = useRef(0);
 
   useEffect(() => {
@@ -32,6 +35,7 @@ export function PairAcceptSheet({ target, onClose }: { target: PairAcceptTarget 
     setLevel('view');
     setBusy(false);
     setErro('');
+    setReach(false);
     setFeito(null);
     return () => { epoca.current += 1; };
     // A lista de sessões muda a cada atualização: só abrir (ou trocar de sessão/máquina) zera o formulário.
@@ -48,11 +52,14 @@ export function PairAcceptSheet({ target, onClose }: { target: PairAcceptTarget 
     const minha = epoca.current;
     setBusy(true);
     setErro('');
+    setReach(false);
     try {
       const r = await acceptPair(escolhida, link, level, target.server);
       if (minha === epoca.current) setFeito(r);
+      else toast.ok(m.native_par_aceito({ dono: r.owner, sessao: r.session }));
     } catch (e) {
-      if (minha === epoca.current) setErro(mensagemDe(e));
+      if (minha === epoca.current) { setErro(mensagemDe(e)); setReach(isReachRefusal(e)); }
+      else toast.erro(mensagemDe(e));
     } finally {
       if (minha === epoca.current) setBusy(false);
     }
@@ -111,11 +118,12 @@ export function PairAcceptSheet({ target, onClose }: { target: PairAcceptTarget 
         )}
         <Text style={[styles.secao, { color: theme.tokens.text.secondary }]}>{m.pair_level_title()}</Text>
         <LevelChoice level={level} onChange={setLevel} opens={escolhida ? [escolhida, ...(sessao?.pair_peers ?? []).filter((p) => !p.includes('::'))] : []} />
+        {busy ? texto(m.pair_accept_checking()) : null}
         {erro ? texto(erro, theme.tokens.status.error, true) : null}
         <Pressable onPress={() => void aceitar()} disabled={!pode} accessibilityRole="button" accessibilityLabel={m.native_par_aceitar()}
           style={[styles.botao, { backgroundColor: theme.tokens.accent.base }, !pode && { opacity: 0.5 }]}>
           {busy ? <ActivityIndicator color={theme.tokens.text.inverse} /> : null}
-          <Text style={[styles.botaoTxt, { color: theme.tokens.text.inverse }]}>{busy ? m.native_par_aceitando() : m.native_par_aceitar()}</Text>
+          <Text style={[styles.botaoTxt, { color: theme.tokens.text.inverse }]}>{busy ? m.pair_accept_preparing() : reach ? m.share_reach_retry() : m.native_par_aceitar()}</Text>
         </Pressable>
       </>
     );
