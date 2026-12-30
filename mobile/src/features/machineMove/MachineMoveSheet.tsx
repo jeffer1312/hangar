@@ -32,7 +32,7 @@ interface Member { name: string; provider: string; slot: number; working: boolea
 /** A ida pedida: quem foi, para onde, e o id da mudança de cada uma. */
 interface Run { serverId: string; machine: string; members: Member[]; ids: Record<string, string>; files: number }
 
-const ROUTE_TEXT = { lan: m.machine_move_route_lan, saved: m.machine_move_route_saved, connect: m.machine_move_route_connect };
+const ROUTE_TEXT = { lan: m.machine_move_route_lan, saved: m.machine_move_route_saved, ssh: m.machine_move_route_ssh, connect: m.machine_move_route_connect };
 /** Etiquetas à vista antes do "mais N". */
 const CHIPS = 8;
 const PAD = 16;
