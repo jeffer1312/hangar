@@ -255,20 +255,26 @@ impl TabPage {
             let hidden = hidden_tabs((0..count).filter_map(tab), view, offset);
             return Self { hidden, offset, shift: px(0.), fill: None };
         }
-        let mut page = Self::measure(count, view, offset, max, tab).fill(mode, count, view, counters, tab);
-        if let Some(fill) = &mut page.fill {
-            // Até o segundo botão ser medido, reserve para ele a largura do que já está à vista.
-            let (left, right) = page.hidden;
-            if left > 0 && right > 0 && (counters.0 == px(0.)) != (counters.1 == px(0.)) {
-                let room = view.size.width - px(2. * TAB_PAD + (count - left - right - 1) as f32 * TAB_GAP);
-                let scale = f32::from(room - counters.0 - counters.1) / f32::from(room);
-                fill.scale = (fill.scale * scale).max(MIN_CLASSIC_SCALE);
-            }
+        let layout = |view, x, limit, buttons| Self::measure(count, view, x, limit, tab).fill(mode, count, view, buttons, tab);
+        let mut page = layout(view, offset, max, counters);
+        let (left, right) = page.hidden;
+        // Ao sair de uma ponta, o novo +N ainda não tem medida. Use a do outro botão antes de decidir
+        // quantas abas cabem. Mantenha a aba que o gesto acabou de revelar.
+        if left > 0 && right > 0 && let Some(fill) = page.fill
+            && (counters.0 == px(0.)) != (counters.1 == px(0.)) {
+            let button = counters.0.max(counters.1);
+            let mut inner = view;
+            inner.size.width = (view.size.width - button).max(px(0.));
+            let anchor = if counters.1 == px(0.) { fill.offset(px(0.)) }
+                else { tab(count - right - 1).map_or(offset, |last| inner.right() - px(TAB_PAD) - last.right()) };
+            let next = layout(inner, strip_offset(anchor, max + button), max + button, (button, button));
+            if next.fill.is_some() && next.hidden.0 > 0 && next.hidden.1 > 0 { page = next; }
+        }
+        if let Some(fill) = page.fill {
             // O GPUI limita a rolagem já no quadro em que um contador sai. Use o mesmo limite no desenho.
             let released = ClassicFill::released(page.hidden, counters);
             let raw = strip_offset(offset, (max - released).max(px(0.)));
-            // A aba extra pode entrar antes da primeira da página de base. Esta é a posição que deve
-            // sobreviver à nova medição, inclusive quando a rolagem termina no meio da lista.
+            // A aba extra pode entrar antes da primeira da página de base.
             page.offset = fill.offset(px(0.));
             page.shift = page.offset - raw;
         }
@@ -339,13 +345,17 @@ impl TabPage {
         self
     }
 
-    fn after_layout(self, strip: &ScrollHandle, width: Pixels, area: Bounds<Pixels>, following: bool) -> (Pixels, Pixels) {
+    /// Só a redução da faixa inteira autoriza trazer a seleção de volta. Um contador novo também
+    /// diminui a área de rolagem, mas foi a pessoa que rolou para longe da seleção.
+    fn after_layout(self, strip: &ScrollHandle, width: Pixels, area: Bounds<Pixels>, following: bool, counters: &mut (Pixels, Pixels)) -> bool {
+        let previous = width + counters.0 + counters.1;
         let bounds = strip.bounds();
         if bounds.size.width != width && (self.shift != px(0.) || self.fill.is_some()) && !following {
             let x = self.resized_offset(strip.max_offset().x);
             strip.set_offset(point(x, strip.offset().y));
         }
-        ((bounds.left() - area.left()).max(px(0.)), (area.right() - bounds.right()).max(px(0.)))
+        *counters = ((bounds.left() - area.left()).max(px(0.)), (area.right() - bounds.right()).max(px(0.)));
+        area.size.width < previous - px(0.5)
     }
 
     /// Ao retirar o último contador de uma ponta, preserve a página que o retirou.
@@ -789,10 +799,8 @@ impl Hangar {
         canvas(move |area, _, cx| cx.defer(move |cx| {
             let _ = view.update(cx, |this, cx| {
                 let strip = &this.tabs_scroll;
-                this.sidebar.tab_counters = page.after_layout(strip, width, area, this.sidebar.tab_follow.get().is_some());
-                let measured = strip.bounds().size.width;
-                // Redimensionar não perde a sessão à vista. Quem rolou para longe dela continua onde escolheu.
-                if measured < width && let Some(active) = active {
+                let narrower = page.after_layout(strip, width, area, this.sidebar.tab_follow.get().is_some(), &mut this.sidebar.tab_counters);
+                if narrower && let Some(active) = active {
                     this.reveal_target_tab(&active);
                 }
                 if this.tab_page(count) != page { this.redraw(panes::Area::Nav, cx); }
@@ -1531,6 +1539,7 @@ mod tests {
             strip: gpui::ScrollHandle,
             counters: Rc<Cell<(gpui::Pixels, gpui::Pixels)>>,
             painted: Rc<Cell<(usize, usize)>>,
+            narrower: Rc<Cell<bool>>,
             clicked: Rc<Cell<Option<usize>>>,
         }
 
@@ -1539,10 +1548,12 @@ mod tests {
                 let widths = [300., 300., 300., 300., 300., 300., 300., 300., 240., 240., 300., 300.];
                 let page = super::TabPage::from_strip(&self.strip, widths.len(), false, TabWidth::Classic, self.counters.get());
                 self.painted.set(page.hidden);
-                let (strip, counters) = (self.strip.clone(), self.counters.clone());
+                let (strip, counters, narrower) = (self.strip.clone(), self.counters.clone(), self.narrower.clone());
                 let width = strip.bounds().size.width;
                 let measure = canvas(move |area, _, cx| cx.defer(move |_| {
-                    counters.set(page.after_layout(&strip, width, area, false));
+                    let mut sizes = counters.get();
+                    if page.after_layout(&strip, width, area, false, &mut sizes) { narrower.set(true); }
+                    counters.set(sizes);
                 }), |_, _, _, _| {}).absolute().inset_0();
                 let book = Rc::new(std::cell::RefCell::new(crate::motion::FlipBook::default()));
                 let mut preceding = px(0.);
@@ -1570,7 +1581,7 @@ mod tests {
         }
 
         let bar = Bar::default();
-        let (painted, clicked) = (bar.painted.clone(), bar.clicked.clone());
+        let (painted, clicked, narrower) = (bar.painted.clone(), bar.clicked.clone(), bar.narrower.clone());
         let (_, cx) = cx.add_window_view(move |_, _| bar);
         cx.simulate_resize(size(px(1653.), px(64.)));
         for _ in 0..4 { draw(cx); }
@@ -1602,6 +1613,20 @@ mod tests {
                 assert_eq!(painted.get(), new, "o redesenho sozinho não troca a página");
             }
             if dx > 0. { assert_eq!(painted.get().0, 0); } else { assert_eq!(painted.get().1, 0); }
+        }
+
+        // Aqui, a penúltima sessão sai da tela. O contador não pode pedir que a seleção volte.
+        narrower.set(false);
+        cx.simulate_resize(size(px(1633.), px(64.)));
+        for _ in 0..4 { draw(cx); }
+        assert!(narrower.replace(false), "a janela encolheu de verdade");
+        wheel(cx, 240.);
+        for _ in 0..4 {
+            draw(cx);
+            assert_eq!(painted.get(), (5, 2));
+            assert!(!narrower.get(), "o novo contador não redimensionou a janela");
+            assert!((cx.debug_bounds("session-9").unwrap().right() - px(1576.)).abs() <= px(1.));
+            assert!(cx.debug_bounds("session-10").is_none());
         }
     }
 
