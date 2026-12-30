@@ -632,7 +632,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `skills/synced` não se compara: o Claude Code a baixa da conta e a regrava em cada máquina.
   [Motivo](#a-principal-manda-sozinha-27122026). O toque vira uma liberação na principal, com o hash e um número: cada máquina a aplica uma vez, também a que estava desligada, e a edição posterior volta a ser diferença. "Deixar como está" vale
   até um dos lados mudar. Ficam em cada máquina (`portable.rs`): serviço, provedor e chave em endereço local, pasta, editor,
-  comando, contas, `CLAUDE.local.md` e o bloco do Hangar no `CLAUDE.md`. Serviço externo é uma entrada só (endereço, chave e
+  comando, contas, `CLAUDE.local.md` e o bloco do Hangar no `CLAUDE.md`. As regras são os `.md` soltos do `~/.claude` e de
+  `~/.claude/docs/` e o que há em `rules/` sem ponto no começo do nome: o que o `AGENTS.md` manda ler vai junto com ele. Serviço externo é uma entrada só (endereço, chave e
   modelo juntos) e vai no mesmo pacote da chave cadastrada. No `config.toml` do Codex, as variáveis de ambiente, o que a
   integração levou do Claude da máquina e o que o próprio Codex grava (`CodexLocal`) também ficam: não aparecem como diferença nem são trocados ao receber
   ([motivo](#o-que-o-hangar-põe-no-codex-não-é-diferença-27122026)). Valor de segredo só por `send_secret`/`send_heavy`: estado, log e
@@ -2073,6 +2074,10 @@ Limites conhecidos:
 - Script em "Deixar como está" continua com linha própria, para a pessoa poder voltar atrás. Tocado junto com o hook que ainda não
   está no destino, ele chega, mas a linha dele diz que falhou.
 - O padrão de sessão preso a uma conta do proxy não viaja, porque as contas são de cada máquina.
+- `~/.claude/docs/*.md` entrou nas regras em 30/12/2026: um `AGENTS.md` sincronizado mandava ler guias que a outra máquina não
+  tinha. Anexo e subpasta ficam, porque um lote acima do teto falha com as regras junto. Os guias têm primeira comparação própria
+  (`GUIDES`): o que só existia numa máquina vira pergunta, em vez de ir sozinho para todas. O Hangar anterior a isso recusa essas entradas com `config_sync_invalid_entry`, e elas aparecem como falha até ele
+  atualizar.
 
 Provas: `crates/hangar-main-machine/src/plan.rs` tem um teste por linha da decisão; `crates/hangar-server/tests/it/main_machine.rs`
 sobe duas e três máquinas de verdade em pastas temporárias e só troca a rede entre elas.

@@ -201,7 +201,7 @@ pub(super) fn members(ctx: &Context, item: &str) -> Result<Members, Error> {
         }
     }
     let dirs: &[&str] = match item {
-        "claude_instructions" => &["rules"],
+        rules::ITEM => rules::FOLDERS,
         "claude_skills" => &["skills"],
         "claude_agents" => &["agents", "commands", "output-styles"],
         "claude_hooks" => &["hooks"],
@@ -218,6 +218,7 @@ pub(super) fn members(ctx: &Context, item: &str) -> Result<Members, Error> {
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
             if name.starts_with('.')
                 || HEAVY_DIRS.contains(&name.as_str())
+                || (item == rules::ITEM && (!rules::accepts(dir, &name) || *dir == "docs" && path.is_dir()))
                 || (*dir == "skills" && (skills.contains(&name) || downloaded_skills(&path)))
             {
                 continue;

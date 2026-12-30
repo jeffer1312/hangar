@@ -302,6 +302,24 @@ async fn only_what_was_released_to_delete_goes_and_its_copy_stays_in_the_backup(
 }
 
 #[tokio::test]
+async fn the_files_the_rules_send_the_agent_to_read_travel_with_them() {
+    let (main, here) = (Machine::new(), Machine::new());
+    std::fs::create_dir_all(main.path(".claude/docs/guias")).unwrap();
+    main.write(".claude/docs/contas.md", "contas");
+    main.write(".claude/docs/guias/a.md", "guia");
+    main.write(".claude/docs/manual.pdf", "anexo");
+    std::fs::create_dir_all(main.path(".claude/docs/pasta.md")).unwrap();
+    main.write(".claude/docs/pasta.md/b.md", "guia");
+    main.write(".claude/CLAUDE.local.md", "só desta máquina");
+    let entries = ["claude_instructions/docs/contas.md"];
+    assert_eq!(main.snapshot().sides.keys().collect::<Vec<_>>(), entries, "anexo e subpasta ficam");
+    let outcomes = here.take(&main, &entries).await;
+    assert!(outcomes.len() == entries.len() && outcomes.values().all(applied), "{outcomes:?}");
+    assert_eq!(here.text(".claude/docs/contas.md"), "contas");
+    assert_eq!(here.snapshot().sides, main.snapshot().sides);
+}
+
+#[tokio::test]
 async fn an_engine_on_this_network_stays() {
     let (main, here) = (Machine::new(), Machine::new());
     main.write(".claude/engines.json", json!({"perto": {"base_url": "http://10.0.0.5:4000", "api_key": "k", "model": "m"}}));
@@ -760,6 +778,9 @@ fn a_script_of_one_side_shows_only_when_nobody_listed_brings_it() {
         let machine = Machine::new();
         std::fs::create_dir_all(machine.path("bin")).unwrap();
         std::fs::create_dir_all(machine.path(".claude/hooks")).unwrap();
+        std::fs::create_dir_all(machine.path(".claude/docs/guias")).unwrap();
+        machine.write(".claude/docs/guia.md", "guia");
+        machine.write(".claude/docs/guias/a.md", "guia");
         machine.write("bin/watch.sh", "echo 1");
         machine.write(".claude/hooks/aviso.sh", "echo 1");
         machine.write(".claude/hooks/.oculto.sh", "echo 1");
@@ -802,10 +823,13 @@ fn a_script_of_one_side_shows_only_when_nobody_listed_brings_it() {
     let other = machine(&[gate, ("Start", "bin/watch.sh")], true);
     assert_eq!(shown(&other, &broken, &[], &[]), ["claude_hooks/hooks:Start", GATE]);
     assert!(!shown(&other, &broken, &[], &[]).iter().any(|entry| entry == WATCH));
-    // O arquivo de `hooks/` já tem linha própria; o oculto não.
-    let own = machine(&[("Stop", ".claude/hooks/aviso.sh"), ("Start", ".claude/hooks/.oculto.sh")], false);
+    // O arquivo de `hooks/` e o guia solto já têm linha própria; o oculto e o guia de subpasta não.
+    let own = machine(
+        &[("Stop", ".claude/hooks/aviso.sh"), ("Start", ".claude/hooks/.oculto.sh"), ("SessionStart", ".claude/docs/guia.md"), ("SessionEnd", ".claude/docs/guias/a.md")],
+        false,
+    );
     let refs: Vec<&String> = own.sides.keys().filter(|entry| entry.contains("/ref:")).collect();
-    assert_eq!(refs, ["claude_hooks/ref:⟦CLAUDE⟧/hooks/.oculto.sh"]);
+    assert_eq!(refs, ["claude_hooks/ref:⟦CLAUDE⟧/docs/guias/a.md", "claude_hooks/ref:⟦CLAUDE⟧/hooks/.oculto.sh"]);
 }
 
 #[cfg(unix)]
