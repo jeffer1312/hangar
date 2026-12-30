@@ -1,5 +1,5 @@
 //! O Connect como caminho a mais das máquinas que já estão no `peers.json`. Corre por evento (Connect
-//! ligado aqui, lista da conta lida, máquina gravada pelo dono), nunca por varredura periódica.
+//! ligado aqui, lista da conta lida, máquina gravada), nunca por varredura periódica.
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -11,7 +11,8 @@ use serde_json::{Value, json};
 use super::{Error, Service};
 use super::network::revoke_device;
 use super::store::{Book, is_device_entry};
-use crate::connect::peers::{AccountMachine, FormerName, account_machines, account_peer, on_connect_host};
+use crate::connect::peers::{AccountMachine, FormerName, account_machines, account_peer, account_route, on_connect_host};
+use crate::connect::state::Linked;
 use crate::groups::peers::PeerError;
 use crate::routes::AppState;
 
@@ -19,7 +20,7 @@ use crate::routes::AppState;
 /// novo: abrir a tela do Connect não repete a chamada nem enche o diário.
 const COOLDOWN: Duration = Duration::from_secs(600);
 
-/// Connect ligado nesta máquina, máquina gravada pelo dono ou a tela que acabou de ler a lista da conta
+/// Connect ligado nesta máquina, máquina gravada ou a tela que acabou de ler a lista da conta
 /// (`machines`). Sem ela, a lista só é lida se houver o que fazer.
 pub fn spawn(st: &Arc<AppState>, machines: Option<Vec<AccountMachine>>) {
     tokio::spawn(run(st.clone(), machines, None, None));
@@ -69,11 +70,11 @@ async fn run(st: Arc<AppState>, machines: Option<Vec<AccountMachine>>, only: Opt
             }
         },
     };
-    let machines = Arc::new(machines);
+    let (machines, linked) = (Arc::new(machines), Arc::new(linked));
     for (id, slot) in slots {
-        let (st, service, machines, link) = (st.clone(), service.clone(), machines.clone(), link.clone());
+        let (st, service, machines, linked) = (st.clone(), service.clone(), machines.clone(), linked.clone());
         tokio::spawn(async move {
-            let again = match enroll(&service, &id, &link, &machines).await {
+            let again = match enroll(&service, &id, &linked, &machines).await {
                 Ok(Enrolled::Done) => slot.end(None),
                 Ok(Enrolled::Absent) => slot.fail(),
                 // Sem espera: a vez solta, e a entrada nova passa pelo mesmo caminho de um evento.
@@ -94,15 +95,14 @@ async fn run(st: Arc<AppState>, machines: Option<Vec<AccountMachine>>, only: Opt
     }
 }
 
-/// Entradas salvas pelo dono, ativas, ainda sem o Connect e sem recusa. Com a marca `connect` ou endereço já
-/// no Connect não há caminho a somar.
+/// Entradas ativas, ainda sem o Connect e sem recusa. Com endereço já no Connect não há caminho a somar.
 fn candidates(book: &Book, link: Option<&str>) -> Vec<String> {
     book.into_iter().filter(|(_, entry)| candidate(entry, link)).map(|(id, _)| id.clone()).collect()
 }
 
 fn candidate(entry: &Value, link: Option<&str>) -> bool {
     let filled = |value: &Value| value.as_str().is_some_and(|text| !text.is_empty());
-    entry.is_object() && entry["enabled"] != false && !is_device_entry(entry)
+    entry.is_object() && entry["enabled"] != false
         && entry["connect_refused"] != true && entry.get("connect_url").is_none() && filled(&entry["token"])
         && entry["base_url"].as_str().is_some_and(|url| !url.is_empty() && !on_connect_host(link, url))
 }
@@ -207,14 +207,14 @@ enum Enrolled {
     Changed,
 }
 
-async fn enroll(service: &Service, id: &str, link: &str, machines: &[AccountMachine]) -> Result<Enrolled, Failure> {
+async fn enroll(service: &Service, id: &str, linked: &Linked, machines: &[AccountMachine]) -> Result<Enrolled, Failure> {
     // Relida dentro da vez desta máquina: outro evento pode ter acabado de gravar o caminho ou a recusa.
     let (store, key) = (service.store.clone(), id.to_owned());
     let entry = match tokio::task::spawn_blocking(move || store.tolerant().get(&key).cloned()).await {
         Ok(entry) => entry.unwrap_or_default(),
         Err(_) => return Err(("peers_read_failed", "a entrada da máquina não foi lida".to_owned())),
     };
-    if !candidate(&entry, Some(link)) {
+    if !candidate(&entry, Some(&format!("https://{}", linked.host))) {
         return Ok(Enrolled::Done);
     }
     let (Some(base), Some(owner)) = (entry["base_url"].as_str(), entry["token"].as_str()) else { return Ok(Enrolled::Done) };
@@ -225,19 +225,39 @@ async fn enroll(service: &Service, id: &str, link: &str, machines: &[AccountMach
         let (base, owner) = (base.clone(), owner.clone());
         async move { crate::share::pairs::call(&base, Some(&owner), method, path, body.as_ref()).await.map(|(_, value)| value.unwrap_or_default()) }
     };
-    let state = call(Method::GET, "/api/connect", None).await.map_err(failed)?;
-    let Some(host) = state["host"].as_str().filter(|host| !host.is_empty()) else { return Ok(Enrolled::Absent) };
-    // O endereço gravado é o da lista da conta, nunca o que a outra máquina disse.
-    let Some(machine) = machines.iter().find(|machine| machine.host.eq_ignore_ascii_case(host)) else {
-        return Err(("connect_peer_host_outside_account", format!("'{id}' diz estar no Connect em {host}, que não é desta conta")));
+    let in_account = machines.iter().find(|machine| machine.machine_id == id && machine.online);
+    // Com a marca, quem escolheu o endereço foi um aparelho: o que ele responde não vale, e só a conta diz quem é a máquina.
+    let state = if is_device_entry(&entry) { None } else {
+        match call(Method::GET, "/api/connect", None).await {
+            Ok(state) => Some(state),
+            // Endereço de outra rede: a conta ainda alcança a máquina.
+            Err(PeerError::Transport(_)) if in_account.is_some() => None,
+            Err(error) => return Err(failed(error)),
+        }
     };
-    let url = format!("https://{}", machine.host);
-    let body = json!({"device_name": format!("máquina {}", service.identity())});
-    let issued = call(Method::POST, "/api/connect/devices/self", Some(body)).await.map_err(failed)?;
-    let (Some(device), Some(token)) = (issued["device_id"].as_str(), issued["token"].as_str()) else {
-        return Err(("connect_peer_invalid_reply", format!("'{id}' não devolveu a credencial de aparelho")));
+    let through_account = state.is_none();
+    let (url, token, device) = match state {
+        None => {
+            // Sem identificador esta máquina não tem como ser reconhecida lá.
+            let Some(machine) = in_account.filter(|_| !service.identity().is_empty()) else { return Ok(Enrolled::Absent) };
+            let route = account_route(linked, machine, id, &service.identity()).await.map_err(|failure| (failure.code, failure.msg))?;
+            (route.url, route.token, route.device)
+        }
+        Some(state) => {
+            let Some(host) = state["host"].as_str().filter(|host| !host.is_empty()) else { return Ok(Enrolled::Absent) };
+            // O endereço gravado é o da lista da conta, nunca o que a outra máquina disse.
+            let Some(machine) = machines.iter().find(|machine| machine.host.eq_ignore_ascii_case(host)) else {
+                return Err(("connect_peer_host_outside_account", format!("'{id}' diz estar no Connect em {host}, que não é desta conta")));
+            };
+            let body = json!({"device_name": format!("máquina {}", service.identity())});
+            let issued = call(Method::POST, "/api/connect/devices/self", Some(body)).await.map_err(failed)?;
+            let (Some(device), Some(token)) = (issued["device_id"].as_str(), issued["token"].as_str()) else {
+                return Err(("connect_peer_invalid_reply", format!("'{id}' não devolveu a credencial de aparelho")));
+            };
+            (format!("https://{}", machine.host), token.to_owned(), device.to_owned())
+        }
     };
-    let (store, key, device_id, saved_token, saved_url) = (service.store.clone(), id.to_owned(), device.to_owned(), token.to_owned(), url.clone());
+    let (store, key, device_id, saved_token, saved_url) = (service.store.clone(), id.to_owned(), device.clone(), token.clone(), url.clone());
     let issued_by = (base.clone(), owner.clone());
     let saved = tokio::task::spawn_blocking(move || store.set_connect_route(&key, (&issued_by.0, &issued_by.1), &saved_url, &saved_token, &device_id)).await;
     let failure = match saved {
@@ -252,8 +272,9 @@ async fn enroll(service: &Service, id: &str, link: &str, machines: &[AccountMach
         Err(_) => ("peers_response_failed", "a gravação foi interrompida".to_owned()),
     };
     // Sem gravar aqui (entrada apagada, trocada ou recusada no meio), a credencial emitida lá ficaria valendo sem
-    // dono. O endereço e as duas credenciais já estão à mão: a entrada pode nem existir mais.
-    revoke_device(id, Some((base, owner)), Some((url, token.to_owned())), device).await;
+    // dono. O endereço e as duas credenciais já estão à mão: a entrada pode nem existir mais. A que veio da conta sai só por
+    // ela mesma: o endereço salvo não abre ou foi um aparelho que escreveu.
+    revoke_device(id, Some((base, owner)).filter(|_| !through_account), Some((url, token)), &device).await;
     if failure.0 == "peers_entry_changed" {
         tracing::info!(code = "connect.peer_route_entry_changed", peer = id, "a entrada mudou durante a emissão: o aparelho emitido foi revogado e a entrada nova é lida de novo");
         return Ok(Enrolled::Changed);
@@ -389,13 +410,14 @@ mod tests {
             "tailscale": {"base_url": "https://note.tail.ts.net", "token": "senha"},
             "off": {"base_url": "https://off.tail.ts.net", "token": "senha", "enabled": false},
             "device": {"base_url": "https://b.acme.hangar.dev.br", "token": "aparelho", "connect": true},
+            "device_on_lan": {"base_url": "http://192.168.0.7:8765", "token": "senha", "connect": true},
             "owner_on_connect": {"base_url": "https://c.acme.hangar.dev.br", "token": "senha"},
             "routed": {"base_url": "https://r.tail.ts.net", "token": "senha", "connect_url": "https://r.acme.hangar.dev.br",
                 "connect_token": "aparelho", "connect_device": "abc"},
             "refused": {"base_url": "https://x.tail.ts.net", "token": "senha", "connect_refused": true},
             "app": {"app": {"nome": "celular"}},
         }));
-        assert_eq!(candidates(&peers, Some("https://a.acme.hangar.dev.br")), vec!["tailscale".to_owned()]);
+        assert_eq!(candidates(&peers, Some("https://a.acme.hangar.dev.br")), vec!["tailscale".to_owned(), "device_on_lan".to_owned()]);
     }
 
     /// `/api/peers` diz o caminho só da máquina que já atendeu uma chamada de verdade.

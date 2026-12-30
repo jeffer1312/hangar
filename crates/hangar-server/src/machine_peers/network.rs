@@ -363,11 +363,12 @@ pub async fn announce(s: &Service, old: &str) -> Value {
 /// a senha do dono dela ou pelo Connect com a própria credencial. `entries`: o que a remoção tirou; quem chama
 /// a roda sem segurar a resposta.
 pub fn connect_device_revoke(entries: &super::store::Book, id: &str) -> Option<impl Future<Output = ()> + Send + 'static> {
-    // Com a marca, o `token` é aparelho, e aparelho não revoga o que não aprovou.
-    let entry = entries.get(id).filter(|entry| !super::store::is_device_entry(entry))?;
+    let entry = entries.get(id)?;
     let device = entry["connect_device"].as_str().filter(|device| super::store::valid_device(device))?.to_owned();
     let pair = |url: &str, token: &str| Some((entry[url].as_str().filter(|v| !v.is_empty())?.to_owned(), entry[token].as_str().filter(|v| !v.is_empty())?.to_owned()));
-    let (saved, connect, id) = (pair("base_url", "token"), pair("connect_url", "connect_token"), id.to_owned());
+    // Com a marca, o `token` é aparelho, e aparelho não revoga o que não aprovou: só a credencial do próprio caminho.
+    let saved = pair("base_url", "token").filter(|_| !super::store::is_device_entry(entry));
+    let (connect, id) = (pair("connect_url", "connect_token"), id.to_owned());
     Some(async move { revoke_device(&id, saved, connect, &device).await })
 }
 /// Caminho que saiu: o aparelho dele se revoga pelo próprio Connect, com a credencial dele.
