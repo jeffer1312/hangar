@@ -66,6 +66,7 @@ members = [
     "hangar-memory-service",
     "hangar-mission",
     "hangar-mods",
+    "hangar-music",
     "hangar-nav-client",
     "hangar-night",
     "hangar-notice-actions",
@@ -325,6 +326,7 @@ hangar-plugins = { path = "hangar-plugins" }
 hangar-workflows = { path = "hangar-workflows" }
 hangar-http-file = { path = "hangar-http-file" }
 hangar-desktop-theme = { path = "hangar-desktop-theme" }
+hangar-music = { path = "hangar-music" }
 hangar-shortcut-transfer = { path = "hangar-shortcut-transfer" }
 hangar-sidecar-prune = { path = "hangar-sidecar-prune" }
 hangar-usage-diary = { path = "hangar-usage-diary" }

@@ -108,6 +108,16 @@ def api_keys(scene):
             "compatibility": {"voice_transcription": ["openrouter", "groq", "openai", "elevenlabs", "custom"]}}
 
 
+def music():
+    """O que toca no computador: a primeira leitura vale para a cena toda, e o app anda a posição sozinho."""
+    everything = {name: True for name in ("control", "play", "pause", "next", "previous", "seek", "volume")}
+    song = {"id": "spotify", "name": "Spotify", "playback": "playing", "position_ms": 72_000, "volume": 70, "can": everything, "art_key": None,
+            "track": {"title": "Estrada de terra depois da chuva", "artist": "Quarteto Aurora", "album": None, "duration_ms": 225_000, "has_art": False}}
+    video = {**song, "id": "firefox", "name": "Firefox", "playback": "paused", "volume": None, "can": {**everything, "volume": False},
+             "track": {**song["track"], "title": "Entrevista com a banda ao vivo", "artist": ""}}
+    return {"active": "spotify", "players": [video, song], "at_ms": int(time.time() * 1000)}
+
+
 def config_fields(scene):
     if scene == "dictation":
         return {**CONFIG, **DICTATION}
@@ -141,14 +151,14 @@ class Handler(BaseHTTPRequestHandler):
         since = time.time() - self.server.started.setdefault(scene, time.time())
         return home(next((step for at, step in reversed(LIVE_STEPS) if since >= at), "base"))
 
-    def stream(self, event, read, first=None):
+    def stream(self, event, read, first=()):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         sent = None
         try:
-            if first:
-                self.wfile.write(f"event: {first[0]}\ndata: {json.dumps(first[1])}\n\n".encode())
+            for name, body in first:
+                self.wfile.write(f"event: {name}\ndata: {json.dumps(body)}\n\n".encode())
             while True:
                 data = json.dumps(read())
                 if data != sent:
@@ -165,7 +175,10 @@ class Handler(BaseHTTPRequestHandler):
         if scene is None:
             return self.respond({"detail": "Not authenticated"}, 401)
         if path == "/api/sessions/events":
-            return self.stream("sessions", lambda: self.rows(scene), ("tags", {"machine_id": MACHINES[self.server.away]}))
+            first = [("tags", {"machine_id": MACHINES[self.server.away]})]
+            if scene == "music" and not self.server.away:
+                first.append(("music", music()))
+            return self.stream("sessions", lambda: self.rows(scene), first)
         parts = [unquote(p) for p in path.strip("/").split("/")]
         if len(parts) == 4 and parts[:2] == ["api", "sessions"]:
             if parts[3] == "events":
@@ -219,7 +232,13 @@ CONFIGS = [
     ("ditado", "dictation", "tabs", False, None),
     *[(name, name, "tabs", False, None) for name in ("models-list", "models-measuring", "models-key-rejected", "models-no-list", "models-offline")],
     ("ao-vivo", "live", "conversations", False, {"options": MIX}),
+    *[(f"musica-{look}", "music", "conversations", False, {"options": MIX}) for look in ("card", "strip", "hidden")],
 ]
+
+
+def music_look(name):
+    """O player na largura de fábrica da barra, que é onde a faixa aperta."""
+    return {"music_player": name.removeprefix("musica-"), "sidebar_width": 256} if name.startswith("musica-") else {}
 
 
 def write_config(root, look, name, navigation, compact, rows, token, notebook, away):
@@ -234,7 +253,7 @@ def write_config(root, look, name, navigation, compact, rows, token, notebook, a
         if (look / "themes").is_dir():
             shutil.copytree(look / "themes", config / "themes", dirs_exist_ok=True)
     (config / "appearance.json").write_text(json.dumps({**chosen, "language": "pt", "new_look_asked": True, "navigation": navigation,
-        "sidebar_compact": compact, "sidebar_width": 400, "manual_order": False}))
+        "sidebar_compact": compact, "sidebar_width": 400, "manual_order": False, **music_look(name)}))
     # O tour e as dicas cobririam a tela fotografada.
     (config / "tour.json").write_text(json.dumps({"tour": "done", "tips": ["tour-version:99"], "tips_off": {"on": True, "at": "2026-01-01T00:00:00+00:00"}}))
     if rows:

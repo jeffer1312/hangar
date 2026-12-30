@@ -30,7 +30,7 @@ fn look_name(item: RowItem) -> Option<String> {
         RowItem::Account(AccountLook::DotAndName) => "dot_and_name", RowItem::Account(AccountLook::DotOnly) => "dot_only",
         RowItem::Time(TimeLook::Short) => "short", RowItem::Time(TimeLook::Clock) => "clock",
         RowItem::Summary(SummaryLook::OneLine) => "one_line", RowItem::Summary(SummaryLook::TwoLines) => "two_lines",
-        RowItem::Machine(look) | RowItem::Folder(look) | RowItem::Branch(look) => match look {
+        RowItem::Machine(look) | RowItem::Folder(look) | RowItem::Branch(look) | RowItem::Repo(look) => match look {
             LabelLook::IconAndName => "icon_and_name", LabelLook::NameOnly => "name_only", LabelLook::IconOnly => "icon_only",
         },
         _ => return None,
@@ -261,7 +261,7 @@ impl Hangar {
             RowItem::Account(_) => tr("row_layout_sample_account"),
             RowItem::Time(TimeLook::Short) => tr("row_layout_look_short"), RowItem::Time(TimeLook::Clock) => tr("row_layout_look_clock"),
             RowItem::Summary(_) => tr("row_layout_sample_summary"), RowItem::Machine(_) => tr("row_layout_sample_machine"),
-            RowItem::Folder(_) => "hangar".into(), RowItem::Branch(_) => "fix/macos-server-tests".into(), RowItem::Model => tr("row_layout_sample_model"),
+            RowItem::Folder(_) | RowItem::Repo(_) => "hangar".into(), RowItem::Branch(_) => "fix/macos-server-tests".into(), RowItem::Model => tr("row_layout_sample_model"),
             RowItem::Plan => row_pieces::count_of(3, 7), RowItem::Loop => row_pieces::count_of(2, 10), RowItem::Limit => tr("row_layout_limit_back").replace("{reset}", "18:00"),
             RowItem::Dirty => tr("row_layout_dirty_n").replace("{n}", "3"),
             RowItem::WorkingTime => format!("{} {}", tr("row_layout_working_since"), side::ago(480.)), RowItem::Waiting => format!("{} {}", tr("row_layout_waiting_since"), side::ago(300.)),
@@ -291,6 +291,7 @@ impl Hangar {
                 RowItem::Machine(look) => row_pieces::label(SharedString::from("row-preview-machine-look"), IconName::House, text, look, 12., theme::accent()),
                 RowItem::Folder(look) => row_pieces::label(SharedString::from("row-preview-folder-look"), IconName::Folder, text, look, 12., theme::faint()),
                 RowItem::Branch(look) => row_pieces::label(SharedString::from("row-preview-branch-look"), IconName::GitBranch, text, look, 12., theme::faint()),
+                RowItem::Repo(look) => row_pieces::label(SharedString::from("row-preview-repo-look"), IconName::BookMarked, text, look, 12., theme::faint()),
                 RowItem::Orphan if !view.is_list() => badge(text, theme::muted()).into_any_element(),
                 RowItem::Account(look) if !view.is_list() => account_part("row-preview-account-look".into(), text, theme::accent(), look),
                 RowItem::Account(look) => row_account("row-preview-account-look".into(), text, theme::accent(), look),

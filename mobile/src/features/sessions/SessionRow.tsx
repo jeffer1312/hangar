@@ -3,7 +3,7 @@ import { Pressable, Text, View, type ViewStyle } from 'react-native';
 import Animated from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import * as Haptics from 'expo-haptics';
-import { cwdParts, intlLocale, isFallenSession, rowReviewBadge, subagentsCountLabel, isOrq, loopBadge, machineMoveLine, pairShownName, providerName, relativeTime, rotuloEstado, scheduledBadgeTime, sessionContextPct, shownState, tagHex, trimGroupPrefix, untrackedReason, visibleLines, waitsForUser, worktreeLabel, type AggSession, type RowLook, type RowPiece, type RowViewLayout } from '@hangar/core';
+import { cwdParts, intlLocale, isFallenSession, rowReviewBadge, subagentsCountLabel, isOrq, loopBadge, machineMoveLine, pairShownName, pickedInList, pieceShown, providerName, relativeTime, rotuloEstado, scheduledBadgeTime, sessionContextPct, shownState, tagHex, trimGroupPrefix, untrackedReason, visibleLines, waitsForUser, worktreeLabel, type AggSession, type RowLook, type RowPiece, type RowViewLayout } from '@hangar/core';
 import { Chip, type Tone } from '../../ui/Chip';
 import { TourAnchor } from '../tour/TourAnchor';
 import { SessionAvatar } from './SessionAvatar';
@@ -176,7 +176,8 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   // Na worktree a branch sai do texto e ganha o ícone de ramo; a pasta some quando repete o nome
   // da sessão ou da worktree.
   // Sem branch (HEAD destacado), o nome da worktree ocupa o lugar dela.
-  const sameAsCode = (b: string | null | undefined) => trim && !!b && !!groupCode && b.toLowerCase() === groupCode.toLowerCase();
+  // A branch que a pessoa moveu no editor fica, mesmo repetindo o código do grupo.
+  const sameAsCode = (b: string | null | undefined) => trim && !!b && !!groupCode && b.toLowerCase() === groupCode.toLowerCase() && !pickedInList(view, 'branch');
   const branchWt = wtNome && !s.worktree_gone && !sameAsCode(s.branch ?? wtNome) ? `${s.branch ?? wtNome}${juntada ? ' ✓' : ''}` : null;
   // Zero não desenha: a ausência de seta é "está em dia", como no PWA.
   const gitAhead = s.git_ahead || 0;
@@ -268,6 +269,8 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
     const plain = branchLook === 'name_only' || (branchLook === 'auto' && !branchWt);
     parts.branch = plain ? { text: branchText, join: 'dot' } : { node: labeled('GitBranch', branchText, branchLook), join: 'dot' };
   }
+  const repoLook = lookOf(view, 'repo');
+  if (s.repo) parts.repo = repoLook === 'name_only' ? { text: s.repo, join: 'dot' } : { node: labeled('BookMarked', s.repo, repoLook), join: 'dot' };
   if (badgeText) {
     parts.group = {
       node: (lead) => <Pressable
@@ -390,7 +393,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
       // estado e a pergunta sumiriam do leitor de tela.
       // Máquina e projeto entram mesmo quando a tela os esconde (lista agrupada, pasta = nome):
       // é o que distingue duas conversas de mesmo nome no leitor de tela.
-      accessibilityLabel={`${s.name}${hiddenBadge && isHiddenRow(s) ? `, ${m.session_hidden_badge()}` : ''}${s.asleep ? `, ${m.session_asleep_badge()}` : ''}${scheduledLabel ? `, ${scheduledLabel}` : ''}${s.orphaned_from ? `, ${m.session_orphaned_from({ name: s.orphaned_from })}` : ''}${s.headless === true ? `, ${m.criar_modo_exec_headless()}` : ''}${fora ? `, ${m.pair_from_owner({ dono: foraNome })}, ${s.guest_kind === 'share' ? m.pair_level_full() : m.pair_level_view()}` : ''}${downOwners.map((dono) => `, ${m.pair_down_row({ dono })}`).join('')}, ${rotuloEstado(shownState(s))}${s.limited ? `, ${s.limit_reset ? m.sessao_limite_volta({ n: s.limit_reset }) : m.sessao_limite()}` : ''}${pendingQuestions > 0 ? `, ${m.ask_perguntas()}: ${pendingQuestions}` : ''}${sub ? `, ${sub}` : ''}${childrenText === `, ${sub}` ? '' : childrenText}${moveLine ? `, ${moveLine.text}` : ''}${badgeText ? `, ${badgeText}` : ''}${subagentsLabel ? `, ${subagentsLabel}` : ''}${reviewBadge ? `, ${reviewBadge.text}` : ''}${providerLabel ? `, ${providerLabel}` : ''}${account ? `, ${m.sessao_conta({ n: account.name })}` : ''}${ctxPct !== null ? `, ${m.tags_context_ring({ pct: Math.round(ctxPct) })}` : ''}, ${s.serverLabel}${s.cwd ? `, ${cwd.base}` : ''}${s.branch ? `, ${s.branch}` : ''}${gitAhead || gitBehind ? `, ${m.git_sync_titulo({ ahead: gitAhead, behind: gitBehind })}` : ''}${selected ? `, ${m.switcher_atual()}` : ''}`}
+      accessibilityLabel={`${s.name}${s.repo && pieceShown(view, 'repo') ? `, ${s.repo}` : ''}${hiddenBadge && isHiddenRow(s) ? `, ${m.session_hidden_badge()}` : ''}${s.asleep ? `, ${m.session_asleep_badge()}` : ''}${scheduledLabel ? `, ${scheduledLabel}` : ''}${s.orphaned_from ? `, ${m.session_orphaned_from({ name: s.orphaned_from })}` : ''}${s.headless === true ? `, ${m.criar_modo_exec_headless()}` : ''}${fora ? `, ${m.pair_from_owner({ dono: foraNome })}, ${s.guest_kind === 'share' ? m.pair_level_full() : m.pair_level_view()}` : ''}${downOwners.map((dono) => `, ${m.pair_down_row({ dono })}`).join('')}, ${rotuloEstado(shownState(s))}${s.limited ? `, ${s.limit_reset ? m.sessao_limite_volta({ n: s.limit_reset }) : m.sessao_limite()}` : ''}${pendingQuestions > 0 ? `, ${m.ask_perguntas()}: ${pendingQuestions}` : ''}${sub ? `, ${sub}` : ''}${childrenText === `, ${sub}` ? '' : childrenText}${moveLine ? `, ${moveLine.text}` : ''}${badgeText ? `, ${badgeText}` : ''}${subagentsLabel ? `, ${subagentsLabel}` : ''}${reviewBadge ? `, ${reviewBadge.text}` : ''}${providerLabel ? `, ${providerLabel}` : ''}${account ? `, ${m.sessao_conta({ n: account.name })}` : ''}${ctxPct !== null ? `, ${m.tags_context_ring({ pct: Math.round(ctxPct) })}` : ''}, ${s.serverLabel}${s.cwd ? `, ${cwd.base}` : ''}${s.branch ? `, ${s.branch}` : ''}${gitAhead || gitBehind ? `, ${m.git_sync_titulo({ ahead: gitAhead, behind: gitBehind })}` : ''}${selected ? `, ${m.switcher_atual()}` : ''}`}
       accessibilityActions={acoesA11y}
       onAccessibilityAction={({ nativeEvent }) => {
         acao(nativeEvent.actionName);

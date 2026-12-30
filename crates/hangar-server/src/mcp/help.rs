@@ -291,6 +291,20 @@ Falta de tool não quer dizer que o Hangar não faz: o app chama rotas do servid
 - **`org_members`:** lista empresas e colegas da conta no Hangar Connect (`@conta`, papel e presença).
 - **`org_pair_request`:** envia pedido de par somente-leitura (`view`) para um colega da empresa; o colega decide na interface dele se aceita e qual sessão entra."#,
     },
+    HelpEntry {
+        topic: "music",
+        aliases: &["musica", "música", "player", "mpris", "smtc"],
+        summary: "O que toca no PC deste servidor (`music`): estado, tocar, pausar, pular, posição e volume pelo controle de mídia do sistema.",
+        tools: &["music"],
+        doc: r#"# music — guia detalhado
+
+- **Alcance:** o que toca no PC deste servidor, pelo controle de mídia do sistema (MPRIS no Linux, SMTC no Windows): qualquer app que apareça ali (Spotify, VLC, navegador), sem login nem integração. No macOS não há leitor: os comandos devolvem `music_unavailable`.
+- **Ações:** `state` (cada player com faixa, posição, volume e o que ele aceita em `can`, e o `active`), `play`, `pause`, `toggle`, `next`, `previous`, `seek` (`position_ms`), `volume` (`percent` 0–100). Os comandos devolvem o estado depois deles.
+- **`player`:** o `id` de um player em `state`; sem ele, o ativo (o que toca, ou o último usado).
+- **Limites:** seek e volume dependem do app (`can.seek`, `can.volume`); no Windows não há volume por app. Esconder o cartão nas Configurações não desliga a ferramenta.
+- **Erros:** `music_no_player` (nenhum player, ou o pedido sumiu), `music_unsupported` (o app não aceita o comando), `music_invalid_command` (argumento inválido, como volume acima de 100), `music_unavailable` (controle de mídia fora ou app sem resposta). Diga ao usuário o que houve; não repita em laço.
+- **Segurança:** só o dono; sessão compartilhada é recusada (`music_shared_session`)."#,
+    },
 ];
 
 /// Índice de tópicos quando `hangar_help` é chamado sem argumento (ou com tópico desconhecido).

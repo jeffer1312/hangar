@@ -2627,7 +2627,8 @@
          "l1"
         ],
         "pair_gid": "g1",
-        "pair_task": "tarefa"
+        "pair_task": "tarefa",
+        "repo": "repo"
        },
        {
         "name": "conta",
@@ -2637,7 +2638,8 @@
         "tracked": false,
         "branch": "feat",
         "worktree": true,
-        "worktree_path": "⟦ROOT⟧/work/repo-wt"
+        "worktree_path": "⟦ROOT⟧/work/repo-wt",
+        "repo": "repo"
        },
        {
         "name": "motor",
@@ -2648,7 +2650,8 @@
         "tracked": false,
         "branch": "feat",
         "worktree": true,
-        "worktree_path": "⟦ROOT⟧/work/repo-wt"
+        "worktree_path": "⟦ROOT⟧/work/repo-wt",
+        "repo": "repo"
        },
        {
         "name": "removida",
@@ -2657,7 +2660,8 @@
         "conta": "claude:⟦ROOT⟧/home/.claude",
         "tracked": false,
         "worktree_path": "⟦ROOT⟧/work/repo-velha",
-        "worktree_gone": true
+        "worktree_gone": true,
+        "repo": "repo"
        }
       ],
       "jsonl_cache": {

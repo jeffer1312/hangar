@@ -5,7 +5,7 @@ use super::procs::ProcessView;
 use hangar_group_store::{Sidecar, file_stem};
 use hangar_api::session::{PairExternal, SessionRow};
 use hangar_workspace::git::head_info;
-use hangar_workspace::worktrees::{main_repo_of, normpath, repo_root_of, try_removed_at, worktree_paths};
+use hangar_workspace::worktrees::{main_repo_of, normpath, repo_name_of, repo_root_of, try_removed_at, worktree_paths};
 use regex::Regex;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -276,6 +276,7 @@ fn apply_location(row: &mut SessionRow, loc: Location) {
     row.worktree_path = loc.worktree_path;
     row.worktree_gone = loc.worktree_gone;
     row.git_cwd = loc.git_cwd;
+    row.repo = loc.repo;
 }
 
 /// 2+ linhas no mesmo transcript: só a dona (sid do cmdline = nome do arquivo, ou a única
@@ -328,7 +329,11 @@ pub struct Location {
     pub worktree_gone: bool,
     /// Raiz do repositório onde o agente trabalha, quando não é a da pasta de abertura.
     pub git_cwd: Option<String>,
+    /// Nome do repositório: a pasta do checkout principal, também de dentro de uma worktree.
+    pub repo: Option<String>,
 }
+
+fn repo_name(main: &str) -> Option<String> { Path::new(main).file_name().map(|n| n.to_string_lossy().into_owned()) }
 
 fn is_dir(path: &str) -> bool { !path.is_empty() && Path::new(path).is_dir() }
 
@@ -350,8 +355,9 @@ pub fn locate(provider: &str, cwd: Option<&str>, jsonl: Option<&str>, dirs: &Dir
     if !is_dir(&real) {
         // ponytail: pasta sumida que não é a de abertura vira "worktree apagada"; uma subpasta
         // comum apagada também cairia aqui, como no Python.
-        let gone = Some(real.as_str()) != cwd || removed(dirs, problems).contains_key(&real);
-        return Location { worktree_path: gone.then_some(real), worktree_gone: gone, ..Location::default() };
+        let main = removed(dirs, problems).get(&real).cloned();
+        let gone = Some(real.as_str()) != cwd || main.is_some();
+        return Location { worktree_path: gone.then_some(real), worktree_gone: gone, repo: main.as_deref().and_then(repo_name), ..Location::default() };
     }
     let root = repo_root_of(&real);
     let (branch, worktree) = head_info(Some(root.as_deref().unwrap_or(&real)));
@@ -361,6 +367,7 @@ pub fn locate(provider: &str, cwd: Option<&str>, jsonl: Option<&str>, dirs: &Dir
         worktree,
         worktree_path: worktree.then(|| root.clone().unwrap_or_else(|| real.clone())),
         worktree_gone: false,
+        repo: root.as_deref().and_then(repo_name_of),
         git_cwd: if moved { root } else { None },
     }
 }

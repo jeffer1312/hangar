@@ -647,7 +647,7 @@ pub fn thread_config(config: &Value, effort: &str, hangar: Option<&Value>) -> Va
 
 const HANGAR_MCP_NOTE: &str = "\n\nO MCP hangar também é seu, inteiro, depois das suas ferramentas e junto do hangar_api: who_am_i, sessions (sessões desta máquina), send (recado \
     assinado [de: voz]), new_session, group, pair, unpair, browser_open, browser, browser_batch, html_render, integrations_list, \
-    integration_tools e integration_call. Você não é sessão: \
+    integration_tools, integration_call e music. Você não é sessão: \
     em group, pair, unpair, browser* e html_render passe sessao com o nome da sessão em nome de quem agir (em pair, sessao e alvo \
     são as duas). Fechar sessão é sempre pelo seu close_session, com o sim falado. \
     Integrações MCP externas: ao agir no escopo de um projeto, passe `session` em integrations_list, integration_tools e integration_call. \
@@ -3704,6 +3704,7 @@ mod tests {
             "integrations_list",
             "integration_tools",
             "integration_call",
+            "music",
             "session",
             "voice_confirmation_required",
             "confirmed: true",

@@ -891,7 +891,13 @@ impl Hangar {
                 segmented("sidebar-grouping", &[tr("sidebar_group_none"), tr("sidebar_group_project"), tr("sidebar_group_machine_short")],
                     GROUPING.iter().position(|g| *g == a.sidebar_group).unwrap_or(0), !a.navigation.tabs(),
                     |this: &mut Hangar, index, _: &mut Window, cx| this.set_group(GROUPING[index], cx), cx),
-                false));
+                false))
+            .child(self.line("settings_music_player", Some(tr("settings_music_player_hint")), true, {
+                const LOOKS: [appearance::MusicPlayer; 3] = [appearance::MusicPlayer::Card, appearance::MusicPlayer::Strip, appearance::MusicPlayer::Hidden];
+                segmented("music-player", &[tr("settings_music_player_card"), tr("settings_music_player_strip"), tr("settings_music_player_hidden")],
+                    LOOKS.iter().position(|look| *look == a.music_player).unwrap_or(0), true,
+                    |this: &mut Hangar, index, _: &mut Window, cx| this.apply_appearance(Appearance { music_player: LOOKS[index], ..appearance::get() }, true, cx), cx)
+            }, false));
 
         // Os botões do topo com a borda forte do mock.
         let top_button = |id: &'static str, key: &'static str, icon: IconName| Button::new(id).outline().small().border_color(theme::border_strong())

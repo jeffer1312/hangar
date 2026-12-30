@@ -1573,6 +1573,33 @@ paga duas vezes) e uma barra de player aparece com posição e velocidade.
 piper, ou o que você tiver instalado na máquina do servidor. Com a chave da ElevenLabs vazia e o
 comando configurado, a leitura usa o motor local automaticamente.
 
+### Player do PC
+
+O app de desktop nativo mostra e comanda o que toca no computador onde roda o servidor do Hangar,
+pelo controle de mídia do sistema (MPRIS no Linux, SMTC no Windows). Vale para qualquer app que
+apareça ali (Spotify, VLC, o navegador), sem login. Vem desligado: ligue em **Configurações → Aparência →
+Player do PC**, escolhendo Cartão ou Faixa.
+
+- **Onde fica:** um cartão no rodapé da barra lateral, com capa, título, artista, posição, anterior,
+  tocar ou pausar, próxima e volume. Com a barra recolhida ou no layout de abas, o botão de nota
+  musical abre o mesmo cartão.
+- **Mais de um app:** com dois ou mais tocando ou pausados, o cartão mostra um seletor com o nome do
+  app e o título da faixa. A escolha vale até outro app começar a tocar.
+- **Agentes e voz:** os agentes e a voz ao vivo comandam pela ferramenta `music` do MCP do Hangar
+  ("pausa a música", "pula essa").
+- **Encolher ou desligar:** a seta do cartão o encolhe para uma faixa (capa, nome, tocar ou pausar e
+  próxima), e a seta da faixa abre o cartão de novo. O **X** desliga o player. As três opções (Cartão, Faixa
+  e Desligado) ficam em **Configurações → Aparência → Player do PC**. Desligado, o servidor para de acompanhar o
+  que toca; agentes e voz ainda comandam, com uma leitura só na hora do pedido.
+
+**Limites:**
+
+- Sem busca, fila nem playlists: o controle de mídia só expõe o que está tocando.
+- Seek e volume dependem do app: o botão some ou fica apagado quando o app não aceita.
+- No Windows não há volume por app, e o recurso ainda não foi provado numa máquina real. No macOS o
+  player não aparece.
+- Só o servidor desta máquina e só no app de desktop nativo (a web e o app do celular não têm).
+
 ## 5. Sessões-irmãs, pareamento e orquestração (hangar-send)
 
 **Histórico de orquestrações:** no app nativo, abra o relógio da barra superior. As execuções continuam disponíveis depois que a sessão sai da lista, com nome

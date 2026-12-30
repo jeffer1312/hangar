@@ -33,7 +33,7 @@ pub enum SummaryLook { OneLine, TwoLines }
 pub enum Item {
     Number, Name, NoTerminal, Badges, Group, Review, Questions, Orphan, Engine, Sync, Diff, ContextPercent, Spacer,
     Model, Plan, Loop, Limit, Dirty, WorkingTime, Children, Ports, Cost, Waiting, Queue,
-    Account(AccountLook), Time(TimeLook), Summary(SummaryLook), Machine(LabelLook), Folder(LabelLook), Branch(LabelLook),
+    Account(AccountLook), Time(TimeLook), Summary(SummaryLook), Machine(LabelLook), Folder(LabelLook), Branch(LabelLook), Repo(LabelLook),
 }
 
 /// A peça sem o jeito: o que se compara para piscar e para manter uma de cada.
@@ -41,14 +41,14 @@ pub enum Item {
 pub enum ItemKind {
     Number, Name, NoTerminal, Badges, Group, Review, Questions, Orphan, Engine, Sync, Diff, ContextPercent, Spacer,
     Model, Plan, Loop, Limit, Dirty, WorkingTime, Children, Ports, Cost, Waiting, Queue,
-    Account, Time, Summary, Machine, Folder, Branch,
+    Account, Time, Summary, Machine, Folder, Branch, Repo,
 }
 
 impl ItemKind {
-    pub const ALL: [ItemKind; 30] = [Self::Number, Self::Name, Self::NoTerminal, Self::Badges, Self::Group, Self::Review,
+    pub const ALL: [ItemKind; 31] = [Self::Number, Self::Name, Self::NoTerminal, Self::Badges, Self::Group, Self::Review,
         Self::Questions, Self::Orphan, Self::Engine, Self::Sync, Self::Diff, Self::ContextPercent, Self::Spacer,
         Self::Model, Self::Plan, Self::Loop, Self::Limit, Self::Dirty, Self::WorkingTime, Self::Children, Self::Ports, Self::Cost, Self::Waiting, Self::Queue,
-        Self::Account, Self::Time, Self::Summary, Self::Machine, Self::Folder, Self::Branch];
+        Self::Account, Self::Time, Self::Summary, Self::Machine, Self::Folder, Self::Branch, Self::Repo];
 
     /// A peça no primeiro jeito dela.
     pub fn first(self) -> Item {
@@ -62,6 +62,7 @@ impl ItemKind {
             Self::Account => Item::Account(AccountLook::DotAndName), Self::Time => Item::Time(TimeLook::Short),
             Self::Summary => Item::Summary(SummaryLook::OneLine), Self::Machine => Item::Machine(LabelLook::IconAndName),
             Self::Folder => Item::Folder(LabelLook::IconAndName), Self::Branch => Item::Branch(LabelLook::IconAndName),
+            Self::Repo => Item::Repo(LabelLook::IconAndName),
         }
     }
 
@@ -72,7 +73,7 @@ impl ItemKind {
             Self::Review => "review", Self::Questions => "questions", Self::Orphan => "orphan", Self::Engine => "engine", Self::Sync => "sync",
             Self::Diff => "diff", Self::ContextPercent => "context", Self::Spacer => "spacer", Self::Model => "model", Self::Plan => "plan",
             Self::Loop => "loop", Self::Limit => "limit", Self::Dirty => "dirty", Self::WorkingTime => "working_time", Self::Children => "children", Self::Ports => "ports", Self::Cost => "cost", Self::Waiting => "waiting", Self::Queue => "queue", Self::Account => "account", Self::Time => "time",
-            Self::Summary => "summary", Self::Machine => "machine", Self::Folder => "folder", Self::Branch => "branch",
+            Self::Summary => "summary", Self::Machine => "machine", Self::Folder => "folder", Self::Branch => "branch", Self::Repo => "repo",
         }
     }
 }
@@ -86,7 +87,7 @@ impl Item {
             Item::Spacer => ItemKind::Spacer, Item::Model => ItemKind::Model, Item::Plan => ItemKind::Plan, Item::Loop => ItemKind::Loop,
             Item::Limit => ItemKind::Limit, Item::Dirty => ItemKind::Dirty, Item::WorkingTime => ItemKind::WorkingTime, Item::Children => ItemKind::Children,
             Item::Ports => ItemKind::Ports, Item::Cost => ItemKind::Cost, Item::Waiting => ItemKind::Waiting, Item::Queue => ItemKind::Queue, Item::Account(_) => ItemKind::Account, Item::Time(_) => ItemKind::Time, Item::Summary(_) => ItemKind::Summary,
-            Item::Machine(_) => ItemKind::Machine, Item::Folder(_) => ItemKind::Folder, Item::Branch(_) => ItemKind::Branch,
+            Item::Machine(_) => ItemKind::Machine, Item::Folder(_) => ItemKind::Folder, Item::Branch(_) => ItemKind::Branch, Item::Repo(_) => ItemKind::Repo,
         }
     }
 
@@ -100,6 +101,7 @@ impl Item {
             Item::Machine(_) => label(Item::Machine),
             Item::Folder(_) => label(Item::Folder),
             Item::Branch(_) => label(Item::Branch),
+            Item::Repo(_) => label(Item::Repo),
             other => vec![other],
         }
     }
@@ -262,7 +264,7 @@ impl View {
 fn pick<T: serde::de::DeserializeOwned>(value: &Value, key: &str) -> Option<T> { value.get(key).cloned().and_then(|v| serde_json::from_value(v).ok()) }
 
 /// As peças que entraram depois do desenho de antes: começam ocultas em toda vista.
-fn newer() -> Vec<Item> { use Item::*; vec![Model, Plan, Loop, Limit, Dirty, WorkingTime, Children, Ports, Cost, Waiting, Queue] }
+fn newer() -> Vec<Item> { use Item::*; vec![Model, Plan, Loop, Limit, Dirty, WorkingTime, Children, Ports, Cost, Waiting, Queue, Repo(LabelLook::IconAndName)] }
 
 /// O guardado da Compacta vem do arquivo: sem nome nem repetição, e só o que cabe sob o nome (mais a marca de sem terminal).
 fn valid_saved(saved: Vec<Item>) -> Vec<Item> {
@@ -281,7 +283,7 @@ pub const PIECE_GROUPS: [(&str, &[ItemKind]); 5] = {
     use ItemKind::*;
     [("who", &[Account, Machine, Number, Model, Group]),
         ("doing", &[Summary, Time, Badges, Questions, Waiting, WorkingTime, Plan, Queue]),
-        ("code", &[Branch, Folder, Sync, Diff, Review, Dirty]),
+        ("code", &[Branch, Repo, Folder, Sync, Diff, Review, Dirty]),
         ("usage", &[ContextPercent, Cost, Limit]),
         ("technical", &[NoTerminal, Engine, Orphan, Children, Loop, Ports])]
 };
@@ -301,7 +303,7 @@ impl Preset {
             (true, Preset::Balanced) => vec![(Line1, vec![Name, Badges, Review, Questions, Spacer, Time]), (Line2, vec![Summary]),
                 (Line3, vec![Machine, Branch, Sync, Diff])],
             (true, Preset::Full) => vec![(Line1, vec![Number, Name, NoTerminal, Badges, Review, Questions, Spacer, Account, Time]), (Line2, vec![Summary]),
-                (Line3, vec![Machine, Folder, Branch, Sync, Diff, Dirty]), (Line4, vec![Model, ContextPercent, Cost, Plan, WorkingTime, Waiting, Queue]),
+                (Line3, vec![Machine, Repo, Folder, Branch, Sync, Diff, Dirty]), (Line4, vec![Model, ContextPercent, Cost, Plan, WorkingTime, Waiting, Queue]),
                 (Line5, vec![Group, Engine, Orphan, Children, Loop, Ports, Limit])],
             (false, Preset::Lean) => vec![(Main, vec![Name]), (Below, vec![Summary]), (Plate, vec![Account])],
             (false, Preset::Balanced) => vec![(Main, vec![Name, Review]), (Below, vec![Folder, Branch, Sync, Badges]), (Plate, vec![Machine, Account])],
@@ -352,6 +354,29 @@ impl ViewLayout {
     /// Onde está a peça agora.
     pub fn find(&self, kind: ItemKind) -> Option<(Slot, usize)> {
         self.slots.iter().find_map(|(slot, items)| items.iter().position(|i| i.kind() == kind).map(|at| (*slot, at)))
+    }
+
+    /// A pessoa tirou a peça do lugar ou do jeito de fábrica: o que enxuga a linha não a esconde.
+    pub fn picked(&self, view: View, kind: ItemKind) -> bool {
+        let factory = match view {
+            View::Sidebar => Self::sidebar_default(),
+            View::Conversations => Self::conversations_default(),
+            // Na aba Completa outra peça de fábrica acompanha esta sob o nome; sozinha ali, foi a pessoa que a pôs.
+            View::Tabs => {
+                let full = Self::tabs_default(true);
+                let beside = full.items(Slot::Below).iter().any(|i| i.kind() != kind && self.find(i.kind()).is_some_and(|(slot, _)| slot == Slot::Below));
+                if beside { full } else { Self::tabs_default(false) }
+            }
+        };
+        let place = |layout: &Self| layout.find(kind).map(|(slot, at)| (slot, layout.items(slot)[at]));
+        place(self) != place(&factory) || self.reordered(&factory, kind)
+    }
+
+    /// A peça trocou de lado com uma vizinha de fábrica da mesma linha. Só o índice não diz: a peça nova posta antes o muda.
+    fn reordered(&self, factory: &Self, kind: ItemKind) -> bool {
+        let (Some((slot, at)), Some((_, from))) = (self.find(kind), factory.find(kind)) else { return false };
+        factory.items(slot).iter().enumerate().filter(|(_, i)| i.kind() != kind && **i != Item::Spacer)
+            .any(|(n, i)| self.items(slot).iter().position(|p| p.kind() == i.kind()).is_some_and(|now| (now < at) != (n < from)))
     }
 
     pub fn move_item(&mut self, from: (Slot, usize), to: (Slot, usize)) -> Result<ItemKind, Refusal> {
@@ -825,7 +850,7 @@ mod tests {
         assert_eq!(s.items(Slot::Line2), [Summary(SummaryLook::OneLine)]);
         assert_eq!(s.items(Slot::Line3), [Orphan, Engine, Machine(LabelLook::IconAndName), Folder(LabelLook::IconAndName), Branch(LabelLook::IconAndName), Sync, Diff]);
         assert_eq!(s.items(Slot::Hidden)[0], ContextPercent);
-        assert_eq!(s.items(Slot::Hidden).len(), 12, "Contexto e as onze peças novas começam ocultas");
+        assert_eq!(s.items(Slot::Hidden).len(), 13, "Contexto e as doze peças novas começam ocultas");
         assert_eq!((s.mark, s.state, s.ring, s.height), (MarkSize::Large, StateShow::Auto, false, Height::Fit));
     }
 
@@ -883,6 +908,39 @@ mod tests {
         assert_eq!(t.items(Slot::Plate), [Account(AccountLook::DotOnly)]);
         assert!(t.items(Slot::Hidden).contains(&Engine));
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_piece_counts_as_picked_only_out_of_its_factory_place_or_look() {
+        let mut s = RowLayout::default_for(true).sidebar;
+        assert!(!s.picked(View::Sidebar, ItemKind::Branch));
+        let at = s.find(ItemKind::Branch).unwrap();
+        s.set_item(at, Branch(LabelLook::NameOnly)).unwrap();
+        assert!(s.picked(View::Sidebar, ItemKind::Branch), "outro jeito");
+        s.set_item(at, Branch(LabelLook::IconAndName)).unwrap();
+        s.move_item((Slot::Line1, 0), (Slot::Hidden, 0)).unwrap();
+        s.move_item(at, (Slot::Line1, 1)).unwrap();
+        assert!(s.picked(View::Sidebar, ItemKind::Branch), "outra linha");
+        assert!(!RowLayout::default_for(true).conversations.picked(View::Conversations, ItemKind::Branch), "Conversas de fábrica");
+        for full in [true, false] { assert!(!RowLayout::default_for(full).tabs.picked(View::Tabs, ItemKind::Branch), "aba de fábrica: {full}"); }
+        let mut compact = RowLayout::default_for(false).tabs;
+        let hidden = compact.find(ItemKind::Branch).unwrap();
+        compact.move_item(hidden, (Slot::Below, 0)).unwrap();
+        assert!(compact.picked(View::Tabs, ItemKind::Branch), "posta sob o nome da aba compacta");
+        let mut full = RowLayout::default_for(true).tabs;
+        let folder = full.find(ItemKind::Folder).unwrap();
+        full.set_item(folder, Folder(LabelLook::NameOnly)).unwrap();
+        assert!(!full.picked(View::Tabs, ItemKind::Branch), "mexer noutra peça não escolhe a branch");
+        let mut s = RowLayout::default_for(true).sidebar;
+        let (slot, _) = s.find(ItemKind::Branch).unwrap();
+        // A linha cabe cinco: a última sai para o Repositório entrar na frente.
+        s.move_item((slot, s.items(slot).len() - 1), (Slot::Hidden, 0)).unwrap();
+        let repo = s.find(ItemKind::Repo).unwrap();
+        s.move_item(repo, (slot, 0)).unwrap();
+        assert!(!s.picked(View::Sidebar, ItemKind::Branch), "peça nova antes dela não a moveu");
+        let at = s.find(ItemKind::Branch).unwrap();
+        s.move_item(at, (slot, 0)).unwrap();
+        assert!(s.picked(View::Sidebar, ItemKind::Branch), "outra posição na mesma linha");
     }
 
     #[test]

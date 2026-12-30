@@ -91,6 +91,9 @@ mod night;
 mod presence;
 mod disk;
 mod player;
+mod music;
+pub(crate) use music::{Action as MusicAction, Bar as MusicBar, CardView as MusicCardView, CardWire as MusicCardWire, Choice as MusicChoice,
+    card_view as music_card_view, choices_of as music_choices};
 mod machines;
 pub(crate) use machines::enter_to_focused;
 mod status;
@@ -1688,6 +1691,8 @@ pub struct Hangar {
     scheduled: scheduled::Scheduled,
     folders_page: project_folders_page::FoldersPage,
     worktree_settings: worktree_settings::WorktreeSettings,
+    /// O player do PC desta máquina: cartão da barra cheia e popover do trilho e das abas.
+    music: music::Music,
     limit_switch: limit_switch::LimitSwitchSettings,
     placement: placement::PlacementSettings,
     auto_hide: auto_hide::AutoHidePage,
@@ -2119,7 +2124,7 @@ impl Hangar {
             desktop_note: None,
             palette_seq: 0, backdrop_seq: 0, backdrop_pending: false, backdrop: None, backdrop_note: None, backdrop_busy: None, grain: crate::media::grain(),
             device: device::Device::new(window, cx), status_feed: Default::default(), accounts: accounts::Accounts::default(), resource_catalog: Default::default(), orchestration: orchestration::Orchestration::default(), orq_history: None, orq_history_serial: 0, central: Default::default(), home_usage: Default::default(), recents: Default::default(), reopen: None, shortcuts: shortcuts::Shortcuts::default(),
-            folders_page: project_folders_page::FoldersPage::default(), worktree_settings: worktree_settings::WorktreeSettings::default(), limit_switch: Default::default(), company: Default::default(), company_inbox: Default::default(), webhooks: Default::default(), pair_access: Default::default(), placement: Default::default(), auto_hide: Default::default(),
+            folders_page: project_folders_page::FoldersPage::default(), worktree_settings: worktree_settings::WorktreeSettings::default(), music: Default::default(), limit_switch: Default::default(), company: Default::default(), company_inbox: Default::default(), webhooks: Default::default(), pair_access: Default::default(), placement: Default::default(), auto_hide: Default::default(),
             server_config: server_config::ServerConfig::default(), compact_limit: Default::default(), scheduled: scheduled::Scheduled::default(), harness: harness::Harnesses::default(), guests: guests::Guests::default(), sign_in: sign_in::SignIn::default(), account: Default::default(), connect: connect::Connect::default(), machines: machines::Machines::default(), main_machine: Default::default(),
             costs: Default::default(), worktrees: Default::default(), reviews: Default::default(), assistant: Default::default(), own_assistant: Default::default(), mission: Default::default(), memory_map: Default::default(), artifacts: Default::default(), usage_stats: Default::default(), search: Default::default(), topbar: Default::default(), computer: computer::Computer::default(), whatsapp: whatsapp::WhatsApp::default(), new_session: None, sidebar, machines_tray,
             terminal: None, terminal_serial: 0,
@@ -3599,6 +3604,7 @@ impl Hangar {
                 if matches!(error.status, Some(401 | 403 | 410)) {
                     let key = self.active_key();
                     self.set_login_expiring(&key, Vec::new(), cx);
+                    self.clear_music(&key, cx);
                 }
                 if error.status == Some(401) { self.account.credential_answered(self.active_key(), true); }
                 self.pending_open = None;
@@ -3689,6 +3695,7 @@ impl Hangar {
                     if self.set_integration_requests(&server, None, cx) { self.redraw(panes::Area::Nav, cx); }
                     if self.set_whatsapp_outbox(&server, None, cx) == Some(true) { self.redraw(panes::Area::Nav, cx); }
                     self.set_ext_floats(&server, None, cx);
+                    if self.clear_music(&server, cx) { self.redraw(panes::Area::Nav, cx); }
                     // Stream da lista caído: o chip e os blocos não mostram terminal velho dele.
                     if !std::mem::take(&mut self.live_terms).is_empty() {
                         let server = self.active_key();
@@ -3842,6 +3849,12 @@ impl Hangar {
                     let read = self.assistant_event(&server, &frame.data, cx);
                     visible = read == Some(true);
                     read.is_some()
+                }
+                // O player toca neste computador: só o quadro do servidor de loopback vale.
+                else if frame.event == "music" {
+                    notify_areas = Some(panes::AreaSet::NAV);
+                    visible = self.receive_music(&self.active_key(), Self::is_this_machine(self.api.as_ref()), &frame.data, cx);
+                    true
                 }
                 else if frame.event == "tags" {
                     notify_areas = Some(panes::AreaSet::NAV);
@@ -9875,6 +9888,7 @@ impl Hangar {
                 session.label.hash(&mut h);
                 session.name.hash(&mut h);
                 session.branch.hash(&mut h);
+                session.repo.hash(&mut h);
                 session.pair_task.hash(&mut h);
                 session.cwd.hash(&mut h);
                 session.orphaned_from.hash(&mut h);
@@ -10451,6 +10465,7 @@ impl Hangar {
                 .child(Button::new("reconnect").xsmall().ghost().label(tr("retry")).on_click(cx.listener(|this, _, window, cx| this.connect(window, cx))))))
             .children((!multi).then(|| self.render_keyring_notice(&self.active_key(), false, cx)).flatten())
             .children((!multi).then(|| self.render_login_expiring_notice(&self.active_key(), false, false, None, cx)).flatten())
+            .children(self.render_music_sidebar(cx))
             .child(div().flex_shrink_0().px(px(16.)).py(px(8.)).flex().items_center().justify_between().gap_2()
                 // Na troca de forma, só enquanto esta camada está à vista (o par do trilho em `render_nav_rail`).
                 .child(div().flex_shrink_0().map(|el| if self.rail_progress().is_none_or(|p| p < 0.5) { popup::anchor(el, crate::tour::anchors::NEW_SESSION) } else { el })
@@ -10529,6 +10544,7 @@ impl Hangar {
             .child(self.tabs_hidden_check((hidden_left, hidden_right), cx))
             .child(div().w(px(4.)))
             .child(self.render_machines_tray_button(cx))
+            .children(self.render_music_button(false, cx))
             .children(self.render_hangar_chip(hangar_live::Chip::Count, cx))
             .child(div().flex_1().min_w_0().h_full().flex().items_center().gap(px(6.))
                 // Abas fora da faixa não somem caladas: o canto diz quantas e rola até elas.
@@ -10638,7 +10654,8 @@ impl Hangar {
             && matches!(layout.items(crate::row_layout::Slot::Line1), [.., RowItem::Spacer, RowItem::Account(crate::row_layout::AccountLook::DotAndName), RowItem::Time(_)]);
         // Como o web: a pasta só com a lista por servidor (por projeto o cabeçalho já a diz), e sempre na worktree.
         let folder = folder_name(&session).filter(|_| session.worktree == Some(true) || (self.multi_server() && !Self::by_project()));
-        let branch = shown_branch(&session).filter(|b| trim.is_none_or(|t| t.keeps_branch(b)));
+        let branch = shown_branch(&session)
+            .filter(|b| trim.is_none_or(|t| t.keeps_branch(b)) || layout.picked(frame.view, ItemKind::Branch));
         // A marca de sem pai leva o nome do pai: não cabe na linha do nome.
         let orphan = session.orphaned_from.as_deref().map(orphan_label);
         let (added, removed) = (session.git_added.filter(|n| *n > 0), session.git_removed.filter(|n| *n > 0));
@@ -10757,6 +10774,8 @@ impl Hangar {
                         (label, worktree) => Some(div().min_w_0().flex().items_center().gap(px(6.)).children(label).children(worktree).into_any_element()),
                     });
                 }
+                RowItem::Repo(look) => parts.put(ItemKind::Repo, session.repo.clone()
+                    .map(|r| row_pieces::label(SharedString::from(format!("row-repo-{row_key}")), IconName::BookMarked, r, look, 12., theme::faint()))),
                 _ => {}
             }
         }
@@ -12673,6 +12692,13 @@ impl Hangar {
         if note.anchor == crate::tour::anchors::INTEGRATIONS_FOUND { self.open_settings(settings::Page::Integrations, window, cx); }
         if note.anchor == crate::tour::anchors::SLACK_APP || note.anchor == crate::tour::anchors::GOOGLE_APP {
             self.open_settings(settings::Page::Integrations, window, cx);
+        }
+        // Desligado (é como ele vem) ou sem nada tocando, não há cartão para apontar: abre onde o player se liga.
+        if note.anchor == crate::tour::anchors::MUSIC && self.music_shown().is_none() {
+            self.open_settings(settings::Page::Appearance, window, cx);
+            self.jump_to("settings_music_player");
+            cx.notify();
+            return;
         }
         if note.anchor == crate::tour::anchors::COSTS_WEEK || note.anchor == crate::tour::anchors::COSTS_WEEK_RENEWAL { self.open_costs(window, cx); }
         if note.anchor == crate::tour::anchors::COSTS_LIMIT_COMPARE { self.open_costs(window, cx); }

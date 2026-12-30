@@ -10,7 +10,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -36,8 +36,12 @@ fn identity() -> ServiceIdentity {
     ServiceIdentity { public_key: key.try_into().unwrap(), machine_id: "pc1".into(), account: "acme".into() }
 }
 
-fn real_now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()
+/// O relógio das lojas de aparelhos destes testes: os bilhetes vencem contra ele, nunca contra o da máquina.
+const NOW: u64 = 1_900_000_000;
+
+/// Loja com o relógio parado em `NOW`.
+fn store_at(path: PathBuf, identity: Option<ServiceIdentity>) -> Store {
+    Store::new(path, identity).with_clock(Arc::new(|| NOW))
 }
 
 /// Bilhete assinado com a chave de teste do vetor.
@@ -49,7 +53,7 @@ fn ticket_until(machine: &str, account: &str, nonce: &str, secret: &str, expires
 }
 
 fn ticket(machine: &str, account: &str, nonce: &str, secret: &str) -> (String, String) {
-    ticket_until(machine, account, nonce, secret, real_now() + 120)
+    ticket_until(machine, account, nonce, secret, NOW + 120)
 }
 
 struct Entrance {
@@ -64,7 +68,9 @@ async fn entrance(tune: impl FnOnce(&mut AppState, &Path)) -> Entrance {
     let dir = crate::physical_tempdir();
     let (python, _) = spawn_fake().await;
     let mut state = AppState::new(config("127.0.0.1"));
-    let store = Arc::new(Store::new(dir.path().join("connect"), Some(identity())));
+    // Nunca o `~/.hangar` de quem roda os testes: a lista do dono aberta liga o player de música.
+    state.hangar_dir = dir.path().join(".hangar");
+    let store = Arc::new(store_at(dir.path().join("connect"), Some(identity())));
     state.connect_devices = store.clone();
     let connect = free_port();
     state.connect = Some(connect);
@@ -219,10 +225,10 @@ async fn redeem_refuses_bad_or_replayed_ticket() {
     assert_eq!(redeem(e.connect, &text, &signature, "segredo").await.status(), 202);
     assert_eq!(redeem(e.connect, &text, &signature, "segredo").await.status(), 401, "nonce usado");
     let (text, signature) = ticket("pc1", "acme", "n2", "segredo");
-    let later = real_now() + 121;
+    let later = NOW + 121;
     let late = Store::new(e.dir.path().join("depois"), Some(identity())).with_clock(Arc::new(move || later));
     assert!(matches!(late.redeem_from(&text, &signature, "segredo", None), Err(Refusal::Ticket)), "bilhete vencido");
-    let (text, signature) = ticket_until("pc1", "acme", "n3", "segredo", real_now() + MAX_TICKET_AHEAD + 60);
+    let (text, signature) = ticket_until("pc1", "acme", "n3", "segredo", NOW + MAX_TICKET_AHEAD + 60);
     assert_eq!(redeem(e.connect, &text, &signature, "segredo").await.status(), 401, "validade longa demais");
 }
 
@@ -256,7 +262,7 @@ fn using_the_new_token_survives_a_restart() {
 #[tokio::test]
 async fn redeem_without_a_link_answers_not_linked() {
     let dir = crate::physical_tempdir();
-    let store = Arc::new(Store::new(dir.path().to_path_buf(), None));
+    let store = Arc::new(store_at(dir.path().to_path_buf(), None));
     let linked = store.clone();
     let e = entrance(move |state, _| state.connect_devices = linked).await;
     let (text, signature) = ticket("pc1", "acme", "n1", "segredo");
@@ -279,9 +285,9 @@ async fn ticket_of_another_machine_or_account_is_refused() {
     // A mesma pasta nas duas lojas: a recusa da outra máquina não pode gastar o nonce.
     let dir = crate::physical_tempdir();
     let (text, signature) = ticket("pc1", "acme", "n2", "segredo");
-    let elsewhere = Store::new(dir.path().to_path_buf(), Some(ServiceIdentity { machine_id: "pc2".into(), ..identity() }));
+    let elsewhere = store_at(dir.path().to_path_buf(), Some(ServiceIdentity { machine_id: "pc2".into(), ..identity() }));
     assert!(matches!(elsewhere.redeem_from(&text, &signature, "segredo", None), Err(Refusal::Ticket)));
-    Store::new(dir.path().to_path_buf(), Some(identity())).redeem_from(&text, &signature, "segredo", None).unwrap();
+    store_at(dir.path().to_path_buf(), Some(identity())).redeem_from(&text, &signature, "segredo", None).unwrap();
 }
 
 #[test]
@@ -569,7 +575,8 @@ async fn robot_on_connect_never_blocks_devices() {
         assert_eq!(get(e.connect, "/api/client-api?token=errado").send().await.unwrap().status(), 401);
         let _ = post(e.connect, "/api/sync/login", json!({"user": "x", "password": "y"})).send().await.unwrap();
     }
-    assert!(!e.auth.is_blocked_at(CONNECT_PEER, Instant::now()), "nada do que falhou aqui chegou ao contador");
+    // A senha do dono passa onde a origem não está bloqueada (o contador confere no relógio dele).
+    assert!(e.auth.owner(CONNECT_PEER, Some(OWNER.as_bytes())).await.unwrap(), "nada do que falhou aqui chegou ao contador");
     assert_eq!(api_status(e.connect, &token).await, 200);
     // Convidado válido e Python ainda alcançam o contador: cheio, ele não pode barrar o aparelho.
     e.auth.mark_blocked(CONNECT_PEER);

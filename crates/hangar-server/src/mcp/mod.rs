@@ -51,7 +51,7 @@ const INDEX_HEAD: &str = "Hangar: sessões, frota, navegador e serviços do dono
 
 const INDEX_MEMORY: &str = "- Decisão, regra ou solução anterior → `memory_search`, `memory_read`; aprendeu algo durável → `memory_save` (busque antes, edite em vez de duplicar); nota errada → `memory_forget`. Regras: `hangar_help(\"memory\")`.\n";
 
-const INDEX_PEERS: &str = "- Arquivo, pasta ou git de outra máquina → `remote_read`, `remote_list`, `remote_status`, sem abrir sessão; levar esta sessão → `continue_on_machine`.\n";
+const INDEX_PEERS: &str = "- Arquivo, pasta ou git de outra máquina → `remote_read`, `remote_list`, `remote_status`; levar esta sessão → `continue_on_machine`.\n";
 
 const INDEX_CONNECT: &str = "- Link público de porta local → `webhooks`; colegas da empresa → `org_members`, `org_pair_request`.\n";
 

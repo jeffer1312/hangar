@@ -1909,6 +1909,8 @@ impl Hangar {
         if leave == Leave::Remove { self.drop_entries(leaving, window, cx); }
         // Com a conta guardada, os computadores dela voltariam sozinhos na próxima abertura.
         else { self.sign_in_forget(window, cx); }
+        // A lista desta máquina ativa sai sem o `Offline`.
+        self.music_source_check(cx);
         self.reset_device(window, cx);
         self.server_config.reconnected(String::new());
         // Voltar pede o token de novo, como no web.

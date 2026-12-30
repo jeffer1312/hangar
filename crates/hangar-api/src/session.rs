@@ -264,6 +264,9 @@ pub struct SessionRow {
     pub worktree_gone: bool,
     #[serde(default)]
     pub git_cwd: Option<String>,
+    /// Nome do repositório (a pasta do checkout principal), o mesmo em todas as worktrees dele.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
     #[serde(default)]
     pub git_dirty: Option<u32>,
     #[serde(default)]

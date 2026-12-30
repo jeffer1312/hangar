@@ -3,7 +3,7 @@ use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Api, Failure};
+use super::{Api, Failure, parse};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct WebhooksStatus {
@@ -110,10 +110,6 @@ pub struct CreateWebhookBody {
     pub max_body_bytes: Option<usize>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub allowed_ips: Vec<String>,
-}
-
-fn parse<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, Failure> {
-    serde_json::from_value(value).map_err(|_| Failure::local("invalid_response"))
 }
 
 pub fn build_curl(req: &CapturedWebhookRequest) -> String {

@@ -1,4 +1,4 @@
-//! Guarda fail-closed de sessão compartilhada para WhatsApp, integrações MCP, webhooks, orgs e frota.
+//! Guarda fail-closed de sessão compartilhada para WhatsApp, integrações MCP, webhooks, orgs, frota e a música do PC.
 //! Impede que uma sessão visível por convidado, par externo ou membro remoto compartilhado acesse recursos
 //! exclusivos do dono (ou vaze resultados para o grupo).
 //! Grupos entre máquinas próprias do dono (`peers.json`) passam quando o registro da dona não tem par externo
@@ -87,6 +87,14 @@ pub(super) const FLEET: GuardMessages = GuardMessages {
 com login que a vê, par externo, ou membro remoto compartilhado/externo no grupo) e não lê a frota de máquinas do dono; use uma sessão só sua",
     check_failed_prefix: "fleet_shared_check_failed",
     check_failed_suffix: "; a sessão não lê a frota de máquinas do dono sem saber se é compartilhada",
+};
+
+/// Quem vê a sessão de fora não lê nem comanda o que toca no PC do dono.
+pub(super) const MUSIC: GuardMessages = GuardMessages {
+    shared_refusal: "music_shared_session: esta sessão tem convidado ou par de fora (convite, convidado com login que a vê, \
+par externo, ou membro remoto compartilhado/externo no grupo) e não controla o que toca neste PC; use uma sessão só sua",
+    check_failed_prefix: "music_shared_check_failed",
+    check_failed_suffix: "; a sessão não controla o que toca neste PC sem saber se é compartilhada",
 };
 
 /// Resultado da verificação local de compartilhamento respondida a outra máquina própria (`POST /api/groups/{gid}/unshared-check`).

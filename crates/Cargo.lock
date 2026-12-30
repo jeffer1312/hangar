@@ -2357,6 +2357,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-music"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "futures-util",
+ "hangar-core",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "windows",
+ "zbus",
+]
+
+[[package]]
 name = "hangar-nav-client"
 version = "0.1.0"
 dependencies = [
@@ -3035,6 +3053,7 @@ dependencies = [
  "hangar-memory-service",
  "hangar-mission",
  "hangar-mods",
+ "hangar-music",
  "hangar-nav-client",
  "hangar-night",
  "hangar-notice-actions",

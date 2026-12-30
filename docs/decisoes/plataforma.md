@@ -1869,6 +1869,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   As mesmas rotas atendem dono e convidados nos roteadores Rust, com as permissões vigentes;
   não há leitor, handler ou teste Python dessa responsabilidade. Contrato e provas em
   [plataforma.md](#workflows-lidos-no-rust-10112026).
+- **O player do PC usa só o controle de mídia do sistema (MPRIS no Linux, SMTC no Windows); integração
+  por app foi descartada.** Vale para qualquer app que publique ali, sem login nem segredo guardado, e por
+  isso não há busca, fila nem playlists. O crate `hangar-music` lê e comanda; o `hangar-server` monta
+  `/api/music/*` só para o dono, publica o evento `music` na lista do dono e expõe a ferramenta `music`
+  do MCP. Seek e volume seguem o `can` de cada player; o SMTC não tem volume por app; o macOS não tem
+  leitor. O player vem desligado no app, e desligado o servidor não lê a música. Motivo em
+  [plataforma.md](#player-do-pc-pelo-controle-de-mídia-do-sistema-16122026).
 
 - **Integração mora numa máquina do dono; as outras usam por repasse ou por cópia com o mesmo login.**
   O repasse vem ligado para toda máquina do `peers.json` e se desliga por integração e por máquina; o
@@ -3317,6 +3324,48 @@ com "abra uma sessão e rode X" viraria ordem. O Assistente age pelas tools como
 tools de navegador, grupo, cofre, memória do projeto, `interrupt` (só para a própria filha) e mover sessão: todas pedem uma
 sessão que chama. Conversa de outra sessão, busca na frota e arquivo contam como texto de terceiros: a sessão lida pode ter
 lido a web, um e-mail ou o Slack.
+
+## Player do PC pelo controle de mídia do sistema (16/12/2026)
+
+**Regra:** o player do PC lê e comanda o que toca no computador do servidor só pelo controle de mídia do
+sistema: MPRIS no barramento de sessão do Linux, SMTC (`Windows.Media.Control`) no Windows. Não há
+integração com app específico. O crate `hangar-music`, sobre o `hangar-core`, guarda modelo, escolha do
+player ativo, leitores, serviço, produtor do estado ao vivo e rotas; o `hangar-server` só o liga.
+
+**Por que a integração por app saiu.** A primeira versão comandava o Spotify pela Web API e o YouTube
+Music pelo Pear Desktop, com busca, fila e playlists. Pesquisado para levar o recurso a outras pessoas:
+
+- **Spotify Web API.** O nível gratuito ("Personal") exige que cada pessoa crie um app no painel de
+  desenvolvedor do Spotify, tenha Premium e vale para no máximo 5 contas além da dona do app. O nível
+  "Business" exige empresa registrada, verificação KYB e aprovação. Não há um app do Hangar que sirva a
+  todos: cada pessoa faria o cadastro.
+- **YouTube Music.** Não há API oficial de reprodução. O Pear Desktop exige instalar um app próprio e
+  fala por uma API não oficial (o plugin API Server dele).
+
+O código descartado está guardado na branch `backup/player-musica-apps`.
+
+**O que o controle de mídia dá e tira.** Funciona com qualquer app que publique ali (Spotify, VLC, o
+navegador, o próprio Pear), sem login nem segredo. Não tem busca, fila nem playlists. Seek e volume
+dependem do app: o MPRIS não tem `CanSetVolume`, e o volume conta como possível com `CanControl` e
+`Volume` presentes; o SMTC não tem volume por app. A família do Chromium é a exceção
+(28/12/2026, no Linux): publica `Volume` 1, aceita a gravação sem erro e continua em 1, então conta como sem
+volume; o Firefox grava e devolve o valor novo. No macOS não há leitor: estado vazio e comandos
+`music_unavailable`.
+
+**Lido na especificação do MPRIS 2.2:** o `org.mpris.MediaPlayer2.playerctld` é um proxy do playerctl e
+fica fora da lista, porque repetiria outro player. `SetPosition` com `trackid` velho é ignorado em
+silêncio, por isso o seek lê o `trackid` na hora do comando. O `zbus` não põe prazo nos métodos: todo
+pedido leva o prazo do relógio do serviço.
+
+**Quem recebe e onde se escolhe (28/12/2026).** O evento `music` só sai para a lista do dono que o pediu com
+`music=1`; celular e lista de outra máquina não o recebem. Cartão, faixa ou desligado é preferência do app
+(`music_player` na Aparência), não do servidor.
+
+**Desligado por padrão (30/12/2026).** Pedido do dono: quem atualiza não ganha o player sem escolher. Desligado, a
+lista não leva `music=1` e o servidor não lê nada; ligar ou desligar reconecta a lista desta máquina na hora. Agentes
+e voz seguem comandando, com a leitura feita no próprio pedido.
+
+**Não conferido:** o Windows numa máquina real (SMTC, AUMID de cada app, várias sessões com o mesmo AUMID).
 
 ## Worker Python da narração no Colab (14/12/2026)
 
