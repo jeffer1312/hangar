@@ -97,12 +97,12 @@ impl Target for FakeB {
 }
 
 /// `window`: a partir da segunda leitura, a fila traz uma linha que chegou depois da primeira.
-struct FakeA { home: PathBuf, git: u64, reopens: bool, park: Option<Stopped>, waits: Result<bool, String>, begins: bool, calls: Mutex<Vec<String>>,
+struct FakeA { home: PathBuf, git: u64, busy_after_measure: AtomicUsize, reopens: bool, park: Option<Stopped>, waits: Result<bool, String>, begins: bool, calls: Mutex<Vec<String>>,
     blocked_while_closing: Mutex<Option<bool>>, window: bool, late_reads: AtomicUsize, moved_at_read: Mutex<Option<bool>> }
 
 impl FakeA {
     fn new(home: &Path) -> Self {
-        Self { home: home.to_owned(), git: 1, reopens: true, park: None, waits: Ok(true), begins: true, calls: Mutex::default(), blocked_while_closing: Mutex::default(),
+        Self { home: home.to_owned(), git: 1, busy_after_measure: AtomicUsize::new(0), reopens: true, park: None, waits: Ok(true), begins: true, calls: Mutex::default(), blocked_while_closing: Mutex::default(),
             window: false, late_reads: AtomicUsize::new(0), moved_at_read: Mutex::default() }
     }
     fn count(&self, what: &str) -> usize { self.calls.lock().unwrap().iter().filter(|c| *c == what).count() }
@@ -110,13 +110,17 @@ impl FakeA {
 
 impl Source for FakeA {
     fn wait_turn<'a>(&'a self, _rec: &'a Outgoing) -> BoxFuture<'a, Result<bool, String>> {
-        self.calls.lock().unwrap().push("wait".into());
-        Box::pin(async move { self.waits.clone() })
+        let measured = { let mut calls = self.calls.lock().unwrap(); let last = calls.last().is_some_and(|call| call == "measure"); calls.push("wait".into()); last };
+        Box::pin(async move {
+            // O agente voltou a trabalhar durante a medida: o turno só acaba bem depois.
+            if measured && spend(&self.busy_after_measure) { std::future::pending::<()>().await; }
+            self.waits.clone()
+        })
     }
     fn begin(&self, _rec: &Outgoing) -> bool { self.begins }
-    fn measure<'a>(&'a self, _rec: &'a Outgoing, _dir: &'a Path) -> BoxFuture<'a, Result<u64, StepFailed>> {
+    fn measure<'a>(&'a self, _rec: &'a Outgoing, _dir: &'a Path) -> BoxFuture<'a, Result<Measured, StepFailed>> {
         self.calls.lock().unwrap().push("measure".into());
-        Box::pin(async { Ok(self.git) })
+        Box::pin(async { Ok(Measured { git: self.git, ..Default::default() }) })
     }
     fn park<'a>(&'a self, _rec: &'a Outgoing) -> BoxFuture<'a, Result<Parked, ParkFailed>> {
         self.calls.lock().unwrap().push("park".into());
@@ -133,7 +137,7 @@ impl Source for FakeA {
             std::fs::create_dir_all(dir).unwrap();
             let tar = dir.join("package.tar");
             std::fs::write(&tar, b"x").unwrap();
-            Ok(Package { tar, sha256: "0".repeat(64), bytes: 1, queue: Vec::new(), mode: "native".into(), part_bytes: None })
+            Ok(Package { tar, sha256: "0".repeat(64), bytes: 1, queue: Vec::new(), mode: "native".into(), part_bytes: None, items: Default::default(), changed: false })
         })
     }
     fn reopen<'a>(&'a self, _rec: &'a Outgoing) -> BoxFuture<'a, Result<(), StepFailed>> {
@@ -186,6 +190,64 @@ async fn a_move_that_opens_there_closes_here_and_commits() {
     let at = |what: &str| calls.iter().position(|c| c.contains(what)).unwrap_or_else(|| panic!("{what} em {calls:?}"));
     assert!(at("/package") < at("/open") && at("/open") < at("/input") && at("/input") < at("/commit"), "{calls:?}");
     assert!(!guard::blocks(home.path(), NAME), "concluída, a trava sai");
+}
+
+/// As duas dividem a pasta: a primeira espera a outra parar, e uma só vai depois que a anterior terminou.
+#[tokio::test(start_paused = true)]
+async fn sessions_of_one_folder_leave_together_and_one_at_a_time() {
+    let home = home();
+    let (a, b) = (FakeA::new(home.path()), FakeB::new());
+    for id in ["m1", "m2"] { save(home.path(), &record(id, OutgoingPhase::WaitingIdle)).unwrap(); }
+    let phase = |id: &str| load(home.path(), id).unwrap().unwrap().record.phase;
+    let second = async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(phase("m1"), OutgoingPhase::WaitingIdle, "a outra da pasta ainda não parou");
+        drive(home.path(), "m2", &a, &b, &timing()).await;
+    };
+    let timing = timing();
+    tokio::join!(drive(home.path(), "m1", &a, &b, &timing), second);
+    assert_eq!((phase("m1"), phase("m2")), (OutgoingPhase::Complete, OutgoingPhase::Complete));
+    let calls = b.calls();
+    let ends = |what: &str| calls.iter().enumerate().filter(|(_, call)| call.ends_with(what)).map(|(at, _)| at).collect::<Vec<_>>();
+    let (sent, done) = (ends("/package"), ends("/commit"));
+    assert!(sent.len() == 2 && done.len() == 2 && done[0] < sent[1], "{calls:?}");
+}
+
+/// Quem voltou a trabalhar durante a medida devolve a vez e é medida de novo quando para.
+#[tokio::test(start_paused = true)]
+async fn a_session_that_went_back_to_work_while_measured_gives_the_turn_back() {
+    let home = home();
+    let (a, b) = (FakeA::new(home.path()), FakeB::new());
+    a.busy_after_measure.store(1, SeqCst);
+    let done = run(home.path(), OutgoingPhase::WaitingIdle, &a, &b).await;
+    assert_eq!((done.record.phase, a.count("measure"), a.count("park")), (OutgoingPhase::Complete, 2, 1));
+}
+
+/// O que a outra sessão da pasta já levou não viaja de novo enquanto está igual e B confirma a pasta; o que mudou aqui a segura.
+#[test]
+fn files_another_session_of_the_folder_took_do_not_travel_again() {
+    let home = home();
+    let mut first = record("m1", OutgoingPhase::Complete);
+    (first.files, first.leave) = (vec![".env".into(), "planos/".into()], vec!["videos/".into()]);
+    first.target = Some(json!({"cwd": "/b/repo"}));
+    let items = |list: &[(&str, &str)]| list.iter().map(|(item, print)| ((*item).to_owned(), hangar_machine_move::extra::Item { print: (*print).into(), bytes: 1 })).collect::<hangar_machine_move::extra::Items>();
+    first.package = Some(Package { tar: "/a/p.tar".into(), sha256: "ab".into(), bytes: 1, queue: Vec::new(), mode: "native".into(), part_bytes: None,
+        items: items(&[(".env", "1"), ("planos/", "1")]), changed: false });
+    save(home.path(), &first).unwrap();
+    let mut second = record("m2", OutgoingPhase::WaitingIdle);
+    second.cwd_there = "/b/repo".into();
+    let there = |second: &Outgoing, now: &[(&str, &str)]| {
+        let (there, changed) = files_there(home.path(), second, &items(now));
+        (there.into_iter().collect::<Vec<_>>(), changed)
+    };
+    assert_eq!(there(&second, &[(".env", "1")]), (vec![], false), "sem a palavra de B a pasta de lá pode ter saído");
+    second.joined = true;
+    assert_eq!(there(&second, &[(".env", "1"), ("dados.db", "1")]), (vec![".env".to_owned()], false));
+    assert_eq!(there(&second, &[(".env", "1"), ("planos/", "2")]), (vec![".env".to_owned()], true));
+    second.cwd_there = "/b/outra".into();
+    assert_eq!(there(&second, &[(".env", "1")]), (vec![], false));
+    assert_eq!(left_before(home.path(), "casa", "/a/repo").into_iter().collect::<Vec<_>>(), ["videos/"]);
+    assert!(left_before(home.path(), "outra", "/a/repo").is_empty());
 }
 
 /// O que B disse que recebe fica na mudança e decide como o pacote vai; a versão antiga não diz nada.

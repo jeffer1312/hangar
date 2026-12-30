@@ -158,6 +158,7 @@ pub(crate) use servers::{ServerEntry, new_id as new_server_id};
 pub(crate) use invite::computer_name;
 // Partes de vista que a miniatura das novidades (`crate::news`) também desenha.
 pub(crate) use linked_subagents::{linked_group_frame, linked_row_face};
+pub(crate) use machine_move::{MOVE_STAGE_HEIGHT, MoveOrb, MovePlace, MoveSpot, MoveStage, MoveStep, MoveStepKind, move_rider_card, move_size, move_stage, move_step_row};
 pub(crate) use rows::{agent_card, agent_clock, lettered_button, lettered_line};
 pub(crate) use files::comment_card;
 pub(crate) use org_photo::person_photo;
@@ -10502,7 +10503,8 @@ impl Hangar {
         let empty = tabs.is_empty();
         // A folga lateral deixa o anel de foco da primeira e da última aba fora do recorte da rolagem. A faixa mede o que
         // as abas medem e só encolhe (rolando) quando falta espaço, para os botões de criar ficarem logo depois da última.
-        let strip = div().id("tabs-strip").tab_group().flex_shrink_1().min_w_0().h_full().px(px(3.)).flex().items_center().gap(px(4.)).overflow_x_scroll().track_scroll(&self.tabs_scroll)
+        let strip = div().id("tabs-strip").tab_group().flex_shrink_1().min_w_0().h_full()
+            .px(px(session_tabs::TAB_PAD)).flex().items_center().gap(px(session_tabs::TAB_GAP)).overflow_x_scroll().track_scroll(&self.tabs_scroll)
             .role(Role::TabList).aria_label(tr("sessions"))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let step = match event.keystroke.key.as_str() { "left" => -1, "right" => 1, _ => return };
@@ -10551,20 +10553,21 @@ impl Hangar {
                     });
                 }).absolute().size(px(0.))
             })
-            .child(self.check_tab_page(page, &groups, cx))
             .child(div().w(px(4.)))
             .child(self.render_machines_tray_button(cx))
             .children(self.render_music_button(false, cx))
             .children(self.render_hangar_chip(hangar_live::Chip::Count, cx))
             .child(div().flex_1().min_w_0().h_full().flex().items_center().gap(px(6.))
-                // Abas fora da faixa não somem caladas: o canto diz quantas e rola até elas.
-                .when(hidden_left > 0, |el| el.child(Button::new("tabs-more-left").ghost().small().flex_shrink_0()
-                    .icon(IconName::ChevronLeft).label(format!("+{hidden_left}")).tooltip(tr("tabs_more_left"))
-                    .on_click(cx.listener(|this, _, _, cx| this.scroll_tabs(false, cx)))))
-                .child(strip)
-                .when(hidden_right > 0, |el| el.child(Button::new("tabs-more-right").ghost().small().flex_shrink_0()
-                    .label(format!("+{hidden_right}")).icon(IconName::ChevronRight).tooltip(tr("tabs_more_right"))
-                    .on_click(cx.listener(|this, _, _, cx| this.scroll_tabs(true, cx)))))
+                .child(div().relative().min_w_0().h_full().flex().items_center().gap(px(6.))
+                    .child(self.check_tab_page(page, &groups, cx))
+                    // Abas fora da faixa não somem caladas: o canto diz quantas e rola até elas.
+                    .when(hidden_left > 0, |el| el.child(Button::new("tabs-more-left").ghost().small().flex_shrink_0()
+                        .icon(IconName::ChevronLeft).label(format!("+{hidden_left}")).tooltip(tr("tabs_more_left"))
+                        .on_click(cx.listener(|this, _, _, cx| this.scroll_tabs(false, cx)))))
+                    .child(strip)
+                    .when(hidden_right > 0, |el| el.child(Button::new("tabs-more-right").ghost().small().flex_shrink_0()
+                        .label(format!("+{hidden_right}")).icon(IconName::ChevronRight).tooltip(tr("tabs_more_right"))
+                        .on_click(cx.listener(|this, _, _, cx| this.scroll_tabs(true, cx))))))
                 .child(self.row_editor_button("tabs-row-layout", cx))
                 .child(chrome::icon_button("tabs-new-chat", IconName::SquarePen, tr("new_chat_title"), cx).flex_shrink_0().selected(self.new_chat_screen() && self.reopen.is_none())
                     .disabled(self.api.is_none()).on_click(cx.listener(|this, _, window, cx| this.go_home(window, cx))))

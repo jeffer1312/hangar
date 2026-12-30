@@ -109,6 +109,9 @@ pub struct Handoff {
     /// O tamanho do pacote montado, o que de fato é enviado.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub package_bytes: Option<u64>,
+    /// Quanto do pacote a outra máquina já recebeu.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_bytes: Option<u64>,
 }
 
 /// Etiqueta do grupo da sessão: texto curto e chave de cor das etiquetas (`slate`…`violet`), nunca valor de cor.

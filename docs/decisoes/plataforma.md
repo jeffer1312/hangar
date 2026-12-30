@@ -217,8 +217,12 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   como desfeito. B importa só em worktree nova e desfaz só o que criou. Grupo vai junto pelo `Move` da dona.
   Conversa grande vai compactada e em partes; o que não cabe lá vai por resumo, e a prévia diz isso antes, pela
   mesma conta do pacote. A falha fica na linha até a pessoa escrever na sessão e avisa no celular.
+  Arquivo ignorado só vai marcado pela pessoa, e o que pode ter senha começa desmarcado; arquivo novo desmarcado
+  fica, e a pasta daqui não é apagada. As do grupo na mesma máquina vão no mesmo pedido, cada uma com a sua mudança.
+  O que a tela decide mora em `packages/core/src/machineMovePlan.ts` e `desktop-native/src/app/machine_move/plan.rs`: mude os dois.
   [Decisão](#continuar-a-sessão-em-outra-máquina-06122026) ·
-  [Conversa grande](#conversa-grande-na-mudança-de-máquina-30122026).
+  [Conversa grande](#conversa-grande-na-mudança-de-máquina-30122026) ·
+  [Grupo e arquivos](#grupo-e-arquivos-escolhidos-na-mudança-de-máquina-30122026).
 - **Balanceamento: a máquina da sessão nova é escolhida pelo servidor, só com `machine: "auto"`.**
   Passo antes do `decide()` no `POST /api/sessions` (`placement/`), com o `choose` puro no crate
   `hangar-placement`; nunca no `resolve_open()`. A tela pede `/api/placement/suggest` (sem efeito) e
@@ -3502,7 +3506,8 @@ Spec: `docs/specs/2026-12-06-continuar-em-outra-maquina-design.md`.
   do Connect.
 - **Grupo.** `OutboxItem::Move` aplicado pela dona como o rename; dona antiga recusa já no `checking`;
   ida e volta (A→B→A) resolvida pelo `since` e pelo 409 `group_move_pending`.
-- **Fora da v1.** `.env`, dependências, banco local e servidores rodando; LFS; várias sessões de uma vez;
+- **Fora da v1.** `.env`, dependências, banco local (os três entraram em
+  [30/12](#grupo-e-arquivos-escolhidos-na-mudança-de-máquina-30122026), com as sessões do grupo) e servidores rodando; LFS;
   sessão de convidado.
 
 ## Conversa grande na mudança de máquina (30/12/2026)
@@ -3538,6 +3543,36 @@ media o git, e a falha sumiu da tela em 30 segundos.
 - **`erro_nome_em_uso` ao reabrir era falso.** A parada do Claude sem terminal deixa o arquivo da sessão de
   propósito, e a volta passava pela abertura de sessão nova, que recusava o nome por causa desse arquivo. Agora
   ela volta pelo próprio arquivo (`open_claude_headless`). Os outros agentes tiram o arquivo na parada.
+
+## Grupo e arquivos escolhidos na mudança de máquina (30/12/2026)
+
+Pedido do dono: levar o grupo inteiro e escolher o que vai de fora do git. No mesmo dia, uma sessão quase vazia foi
+recusada por todas as máquinas: a pasta dela tinha 750 MB de vídeos novos, sem commit, que o pacote do git leva sempre, e a
+tela só dizia que as mudanças passavam do tamanho.
+
+- **Pedido.** `POST …/move` aceita `files` (itens da lista de ignorados), `leave` (arquivos novos que ficam) e
+  `also: [{name, files, leave}]`. A resposta traz em `others` o id de cada companheira ou a recusa dela: uma recusada não
+  segura as outras. O cliente não manda campo vazio, porque o servidor anterior recusa o que não conhece.
+- **Cada sessão tem a sua mudança**, com as duas fases de sempre. Todas são reservadas em B antes de a primeira andar: é assim
+  que as que dividem a pasta se enxergam e abrem na mesma worktree lá. Quem divide a pasta manda os mesmos `files` e `leave`, porque a
+  cópia de lá é uma só: a primeira que chega leva os arquivos, e o que segue igual não viaja de novo (`files_there`). Isso só vale
+  quando B confirma a pasta (`joined` na oferta): com a pasta de lá já apagada, a segunda ida perdia o `.env`. Item que mudou aqui depois da
+  primeira ida mantém a pasta daqui, porque o que já está lá não é trocado.
+- **Prévia.** `ignored` com `keep`, `hint` (`secret`: pode ter senha; `rebuilt`: refaz-se lá) e `blocked` (não se lê aqui ou tem nome
+  que o pacote não aceita: aparece sem poder marcar), `fresh` (novos sem commit, a pasta nova como um item, maiores primeiro),
+  `deletes`, `files_room` e `folder`, que é a raiz do repositório mesmo com a sessão aberta numa subpasta. `fresh[].packed` é o que
+  o item pesa no pacote, já comprimido: descontar o tamanho em disco dizia que cabia e a mudança falhava depois. O conteúdo repetido em dois itens, ou que o repositório já tem, não conta. `over` acompanha a recusa que é só de tamanho e diz
+  quanto desmarcar; `conversation.over`, quanto tirar para a conversa ir inteira. O pacote da prévia é montado sem teto para
+  medir isso.
+- **O que começa marcado.** Os novos, que já iam, e o ignorado de até 100 MB sem `hint`. Senha só vai com a pessoa marcando.
+- **Arquivo novo desmarcado mantém a worktree daqui**, que sem isso seria apagada com ele dentro. Ela fica sem a branch (HEAD
+  solto), senão a sessão não conseguiria voltar. Outra sessão da pasta que vá depois o vê sem poder marcar
+  (`hint: "stays"`): a cópia de lá é sem ele, e com ele os estados não casam. B só junta na pasta que ainda está na mesma branch.
+- **A regra que ignora o arquivo pode ser só da máquina de origem** (`info/exclude`, gitignore global). O que chega e nada ignora no
+  destino entra no `info/exclude` de lá: sem isso o `.env` apareceria como arquivo novo e iria no próximo commit.
+- **Uma ida por vez para cada máquina.** Quem volta a trabalhar durante a medida devolve a vez às outras do grupo.
+- **O pacote mora numa pasta fechada (0700)** nas duas máquinas: ele leva `.env` e a conversa.
+- **B antigo** não diz `package.files` na resposta da oferta: `files_room` sai nulo e a tela pede para atualizá-lo.
 
 ## Empresa no Hangar Connect (05/12/2026)
 

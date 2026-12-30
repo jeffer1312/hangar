@@ -1,44 +1,83 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-native';
+import { useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Pressable, ScrollView, Switch, Text, View, useWindowDimensions, type LayoutChangeEvent } from 'react-native';
+import Animated, { FadeInDown, useAnimatedStyle, useReducedMotion } from 'react-native-reanimated';
+import { LinearGradient } from 'expo-linear-gradient';
+import { useIsFocused } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useShallow } from 'zustand/react/shallow';
 import {
-  fmtBytes, getMachineMovePreview, machineIdOf, machineLabel, machineMoveCandidate, machineMoveConversationText, machineMoveErrorText, machineMoveLeftText, machineMoveWarnings,
-  serverColor, startMachineMove, tagHex, type MachineMoveCandidateState, type MachineMovePreview,
+  MACHINE_MOVE_WAITING, fmtBytes, getMachineMovePreview, machineIdOf, machineLabel, machineMoveCandidate, machineMoveChips, machineMoveCompanions, machineMoveErrorText,
+  machineMoveExcess, machineMoveFolderStays, machineMoveGitText, machineMoveHeadline, machineMoveLeftText, machineMoveLighter, machineMoveLoad, machineMoveLost, machineMoveOverRoom,
+  machineMoveRefused, machineMoveStartsPicked, machineMoveStep, machineMoveUsable, machineMoveWarnings, machineMoveWeight, machineMoveWeightText, startMachineMove,
+  type AggSession, type MachineMoveCandidateState, type MachineMoveChip, type MachineMovePreview, type MachineMoveRider, type MachineMoveStep,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
-import { listedRows } from '../bench/listedSessions';
+import { Icon, type IconName } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
-import { toast } from '../../ui/Toast';
+import { WorkingMarkPaused } from '../../ui/WorkingMark';
+import { listedRows } from '../bench/listedSessions';
+import { useSettingsColors, withAlpha } from '../config/colors';
+import { OUT, Reveal, useAccentRamp, useClock, useTo, type Point } from '../mainMachine/Stage';
+import { MACHINE_ICON_NAME } from '../tags/tagVisuals';
 import { moveMachines } from './machines';
+import { CARD_ORB_Y, FileChip, Heading, RiderCard, StepRow, WeightBar } from './MovePieces';
+import { MOVE_STAGE_HEIGHT, MoveStage, type MoveFlight, type MoveOrb, type MovePlace } from './MoveStage';
 
 type Candidate = MachineMoveCandidateState & { id?: string };
+/** Uma sessão da folha; `slot` é o lugar dela no palco, a primeira é a que abriu a folha. */
+interface Member { name: string; provider: string; slot: number; working: boolean }
+/** A ida pedida: quem foi, para onde, e o id da mudança de cada uma. */
+interface Run { serverId: string; machine: string; members: Member[]; ids: Record<string, string>; files: number }
 
 const ROUTE_TEXT = { lan: m.machine_move_route_lan, saved: m.machine_move_route_saved, connect: m.machine_move_route_connect };
+/** Etiquetas à vista antes do "mais N". */
+const CHIPS = 8;
+const PAD = 16;
+const GAP = 8;
+const NONE: AggSession[] = [];
+const keyOf = (serverId: string, name: string) => `${serverId}\n${name}`;
 
-/** A janela "Continuar em outra máquina": as máquinas do dono, a prévia da escolhida e o pedido à máquina da sessão. */
-export function MachineMoveSheet({ serverId, name, onDone }: { serverId: string; name: string; onDone: () => void }) {
+/** A folha "Continuar em outra máquina": as máquinas, quem vai, o que vai fora do git e, depois do pedido, a ida de cada sessão. */
+export function MachineMoveSheet({ serverId, name, onDone, onOpen, onGoing }: {
+  serverId: string; name: string; onDone: () => void; onOpen: (serverId: string, name: string) => void; onGoing?: () => void;
+}) {
   const { theme } = useUnistyles();
+  const c = useSettingsColors();
   const insets = useSafeAreaInsets();
+  const window = useWindowDimensions();
+  const still = useReducedMotion();
+  const away = useContext(WorkingMarkPaused);
+  const live = useIsFocused() && !away;
   const all = useServers((s) => s.servers);
   const here = all.find((s) => s.id === serverId) ?? null;
   const targets = useMemo(() => moveMachines(all).filter((s) => s.id !== serverId), [all, serverId]);
   const tags = useSessions(useShallow((s) => targets.map((t) => s.tags?.[t.id] ?? null)));
+  const hereTag = useSessions((s) => s.tags?.[serverId] ?? null);
   const offline = useSessions(useShallow((s) => targets.map((t) => s.byServer.find((b) => b.server.id === t.id)?.error === 'offline')));
   const open = useSessions(useShallow((s) => targets.map((t) => listedRows(s.byServer.find((b) => b.server.id === t.id)?.sessions)?.length ?? 0)));
-  const sessionGone = useSessions((s) => !!s.byServer.find((b) => b.server.id === serverId)?.loaded
-    && !s.rows.some((r) => r.serverId === serverId && r.name === name));
+  const hereRows = useSessions((s) => s.byServer.find((b) => b.server.id === serverId)?.sessions) ?? NONE;
+  const sessionGone = useSessions((s) => !!s.byServer.find((b) => b.server.id === serverId)?.loaded && !s.rows.some((r) => r.serverId === serverId && r.name === name));
   const [candidates, setCandidates] = useState<Record<string, Candidate>>({});
   const [oldHere, setOldHere] = useState(false);
   const [picked, setPicked] = useState<string | null>(null);
+  const [joined, setJoined] = useState<Record<string, boolean>>({});
+  const [marks, setMarks] = useState<Record<string, boolean>>({});
+  const [more, setMore] = useState(false);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState('');
   const [retry, setRetry] = useState(0);
+  const [run, setRun] = useState<Run | null>(null);
+  const [steps, setSteps] = useState<Record<string, MachineMoveStep>>({});
+  const [flight, setFlight] = useState<MoveFlight | null>(null);
+  const [width, setWidth] = useState(window.width);
+  const [footHeight, setFootHeight] = useState(170 + insets.bottom);
+  const clock = useClock(!still && live);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const asked = useRef(new Set<string>());
 
   const targetKey = targets.map((t) => t.id).join('|');
   const offlineKey = offline.join('|');
@@ -46,7 +85,8 @@ export function MachineMoveSheet({ serverId, name, onDone }: { serverId: string;
     if (!here) return;
     let active = true;
     setOldHere(false);
-    const set = (id: string, c: Candidate) => { if (active) setCandidates((prev) => ({ ...prev, [id]: c })); };
+    asked.current.clear();
+    const set = (id: string, value: Candidate) => { if (active) setCandidates((prev) => ({ ...prev, [keyOf(id, name)]: value })); };
     targets.forEach((t, i) => {
       if (offline[i]) return;
       set(t.id, { state: 'loading' });
@@ -66,29 +106,108 @@ export function MachineMoveSheet({ serverId, name, onDone }: { serverId: string;
   }, [here?.id, name, targetKey, offlineKey, retry]);
 
   const rows = targets.map((t, i) => {
-    const c: Candidate = offline[i] ? { state: 'offline' } : candidates[t.id] ?? { state: 'loading' };
-    const status = machineMoveCandidate(c, open[i] ?? 0);
-    return { server: t, label: machineLabel(t, tags[i]), color: tagHex(tags[i]?.machine?.color) ?? serverColor(t.id), c, ...status };
+    const state: Candidate = offline[i] ? { state: 'offline' } : candidates[keyOf(t.id, name)] ?? { state: 'loading' };
+    const icon: IconName = tags[i]?.machine?.icon ? MACHINE_ICON_NAME[tags[i]!.machine!.icon] : 'Monitor';
+    return { server: t, label: machineLabel(t, tags[i]), icon, state, ...machineMoveCandidate(state, open[i] ?? 0) };
   });
   const chosen = rows.find((r) => r.server.id === picked && r.selectable) ?? rows.find((r) => r.selectable) ?? null;
-  const preview: MachineMovePreview | null = chosen?.c.state === 'ready' ? chosen.c.preview : null;
-  const settled = rows.length > 0 && rows.every((r) => r.c.state !== 'loading');
-  const allFailed = settled && rows.every((r) => r.c.state === 'failed' || r.c.state === 'offline');
+  const preview = chosen?.state.state === 'ready' ? chosen.state.preview : null;
+  // Servidor de antes não leva o grupo nem os arquivos fora do git.
+  const takesMore = !!preview?.ignored;
+
+  const own = hereRows.find((r) => r.name === name);
+  const members: Member[] = run ? run.members : [own, ...(own ? machineMoveCompanions(own, listedRows(hereRows) ?? NONE) : [])].map((r, slot) =>
+    ({ name: r?.name ?? name, provider: r?.provider ?? 'claude', slot, working: r?.state === 'working' }));
+  const slots = useRef(1);
+  if (!run) slots.current = members.length;
+  const companionKey = members.slice(1).map((r) => r.name).join('\n');
+  const chosenId = chosen?.server.id ?? null;
+  const machineId = chosen?.state.id ?? null;
+  // A prévia das outras do grupo, só na máquina escolhida.
+  useEffect(() => {
+    if (!here || !chosenId || !machineId || !takesMore || !companionKey) return;
+    for (const other of companionKey.split('\n')) {
+      const key = keyOf(chosenId, other);
+      if (asked.current.has(key)) continue;
+      asked.current.add(key);
+      const set = (value: Candidate) => { if (mounted.current) setCandidates((prev) => ({ ...prev, [key]: value })); };
+      set({ state: 'loading' });
+      getMachineMovePreview(here, other, machineId).then((ready) => set({ state: 'ready', preview: ready, id: machineId }), (e) => set({ state: 'failed', error: machineMoveErrorText(e) }));
+    }
+  }, [here?.id, chosenId, machineId, takesMore, companionKey, retry]);
+
+  const stateOf = (member: Member): Candidate | null => (member.slot === 0 ? chosen?.state ?? null : chosenId ? candidates[keyOf(chosenId, member.name)] ?? { state: 'loading' } : null);
+  const previewOf = (member: Member): MachineMovePreview | null => { const state = stateOf(member); return state?.state === 'ready' && machineMoveUsable(state.preview) ? state.preview : null; };
+  const canJoin = (member: Member) => member.slot > 0 && takesMore && !!previewOf(member);
+  const isOn = (member: Member) => member.slot === 0 || !!joined[member.name];
+  const riders: MachineMoveRider[] = members.filter((r) => isOn(r) && (r.slot === 0 || takesMore)).flatMap((r) => { const ready = previewOf(r); return ready ? [{ name: r.name, preview: ready }] : []; });
+  const chips = machineMoveChips(riders);
+  const marked = (chip: MachineMoveChip) => chip.sendable && (marks[chip.key] ?? machineMoveStartsPicked(chip));
+  const pickedKeys = new Set(chips.filter(marked).map((chip) => chip.key));
+  const lighter = machineMoveLighter(riders, chips, pickedKeys);
+  const pickedChips = chips.filter(marked);
+  const excess = machineMoveExcess(lighter);
+  const over = machineMoveOverRoom(lighter, pickedChips);
+  const waiting = takesMore && members.some((r) => r.slot > 0 && isOn(r) && stateOf(r)?.state === 'loading');
+  const settled = rows.length > 0 && rows.every((r) => r.state.state !== 'loading');
+  const allFailed = settled && rows.every((r) => r.state.state === 'failed' || r.state.state === 'offline');
+
+  // ---- A ida ----
+
+  const thereRows = useSessions((s) => (run ? s.byServer.find((b) => b.server.id === run.serverId)?.sessions : undefined)) ?? NONE;
+  useEffect(() => {
+    if (!run) return;
+    setSteps((prev) => Object.fromEntries(run.members.map((r) => [r.name, machineMoveStep(prev[r.name] ?? MACHINE_MOVE_WAITING, hereRows.find((row) => row.name === r.name),
+      thereRows.some((row) => row.name === r.name), run.ids[r.name] ?? '')])));
+  }, [run, hereRows, thereRows]);
+  const stepOf = (member: Member) => steps[member.name] ?? MACHINE_MOVE_WAITING;
+  const head = run ? machineMoveHeadline(run.members.map(stepOf), run.machine) : null;
+  const end = head?.end ?? null;
+  const good = end === 'all' || end === 'some';
+  useEffect(() => { if (end === 'all') haptic.success(); else if (end) haptic.error(); }, [end]);
 
   const go = async () => {
-    if (!here || !chosen?.c.id || sending) return;
+    if (!here || !chosen?.state.id || !riders.length || sending || waiting || over || excess) return;
     setSending(true);
     setSendError('');
     try {
-      await startMachineMove(here, name, chosen.c.id);
-      toast.ok(m.machine_move_started({ machine: chosen.label }));
-      onDone();
+      const started = await startMachineMove(here, name, chosen.state.id, takesMore ? machineMoveLoad(riders, chips, pickedKeys) : undefined);
+      if (!mounted.current) return;
+      const going = members.filter((r) => riders.some((rider) => rider.name === r.name));
+      const answers = new Map(started.others.map((other) => [other.session, other]));
+      setSteps(Object.fromEntries(going.filter((r) => r.slot > 0 && !answers.get(r.name)?.id).map((r) => [r.name, machineMoveRefused(answers.get(r.name)?.refusal ?? null)])));
+      setRun({ serverId: chosen.server.id, machine: chosen.label, members: going, files: pickedChips.length,
+        ids: { [name]: started.id, ...Object.fromEntries(started.others.map((other) => [other.session, other.id ?? ''])) } });
+      onGoing?.();
     } catch (e) {
       if (mounted.current) setSendError(machineMoveErrorText(e));
     } finally {
       if (mounted.current) setSending(false);
     }
   };
+
+  // ---- De onde cada esfera sai ----
+
+  const spots = useRef<Record<string, { x: number; y: number; width: number; height: number }>>({});
+  const place = (key: string) => (event: LayoutChangeEvent) => { spots.current[key] = event.nativeEvent.layout; };
+  const flown = useRef<Record<string, Point>>({});
+  const join = (list: readonly Member[], on: boolean) => {
+    haptic.selection();
+    for (const member of list) {
+      const grid = spots.current.cards, card = spots.current[`card:${member.name}`];
+      if (grid && card) flown.current[member.name] = { x: grid.x + card.x + card.width / 2, y: grid.y + card.y + CARD_ORB_Y };
+    }
+    setJoined((prev) => ({ ...prev, ...Object.fromEntries(list.map((r) => [r.name, on])) }));
+  };
+  const mark = (chip: MachineMoveChip) => {
+    haptic.selection();
+    setSendError('');
+    const grid = spots.current.chips, spot = spots.current[`chip:${chip.key}`];
+    if (!marked(chip) && grid && spot) setFlight((prev) => ({ key: (prev?.key ?? 0) + 1, from: { x: grid.x + spot.x + 18, y: grid.y + spot.y + 18 } }));
+    setMarks((prev) => ({ ...prev, [chip.key]: !marked(chip) }));
+  };
+
+  // ---- O que não dá para mostrar ----
 
   const notice = (text: string, action?: { label: string; onPress: () => void }) => (
     <View style={styles.notice}>
@@ -98,95 +217,191 @@ export function MachineMoveSheet({ serverId, name, onDone }: { serverId: string;
       </Pressable> : null}
     </View>
   );
-  if (!here || sessionGone) return notice(m.chat_sessao_encerrada());
+  if (!here || (sessionGone && !run)) return notice(m.chat_sessao_encerrada());
   if (!targets.length) return notice(m.machine_move_empty());
   if (oldHere) return notice(m.machine_move_old_here({ machine: here.label }));
-  if (allFailed) {
-    const error = (rows.find((r) => r.c.state === 'failed') ?? rows[0]!).text;
+  if (allFailed && !run) {
+    const error = (rows.find((r) => r.state.state === 'failed') ?? rows[0]!).text;
     return notice(m.machine_move_error({ error }), { label: m.machine_move_retry(), onPress: () => { setCandidates({}); setRetry((n) => n + 1); } });
   }
 
-  const line = (label: string, value: string) => (
-    <View key={label} style={styles.line} accessible accessibilityLabel={`${label}: ${value}`}>
-      <Text style={styles.lineLabel}>{label}</Text>
-      <Text style={styles.lineValue} numberOfLines={2}>{value}</Text>
-    </View>
-  );
-  const conversation = preview ? machineMoveConversationText(preview.conversation) : null;
-  const left = preview ? machineMoveLeftText(preview.ignored_left) : null;
+  const shown = (run ? rows.find((r) => r.server.id === run.serverId) : chosen) ?? rows[0]!;
+  const placeOf = (r: (typeof rows)[number]): MovePlace => ({ id: r.server.id, name: r.label, icon: r.icon, line: r.text.split(' · ')[0]!, label: r.text, usable: r.selectable || !!run });
+  const herePlace: MovePlace = { id: serverId, name: machineLabel(here, hereTag), icon: hereTag?.machine?.icon ? MACHINE_ICON_NAME[hereTag.machine.icon] : 'Laptop',
+    line: m.machine_move_here(), label: m.machine_move_here(), usable: true };
+  const orbs: MoveOrb[] = members.filter((r) => isOn(r) && (r.slot === 0 || !!run || canJoin(r))).map((r) => { const step = run ? stepOf(r) : MACHINE_MOVE_WAITING;
+    return { name: r.name, provider: r.provider, slot: r.slot, from: flown.current[r.name] ?? null, part: step.part, sending: step.kind === 'sending' }; });
+  const enter = (delay: number) => (still ? undefined : FadeInDown.duration(340).delay(delay).easing(OUT).withInitialValues({ transform: [{ translateY: 12 }] }));
 
-  return (
-    <ScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + theme.base.space[4] }]}>
-      <Text style={styles.section} accessibilityRole="header">{m.machine_move_machines()}</Text>
-      {rows.map((r) => {
-        const on = r === chosen;
-        return (
-          <Pressable key={r.server.id} disabled={!r.selectable} onPress={() => { haptic.selection(); setPicked(r.server.id); }}
-            accessibilityRole="radio" accessibilityState={{ checked: on, disabled: !r.selectable }} accessibilityLabel={`${r.label}, ${r.text}`}
-            style={[styles.card, on && { borderColor: theme.tokens.accent.base }, !r.selectable && styles.off]}>
-            <View style={[styles.radio, on && { borderColor: theme.tokens.accent.base, backgroundColor: theme.tokens.accent.base }]} />
-            <View style={styles.cardText}>
-              <View style={styles.nameRow}>
-                <View style={[styles.dot, { backgroundColor: r.color }]} />
-                <Text style={styles.name} numberOfLines={1}>{r.label}</Text>
+  const noteOf = (member: Member): string => {
+    const state = stateOf(member);
+    if (state?.state === 'failed' || (state?.state === 'ready' && !machineMoveUsable(state.preview))) return m.machine_move_rider_refused();
+    if (member.working) return m.machine_move_rider_working();
+    if (state?.state !== 'ready') return m.machine_move_status_checking();
+    const { conversation, bytes } = state.preview;
+    return conversation.mode === 'summary' ? m.machine_move_rider_summary() : fmtBytes((conversation.bytes ?? 0) + bytes);
+  };
+  const group = !run && takesMore && members.length > 1;
+  const free = members.filter(canJoin);
+  const whole = free.length > 0 && free.every(isOn);
+  const card = Math.floor((width - 2 * PAD - 2 * GAP) / 3);
+  const visible = chips.filter((chip) => chip.shown);
+  const folders = new Set(visible.map((chip) => chip.folder)).size;
+  const faceOf = (chip: MachineMoveChip): { icon: IconName; note: string } => {
+    const size = fmtBytes(chip.bytes), folder: IconName = chip.path.endsWith('/') ? 'Folder' : 'FileText';
+    if (chip.hint === 'stays') return { icon: folder, note: `${size} · ${m.machine_move_hint_stays()}` };
+    if (!chip.sendable) return { icon: folder, note: m.machine_move_hint_blocked() };
+    if (chip.fresh) return { icon: folder, note: `${size} · ${m.machine_move_hint_fresh()}` };
+    if (chip.hint === 'secret') return { icon: 'Key', note: m.machine_move_hint_secret() };
+    return { icon: folder, note: chip.hint === 'rebuilt' ? `${size} · ${m.machine_move_hint_rebuilt()}` : size };
+  };
+  const git = preview ? machineMoveGitText(preview) : '';
+  const lost = !preview ? [] : preview.ignored ? machineMoveLost(chips, pickedKeys) : preview.ignored_deleted;
+  const left = preview && !preview.ignored ? machineMoveLeftText(preview.ignored_left) : null;
+  const refusals = [...rows.filter((r) => !r.selectable && (r.state.state === 'failed' || r.state.state === 'ready')).map((r) => `${r.label}: ${r.text}`),
+    ...(group ? members.slice(1).flatMap((r) => { const state = stateOf(r); const status = state && state.state !== 'loading' ? machineMoveCandidate(state, 0) : null;
+      return status && !status.selectable ? [`${r.name}: ${status.text}`] : []; }) : [])];
+  const warnings = [...new Set(riders.flatMap((rider) => machineMoveWarnings(rider.preview)))];
+  const weight = machineMoveWeight(lighter, pickedChips);
+  const blocked = !riders.length || over || excess > 0 || waiting;
+  const button: { look: Look; label: string; onPress?: () => void } = run
+    ? good ? { look: 'plain', label: m.machine_move_open_there({ machine: run.machine }), onPress: () => onOpen(run.serverId, (run.members.find((r) => stepOf(r).kind === 'done') ?? run.members[0]!).name) }
+      : { look: 'quiet', label: end ? m.native_close() : m.machine_move_leave_taking(), onPress: onDone }
+    : sending ? { look: 'busy', label: m.native_machine_move_starting() }
+      : { look: blocked ? 'off' : 'accent', onPress: blocked ? undefined : () => void go(),
+        label: riders.length > 1 ? m.machine_move_take({ n: riders.length, machine: shown.label }) : m.machine_move_go_to({ machine: shown.label }) };
+
+  return <>
+    <ScrollView onLayout={(event) => setWidth(event.nativeEvent.layout.width)} contentContainerStyle={{ paddingBottom: footHeight + theme.base.space[2] }}>
+      <Glow color={theme.tokens.accent.base} on={!good} />
+      <Glow color={theme.tokens.status.success} on={good} />
+      <MoveStage here={herePlace} there={placeOf(shown)} others={rows.filter((r) => r !== shown).map(placeOf)} route={preview?.route ? ROUTE_TEXT[preview.route]() : null} orbs={orbs}
+        slots={slots.current} files={run ? run.files : pickedChips.length} flight={flight} going={!!run} done={good} width={width} clock={clock}
+        onPick={run || sending ? undefined : (id) => { haptic.selection(); setSendError(''); setPicked(id); }} />
+      {run && head ? <Animated.View key="going" entering={enter(180)} style={styles.body}>
+        <View style={styles.headline} accessible accessibilityLiveRegion="polite" accessibilityLabel={`${head.title}. ${head.sub}`}>
+          <Text style={[styles.title, { color: c.text }]}>{head.title}</Text>
+          <Text style={[styles.sub, { color: c.muted }]}>{head.sub}</Text>
+        </View>
+        <View style={styles.steps}>{run.members.map((r) => <StepRow key={r.name} provider={r.provider} name={r.name} step={stepOf(r)} machine={run.machine} />)}</View>
+      </Animated.View> : <>
+        {preview ? <Animated.View entering={enter(650)} style={styles.git}>
+          <Icon name="GitBranch" size={15} color={c.faint} />
+          <Text numberOfLines={1} style={[styles.branch, { color: c.text }]}>{preview.branch ?? m.machine_move_detached()}</Text>
+          {git ? <Text numberOfLines={1} style={[styles.small, { color: c.muted }]}>· {git}</Text> : null}
+        </Animated.View> : null}
+        {group ? <>
+          <Animated.View entering={enter(750)} style={styles.section}>
+            <Heading text={m.machine_move_who()}>
+              <View style={styles.whole}>
+                <Text style={[styles.wholeText, { color: c.text }]}>{m.machine_move_whole_group()}</Text>
+                <Switch value={whole} disabled={!free.length || sending} accessibilityLabel={m.machine_move_whole_group()} trackColor={{ true: c.accent }} onValueChange={(on) => join(free, on)} />
               </View>
-              <Text style={styles.status} numberOfLines={2}>{r.text}</Text>
-            </View>
-            {r.c.state === 'loading' ? <ActivityIndicator color={theme.tokens.text.muted} /> : null}
-          </Pressable>
-        );
-      })}
-      {preview ? <>
-        <Text style={[styles.section, styles.sectionGap]} accessibilityRole="header">{m.machine_move_goes()}</Text>
-        {line(m.machine_move_branch(), preview.branch ?? m.machine_move_detached())}
-        {line(m.machine_move_commits(), String(preview.local_commits))}
-        {line(m.machine_move_changed(), `${preview.changed + preview.untracked} · ${fmtBytes(preview.bytes)}`)}
-        {conversation ? line(m.machine_move_conversation(), conversation) : null}
-        {preview.cwd_there ? line(m.machine_move_folder_there(), preview.cwd_there) : null}
-        {preview.route ? line(m.machine_move_route(), ROUTE_TEXT[preview.route]()) : null}
-        {preview.ignored_deleted.length ? <Text style={styles.danger}>{m.machine_move_deleted({ files: preview.ignored_deleted.join(', ') })}</Text> : null}
-        {left ? <Text style={styles.help}>{left}</Text> : null}
-        {machineMoveWarnings(preview).map((w) => <Text key={w} style={styles.help}>{w}</Text>)}
-      </> : null}
-      {sendError ? <Text style={styles.danger} accessibilityRole="alert">{sendError}</Text> : null}
-      <Pressable onPress={() => void go()} disabled={!preview || sending} accessibilityRole="button"
-        accessibilityState={{ disabled: !preview || sending, busy: sending }}
-        style={({ pressed }) => [styles.primary, (!preview || sending) && styles.off, pressed && styles.pressed]}>
-        {sending ? <ActivityIndicator color={theme.tokens.bg.base} /> : <Text style={styles.primaryText}>{m.machine_move_go()}</Text>}
-      </Pressable>
+            </Heading>
+          </Animated.View>
+          <Animated.View entering={enter(820)} onLayout={place('cards')} style={styles.cards}>
+            {members.map((r) => <RiderCard key={r.name} provider={r.provider} name={r.name} note={noteOf(r)} on={isOn(r) && (r.slot === 0 || canJoin(r))} width={card} onLayout={place(`card:${r.name}`)}
+              onPress={canJoin(r) && !sending ? () => join([r], !isOn(r)) : undefined} />)}
+          </Animated.View>
+        </> : null}
+        {visible.length ? <>
+          <Animated.View entering={enter(1000)} style={styles.section}>
+            <Heading text={m.machine_move_outside()}><Text style={[styles.small, { color: c.muted }]}>{m.machine_move_outside_touch()}</Text></Heading>
+          </Animated.View>
+          <Animated.View entering={enter(1040)} onLayout={place('chips')} style={styles.chips}>
+            {(more ? visible : visible.slice(0, CHIPS)).map((chip) => { const path = chip.path.replace(/\/$/, '');
+              return <FileChip key={chip.key} {...faceOf(chip)} name={folders > 1 ? `${chip.session} · ${path}` : path} on={marked(chip)} onLayout={place(`chip:${chip.key}`)}
+                onPress={sending || !chip.sendable ? undefined : () => mark(chip)} />; })}
+            {visible.length > CHIPS ? <Pressable accessibilityRole="button" onPress={() => setMore(!more)} hitSlop={4} style={styles.more}>
+              <Text style={[styles.small, { color: c.accentText }]}>{more ? m.machine_move_outside_less() : m.machine_move_outside_more({ n: visible.length - CHIPS })}</Text>
+            </Pressable> : null}
+          </Animated.View>
+        </> : null}
+        <View style={styles.notes}>
+          {excess ? <Text style={styles.warn} accessibilityRole="alert">{m.machine_move_excess({ size: fmtBytes(excess), machine: shown.label })}</Text>
+            : over ? <Text style={styles.warn} accessibilityRole="alert">{m.machine_move_outside_room({ machine: shown.label })}</Text> : null}
+          {lost.length ? <Text style={styles.danger}>{m.machine_move_deleted({ files: lost.join(', ') })}</Text> : null}
+          {machineMoveFolderStays(chips, pickedKeys) ? <Text style={styles.help}>{m.machine_move_folder_stays()}</Text> : null}
+          {left ? <Text style={styles.help}>{left}</Text> : null}
+          {preview?.ignored?.length && preview.files_room === null ? <Text style={styles.help}>{m.machine_move_outside_old({ machine: shown.label })}</Text> : null}
+          {preview?.clone ? <Text style={styles.help}>{m.native_machine_move_clone_note()}</Text> : null}
+          {warnings.map((text) => <Text key={text} style={styles.help}>{text}</Text>)}
+          {refusals.map((text) => <Text key={text} style={styles.warn}>{text}</Text>)}
+        </View>
+      </>}
     </ScrollView>
-  );
+    <View onLayout={(event) => setFootHeight(event.nativeEvent.layout.height)} style={[styles.foot, { paddingBottom: insets.bottom + theme.base.space[4], backgroundColor: theme.tokens.bg.base }]}>
+      {!run && riders.length ? <View style={styles.weight}>
+        <WeightBar {...weight} />
+        <View style={styles.weightLine}>
+          <Text style={[styles.small, styles.weightText, { color: c.muted }]}>{machineMoveWeightText(lighter)}</Text>
+          <Text style={[styles.total, { color: c.text }]}>{fmtBytes(weight.total)}</Text>
+        </View>
+      </View> : null}
+      {sendError ? <Text style={styles.danger} accessibilityRole="alert">{sendError}</Text> : null}
+      <FootButton {...button} />
+    </View>
+  </>;
+}
+
+type Look = 'off' | 'accent' | 'busy' | 'quiet' | 'plain';
+
+/** O botão do pé: o mesmo do começo ao fim, com a cor e o texto trocando por cima. */
+function FootButton({ look, label, onPress }: { look: Look; label: string; onPress?: () => void }) {
+  const { theme } = useUnistyles();
+  const c = useSettingsColors();
+  const ramp = useAccentRamp();
+  const still = useReducedMotion();
+  const color = look === 'accent' ? theme.ink.onAccent : look === 'busy' ? c.accentText : look === 'plain' ? theme.tokens.text.inverse : look === 'off' ? c.faint : c.muted;
+  return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled: !onPress, busy: look === 'busy' }} disabled={!onPress} onPress={onPress}
+    style={({ pressed }) => [styles.button, { backgroundColor: theme.tokens.fillSubtle, transform: [{ scale: pressed ? 0.97 : 1 }] }]}>
+    <Reveal on={look === 'accent'} from={1} style={StyleSheet.absoluteFill}><LinearGradient colors={ramp} style={styles.flex} /></Reveal>
+    <Reveal on={look === 'busy'} from={1} style={[StyleSheet.absoluteFill, { backgroundColor: c.accentDim }]} />
+    <Reveal on={look === 'plain'} from={1} style={[StyleSheet.absoluteFill, { backgroundColor: theme.tokens.text.primary }]} />
+    <Animated.View key={label} entering={still ? undefined : FadeInDown.duration(220).easing(OUT).withInitialValues({ transform: [{ translateY: 5 }] })} style={styles.buttonFace}>
+      {look === 'busy' ? <ActivityIndicator color={color} /> : null}
+      <Text numberOfLines={1} style={[look === 'quiet' ? styles.quiet : styles.buttonText, { color }]}>{label}</Text>
+    </Animated.View>
+  </Pressable>;
+}
+
+/** O clarão no alto: a cor do destaque, e verde quando chegou. */
+function Glow({ color, on }: { color: string; on: boolean }) {
+  const light = useTo(on ? 1 : 0, 400);
+  const anim = useAnimatedStyle(() => ({ opacity: light.value }));
+  return <Animated.View pointerEvents="none" style={[styles.glow, anim]}><LinearGradient colors={[withAlpha(color, 0.18), withAlpha(color, 0)]} style={styles.flex} /></Animated.View>;
 }
 
 const styles = StyleSheet.create((theme) => ({
-  content: { paddingHorizontal: theme.base.space[4], paddingTop: theme.base.space[1], gap: theme.base.space[2] },
-  section: { fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary, marginBottom: theme.base.space[1] },
-  sectionGap: { marginTop: theme.base.space[3] },
-  card: {
-    flexDirection: 'row', alignItems: 'flex-start', gap: theme.base.space[3], minHeight: 56, padding: theme.base.space[3],
-    borderWidth: 1, borderColor: theme.tokens.border.default, borderRadius: theme.base.radius.lg,
-  },
-  radio: { width: 18, height: 18, marginTop: theme.base.space[0.5], borderRadius: theme.base.radius.full, borderWidth: 2, borderColor: theme.tokens.text.muted },
-  cardText: { flex: 1, minWidth: 0, gap: theme.base.space[0.5] },
-  nameRow: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2] },
-  dot: { width: 10, height: 10, borderRadius: theme.base.radius.full },
-  name: { flexShrink: 1, fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
-  status: { fontSize: theme.base.text.sm, color: theme.tokens.text.muted },
-  off: { opacity: 0.45 },
-  line: {
-    flexDirection: 'row', justifyContent: 'space-between', gap: theme.base.space[3], paddingVertical: theme.base.space[2],
-    borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.tokens.border.default,
-  },
-  lineLabel: { fontSize: theme.base.text.base, color: theme.tokens.text.primary },
-  lineValue: { flexShrink: 1, textAlign: 'right', fontSize: theme.base.text.base, color: theme.tokens.text.muted },
-  danger: { fontSize: theme.base.text.sm, color: theme.tokens.status.error, marginTop: theme.base.space[1] },
-  help: { fontSize: theme.base.text.sm, color: theme.tokens.text.muted },
-  primary: {
-    minHeight: 48, marginTop: theme.base.space[3], borderRadius: theme.base.radius.lg, alignItems: 'center', justifyContent: 'center',
-    backgroundColor: theme.tokens.text.primary,
-  },
-  primaryText: { fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold, color: theme.tokens.bg.base },
-  pressed: { opacity: 0.8 },
+  flex: { flex: 1 },
+  glow: { position: 'absolute', left: 0, right: 0, top: 0, height: MOVE_STAGE_HEIGHT + 100 },
+  body: { paddingHorizontal: PAD },
+  section: { paddingHorizontal: PAD },
+  git: { height: 20, paddingHorizontal: PAD, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: theme.base.space[1.5] },
+  branch: { flexShrink: 1, fontSize: theme.base.text.xs, fontWeight: theme.base.weight.medium },
+  small: { flexShrink: 1, fontSize: theme.base.text.xs },
+  whole: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2] },
+  wholeText: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium },
+  cards: { marginHorizontal: PAD, flexDirection: 'row', flexWrap: 'wrap', gap: GAP },
+  chips: { marginHorizontal: PAD, flexDirection: 'row', flexWrap: 'wrap', gap: GAP },
+  more: { minHeight: 36, paddingHorizontal: theme.base.space[3], justifyContent: 'center' },
+  notes: { paddingHorizontal: PAD, paddingTop: theme.base.space[3], gap: theme.base.space[1] },
+  warn: { fontSize: theme.base.text.xs, lineHeight: 18, color: theme.tokens.status.warning },
+  danger: { fontSize: theme.base.text.xs, lineHeight: 18, color: theme.tokens.status.error },
+  help: { fontSize: theme.base.text.xs, lineHeight: 18, color: theme.tokens.text.muted },
+  headline: { alignItems: 'center', gap: theme.base.space[1.5], paddingBottom: theme.base.space[4] },
+  title: { textAlign: 'center', fontSize: theme.base.text.xl, lineHeight: 27, fontWeight: theme.base.weight.semibold },
+  sub: { textAlign: 'center', fontSize: theme.base.text.xs },
+  steps: { gap: GAP },
+  foot: { position: 'absolute', left: 0, right: 0, bottom: 0, paddingHorizontal: PAD, paddingTop: theme.base.space[3], gap: theme.base.space[3] },
+  weight: { gap: theme.base.space[2] },
+  weightLine: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: theme.base.space[3] },
+  weightText: { flex: 1 },
+  total: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold, fontVariant: ['tabular-nums'] },
+  button: { height: 52, borderRadius: theme.base.radius.lg, borderCurve: 'continuous', overflow: 'hidden' },
+  buttonFace: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: theme.base.space[2], paddingHorizontal: theme.base.space[3] },
+  buttonText: { flexShrink: 1, fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold },
+  quiet: { flexShrink: 1, fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium },
   notice: { padding: theme.base.space[4], gap: theme.base.space[3] },
   noticeText: { fontSize: theme.base.text.base, color: theme.tokens.text.secondary },
   secondary: {
