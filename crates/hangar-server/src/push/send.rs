@@ -122,6 +122,8 @@ pub fn msg(locale: &str, key: &str) -> &'static str {
         "bancada_sem_comparacao" => if en { "No comparison: no case has a score from two competitors" } else { "Sem comparação: falta nota de dois competidores no mesmo caso" },
         "noite" => if en { "Night mode" } else { "Modo noite" },
         "noite_acabou" => if en { "Good morning. See what got done and what is waiting for you." } else { "Bom dia. Veja o que terminou e o que espera por você." },
+        "move_failed" => if en { "It did not move to the other machine. It is still where it was." } else { "Não mudou de máquina. Continua onde estava." },
+        "move_failed_stopped" => if en { "It did not move to the other machine and did not reopen by itself." } else { "Não mudou de máquina e não reabriu sozinha." },
         "tarefa_aviso" => if en { "Scheduled task needs your attention" } else { "Tarefa agendada precisa da sua atenção" },
         _ => "",
     }
@@ -208,6 +210,8 @@ pub enum Notice {
     Assistant(String),
     /// Aviso de uma tarefa agendada oculta que pediu atenção do dono.
     Scheduled(Option<String>),
+    /// A mudança de máquina falhou; `here`: a sessão voltou a abrir na máquina de origem.
+    MoveFailed { here: bool },
 }
 
 impl Notice {
@@ -236,6 +240,7 @@ impl Notice {
             Self::Assistant(text) => clip(&plain(text)),
             Self::Scheduled(Some(reason)) => clip(reason),
             Self::Scheduled(None) => msg(locale, "tarefa_aviso").to_owned(),
+            Self::MoveFailed { here } => msg(locale, if *here { "move_failed" } else { "move_failed_stopped" }).to_owned(),
         }
     }
 }

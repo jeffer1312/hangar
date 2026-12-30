@@ -776,6 +776,13 @@ impl RuntimeRegistry {
     pub fn fail_handoff(&self,name:&str,generation:u64,code:&str) {
         if self.handoff_mark(name,generation,HandoffState::Failed,Some(code)) { self.drain_later(name,"fila solta depois da troca falha não drenou agora"); }
     }
+    /// A pessoa escreveu na sessão: a falha da mudança de máquina já foi vista. `true` = havia uma na linha.
+    pub fn forget_failed_move(&self,name:&str) -> bool {
+        let mut all=self.handoffs.lock().unwrap_or_else(|e|e.into_inner());
+        let seen=all.get(name).is_some_and(|p|p.view.machine.is_some() && p.view.state==HandoffState::Failed);
+        if seen { all.remove(name); }
+        seen
+    }
     /// As trocas que a lista mostra, por nome; quase sempre vazio.
     pub fn handoff_views(&self) -> BTreeMap<String,hangar_api::session::Handoff> {
         self.handoffs.lock().unwrap_or_else(|e|e.into_inner()).iter().map(|(name,p)|(name.clone(),p.view.clone())).collect()
@@ -4084,6 +4091,19 @@ mod tests {
         assert_eq!((shown.state, shown.code.as_deref()), (HandoffState::Failed, Some("session_transfer_login_required")));
         assert!(!registry.queue_held("s"), "a falha devolve a fila ao Claude");
         assert!(!registry.handoff_mark("s", generation + 1, HandoffState::Running, None), "outra geração não mexe na linha");
+    }
+
+    #[test]
+    fn only_the_failure_of_a_machine_move_leaves_the_row_when_the_person_writes() {
+        let registry = RuntimeRegistry::new("instance".into());
+        let moving = || hangar_api::session::Handoff { machine: Some("casa".into()), ..handoff_view() };
+        let generation = registry.hold_handoff("s", moving()).unwrap();
+        assert!(!registry.forget_failed_move("s") && registry.handoff_live("s", generation), "a mudança em curso fica");
+        registry.fail_handoff("s", generation, "machine_move_peer_unreachable");
+        assert!(registry.forget_failed_move("s") && registry.handoff_view("s").is_none());
+        let generation = registry.hold_handoff("s", handoff_view()).unwrap();
+        registry.fail_handoff("s", generation, "session_transfer_login_required");
+        assert!(!registry.forget_failed_move("s"), "a troca de agente tem o prazo dela");
     }
 
     #[tokio::test]

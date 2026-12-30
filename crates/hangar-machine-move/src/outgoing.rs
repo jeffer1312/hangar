@@ -10,6 +10,7 @@ use hangar_session_open_policy::{AgentProvider, OpenError, SessionSpec, Surface}
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::intake::Intake;
 use crate::record::{Failure, OutgoingPhase, OutgoingRecord, RecordError, Recovery, Store};
 use crate::{KEEP_SECS, now, record_error};
 
@@ -44,6 +45,9 @@ pub struct Package {
     pub queue: Vec<String>,
     /// `native` ou `summary`.
     pub mode: String,
+    /// Compactado, vai em pedaços deste tamanho; `None` = o `tar` cru num pedido só.
+    #[serde(default)]
+    pub part_bytes: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -68,6 +72,9 @@ pub struct Outgoing {
     /// O corpo da oferta a B: repetido antes de parar, renova a reserva do nome lá.
     #[serde(default)]
     pub offer: Option<Value>,
+    /// O que B aceita receber, da última resposta à oferta; `None` = versão que só recebe o `tar` cru.
+    #[serde(default)]
+    pub intake: Option<Intake>,
     /// O texto que chegou à fila depois do pacote, gravado antes do fechamento para sobreviver à subida.
     #[serde(default)]
     pub late: Option<Vec<String>>,
@@ -83,13 +90,21 @@ pub struct Outgoing {
     /// A origem já fechou no `closing_source`: o repasse e o `commit` repetidos não a fecham de novo.
     #[serde(default)]
     pub source_closed: bool,
+    /// B não respondeu ao desfazer: sem ele, o nome e o pacote ficam presos lá até a reserva vencer.
+    #[serde(default)]
+    pub abort_pending: bool,
 }
 
 impl Outgoing {
+    /// A própria pessoa trouxe a sessão de volta: não é falha.
+    pub fn brought_back(&self) -> bool {
+        self.record.error.as_ref().is_some_and(|e| matches!(e.code.as_str(), "machine_move_back" | "machine_move_back_forced"))
+    }
+
     pub fn new(id: &str, session: &str, target: &str, origin: Origin, cwd_there: &str, now: f64) -> Self {
         Self { record: OutgoingRecord::new(id, session, target, now), origin, cwd_there: cwd_there.into(), parked: None,
-            package: None, target: None, detail: None, uncertain: false, left: Vec::new(), offer: None, late: None, forwarded: 0,
-            queue_closed: false, name_reused: false, source_closed: false }
+            package: None, target: None, detail: None, uncertain: false, left: Vec::new(), offer: None, intake: None, late: None, forwarded: 0,
+            queue_closed: false, name_reused: false, source_closed: false, abort_pending: false }
     }
 }
 
@@ -103,7 +118,7 @@ pub enum Remote {
 /// A outra máquina; `machine` é o id dela no `peers.json`.
 pub trait Target: Send + Sync {
     fn call<'a>(&'a self, machine: &'a str, method: &'a str, path: String, body: Option<Value>) -> BoxFuture<'a, Result<Value, Remote>>;
-    fn upload<'a>(&'a self, machine: &'a str, id: &'a str, tar: &'a Path, sha256: &'a str) -> BoxFuture<'a, Result<(), Remote>>;
+    fn upload<'a>(&'a self, machine: &'a str, id: &'a str, package: &'a Package) -> BoxFuture<'a, Result<(), Remote>>;
 }
 
 /// Até onde a parada chegou quando falhou.
@@ -241,6 +256,7 @@ async fn renew(dst: &dyn Target, rec: &mut Outgoing) -> Result<(), Remote> {
     if !matches!(view["phase"].as_str(), None | Some("offered" | "received")) {
         return Err(Remote::Refused { status: 409, code: Some("machine_move_offer_lost".into()), detail: "a outra máquina já não guarda a oferta".into() });
     }
+    rec.intake = Intake::of(&view);
     if let Some(cwd) = view["cwd"].as_str() {
         // omp e Kimi só levam a conversa inteira para a mesma pasta: a de lá que mudou recusa antes de parar.
         let native = |there: &str| crate::mode::mode(rec.origin.provider, Path::new(&rec.origin.cwd), Path::new(there)) == crate::mode::ConversationMode::Native;
@@ -254,12 +270,26 @@ async fn renew(dst: &dyn Target, rec: &mut Outgoing) -> Result<(), Remote> {
 }
 
 /// Antes de `opening` B não abre nada sem o `open` de A: a reserva do nome lá vence sozinha se o `abort` não chegar.
-pub async fn abort_quietly(dst: &dyn Target, rec: &Outgoing) {
-    let id = rec.record.id.as_str();
-    if let Err(error) = abort(dst, &rec.record.target, id).await {
-        tracing::warn!(id, code = %remote_code(&error), "a outra máquina não confirmou o desfazer da oferta; a reserva vence em 1 h");
+/// B mudo fica marcado, e `drive` repete.
+pub async fn abort_quietly(dst: &dyn Target, rec: &mut Outgoing) {
+    let result = abort(dst, &rec.record.target, &rec.record.id).await;
+    rec.abort_pending = matches!(result, Err(Remote::Unreachable(_)));
+    if let Err(error) = result {
+        tracing::warn!(id = %rec.record.id, code = %remote_code(&error), "a outra máquina não confirmou o desfazer da oferta; a reserva vence em 1 h");
     }
 }
+
+/// O desfazer que B não ouviu, de novo; `false`: já não há o que repetir.
+async fn abort_again(home: &Path, id: &str, dst: &dyn Target) -> bool {
+    let waiting = |rec: &Outgoing| rec.abort_pending && now() - rec.record.phase_at < RESERVED_SECS;
+    let Some(mut rec) = load(home, id).ok().flatten().filter(waiting) else { return false };
+    abort_quietly(dst, &mut rec).await;
+    persist(home, &rec);
+    rec.abort_pending
+}
+
+/// Depois disto a reserva em B já venceu.
+const RESERVED_SECS: f64 = 3600.0;
 
 fn finish(home: &Path, rec: &Outgoing, src: &dyn Source) {
     if rec.record.phase.is_final() {
@@ -418,6 +448,15 @@ pub async fn drive(home: &Path, id: &str, src: &dyn Source, dst: &dyn Target, ti
         wait = (wait * 2).min(timing.retry_cap);
         drive_once(home, id, src, dst, timing).await;
     }
+    wait = timing.retry;
+    loop {
+        // Solto entre as tentativas: a sessão já voltou para cá, e outra mudança dela pode começar.
+        let again = load(home, id).ok().flatten().is_some_and(|rec| rec.abort_pending) && timing.retry_for.is_none_or(|limit| started.elapsed() < limit);
+        if !again { return; }
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(timing.retry_cap);
+        if !abort_again(home, id, dst).await { return; }
+    }
 }
 
 /// Falta B responder: a abertura incerta ou o fim que não chegou lá.
@@ -443,14 +482,14 @@ pub async fn drive_once(home: &Path, id: &str, src: &dyn Source, dst: &dyn Targe
         if !matches!(waited, Ok(true)) {
             let (next, code) = match waited { Ok(_) => (RolledBack, "machine_move_cancelled".to_owned()), Err(code) => (Failed, code) };
             fail(&mut rec, "waiting_idle", &code, "a mudança não saiu da espera do turno");
+            abort_quietly(dst, &mut rec).await;
             step(home, &mut rec, next);
-            abort_quietly(dst, &rec).await;
             return finish(home, &rec, src);
         }
         if let Err(error) = renew(dst, &mut rec).await {
             fail(&mut rec, "waiting_idle", &remote_code(&error), remote_text(&error));
+            abort_quietly(dst, &mut rec).await;
             step(home, &mut rec, Failed);
-            abort_quietly(dst, &rec).await;
             return finish(home, &rec, src);
         }
         if !step(home, &mut rec, Parked) { return src.show(&rec); }
@@ -461,7 +500,7 @@ pub async fn drive_once(home: &Path, id: &str, src: &dyn Source, dst: &dyn Targe
             Ok(parked) => { rec.parked = Some(parked); persist(home, &rec); }
             Err(failed) => {
                 fail(&mut rec, "parked", &failed.code, failed.msg);
-                abort_quietly(dst, &rec).await;
+                abort_quietly(dst, &mut rec).await;
                 if failed.stopped == Stopped::Yes { return restore(home, &mut rec, src).await; }
                 if failed.stopped == Stopped::Unsure && let Some(error) = rec.record.error.as_mut() {
                     error.not_undone.push("o agente pode seguir rodando aqui: nada foi reaberto por cima dele".into());
@@ -477,7 +516,7 @@ pub async fn drive_once(home: &Path, id: &str, src: &dyn Source, dst: &dyn Targe
             Ok(package) => { rec.package = Some(package); if !step(home, &mut rec, Packed) { return src.show(&rec); } }
             Err(error) => {
                 fail(&mut rec, "packed", &error.code, error.msg);
-                abort_quietly(dst, &rec).await;
+                abort_quietly(dst, &mut rec).await;
                 return restore(home, &mut rec, src).await;
             }
         }
@@ -487,9 +526,9 @@ pub async fn drive_once(home: &Path, id: &str, src: &dyn Source, dst: &dyn Targe
         if !step(home, &mut rec, Sent) { return src.show(&rec); }
         src.show(&rec);
         let Some(package) = rec.package.clone() else { return };
-        if let Err(error) = dst.upload(&rec.record.target, id, &package.tar, &package.sha256).await {
+        if let Err(error) = dst.upload(&rec.record.target, id, &package).await {
             fail(&mut rec, "sent", &remote_code(&error), remote_text(&error));
-            abort_quietly(dst, &rec).await;
+            abort_quietly(dst, &mut rec).await;
             return restore(home, &mut rec, src).await;
         }
         if !step(home, &mut rec, Opening) { return src.show(&rec); }
@@ -667,7 +706,7 @@ pub async fn reserve(home: &Path, rec: &mut Outgoing, dst: &dyn Target) -> Resul
     save(home, rec).map_err(record_error)?;
     let offer = rec.offer.clone().unwrap_or(Value::Null);
     match dst.call(&rec.record.target, "POST", "/api/machine-moves/incoming".into(), Some(offer)).await {
-        Ok(answer) => Ok(answer),
+        Ok(answer) => { rec.intake = Intake::of(&answer); Ok(answer) }
         Err(error) => {
             fail(rec, "checking", &remote_code(&error), remote_text(&error));
             step(home, rec, OutgoingPhase::Failed);

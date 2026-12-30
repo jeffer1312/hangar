@@ -215,7 +215,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   conduz A e B. Fase gravada antes de cada chamada à outra máquina, rotas de B repetíveis pelo id, a trava
   (`machine_move/guard.rs`) barra todo caminho que revive a sessão em A até B confirmar, B mudo nunca vale
   como desfeito. B importa só em worktree nova e desfaz só o que criou. Grupo vai junto pelo `Move` da dona.
-  [Decisão](#continuar-a-sessão-em-outra-máquina-06122026).
+  Conversa grande vai compactada e em partes; o que não cabe lá vai por resumo, e a prévia diz isso antes, pela
+  mesma conta do pacote. A falha fica na linha até a pessoa escrever na sessão e avisa no celular.
+  [Decisão](#continuar-a-sessão-em-outra-máquina-06122026) ·
+  [Conversa grande](#conversa-grande-na-mudança-de-máquina-30122026).
 - **Balanceamento: a máquina da sessão nova é escolhida pelo servidor, só com `machine: "auto"`.**
   Passo antes do `decide()` no `POST /api/sessions` (`placement/`), com o `choose` puro no crate
   `hangar-placement`; nunca no `resolve_open()`. A tela pede `/api/placement/suggest` (sem efeito) e
@@ -3489,7 +3492,8 @@ Spec: `docs/specs/2026-12-06-continuar-em-outra-maquina-design.md`.
   pasta e stash). B importa sempre numa worktree nova, confere HEAD, índice e pasta, e desfaz só o que
   criou, gravando cada efeito antes de fazê-lo (`on_effect`). O `origin` do manifesto sai sem credencial.
   Recusados na v1: merge/rebase em andamento, submódulo, LFS, sparse, repositório sem `origin` buscado,
-  pacote acima de 100 MiB. Crate `hangar-machine-move`.
+  pacote acima de 100 MiB (teto trocado em
+  [30/12](#conversa-grande-na-mudança-de-máquina-30122026)). Crate `hangar-machine-move`.
 - **Duas fases.** Registro durável dos dois lados (`~/.hangar/machine-moves/`), fase gravada antes de
   cada chamada à outra máquina, rotas de B repetíveis pelo id. Com registro entre `parked` e
   `closing_source`, nada revive a sessão em A (`machine_move/guard.rs`); a recuperação roda antes do
@@ -3500,6 +3504,34 @@ Spec: `docs/specs/2026-12-06-continuar-em-outra-maquina-design.md`.
   ida e volta (A→B→A) resolvida pelo `since` e pelo 409 `group_move_pending`.
 - **Fora da v1.** `.env`, dependências, banco local e servidores rodando; LFS; várias sessões de uma vez;
   sessão de convidado.
+
+## Conversa grande na mudança de máquina (30/12/2026)
+
+Uma sessão com 287 MB de conversa e 256 MB na pasta dela não mudava de máquina: o pacote passava do teto de
+100 MiB e a mudança era desfeita depois de parar a sessão. A prévia tinha dito `ok` com 434 bytes, porque só
+media o git, e a falha sumiu da tela em 30 segundos.
+
+- **Medição (zstd nível 3, uma thread, quatro conversas do Claude com os subagentes).** 550 MB viram 70 MB em
+  0,9 s; 401 viram 93; 394 viram 73; 318 viram 45. A conversa ocupa de 14% a 23% do tamanho original.
+- **Envio.** `tar` em zstd com checksum, em partes de 16 MiB: `PUT …/incoming/{id}/package/{part}?sha256=` e, no
+  fim, `POST …/incoming/{id}/package`. Cada parte é conferida, repetível e renova a reserva de B; a rede que cai
+  repete só a parte. Teto de 4 GiB antes de compactar.
+- **Quem diz o que recebe é B**, no campo `package` da resposta da oferta (`part_bytes`, `max_bytes`,
+  `free_bytes`). Campo novo no pedido de A não serve: o `OfferBody` recusa campo desconhecido, e B antigo
+  devolveria 422. Sem o campo, A manda o `tar` cru de até 100 MiB.
+- **Inteira ou resumo** sai do tamanho antes de compactar (`intake::fitted`), a mesma conta na prévia e no
+  pacote, para uma não prometer o que o outro não faz. Resumo quando passa do teto (`too_big`), quando B é
+  antigo (`peer_outdated`) ou quando não cabe no disco de lá (`no_space`): 1,5 vez a conversa mais 4 vezes o git, que já
+  vem comprimido e lá vira pacote, objetos e pasta. O git que sozinho não cabe recusa na prévia. Branch,
+  commits e mudanças vão do mesmo jeito. No resumo a conversa inteira fica no Arquivo de A, porque só existe lá.
+- **Falha.** Fica na linha até a pessoa escrever na sessão, com teto de 24 h, vai ao diário
+  (`rust.machine_move_failed`) e ao celular. O "Voltar aqui", que a própria pessoa pediu, segue com 30 s. A linha
+  com falha sai também quando outra sessão ocupa o nome, e não segura o continuar sozinho nem um pedido novo de mudança.
+- **Desfazer que B não ouviu.** A repete o `abort` por até 1 h: sem ele, o nome ficava reservado em B e a nova
+  tentativa era recusada.
+- **`erro_nome_em_uso` ao reabrir era falso.** A parada do Claude sem terminal deixa o arquivo da sessão de
+  propósito, e a volta passava pela abertura de sessão nova, que recusava o nome por causa desse arquivo. Agora
+  ela volta pelo próprio arquivo (`open_claude_headless`). Os outros agentes tiram o arquivo na parada.
 
 ## Empresa no Hangar Connect (05/12/2026)
 

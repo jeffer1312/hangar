@@ -145,16 +145,25 @@ fn files_under(name: &str, path: &Path, out: &mut Vec<(String, PathBuf)>) -> std
     Ok(())
 }
 
+/// Os arquivos da conversa como estão no disco, sem gravar nada: o que a prévia mede.
+///
+/// # Errors
+/// As mesmas recusas do `collect`.
+pub fn listed(provider: AgentProvider, transcript: &Path) -> Result<Vec<(String, PathBuf)>, OpenError> {
+    let mut out = Vec::new();
+    for (name, unit) in units(provider, transcript)? {
+        files_under(&name, &unit, &mut out).map_err(|e| io_failed("não consegui ler", &unit, &e))?;
+    }
+    Ok(out)
+}
+
 /// Os arquivos da conversa na origem, \`(nome no pacote, arquivo)\`. Sem \`file-history\` (com outra pasta o
 /// \`/rewind\` pula o código), sem índices sqlite. No Kimi a linha do índice é gravada em \`staging\`.
 ///
 /// # Erros
 /// Antigravity (\`machine_move_conversation_not_portable\`), conversa fora do lugar esperado, falha de leitura.
 pub fn collect(provider: AgentProvider, transcript: &Path, staging: &Path) -> Result<Vec<(String, PathBuf)>, OpenError> {
-    let mut out = Vec::new();
-    for (name, unit) in units(provider, transcript)? {
-        files_under(&name, &unit, &mut out).map_err(|e| io_failed("não consegui ler", &unit, &e))?;
-    }
+    let mut out = listed(provider, transcript)?;
     if provider == AgentProvider::Kimi {
         let session = transcript.ancestors().nth(3).unwrap_or(transcript);
         let index = session.ancestors().nth(3).unwrap_or(session).join(INDEX);

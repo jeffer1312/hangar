@@ -1312,7 +1312,8 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         // A sessão que chega de outra máquina do dono: só o dono, nunca na 8766 nem repassada.
         .route("/api/machine-moves/incoming", axum::routing::post(crate::machine_move::incoming::offer))
         .route("/api/machine-moves/incoming/{id}", get(crate::machine_move::incoming::state))
-        .route("/api/machine-moves/incoming/{id}/package", axum::routing::put(crate::machine_move::incoming::package))
+        .route("/api/machine-moves/incoming/{id}/package", axum::routing::put(crate::machine_move::incoming::package).post(crate::machine_move::incoming::seal))
+        .route("/api/machine-moves/incoming/{id}/package/{part}", axum::routing::put(crate::machine_move::incoming::package_part))
         .route("/api/machine-moves/incoming/{id}/open", axum::routing::post(crate::machine_move::incoming::open))
         .route("/api/machine-moves/incoming/{id}/commit", axum::routing::post(crate::machine_move::incoming::commit))
         .route("/api/machine-moves/incoming/{id}/abort", axum::routing::post(crate::machine_move::incoming::abort))

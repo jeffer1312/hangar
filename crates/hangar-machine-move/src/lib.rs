@@ -10,6 +10,7 @@ pub mod archive;
 pub mod git;
 pub mod guard;
 pub mod incoming;
+pub mod intake;
 pub mod manifest;
 pub mod mode;
 pub mod outgoing;
@@ -27,7 +28,7 @@ pub const KEEP_SECS: f64 = 7.0 * 24.0 * 3600.0;
 /// `~/.hangar/machine-moves`: os registros de A; os de B ficam em `incoming/`.
 pub fn records_dir(home: &Path) -> PathBuf { home.join(".hangar").join("machine-moves") }
 
-/// Pacote e extração em disco: `/tmp` costuma ser memória, e o pacote vai a 100 MiB.
+/// Pacote e extração em disco: `/tmp` costuma ser memória, e a conversa pode ter centenas de MB.
 pub fn cache_dir(home: &Path) -> PathBuf { home.join(".cache").join("hangar").join("machine-moves") }
 
 pub fn now() -> f64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()) }

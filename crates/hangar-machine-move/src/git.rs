@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-/// Teto do pacote: o mesmo corpo máximo que o destino aceita.
+/// Teto do pacote num pedido só: o corpo máximo que o destino aceita. Em partes vale o `intake::MAX_WHOLE_BYTES`.
 pub const MAX_PACKAGE_BYTES: u64 = 100 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(600);
 const LARGEST_SHOWN: usize = 10;

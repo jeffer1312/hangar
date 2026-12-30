@@ -1018,8 +1018,9 @@ async fn until<F:std::future::Future<Output=bool>>(what:&str,mut check:impl FnMu
 /// ficou aberto (o `claude` falso nunca responde), com um pedido de permissão aberto nele; `never_initialized`:
 /// o `claude` da primeira vida não responde ao `initialize`, e a sessão cai ainda subindo.
 struct Deaf { fx:Fixture, key:String, registry:Arc<RuntimeRegistry>, first:u32, _thief:hangar_server::runtime::cano::CanoConnection }
-async fn deaf_headless_with_a_waiting_message(stall:Duration,turn_open:bool,never_initialized:bool) -> Deaf {
-    use hangar_server::runtime::protocol::{CanoBinding,Disposition,OperationKind,RuntimeCommand};
+
+/// A primeira vida aberta, antes de qualquer queda.
+async fn headless_with_a_fake_claude(stall:Duration,turn_open:bool,never_initialized:bool) -> (Fixture,String,Arc<RuntimeRegistry>) {
     crate::use_cano_bin();
     let fx = fixture();
     let key = "5a".repeat(16);
@@ -1055,6 +1056,12 @@ done
         .with_processes(Arc::new(hangar_server::list::procs::SystemProcs::default()))
         .with_reconnect_waits(vec![hour],vec![hour],stall)).await;
     registry.open_claude_headless("s1",true).await.expect("é Claude sem terminal daqui").map_err(|e|(e.code,e.message)).unwrap();
+    (fx,key,registry)
+}
+
+async fn deaf_headless_with_a_waiting_message(stall:Duration,turn_open:bool,never_initialized:bool) -> Deaf {
+    use hangar_server::runtime::protocol::{CanoBinding,Disposition,OperationKind,RuntimeCommand};
+    let (fx,key,registry) = headless_with_a_fake_claude(stall,turn_open,never_initialized).await;
     let handle = registry.handle(&key,1).await.unwrap();
     if !never_initialized {
         until("a primeira vida inicializa",||{let handle=handle.clone();async move {handle.view().await.unwrap()["initialized"]==true}}).await;
@@ -2062,6 +2069,22 @@ async fn a_session_moving_to_another_machine_is_never_raised_here() {
     let texts:Vec<&str> = state["rows"].as_array().unwrap().iter().filter_map(|r|r["text"].as_str()).collect();
     assert_eq!(texts,vec!["antes","depois"],"{state}");
     fx.finish();
+}
+
+/// Parada para a mudança que não aconteceu, a sessão sem terminal volta pelo próprio arquivo, que a parada deixa: uma
+/// abertura nova recusaria o nome dela mesma.
+#[tokio::test]
+async fn a_headless_session_stopped_for_a_move_reopens_from_its_own_file() {
+    let (fx,key,registry) = headless_with_a_fake_claude(Duration::from_secs(3600),false,false).await;
+    let handle = registry.handle(&key,1).await.unwrap();
+    until("a primeira vida inicializa",||{let handle=handle.clone();async move {handle.view().await.unwrap()["initialized"]==true}}).await;
+    let moved = registry.stop_for_machine_move("s1").await.unwrap_or_else(|_|panic!("a parada para a mudança"));
+    assert_eq!(moved.conversation,SID);
+    assert!(!registry.has_entry(None,"s1").await,"parada");
+    assert!(fx.sidecar_path("s1").exists(),"o arquivo da sessão fica");
+    registry.open_claude_headless("s1",true).await.expect("o arquivo ainda é dela").map_err(|e|(e.code,e.message)).unwrap();
+    assert!(registry.has_entry(Some(&key),"s1").await,"a mesma sessão de volta");
+    registry.close_with_kill(&key,2).await.unwrap();
 }
 
 /// Depois de a sessão ir para outra máquina, escrever aqui no nome dela não cria fila nova que ninguém

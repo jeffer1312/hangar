@@ -14,6 +14,7 @@ use futures_util::future::BoxFuture;
 use hangar_machine_move::archive;
 use hangar_machine_move::git;
 use hangar_machine_move::incoming::*;
+use hangar_machine_move::intake::{Intake, MAX_WHOLE_BYTES, PART_BYTES};
 pub use hangar_machine_move::incoming::{Incoming, Launch, Plan, Received, Undo, reserves};
 use hangar_machine_move::record::{IncomingPhase, IncomingRecord};
 use serde::Deserialize;
@@ -102,8 +103,8 @@ fn plan_offer(st: &AppState, body: &OfferBody) -> Result<Plan, OpenError> {
     if crate::list::discover_other::sanitize_session_name(&body.session) != body.session || body.session.is_empty() {
         return Err(OpenError::new(422, "machine_move_invalid_name", "nome de sessão inválido"));
     }
-    if body.bytes > git::MAX_PACKAGE_BYTES {
-        return Err(OpenError::new(413, "machine_move_package_too_big", "o pacote passa de 100 MiB"));
+    if body.bytes > MAX_WHOLE_BYTES {
+        return Err(OpenError::new(413, "machine_move_package_too_big", "as mudanças passam do que esta máquina recebe"));
     }
     name_free(st, &body.session, &body.id)?;
     let program = crate::harness_setup::commands::program(body.provider.name());
@@ -141,6 +142,13 @@ pub async fn offer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
     reply(blocking(move || make_offer(&st, body)).await)
 }
 
+/// A oferta aceita: o estado e o que esta máquina recebe (`package`), que A lê antes de montar o pacote.
+fn offered(home: &Path, record: &Incoming) -> Value {
+    let mut out = view(record);
+    out["package"] = json!(Intake::here(hangar_status::host::free_bytes(home)));
+    out
+}
+
 fn make_offer(st: &AppState, body: OfferBody) -> Result<(StatusCode, Value), OpenError> {
     let home = home_of(st);
     let store = store(&home);
@@ -156,7 +164,7 @@ fn make_offer(st: &AppState, body: OfferBody) -> Result<(StatusCode, Value), Ope
         undo: Undo::default(), target: None, detail: None, uncertain: false };
     if body.dry_run {
         drop(guard);
-        let mut out = view(&new(plan_offer(st, &body)?));
+        let mut out = offered(&home, &new(plan_offer(st, &body)?));
         out["phase"] = Value::Null;
         return Ok((StatusCode::OK, out));
     }
@@ -174,14 +182,14 @@ fn make_offer(st: &AppState, body: OfferBody) -> Result<(StatusCode, Value), Ope
             }
             store.save(&body.id, &existing).map_err(record_error)?;
         }
-        return Ok((StatusCode::OK, view(&existing)));
+        return Ok((StatusCode::OK, offered(&home, &existing)));
     }
     let record = new(plan_offer(st, &body)?);
     if reserving(&records, &body.session, None, now()) {
         return Err(OpenError::new(409, "machine_move_name_taken", format!("o nome {} já está reservado", body.session)));
     }
     store.save(&body.id, &record).map_err(record_error)?;
-    Ok((StatusCode::OK, view(&record)))
+    Ok((StatusCode::OK, offered(&home, &record)))
 }
 
 /// `GET /api/machine-moves/incoming/{id}`.
@@ -191,9 +199,19 @@ pub async fn state(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
     reply(blocking(move || load(&home, &id)?.map(|record| (StatusCode::OK, view(&record))).ok_or_else(|| unknown(&id))).await)
 }
 
-fn sha_header(request: &Request) -> Option<String> {
-    let value = request.headers().get(SHA_HEADER)?.to_str().ok()?.trim().to_ascii_lowercase();
+fn sha_header(request: &Request) -> Option<String> { sha_of(request.headers().get(SHA_HEADER)?.to_str().ok()?) }
+
+fn sha_of(raw: &str) -> Option<String> {
+    let value = raw.trim().to_ascii_lowercase();
     (value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())).then_some(value)
+}
+
+/// A mudança ainda recebe o pacote. `false`: já passou dele com este mesmo sha256, e o pedido é repetição.
+fn receiving(record: &Incoming, sha256: Option<&str>) -> Result<bool, OpenError> {
+    if record.record.expired(now()) { return Err(OpenError::new(410, "machine_move_offer_expired", "a oferta venceu")); }
+    if matches!(record.record.phase, IncomingPhase::Offered | IncomingPhase::Received) { return Ok(true); }
+    if sha256.is_some() && record.package.as_ref().map(|p| p.sha256.as_str()) == sha256 { return Ok(false); }
+    Err(OpenError::new(409, "machine_move_package_late", "a mudança já passou do pacote"))
 }
 
 /// `PUT /api/machine-moves/incoming/{id}/package`: corpo cru lido em fluxo para o disco, conferido pelo sha256.
@@ -209,43 +227,95 @@ pub async fn package(State(st): State<Arc<AppState>>, ConnectInfo(peer): Connect
         Ok(record) => record,
         Err(error) => return reply(Err(error)),
     };
-    if current.record.expired(now()) { return reply(Err(OpenError::new(410, "machine_move_offer_expired", "a oferta venceu"))); }
-    let same = current.package.as_ref().is_some_and(|p| p.sha256 == expected);
-    if !matches!(current.record.phase, IncomingPhase::Offered | IncomingPhase::Received) {
-        return reply(if same { Ok((StatusCode::OK, view(&current))) } else {
-            Err(OpenError::new(409, "machine_move_package_late", "a mudança já passou do pacote"))
-        });
+    match receiving(&current, Some(&expected)) {
+        Ok(true) => {}
+        Ok(false) => return reply(Ok((StatusCode::OK, view(&current)))),
+        Err(error) => return reply(Err(error)),
     }
     let dir = package_dir(&home, &id);
     let part = dir.join(format!("package.{}.part", hangar_core::ids::random_hex(8)));
-    let written = receive(request, &dir, &part).await;
-    let (sha256, bytes) = match written {
-        Ok(done) => done,
-        Err(Some(response)) => { let _ = tokio::fs::remove_file(&part).await; return response; }
-        Err(None) => {
-            let _ = tokio::fs::remove_file(&part).await;
-            return reply(Err(OpenError::new(500, "machine_move_package_io", "não consegui gravar o pacote")));
-        }
-    };
-    if sha256 != expected {
-        let _ = tokio::fs::remove_file(&part).await;
-        return reply(Err(OpenError::new(422, "machine_move_package_hash_mismatch", "o pacote não confere com o sha256 enviado")));
-    }
+    let bytes = match receive_checked(request, &dir, &part, &expected).await { Ok(bytes) => bytes, Err(response) => return response };
     reply(blocking(move || {
         let tar = dir.join("package.tar");
         let result = change(&home, &id, |record| {
-            if record.package.as_ref().is_some_and(|p| p.sha256 == sha256) && tar.exists() { return Ok(view(record)); }
-            if !matches!(record.record.phase, IncomingPhase::Offered | IncomingPhase::Received) {
-                return Err(OpenError::new(409, "machine_move_package_late", "a mudança já passou do pacote"));
-            }
+            if record.package.as_ref().is_some_and(|p| p.sha256 == expected) && tar.exists() { return Ok(view(record)); }
+            receiving(record, None)?;
             std::fs::rename(&part, &tar).map_err(|_| OpenError::new(500, "machine_move_package_io", "não consegui gravar o pacote"))?;
-            record.package = Some(Received { sha256, bytes });
+            record.package = Some(Received { sha256: expected, bytes, parts: None });
             if record.record.phase == IncomingPhase::Offered { advance(record, IncomingPhase::Received)?; }
             Ok(view(record))
         });
         let _ = std::fs::remove_file(&part);
         result?.map(|body| (StatusCode::OK, body)).ok_or_else(|| unknown(&id))
     }).await)
+}
+
+/// `PUT …/{id}/package/{part}?sha256=`: um pedaço do pacote compactado, conferido e guardado; repetido, troca o anterior.
+pub async fn package_part(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, UrlPath((id, part)): UrlPath<(String, u32)>, request: Request) -> Response {
+    if let Err(response) = owner_gate(&st, peer, &request).await { return response; }
+    if let Some(response) = crate::http_body_limit::precheck_with_limit(request.headers(), PART_BYTES as usize) { return response; }
+    let Some(expected) = crate::auth::query_param(request.uri().query(), "sha256").as_deref().and_then(sha_of) else {
+        return reply(Err(OpenError::new(422, "machine_move_package_hash_missing", "falta o sha256 da parte")));
+    };
+    if u64::from(part) >= MAX_WHOLE_BYTES / PART_BYTES {
+        return reply(Err(OpenError::new(413, "machine_move_package_too_big", "o pacote passa do que esta máquina recebe")));
+    }
+    let home = home_of(&st);
+    let (h, i) = (home.clone(), id.clone());
+    // O registro lido primeiro: só um id que existe vira pasta.
+    let checked = blocking(move || receiving(&load(&h, &i)?.ok_or_else(|| unknown(&i))?, None)).await;
+    if let Err(error) = checked { return reply(Err(error)); }
+    let dir = parts_dir(&home, &id);
+    let arriving = dir.join(format!("{part:05}.{}.part", hangar_core::ids::random_hex(8)));
+    if let Err(response) = receive_checked(request, &dir, &arriving, &expected).await { return response; }
+    reply(blocking(move || {
+        let result = change(&home, &id, |record| {
+            receiving(record, None)?;
+            std::fs::rename(&arriving, archive::part_path(&dir, part)).map_err(|_| OpenError::new(500, "machine_move_package_io", "não consegui gravar o pacote"))?;
+            // Cada parte renova a reserva: em rede lenta o envio passa de uma hora.
+            record.record.phase_at = now();
+            Ok(view(record))
+        });
+        let _ = std::fs::remove_file(&arriving);
+        result?.map(|body| (StatusCode::OK, body)).ok_or_else(|| unknown(&id))
+    }).await)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SealBody { sha256: String, bytes: u64, parts: u32 }
+
+/// `POST …/{id}/package`: todas as partes chegaram.
+pub async fn seal(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, UrlPath(id): UrlPath<String>, request: Request) -> Response {
+    if let Err(response) = owner_gate(&st, peer, &request).await { return response; }
+    let parsed = to_bytes(request.into_body(), 4096).await.ok().and_then(|raw| serde_json::from_slice::<SealBody>(&raw).ok());
+    let Some((body, sha256)) = parsed.and_then(|body| sha_of(&body.sha256).map(|sha256| (body, sha256))) else {
+        return json_response(StatusCode::UNPROCESSABLE_ENTITY, detail_body("erro_corpo_invalido", "fim do pacote inválido", json!({})));
+    };
+    let home = home_of(&st);
+    reply(blocking(move || change(&home, &id, |record| {
+        if !receiving(record, Some(&sha256))? { return Ok((StatusCode::OK, view(record))); }
+        let dir = parts_dir(&home, &id);
+        let arrived = (0..body.parts).try_fold(0u64, |total, part| std::fs::metadata(archive::part_path(&dir, part)).map(|meta| total + meta.len()));
+        if arrived.ok() != Some(body.bytes) || body.parts == 0 {
+            return Err(OpenError::new(409, "machine_move_package_missing", "faltam partes do pacote"));
+        }
+        record.package = Some(Received { sha256, bytes: body.bytes, parts: Some(body.parts) });
+        if record.record.phase == IncomingPhase::Offered { advance(record, IncomingPhase::Received)?; }
+        Ok((StatusCode::OK, view(record)))
+    })?.ok_or_else(|| unknown(&id))).await)
+}
+
+/// O corpo em `temp`, conferido pelo sha256; a recusa apaga o arquivo.
+async fn receive_checked(request: Request, dir: &Path, temp: &Path, expected: &str) -> Result<u64, Response> {
+    let refused = match receive(request, dir, temp).await {
+        Ok((sha256, bytes)) if sha256 == expected => return Ok(bytes),
+        Ok(_) => reply(Err(OpenError::new(422, "machine_move_package_hash_mismatch", "o que chegou não confere com o sha256 enviado"))),
+        Err(Some(response)) => response,
+        Err(None) => reply(Err(OpenError::new(500, "machine_move_package_io", "não consegui gravar o pacote"))),
+    };
+    let _ = tokio::fs::remove_file(temp).await;
+    Err(refused)
 }
 
 /// O corpo para `part`, com o sha256 calculado no caminho. `Err(Some)`: a resposta da recusa (teto).

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import * as m from './paraglide/messages';
-import { handoffTitle, machineMoveLine, modelDisplay } from './handoff';
+import { handoffBusy, handoffTitle, machineMoveLine, modelDisplay } from './handoff';
 import type { SessionHandoff } from './types';
 
 describe('modelDisplay', () => {
@@ -55,6 +55,18 @@ describe('machineMoveLine', () => {
       .map((p) => machineMoveLine(move({ move_phase: p }), 'Notebook')!);
     expect(phases.every((l) => l.tone === 'progress' && !l.canCancel && l.text.includes('Notebook'))).toBe(true);
     expect(phases[4].text).toBe(m.machine_move_line({ machine: 'Notebook', phase: m.machine_move_phase_opening() }));
+  });
+
+  it('o envio mostra quanto vai pela rede', () => {
+    expect(machineMoveLine(move({ move_phase: 'sent', package_bytes: 70 * 1024 * 1024 }), 'Notebook')!.text)
+      .toBe(m.machine_move_line({ machine: 'Notebook', phase: `${m.machine_move_phase_sending()} 70 MB` }));
+  });
+
+  it('a mudança que falhou não impede pedir outra', () => {
+    expect(handoffBusy(move({ move_phase: 'sent' }))).toBe(true);
+    expect(handoffBusy(move({ state: 'failed', move_phase: 'rolled_back' }))).toBe(false);
+    expect(handoffBusy({ state: 'failed', provider: 'codex', account: 'codex:a' })).toBe(true);
+    expect(handoffBusy(null)).toBe(false);
   });
 
   it('destino sem resposta na abertura oferece voltar aqui', () => {

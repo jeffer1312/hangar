@@ -87,6 +87,9 @@ pub struct Undo {
 pub struct Received {
     pub sha256: String,
     pub bytes: u64,
+    /// Compactado, em tantas partes na `parts_dir`; `None` = o `package.tar` cru.
+    #[serde(default)]
+    pub parts: Option<u32>,
 }
 
 /// O registro de B: o comum do crate e o que só o servidor sabe.
@@ -114,6 +117,9 @@ pub fn unknown(id: &str) -> OpenError { OpenError::new(404, "machine_move_unknow
 pub fn store(home: &Path) -> Store { Store::incoming(&crate::records_dir(home)) }
 
 pub fn package_dir(home: &Path, id: &str) -> PathBuf { crate::cache_dir(home).join(id) }
+
+/// As partes conferidas do pacote compactado, uma por arquivo (`archive::part_path`).
+pub fn parts_dir(home: &Path, id: &str) -> PathBuf { package_dir(home, id).join("parts") }
 
 pub fn lock() -> MutexGuard<'static, ()> { LOCK.lock().unwrap_or_else(PoisonError::into_inner) }
 
@@ -260,14 +266,17 @@ pub async fn run_open(host: Arc<dyn Receiver>, id: String) {
 }
 
 /// Extrai o pacote e lê o manifesto, conferindo que é desta mudança e que a conversa veio. O conteúdo já foi
-/// conferido pelo sha256 do pacote inteiro na chegada: nada aqui é relido para isso.
+/// conferido pelo sha256 na chegada, do pacote inteiro ou de cada parte: nada aqui é relido para isso.
 fn unpack(home: &Path, record: &Incoming) -> Result<(PathBuf, Manifest), OpenError> {
     let id = &record.record.id;
     let dir = package_dir(home, id);
     let unpacked = dir.join("unpacked");
     // Sobra de uma tentativa que caiu: a extração exige pasta nova.
     let _ = std::fs::remove_dir_all(&unpacked);
-    archive::unpack(&dir.join("package.tar"), &unpacked).map_err(|e| OpenError::new(422, e.code(), e.to_string()))?;
+    match record.package.as_ref().and_then(|package| package.parts) {
+        Some(count) => archive::unpack_parts(&parts_dir(home, id), count, &unpacked),
+        None => archive::unpack(&dir.join("package.tar"), &unpacked),
+    }.map_err(|e| OpenError::new(422, e.code(), e.to_string()))?;
     let raw = std::fs::read(unpacked.join(crate::PACKAGE_MANIFEST)).map_err(|_| OpenError::new(422, "machine_move_manifest_invalid", "o pacote não traz o manifesto"))?;
     let manifest = Manifest::parse(&raw).map_err(|e| OpenError::new(422, e.code(), e.to_string()))?;
     if manifest.id != *id || manifest.session.name != record.record.session || manifest.session.provider != record.plan.provider {

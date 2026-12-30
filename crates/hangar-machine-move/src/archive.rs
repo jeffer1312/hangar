@@ -43,6 +43,15 @@ pub fn relative(raw: &str) -> Option<PathBuf> {
 /// O que passa pelo arquivo é somado no caminho: o pacote não é relido para o sha256.
 struct Hashing { file: File, hash: Sha256, bytes: u64 }
 
+impl Hashing {
+    fn create(dest: &Path) -> io::Result<Self> { Ok(Self { file: File::create(dest)?, hash: Sha256::new(), bytes: 0 }) }
+
+    fn finish(self) -> Result<Packed, ArchiveError> {
+        self.file.sync_all()?;
+        Ok(Packed { sha256: self.hash.hex(), bytes: self.bytes })
+    }
+}
+
 impl Write for Hashing {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let n = self.file.write(buf)?;
@@ -55,31 +64,75 @@ impl Write for Hashing {
 
 /// Monta o pacote em `dest` com cada `(caminho no pacote, arquivo no disco)`.
 pub fn pack(dest: &Path, files: &[(&str, &Path)]) -> Result<Packed, ArchiveError> {
-    let written = (|| {
-        let mut builder = tar::Builder::new(Hashing { file: File::create(dest)?, hash: Sha256::new(), bytes: 0 });
-        for (name, source) in files {
-            if relative(name).is_none_or(|path| path.as_os_str().is_empty()) { return Err(refuse(name, "caminho inválido")); }
-            if !fs::symlink_metadata(source)?.is_file() { return Err(refuse(name, "não é arquivo comum")); }
-            let file = File::open(source)?;
-            let len = file.metadata()?.len();
-            let mut header = tar::Header::new_gnu();
-            header.set_entry_type(tar::EntryType::Regular);
-            header.set_size(len);
-            header.set_mode(0o644);
-            builder.append_data(&mut header, name, file.take(len))?;
-        }
-        let out = builder.into_inner()?;
-        out.file.sync_all()?;
-        Ok(Packed { sha256: out.hash.hex(), bytes: out.bytes })
-    })();
+    cleaned(dest, || append(Hashing::create(dest)?, files)?.finish())
+}
+
+/// O `pack` compactado, para quem recebe em partes. O checksum do zstd confere o conteúdo na extração.
+pub fn pack_compressed(dest: &Path, files: &[(&str, &Path)]) -> Result<Packed, ArchiveError> {
+    cleaned(dest, || {
+        let mut encoder = zstd::stream::write::Encoder::new(Hashing::create(dest)?, zstd::DEFAULT_COMPRESSION_LEVEL)?;
+        encoder.include_checksum(true)?;
+        append(encoder, files)?.finish()?.finish()
+    })
+}
+
+fn cleaned(dest: &Path, write: impl FnOnce() -> Result<Packed, ArchiveError>) -> Result<Packed, ArchiveError> {
+    let written = write();
     if written.is_err() { let _ = fs::remove_file(dest); }
     written
 }
 
+fn append<W: Write>(out: W, files: &[(&str, &Path)]) -> Result<W, ArchiveError> {
+    let mut builder = tar::Builder::new(out);
+    for (name, source) in files {
+        if relative(name).is_none_or(|path| path.as_os_str().is_empty()) { return Err(refuse(name, "caminho inválido")); }
+        if !fs::symlink_metadata(source)?.is_file() { return Err(refuse(name, "não é arquivo comum")); }
+        let file = File::open(source)?;
+        let len = file.metadata()?.len();
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Regular);
+        header.set_size(len);
+        header.set_mode(0o644);
+        builder.append_data(&mut header, name, file.take(len))?;
+    }
+    Ok(builder.into_inner()?)
+}
+
+/// As partes numeradas de um pacote compactado, lidas em seguida como um arquivo só.
+struct Parts { dir: PathBuf, next: u32, count: u32, open: Option<File> }
+
+impl Parts {
+    fn new(dir: &Path, count: u32) -> Self { Self { dir: dir.to_owned(), next: 0, count, open: None } }
+}
+
+pub fn part_path(dir: &Path, part: u32) -> PathBuf { dir.join(format!("{part:05}")) }
+
+impl Read for Parts {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() { return Ok(0); }
+        loop {
+            if let Some(file) = &mut self.open {
+                let n = file.read(buf)?;
+                if n > 0 { return Ok(n); }
+            }
+            if self.next == self.count { return Ok(0); }
+            self.open = Some(File::open(part_path(&self.dir, self.next))?);
+            self.next += 1;
+        }
+    }
+}
+
 /// Extrai numa pasta nova (`dest` não pode existir, então nada nela é atalho) e devolve os
 /// arquivos extraídos. Falha apaga a pasta.
-pub fn unpack(archive: &Path, dest: &Path) -> Result<Vec<String>, ArchiveError> {
-    let mut tar = tar::Archive::new(File::open(archive)?);
+pub fn unpack(archive: &Path, dest: &Path) -> Result<Vec<String>, ArchiveError> { extract(File::open(archive)?, dest) }
+
+/// O `unpack` do pacote compactado que chegou em `count` partes na pasta `dir`.
+pub fn unpack_parts(dir: &Path, count: u32, dest: &Path) -> Result<Vec<String>, ArchiveError> {
+    extract(zstd::stream::read::Decoder::new(Parts::new(dir, count))?, dest)
+}
+
+fn extract(source: impl Read, dest: &Path) -> Result<Vec<String>, ArchiveError> {
+    let mut tar = tar::Archive::new(source);
     if let Some(parent) = dest.parent() { fs::create_dir_all(parent)?; }
     fs::create_dir(dest)?;
     let mut files = Vec::new();
@@ -103,6 +156,8 @@ pub fn unpack(archive: &Path, dest: &Path) -> Result<Vec<String>, ArchiveError> 
                 return Err(refuse(&raw, "tipo de entrada recusado"));
             }
         }
+        // O `tar` acaba antes do fim do arquivo: o checksum do zstd só é conferido lendo o resto.
+        io::copy(&mut tar.into_inner(), &mut io::sink())?;
         Ok(())
     })();
     if let Err(error) = result {

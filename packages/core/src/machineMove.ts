@@ -17,7 +17,8 @@ export interface MachineMovePreview {
   staged: number;
   untracked: number;
   bytes: number;
-  conversation: { mode: 'native' | 'summary' | null; reason: string | null };
+  /** `bytes`: o tamanho da conversa inteira; servidor de antes não o manda. */
+  conversation: { mode: 'native' | 'summary' | null; reason: string | null; bytes?: number };
   route: MachineMoveRoute | null;
   cwd_there: string | null;
   clone: boolean;
@@ -59,7 +60,7 @@ export function readMachineMovePreview(raw: unknown, machine: string): MachineMo
     staged: num(o.staged),
     untracked: num(o.untracked),
     bytes: num(o.bytes),
-    conversation: { mode, reason: str(conv?.reason) },
+    conversation: { mode, reason: str(conv?.reason), bytes: num(conv?.bytes) || undefined },
     route,
     cwd_there: str(o.cwd_there),
     clone: o.clone === true,
@@ -158,6 +159,7 @@ const MOVE_CODE_TEXT: Record<string, () => string> = {
   machine_move_provider_missing: m.machine_move_code_provider_missing,
   machine_move_engine_missing: m.machine_move_code_engine_missing,
   machine_move_no_account: m.machine_move_code_no_account,
+  machine_move_no_space: m.machine_move_code_no_space,
   machine_move_repo_unavailable: m.machine_move_code_repo_unavailable,
   machine_move_package_too_big: m.machine_move_code_package_too_big,
   machine_move_package_hash_mismatch: m.machine_move_code_package_hash_mismatch,
@@ -186,11 +188,14 @@ export const machineMoveWarnings = (p: MachineMovePreview): string[] =>
 const SUMMARY_REASON: Record<string, () => string> = {
   other_path: m.machine_move_reason_other_path,
   unproven_format: m.machine_move_reason_unproven_format,
+  too_big: m.machine_move_reason_too_big,
+  peer_outdated: m.machine_move_reason_peer_outdated,
+  no_space: m.machine_move_reason_no_space,
 };
 
-/** Como a conversa vai: inteira, ou resumo com o motivo; `null` quando o servidor não disse. */
+/** Como a conversa vai: inteira, com o tamanho, ou resumo com o motivo; `null` quando o servidor não disse. */
 export function machineMoveConversationText(c: MachineMovePreview['conversation']): string | null {
-  if (c.mode === 'native') return m.machine_move_conversation_native();
+  if (c.mode === 'native') return c.bytes ? `${m.machine_move_conversation_native()} · ${fmtBytes(c.bytes)}` : m.machine_move_conversation_native();
   if (c.mode !== 'summary') return null;
   const reason = c.reason ? (own(SUMMARY_REASON, c.reason) ? SUMMARY_REASON[c.reason]() : c.reason) : null;
   return reason ? `${m.machine_move_conversation_summary()} · ${reason}` : m.machine_move_conversation_summary();

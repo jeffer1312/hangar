@@ -40,7 +40,7 @@ enum Aborts { Undone, AlreadyOpened, Opening, Mute }
 /// `mute_gets`, `mute_inputs`, `mute_commits`: quantas consultas do estado, repasses e `commit` ficam sem resposta
 /// antes de B responder.
 struct FakeB { upload_fails: bool, offer_mute: bool, opens: Opens, aborts: Aborts, mute_gets: AtomicUsize, mute_inputs: AtomicUsize,
-    mute_commits: AtomicUsize, calls: Mutex<Vec<String>> }
+    mute_commits: AtomicUsize, mute_aborts: AtomicUsize, package: Value, calls: Mutex<Vec<String>> }
 
 /// Gasta uma das respostas mudas que sobram.
 fn spend(left: &AtomicUsize) -> bool { left.try_update(SeqCst, SeqCst, |n| n.checked_sub(1)).is_ok() }
@@ -48,7 +48,7 @@ fn spend(left: &AtomicUsize) -> bool { left.try_update(SeqCst, SeqCst, |n| n.che
 impl FakeB {
     fn new() -> Self {
         Self { upload_fails: false, offer_mute: false, opens: Opens::Opened, aborts: Aborts::Undone, mute_gets: AtomicUsize::new(0),
-            mute_inputs: AtomicUsize::new(0), mute_commits: AtomicUsize::new(0), calls: Mutex::default() }
+            mute_inputs: AtomicUsize::new(0), mute_commits: AtomicUsize::new(0), mute_aborts: AtomicUsize::new(0), package: Value::Null, calls: Mutex::default() }
     }
     fn calls(&self) -> Vec<String> { self.calls.lock().unwrap().clone() }
     fn called(&self, what: &str) -> bool { self.calls().iter().any(|c| c.contains(what)) }
@@ -63,6 +63,7 @@ impl Target for FakeB {
         self.calls.lock().unwrap().push(format!("{method} {path}{text}"));
         Box::pin(async move {
             if path.ends_with("/abort") {
+                if spend(&self.mute_aborts) { return Err(mute()); }
                 return match self.aborts {
                     Aborts::Undone => Ok(json!({"phase": "undone"})),
                     Aborts::AlreadyOpened => Err(Remote::Refused { status: 409, code: Some("machine_move_already_opened".into()), detail: "já abriu".into() }),
@@ -81,7 +82,7 @@ impl Target for FakeB {
                 };
             }
             if path == "/api/machine-moves/incoming" {
-                return if self.offer_mute { Err(mute()) } else { Ok(json!({"phase": "offered", "cwd": "/b/renovada"})) };
+                return if self.offer_mute { Err(mute()) } else { Ok(json!({"phase": "offered", "cwd": "/b/renovada", "package": self.package})) };
             }
             if path.ends_with("/input") && spend(&self.mute_inputs) { return Err(mute()); }
             if path.ends_with("/commit") && spend(&self.mute_commits) { return Err(mute()); }
@@ -89,7 +90,7 @@ impl Target for FakeB {
         })
     }
 
-    fn upload<'a>(&'a self, _machine: &'a str, id: &'a str, _tar: &'a Path, _sha256: &'a str) -> BoxFuture<'a, Result<(), Remote>> {
+    fn upload<'a>(&'a self, _machine: &'a str, id: &'a str, _package: &'a Package) -> BoxFuture<'a, Result<(), Remote>> {
         self.calls.lock().unwrap().push(format!("PUT {id}/package"));
         Box::pin(async move { if self.upload_fails { Err(mute()) } else { Ok(()) } })
     }
@@ -128,7 +129,7 @@ impl Source for FakeA {
             std::fs::create_dir_all(dir).unwrap();
             let tar = dir.join("package.tar");
             std::fs::write(&tar, b"x").unwrap();
-            Ok(Package { tar, sha256: "0".repeat(64), bytes: 1, queue: Vec::new(), mode: "native".into() })
+            Ok(Package { tar, sha256: "0".repeat(64), bytes: 1, queue: Vec::new(), mode: "native".into(), part_bytes: None })
         })
     }
     fn reopen<'a>(&'a self, _rec: &'a Outgoing) -> BoxFuture<'a, Result<(), StepFailed>> {
@@ -182,6 +183,19 @@ async fn a_move_that_opens_there_closes_here_and_commits() {
     assert!(!guard::blocks(home.path(), NAME), "concluída, a trava sai");
 }
 
+/// O que B disse que recebe fica na mudança e decide como o pacote vai; a versão antiga não diz nada.
+#[tokio::test]
+async fn the_reservation_keeps_what_the_other_machine_takes() {
+    let home = home();
+    for (package, intake) in [(json!({"part_bytes": 1024, "max_bytes": 4096, "free_bytes": 9000}), Some((1024, 4096, Some(9000)))), (Value::Null, None)] {
+        let mut b = FakeB::new();
+        b.package = package;
+        let mut rec = record("m1", OutgoingPhase::Checking);
+        reserve(home.path(), &mut rec, &b).await.unwrap();
+        assert_eq!(rec.intake.map(|i| (i.part_bytes, i.max_bytes, i.free_bytes)), intake);
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_upload_that_fails_aborts_there_and_reopens_here() {
     let home = home();
@@ -192,6 +206,19 @@ async fn an_upload_that_fails_aborts_there_and_reopens_here() {
     assert_eq!(done.record.error.as_ref().map(|e| e.stage.as_str()), Some("sent"));
     assert_eq!(a.count("reopen"), 1);
     assert!(b.called("/abort") && !b.called("/open"));
+}
+
+/// A rede que derrubou o envio derruba também o desfazer: repetido, ele solta o nome lá para a próxima tentativa.
+#[tokio::test(start_paused = true)]
+async fn an_abort_the_other_machine_did_not_hear_is_sent_again() {
+    let home = home();
+    let (a, mut b) = (FakeA::new(home.path()), FakeB::new());
+    b.upload_fails = true;
+    b.mute_aborts = AtomicUsize::new(2);
+    let done = run(home.path(), OutgoingPhase::WaitingIdle, &a, &b).await;
+    assert_eq!((done.record.phase, done.abort_pending), (OutgoingPhase::RolledBack, false));
+    assert_eq!(a.count("reopen"), 1, "a volta para cá não espera o desfazer");
+    assert_eq!(b.calls().iter().filter(|c| c.contains("/abort")).count(), 3);
 }
 
 #[tokio::test(start_paused = true)]

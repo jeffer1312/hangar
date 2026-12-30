@@ -392,6 +392,8 @@ export interface SessionHandoff {
   not_undone?: string[];
   /** A máquina de destino não responde durante a abertura: a sessão fica parada aqui. */
   uncertain?: boolean;
+  /** O que vai pela rede, já compactado; só depois de empacotar. */
+  package_bytes?: number | null;
 }
 
 export type MachineMovePhase = 'checking' | 'waiting_idle' | 'parked' | 'packed' | 'sent' | 'opening'

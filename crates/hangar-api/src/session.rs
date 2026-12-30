@@ -106,6 +106,9 @@ pub struct Handoff {
     /// A outra máquina não respondeu no `opening`: a sessão fica parada aqui.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub uncertain: bool,
+    /// O tamanho do pacote montado, o que de fato é enviado.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_bytes: Option<u64>,
 }
 
 /// Etiqueta do grupo da sessão: texto curto e chave de cor das etiquetas (`slate`…`violet`), nunca valor de cor.

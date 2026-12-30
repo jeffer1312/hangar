@@ -10,7 +10,8 @@ use axum::extract::{ConnectInfo, Path as UrlPath, Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use hangar_machine_move::git;
-use hangar_machine_move::mode;
+use hangar_machine_move::intake::{self, Intake};
+use hangar_machine_move::mode::{self, ConversationMode};
 use hangar_workspace::irreplaceable;
 use serde_json::{Value, json};
 
@@ -130,11 +131,11 @@ fn numbers(home: &Path, git_cwd: &str, sized: bool) -> Numbers {
             (p.to_owned(), bytes, keep)
         }).collect();
     // O tamanho de verdade é o do bundle (a estimativa pelos objetos soltos não conta a compressão do pacote, e o
-    // teto recusa por ele): montado numa pasta à parte e apagado.
+    // teto recusa por ele): montado numa pasta à parte e apagado. A máquina antiga recusa o teto dela na oferta.
     // Id próprio: a ref do pacote é do repositório, e outra worktree dele pode montar a dela ao mesmo tempo.
     let id = format!("preview-{}", hangar_core::ids::random_hex(8));
     let scratch = super::cache_dir(home).join(&id);
-    let bytes = git::export_unchecked(dir, &id, &scratch, git::MAX_PACKAGE_BYTES)
+    let bytes = git::export_unchecked(dir, &id, &scratch, intake::MAX_WHOLE_BYTES)
         .map(|export| export.manifest.bytes)
         .map_err(|e| OpenError::new(409, e.code, e.detail).with_params(json!({"largest": e.largest})));
     let _ = std::fs::remove_dir_all(&scratch);
@@ -170,6 +171,22 @@ async fn numbers_once(home: &Path, git_cwd: &str, sized: bool) -> Result<Arc<Num
     Ok(numbers)
 }
 
+/// Como a conversa vai e quanto ela ocupa: a mesma conta do pacote, feita antes de parar a sessão.
+async fn conversation(checked: &Checked, cwd_there: &str, there: Option<&Intake>, git_bytes: u64) -> Result<Value, OpenError> {
+    let mut mode = mode::mode(checked.origin.provider, Path::new(&checked.spec.cwd), Path::new(cwd_there));
+    let mut bytes = None;
+    if mode == ConversationMode::Native && let Some(transcript) = checked.row.jsonl.clone() {
+        let provider = checked.origin.provider;
+        let weighed = tokio::task::spawn_blocking(move || hangar_archive_resume::portable::listed(provider, Path::new(&transcript))
+            .map(|pieces| intake::pieces_bytes(&pieces))).await.map_err(|_| OpenError::new(500, "machine_move_task_failed", "a conversa não foi medida"))??;
+        mode = intake::fitted(mode, there, git_bytes, weighed);
+        bytes = Some(weighed);
+    }
+    let mut out = json!(mode);
+    out["bytes"] = json!(bytes);
+    Ok(out)
+}
+
 /// `agent`: quem pede é uma sessão; a compartilhada recusa.
 async fn preview(st: &Arc<AppState>, name: &str, machine: &str, agent: bool) -> Value {
     if agent && let Err(error) = crate::mcp::shared_guard::ensure_movable(st, name).await { return refusal(machine, &error); }
@@ -191,7 +208,9 @@ async fn preview(st: &Arc<AppState>, name: &str, machine: &str, agent: bool) -> 
         }
     };
     let cwd_there = there["cwd"].as_str().unwrap_or_default().to_owned();
-    let conversation = mode::mode(checked.origin.provider, Path::new(&checked.spec.cwd), Path::new(&cwd_there));
+    let takes = Intake::of(&there);
+    if let Some((code, msg)) = intake::git_refusal(takes.as_ref(), bytes) { return refusal(machine, &OpenError::new(409, code, msg)); }
+    let conversation = match conversation(&checked, &cwd_there, takes.as_ref(), bytes).await { Ok(conversation) => conversation, Err(error) => return refusal(machine, &error) };
     let deleted = checked.origin.managed_worktree;
     let mut ignored = numbers.ignored.clone();
     ignored.sort_by_key(|(_, _, keep)| !keep);
@@ -254,6 +273,28 @@ mod tests {
         git(&a, &["push", "-q", "-u", "origin", "main"]);
         std::fs::write(a.join("novo.txt"), "novo\n").unwrap();
         (base, a)
+    }
+
+    /// A conversa entra na conta, e o que não cabe lá é dito antes de parar a sessão.
+    #[tokio::test]
+    async fn the_preview_weighs_the_conversation_against_what_the_other_machine_takes() {
+        let base = tempfile::Builder::new().prefix("t7-").tempdir().unwrap();
+        let transcript = base.path().join("11111111-1111-4111-8111-111111111111.jsonl");
+        std::fs::write(&transcript, vec![b'x'; 5000]).unwrap();
+        let spec: SessionSpec = serde_json::from_value(json!({"version": 1, "key": "k1", "name": "s", "cwd": "/a", "provider": "claude", "surface": "headless",
+            "account": {"kind": "default"}, "account_source": "default", "jev": false, "read_only": false, "created_at": 1.0})).unwrap();
+        let checked = Checked {
+            origin: Origin { provider: spec.provider, surface: spec.surface, key: "k1".into(), cwd: "/a".into(), git_cwd: "/a".into(), repo: None, managed_worktree: false },
+            url: "o".into(), branch: None, spec,
+            row: serde_json::from_value(json!({"name": "s", "state": "idle", "provider": "claude", "jsonl": transcript})).unwrap(),
+        };
+        let roomy = conversation(&checked, "/b", Some(&Intake::here(None)), 0).await.unwrap();
+        assert_eq!(roomy["mode"], "native", "{roomy}");
+        assert!(roomy["bytes"].as_u64().is_some_and(|bytes| bytes >= 5000), "{roomy}");
+        let tight = conversation(&checked, "/b", Some(&Intake::here(Some(5000))), 0).await.unwrap();
+        assert_eq!((tight["mode"].as_str(), tight["reason"].as_str()), (Some("summary"), Some("no_space")), "{tight}");
+        let old = conversation(&checked, "/b", None, git::MAX_PACKAGE_BYTES).await.unwrap();
+        assert_eq!((old["mode"].as_str(), old["reason"].as_str()), (Some("summary"), Some("peer_outdated")), "{old}");
     }
 
     #[test]

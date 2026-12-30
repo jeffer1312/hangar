@@ -22,8 +22,10 @@ use crate::runtime::gateway::RuntimeRegistry;
 use crate::session_open::{OpenError, SessionSpec, Surface};
 use crate::session_write::{detail_body, json_response};
 
-/// Quanto a falha fica na linha antes de sair.
-const FAILED_SHOWN: Duration = Duration::from_secs(30);
+/// Quanto o "Voltar aqui", que a própria pessoa pediu, fica na linha.
+const BACK_SHOWN: Duration = Duration::from_secs(30);
+/// Quanto a falha fica na linha se ninguém escrever na sessão: quem pediu pode estar longe da tela.
+const FAILED_SHOWN: Duration = Duration::from_secs(24 * 3600);
 
 fn phase_name(phase: OutgoingPhase) -> String {
     serde_json::to_value(phase).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()
@@ -43,6 +45,7 @@ pub fn handoff_view(rec: &Outgoing, phase: OutgoingPhase) -> hangar_api::session
         code: rec.record.error.as_ref().map(|e| e.code.clone()), machine: Some(rec.record.target.clone()),
         move_id: Some(rec.record.id.clone()), move_phase: Some(phase_name(phase)),
         not_undone: rec.record.error.as_ref().map(|e| e.not_undone.clone()).unwrap_or_default(), uncertain: rec.uncertain,
+        package_bytes: rec.package.as_ref().map(|p| p.bytes),
         ..Default::default()
     }
 }
@@ -68,13 +71,52 @@ impl Target for PeerTarget {
         })
     }
 
-    fn upload<'a>(&'a self, machine: &'a str, id: &'a str, tar: &'a Path, sha256: &'a str) -> BoxFuture<'a, Result<(), Remote>> {
+    fn upload<'a>(&'a self, machine: &'a str, id: &'a str, package: &'a Package) -> BoxFuture<'a, Result<(), Remote>> {
         Box::pin(async move {
-            let headers = [(super::incoming::SHA_HEADER, sha256.to_owned())];
-            self.0.peers.upload(machine, &incoming(id, "package"), tar, &headers).await.map(drop).map_err(|error| remote(machine, error))
+            if let Some(part_bytes) = package.part_bytes { return self.upload_parts(machine, id, package, part_bytes).await; }
+            let headers = [(super::incoming::SHA_HEADER, package.sha256.clone())];
+            self.0.peers.upload(machine, &incoming(id, "package"), &package.tar, &headers).await.map(drop).map_err(|error| remote(machine, error))
         })
     }
 }
+
+/// Esperas antes de repetir a parte que a rede derrubou.
+const PART_RETRIES: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(10), Duration::from_secs(30)];
+
+impl PeerTarget {
+    async fn upload_parts(&self, machine: &str, id: &str, package: &Package, part_bytes: u64) -> Result<(), Remote> {
+        use tokio::io::AsyncReadExt;
+        let unread = |error: std::io::Error| Remote::Unreachable(format!("o pacote não foi lido aqui: {error}"));
+        let mut file = tokio::fs::File::open(&package.tar).await.map_err(unread)?;
+        let mut parts = 0u32;
+        loop {
+            let mut chunk = Vec::new();
+            (&mut file).take(part_bytes).read_to_end(&mut chunk).await.map_err(unread)?;
+            if chunk.is_empty() { break; }
+            let path = format!("{}?sha256={}", incoming(id, &format!("package/{parts}")), hangar_core::ids::sha256_hex(&chunk));
+            self.send_again(machine, reqwest::Method::PUT, &path, &chunk, "application/octet-stream").await?;
+            parts += 1;
+        }
+        let end = json!({"sha256": package.sha256, "bytes": package.bytes, "parts": parts}).to_string();
+        self.send_again(machine, reqwest::Method::POST, &incoming(id, "package"), end.as_bytes(), "application/json").await
+    }
+
+    /// B aceita repetição: a rede que cai no meio repete só este pedido.
+    async fn send_again(&self, machine: &str, method: reqwest::Method, path: &str, body: &[u8], kind: &'static str) -> Result<(), Remote> {
+        let mut waits = PART_RETRIES.iter();
+        loop {
+            let sent = self.0.peers.send_heavy(machine, method.clone(), path, Some((body.to_vec(), kind)), PART_ANSWER).await.map_err(|error| remote(machine, error));
+            match (sent, waits.next()) {
+                // 502 a 504 sem código vem do caminho até lá, não do Hangar de lá.
+                (Err(Remote::Unreachable(_) | Remote::Refused { status: 502..=504, code: None, .. }), Some(wait)) => tokio::time::sleep(*wait).await,
+                (sent, _) => return sent.map(drop),
+            }
+        }
+    }
+}
+
+/// Teto da resposta de B a uma parte: o estado da mudança.
+const PART_ANSWER: usize = 1024 * 1024;
 
 pub(crate) struct ServerSource { pub st: Arc<AppState>, pub runtime: Arc<RuntimeRegistry> }
 
@@ -110,7 +152,7 @@ fn summary(spec: &SessionSpec, transcript: &Path, sid: &str) -> Result<String, S
 
 /// O `tar` em disco: manifesto, bundle do git, conversa (ou resumo) e a fila que espera.
 fn pack_package(env: &crate::accounts::environment::AccountEnvironment, me: &str, rec: &Outgoing, dir: &Path) -> Result<Package, StepFailed> {
-    use hangar_machine_move::{archive, git, manifest::*, mode};
+    use hangar_machine_move::{archive, git, intake, manifest::*, mode};
     let parked = rec.parked.as_ref().ok_or_else(|| step_failed("machine_move_not_parked", "a sessão não foi parada"))?;
     let spec = &parked.spec;
     let transcript = PathBuf::from(parked.transcript.clone().unwrap_or_default());
@@ -120,13 +162,20 @@ fn pack_package(env: &crate::accounts::environment::AccountEnvironment, me: &str
     let _ = std::fs::remove_dir_all(dir);
     std::fs::create_dir_all(dir).map_err(|_| io("o pacote"))?;
     // Com o `check` de novo: desde o `checking` o agente trabalhou o turno inteiro nesta pasta.
-    let export = git::export(Path::new(&rec.origin.git_cwd), &rec.record.id, dir, git::MAX_PACKAGE_BYTES)
+    let export = git::export(Path::new(&rec.origin.git_cwd), &rec.record.id, dir, intake::git_ceiling(rec.intake.as_ref()))
         .map_err(|e| step_failed(e.code, e.detail))?;
     let mut files: Vec<(String, PathBuf)> = vec![(super::PACKAGE_BUNDLE.into(), export.bundle.clone())];
-    let (conversation, kind) = match mode::mode(rec.origin.provider, Path::new(&spec.cwd), Path::new(&rec.cwd_there)) {
-        mode::ConversationMode::Native => {
-            let pieces = portable::collect(spec.provider, &transcript, &dir.join("staging"))
-                .map_err(|e| step_failed(e.code.unwrap_or("machine_move_conversation_io"), e.msg))?;
+    // A pasta e a conversa cresceram até o fim do turno: o tamanho decide de novo aqui.
+    if let Some((code, msg)) = intake::git_refusal(rec.intake.as_ref(), export.manifest.bytes) { return Err(step_failed(code, msg)); }
+    let base = mode::mode(rec.origin.provider, Path::new(&spec.cwd), Path::new(&rec.cwd_there));
+    let pieces = if base == mode::ConversationMode::Native {
+        let pieces = portable::collect(spec.provider, &transcript, &dir.join("staging"))
+            .map_err(|e| step_failed(e.code.unwrap_or("machine_move_conversation_io"), e.msg))?;
+        let whole = intake::fitted(base, rec.intake.as_ref(), export.manifest.bytes, intake::pieces_bytes(&pieces)) == base;
+        whole.then_some(pieces)
+    } else { None };
+    let (conversation, kind) = match pieces {
+        Some(pieces) => {
             let mut listed = Vec::new();
             for (name, file) in pieces {
                 let path = format!("{}/{name}", super::PACKAGE_CONVERSATION);
@@ -136,7 +185,7 @@ fn pack_package(env: &crate::accounts::environment::AccountEnvironment, me: &str
             }
             (Conversation::Native { session_id: sid, files: listed }, "native")
         }
-        mode::ConversationMode::Summary(_) => (Conversation::Summary { text: summary(spec, &transcript, &sid)? }, "summary"),
+        None => (Conversation::Summary { text: summary(spec, &transcript, &sid)? }, "summary"),
     };
     let queue = waiting_rows(env, &spec.key)?;
     let ids = queue.iter().map(row_key).collect();
@@ -153,11 +202,14 @@ fn pack_package(env: &crate::accounts::environment::AccountEnvironment, me: &str
     files.insert(0, (super::PACKAGE_MANIFEST.into(), manifest_path));
     let tar = dir.join("package.tar");
     let entries: Vec<(&str, &Path)> = files.iter().map(|(name, path)| (name.as_str(), path.as_path())).collect();
-    let packed = archive::pack(&tar, &entries).map_err(|e| step_failed(e.code(), e.to_string()))?;
-    if packed.bytes > git::MAX_PACKAGE_BYTES {
-        return Err(step_failed("machine_move_package_too_big", "o pacote passa de 100 MiB"));
+    let part_bytes = rec.intake.as_ref().map(|intake| intake.part_bytes);
+    let packed = if part_bytes.is_some() { archive::pack_compressed(&tar, &entries) } else { archive::pack(&tar, &entries) }
+        .map_err(|e| step_failed(e.code(), e.to_string()))?;
+    // O cabeçalho do `tar` cru soma pouco por arquivo, mas a versão antiga recusa um byte acima.
+    if part_bytes.is_none() && packed.bytes > git::MAX_PACKAGE_BYTES {
+        return Err(step_failed("machine_move_package_too_big", "o pacote passa do que a outra máquina recebe"));
     }
-    Ok(Package { tar, sha256: packed.sha256, bytes: packed.bytes, queue: ids, mode: kind.into() })
+    Ok(Package { tar, sha256: packed.sha256, bytes: packed.bytes, queue: ids, mode: kind.into(), part_bytes })
 }
 
 impl ServerSource {
@@ -167,6 +219,11 @@ impl ServerSource {
         let name = rec.record.session.clone();
         // A parada não chegou a tirar a sessão: ela segue aqui.
         if self.runtime.has_entry(None, &name).await { return Ok(()); }
+        // Sem terminal, a parada deixa o arquivo da sessão: ela volta por ele, e uma abertura nova recusaria o próprio nome.
+        if rec.origin.provider == crate::session_open::AgentProvider::Claude && rec.origin.surface == Surface::Headless
+            && let Some(opened) = self.runtime.open_claude_headless(&name, true).await {
+            return opened.map_err(|error| step_failed(&error.code, error.message));
+        }
         let spec = match parked_spec(rec) {
             Some(spec) => spec.clone(),
             None => {
@@ -196,7 +253,9 @@ impl ServerSource {
             Ok(_) => {}
         }
         // A conversa do OpenCode mora nele, e o espelho daqui é só leitura: não há arquivo a recolher.
-        if rec.origin.provider != crate::session_open::AgentProvider::OpenCode
+        // Com o resumo, a conversa inteira só existe aqui: fica no Arquivo.
+        let summary = rec.package.as_ref().is_some_and(|package| package.mode == "summary");
+        if rec.origin.provider != crate::session_open::AgentProvider::OpenCode && !summary
             && let Some(transcript) = rec.parked.as_ref().and_then(|p| p.transcript.clone()) {
             let trash = st.accounts.env.home.join(".hangar").join("trash").join("machine-moves").join(&rec.record.id);
             let provider = rec.origin.provider;
@@ -230,6 +289,19 @@ impl ServerSource {
 }
 
 impl ServerSource {
+    /// O 202 já respondeu ao pedido: a falha vai ao diário e ao celular.
+    fn tell_failure(&self, rec: &Outgoing, code: &str) {
+        let name = rec.record.session.as_str();
+        // A falha antes da parada também acaba em `Failed`, com a sessão aberta o tempo todo.
+        let stopped = rec.parked.is_some() || rec.record.error.as_ref().is_some_and(|e| e.stage == "parked");
+        let here = rec.record.phase == OutgoingPhase::RolledBack || !stopped;
+        self.st.diag.report("rust.machine_move_failed", name, code, "a mudança de máquina falhou");
+        match crate::push::send::Sender::from_state(self.st.clone()) {
+            Ok(sender) => sender.notify(name, crate::push::send::Notice::MoveFailed { here }),
+            Err(code) => self.st.diag.report("rust.push_config_failed", name, code, "configuração inválida impediu o aviso da mudança de máquina"),
+        }
+    }
+
     /// Parada aqui e não reaberta: a linha caída com Reabrir, como a que o systemd derruba. Sem terminal, o
     /// sidecar ficou e o próximo envio a sobe; o do OpenCode sai na parada.
     fn fallen(&self, rec: &Outgoing) {
@@ -315,12 +387,14 @@ impl Source for ServerSource {
         let name = rec.record.session.clone();
         let view = handoff_view(rec, rec.record.phase);
         let done = rec.record.phase.is_final();
+        let code = rec.record.error.as_ref().map(|e| e.code.as_str());
+        let failure = code.filter(|code| matches!(rec.record.phase, RolledBack | Failed) && *code != "machine_move_cancelled");
         // Antes da linha segurada, que não existe mais depois de o servidor reiniciar.
         if rec.record.phase == Failed { self.fallen(rec); }
         let generation = match self.runtime.move_hold(&name, &rec.record.id) {
             Some(generation) => generation,
-            // Depois da subida a linha segurada não existe mais: volta para a tela mostrar a fase e a fila esperar.
-            None if !done => match self.runtime.hold_handoff(&name, view.clone()) {
+            // Depois da subida a linha segurada não existe mais: volta para a tela mostrar a fase ou a falha, e a fila esperar.
+            None if !done || failure.is_some() => match self.runtime.hold_handoff(&name, view.clone()) {
                 Some(generation) => generation,
                 None => return,
             },
@@ -328,19 +402,20 @@ impl Source for ServerSource {
         };
         self.runtime.handoff_update(&name, generation, view);
         if done {
-            let code = rec.record.error.as_ref().map(|e| e.code.clone());
-            match (rec.record.phase, code) {
-                (Complete, _) => self.runtime.release_handoff(&name, generation, false),
-                (_, Some(code)) if code != "machine_move_cancelled" => {
+            match failure {
+                Some(code) => {
                     // A fila volta na hora a quem ficou com a sessão; a linha ainda mostra o motivo.
-                    self.runtime.fail_handoff(&name, generation, &code);
-                    let runtime = self.runtime.clone();
+                    self.runtime.fail_handoff(&name, generation, code);
+                    let asked = rec.brought_back();
+                    if !asked { self.tell_failure(rec, code); }
+                    let (st, runtime) = (self.st.clone(), self.runtime.clone());
                     tokio::spawn(async move {
-                        tokio::time::sleep(FAILED_SHOWN).await;
+                        tokio::time::sleep(if asked { BACK_SHOWN } else { FAILED_SHOWN }).await;
                         runtime.release_handoff(&name, generation, false);
+                        st.list.invalidate();
                     });
                 }
-                _ => self.runtime.release_handoff(&name, generation, true),
+                None => self.runtime.release_handoff(&name, generation, rec.record.phase != Complete),
             }
         }
         self.st.list.invalidate();
@@ -394,12 +469,12 @@ async fn start(st: &Arc<AppState>, name: &str, machine: &str, agent: bool) -> Re
     let Some(generation) = runtime.hold_handoff(name, handoff_view(&rec, OutgoingPhase::WaitingIdle)) else {
         fail(&mut rec, "checking", "session_transfer_busy", "outra troca já segura esta sessão");
         step(&home, &mut rec, OutgoingPhase::Failed);
-        abort_quietly(&dst, &rec).await;
+        abort_quietly(&dst, &mut rec).await;
         return Err(OpenError::new(409, "session_transfer_busy", "outra troca já segura esta sessão"));
     };
     if !step(&home, &mut rec, OutgoingPhase::WaitingIdle) {
         runtime.release_handoff(name, generation, true);
-        abort_quietly(&dst, &rec).await;
+        abort_quietly(&dst, &mut rec).await;
         return Err(OpenError::new(500, "machine_move_record_io", "o registro da mudança não foi gravado"));
     }
     st.list.invalidate();

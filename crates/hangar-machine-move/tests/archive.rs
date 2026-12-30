@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use hangar_machine_move::archive::{pack, unpack};
+use hangar_machine_move::archive::{pack, pack_compressed, part_path, unpack, unpack_parts};
 
 fn raw_entry(builder: &mut tar::Builder<fs::File>, name: &[u8], kind: tar::EntryType, link: Option<&[u8]>, data: &[u8]) {
     let mut header = tar::Header::new_old();
@@ -40,6 +40,39 @@ fn pack_and_unpack_keep_the_bytes_and_hash_the_whole_file() {
     assert_eq!(files, ["repo.bundle", "conversation/sub/sid.jsonl"]);
     assert_eq!(fs::read(dest.join("repo.bundle")).unwrap(), [0u8, 159, 146, 150, 255]);
     assert_eq!(fs::read_to_string(dest.join("conversation/sub/sid.jsonl")).unwrap(), "{\"a\":1}\n");
+}
+
+#[test]
+fn a_compressed_package_in_parts_comes_back_whole_and_a_broken_one_leaves_nothing() {
+    let root = tempfile::Builder::new().prefix("t3-archive").tempdir().unwrap();
+    let jsonl = root.path().join("sid.jsonl");
+    let text: String = (0..4000).map(|n| format!("{{\"line\":{n}}}\n")).collect();
+    fs::write(&jsonl, &text).unwrap();
+    let archive = root.path().join("package.tar");
+    let packed = pack_compressed(&archive, &[("conversation/sid.jsonl", &jsonl)]).unwrap();
+    let raw = fs::read(&archive).unwrap();
+    assert_eq!((packed.bytes, packed.sha256), (raw.len() as u64, hangar_core::ids::sha256_hex(&raw)));
+    assert!(raw.len() < text.len());
+
+    let parts = root.path().join("parts");
+    fs::create_dir(&parts).unwrap();
+    let chunks: Vec<&[u8]> = raw.chunks(raw.len() / 3 + 1).collect();
+    for (n, chunk) in chunks.iter().enumerate() { fs::write(part_path(&parts, n as u32), chunk).unwrap(); }
+    let count = chunks.len() as u32;
+    let dest = root.path().join("out");
+    assert_eq!(unpack_parts(&parts, count, &dest).unwrap(), ["conversation/sid.jsonl"]);
+    assert_eq!(fs::read_to_string(dest.join("conversation/sid.jsonl")).unwrap(), text);
+
+    let broken = root.path().join("broken");
+    assert!(unpack_parts(&parts, count - 1, &broken).is_err(), "falta a última parte");
+    fs::remove_file(part_path(&parts, 1)).unwrap();
+    assert!(unpack_parts(&parts, count, &broken).is_err(), "falta uma do meio");
+    let mut flipped = chunks[1].to_vec();
+    let middle = flipped.len() / 2;
+    flipped[middle] ^= 0xff;
+    fs::write(part_path(&parts, 1), flipped).unwrap();
+    assert!(unpack_parts(&parts, count, &broken).is_err(), "parte corrompida");
+    assert!(!broken.exists());
 }
 
 #[test]
