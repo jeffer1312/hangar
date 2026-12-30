@@ -273,7 +273,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "slack-um-clique" => Some(slack_app::render),
         "google-um-clique" => Some(google_app::render),
         "integracoes-entre-maquinas" => Some(remote_integrations::render),
-        "continuar-em-outra-maquina" => Some(machine_move::render),
+        "continuar-em-outra-maquina" | "levar-o-grupo" => Some(machine_move::render),
         "central-beta" => Some(central_beta::render),
         "central-bento" => Some(central_bento::render),
         "central-caixa-de-conversa" => Some(central_composer::render),

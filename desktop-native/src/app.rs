@@ -158,6 +158,7 @@ pub(crate) use servers::{ServerEntry, new_id as new_server_id};
 pub(crate) use invite::computer_name;
 // Partes de vista que a miniatura das novidades (`crate::news`) também desenha.
 pub(crate) use linked_subagents::{linked_group_frame, linked_row_face};
+pub(crate) use machine_move::{MOVE_STAGE_HEIGHT, MoveOrb, MovePlace, MoveSpot, MoveStage, MoveStep, MoveStepKind, move_rider_card, move_size, move_stage, move_step_row};
 pub(crate) use rows::{agent_card, agent_clock, lettered_button, lettered_line};
 pub(crate) use files::comment_card;
 pub(crate) use org_photo::person_photo;

@@ -13,7 +13,7 @@ pub(crate) mod news;
 #[cfg(any(test, debug_assertions))]
 mod preview;
 mod send;
-mod stage;
+pub(in crate::app) mod stage;
 pub(in crate::app) use send::{Shown as SendShown, link_row};
 
 /// De quanto em quanto tempo a escolha é levada às máquinas que ainda não a têm.
@@ -265,8 +265,12 @@ impl Hangar {
 
     /// O ícone da etiqueta da máquina; sem etiqueta, o notebook, como no resto do app.
     fn main_machine_icon(&self, server: &str) -> IconName {
-        self.servers.iter().find(|entry| entry.id == server).and_then(|entry| self.tags.get(&servers::norm(&entry.address)))
-            .and_then(|tags| tags.machine.as_ref()).map_or(IconName::Laptop, |tag| tags::machine_icon(&tag.icon))
+        self.servers.iter().find(|entry| entry.id == server).map_or(IconName::Laptop, |entry| self.machine_icon_at(&entry.address))
+    }
+
+    /// O mesmo ícone pelo endereço (ou pela chave dele).
+    pub(in crate::app) fn machine_icon_at(&self, address: &str) -> IconName {
+        self.tags.get(&servers::norm(address)).and_then(|tags| tags.machine.as_ref()).map_or(IconName::Laptop, |tag| tags::machine_icon(&tag.icon))
     }
 
     /// Grava a principal e as separadas em todas. O pedido segue mesmo com a tela fechada.

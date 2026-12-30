@@ -1450,7 +1450,7 @@ fn is_sensitive_config_subdir(normalized: &str) -> bool {
         .any(|sub| normalized == *sub || normalized.starts_with(&format!("{sub}-")))
 }
 
-fn is_sensitive_filename(normalized: &str) -> bool {
+pub(crate) fn is_sensitive_filename(normalized: &str) -> bool {
     if SENSITIVE_FILENAMES.contains(&normalized) {
         return true;
     }

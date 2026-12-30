@@ -394,6 +394,8 @@ export interface SessionHandoff {
   uncertain?: boolean;
   /** O que vai pela rede, já compactado; só depois de empacotar. */
   package_bytes?: number | null;
+  /** Quanto do pacote a máquina de destino já recebeu. */
+  sent_bytes?: number | null;
 }
 
 export type MachineMovePhase = 'checking' | 'waiting_idle' | 'parked' | 'packed' | 'sent' | 'opening'
