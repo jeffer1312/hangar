@@ -984,12 +984,13 @@ impl Hangar {
     }
 
     /// A máquina de `url` entrou neste aparelho, salva por `address`: a linha casa com o registro sem esperar outra leitura, e a
-    /// volta passa a ser medida. A medição em voo saiu sem o token.
-    pub(super) fn machine_entered(&mut self, url: &str, address: &str, cx: &mut Context<Self>) {
+    /// volta passa a ser medida. A medição em voo saiu sem o token. `peer_id`: o registro, quando já se sabe qual é.
+    pub(super) fn machine_entered(&mut self, peer_id: Option<String>, url: &str, address: &str, cx: &mut Context<Self>) {
         // A que já tinha este endereço mantém o id dela na lista.
         let Some(entry_id) = self.server_entry(&servers::norm(address)).map(|s| s.id.clone()) else { return };
         let m = &mut self.machines;
-        let Some(peer_id) = m.peers.ok().and_then(|list| list.iter().find(|p| host_key(&p.url) == host_key(url))).map(|p| p.id.clone()) else { return };
+        let listed = || m.peers.ok().and_then(|list| list.iter().find(|p| host_key(&p.url) == host_key(url))).map(|p| p.id.clone());
+        let Some(peer_id) = peer_id.or_else(listed) else { return };
         m.ids.insert(entry_id.clone(), Some(peer_id.clone()));
         m.reasons.insert(entry_id, Reason::Empty);
         m.checks.remove(&peer_id);
@@ -1710,7 +1711,7 @@ impl Hangar {
                     Ok(token) => {
                         self.readded.insert(servers::norm(&url));
                         self.merge_servers(vec![ServerEntry { id: servers::new_id(), label: peer_id.clone(), address: url.clone(), token, ..Default::default() }], cx);
-                        self.machine_entered(&url, &url, cx);
+                        self.machine_entered(Some(peer_id), &url, &url, cx);
                     }
                     Err(error) => self.machines.adopt_error = Some((peer_id, error)),
                 }
@@ -2181,7 +2182,9 @@ impl Hangar {
         let adopting = peer_id.is_some() && m.adopting == peer_id;
         let ahead = self.line_ahead(&line, row).filter(|_| !adopting);
         let entering = ahead == Some(Standing::Adding);
-        let joining = adopting || entering;
+        // O pedido em curso já espera a liberação na outra máquina: usar o token agora o atropelaria.
+        let approving = ahead == Some(Standing::Waiting) && line.peer.as_ref().is_some_and(|p| self.entry_awaits_approval(&p.url));
+        let joining = adopting || entering || approving;
         let adopt_error = if joining { None } else {
             m.adopt_error.as_ref().filter(|(id, _)| Some(id) == peer_id.as_ref()).map(|(_, e)| e.clone())
                 .or_else(|| match ahead { Some(Standing::Failed(why)) => Some(tr("machines_peer_not_entered_why").replace("{motivo}", &why)), _ => None })
@@ -2189,7 +2192,8 @@ impl Hangar {
 
         // Neste aparelho: desligar só esconde (a entrada e o token ficam); ligar sem entrada usa o token que o servidor guarda.
         let saved = line.entry.is_some();
-        let legend = if adopting { tr("machines_testing") } else if entering { tr("machines_peer_entering") } else if !saved { tr("machines_peer_no_token_here") } else {
+        let legend = if adopting { tr("machines_testing") } else if entering { tr("machines_peer_entering") }
+            else if approving { tr_shared("connect_row_waiting", &[]) } else if !saved { tr("machines_peer_no_token_here") } else {
             tr(match row {
                 Row::Shown => "machines_row_shown", Row::Testing => "machines_testing", Row::Silent => "machines_row_silent",
                 Row::TokenRefused => "machines_row_token_refused", Row::NoToken => "machines_peer_no_token_here",
@@ -2249,7 +2253,7 @@ impl Hangar {
             .when_some(blocked, |el, why| el.tooltip(move |window, cx| Tooltip::new(why.clone()).build(window, cx)));
         let tone = match card {
             Card::Testing | Card::Off => theme::border(),
-            Card::MissingToken if entering => theme::border(),
+            Card::MissingToken if entering || approving => theme::border(),
             Card::Ok => theme::success(),
             Card::OneWay | Card::MissingToken | Card::NoTheirId | Card::NoOwnId | Card::NoRegistration | Card::Paused => theme::warning(),
             _ => theme::danger(),
@@ -2267,6 +2271,8 @@ impl Hangar {
                 Card::Testing => el.child(phrase(format!("◌ {}", tr("machines_peer_testing_both")))),
                 Card::Ok => el.child(phrase(format!("✓ {}", tr("machines_peer_ok")))),
                 Card::MissingToken if entering => el.child(phrase(fill("machines_peer_entering_title"))).child(muted(tr("machines_peer_entering_p"))),
+                Card::MissingToken if approving => el.child(phrase(tr_shared("connect_row_waiting", &[])))
+                    .child(muted(tr("connect_computer_approve_there").replace("{name}", &name))),
                 Card::MissingToken => el.child(phrase(fill("machines_peer_missing_token"))).child(muted(fill("machines_peer_missing_token_p")))
                     .when(!saved, |el| el.child(div().flex().child(Button::new("machines-peer-use-token").primary().small()
                         .label(if adopting { tr("machines_testing") } else { fill("machines_peer_use_token") }).loading(adopting).disabled(adopting)

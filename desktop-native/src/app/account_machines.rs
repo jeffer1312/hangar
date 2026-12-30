@@ -84,7 +84,7 @@ impl EnterFailure {
 
     /// Hangar conectado de antes do `device_status`: só a recusa diz que o outro computador espera a liberação, e ela acaba sozinha.
     pub(super) fn of_server(error: &Failure, text: String) -> Self {
-        let dropped = error.status.is_none_or(|status| status >= 500);
+        let dropped = error.status.is_none_or(|status| status >= 500) && error.code.as_deref() != Some("invalid_response");
         Self { text, retry: dropped || error.code.as_deref() == Some("connect_peer_pending"), dropped }
     }
 }
@@ -116,6 +116,16 @@ const BORROW_AFTER: usize = 2;
 
 /// `failures`: contando a de agora. `answered`: a conta ou o computador já disse não a este app, e a queda seguinte não muda isso.
 fn borrows(failure: &EnterFailure, failures: usize, answered: bool) -> bool { failure.dropped && !answered && failures >= BORROW_AFTER }
+
+/// O que a tela Máquinas diz da entrada. A falha que ainda tenta sozinha não espera a pessoa: até a chave do servidor entrar em jogo
+/// segue "entrando", e depois a tela oferece o botão.
+fn ahead(standing: Standing, attempt: Option<&Attempt>, failures: usize) -> Option<Standing> {
+    match standing {
+        Standing::Failed(_) if matches!(attempt, Some(Attempt::Failed { next: Some(_), .. })) => (failures < BORROW_AFTER).then_some(Standing::Adding),
+        Standing::Adding | Standing::Waiting | Standing::Failed(_) => Some(standing),
+        _ => None,
+    }
+}
 
 /// A situação à direita do nome; `None` é a que pede um botão. `entering`: a tela "Você entrou", que fala da conexão.
 pub(super) fn standing_label(standing: &Standing, entering: bool) -> Option<Div> {
@@ -608,10 +618,19 @@ impl Hangar {
     /// O que a entrada sozinha faz agora com a máquina que o servidor conhece por `url` e falta neste app. `None`: não há entrada a
     /// esperar, e quem decide é a pessoa.
     pub(super) fn entry_ahead(&self, url: &str) -> Option<Standing> {
+        let machine = self.account_machine_at(url)?;
+        ahead(self.account_standing(machine), self.account.attempts.get(&machine.host), self.account.tries.get(&machine.host).copied().unwrap_or(0))
+    }
+
+    /// O pedido foi feito e espera a liberação na outra máquina; a que só falta liberar na conta não tem pedido em curso.
+    pub(super) fn entry_awaits_approval(&self, url: &str) -> bool {
+        self.account_machine_at(url).is_some_and(|machine| self.account.attempts.get(&machine.host) == Some(&Attempt::Waiting))
+    }
+
+    fn account_machine_at(&self, url: &str) -> Option<&ConnectMachine> {
         let host = crate::voice::host_of(url)?;
         let Some(Ok(list)) = &self.account.list else { return None };
-        let machine = list.iter().find(|machine| machine.host.eq_ignore_ascii_case(&host))?;
-        Some(self.account_standing(machine)).filter(|standing| matches!(standing, Standing::Adding | Standing::Waiting | Standing::Failed(_)))
+        list.iter().find(|machine| machine.host.eq_ignore_ascii_case(&host))
     }
 
     /// A máquina `id` já está salva aqui, ou pode estar: a entrada que ainda não disse o nome dela pode ser esta por outro endereço, e a
@@ -699,7 +718,7 @@ impl Hangar {
                     Ok(Ok((entry, machine_id))) => {
                         let url = entry.base_url.clone();
                         let entry = this.keep_entered(entry, machine_id, cx);
-                        this.machine_entered(&url, &entry.address, cx);
+                        this.machine_entered(None, &url, &entry.address, cx);
                         let address = super::servers::norm(&entry.address);
                         if this.account.refused.remove(&address) {
                             this.account.reconnect.insert(address);
@@ -893,8 +912,8 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::{AccountWatch, Attempt, EnterFailure, Memory, Standing, ThisComputer, blocked_by, borrows, connect_hosts, enters_alone, gone_hosts, is_name_of, memory_key,
-        newcomers, numbered_name, previous_link, read_memory, retry_minutes, standing, unreleased};
+    use super::{AccountWatch, Attempt, BORROW_AFTER, EnterFailure, Memory, Standing, ThisComputer, ahead, blocked_by, borrows, connect_hosts, enters_alone, gone_hosts,
+        is_name_of, memory_key, newcomers, numbered_name, previous_link, read_memory, retry_minutes, standing, unreleased};
     // O nome explícito vence qualquer `test` trazido por glob.
     use core::prelude::v1::test;
     use hangar_connect_client::{AccountDevice, Code, ConnectMachine, DeviceStatus, Error};
@@ -1067,6 +1086,24 @@ mod tests {
             server(Some(429), "connect_peer_refused")] {
             assert!(!borrows(&answer, 9, false), "{answer:?}");
         }
+    }
+
+    #[test]
+    fn an_unreadable_reply_is_not_a_drop() {
+        let failure = crate::api::Failure { uncertain: true, code: Some("invalid_response".into()), ..crate::api::Failure::local("delivery_uncertain") };
+        let failure = EnterFailure::of_server(&failure, String::new());
+        assert!(!failure.dropped && !failure.retry, "{failure:?}");
+    }
+
+    #[test]
+    fn a_failure_that_retries_by_itself_does_not_ask_for_the_person() {
+        let failed = |next| Attempt::Failed { error: "rede".into(), next };
+        let seen = |attempt: &Attempt, failures| ahead(standing(false, false, true, false, false, Some(attempt)), Some(attempt), failures);
+        assert_eq!(seen(&failed(Some(10.)), 1), Some(Standing::Adding), "a volta seguinte já vem");
+        assert_eq!(seen(&failed(Some(10.)), BORROW_AFTER), None, "o botão volta");
+        assert_eq!(seen(&failed(None), 1), Some(Standing::Failed("rede".into())), "só a pessoa resolve");
+        assert_eq!(seen(&Attempt::Waiting, 0), Some(Standing::Waiting));
+        assert_eq!(ahead(Standing::Out, None, 0), None);
     }
 
     #[test]
