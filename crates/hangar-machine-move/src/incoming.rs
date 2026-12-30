@@ -128,6 +128,12 @@ pub fn folders_from<'a>(records: &'a [Incoming], source: &'a str) -> impl Iterat
         .filter_map(|record| record.folder.as_ref()).filter(|folder| Path::new(&folder.cwd).exists())
 }
 
+/// A pasta que a outra sessão da mesma pasta trouxe, se ainda está na branch desta: a que ficou só com os arquivos
+/// desmarcados está de HEAD solto, e a sessão perderia a branch nela.
+pub fn joined_folder<'a>(records: &'a [Incoming], source: &'a str, state: &str, branch: Option<&str>) -> Option<&'a Folder> {
+    folders_from(records, source).find(|folder| folder.state == state && git::branch_of(Path::new(&folder.cwd)).is_ok_and(|open| open.as_deref() == branch))
+}
+
 pub fn unknown(id: &str) -> OpenError { OpenError::new(404, "machine_move_unknown", format!("mudança {id} desconhecida aqui")) }
 
 pub fn store(home: &Path) -> Store { Store::incoming(&crate::records_dir(home)) }
@@ -334,12 +340,15 @@ async fn open_steps(host: &Arc<dyn Receiver>, home: &Path, id: &str) -> Result<V
     blocking(move || host2.name_free(&n, &i)).await.map_err(at("name"))?;
 
     // A outra sessão desta pasta já a trouxe, no mesmo estado: as duas seguem na mesma, e o git não é importado de novo.
-    let (h, source, state) = (home.to_owned(), record.record.source.clone(), manifest.git.state.clone());
+    let (h, source, state, branch) = (home.to_owned(), record.record.source.clone(), manifest.git.state.clone(), manifest.git.branch.clone());
     let joined = blocking(move || {
         let _guard = lock();
         let records: Vec<Incoming> = store(&h).list::<Incoming>().map_err(record_error)?.into_iter().flatten().collect();
-        Ok(folders_from(&records, &source).find(|folder| Some(&folder.state) == state.as_ref()).map(|folder| folder.cwd.clone()))
+        Ok(state.and_then(|state| joined_folder(&records, &source, &state, branch.as_deref())).map(|folder| folder.cwd.clone()))
     }).await.map_err(at("git"))?;
+    if joined.is_none() && !manifest.there.is_empty() {
+        return Err(at("files")(OpenError::new(409, "machine_move_files_unlisted", "a pasta que já tinha os arquivos escolhidos mudou nesta máquina; mude a sessão de novo")));
+    }
 
     // A pasta planejada pode ter sido ocupada desde a oferta: a primeira livre ao lado.
     let mut cwd = PathBuf::from(joined.as_ref().unwrap_or(&record.plan.cwd));
@@ -548,7 +557,7 @@ mod tests {
                 git: crate::git::GitManifest { id: "m1".into(), branch: None, tip: "a".repeat(40), index: "a".repeat(40), worktree: "a".repeat(40),
                     origin: "o".into(), bundle_sha256: String::new(), bytes: 0, state: None },
                 conversation: Conversation::Native { session_id: "c".into(), files: vec![ConversationFile { path: bad.into(), sha256: String::new(), bytes: 0 }] },
-                queue: Vec::new(), files: Vec::new(), items: Vec::new(),
+                queue: Vec::new(), files: Vec::new(), items: Vec::new(), there: Vec::new(),
                 source: SourceManifest { machine: "a".into(), os: "linux".into(), cwd: "/x".into() },
             };
             let raw = dir.join("manifest.json");

@@ -43,7 +43,7 @@ export interface MachineMovePreview {
 
 /** `hint`: por que não vem marcado (pode ter senha, dá para refazer lá). `blocked`: não se lê aqui ou tem nome que o pacote não aceita. */
 export interface MachineMoveIgnored { path: string; bytes: number; keep: boolean; hint: 'secret' | 'rebuilt' | null; blocked: boolean }
-/** `packed`: o que pesa no pacote, já comprimido. `stays`: já ficou aqui quando outra sessão da pasta foi, e começa desmarcado. */
+/** `packed`: o que pesa no pacote, já comprimido. `stays`: já ficou aqui quando outra sessão da pasta foi: a cópia de lá segue sem ele, e não dá para marcar. */
 export interface MachineMoveFresh { path: string; bytes: number; packed: number; stays: boolean }
 
 // Uma pasta com muito arquivo novo leva dezenas de segundos para ser medida.

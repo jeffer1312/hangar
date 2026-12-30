@@ -33,7 +33,7 @@ pub(super) fn chips<'a>(riders: impl IntoIterator<Item = (&'a str, &'a Preview)>
         if !folders.insert(folder.to_owned()) { continue; }
         let chip = |item: &Ignored, fresh: bool| {
             let shown = fresh || preview.files_room.is_some();
-            Chip { key: format!("{folder}\n{}", item.path), folder: folder.to_owned(), session: name.to_owned(), item: item.clone(), deletes: preview.deletes, fresh, shown, sendable: shown && !item.blocked }
+            Chip { key: format!("{folder}\n{}", item.path), folder: folder.to_owned(), session: name.to_owned(), item: item.clone(), deletes: preview.deletes, fresh, shown, sendable: shown && !item.blocked && item.hint.as_deref() != Some("stays") }
         };
         out.extend(preview.fresh.iter().map(|item| chip(item, true)));
         out.extend(preview.ignored.iter().flatten().map(|item| chip(item, false)));
@@ -293,7 +293,7 @@ mod tests {
         assert_eq!((lost(&chips, &picks), left_bytes(riders[1], &chips, &picks)), (Vec::new(), 80 * MB));
     }
 
-    /// O texto que comprime não abre o espaço do tamanho dele, o que não se copia não se marca e o que já ficou aqui começa desmarcado.
+    /// O texto que comprime não abre o espaço do tamanho dele, o que não se copia não se marca nem o que já ficou aqui.
     #[test]
     fn what_is_left_behind_counts_as_it_weighs_in_the_package() {
         let a: Preview = serde_json::from_value(json!({"ok": true, "folder": "/r/a", "files_room": 10, "ignored": [{"path": "pgdata/", "blocked": true}],
@@ -301,7 +301,7 @@ mod tests {
         let chips = chips([("a", &a)]);
         let (picks, of) = (Picks::default(), |path: &str| chips.iter().find(|chip| chip.item.path == path).unwrap());
         assert_eq!(left_bytes(("a", &a), &chips, &picks), 100);
-        assert_eq!(["pgdata/", "tabela.csv", "a.txt"].map(|path| (of(path).shown, of(path).sendable, picks.has(of(path)))), [(true, false, false), (true, true, false), (true, true, true)]);
+        assert_eq!(["pgdata/", "tabela.csv", "a.txt"].map(|path| (of(path).shown, of(path).sendable, picks.has(of(path)))), [(true, false, false), (true, false, false), (true, true, true)]);
     }
 
     fn going(phase: &str, extra: Value) -> SessionInfo {

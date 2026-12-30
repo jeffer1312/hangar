@@ -1,4 +1,5 @@
 //! Arquivos que o git não leva (ignorados) e a pessoa escolheu mandar: a lista, a cópia no pacote e a chegada na pasta de lá.
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -60,6 +61,34 @@ pub fn fresh(dir: &Path) -> (Vec<(String, u64)>, usize) {
     let mut items: Vec<(String, u64)> = items.into_iter().zip(sizes).collect();
     items.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     (items, files.len())
+}
+
+/// O que um item escolhido levava: a impressão dos arquivos dele e o peso.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Item { pub print: String, pub bytes: u64 }
+
+pub type Items = BTreeMap<String, Item>;
+
+/// Cada um de `chosen` com o que `collect` achou nele. A impressão muda com o nome, o tamanho ou a hora de qualquer arquivo.
+pub fn items(chosen: &[String], found: &[(ExtraFile, PathBuf)]) -> Items {
+    let chosen = sorted(chosen);
+    let mut files: Vec<_> = found.iter().collect();
+    files.sort_by(|a, b| a.0.path.cmp(&b.0.path));
+    let mut prints: Vec<(crate::archive::Sha256, u64)> = chosen.iter().map(|_| (crate::archive::Sha256::new(), 0)).collect();
+    for (file, here) in files {
+        let Some((print, bytes)) = holder(&chosen, &file.path).and_then(|at| prints.get_mut(at)) else { continue };
+        let at = fs::symlink_metadata(here).and_then(|meta| meta.modified()).ok()
+            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |at| at.as_nanos());
+        print.update(format!("{}\0{}\0{at}\0{:?}\0{}\0", file.path, file.bytes, file.mode, file.link.as_deref().unwrap_or_default()).as_bytes());
+        *bytes += file.bytes;
+    }
+    chosen.into_iter().zip(prints).map(|(item, (print, bytes))| (item, Item { print: print.hex(), bytes })).collect()
+}
+
+/// Tira de `found` os arquivos dos itens de `there`.
+pub fn without(found: Vec<(ExtraFile, PathBuf)>, there: &BTreeSet<String>) -> Vec<(ExtraFile, PathBuf)> {
+    let there: Vec<String> = there.iter().cloned().collect();
+    found.into_iter().filter(|(file, _)| holder(&there, &file.path).is_none()).collect()
 }
 
 /// Caminho comum dentro da pasta: o que a pessoa desmarcou nunca aponta para fora dela.

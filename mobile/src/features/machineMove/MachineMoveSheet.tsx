@@ -249,6 +249,7 @@ export function MachineMoveSheet({ serverId, name, onDone, onOpen, onGoing }: {
   const folders = new Set(visible.map((chip) => chip.folder)).size;
   const faceOf = (chip: MachineMoveChip): { icon: IconName; note: string } => {
     const size = fmtBytes(chip.bytes), folder: IconName = chip.path.endsWith('/') ? 'Folder' : 'FileText';
+    if (chip.hint === 'stays') return { icon: folder, note: `${size} · ${m.machine_move_hint_stays()}` };
     if (!chip.sendable) return { icon: folder, note: m.machine_move_hint_blocked() };
     if (chip.fresh) return { icon: folder, note: `${size} · ${m.machine_move_hint_fresh()}` };
     if (chip.hint === 'secret') return { icon: 'Key', note: m.machine_move_hint_secret() };
@@ -376,19 +377,19 @@ const styles = StyleSheet.create((theme) => ({
   glow: { position: 'absolute', left: 0, right: 0, top: 0, height: MOVE_STAGE_HEIGHT + 100 },
   body: { paddingHorizontal: PAD },
   section: { paddingHorizontal: PAD },
-  git: { height: 20, paddingHorizontal: PAD, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7 },
+  git: { height: 20, paddingHorizontal: PAD, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: theme.base.space[1.5] },
   branch: { flexShrink: 1, fontSize: theme.base.text.xs, fontWeight: theme.base.weight.medium },
   small: { flexShrink: 1, fontSize: theme.base.text.xs },
-  whole: { flexDirection: 'row', alignItems: 'center', gap: 9 },
+  whole: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2] },
   wholeText: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium },
   cards: { marginHorizontal: PAD, flexDirection: 'row', flexWrap: 'wrap', gap: GAP },
   chips: { marginHorizontal: PAD, flexDirection: 'row', flexWrap: 'wrap', gap: GAP },
-  more: { minHeight: 36, paddingHorizontal: 12, justifyContent: 'center' },
+  more: { minHeight: 36, paddingHorizontal: theme.base.space[3], justifyContent: 'center' },
   notes: { paddingHorizontal: PAD, paddingTop: theme.base.space[3], gap: theme.base.space[1] },
   warn: { fontSize: theme.base.text.xs, lineHeight: 18, color: theme.tokens.status.warning },
   danger: { fontSize: theme.base.text.xs, lineHeight: 18, color: theme.tokens.status.error },
   help: { fontSize: theme.base.text.xs, lineHeight: 18, color: theme.tokens.text.muted },
-  headline: { alignItems: 'center', gap: 7, paddingBottom: 18 },
+  headline: { alignItems: 'center', gap: theme.base.space[1.5], paddingBottom: theme.base.space[4] },
   title: { textAlign: 'center', fontSize: theme.base.text.xl, lineHeight: 27, fontWeight: theme.base.weight.semibold },
   sub: { textAlign: 'center', fontSize: theme.base.text.xs },
   steps: { gap: GAP },
@@ -397,7 +398,7 @@ const styles = StyleSheet.create((theme) => ({
   weightLine: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: theme.base.space[3] },
   weightText: { flex: 1 },
   total: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold, fontVariant: ['tabular-nums'] },
-  button: { height: 52, borderRadius: 15, borderCurve: 'continuous', overflow: 'hidden' },
+  button: { height: 52, borderRadius: theme.base.radius.lg, borderCurve: 'continuous', overflow: 'hidden' },
   buttonFace: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: theme.base.space[2], paddingHorizontal: theme.base.space[3] },
   buttonText: { flexShrink: 1, fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold },
   quiet: { flexShrink: 1, fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium },

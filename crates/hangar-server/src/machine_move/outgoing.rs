@@ -178,9 +178,13 @@ fn pack_package(env: &crate::accounts::environment::AccountEnvironment, me: &str
     let export = git::export(Path::new(&rec.origin.git_cwd), &rec.record.id, dir, intake::git_ceiling(rec.intake.as_ref()), &rec.leave)
         .map_err(|e| step_failed(e.code, e.detail))?;
     let mut files: Vec<(String, PathBuf)> = vec![(super::PACKAGE_BUNDLE.into(), export.bundle.clone())];
-    let chosen: &[String] = if files_there(&env.home, rec) { &[] } else { &rec.files };
-    let collect = || extra::collect(Path::new(&rec.origin.git_cwd), chosen).map_err(|e| step_failed(e.code.unwrap_or("machine_move_file_unreadable"), e.msg));
-    let mut extra = collect()?;
+    let collect = || -> Result<_, StepFailed> {
+        let found = extra::collect(Path::new(&rec.origin.git_cwd), &rec.files).map_err(|e| step_failed(e.code.unwrap_or("machine_move_file_unreadable"), e.msg))?;
+        let items = extra::items(&rec.files, &found);
+        let (there, changed) = files_there(&env.home, rec, &items);
+        Ok((extra::without(found, &there), items, there, changed))
+    };
+    let (mut extra, mut items, mut there, mut changed) = collect()?;
     // A pasta e a conversa cresceram até o fim do turno: o tamanho decide de novo aqui.
     let files_bytes = extra::weight(&extra);
     if let Some((code, msg)) = intake::git_refusal(rec.intake.as_ref(), export.manifest.bytes, files_bytes) { return Err(step_failed(code, msg)); }
@@ -212,7 +216,7 @@ fn pack_package(env: &crate::accounts::environment::AccountEnvironment, me: &str
         format: FORMAT, id: rec.record.id.clone(),
         session: SessionManifest { name: rec.record.session.clone(), provider: rec.origin.provider, surface: rec.origin.surface,
             model: spec.model.clone(), effort: spec.effort.clone(), permission: spec.permission_mode.map(|m| m.name().to_owned()), engine },
-        git: export.manifest, conversation, queue, files: Vec::new(), items: chosen.to_vec(),
+        git: export.manifest, conversation, queue, files: Vec::new(), items: rec.files.clone(), there: Vec::new(),
         source: SourceManifest { machine: me.into(), os: std::env::consts::OS.into(), cwd: spec.cwd.clone() },
     };
     let manifest_path = dir.join(super::PACKAGE_MANIFEST);
@@ -223,14 +227,15 @@ fn pack_package(env: &crate::accounts::environment::AccountEnvironment, me: &str
     let packed = loop {
         let outside: Vec<(String, PathBuf)> = extra.iter().filter(|(file, _)| file.link.is_none()).map(|(file, here)| (file.packed(), here.clone())).collect();
         manifest.files = extra.into_iter().map(|(file, _)| file).collect();
+        manifest.there = there.iter().cloned().collect();
         std::fs::write(&manifest_path, manifest.to_json()).map_err(|_| io("o manifesto"))?;
         let entries: Vec<(&str, &Path)> = files.iter().chain(&outside).map(|(name, path)| (name.as_str(), path.as_path())).collect();
         match if part_bytes.is_some() { archive::pack_compressed(&tar, &entries) } else { archive::pack(&tar, &entries) } {
             Ok(packed) => break packed,
-            // Arquivo temporário apagado entre a lista e a cópia: a lista é refeita sem ele.
-            Err(archive::ArchiveError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound && again > 0 && !outside.is_empty() => {
+            // Arquivo apagado ou encurtado entre a lista e a cópia: a lista é refeita.
+            Err(archive::ArchiveError::Io(error)) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::UnexpectedEof) && again > 0 && !outside.is_empty() => {
                 again -= 1;
-                extra = collect()?;
+                (extra, items, there, changed) = collect()?;
             }
             Err(error) => return Err(step_failed(error.code(), error.to_string())),
         }
@@ -239,7 +244,7 @@ fn pack_package(env: &crate::accounts::environment::AccountEnvironment, me: &str
     if part_bytes.is_none() && packed.bytes > git::MAX_PACKAGE_BYTES {
         return Err(step_failed("machine_move_package_too_big", "o pacote passa do que a outra máquina recebe"));
     }
-    Ok(Package { tar, sha256: packed.sha256, bytes: packed.bytes, queue: ids, mode: kind.into(), part_bytes })
+    Ok(Package { tar, sha256: packed.sha256, bytes: packed.bytes, queue: ids, mode: kind.into(), part_bytes, items, changed })
 }
 
 impl ServerSource {
@@ -301,8 +306,10 @@ impl ServerSource {
             .any(|row| row.name != name && row.git_cwd.as_ref().or(row.cwd.as_ref()).is_some_and(|cwd| hangar_workspace::real(Path::new(cwd)).starts_with(&folder))));
         // Só a worktree do Hangar: a pasta principal nunca. Os arquivos ignorados saem junto: a prévia já avisou dos que não voltam.
         let ends = rec.origin.managed_worktree && !shared;
-        // O que a pessoa deixou aqui só existe nesta pasta: ela fica, sem segurar a branch.
-        if ends && !rec.leave.is_empty() {
+        let changed = rec.package.as_ref().is_some_and(|package| package.changed);
+        if ends && changed { left.push("a pasta daqui ficou: arquivos fora do git mudaram depois que outra sessão os levou".into()); }
+        // O que a pessoa deixou aqui, ou mudou depois da cópia, só existe nesta pasta: ela fica, sem segurar a branch.
+        if ends && (changed || !rec.leave.is_empty()) {
             let path = folder.clone();
             let loose = tokio::task::spawn_blocking(move || hangar_machine_move::git::detach(&path)).await;
             if !matches!(loose, Ok(Ok(()))) { left.push("a pasta que ficou ainda segura a branch".into()); }
@@ -424,7 +431,7 @@ impl Source for ServerSource {
                 let _ = std::fs::remove_dir_all(&dir);
                 let manifest = export.map_err(|e| step_failed(e.code, e.detail))?.manifest;
                 let files = extra::collect(&cwd, &chosen).map_err(|e| step_failed(e.code.unwrap_or("machine_move_file_unreadable"), e.msg))?;
-                Ok(Measured { git: manifest.bytes, files: extra::weight(&files), state: manifest.state })
+                Ok(Measured { git: manifest.bytes, items: extra::items(&chosen, &files), state: manifest.state })
             }).await.map_err(|_| step_failed("machine_move_task_failed", "as mudanças não foram medidas"))?
         })
     }

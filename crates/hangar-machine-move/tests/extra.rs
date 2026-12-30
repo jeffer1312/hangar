@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 
 use hangar_machine_move::archive;
-use hangar_machine_move::extra::{ExtraFile, arrived, collect, place};
+use hangar_machine_move::extra::{ExtraFile, arrived, collect, items, place, without};
 
 fn folder() -> tempfile::TempDir { tempfile::Builder::new().prefix("extra-").tempdir().unwrap() }
 
@@ -37,6 +37,22 @@ fn only_the_chosen_items_arrive_and_nothing_there_is_replaced() {
     assert_eq!((read("planos/a.md").as_deref(), read("planos/fundo/b.md").as_deref(), read(".env").as_deref()), (Some("de lá"), Some("b"), Some("x")));
     assert_eq!(read("node_modules/m.js"), None);
     assert_eq!(fs::read_to_string(here.path().join(".env")).unwrap(), "x", "a origem fica como estava");
+}
+
+/// Só o item que mudou aqui troca de impressão, e só os arquivos do que já está lá saem do pacote.
+#[test]
+fn an_item_is_the_same_until_something_in_it_changes() {
+    let here = folder();
+    for (path, text) in [("planos/a.md", "a"), (".env", "x")] { put(here.path(), path, text); }
+    let all = chosen(&["planos/", ".env"]);
+    let now = || { let found = collect(here.path(), &all).unwrap(); (items(&all, &found), found) };
+    let (before, _) = now();
+    assert_eq!(now().0, before);
+    put(here.path(), "planos/novo.md", "novo");
+    let (after, found) = now();
+    assert_eq!((after[".env"] == before[".env"], after["planos/"] == before["planos/"], after["planos/"].bytes), (true, false, 5));
+    let left: Vec<String> = without(found, &[".env".to_owned()].into()).into_iter().map(|(file, _)| file.path).collect();
+    assert_eq!((left.len(), left.iter().any(|path| path == ".env")), (2, false), "{left:?}");
 }
 
 #[test]

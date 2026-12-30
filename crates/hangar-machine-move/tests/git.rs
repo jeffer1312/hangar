@@ -547,12 +547,29 @@ fn what_only_the_other_machine_ignored_stays_ignored_here() {
     let items = ["planos/".to_owned(), ".env".to_owned(), "nota [1].txt".to_owned(), "logs/".to_owned()];
     let files = ["planos/fundo/a.md", ".env", "nota [1].txt", "logs/a.log"]
         .map(|path| hangar_machine_move::extra::ExtraFile { path: path.into(), bytes: 1, mode: None, link: None });
+    let exclude = w.a.join(".git/info/exclude");
+    fs::create_dir_all(exclude.parent().unwrap()).unwrap();
+    // Regra antiga em Latin-1, sem quebra no fim.
+    fs::write(&exclude, b"/caf\xe9").unwrap();
     for _ in 0..2 { git::ignore_here(&w.a, &items, &files).unwrap(); }
     for file in &files { write(&w.a.join(&file.path), "x"); }
     write(&w.a.join("nota 1.txt"), "x");
-    assert_eq!(text(&w.a, &["ls-files", "--others", "--exclude-standard"]), ".gitignore\nnota 1.txt");
-    let rules = fs::read_to_string(w.a.join(".git/info/exclude")).unwrap();
+    assert_eq!(text(&w.a, &["ls-files", "--others", "--exclude-standard"]), "nota 1.txt");
+    let raw = fs::read(&exclude).unwrap();
+    let rules = String::from_utf8_lossy(&raw);
+    assert!(raw.starts_with(b"/caf\xe9\n"), "{rules}");
     assert_eq!((rules.matches("/.env").count(), rules.contains("/logs/")), (1, false), "{rules}");
+}
+
+/// Desmarcar um item só abre o espaço do que sai mesmo do pacote.
+#[test]
+fn a_new_item_weighs_only_what_leaves_the_package_with_it() {
+    let w = World::new();
+    let known = fs::read_to_string(w.a.join("keep.txt")).unwrap();
+    for (path, content) in [("a/igual.txt", "o mesmo conteudo"), ("b/igual.txt", "o mesmo conteudo"), ("c/copia.txt", known.as_str()), ("d/novo.txt", "so aqui")] { write(&w.a.join(path), content); }
+    let items = ["a/", "b/", "c/", "d/"].map(str::to_owned);
+    let (_, weights) = git::export_weighed(&w.a, ID, &w.root.join("out"), &items).unwrap();
+    assert_eq!(items.each_ref().map(|item| weights[item] > 0), [false, false, false, true], "{weights:?}");
 }
 
 /// A pasta que fica com os arquivos desmarcados não segura a branch, e nada nela muda.

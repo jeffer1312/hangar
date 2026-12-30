@@ -96,8 +96,10 @@ fn append<W: Write>(out: W, files: &[(&str, &Path)]) -> Result<W, ArchiveError> 
         header.set_entry_type(tar::EntryType::Regular);
         header.set_size(len);
         header.set_mode(0o644);
-        // O arquivo que encolhe durante a leitura é completado: o que falta desalinharia as entradas seguintes.
-        builder.append_data(&mut header, name, file.chain(io::repeat(0)).take(len))?;
+        let mut source = file.take(len);
+        builder.append_data(&mut header, name, &mut source)?;
+        // O arquivo que encolhe durante a leitura desalinharia as entradas seguintes.
+        if source.limit() > 0 { return Err(io::Error::new(io::ErrorKind::UnexpectedEof, format!("{name} encolheu durante a cópia")).into()); }
     }
     Ok(builder.into_inner()?)
 }

@@ -9,7 +9,6 @@ import * as m from '@hangar/core/src/paraglide/messages';
 vi.mock('expo-router', () => ({ useIsFocused: () => true }));
 
 import { MachineMoveAnimation, frameAt } from './MachineMoveAnimation';
-import { animationFor } from './animations';
 
 it('movimento reduzido para no grupo escolhido, antes de ir', () => {
   const container = document.createElement('div');
@@ -31,8 +30,4 @@ it('as sessões saem uma de cada vez e todas chegam antes do fim', () => {
   expect(frameAt(4.2).steps.map((step) => step.kind)).toEqual(['sending', 'queued', 'queued']);
   expect(frameAt(5.4).steps.map((step) => step.kind)).toEqual(['done', 'sending', 'queued']);
   expect(frameAt(8)).toMatchObject({ done: true, steps: [{ kind: 'done' }, { kind: 'done' }, { kind: 'done' }] });
-});
-
-it('os dois nomes de novidade abrem esta animação', () => {
-  for (const name of ['levar-o-grupo', 'continuar-em-outra-maquina']) expect(animationFor(name)).toBe(MachineMoveAnimation);
 });

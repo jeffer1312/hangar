@@ -109,7 +109,7 @@ fn joinable(records: &[Incoming], source: &str, state: Option<&str>, branch: &st
 /// entrar nela.
 fn shared_folder(records: &[Incoming], source: &str, state: Option<&str>, root: Option<&str>, branch: Option<&str>) -> Result<Option<String>, OpenError> {
     // Pelo estado primeiro: com HEAD solto não há branch para procurar.
-    if let Some(known) = state.and_then(|state| folders_from(records, source).find(|known| known.state == state)) { return Ok(Some(known.cwd.clone())); }
+    if let Some(known) = state.and_then(|state| joined_folder(records, source, state, branch)) { return Ok(Some(known.cwd.clone())); }
     // Lista que não se lê não recusa aqui: o import confere de novo antes de criar a worktree.
     let (Some(root), Some(branch)) = (root, branch) else { return Ok(None) };
     let Ok(Some(folder)) = git::checked_out_at(Path::new(root), branch) else { return Ok(None) };
@@ -162,9 +162,11 @@ pub async fn offer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
     reply(blocking(move || make_offer(&st, body, state.as_deref())).await)
 }
 
-/// A oferta aceita: o estado e o que esta máquina recebe (`package`), que A lê antes de montar o pacote.
-fn offered(home: &Path, record: &Incoming) -> Value {
+/// A oferta aceita: o estado, o que esta máquina recebe (`package`), que A lê antes de montar o pacote, e se a sessão entra na
+/// pasta que outra já trouxe (`joined`).
+fn offered(home: &Path, record: &Incoming, records: &[Incoming]) -> Value {
     let mut out = view(record);
+    out["joined"] = json!(folders_from(records, &record.record.source).any(|folder| folder.cwd == record.plan.cwd));
     out["package"] = json!(Intake::here(hangar_status::host::free_bytes(home)));
     out
 }
@@ -184,7 +186,7 @@ fn make_offer(st: &AppState, body: OfferBody, state: Option<&str>) -> Result<(St
         undo: Undo::default(), target: None, detail: None, uncertain: false, folder: None };
     if body.dry_run {
         drop(guard);
-        let mut out = offered(&home, &new(plan_offer(st, &body, &records, state)?));
+        let mut out = offered(&home, &new(plan_offer(st, &body, &records, state)?), &records);
         out["phase"] = Value::Null;
         return Ok((StatusCode::OK, out));
     }
@@ -209,14 +211,14 @@ fn make_offer(st: &AppState, body: OfferBody, state: Option<&str>) -> Result<(St
             }
             store.save(&body.id, &existing).map_err(record_error)?;
         }
-        return Ok((StatusCode::OK, offered(&home, &existing)));
+        return Ok((StatusCode::OK, offered(&home, &existing, &records)));
     }
     let record = new(plan_offer(st, &body, &records, state)?);
     if reserving(&records, &body.session, None, now()) {
         return Err(OpenError::new(409, "machine_move_name_taken", format!("o nome {} já está reservado", body.session)));
     }
     store.save(&body.id, &record).map_err(record_error)?;
-    Ok((StatusCode::OK, offered(&home, &record)))
+    Ok((StatusCode::OK, offered(&home, &record, &records)))
 }
 
 /// `GET /api/machine-moves/incoming/{id}`.
@@ -574,6 +576,7 @@ mod tests {
         assert_eq!(join(&records, "casa", Some("a"), "/outra/pasta"), refused);
         let detached = |state| shared_folder(&records, "casa", Some(state), None, None).ok().flatten();
         assert_eq!((detached("a"), detached("b")), (Some(cwd.clone()), None), "com HEAD solto, só o estado diz que é a mesma");
+        assert_eq!(shared_folder(&records, "casa", Some("a"), None, Some("feat")).ok().flatten(), None, "a que ficou sem a branch não a recebe de volta");
         first.record.phase = IncomingPhase::Undone;
         assert_eq!(join(&[first], "casa", Some("a"), &cwd), refused, "a desfeita não deixou pasta");
     }

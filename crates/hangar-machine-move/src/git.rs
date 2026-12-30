@@ -272,16 +272,16 @@ pub fn forget_export(git_cwd: &Path, id: &str) -> Result<()> {
 
 /// O `export` para quem acabou de passar pelo `check`.
 pub fn export_unchecked(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64, leave: &[String]) -> Result<Export> {
-    export_with(git_cwd, id, out_dir, max_bytes, leave, |_| Ok(())).map(|(export, ())| export)
+    export_with(git_cwd, id, out_dir, max_bytes, leave, false, |_| Ok(())).map(|(export, ())| export)
 }
 
 /// O pacote da prévia, sem teto, e o que cada um de `items` (arquivos e pastas novos) pesa nele, já comprimido.
 pub fn export_weighed(git_cwd: &Path, id: &str, out_dir: &Path, items: &[String]) -> Result<(Export, BTreeMap<String, u64>)> {
-    export_with(git_cwd, id, out_dir, u64::MAX, &[], |job| job.weights(items))
+    export_with(git_cwd, id, out_dir, u64::MAX, &[], true, |job| job.weights(items))
 }
 
-/// `inspect` corre com os retratos ainda no disco.
-fn export_with<T>(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64, leave: &[String], inspect: impl FnOnce(&ExportJob) -> Result<T>) -> Result<(Export, T)> {
+/// `weighed`: os objetos soltos saem comprimidos como no pacote. `inspect` corre com os retratos ainda no disco.
+fn export_with<T>(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64, leave: &[String], weighed: bool, inspect: impl FnOnce(&ExportJob) -> Result<T>) -> Result<(Export, T)> {
     if !valid_id(id) {
         return Err(fail(INVALID, "id inválido"));
     }
@@ -298,6 +298,7 @@ fn export_with<T>(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64, leav
         id,
         max_bytes,
         leave,
+        weighed,
         temp_index: out_dir.join(format!("{id}.index")),
         bundle: out_dir.join(format!("{id}.bundle")),
         objects: out_dir.join(format!("{id}.objects")),
@@ -319,6 +320,7 @@ struct ExportJob<'a> {
     id: &'a str,
     max_bytes: u64,
     leave: &'a [String],
+    weighed: bool,
     temp_index: PathBuf,
     bundle: PathBuf,
     /// Os objetos dos retratos: numa pasta à parte que lê os da origem, porque só o pacote os leva.
@@ -361,16 +363,18 @@ pub fn ignore_here(cwd: &Path, items: &[String], files: &[crate::extra::ExtraFil
     if seen.is_empty() { return Ok(()); }
     let exclude = git_paths(cwd, &["info/exclude"])?.remove(0);
     let io = |e: std::io::Error| fail(FAILED, format!("gravar as regras do que é ignorado: {e}"));
-    let mut text = fs::read_to_string(&exclude).unwrap_or_default();
-    for item in seen {
-        let rule = exclude_rule(item);
-        if text.lines().any(|line| line == rule) { continue; }
-        if !text.is_empty() && !text.ends_with('\n') { text.push('\n'); }
-        text.push_str(&rule);
-        text.push('\n');
-    }
+    // Em bytes e só acrescentando: as regras que a pessoa já tinha não são reescritas.
+    let before = match fs::read(&exclude) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        read => read.map_err(io)?,
+    };
+    let rules: String = seen.into_iter().map(exclude_rule).filter(|rule| !before.split(|byte| *byte == b'\n').any(|line| line == rule.as_bytes()))
+        .map(|rule| format!("{rule}\n")).collect();
+    if rules.is_empty() { return Ok(()); }
+    let gap = if before.is_empty() || before.ends_with(b"\n") { "" } else { "\n" };
     if let Some(dir) = exclude.parent() { fs::create_dir_all(dir).map_err(io)?; }
-    fs::write(&exclude, text).map_err(io)
+    fs::OpenOptions::new().create(true).append(true).open(&exclude)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, format!("{gap}{rules}").as_bytes())).map_err(io)
 }
 
 /// O caminho como regra que só casa com ele, a partir da raiz.
@@ -394,11 +398,16 @@ impl ExportJob<'_> {
         }).collect();
         let mut out: BTreeMap<String, u64> = items.iter().map(|item| (item.clone(), 0)).collect();
         if new.is_empty() { return Ok(out); }
-        let input: String = new.iter().map(|(_, sha)| format!("{sha}\n")).collect();
-        let sizes = process::run_program_with_input(self.git().args(["cat-file", "--batch-check=%(objectsize:disk)"]), input.as_bytes(), TIMEOUT)
+        // O conteúdo que está em mais de um item segue no pacote quando só um sai: não é peso de nenhum.
+        let mut owners: BTreeMap<&str, Option<usize>> = BTreeMap::new();
+        for (at, sha) in new { owners.entry(sha).and_modify(|owner| if *owner != Some(at) { *owner = None; }).or_insert(Some(at)); }
+        let input: String = owners.keys().map(|sha| format!("{sha}\n")).collect();
+        // Só a pasta dos objetos novos: o que o repositório já tinha não pesa no pacote por causa do item.
+        let sizes = process::run_program_with_input(self.git().env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES").env("GIT_NO_LAZY_FETCH", "1")
+            .args(["cat-file", "--batch-check=%(objectsize:disk)"]), input.as_bytes(), TIMEOUT)
             .map_err(|e| fail(FAILED, e.detail.as_str().unwrap_or("git falhou").to_owned()))?;
-        for ((at, _), size) in new.iter().zip(sizes.stdout.lines()) {
-            if let Some(total) = out.get_mut(&items[*at]) { *total += size.trim().parse::<u64>().unwrap_or(0); }
+        for (owner, size) in owners.values().zip(sizes.stdout.lines()) {
+            if let Some(total) = owner.and_then(|at| out.get_mut(&items[at])) { *total += size.trim().parse::<u64>().unwrap_or(0); }
         }
         Ok(out)
     }
@@ -418,6 +427,7 @@ impl ExportJob<'_> {
         let branch = branch_of(cwd)?;
         let (index, index_tree) = snapshot_commit(&git, temp_index, &tip, &format!("hangar machine move {id} index"))?;
         let mut add = git();
+        if self.weighed { add.args(["-c", "core.looseCompression=-1"]); }
         add.env("GIT_INDEX_FILE", temp_index).args(["add", "--all", "--", ":/"]);
         // `literal`: nome com `*` ou `[` não vira padrão e não deixa outro arquivo para trás.
         for path in self.leave { add.arg(format!(":(exclude,literal){}", path.trim_end_matches('/'))); }

@@ -38,7 +38,7 @@ export function machineMoveChips(riders: readonly MachineMoveRider[]): MachineMo
       ({ key: `${folder}\n${path}`, path, folder, session: name, deletes: preview.deletes, ...rest });
     const takes = preview.files_room !== null;
     return [
-      ...preview.fresh.map(({ path, bytes, packed, stays }) => chip(path, { bytes, packed, hint: stays ? 'stays' : null, fresh: true, shown: true, sendable: true })),
+      ...preview.fresh.map(({ path, bytes, packed, stays }) => chip(path, { bytes, packed, hint: stays ? 'stays' : null, fresh: true, shown: true, sendable: !stays })),
       ...(preview.ignored ?? []).map(({ path, bytes, hint, blocked }) => chip(path, { bytes, packed: bytes, hint, fresh: false, shown: takes, sendable: takes && !blocked })),
     ];
   }).sort((a, b) => rank(a) - rank(b));

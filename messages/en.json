@@ -9667,6 +9667,7 @@
   "machine_move_hint_rebuilt": "can be rebuilt there",
   "machine_move_hint_fresh": "new, not committed",
   "machine_move_hint_blocked": "can't be copied from here",
+  "machine_move_hint_stays": "stayed here when the other one went",
   "machine_move_excess": "Unselect {size} more to fit on {machine}.",
   "machine_move_folder_stays": "The folder stays here, with the files you unselected.",
   "machine_move_outside_more": "{n} more",

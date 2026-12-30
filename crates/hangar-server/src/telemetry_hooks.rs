@@ -614,7 +614,7 @@ mod tests {
             let mut rec = Outgoing::new("m1", "minha-sessao", "notebook", origin.clone(), "/home/fulano/segredo", 0.0);
             rec.record.phase = phase;
             rec.record.error = error.map(|(stage, code)| Failure { stage: stage.into(), code: code.into(), not_undone: vec!["ficou em /home/fulano".into()] });
-            rec.package = mode.map(|mode| Package { tar: "/home/fulano/p.tar".into(), sha256: "ab".into(), bytes: 1, queue: Vec::new(), mode: mode.into(), part_bytes: None });
+            rec.package = mode.map(|mode| Package { tar: "/home/fulano/p.tar".into(), sha256: "ab".into(), bytes: 1, queue: Vec::new(), mode: mode.into(), part_bytes: None, items: Default::default(), changed: false });
             rec
         };
         let t = Some(telemetry.as_ref());

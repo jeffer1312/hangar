@@ -79,11 +79,10 @@ pub(crate) async fn check(st: &Arc<AppState>, runtime: &Arc<RuntimeRegistry>, na
     let (url, branch, repo, git_cwd) = tokio::task::spawn_blocking(move || -> Result<_, OpenError> {
         let refused = |e: git::GitError| OpenError::new(409, e.code, e.detail);
         git::check(Path::new(&dir)).map_err(refused)?;
-        let repo = managed(&h, &dir);
         // Aberta numa subpasta, a mudança leva o repositório inteiro: os caminhos contam da raiz dele nas duas máquinas.
         let root = git::root_of(Path::new(&dir)).map_err(refused)?;
         let git_cwd = if hangar_workspace::real(&root) == hangar_workspace::real(Path::new(&dir)) { dir } else { root.to_string_lossy().into_owned() };
-        let path = Path::new(&git_cwd);
+        let (path, repo) = (Path::new(&git_cwd), managed(&h, &git_cwd));
         Ok((git::origin_url(path).map_err(refused)?, git::branch_of(path).map_err(refused)?, repo, git_cwd))
     }).await.unwrap_or_else(|_| Err(OpenError::new(500, "machine_move_task_failed", "a conferência do git não terminou")))?;
     if let Some(groups) = &st.groups {
@@ -263,6 +262,8 @@ async fn preview(st: &Arc<AppState>, name: &str, machine: &str, agent: bool) -> 
             return out;
         }
     };
+    // Só enquanto a pasta de lá existe: sem ela, a próxima cópia é nova e leva o que a pessoa quiser.
+    let stayed = if there["joined"] == true { stayed } else { Default::default() };
     let cwd_there = there["cwd"].as_str().unwrap_or_default().to_owned();
     let takes = Intake::of(&there);
     // Recusa só pelo tamanho que os arquivos novos resolvem: a tela diz quanto falta desmarcar.
@@ -306,7 +307,7 @@ async fn preview(st: &Arc<AppState>, name: &str, machine: &str, agent: bool) -> 
         "ignored_deleted": if deleted { ignored.iter().map(|item| item.path.clone()).collect::<Vec<_>>() } else { Vec::new() },
         "ignored_left": if deleted { Vec::new() } else { ignored.iter().map(|item| json!({"path": item.path, "bytes": item.bytes, "keep": item.keep})).collect::<Vec<_>>() },
         "ignored": ignored.iter().map(|item| json!({"path": item.path, "bytes": item.bytes, "keep": item.keep, "hint": item.hint, "blocked": item.blocked})).collect::<Vec<_>>(),
-        // O que é novo e vai com o git; o que a pessoa desmarca volta em `leave`. `stays`: já ficou aqui quando outra sessão da pasta foi.
+        // O que é novo e vai com o git; o que a pessoa desmarca volta em `leave`. `stays`: já ficou aqui quando outra sessão da pasta foi, e a cópia de lá segue sem ele.
         "fresh": numbers.fresh.iter().map(|item| json!({"path": item.path, "bytes": item.bytes, "packed": item.packed,
             "hint": stayed.contains(&item.path).then_some("stays")})).collect::<Vec<_>>(),
         "deletes": deleted, "files_room": intake::files_room(takes.as_ref(), bytes, whole), "folder": checked.origin.git_cwd,

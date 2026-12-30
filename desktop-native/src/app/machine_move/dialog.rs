@@ -481,6 +481,7 @@ impl MoveDialog {
             let name = if folders > 1 { format!("{} · {path}", chip.session) } else { path.to_owned() };
             let size = plan::short_size(chip.item.bytes);
             let (icon, note) = match chip.item.hint.as_deref() {
+                Some("stays") => (if chip.item.path.ends_with('/') { IconName::Folder } else { IconName::FileText }, format!("{size} · {}", tr_shared("machine_move_hint_stays", &[]))),
                 _ if !chip.sendable => (if chip.item.path.ends_with('/') { IconName::Folder } else { IconName::FileText }, tr_shared("machine_move_hint_blocked", &[])),
                 Some("secret") => (IconName::Key, tr_shared("machine_move_hint_secret", &[])),
                 Some("rebuilt") => (IconName::Folder, format!("{size} · {}", tr_shared("machine_move_hint_rebuilt", &[]))),

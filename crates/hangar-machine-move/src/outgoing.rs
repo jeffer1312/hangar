@@ -10,6 +10,7 @@ use hangar_session_open_policy::{AgentProvider, OpenError, SessionSpec, Surface}
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::extra::Items;
 use crate::intake::Intake;
 use crate::record::{Failure, OutgoingPhase, OutgoingRecord, RecordError, Recovery, Store};
 use crate::{KEEP_SECS, now, record_error};
@@ -48,6 +49,12 @@ pub struct Package {
     /// Compactado, vai em pedaços deste tamanho; `None` = o `tar` cru num pedido só.
     #[serde(default)]
     pub part_bytes: Option<u64>,
+    /// Os itens escolhidos, como estavam aqui no pacote.
+    #[serde(default)]
+    pub items: Items,
+    /// Um item mudou aqui depois que outra sessão da pasta o levou: o que já está lá não é trocado, e a pasta daqui fica.
+    #[serde(default)]
+    pub changed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -102,6 +109,9 @@ pub struct Outgoing {
     /// Os arquivos novos, sem commit, que ela deixou aqui: a pasta daqui fica com eles.
     #[serde(default)]
     pub leave: Vec<String>,
+    /// B confirmou que esta entra na pasta que outra sessão já levou.
+    #[serde(default)]
+    pub joined: bool,
 }
 
 /// Quanto a falha fica na linha se ninguém escrever na sessão: quem pediu pode estar longe da tela.
@@ -124,7 +134,7 @@ impl Outgoing {
     pub fn new(id: &str, session: &str, target: &str, origin: Origin, cwd_there: &str, now: f64) -> Self {
         Self { record: OutgoingRecord::new(id, session, target, now), origin, cwd_there: cwd_there.into(), parked: None,
             package: None, target: None, detail: None, uncertain: false, left: Vec::new(), offer: None, intake: None, late: None, forwarded: 0,
-            queue_closed: false, name_reused: false, source_closed: false, abort_pending: false, failure_seen: false, files: Vec::new(), leave: Vec::new() }
+            queue_closed: false, name_reused: false, source_closed: false, abort_pending: false, failure_seen: false, files: Vec::new(), leave: Vec::new(), joined: false }
     }
 }
 
@@ -155,7 +165,7 @@ pub struct StepFailed { pub code: String, pub msg: String }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Measured {
     pub git: u64,
-    pub files: u64,
+    pub items: Items,
     /// `GitManifest::state` de agora.
     pub state: Option<String>,
 }
@@ -300,6 +310,7 @@ async fn renew(dst: &dyn Target, rec: &mut Outgoing, state: Option<&str>) -> Res
         return Err(Remote::Refused { status: 409, code: Some("machine_move_offer_lost".into()), detail: "a outra máquina já não guarda a oferta".into() });
     }
     rec.intake = Intake::of(&view);
+    rec.joined = view["joined"] == true;
     if let Some(cwd) = view["cwd"].as_str() {
         // omp e Kimi só levam a conversa inteira para a mesma pasta: a de lá que mudou recusa antes de parar.
         let native = |there: &str| crate::mode::mode(rec.origin.provider, Path::new(&rec.origin.cwd), Path::new(there)) == crate::mode::ConversationMode::Native;
@@ -545,12 +556,20 @@ fn folder_busy(home: &Path, rec: &Outgoing) -> bool {
     waiting.iter().any(|key| !resting.contains(key))
 }
 
-/// Outra sessão da mesma pasta já pôs estes arquivos na pasta de lá: não viajam de novo.
-pub fn files_there(home: &Path, rec: &Outgoing) -> bool {
-    !rec.files.is_empty() && siblings(home, &rec.record.target, &rec.origin.git_cwd).iter().any(|other| {
-        let there = other.target.as_ref().and_then(|target| target["cwd"].as_str()).unwrap_or(&other.cwd_there);
-        there == rec.cwd_there && rec.files.iter().all(|file| other.files.contains(file))
-    })
+/// Dos `items`, os que outra sessão da pasta já pôs na de lá, iguais aos de agora: não viajam de novo. `true`: algum mudou aqui depois.
+pub fn files_there(home: &Path, rec: &Outgoing, items: &Items) -> (BTreeSet<String>, bool) {
+    let (mut there, mut changed) = (BTreeSet::new(), false);
+    // Só com a palavra de B: a pasta de uma ida antiga pode ter saído de lá.
+    if !rec.joined || items.is_empty() { return (there, changed); }
+    let took: Vec<Package> = siblings(home, &rec.record.target, &rec.origin.git_cwd).into_iter().filter(|other| {
+        other.target.as_ref().and_then(|target| target["cwd"].as_str()).unwrap_or(&other.cwd_there) == rec.cwd_there
+    }).filter_map(|other| other.package).collect();
+    for (item, now) in items {
+        let mut before = took.iter().filter_map(|package| package.items.get(item)).peekable();
+        if before.peek().is_none() { continue; }
+        if before.any(|before| before == now) { there.insert(item.clone()); } else { changed = true; }
+    }
+    (there, changed || took.iter().any(|package| package.changed))
 }
 
 /// Os arquivos novos que ficaram aqui quando outra sessão da pasta foi para lá: a cópia de lá é sem eles.
@@ -630,8 +649,10 @@ pub async fn drive_once(home: &Path, id: &str, src: &dyn Source, dst: &dyn Targe
             return finish(home, &rec, src);
         }
         // O que não cabe lá recusa com a sessão ainda aberta.
-        let fits = measured.and_then(|now| crate::intake::git_refusal(rec.intake.as_ref(), now.git, if files_there(home, &rec) { 0 } else { now.files })
-            .map_or(Ok(()), |(code, msg)| Err(StepFailed { code: code.into(), msg: msg.into() })));
+        let fits = measured.and_then(|now| crate::intake::git_refusal(rec.intake.as_ref(), now.git, {
+            let (there, _) = files_there(home, &rec, &now.items);
+            now.items.iter().filter(|(item, _)| !there.contains(*item)).map(|(_, item)| item.bytes).sum()
+        }).map_or(Ok(()), |(code, msg)| Err(StepFailed { code: code.into(), msg: msg.into() })));
         if let Err(error) = fits {
             fail(&mut rec, "waiting_idle", &error.code, error.msg);
             abort_quietly(dst, &mut rec).await;

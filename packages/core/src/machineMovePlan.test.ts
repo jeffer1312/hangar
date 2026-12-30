@@ -63,10 +63,10 @@ describe('quem vai e o que vai', () => {
     expect([without('tabela.csv'), without('filme.mp4')]).toEqual([400, 0]);
   });
 
-  it('o que não dá para copiar aparece sem poder marcar, e o que já ficou aqui começa desmarcado', () => {
+  it('o que não dá para copiar aparece sem poder marcar, nem o que já ficou aqui', () => {
     const chips = machineMoveChips([rider('a', { files_room: 10, ignored: [{ path: 'pgdata/', bytes: 0, blocked: true }], fresh: [{ path: 'videos/', bytes: 5, hint: 'stays' }, { path: 'a.txt', bytes: 5 }] })]);
     const of = (path: string) => { const chip = chips.find((c) => c.path === path)!; return [chip.shown, chip.sendable, machineMoveStartsPicked(chip)]; };
-    expect([of('pgdata/'), of('videos/'), of('a.txt')]).toEqual([[true, false, false], [true, true, false], [true, true, true]]);
+    expect([of('pgdata/'), of('videos/'), of('a.txt')]).toEqual([[true, false, false], [true, false, false], [true, true, true]]);
   });
 });
 

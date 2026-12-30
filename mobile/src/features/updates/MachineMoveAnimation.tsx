@@ -68,6 +68,6 @@ const styles = StyleSheet.create((theme) => ({
   // Altura das três linhas da ida: o cartão não pula quando os cartões viram linhas.
   stage: { minHeight: MOVE_STAGE_HEIGHT + 3 * 64 + 2 * 8 + 14, borderRadius: theme.base.radius.md, borderCurve: 'continuous',
     borderWidth: 1, borderColor: theme.tokens.border.default, backgroundColor: superficie(theme, 0.6), overflow: 'hidden' },
-  rows: { paddingHorizontal: PAD, gap: 8 },
+  rows: { paddingHorizontal: PAD, gap: theme.base.space[2] },
   cards: { flexDirection: 'row', paddingHorizontal: PAD, gap: GAP },
 }));

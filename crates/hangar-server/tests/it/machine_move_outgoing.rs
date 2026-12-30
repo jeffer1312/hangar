@@ -137,7 +137,7 @@ impl Source for FakeA {
             std::fs::create_dir_all(dir).unwrap();
             let tar = dir.join("package.tar");
             std::fs::write(&tar, b"x").unwrap();
-            Ok(Package { tar, sha256: "0".repeat(64), bytes: 1, queue: Vec::new(), mode: "native".into(), part_bytes: None })
+            Ok(Package { tar, sha256: "0".repeat(64), bytes: 1, queue: Vec::new(), mode: "native".into(), part_bytes: None, items: Default::default(), changed: false })
         })
     }
     fn reopen<'a>(&'a self, _rec: &'a Outgoing) -> BoxFuture<'a, Result<(), StepFailed>> {
@@ -204,7 +204,8 @@ async fn sessions_of_one_folder_leave_together_and_one_at_a_time() {
         assert_eq!(phase("m1"), OutgoingPhase::WaitingIdle, "a outra da pasta ainda não parou");
         drive(home.path(), "m2", &a, &b, &timing()).await;
     };
-    tokio::join!(drive(home.path(), "m1", &a, &b, &timing()), second);
+    let timing = timing();
+    tokio::join!(drive(home.path(), "m1", &a, &b, &timing), second);
     assert_eq!((phase("m1"), phase("m2")), (OutgoingPhase::Complete, OutgoingPhase::Complete));
     let calls = b.calls();
     let ends = |what: &str| calls.iter().enumerate().filter(|(_, call)| call.ends_with(what)).map(|(at, _)| at).collect::<Vec<_>>();
@@ -222,22 +223,29 @@ async fn a_session_that_went_back_to_work_while_measured_gives_the_turn_back() {
     assert_eq!((done.record.phase, a.count("measure"), a.count("park")), (OutgoingPhase::Complete, 2, 1));
 }
 
-/// A outra sessão da pasta já levou os arquivos para a mesma pasta de lá; para outra pasta, ou com arquivo a mais, eles vão.
+/// O que a outra sessão da pasta já levou não viaja de novo enquanto está igual e B confirma a pasta; o que mudou aqui a segura.
 #[test]
 fn files_another_session_of_the_folder_took_do_not_travel_again() {
     let home = home();
     let mut first = record("m1", OutgoingPhase::Complete);
     (first.files, first.leave) = (vec![".env".into(), "planos/".into()], vec!["videos/".into()]);
     first.target = Some(json!({"cwd": "/b/repo"}));
+    let items = |list: &[(&str, &str)]| list.iter().map(|(item, print)| ((*item).to_owned(), hangar_machine_move::extra::Item { print: (*print).into(), bytes: 1 })).collect::<hangar_machine_move::extra::Items>();
+    first.package = Some(Package { tar: "/a/p.tar".into(), sha256: "ab".into(), bytes: 1, queue: Vec::new(), mode: "native".into(), part_bytes: None,
+        items: items(&[(".env", "1"), ("planos/", "1")]), changed: false });
     save(home.path(), &first).unwrap();
     let mut second = record("m2", OutgoingPhase::WaitingIdle);
-    assert!(!files_there(home.path(), &second), "sem arquivo escolhido não há o que poupar");
-    second.files = vec![".env".into()];
-    assert!(files_there(home.path(), &second));
+    second.cwd_there = "/b/repo".into();
+    let there = |second: &Outgoing, now: &[(&str, &str)]| {
+        let (there, changed) = files_there(home.path(), second, &items(now));
+        (there.into_iter().collect::<Vec<_>>(), changed)
+    };
+    assert_eq!(there(&second, &[(".env", "1")]), (vec![], false), "sem a palavra de B a pasta de lá pode ter saído");
+    second.joined = true;
+    assert_eq!(there(&second, &[(".env", "1"), ("dados.db", "1")]), (vec![".env".to_owned()], false));
+    assert_eq!(there(&second, &[(".env", "1"), ("planos/", "2")]), (vec![".env".to_owned()], true));
     second.cwd_there = "/b/outra".into();
-    assert!(!files_there(home.path(), &second));
-    (second.cwd_there, second.files) = ("/b/repo".into(), vec![".env".into(), "dados.db".into()]);
-    assert!(!files_there(home.path(), &second));
+    assert_eq!(there(&second, &[(".env", "1")]), (vec![], false));
     assert_eq!(left_before(home.path(), "casa", "/a/repo").into_iter().collect::<Vec<_>>(), ["videos/"]);
     assert!(left_before(home.path(), "outra", "/a/repo").is_empty());
 }

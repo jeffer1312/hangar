@@ -148,7 +148,7 @@ impl B {
                 model: None, effort: None, permission: None, engine: None },
             git: export.manifest,
             conversation: Conversation::Native { session_id: SID.into(), files },
-            queue: Vec::new(), files: Vec::new(), items: Vec::new(),
+            queue: Vec::new(), files: Vec::new(), items: Vec::new(), there: Vec::new(),
             source: SourceManifest { machine: "casa".into(), os: "linux".into(), cwd: a.to_string_lossy().into_owned() },
         };
         let manifest_path = work.join("manifest.json");
