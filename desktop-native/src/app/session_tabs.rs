@@ -196,6 +196,15 @@ fn tab_visible(index: usize, count: usize, hidden: (usize, usize)) -> bool {
     left + right >= count || (left..count - right).contains(&index)
 }
 
+/// Depois da rolagem livre pode não sobrar nenhuma aba inteira. Encaixa a mais próxima, sem prender uma pilha larga.
+fn snap_between(view: Bounds<Pixels>, offset: Pixels, before: Bounds<Pixels>, after: Bounds<Pixels>) -> Option<Pixels> {
+    let room = view.size.width - px(6.);
+    if before.size.width > room || after.size.width > room { return None; }
+    let back = view.left() + px(3.) - before.left();
+    let next = view.right() - px(3.) - after.right();
+    Some(if (back - offset).abs() <= (next - offset).abs() { back } else { next })
+}
+
 /// A página seguinte começa na primeira aba escondida. Dentro de um grupo maior que a faixa, avança pelo próprio grupo.
 fn page_offset(viewport: Bounds<Pixels>, tab: Bounds<Pixels>, x: Pixels, forward: bool) -> Pixels {
     let left = viewport.left() + px(3.);
@@ -559,7 +568,8 @@ impl Hangar {
         let view = cx.entity().downgrade();
         let width = self.tabs_scroll.bounds().size.width;
         let groups = self.tab_groups();
-        let active = self.selected_target().filter(|target| groups.iter().enumerate().any(|(i, group)|
+        let active = self.selected_target().filter(|_| self.pending_tab_reveal.is_none())
+            .filter(|target| groups.iter().enumerate().any(|(i, group)|
             group.members.contains(target) && tab_visible(i, groups.len(), shown)));
         canvas(move |_, _, cx| cx.defer(move |cx| {
             let _ = view.update(cx, |this, cx| {
@@ -568,15 +578,42 @@ impl Hangar {
                 if this.tabs_scroll.bounds().size.width < width && let Some(active) = active {
                     this.reveal_target_tab(&active);
                 }
-                if offset != this.tabs_offset() || this.tabs_hidden() != shown { this.redraw(panes::Area::Nav, cx); }
+                let hidden = this.tabs_hidden();
+                if offset != this.tabs_offset() || hidden != shown { this.redraw(panes::Area::Nav, cx); }
+                if hidden.0 > 0 && hidden.1 > 0 && hidden.0 + hidden.1 == groups.len() {
+                    this.settle_tabs(hidden.0, cx);
+                }
             });
         }), |_, _, _, _| {}).absolute().size(px(0.))
     }
 
+    fn settle_tabs(&self, first_right: usize, cx: &mut Context<Self>) {
+        let strip = &self.tabs_scroll;
+        let (Some(before), Some(after)) = (strip.bounds_for_item(first_right - 1), strip.bounds_for_item(first_right)) else { return };
+        let (view, offset) = (strip.bounds(), self.tabs_offset());
+        let Some(snap) = snap_between(view, offset, before, after) else { return };
+        // Não disputar a rolagem com o dedo no touchpad.
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(motion::RESIZE.total()).await;
+            let _ = this.update(cx, |this, cx| {
+                let strip = &this.tabs_scroll;
+                if this.tabs_offset() != offset || strip.bounds() != view || strip.bounds_for_item(first_right) != Some(after)
+                    || strip.bounds_for_item(first_right - 1) != Some(before) { return; }
+                strip.set_offset(point(strip_offset(snap, strip.max_offset().x), strip.offset().y));
+                this.redraw(panes::Area::Nav, cx);
+            });
+        }).detach();
+    }
+
     pub(super) fn scroll_tabs(&mut self, forward: bool, cx: &mut Context<Self>) {
         let (left, right) = self.tabs_hidden();
-        let index = if forward { self.tab_groups().len().checked_sub(right) } else { left.checked_sub(1) };
-        let Some(tab) = index.and_then(|i| self.tabs_scroll.bounds_for_item(i)) else { return; };
+        let groups = self.tab_groups();
+        let Some(index) = (if forward { groups.len().checked_sub(right) } else { left.checked_sub(1) }) else { return; };
+        let Some(tab) = self.tabs_scroll.bounds_for_item(index) else { return; };
+        // O contador que reaparece ocupa espaço. O próximo quadro confere a aba depois dessa medida.
+        if tab.size.width <= self.tabs_scroll.bounds().size.width - px(6.) {
+            self.pending_tab_reveal = groups.get(index).and_then(|group| group.members.first()).cloned();
+        }
         let offset = self.tabs_scroll.offset();
         let next = page_offset(self.tabs_scroll.bounds(), tab, self.tabs_offset(), forward);
         self.tabs_scroll.set_offset(point(strip_offset(next, self.tabs_scroll.max_offset().x), offset.y));
@@ -590,7 +627,10 @@ impl Hangar {
             let Some(bounds) = self.tabs_scroll.bounds_for_item(index) else { continue; };
             let left = bounds.left() + offset;
             if x < left || x >= left + bounds.size.width { continue; }
-            if !tab_visible(index, self.tab_groups().len(), self.tabs_hidden()) { return None; }
+            let view = self.tabs_scroll.bounds();
+            if bounds.size.width <= view.size.width && (left < view.left() - px(1.) || left + bounds.size.width > view.right() + px(1.)) {
+                return None;
+            }
             return group.members.first().cloned();
         }
         None
@@ -640,7 +680,10 @@ impl Hangar {
                     .then(|| group.members.iter().position(|member| member == target).and_then(|i| group.slot(i))).flatten();
                 let left = f32::from(bounds.left());
                 let target = slot.map_or((left, f32::from(bounds.right())), |(x, w)| (left + x, left + x + w));
-                let x = reveal_offset(f32::from(offset.x), (f32::from(viewport.left() + inset), f32::from(viewport.right() - inset)), target);
+                let view = (f32::from(viewport.left() + inset), f32::from(viewport.right() - inset));
+                let x = reveal_offset(f32::from(offset.x), view, target);
+                // A pilha é desenhada como uma aba só. Nenhuma vizinha inteira pode ocultar o membro escolhido.
+                let x = if slot.is_some() { x.max(view.1 - f32::from(bounds.right())).min(view.0 - left) } else { x };
                 self.tabs_scroll.set_offset(point(px(x), offset.y));
             } else { self.tabs_scroll.scroll_to_item(index); }
             break;
@@ -722,9 +765,7 @@ impl Hangar {
                     }
                 },
             };
-            // Mantém a medida e o índice originais para a rolagem, o teclado e a animação de reordenação.
-            let slot = div().flex_shrink_0().flex().items_center().when(!tab_visible(ix, bands.len(), hidden), |el| el.invisible()).child(tab);
-            motion::Flip::new(key, slot.into_any_element(), self.sidebar.tab_flip.clone()).horizontal().into_any_element()
+            motion::Flip::new(key, tab, self.sidebar.tab_flip.clone()).horizontal(tab_visible(ix, bands.len(), hidden)).into_any_element()
         }).collect()
     }
 
@@ -1270,6 +1311,19 @@ mod tests {
         assert_eq!(hidden_tabs([huge].into_iter(), view, middle), (1, 1));
         assert!(super::tab_visible(0, 1, (1, 1)));
         assert_eq!(super::page_offset(view, huge, middle, true), px(-676.));
+    }
+
+    #[test]
+    fn a_gesture_ending_between_two_tabs_settles_on_the_closer_one() {
+        let bounds = |x: f32, w: f32| gpui::Bounds::new(gpui::point(px(x), px(0.)), gpui::size(px(w), px(40.)));
+        let view = bounds(0., 400.);
+        let tabs = [bounds(3., 300.), bounds(307., 300.)];
+        for (start, expected) in [(-100., (0, 1)), (-110., (1, 0))] {
+            assert_eq!(hidden_tabs(tabs.into_iter(), view, px(start)), (1, 1));
+            let end = super::snap_between(view, px(start), tabs[0], tabs[1]).unwrap();
+            assert_eq!(hidden_tabs(tabs.into_iter(), view, end), expected);
+        }
+        assert!(super::snap_between(view, px(-100.), bounds(3., 700.), bounds(707., 100.)).is_none());
     }
 
     #[test]

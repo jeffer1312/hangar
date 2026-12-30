@@ -102,9 +102,8 @@ impl Hangar {
         let aria = match &busy { Some(b) => format!("{title}, {b}"), None => title.clone() };
         let width = self.chat_column(window).inner;
         let below = width < 460. || !label.is_empty() && width < 720.;
-        let chips = div().min_w_0().flex().items_center().gap(px(6.)).overflow_hidden()
+        let chips = div().id("group-members").min_w_0().flex().items_center().gap(px(6.)).overflow_x_scroll()
             .map(|el| if below { el.w_full().pl(px(24.)) } else { el.flex_1() })
-            .when(!label.is_empty(), |el| el.child(div().min_w_0().max_w(px(280.)).truncate().text_color(theme::muted()).child(label.clone())))
             .children(others.iter().map(|&i| {
                 let (t, s) = &members[i];
                 let pick = t.clone();
@@ -122,7 +121,8 @@ impl Hangar {
         let mut heading = div().w_full().min_w_0().flex().items_center().gap(px(8.))
             .child(chrome::small_icon(if expanded { IconName::ChevronDown } else { IconName::ChevronRight }, 14., theme::muted()))
             .child(super::grouping::glyph(16., theme::text()))
-            .child(div().flex_shrink_0().whitespace_nowrap().font_weight(FontWeight::SEMIBOLD).child(title));
+            .child(div().flex_shrink_0().whitespace_nowrap().font_weight(FontWeight::SEMIBOLD).child(title))
+            .when(!label.is_empty() && !below, |el| el.child(div().flex_shrink_0().max_w(px(280.)).truncate().text_color(theme::muted()).child(label.clone())));
         let second_row = if below { Some(chips) } else { heading = heading.child(chips); None };
         let heading = heading.children(busy.map(|b| div().ml_auto().flex_shrink_0().flex().items_center().gap(px(6.)).whitespace_nowrap().text_color(theme::muted())
                 .child(div().size(px(8.)).rounded_full().bg(theme::success())).child(b)));
@@ -136,7 +136,10 @@ impl Hangar {
                     cx.notify();
                 });
             })
-            .child(heading).children(second_row);
+            .child(heading)
+            .when(!label.is_empty() && below, |el| el.child(div().min_w_0().pl(px(24.)).text_color(theme::muted())
+                .whitespace_normal().line_clamp(2).text_ellipsis().child(label.clone())))
+            .children(second_row);
 
         let list = expanded.then(|| {
             let open_label = tr_shared("linked_children_open", &[]);

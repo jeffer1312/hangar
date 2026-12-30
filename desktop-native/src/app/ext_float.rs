@@ -14,6 +14,8 @@ const NEWS_WIDTH: f32 = 300.;
 const MARGIN: f32 = 16.;
 const FLOAT_BAR: f32 = 30.;
 
+fn minimized_width(panel: f32) -> f32 { ALERT_WIDTH.min(panel - 2. * MARGIN) }
+
 pub(super) use hangar_api::ext_float::Board;
 
 /// Recuo do texto sob o título: o ícone do alerta e o vão até o título.
@@ -171,7 +173,7 @@ impl Hangar {
     pub(super) fn browser_float_slot(&self, panel: f32) -> Option<Div> {
         let ui = &self.ext_float_ui;
         if !ui.minimized || ui.shown.is_none() || ui.error.is_some() || ui.offset != (0., 0.) { return None; }
-        let width = ALERT_WIDTH.min(panel - 2. * MARGIN);
+        let width = minimized_width(panel);
         Some(popup::anchor(div().relative().flex_shrink_0().w(px(width)).h(px(FLOAT_BAR)), "browser-minimized-plugin"))
     }
 
@@ -199,12 +201,13 @@ impl Hangar {
         let viewport = window.viewport_size();
         let top_base = topbar::height() + 12.;
         let ui = &self.ext_float_ui;
-        let slot = (minimized && ui.offset == (0., 0.) && ui.error.is_none() && !self.page_open() && !self.main_expanded()
-            && self.side_browser() && self.side_width(window).is_some())
+        let browser = (minimized && !self.page_open() && !self.main_expanded() && self.side_browser())
+            .then(|| self.side_width(window)).flatten();
+        let width = browser.map_or(width, minimized_width);
+        let slot = (browser.is_some() && ui.offset == (0., 0.) && ui.error.is_none())
             .then(|| popup::anchor_bounds("browser-minimized-plugin")).flatten();
         // O arrasto parte do lugar que a pessoa vê, mesmo se a barra estiver na segunda linha.
         let origin = slot.map_or(ui.offset, |b| (f32::from(b.left() - viewport.width) + MARGIN + width, f32::from(b.top()) - top_base));
-        let width = slot.map_or(width, |b| f32::from(b.size.width));
 
         // Barra própria: arrasta a janela, minimiza e, quando a janela permite, dispensa.
         let closable = matches!(&shown, Shown::Float(_, f) if f.spec.dismissible);
@@ -229,7 +232,7 @@ impl Hangar {
         });
 
         // Fica dentro da janela mesmo arrastada para longe ou depois de a janela encolher.
-        let (dx, dy) = slot.map_or(self.ext_float_ui.offset, |b| (f32::from(b.right() - viewport.width) + MARGIN, origin.1));
+        let (dx, dy) = origin;
         let max_dx = (f32::from(viewport.width) - width - 2. * MARGIN).max(0.);
         let max_dy = (f32::from(viewport.height) - top_base - 60.).max(0.);
         let (dx, dy) = (dx.clamp(-max_dx, 0.), dy.clamp(-top_base + 4., max_dy));

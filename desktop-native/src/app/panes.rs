@@ -71,6 +71,8 @@ pub(super) struct Panes {
     pub column_height: Rc<Cell<f32>>,
     /// A pasta, o estado e a descrição podem ganhar linhas na conversa estreita.
     pub header_height: Rc<Cell<f32>>,
+    /// Espaço que os chips de passos, agentes e tempo deixaram para o mod na última linha.
+    pub band_width: Rc<Cell<f32>>,
     /// Altura da faixa do cofre, entre a conversa e a de baixo: sai do teto dela.
     pub vault_height: Rc<Cell<f32>>,
     /// Terminal encaixado no último desenho da raiz: ele muda sem mudar a coluna, e o teto da faixa de baixo depende dele.
@@ -109,7 +111,8 @@ impl Panes {
         Self {
             nav, conversation, bottom, side, top, dictation, _router, top_beside: Cell::new(None),
             bottom_height: Rc::new(Cell::new(120.)), column_height: Rc::new(Cell::new(0.)), vault_height: Rc::new(Cell::new(0.)),
-            header_height: Rc::new(Cell::new(super::SESSION_HEADER_HEIGHT)), docked_term: Cell::new(0.), marks: Rc::default(),
+            header_height: Rc::new(Cell::new(super::SESSION_HEADER_HEIGHT)), band_width: Rc::default(),
+            docked_term: Cell::new(0.), marks: Rc::default(),
         }
     }
 }

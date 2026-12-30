@@ -428,15 +428,16 @@ pub struct Flip {
     book: std::rc::Rc<std::cell::RefCell<FlipBook>>,
     /// Lista em fileira: a troca de lugar desliza no eixo x.
     horizontal: bool,
+    hidden: bool,
 }
 
 impl Flip {
     pub fn new(key: String, child: AnyElement, book: std::rc::Rc<std::cell::RefCell<FlipBook>>) -> Self {
         let mask = std::rc::Rc::new(std::cell::Cell::new(None));
-        Self { key, child: Some(Masked { child, mask: mask.clone() }.into_any_element()), mask, book, horizontal: false }
+        Self { key, child: Some(Masked { child, mask: mask.clone() }.into_any_element()), mask, book, horizontal: false, hidden: false }
     }
 
-    pub fn horizontal(mut self) -> Self { self.horizontal = true; self }
+    pub fn horizontal(mut self, visible: bool) -> Self { self.horizontal = true; self.hidden = !visible; self }
 }
 
 impl Element for Flip {
@@ -456,6 +457,8 @@ impl Element for Flip {
         let still = cx.reduce_motion() || !window.is_window_active();
         let at = if self.horizontal { bounds.origin.x } else { bounds.origin.y };
         let place = self.book.borrow_mut().place(&self.key, f32::from(at), Instant::now(), still);
+        // Uma aba fora da página mantém a medida e a posição, sem registrar avatares, cliques ou âncoras.
+        if self.hidden { self.child = None; return; }
         if place.moving { request_frame(window, cx); }
         let offset = if self.horizontal { point(px(place.dy), px(0.)) } else { point(px(0.), px(place.dy)) };
         if place.lift {
