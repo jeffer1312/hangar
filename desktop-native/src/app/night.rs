@@ -439,7 +439,7 @@ impl Hangar {
     }
 
     /// O clique na lua: o relatório que ninguém viu vem antes do popover.
-    fn night_click(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn night_click(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.night.open { self.close_night_popover(window, cx); return; }
         match calc::to_open(self.night.views(), &HashSet::new()) {
             Some(id) => self.open_night(id, false, window, cx),
@@ -548,6 +548,17 @@ impl Hangar {
         self.night.absorb();
         self.night_redraw(cx);
         if self.night.closing() { self.night_follow(window, cx); }
+    }
+
+    pub(super) fn night_unavailable(&self) -> bool { self.night.machines.is_empty() }
+
+    pub(super) fn night_running(&self) -> bool { self.night.on() }
+
+    /// O nome no menu "…": ligado, diz até quando.
+    pub(super) fn night_label(&self) -> String {
+        let night = &self.night;
+        night.clocked().filter(|_| night.on()).map_or_else(|| tr_shared("night_title", &[]),
+            |_| tr_shared("night_until_long", &[("time", &calc::clock(&night.end(&Local::now())))]))
     }
 
     /// A lua da barra do topo; ligada, a pílula com a hora do fim.

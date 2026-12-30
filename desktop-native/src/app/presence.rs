@@ -154,7 +154,18 @@ impl Hangar {
         modes.get(&self.open_server()).or_else(|| modes.get(&self.active_key())).or_else(|| modes.values().next()).map(String::as_str)
     }
 
-    fn toggle_presence(&mut self) {
+    /// O mesmo botão como item de menu: ícone, rótulo e se está desligado.
+    pub(super) fn presence_item(&self) -> Option<(IconName, String, bool)> {
+        let Some(mode) = self.presence_mode() else {
+            return (!self.presence.unsupported.is_empty()).then(|| (IconName::Monitor, tr("presence_pc"), true));
+        };
+        let (pc, beta) = (mode == "pc", crate::appearance::conversation_beta());
+        // Conversa nova: o rótulo e o sino dizem que é sobre avisos, e não sobre a máquina da sessão.
+        let label = tr(match (beta, pc) { (true, true) => "beta_presence_pc", (true, false) => "beta_presence_away", (false, true) => "presence_pc", _ => "presence_away" });
+        Some((if beta { IconName::Bell } else if pc { IconName::Monitor } else { IconName::Smartphone }, label, false))
+    }
+
+    pub(super) fn toggle_presence(&mut self) {
         let next = if self.presence_mode() == Some("pc") { "away" } else { "pc" };
         for (key, api) in self.owned_presence() {
             if self.presence.unsupported.contains(&key) { continue; }
@@ -181,27 +192,22 @@ impl Hangar {
     }
 
     /// Sem modo lido, só aparece (desligado, com o motivo) quando alguma máquina respondeu que não tem o recurso.
-    pub(super) fn render_presence_button(&self, cx: &mut Context<Self>) -> Option<Button> {
-        let Some(mode) = self.presence_mode() else {
-            if self.presence.unsupported.is_empty() { return None; }
+    /// `icon_only`: na barra apertada o rótulo fica só na dica.
+    pub(super) fn render_presence_button(&self, icon_only: bool, cx: &mut Context<Self>) -> Option<Button> {
+        let (icon, label, off) = self.presence_item()?;
+        if off {
             let tip = tr("presence_unsupported");
             return Some(Button::new("topbar-presence").ghost().small().h(px(26.)).px(px(8.)).rounded_full().disabled(true)
-                .child(div().flex().items_center().gap(px(6.)).text_size(px(12.5)).child(chrome::small_icon(IconName::Monitor, 14., theme::faint()))
-                    .child(tr("presence_pc")))
+                .child(div().flex().items_center().gap(px(6.)).text_size(px(12.5)).child(chrome::small_icon(icon, 14., theme::faint()))
+                    .when(!icon_only, |el| el.child(label)))
                 .accessibility_label(tip.clone()).tooltip(tip));
-        };
-        let pc = mode == "pc";
-        let (label, tip) = if pc { (tr("presence_pc"), tr("presence_tip_pc")) } else { (tr("presence_away"), tr("presence_tip_away")) };
-        // Conversa nova: o chip diz que é sobre avisos, e não sobre a máquina da sessão.
-        let label = if crate::appearance::conversation_beta() {
-            tr(if pc { "beta_presence_pc" } else { "beta_presence_away" })
-        } else { label };
+        }
+        let tip = tr(if self.presence_mode() == Some("pc") { "presence_tip_pc" } else { "presence_tip_away" });
         Some(Button::new("topbar-presence").ghost().small().h(px(26.)).px(px(8.)).rounded_full()
             .child(div().flex().items_center().gap(px(6.)).text_size(px(12.5))
-                // Conversa nova: o sino diz que o chip é sobre avisos, nos dois modos.
-                .child(chrome::small_icon(if crate::appearance::conversation_beta() { IconName::Bell } else if pc { IconName::Monitor } else { IconName::Smartphone }, 14., theme::muted()))
-                .child(div().text_color(theme::muted()).child(label.clone())))
-            .accessibility_label(format!("{label}. {tip}")).tooltip(tip)
+                .child(chrome::small_icon(icon, 14., theme::muted()))
+                .when(!icon_only, |el| el.child(div().text_color(theme::muted()).child(label.clone()))))
+            .accessibility_label(format!("{label}. {tip}")).tooltip(if icon_only { format!("{label}. {tip}") } else { tip })
             .on_click(cx.listener(|this, _, _, _| this.toggle_presence())))
     }
 }
