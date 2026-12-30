@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use hangar_core::fs::off_runtime;
 use hangar_dream::config::Config;
 use hangar_dream::run::{
     DreamError, Model,
@@ -623,7 +624,7 @@ pub(super) async fn execute(
     if opts.project.as_ref().is_none_or(|id| !state.projects.contains_key(id)) {
         learn_paths(st, ctx.config.project_folders.clone(), Instant::now() + FOLDER_SCAN_WAIT).await;
     }
-    let all = projects(&st.hangar_dir, generation)?;
+    let all = off_runtime(|| projects(&st.hangar_dir, generation))?;
     let listed = listed_of(&all);
     let mut list: Vec<(String, String)> = all
         .into_iter()
@@ -790,9 +791,11 @@ async fn night(
     if !dreaming(state, ctx.config, pid, listed) {
         return Ok(false);
     }
-    drop_archived(ctx, generation, pid, chrono::Utc::now() - chrono::Duration::days(ARCHIVED_KEPT_DAYS))?;
-    drop_old_reviews(ctx, generation, pid)?;
-    let held = held_by_projects(ctx, generation, pid);
+    let held = off_runtime(|| {
+        drop_archived(ctx, generation, pid, chrono::Utc::now() - chrono::Duration::days(ARCHIVED_KEPT_DAYS))?;
+        drop_old_reviews(ctx, generation, pid)?;
+        Ok::<_, String>(held_by_projects(ctx, generation, pid))
+    })?;
     let mut record = night_record(ctx, state, pid);
     let mut total = NoteCounts::default();
     let mut rounds = 0_u32;
@@ -867,11 +870,11 @@ async fn review(
         .unwrap_or_else(|| unsaved(ctx.config, pid, listed));
     // Sob a trava da memória só o que grava. Ler o acervo e comparar as notas leva segundos num projeto
     // grande e pararia as conversas; o que mudar no meio é conferido na gravação, por revisão.
-    let (root, store) = with_root_store(dir, generation, pid, false, |root, store| {
+    let (root, store) = off_runtime(|| with_root_store(dir, generation, pid, false, |root, store| {
         // Absorve arquivos .md soltos em inbox/ antes de montar o lote de consolidação.
         store.ingest_inbox()?;
         Ok((root.to_path_buf(), open_checked(root, pid, false)?))
-    })?;
+    }))?;
     let read = || -> Result<_, Error> {
         let current = inputs(&store, state, pid)?;
         // As notas vigentes do projeto: a marca de faxina de nota que saiu do acervo é podada. A
@@ -895,7 +898,7 @@ async fn review(
         };
         Ok((sources, pending, sweep, catalog, known, busy))
     };
-    let (sources, pending, sweep, catalog, known, busy) = read().map_err(failure)?;
+    let (sources, pending, sweep, catalog, known, busy) = off_runtime(read).map_err(failure)?;
     if sources.is_empty() {
         // A faxina que chegou ao fim sem nada a ler encerra a passada.
         if ps.sweep.is_some() {
@@ -905,7 +908,7 @@ async fn review(
     }
 
     progress::project(idx, |p| p.calls_total += 1);
-    with_store(dir, generation, pid, false, |_| Ok(()))?;
+    off_runtime(|| with_store(dir, generation, pid, false, |_| Ok(())))?;
     if progress::stopping() {
         return Err("dream_stopped".into());
     }
@@ -960,7 +963,7 @@ async fn review(
     let mut drops: BTreeMap<String, Option<Drops>> = BTreeMap::new();
     let mut advanced = false;
     let mut relinked: BTreeMap<String, (u64, u64)> = BTreeMap::new();
-    let (counts, updated_revisions, partial) = with_root_store(dir, generation, pid, false, |root, store| {
+    let (counts, updated_revisions, partial) = off_runtime(|| with_root_store(dir, generation, pid, false, |root, store| {
         if progress::stopping() {
             return Err(Error::Disabled);
         }
@@ -1174,7 +1177,7 @@ async fn review(
             super::save_record(ctx.paths, record).map_err(|_| Error::Unavailable)?;
         }
         Ok((counts, updated_revisions, None))
-    })?;
+    }))?;
     if let Some(why) = analysis.refused.take() {
         // A rodada falha, mas a conta fica: é ela que tira o projeto da mesma falha paga toda noite.
         keep_drops(state, drops);

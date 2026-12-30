@@ -279,12 +279,17 @@ mod replaced_read_tests {
 
 /// Trava exclusiva de um arquivo de trava (criado privado), solta quando o `File` sai de escopo.
 /// Serve de exclusão entre processos para quem lê, muda e regrava um JSON com `atomic_write`.
+/// A espera pela trava ocupada não segura a thread do runtime.
 pub fn lock_file(path: &Path) -> io::Result<File> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true).append(true).create(true);
     #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
     let file = options.open(path)?;
-    file.lock()?;
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => off_runtime(|| file.lock())?,
+        Err(std::fs::TryLockError::Error(error)) => return Err(error),
+    }
     Ok(file)
 }
 
@@ -334,5 +339,25 @@ mod tests {
             super::off_runtime(|| released.recv_timeout(std::time::Duration::from_secs(30)))
         }));
         assert_eq!(answered.unwrap(), Ok(()));
+    }
+
+    #[test]
+    fn a_busy_lock_leaves_the_runtime_answering() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.lock");
+        let guard = super::lock_file(&path).unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).build().unwrap();
+        let (free, freed) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let answered = freed.recv_timeout(std::time::Duration::from_secs(30)).is_ok();
+            drop(guard);
+            answered
+        });
+        runtime.block_on(runtime.spawn(async move {
+            // Na única thread do runtime, esta tarefa só roda se a espera pela trava a soltar.
+            tokio::spawn(async move { free.send(()).unwrap() });
+            super::lock_file(&path).unwrap();
+        })).unwrap();
+        assert!(holder.join().unwrap());
     }
 }
