@@ -14,6 +14,9 @@ use hangar_transcript::py::py_str;
 /// Conexão e cada leitura do `call`: quem espera mais que isso por uma resposta recebe o erro do transporte, e o
 /// `call_unsent` diz se a conexão chegou a abrir.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(8);
+/// Menor que `READ_TIMEOUT`: o reqwest conta a leitura desde o começo do pedido, e com prazos iguais o endereço que não responde
+/// parece pedido já entregue, e o outro caminho não é tentado.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(16);
 /// Quanto o caminho que atendeu no lugar do preferido fica à frente antes de o preferido ser tentado de novo.
 const CONNECT_RETRY: Duration = Duration::from_secs(300);
@@ -481,7 +484,7 @@ impl PeerClient {
         let http = match slot.get() {
             Some(http) => http,
             None => {
-                let mut builder = hangar_core::net::http_client().connect_timeout(READ_TIMEOUT).read_timeout(read).timeout(total);
+                let mut builder = hangar_core::net::http_client().connect_timeout(CONNECT_TIMEOUT).read_timeout(read).timeout(total);
                 if wait != Wait::Read || !reads { builder = builder.redirect(reqwest::redirect::Policy::none()); }
                 let built = builder.build().map_err(|e| (transport(server, &e), true))?;
                 slot.get_or_init(|| built)
@@ -514,7 +517,7 @@ impl PeerClient {
             None => {
                 // Sem redirect: o 3xx volta como recusa, e nada com senha vai a outro endereço.
                 let built = hangar_core::net::http_client().redirect(reqwest::redirect::Policy::none())
-                    .connect_timeout(READ_TIMEOUT).read_timeout(read).timeout(total).build()
+                    .connect_timeout(CONNECT_TIMEOUT).read_timeout(read).timeout(total).build()
                     .map_err(|e| transport(server, &e))?;
                 slot.get_or_init(|| built)
             }
@@ -529,7 +532,7 @@ impl PeerClient {
         let key = server.to_owned();
         let cfg = tokio::task::spawn_blocking(move || book.get(&key)).await.ok().flatten().ok_or(PeerError::Unknown)?;
         let bytes = body.as_ref().map_or(limit, |(body, _)| body.len()) as u64;
-        let http = hangar_core::net::http_client().redirect(reqwest::redirect::Policy::none()).connect_timeout(READ_TIMEOUT)
+        let http = hangar_core::net::http_client().redirect(reqwest::redirect::Policy::none()).connect_timeout(CONNECT_TIMEOUT)
             .timeout(upload_timeout(bytes)).build().map_err(|e| transport(server, &e))?;
         self.secret_over(&http, server, &cfg, method, path, body, limit).await
     }
@@ -554,7 +557,7 @@ impl PeerClient {
         let key = server.to_owned();
         let cfg = tokio::task::spawn_blocking(move || book.get(&key)).await.ok().flatten().ok_or(PeerError::Unknown)?;
         let bytes = tokio::fs::metadata(file).await.map_err(|e| transport(server, &e))?.len();
-        let http = hangar_core::net::http_client().redirect(reqwest::redirect::Policy::none()).connect_timeout(READ_TIMEOUT)
+        let http = hangar_core::net::http_client().redirect(reqwest::redirect::Policy::none()).connect_timeout(CONNECT_TIMEOUT)
             .timeout(upload_timeout(bytes)).build().map_err(|e| transport(server, &e))?;
         self.over_routes(server, &cfg, true, |_, _, base, token| {
             let (url, http) = (format!("{base}{path}"), &http);
@@ -693,7 +696,7 @@ pub fn json_body(body: Option<&Value>) -> Option<(Vec<u8>, &'static str)> { body
 
 /// O cliente com os prazos do `peers.call`: 8 s por leitura e 16 s no total.
 pub fn client(builder: reqwest::ClientBuilder) -> reqwest::Result<reqwest::Client> {
-    builder.connect_timeout(READ_TIMEOUT).read_timeout(READ_TIMEOUT).timeout(TOTAL_TIMEOUT).build()
+    builder.connect_timeout(CONNECT_TIMEOUT).read_timeout(READ_TIMEOUT).timeout(TOTAL_TIMEOUT).build()
 }
 
 pub fn transport(label: &str, e: &dyn std::error::Error) -> PeerError {
@@ -882,6 +885,23 @@ mod connect_route_tests {
         let refused = Failed::refused(reqwest::StatusCode::NOT_FOUND, b"{}", true);
         let _ = client.after("lab", Route::Saved, "dono", true, false, Err::<(), _>(refused)).await;
         assert_eq!(client.attempts("lab", &cfg, true)[0].0, Route::Saved, "o salvo respondeu");
+    }
+
+    /// Porta que aceita e nunca fala TLS: para o cliente é o mesmo que o endereço de outra rede, que não recusa nem responde.
+    #[tokio::test(start_paused = true)]
+    async fn an_address_that_never_answers_counts_as_unreached() {
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("peers.json");
+        std::fs::write(&file, serde_json::json!({"lab": {"base_url": format!("https://{}", silent.local_addr().unwrap()), "token": "dono"}}).to_string()).unwrap();
+        let client = PeerClient::new(PeerBook::new(Some(file)));
+        for method in [reqwest::Method::GET, reqwest::Method::POST] {
+            let (error, unsent) = client.call_unsent("lab", method, "/x", None).await.unwrap_err();
+            assert!(unsent, "o outro caminho pode ser tentado: {error:?}");
+        }
+        client.connections.saved_down.lock().unwrap().clear();
+        client.send_secret(false, "lab", reqwest::Method::POST, "/x", None, 1024).await.unwrap_err();
+        assert!(client.connections.saved_down.lock().unwrap().contains_key("lab"), "o pedido com senha também");
     }
 
     /// Resposta 200 que não é JSON: chegou de lá, então não é "nada chegou" nem falha de rede.
