@@ -3,12 +3,22 @@
 //! "Deixei de fora" e as chamadas `/api/assistant/pendings`.
 use super::*;
 use gpui_kit::base::Button as Press;
+use crate::i18n::tr_shared;
 use hangar_api::assistant::{Filtered, FilteredReason, Integration, Pending, PendingKind, PendingState, editable_field, source_name};
 
 /// Ids por `GET pendings`.
 const PENDINGS_PER_READ: usize = 200;
-/// A ordem dos grupos do resumo.
-const KINDS: [PendingKind; 3] = [PendingKind::Waiting, PendingKind::Promised, PendingKind::Hangar];
+/// Os grupos do resumo, na ordem da tela (`assistant_pending_section_<grupo>`).
+const SECTIONS: [&str; 4] = ["waiting", "promised", "owed", "hangar"];
+
+fn section(pending: &Pending) -> &'static str {
+    match pending.kind {
+        _ if pending.owed.is_some() => "owed",
+        PendingKind::Waiting => "waiting",
+        PendingKind::Promised => "promised",
+        PendingKind::Hangar => "hangar",
+    }
+}
 
 /// O que a linha mostra à direita do título.
 #[derive(Debug, PartialEq)]
@@ -17,6 +27,8 @@ pub(super) enum RowEnd {
     View,
     /// Só o rascunho: "Responder" (ou "Rascunhar", na promessa) abre o cartão.
     Reply { draft: bool },
+    /// A entrega atrasada com a cobrança escrita: "Cobrar" abre o cartão.
+    Charge,
     /// Só a tarefa: "Iniciar" direto.
     Start(String),
     /// Sessão do Hangar que espera o dono, sem cartão: "Abrir sessão".
@@ -53,6 +65,7 @@ pub(super) fn row_end(pending: &Pending, reply: bool, task: bool, started: Optio
                 .and_then(|at| day_time(at, chrono::Local::now().date_naive())).unwrap_or_default()),
             done: false,
         },
+        PendingState::Open if pending.owed.is_some() => if reply { RowEnd::Charge } else { RowEnd::Nothing },
         PendingState::Open => match (reply, task, pending.task_card.clone(), pending.session.clone()) {
             (true, true, ..) => RowEnd::View,
             (true, false, ..) => RowEnd::Reply { draft: pending.kind == PendingKind::Promised },
@@ -64,9 +77,9 @@ pub(super) fn row_end(pending: &Pending, reply: bool, task: bool, started: Optio
 }
 
 /// As pendências de `ids` que já foram lidas, sem repetir, agrupadas na ordem do resumo; grupo vazio não aparece.
-pub(super) fn grouped<'a>(ids: &[String], all: &'a HashMap<String, Pending>) -> Vec<(PendingKind, Vec<&'a Pending>)> {
+pub(super) fn grouped<'a>(ids: &[String], all: &'a HashMap<String, Pending>) -> Vec<(&'static str, Vec<&'a Pending>)> {
     let list = listed(ids, all);
-    KINDS.into_iter().map(|kind| (kind, list.iter().copied().filter(|p| p.kind == kind).collect::<Vec<_>>()))
+    SECTIONS.into_iter().map(|name| (name, list.iter().copied().filter(|p| section(p) == name).collect::<Vec<_>>()))
         .filter(|(_, group)| !group.is_empty()).collect()
 }
 
@@ -74,6 +87,21 @@ pub(super) fn grouped<'a>(ids: &[String], all: &'a HashMap<String, Pending>) -> 
 pub(super) fn listed<'a>(ids: &[String], all: &'a HashMap<String, Pending>) -> Vec<&'a Pending> {
     let mut seen = HashSet::new();
     ids.iter().filter(|id| seen.insert(id.as_str())).filter_map(|id| all.get(id)).collect()
+}
+
+/// Desde quando a entrega está atrasada: "era para ontem" com dia combinado, "há 3 dias" sem ele.
+pub(super) fn owed_when(pending: &Pending, today: chrono::NaiveDate) -> Option<String> {
+    let owed = pending.owed.as_ref()?;
+    if let Some(due) = owed.due.as_deref().and_then(|due| due.parse::<chrono::NaiveDate>().ok()) {
+        if (today - due).num_days() == 1 { return Some(tr_shared("assistant_owed_due_yesterday", &[])); }
+        let date = due.format(if crate::i18n::english() { "%m/%d" } else { "%d/%m" }).to_string();
+        return Some(tr_shared("assistant_owed_due", &[("date", &date)]));
+    }
+    let at = chrono::DateTime::parse_from_rfc3339(&pending.at).ok()?.with_timezone(&chrono::Local).date_naive();
+    match (today - at).num_days() {
+        ..=1 => Some(tr_shared("assistant_owed_days_one", &[])),
+        n => Some(tr_shared("assistant_owed_days_many", &[("count", &n.to_string())])),
+    }
 }
 
 /// Os ids das pendências que as mensagens mostram, sem repetir.
@@ -142,9 +170,8 @@ impl Hangar {
         let integrations = self.assistant_owner().and_then(|o| o.status.ready()).map(|s| s.integrations.as_slice()).unwrap_or_default();
         let mut column = div().flex().flex_col();
         if m.summary {
-            for (kind, group) in grouped(&m.pendings, all) {
-                let label = tr(match kind { PendingKind::Waiting => "assistant_pending_section_waiting", PendingKind::Promised => "assistant_pending_section_promised",
-                    PendingKind::Hangar => "assistant_pending_section_hangar" });
+            for (name, group) in grouped(&m.pendings, all) {
+                let label = tr_shared(&format!("assistant_pending_section_{name}"), &[]);
                 column = column.child(div().mt(px(10.)).flex().items_center().gap(px(6.)).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme::faint()).child(label.to_uppercase())
                     .child(div().px(px(7.)).rounded_full().bg(theme::hover()).font_weight(FontWeight::MEDIUM).text_color(theme::muted()).child(group.len().to_string())));
@@ -182,6 +209,7 @@ impl Hangar {
             RowEnd::View => Some(pill(id("view"), tr("assistant_pending_view"), true).selected(expanded).on_click(toggle(&key)).into_any_element()),
             RowEnd::Reply { draft } => Some(pill(id("reply"), tr(if draft { "assistant_pending_draft" } else { "assistant_pending_reply" }), false)
                 .selected(expanded).on_click(toggle(&key)).into_any_element()),
+            RowEnd::Charge => Some(pill(id("charge"), tr_shared("assistant_owed_charge", &[]), true).selected(expanded).on_click(toggle(&key)).into_any_element()),
             RowEnd::Start(card) => {
                 let busy = self.assistant.busy.contains(&card);
                 let send = feed.card(&card).is_some_and(|c| self.suggestion_sends(c));
@@ -221,7 +249,7 @@ impl Hangar {
         let quote = pending.quote.as_deref().filter(|q| !q.trim().is_empty()).map(|quote| div().pl(px(10.)).py(px(2.)).border_l_2().border_color(theme::border_strong())
             .flex().flex_col().gap(px(2.))
             .child(div().text_size(px(13.)).text_color(theme::text()).whitespace_normal().child(quote.to_owned()))
-            .when(pending.kind == PendingKind::Waiting, |el| el.child(div().text_size(px(11.)).text_color(theme::faint()).child(tr("assistant_pending_last_not_yours")))));
+            .when(pending.kind == PendingKind::Waiting && pending.owed.is_none(), |el| el.child(div().text_size(px(11.)).text_color(theme::faint()).child(tr("assistant_pending_last_not_yours")))));
         let reply = pending.reply_card.as_deref().and_then(|id| feed.card(id)).map(|card| self.render_pending_reply(card, true, cx));
         let task = pending.task_card.as_deref().and_then(|id| feed.card(id)).map(|card| self.render_pending_task("assistant-pending-task", card, cx));
         let busy_key = format!("pending:{}", pending.id);
@@ -237,7 +265,12 @@ impl Hangar {
                 }));
             let remind = Button::new(id("remind")).xsmall().ghost().rounded(px(99.)).label(tr("assistant_pending_remind")).loading(busy).disabled(busy)
                 .on_click(cx.listener(move |this, _, _, cx| this.assistant_pending_action(snooze.clone(), "snooze", Some(json!({ "until": "tomorrow" })), cx)));
-            (dismiss, remind)
+            let arrived = pending.owed.is_some().then(|| {
+                let target = pending.id.clone();
+                Button::new(id("arrived")).xsmall().ghost().rounded(px(99.)).label(tr_shared("assistant_owed_arrived", &[])).disabled(busy)
+                    .on_click(cx.listener(move |this, _, _, cx| this.assistant_pending_action(target.clone(), "resolve", None, cx)))
+            });
+            actions_row().children(arrived).child(dismiss).child(remind)
         });
         let menu = (menu_open && state == PendingState::Open).then(|| {
             let item = |what: &'static str, label: &str, hint: &str, action: &'static str, body: Option<Value>| {
@@ -250,7 +283,8 @@ impl Hangar {
                     .on_click(cx.listener(move |this, _, _, cx| this.assistant_pending_action(pending.clone(), action, body.clone(), cx)))
             };
             div().flex().flex_col().gap(px(2.)).p(px(4.)).rounded(px(10.)).border_1().border_color(theme::border_strong()).bg(theme::elevated())
-                .child(item("done", "assistant_pending_done", "assistant_pending_done_hint", "resolve", None))
+                // Na entrega, o "Já veio" fora do menu é esta mesma ação.
+                .when(pending.owed.is_none(), |menu| menu.child(item("done", "assistant_pending_done", "assistant_pending_done_hint", "resolve", None)))
                 .child(item("later", "assistant_pending_later", "assistant_pending_later_hint", "snooze", Some(json!({ "until": "week" }))))
                 .child(item("mute", "assistant_pending_mute", "assistant_pending_mute_hint", "mute", None))
         });
@@ -260,7 +294,7 @@ impl Hangar {
             .children(quote)
             .children(reply)
             .children(task)
-            .children(bottom.map(|(dismiss, remind)| actions_row().child(dismiss).child(remind)))
+            .children(bottom)
             .children(menu)
             .children(error)
     }
@@ -273,11 +307,7 @@ impl Hangar {
         let busy = self.assistant.busy.contains(&card.id);
         let editing = self.assistant.reply_edit.as_ref().filter(|(id, _)| *id == card.id).map(|(_, input)| input.clone());
         let id = |what: &str| SharedString::from(format!("assistant-pending-{what}-{}", card.id));
-        let draft = match &editing {
-            Some(input) => div().p(px(8.)).rounded(px(8.)).bg(theme::elevated()).border_1().border_color(theme::border_strong()).text_size(px(13.))
-                .child(Textarea::new(input).appearance(false).aria_label(tr("assistant_pending_reply_title"))),
-            None => div().p(px(8.)).rounded(px(8.)).bg(theme::hover()).text_size(px(13.)).text_color(theme::text()).whitespace_normal().child(preview.clone()),
-        };
+        let draft = draft_box(editing.as_ref(), preview, tr("assistant_pending_reply_title"), false);
         let actions = if card_open(card) {
             let (edit, approve) = (card.id.clone(), card.id.clone());
             let row = match editing {
@@ -465,6 +495,22 @@ impl Hangar {
     }
 }
 
+/// O texto que o dono pode mudar no cartão de ação; `None` quando ele não tem campo de texto.
+pub(super) fn card_draft(card: &Card) -> Option<&str> {
+    let CardBody::Action { arguments, .. } = &card.body else { return None };
+    arguments[editable_field(arguments)?].as_str()
+}
+
+/// A mensagem pronta: o campo, quando o dono a edita, ou a prévia.
+pub(super) fn draft_box(input: Option<&Entity<TextareaState>>, preview: &str, label: String, disabled: bool) -> Div {
+    let field = div().p(px(8.)).rounded(px(8.)).text_size(px(13.)).text_color(theme::text());
+    match input {
+        Some(input) => field.bg(theme::elevated()).border_1().border_color(theme::border_strong())
+            .child(Textarea::new(input).appearance(false).disabled(disabled).aria_label(label)),
+        None => field.bg(theme::hover()).whitespace_normal().child(preview.to_owned()),
+    }
+}
+
 /// As pendências de uma resposta (`messages` ou `pendings`): sem o campo (servidor antigo), nenhuma.
 pub(super) fn parse_pendings(value: &Value) -> Result<Vec<Pending>, String> {
     match value.get("pendings") {
@@ -479,23 +525,40 @@ pub(super) fn parse_pendings(value: &Value) -> Result<Vec<Pending>, String> {
 #[cfg(test)]
 mod tests {
     use super::{Filtered, FilteredReason, HashMap, Pending, PendingKind, PendingState, RowEnd, day_time, filtered_line, grouped, parse_pendings, quiet_open,
-        row_end, tr};
+        owed_when, row_end, tr, tr_shared};
+    use hangar_api::assistant::Owed;
     use serde_json::json;
 
     fn pending(id: &str, kind: PendingKind, state: PendingState) -> Pending {
         Pending { id: id.into(), key: format!("k-{id}"), kind, source: "slack".into(), who: None, title: id.into(), why: String::new(), quote: None,
             link: None, at: "2026-12-15T14:00:00Z".into(), state, session: None, reply_card: None, task_card: None, snooze_until: None,
-            resolved_reason: None, resolved_by_card: None, resolved_from: None, ask: None, stale: None, created_at: "2026-12-15T14:00:00Z".into(), updated_at: "2026-12-15T14:00:00Z".into() }
+            resolved_reason: None, resolved_by_card: None, resolved_from: None, ask: None, stale: None, owed: None, created_at: "2026-12-15T14:00:00Z".into(), updated_at: "2026-12-15T14:00:00Z".into() }
+    }
+
+    fn owed(id: &str, due: Option<&str>) -> Pending {
+        let at = chrono::NaiveDate::from_ymd_opt(2026, 12, 15).unwrap().and_hms_opt(12, 0, 0).unwrap().and_local_timezone(chrono::Local).unwrap();
+        Pending { owed: Some(Owed { due: due.map(str::to_owned), held: false }), at: at.to_rfc3339(), ..pending(id, PendingKind::Waiting, PendingState::Open) }
+    }
+
+    #[test]
+    fn assistant_owed_row_says_how_late_and_charges_only_with_a_draft() {
+        let today = "2026-12-20".parse().unwrap();
+        assert_eq!(owed_when(&owed("a", Some("2026-12-19")), today), Some(tr_shared("assistant_owed_due_yesterday", &[])));
+        assert!(owed_when(&owed("a", Some("2026-12-10")), today).unwrap().contains("10"));
+        assert_eq!(owed_when(&owed("a", None), today), Some(tr_shared("assistant_owed_days_many", &[("count", "5")])));
+        assert_eq!(owed_when(&pending("a", PendingKind::Waiting, PendingState::Open), today), None);
+        assert_eq!(row_end(&owed("a", None), true, true, None), RowEnd::Charge);
+        assert_eq!(row_end(&owed("a", None), false, true, None), RowEnd::Nothing);
     }
 
     #[test]
     fn assistant_pendings_group_in_the_summary_order() {
         let all: HashMap<String, Pending> = [pending("h", PendingKind::Hangar, PendingState::Open), pending("w1", PendingKind::Waiting, PendingState::Open),
-            pending("p", PendingKind::Promised, PendingState::Open), pending("w2", PendingKind::Waiting, PendingState::Working)]
+            pending("p", PendingKind::Promised, PendingState::Open), owed("o", None), pending("w2", PendingKind::Waiting, PendingState::Working)]
             .into_iter().map(|p| (p.id.clone(), p)).collect();
-        let ids: Vec<String> = ["h", "w1", "sumiu", "p", "w2", "w1"].map(String::from).to_vec();
-        let shape: Vec<(PendingKind, Vec<&str>)> = grouped(&ids, &all).into_iter().map(|(k, g)| (k, g.iter().map(|p| p.id.as_str()).collect())).collect();
-        assert_eq!(shape, vec![(PendingKind::Waiting, vec!["w1", "w2"]), (PendingKind::Promised, vec!["p"]), (PendingKind::Hangar, vec!["h"])],
+        let ids: Vec<String> = ["h", "o", "w1", "sumiu", "p", "w2", "w1"].map(String::from).to_vec();
+        let shape: Vec<(&str, Vec<&str>)> = grouped(&ids, &all).into_iter().map(|(k, g)| (k, g.iter().map(|p| p.id.as_str()).collect())).collect();
+        assert_eq!(shape, vec![("waiting", vec!["w1", "w2"]), ("promised", vec!["p"]), ("owed", vec!["o"]), ("hangar", vec!["h"])],
             "a não lida fica de fora e a repetida aparece uma vez");
     }
 

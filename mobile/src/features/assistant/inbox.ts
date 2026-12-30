@@ -1,8 +1,9 @@
 import { AppState } from 'react-native';
 import { create } from 'zustand';
 import {
-  answerAssistantPending, approveAssistantCard, assistantInboxErrorText, resolveAssistantPending, reviewActionErrorText, reviewActionForServer, snoozeAssistantPending,
-  type AssistantPending, type ReviewTarget, type Server,
+  answerAssistantPending, approveAssistantCard, assistantDraftText, assistantInboxErrorText, resolveAssistantPending,
+  reviewActionErrorText, reviewActionForServer, snoozeAssistantPending,
+  type AssistantCard, type AssistantPending, type ReviewTarget, type Server,
 } from '@hangar/core';
 import { haptic } from '../../ui/haptics';
 import { toast } from '../../ui/Toast';
@@ -32,8 +33,8 @@ export const useInbox = create<{
   settled: Record<string, number>;
   /** Quantas levas de cada servidor estão saindo: a lista só relê no fim delas. */
   sending: Record<string, number>;
-  /** A outra resposta que o dono escreveu, por `writtenKey`: fica até sair, com a linha fora da tela ou a folha fechada.
-   * `reply`: a pergunta (`ask.reply`) para a qual ele escreve. */
+  /** A outra resposta ou a cobrança que o dono escreveu, por `writtenKey`: fica até sair, com a linha fora da tela ou a folha
+   * fechada. `reply`: a pergunta (`ask.reply`) ou o cartão da cobrança para o qual ele escreve. */
   written: Record<string, { text: string; reply: string }>;
   /** O servidor da lista na tela; sem ela, a falha vira aviso do app. */
   shown: string | null;
@@ -77,16 +78,46 @@ export const answerItem = (server: Server, pending: AssistantPending, text: stri
     },
   };
 };
-export const replyItem = (server: Server, pending: AssistantPending, cardId: string): InboxItem => ({
+export const replyItem = (server: Server, pending: AssistantPending, cardId: string, text?: string): InboxItem => ({
   pending, uncertain: m.assistant_send_uncertain(),
   run: async () => {
-    const card = await approveAssistantCard(server, cardId);
+    const card = await approveAssistantCard(server, cardId, text);
     return card.state === 'sent' ? null
       : card.state === 'uncertain' ? card.error ?? m.assistant_state_uncertain() : m.assistant_state_failed({ error: card.error ?? '' });
   },
 });
+/** A cobrança com o texto da tela; `text` nulo: o cartão não tem campo editável e sai como está. */
+const chargeItem = (server: Server, pending: AssistantPending, card: Extract<AssistantCard, { type: 'action' }>, text: string | null): InboxItem => {
+  // Mesmo sem mudança: outro aparelho pode trocar o cartão no prazo do Desfazer, e sai o que ele leu aqui.
+  const send = replyItem(server, pending, card.id, text ?? undefined);
+  return {
+    ...send,
+    run: async () => {
+      const problem = await send.run();
+      if (problem === null) writeAnswer(server.id, pending.id, null);
+      return problem;
+    },
+  };
+};
+/** Envia a cobrança com o texto do campo. Se a mensagem trocou enquanto o dono escrevia, avisa na linha e só o toque seguinte envia a nova. */
+export function sendCharge(server: Server, pending: AssistantPending, card: Extract<AssistantCard, { type: 'action' }>): void {
+  const written = useInbox.getState().written[writtenKey(server.id, pending.id)];
+  if (!free(server.id, pending.id)) return;
+  if (written && written.reply !== card.id) {
+    writeAnswer(server.id, pending.id, null);
+    fail(server.id, pending, m.assistant_owed_moved());
+    return;
+  }
+  queueInbox(server.id, 'messages', [chargeItem(server, pending, card, written?.text.trim() ?? assistantDraftText(card)?.trim() ?? null)]);
+}
 export const clearItem = (server: Server, pending: AssistantPending): InboxItem => ({
-  pending, run: async () => { mergeAssistantPendings(server.id, [await resolveAssistantPending(server, pending.id)]); return null; },
+  pending,
+  run: async () => {
+    mergeAssistantPendings(server.id, [await resolveAssistantPending(server, pending.id)]);
+    // A pendência que reabrir não volta com o texto da vez passada.
+    writeAnswer(server.id, pending.id, null);
+    return null;
+  },
 });
 
 /** "Lembrar amanhã". */

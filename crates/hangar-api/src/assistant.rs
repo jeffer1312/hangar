@@ -187,14 +187,30 @@ pub struct Pending {
     /// Por que ela parece não precisar mais do dono, sem prova para fechar: a tela junta estas para ele tirar de uma vez.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stale: Option<String>,
-    /// O cartão cujo "Já resolvi" a fechou: só o Desfazer dele a reabre, e um envio depois disso tira esse direito.
+    /// O que outra pessoa ficou de entregar ao dono. Vai com `kind` `waiting`: o app anterior a `OWED_API`, que não conhece o
+    /// campo, a lista entre as que esperam o dono em vez de recusar a lista inteira.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owed: Option<Owed>,
+    /// O cartão cujo "Já resolvi" a fechou, ou cujo Ignorar guardou a entrega (`owed`): só o Desfazer dele a reabre, e um
+    /// envio depois disso tira esse direito.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_by_card: Option<String>,
-    /// Como ela estava antes do "Já resolvi" de `resolved_by_card`: o Desfazer dele a devolve assim.
+    /// Como ela estava antes do descarte de `resolved_by_card`: o Desfazer dele a devolve assim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_from: Option<PendingBefore>,
     pub created_at: String,
     pub updated_at: String,
+}
+
+/// Uma entrega prometida ao dono (`Pending::owed`); quem prometeu é `Pending::who`, e quando, `Pending::at`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Owed {
+    /// O dia combinado (`AAAA-MM-DD`), quando a pessoa disse um.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due: Option<String>,
+    /// Guardada até o prazo passar: o dono ainda não a viu.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
 }
 
 /// Teto de `PendingAsk::answers`.
@@ -680,6 +696,8 @@ pub struct Settings {
     pub watch_promised: bool,
     /// Acompanha as sessões, tarefas e máquinas do Hangar (`PendingKind::Hangar`).
     pub watch_hangar: bool,
+    /// Acompanha o que outras pessoas ficaram de entregar ao dono (`Pending::owed`).
+    pub watch_owed: bool,
     /// Horas sem resposta até a conversa virar pendência; uma de `PENDING_AFTER_HOURS`.
     pub pending_after_hours: u32,
     /// Canais, pessoas ou e-mails que ele não lê ("#alertas", "@bot alerta", "news@x.com"), como o dono escreveu.
@@ -814,6 +832,8 @@ impl EngineProvider {
 /// A API do servidor em que as pendências ganharam a lista (`GET /pendings?state=open`), `ask`, `stale` e o
 /// `POST /pendings/{id}/answer`.
 pub const PENDING_INBOX_API: u32 = 68;
+/// A API do servidor em que as pendências ganharam `owed` e a configuração, `watch_owed`.
+pub const OWED_API: u32 = 85;
 /// A API do servidor em que a configuração ganhou `effort` (esforço de raciocínio do Assistente).
 pub const EFFORT_API: u32 = 60;
 /// Níveis válidos para `Settings::effort` (`None` = padrão do motor).
@@ -1080,6 +1100,7 @@ impl Default for Settings {
             watch_waiting: true,
             watch_promised: true,
             watch_hangar: true,
+            watch_owed: true,
             pending_after_hours: 4,
             ignored: Vec::new(),
             call_voice: CallVoice::Gemini,

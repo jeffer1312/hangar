@@ -23,7 +23,7 @@ pub use journal::{
     JOURNAL_INDEX_MAX, JOURNAL_SEARCH_MAX, JournalEntry, JournalIndexItem, JournalKind, JournalPatch, JournalRecord,
     JournalStatus,
 };
-pub use pending::{Change, OwnerCallGate, Track};
+pub use pending::{Change, OwnerCallGate, Promise, Track};
 
 /// O que só o fim da rodada sabe: as tools do Hangar que agiram direto, o gasto informado pelo `claude -p` e se ela
 /// parou a pedido.

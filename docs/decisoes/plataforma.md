@@ -1638,6 +1638,14 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   - O cartão de pendência adiada ou fechada não volta como solto (`held_cards`), nem conta no botão.
   - PR não tem botão de grupo nem Desfazer: confirma na linha, para o PR que a pergunta mostra, e não mescla com o CI rodando ou falho, mesmo
     quando o provedor aceita (sem CI, ou com ele pulado, mescla). [Motivo](#esperando-você-uma-lista-só-do-que-está-aberto-no-assistente-23122026).
+- **O que ficaram de entregar ao dono é pendência com `owed`, e quem cobra é ele** (`Pending::owed`, `Settings::watch_owed`,
+  `OWED_API = 85`). A rodada registra a promessa quando a vê (`kind=owed` no `assistant_pending_track`, com `who` e, se houve,
+  `due`); o servidor a guarda como `snoozed` e a abre na virada do dia seguinte ao combinado ou, sem dia, 2 dias depois da
+  mensagem, no fuso da máquina. No JSON ela vai com `kind: waiting`: o app anterior lê a lista inteira numa vez e um tipo novo a
+  derrubaria. A cobrança é o `reply_card`, sem botão de grupo; o texto lido na tela vai no corpo do `/approve` (`text`), num pedido só.
+  Enviada ou ignorada pelo dono, a pendência não fecha: volta a `snoozed` por 2 dias. Prazo novo fecha a cobrança do anterior. "Já veio" é o `resolve`. Desligar o interruptor fecha,
+  quando venceriam, as que ele ainda não viu (`Owed::held`). A ordem dos grupos e a regra de cada um seguem iguais em `assistant_inbox.rs::slot` e no core.
+  [Motivo](#o-que-ficaram-de-entregar-ao-dono-30122026).
 - **O cartão de tarefa do Assistente chega pronto para abrir.** `assistant_suggest_task` traz a frase inteira (máquina,
   pasta, agente, modelo, esforço, conta e os motivos de cada escolha), conferida antes de gravar em
   `assistant/suggest.rs`: máquina conhecida (gravada pelo id do peer; a própria fica vazia), pasta que existe só quando é esta
@@ -12963,3 +12971,21 @@ diferente dependendo de onde o dono clicou "Ligar".
   outras máquinas online da mesma conta que ainda não estão presentes, usando o bilhete pré-aprovado (`auto: true`, sem
   abrir cartão manual nem poluir `GET /api/connect/peers` em caso de falha). Entradas já existentes no `peers.json`
   (inclusive desativadas com `enabled: false`) e máquinas removidas manualmente (`peers-removed.json`) são preservadas.
+
+## O que ficaram de entregar ao dono (30/12/2026)
+
+O dono pediu, a partir do mock da página do assistente dele, uma lista de quem prometeu algo e não entregou, com a cobrança pronta.
+O Assistente já via o que espera o dono e o que ele prometeu; faltava o outro lado.
+
+- **Por que registrar na hora da promessa.** A rodada lê só desde a anterior. Se ela esperasse o prazo passar para registrar, a
+  mensagem da promessa já estaria fora da janela. Por isso a pendência nasce guardada, com o adiamento que já existia.
+- **Por que não um `PendingKind` novo.** O nativo lê a lista de pendências com `Vec<Pending>` e enum fechado: um valor desconhecido
+  derruba a lista toda no app que ainda não atualizou. Com o campo à parte, ele mostra a entrega como "Esperando você".
+- **Por que a cobrança não fecha a pendência.** Mandar a mensagem não traz a entrega. Ela sai da lista e volta em 2 dias; quem fecha
+  é a rodada que vê a entrega chegar ou o "Já veio".
+- **Por que o texto vai no `/approve`.** Em dois pedidos (`/edit` e depois `/approve`), fechar o app no prazo do Desfazer gravava a
+  edição e não mandava a mensagem: a saída do nativo espera pouco, e o servidor só termina o que já recebeu.
+- **Por que sem "cobrar todas".** Decisão do mock aprovado: cada mensagem vai para outra pessoa, em nome dele, e ele lê antes.
+- **Limite.** Entre a virada do dia e a rodada seguinte, a entrega aparece sem a mensagem escrita, só com "Já veio".
+
+Os testes foram escritos e não rodaram na máquina de quem escreveu.
