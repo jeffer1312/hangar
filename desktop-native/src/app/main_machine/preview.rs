@@ -184,7 +184,8 @@ pub(super) fn posed(state: &str, window: &mut Window, cx: &mut App) -> Entity<Ch
 
 #[cfg(debug_assertions)]
 impl Hangar {
-    /// `HANGAR_NATIVE_PREVIEW=main-machine-choose|selected|sending|done|failed|live`, a página com `page|last` e a tela de decidir com
+    /// `HANGAR_NATIVE_PREVIEW=main-machine-choose|selected|sending|done|failed|live`, a página com `page|last`, o envio para uma máquina com
+    /// `send|send-comparing|send-pending|send-sending|send-failed|send-done` (`send`: nenhuma aberta) e a tela de decidir com
     /// `decide|decide-open|decide-item|decide-summary|decide-old|decide-doing|decide-finished|decide-partial|decide-undoing|decide-undone|decide-unreturned|decide-live`
     /// (build de debug).
     pub(in crate::app) fn main_machine_preview(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -198,9 +199,11 @@ impl Hangar {
             if state == "decide-live" { decide::live(&view, cx); }
             return;
         }
-        let (mut servers, reads) = match state {
-            "page" => (servers(), many()),
-            "last" => (servers(), decided(23, 0, Some("applied"))),
+        let sending = (state == "send" || state.starts_with("send-")).then(|| send::sample(state.strip_prefix("send-").unwrap_or("pending")));
+        let (mut servers, reads) = match (state, &sending) {
+            (_, Some((reads, _))) => (servers(), reads.clone()),
+            ("page", None) => (servers(), many()),
+            ("last", None) => (servers(), decided(23, 0, Some("applied"))),
             _ => { let view = if state == "live" { live(window, cx) } else { posed(state, window, cx) }; show_dialog(view, window, cx); return; }
         };
         // As linhas da página são das máquinas daqui: a amostra toma o id delas, na ordem.
@@ -211,6 +214,13 @@ impl Hangar {
         }
         self.main_machine.derive(&servers);
         self.open_settings(Page::Servers, window, cx);
+        // A segunda da lista é a do meio do envio.
+        if let Some((_, slot)) = sending.filter(|_| state != "send") && let Some(id) = self.servers.get(1).map(|entry| entry.id.clone()) {
+            // A galeria mostra a janela sem foco, em que nada se mexe.
+            chrome::set_window_active(true);
+            self.open_saved_machine(&id, window, cx);
+            self.preview_send(slot, cx);
+        }
         cx.notify();
     }
 }

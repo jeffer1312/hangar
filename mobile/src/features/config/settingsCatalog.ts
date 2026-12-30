@@ -115,7 +115,6 @@ export const SERVER_PAGES: SettingsPageEntry[] = [
     rows: [m.company_create_section, m.company_join_section, m.company_invites_section] },
   { route: '/config/webhooks', page: 'webhooks', scope: 'server', anchor: 'settings-webhooks', title: m.native_settings_page_webhooks,
     rows: [m.webhooks_new, m.webhooks_section_machine, m.webhooks_section_session] },
-  { route: '/config/shared-config', page: 'shared_config', scope: 'server', title: m.shared_config_title, rows: [] },
   { route: '/config/contas', page: 'accounts', scope: 'server', title: m.native_settings_page_accounts,
     rows: [m.contas_atualizar, m.contas_secao_claude, m.contas_secao_modelos, m.contas_secao_outros] },
   { route: '/config/limit-switch', page: 'limit_switch', scope: 'server', anchor: 'settings-limit-switch', title: m.settings_limit_switch,

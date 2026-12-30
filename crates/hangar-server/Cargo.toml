@@ -64,6 +64,7 @@ hangar-org.workspace = true
 hangar-webhooks.workspace = true
 hangar-machine-move.workspace = true
 hangar-main-machine.workspace = true
+hangar-git-login.workspace = true
 chrono-tz.workspace = true
 iana-time-zone.workspace = true
 hangar-conversation-transfer.workspace = true

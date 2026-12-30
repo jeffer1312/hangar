@@ -14,6 +14,7 @@ use crate::update::confirm::Launch;
 use add::{AddMachine, Found};
 use pair::Pair;
 use super::server_config::chip;
+use super::main_machine::{SendShown, link_row};
 use crate::api::route::{RouteKind, route_kind};
 use super::settings::{section_head, setting_row, settings_alert_banner, settings_box, Page, PageHeader, SettingsPage};
 use gpui_kit::component::{WindowExt, switch::Switch, tooltip::Tooltip};
@@ -784,6 +785,10 @@ pub(in crate::app) struct Machines {
     far_failed: bool,
     /// A máquina do detalhe aberto (`Line::open_key`) e o Avançado dele.
     peer_open: Option<String>,
+    /// Este servidor é o que está aberto; sem ele e sem `peer_open`, nenhuma máquina foi escolhida.
+    this_open: bool,
+    /// "Conexão, nome e manutenção", embaixo do envio.
+    more_open: bool,
     peer_advanced: bool,
     rename: Option<MachineRename>,
     /// O diálogo Adicionar aberto.
@@ -828,6 +833,11 @@ impl Machines {
     pub(super) fn dev_switch_busy(&self) -> bool { self.dev_switch.busy() }
     /// Um executor por vez no servidor: reiniciar, atualizar e trocar de modo se excluem.
     fn executor_busy(&self) -> bool { self.restart.asking || self.restart.waiting || self.upgrade.busy() || self.dev_switch.busy() }
+
+    /// O último deles terminou, e o resultado está no detalhe.
+    fn executor_told(&self) -> bool {
+        self.restart.at.is_some() || self.restart.error.is_some() || [&self.upgrade, &self.dev_switch].into_iter().any(|job| job.at.is_some() || job.error.is_some() || job.manual)
+    }
 
     /// Guarda a leitura do modo, se for do último pedido. Depois de uma leitura boa, "sem a troca"
     /// vira erro: a linha fica, para desligar um checkout de uma versão sem a troca pela tela.
@@ -882,7 +892,13 @@ impl Hangar {
     /// resultado ou o erro de um que terminou com a página fechada fica até a próxima ação.
     pub(super) fn machines_opened(&mut self, cx: &mut Context<Self>) {
         self.sync_updater(cx);
+        // O envio que anda, ou o serviço que reinicia, continua à vista na volta.
+        let (moving, open, this_open) = (self.open_send_moving(), self.machines.peer_open.clone(), self.machines.this_open);
         self.machines.reopened();
+        let m = &mut self.machines;
+        if moving { m.peer_open = open; }
+        m.this_open = m.peer_open.is_none() && this_open && (moving || m.executor_busy() || m.executor_told());
+        m.more_open &= m.peer_open.is_some() || m.this_open;
         if !self.machines.id_saving { self.load_machine_id(cx); }
         for kind in [Consent::AutoReport, Consent::Telemetry] {
             if !self.machines.consent_ref(kind).saving { self.load_consent(kind, cx); }
@@ -892,6 +908,7 @@ impl Hangar {
         self.load_saved_ids(cx);
         self.load_peers(cx);
         self.main_machine_page_opened(cx);
+        self.inform_send(cx);
         if let Some(updater) = cx.try_global::<crate::update::Handle>().map(|handle| handle.0.clone()) {
             updater.update(cx, |updater, cx| updater.refresh_machine_updates(cx));
         }
@@ -924,6 +941,21 @@ impl Hangar {
     /// As entradas deste aparelho que são o servidor conectado.
     fn this_machine_ids(&self) -> Vec<String> {
         self.machine_lines().into_iter().find(|l| l.this).map(|l| l.entries.into_iter().map(|e| e.id).collect()).unwrap_or_default()
+    }
+
+    /// A outra máquina aberta no painel; `None` também quando ela saiu da lista.
+    fn open_line(&self) -> Option<Line> {
+        let key = self.machines.peer_open.as_ref()?;
+        self.machine_lines().into_iter().find(|l| !l.this && l.open_key() == key)
+    }
+
+    /// As entradas deste aparelho que são a máquina aberta no painel; vazio sem nenhuma.
+    pub(super) fn open_machine_ids(&self) -> Vec<String> {
+        match self.open_line() {
+            Some(line) => line.entries.into_iter().map(|e| e.id).collect(),
+            None if self.machines.this_open => self.this_machine_ids(),
+            None => Vec::new(),
+        }
     }
 
     /// O identificador que a entrada respondeu à página Máquinas.
@@ -1110,15 +1142,24 @@ impl Hangar {
         if let Some(peer) = peer { self.check_peer(&peer.id, cx); }
         let (m, id) = (&mut self.machines, key);
         (m.peer_open, m.peer_advanced, m.rename) = (Some(id.clone()), false, None);
+        (m.this_open, m.more_open) = (false, false);
         if m.peer_error.as_ref().is_some_and(|(_, spot, _)| *spot != Spot::Row) { m.peer_error = None; }
         if m.stacked { self.jump_to("machines_detail"); }
+        self.machine_picked(cx);
         cx.notify();
     }
 
-    /// Abre o detalhe da máquina guardada na entrada `id`; a deste servidor já é a que a página mostra sozinha.
+    /// Abre o detalhe da máquina guardada na entrada `id`.
     pub(super) fn open_saved_machine(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let key = self.machine_lines().into_iter().find(|l| !l.this && l.entries.iter().any(|e| e.id == id)).map(|l| l.open_key().to_owned());
-        if let Some(key) = key { self.open_line_detail(key, window, cx); }
+        let Some(line) = self.machine_lines().into_iter().find(|l| l.entries.iter().any(|e| e.id == id)) else { return };
+        if line.this { self.open_machine_detail(window, cx); } else { self.open_line_detail(line.open_key().to_owned(), window, cx); }
+    }
+
+    /// De volta à lista, sem nenhuma aberta.
+    pub(super) fn close_machine_detail(&mut self, cx: &mut Context<Self>) {
+        let m = &mut self.machines;
+        (m.peer_open, m.this_open, m.more_open, m.rename) = (None, false, false, None);
+        cx.notify();
     }
 
     fn start_machine_rename(&mut self, ids: Vec<String>, label: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -1333,6 +1374,9 @@ impl Hangar {
     pub(super) fn open_telemetry_setting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (page, row) = TELEMETRY_SETTING;
         self.open_settings(page, window, cx);
+        // A linha mora no detalhe deste servidor.
+        self.open_machine_detail(window, cx);
+        self.machines.more_open = true;
         self.jump_to(row);
     }
 
@@ -1735,7 +1779,7 @@ impl Hangar {
                             m.far_failed = far_failed;
                             if !entries.is_empty() { self.forget_entries(&entries, window, cx); }
                             let m = &mut self.machines;
-                            // A máquina aberta saiu (por onde for): o painel volta a este servidor, e a chave velha não reabre
+                            // A máquina aberta saiu (por onde for): o painel fica sem nenhuma, e a chave velha não reabre
                             // sozinha se ela voltar à lista.
                             if m.peer_open.as_deref() == Some(id.as_str()) {
                                 m.peer_open = None;
@@ -1894,8 +1938,10 @@ impl Hangar {
 
     fn open_machine_detail(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         if self.detail_busy() { return; }
-        self.machines.peer_open = None;
-        if self.machines.stacked { self.jump_to("machines_detail"); }
+        let m = &mut self.machines;
+        (m.peer_open, m.this_open, m.more_open) = (None, true, false);
+        if m.stacked { self.jump_to("machines_detail"); }
+        self.machine_picked(cx);
         cx.notify();
     }
 
@@ -1951,14 +1997,17 @@ impl Hangar {
         if self.api.is_none() {
             return SettingsPage::new(header, div().text_sm().text_color(theme::muted()).child(tr("settings_offline")));
         }
-        // O painel mostra a máquina aberta; sem uma (ou se ela saiu da lista), este servidor.
-        let open_line = self.machines.peer_open.clone()
-            .and_then(|key| self.machine_lines().into_iter().find(|l| !l.this && l.open_key() == key));
-        let open_ids = open_line.as_ref().map(|l| l.entries.iter().map(|e| e.id.clone()).collect::<Vec<_>>());
-        let differences = self.render_main_machine_panel(open_ids.as_deref(), cx);
-        let detail = if open_line.is_some() { self.render_peer_detail(cx) } else { self.render_machine_detail(cx) };
+        let open_line = self.open_line();
+        // Sem a principal escolhida não há o que comparar, e o detalhe deste servidor aparece sozinho.
+        let this_selected = open_line.is_none() && (self.machines.this_open || !self.main_machine_chosen());
+        let open_ids = self.open_machine_ids();
+        let send = self.send_shown(&open_ids);
+        let (sending, more_open) = (matches!(send, SendShown::Pane(_)), self.machines.more_open);
+        let panel = self.render_main_machine_panel(open_line.is_some().then_some(open_ids.as_slice()), sending, cx);
+        // Com o envio no alto, o resto espera o toque em "Conexão, nome e manutenção".
+        let detail = if sending && !more_open { None } else if open_line.is_some() { Some(self.render_peer_detail(cx)) }
+            else { this_selected.then(|| self.render_machine_detail(cx)) };
         let this_note = self.main_machine_note(&self.this_machine_ids());
-        let this_selected = open_line.is_none();
         let open_key = open_line.as_ref().map(|l| l.open_key().to_owned());
 
         let m = &self.machines;
@@ -2018,8 +2067,20 @@ impl Hangar {
             .child(self.render_peers(open_key.as_deref(), cx))
             .child(actions);
         // Fundo mais fundo que as caixas do detalhe: no mesmo tom elas sumiriam dentro do painel.
-        let pane = self.mark(div().flex_1().min_w_0().p(px(22.)).rounded(px(16.)).border_1().border_color(theme::border())
-            .bg(theme::inset()).children(differences).child(detail), "machines_detail").id("machines-detail-pane");
+        let pane = div().flex_1().min_w_0().p(px(22.)).rounded(px(16.)).border_1().border_color(theme::border()).bg(theme::inset());
+        let pane = match send {
+            SendShown::Pane(view) => pane.child(view).children(panel.map(|panel| div().mt(px(18.)).child(panel)))
+                .child(link_row("machines-more", tr_shared("main_machine_send_more", &[]), Some(more_open)).mt(px(14.))
+                    .on_click(cx.listener(|this, _, _, cx| { this.machines.more_open = !this.machines.more_open; cx.notify(); })))
+                .children(detail.map(|detail| div().mt(px(16.)).child(detail))),
+            SendShown::Blocked(reason) => pane.child(settings_alert_banner(theme::Alert::Warning, reason).mb(px(18.)).id("machines-send-blocked").role(Role::Status))
+                .children(panel).children(detail),
+            SendShown::Direct if detail.is_none() => pane.min_h(px(420.)).flex().flex_col().children(panel)
+                .child(div().flex_1().flex().items_center().justify_center().child(div().max_w(px(260.)).text_center().text_size(px(15.)).line_height(px(21.))
+                    .text_color(theme::faint()).whitespace_normal().child(tr_shared("main_machine_send_pick", &[])))),
+            SendShown::Direct => pane.children(panel).children(detail),
+        };
+        let pane = self.mark(pane, "machines_detail").id("machines-detail-pane");
         let body = match list_w {
             Some(w) => div().flex().items_start().gap(px(24.)).child(div().w(px(w)).flex_shrink_0().child(list)).child(pane),
             None => div().flex().flex_col().gap(px(24.)).child(list).child(pane),

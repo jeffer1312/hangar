@@ -2,7 +2,7 @@
 //! e falhas) e os dois controles da máquina (tornar principal, receber ou não).
 use super::*;
 use super::stage;
-use crate::app::settings::section_head;
+use crate::{api::machine_send as missing, app::settings::section_head};
 use gpui_kit::component::switch::Switch;
 use rules::Reply;
 
@@ -53,8 +53,15 @@ impl MachineNote {
 fn warning_pill(text: String) -> (String, Hsla, Hsla) { (text, theme::warning_text(), theme::warning().opacity(0.16)) }
 
 impl Hangar {
-    /// Alguma coisa espera um toque em Máquinas.
-    pub(in crate::app) fn machines_differ(&self) -> bool { !self.main_machine.differences.is_empty() }
+    /// Há uma principal escolhida, e mais de uma máquina.
+    pub(in crate::app) fn main_machine_chosen(&self) -> bool { self.main_machine.progress.is_some() }
+
+    /// O que espera um toque em Máquinas: algo a decidir ou só a enviar.
+    pub(in crate::app) fn machines_waiting(&self) -> Option<String> {
+        let m = &self.main_machine;
+        if m.differences.is_empty() { return None; }
+        Some(if m.reads.keys().any(|server| missing::machine_decides(&m.reads, server)) { rules::pending_text() } else { tr_shared("main_machine_send_missing", &[]) })
+    }
 
     /// `ids`: as entradas deste aparelho que são a mesma máquina.
     pub(in crate::app) fn main_machine_note(&self, ids: &[String]) -> Option<MachineNote> {
@@ -62,7 +69,9 @@ impl Hangar {
         let machine = m.progress.as_ref()?.machines.iter().find(|machine| ids.contains(&machine.server))?;
         let text = |key: &str| tr_shared(key, &[]);
         let or = |reason: &str, key: &str| if reason.is_empty() { text(key) } else { reason.to_owned() };
+        let count = if machine.role == MachineRole::Receives { missing::machine_send_count(&m.reads, &machine.server) } else { 0 };
         let (line, color) = match machine.state {
+            state if count > 0 && state != MachineState::Sending && machine.reason.is_empty() => (missing::machine_send_count_text(count), theme::muted()),
             MachineState::Done if machine.reason.is_empty() => (text(if machine.differences > 0 { "main_machine_unequal_text" } else { "main_machine_up_to_date" }), theme::muted()),
             MachineState::Done | MachineState::Failed | MachineState::Unlinked => (or(&machine.reason, "main_machine_step_failed"), theme::warning_text()),
             MachineState::Waiting => (or(&machine.reason, "main_machine_waiting"), theme::muted()),
@@ -73,7 +82,9 @@ impl Hangar {
         let pill = match (machine.role, machine.state) {
             (MachineRole::Main, _) => Some((text("main_machine_badge"), theme::accent_text(), theme::accent().opacity(0.18))),
             (_, MachineState::Unlinked) => Some(warning_pill(text("main_machine_unlinked"))),
+            _ if count > 0 => Some(warning_pill(text("main_machine_send_missing"))),
             _ if machine.differences > 0 => Some(warning_pill(rules::pending_text())),
+            _ if self.just_sent(&machine.server) => Some((text("main_machine_all_equal"), theme::success_text(), theme::success().opacity(0.15))),
             _ => None,
         };
         Some(MachineNote { text: line, color, pill })
@@ -112,13 +123,14 @@ impl Hangar {
     }
 
     /// O painel no alto do detalhe. `only`: as entradas da máquina aberta, para os conflitos e as falhas dela; `None` é este
-    /// servidor, que mostra os de todas. O que falta decidir vale para todas as máquinas, e aparece em qualquer uma.
-    pub(in crate::app) fn render_main_machine_panel(&self, only: Option<&[String]>, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// servidor, que mostra os de todas. O que falta decidir vale para todas as máquinas, e aparece em qualquer uma; com `sending`, o
+    /// envio em cima já leva a ele.
+    pub(in crate::app) fn render_main_machine_panel(&self, only: Option<&[String]>, sending: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let m = &self.main_machine;
         let here = |server: &str| only.is_none_or(|ids| ids.iter().any(|id| id == server));
         let conflicts: Vec<_> = m.conflicts.iter().filter(|conflict| here(&conflict.server)).map(|conflict| self.conflict_card(conflict, cx)).collect();
         let failures: Vec<_> = m.failures.iter().filter(|failure| here(&failure.machine.server)).collect();
-        let decision = self.decision_panel(cx);
+        let decision = self.decision_panel(sending, cx);
         let error = m.panel.show();
         if decision.is_empty() && conflicts.is_empty() && failures.is_empty() && error.is_none() && m.save_error.is_none() { return None; }
         Some(div().id("main-machine-panel").flex().flex_col().gap(px(14.)).pb(px(18.)).mb(px(18.)).border_b_1().border_color(theme::border())

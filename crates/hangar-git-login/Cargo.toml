@@ -1,0 +1,15 @@
+[package]
+name = "hangar-git-login"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+# Mesmas features do hangar-server para não duplicar dependências no target.
+[dependencies]
+serde = { workspace = true, features = ["alloc"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-util", "process", "time"] }
+tracing.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

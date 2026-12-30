@@ -52,7 +52,7 @@ pub(crate) enum Keep { Here, Main, Delete }
 pub(crate) enum SyncState { Sending, Done, Failed }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-struct FailureRow { entry: String, #[serde(default)] name: Option<String>, code: String, #[serde(default)] detail: Option<String> }
+pub(super) struct FailureRow { pub(super) entry: String, #[serde(default)] name: Option<String>, code: String, #[serde(default)] detail: Option<String> }
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 struct ConflictRow { entry: String, #[serde(default)] name: Option<String>, at: i64, #[serde(default)] backup: String,
     /// `both`, `first`, `release` ou `delete`; o servidor antigo não diz.
@@ -60,15 +60,16 @@ struct ConflictRow { entry: String, #[serde(default)] name: Option<String>, at: 
     /// Voltou depois de apagado; `source` é quem o traz, quando a máquina descobriu.
     #[serde(default)] returned: bool, #[serde(default)] source: Option<String> }
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-struct DifferenceRow { entry: String, #[serde(default)] name: Option<String>, kind: Kind, #[serde(default)] can_delete: bool,
+pub(super) struct DifferenceRow { pub(super) entry: String, #[serde(default)] pub(super) name: Option<String>, pub(super) kind: Kind, #[serde(default)] can_delete: bool,
     /// Igual em duas máquinas: o mesmo conteúdo. `None`: não existe nela, ou o servidor não disse.
-    #[serde(default)] version: Option<String>,
+    #[serde(default)] pub(super) version: Option<String>,
     /// A da principal nesta comparação; `None`: ela não tem.
-    #[serde(default)] main_version: Option<String>,
+    #[serde(default)] pub(super) main_version: Option<String>,
     /// O que ela faz; ausente quando a máquina não sabe dizer.
-    #[serde(default)] about: Option<String> }
+    #[serde(default)] pub(super) about: Option<String> }
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-struct SyncRow { #[serde(default)] id: String, entry: String, state: SyncState, #[serde(default)] code: Option<String>, #[serde(default)] detail: Option<String> }
+pub(super) struct SyncRow { #[serde(default)] id: String, pub(super) entry: String, pub(super) state: SyncState, #[serde(default)] pub(super) code: Option<String>,
+    #[serde(default)] pub(super) detail: Option<String> }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -90,21 +91,27 @@ pub(crate) struct View {
     #[serde(default)]
     steps: Steps,
     #[serde(default)]
-    error: Option<String>,
+    pub(super) error: Option<String>,
     #[serde(default, deserialize_with = "rows")]
-    failures: Vec<FailureRow>,
+    pub(super) failures: Vec<FailureRow>,
     #[serde(default, deserialize_with = "rows")]
     conflicts: Vec<ConflictRow>,
     #[serde(default, deserialize_with = "rows")]
-    differences: Vec<DifferenceRow>,
+    pub(super) differences: Vec<DifferenceRow>,
     #[serde(default, deserialize_with = "rows")]
-    syncs: Vec<SyncRow>,
+    pub(super) syncs: Vec<SyncRow>,
     /// Já comparou desde que o servidor subiu: antes disso, lista vazia não prova nada. O servidor antigo não diz.
     #[serde(default = "yes")]
-    compared: bool,
+    pub(super) compared: bool,
     /// O servidor antigo não diz: não sabe desfazer.
     #[serde(default)]
-    can_undo: bool,
+    pub(super) can_undo: bool,
+    /// Ela traz da principal só para si.
+    #[serde(default)]
+    pub(super) sends: bool,
+    /// As entradas em "Deixar como está": não são diferença, e também não estão iguais.
+    #[serde(default, deserialize_with = "rows")]
+    pub(super) kept: Vec<String>,
     /// Do mais novo ao mais velho.
     #[serde(default, deserialize_with = "rows")]
     batches: Vec<BatchRow>,
@@ -121,7 +128,7 @@ fn rows<'de, D: Deserializer<'de>, T: DeserializeOwned>(input: D) -> Result<Vec<
 pub(crate) enum Read { Ok(Box<View>), Offline, Refused, Outdated, Failed(String) }
 
 impl Read {
-    fn view(&self) -> Option<&View> { if let Read::Ok(view) = self { Some(view) } else { None } }
+    pub(super) fn view(&self) -> Option<&View> { if let Read::Ok(view) = self { Some(view) } else { None } }
 }
 
 /// Pelo `ServerEntry::id`; sem a chave, ainda está lendo.
@@ -161,6 +168,11 @@ fn code_key(code: &str) -> Option<&'static str> {
         "config_sync_plugin_failed" => "main_machine_err_plugin",
         "config_sync_marketplace_failed" | "config_sync_marketplace_unknown" => "main_machine_err_marketplace",
         "config_sync_marketplace_login" => "main_machine_err_git_login",
+        "config_sync_marketplace_key" => "main_machine_err_git_key",
+        "main_machine_git_login_missing" => "main_machine_err_git_missing",
+        "main_machine_git_login_temporary" => "main_machine_err_git_temporary",
+        "main_machine_git_login_not_kept" => "main_machine_err_git_not_kept",
+        "main_machine_git_login_unavailable" => "main_machine_err_git_unavailable",
         "config_sync_missing_program" => "main_machine_err_program",
         "config_sync_hangar_skill_kept" => "main_machine_err_kept",
         "config_sync_script_differs" => "main_machine_err_script",
@@ -169,7 +181,7 @@ fn code_key(code: &str) -> Option<&'static str> {
     })
 }
 
-fn text(key: &str) -> String { tr_shared(key, &[]) }
+pub(super) fn text(key: &str) -> String { tr_shared(key, &[]) }
 
 /// O que houve e o que fazer. Código que o app não conhece leva a frase geral, nunca o código cru.
 fn code_text(code: &str) -> String { text(code_key(code).unwrap_or("main_machine_err_failed")) }
@@ -179,7 +191,7 @@ fn undo_text(code: &str) -> String {
 }
 
 /// `code_text` para o que a pessoa mandou enviar: o servidor não repete o toque, e a frase não pode prometer isso.
-fn tap_text(code: &str) -> String {
+pub(super) fn tap_text(code: &str) -> String {
     text(match code_key(code).unwrap_or("main_machine_err_failed") {
         "main_machine_err_failed" => "main_machine_tap_failed",
         "main_machine_err_changed" => "main_machine_tap_changed",
@@ -200,6 +212,9 @@ fn lost(error: &Failure) -> bool {
 
 fn reason_of(error: &Failure) -> String { reason_with(error, code_text) }
 
+/// O motivo de um toque recusado, em frase.
+pub(super) fn request_error(error: &Failure) -> String { reason_with(error, tap_text) }
+
 fn reason_with(error: &Failure, code_text: fn(&str) -> String) -> String {
     if let Some(code) = error.code.as_deref().filter(|code| code_key(code).is_some()) { return code_text(code); }
     if matches!(error.status, Some(401 | 403)) { return text("main_machine_refused"); }
@@ -218,14 +233,14 @@ fn failed_read(error: &Failure) -> Read {
 // ---- Leitura ----
 
 /// A primeira conexão por um relay da Tailscale passa dos prazos curtos.
-const READ_SECS: u64 = 15;
+pub(super) const READ_SECS: u64 = 15;
 const WRITE_SECS: u64 = 20;
 
 fn parse(value: Value) -> Result<View, Failure> { serde_json::from_value(value).map_err(|_| Failure::local("invalid_response")) }
 
-fn api_of(entry: &ServerEntry) -> Result<Api, Failure> { Api::new(&entry.address, &entry.token) }
+pub(super) fn api_of(entry: &ServerEntry) -> Result<Api, Failure> { Api::new(&entry.address, &entry.token) }
 
-async fn ask(entry: &ServerEntry, method: Method, path: &[&str], body: Value) -> Result<Value, Failure> {
+pub(super) async fn ask(entry: &ServerEntry, method: Method, path: &[&str], body: Value) -> Result<Value, Failure> {
     api_of(entry)?.server_send(method, &[&["main-machine"][..], path].concat(), Some(body), WRITE_SECS).await
 }
 
@@ -614,7 +629,7 @@ pub(crate) fn progress(servers: &[ServerEntry], reads: &Reads, remembered: Optio
 
 // ---- Nomes ----
 
-fn item_of(entry: &str) -> &str { entry.split('/').next().unwrap_or(entry) }
+pub(super) fn item_of(entry: &str) -> &str { entry.split('/').next().unwrap_or(entry) }
 
 fn pref_key(key: &str) -> Option<&'static str> {
     Some(match key {
@@ -664,7 +679,7 @@ fn setting_key(key: &str) -> Option<&'static str> {
 }
 
 /// `⟦HOME⟧/x` como a pessoa escreveria.
-pub(crate) fn readable_path(marked: &str) -> String {
+fn readable_path(marked: &str) -> String {
     [("⟦HOME⟧", "~"), ("⟦CLAUDE⟧", "~/.claude"), ("⟦CODEX⟧", "~/.codex"), ("⟦HANGAR⟧", "hangar")].into_iter()
         .fold(marked.to_owned(), |path, (mark, shown)| path.replace(mark, shown))
 }
@@ -784,11 +799,11 @@ fn failed_in<'a>(view: &'a View, entry: &'a str) -> impl Iterator<Item = &'a str
 }
 
 /// O que o programa respondeu, para embaixo do motivo.
-fn failure_detail(code: &str, detail: Option<&str>) -> String {
-    // Nos dois primeiros, o `detail` não é a resposta de um programa: é o caminho do script, ou o site sem login.
+pub(super) fn failure_detail(code: &str, detail: Option<&str>) -> String {
+    // Nestes códigos, o `detail` não é a resposta de um programa: é o caminho do script, ou o site sem login.
     let key = match code {
         "config_sync_script_differs" => "main_machine_failure_script",
-        "config_sync_marketplace_login" => "main_machine_failure_site",
+        "config_sync_marketplace_login" | "config_sync_marketplace_key" => "main_machine_failure_site",
         _ => "main_machine_failure_detail",
     };
     detail.filter(|detail| !detail.is_empty()).map(|detail| tr_shared(key, &[("detail", detail)])).unwrap_or_default()
@@ -1100,7 +1115,8 @@ fn counted(key: &str, count: usize, params: &[(&str, &str)]) -> String {
     tr_shared(&format!("main_machine_decide_{key}_{}", if count == 1 { "one" } else { "many" }), &params)
 }
 
-fn group_count(group: Group, count: usize) -> String {
+/// "2 skills".
+pub(super) fn group_count(group: Group, count: usize) -> String {
     counted(match group {
         Group::Skills => "skills",
         Group::Plugins => "plugins",
@@ -1358,7 +1374,7 @@ pub(crate) async fn send_decisions(servers: &[ServerEntry], requests: &[Decision
         match result {
             Ok(read) => decided.reads.extend(read.map(|read| (entry.id.clone(), read))),
             Err(error) => {
-                let failure = MachineFailure::new(entry, reason_with(&error, tap_text));
+                let failure = MachineFailure::new(entry, request_error(&error));
                 decided.failed.extend(request.tasks.iter().map(|index| (*index, failure.clone())));
             }
         }
@@ -1388,26 +1404,26 @@ pub(crate) async fn acknowledge_conflict(servers: &[ServerEntry], conflict: &Con
     let Some(entry) = servers.iter().find(|entry| entry.id == conflict.server) else { return reply };
     match ask(entry, Method::POST, &["conflicts", "seen"], json!({"seen": [{"entry": conflict.entry, "at": conflict.at}]})).await.and_then(parse) {
         Ok(view) => { reply.reads.insert(entry.id.clone(), Read::Ok(Box::new(view))); }
-        Err(error) => reply.failed.push(MachineFailure::new(entry, reason_with(&error, tap_text))),
+        Err(error) => reply.failed.push(MachineFailure::new(entry, request_error(&error))),
     }
     reply
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
     fn fixtures() -> Value { serde_json::from_str(include_str!("../../../packages/core/src/mainMachine.fixtures.json")).unwrap() }
-    fn list(value: &Value) -> &[Value] { value.as_array().unwrap() }
+    pub(in crate::api) fn list(value: &Value) -> &[Value] { value.as_array().unwrap() }
     fn word(value: &Value) -> String { value.as_str().unwrap().to_owned() }
 
     /// A frase esperada: o caso guarda a chave, para o teste não depender da redação.
-    fn said(expected: &Value) -> String {
+    pub(in crate::api) fn said(expected: &Value) -> String {
         let Some(parts) = expected.as_array() else { return expected.as_str().unwrap_or_default().to_owned() };
-        let params: Vec<(&str, &str)> = parts.get(1).and_then(Value::as_object).into_iter().flatten()
-            .map(|(name, value)| (name.as_str(), value.as_str().unwrap())).collect();
+        let params: Vec<(&str, String)> = parts.get(1).and_then(Value::as_object).into_iter().flatten().map(|(name, value)| (name.as_str(), said(value))).collect();
+        let params: Vec<(&str, &str)> = params.iter().map(|(name, value)| (*name, value.as_str())).collect();
         let key = parts[0].as_str().unwrap();
         let said = tr_shared(key, &params);
         assert_ne!(said, key, "sem tradução");
@@ -1424,7 +1440,7 @@ mod tests {
         }
     }
 
-    fn setup(machines: &Value) -> (Vec<ServerEntry>, Reads) {
+    pub(in crate::api) fn setup(machines: &Value) -> (Vec<ServerEntry>, Reads) {
         let (mut servers, mut reads) = (Vec::new(), Reads::new());
         for machine in list(machines) {
             let server = word(&machine["server"]);
