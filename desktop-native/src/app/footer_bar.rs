@@ -116,12 +116,16 @@ impl Hangar {
             }
         };
 
+        let column = self.chat_column(window);
+        let beta = appearance::conversation_beta();
+        let width = if beta { column.inner } else { self.task_list_width(window) + 24. };
         let band_inner = readable
             .then(|| {
                 crate::plugin_ui::band_content(
                     &self.plugin_band,
                     &self.plugin_view(cx),
                     promote_tasks,
+                    (width - 22. - WORKING_SLOT_W - 6.).max(0.),
                 )
             })
             .flatten();
@@ -138,12 +142,13 @@ impl Hangar {
             cx,
         );
 
+        let frame = |el| if beta { column.band(el).flex_shrink(1.) } else { in_column_with(el, true) };
         let mut out = Vec::with_capacity(2);
         if let Some(drawer) = drawer {
-            out.push(in_column_with(drawer, true).into_any_element());
+            out.push(frame(drawer).into_any_element());
         }
         out.push(
-            in_column_with(bar, true)
+            frame(bar)
                 .min_h(px(BAND_MIN_HEIGHT))
                 .into_any_element(),
         );
@@ -341,7 +346,8 @@ impl Hangar {
             div()
                 .id("plg-band")
                 .flex_1()
-                .min_w(px(200.))
+                .flex_basis(px(320.))
+                .min_w_0()
                 .max_w_full()
                 .min_h_0()
                 .max_h(px(view.max_height))

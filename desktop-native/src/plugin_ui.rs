@@ -493,7 +493,7 @@ pub struct View<'a> {
 
 /// Onde a árvore está desenhada e o que o app oferece. `links` numera os links na ordem da árvore: o mesmo endereço
 /// duas vezes não repete o id do elemento.
-struct Ctx<'a> { site: &'a str, view: &'a View<'a>, place: Option<f64>, links: std::cell::Cell<usize> }
+struct Ctx<'a> { site: &'a str, view: &'a View<'a>, place: Option<f64>, band_width: Option<f32>, links: std::cell::Cell<usize> }
 
 impl Ctx<'_> {
     /// Id de um trecho: o lugar e o caminho dele na árvore.
@@ -795,9 +795,9 @@ pub fn tab_scroll_target(seen: Option<&str>, ids: &[String], active: Option<&str
 }
 
 /// Conteúdo interno da faixa `above-prompt` sem a moldura externa, para embutir na barra única do rodapé.
-pub fn band_content(tree: &Value, view: &View, promote_tasks: bool) -> Option<AnyElement> {
+pub fn band_content(tree: &Value, view: &View, promote_tasks: bool, width: f32) -> Option<AnyElement> {
     let cleaned = shown_band(tree, promote_tasks, &view.replaced_strips)?;
-    let c = Ctx { site: BAND_SITE, view, place: view.columns, links: Default::default() };
+    let c = Ctx { site: BAND_SITE, view, place: view.columns, band_width: Some(width), links: Default::default() };
     Some(node(&cleaned, &c, &Spot::root()))
 }
 
@@ -881,7 +881,7 @@ fn pane_body(pane: &Value, parsed: Option<&panel::PanelSpec>, id: &str, view: &V
     match parsed {
         Some(spec) => panel::render(spec, id, &pane["tree"], pane["plugin"].as_str(), view),
         None => {
-            let c = Ctx { site: id, view, place: pane["columns"].as_f64(), links: Default::default() };
+            let c = Ctx { site: id, view, place: pane["columns"].as_f64(), band_width: None, links: Default::default() };
             node(&pane["tree"], &c, &Spot::root())
         }
     }
@@ -1179,12 +1179,43 @@ fn box_background(p: &Value, place: Hsla) -> Option<Hsla> {
     color(&p["backgroundColor"]).or_else(|| (p["position"] == "absolute").then_some(place))
 }
 
+/// Na faixa do GitHub, só o título entre o número e os indicadores pode ganhar a linha de baixo.
+/// Se o mod mudar de forma ou usar controles no título, vale a árvore original.
+fn pull_request_title(header: &Value) -> Option<String> {
+    if header["props"]["key"] != "cab" { return None; }
+    let [left, right] = children(header) else { return None; };
+    let [toggle, number, title, ..] = children(left) else { return None; };
+    let (plugin, "alternar") = control_ref(toggle, "Button")? else { return None; };
+    if number["type"] != "Text" || title["type"] != "Box"
+        || !children(right).iter().any(|k| control_ref(k, "Button") == Some((plugin, "abrir-pr"))) { return None; }
+    let [text] = children(title) else { return None; };
+    if text["type"] != "Text" || text["props"]["wrap"] != "truncate-end" { return None; }
+    plain_deep(children(text)).filter(|t| !t.is_empty())
+}
+
+fn compact_pull_request(header: &Value, title: String, c: &Ctx, at: &Spot, lit: bool) -> AnyElement {
+    let left = at.child(0, lit);
+    let mut row = div().w_full().flex().flex_wrap().items_center().gap(px(6.)).gap_y(px(2.));
+    for (index, item) in children(&children(header)[0]).iter().enumerate() {
+        if index == 2 { continue; }
+        if index == 1 { row = row.child(node(item, c, &left.child(index, lit))).child(div().flex_1()); }
+        else { row = row.child(node(item, c, &left.child(index, lit))); }
+    }
+    row = row.child(node(&children(header)[1], c, &at.child(1, lit)));
+    div().w_full().min_w_0().flex().flex_col().gap(px(2.)).child(row)
+        .child(div().pl(px(24.)).min_w_0().whitespace_normal().text_color(theme::muted()).child(title))
+        .into_any_element()
+}
+
 /// `Box` do Ink em flexbox do gpui. O padrão do Ink é linha, não coluna.
 fn boxed(v: &Value, p: &Value, c: &Ctx, at: &Spot, lit: bool) -> AnyElement {
     if p["display"] == "none" { return div().into_any_element(); }
     // Com a lista de tarefas oculta na Aparência, o mod fica com as linhas dele, como no `hangar:tasks:v1`.
     if c.site == BAND_SITE && crate::appearance::get().task_list && let Some(card) = task_card::in_host(v) {
-        return task_card::render(&card, c.view);
+        return task_card::render(&card, c.view, c.band_width);
+    }
+    if c.band_width.is_some_and(|width| width < 540.) && let Some(title) = pull_request_title(v) {
+        return compact_pull_request(v, title, c, at, lit);
     }
     if c.site == BAND_SITE && let Some(spec) = strip::parse_direct(v) {
         return match strip::yield_to_cards(spec, &c.view.replaced_strips) {
@@ -1720,6 +1751,25 @@ mod tests {
             assert!(raster_row(&bar).is_none(), "{prop}");
         }
         assert!(raster_row(&json!({"type": "Box", "children": [{"type": "Raster", "props": {"columns": 0}}]})).is_none());
+    }
+
+    #[test]
+    fn only_a_plain_pr_title_can_leave_the_action_row() {
+        let mut header = json!({"type":"Box", "props":{"key":"cab"}, "children":[
+            {"type":"Box", "children":[
+                {"type":"Button", "press":{"plugin":"github-actions"}, "props":{"key":"alternar"}},
+                {"type":"Text", "children":["PR #12"]},
+                {"type":"Box", "children":[{"type":"Text", "props":{"wrap":"truncate-end"}, "children":["feature"]}]},
+                {"type":"Text", "children":["merged"]}
+            ]},
+            {"type":"Box", "children":[{"type":"Button", "press":{"plugin":"github-actions"}, "props":{"key":"abrir-pr"}}]}
+        ]});
+        assert_eq!(super::pull_request_title(&header).as_deref(), Some("feature"));
+        header["children"][0]["children"][2]["children"][0]["children"] = json!([{"type":"Link"}]);
+        assert!(super::pull_request_title(&header).is_none());
+        header["children"][0]["children"][2]["children"][0]["children"] = json!(["feature"]);
+        header["children"][1]["children"][0]["press"]["plugin"] = json!("another");
+        assert!(super::pull_request_title(&header).is_none());
     }
 
     #[test]

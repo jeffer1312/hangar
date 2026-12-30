@@ -1528,11 +1528,14 @@ impl Hangar {
         self.show_tree(tab == Some(SideTab::Files), None, cx);
         let tab_in = self.side_tab_in(window, cx);
         let beta = appearance::conversation_beta();
+        let mut plugin = (tab == Some(SideTab::Browser)).then(|| self.browser_float_slot(width)).flatten();
+        let below = if width < 980. { plugin.take() } else { None };
         // O botão da aba já tem recuo interno. Em painéis estreitos as abas precisam de toda a largura.
-        let header = div().flex_shrink_0().h(px(44.)).relative().flex().items_center().gap_2()
+        let header = div().flex_shrink_0().min_h(px(44.)).relative().flex().items_center().gap_2()
             .map(|el| if beta && width >= 380. { el.px(px(BETA_SIDE_PAD - 8.)) } else { el.px_2() })
             .child(div().absolute().left_0().right_0().bottom_0().h(px(1.)).bg(theme::border()))
             .child(self.render_side_title(cx))
+            .children(plugin)
             .when(self.side_tools(), |el| el.child(chrome::icon_button("side-tools", IconName::Plus, tr("side_tools"), cx).flex_shrink_0()
                 .selected(menu).toggled(menu)
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_side_menu(cx)))))
@@ -1605,6 +1608,7 @@ impl Hangar {
                 .map(|el| if floating { el.rounded(px(theme::panel_radius())).border_1().border_color(theme::border()).shadow(theme::panel_shadow()) }
                     else { el.border_l_1().border_color(theme::border()) })
                 .child(header)
+                .when_some(below, |el, slot| el.child(div().flex_shrink_0().pl(px(16.)).py(px(3.)).child(slot)))
                 .children(self.render_subagent_tabs(cx))
                 .child(div().flex_1().min_h_0().flex().flex_col().opacity(tab_in).child(match tab {
                     None if menu => self.render_side_menu(cx),

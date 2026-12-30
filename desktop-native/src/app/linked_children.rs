@@ -99,37 +99,44 @@ impl Hangar {
         let focus = window.use_keyed_state("linked-children-header-focus", cx, |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone();
         let weak = cx.entity().downgrade();
         let key = current.clone();
+        let aria = match &busy { Some(b) => format!("{title}, {b}"), None => title.clone() };
+        let width = self.chat_column(window).inner;
+        let below = width < 460. || !label.is_empty() && width < 720.;
+        let chips = div().min_w_0().flex().items_center().gap(px(6.)).overflow_hidden()
+            .map(|el| if below { el.w_full().pl(px(24.)) } else { el.flex_1() })
+            .when(!label.is_empty(), |el| el.child(div().min_w_0().max_w(px(280.)).truncate().text_color(theme::muted()).child(label.clone())))
+            .children(others.iter().map(|&i| {
+                let (t, s) = &members[i];
+                let pick = t.clone();
+                // Como os chips da barra de abas; a máquina só quando é outra.
+                div().id(SharedString::from(format!("group-chip-{i}"))).flex_shrink_0().max_w_full().flex().items_center().gap(px(6.)).pl(px(3.)).pr(px(10.)).py(px(2.))
+                    .rounded_full().bg(theme::hover()).border_1().border_color(theme::border()).text_size(px(12.5))
+                    .cursor_pointer().hover(|el| el.bg(theme::accent_dim()))
+                    .on_click(cx.listener(move |this, _, window, cx| { cx.stop_propagation(); this.open_target(&pick, window, cx); }))
+                    .child(self.linked_avatar("chip", t, s, 18.)).child(div().min_w_0().truncate().child(t.name.clone()))
+                    .when(t.server != current.server, |el| el.child(div().min_w_0().truncate().text_size(px(11.)).text_color(theme::faint()).child(machines[i].clone())))
+            }))
+            // Membro que não abre daqui: só o nome, apagado e sem clique.
+            .children(away.iter().map(|name| div().flex_shrink_0().px(px(10.)).py(px(2.)).rounded_full().border_1().border_color(theme::border())
+                .text_size(px(12.5)).text_color(theme::faint()).child(name.clone())));
+        let mut heading = div().w_full().min_w_0().flex().items_center().gap(px(8.))
+            .child(chrome::small_icon(if expanded { IconName::ChevronDown } else { IconName::ChevronRight }, 14., theme::muted()))
+            .child(super::grouping::glyph(16., theme::text()))
+            .child(div().flex_shrink_0().whitespace_nowrap().font_weight(FontWeight::SEMIBOLD).child(title));
+        let second_row = if below { Some(chips) } else { heading = heading.child(chips); None };
+        let heading = heading.children(busy.map(|b| div().ml_auto().flex_shrink_0().flex().items_center().gap(px(6.)).whitespace_nowrap().text_color(theme::muted())
+                .child(div().size(px(8.)).rounded_full().bg(theme::success())).child(b)));
         let header = AccordionTrigger::new("linked-children-header").open(expanded).track_focus(&focus)
-            .flex().items_center().gap(px(10.)).min_w_0().px(px(10.)).py(px(7.)).cursor_pointer().hover(|el| el.bg(theme::hover()))
+            .flex().flex_col().gap(px(3.)).min_w_0().px(px(10.)).py(px(7.)).cursor_pointer().hover(|el| el.bg(theme::hover()))
             .when(focus.is_focused(window), |el| el.focus_ring_style(window, cx))
-            .aria_label(match &busy { Some(b) => format!("{title}, {b}"), None => title.clone() })
+            .aria_label(aria)
             .on_change(move |open, _, _, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     if open { this.linked_children_open.insert(key.clone()); } else { this.linked_children_open.remove(&key); }
                     cx.notify();
                 });
             })
-            .child(chrome::small_icon(if expanded { IconName::ChevronDown } else { IconName::ChevronRight }, 14., theme::muted()))
-            .child(super::grouping::glyph(16., theme::text()))
-            .child(div().flex_shrink_0().whitespace_nowrap().font_weight(FontWeight::SEMIBOLD).child(title))
-            .when(!label.is_empty(), |el| el.child(div().flex_shrink_0().max_w(px(280.)).truncate().text_color(theme::muted()).child(label.clone())))
-            .child(div().flex().flex_1().gap(px(6.)).min_w_0().overflow_hidden()
-                .children(others.iter().map(|&i| {
-                    let (t, s) = &members[i];
-                    let pick = t.clone();
-                    // Como os chips da barra de abas; a máquina só quando é outra.
-                    div().id(SharedString::from(format!("group-chip-{i}"))).flex_shrink_0().flex().items_center().gap(px(6.)).pl(px(3.)).pr(px(10.)).py(px(2.))
-                        .rounded_full().bg(theme::hover()).border_1().border_color(theme::border()).text_size(px(12.5))
-                        .cursor_pointer().hover(|el| el.bg(theme::accent_dim()))
-                        .on_click(cx.listener(move |this, _, window, cx| { cx.stop_propagation(); this.open_target(&pick, window, cx); }))
-                        .child(self.linked_avatar("chip", t, s, 18.)).child(t.name.clone())
-                        .when(t.server != current.server, |el| el.child(div().text_size(px(11.)).text_color(theme::faint()).child(machines[i].clone())))
-                }))
-                // Membro que não abre daqui: só o nome, apagado e sem clique.
-                .children(away.iter().map(|name| div().flex_shrink_0().px(px(10.)).py(px(2.)).rounded_full().border_1().border_color(theme::border())
-                    .text_size(px(12.5)).text_color(theme::faint()).child(name.clone()))))
-            .children(busy.map(|b| div().flex_shrink_0().flex().items_center().gap(px(6.)).whitespace_nowrap().text_color(theme::muted())
-                .child(div().size(px(8.)).rounded_full().bg(theme::success())).child(b)));
+            .child(heading).children(second_row);
 
         let list = expanded.then(|| {
             let open_label = tr_shared("linked_children_open", &[]);

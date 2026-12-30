@@ -2036,11 +2036,12 @@ impl Hangar {
             let selected = current == Some(which);
             side_tab_slot(selected, side_tab_button(id, label, selected, extra, cx)
                 .on_click(cx.listener(move |this, _, window, cx| this.choose_side_tab(which, window, cx))))
+                .h(px(44.)).max_w_full()
         };
         let browser = self.side_key().is_some_and(|k| self.side.browser_open.contains(&k)).then(|| Button::new("side-tab-browser-close").ghost().xsmall().icon(TAB_CROSS)
             .tooltip(tr("browser_close")).accessibility_label(tr("browser_close"))
             .on_click(cx.listener(|this, _, window, cx| { cx.stop_propagation(); this.close_browser(window, cx); })));
-        div().id("side-tabs").role(Role::TabList).aria_label(tr("side_tabs")).flex_1().h_full().min_w_0().flex().gap(px(2.)).overflow_hidden()
+        div().id("side-tabs").role(Role::TabList).aria_label(tr("side_tabs")).flex_1().min_w_0().flex().flex_wrap().gap_x(px(2.))
             .child(tab("side-tab-context", if orq { tr_shared("orq_tab_title", &[]) } else { tr("side_context") }, SideTab::Context, None, cx))
             .when(questions > 0, |el| el.child(popup::anchor(tab("side-tab-questions", format!("{} · {questions}", tr("questions_tab")), SideTab::Questions, None, cx),
                 crate::tour::anchors::SIDE_QUESTIONS)))
@@ -2057,7 +2058,7 @@ impl Hangar {
                     .on_click(cx.listener(|this, _, _, cx| { cx.stop_propagation(); this.close_ports(cx); }));
                 el.child(tab("side-tab-ports", tr("ports_title"), SideTab::Ports, Some(close.into_any_element()), cx))
             })
-            .children(self.render_linked_tab(cx))
+            .children(self.render_linked_tab(cx).map(|tab| div().h(px(44.)).max_w_full().child(tab)))
             .into_any_element()
     }
 

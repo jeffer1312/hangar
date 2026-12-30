@@ -19,10 +19,10 @@ pub(crate) fn browser_use_row(picker: AnyElement) -> Stateful<Div> { browser_use
 // Só a aba Navegador usa, e ela não existe no macOS.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(super) fn browser_use_row_with(label: String, picker: AnyElement) -> Stateful<Div> {
-    div().id("browser-use").flex_shrink_0().relative().flex().items_center().gap_2().px_3().py(px(6.))
+    div().id("browser-use").flex_shrink_0().relative().flex().flex_wrap().items_center().gap_2().px_3().py(px(6.))
         .border_b_1().border_color(theme::border())
-        .child(div().flex_1().min_w_0().truncate().text_size(px(11.5)).text_color(theme::muted()).child(label))
-        .child(picker)
+        .child(div().min_w_0().truncate().text_size(px(11.5)).text_color(theme::muted()).child(label))
+        .child(div().ml_auto().min_w_0().max_w_full().child(picker))
 }
 
 pub(crate) fn browser_use_take() -> Button { Button::new("browser-use-take").outline().xsmall().label(tr("browser_use_take")) }

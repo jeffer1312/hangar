@@ -118,13 +118,15 @@ fn count_label(counts: &Counts) -> String {
     else { crate::i18n::tr("tasks_all_done") }
 }
 
-pub fn render(card: &Card, view: &View) -> AnyElement {
+pub fn render(card: &Card, view: &View, width: Option<f32>) -> AnyElement {
+    let compact = width.is_some_and(|w| w < 540.);
     let base = format!("plg-card-{}", card.id);
     let counts = card.counts();
     let ring = if card.is_error() || counts.failed > 0 { theme::warning() } else if counts.left == 0 { theme::success() } else { theme::accent() };
     let min_key = format!("card:{}", card.id);
     let expanded = chosen(view, &min_key).unwrap_or(!card.minimized_by_default());
     let heading = div().flex_1().min_w_0().flex().items_center().gap(px(8.))
+        .when(compact, |el| el.flex_wrap().gap_y(px(2.)))
         .when(!card.title.is_empty(), |el| el.child(div().min_w_0().truncate().text_size(px(13.5)).font_weight(FontWeight::MEDIUM)
             .text_color(theme::text()).child(card.title.clone())))
         .child(div().flex_shrink_0().text_size(px(12.5)).text_color(theme::muted()).child(format!("· {}", count_label(&counts))))
@@ -144,9 +146,10 @@ pub fn render(card: &Card, view: &View) -> AnyElement {
         .children(minimize);
     let body = expanded.then(|| {
         let cells = card.steps.iter().map(|step| step_cell(card, step, view, &base)).collect();
-        task_grid(cells, task_columns(view.columns.map_or(0., |c| c as f32 * CELL_W), card.steps.len()))
+        task_grid(cells, task_columns(width.unwrap_or_else(|| view.columns.map_or(0., |c| c as f32 * CELL_W)), card.steps.len()))
     });
     div().w_full().min_w_0().flex().flex_col().gap(px(6.)).px(px(12.)).py(px(10.)).rounded(px(12.))
+        .when(compact, |el| el.px(px(6.)).py(px(4.)))
         .border_1().border_color(theme::border()).bg(theme::boxed())
         .child(header)
         .children(body)

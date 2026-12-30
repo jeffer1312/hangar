@@ -77,6 +77,7 @@ mod vault_requests;
 mod whatsapp_outbox;
 mod rename_suggest;
 mod session_description;
+mod session_header;
 mod owner_ask;
 mod tags;
 mod task_card;
@@ -520,26 +521,44 @@ pub(crate) fn composer_control_row(left: impl IntoIterator<Item = AnyElement>, r
 fn control_groups(left: impl IntoIterator<Item = AnyElement>, right: impl IntoIterator<Item = AnyElement>, action: impl IntoElement, roomy: bool) -> Div {
     let gap = if roomy { 8. } else { 4. };
     div().w_full().flex().flex_wrap().items_center().gap(px(gap)).gap_y(px(4.))
-        .child(div().flex().items_center().gap(px(gap))
-            .map(|el| if roomy { el.max_w_full().flex_wrap() } else { el.flex_shrink_0() }).children(left))
+        .child(div().max_w_full().min_w_0().flex().flex_wrap().items_center().gap(px(gap)).children(left))
         .child(div().ml_auto().max_w_full().min_w_0().flex().flex_wrap().justify_end().items_center().gap(px(gap)).gap_y(px(4.))
             .children(right)
-            .child(div().ml(px(6.)).child(action)))
+            .child(div().flex_shrink_0().when(roomy, |el| el.ml(px(6.))).child(action)))
 }
 
 /// Texto e compositor com a mesma largura, com ou sem painel: um teto só deixa as bordas dos dois alinhadas.
 fn column_box() -> Div {
-    let window = COLUMN_FRAME.get();
     let scale = crate::appearance::get().column as f32 / 100.;
-    let ceiling = if window >= 1900. { 1440. } else if window >= 1600. { 1320. } else { 1200. };
-    div().w(relative(scale.min(1.))).max_w(px(ceiling * scale))
+    div().w(relative(scale.min(1.))).max_w(px(column_ceiling(COLUMN_FRAME.get()) * scale))
 }
 
 /// Recuo do texto dentro da coluna (`padding-inline` da `.messages-inner`); a margem de fora é o `padding` da lista.
 fn column_padding() -> f32 { if COLUMN_FRAME.get() >= 1280. { 32. } else { 24. } }
 
-// A faixa do grupo e o compositor compartilham as duas bordas, mesmo quando a coluna atinge o teto.
-fn conversation_inset() -> f32 { if COLUMN_FRAME.get() >= 1280. { 32. } else { 12. } }
+fn column_ceiling(window: f32) -> f32 {
+    if window >= 1900. { 1440. } else if window >= 1600. { 1320. } else { 1200. }
+}
+
+/// A conversa pode ocupar só uma faixa de uma janela grande.
+#[derive(Clone, Copy)]
+struct ChatColumn { width: f32, inset: f32, inner: f32 }
+
+impl ChatColumn {
+    fn new(window: f32, nav: f32, side: f32, floating: bool, scale: f32) -> Self {
+        let gaps = if floating { 20. + if nav > 0. { 10. } else { 0. } + if side > 0. { 10. } else { 0. } } else { 0. };
+        let width = (window - nav - side - gaps).max(0.);
+        let inset = ((width - 400.) / 15. + 16.).clamp(16., 40.).round();
+        let inner = ((width - 2. * inset).max(0.) * scale.min(1.)).min(column_ceiling(window) * scale);
+        Self { width, inset, inner }
+    }
+
+    /// As duas bordas do grupo, da faixa dos mods e da caixa de mensagem.
+    fn band(self, el: impl IntoElement) -> Div {
+        div().w_full().min_h_0().px(px(self.inset)).flex().justify_center()
+            .child(column_box().flex().flex_col().min_h_0().child(el))
+    }
+}
 
 /// Põe uma faixa na coluna da conversa: mesma margem e mesma largura das mensagens.
 fn in_column(el: impl IntoElement) -> Div { in_column_with(el, false) }
@@ -7240,20 +7259,24 @@ impl Hangar {
         })
     }
 
+    fn chat_column(&self, window: &Window) -> ChatColumn {
+        let viewport = f32::from(window.viewport_size().width);
+        let scale = appearance::get().column as f32 / 100.;
+        if self.in_tab_preview { return ChatColumn::new(400., 0., 0., false, scale); }
+        let (nav, side) = if self.main_expanded() { (0., 0.) } else {
+            let panel = self.side_slide.map(|(_, _, width)| width).or_else(|| self.side_width(window))
+                .or_else(|| self.opening_side_width(window));
+            (self.nav_width(), panel.unwrap_or(0.))
+        };
+        ChatColumn::new(viewport, nav, side, theme::is_floating(), scale)
+    }
+
     /// Largura interna disponível para a lista de tarefas dentro da coluna da conversa.
     pub(super) fn task_list_width(&self, window: &Window) -> f32 {
         if self.in_tab_preview { return 360.; }
-        let a = appearance::get();
-        let viewport = f32::from(window.viewport_size().width);
-        let sidebar = if a.navigation.tabs() { 0. }
-            else if self.rail() { sidebar::RAIL_WIDTH } else { a.full_sidebar_width() };
-        let side = self.side_width(window).unwrap_or(0.);
-        // No layout flutuante o corpo tem margem de 10 px e 10 px entre a conversa e o painel lateral.
-        let floating = if theme::is_floating() { 20. + if side > 0. { 10. } else { 0. } } else { 0. };
-        let area = (viewport - sidebar - side - floating - 32.).max(0.);
-        let scale = a.column as f32 / 100.;
-        let ceiling = if viewport >= 1900. { 1440. } else if viewport >= 1600. { 1320. } else { 1200. };
-        let col = (area * scale.min(1.)).min(ceiling * scale);
+        let area = (self.chat_column(window).width - 32.).max(0.);
+        let scale = appearance::get().column as f32 / 100.;
+        let col = (area * scale.min(1.)).min(column_ceiling(f32::from(window.viewport_size().width)) * scale);
         (col - 2. * column_padding() - 24.).max(0.)
     }
 
@@ -8708,6 +8731,9 @@ impl Hangar {
         let review_chip = if session.is_some() { self.review_chip(cx) } else { None };
         let cache = crate::chat::last_cache(&self.chat.events).filter(|_| readable);
         let beta = appearance::conversation_beta() && !self.new_chat_screen();
+        let column = self.chat_column(window);
+        let narrow = beta && column.inner < 720.;
+        let tight = narrow && column.inner < 440.;
         let footer = (repo.is_some() || ctx_level.is_some() || session.is_some() || cache.is_some()).then(|| {
             let branch = status.as_ref().and_then(|s| s.branch.clone()).or_else(|| session.as_ref().and_then(|s| s.branch.clone())).unwrap_or_default();
             let dirty = status.as_ref().and_then(|s| s.dirty) == Some(true);
@@ -8760,24 +8786,30 @@ impl Hangar {
                     .on_click(cx.listener(|this, _, window, cx| this.open_git_panel(window, cx)))).into_any_element()
             } else { place.into_any_element() };
             // O recuo negativo põe o texto do último item na mesma borda da faixa da pasta, do outro lado.
-            let usage = div().flex_shrink_0().ml_auto().mr(px(-6.)).flex().items_center().gap(px(if beta { 8. } else { 2. }))
+            let usage = div().max_w_full().min_w_0().ml_auto().mr(px(-6.)).flex().flex_wrap().justify_end().items_center()
+                .gap(px(if beta && !tight { 8. } else { 2. })).gap_y(px(2.))
                 .when_some(cache, |el, cache| el.child(cache_chip(cache)))
                 .child(popup::anchor(div(), "composer-ctx").child(ring("composer-ctx", tr("ring_context"), ctx_level, self.context_card)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_context_card(cx)))))
                 .child(popup::anchor(div(), crate::tour::anchors::COMPOSER_ACCOUNT).child(ring("composer-account", self.focused_account().map(|(_, name, _)| name).unwrap_or_else(|| tr("ring_account")), account.map(chrome::ContextLevel::plain), self.accounts.card)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_usage_card(cx)))))
-                .when_some(cost, |el, cost| el.child(div().text_color(theme::faint()).opacity(0.6).child("·"))
-                    .child(div().h(px(22.)).px(px(6.)).flex().items_center().text_color(theme::muted()).child(cost)));
-            // Coluna estreita (painel direito aberto): os anéis descem para a linha de baixo em vez de vazar para baixo do
-            // painel, que os cobria.
-            let peer_width = if beta { (self.task_list_width(window) - 780.).clamp(160., 300.) } else { 160. };
-            composer_footer().when(beta, |el| el.gap(px(10.)).gap_y(px(4.)))
-                .children(session.as_ref().map(|s| self.render_group_chips(s, peer_width, cx)))
-                .child(place)
-                .children(review_chip)
-                .children(self.render_artifacts_button(cx))
-                .child(div().flex_1())
-                .child(usage)
+                .when_some(cost, |el, cost| el.child(div().flex_shrink_0().flex().items_center()
+                    .child(div().text_color(theme::faint()).opacity(0.6).child("·"))
+                    .child(div().h(px(22.)).px(px(6.)).flex().items_center().text_color(theme::muted()).child(cost))));
+            // O par recebe o espaço até os próprios botões. Os anéis podem descer juntos e, se preciso, quebrar entre si.
+            let peer_width = if narrow { (column.inner - 120.).max(80.) }
+                else if beta { (column.inner - 820.).clamp(160., 300.) } else { 160. };
+            let group = session.as_ref().map(|s| self.render_group_chips(s, peer_width, cx));
+            let artifacts = self.render_artifacts_button(cx);
+            let footer = composer_footer().when(beta, |el| el.gap(px(if tight { 4. } else { 10. })).gap_y(px(4.)));
+            if narrow && session.as_ref().is_some_and(|s| !s.peers().is_empty()) {
+                footer.children(group)
+                    .child(div().w_full().min_w_0().flex().flex_wrap().items_center().gap(px(if tight { 4. } else { 10. }))
+                        .child(place).children(review_chip).children(artifacts))
+                    .child(usage)
+            } else {
+                footer.children(group).child(place).children(review_chip).children(artifacts).child(div().flex_1()).child(usage)
+            }
         });
 
         let send_label = tr(if creating { "create_creating" } else if sending && attached || uploading.is_some() || resuming { "sending" } else { "send" });
@@ -8872,13 +8904,15 @@ impl Hangar {
         } else {
             let control_row = control_groups(
                 [commands.into_any_element(), attach.into_any_element(), recent_btn.into_any_element(), microphone.into_any_element()].into_iter().chain(dictation_style),
-                steer_pill.into_iter().chain(pills).chain(mode), action, beta && self.task_list_width(window) >= 720.);
+                steer_pill.into_iter().chain(pills).chain(mode), action, beta && !narrow)
+                .when(narrow, |el| el.flex_col().items_start());
             (field.into_any_element(), control_row)
         };
         let owner_ask = self.render_owner_ask(readable, blocked || stopping, cx);
         let card = composer_card(focused || owner_ask.is_some())
             // Conversa nova: canto de 16 e o texto recuado como as caixas acima, com o filete da sugestão.
             .when(beta, |el| el.rounded(px(16.)).pl(px(19.)).pr(px(10.)))
+            .when(narrow, |el| el.px(px(if tight { 5. } else { 10. })))
             .when(central, |el| el.gap(px(4.)).pt(px(6.)).pb(px(6.)))
             .when(beta && !central && !new_chat, |el| el.gap(px(14.)).pt(px(14.)).pb(px(12.)))
             .when(small_window() && !central && !new_chat, |el| el.gap(px(4.)).pt(px(8.)).pb(px(6.)))
@@ -8893,7 +8927,7 @@ impl Hangar {
             .children(dictation_strip)
             .child(controls);
         let landing = self.new_chat_screen();
-        let inset = if central { 0. } else if landing { 36. } else if beta { conversation_inset() } else { 12. };
+        let inset = if central { 0. } else if landing { 36. } else if beta { column.inset } else { 12. };
         let frame = if central { div().w_full() } else if landing { div().w_full().max_w(px(column_width())) } else { column_box() };
         let panel = chrome::glass_panel(card, px(if beta { 16. } else { 18. }));
         // Na Central, os pontinhos da borda acendem a partir do logo conforme o texto cresce.
@@ -10444,9 +10478,9 @@ impl Hangar {
     fn render_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.schedule_tab_reveal(window, cx);
         let floating = theme::is_floating();
-        let tabs = self.render_tab_groups(window, cx);
         // Medidas do quadro anterior: a faixa sabe o que ficou de fora depois de se desenhar.
         let (hidden_left, hidden_right) = self.tabs_hidden();
+        let tabs = self.render_tab_groups((hidden_left, hidden_right), window, cx);
         let empty = tabs.is_empty();
         // A folga lateral deixa o anel de foco da primeira e da última aba fora do recorte da rolagem. A faixa mede o que
         // as abas medem e só encolhe (rolando) quando falta espaço, para os botões de criar ficarem logo depois da última.
@@ -10506,11 +10540,11 @@ impl Hangar {
                 // Abas fora da faixa não somem caladas: o canto diz quantas e rola até elas.
                 .when(hidden_left > 0, |el| el.child(Button::new("tabs-more-left").ghost().small().flex_shrink_0()
                     .icon(IconName::ChevronLeft).label(format!("+{hidden_left}")).tooltip(tr("tabs_more_left"))
-                    .on_click(cx.listener(|this, _, _, cx| this.scroll_tabs(-1., cx)))))
+                    .on_click(cx.listener(|this, _, _, cx| this.scroll_tabs(false, cx)))))
                 .child(strip)
                 .when(hidden_right > 0, |el| el.child(Button::new("tabs-more-right").ghost().small().flex_shrink_0()
                     .label(format!("+{hidden_right}")).icon(IconName::ChevronRight).tooltip(tr("tabs_more_right"))
-                    .on_click(cx.listener(|this, _, _, cx| this.scroll_tabs(1., cx)))))
+                    .on_click(cx.listener(|this, _, _, cx| this.scroll_tabs(true, cx)))))
                 .child(self.row_editor_button("tabs-row-layout", cx))
                 .child(chrome::icon_button("tabs-new-chat", IconName::SquarePen, tr("new_chat_title"), cx).flex_shrink_0().selected(self.new_chat_screen() && self.reopen.is_none())
                     .disabled(self.api.is_none()).on_click(cx.listener(|this, _, window, cx| this.go_home(window, cx))))
@@ -11880,7 +11914,9 @@ impl Hangar {
                 if self.row_ids.is_empty() && self.loading {
                     content = content.child(render_history_skeleton());
                 } else if (self.has_older || self.loading) && !self.history_in_header(window) {
-                    content = content.child(in_column(self.history_controls(cx).py_2()));
+                    let history = self.history_controls(cx).py_2();
+                    content = content.child(if appearance::conversation_beta() { self.chat_column(window).band(history).flex_shrink_0() }
+                        else { in_column(history) });
                 }
                 if self.row_ids.is_empty() && !self.loading && self.error.is_none() {
                     content = content.child(self.render_empty_chat());
@@ -12261,7 +12297,7 @@ impl Hangar {
         // ainda, sem teto.
         let term = self.docked_terminal_height(window).unwrap_or(0.);
         let column = self.panes.column_height.get();
-        let fixed = SESSION_HEADER_HEIGHT + terminal::CONVERSATION_MIN_HEIGHT + self.panes.vault_height.get() + term;
+        let fixed = self.panes.header_height.get() + terminal::CONVERSATION_MIN_HEIGHT + self.panes.vault_height.get() + term;
         let cap = if column > 0. { (column - fixed).max(BOTTOM_MIN_HEIGHT) }
             else { f32::from(window.viewport_size().height) };
         self.measured_bottom(content, cap)
@@ -12482,8 +12518,7 @@ impl Hangar {
         };
         let children = self.render_linked_children(window, cx).map(|el| {
             if !appearance::conversation_beta() { return in_column(el).into_any_element(); }
-            div().w_full().flex_shrink_0().px(px(conversation_inset())).pt(px(7.)).pb(px(3.))
-                .flex().justify_center().child(column_box().child(el)).into_any_element()
+            self.chat_column(window).band(el).flex_shrink_0().pt(px(7.)).pb(px(3.)).into_any_element()
         });
         let dock = self.render_footer_dock(readable, height, window, cx);
         let back = docked.then(|| self.render_question_docked(cx));
@@ -12938,7 +12973,6 @@ impl Render for Hangar {
         self.sync_plan_review(window, cx);
         self.ensure_company_inbox_poll(cx);
         self.rail_frame(window);
-        let selected_name = self.selected.as_ref().map(|s| s.name.clone());
         let floating = theme::is_floating();
         let chat_background = appearance::get().background_scope == appearance::BackgroundScope::Chat;
         let desktop_window = appearance::get().background == appearance::Background::Desktop
@@ -12965,28 +12999,6 @@ impl Render for Hangar {
             })
             .when(chat_background, |el| el.children(this.render_backdrop(window)));
 
-        // Sessão sem conversa não tem stream próprio: o estado é o da lista.
-        let header_state = if self.chat_online && self.chat.state.state.is_empty() { "loading".to_owned() }
-            else if self.chat_online { self.chat.state.state.clone() }
-            else if let Some(s) = self.selected.as_ref().filter(|s| !s.readable()) { s.display_state().to_owned() }
-            else if self.selected.is_some() { "reconnecting".to_owned() }
-            else if self.list_online { "connected".to_owned() } else { "disconnected".to_owned() };
-        // Parada com opções em letras na resposta: o selo diz "Esperando você", como a lista; o chat segue vendo `idle`.
-        let header_state = if header_state == "idle" && self.selected.as_ref().is_some_and(|s| s.awaiting_reply) { "awaiting_input".to_owned() } else { header_state };
-        let session_chip = matches!(header_state.as_str(), "working" | "idle" | "awaiting_input" | "dead");
-        let limited_now = if self.chat.state.state.is_empty() { self.selected.as_ref().and_then(|s| s.limited) == Some(true) } else { self.chat.state.limited };
-        let chip_state = if limited_now && session_chip { "limited".to_owned() } else { header_state.clone() };
-        let place = self.selected.as_ref().map(|s| place(s, &self.session_label(cx)));
-        let beta_header = appearance::conversation_beta();
-        // O cabeçalho é desenhado pela raiz, fora das áreas guardadas: a animação vai direto nele, numa view própria.
-        let header_avatar = self.selected.as_ref().map(|s| {
-            let look = sidebar::session_look_as(s, &header_state, limited_now).helper(self.selected_target().and_then(|target| self.helper_of(&target, s)));
-            if look.animated() { chrome::LiveAvatar::new("header-avatar", look, 26.).into_any_element() }
-            else { chrome::session_avatar(&look, 26., None).into_any_element() }
-        });
-        // Subagente na tela principal não está em lista nenhuma: a volta a quem o abriu é por aqui.
-        let header_parent = self.open_subagent_parent().map(|parent| chrome::icon_button("header-parent", IconName::ArrowLeft, tr_shared("linked_parent_back", &[]), cx)
-            .flex_shrink_0().on_click(cx.listener(move |this, _, window, cx| this.open_target(&parent, window, cx))));
         let landing::Frame { drop, shown, rise } = self.landing_frame(window, cx);
         // A faixa de baixo tem a altura medida no quadro anterior; o painel "Na fila" deslizando muda de altura por uma
         // conta conhecida, que entra já neste quadro: a faixa e a conversa mudam juntas, e a conversa segura o fim.
@@ -12994,7 +13006,7 @@ impl Render for Hangar {
         self.open_arriving_rows(cx);
         let queue_step = self.queue_slide_step() + self.note_slide.step(send_flight::NOTE_HEIGHT);
         self.follow_bottom_grew(queue_step);
-        let opening = self.opening.clone().filter(|_| self.selected.is_none());
+        let slide = self.side_slide_frame(window, cx);
         // Terminal e faixa do cofre mudam o teto da faixa de baixo sem mudar a coluna: só ela, guardada, refaz.
         let term = self.docked_terminal_height(window).unwrap_or(0.);
         if (self.panes.docked_term.replace(term) - term).abs() > 0.5 { self.redraw(panes::Area::Bottom, cx); }
@@ -13003,7 +13015,7 @@ impl Render for Hangar {
         let pair_band = self.render_pair_access_band(cx);
         let session_requests = (vault.is_some() || integration.is_some() || pair_band.is_some()).then(|| {
             let column = self.panes.column_height.get();
-            let reserved = SESSION_HEADER_HEIGHT + self.panes.bottom_height.get() + queue_step + term;
+            let reserved = self.panes.header_height.get() + self.panes.bottom_height.get() + queue_step + term;
             let band = div()
                 .id("session-requests-band")
                 .flex_shrink_1()
@@ -13028,64 +13040,11 @@ impl Render for Hangar {
         let root_integration_float = (!self.connection_dialog && page_open)
             .then(|| self.render_integration_float_from(topbar::height() + 12., 0., window, cx))
             .flatten();
-        let header_description = self.render_header_description(cx);
-        // Ao lado do selo do estado, que segue sendo da sessão: quantos subagentes rodam e há quanto tempo.
-        let header_subagents = Some(self.selected_subagents()).filter(|(n, _)| *n > 0 && session_chip)
-            .map(|(n, since)| chrome::subagents_chip(n, since.and_then(activity::since_wall), cx.listener(|this, _, window, cx| this.open_agents_drawer(window, cx))));
-        let pair_chips = self.render_pair_access_chips(window, cx);
-        let hide_central_header = self.new_chat_screen()
-            && self.reopen.is_none()
-            && opening.is_none()
-            && self.central_enabled()
-            && header_state == "connected"
-            && pair_chips.is_empty();
+        let header = self.session_header(window, cx);
         let content = div().relative().flex_1().min_w_0().h_full().flex().flex_col()
             .when(!beside_sidebar, |el| chat_fill(el, self, window))
             .child(self.column_measure(cx))
-            .when(!hide_central_header, |el| el.child(div().h(px(SESSION_HEADER_HEIGHT)).pl(px(20.)).pr(px(12.)).flex_shrink_0().flex().items_center().gap(px(10.)).when(floating, |el| el.mx(px(4.)))
-                .relative().opacity(shown).top(px(rise))
-                .children(header_parent)
-                .when_some(header_avatar, |el, avatar| el.child(avatar))
-                .when_some(opening.as_ref(), |el, o| el.child(chrome::session_avatar(&chrome::AvatarLook::new(&o.provider, None, "", false), 26., None)))
-                // Nome, pasta e máquina numa linha; a descrição embaixo, na mesma altura de cabeçalho.
-                .child(div().flex_1().min_w_0().flex().flex_col().justify_center().child(div().min_w_0().flex().items_center().gap(px(10.))
-                // Sem sessão o nome do app já está na barra da janela; repetido aqui só disputava com a tela inicial.
-                .children(selected_name.clone().or_else(|| opening.as_ref().map(|o| o.name.clone()))
-                    .map(|name| div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).when(beta_header, |el| el.text_size(px(17.))).child(name)))
-                // Conversa nova: pasta e máquina em 14 px, cada uma com o próprio ícone, separadas por um ponto. Elas cedem o
-                // lugar antes do nome, que só corta quando já não sobra nada delas.
-                .when_some(place.clone().filter(|_| beta_header), |el, place| el.child(div().id("session-place").min_w_0().flex_shrink(1000.).flex().items_center().gap(px(6.))
-                    .text_size(px(14.)).text_color(theme::muted()).aria_label(place)
-                    .when_some(self.selected.as_ref().and_then(folder_name), |el, folder| el
-                        .child(chrome::small_icon(IconName::Folder, 14., theme::muted()))
-                        .child(div().min_w_0().truncate().child(folder)).child("·"))
-                    .child(chrome::small_icon(IconName::Server, 14., theme::muted()))
-                    .child(div().min_w_0().truncate().child(self.session_label(cx)))))
-                .when_some(place.filter(|_| !beta_header), |el, place| el.child(div().id("session-place").min_w_0().flex_shrink(1000.).overflow_hidden().flex().items_center().gap(px(4.)).text_color(theme::faint()).aria_label(place)
-                    .when_some(self.selected.as_ref().and_then(folder_name), |el, folder| el
-                        .child(chrome::small_icon(IconName::Folder, 12., theme::faint()))
-                        .child(div().min_w_0().truncate().child(folder)).child("@"))
-                    .child(chrome::small_icon(IconName::Monitor, 12., theme::faint()))
-                    .child(div().min_w_0().truncate().child(self.session_label(cx))))))
-                    .children(header_description))
-                .when((self.has_older || self.loading) && self.history_in_header(window), |el|
-                    el.child(self.history_controls(cx).mr(px(8.))))
-                .children(pair_chips)
-                .children(header_subagents)
-                // Sem sessão, o estado da ligação só aparece quando ela não está normal: "Conectado" não diz nada.
-                .when(session_chip || header_state != "connected", |el| el.child(if session_chip && appearance::conversation_beta() {
-                        // Rodando, o tempo do turno vem junto; o próprio selo redesenha a raiz quando o texto vira.
-                        let since = (chip_state == "working").then(|| self.turn_start()).flatten();
-                        chrome::beta_state_chip(&chip_state, tr(&format!("beta_chip_{chip_state}")), since)
-                    } else if session_chip { chrome::state_chip(&chip_state, tr(&format!("chip_{chip_state}")), true) }
-                    else { div().flex_shrink_0().text_xs().text_color(theme::status(&header_state)).child(tr(&header_state)).into_any_element() }))
-                .when_some(self.render_activity_button(window, cx), |el, button| el.child(button))
-                .when(self.selected.is_some(), |el| el.child(chrome::icon_button("side-show", IconName::PanelRight,
-                        tr(if self.side.open { "side_hide" } else { "side_show" }), cx)
-                    .selected(self.side.open).on_click(cx.listener(|this, _, _, cx| this.toggle_side(cx)))))
-                .when(self.selected.as_ref().is_some_and(|s| terminal::terminal_offered(s, self.has_shortcut_terms())), |el| el.child(chrome::icon_button("terminal-show", IconName::SquareTerminal,
-                        tr("term_toggle"), cx).selected(self.terminal.is_some())
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx)))))))
+            .when_some(header, |el, header| el.child(header.opacity(shown).top(px(rise))))
             // Cada área é uma view própria, guardada entre quadros quando pode (`panes.rs`).
             // Sem sessão, a faixa de baixo ocupa a área toda: o compositor fica no meio da tela.
             .when(!self.new_chat_screen(), |el| el.child(self.pane_element(panes::Area::Conversation,
@@ -13123,7 +13082,6 @@ impl Render for Hangar {
         self.sync_side_cost(window);
         self.sync_browser(window, cx);
         // A marca da aba Atividade anima fora das duas views guardadas (painel e aba), depois delas na árvore.
-        let slide = self.side_slide_frame(window, cx);
         let beside = beside_sidebar.then(|| self.side_width(window).filter(|_| !files_expanded)
             .or(slide.map(|(width, _)| width)).or_else(|| self.opening_side_width(window)).unwrap_or(0.));
         // A barra é guardada entre quadros; `beside` muda sem aviso (painel deslizando), e aí ela sai deste desenho e
@@ -13545,6 +13503,21 @@ fn is_seamless_rebind(old: &SessionInfo, new: &SessionInfo) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn split_chat_uses_the_space_left_by_the_visible_panels() {
+        use super::ChatColumn;
+        let tabs = ChatColumn::new(1920., 0., 1357., true, 1.);
+        let sidebar = ChatColumn::new(1366., 284., 642., true, 1.);
+        let wide = ChatColumn::new(1920., 284., 762., false, 1.);
+        for (column, width, inner) in [(tabs, 533., 483.), (sidebar, 400., 368.), (wide, 874., 794.)] {
+            assert!((column.width - width).abs() < 0.5);
+            assert!((column.inner - inner).abs() < 0.5);
+        }
+        let scaled = ChatColumn::new(1920., 0., 1357., true, 0.8);
+        assert!((scaled.inner - 386.4).abs() < 0.5);
+        assert!((ChatColumn::new(1920., 0., 0., false, 1.).inner - 1440.).abs() < 0.5);
+    }
+
     #[test]
     fn cancelled_download_brings_back_the_card_it_replaced() {
         use super::FileCard;

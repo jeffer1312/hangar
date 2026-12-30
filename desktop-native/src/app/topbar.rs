@@ -131,8 +131,15 @@ pub(super) fn window_buttons(window: &Window, floating: bool) -> Div {
         .child(button("window-close", IconName::WindowClose, WindowControlArea::Close, true))
 }
 
-/// Altura da barra, para a view guardada que a desenha.
-pub(super) fn height() -> f32 { if theme::is_floating() { TOPBAR_FLOATING_HEIGHT } else { TOPBAR_HEIGHT } }
+/// Com abas, a marca e a navegação também disputam o espaço da busca. Numa tela baixa vale preservar a conversa.
+fn two_rows() -> bool {
+    appearance::get().navigation.tabs() && !small_window() && (680.0..1260.0).contains(&COLUMN_FRAME.get())
+}
+
+fn first_height() -> f32 { if theme::is_floating() { TOPBAR_FLOATING_HEIGHT } else { TOPBAR_HEIGHT } }
+
+/// A raiz e os painéis flutuantes precisam reservar a mesma altura da barra.
+pub(super) fn height() -> f32 { first_height() + if two_rows() { 36. } else { 0. } }
 
 impl Hangar {
     pub(super) fn schedule_account_refresh(&mut self, cx: &mut Context<Self>) {
@@ -269,7 +276,11 @@ impl Hangar {
         };
         let available = f32::from(window.viewport_size().width) - if beside.is_some() { self.nav_width() } else { 0. } - 16.
             - if cfg!(target_os = "windows") { WINDOW_BUTTONS } else { 0. };
-        let (room, account_width) = pieces.fit(available);
+        let stacked = two_rows();
+        // Na segunda linha, a busca e os botões da janela já têm lugar na primeira.
+        let controls_room = if stacked { f32::from(window.viewport_size().width) - 16. + pieces.left + SEARCH_MIN + SEARCH_GAPS }
+            else { available };
+        let (room, account_width) = pieces.fit(controls_room);
         let least = room == Room::Least;
         let search_width = if self.selected.is_some() && appearance::conversation_beta() {
             (f32::from(window.viewport_size().width) * 0.265).clamp(260., 420.)
@@ -283,7 +294,7 @@ impl Hangar {
                 .child(div().flex_1().min_w_0().truncate().text_left().text_size(px(13.)).text_color(theme::faint()).child(format!("{}…", web("lista_buscar"))))
                 .child(chrome::kbd("Ctrl K")))
             .on_click(cx.listener(|this, _, window, cx| this.toggle_search(window, cx)));
-        let search = if room < Room::SearchIcon { shrinking(search).min_w(px(SEARCH_MIN)) } else {
+        let search = if stacked || room < Room::SearchIcon { shrinking(search).min_w(px(SEARCH_MIN)) } else {
             control(Button::new("topbar-search").custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::muted())
                     .hover(theme::hover()).active(theme::hover()))
                 .icon(chrome::small_icon(IconName::Search, 16., theme::muted())).size(px(ICON)).rounded(px(6.)).disabled(!online)
@@ -399,8 +410,9 @@ impl Hangar {
         let wall = if !page_open && appearance::get().navigation == appearance::Navigation::Conversations { theme::conversation_sidebar().0 }
             else { theme::chrome() };
         let bar = div().id("topbar").w_full().flex_shrink_0().flex().items_center().gap(px(8.))
-            .map(|el| if floating { el.h(px(TOPBAR_FLOATING_HEIGHT)).px(px(8.)).border_b_1().border_color(theme::border_strong()) }
-                else { el.h(px(TOPBAR_HEIGHT)).pt(px(TOPBAR_TOP_PAD)).pl(px(10.)).pr(px(6.)) })
+            .h(px(height()))
+            .map(|el| if floating { el.px(px(8.)).border_b_1().border_color(theme::border_strong()) }
+                else { el.pt(px(TOPBAR_TOP_PAD)).pl(px(10.)).pr(px(6.)) })
             // Ao lado da lateral, sem fundo próprio: o que está atrás é o do chat.
             .when(!floating && beside.is_none(), |el| el.bg(wall))
             .window_control_area(WindowControlArea::Drag)
@@ -431,46 +443,53 @@ impl Hangar {
                 .child(control(self.render_health_icon(30., true, cx)))
                 .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(tr("brand")))))
             .children(central_btn.map(|btn| popup::anchor(control(btn), crate::tour::anchors::TOPBAR_CENTRAL)))
-            .children(assistant)
-            .map(|el| {
-                let controls = div().flex().justify_end().gap(px(6.))
-                    .children(cleanup.map(control))
-                    .children(bench.map(|bench| popup::anchor(control(bench), crate::tour::anchors::TOPBAR_BENCH)))
-                    .children(account.map(|account| shrinking(popup::anchor(div().min_w_0(), "topbar-account").child(account))
-                        // Sobre o painel, a conta é a única que encolhe: sem piso, sumiria mesmo com vazio ao lado.
-                        .when(over_chat, |el| el.justify_end().min_w(px(ACCOUNT_MIN)))))
-                    .children(presence.map(|presence| popup::anchor(control(presence), crate::tour::anchors::TOPBAR_PRESENCE)))
-                    .when(!least, |el| el.child(popup::anchor(control(self.render_night_button(cx)), crate::tour::anchors::TOPBAR_NIGHT)))
-                    .children(invites.map(|invites| popup::anchor(control(invites), crate::tour::anchors::TOPBAR_COMPANY_INVITES)))
-                    .when(room < Room::PagesInMenu, |el| el
-                        .child(control(Button::new("topbar-orq-history").ghost().icon(IconName::Clock).size(px(28.)).disabled(!online)
-                            .tooltip(tr_shared("orq_history_title", &[])).accessibility_label(tr_shared("orq_history_title", &[]))
-                            .on_click(cx.listener(|this, _, window, cx| this.open_orq_history(window, cx)))))
-                        .child(control(mission))
-                        .child(control(worktrees))
-                        .child(popup::anchor(control(reviews), crate::tour::anchors::TOPBAR_REVIEWS))
-                        .child(control(pill)))
-                    .children(outdated.map(control))
-                    .children(updater.map(control))
-                    .children(voice.map(control))
-                    .children(tours.map(|tours| popup::anchor(control(tours), crate::tour::anchors::TOPBAR_TOURS)));
-                match beside {
-                    // Com o painel direito aberto, a busca centra no chat e os controles ficam sobre o painel; mais largos que
-                    // ele, invadem o vazio do chat sem empurrar a busca enquanto houver vazio.
-                    Some(side) if side > 0. => {
-                        let beside = px((side.min(available - pieces.left - Pieces::search(room) - SEARCH_GAPS) - fixed_width).max(0.));
-                        el.child(div().flex_1().min_w_0().flex().child(div().flex_1()).child(search).child(div().flex_1()))
-                            .child(if over_chat { controls.flex_shrink_0().w(beside) } else { controls.flex_shrink_0().min_w(beside) })
-                    }
-                    // Sem `min_w_0`: mais estreitos que os botões, os controles avançavam por cima da busca.
-                    // O espaço da engrenagem, que fica fora da fileira, volta à esquerda: a busca segue no meio.
-                    _ => el.child(div().flex_1().when(room == Room::Full, |el| el.pl(px(fixed_width)))).child(search).child(controls.flex_1()),
-                }
-            });
+            .children(assistant);
+        let controls = div().flex().justify_end().gap(px(6.))
+            .children(cleanup.map(control))
+            .children(bench.map(|bench| popup::anchor(control(bench), crate::tour::anchors::TOPBAR_BENCH)))
+            .children(account.map(|account| shrinking(popup::anchor(div().min_w_0(), "topbar-account").child(account))
+                // Sobre o painel, a conta é a única que encolhe: sem piso, sumiria mesmo com vazio ao lado.
+                .when(over_chat, |el| el.justify_end().min_w(px(ACCOUNT_MIN)))))
+            .children(presence.map(|presence| popup::anchor(control(presence), crate::tour::anchors::TOPBAR_PRESENCE)))
+            .when(!least, |el| el.child(popup::anchor(control(self.render_night_button(cx)), crate::tour::anchors::TOPBAR_NIGHT)))
+            .children(invites.map(|invites| popup::anchor(control(invites), crate::tour::anchors::TOPBAR_COMPANY_INVITES)))
+            .when(room < Room::PagesInMenu, |el| el
+                .child(control(Button::new("topbar-orq-history").ghost().icon(IconName::Clock).size(px(28.)).disabled(!online)
+                    .tooltip(tr_shared("orq_history_title", &[])).accessibility_label(tr_shared("orq_history_title", &[]))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_orq_history(window, cx)))))
+                .child(control(mission))
+                .child(control(worktrees))
+                .child(popup::anchor(control(reviews), crate::tour::anchors::TOPBAR_REVIEWS))
+                .child(control(pill)))
+            .children(outdated.map(control))
+            .children(updater.map(control))
+            .children(voice.map(control))
+            .children(tours.map(|tours| popup::anchor(control(tours), crate::tour::anchors::TOPBAR_TOURS)));
         // Fora da fileira que corta: o que não couber some antes da engrenagem, do "…" e dos botões da janela.
         let fixed = div().flex_shrink_0().flex().gap(px(GAP)).ml(px(GAP - 8.)).child(control(gear))
             .when(room >= Room::PagesInMenu, |el| el.child(self.render_more_button(room, online, cx)));
-        let bar = bar.child(row).child(fixed).when(cfg!(target_os = "windows"), |el| el.child(window_buttons(window, floating)));
+        let bar = if stacked {
+            let row = row.child(div().flex_1()).child(search);
+            let first = div().w_full().flex_1().flex().items_center().gap(px(8.)).child(row)
+                .when(cfg!(target_os = "windows"), |el| el.child(window_buttons(window, floating)));
+            let second = div().w_full().h(px(36.)).flex().items_center().gap(px(8.))
+                .child(controls.flex_1().min_w_0().overflow_hidden()).child(fixed);
+            bar.flex_col().gap_0().child(first).child(second)
+        } else {
+            let row = match beside {
+                // Com o painel direito aberto, a busca centra no chat e os controles ficam sobre o painel; mais largos que
+                // ele, invadem o vazio do chat sem empurrar a busca enquanto houver vazio.
+                Some(side) if side > 0. => {
+                    let beside = px((side.min(available - pieces.left - Pieces::search(room) - SEARCH_GAPS) - fixed_width).max(0.));
+                    row.child(div().flex_1().min_w_0().flex().child(div().flex_1()).child(search).child(div().flex_1()))
+                        .child(if over_chat { controls.flex_shrink_0().w(beside) } else { controls.flex_shrink_0().min_w(beside) })
+                }
+                // Sem `min_w_0`: mais estreitos que os botões, os controles avançavam por cima da busca.
+                // O espaço da engrenagem, que fica fora da fileira, volta à esquerda: a busca segue no meio.
+                _ => row.child(div().flex_1().when(room == Room::Full, |el| el.pl(px(fixed_width)))).child(search).child(controls.flex_1()),
+            };
+            bar.child(row).child(fixed).when(cfg!(target_os = "windows"), |el| el.child(window_buttons(window, floating)))
+        };
         if floating || beside.is_some() { bar.into_any_element() } else { chrome::glass_panel(bar, px(0.)) }
     }
 }

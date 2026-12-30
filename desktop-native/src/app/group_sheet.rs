@@ -226,7 +226,7 @@ impl Hangar {
         let orq = quiet("composer-orq").tooltip(web("orqcfg_titulo")).accessibility_label(web("orqcfg_titulo"))
             .child(chrome::small_icon(IconName::Workflow, 13., theme::faint()))
             .on_click(cx.listener(|this, _, window, cx| this.open_orq_roles(window, cx)));
-        div().flex_shrink_0().flex().items_center().gap(px(2.)).child(chip).children(both).child(orq)
+        div().max_w_full().flex_shrink_0().flex().flex_wrap().items_center().gap(px(2.)).child(chip).children(both).child(orq)
     }
 
     // ── Painel ──
