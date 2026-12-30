@@ -12400,7 +12400,7 @@
   "visual_mask": "Mascarar área",
   "visual_mask_hint": "Arraste sobre a imagem para marcar uma área a ignorar",
   "visual_mask_clear": "Limpar máscaras",
-  "visual_agent_note": "Vai ao agente no fim do turno, até 3 por turno",
+  "visual_agent_note": "Foi ao agente no fim do turno",
   "visual_turn_at": "turno das {time}",
   "visual_load_error": "Não foi possível ler os prints: {msg}",
   "visual_pinch_hint": "Pinça para aproximar",

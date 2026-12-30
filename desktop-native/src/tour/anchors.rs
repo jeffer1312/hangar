@@ -130,7 +130,7 @@ pub const COMPANY: &str = "settings-company";
 pub const COMPANY_PHOTO: &str = "settings-company-photo";
 /// A entrada Webhooks em Configurações (URLs públicas fixas pelo Hangar Connect e inspetor ao vivo).
 pub const WEBHOOKS: &str = "settings-webhooks";
-/// "Telas · N" com o interruptor dos prints de antes e depois, no painel Contexto › Repositório.
+/// "Telas · N", os prints de antes e depois, no painel Contexto › Repositório.
 pub const VISUAL_SCREENS: &str = "visual-screens";
 /// "Marcar antes" / "Comparar" na barra do navegador da sessão: o par de prints tirado pelo dono.
 pub const VISUAL_MARK: &str = "visual-mark";

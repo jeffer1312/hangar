@@ -12400,7 +12400,7 @@
   "visual_mask": "Mask area",
   "visual_mask_hint": "Drag over the image to mark an area to ignore",
   "visual_mask_clear": "Clear masks",
-  "visual_agent_note": "Goes to the agent at the end of the turn, up to 3 per turn",
+  "visual_agent_note": "Sent to the agent at the end of the turn",
   "visual_turn_at": "turn at {time}",
   "visual_load_error": "Could not read the screenshots: {msg}",
   "visual_pinch_hint": "Pinch to zoom",

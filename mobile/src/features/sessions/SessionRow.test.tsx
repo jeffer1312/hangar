@@ -529,6 +529,17 @@ describe('SessionRow', () => {
     }
   });
 
+  it('telas guardadas, sem revisão do conector: o menu abre a folha', async () => {
+    const onWorkReview = vi.fn();
+    useVisualStore.setState({ entries: { [visualKey('s1', 'api')]: { listing: { pairs: [{ id: 'p1' }] } } as never } });
+    try {
+      const { container, root } = await render({ ...base, name: 'api', provider: 'claude' }, { onWorkReview });
+      await act(async () => { container.querySelector<HTMLButtonElement>('[data-action="visual"]')!.click(); });
+      expect(onWorkReview).toHaveBeenCalledWith(expect.objectContaining({ name: 'api' }));
+      act(() => root.unmount());
+    } finally { useVisualStore.setState({ entries: {} }); }
+  });
+
   it('orquestrador com cwd: menu só com Git', async () => {
     const { container, root } = await render({ ...base, name: 'g1-orq', provider: 'orq', pair_gid: 'g1', orq_arbiter: 'arb', cwd: '/repo' });
     expect(container.querySelector('[data-menu]')?.getAttribute('data-menu')).toBe('git');

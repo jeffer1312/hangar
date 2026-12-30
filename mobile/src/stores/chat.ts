@@ -1593,7 +1593,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       if (livePages !== s.livePages) useChatStore.setState({ livePages });
     });
 
-    // Par novo, máscara ou interruptor mudou: quem mostra os prints relê a lista (o evento só traz a hora).
+    // Par novo ou máscara mudou: quem mostra os prints relê a lista (o evento só traz a hora).
     es.addEventListener('visual', () => reloadVisual(serverId, name));
 
     es.addEventListener('reset', () => {

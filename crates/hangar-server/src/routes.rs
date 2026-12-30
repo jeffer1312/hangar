@@ -195,7 +195,7 @@ pub struct AppState {
     pub bench: Arc<hangar_bench::Service>,
     /// Prints de antes e depois da página aberta no navegador da sessão (`~/.hangar/visual`).
     pub visual: Arc<crate::visual::Visual>,
-    /// Uma vez por sessão: os verbos do navegador dela não se misturam (MCP e prints automáticos).
+    /// Uma vez por sessão: os verbos do navegador dela não se misturam (MCP e botões do dono).
     pub nav_locks: std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Telemetria anônima; só a subida real (`main.rs`) liga, e `None` quando o estado não se lê.
     pub telemetry: Option<Arc<hangar_telemetry::Telemetry>>,

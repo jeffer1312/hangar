@@ -219,7 +219,7 @@ struct Pending {
     before_text_len: usize,
     before_loading: bool,
     wait_for: Option<String>,
-    source: &'static str,
+    origin: Origin,
     created_at: u64,
     /// A vida do nome no Store quando o antes começou; o par só é publicado nela.
     life: u64,
@@ -233,11 +233,7 @@ struct Pending {
 }
 
 impl Pending {
-    fn owner(&self) -> bool { self.source == "owner" }
-    /// Quem enxerga este antes: o dono só o dele; a tool, os do turno e as repetições.
-    fn visible_to(&self, origin: Origin) -> bool {
-        match origin { Origin::Owner => self.owner(), Origin::Tool => !self.owner() }
-    }
+    fn owner(&self) -> bool { self.origin == Origin::Owner }
 }
 
 /// O pendente e a vez de cada sessão sob a mesma trava: o registro do antes confere a vez que a captura viu.
@@ -249,7 +245,7 @@ struct Turns {
 }
 
 /// De onde veio a captura.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
     Tool,
     /// Os botões do dono no navegador: o antes dele não é apagado pelo turno novo.
@@ -262,6 +258,9 @@ impl Origin {
 }
 
 fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) }
+
+/// Prazo da cópia em HTML, no antes e no depois.
+const SNAPSHOT_DEADLINE_MS: u32 = 3_000;
 
 /// O texto depois de `ok:`, sem as aspas quando ele vem como string JSON.
 fn ok_value(text: &str) -> Option<String> {
@@ -317,10 +316,6 @@ impl Visual {
     pub fn new(root: std::path::PathBuf) -> Self { Self { store: Arc::new(Store::new(root)), turns: Mutex::default(), seq: AtomicU64::new(0) } }
 
     fn turns(&self) -> std::sync::MutexGuard<'_, Turns> { self.turns.lock().unwrap_or_else(PoisonError::into_inner) }
-
-    /// Há antes ou repetição da tool à espera do depois. O do dono não conta.
-    #[cfg(test)]
-    fn has_pending(&self, name: &str) -> bool { self.turns().pending.get(name).is_some_and(|p| p.iter().any(|p| !p.owner())) }
 
     /// A vez atual da sessão; a primeira leitura depois de apagada abre outra.
     fn turn(&self, name: &str) -> u64 {
@@ -427,8 +422,8 @@ impl Visual {
     }
 
     /// Grava `<side>.html` e, no antes, `before.tree.json`. `Err`: o motivo de o par ficar só com os prints.
-    async fn snapshot(&self, b: &dyn Browser, name: &str, id: &str, side: &str, deadline_ms: u32) -> Result<(Viewport, serde_json::Value), String> {
-        let answer = b.verb(name, "eval", &[SNAPSHOT.replace("__DEADLINE_MS__", &deadline_ms.to_string())]).await?;
+    async fn snapshot(&self, b: &dyn Browser, name: &str, id: &str, side: &str) -> Result<(Viewport, serde_json::Value), String> {
+        let answer = b.verb(name, "eval", &[SNAPSHOT.replace("__DEADLINE_MS__", &SNAPSHOT_DEADLINE_MS.to_string())]).await?;
         let mut v: serde_json::Value = ok_value(&answer).and_then(|t| serde_json::from_str(&t).ok()).ok_or("a cópia em HTML voltou vazia")?;
         if let Some(error) = v["error"].as_str() { return Err(format!("cópia em HTML recusada: {error}")) }
         let serde_json::Value::String(html) = v["html"].take() else { return Err("a cópia em HTML veio sem html".into()) };
@@ -482,7 +477,7 @@ impl Visual {
             // O antes novo do dono troca o anterior só depois de gravado (no registro, abaixo): falhar aqui não o perde.
             if origin == Origin::Tool
                 && let Some(list) = turns.pending.get_mut(name)
-                && let Some(pos) = list.iter().position(|p| p.url == current && p.visible_to(origin))
+                && let Some(pos) = list.iter().position(|p| p.url == current && p.origin == origin)
             {
                 // Outro `wait_for` ou antes novo sobre uma repetição recaptura; senão o antes que já existe serve.
                 let p = &list[pos];
@@ -504,10 +499,9 @@ impl Visual {
         let shot = self.shot(b, name, &path).await;
         let _ = b.verb(name, "eval", &[UNFREEZE.into()]).await;
         if let Err(e) = shot { let _ = self.store.discard(name, &id); return Err(e) }
-        let html_error = self.snapshot(b, name, &id, "before", 3_000).await.err();
+        let html_error = self.snapshot(b, name, &id, "before").await.err();
         // Sem a cópia do antes, a do depois não serve: some junto.
         if html_error.is_some() { self.store.drop_doc(name, &id, "before.html"); }
-        let source = origin.as_str();
         // Vez e registro sob a mesma trava. O antes do dono não depende do turno, só da vida do nome (fechar e trocar de
         // nome a encerram).
         let mut turns = self.turns();
@@ -527,7 +521,7 @@ impl Visual {
         let (replaced, keep): (Vec<_>, Vec<_>) = std::mem::take(list).into_iter().partition(|p| superseded(p));
         *list = keep;
         list.push(Pending {
-            id, url: current.clone(), x, y, masks, before_text_len, before_loading, wait_for, source, created_at: now_ms(), life, turn,
+            id, url: current.clone(), x, y, masks, before_text_len, before_loading, wait_for, origin, created_at: now_ms(), life, turn,
             repeat_of: None, html_error,
         });
         drop(turns);
@@ -546,7 +540,7 @@ impl Visual {
         let taken: Vec<Pending> = {
             let mut turns = self.turns();
             let list = turns.pending.entry(name.to_owned()).or_default();
-            let (now, keep): (Vec<_>, Vec<_>) = list.drain(..).partition(|p| p.visible_to(origin) && url.is_none_or(|u| p.url == normal(u)));
+            let (now, keep): (Vec<_>, Vec<_>) = list.drain(..).partition(|p| p.origin == origin && url.is_none_or(|u| p.url == normal(u)));
             *list = keep;
             now
         };
@@ -566,38 +560,33 @@ impl Visual {
                     out.push(Ok(pair))
                 }
                 Ok(FinishOutcome::NotReady(settled, used_wait)) => {
-                    // Preserva o `before` pendente apenas se a vida e o turno continuam os mesmos; caso contrário descarta o
-                    // arquivo para não vazar `before.png` nem reinserir em outro turno.
-                    let preserved = {
-                        let mut turns = self.turns();
-                        let valid = self.still_valid(&turns, name, &p);
-                        if valid { turns.pending.entry(name.to_owned()).or_default().push(p.clone()); }
-                        valid
-                    };
-                    if !preserved {
-                        let _ = self.store.discard(name, &p.id);
-                        self.store.drop_empty(name);
-                    }
+                    let preserved = self.keep_or_discard(name, &p, true);
                     out.push(Err(not_ready_message("after", settled, used_wait.as_deref(), preserved)));
                 }
                 Err(error) => {
                     // A repetição da tool continua valendo depois de um erro (servidor de dev fora do ar, por exemplo).
-                    let kept = p.repeat_of.is_some() && {
-                        let mut turns = self.turns();
-                        let valid = self.still_valid(&turns, name, &p);
-                        if valid { turns.pending.entry(name.to_owned()).or_default().push(p.clone()); }
-                        valid
-                    };
-                    if !kept {
-                        let _ = self.store.discard(name, &p.id);
-                        self.store.drop_empty(name);
-                    }
+                    self.keep_or_discard(name, &p, p.repeat_of.is_some());
                     out.push(Err(error));
                 }
             }
         }
         if out.iter().any(Result::is_ok) { b.announce(name); }
         out
+    }
+
+    /// Devolve o antes à espera se `keep` e a vida e o turno continuam os mesmos; senão descarta os arquivos, para não vazar
+    /// `before.png` nem reinserir em outro turno. Diz se ficou.
+    fn keep_or_discard(&self, name: &str, p: &Pending, keep: bool) -> bool {
+        if keep {
+            let mut turns = self.turns();
+            if self.still_valid(&turns, name, p) {
+                turns.pending.entry(name.to_owned()).or_default().push(p.clone());
+                return true
+            }
+        }
+        let _ = self.store.discard(name, &p.id);
+        self.store.drop_empty(name);
+        false
     }
 
     /// O pendente ainda vale: mesma vida do nome e, fora o do dono, o mesmo turno.
@@ -625,7 +614,7 @@ impl Visual {
         // foi informado, exige pelo menos um terço do texto visível no `after` para evitar comparar tela pronta contra
         // tela ainda vazia/carregando.
         let min_text_len = if effective_wait.is_none() && p.before_text_len >= 200 { p.before_text_len / 3 } else { 0 };
-        // Loader já visto no `before` é permanente: não segura o `after`.
+        // Loader que já estava no `before` não segura o `after`.
         let settled = self.settle(b, name, effective_wait, min_text_len, p.before_loading).await?;
         if !settled.ready {
             return Ok(FinishOutcome::NotReady(settled, effective_wait.map(str::to_owned)));
@@ -640,7 +629,7 @@ impl Visual {
         shot?;
         let (viewport, html_error) = match &p.html_error {
             Some(error) => (Viewport::default(), Some(error.clone())),
-            None => match self.snapshot(b, name, &p.id, "after", 3_000).await {
+            None => match self.snapshot(b, name, &p.id, "after").await {
                 Ok((viewport, tree)) => {
                     let (store, at, id) = (self.store.clone(), name.to_owned(), p.id.clone());
                     match tokio::task::spawn_blocking(move || Self::html_diff(&store, &at, &id, tree)).await {
@@ -656,7 +645,7 @@ impl Visual {
         let pair = tokio::task::spawn_blocking(move || {
             // O par do dono e a repetição entram no turno em que foram fechados, não no do antes.
             let created_at = if p.owner() || p.repeat_of.is_some() { now_ms() } else { p.created_at };
-            let meta = CompleteMeta { id: &p.id, url: &p.url, source: p.source, created_at, life: p.life,
+            let meta = CompleteMeta { id: &p.id, url: &p.url, source: p.origin.as_str(), created_at, life: p.life,
                 before_masks: &p.masks, after_masks: &after_masks, vw: viewport.vw, html_error: html_error.as_deref() };
             store.complete_captured(&name, meta)
         })
@@ -773,6 +762,9 @@ mod tests {
         (dir, visual, Fake::default())
     }
 
+    /// Há antes ou repetição da tool à espera do depois.
+    fn has_pending(visual: &Visual, name: &str) -> bool { visual.turns().pending.get(name).is_some_and(|p| p.iter().any(|p| !p.owner())) }
+
     fn after_verb(b: &Fake, verb: &'static str, hook: impl Fn() + Send + Sync + 'static) { *b.hook.lock().unwrap() = Some((verb, Box::new(hook))); }
 
     #[tokio::test]
@@ -823,9 +815,9 @@ mod tests {
         let (dir, visual, mut b) = setup();
         b.change_after = true;
         assert_eq!(visual.before(&b, "s", Origin::Tool, None).await, Ok(PAGE.to_owned()));
-        assert!(visual.has_pending("s"));
+        assert!(has_pending(&visual, "s"));
         visual.rename("s", "t").unwrap();
-        assert!(!visual.has_pending("s") && visual.has_pending("t"));
+        assert!(!has_pending(&visual, "s") && has_pending(&visual, "t"));
         let pairs = visual.after(&b, "t", Origin::Tool, None).await;
         assert!(matches!(pairs.as_slice(), [Ok(_)]), "{pairs:?}");
         assert_eq!(visual.store.list("t").len(), 1);
@@ -860,7 +852,7 @@ mod tests {
         let v = visual.clone();
         after_verb(&b, "shot", move || v.reset("s"));
         assert!(visual.before(&b, "s", Origin::Tool, None).await.is_err(), "a tool diz por que não ficou");
-        assert!(!visual.has_pending("s"));
+        assert!(!has_pending(&visual, "s"));
         assert!(!dir.path().join(crate::store::folder("s")).exists(), "o print descartado não deixa a pasta");
         assert_eq!(b.calls.lock().unwrap().iter().filter(|c| *c == UNFREEZE).count(), 1);
     }
@@ -871,7 +863,7 @@ mod tests {
         let v = visual.clone();
         after_verb(&b, "shot", move || { v.rename("s", "t").unwrap(); });
         assert!(visual.before(&b, "s", Origin::Tool, None).await.is_err());
-        assert!(!visual.has_pending("s") && !visual.has_pending("t"));
+        assert!(!has_pending(&visual, "s") && !has_pending(&visual, "t"));
 
         *b.hook.lock().unwrap() = None;
         assert!(visual.before(&b, "u", Origin::Tool, None).await.is_ok());
@@ -920,14 +912,14 @@ mod tests {
         b.settle_reply = Some(r#"{"ready":false,"loading":true,"wait_matched":false,"text_len":35,"waited_ms":10000}"#.into());
         let tool_pairs = visual.after(&b, "tool-s", Origin::Tool, None).await;
         assert!(matches!(tool_pairs.as_slice(), [Err(msg)] if msg.contains("skeleton") && msg.contains("preservado")), "{tool_pairs:?}");
-        assert!(visual.has_pending("tool-s"), "o before da tool deve permanecer pendente para nova tentativa");
+        assert!(has_pending(&visual, "tool-s"), "o before da tool deve permanecer pendente para nova tentativa");
         assert!(visual.store.list("tool-s").is_empty(), "nenhum par de skeleton gravado no store");
 
         // Na tentativa seguinte, com a tela já carregada, fecha o par normalmente usando o mesmo before.
         b.settle_reply = Some(r#"{"ready":true,"loading":false,"wait_matched":true,"text_len":620,"waited_ms":720}"#.into());
         let retry_pairs = visual.after(&b, "tool-s", Origin::Tool, None).await;
         assert!(matches!(retry_pairs.as_slice(), [Ok(_)]), "{retry_pairs:?}");
-        assert!(visual.has_pending("tool-s"), "fica a repetição: o after pode ser chamado de novo contra o mesmo antes");
+        assert!(has_pending(&visual, "tool-s"), "fica a repetição: o after pode ser chamado de novo contra o mesmo antes");
         assert_eq!(visual.store.list("tool-s").len(), 1);
     }
 
@@ -956,7 +948,7 @@ mod tests {
         b.wait_idle_timeout = true;
         let pairs = visual.after(&b, "tool-net", Origin::Tool, None).await;
         assert!(matches!(pairs.as_slice(), [Err(msg)] if msg.contains("requisições de rede pendentes") && msg.contains("preservado")), "{pairs:?}");
-        assert!(visual.has_pending("tool-net"));
+        assert!(has_pending(&visual, "tool-net"));
 
         // Requisição iniciada durante o `eval` (reportada pelo `build_settle_js`) também gera `NotReady`.
         b.wait_idle_timeout = false;

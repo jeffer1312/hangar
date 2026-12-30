@@ -520,5 +520,5 @@ omp. O login do Codex é o de `/api/codex-contas/{id}/login`, pelo app-server. A
 local aberta no navegador da sessão, e o relatório voltava ao agente como bloqueio do Stop. A edição de qualquer arquivo disparava,
 e a página que muda sozinha (dado, relógio) virava par: o cartão aparecia sem ninguém ter mexido na tela. Os dois donos acharam que
 só poluía a conversa. Saíram o hook, a rota, a origem `auto`, o descarte de 0% e o interruptor da conversa, que só controlava essa
-captura. Plugin antigo numa sessão viva recebe 404 e segue sem print. A orientação de mostrar o antes e depois de uma tela por
+captura. Plugin antigo numa sessão viva recebe 404 e segue sem print; o interruptor do app antigo recebe 405 e mostra erro. A orientação de mostrar o antes e depois de uma tela por
 `html_render` ([decisão](plataforma.md#antes-e-depois-grande-na-conversa-com-qualquer-imagem-28122026)) continua.
