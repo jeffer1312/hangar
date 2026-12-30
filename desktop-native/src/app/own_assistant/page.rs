@@ -12,6 +12,8 @@ pub(super) enum Said {
     Closed,
     /// O ícone dela, em PNG.
     Icon(Vec<u8>),
+    /// A sessão que ela pede para abrir, como `nome` ou `máquina::nome`.
+    Session(String),
     /// Esc na faixa.
     Escape,
     /// Carregou sem dar sinal de pronta: pode ser a tela de login.
@@ -26,6 +28,7 @@ enum Message {
     Ready,
     Closed,
     Icon(Vec<u8>),
+    Session(String),
     /// Do script do app: um documento novo começou, e o pronto do anterior não vale para ele.
     Document,
     /// Do script do app: o servidor respondeu 5xx.
@@ -34,6 +37,7 @@ enum Message {
 
 /// O ícone é um PNG de 64 px: bem abaixo disto.
 const ICON_MAX: usize = 128 * 1024;
+const SESSION_MAX: usize = 256;
 
 fn parse(raw: &str) -> Option<Message> {
     if raw.len() > ICON_MAX { return None; }
@@ -43,6 +47,10 @@ fn parse(raw: &str) -> Option<Message> {
         "closed" => Some(Message::Closed),
         "document" => Some(Message::Document),
         "down" => Some(Message::Down),
+        "session" => {
+            let target = message["session"].as_str()?.trim();
+            (target.len() <= SESSION_MAX && !target.contains(char::is_control) && target.split("::").all(|part| !part.is_empty())).then(|| Message::Session(target.to_owned()))
+        }
         "icon" => {
             use base64::Engine as _;
             let png = message["data"].as_str()?.strip_prefix("data:image/png;base64,")?;
@@ -302,6 +310,8 @@ impl Page {
                 }
                 Some(Message::Closed) => cx.emit(Said::Closed),
                 Some(Message::Icon(png)) => cx.emit(Said::Icon(png)),
+                // Fora da tela, a página não troca a conversa em que a pessoa está.
+                Some(Message::Session(target)) => if self.shown.get() { cx.emit(Said::Session(target)); },
                 None => {}
             },
             Heard::External(url) => {
@@ -508,7 +518,7 @@ impl Render for Page {
 
 #[cfg(test)]
 mod tests {
-    use super::{ICON_MAX, Message, away, parse};
+    use super::{ICON_MAX, Message, SESSION_MAX, away, parse};
 
     #[test]
     fn a_page_stopped_on_the_sign_in_is_away_from_home() {
@@ -526,10 +536,13 @@ mod tests {
         assert_eq!(parse(r#"{"type":"icon","data":"data:image/png;base64,iVBORw=="}"#), Some(Message::Icon(vec![0x89, b'P', b'N', b'G'])));
         assert_eq!(parse(r#"{"type":"document"}"#), Some(Message::Document));
         assert_eq!(parse(r#"{"type":"down"}"#), Some(Message::Down));
-        for bad in ["", "ready", "{}", r#"{"type":"talk"}"#, r#"{"type":"icon","data":"https://x.test/a.png"}"#, r#"{"type":"icon","data":"data:image/png;base64,***"}"#] {
+        assert_eq!(parse(r#"{"type":"session","session":" vps::site "}"#), Some(Message::Session("vps::site".into())));
+        for bad in ["", "ready", "{}", r#"{"type":"talk"}"#, r#"{"type":"session"}"#, r#"{"type":"session","session":"  "}"#, r#"{"type":"session","session":"vps::"}"#, r#"{"type":"session","session":"a\nb"}"#, r#"{"type":"icon","data":"https://x.test/a.png"}"#, r#"{"type":"icon","data":"data:image/png;base64,***"}"#] {
             assert_eq!(parse(bad), None, "{bad}");
         }
         let huge = format!(r#"{{"type":"icon","data":"data:image/png;base64,{}"}}"#, "A".repeat(ICON_MAX));
         assert_eq!(parse(&huge), None);
+        let long = format!(r#"{{"type":"session","session":"{}"}}"#, "a".repeat(SESSION_MAX + 1));
+        assert_eq!(parse(&long), None);
     }
 }

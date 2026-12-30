@@ -63,7 +63,7 @@ pub(super) struct StatusFeed {
     error: Option<Failure>,
     /// O ícone da última vez que a barra foi avisada: retrato que não o muda não redesenha a barra.
     drawn: Option<pulse::Icon>,
-    /// Os retratos das outras máquinas, pedidos por este servidor; saem com ele.
+    /// Os retratos das outras máquinas próprias do app, lidos direto em cada uma.
     peers: peers::Peers,
     /// O trilho das máquinas, remontado a cada retrato; quem desenha só o lê.
     rail: Vec<pulse::RailItem>,
@@ -403,6 +403,7 @@ impl Hangar {
     pub(super) fn status_opened(&mut self, cx: &mut Context<Self>) {
         self.status_left();
         self.device.status.detail_page = None;
+        self.status_page_peer();
         self.status_ensure();
         self.status_page_sync(cx);
     }
@@ -426,7 +427,9 @@ impl Hangar {
             FeedAction::Stop => self.status_feed.stop(),
             FeedAction::Keep => {}
         }
+        self.status_rail_refresh();
         self.status_peers_ensure();
+        self.status_peers_poll();
     }
 
     /// Conexão nova (outro servidor, o mesmo religado ou nenhum): nada do anterior fica.
@@ -464,16 +467,36 @@ impl Hangar {
         }
     }
 
-    /// A outra máquina escolhida na página, enquanto ela continua na lista desta e este servidor está de pé.
+    /// A outra máquina escolhida na página, enquanto ela continua nos servidores próprios do app (mesmo se o ativo cair
+    /// ou for um convite, quando existem máquinas próprias cadastradas).
     pub(super) fn status_page_peer(&mut self) -> Option<String> {
-        let id = self.status_feed.peers.page.clone()?;
-        let keeps = pulse::page_keeps(self.status_snapshot(), &id, self.server_down());
+        let id = match self.status_feed.peers.page.clone() {
+            Some(id) => id,
+            None if self.active_invite() && !self.status_is_preview() => {
+                let first = self.status_own_servers().into_iter().next()?.id;
+                self.device.status.change_machine(&mut self.status_feed.peers.page, Some(first.clone()));
+                self.status_peer_page_sync(&first);
+                return Some(first);
+            }
+            None => return None,
+        };
+        let keeps = if self.status_is_preview() {
+            pulse::page_keeps(self.status_snapshot(), &id, self.server_down())
+        } else {
+            self.status_own_servers().iter().any(|s| !s.this && s.id == id)
+        };
         if !keeps {
-            let page = &mut self.device.status;
-            page.change_machine(&mut self.status_feed.peers.page, None);
-            if let Some(local) = self.status_feed.snapshot.as_deref() { page.show_snapshot(local); }
+            let fallback = (!self.status_is_preview() && self.active_invite())
+                .then(|| self.status_own_servers().into_iter().next().map(|s| s.id))
+                .flatten();
+            self.device.status.change_machine(&mut self.status_feed.peers.page, fallback.clone());
+            match &fallback {
+                Some(next) => self.status_peer_page_sync(next),
+                None => if let Some(local) = self.status_feed.snapshot.as_deref() { self.device.status.show_snapshot(local); }
+            }
+            return fallback;
         }
-        keeps.then_some(id)
+        Some(id)
     }
 
     /// A página com o retrato completo de outra máquina: os mesmos blocos, o carregando ou a falha com o nome dela.
@@ -481,20 +504,18 @@ impl Hangar {
         let label = self.status_peer_label(id);
         let up = self.status_peer_up(id);
         let error = self.status_feed.peers.error(id).filter(|_| up).cloned();
-        // Pelos campos, e não pelo `status_peer_reading`, para a página poder ser escrita junto.
-        let feed = &self.status_feed;
-        let reading = feed.snapshot.as_deref()
-            .map_or((pulse::Reach::Unreachable, None), |local| pulse::peer_view(local, id, feed.peers.reading(id, std::time::Instant::now(), true)));
+        let reading = if up { self.status_feed.peers.reading(id, std::time::Instant::now(), true) } else { (pulse::Reach::Unreachable, None) };
+        let snapshot = reading.1.cloned();
+        let reach = reading.0;
         let page = &mut self.device.status;
-        match reading {
+        match (reach, snapshot) {
             (_, Some(snapshot)) => {
-                page.show_snapshot(snapshot);
+                page.show_snapshot(&snapshot);
             }
             (reach @ (pulse::Reach::Failed | pulse::Reach::Unreachable), _) => {
                 let key = if reach == pulse::Reach::Failed { "status_peer_failed" } else { "status_peer_down_page" };
                 page.view.set(Err(model::fill(tr(key), &[("machine", &label)])));
-                // Fora do ar na lista desta não houve pedido: sem detalhe técnico.
-                page.detail = error.map(|e| format!("GET /api/status/peer/{id} · {} · {}",
+                page.detail = error.map(|e| format!("GET /api/status · {} · {}",
                     e.status.map_or_else(|| "—".to_owned(), |code| code.to_string()), e.detail));
             }
             _ => { page.view.reset(); page.view.loading = true; page.detail = None; }

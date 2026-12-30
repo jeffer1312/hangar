@@ -23,6 +23,8 @@ const LEAVE_WAIT: Duration = Duration::from_millis(1200);
 const WARM_UP: Duration = Duration::from_secs(5);
 /// Quanto a faixa que deu lugar à aba segura o motor: a aba já o pegou bem antes.
 const HAND_OVER: Duration = Duration::from_secs(5);
+const SESSION_WAIT: Duration = Duration::from_millis(250);
+const SESSION_TRIES: usize = 12;
 /// A faixa mostra a página ancorada na base; mais alta que isto ela só cobriria a conversa.
 const STRIP_HEIGHT: f32 = 560.;
 
@@ -40,6 +42,8 @@ struct Config {
     login: Option<(String, String)>,
     /// O Assistente do Hangar estava ligado quando este entrou no lugar dele: voltando, ele religa.
     resume: bool,
+    /// Os dois atendem: a página mostra o que o Assistente do Hangar achou.
+    together: bool,
 }
 
 impl Config {
@@ -91,10 +95,14 @@ pub(super) struct OwnAssistant {
     /// Quem tinha o teclado antes da faixa.
     back: Option<FocusHandle>,
     wait: Option<Task<()>>,
+    /// Sessão pedida pela página que ainda não chegou à lista; outro pedido toma o lugar.
+    session: Option<Task<()>>,
     warm: Option<Task<()>>,
     form: options::Form,
     /// O arquivo com o PID está no disco.
     published: bool,
+    /// A pessoa acabou de marcar que os dois ficam ligados, e o do Hangar ainda não ligou.
+    asked: bool,
     /// Troca com o Assistente do Hangar esperando a anterior terminar.
     handover: Option<Task<()>>,
     /// Conta as gravações do arquivo: a mais velha que chegar depois não vale.
@@ -215,6 +223,7 @@ impl Hangar {
             Said::Closed => if matches!(self.own_assistant.strip, Strip::Up | Strip::Leaving) { self.drop_strip(window, cx); },
             Said::Escape => self.leave_strip(window, cx),
             Said::Icon(png) => self.keep_own_icon(png.clone(), cx),
+            Said::Session(session) => self.own_page_session(strip, session, window, cx),
             Said::Waiting => self.own_sign_in(page, cx),
             Said::Failed if strip => match self.own_assistant.strip {
                 Strip::Opening | Strip::Up => self.strip_gave_up(window, cx),
@@ -224,6 +233,43 @@ impl Hangar {
             },
             Said::Failed => {}
         }
+    }
+
+    /// A página pediu uma sessão. A que ela acabou de criar ainda não está na lista: espera um pouco antes de avisar que sumiu.
+    fn own_page_session(&mut self, strip: bool, session: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let session = session.to_owned();
+        if self.show_own_session(strip, &session, window, cx) { return; }
+        let from = (self.selected_key(), self.page_open());
+        self.own_assistant.session = Some(cx.spawn_in(window, async move |this, cx| {
+            for _ in 0..SESSION_TRIES {
+                cx.background_executor().timer(SESSION_WAIT).await;
+                // A pessoa foi para outra conversa ou página no meio: a tela não troca de novo. A faixa pode ter se despedido sozinha.
+                let done = this.update_in(cx, |this, window, cx| {
+                    let left = (this.selected_key(), this.page_open()) != from || !strip && !this.own_assistant.open;
+                    left || this.show_own_session(strip, &session, window, cx)
+                });
+                if done.unwrap_or(true) { return; }
+            }
+            let _ = this.update_in(cx, |this, window, cx| this.open_pending_session(&session, window, cx));
+        }));
+    }
+
+    /// Mostra a sessão, se já está na lista ou se a lista da máquina dela ainda vem. A faixa cobriria o campo de mensagem
+    /// dela, e a página aberta por baixo, a conversa.
+    fn show_own_session(&mut self, strip: bool, session: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((server, name)) = self.assistant_session_home(session).filter(|(server, name)| {
+            self.target_session(&super::sidebar::Target::new(server, name)).is_some()
+                || !self.is_active_key(server) && self.remote.get(server).is_some_and(|list| !list.loaded && list.error.is_none())
+        }) else { return false };
+        self.own_assistant.session = None;
+        if strip {
+            if matches!(self.own_assistant.strip, Strip::Opening | Strip::Up) { self.leave_strip(window, cx); }
+            self.close_pages(window, cx);
+            self.work_review.close_full();
+            self.assistant.open = false;
+        }
+        self.open_assistant_session_on(server, name, window, cx);
+        true
     }
 
     fn keep_own_icon(&mut self, png: Vec<u8>, cx: &mut Context<Self>) {
@@ -277,6 +323,7 @@ impl Hangar {
     }
 
     fn leave_strip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.own_assistant.session = None;
         let Some((page, _)) = &self.own_assistant.strip_page else { return };
         page.update(cx, |page, _| page.stop());
         if self.own_assistant.strip != Strip::Up { return self.drop_strip(window, cx); }

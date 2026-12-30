@@ -326,16 +326,21 @@ impl Hangar {
 
     /// A sessão da pendência do Hangar, como o "Abrir sessão" do cartão.
     /// `servidor::nome` acha a máquina pelo identificador dela, como o membro do grupo; só o nome é da dona.
-    pub(super) fn open_pending_session(&mut self, session: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::app) fn open_pending_session(&mut self, session: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match self.assistant_session_home(session) {
+            Some((server, name)) => self.open_assistant_session_on(server, name, window, cx),
+            None => window.push_notification(Notification::warning(tr("search_session_gone").replace("{name}", session)), cx),
+        }
+    }
+
+    /// A máquina e o nome de uma sessão citada pelo Assistente; `None` é máquina que este app não conhece.
+    pub(in crate::app) fn assistant_session_home(&self, session: &str) -> Option<(String, String)> {
         let Some((id, name)) = session.split_once("::") else {
-            if let Some(owner) = self.assistant.owner.clone() { self.open_assistant_session_on(owner, session.to_owned(), window, cx); }
-            return;
+            return Some((self.assistant.owner.clone().unwrap_or_else(|| self.active_key()), session.to_owned()));
         };
         let ids = self.identities();
-        match self.group_machines().into_iter().find(|key| super::super::grouping::identity_of(key, &ids) == Some(id)) {
-            Some(server) => self.open_assistant_session_on(server, name.to_owned(), window, cx),
-            None => window.push_notification(Notification::warning(tr("search_session_gone").replace("{name}", name)), cx),
-        }
+        let server = self.group_machines().into_iter().find(|key| super::super::grouping::identity_of(key, &ids) == Some(id))?;
+        Some((server, name.to_owned()))
     }
 
     /// Guarda as pendências lidas, no estado que vieram.

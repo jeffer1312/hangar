@@ -324,7 +324,10 @@ fn announce_when_ready(st: &Arc<AppState>) -> tokio::task::JoinHandle<()> {
 
 fn announce_on_ready(st: &Arc<AppState>, boot: bool) -> tokio::task::JoinHandle<()> {
     let state = st.clone();
-    watch_ready(&ANNOUNCE_TURN, st.connect_supervisor.stages(), boot, move || crate::machine_peers::connect_route::announce_linked(&state))
+    watch_ready(&ANNOUNCE_TURN, st.connect_supervisor.stages(), boot, move || {
+        crate::machine_peers::connect_route::announce_linked(&state);
+        crate::machine_peers::connect_auto_link::spawn(&state, None);
+    })
 }
 
 /// A vez é tomada aqui, antes da espera: quem a tomou antes desiste no próximo passo.
@@ -505,6 +508,7 @@ async fn account_list(State(st): State<Arc<AppState>>, ConnectInfo(peer): Connec
     };
     let own_city = own.first().and_then(|m| m.city.clone());
     crate::machine_peers::connect_route::spawn(&st, Some(machines.clone()));
+    crate::machine_peers::connect_auto_link::spawn(&st, Some(machines.clone()));
     let store = match crate::machine_peers::Service::from_state(&st) {
         Ok(service) => service.store,
         Err(failure) => return error(&headers, StatusCode::SERVICE_UNAVAILABLE, failure.code, &failure.msg),
@@ -558,7 +562,7 @@ pub(crate) async fn peer_linker(st: &AppState, linked: Linked, store: crate::mac
             store.put_from(&asked, entry["connect_return_device"].as_str()).map(|_| ()).map_err(|failure| {
                 ConnectError::new(StatusCode::from_u16(failure.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE), failure.code, failure.msg)
             })
-        }) }
+        }), cancel: None, rollback: None, on_ambiguous_handover: None }
 }
 
 /// Volta na hora com 202. O aparelho do dono também liga: a credencial emitida aqui vai direto à outra
@@ -589,6 +593,9 @@ async fn link_peer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
     if auto && !known && store.kept_out(&id, expected.as_deref()) {
         return error(&headers, StatusCode::CONFLICT, "peers_removed", "essa máquina foi tirada daqui; adicione de novo para ligar");
     }
+    let Some(_manual_guard) = crate::machine_peers::connect_auto_link::acquire_manual(&store.path, &id).await else {
+        return error(&headers, StatusCode::CONFLICT, "connect_peer_linking", "esta ligação já está em curso");
+    };
     if !peer_linker(&st, linked, store, None, auto).await.start(id.clone()) {
         return error(&headers, StatusCode::CONFLICT, "connect_peer_linking", "esta ligação já está em curso");
     }

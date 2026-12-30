@@ -556,8 +556,8 @@ impl Hangar {
         if anchored { popup::anchor(wrap, HEALTH_ICON).into_any_element() } else { wrap.into_any_element() }
     }
 
-    /// O popover mais largo, com o trilho das máquinas: só com duas ou mais e o servidor de pé.
-    pub(in crate::app) fn health_wide(&self) -> bool { !self.server_down() && !self.health_rail().is_empty() }
+    /// O popover mais largo, com o trilho das máquinas: só com duas ou mais, mesmo se o servidor ativo estiver fora.
+    pub(in crate::app) fn health_wide(&self) -> bool { !self.health_rail().is_empty() }
 
     /// O popover do ícone: o resumo do servidor de pé, o painel curto do servidor fora ou a leitura que ainda não chegou.
     /// Com outras máquinas, o trilho à esquerda troca o corpo inteiro para a escolhida.
@@ -565,11 +565,13 @@ impl Hangar {
         let still = cx.reduce_motion() || !window.is_window_active();
         let wave = (!still).then(|| phase(MACHINE_PULSE));
         let down = self.server_down();
-        let rail = if down { Vec::new() } else { self.health_rail().to_vec() };
-        let pick = self.status_feed.peers.selected.clone().filter(|id| rail.iter().any(|item| !item.this && item.id == *id));
-        let (mut body, animate) = if down {
-            (self.health_down(wave, cx), wave.is_some())
-        } else if let Some(id) = pick.as_deref() {
+        let rail = self.health_rail().to_vec();
+        let pick = self.status_feed.peers.selected.clone()
+            .filter(|id| rail.iter().any(|item| !item.this && item.id == *id))
+            .or_else(|| (!self.status_is_preview() && self.active_invite())
+                .then(|| self.status_own_servers().into_iter().next().map(|s| s.id))
+                .flatten());
+        let (mut body, animate) = if let Some(id) = pick.as_deref() {
             let label = self.status_peer_label(id);
             let body = match self.status_peer_reading(id, false) {
                 (_, Some(snapshot)) => {
@@ -580,6 +582,8 @@ impl Hangar {
                 _ => vec![popup::skeleton("health", 3).into_any_element()],
             };
             (body, false)
+        } else if down {
+            (self.health_down(wave, cx), wave.is_some())
         } else if let Some(snapshot) = self.status_snapshot() {
             let (panel, (items, uptime)) = (pulse::panel(snapshot), serious(snapshot));
             // Uma máquina só, sem trilho: as pílulas de antes, com o estado e a latência de cada uma.
@@ -589,7 +593,7 @@ impl Hangar {
         } else {
             (self.health_waiting(cx), false)
         };
-        if !down && self.status_reading(pick.as_deref(), false).is_none() {
+        if (pick.is_some() || !down) && self.status_reading(pick.as_deref(), false).is_none() {
             let label = pick.as_deref().map_or_else(|| tr("status_pulse_open"),
                 |id| tr("status_pulse_open_at").replace("{machine}", &self.status_peer_label(id)));
             body.push(div().flex().justify_end().child(Button::new("health-peer-status").primary().small().label(label)
@@ -597,7 +601,7 @@ impl Hangar {
         }
         let limit = (f32::from(window.viewport_size().height) - 90.).max(120.);
         let title = div().flex().items_center().justify_between().gap(px(8.)).text_size(px(14.)).font_weight(FontWeight::SEMIBOLD)
-            .child(tr("status_title")).when(!down && self.status_reading(pick.as_deref(), false).is_some(), |el|
+            .child(tr("status_title")).when((pick.is_some() || !down) && self.status_reading(pick.as_deref(), false).is_some(), |el|
                 el.child(self.status_refresh_button(pick.as_deref(), false, cx)));
         let column = div().id("health-content").max_h(px(limit)).overflow_y_scroll()
             .child(div().p(px(16.)).flex().flex_col().gap(px(10.)).child(title).children(body))
@@ -725,9 +729,11 @@ impl Hangar {
         let line = if wave.is_some() { phase(FLATLINE) } else { 1. };
         let mut out = vec![head(score(1., theme::danger(), bang), tr("status_pulse_down_title"), silent), flatline(line),
             alert(tr("status_pulse_down_note"), None)];
-        // As outras máquinas do último retrato, só para ver: o trilho precisa deste servidor de pé.
-        let machines = self.status_snapshot().map(pulse::pills).unwrap_or_default();
-        out.extend(pills(&machines, true, wave));
+        // Sem trilho (uma máquina só no app), mantém as pílulas do último retrato.
+        if self.health_rail().is_empty() {
+            let machines = self.status_snapshot().map(pulse::pills).unwrap_or_default();
+            out.extend(pills(&machines, true, wave));
+        }
         let buttons = if local {
             let choices = self.agent_choices();
             let fix = choices.get(self.device.status.agent_pick).or(choices.first()).cloned().map(|choice| {

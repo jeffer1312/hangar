@@ -287,9 +287,14 @@ export const MachinesCard = memo(function MachinesCard({ machines, selectable, o
   const c = useSettingsColors();
   const { theme } = useUnistyles();
   return <Block title={m.status_machines_title()} hint={m.status_machines_hint()}>
-    <View style={{ gap: SPACE[2] }}>{machines.map((mc) => selectable?.some((item) => item.id === mc.id)
-      ? <Pressable key={mc.id} accessibilityRole="button" onPress={() => { haptic.selection(); onSelect(mc.id); }}><MachineCard mc={mc} /></Pressable>
-      : <MachineCard key={mc.id} mc={mc} />)}</View>
+    <View style={{ gap: SPACE[2] }}>{machines.map((mc) => {
+      // Associa apenas pela identidade estável da máquina, nunca pelo rótulo editável/duplicável.
+      const target = selectable?.find((item) => item.id === mc.id)
+        ?? selectable?.find((item) => item.snap?.machines?.find((entry) => entry.this_machine)?.id === mc.id);
+      return target
+        ? <Pressable key={mc.id} accessibilityRole="button" onPress={() => { haptic.selection(); onSelect(target.id); }}><MachineCard mc={mc} /></Pressable>
+        : <MachineCard key={mc.id} mc={mc} />;
+    })}</View>
     {machines.every((mc) => mc.this_machine) ? <Text style={{ color: c.faint, fontSize: theme.base.text.xxs }}>{m.status_machines_only_this()}</Text> : null}
   </Block>;
 });
