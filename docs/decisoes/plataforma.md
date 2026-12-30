@@ -9176,6 +9176,39 @@ As mensagens corrigidas levam acentos, mantendo os códigos usados pelos cliente
 ela não comprova aceleração da inferência de fala ou do modelo externo. Não atribuir ao Rust
 ganho de ponta a ponta que não tenha sido medido.
 
+## Comando do agente recebe valor provisório, e o proxy põe a senha (30/12/2026)
+
+**Regra.** No Linux, `vault_exec` de entrada com site `https` entrega ao comando um valor sorteado, e um proxy só dele
+(`crates/hangar-vault-proxy`, em 127.0.0.1, morre com o comando) põe a senha real. Ela só entra em **cabeçalho** de
+pedido HTTPS ao host da entrada ou a um subdomínio, na porta dela, com o certificado do site conferido e o `Host` igual
+ao da conexão. Os outros sites passam por túnel cego. Proxy que não abre é erro: o comando não roda com a senha real no
+lugar. A opção **Entregar a senha real aos comandos** (`raw_env`) desliga por entrada; sem site, com `http://` ou com
+dona de versão anterior (`raw_env` ausente na lista) o comando recebe a real, como antes.
+
+**Por quê.** O pedido do dono é o agente não ler a senha. A saída mascarada não impede: o comando grava ou envia o
+valor. A ideia e parte das regras vêm do Varlock (MIT, `crates/hangar-vault-proxy/LICENSE-varlock`).
+
+**Escolhas.** Endereço e corpo ficam de fora porque o agente escolhe o conteúdo deles: uma senha posta no texto de um
+comentário volta na leitura seguinte. `Cookie`, `User-Agent`, `Referer`, `Content-*`, metadados e parecidos nunca a recebem. Nome de host que vem
+do comando só vale com letras, números, ponto, hífen e sublinhado, e o destino é conferido na URL já montada: `CONNECT
+outro.com/.site.com` termina como o site e levaria a senha a `outro.com`. O proxy pede
+resposta sem compressão e troca a senha de volta se o site a devolver. A autoridade que assina o certificado vive na
+memória; só a parte pública vai a um arquivo 0600, junto com as raízes do sistema e as do ambiente da sessão, porque
+`SSL_CERT_FILE`, `CURL_CA_BUNDLE` e afins trocam a lista inteira. `HTTP_PROXY` não é mexido.
+
+**Medição.** Em `httpbin.org/basic-auth`, que só responde 200 à senha certa, com senha inventada: `curl`, `urllib` do
+Python e `fetch` do Node 22 deram 200 sem receber a senha; `git ls-remote` e `gh api` a outros sites funcionaram pelo
+túnel. O `wget` recusou o certificado.
+
+**Limite.** O agente roda com o mesmo usuário: o chaveiro e o `vault_file` continuam alcançáveis, como na entrada do
+cofre. O site que devolve a senha comprimida ou transformada a revela. Programa que ignora `HTTPS_PROXY` ou não aceita o
+certificado (`wget`, Java, Rust com raízes próprias), WebSocket e gRPC não funcionam: o campo `note` da resposta diz a causa e a
+opção que resolve. Senha com menos de 8 caracteres funciona, mas
+não sai da resposta: ela aparece em texto comum, e a troca estragaria os dados. Senha de várias linhas e sessão que já usa outro proxy, são recusadas com o motivo. Site em `localhost` recebe a senha real, porque
+os programas o procuram sem proxy. Dona que volta a uma versão anterior perde a opção na gravação seguinte. Fora do Linux nada
+muda: o PowerShell e o curl do Windows não leem essas variáveis, e o macOS não foi
+testado.
+
 ## Aprovação do cofre vale até o fim do turno (30/12/2026)
 
 **Regra.** Permitir numa senha "pedir sempre" libera aquela senha, para aquela sessão, até o turno do agente acabar;

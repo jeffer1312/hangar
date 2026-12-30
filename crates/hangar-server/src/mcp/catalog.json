@@ -1200,7 +1200,7 @@
  },
  {
   "name": "vault_exec",
-  "description": "Executa `command` no shell da sessão com a entrada `entry` do cofre na variável de ambiente `env`, mascarando o valor por `••••` na saída (últimos 8 KB; aguarda aprovação até 10 min quando `policy: ask`).",
+  "description": "Executa `command` no shell da sessão com a entrada `entry` do cofre na variável de ambiente `env`, mascarando o valor por `••••` na saída (últimos 8 KB; aguarda aprovação até 10 min quando `policy: ask`). Entrada com site HTTPS entrega um valor provisório, que só vale durante o comando (não grave em login), e a senha real só entra em cabeçalho de pedido a esse site; `note` diz por que não entrou.",
   "inputSchema": {
    "properties": {
     "entry": {

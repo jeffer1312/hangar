@@ -3032,12 +3032,18 @@ impl Tools {
         let turn = crate::vault_host::turn(&self.st, &name).await;
         let req = UseReq { origin_server: self.vault_origin(), session_key: key, session: name, entry: a.entry, kind: UseKind::Exec,
             reason: a.reason, target: a.command.clone(), turn };
+        let entry = req.entry.clone();
         let value = exec::secret(&owner, req, deadline).await?;
+        // Depois da aprovação: o dono pode ter acertado o site ou a opção com o cartão aberto.
+        let site = exec::proxied(&owner.entries().await?, &entry);
+        let given = exec::Given::new(site, &value, &env).await?;
         let asked = a.timeout_s.map_or(exec::DEFAULT_TIMEOUT, |s| Duration::from_secs(s.max(1)));
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
         if left.is_zero() { return Err(exec::NO_ANSWER.into()); }
-        let (exit, output) = exec::run(&a.command, &cwd, env, &a.env, &value, asked.min(left)).await;
-        Ok(dict(json!({"exit": exit, "output": output})))
+        let (exit, output) = exec::run(&a.command, &cwd, env, &a.env, &value, &given, asked.min(left)).await;
+        let mut reply = json!({"exit": exit, "output": output});
+        if let Some(note) = given.note() { reply["note"] = json!(note); }
+        Ok(dict(reply))
     }
 
     async fn vault_file(&self, headers: &HeaderMap, a: VaultFile) -> Outcome {

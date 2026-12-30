@@ -11,6 +11,7 @@ use zeroize::Zeroizing;
 use super::{Env, Host, Service, Summary, VaultError, config::{self, Placement},
     remote::{Remote, RemoteError, UseStart, WaitStatus}, requests::{self, RequestError}, wire::{AskReq, UseReq, WAIT_HOLD}};
 use hangar_core::terminal_process;
+use hangar_vault_proxy::{CommandProxy, Site};
 use hangar_peer_store::client::PeerClient;
 
 /// Claude e Codex cortam a tool em 60 s e o `agy` em 180 s sem o prazo do servidor `hangar`, que o
@@ -446,15 +447,43 @@ async fn read_tail(mut pipe: impl tokio::io::AsyncRead + Unpin) -> std::io::Resu
     }
 }
 
+/// O site que recebe a senha de `entry` pelo proxy; `None` quando o comando recebe a senha real: entrada sem site HTTPS,
+/// com essa opção ligada, ou numa dona de versão anterior.
+// shortcut: só no Linux. No Windows o PowerShell e o curl do sistema não leem as variáveis do proxy nem do certificado.
+pub fn proxied(entries: &[Summary], entry: &str) -> Option<Site> {
+    if !cfg!(target_os = "linux") { return None; }
+    let found = entries.iter().find(|e| super::same_name(&e.name, entry)).filter(|e| e.raw_env == Some(false))?;
+    Site::parse(found.url.as_deref()?)
+}
+
+/// A senha como o comando a recebe: a real, ou o valor provisório de um proxy que vive com ele.
+pub struct Given { proxy: Option<CommandProxy> }
+
+impl Given {
+    pub async fn new(site: Option<Site>, value: &Zeroizing<String>, env: &Env) -> Result<Self, String> {
+        let Some(site) = site else { return Ok(Self { proxy: None }) };
+        if let Some(why) = hangar_vault_proxy::unfit(value, env) {
+            return Err(format!("erro_cofre_proxy: o comando não rodou, porque {why}. {}", hangar_vault_proxy::RAW_HINT));
+        }
+        let proxy = CommandProxy::start(site, value, hangar_vault_proxy::roots_in(env)).await
+            .map_err(|e| format!("erro_cofre_proxy: o proxy do comando não abriu, e a senha não foi entregue: {e}"))?;
+        Ok(Self { proxy: Some(proxy) })
+    }
+
+    /// Por que a senha não chegou ao site, para o agente não insistir no mesmo comando.
+    pub fn note(&self) -> Option<String> { self.proxy.as_ref().and_then(CommandProxy::note) }
+}
+
 /// `(código, cauda mascarada)`. O ambiente é o da sessão sem o que ela nunca passa adiante, mais
 /// `name=valor`. No prazo o grupo inteiro morre e volta `(124, "timeout Ns")`.
-pub async fn run(command: &str, cwd: &Path, base_env: Env, name: &str, value: &Zeroizing<String>, timeout: Duration)
+pub async fn run(command: &str, cwd: &Path, base_env: Env, name: &str, value: &Zeroizing<String>, given: &Given, timeout: Duration)
     -> (i64, String) {
     if !cwd.is_dir() { return (-1, format!("a pasta da sessão não existe: {}", cwd.display())); }
     let mut child_cmd = shell(command);
     child_cmd.current_dir(cwd).env_clear()
         .envs(base_env.into_iter().filter(|(k, _)| !stripped(k)))
-        .env(name, value.as_str())
+        .envs(given.proxy.iter().flat_map(CommandProxy::env))
+        .env(name, given.proxy.as_ref().map_or(value.as_str(), CommandProxy::placeholder))
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
     let tree = match terminal_process::CommandTree::configure(&mut child_cmd) {
         Ok(tree) => tree,

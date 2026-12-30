@@ -27,7 +27,7 @@ impl KeyStore for FakeKeys {
 
 fn entry(name: &str) -> Entry {
     Entry { id: "e1".into(), name: name.into(), username: Some("ana".into()), password: Zeroizing::new(PASSWORD.into()),
-        url: None, notes: None, policy: Policy::Ask, created_at: 1.0, updated_at: 1.0 }
+        url: None, notes: None, policy: Policy::Ask, raw_env: false, created_at: 1.0, updated_at: 1.0 }
 }
 
 fn contains(haystack: &[u8], needle: &str) -> bool { haystack.windows(needle.len()).any(|w| w == needle.as_bytes()) }
@@ -68,7 +68,7 @@ async fn a_tampered_vault_refuses_reads_and_writes_and_stays_as_it_was() {
     *bytes.last_mut().unwrap() ^= 1;
     std::fs::write(&path, &bytes).unwrap();
     assert_eq!(vault.list(dir.path()).await.err(), Some(VaultError::Unreadable));
-    let new = NewEntry { name: "x".into(), username: None, password: Zeroizing::new(PASSWORD.into()), url: None, notes: None, policy: Policy::Ask };
+    let new = NewEntry { name: "x".into(), username: None, password: Zeroizing::new(PASSWORD.into()), url: None, notes: None, policy: Policy::Ask, raw_env: false };
     assert_eq!(vault.add(dir.path(), new).await.err(), Some(VaultError::Unreadable));
     assert_eq!(std::fs::read(&path).unwrap(), bytes, "a gravação recusada não tocou no arquivo");
 }

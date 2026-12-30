@@ -79,6 +79,47 @@ fn base64_of_the_value_inside_other_content_is_masked() {
     }
 }
 
+/// O comando recebe a senha real.
+#[cfg(unix)]
+async fn direct() -> exec::Given { exec::Given::new(None, &Zeroizing::new(VALUE.to_owned()), &Vec::new()).await.unwrap() }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_entry_with_a_site_never_hands_the_real_value_to_the_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let value = Zeroizing::new(VALUE.to_owned());
+    let env: crate::Env = vec![("PATH".into(), std::env::var_os("PATH").unwrap_or_default()), ("NO_PROXY".into(), "github.com".into())];
+    let given = exec::Given::new(hangar_vault_proxy::Site::parse("https://github.com"), &value, &env).await.unwrap();
+    let kept = dir.path().join("valor");
+    let command = format!("printf %s \"$TOKEN\" > {}; test -r \"$SSL_CERT_FILE\" && printf '%s|%s' \"$HTTPS_PROXY\" \"$NO_PROXY\"", kept.display());
+    let (exit, out) = exec::run(&command, dir.path(), env, "TOKEN", &value, &given, Duration::from_secs(20)).await;
+    assert_eq!(exit, 0, "{out}");
+    assert!(out.starts_with("http://127.0.0.1:") && !out.contains("github.com"), "o ambiente da sessão não desvia do proxy: {out}");
+    let got = std::fs::read_to_string(kept).unwrap();
+    assert!(!got.is_empty() && got != VALUE);
+    assert!(given.note().is_some(), "o agente fica sabendo que a senha não foi usada");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_proxy_follows_the_site_the_switch_and_the_owner_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Vault::new(Arc::new(Keys::default()));
+    vault.create(dir.path()).await.unwrap();
+    let new = |name: &str, url: Option<&str>| NewEntry { name: name.into(), username: None, password: Zeroizing::new(VALUE.into()), url: url.map(Into::into),
+        notes: None, policy: Policy::Ask, raw_env: false };
+    let id = vault.add(dir.path(), new("api", Some("https://api.exemplo.com"))).await.unwrap();
+    vault.add(dir.path(), new("banco", None)).await.unwrap();
+    vault.add(dir.path(), new("casa", Some("http://192.168.1.10"))).await.unwrap();
+    let mut entries = vault.list(dir.path()).await.unwrap();
+    assert!(exec::proxied(&entries, "API").is_some());
+    for real in ["banco", "casa", "nenhuma"] { assert!(exec::proxied(&entries, real).is_none(), "{real}"); }
+    entries.iter_mut().for_each(|e| e.raw_env = None);
+    assert!(exec::proxied(&entries, "api").is_none(), "dona de versão anterior não oferece a opção");
+    vault.update(dir.path(), &id, crate::EntryChange { raw_env: Some(true), ..Default::default() }).await.unwrap();
+    assert!(exec::proxied(&vault.list(dir.path()).await.unwrap(), "api").is_none());
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn the_command_never_inherits_session_or_server_secrets() {
@@ -87,7 +128,7 @@ async fn the_command_never_inherits_session_or_server_secrets() {
     let env = vec![("PATH".into(), std::env::var_os("PATH").unwrap_or_default()), ("TYPESAFE_API_KEY".into(), "jev".into()),
         ("HANGAR_CANO_KEY".into(), "cano".into()), ("HANGAR_INTERNAL_SECRET".into(), "srv".into()), ("FICA".into(), "sim".into())];
     let (_, out) = exec::run("printf '%s|%s|%s|%s' \"${TYPESAFE_API_KEY:-x}\" \"${HANGAR_CANO_KEY:-x}\" \"${HANGAR_INTERNAL_SECRET:-x}\" \"$FICA\"",
-        dir.path(), env, "TOKEN", &value, Duration::from_secs(20)).await;
+        dir.path(), env, "TOKEN", &value, &direct().await, Duration::from_secs(20)).await;
     assert_eq!(out, "x|x|x|sim");
 }
 
@@ -100,7 +141,8 @@ async fn a_dropped_exec_kills_the_whole_process_group() {
     let value = Zeroizing::new(VALUE.to_owned());
     let env = vec![("PATH".into(), std::env::var_os("PATH").unwrap_or_default())];
     let command = format!("sleep 300 & echo $! > {}; wait", pidfile.display());
-    let run = exec::run(&command, dir.path(), env, "TOKEN", &value, Duration::from_secs(300));
+    let given = direct().await;
+    let run = exec::run(&command, dir.path(), env, "TOKEN", &value, &given, Duration::from_secs(300));
     assert!(tokio::time::timeout(Duration::from_millis(500), run).await.is_err());
     let pid = std::fs::read_to_string(&pidfile).unwrap().trim().to_owned();
     for _ in 0..50 {
@@ -118,11 +160,11 @@ async fn exec_runs_with_the_value_in_the_env_and_masks_the_output() {
     let value = Zeroizing::new(VALUE.to_owned());
     let env = vec![("PATH".into(), std::env::var_os("PATH").unwrap_or_default()), ("CP_AUTH_TOKEN".into(), "dono".into())];
     let (exit, out) = exec::run("printf '%s|%s' \"$TOKEN\" \"${CP_AUTH_TOKEN:-sem}\"; printf '%s' \"$TOKEN\" | base64 >&2; exit 3",
-        dir.path(), env, "TOKEN", &value, Duration::from_secs(20)).await;
+        dir.path(), env, "TOKEN", &value, &direct().await, Duration::from_secs(20)).await;
     assert_eq!(exit, 3);
     assert!(!out.contains(VALUE) && !out.contains(&base64::engine::general_purpose::STANDARD.encode(VALUE)), "{out}");
     assert!(out.starts_with(&format!("{MASK}|sem")), "segredo do servidor não chega ao comando: {out}");
-    let (code, out) = exec::run("sleep 30", dir.path(), Vec::new(), "TOKEN", &value, Duration::from_millis(200)).await;
+    let (code, out) = exec::run("sleep 30", dir.path(), Vec::new(), "TOKEN", &value, &direct().await, Duration::from_millis(200)).await;
     assert_eq!((code, out.as_str()), (124, "timeout 0s"));
 }
 
@@ -227,7 +269,7 @@ fn a_reused_name_does_not_hold_the_file_of_the_session_that_left() {
 async fn a_denied_use_is_erro_cofre_negado() {
     let (st, _dir) = owner_state().await;
     st.vault.add(&st.hangar_dir, NewEntry { name: "cf".into(), username: None, password: Zeroizing::new(VALUE.into()), url: None,
-        notes: None, policy: Policy::Ask }).await.unwrap();
+        notes: None, policy: Policy::Ask, raw_env: false }).await.unwrap();
     let mut feed = st.vault_requests.feed();
     let owner = Owner::Local(st.clone());
     let asked = tokio::spawn(async move { exec::secret(&owner, use_req("cf"), Instant::now() + exec::BUDGET).await });

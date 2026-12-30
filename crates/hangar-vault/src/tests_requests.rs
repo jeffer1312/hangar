@@ -33,7 +33,7 @@ async fn vault_in(dir: &std::path::Path) -> (Arc<Keys>, Vault) {
 }
 
 fn entry(name: &str, policy: Policy) -> NewEntry {
-    NewEntry { name: name.into(), username: None, password: Zeroizing::new(VALUE.into()), url: None, notes: None, policy }
+    NewEntry { name: name.into(), username: None, password: Zeroizing::new(VALUE.into()), url: None, notes: None, policy, raw_env: false }
 }
 
 fn ask(key: &str, label: &str) -> AskReq {

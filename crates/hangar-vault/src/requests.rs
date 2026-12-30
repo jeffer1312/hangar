@@ -358,7 +358,7 @@ impl Requests {
             Decision::Save if answer.keep == Some(true) => {
                 let Some(secret) = password.take() else { return Err(VaultError::Invalid.into()) };
                 let new = NewEntry { name: name.clone(), username: None, password: secret, url: None, notes: None,
-                    policy: answer.policy.unwrap_or_default() };
+                    policy: answer.policy.unwrap_or_default(), raw_env: false };
                 (vault.add(hangar_dir, new).await.map(|id| {
                     entry_id = Some(id);
                     WaitStatus::Saved { entry: name.clone(), temporary: false }
