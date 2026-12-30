@@ -236,12 +236,11 @@ pub async fn reach(s: &Service) -> Value {
     ));
     let name = dns(&tailscale().await);
     if !name.is_empty() {
-        rows.push(("tailscale", vec![format!("https://{name}")]))
+        rows.push(("tailscale", vec![format!("https://{name}")]));
     }
-    rows.push((
-        "publico",
-        vec![s.value("CP_PUBLIC_URL").trim_end_matches('/').into()],
-    ));
+    let mut public = s.value("CP_PUBLIC_URL");
+    if name.is_empty() { public = super::pairing::live_public_url(&crate::share::tunnel::Real, public).await; }
+    rows.push(("publico", vec![public.trim_end_matches('/').into()]));
     let output = futures_util::future::join_all(rows.into_iter().map(|(kind, urls)| async move {
         let results = futures_util::future::join_all(urls.iter().map(|u| probe(u))).await;
         let index = results
@@ -416,7 +415,10 @@ pub async fn pairing(s: &Service, kind: &str) -> Result<Value, Error> {
     }
     let url = match row["url"].as_str().filter(|value|!value.is_empty()) {
         Some(base)=>format!("{}/?token={}",base.trim_end_matches('/'),super::pairing::token_query(&s.token)),
-        None=>super::doctor::pairing_url(s),
+        None=>{
+            let public = states["enderecos"].as_array().into_iter().flatten().find(|v| v["tipo"] == "publico").and_then(|v| v["url"].as_str());
+            super::doctor::pairing_url(s, public.unwrap_or_default())
+        }
     };
     Ok(json!({"url":url,"qr_svg":qr_svg(&url)?}))
 }

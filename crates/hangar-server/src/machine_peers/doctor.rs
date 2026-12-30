@@ -349,8 +349,8 @@ pub fn ascii(text: &str) -> String {
         .filter(char::is_ascii)
         .collect()
 }
-pub fn pairing_url(service: &Service) -> String {
-    let public = service.value("CP_PUBLIC_URL");
+/// `public` é o endereço público que vale agora (`pairing::live_public_url`).
+pub fn pairing_url(service: &Service, public: &str) -> String {
     let base = if public.is_empty() {
         let port = super::pairing::proxy_port(&service.value("CP_FRONT_PORT")).unwrap_or(service.port);
         let bind = service.value("CP_LAN_BIND_IP");
@@ -386,10 +386,11 @@ pub fn cli(args: &[String]) -> std::process::ExitCode {
     let snapshot=match super::dotenv::SettingsSnapshot::capture(&home,backend.as_deref(),super::dotenv::SettingsEnvironment::capture()) {
         Ok(snapshot)=>snapshot,Err(error)=>{eprintln!("pairing_config_unavailable: {error}");return 1.into();}
     };
-    let settings=match super::pairing::Settings::from_snapshot(&snapshot) {
+    let mut settings=match super::pairing::Settings::from_snapshot(&snapshot) {
         Ok(settings)=>settings,Err(error)=>{eprintln!("{error}");return 1.into();}
     };
     if args.iter().any(|argument|argument=="--qr") {
+        if let Err(error)=super::pairing::drop_dead_public_url(&mut settings) {eprintln!("{error}");return 1.into();}
         return print_url_qr(&settings.urls(&super::network::lan_ip()).0,std::io::stdout().is_terminal()).into();
     }
     let port=match settings.port.parse::<u16>() {
