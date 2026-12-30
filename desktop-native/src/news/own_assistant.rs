@@ -29,7 +29,7 @@ pub(super) fn render(started: Instant, _: Pixels, window: &mut Window, cx: &mut 
     let own = step >= Step::Chosen;
     let choice = settings_seg([false, true].into_iter().map(|value| mode_option(value, own == value, window, cx).tab_stop(false).into_any_element()).collect());
     let bar = div().h(px(34.)).w_full().flex().items_center().px(px(8.)).rounded(px(8.)).bg(theme::chrome()).border_1().border_color(theme::border())
-        .when(own, |el| el.child(own_topbar_button(step == Step::Opened, tr("news_own_assistant_name"), None, cx).tab_stop(false)));
+        .when(own, |el| el.child(own_topbar_button(step == Step::Opened, tr("news_own_assistant_name"), None, 0, None, cx).tab_stop(false)));
     div().w_full().h(px(150.)).flex().flex_col().items_center().justify_between().overflow_hidden().child(bar).child(choice)
         .child(div().h(px(40.)).flex().items_center().when(step == Step::Called, |el| el.child(opening_pill(&tr("news_own_assistant_name")))))
         .into_any_element()

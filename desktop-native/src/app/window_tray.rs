@@ -186,6 +186,7 @@ impl Hangar {
             self.sync_browser(window, cx);
             self.redraw(panes::Area::Conversation, cx);
             self.redraw(panes::Area::Side, cx);
+            self.assistant_back_in_sight(cx);
         }
         self.notify_all(cx);
     }
