@@ -7,7 +7,6 @@ import * as m from '@hangar/core/src/paraglide/messages';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const picked = vi.hoisted(() => vi.fn());
 const native = vi.hoisted(() => ({ palette: 'classic', texts: [] as EnrichedMarkdownTextProps[], push: vi.fn() }));
 vi.mock('react-native-unistyles', async (original) => {
   const actual = await original<typeof import('react-native-unistyles')>();
@@ -16,7 +15,6 @@ vi.mock('react-native-unistyles', async (original) => {
     return { ...context, theme: { ...context.theme, palette: native.palette } };
   } };
 });
-vi.mock('./pickLetter', () => ({ pickLetter: picked }));
 vi.mock('react-native-enriched-markdown', () => ({
   EnrichedMarkdownText: (props: EnrichedMarkdownTextProps) => {
     native.texts.push(props);
@@ -25,7 +23,7 @@ vi.mock('react-native-enriched-markdown', () => ({
   },
 }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: native.push }) }));
-vi.mock('../stores/servers', () => ({ useServers: () => null }));
+vi.mock('../stores/servers', () => ({ useServers: Object.assign(() => null, { getState: () => ({ servers: [] }) }) }));
 vi.mock('../stores/aparencia', () => ({ useAparencia: () => false }));
 vi.mock('../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('./BubbleActions', () => ({ BubbleActions: () => null }));
@@ -53,6 +51,8 @@ vi.mock('react-native', async (original) => {
 const { AssistantBubble } = await import('./AssistantBubble');
 const { PreviewBubble } = await import('./PreviewBubble');
 const { useLetteredPicks } = await import('../stores/letteredPicks');
+const { clearDraft, readDraft, writeDraft } = await import('../stores/drafts');
+const { _resetChatsForTests } = await import('../stores/chat');
 const { useComposerSend } = await import('./composerSend');
 const { useCiteDialog, closeCiteDialog } = await import('../stores/citeDialog');
 
@@ -63,7 +63,8 @@ afterEach(() => {
   useLetteredPicks.setState({}, true);
   useComposerSend.setState({}, true);
   closeCiteDialog(false);
-  picked.mockClear();
+  _resetChatsForTests();
+  clearDraft('s', 'n');
   native.palette = 'classic';
   native.texts = [];
   native.push.mockClear();
@@ -141,9 +142,11 @@ it('mantém links, seleção e citação na alternativa certa sem escolher a rec
   expect(native.push).toHaveBeenCalledWith('/s/s/n/files?path=src%2Fapp.ts');
   const buttons = [...container.querySelectorAll('button')];
   expect(buttons.map(b => b.getAttribute('aria-selected'))).toEqual(['false', 'false', 'false']);
-  expect(picked).not.toHaveBeenCalled();
+  expect(readDraft('s', 'n')).toBeNull();
   act(() => buttons[2].click());
-  expect(picked).toHaveBeenCalledWith('s', 'n', 'm1', null, 'C');
+  expect(readDraft('s', 'n')?.text).toBe('C');
+  expect(useLetteredPicks.getState()['s::n']?.message).toBe('m1');
+  expect(buttons[2].getAttribute('aria-selected')).toBe('true');
 });
 
 it.each([
@@ -155,8 +158,13 @@ it.each([
   expect(native.texts.map(t => t.markdown)).toEqual([text]);
   const buttons = [...container.querySelectorAll('button')];
   expect(buttons.map(b => b.textContent)).toEqual(['A', 'B', 'C']);
+  writeDraft('s', 'n', { version: 1, text: 'obs', revision: 1, transcript: null, attachments: [], submission: null });
+  act(() => buttons[0].click());
   act(() => buttons[2].click());
-  expect(picked).toHaveBeenCalledWith('s', 'n', 'm1', null, 'C');
+  expect(readDraft('s', 'n')?.text).toBe('obs AC');
+  expect(buttons.map(b => b.getAttribute('aria-selected'))).toEqual(['true', 'false', 'true']);
+  act(() => buttons[0].click());
+  expect(readDraft('s', 'n')?.text).toBe('obs C');
 });
 
 it('no histórico, não separa um link por referência da definição após outra pergunta', () => {
@@ -170,21 +178,26 @@ it('o toque escolhe a letra da pergunta certa, e as marcadas aparecem selecionad
   const container = render(true);
   const buttons = [...container.querySelectorAll('button')];
   act(() => buttons[3].click());
-  expect(picked).toHaveBeenCalledWith('s', 'n', 'm1', 2, 'B');
-  act(() => useLetteredPicks.setState({ 's::n': { message: 'm1', picks: new Map([[2, 'AB']]) } }));
+  expect(readDraft('s', 'n')?.text).toBe('2B');
+  act(() => buttons[2].click());
+  expect(readDraft('s', 'n')?.text).toBe('2AB');
   expect([...container.querySelectorAll('button')].map((b) => b.getAttribute('aria-selected'))).toEqual(['false', 'false', 'true', 'true']);
 });
 
 it('o Enviar respostas só aparece com letra em todas as perguntas e manda o campo pelo Enviar dele', async () => {
   const send = vi.fn(async () => true);
-  useComposerSend.setState({ 's::n': { text: '1AB 2B', send } });
+  useComposerSend.setState({ 's::n': { text: '', send } });
   const container = render(true);
+  const buttons = [...container.querySelectorAll('button')];
   const sendButton = () => [...container.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === m.mobile_lettered_send());
-  act(() => useLetteredPicks.setState({ 's::n': { message: 'm1', picks: new Map([[1, 'A']]) } }));
+  act(() => buttons[0].click());
+  act(() => buttons[1].click());
   expect(sendButton()).toBeUndefined();
-  act(() => useLetteredPicks.setState({ 's::n': { message: 'm1', picks: new Map([[1, 'AB'], [2, 'B']]) } }));
+  act(() => buttons[3].click());
+  const text = readDraft('s', 'n')!.text;
+  act(() => useComposerSend.setState({ 's::n': { text, send } }));
   expect(container.textContent).toContain('1AB 2B');
-  act(() => useComposerSend.setState({ 's::n': { text: '1AB 2B e mais isto', send } }));
+  act(() => useComposerSend.setState({ 's::n': { text: `${text} e mais isto`, send } }));
   expect(container.textContent).toContain('1AB 2B e mais isto');
   expect(send).not.toHaveBeenCalled();
   await act(async () => { sendButton()!.click(); });

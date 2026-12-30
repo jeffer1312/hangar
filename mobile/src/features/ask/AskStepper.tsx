@@ -247,8 +247,8 @@ function AskStepperContent({ scope, payload, onSubmit, onClose, sessionName, ser
                 { borderColor: theme.tokens.border.strong },
                 q.multiSelect && styles.checkBox,
                 classic && styles.classicMark,
-                classic && sel && { borderColor: accentText },
                 q.multiSelect && sel && { backgroundColor: theme.tokens.accent.base, borderColor: theme.tokens.accent.base },
+                classic && sel && { borderColor: accentText },
               ]}>
                 {q.multiSelect ? (
                   <Text style={[styles.checkMark, { color: classic ? theme.ink.onAction : theme.tokens.text.inverse }]}>{sel ? '✓' : ''}</Text>
