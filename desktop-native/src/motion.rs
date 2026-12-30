@@ -427,17 +427,22 @@ pub struct Flip {
     mask: std::rc::Rc<std::cell::Cell<Option<ContentMask<Pixels>>>>,
     book: std::rc::Rc<std::cell::RefCell<FlipBook>>,
     /// Lista em fileira: a troca de lugar desliza no eixo x.
-    horizontal: bool,
+    horizontal: Option<Pixels>,
     hidden: bool,
 }
 
 impl Flip {
     pub fn new(key: String, child: AnyElement, book: std::rc::Rc<std::cell::RefCell<FlipBook>>) -> Self {
         let mask = std::rc::Rc::new(std::cell::Cell::new(None));
-        Self { key, child: Some(Masked { child, mask: mask.clone() }.into_any_element()), mask, book, horizontal: false, hidden: false }
+        Self { key, child: Some(Masked { child, mask: mask.clone() }.into_any_element()), mask, book, horizontal: None, hidden: false }
     }
 
-    pub fn horizontal(mut self, visible: bool) -> Self { self.horizontal = true; self.hidden = !visible; self }
+    /// A aba guarda a posição original para a rolagem. O encaixe vale para a pintura e a área clicável.
+    pub fn horizontal(mut self, visible: bool, shift: Pixels) -> Self {
+        self.horizontal = Some(shift);
+        self.hidden = !visible;
+        self
+    }
 }
 
 impl Element for Flip {
@@ -455,12 +460,12 @@ impl Element for Flip {
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (),
         window: &mut Window, cx: &mut App) {
         let still = cx.reduce_motion() || !window.is_window_active();
-        let at = if self.horizontal { bounds.origin.x } else { bounds.origin.y };
+        let at = self.horizontal.map_or(bounds.origin.y, |shift| bounds.origin.x + shift);
         let place = self.book.borrow_mut().place(&self.key, f32::from(at), Instant::now(), still);
         // Uma aba fora da página mantém a medida e a posição, sem registrar avatares, cliques ou âncoras.
         if self.hidden { self.child = None; return; }
         if place.moving { request_frame(window, cx); }
-        let offset = if self.horizontal { point(px(place.dy), px(0.)) } else { point(px(0.), px(place.dy)) };
+        let offset = if let Some(shift) = self.horizontal { point(shift + px(place.dy), px(0.)) } else { point(px(0.), px(place.dy)) };
         if place.lift {
             let child = self.child.take().expect("prepaint uma vez só");
             let (at, mask) = (window.element_offset() + offset, window.content_mask());
