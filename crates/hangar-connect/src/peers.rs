@@ -472,7 +472,7 @@ impl PeerLinker {
         Ok(entry)
     }
 
-    /// Reconcilia uma entrega cuja resposta se perdeu: reenvia a mesma credencial; só desfaz e revoga diante de recusa definitiva ou cancelamento.
+    /// Reconcilia uma entrega cuja resposta se perdeu: reenvia a mesma credencial; só desfaz e revoga diante de recusa definitiva (4xx) ou cancelamento.
     pub async fn reconcile_handover(&self, pending: &PendingHandover) -> HandoverOutcome {
         let Ok(http) = client(LINK_TIMEOUT) else { return HandoverOutcome::StillUnreachable };
         if self.cancelled() {
@@ -485,7 +485,9 @@ impl PeerLinker {
                 HandoverOutcome::RolledBack
             }
             Ok(()) => HandoverOutcome::Done,
+            // 5xx ou queda após um POST ambíguo não provam que B não gravou: mantém pendente para reconciliar sem revogar.
             Err(Failure::Unreachable) if !self.cancelled() => HandoverOutcome::StillUnreachable,
+            Err(Failure::Refused(status)) if status >= 500 && !self.cancelled() => HandoverOutcome::StillUnreachable,
             Err(_) => {
                 self.undo(&http, &pending.reach, &pending.device_id, &pending.token, &pending.entry).await;
                 HandoverOutcome::RolledBack
@@ -499,7 +501,11 @@ impl PeerLinker {
         let peers = format!("{reach}/api/peers");
         let send = || fetch::<Value>(post(http, peers.as_str(), handed).bearer_auth(token));
         let first = match send().await {
-            Err(Failure::Unreachable) if !self.cancelled() => send().await,
+            Err(Failure::Unreachable) if !self.cancelled() => match send().await {
+                // O primeiro POST já pode ter gravado em B; um 5xx transitório na repetição não prova ausência de gravação.
+                Err(Failure::Refused(status)) if status >= 500 => Err(Failure::Unreachable),
+                other => other,
+            },
             other => other,
         };
         match first {

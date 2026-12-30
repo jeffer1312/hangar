@@ -28,13 +28,15 @@ type Key = (PathBuf, String);
 
 enum State {
     Running { token: u64, cancelled: Arc<AtomicBool>, done: watch::Receiver<bool> },
+    /// Reserva mantida enquanto `link_peer` passa de `acquire_manual` para `Links::begin`.
+    Manual,
     FailedAt(Instant),
 }
 
 impl State {
     fn busy(&self, now: Instant) -> bool {
         match self {
-            State::Running { .. } => true,
+            State::Running { .. } | State::Manual => true,
             State::FailedAt(at) => now.saturating_duration_since(*at) < COOLDOWN,
         }
     }
@@ -87,11 +89,14 @@ fn retry_pending_rollbacks(store: &Store) {
 struct Slot { key: Key, token: u64, cancelled: Arc<AtomicBool>, done: watch::Sender<bool> }
 
 impl Slot {
-    fn claim_inner(path: &Path, id: &str, ignore_cooldown: bool) -> Option<Self> {
+    fn claim_inner(path: &Path, id: &str, ui_links: &Links, ignore_cooldown: bool) -> Option<Self> {
         let mut states = states();
+        if ui_links.in_progress(id) {
+            return None;
+        }
         let key = (path.to_path_buf(), id.to_owned());
         let busy = states.get(&key).is_some_and(|state| match state {
-            State::Running { .. } => true,
+            State::Running { .. } | State::Manual => true,
             State::FailedAt(_) if ignore_cooldown => false,
             State::FailedAt(_) => state.busy(Instant::now()),
         });
@@ -105,9 +110,9 @@ impl Slot {
         Some(Self { key, token, cancelled, done: done_tx })
     }
 
-    fn claim(path: &Path, id: &str) -> Option<Self> { Self::claim_inner(path, id, false) }
+    fn claim(path: &Path, id: &str, ui_links: &Links) -> Option<Self> { Self::claim_inner(path, id, ui_links, false) }
 
-    fn claim_reconcile(path: &Path, id: &str) -> Option<Self> { Self::claim_inner(path, id, true) }
+    fn claim_reconcile(path: &Path, id: &str, ui_links: &Links) -> Option<Self> { Self::claim_inner(path, id, ui_links, true) }
 
     fn finish(mut self, failed: bool) {
         let key = std::mem::take(&mut self.key);
@@ -136,12 +141,55 @@ impl Drop for Slot {
     }
 }
 
+/// Guarda da reserva manual: bloqueia qualquer `Slot` automático enquanto `link_peer` chama `Links::begin`.
+pub struct ManualGuard { key: Key }
+
+impl Drop for ManualGuard {
+    fn drop(&mut self) {
+        let mut map = states();
+        if matches!(map.get(&self.key), Some(State::Manual)) {
+            map.remove(&self.key);
+        }
+    }
+}
+
+/// Cancela qualquer auto-link em curso ou espera de falha e reserva atomicamente o slot para a ligação manual.
+/// Retorna `None` se outra reserva manual estiver ativa ou o auto-link não encerrar dentro do prazo.
+pub async fn acquire_manual(path: &Path, id: &str) -> Option<ManualGuard> {
+    let key = (path.to_path_buf(), id.to_owned());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let wait = {
+            let mut map = states();
+            match map.get(&key) {
+                Some(State::Running { cancelled, done, .. }) => {
+                    cancelled.store(true, Ordering::Release);
+                    Some(done.clone())
+                }
+                Some(State::Manual) => return None,
+                Some(State::FailedAt(_)) | None => {
+                    map.insert(key.clone(), State::Manual);
+                    None
+                }
+            }
+        };
+        pending_handovers().remove(&key);
+        let Some(mut done) = wait else {
+            return Some(ManualGuard { key });
+        };
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() || tokio::time::timeout(remaining, done.wait_for(|finished| *finished)).await.is_err() {
+            return None;
+        }
+    }
+}
+
+#[cfg(test)]
 fn start_cancel(path: &Path, id: &str) -> Option<watch::Receiver<bool>> {
     let key = (path.to_path_buf(), id.to_owned());
     let wait = {
         let mut map = states();
         match map.get(&key) {
-            // Mantém `Running` no mapa até o fim real da tarefa para que pedidos manuais concorrentes também aguardem.
             Some(State::Running { cancelled, done, .. }) => {
                 cancelled.store(true, Ordering::Release);
                 Some(done.clone())
@@ -150,19 +198,11 @@ fn start_cancel(path: &Path, id: &str) -> Option<watch::Receiver<bool>> {
                 map.remove(&key);
                 None
             }
-            None => None,
+            Some(State::Manual) | None => None,
         }
     };
-    // Remove após publicar `cancelled` para fechar a janela com `on_ambiguous_handover`.
     pending_handovers().remove(&key);
     wait
-}
-
-/// Cancela qualquer auto-link em curso ou espera de falha para esta máquina: pedido manual tem prioridade.
-/// Retorna `false` se o auto-link ainda estiver executando após o prazo, impedindo a ligação manual concorrente.
-pub async fn cancel(path: &Path, id: &str) -> bool {
-    let Some(mut done) = start_cancel(path, id) else { return true };
-    tokio::time::timeout(Duration::from_secs(20), done.wait_for(|finished| *finished)).await.is_ok()
 }
 
 /// Dispara o auto-link das máquinas online da conta que ainda não estão no `peers.json`.
@@ -198,10 +238,7 @@ async fn run(st: Arc<AppState>, machines: Option<Vec<AccountMachine>>) {
     };
     let ui_links = st.connect_supervisor.peer_links();
     for machine in pending {
-        if ui_links.in_progress(&machine.machine_id) {
-            continue;
-        }
-        let Some(slot) = Slot::claim(&store.path, &machine.machine_id) else { continue };
+        let Some(slot) = Slot::claim(&store.path, &machine.machine_id, &ui_links) else { continue };
         let (st, linked, store) = (st.clone(), linked.clone(), store.clone());
         tokio::spawn(async move {
             let cancelled = slot.cancelled.clone();
@@ -269,10 +306,7 @@ async fn reconcile_pending_handovers(st: &Arc<AppState>, linked: &Linked, store:
         .collect();
     let ui_links = st.connect_supervisor.peer_links();
     for (id, pending) in items {
-        if ui_links.in_progress(&id) {
-            continue;
-        }
-        let Some(slot) = Slot::claim_reconcile(&store.path, &id) else { continue };
+        let Some(slot) = Slot::claim_reconcile(&store.path, &id, &ui_links) else { continue };
         let key = (store.path.clone(), id.clone());
         let (check_store, peer_id, expected_token) = (
             store.clone(),
@@ -420,17 +454,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_slot_holds_cooldown_and_cancel_clears_running_or_cooldown() {
+    async fn failed_slot_holds_cooldown_and_acquire_manual_blocks_auto_link_atomically() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("peers.json");
-        let slot = Slot::claim(&path, "m1").unwrap();
-        assert!(Slot::claim(&path, "m1").is_none(), "em curso não duplica");
+        let ui_links = Links::default();
+        let slot = Slot::claim(&path, "m1", &ui_links).unwrap();
+        assert!(Slot::claim(&path, "m1", &ui_links).is_none(), "em curso não duplica");
         slot.finish(true);
-        assert!(Slot::claim(&path, "m1").is_none(), "falha segura pelo cooldown");
-        assert!(cancel(&path, "m1").await);
-        let ok = Slot::claim(&path, "m1").unwrap();
+        assert!(Slot::claim(&path, "m1", &ui_links).is_none(), "falha segura pelo cooldown");
+        let guard = acquire_manual(&path, "m1").await.expect("reserva manual limpa cooldown");
+        assert!(Slot::claim(&path, "m1", &ui_links).is_none(), "reserva manual bloqueia auto-link");
+        assert!(Slot::claim_reconcile(&path, "m1", &ui_links).is_none(), "reserva manual bloqueia reconciliação");
+        assert!(acquire_manual(&path, "m1").await.is_none(), "segunda reserva manual concorrente é recusada");
+        drop(guard);
+        let ok = Slot::claim(&path, "m1", &ui_links).unwrap();
         ok.finish(false);
-        assert!(Slot::claim(&path, "m1").is_some(), "sucesso solta sem cooldown");
+        assert!(Slot::claim(&path, "m1", &ui_links).is_some(), "sucesso solta sem cooldown");
     }
 
     #[tokio::test(flavor = "multi_thread")]
