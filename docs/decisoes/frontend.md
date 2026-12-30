@@ -8,6 +8,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 
 ### Todas as interfaces
 
+- **Mudar as cores de um tema pronto não muda quem já o tinha recolorido.** Quem está no padrão recebe as cores novas; quem escolheu destaque ou
+  tinta sobre o Clássico fica com as anteriores (`classic_before` no nativo, `classicBefore` no celular) até escolher um tema. Fonte, tamanho e
+  posição das barras não contam. [Motivo](#clássico-recolorido-mantém-as-cores-anteriores-30122026).
 - **São dois clientes: o desktop nativo (`desktop-native/`) e o app do celular (`mobile/`). A tela web não existe mais.** O
   servidor não serve página do Hangar, e nenhum texto manda abrir o Hangar no navegador. O nativo não importa
   `packages/core`; compartilha a API do servidor e `messages/*.json`. `frontend/package.json`, sem código, fica: não o apague
@@ -511,6 +514,18 @@ O que os clientes ouvem em `/events`:
 - **Referência.** O T3 Code junta do mesmo jeito: retém o reenvio até o aviso de que acabou e publica uma vez.
 - **Sem prova ainda.** Nada foi medido no aparelho. O React já junta os eventos que chegam no mesmo pedaço da rede, então o ganho em
   desenhos aparece nos que chegam em pedaços separados.
+
+## Clássico recolorido mantém as cores anteriores (30/12/2026)
+
+O #1508 trocou a paleta do Clássico. A escolha gravada guarda só o destaque e a tinta, e o resto vem do tema: quem tinha posto um destaque
+verde manteve o verde e recebeu fundo, lateral e textos novos sem pedir. Tema salvo não sofreu, porque leva a paleta inteira no arquivo.
+
+- **Decidido uma vez, na primeira leitura sem a marca.** Olhar só as cores a cada desenho faria o fundo voltar ao antigo para quem está no
+  padrão novo e escolhe um destaque hoje. A marca também conserta quem atualizou antes desta versão.
+- **Só cor conta** (decisão do dono). Contar qualquer ajuste deixaria quase todo mundo que usa o Clássico na paleta anterior.
+- **Sai da paleta anterior** quem escolhe um tema ou paleta, inclusive o próprio Clássico, ou usa Voltar ao padrão. No nativo, "Salvar como
+  tema" guarda as cores que estão na tela.
+- No nativo as cores estão em `classic-before.json`, fora da galeria. No celular são as de fábrica do core, desenhadas pelo caminho do Neutro.
 
 ## Trabalho repetido com a conversa só aberta (29/12/2026)
 

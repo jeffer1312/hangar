@@ -2,6 +2,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { themeBase } from '@hangar/core';
 import { prefs } from '../stores/prefs';
 import { CONVERSA_PADRAO, materialColors, type Conversa } from './aplicarMaterial';
+import { readClassicBefore } from './classicBefore';
 import { MONO, RADIUS, SPACE, TEXT, TYPE, WEIGHT } from './scale';
 
 // Lê o MMKV cru, e não o store de aparência: este módulo é o primeiro import do _layout e precisa
@@ -15,6 +16,7 @@ const savedNumber = (chave: string, padrao: number, minimum = 0, maximum = 1) =>
 
 const saved = {
   paleta: prefs.getString('aparencia.paleta') === 'neutral' ? 'neutral' : 'classic',
+  classicBefore: readClassicBefore(),
   acento: prefs.getString('aparencia.acento') ?? null,
   tinta: savedNumber('aparencia.tinta', 0, 0, 3),
   forcaTinta: savedNumber('aparencia.forcaTinta', 0.4, 0.05),

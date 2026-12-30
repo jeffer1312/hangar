@@ -110,6 +110,11 @@ pub fn active_id(a: &Appearance) -> &'static str {
     a.theme_id.map(|id| id.0).unwrap_or(match a.palette { Palette::Classic => builtin::CLASSIC, Palette::Neutral => builtin::NEUTRAL })
 }
 
+/// O tema que a tela desenha: o Clássico de quem já o tinha recolorido segue com as cores anteriores.
+pub fn drawn_id(a: &Appearance) -> &'static str {
+    match active_id(a) { builtin::CLASSIC if a.classic_before => builtin::CLASSIC_BEFORE, id => id }
+}
+
 /// Tema pelo id; apagado ou ilegível volta ao Clássico, sem perder a escolha gravada.
 pub fn entry_for(id: &str) -> Entry {
     find(id).unwrap_or_else(|| Entry::Builtin(builtin::get(builtin::CLASSIC).expect("Clássico embutido")))
@@ -136,6 +141,7 @@ pub fn applied(theme: &ThemeFile, current: Appearance) -> Appearance {
     };
     // Ajustes visuais que outro tema pode ter ligado voltam ao padrão antes de aplicar os deste tema, para Clássico,
     // Neutro ou outro tema que não os redefine não herdarem luz, vidro, fonte maior ou painéis soltos do anterior.
+    a.classic_before = false;
     a.panels = defaults.panels;
     a.background = defaults.background;
     a.background_effect = defaults.background_effect;
@@ -374,7 +380,7 @@ pub fn save_backup(name: &str, a: &Appearance) -> Result<Option<(String, Vec<Str
     // Experimentar e um clique logo depois guardam o mesmo visual: sem a trava, os dois passam pela conferência.
     static SAVING: Mutex<()> = Mutex::new(());
     let _saving = SAVING.lock().unwrap_or_else(|e| e.into_inner());
-    let look = build_user_theme(name, a, &entry_for(active_id(a)), &[])?;
+    let look = build_user_theme(name, a, &entry_for(drawn_id(a)), &[])?;
     let entries = all();
     if entries.iter().any(|entry| entry.is_user() && same_look(entry, &look)) { return Ok(None); }
     let mut unique = name.to_owned();
@@ -387,7 +393,7 @@ pub fn save_backup(name: &str, a: &Appearance) -> Result<Option<(String, Vec<Str
 pub fn save_current_as(name: &str, a: &Appearance) -> Result<(String, Vec<String>), String> {
     let root = dir().ok_or("sem pasta de configuração")?;
     // O tema base é o do retrato, não o ativo na hora da gravação: a pessoa pode ter trocado de tema no meio.
-    let base = entry_for(active_id(a));
+    let base = entry_for(drawn_id(a));
     let taken: Vec<String> = all().into_iter().map(|e| e.id.clone()).collect();
     let theme = build_user_theme(name, a, &base, &taken)?;
     let fonts = match &base {
@@ -449,6 +455,17 @@ mod tests {
         // O Clássico volta para a paleta de antes, sem id gravado.
         let back = applied(builtin::get("classic").unwrap(), after);
         assert_eq!((back.theme_id, back.palette, back.theme), (None, Palette::Classic, ThemeMode::Dark));
+    }
+
+    #[test]
+    fn choosing_a_theme_leaves_the_previous_classic_colors() {
+        let kept = Appearance { classic_before: true, ..Default::default() };
+        assert_eq!((active_id(&kept), drawn_id(&kept)), (builtin::CLASSIC, builtin::CLASSIC_BEFORE));
+        assert_eq!(drawn_id(&Appearance { palette: Palette::Neutral, ..kept }), builtin::NEUTRAL);
+        for id in [builtin::CLASSIC, "claude"] {
+            assert_eq!(drawn_id(&applied(builtin::get(id).unwrap(), kept)), id);
+        }
+        assert!(all().iter().all(|theme| theme.id != builtin::CLASSIC_BEFORE), "não aparece na galeria");
     }
 
     #[test]

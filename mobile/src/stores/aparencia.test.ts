@@ -53,6 +53,27 @@ describe('aparencia', () => {
     expect(useAparencia.getState().ferramentas).toBe('claudeDesktop');
   });
 
+  it('o Clássico recolorido antes da paleta nova guarda as cores anteriores até a pessoa escolher outra paleta', async () => {
+    const decide = (saved: Record<string, string | number>) => {
+      mem.clear();
+      for (const [k, v] of Object.entries(saved)) mem.set(k, v);
+      _reloadAparenciaForTests();
+      return useAparencia.getState().classicBefore;
+    };
+    expect(decide({})).toBe(false);
+    useAparencia.getState().setAcento('#2f9e5b');
+    await tick();
+    _reloadAparenciaForTests();
+    expect(useAparencia.getState().classicBefore).toBe(false);
+    expect(decide({ 'aparencia.acento': '#2f9e5b', 'aparencia.paleta': 'neutral' })).toBe(false);
+    expect(decide({ 'aparencia.tinta': 1 })).toBe(true);
+    expect(decide({ 'aparencia.acento': '#2f9e5b' })).toBe(true);
+    useAparencia.getState().setPaleta('classic');
+    await tick();
+    _reloadAparenciaForTests();
+    expect(useAparencia.getState()).toMatchObject({ classicBefore: false, acento: '#2f9e5b' });
+  });
+
   it('tema padrão é system', () => {
     expect(useAparencia.getState().tema).toBe('system');
   });

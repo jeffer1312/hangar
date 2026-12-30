@@ -1,4 +1,4 @@
-import { comAcento, hexParaRgb, type ThemeTokens } from '@hangar/core';
+import { comAcento, hexParaRgb, themeDark, themeLight, type ThemeTokens } from '@hangar/core';
 
 // O Neutro herda cores da base do core. A paleta nova só entra depois da escolha.
 
@@ -40,6 +40,12 @@ export const CLASSIC = {
 export const ACENTO_PALETA: Record<Paleta, Record<Modo, string>> = {
   classic: { dark: CLASSIC.dark.action, light: CLASSIC.light.action },
   neutral: { dark: '#459bf7', light: '#0863c4' },
+};
+
+/** Primeira amostra de Cor e de Tinta do Clássico anterior à paleta grafite. */
+export const CLASSIC_BEFORE = {
+  accent: { dark: themeDark.accent.base, light: themeLight.accent.base },
+  noTint: { dark: '#18151a', light: '#f6f3ee' },
 };
 
 function classicTokens(t: ThemeTokens, mode: Modo): ThemeTokens {
@@ -103,6 +109,8 @@ export const SEM_TINTA: Record<Paleta, Record<Modo, string>> = {
 
 export interface Cores {
   paleta: Paleta;
+  /** Clássico com as cores de fábrica do core, de antes da paleta grafite. */
+  classicBefore?: boolean;
   acento: string | null;
   tinta: number;
   forcaTinta: number;
@@ -113,7 +121,7 @@ export interface Cores {
 export function tokensDe(fabrica: ThemeTokens, modo: Modo, c: Cores): ThemeTokens {
   const base = c.paleta === 'neutral'
     ? comAcento(NEUTRO[modo](fabrica), ACENTO_PALETA.neutral[modo])
-    : classicTokens(fabrica, modo);
+    : c.classicBefore ? fabrica : classicTokens(fabrica, modo);
   let t = comAcento(base, c.acento);
   // `tinted` do Rust: só o fundo da janela, os painéis e o véu levam a tinta; caixas e textos não.
   const tinta = TINTAS[modo][c.tinta];
@@ -173,7 +181,8 @@ function readableAccent(color: string, mode: Modo, backgrounds: string[]) {
 
 export function paletteColors(factory: ThemeTokens, mode: Modo, colors: Cores) {
   const tokens = tokensDe(factory, mode, colors);
-  const palette = colors.paleta;
+  // As cores anteriores não têm os papéis da paleta grafite: as peças as pintam pelo caminho do Neutro.
+  const palette: Paleta = colors.classicBefore ? 'neutral' : colors.paleta;
   const p = CLASSIC[mode];
   const accent = tokens.accent.base;
   const custom = palette === 'classic' && accent !== p.action;

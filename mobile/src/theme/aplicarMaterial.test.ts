@@ -114,6 +114,13 @@ describe('aplicarMaterial', () => {
     expect(updateTheme.mock.calls[3][1](dark).tokens).toEqual(themes.dark.tokens);
   });
 
+  it.each([['light', '#f8f6f2'], ['dark', '#100e11']] as const)('o Clássico %s recolorido mantém o fundo anterior com o destaque da pessoa', (mode, base) => {
+    const { tokens, accentText } = materialColors(mode, { acento: '#2f9e5b', classicBefore: true });
+    expect(tokens.bg.base).toBe(base);
+    expect(tokens.accent.base).toBe('#2f9e5b');
+    expect(accentText).toBe('#2f9e5b');
+  });
+
   it.each(['light', 'dark'] as const)('Clássico %s mantém contraste nas perguntas, inclusive com destaque manual', mode => {
     for (const acento of [null, '#171010', '#efefef', '#7a55d6', '#777777']) {
       const { tokens, ink, selection, accentText } = materialColors(mode, { acento });
