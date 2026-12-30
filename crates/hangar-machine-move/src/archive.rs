@@ -96,7 +96,8 @@ fn append<W: Write>(out: W, files: &[(&str, &Path)]) -> Result<W, ArchiveError> 
         header.set_entry_type(tar::EntryType::Regular);
         header.set_size(len);
         header.set_mode(0o644);
-        builder.append_data(&mut header, name, file.take(len))?;
+        // O arquivo que encolhe durante a leitura é completado: o que falta desalinharia as entradas seguintes.
+        builder.append_data(&mut header, name, file.chain(io::repeat(0)).take(len))?;
     }
     Ok(builder.into_inner()?)
 }

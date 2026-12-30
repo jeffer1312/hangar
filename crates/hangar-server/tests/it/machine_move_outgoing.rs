@@ -97,12 +97,12 @@ impl Target for FakeB {
 }
 
 /// `window`: a partir da segunda leitura, a fila traz uma linha que chegou depois da primeira.
-struct FakeA { home: PathBuf, git: u64, reopens: bool, park: Option<Stopped>, waits: Result<bool, String>, begins: bool, calls: Mutex<Vec<String>>,
+struct FakeA { home: PathBuf, git: u64, busy_after_measure: AtomicUsize, reopens: bool, park: Option<Stopped>, waits: Result<bool, String>, begins: bool, calls: Mutex<Vec<String>>,
     blocked_while_closing: Mutex<Option<bool>>, window: bool, late_reads: AtomicUsize, moved_at_read: Mutex<Option<bool>> }
 
 impl FakeA {
     fn new(home: &Path) -> Self {
-        Self { home: home.to_owned(), git: 1, reopens: true, park: None, waits: Ok(true), begins: true, calls: Mutex::default(), blocked_while_closing: Mutex::default(),
+        Self { home: home.to_owned(), git: 1, busy_after_measure: AtomicUsize::new(0), reopens: true, park: None, waits: Ok(true), begins: true, calls: Mutex::default(), blocked_while_closing: Mutex::default(),
             window: false, late_reads: AtomicUsize::new(0), moved_at_read: Mutex::default() }
     }
     fn count(&self, what: &str) -> usize { self.calls.lock().unwrap().iter().filter(|c| *c == what).count() }
@@ -110,8 +110,12 @@ impl FakeA {
 
 impl Source for FakeA {
     fn wait_turn<'a>(&'a self, _rec: &'a Outgoing) -> BoxFuture<'a, Result<bool, String>> {
-        self.calls.lock().unwrap().push("wait".into());
-        Box::pin(async move { self.waits.clone() })
+        let measured = { let mut calls = self.calls.lock().unwrap(); let last = calls.last().is_some_and(|call| call == "measure"); calls.push("wait".into()); last };
+        Box::pin(async move {
+            // O agente voltou a trabalhar durante a medida: o turno só acaba bem depois.
+            if measured && spend(&self.busy_after_measure) { tokio::time::sleep(Duration::from_secs(60)).await; }
+            self.waits.clone()
+        })
     }
     fn begin(&self, _rec: &Outgoing) -> bool { self.begins }
     fn measure<'a>(&'a self, _rec: &'a Outgoing, _dir: &'a Path) -> BoxFuture<'a, Result<Measured, StepFailed>> {
@@ -206,6 +210,36 @@ async fn sessions_of_one_folder_leave_together_and_one_at_a_time() {
     let ends = |what: &str| calls.iter().enumerate().filter(|(_, call)| call.ends_with(what)).map(|(at, _)| at).collect::<Vec<_>>();
     let (sent, done) = (ends("/package"), ends("/commit"));
     assert!(sent.len() == 2 && done.len() == 2 && done[0] < sent[1], "{calls:?}");
+}
+
+/// Quem voltou a trabalhar durante a medida devolve a vez e é medida de novo quando para.
+#[tokio::test(start_paused = true)]
+async fn a_session_that_went_back_to_work_while_measured_gives_the_turn_back() {
+    let home = home();
+    let (a, b) = (FakeA::new(home.path()), FakeB::new());
+    a.busy_after_measure.store(1, SeqCst);
+    let done = run(home.path(), OutgoingPhase::WaitingIdle, &a, &b).await;
+    assert_eq!((done.record.phase, a.count("measure"), a.count("park")), (OutgoingPhase::Complete, 2, 1));
+}
+
+/// A outra sessão da pasta já levou os arquivos para a mesma pasta de lá; para outra pasta, ou com arquivo a mais, eles vão.
+#[test]
+fn files_another_session_of_the_folder_took_do_not_travel_again() {
+    let home = home();
+    let mut first = record("m1", OutgoingPhase::Complete);
+    (first.files, first.leave) = (vec![".env".into(), "planos/".into()], vec!["videos/".into()]);
+    first.target = Some(json!({"cwd": "/b/repo"}));
+    save(home.path(), &first).unwrap();
+    let mut second = record("m2", OutgoingPhase::WaitingIdle);
+    assert!(!files_there(home.path(), &second), "sem arquivo escolhido não há o que poupar");
+    second.files = vec![".env".into()];
+    assert!(files_there(home.path(), &second));
+    second.cwd_there = "/b/outra".into();
+    assert!(!files_there(home.path(), &second));
+    (second.cwd_there, second.files) = ("/b/repo".into(), vec![".env".into(), "dados.db".into()]);
+    assert!(!files_there(home.path(), &second));
+    assert_eq!(left_before(home.path(), "casa", "/a/repo").into_iter().collect::<Vec<_>>(), ["videos/"]);
+    assert!(left_before(home.path(), "outra", "/a/repo").is_empty());
 }
 
 /// O que B disse que recebe fica na mudança e decide como o pacote vai; a versão antiga não diz nada.

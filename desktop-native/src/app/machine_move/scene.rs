@@ -8,7 +8,7 @@ use std::f32::consts::PI;
 use std::rc::Rc;
 
 /// Altura do palco; com mais de uma máquina embaixo, os nomes delas pedem `MANY` a mais.
-const HEIGHT: f32 = 216.;
+pub(crate) const HEIGHT: f32 = 216.;
 const MANY: f32 = 26.;
 
 /// `below`: quantas máquinas ficam embaixo da escolhida.

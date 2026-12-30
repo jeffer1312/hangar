@@ -15,6 +15,7 @@ fn sample(conversation: Conversation) -> Manifest {
         conversation,
         queue: vec![serde_json::json!({"id": "q1", "text": "next"})],
         files: Vec::new(),
+        items: Vec::new(),
         source: SourceManifest { machine: "a".into(), os: "linux".into(), cwd: "/src/work".into() },
     }
 }

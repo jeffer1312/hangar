@@ -526,7 +526,7 @@ fn new_files_left_behind_stay_here_and_do_not_travel() {
     write(&w.a.join("nota [1].txt"), "fica\n");
     write(&w.a.join("nota 1.txt"), "vai\n");
     write(&w.a.join("keep.txt"), "mudou\n");
-    assert_eq!(hangar_machine_move::extra::fresh(&w.a), [("videos/".to_owned(), 200_000), ("nota [1].txt".to_owned(), 5), ("nota 1.txt".to_owned(), 4)]);
+    assert_eq!(hangar_machine_move::extra::fresh(&w.a), (vec![("videos/".to_owned(), 200_000), ("nota [1].txt".to_owned(), 5), ("nota 1.txt".to_owned(), 4)], 3));
     let out = w.root.join("out");
     let export = git::export(&w.a, ID, &out, 100_000, &["videos/".to_owned(), "nota [1].txt".to_owned()]).unwrap();
     let b = w.clone("b");
@@ -537,6 +537,34 @@ fn new_files_left_behind_stay_here_and_do_not_travel() {
     assert_eq!(fs::read_to_string(dest.join("nota 1.txt")).unwrap(), "vai\n");
     assert_eq!(fs::read_to_string(dest.join("keep.txt")).unwrap(), "mudou\n");
     assert!(w.a.join("videos/filme.mp4").is_file(), "a origem fica como estava");
+}
+
+/// O que só uma regra da outra máquina ignorava não aparece como arquivo novo na pasta que chegou.
+#[test]
+fn what_only_the_other_machine_ignored_stays_ignored_here() {
+    let w = World::new();
+    write(&w.a.join(".gitignore"), "*.log\n");
+    let items = ["planos/".to_owned(), ".env".to_owned(), "nota [1].txt".to_owned(), "logs/".to_owned()];
+    let files = ["planos/fundo/a.md", ".env", "nota [1].txt", "logs/a.log"]
+        .map(|path| hangar_machine_move::extra::ExtraFile { path: path.into(), bytes: 1, mode: None, link: None });
+    for _ in 0..2 { git::ignore_here(&w.a, &items, &files).unwrap(); }
+    for file in &files { write(&w.a.join(&file.path), "x"); }
+    write(&w.a.join("nota 1.txt"), "x");
+    assert_eq!(text(&w.a, &["ls-files", "--others", "--exclude-standard"]), ".gitignore\nnota 1.txt");
+    let rules = fs::read_to_string(w.a.join(".git/info/exclude")).unwrap();
+    assert_eq!((rules.matches("/.env").count(), rules.contains("/logs/")), (1, false), "{rules}");
+}
+
+/// A pasta que fica com os arquivos desmarcados não segura a branch, e nada nela muda.
+#[test]
+fn a_folder_left_behind_lets_go_of_the_branch() {
+    let w = World::new();
+    write(&w.a.join("keep.txt"), "mudou\n");
+    write(&w.a.join("novo.txt"), "novo\n");
+    let (tip, status) = (text(&w.a, &["rev-parse", "HEAD"]), text(&w.a, &["status", "--porcelain"]));
+    git::detach(&w.a).unwrap();
+    assert_eq!(git::branch_of(&w.a).unwrap(), None);
+    assert_eq!((text(&w.a, &["rev-parse", "HEAD"]), text(&w.a, &["status", "--porcelain"])), (tip, status));
 }
 
 /// A pasta do pacote nasce no export: nenhum chamador precisa lembrar de criá-la.

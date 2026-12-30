@@ -32,6 +32,15 @@ pub fn records_dir(home: &Path) -> PathBuf { home.join(".hangar").join("machine-
 /// Pacote e extração em disco: `/tmp` costuma ser memória.
 pub fn cache_dir(home: &Path) -> PathBuf { home.join(".cache").join("hangar").join("machine-moves") }
 
+/// A `cache_dir` criada e fechada para os outros usuários: o pacote leva `.env` e a conversa.
+pub fn private_cache(home: &Path) -> std::io::Result<PathBuf> {
+    let dir = cache_dir(home);
+    std::fs::create_dir_all(&dir)?;
+    #[cfg(unix)]
+    std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+    Ok(dir)
+}
+
 pub fn now() -> f64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()) }
 
 /// O registro que não se lê ou não se grava, na voz das rotas.

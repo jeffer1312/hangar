@@ -200,23 +200,27 @@ pub fn save(home: &Path, rec: &Outgoing) -> Result<(), RecordError> {
 
 pub fn load(home: &Path, id: &str) -> Result<Option<Outgoing>, RecordError> { store(home).load(id) }
 
-/// Uma tarefa por mudança: o "Voltar aqui" e a consulta a B nunca correm juntos.
-static RUNNING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+type Ids = Mutex<BTreeSet<String>>;
 
-struct Running(String);
+/// Uma tarefa por mudança: o "Voltar aqui" e a consulta a B nunca correm juntos.
+static RUNNING: Ids = Mutex::new(BTreeSet::new());
 
 /// Pela pasta dos registros e o id: cada casa (e cada teste) tem as suas.
 fn running_key(home: &Path, id: &str) -> String { format!("{}::{id}", home.display()) }
 
-impl Running {
-    fn claim(home: &Path, id: &str) -> Option<Self> {
+/// O id fica no conjunto enquanto isto vive.
+struct Listed { set: &'static Ids, key: String }
+
+impl Listed {
+    /// `None`: já estava lá.
+    fn enter(set: &'static Ids, home: &Path, id: &str) -> Option<Self> {
         let key = running_key(home, id);
-        RUNNING.lock().unwrap_or_else(PoisonError::into_inner).insert(key.clone()).then_some(Self(key))
+        set.lock().unwrap_or_else(PoisonError::into_inner).insert(key.clone()).then_some(Self { set, key })
     }
 }
 
-impl Drop for Running {
-    fn drop(&mut self) { RUNNING.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.0); }
+impl Drop for Listed {
+    fn drop(&mut self) { self.set.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.key); }
 }
 
 pub fn running(home: &Path, id: &str) -> bool { RUNNING.lock().unwrap_or_else(PoisonError::into_inner).contains(&running_key(home, id)) }
@@ -528,21 +532,7 @@ fn pending(rec: &Outgoing) -> bool {
 }
 
 /// As mudanças que já passaram pelo fim do turno e esperam a vez.
-static RESTING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-
-struct Resting(String);
-
-impl Resting {
-    fn note(home: &Path, id: &str) -> Self {
-        let key = running_key(home, id);
-        RESTING.lock().unwrap_or_else(PoisonError::into_inner).insert(key.clone());
-        Self(key)
-    }
-}
-
-impl Drop for Resting {
-    fn drop(&mut self) { RESTING.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.0); }
-}
+static RESTING: Ids = Mutex::new(BTreeSet::new());
 
 /// Outra sessão da mesma pasta, também de mudança para lá, segue no turno e pode mexer nos arquivos: a primeira só sai
 /// quando as duas pararam, para a pasta chegar igual nas duas idas.
@@ -555,6 +545,26 @@ fn folder_busy(home: &Path, rec: &Outgoing) -> bool {
     waiting.iter().any(|key| !resting.contains(key))
 }
 
+/// Outra sessão da mesma pasta já pôs estes arquivos na pasta de lá: não viajam de novo.
+pub fn files_there(home: &Path, rec: &Outgoing) -> bool {
+    !rec.files.is_empty() && siblings(home, &rec.record.target, &rec.origin.git_cwd).iter().any(|other| {
+        let there = other.target.as_ref().and_then(|target| target["cwd"].as_str()).unwrap_or(&other.cwd_there);
+        there == rec.cwd_there && rec.files.iter().all(|file| other.files.contains(file))
+    })
+}
+
+/// Os arquivos novos que ficaram aqui quando outra sessão da pasta foi para lá: a cópia de lá é sem eles.
+pub fn left_before(home: &Path, target: &str, git_cwd: &str) -> BTreeSet<String> {
+    siblings(home, target, git_cwd).into_iter().flat_map(|other| other.leave).collect()
+}
+
+/// As sessões da pasta que já abriram na outra máquina.
+fn siblings(home: &Path, target: &str, git_cwd: &str) -> Vec<Outgoing> {
+    store(home).list::<Outgoing>().unwrap_or_default().into_iter().flatten()
+        .filter(|other| matches!(other.record.phase, OutgoingPhase::ClosingSource | OutgoingPhase::Complete)
+            && other.record.target == target && other.origin.git_cwd == git_cwd).collect()
+}
+
 type Lane = std::sync::Arc<tokio::sync::Mutex<()>>;
 
 /// Uma ida por vez para cada máquina: o grupo inteiro não disputa a rede nem o disco, e quem espera segue aberto.
@@ -565,20 +575,31 @@ fn lane(home: &Path, target: &str) -> Lane {
 
 /// Espera o fim do turno e a vez; o cancelamento vale o tempo todo. A vaga volta quando a ida termina.
 async fn wait_lane(home: &Path, rec: &Outgoing, src: &dyn Source, timing: &Timing) -> (Result<bool, String>, Option<tokio::sync::OwnedMutexGuard<()>>) {
-    let mut waited = src.wait_turn(rec).await;
-    let _resting = matches!(waited, Ok(true)).then(|| Resting::note(home, &rec.record.id));
     let lane = lane(home, &rec.record.target);
-    while matches!(waited, Ok(true)) {
+    loop {
+        // Fora do descanso enquanto confere: a que voltou a trabalhar não conta como parada para a outra da pasta.
+        let waited = src.wait_turn(rec).await;
+        if !matches!(waited, Ok(true)) { return (waited, None); }
+        let _resting = Listed::enter(&RESTING, home, &rec.record.id);
         if !folder_busy(home, rec) && let Ok(held) = lane.clone().try_lock_owned() { return (waited, Some(held)); }
         tokio::time::sleep(timing.poll).await;
-        waited = src.wait_turn(rec).await;
     }
-    (waited, None)
+}
+
+/// A vez, com a pasta medida e a sessão ainda parada. O agente que voltou a trabalhar durante a medida devolve a vez às outras.
+async fn wait_measured(home: &Path, rec: &Outgoing, src: &dyn Source, timing: &Timing) -> (Result<bool, String>, Result<Measured, StepFailed>, Option<tokio::sync::OwnedMutexGuard<()>>) {
+    loop {
+        let (waited, held) = wait_lane(home, rec, src, timing).await;
+        if !matches!(waited, Ok(true)) { return (waited, Ok(Measured::default()), held); }
+        // Medir demora: ainda dá para cancelar.
+        let measured = src.measure(rec, &crate::cache_dir(home).join(&rec.record.id)).await;
+        if let Ok(waited) = tokio::time::timeout(timing.poll * 5, src.wait_turn(rec)).await { return (waited, measured, held); }
+    }
 }
 
 /// Anda a mudança da fase gravada até o fim, ou até B ficar mudo no `opening`.
 pub async fn drive_once(home: &Path, id: &str, src: &dyn Source, dst: &dyn Target, timing: &Timing) {
-    let Some(_running) = Running::claim(home, id) else { return };
+    let Some(_running) = Listed::enter(&RUNNING, home, id) else { return };
     let mut rec = match load(home, id) {
         Ok(Some(rec)) => rec,
         Ok(None) => return,
@@ -588,14 +609,8 @@ pub async fn drive_once(home: &Path, id: &str, src: &dyn Source, dst: &dyn Targe
     // Segurada até o fim desta ida, com falha ou sem.
     let _lane;
     if rec.record.phase == WaitingIdle {
-        let (mut waited, held) = wait_lane(home, &rec, src, timing).await;
+        let (waited, measured, held) = wait_measured(home, &rec, src, timing).await;
         _lane = held;
-        let mut measured = Ok(Measured::default());
-        if matches!(waited, Ok(true)) {
-            // Medir demora: ainda dá para cancelar, e o agente pode ter voltado a trabalhar no meio.
-            measured = src.measure(&rec, &crate::cache_dir(home).join(id)).await;
-            waited = src.wait_turn(&rec).await;
-        }
         let waited = match waited {
             // O cancelamento que chegou depois do fim do turno ainda vale; depois de `begin`, não.
             Ok(true) if !src.begin(&rec) => Ok(false),
@@ -615,7 +630,7 @@ pub async fn drive_once(home: &Path, id: &str, src: &dyn Source, dst: &dyn Targe
             return finish(home, &rec, src);
         }
         // O que não cabe lá recusa com a sessão ainda aberta.
-        let fits = measured.and_then(|now| crate::intake::git_refusal(rec.intake.as_ref(), now.git, now.files)
+        let fits = measured.and_then(|now| crate::intake::git_refusal(rec.intake.as_ref(), now.git, if files_there(home, &rec) { 0 } else { now.files })
             .map_or(Ok(()), |(code, msg)| Err(StepFailed { code: code.into(), msg: msg.into() })));
         if let Err(error) = fits {
             fail(&mut rec, "waiting_idle", &error.code, error.msg);
@@ -696,7 +711,7 @@ pub async fn recover_here(home: &Path, src: &dyn Source, records: Vec<Result<Out
             Ok(rec) => rec,
             Err(error) => { tracing::error!(kind = error.code(), "registro de mudança de máquina ilegível: a trava segura a sessão"); continue; }
         };
-        let Some(_running) = Running::claim(home, &rec.record.id) else { continue };
+        let Some(_running) = Listed::enter(&RUNNING, home, &rec.record.id) else { continue };
         let id = rec.record.id.clone();
         if rec.record.error.is_none() && !matches!(rec.record.phase, OutgoingPhase::Opening | OutgoingPhase::ClosingSource) {
             fail(&mut rec, "recovery", "machine_move_interrupted", "o servidor reiniciou no meio da mudança");
@@ -741,7 +756,7 @@ pub async fn recover_there(home: &Path, src: &dyn Source, dst: &dyn Target, late
 
 async fn recover_one(home: &Path, src: &dyn Source, dst: &dyn Target, item: Later) -> Option<String> {
     let id = match &item { Later::Abort(rec) => rec.record.id.clone(), Later::Ask(id) | Later::Close(id) => id.clone() };
-    let _running = Running::claim(home, &id)?;
+    let _running = Listed::enter(&RUNNING, home, &id)?;
     let mut rec = match item {
         Later::Abort(mut rec) => {
             // Sem `open` enviado, B não abre: só a reserva do nome lá fica até vencer.
@@ -782,7 +797,7 @@ async fn recover_one(home: &Path, src: &dyn Source, dst: &dyn Target, item: Late
 
 /// "Voltar aqui" com B fora do ar no `opening`: só com o `abort` de B, ou com `force` (podem ficar duas cópias).
 pub async fn back(home: &Path, id: &str, force: bool, src: &dyn Source, dst: &dyn Target) -> Result<Value, OpenError> {
-    let Some(_running) = Running::claim(home, id) else {
+    let Some(_running) = Listed::enter(&RUNNING, home, id) else {
         return Err(OpenError::new(409, "machine_move_running", "a mudança ainda está consultando a outra máquina"));
     };
     let mut rec = load(home, id).map_err(record_error)?

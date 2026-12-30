@@ -29,7 +29,7 @@ export interface MachineMovePreview {
   /** Tudo que o git ignora na pasta; `null` = servidor de antes, que não leva arquivo nem grupo. */
   ignored: MachineMoveIgnored[] | null;
   /** O que é novo e vai com o git, se a pessoa não desmarcar; a pasta inteira nova é um item só. */
-  fresh: { path: string; bytes: number }[];
+  fresh: MachineMoveFresh[];
   /** Recusada só pelo tamanho: quanto tirar dos arquivos novos para caber lá. */
   over: number | null;
   /** A pasta daqui sai quando a sessão vai. */
@@ -41,11 +41,13 @@ export interface MachineMovePreview {
   warnings: MachineMoveRefusal[];
 }
 
-/** `hint`: por que não vem marcado (pode ter senha, dá para refazer lá). */
-export interface MachineMoveIgnored { path: string; bytes: number; keep: boolean; hint: 'secret' | 'rebuilt' | null }
+/** `hint`: por que não vem marcado (pode ter senha, dá para refazer lá). `blocked`: não se lê aqui ou tem nome que o pacote não aceita. */
+export interface MachineMoveIgnored { path: string; bytes: number; keep: boolean; hint: 'secret' | 'rebuilt' | null; blocked: boolean }
+/** `packed`: o que pesa no pacote, já comprimido. `stays`: já ficou aqui quando outra sessão da pasta foi, e começa desmarcado. */
+export interface MachineMoveFresh { path: string; bytes: number; packed: number; stays: boolean }
 
-// A abertura do pacote lá pode levar o clone inteiro; a prévia só pergunta a B, sem reservar nada.
-const PREVIEW_WAIT = 20_000;
+// Uma pasta com muito arquivo novo leva dezenas de segundos para ser medida.
+const PREVIEW_WAIT = 60_000;
 
 type Obj = Record<string, unknown>;
 const obj = (v: unknown): Obj | null => (v && typeof v === 'object' && !Array.isArray(v) ? v as Obj : null);
@@ -91,11 +93,13 @@ export function readMachineMovePreview(raw: unknown, machine: string): MachineMo
       const item = obj(e);
       const path = str(item?.path);
       const hint = item?.hint === 'secret' || item?.hint === 'rebuilt' ? item.hint : null;
-      return path ? [{ path, bytes: num(item?.bytes), keep: item?.keep === true, hint }] : [];
+      return path ? [{ path, bytes: num(item?.bytes), keep: item?.keep === true, hint, blocked: item?.blocked === true }] : [];
     }) : null,
     fresh: list(o.fresh).flatMap((e) => {
-      const path = str(obj(e)?.path);
-      return path ? [{ path, bytes: num(obj(e)?.bytes) }] : [];
+      const item = obj(e);
+      const path = str(item?.path);
+      const bytes = num(item?.bytes);
+      return path ? [{ path, bytes, packed: typeof item?.packed === 'number' ? num(item.packed) : bytes, stays: item?.hint === 'stays' }] : [];
     }),
     over: typeof o.over === 'number' ? num(o.over) : null,
     deletes: o.deletes === true,
@@ -252,14 +256,6 @@ const SUMMARY_REASON: Record<string, () => string> = {
 /** Por que a conversa vai em resumo; motivo novo aparece como veio. */
 export const machineMoveReasonText = (reason: string | null): string | null =>
   reason ? (own(SUMMARY_REASON, reason) ? SUMMARY_REASON[reason]() : reason) : null;
-
-/** Como a conversa vai: inteira, com o tamanho, ou resumo com o motivo; `null` quando o servidor não disse. */
-export function machineMoveConversationText(c: MachineMovePreview['conversation']): string | null {
-  if (c.mode === 'native') return c.bytes ? `${m.machine_move_conversation_native()} · ${fmtBytes(c.bytes)}` : m.machine_move_conversation_native();
-  if (c.mode !== 'summary') return null;
-  const reason = machineMoveReasonText(c.reason);
-  return reason ? `${m.machine_move_conversation_summary()} · ${reason}` : m.machine_move_conversation_summary();
-}
 
 const LEFT_SHOWN = 4;
 

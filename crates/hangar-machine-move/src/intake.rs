@@ -68,16 +68,19 @@ fn too_big(intake: Option<&Intake>, git: u64, conversation: u64, files: u64) -> 
 }
 
 /// Como a conversa vai, por harness (`base`) e pelo que cabe lá: a prévia e o pacote decidem por aqui.
-pub fn fitted(base: ConversationMode, intake: Option<&Intake>, git: u64, conversation: u64) -> ConversationMode {
+pub fn fitted(base: ConversationMode, intake: Option<&Intake>, git: u64, conversation: u64, files: u64) -> ConversationMode {
     if base != ConversationMode::Native { return base; }
-    too_big(intake, git, conversation, 0).map_or(base, ConversationMode::Summary)
+    too_big(intake, git, conversation, files).map_or(base, ConversationMode::Summary)
+}
+
+/// A pessoa escolheu arquivos e a outra máquina não os recebe.
+pub fn files_refusal(intake: Option<&Intake>, any: bool) -> Option<(&'static str, &'static str)> {
+    (any && !intake.is_some_and(|intake| intake.files)).then_some(("machine_move_files_outdated", "a outra máquina ainda não recebe arquivos fora do git; atualize-a"))
 }
 
 /// O git e os arquivos escolhidos, que não têm versão menor, já não cabem lá: `(código, mensagem)` da recusa.
 pub fn git_refusal(intake: Option<&Intake>, git: u64, files: u64) -> Option<(&'static str, &'static str)> {
-    if files > 0 && !intake.is_some_and(|intake| intake.files) {
-        return Some(("machine_move_files_outdated", "a outra máquina ainda não recebe arquivos fora do git; atualize-a"));
-    }
+    if let Some(refusal) = files_refusal(intake, files > 0) { return Some(refusal); }
     Some(match too_big(intake, git, 0, files)? {
         SummaryReason::NoSpace => ("machine_move_no_space", "as mudanças e os arquivos não cabem no disco da outra máquina"),
         _ => ("machine_move_package_too_big", "as mudanças e os arquivos passam do que a outra máquina recebe"),

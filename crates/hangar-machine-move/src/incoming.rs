@@ -368,9 +368,13 @@ async fn open_steps(host: &Arc<dyn Receiver>, home: &Path, id: &str) -> Result<V
         note(&h, &i, |record| record.folder = git_manifest.state.map(|state| Folder { cwd: text, state }))
     }).await.map_err(at("git"))?;
 
-    let (from, dest, files) = (unpacked.clone(), cwd.clone(), manifest.files.clone());
-    let files_left = blocking(move || crate::extra::place(&from, &dest, &files)
-        .map_err(|error| OpenError::new(500, "machine_move_files_io", format!("os arquivos fora do git não foram postos: {error}")))).await.map_err(at("files"))?;
+    let (from, dest, files, items) = (unpacked.clone(), cwd.clone(), manifest.files.clone(), manifest.items.clone());
+    let files_left = blocking(move || {
+        let failed = |error: String| OpenError::new(500, "machine_move_files_io", format!("os arquivos fora do git não foram postos: {error}"));
+        // Antes de eles chegarem: nenhum aparece como arquivo novo nem por um instante.
+        git::ignore_here(&dest, &items, &files).map_err(|error| failed(error.detail))?;
+        crate::extra::place(&from, &dest, &files).map_err(|error| failed(error.to_string()))
+    }).await.map_err(at("files"))?;
     if !files_left.is_empty() { tracing::warn!(id, count = files_left.len(), "atalhos que este sistema não cria ficaram de fora da mudança"); }
 
     // Sem modo gravado, a do OpenCode perguntava na origem: aqui ela não pode cair no padrão da máquina.
@@ -544,7 +548,7 @@ mod tests {
                 git: crate::git::GitManifest { id: "m1".into(), branch: None, tip: "a".repeat(40), index: "a".repeat(40), worktree: "a".repeat(40),
                     origin: "o".into(), bundle_sha256: String::new(), bytes: 0, state: None },
                 conversation: Conversation::Native { session_id: "c".into(), files: vec![ConversationFile { path: bad.into(), sha256: String::new(), bytes: 0 }] },
-                queue: Vec::new(), files: Vec::new(),
+                queue: Vec::new(), files: Vec::new(), items: Vec::new(),
                 source: SourceManifest { machine: "a".into(), os: "linux".into(), cwd: "/x".into() },
             };
             let raw = dir.join("manifest.json");

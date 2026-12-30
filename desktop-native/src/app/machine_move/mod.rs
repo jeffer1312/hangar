@@ -8,7 +8,7 @@ mod dialog;
 mod plan;
 mod scene;
 pub(crate) use plan::{Step as MoveStep, StepKind as MoveStepKind, short_size as move_size};
-pub(crate) use scene::{Anchor as MoveSpot, Place as MovePlace, Rider as MoveOrb, Stage as MoveStage, rider_card as move_rider_card, stage as move_stage, step_row as move_step_row};
+pub(crate) use scene::{HEIGHT as MOVE_STAGE_HEIGHT, Anchor as MoveSpot, Place as MovePlace, Rider as MoveOrb, Stage as MoveStage, rider_card as move_rider_card, stage as move_stage, step_row as move_step_row};
 
 /// O que o app guarda das mudanças: o tamanho do pacote das que pediu (para o "enviando 1,8 MB") e a sessão aberta que
 /// segue para a outra máquina quando chegar lá.
@@ -123,15 +123,18 @@ impl Left {
     fn stays_listed(&self) -> bool { self.keep.unwrap_or_else(|| hangar_workspace::irreplaceable(&self.path)) }
 }
 
-/// O que o git ignora na pasta. `hint`: por que não vem marcado (`secret`, `rebuilt`).
+/// O que o git ignora na pasta, ou um arquivo ou pasta nova, sem commit. `hint`: por que não vem marcado (`secret`, `rebuilt`, `stays`).
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
 #[serde(default)]
-pub(super) struct Ignored { pub(super) path: String, pub(super) bytes: u64, pub(super) keep: bool, pub(super) hint: Option<String> }
-
-/// Um arquivo ou uma pasta nova, sem commit.
-#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
-#[serde(default)]
-pub(super) struct Fresh { pub(super) path: String, pub(super) bytes: u64 }
+pub(super) struct Ignored {
+    pub(super) path: String,
+    pub(super) bytes: u64,
+    pub(super) hint: Option<String>,
+    /// Não se lê aqui ou tem nome que o pacote não aceita.
+    pub(super) blocked: bool,
+    /// O que o arquivo novo pesa no pacote, já comprimido.
+    pub(super) packed: Option<u64>,
+}
 
 /// `GET /api/sessions/{name}/move/preview?machine=`. Campo que falta vale o padrão e campo novo é ignorado: servidor de outra
 /// versão não derruba a janela.
@@ -143,7 +146,6 @@ pub(super) struct Preview {
     pub(super) branch: Option<String>,
     pub(super) local_commits: u64,
     pub(super) changed: u64,
-    pub(super) staged: u64,
     pub(super) untracked: u64,
     pub(super) bytes: u64,
     pub(super) conversation: Option<Conversation>,
@@ -154,7 +156,7 @@ pub(super) struct Preview {
     /// `None`: servidor de antes, que não leva arquivo fora do git nem o grupo.
     pub(super) ignored: Option<Vec<Ignored>>,
     /// O que é novo e vai com o git, se a pessoa não desmarcar.
-    pub(super) fresh: Vec<Fresh>,
+    pub(super) fresh: Vec<Ignored>,
     /// Recusada só pelo tamanho: quanto tirar dos arquivos novos para caber lá.
     pub(super) over: Option<u64>,
     /// A pasta daqui sai quando a sessão vai.
@@ -182,6 +184,9 @@ impl Preview {
         out.files_room = self.files_room.map(|room| room.saturating_add(left.saturating_sub(self.over.unwrap_or(0))));
         if let Some(conversation) = out.conversation.as_mut().filter(|c| c.mode == "summary" && c.over.is_some_and(|over| over <= left)) {
             (conversation.mode, conversation.reason) = ("native".into(), None);
+            // Ela ocupa o espaço que os arquivos teriam.
+            let whole = conversation.bytes.unwrap_or(0);
+            out.files_room = out.files_room.map(|room| room.saturating_sub(whole));
         }
         out
     }
@@ -201,11 +206,6 @@ impl Preview {
             route @ ("lan" | "saved" | "connect") => Some(tr_shared(&format!("machine_move_route_{route}"), &[])),
             _ => None,
         }
-    }
-
-    /// Os ignorados que somem com a pasta (`.env`, banco local): a linha em vermelho.
-    pub(super) fn deleted_line(&self) -> Option<String> {
-        (!self.ignored_deleted.is_empty()).then(|| tr_shared("machine_move_deleted", &[("files", &self.ignored_deleted.join(", "))]))
     }
 
     /// Os ignorados que não vão, com o tamanho; além de `LEFT_SHOWN`, só a conta do resto, menos os que não se refazem lá (`keep`).
@@ -398,9 +398,9 @@ impl Hangar {
     fn machine_move_tell(&mut self, cx: &mut Context<Self>) {
         let Some(open) = &self.machine_moves.open else { return };
         let Some(view) = open.view.upgrade() else { self.machine_moves.open = None; return };
-        let here = self.sessions_of(&open.from).to_vec();
-        let there = open.to.as_ref().map(|to| self.sessions_of(to).to_vec()).unwrap_or_default();
-        view.update(cx, |view, cx| view.hear(&here, &there, cx));
+        let here = self.sessions_of(&open.from);
+        let there = open.to.as_ref().map_or(&[][..], |to| self.sessions_of(to));
+        view.update(cx, |view, cx| view.hear(here, there, cx));
     }
 
     /// A cada lista: a sessão aberta que está mudando de máquina passa a ser seguida, e quando ela sai daqui e aparece lá, a
@@ -593,7 +593,6 @@ mod tests {
         assert_eq!((p.ignored.clone(), p.files_room), (None, None), "servidor de antes não oferece os arquivos nem o grupo");
         assert_eq!((p.whole_bytes(), p.summary_reason()), (300_941_312, None));
         assert!(p.route_name().is_some());
-        assert_eq!(p.deleted_line().as_deref(), Some("Somem desta máquina junto com a pasta: .env, dados.sqlite"));
         assert_eq!(p.left_line().as_deref(), Some("Não vão: node_modules (420,0 MB)"));
         let many = Preview { ignored_left: (0..300).map(|i| Left { path: format!("f{i}"), bytes: Some(1024), keep: None }).collect(), ..Preview::default() };
         assert_eq!(many.left_line().as_deref(), Some("Não vão: f0 (1,0 KB), f1 (1,0 KB), f2 (1,0 KB), f3 (1,0 KB) e mais 296 (296,0 KB)"));
@@ -609,7 +608,7 @@ mod tests {
         assert!(heavy.usable(), "desmarcar resolve");
         let (some, enough) = (heavy.without(40), heavy.without(80));
         assert_eq!((some.over, some.bytes, some.files_room, some.summarized()), (Some(10), 110, Some(0), true));
-        assert_eq!((enough.over, enough.bytes, enough.files_room, enough.whole_bytes()), (Some(0), 70, Some(30), 20));
+        assert_eq!((enough.over, enough.bytes, enough.files_room, enough.whole_bytes()), (Some(0), 70, Some(10), 20), "a conversa inteira divide o espaço com os arquivos");
         assert_eq!(summary("other_path").summary_reason().as_deref(), Some("a pasta lá tem outro caminho"));
         assert_eq!(summary("motivo_novo").summary_reason().as_deref(), Some("motivo_novo"), "motivo novo aparece como veio");
     }

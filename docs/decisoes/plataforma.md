@@ -3554,14 +3554,21 @@ tela só dizia que as mudanças passavam do tamanho.
   `also: [{name, files, leave}]`. A resposta traz em `others` o id de cada companheira ou a recusa dela: uma recusada não
   segura as outras. O cliente não manda campo vazio, porque o servidor anterior recusa o que não conhece.
 - **Cada sessão tem a sua mudança**, com as duas fases de sempre. Todas são reservadas em B antes de a primeira andar: é assim
-  que as que dividem a pasta se enxergam e abrem na mesma worktree lá. Quem divide a pasta manda o mesmo `leave`, porque a cópia
-  de lá é uma só, e só uma leva os `files`.
-- **Prévia.** `ignored` com `keep` e `hint` (`secret`: pode ter senha; `rebuilt`: refaz-se lá), `fresh` (novos sem commit, a pasta
-  nova como um item, maiores primeiro), `deletes`, `files_room` e `folder`. `over` acompanha a recusa que é só de tamanho e diz
+  que as que dividem a pasta se enxergam e abrem na mesma worktree lá. Quem divide a pasta manda os mesmos `files` e `leave`, porque a
+  cópia de lá é uma só: a primeira que chega leva os arquivos, e as outras só os levam se ela falhar (`files_there`).
+- **Prévia.** `ignored` com `keep`, `hint` (`secret`: pode ter senha; `rebuilt`: refaz-se lá) e `blocked` (não se lê aqui ou tem nome
+  que o pacote não aceita: aparece sem poder marcar), `fresh` (novos sem commit, a pasta nova como um item, maiores primeiro),
+  `deletes`, `files_room` e `folder`, que é a raiz do repositório mesmo com a sessão aberta numa subpasta. `fresh[].packed` é o que
+  o item pesa no pacote, já comprimido: descontar o tamanho em disco dizia que cabia e a mudança falhava depois. `over` acompanha a recusa que é só de tamanho e diz
   quanto desmarcar; `conversation.over`, quanto tirar para a conversa ir inteira. O pacote da prévia é montado sem teto para
   medir isso.
 - **O que começa marcado.** Os novos, que já iam, e o ignorado de até 100 MB sem `hint`. Senha só vai com a pessoa marcando.
-- **Arquivo novo desmarcado mantém a worktree daqui**, que sem isso seria apagada com ele dentro.
+- **Arquivo novo desmarcado mantém a worktree daqui**, que sem isso seria apagada com ele dentro. Ela fica sem a branch (HEAD
+  solto), senão a sessão não conseguiria voltar. Outra sessão da pasta que vá depois já o encontra desmarcado (`hint: "stays"`).
+- **A regra que ignora o arquivo pode ser só da máquina de origem** (`info/exclude`, gitignore global). O que chega e nada ignora no
+  destino entra no `info/exclude` de lá: sem isso o `.env` apareceria como arquivo novo e iria no próximo commit.
+- **Uma ida por vez para cada máquina.** Quem volta a trabalhar durante a medida devolve a vez às outras do grupo.
+- **O pacote mora numa pasta fechada (0700)** nas duas máquinas: ele leva `.env` e a conversa.
 - **B antigo** não diz `package.files` na resposta da oferta: `files_room` sai nulo e a tela pede para atualizá-lo.
 
 ## Empresa no Hangar Connect (05/12/2026)

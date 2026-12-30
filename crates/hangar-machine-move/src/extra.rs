@@ -29,30 +29,37 @@ impl ExtraFile {
     pub fn packed(&self) -> String { format!("{PACKAGE_FILES}/{}", self.path) }
 }
 
-/// O que o git ignora em `dir`, com a pasta inteira ignorada como um item só (`node_modules/`).
-pub fn ignored(dir: &Path) -> Vec<String> {
-    hangar_workspace::process::run(dir, &["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"], Duration::from_secs(30))
+fn listed(dir: &Path, args: &[&str]) -> Vec<String> {
+    hangar_workspace::process::run(dir, args, Duration::from_secs(30))
         .map(|out| out.stdout.split('\0').filter(|path| !path.is_empty()).map(str::to_owned).collect()).unwrap_or_default()
 }
 
-/// Os arquivos novos, sem commit, que o git levaria, com o tamanho: a pasta inteira nova é um item só. Os maiores primeiro.
-pub fn fresh(dir: &Path) -> Vec<(String, u64)> {
-    let list = |args: &[&str]| -> Vec<String> {
-        hangar_workspace::process::run(dir, args, Duration::from_secs(30))
-            .map(|out| out.stdout.split('\0').filter(|path| !path.is_empty()).map(str::to_owned).collect()).unwrap_or_default()
-    };
-    let mut items: Vec<(String, u64)> = list(&["ls-files", "--others", "--exclude-standard", "--directory", "--no-empty-directory", "-z"])
-        .into_iter().map(|path| (path, 0)).collect();
+/// O que o git ignora em `dir`, com a pasta inteira ignorada como um item só (`node_modules/`).
+pub fn ignored(dir: &Path) -> Vec<String> { listed(dir, &["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]) }
+
+pub(crate) fn sorted(items: &[String]) -> Vec<String> {
+    let mut items = items.to_vec();
     items.sort();
-    for file in list(&["ls-files", "--others", "--exclude-standard", "-z"]) {
-        let bytes = fs::symlink_metadata(dir.join(&file)).map_or(0, |meta| meta.len());
-        // Os itens não se contêm: o que leva o arquivo é ele mesmo ou a última pasta antes dele na ordem.
-        let at = items.partition_point(|(path, _)| *path <= file);
-        if let Some((path, total)) = at.checked_sub(1).and_then(|at| items.get_mut(at))
-            && (*path == file || path.ends_with('/') && file.starts_with(path.as_str())) { *total += bytes; }
-    }
-    items.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     items
+}
+
+/// Qual de `items` (em ordem) leva `file`. Eles não se contêm: é o próprio arquivo ou a última pasta antes dele.
+pub(crate) fn holder(items: &[String], file: &str) -> Option<usize> {
+    let at = items.partition_point(|item| item.as_str() <= file).checked_sub(1)?;
+    (items[at] == file || items[at].ends_with('/') && file.starts_with(&items[at])).then_some(at)
+}
+
+/// Os arquivos novos, sem commit, que o git levaria, com o tamanho, e quantos são: a pasta inteira nova é um item só. Os maiores primeiro.
+pub fn fresh(dir: &Path) -> (Vec<(String, u64)>, usize) {
+    let items = sorted(&listed(dir, &["ls-files", "--others", "--exclude-standard", "--directory", "--no-empty-directory", "-z"]));
+    let files = listed(dir, &["ls-files", "--others", "--exclude-standard", "-z"]);
+    let mut sizes = vec![0u64; items.len()];
+    for file in &files {
+        if let Some(at) = holder(&items, file) { sizes[at] += fs::symlink_metadata(dir.join(file)).map_or(0, |meta| meta.len()); }
+    }
+    let mut items: Vec<(String, u64)> = items.into_iter().zip(sizes).collect();
+    items.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    (items, files.len())
 }
 
 /// Caminho comum dentro da pasta: o que a pessoa desmarcou nunca aponta para fora dela.
@@ -67,7 +74,8 @@ fn unread(path: &str) -> impl FnOnce(io::Error) -> OpenError + '_ {
     move |error| OpenError::new(409, "machine_move_file_unreadable", format!("{path} não foi lido: {error}"))
 }
 
-/// Os arquivos de `chosen` (itens do `ignored`), com o caminho deles aqui. O que sumiu desde a escolha não vai.
+/// Os arquivos de `chosen` (itens do `ignored`), com o caminho deles aqui. O que sumiu desde a escolha não vai, e o que não
+/// abre recusa já aqui, antes de a sessão parar.
 pub fn collect(dir: &Path, chosen: &[String]) -> Result<Vec<(ExtraFile, PathBuf)>, OpenError> {
     let mut found = Vec::new();
     let mut stack: Vec<String> = chosen.iter().map(|path| path.trim_end_matches('/').to_owned()).collect();
@@ -91,6 +99,10 @@ pub fn collect(dir: &Path, chosen: &[String]) -> Result<Vec<(ExtraFile, PathBuf)
             let link = fs::read_link(&here).map_err(unread(&path))?.to_string_lossy().into_owned();
             found.push((ExtraFile { path, bytes: 0, mode: None, link: Some(link) }, here));
         } else if kind.is_file() {
+            match fs::File::open(&here) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                opened => opened.map_err(unread(&path))?,
+            };
             found.push((ExtraFile { path, bytes: meta.len(), mode: mode_of(&meta), link: None }, here));
         }
     }
@@ -131,9 +143,10 @@ pub fn place(unpacked: &Path, dest: &Path, files: &[ExtraFile]) -> io::Result<Ve
             Some(link) => if !symlink(link, &target)? { left.push(file.path.clone()); },
             None => {
                 let from = unpacked.join(file.packed());
+                // Antes de sair da pasta fechada do pacote: a cópia leva a permissão junto.
+                set_mode(&from, file.mode)?;
                 // A worktree pode morar em outro disco.
                 if fs::rename(&from, &target).is_err() { fs::copy(&from, &target)?; }
-                set_mode(&target, file.mode)?;
             }
         }
     }

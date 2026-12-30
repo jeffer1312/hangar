@@ -1,6 +1,6 @@
 // O que a janela da mudança de máquina decide sem rede: quem vai junto, os arquivos fora do git, o peso e o andamento.
 import { machineMoveReasonText, machineMoveRefusalText } from './machineMove';
-import type { MachineMoveIgnored, MachineMoveLoad, MachineMovePreview, MachineMoveRefusal } from './machineMove';
+import type { MachineMoveLoad, MachineMovePreview, MachineMoveRefusal } from './machineMove';
 import { machineMoveFailed } from './handoff';
 import { fmtBytes } from './format';
 import type { SessionInfo } from './types';
@@ -16,9 +16,12 @@ export function machineMoveCompanions<S extends SessionInfo>(session: S, rows: r
 /** Uma sessão que vai, com a prévia dela. */
 export interface MachineMoveRider { name: string; preview: MachineMovePreview }
 
-/** Um item fora do git na tela: `session` é quem o leva, a primeira da pasta. `fresh`: novo e sem commit, que vai se ninguém desmarcar.
- * `sendable`: a outra máquina o recebe. */
-export interface MachineMoveChip extends MachineMoveIgnored { key: string; folder: string; session: string; deletes: boolean; fresh: boolean; sendable: boolean }
+/** Um item fora do git na tela: `session` é a primeira da pasta. `fresh`: novo e sem commit, que vai se ninguém desmarcar. `shown`: a outra
+ * máquina o recebe; `sendable`: e dá para mandar. `packed`: o que ele pesa no pacote. */
+export interface MachineMoveChip {
+  key: string; path: string; bytes: number; packed: number; hint: 'secret' | 'rebuilt' | 'stays' | null;
+  folder: string; session: string; deletes: boolean; fresh: boolean; shown: boolean; sendable: boolean;
+}
 
 /** A partir disto o arquivo novo pesa na ida e aparece antes dos outros. */
 const HEAVY = 1024 * 1024;
@@ -31,9 +34,13 @@ export function machineMoveChips(riders: readonly MachineMoveRider[]): MachineMo
     const folder = preview.folder ?? name;
     if (folders.has(folder)) return [];
     folders.add(folder);
-    const chip = (item: MachineMoveIgnored, fresh: boolean): MachineMoveChip => ({ ...item, key: `${folder}\n${item.path}`, folder, session: name,
-      deletes: preview.deletes, fresh, sendable: fresh || preview.files_room !== null });
-    return [...preview.fresh.map((item) => chip({ ...item, keep: false, hint: null }, true)), ...(preview.ignored ?? []).map((item) => chip(item, false))];
+    const chip = (path: string, rest: Pick<MachineMoveChip, 'bytes' | 'packed' | 'hint' | 'fresh' | 'shown' | 'sendable'>): MachineMoveChip =>
+      ({ key: `${folder}\n${path}`, path, folder, session: name, deletes: preview.deletes, ...rest });
+    const takes = preview.files_room !== null;
+    return [
+      ...preview.fresh.map(({ path, bytes, packed, stays }) => chip(path, { bytes, packed, hint: stays ? 'stays' : null, fresh: true, shown: true, sendable: true })),
+      ...(preview.ignored ?? []).map(({ path, bytes, hint, blocked }) => chip(path, { bytes, packed: bytes, hint, fresh: false, shown: takes, sendable: takes && !blocked })),
+    ];
   }).sort((a, b) => rank(a) - rank(b));
 }
 
@@ -42,7 +49,7 @@ const STARTS_UP_TO = 100 * 1024 * 1024;
 
 /** Vem marcado o que não se acusa de nada; a senha e o que se refaz lá, não. */
 export const machineMoveStartsPicked = (chip: MachineMoveChip): boolean =>
-  chip.sendable && (chip.fresh || (chip.hint === null && chip.bytes <= STARTS_UP_TO));
+  chip.sendable && chip.hint === null && (chip.fresh || chip.bytes <= STARTS_UP_TO);
 
 const leftIn = (folder: string, chips: readonly MachineMoveChip[], picked: ReadonlySet<string>) =>
   chips.filter((chip) => chip.fresh && chip.folder === folder && !picked.has(chip.key));
@@ -50,11 +57,13 @@ const leftIn = (folder: string, chips: readonly MachineMoveChip[], picked: Reado
 /** As sessões que vão, já sem o peso dos arquivos novos que ficam aqui. */
 export function machineMoveLighter(riders: readonly MachineMoveRider[], chips: readonly MachineMoveChip[], picked: ReadonlySet<string>): MachineMoveRider[] {
   return riders.map(({ name, preview }) => {
-    const left = sum(leftIn(preview.folder ?? name, chips, picked).map((chip) => chip.bytes));
+    const left = sum(leftIn(preview.folder ?? name, chips, picked).map((chip) => chip.packed));
     const { conversation } = preview;
     const whole = conversation.mode === 'summary' && conversation.over !== undefined && conversation.over <= left;
+    // A conversa que volta a ir inteira ocupa o espaço que os arquivos teriam.
+    const room = (preview.files_room ?? 0) + Math.max(0, left - (preview.over ?? 0)) - (whole ? conversation.bytes ?? 0 : 0);
     return { name, preview: { ...preview, bytes: Math.max(0, preview.bytes - left), over: preview.over === null ? null : Math.max(0, preview.over - left),
-      files_room: preview.files_room === null ? null : preview.files_room + Math.max(0, left - (preview.over ?? 0)),
+      files_room: preview.files_room === null ? null : Math.max(0, room),
       conversation: whole ? { ...conversation, mode: 'native', reason: null } : conversation } };
   });
 }
@@ -67,13 +76,13 @@ const sum = (values: readonly number[]) => values.reduce((total, value) => total
 /** Os escolhidos de alguma sessão passam do que cabe lá. */
 export function machineMoveOverRoom(riders: readonly MachineMoveRider[], chips: readonly MachineMoveChip[]): boolean {
   return riders.some(({ name, preview }) => preview.files_room !== null
-    && sum(chips.filter((chip) => !chip.fresh && chip.session === name).map((chip) => chip.bytes)) > preview.files_room);
+    && sum(chips.filter((chip) => !chip.fresh && chip.folder === (preview.folder ?? name)).map((chip) => chip.bytes)) > preview.files_room);
 }
 
-/** O que vai e o que fica. O que fica vai dito em todas as sessões da pasta: a cópia de lá é uma só. */
+/** O que vai e o que fica, dito em todas as sessões da pasta: a cópia de lá é uma só, e a primeira que chegar leva os arquivos. */
 export function machineMoveLoad(riders: readonly MachineMoveRider[], chips: readonly MachineMoveChip[], picked: ReadonlySet<string>): MachineMoveLoad {
   const [own, ...others] = riders.map(({ name, preview }) => ({ name,
-    files: chips.filter((chip) => !chip.fresh && chip.session === name && picked.has(chip.key)).map((chip) => chip.path),
+    files: chips.filter((chip) => !chip.fresh && chip.folder === (preview.folder ?? name) && picked.has(chip.key)).map((chip) => chip.path),
     leave: leftIn(preview.folder ?? name, chips, picked).map((chip) => chip.path) }));
   return { files: own?.files ?? [], leave: own?.leave ?? [], also: others };
 }

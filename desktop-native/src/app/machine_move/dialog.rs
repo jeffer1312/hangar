@@ -164,13 +164,13 @@ impl MoveDialog {
         self.going().into_iter().map(|rider| (rider.0.to_owned(), rider.1.without(plan::left_bytes(rider, chips, &self.picks)))).collect()
     }
 
-    /// O que ainda falta desmarcar para caber lá.
-    fn excess(&self, chips: &[Chip]) -> u64 { self.lighter(chips).iter().filter_map(|(_, preview)| preview.over).max().unwrap_or(0) }
+    /// O que ainda falta desmarcar para caber lá; `lighter` já sem o que fica aqui.
+    fn excess(lighter: &[(String, Preview)]) -> u64 { lighter.iter().filter_map(|(_, preview)| preview.over).max().unwrap_or(0) }
 
     /// Os arquivos marcados não cabem lá.
-    fn over(&self, chips: &[Chip]) -> bool {
+    fn over(&self, chips: &[Chip], lighter: &[(String, Preview)]) -> bool {
         let picked: Vec<&Chip> = chips.iter().filter(|chip| self.picks.has(chip)).collect();
-        plan::over_room(self.lighter(chips).iter().map(|(name, preview)| (name.as_str(), preview)), &picked)
+        plan::over_room(lighter.iter().map(|(name, preview)| (name.as_str(), preview)), &picked)
     }
 
     /// Pede a prévia de cada máquina que ainda não tem; cada resposta chega sozinha.
@@ -272,9 +272,10 @@ impl MoveDialog {
         let going = self.going();
         if going.is_empty() { return; }
         let chips = self.chips();
-        if self.excess(&chips) > 0 || self.over(&chips) { return; }
+        let lighter = self.lighter(&chips);
+        if Self::excess(&lighter) > 0 || self.over(&chips, &lighter) { return; }
         let names: Vec<String> = going.iter().map(|(name, _)| (*name).to_owned()).collect();
-        let bytes = going[0].1.without(plan::left_bytes(going[0], &chips, &self.picks)).bytes;
+        let bytes = lighter[0].1.bytes;
         let Some(id) = machine.id.clone() else { return };
         let body = plan::body(&id, &going, &chips, &self.picks);
         let (key, files) = (machine.key.clone(), chips.iter().filter(|chip| self.picks.has(chip)).count());
@@ -368,8 +369,7 @@ impl MoveDialog {
     }
 
     fn ended(&self) -> Option<End> {
-        let steps: Vec<Step> = self.members.iter().map(|member| member.step.clone()).collect();
-        plan::headline(&steps, "").2
+        plan::end(self.members.iter().map(|member| &member.step))
     }
 
     fn there_name(&self) -> String { self.machines.get(self.shown()).map(|machine| machine.name.clone()).unwrap_or_default() }
@@ -408,7 +408,7 @@ impl MoveDialog {
         Place { icon: machine.icon, name: machine.name.clone(), lines: status.split(" · ").map(str::to_owned).collect(), usable }
     }
 
-    fn stage(&self, width: f32, clock: Clock, cx: &mut Context<Self>) -> Div {
+    fn stage(&self, chips: &[Chip], width: f32, clock: Clock, cx: &mut Context<Self>) -> Div {
         let shown = self.shown();
         let go = clock.since(self.go, SHOW.lasting(300));
         let good = matches!(self.ended(), Some(End::All | End::Some));
@@ -418,7 +418,7 @@ impl MoveDialog {
             let born = member.flown.map_or(if index == 0 { 1.2 } else { 0. }, |from| from.since);
             Orb { slot: member.slot, glyph: member.glyph.clone(), shown: clock.run(born, SHOW.lasting(140)), from: member.flown, travel: member.part.value(clock, PART), sending: member.step.kind == plan::StepKind::Sending }
         }).collect();
-        let files = if self.go.is_some() { self.files_sent } else { self.chips().iter().filter(|chip| self.picks.has(chip)).count() };
+        let files = if self.go.is_some() { self.files_sent } else { chips.iter().filter(|chip| self.picks.has(chip)).count() };
         let route = self.preview(0).and_then(Preview::route_name);
         let pick = cx.listener(|this, index: &usize, window, cx| this.pick_machine(*index, window, cx));
         popup::anchor(scene::stage(scene::Stage { width, now: clock.now, still: clock.still, here: &self.here, there: &self.place(shown), others: &others, route, riders: &orbs, slots: self.slots, files,
@@ -481,6 +481,7 @@ impl MoveDialog {
             let name = if folders > 1 { format!("{} · {path}", chip.session) } else { path.to_owned() };
             let size = plan::short_size(chip.item.bytes);
             let (icon, note) = match chip.item.hint.as_deref() {
+                _ if !chip.sendable => (if chip.item.path.ends_with('/') { IconName::Folder } else { IconName::FileText }, tr_shared("machine_move_hint_blocked", &[])),
                 Some("secret") => (IconName::Key, tr_shared("machine_move_hint_secret", &[])),
                 Some("rebuilt") => (IconName::Folder, format!("{size} · {}", tr_shared("machine_move_hint_rebuilt", &[]))),
                 _ if chip.fresh => (if chip.item.path.ends_with('/') { IconName::Folder } else { IconName::FileText }, format!("{size} · {}", tr_shared("machine_move_hint_fresh", &[]))),
@@ -491,7 +492,7 @@ impl MoveDialog {
             let face = popup::anchor(scene::chip_face(icon, name, note, if on { 1. } else { 0. }), id.clone());
             div().max_w_full().child(scene::enter(div(), clock, 1.04 + (index.min(CHIPS)) as f32 * 0.045).child(div().id(id).role(Role::CheckBox).aria_label(spoken)
                 .aria_toggled(if on { Toggled::True } else { Toggled::False }).rounded(px(11.)).child(face)
-                .when(!self.starting, |el| el.focusable().tab_stop(true).cursor_pointer().hover(|el| el.bg(theme::text().opacity(0.04))).active(|el| el.opacity(0.85))
+                .when(!self.starting && chip.sendable, |el| el.focusable().tab_stop(true).cursor_pointer().hover(|el| el.bg(theme::text().opacity(0.04))).active(|el| el.opacity(0.85))
                     .focus_visible(|el| el.shadow(vec![stage::halo(theme::accent_focus(), 0., 2., 0.)]))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_chip(index, &pressed, cx))))))
         }).collect::<Vec<_>>();
@@ -506,12 +507,11 @@ impl MoveDialog {
     }
 
     /// O que a pessoa precisa saber antes de confirmar e não cabe nas peças.
-    fn notes(&self, chips: &[Chip], over: bool) -> Vec<Div> {
+    fn notes(&self, chips: &[Chip], excess: u64, over: bool) -> Vec<Div> {
         let going = self.going();
         let machine = self.there_name();
         let mut out = Vec::new();
         let Some((_, first)) = going.first() else { return out };
-        let excess = self.excess(chips);
         if excess > 0 { out.push(line(tr_shared("machine_move_excess", &[("size", &plan::short_size(excess)), ("machine", &machine)]), theme::warning())); }
         else if over { out.push(line(tr_shared("machine_move_outside_room", &[("machine", &machine)]), theme::warning())); }
         let lost = if first.ignored.is_none() { first.ignored_deleted.clone() } else { plan::lost(chips, &self.picks) };
@@ -529,8 +529,7 @@ impl MoveDialog {
         out
     }
 
-    fn weight(&self, chips: &[Chip]) -> Option<Div> {
-        let lighter = self.lighter(chips);
+    fn weight(&self, chips: &[Chip], lighter: &[(String, Preview)]) -> Option<Div> {
         let going: Vec<(&str, &Preview)> = lighter.iter().map(|(name, preview)| (name.as_str(), preview)).collect();
         if going.is_empty() { return None; }
         let files: u64 = chips.iter().filter(|chip| !chip.fresh && self.picks.has(chip)).map(|chip| chip.item.bytes).sum();
@@ -543,11 +542,11 @@ impl MoveDialog {
                 .child(div().flex_shrink_0().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).font_features(chrome::tabular()).child(plan::short_size(total)))))
     }
 
-    fn choice(&mut self, width: f32, room: f32, clock: Clock, cx: &mut Context<Self>) -> Div {
+    fn choice(&mut self, chips: &[Chip], width: f32, room: f32, clock: Clock, cx: &mut Context<Self>) -> Div {
         let inner = width - 2. * PAD;
-        let chips = self.chips();
-        let over = self.over(&chips);
-        let shown: Vec<Chip> = chips.iter().filter(|chip| chip.sendable).cloned().collect();
+        let lighter = self.lighter(chips);
+        let (excess, over) = (Self::excess(&lighter), self.over(chips, &lighter));
+        let shown: Vec<Chip> = chips.iter().filter(|chip| chip.shown).cloned().collect();
         let git = self.preview(0).map(|preview| {
             let branch = preview.branch.clone().unwrap_or_else(|| tr_shared("machine_move_detached", &[]));
             let rest = plan::git_text(preview);
@@ -558,15 +557,15 @@ impl MoveDialog {
         });
         let who = self.takes_group().then(|| self.who(inner, clock, cx));
         let outside = (!shown.is_empty()).then(|| self.outside(&shown, clock, cx));
-        let mut notes = self.notes(&chips, over);
+        let mut notes = self.notes(chips, excess, over);
         notes.extend(self.machines.iter().filter(|machine| matches!(machine.offer, Offer::Ready(_) | Offer::Failed(_))).filter_map(|machine| {
             let (why, usable) = machine.offer.status(0);
             (!usable).then(|| line(format!("{}: {why}", machine.name), theme::warning()))
         }));
         let retry = self.api.is_some() && (self.machines.iter().any(|m| matches!(m.offer, Offer::Failed(_))) || self.members.iter().any(|m| m.offers.values().any(|offer| matches!(offer, Offer::Failed(_)))));
-        let weight = self.weight(&chips).map(|weight| scene::enter(weight, clock, 1.25));
+        let weight = self.weight(chips, &lighter).map(|weight| scene::enter(weight, clock, 1.25));
         let error = self.error.clone().map(|error| div().id("machine-move-error").role(Role::Alert).text_size(px(13.)).text_color(theme::danger()).whitespace_normal().child(error));
-        let footer = self.footer(over || self.excess(&chips) > 0, clock, cx);
+        let footer = self.footer(over || excess > 0, clock, cx);
         div().flex().flex_col()
             .child(div().id("machine-move-body").max_h(px(room)).overflow_y_scroll().px(px(PAD)).pb(px(4.)).flex().flex_col()
                 .children(git.map(|git| scene::enter(git, clock, 0.65))).children(who).children(outside)
@@ -661,8 +660,9 @@ impl Render for MoveDialog {
             div().px(px(PAD)).pb(px(PAD)).child(div().id("machine-move-empty").role(Role::Status).text_size(px(14.)).text_center().text_color(theme::muted()).whitespace_normal().child(tr_shared("machine_move_empty", &[])))
         } else {
             let room = (f32::from(viewport.height) - 64. - TITLE - scene::height(self.machines.len().saturating_sub(1)) - FOOT).max(120.);
-            let stage = self.stage(width, clock, cx);
-            let below = if self.go.is_some() { self.journey(room, clock, cx) } else { self.choice(width, room, clock, cx) };
+            let chips = if self.go.is_some() { Vec::new() } else { self.chips() };
+            let stage = self.stage(&chips, width, clock, cx);
+            let below = if self.go.is_some() { self.journey(room, clock, cx) } else { self.choice(&chips, width, room, clock, cx) };
             // O palco é desenhado por último: a esfera que sai do cartão passa por cima dele.
             div().relative().child(below.pt(px(scene::height(self.machines.len().saturating_sub(1))))).child(stage.absolute().left_0().top_0())
         };

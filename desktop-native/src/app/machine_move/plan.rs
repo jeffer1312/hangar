@@ -12,13 +12,13 @@ pub(super) fn companions<'a>(name: &str, rows: &'a [SessionInfo]) -> Vec<&'a Ses
     rows.iter().filter(|row| row.name != name && row.pair_gid.as_ref() == Some(gid) && !row.orq() && !row.handoff.as_ref().is_some_and(moving)).collect()
 }
 
-/// Um item fora do git na tela: `session` é quem o leva, a primeira da pasta. `fresh`: novo e sem commit, que vai se ninguém
-/// desmarcar. `sendable`: a outra máquina o recebe.
+/// Um item fora do git na tela: `session` é a primeira da pasta. `fresh`: novo e sem commit, que vai se ninguém desmarcar.
+/// `shown`: a outra máquina o recebe; `sendable`: e dá para mandar.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Chip { pub key: String, pub folder: String, pub session: String, pub item: Ignored, pub deletes: bool, pub fresh: bool, pub sendable: bool }
+pub(super) struct Chip { pub key: String, pub folder: String, pub session: String, pub item: Ignored, pub deletes: bool, pub fresh: bool, pub shown: bool, pub sendable: bool }
 
 impl Chip {
-    fn starts_picked(&self) -> bool { self.fresh || self.item.hint.is_none() && self.item.bytes <= STARTS_UP_TO }
+    fn starts_picked(&self) -> bool { self.item.hint.is_none() && (self.fresh || self.item.bytes <= STARTS_UP_TO) }
 }
 
 /// A partir disto o arquivo novo pesa na ida e aparece antes dos outros.
@@ -31,10 +31,12 @@ pub(super) fn chips<'a>(riders: impl IntoIterator<Item = (&'a str, &'a Preview)>
     for (name, preview) in riders {
         let folder = preview.folder.as_deref().unwrap_or(name);
         if !folders.insert(folder.to_owned()) { continue; }
-        let chip = |item: Ignored, fresh: bool| Chip { key: format!("{folder}\n{}", item.path), folder: folder.to_owned(), session: name.to_owned(), item,
-            deletes: preview.deletes, fresh, sendable: fresh || preview.files_room.is_some() };
-        out.extend(preview.fresh.iter().map(|item| chip(Ignored { path: item.path.clone(), bytes: item.bytes, ..Ignored::default() }, true)));
-        out.extend(preview.ignored.iter().flatten().map(|item| chip(item.clone(), false)));
+        let chip = |item: &Ignored, fresh: bool| {
+            let shown = fresh || preview.files_room.is_some();
+            Chip { key: format!("{folder}\n{}", item.path), folder: folder.to_owned(), session: name.to_owned(), item: item.clone(), deletes: preview.deletes, fresh, shown, sendable: shown && !item.blocked }
+        };
+        out.extend(preview.fresh.iter().map(|item| chip(item, true)));
+        out.extend(preview.ignored.iter().flatten().map(|item| chip(item, false)));
     }
     out.sort_by_key(|chip| match chip.fresh { true if chip.item.bytes >= HEAVY => 0, false => 1, true => 2 });
     out
@@ -53,19 +55,19 @@ impl Picks {
     }
 }
 
-/// Quanto dos arquivos novos da pasta de `rider` fica aqui.
+/// Quanto do pacote fica aqui com os arquivos novos desmarcados da pasta de `rider`.
 pub(super) fn left_bytes(rider: (&str, &Preview), chips: &[Chip], picks: &Picks) -> u64 {
     let folder = rider.1.folder.as_deref().unwrap_or(rider.0);
-    chips.iter().filter(|chip| chip.fresh && chip.folder == folder && !picks.has(chip)).map(|chip| chip.item.bytes).sum()
+    chips.iter().filter(|chip| chip.fresh && chip.folder == folder && !picks.has(chip)).map(|chip| chip.item.packed.unwrap_or(chip.item.bytes)).sum()
 }
 
-/// O corpo do `POST /move`. Campo vazio não vai: o servidor de antes recusa o que não conhece. O que fica aqui vai dito em todas as
-/// sessões da pasta: a cópia de lá é uma só.
+/// O corpo do `POST /move`. Campo vazio não vai: o servidor de antes recusa o que não conhece. O que vai e o que fica são ditos em
+/// todas as sessões da pasta: a cópia de lá é uma só, e a primeira que chegar leva os arquivos.
 pub(super) fn body(machine: &str, riders: &[(&str, &Preview)], chips: &[Chip], picks: &Picks) -> Value {
     let filled = |mut body: Value, (session, preview): (&str, &Preview)| {
         let folder = preview.folder.as_deref().unwrap_or(session);
         let paths = |keep: &dyn Fn(&&Chip) -> bool| chips.iter().filter(keep).map(|chip| chip.item.path.clone()).collect::<Vec<_>>();
-        let files = paths(&|chip| !chip.fresh && chip.session == session && picks.has(chip));
+        let files = paths(&|chip| !chip.fresh && chip.folder == folder && picks.has(chip));
         let leave = paths(&|chip| chip.fresh && chip.folder == folder && !picks.has(chip));
         if !files.is_empty() { body["files"] = json!(files); }
         if !leave.is_empty() { body["leave"] = json!(leave); }
@@ -80,7 +82,10 @@ pub(super) fn body(machine: &str, riders: &[(&str, &Preview)], chips: &[Chip], p
 
 /// Os escolhidos de alguma sessão passam do que cabe lá.
 pub(super) fn over_room<'a>(riders: impl IntoIterator<Item = (&'a str, &'a Preview)>, picked: &[&Chip]) -> bool {
-    riders.into_iter().any(|(name, preview)| preview.files_room.is_some_and(|room| picked.iter().filter(|chip| !chip.fresh && chip.session == name).map(|chip| chip.item.bytes).sum::<u64>() > room))
+    riders.into_iter().any(|(name, preview)| {
+        let folder = preview.folder.as_deref().unwrap_or(name);
+        preview.files_room.is_some_and(|room| picked.iter().filter(|chip| !chip.fresh && chip.folder == folder).map(|chip| chip.item.bytes).sum::<u64>() > room)
+    })
 }
 
 /// O arquivo novo desmarcado segura a pasta daqui.
@@ -196,22 +201,34 @@ impl Step {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum End { All, Some, None }
 
+/// `None`: alguma ainda anda.
+pub(super) fn end<'a>(steps: impl IntoIterator<Item = &'a Step>) -> Option<End> {
+    let (mut gone, mut total) = (0, 0);
+    for step in steps {
+        if !step.settled() { return None; }
+        total += 1;
+        gone += usize::from(step.kind == StepKind::Done);
+    }
+    Some(match gone { 0 => End::None, gone if gone < total => End::Some, _ => End::All })
+}
+
 /// O título e a frase da ida, e o fim quando todas acabaram.
 pub(crate) fn headline(steps: &[Step], machine: &str) -> (String, String, Option<End>) {
     let total = steps.len();
     let there = [("machine", machine)];
-    if !steps.iter().all(Step::settled) {
+    let Some(end) = end(steps) else {
         let sub = if total > 1 { "machine_move_taking_sub" } else { "machine_move_taking_sub_one" };
         return (tr_shared("machine_move_taking", &there), tr_shared(sub, &[]), None);
-    }
+    };
     let gone = steps.iter().filter(|step| step.kind == StepKind::Done).count();
     let (n, of) = (gone.to_string(), total.to_string());
-    match gone {
-        0 => (tr_shared("machine_move_end_none", &[]), tr_shared(if total > 1 { "machine_move_end_none_sub" } else { "machine_move_end_none_sub_one" }, &[]), Some(End::None)),
-        gone if gone < total => (tr_shared("machine_move_end_some", &[("n", &n), ("total", &of), ("machine", machine)]), tr_shared("machine_move_end_some_sub", &[]), Some(End::Some)),
-        1 => (tr_shared("machine_move_end_one", &there), tr_shared("machine_move_end_one_sub", &[]), Some(End::All)),
-        _ => (tr_shared("machine_move_end_group", &there), tr_shared("machine_move_end_group_sub", &[("n", &n)]), Some(End::All)),
-    }
+    let (title, sub) = match end {
+        End::None => (tr_shared("machine_move_end_none", &[]), tr_shared(if total > 1 { "machine_move_end_none_sub" } else { "machine_move_end_none_sub_one" }, &[])),
+        End::Some => (tr_shared("machine_move_end_some", &[("n", &n), ("total", &of), ("machine", machine)]), tr_shared("machine_move_end_some_sub", &[])),
+        End::All if gone == 1 => (tr_shared("machine_move_end_one", &there), tr_shared("machine_move_end_one_sub", &[])),
+        End::All => (tr_shared("machine_move_end_group", &there), tr_shared("machine_move_end_group_sub", &[("n", &n)])),
+    };
+    (title, sub, Some(end))
 }
 
 #[cfg(test)]
@@ -251,7 +268,7 @@ mod tests {
         let picked = |picks: &Picks| chips.iter().filter(|chip| picks.has(chip)).cloned().collect::<Vec<_>>();
         let first = picked(&picks);
         let refs: Vec<&Chip> = first.iter().collect();
-        assert_eq!(body("casa", &riders, &chips, &picks), json!({"machine": "casa", "files": ["planos/"], "also": [{"name": "b"}, {"name": "c", "files": ["planos/"]}]}));
+        assert_eq!(body("casa", &riders, &chips, &picks), json!({"machine": "casa", "files": ["planos/"], "also": [{"name": "b", "files": ["planos/"]}, {"name": "c", "files": ["planos/"]}]}));
         assert_eq!(body("casa", &riders[..1], &[], &picks), json!({"machine": "casa"}), "o servidor de antes recusa campo que não conhece");
         assert_eq!(lost(&chips, &picks), [".env", "videos/", ".env", "videos/"]);
         assert!(!over_room(riders, &refs));
@@ -274,6 +291,17 @@ mod tests {
         assert!(!picks.toggle(&chips[0]));
         assert_eq!(body("casa", &riders, &chips, &picks), json!({"machine": "casa", "leave": ["videos/"], "also": [{"name": "b", "leave": ["videos/"]}]}));
         assert_eq!((lost(&chips, &picks), left_bytes(riders[1], &chips, &picks)), (Vec::new(), 80 * MB));
+    }
+
+    /// O texto que comprime não abre o espaço do tamanho dele, o que não se copia não se marca e o que já ficou aqui começa desmarcado.
+    #[test]
+    fn what_is_left_behind_counts_as_it_weighs_in_the_package() {
+        let a: Preview = serde_json::from_value(json!({"ok": true, "folder": "/r/a", "files_room": 10, "ignored": [{"path": "pgdata/", "blocked": true}],
+            "fresh": [{"path": "tabela.csv", "bytes": 1000, "packed": 100, "hint": "stays"}, {"path": "a.txt", "bytes": 5}]})).unwrap();
+        let chips = chips([("a", &a)]);
+        let (picks, of) = (Picks::default(), |path: &str| chips.iter().find(|chip| chip.item.path == path).unwrap());
+        assert_eq!(left_bytes(("a", &a), &chips, &picks), 100);
+        assert_eq!(["pgdata/", "tabela.csv", "a.txt"].map(|path| (of(path).shown, of(path).sendable, picks.has(of(path)))), [(true, false, false), (true, true, false), (true, true, true)]);
     }
 
     fn going(phase: &str, extra: Value) -> SessionInfo {

@@ -245,10 +245,11 @@ export function MachineMoveSheet({ serverId, name, onDone, onOpen, onGoing }: {
   const free = members.filter(canJoin);
   const whole = free.length > 0 && free.every(isOn);
   const card = Math.floor((width - 2 * PAD - 2 * GAP) / 3);
-  const visible = chips.filter((chip) => chip.sendable);
+  const visible = chips.filter((chip) => chip.shown);
   const folders = new Set(visible.map((chip) => chip.folder)).size;
   const faceOf = (chip: MachineMoveChip): { icon: IconName; note: string } => {
     const size = fmtBytes(chip.bytes), folder: IconName = chip.path.endsWith('/') ? 'Folder' : 'FileText';
+    if (!chip.sendable) return { icon: folder, note: m.machine_move_hint_blocked() };
     if (chip.fresh) return { icon: folder, note: `${size} · ${m.machine_move_hint_fresh()}` };
     if (chip.hint === 'secret') return { icon: 'Key', note: m.machine_move_hint_secret() };
     return { icon: folder, note: chip.hint === 'rebuilt' ? `${size} · ${m.machine_move_hint_rebuilt()}` : size };
@@ -309,7 +310,7 @@ export function MachineMoveSheet({ serverId, name, onDone, onOpen, onGoing }: {
           <Animated.View entering={enter(1040)} onLayout={place('chips')} style={styles.chips}>
             {(more ? visible : visible.slice(0, CHIPS)).map((chip) => { const path = chip.path.replace(/\/$/, '');
               return <FileChip key={chip.key} {...faceOf(chip)} name={folders > 1 ? `${chip.session} · ${path}` : path} on={marked(chip)} onLayout={place(`chip:${chip.key}`)}
-                onPress={sending ? undefined : () => mark(chip)} />; })}
+                onPress={sending || !chip.sendable ? undefined : () => mark(chip)} />; })}
             {visible.length > CHIPS ? <Pressable accessibilityRole="button" onPress={() => setMore(!more)} hitSlop={4} style={styles.more}>
               <Text style={[styles.small, { color: c.accentText }]}>{more ? m.machine_move_outside_less() : m.machine_move_outside_more({ n: visible.length - CHIPS })}</Text>
             </Pressable> : null}

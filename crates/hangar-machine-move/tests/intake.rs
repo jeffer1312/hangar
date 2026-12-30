@@ -5,7 +5,7 @@ use serde_json::json;
 
 const MIB: u64 = 1024 * 1024;
 
-fn goes(intake: Option<&Intake>, git: u64, conversation: u64) -> ConversationMode { fitted(Native, intake, git, conversation) }
+fn goes(intake: Option<&Intake>, git: u64, conversation: u64) -> ConversationMode { fitted(Native, intake, git, conversation, 0) }
 
 #[test]
 fn a_large_conversation_goes_whole_unless_the_other_machine_cannot_take_it() {
@@ -17,7 +17,7 @@ fn a_large_conversation_goes_whole_unless_the_other_machine_cannot_take_it() {
     assert_eq!(goes(Some(&Intake::here(Some(large))), 0, large), Summary(SummaryReason::NoSpace), "o pacote e o conteúdo aberto ficam juntos");
     assert_eq!(goes(Some(&Intake::here(Some(850 * MIB))), 1, large), Summary(SummaryReason::NoSpace), "a que não encolhe também tem de caber");
     let other = Summary(SummaryReason::OtherPath);
-    assert_eq!(fitted(other, Some(&roomy), 1, 1), other, "o que o agente não leva inteiro segue no resumo");
+    assert_eq!(fitted(other, Some(&roomy), 1, 1, 0), other, "o que o agente não leva inteiro segue no resumo");
 }
 
 #[test]
@@ -38,7 +38,8 @@ fn chosen_files_need_a_machine_that_takes_them_and_room_for_them() {
     assert_eq!((code(Some(&roomy), 10 * MIB), code(Some(&roomy), 2048 * MIB)), (None, Some("machine_move_no_space")));
     assert_eq!((files_room(None, 0, 0), files_room(Some(&before), 0, 0)), (None, None));
     let room = files_room(Some(&roomy), MIB, 100 * MIB).unwrap();
-    assert_eq!((code(Some(&roomy), room), goes(Some(&roomy), MIB, 100 * MIB)), (None, Native), "o que a prévia diz que cabe não é recusado depois");
+    assert_eq!((code(Some(&roomy), room), fitted(Native, Some(&roomy), MIB, 100 * MIB, room)), (None, Native), "o que a prévia diz que cabe não é recusado depois");
+    assert_eq!(fitted(Native, Some(&roomy), MIB, 100 * MIB, room + MIB), Summary(SummaryReason::NoSpace), "a conversa e os arquivos dividem o espaço de lá");
     assert_eq!(files_room(Some(&Intake::here(Some(MIB))), MIB, 0), Some(0));
     assert_eq!(files_room(Some(&Intake::here(None)), MIB, 0), Some(MAX_WHOLE_BYTES - MIB));
 }

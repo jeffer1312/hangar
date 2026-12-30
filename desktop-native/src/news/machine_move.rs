@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 use gpui_kit::{assets::IconName, prelude::FluentBuilder, *};
-use crate::{app::{MoveOrb, MovePlace, MoveSpot, MoveStage, MoveStep, MoveStepKind, move_rider_card, move_size, move_stage, move_step_row}, i18n::{tr, tr_shared},
+use crate::{app::{MOVE_STAGE_HEIGHT as STAGE, MoveOrb, MovePlace, MoveSpot, MoveStage, MoveStep, MoveStepKind, move_rider_card, move_size, move_stage, move_step_row}, i18n::{tr, tr_shared},
     motion::{MAIN_MACHINE_GLIDE, MAIN_MACHINE_SHOW}, theme};
 
 const CYCLE: f32 = 9.5;
@@ -16,7 +16,6 @@ const TRIP: f32 = 1.1;
 const END: f32 = 7.8;
 /// Movimento reduzido: o grupo escolhido, antes de ir.
 const STILL: f32 = 3.2;
-const STAGE: f32 = 216.;
 const CARD_TOP: f32 = STAGE + 34.;
 const HEIGHT: f32 = STAGE + 3. * 64. + 2. * 8. + 14.;
 const SIZES: [u64; 3] = [287 * 1024 * 1024, 144 * 1024 * 1024, 116 * 1024 * 1024];

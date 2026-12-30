@@ -33,7 +33,7 @@ describe('quem vai e o que vai', () => {
     expect(chips.map((c) => [c.session, c.path])).toEqual([['a', 'planos/'], ['a', '.env'], ['a', 'node_modules/'], ['a', 'videos/'], ['c', 'planos/']]);
     const picked = chips.filter(machineMoveStartsPicked);
     const keys = new Set(picked.map((c) => c.key));
-    expect(machineMoveLoad(riders, chips, keys)).toEqual({ files: ['planos/'], leave: [], also: [{ name: 'b', files: [], leave: [] }, { name: 'c', files: ['planos/'], leave: [] }] });
+    expect(machineMoveLoad(riders, chips, keys)).toEqual({ files: ['planos/'], leave: [], also: [{ name: 'b', files: ['planos/'], leave: [] }, { name: 'c', files: ['planos/'], leave: [] }] });
     expect(machineMoveLost(chips, keys)).toEqual(['.env', 'videos/']);
     expect(machineMoveWeight(riders, picked)).toEqual({ sessions: [6000, 6000, 6000], files: 2001, total: 20001 });
     expect([machineMoveOverRoom(riders, picked), machineMoveOverRoom(riders, chips)]).toEqual([false, true]);
@@ -51,8 +51,22 @@ describe('quem vai e o que vai', () => {
     const some = new Set([...all].filter((key) => !key.endsWith('videos/')));
     const lighter = machineMoveLighter(riders, chips, some);
     expect([machineMoveExcess(lighter), machineMoveFolderStays(chips, some), machineMoveLost(chips, new Set())]).toEqual([0, true, []]);
-    expect(lighter[0].preview).toMatchObject({ bytes: 10 * MB, files_room: 30 * MB, conversation: { mode: 'native', reason: null } });
-    expect(machineMoveLoad(riders, chips, some)).toEqual({ files: ['dados.csv'], leave: ['videos/'], also: [{ name: 'b', files: [], leave: ['videos/'] }] });
+    expect(lighter[0].preview).toMatchObject({ bytes: 10 * MB, files_room: 30 * MB - 20, conversation: { mode: 'native', reason: null } });
+    expect(machineMoveLoad(riders, chips, some)).toEqual({ files: ['dados.csv'], leave: ['videos/'], also: [{ name: 'b', files: ['dados.csv'], leave: ['videos/'] }] });
+  });
+
+  it('desmarcar abre o espaço que o arquivo ocupa no pacote, não o do disco', () => {
+    const raw = { ok: false, refusal: { code: 'machine_move_package_too_big' }, over: 500, bytes: 900, fresh: [{ path: 'tabela.csv', bytes: 1000, packed: 100 }, { path: 'filme.mp4', bytes: 800, packed: 790 }] };
+    const riders = [rider('a', raw)];
+    const chips = machineMoveChips(riders);
+    const without = (path: string) => machineMoveExcess(machineMoveLighter(riders, chips, new Set(chips.filter((c) => c.path !== path).map((c) => c.key))));
+    expect([without('tabela.csv'), without('filme.mp4')]).toEqual([400, 0]);
+  });
+
+  it('o que não dá para copiar aparece sem poder marcar, e o que já ficou aqui começa desmarcado', () => {
+    const chips = machineMoveChips([rider('a', { files_room: 10, ignored: [{ path: 'pgdata/', bytes: 0, blocked: true }], fresh: [{ path: 'videos/', bytes: 5, hint: 'stays' }, { path: 'a.txt', bytes: 5 }] })]);
+    const of = (path: string) => { const chip = chips.find((c) => c.path === path)!; return [chip.shown, chip.sendable, machineMoveStartsPicked(chip)]; };
+    expect([of('pgdata/'), of('videos/'), of('a.txt')]).toEqual([[true, false, false], [true, true, false], [true, true, true]]);
   });
 });
 

@@ -20,6 +20,9 @@ pub struct Manifest {
     /// Arquivos fora do git que a pessoa escolheu; só vão a quem disse que os recebe (`Intake::files`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<crate::extra::ExtraFile>,
+    /// Os itens da lista de ignorados que trouxeram os `files`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<String>,
     pub source: SourceManifest,
 }
 

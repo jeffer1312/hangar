@@ -105,8 +105,11 @@ fn joinable(records: &[Incoming], source: &str, state: Option<&str>, branch: &st
         .ok_or_else(|| OpenError::new(409, git::BRANCH_CHECKED_OUT, format!("a branch {branch} já está aberta em {folder}")).with_params(json!({"path": folder})))
 }
 
-/// A pasta onde `branch` está aberta neste repositório, se esta mudança pode entrar nela.
+/// A pasta que a outra sessão da mesma pasta já trouxe, ou aquela onde `branch` está aberta neste repositório, se esta mudança pode
+/// entrar nela.
 fn shared_folder(records: &[Incoming], source: &str, state: Option<&str>, root: Option<&str>, branch: Option<&str>) -> Result<Option<String>, OpenError> {
+    // Pelo estado primeiro: com HEAD solto não há branch para procurar.
+    if let Some(known) = state.and_then(|state| folders_from(records, source).find(|known| known.state == state)) { return Ok(Some(known.cwd.clone())); }
     // Lista que não se lê não recusa aqui: o import confere de novo antes de criar a worktree.
     let (Some(root), Some(branch)) = (root, branch) else { return Ok(None) };
     let Ok(Some(folder)) = git::checked_out_at(Path::new(root), branch) else { return Ok(None) };
@@ -190,6 +193,10 @@ fn make_offer(st: &AppState, body: OfferBody, state: Option<&str>) -> Result<(St
         // A repetida renova a reserva: o prazo conta do último contato de A, que pode esperar o turno por horas.
         if matches!(existing.record.phase, IncomingPhase::Offered | IncomingPhase::Received) {
             existing.record.phase_at = now();
+            // A outra sessão da pasta pode ter clonado o repositório desde a oferta.
+            if existing.plan.repo_root.is_none() && let Ok((Some(root), _)) = find_repo(st, &body.origin) {
+                (existing.plan.repo_root, existing.plan.clone_dir) = (Some(root), None);
+            }
             // A pasta planejada ocupada desde a oferta: a primeira livre ao lado, que A confere antes de parar.
             let cwd = PathBuf::from(&existing.plan.cwd);
             let shared = shared_folder(&records, &body.source, state, existing.plan.repo_root.as_deref(), existing.plan.branch.as_deref())?;
@@ -226,6 +233,11 @@ fn sha_of(raw: &str) -> Option<String> {
     (value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())).then_some(value)
 }
 
+/// O que chega mora numa pasta que só o dono da máquina lê.
+fn closed_cache(home: &Path) -> Result<(), OpenError> {
+    hangar_machine_move::private_cache(home).map(drop).map_err(|_| OpenError::new(500, "machine_move_package_io", "não consegui criar a pasta do pacote"))
+}
+
 /// A mudança ainda recebe o pacote. `false`: já passou dele com este mesmo sha256, e o pedido é repetição.
 fn receiving(record: &Incoming, sha256: Option<&str>) -> Result<bool, OpenError> {
     if record.record.expired(now()) { return Err(OpenError::new(410, "machine_move_offer_expired", "a oferta venceu")); }
@@ -243,7 +255,7 @@ pub async fn package(State(st): State<Arc<AppState>>, ConnectInfo(peer): Connect
     };
     let home = home_of(&st);
     let (h, i) = (home.clone(), id.clone());
-    let current = match blocking(move || load(&h, &i)?.ok_or_else(|| unknown(&i))).await {
+    let current = match blocking(move || { closed_cache(&h)?; load(&h, &i)?.ok_or_else(|| unknown(&i)) }).await {
         Ok(record) => record,
         Err(error) => return reply(Err(error)),
     };
@@ -283,7 +295,7 @@ pub async fn package_part(State(st): State<Arc<AppState>>, ConnectInfo(peer): Co
     let home = home_of(&st);
     let (h, i) = (home.clone(), id.clone());
     // O registro lido primeiro: só um id que existe vira pasta.
-    let checked = blocking(move || receiving(&load(&h, &i)?.ok_or_else(|| unknown(&i))?, None)).await;
+    let checked = blocking(move || { closed_cache(&h)?; receiving(&load(&h, &i)?.ok_or_else(|| unknown(&i))?, None) }).await;
     if let Err(error) = checked { return reply(Err(error)); }
     // Sem tamanho declarado, só o corpo diz que passou.
     let request = request.map(|body| axum::body::Body::new(http_body_util::Limited::new(body, PART_BYTES as usize)));
@@ -560,6 +572,8 @@ mod tests {
         assert_eq!(join(&records, "casa", Some("b"), &cwd), refused);
         assert_eq!(join(&records, "outra", Some("a"), &cwd), refused);
         assert_eq!(join(&records, "casa", Some("a"), "/outra/pasta"), refused);
+        let detached = |state| shared_folder(&records, "casa", Some(state), None, None).ok().flatten();
+        assert_eq!((detached("a"), detached("b")), (Some(cwd.clone()), None), "com HEAD solto, só o estado diz que é a mesma");
         first.record.phase = IncomingPhase::Undone;
         assert_eq!(join(&[first], "casa", Some("a"), &cwd), refused, "a desfeita não deixou pasta");
     }
