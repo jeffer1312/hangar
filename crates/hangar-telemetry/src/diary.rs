@@ -19,7 +19,7 @@ const SCREEN_EVENTS: &[&str] = &[
     "aparelho.atrasou", "api.sem_rede", "api.voltou", "app.abriu", "app.crash", "app.crash_report_failed", "app.memory", "app.memory_failed", "app.oculto", "app.pronto",
     "app.visivel", "atualizacao.pronto", "atualizacao.sw_timeout", "atualizacao.tique", "atualizacao.tique.erro",
     "atualizar.reabrir_falhou", "auto_report.read_failed", "busca.arquivo_conta", "chat.opened", "chat.replay_dropped", "chat.reset", "chat.sincronia_falhou",
-    "chat.vazio_no_fim", "chat.work_detail_failed", "connect.aparelho_falhou", "connect.aparelho_recusado", "connect.apple_failed", "connect.conta_ilegivel",
+    "chat.tail_failed", "chat.vazio_no_fim", "chat.work_detail_failed", "connect.aparelho_falhou", "connect.aparelho_recusado", "connect.apple_failed", "connect.conta_ilegivel",
     "connect.conta_nao_apagada", "connect.google_failed", "connect.identidade_falhou", "connect.install_id_invalid",
     "connect.install_id_no_random", "connect.install_id_unreadable", "connect.install_id_unsaved",
     "connect.leitura_falhou", "connect.rota_nao_gravada", "connect.screen_failed", "connect.settings_failed", "connect.vouch_failed",

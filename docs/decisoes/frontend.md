@@ -314,6 +314,15 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   - Conversa fechada guarda os 400 eventos mais novos, a mesma conta da leitura da volta: menos que isso refaz a lista na reabertura. No
     iPhone, imagens, miniaturas, diagramas e páginas guardados só saem no aviso de falta de memória; no Android, também ao ir para o segundo plano.
     [Motivo](#conversa-fechada-guarda-a-cauda-inteira-no-celular-29122026).
+  - O fim das conversas recentes fica também no aparelho (`stores/chatTails.ts`, na pasta de cache) e desenha antes da resposta. Ele entra em
+    `opening`, como os 40; só vira conversa, com o cursor guardado junto, se a mesma leitura responder 304 ao `ETag` dele. Com 200, o servidor
+    substitui tudo, e a cópia sem nada em comum com ele é apagada. Lista que não é a da resposta (bolha de fora, evento ao vivo, corte por
+    tamanho) vai sem `ETag` nem cursor. Só grava se a chave do cursor for a do transcript da lista. Fila, eco, prévia,
+    pergunta, convite, demonstração e bancada não são gravados. Troca de transcript, de vida ou de agente, 404 e nome reaproveitado apagam;
+    máquina removida, desligada ou com outro endereço, saída do Connect e o "Limpar" de Anexos também. Cofre ilegível não apaga nada. O que for
+    gravado a mais muda a política de privacidade nos dois idiomas. [Motivo](#fim-da-conversa-guardado-no-aparelho-30122026).
+  - A lista de sessões, a gaveta, as worktrees, a notificação, a barra do tablet e o seletor dentro da conversa chamam `preopenChat`
+    (`net/chatOpen.ts`) antes de navegar, no `onPress` e nunca no `onPressIn`, que dispara ao rolar. Sem tela em 5 s, a conexão é solta.
   - Primeira leitura da conversa que falha por algo que passa (rede, servidor subindo) se repete sozinha, com o carregando na tela; o aviso
     com botão só entra se durar, e a recusa aparece na hora. [Motivo](#conversa-que-abre-com-o-servidor-reiniciando-29122026).
   - A parte antiga da conversa sobe em páginas de 100 (`/history?before=<id>&limit=100`), com "Carregando
@@ -3761,3 +3770,38 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
 - **Custo aceito.** Abrir uma linha antiga espera a rede, e cada pedido de detalhe relê a conversa no servidor, um por vez. Se o agente
   regravar com o mesmo id uma chamada que já estava inteira, a tela fica com a anterior até a conversa ser recarregada.
 - **Sem prova ainda.** O tempo de abertura no aparelho e a troca do conteúdo com a lista rolando. O desktop nativo não pede `lite`.
+
+## Fim da conversa guardado no aparelho (30/12/2026)
+
+- **Caso.** Com o app fechado, toda abertura começava em branco e esperava a rede, mesmo numa conversa que não mudou. E a carga só começava
+  depois de a tela montar.
+- **Nada foi medido no aparelho.** O ganho no tempo de abertura, a rolagem durante a gravação e o custo de ler o arquivo são hipótese.
+- **O disco desenha, o servidor decide.** O texto guardado passa por `opening`, que fila, confirmação de envio e conexão não leem. O `ETag` é o do
+  transcript e o da fila: 304 quer dizer que nada foi gravado desde aquela resposta, e só então os eventos e o cursor dela valem.
+- **Cursor.** Um cursor velho já fez o servidor reenviar uma conversa do começo. Por isso ele vai na mesma linha do `ETag`, nunca é usado sem
+  o 304, passa pela prova da conexão e, se pedir reenvio longo, a cópia inteira é apagada.
+- **O que chegou ao vivo depois da leitura** é gravado sem `ETag` nem cursor: a lista já não é a da resposta que eles validam. Desenha do mesmo
+  jeito, e a abertura seguinte recebe 200.
+- **Chamada cortada** na resposta nova não é completada com a do aparelho: o servidor pode ter regravado o texto dela.
+- **Lista depois do 304.** Com o app frio, transcript e agente vêm do arquivo guardado; senão a chegada da lista releria tudo. Se ela disser
+  outra coisa, a conversa reinicia. A vida não vem dele: reabrir a sessão muda a vida e mantém o transcript, e a conversa piscaria.
+- **Conversa errada.** O arquivo leva transcript, vida e agente, e é comparado com a lista ao vivo antes de desenhar, ou assim que ela chega;
+  a vida só decide quando falta o transcript de um lado.
+  Resta um caso: `/clear` feito no computador com o app fechado, aberto antes da lista. A conversa antiga aparece até a primeira resposta.
+- **No `/clear` com a conversa aberta** a lista e o `reset` chegam em qualquer ordem. O cursor traz a chave da conversa que o servidor leu
+  (`{chave}:{posição}`), e só grava se ela estiver no caminho do transcript da lista: nome do arquivo, fim dele no Codex, pasta no Kimi e no
+  Antigravity. Resposta sem esse cursor (servidor antigo, conversa trazida de outra sessão, troca de agente ainda não confirmada) não é guardada.
+- **Leitura em partes.** Os 40 últimos eventos são interpretados na hora e desenham; o resto vem em fatias de 2 ms e entra acima. O 304 espera por
+  ele; estragado, a conversa é pedida de novo sem `ETag`.
+- **Quando grava.** 2 s depois de aplicar a cauda, no fim do turno, ao soltar a tela e ao ir para o fundo. Fora do fundo, em fatias de 2 ms
+  e com a rolagem parada; no fundo, de uma vez, porque o sistema suspende o app em seguida.
+- **Limites.** 20 conversas, 512 mil caracteres cada, 6 MB no total e 7 dias. Saem as gravadas há mais tempo: abrir sem mudança não regrava.
+- **Arquivo, e não MMKV.** O MMKV grava em Documents no iPhone, que vai para o iCloud, e fica inteiro na memória. O arquivo novo é escrito
+  ao lado e trocado, porque a gravação direta pode parar no meio.
+- **Saída de ferramenta pode ter segredo.** Fica com a proteção padrão do sistema; a mais forte pede build novo. A política de privacidade diz isso.
+- **Sair do Connect apaga tudo,** porque as máquinas continuam na lista e nada mais as tiraria. Vale também para a sessão da conta que venceu.
+- **Servidor fora do ar.** Passados 5 s, o aviso continua cobrindo o que está na tela. Deixar a conversa guardada à vista muda a tela e
+  fica para decisão do dono.
+- **Tamanho em Anexos.** As conversas guardadas entram no total, que sem elas dizia não haver nada; ainda não têm linha própria na legenda.
+- **O desktop nativo não tem este recurso.**
+- **Falha de disco** vai ao diário como `chat.tail_failed`, com a operação e o nome do erro, sem caminho nem texto.

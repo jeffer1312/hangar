@@ -418,6 +418,13 @@ describe('teto e limpeza', () => {
     expect(fs.clearVideo).toHaveBeenCalledTimes(1);
   });
 
+  it('as conversas guardadas contam no total, e o Limpar as leva', async () => {
+    fs.files.set('cache/chat-tails/s1/sess.jsonl', { size: 9, mtime: 0 });
+    expect(await cacheUsage()).toMatchObject({ total: 9, files: 0 });
+    await clearMediaCache();
+    expect(fs.files.size).toBe(0);
+  });
+
   it('com player vivo os arquivos saem e o cache do vídeo fica, dito em false', async () => {
     fs.clearVideo.mockRejectedValueOnce(new Error('players exist'));
     fs.files.set('cache/chat-media/x-a.png', { size: 1, mtime: 0 });

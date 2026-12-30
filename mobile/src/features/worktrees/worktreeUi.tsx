@@ -5,6 +5,7 @@ import { fmtBytes, shownState, worktreeIsAgent, worktreesSizeTotal, worktreeTitl
 import type { Tone } from '../../ui/Chip';
 import { StateDot } from '../../ui/StateDot';
 import { useSessions } from '../../stores/sessions';
+import { preopenChat } from '../../net/chatOpen';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 export const STATE_TONE: Record<WorktreeState, Tone> = {
@@ -74,6 +75,7 @@ export function useLiveSessionState(serverId: string, name: string): State | und
 }
 
 export function openSession(serverId: string, name: string) {
+  preopenChat(serverId, name);
   router.push(`/s/${encodeURIComponent(serverId)}/${encodeURIComponent(name)}` as never);
 }
 

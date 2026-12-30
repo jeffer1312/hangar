@@ -22,6 +22,7 @@ import { AgentGroup, AgentRunsContext, RunningAgents, type AgentRuns } from './A
 import { SubagentCard } from './SubagentCard';
 import { workActivity } from './liveWork';
 import { PauseOffScreen, ScrollWatch, useScrollWatch } from '../ui/onScreen';
+import { noteScroll } from '../ui/scrollActivity';
 import { internalReplyFilter, placeVisualRows, projectConversation, toolFilter, turnStart, type ConversationProjection, type ListRow } from './conversationProjection';
 import { conversationInset } from './conversationColumn';
 import { ToolDetailSheet, type ToolDetailHandle } from './tools/ToolDetailSheet';
@@ -719,7 +720,7 @@ export function MessageList({
     if (coasting.current) armCoastingStall();
     onScroll(e);
     // Só a rolagem da pessoa mostra as marcas; a conversa que anda sozinha não.
-    if (dragging.current) rail.current?.scrolled();
+    if (dragging.current) { rail.current?.scrolled(); noteScroll(); }
     scrollWatch.onScroll();
   }, [onScroll, armCoastingStall, scrollWatch.onScroll]);
   const onScrollBeginDrag = useCallback(() => {
