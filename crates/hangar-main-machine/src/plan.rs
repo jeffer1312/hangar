@@ -1262,6 +1262,20 @@ mod tests {
     }
 
     #[test]
+    fn a_setting_asked_again_after_the_main_role_moves_does_not_go_by_itself() {
+        let mut a = Machine::main("a", &[]);
+        let mut b = Machine::with(&[(RULE, "1")]);
+        b.round(&mut a);
+        b.state.ignored.insert(RULE.into(), (Some("1".into()), None));
+        let mut c = Machine::main("c", &[]);
+        assert!(b.round(&mut c).differences.is_empty());
+        b.state.ignored.remove(RULE);
+        b.state.doubt(RULE);
+        let plan = b.round(&mut c);
+        assert_eq!((kinds(&plan), plan.send.len()), (vec![(RULE, Kind::OnlyHere)], 0));
+    }
+
+    #[test]
     fn leave_it_so_beats_a_release_until_the_content_here_changes() {
         let mut main = Machine::main("a", &[(SKILL, "1")]);
         let mut b = Machine::with(&[(SKILL, "minha")]);

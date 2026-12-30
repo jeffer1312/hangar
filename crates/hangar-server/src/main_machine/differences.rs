@@ -405,7 +405,6 @@ pub(super) async fn order(
             (None, None)
         }
     };
-    let everyone = to.is_none();
     let (name, wanted, from) = (entry.to_owned(), stored.clone(), received.clone().filter(|_| missing));
     let released = blocking(st, move |st| {
         if super::standing(st)?.is_none_or(|standing| standing.role != Role::Main) {
@@ -446,10 +445,7 @@ pub(super) async fn order(
         update_state(&st.accounts.env.home, release).map(Ok)
     });
     let number = released.await.map_err(local)??;
-    // A ordem de uma só já responde a ela, e as outras não têm o que buscar.
-    if everyone {
-        st.main_machine.wake();
-    }
+    st.main_machine.wake();
     Ok(Receipt { number, stored, received })
 }
 
@@ -743,13 +739,13 @@ pub(super) fn ignore(st: &Arc<AppState>, entries: &[Entry], batch: Option<&str>)
     Ok(true)
 }
 
-/// O que ficou em "Deixar como está" volta a esperar a pessoa. Sem `rewound`, a versão da principal viria sozinha.
+/// O que ficou em "Deixar como está" volta a esperar a pessoa. Sem a dúvida, a versão de um dos lados iria sozinha.
 pub(super) fn ask_again(st: &Arc<AppState>, entries: &[Entry]) -> io::Result<()> {
     let back: Vec<Difference> = update_state(&st.accounts.env.home, |state| {
         let mut back = Vec::new();
         for entry in entries {
             let Some((here, main)) = state.ignored.remove(entry) else { continue };
-            state.rewound.insert(entry.clone());
+            state.doubt(entry);
             let kind = Kind::between(state.base.contains_key(entry), here.as_deref(), main.as_deref());
             back.push(Difference { entry: entry.clone(), kind, here, main });
         }

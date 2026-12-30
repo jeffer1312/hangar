@@ -334,12 +334,7 @@ async fn entries(st: &Arc<AppState>, query: Option<&str>) -> Result<Response, Re
     let published = blocking(st, publish).await.map_err(|error| unreadable(&error))?;
     drop(settled);
     let mut published = published.ok_or_else(busy)?;
-    let sent = published.sent.remove(&machine).unwrap_or_default();
-    // Só esta máquina pergunta de novo pelo que foi mandado só para ela.
-    if let Some(last) = sent.values().map(|release| release.number).max() {
-        published.revision.push_str(&format!(":{last}"));
-    }
-    for (entry, release) in sent {
+    for (entry, release) in published.sent.remove(&machine).unwrap_or_default() {
         if published.released.get(&entry).is_none_or(|general| general.number < release.number) {
             published.released.insert(entry, release);
         }
