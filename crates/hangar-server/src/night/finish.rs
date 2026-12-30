@@ -69,13 +69,15 @@ pub(super) async fn finish(st: &Arc<AppState>, night: &Night) -> Result<(), Stri
     if produced.facts.unknown && wall_now() < night.ends_at + LIST_GRACE { return Ok(()); }
     let rows = produced.rows;
     let at = super::home(st);
+    let ours: Vec<_> = super::keyed(st, Some(night), &rows).await.into_iter().filter(|(key, row)| super::mine(row) && !night.of(key, &row.name).excluded).collect();
+    // A resposta dada depois da última volta do relógio ainda não foi lida.
+    for (key, row) in &ours { asks::note_left(st, night, key, row).await; }
     let events: Vec<Event> = blocking({ let (at, id) = (at.clone(), night.id.clone()); move || Journal::new(&at, &id).events() }).await.map_err(|e| e.to_string())?;
-    let members = super::keyed(st, Some(night), &rows).await.into_iter().filter(|(key, row)| super::mine(row) && !night.of(key, &row.name).excluded)
-        .map(|(key, row)| {
-            let noted = events.iter().any(|event| event.key == key);
-            let known = super::lock(&st.night.asks).get(&key).cloned();
-            snapshot(night, key, row, noted, known)
-        });
+    let members = ours.into_iter().map(|(key, row)| {
+        let noted = events.iter().any(|event| event.key == key);
+        let known = super::lock(&st.night.asks).get(&key).cloned();
+        snapshot(night, key, row, noted, known)
+    });
     let mut sessions = futures_util::future::join_all(members).await;
     for session in &mut sessions { session.owner_at = super::lock(&st.night.wrote).get(&session.name).copied(); }
     let _changing = st.night.changing.lock().await;

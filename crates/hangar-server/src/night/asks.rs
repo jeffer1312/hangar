@@ -59,26 +59,31 @@ impl Ask {
     pub(super) fn due(&self, now: f64) -> bool { !self.settled && !self.held && now >= self.deadline() + f64::from(self.tries) * RETRY }
 }
 
-/// As perguntas que uma mensagem do modo respondeu, para casar com o que a sessão fizer delas.
+/// As perguntas que o modo respondeu numa sessão durante a noite, na ordem, para casar com o que ela fizer delas.
 #[derive(Debug, Default)]
-pub(super) struct Batch { sent_at: f64, items: Vec<Item> }
+pub(super) struct Batch(Vec<Item>);
 
 #[derive(Debug)]
 struct Item {
     choice: String,
+    sent_at: f64,
+    /// Foi a única da mensagem: a sessão pode citá-la de qualquer jeito.
+    alone: bool,
     /// Como a linha `Ficou para o dono` a cita.
     mark: String,
     question: String,
     option: Option<String>,
-    left: bool,
+    /// O que a sessão disse ao deixá-la para o dono.
+    left: String,
 }
 
 impl Item {
-    fn new(choice: String, picked: Option<Picked>) -> Self {
-        match picked {
-            Some(p) => Self { choice, mark: p.number.map_or_else(|| p.letter.to_string(), |n| n.to_string()), question: asked(&p.source), option: Some(p.option), left: false },
-            None => Self { choice, mark: hangar_night::WHOLE.to_owned(), question: String::new(), option: None, left: false },
-        }
+    fn new(choice: String, picked: Option<Picked>, sent_at: f64, alone: bool) -> Self {
+        let (mark, question, option) = match picked {
+            Some(p) => (p.number.map_or_else(|| p.letter.to_string(), |n| n.to_string()), asked(&p.source), Some(p.option)),
+            None => (hangar_night::WHOLE.to_owned(), String::new(), None),
+        };
+        Self { choice, sent_at, alone, mark, question, option, left: String::new() }
     }
 
     /// A pergunta costuma voltar com outras palavras e a mesma opção. "Sim", sem descrição, serve a qualquer pergunta.
@@ -86,8 +91,10 @@ impl Item {
         self.option.as_ref() == Some(&picked.option) && (picked.option.contains(['—', '–']) || self.question == asked(&picked.source))
     }
 
-    fn leave(&mut self, detail: &str) -> Option<Kind> {
-        (!std::mem::replace(&mut self.left, true)).then(|| Kind::Left { detail: cut(detail), choice: Some(self.choice.clone()) })
+    /// Anota de novo a cada resposta: o dono pode ter escrito outra coisa no meio, e a pergunta segue esperando.
+    fn leave(&mut self, detail: &str) -> Kind {
+        if !detail.is_empty() { self.left = cut(detail); }
+        Kind::Left { detail: self.left.clone(), choice: Some(self.choice.clone()) }
     }
 }
 
@@ -96,9 +103,14 @@ impl Batch {
     fn said(&mut self, at: f64, lines: &[Left]) -> Vec<Kind> {
         let mut found = Vec::new();
         for line in lines {
-            let mut cited: Vec<&mut Item> = self.items.iter_mut().filter(|item| at >= self.sent_at && line.about.contains(&item.mark)).collect();
-            if cited.is_empty() { found.push(Kind::Left { detail: cut(&line.text), choice: None }); }
-            found.extend(cited.iter_mut().filter_map(|item| item.leave(&line.text)));
+            let before = found.len();
+            for mark in &line.about {
+                // O número se repete de uma mensagem para outra: vale a mais recente.
+                let last = self.0.iter().rposition(|item| at >= item.sent_at && item.mark == *mark)
+                    .or_else(|| self.0.iter().rposition(|item| at >= item.sent_at).filter(|i| self.0[*i].alone));
+                if let Some(i) = last { found.push(self.0[i].leave(&line.text)); }
+            }
+            if found.len() == before { found.push(Kind::Left { detail: cut(&line.text), choice: None }); }
         }
         found
     }
@@ -107,8 +119,8 @@ impl Batch {
     fn drop_repeated(&mut self, picked: &mut Vec<Picked>) -> Vec<Kind> {
         let mut found = Vec::new();
         picked.retain(|p| {
-            let Some(item) = self.items.iter_mut().find(|item| item.same(p)) else { return true };
-            found.extend(item.leave(""));
+            let Some(item) = self.0.iter_mut().rfind(|item| item.same(p)) else { return true };
+            found.push(item.leave(""));
             false
         });
         found
@@ -341,21 +353,16 @@ pub(super) async fn answer(st: &Arc<AppState>, night: &Night, key: &str, row: &S
         }
     };
     let now = wall_now();
-    let mut items = Vec::new();
+    let (mut items, alone) = (Vec::new(), choices.len() == 1);
     for (mut choice, picked) in choices {
         (choice.id, choice.key, choice.session, choice.at) = (crate::mods::state::random_hex(8), key.to_owned(), row.name.clone(), now);
         let kind = Kind::Choice { id: choice.id.clone(), question: choice.question.clone(), answer: choice.answer.clone(), options: choice.options.clone() };
         journal(st, night, key, &row.name, kind).await;
         note(st, &night.id, &choice).await;
         // A opção escolhida num formulário não pediu linha nenhuma à sessão: uma que venha depois é de outro assunto.
-        if picked.is_some() || choice.answer.is_none() { items.push(Item::new(choice.id, picked)); }
+        if picked.is_some() || choice.answer.is_none() { items.push(Item::new(choice.id, picked, sent_at, alone)); }
     }
-    let mut batches = super::lock(&st.night.batches);
-    let batch = batches.entry(key.to_owned()).or_default();
-    // As que ficaram para o dono seguem ali: a sessão pode repeti-las mais de uma vez.
-    batch.items.retain(|item| item.left);
-    batch.items.extend(items);
-    batch.sent_at = sent_at;
+    super::lock(&st.night.batches).entry(key.to_owned()).or_default().0.extend(items);
     Ok(true)
 }
 
@@ -468,7 +475,9 @@ mod tests {
 
     /// O lote que `answer` guardaria: as escolhas `c1`, `c2`…
     fn batch(text: &str) -> Batch {
-        Batch { sent_at: 10.0, items: replied(text, None).1.into_iter().enumerate().map(|(at, (_, picked))| Item::new(format!("c{}", at + 1), picked)).collect() }
+        let choices = replied(text, None).1;
+        let alone = choices.len() == 1;
+        Batch(choices.into_iter().enumerate().map(|(at, (_, picked))| Item::new(format!("c{}", at + 1), picked, 10.0, alone)).collect())
     }
 
     fn found(kinds: Vec<Kind>) -> Vec<(Option<String>, String)> {
@@ -507,11 +516,14 @@ mod tests {
         let lines = hangar_night::left("Mudei o texto.\nFicou para o dono: 2 — apagar os temporários");
         assert_eq!(found(two.said(5.0, &lines)), [(None, "apagar os temporários".to_owned())], "resposta anterior à do modo");
         assert_eq!(found(two.said(20.0, &lines)), [(Some("c2".to_owned()), "apagar os temporários".to_owned())]);
-        assert_eq!(found(two.said(30.0, &lines)), [], "a mesma linha na parada seguinte");
+        assert_eq!(found(two.said(30.0, &lines)).len(), 1, "o dono pode ter escrito outra coisa no meio");
+        two.0.extend(batch("Como sigo?\n- A) X (Recomendado)\n- B) Y").0.into_iter().map(|item| Item { choice: "c3".into(), sent_at: 40.0, ..item }));
+        assert_eq!(found(two.said(50.0, &lines))[0].0.as_deref(), Some("c2"), "a resposta seguinte não apaga a anterior");
         let one = "Como sigo?\n- A) X (Recomendado)\n- B) Y";
         let loose = hangar_night::left("Ficou para o dono: testar no celular");
         assert_eq!(found(batch(one).said(20.0, &loose)), [(None, "testar no celular".to_owned())], "seguiu a escolha e deixou outra coisa");
         assert_eq!(found(batch(one).said(20.0, &hangar_night::left("Ficou para o dono: A — é de produção"))), [(Some("c1".to_owned()), "é de produção".to_owned())]);
+        assert_eq!(found(batch(one).said(20.0, &hangar_night::left("Ficou para o dono: 1 — é de produção")))[0].0.as_deref(), Some("c1"), "a única da mensagem");
         let open = "Como sigo?\n- A) X\n- B) Y";
         assert_eq!(found(batch(open).said(20.0, &hangar_night::left("Ficou para o dono: a pergunta — é de produção"))), [(Some("c1".to_owned()), "é de produção".to_owned())]);
     }
@@ -528,7 +540,7 @@ mod tests {
         assert_eq!(repeat(&mut two, other), (vec![], vec!["A".to_owned()]), "o mesmo rótulo noutro assunto é pergunta nova");
         let again = format!("{TWO}\n3. Testo no celular?\n- **A) Testar (Recomendado)** — no aparelho\n- **B) Não** — depois\n");
         assert_eq!(repeat(&mut two, &again), (vec!["c1".to_owned(), "c2".to_owned()], vec!["3A".to_owned()]), "só a nova é respondida");
-        assert_eq!(repeat(&mut two, TWO), (vec![], vec![]), "na terceira vez já está anotada");
+        assert_eq!(repeat(&mut two, TWO), (vec!["c1".to_owned(), "c2".to_owned()], vec![]), "na terceira vez também não é respondida");
         let bare = |question: &str| format!("{question}\n- A) Sim (Recomendado)\n- B) Não");
         let mut yes = batch(&bare("Abro o PR?"));
         assert_eq!(repeat(&mut yes, &bare("Atualizo a documentação?")), (vec![], vec!["A".to_owned()]));

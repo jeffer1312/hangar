@@ -86,17 +86,28 @@ fn nothing(text: &str) -> bool {
     let text = text.to_lowercase();
     let end = text.find(|c: char| !c.is_alphabetic()).unwrap_or(text.len());
     let rest = text[end..].trim_matches(|c: char| !c.is_alphanumeric());
+    const BUT: [&str; 13] = ["além", "alem", "exceto", "salvo", "só", "apenas", "somente", "menos", "fora", "mas", "falta", "faltou", "ser"];
+    let but = rest.split(|c: char| !c.is_alphabetic()).any(|word| BUT.contains(&word));
     match &text[..end] {
         "" => rest.is_empty(),
-        "nada" => !["além", "alem", "exceto", "só", "fora", "mas"].iter().any(|but| rest.split(|c: char| !c.is_alphabetic()).any(|word| word == *but)),
-        "nenhum" | "nenhuma" => rest.is_empty() || rest.starts_with("pend"),
+        "nada" => !but,
+        "nenhum" | "nenhuma" => !but && (rest.is_empty() || rest.starts_with("pend")),
         _ => false,
     }
 }
 
-/// As linhas `LEFT` de uma resposta que deixam algo.
+/// As linhas `LEFT` de uma resposta que deixam algo; a que vem vazia vale pelos itens da lista abaixo dela.
 pub fn left(markdown: &str) -> Vec<Left> {
-    markdown.lines().filter_map(after_left).filter(|text| !nothing(text)).map(|text| {
+    let (mut texts, mut listing) = (Vec::new(), false);
+    for line in markdown.lines() {
+        let item = ["- ", "* ", "+ "].iter().find_map(|bullet| line.trim_start().strip_prefix(bullet));
+        match (after_left(line), item) {
+            (Some(text), _) => { listing = text.is_empty(); texts.push(text); }
+            (None, Some(item)) if listing => texts.push(item.replace(['*', '`'], "").trim().to_owned()),
+            _ => listing &= line.trim().is_empty(),
+        }
+    }
+    texts.into_iter().filter(|text| !nothing(text)).map(|text| {
         let (head, rest) = text.split_once(['—', '–']).or_else(|| text.split_once(" - ")).unwrap_or((&text, ""));
         let about: Vec<String> = head.replace(" e ", ",").split(',').map_while(cited).collect();
         let rest = rest.trim();
@@ -135,9 +146,11 @@ mod tests {
         assert_eq!(read("- `Ficou para o dono: 1A, 3 e 4`"), one("1 3 4", "1A, 3 e 4"));
         assert_eq!(read("Ficou para o dono: A — abrir a janela"), one("A", "abrir a janela"));
         assert_eq!(read("Ficou para o dono: a pergunta — é de produção"), one(WHOLE, "é de produção"));
-        for text in ["731 MB de cópias", "2 pastas", "A tela nova", "nada além do merge do PR 12", "nenhum teste rodou no iPhone"] {
+        for text in ["731 MB de cópias", "2 pastas", "A tela nova", "nada além do merge do PR 12", "nada, falta você aprovar o mock", "Nenhuma pendência, só o merge", "nenhum teste rodou no iPhone"] {
             assert_eq!(read(&format!("Ficou para o dono: {text}")), one("", text));
         }
+        let two = left("**Ficou para o dono:**\n\n- 2 — apagar a cópia\n- testar no celular\n\nAté amanhã.\n- outra lista");
+        assert_eq!(two.iter().map(|left| left.text.as_str()).collect::<Vec<_>>(), ["apagar a cópia", "testar no celular"]);
         for text in ["Ficou para o dono: nada", "Ficou para o dono: nada, tudo publicado.", "Ficou para o dono: Nenhuma pendência", "Ficou para o dono:",
             "O que ficou para o dono: x", "Terminei."] { assert_eq!(read(text), [], "{text}"); }
         assert!(closed("Pronto.\n**Ficou para o dono:** nada") && !closed("Pronto."));
