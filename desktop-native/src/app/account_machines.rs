@@ -357,12 +357,13 @@ pub(super) async fn link_this_computer(api: &Api, account: &str, token: &str, fa
 }
 
 /// Os dois computadores se ligam para as sessões de um falarem com as do outro, como o "Adicionar" da tela sempre fez.
-async fn link_computers(api: Api, machine: ConnectMachine) {
+/// Sem ninguém pedir, o que a pessoa tirou daqui continua fora.
+async fn link_computers(api: Api, machine: ConnectMachine, by_hand: bool) {
     let outcome = async {
         let list = api.server_read(&["connect", "machines"], &[], 15).await?;
         let apart = list["machines"].as_array().is_some_and(|rows| rows.iter().any(|row| row["host"] == machine.host.as_str() && row["added"] == false));
         if !apart { return Ok(()); }
-        api.server_send(reqwest::Method::POST, &["connect", "peers", &machine.machine_id, "link"], None, 15).await.map(drop)
+        api.server_send(reqwest::Method::POST, &["connect", "peers", &machine.machine_id, "link"], (!by_hand).then(|| json!({"auto": true})), 15).await.map(drop)
     };
     if let Err(error) = outcome.await {
         crate::log_line(&format!("connect: os computadores não se ligaram codigo={}", error.code.as_deref().unwrap_or("sem_resposta")));
@@ -424,6 +425,8 @@ pub(in crate::app) struct AccountWatch {
     tries: HashMap<String, usize>,
     /// Os que responderam não a este app desde a última entrada ou liberação.
     answered: HashSet<String>,
+    /// Os que a pessoa mandou adicionar e ainda não entraram: a entrada que vier depois também é pedido dela.
+    wanted: HashSet<String>,
     announced: HashSet<String>,
     denying: HashSet<String>,
     /// O nome com que este computador está entrando na conta: a máquina nova dela não pode entrar aqui como se fosse outra.
@@ -680,6 +683,7 @@ impl Hangar {
             self.change_memory(|memory| { memory.kept_out.remove(&key); }, window, cx);
         }
         self.account.attempts.remove(&machine.host);
+        self.account.wanted.insert(machine.host.clone());
         if machine.online && !unreleased(&machine) && let Some(source) = source.or_else(|| self.account_source(window, cx)) {
             self.enter_account_machine(source, machine, true, window, cx);
         }
@@ -697,6 +701,7 @@ impl Hangar {
         // Quem está no app e foi recusado pode ter sido tirado de propósito: a chave do servidor só entra em quem falta.
         let lender = self.api.clone().filter(|_| !self.active_invite() && !self.in_app_list(&host));
         let answered = self.account.answered.contains(&host);
+        let wanted = self.account.wanted.contains(&host);
         let (tx, rx) = futures::channel::oneshot::channel();
         let (waiting, asked) = futures::channel::oneshot::channel::<()>();
         self.runtime.spawn(async move {
@@ -714,7 +719,7 @@ impl Hangar {
             let entered = result.as_ref().is_ok_and(|(entry, _)| !entry.device_id.is_empty());
             // O token sai uma vez só: a lista o guarda antes de qualquer outro pedido.
             let _ = tx.send(result);
-            if entered && let Some(api) = link { link_computers(api, machine).await; }
+            if entered && let Some(api) = link { link_computers(api, machine, wanted).await; }
         });
         cx.spawn_in(window, async move |this, cx| {
             if asked.await.is_ok() {
@@ -745,6 +750,7 @@ impl Hangar {
                         let url = entry.base_url.clone();
                         let entry = this.keep_entered(entry, machine_id, cx);
                         this.machine_entered(None, &url, &entry.address, cx);
+                        this.account.wanted.remove(&host);
                         let address = super::servers::norm(&entry.address);
                         if this.account.refused.remove(&address) {
                             this.account.reconnect.insert(address);
@@ -814,7 +820,10 @@ impl Hangar {
     pub(super) fn keep_out(&mut self, hosts: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         let keys: Vec<String> = hosts.iter().filter_map(|host| memory_key(host)).collect();
         if keys.is_empty() { return; }
-        for host in &hosts { self.account.attempts.remove(host); }
+        for host in &hosts {
+            self.account.attempts.remove(host);
+            self.account.wanted.remove(host);
+        }
         self.change_memory(|memory| memory.kept_out.extend(keys), window, cx);
     }
 
@@ -826,6 +835,7 @@ impl Hangar {
         account.attempts.clear();
         account.tries.clear();
         account.answered.clear();
+        account.wanted.clear();
         account.added_at.clear();
     }
 

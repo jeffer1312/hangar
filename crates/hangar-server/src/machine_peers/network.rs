@@ -269,7 +269,7 @@ fn through_connect(s: &Service, entry: &Value) -> bool {
 }
 /// O corpo de `POST /api/peers` para `entry` e o aparelho renovado nele com o token novo, ou o motivo
 /// de não mandar nada. Pelo Connect vai um token novo do aparelho desse par: a senha do dono é
-/// recusada lá e não sai desta máquina.
+/// recusada lá e não sai desta máquina. Vai com `auto`: quem tirou esta máquina da lista de lá não a recebe de volta.
 async fn announcement(s: &Service, id: &str, base: &str, entry: &Value) -> Result<(Value, Option<(String, String)>), &'static str> {
     if through_connect(s, entry) {
         let (Some(link), Some(device), Some(devices)) = (s.connect.as_deref(), entry["connect_return_device"].as_str(), s.connect_devices.clone()) else {
@@ -277,12 +277,12 @@ async fn announcement(s: &Service, id: &str, base: &str, entry: &Value) -> Resul
         };
         let rotated = device.to_owned();
         let token = tokio::task::spawn_blocking(move || devices.rotate(&rotated)).await.ok().and_then(Result::ok).ok_or("sem_credencial_connect")?;
-        return Ok((json!({"id":id,"base_url":link,"token":token,"connect":true}), Some((device.to_owned(), token))));
+        return Ok((json!({"id":id,"base_url":link,"token":token,"connect":true,"auto":true}), Some((device.to_owned(), token))));
     }
     if base.is_empty() {
         return Err("sem_endereco");
     }
-    Ok((json!({"id":id,"base_url":base,"token":s.token}), None))
+    Ok((json!({"id":id,"base_url":base,"token":s.token,"auto":true}), None))
 }
 /// Só depois da entrega: quem ficou com o token antigo segue entrando até a próxima.
 async fn settle(s: &Service, device: String, token: String) {
@@ -339,7 +339,7 @@ pub async fn announce(s: &Service, old: &str) -> Value {
                 .call(
                     &peer,
                     reqwest::Method::DELETE,
-                    &format!("/api/peers/{old}"),
+                    &format!("/api/peers/{old}?renamed=true"),
                     None,
                 )
                 .await

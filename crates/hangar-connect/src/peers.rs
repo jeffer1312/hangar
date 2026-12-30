@@ -322,6 +322,8 @@ pub struct PeerLinker {
     pub server_id: String,
     pub links: Links,
     pub former: Option<FormerName>,
+    /// Ninguém pediu esta ligação: a outra máquina recusa se o dono de lá tirou esta.
+    pub auto: bool,
     /// Grava a entrada no `peers.json` desta máquina. Roda fora do executor assíncrono.
     pub save: Arc<dyn Fn(&Value) -> Result<(), ConnectError> + Send + Sync>,
 }
@@ -364,7 +366,7 @@ impl PeerLinker {
                 return Err(error);
             }
         };
-        let handed = json!({"id": self.server_id, "base_url": format!("https://{}", self.linked.host), "token": back, "connect": true});
+        let handed = json!({"id": self.server_id, "base_url": format!("https://{}", self.linked.host), "token": back, "connect": true, "auto": self.auto});
         self.hand_over(&http, &reach, &token, &handed).await.map_err(|_| {
             ConnectError::new(StatusCode::BAD_GATEWAY, "connect_peer_handover_failed", "a outra máquina não recebeu a credencial de volta; anuncie de novo para repetir")
         })?;
@@ -383,7 +385,7 @@ impl PeerLinker {
         let rows: Vec<Value> = fetch(http.get(&peers).bearer_auth(token)).await?;
         let old = |row: &Value| row["id"] == self.server_id.as_str() && self.former.as_ref().is_some_and(|former| former.held_by(row));
         if !rows.iter().any(old) { return Err(Failure::Refused(409)); }
-        fetch::<Value>(http.delete(format!("{peers}/{}", self.server_id)).bearer_auth(token)).await?;
+        fetch::<Value>(http.delete(format!("{peers}/{}?renamed=true", self.server_id)).bearer_auth(token)).await?;
         // Sem a entrada antiga nem a nova, B deixaria de conhecer esta máquina.
         for wait in HANDOVER_WAITS {
             if send().await.is_ok() { return Ok(()); }
@@ -561,7 +563,7 @@ mod tests {
             let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
             let dir = tempfile::tempdir().unwrap();
             let linker = PeerLinker { linked: linked("https://connect.hangar.dev.br"), devices: Arc::new(Store::new(dir.path().to_path_buf(), None)),
-                server_id: "pc".into(), links: Links::default(), former: former("acme", "nome-antigo"), save: Arc::new(|_| Ok(())) };
+                server_id: "pc".into(), links: Links::default(), former: former("acme", "nome-antigo"), auto: false, save: Arc::new(|_| Ok(())) };
             let handed = json!({"id": "pc", "base_url": "https://pc-a.acme.hangar.dev.br", "token": "volta", "connect": true});
             let sent = linker.hand_over(&client(LINK_TIMEOUT).unwrap(), &reach, "credencial", &handed).await;
             server.abort();

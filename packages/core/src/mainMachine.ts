@@ -370,21 +370,28 @@ function backLinkFailed(main: Server, error: unknown): null {
   return null;
 }
 
+/** `registerPeer` sem ninguém ter pedido: quem a pessoa tirou de `server` continua fora, sem ser falha. */
+async function registerAlone(server: Server, id: string, url: string, token: string, signal: AbortSignal): Promise<void> {
+  try { await registerPeer(server, id, url, token, signal, true); }
+  catch (error) { if (errorFields(error).code !== 'peers_removed') throw error; }
+}
+
 /** Liga `machine` à principal onde falta. A ligação que já existe não se regrava: trocar o endereço dela derruba a rota do Connect.
  *  Sem a senha da principal neste aparelho nada é gravado, e a máquina aparece como "Falta ligar". */
-async function link(main: Server, choice: MainChoice, machine: Machine, mainPeers: MachinePeer[] | null, signal: AbortSignal): Promise<void> {
+async function link(main: Server, choice: MainChoice, machine: Machine, mainPeers: MachinePeer[] | null, signal: AbortSignal, auto: boolean): Promise<void> {
+  const register = auto ? registerAlone : registerPeer;
   const view = machine.view;
   const linked = (view?.choice?.main === choice.main && view.mainKnown)
     || (await readMachinePeers(machine.server, signal)).some((peer) => peer.id === choice.main);
   const secret = peerSecret(main);
-  if (!linked && secret) await registerPeer(machine.server, choice.main, await ownerAddress(main, signal), secret, signal);
+  if (!linked && secret) await register(machine.server, choice.main, await ownerAddress(main, signal), secret, signal);
   const back = peerSecret(machine.server);
   if (!mainPeers || !back || mainPeers.some((peer) => peer.id === machine.id)) return;
-  try { await registerPeer(main, machine.id, await ownerAddress(machine.server, signal), back, signal); }
+  try { await register(main, machine.id, await ownerAddress(machine.server, signal), back, signal); }
   catch (error) { backLinkFailed(main, error); }
 }
 
-async function deliver(servers: readonly Server[], reads: MainMachineReads, choice: MainChoice): Promise<MainMachineOutcome> {
+async function deliver(servers: readonly Server[], reads: MainMachineReads, choice: MainChoice, auto: boolean): Promise<MainMachineOutcome> {
   const machines = machinesOf(servers, reads);
   const main = machines.find((machine) => machine.id === choice.main);
   const signal = AbortSignal.timeout(60_000);
@@ -397,7 +404,7 @@ async function deliver(servers: readonly Server[], reads: MainMachineReads, choi
     let reason = '';
     // A ligação vai antes da escolha: é a escolha que começa a primeira sincronização.
     if (main && machine !== main && !choice.apart.includes(machine.id)) {
-      try { await link(main.server, choice, machine, mainPeers, signal); } catch (error) { reason = reasonOf(error); }
+      try { await link(main.server, choice, machine, mainPeers, signal, auto); } catch (error) { reason = reasonOf(error); }
     }
     if (!view.choice || newer(choice, view.choice)) {
       const { stamp, origin } = choice;
@@ -427,14 +434,14 @@ export async function chooseMain(servers: readonly Server[], reads: MainMachineR
   try { view = await call(target.server, '', send('PUT', { main: target.id, apart: [...ids, ...unseen], known })); }
   catch (error) { return { choice: null, reads, failed: [failureOf(target.server, reasonOf(error))] }; }
   if (!view.choice) return { choice: null, reads, failed: [failureOf(target.server, invalidReply().message)] };
-  return deliver(servers, { ...reads, [target.server.id]: { state: 'ok', view } }, view.choice);
+  return deliver(servers, { ...reads, [target.server.id]: { state: 'ok', view } }, view.choice, false);
 }
 
 /** Quem chegou depois: a que responde sem a escolha, com uma mais velha ou sem ligação com a principal recebe as duas, sem perguntar.
  *  Ao abrir o app e ao adicionar máquina. `null`: ainda não há escolha. */
 export async function settleMainMachine(servers: readonly Server[], reads: MainMachineReads, remembered: MainChoice | null): Promise<MainMachineOutcome | null> {
   const choice = currentMainChoice(servers, reads, remembered);
-  return choice && deliver(servers, reads, choice);
+  return choice && deliver(servers, reads, choice, true);
 }
 
 // ---- Andamento ----

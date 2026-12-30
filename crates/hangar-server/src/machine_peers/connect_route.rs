@@ -275,7 +275,7 @@ async fn relink_peer(st: Arc<AppState>, id: String, refused: bool) {
     let (book, key) = (store.clone(), id.clone());
     let Ok(Some(entry)) = tokio::task::spawn_blocking(move || book.tolerant().get(&key).cloned()).await else { return };
     let (Some(machine), Some(token)) = (account_peer(&linked, &entry), entry["token"].as_str()) else { return };
-    let linker = crate::connect::routes::peer_linker(&st, linked, store.clone(), Some((id.clone(), token.to_owned()))).await;
+    let linker = crate::connect::routes::peer_linker(&st, linked, store.clone(), Some((id.clone(), token.to_owned())), true).await;
     let issued = st.connect_devices.list().into_iter().find(|row| entry["connect_return_device"] == row.device_id.as_str()).map(|row| row.created_at);
     if refused && !issued.zip(linker.former.as_ref()).is_some_and(|(at, former)| former.covers(at)) { return; }
     // Sem identificador a outra máquina não tem onde guardar a credencial de volta.

@@ -383,7 +383,7 @@ pub const WARN_CODES: &[&str] = &[
     "page_chrome_offline_refused", "page_chrome_profile_left", "page_chrome_still_alive",
     "page_chrome_tree_kill_failed", "page_chrome_wait_failed", "page_fallback_unread", "page_measure_failed", "pairing_config_failed",
     "pairing_print_failed", "pane_scrollback_failed", "pane_scrollback_unparsed", "panic_marker_write_failed",
-    "panico_leitura_custos", "peers_arquivo_ilegivel", "peers_id_invalido", "peers_unreadable",
+    "panico_leitura_custos", "peers_arquivo_ilegivel", "peers_id_invalido", "peers_removed_unreadable", "peers_unreadable",
     "permission_modes_read_failed", "permission_modes_save_failed", "permission_observe_failed",
     "pi_inbox_delivery_unconfirmed", "pi_inbox_endpoint_failed", "pi_inbox_origin_refused", "pi_inbox_token_refused",
     "picker_still_open", "placeholder_unremoved", "plan_markdown_unreadable", "plan_pin_release_failed",
