@@ -1,4 +1,3 @@
-import { checkForUpdateAsync, fetchUpdateAsync, isEnabled, reloadAsync } from 'expo-updates';
 import { registrarDiag } from '@hangar/core';
 
 // O expo-updates só procura atualização quando o app abre do zero, e usa o que baixou na abertura seguinte. Quem deixa o
@@ -21,9 +20,12 @@ const failed = (error: unknown) => registrarDiag({ evento: 'app.update_failed', 
  * sem gravação nem chamada); sem, procura e baixa para a próxima volta.
  */
 export async function updateOnReturn(awayMs: number, idle: () => boolean, now = Date.now()): Promise<void> {
-  if (!isEnabled || running) return;
+  if (running) return;
   running = true;
   try {
+    // Só na hora: o layout raiz carrega este arquivo, e o módulo nativo não entra na abertura.
+    const { checkForUpdateAsync, fetchUpdateAsync, isEnabled, reloadAsync } = await import('expo-updates');
+    if (!isEnabled) return;
     if (ready) {
       if (awayMs < APPLY_AFTER_MS) return;
       await new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
