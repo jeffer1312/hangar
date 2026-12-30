@@ -333,7 +333,14 @@ fn landing_column(el: impl IntoElement) -> Div {
 thread_local! {
     /// Largura da janela no quadro atual: os degraus da coluna do web são media queries da janela.
     static COLUMN_FRAME: std::cell::Cell<f32> = const { std::cell::Cell::new(1280.) };
+    static SMALL_WINDOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
+
+/// Janela de notebook (1366x768 e menores), pela medida do quadro atual: painel, fila, compositor e cabeçalho apertam as
+/// folgas. Pede as duas medidas: estreita e alta, a conversa tem altura de sobra.
+fn is_small_window(width: f32, height: f32) -> bool { width <= 1400. && height <= 780. }
+
+pub(super) fn small_window() -> bool { SMALL_WINDOW.get() }
 
 /// Caixa da coluna da conversa, como o `max-width` da `.messages-inner` e do `.composer-card` do web (MessageList.svelte,
 /// Chat.svelte, Composer.svelte): teto por degrau da janela, maior com o painel direito aberto, e a escala da Aparência
@@ -8874,6 +8881,7 @@ impl Hangar {
             .when(beta, |el| el.rounded(px(16.)).pl(px(19.)).pr(px(10.)))
             .when(central, |el| el.gap(px(4.)).pt(px(6.)).pb(px(6.)))
             .when(beta && !central && !new_chat, |el| el.gap(px(14.)).pt(px(14.)).pb(px(12.)))
+            .when(small_window() && !central && !new_chat, |el| el.gap(px(4.)).pt(px(8.)).pb(px(6.)))
             .children(owner_ask)
             .children(refs_tray)
             .when_some(tray, |el, tray| el.child(tray))
@@ -9802,6 +9810,7 @@ impl Hangar {
         // As faixas, as peças e as opções de cada vista.
         crate::row_layout::generation().hash(&mut h);
         sidebar_width_px.hash(&mut h);
+        small_window().hash(&mut h);
         match item {
             SidebarItem::Empty(msg) => { 0u8.hash(&mut h); msg.hash(&mut h); }
             SidebarItem::ChipsEmpty => { 1u8.hash(&mut h); }
@@ -10664,9 +10673,13 @@ impl Hangar {
         if let Some(owner) = session.owner.clone() { badges.push(badge(format!("👤 {owner}"), theme::muted()).into_any_element()); }
         // De quem é a sessão de fora e o acesso esperando liberação ficam à vista mesmo com a peça Grupo oculta.
         let group_shown = frame.view_layout().shown_in(ItemKind::Group).is_some();
-        if !group_shown { badges.extend(pair_badges(&session).map(IntoElement::into_any_element)); }
+        // Na janela pequena o dono desce para a última linha: ao lado do nome, cortava os dois.
+        let owner_below = session.outside.as_ref().filter(|_| small_window() && !compact)
+            .map(|o| tr_shared("pair_from_owner", &[("dono", &o.owner)]));
+        let beside_name = owner_below.is_none();
+        if !group_shown { badges.extend(pair_badges(&session, beside_name).map(IntoElement::into_any_element)); }
         parts.put(ItemKind::Badges, (!badges.is_empty()).then(|| div().flex_shrink_0().flex().items_center().gap(px(6.)).children(badges)));
-        let group: Vec<AnyElement> = pair_badges(&session).filter(|_| group_shown).map(IntoElement::into_any_element)
+        let group: Vec<AnyElement> = pair_badges(&session, beside_name).filter(|_| group_shown).map(IntoElement::into_any_element)
             .chain(seal.filter(|_| trim.is_none()).map(|seal| self.render_seal(&target, seal, cx).into_any_element())).collect();
         parts.put(ItemKind::Group, (!group.is_empty()).then(|| div().flex_shrink_0().flex().items_center().gap(px(6.)).children(group)));
         parts.put(ItemKind::Review, chrome::subagents_and_review(subagents, false,
@@ -10739,6 +10752,13 @@ impl Hangar {
             match lines.iter().position(|l| Some(l.slot) == slot).filter(|at| *at > 0) {
                 Some(at) => lines[at].elements = vec![line],
                 None => lines.insert(1.min(lines.len()), row_pieces::Line { slot: crate::row_layout::Slot::Line2, elements: vec![line], name_at: None }),
+            }
+        }
+        if let Some(text) = owner_below {
+            let part = div().min_w_0().truncate().child(text).into_any_element();
+            match lines.last_mut().filter(|line| line.slot != crate::row_layout::Slot::Line1) {
+                Some(line) => line.elements.push(part),
+                None => lines.push(row_pieces::Line { slot: crate::row_layout::Slot::Line2, elements: vec![part], name_at: None }),
             }
         }
         if let Some((end, first)) = state_end.zip(lines.first_mut()) { first.elements.push(end); }
@@ -10964,9 +10984,9 @@ pub(crate) fn badge(text: String, color: Hsla) -> Div {
         .text_size(px(10.)).text_color(color).child(text)
 }
 
-/// Selos do par externo na linha: "de <dono>" na sessão de fora e o acesso completo que espera o "Liberar".
-fn pair_badges(session: &SessionInfo) -> impl Iterator<Item = Div> {
-    let outside = session.outside.as_ref().map(|o| badge(tr_shared("pair_from_owner", &[("dono", &o.owner)]), theme::accent()));
+/// Selos do par externo na linha: "de <dono>" na sessão de fora (`owner`) e o acesso completo que espera o "Liberar".
+fn pair_badges(session: &SessionInfo, owner: bool) -> impl Iterator<Item = Div> {
+    let outside = session.outside.as_ref().filter(|_| owner).map(|o| badge(tr_shared("pair_from_owner", &[("dono", &o.owner)]), theme::accent()));
     // O acesso que eu tenho na sessão de outra pessoa, como no selo do celular.
     let level = session.outside.as_ref().and(session.guest_kind.as_deref())
         .map(|kind| badge(tr_shared(if kind == "share" { "pair_level_full_short" } else { "pair_level_view_short" }, &[]), theme::muted()));
@@ -12887,7 +12907,9 @@ impl Render for Hangar {
         // Vive até o fim do desenho: as âncoras da raiz deste quadro valem a partir dele (`popup::RootFrame`).
         let _anchors = popup::root_frame();
         // O cabeçalho e a lista precisam decidir juntos onde fica o histórico neste quadro.
-        COLUMN_FRAME.set(f32::from(window.viewport_size().width));
+        let viewport = window.viewport_size();
+        COLUMN_FRAME.set(f32::from(viewport.width));
+        SMALL_WINDOW.set(is_small_window(f32::from(viewport.width), f32::from(viewport.height)));
         self.display_scale = window.scale_factor();
         self.leave_tab_preview_event();
         self.sync_a11y_retain(window, cx);
@@ -13029,16 +13051,17 @@ impl Render for Hangar {
                 .child(div().flex_1().min_w_0().flex().flex_col().justify_center().child(div().min_w_0().flex().items_center().gap(px(10.))
                 // Sem sessão o nome do app já está na barra da janela; repetido aqui só disputava com a tela inicial.
                 .children(selected_name.clone().or_else(|| opening.as_ref().map(|o| o.name.clone()))
-                    .map(|name| div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).when(beta_header, |el| el.text_size(px(17.))).child(name)))
-                // Conversa nova: pasta e máquina em 14 px, cada uma com o próprio ícone, separadas por um ponto.
-                .when_some(place.clone().filter(|_| beta_header), |el, place| el.child(div().id("session-place").min_w_0().flex().items_center().gap(px(6.))
+                    .map(|name| div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).when(beta_header, |el| el.text_size(px(17.))).child(name)))
+                // Conversa nova: pasta e máquina em 14 px, cada uma com o próprio ícone, separadas por um ponto. Elas cedem o
+                // lugar antes do nome, que só corta quando já não sobra nada delas.
+                .when_some(place.clone().filter(|_| beta_header), |el, place| el.child(div().id("session-place").min_w_0().flex_shrink(1000.).flex().items_center().gap(px(6.))
                     .text_size(px(14.)).text_color(theme::muted()).aria_label(place)
                     .when_some(self.selected.as_ref().and_then(folder_name), |el, folder| el
                         .child(chrome::small_icon(IconName::Folder, 14., theme::muted()))
                         .child(div().min_w_0().truncate().child(folder)).child("·"))
                     .child(chrome::small_icon(IconName::Server, 14., theme::muted()))
                     .child(div().min_w_0().truncate().child(self.session_label(cx)))))
-                .when_some(place.filter(|_| !beta_header), |el, place| el.child(div().id("session-place").min_w_0().flex().items_center().gap(px(4.)).text_color(theme::faint()).aria_label(place)
+                .when_some(place.filter(|_| !beta_header), |el, place| el.child(div().id("session-place").min_w_0().flex_shrink(1000.).overflow_hidden().flex().items_center().gap(px(4.)).text_color(theme::faint()).aria_label(place)
                     .when_some(self.selected.as_ref().and_then(folder_name), |el, folder| el
                         .child(chrome::small_icon(IconName::Folder, 12., theme::faint()))
                         .child(div().min_w_0().truncate().child(folder)).child("@"))
