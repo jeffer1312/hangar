@@ -5,11 +5,18 @@ use super::sidebar::Target;
 use hangar_api::session::{Handoff, HandoffState};
 
 mod dialog;
+mod plan;
+mod scene;
+pub(crate) use plan::{Step as MoveStep, StepKind as MoveStepKind, short_size as move_size};
+pub(crate) use scene::{Anchor as MoveSpot, Place as MovePlace, Rider as MoveOrb, Stage as MoveStage, rider_card as move_rider_card, stage as move_stage, step_row as move_step_row};
 
 /// O que o app guarda das mudanças: o tamanho do pacote das que pediu (para o "enviando 1,8 MB") e a sessão aberta que
 /// segue para a outra máquina quando chegar lá.
 #[derive(Default)]
-pub(super) struct Moves { sizes: HashMap<String, u64>, follow: Option<Follow> }
+pub(super) struct Moves { sizes: HashMap<String, u64>, follow: Option<Follow>, open: Option<Open> }
+
+/// A janela aberta, com a máquina da sessão e, depois do pedido, a de destino: ela segue as linhas das duas.
+struct Open { view: WeakEntity<dialog::MoveDialog>, from: String, to: Option<String> }
 
 #[derive(Clone, Debug, PartialEq)]
 struct Follow { from: Target, to: Target, id: Option<String> }
@@ -99,7 +106,13 @@ impl Notice {
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
 #[serde(default)]
-pub(super) struct Conversation { pub(super) mode: String, pub(super) reason: Option<String>, pub(super) bytes: Option<u64> }
+pub(super) struct Conversation {
+    pub(super) mode: String,
+    pub(super) reason: Option<String>,
+    pub(super) bytes: Option<u64>,
+    /// No resumo por tamanho: quanto tirar dos arquivos novos para ela ir inteira.
+    pub(super) over: Option<u64>,
+}
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
 #[serde(default)]
@@ -109,6 +122,16 @@ impl Left {
     /// Servidor de antes da marca: vale o nome.
     fn stays_listed(&self) -> bool { self.keep.unwrap_or_else(|| hangar_workspace::irreplaceable(&self.path)) }
 }
+
+/// O que o git ignora na pasta. `hint`: por que não vem marcado (`secret`, `rebuilt`).
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
+#[serde(default)]
+pub(super) struct Ignored { pub(super) path: String, pub(super) bytes: u64, pub(super) keep: bool, pub(super) hint: Option<String> }
+
+/// Um arquivo ou uma pasta nova, sem commit.
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
+#[serde(default)]
+pub(super) struct Fresh { pub(super) path: String, pub(super) bytes: u64 }
 
 /// `GET /api/sessions/{name}/move/preview?machine=`. Campo que falta vale o padrão e campo novo é ignorado: servidor de outra
 /// versão não derruba a janela.
@@ -128,6 +151,18 @@ pub(super) struct Preview {
     pub(super) clone: bool,
     pub(super) ignored_deleted: Vec<String>,
     pub(super) ignored_left: Vec<Left>,
+    /// `None`: servidor de antes, que não leva arquivo fora do git nem o grupo.
+    pub(super) ignored: Option<Vec<Ignored>>,
+    /// O que é novo e vai com o git, se a pessoa não desmarcar.
+    pub(super) fresh: Vec<Fresh>,
+    /// Recusada só pelo tamanho: quanto tirar dos arquivos novos para caber lá.
+    pub(super) over: Option<u64>,
+    /// A pasta daqui sai quando a sessão vai.
+    pub(super) deletes: bool,
+    /// Quanto cabe lá dos arquivos fora do git; `None`: a outra máquina não os recebe.
+    pub(super) files_room: Option<u64>,
+    /// A pasta da sessão aqui.
+    pub(super) folder: Option<String>,
     pub(super) warnings: Vec<Notice>,
 }
 
@@ -135,37 +170,35 @@ pub(super) struct Preview {
 const LEFT_SHOWN: usize = 4;
 
 impl Preview {
-    pub(super) fn usable(&self) -> bool { self.ok && self.refusal.is_none() }
+    pub(super) fn usable(&self) -> bool { (self.ok && self.refusal.is_none()) || self.over.is_some() }
 
-    /// "5 arquivos alterados (2 em stage) e 2 novos · 1,8 MB".
-    pub(super) fn files_line(&self) -> String {
-        tr("machine_move_files").replace("{changed}", &self.changed.to_string()).replace("{staged}", &self.staged.to_string())
-            .replace("{untracked}", &self.untracked.to_string()).replace("{size}", &super::device::size_text(self.bytes))
+    pub(super) fn summarized(&self) -> bool { self.conversation.as_ref().is_some_and(|c| c.mode == "summary") }
+
+    /// O que muda na conta quando `left` bytes de arquivos novos ficam aqui.
+    pub(super) fn without(&self, left: u64) -> Self {
+        let mut out = self.clone();
+        out.bytes = self.bytes.saturating_sub(left);
+        out.over = self.over.map(|over| over.saturating_sub(left));
+        out.files_room = self.files_room.map(|room| room.saturating_add(left.saturating_sub(self.over.unwrap_or(0))));
+        if let Some(conversation) = out.conversation.as_mut().filter(|c| c.mode == "summary" && c.over.is_some_and(|over| over <= left)) {
+            (conversation.mode, conversation.reason) = ("native".into(), None);
+        }
+        out
     }
 
-    /// Como a conversa vai: inteira, ou só o resumo com o motivo; clone novo lembra das dependências.
-    pub(super) fn conversation_line(&self) -> String {
-        let conversation = self.conversation.clone().unwrap_or_default();
-        let mut text = if conversation.mode == "summary" {
-            // Motivo é a razão do resumo, não um código de falha: frase própria, ou como veio.
-            let reason_text = |r: &str| crate::i18n::tr_web(&format!("machine_move_reason_{r}"), &HashMap::new()).unwrap_or_else(|| r.to_owned());
-            match conversation.reason.as_deref().map(reason_text) {
-                Some(reason) => format!("{}: {reason}", tr("machine_move_conv_summary")),
-                None => tr("machine_move_conv_summary"),
-            }
-        } else {
-            let whole = tr("machine_move_conv_native");
-            conversation.bytes.map_or(whole.clone(), |bytes| format!("{whole} · {}", super::device::size_text(bytes)))
-        };
-        if self.clone { text = format!("{text} ({})", tr("machine_move_clone_note")); }
-        text
+    /// Por que a conversa vai em resumo: frase própria, ou o motivo como veio.
+    pub(super) fn summary_reason(&self) -> Option<String> {
+        let reason = self.conversation.as_ref()?.reason.as_deref()?;
+        Some(crate::i18n::tr_web(&format!("machine_move_reason_{reason}"), &HashMap::new()).unwrap_or_else(|| reason.to_owned()))
     }
 
-    pub(super) fn route_line(&self) -> Option<String> {
+    /// O tamanho da conversa que vai inteira.
+    pub(super) fn whole_bytes(&self) -> u64 { self.conversation.as_ref().filter(|_| !self.summarized()).and_then(|c| c.bytes).unwrap_or(0) }
+
+    /// Por onde vai, na etiqueta do caminho.
+    pub(super) fn route_name(&self) -> Option<String> {
         match self.route.as_deref()? {
-            "lan" => Some(tr("machine_move_route_lan")),
-            "saved" => Some(tr("machine_move_route_saved")),
-            "connect" => Some(tr("machine_move_route_connect")),
+            route @ ("lan" | "saved" | "connect") => Some(tr_shared(&format!("machine_move_route_{route}"), &[])),
             _ => None,
         }
     }
@@ -207,7 +240,8 @@ impl Offer {
             Offer::Ready(p) if !p.usable() => (p.refusal.as_ref().map_or_else(|| tr_shared("machine_move_failed_unknown", &[]), Notice::text), false),
             Offer::Ready(p) => {
                 let repo = tr_shared(if p.clone { "machine_move_status_clone" } else { "machine_move_status_has_repo" }, &[]);
-                (format!("{repo} · {}", tr_shared("machine_move_status_sessions", &[("n", &sessions.to_string())])), true)
+                let open = match sessions { 1 => tr_shared("machine_move_sessions_one", &[]), n => tr_shared("machine_move_status_sessions", &[("n", &n.to_string())]) };
+                (if sessions == 0 { repo } else { format!("{repo} · {open}") }, true)
             }
         }
     }
@@ -285,13 +319,20 @@ impl Hangar {
         };
         let machines = self.server_choices().into_iter().filter(|c| c.key != target.server).map(|c| {
             let id = self.tags.get(&c.key).and_then(|t| t.machine_id.clone());
-            let tag = self.machine_tag_of(&c.key);
             let offer = if c.offline { Offer::Offline } else if id.is_none() { Offer::Outdated } else { Offer::Loading };
-            dialog::Choice { color: tag.color.unwrap_or_else(|| theme::server_color(&c.id)), name: tag.name, sessions: self.sessions_of(&c.key).len(),
-                key: c.key, id, offer }
+            dialog::Choice { name: self.machine_tag_of(&c.key).name, icon: self.machine_icon_at(&c.key), sessions: self.sessions_of(&c.key).len(), key: c.key, id, offer }
         }).collect();
-        let (hangar, runtime) = (cx.entity().downgrade(), self.runtime.clone());
-        let view = cx.new(|cx| dialog::MoveDialog::new(hangar, Some(api), runtime, target, machines, window, cx));
+        let rows = self.sessions_of(&target.server);
+        let Some(own) = rows.iter().find(|row| row.name == target.name) else { return };
+        let members = std::iter::once(own).chain(plan::companions(&target.name, rows)).enumerate().map(|(slot, row)| dialog::Member::new(row, slot)).collect();
+        self.show_machine_move(Some(api), target, machines, members, window, cx);
+    }
+
+    fn show_machine_move(&mut self, api: Option<Api>, target: Target, machines: Vec<dialog::Choice>, members: Vec<dialog::Member>, window: &mut Window, cx: &mut Context<Self>) {
+        let here = scene::Place { icon: self.machine_icon_at(&target.server), name: self.machine_tag_of(&target.server).name, lines: vec![tr_shared("machine_move_here", &[])], usable: true };
+        let (hangar, runtime, from) = (cx.entity().downgrade(), self.runtime.clone(), target.server.clone());
+        let view = cx.new(|cx| dialog::MoveDialog::new(hangar, api, runtime, target, here, machines, members, window, cx));
+        self.machine_moves.open = Some(Open { view: view.downgrade(), from, to: None });
         dialog::show(view, window, cx);
     }
 
@@ -349,12 +390,23 @@ impl Hangar {
     pub(super) fn machine_move_started(&mut self, from: Target, to_key: String, id: Option<String>, bytes: u64) {
         if let Some(id) = &id { self.machine_moves.sizes.insert(id.clone(), bytes); }
         let to = Target::new(&to_key, &from.name);
+        if let Some(open) = self.machine_moves.open.as_mut().filter(|open| open.from == from.server) { open.to = Some(to_key); }
         self.machine_moves.follow = Some(Follow { from, to, id });
+    }
+
+    /// Leva as linhas das duas máquinas à janela aberta: ela é desenhada com o app em atualização e não pode lê-las sozinha.
+    fn machine_move_tell(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &self.machine_moves.open else { return };
+        let Some(view) = open.view.upgrade() else { self.machine_moves.open = None; return };
+        let here = self.sessions_of(&open.from).to_vec();
+        let there = open.to.as_ref().map(|to| self.sessions_of(to).to_vec()).unwrap_or_default();
+        view.update(cx, |view, cx| view.hear(&here, &there, cx));
     }
 
     /// A cada lista: a sessão aberta que está mudando de máquina passa a ser seguida, e quando ela sai daqui e aparece lá, a
     /// seleção vai para `máquina::nome`. Falhou ou a pessoa abriu outra, para de seguir.
     pub(super) fn machine_move_follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.machine_move_tell(cx);
         let selected = self.selected_target();
         if let Some(target) = &selected
             && let Some(h) = self.target_session(target).and_then(|s| s.handoff.as_ref()).filter(|h| moving(h))
@@ -387,17 +439,17 @@ impl Hangar {
     #[cfg(debug_assertions)]
     pub(super) fn machine_move_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let sample: Preview = serde_json::from_value(json!({"ok": true, "branch": "feat/tela-nova", "local_commits": 3, "changed": 5, "staged": 2,
-            "untracked": 2, "bytes": 1_887_437, "conversation": {"mode": "native"}, "route": "lan", "clone": false,
-            "ignored_deleted": [".env", "dados-locais.sqlite"], "ignored_left": [{"path": "node_modules", "bytes": 440_401_920u64}], "warnings": []}))
-            .expect("amostra");
+            "untracked": 2, "bytes": 1_887_437, "conversation": {"mode": "native", "bytes": 300_941_312u64}, "route": "lan", "clone": false, "deletes": true,
+            "files_room": 4_294_967_296u64, "folder": "/r/a", "ignored": [{"path": "planos/", "bytes": 86_016}, {"path": "dados-locais.sqlite", "bytes": 12_582_912, "keep": true},
+                {"path": ".env", "bytes": 512, "keep": true, "hint": "secret"}, {"path": "node_modules/", "bytes": 440_401_920u64, "hint": "rebuilt"}],
+            "fresh": [{"path": "videos/", "bytes": 95_420_416u64}], "ignored_deleted": [".env"], "warnings": []})).expect("amostra");
         let cloning = Preview { clone: true, ..sample.clone() };
-        let machine = |name: &str, color: Hsla, sessions: usize, offer: Offer| dialog::Choice { key: name.into(), id: Some(name.into()),
-            name: name.into(), color, sessions, offer };
+        let machine = |name: &str, icon: IconName, sessions: usize, offer: Offer| dialog::Choice { key: name.into(), id: Some(name.into()), name: name.into(), icon, sessions, offer };
         let machines = vec![
-            machine("notebook", theme::server_color("notebook"), 7, Offer::Ready(Box::new(sample))),
-            machine("desktop-sala", theme::server_color("desktop-sala"), 2, Offer::Ready(Box::new(cloning))),
-            machine("servidor", theme::faint(), 0, Offer::Offline),
-            machine("vm-teste", theme::faint(), 0, Offer::Outdated),
+            machine("notebook", IconName::Laptop, 7, Offer::Ready(Box::new(sample.clone()))),
+            machine("desktop-sala", IconName::Monitor, 2, Offer::Ready(Box::new(cloning))),
+            machine("servidor", IconName::Laptop, 0, Offer::Offline),
+            machine("vm-teste", IconName::Laptop, 0, Offer::Outdated),
         ];
         let session = |name: &str, phase: &str, extra: Value| -> SessionInfo {
             let mut handoff = json!({"state": "running", "provider": "claude", "account": "", "machine": "notebook", "move_id": format!("m-{name}"),
@@ -417,9 +469,14 @@ impl Hangar {
         self.replace_sessions(sessions, Vec::new(), window, cx);
         self.list_online = true;
         let target = Target::new(&self.active_key(), "enviando");
-        let (hangar, runtime) = (cx.entity().downgrade(), self.runtime.clone());
-        let view = cx.new(|cx| dialog::MoveDialog::new(hangar, None, runtime, target, machines, window, cx));
-        dialog::show(view, window, cx);
+        let member = |name: &str, provider: &str, slot: usize, offer: Preview| {
+            let mut member = dialog::Member::new(&serde_json::from_value(json!({"name": name, "state": "idle", "provider": provider})).expect("amostra"), slot);
+            member.offers = (0..2).map(|machine| (machine, Offer::Ready(Box::new(offer.clone())))).collect();
+            member
+        };
+        let short = Preview { conversation: Some(Conversation { mode: "summary".into(), reason: Some("too_big".into()), ..Default::default() }), folder: Some("/r/c".into()), ignored: Some(Vec::new()), ..sample.clone() };
+        let members = vec![member("enviando", "claude", 0, sample.clone()), member("revisao", "codex", 1, sample), member("testes", "claude", 2, short)];
+        self.show_machine_move(None, target, machines, members, window, cx);
         cx.notify();
     }
 }
@@ -529,13 +586,13 @@ mod tests {
     }
 
     #[test]
-    fn machine_move_preview_lines_follow_the_mock() {
+    fn machine_move_preview_lines_say_what_stays_and_how_the_conversation_goes() {
         crate::i18n::english_in_this_thread(false);
-        let p: Preview = serde_json::from_value(json!({"ok": true, "changed": 5, "staged": 2, "untracked": 2, "bytes": 1_887_437,
-            "conversation": {"mode": "native"}, "ignored_deleted": [".env", "dados.sqlite"], "ignored_left": [{"path": "node_modules", "bytes": 440_401_920u64}]}))
-            .unwrap();
-        assert_eq!(p.files_line(), "5 arquivos alterados (2 em stage) e 2 novos · 1,8 MB");
-        assert_eq!(p.conversation_line(), "Conversa inteira: o agente continua de onde parou");
+        let p: Preview = serde_json::from_value(json!({"ok": true, "conversation": {"mode": "native", "bytes": 300_941_312u64}, "route": "lan",
+            "ignored_deleted": [".env", "dados.sqlite"], "ignored_left": [{"path": "node_modules", "bytes": 440_401_920u64}]})).unwrap();
+        assert_eq!((p.ignored.clone(), p.files_room), (None, None), "servidor de antes não oferece os arquivos nem o grupo");
+        assert_eq!((p.whole_bytes(), p.summary_reason()), (300_941_312, None));
+        assert!(p.route_name().is_some());
         assert_eq!(p.deleted_line().as_deref(), Some("Somem desta máquina junto com a pasta: .env, dados.sqlite"));
         assert_eq!(p.left_line().as_deref(), Some("Não vão: node_modules (420,0 MB)"));
         let many = Preview { ignored_left: (0..300).map(|i| Left { path: format!("f{i}"), bytes: Some(1024), keep: None }).collect(), ..Preview::default() };
@@ -545,14 +602,15 @@ mod tests {
         assert!(line.contains("f5") && !line.contains("f6"), "o que não se refaz lá aparece sempre: {line}");
         let old = Preview { ignored_left: (0..5).map(|i| Left { path: format!(".env.{i}"), bytes: Some(1024), keep: None }).collect(), ..Preview::default() };
         assert!(old.left_line().unwrap().contains(".env.4"), "servidor sem a marca: vale o nome");
-        let summary = Preview { conversation: Some(Conversation { mode: "summary".into(), ..Default::default() }), clone: true, ..p };
-        assert_eq!(summary.conversation_line(), "Só um resumo da conversa vai junto (clone novo: instale as dependências lá)");
-        let reason = |r: &str| Preview { conversation: Some(Conversation { mode: "summary".into(), reason: Some(r.into()), bytes: None }), ..Preview::default() }.conversation_line();
-        assert_eq!(reason("other_path"), "Só um resumo da conversa vai junto: a pasta lá tem outro caminho");
-        assert_eq!(reason("unproven_format"), "Só um resumo da conversa vai junto: a cópia da conversa deste agente não foi comprovada");
-        assert_eq!(reason("no_space"), "Só um resumo da conversa vai junto: a conversa não cabe no disco de lá");
-        let whole: Preview = serde_json::from_value(json!({"ok": true, "conversation": {"mode": "native", "bytes": 300_941_312u64}})).unwrap();
-        assert_eq!(whole.conversation_line(), "Conversa inteira: o agente continua de onde parou · 287,0 MB");
-        assert_eq!(reason("motivo_novo"), "Só um resumo da conversa vai junto: motivo_novo", "motivo novo aparece como veio");
+        let summary = |r: &str| Preview { conversation: Some(Conversation { mode: "summary".into(), reason: Some(r.into()), bytes: Some(9), over: None }), ..Preview::default() };
+        assert_eq!(summary("no_space").whole_bytes(), 0, "o resumo não pesa como a conversa");
+        let heavy: Preview = serde_json::from_value(json!({"ok": false, "refusal": {"code": "machine_move_package_too_big"}, "over": 50, "bytes": 150, "files_room": 0,
+            "conversation": {"mode": "summary", "reason": "too_big", "bytes": 20, "over": 70}})).unwrap();
+        assert!(heavy.usable(), "desmarcar resolve");
+        let (some, enough) = (heavy.without(40), heavy.without(80));
+        assert_eq!((some.over, some.bytes, some.files_room, some.summarized()), (Some(10), 110, Some(0), true));
+        assert_eq!((enough.over, enough.bytes, enough.files_room, enough.whole_bytes()), (Some(0), 70, Some(30), 20));
+        assert_eq!(summary("other_path").summary_reason().as_deref(), Some("a pasta lá tem outro caminho"));
+        assert_eq!(summary("motivo_novo").summary_reason().as_deref(), Some("motivo_novo"), "motivo novo aparece como veio");
     }
 }

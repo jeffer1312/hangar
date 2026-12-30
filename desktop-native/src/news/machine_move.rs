@@ -1,165 +1,70 @@
-//! `continuar-em-outra-maquina`: o menu da sessão abre a janela das máquinas; a escolhida mostra o que vai junto e o que
-//! some com a pasta; "Continuar lá" leva a sessão, a linha mostra a ida e ela reaparece sob a outra máquina.
-//!
-//! A janela repete o desenho de `app/machine_move/dialog.rs` com as mesmas chaves de texto: as peças de lá são privadas do
-//! módulo da tela.
+//! `levar-o-grupo` e `continuar-em-outra-maquina`: o grupo entra no palco e viaja para a outra máquina, uma sessão de cada vez,
+//! com as mesmas peças da janela (`app/machine_move/scene.rs`).
 
 use std::time::Instant;
-use gpui_kit::{component::{ActiveTheme, Disableable, Sizable, StyledExt, button::{Button, ButtonVariants}}, prelude::FluentBuilder, *};
-use crate::{app::{self, chrome, RowSub}, i18n::{tr, tr_shared}, theme};
+use gpui_kit::{assets::IconName, prelude::FluentBuilder, *};
+use crate::{app::{MoveOrb, MovePlace, MoveSpot, MoveStage, MoveStep, MoveStepKind, move_rider_card, move_size, move_stage, move_step_row}, i18n::{tr, tr_shared},
+    motion::{MAIN_MACHINE_GLIDE, MAIN_MACHINE_SHOW}, theme};
 
-const CYCLE: f32 = 9.;
-/// O item "Continuar em outra máquina…" acende no menu.
-const PICK: f32 = 0.7;
-/// A janela abre, com as máquinas ainda sendo conferidas.
-const DIALOG: f32 = 1.3;
-/// As prévias chegam: a primeira máquina livre fica marcada e o "O que vai junto" aparece.
-const READY: f32 = 2.0;
-/// "Continuar lá" apertado.
-const PRESS: f32 = 4.6;
-/// A janela fecha e a linha passa pelas fases da ida.
-const WAITING: f32 = 5.2;
-const SENDING: f32 = 6.0;
-const OPENING: f32 = 6.8;
-/// A sessão aparece sob a outra máquina.
-const MOVED: f32 = 7.6;
-/// Altura do quadro com a janela aberta: o cartão não pula entre os passos.
-const STAGE_HEIGHT: f32 = 384.;
-const BRANCH: &str = "fix/login";
+const CYCLE: f32 = 9.5;
+/// As outras do grupo saem dos cartões para o palco.
+const GROUP: f32 = 1.8;
+/// A escolha vira a ida.
+const GO: f32 = 3.4;
+const TRIPS: [f32; 3] = [4., 5.2, 6.4];
+const TRIP: f32 = 1.1;
+const END: f32 = 7.8;
+/// Movimento reduzido: o grupo escolhido, antes de ir.
+const STILL: f32 = 3.2;
+const STAGE: f32 = 216.;
+const CARD_TOP: f32 = STAGE + 34.;
+const HEIGHT: f32 = STAGE + 3. * 64. + 2. * 8. + 14.;
+const SIZES: [u64; 3] = [287 * 1024 * 1024, 144 * 1024 * 1024, 116 * 1024 * 1024];
+const GLYPHS: [&str; 3] = ["claude", "claude", "codex"];
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Step { Menu { picked: bool }, Dialog { ready: bool, pressing: bool }, Phase(&'static str), Moved }
+fn trip(t: f32, index: usize) -> f32 { ((t - TRIPS[index]) / TRIP).clamp(0., 1.) }
 
-fn step(t: f32) -> Step {
-    match t {
-        t if t >= MOVED => Step::Moved,
-        t if t >= OPENING => Step::Phase("opening"),
-        t if t >= SENDING => Step::Phase("sent"),
-        t if t >= WAITING => Step::Phase("waiting_idle"),
-        t if t >= DIALOG => Step::Dialog { ready: t >= READY, pressing: t >= PRESS },
-        t => Step::Menu { picked: t >= PICK },
+fn step(t: f32, index: usize) -> MoveStep {
+    match trip(t, index) {
+        part if part >= 1. => MoveStep::at(MoveStepKind::Done, 1., None),
+        part if part > 0. => MoveStep::at(MoveStepKind::Sending, part, Some((SIZES[index] as f32 / 4. * part) as u64 + 1)),
+        _ => MoveStep::waiting(),
     }
 }
 
-/// Segundos até o próximo instante em que o quadro muda: o roteiro anda em degraus, não a cada quadro.
-fn until_next_step(t: f32) -> f32 {
-    [PICK, DIALOG, READY, PRESS, WAITING, SENDING, OPENING, MOVED, CYCLE].into_iter().filter(|b| *b > t).fold(CYCLE, f32::min) - t
-}
-
-/// A fase na linha, com o texto que a lista mostra (`machine_move_line` + a fase).
-fn phase_text(phase: &str, machine: &str) -> String {
-    let phase = match phase {
-        "sent" => tr("machine_move_phase_sent_size").replace("{size}", &format!("1{}8 MB", tr("decimal"))),
-        "waiting_idle" => tr_shared("machine_move_phase_waiting", &[]),
-        other => tr_shared(&format!("machine_move_phase_{other}"), &[]),
-    };
-    tr_shared("machine_move_line", &[("machine", machine), ("phase", &phase)])
-}
-
-/// A linha como a barra a desenha: marca do agente, nome e a segunda linha.
-fn row(id: &str, name: String, working: bool, sub: Option<(String, Hsla)>) -> Stateful<Div> {
-    let avatar = chrome::session_avatar(&chrome::AvatarLook::new("claude", None, if working { "working" } else { "idle" }, false), 28., None);
-    app::session_row_frame(SharedString::from(format!("news-machine-move-row-{id}")), false)
-        .child(avatar)
-        .child(app::session_row_text().child(app::session_row_name(name))
-            .when_some(sub, |el, (text, color)| el.child(app::session_row_sub(text, RowSub::Working, color, false))))
-}
-
-/// O menu da linha com o visual do `menu_style`; o item novo acende quando escolhido.
-fn menu(name: String, picked: bool, cx: &App) -> Div {
-    let items = [tr("sidebar_rename"), tr("sidebar_hide"), tr_shared("machine_move_menu", &[])];
-    let last = items.len() - 1;
-    let items = items.into_iter().enumerate().map(|(i, label)| {
-        div().flex().items_center().h(app::menu_item_height()).text_color(cx.theme().foreground).refine_style(&app::menu_item_look())
-            .when(picked && i == last, |el| el.bg(cx.theme().tokens.accent).text_color(cx.theme().accent_foreground))
-            .child(div().truncate().child(label))
-    });
-    div().refine_style(&app::menu_surface_look())
-        .child(div().flex().flex_col().refine_style(&app::menu_list_look()).child(app::menu_label(name)).children(items))
-}
-
-/// Uma máquina da janela: bolinha, nome e o estado cinza à direita; a marcada ganha a borda de destaque.
-fn machine(i: usize, name: String, color: Hsla, status: String, usable: bool, on: bool) -> Stateful<Div> {
-    div().id(SharedString::from(format!("news-machine-move-machine-{i}"))).flex().items_center().gap(px(10.)).px(px(12.)).py(px(7.))
-        .rounded(px(8.)).border_1().bg(theme::inset())
-        .border_color(if on { theme::accent() } else { transparent_black() })
-        .when(on, |el| el.bg(theme::accent().opacity(0.10)))
-        .when(!usable, |el| el.opacity(0.45))
-        .child(div().flex_shrink_0().size(px(9.)).rounded_full().bg(color))
-        .child(div().flex_1().min_w_0().truncate().child(name))
-        .child(div().flex_shrink_1().min_w_0().truncate().text_size(px(12.)).text_color(theme::muted()).child(status))
-}
-
-/// A janela "Continuar em outra máquina" na amostra: o destino, a outra que clonaria e a que está fora do ar.
-fn dialog(width: f32, there: &str, ready: bool, pressing: bool) -> Div {
-    let checking = tr_shared("machine_move_status_checking", &[]);
-    let sessions = |n: usize| tr_shared("machine_move_status_sessions", &[("n", &n.to_string())]);
-    let (first, second) = if ready {
-        (format!("{} · {}", tr_shared("machine_move_status_has_repo", &[]), sessions(3)), format!("{} · {}", tr_shared("machine_move_status_clone", &[]), sessions(1)))
-    } else { (checking.clone(), checking) };
-    let title = |key: &str| div().font_weight(FontWeight::SEMIBOLD).child(tr_shared(key, &[]));
-    let muted = |text: String| div().text_color(theme::muted()).whitespace_normal().child(text);
-    let files = tr("machine_move_files").replace("{changed}", "5").replace("{staged}", "2").replace("{untracked}", "2")
-        .replace("{size}", &format!("1{}8 MB", tr("decimal")));
-    let lines = div().flex().flex_col().gap(px(3.))
-        .child(div().flex().flex_wrap().items_center().gap(px(4.)).text_color(theme::muted())
-            .child(div().font_family(theme::MONO).child(BRANCH))
-            .child(format!("· {}", tr("machine_move_local_commits").replace("{n}", "3"))))
-        .child(muted(files))
-        .child(muted(tr("machine_move_conv_native")))
-        .child(div().text_color(theme::danger()).whitespace_normal().child(tr_shared("machine_move_deleted", &[("files", ".env, dados-locais.sqlite")])));
-    let foot = div().pt(px(6.)).flex().items_center().justify_end().gap(px(10.))
-        .child(Button::new("news-machine-move-cancel").outline().small().label(tr("cancel")).tab_stop(false))
-        .child(Button::new("news-machine-move-go").primary().small().label(if pressing { tr("machine_move_starting") } else { tr_shared("machine_move_go", &[]) })
-            .loading(pressing).disabled(!ready).tab_stop(false));
-    let card = div().w(px(width)).p(px(16.)).flex().flex_col().gap(px(7.)).text_size(px(13.))
-        .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(15.)).child(tr_shared("machine_move_title", &[])))
-        .child(title("machine_move_machines"))
-        .child(machine(0, there.to_owned(), theme::server_color("news-notebook"), first, ready, ready))
-        .child(machine(1, tr_shared("news_tags_sample_machine", &[]), theme::server_color("news-vps"), second, ready, false))
-        .child(machine(2, tr_shared("news_connect_sample_machine", &[]), theme::faint(), tr_shared("machine_move_status_offline", &[]), false, false))
-        .when(ready, |el| el.child(div().pt(px(4.)).child(title("machine_move_goes"))).child(lines))
-        .child(foot);
-    div().child(chrome::popover(card.into_any_element(), false))
-}
+/// Quanto de algo que começa em `at` e leva `secs` já andou.
+fn shown(t: f32, at: f32, secs: f32) -> f32 { MAIN_MACHINE_SHOW.ease(((t - at) / secs).clamp(0., 1.)) }
 
 pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &mut App) -> AnyElement {
-    // Movimento reduzido: a janela com a prévia, que diz o que vai junto e o que some.
-    let step = if cx.reduce_motion() { Step::Dialog { ready: true, pressing: false } } else {
-        let t = started.elapsed().as_secs_f32() % CYCLE;
-        super::repaint_in(until_next_step(t), window, cx);
-        self::step(t)
-    };
-    let compact = width < px(400.);
-    let pad = if compact { 6. } else { 14. };
-    let list_width = (f32::from(width) - 2. * pad).min(300.);
-    let (here, there) = (tr("news_placement_free"), tr_shared("news_rows_sample_machine", &[]));
-    let moving = tr_shared("news_rename_sample_name", &[]);
-    let task = tr_shared("news_codex_agent_task", &[]);
-    let moved = step == Step::Moved;
-    let moving_sub = match step {
-        Step::Phase(phase) => (phase_text(phase, &there), theme::accent_text()),
-        _ => (task.clone(), theme::muted()),
-    };
-    let mut list = div().w(px(list_width)).flex().flex_col().gap(px(2.))
-        .child(app::group_header_look(div(), here.clone(), 1., if moved { 1 } else { 2 }, 0));
-    if !moved { list = list.child(row("moving", moving.clone(), true, Some(moving_sub))); }
-    list = list.child(row("here", tr_shared("news_tags_sample_session_other", &[]), false, None))
-        .child(app::group_header_look(div(), there.clone(), 1., if moved { 2 } else { 1 }, 0));
-    if moved { list = list.child(row("moved", moving.clone(), true, Some((task, theme::muted())))); }
-    list = list.child(row("there", tr_shared("news_tags_sample_session", &[]), false, None));
-    let overlay = match step {
-        Step::Menu { picked } => Some(div().absolute().top(px(46.)).left(px(if compact { 18. } else { pad + 120. }))
-            .w(px(if compact { list_width - 24. } else { 240. })).child(menu(moving, picked, cx))),
-        Step::Dialog { ready, pressing } => Some(div().absolute().top_0().left_0().size_full().flex().items_center().justify_center()
-            .bg(theme::background().alpha(0.45)).child(dialog((f32::from(width) - 16.).min(440.), &there, ready, pressing))),
-        _ => None,
-    };
-    div().id("news-machine-move").relative().w(width).h(px(STAGE_HEIGHT)).p(px(pad)).rounded(px(9.)).border_1()
-        .border_color(theme::border().alpha(0.06)).overflow_hidden().text_color(theme::text())
+    let still = cx.reduce_motion();
+    let t = if still { STILL } else { super::repaint_in(1. / 60., window, cx); started.elapsed().as_secs_f32() % CYCLE };
+    let width = f32::from(width);
+    let inner = width - 2.;
+    let pad = if width < 400. { 8. } else { 18. };
+    let machine = tr_shared("news_rows_sample_machine", &[]);
+    let names = [tr_shared("news_rename_sample_name", &[]), tr_shared("news_tags_sample_session", &[]), tr_shared("news_tags_sample_session_other", &[])];
+    let place = |icon: IconName, name: String, line: &str| MovePlace { icon, name, lines: vec![tr_shared(line, &[])], usable: true };
+    let (here, there) = (place(IconName::Laptop, tr("news_placement_free"), "machine_move_here"), place(IconName::Monitor, machine.clone(), "machine_move_status_has_repo"));
+    let card = (inner - 2. * pad - 20.) / 3.;
+    let joins = |index: usize| GROUP + index as f32 * 0.09;
+    let riders: Vec<MoveOrb> = (0..3).filter(|index| *index == 0 || t >= joins(*index)).map(|index| MoveOrb {
+        slot: index, glyph: GLYPHS[index].into(), shown: if index == 0 { shown(t, 1.2, 0.14) } else { 1. },
+        from: (index > 0).then(|| MoveSpot { at: (pad + (card + 10.) * index as f32 + card / 2., CARD_TOP), since: joins(index) }),
+        travel: MAIN_MACHINE_GLIDE.ease(trip(t, index)), sending: trip(t, index) > 0. && trip(t, index) < 1.,
+    }).collect();
+    let (go, done) = (shown(t, GO, 0.3), shown(t, END, 0.4));
+    let landed = TRIPS.iter().map(|at| at + TRIP).filter(|at| *at <= t).last();
+    let stage = move_stage(MoveStage { width: inner, now: t, still, here: &here, there: &there, others: &[], route: Some(tr_shared("machine_move_route_lan", &[])), riders: &riders, slots: 3,
+        files: 2, files_at: -10., files_from: None, files_travel: MAIN_MACHINE_GLIDE.ease(trip(t, 0)), go, done, landed, pick: None });
+    let notes = [move_size(SIZES[0]), move_size(SIZES[1]), tr_shared("machine_move_rider_working", &[])];
+    let cards = (0..3).map(|index| div().w(px(card)).child(move_rider_card(GLYPHS[index], names[index].clone(), notes[index].clone(), if index == 0 { 1. } else { shown(t, joins(index), 0.24) })));
+    let rows = (0..3).map(|index| move_step_row(GLYPHS[index], names[index].clone(), &step(t, index), &machine, trip(t, index), shown(t, TRIPS[index] + TRIP + 0.2, 0.3)));
+    div().id("news-machine-move").relative().w(px(width)).h(px(HEIGHT)).rounded(px(9.)).border_1().border_color(theme::border().alpha(0.06)).overflow_hidden().text_color(theme::text())
         .bg(linear_gradient(180., linear_color_stop(theme::chrome(), 0.), linear_color_stop(theme::background(), 1.)))
-        .child(list)
-        .children(overlay)
+        .opacity(if still { 1. } else { shown(t, 0., 0.25).min(1. - shown(t, CYCLE - 0.3, 0.3)) })
+        .when(go < 0.99, |el| el.child(div().absolute().top(px(STAGE)).left(px(pad)).right(px(pad)).flex().gap(px(10.)).opacity(shown(t, 0.8, 0.34) * (1. - go)).children(cards)))
+        .when(go > 0.01, |el| el.child(div().absolute().top(px(STAGE)).left(px(pad)).right(px(pad)).flex().flex_col().gap(px(8.)).opacity(go).children(rows)))
+        .child(stage.absolute().top_0().left_0())
         // Miniatura só leitura: nada aqui dentro recebe o mouse.
         .child(div().absolute().top_0().left_0().size_full().block_mouse_except_scroll())
         .into_any_element()
@@ -172,36 +77,18 @@ mod tests {
     use core::prelude::v1::test;
 
     #[test]
-    fn script_goes_from_the_menu_through_the_window_and_the_phases_to_the_other_machine() {
-        assert_eq!(step(0.2), Step::Menu { picked: false });
-        assert_eq!(step(1.0), Step::Menu { picked: true });
-        assert_eq!(step(1.5), Step::Dialog { ready: false, pressing: false });
-        assert_eq!(step(3.0), Step::Dialog { ready: true, pressing: false });
-        assert_eq!(step(4.8), Step::Dialog { ready: true, pressing: true });
-        assert_eq!(step(5.5), Step::Phase("waiting_idle"));
-        assert_eq!(step(6.2), Step::Phase("sent"));
-        assert_eq!(step(7.0), Step::Phase("opening"));
-        assert_eq!(step(8.0), Step::Moved);
+    fn the_sessions_leave_one_at_a_time_and_all_arrive_before_the_end() {
+        for index in 0..3 {
+            assert_eq!(step(GO, index).kind, MoveStepKind::Queued);
+            assert_eq!(step(TRIPS[index] + TRIP / 2., index).kind, MoveStepKind::Sending);
+            assert_eq!(step(END, index).kind, MoveStepKind::Done);
+        }
+        assert_eq!(step(TRIPS[1] - 0.05, 1).kind, MoveStepKind::Queued, "a segunda espera a primeira");
+        assert!(STILL < GO && STILL > GROUP + 0.6, "parado, o quadro é o do grupo escolhido");
     }
 
     #[test]
-    fn row_phase_reads_like_the_list() {
-        crate::i18n::english_in_this_thread(false);
-        assert_eq!(phase_text("sent", "notebook"), "⇢ notebook · enviando 1,8 MB");
-        assert_eq!(phase_text("waiting_idle", "notebook"), "⇢ notebook · esperando o turno terminar");
-        assert_eq!(phase_text("opening", "notebook"), "⇢ notebook · abrindo lá");
-    }
-
-    #[test]
-    fn the_news_name_opens_this_animation() {
-        assert!(super::super::animation("continuar-em-outra-maquina").is_some(), "o `animacao:` da novidade não acha a animação");
-    }
-
-    #[test]
-    fn repaint_waits_for_the_next_step() {
-        let close = |a: f32, b: f32| (a - b).abs() < 1e-4;
-        assert!(close(until_next_step(0.2), 0.5));
-        assert!(close(until_next_step(5.3), 0.7));
-        assert!(close(until_next_step(8.0), 1.0));
+    fn both_news_names_open_this_animation() {
+        for name in ["levar-o-grupo", "continuar-em-outra-maquina"] { assert!(super::super::animation(name).is_some(), "{name}"); }
     }
 }

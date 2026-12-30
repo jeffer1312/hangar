@@ -55,6 +55,7 @@ export * from './format';
 export * from './agruparSessoes';
 export * from './handoff';
 export * from './machineMove';
+export * from './machineMovePlan';
 export * from './orqTimeline';
 export * from './activity';
 export * from './statusline';

@@ -6,31 +6,33 @@ import * as m from '@hangar/core/src/paraglide/messages';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 // O mock padrão do reanimated já responde movimento reduzido.
-vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => true }));
-vi.mock('../sessions/SessionRow', () => ({ SessionRow: () => null }));
+vi.mock('expo-router', () => ({ useIsFocused: () => true }));
 
-const { MachineMoveAnimation, frameAt } = await import('./MachineMoveAnimation');
+import { MachineMoveAnimation, frameAt } from './MachineMoveAnimation';
+import { animationFor } from './animations';
 
-it('movimento reduzido para na janela com o que vai junto e o que some', () => {
+it('movimento reduzido para no grupo escolhido, antes de ir', () => {
   const container = document.createElement('div');
   const root = createRoot(container);
   act(() => root.render(createElement(MachineMoveAnimation, { width: 340 })));
   try {
     const text = container.textContent ?? '';
-    expect(text).toContain(m.news_rows_sample_machine());
-    expect(text).toContain(m.machine_move_status_offline());
-    expect(text).toContain(m.machine_move_goes());
-    expect(text).toContain(m.machine_move_deleted({ files: '.env, dados-locais.sqlite' }));
-    expect(text).toContain(m.machine_move_go());
+    for (const part of [m.news_rows_sample_machine(), m.news_rename_sample_name(), m.news_tags_sample_session(), m.news_tags_sample_session_other(), m.machine_move_here()]) expect(text).toContain(part);
+    expect([...container.querySelectorAll('[role="checkbox"]')].map((card) => card.getAttribute('aria-checked'))).toEqual(['true', 'true', 'true']);
+    expect(text).not.toContain(m.machine_move_step_queued());
   } finally {
     act(() => root.unmount());
   }
 });
 
-it('o roteiro confere as máquinas, aperta Continuar lá e a linha passa pelas fases até a outra máquina', () => {
-  expect(frameAt(0.3)).toEqual({ sheet: true, ready: false, pressing: false, phase: null });
-  expect(frameAt(1.5)).toMatchObject({ sheet: true, ready: true, pressing: false });
-  expect(frameAt(3.6)).toMatchObject({ sheet: true, pressing: true });
-  expect([4.4, 5.2, 6.0, 7.0].map((t) => frameAt(t).phase)).toEqual(['waiting_idle', 'sent', 'opening', 'complete']);
-  expect(frameAt(4.4).sheet).toBe(false);
+it('as sessões saem uma de cada vez e todas chegam antes do fim', () => {
+  expect(frameAt(1)).toMatchObject({ group: false, going: false });
+  expect(frameAt(2.5)).toMatchObject({ group: true, going: false });
+  expect(frameAt(4.2).steps.map((step) => step.kind)).toEqual(['sending', 'queued', 'queued']);
+  expect(frameAt(5.4).steps.map((step) => step.kind)).toEqual(['done', 'sending', 'queued']);
+  expect(frameAt(8)).toMatchObject({ done: true, steps: [{ kind: 'done' }, { kind: 'done' }, { kind: 'done' }] });
+});
+
+it('os dois nomes de novidade abrem esta animação', () => {
+  for (const name of ['levar-o-grupo', 'continuar-em-outra-maquina']) expect(animationFor(name)).toBe(MachineMoveAnimation);
 });
