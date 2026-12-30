@@ -528,6 +528,7 @@ pub(super) fn failure_text(error: &Failure) -> String {
         Some("connect_account_machine_unknown" | "connect_account_machine_revoked") => tr("connect_account_machine_unknown"),
         Some("connect_account_device_unknown" | "connect_account_device_revoked") => tr("connect_account_device_gone"),
         Some("connect_machine_remove_unavailable") => tr("connect_machine_remove_unavailable"),
+        Some("invalid_response") => tr("invalid_response"),
         // Recusa com código de passo da ligação (porta, download, programa bloqueado): a mesma frase do cartão.
         code => code.and_then(stage_failure).map_or_else(|| Hangar::fetch_failure(error), |key| tr_shared(key, &[])),
     }

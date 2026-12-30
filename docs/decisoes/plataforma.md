@@ -9770,10 +9770,10 @@ botão "Usar o token que o Notebook guarda". Os dois servidores já se falavam; 
   registrou pelo Tailscale ou pela rede local segue com o botão: `GET /api/peers` não devolve o endereço do Connect dela.
 - **A que já está no app por outro endereço não ganha a chave**: viraria uma segunda linha da mesma máquina. Entrada salva que ainda não
   disse o nome, por estar escondida ou fora do ar, conta como possível.
-- **A tela diz o que a entrada está fazendo** (`entry_ahead`): "Entrando neste aparelho…", "Esperando liberação" ou, na falha que só a
-  pessoa resolve, o motivo com o botão. Queda que tenta de novo sozinha segue como "Entrando" até a segunda, e depois o botão volta, sem
-  alerta. Antes ela pedia o toque sem saber que o app já tentava.
-- **Resposta que não é JSON não é queda** (`invalid_response`): a máquina respondeu.
+- **A tela diz o que a entrada está fazendo** (`entry_ahead`): "Entrando neste aparelho…", "Esperando liberação" ou o motivo da falha,
+  este com o botão. A queda que tenta de novo sozinha deixa só o botão, sem alerta. "Entrando" durante a espera foi escrito e tirado: com a
+  conta fora do ar a tentativa seguinte não sai, e a tela ficava presa sem o botão.
+- **Resposta que não se lê não é queda** (`invalid_response`, `connect_peer_invalid`): alguém respondeu. O app tenta de novo, sem a chave.
 - **O Expo não usa a segunda tentativa**: ele costuma chegar pelo Connect, e o servidor não entrega a chave de outra máquina a aparelho.
 
 ## Aparelho aprovado adiciona computador da conta (27/12/2026)

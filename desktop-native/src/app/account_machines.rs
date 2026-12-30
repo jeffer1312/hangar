@@ -57,7 +57,7 @@ pub(super) fn connect_hosts(entry: &ServerEntry) -> Vec<String> {
 /// A entrada de um computador que ainda não terminou. `next`: quando tenta de novo sozinho (segundos Unix); sem ele, só pelo
 /// toque da pessoa.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) enum Attempt { Asking, Waiting, Failed { error: String, next: Option<f64> } }
+pub(super) enum Attempt { Asking, Waiting, Failed { error: String, next: Option<f64>, dropped: bool } }
 
 /// `tries`: as tentativas que já falharam, contando a de agora.
 fn retry_minutes(tries: usize) -> u64 { RETRY_MINUTES[tries.saturating_sub(1).min(RETRY_MINUTES.len() - 1)] }
@@ -84,8 +84,10 @@ impl EnterFailure {
 
     /// Hangar conectado de antes do `device_status`: só a recusa diz que o outro computador espera a liberação, e ela acaba sozinha.
     pub(super) fn of_server(error: &Failure, text: String) -> Self {
-        let dropped = error.status.is_none_or(|status| status >= 500) && error.code.as_deref() != Some("invalid_response");
-        Self { text, retry: dropped || error.code.as_deref() == Some("connect_peer_pending"), dropped }
+        let code = error.code.as_deref();
+        let unreadable = matches!(code, Some("invalid_response" | "connect_peer_invalid"));
+        let dropped = error.status.is_none_or(|status| status >= 500) && !unreadable;
+        Self { text, retry: dropped || unreadable || code == Some("connect_peer_pending"), dropped }
     }
 }
 
@@ -117,11 +119,10 @@ const BORROW_AFTER: usize = 2;
 /// `failures`: contando a de agora. `answered`: a conta ou o computador já disse não a este app, e a queda seguinte não muda isso.
 fn borrows(failure: &EnterFailure, failures: usize, answered: bool) -> bool { failure.dropped && !answered && failures >= BORROW_AFTER }
 
-/// O que a tela Máquinas diz da entrada. A falha que ainda tenta sozinha não espera a pessoa: até a chave do servidor entrar em jogo
-/// segue "entrando", e depois a tela oferece o botão.
-fn ahead(standing: Standing, attempt: Option<&Attempt>, failures: usize) -> Option<Standing> {
+/// O que a tela Máquinas diz da entrada. A queda que tenta de novo sozinha não é motivo a mostrar: fica só o botão.
+fn ahead(standing: Standing, attempt: Option<&Attempt>) -> Option<Standing> {
     match standing {
-        Standing::Failed(_) if matches!(attempt, Some(Attempt::Failed { next: Some(_), .. })) => (failures < BORROW_AFTER).then_some(Standing::Adding),
+        Standing::Failed(_) if matches!(attempt, Some(Attempt::Failed { next: Some(_), dropped: true, .. })) => None,
         Standing::Adding | Standing::Waiting | Standing::Failed(_) => Some(standing),
         _ => None,
     }
@@ -619,7 +620,7 @@ impl Hangar {
     /// esperar, e quem decide é a pessoa.
     pub(super) fn entry_ahead(&self, url: &str) -> Option<Standing> {
         let machine = self.account_machine_at(url)?;
-        ahead(self.account_standing(machine), self.account.attempts.get(&machine.host), self.account.tries.get(&machine.host).copied().unwrap_or(0))
+        ahead(self.account_standing(machine), self.account.attempts.get(&machine.host))
     }
 
     /// O pedido foi feito e espera a liberação na outra máquina; a que só falta liberar na conta não tem pedido em curso.
@@ -712,7 +713,7 @@ impl Hangar {
                         crate::log_line(&format!("connect: a chave do servidor para {} foi deixada: pode já estar neste app por outro endereço", entry.id));
                         this.account.tries.insert(host.clone(), tries + 1);
                         let next = Some(super::side::now_seconds() + (60 * retry_minutes(tries + 1)) as f64);
-                        this.account.attempts.insert(host, Attempt::Failed { error: failure, next });
+                        this.account.attempts.insert(host, Attempt::Failed { error: failure, next, dropped: true });
                     }
                     // O token sai uma vez só e o computador é desta pessoa: fica guardado mesmo se a conta mudou na espera.
                     Ok(Ok((entry, machine_id))) => {
@@ -736,7 +737,7 @@ impl Hangar {
                         this.account.tries.insert(host.clone(), tries + 1);
                         if !failure.dropped { this.account.answered.insert(host.clone()); }
                         let next = failure.retry.then(|| super::side::now_seconds() + (60 * retry_minutes(tries + 1)) as f64);
-                        this.account.attempts.insert(host, Attempt::Failed { error: failure.text, next });
+                        this.account.attempts.insert(host, Attempt::Failed { error: failure.text, next, dropped: failure.dropped });
                     }
                     // O pedido morreu sem resposta: a próxima leitura tenta de novo.
                     Err(_) => {}
@@ -912,7 +913,7 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::{AccountWatch, Attempt, BORROW_AFTER, EnterFailure, Memory, Standing, ThisComputer, ahead, blocked_by, borrows, connect_hosts, enters_alone, gone_hosts,
+    use super::{AccountWatch, Attempt, EnterFailure, Memory, Standing, ThisComputer, ahead, blocked_by, borrows, connect_hosts, enters_alone, gone_hosts,
         is_name_of, memory_key, newcomers, numbered_name, previous_link, read_memory, retry_minutes, standing, unreleased};
     // O nome explícito vence qualquer `test` trazido por glob.
     use core::prelude::v1::test;
@@ -1004,7 +1005,7 @@ mod tests {
         assert!(watch.release_read(Some(true), Some(true), Some(DeviceStatus::Pending)));
         assert!(!watch.release_read(None, None, None), "a queda não conta como mudança, e o aviso não se repete");
         assert_eq!((watch.waiting, watch.blocked), (Some(DeviceStatus::Pending), true));
-        watch.attempts.insert("a".into(), Attempt::Failed { error: "pendente".into(), next: None });
+        watch.attempts.insert("a".into(), Attempt::Failed { error: "pendente".into(), next: None, dropped: true });
         assert!(watch.release_read(Some(false), Some(false), None));
         assert!(watch.waiting.is_none() && !watch.blocked && watch.attempts.is_empty());
         assert!(!watch.release_read(None, None, None) && !watch.blocked, "liberado continua liberado na queda");
@@ -1015,7 +1016,7 @@ mod tests {
         let pending = ConnectMachine { device_status: Some("pending".into()), ..machine("casa") };
         let approved = ConnectMachine { device_status: Some("approved".into()), ..machine("casa") };
         assert!(unreleased(&pending) && !unreleased(&approved) && !unreleased(&machine("casa")));
-        let failed = || Attempt::Failed { error: "recusado".into(), next: None };
+        let failed = || Attempt::Failed { error: "recusado".into(), next: None, dropped: true };
         let mut watch = AccountWatch::default();
         for host in [HOST, "vps.jeff.hangar.dev.br"] { watch.attempts.insert(host.into(), failed()); }
         watch.tries.insert(HOST.into(), 2);
@@ -1028,7 +1029,7 @@ mod tests {
     #[test]
     fn a_release_forgets_the_refusals_and_keeps_what_is_running() {
         let mut watch = AccountWatch::default();
-        watch.attempts.insert("a".into(), Attempt::Failed { error: "pendente".into(), next: None });
+        watch.attempts.insert("a".into(), Attempt::Failed { error: "pendente".into(), next: None, dropped: true });
         watch.attempts.insert("b".into(), Attempt::Asking);
         watch.tries.insert("a".into(), 3);
         watch.forget_failures();
@@ -1054,7 +1055,7 @@ mod tests {
     #[test]
     fn a_machine_enters_alone_once_at_a_time_and_never_after_a_refusal() {
         let now = 1_000.;
-        let failed = |next| Attempt::Failed { error: "x".into(), next };
+        let failed = |next| Attempt::Failed { error: "x".into(), next, dropped: true };
         assert!(enters_alone(true, false, None, now));
         assert!(!enters_alone(false, false, None, now), "desligado entra quando ligar");
         assert!(!enters_alone(true, true, None, now), "tirado deste app não volta sozinho");
@@ -1092,18 +1093,20 @@ mod tests {
     fn an_unreadable_reply_is_not_a_drop() {
         let failure = crate::api::Failure { uncertain: true, code: Some("invalid_response".into()), ..crate::api::Failure::local("delivery_uncertain") };
         let failure = EnterFailure::of_server(&failure, String::new());
-        assert!(!failure.dropped && !failure.retry, "{failure:?}");
+        assert!(!failure.dropped && failure.retry, "{failure:?}");
+        let relayed = crate::api::Failure { status: Some(502), code: Some("connect_peer_invalid".into()), ..crate::api::Failure::local("x") };
+        assert!(!EnterFailure::of_server(&relayed, String::new()).dropped);
     }
 
     #[test]
     fn a_failure_that_retries_by_itself_does_not_ask_for_the_person() {
-        let failed = |next| Attempt::Failed { error: "rede".into(), next };
-        let seen = |attempt: &Attempt, failures| ahead(standing(false, false, true, false, false, Some(attempt)), Some(attempt), failures);
-        assert_eq!(seen(&failed(Some(10.)), 1), Some(Standing::Adding), "a volta seguinte já vem");
-        assert_eq!(seen(&failed(Some(10.)), BORROW_AFTER), None, "o botão volta");
-        assert_eq!(seen(&failed(None), 1), Some(Standing::Failed("rede".into())), "só a pessoa resolve");
-        assert_eq!(seen(&Attempt::Waiting, 0), Some(Standing::Waiting));
-        assert_eq!(ahead(Standing::Out, None, 0), None);
+        let failed = |next, dropped| Attempt::Failed { error: "motivo".into(), next, dropped };
+        let seen = |attempt: &Attempt| ahead(standing(false, false, true, false, false, Some(attempt)), Some(attempt));
+        assert_eq!(seen(&failed(Some(10.), true)), None);
+        assert_eq!(seen(&failed(Some(10.), false)), Some(Standing::Failed("motivo".into())), "a liberação pendente quem resolve é a pessoa");
+        assert_eq!(seen(&failed(None, false)), Some(Standing::Failed("motivo".into())));
+        assert_eq!(seen(&Attempt::Waiting), Some(Standing::Waiting));
+        assert_eq!(ahead(Standing::Out, None), None);
     }
 
     #[test]
@@ -1116,7 +1119,7 @@ mod tests {
 
     #[test]
     fn the_row_says_where_the_machine_stands() {
-        let failed = Attempt::Failed { error: "rede".into(), next: None };
+        let failed = Attempt::Failed { error: "rede".into(), next: None, dropped: true };
         assert_eq!(standing(false, true, false, false, false, None), Standing::InApp);
         assert_eq!(standing(false, false, false, false, false, None), Standing::WhenOn);
         assert_eq!(standing(false, false, true, true, false, None), Standing::Out);
