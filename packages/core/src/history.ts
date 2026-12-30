@@ -66,6 +66,19 @@ export function sameEvent(a: ChatEvent, b: ChatEvent): boolean {
     || (typeof a[key] === 'object' && typeof b[key] === 'object' && JSON.stringify(a[key]) === JSON.stringify(b[key]))));
 }
 
+/** Os eventos cortados (`lite`) trocados pelo inteiro de mesmo id, quando `whole` o tem. Sem troca, volta a mesma lista. */
+export function fillCut(events: ChatEvent[], whole: readonly ChatEvent[]): ChatEvent[] {
+  if (!whole.length || !events.some((e) => e.lite)) return events;
+  const byId = new Map(whole.filter((e) => !e.lite).map((e) => [e.id, e]));
+  let filled = false;
+  const out = events.map((e) => {
+    const found = e.lite ? byId.get(e.id) : undefined;
+    if (found) filled = true;
+    return found ?? e;
+  });
+  return filled ? out : events;
+}
+
 export function queuedMessages(events: ChatEvent[], provider?: string | null, headless = false): ChatEvent[] {
   return events.filter(e => waitsInQueue(e, provider, headless));
 }
@@ -183,8 +196,10 @@ export function mergeHistoryWithLiveRetiring(
         }
         cursor = Math.max(cursor, position + 1);
       }
-      const changed = position !== undefined && stale?.has(current[position]) && !sameEvent(event, current[position]);
-      merged.push(position === undefined || changed ? event : current[position]);
+      const shown = position === undefined ? undefined : current[position];
+      // O inteiro toma o lugar do cortado, e o cortado nunca o do inteiro.
+      const changed = shown && (!shown.lite === !event.lite ? stale?.has(shown) && !sameEvent(event, shown) : !event.lite);
+      merged.push(!shown || changed ? event : shown);
     }
     merged.push(...current.slice(cursor).filter(e => !historyIds.has(e.id) && !gone(e)));
   }

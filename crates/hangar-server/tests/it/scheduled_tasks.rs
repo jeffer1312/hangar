@@ -732,6 +732,7 @@ async fn scheduled_regression_due_task_waits_for_the_actual_restore_barrier() {
                 session_name: None,
             },
             visibility: hangar_scheduled_tasks::Visibility::Visible,
+            card: Default::default(),
         })
         .await
         .unwrap();

@@ -34,6 +34,29 @@ describe('createHttpFetch', () => {
     });
   });
 
+  test('no-store nunca repete o endereço; sem ele o endereço fica igual', async () => {
+    const expoFetch = vi.fn<typeof fetch>().mockResolvedValue(new Response('ok'));
+    const wrapped = createHttpFetch({ baseFetch: vi.fn<typeof fetch>(), expoFetch, platform: 'ios' });
+    const url = 'https://pc1.example/api/sessions/s/history?limit=400';
+
+    await wrapped(url, { cache: 'no-store' });
+    await wrapped(url, { cache: 'no-store' });
+    await wrapped(url);
+
+    const sent = expoFetch.mock.calls.map(([input]) => String(input));
+    expect(new Set(sent).size).toBe(3);
+    expect(sent.map((s) => new URL(s).searchParams.get('limit'))).toEqual(['400', '400', '400']);
+    expect(sent[2]).toBe(url);
+  });
+
+  test('no-store não muda o endereço de quem envia nem do Android, que revalida sozinho', async () => {
+    const expoFetch = vi.fn<typeof fetch>().mockResolvedValue(new Response('ok'));
+    const url = 'https://pc1.example/api/sessions/s/history';
+    await createHttpFetch({ baseFetch: vi.fn<typeof fetch>(), expoFetch, platform: 'ios' })(url, { cache: 'no-store', method: 'POST' });
+    await createHttpFetch({ baseFetch: vi.fn<typeof fetch>(), expoFetch, platform: 'android' })(url, { cache: 'no-store' });
+    expect(expoFetch.mock.calls.map(([input]) => input)).toEqual([url, url]);
+  });
+
   test('preserva credentials explícito no init', async () => {
     const baseFetch = vi.fn<typeof fetch>();
     const expoFetch = vi.fn<typeof fetch>().mockResolvedValue(new Response('ok'));

@@ -55,5 +55,23 @@ impl Host for ServerHost {
     }
 }
 
+/// O turno que o agente da sessão roda agora, para a aprovação valer até ele acabar. `None`: desconhecido, e cada uso
+/// pede. A marca do servidor entra porque a dona, noutra máquina, guarda a liberação quando este reinicia e as
+/// contagens daqui recomeçam.
+pub(crate) async fn turn(st: &AppState, name: &str) -> Option<String> {
+    static BOOT: std::sync::LazyLock<i64> = std::sync::LazyLock::new(|| chrono::Utc::now().timestamp_micros());
+    let target = st.state.runtime.get()?.writable(name).await?;
+    let snapshot = tokio::time::timeout(std::time::Duration::from_secs(1), target.handle.snapshot()).await.ok()?.ok()?;
+    turn_id(*BOOT, target.generation, &snapshot["view"])
+}
+
+fn turn_id(boot: i64, generation: u64, view: &Value) -> Option<String> {
+    // Com terminal só o Claude diz onde o turno começa e acaba, pelo plugin. Nos outros o estado vem da tela, e dois
+    // turnos emendados parecem um só.
+    let turn = if view["terminal"] == true { view["open_turn"].as_u64()?.to_string() }
+        else { crate::runtime::protocol::turn_marker(view)?.to_string() };
+    Some(format!("{boot}:{generation}:{turn}"))
+}
+
 #[cfg(test)]
 mod tests;

@@ -56,12 +56,40 @@ export class SharePrerequisiteError extends Error {
   }
 }
 
+export type ReachStage = 'dns' | 'funnel' | 'certificate';
+
+/** Onde o endereço parou de abrir; certificado que não saiu vence a etapa, porque é o motivo dela. */
+export function reachStage(params: Record<string, unknown> | undefined): ReachStage {
+  if (typeof params?.cause === 'string' && params.cause.startsWith('connect_certificate_')) return 'certificate';
+  return params?.stage === 'dns' ? 'dns' : 'funnel';
+}
+
+export function reachFailureText(stage: ReachStage): string {
+  return stage === 'certificate' ? m.share_reach_failed_certificate() : stage === 'dns' ? m.share_reach_failed_dns() : m.share_reach_failed_funnel();
+}
+
+/** Aceite de par: a conferência vem antes do resgate, então a recusa diz que o convite continua valendo. */
+export async function keepingInvite<T>(accept: Promise<T>): Promise<T> {
+  try {
+    return await accept;
+  } catch (e) {
+    // O `apiFetchForServer` põe o número do status na frente.
+    if (isReachRefusal(e)) e.message = `${e.message.replace(/^\d{3}: /, '')} ${m.pair_accept_not_spent()}`;
+    throw e;
+  }
+}
+
+export function isReachRefusal(e: unknown): e is Error {
+  return e instanceof Error && (e as { code?: unknown }).code === 'share_reach_failed';
+}
+
 // A criação espera no servidor até o link do Funnel abrir de fora; não abriu, o convite já foi
 // revogado lá e o erro diz em que etapa parou.
 export class ShareReachError extends Error {
-  readonly stage: 'dns' | 'funnel';
+  readonly code = 'share_reach_failed';
+  readonly stage: ReachStage;
   readonly detail: string;
-  constructor(stage: 'dns' | 'funnel', detail: string, message: string) {
+  constructor(stage: ReachStage, detail: string, message: string) {
     super(message);
     this.stage = stage;
     this.detail = detail;

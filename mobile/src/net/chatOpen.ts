@@ -11,6 +11,17 @@ export function openingChat<T>(fields: Partial<EventoDiag>, open: () => T): T {
   try { return open(); } finally { pending = undefined; }
 }
 
+let preopen: ((serverId: string, name: string) => void) | null = null;
+
+/** Quem navega para a conversa avisa por aqui, sem puxar o store dela. */
+export function setChatPreopener(open: (serverId: string, name: string) => void): void {
+  preopen = open;
+}
+
+export function preopenChat(serverId: string, name: string): void {
+  preopen?.(serverId, name);
+}
+
 export function takeChatOpenFields(): Partial<EventoDiag> | undefined {
   const fields = pending;
   pending = undefined;

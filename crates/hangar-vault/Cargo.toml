@@ -12,6 +12,7 @@ hangar-core.workspace = true
 hangar-peer-store.workspace = true
 hangar-terminal-launch.workspace = true
 hangar-vault-keys.workspace = true
+hangar-vault-proxy.workspace = true
 axum = { workspace = true, features = ["matched-path"] }
 base64.workspace = true
 bytes.workspace = true

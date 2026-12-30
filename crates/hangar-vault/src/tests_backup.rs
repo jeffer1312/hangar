@@ -38,12 +38,12 @@ impl KeyStore for Keys {
 fn contains(haystack: &[u8], needle: &str) -> bool { haystack.windows(needle.len()).any(|w| w == needle.as_bytes()) }
 
 fn new_entry(name: &str) -> NewEntry {
-    NewEntry { name: name.into(), username: None, password: Zeroizing::new(PASSWORD.into()), url: None, notes: None, policy: Policy::Ask }
+    NewEntry { name: name.into(), username: None, password: Zeroizing::new(PASSWORD.into()), url: None, notes: None, policy: Policy::Ask, raw_env: false }
 }
 
 fn doc_with(name: &str) -> store::Doc {
     let entry = Entry { id: "e1".into(), name: name.into(), username: None, password: Zeroizing::new(PASSWORD.into()), url: None,
-        notes: None, policy: Policy::Ask, created_at: 1.0, updated_at: 1.0 };
+        notes: None, policy: Policy::Ask, raw_env: false, created_at: 1.0, updated_at: 1.0 };
     store::Doc { entries: vec![entry], revision: 4 }
 }
 

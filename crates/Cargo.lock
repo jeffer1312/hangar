@@ -2873,9 +2873,11 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "form_urlencoded",
+ "hangar-api",
  "hangar-core",
  "hangar-session-open-fields",
  "hangar-session-open-policy",
+ "hangar-task-cards",
  "ring",
  "rusqlite",
  "serde",
@@ -3066,6 +3068,7 @@ dependencies = [
  "hangar-speech",
  "hangar-stall-trace",
  "hangar-status",
+ "hangar-task-cards",
  "hangar-telemetry",
  "hangar-telemetry-marks",
  "hangar-terminal-launch",
@@ -3315,6 +3318,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-task-cards"
+version = "0.1.0"
+dependencies = [
+ "hangar-api",
+ "hangar-core",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+ "tracing",
+]
+
+[[package]]
 name = "hangar-telemetry"
 version = "0.1.0"
 dependencies = [
@@ -3449,6 +3464,7 @@ dependencies = [
  "hangar-delegation",
  "hangar-night",
  "hangar-notice-actions",
+ "hangar-task-cards",
  "memchr",
  "proptest",
  "regex",
@@ -3499,6 +3515,7 @@ dependencies = [
  "hangar-peer-store",
  "hangar-terminal-launch",
  "hangar-vault-keys",
+ "hangar-vault-proxy",
  "http-body-util",
  "percent-encoding",
  "reqwest",
@@ -3522,6 +3539,28 @@ dependencies = [
  "tracing",
  "windows-sys 0.61.2",
  "zbus",
+ "zeroize",
+]
+
+[[package]]
+name = "hangar-vault-proxy"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "bytes",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "memchr",
+ "rcgen",
+ "reqwest",
+ "ring",
+ "rustls",
+ "rustls-native-certs",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
  "zeroize",
 ]
 

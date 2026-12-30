@@ -24,6 +24,8 @@ pub(in crate::app) struct PairAccess {
     focus: Option<[FocusHandle; 2]>,
     /// A lista das pessoas da empresa aberta no selo que junta várias.
     people_open: bool,
+    /// O "Tentar agora" do aviso de par fora do ar em andamento.
+    checking: bool,
 }
 
 pub(super) fn level_text(full: bool) -> String { tr_shared(if full { "pair_level_full" } else { "pair_level_view" }, &[]) }
@@ -118,6 +120,15 @@ pub(crate) fn request_band(owner: &str, session: &str, decline: impl FnOnce(Butt
         .child(band_text(tr_shared("pair_access_request_title", &[("dono", owner)]), tr_shared("pair_access_request_body", &[("sessao", session)])))
         .child(decline(Button::new("pair-access-decline").xsmall().outline().label(tr_shared("pair_access_decline", &[]))))
         .child(allow(Button::new("pair-access-allow").xsmall().primary().label(tr_shared("pair_access_allow", &[]))))
+}
+
+/// A faixa do par cuja máquina não abre daqui, com o motivo e o "Tentar agora".
+fn down_band(owner: &str, down: &str, retry: Button) -> Div {
+    let body = if down == "certificate" { "pair_down_certificate" } else { "pair_down_offline" };
+    band(theme::warning())
+        .child(chrome::small_icon(IconName::WifiOff, 16., theme::warning()))
+        .child(band_text(tr_shared("pair_down_title", &[("dono", owner)]), tr_shared(body, &[])))
+        .child(retry)
 }
 
 /// O que mudou para o colega entre duas voltas: (chave da mensagem, chave do corpo).
@@ -348,20 +359,32 @@ impl Hangar {
         chip_popover(body.into_any_element())
     }
 
-    /// Chama a máquina `server` e avisa a falha; o resultado chega pela lista.
-    fn pair_call<F>(&mut self, server: &str, call: impl FnOnce(Api) -> F + Send + 'static, window: &mut Window, cx: &mut Context<Self>)
+    /// Chama a máquina `server` e avisa a falha com `failed`; `done` roda no fim, também na falha. `false` = nem chamou.
+    fn pair_call_then<F>(&mut self, server: &str, failed: &'static str, call: impl FnOnce(Api) -> F + Send + 'static,
+        done: impl FnOnce(&mut Self, &mut Context<Self>) + 'static, window: &mut Window, cx: &mut Context<Self>) -> bool
     where F: std::future::Future<Output = Result<(), Failure>> + Send + 'static {
         let Some(api) = self.machine_api(server) else {
             window.push_notification(Notification::error(self.machine_error(server)), cx);
-            return;
+            return false;
         };
         let task = self.runtime.spawn(call(api));
-        cx.spawn_in(window, async move |_, cx| {
-            if let Err(error) = task.await.unwrap_or_else(|_| Err(Failure::local("network_error"))) {
-                let text = tr_shared("pair_access_failed", &[("erro", &Self::fetch_failure(&error))]);
-                let _ = cx.update(|window, cx| window.push_notification(Notification::error(text), cx));
-            }
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await.unwrap_or_else(|_| Err(Failure::local("network_error")));
+            let _ = this.update_in(cx, |this, window, cx| {
+                done(this, cx);
+                if let Err(error) = result {
+                    let text = tr_shared(failed, &[("erro", &Self::fetch_failure(&error))]);
+                    window.push_notification(Notification::error(text), cx);
+                }
+            });
         }).detach();
+        true
+    }
+
+    /// O resultado chega pela lista.
+    fn pair_call<F>(&mut self, server: &str, call: impl FnOnce(Api) -> F + Send + 'static, window: &mut Window, cx: &mut Context<Self>)
+    where F: std::future::Future<Output = Result<(), Failure>> + Send + 'static {
+        self.pair_call_then(server, "pair_access_failed", call, |_, _| {}, window, cx);
     }
 
     fn set_pair_level(&mut self, target: super::sidebar::Target, alias: String, level: PairLevel, window: &mut Window, cx: &mut Context<Self>) {
@@ -380,8 +403,37 @@ impl Hangar {
         self.pair_call(&target.server.clone(), move |api| async move { api.pair_access_request(&target.name, ask).await }, window, cx);
     }
 
-    /// Faixa acima do campo de mensagem: o pedido em aberto (dono) ou o pedido de acesso completo (colega).
+    /// O par da conversa aberta cuja máquina não abre, com a máquina própria que o tem.
+    fn open_down_pair(&self) -> Option<(String, PairExternalEntry)> {
+        let (session, target) = (self.selected.as_ref()?, self.selected_target()?);
+        if session.guest_kind.is_some() {
+            let mark = self.outside_of(&target)?;
+            return self.down_pair(&mark.own, &mark.alias, &session.name).cloned().map(|p| (mark.own, p));
+        }
+        session.outside_pairs().iter().find(|p| p.down.is_some()).map(|p| (target.server, p.clone()))
+    }
+
+    fn check_pairs(&mut self, server: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.pair_access.checking = self.pair_call_then(server, "pair_down_check_failed", |api| async move { api.check_external_pairs().await },
+            |this, cx| { this.pair_access.checking = false; cx.notify(); }, window, cx);
+        cx.notify();
+    }
+
+    /// Faixas acima do campo de mensagem: o par fora do ar e o pedido de acesso.
     pub(in crate::app) fn render_pair_access_band(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let Some((own, pair)) = self.open_down_pair() else { return self.render_pair_request_band(cx) };
+        let checking = self.pair_access.checking;
+        let retry = Button::new("pair-down-retry").xsmall().outline().label(tr_shared("pair_down_retry", &[])).loading(checking).disabled(checking)
+            .on_click(cx.listener(move |this, _, window, cx| this.check_pairs(&own, window, cx)));
+        let down = down_band(pair.shown_name(), pair.down.as_deref().unwrap_or_default(), retry);
+        // O pedido do colega vai à máquina que não abre: falharia.
+        let guest = self.selected.as_ref().is_some_and(|s| s.guest_kind.is_some());
+        let request = if guest { None } else { self.render_pair_request_band(cx) };
+        Some(div().flex().flex_col().child(down).children(request).into_any_element())
+    }
+
+    /// O pedido em aberto (dono) ou o pedido de acesso completo (colega).
+    fn render_pair_request_band(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (session, target) = (self.selected.clone()?, self.selected_target()?);
         if session.guest_kind.as_deref() == Some("pair") {
             let owner = self.outside_owner(&target.server, &session.name).unwrap_or_default();

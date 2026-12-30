@@ -5,7 +5,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { BAND, LitText } from '../ui/ShimmerText';
 import { WorkingOrb } from '../ui/WorkingOrb';
 import { ORB, ORB_PASS_MS, type OrbActivity } from '../ui/orbFrame';
-import { useLoop } from '../ui/useLoop';
+import { useLightPass } from '../ui/useLightPass';
 
 // A luz entra antes da bolinha e sai depois da palavra.
 const ENTER = 40;
@@ -20,16 +20,16 @@ export const WorkingLabel = memo(function WorkingLabel({ text, activity, strong 
   const textAt = ORB + theme.base.space[2];
   const end = textAt + width;
   // A volta não depende da largura: rótulo que muda no meio da passada não a recomeça.
-  const { value: pass, running, reduced } = useLoop(true, ORB_PASS_MS);
+  const { value: pass, native, running, reduced } = useLightPass(ORB_PASS_MS);
   const light = useDerivedValue(() => -ENTER + pass.value * (end + ENTER + LEAVE), [end]);
-  const band = useDerivedValue(() => light.value - textAt - BAND / 2, [textAt]);
+  const bandAt = -textAt - BAND / 2;
   return (
     <View style={styles.row}>
       <WorkingOrb activity={activity} light={light} running={running} reduced={reduced} color={theme.tokens.accent.base} litColor={theme.tokens.text.primary} />
       {reduced
         ? <Text style={[textStyle, { color: theme.tokens.text.secondary }]} numberOfLines={1}>{text}</Text>
         : <LitText text={text} style={textStyle} color={theme.tokens.text.muted} litColor={theme.tokens.text.primary}
-            x={band} running={running && width > 0} width={width} onWidth={setWidth} />}
+            pass={native} from={bandAt - ENTER} to={bandAt + end + LEAVE} running={running && width > 0} width={width} onWidth={setWidth} />}
     </View>
   );
 });

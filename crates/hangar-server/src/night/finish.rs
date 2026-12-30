@@ -26,7 +26,7 @@ fn outcome(row: &SessionRow, started_at: f64, open: bool) -> Outcome {
 
 /// A primeira frase da resposta, que é onde a sessão diz o que fez.
 fn headline(markdown: &str) -> Option<String> {
-    let line = markdown.lines().map(crate::list::reply::plain_text).find(|line| !line.is_empty())?;
+    let line = markdown.lines().filter(|line| !hangar_night::closed(line)).map(crate::list::reply::plain_text).find(|line| !line.is_empty())?;
     let end = line.char_indices().zip(line.chars().skip(1).chain([' '])).find(|((_, c), next)| matches!(c, '.' | '!' | '?') && *next == ' ')
         .map_or(line.len(), |((at, c), _)| at + c.len_utf8());
     Some(asks::cut(&line[..end]))
@@ -60,7 +60,7 @@ async fn snapshot(night: &Night, key: String, row: SessionRow, noted: bool, know
     if let Err(error) = &found {
         tracing::warn!(code = "night_pr_unchecked", session = %row.name, cause = error.code, error = %error.message, "modo noite: o PR não foi conferido");
     }
-    Finish { can_merge: night.of(&key, &row.name).can_merge, name: row.name, key, outcome, pr_unchecked: found.is_err(), pr: found.ok().flatten(), open }
+    Finish { can_merge: night.of(&key, &row.name).can_merge, name: row.name, key, outcome, pr_unchecked: found.is_err(), pr: found.ok().flatten(), open, owner_at: None }
 }
 
 pub(super) async fn finish(st: &Arc<AppState>, night: &Night) -> Result<(), String> {
@@ -69,14 +69,17 @@ pub(super) async fn finish(st: &Arc<AppState>, night: &Night) -> Result<(), Stri
     if produced.facts.unknown && wall_now() < night.ends_at + LIST_GRACE { return Ok(()); }
     let rows = produced.rows;
     let at = super::home(st);
+    let ours: Vec<_> = super::keyed(st, Some(night), &rows).await.into_iter().filter(|(key, row)| super::mine(row) && !night.of(key, &row.name).excluded).collect();
+    // A resposta dada depois da última volta do relógio ainda não foi lida.
+    for (key, row) in &ours { asks::note_left(st, night, key, row).await; }
     let events: Vec<Event> = blocking({ let (at, id) = (at.clone(), night.id.clone()); move || Journal::new(&at, &id).events() }).await.map_err(|e| e.to_string())?;
-    let members = super::keyed(st, Some(night), &rows).await.into_iter().filter(|(key, row)| super::mine(row) && !night.of(key, &row.name).excluded)
-        .map(|(key, row)| {
-            let noted = events.iter().any(|event| event.key == key);
-            let known = super::lock(&st.night.asks).get(&key).cloned();
-            snapshot(night, key, row, noted, known)
-        });
-    let sessions = futures_util::future::join_all(members).await;
+    let members = ours.into_iter().map(|(key, row)| {
+        let noted = events.iter().any(|event| event.key == key);
+        let known = super::lock(&st.night.asks).get(&key).cloned();
+        snapshot(night, key, row, noted, known)
+    });
+    let mut sessions = futures_util::future::join_all(members).await;
+    for session in &mut sessions { session.owner_at = super::lock(&st.night.wrote).get(&session.name).copied(); }
     let _changing = st.night.changing.lock().await;
     let ended = night.clone();
     let closed = blocking(move || {
@@ -152,5 +155,6 @@ mod tests {
         assert_eq!(headline("## \n\n**PR aberto** na v1.2 do app. O resto segue abaixo.\n\n- x").as_deref(), Some("PR aberto na v1.2 do app."));
         assert_eq!(headline("Sem ponto final").as_deref(), Some("Sem ponto final"));
         assert_eq!(headline("\n"), None);
+        assert_eq!(headline("Ficou para o dono: nada\nPR aberto.").as_deref(), Some("PR aberto."));
     }
 }

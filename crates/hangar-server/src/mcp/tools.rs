@@ -3029,14 +3029,20 @@ impl Tools {
         let cwd = agent.cwd.clone().ok_or("erro_cofre_sem_pasta: a pasta de trabalho da sessão é desconhecida")?;
         let env = agent.env.ok_or(exec::NO_ENV)?;
         let owner = exec::Owner::of(self.st.vault_service())?;
+        let turn = crate::vault_host::turn(&self.st, &name).await;
         let req = UseReq { origin_server: self.vault_origin(), session_key: key, session: name, entry: a.entry, kind: UseKind::Exec,
-            reason: a.reason, target: a.command.clone() };
-        let value = exec::secret(&owner, req, deadline).await?;
+            reason: a.reason, target: a.command.clone(), turn };
+        let released = exec::secret(&owner, req, deadline).await?;
+        let site = exec::proxied(&released);
+        let value = released.value;
+        let given = exec::Given::new(site, &value, &env).await?;
         let asked = a.timeout_s.map_or(exec::DEFAULT_TIMEOUT, |s| Duration::from_secs(s.max(1)));
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
         if left.is_zero() { return Err(exec::NO_ANSWER.into()); }
-        let (exit, output) = exec::run(&a.command, &cwd, env, &a.env, &value, asked.min(left)).await;
-        Ok(dict(json!({"exit": exit, "output": output})))
+        let (exit, output) = exec::run(&a.command, &cwd, env, &a.env, &value, &given, asked.min(left)).await;
+        let mut reply = json!({"exit": exit, "output": output});
+        if let Some(note) = given.note() { reply["note"] = json!(note); }
+        Ok(dict(reply))
     }
 
     async fn vault_file(&self, headers: &HeaderMap, a: VaultFile) -> Outcome {
@@ -3045,9 +3051,10 @@ impl Tools {
         self.vault_agent(&name).await?;
         let dir = files::base().ok_or("erro_cofre_sem_pasta_privada: o servidor não tem XDG_RUNTIME_DIR (Linux) nem LOCALAPPDATA (Windows)")?;
         let owner = exec::Owner::of(self.st.vault_service())?;
+        let turn = crate::vault_host::turn(&self.st, &name).await;
         let req = UseReq { origin_server: self.vault_origin(), session_key: key.clone(), session: name.clone(), entry: a.entry,
-            kind: UseKind::File, reason: a.reason, target: "arquivo".into() };
-        let value = exec::secret(&owner, req, deadline).await?;
+            kind: UseKind::File, reason: a.reason, target: "arquivo".into(), turn };
+        let value = exec::secret(&owner, req, deadline).await?.value;
         files::sweep_live(&self.st.vault_service()).await;
         // Tarefa própria: quem desiste da chamada não tira o prazo de um arquivo já gravado.
         let written = tokio::spawn(async move {
@@ -3095,13 +3102,14 @@ impl Tools {
         let ((), (host, remote), entries) = tokio::try_join!(long_enough, self.fill_host(&home, &name), owner.entries())?;
         let entry = entries.iter().find(|e| crate::vault::same_name(&e.name, &a.entry)).ok_or_else(|| exec::vault_text(VaultError::UnknownEntry))?;
         if let Some(refusal) = exec::fill_refusal(entry.url.as_deref(), &host) { return Err(refusal); }
+        let turn = if password { crate::vault_host::turn(&self.st, &name).await } else { None };
         let req = password.then(|| UseReq { origin_server: self.vault_origin(), session_key: key, session: name.clone(), entry: a.entry,
-            kind: UseKind::Fill, reason: a.reason, target: host.clone() });
+            kind: UseKind::Fill, reason: a.reason, target: host.clone(), turn });
         let ready = if remote { self.st.browser_host.can_fill_secret(&name) } else { Ok(()) };
         let owner = &owner;
         let value = fill_value(ready, move || async move {
             match req {
-                Some(req) => exec::secret(owner, req, deadline).await,
+                Some(req) => exec::secret(owner, req, deadline).await.map(|released| released.value),
                 None => entry.username.clone().map(Zeroizing::new).ok_or_else(|| "erro_cofre_sem_usuario: esta senha não tem usuário cadastrado".to_owned()),
             }
         }).await?;

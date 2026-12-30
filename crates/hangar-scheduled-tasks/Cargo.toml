@@ -5,9 +5,11 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+hangar-api.workspace = true
 hangar-core.workspace = true
 hangar-session-open-fields.workspace = true
 hangar-session-open-policy.workspace = true
+hangar-task-cards.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 base64.workspace = true

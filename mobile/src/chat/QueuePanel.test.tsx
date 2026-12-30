@@ -79,6 +79,8 @@ describe('QueuePanel (app)', () => {
   it('menu da linha tem Subir, Descer, Orientar, Editar e Apagar nessa ordem', () => {
     expect(QueuePanel.menuActions({ index: 0, count: 2, busy: false }).map((a) => a.id))
       .toEqual(['up', 'down', 'steer', 'edit', 'remove']);
+    expect(QueuePanel.menuActions({ index: 0, count: 2, busy: false, taskRequest: true }).map((a) => a.id))
+      .toEqual(['up', 'down', 'steer', 'remove']);
     const first = QueuePanel.menuActions({ index: 0, count: 2, busy: false });
     expect(first.find((a) => a.id === 'up')?.disabled).toBe(true);
     expect(first.find((a) => a.id === 'down')?.disabled).toBe(false);

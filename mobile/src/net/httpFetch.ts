@@ -14,6 +14,13 @@ export interface HttpFetchOptions {
 
 const WARMUP_URL = 'https://warmup.invalid';
 
+let freshSeq = 0;
+
+// O `expo/fetch` ignora `cache`: no iOS só um endereço que nunca se repete deixa o cache de fora. O Android revalida sozinho.
+function bypassCache(url: string): string {
+  return `${url}${url.includes('?') ? '&' : '?'}_=${Date.now().toString(36)}-${++freshSeq}`;
+}
+
 let installed = false;
 let warmed = false;
 
@@ -73,7 +80,9 @@ export function createHttpFetch(options: HttpFetchOptions): typeof fetch {
     const signal = signalOf(input, nextInit);
     // O `expo/fetch` rejeita aborto e timeout com `FetchError` (`name: 'Error'`), quebrando
     // `isAbortError`/`isTimeoutError` e marcando queda de rede no esfriamento. Normalizamos aqui.
-    return expoFetch(input, nextInit).catch((error) => {
+    const bypass = options.platform === 'ios' && nextInit.cache === 'no-store' && (nextInit.method ?? 'GET') === 'GET';
+    const target = bypass && typeof input === 'string' ? bypassCache(input) : input;
+    return expoFetch(target, nextInit).catch((error) => {
       throw normalizeAbortError(signal, error);
     });
   }) as typeof fetch;

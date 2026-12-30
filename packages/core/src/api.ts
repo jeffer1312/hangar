@@ -11,7 +11,7 @@ import { formataErro, type EnvelopeErro } from './errosApi';
 import { registrar as registrarDiag, novoReq, recordFailure, recentFailures, type RecentFailure } from './diag';
 import { dispensaPrazo, isServerParked, retryAfterMs, registrarFalha, registrarSucesso } from './esfriamento';
 import {
-  inviteAllows, parsePairLink, SharePrerequisiteError, ShareReachError, tailscaleEnableUrl, type ShareCreated, type ShareInfo,
+  inviteAllows, parsePairLink, keepingInvite, reachFailureText, reachStage, SharePrerequisiteError, ShareReachError, tailscaleEnableUrl, type ShareCreated, type ShareInfo,
 } from './share';
 import type { ExternalPair } from './externalPairs';
 import type { TagsChange, TagsDoc } from './tags';
@@ -428,7 +428,8 @@ const SESSION_FILE_TIMEOUT_MS = 60_000;
 
 // O erro leva o `code` e o `envelope` do servidor, como o do `apiFetch`: quem decide pela recusa
 // (nome em uso, conversa já aberta) decide pelo código, não pelo texto.
-export async function apiFetchForServer<T>(s: Server, path: string, init?: RequestInit, prazoMs = 8000, probe = false, fetcher?: typeof fetch): Promise<T> {
+export async function apiFetchForServer<T>(s: Server, path: string, init?: RequestInit, prazoMs = 8000, probe = false, fetcher?: typeof fetch,
+  countsOutage: boolean | 'network' = true): Promise<T> {
   let res: Response;
   // Prazo por PADRAO. Esta funcao fala com OUTRO servidor, e servidor offline atras de VPN nao
   // recusa a conexao — o socket fica pendurado e a promessa nunca resolve (o comentario do
@@ -437,7 +438,7 @@ export async function apiFetchForServer<T>(s: Server, path: string, init?: Reque
   // Antes do spread do `init`: quem precisar de outro prazo (ou de nenhum) passa o proprio sinal.
   const teto = AbortSignal.timeout(prazoMs);
   try {
-    res = await apiFetchRes(path, { signal: teto, ...init }, s, probe, true, fetcher);
+    res = await apiFetchRes(path, { signal: teto, ...init }, s, probe, countsOutage, fetcher);
   } catch (e) {
     // "signal timed out" (o texto que o navegador poe no TimeoutError) nao diz nada pra quem le a
     // tela. O WebKit ainda entrega o estouro como AbortError "Fetch is aborted": e o NOSSO teto
@@ -2111,8 +2112,9 @@ export function isTimeoutError(e: unknown): boolean {
 // `signal` cancela de verdade: sem ele o fetch do histórico COMPLETO (medido: 1596 eventos num
 // jsonl de 136MB) seguia baixando depois de já ter sido descartado — banda e parse à toa no
 // celular, e vários em paralelo quando o usuário pula de sessão em sessão.
+// `lite`: a cauda sem os textos grandes das ferramentas (campo `lite` do evento); servidor antigo a manda inteira.
 export async function getHistory(name: string, limit?: number, signal?: AbortSignal,
-                           timeoutMs = 45_000, server?: Server): Promise<ChatEvent[]> {
+                           timeoutMs = 45_000, server?: Server, lite = false): Promise<ChatEvent[]> {
   // Teto largo (transcript grande em link lento existe), mas TETO: o resume do iOS chamava isto
   // sem timeout e um socket pendurado deixava o fetch em voo por minutos, sobrescrevendo estado
   // novo com foto velha quando enfim resolvia.
@@ -2120,7 +2122,7 @@ export async function getHistory(name: string, limit?: number, signal?: AbortSig
   // (medido no iPhone, 17/08/2026 — o pedido nem chegou no servidor) e a espera inteira sem nada na
   // tela. Ela pede 10s e tenta de novo; o resto do histórico, em segundo plano, mantém os 45s.
   // `!== undefined` e não truthy: limit=0 é um pedido explícito de zero, não um pedido do arquivo inteiro.
-  const q = limit !== undefined ? `?limit=${limit}` : '';
+  const q = limit !== undefined ? `?limit=${limit}${lite ? '&lite=1' : ''}` : '';
   return (await fetchHistory(name, q, signal, timeoutMs, server)).json() as Promise<ChatEvent[]>;
 }
 
@@ -2131,6 +2133,8 @@ async function fetchHistory(
 ): Promise<Response> {
   const cap = AbortSignal.timeout(timeoutMs);
   const res = await apiFetchRes(`/api/sessions/${encodeURIComponent(name)}/history${query}`, {
+    // Cauda guardada pelo aparelho traria um cursor velho, e o `/events` reenviaria a conversa inteira.
+    cache: 'no-store',
     signal: signal ? AbortSignal.any([signal, cap]) : cap,
     headers: opts.headers ?? {},
   }, server);
@@ -2176,12 +2180,14 @@ export async function getWorkDetail(name: string, from: string, to: string, limi
  *  guarda os eventos mesmo assim, só não terá o que perguntar na próxima.
  *
  *  `cursor` é a posição do transcript de onde o `/events` continua sem reenviar o que veio aqui
- *  (`lastEventId` do `openEventStreamForServer`); ausente = servidor antigo ou posição que ele não prova. */
+ *  (`lastEventId` do `openEventStreamForServer`); ausente = servidor antigo ou posição que ele não prova.
+ *
+ *  `lite` como no `getHistory`; o `ETag` de uma forma não vale para a outra. */
 export async function getHistoryDesde(
   name: string, limit: number, etag: string | null, signal?: AbortSignal, timeoutMs = 45_000,
-  server?: Server,
+  server?: Server, lite = false,
 ): Promise<{ eventos: ChatEvent[]; etag: string | null; cursor?: string } | 'igual'> {
-  const res = await fetchHistory(name, `?limit=${limit}`, signal, timeoutMs, server,
+  const res = await fetchHistory(name, `?limit=${limit}${lite ? '&lite=1' : ''}`, signal, timeoutMs, server,
     { headers: etag ? { 'If-None-Match': etag } : {}, pass: 304 });
   if (res.status === 304) return 'igual';
   return { eventos: (await res.json()) as ChatEvent[], etag: res.headers.get('ETag'),
@@ -4229,12 +4235,17 @@ export async function acceptPair(name: string, link: string, level: PairLevel, s
   const ok = parsePairLink(link);
   if (!ok) throw Object.assign(new Error(m.erro_par_link_invalido()), { status: 400, code: 'erro_par_link_invalido' });
   // 404 aqui é sessão inexistente, com código: não é "servidor sem o Rust".
-  const r = await postFunnel<PairAccepted>(`/api/sessions/${encodeURIComponent(name)}/pair-accept`, { link: ok, level }, server, signal, false);
+  const r = await keepingInvite(postFunnel<PairAccepted>(`/api/sessions/${encodeURIComponent(name)}/pair-accept`, { link: ok, level }, server, signal, false));
   return { alias: r.alias, owner: r.owner, session: r.session, level: r.level === 'full' ? 'full' : 'view' };
 }
 
 export function listExternalPairs(server?: Server | null): Promise<ExternalPair[]> {
   return sessionFetch(server, '/api/external-pairs');
+}
+
+/** "Tentar agora" do par fora do ar: o servidor confere já as máquinas de fora; o estado novo chega pela lista. */
+export function checkExternalPairs(server?: Server | null): Promise<{ down: Record<string, string> }> {
+  return sessionFetch(server, '/api/external-pairs', { method: 'POST' });
 }
 
 /** Rota só do dono, chamada pelo clique "Liberar" ou pela confirmação ao pôr no grupo. */
@@ -4292,9 +4303,9 @@ async function postFunnel<T>(path: string, body: unknown, server: Server | null 
       );
     }
     if (d?.code === 'share_reach_failed') {
-      const stage = d.params?.stage === 'dns' ? 'dns' : 'funnel';
+      const stage = reachStage(d.params);
       throw new ShareReachError(stage, typeof d.params?.detail === 'string' ? d.params.detail : '',
-        stage === 'dns' ? m.share_reach_failed_dns() : m.share_reach_failed_funnel());
+        reachFailureText(stage));
     }
   }
   await ensureOk(res, server);

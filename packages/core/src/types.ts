@@ -221,7 +221,9 @@ export interface SessionInfo {
 export type PairLevel = 'full' | 'view';
 // `level`: o que esta sessão dá à de fora; `pending`: o par está em `full` e esta sessão ainda
 // não foi liberada (entrou no grupo por agente); `requested`: a outra pessoa pediu acesso completo.
-export interface PairExternal { alias: string; owner: string; session: string; address: string; level: PairLevel; pending: boolean; requested?: boolean; person?: PairPerson | null }
+export interface PairExternal { alias: string; owner: string; session: string; address: string; level: PairLevel; pending: boolean; requested?: boolean; person?: PairPerson | null;
+  // A máquina dele não abre daqui: `certificate` (o endereço está sem certificado) ou `offline`. Ausente = abre.
+  down?: string | null }
 // A pessoa da empresa do outro lado do par ou do convite; `display_name` vazio = só a conta. Ausente = par que não
 // veio da empresa: vale o nome de sempre. A foto sai da lista de membros da empresa.
 export interface PairPerson { account: string; display_name: string; org_slug: string }
@@ -317,8 +319,32 @@ export interface ChatEvent {
   compacted_tokens?: number | null;
   /** Só no divisor da troca de agente: de qual agente e modelo para qual. */
   handoff?: HandoffDivider | null;
+  /** Só em `user_msg` que uma tarefa agendada mandou: a tela mostra o cartão, e `text` já vem sem as chaves. */
+  task_card?: TaskCard | null;
   /** Só em `work`: o que o trecho fez. O `id` do evento é o do primeiro item dele. */
   work?: WorkSummary | null;
+  /** Só na cauda pedida com `lite`: o evento veio sem os textos grandes, e isto é o que a linha fechada mostra deles. A
+   *  chamada inteira vem por `getWorkDetail` com as duas pontas no id dela. */
+  lite?: LiteCall | null;
+}
+
+export interface LiteCall {
+  /** Linhas do `result`, que não veio. */
+  result_lines?: number;
+}
+
+/** O pedido de uma tarefa agendada, como estava na hora do envio. */
+export interface TaskCard {
+  task_id: string;
+  name: string;
+  /** `webhook` ou `schedule`; servidor mais novo pode mandar outro. */
+  source: string;
+  /** O horário no formato da lista de tarefas; ausente no webhook. */
+  schedule?: { kind: string; at?: string; minutes?: number; time?: string; weekdays?: number[] } | null;
+  step?: string | null;
+  title: string;
+  /** Segundos desde 1970. */
+  sent_at: number;
 }
 
 /** Raciocínios e chamadas de um trecho, contados pelo servidor; o detalhe vem por `getWorkDetail`. */

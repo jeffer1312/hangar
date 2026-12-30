@@ -506,6 +506,16 @@ async fn lone_orq_arbiter_refuses_the_redeem_with_its_own_code() {
     assert_eq!(e.sidecar("s0").unwrap()["peers"], json!([]));
 }
 
+/// Sem o endereço de quem aceita abrir de fora, o outro lado nunca alcançaria esta sessão: o código não é gasto.
+#[tokio::test(flavor = "multi_thread")]
+async fn accept_from_a_machine_that_does_not_open_from_outside_never_spends_the_code() {
+    let e = env_with(Opts { reach_fails: true, ..Opts::default() }).await;
+    let (status, body) = e.accept("s1").await;
+    assert_eq!((status, &body["detail"]["code"]), (409, &json!("share_reach_failed")), "{body}");
+    assert_eq!(body["detail"]["params"]["stage"], "dns");
+    assert!(e.other.calls().is_empty() && e.share.store.all().is_empty() && e.share.pairs.all().is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn accept_with_invalid_link_is_400() {
     let e = env().await;
@@ -1260,6 +1270,67 @@ fn bia(display_name: &str) -> hangar_api::session::PairPerson {
 fn share_on_disk(e: &Env, id: &str) -> Value {
     let all: Vec<Value> = serde_json::from_slice(&std::fs::read(e.root.join("shares.json")).unwrap()).unwrap();
     all.into_iter().find(|r| r["id"] == id).unwrap_or_else(|| panic!("{id} fora do shares.json"))
+}
+
+/// Máquina que atende e recusa o TLS com o alerta fatal `alert`, no lugar do Caddy (80) ou do `frps` (112).
+async fn tls_alert(alert: u8) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("https://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut tcp, _)) = listener.accept().await {
+            let mut hello = [0u8; 4096];
+            let _ = tcp.read(&mut hello).await;
+            let _ = tcp.write_all(&[0x15, 3, 3, 0, 2, 2, alert]).await;
+        }
+    });
+    address
+}
+
+/// O `down` do par de `address` na linha do dono, pela lista.
+fn listed_down(e: &Env, address: &str) -> Value {
+    let mut row: hangar_api::session::SessionRow = serde_json::from_value(json!({"name": "s0", "pair_externals": [
+        {"alias": "pc-ana", "owner": "pc-ana", "session": "Y", "address": address, "level": "view", "pending": false}]})).unwrap();
+    hangar_server::list::pair_levels::mark_pair_levels([&mut row], &e.share);
+    json!(row.pair_externals.unwrap()[0].down)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pair_machine_that_does_not_open_is_marked_with_the_reason() {
+    let e = env().await;
+    let (no_certificate, turned_off) = (tls_alert(80).await, tls_alert(112).await);
+    e.seed_pair("s0", "pc-ana", "Y", &no_certificate);
+    e.seed_pair("s1", "pc-bia", "W", &turned_off);
+    e.seed_pair("s2", "pc-caio", "Z", &e.other_base);
+    let (status, body) = e.owner_post("/api/external-pairs", json!({})).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(listed_down(&e, &no_certificate), "certificate");
+    assert_eq!(listed_down(&e, &turned_off), "offline");
+    assert_eq!(listed_down(&e, &e.other_base), Value::Null);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pair_machine_that_opens_again_loses_the_mark() {
+    let e = env().await;
+    e.seed_pair("s0", "pc-ana", "Y", &e.other_base);
+    e.other.reply("GET /par/0", 502, json!({}));
+    e.owner_post("/api/external-pairs", json!({})).await;
+    assert_eq!(listed_down(&e, &e.other_base), "offline");
+    e.other.reply("GET /par/0", 200, json!({}));
+    e.owner_post("/api/external-pairs", json!({})).await;
+    assert_eq!(listed_down(&e, &e.other_base), Value::Null);
+}
+
+/// Sem internet aqui, a falha não é do outro lado: nada muda.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_internet_here_blames_nobody() {
+    let e = env().await;
+    let address = tls_alert(112).await;
+    e.seed_pair("s0", "pc-ana", "Y", &address);
+    let mut probe = reach_ok(false).await.probe;
+    probe.doh = vec!["http://127.0.0.1:1/resolve".into()];
+    hangar_server::share::peer_reach::check(&e.share, &probe, Duration::ZERO).await;
+    assert_eq!(listed_down(&e, &address), Value::Null);
 }
 
 /// O par de fora `pc-ana::Y` como a lista do dono o mostra na linha de `name`, em JSON.

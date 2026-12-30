@@ -5,6 +5,7 @@ import { usePathname, useRouter } from 'expo-router';
 import type { AggSession } from '@hangar/core';
 import { useTabletPrefs } from '../../stores/tabletPrefs';
 import { useServers } from '../../stores/servers';
+import { preopenChat } from '../../net/chatOpen';
 import { Screen } from '../../ui/Screen';
 import { HangarMark } from '../../ui/HangarMark';
 import { Icon } from '../../ui/Icon';
@@ -33,6 +34,7 @@ export function TabletShell({ selected, children, active = true }: Props) {
   const activeId = useServers(s => s.activeId);
   const voiceServer = selected?.serverId ?? activeId;
   const pickSession = (s: AggSession) => {
+    preopenChat(s.serverId, s.name);
     const path = `/s/${encodeURIComponent(s.serverId)}/${encodeURIComponent(s.name)}` as never;
     if (selected && /^\/s\/[^/]+\/[^/]+\/?$/.test(pathname)) router.replace(path);
     else if (selected) router.dismissTo(path);

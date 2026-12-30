@@ -896,11 +896,15 @@ impl Hangar {
     /// O pedido de ligar o servidor de `api` à conta, comum às telas; `done` recebe a resposta.
     fn sign_in_link(&mut self, api: Api, name: &str, account: SavedAccount, window: &mut Window, cx: &mut Context<Self>,
         done: impl FnOnce(&mut Self, Result<Value, Failure>, &mut Window, &mut Context<Self>) + 'static) {
-        let (here, base) = (api.is_loopback(), link_name(name));
+        let here = api.is_loopback();
+        let known = self.account.this.as_ref().filter(|_| here).and_then(|this| this.id.as_deref());
+        let base = link_name(known.unwrap_or(name));
         if here { self.account.linking = Some(base.clone()); }
         let (tx, rx) = futures::channel::oneshot::channel();
-        self.runtime.spawn(async move { let _ = tx.send(link_this_computer(&api, &account.name, &account.session.token, &base).await); });
+        let (named, name) = futures::channel::oneshot::channel();
+        self.runtime.spawn(async move { let _ = tx.send(link_this_computer(&api, &account.name, &account.session.token, &base, named).await); });
         cx.spawn_in(window, async move |this, cx| {
+            if here && let Ok(name) = name.await { let _ = this.update(cx, |this, _| this.account.linking = Some(name)); }
             let result = rx.await.unwrap_or_else(|_| Err(Failure::local("network_error")));
             let _ = this.update_in(cx, |this, window, cx| {
                 if here {

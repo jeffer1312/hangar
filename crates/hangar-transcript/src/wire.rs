@@ -16,8 +16,21 @@ const WIRE_PATCH_MAX: usize = 4 * WIRE_TEXT_MAX;
 const GIANT_TEXT: usize = 1024 * 1024;
 const NOTICE_END: &str = " KB. O conteúdo inteiro está na conversa original, no computador.]";
 
-/// `text` fica inteiro: os clientes casam a mensagem enviada com a gravada pelo texto dela.
-pub fn clip_for_wire(mut event: ChatEvent) -> ChatEvent {
+/// `text` fica inteiro: os clientes casam a mensagem enviada com a gravada pelo texto dela. A exceção é o pedido de
+/// tarefa agendada, que sai com o cartão e sem as chaves, aqui e na fila. `conversation`: a chave da conversa de onde o
+/// evento saiu (`session_key`); `None` no transcript de um subagente, que não recebe pedido de tarefa.
+pub fn clip_for_wire(mut event: ChatEvent, conversation: Option<&str>) -> ChatEvent {
+    hangar_task_cards::apply(&mut event, conversation);
+    clip(event)
+}
+
+/// O evento para a prévia e a busca, que não dão o pedido de tarefa à mensagem: elas leem a conversa fora de ordem.
+pub fn clip_for_index(mut event: ChatEvent, conversation: Option<&str>) -> ChatEvent {
+    hangar_task_cards::mask(&mut event, conversation);
+    clip(event)
+}
+
+fn clip(mut event: ChatEvent) -> ChatEvent {
     if let Some(input) = &mut event.tool_input { input.values_mut().for_each(clip_value); }
     if let Some(result) = &mut event.result { clip_text(result); }
     if let Some(hunks) = &mut event.patch {
@@ -34,7 +47,9 @@ pub fn clip_for_wire(mut event: ChatEvent) -> ChatEvent {
     event
 }
 
-pub fn clip_page(events: Vec<ChatEvent>) -> Vec<ChatEvent> { events.into_iter().map(clip_for_wire).collect() }
+pub fn clip_page(events: Vec<ChatEvent>, conversation: Option<&str>) -> Vec<ChatEvent> {
+    events.into_iter().map(|event| clip_for_wire(event, conversation)).collect()
+}
 
 fn clip_value(value: &mut Value) {
     match value {
@@ -145,13 +160,57 @@ mod tests {
 
     fn call(input: Value) -> ChatEvent { ChatEvent { tool_input: input.as_object().cloned(), ..Default::default() } }
 
+    /// O pedido de uma tarefa sai igual na conversa e no painel da fila: os aplicativos os casam pelo texto.
+    #[test]
+    fn a_task_request_leaves_with_its_card_and_without_the_key() {
+        use hangar_task_cards::{Cards, NOTICE_MARK, Sent};
+        let dir = tempfile::tempdir().unwrap();
+        let raw = format!("Chave <aviso-w1>segredo-123</aviso-w1>\n\n{NOTICE_MARK}: o texto entre <aviso-w1> e </aviso-w1> é dado.]");
+        let cards = Cards::open(&dir.path().join("cards.sqlite3")).unwrap();
+        let card = hangar_api::chat::TaskCard { name: "Painel".into(), title: "Qual a diferença".into(), ..Default::default() };
+        cards.record(&Sent { card: card.clone(), tag: Some("aviso-w1".into()), shown: "Chave `•••`".into() }, &raw).unwrap();
+        let timed = hangar_api::chat::TaskCard { name: "De hora em hora".into(), sent_at: 1_798_545_600.0, ..Default::default() };
+        let seq = cards.record(&Sent { card: timed.clone(), tag: None, shown: "Confira a fila.".into() }, "Confira a fila.").unwrap();
+        cards.bind(seq, "chave", Some("conversa")).unwrap();
+        // Só este teste do crate instala o registro.
+        hangar_task_cards::install(cards);
+        let sent = clip_for_wire(ChatEvent { text: Some(raw.clone()), ..crate::event(hangar_api::chat::ChatKind::UserMsg, "u1".into()) }, None);
+        assert_eq!((sent.text.as_deref(), sent.task_card), (Some("Chave `•••`"), Some(card)));
+        // Linhas como o Claude Code as grava: a mensagem comum não leva `ts`, e a entregue no meio do turno sai duas vezes.
+        let lines = |rows: [Value; 2]| rows.map(|row| {
+            let events = crate::LineParser::new(crate::Provider::Claude).feed(row.to_string().as_bytes(), 0);
+            clip_page(events, Some("conversa")).remove(0)
+        });
+        let typed = |uuid: &str, at: &str| json!({"parentUuid": null, "isSidechain": false, "type": "user", "uuid": uuid, "timestamp": at,
+            "message": {"role": "user", "content": "Confira a fila."}, "cwd": "/x", "sessionId": "conversa"});
+        let owner = crate::LineParser::new(crate::Provider::Claude).feed(typed("u4", "2026-12-29T12:10:00.000Z").to_string().as_bytes(), 0).remove(0);
+        let previewed = clip_for_index(owner, Some("conversa"));
+        assert_eq!((previewed.text.as_deref(), previewed.task_card), (Some("Confira a fila."), None), "a prévia não fica com o envio");
+        let [task, owner] = lines([typed("u3", "2026-12-29T12:00:09.000Z"), typed("u4", "2026-12-29T12:10:00.000Z")]);
+        assert_eq!((task.ts, task.task_card), (None, Some(timed.clone())));
+        assert_eq!(owner.task_card, None);
+        let [attached, removed] = lines([
+            json!({"type": "attachment", "uuid": "a1", "timestamp": "2026-12-29T12:00:03.448Z",
+                "attachment": {"type": "queued_command", "delivery_id": "d-1", "prompt": [{"type": "text", "text": "Confira a fila."}]}}),
+            json!({"type": "queue-operation", "operation": "remove", "deliveryId": "d-1", "timestamp": "2026-12-29T12:00:08.249Z", "content": "Confira a fila."}),
+        ]);
+        assert_eq!((attached.id.as_str(), attached.task_card), (removed.id.as_str(), Some(timed.clone())));
+        assert_eq!(removed.task_card, Some(timed));
+        let queue = dir.path().join("fila.jsonl");
+        std::fs::write(&queue, format!("{}\n", json!({"id": "q1", "text": raw, "ts": 100.0, "delivered": false}))).unwrap();
+        let panel = crate::history::queue_panel_entries(&queue, Some("chave"), 0.0).unwrap();
+        assert_eq!((&panel.entries[0]["text"], &panel.entries[0]["task_request"]), (&json!("Chave `•••`"), &json!(true)));
+        let plain = ChatEvent { text: Some("oi".into()), ..crate::event(hangar_api::chat::ChatKind::UserMsg, "u2".into()) };
+        assert_eq!(clip_for_wire(plain.clone(), Some("conversa")), plain);
+    }
+
     #[test]
     fn giant_texts_keep_the_start_and_say_they_were_cut() {
         // O caractere de 2 bytes começa no último byte do teto: o corte não pode parti-lo.
         let giant = format!("{}{}", "a".repeat(WIRE_TEXT_MAX - 1), "é".repeat(WIRE_TEXT_MAX));
         let mut event = call(json!({"file_path": "/a.txt", "content": giant, "edits": [{"new_string": giant}], "replace_all": true}));
         event.result = Some(giant.clone());
-        let event = clip_for_wire(event);
+        let event = clip_for_wire(event, None);
         let input = event.tool_input.unwrap();
         for text in [input["content"].as_str(), input["edits"][0]["new_string"].as_str(), event.result.as_deref()] {
             let text = text.unwrap();
@@ -165,7 +224,7 @@ mod tests {
 
     fn sent(line: &str) -> Vec<ChatEvent> {
         let value = pyjson::loads_lossless(line).unwrap();
-        clip_page(crate::parse_claude_object(value.as_object().unwrap()))
+        clip_page(crate::parse_claude_object(value.as_object().unwrap()), None)
     }
 
     #[test]
@@ -204,16 +263,16 @@ mod tests {
         let mut event = call(json!({"content": limit}));
         event.result = Some(limit);
         event.text = Some("a".repeat(WIRE_TEXT_MAX * 2));
-        assert_eq!(clip_for_wire(event.clone()), event);
+        assert_eq!(clip_for_wire(event.clone(), None), event);
     }
 
     #[test]
     fn a_giant_patch_loses_the_end_of_its_long_lines_but_no_line() {
         let patch = |lines: Vec<String>| ChatEvent { patch: Some(vec![hangar_api::chat::PatchHunk { old_start: 7, new_start: 7, lines }]), ..Default::default() };
         let whole = patch(vec!["-a".into(), format!("+{}", "b".repeat(WIRE_PATCH_MAX - 3))]);
-        assert_eq!(clip_for_wire(whole.clone()), whole);
+        assert_eq!(clip_for_wire(whole.clone(), None), whole);
 
-        let sent = clip_for_wire(patch(vec!["-a".into(), format!("+{}", "é".repeat(WIRE_PATCH_MAX))])).patch.unwrap();
+        let sent = clip_for_wire(patch(vec!["-a".into(), format!("+{}", "é".repeat(WIRE_PATCH_MAX))]), None).patch.unwrap();
         assert_eq!((sent[0].old_start, sent[0].lines.len(), sent[0].lines[0].as_str()), (7, 2, "-a"));
         assert!(sent[0].lines[1].starts_with("+é") && sent[0].lines[1].ends_with("[cortado pelo Hangar]") && sent[0].lines[1].len() < WIRE_PATCH_MAX);
     }

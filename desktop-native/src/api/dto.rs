@@ -312,6 +312,9 @@ pub struct PairExternalEntry {
     /// Quem é, quando o par veio da empresa no Hangar Connect; sem ela, vale o nome de sempre (`owner`).
     #[serde(default)]
     pub person: Option<PairPerson>,
+    /// A máquina dele não abre daqui: `certificate` (o endereço está sem certificado) ou `offline`.
+    #[serde(default)]
+    pub down: Option<String>,
 }
 
 impl PairExternalEntry {

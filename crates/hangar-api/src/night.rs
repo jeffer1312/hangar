@@ -142,12 +142,18 @@ pub struct NightPr {
     pub url: String,
 }
 
-const ANSWER: &str = "[hangar] Resposta do modo noite, não do dono; não libera o que espera por ele: ";
+const ANSWER: &str = "[hangar] O dono deixou combinado: ";
+/// A marca das conversas gravadas antes da atual.
+const OLD_ANSWER: &str = "[hangar] Resposta do modo noite";
 
-/// Sem a marca, a sessão leria a escolha como ordem do dono (merge incluído), e o resultado da filha não voltaria ao pai.
+/// Fala em nome do dono, que deu a resposta ao ligar o modo. A marca é para o servidor: sem ela o resultado da filha não
+/// voltaria ao pai, e a sessão contaria como respondida por ele agora.
 pub fn answer(reply: &str) -> String { format!("{ANSWER}{reply}") }
 
-pub fn is_answer(text: &str) -> bool { text.trim_start().starts_with(ANSWER) }
+pub fn is_answer(text: &str) -> bool {
+    let text = text.trim_start();
+    text.starts_with(ANSWER) || text.starts_with(OLD_ANSWER)
+}
 
 /// Corpo de `POST /api/night/reports`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -161,6 +167,12 @@ pub enum NightAction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_answer_is_recognized_in_old_and_new_conversations() {
+        assert!(is_answer(&answer("1A")) && is_answer("[hangar] Resposta do modo noite, não do dono; não libera o que espera por ele: 1A"));
+        assert!(!is_answer("1A") && !is_answer("[hangar] Modo noite ligado: x"));
+    }
 
     #[test]
     fn only_the_known_kinds_are_authorized_from_the_report() {

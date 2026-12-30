@@ -150,3 +150,4 @@ export * from './assistantVideo';
 export * from './newsVideo';
 export * from './viewing';
 export * from './ownMessages';
+export * from './taskCard';

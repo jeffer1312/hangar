@@ -2,6 +2,7 @@
 //! são entidades próprias: o `open_dialog` desenha na hora, com o `Hangar` em atualização, e as respostas voltam a elas.
 //! A senha revelada só vive na memória da página enquanto ela está aberta; nunca vai a log nem a disco.
 use super::*;
+use gpui_kit::component::switch::Switch;
 use super::settings::{Page, PageHeader, SettingsPage, section_head, settings_alert_banner, settings_box};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -23,6 +24,9 @@ pub(super) struct Entry {
     #[serde(default)]
     notes: Option<String>,
     policy: Policy,
+    /// Ausente: a dona é de versão anterior e não tem a opção.
+    #[serde(default)]
+    raw_env: Option<bool>,
 }
 
 #[derive(Clone, Debug, serde::Deserialize)]
@@ -626,6 +630,8 @@ pub(super) struct VaultForm {
     url: Entity<InputState>,
     notes: Entity<TextareaState>,
     policy: Policy,
+    /// `None` numa entrada de dona que não tem a opção.
+    raw_env: Option<bool>,
     saving: bool,
     error: Option<String>,
     _enter: Vec<Subscription>,
@@ -646,7 +652,7 @@ impl VaultForm {
             if let InputEvent::PressEnter { .. } = event { this.save(window, cx); }
         })).collect();
         Self { api, runtime, page, id: entry.as_ref().map(|e| e.id.clone()), name, username, password, url, notes,
-            policy: entry.map_or(Policy::Ask, |e| e.policy), saving: false, error: None, _enter }
+            policy: entry.as_ref().map_or(Policy::Ask, |e| e.policy), raw_env: entry.map_or(Some(false), |e| e.raw_env), saving: false, error: None, _enter }
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -661,6 +667,8 @@ impl VaultForm {
         let mut body = json!({"name": name, "username": optional(text(&self.username, cx)), "url": optional(text(&self.url, cx)),
             "notes": optional(self.notes.read(cx).value().trim().to_owned()), "policy": self.policy});
         if !password.is_empty() { body["password"] = json!(password); }
+        // Na entrada nova só vai ligada: a dona de versão anterior recusa o campo.
+        if let Some(raw_env) = self.raw_env.filter(|on| *on || self.id.is_some()) { body["raw_env"] = json!(raw_env); }
         (self.saving, self.error) = (true, None);
         let (api, id) = (self.api.clone(), self.id.clone());
         run(&self.runtime, async move {
@@ -704,6 +712,10 @@ impl Render for VaultForm {
                 .child(radio("vault-policy-ask", Policy::Ask, cx))
                 .child(radio("vault-policy-free", Policy::Free, cx))
                 .child(muted(tr("vault_policy_hint")).text_size(px(12.5))))
+            .children(self.raw_env.map(|on| div().flex().flex_col().gap(px(6.))
+                .child(Switch::new("vault-form-raw-env").checked(on).disabled(off).label(tr("vault_raw_env"))
+                    .on_click(cx.listener(|this, on: &bool, _, cx| { this.raw_env = Some(*on); cx.notify(); })))
+                .child(muted(tr("vault_raw_env_hint")).text_size(px(12.5)))))
             .children(self.error.clone().map(|error| alert("vault-form-error", error)))
             .child(div().flex().items_center().justify_end().gap(px(10.))
                 .child(Button::new("vault-form-cancel").ghost().small().label(tr("cancel")).disabled(off)
@@ -768,7 +780,7 @@ mod tests {
     #[test]
     fn entry_reads_without_optional_fields() {
         let entry: Entry = serde_json::from_value(json!({"id": "a", "name": "GitHub", "policy": "free", "updated_at": 1.0})).unwrap();
-        assert_eq!((entry.policy, entry.username, entry.url), (Policy::Free, None, None));
+        assert_eq!((entry.policy, entry.username, entry.url, entry.raw_env), (Policy::Free, None, None, None));
         assert!(serde_json::from_value::<Entry>(json!({"id": "a", "name": "x", "policy": "other"})).is_err());
     }
 }

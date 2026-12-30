@@ -644,6 +644,25 @@ esac
 
 #[cfg(unix)]
 #[tokio::test]
+async fn a_private_marketplace_without_a_git_login_says_which_site_asks_for_it() {
+    let (main, here) = (Machine::new(), Machine::new());
+    for machine in [&main, &here] {
+        std::fs::create_dir_all(machine.path(".claude/plugins")).unwrap();
+    }
+    main.write(".claude/plugins/known_marketplaces.json", json!({"loja": {"source": {"source": "git", "url": "https://git.example/grupo/loja.git"}}}));
+    main.write(".claude/settings.json", json!({"enabledPlugins": {"bom@loja": true}}));
+    main.write(".claude/plugins/installed_plugins.json", json!({"plugins": {"bom@loja": [{"scope": "user"}]}}));
+    let claude = here.path("claude");
+    let script = "#!/bin/sh\nif [ \"$2\" = marketplace ]; then echo 'Failed to clone: HTTPS authentication failed.' >&2; else echo 'Plugin not found' >&2; fi\nexit 1\n";
+    hangar_core::terminal_process::write_test_executable(&claude, script);
+    let expected = Outcome::Refused { code: "config_sync_marketplace_login".into(), detail: Some("git.example".into()) };
+    for entry in ["claude_plugins/marketplace:loja", "claude_plugins/plugin:bom@loja"] {
+        assert_eq!(tap(&here, Some(&main), entry, Some(&claude)).await, expected, "{entry}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn an_old_claude_that_would_erase_the_plugin_data_does_not_uninstall() {
     let here = Machine::new();
     std::fs::create_dir_all(here.path(".claude/plugins")).unwrap();

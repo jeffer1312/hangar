@@ -625,6 +625,7 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
             crate::share::owner_routes::sweep_loop(app, share, crate::share::owner_routes::SWEEP_EVERY),
         ))
     });
+    let _pair_reach = state.share.clone().map(|share| crate::AbortOnDrop(tokio::spawn(crate::share::peer_reach::watch(share))));
             std::future::pending::<()>().await;
         }
     }));
@@ -2103,6 +2104,8 @@ pub(crate) async fn history(
     // Página anterior a um evento: o celular sobe a conversa aos poucos, sem baixar o transcript inteiro.
     let cut = HistoryCut::from_query(req.uri().query());
     let read_limit = if cut == HistoryCut::Tail { limit } else { None };
+    // A página antiga já tem a forma resumida dela.
+    let lite = cut == HistoryCut::Tail && auth::query_param(req.uri().query(), "lite").as_deref() == Some("1");
     let Ok(info) = st.info(&name).await else {
         return route_failed(&st, req.headers(), "rust.history_failed", &name, "internal_info", INFO_REASON);
     };
@@ -2123,6 +2126,7 @@ pub(crate) async fn history(
     if Binding::awaits_transcript(&info) {
         let home = st.state.runtime.get().map(|runtime| runtime.codex_environment().home);
         let log_name = name.clone();
+        let conversation = info.session_key.clone();
         let events = match tokio::task::spawn_blocking(move || history_without_jsonl(home.as_deref(), &log_name, &info, read_limit)).await {
             Ok(Ok(events)) => events,
             Ok(Err(e)) => {
@@ -2135,7 +2139,7 @@ pub(crate) async fn history(
             }
         };
         let Some(events) = cut.apply(events, limit, 0) else { return history_cursor_missing(req.headers()) };
-        let mut response = crate::session_write::json_response(StatusCode::OK, serde_json::json!(crate::transcript::wire::clip_page(events)));
+        let mut response = crate::session_write::json_response(StatusCode::OK, serde_json::json!(wire_page(events, Some(&conversation), lite)));
         cors(req.headers(), response.headers_mut());
         if let Some(mark) = cut.mark() { mark_history(req.headers(), response.headers_mut(), HISTORY_PAGE_HEADER, HeaderValue::from_static(mark)); }
         return response;
@@ -2161,10 +2165,11 @@ pub(crate) async fn history(
         st.state.runtime.get().map(|runtime| runtime.codex_environment().home),
     );
     let mark = cut.mark();
+    let conversation = key.clone();
     // `None` = o evento do cursor não está no histórico.
     let done = tokio::task::spawn_blocking(move || -> std::io::Result<Option<(Option<String>, Option<Vec<u8>>, Option<u64>)>> {
         // A página depende do cursor, que o ETag não cobre.
-        let etag = if cut == HistoryCut::Tail { history_etag(&hreq) } else { None };
+        let etag = if cut == HistoryCut::Tail { history_etag(&hreq).map(|etag| if lite { lite_etag(&etag) } else { etag }) } else { None };
         if etag.is_some() && etag == inm {
             return Ok(Some((etag, None, None)));
         }
@@ -2183,7 +2188,7 @@ pub(crate) async fn history(
                 cut.apply(events, limit, trusted)
             })?;
             tail::log_skipped(&log_name, skipped);
-            return page.map(|page| Ok((None, Some(serde_json::to_vec(&crate::transcript::wire::clip_page(page))?), None))).transpose();
+            return page.map(|page| Ok((None, Some(serde_json::to_vec(&crate::transcript::wire::clip_page(page, conversation.as_deref()))?), None))).transpose();
         }
         let was_composed = composed.is_some();
         // Conversa montada de mais de uma fonte não tem posição única no arquivo que o chat ao vivo lê.
@@ -2195,7 +2200,7 @@ pub(crate) async fn history(
         }
         tail::log_skipped(&log_name, skipped);
         let Some(evs) = cut.apply(evs, limit, 0) else { return Ok(None) };
-        Ok(Some((etag, Some(serde_json::to_vec(&crate::transcript::wire::clip_page(evs))?), resume_at)))
+        Ok(Some((etag, Some(serde_json::to_vec(&wire_page(evs, conversation.as_deref(), lite))?), resume_at)))
     })
     .await;
     let (etag, body, resume_at) = match done {
@@ -2284,6 +2289,7 @@ pub(crate) async fn peek(
         response
     };
     let want = tail.saturating_add(1);
+    let mut conversation = info.session_key.clone();
     let (raw_events, exact_count) = if Binding::awaits_transcript(&info) {
         let home = st.state.runtime.get().map(|runtime| runtime.codex_environment().home);
         let log_name = name.clone();
@@ -2311,6 +2317,7 @@ pub(crate) async fn peek(
         let fresh = Binding::from_info(&info);
         if let Some(bound) = st.side.hubs.bound(&name).filter(|b| fresh.as_ref().is_some_and(|f| !b.changes_at_once(f))) {
             hreq.jsonl = bound.jsonl;
+            conversation = bound.key;
         }
         let log_name = name.clone();
         let handoff_home = history_handoff_home(
@@ -2359,6 +2366,7 @@ pub(crate) async fn peek(
         .into_iter()
         .skip(count.saturating_sub(tail))
         .collect();
+    let window = hangar_transcript::wire::clip_page(window, Some(&conversation));
     let (events, char_truncated) = match max_chars {
         Some(budget) => hangar_transcript::peek::clip_peek_events(window, budget),
         None => (window, false),
@@ -2389,6 +2397,16 @@ const HISTORY_PAGE_HEADER: HistoryHeader = ("x-hangar-history-page", "ETag, X-Ha
 const HISTORY_CURSOR_HEADER: HistoryHeader = ("x-hangar-history-cursor", "ETag, X-Hangar-History-Cursor");
 /// O cabeçalho e o que a resposta com ele expõe ao navegador de outra origem.
 type HistoryHeader = (&'static str, &'static str);
+
+/// Os eventos da cauda como vão para o aparelho.
+fn wire_page(events: Vec<hangar_api::chat::ChatEvent>, conversation: Option<&str>, lite: bool) -> Vec<hangar_api::chat::ChatEvent> {
+    if lite { crate::transcript::lite::lite_page(events, conversation) } else { crate::transcript::wire::clip_page(events, conversation) }
+}
+
+/// A mesma conversa tem duas respostas: a guardada por um cliente que não pediu o corte não vale para a cortada.
+fn lite_etag(etag: &str) -> String {
+    format!("{}-lite\"", etag.strip_suffix('"').unwrap_or(etag))
+}
 
 /// A parte do histórico pedida na rota.
 #[derive(Clone, Debug, PartialEq, Eq)]

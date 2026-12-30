@@ -1,7 +1,8 @@
 //! A espiada numa conversa: as últimas mensagens dentro de um teto de caracteres.
 use hangar_api::chat::ChatEvent;
 
-/// Mantém as mais novas que cabem em `max_chars`; `true` = alguma saiu ou foi cortada.
+/// Mantém as mais novas que cabem em `max_chars`; `true` = alguma saiu ou foi cortada. Recebe os eventos já passados por
+/// `wire::clip_page`.
 pub fn clip_peek_events(
     events: Vec<ChatEvent>,
     max_chars: usize,

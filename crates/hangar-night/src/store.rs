@@ -128,6 +128,8 @@ pub enum Kind {
     Changed { id: String, answer: String },
     /// Pergunta que só o dono responde; `interaction` diz no fim se ela segue aberta.
     Open { what: String, detail: String, interaction: String },
+    /// O que a sessão não fez porque só o dono libera; `choice` é a pergunta que o modo tinha respondido.
+    Left { detail: String, #[serde(default)] choice: Option<String> },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

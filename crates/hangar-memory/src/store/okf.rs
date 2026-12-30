@@ -279,9 +279,10 @@ pub(crate) struct RenderedIndexes {
 }
 
 /// Gera o `index.md` da raiz e o `index.md` de cada subpasta conforme OKF v0.2 (§2, §8 e §12).
-pub(crate) fn render_indexes(notes: &[Note]) -> RenderedIndexes {
+pub(crate) fn render_indexes(notes: &[&Note]) -> RenderedIndexes {
     let active: Vec<&Note> = notes
         .iter()
+        .copied()
         .filter(|note| note.validity == Validity::Current)
         .collect();
     let mut by_dir: std::collections::BTreeMap<String, Vec<&Note>> =
@@ -368,11 +369,12 @@ pub(crate) fn render_indexes(notes: &[Note]) -> RenderedIndexes {
 
 /// Gera o `index.md` respeitando um limite máximo em bytes (ex.: pacote portátil).
 pub(crate) fn render_index_bounded(notes: &[Note], max_bytes: usize) -> String {
-    let full = render_index_body(notes, true);
+    let notes: Vec<&Note> = notes.iter().collect();
+    let full = render_index_body(&notes, true);
     if full.len() <= max_bytes {
         return full;
     }
-    let compact = render_index_body(notes, false);
+    let compact = render_index_body(&notes, false);
     if compact.len() <= max_bytes {
         return compact;
     }
@@ -559,9 +561,10 @@ fn sort_notes(notes: &mut [&Note]) {
     });
 }
 
-fn render_index_body(notes: &[Note], include_summary: bool) -> String {
+fn render_index_body(notes: &[&Note], include_summary: bool) -> String {
     let mut active: Vec<&Note> = notes
         .iter()
+        .copied()
         .filter(|note| note.validity == Validity::Current)
         .collect();
     sort_notes(&mut active);

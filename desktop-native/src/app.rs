@@ -79,6 +79,7 @@ mod rename_suggest;
 mod session_description;
 mod owner_ask;
 mod tags;
+mod task_card;
 mod notice_line;
 mod hide_children;
 mod viewer;
@@ -916,7 +917,9 @@ fn delivery_is_current(connection: u64, selection: Option<u64>, current_connecti
     connection == current_connection && selection.is_none_or(|selection| selection == current_selection)
 }
 /// `offset`: onde a fonte deste pedaço começa na fonte inteira da resposta desenhada em pedaços (`{id}#s0`…).
-struct RichText { source: String, view: Entity<TextViewState>, _observer: Subscription, touched: u64, row: String, offset: Option<usize> }
+struct RichText { source: String, view: Entity<TextViewState>, _observer: Subscription, touched: u64, row: String, offset: Option<usize>,
+    /// A rolagem da caixa que mostra este texto; só o cartão de tarefa tem uma.
+    scroll: ScrollHandle }
 enum ChatUpdate { Message(ChatEvent), NoticeUpdate(ChatEvent), Preview(Preview), State(SessionState), Question(Option<Ask>), Thinking(String), CommandOutput(HashMap<String, String>), Page(page_card::PageRef, f64), Reset }
 
 /// Coordena tarefas secundárias de `connect()` para rodarem só após a primeira lista da conexão assentar.
@@ -1771,8 +1774,10 @@ pub struct Hangar {
     external_pairs: Vec<(String, api::ExternalPairDto)>,
     /// Sessões de fora por máquina (`servers::norm`), refeito no `apply_external_pairs`: a barra o lê a cada quadro.
     outside_names: HashMap<String, HashSet<String>>,
-    /// Sessões com par externo na última lista vista: a releitura dos pares só sai quando isto muda.
-    external_seen: Option<Vec<(String, String, Vec<api::dto::PairExternalEntry>)>>,
+    /// Sessões com par externo na última lista vista: a releitura dos pares só sai quando isto muda ou com `external_reread`.
+    external_seen: Vec<(String, String, Vec<api::dto::PairExternalEntry>)>,
+    /// Nada lido ainda, ou a última leitura falhou: a próxima lista relê mesmo igual.
+    external_reread: bool,
     /// Attach já feitos ou em voo (endereço, token da entrada, token do par).
     attached: HashSet<(String, String, String)>,
     external_seq: u64,
@@ -2110,7 +2115,7 @@ impl Hangar {
             new_chat: None, new_chat_focus: cx.focus_handle().tab_stop(true),
             new_chat_folders: Default::default(), pair_new_chat: None, landing: None, opening: None, held_send: None, side_seen: None, side_slide: None, arrived: HashMap::new(), tree_parts: HashSet::new(), part_arrived: HashMap::new(), tree_folds: HashMap::new(), tree_motion: false, active_token: String::new(), ready_sessions: None,
             machine_moves: Default::default(), servers: known_servers, saved_unread, readded: HashSet::new(), remote: HashMap::new(), remote_tasks: Vec::new(), remote_gen: 0, servers_rev: 0, invite_ended: HashSet::new(), pending_open: None, pending_remote: None,
-            external_pairs: Vec::new(), outside_names: HashMap::new(), external_seen: None, attached: HashSet::new(), external_seq: 0,
+            external_pairs: Vec::new(), outside_names: HashMap::new(), external_seen: Vec::new(), external_reread: true, attached: HashSet::new(), external_seq: 0,
             dictation: Default::default(),
             voice: voice_ui::VoiceUi { a11y_dump: Self::watch_a11y_dump(window, cx), ..Default::default() },
             player: Default::default(),
@@ -7217,7 +7222,7 @@ impl Hangar {
         });
         api::open_trace(|| format!("markdown start {row} {} bytes", source.len()));
         let observer = self.observe_text(&view, row.to_owned(), cx);
-        self.rich.insert(key.to_owned(), RichText { source, view: view.clone(), _observer: observer, touched: self.render_tick, row: row.to_owned(), offset: None });
+        self.rich.insert(key.to_owned(), RichText { source, view: view.clone(), _observer: observer, touched: self.render_tick, row: row.to_owned(), offset: None, scroll: ScrollHandle::new() });
         view
     }
 
@@ -9122,6 +9127,26 @@ impl Hangar {
         let busy = self.selected_key().is_some_and(|key| self.flight.busy(&key));
         let discard = discard.map(|entry| Button::new(format!("discard-{id}")).small().ghost().label(tr("queue_discard")).disabled(busy)
             .on_click(cx.listener(move |this, _, _, cx| this.act(Action::Discard(entry.clone()), entry.clone(), cx))));
+        let waiting = waiting.map(|(entry, send_now, excerpt)| div().flex().items_center().justify_end().gap_1().min_h(px(24.))
+            .text_sm().text_color(theme::muted()).child(tr_shared("queued_conversation_waiting", &[]))
+            .when(send_now, |el| el.child("·").child(Button::new(format!("send-now-{id}")).ghost().xsmall()
+                .label(tr_shared("queued_conversation_send_now", &[]))
+                .accessibility_label(tr_shared("queued_conversation_send_now_message", &[("text", &excerpt)]))
+                .text_color(theme::muted()).disabled(busy)
+                .on_click(cx.listener(move |this, _, _, cx| this.act(Action::QueueSteer(entry.clone()), entry.clone(), cx))))));
+        let task_card = match self.conversation.items.get(index) {
+            Some(Item::Event(i)) if user => self.chat.events.get(*i).and_then(|event| event.task_card.clone()),
+            _ => None,
+        };
+        if let Some(card) = task_card {
+            let card = self.render_task_card(&id, &card, markdown, cx);
+            let row = div().id(SharedString::from(format!("message-{id}"))).w_full().flex().flex_col().items_end().gap_2().child(card)
+                .when_some(note, |el, note| el.child(div().flex().items_center().justify_end().gap_2()
+                    .child(div().min_w_0().text_sm().text_color(note_color).child(note))
+                    .when_some(discard, |el, button| el.child(button))))
+                .when_some(waiting, |el, waiting| el.child(waiting));
+            return with_copy_menu(row, id, cx.weak_entity());
+        }
         // O bastão chega pela fila: o cartão fica no lugar da bolha, e a nota de entrega (com o Descartar) embaixo dele.
         if let Some((event, card)) = baton {
             let card = self.render_baton_card(&id, event, card, cx);
@@ -9225,13 +9250,6 @@ impl Hangar {
         // Na linha do usuário o aviso ocupa a faixa de ações: a bolha local, a da fila e a gravada têm a mesma altura,
         // e a troca de uma pela outra não mexe a conversa.
         let note_in_strip = user && (note.is_some() || waiting.is_some());
-        let waiting = waiting.map(|(entry, send_now, excerpt)| div().flex().items_center().justify_end().gap_1().min_h(px(24.))
-            .text_sm().text_color(theme::muted()).child(tr_shared("queued_conversation_waiting", &[]))
-            .when(send_now, |el| el.child("·").child(Button::new(format!("send-now-{id}")).ghost().xsmall()
-                .label(tr_shared("queued_conversation_send_now", &[]))
-                .accessibility_label(tr_shared("queued_conversation_send_now_message", &[("text", &excerpt)]))
-                .text_color(theme::muted()).disabled(busy)
-                .on_click(cx.listener(move |this, _, _, cx| this.act(Action::QueueSteer(entry.clone()), entry.clone(), cx))))));
         let row = div().id(SharedString::from(format!("message-{id}"))).group(ROW_GROUP).w_full().flex().flex_col().gap_2()
             .when(!user && plain && appearance::conversation_beta(), |el| el.gap(px(4.)))
             .map(|el| if user { el.items_end().child(match peer_scope {

@@ -39,7 +39,7 @@ pub fn scrub(text: &str) -> Cow<'_, str> {
 }
 
 /// Referência de shell (`$(openssl …)`, `${SENHA}`, `$SENHA`) e booleano não guardam segredo: mascarar só estraga o comando.
-fn literal(value: &str) -> bool {
+pub fn literal(value: &str) -> bool {
     // `${SENHA:-valor}` e `$(CHAVE=valor cmd)` trazem o segredo dentro: só a referência pura escapa.
     let name = |n: &str| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     let reference = value.strip_prefix('$').is_some_and(|rest| match (rest.strip_prefix('('), rest.strip_prefix('{')) {

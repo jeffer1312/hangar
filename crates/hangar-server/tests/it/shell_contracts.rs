@@ -276,6 +276,60 @@ fn shell_install_hangar_send_links_follow_the_package() {
     );
 }
 
+/// O servidor sobe antes do instalador e já deixa as skills em junções, que o `ln` do Git Bash não troca.
+#[cfg(windows)]
+#[test]
+fn shell_install_hangar_send_keeps_the_junctions_the_server_made() {
+    use hangar_local_server::link::make_link;
+    let skill = |root: &Path, name: &str, text: &str| {
+        let dir = root.join("skills").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), text).unwrap();
+        dir
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let versions = home.join(".hangar/versions");
+    let (version, old) = (versions.join("0.1.0.42"), versions.join("0.1.0.41"));
+    let source = skill(&version, "atual", "atual");
+    skill(&version, "trocada", "nova");
+    let old_source = skill(&old, "trocada", "velha");
+    std::fs::create_dir_all(version.join("scripts")).unwrap();
+    for entry in std::fs::read_dir(repo_root().join("scripts")).unwrap().flatten() {
+        if entry.path().is_file() {
+            std::fs::copy(entry.path(), version.join("scripts").join(entry.file_name())).unwrap();
+        }
+    }
+    let current = home.join(".hangar/current");
+    make_link(&version, &current).unwrap();
+    let skills = home.join(".claude/skills");
+    std::fs::create_dir_all(&skills).unwrap();
+    make_link(&current.join("skills").join("atual"), &skills.join("atual")).unwrap();
+    make_link(&old_source, &skills.join("trocada")).unwrap();
+    let server = temp.path().join("fake-hangar-server");
+    std::fs::write(&server, "#!/bin/sh\nexit 0\n").unwrap();
+
+    let output = Command::new(r"C:\Program Files\Git\bin\bash.exe")
+        .arg(current.join("scripts/install-hangar-send.sh").to_str().unwrap().replace('\\', "/"))
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("CP_RUST_SERVER_BIN", server.to_str().unwrap().replace('\\', "/"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "install-hangar-send.sh falhou:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(std::fs::symlink_metadata(skills.join("atual")).unwrap().is_symlink(), "a junção certa fica");
+    assert!(!source.join("atual").exists(), "a skill não é copiada para dentro dela mesma");
+    let target = std::fs::read_link(skills.join("trocada")).expect("a trocada também é junção, não cópia");
+    assert!(target.ends_with(".hangar/current/skills/trocada"), "pela pasta da versão a poda a quebraria: {}", target.display());
+    assert_eq!(std::fs::read_to_string(skills.join("trocada/SKILL.md")).unwrap(), "nova");
+    assert_eq!(std::fs::read_to_string(old_source.join("SKILL.md")).unwrap(), "velha", "só o link sai, nunca o destino");
+}
+
 #[test]
 fn tmux_wrapper_updates_kimi_environment() {
     let installer = std::fs::read_to_string(repo_root().join("scripts/install-claude-wrapper.sh")).unwrap();

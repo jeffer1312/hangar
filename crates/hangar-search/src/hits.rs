@@ -319,11 +319,12 @@ fn scan_file(path: &str, agent: Option<AgentProvider>, cwd: Option<String>, term
         Some(provider) => ingest::absorb_agent_line(st, raw, provider, prefixes),
         None => ingest::absorb_line(st, raw, prefixes),
     };
+    let conversation = Some(hangar_transcript::session_key(path));
     let mut rd = BufReader::new(File::open(path)?);
     if let Some(needles) = needles {
         let (mut raw, mut buf) = (Vec::new(), Vec::new());
         // Só até saber se é interna: a contagem de conversas consideradas não leva as internas.
-        let mut head = ingest::FileState { cwd: cwd.clone(), ..Default::default() };
+        let mut head = ingest::FileState { cwd: cwd.clone(), conversation: conversation.clone(), ..Default::default() };
         loop {
             raw.clear();
             if rd.read_until(b'\n', &mut raw)? == 0 { return Ok((head.internal == Some(true), None)); }
@@ -333,7 +334,7 @@ fn scan_file(path: &str, agent: Option<AgentProvider>, cwd: Option<String>, term
         // O parser precisa de todas as linhas: o filtro de reescrita e o cabeçalho têm estado.
         rd.seek(SeekFrom::Start(0))?;
     }
-    let mut st = ingest::FileState { cwd, ..Default::default() };
+    let mut st = ingest::FileState { cwd, conversation, ..Default::default() };
     // Os de palavra inteira e, enquanto eles não enchem o teto, os de pedaço (D28).
     let mut messages: Vec<ingest::Message> = Vec::new();
     let mut pieces: Vec<ingest::Message> = Vec::new();

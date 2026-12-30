@@ -236,13 +236,11 @@ pub async fn reach(s: &Service) -> Value {
     ));
     let name = dns(&tailscale().await);
     if !name.is_empty() {
-        rows.push(("tailscale", vec![format!("https://{name}")]))
+        rows.push(("tailscale", vec![format!("https://{name}")]));
     }
-    rows.push((
-        "publico",
-        vec![s.value("CP_PUBLIC_URL").trim_end_matches('/').into()],
-    ));
-    let output = futures_util::future::join_all(rows.into_iter().map(|(kind, urls)| async move {
+    let public = s.value("CP_PUBLIC_URL").trim_end_matches('/').to_owned();
+    rows.push(("publico", vec![public.clone()]));
+    let mut output: Vec<Value> = futures_util::future::join_all(rows.into_iter().map(|(kind, urls)| async move {
         let results = futures_util::future::join_all(urls.iter().map(|u| probe(u))).await;
         let index = results
             .iter()
@@ -254,6 +252,14 @@ pub async fn reach(s: &Service) -> Value {
         row
     }))
     .await;
+    if name.is_empty()
+        && let Some(row) = output.iter_mut().find(|row| row["tipo"] == "publico" && row["estado"] == "falhou")
+        && super::pairing::left_by_tailscale(&crate::share::tunnel::Real, &public).await
+    {
+        *row = probe("").await;
+        row["tipo"] = json!("publico");
+        row["url"] = json!("");
+    }
     json!({"loopback":local,"bind":bind,"enderecos":output,"connect":s.connect})
 }
 /// Pela marca ou pelo endereço: o dono também grava par do Connect, e aí a marca não existe.
@@ -263,7 +269,7 @@ fn through_connect(s: &Service, entry: &Value) -> bool {
 }
 /// O corpo de `POST /api/peers` para `entry` e o aparelho renovado nele com o token novo, ou o motivo
 /// de não mandar nada. Pelo Connect vai um token novo do aparelho desse par: a senha do dono é
-/// recusada lá e não sai desta máquina.
+/// recusada lá e não sai desta máquina. Vai com `auto`: quem tirou esta máquina da lista de lá não a recebe de volta.
 async fn announcement(s: &Service, id: &str, base: &str, entry: &Value) -> Result<(Value, Option<(String, String)>), &'static str> {
     if through_connect(s, entry) {
         let (Some(link), Some(device), Some(devices)) = (s.connect.as_deref(), entry["connect_return_device"].as_str(), s.connect_devices.clone()) else {
@@ -271,12 +277,12 @@ async fn announcement(s: &Service, id: &str, base: &str, entry: &Value) -> Resul
         };
         let rotated = device.to_owned();
         let token = tokio::task::spawn_blocking(move || devices.rotate(&rotated)).await.ok().and_then(Result::ok).ok_or("sem_credencial_connect")?;
-        return Ok((json!({"id":id,"base_url":link,"token":token,"connect":true}), Some((device.to_owned(), token))));
+        return Ok((json!({"id":id,"base_url":link,"token":token,"connect":true,"auto":true}), Some((device.to_owned(), token))));
     }
     if base.is_empty() {
         return Err("sem_endereco");
     }
-    Ok((json!({"id":id,"base_url":base,"token":s.token}), None))
+    Ok((json!({"id":id,"base_url":base,"token":s.token,"auto":true}), None))
 }
 /// Só depois da entrega: quem ficou com o token antigo segue entrando até a próxima.
 async fn settle(s: &Service, device: String, token: String) {
@@ -333,7 +339,7 @@ pub async fn announce(s: &Service, old: &str) -> Value {
                 .call(
                     &peer,
                     reqwest::Method::DELETE,
-                    &format!("/api/peers/{old}"),
+                    &format!("/api/peers/{old}?renamed=true"),
                     None,
                 )
                 .await
@@ -357,11 +363,12 @@ pub async fn announce(s: &Service, old: &str) -> Value {
 /// a senha do dono dela ou pelo Connect com a própria credencial. `entries`: o que a remoção tirou; quem chama
 /// a roda sem segurar a resposta.
 pub fn connect_device_revoke(entries: &super::store::Book, id: &str) -> Option<impl Future<Output = ()> + Send + 'static> {
-    // Com a marca, o `token` é aparelho, e aparelho não revoga o que não aprovou.
-    let entry = entries.get(id).filter(|entry| !super::store::is_device_entry(entry))?;
+    let entry = entries.get(id)?;
     let device = entry["connect_device"].as_str().filter(|device| super::store::valid_device(device))?.to_owned();
     let pair = |url: &str, token: &str| Some((entry[url].as_str().filter(|v| !v.is_empty())?.to_owned(), entry[token].as_str().filter(|v| !v.is_empty())?.to_owned()));
-    let (saved, connect, id) = (pair("base_url", "token"), pair("connect_url", "connect_token"), id.to_owned());
+    // Com a marca, o `token` é aparelho, e aparelho não revoga o que não aprovou: só a credencial do próprio caminho.
+    let saved = pair("base_url", "token").filter(|_| !super::store::is_device_entry(entry));
+    let (connect, id) = (pair("connect_url", "connect_token"), id.to_owned());
     Some(async move { revoke_device(&id, saved, connect, &device).await })
 }
 /// Caminho que saiu: o aparelho dele se revoga pelo próprio Connect, com a credencial dele.
@@ -416,7 +423,7 @@ pub async fn pairing(s: &Service, kind: &str) -> Result<Value, Error> {
     }
     let url = match row["url"].as_str().filter(|value|!value.is_empty()) {
         Some(base)=>format!("{}/?token={}",base.trim_end_matches('/'),super::pairing::token_query(&s.token)),
-        None=>super::doctor::pairing_url(s),
+        None=>super::doctor::lan_pairing_url(s),
     };
     Ok(json!({"url":url,"qr_svg":qr_svg(&url)?}))
 }

@@ -413,6 +413,7 @@ describe('getHistory', () => {
     await getHistory('sessao', 0);
 
     expect(fetchMock.mock.calls[0][0]).toBe('https://a.test/api/sessions/sessao/history?limit=0');
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({ cache: 'no-store' });
   });
 
   it('a página antiga vem resumida, e o trecho é buscado pelas duas pontas', async () => {
@@ -430,6 +431,14 @@ describe('getHistory', () => {
   it('servidor que não conhece o trecho devolve a conversa inteira, e isso é falha', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('[{"id":"a:1","kind":"user_msg"}]', { status: 200 }));
     await expect(getWorkDetail('sessao', 'a:1', 'a:9', 40)).rejects.toThrow('work_detail_unavailable');
+  });
+
+  it('só quem pede recebe a cauda cortada', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('[]', { status: 200 }));
+    await getHistory('sessao', 40, undefined, undefined, undefined, true);
+    await getHistoryDesde('sessao', 400, null, undefined, undefined, undefined, true);
+    await getHistoryDesde('sessao', 400, null);
+    expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).search)).toEqual(['?limit=40&lite=1', '?limit=400&lite=1', '?limit=400']);
   });
 });
 

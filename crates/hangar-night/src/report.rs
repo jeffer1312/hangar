@@ -27,6 +27,8 @@ pub struct Finish {
     pub pr: Option<NightPr>,
     pub pr_unchecked: bool,
     pub open: Option<OpenAsk>,
+    /// Quando o dono escreveu nesta sessão pela última vez durante a noite.
+    pub owner_at: Option<f64>,
 }
 
 /// O PR de um argumento: número, ou link com o repositório.
@@ -81,10 +83,24 @@ pub fn build(night: &Night, events: &[Event], sessions: &[Finish], ended_at: f64
         Kind::Changed { id, answer } => Some((id.as_str(), answer.as_str())),
         _ => None,
     }).collect();
+    let left: BTreeMap<&str, (f64, &str)> = events.iter().filter_map(|e| match &e.kind {
+        Kind::Left { choice: Some(id), detail } => Some((id.as_str(), (e.at, detail.as_str()))),
+        _ => None,
+    }).filter(|(id, _)| !changed.contains_key(id)).collect();
+    let answered = |event: &Event, at: f64| of(event).and_then(|s| s.owner_at).is_some_and(|owner| owner > at);
     let (mut waiting, mut choices): (Vec<NightWaiting>, Vec<NightChoice>) = (Vec::new(), Vec::new());
     let mut merges = BTreeSet::new();
     for event in events {
+        let both;
         let (what, detail, target) = match &event.kind {
+            // A sessão não seguiu a escolha: a pergunta espera o dono, e sai se ele já escreveu ali depois.
+            Kind::Choice { id, question, .. } if let Some((at, why)) = left.get(id.as_str()) => {
+                if answered(event, *at) { continue; }
+                both = if why.is_empty() { question.clone() } else { format!("{question} · {why}") };
+                ("question", &both, None)
+            }
+            Kind::Left { choice: None, detail } if !answered(event, event.at) => ("question", detail, None),
+            Kind::Left { .. } => continue,
             Kind::Choice { id, question, answer, options } => {
                 choices.push(NightChoice { id: id.clone(), key: key(event), session: name(event), at: event.at, question: question.clone(),
                     answer: answer.clone(), options: options.clone(), changed_to: changed.get(id.as_str()).map(|a| (*a).to_owned()) });
@@ -92,8 +108,8 @@ pub fn build(night: &Night, events: &[Event], sessions: &[Finish], ended_at: f64
             }
             Kind::Changed { .. } => continue,
             Kind::Open { interaction, .. } if !of(event).and_then(|s| s.open.as_ref()).is_some_and(|open| open.id == *interaction) => continue,
-            Kind::Open { what, detail, .. } => (what, detail, None),
-            Kind::Blocked { what, detail, target } => (what, detail, target.clone()),
+            Kind::Open { what, detail, .. } => (what.as_str(), detail, None),
+            Kind::Blocked { what, detail, target } => (what.as_str(), detail, target.clone()),
         };
         let session = name(event);
         let merge = what == "merge";
@@ -103,9 +119,9 @@ pub fn build(night: &Night, events: &[Event], sessions: &[Finish], ended_at: f64
         let pr = own.filter(|_| other.is_none()).cloned();
         // Um merge por alvo: as tentativas e o PR parado são a mesma espera.
         let repeated = if merge { !merges.insert((session.clone(), other)) }
-            else { waiting.iter().any(|w| w.session == session && w.kind == *what && w.detail == *detail) };
+            else { waiting.iter().any(|w| w.session == session && w.kind == what && w.detail == *detail) };
         if repeated { continue; }
-        waiting.push(NightWaiting { id: format!("w{}", waiting.len() + 1), key: key(event), session, kind: what.clone(), detail: detail.clone(),
+        waiting.push(NightWaiting { id: format!("w{}", waiting.len() + 1), key: key(event), session, kind: what.to_owned(), detail: detail.clone(),
             target, pr, at: event.at, ..Default::default() });
     }
     // Mesclado depois da recusa: não espera mais.
@@ -168,7 +184,7 @@ mod tests {
     fn event(key: &str, at: f64, kind: Kind) -> Event { Event { at, key: key.into(), session: "antigo".into(), kind } }
     fn blocked(what: &str, detail: &str) -> Kind { Kind::Blocked { what: what.into(), detail: detail.into(), target: None } }
     fn finish(key: &str, name: &str, outcome: Outcome) -> Finish {
-        Finish { key: key.into(), name: name.into(), can_merge: false, outcome, pr: None, pr_unchecked: false, open: None }
+        Finish { key: key.into(), name: name.into(), can_merge: false, outcome, pr: None, pr_unchecked: false, open: None, owner_at: None }
     }
     fn pr(state: &str) -> Option<NightPr> { Some(NightPr { number: 7, state: state.into(), ..Default::default() }) }
     fn night() -> Night { Night { id: "noite-0001".into(), started_at: 0.0, ends_at: 9.0, notify: false, merge_all: false, sessions: BTreeMap::new() } }
@@ -196,6 +212,22 @@ mod tests {
         session.open = Some(OpenAsk { id: "q2".into(), what: "question".into(), detail: "q2".into(), since: 2.0 });
         let report = build(&night(), &[event("k", 1.0, open("q1")), event("k", 2.0, open("q2"))], &[session], 9.0);
         assert_eq!(report.waiting.iter().map(|w| w.detail.as_str()).collect::<Vec<_>>(), ["q2"]);
+    }
+
+    #[test]
+    fn a_choice_the_session_left_waits_for_the_owner_instead_of_counting_as_followed() {
+        let choice = |id: &str| Kind::Choice { id: id.into(), question: format!("{id}?"), answer: Some("A".into()), options: Vec::new() };
+        let left = |detail: &str, choice: Option<&str>| Kind::Left { detail: detail.into(), choice: choice.map(str::to_owned) };
+        let events = [event("k", 1.0, choice("c1")), event("k", 1.0, choice("c2")), event("k", 2.0, left("apagar", Some("c2"))),
+            event("k", 3.0, left("testar no celular", None)), event("k", 4.0, left("testar no celular", None))];
+        let mut session = finish("k", "a", Outcome::Finished("feito".into()));
+        let seen = |session: &Finish| {
+            let report = build(&night(), &events, std::slice::from_ref(session), 9.0);
+            (report.choices.into_iter().map(|c| c.id).collect::<Vec<_>>(), report.waiting.into_iter().map(|w| w.detail).collect::<Vec<_>>())
+        };
+        assert_eq!(seen(&session), (vec!["c1".to_owned()], vec!["c2? · apagar".to_owned(), "testar no celular".to_owned()]));
+        session.owner_at = Some(5.0);
+        assert_eq!(seen(&session), (vec!["c1".to_owned()], vec![]), "o dono já respondeu");
     }
 
     #[test]

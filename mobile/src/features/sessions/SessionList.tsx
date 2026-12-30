@@ -64,6 +64,8 @@ import { useIdentities } from '../pair/identities';
 import { NightStrip } from '../night/NightStrip';
 import { DemoStrip, HelpRow } from '../demo/DemoStrip';
 import { hasDemo } from '../../net/demo';
+import { preopenChat } from '../../net/chatOpen';
+import { useRestartHold } from '../../net/restartHold';
 import { KeyringNotice } from './KeyringNotice';
 import { LoginExpiringNotice } from './LoginExpiringNotice';
 import { VaultRequests } from '../vault/VaultRequests';
@@ -168,6 +170,7 @@ export function SessionList({ onClose }: Props) {
   const [aceite, setAceite] = useState<PairAcceptTarget | null>(null);
   const [tagTarget, setTagTarget] = useState<GroupTagTarget | null>(null);
   const [chip, setChip] = useState<string | null>(null);
+  useRestartHold(!!(menu?.open || renomeando || wt || convite || aceite || tagTarget));
   const rowOptions = useRowOptions((s) => s.options);
   const waitingOnTop = rowOptions.waiting_group_on_top;
   const rowView = useRowView('list');
@@ -191,6 +194,7 @@ export function SessionList({ onClose }: Props) {
 
   const abrir = useCallback((s: AggSession) => {
     onClose();
+    preopenChat(s.serverId, s.name);
     router.push(`/s/${s.serverId}/${s.name}` as never);
   }, [router, onClose]);
   const abrirGit = useCallback((s: AggSession) => {

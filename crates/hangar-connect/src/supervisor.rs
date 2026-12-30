@@ -23,6 +23,7 @@ use tokio::task::JoinHandle;
 
 use super::account_devices;
 use super::binaries::Package;
+use super::certificate::{self, CertificateFailure};
 use super::devices::Store;
 use super::tunnel::{Dialer, Tunnel, TunnelConfig, TunnelHandle, TunnelState};
 use super::peers::Links;
@@ -919,6 +920,13 @@ impl Supervisor {
             return Err(refused);
         }
         Ok((linked.preview_host, !self.preview_reached.load(Ordering::Relaxed)))
+    }
+
+    /// Por que o site `host` está sem certificado; `None` com ele no disco ou sem recusa registrada.
+    pub async fn certificate_failure(&self, host: &str) -> Option<CertificateFailure> {
+        let (certs, log, host) = (self.dir.join("caddy").join("certificates"), self.log_dir.join("connect-caddy.log"), host.to_owned());
+        tokio::task::spawn_blocking(move || if has_certificate(&certs, &host) { None } else { certificate::last_failure(&log, &host) })
+            .await.ok().flatten()
     }
 
     /// O serviço recusou o endereço deste site: o link não abriria para ninguém.

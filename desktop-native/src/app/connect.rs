@@ -528,6 +528,7 @@ pub(super) fn failure_text(error: &Failure) -> String {
         Some("connect_account_machine_unknown" | "connect_account_machine_revoked") => tr("connect_account_machine_unknown"),
         Some("connect_account_device_unknown" | "connect_account_device_revoked") => tr("connect_account_device_gone"),
         Some("connect_machine_remove_unavailable") => tr("connect_machine_remove_unavailable"),
+        Some("invalid_response") => tr("invalid_response"),
         // Recusa com código de passo da ligação (porta, download, programa bloqueado): a mesma frase do cartão.
         code => code.and_then(stage_failure).map_or_else(|| Hangar::fetch_failure(error), |key| tr_shared(key, &[])),
     }
@@ -1165,7 +1166,7 @@ pub(super) async fn enter_machine(api: &Api, machine: &ConnectMachine, server: &
     let ticket = api.server_send(reqwest::Method::POST, &["connect", "machines", &machine.machine_id, "ticket"], Some(body), 20).await
         .map_err(|error| EnterFailure::of_server(&error,
             if api::route_missing(&error) { tr("connect_computer_server_old").replace("{name}", server) } else { failure_text(&error) }))?;
-    let client = super::sign_in::new_client().map_err(|text| EnterFailure { text, retry: true })?;
+    let client = super::sign_in::new_client().map_err(|text| EnterFailure { text, retry: true, dropped: true })?;
     // 401 aqui é a máquina recusando o bilhete, não a senha da conta, que ninguém digitou.
     let entry = client.enter_with_ticket(machine, &name, None, &secret, &ticket, waiting).await.map_err(|error| EnterFailure::of_client(&error,
         if error.status() == Some(401) { tr_shared("connect_error_refused", &[]) } else { super::sign_in::failure_text(&error, false) }))?;
@@ -1789,10 +1790,24 @@ impl Hangar {
             }
         }
         if self.connect.form.is_none() && self.settings == Some(Page::Connect) {
-            let name = machine_label(&self.vault_machine_label(&self.active_key(), cx));
+            let name = machine_label(&self.active_machine_name(cx));
             self.connect.form = Some(LinkForm::new(name, Self::submit_link, window, cx));
         }
         cx.notify();
+    }
+
+    /// O nome novo vale já, sem esperar a próxima leitura; vazio, o servidor ficou sem nome.
+    pub(super) fn active_machine_renamed(&mut self, id: &str) {
+        let key = self.active_key();
+        if servers::is_this_computer(&key) && let Some(this) = &mut self.account.this { this.id = Some(id.to_owned()).filter(|id| !id.is_empty()); }
+        self.forget_identity(&key);
+    }
+
+    /// O nome do servidor conectado no Hangar; ainda não lido, o que o app mostra.
+    fn active_machine_name(&self, cx: &App) -> String {
+        let key = self.active_key();
+        self.account.this.as_ref().filter(|_| servers::is_this_computer(&key)).and_then(|this| this.id.as_deref())
+            .or_else(|| self.machine_ident(&key)).map_or_else(|| self.vault_machine_label(&key, cx), str::to_owned)
     }
 
     /// Só com a página aberta: ligado e subindo vira pronto, e o aparelho que pede liberação aparece, sem ninguém clicar.

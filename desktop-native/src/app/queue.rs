@@ -381,7 +381,7 @@ impl Hangar {
             (panel.entries.iter().filter(|e| !self.send_keeps_in_chat(&e.id)).cloned().collect(), panel.actions, panel.steer);
         drop(panel);
         // A que saiu do campo com a sessão trabalhando já tem a linha dela, local, até a do servidor tomar o lugar.
-        if let Some(text) = self.local_queue_text(&entries) { entries.push(QueueEntry { id: send_flight::LOCAL_QUEUE.into(), text, ts: None }); }
+        if let Some(text) = self.local_queue_text(&entries) { entries.push(QueueEntry { id: send_flight::LOCAL_QUEUE.into(), text, ts: None, task_request: false }); }
         // Uma cópia por quadro, dividida pelas linhas e pelos handlers de setas e de soltar.
         let entries: Rc<[QueueEntry]> = entries.into();
         let live = !entries.is_empty();
@@ -561,9 +561,9 @@ impl Hangar {
         let steer_ok = steer;
         let (edit, steer, remove) = (id.clone(), id.clone(), id);
         let steered = text.clone();
-        row.child(Button::new(SharedString::from(format!("queue-edit-{i}"))).ghost().xsmall().icon(IconName::Pencil)
+        row.when(!entries[i].task_request, |row| row.child(Button::new(SharedString::from(format!("queue-edit-{i}"))).ghost().xsmall().icon(IconName::Pencil)
                 .tooltip(tr_shared("queue_panel_edit", &[])).accessibility_label(tr_shared("queue_panel_edit", &[])).disabled(busy)
-                .on_click(cx.listener(move |this, _, window, cx| this.begin_queue_edit(&edit, window, cx))))
+                .on_click(cx.listener(move |this, _, window, cx| this.begin_queue_edit(&edit, window, cx)))))
             .when(steer_ok, |row| row.child(Button::new(SharedString::from(format!("queue-steer-{i}"))).ghost().xsmall().icon(IconName::CornerUpRight)
                 .label(tr_shared("codex_orientar", &[])).tooltip(tr_shared("codex_orientar_ajuda", &[])).disabled(busy)
                 .on_click(cx.listener(move |this, _, _, cx| {

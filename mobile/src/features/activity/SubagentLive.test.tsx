@@ -189,6 +189,19 @@ it('fala com código abre inteira, mesmo quando a linha só tem a frase', async 
   expect(container.querySelector('article')?.textContent).toContain('foo()');
 });
 
+it('pedido curto de tarefa abre com o cartão, sozinho e junto com as outras etapas', async () => {
+  const { container, render } = mount();
+  await render();
+  await reply(0, { ...detail('one', ''), events: [{ id: 'task', kind: 'user_msg', text: 'Confira a fila.',
+    task_card: { task_id: 't1', name: 'Fila da manhã', source: 'webhook', title: 'Checagem', sent_at: 1_792_231_200 } }] });
+  expect(container.textContent).not.toContain('Fila da manhã');
+  await press(container, m.activity_steps_expand());
+  expect(container.textContent).toContain('Fila da manhã');
+  await press(container, m.activity_steps_collapse());
+  await act(async () => stepOf(container, 'Confira a fila.').click());
+  expect(container.textContent).toContain('Fila da manhã');
+});
+
 it('expande e recolhe todas as etapas de uma vez', async () => {
   const { container, render } = mount();
   await render();
