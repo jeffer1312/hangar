@@ -222,7 +222,7 @@ impl Hangar {
             // Entrou pela aba: o login vale para a faixa, que tinha parado nele.
             Said::Ready => {
                 if let Some(strip) = self.own_strip_page(window, cx) { strip.update(cx, |strip, cx| strip.revive(window, cx)); }
-                if self.own_assistant_shows_hangar(cx) { self.mark_assistant_seen(cx); }
+                self.mark_assistant_seen(cx);
             }
             Said::Closed | Said::Escape if !strip => {}
             Said::Closed => if matches!(self.own_assistant.strip, Strip::Up | Strip::Leaving) { self.drop_strip(window, cx); },
@@ -387,7 +387,9 @@ impl Hangar {
         if self.own_assistant.tab.is_none() { self.own_assistant.tab = Some(self.own_page(site, window, cx)); }
         (self.own_assistant.open, self.own_assistant.selected) = (true, self.selected_key());
         if let Some((page, _)) = &self.own_assistant.tab { page.update(cx, |page, cx| { page.revive_failed(window, cx); window.focus(&page.focus, cx); }); }
-        if self.own_assistant_shows_hangar(cx) { self.mark_assistant_seen(cx); }
+        // Como na página dele: pergunta de novo às máquinas, que pode ser o que faltava para marcar como visto.
+        if !self.own_assistant_alone() { self.discover_assistant(cx); }
+        self.mark_assistant_seen(cx);
         self.redraw(panes::Area::Top, cx);
         cx.notify();
     }

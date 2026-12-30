@@ -581,10 +581,12 @@ impl Hangar {
     }
 
     /// O que ele achou está na tela: na página dele ou na do próprio, com os dois ligados.
-    fn assistant_in_sight(&self, cx: &App) -> bool { self.assistant.open || self.own_assistant_shows_hangar(cx) }
+    fn assistant_in_sight(&self, cx: &App) -> bool { !self.window_tray.hidden && (self.assistant.open || self.own_assistant_shows_hangar(cx)) }
 
-    /// Marca os cartões e as pendências do Assistente como vistos no servidor (sincroniza o badge entre desktop e celular).
+    /// Marca os cartões e as pendências do Assistente como vistos no servidor (sincroniza o badge entre desktop e celular),
+    /// só com eles à vista.
     pub(super) fn mark_assistant_seen(&mut self, cx: &mut Context<Self>) {
+        if !self.assistant_in_sight(cx) { return; }
         let Some(owner) = self.assistant.owner.clone() else { return };
         let Some(machine) = self.assistant_owner() else { return };
         if std::env::var_os("HANGAR_NATIVE_PREVIEW").is_some() { return; }
@@ -629,7 +631,7 @@ impl Hangar {
                                 cx,
                                 move |this: &mut Self, _result, cx| {
                                     this.assistant.seen_retry_armed = false;
-                                    if this.assistant_in_sight(cx) && this.assistant.owner.as_deref() == Some(owner.as_str())
+                                    if this.assistant.owner.as_deref() == Some(owner.as_str())
                                         && this.assistant_unseen_cards() > 0
                                     {
                                         this.mark_assistant_seen(cx);
@@ -654,7 +656,7 @@ impl Hangar {
         if self.assistant.owner.as_deref() == Some(server) {
             self.assistant.cards_event_gen = self.assistant.cards_event_gen.wrapping_add(1);
         }
-        if self.assistant_unseen_cards() > unseen_before && !self.assistant.open {
+        if self.assistant_unseen_cards() > unseen_before && !self.assistant_in_sight(cx) {
             let seq = self.assistant.ping.map_or(1, |(n, _)| n + 1);
             self.assistant.ping = Some((seq, Instant::now()));
         }
@@ -677,7 +679,7 @@ impl Hangar {
             running_changed = true;
         }
         self.sync_assistant_pendings(cx);
-        if is_owner && self.assistant_in_sight(cx) && event.unseen_cards.is_some_and(|n| n > 0) {
+        if is_owner && event.unseen_cards.is_some_and(|n| n > 0) {
             self.mark_assistant_seen(cx);
         }
         if self.assistant.open && self.assistant.cards_inbox.open && is_owner && (list_moved || event.messages_changed) && !self.inbox_sending() { self.reload_inbox(true, cx); }
@@ -745,7 +747,7 @@ impl Hangar {
     }
 
     /// Pergunta a cada máquina própria; a dona é a ligada primeiro. A resposta anterior de cada uma segue valendo até a nova.
-    fn discover_assistant(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn discover_assistant(&mut self, cx: &mut Context<Self>) {
         self.assistant.seq += 1;
         let mut before: HashMap<String, Machine> = self.assistant.machines.drain(..).map(|m| (m.key.clone(), m)).collect();
         self.assistant.machines = self.worktree_sources().into_iter()
@@ -854,7 +856,7 @@ impl Hangar {
         }
         if self.assistant.owner.is_some() {
             if read && self.assistant.open { self.load_assistant_messages(cx); }
-            if self.assistant_in_sight(cx) { self.mark_assistant_seen(cx); }
+            self.mark_assistant_seen(cx);
         }
         cx.notify();
     }
