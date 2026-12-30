@@ -998,7 +998,7 @@ impl Journal {
     ) -> Result<(), Error> {
         let mut displaced = false;
         let mut removed = Vec::new();
-        // Relido a cada nota, um lote num acervo grande segurava a trava por minutos.
+        // Relido a cada nota, o acervo prendia a trava pelo lote inteiro.
         let mut catalog = None;
         for action in pending {
             match action {
@@ -1032,9 +1032,6 @@ impl Journal {
                 }
                 Publish::Delete(id, revision) => {
                     store.set_aside(id)?;
-                    if let Some(catalog) = &mut catalog {
-                        catalog.remove(id);
-                    }
                     removed.push((id.clone(), *revision));
                 }
                 Publish::Undo(id, revision) => {
@@ -1043,7 +1040,7 @@ impl Journal {
                 }
             }
         }
-        store.mark_deleted_batch(&removed)?;
+        store.mark_deleted_batch(&removed, &mut catalog)?;
         atomic_write(&file(store, JOURNAL)?, &encode(self)?)?;
         if displaced {
             // O diário registrou a versão que não coube: a abertura seguinte confere o que vale.

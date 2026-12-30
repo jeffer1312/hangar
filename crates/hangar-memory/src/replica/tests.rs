@@ -169,16 +169,27 @@ fn a_batch_leaves_the_same_indexes_as_reading_every_note_again() {
     edit(&a, "notes/pasta", 0, "Fica");
     let import = import_source(&a);
     send(&a, &b);
-    edit(&a, "nova", 0, "Entra antes da exclusão");
-    a.delete("fila", 1).unwrap();
+    let check = || {
+        let rebuilt = b.build_indexes(None, None).unwrap();
+        let saved = |path: &str| std::fs::read_to_string(b.root.join(path)).unwrap();
+        assert_eq!(saved("index.md"), rebuilt.root);
+        assert_eq!(saved("notes/index.md"), rebuilt.categories["notes"]);
+        rebuilt
+    };
+    edit(&a, "nova", 0, "Nova");
+    edit(&a, "notes/outra", 0, "Outra");
     crate::portable::undo(&a, &import).unwrap();
     edit(&a, "rota", 1, "Texto trocado");
     send(&a, &b);
-    let rebuilt = b.build_indexes(None, None).unwrap();
-    let saved = |path: &str| std::fs::read_to_string(b.root.join(path)).unwrap();
-    assert_eq!(saved("index.md"), rebuilt.root);
-    assert_eq!(saved("notes/index.md"), rebuilt.categories["notes"]);
-    assert!(rebuilt.root.contains("Texto trocado") && rebuilt.root.contains("nova.md") && !rebuilt.root.contains("fila.md"));
+    let after = check();
+    assert!(after.root.contains("Texto trocado") && after.root.contains("nova.md") && after.root.contains("fila.md"));
+    assert!(after.categories["notes"].contains("outra.md"));
+
+    a.delete("fila", 1).unwrap();
+    edit(&a, "rota", 2, "De novo");
+    send(&a, &b);
+    let after = check();
+    assert!(after.root.contains("De novo") && !after.root.contains("fila.md"));
 }
 
 #[test]

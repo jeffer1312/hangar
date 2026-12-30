@@ -105,7 +105,10 @@ async fn route_inner(st: Arc<MemoryState>, peer: std::net::SocketAddr, req: Requ
         ("PUT", "/api/dream/memory") => receive_memory(&st, req).await,
         ("PUT", "/api/dream/user-memory") => receive_user_memory(&st, req).await,
         ("GET", p) if p.starts_with("/api/dream/runs/") && p.contains("/calls") => calls(&st, &p["/api/dream/runs/".len()..], &query),
-        ("GET", p) if p.starts_with("/api/dream/runs/") => run_detail(&st, &p["/api/dream/runs/".len()..]),
+        ("GET", p) if p.starts_with("/api/dream/runs/") => {
+            let (app, run_id) = (st.clone(), p["/api/dream/runs/".len()..].to_owned());
+            tokio::task::spawn_blocking(move || run_detail(&app, &run_id)).await.unwrap_or_else(|_| failure("dream_io"))
+        }
         ("POST", p) if p.starts_with("/api/dream/runs/") && p.ends_with("/undo") => {
             undo(&st, &p["/api/dream/runs/".len()..p.len() - "/undo".len()], query.get("project").map(String::as_str)).await
         }

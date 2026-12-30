@@ -720,7 +720,7 @@ impl Store {
     }
 
     /// [Self::mark_deleted] de várias de uma vez. Chamar com a trava.
-    pub(crate) fn mark_deleted_batch(&self, items: &[(String, u64)]) -> Result<(), Error> {
+    pub(crate) fn mark_deleted_batch(&self, items: &[(String, u64)], catalog: &mut Option<Catalog>) -> Result<(), Error> {
         if items.is_empty() {
             return Ok(());
         }
@@ -730,8 +730,11 @@ impl Store {
             let _ = self.note_path(id)?;
         }
         index::invalidate_batch(self, &ids)?;
-        let indexes = self.build_indexes_batch(&[], &ids)?;
-        git::commit_delete_batch(&self.root, items, &indexes)
+        let catalog = self.loaded(catalog)?;
+        for id in &ids {
+            catalog.remove(id);
+        }
+        git::commit_delete_batch(&self.root, items, &catalog.render())
     }
 
     /// Exclui o ID de uma nota que nunca entrou aqui, sem tocar no que ocupa o lugar dela. Sem isso, uma
@@ -1424,7 +1427,7 @@ impl Store {
             }
         } else {
             let items: Vec<(String, u64)> = pending.into_iter().map(|(id, rev)| (id.to_owned(), rev)).collect();
-            self.mark_deleted_batch(&items)?;
+            self.mark_deleted_batch(&items, &mut None)?;
         }
         Ok(())
     }
@@ -1781,7 +1784,7 @@ impl Catalog {
         }
     }
 
-    pub(crate) fn remove(&mut self, id: &str) {
+    fn remove(&mut self, id: &str) {
         self.0.remove(id);
     }
 
