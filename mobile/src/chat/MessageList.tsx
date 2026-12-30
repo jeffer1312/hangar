@@ -379,6 +379,8 @@ export function MessageList({
   const results = projection.results;
   const { details } = useContext(WorkDetailContext);
   const resultDe = useCallback((t: ChatEvent) => results.get(t.tool_use_id ?? '') ?? detailResult(details, t.tool_use_id), [results, details]);
+  const { tools } = projection;
+  const callDe = useCallback((t: ChatEvent) => tools.get(t.tool_use_id ?? '')?.find((ev) => ev.id === t.id) ?? t, [tools]);
   // Lidos na hora por referência: só o resultado de um subagente redesenha os grupos deles, não o de outra chamada.
   const latestResults = useRef(results);
   latestResults.current = results;
@@ -944,7 +946,7 @@ export function MessageList({
       ) : null}
       </View>
     ) : null}
-    <ToolDetailSheet ref={detail} resultOf={resultDe} sessionName={sessionName} serverId={serverId} cwd={session?.cwd} />
+    <ToolDetailSheet ref={detail} resultOf={resultDe} callOf={callDe} sessionName={sessionName} serverId={serverId} cwd={session?.cwd} />
     {visualOpen && sessionName && serverId ? (
       <LazyVisualCompareSheet serverId={serverId} name={sessionName} ids={visualOpen.ids} index={visualOpen.index}
         onIndex={stepVisual} onClose={closeVisual} />

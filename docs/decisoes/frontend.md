@@ -324,6 +324,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
     (subagente, página, arquivo enviado, tarefa, pergunta) continua inteiro: ferramenta nova com cartão próprio entra em
     `SHOWN_WHOLE` (`work_summary.rs`) e, se deve sobrar com as ferramentas escondidas, em `toolFilter`.
     [Motivo](#ferramentas-em-resumo-e-marcas-das-próprias-mensagens-no-celular-24122026).
+  - A abertura e a volta pedem a cauda com `lite=1`, sem a saída nem os textos grandes das chamadas antigas; abrir a linha ou a folha busca a
+    chamada inteira e a troca pelo id. Evento cortado nunca substitui o inteiro que já está na tela. O que a linha fechada passar a ler de
+    `result` ou `tool_input` ganha caso em `liteCall.fixtures.json`. [Motivo](#cauda-do-celular-sem-a-saída-das-ferramentas-29122026).
   - "Ferramentas na conversa" (⋯ e Aparência) tira os resumos na hora, sem mexer no ponto de leitura; a linha ao vivo fica.
   - As marcas das mensagens da pessoa aparecem só com a rolagem dela e somem 2 s depois; a conversa que anda sozinha não as mostra.
   - Linha que não mudou mantém o mesmo objeto (store e lista): evento novo não redesenha as outras.
@@ -3716,3 +3719,22 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
   não repetir o reenvio se o da releitura também for velho.
 - **Custo aceito.** Queda de rede com mais de 40 eventos perdidos relê a cauda em vez de receber só a diferença.
 - **Sem prova ainda.** O conserto no aparelho. O gesto de voltar que falha com a conversa parada é outro defeito.
+
+## Cauda do celular sem a saída das ferramentas (29/12/2026)
+
+- **Caso.** A cauda de 400 eventos tem 301 KB na mediana de 60 conversas gravadas, e só 23 KB são fala e raciocínio. O resto é saída de
+  comando e texto de chamada que quase ninguém abre, baixado a cada abertura e a cada volta.
+- **Como.** Com `lite=1` os eventos continuam um a um, com os mesmos ids, ordem e cursor. A saída acima de 512 bytes vira a contagem de linhas
+  dela, e o texto grande da chamada fica só com o começo.
+- **O que vai inteiro.** As 8 últimas chamadas, erro, chamada sem resultado, resultado sem a chamada na cauda, ferramenta com cartão
+  próprio (`SHOWN_WHOLE`), `memory_save` e `ToolSearch`. Também a diferença da edição (e o texto da chamada, quando o resultado não a traz),
+  que o Terminal desenha com a linha fechada, e o comando, que ele lê todo para dizer se foi busca, leitura ou listagem.
+- **Medido.** Média de 263 conversas gravadas: cerca de 168 KB a menos por abertura. Resultados, 105 KB; texto de Write, 39 KB; código do
+  REPL, 17,5 KB. É conta sobre transcripts, não medição no aparelho.
+- **Descartado: cortar também o comando e a diferença.** Pouparia mais 1,65 KB no comando, 0,96 KB na diferença além do começo e 2,9 KB no
+  arquivo novo. Em troca, o servidor teria uma cópia da classificação de comandos do core e das contas da diferença.
+- **Descartado: o resumo `work` da página antiga também na cauda.** Ele troca os ids, e o que chega ao vivo entraria em dobro.
+- **Detalhe.** É o `work_from`/`work_to` que já existia, com as duas pontas no id da chamada.
+- **Custo aceito.** Abrir uma linha antiga espera a rede, e cada pedido de detalhe relê a conversa no servidor, um por vez. Se o agente
+  regravar com o mesmo id uma chamada que já estava inteira, a tela fica com a anterior até a conversa ser recarregada.
+- **Sem prova ainda.** O tempo de abertura no aparelho e a troca do conteúdo com a lista rolando. O desktop nativo não pede `lite`.

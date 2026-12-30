@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ChatEvent } from './types';
-import { discardsHeld, hasSeam, holdsQueue, mergeHistoryWithLiveRetiring, prependOlder, prependPage, queuedMessages, waitsInQueue } from './history';
+import { discardsHeld, fillCut, hasSeam, holdsQueue, mergeHistoryWithLiveRetiring, prependOlder, prependPage, queuedMessages, waitsInQueue } from './history';
 
 const ev = (id: string): ChatEvent => ({ kind: 'user_msg', id, text: id });
 const ids = (evs: ChatEvent[] | null) => (evs ?? []).map((e) => e.id);
@@ -34,6 +34,30 @@ it('sem terminal, a bolha já entregue ao processo não espera na fila; com term
   expect(waitsInQueue(entregue, 'claude')).toBe(true);
   expect(waitsInQueue({ ...ev('queued-y'), queued_delivered: false }, 'claude', true)).toBe(true);
   expect(waitsInQueue(ev('real'), 'claude')).toBe(false);
+});
+
+describe('evento cortado', () => {
+  const whole: ChatEvent = { id: 'r', kind: 'tool_result', tool_use_id: 't', result: 'saída' };
+  const cut: ChatEvent = { id: 'r', kind: 'tool_result', tool_use_id: 't', result: null, lite: { result_lines: 1 } };
+  const merge = (history: ChatEvent[], current: ChatEvent[], dropStaleQueued: boolean) =>
+    mergeHistoryWithLiveRetiring(history, current, { cachedEvents: new Set(current), dropStaleQueued }).events;
+
+  it('nunca toma o lugar do inteiro que já está na tela, e o inteiro toma o dele', () => {
+    const other = { ...cut, id: 'x', tool_use_id: 'y' };
+    for (const stale of [true, false]) {
+      const kept = merge([ev('a'), cut, { ...other }], [ev('a'), whole, other], stale);
+      expect(kept[1]).toBe(whole);
+      expect(kept[2], 'o que não mudou é o mesmo objeto').toBe(other);
+      expect(merge([ev('a'), whole], [ev('a'), cut], stale)[1]).toBe(whole);
+    }
+  });
+
+  it('a troca só mexe no que veio cortado, e sem troca a lista é a mesma', () => {
+    const events = [ev('a'), cut];
+    expect(fillCut(events, [{ ...ev('a'), text: 'outro' }, whole])).toEqual([events[0], whole]);
+    expect(fillCut(events, [{ ...cut }])).toBe(events);
+    expect(fillCut(events, [])).toBe(events);
+  });
 });
 
 describe('prependPage', () => {

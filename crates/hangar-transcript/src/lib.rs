@@ -13,6 +13,7 @@ pub use antigravity::voice as agy_voice;
 pub use antigravity::{AgyStream, MAIN_SENDER as AGY_MAIN_SENDER, failed_subagent as agy_failed_subagent, is_force_cancellation as agy_is_force_cancellation, live_tool as agy_live_tool, pending_tool as agy_pending_tool, turn_failure as agy_turn_failure};
 pub mod history;
 pub mod images;
+pub mod lite;
 pub mod location;
 pub mod peek;
 pub mod plain;

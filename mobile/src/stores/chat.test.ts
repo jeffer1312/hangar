@@ -1635,6 +1635,149 @@ test('trecho resumido busca as chamadas uma vez, e a falha pode ser tentada de n
   expect(chat.use.getState().workDetails).toEqual({});
 });
 
+describe('cauda sem a saída das ferramentas', () => {
+  const said = ev({ id: 't:1' });
+  const cutUse = ev({ id: 't:2', kind: 'tool_use', text: null, tool_use_id: 'c', tool_name: 'Bash', tool_input: { command: 'ls' } });
+  const cutResult = ev({ id: 't:3', kind: 'tool_result', text: null, tool_use_id: 'c', result: null, lite: { result_lines: 2 } });
+  const wholeResult: ChatEvent = { ...cutResult, result: 'a\nb', lite: undefined };
+  const last = ev({ id: 't:4', kind: 'assistant_msg' });
+  const cutTail = [said, cutUse, cutResult, last];
+  const page = (body: unknown, headers = {}) => new Response(JSON.stringify(body), { status: 200, headers });
+  const wholeCall = () => page([cutUse, wholeResult], { 'x-hangar-history-page': 'work' });
+
+  // Cada pedido cai em quem o teste escolheu: o detalhe, a leitura curta ou a cauda.
+  const serve = (answers: { detail?: () => Response | Promise<Response>; tail: () => Response | Promise<Response>; opening?: () => Response }) => {
+    const asked: URLSearchParams[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const query = new URL(historyUrl(input)).searchParams;
+      if (!query.has('limit')) return new Response(null, { status: 204 });
+      asked.push(query);
+      if (query.has('work_from')) return answers.detail!();
+      return query.get('limit') === '40' && answers.opening ? answers.opening() : answers.tail();
+    }));
+    const chat = chatStore('srv1', 'sess');
+    chat.retain();
+    return { chat, state: chat.use.getState, asked, details: () => asked.filter((query) => query.has('work_from')) };
+  };
+  const loaded = (state: () => { loading: boolean }) => vi.waitFor(() => expect(state().loading).toBe(false), { timeout: 5_000 });
+
+  test('a abertura, a leitura curta e a volta pedem a cauda cortada', async () => {
+    _resetChatsForTests(0, 40);
+    const { chat, state, asked } = serve({ opening: () => page(cutTail), tail: () => page(cutTail) });
+    await loaded(state);
+    const opened = asked.length;
+    expect(asked.map((query) => query.get('limit'))).toEqual(expect.arrayContaining(['40', '400']));
+    chat.setForeground(false);
+    chat.setForeground(true);
+    await vi.waitFor(() => expect(asked.length).toBeGreaterThan(opened), { timeout: 5_000 });
+    expect(asked.every((query) => query.get('lite') === '1')).toBe(true);
+    chat.release();
+  });
+
+  test('servidor antigo manda tudo inteiro e a conversa segue como era', async () => {
+    const { chat, state, details } = serve({ tail: () => page([said, cutUse, wholeResult, last]) });
+    await loaded(state);
+    expect(state().events.map((event) => event.id)).toEqual(['t:1', 't:2', 't:3', 't:4']);
+    expect(state().events[2].result).toBe('a\nb');
+    expect(details()).toHaveLength(0);
+    chat.release();
+  });
+
+  test('a chamada aberta é buscada uma vez e trocada pelo id, sem recriar o resto', async () => {
+    const { chat, state, details } = serve({ tail: () => page(cutTail), detail: wholeCall });
+    await loaded(state);
+    const before = state().events;
+    chat.loadCall(before[1]);
+    chat.loadCall(before[1]);
+    expect(state().callLoads).toEqual({ 't:2': 'loading' });
+    await vi.waitFor(() => expect(state().callLoads).toEqual({}), { timeout: 5_000 });
+    expect(details().map((query) => [query.get('work_from'), query.get('work_to')])).toEqual([['t:2', 't:2']]);
+    const after = state().events;
+    expect(after[2]).toMatchObject({ id: 't:3', result: 'a\nb' });
+    expect(after[2].lite).toBeFalsy();
+    for (const i of [0, 1, 3]) expect(after[i], after[i].id).toBe(before[i]);
+    chat.release();
+  });
+
+  test('a falha fica na linha, e tentar de novo traz a chamada', async () => {
+    // Erro, resposta sem a chamada pedida e resposta sem o resultado dela.
+    const partial = [[], [wholeResult], [cutUse]].map((events) => () => page(events, { 'x-hangar-history-page': 'work' }));
+    const answers = [() => new Response('{}', { status: 500 }), ...partial, wholeCall];
+    const { chat, state, details } = serve({ tail: () => page(cutTail), detail: () => answers.shift()!() });
+    await loaded(state);
+    const before = state().events;
+    for (const tries of [1, 2, 3, 4]) {
+      chat.loadCall(before[1]);
+      await vi.waitFor(() => expect(state().callLoads).toEqual({ 't:2': 'failed' }), { timeout: 5_000 });
+      expect(details()).toHaveLength(tries);
+      expect(state().events).toBe(before);
+    }
+    chat.loadCall(before[1]);
+    await vi.waitFor(() => expect(state().callLoads).toEqual({}), { timeout: 5_000 });
+    expect(state().events[2].result).toBe('a\nb');
+    chat.release();
+  });
+
+  test('chamada que saiu da conversa com a folha aberta vira falha, sem pedir de novo sozinha', async () => {
+    const { chat, state } = serve({ tail: () => page(cutTail), detail: () => page([{ ...cutUse, id: 'x:1', tool_use_id: 'x' }], { 'x-hangar-history-page': 'work' }) });
+    await loaded(state);
+    const before = state().events;
+    chat.loadCall(ev({ id: 'x:1', kind: 'tool_use', tool_use_id: 'x', lite: {} }));
+    await vi.waitFor(() => expect(state().callLoads).toEqual({ 'x:1': 'failed' }), { timeout: 5_000 });
+    expect(state().events).toBe(before);
+    chat.release();
+  });
+
+  test('a cauda da volta não corta o que já está inteiro', async () => {
+    let tail = cutTail;
+    const { chat, state } = serve({ tail: () => page(tail), detail: wholeCall });
+    await loaded(state);
+    chat.loadCall(state().events[1]);
+    await vi.waitFor(() => expect(state().events[2].result).toBe('a\nb'), { timeout: 5_000 });
+    const whole = state().events[2];
+    tail = [...cutTail, ev({ id: 't:5' })];
+    chat.setForeground(false);
+    chat.setForeground(true);
+    await vi.waitFor(() => expect(state().events.at(-1)?.id).toBe('t:5'), { timeout: 5_000 });
+    expect(state().events[2]).toBe(whole);
+    expect(state().events.map((event) => event.id)).toEqual(['t:1', 't:2', 't:3', 't:4', 't:5']);
+    chat.release();
+  });
+
+  test('a chamada aberta com só o fim na tela continua inteira quando a cauda chega', async () => {
+    _resetChatsForTests(0, 40);
+    const tail = Promise.withResolvers<Response>();
+    const { chat, state } = serve({ opening: () => page(cutTail), tail: () => tail.promise, detail: wholeCall });
+    await vi.waitFor(() => expect(state().opening).toHaveLength(4), { timeout: 5_000 });
+    chat.loadCall(state().opening[1]);
+    await vi.waitFor(() => expect(state().opening[2].result).toBe('a\nb'), { timeout: 5_000 });
+    expect(state().events).toEqual([]);
+    tail.resolve(page(cutTail));
+    await loaded(state);
+    expect(state().events[2].result).toBe('a\nb');
+    chat.release();
+  });
+
+  test('a troca no meio da leitura da volta não faz o evento passar por recém-chegado', async () => {
+    const back = Promise.withResolvers<Response>();
+    let returning = false;
+    const { chat, state, asked } = serve({ tail: () => (returning ? back.promise : page(cutTail)), detail: wholeCall });
+    await loaded(state);
+    returning = true;
+    const tails = asked.length;
+    chat.setForeground(false);
+    chat.setForeground(true);
+    await vi.waitFor(() => expect(asked.length).toBeGreaterThan(tails), { timeout: 5_000 });
+    chat.loadCall(state().events[1]);
+    await vi.waitFor(() => expect(state().events[2].result).toBe('a\nb'), { timeout: 5_000 });
+    // A conversa recomeçou no servidor: nada do que estava na tela vale mais, nem a chamada trocada.
+    back.resolve(page([ev({ id: 'n:1' })]));
+    await vi.waitFor(() => expect(state().events.map((event) => event.id)).toContain('n:1'), { timeout: 5_000 });
+    expect(state().events.map((event) => event.id)).not.toContain('t:3');
+    chat.release();
+  });
+});
+
 test('evento que saiu do transcript (409) cai no histórico inteiro', async () => {
   historyResponses = [[ev({ id: 't:5' })]];
   const chat = chatStore('srv1', 'sess');

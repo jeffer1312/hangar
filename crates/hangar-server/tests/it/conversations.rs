@@ -401,6 +401,56 @@ async fn history_is_served_by_rust_with_etag_limit_gzip_and_cors() {
     assert_eq!(tail.as_array().unwrap().as_slice(), &all[all.len() - 5..]);
 }
 
+/// A cauda `lite` traz os mesmos eventos sem o texto que a linha fechada não mostra, e a chamada inteira vem pelo id dela.
+#[tokio::test]
+async fn lite_tail_leaves_tool_output_behind_and_the_plain_one_does_not_change() {
+    let (_dir, jsonl, _offs, _, srv) = setup(0..3, "sess-lite").await;
+    let output = "linha de saída\n".repeat(200);
+    for i in 0..12 {
+        append_raw(&jsonl, &format!("{}\n{}\n",
+            json!({"type": "assistant", "uuid": format!("c{i}"), "timestamp": format!("2026-10-23T12:01:{:02}Z", i * 2), "message": {"id": format!("m{i}"), "role": "assistant",
+                "content": [{"type": "tool_use", "id": format!("t{i}"), "name": "Bash", "input": {"command": "cargo check"}}]}}),
+            json!({"type": "user", "uuid": format!("r{i}"), "timestamp": format!("2026-10-23T12:01:{:02}Z", i * 2 + 1), "message": {"role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": format!("t{i}"), "content": output}]}})));
+    }
+    let info: InternalInfo = serde_json::from_value(info_json("claude", &jsonl)).unwrap();
+    let whole = merged_history(&info.history_request(Some(400)).unwrap()).unwrap();
+    let get = |query: &str, etag: Option<String>| {
+        let request = client().get(format!("http://{srv}/api/sessions/s/history?{query}")).bearer_auth(OWNER).header("origin", "http://outra");
+        let request = if let Some(etag) = etag { request.header("if-none-match", etag) } else { request };
+        request.send()
+    };
+
+    let plain = get("limit=400", None).await.unwrap();
+    let plain_etag = plain.headers()["etag"].to_str().unwrap().to_owned();
+    let cursor = plain.headers()["x-hangar-history-cursor"].clone();
+    assert_eq!(plain.text().await.unwrap(), serde_json::to_string(&whole).unwrap(), "sem o parâmetro, byte a byte");
+
+    // O validador da resposta inteira não vale para a cortada, nem o contrário.
+    let lite = get("limit=400&lite=1", Some(plain_etag.clone())).await.unwrap();
+    assert_eq!(lite.status(), 200);
+    assert_eq!(lite.headers()["x-hangar-history-cursor"], cursor);
+    let lite_etag = lite.headers()["etag"].to_str().unwrap().to_owned();
+    assert_ne!(lite_etag, plain_etag);
+    assert_eq!(get("limit=400&lite=1", Some(lite_etag.clone())).await.unwrap().status(), 304);
+    assert_eq!(get("limit=400", Some(lite_etag)).await.unwrap().status(), 200);
+
+    let events: Vec<Value> = serde_json::from_str(&lite.text().await.unwrap()).unwrap();
+    assert_eq!(events.iter().map(|event| event["id"].as_str().unwrap()).collect::<Vec<_>>(), whole.iter().map(|event| event.id.as_str()).collect::<Vec<_>>());
+    let cut: Vec<&Value> = events.iter().filter(|event| event.get("lite").is_some()).collect();
+    assert_eq!(cut.len(), 4, "das 12 chamadas, as 8 últimas vão inteiras");
+    assert!(cut.iter().all(|event| event["result"].is_null() && event["lite"]["result_lines"] == 200), "{cut:?}");
+
+    // A linha aberta pede a chamada pelas duas pontas iguais.
+    let call = events.iter().find(|event| event["kind"] == "tool_use").unwrap();
+    let id: String = form_urlencoded::byte_serialize(call["id"].as_str().unwrap().as_bytes()).collect();
+    let detail = get(&format!("work_from={id}&work_to={id}&limit=1&lite=1"), None).await.unwrap();
+    assert_eq!(detail.headers()["x-hangar-history-page"], "work");
+    let detail: Vec<Value> = serde_json::from_str(&detail.text().await.unwrap()).unwrap();
+    assert_eq!((detail.len(), &detail[0]["id"], &detail[1]["id"]), (2, &call["id"], &cut[0]["id"]));
+    assert_eq!(detail[1]["result"].as_str().unwrap().lines().count(), 200);
+}
+
 async fn history_tail(srv: SocketAddr) -> (Option<String>, Vec<String>) {
     let r = client().get(format!("http://{srv}/api/sessions/s/history?limit=400")).bearer_auth(OWNER).send().await.unwrap();
     assert_eq!(r.status(), 200);

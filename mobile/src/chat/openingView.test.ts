@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { ChatEvent } from '@hangar/core';
+import { pendingAskFromEvents, subagentCalls, type ChatEvent } from '@hangar/core';
+import { projectConversation } from './conversationProjection';
 import { openingView } from './openingView';
 
 const said = (id: string): ChatEvent => ({ id, kind: 'assistant_msg', text: id });
@@ -19,6 +20,29 @@ describe('openingView', () => {
     const view = openingView([call('open'), call('done'), { id: 'r', kind: 'tool_result', tool_use_id: 'done', result: 'ok' }], base)!;
     expect(view.agentesRodando.map((agent) => agent.id)).toEqual(['open']);
     expect(view.agentRuns.map((agent) => agent.id).sort()).toEqual(['done', 'open']);
+  });
+
+  it('fila, pergunta, subagente e página ficam iguais com a cauda cortada', () => {
+    const call = (id: string, tool_name: string, tool_input: Record<string, unknown> = {}): ChatEvent => ({ id, kind: 'tool_use', tool_use_id: id, tool_name, tool_input });
+    const done = (id: string, extra: Partial<ChatEvent>): ChatEvent => ({ id: `r-${id}`, kind: 'tool_result', tool_use_id: id, ...extra });
+    // O que o corte alcança é só a saída da ferramenta comum; o resto da cauda é o mesmo.
+    const tail = (output: Partial<ChatEvent>) => [asked('u1', 'oi'), call('b1', 'Bash', { command: 'npm run build' }), done('b1', output),
+      call('agent', 'Agent', { description: 'olha', prompt: 'olha' }), done('agent', { result: 'pronto' }), call('agent-2', 'Agent', { description: 'confere', prompt: 'confere' }),
+      call('html', 'mcp__hangar__html_render', { title: 'x' }), done('html', { result: JSON.stringify({ hangar_page: { id: 'p', title: 'relatório' } }) }),
+      call('b2', 'Bash', { command: 'npm test' }), done('b2', output), said('a1'),
+      { id: 'queued-1', kind: 'user_msg', text: 'depois', queued_delivered: false } as ChatEvent,
+      call('ask', 'AskUserQuestion', { questions: [{ question: 'Sigo?', header: 'Rumo', multiSelect: false, options: [{ label: 'Sim' }, { label: 'Não' }] }] })];
+    const read = (events: ChatEvent[]) => {
+      const view = openingView(events, base)!;
+      const rows = projectConversation(null, { events, eventsRevision: 0, pref: 'busca', merge: true, tasksEnabled: false, pagesEnabled: true, running: new Set(), queuePanel: view.queuePanel }).data;
+      return { rows: rows.map((row) => [row.type, row.id]), queue: view.queuePanel.entries, agents: view.agentRuns, running: view.agentesRodando,
+        ask: pendingAskFromEvents(events, 'kimi'), calls: subagentCalls(events) };
+    };
+    const whole = read(tail({ result: 'linha\n'.repeat(200) }));
+    expect(whole.rows.map(([type]) => type)).toEqual(expect.arrayContaining(['agents', 'page', 'fold']));
+    expect(whole.queue).toHaveLength(1);
+    expect(whole.ask).toBeTruthy();
+    expect(read(tail({ result: null, lite: { result_lines: 200 } }))).toEqual(whole);
   });
 
   it('com as falas internas escondidas, um recado no fim da conversa faz começar na primeira mensagem do dono', () => {

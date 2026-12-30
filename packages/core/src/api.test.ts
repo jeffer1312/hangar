@@ -432,6 +432,14 @@ describe('getHistory', () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('[{"id":"a:1","kind":"user_msg"}]', { status: 200 }));
     await expect(getWorkDetail('sessao', 'a:1', 'a:9', 40)).rejects.toThrow('work_detail_unavailable');
   });
+
+  it('só quem pede recebe a cauda cortada', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('[]', { status: 200 }));
+    await getHistory('sessao', 40, undefined, undefined, undefined, true);
+    await getHistoryDesde('sessao', 400, null, undefined, undefined, undefined, true);
+    await getHistoryDesde('sessao', 400, null);
+    expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).search)).toEqual(['?limit=40&lite=1', '?limit=400&lite=1', '?limit=400']);
+  });
 });
 
 // No core o servidor vem do ambiente injetado (`configureApi` no beforeEach global), não do
