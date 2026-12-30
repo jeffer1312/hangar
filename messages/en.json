@@ -3308,7 +3308,7 @@
   "config_sync_busy": "This machine is already applying another configuration. Try again in a moment.",
   "config_sync_invalid_bundle": "The bundle arrived unreadable or with an invalid entry.",
   "config_sync_version": "The bundle came from a Hangar with another format. Update Hangar on both machines.",
-  "shared_config_item_claude_instructions": "Instructions (CLAUDE.md and rules)",
+  "shared_config_item_claude_instructions": "Instructions (CLAUDE.md, rules and docs)",
   "shared_config_item_claude_skills": "Skills",
   "shared_config_item_claude_agents": "Agents, commands and styles",
   "shared_config_item_claude_hooks": "Hooks and status line",

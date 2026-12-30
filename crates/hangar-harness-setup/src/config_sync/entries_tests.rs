@@ -302,6 +302,21 @@ async fn only_what_was_released_to_delete_goes_and_its_copy_stays_in_the_backup(
 }
 
 #[tokio::test]
+async fn the_files_the_rules_send_the_agent_to_read_travel_with_them() {
+    let (main, here) = (Machine::new(), Machine::new());
+    std::fs::create_dir_all(main.path(".claude/docs/guias")).unwrap();
+    main.write(".claude/docs/contas.md", "contas");
+    main.write(".claude/docs/guias/a.md", "guia");
+    main.write(".claude/CLAUDE.local.md", "só desta máquina");
+    let entries = ["claude_instructions/docs/contas.md", "claude_instructions/docs/guias"];
+    assert_eq!(main.snapshot().sides.keys().collect::<Vec<_>>(), entries);
+    let outcomes = here.take(&main, &entries).await;
+    assert!(outcomes.len() == entries.len() && outcomes.values().all(applied), "{outcomes:?}");
+    assert_eq!((here.text(".claude/docs/contas.md"), here.text(".claude/docs/guias/a.md")), ("contas".into(), "guia".into()));
+    assert_eq!(here.snapshot().sides, main.snapshot().sides);
+}
+
+#[tokio::test]
 async fn an_engine_on_this_network_stays() {
     let (main, here) = (Machine::new(), Machine::new());
     main.write(".claude/engines.json", json!({"perto": {"base_url": "http://10.0.0.5:4000", "api_key": "k", "model": "m"}}));

@@ -201,7 +201,7 @@ pub(super) fn members(ctx: &Context, item: &str) -> Result<Members, Error> {
         }
     }
     let dirs: &[&str] = match item {
-        "claude_instructions" => &["rules"],
+        rules::ITEM => rules::FOLDERS,
         "claude_skills" => &["skills"],
         "claude_agents" => &["agents", "commands", "output-styles"],
         "claude_hooks" => &["hooks"],
