@@ -495,6 +495,10 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   versão no `package-latest.json`, marcada como mais recente e com o "O que mudou" desde a vitrine anterior,
   e apaga a anterior com a tag dela. As fixas nascem com `--latest=false`; atualização e instaladores
   continuam lendo só elas.
+- **Tag de release fixa que o GitHub recusa mover (403) vira aviso, não falha.** Vale para `native-*`, `server-*`,
+  `package-*` e `mobile-latest`: os arquivos já subiram, ninguém lê o commit dessas tags, e ela anda na próxima publicação.
+  Qualquer outra falha ao mover a tag deixa o job vermelho. A `dist-latest` fica de fora e segue vermelha: o `git describe`
+  do servidor lê o commit dela. [Motivo](#403-ao-mover-a-tag-de-uma-release-fixa-31122026).
 - **Extração conferida.** O extrator (`crates/hangar-package`) extrai em `versions/<versao>.tmp/`,
   confere o sha256 de cada arquivo e só então renomeia para o nome final, com novas tentativas
   enquanto o sistema diz "em uso"; pasta incompleta nunca tem o nome de versão. No Windows, acesso
@@ -606,9 +610,16 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   conferido por `Get-FileHash`; https nunca segue redirecionamento para http. O `install-package`
   recusa (4) também com a tarefa já gravada (`%LOCALAPPDATA%\hangar\hangar-backend.vbs`). O
   `install.ps1` do pacote pula `rust_release` e o hook de `git pull`; marca os passos com `install-package --mark-steps` depois da fumaça, com a mesma
-  condição do `HANGAR_FRESH_PACKAGE`. O download do `bootstrap.ps1` tem teto total (o
+  condição do `HANGAR_FRESH_PACKAGE`. Todo download do `bootstrap.ps1` tem teto total (o
   `--max-time` do curl), não só por leitura. A barra de status do
   Claude chama a cópia dos hooks (`~/.hangar/bin/hangar-hooks`), nos dois sistemas.
+- **O `hangar-server` do bootstrap vem compactado e continua de onde parou, nos dois sistemas.** O manifesto da
+  `server-<canal>` traz o nome do `.gz` em `gzip`, campo raso (o `bootstrap.sh` lê a entrada por grep até a primeira
+  chave que fecha); sem ele, baixa o binário cru. O sha256 é sempre o do binário aberto. Desiste depois de 3 tentativas
+  seguidas sem receber nada (60 s sem dados; no Windows, até 5 min pela resposta) ou de 1 h no total, com o código
+  `download-parado` e quanto baixou; recusa do servidor não se repete, menos o 404, que a publicação causa ao trocar o
+  arquivo. sha256 que não confere espera 20 s, relê o manifesto e baixa de novo uma vez, porque a release é reescrita a
+  cada push. O `install-package` tem 1 h para o pacote, mas recomeça do zero a cada queda, em até 3 tentativas. [Motivo](#download-da-instalação-em-conexão-lenta-31122026).
 - **No assistente do app nativo, o pacote em `~/.hangar/current` vence a pasta de trabalho do serviço**
   (`setup/local.rs::pick`). A migração no Windows troca só o `.vbs`: a tarefa segue com a pasta do clone, e
   escolher o clone faz o bootstrap recusar toda tentativa. Conferência interrompida procura a instalação de novo
@@ -1386,6 +1397,17 @@ Windows a troca falha por um instante com outro processo segurando o arquivo) e 
 No `-Update` nada é regravado, por isso passava. Não é alarme falso: com o `set -e`, o
 `mcp-register` falhando pula skills, agentes e o bloco do `CLAUDE.md`, e o servidor não refaz o MCP
 `hangar` nem o bloco. A prova é a instalação nova no Windows de teste terminar sem a pendência.
+
+## Download da instalação em conexão lenta (31/12/2026)
+
+Relatório de instalação `2026-12-31/a9d381b9` (Windows 11, app 0.1.0.18149): o download do
+`hangar-server-windows-x86_64.exe` estourou o tempo, com o `github.com` respondendo logo depois. O binário cru tem
+276 MB e o teto era de 10 min, numa tentativa só: abaixo de uns 460 KB/s nunca terminava, e tentar de novo recomeçava do
+zero. O código saía `inesperado`, sem dizer quanto tinha baixado, então não se sabe se a conexão era lenta ou parou.
+
+O pacote que vem depois já traz o mesmo binário e tem 96 MB no total: compactado, o download cai para menos disso. O
+GitHub aceita continuar do meio (`206` com `Content-Range`, conferido no arquivo publicado). O pacote, com teto de 15 min,
+barraria a mesma conexão no passo seguinte, e por isso o teto dele também subiu.
 
 ## Atualizar para no binário publicado (06/10/2026)
 
@@ -2401,3 +2423,16 @@ subiu (runs 52014223368 e 52018639506). O Apple Silicon não foi medido: o runne
 - **Medido.** Atualização real numa máquina Windows de teste (0.1.0.17911 → 0.1.0.17860), com outro programa segurando o
   `hangar-server.exe` recém-extraído por 4 s: a extração recomeçou, gravou o arquivo de novo e a atualização terminou.
 - **Ainda não testado:** a falha do relatório não foi reproduzida; a gravação recusada está só nos testes do crate.
+
+## 403 ao mover a tag de uma release fixa (31/12/2026)
+
+O Native do #1531 publicou Linux, Windows e o manifesto e falhou no último comando, que move a tag `native-latest`:
+`Resource not accessible by integration (HTTP 403)` (run 53017695421; a reexecução deu o mesmo). Durante o build, o #1529
+tinha sido mesclado mudando `.github/workflows/server-jobs.yml`. O vermelho também seguraria o Native macOS, que só roda com
+o Native verde; nesta data ele estava desligado à mão no GitHub desde 24/12. O mesmo 403 já tinha derrubado o Package em 29/11 (run 46216986656) e em 06/12/2026 (47690954799 e
+47693972223) e o Native da `beta` em 29/11 (46223857892).
+
+Nos casos conferidos, a pasta de workflows do commit diferia da `main`. A diferença não basta: o Native da `beta` de
+31/12 (53008214545) e o da `main` de 28/12 (52288222550) terminaram verdes com a pasta diferente. A regra exata do GitHub
+não foi achada, por isso o job se guia pelo texto do erro, e não pela comparação das pastas. Falta de permissão de escrita não
+se confunde com isto: o mesmo token acabou de subir os arquivos na release.

@@ -112,6 +112,18 @@ Assert (-not ($calls | Where-Object { $_ -like 'git *' })) 'padrao: nenhum git'
 Assert (-not (Get-ChildItem (Join-Path $perfil '.hangar\cache') -Filter 'bootstrap.*' -ErrorAction SilentlyContinue)) 'padrao: o temporario sai'
 Assert (($out -join "`n") -match 'conferido \(sha256\)') 'padrao: diz que conferiu'
 
+# --- Release com o servidor compactado: baixa o .gz (o cru nem esta la) e confere o sha256 do binario ---
+Reset-Machine
+Publish 'latest' @{ name = 'hangar-server-windows-x86_64.exe'; sha256 = $shaServer; gzip = 'hangar-server-windows-x86_64.exe.gz' }
+$rawServer = Join-Path $releases 'server-latest\hangar-server-windows-x86_64.exe'
+$source = [IO.File]::OpenRead($rawServer); $target = [IO.File]::Create("$rawServer.gz")
+$gzip = New-Object IO.Compression.GZipStream $target, ([IO.Compression.CompressionMode]::Compress)
+$source.CopyTo($gzip); $gzip.Dispose(); $target.Dispose(); $source.Dispose()
+Remove-Item -Force $rawServer
+$out = Run-Bootstrap @('-App')
+Assert (@((Calls) | Where-Object { $_ -like 'server install-package*' }).Count -eq 1) 'gzip: o hangar-server compactado rodou'
+Assert (($out -join "`n") -match 'conferido \(sha256\)') 'gzip: diz que conferiu'
+
 # --- CP_CANAL=beta: release server-beta e canal beta ---
 Reset-Machine; Publish 'beta'
 $out = Run-Bootstrap @() @{ CP_CANAL = 'beta' }
@@ -306,6 +318,43 @@ $escuta.Stop(); $null = $lento.EndInvoke($rodando); $lento.Dispose()
 # O prazo vence no meio de uma leitura (timeout dela) ou entre duas (o teto do Get-Download).
 Assert ($erroLento -match 'passou de 3 s|timed out') "download lento: para no teto total ($erroLento)"
 Assert ($segundosLento -lt 8) "download lento: para perto dos 3 s (levou $([int]$segundosLento) s)"
+
+# --- Conexao que cai no meio: a segunda tentativa pede so o que falta ---
+function Nota($m) { }
+foreach ($functionName in 'Get-FileSize', 'Format-Received', 'Get-LargeDownload') {
+    . ([scriptblock]::Create($bAst.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $functionName }, $true).Extent.Text))
+}
+$content = New-Object byte[] 100000
+for ($i = 0; $i -lt $content.Length; $i++) { $content[$i] = $i % 251 }
+$escuta = New-Object Net.Sockets.TcpListener ([Net.IPAddress]::Loopback, 0)
+$escuta.Start()
+$offsets = [Collections.ArrayList]::Synchronized((New-Object Collections.ArrayList))
+$dropping = [powershell]::Create().AddScript({
+    param($escuta, $content, $offsets)
+    foreach ($attempt in 1, 2) {
+        $c = $escuta.AcceptTcpClient(); $s = $c.GetStream()
+        $reader = New-Object IO.StreamReader $s
+        $offset = 0
+        while ($line = $reader.ReadLine()) { if ($line -match '^Range: bytes=(\d+)-') { $offset = [int]$Matches[1] } }
+        $null = $offsets.Add($offset)
+        $missing = $content.Length - $offset
+        $status = if ($offset) { '206 Partial Content' } else { '200 OK' }
+        $h = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 $status`r`nContent-Length: $missing`r`nConnection: close`r`n`r`n")
+        $s.Write($h, 0, $h.Length)
+        $s.Write($content, $offset, $(if ($attempt -eq 1) { 40000 } else { $missing }))
+        $s.Flush(); $c.Close()
+    }
+}).AddArgument($escuta).AddArgument($content).AddArgument($offsets)
+$rodando = $dropping.BeginInvoke()
+$resumed = Join-Path $raiz 'retomado.bin'
+$resumeError = ''
+try { Get-LargeDownload "http://127.0.0.1:$($escuta.LocalEndpoint.Port)/x" $resumed ([DateTime]::UtcNow.AddMinutes(1)) } catch { $resumeError = "$_" }
+$escuta.Stop()
+try { $null = $dropping.EndInvoke($rodando) } catch { $resumeError += " servidor: $_" }
+$dropping.Dispose()
+Assert (-not $resumeError) "retoma: termina sem erro ($resumeError)"
+Assert ($offsets.Count -eq 2 -and $offsets[1] -gt 0) "retoma: a segunda tentativa parte do que veio ($offsets)"
+Assert ((Test-Path $resumed) -and [Convert]::ToBase64String([IO.File]::ReadAllBytes($resumed)) -eq [Convert]::ToBase64String($content)) 'retoma: arquivo inteiro e na ordem'
 
 Remove-Item Env:HANGAR_RELEASE_BASE, Env:FAKE_LOG, Env:FAKE_INSTALL_SRC -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force $raiz -ErrorAction SilentlyContinue

@@ -572,6 +572,8 @@ impl Hangar {
         let head = super::popup::anchor(div().relative().flex().items_center(), crate::tour::anchors::VISUAL_SCREENS)
             .child(title(Some(listing.pairs.len())));
         let body = div().flex().flex_col().child(head);
+        // O painel de estado só mostra seção com conteúdo.
+        if listing.pairs.is_empty() && self.state_side() { return None; }
         if listing.pairs.is_empty() {
             let empty = tr_shared("visual_empty", &[]);
             let end = empty.find('.').map_or(empty.len(), |at| at + 1);

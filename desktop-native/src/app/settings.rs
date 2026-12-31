@@ -765,6 +765,7 @@ impl Hangar {
         self.close_memory_map(window, cx);
         // O ícone de saúde sai da tela com a página: o popover dele fecharia sem desenho e voltaria ao fechar a página.
         if std::mem::take(&mut self.health_open) { self.popup_tip_closed(); }
+        self.side.actions_open = false;
         // A navegação entre páginas também passa por aqui; o que é por abertura só roda saindo de fechadas.
         let opening = self.settings.replace(page).is_none();
         self.settings_ui.navigation.select(page);
@@ -831,11 +832,11 @@ impl Hangar {
     }
 
     /// Só para fotografar no build de debug: `HANGAR_NATIVE_OPEN=session:<nome>` abre a conversa assim que ela chega na lista;
-    /// com `#context` no fim, o cartão do contexto abre em seguida.
+    /// com `#context` no fim, o cartão do contexto abre em seguida, e com `#actions`, o menu de ações do painel lateral.
     #[cfg(debug_assertions)]
     pub(super) fn open_session_from_env(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(name) = std::env::var("HANGAR_NATIVE_OPEN").ok().and_then(|open| open.strip_prefix("session:").map(str::to_owned)) else { return };
-        let (name, card) = match name.strip_suffix("#context") { Some(name) => (name.to_owned(), true), None => (name, false) };
+        let (name, extra) = name.split_once('#').map_or((name.clone(), String::new()), |(name, extra)| (name.to_owned(), extra.to_owned()));
         static OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if OPENED.swap(true, std::sync::atomic::Ordering::Relaxed) { return; }
         cx.spawn_in(window, async move |this, cx| loop {
@@ -846,9 +847,9 @@ impl Hangar {
                 true
             });
             if !matches!(opened, Ok(false)) {
-                if card {
+                if !extra.is_empty() {
                     cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
-                    let _ = this.update(cx, |this, cx| this.toggle_context_card(cx));
+                    let _ = this.update(cx, |this, cx| if extra == "actions" { this.open_side_actions(cx) } else { this.toggle_context_card(cx) });
                 }
                 return;
             }
