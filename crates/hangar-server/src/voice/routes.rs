@@ -272,12 +272,19 @@ async fn settings_reply(st: &Arc<AppState>, req: Request, home: PathBuf, claude_
             if !who.is_owner() { dto.provider = None; }
             // Na voz do Google a conta e a voz do Codex não são usadas: quem só tem o Google tem de conseguir gravar.
             let codex = !who.is_owner() || dto.provider.unwrap_or(stored.provider) == Provider::Codex;
+            let owned = codex && who.is_owner();
+            let ids = if owned { st.voice.account_ids(&st.accounts).await.unwrap_or_default() } else { Vec::new() };
+            // A conta guardada saiu enquanto a voz era a do Google: a volta ao Codex não pode depender dela.
+            if owned && stored.provider == Provider::Google && dto.codex_account == stored.codex_account && !ids.contains(&dto.codex_account) {
+                let default = VoiceSettings::default().codex_account;
+                if let Some(id) = ids.iter().find(|id| **id == default).or(ids.first()) { dto.codex_account = id.clone(); }
+            }
             if codex && let Some(voice) = dto.voice.as_deref()
                 && let (list, read) = st.voice.voices(st, &dto.codex_account).await
                 && settings::voice_refused(read.then_some(list.as_slice()), voice) {
                 return refuse(StatusCode::BAD_REQUEST, "invalid_voice");
             }
-            if codex && who.is_owner() && !st.voice.account_ids(&st.accounts).await.unwrap_or_default().contains(&dto.codex_account) { return refuse(StatusCode::BAD_REQUEST, "unknown_account"); }
+            if owned && !ids.contains(&dto.codex_account) { return refuse(StatusCode::BAD_REQUEST, "unknown_account"); }
             let (keep_style, keep_provider) = (dto.style.is_none(), dto.provider.is_none());
             let mut chosen: VoiceSettings = dto.into();
             let saved = tokio::task::spawn_blocking({ let mut chosen = chosen.clone(); move || {

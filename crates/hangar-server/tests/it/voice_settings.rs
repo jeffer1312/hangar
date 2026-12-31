@@ -78,6 +78,19 @@ async fn the_google_voice_is_saved_without_any_codex_account() {
 }
 
 #[tokio::test]
+async fn going_back_to_codex_leaves_a_removed_account_behind() {
+    let home = tempfile::tempdir().unwrap();
+    let addr = crate::voice_support::server(home.path()).await;
+    let mut body = json!({"voice": "sol", "codex_account": "removida", "organizer": {"direct": {"effort": "low"}, "plan": {"effort": "low"}}});
+    body["provider"] = json!("google");
+    assert_eq!(put(addr, body.clone()).await.0, 200);
+    body["provider"] = json!("codex");
+    let (status, saved) = put(addr, body.clone()).await;
+    assert_eq!((status, &saved["settings"]["codex_account"]), (200, &json!("default")), "{saved}");
+    assert_eq!(put(addr, body).await.0, 400, "já no Codex, conta que não existe é erro de quem a escolheu");
+}
+
+#[tokio::test]
 async fn no_codex_account_means_unavailable_and_guest_token_refused() {
     let home = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(home.path().join(".claude")).unwrap();
