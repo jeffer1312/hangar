@@ -177,16 +177,10 @@ jobs:
           # A tag fica fixa (o atualizador do app lê `native-latest` ou `native-<branch>`); o título mostra a versão publicada.
           gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --title "$title" --notes "$notes"
           gh release upload "$tag" native-latest.json --repo "$GITHUB_REPOSITORY" --clobber
-          # O token do job não leva a tag a um commit cujo .github/workflows a main já mudou (403). Os arquivos já estão
-          # na release e nada lê o commit da tag: ela anda na próxima publicação. Qualquer outra falha segue vermelha.
+          # O GitHub às vezes recusa (403) levar a tag a um commit com workflow diferente do da main. Os arquivos já subiram com
+          # este mesmo token e nada lê o commit da tag: vira aviso, e ela anda na próxima. Outra falha segue vermelha.
           if ! refused=$(gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" -f sha="$GITHUB_SHA" -F force=true 2>&1 >/dev/null); then
             echo "$refused" >&2
-            wf() { gh api "repos/$GITHUB_REPOSITORY/contents/.github?ref=$1" --jq '.[] | select(.name == "workflows") | .sha'; }
-            wf_commit=$(wf "$GITHUB_SHA"); wf_main=$(wf main)
-            if grep -qF 'Resource not accessible by integration' <<<"$refused" \
-              && [ -n "$wf_commit" ] && [ -n "$wf_main" ] && [ "$wf_commit" != "$wf_main" ]; then
-              echo "::warning::os workflows de $GITHUB_SHA diferem da main; a versão foi publicada e a tag $tag só anda na próxima"
-            else
-              exit 1
-            fi
+            grep -qF 'Resource not accessible by integration' <<<"$refused" || exit 1
+            echo "::warning::o GitHub recusou mover a tag $tag (403); a versão foi publicada e a tag anda na próxima"
           fi

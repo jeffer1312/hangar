@@ -495,13 +495,10 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   versão no `package-latest.json`, marcada como mais recente e com o "O que mudou" desde a vitrine anterior,
   e apaga a anterior com a tag dela. As fixas nascem com `--latest=false`; atualização e instaladores
   continuam lendo só elas.
-- **Tag de release fixa que o GitHub recusa mover por workflow alterado não derruba a publicação (31/12/2026).** O
-  `GITHUB_TOKEN` recebe 403 ("Resource not accessible by integration") ao levar uma tag a um commit cujo
-  `.github/workflows` já mudou na `main`: basta um merge que toque um workflow enquanto o build roda. Foi o Native do
-  #1531, com o #1529 mesclado no meio (run 53017695421); o Package falhou igual em 29/11 e 06/12/2026. A tag é o último
-  passo e os arquivos já subiram, mas o vermelho impedia o Native macOS, que só roda com o Native verde. Native,
-  `server-jobs.yml` e Package conferem os dois sinais (o texto do 403 e a pasta diferente da `main`), avisam e deixam a tag
-  para a próxima publicação; qualquer outra falha ao mover a tag segue vermelha.
+- **Tag de release fixa que o GitHub recusa mover (403) vira aviso, não falha.** Vale para `native-*`, `server-*`,
+  `package-*` e `mobile-latest`: os arquivos já subiram, ninguém lê o commit dessas tags, e ela anda na próxima publicação.
+  Qualquer outra falha ao mover a tag deixa o job vermelho. A `dist-latest` fica de fora e segue vermelha: o `git describe`
+  do servidor lê o commit dela. [Motivo](#403-ao-mover-a-tag-de-uma-release-fixa-31122026).
 - **Extração conferida.** O extrator (`crates/hangar-package`) extrai em `versions/<versao>.tmp/`,
   confere o sha256 de cada arquivo e só então renomeia para o nome final, com novas tentativas
   enquanto o sistema diz "em uso"; pasta incompleta nunca tem o nome de versão. No Windows, acesso
@@ -2426,3 +2423,16 @@ subiu (runs 52014223368 e 52018639506). O Apple Silicon não foi medido: o runne
 - **Medido.** Atualização real numa máquina Windows de teste (0.1.0.17911 → 0.1.0.17860), com outro programa segurando o
   `hangar-server.exe` recém-extraído por 4 s: a extração recomeçou, gravou o arquivo de novo e a atualização terminou.
 - **Ainda não testado:** a falha do relatório não foi reproduzida; a gravação recusada está só nos testes do crate.
+
+## 403 ao mover a tag de uma release fixa (31/12/2026)
+
+O Native do #1531 publicou Linux, Windows e o manifesto e falhou no último comando, que move a tag `native-latest`:
+`Resource not accessible by integration (HTTP 403)` (run 53017695421; a reexecução deu o mesmo). Durante o build, o #1529
+tinha sido mesclado mudando `.github/workflows/server-jobs.yml`. O vermelho ainda impediu o Native macOS, que só roda com o
+Native verde. O mesmo 403 já tinha derrubado o Package em 29/11 (run 46216986656) e em 06/12/2026 (47690954799 e
+47693972223) e o Native da `beta` em 29/11 (46223857892).
+
+Nos casos conferidos, a pasta de workflows do commit diferia da `main`. A diferença não basta: o Native da `beta` de
+31/12 (53008214545) e o da `main` de 28/12 (52288222550) terminaram verdes com a pasta diferente. A regra exata do GitHub
+não foi achada, por isso o job se guia pelo texto do erro, e não pela comparação das pastas. Falta de permissão de escrita não
+se confunde com isto: o mesmo token acabou de subir os arquivos na release.
