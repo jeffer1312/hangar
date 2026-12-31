@@ -2428,8 +2428,8 @@ subiu (runs 52014223368 e 52018639506). O Apple Silicon não foi medido: o runne
 
 O Native do #1531 publicou Linux, Windows e o manifesto e falhou no último comando, que move a tag `native-latest`:
 `Resource not accessible by integration (HTTP 403)` (run 53017695421; a reexecução deu o mesmo). Durante o build, o #1529
-tinha sido mesclado mudando `.github/workflows/server-jobs.yml`. O vermelho ainda impediu o Native macOS, que só roda com o
-Native verde. O mesmo 403 já tinha derrubado o Package em 29/11 (run 46216986656) e em 06/12/2026 (47690954799 e
+tinha sido mesclado mudando `.github/workflows/server-jobs.yml`. O vermelho também seguraria o Native macOS, que só roda com
+o Native verde; nesta data ele estava desligado à mão no GitHub desde 24/12. O mesmo 403 já tinha derrubado o Package em 29/11 (run 46216986656) e em 06/12/2026 (47690954799 e
 47693972223) e o Native da `beta` em 29/11 (46223857892).
 
 Nos casos conferidos, a pasta de workflows do commit diferia da `main`. A diferença não basta: o Native da `beta` de
