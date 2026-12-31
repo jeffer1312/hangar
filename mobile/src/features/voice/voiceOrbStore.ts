@@ -25,7 +25,7 @@ interface VoiceOrbStore {
   born: boolean;
   flight: VoiceOrbFlight | null;
   beam: VoiceOrbBeam | null;
-  /** Sessão que a voz acabou de alcançar e a que ela disse ter mexido sem mexer. */
+  /** Sessão em que a voz está mexendo, ou acabou de mexer, e a que ela disse ter mexido sem mexer. */
   reachedRow: string | null;
   warnedRow: string | null;
   /** Sobe quando a orbe volta ao botão. */

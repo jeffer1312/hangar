@@ -5,7 +5,7 @@ import type { VoiceOrbForm } from './voiceOrbFrame';
 export type VoiceOrbTone = 'plain' | 'you' | 'ok' | 'warn' | 'error' | 'quiet';
 export interface VoiceOrbLook { form: VoiceOrbForm; tone: VoiceOrbTone; title: string; detail: string }
 
-/** Enquanto dura o destaque de um item novo de "O que foi feito": a luz a caminho da sessão, depois o visto. */
+/** A ação da voz sobre uma sessão: em andamento, com a luz na linha dela, e depois o visto. */
 export interface VoiceOrbFeat { step: 'act' | 'ok'; text: string }
 
 const FORMS: Record<LiveVoiceStatus, VoiceOrbForm> = {

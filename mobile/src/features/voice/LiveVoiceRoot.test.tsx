@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
-import { act, type ReactNode } from 'react';
+import { act, useEffect, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { AppState, type AppStateStatus } from 'react-native';
+import { AppState, type AppStateStatus, type View } from 'react-native';
 import type { LiveVoiceState } from '@hangar/core';
 import type { LiveVoiceDestination } from './liveVoiceStore';
 import type { LiveVoiceSheetProps, LiveVoiceView } from './LiveVoiceSheet';
@@ -17,8 +17,10 @@ const harness = vi.hoisted(() => ({
   navigate: null as ((destination: LiveVoiceDestination) => void) | null,
   sheetRenders: 0,
   focused: true,
+  reduced: true,
   routeBase: null as string | null,
 }));
+vi.mock('react-native-reanimated', async (original) => ({ ...await original<typeof import('react-native-reanimated')>(), useReducedMotion: () => harness.reduced }));
 vi.mock('../../net/routeBase', () => ({
   useRouteBase: (server: { baseUrl?: string } | null | undefined) => harness.routeBase ?? server?.baseUrl ?? '',
 }));
@@ -61,7 +63,8 @@ import { useServers } from '../../stores/servers';
 import { useLiveVoice } from './liveVoiceStore';
 import { LiveVoiceRoot } from './LiveVoiceRoot';
 import { LiveVoiceChatButton } from './LiveVoiceChatButton';
-import { useVoiceOrb, voiceRowKey } from './voiceOrbStore';
+import { registerVoiceOrb, useVoiceRow } from './voiceAnchors';
+import { BEAM_MS, useVoiceOrb, voiceRowKey } from './voiceOrbStore';
 
 const a = { id: 'saved-a', label: 'a', baseUrl: 'https://a.example', token: 'a-token' };
 const b = { id: 'saved-b', label: 'b', baseUrl: 'https://b.example', token: 'b-token' };
@@ -87,6 +90,7 @@ beforeEach(() => {
   harness.segments = ['s', '[server]', '[name]'];
   harness.navigate = null;
   harness.focused = true;
+  harness.reduced = true;
   act(() => {
     useServers.setState({ servers: [a, b], activeId: b.id });
     useLiveVoice.setState({ open: false, view: idle(), settingsByServer: {} });
@@ -218,6 +222,71 @@ test('o visto só aparece para o que foi feito depois de a chamada abrir', async
     await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
     expect(useVoiceOrb.getState().look?.form).toBe('idle');
   } finally { vi.useRealTimers(); }
+});
+
+const closing = { id: 1, text: 'Fechando a sessão teste', session: { server: '', name: 'teste' } };
+const closed = { ...did(2), text: 'Fechou a sessão teste', session: closing.session };
+/** Uma peça da tela com lugar conhecido: o navegador do teste não mede. */
+const placed = (x: number, y: number, w: number, h: number) =>
+  ({ measureInWindow: (done: (x: number, y: number, w: number, h: number) => void) => done(x, y, w, h) }) as unknown as View;
+function Row({ name }: { name: string }) {
+  const { ref } = useVoiceRow(a.id, name);
+  useEffect(() => { ref(placed(0, 100, 300, 60)); }, [ref]);
+  return null;
+}
+
+test('a ação em andamento acende a linha até acabar; a que falhou apaga sem visto', async () => {
+  await mount(<LiveVoiceRoot />);
+  await setView({ phase: 'live', state: voiceState({ doing: closing }) });
+  expect(useVoiceOrb.getState()).toMatchObject({ look: { form: 'act', title: closing.text }, reachedRow: voiceRowKey(a.id, 'teste') });
+  await setView({ state: voiceState({ doing: { ...closing } }) });
+  expect(useVoiceOrb.getState().reachedRow).toBe(voiceRowKey(a.id, 'teste'));
+  await setView({ state: voiceState({ doing: null }) });
+  expect(useVoiceOrb.getState()).toMatchObject({ look: { form: 'idle' }, reachedRow: null });
+});
+
+test('ação rápida: a luz sai no começo e chega antes do visto', async () => {
+  harness.reduced = false;
+  const forget = registerVoiceOrb({ current: placed(150, 600, 80, 80) });
+  vi.useFakeTimers();
+  try {
+    await mount(<><LiveVoiceRoot /><Row name="teste" /></>);
+    await setView({ phase: 'live', state: voiceState({ doing: closing }) });
+    const { beam } = useVoiceOrb.getState();
+    expect(beam).toMatchObject({ from: { x: 190, y: 640 }, to: { y: 130 } });
+    expect(useVoiceOrb.getState().reachedRow).toBeNull();
+    await setView({ state: voiceState({ doing: null, done: [closed] }) });
+    expect(useVoiceOrb.getState()).toMatchObject({ look: { form: 'act', title: closing.text }, beam: { id: beam!.id } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(BEAM_MS); });
+    expect(useVoiceOrb.getState()).toMatchObject({ look: { form: 'ok', title: closed.text }, reachedRow: voiceRowKey(a.id, 'teste') });
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(useVoiceOrb.getState()).toMatchObject({ look: { form: 'idle' }, reachedRow: null });
+  } finally { forget(); vi.useRealTimers(); }
+});
+
+test('a linha que já saiu da lista não segura o visto', async () => {
+  harness.reduced = false;
+  const forget = registerVoiceOrb({ current: placed(150, 600, 80, 80) });
+  try {
+    await mount(<LiveVoiceRoot />);
+    await setView({ phase: 'live', state: voiceState({ doing: closing }) });
+    await setView({ state: voiceState({ doing: null, done: [closed] }) });
+    expect(useVoiceOrb.getState()).toMatchObject({ look: { form: 'ok', title: closed.text }, beam: null, reachedRow: null });
+  } finally { forget(); }
+});
+
+test('servidor antigo, sem a ação em andamento: a luz sai quando ela termina', async () => {
+  harness.reduced = false;
+  const forget = registerVoiceOrb({ current: placed(150, 600, 80, 80) });
+  vi.useFakeTimers();
+  try {
+    await mount(<><LiveVoiceRoot /><Row name="teste" /></>);
+    await setView({ phase: 'live', state: voiceState() });
+    await setView({ state: voiceState({ done: [closed] }) });
+    expect(useVoiceOrb.getState()).toMatchObject({ look: { form: 'act', title: closed.text }, beam: { to: { y: 130 } } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(BEAM_MS); });
+    expect(useVoiceOrb.getState()).toMatchObject({ look: { form: 'ok' }, reachedRow: voiceRowKey(a.id, 'teste') });
+  } finally { forget(); vi.useRealTimers(); }
 });
 
 test('a sessão que a voz não mexeu fica marcada na lista até o aviso sair', async () => {

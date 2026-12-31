@@ -228,6 +228,19 @@ describe('protocolo público e níveis puros', () => {
     expect(isLiveVoiceState({ ...told, done: [{ id: 2 }] })).toBe(false);
   });
 
+  it('lê a ação em andamento; fora do formato ela some e o retrato fica', () => {
+    const read = (doing: unknown) => {
+      const message = parseLiveVoiceMessage(JSON.stringify({ type: 'state', state: { ...state, doing } }));
+      return message?.type === 'state' ? message.state.doing : 'recusado';
+    };
+    const closing = { id: 4, text: 'Fechando a sessão teste', session: { server: '', name: 'teste' } };
+    expect(read(closing)).toEqual(closing);
+    expect(read({ ...closing, session: null })).toEqual({ ...closing, session: null });
+    expect(read(null)).toBeNull();
+    expect(read(undefined)).toBeUndefined();
+    expect(read({ id: 4 })).toBeNull();
+  });
+
   it('audioLevel é RMS cru; ganho só entra na barra', () => {
     expect(liveVoiceRms({ audioLevel: 0.03 })).toBe(0.03);
     expect(liveVoiceBarLevel(0.03)).toBe(0.16);

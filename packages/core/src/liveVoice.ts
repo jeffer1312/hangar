@@ -43,6 +43,8 @@ export interface VoiceMemory {
 export const BACKSTAGE_KINDS = ['you', 'voice', 'heard', 'result', 'answer'] as const;
 export type LiveVoiceBackstageKind = typeof BACKSTAGE_KINDS[number];
 export interface LiveVoiceDone { id: number; text: string; asked: string | null; at: number; session: { server: string; name: string } | null }
+/** Ação sobre uma sessão que ainda corre. `session` nula: a sessão está nascendo. */
+export interface LiveVoiceDoing { id: number; text: string; session: { server: string; name: string } | null }
 /** A voz disse que fez e não fez. `action` nulo: sem alvo certo, só o aviso. */
 export interface LiveVoiceUnfulfilled { id: number; text: string; action?: string | null; dismiss: string; session: { server: string; name: string } | null }
 export interface LiveVoiceState {
@@ -65,6 +67,8 @@ export interface LiveVoiceState {
   action: { kind: 'tool' | 'search' | 'command' | null; text: string } | null;
   progress?: string | null;
   followed: { server: string; name: string }[];
+  /** Servidor antigo não manda: aí só `done` conta o que aconteceu. */
+  doing?: LiveVoiceDoing | null;
   /** O que a voz fez nesta chamada, do mais novo ao mais velho. Servidor antigo não manda, nem `unfulfilled`. */
   done?: LiveVoiceDone[];
   unfulfilled?: LiveVoiceUnfulfilled | null;
@@ -140,6 +144,9 @@ function done(value: unknown): value is LiveVoiceDone {
   return object(value) && finite(value.id) && typeof value.text === 'string' && nullableString(value.asked) && finite(value.at)
     && (value.session === null || screen(value.session));
 }
+function doing(value: unknown): value is LiveVoiceDoing {
+  return object(value) && finite(value.id) && typeof value.text === 'string' && (value.session === null || screen(value.session));
+}
 function unfulfilled(value: unknown): value is LiveVoiceUnfulfilled {
   return object(value) && finite(value.id) && typeof value.text === 'string' && (value.action === undefined || nullableString(value.action)) && typeof value.dismiss === 'string'
     && (value.session === null || screen(value.session));
@@ -161,6 +168,7 @@ export function isLiveVoiceState(value: unknown): value is LiveVoiceState {
     && (value.action === null || object(value.action) && typeof value.action.text === 'string' && (value.action.kind === null || value.action.kind === 'tool' || value.action.kind === 'search' || value.action.kind === 'command'))
     && (value.progress === undefined || nullableString(value.progress))
     && Array.isArray(value.followed) && value.followed.every(screen)
+    && (value.doing == null || doing(value.doing))
     && (value.done === undefined || Array.isArray(value.done) && value.done.every(done))
     && (value.unfulfilled == null || unfulfilled(value.unfulfilled))
     && typeof value.server === 'string' && typeof value.client === 'string'
@@ -180,6 +188,8 @@ function parseLiveVoiceState(value: unknown): LiveVoiceState | null {
     backstage: Array.isArray(value.backstage) ? value.backstage.map(item => object(item)
       ? { ...item, kind: neutralEnum(item.kind, BACKSTAGE_KINDS) } : item) : value.backstage,
     action: object(value.action) ? { ...value.action, kind: neutralEnum(value.action.kind, ['tool', 'search', 'command']) } : value.action,
+    // Só enfeita a orbe: fora do formato, não derruba o retrato.
+    ...(value.doing == null || doing(value.doing) ? {} : { doing: null }),
   };
   return isLiveVoiceState(state) ? state : null;
 }

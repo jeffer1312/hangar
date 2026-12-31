@@ -1,26 +1,21 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Dimensions, Platform } from 'react-native';
+import { useEffect, useMemo, useRef } from 'react';
+import { Platform } from 'react-native';
 import { useReducedMotion } from 'react-native-reanimated';
-import { liveVoiceByGoogle, liveVoiceSpeaker, type LiveVoiceDone, type LiveVoiceState } from '@hangar/core';
+import { liveVoiceByGoogle, liveVoiceSpeaker } from '@hangar/core';
 import { useLiveVoice } from './liveVoiceStore';
 import type { LiveVoiceView } from './LiveVoiceSheet';
 import { liveVoiceErrorText } from './voiceErrors';
 import { useHeldSpeaker } from './VoiceOrb';
-import { voiceOrbLook, voiceOrbPlace, type VoiceOrbFeat } from './voiceOrbModel';
-import { BEAM_MS, landFlight, useVoiceOrb, voiceRowKey } from './voiceOrbStore';
-import { lastVoiceOrb, measureVoiceButton, measureVoiceOrb, measureVoiceRow } from './voiceAnchors';
+import { rowOf, useVoiceDeed } from './voiceDeed';
+import { voiceOrbLook, voiceOrbPlace } from './voiceOrbModel';
+import { landFlight, useVoiceOrb } from './voiceOrbStore';
+import { lastVoiceOrb, measureVoiceButton, measureVoiceOrb } from './voiceAnchors';
 
-/** Quanto o visto fica na orbe. */
-const OK_MS = 1200;
-/** Quanto a linha alcançada fica marcada. */
-const REACHED_MS = 700;
 /** A tela acabou de montar a orbe: espera ela ter lugar antes de voar até lá. */
 const PLACE_TRY_MS = 60;
 const PLACE_TRIES = 8;
 /** Se a viagem não avisar que terminou, a orbe aparece assim mesmo. */
 const FLIGHT_GUARD_MS = 1500;
-/** Do centro da orbe até o fim da lista: o texto e a borda dela ficam no meio. */
-const DOCK_TOP = 90;
 
 let sequence = 0;
 
@@ -28,26 +23,6 @@ function fly(kind: 'birth' | 'end', from: { x: number; y: number }, to: { x: num
   const id = ++sequence;
   useVoiceOrb.setState({ flight: { id, kind, from, to } });
   setTimeout(() => landFlight(id), FLIGHT_GUARD_MS);
-}
-
-const rowOf = (session: LiveVoiceDone['session'] | undefined): string | null => {
-  const found = session ? useLiveVoice.getState().locateSession(session) : null;
-  return found && voiceRowKey(found.serverId, found.name);
-};
-
-/** O item de "O que foi feito" que chegou agora. O que já estava lá quando a chamada abriu não conta. */
-export function useFreshDone(inCall: boolean, done: LiveVoiceState['done'] | undefined): LiveVoiceDone | null {
-  const seen = useRef<Set<number> | null>(null);
-  const [fresh, setFresh] = useState<LiveVoiceDone | null>(null);
-  useEffect(() => {
-    if (!inCall) { seen.current = null; setFresh(null); return; }
-    if (!done) return;
-    const known = seen.current;
-    seen.current = new Set(done.map((item) => item.id));
-    const newest = done[0];
-    if (known && newest && !known.has(newest.id)) setFresh(newest);
-  }, [inCall, done]);
-  return fresh;
 }
 
 /** Transforma o retrato da chamada no que a orbe mostra e cuida das viagens dela. Um só, na raiz do app. */
@@ -64,9 +39,11 @@ export function useVoiceOrbDirector({ view, open, segments }: { view: Omit<LiveV
   const errorText = view.error
     ? view.error.code === 'server_removed' && view.error.detail ? view.error.detail : liveVoiceErrorText(view.error.code, liveVoiceByGoogle(view.settings.reply))
     : null;
-  const [feat, setFeat] = useState<VoiceOrbFeat | null>(null);
-  const look = useMemo(() => voiceOrbLook({ phase, error: errorText, state, muted, paused, speaker, feat }),
-    [phase, errorText, state, muted, paused, speaker, feat]);
+  const context = useRef({ open, reduced, place });
+  context.current = { open, reduced, place };
+  const { step, text } = useVoiceDeed(inCall, state, context) ?? { step: null, text: '' };
+  const look = useMemo(() => voiceOrbLook({ phase, error: errorText, state, muted, paused, speaker, feat: step && { step, text } }),
+    [phase, errorText, state, muted, paused, speaker, step, text]);
   const unfulfilled = (inCall && state?.unfulfilled) || null;
 
   useEffect(() => {
@@ -101,8 +78,6 @@ export function useVoiceOrbDirector({ view, open, segments }: { view: Omit<LiveV
 
   // Volta para o botão ao encerrar.
   const showed = useRef(false);
-  const context = useRef({ open, reduced, place });
-  context.current = { open, reduced, place };
   useEffect(() => {
     if (showing) { showed.current = true; return; }
     if (!showed.current) return;
@@ -113,32 +88,6 @@ export function useVoiceOrbDirector({ view, open, segments }: { view: Omit<LiveV
     if (!from || now.open || now.reduced || now.place === 'covered') return;
     void measureVoiceButton().then((to) => { if (to && useVoiceOrb.getState().look === null) fly('end', from, to); });
   }, [showing]);
-
-  const fresh = useFreshDone(inCall, state?.done);
-  useEffect(() => {
-    if (!fresh) return;
-    let alive = true;
-    const timers: ReturnType<typeof setTimeout>[] = [];
-    const after = (ms: number, run: () => void) => { timers.push(setTimeout(() => { if (alive) run(); }, ms)); };
-    const check = () => { setFeat({ step: 'ok', text: fresh.text }); after(OK_MS, () => setFeat(null)); };
-    const start = async () => {
-      const key = context.current.open || context.current.reduced ? null : rowOf(fresh.session);
-      const from = key ? await measureVoiceOrb() : null;
-      const window = Dimensions.get('window');
-      const row = key && from ? await measureVoiceRow(key, { width: window.width, top: 0, bottom: from.y - DOCK_TOP }) : null;
-      if (!alive) return;
-      if (!from || !row) { check(); return; }
-      setFeat({ step: 'act', text: fresh.text });
-      useVoiceOrb.setState({ beam: { id: ++sequence, from, to: { x: row.x + Math.max(row.w / 2, row.w - 52), y: row.y + row.h / 2 } } });
-      after(BEAM_MS, () => {
-        useVoiceOrb.setState({ reachedRow: key });
-        check();
-        after(REACHED_MS, () => useVoiceOrb.setState((s) => (s.reachedRow === key ? { reachedRow: null } : s)));
-      });
-    };
-    void start();
-    return () => { alive = false; timers.forEach(clearTimeout); setFeat(null); useVoiceOrb.setState({ reachedRow: null }); };
-  }, [fresh]);
 
   const warned = unfulfilled ? rowOf(unfulfilled.session) : null;
   useEffect(() => { useVoiceOrb.setState({ warnedRow: warned }); }, [warned]);
