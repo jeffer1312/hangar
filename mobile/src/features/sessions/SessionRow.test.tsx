@@ -121,7 +121,7 @@ describe('SessionRow', () => {
 
   it('a voz marca só a linha que alcançou e a que disse ter mexido sem mexer', async () => {
     const { container, root } = await render({ ...base, name: 'api' });
-    const mark = () => container.querySelector('[testid^="voice-row-"]')?.getAttribute('testid') ?? null;
+    const mark = () => container.querySelector('[data-testid^="voice-row-"]')?.getAttribute('data-testid') ?? null;
     try {
       await act(async () => useVoiceOrb.setState({ reachedRow: voiceRowKey('s1', 'outra') }));
       expect(mark()).toBeNull();
