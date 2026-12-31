@@ -220,7 +220,7 @@ async fn run(st: Arc<dyn Host>, config: IntegrationConfig, request: CallRequest,
     let caller = Caller::Peer { caller: &request.caller, awaiting: &notify };
     let started = Arc::new(AtomicBool::new(false));
     let unfinished = Unfinished(phase.clone());
-    let result = checked_call(&st, &api, caller, config, &request.tool, arguments, request.reason, None, false, started).await;
+    let result = checked_call(&st, &api, caller, config, &request.tool, arguments, request.reason, false, started).await;
     phase.send_replace(Phase::Done { reply: done_reply(result), at: Instant::now() });
     drop(unfinished);
 }

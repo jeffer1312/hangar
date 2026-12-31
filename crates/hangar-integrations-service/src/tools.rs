@@ -80,14 +80,6 @@ pub struct IntegrationCallArgs {
     pub session: Option<String>,
 }
 
-fn dict_result(value: Value) -> CallToolResult {
-    let mut result = CallToolResult::success(vec![ContentBlock::text(
-        serde_json::to_string_pretty(&value).unwrap_or_default(),
-    )]);
-    result.structured_content = Some(value);
-    result
-}
-
 async fn resolve_caller(st: &dyn Host, headers: &HeaderMap) -> Result<(String, CallOrigin), String> {
     st.caller(headers)
         .await
@@ -829,7 +821,6 @@ pub async fn call_pinned_tool(
         config,
         &original_tool,
         Value::Object(raw_args),
-        None,
         None,
         true,
         external_started,

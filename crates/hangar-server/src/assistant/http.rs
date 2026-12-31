@@ -678,7 +678,7 @@ async fn slack_channels(routes: &Routes) -> Result<Value, Error> {
     for _ in 0..SLACK_CHANNEL_PAGES {
         let args = cursor.as_ref().map_or_else(|| json!({"limit": SLACK_CHANNEL_PAGE_SIZE}), |cursor| json!({"limit": SLACK_CHANNEL_PAGE_SIZE, "cursor": cursor}));
         let result = checked::execute_checked_call(st, &routes.api, &st.current_server_id(), &axum::http::HeaderMap::new(),
-            crate::mcp::identity::Origin::Assistant.as_str(), crate::mcp::identity::Origin::Assistant, None, config.clone(), "list_channels", args, None, None, false, Arc::new(AtomicBool::new(false))).await
+            crate::mcp::identity::Origin::Assistant.as_str(), crate::mcp::identity::Origin::Assistant, None, config.clone(), "list_channels", args, None, false, Arc::new(AtomicBool::new(false))).await
             .map_err(|reason| Error::new(503, "assistant_slack_unreadable", reason))?;
         let text = result.content.first().and_then(|c| c.as_text()).map(|t| t.text.clone()).unwrap_or_default();
         if result.is_error == Some(true) {

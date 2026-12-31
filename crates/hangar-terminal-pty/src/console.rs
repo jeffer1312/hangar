@@ -2,7 +2,7 @@
 //! psmux não leva texto livre no comando. Ninguém vê a tela; o servidor só digita. No Windows o servidor roda num Job que
 //! mata o grupo, e o programa nasce dentro dele: nem a queda do servidor o deixa órfão.
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use bytes::Bytes;
 use portable_pty::CommandBuilder;
@@ -28,7 +28,8 @@ pub struct Program {
 
 /// O programa rodando. Largar mata o programa sem esperar; [`Console::close`] espera.
 pub struct Console {
-    pty: Option<Pty>,
+    /// Na trava só para a tela poder ser dividida entre tarefas: o pseudoterminal não é `Sync`.
+    pty: Mutex<Option<Pty>>,
     input: mpsc::Sender<Bytes>,
 }
 
@@ -45,7 +46,7 @@ impl Console {
         for (key, value) in &program.env { command.env(key, value); }
         command.cwd(&program.cwd);
         let Opened { pty, output, input, .. } = pty::spawn(command, COLS, ROWS, Arc::new(()), false)?;
-        let console = Self { pty: Some(pty), input: input.clone() };
+        let console = Self { pty: Mutex::new(Some(pty)), input: input.clone() };
         // Sem a thread o conhost espera para sempre; largar o `console` aqui já mata o programa.
         std::thread::Builder::new().name("console-read".into()).spawn(move || answer_queries(output, &input)).map_err(|_| "pty_thread")?;
         Ok(console)
@@ -66,13 +67,18 @@ impl Console {
     /// # Errors
     ///
     /// O programa que não saiu no prazo.
-    pub async fn close(mut self) -> Result<(), &'static str> {
-        match self.pty.take() { Some(pty) => pty::close(pty).await.map(|_| ()), None => Ok(()) }
+    pub async fn close(self) -> Result<(), &'static str> {
+        let pty = self.take();
+        match pty { Some(pty) => pty::close(pty).await.map(|_| ()), None => Ok(()) }
     }
 }
 
+impl Console {
+    fn take(&self) -> Option<Pty> { self.pty.lock().unwrap_or_else(PoisonError::into_inner).take() }
+}
+
 impl Drop for Console {
-    fn drop(&mut self) { if let Some(pty) = self.pty.take() { pty::discard(pty); } }
+    fn drop(&mut self) { if let Some(pty) = self.take() { pty::discard(pty); } }
 }
 
 /// Joga a tela fora e responde à pergunta do cursor, também partida entre duas leituras.

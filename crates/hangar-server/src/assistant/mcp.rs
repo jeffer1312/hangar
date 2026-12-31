@@ -680,7 +680,7 @@ impl Handler {
                         return Err(checked::assistant_read_only(&tool.name, &config.id));
                     }
                     checked::execute_checked_call(st, &self.api, &st.current_server_id(), &HeaderMap::new(), Origin::Assistant.as_str(),
-                        Origin::Assistant, None, config, &tool.name, Value::Object(arguments), None, None, false,
+                        Origin::Assistant, None, config, &tool.name, Value::Object(arguments), None, false,
                         Arc::new(AtomicBool::new(false))).await
                 }
                 .await;
