@@ -23,6 +23,7 @@ use tokio::sync::{oneshot, watch};
 
 use super::super::assistant_kit;
 use super::super::machines::voice_signature;
+use super::super::protocol::ToController;
 use crate::mcp::tools::Tools;
 use crate::routes::AppState;
 
@@ -134,6 +135,23 @@ pub(super) fn fitted(tool: &str, result: &CallToolResult) -> CallToolResult {
     }
 }
 
+/// Uma ferramenta que não passa pelo motor, contada à chamada no começo e no fim, também se quem pediu desistir no meio.
+struct Told { st: Arc<AppState>, tool: String, arguments: Value, ok: bool }
+
+impl Told {
+    fn start(st: &Arc<AppState>, tool: &str, arguments: &JsonObject) -> Self {
+        let told = Self { st: st.clone(), tool: tool.to_owned(), arguments: Value::Object(arguments.clone()), ok: false };
+        told.tell(None);
+        told
+    }
+
+    fn tell(&self, ok: Option<bool>) {
+        self.st.voice.tell(ToController::Outside { tool: self.tool.clone(), arguments: self.arguments.clone(), ok });
+    }
+}
+
+impl Drop for Told { fn drop(&mut self) { self.tell(Some(self.ok)); } }
+
 #[derive(Clone)]
 struct Handler { st: Arc<AppState>, api: Router, tools: Arc<Tools> }
 
@@ -147,11 +165,14 @@ impl Handler {
         let (hangar, assistant) = (named(&door.served.hangar), named(&door.served.assistant));
         if !hangar && !assistant { return door.ask(tool, Value::Object(arguments)).await; }
         if !reads(tool, &arguments) && !self.st.voice.spoken_turn().load(std::sync::atomic::Ordering::Acquire) { return refused(NOT_SPOKEN); }
-        if hangar { return self.hangar(tool, arguments).await; }
-        match &door.served.round {
+        let mut told = Told::start(&self.st, tool, &arguments);
+        let result = match &door.served.round {
+            _ if hangar => self.hangar(tool, arguments).await,
             Some(round) => crate::assistant::mcp::call_in_round(&self.st, &self.api, &self.tools, round, tool, arguments).await,
             None => refused(OVER),
-        }
+        };
+        told.ok = result.is_error != Some(true);
+        result
     }
 
     /// Pelo MCP `hangar`, com a assinatura que o faz reconhecer a voz do dono.

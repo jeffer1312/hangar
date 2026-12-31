@@ -675,6 +675,13 @@ pub fn organizer_action(method: &str, item: &Value) -> Option<Option<OrganizerAc
     match method { "item/started" => Some(Some(action)), "item/completed" => Some(None), _ => None }
 }
 
+/// Ferramenta de MCP que acabou: o nome, os argumentos e se deu certo.
+pub fn finished_mcp(method: &str, item: &Value) -> Option<(String, Value, bool)> {
+    if method != "item/completed" || item["type"] != "mcpToolCall" { return None; }
+    let ok = item["status"] == "completed" && item["error"].is_null() && item["result"]["isError"] != true;
+    Some((item["tool"].as_str()?.to_owned(), item["arguments"].clone(), ok))
+}
+
 /// Pedaço do resumo do raciocínio; parte nova do resumo vira quebra de linha.
 pub fn reasoning_delta(method: &str, params: &Value) -> Option<String> {
     match method {
@@ -1964,6 +1971,18 @@ mod tests {
         assert!(matches!(call("discard_request", json!({})), ToolCall::Discard));
         assert!(matches!(call("send_to_session", json!({"request": "  "})), ToolCall::Unknown(_)));
         assert!(matches!(call("rm_rf", json!({})), ToolCall::Unknown(_)));
+    }
+
+    #[test]
+    fn an_mcp_tool_counts_as_done_only_when_it_ended_without_error() {
+        let item = |status: &str, error: Value, result: Value| json!({"type": "mcpToolCall", "tool": "send", "arguments": {"alvo": "web"}, "status": status,
+            "error": error, "result": result});
+        let ok = |item: Value| finished_mcp("item/completed", &item).map(|(_, _, ok)| ok);
+        assert_eq!(finished_mcp("item/completed", &item("completed", Value::Null, json!({"content": []}))), Some(("send".to_owned(), json!({"alvo": "web"}), true)));
+        assert_eq!(ok(item("failed", json!({"message": "x"}), Value::Null)), Some(false));
+        assert_eq!(ok(item("completed", Value::Null, json!({"isError": true}))), Some(false), "a ferramenta respondeu com erro");
+        assert_eq!(ok(json!({"type": "commandExecution", "status": "completed"})), None);
+        assert!(finished_mcp("item/started", &item("inProgress", Value::Null, Value::Null)).is_none());
     }
 
     #[test]

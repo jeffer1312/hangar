@@ -112,6 +112,18 @@ Veja [os horários, destinos e a retomada](USAGE.md#tarefas-agendadas).
 `google_signed_out`, e a chamada do Google acaba com `network` (sem caminho direto entre o aparelho e o servidor), `google_open` (a voz
 não abriu) ou `google_closed` (o `agy` encerrou a conversa). A oferta e a resposta WebRTC têm o mesmo formato nos dois fornecedores.
 
+O `state` do WebSocket traz ainda dois campos, iguais nos dois fornecedores; o cliente que não os conhece os ignora, e a tela segue sem eles
+quando o servidor não os manda:
+
+- `done`: o que a voz fez na chamada, até 20 itens, o mais novo primeiro: `{"id", "text", "asked", "at", "session"}`. `text` é a frase
+  pronta ("Fechou a sessão teste"), `asked` a fala que pediu ou `null`, `at` em ms desde 1970 e `session` `{"server", "name"}` ou `null`
+  (`server` vazio é este servidor). Só entra o que deu certo; leitura não entra. No Google, `asked` pode chegar num retrato seguinte.
+- `unfulfilled`: `null` ou `{"id", "text", "action", "dismiss", "session"}`, quando a voz disse ter feito algo que não aconteceu. `action` é
+  o texto do botão que faz a ação agora, `null` quando não há alvo certo; `dismiss`, o do que só tira o aviso.
+
+O aparelho responde ao aviso com `{"type": "unfulfilled", "id", "run"}`: `run: true` faz a ação e `false` não; os dois tiram o aviso, e `id`
+de um aviso que já saiu não faz nada. O resultado da ação aparece em `done`, ou em `error` se falhou.
+
 **MCP da chamada do Google:** `/mcp/voice/`, só de loopback e só com o token da chamada aberta. Não é rota para clientes.
 
 **Memória pela voz do dono:** as tools `memory_search`, `memory_read`, `memory_save` e `memory_forget` do `/mcp/` aceitam `sessao` quando quem

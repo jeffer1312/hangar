@@ -3,6 +3,7 @@
 use super::tools::{folder_name, folders, pick_machine};
 use super::{Controller, Ctx, Done, Key, Want};
 use crate::call::CallId;
+use crate::claims::Act;
 use crate::machines::{HERE, Machines};
 use crate::organizer::{Assist, squash, tool_reply};
 use crate::rules::{SessionMatch, match_session};
@@ -19,7 +20,7 @@ const FOLDER_LINES: usize = 80;
 
 fn enc(text: &str) -> String { utf8_percent_encode(text, NON_ALPHANUMERIC).to_string() }
 
-fn cut(text: &str, max: usize) -> String {
+pub(super) fn cut(text: &str, max: usize) -> String {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if text.chars().count() <= max { text } else { format!("{}…", text.chars().take(max).collect::<String>()) }
 }
@@ -217,11 +218,16 @@ impl Controller {
         // Só o método no diário: a rota pode levar nome de sessão ou texto.
         log(format!("hangar_api {method}"));
         let ctx = self.ctx();
+        let reads = method == reqwest::Method::GET;
         tokio::spawn(async move {
             match ctx.machines.api(&machine, method, &path, body).await {
                 Ok((status, value)) => {
                     log(format!("hangar_api status={status}"));
-                    ctx.voice.reply(call, tool_reply(api_text(status, &value), (200..300).contains(&status)));
+                    let ok = (200..300).contains(&status);
+                    ctx.voice.reply(call, tool_reply(api_text(status, &value), ok));
+                    if ok && !reads {
+                        let _ = ctx.done.send(Done::Did { tapped: false, text: "Mudou algo no Hangar".to_owned(), act: None, session: None });
+                    }
                 }
                 Err(text) => ctx.fail(call, "hangar_api", format!("A chamada não teve resposta: {text}")),
             }
@@ -239,18 +245,24 @@ impl Controller {
             Ok(i) => i,
             Err(text) => { self.voice.reply(call, tool_reply(text, false)); return; }
         };
-        let key: Key = (rows[i].0.clone(), rows[i].1.name.clone());
+        self.interrupt_key(call, (rows[i].0.clone(), rows[i].1.name.clone()));
+    }
+
+    pub(super) fn interrupt_key(&mut self, call: CallId, key: Key) {
         log("interrupt_session sent");
         let ctx = self.ctx();
         tokio::spawn(async move {
             let path = format!("/api/sessions/{}/interrupt?clear=false", enc(&key.1));
-            match ctx.machines.call(&key.0, reqwest::Method::POST, &path, None).await {
+            let answered = ctx.machines.call(&key.0, reqwest::Method::POST, &path, None).await;
+            match answered {
                 Ok(done) => {
                     let warning = done["warning"].as_str().filter(|w| !w.trim().is_empty());
                     log(format!("interrupt_session done warning={}", warning.is_some()));
                     let text = warning.map_or_else(|| format!("Sessão {} interrompida.", key.1),
                         |w| format!("Sessão {} interrompida, mas com aviso: {w}", key.1));
+                    let tapped = call.tapped();
                     ctx.voice.reply(call, tool_reply(text, true));
+                    let _ = ctx.done.send(Done::Did { tapped, text: format!("Interrompeu a sessão {}", key.1), act: Some(Act::Interrupt), session: Some(key) });
                 }
                 Err(text) => ctx.fail(call, "interrupt_session", format!("Não consegui interromper a sessão {}: {text}", key.1)),
             }
@@ -459,6 +471,7 @@ async fn run_shortcut(ctx: Ctx, call: CallId, ask: RunAsk) {
                     let text = if done["reused"] == true { format!("O atalho {label} já estava aberto; foi trazido para a frente.") }
                         else { format!("Atalho {label} rodando no terminal do atalho.") };
                     ctx.voice.reply(call, tool_reply(text, true));
+                    let _ = ctx.done.send(Done::Did { tapped: false, text: format!("Rodou o atalho {label}"), act: None, session: None });
                 }
                 Err(text) => ctx.fail(call, "run_shortcut", format!("O atalho {label} falhou: {text}")),
             }

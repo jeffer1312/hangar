@@ -4,6 +4,7 @@ pub(crate) mod test_support;
 
 pub mod assistant;
 pub mod call;
+pub mod claims;
 pub mod computer;
 pub mod controller;
 pub mod google;

@@ -1,13 +1,15 @@
 //! A chamada na voz do Google: o `agy` com o `/voice live` ouve, entende, chama as ferramentas e fala, sem organizador por
 //! trás. O servidor responde a oferta do aparelho e leva o som ao `agy`; cada ferramenta que ele chama vira o mesmo
-//! [`VoiceEvent`] do Codex, e o controlador não sabe qual voz atende. O Google não entrega a transcrição durante a conversa:
-//! a fala dele se mede no microfone.
+//! [`VoiceEvent`] do Codex, e o controlador não sabe qual voz atende. A transcrição só vem com o pedido que a voz repassa ao
+//! modelo: a fala dele se mede no microfone, e a resposta sem pedido nenhum se transcreve do áudio.
 mod audio;
 
 pub use audio::{AudioClock, CallAudio, DevicePort, RATE};
+use audio::Answer;
 
 use super::assistant::Remember;
-use super::call::{Activity, CallId, CallOptions, Command, FORGOT, Phase, VoiceEvent, VoiceFailure, forget_note, memory_context, remember_note};
+use super::call::{Activity, Backstage, CallId, CallOptions, Command, FORGOT, Phase, VoiceEvent, VoiceFailure, forget_note, memory_context, remember_note};
+use super::claims;
 use super::log;
 use super::organizer::{self, Mode, OrganizerAction, Planner, SILENCE, SendGate, ToolCall, finish_request, parse_tool, send_allowed, tool_reply};
 use futures_util::future::BoxFuture;
@@ -39,6 +41,8 @@ const TICK: Duration = Duration::from_millis(100);
 const RESULTS_MAX: usize = 12;
 /// Tamanho de cada resultado guardado: todos têm de caber numa resposta de ferramenta.
 const RESULT_CHARS: usize = 1_200;
+/// Resposta mais curta que isto não afirma nada.
+const ANSWER_MIN: usize = RATE as usize / 2;
 /// Tamanho da descrição de cada ferramenta na abertura.
 const DESCRIPTION_CHARS: usize = 260;
 
@@ -53,12 +57,24 @@ pub struct Brief {
     pub tools: Value,
 }
 
+/// De quem é uma linha da conversa: dele, da voz ou do modelo que chama as ferramentas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Talker { Person, Voice, Agent }
+
+/// Uma linha que o `agy` gravou durante a conversa; `at` em ms desde 1970.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TalkLine { pub who: Talker, pub text: String, pub at: i64 }
+
 /// O `agy` da chamada, que é do servidor.
 pub trait Host: Send + Sync {
     /// Abre o `agy`, espera o MCP responder e liga a voz a `audio`. O erro é a frase que vai à tela.
     fn open(&self, brief: Brief, audio: Arc<CallAudio>) -> BoxFuture<'_, Result<(), String>>;
     /// Termina quando o `agy` encerra a conversa falada.
     fn over(&self) -> BoxFuture<'_, ()>;
+    /// Manda a `told` cada linha da conversa que o `agy` grava, até a chamada acabar.
+    fn follow(&self, told: async_channel::Sender<TalkLine>) -> BoxFuture<'_, ()>;
+    /// O texto da fala, a [`RATE`], pelo serviço do ditado; `None` sem serviço configurado ou se ele falhou.
+    fn transcribe(&self, pcm: Vec<i16>) -> BoxFuture<'_, Option<String>>;
     /// Fecha o que o `open` abriu, também pela metade. Só age quando alguém o espera.
     fn close(&self) -> BoxFuture<'_, ()>;
 }
@@ -208,9 +224,17 @@ struct Call<'a> {
     /// O que mudou na tela ou no modo desde a última ferramenta: vai na resposta da próxima, o único caminho até a voz.
     notes: Vec<String>,
     results: Vec<(String, String)>,
+    host: Arc<dyn Host>,
+    audio: Arc<CallAudio>,
+    /// Alguma ferramenta foi chamada desde a última fala dele.
+    tooled: bool,
+    /// A resposta à fala anterior dele, com quando ele voltou a falar: a ferramenta dela ainda pode vir.
+    held: Option<(Answer, Instant)>,
 }
 
 fn now() -> Instant { tokio::time::Instant::now().into_std() }
+
+fn now_ms() -> i64 { chrono::Local::now().timestamp_millis() }
 
 impl Call<'_> {
     fn emit(&self, event: VoiceEvent) { let _ = self.events.try_send(event); }
@@ -231,6 +255,48 @@ impl Call<'_> {
             self.emit(VoiceEvent::TurnDone);
             self.emit(VoiceEvent::Activity(Activity::Idle));
         }
+    }
+
+    /// Uma fala nova dele: a resposta à anterior sai da frente da que vem agora.
+    fn new_speech(&mut self) {
+        self.emit(VoiceEvent::Talking);
+        let answer = self.audio.take_answer();
+        // Antes da primeira fala dele a voz só cumprimentou.
+        self.held = answer.filter(|_| self.spoken.turn > 1 && !self.tooled).map(|answer| (answer, now()));
+        self.tooled = false;
+        self.user_spoke();
+    }
+
+    /// A voz passou o pedido ao modelo: o que ela disse vem escrito na conversa, e o áudio não precisa ser transcrito.
+    fn tool_ran(&mut self) {
+        (self.tooled, self.held) = (true, None);
+        drop(self.audio.take_answer());
+    }
+
+    /// A resposta que não levou a ferramenta nenhuma dentro do prazo: a que pode ter mentido, e que a conversa só gravaria no
+    /// pedido seguinte.
+    fn hear_unbacked(&mut self) {
+        if !self.pending.is_empty() { return; }
+        let waited = |answer: &Answer, since: Instant| answer.ended + now().saturating_duration_since(since) >= claims::SETTLE;
+        let ready = if self.held.as_ref().is_some_and(|(answer, since)| waited(answer, *since)) {
+            self.held.take().map(|(answer, since)| (answer.began + now().saturating_duration_since(since), answer.pcm))
+        } else if self.spoken.turn > 0 && !self.tooled && self.audio.answer_age().is_some_and(|age| age >= claims::SETTLE) {
+            self.audio.take_answer().map(|answer| (answer.began, answer.pcm))
+        } else { None };
+        let Some((began, pcm)) = ready.filter(|(_, pcm)| pcm.len() >= ANSWER_MIN) else { return };
+        let (host, events, at) = (self.host.clone(), self.events.clone(), now_ms() - began.as_millis() as i64);
+        tokio::spawn(async move {
+            let text = host.transcribe(pcm).await;
+            log(format!("google answer without a tool transcribed={}", text.is_some()));
+            if let Some(text) = text { let _ = events.try_send(VoiceEvent::Said { text, at, late: false }); }
+        });
+    }
+
+    fn on_line(&self, line: TalkLine) {
+        let TalkLine { who, text, at } = line;
+        let shown: fn(String) -> Backstage = match who { Talker::Person => Backstage::You, Talker::Voice => Backstage::Voice, Talker::Agent => Backstage::Answer };
+        self.emit(VoiceEvent::Backstage(shown(text.clone()), at));
+        if who != Talker::Person { self.emit(VoiceEvent::Said { text, at, late: who == Talker::Voice }); }
     }
 
     /// Ele voltou a falar: sem transcrição não se sabe se é "segura", então o que ainda não saiu não sai.
@@ -261,6 +327,7 @@ impl Call<'_> {
     fn tick(&mut self) {
         let at = now();
         self.options.spoken_turn.store(self.spoken.open(at), Ordering::Release);
+        self.hear_unbacked();
         if self.planner.mode == Mode::Direct && let Some(((id, session, turn), request)) = self.gate.due(at) {
             log(format!("gate sent words={} named={}", request.split_whitespace().count(), session.is_some()));
             self.emit(VoiceEvent::Draft(None));
@@ -277,6 +344,7 @@ impl Call<'_> {
 
     async fn on_tool(&mut self, request: ToolRequest) {
         let ToolRequest { tool, arguments, reply } = request;
+        self.tool_ran();
         self.next += 1;
         let (id, turn) = (self.next, self.spoken.id());
         let act = format!("{tool} {arguments}");
@@ -289,6 +357,7 @@ impl Call<'_> {
         let known = self.options.tools.as_array().is_some_and(|list| list.iter().any(|t| t["name"] == tool.as_str()));
         let outcome = if tool == RESULTS {
             let results = std::mem::take(&mut self.results);
+            for (session, _) in &results { self.emit(VoiceEvent::Backstage(Backstage::Result(session.clone()), now_ms())); }
             let text = if results.is_empty() { "Nenhum resultado novo.".to_owned() } else {
                 results.iter().map(|(session, text)| if session.is_empty() { text.clone() } else { format!("[RESULTADO DA SESSÃO {session}] {text}") })
                     .collect::<Vec<_>>().join("\n\n")
@@ -376,16 +445,16 @@ impl Call<'_> {
             ToolCall::FinishPlan { action, session } => self.finish_plan(id, action, session),
             ToolCall::SetMode(mode) => { let note = self.set_mode(mode); self.answer(id, note, true); "mode-set" }
             ToolCall::Remember { kind, text, replaces } => {
-                let note = Remember { kind, text, replaces, session: self.target.clone() };
+                let note = Remember { kind, text: text.clone(), replaces, session: self.target.clone() };
                 let done = remember_note(self.options.assistant.as_ref(), &self.memory_file, note).await;
                 self.reply(id, done.reply);
-                if done.saved { self.emit(VoiceEvent::MemoryChanged); }
+                if done.saved { self.emit(VoiceEvent::MemoryChanged { saved: Some(text) }); }
                 done.outcome
             }
             ToolCall::Forget(memory) => {
                 let (reply, outcome) = forget_note(self.options.assistant.as_ref(), &self.memory_file, memory, self.target.clone()).await;
                 self.reply(id, reply);
-                if outcome == FORGOT { self.emit(VoiceEvent::MemoryChanged); }
+                if outcome == FORGOT { self.emit(VoiceEvent::MemoryChanged { saved: None }); }
                 outcome
             }
             ToolCall::Quiet(_) => { self.answer(id, "Aqui nada é falado sem ele pedir.", true); "quiet" }
@@ -464,6 +533,8 @@ impl Call<'_> {
                 Some(id) => self.answer(id, format!("O plano não chegou à sessão: {why} Ele continua guardado; para reenviar, chame finish_plan de novo."), false),
                 None => self.keep_result(String::new(), &format!("O plano não chegou à sessão: {why}")),
             },
+            Command::Note(note) => self.notes.push(note),
+            Command::OutsideTool => self.tool_ran(),
             Command::Offer(..) | Command::Live | Command::Level(_) | Command::Detached => {}
             // Sem organizador e sem transcrição: não há modelo a trocar, nome a conferir na fala nem Jev a obedecer.
             Command::Models(_) | Command::Sessions(_) | Command::Listen(..) | Command::Jev { .. } => {}
@@ -482,9 +553,11 @@ pub(crate) async fn run(options: GoogleOptions, events: &async_channel::Sender<V
     let mut call = Call { events, memory_file: super::memory::memory_path(&options.voice_dir), pending: HashMap::new(), next: 0,
         spoken: SpokenTurns::default(), gate: SendGate::default(), plan_gate: SendGate::default(), plan_call: None,
         planner: Planner::new(options.voice_dir.join("planos")), target: options.target.clone(), target_cwd: None, notes: Vec::new(),
-        results: Vec::new(), options: &options };
+        results: Vec::new(), options: &options, host: host.clone(), audio: audio.clone(), tooled: false, held: None };
     let _spoken = SpokenTurn(options.spoken_turn.clone());
     let mut voice = host.open(brief, audio.clone());
+    let (told, lines) = async_channel::unbounded();
+    let (mut follow, mut following) = (host.follow(told), true);
     // A voz e o aparelho ligam em qualquer ordem; a chamada só está ao vivo com os dois.
     let (mut open, mut heard, mut live) = (false, false, false);
     let mut peer: Option<Peer> = None;
@@ -539,11 +612,13 @@ pub(crate) async fn run(options: GoogleOptions, events: &async_channel::Sender<V
                 }
             },
             Ok(()) = speech.changed() => {
-                if call.spoken.heard(now()) { call.user_spoke(); }
+                if call.spoken.heard(now()) { call.new_speech(); }
                 call.gate.heard_voice(now());
                 call.plan_gate.heard_voice(now());
             }
             Ok(request) = tools.recv() => call.on_tool(request).await,
+            Ok(line) = lines.recv() => call.on_line(line),
+            () = &mut follow, if following => following = false,
             _ = tick.tick() => {
                 if offer_by.is_some_and(|at| now() >= at) {
                     return Err(if linked { VoiceFailure::AudioLostEnded } else { VoiceFailure::Timeout });

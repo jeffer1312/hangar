@@ -12,6 +12,13 @@ use std::{collections::VecDeque, path::PathBuf, sync::{Arc, atomic::{AtomicBool,
 use tokio::sync::{Notify, mpsc};
 
 pub struct CallId(pub Value);
+
+impl CallId {
+    /// Nenhuma ferramenta espera a resposta: a ação veio de um botão da tela.
+    pub(crate) const BUTTON: Self = Self(Value::Null);
+    pub(crate) fn tapped(&self) -> bool { self.0.is_null() }
+}
+
 pub enum Phase { Connecting, Live, Closed }
 #[derive(Debug, Clone)]
 pub enum VoiceFailure { AppServer, Realtime(String), Network, Timeout, Organizer, ModelSwitch, OwnFolder, Closed,
@@ -72,8 +79,14 @@ pub enum VoiceEvent {
     AccountLimits { five_hour: usage::RateWindow, seven_day: usage::RateWindow },
     /// Só para a tela: pedaço do resumo do raciocínio, a ação em curso e o fim do turno, que limpa os dois.
     Thought(String), Action(Option<organizer::OrganizerAction>), TurnDone,
-    /// `remember`/`forget` gravaram: o painel "O que a voz lembra" aberto relê a lista.
-    MemoryChanged,
+    /// `remember`/`forget` gravaram: o painel "O que a voz lembra" aberto relê a lista. `saved`: o que foi guardado; sem ele, apagou.
+    MemoryChanged { saved: Option<String> },
+    /// Ele começou uma fala nova que só o microfone ouviu; o texto dela vem depois, nas linhas dos bastidores.
+    Talking,
+    /// O que a voz disse, para conferir com o que foi feito. `late`: linha que chega com o pedido seguinte dele.
+    Said { text: String, at: i64, late: bool },
+    /// Uma ferramenta de MCP do organizador acabou.
+    Outside { tool: String, arguments: Value, ok: bool },
 }
 #[derive(Debug, Clone, PartialEq)]
 pub enum Backstage { Heard(String), Result(String), Answer(String), You(String), Voice(String) }
@@ -149,6 +162,10 @@ pub type Spawn = Box<dyn FnOnce() -> futures_util::future::BoxFuture<'static, Re
 
 pub(crate) enum Command { Retarget(String, String, Option<PathBuf>), Result(String, String), Listen(String, bool), Heard(String, String), PlanFailed(String), Reply(Value, Value), SetMode(Mode), Models(ModeModels), Answer(String), PlanDelivered,
     Sessions(Vec<String>), Jev { turn: String, speech: Option<String>, note: Option<String> },
+    /// Fato que a voz precisa saber na próxima fala, sem dizer nada agora.
+    Note(String),
+    /// Uma ferramenta que não passa pelo motor foi chamada.
+    OutsideTool,
     /// Número da oferta, SDP e a nota da sessão na tela do aparelho que ofereceu.
     Offer(u64, String, String), Live, Level(f32), Detached }
 
@@ -190,7 +207,13 @@ impl Voice {
     pub fn listen(&self, session: String, on: bool) { let _ = self.commands.send(Command::Listen(session, on)); }
     /// Ele ouviu a conversa desta sessão: o que dela estava guardado e aparece na leitura deixa a fila.
     pub fn heard(&self, session: String, read: String) { let _ = self.commands.send(Command::Heard(session, read)); }
-    pub fn reply(&self, call: CallId, reply: Value) { let _ = self.commands.send(Command::Reply(call.0, reply)); }
+    /// A resposta de um botão da tela não tem ferramenta à espera: vira nota.
+    pub fn reply(&self, call: CallId, reply: Value) {
+        let command = if call.tapped() { Command::Note(format!("Pelo botão da tela: {}", reply["contentItems"][0]["text"].as_str().unwrap_or_default())) }
+            else { Command::Reply(call.0, reply) };
+        let _ = self.commands.send(command);
+    }
+    pub fn outside_tool(&self) { let _ = self.commands.send(Command::OutsideTool); }
     pub fn set_mode(&self, mode: Mode) { let _ = self.commands.send(Command::SetMode(mode)); }
     /// Pares editados no cartão durante a chamada: o do modo atual vale já no próximo turno.
     pub fn set_models(&self, models: ModeModels) { let _ = self.commands.send(Command::Models(models)); }
@@ -824,6 +847,10 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                     let speech = if mode == Mode::Plan { "Modo planejar." } else { "Modo direto." };
                     let _ = rpc.request("thread/realtime/appendSpeech", json!({"threadId": thread, "text": speech})).await;
                 }
+                Some(Command::Note(note)) => {
+                    pending_context = Some(match pending_context.take() { Some(old) => format!("{old}\n{note}"), None => note });
+                }
+                Some(Command::OutsideTool) => {}
                 Some(Command::Models(edited)) => {
                     models = edited;
                     for model in models.fit(available.as_deref()) { log(format!("model {model} not in the account; using the account default")); }
@@ -1045,17 +1072,17 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                         ToolCall::PairSessions(a, b) => { let _ = events.send(VoiceEvent::PairSessions(CallId(id), a, b)).await; "pair" }
                         ToolCall::UnpairSession(name) => { let _ = events.send(VoiceEvent::UnpairSession(CallId(id), name)).await; "unpair" }
                         ToolCall::Remember { kind, text, replaces } => {
-                            let note = Remember { kind, text, replaces, session: target.clone() };
+                            let note = Remember { kind, text: text.clone(), replaces, session: target.clone() };
                             let done = remember_note(options.assistant.as_ref(), &memory_file, note).await;
                             let _ = rpc.respond(id, done.reply).await;
-                            if done.saved { let _ = events.send(VoiceEvent::MemoryChanged).await; }
+                            if done.saved { let _ = events.send(VoiceEvent::MemoryChanged { saved: Some(text) }).await; }
                             if let Some(text) = done.preference { new_prefs.push(tell_preference(&rpc, &thread, &text).await); }
                             done.outcome
                         }
                         ToolCall::Forget(memory) => {
                             let (reply, outcome) = forget_note(options.assistant.as_ref(), &memory_file, memory, target.clone()).await;
                             let _ = rpc.respond(id, reply).await;
-                            if outcome == FORGOT { let _ = events.send(VoiceEvent::MemoryChanged).await; }
+                            if outcome == FORGOT { let _ = events.send(VoiceEvent::MemoryChanged { saved: None }).await; }
                             outcome
                         }
                         ToolCall::FollowSession(name) => { let _ = events.send(VoiceEvent::FollowSession(CallId(id), name)).await; "follow" }
@@ -1324,6 +1351,9 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                         && let Some(text) = params["item"]["text"].as_str().filter(|t| !t.trim().is_empty()) {
                         let _ = events.send(VoiceEvent::Backstage(Backstage::Answer(text.to_owned()), chrono::Local::now().timestamp_millis())).await;
                     }
+                    if let Some((tool, arguments, ok)) = organizer::finished_mcp(&method, &params["item"]) {
+                        let _ = events.send(VoiceEvent::Outside { tool, arguments, ok }).await;
+                    }
                     if let Some(action) = organizer::organizer_action(&method, &params["item"]) { let _ = events.send(VoiceEvent::Action(action)).await; }
                     if let Some(delta) = organizer::reasoning_delta(&method, &params) {
                         watch.output(clock.now());
@@ -1384,6 +1414,7 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                             live.delta(params["delta"].as_str().unwrap_or_default(), now).map(|(text, at)| VoiceEvent::Speaking(line(text), at))
                         } else if method.ends_with("/done") {
                             let (text, at) = live.done(params["text"].as_str().unwrap_or_default(), now);
+                            if params["role"] == "assistant" { let _ = events.send(VoiceEvent::Said { text: text.clone(), at, late: false }).await; }
                             Some(VoiceEvent::Backstage(line(text), at))
                         } else { None };
                         if let Some(event) = event { let _ = events.send(event).await; }

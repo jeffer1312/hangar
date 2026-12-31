@@ -20,7 +20,14 @@ fn home() -> Home { Home(tempfile::tempdir().unwrap()) }
 fn call<'a>(options: &'a CallOptions, events: &'a async_channel::Sender<VoiceEvent>) -> Call<'a> {
     Call { options, events, memory_file: super::super::memory::memory_path(&options.voice_dir), pending: HashMap::new(), next: 0,
         spoken: SpokenTurns::default(), gate: SendGate::default(), plan_gate: SendGate::default(), plan_call: None,
-        planner: Planner::new(options.voice_dir.join("planos")), target: options.target.clone(), target_cwd: None, notes: Vec::new(), results: Vec::new() }
+        planner: Planner::new(options.voice_dir.join("planos")), target: options.target.clone(), target_cwd: None, notes: Vec::new(), results: Vec::new(),
+        host: host(Ok(())), audio: paused_audio(), tooled: false, held: None }
+}
+
+/// O som no relógio parado do teste.
+fn paused_audio() -> Arc<CallAudio> {
+    let start = tokio::time::Instant::now();
+    CallAudio::with_clock(Box::new(move || start.elapsed()))
 }
 
 /// O `agy` chama `tool`; a resposta chega pelo canal devolvido.
@@ -178,12 +185,84 @@ fn the_opening_lists_every_tool_with_its_arguments() {
     assert!(text.contains(&options.context) && text.trim_end().ends_with(START));
 }
 
+/// O texto que o serviço do ditado do teste devolve.
+const HEARD: &str = "Fechando a sessão teste.";
+
+fn said(event: VoiceEvent) -> Option<(String, bool)> { match event { VoiceEvent::Said { text, late, .. } => Some((text, late)), _ => None } }
+
+/// Ele fala e a voz responde por um segundo.
+fn exchange(call: &mut Call<'_>) {
+    assert!(call.spoken.heard(now()));
+    call.new_speech();
+    call.audio.speak(&[1; RATE as usize]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_without_a_tool_is_transcribed_only_after_the_tool_had_its_time() {
+    let (home, (tx, events)) = (home(), async_channel::unbounded());
+    let options = home.options();
+    let mut call = call(&options, &tx);
+    exchange(&mut call);
+    tokio::time::advance(claims::SETTLE - Duration::from_millis(1)).await;
+    call.tick();
+    assert!(call.audio.answer_age().is_some(), "a ferramenta ainda pode vir");
+    tokio::time::advance(Duration::from_millis(1)).await;
+    call.tick();
+    assert!(call.audio.answer_age().is_none(), "o áudio não fica guardado");
+    let told = loop { if let Some(told) = said(events.recv().await.unwrap()) { break told; } };
+    assert_eq!(told, (HEARD.to_owned(), false));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_he_talked_after_keeps_its_time_and_a_tool_drops_it() {
+    let (home, (tx, events)) = (home(), async_channel::unbounded());
+    let options = home.options();
+    let mut call = call(&options, &tx);
+    exchange(&mut call);
+    tokio::time::advance(Duration::from_secs(5)).await;
+    exchange(&mut call);
+    tokio::time::advance(claims::SETTLE - Duration::from_secs(5)).await;
+    call.tick();
+    assert!(call.held.is_none() && call.audio.answer_age().is_some(), "a primeira venceu, a segunda ainda não");
+    while said(events.recv().await.unwrap()).is_none() {}
+
+    drop(ask(&mut call, "list_machines", json!({})).await);
+    assert!(call.audio.answer_age().is_none() && call.held.is_none(), "com ferramenta, a conversa do agy traz a fala");
+    call.audio.speak(&[1; RATE as usize]);
+    call.pending.clear();
+    tokio::time::advance(claims::SETTLE).await;
+    call.tick();
+    assert!(call.audio.answer_age().is_some(), "a fala depois da ferramenta não vai ao serviço");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_lines_of_the_agy_reach_the_backstage_and_only_the_voice_is_checked() {
+    let (home, (tx, events)) = (home(), async_channel::unbounded());
+    let options = home.options();
+    let call = call(&options, &tx);
+    for (who, text) in [(Talker::Person, "fecha a teste"), (Talker::Voice, "Fechando"), (Talker::Agent, "Fechei a teste.")] {
+        call.on_line(TalkLine { who, text: text.into(), at: 1_000 });
+    }
+    let (mut shown, mut checked) = (Vec::new(), Vec::new());
+    while let Ok(event) = events.try_recv() {
+        match event {
+            VoiceEvent::Backstage(line, 1_000) => shown.push(line),
+            VoiceEvent::Said { text, at: 1_000, late } => checked.push((text, late)),
+            _ => {}
+        }
+    }
+    assert_eq!(shown, [Backstage::You("fecha a teste".into()), Backstage::Voice("Fechando".into()), Backstage::Answer("Fechei a teste.".into())]);
+    assert_eq!(checked, [("Fechando".to_owned(), true), ("Fechei a teste.".to_owned(), false)]);
+}
+
 /// O `agy` do teste: abre com `opened` e encerra a conversa quando `over` é avisado.
 struct FakeHost { opened: Result<(), String>, over: tokio::sync::Notify, closed: tokio::sync::watch::Sender<bool> }
 
 impl Host for FakeHost {
     fn open(&self, _: Brief, _: Arc<CallAudio>) -> BoxFuture<'_, Result<(), String>> { Box::pin(std::future::ready(self.opened.clone())) }
     fn over(&self) -> BoxFuture<'_, ()> { Box::pin(self.over.notified()) }
+    fn follow(&self, _: async_channel::Sender<TalkLine>) -> BoxFuture<'_, ()> { Box::pin(std::future::ready(())) }
+    fn transcribe(&self, _: Vec<i16>) -> BoxFuture<'_, Option<String>> { Box::pin(std::future::ready(Some(HEARD.to_owned()))) }
     fn close(&self) -> BoxFuture<'_, ()> { Box::pin(async { self.closed.send_replace(true); }) }
 }
 

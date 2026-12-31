@@ -78,3 +78,36 @@ fn outside_his_speech_only_readings_pass() {
     assert!(mcp::reads("scheduled_tasks", &args(json!({"action": "list"}))) && !mcp::reads("scheduled_tasks", &args(json!({"action": "create"}))));
     assert!(mcp::reads("assistant_journal_read", &args(json!({}))) && !mcp::reads("assistant_pending_resolve", &args(json!({}))));
 }
+
+/// O transcript cresce durante a chamada: cada linha sai uma vez, a metade espera o resto, e a abertura fica fora.
+#[test]
+fn the_talk_is_read_while_the_agy_writes_it() {
+    const TALK: &str = "904fd70e-847b-49ed-9999-a13d7a4d9a98";
+    let home = tempfile::tempdir().unwrap();
+    let (data, workspace) = (home.path().join(".gemini/antigravity-cli"), home.path().join(WORKSPACE));
+    let logs = data.join("brain").join(TALK).join(".system_generated/logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    let mut tail = talk::Tail::new(home.path().to_path_buf(), workspace.clone(), 4_000);
+    assert!(tail.read().unwrap().is_empty(), "a conversa ainda não nasceu");
+
+    let typed = json!({"display": "/voice live", "timestamp": 5_000, "workspace": workspace.to_string_lossy(), "conversationId": TALK});
+    std::fs::write(data.join("history.jsonl"), format!("{typed}\n")).unwrap();
+    let answer = |text: &str| json!({"type": "PLANNER_RESPONSE", "created_at": "2026-12-31T15:28:28Z", "content": text}).to_string();
+    let request = json!({"type": "USER_INPUT", "content": "<talker_agent_context>\n[2026-12-31T07:28:20-08:00] user: \"Fecha a teste.\"\n</talker_agent_context>"}).to_string();
+    let (half, rest) = request.split_at(request.len() / 2);
+    let file = logs.join("transcript_full.jsonl");
+    std::fs::write(&file, format!("{}\n{half}", answer("pronto"))).unwrap();
+    assert!(tail.read().unwrap().is_empty(), "só a resposta à abertura e meia linha");
+    std::fs::write(&file, format!("{}\n{half}{rest}\n{}\n", answer("pronto"), answer("Fechei a teste."))).unwrap();
+    let said: Vec<_> = tail.read().unwrap().into_iter().map(|line| (line.who, line.text)).collect();
+    assert_eq!(said, [(hangar_voice::google::Talker::Person, "Fecha a teste.".to_owned()), (hangar_voice::google::Talker::Agent, "Fechei a teste.".to_owned())]);
+    assert!(tail.read().unwrap().is_empty(), "cada linha sai uma vez");
+}
+
+#[test]
+fn the_answer_goes_to_the_dictation_as_plain_pcm() {
+    let wav = wav(&[1, -2]);
+    assert!(wav.starts_with(b"RIFF") && &wav[8..16] == b"WAVEfmt " && wav[24..28] == RATE.to_le_bytes());
+    assert_eq!((wav.len(), &wav[44..]), (48, &[1, 0, 0xfe, 0xff][..]));
+    assert_eq!(u32::from_le_bytes(wav[40..44].try_into().unwrap()), 4);
+}

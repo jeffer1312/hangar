@@ -1125,6 +1125,8 @@ pub(crate) async fn checked_call(
     }
 
     let integration_id = config.id.clone();
+    let voice_writes = access != ToolAccess::Read && matches!(caller, Caller::Local { origin: CallOrigin::Voice, .. });
+    let integration_name = config.name.clone();
     let output = admit_and_send_scoped(
         st,
         api,
@@ -1142,6 +1144,7 @@ pub(crate) async fn checked_call(
     if output.is_error {
         Ok(CallToolResult::error(vec![ContentBlock::text(wrapped)]))
     } else {
+        if voice_writes { st.voice_wrote(&integration_name, &discovered.name); }
         Ok(CallToolResult::success(vec![ContentBlock::text(wrapped)]))
     }
 }

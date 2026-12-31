@@ -2,6 +2,7 @@
 //! pelo token que nasce e morre com ela. No Linux e no macOS ele abre num tmux só dele; no Windows, num pseudoterminal do
 //! servidor. Uma chamada por vez, separada da ligação do número de agente: as duas podem estar abertas juntas.
 mod mcp;
+mod talk;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,12 +15,13 @@ use hangar_antigravity::Account;
 use hangar_antigravity::call::{CallTmux, McpCommand, Pane, agent_markdown, agent_path, call_args, call_env, pane_command_from_file, settings};
 use hangar_mcp_stdio::call::Credential;
 use hangar_terminal_pty::console::{Console, Program};
-use hangar_voice::google::{Brief, CallAudio, Host, ToolRequest};
+use hangar_voice::google::{Brief, CallAudio, Host, RATE, TalkLine, ToolRequest};
 use serde_json::Value;
 use tokio::sync::{OwnedMutexGuard, watch};
 
 use crate::assistant::{VOICE_LIVE, turn_on};
 use crate::routes::AppState;
+use crate::transcription::{model::Profile, routes::{configuration, transcribe_here}};
 
 pub use mcp::router;
 pub(super) use mcp::{Door, Served};
@@ -102,7 +104,7 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> std::io::Result<T> +
 struct Live { mic: Arc<AgyMic>, screen: Screen, _turn: OwnedMutexGuard<()> }
 
 /// O `agy` de uma chamada.
-pub(super) struct AgyHost { st: Arc<AppState>, door: Arc<Door>, shared: Arc<Shared> }
+pub(super) struct AgyHost { st: Arc<AppState>, door: Arc<Door>, shared: Arc<Shared>, since_ms: u64 }
 
 #[derive(Default)]
 struct Shared {
@@ -113,7 +115,9 @@ struct Shared {
 }
 
 impl AgyHost {
-    pub(super) fn new(st: Arc<AppState>, door: Arc<Door>) -> Self { Self { st, door, shared: Arc::default() } }
+    pub(super) fn new(st: Arc<AppState>, door: Arc<Door>) -> Self {
+        Self { st, door, shared: Arc::default(), since_ms: chrono::Utc::now().timestamp_millis().max(0) as u64 }
+    }
 
     async fn voice_on(&self) -> Result<(), String> {
         let mut ready = self.door.ready();
@@ -145,6 +149,22 @@ impl Host for AgyHost {
         })
     }
 
+    fn follow(&self, told: async_channel::Sender<TalkLine>) -> BoxFuture<'_, ()> {
+        let tail = talk::Tail::new(self.st.accounts.env.home.clone(), self.st.hangar_dir.join(FOLDER).join(WORKSPACE), self.since_ms);
+        Box::pin(talk::follow(tail, told))
+    }
+
+    fn transcribe(&self, pcm: Vec<i16>) -> BoxFuture<'_, Option<String>> {
+        Box::pin(async move {
+            let configured = configuration(&self.st).await.ok()?;
+            if configured.providers.is_empty() && configured.legacy.is_none() { return None; }
+            match transcribe_here(&self.st, wav(&pcm).into(), Some("voz.wav".to_owned()), Profile::Dictation).await {
+                Ok(said) => Some(said.text),
+                Err(error) => { super::log(format!("google answer not transcribed code={}", error.code)); None }
+            }
+        })
+    }
+
     /// O token e o som caem já; o `agy` termina de fechar por trás, e a chamada seguinte o espera.
     fn close(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
@@ -160,6 +180,21 @@ impl Host for AgyHost {
             });
         })
     }
+}
+
+/// WAV de um canal e 16 bits a [`RATE`], o formato que nenhum serviço converte em disco.
+fn wav(pcm: &[i16]) -> Vec<u8> {
+    let bytes = pcm.len() as u32 * 2;
+    let mut wav = Vec::with_capacity(44 + bytes as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + bytes).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+    wav.extend_from_slice(&RATE.to_le_bytes());
+    wav.extend_from_slice(&(RATE * 2).to_le_bytes());
+    wav.extend_from_slice(b"\x02\0\x10\0data");
+    wav.extend_from_slice(&bytes.to_le_bytes());
+    for sample in pcm { wav.extend_from_slice(&sample.to_le_bytes()); }
+    wav
 }
 
 /// Grava a pasta da chamada, liga o microfone falso e abre o `agy`.

@@ -116,6 +116,10 @@ impl Host for AppState {
         self.voice.spoken_turn().load(std::sync::atomic::Ordering::Acquire)
     }
 
+    fn voice_wrote(&self, integration: &str, tool: &str) {
+        self.voice.tell(crate::voice::protocol::ToController::WroteOutside(format!("Fez no {integration}: {}", tool.replace('_', " "))));
+    }
+
     fn open_browser<'a>(&'a self, url: &'a str) -> BoxFuture<'a, Result<(), AccountError>> {
         Box::pin(self.login_browser.open_default_url(url))
     }

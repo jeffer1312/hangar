@@ -1332,10 +1332,26 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   - **Interrupção é do servidor.** A voz nem sempre para quando ele fala por cima: `BargeIn` esvazia a fila de fala e a
     segura até ele se calar. O quadro `C` do alto-falante também esvazia a fila, aqui e na ligação do WhatsApp.
   - **Só a ferramenta diz que algo foi feito.** A voz às vezes anuncia a ação sem chamar nada: o retrato mostra a ação
-    só com a ferramenta chamada. Ação exige fala dele nos últimos 60 s, e a mesma ação não sai duas vezes na mesma fala.
+    só com a ferramenta chamada, e o aviso da regra "A voz disse e não fez" cobre o resto. Ação exige fala
+    dele nos últimos 60 s, e a mesma ação não sai duas vezes na mesma fala.
   - **Nada é empurrado à voz**, porque ela comenta em voz alta o que se digita: nota e resultado de sessão vão na
-    resposta da ferramenta seguinte. Ela não anuncia sozinha o resultado de uma sessão, e a tela fica sem transcrição
-    durante a chamada.
+    resposta da ferramenta seguinte. Ela não anuncia sozinha o resultado de uma sessão.
+  - **A conversa vem do transcript do `agy`, nunca da tela.** `voice/google/talk.rs` lê o `transcript_full.jsonl` a cada segundo, só
+    linhas inteiras: as falas dos dois lados chegam junto do pedido que a voz passa ao modelo (`<talker_agent_context>`), e a resposta do
+    modelo logo depois. Fala sem pedido só aparece no pedido seguinte.
+  - **Resposta sem ferramenta se transcreve do áudio.** Passado o prazo sem ferramenta chamada, o começo da resposta (até 30 s) vai ao
+    serviço do ditado, só para conferir o que ela disse. O áudio fica em memória e o Hangar não o grava em disco; sem serviço configurado,
+    vale a linha atrasada do transcript.
+  - Medição em [voz do Google](#voz-ao-vivo-voz-do-google-assistente-e-fim-do-sim-31122026).
+- **Voz: "O que foi feito" e "a voz disse e não fez" saem do controlador, iguais nos dois fornecedores** (`controller/deeds.rs`).
+  - `done` só recebe o que a ferramenta devolveu com sucesso, no ponto em que ela devolve. Ferramenta nova que muda algo chama `did`;
+    leitura não chama. A do MCP do Hangar ganha a frase em `outside_deed`.
+  - `claims::unfulfilled` é pura e, na dúvida, não avisa: pergunta, negação, relato de outro, coisa que não é sessão e nome que
+    ela não reconhece não contam. Só fechar, interromper, abrir e enviar entram.
+  - O aviso espera `claims::SETTLE` desde a fala e nunca sai com ferramenta em curso. Ação tentada explica o "fechando"; feita, o
+    "fechei"; comando ou rota que ninguém sabe o que mudou explica qualquer um; leitura de conversa na mesma fala também.
+  - O botão da ação só existe com a sessão certa na lista. O toque vale como pedido, sem fala, e o resultado vira nota para a voz.
+  - O diário leva o tipo da ação e se havia nome, nunca a fala nem o nome.
   - Medição em [voz do Google](#voz-ao-vivo-voz-do-google-assistente-e-fim-do-sim-31122026).
 - **Voz: a do dono é o Assistente do Hangar falando.** A abertura leva as instruções, as notas, as pendências abertas e a
   memória dele (`assistant::owner_context`), e as pendências, os cartões e o diário entram por uma rodada só da chamada, que
@@ -1842,7 +1858,13 @@ contra texto lido, não contra o dono: resultado de sessão, página e e-mail ab
 - A primeira ferramenta falhou com o MCP ainda subindo: daí o `voice_ready` na abertura.
 - Fala por cima ignorada, sem quadro `C`. O `voice_chats` fica `{}` se o `agy` não fecha direito.
 
-**Sem prova ainda:** o caminho inteiro pelo servidor (aparelho, WebRTC, `agy`), o aquecimento por `voice_ready`, o `agy` no
+**A voz disse e não fez.** O prazo de 15 s vem dos tempos acima: a ação sai de 4 a 9 s depois da fala no Linux e de 10 a 13 s no
+Windows. O `voice_chats` só fica pronto no fim da conversa, e o `transcript_full.jsonl` cresce durante ela, com a hora de cada
+fala em segundos inteiros. A fala que não virou pedido, a que interessa aqui, só entra nele no pedido seguinte: por isso a transcrição do
+áudio dessa resposta. O WAV vai em 16 kHz, um canal e 16 bits, que passa pelo serviço do ditado sem conversão em arquivo.
+
+**Sem prova ainda:** a lista do que foi feito e o aviso numa chamada real, a leitura do transcript durante ela, a transcrição da resposta, o
+caminho inteiro pelo servidor (aparelho, WebRTC, `agy`), o aquecimento por `voice_ready`, o `agy` no
 ConPTY do servidor em vez do psmux e o corte por fala por cima, que depende do cancelamento de eco do aparelho.
 
 **Fora:** escolher a voz do Gemini. O `agy` tem `userSettings.voiceName` (Kore, Charon, Puck, Aoede, Fenrir, Leda, Orus,

@@ -192,6 +192,11 @@ impl VoiceHub {
     /// A chamada do dono está no turno de uma fala nova dele.
     pub fn spoken_turn(&self) -> &Arc<AtomicBool> { &self.spoken_turn }
 
+    /// Conta à chamada do dono algo que o servidor fez por ela.
+    pub(crate) fn tell(&self, msg: ToController) {
+        if let Some(call) = &*self.lock() && call.who.is_owner() { let _ = call.to_controller.send(msg); }
+    }
+
     pub fn self_api(&self) -> Option<SelfApi> { self.own.get().cloned() }
 
     fn lock(&self) -> MutexGuard<'_, Option<LiveCall>> { self.live.lock().unwrap_or_else(|e| e.into_inner()) }

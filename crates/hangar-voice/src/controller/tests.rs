@@ -148,6 +148,14 @@ async fn rig_computer(computer: ComputerRunner) -> Rig {
 /// `guest_root`: a chamada é de um convidado com login com essa pasta.
 async fn launch_full(caps: &[&str], peers: Option<Value>, audio_grace: Duration, memory: Option<&str>, computer: Option<ComputerRunner>,
     guest_root: Option<&str>) -> Rig {
+    let (controller, events, from_device, rig) = assemble(caps, peers, audio_grace, memory, computer, guest_root).await;
+    tokio::spawn(controller.run(events, from_device));
+    rig
+}
+
+/// O controlador ainda parado, para o teste mandar nele direto.
+async fn assemble(caps: &[&str], peers: Option<Value>, audio_grace: Duration, memory: Option<&str>, computer: Option<ComputerRunner>,
+    guest_root: Option<&str>) -> (Controller, async_channel::Receiver<VoiceEvent>, mpsc::UnboundedReceiver<ToController>, Rig) {
     let dir = tempfile::tempdir().unwrap();
     if let Some(body) = memory {
         std::fs::create_dir_all(dir.path().join("voz")).unwrap();
@@ -176,8 +184,7 @@ async fn launch_full(caps: &[&str], peers: Option<Value>, audio_grace: Duration,
     let jev = jev::Config { key: "k".into(), url: format!("http://{addr}/jev"), model: "jev-test".into() };
     let mut controller = Controller::new(voice, machines, Some(jev), link.clone(), diag);
     if let Some(computer) = computer { controller.computer_runner = computer; }
-    tokio::spawn(controller.run(events, from_device));
-    Rig { seen, log: Vec::new(), push, to_ctl, device, api, link, _dir: dir }
+    (controller, events, from_device, Rig { seen, log: Vec::new(), push, to_ctl, device, api, link, _dir: dir })
 }
 
 fn text(result: &Value) -> &str { result["contentItems"][0]["text"].as_str().unwrap_or_default() }
@@ -443,6 +450,8 @@ async fn an_old_device_that_still_asks_gets_the_click_again_in_another_turn() {
     assert_ne!(again["turn"], first["turn"]);
     rig.answer(call, true, "Cliquei em Apagar.");
     assert_eq!(text(&rig.reply("k1").await), "Cliquei em Apagar.");
+    let state = rig.state("o clique feito", |s| s["done"] != json!([])).await;
+    assert_eq!(state["done"].as_array().unwrap().len(), 1, "o clique que só armou o botão não conta: {state}");
 }
 
 #[tokio::test]
@@ -457,6 +466,80 @@ async fn close_session_closes_on_the_spoken_request() {
     assert_eq!(closed["success"], true);
     assert_eq!(text(&closed), "Sessão web fechada.");
     assert_eq!(rig.api.lock().unwrap().deleted, vec!["web".to_owned()]);
+}
+
+#[tokio::test]
+async fn what_was_done_reaches_the_screen_with_the_request_and_a_reading_does_not() {
+    let mut rig = rig(&[], None).await;
+    push_speech(&rig.push, "turn-1", "fecha a sessão web");
+    push_tool(&rig.push, "l1", "list_sessions", json!({}), "turn-1");
+    rig.reply("l1").await;
+    push_tool(&rig.push, "c1", "close_session", json!({"name": "web"}), "turn-1");
+    let state = rig.state("o fechamento", |s| s["done"] != json!([])).await;
+    let done = state["done"].as_array().unwrap();
+    assert_eq!(done.len(), 1, "{state}");
+    assert!(done[0]["text"].as_str().unwrap().contains("web") && done[0]["at"].is_i64() && done[0]["id"].is_u64(), "{state}");
+    assert_eq!((&done[0]["asked"], &done[0]["session"]), (&json!("fecha a sessão web"), &json!({"server": "", "name": "web"})));
+    assert!(state["unfulfilled"].is_null());
+}
+
+#[tokio::test]
+async fn an_mcp_tool_of_the_organizer_enters_the_list_only_when_it_worked() {
+    let mut rig = rig(&[], None).await;
+    for (id, name, status) in [("m1", "que falhou", "failed"), ("m2", "backup diário", "completed")] {
+        rig.push.send(json!({"method": "item/completed", "params": {"threadId": "t1", "turnId": "turn-1", "item": {"type": "mcpToolCall", "id": id,
+            "server": "hangar", "tool": "scheduled_tasks", "status": status, "arguments": {"action": "create", "task": {"name": name}},
+            "result": null, "error": null}}})).unwrap();
+    }
+    let state = rig.state("a tarefa agendada", |s| s["done"] != json!([])).await;
+    let done = state["done"].as_array().unwrap();
+    assert!(done.len() == 1 && done[0]["text"].as_str().unwrap().contains("backup diário"), "{state}");
+}
+
+#[tokio::test]
+async fn the_button_does_what_the_voice_only_said() {
+    let (mut controller, _events, _from_device, rig) = assemble(&[], None, Duration::from_secs(600), None, None, None).await;
+    controller.rows = controller.machines.sessions().await.0;
+    controller.snap.activity = Activity::Working;
+    controller.on_event(VoiceEvent::Said { text: "Fechei a sessão web.".into(), at: 1_000, late: false });
+    controller.check_claims(i64::MAX);
+    assert!(controller.state_json()["unfulfilled"].is_null(), "com ferramenta em curso ainda não se sabe");
+    controller.snap.activity = Activity::Idle;
+    controller.check_claims(i64::MAX);
+    let warning = controller.state_json()["unfulfilled"].clone();
+    assert_eq!(warning["session"], json!({"server": "", "name": "web"}), "{warning}");
+    assert!(warning["action"].is_string() && warning["dismiss"].is_string() && warning["text"].as_str().unwrap().contains("web"), "{warning}");
+
+    let id = warning["id"].as_u64().unwrap();
+    controller.on_device(ToController::Device(ClientMsg::Unfulfilled { id: id + 1, run: true }));
+    assert_eq!(controller.state_json()["unfulfilled"], warning, "o toque num aviso velho não vale para este");
+    controller.on_device(ToController::Device(ClientMsg::Unfulfilled { id, run: true }));
+    assert!(controller.state_json()["unfulfilled"].is_null());
+    let closed = controller.done_rx.as_mut().unwrap().recv().await.unwrap();
+    controller.on_done(closed);
+    assert_eq!(rig.api.lock().unwrap().deleted, vec!["web".to_owned()]);
+    let state = controller.state_json();
+    assert!(state["done"][0]["text"].as_str().unwrap().contains("web") && state["done"][0]["asked"].is_null(), "{state}");
+}
+
+#[tokio::test]
+async fn a_warning_without_a_sure_session_has_no_action_and_the_other_button_only_clears_it() {
+    let (mut controller, _events, _from_device, rig) = assemble(&[], None, Duration::from_secs(600), None, None, None).await;
+    controller.rows = controller.machines.sessions().await.0;
+    controller.on_event(VoiceEvent::Said { text: "Pronto, fechei a sessão.".into(), at: 1_000, late: false });
+    controller.check_claims(i64::MAX);
+    let warning = controller.state_json()["unfulfilled"].clone();
+    assert!(warning["action"].is_null() && warning["session"].is_null() && warning["dismiss"].is_string(), "{warning}");
+    controller.on_device(ToController::Device(ClientMsg::Unfulfilled { id: warning["id"].as_u64().unwrap(), run: false }));
+    assert!(controller.state_json()["unfulfilled"].is_null());
+
+    // A sessão já parada não precisa ser interrompida, e a da tela já está aberta.
+    for said in ["Interrompi a hangar.", "Abri a sessão hangar."] {
+        controller.on_event(VoiceEvent::Said { text: said.into(), at: 1_000, late: false });
+        controller.check_claims(i64::MAX);
+        assert!(controller.state_json()["unfulfilled"].is_null(), "{said}");
+    }
+    assert!(rig.api.lock().unwrap().deleted.is_empty());
 }
 
 #[tokio::test]

@@ -17,6 +17,8 @@ const PERIOD: Duration = Duration::from_millis(20);
 const MAX_BEHIND: Duration = Duration::from_millis(40);
 /// Fala na fila além disto é de um `agy` que disparou; a mais velha se perde.
 const QUEUE_MAX: usize = 120 * RATE as usize;
+/// O começo da resposta que se guarda para transcrever: é nele que a voz diz o que fez.
+const ANSWER_MAX: usize = 30 * RATE as usize;
 
 /// Voz seguida que conta como fala: tosse e batida na mesa são mais curtas.
 const SPEECH: Duration = Duration::from_millis(300);
@@ -52,8 +54,13 @@ impl BargeIn {
     }
 }
 
+/// O que a voz disse desde a última retirada, só em memória. `began` e `ended`: há quanto tempo.
+pub(super) struct Answer { pub(super) pcm: Vec<i16>, pub(super) began: Duration, pub(super) ended: Duration }
+
+struct Spoken { pcm: Vec<i16>, began: Duration, ended: Duration }
+
 #[derive(Default)]
-struct State { queue: VecDeque<i16>, played: Option<Duration>, barge: BargeIn }
+struct State { queue: VecDeque<i16>, played: Option<Duration>, barge: BargeIn, spoken: Option<Spoken> }
 
 pub struct CallAudio {
     clock: AudioClock,
@@ -84,9 +91,25 @@ impl CallAudio {
         let now = (self.clock)();
         let mut state = self.lock();
         if state.barge.holds(now) { return; }
+        let spoken = state.spoken.get_or_insert_with(|| Spoken { pcm: Vec::new(), began: now, ended: now });
+        spoken.ended = now;
+        let room = ANSWER_MAX.saturating_sub(spoken.pcm.len()).min(pcm.len());
+        spoken.pcm.extend_from_slice(&pcm[..room]);
         state.queue.extend(pcm);
         let excess = state.queue.len().saturating_sub(QUEUE_MAX);
         state.queue.drain(..excess);
+    }
+
+    /// O que a voz disse até aqui, que deixa de ficar guardado.
+    pub(super) fn take_answer(&self) -> Option<Answer> {
+        let now = (self.clock)();
+        self.lock().spoken.take().map(|s| Answer { pcm: s.pcm, began: now.saturating_sub(s.began), ended: now.saturating_sub(s.ended) })
+    }
+
+    /// Há quanto tempo chegou o último pedaço da resposta guardada.
+    pub(super) fn answer_age(&self) -> Option<Duration> {
+        let now = (self.clock)();
+        self.lock().spoken.as_ref().map(|s| now.saturating_sub(s.ended))
     }
 
     /// O `agy` disse que ele a interrompeu.
@@ -203,6 +226,21 @@ mod tests {
         assert_eq!((first.len(), sounding(&first)), (4 * FRAME, 4 * FRAME), "80 ms do relógio são quatro quadros");
         let rest = line.pass(8, 0.0);
         assert_eq!((rest.len(), sounding(&rest)), (8 * FRAME, 6 * FRAME), "acabada a fala, silêncio no mesmo ritmo");
+    }
+
+    #[test]
+    fn the_answer_is_kept_from_its_start_up_to_the_limit_and_leaves_when_taken() {
+        let mut line = Line::new();
+        assert!(line.audio.take_answer().is_none() && line.audio.answer_age().is_none());
+        line.audio.speak(&[1; FRAME]);
+        line.pass(50, 0.0);
+        line.audio.speak(&vec![2; ANSWER_MAX]);
+        line.pass(100, 0.0);
+        assert_eq!(line.audio.answer_age(), Some(Duration::from_secs(2)));
+        let answer = line.audio.take_answer().unwrap();
+        assert_eq!((answer.began, answer.ended), (Duration::from_secs(3), Duration::from_secs(2)));
+        assert_eq!((answer.pcm.len(), answer.pcm[0], answer.pcm[FRAME]), (ANSWER_MAX, 1, 2));
+        assert!(line.audio.take_answer().is_none());
     }
 
     #[test]
