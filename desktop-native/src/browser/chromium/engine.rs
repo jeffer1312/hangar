@@ -1393,6 +1393,9 @@ impl Engine {
         self.send("Runtime.evaluate", json!({"expression": crate::browser::assistant_call(action), "userGesture": true}));
     }
 
+    /// Entrega a chave à página do assistente (`assistant_access`).
+    pub fn assistant_access(&self, origin: &str, key: Option<(&str, &str)>) { self.evaluate(&crate::browser::assistant_access(origin, key)); }
+
     pub fn hide_scrollbars(&self, hidden: bool) { self.send("Emulation.setScrollbarsHidden", json!({"hidden": hidden})); }
 
     /// Atualiza a cor de fundo padrão do alvo (opaca atrás do cartão, ou transparente).

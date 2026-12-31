@@ -1,0 +1,16 @@
+[package]
+name = "hangar-own-assistant"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+# Mesmas features do hangar-server: sem elas, compilar este crate sozinho guarda outra cópia de cada
+# dependência no target (ver o comentário do serde_json em hangar-server/Cargo.toml).
+[dependencies]
+hangar-core.workspace = true
+serde = { workspace = true, features = ["alloc"] }
+tokio = { workspace = true, features = ["sync", "time"] }
+url = "=2.5.8"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "test-util"] }

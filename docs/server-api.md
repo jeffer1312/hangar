@@ -51,6 +51,14 @@ sai a lista inteira. Vale igual para convidado, sobre as linhas que ele vê.
 das sessões nascem, para ler) e `PUT` grava `name` e/ou `folder` (`""` volta à padrão). `POST /api/sessions` com
 `assistant_folder: true` e `name`, sem `cwd`, abre em `<base>/<name>`, criada se faltar.
 
+**Ligar o assistente próprio (somente o dono):** a tool `connect_assistant` (`name`, `url`) abre um pedido e espera a decisão por até 10 min (o aceite já em curso é aguardado até a chave ser emitida); devolve só
+`{status}`: `connected`, `declined` ou `timed_out`. A lista do dono recebe `event: own_assistant` com `{requests: [{id, interaction_id, origin, name, url}]}`
+ao abrir e a cada mudança. `POST /api/own-assistant/requests/{id}` com `{interaction_id, decision}` responde: `decline` devolve `{ok}`; `allow` emite a
+credencial da página e devolve `{device_id, token}`, uma única vez e sem cache. Ligar de novo tira a chave anterior. `allow` só com a senha do dono: credencial de
+aparelho leva 403 `connect_owner_secret_refused`, também pelo Connect; pedido encerrado, 404 `own_assistant_request_lost`; já respondido, 409 `own_assistant_request_answered`; cartão
+antigo, 409 `erro_interacao_desatualizada`; chave não gravada, 503 `own_assistant_key_failed`, com o pedido ainda aberto. Revogar:
+`DELETE /api/connect/devices/{device_id}`.
+
 **Cauda sem a saída das ferramentas:** `GET /api/sessions/{name}/history?limit=N&lite=1` devolve os mesmos eventos, com os mesmos ids, ordem e cursor, sem os textos
 acima de 512 bytes das chamadas antigas. O evento que perdeu texto leva `lite` (`{"result_lines"?}`); no resultado, `result` vem nulo e `result_lines` conta as linhas
 dele. Vão inteiros: as 8 últimas chamadas, erro, chamada sem resultado, ferramenta com cartão próprio (`SHOWN_WHOLE`, em `work_summary.rs`), caminho, comando, `patch` e a

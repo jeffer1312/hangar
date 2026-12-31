@@ -165,6 +165,8 @@ pub struct AppState {
     pub vault: Arc<crate::vault::Vault>,
     /// Pedidos do cofre (aprovação e cadastro) na memória; o `hub` publica o evento `vault` deles.
     pub vault_requests: Arc<crate::vault::requests::Requests>,
+    /// Pedidos das sessões para ligar o assistente próprio; o `hub` publica o evento `own_assistant` deles.
+    pub own_assistant_requests: Arc<hangar_own_assistant::Requests>,
     /// Integrações MCP externas (catálogo, segredos isolados, OAuth e fila de aprovações).
     pub integrations: Arc<crate::integrations::IntegrationsService>,
     /// Cadeado das mudanças em plugins do Claude e o último `check` bem-sucedido.
@@ -369,6 +371,7 @@ impl AppState {
                     list.env().dirs.as_ref().map(|d| d.claude.join(".hangar-pair")).unwrap_or_default())
                 .with_mux(list.env().capture_program.to_string_lossy().into_owned())), list.clone(), diag.clone(), mission.clone());
         let vault_requests = Arc::new(crate::vault::requests::Requests::default());
+        let own_assistant_requests = Arc::new(hangar_own_assistant::Requests::default());
         let integrations = Arc::new(crate::integrations::IntegrationsService::system(&hangar_dir));
         let accounts = crate::accounts::AccountService::new(crate::accounts::environment::AccountEnvironment::capture());
         let search = crate::search::Index::server(crate::search_host::agents(&accounts.env));
@@ -416,10 +419,12 @@ impl AppState {
             hub: {
                 let hub = Arc::new(crate::list::hub::ListHub::with_feeds(vault_requests.feed(), integrations.approvals.feed()));
                 hub.bind_bench(bench.subscribe());
+                hub.bind_own_assistant(own_assistant_requests.feed());
                 hub
             },
             integrations,
             vault_requests,
+            own_assistant_requests,
             claude_plugins: Arc::default(),
             connectors,
             mission,
@@ -1292,6 +1297,7 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/session-defaults", axum::routing::get(crate::session_defaults::handle).put(crate::session_defaults::handle))
         .route("/api/session-options", axum::routing::get(crate::session_defaults::handle_options).put(crate::session_defaults::handle_options))
         .route("/api/own-assistant", axum::routing::get(crate::own_assistant::handle).put(crate::own_assistant::handle))
+        .route("/api/own-assistant/requests/{id}", axum::routing::post(crate::own_assistant::requests::answer))
         .route("/api/coordination/beta", axum::routing::get(crate::coordination_beta::handle).put(crate::coordination_beta::handle))
         // Navegador Ardia (Beta): detecção, preferência e instalação automática (só do dono).
         .route("/api/ardia", axum::routing::get(crate::ardia::routes::handle).put(crate::ardia::routes::handle))

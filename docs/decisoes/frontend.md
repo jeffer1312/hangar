@@ -486,9 +486,15 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   tela ficam negadas também na origem configurada. Essa opção nunca entra no Chromium do painel. A página fala por
   `window.hangarAssistant` e ouve o evento `hangar-assistant`; página do navegador embutido não abre `hangar://assistant/`.
   [Medição](#assistente-próprio-microfone-e-faixa-no-nativo-28122026).
-- **Assistente próprio: ele desliga o do Hangar, salvo com os dois juntos ligado pela pessoa (`together`).** A página só pede ao
+- **Assistente próprio: ele desliga o do Hangar, salvo com os dois juntos (`together`): marcado pela pessoa, ou ligado pelo cartão
+  de uma sessão, que não desliga nada.** A página só pede ao
   app o que está em `window.hangarAssistant.features`; `session` abre uma sessão, e só com a página à vista.
   [Motivo](#assistente-próprio-junto-com-o-do-hangar-30122026).
+- **A chave do assistente próprio só vai ao quadro principal da origem ligada, em contexto seguro, quando a página a pede
+  (`access`).** O app a guarda em `assistant-access.json` (0600), fora do `assistant.json`, e nunca a põe em URL, log ou diário.
+  Trocar a origem, desligar ou "Tirar a chave" a revoga na máquina que a emitiu; máquina fora do ar fica anotada e a revogação se
+  repete quando a lista dela volta. Ligar em outro site limpa a faixa e a senha do cofre do anterior.
+  [Decisão](plataforma.md#assistente-próprio-ligado-por-um-cartão-31122026).
 
 ### Eventos SSE do chat
 
