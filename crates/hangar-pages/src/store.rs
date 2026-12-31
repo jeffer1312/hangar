@@ -42,6 +42,8 @@ pub struct KeptFrom { pub session: String, pub page: String }
 /// Chave das apresentações que a pessoa guardou. A pasta delas é vizinha da das páginas: a varredura de uma versão anterior do
 /// Hangar apagaria dali qualquer pasta sem sessão.
 pub const KEPT: &str = "guardadas";
+/// As anteriores que ficam. Cada uma pode ter até 25 MiB de imagens.
+const KEPT_MAX: usize = 50;
 
 pub struct NewPage { pub html: String, pub title: String, pub height: Option<u32>, pub heights: BTreeMap<u32, u32>, pub draft: bool, pub own_theme: bool, pub url: Option<String>, pub presentation: Option<Presentation> }
 
@@ -147,7 +149,7 @@ impl Store {
 
     /// Copia a apresentação para as guardadas, no lugar da cópia anterior da mesma página. `None`: ela não existe mais.
     pub fn keep(&self, key: &str, id: &str, session: &str, state: Option<&str>) -> io::Result<Option<String>> {
-        let (Some(mut meta), Some(html)) = (self.meta(key, id)?, self.html(key, id)?) else { return Ok(None) };
+        let Some(mut meta) = self.meta(key, id)? else { return Ok(None) };
         let _turn = self.files.lock().unwrap_or_else(|e| e.into_inner());
         let saved = self.state(key, id)?;
         let state = match state { Some(s) => Some(combined(saved.as_deref(), s)), None => saved };
@@ -160,10 +162,16 @@ impl Store {
         if let (Some(new), Some(saved)) = (&state, self.state(KEPT, &copy)?) && overtaken(&parsed(&saved), &parsed(new)) { return Ok(Some(copy)); }
         meta.created = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
         meta.kept_from = Some(KeptFrom { session: session.to_owned(), page: id.to_owned() });
-        write_atomic(&dir.join(format!("{copy}.html")), html.as_bytes())?;
+        // O documento de uma página publicada não muda: só a primeira escolha paga a cópia.
+        let document = dir.join(format!("{copy}.html"));
+        if !document.is_file() {
+            let Some(html) = self.html(key, id)? else { return Ok(None) };
+            write_atomic(&document, html.as_bytes())?;
+        }
         if let Some(state) = state { write_atomic(&dir.join(format!("{copy}.state")), state.as_bytes())?; }
         // Por último: a lista lê os `.json`, e cópia pela metade não aparece.
         write_atomic(&dir.join(format!("{copy}.json")), &serde_json::to_vec(&meta)?)?;
+        for (old, _) in self.kept()?.into_iter().skip(KEPT_MAX) { self.remove_kept(&old)?; }
         Ok(Some(copy))
     }
 
@@ -192,6 +200,10 @@ impl Store {
         if !valid(id) { return Ok(()); }
         // `keep` no meio deixaria a cópia na lista sem o documento.
         let _turn = self.files.lock().unwrap_or_else(|e| e.into_inner());
+        self.remove_kept(id)
+    }
+
+    fn remove_kept(&self, id: &str) -> io::Result<()> {
         for kind in ["json", "html", "state"] { absent_is_none(std::fs::remove_file(self.kept_dir().join(format!("{id}.{kind}"))))?; }
         Ok(())
     }
@@ -251,6 +263,11 @@ impl Store {
             }
         }
     }
+}
+
+/// Se a pessoa fez algo na apresentação: mudar de cena e o texto padrão de uma peça não contam.
+pub fn answered(state: &Value) -> bool {
+    state["touched"].as_array().is_some_and(|touched| touched.iter().any(|path| path[1].is_string() && path[2] != true))
 }
 
 fn overtaken(saved: &Value, new: &Value) -> bool {
@@ -360,6 +377,20 @@ mod tests {
         let copy = s.keep("k", &id, "s", Some(&state("a", 2))).unwrap().unwrap();
         assert_eq!(s.keep("k", &id, "s", Some(&state("a", 1))).unwrap().as_deref(), Some(copy.as_str()));
         assert_eq!(s.state(KEPT, &copy).unwrap(), Some(state("a", 2)));
+    }
+
+    #[test]
+    fn only_an_answer_counts_and_the_oldest_copies_leave() {
+        assert!(!answered(&json!({"touched": [["scene"], ["more", "p", true]]})) && answered(&json!({"touched": [["scene"], ["ok", "0"]]})));
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::new(dir.path().join("paginas"));
+        for _ in 0..KEPT_MAX + 2 {
+            let id = s.save("k", "/t.jsonl", &page()).unwrap();
+            s.keep("k", &id, "s", Some("{}")).unwrap().unwrap();
+        }
+        let kept = s.kept().unwrap();
+        assert_eq!(kept.len(), KEPT_MAX);
+        assert!(kept.iter().all(|(id, _)| s.html(KEPT, id).unwrap().is_some()));
     }
 
     #[test]

@@ -48,7 +48,7 @@ const ENTRIES: &[HelpEntry] = &[
         tools: &[],
         doc: r##"# presentation — apresentação interativa (`html_render` com `presentation`)
 
-O dono vê um botão na conversa, abre em tela cheia, percorre as cenas, escolhe, comenta, salva se quiser e envia. A resposta chega como mensagem dele, começando por `Resposta à apresentação "<título>"`.
+O dono vê um botão na conversa, abre em tela cheia, percorre as cenas, escolhe, comenta e envia. As escolhas ficam salvas sozinhas, e a que ele respondeu continua em "Anteriores" depois da sessão. A resposta chega como mensagem dele, começando por `Resposta à apresentação "<título>"`.
 
 - **Antes de publicar:** levante os dados reais (código, rotas, banco) e confira com `draft: true` e `width: 1400`: o print traz todas as cenas empilhadas, e `console` traz o erro de cada uma. Corrigir depois de publicada é publicar outra.
 - **Quantas cenas:** as que o assunto pede. Um plano simples sai com duas ou três; escolha só, com uma cena de `decisions`.
@@ -76,7 +76,7 @@ O dono vê um botão na conversa, abre em tela cheia, percorre as cenas, escolhe
 - **Tela inteira sua:** `html` ou `path` no lugar de `scenes`. O documento é seu, a moldura não aparece e a API `hangar` já está carregada: ponha você o botão que chama `hangar.send()`.
 - **API `hangar`:** `answer(rótulo, valor)` (`null` tira), `get(chave, padrão)`, `set(chave, valor)`, `response()` (o texto montado), `send(texto?)`, `save()`, `go(índice, id ou título)`, `next()`, `prev()`, `on("change" | "scene" | "sent", função)`, `reducedMotion`, e as cenas prontas em `map`, `flow`, `checklist`, `decisions` e `steps`, cada uma `(el, dados)`. O que passa por `set` e `answer` volta quando a pessoa reabre.
 - **Aparência:** as variáveis de tema do `html_render`. Imagem local por caminho absoluto é embutida no campo `image` e dentro de `html` e `css`. A cena ocupa a tela: altura em px ou flex, com largura fluida até ~390 px, para o celular.
-- **App antigo** mostra a apresentação dentro da conversa, sem o botão; ali Enviar copia a resposta."##,
+- **App antigo** mostra a apresentação dentro da conversa, sem o botão, com o aviso de atualizar; ali a pessoa copia a resposta e cola na conversa."##,
     },
     HelpEntry {
         topic: "html_render",

@@ -10373,7 +10373,7 @@
   "news_presentation_title": "Server proposal",
   "news_presentation_send": "Send to the agent",
   "native_tour_tip_presentation_title": "The proposal on the full screen",
-  "native_tour_tip_presentation_body": "The agent built a presentation for you: open it, go through the scenes, choose and answer right there.",
+  "native_tour_tip_presentation_body": "The agent built a presentation for you: open it, go through the scenes, choose and send your reply at the end. Your choices are saved on their own.",
   "page_presentation_open": "Open presentation",
   "page_presentation_scene": "1 scene",
   "page_presentation_reply_failed": "The presentation reply was not sent. Open the presentation and send it again.",
