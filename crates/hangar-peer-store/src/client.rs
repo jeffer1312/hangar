@@ -42,6 +42,8 @@ pub const OPEN_TIMEOUT: Duration = Duration::from_secs(150);
 /// Leitura e prazo total de quem espera a outra máquina clonar um repositório: acima dos 10 min que ela
 /// dá ao `git clone`, senão quem pede desiste com o clone ainda correndo lá.
 pub const CLONE_TIMEOUT: Duration = Duration::from_secs(660);
+/// Cada leitura do `download`: cobre a miniatura que o outro PC ainda vai gerar e a pausa de uma rede lenta.
+const DOWNLOAD_READ_TIMEOUT: Duration = Duration::from_secs(20);
 /// Corpo com senha sem `Content-Length`: cobre a maior senha do cofre (16 KiB) com todo byte
 /// escapado no JSON, para o vetor não crescer.
 const SECRET_RESERVE: usize = 128 * 1024;
@@ -265,6 +267,8 @@ struct Connections {
     cloning: OnceLock<reqwest::Client>,
     /// `send_secret` (curto e longo): sem redirect.
     secret: OnceLock<reqwest::Client>,
+    /// `download`: sem redirect e sem prazo total.
+    downloading: OnceLock<reqwest::Client>,
     long: OnceLock<reqwest::Client>,
     ssh: Mutex<HashMap<String, tunnel::Slot>>,
 }
@@ -554,6 +558,42 @@ impl PeerClient {
                 // O Caddy também dá 502 vazio quando o Hangar cai depois de receber: a escrita não se repete.
                 raw_once(http, server, &url, token, method, "application/json", headers, body, limit).await
                     .map_err(|failed| Failed { bare_502: read && failed.bare_502, ..failed })
+            }
+        }).await
+    }
+
+    /// Um arquivo de lá, em fluxo: volta com os cabeçalhos lidos e o corpo por ler, sem prazo total (um vídeo leva o tempo
+    /// que levar). O 304 e o 416 são resposta, não recusa: quem pediu o trecho ou a revalidação precisa deles.
+    pub async fn download(&self, server: &str, path: &str, headers: &[(&'static str, String)]) -> Result<reqwest::Response, (PeerError, bool)> {
+        let book = self.book.clone();
+        let key = server.to_owned();
+        let cfg = tokio::task::spawn_blocking(move || book.get(&key)).await.ok().flatten().ok_or((PeerError::Unknown, true))?;
+        let http = match self.connections.downloading.get() {
+            Some(http) => http,
+            None => {
+                let built = hangar_core::net::http_client().redirect(reqwest::redirect::Policy::none())
+                    .connect_timeout(CONNECT_TIMEOUT).read_timeout(DOWNLOAD_READ_TIMEOUT).build()
+                    .map_err(|e| (transport(server, &e), true))?;
+                self.connections.downloading.get_or_init(|| built)
+            }
+        };
+        self.over_routes(server, &cfg, false, |_, _, base, token| {
+            let url = format!("{base}{path}");
+            async move {
+                let mut req = http.get(url).bearer_auth(token);
+                for (name, value) in headers { req = req.header(*name, value); }
+                let mut resp = req.send().await.map_err(|e| Failed::from_send(server, &e))?;
+                let status = resp.status();
+                if status.is_success() || matches!(status.as_u16(), 304 | 416) { return Ok(resp); }
+                let mut raw = Vec::new();
+                let complete = loop {
+                    match resp.chunk().await {
+                        Ok(Some(chunk)) if raw.len() + chunk.len() <= MAX_BODY => raw.extend_from_slice(&chunk),
+                        Ok(None) => break true,
+                        Ok(Some(_)) | Err(_) => break false,
+                    }
+                };
+                Err(Failed::refused(status, &raw, complete))
             }
         }).await
     }

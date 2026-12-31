@@ -701,7 +701,7 @@ pub const API_ROUTES: &[(&str, &str)] = &[
     ("/api/sessions/{}/model/options", "sessions.model.options"), ("/api/archive/{}/{}/history", "archive.history"),
     ("/api/fleet/sessions", "fleet.sessions"), ("/api/fleet/sessions/{}/{}/input", "fleet.sessions.input"),
     ("/api/fleet/sessions/{}/{}/select", "fleet.sessions.select"), ("/api/fleet/sessions/{}/{}/answer", "fleet.sessions.answer"),
-    ("/api/fleet/sessions/{}/{}/history", "fleet.sessions.history"),
+    ("/api/fleet/sessions/{}/{}/history", "fleet.sessions.history"), ("/api/fleet/sessions/{}/{}/file", "fleet.sessions.file"),
     ("/api/own-assistant", "own_assistant"), ("/api/own-assistant/requests/{}", "own_assistant.requests.item"), ("/api/orgs", "orgs"), ("/api/orgs/profile", "orgs.profile"), ("/api/orgs/join", "orgs.join"),
     ("/api/orgs/invites", "orgs.invites"), ("/api/orgs/{}/members", "orgs.members"),
     ("/api/orgs/{}/members/{}", "orgs.members.item"), ("/api/orgs/{}/join-invites", "orgs.join_invites"),
