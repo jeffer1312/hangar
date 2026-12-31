@@ -1308,7 +1308,9 @@ fn boxed(v: &Value, p: &Value, c: &Ctx, at: &Spot, lit: bool) -> AnyElement {
     if let Some(v) = cols(&first(p, &["marginRight", "marginX", "margin"])) { el = el.mr(px(v)); }
     // O fundo do lugar, opaco: com o vidro o `inset` fica translúcido, e a linha de baixo atravessaria o cartão.
     if let Some(c) = box_background(p, theme::inset().alpha(1.)) { el = el.bg(c); }
-    if p["borderStyle"].is_string() {
+    // A faixa já tem o fundo dela: caixa dentro de caixa some, e fica só a borda com cor de aviso.
+    let nested = c.site == BAND_SITE && !theme::before_themes() && color(&p["borderColor"]).is_none();
+    if p["borderStyle"].is_string() && !nested {
         el = el.border_1().rounded(px(4.)).border_color(color(&p["borderColor"]).unwrap_or_else(theme::border));
     }
     if p["overflow"] == "hidden" { el = el.overflow_hidden(); }

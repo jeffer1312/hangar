@@ -252,6 +252,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Linha entre áreas, caixa na Central e fundo de campo da barra perguntam a `theme::sheet_layout()`; tela nova precisa ficar certa nos
   dois. Tema muda cor, nunca liga nem desliga a folha. Na folha, painel solto de tema claro sobre fundo liso é opaco, e a Solidez não
   age nele. [Decisão](#folha-única-como-opção-e-paleta-nova-do-claro-30122026).
+- **Na conversa, o trabalho do agente usa um tom só (`theme::work_fill`), e a resposta fica no fundo da página.** Linhas seguidas de
+  ferramenta, pensamento, subagente e a linha ao vivo formam um bloco (`work_frame`), sem borda, cartão ou selo com fundo dentro dele. A
+  altura da linha não pode depender das vizinhas: a lista é virtual e não mede de novo quando elas mudam; só o arredondamento das pontas
+  depende. A faixa acima da caixa de mensagem usa o mesmo tom e encaixa atrás dela (`bar_tucked`). Nada disso vale em "Conversa de antes"
+  (`before_themes`). [Motivo](#trabalho-do-agente-num-tom-só-na-conversa-31122026).
 
 ### App Expo
 
@@ -3924,6 +3929,21 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
 - **Tamanho em Anexos.** As conversas guardadas entram no total, que sem elas dizia não haver nada; ainda não têm linha própria na legenda.
 - **O desktop nativo não tem este recurso.**
 - **Falha de disco** vai ao diário como `chat.tail_failed`, com a operação e o nome do erro, sem caminho nem texto.
+
+## Trabalho do agente num tom só na conversa (31/12/2026)
+
+- **Caso.** No tema Claro a resposta, o "Pensou", o cartão de subagentes, a faixa do job e a caixa de mensagem ficavam todos no mesmo branco,
+  separados só por bordas, com caixa dentro de caixa. O dono pediu mais diferença entre as partes e que a regra valesse em todos os temas.
+- **O mesmo defeito nos outros temas, medido.** Contraste entre o fundo da conversa e `surface`: 1,00 em Claro, Clássico claro e Neutro
+  claro; 1,05 no Claude; 1,08 no Tokyo Night; 1,11 no Dark; 1,13 em Fiorde e Neutro escuro; 1,18 no Vidro; 1,25 no Clássico escuro.
+- **O tom é `raised` limitado a um degrau de 1,10 do fundo.** O `raised` inteiro do Clássico escuro quase igualava a caixa de mensagem. Tema em
+  que ele não chega a esse degrau anda em direção ao texto; com transparência ou imagem de fundo, entra um véu de 5% do texto.
+- **Descartado.** Dar borda a cada parte (mais caixas, o defeito de origem) e uma cor por tipo de trabalho (compete com a resposta).
+- **Bloco sem depender das vizinhas na altura.** O respiro interno é constante em todas as linhas; o de fora, depois do bloco, entra na
+  assinatura da linha (`after_card`). Medir pela vizinha deixaria a altura velha quando ela chegasse depois.
+- **Encaixe da faixa.** Não encaixa com o grupo na mesma linha, com o painel "Na fila" aberto entre as duas nem com transparência, em que
+  apareceria através da caixa.
+- **Sem prova ainda.** Clique e ponteiro, fundo com imagem e os visuais Chips, Claude Desktop e Árvore não foram vistos no app.
 
 ## Folha única como opção, e paleta nova do Claro (30/12/2026)
 

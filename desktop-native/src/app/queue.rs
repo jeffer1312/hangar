@@ -81,6 +81,9 @@ impl QueueUi {
         (self.slide, self.drawn, self.planned) = (None, None, None);
     }
 
+    /// O painel está fechado e parado.
+    pub(super) fn settled_closed(&self) -> bool { !self.open && self.slide.is_none() }
+
     /// Quanto da altura o painel mostra agora: 1 aberto, 0 fechado, entre os dois enquanto desliza.
     fn fraction(&self) -> f32 {
         match self.slide {

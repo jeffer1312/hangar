@@ -25,6 +25,7 @@ Telas disponíveis:
   sidebar          Lista de sessões (Conversas e Barra lateral), editor das linhas e a cena ao vivo (sidebar_fixture.py)
   main-machine     Máquina principal: escolha, marcadas, enviando, pronto, falha, ao vivo, a página com o que falta decidir e com a última mudança, e a tela de decidir em cada passo (sidebar_fixture.py)
   sheet            Moldura da janela: folha única e com divisórias, na Central e na conversa, em painéis colados, soltos e abas (sidebar_fixture.py)
+  work-blocks      Conversa com o trabalho do agente em blocos e a faixa atrás da caixa de mensagem: claro, escuros, Claude, solta, rodando e grupo (sidebar_fixture.py)
   music-player     Player do PC: cartão, faixa, escondido, o ajuste na Aparência e a novidade (sidebar_fixture.py)
   dictation        Ditado: pílula com o limite, áudios do rascunho, tirar, Desfazer, parada no limite e áudio guardado (sidebar_fixture.py)
   transcription-models  Modelos da transcrição na página Voz: lista, medindo, chave recusada, serviço sem lista e sem internet (sidebar_fixture.py)
@@ -683,6 +684,19 @@ run_sheet() {
     run_fixture_screen sidebar_fixture.py "${specs[@]}"
 }
 
+run_work_blocks() {
+    [[ -n ${GALERIA_WIDTH:-} ]] || WIN_W=1280
+    [[ -n ${GALERIA_HEIGHT:-} ]] || WIN_H=950
+    [[ -n ${GALERIA_VIDEO_SECS:-} ]] || VIDEO_SECS=5
+    local fixture_args=() specs=() st open
+    for st in claro escuro claude dark solta rodando grupo; do
+        open=conferir-ci-e-pacotes-da-main
+        [[ $st != grupo ]] || open=ABC-12-coordenadora
+        specs+=("$st|XDG_CONFIG_HOME='$TMP_ROOT/$SCREEN-fixture/config-trabalho-$st' HANGAR_NATIVE_KEEP_MOTION=1 HANGAR_NATIVE_OPEN=session:$open|3500")
+    done
+    run_fixture_screen sidebar_fixture.py "${specs[@]}"
+}
+
 run_music_player() {
     # A prévia da novidade abre 3 s depois de o app subir.
     local PREVIEW_WAIT=3
@@ -856,10 +870,11 @@ case "$SCREEN" in
     sidebar) run_sidebar ;;
     main-machine) run_main_machine ;;
     sheet) run_sheet ;;
+    work-blocks) run_work_blocks ;;
     music-player) run_music_player ;;
     dictation) run_dictation ;;
     transcription-models) run_transcription_models ;;
     *)
-        echo "galeria: tela desconhecida '$SCREEN' (disponíveis: instalador, assistant-cards, computer-steps, costs, new-chat, sidebar, sheet, main-machine, music-player, dictation, transcription-models)" >&2
+        echo "galeria: tela desconhecida '$SCREEN' (disponíveis: instalador, assistant-cards, computer-steps, costs, new-chat, sidebar, sheet, work-blocks, main-machine, music-player, dictation, transcription-models)" >&2
         exit 2 ;;
 esac

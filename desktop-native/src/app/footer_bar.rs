@@ -109,7 +109,10 @@ impl Hangar {
             let row = column.band(element).flex_shrink_0().pt(px(7.)).pb(px(3.));
             out.push(row.into_any_element());
         }
+        self.bar_tucked = false;
         if !should_show_bar(!task_lists.is_empty(), !agents.is_empty(), band.is_some()) { return out; }
+        // Com o grupo na mesma faixa ou o painel "Na fila" no meio, ela não encosta na caixa.
+        self.bar_tucked = theme::tucks_bar() && group.is_none() && self.queue.settled_closed();
 
         // Não muta `footer_drawer` durante `render`: no quadro de carregamento ou em prévia de aba
         // as listas ainda podem estar vazias; `effective_drawer` decide o desenho atual sem apagar a escolha.
@@ -148,6 +151,8 @@ impl Hangar {
         out.push(
             frame(bar)
                 .min_h(px(BAND_MIN_HEIGHT))
+                // O último bloco da conversa não encosta na faixa.
+                .when(self.bar_tucked, |el| el.pt(px(8.)))
                 .into_any_element(),
         );
         out
@@ -383,6 +388,8 @@ impl Hangar {
             .border_1()
             .border_color(theme::border())
             .bg(theme::boxed())
+            .when(!theme::before_themes(), |el| el.border_0().bg(theme::work_fill()))
+            .when(self.bar_tucked, |el| el.mb_0().px(px(12.)).py(px(8.)).rounded_t(px(17.)).rounded_b(px(0.)))
             .when(shared, |el| el.p_0().border_0().bg(transparent_black()))
             .font_family(theme::ui_font())
             .text_size(px(12.5))

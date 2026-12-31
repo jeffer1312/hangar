@@ -1557,6 +1557,8 @@ pub struct Hangar {
     terminal_suggestion: String,
     /// Faixa acima do prompt que os mods do Claude Code desenham, como veio do SSE `plugin_ui`.
     plugin_band: Value,
+    /// A faixa acima da caixa de mensagem encosta nela neste quadro.
+    bar_tucked: bool,
     /// Listas de tarefas extraídas da faixa via contrato genérico `hangar:tasks:v1:`.
     plugin_tasks: Vec<crate::plugin_ui::PluginTaskList>,
     plugin_context_cards: Vec<crate::plugin_ui::ContextCardSpec>,
@@ -2109,7 +2111,7 @@ impl Hangar {
             agent_models: HashMap::new(),
             tag_hover: None,
             mention_peek: None,
-            terminal_suggestion: String::new(), plugin_band: Value::Null, plugin_tasks: Vec::new(), plugin_context_cards: Vec::new(), plugin_expanded: None, plugin_pane_trees: HashMap::new(), plugin_panes: Vec::new(), plugin_shown: None, plugin_columns: None, plugin_source: None, plugin_caps: Vec::new(), plugin_local_tab: None, plugin_external_tab: None, plugin_presentations: HashMap::new(), footer_drawer: HashMap::new(), footer_drawer_preview: footer_bar::FooterDrawer::None, footer_dock_hash: 0, tasks_in_footer: true, linked_children_open: HashSet::new(), linked: Default::default(), coord_float: Default::default(), plugin_body_scrolls: HashMap::new(), plugin_question_focus: cx.focus_handle(), plugin_tabs_scroll: ScrollHandle::new(), plugin_tabs_seen: None, plugin_tabs_waits: 0, plugin_hovered: HashSet::new(), plugin_open_steps: HashSet::new(), plugin_fields: HashMap::new(), plugin_draws: 0, plugin_toasts_seen: Default::default(), plugin_toasts_shown: Default::default(), recent: None, media: MediaCache::new(), media_fetches: Arc::new(tokio::sync::Semaphore::new(6)), display_scale: 1., media_reveal: HashMap::new(), pages: page_card::Pages::new(window.window_handle()), full_images: viewer::full_images(), stats: None,
+            terminal_suggestion: String::new(), plugin_band: Value::Null, bar_tucked: false, plugin_tasks: Vec::new(), plugin_context_cards: Vec::new(), plugin_expanded: None, plugin_pane_trees: HashMap::new(), plugin_panes: Vec::new(), plugin_shown: None, plugin_columns: None, plugin_source: None, plugin_caps: Vec::new(), plugin_local_tab: None, plugin_external_tab: None, plugin_presentations: HashMap::new(), footer_drawer: HashMap::new(), footer_drawer_preview: footer_bar::FooterDrawer::None, footer_dock_hash: 0, tasks_in_footer: true, linked_children_open: HashSet::new(), linked: Default::default(), coord_float: Default::default(), plugin_body_scrolls: HashMap::new(), plugin_question_focus: cx.focus_handle(), plugin_tabs_scroll: ScrollHandle::new(), plugin_tabs_seen: None, plugin_tabs_waits: 0, plugin_hovered: HashSet::new(), plugin_open_steps: HashSet::new(), plugin_fields: HashMap::new(), plugin_draws: 0, plugin_toasts_seen: Default::default(), plugin_toasts_shown: Default::default(), recent: None, media: MediaCache::new(), media_fetches: Arc::new(tokio::sync::Semaphore::new(6)), display_scale: 1., media_reveal: HashMap::new(), pages: page_card::Pages::new(window.window_handle()), full_images: viewer::full_images(), stats: None,
             side: side::Side::default(), ports: Default::default(),
             #[cfg(not(target_os = "macos"))]
             browser_hosts: Default::default(),
@@ -7349,14 +7351,17 @@ impl Hangar {
         // A linha de aviso tem o ritmo das linhas de ferramenta, não o de uma mensagem.
         let message = id == PREVIEW || id == landing::OPENING || id == send_flight::LOCAL_SEND || notice.is_none() && compacted.is_none() && matches!(self.prefix_items().get(index), Some(Item::Event(_)));
         let card_gap = after_card(self.prefix_items(), &self.chat.events, index);
+        let work = self.work_row(index).then(|| WorkEdges { first: index == 0 || !self.work_row(index - 1), last: !self.work_row(index + 1) });
         // Conversa nova (pele Terminal): o trilho que liga os passos, interrompido em volta do ponto de cada linha.
         let rail = self.rail_dot(index).map(|dot| Rail {
             top: index > 0 && self.rail_dot(index - 1).is_some(),
-            bottom: self.rail_dot(index + 1).is_some() || self.row_ids.get(index + 1).is_some_and(|id| id == WORKING),
+            bottom: self.rail_dot(index + 1).is_some() || self.row_ids.get(index + 1).is_some_and(|id| id == WORKING) && !self.work_row(index + 1),
             dot,
             above: if card_gap { 8. } else { 0. },
         });
-        let row = row_frame(inner, message, rail).when(card_gap, |el| el.pt(px(8.)));
+        // A linha parada do turno tem a altura da que roda, que fica no bloco.
+        let pad = if theme::before_themes() { None } else if compacted.is_some() { Some(8.) } else if id == WORKING && work.is_none() { Some(WORK_PAD) } else { None };
+        let row = match work { Some(edges) => work_frame(inner, edges), None => row_frame(inner, message, rail) }.when_some(pad, |el, pad| el.py(px(pad))).when(card_gap, |el| el.pt(px(if message && !theme::before_themes() { 16. } else { 8. })));
         // Pede quadro só para a área da conversa, e só enquanto a linha entra; rolar até ela depois não a anima de novo.
         let entering = self.arrived.get(&id).map(|at| motion::FADE_IN.raw(*at)).filter(|raw| *raw < 1. && !cx.reduce_motion());
         let row = match entering {
@@ -7384,6 +7389,17 @@ impl Hangar {
         row.id(SharedString::from(id)).into_any_element()
     }
 
+    /// Se a linha `index` faz parte do bloco de trabalho do agente. Linhas seguidas formam um bloco só.
+    fn work_row(&self, index: usize) -> bool {
+        if theme::before_themes() { return false; }
+        match self.row_ids.get(index).map(String::as_str) {
+            None => false,
+            Some(LIVE_THINKING) => true,
+            Some(WORKING) => self.chat.turn_done.is_none() || self.sending_shown(),
+            Some(_) => self.prefix_items().get(index).is_some_and(|item| work_item(item, &self.chat.events)),
+        }
+    }
+
     /// Se a linha `index` entra no trilho da conversa nova e onde fica o centro do ponto dela, medido do topo da linha:
     /// `None` fica fora (bolha, cartão, aviso, grupo com raciocínio).
     fn rail_dot(&self, index: usize) -> Option<f32> {
@@ -7393,6 +7409,7 @@ impl Hangar {
             || [PREVIEW, LIVE_THINKING, WORKING, landing::OPENING, send_flight::LOCAL_SEND].contains(&id.as_str()) {
             return None;
         }
+        if self.work_row(index) { return None; }
         // Medido dentro da coluna, sem o respiro da linha: o meio da linha de 19 px do cabeçalho.
         const TOOL_DOT: f32 = 19. / 2.;
         match self.conversation.items.get(index)? {
@@ -7605,11 +7622,12 @@ impl Hangar {
                 .into_any_element();
         }
         let row = if sending {
-            working_line_box().child(self.orb_label_slot(panes::Area::Conversation, "working-orb", working_orb::OrbActivity::Think, tr("sending"),
+            working_line_box().when(!theme::before_themes(), |el| el.px(px(7.))).child(self.orb_label_slot(panes::Area::Conversation, "working-orb", working_orb::OrbActivity::Think, tr("sending"),
                 working_orb::OrbLabelStyle { gap: 8., size: 12., weight: FontWeight::NORMAL }))
         } else {
-            // Sem recuo: a marca começa na borda da coluna, alinhada com o texto das mensagens.
-            self.work_line(&[]).0.when(appearance::conversation_beta(), |el| el.border_t_1().border_color(theme::border()))
+            self.work_line(&[]).0.map(|el| if !theme::before_themes() { el.px(px(7.)) }
+                // Sem recuo: a marca começa na borda da coluna, alinhada com o texto das mensagens.
+                else { el.when(appearance::conversation_beta(), |el| el.border_t_1().border_color(theme::border())) })
         };
         if cx.reduce_motion() { return row.into_any_element(); }
         row.with_animation("working-line-in", Animation::new(WORKING_FADE).with_easing(motion::ease_out),
@@ -8926,7 +8944,7 @@ impl Hangar {
         };
         let owner_ask = self.render_owner_ask(readable, blocked || stopping, cx);
         let card = composer_card(focused || owner_ask.is_some())
-            .when(in_conversation, |el| el.rounded(px(17.)).pl(px(12.)).pr(px(14.)))
+            .when(in_conversation, |el| el.rounded(px(17.)).pl(px(12.)).pr(px(14.)).shadow(theme::composer_shadow()))
             .when(narrow, |el| el.px(px(if tight { 5. } else { 10. })))
             .when(central, |el| el.gap(px(4.)).pt(px(6.)).pb(px(6.)))
             .when(beta && narrow && !central && !new_chat, |el| el.gap(px(14.)).pt(px(14.)).pb(px(12.)))
@@ -8949,6 +8967,9 @@ impl Hangar {
         // Na Central, os pontinhos da borda acendem a partir do logo conforme o texto cresce.
         let panel = if central {
             div().relative().child(panel).children(self.central_composer_glow(central_chars, focused)).into_any_element()
+        } else if in_conversation && self.bar_tucked && tag_card.is_none() && queue_row.is_none() {
+            // O fundo da faixa de cima continua atrás dos cantos da caixa.
+            div().relative().child(div().absolute().top_0().left_0().right_0().h(px(18.)).bg(theme::work_fill())).child(panel).into_any_element()
         } else { panel };
         div().id("composer").relative().flex_shrink_0().w_full().px(px(inset))
             .pb(px(if central { 0. } else { 10. })).flex().justify_center()
@@ -9409,15 +9430,45 @@ fn chat_text_runnable(view: &Entity<TextViewState>, cx: &App, runner: Option<Wea
 const ROW_GROUP: &str = "message-row";
 
 /// Recuo e coluna de uma linha da conversa; mensagem tem mais ar em cima e embaixo.
-/// Linha logo depois de um cartão de subagente que não é outro cartão: o cartão tem borda, e sem respiro a linha encosta
-/// nele. Entra na assinatura da linha, para a altura medida acompanhar quando o cartão chega antes dela.
+/// Linha logo depois de um cartão que não é outro cartão, ou do bloco de trabalho: sem respiro ela encosta no fundo dele. Entra na assinatura da linha, para a altura medida acompanhar quando o cartão chega antes dela.
 fn after_card(items: &[Item], events: &[ChatEvent], index: usize) -> bool {
     let card = |item: Option<&Item>| match item {
         Some(Item::Agents { .. }) => true,
         Some(Item::Tool(t)) => conversation::opens_card(events, *t),
         _ => false,
     };
-    index > 0 && items.get(index).is_some() && card(items.get(index - 1)) && !card(items.get(index))
+    let work = |item: Option<&Item>| item.is_some_and(|item| work_item(item, events));
+    if index == 0 || items.get(index).is_none() { return false; }
+    let (before, now) = (items.get(index - 1), items.get(index));
+    if work(before) { !work(now) } else { card(before) && !card(now) }
+}
+
+/// O trabalho do agente: ferramentas, pensamento e subagentes. Página, Computer Use e sessão ligada têm cartão próprio, e
+/// no visual Chips as chamadas já vêm na tabela delas.
+fn work_item(item: &Item, events: &[ChatEvent]) -> bool {
+    if theme::before_themes() { return false; }
+    let chips = || appearance::get().tool_look == appearance::ToolLook::Chips;
+    let linked = |t: &Tool| conversation::linked_call(events, *t).is_some();
+    match item {
+        Item::Tool(t) if events.get(t.call).is_some_and(|call| conversation::is_agent_call(call.tool_name.as_deref())) => !linked(t),
+        Item::Tool(t) => !conversation::opens_card(events, *t) && !chips(),
+        Item::Group { tools, .. } => conversation::has_visible_thinking(events, tools) || !chips(),
+        Item::Agents { tools, .. } => !tools.iter().any(linked),
+        _ => false,
+    }
+}
+
+/// As pontas do bloco de trabalho, onde ele arredonda. A altura da linha não depende das vizinhas: elas mudam sem que
+/// esta seja medida de novo.
+#[derive(Clone, Copy)]
+struct WorkEdges { first: bool, last: bool }
+
+const WORK_PAD: f32 = 4.;
+
+fn work_frame(inner: AnyElement, WorkEdges { first, last }: WorkEdges) -> Div {
+    let block = div().w_full().px(px(6.)).py(px(WORK_PAD)).bg(theme::work_fill())
+        .when(first, |el| el.rounded_t(px(12.))).when(last, |el| el.rounded_b(px(12.))).child(inner);
+    div().w_full().px(px(16.)).flex().justify_center().child(column_box().px(px(column_padding())).child(block))
 }
 
 /// O trilho da linha na conversa nova: `top` liga à linha de cima e `bottom` à de baixo (ou à linha do turno); `dot` é a altura do centro do ponto dentro da coluna
@@ -14211,16 +14262,19 @@ mod tests {
     }
 
     #[test]
-    fn row_after_an_agent_card_gets_room_but_the_next_card_does_not() {
+    fn row_after_a_card_gets_room_but_the_next_card_does_not() {
         let call = |name: &str| ChatEvent { kind: "tool_use".into(), tool_name: Some(name.into()), ..Default::default() };
-        let events = vec![call("Agent"), call("Agent"), ChatEvent { kind: "thinking".into(), ..Default::default() }, call("Bash")];
+        const PAGE: &str = "mcp__hangar__html_render";
+        let events = vec![call("Agent"), call("Agent"), ChatEvent { kind: "thinking".into(), ..Default::default() }, call("Bash"), call(PAGE), call(PAGE)];
         use crate::conversation::{Item, Tool};
         let tool = |call| Item::Tool(Tool { call, result: None });
-        let items = vec![tool(0), tool(1), Item::Group { id: "g".into(), tools: vec![Tool { call: 2, result: None }] }, tool(3)];
+        assert!(super::work_item(&tool(0), &events) && super::work_item(&tool(3), &events) && !super::work_item(&tool(4), &events));
+        let items = vec![tool(4), tool(5), Item::Group { id: "g".into(), tools: vec![Tool { call: 2, result: None }] }, tool(3)];
         let room = |items: &[Item]| (0..5).map(|i| super::after_card(items, &events, i)).collect::<Vec<bool>>();
         assert_eq!(room(&items), [false, false, true, false, false]);
         let batch = vec![Item::Agents { id: "a".into(), tools: vec![Tool { call: 0, result: None }, Tool { call: 1, result: None }] }, tool(3)];
-        assert_eq!(room(&batch), [false, true, false, false, false]);
+        assert_eq!(room(&batch), [false; 5], "o lote e o comando seguem no mesmo bloco de trabalho");
+        assert_eq!(room(&[tool(3), Item::Event(2)]), [false, true, false, false, false], "o que vem depois do bloco respira");
     }
 
     #[test]

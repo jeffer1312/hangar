@@ -540,10 +540,10 @@ impl Hangar {
         Button::new(SharedString::from(format!("work-line-{row}")))
             .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::text())
                 .hover(theme::hover()).active(theme::hover()))
-            .w_full().h_auto().px(px(4.)).py(px(0.)).rounded(px(8.)).toggled(open)
+            .w_full().h_auto().pl(px(if theme::before_themes() { 4. } else { 7. })).pr(px(4.)).py(px(0.)).rounded(px(8.)).toggled(open)
             .accessibility_label(done.iter().fold(action, |label, item| format!("{label} · {item}")))
             .child(div().w_full().flex().items_center().gap(px(10.))
-                .child(line.min_w_0().when(clock_slot || !appearance::conversation_beta(), |el| el.flex_1()))
+                .child(line.min_w_0().when(clock_slot || !appearance::conversation_beta() || !theme::before_themes(), |el| el.flex_1()))
                 .child(chrome::small_icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 14., theme::muted())))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(toggle_key.clone(), cx)))
     }
@@ -630,34 +630,39 @@ impl Hangar {
             .then(|| self.brain_pulse_slot(panes::Area::Conversation, format!("capsule-brain-{row}"), 15.));
         let toggle_key = row.to_owned();
         let a11y_label = shown_meta.iter().chain(&memory_item).fold(headline.clone(), |label, item| format!("{label} · {item}"));
-        let headline_el = div().min_w_0().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme::text())
-            .when(theme::classic(), |el| el.text_color(theme::body_text()))
+        // No bloco de trabalho o resumo recua para a resposta aparecer; o que falhou segue em vermelho.
+        let block = !theme::before_themes();
+        let headline_el = div().min_w_0().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM)
+            .text_color(if block { theme::muted() } else if theme::classic() { theme::body_text() } else { theme::text() })
             .child(headline);
-        let clock_el = summary.duration.filter(|_| !live).map(|d| div().font_family(theme::CODE_MONO).text_size(px(11.5))
-            .text_color(theme::muted()).child(chrome::format_elapsed(d)));
+        let clock = summary.duration.filter(|_| !live).map(chrome::format_elapsed);
+        let clock_el = (block || clock.is_some()).then(|| div().font_family(theme::CODE_MONO).text_size(px(11.5))
+            .text_color(if block { theme::faint() } else { theme::muted() })
+            .when(block, |el| el.min_w(px(agent_group::TIME_W)).text_right())
+            .children(clock));
 
-        let beta = appearance::conversation_beta();
+        let spread = block || !appearance::conversation_beta();
         let header = if hosts_work_line { self.work_line_header(row, open, &done, cx) } else { Button::new(SharedString::from(format!("capsule-{row}")))
             .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::text())
                 .hover(theme::hover()).active(theme::hover()))
-            .w_full().h_auto().px(px(4.)).py(px(5.)).rounded(px(8.)).toggled(open)
+            .w_full().h_auto().px(px(4.)).py(px(if block { 2. } else { 5. })).rounded(px(8.)).toggled(open)
             .accessibility_label(a11y_label)
-            .child(div().w_full().flex().items_center().gap(px(if beta { 16. } else { 10. }))
-                .when(!beta, |el| el.justify_between())
-                .child(div().min_w_0().when(!beta, |el| el.flex_1()).flex().items_center().gap(px(8.)).overflow_hidden()
+            .child(div().w_full().flex().items_center().gap(px(if spread { 10. } else { 16. }))
+                .when(spread, |el| el.justify_between())
+                .child(div().min_w_0().when(spread, |el| el.flex_1()).flex().items_center().gap(px(8.)).overflow_hidden()
                     .child(chrome::brain_badge(24., 15., pulse_slot))
                     .child(headline_el)
                     .when(!shown_meta.is_empty(), |el| {
-                        el.child(div().min_w_0().truncate().text_size(px(12.)).text_color(theme::muted())
-                            .child(format!("· {}", shown_meta.join(" · "))))
+                        el.child(div().min_w_0().truncate().text_size(px(12.)).text_color(if block { theme::faint() } else { theme::muted() })
+                            .child(if block { shown_meta.join(" · ") } else { format!("· {}", shown_meta.join(" · ")) }))
                     })
                     .when_some(memory_item, |el, item| el.child(div().flex_shrink_0().flex().gap(px(4.)).text_size(px(12.))
                         .child(div().text_color(theme::muted()).child("·"))
                         .child(div().text_color(theme::accent_text()).child(item)))))
                 .child(div().flex_none().flex().items_center().gap(px(8.))
                     .when(summary.failed > 0 && !live, |el| {
-                        el.child(div().flex_shrink_0().px(px(6.)).py(px(1.)).rounded(px(5.)).bg(theme::danger().alpha(0.12))
-                            .text_size(px(11.5)).text_color(theme::danger()).child(rows::failed_count(summary.failed)))
+                        el.child(div().flex_shrink_0().when(!block, |el| el.px(px(6.)).py(px(1.)).rounded(px(5.)).bg(theme::danger().alpha(0.12)))
+                            .text_size(px(if block { 12. } else { 11.5 })).text_color(theme::danger()).child(rows::failed_count(summary.failed)))
                     })
                     .children(clock_el)
                     .child(chrome::small_icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 14., theme::muted()))))

@@ -98,11 +98,66 @@ SHEET = {"folha-colada": ("claro", "attached", "sidebar"), "folha-solta": ("clar
          "folha-claude": ("claude", "attached", "bottom_tabs"), "folha-escuro": ("dark", "attached", "sidebar"),
          "divisorias": ("claro", "attached", "sidebar"), "divisorias-solta": ("claro", "floating", "sidebar"),
          "divisorias-conversa": ("claro", "attached", "sidebar"), "divisorias-escuro": ("dark", "attached", "sidebar")}
+# A conversa com blocos de trabalho: tema, modo e painéis de cada cena.
+TALK = {"claro": ("claro", "light", "attached"), "escuro": ("classic", "dark", "attached"), "claude": ("claude", "light", "attached"), "dark": ("dark", "dark", "attached"),
+        "solta": ("claro", "light", "floating"), "rodando": ("claro", "light", "attached"), "grupo": ("claro", "light", "attached")}
+TALK_SESSION = "conferir-ci-e-pacotes-da-main"
 USE = [("claude", 6.1, 41.8), ("codex", 2.4, 17.3), ("antigravity", 0.7, 3.9)]
 PROJECTS = [("/fixture/loja", 4.3, 29.5), ("/fixture/site-loja", 2.6, 18.2), ("/fixture/api-loja", 1.5, 10.6), ("/fixture/estudos", 0.8, 4.7)]
 WORK = EVENTS + [{"kind": "user_msg", "id": "u2", "text": "Agora deixa a do meio como padrão e confere se o texto ficou inteiro.", "ts": NOW - 95},
     {"kind": "tool_use", "id": "t1", "tool_use_id": "t1", "tool_name": "Read", "tool_input": {"file_path": "/fixture/loja/vozes.json"}, "ts": NOW - 80},
     {"kind": "tool_result", "id": "r1", "tool_use_id": "t1", "result": "3 vozes", "ts": NOW - 79}]
+
+
+def work(prefix, at, thoughts, calls, failed=0, last=None):
+    """Pensamentos e chamadas seguidos, com o tempo entre a primeira e a última; as primeiras `failed` chamadas falham."""
+    out, ts = [], NOW - at
+    for n in range(max(thoughts, len(calls))):
+        if n < thoughts:
+            out.append({"kind": "thinking", "id": f"{prefix}-p{n}", "text": "**Conferindo o pacote do Windows.** O passo de assinatura lê a versão do arquivo errado.", "ts": ts})
+        if n < len(calls):
+            name, value = calls[n]
+            key = {"Read": "file_path", "Edit": "file_path", "Bash": "command"}[name]
+            extra = {"old_string": "versao = ler(pacote)", "new_string": "versao = ler(manifesto)"} if name == "Edit" else {}
+            out += [{"kind": "tool_use", "id": f"{prefix}-c{n}", "tool_use_id": f"{prefix}-c{n}", "tool_name": name, "tool_input": {key: value, **extra}, "ts": ts + 4},
+                    {"kind": "tool_result", "id": f"{prefix}-r{n}", "tool_use_id": f"{prefix}-c{n}", "result": "ok", "is_error": n < failed, "ts": ts + 9}]
+        ts += 12
+    if last:
+        out[-1]["ts"] = NOW - at + last
+    return out
+
+
+def helpers(at):
+    tasks = ("Revisar a assinatura do pacote", "Conferir os testes no Windows")
+    calls = [{"kind": "tool_use", "id": f"h{n}", "tool_use_id": f"h{n}", "tool_name": "Agent", "tool_input": {"description": task, "prompt": task, "subagent_type": "Explore"}, "ts": NOW - at}
+             for n, task in enumerate(tasks)]
+    return calls + [{"kind": "tool_result", "id": f"hr{n}", "tool_use_id": f"h{n}", "result": "Nenhum defeito encontrado.", "ts": NOW - at + 57} for n in range(len(tasks))]
+
+
+FIXES = [("Read", "/fixture/loja/empacotar.py"), ("Edit", "/fixture/loja/empacotar.py"), ("Bash", "python -m build"), ("Edit", "/fixture/loja/assinar.py"), ("Bash", "gh run view 4821")]
+TALK_EVENTS = [
+    {"kind": "user_msg", "id": "t-u1", "text": "o pacote do windows quebrou na main, da uma olhada?", "ts": NOW - 900},
+    *work("w1", 880, 1, FIXES[2:3], last=3),
+    {"kind": "notice", "id": "t-n1", "text": "compacted", "compacted_tokens": 520_000, "ts": NOW - 860},
+    *work("w2", 840, 4, FIXES, last=116), *helpers(700), *work("w3", 630, 1, []),
+    {"kind": "assistant_msg", "id": "t-a1", "text": "Apliquei a correção. As duas revisões não acharam defeito, só uma condição repetida, que estou tirando antes de abrir o PR.", "ts": NOW - 620},
+    *work("w4", 600, 4, FIXES * 3, failed=5, last=311),
+    {"kind": "assistant_msg", "id": "t-a2", "ts": NOW - 200, "text": "O pacote do Windows já está na `main`, pelo PR #88, com o CI verde.\n\n"
+        "- **Assinatura:** lia a versão do pacote antigo; agora lê do manifesto.\n- **Testes:** o caso que faltava entrou junto.\n\n"
+        "**Sem conferir:** não instalei o pacote numa máquina Windows.\n\nCommit `e65edbb`, branch `fix/macos-server-tests`, `git status` limpo."},
+]
+TALK_RUNNING = TALK_EVENTS + [{"kind": "user_msg", "id": "t-u2", "text": "roda de novo só pra garantir", "ts": NOW - 40}, *work("w5", 35, 2, FIXES[:2]),
+    {"kind": "tool_use", "id": "w5-live", "tool_use_id": "w5-live", "tool_name": "Bash", "tool_input": {"command": "gh run watch 4822"}, "ts": NOW - 13}]
+
+
+def text_node(text, **props):
+    return {"type": "Text", "props": props, "children": [text]}
+
+
+# A faixa de um mod como ele a publica: a linha da branch e a caixa do job embaixo.
+BAND = {"type": "Box", "props": {"flexDirection": "column"}, "children": [
+    {"type": "Box", "props": {"flexDirection": "row", "gap": 1}, "children": [text_node("main", bold=True), text_node("✓45", color="green")]},
+    {"type": "Box", "props": {"borderStyle": "round", "paddingX": 1, "marginLeft": 2}, "children": [text_node("main c6dce89", bold=True), text_node(" · Tudo pronto · 45/45 jobs · 45m 30s", dimColor=True)]}]}
 
 
 def bucket(key, millions, cost, sessions=9):
@@ -237,6 +292,14 @@ class Handler(BaseHTTPRequestHandler):
         if len(parts) == 4 and parts[:2] == ["api", "sessions"]:
             if scene.startswith("sheet") and parts[3] == "project-shortcuts":
                 return self.respond({"name": "loja", "key": "/fixture/loja", "items": []})
+            if scene.startswith("talk") and not self.server.away and parts[2] == (MEMBERS[0] if scene == "talk-group" else TALK_SESSION):
+                running = scene == "talk-work"
+                if parts[3] == "events":
+                    state = {"session": parts[2], "state": "working" if running else "idle", "headless": True, **({"label": "Pensando…"} if running else {})}
+                    first = [("plugin_ui", {"above": BAND, "panes": [], "shown_id": None, "source": "surface"})] if scene != "talk-group" else []
+                    return self.stream("state", lambda: state, first)
+                if parts[3] == "history":
+                    return self.respond(TALK_RUNNING if running else TALK_EVENTS)
             if scene == "sheet-work" and parts[2] == "migrar-npm-para-bun" and not self.server.away:
                 if parts[3] == "events":
                     return self.stream("state", lambda: {"session": parts[2], "state": "working", "label": "Pensando…", "headless": True})
@@ -296,6 +359,7 @@ CONFIGS = [
     *[(name, name, "tabs", False, None) for name in ("models-list", "models-measuring", "models-key-rejected", "models-no-list", "models-offline")],
     ("ao-vivo", "live", "conversations", False, {"options": MIX}),
     *[(name, "sheet-work" if "conversa" in name else "sheet", navigation, False, {"options": MIX}) for name, (_, _, navigation) in SHEET.items()],
+    *[(f"trabalho-{name}", {"rodando": "talk-work", "grupo": "talk-group"}.get(name, "talk"), "sidebar", False, {"options": MIX}) for name in TALK],
     *[(f"musica-{look}", "music", "conversations", False, {"options": MIX}) for look in ("card", "strip", "hidden")],
 ]
 
@@ -307,6 +371,11 @@ def music_look(name):
 
 def sheet_look(name):
     """O tema pronto com os ajustes dele, como o app o aplica, e a Central com os cartões que a fixture responde."""
+    if name.removeprefix("trabalho-") in TALK and name.startswith("trabalho-"):
+        theme, mode, panels = TALK[name.removeprefix("trabalho-")]
+        ready = json.loads((REPO / f"crates/hangar-themes/builtin/{theme}.json").read_text())
+        return {**ready.get("settings", {}), "theme_id": theme, "theme": mode, "panels": panels, "navigation": "sidebar", "window_layout": "sheet", "sidebar_width": 320,
+                "conversation_beta": True, "tool_look": "terminal", "thinking_collapsed": True}
     if name not in SHEET:
         return {}
     theme, panels, navigation = SHEET[name]

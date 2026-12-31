@@ -95,16 +95,17 @@ pub(crate) fn agent_clock() -> Div {
 /// O cartão do subagente sem estado: o tempo, a marca e o fim vêm prontos de quem chama.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn agent_card(id: SharedString, name: String, description: String, model: Option<String>, failed: bool,
-    timer: Option<AnyElement>, mark: Option<AnyElement>, ending: Option<AnyElement>, cx: &App) -> Button {
+    timer: Option<AnyElement>, mark: Option<AnyElement>, ending: Option<AnyElement>, in_work: bool, cx: &App) -> Button {
     let tint = if failed { theme::warning() } else { theme::muted() };
     let label = format!("{}: {name} · {description}", super::activity::web("tool_abrir_agente"));
     // Conversa nova: o cartão na largura do conteúdo, ícone solto, o estado antes do modelo e o modelo com o ponto.
     if crate::appearance::conversation_beta() {
         return Button::new(id)
-            .custom(ButtonCustomVariant::new(cx).color(theme::raised()).foreground(theme::text()).hover(theme::hover()).active(theme::hover()))
-            .max_w_full().h(px(40.)).p_0().rounded(px(10.))
+            .custom(ButtonCustomVariant::new(cx).color(if in_work { transparent_black() } else { theme::raised() }).foreground(theme::text()).hover(theme::hover()).active(theme::hover()))
+            .max_w_full().h(px(if in_work { 28. } else { 40. })).p_0().rounded(px(if in_work { 8. } else { 10. }))
             .accessibility_label(label)
-            .child(div().h_full().min_w_0().pl(px(12.)).pr(px(10.)).rounded(px(10.)).border_1().border_color(theme::border())
+            .child(div().h_full().min_w_0()
+                .map(|el| if in_work { el.pl(px(8.)).pr(px(4.)) } else { el.pl(px(12.)).pr(px(10.)).rounded(px(10.)).border_1().border_color(theme::border()) })
                 .flex().items_center().gap(px(10.)).text_size(px(13.))
                 .child(chrome::small_icon(IconName::Bot, 16., tint))
                 .child(div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).text_color(if failed { theme::warning() } else { theme::text() }).child(name))
@@ -116,8 +117,9 @@ pub(crate) fn agent_card(id: SharedString, name: String, description: String, mo
                 .child(chrome::small_icon(IconName::ExternalLink, 14., theme::faint())));
     }
     Button::new(id)
-        .custom(ButtonCustomVariant::new(cx).color(theme::boxed()).foreground(theme::text()).hover(theme::hover()).active(theme::hover()))
-        .w_full().h(px(38.)).px(px(10.)).rounded(px(9.)).border_1().border_color(theme::border())
+        .custom(ButtonCustomVariant::new(cx).color(if in_work { transparent_black() } else { theme::boxed() }).foreground(theme::text()).hover(theme::hover()).active(theme::hover()))
+        .w_full().h(px(if in_work { 28. } else { 38. })).px(px(if in_work { 7. } else { 10. })).rounded(px(9.))
+        .when(!in_work, |el| el.border_1().border_color(theme::border()))
         .accessibility_label(label)
         .child(div().w_full().min_w_0().flex().items_center().gap(px(8.)).text_size(px(13.))
             // Ladrilho de 18 com o ícone de 12, como o do Zeron.
@@ -368,7 +370,7 @@ impl Hangar {
         }))) };
         let mark = running.then(|| self.working_mark_slot(super::panes::Area::Conversation, format!("agent-{key}"), 12., theme::accent()));
         let ending = failed.then(|| if duration.is_some() { chrome::small_icon(IconName::CircleX, 13., theme::warning()).into_any_element() } else { failed_ending() });
-        let card = agent_card(SharedString::from(format!("agent-card-{key}")), name, description, model, failed, timer, mark, ending, cx)
+        let card = agent_card(SharedString::from(format!("agent-card-{key}")), name, description, model, failed, timer, mark, ending, !theme::before_themes(), cx)
             .on_click(cx.listener(move |this, _, _, cx| this.open_agent(request.clone(), cx)));
         // Conversa nova: o cartão tem a largura do conteúdo e fica encostado à esquerda da coluna.
         if crate::appearance::conversation_beta() { return Some(div().w_full().flex().child(card).into_any_element()); }
