@@ -14199,6 +14199,8 @@
   "native_tour_tip_transcription_models_body": "Measure shows how long each model takes. Click one to switch right away.",
   "mobile_tour_tip_voice_providers_title": "Choose who speaks with you",
   "mobile_tour_tip_voice_providers_body": "In Details, the voice can use your Codex or your Google account.",
+  "mobile_tour_tip_voice_orb_title": "The voice goes with you",
+  "mobile_tour_tip_voice_orb_body": "Tap it to open the voice call. The buttons beside it mute and hang up.",
   "native_tour_tip_voice_providers_title": "Choose who speaks with you",
   "native_tour_tip_voice_providers_body": "The voice can use your Codex or your Google account.",
   "native_tour_tip_voice_orb_title": "The voice goes with you",

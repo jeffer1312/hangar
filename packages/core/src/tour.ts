@@ -210,6 +210,9 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'night', anchor: 'home-night', need: 'none', screen: 'home' },
   // A escolha mora em Detalhes, dentro da folha da voz, que cobre o balão: a dica aponta o botão que a abre.
   { id: 'voice-providers', anchor: 'home-voice', need: 'none', screen: 'home' },
+  // Só existe durante a chamada, na lista e na conversa. `settings`, sem passo de tour: senão a orbe diria ao tour que a pessoa está na
+  // tela de um passo quando não está.
+  { id: 'voice-orb', anchor: 'voice-orb', need: 'none', screen: 'settings' },
   // A linha do subagente parece só o andamento: a dica diz que tocar abre a conversa dele.
   { id: 'subagent-group', anchor: 'subagent-group', need: 'none', screen: 'chat' },
 ];
