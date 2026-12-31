@@ -205,6 +205,7 @@ impl Controller {
     pub(super) fn close_key(&mut self, call: CallId, key: Key) {
         log("close_session sent");
         self.closing = true;
+        self.doing(Act::Close, &key.1, Some(key.clone()));
         let ctx = self.ctx();
         tokio::spawn(async move {
             let result = ctx.machines.close(&key.0, &key.1).await;
@@ -295,6 +296,7 @@ impl Controller {
         }
         // Vigiada antes do envio: um turno curto pode acabar antes de a resposta do POST voltar.
         self.watched.insert(key.clone());
+        self.doing(Act::Send, &key.1, Some(key.clone()));
         let ctx = self.ctx();
         tokio::spawn(async move {
             let result = ctx.machines.send(&key.0, &key.1, &request).await;
@@ -455,6 +457,7 @@ impl Controller {
     /// sessão nasce, e a resposta ao organizador espera a entrega e a troca no aparelho.
     pub(super) fn open(&mut self, call: CallId, request: OpenRequest) {
         log(format!("open_session start provider={} request={}", request.provider, request.request.is_some()));
+        self.doing(Act::Open, request.name.as_deref().unwrap_or_default(), None);
         let ctx = self.ctx();
         tokio::spawn(async move {
             let machine = match pick_machine(&ctx.machines, request.server.as_deref()) {

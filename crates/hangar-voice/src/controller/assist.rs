@@ -250,6 +250,7 @@ impl Controller {
 
     pub(super) fn interrupt_key(&mut self, call: CallId, key: Key) {
         log("interrupt_session sent");
+        self.doing(Act::Interrupt, &key.1, Some(key.clone()));
         let ctx = self.ctx();
         tokio::spawn(async move {
             let path = format!("/api/sessions/{}/interrupt?clear=false", enc(&key.1));

@@ -320,6 +320,7 @@ impl Controller {
                 self.stop_computer();
                 self.pending_question = None;
                 self.deeds.clear_warning();
+                self.deeds.end_all();
                 let s = &mut self.snap;
                 (s.phase, s.mode, s.draft, s.activity, s.action, s.stalled) = ("closed", Mode::Direct, None, Activity::Idle, None, false);
                 s.thought.clear();
@@ -408,6 +409,7 @@ impl Controller {
             Done::Watch { rows, unreachable, fired } => self.on_watch(rows, &unreachable, fired),
             Done::History { key, row, result } => self.on_history(key, row, result),
             Done::Sent { key, turn, error: Some(error), .. } => {
+                self.deeds.end(Act::Send, Some(&key));
                 // Recusa certa não entregou nada: a sessão volta a poder receber o reenvio do mesmo turno e deixa de ser
                 // vigiada. Incerto fica marcado e vigiado, porque pode ter chegado.
                 if error.certain {
@@ -419,6 +421,7 @@ impl Controller {
                 self.action_failed("send_to_session", error.text);
             }
             Done::Sent { key, accepted, error: None, .. } => {
+                self.deeds.end(Act::Send, Some(&key));
                 if accepted { self.deeds.did(format!("Mandou o pedido para a sessão {}", key.1), Some(Act::Send), Some(key.clone()), false, deeds::now_ms()); }
                 self.follow_sent(key);
             }
@@ -443,7 +446,7 @@ impl Controller {
                             if self.target.is_none() { self.retarget(); }
                         }
                     }
-                    Err(text) => self.fail(call, "close_session", text),
+                    Err(text) => { self.deeds.end(Act::Close, Some(&key)); self.fail(call, "close_session", text); }
                 }
             }
             Done::Opened { call, machine, name, sent, reopened, notice } => self.opened(call, machine, name, sent, reopened, notice),
@@ -456,7 +459,10 @@ impl Controller {
                 self.voice.session_answer("A pergunta não chegou à sessão.".into());
             },
             Done::Jev(asked, result) => self.on_jev(asked, result),
-            Done::Failed { code, text } => self.action_failed(code, text),
+            Done::Failed { code, text } => {
+                match code { "interrupt_session" => self.deeds.end(Act::Interrupt, None), "open_session" => self.deeds.end(Act::Open, None), _ => {} }
+                self.action_failed(code, text);
+            }
             Done::ComputerStep { run, step } => if run == self.computer_run && self.snap.computer.is_some() {
                 self.snap.computer = Some(sentence(&step));
             },
@@ -713,6 +719,7 @@ impl Controller {
             "server": self.machines.own_label,
             "client": self.client,
             "memory": s.memory,
+            "doing": self.deeds.doing_json(),
             "done": self.deeds.done_json(),
             "unfulfilled": self.deeds.warning_json(),
         })

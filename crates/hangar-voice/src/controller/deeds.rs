@@ -25,10 +25,14 @@ struct Deed { act: Option<Act>, session: Option<Key>, ok: bool, at: i64 }
 /// Fala da voz que afirma uma ação, à espera do prazo da ferramenta. `sessions`: as abertas quando ela falou.
 struct Doubt { text: String, at: i64, since: i64, due: i64, sessions: Vec<Key> }
 
+/// Ação que começou e ainda não respondeu; `session` vazia é a que está nascendo.
+struct Doing { id: u64, act: Act, text: String, session: Option<Key> }
+
 pub(super) struct Warning { id: u64, act: Act, session: Option<Key>, text: String, can_run: bool }
 
 #[derive(Default)]
 pub(super) struct Deeds {
+    doing: Vec<Doing>,
     done: VecDeque<Done>,
     ran: VecDeque<Deed>,
     /// Quando começou cada fala dele.
@@ -53,6 +57,19 @@ fn push<T>(list: &mut VecDeque<T>, item: T, keep: usize) {
 
 impl Deeds {
     fn id(&mut self) -> u64 { self.next += 1; self.next }
+
+    fn start(&mut self, act: Act, text: String, session: Option<Key>) {
+        let id = self.id();
+        self.doing.push(Doing { id, act, text, session });
+    }
+
+    /// A ação respondeu, bem ou mal. Sem `session`, a mais antiga daquele tipo.
+    pub(super) fn end(&mut self, act: Act, session: Option<&Key>) {
+        let same = |d: &Doing| d.act == act && (session.is_none() || d.session.is_none() || d.session.as_ref() == session);
+        if let Some(i) = self.doing.iter().position(same) { self.doing.remove(i); }
+    }
+
+    pub(super) fn end_all(&mut self) { self.doing.clear(); }
 
     /// Fala nova dele que já chegou em texto.
     pub(super) fn asked(&mut self, text: String, at: i64) {
@@ -81,6 +98,7 @@ impl Deeds {
 
     /// Deu certo e entra na lista. `tapped`: pelo botão do aviso, sem fala.
     pub(super) fn did(&mut self, text: String, act: Option<Act>, session: Option<Key>, tapped: bool, at: i64) {
+        if let Some(act) = act { self.end(act, session.as_ref()); }
         if self.warning.as_ref().is_some_and(|w| Some(w.act) == act && (w.session.is_none() || w.session == session)) { self.warning = None; }
         push(&mut self.ran, Deed { act, session: session.clone(), ok: true, at }, RAN_KEEP);
         let (asked, asked_at) = match &self.asked {
@@ -144,6 +162,10 @@ impl Deeds {
         if self.warning.as_ref().is_some_and(|w| w.act == Act::Close && w.session.as_ref().is_some_and(&gone)) { self.warning = None; }
     }
 
+    pub(super) fn doing_json(&self) -> Value {
+        self.doing.last().map_or(Value::Null, |d| json!({"id": d.id, "text": d.text, "session": session_json(d.session.as_ref())}))
+    }
+
     pub(super) fn done_json(&self) -> Value {
         self.done.iter().map(|d| json!({"id": d.id, "text": d.text, "asked": d.asked, "at": d.at, "session": session_json(d.session.as_ref())})).collect()
     }
@@ -176,6 +198,16 @@ fn warning_text(claim: &Claim, name: Option<&str>) -> String {
     };
     let said = if claim.doing { doing } else { did };
     match name { Some(name) => format!("A voz disse que {said} a {name}, mas {still}."), None => format!("A voz disse que {said} uma sessão, mas {none}.") }
+}
+
+fn doing_text(act: Act, name: &str) -> String {
+    let doing = match act {
+        Act::Close => "Fechando a sessão",
+        Act::Interrupt => "Interrompendo a sessão",
+        Act::Open => "Abrindo a sessão",
+        Act::Send => "Mandando o pedido para a sessão",
+    };
+    if name.is_empty() { doing.to_owned() } else { format!("{doing} {name}") }
 }
 
 /// O que uma ferramenta de MCP fez, em frase; `None` para a que só lê ou não se sabe o que mudou.
@@ -219,6 +251,16 @@ fn outside_reads(tool: &str) -> bool {
 }
 
 impl Controller {
+    /// Uma ação sobre a sessão começou; quem a termina é `did`, `end` ou a falha.
+    pub(super) fn doing(&mut self, act: Act, name: &str, session: Option<Key>) {
+        self.deeds.start(act, doing_text(act, name), session);
+        self.dirty = true;
+    }
+
+    fn session_named(&self, name: &str) -> Option<Key> {
+        self.rows.iter().find(|(_, row)| row.name == name).map(|(machine, row)| (machine.clone(), row.name.clone()))
+    }
+
     /// Uma ação que deu certo. `tapped`: pelo botão do aviso.
     pub(super) fn did(&mut self, tapped: bool, text: String, act: Option<Act>, session: Option<Key>) {
         self.deeds.did(text, act, session, tapped, now_ms());
@@ -235,14 +277,19 @@ impl Controller {
         let Some(ok) = ok else {
             self.deeds.outside += 1;
             self.voice.outside_tool();
+            if let Some((_, Some(act), Some(name))) = outside_deed(tool, arguments) { self.doing(act, &name, self.session_named(&name)); }
             return;
         };
         self.deeds.outside = self.deeds.outside.saturating_sub(1);
         if tool == "session_read" { self.deeds.read(now_ms()); }
-        if !ok { return; }
-        match outside_deed(tool, arguments) {
+        let deed = outside_deed(tool, arguments);
+        if !ok {
+            if let Some((_, Some(act), Some(name))) = deed { self.deeds.end(act, self.session_named(&name).as_ref()); self.dirty = true; }
+            return;
+        }
+        match deed {
             Some((text, act, name)) => {
-                let session = name.and_then(|name| self.rows.iter().find(|(_, row)| row.name == name)).map(|(machine, row)| (machine.clone(), row.name.clone()));
+                let session = name.and_then(|name| self.session_named(&name));
                 self.deeds.did(text, act, session, false, now_ms());
                 self.dirty = true;
             }
@@ -392,6 +439,22 @@ mod tests {
         warning(&mut deeds);
         deeds.closed_elsewhere(|key| key.1 == "teste");
         assert!(deeds.warning_json().is_null());
+    }
+
+    #[test]
+    fn an_action_shows_while_it_runs_and_leaves_when_it_answers() {
+        let mut deeds = Deeds::default();
+        deeds.start(Act::Close, "Fechando a sessão teste".into(), Some(key("teste")));
+        deeds.start(Act::Send, "Mandando".into(), Some(key("backup")));
+        deeds.end(Act::Send, Some(&key("teste")));
+        assert_eq!(deeds.doing_json()["session"]["name"], "backup", "a de outra sessão não termina esta");
+        deeds.end(Act::Send, Some(&key("backup")));
+        assert_eq!(deeds.doing_json()["session"]["name"], "teste");
+        deeds.did("Fechou a sessão teste".into(), Some(Act::Close), Some(key("teste")), false, 1);
+        assert!(deeds.doing_json().is_null());
+        deeds.start(Act::Open, "Abrindo a sessão".into(), None);
+        deeds.did("Abriu a sessão nova".into(), Some(Act::Open), Some(key("nova")), false, 2);
+        assert!(deeds.doing_json().is_null(), "a que nasceu termina a abertura sem nome");
     }
 
     #[test]

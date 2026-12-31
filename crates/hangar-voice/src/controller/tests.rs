@@ -515,11 +515,13 @@ async fn the_button_does_what_the_voice_only_said() {
     assert_eq!(controller.state_json()["unfulfilled"], warning, "o toque num aviso velho não vale para este");
     controller.on_device(ToController::Device(ClientMsg::Unfulfilled { id, run: true }));
     assert!(controller.state_json()["unfulfilled"].is_null());
+    assert_eq!(controller.state_json()["doing"]["session"], json!({"server": "", "name": "web"}), "o fechamento começou");
     let closed = controller.done_rx.as_mut().unwrap().recv().await.unwrap();
     controller.on_done(closed);
     assert_eq!(rig.api.lock().unwrap().deleted, vec!["web".to_owned()]);
     let state = controller.state_json();
     assert!(state["done"][0]["text"].as_str().unwrap().contains("web") && state["done"][0]["asked"].is_null(), "{state}");
+    assert!(state["doing"].is_null());
 }
 
 #[tokio::test]
