@@ -1,6 +1,8 @@
-//! A pasta de trabalho do assistente próprio: o que o app grava e onde a sessão pedida por ele nasce.
+//! A pasta de trabalho do assistente próprio, onde a sessão pedida por ele nasce, e o pedido para ligar a página dele.
+use hangar_own_assistant::{Outcome, Requests};
+use hangar_server::connect::devices::Store;
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 struct Rig { home: tempfile::TempDir, base: String, task: tokio::task::JoinHandle<()> }
 
@@ -100,4 +102,74 @@ async fn what_the_field_does_not_accept_creates_no_folder() {
     let child = rig.open(json!({"name": "a", "assistant_folder": true, "creator": "visita"})).await;
     assert_eq!((child.0, code(&child)), (403, "erro_fora_da_pasta"));
     assert_eq!(std::fs::read_dir(rig.at("projetos")).unwrap().count(), 0);
+}
+
+/// O servidor com a fila de pedidos e a loja de aparelhos à mão.
+struct Asked { rig: Rig, requests: Arc<Requests>, devices: Arc<Store> }
+
+impl Asked {
+    async fn start() -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let requests = Arc::new(Requests::default());
+        let devices = Arc::new(Store::new(home.path().join("connect"), None));
+        let (own, store) = (requests.clone(), devices.clone());
+        let (base, task) = crate::common::serve_home(home.path(), move |state| (state.own_assistant_requests, state.connect_devices) = (own, store)).await;
+        Self { rig: Rig { home, base, task }, requests, devices }
+    }
+
+    fn card(&self) -> hangar_own_assistant::Card { self.requests.feed().borrow().requests[0].clone() }
+
+    async fn answer(&self, token: &str, id: &str, body: Value) -> (u16, Value) {
+        self.rig.send(reqwest::Method::POST, &format!("/api/own-assistant/requests/{id}"), token, Some(body)).await
+    }
+
+    async fn opens(&self, token: &str) -> bool { self.rig.send(reqwest::Method::GET, "/api/own-assistant", token, None).await.0 == 200 }
+}
+
+/// Teto da espera por um desfecho que já saiu.
+const IN_TIME: Duration = Duration::from_secs(60);
+
+#[tokio::test]
+async fn the_page_key_is_not_the_owner_password_and_stops_when_replaced_or_taken_away() {
+    let asked = Asked::start().await;
+    let mut keys = Vec::new();
+    for _ in 0..2 {
+        let waiting = asked.requests.open("casa", "web", "Harvey", "http://127.0.0.1:8790").unwrap();
+        let card = asked.card();
+        let (status, key) = asked.answer("fixture-owner", &card.id, json!({"interaction_id": card.interaction_id, "decision": "allow"})).await;
+        assert_eq!(status, 200);
+        assert_eq!(waiting.settle(IN_TIME).await, Outcome::Connected);
+        keys.push((key["device_id"].as_str().unwrap().to_owned(), key["token"].as_str().unwrap().to_owned()));
+    }
+    let [(first_id, first), (id, token)] = &keys[..] else { panic!("duas chaves") };
+    assert!(token != "fixture-owner" && token != first);
+    assert_eq!(first_id, id, "ligar de novo não soma aparelho");
+    assert!(!asked.opens(first).await && asked.opens(token).await);
+    // A chave da página não responde pedido: ela emitiria outra para si.
+    let _waiting = asked.requests.open("casa", "web", "Outro", "http://127.0.0.1:8791").unwrap();
+    let card = asked.card();
+    let refused = asked.answer(token, &card.id, json!({"interaction_id": card.interaction_id, "decision": "allow"})).await;
+    assert_eq!((refused.0, code(&refused)), (403, "connect_owner_secret_refused"));
+    let gone = asked.rig.send(reqwest::Method::DELETE, &format!("/api/connect/devices/{id}"), "fixture-owner", None).await;
+    assert_eq!(gone.0, 200, "{gone:?}");
+    assert!(!asked.opens(token).await && !asked.devices.is_active(id));
+}
+
+#[tokio::test]
+async fn a_refusal_or_an_answer_out_of_place_issues_no_key() {
+    let asked = Asked::start().await;
+    let waiting = asked.requests.open("casa", "web", "Harvey", "http://127.0.0.1:8790").unwrap();
+    let card = asked.card();
+    let allow = |interaction: &str| json!({"interaction_id": interaction, "decision": "allow"});
+    let stranger = asked.answer("errado", &card.id, allow(&card.interaction_id)).await;
+    assert!(matches!(stranger.0, 401 | 403), "{stranger:?}");
+    let stale = asked.answer("fixture-owner", &card.id, allow("outra")).await;
+    assert_eq!((stale.0, code(&stale)), (409, "erro_interacao_desatualizada"));
+    assert_eq!(asked.answer("fixture-owner", &card.id, json!({"decision": "allow"})).await.0, 422);
+    let declined = asked.answer("fixture-owner", &card.id, json!({"interaction_id": card.interaction_id, "decision": "decline"})).await;
+    assert_eq!(declined, (200, json!({"ok": true})));
+    assert_eq!(waiting.settle(IN_TIME).await, Outcome::Declined);
+    let lost = asked.answer("fixture-owner", &card.id, allow(&card.interaction_id)).await;
+    assert_eq!((lost.0, code(&lost)), (404, "own_assistant_request_lost"));
+    assert!(asked.devices.list().is_empty());
 }

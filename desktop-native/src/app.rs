@@ -2613,6 +2613,7 @@ impl Hangar {
         (self.integrations_page, self.plugins_page, self.vault_page) = (None, None, None);
         self.memory_page_connection_dropped();
         whatsapp_outbox::drop_outbox(&mut self.whatsapp_outbox, &key, cx);
+        self.set_own_requests(&key, None, cx);
         self.close_terminal(false, window, cx);
         // As respostas da conexão velha são descartadas: a prévia ficaria esperando para sempre.
         self.close_tab_preview(cx);
@@ -3408,6 +3409,13 @@ impl Hangar {
                         },
                         _ => (None, None),
                     };
+                    // Pedidos para ligar o assistente próprio, com a mesma regra da queda.
+                    let own_requests = match &update {
+                        servers::RemoteUpdate::Stream(Update::Offline(_)) => Some(None),
+                        servers::RemoteUpdate::Sessions(Err(error)) if matches!(error.status, Some(401 | 403 | 410)) => Some(None),
+                        servers::RemoteUpdate::Stream(Update::Frame(frame)) if frame.event == "own_assistant" => Some(Some(frame.data.clone())),
+                        _ => None,
+                    };
                     // Pedidos de aprovação das integrações MCP dela (quedas e 401/403/410; o frame `integrations_approvals` é validado e aplicado em `receive_remote`).
                     let integrations = match &update {
                         servers::RemoteUpdate::Stream(Update::Offline(_)) => Some(None),
@@ -3447,6 +3455,7 @@ impl Hangar {
                         if let Some(data) = vault { let _ = self.set_vault_requests(&key, data.as_ref(), window, cx); }
                         if let Some(data) = integrations { let _ = self.set_integration_requests(&key, data.as_ref(), cx); }
                         if let Some(data) = whatsapp { let _ = self.set_whatsapp_outbox(&key, data.as_ref(), cx); }
+                        if let Some(data) = own_requests { let _ = self.set_own_requests(&key, data.as_ref(), cx); }
                         if let Some(data) = nav { self.receive_nav(&key, data, window, cx); }
                         return;
                     }
@@ -3490,6 +3499,9 @@ impl Hangar {
                         self.notify_areas(panes::AreaSet::NAV, cx);
                     }
                     if let Some(data) = whatsapp && self.set_whatsapp_outbox(&key, data.as_ref(), cx) == Some(true) {
+                        self.notify_areas(panes::AreaSet::NAV, cx);
+                    }
+                    if let Some(data) = own_requests && self.set_own_requests(&key, data.as_ref(), cx) {
                         self.notify_areas(panes::AreaSet::NAV, cx);
                     }
                     if let Some(data) = nav { self.receive_nav(&key, data, window, cx); }
@@ -3614,6 +3626,7 @@ impl Hangar {
                 self.first_list_arrived(false, window);
                 if self.auth_lost(&error) {
                     let key = self.active_key();
+                    if self.set_own_requests(&key, None, cx) { self.redraw(panes::Area::Nav, cx); }
                     if self.set_integration_requests(&key, None, cx) {
                         self.redraw(panes::Area::Nav, cx);
                     }
@@ -3697,6 +3710,7 @@ impl Hangar {
                     if self.set_vault_requests(&server, None, window, cx) { self.redraw(panes::Area::Nav, cx); }
                     if self.set_integration_requests(&server, None, cx) { self.redraw(panes::Area::Nav, cx); }
                     if self.set_whatsapp_outbox(&server, None, cx) == Some(true) { self.redraw(panes::Area::Nav, cx); }
+                    if self.set_own_requests(&server, None, cx) { self.redraw(panes::Area::Nav, cx); }
                     self.set_ext_floats(&server, None, cx);
                     if self.clear_music(&server, cx) { self.redraw(panes::Area::Nav, cx); }
                     // Stream da lista caído: o chip e os blocos não mostram terminal velho dele.
@@ -3832,6 +3846,12 @@ impl Hangar {
                     let server = self.active_key();
                     visible = self.set_vault_requests(&server, Some(&frame.data), window, cx);
                     vault_requests::parse(&frame.data).is_some()
+                }
+                else if frame.event == "own_assistant" {
+                    notify_areas = Some(panes::AreaSet::NAV);
+                    let server = self.active_key();
+                    visible = self.set_own_requests(&server, Some(&frame.data), cx);
+                    own_assistant::requests::parse(&frame.data).is_some()
                 }
                 else if frame.event == "integrations_approvals" {
                     notify_areas = Some(panes::AreaSet::NAV);

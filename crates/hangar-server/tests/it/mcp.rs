@@ -562,7 +562,7 @@ async fn a_login_guest_session_acts_as_the_guest() {
     assert!(failed(&outside) && first_text(&outside).contains("dentro da pasta dele"), "{outside}");
     let inside = mcp.call("new_session", json!({"nome": "dentro", "cwd": root.join("nao-existe")})).await;
     assert!(failed(&inside) && first_text(&inside).contains("não existe"), "abre como ela, dentro da pasta: {inside}");
-    for tool in ["vault_list", "vault_exec", "vault_file", "vault_fill", "request_secret", "scheduled_tasks", "browser_open", "browser",
+    for tool in ["vault_list", "vault_exec", "vault_file", "vault_fill", "request_secret", "connect_assistant", "scheduled_tasks", "browser_open", "browser",
         "browser_batch", "browser_goal", "browser_check", "visual_check", "integrations_list", "integration_tools", "integration_call", "whatsapp_chats",
         "whatsapp_draft", "mission", "session_description", "session_rename", "theme", "continue_on_machine", "machines", "music"] {
         let result = mcp.call(tool, json!({})).await;
@@ -1211,6 +1211,25 @@ impl hangar_server::vault::KeyStore for Keys {
 /// Com a sessão no app de outra máquina, o `vault_fill` lê a página pelo canal e manda o valor por dentro do servidor:
 /// o app recebe o valor e o domínio aprovado; a resposta, o `list` e a rota `browser-cmd` nunca o levam. Página que
 /// trocou de domínio entre as duas leituras não recebe nada.
+#[tokio::test(flavor = "multi_thread")]
+async fn connect_assistant_tells_the_agent_the_outcome_and_never_the_key() {
+    let s = scene_tuned(false, None, false, "", Share::Absent, |st| {
+        st.connect_devices = Arc::new(hangar_server::connect::devices::Store::new(st.origins_home.join("connect"), None));
+    }).await;
+    let mut mcp = Mcp::open(s.addr, &[("x-hangar-key", "k123")]).await;
+    let refused = mcp.call("connect_assistant", json!({"name": "Harvey", "url": "http://192.168.0.10:8790"})).await;
+    assert!(failed(&refused) && first_text(&refused).contains("own_assistant_address_insecure"), "{refused}");
+    let mut feed = s.state.own_assistant_requests.feed();
+    let asked = tokio::spawn(async move { mcp.call("connect_assistant", json!({"name": "Harvey", "url": "http://127.0.0.1:8790"})).await });
+    let card = tokio::time::timeout(Duration::from_secs(30), feed.wait_for(|feed| !feed.requests.is_empty())).await.unwrap().unwrap().requests[0].clone();
+    assert_eq!(card.origin, "local::sem-term");
+    let key: Value = client().post(format!("http://{}/api/own-assistant/requests/{}", s.addr, card.id)).bearer_auth(OWNER)
+        .json(&json!({"interaction_id": card.interaction_id, "decision": "allow"})).send().await.unwrap().json().await.unwrap();
+    let told = asked.await.unwrap();
+    assert_eq!(told["structuredContent"], json!({"status": "connected"}), "{told}");
+    for secret in ["token", "device_id"] { assert!(!told.to_string().contains(key[secret].as_str().unwrap()), "{secret}"); }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn vault_fill_reaches_the_app_of_another_machine_inside_the_server() {
     const USER: &str = "usuario-do-cofre-9Qz";

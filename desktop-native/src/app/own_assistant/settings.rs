@@ -22,9 +22,9 @@ struct Fields { name: Entity<InputState>, url: Entity<InputState>, strip: Entity
 
 /// O que dizer de um endereço digitado: inválido, ou aberto sem microfone (a página só o pede em `https` ou nesta máquina).
 #[derive(Debug, PartialEq)]
-enum Address { Empty, Good, NoMicrophone, Bad }
+pub(super) enum Address { Empty, Good, NoMicrophone, Bad }
 
-fn address(text: &str) -> Address {
+pub(super) fn address(text: &str) -> Address {
     if text.trim().is_empty() { return Address::Empty; }
     let Some(site) = AssistantSite::new(text, false, false) else { return Address::Bad };
     let Ok(url) = url::Url::parse(&site.url) else { return Address::Bad };
@@ -85,7 +85,10 @@ impl Hangar {
         self.set_own_config(next, window, cx);
     }
 
-    fn set_own_config(&mut self, next: Config, window: &mut Window, cx: &mut Context<Self>) {
+    /// Os campos nascem de novo com o que está gravado.
+    pub(super) fn forget_own_fields(&mut self) { (self.own_assistant.form.fields, self.own_assistant.form.save) = (None, None); }
+
+    pub(super) fn set_own_config(&mut self, next: Config, window: &mut Window, cx: &mut Context<Self>) {
         let before = std::mem::replace(&mut self.own_assistant.config, next);
         let now = &self.own_assistant.config;
         if before == *now {
@@ -108,6 +111,7 @@ impl Hangar {
             self.own_assistant.icon_read = true;
             store_icon(&self.runtime, None);
         }
+        self.check_own_access(cx);
         if chosen || together || active != was { self.hand_over(window, cx); }
         if renamed { self.rename_own_work(cx); } else if chosen { self.sync_own_work(cx); }
         self.save_own_assistant();
@@ -221,6 +225,7 @@ impl Hangar {
         }).collect());
         let body = if on { self.render_own_fields(window, cx) }
             else { div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(tr("own_assistant_mode_hangar_sub")) };
+        let body = body.children(self.render_own_ending(cx).map(|ending| div().pt(px(18.)).child(ending)));
         let choice = popup::anchor(choice, crate::tour::anchors::OWN_ASSISTANT);
         card(ICON_SWAP, tr("own_assistant_title"), Some(tr("own_assistant_sub")), Some(choice.into_any_element()), body)
     }
@@ -248,6 +253,7 @@ impl Hangar {
             .child(field(tr("own_assistant_url"), input(&fields.url, "own_assistant_url"), hint(url, "own_assistant_url_sub")))
             .child(field(tr("own_assistant_strip"), input(&fields.strip, "own_assistant_strip"), hint(strip, "own_assistant_strip_sub")));
         if !cfg!(target_os = "macos") { body = body.child(field(tr("own_assistant_login"), self.own_login_picker(cx), note(tr("own_assistant_login_sub"), theme::faint()))); }
+        body = body.children(self.render_own_key(cx));
         let together = self.own_assistant.config.together;
         let weak = cx.entity().downgrade();
         let switch = toggle("own-assistant-together".into(), together, self.assistant_switching(), tr("own_assistant_together"), window, cx, move |next, window, cx| {

@@ -80,6 +80,7 @@ members = [
     "hangar-orq",
     "hangar-orq-panel",
     "hangar-other-terminal-policy",
+    "hangar-own-assistant",
     "hangar-package",
     "hangar-pages",
     "hangar-pane-list",

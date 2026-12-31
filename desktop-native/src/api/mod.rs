@@ -324,18 +324,18 @@ fn session_life_key(code: &str) -> Option<(&str, Option<&'static str>)> {
 
 /// O Connect recusa estas ou as atende como aparelho, com menos do que o dono pode.
 fn owner_path(path: &[&str]) -> bool {
-    matches!(path, ["alcance", "pareamento"] | ["connect", ..])
+    matches!(path, ["alcance", "pareamento"] | ["connect", ..] | ["own-assistant", "requests", _])
         || matches!(path, ["peers", rest @ ..] if *rest != ["identificador"])
 }
 
-/// O que o Connect recusa ao aparelho (`connect/gate.rs`, `connect/routes.rs` do servidor):
+/// O que o Connect recusa ao aparelho (`connect/gate.rs`, `connect/routes.rs` e `own_assistant/requests.rs` do servidor):
 /// só isto espera a pergunta ao endereço salvo.
 fn connect_refuses(method: &Method, path: &[&str]) -> bool {
     match path {
         ["alcance", "pareamento"] | ["peers", _, .., "token"] => true,
         ["peers", "app-list"] => method == Method::PUT,
         ["connect"] => method == Method::DELETE,
-        ["connect", "link" | "retry"] | ["connect", "devices", "self"] => method == Method::POST,
+        ["connect", "link" | "retry"] | ["connect", "devices", "self"] | ["own-assistant", "requests", _] => method == Method::POST,
         // Pelo Connect o aparelho só revoga a si, o que ele aprovou e pedido pendente.
         ["connect", "devices", _] => method == Method::DELETE,
         _ => false,

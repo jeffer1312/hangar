@@ -46,6 +46,7 @@ const INDEX_HEAD: &str = "Hangar: sessões, frota, navegador e serviços do dono
 - Parou dependendo do dono, vai mostrar tour/tela ou entregou tudo → `notify_owner`.\n\
 - Prompt agendado/recorrente → `scheduled_tasks`.\n\
 - Pedir senha/token → `request_secret`; segredo salvo → `vault_*`.\n\
+- Fez uma página de assistente para o dono → `connect_assistant` (`hangar_help(\"own_assistant\")`).\n\
 - Ticket → `mission`. Tema do desktop → `theme` (`action=schema`).\n\
 - Em qual PC algo está, conversa de outra sessão → `machines` (antes de perguntar), `fleet_search`, `session_read`.\n";
 
@@ -338,12 +339,13 @@ impl ServerHandler for Handler {
         let message = tool_message(&self.tools.st, name, capture.as_ref().map(|(_, epoch, _)| *epoch));
         let call = tools::observed(message.scope(crate::telemetry_hooks::NO_TELEMETRY.scope((), call)));
         // O rmcp só cancela o token no `notifications/cancelled`: largar o futuro é o que cancela o pedido na dona do cofre
-        // e o que recusa o rascunho do WhatsApp, que mora no binário. O `select!` larga o futuro antes do braço rodar.
-        let ((result, invalid_arguments, failure, browser_verb), cancelled) = if name == "request_secret" || name.starts_with("vault_") || draft.is_some() {
+        // ou o do assistente próprio e o que recusa o rascunho do WhatsApp, que mora no binário. O `select!` larga o futuro antes do braço rodar.
+        let ((result, invalid_arguments, failure, browser_verb), cancelled) = if matches!(name, "request_secret" | "connect_assistant") || name.starts_with("vault_") || draft.is_some() {
             tokio::select! {
                 result = call => (result, false),
                 () = context.ct.cancelled() => ((match draft {
                     Some(draft) => CallToolResult::error(vec![ContentBlock::text(draft.cancelled().await)]),
+                    None if name == "connect_assistant" => CallToolResult::error(vec![ContentBlock::text("own_assistant_cancelled: a chamada foi cancelada")]),
                     None => CallToolResult::error(vec![ContentBlock::text("erro_cofre_cancelado: a chamada foi cancelada")]),
                 }, false, None, None), true),
             }

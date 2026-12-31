@@ -9,6 +9,8 @@ use std::{io, net::SocketAddr, path::{Path, PathBuf}, sync::Arc};
 use crate::{routes::{AppState, gate}, session_defaults::store, session_open::OpenError,
     session_write::{detail_body, json_response}};
 
+pub mod requests;
+
 /// A pasta de quem ainda não deu nome ao assistente.
 const UNNAMED: &str = "Assistente";
 

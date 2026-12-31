@@ -163,6 +163,8 @@ hangar-package = { path = "../hangar-package" }
 hangar-update-news = { path = "../hangar-update-news" }
 hangar-notice-ignores = { path = "../hangar-notice-ignores" }
 hangar-hide-children = { path = "../hangar-hide-children" }
+# O pedido de uma sessão para ligar o assistente próprio (`own_assistant/requests.rs`).
+hangar-own-assistant = { path = "../hangar-own-assistant" }
 hangar-jev-aux-usage = { path = "../hangar-jev-aux-usage" }
 hangar-themes.workspace = true
 hangar-quota-history = { path = "../hangar-quota-history" }
