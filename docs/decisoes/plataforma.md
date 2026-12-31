@@ -13119,8 +13119,7 @@ A página que lista as sessões de todos os PCs não conseguia responder às de 
 - **Por que o 502 vazio do Connect não se repete aqui.** Nas outras chamadas ele quer dizer que o Caddy não alcançou o Hangar, e o endereço salvo é tentado. O
   Caddy também o dá quando o Hangar cai depois de receber, e com a espera longa da escrita isso duplicaria a mensagem. Não foi conferido num Caddy real.
 - **Por que 50 s de espera na escrita.** A sessão que troca de agente segura a porta de entrada por até 30 s, e com terminal a escrita só responde depois de
-  conferida na tela; prazo menor transformaria a recusa exata em incerta. Somados os 5 s de conexão do outro caminho, cabe nos 60 s da página. O histórico usa o
-  prazo comum.
+  conferida na tela; prazo menor transformaria a recusa exata em incerta. Somados os 5 s de conexão do outro caminho, cabe nos 60 s da página. As leituras só têm prazo por leitura.
 - **Por que levar `X-Hangar-Client` e `X-Hangar-Machine`.** Sem eles, o `/input` de lá apaga o aparelho guardado do dono, e o agente deixa de saber que ele está no celular.
 - **Limite.** A cauda vai inteira a cada pedido, sem o `ETag` da rota de lá. As páginas antigas e o detalhe de um trabalho levam o `X-Hangar-History-Page`:
   sem ele, o PC é antigo, ignorou o corte e devolveu a cauda.
@@ -13128,7 +13127,7 @@ A página que lista as sessões de todos os PCs não conseguia responder às de 
 - **Por que as leituras vão pelo `open`, e não pelo `relay`.** O `relay` junta o corpo inteiro na memória e corta em 16 s: um vídeo, ou um histórico grande
   numa rede lenta, não passaria. O `open` só tem prazo por leitura, e o `Range` segue para o vídeo poder ser avançado.
 - **Por que a leitura largada não troca a rota.** Quem fecha a conversa larga as miniaturas no meio. Nas outras chamadas isso faz a próxima começar pelo outro
-  caminho, e toda conversa com o PC da rede local passaria pelo Connect.
+  caminho, e toda conversa com o PC da rede local passaria pelo Connect. O preço: um histórico cortado no meio do corpo também não troca a rota.
 - **Por que sem o `root`.** Com ele a rota de lá abre qualquer arquivo da pasta da sessão. A página só precisa do que a conversa cita, e essa conferência é a de lá.
 - **Por que página sem política ganha `sandbox`.** O arquivo sai na origem deste servidor. O HTML do Hangar vem sem política, porque já se isola num quadro, e a
   página de login de uma rede no meio também: não dá para distinguir, e isoladas as duas funcionam. O 304 passa como veio, senão mudaria a cópia que o
