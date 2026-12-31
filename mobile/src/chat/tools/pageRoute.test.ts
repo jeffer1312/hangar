@@ -22,6 +22,12 @@ describe('rota da página em tela cheia', () => {
     expect(pageFromParams({ title: 'x' })).toBeNull();
   });
 
+  it('a chave da apresentação vai e volta', () => {
+    const href = pageScreenHref('srv', 'sessao-1', { ...page, presentation: { key: 'abc', scenes: 3 } });
+    const params = Object.fromEntries(new URLSearchParams(href.split('?')[1]));
+    expect(pageFromParams(params)?.presentation?.key).toBe('abc');
+  });
+
   it('porta da rota só de 1 a 65535, inteira', () => {
     expect(portFromParam('3000')).toBe(3000);
     expect(portFromParam(['65535'])).toBe(65535);

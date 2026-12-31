@@ -1054,7 +1054,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   a prova de que o arquivo apenas cresceu; sem ela, recomeça. O que vem de fora do transcript (`.meta.json`, data do
   arquivo, nome de outra sessão) não entra no que fica guardado. [Medição](#subagente-lido-de-onde-parou-26122026).
   A lista e o detalhe saem comprimidos para quem aceita ([motivo](frontend.md#trabalho-repetido-com-a-conversa-só-aberta-29122026)).
-- **Página da conversa mora no Rust e some com a sessão.** `html_render` publica dentro do processo
+- **Página da conversa mora no Rust e some com a sessão, menos a apresentação que a pessoa guardou.** `html_render` publica dentro do processo
   do Rust (`pages::routes::publish_value`); lê o dono, convidado não vê. Link e URL do rascunho nunca
   levam token ao transcript; o documento da página nunca tem `allow-same-origin` nem token na URL
   (casca `blob:`; no nativo, contexto de navegador próprio).
@@ -1066,6 +1066,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Todo antes e depois de tela é mostrado por `html_render` com `before_after`**, de qualquer app ou aparelho; é parâmetro, e não
   tool, porque os apps instalados só desenham a página da chamada `html_render`. Evidência em
   [plataforma.md](#antes-e-depois-grande-na-conversa-com-qualquer-imagem-28122026).
+- **Proposta e plano são apresentação: `html_render` com `presentation`.** O Hangar desenha a moldura e as cenas prontas, o agente troca
+  o que quiser por HTML, CSS e JS dele, e a conversa mostra só o botão que abre em tela cheia. Evidência em
+  [plataforma.md](#apresentação-do-agente-com-resposta-na-sessão-30122026).
 - **Prints de antes e depois da tela são do Rust (`hangar-visual` e `visual.rs`), pelo navegador da sessão.**
   Só saem por pedido: a tool `visual_check` (qualquer agente) ou os botões "Marcar antes" e "Comparar" do dono no
   navegador. Nenhum hook de turno tira print nem devolve aviso ao agente
@@ -13128,3 +13131,26 @@ A página que lista as sessões de todos os PCs não conseguia responder às de 
 - **Por que esta máquina é 404.** A página já fala com ela por `/api/sessions`; um segundo caminho local não acrescenta nada.
 
 Os testes foram escritos e não rodaram na máquina de quem escreveu.
+
+## Apresentação do agente com resposta na sessão (30/12/2026)
+
+O dono pediu uma ideia "visualmente e não por texto" e recebia uma página presa na conversa, em que as escolhas não voltavam ao agente e
+que sumia com a sessão.
+
+- **`presentation` no `html_render`**, e não ferramenta nova: os apps só desenham a página dessa chamada, como no `before_after`.
+- **O agente manda dados ou manda tudo.** Cenas prontas (`map`, `flow`, `checklist`, `decisions`, `steps`), cena livre (`html`, `path`, `css`,
+  `js`) ou a tela inteira dele no lugar das cenas. `window.hangar` dá a qualquer uma as escolhas, a gravação e o envio.
+- **O botão na conversa** substitui a página embutida: o motor de página só nasce quando a pessoa abre.
+- **A resposta é mensagem da pessoa** na conversa de onde ela abriu a apresentação, inclusive uma guardada de outra sessão, e só sai com um toque
+  recente nela. Se o envio falha, no desktop o texto volta ao campo da conversa; no celular a tela só fecha depois de enviar, e as escolhas
+  gravadas permitem tentar de novo. Abrir e apagar guardada pede o mesmo toque.
+- **Chave por apresentação.** A moldura e o app a conhecem; o conteúdo de terceiro num iframe da cena também alcança a ponte e não a tem.
+- **Escolhas no servidor**, ao lado da página: abrir de novo, em qualquer aparelho, volta de onde parou. Cada tela manda só o que mudou nela,
+  porque a apresentação esquecida aberta num aparelho apagava o que foi respondido em outro.
+- **Guardar copia para `~/.hangar/apresentacoes/`**, fora de `paginas/`: a varredura de uma versão anterior apagaria a pasta. Só o dono lista, abre e apaga. Quando a página já sumiu, o
+  botão da conversa abre a cópia guardada dela.
+- **Convidado não publica apresentação com arquivo do disco**, como no `path`.
+
+**Limites.** App de antes desta versão mostra a apresentação como página comum e o envio copia o texto. No macOS o cartão abre a página
+no navegador do sistema, sem gravar nem enviar. A lista das guardadas só abre de dentro de uma apresentação, e a conversa arquivada no
+celular não a alcança.

@@ -169,4 +169,10 @@ describe('tela cheia da página', () => {
     expect(parseHostMessage({ method: 'ui/copy' })).toBeNull();
   });
 
+  it('pedido da apresentação: só com número, chave e operação conhecida', () => {
+    const ask = (params: unknown) => parseHostMessage({ jsonrpc: '2.0', method: 'ui/presentation', params });
+    expect(ask({ key: 'k', id: 1, op: 'state', state: { a: 1 } })).toMatchObject({ kind: 'presentation', ask: { id: 1, key: 'k', op: 'state' } });
+    expect(ask({ key: 'k', id: 2, op: 'message', text: 'Escolhi o segundo nome' })).toMatchObject({ ask: { op: 'message', text: 'Escolhi o segundo nome' } });
+    for (const bad of [{ key: 'k', op: 'keep' }, { id: 1, op: 'keep' }, { key: 'k', id: 1, op: 'apagar_tudo' }, { key: 'k', id: 1, op: 'message' }, null]) expect(ask(bad)).toBeNull();
+  });
 });

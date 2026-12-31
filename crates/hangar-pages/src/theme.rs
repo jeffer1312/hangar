@@ -159,10 +159,12 @@ pub fn source(stored: String, meta: &PageMeta) -> String {
 
 /// Sem doctype o navegador cai em modo quirks: o `body` enche a janela, a página nunca encolhe abaixo da altura inicial
 /// e sobra um vão no fim do cartão. O agente manda fragmento com frequência, e o bloco entra depois do doctype.
-pub fn inject(html: &str, follow_app_theme: bool) -> String {
+pub fn inject(html: &str, follow_app_theme: bool) -> String { insert_in_head(html, &block(follow_app_theme)) }
+
+/// `ours` no começo do `<head>`, criado quando o agente não o escreveu.
+pub(crate) fn insert_in_head(html: &str, ours: &str) -> String {
     let doctype = if DOCTYPE.is_match(html) { "" } else { "<!doctype html>" };
     let inert = inert_ranges(html);
-    let ours = block(follow_app_theme);
     if let Some(at) = first_live(&HEAD, html, &inert) {
         return format!("{doctype}{}{ours}{}", &html[..at], &html[at..]);
     }
@@ -260,7 +262,7 @@ mod tests {
     }
 
     fn meta(original: bool, own_theme: bool) -> PageMeta {
-        PageMeta { title: "t".into(), height: None, heights: Default::default(), created: 0, draft: false, own_theme, url: None, original, file: None }
+        PageMeta { title: "t".into(), height: None, heights: Default::default(), created: 0, draft: false, own_theme, url: None, original, file: None, presentation: None, kept_from: None }
     }
 
     #[test]

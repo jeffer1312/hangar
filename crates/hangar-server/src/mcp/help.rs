@@ -42,6 +42,43 @@ const ENTRIES: &[HelpEntry] = &[
 - **Sessão já aberta vira filha:** `pair` com `alvo`, `link: true` e a tarefa em `initial_prompt` (em Claude, Codex e Antigravity chega com a linha de filha e a resposta volta sozinha; em Pi, omp, Kimi e OpenCode, só como recado). Não use `new_session` com `resume`: ele abre outra sessão com a conversa, não liga a que está aberta."#
     },
     HelpEntry {
+        topic: "presentation",
+        aliases: &["apresentação", "apresentacao", "proposta", "slides"],
+        summary: "Apresentação em tela cheia com cenas prontas ou livres, e a API `hangar` das cenas.",
+        tools: &[],
+        doc: r##"# presentation — apresentação interativa (`html_render` com `presentation`)
+
+O dono vê um botão na conversa, abre em tela cheia, percorre as cenas, escolhe, comenta, salva se quiser e envia. A resposta chega como mensagem dele, começando por `Resposta à apresentação "<título>"`.
+
+- **Antes de publicar:** levante os dados reais (código, rotas, banco) e confira com `draft: true` e `width: 1400`: o print traz todas as cenas empilhadas, e `console` traz o erro de cada uma. Corrigir depois de publicada é publicar outra.
+- **Quantas cenas:** as que o assunto pede. Um plano simples sai com duas ou três; escolha só, com uma cena de `decisions`.
+- **Exemplo:**
+```json
+{"title": "Servidor do chat", "presentation": {
+  "summary": "Onde fica, como funciona e o que falta decidir",
+  "scenes": [
+    {"title": "Onde fica", "headline": "Uma peça nova no meio do que já existe", "kind": "map",
+     "nodes": [{"id": "app", "label": "App", "note": "já existe"},
+               {"id": "srv", "label": "{{nome}}", "highlight": true, "text": "Recebe e guarda as mensagens.",
+                "children": [{"label": "Mensagens", "items": [{"title": "Enviar", "detail": "POST /mensagens"}]}]},
+               {"id": "bd", "label": "PostgreSQL"}],
+     "links": [["app", "srv"], ["srv", "bd"]]},
+    {"title": "Caminho", "kind": "flow", "cases": [{"name": "Enviar", "lanes": ["App", "Servidor"],
+     "steps": [{"from": "App", "to": "Servidor", "label": "Envia", "code": "POST /mensagens"}]}]},
+    {"title": "Decisões", "kind": "decisions", "items": [{"id": "nome", "question": "Como se chama?",
+     "options": [{"label": "chat-servidor", "text": "Segue os outros nomes.", "suggested": true}, {"label": "chat-api"}], "free": true}]},
+    {"title": "Protótipo", "html": "<div id=\"tela\"></div>", "css": "#tela{height:420px}",
+     "js": "const b=document.createElement('button');b.textContent='Gostei';b.onclick=()=>hangar.answer('Protótipo','aprovado');el.append(b)"}
+  ]}}
+```
+- **Cena:** `title`, `headline`, `text`, `id`, `kind`, `html` ou `path`, `css`, `js`; `approve: false` tira os botões de aprovar e comentar. `js` roda depois do `html` da cena, com `el` (a cena), `hangar` e `scene`, e aceita `await`.
+- **Apresentação:** `summary`, `scenes`, `accent` (cor), `css`, `js` (roda uma vez, com `hangar`), `start` (cena inicial), `send_label`, `reply: false` (só mostrar, sem resposta). `checklist` aceita `labels: {ok, pending, no}` e `item_label`.
+- **Tela inteira sua:** `html` ou `path` no lugar de `scenes`. O documento é seu, a moldura não aparece e a API `hangar` já está carregada: ponha você o botão que chama `hangar.send()`.
+- **API `hangar`:** `answer(rótulo, valor)` (`null` tira), `get(chave, padrão)`, `set(chave, valor)`, `response()` (o texto montado), `send(texto?)`, `save()`, `go(índice, id ou título)`, `next()`, `prev()`, `on("change" | "scene" | "sent", função)`, `reducedMotion`, e as cenas prontas em `map`, `flow`, `checklist`, `decisions` e `steps`, cada uma `(el, dados)`. O que passa por `set` e `answer` volta quando a pessoa reabre.
+- **Aparência:** as variáveis de tema do `html_render`. Imagem local por caminho absoluto é embutida no campo `image` e dentro de `html` e `css`. A cena ocupa a tela: altura em px ou flex, com largura fluida até ~390 px, para o celular.
+- **App antigo** mostra a apresentação dentro da conversa, sem o botão; ali Enviar copia a resposta."##,
+    },
+    HelpEntry {
         topic: "html_render",
         aliases: &["html", "diagrama"],
         summary: "Regras de rascunho (`draft`), layout fluido, variáveis de tema e `own_theme`.",
@@ -49,6 +86,7 @@ const ENTRIES: &[HelpEntry] = &[
         doc: r#"# html_render — guia detalhado
 
 - **Fluxo de publicação:** chame antes do texto final. Perguntas sobre a página (`AskUserQuestion`) vão em chamada separada depois desta. O leitor já vê a página acima da resposta — complemente apenas o que ela não mostra. Página publicada é imutável: para corrigir, publique novamente.
+- **Proposta, plano ou ideia para decidir:** `presentation`, com o guia em `hangar_help(topic="presentation")`.
 - **Antes e depois (`before_after`):** no lugar de `html`, uma lista de telas, cada uma com `title`, `before` e `after` (caminhos absolutos de imagem; até 12 telas). Vale para qualquer origem: site, app de desktop, celular, relatório, PDF em imagem. O Hangar monta a cortina de arrastar e o lado a lado. Tire os dois prints no mesmo tamanho e no mesmo estado, o de antes antes de mudar; se a tela já mudou, tire-o da versão anterior do código. Ex.: `{"title": "Página do PSS", "before_after": [{"title": "Opções", "before": "/abs/opcoes-antes.png", "after": "/abs/opcoes-depois.png"}]}`.
 - **Rascunho e validação (`draft: true`):** devolve print em imagem, `console` e `heights`. Use `width` (240–1600, padrão 728; ~390 para celular, ~1400 para coluna larga) e `theme` (`dark`|`light`) para conferir as outras larguras e o tema claro. O print vai até 4000 px, em partes quando é comprido; `content_height` é a altura real, e na conversa a página aparece inteira. Confira por esse print e publique: o dono vê a página uma vez, na conversa.
 - **Mockup de tela:** vai no navegador da sessão, não aqui (`hangar_help(topic="mockup")`). Só com o dono no celular ou o app desktop fechado ele sai por `html_render`.

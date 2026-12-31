@@ -21,6 +21,7 @@ mod bench_duel;
 mod bench_request;
 mod browser_downloads;
 mod browser_popout;
+mod presentation;
 mod visual_page;
 mod browser_use;
 mod browser_tabs;
@@ -174,6 +175,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "assistente-proprio" => Some(own_assistant::render),
         "assistente-motores" => Some(assistant_engines::render),
         "my-messages" => Some(my_messages::render),
+        "apresentacao-do-agente" => Some(presentation::render),
         "comparacao-em-pagina" => Some(visual_page::render),
         "navegador-da-sessao" => Some(browser_use::render),
         "codex-atividade" => Some(codex_activity::render),

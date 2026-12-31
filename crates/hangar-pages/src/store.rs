@@ -1,5 +1,6 @@
 //! Pasta por sessão em `~/.hangar/paginas/<chave>/`: `<id>.html`, `<id>.json`, prints e o `jsonl` do dono.
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::PathBuf;
@@ -7,6 +8,7 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::Theme;
+use super::presentation::Presentation;
 
 const GONE_AFTER: Duration = Duration::from_secs(60);
 const DRAFT_TTL: Duration = Duration::from_secs(3600);
@@ -27,9 +29,21 @@ pub struct PageMeta {
     // Arquivo que o agente abriu no navegador (`save_file`): abrir de novo troca a página dele.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<Presentation>,
+    // Apresentação guardada: a sessão de onde veio e a página original, para salvar de novo trocar a cópia.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_from: Option<KeptFrom>,
 }
 
-pub struct NewPage { pub html: String, pub title: String, pub height: Option<u32>, pub heights: BTreeMap<u32, u32>, pub draft: bool, pub own_theme: bool, pub url: Option<String> }
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct KeptFrom { pub session: String, pub page: String }
+
+/// Chave das apresentações que a pessoa guardou. A pasta delas é vizinha da das páginas: a varredura de uma versão anterior do
+/// Hangar apagaria dali qualquer pasta sem sessão.
+pub const KEPT: &str = "guardadas";
+
+pub struct NewPage { pub html: String, pub title: String, pub height: Option<u32>, pub heights: BTreeMap<u32, u32>, pub draft: bool, pub own_theme: bool, pub url: Option<String>, pub presentation: Option<Presentation> }
 
 pub struct Store {
     root: PathBuf,
@@ -55,7 +69,9 @@ impl Store {
         home.join(".hangar").join("paginas")
     }
 
-    fn dir(&self, key: &str) -> Option<PathBuf> { valid(key).then(|| self.root.join(key)) }
+    fn dir(&self, key: &str) -> Option<PathBuf> { valid(key).then(|| if key == KEPT { self.kept_dir() } else { self.root.join(key) }) }
+
+    fn kept_dir(&self) -> PathBuf { self.root.with_file_name("apresentacoes") }
 
     pub fn save(&self, key: &str, jsonl: &str, page: &NewPage) -> io::Result<String> { self.write(key, jsonl, page, None) }
 
@@ -67,7 +83,7 @@ impl Store {
         std::fs::write(dir.join("jsonl"), jsonl)?;
         let id = new_id();
         let created = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-        let meta = PageMeta { title: page.title.clone(), height: page.height, heights: page.heights.clone(), created, draft: page.draft, own_theme: page.own_theme, url: page.url.clone(), original: true, file };
+        let meta = PageMeta { title: page.title.clone(), height: page.height, heights: page.heights.clone(), created, draft: page.draft, own_theme: page.own_theme, url: page.url.clone(), original: true, file, presentation: page.presentation.clone(), kept_from: None };
         if page.url.is_none() { write_atomic(&dir.join(format!("{id}.html")), page.html.as_bytes())?; }
         write_atomic(&dir.join(format!("{id}.json")), &serde_json::to_vec(&meta)?)?;
         Ok(id)
@@ -111,6 +127,73 @@ impl Store {
         let mut meta = self.meta(key, id)?.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
         meta.heights = heights;
         write_atomic(&self.root.join(key).join(format!("{id}.json")), &serde_json::to_vec(&meta)?)
+    }
+
+    /// O que a pessoa escolheu na apresentação, como a página mandou.
+    pub fn state(&self, key: &str, id: &str) -> io::Result<Option<String>> {
+        let Some(dir) = self.dir(key).filter(|_| valid(id)) else { return Ok(None) };
+        absent_is_none(std::fs::read_to_string(dir.join(format!("{id}.state"))))
+    }
+
+    /// `false`: a página não existe mais. O que chega se junta ao gravado (`combined`).
+    pub fn set_state(&self, key: &str, id: &str, state: &str) -> io::Result<bool> {
+        // Dois salvamentos ao mesmo tempo escreveriam no mesmo temporário, e apagar no meio deixaria só as escolhas.
+        let _turn = self.files.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(dir) = self.dir(key).filter(|_| valid(id)) else { return Ok(false) };
+        if self.meta(key, id)?.is_none() { return Ok(false); }
+        let state = combined(self.state(key, id)?.as_deref(), state);
+        write_atomic(&dir.join(format!("{id}.state")), state.as_bytes()).map(|()| true)
+    }
+
+    /// Copia a apresentação para as guardadas, no lugar da cópia anterior da mesma página. `None`: ela não existe mais.
+    pub fn keep(&self, key: &str, id: &str, session: &str, state: Option<&str>) -> io::Result<Option<String>> {
+        let (Some(mut meta), Some(html)) = (self.meta(key, id)?, self.html(key, id)?) else { return Ok(None) };
+        let _turn = self.files.lock().unwrap_or_else(|e| e.into_inner());
+        let saved = self.state(key, id)?;
+        let state = match state { Some(s) => Some(combined(saved.as_deref(), s)), None => saved };
+        let dir = self.kept_dir();
+        std::fs::create_dir_all(&dir)?;
+        #[cfg(unix)]
+        { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?; }
+        let copy = self.kept_copy(id)?.unwrap_or_else(new_id);
+        let parsed = |s: &str| serde_json::from_str::<Value>(s).unwrap_or_default();
+        if let (Some(new), Some(saved)) = (&state, self.state(KEPT, &copy)?) && overtaken(&parsed(&saved), &parsed(new)) { return Ok(Some(copy)); }
+        meta.created = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+        meta.kept_from = Some(KeptFrom { session: session.to_owned(), page: id.to_owned() });
+        write_atomic(&dir.join(format!("{copy}.html")), html.as_bytes())?;
+        if let Some(state) = state { write_atomic(&dir.join(format!("{copy}.state")), state.as_bytes())?; }
+        // Por último: a lista lê os `.json`, e cópia pela metade não aparece.
+        write_atomic(&dir.join(format!("{copy}.json")), &serde_json::to_vec(&meta)?)?;
+        Ok(Some(copy))
+    }
+
+    /// A cópia guardada de uma página publicada.
+    pub fn kept_copy(&self, page: &str) -> io::Result<Option<String>> {
+        Ok(self.kept()?.into_iter().find(|(_, m)| m.kept_from.as_ref().is_some_and(|k| k.page == page)).map(|(copy, _)| copy))
+    }
+
+    /// As guardadas, da mais nova para a mais antiga.
+    pub fn kept(&self) -> io::Result<Vec<(String, PageMeta)>> {
+        let Some(entries) = absent_is_none(std::fs::read_dir(self.kept_dir()))? else { return Ok(Vec::new()) };
+        let mut out: Vec<(String, PageMeta)> = entries.flatten().filter_map(|e| {
+            let path = e.path();
+            if path.extension()? != "json" { return None; }
+            let id = path.file_stem()?.to_str()?.to_owned();
+            match std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
+                Some(meta) => Some((id, meta)),
+                None => { tracing::warn!(file = %path.display(), "apresentação guardada ilegível, fora da lista"); None }
+            }
+        }).collect();
+        out.sort_by(|a, b| b.1.created.cmp(&a.1.created).then_with(|| a.0.cmp(&b.0)));
+        Ok(out)
+    }
+
+    pub fn forget(&self, id: &str) -> io::Result<()> {
+        if !valid(id) { return Ok(()); }
+        // `keep` no meio deixaria a cópia na lista sem o documento.
+        let _turn = self.files.lock().unwrap_or_else(|e| e.into_inner());
+        for kind in ["json", "html", "state"] { absent_is_none(std::fs::remove_file(self.kept_dir().join(format!("{id}.{kind}"))))?; }
+        Ok(())
     }
 
     pub fn shot_path(&self, key: &str, id: &str, theme: Theme, width: u32) -> PathBuf {
@@ -170,6 +253,35 @@ impl Store {
     }
 }
 
+fn overtaken(saved: &Value, new: &Value) -> bool {
+    saved["turn"]["doc"].is_string() && saved["turn"]["doc"] == new["turn"]["doc"] && saved["turn"]["n"].as_u64() > new["turn"]["n"].as_u64()
+}
+
+/// As escolhas que ficam. `turn` é o documento aberto e o número do pedido: do mesmo documento, o pedido mais velho que chega
+/// depois não vale. `touched` é o que mudou neste documento, `[seção, chave]`: o resto pode ter sido respondido em outro
+/// aparelho com a apresentação aberta, e fica. O terceiro valor marca o texto padrão de uma peça que ninguém respondeu, que
+/// só entra onde não há nada.
+fn combined(saved: Option<&str>, incoming: &str) -> String {
+    let Ok(mut new) = serde_json::from_str::<Value>(incoming) else { return incoming.to_owned() };
+    let touched = new.as_object_mut().and_then(|state| state.remove("touched"));
+    let Some(mut out) = saved.and_then(|s| serde_json::from_str::<Value>(s).ok()).filter(Value::is_object) else { return new.to_string() };
+    if overtaken(&out, &new) { return out.to_string(); }
+    let Some(Value::Array(touched)) = touched else { return new.to_string() };
+    for path in touched {
+        let Some(section) = path[0].as_str() else { continue };
+        let Some(key) = path[1].as_str() else { out[section] = new[section].clone(); continue };
+        if !out[section].is_object() { out[section] = json!({}); }
+        let slot = out[section].as_object_mut().expect("objeto");
+        if path[2] == true && slot.contains_key(key) { continue; }
+        match new[section].get(key) {
+            Some(value) => { slot.insert(key.to_owned(), value.clone()); }
+            None => { slot.remove(key); }
+        }
+    }
+    out["turn"] = new["turn"].clone();
+    out.to_string()
+}
+
 fn absent_is_none<T>(r: io::Result<T>) -> io::Result<Option<T>> {
     match r { Ok(v) => Ok(Some(v)), Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None), Err(e) => Err(e) }
 }
@@ -183,7 +295,10 @@ fn canonical(path: &str) -> String {
 }
 
 pub(crate) fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
-    let tmp = path.with_extension("tmp");
+    // A extensão inteira no nome: `.html`, `.json` e `.state` do mesmo id não dividem o temporário.
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
     std::fs::write(&tmp, bytes)?;
     std::fs::rename(&tmp, path)
 }
@@ -210,7 +325,53 @@ mod tests {
         for kept in [other, second, third] { assert!(store.html("k", &kept).unwrap().is_some(), "{kept}"); }
     }
 
-    fn page() -> NewPage { NewPage { html: "<p>x</p>".into(), title: "t".into(), height: None, heights: BTreeMap::new(), draft: false, own_theme: false, url: None } }
+    fn page() -> NewPage { NewPage { html: "<p>x</p>".into(), title: "t".into(), height: None, heights: BTreeMap::new(), draft: false, own_theme: false, url: None, presentation: None } }
+
+    #[test]
+    fn a_kept_presentation_outlives_its_session_with_the_choices() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::new(dir.path().join("paginas"));
+        let id = s.save("k", "/t.jsonl", &page()).unwrap();
+        assert!(s.set_state("k", &id, "{\"scene\":1}").unwrap());
+        let copy = s.keep("k", &id, "plink", None).unwrap().unwrap();
+        assert_eq!(s.keep("k", &id, "plink", Some("{\"scene\":2}")).unwrap().as_deref(), Some(copy.as_str()), "salvar de novo troca a mesma cópia");
+        let seen = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        s.sweep(&HashSet::new(), seen);
+        s.sweep(&HashSet::new(), seen + GONE_AFTER);
+        assert!(s.html("k", &id).unwrap().is_none());
+        assert_eq!(s.kept().unwrap().len(), 1);
+        assert_eq!((s.html(KEPT, &copy).unwrap().unwrap(), s.state(KEPT, &copy).unwrap().unwrap()), ("<p>x</p>".into(), "{\"scene\":2}".into()));
+        assert_eq!(s.kept_copy(&id).unwrap().as_deref(), Some(copy.as_str()), "a página que sumiu leva à cópia dela");
+        s.forget(&copy).unwrap();
+        assert!(!s.set_state(KEPT, &copy, "{}").unwrap());
+        assert!(s.kept().unwrap().is_empty() && s.html(KEPT, &copy).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_late_save_does_not_undo_a_newer_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::new(dir.path().join("paginas"));
+        let id = s.save("k", "/t.jsonl", &page()).unwrap();
+        let state = |doc: &str, n: u64| format!("{{\"turn\":{{\"doc\":\"{doc}\",\"n\":{n}}}}}");
+        for (sent, kept) in [(state("a", 2), state("a", 2)), (state("a", 1), state("a", 2)), (state("b", 1), state("b", 1))] {
+            assert!(s.set_state("k", &id, &sent).unwrap());
+            assert_eq!(s.state("k", &id).unwrap(), Some(kept));
+        }
+        let copy = s.keep("k", &id, "s", Some(&state("a", 2))).unwrap().unwrap();
+        assert_eq!(s.keep("k", &id, "s", Some(&state("a", 1))).unwrap().as_deref(), Some(copy.as_str()));
+        assert_eq!(s.state(KEPT, &copy).unwrap(), Some(state("a", 2)));
+    }
+
+    #[test]
+    fn two_devices_keep_what_each_one_answered() {
+        let phone = json!({"scene": 3, "values": {"a": 9, "b": 1}, "more": {"p": ["padrão"], "q": ["padrão"]}, "turn": {"doc": "celular", "n": 1},
+            "touched": [["scene"], ["values", "b"], ["values", "gone"], ["more", "p", true], ["more", "q", true]]});
+        let desktop = json!({"scene": 1, "values": {"a": 2, "gone": 1}, "more": {"p": ["respondida"]}, "turn": {"doc": "desktop", "n": 5}});
+        let out: Value = serde_json::from_str(&combined(Some(&desktop.to_string()), &phone.to_string())).unwrap();
+        assert_eq!(out, json!({"scene": 3, "values": {"a": 2, "b": 1}, "more": {"p": ["respondida"], "q": ["padrão"]}, "turn": {"doc": "celular", "n": 1}}));
+        let first: Value = serde_json::from_str(&combined(None, &phone.to_string())).unwrap();
+        assert_eq!((first["values"].clone(), first.get("touched")), (json!({"a": 9, "b": 1}), None));
+    }
 
     #[test]
     fn save_and_read_back() {
