@@ -1287,7 +1287,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
     2 minutos sem aparelho encerram a chamada; reabrir antes disso continua a mesma thread do
     organizador (`thread/realtime/start` de novo, com `includeStartupContext: true`). A troca se
     reconhece pelo `started` + `sdp` novos, nunca esperando o `closed` da anterior. Oferta que o Codex recusa vai de novo, até
-    3 vezes a cada segundo: ele nega a conversa nova enquanto a do aparelho que caiu ainda fecha. Esgotadas, vale a queda do áudio.
+    3 vezes a cada segundo: ele nega a conversa nova enquanto a do aparelho que caiu ainda fecha. Outro erro não repete:
+    pode ser o fim atrasado da conversa velha. Esgotadas, ou sem resposta nenhuma em 20 s, vale a queda do áudio.
   - **Catálogo de ferramentas fixo no `thread/start`**, pelas capacidades do primeiro dono:
     `thread/settings/update` ignora `dynamicTools` sem erro. Dono posterior sem a ferramenta de
     tela recebe a recusa escrita pelo servidor.
@@ -1898,8 +1899,8 @@ fala em segundos inteiros. A fala que não virou pedido, a que interessa aqui, s
 - Fala por cima da voz: em 3 tentativas, 2 se perderam e 1 parou a voz e foi atendida. É do `agy`; repetir depois funciona.
 - No Codex, "o que você sabe sobre mim" voltava "só sei o que você disse aqui", sem consultar o organizador, que tinha a memória. A regra de
   encaminhar no `prompt` não mudou nada (0 de 6); com a memória nos `initialItems`, 5 de 5, em cerca de 4 s.
-- App fechado e reaberto no meio da chamada do Codex (0.180.0): em 2 de 2 vezes o `thread/realtime/start` voltou `realtime session is temporarily
-  unavailable; retry the operation`, e a chamada ficava em "Conectando…". Repetido 1 s depois, a chamada voltou.
+- App fechado e reaberto no meio da chamada do Codex (0.180.0): em 4 de 4 vezes o `thread/realtime/start` voltou `realtime session is temporarily
+  unavailable; retry the operation`, e a chamada ficava em "Conectando…". Repetido 1 s depois, voltou nas 3 em que a repetição existia.
 
 **Sem prova ainda:** a transcrição da resposta (o servidor de teste não tinha serviço de ditado), o `agy` no ConPTY do servidor em vez do
 psmux e a fala por cima com alto-falante de verdade, que depende do cancelamento de eco do aparelho.

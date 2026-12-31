@@ -125,6 +125,13 @@ async fn close_live(events: &async_channel::Sender<VoiceEvent>, you: &mut LiveSp
     if let Some((text, at)) = voice.close() { let _ = events.send(VoiceEvent::Backstage(Backstage::Voice(text), at)).await; }
 }
 
+/// Caiu só o áudio: o aparelho volta a "conectando" e oferece de novo.
+async fn audio_gone(events: &async_channel::Sender<VoiceEvent>, you: &mut LiveSpeech, voice: &mut LiveSpeech) {
+    close_live(events, you, voice).await;
+    let _ = events.send(VoiceEvent::Phase(Phase::Connecting)).await;
+    let _ = events.send(VoiceEvent::Failed(VoiceFailure::AudioLost)).await;
+}
+
 /// O que entra no organizador vira linha dos bastidores: a fala repassada ou o resultado de uma sessão.
 fn backstage_input(text: &str) -> Backstage {
     let head = text.trim_start();
@@ -295,6 +302,9 @@ const ANSWER_WAIT: Duration = Duration::from_secs(20);
 /// O Codex recusa a conversa falada nova enquanto a do aparelho que caiu ainda fecha, e pede para tentar de novo.
 const HANDOFF_RETRY: Duration = Duration::from_secs(1);
 const HANDOFF_RETRIES: u32 = 3;
+
+/// Só esta recusa se repete: o erro atrasado da conversa velha também chega com a oferta nova em curso, e repetir a derrubaria.
+fn offer_refused(params: &Value) -> bool { params["message"].as_str().is_some_and(|m| m.contains("temporarily unavailable")) }
 
 /// A passagem em curso acabou (respondida, falhou ou estourou): a oferta que esperava vai ao laço.
 fn next_offer(answering: &mut Option<Instant>, waiting: &mut Option<(u64, String, String)>, early: &mut VecDeque<Command>) {
@@ -641,6 +651,8 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
     let mut pending_context: Option<String> = None;
     // Notas ao organizador que a troca de sessão não pode descartar (fala perdida na queda, resto de leitura cortada).
     let mut carry: Vec<String> = Vec::new();
+    // A fala dele que a queda não deixou chegar ao organizador: cada oferta a monta inteira de novo.
+    let mut lost_speech: Option<String> = None;
     let mut context_failures = 0u32;
     let mut session_names: Vec<String> = Vec::new();
     // Última fala repassada (para reconhecer a repetida) e os itens de fala já tratados.
@@ -681,6 +693,10 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
         }
         if answering.is_some_and(|at| clock.now() >= at) {
             log("handoff sdp answer timed out");
+            if waiting_offer.is_none() && !detached {
+                (detached, out.away, audio_lost) = (true, true, Some(clock.now() + audio_grace));
+                audio_gone(events, &mut live_you, &mut live_voice).await;
+            }
             next_offer(&mut answering, &mut waiting_offer, &mut early);
         }
         let now = clock.now();
@@ -862,7 +878,7 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                 Some(Command::Level(input)) => if input >= MIC_VOICE_LEVEL {
                     gate.heard_voice(clock.now()); plan_gate.heard_voice(clock.now()); out.hold.heard_voice(clock.now());
                 },
-                Some(Command::Detached) => { log("device detached"); detached = true; out.away = true; retry_at = None; }
+                Some(Command::Detached) => { log("device detached"); detached = true; out.away = true; (retry_at, waiting_offer) = (None, None); }
                 Some(Command::Offer(seq, sdp, context)) if answering.is_some() => {
                     // A mais nova substitui a que esperava: a resposta desta é a única que o dono atual aplica.
                     log("handoff offer waits for the previous answer");
@@ -889,7 +905,7 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                     let recap = transcript.recap();
                     log(format!("handoff recap lines={} unforwarded={}", recap.lines, recap.organizer.is_some()));
                     if let Some(text) = recap.voice { items.push(json!({"role": "developer", "text": text})); }
-                    if let Some(note) = recap.organizer.filter(|_| retries == 0) { carry.push(note); }
+                    lost_speech = recap.organizer;
                     again["initialItems"] = json!(items);
                     if let Err(error) = rpc.request("thread/realtime/start", again).await {
                         log(format!("handoff realtime/start failed kind={}", rpc_error_kind(&error)));
@@ -1246,17 +1262,18 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                     }
                     if !ours { continue; }
                     if method == "thread/realtime/sdp" {
+                        retry_at = None;
                         let _ = events.send(VoiceEvent::Answer(last_offer, params["sdp"].as_str().unwrap_or_default().to_owned())).await;
                         next_offer(&mut answering, &mut waiting_offer, &mut early);
                         continue;
                     }
                     // A passagem em curso falhou sem resposta: a oferta seguinte não fica presa atrás dela.
                     if method == "thread/realtime/error" && answering.is_some() {
-                        let again = waiting_offer.is_none() && !detached && retries < HANDOFF_RETRIES;
-                        log(format!("handoff offer failed without answer retries={retries} again={again}"));
-                        if again { retries += 1; retry_at = Some(clock.now() + HANDOFF_RETRY); }
-                        // Sem outra tentativa nem oferta à espera, a chamada está sem áudio: segue o caminho da queda, com aviso e prazo.
-                        else if waiting_offer.is_none() { restarting = false; }
+                        let refused = offer_refused(&params) && waiting_offer.is_none() && !detached;
+                        log(format!("handoff offer failed without answer refused={refused} retries={retries}"));
+                        if refused && retries < HANDOFF_RETRIES { retries += 1; retry_at = Some(clock.now() + HANDOFF_RETRY); }
+                        // Esgotada, a chamada está sem áudio: segue o caminho da queda, com aviso e prazo.
+                        else if refused { restarting = false; }
                         next_offer(&mut answering, &mut waiting_offer, &mut early);
                     }
                     if method == "item/started" || method == "item/completed" { spoken.item_started(&params); }
@@ -1332,7 +1349,7 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                             }
                             // A troca de sessão ou de modo chega ao organizador no turno desta fala. Nunca pela voz: na v3
                             // o texto acrescentado a ela é falado, e o usuário ouvia o caminho da pasta e as regras.
-                            for note in offer_note.take().into_iter().chain(carry.drain(..)) {
+                            for note in offer_note.take().into_iter().chain(carry.drain(..)).chain(lost_speech.take()) {
                                 pending_context = Some(match pending_context.take() { Some(old) => format!("{old}\n{note}"), None => note });
                             }
                             if let Some(note) = pending_context.take() {
@@ -1594,12 +1611,8 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                             // Só um código curto vai ao diário; o texto livre pode trazer conteúdo.
                             let reason = params["reason"].as_str().filter(|r| r.len() <= 40 && r.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))).unwrap_or("?");
                             log(format!("realtime audio lost method={method} reason={reason}: waiting for a device"));
-                            close_live(events, &mut live_you, &mut live_voice).await;
-                            detached = true;
-                            out.away = true;
-                            audio_lost = Some(clock.now() + audio_grace);
-                            let _ = events.send(VoiceEvent::Phase(Phase::Connecting)).await;
-                            let _ = events.send(VoiceEvent::Failed(VoiceFailure::AudioLost)).await;
+                            (detached, out.away, audio_lost) = (true, true, Some(clock.now() + audio_grace));
+                            audio_gone(events, &mut live_you, &mut live_voice).await;
                         }
                         _ => {}
                     }
@@ -1889,6 +1902,26 @@ mod tests {
             push.send(json!({"method": "thread/realtime/error", "params": {"threadId": "t1", "message": "temporarily unavailable"}})).unwrap();
             push.send(json!({"method": "thread/realtime/closed", "params": {"threadId": "t1", "reason": "error"}})).unwrap();
         }
+        audio_lost(&events).await;
+    }
+
+    /// O erro atrasado da conversa velha não repete a oferta que ainda vai ser respondida.
+    #[tokio::test(start_paused = true)]
+    async fn a_late_error_of_the_old_talk_does_not_send_the_offer_again() {
+        let (voice, mut seen, push, events) = live_call(options(json!([]))).await;
+        voice.offer(2, "v=0 no-answer".into(), "ctx".into());
+        loop { let m = seen.recv().await.unwrap(); if m["method"] == "thread/realtime/start" && m["params"]["transport"]["sdp"] == "v=0 no-answer" { break; } }
+        push.send(json!({"method": "thread/realtime/error", "params": {"threadId": "t1", "message": "ice failed"}})).unwrap();
+        push.send(json!({"method": "thread/realtime/sdp", "params": {"threadId": "t1", "sdp": "v=0 late"}})).unwrap();
+        assert_eq!(next_answer(&events).await, (2, "v=0 late".into()));
+        tokio::time::sleep(HANDOFF_RETRY * 3).await;
+        assert!(!std::iter::from_fn(|| seen.try_recv().ok()).any(|m| m["method"] == "thread/realtime/start"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_offer_without_any_answer_ends_as_lost_audio() {
+        let (voice, _seen, _push, events) = live_call(options(json!([]))).await;
+        voice.offer(2, "v=0 no-answer".into(), "ctx".into());
         audio_lost(&events).await;
     }
 
