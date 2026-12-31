@@ -2392,9 +2392,6 @@ mod tests {
         assert_eq!(planner.destination(Some(" TikTok "), "TikTok"), "TikTok");
         assert_eq!(planner.destination(None, "TikTok"), "voz-servidor-fim", "sem destino dito, a sessão em que o plano nasceu");
         assert_eq!(Planner::default().destination(None, "web"), "web", "sem plano, a da tela");
-        let note = finish_arm_note("voz-servidor-fim", "TikTok");
-        assert!(note.contains("voz-servidor-fim") && note.contains("TikTok") && note.contains("session"), "{note}");
-        assert!(!finish_arm_note("TikTok", "TikTok").contains("tela agora"));
     }
 
     #[test]

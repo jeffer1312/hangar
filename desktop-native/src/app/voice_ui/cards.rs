@@ -188,10 +188,10 @@ impl Hangar {
     pub(super) fn render_unfulfilled(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let item = self.voice.unfulfilled.as_ref()?;
         let id = item.id;
-        let answer = move |run: bool| cx.listener(move |this: &mut Hangar, _: &ClickEvent, _, cx: &mut Context<Hangar>| {
+        let answer = move |this: &mut Hangar, run: bool, cx: &mut Context<Hangar>| {
             if let Some(call) = &this.voice.call { call.resolve_unfulfilled(id, run); }
             cx.notify();
-        });
+        };
         let title = tr_shared("live_voice_unfulfilled_title", &[]);
         Some(div().id("voice-unfulfilled").role(Role::Alert).aria_label(format!("{title}. {}", item.text))
             .flex().flex_col().gap(px(6.)).p(px(10.)).rounded(px(9.)).border_1().border_color(theme::warning())
@@ -199,8 +199,8 @@ impl Hangar {
                 .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme::warning_text()).child(title)))
             .child(div().text_xs().text_color(theme::text()).whitespace_normal().child(item.text.clone()))
             .child(div().flex().flex_wrap().justify_end().gap(px(6.))
-                .child(Button::new("voice-unfulfilled-dismiss").ghost().small().label(item.dismiss.clone()).on_click(answer(false)))
-                .children(item.action.clone().map(|action| Button::new("voice-unfulfilled-run").primary().small().label(action).on_click(answer(true)))))
+                .child(Button::new("voice-unfulfilled-dismiss").ghost().small().label(item.dismiss.clone()).on_click(cx.listener(move |this, _, _, cx| answer(this, false, cx))))
+                .children(item.action.clone().map(|action| Button::new("voice-unfulfilled-run").primary().small().label(action).on_click(cx.listener(move |this, _, _, cx| answer(this, true, cx))))))
             .into_any_element())
     }
 
