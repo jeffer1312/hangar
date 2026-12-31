@@ -647,9 +647,10 @@ pub fn lifted() -> Option<(Hsla, Vec<BoxShadow>)> {
 /// Fundo de botão e trilho sem contorno: um véu da tinta do texto, que aparece sobre a folha e sobre a moldura.
 pub fn quiet_fill() -> Hsla { let c = colors(); hex(c.text, if c.dark { 0.10 } else { 0.06 }) }
 
-/// Os três arcos do logo animado. Aviso e voz pintam todos na cor do estado.
-pub fn logo_arcs(state: Hsla) -> [Hsla; 3] {
-    if state != accent() { return [state; 3]; }
+/// Os três arcos do logo animado. Aviso e voz pintam todos na cor do estado, que em alguns temas é igual ao
+/// destaque: por isso quem chama diz se o logo está nas cores dele.
+pub fn logo_arcs(state: Hsla, own_colors: bool) -> [Hsla; 3] {
+    if !own_colors { return [state; 3]; }
     let look = look();
     [state, look.logo_middle.map_or(state, |c| rgb(c).into()), look.logo_inner.map_or(state, |c| rgb(c).into())]
 }
@@ -1524,6 +1525,18 @@ mod tests {
         // Tema pronto: a marca só vale no Clássico e no Neutro.
         let claude = crate::themes::applied(hangar_themes::builtin::get("claude").unwrap(), Appearance::default());
         with_test_appearance(Appearance { before_themes: true, ..claude }, || assert!(!super::before_themes()));
+    }
+
+    #[test]
+    fn logo_keeps_the_state_color_even_when_it_equals_the_accent() {
+        use crate::appearance::{Appearance, ThemeId, ThemeMode, with_test_appearance};
+        let light = Appearance { theme: ThemeMode::Light, theme_id: Some(ThemeId::intern("claro")), ..Appearance::default() };
+        with_test_appearance(light, || {
+            let accent = super::accent();
+            assert_eq!(super::logo_arcs(accent, false), [accent; 3]);
+            let own = super::logo_arcs(accent, true);
+            assert!(own[0] == accent && own[1] != accent && own[2] != accent);
+        });
     }
 
     #[test]

@@ -267,7 +267,7 @@ impl Render for OrbLabelView {
         // Em repouso a palavra fica no tom apagado: com o contraste do texto alto o secundário encosta no claro e a luz some.
         let base = if theme::classic() { theme::accent_text() } else if still { theme::muted() } else { theme::faint() };
         // Tema com as cores do logo: elas passam pela bolinha, e a luz da palavra é o destaque.
-        let arcs = theme::logo_arcs(theme::accent());
+        let arcs = theme::logo_arcs(theme::accent(), true);
         let flow = (arcs[1] != arcs[0] || arcs[2] != arcs[0]).then_some((arcs, sec));
         let base = if flow.is_some() { theme::muted() } else { base };
         let lit = if flow.is_some() { theme::accent() } else { theme::text() };

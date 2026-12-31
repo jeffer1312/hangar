@@ -666,6 +666,8 @@ run_sidebar() {
 }
 
 run_sheet() {
+    # A prévia da novidade abre 3 s depois de o app subir.
+    local PREVIEW_WAIT=3
     # Sem foco as animações param; o vídeo precisa do logo e da bolinha andando.
     [[ -n ${GALERIA_WIDTH:-} ]] || WIN_W=1600
     [[ -n ${GALERIA_HEIGHT:-} ]] || WIN_H=950

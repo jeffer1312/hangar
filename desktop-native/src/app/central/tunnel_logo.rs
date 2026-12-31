@@ -76,6 +76,8 @@ fn particles() -> &'static [Particle] {
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct TunnelLook {
     pub color: Hsla,
+    /// Falso em aviso e voz: os três arcos ficam em `color`.
+    pub own_colors: bool,
     pub speed: f32,
     pub pulse: f32,
     pub paused: bool,
@@ -174,7 +176,7 @@ impl RenderOnce for TunnelLogo {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (width, height, look) = (self.width, self.height, self.look);
         // Parado ele não se redesenha sozinho: tema que muda só as cores dos arcos precisa avisar.
-        let arcs = theme::logo_arcs(look.color);
+        let arcs = theme::logo_arcs(look.color, look.own_colors);
         let view = chrome::keyed_view(self.key, window, cx, |cx| {
             chrome::pulse_every(chrome::SMOOTH_TICK, TunnelLogoView::awake, true, cx);
             TunnelLogoView {
@@ -269,7 +271,7 @@ fn paint_tunnel(bounds: Bounds<Pixels>, t: f32, yaw: f32, pitch: f32, look: Tunn
     let max_dist = (scale * 0.28).clamp(9., 15.);
     let max_dist_sq = max_dist * max_dist;
     let options = StrokeOptions { line_width: 0.65, line_cap: LineCap::Round, ..Default::default() };
-    let arcs = theme::logo_arcs(look.color);
+    let arcs = theme::logo_arcs(look.color, look.own_colors);
     // Um path por cor: com os três arcos iguais, segue um lote só.
     let same = arcs[1] == arcs[0] && arcs[2] == arcs[0];
     let mut paths: [Option<PathBuilder>; 3] = [None, None, None];
