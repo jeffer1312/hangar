@@ -173,7 +173,8 @@ pub(crate) use login_expiring::{login_expiring_banner, login_expiring_button, lo
 pub(crate) use night::{Dial, dial_view, pill_face};
 pub(crate) use notice_line::{api_error_box, auto_continue_row, fix_open_button, fix_result_row, ignore_button, ignored_text, notice_action_button, notice_body,
     notice_fixed, notice_fixing, notice_head, notice_head_marked, notice_reinstalled, notice_rule_line, notice_spin, undo_button};
-pub(crate) use voice_ui::{call_actions, call_footer, call_header, call_status, equalizer as voice_equalizer, mute_button, speech_pause_button, stop_button};
+pub(crate) use voice_ui::{VoiceDoneItem, call_actions, call_footer, call_header, call_status, done_card as voice_done_card, done_rows as voice_done_rows,
+    equalizer as voice_equalizer, mute_button, provider_card as voice_provider_card, provider_track as voice_provider_track, speech_pause_button, stop_button};
 pub(crate) use rename_suggest::{Strip as RenameStrip, beta_rename_strip, rename_strip};
 pub(crate) use session_description::{LINE_HEIGHT as DESCRIPTION_LINE_HEIGHT, description_button, description_edit_line, description_line};
 pub(crate) use controls::{SPEED_TIERS, speed_label, speed_texts};
@@ -847,7 +848,7 @@ enum Payload {
     Voice(u64, crate::voice::VoiceEvent),
     // `GET /api/voice/settings` do servidor ativo (a chave dele; `None` = leitura falhou) e as contas Codex de lá.
     VoiceGate(String, Option<Value>, Option<Vec<voice_ui::CodexAccount>>),
-    VoiceMemory(String, u64, Result<Vec<Value>, String>),
+    VoiceMemory(String, u64, Result<voice_ui::VoiceMemory, String>),
     // Catálogo de modelos do organizador para a conta escolhida, com o número do pedido.
     VoiceModels(u64, Result<Vec<voice_ui::OrganizerModel>, String>),
     // "No PC" / "Fora" de uma máquina do dono: a chave dela, se foi a troca pedida no botão e a resposta.
@@ -3233,7 +3234,7 @@ impl Hangar {
             // A chamada é deste computador: a troca de servidor não a derruba, só a geração dela decide.
             Payload::Voice(generation, event) => { self.receive_voice(generation, event, window, cx); return; }
             Payload::VoiceGate(server, body, accounts) => { self.receive_voice_gate(server, body, accounts, window, cx); return; }
-            Payload::VoiceMemory(server, seq, list) => { self.receive_voice_memory(server, seq, list, cx); return; }
+            Payload::VoiceMemory(server, seq, memory) => { self.receive_voice_memory(server, seq, memory, cx); return; }
             Payload::VoiceModels(seq, result) => { self.receive_organizer_models(seq, result, window, cx); return; }
             // O cru já está no rascunho: trocar de servidor não pode deixá-lo esperando para sempre.
             Payload::DictationOrganized(id, value) => { self.receive_organized(id, value, window, cx); return; }
@@ -12987,6 +12988,7 @@ impl Hangar {
         if note.anchor == crate::tour::anchors::WEBHOOKS { self.open_settings(settings::Page::Webhooks, window, cx); }
         if note.anchor == crate::tour::anchors::API_KEYS { self.open_settings(settings::Page::ApiKeys, window, cx); }
         if note.anchor == crate::tour::anchors::TRANSCRIPTION_MODELS { self.open_settings(settings::Page::Voice, window, cx); }
+        if note.anchor == crate::tour::anchors::VOICE_PROVIDERS && !self.show_voice_providers(window, cx) { return; }
         if note.anchor == crate::tour::anchors::WHATSAPP_NUMBERS { self.open_settings(settings::Page::WhatsApp, window, cx); }
         if note.anchor == crate::tour::anchors::BENCH { self.open_settings(settings::Page::Bench, window, cx); }
         if note.anchor == crate::tour::anchors::BENCH_DUEL { self.show_bench_duel(window, cx); }

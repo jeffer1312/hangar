@@ -251,6 +251,32 @@ def api_keys(scene):
             "compatibility": {"voice_transcription": ["openrouter", "groq", "openai", "elevenlabs", "custom"]}}
 
 
+def voice_bodies(scene):
+    """Os ajustes da voz ao vivo e o que ela lembra; em `voice-memory-file` a Memória do Hangar está desligada."""
+    google = scene in ("voice-google", "voice-done", "voice-unfulfilled")
+    signed_out = scene == "voice-sign-in"
+    pair = {"model": None, "effort": "low", "tier": None}
+    account = {"id": "codex:/fixture/.codex", "tipo": "codex", "codex_account": "default", "ativa": True, "nome": "default", "apelido": "Trabalho"}
+    note = {"id": "m1", "kind": "preferencia", "text": "Prefere respostas curtas", "learned": "2026-01-01", "confirmed": "2026-01-01"}
+    return {
+        "/api/voice/settings": {"enabled": True, "codex": True, "jev": False, "voices": ["marin", "cedar"], "call": {"active": False, "client": None},
+            "settings": {"voice": None, "codex_account": "default", "organizer": {"direct": pair, "plan": pair}, "style": "conversational",
+                         "provider": "google" if google else "codex"},
+            "providers": [{"id": "codex", "available": True, "reason": None},
+                          {"id": "google", "available": not signed_out, "reason": "google_signed_out" if signed_out else None}]},
+        "/api/voice/memory": {"entries": [note]},
+        "/api/credenciais": [account],
+        "/api/model-options": {"kind": "codex", "engine": None, "reduced": False, "models": []},
+        "/api/memory/config": {"enabled": scene != "voice-memory-file", "generation": 1, "capture_since": 0, "summary": "manual"},
+        "/api/memory/places": {"layers": [{"id": "pessoal", "count": 2}, {"id": "conhecimento", "count": 1}],
+                               "projects": [{"id": "p1", "label": "loja", "count": 1}]},
+    }
+
+
+VOICE_NOTES = {"pessoal": ["Prefere respostas curtas", "Trabalha das 9h às 18h"], "projeto:p1": ["O preço novo vale a partir de março"],
+               "conhecimento": ["Como publicar o site"]}
+
+
 def music():
     """O que toca no computador: a primeira leitura vale para a cena toda, e o app anda a posição sozinho."""
     everything = {name: True for name in ("control", "play", "pause", "next", "previous", "seek", "volume")}
@@ -366,6 +392,8 @@ class Handler(BaseHTTPRequestHandler):
             bodies["/api/reviews/branch"] = {"state": "found", "host": "github.com", "branch": FOOTER_REVIEW["source"], "summary": FOOTER_REVIEW}
         if scene.startswith("models"):
             bodies |= {"/api/transcription/models": transcription_models(scene), "/api/api-keys": api_keys(scene)}
+        if scene.startswith("voice"):
+            bodies |= voice_bodies(scene)
         if scene.startswith("sheet"):
             bodies |= central_bodies()
         self.respond(bodies[path]) if path in bodies else self.respond({"detail": "Not Found"}, 404)
@@ -381,6 +409,9 @@ class Handler(BaseHTTPRequestHandler):
             if ms is None:
                 time.sleep(60)
             return self.respond({"model": body.get("model"), "ms": ms or 1200, "at": int(NOW)})
+        if scene and scene.startswith("voice") and self.path == "/api/memory/place" and body.get("action") == "list":
+            notes = VOICE_NOTES.get(body.get("place"), [])
+            return self.respond({"notes": [{"title": title} for title in notes[:body.get("limit")]], "total": len(notes)})
         self.no_write()
 
     def no_write(self):
@@ -403,6 +434,7 @@ CONFIGS = [
     ("abas", "base", "tabs", False, None),
     ("ditado", "dictation", "tabs", False, None),
     *[(name, name, "tabs", False, None) for name in ("models-list", "models-measuring", "models-key-rejected", "models-no-list", "models-offline")],
+    *[(name, name, "tabs", False, None) for name in ("voice-codex", "voice-google", "voice-sign-in", "voice-memory-file", "voice-done", "voice-unfulfilled")],
     ("ao-vivo", "live", "conversations", False, {"options": MIX}),
     *[(name, "sheet-work" if "conversa" in name else "sheet", navigation, False, {"options": MIX}) for name, (_, _, navigation) in SHEET.items()],
     *[(f"trabalho-{name}", {"rodando": "talk-work", "grupo": "talk-group"}.get(name, "talk"), "sidebar", False, {"options": MIX}) for name in TALK],

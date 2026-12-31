@@ -283,7 +283,8 @@ impl Hangar {
     /// As peças de dentro do painel suspenso aberto que podem ter balão de dica; `None` sem painel aberto.
     pub(super) fn popup_tip_anchors(&self) -> Option<&'static [&'static str]> {
         self.floating().map(|floating| match floating { Floating::Health => crate::tour::anchors::HEALTH_POPOVER,
-            Floating::Usage => crate::tour::anchors::USAGE_CARD, Floating::Context => crate::tour::anchors::RING_CARD, _ => &[] })
+            Floating::Usage => crate::tour::anchors::USAGE_CARD, Floating::Context => crate::tour::anchors::RING_CARD,
+            Floating::Voice => crate::tour::anchors::VOICE_CARD, _ => &[] })
     }
 
     /// Fecha o painel aberto sobre o compositor; diz se havia um.
