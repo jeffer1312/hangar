@@ -151,7 +151,7 @@ const styles = StyleSheet.create((theme) => ({
   detail: { ...theme.type.meta, color: theme.tokens.text.secondary, textAlign: 'center' },
   controls: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
   // O respiro até a orbe é o do brilho dela.
-  side: { width: 48, marginHorizontal: 38 },
+  side: { width: 48, marginHorizontal: theme.base.space[10] },
   round: { width: 48, height: 48, borderRadius: theme.base.radius.full, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.tokens.bg.elevated },
   roundCompact: { width: 44, height: 44 },
   roundOn: { backgroundColor: theme.tokens.text.primary },
