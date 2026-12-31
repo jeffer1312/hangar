@@ -132,6 +132,23 @@ FOOTER_REVIEW = {"provider": "github", "host": "github.com", "repo": "loja/site"
 FOOTER_ARTIFACTS = [{"id": f"loja{n}", "url": f"https://claude.ai/artifact/loja{n}", "title": title, "version": "1"} for n, title in enumerate(["Relatório do pacote", "Tabela dos testes"])]
 FOOTER_ALERT = {"plugin": "ppc", "id": "servico", "kind": "alert", "severity": "warn", "label": "PPC", "title": "Um serviço parou", "dismissed": True, "updated_at": NOW - 300,
                 "items": [{"title": "O índice da busca não responde", "severity": "warn"}]}
+# O painel lateral: a cena, o tema e a largura dele.
+PANEL = {"pr": ("panel-pr", "claro", "light", 516), "bloqueado": ("panel-blocked", "claro", "light", 516), "ticket": ("panel-ticket", "claro", "light", 516),
+         "parada": ("panel-idle", "claro", "light", 516), "estreito": ("panel-pr", "claro", "light", 300), "estreito-bloqueado": ("panel-blocked", "claro", "light", 300),
+         "escuro": ("panel-pr", "classic", "dark", 516), "escuro-bloqueado": ("panel-blocked", "classic", "dark", 516), "claude": ("panel-ticket", "claude", "light", 516),
+         "falha": ("panel-fail", "claro", "light", 516), "acoes": ("panel-pr", "claro", "light", 516), "acoes-estreito": ("panel-pr", "classic", "dark", 300),
+         "minimo": ("panel-pr", "claro", "light", 240), "leitura": ("panel-guest", "claro", "light", 516)}
+PANEL_SHORTCUTS = [
+    {"id": "auto", "type": "send_text", "label": "Orquestrar Auto", "text": "/orquestrar-auto", "icon": "glifo:bolt"},
+    {"id": "review", "type": "send_text", "label": "Revisar o código", "text": "/code-review", "icon": "glifo:star"},
+    {"id": "finish", "type": "send_text", "label": "Finalizar ABC", "text": "/finalizar", "icon": "glifo:bolt"},
+    {"id": "deploy", "type": "send_text", "label": "Publicar o site", "text": "/publicar", "icon": "glifo:rocket"},
+    {"id": "code", "type": "shell", "label": "VS Code", "command": "code .", "icon": "glifo:bolt"},
+    {"id": "test", "type": "shell", "label": "Rodar os testes", "command": "npm test", "icon": "glifo:play"},
+    {"id": "logs", "type": "shell", "label": "Ver os logs da loja em produção", "command": "logs loja", "icon": "glifo:terminal"},
+    *[{"id": f"i-{action}", "type": "internal", "action": action, "tile": True} for action in ("rodar", "terminal", "navegador", "modo", "anexos")]]
+PANEL_JOBS = [("Testes do servidor", "success", 543), ("Pacote do Windows", "success", 412), ("Pacote do Linux", "success", 268), ("Testes da loja", "success", 97), ("Tipos", "success", 44),
+              *[(f"Pacote {n}", "success", 30 + n) for n in range(14)], *[(f"Celular {n}", "skipped", None) for n in range(3)]]
 USE = [("claude", 6.1, 41.8), ("codex", 2.4, 17.3), ("antigravity", 0.7, 3.9)]
 PROJECTS = [("/fixture/loja", 4.3, 29.5), ("/fixture/site-loja", 2.6, 18.2), ("/fixture/api-loja", 1.5, 10.6), ("/fixture/estudos", 0.8, 4.7)]
 WORK = EVENTS + [{"kind": "user_msg", "id": "u2", "text": "Agora deixa a do meio como padrão e confere se o texto ficou inteiro.", "ts": NOW - 95},
@@ -184,6 +201,90 @@ def footer_events(scene):
     """A mesma conversa com o cache da última resposta: valendo, acabando ou vencido, conforme há quanto tempo ela parou."""
     old = [{**event, "ts": event["ts"] - FOOTER_AGE.get(scene, 900)} for event in TALK_EVENTS]
     return old[:-1] + [{**old[-1], "cache_read": 170_000, "cache_ttl_s": 3600}]
+
+
+def iso(seconds_ago):
+    return datetime.fromtimestamp(NOW - seconds_ago, timezone.utc).isoformat()
+
+
+def panel_repo(name, branch, files=0, untracked=0, ahead=0, added=0, removed=0, root=None, primary=False):
+    return {"root": root or f"/fixture/{name}", "name": name, "branch": branch, "files": files, "untracked": untracked, "ahead": ahead, "added": added, "removed": removed,
+            "primary": primary, "dim": False}
+
+
+def panel_repos(scene):
+    own = {"panel-pr": panel_repo("loja", "fix/macos-server-tests", 9, 2, 1, 238, 36, primary=True), "panel-blocked": panel_repo("loja", "ABC-12", primary=True),
+           "panel-ticket": panel_repo("loja", "ABC-12", 7, 3, 0, 27, 9, primary=True), "panel-idle": panel_repo("loja", "chore/bun", ahead=1, primary=True), "panel-fail": panel_repo("loja", "chore/bun", 2, 0, 0, 12, 4, primary=True),
+           "panel-guest": panel_repo("loja", "chore/bun", primary=True)}[scene]
+    others = [panel_repo("site", "fix/assinatura", ahead=3), panel_repo("loja", "feat/vozes", 1, 0, 1, 27, 0, root="/fixture/loja-vozes"), panel_repo("api", "ABC-12", ahead=5),
+              *[panel_repo(f"limpa-{n}", "main") for n in range(4)]] if scene in ("panel-pr", "panel-blocked") else []
+    return {"repos": [own, *others], "primary": own}
+
+
+def panel_review(scene):
+    """A revisão da branch com o detalhe: pronta, ou bloqueada por CI, atraso e uma conversa aberta."""
+    if scene not in ("panel-pr", "panel-blocked"):
+        return {"state": "none", "host": "github.com", "branch": "chore/bun"}
+    ready = scene == "panel-pr"
+    summary = {**FOOTER_REVIEW, "title": "Assinar o pacote do Windows com a versão do manifesto", "open_threads": 0} if ready else {
+        **FOOTER_REVIEW, "provider": "gitlab", "host": "gitlab.example", "number": 49, "url": "https://gitlab.example/loja/site/-/merge_requests/49",
+        "title": "Lista de preços por região", "source": "ABC-12", "target": "develop", "pipeline": "failed", "open_threads": 1}
+    files = [{"path": f"src/{n}.py", "additions": 32, "deletions": 1} for n in range(46)] if ready else [{"path": "precos.sql", "additions": 80, "deletions": 0}, {"path": "precos.py", "additions": 4, "deletions": 3}]
+    activity = [("reviewed", "coderabbitai", "", 600), ("commit", "loja", "fix(pacote): lê a versão do manifesto", 900), ("commit", "loja", "test(pacote): cobre o caso que faltava", 1500),
+                ("commit", "loja", "docs: explica a assinatura", 4000), ("comment", "loja", "Pronto para revisar.", 5200)] if ready else [
+        ("comment", "revisor", "**Correção rápida** | _Menor_ | a soma ignora o frete", 700), ("commit", "loja", "ABC-12", 5000), ("changed", "loja", "", 5400)]
+    review = {**summary, "behind": 0 if ready else 842, "merge": {"can_merge": ready, "blockers": [] if ready else ["pipeline_failed", "threads_open", "behind"]},
+              "jobs": [{"name": name, "status": status, "duration": took} for name, status, took in (PANEL_JOBS if ready else [("testes", "failed", 61), ("verificacoes", "failed", 12)])],
+              "threads": [] if ready else [{"id": "t", "file": "servidor/precos/lista_por_regiao.py", "line": 178, "resolved": False, "code": "@@ -170,3 +176,3 @@\n+    total = soma(itens)",
+                                            "comments": [{"author": "revisor", "body": "Correção rápida · Menor · a soma ignora o frete dos itens devolvidos", "at": iso(700), "bot": True}]}],
+              "files": files, "activity": [{"kind": kind, "who": who, "text": text, "at": iso(ago)} for kind, who, text, ago in activity]}
+    return {"state": "found", "host": summary["host"], "branch": summary["source"], "summary": summary, "review": review}
+
+
+def panel_ticket(scene):
+    """O cartão de ticket como um mod o publica: o status, a revisão, os dados e as linhas de etiquetas."""
+    if scene not in ("panel-ticket", "panel-blocked"):
+        return []
+    review = scene == "panel-blocked"
+    items = [{"label": "Ticket", "pane_id": "ticket", "badge": {"text": "Em revisão" if review else "Em desenvolvimento", "tone": "info"}},
+             {"label": "MR", "detail": "49", "pane_id": "mr", "badge": {"text": "Falhou", "tone": "err"}} if review else {"label": "Nenhum MR aberto"}]
+    card = {"title": "ABC-12", "subtitle": "Lista de preços por região na tela de orçamento", "open_pane_id": "ticket", "expand_panes": ["ticket"], "items": items, "layout": "chips",
+            "kind": "ticket", "kind_label": "Melhoria", "brand": "jira",
+            "facts": [{"icon": "team", "text": "Loja"}, {"icon": "person", "text": "Ana Souza"}, {"icon": "clock", "text": "Desde 28 dez"}, {"icon": "test", "text": "QA: não"}],
+            "groups": [{"icon": "tag", "label": "Versões", "values": ["4.0.21", "4.0.22"]}, {"icon": "build", "label": "Builds", "values": ["loja 118", "api 73"]}] if review else []}
+    return [{"plugin": "tickets", "card": card}]
+
+
+def panel_agents():
+    tasks = [("Revisar a assinatura do pacote", 41, 188), ("Conferir os testes no Windows", 63, 412), ("Procurar outra leitura da versão", 28, 96),
+             ("Comparar os pacotes antigos", 55, 240), ("Ler o manifesto", 19, 58), ("Escrever o teste que faltava", 94, 611)]
+    calls = [{"kind": "tool_use", "id": f"p{n}", "tool_use_id": f"p{n}", "tool_name": "Agent", "tool_input": {"description": task, "prompt": task, "subagent_type": "Explore"}, "ts": NOW - 4000 + n * 10}
+             for n, (task, *_) in enumerate(tasks)]
+    results = [{"kind": "tool_result", "id": f"pr{n}", "tool_use_id": f"p{n}", "result": "Pronto.", "ts": NOW - 3300 + n * 10} for n in range(len(tasks))]
+    subs = [{"agentId": f"a{n}", "agentType": "Explore", "prompt": task, "toolCalls": calls, "finished": True, "state": "finished", "startedAt": iso(4000 - n * 10),
+             "endedAt": iso(4000 - n * 10 - took), "model": "claude-sonnet-5-6", "canMessage": False} for n, (task, calls, took) in enumerate(tasks)]
+    return calls + results, subs
+
+
+def panel_rows(scene):
+    branch = panel_repos(scene)["primary"]
+    rows = home()
+    for row in rows:
+        if row["name"] == TALK_SESSION:
+            busy = scene != "panel-idle"
+            row.update(cwd="/fixture/loja", branch=branch["branch"], git_dirty=branch["files"], git_ahead=branch["ahead"], git_added=branch["added"], git_removed=branch["removed"],
+                       state="working" if busy else "idle", status_line="🤖 Opus5 (high✦) │ 💬 20k/1k " + ("515k/1000k" if scene == "panel-pr" else "184k/1000k") + " │ 💵 $24.10",
+                       context={"used": 515_000 if scene == "panel-pr" else 184_000, "window": 1_000_000, "compact_at": 517_000})
+            if scene == "panel-guest":
+                # O par de fora só manda a pasta e a branch, sem contagem.
+                row.update(guest_kind="pair", git_dirty=None, git_ahead=None, git_added=None, git_removed=None)
+    return rows
+
+
+def panel_account():
+    windows = [{"rotulo": "5h", "pct": 34, "reset_ts": NOW + 7200}, {"rotulo": "7d", "pct": 71, "reset_ts": NOW + 86400}, {"rotulo": "Fable", "pct": 12, "reset_ts": NOW + 86400, "por_modelo": True}]
+    return [{"id": "claude:/fixture/.claude-Pessoal", "tipo": "claude", "provedor": "claude", "nome": "Pessoal", "label": "Pessoal", "ativa": True,
+             "login": {"estado": "ok", "loggedIn": True, "plano": "Max 20x", "plan": "Max 20x"}, "cota": {"estado": "lida", "janelas": windows, "idade_s": 20}}]
 
 
 def text_node(text, **props):
@@ -262,6 +363,8 @@ def music():
 
 
 def config_fields(scene):
+    if scene.startswith("panel"):
+        return {**CONFIG, "shortcuts": json.dumps(PANEL_SHORTCUTS)}
     if scene == "dictation":
         return {**CONFIG, **DICTATION}
     if scene == "models-no-list":
@@ -291,6 +394,8 @@ class Handler(BaseHTTPRequestHandler):
             return AWAY
         if scene in FOOTER_SCENES:
             return footer_rows(scene)
+        if scene.startswith("panel"):
+            return panel_rows(scene)
         if scene != "live":
             return home(scene)
         since = time.time() - self.server.started.setdefault(scene, time.time())
@@ -329,6 +434,20 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/status/events" and scene.startswith("sheet"):
             return self.stream("status", self.server.machine)
         parts = [unquote(p) for p in path.strip("/").split("/")]
+        if scene.startswith("panel") and not self.server.away and parts[:3] == ["api", "sessions", TALK_SESSION]:
+            calls, subs = panel_agents()
+            busy = scene != "panel-idle"
+            if scene == "panel-fail" and parts[3] in ("git", "project-shortcuts", "subagents"):
+                return self.respond({"detail": "o disco do servidor não respondeu"}, 500)
+            if parts[3:] == ["events"]:
+                card = panel_ticket(scene)
+                panes = [{"id": "ticket", "title": "Ticket", "tree": text_node("ABC-12")}] if card else []
+                state = {"session": TALK_SESSION, "state": "working" if busy else "idle", "headless": True, **({"label": "Rodando os testes do pacote…"} if busy else {})}
+                return self.stream("state", lambda: state, [("plugin_ui", {"above": None, "panes": panes, "context_cards": card, "shown_id": None, "source": "surface"})])
+            body = {"history": footer_events("talk-quiet")[:-1] + (calls if scene in ("panel-pr", "panel-blocked") else []) + footer_events("talk-quiet")[-1:], "subagents": subs,
+                    "git/repos": panel_repos(scene), "project-shortcuts": {"name": "loja", "key": "/fixture/loja", "items": []}, "commands": []}.get("/".join(parts[3:]))
+            if body is not None:
+                return self.respond(body)
         if len(parts) == 4 and parts[:2] == ["api", "sessions"]:
             if scene.startswith("sheet") and parts[3] == "project-shortcuts":
                 return self.respond({"name": "loja", "key": "/fixture/loja", "items": []})
@@ -364,10 +483,14 @@ class Handler(BaseHTTPRequestHandler):
         }
         if scene == "talk-full":
             bodies["/api/reviews/branch"] = {"state": "found", "host": "github.com", "branch": FOOTER_REVIEW["source"], "summary": FOOTER_REVIEW}
+        if scene.startswith("panel"):
+            bodies |= {"/api/reviews/branch": panel_review(scene), "/api/credenciais": panel_account()}
         if scene.startswith("models"):
             bodies |= {"/api/transcription/models": transcription_models(scene), "/api/api-keys": api_keys(scene)}
         if scene.startswith("sheet"):
             bodies |= central_bodies()
+        if scene == "panel-fail" and path in ("/api/reviews/branch", "/api/credenciais"):
+            return self.respond({"detail": "o disco do servidor não respondeu"}, 500)
         self.respond(bodies[path]) if path in bodies else self.respond({"detail": "Not Found"}, 404)
 
     def do_POST(self):
@@ -407,6 +530,7 @@ CONFIGS = [
     *[(name, "sheet-work" if "conversa" in name else "sheet", navigation, False, {"options": MIX}) for name, (_, _, navigation) in SHEET.items()],
     *[(f"trabalho-{name}", {"rodando": "talk-work", "grupo": "talk-group"}.get(name, "talk"), "sidebar", False, {"options": MIX}) for name in TALK],
     *[(f"rodape-{name}", scene, "sidebar", False, {"options": MIX}) for name, (scene, *_) in FOOTER.items()],
+    *[(f"painel-{name}", scene, "sidebar", False, {"options": MIX}) for name, (scene, *_) in PANEL.items()],
     *[(f"musica-{look}", "music", "conversations", False, {"options": MIX}) for look in ("card", "strip", "hidden")],
 ]
 
@@ -418,11 +542,14 @@ def music_look(name):
 
 def sheet_look(name):
     """O tema pronto com os ajustes dele, como o app o aplica, e a Central com os cartões que a fixture responde."""
-    if name.startswith(("trabalho-", "rodape-")):
+    if name.startswith(("trabalho-", "rodape-", "painel-")):
         extra = {}
         if name.startswith("rodape-"):
             _, theme, mode, extra = FOOTER[name.removeprefix("rodape-")]
             panels = "attached"
+        elif name.startswith("painel-"):
+            _, theme, mode, width = PANEL[name.removeprefix("painel-")]
+            panels, extra = "attached", {"side_width": width, "side_tab": "context"}
         else:
             theme, mode, panels = TALK[name.removeprefix("trabalho-")]
         ready = json.loads((REPO / f"crates/hangar-themes/builtin/{theme}.json").read_text())

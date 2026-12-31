@@ -30,16 +30,16 @@ pub(super) enum AgentPhase { Running, Waiting, Done, Failed, Unsure(String) }
 pub(super) struct AgentLine {
     group: String,
     id: String,
-    request: (Option<String>, String),
-    task: String,
+    pub request: (Option<String>, String),
+    pub task: String,
     kind: String,
-    model: Option<String>,
+    pub model: Option<String>,
     pub phase: AgentPhase,
     started: Option<f64>,
     finished: Option<f64>,
-    elapsed: Option<Duration>,
+    pub elapsed: Option<Duration>,
     /// Nada enquanto a lista de subagentes não trouxe este.
-    calls: Option<u64>,
+    pub calls: Option<u64>,
     /// As últimas ações com o número de cada uma na contagem, que não muda quando chega outra.
     steps: Vec<(u64, String)>,
     ending: Option<String>,
@@ -172,14 +172,39 @@ pub(super) fn line_button(id: String, height: f32, cx: &App) -> Button {
         .w_full().h(px(height)).px(px(PAD)).rounded(px(8.))
 }
 
-fn text_width(text: &str, window: &mut Window) -> f32 {
+pub(super) fn text_width(text: &str, size: f32, window: &Window) -> f32 {
     let mut style = window.text_style();
     style.font_weight = FontWeight::MEDIUM;
-    let line = window.text_system().shape_line(SharedString::from(text.to_owned()), px(TASK_TEXT), &[style.to_run(text.len())], None);
+    let line = window.text_system().shape_line(SharedString::from(text.to_owned()), px(size), &[style.to_run(text.len())], None);
     f32::from(line.width)
 }
 
 impl Hangar {
+    /// Só a fase do subagente da chamada `call`, para contar sem montar a linha.
+    pub(super) fn agent_phase(&self, call: usize) -> Option<AgentPhase> {
+        super::activity::agent_request(self.chat.events.get(call)?)?;
+        Some(self.phase_of(call, self.effective_agent(call).as_ref()))
+    }
+
+    fn phase_of(&self, call: usize, run: Option<&AgentRun>) -> AgentPhase {
+        let preview = self.in_tab_preview;
+        let result = self.conversation.paired.get(&call).map(|&i| &self.chat.events[i]);
+        let failed = result.is_some_and(|result| result.is_error == Some(true)) || !preview && self.agent_failed(call);
+        let note = (!preview && !failed).then(|| self.codex_agent_state_note(call)).flatten();
+        // De fundo, o resultado da chamada só confirma o lançamento: sem a lista não dá para dizer que acabou bem.
+        let unknown = !preview && self.agent_work(call).is_none() && self.subagents_unread() && result.is_some_and(|result| result.bg_agent_id.is_some());
+        let ended = !preview && self.agent_ended(call);
+        match (run, note) {
+            _ if failed => AgentPhase::Failed,
+            (Some(run), _) if run.waiting => AgentPhase::Waiting,
+            (_, Some(note)) => AgentPhase::Unsure(note),
+            (Some(run), None) if run.running => AgentPhase::Running,
+            _ if result.is_none() && !ended => AgentPhase::Unsure(tr("tool_no_result")),
+            _ if unknown => AgentPhase::Unsure(super::activity::web("atividade_estado_indisponivel")),
+            _ => AgentPhase::Done,
+        }
+    }
+
     /// O subagente da chamada `call` como a linha dele mostra. Na prévia da aba vale só o que a conversa traz: a lista do
     /// disco é a da sessão aberta.
     pub(super) fn agent_line(&self, group: &str, call: usize) -> Option<AgentLine> {
@@ -192,21 +217,8 @@ impl Hangar {
             else { self.effective_agent(call) };
         let result = self.conversation.paired.get(&call).map(|&i| &self.chat.events[i]);
         let refused = result.filter(|result| result.is_error == Some(true));
-        let failed = refused.is_some() || !preview && self.agent_failed(call);
-        let note = (!preview && !failed).then(|| self.codex_agent_state_note(call)).flatten();
         let work = if preview { None } else { self.agent_work(call) };
-        // De fundo, o resultado da chamada só confirma o lançamento: sem a lista não dá para dizer que acabou bem.
-        let unknown = work.is_none() && self.subagents_unread() && result.is_some_and(|result| result.bg_agent_id.is_some());
-        let ended = !preview && self.agent_ended(call);
-        let phase = match (&run, note) {
-            _ if failed => AgentPhase::Failed,
-            (Some(run), _) if run.waiting => AgentPhase::Waiting,
-            (_, Some(note)) => AgentPhase::Unsure(note),
-            (Some(run), None) if run.running => AgentPhase::Running,
-            _ if result.is_none() && !ended => AgentPhase::Unsure(tr("tool_no_result")),
-            _ if !preview && unknown => AgentPhase::Unsure(super::activity::web("atividade_estado_indisponivel")),
-            _ => AgentPhase::Done,
-        };
+        let phase = self.phase_of(call, run.as_ref());
         let now = chrono::Utc::now().timestamp_millis() as f64 / 1000.;
         let elapsed = run.as_ref().filter(|run| match phase {
             AgentPhase::Running | AgentPhase::Done => true, AgentPhase::Failed => !run.running, _ => false,
@@ -242,7 +254,7 @@ impl Hangar {
     /// As linhas dos subagentes, uma aberta por vez. As tarefas ocupam a mesma largura, para as ações começarem juntas.
     pub(super) fn render_agent_lines(&self, area: Area, lines: &[AgentLine], window: &mut Window, cx: &mut Context<Self>) -> Div {
         let open = if self.in_tab_preview { None } else { open_row(&self.expanded, lines) };
-        let task_w = lines.iter().map(|line| text_width(&line.task, window)).fold(0., f32::max).ceil().min(TASK_MAX);
+        let task_w = lines.iter().map(|line| text_width(&line.task, TASK_TEXT, window)).fold(0., f32::max).ceil().min(TASK_MAX);
         let mut rows = Vec::with_capacity(lines.len());
         for (at, line) in lines.iter().enumerate() {
             let closes = open.as_ref().filter(|(row, _)| *row == at).map(|(_, key)| key.clone());

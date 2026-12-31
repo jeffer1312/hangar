@@ -17,7 +17,7 @@ const FLOAT_BAR: f32 = 30.;
 /// Marcas à vista na linha do rodapé.
 const FOOTER_MARKS: usize = 2;
 
-fn minimized_width(panel: f32) -> f32 { ALERT_WIDTH.min(panel - 2. * MARGIN) }
+pub(super) fn minimized_width(panel: f32) -> f32 { ALERT_WIDTH.min(panel - 2. * MARGIN) }
 
 pub(super) use hangar_api::ext_float::Board;
 

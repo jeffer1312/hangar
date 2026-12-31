@@ -26,6 +26,10 @@ impl Action {
         Self { state, line, run, project, hangar: live.mark }
     }
 
+    pub(super) fn state(&self) -> TileState { self.state }
+    pub(super) fn line(&self) -> &str { &self.line }
+    pub(super) fn hangar(&self) -> bool { self.hangar }
+
     pub(super) fn ink(&self) -> Hsla {
         match self.state {
             TileState::Running => theme::success_text(),
@@ -131,7 +135,7 @@ pub(in crate::app) fn quantity(n: f64) -> String {
     }
 }
 
-fn usage_level(status: &StatusFields) -> Option<chrome::ContextLevel> {
+pub(super) fn usage_level(status: &StatusFields) -> Option<chrome::ContextLevel> {
     let pct = status.ctx_pct.or_else(|| {
         let used = status.ctx_used.filter(|n| *n >= 0.)?;
         let total = status.ctx_total.filter(|n| *n > 0.)?;
