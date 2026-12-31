@@ -15,6 +15,7 @@ import { getConfig, getConfigForServer, patchConfigForServer, getHistory, getHis
 import { createLoopForServer, createSessionForServer, getSessionDefaultsForServer, readSessionDefaultsForServer, getFolderGitForServer, folderGitActionForServer, defaultBase, freshBase, baseChoices, commitsLeftOut, resumeArchivedConversation } from './api';
 import { logoutWhatsApp, uninstallWhatsApp, updateWhatsApp, wipeWhatsApp } from './api';
 import { createApiKey } from './apiKeys';
+import { fetchCostsForServer, fetchUsoForServer, motivoDoServidor } from './index';
 import { mensagemDeErro, formataErro } from './errosApi';
 import { getSyncSetupForServer, getNewChatCommandsForServer } from './api';
 import { fetchSessionsForServer, getSessions, openSessionsStream, probeServerResponse } from './api';
@@ -253,6 +254,7 @@ describe('rotaGenerica — o que pode ir pro diário de uso', () => {
   it('apaga o nome da sessão (agrupa, e não interessa: o campo `sessao` existe pra isso)', () => {
     expect(rotaGenerica('/api/sessions/api-front/select')).toBe('/api/sessions/*/select');
     expect(rotaGenerica('/api/opencode/providers/openai/login/oauth/atm_1/code')).toBe('/api/opencode/providers/openai/login/oauth/*/code');
+    expect(rotaGenerica('/api/presentations/abc123/state')).toBe('/api/presentations/*/state');
     expect(rotaGenerica('/api/opencode/credentials/crd_1')).toBe('/api/opencode/credentials/*');
     expect(rotaGenerica('/api/integrations/x/oauth/start')).toBe('/api/integrations/x/oauth/start');
     expect(rotaGenerica('/api/sessions/api-front/history?limit=40')).toBe('/api/sessions/*/history');
@@ -1634,7 +1636,6 @@ it('desde a renovação, custos e uso levam o instante e a conta', async () => {
 });
 
 it('503 de custos vira a frase traduzida com o código; sem envelope fica o status', async () => {
-  const { fetchCostsForServer, fetchUsoForServer, motivoDoServidor } = await import('./index');
   const envelope = { ok: false, error_code: 'costs_no_disk', message: 'índice de custos indisponível',
     detail: { code: 'costs_no_disk', params: { motivo: 'índice de custos indisponível' }, msg: 'índice de custos indisponível — costs_no_disk' } };
   vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify(envelope), { status: 503 }));

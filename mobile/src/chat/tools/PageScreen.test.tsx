@@ -5,13 +5,14 @@ import { expect, it, vi } from 'vitest';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const route = vi.hoisted(() => ({ params: { server: 'a', name: 'session', id: 'page', title: 'page-title' }, canGoBack: () => false, replace: vi.fn(), screen: vi.fn(), loadSource: vi.fn(async () => '<html>source</html>') }));
-vi.mock('expo-router', () => ({ useRouter: () => route, useLocalSearchParams: () => route.params, Stack: { Screen: ({ options }: { options: { headerRight?: () => ReactNode } }) => { route.screen(options); return options.headerRight?.() ?? null; } } }));
+vi.mock('expo-router', () => ({ useRouter: () => route, useNavigation: () => ({ isFocused: () => true }), useLocalSearchParams: () => route.params, Stack: { Screen: ({ options }: { options: { headerRight?: () => ReactNode } }) => { route.screen(options); return options.headerRight?.() ?? null; } } }));
 vi.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 64 }));
 vi.mock('react-native-unistyles', async (original) => {
   const module = await original<typeof import('react-native-unistyles')>();
   return { ...module, useUnistyles: () => { const value = module.useUnistyles(); return { ...value, theme: new Proxy(value.theme, {}) }; } };
 });
 vi.mock('./pageDocument', () => ({ onlyInitial: () => true, usePageDocument: () => ({ state: 'ready', doc: '<html>page</html>', load: vi.fn(), params: {}, loadSource: route.loadSource }), usePageWebView: () => ({ web: null, applyTheme: vi.fn(), touched: vi.fn(), openLink: vi.fn() }) }));
+vi.mock('../../stores/servers', () => ({ useServers: (select: (s: unknown) => unknown) => select({ servers: [] }) }));
 vi.mock('../../ui/Screen', () => ({ Screen: ({ children }: { children: ReactNode }) => children }));
 vi.mock('../../ui/Toast', () => ({ toast: { ok: vi.fn(), erro: vi.fn() } }));
 vi.mock('../../features/attachments/mediaCache', () => ({ canShareFile: false, shareTextFile: vi.fn() }));

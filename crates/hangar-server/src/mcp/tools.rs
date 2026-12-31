@@ -830,8 +830,13 @@ async fn before_after_page(screens: Vec<BeforeAfter>) -> Result<(String, tempfil
     }).await.map_err(|_| "erro_pagina_invalida: a leitura das imagens caiu no servidor".to_owned())?
 }
 
+/// Há modelo que manda objeto aninhado como texto JSON.
+fn presentation_spec(spec: Value) -> Value {
+    match spec { Value::String(text) => serde_json::from_str(&text).unwrap_or(Value::String(text)), spec => spec }
+}
+
 #[derive(Deserialize)]
-struct HtmlRender { title: String, html: Option<String>, path: Option<String>, url: Option<String>, before_after: Option<Vec<BeforeAfter>>, height: Option<i64>, #[serde(default)] draft: bool,
+struct HtmlRender { title: String, html: Option<String>, path: Option<String>, url: Option<String>, before_after: Option<Vec<BeforeAfter>>, presentation: Option<Value>, height: Option<i64>, #[serde(default)] draft: bool,
     #[serde(default)] own_theme: bool, width: Option<i64>, theme: Option<String>, #[serde(default)] sessao: String }
 
 /// O documento do `path`: o agente que já gravou a página não a reescreve inteira na chamada nem sobe servidor para ela.
@@ -1093,8 +1098,8 @@ impl Tools {
             Err(Unknown::Caller(msg)) => return CallToolResult::error(vec![ContentBlock::text(msg)]),
             // Sessão identificada sem saber de quem é: corromper o arquivo não a leva ao que é do dono.
             Err(Unknown::Guests(_)) if matches!(name, "who_am_i" | "sessions" | "hangar_help")
-                // `path` e `before_after` leriam o disco com o acesso do dono.
-                || name == "html_render" && ["path", "before_after"].iter().all(|key| raw.get(*key).is_none_or(Value::is_null)) => None,
+                // `path`, `before_after` e `presentation` leriam o disco com o acesso do dono.
+                || name == "html_render" && ["path", "before_after", "presentation"].iter().all(|key| raw.get(*key).is_none_or(Value::is_null)) => None,
             Err(Unknown::Guests(msg)) => return CallToolResult::error(vec![ContentBlock::text(msg)]),
         };
         if guest.is_some() && !guest_tool(name) {
@@ -2682,9 +2687,13 @@ impl Tools {
     }
 
     async fn html_render(&self, headers: &HeaderMap, a: HtmlRender) -> Outcome {
-        if [a.html.is_some(), a.path.is_some(), a.url.is_some(), a.before_after.is_some()].into_iter().filter(|given| *given).count() != 1 {
+        if [a.html.is_some(), a.path.is_some(), a.url.is_some(), a.before_after.is_some(), a.presentation.is_some()].into_iter().filter(|given| *given).count() != 1 {
             fail("erro_pagina_html_ou_url");
-            return Err("erro_pagina_html_ou_url: passe só um: before_after, html, path ou url".into());
+            return Err("erro_pagina_html_ou_url: passe só um: presentation, before_after, html, path ou url".into());
+        }
+        if a.presentation.is_some() && acting_guest().is_some() {
+            fail("erro_pagina_invalida");
+            return Err("erro_pagina_invalida: na sessão de convidado passe html, não presentation".into());
         }
         let me = self.me(headers, &a.sessao).await?;
         // A página de antes e depois usa as cores do tema do Hangar.
@@ -2701,6 +2710,7 @@ impl Tools {
         };
         let mut payload = json!({"session": me, "title": a.title, "draft": a.draft});
         match (a.url, html) {
+            _ if a.presentation.is_some() => payload["presentation"] = a.presentation.map(presentation_spec).unwrap_or_default(),
             (Some(url), _) => payload["url"] = json!(url),
             (None, html) => payload["html"] = json!(html),
         }
