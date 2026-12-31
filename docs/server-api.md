@@ -67,7 +67,7 @@ caminho, em `{detail: {code, params, msg}}`, com o código daquele PC em `params
 | Status e `code` | Quando |
 |---|---|
 | 404 `fleet_machine_unknown` | PC fora da lista, desligado nela, ou esta própria máquina (use `/api/sessions`) |
-| 502 `fleet_machine_unreachable` | nada chegou à sessão: sem conexão, aquele PC recusou ou bloqueou a credencial deste, ou ainda está subindo; no histórico, qualquer falha sem código |
+| 502 `fleet_machine_unreachable` | nada chegou à sessão: sem conexão, aquele PC recusou ou bloqueou a credencial deste, ou ainda está subindo; no histórico, também a queda no caminho, a resposta que não é JSON e o 5xx sem código |
 | 504 `fleet_delivery_uncertain` | pode ter chegado (queda depois do envio, 408, 5xx sem prova de que nada foi gravado): não mande de novo sem conferir a conversa. As outras recusas vêm com o status e o `code` daquele PC |
 
 **Ligar o assistente próprio (somente o dono):** a tool `connect_assistant` (`name`, `url`) abre um pedido e espera a decisão por até 10 min (o aceite já em curso é aguardado até a chave ser emitida); devolve só

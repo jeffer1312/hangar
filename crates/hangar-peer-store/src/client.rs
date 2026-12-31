@@ -696,7 +696,7 @@ impl PeerClient {
     }
 }
 
-/// Erro de uma tentativa; `unsent`: a conexão nem abriu (DNS, recusada, prazo de conexão), nada chegou lá.
+/// Erro de uma tentativa; `unsent`: o endereço não forma um pedido ou a conexão nem abriu (DNS, recusada, prazo de conexão), nada chegou lá.
 /// `bare_502`: 502 com o corpo lido até o fim e vazio, a resposta padrão do Caddy de lá sem alcançar a 8768
 /// (sem `handle_errors` no Caddyfile). Os 502 do próprio Hangar sempre levam corpo; o `frps` e o `frpc` fora
 /// derrubam o TLS, que já é falha de conexão.
@@ -711,7 +711,10 @@ struct Failed {
 impl Failed {
     fn sent(error: PeerError) -> Self { Self { error, unsent: false, bare_502: false, lost: false } }
     fn lost(error: PeerError) -> Self { Self { lost: true, ..Self::sent(error) } }
-    fn from_send(label: &str, e: &reqwest::Error) -> Self { Self { error: transport(label, e), unsent: e.is_connect(), bare_502: false, lost: !e.is_connect() } }
+    fn from_send(label: &str, e: &reqwest::Error) -> Self {
+        let unsent = e.is_connect() || e.is_builder();
+        Self { error: transport(label, e), unsent, bare_502: false, lost: !unsent }
+    }
     /// Resposta fora de 2xx; `complete`: o corpo foi lido até o fim, sem corte nem erro no meio.
     fn refused(status: reqwest::StatusCode, raw: &[u8], complete: bool) -> Self {
         let text = String::from_utf8_lossy(raw);
@@ -973,6 +976,16 @@ mod connect_route_tests {
         client.connections.saved_down.lock().unwrap().clear();
         client.send_secret(false, "lab", reqwest::Method::POST, "/x", None, 1024).await.unwrap_err();
         assert!(client.connections.saved_down.lock().unwrap().contains_key("lab"), "o pedido com senha também");
+    }
+
+    #[tokio::test]
+    async fn an_address_that_builds_no_request_counts_as_unsent() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("peers.json");
+        std::fs::write(&file, serde_json::json!({"lab": {"base_url": "http://[", "token": "dono"}}).to_string()).unwrap();
+        let client = PeerClient::new(PeerBook::new(Some(file)));
+        let (error, unsent) = client.relay("lab", reqwest::Method::POST, "/x", &[], None, 1024).await.unwrap_err();
+        assert!(unsent, "{error:?}");
     }
 
     #[tokio::test(start_paused = true)]
