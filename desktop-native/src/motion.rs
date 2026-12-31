@@ -144,6 +144,13 @@ pub const ASSISTANT_ACTIVITY_IN: Spec = Spec::new(350, EASE_OUT_WEB);
 /// Os passos de "O que ele conferiu" entrando, cada um um pouco depois do anterior.
 pub const ASSISTANT_STEP_IN: Spec = Spec::new(280, EASE_OUT_WEB);
 pub const ASSISTANT_STEP_STAGGER: u64 = 30;
+/// A orbe da voz: uma forma virando outra, a viagem que sai do botão ou da página, a troca de lugar, o texto trocando e
+/// o texto e os botões entrando quando ela pousa.
+pub const ORB_MORPH: Spec = Spec::new(380, EASE_IN_OUT);
+pub const ORB_TRAVEL: Spec = Spec::new(850, [0.5, 0., 0.1, 1.]);
+pub const ORB_SLIDE: Spec = Spec::new(950, EASE_IN_OUT);
+pub const ORB_TEXT: Spec = Spec::new(250, EASE_OUT_WEB);
+pub const ORB_WORDS: Spec = Spec::new(300, EASE_OUT_WEB);
 /// O aviso no pé da janela subindo.
 pub const PAGE_TOAST: Spec = Spec::new(250, [0.2, 0.8, 0.2, 1.]);
 /// Quanto tempo segurar "Segure para apagar".

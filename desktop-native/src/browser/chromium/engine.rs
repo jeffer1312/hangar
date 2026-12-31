@@ -1466,6 +1466,9 @@ impl Engine {
     /// Entrega a chave à página do assistente (`assistant_access`).
     pub fn assistant_access(&self, origin: &str, key: Option<(&str, &str)>) { self.evaluate(&crate::browser::assistant_access(origin, key)); }
 
+    /// Conta à página do assistente em que pé está a conversa por voz (`assistant_voice`).
+    pub fn assistant_voice(&self, origin: &str, detail: &Value) { self.evaluate(&crate::browser::assistant_voice(origin, detail)); }
+
     pub fn hide_scrollbars(&self, hidden: bool) { self.send("Emulation.setScrollbarsHidden", json!({"hidden": hidden})); }
 
     /// Atualiza a cor de fundo padrão do alvo (opaca atrás do cartão, ou transparente).

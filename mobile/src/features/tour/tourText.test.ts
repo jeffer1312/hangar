@@ -181,6 +181,16 @@ describe('texto das dicas do celular', () => {
     expect(tourText('costs-limit-compare')).toEqual({ title: m.native_tour_tip_costs_limit_title(), body: m.mobile_tour_tip_costs_limit_body() });
   });
 
+  it('a de quem fala aponta o botão da voz na inicial', () => {
+    expect(MOBILE_TIPS).toContainEqual({ id: 'voice-providers', anchor: 'home-voice', need: 'none', screen: 'home' });
+    expect(tourText('voice-providers')).toEqual({ title: m.mobile_tour_tip_voice_providers_title(), body: m.mobile_tour_tip_voice_providers_body() });
+  });
+
+  it('a da orbe aponta a orbe da voz e fala do toque que abre a conversa', () => {
+    expect(MOBILE_TIPS).toContainEqual({ id: 'voice-orb', anchor: 'voice-orb', need: 'none', screen: 'settings' });
+    expect(tourText('voice-orb')).toEqual({ title: m.mobile_tour_tip_voice_orb_title(), body: m.mobile_tour_tip_voice_orb_body() });
+  });
+
   it('a do subagente aponta o cartão dele na conversa e fala do toque que abre a conversa', () => {
     expect(MOBILE_TIPS).toContainEqual({ id: 'subagent-group', anchor: 'subagent-group', need: 'none', screen: 'chat' });
     expect(tourText('subagent-group')).toEqual({ title: m.mobile_tour_tip_subagent_title(), body: m.mobile_tour_tip_subagent_body() });

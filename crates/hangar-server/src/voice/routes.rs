@@ -5,10 +5,11 @@ use crate::share::gate::Watcher;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::{extract::{ConnectInfo, FromRequestParts, Request, State}, http::{Method, StatusCode}, response::{IntoResponse, Response}};
 use serde_json::json;
-use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+use std::{net::{IpAddr, SocketAddr}, path::PathBuf, sync::Arc, time::Duration};
+use super::google::Reach;
 use super::hub::{Attached, Hello, Identity};
 use super::protocol::{ClientMsg, ServerMsg};
-use super::settings::{self, SettingsDto, VoiceSettings};
+use super::settings::{self, Provider, SettingsDto, VoiceSettings};
 
 const HELLO_WITHIN: Duration = Duration::from_secs(10);
 
@@ -42,12 +43,13 @@ pub async fn ws(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<
         None => { let invite = req.extensions().get::<Watcher>().cloned(); Box::pin(async move { Watcher::ended(invite.as_ref()).await }) }
     };
     let who = Identity::from_login(login.as_ref());
+    let address = st.cfg.trusted.resolve(peer.ip(), req.headers()).0.parse().ok();
     let (mut parts, _) = req.into_parts();
     let ws = match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
         Ok(ws) => ws,
         Err(_) => return refuse(StatusCode::BAD_REQUEST, "voice_websocket_required"),
     };
-    ws.on_upgrade(move |socket| serve_socket(st, socket, ended, who))
+    ws.on_upgrade(move |socket| serve_socket(st, socket, ended, who, address))
 }
 
 /// Aparelho que dormiu deixa o socket meio aberto: sem nada dele por este tempo (o cliente pinga a cada 10 s), a conexão
@@ -77,9 +79,10 @@ async fn first_text(socket: &mut WebSocket) -> Option<ClientMsg> {
     }
 }
 
-async fn serve_socket(st: Arc<AppState>, mut socket: WebSocket, ended: futures_util::future::BoxFuture<'static, ()>, who: Identity) {
+async fn serve_socket(st: Arc<AppState>, mut socket: WebSocket, ended: futures_util::future::BoxFuture<'static, ()>, who: Identity,
+    address: Option<IpAddr>) {
     let hello = match tokio::time::timeout(HELLO_WITHIN, first_text(&mut socket)).await {
-        Ok(Some(ClientMsg::Hello { client, screen, caps, actions })) => Hello { client, screen, caps, actions },
+        Ok(Some(ClientMsg::Hello { client, screen, caps, actions })) => Hello { client, screen, caps, actions, address },
         _ => return refuse_socket(socket, "bad_hello").await,
     };
     let Attached { epoch, mut from_call } = match st.voice.attach(&st, hello, who).await {
@@ -195,15 +198,27 @@ pub async fn preflight(req: Request) -> Response {
         .unwrap_or_else(|| refuse(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed"))
 }
 
-/// O convidado não vê a conta Codex do dono.
+/// O convidado não vê a conta Codex do dono nem o fornecedor, que para ele é sempre o Codex.
 fn settings_for_caller(who: &Identity, chosen: &VoiceSettings) -> serde_json::Value {
     let mut value = json!(SettingsDto::from(chosen));
-    if !who.is_owner() && let Some(fields) = value.as_object_mut() { fields.remove("codex_account"); }
+    if !who.is_owner() && let Some(fields) = value.as_object_mut() {
+        fields.remove("codex_account");
+        fields.remove("provider");
+    }
     value
 }
 
-/// Quanto o `GET` das configurações espera pela lista de vozes do Codex.
-const VOICE_LIST_IN_GET: std::time::Duration = std::time::Duration::from_millis(1500);
+/// Quanto o `GET` das configurações espera pela lista de vozes do Codex e pelo login do `agy`.
+const PROBE_IN_GET: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// Os fornecedores da voz do dono, se cada um serve nesta máquina e o código do motivo de não servir. O Google não tem lista de
+/// vozes: a da chamada é a que a pessoa escolheu no `agy`.
+fn providers(codex: bool, account: bool, google: Option<Reach>) -> serde_json::Value {
+    let codex = if !codex { Some("codex_missing") } else if !account { Some("no_account") } else { None };
+    let google = match google { Some(reach) => reach.refusal(), None => Some("google_checking") };
+    let row = |id: Provider, reason: Option<&str>| json!({"id": id, "available": reason.is_none(), "reason": reason});
+    json!([row(Provider::Codex, codex), row(Provider::Google, google)])
+}
 
 async fn settings_reply(st: &Arc<AppState>, req: Request, home: PathBuf, claude_dir: PathBuf, who: Identity) -> Response {
     let dir = who.voice_dir(&home);
@@ -216,20 +231,30 @@ async fn settings_reply(st: &Arc<AppState>, req: Request, home: PathBuf, claude_
             let codex = st.accounts.codex_command().is_some();
             // A voz aparece com o Codex instalado e ao menos uma conta Codex; o microfone só abre quando a pessoa liga a chamada.
             // Catálogo ilegível não esconde a voz como "sem conta": a abertura da chamada mostra o erro de verdade.
-            let enabled = codex && st.voice.account_ids(&st.accounts).await.is_none_or(|ids| !ids.is_empty());
+            let account = st.voice.account_ids(&st.accounts).await.is_none_or(|ids| !ids.is_empty());
+            // A leitura do login segue numa tarefa própria e fica guardada para o próximo pedido. O Google escolhido e ainda sem
+            // resposta conta como pronto: a abertura da chamada confere de novo.
+            let google = async {
+                if !who.is_owner() { return None; }
+                let read = { let st = st.clone(); tokio::spawn(async move { st.voice.google_reach(&st).await }) };
+                tokio::time::timeout(PROBE_IN_GET, read).await.ok().and_then(Result::ok)
+            };
             // O botão da voz depende desta resposta, e o aparelho espera pouco: a lista do Codex tem prazo curto e, sem
             // ela, vai a fixa. A leitura segue numa tarefa própria e guarda o resultado para o próximo pedido; cortá-la no
             // prazo a recomeçaria do zero a cada vez.
             let fixed = || settings::VOICES.map(str::to_owned).to_vec();
-            let voices = if !enabled { fixed() } else {
+            let voices = async { if !(codex && account) { fixed() } else {
                 let read = { let (st, account) = (st.clone(), current.codex_account.clone()); tokio::spawn(async move { st.voice.voices(&st, &account).await }) };
-                match tokio::time::timeout(VOICE_LIST_IN_GET, read).await {
+                match tokio::time::timeout(PROBE_IN_GET, read).await {
                     Ok(Ok((list, _))) => list,
                     _ => { super::log("voice list slow in settings read: fixed list"); fixed() }
                 }
-            };
+            } };
+            let (voices, google) = tokio::join!(voices, google);
+            let enabled = if who.is_owner() && current.provider == Provider::Google { google.is_none_or(|reach| reach == Reach::Ready) } else { codex && account };
+            let providers = who.is_owner().then(|| providers(codex, account, google));
             json_response(StatusCode::OK, json!({"enabled": enabled, "codex": codex, "jev": who.is_owner() && gate.jev.is_some(),
-                "voices": voices, "settings": settings_for_caller(&who, &current), "call": {"active": active, "client": client}}))
+                "voices": voices, "providers": providers, "settings": settings_for_caller(&who, &current), "call": {"active": active, "client": client}}))
         }
         Method::PUT => {
             let Ok(bytes) = axum::body::to_bytes(req.into_body(), 64 * 1024).await else { return refuse(StatusCode::BAD_REQUEST, "invalid_body") };
@@ -242,20 +267,36 @@ async fn settings_reply(st: &Arc<AppState>, req: Request, home: PathBuf, claude_
                     Err(_) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, "settings_read_failed"),
                 }
             }
-            if let Some(voice) = dto.voice.as_deref()
+            let stored = { let (hub, reader) = (st.voice.clone(), who.clone()); tokio::task::spawn_blocking(move || hub.settings_for(&reader)).await };
+            let Ok(stored) = stored else { return refuse(StatusCode::INTERNAL_SERVER_ERROR, "settings_read_failed") };
+            if !who.is_owner() { dto.provider = None; }
+            // Na voz do Google a conta e a voz do Codex não são usadas: quem só tem o Google tem de conseguir gravar.
+            let codex = !who.is_owner() || dto.provider.unwrap_or(stored.provider) == Provider::Codex;
+            let owned = codex && who.is_owner();
+            let ids = if owned { st.voice.account_ids(&st.accounts).await.unwrap_or_default() } else { Vec::new() };
+            // A conta guardada saiu enquanto a voz era a do Google: a volta ao Codex não pode depender dela.
+            if owned && stored.provider == Provider::Google && dto.codex_account == stored.codex_account && !ids.contains(&dto.codex_account) {
+                let default = VoiceSettings::default().codex_account;
+                if let Some(id) = ids.iter().find(|id| **id == default).or(ids.first()) { dto.codex_account = id.clone(); }
+            }
+            if codex && let Some(voice) = dto.voice.as_deref()
                 && let (list, read) = st.voice.voices(st, &dto.codex_account).await
                 && settings::voice_refused(read.then_some(list.as_slice()), voice) {
                 return refuse(StatusCode::BAD_REQUEST, "invalid_voice");
             }
-            if who.is_owner() && !st.voice.account_ids(&st.accounts).await.unwrap_or_default().contains(&dto.codex_account) { return refuse(StatusCode::BAD_REQUEST, "unknown_account"); }
-            let keep_style = dto.style.is_none();
+            if owned && !ids.contains(&dto.codex_account) { return refuse(StatusCode::BAD_REQUEST, "unknown_account"); }
+            let (keep_style, keep_provider) = (dto.style.is_none(), dto.provider.is_none());
             let mut chosen: VoiceSettings = dto.into();
             let saved = tokio::task::spawn_blocking({ let mut chosen = chosen.clone(); move || {
-                // Cliente que não conhece o estilo não pode apagar o escolhido em outro.
-                if keep_style { chosen.style = settings::read_settings(&dir).style; }
-                settings::write_settings(&dir, &chosen).map(|()| chosen.style)
+                // Cliente que não conhece o estilo ou o fornecedor não pode apagar o escolhido em outro.
+                if keep_style || keep_provider {
+                    let stored = settings::read_settings(&dir);
+                    if keep_style { chosen.style = stored.style; }
+                    if keep_provider { chosen.provider = stored.provider; }
+                }
+                settings::write_settings(&dir, &chosen).map(|()| (chosen.style, chosen.provider))
             } }).await;
-            if let Ok(Ok(style)) = &saved { chosen.style = *style; }
+            if let Ok(Ok(kept)) = &saved { (chosen.style, chosen.provider) = *kept; }
             if let Ok(Err(e)) = &saved { super::log(format!("voice settings write failed kind={:?}", e.kind())); }
             if !matches!(saved, Ok(Ok(_))) { return refuse(StatusCode::INTERNAL_SERVER_ERROR, "settings_write_failed"); }
             st.voice.apply_settings(&who, &chosen);

@@ -1,8 +1,16 @@
 //! Voz nativa na barra de cima: a pílula, o painel e a ponte entre a chamada do servidor (`crate::voice`) e a tela. O
 //! servidor conduz a conversa; aqui ficam o desenho, os ajustes e as ferramentas de tela.
 use super::*;
+mod cards;
+mod orb;
+mod orb_stage;
+use cards::{Doing, DoneItem, ProviderRow, Unfulfilled, VoiceSession, google_checking, parse_doing, parse_done, parse_unfulfilled, provider_rows, read_voice_memory, voice_offered};
+pub(super) use cards::VoiceMemory;
+pub(crate) use orb::{OrbPose, OrbState, orb_face};
+pub(crate) use cards::{DoneItem as VoiceDoneItem, done_card, done_rows, provider_card, provider_track};
 use serde::{Deserialize, Serialize};
 use gpui_kit::component::{select::{Select, SelectEvent, SelectState}, searchable_list::SearchableListItem};
+use gpui_kit::base::Placement;
 use crate::voice::{Mode, Phase, Voice, VoiceEvent};
 
 #[derive(Clone)]
@@ -15,6 +23,11 @@ impl SearchableListItem for VoiceChoice {
 }
 
 const DEFAULT_ACCOUNT: &str = "default";
+/// O `provider` das escolhas quando quem fala é o Google; qualquer outro valor é o Codex.
+const GOOGLE: &str = "google";
+/// O login do Google ainda sem resposta é relido algumas vezes, com o cartão fechado também: é ele que decide o botão.
+const CHECK_AGAIN: Duration = Duration::from_secs(3);
+const CHECK_TRIES: u8 = 5;
 
 /// Conta Codex do servidor da voz; `id` é o `codex_account` que a voz grava (`default` na padrão).
 #[derive(Clone, Debug, PartialEq)]
@@ -124,7 +137,11 @@ pub(super) struct VoiceSettings {
     #[serde(default)] organizer: Organizer,
     /// Servidor anterior ao estilo não o manda: o cartão esconde a escolha, que ele ignoraria.
     #[serde(default, skip_serializing_if = "Option::is_none")] style: Option<VoiceStyle>,
+    /// Ausente no servidor anterior à escolha, que não deve recebê-lo de volta.
+    #[serde(default, skip_serializing_if = "Option::is_none")] provider: Option<String>,
 }
+
+impl VoiceSettings { fn google(&self) -> bool { self.provider.as_deref() == Some(GOOGLE) } }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -198,33 +215,20 @@ fn parse_backstage(value: &Value) -> Option<BackstageLine> {
 
 fn rate_window(value: &Value) -> RateWindow { Some((value["used_percent"].as_f64()?, value["resets_at"].as_i64())) }
 
-/// Clique arriscado em duas chamadas: a primeira arma; só a segunda, do mesmo alvo, noutro turno falado e dentro do prazo,
-/// executa. O turno diferente impede o organizador de confirmar sozinho sem ouvir o usuário.
-#[derive(Default)]
-pub(super) struct ConfirmGate { armed: Option<(String, String, std::time::Instant)> }
-
-const CONFIRM_WINDOW: Duration = Duration::from_secs(60);
-
-impl ConfirmGate {
-    /// `true` = executar; `false` = ficou armado (ou rearmado) e falta o sim do usuário.
-    fn check(&mut self, target: String, confirmed: bool, turn: &str, now: std::time::Instant) -> bool {
-        let ok = confirmed && self.armed.as_ref().is_some_and(|(t, armed_turn, at)|
-            *t == target && armed_turn != turn && now.saturating_duration_since(*at) < CONFIRM_WINDOW);
-        self.armed = if ok { None } else { Some((target, turn.to_owned(), now)) };
-        ok
-    }
-}
-
 #[derive(Default)]
 pub(super) struct VoiceUi {
-    /// Trava do servidor conectado: voz ligada e Codex achado lá.
+    /// O servidor conectado tem alguma voz para oferecer.
     pub(super) enabled: bool,
+    /// Quem pode falar, como o servidor diz; vazio no servidor antigo e para o convidado.
+    pub(super) providers: Vec<ProviderRow>,
+    /// Releituras que restam enquanto o login do Google não responde.
+    pub(super) checks_left: u8,
     /// Vozes que o realtime aceita, como o servidor diz; vazio no seletor é o padrão do Codex.
     pub(super) voices: Vec<String>,
     /// Escolhas gravadas no servidor; `None` até a primeira leitura boa.
     pub(super) settings: Option<VoiceSettings>,
     /// O que a voz lembra, com o servidor de onde veio; `None` = lendo. Apagar vai sempre a esse servidor.
-    pub(super) memory: Option<(String, Result<Vec<Value>, String>)>,
+    pub(super) memory: Option<(String, Result<VoiceMemory, String>)>,
     /// Falha do último apagar; a lista fica como estava.
     pub(super) memory_error: Option<String>,
     /// Número da última leitura pedida; resposta de leitura mais velha (ou anterior a um apagar) é descartada.
@@ -249,6 +253,8 @@ pub(super) struct VoiceUi {
     /// Sobe a cada chamada nova ou parada: eventos de uma chamada velha não mexem na atual.
     pub(super) generation: u64,
     pub(super) phase: Option<Phase>,
+    /// O servidor ainda abre a voz (o `agy` do Google sobe depois de o áudio ligar).
+    pub(super) server_connecting: bool,
     /// Ganhos 0..1 (entrada, saída), já com o `level_gain`.
     pub(super) levels: (f32, f32),
     /// Quem aparece falando e desde quando a leitura crua concorda com isso: evita o rótulo piscar.
@@ -284,6 +290,13 @@ pub(super) struct VoiceUi {
     /// Sessões acompanhadas, pelo nome.
     pub(super) followed: Vec<String>,
     pub(super) effective: Option<Effective>,
+    /// Do mais novo ao mais velho; fica depois da chamada, até a próxima começar.
+    pub(super) done: Vec<DoneItem>,
+    pub(super) done_scroll: ScrollHandle,
+    pub(super) unfulfilled: Option<Unfulfilled>,
+    /// A ação sobre uma sessão que corre agora.
+    pub(super) doing: Option<Doing>,
+    pub(super) orb: orb_stage::OrbUi,
     /// Do mais velho ao mais novo.
     pub(super) backstage: Vec<BackstageLine>,
     pub(super) backstage_open: bool,
@@ -302,13 +315,9 @@ pub(super) struct VoiceUi {
     pub(super) context: Option<(u64, Option<u64>)>,
     pub(super) five_hour: RateWindow,
     pub(super) seven_day: RateWindow,
-    /// Clique por voz num botão arriscado: armado à espera do sim falado.
-    pub(super) click_gate: ConfirmGate,
     /// Árvore de acessibilidade mantida sem leitor de tela: na chamada (para o `read_screen`) ou com `HANGAR_A11Y_DUMP`.
     pub(super) a11y_retained: bool,
     pub(super) a11y_dump: bool,
-    /// Altura livre embaixo do painel lateral, medida no último quadro: o cartão da voz só aparece quando cabe.
-    pub(super) dock_room: std::rc::Rc<std::cell::Cell<f32>>,
     /// Leitura do botão mais nova: uma em espera para tentar de novo para quando outra começa.
     pub(super) gate_round: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
@@ -352,23 +361,6 @@ fn squash(text: &str) -> String {
         'á' | 'à' | 'â' | 'ã' | 'ä' => 'a', 'é' | 'è' | 'ê' | 'ë' => 'e', 'í' | 'ì' | 'î' | 'ï' => 'i',
         'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o', 'ú' | 'ù' | 'û' | 'ü' => 'u', 'ç' => 'c', other => other,
     }).collect()
-}
-
-/// Palavras de botão que muda algo difícil de desfazer ou que fala por ele: o clique por voz pede o sim antes.
-const RISKY_CLICK: [&str; 64] = ["apagar", "apague", "excluir", "exclua", "remover", "remova", "deletar", "delete", "remove", "descartar", "discard",
-    "encerrar", "encerra", "kill", "matar", "sair", "logout", "desconectar", "disconnect", "resetar", "reset", "limpar", "clear", "desinstalar",
-    "uninstall", "revogar", "revoke", "parar", "stop", "interromper", "enviar", "envie", "send", "submit", "publicar", "publish", "push", "commit",
-    "merge", "confirmar", "confirm", "aplicar", "apply", "instalar", "install", "reiniciar",
-    // Respostas a pedido de permissão e o que sobrescreve ou desfaz trabalho.
-    "permitir", "allow", "aprovar", "approve", "negar", "deny", "recusar", "cancelar", "cancel", "arquivar", "archive", "salvar", "save",
-    "sobrescrever", "overwrite", "reverter", "revert", "restore"];
-
-/// O clique por id é arriscado quando o id ou o nome do botão tem uma dessas palavras, ou fecha uma sessão.
-pub(super) fn risky_click(id: &str, label: Option<&str>) -> bool {
-    let words: Vec<String> = id.split(|c: char| !c.is_alphanumeric()).chain(label.unwrap_or_default().split(|c: char| !c.is_alphanumeric()))
-        .map(squash).filter(|w| !w.is_empty()).collect();
-    let has = |w: &str| words.iter().any(|x| x == w);
-    words.iter().any(|w| RISKY_CLICK.contains(&w.as_str())) || ((has("fechar") || has("close")) && (has("sessao") || has("session")))
 }
 
 /// Linhas inteiras até o teto; o corte é dito no fim.
@@ -527,19 +519,6 @@ pub(super) fn action_text(action: &OrganizerAction) -> String {
     }
 }
 
-/// Altura fixa do cartão da voz no pé do painel lateral.
-pub(super) const VOICE_DOCK_H: f32 = 96.;
-
-pub(super) fn voice_dock_fits(room: f32) -> bool { room >= VOICE_DOCK_H }
-
-/// Linha do cartão do painel: a ação em curso, senão a etapa no computador, senão a sessão que a voz conhece.
-pub(super) fn dock_line(action: Option<&OrganizerAction>, progress: Option<&str>, target: Option<&str>) -> Option<String> {
-    action.map(action_text).or_else(|| progress.map(str::to_owned))
-        .or_else(|| target.map(|name| tr("side_voice_session").replace("{name}", name)))
-}
-
-/// O cartão da voz no painel. Altura e entrelinha fixas por linha: borda 1 + 12 + 16 + 8 + 20 + 8 + 16 + 12 = 93 cabe em
-/// `VOICE_DOCK_H`; com a entrelinha padrão, a última linha passava da altura e era cortada.
 /// Botão que pausa e retoma a fala da assistente, separado do que silencia o microfone.
 pub(crate) fn speech_pause_button(paused: bool) -> Button {
     let label = if paused { "codex_voice_resume_short" } else { "codex_voice_pause_short" };
@@ -578,23 +557,6 @@ pub(crate) fn call_footer() -> Div {
 
 pub(crate) fn call_actions() -> Div { div().flex().justify_end().gap(px(8.)) }
 
-pub(super) fn dock_card(equalizer: Div, status: String, color: Hsla, time: Option<String>, line: Option<String>) -> Stateful<Div> {
-    div().id("side-voice").debug_selector(|| "voice-dock".into()).h(px(VOICE_DOCK_H)).flex_shrink_0().overflow_hidden().px_4().py(px(12.))
-        .border_t_1().border_color(theme::border()).flex().flex_col().gap(px(8.))
-        .child(chrome::section_label(tr("side_voice")).h(px(16.)).line_height(px(16.)))
-        .child(div().h(px(20.)).flex().items_center().gap(px(10.))
-            .child(equalizer)
-            .child(div().flex_1().min_w_0().truncate().text_sm().line_height(px(20.)).font_weight(FontWeight::MEDIUM).text_color(color).child(status))
-            .children(time.map(|time| div().flex_shrink_0().text_xs().line_height(px(16.)).text_color(theme::faint()).child(time))))
-        .children(line.map(|text| div().debug_selector(|| "voice-dock-line".into()).h(px(16.)).truncate().text_xs().line_height(px(16.))
-            .text_color(theme::muted()).child(text)))
-}
-
-/// A sobra embaixo das seções: o medidor ocupa ela inteira e o cartão encosta no topo dela, logo abaixo das Ações.
-pub(super) fn dock_slot(measure: impl IntoElement, card: Option<Stateful<Div>>) -> Div {
-    div().flex_1().min_h_0().relative().overflow_hidden().flex().flex_col().child(measure).children(card)
-}
-
 pub(super) fn call_clock(elapsed: Duration) -> String {
     let s = elapsed.as_secs();
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{:02}:{:02}", s / 60, s % 60) }
@@ -611,11 +573,15 @@ pub(crate) fn equalizer(level: f32, frame: u64, min: f32, max: f32) -> [f32; 5] 
 }
 
 /// O que a tela diz de uma falha: o texto local do código; no `realtime` o genérico segue do motivo que o servidor
-/// mandou; código sem texto local (falha de ação) fica com o texto do servidor.
-fn failure_message(code: &str, server: Option<&str>) -> String {
+/// mandou; código sem texto local (falha de ação) fica com o texto do servidor. `google`: a voz da chamada é a do Google,
+/// que usa o mesmo código `network` para outro problema.
+fn failure_message(code: &str, server: Option<&str>, google: bool) -> String {
     let generic = tr_shared("codex_voice_failed", &[]);
     let server = server.map(str::trim).filter(|s| !s.is_empty());
+    if google && code == "network" { return tr_shared("live_voice_error_google_network", &[]); }
     match (failure_text(code), server) {
+        // Depois de a chamada subir, o servidor diz por que o Google não abriu.
+        (Some(_), Some(text)) if code == "google_open" => text.to_owned(),
         (Some(_), Some(text)) if matches!(code, "realtime" | "failed") =>
             if text.starts_with(&generic) { text.to_owned() } else { format!("{generic} {text}") },
         (Some(local), _) => local,
@@ -646,6 +612,11 @@ fn failure_text(code: &str) -> Option<String> {
         "busy" => tr("voice_busy"),
         "owner_took_call" => tr("voice_owner_took_call"),
         "refused" | "bad_hello" => tr("voice_refused"),
+        "google_missing" => tr_shared("live_voice_error_google_missing", &[]),
+        "google_signed_out" => tr_shared("live_voice_error_google_signed_out", &[]),
+        "google_terms" => tr_shared("live_voice_error_google_terms", &[]),
+        "google_open" => tr_shared("live_voice_error_google_open", &[]),
+        "google_closed" => tr_shared("live_voice_error_google_closed", &[]),
         _ => return None,
     })
 }
@@ -664,6 +635,12 @@ impl Hangar {
 
     /// Trava, escolhas e contas do servidor conectado; a voz roda nele.
     pub(super) fn refresh_voice_gate(&mut self, cx: &mut Context<Self>) {
+        self.voice.checks_left = CHECK_TRIES;
+        self.read_voice_gate(true, cx);
+    }
+
+    /// `accounts`: lê também as contas Codex, que o login do Google não muda.
+    fn read_voice_gate(&mut self, accounts: bool, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone() else {
             self.voice.enabled = false;
             // Sem servidor conectado a chamada não tem a quem falar: encerra em vez de deixar o microfone aberto.
@@ -686,35 +663,35 @@ impl Hangar {
             }
             if let Err(error) = &gate { crate::voice::log(format!("gate read failed status={:?} gave_up", error.status)); }
             // Só o 404 (servidor anterior aos convidados com login) vale como dono; outra falha deixa a lista como estava.
-            let accounts = match api.server_read(&["me"], &[], 8).await {
+            let accounts = if !accounts { None } else { match api.server_read(&["me"], &[], 8).await {
                 Err(error) if error.status != Some(404) => {
                     crate::voice::log(format!("me read failed status={:?}", error.status));
                     None
                 }
                 Ok(me) if me["role"] == "guest" => voice_accounts(Some(&me), None),
                 me => voice_accounts(me.ok().as_ref(), api.server_read(&["credenciais"], &[], 15).await.ok().as_ref()),
-            };
+            } };
+            // Outra leitura já começou, ou a voz foi trocada aqui: esta resposta é velha.
+            if round.load(std::sync::atomic::Ordering::SeqCst) != mine { return; }
             let _ = tx.send(Envelope { connection, selection: None, payload: Payload::VoiceGate(server, gate.ok(), accounts) }).await;
         });
     }
 
-    /// Lê a memória da voz do servidor ativo, em segundo plano.
+    /// Lê o que a voz lembra no servidor ativo, em segundo plano.
     pub(super) fn refresh_voice_memory(&mut self) {
         let Some(api) = self.api.clone() else { return };
         let (server, connection, tx) = (self.active_key(), self.connection, self.tx.clone());
         self.voice.memory_seq += 1;
         let seq = self.voice.memory_seq;
         self.runtime.spawn(async move {
-            let list = api.server_read(&["voice", "memory"], &[], 8).await
-                .map_err(|e| e.code.unwrap_or_else(|| "memory_unreadable".into()))
-                .and_then(|v| v["entries"].as_array().cloned().ok_or_else(|| "invalid_response".to_owned()));
-            let _ = tx.send(Envelope { connection, selection: None, payload: Payload::VoiceMemory(server, seq, list) }).await;
+            let memory = read_voice_memory(&api).await;
+            let _ = tx.send(Envelope { connection, selection: None, payload: Payload::VoiceMemory(server, seq, memory) }).await;
         });
     }
 
-    pub(super) fn receive_voice_memory(&mut self, server: String, seq: u64, list: Result<Vec<Value>, String>, cx: &mut Context<Self>) {
+    pub(super) fn receive_voice_memory(&mut self, server: String, seq: u64, memory: Result<VoiceMemory, String>, cx: &mut Context<Self>) {
         if server != self.active_key() || seq != self.voice.memory_seq { return; }
-        self.voice.memory = Some((server, list));
+        self.voice.memory = Some((server, memory));
         self.voice.memory_error = None;
         cx.notify();
     }
@@ -748,7 +725,18 @@ impl Hangar {
         if let Some(body) = &body {
             // Só mostra ou esconde o botão; chamada viva não cai por esta leitura, quem a encerra é o servidor dela, com o motivo.
             // Codex sem conta mostra o botão: ligar a chamada traz a recusa `account_missing` com o texto, em vez de sumir calado.
-            self.voice.enabled = body["codex"] == true;
+            self.voice.providers = provider_rows(body);
+            self.voice.enabled = voice_offered(body, &self.voice.providers);
+            if self.voice.checks_left > 0 && google_checking(&self.voice.providers) {
+                self.voice.checks_left -= 1;
+                let round = self.voice.gate_round.clone();
+                let read = round.load(std::sync::atomic::Ordering::SeqCst);
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(CHECK_AGAIN).await;
+                    // Uma leitura pedida no meio da espera vale por esta, e traz as contas.
+                    if round.load(std::sync::atomic::Ordering::SeqCst) == read { let _ = this.update(cx, |this, cx| this.read_voice_gate(false, cx)); }
+                }).detach();
+            }
             self.voice.voices = body["voices"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
             self.voice.busy = (body["call"]["active"] == true).then(|| body["call"]["client"].as_str().unwrap_or_default().to_owned());
             // Escolha feita aqui no meio da chamada não volta atrás pela leitura.
@@ -759,6 +747,8 @@ impl Hangar {
         if before != (self.voice.settings.clone(), self.voice.accounts.clone(), self.voice.voices.clone()) {
             if self.voice.open { self.build_voice_picks(window, cx); } else { self.drop_voice_picks(); }
         }
+        #[cfg(debug_assertions)]
+        self.voice_demo(window, cx);
         cx.notify();
     }
 
@@ -777,11 +767,11 @@ impl Hangar {
         self.voice.generation += 1;
         self.voice.call = Some(Voice::start(self.runtime.handle(), &api, self.active_token.clone(), screen.clone(), actions, events_tx));
         (self.voice.server, self.voice.target) = (Some(self.active_key()), screen);
-        self.voice.click_gate = ConfirmGate::default();
         self.voice.activity = CallActivity::Idle;
         (self.voice.thought, self.voice.action, self.voice.progress) = (String::new(), None, None);
         self.voice.shown = None;
         (self.voice.effective, self.voice.backstage, self.voice.followed) = (None, Vec::new(), Vec::new());
+        self.voice.done.clear();
         (self.voice.error, self.voice.call_error) = (None, None);
         self.voice.mode = Mode::Direct;
         (self.voice.plan, self.voice.plan_open) = (None, None);
@@ -790,7 +780,7 @@ impl Hangar {
         self.voice.draft = None;
         self.voice.levels = (0., 0.);
         (self.voice.live_since, self.voice.ticker) = (None, None);
-        self.voice.phase = Some(Phase::Connecting);
+        (self.voice.phase, self.voice.server_connecting) = (Some(Phase::Connecting), false);
         let (generation, connection, tx) = (self.voice.generation, self.connection, self.tx.clone());
         self.runtime.spawn(async move {
             while let Ok(event) = events.recv().await {
@@ -829,7 +819,7 @@ impl Hangar {
     /// Volta o cartão ao estado sem chamada; o que o usuário ainda lê (plano, bastidores, contexto) fica.
     fn reset_call_view(&mut self) {
         self.voice.server = None;
-        self.voice.phase = None;
+        (self.voice.phase, self.voice.server_connecting) = (None, false);
         self.voice.mode = Mode::Direct;
         self.voice.draft = None;
         self.voice.levels = (0., 0.);
@@ -837,7 +827,8 @@ impl Hangar {
         self.voice.activity = CallActivity::Idle;
         (self.voice.thought, self.voice.action, self.voice.progress) = (String::new(), None, None);
         self.voice.shown = None;
-        self.voice.dock_room.set(0.);
+        (self.voice.unfulfilled, self.voice.doing) = (None, None);
+        self.voice.orb.call_over();
     }
 
     pub(super) fn stop_voice(&mut self, cx: &mut Context<Self>) {
@@ -854,8 +845,19 @@ impl Hangar {
         self.voice.ticker = Some(cx.spawn(async move |this, cx| loop {
             let into = since.elapsed().subsec_millis() as u64;
             cx.background_executor().timer(Duration::from_millis(1000 - into)).await;
-            if this.update(cx, |_, cx| cx.notify()).is_err() { break; }
+            if this.update(cx, |this, cx| if this.voice_meter_shown() { this.notify_areas(panes::AreaSet::TOP, cx); }).is_err() { break; }
         }));
+    }
+
+    /// O áudio daqui ligou e o servidor abriu a voz: só com os dois alguém ouve e responde.
+    fn voice_is_live(&self) -> bool { matches!(self.voice.phase, Some(Phase::Live)) && !self.voice.server_connecting }
+
+    /// A chamada passou a estar ao vivo: a falha de antes sai e o cronômetro anda.
+    fn voice_went_live(&mut self, was: bool, cx: &mut Context<Self>) {
+        if was || !self.voice_is_live() { return; }
+        self.voice.error = None;
+        self.voice.live_since.get_or_insert_with(std::time::Instant::now);
+        self.start_call_clock(cx);
     }
 
     /// O selo só muda quando o retrato do servidor confirma o modo.
@@ -934,8 +936,7 @@ impl Hangar {
                 match result { Ok(text) => self.voice_reply(call, true, text), Err(text) => self.voice_reply(call, false, text) }
             }
             "read_screen" => self.voice_read_screen(call, args["area"].as_str().map(str::to_owned), true, window, cx),
-            "click_screen" => self.voice_click(call, args["id"].as_str().unwrap_or_default(), args["confirmed"].as_bool().unwrap_or(false),
-                args["turn"].as_str().unwrap_or_default(), window, cx),
+            "click_screen" => self.voice_click(call, args["id"].as_str().unwrap_or_default(), window, cx),
             other => {
                 crate::voice::log(format!("tool unknown {other}"));
                 self.voice_reply(call, false, format!("Este aparelho não atende {other}."));
@@ -1036,8 +1037,8 @@ impl Hangar {
     }
 
     /// Clique pela árvore de acessibilidade, pelo mesmo caminho de um leitor de tela: só o elemento que está de fato sob o
-    /// ponto recebe. Botão arriscado arma e pede o sim; o clique sai na chamada seguinte, noutro turno falado.
-    fn voice_click(&mut self, call: u64, id: &str, confirmed: bool, turn: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// ponto recebe. O pedido falado já é a autorização.
+    fn voice_click(&mut self, call: u64, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let reason = |id: &str, code: &str| match code {
             "not-found" | "no-tree" => format!("O id {id} não está na tela agora; leia a tela de novo com read_screen."),
             "ambiguous" => format!("Mais de um elemento tem o id {id}; leia uma área menor e use outro id."),
@@ -1049,13 +1050,7 @@ impl Hangar {
             Ok((_, label)) => label,
             Err(code) => { self.voice_reply(call, false, reason(id, code)); return; }
         };
-        let name = label.clone().unwrap_or_else(|| id.to_owned());
-        if risky_click(id, label.as_deref()) && !self.voice.click_gate.check(id.to_owned(), confirmed, turn, std::time::Instant::now()) {
-            crate::voice::log("click_screen armed");
-            self.voice_reply(call, true, format!("Nada foi clicado. «{name}» muda algo difícil de desfazer: confirme com o usuário e, só depois \
-                do sim explícito, chame click_screen de novo com confirmed true."));
-            return;
-        }
+        let name = label.unwrap_or_else(|| id.to_owned());
         // O clique sai depois desta atualização: o botão clicado atualiza o Hangar, e por dentro dela o GPUI derruba o app.
         let (this, id) = (cx.entity().downgrade(), id.to_owned());
         // Sem o `ok=` correspondente, a janela caiu antes do clique.
@@ -1073,10 +1068,10 @@ impl Hangar {
         });
     }
 
-    /// Retrato publicado pelo servidor. A fase fica com o áudio deste aparelho: o servidor pode dizer "ao vivo" antes de o
-    /// áudio daqui conectar.
+    /// Retrato publicado pelo servidor. A fase dele não manda sozinha: ele pode dizer "ao vivo" antes de o áudio daqui conectar.
     fn voice_state(&mut self, state: &Value) {
         let text = |v: &Value| v.as_str().map(str::to_owned);
+        self.voice.server_connecting = state["phase"] == "connecting";
         self.voice.mode = if state["mode"] == "plan" { Mode::Plan } else { Mode::Direct };
         self.voice.activity = match state["activity"].as_str() {
             Some("thinking") => CallActivity::Thinking,
@@ -1088,7 +1083,7 @@ impl Hangar {
         if stalled && !self.voice.stalled && let Some(call) = &self.voice.call { call.alert_stalled(); }
         self.voice.stalled = stalled;
         self.voice.draft = text(&state["draft"]);
-        self.voice.call_error = state["error"]["code"].as_str().map(|code| failure_message(code, state["error"]["text"].as_str()));
+        self.voice.call_error = state["error"]["code"].as_str().map(|code| failure_message(code, state["error"]["text"].as_str(), self.voice_by_google()));
         // O arquivo mora no servidor da voz: se ele está neste disco é lido uma vez por caminho, nunca a cada quadro.
         let old = self.voice.plan.take();
         self.voice.plan = state["plan"]["path"].as_str().map(|path| {
@@ -1106,6 +1101,9 @@ impl Hangar {
             if scroll.max_offset().y + scroll.offset().y < px(40.) { scroll.scroll_to_bottom(); }
             self.voice.backstage = backstage;
         }
+        self.voice.done = parse_done(state);
+        self.voice.unfulfilled = parse_unfulfilled(state);
+        self.voice.doing = parse_doing(state);
         self.voice.thought = text(&state["thought"]).unwrap_or_default();
         self.voice.action = parse_action(&state["action"]);
         self.voice.progress = text(&state["progress"]).filter(|p| !p.trim().is_empty());
@@ -1120,12 +1118,9 @@ impl Hangar {
         match event {
             VoiceEvent::Phase(Phase::Closed) => { self.voice.call = None; self.reset_call_view(); }
             VoiceEvent::Phase(phase) => {
-                if matches!(phase, Phase::Live) {
-                    self.voice.error = None;
-                    self.voice.live_since.get_or_insert_with(std::time::Instant::now);
-                    self.start_call_clock(cx);
-                }
+                let was = self.voice_is_live();
                 self.voice.phase = Some(phase);
+                self.voice_went_live(was, cx);
             }
             VoiceEvent::Levels(input, output) => {
                 // ~16 Hz: a janela só repinta quando a barra muda de passo ou quem fala muda.
@@ -1136,18 +1131,34 @@ impl Hangar {
                 let (old_shown, since) = self.voice.shown.unwrap_or((Speaker::Idle, now));
                 let (shown, since) = settled_speaker(old_shown, since, speaker(levels.0, levels.1, muted), now);
                 self.voice.shown = Some((shown, since));
+                // Como o servidor faz com a falha dele: a fala seguinte a tira da tela.
+                if shown == Speaker::You && shown != old_shown { self.voice.error = None; }
                 let step = self.voice.live_since.map_or(0, |since| since.elapsed().as_millis() / ANIM_STEP);
                 let changed = bars(self.voice.levels) != bars(levels) || shown != old_shown || step != self.voice.anim_step;
                 self.voice.anim_step = step;
                 self.voice.levels = levels;
+                self.orb_heard_level(cx);
+                // Só a orbe na tela: as barras e o tempo não estão à vista, e a troca de quem fala é dela.
+                if !self.voice_meter_shown() {
+                    if shown != old_shown && !motion::tick_root(cx) { cx.notify(); }
+                    return;
+                }
                 if !changed { return; }
                 self.voice.frame = self.voice.frame.wrapping_add(1);
+                return self.notify_areas(panes::AreaSet::TOP, cx);
             }
-            VoiceEvent::State(state) => self.voice_state(&state),
+            // Só a barra de cima, o cartão e a orbe mostram a chamada; os dois últimos são da raiz.
+            VoiceEvent::State(state) => {
+                let was = self.voice_is_live();
+                self.voice_state(&state);
+                self.voice_went_live(was, cx);
+                self.orb_heard_state(cx);
+                return self.notify_areas(panes::AreaSet::TOP, cx);
+            }
             VoiceEvent::Tool { call, name, args } => self.voice_tool(call, &name, args, window, cx),
             VoiceEvent::Taken => { self.voice.error = Some(tr("voice_taken")); self.voice.phase = None; }
             VoiceEvent::Failed(code, detail) => {
-                self.voice.error = Some(failure_message(&code, detail.as_deref()));
+                self.voice.error = Some(failure_message(&code, detail.as_deref(), self.voice_by_google()));
                 self.voice.open = true;
             }
         }
@@ -1176,7 +1187,8 @@ impl Hangar {
     /// Seletores de voz e conta a partir das escolhas lidas; o catálogo de modelos é da conta.
     fn build_voice_picks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.drop_voice_picks();
-        let Some(settings) = &self.voice.settings else { return };
+        // Voz, conta e modelos são do Codex.
+        let Some(settings) = self.voice.settings.as_ref().filter(|s| !s.google()) else { return };
         let items: Vec<VoiceChoice> = std::iter::once(String::new()).chain(self.voice.voices.iter().cloned()).map(|id| VoiceChoice { id }).collect();
         let at = items.iter().position(|c| Some(&c.id) == settings.voice.as_ref()).unwrap_or(0);
         let picker = cx.new(|cx| SelectState::new(items, Some(gpui_kit::component::IndexPath::new(at)), window, cx));
@@ -1233,7 +1245,10 @@ impl Hangar {
     fn organizer_pair(&mut self, mode: Mode) -> Option<&mut Pair> { self.voice.settings.as_mut().map(|s| s.organizer.get_mut(mode)) }
 
     /// Grava as escolhas no servidor da voz; com a chamada no ar, o par do modo atual troca já no próximo turno.
-    fn save_voice_settings(&mut self, cx: &mut Context<Self>) {
+    fn save_voice_settings(&mut self, cx: &mut Context<Self>) { self.put_voice_settings(false, cx); }
+
+    /// `reread`: relê o servidor no fim, que é quem diz o que vale; na falha, a tela volta à escolha gravada.
+    fn put_voice_settings(&mut self, reread: bool, cx: &mut Context<Self>) {
         cx.notify();
         let (Some(api), Some(settings)) = (self.voice_api(), self.voice.settings.as_ref()) else { return };
         let body = serde_json::to_value(settings).unwrap_or_default();
@@ -1241,6 +1256,7 @@ impl Hangar {
         cx.spawn(async move |this, cx| {
             let saved = task.await;
             let _ = this.update(cx, |this, cx| {
+                if reread { this.refresh_voice_gate(cx); }
                 let error = match saved { Ok(Ok(_)) => return, Ok(Err(error)) => Hangar::fetch_failure(&error), Err(_) => String::new() };
                 crate::voice::log("settings save failed");
                 this.voice.error = Some(format!("{} {error}", tr("voice_not_saved")).trim_end().to_owned());
@@ -1313,11 +1329,13 @@ impl Hangar {
         self.voice.tier_select[slot(mode)] = Some((picker, sub));
     }
 
-    /// Pílula da barra de cima; `None` sem a voz ligada no servidor conectado (ou sem Codex lá) e sem chamada viva, que
+    /// Pílula da barra de cima; `None` sem voz para oferecer no servidor conectado e sem chamada viva, que
     /// pode estar noutro servidor depois de trocar o ativo.
     /// `compact`: na chamada, só as ondas e o tempo; o resto vai para a dica.
     pub(super) fn render_voice_pill(&self, compact: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.voice.enabled && self.voice.call.is_none() { return None; }
+        // A orbe saiu daqui e volta para cá: fica o lugar do botão.
+        if self.voice_orb_out() { return Some(popup::anchor(div().relative().flex_shrink_0().w(px(30.)).h(px(26.)), "topbar-voice").into_any_element()); }
         let title = tr_shared("codex_voice_title", &[]);
         let failed = self.voice.error.is_some() || self.voice.call_error.is_some();
         let button = Button::new("topbar-voice").ghost().small().h(px(26.)).px(px(8.)).rounded_full().selected(self.voice.open)
@@ -1348,7 +1366,7 @@ impl Hangar {
     pub(super) fn voice_target(&self) -> Option<String> { self.voice.target.as_ref().map(|(_, name)| short(name)) }
 
     fn voice_status(&self) -> String {
-        let Some(Phase::Live) = &self.voice.phase else { return tr_shared("codex_voice_connecting", &[]) };
+        if !self.voice_is_live() { return tr_shared("codex_voice_connecting", &[]); }
         if self.voice.stalled { return tr_shared("codex_voice_stalled", &[]); }
         if self.voice.speech_paused { return tr_shared("codex_voice_paused", &[]); }
         match self.shown_speaker() {
@@ -1370,7 +1388,7 @@ impl Hangar {
 
     /// Cor do estado da chamada: a mesma no equalizador e no rótulo.
     fn voice_state_color(&self) -> Hsla {
-        if !matches!(self.voice.phase, Some(Phase::Live)) || self.voice.speech_paused { return theme::muted(); }
+        if !self.voice_is_live() || self.voice.speech_paused { return theme::muted(); }
         if self.voice.stalled { return theme::warning(); }
         match self.shown_speaker() {
             Speaker::Voice => theme::success(),
@@ -1390,7 +1408,7 @@ impl Hangar {
         let (input, output) = self.voice.levels;
         let who = self.shown_speaker();
         let row = div().h(px(max)).flex().gap(px(2.));
-        if who == Speaker::Idle && !self.voice.muted && !self.voice.speech_paused && matches!(self.voice.phase, Some(Phase::Live)) {
+        if who == Speaker::Idle && !self.voice.muted && !self.voice.speech_paused && self.voice_is_live() {
             let elapsed = self.voice.live_since.map_or(Duration::ZERO, |since| since.elapsed());
             let bars = if self.voice.activity == CallActivity::Idle { wave_bars(elapsed, min, max, ANIM_STEP * 2, 0.2) }
                 else { wave_bars(elapsed, min, max, ANIM_STEP, 0.6) };
@@ -1406,22 +1424,16 @@ impl Hangar {
         row.children(equalizer(level, self.voice.frame, min, max).map(|h| div().w(px(width)).h(px(h)).rounded_full().bg(color)))
     }
 
-    /// Cartão compacto da chamada logo abaixo das seções do painel lateral, dentro da sobra embaixo delas. A sobra é medida a cada
-    /// quadro e o cartão some quando não cabe, em vez de empurrar o painel ou criar rolagem.
-    pub(super) fn render_voice_dock(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.voice.call.as_ref()?;
-        let room = self.voice.dock_room.clone();
-        let shown = voice_dock_fits(room.get());
-        let owner = cx.entity().downgrade();
-        let measure = canvas(move |bounds, _, cx| {
-            let height = f32::from(bounds.size.height);
-            let flipped = voice_dock_fits(height) != voice_dock_fits(room.get());
-            room.set(height);
-            if flipped { cx.defer(move |cx| { let _ = owner.update(cx, |_, cx| cx.notify()); }); }
-        }, |_, _, _, _| {}).absolute().inset_0();
-        let line = dock_line(self.voice.action.as_ref(), self.voice.progress.as_deref(), self.voice.target.as_ref().map(|(_, name)| name.as_str()));
-        let card = dock_card(self.render_equalizer(3., 18., 3.), self.voice_status(), self.voice_state_color(), self.call_time(), line);
-        Some(dock_slot(measure, shown.then_some(card)).into_any_element())
+    /// Silencia ou volta a ouvir. Ditando, a chamada fica surda e a tela mostra isso; a escolha vale no fim.
+    pub(super) fn mute_voice(&mut self, wanted: bool, cx: &mut Context<Self>) {
+        self.voice.muted = self.dictation.voice_choice(wanted);
+        if let Some(call) = &self.voice.call { call.set_muted(self.voice.muted); }
+        cx.notify();
+    }
+
+    fn toggle_voice_mute(&mut self, cx: &mut Context<Self>) {
+        let wanted = !self.dictation.voice_wanted().unwrap_or(self.voice.muted);
+        self.mute_voice(wanted, cx);
     }
 
     /// Só o que foi medido: contexto da thread do organizador e janelas da conta. Sem dado, nada aparece.
@@ -1462,10 +1474,12 @@ impl Hangar {
                 }))))).into_any_element())
     }
 
-    /// Uma linha com o que os Ajustes fechados escondem: voz, conta e o par de cada modo.
+    /// Uma linha com o que os Ajustes fechados escondem: quem fala, voz, conta e o par de cada modo.
     fn voice_settings_summary(&self) -> String {
         let Some(settings) = &self.voice.settings else { return String::new() };
-        let mut parts = vec![settings.voice.clone().unwrap_or_else(|| tr_shared("codex_voice_default", &[]).to_string())];
+        let mut parts: Vec<String> = self.voice_provider_name().map(str::to_owned).into_iter().collect();
+        if settings.google() { return parts.join(" · "); }
+        parts.push(settings.voice.clone().unwrap_or_else(|| tr_shared("codex_voice_default", &[]).to_string()));
         if self.voice.accounts.len() > 1 { parts.extend(self.voice.accounts.get(self.account_index()).map(|a| a.title().to_string())); }
         for (mode, title) in [(Mode::Direct, "voice_mode_direct"), (Mode::Plan, "voice_mode_plan")] {
             let pair = settings.organizer.get(mode);
@@ -1537,7 +1551,9 @@ impl Hangar {
     /// presos; o miolo rola quando o cartão não cabe na janela.
     pub(super) fn render_voice_panel(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let live = self.voice.call.is_some();
-        let top = popup::anchor_bounds("topbar-voice").map_or(px(0.), |t| t.bottom());
+        // Preso à orbe, o cartão abre ao lado dela e tem a altura da janela.
+        let (anchor, side) = self.voice_panel_anchor();
+        let top = if side == Placement::Bottom { popup::anchor_bounds(anchor).map_or(px(0.), |t| t.bottom()) } else { px(0.) };
         let height = (window.viewport_size().height - top - px(32.)).max(px(240.));
         let mut header = call_header();
         let mut body = div().flex().flex_col().gap(px(12.)).px(px(16.)).pb(px(4.));
@@ -1559,7 +1575,8 @@ impl Hangar {
         } else if let Some(client) = &self.voice.busy {
             body = body.child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(tr("voice_call_elsewhere").replace("{client}", client)));
         }
-        let ready = live && matches!(self.voice.phase, Some(Phase::Live));
+        body = body.children(self.render_unfulfilled(cx));
+        let ready = live && self.voice_is_live();
         body = body.child(div().flex().items_center().gap(px(6.))
             .child(Button::new("voice-mode-direct").ghost().small().rounded_full().label(tr("voice_mode_direct"))
                 .selected(self.voice.mode == Mode::Direct).aria_selected(self.voice.mode == Mode::Direct).disabled(!ready)
@@ -1567,10 +1584,11 @@ impl Hangar {
             .child(Button::new("voice-mode-plan").ghost().small().rounded_full().label(tr("voice_mode_plan"))
                 .selected(self.voice.mode == Mode::Plan).aria_selected(self.voice.mode == Mode::Plan).disabled(!ready)
                 .on_click(cx.listener(|this, _, _, cx| this.set_voice_mode(Mode::Plan, cx)))));
-        if live {
+        if live && !self.voice_by_google() {
             body = body.children(self.organizer_now().map(|text| div().text_xs().text_color(theme::muted()).truncate().child(text)));
         }
         body = body.children(self.following_text().map(|text| div().text_xs().text_color(theme::muted()).whitespace_normal().child(text)));
+        body = body.children(self.render_done());
         if let Some((path, markdown, local)) = &self.voice.plan {
             // O arquivo mora no servidor da voz: abrir só quando ele está neste disco.
             let local = local.then(|| path.clone());
@@ -1630,21 +1648,15 @@ impl Hangar {
         let actions = if live {
             call_actions()
                 .child(speech_pause_button(self.voice.speech_paused)
-                    .disabled(!matches!(self.voice.phase, Some(Phase::Live)))
+                    .disabled(!self.voice_is_live())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.voice.speech_paused = !this.voice.speech_paused;
                         if let Some(call) = &this.voice.call { call.set_speech_paused(this.voice.speech_paused); }
                         cx.notify();
                     })))
                 .child(mute_button(self.voice.muted)
-                    .disabled(!matches!(self.voice.phase, Some(Phase::Live)))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        // Ditando, a chamada fica surda e o painel mostra isso; o clique troca a escolha que vale no fim.
-                        let wanted = !this.dictation.voice_wanted().unwrap_or(this.voice.muted);
-                        this.voice.muted = this.dictation.voice_choice(wanted);
-                        if let Some(call) = &this.voice.call { call.set_muted(this.voice.muted); }
-                        cx.notify();
-                    })))
+                    .disabled(!self.voice_is_live())
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_voice_mute(cx))))
                 .child(stop_button()
                     .on_click(cx.listener(|this, _, _, cx| this.stop_voice(cx))))
         } else {
@@ -1658,8 +1670,9 @@ impl Hangar {
             .max_h(height).flex().flex_col().child(header).child(middle).child(footer.child(actions)).into_any_element()
     }
 
-    /// Voz, conta e o par do organizador de cada modo, dentro dos Ajustes abertos.
+    /// Quem fala, voz, conta e o par do organizador de cada modo, dentro dos Ajustes abertos.
     fn render_voice_settings(&self, mut body: Div, live: bool, cx: &mut Context<Self>) -> Div {
+        body = body.children(self.render_voice_providers(live, cx));
         if let Some((picker, _)) = &self.voice.voice_select {
             body = body.child(div().flex().items_center().justify_between().gap(px(12.))
                 .child(div().text_xs().text_color(theme::muted()).child(tr_shared("codex_voice_label", &[])))
@@ -1717,13 +1730,13 @@ impl Hangar {
                 body = body.child(div().text_xs().text_color(theme::faint()).whitespace_normal().child(tr("voice_organizer_hint")))
                     .child(div().text_xs().text_color(theme::faint()).whitespace_normal().child(tr("voice_tier_hint")));
             }
-            (None, Some(_)) if self.voice.models_seq > 0 => body = body.child(div().text_xs().text_color(theme::muted()).child(tr("voice_models_loading"))),
+            (None, Some(settings)) if self.voice.models_seq > 0 && !settings.google() => body = body.child(div().text_xs().text_color(theme::muted()).child(tr("voice_models_loading"))),
             _ => {}
         }
         body.child(self.render_voice_memory(cx))
     }
 
-    /// O que a voz lembra entre chamadas, com um apagar por linha.
+    /// O que a voz lembra entre chamadas: o resumo da Memória do Hangar, quando ligada, e o arquivo da voz com um apagar por linha.
     fn render_voice_memory(&self, cx: &mut Context<Self>) -> Div {
         let mut list = div().flex().flex_col().gap(px(4.))
             .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme::muted()).child(tr_shared("live_voice_memory_title", &[])));
@@ -1731,18 +1744,26 @@ impl Hangar {
         match self.voice.memory.as_ref().filter(|(server, _)| *server == self.active_key()) {
             None => list = list.child(div().text_xs().text_color(theme::muted()).child(tr_shared("comum_carregando", &[]))),
             Some((_, Err(_))) => list = list.child(div().text_xs().text_color(theme::danger()).child(tr_shared("live_voice_memory_error", &[]))),
-            Some((_, Ok(entries))) if entries.is_empty() =>
-                list = list.child(div().text_xs().text_color(theme::faint()).child(tr_shared("live_voice_memory_empty", &[]))),
-            Some((_, Ok(entries))) => for (i, (id, kind, text)) in memory_rows(entries).into_iter().enumerate() {
-                let forget = tr_shared("live_voice_memory_forget", &[("text", text.as_str())]);
-                list = list.child(div().flex().items_center().justify_between().gap(px(8.))
-                    .child(div().flex_1().min_w_0().flex().flex_col()
-                        .child(div().text_size(px(10.)).text_color(theme::faint()).child(kind))
-                        .child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(text)))
-                    .child(Button::new(SharedString::from(format!("voice-memory-forget-{i}"))).ghost().xsmall().icon(IconName::Trash)
-                        .tooltip(forget.clone()).accessibility_label(forget)
-                        .on_click(cx.listener(move |this, _, _, cx| this.forget_voice_memory(id.clone(), cx)))));
-            },
+            Some((_, Ok(VoiceMemory { hangar, file }))) => {
+                let notes = hangar.as_deref().unwrap_or_default();
+                if file.is_none() { list = list.child(div().text_xs().text_color(theme::danger()).child(tr_shared("live_voice_memory_error", &[]))); }
+                let file = file.as_deref();
+                if notes.is_empty() && file.is_some_and(<[Value]>::is_empty) {
+                    list = list.child(div().text_xs().text_color(theme::faint()).whitespace_normal().child(tr_shared("live_voice_memory_empty", &[])));
+                }
+                list = list.children(Self::voice_memory_notes(notes));
+                for (i, (id, kind, text)) in memory_rows(file.unwrap_or_default()).into_iter().enumerate() {
+                    let forget = tr_shared("live_voice_memory_forget", &[("text", text.as_str())]);
+                    list = list.child(div().flex().items_center().justify_between().gap(px(8.))
+                        .child(div().flex_1().min_w_0().flex().flex_col()
+                            .child(div().text_size(px(10.)).text_color(theme::faint()).child(kind))
+                            .child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(text)))
+                        .child(Button::new(SharedString::from(format!("voice-memory-forget-{i}"))).ghost().xsmall().icon(IconName::Trash)
+                            .tooltip(forget.clone()).accessibility_label(forget)
+                            .on_click(cx.listener(move |this, _, _, cx| this.forget_voice_memory(id.clone(), cx)))));
+                }
+                if hangar.is_some() { list = list.child(self.open_memory_button(cx)); }
+            }
         }
         if let Some(error) = &self.voice.memory_error {
             list = list.child(div().text_xs().text_color(theme::danger()).whitespace_normal().child(error.clone()));
@@ -1842,42 +1863,6 @@ mod tests {
         assert!(thought_tail("a\nb\nc\nd", 3, 140) == ["b", "c", "d"]);
     }
 
-    /// Painel com Ações em cima e a sobra embaixo, como no `render_side` durante a chamada.
-    struct Panel { actions: f32 }
-
-    impl gpui::Render for Panel {
-        fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
-            let card = dock_card(div().w(px(20.)).h(px(18.)), "Pode falar — microfone ligado".into(), theme::text(), Some("01:05".into()),
-                Some("Na sessão voz-correcoes".into()));
-            div().size_full().flex().flex_col()
-                .child(div().debug_selector(|| "actions".into()).h(px(self.actions)).flex_shrink_0())
-                .child(dock_slot(div().absolute().inset_0(), Some(card)))
-        }
-    }
-
-    #[::gpui::test]
-    fn voice_dock_sits_right_under_the_actions_and_shows_its_last_line_whole(cx: &mut gpui::TestAppContext) {
-        let (_, cx) = cx.add_window_view(|_, _| Panel { actions: 300. });
-        cx.simulate_resize(gpui::size(px(360.), px(800.)));
-        cx.run_until_parked();
-        cx.update(|window, cx| { let _ = window.draw(cx); });
-        let (actions, card, line) = (cx.debug_bounds("actions").unwrap(), cx.debug_bounds("voice-dock").unwrap(), cx.debug_bounds("voice-dock-line").unwrap());
-        assert_eq!(card.top(), actions.bottom(), "encosta nas Ações, não no pé do painel");
-        assert!(line.bottom() <= card.bottom(), "a última linha cabe no cartão: {:?} > {:?}", line.bottom(), card.bottom());
-    }
-
-    #[test]
-    fn voice_dock_shows_only_with_room_and_names_what_happens() {
-        assert!(!voice_dock_fits(0.));
-        assert!(!voice_dock_fits(VOICE_DOCK_H - 1.));
-        assert!(voice_dock_fits(VOICE_DOCK_H));
-        let search = OrganizerAction::Search("tokio".into());
-        assert_eq!(dock_line(Some(&search), Some("Lendo a tela"), Some("hangar")), Some(action_text(&search)), "a ação vence");
-        assert_eq!(dock_line(None, Some("Lendo a tela"), Some("hangar")).as_deref(), Some("Lendo a tela"));
-        assert!(dock_line(None, None, Some("hangar")).is_some_and(|l| l.contains("hangar")));
-        assert_eq!(dock_line(None, None, None), None);
-    }
-
     #[test]
     fn action_text_names_tools_searches_and_commands() {
         assert_eq!(action_text(&OrganizerAction::Tool("switch_session".into())), tr("voice_tool_switch_session"));
@@ -1916,7 +1901,8 @@ mod tests {
     #[test]
     fn every_call_failure_code_has_a_voice_text() {
         for code in ["microphone", "speaker", "app_server", "realtime", "network", "timeout", "organizer", "closed", "audio_stopped", "disabled",
-            "codex_missing", "account_missing", "connection_lost", "taken", "busy", "owner_took_call", "refused", "bad_hello", "failed"] {
+            "codex_missing", "account_missing", "connection_lost", "taken", "busy", "owner_took_call", "refused", "bad_hello", "failed",
+            "google_missing", "google_signed_out", "google_terms", "google_open", "google_closed"] {
             let text = failure_text(code).unwrap_or_default();
             assert!(!text.is_empty() && !text.starts_with("voice_") && !text.contains("terminal"), "{code}: {text}");
         }
@@ -1926,13 +1912,32 @@ mod tests {
     #[test]
     fn realtime_failure_keeps_the_server_reason() {
         let generic = tr_shared("codex_voice_failed", &[]);
-        assert_eq!(failure_message("realtime", Some("quota exceeded")), format!("{generic} quota exceeded"));
-        assert_eq!(failure_message("realtime", Some(&format!("{generic} quota exceeded"))), format!("{generic} quota exceeded"),
+        assert_eq!(failure_message("realtime", Some("quota exceeded"), false), format!("{generic} quota exceeded"));
+        assert_eq!(failure_message("realtime", Some(&format!("{generic} quota exceeded")), false), format!("{generic} quota exceeded"),
             "o servidor já manda o genérico na frente: não repete");
-        assert_eq!(failure_message("realtime", None), generic);
-        assert_eq!(failure_message("microphone", Some("detalhe")), tr_shared("composer_sem_acesso_mic", &[]), "código conhecido: o texto local");
-        assert_eq!(failure_message("send_to_session", Some("A ação pedida por voz falhou: x")), "A ação pedida por voz falhou: x");
-        assert_eq!(failure_message("novo", None), generic);
+        assert_eq!(failure_message("realtime", None, false), generic);
+        assert_eq!(failure_message("microphone", Some("detalhe"), false), tr_shared("composer_sem_acesso_mic", &[]), "código conhecido: o texto local");
+        assert_eq!(failure_message("send_to_session", Some("A ação pedida por voz falhou: x"), false), "A ação pedida por voz falhou: x");
+        assert_eq!(failure_message("novo", None, false), generic);
+    }
+
+    #[test]
+    fn google_failures_say_what_the_google_voice_needs() {
+        assert_eq!(failure_message("network", None, true), tr_shared("live_voice_error_google_network", &[]));
+        assert_eq!(failure_message("network", None, false), tr("voice_network"), "no Codex a rede é a da OpenAI");
+        let why = "A voz do Google não abriu: sem resposta";
+        assert_eq!(failure_message("google_open", Some(why), true), why, "o servidor diz o motivo");
+        assert_eq!(failure_message("google_open", None, true), tr_shared("live_voice_error_google_open", &[]));
+    }
+
+    #[test]
+    fn the_voice_choice_goes_back_only_to_a_server_that_sent_it() {
+        let read = |value: Value| serde_json::from_value::<VoiceSettings>(value).unwrap();
+        let old = read(json!({"voice": null, "codex_account": "default"}));
+        assert!(!old.google() && serde_json::to_value(&old).unwrap().get("provider").is_none());
+        let new = read(json!({"voice": null, "codex_account": "default", "provider": "google"}));
+        assert!(new.google());
+        assert_eq!(serde_json::to_value(&new).unwrap()["provider"], "google");
     }
 
     #[test]
@@ -1991,27 +1996,6 @@ mod tests {
         assert_eq!(fit_effort(&basic, None), "low");
         assert_eq!(fit_effort(&a, Some("xhigh")), "xhigh");
         assert_eq!(fit_effort(&a, Some("low")), "medium", "sem o gravado nem o padrão, o primeiro");
-    }
-
-    #[test]
-    fn risky_click_asks_before_destructive_buttons() {
-        assert!(!risky_click("settings-tab-about", Some("Ver a versão do Hangar")));
-        assert!(!risky_click("settings-tab-advanced", None));
-        assert!(risky_click("row-menu-delete", None));
-        assert!(risky_click("composer-send", Some("Enviar")));
-        assert!(risky_click("menu-item-7", Some("Fechar sessão")));
-        assert!(risky_click("voice-stop", Some("Encerrar")));
-        assert!(!risky_click("settings-back", Some("Fechar")), "fechar uma tela não é fechar sessão");
-    }
-
-    #[test]
-    fn risky_click_needs_a_yes_in_another_turn() {
-        let (mut gate, now) = (ConfirmGate::default(), std::time::Instant::now());
-        assert!(!gate.check("row-menu-delete".into(), true, "t1", now), "sem pedido armado, confirmed sozinho não clica");
-        assert!(!gate.check("row-menu-delete".into(), true, "t1", now), "mesmo turno não confirma");
-        assert!(gate.check("row-menu-delete".into(), true, "t2", now));
-        assert!(!gate.check("row-menu-delete".into(), true, "t3", now), "usado, acabou");
-        assert!(!gate.check("row-menu-delete".into(), true, "t4", now + CONFIRM_WINDOW), "fora do prazo");
     }
 
     #[test]

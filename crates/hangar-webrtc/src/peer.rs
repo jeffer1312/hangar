@@ -1,8 +1,9 @@
-//! O par WebRTC com o realtime da OpenAI: o app-server só troca o SDP; o áudio vai direto daqui para a OpenAI.
+//! O par WebRTC com o realtime da OpenAI: o app-server só troca o SDP; o áudio vai direto daqui para a OpenAI. Na voz do
+//! Google o servidor é o outro lado: responde a oferta do aparelho.
 use crate::{FRAME, RATE};
 use std::{net::{IpAddr, SocketAddr, UdpSocket}, sync::{Arc, Once, atomic::{AtomicBool, Ordering}}, thread::JoinHandle, time::{Duration, Instant}};
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcConfig,
-    change::{SdpAnswer, SdpPendingOffer}, format::Codec, media::{Direction, Frequency, MediaKind, MediaTime, Mid}, net::{Protocol, Receive}};
+    change::{SdpAnswer, SdpOffer, SdpPendingOffer}, format::Codec, media::{Direction, Frequency, MediaKind, MediaTime, Mid}, net::{Protocol, Receive}};
 
 // UDP bloqueado não dá erro: só nunca conecta. Sem prazo a tela fica em "conectando" para sempre.
 const CONNECT_DEADLINE: Duration = Duration::from_secs(10);
@@ -13,6 +14,28 @@ pub enum RtcError { Network, Answer, Media, Microphone, Speaker, Reconnect }
 pub enum RtcEvent { Connected, Closed, Levels(f32, f32), Failed(RtcError) }
 
 pub struct Offer { pub sdp: String, rtc: Rtc, socket: UdpSocket, local: SocketAddr, mid: Mid, pending: SdpPendingOffer }
+
+/// A resposta à oferta de um aparelho, com o par pronto para [`run_answer`].
+pub struct Answer { pub sdp: String, link: Link }
+
+/// O par negociado, dos dois lados.
+struct Link { rtc: Rtc, socket: UdpSocket, local: Local,
+    /// Quem responde só a conhece pelo primeiro evento de mídia.
+    mid: Option<Mid> }
+
+/// O endereço nosso que recebeu cada pacote: o socket escuta em 0.0.0.0 e não diz qual foi, e o str0m precisa dele para
+/// achar o candidato.
+enum Local { One(SocketAddr), Routed { port: u16, known: Vec<(IpAddr, SocketAddr)> } }
+
+impl Local {
+    fn toward(&mut self, source: SocketAddr) -> SocketAddr {
+        let (port, known) = match self { Self::One(local) => return *local, Self::Routed { port, known } => (*port, known) };
+        if let Some((_, local)) = known.iter().find(|(ip, _)| *ip == source.ip()) { return *local; }
+        let local = SocketAddr::new(local_ip_to(source.ip()).unwrap_or(IpAddr::from([0, 0, 0, 0])), port);
+        known.push((source.ip(), local));
+        local
+    }
+}
 
 /// O som de uma ponta do par: microfone e alto-falante do aparelho, ou o PCM da ligação no servidor. Criado na thread do
 /// par, depois de aceita a resposta; mono, em quadros de 20 ms para o Opus.
@@ -48,10 +71,22 @@ pub trait Port {
 static CRYPTO: Once = Once::new();
 
 /// O IP que sai para a internet; o socket escuta em 0.0.0.0, mas o candidato precisa do endereço real.
-fn route_ip() -> Option<IpAddr> {
+pub fn route_ip() -> Option<IpAddr> { local_ip_to(IpAddr::from([8, 8, 8, 8])) }
+
+/// O IP desta máquina na rota até `peer`: na VPN e na rede local ele não é o da internet. Nada é enviado.
+pub fn local_ip_to(peer: IpAddr) -> Option<IpAddr> {
     let probe = UdpSocket::bind("0.0.0.0:0").ok()?;
-    probe.connect("8.8.8.8:80").ok()?;
+    probe.connect((peer, 80)).ok()?;
     Some(probe.local_addr().ok()?.ip())
+}
+
+/// Os IPv4 dos candidatos da oferta. Nome `.local` e IPv6 ficam fora: o socket é IPv4.
+pub fn offered_ips(sdp: &str) -> Vec<IpAddr> {
+    let mut ips: Vec<IpAddr> = sdp.lines().filter_map(|line| line.trim().strip_prefix("a=candidate:"))
+        .filter_map(|candidate| candidate.split_whitespace().nth(4)?.parse().ok()).filter(IpAddr::is_ipv4).collect();
+    ips.sort_unstable();
+    ips.dedup();
+    ips
 }
 
 pub fn offer() -> Result<Offer, RtcError> { offer_on(route_ip().ok_or(RtcError::Network)?) }
@@ -71,16 +106,53 @@ pub fn offer_on(ip: IpAddr) -> Result<Offer, RtcError> {
     Ok(Offer { sdp: offer.to_sdp_string(), rtc, socket, local, mid, pending })
 }
 
+/// Responde a oferta de um aparelho com um candidato em cada um de `ips`, os endereços desta máquina que ele pode alcançar.
+pub fn answer(offer: &str, ips: &[IpAddr]) -> Result<Answer, RtcError> {
+    CRYPTO.call_once(|| str0m::crypto::from_feature_flags().install_process_default());
+    let offer = SdpOffer::from_sdp_string(offer).map_err(|_| RtcError::Answer)?;
+    let mut rtc = RtcConfig::new().build(Instant::now());
+    let socket = UdpSocket::bind("0.0.0.0:0").map_err(|_| RtcError::Network)?;
+    let port = socket.local_addr().map_err(|_| RtcError::Network)?.port();
+    let mut added = 0;
+    for ip in ips {
+        let Ok(candidate) = Candidate::host(SocketAddr::new(*ip, port), "udp") else { continue };
+        if rtc.add_local_candidate(candidate).is_some() { added += 1; }
+    }
+    if added == 0 { return Err(RtcError::Network); }
+    let answer = rtc.sdp_api().accept_offer(offer).map_err(|_| RtcError::Answer)?;
+    Ok(Answer { sdp: answer.to_sdp_string(), link: Link { rtc, socket, local: Local::Routed { port, known: Vec::new() }, mid: None } })
+}
+
 /// Liga o par numa thread própria. `open` abre o som dentro dela (o fluxo do cpal fica na thread que o usa) e `log` é o
 /// diário de quem chama, que nunca recebe fala nem texto.
 // O canal de eventos precisa ser ilimitado: com send_blocking num canal cheio o laço de mídia travaria.
 pub fn run<P: Port>(offer: Offer, answer: String, open: impl FnOnce() -> Result<P, RtcError> + Send + 'static,
     events: async_channel::Sender<RtcEvent>, stop: Arc<AtomicBool>, log: fn(&str)) -> JoinHandle<()> {
+    spawn_link(move || accepted(offer, &answer, log), open, events, stop, log)
+}
+
+/// Como o [`run`], do lado que respondeu a oferta.
+pub fn run_answer<P: Port>(answer: Answer, open: impl FnOnce() -> Result<P, RtcError> + Send + 'static,
+    events: async_channel::Sender<RtcEvent>, stop: Arc<AtomicBool>, log: fn(&str)) -> JoinHandle<()> {
+    spawn_link(move || Ok(answer.link), open, events, stop, log)
+}
+
+fn spawn_link<P: Port>(link: impl FnOnce() -> Result<Link, RtcError> + Send + 'static, open: impl FnOnce() -> Result<P, RtcError> + Send + 'static,
+    events: async_channel::Sender<RtcEvent>, stop: Arc<AtomicBool>, log: fn(&str)) -> JoinHandle<()> {
     std::thread::spawn(move || {
-        let outcome = drive(offer, answer, open, &events, &stop, log);
+        let outcome = link().and_then(|link| drive(link, open, &events, &stop, log));
         log(&format!("rtc thread end outcome={outcome:?}"));
         let _ = events.send_blocking(match outcome { Ok(()) => RtcEvent::Closed, Err(error) => RtcEvent::Failed(error) });
     })
+}
+
+/// O par da nossa oferta com a resposta do outro lado.
+fn accepted(offer: Offer, answer: &str, log: fn(&str)) -> Result<Link, RtcError> {
+    let Offer { mut rtc, socket, local, mid, pending, .. } = offer;
+    let answer = SdpAnswer::from_sdp_string(answer).map_err(|_| RtcError::Answer)?;
+    rtc.sdp_api().accept_answer(pending, answer).map_err(|_| RtcError::Answer)?;
+    log("rtc answer accepted");
+    Ok(Link { rtc, socket, local: Local::One(local), mid: Some(mid) })
 }
 
 /// Contadores da janela de 5 s do diário: dizem se o microfone sai e se o áudio da OpenAI chega.
@@ -158,12 +230,9 @@ fn event_type(data: &[u8]) -> String {
         .and_then(|v| v["type"].as_str().map(str::to_owned)).unwrap_or_else(|| "?".into())
 }
 
-fn drive<P: Port>(offer: Offer, answer: String, open: impl FnOnce() -> Result<P, RtcError>, events: &async_channel::Sender<RtcEvent>,
+fn drive<P: Port>(link: Link, open: impl FnOnce() -> Result<P, RtcError>, events: &async_channel::Sender<RtcEvent>,
     stop: &AtomicBool, log: fn(&str)) -> Result<(), RtcError> {
-    let Offer { mut rtc, socket, local, mid, pending, .. } = offer;
-    let answer = SdpAnswer::from_sdp_string(&answer).map_err(|_| RtcError::Answer)?;
-    rtc.sdp_api().accept_answer(pending, answer).map_err(|_| RtcError::Answer)?;
-    log("rtc answer accepted");
+    let Link { mut rtc, socket, mut local, mut mid } = link;
     // Abrir o som aqui: o fluxo do cpal fica na thread que o usa, e a tela não espera o WASAPI.
     let mut audio = open()?;
     let (mut window, mut last_summary) = (Window::default(), Instant::now());
@@ -214,6 +283,7 @@ fn drive<P: Port>(offer: Offer, answer: String, open: impl FnOnce() -> Result<P,
                         log(&format!("rtc ice {state:?}"));
                         if state == IceConnectionState::Disconnected { break Err(RtcError::Network); }
                     }
+                    Event::MediaAdded(added) if added.kind == MediaKind::Audio && mid.is_none() => mid = Some(added.mid),
                     Event::ChannelOpen(id, label) => log(&format!("rtc channel open id={id:?} label={label}")),
                     Event::ChannelClose(id) => log(&format!("rtc channel close id={id:?}")),
                     Event::ChannelData(data) => {
@@ -266,6 +336,7 @@ fn drive<P: Port>(offer: Offer, answer: String, open: impl FnOnce() -> Result<P,
             let mut return_media_failure = false;
             while audio.fill_frame(&mut frame) {
                 let Ok(len) = encoder.encode(&frame, frame.len(), &mut packet) else { window.encode_errors += 1; continue };
+                let Some(mid) = mid else { window.no_writer += 1; break };
                 let Some(writer) = rtc.writer(mid) else { window.no_writer += 1; break };
                 let Some(pt) = writer.payload_params().find(|p| p.spec().codec == Codec::Opus).map(|p| p.pt()) else { window.no_opus += 1; break };
                 // Falha persistente de escrita deixaria a chamada conectada com o microfone mudo para a OpenAI.
@@ -284,6 +355,7 @@ fn drive<P: Port>(offer: Offer, answer: String, open: impl FnOnce() -> Result<P,
             }
             if last_levels.elapsed() >= Duration::from_millis(60) {
                 let (input, output) = audio.levels();
+                (window.max_in, window.max_out) = (window.max_in.max(input), window.max_out.max(output));
                 let _ = events.try_send(RtcEvent::Levels(input, output));
                 last_levels = Instant::now();
             }
@@ -307,12 +379,12 @@ fn drive<P: Port>(offer: Offer, answer: String, open: impl FnOnce() -> Result<P,
                         Admit::Release(held, from) => {
                             log("rtc rtp stream open");
                             let Ok(contents) = held.as_slice().try_into() else { continue };
-                            if rtc.handle_input(Input::Receive(Instant::now(), Receive { proto: Protocol::Udp, source: from, destination: local, contents })).is_err() { break Err(RtcError::Network); }
+                            if rtc.handle_input(Input::Receive(Instant::now(), Receive { proto: Protocol::Udp, source: from, destination: local.toward(from), contents })).is_err() { break Err(RtcError::Network); }
                         }
                     }
                 }
                 let Ok(contents) = buffer[..n].try_into() else { continue };
-                if rtc.handle_input(Input::Receive(Instant::now(), Receive { proto: Protocol::Udp, source, destination: local, contents })).is_err() { break Err(RtcError::Network); }
+                if rtc.handle_input(Input::Receive(Instant::now(), Receive { proto: Protocol::Udp, source, destination: local.toward(source), contents })).is_err() { break Err(RtcError::Network); }
             }
             Err(_) => { if rtc.handle_input(Input::Timeout(Instant::now())).is_err() { break Err(RtcError::Network); } }
         }
@@ -383,6 +455,32 @@ mod tests {
         assert!(offer.sdp.contains("m=audio"));
         assert!(offer.sdp.to_lowercase().contains("opus/48000"));
         assert!(offer.sdp.contains("webrtc-datachannel"));
+    }
+
+    #[test]
+    fn a_device_offer_is_answered_with_opus_and_every_address_it_may_reach() {
+        let offer = offer_on(IpAddr::from([127, 0, 0, 1])).expect("oferta no loopback");
+        let ips = [IpAddr::from([127, 0, 0, 1]), IpAddr::from([10, 1, 2, 3])];
+        let answer = answer(&offer.sdp, &ips).expect("resposta à oferta");
+        assert!(answer.sdp.to_lowercase().contains("opus/48000") && answer.sdp.contains("webrtc-datachannel"), "{}", answer.sdp);
+        assert_eq!(offered_ips(&answer.sdp), [ips[1], ips[0]], "um candidato por endereço");
+        let link = accepted(offer, &answer.sdp, |_| {}).expect("quem ofereceu aceita a resposta");
+        assert!(link.mid.is_some());
+    }
+
+    #[test]
+    fn an_offer_that_is_not_sdp_or_has_no_address_to_answer_on_is_refused() {
+        assert!(matches!(answer("oi", &[IpAddr::from([127, 0, 0, 1])]), Err(RtcError::Answer)));
+        let offer = offer_on(IpAddr::from([127, 0, 0, 1])).expect("oferta no loopback");
+        assert!(matches!(answer(&offer.sdp, &[]), Err(RtcError::Network)));
+    }
+
+    #[test]
+    fn offered_ips_keep_only_ipv4_candidates() {
+        let sdp = "v=0\r\na=candidate:1 1 udp 2130706431 192.168.0.7 5000 typ host\r\n\
+            a=candidate:2 1 udp 2130706431 abc.local 5000 typ host\r\na=candidate:3 1 udp 2130706431 fd00::1 5000 typ host\r\n\
+            a=candidate:4 1 udp 1694498815 100.64.0.9 5001 typ host\r\na=candidate:5 2 udp 1 192.168.0.7 5002 typ host\r\n";
+        assert_eq!(offered_ips(sdp), [IpAddr::from([100, 64, 0, 9]), IpAddr::from([192, 168, 0, 7])]);
     }
 
     #[test]

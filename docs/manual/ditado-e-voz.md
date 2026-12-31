@@ -62,11 +62,21 @@ A **Voz ao vivo** é um assistente que lê e acompanha as suas sessões, troca d
 pede, manda pedidos a elas e, no modo **Planejar**, monta um plano antes de mandar. No computador, o
 botão fica na barra de cima; no celular, toque no botão **Voz ao vivo**.
 
-- Ela aparece em todo servidor com o Codex instalado e uma conta Codex, e usa essa conta.
+- Ela fala pela sua conta do Codex ou pela do Google. A escolha fica em **Quem fala**, nos ajustes da
+  voz, e só muda fora da conversa. Se o servidor ainda não entrou na conta do Google, **Entrar na conta**
+  leva ao login.
+- A voz do Google precisa do aparelho e do servidor na mesma rede ou VPN.
 - O microfone só abre quando você começa a conversa.
+- Durante a conversa, uma orbe mostra se ela ouve, pensa, fala ou faz algo, em qualquer tela, com os botões
+  de silenciar e encerrar. Clique ou toque nela para abrir o painel da voz. No computador, arraste a orbe
+  para o pé da lista de sessões ou do painel da direita; sem espaço nos dois, ela fica na barra de cima.
 - **Pausar fala** para a resposta na hora e guarda o resto; **Retomar fala** continua do mesmo
   ponto. Enquanto está pausada, o microfone fica fechado.
-- Fechar ou interromper uma sessão, apagar ou publicar algo sempre espera o seu "sim" falado.
+- O que você pede falando ela faz na hora, inclusive fechar uma sessão, apagar ou publicar. **O que foi
+  feito** lista cada pedido cumprido. Se ela disser que fez algo e não tiver feito, um aviso traz o botão
+  para fazer agora.
+- **O que a voz lembra** mostra um resumo da Memória do Hangar, e **Abrir a Memória** leva às notas. Com a
+  Memória desligada, a voz usa uma lista só dela, que você apaga ali mesmo.
 - Uma conversa por servidor: abrir em outro aparelho passa a conversa para ele.
 
 ## Ouvir as respostas

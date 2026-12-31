@@ -18,6 +18,7 @@ import { useHomeDictation } from '../create/useHomeDictation';
 import { useServers } from '../../stores/servers';
 import { assistantDraft, patchAssistantDraft, useAssistantDraft, useAssistantSnapshot, type AssistantDraftFiles } from './model';
 import { SuggestionIdentities } from './SuggestionCard';
+import { VoiceOrbSlot } from '../voice/VoiceOrbSlot';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 /**
@@ -107,6 +108,7 @@ export function AssistantComposer({ server, sending, onSend }: {
   };
 
   return <>
+    <VoiceOrbSlot />
     <ComposerDock style={styles.dock}>
       <ComposerBox focused={focused} recording={dictation.gravando} lastMinute={dictation.limit?.lastMinute}
         underBox={theme.base.space[2]}

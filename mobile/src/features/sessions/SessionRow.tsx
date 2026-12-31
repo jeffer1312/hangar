@@ -27,6 +27,8 @@ import { useSessionActions, type SessionMenuHandlers } from './sessionActions';
 import { useRowOptions } from '../../stores/rowOptions';
 import { useSessionSubagents } from '../../stores/openSubagents';
 import { AskFill } from '../../ui/AskFill';
+import { useVoiceRow } from '../voice/voiceAnchors';
+import { VoiceRowMark } from '../voice/VoiceRowMark';
 import { accountChip } from './accountChip';
 import { isHiddenRow } from './sessionSections';
 import { useRowView, type RowFlash } from '../../stores/rowLayout';
@@ -369,6 +371,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   // A faixa do grupo, no mesmo lugar, segue contínua.
   const groupStripe = inGroup && options.group_colors && view.groupLines === 'strip';
   const press = usePressScale(0.97, 180, 180);
+  const voice = useVoiceRow(s.serverId, s.name);
   // kimi e antigravity sem id é estado NORMAL pré-1º prompt, e codex sem thread ainda está no startup:
   // a tela da conversa espera o vínculo sem herdar transcript de outra sessão
   const locked = !!selected || (!!onResume && untracked && s.provider !== 'kimi' && s.provider !== 'antigravity' && s.provider !== 'codex');
@@ -376,6 +379,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   return (
     <Animated.View style={press.style}>
     <Pressable
+      ref={voice.ref}
       // A caída não tem conversa aberta para mostrar: só Reabrir e Dispensar.
       onPress={fallen || locked ? undefined : () => onPress(s)}
       onLongPress={openMenu}
@@ -400,6 +404,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
       }}
     >
       <AskFill on={askFill} />
+      <VoiceRowMark mark={voice.mark} />
       {fora ? <View style={[styles.faixa, { backgroundColor: theme.tokens.accent.base }]} />
         : askFill && !groupStripe ? <View testID="ask-strip" style={[styles.faixa, styles.faixaAsk, { backgroundColor: theme.tokens.status.waiting }]} /> : null}
       {view.mark === 'none' ? null : <View style={[styles.lead, view.mark === 'small' && styles.leadSmall]}>

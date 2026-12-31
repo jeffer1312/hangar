@@ -46,6 +46,7 @@ import * as m from '@hangar/core/src/paraglide/messages';
 import { TourHidden, useTourAnchor } from '../tour/TourAnchor';
 import { reportTourAction } from '../tour/anchors';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
+import { useVoiceOrbShown, VOICE_ORB_COMPACT, VOICE_ORB_TALL, VoiceOrbSlot } from '../voice/VoiceOrbSlot';
 
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 const RISE_SPRING = { damping: 18, stiffness: 210, mass: 1 };
@@ -354,10 +355,14 @@ export function NewConversation({
 
   // Tela baixa (iPhone SE, celular deitado): a faixa do meio cede antes do campo, senão o Enviar sai da área.
   // Com sugestões abertas ela não cede: é onde a lista cabe.
+  const voiceShown = useVoiceOrbShown();
   const middleReserve = suggesting ? MIDDLE_RESERVE : Math.min(MIDDLE_RESERVE, Math.max(MIDDLE_MIN_RESERVE, areaHeight * 0.15));
-  const fieldMax = areaHeight && blockHeight && fieldHeight
-    ? Math.max(FIELD_MIN_HEIGHT, Math.min(FIELD_MAX_HEIGHT, areaHeight - middleReserve - (blockHeight - fieldHeight)))
-    : FIELD_MAX_HEIGHT;
+  const measured = !!(areaHeight && blockHeight && fieldHeight);
+  const fieldRoom = areaHeight - middleReserve - (blockHeight - fieldHeight);
+  // Pela altura que o campo pode ter, e não pela de agora: senão a orbe trocaria de tamanho a cada linha escrita.
+  const orbTight = !!home && !collapsed && measured && fieldRoom - VOICE_ORB_TALL < FIELD_MAX_HEIGHT;
+  const orbReserve = home && voiceShown ? orbTight ? VOICE_ORB_COMPACT : VOICE_ORB_TALL : 0;
+  const fieldMax = measured ? Math.max(FIELD_MIN_HEIGHT, Math.min(FIELD_MAX_HEIGHT, fieldRoom - orbReserve)) : FIELD_MAX_HEIGHT;
 
   const handleSend = async () => {
     if (!body || blocked || busy || !restored || recording || !hasContent || copying > 0 || submitting.current) return;
@@ -497,6 +502,7 @@ export function NewConversation({
       </Animated.View>
       </View>
 
+      {home ? <VoiceOrbSlot tight={orbTight} /> : null}
       <Animated.View style={home ? [styles.formFrame, frameStyle] : styles.shrink}>
       {home ? <Animated.View style={[styles.launcherPosition, launcherStyle]} pointerEvents={collapsed ? 'auto' : 'none'}
         accessibilityElementsHidden={!collapsed} importantForAccessibility={collapsed ? 'auto' : 'no-hide-descendants'}

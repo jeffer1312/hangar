@@ -75,6 +75,7 @@ fn long_waits_are_not_slow_requests() {
     assert!(waits_on_purpose(&Method::POST, "/mcp/call/"), "a tool da ligação espera o Assistente como a do /mcp/");
     assert_eq!(masked_route("/mcp/"), "/mcp/", "a rota do diário é a mesma que o filtro casa");
     assert_eq!(masked_route("/mcp/call/"), "/mcp/call/");
+    assert!(waits_on_purpose(&Method::POST, "/mcp/voice/"), "a tool da voz do Google espera a chamada");
 }
 
 /// A linha `api.servidor` nunca leva nome ou id escolhido por alguém (I-14).

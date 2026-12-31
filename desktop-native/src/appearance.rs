@@ -129,6 +129,11 @@ pub enum SidebarGroup { None, Project, Machine }
 #[serde(rename_all = "snake_case")]
 pub enum SideTab { Files, Media, Activity, Git, Browser, Review, Ports, Questions, #[serde(other)] Context }
 
+/// Onde a orbe da voz fica na chamada: no pé da lista de sessões ou no do painel da direita.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OrbPlace { List, #[serde(other)] Side }
+
 /// Automático segue a preferência do sistema; Desktop pinta com a paleta do papel de parede.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -375,6 +380,7 @@ pub struct Appearance {
     pub side_width: f32,
     pub side_browser_width: Option<f32>,
     pub terminal_height: f32,
+    pub voice_orb: OrbPlace,
     pub tool_look: ToolLook,
     /// Lista de tarefas do agente (TaskCreate/TaskUpdate) como um bloco de progresso na conversa.
     pub task_list: bool,
@@ -457,7 +463,7 @@ const DEFAULT: Appearance = Appearance { panels: Panels::Attached, window_layout
     background: Background::Plain, background_effect: crate::effects::BackgroundEffect::None, background_scope: BackgroundScope::Everywhere, wallpaper: Wallpaper::Window, reading: Reading::Auto, sheet_solidity: 60, text_contrast: 30,
     font: Font::System, text_size: 100, before_themes: false, new_look_asked: false, classic_before: false, ui_text_offset: 0, line_height: 100, column: 100, sidebar_height: SidebarHeight::Full,
     navigation: Navigation::Sidebar, show_remote_tabs: true, sidebar_width: None, ticket_detail_width: None, coord_panel_size: None, sidebar_compact: false, tabs_full: false, tab_width: TabWidth::Classic, tab_custom_width: 180, tab_preview: false, tabs_working_first: false, tabs_recent_first: false, manual_order: false, music_player: MusicPlayer::Hidden, live_corner: [16., 16.],
-    side_width: 300., side_browser_width: None, terminal_height: 260.,
+    side_width: 300., side_browser_width: None, terminal_height: 260., voice_orb: OrbPlace::Side,
     tool_look: ToolLook::Classic, task_list: true, task_list_default_on: true, thinking_tools: ThinkingTools::Search, thinking_collapsed: true, table_chart: false, conversation_beta: false, claude_code_mode: false, central_beta: false, central_widgets: CENTRAL_WIDGETS_DEFAULT, central_motion_paused: false, ask_highlight: AskHighlight::Accent, answer_buttons: AnswerButtons::Prominent, composer_pills: ComposerPills::Bordered, composer_button: ComposerButton::Auto,
     language: Language::System, currency: Currency::Usd, hands_free: false, skip_chat_confirmations: false, delivery: None, steer_while_working: false, jev_delivery: false, accounts_compact: false, machines_tray_compact: false, sidebar_group: SidebarGroup::None, side_tab: SideTab::Context,
     terminal_font: CodeFont::JetBrainsMono, terminal_size: 12, code_font: CodeFont::JetBrainsMono, code_size: 25, keep_in_tray: false, chrome_autofill: false, full_chrome: false, ardia_browser: false, auto_browser_login: false, integrations_how_hidden: false, memory_how_hidden: false, memory_video_seen: false, assistant_video_seen: false };
@@ -496,7 +502,7 @@ impl Appearance {
             surface_material: self.surface_material,
             background: self.background, background_effect: self.background_effect, background_scope: self.background_scope, wallpaper: self.wallpaper, tool_look: self.tool_look, task_list: self.task_list, task_list_default_on: self.task_list_default_on,
             thinking_tools: self.thinking_tools, thinking_collapsed: self.thinking_collapsed, table_chart: self.table_chart, answer_buttons: self.answer_buttons, conversation_beta: self.conversation_beta, claude_code_mode: self.claude_code_mode, central_beta: self.central_beta, central_widgets: self.central_widgets, central_motion_paused: self.central_motion_paused, navigation: self.navigation, show_remote_tabs: self.show_remote_tabs, sidebar_width: self.sidebar_width, ticket_detail_width: self.ticket_detail_width, coord_panel_size: self.coord_panel_size, sidebar_compact: self.sidebar_compact, live_corner: self.live_corner,
-            side_width: self.side_width, side_browser_width: self.side_browser_width, terminal_height: self.terminal_height,
+            side_width: self.side_width, side_browser_width: self.side_browser_width, terminal_height: self.terminal_height, voice_orb: self.voice_orb,
             language: self.language, currency: self.currency, hands_free: self.hands_free, skip_chat_confirmations: self.skip_chat_confirmations,
             delivery: self.delivery, steer_while_working: self.steer_while_working, jev_delivery: self.jev_delivery, accounts_compact: self.accounts_compact, machines_tray_compact: self.machines_tray_compact, sidebar_group: self.sidebar_group, side_tab: self.side_tab, music_player: self.music_player,
             code_font: self.code_font, terminal_font: self.terminal_font, keep_in_tray: self.keep_in_tray, chrome_autofill: self.chrome_autofill, full_chrome: self.full_chrome, ardia_browser: self.ardia_browser, auto_browser_login: self.auto_browser_login,
@@ -1260,6 +1266,15 @@ mod tests {
         let panels = Appearance { side_width: 410., side_browser_width: Some(700.), terminal_height: 500., ..Appearance::default() };
         let kept = panels.reset_keeping_choices();
         assert_eq!((kept.side_width, kept.side_browser_width, kept.terminal_height), (410., Some(700.), 500.));
+    }
+
+    #[test]
+    fn the_place_of_the_voice_orb_is_the_side_panel_until_moved_and_survives_reset() {
+        assert_eq!(parse(b"{}").unwrap().voice_orb, OrbPlace::Side);
+        let saved = serde_json::to_vec(&Appearance { voice_orb: OrbPlace::List, ..Appearance::default() }).unwrap();
+        let moved = parse(&saved).unwrap();
+        assert_eq!((moved.voice_orb, moved.reset_keeping_choices().voice_orb), (OrbPlace::List, OrbPlace::List));
+        assert_eq!(parse(br#"{"voice_orb":"ceiling"}"#).unwrap().voice_orb, OrbPlace::Side, "lugar que esta versão não conhece");
     }
 
     #[test]

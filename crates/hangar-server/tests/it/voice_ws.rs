@@ -133,6 +133,20 @@ async fn missing_account_is_refused_without_falling_back() {
     assert!(!t.app_server_saw("initialize"));
 }
 
+/// Escolhido o Google onde ele não serve, a chamada diz o que falta em vez de cair calada no Codex.
+#[tokio::test]
+async fn the_google_voice_without_the_agy_is_refused_without_falling_back() {
+    let t = voice_support::voice_server().await;
+    let dir = t.home.join(".hangar/voz");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("config.json"), json!({"provider": "google", "codex_account": "default",
+        "organizer": {"direct": {"effort": "low"}, "plan": {"effort": "low"}}}).to_string()).unwrap();
+    let mut a = open(t.addr, fake::OWNER).await.unwrap();
+    hello(&mut a, "pwa", json!([])).await;
+    assert_eq!(until(&mut a, "error").await["code"], "google_missing");
+    assert!(!t.app_server_saw("initialize"));
+}
+
 #[tokio::test]
 async fn session_tool_goes_through_own_api_to_the_rust_input() {
     // `set_self` aponta para o próprio servidor de teste: o envio passa pela rota `/input` real, que é do Rust.

@@ -352,6 +352,32 @@ def api_keys(scene):
             "compatibility": {"voice_transcription": ["openrouter", "groq", "openai", "elevenlabs", "custom"]}}
 
 
+def voice_bodies(scene):
+    """Os ajustes da voz ao vivo e o que ela lembra; em `voice-memory-file` a Memória do Hangar está desligada."""
+    google = scene in ("voice-google", "voice-done", "voice-unfulfilled")
+    refusal = {"voice-sign-in": "google_signed_out", "voice-terms": "google_terms"}.get(scene)
+    pair = {"model": None, "effort": "low", "tier": None}
+    account = {"id": "codex:/fixture/.codex", "tipo": "codex", "codex_account": "default", "ativa": True, "nome": "default", "apelido": "Trabalho"}
+    note = {"id": "m1", "kind": "preferencia", "text": "Prefere respostas curtas", "learned": "2026-01-01", "confirmed": "2026-01-01"}
+    return {
+        "/api/voice/settings": {"enabled": True, "codex": True, "jev": False, "voices": ["marin", "cedar"], "call": {"active": False, "client": None},
+            "settings": {"voice": None, "codex_account": "default", "organizer": {"direct": pair, "plan": pair}, "style": "conversational",
+                         "provider": "google" if google else "codex"},
+            "providers": [{"id": "codex", "available": True, "reason": None},
+                          {"id": "google", "available": refusal is None, "reason": refusal}]},
+        "/api/voice/memory": {"entries": [note]},
+        "/api/credenciais": [account],
+        "/api/model-options": {"kind": "codex", "engine": None, "reduced": False, "models": []},
+        "/api/memory/config": {"enabled": scene != "voice-memory-file", "generation": 1, "capture_since": 0, "summary": "manual"},
+        "/api/memory/places": {"layers": [{"id": "pessoal", "count": 2}, {"id": "conhecimento", "count": 1}],
+                               "projects": [{"id": "p1", "label": "loja", "count": 1}]},
+    }
+
+
+VOICE_NOTES = {"pessoal": ["Prefere respostas curtas", "Trabalha das 9h às 18h"], "projeto:p1": ["O preço novo vale a partir de março"],
+               "conhecimento": ["Como publicar o site"]}
+
+
 def music():
     """O que toca no computador: a primeira leitura vale para a cena toda, e o app anda a posição sozinho."""
     everything = {name: True for name in ("control", "play", "pause", "next", "previous", "seek", "volume")}
@@ -487,6 +513,8 @@ class Handler(BaseHTTPRequestHandler):
             bodies |= {"/api/reviews/branch": panel_review(scene), "/api/credenciais": panel_account()}
         if scene.startswith("models"):
             bodies |= {"/api/transcription/models": transcription_models(scene), "/api/api-keys": api_keys(scene)}
+        if scene.startswith("voice"):
+            bodies |= voice_bodies(scene)
         if scene.startswith("sheet"):
             bodies |= central_bodies()
         if scene == "panel-fail" and path in ("/api/reviews/branch", "/api/credenciais"):
@@ -504,6 +532,9 @@ class Handler(BaseHTTPRequestHandler):
             if ms is None:
                 time.sleep(60)
             return self.respond({"model": body.get("model"), "ms": ms or 1200, "at": int(NOW)})
+        if scene and scene.startswith("voice") and self.path == "/api/memory/place" and body.get("action") == "list":
+            notes = VOICE_NOTES.get(body.get("place"), [])
+            return self.respond({"notes": [{"title": title} for title in notes[:body.get("limit")]], "total": len(notes)})
         self.no_write()
 
     def no_write(self):
@@ -526,6 +557,8 @@ CONFIGS = [
     ("abas", "base", "tabs", False, None),
     ("ditado", "dictation", "tabs", False, None),
     *[(name, name, "tabs", False, None) for name in ("models-list", "models-measuring", "models-key-rejected", "models-no-list", "models-offline")],
+    *[(name, name, "tabs", False, None) for name in ("voice-codex", "voice-google", "voice-sign-in", "voice-terms", "voice-memory-file", "voice-done", "voice-unfulfilled")],
+    *[(name, "voice-google", "sidebar", False, {"options": MIX}) for name in ("voice-orb-side", "voice-orb-list")],
     ("ao-vivo", "live", "conversations", False, {"options": MIX}),
     *[(name, "sheet-work" if "conversa" in name else "sheet", navigation, False, {"options": MIX}) for name, (_, _, navigation) in SHEET.items()],
     *[(f"trabalho-{name}", {"rodando": "talk-work", "grupo": "talk-group"}.get(name, "talk"), "sidebar", False, {"options": MIX}) for name in TALK],
@@ -538,6 +571,14 @@ CONFIGS = [
 def music_look(name):
     """O player na largura de fábrica da barra, que é onde a faixa aperta."""
     return {"music_player": name.removeprefix("musica-"), "sidebar_width": 256} if name.startswith("musica-") else {}
+
+
+def orb_look(name):
+    """O pé em que a orbe da voz mora; no do painel, com a barra de Ações embaixo dela."""
+    if not name.startswith("voice-orb-"):
+        return {}
+    place = name.removeprefix("voice-orb-")
+    return {"voice_orb": place, "conversation_beta": place == "side"}
 
 
 def sheet_look(name):
@@ -578,7 +619,7 @@ def write_config(root, look, name, navigation, compact, rows, token, notebook, a
         if (look / "themes").is_dir():
             shutil.copytree(look / "themes", config / "themes", dirs_exist_ok=True)
     (config / "appearance.json").write_text(json.dumps({**chosen, "language": "pt", "new_look_asked": True, "navigation": navigation,
-        "sidebar_compact": compact, "sidebar_width": 400, "manual_order": False, **music_look(name), **sheet_look(name)}))
+        "sidebar_compact": compact, "sidebar_width": 400, "manual_order": False, **music_look(name), **orb_look(name), **sheet_look(name)}))
     # O tour e as dicas cobririam a tela fotografada.
     (config / "tour.json").write_text(json.dumps({"tour": "done", "tips": ["tour-version:99"], "tips_off": {"on": True, "at": "2026-01-01T00:00:00+00:00"}}))
     if rows:

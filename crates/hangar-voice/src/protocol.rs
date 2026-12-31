@@ -17,6 +17,8 @@ pub enum ClientMsg {
     Screen { screen: Option<Screen> },
     ToolResult { call: u64, ok: bool, text: String },
     Mode { mode: String },
+    /// O botão do aviso `unfulfilled`: fazer o que a voz disse que fez, ou só tirar o aviso.
+    Unfulfilled { id: u64, run: bool },
     Stop,
     Ping,
 }
@@ -42,6 +44,10 @@ pub enum ToController {
     /// Outro aparelho assumiu: as ferramentas de tela pedidas ao anterior não terão resposta.
     OwnerChanged,
     Models(ModeModels),
+    /// Ferramenta de MCP que o servidor atende direto (voz do Google); `ok` vazio é o começo.
+    Outside { tool: String, arguments: Value, ok: Option<bool> },
+    /// Uma escrita em serviço ligado deu certo, em frase.
+    WroteOutside(String),
 }
 
 #[cfg(test)]
@@ -52,5 +58,11 @@ mod tests {
     fn level_with_a_fraction_is_read_through_the_tag_buffer() {
         let msg = serde_json::from_str::<ClientMsg>(r#"{"type":"level","input":0.4}"#).unwrap();
         assert!(matches!(msg, ClientMsg::Level { input } if (input - 0.4).abs() < 1e-6));
+    }
+
+    #[test]
+    fn the_answer_to_the_warning_is_read_with_its_id() {
+        let msg = serde_json::from_str::<ClientMsg>(r#"{"type":"unfulfilled","id":7,"run":true}"#).unwrap();
+        assert!(matches!(msg, ClientMsg::Unfulfilled { id: 7, run: true }));
     }
 }

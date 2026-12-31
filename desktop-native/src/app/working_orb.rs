@@ -202,17 +202,20 @@ fn flowing(arcs: [Hsla; 3], dot: &Dot, sec: f64) -> Hsla {
     arcs[from].blend(arcs[(from + 1) % 3].alpha((t * t * (3. - 2. * t)) as f32))
 }
 
-fn paint_dots(origin: Point<Pixels>, dots: &[Dot], colors: (Hsla, Hsla), flow: Option<([Hsla; 3], f64)>, window: &mut Window) {
-    // Caminho, não `paint_quad`: o quad encaixa no pixel da tela, e um ponto deste tamanho tremeria ao andar.
+/// Um ponto redondo. Caminho, não `paint_quad`: o quad encaixa no pixel da tela, e um ponto deste tamanho tremeria ao andar.
+pub(crate) fn paint_dot(center: Point<Pixels>, r: f32, color: Hsla, window: &mut Window) {
     const SIDES: usize = 12;
-    let circle: [(f32, f32); SIDES] = std::array::from_fn(|i| (i as f32 / SIDES as f32 * std::f32::consts::TAU).sin_cos());
+    static CIRCLE: std::sync::LazyLock<[(f32, f32); SIDES]> = std::sync::LazyLock::new(|| std::array::from_fn(|i| (i as f32 / SIDES as f32 * std::f32::consts::TAU).sin_cos()));
+    let mut path = PathBuilder::fill();
+    path.add_polygon(&CIRCLE.map(|(s, c)| center + point(px(r * c), px(r * s))), true);
+    if let Ok(path) = path.build() { window.paint_path(path, color); }
+}
+
+fn paint_dots(origin: Point<Pixels>, dots: &[Dot], colors: (Hsla, Hsla), flow: Option<([Hsla; 3], f64)>, window: &mut Window) {
     for dot in dots {
-        let (x, y, r) = (dot.x as f32, dot.y as f32, dot.r as f32);
-        let mut path = PathBuilder::fill();
-        path.add_polygon(&circle.map(|(s, c)| point(origin.x + px(x + r * c), origin.y + px(y + r * s))), true);
         let (lit, alpha) = tone(dot);
         let color = flow.map_or_else(|| colors.0.blend(colors.1.alpha(lit)), |(arcs, sec)| flowing(arcs, dot, sec));
-        if let Ok(path) = path.build() { window.paint_path(path, color.opacity(alpha)); }
+        paint_dot(origin + point(px(dot.x as f32), px(dot.y as f32)), dot.r as f32, color.opacity(alpha), window);
     }
 }
 

@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
-import { act, type ReactNode } from 'react';
+import { act, useEffect, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { AppState, type AppStateStatus } from 'react-native';
+import { AppState, type AppStateStatus, type View } from 'react-native';
+import type { LiveVoiceState } from '@hangar/core';
 import type { LiveVoiceDestination } from './liveVoiceStore';
 import type { LiveVoiceSheetProps, LiveVoiceView } from './LiveVoiceSheet';
 
@@ -16,8 +17,10 @@ const harness = vi.hoisted(() => ({
   navigate: null as ((destination: LiveVoiceDestination) => void) | null,
   sheetRenders: 0,
   focused: true,
+  reduced: true,
   routeBase: null as string | null,
 }));
+vi.mock('react-native-reanimated', async (original) => ({ ...await original<typeof import('react-native-reanimated')>(), useReducedMotion: () => harness.reduced }));
 vi.mock('../../net/routeBase', () => ({
   useRouteBase: (server: { baseUrl?: string } | null | undefined) => harness.routeBase ?? server?.baseUrl ?? '',
 }));
@@ -36,6 +39,7 @@ vi.mock('./liveVoiceStore', async () => {
     start: harness.start, stop: harness.stop, setRoute: harness.setRoute, setForeground: harness.foreground,
     loadSettings: harness.loadSettings, openFor: harness.openFor, selectServer: harness.selectServer, reconcileServers: harness.reconcile,
     dismiss: harness.dismissed, toggleMute: vi.fn(), setMode: vi.fn(), retry: vi.fn(), saveSettings: vi.fn(), openSettings: vi.fn(), forgetMemory: vi.fn(),
+    locateSession: ({ name }: { name: string }) => ({ serverId: 'saved-a', name }),
     registerNavigation(navigate: (destination: LiveVoiceDestination) => void) {
       harness.navigate = navigate;
       return () => { if (harness.navigate === navigate) harness.navigate = null; };
@@ -59,6 +63,8 @@ import { useServers } from '../../stores/servers';
 import { useLiveVoice } from './liveVoiceStore';
 import { LiveVoiceRoot } from './LiveVoiceRoot';
 import { LiveVoiceChatButton } from './LiveVoiceChatButton';
+import { registerVoiceOrb, useVoiceRow } from './voiceAnchors';
+import { BEAM_MS, useVoiceOrb, voiceRowKey } from './voiceOrbStore';
 
 const a = { id: 'saved-a', label: 'a', baseUrl: 'https://a.example', token: 'a-token' };
 const b = { id: 'saved-b', label: 'b', baseUrl: 'https://b.example', token: 'b-token' };
@@ -84,6 +90,7 @@ beforeEach(() => {
   harness.segments = ['s', '[server]', '[name]'];
   harness.navigate = null;
   harness.focused = true;
+  harness.reduced = true;
   act(() => {
     useServers.setState({ servers: [a, b], activeId: b.id });
     useLiveVoice.setState({ open: false, view: idle(), settingsByServer: {} });
@@ -95,13 +102,14 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-test('nível de áudio a 10 Hz não redesenha a folha da chamada', async () => {
+test('nível de áudio a 10 Hz e troca de quem fala não redesenham a folha da chamada', async () => {
   act(() => useLiveVoice.setState({ view: { ...idle(), phase: 'live', serverLabel: a.label } }));
   await mount(<LiveVoiceRoot />);
   const before = harness.sheetRenders;
   for (let i = 1; i <= 5; i++) {
     act(() => useLiveVoice.setState(state => ({ view: { ...state.view, levels: { input: i / 10, output: 0 } } })));
   }
+  expect(useVoiceOrb.getState().look?.form).toBe('listen');
   expect(harness.sheetRenders).toBe(before);
 });
 
@@ -150,7 +158,7 @@ test('configurações de A com B ativo alinham destino explicitamente; servidor 
   expect(harness.push).not.toHaveBeenCalled();
 });
 
-test('AppState não encerra chamada; sem botão flutuante, o painel aberto pelo topo encerra, inclusive em convite', async () => {
+test('AppState não encerra chamada; o painel aberto pelo topo encerra, inclusive em convite', async () => {
   let onAppState: ((value: AppStateStatus) => void) | undefined;
   const remove = vi.fn();
   vi.spyOn(AppState, 'addEventListener').mockImplementation((_event, listener) => {
@@ -166,7 +174,6 @@ test('AppState não encerra chamada; sem botão flutuante, o painel aberto pelo 
   expect(harness.stop).not.toHaveBeenCalled();
   await act(async () => onAppState!('active'));
   expect(harness.foreground).toHaveBeenLastCalledWith(true);
-  expect(button(container, 'open-call')).toBeNull();
   act(() => useLiveVoice.setState({ open: true }));
   await act(async () => button(container, 'stop-call').click());
   expect(harness.stop).toHaveBeenCalledOnce();
@@ -175,13 +182,122 @@ test('AppState não encerra chamada; sem botão flutuante, o painel aberto pelo 
   expect(remove).toHaveBeenCalledOnce();
 });
 
-test('fora das telas com botão no topo, a chamada aberta ganha o botão flutuante', async () => {
+const voiceState = (patch: Partial<LiveVoiceState> = {}): LiveVoiceState => ({ phase: 'live', mode: 'direct', activity: 'idle', draft: null, error: null, plan: null,
+  effective: null, context: null, limits: { five_hour: null, seven_day: null }, backstage: [], thought: '', action: null, followed: [], server: 'a', client: 'mobile', done: [], ...patch });
+const did = (id: number) => ({ id, text: `feito ${id}`, asked: null, at: 0, session: null });
+const setView = (patch: Partial<LiveVoiceView>) => act(async () => useLiveVoice.setState((s) => ({ view: { ...s.view, ...patch } })));
+
+test('a orbe segue a chamada pelas telas e some com ela', async () => {
+  const { root } = await mount(<LiveVoiceRoot />);
+  expect(useVoiceOrb.getState().look).toBeNull();
+  await setView({ phase: 'live', state: voiceState() });
+  expect(useVoiceOrb.getState()).toMatchObject({ look: { form: 'idle' }, place: 'screen', born: true });
   harness.segments = ['config'];
-  act(() => useLiveVoice.setState({ view: { ...idle(), phase: 'live', serverLabel: a.label } }));
-  const { container } = await mount(<LiveVoiceRoot />);
-  await act(async () => button(container, 'open-call').click());
-  expect(useLiveVoice.getState().open).toBe(true);
-  expect(button(container, 'open-call')).toBeNull();
+  await act(async () => root.render(<LiveVoiceRoot />));
+  expect(useVoiceOrb.getState().place).toBe('root');
+  harness.segments = ['s', '[server]', '[name]', 'activity'];
+  await act(async () => root.render(<LiveVoiceRoot />));
+  expect(useVoiceOrb.getState().place).toBe('covered');
+  await setView({ phase: 'closed' });
+  expect(useVoiceOrb.getState()).toMatchObject({ look: null, born: false });
+});
+
+test('com a folha aberta a orbe espera para nascer', async () => {
+  act(() => useLiveVoice.setState({ open: true }));
+  await mount(<LiveVoiceRoot />);
+  await setView({ phase: 'connecting' });
+  expect(useVoiceOrb.getState().born).toBe(false);
+  await act(async () => useLiveVoice.setState({ open: false }));
+  expect(useVoiceOrb.getState().born).toBe(true);
+});
+
+test('o visto só aparece para o que foi feito depois de a chamada abrir', async () => {
+  vi.useFakeTimers();
+  try {
+    await mount(<LiveVoiceRoot />);
+    await setView({ phase: 'live', state: voiceState({ done: [did(1)] }) });
+    expect(useVoiceOrb.getState().look?.form).toBe('idle');
+    await setView({ state: voiceState({ done: [did(2), did(1)] }) });
+    expect(useVoiceOrb.getState().look).toMatchObject({ form: 'ok', title: 'feito 2' });
+    await setView({ state: voiceState({ done: [did(2), did(1)], thought: 'x' }) });
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(useVoiceOrb.getState().look?.form).toBe('idle');
+  } finally { vi.useRealTimers(); }
+});
+
+const closing = { id: 1, action: 'close', text: 'Fechando a sessão teste', session: { server: '', name: 'teste' } };
+const closed = { ...did(2), text: 'Fechou a sessão teste', session: closing.session };
+/** Uma peça da tela com lugar conhecido: o navegador do teste não mede. */
+const placed = (x: number, y: number, w: number, h: number) =>
+  ({ measureInWindow: (done: (x: number, y: number, w: number, h: number) => void) => done(x, y, w, h) }) as unknown as View;
+function Row({ name }: { name: string }) {
+  const { ref } = useVoiceRow(a.id, name);
+  useEffect(() => { ref(placed(0, 100, 300, 60)); }, [ref]);
+  return null;
+}
+
+test('a ação em andamento acende a linha até acabar; a que falhou apaga sem visto', async () => {
+  await mount(<LiveVoiceRoot />);
+  await setView({ phase: 'live', state: voiceState({ doing: closing }) });
+  expect(useVoiceOrb.getState()).toMatchObject({ look: { form: 'act', title: closing.text }, reachedRow: voiceRowKey(a.id, 'teste') });
+  await setView({ state: voiceState({ doing: { ...closing } }) });
+  expect(useVoiceOrb.getState()).toMatchObject({ reachedRow: voiceRowKey(a.id, 'teste'), reachedClosing: true });
+  await setView({ state: voiceState({ doing: null }) });
+  expect(useVoiceOrb.getState()).toMatchObject({ look: { form: 'idle' }, reachedRow: null });
+});
+
+test('ação rápida: a luz sai no começo e chega antes do visto', async () => {
+  harness.reduced = false;
+  const forget = registerVoiceOrb({ current: placed(150, 600, 80, 80) });
+  vi.useFakeTimers();
+  try {
+    await mount(<><LiveVoiceRoot /><Row name="teste" /></>);
+    await setView({ phase: 'live', state: voiceState({ doing: closing }) });
+    const { beam } = useVoiceOrb.getState();
+    expect(beam).toMatchObject({ from: { x: 190, y: 640 }, to: { y: 130 } });
+    expect(useVoiceOrb.getState().reachedRow).toBeNull();
+    await setView({ state: voiceState({ doing: null, done: [closed] }) });
+    expect(useVoiceOrb.getState()).toMatchObject({ look: { form: 'act', title: closing.text }, beam: { id: beam!.id } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(BEAM_MS); });
+    expect(useVoiceOrb.getState()).toMatchObject({ look: { form: 'ok', title: closed.text }, reachedRow: voiceRowKey(a.id, 'teste') });
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(useVoiceOrb.getState()).toMatchObject({ look: { form: 'idle' }, reachedRow: null });
+  } finally { forget(); vi.useRealTimers(); }
+});
+
+test('a linha fora da vista acende sem viagem e não segura o visto', async () => {
+  harness.reduced = false;
+  const forget = registerVoiceOrb({ current: placed(150, 600, 80, 80) });
+  try {
+    await mount(<LiveVoiceRoot />);
+    await setView({ phase: 'live', state: voiceState({ doing: closing }) });
+    expect(useVoiceOrb.getState()).toMatchObject({ look: { form: 'act' }, beam: null, reachedRow: voiceRowKey(a.id, 'teste') });
+    await setView({ state: voiceState({ doing: null, done: [closed] }) });
+    expect(useVoiceOrb.getState()).toMatchObject({ look: { form: 'ok', title: closed.text }, beam: null });
+  } finally { forget(); }
+});
+
+test('servidor antigo, sem a ação em andamento: a luz sai quando ela termina', async () => {
+  harness.reduced = false;
+  const forget = registerVoiceOrb({ current: placed(150, 600, 80, 80) });
+  vi.useFakeTimers();
+  try {
+    await mount(<><LiveVoiceRoot /><Row name="teste" /></>);
+    await setView({ phase: 'live', state: voiceState() });
+    await setView({ state: voiceState({ done: [closed] }) });
+    expect(useVoiceOrb.getState()).toMatchObject({ look: { form: 'act', title: closed.text }, beam: { to: { y: 130 } } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(BEAM_MS); });
+    expect(useVoiceOrb.getState()).toMatchObject({ look: { form: 'ok' }, reachedRow: voiceRowKey(a.id, 'teste') });
+  } finally { forget(); vi.useRealTimers(); }
+});
+
+test('a sessão que a voz não mexeu fica marcada na lista até o aviso sair', async () => {
+  await mount(<LiveVoiceRoot />);
+  const unfulfilled = { id: 1, text: 'continua aberta', action: null, dismiss: 'ok', session: { server: '', name: 'teste' } };
+  await setView({ phase: 'live', state: voiceState({ unfulfilled }) });
+  expect(useVoiceOrb.getState()).toMatchObject({ look: { form: 'warn' }, warnedRow: voiceRowKey(a.id, 'teste') });
+  await setView({ state: voiceState() });
+  expect(useVoiceOrb.getState()).toMatchObject({ look: { form: 'idle' }, warnedRow: null });
 });
 
 test('barras do botão da conversa param quando outra tela cobre a conversa', async () => {
@@ -190,16 +306,6 @@ test('barras do botão da conversa param quando outra tela cobre a conversa', as
   expect(button(container, 'open-call').getAttribute('data-paused')).toBe('false');
   harness.focused = false;
   await act(async () => root.render(<LiveVoiceChatButton serverId={a.id} name="session-a" />));
-  expect(button(container, 'open-call').getAttribute('data-paused')).toBe('true');
-});
-
-test('botão flutuante para as barras sob o painel da sessão, que abre como folha por cima dele', async () => {
-  act(() => useLiveVoice.setState({ view: { ...idle(), phase: 'live', serverLabel: a.label } }));
-  harness.segments = ['config'];
-  const { container, root } = await mount(<LiveVoiceRoot />);
-  expect(button(container, 'open-call').getAttribute('data-paused')).toBe('false');
-  harness.segments = ['s', '[server]', '[name]', 'activity'];
-  await act(async () => root.render(<LiveVoiceRoot />));
   expect(button(container, 'open-call').getAttribute('data-paused')).toBe('true');
 });
 

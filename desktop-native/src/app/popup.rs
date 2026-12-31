@@ -283,7 +283,8 @@ impl Hangar {
     /// As peças de dentro do painel suspenso aberto que podem ter balão de dica; `None` sem painel aberto.
     pub(super) fn popup_tip_anchors(&self) -> Option<&'static [&'static str]> {
         self.floating().map(|floating| match floating { Floating::Health => crate::tour::anchors::HEALTH_POPOVER,
-            Floating::Usage => crate::tour::anchors::USAGE_CARD, Floating::Context => crate::tour::anchors::RING_CARD, _ => &[] })
+            Floating::Usage => crate::tour::anchors::USAGE_CARD, Floating::Context => crate::tour::anchors::RING_CARD,
+            Floating::Voice => crate::tour::anchors::VOICE_CARD, _ => &[] })
     }
 
     /// Fecha o painel aberto sobre o compositor; diz se havia um.
@@ -360,7 +361,11 @@ impl Hangar {
                 if appearance::get().navigation == appearance::Navigation::BottomTabs { placement = Placement::Top; }
                 (crate::tour::anchors::MUSIC.to_owned(), Align::Start, true, self.render_music_card(true, cx))
             }
-            Floating::Voice => ("topbar-voice".to_owned(), Align::End, true, Some(self.render_voice_panel(window, cx))),
+            Floating::Voice => {
+                let (anchor, side) = self.voice_panel_anchor();
+                placement = side;
+                (anchor.to_owned(), Align::End, true, Some(self.render_voice_panel(window, cx)))
+            }
             Floating::Suggestion => {
                 let anchor = self.assistant.suggest.menu.as_ref().map(|m| m.anchor.clone())?;
                 if vertical_room(anchor_bounds(&anchor), viewport, false).0 { placement = Placement::Top; }

@@ -8,6 +8,7 @@ pub mod http;
 pub mod mcp;
 mod media;
 mod memory;
+pub(crate) mod owner_context;
 pub mod round;
 pub mod suggest;
 mod web;
@@ -21,6 +22,7 @@ use hangar_integrations::{IntegrationConfig, config_fingerprint};
 
 use crate::routes::AppState;
 
+pub(crate) use call::{VOICE_LIVE, turn_on};
 pub use round::spawn;
 pub use service::{ActiveRound, Assistant, RoundWrites, engine};
 pub(crate) use service::{ROUND_CLOSED, SharedHost, blocking, followup, lock};

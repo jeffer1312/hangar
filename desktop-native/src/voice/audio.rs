@@ -213,8 +213,8 @@ impl Audio {
             in_config.sample_format(), out_config.sample_format()));
         let input_stream = build_input(&input, &in_config, in_channels, shared.clone()).ok_or(AudioError::Microphone)?;
         let output_stream = build_output(&output, &out_config, out_rate, out_channels, shared.clone()).ok_or(AudioError::Speaker)?;
-        input_stream.play().map_err(|_| AudioError::Microphone)?;
-        output_stream.play().map_err(|_| AudioError::Speaker)?;
+        input_stream.play().inspect_err(|e| crate::voice::log(format!("microphone not started: {e}"))).map_err(|_| AudioError::Microphone)?;
+        output_stream.play().inspect_err(|e| crate::voice::log(format!("speaker not started: {e}"))).map_err(|_| AudioError::Speaker)?;
         let capture_config = StreamConfig::new(in_rate, 1);
         let apm = AudioProcessing::builder()
             // Ganho automático como o do navegador: microfone USB baixo chegava à OpenAI quase mudo.
@@ -364,7 +364,8 @@ fn build_input(device: &cpal::Device, config: &cpal::SupportedStreamConfig, chan
         ($t:ty) => {{
             let (data, error) = (shared.clone(), shared.clone());
             device.build_input_stream::<$t, _, _>(config.config(), move |samples: &[$t], _| on_input(samples, channels, &data),
-                move |e| if is_fatal(&e) { error.failed.store(1, Ordering::Relaxed) }, None).ok()
+                move |e| if is_fatal(&e) { error.failed.store(1, Ordering::Relaxed) }, None)
+                .inspect_err(|e| crate::voice::log(format!("microphone not opened: {e}"))).ok()
         }};
     }
     match config.sample_format() {
@@ -381,7 +382,8 @@ fn build_output(device: &cpal::Device, config: &cpal::SupportedStreamConfig, rat
             let mut state = OutputState { resampler: Resampler::new(RATE, rate), carry: VecDeque::new(), priming: true };
             device.build_output_stream::<$t, _, _>(config.config(),
                 move |samples: &mut [$t], _| on_output(samples, channels, &data, &mut state),
-                move |e| if is_fatal(&e) { error.failed.store(2, Ordering::Relaxed) }, None).ok()
+                move |e| if is_fatal(&e) { error.failed.store(2, Ordering::Relaxed) }, None)
+                .inspect_err(|e| crate::voice::log(format!("speaker not opened: {e}"))).ok()
         }};
     }
     match config.sample_format() {

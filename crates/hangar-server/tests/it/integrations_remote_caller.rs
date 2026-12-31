@@ -104,21 +104,20 @@ async fn integrations_remote_caller_reads_and_writes_through_the_owner() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn integrations_remote_caller_voice_confirms_before_forwarding() {
+async fn integrations_remote_caller_voice_forwards_only_what_the_owner_asked() {
     tokio::time::timeout(LIMIT, async {
         let pair = pair().await;
         let voice = voice_signature(SECRET).unwrap();
         let mut mcp = McpClient::open(pair.caller.addr, &[("x-hangar-voice", &voice)]).await;
         let args = json!({"integration": "gmail@notebook", "tool": "write_action", "arguments": {"payload": "v1"}});
 
-        let first = structured(&mcp.call("integration_call", args.clone()).await);
-        assert_eq!(first["status"], "voice_confirmation_required", "{first}");
-        assert_eq!(pair.owner.state.integrations.approvals.open_count(), 0, "nada vai à dona antes do sim falado");
+        let unasked = mcp.call("integration_call", args.clone()).await;
+        assert!(is_error(&unasked) && first_text(&unasked).starts_with("voice_not_asked:"), "{unasked}");
+        assert!(pair.mock.tool_calls().iter().all(|(name, _)| name != "write_action"), "nada vai à dona sem pedido falado");
 
-        // O sim falado daqui vale lá: uma confirmação só, sem cartão na dona.
-        let mut confirmed = args;
-        confirmed["confirmed"] = json!(true);
-        let wrote = mcp.call("integration_call", confirmed).await;
+        // O pedido falado daqui vale lá, sem cartão na dona.
+        pair.caller.state.voice.spoken_turn().store(true, std::sync::atomic::Ordering::Release);
+        let wrote = mcp.call("integration_call", args).await;
         assert!(!is_error(&wrote) && first_text(&wrote).contains("wrote:v1"), "{wrote}");
         assert_eq!(pair.owner.state.integrations.approvals.open_count(), 0);
         assert_eq!(pair.mock.tool_calls().iter().filter(|(name, _)| name == "write_action").count(), 1);

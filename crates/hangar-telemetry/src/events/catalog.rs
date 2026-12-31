@@ -472,6 +472,7 @@ pub const WARN_CODES: &[&str] = &[
     "assistant_zap_claim_failed", "assistant_zap_decision_reply_failed", "assistant_zap_gone", "assistant_zap_unknown_request",
     "assistant_zap_off_reply_failed", "assistant_zap_finish_failed", "assistant_zap_notify_failed", "agent_call_stop_failed",
     "agent_call_file_left", "assistant_zap_mark_read_failed", "assistant_zap_typing_failed", "assistant_zap_typing_off_failed",
+    "voice_google_close_failed", "voice_google_file_left", "voice_google_pane_unsaved",
 ];
 
 /// Módulo do aviso: o de topo do `hangar-server` ou o crate sem o prefixo `hangar_`.

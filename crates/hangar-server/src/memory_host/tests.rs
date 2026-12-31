@@ -108,17 +108,21 @@ fn state(home: &Path) -> AppState {
     st
 }
 
+/// Uma sessão sem terminal da máquina, com o sidecar que a descoberta lê.
+fn headless_session(home: &Path, cwd: &Path) {
+    let sidecars = home.join(".hangar/claude-headless");
+    fs::create_dir_all(cwd).unwrap();
+    fs::create_dir_all(&sidecars).unwrap();
+    let sidecar = json!({"name":NAME, "key":KEY, "provider":"claude", "headless":true, "session_id":SID, "cwd":cwd});
+    hangar_core::fs::atomic_write(&sidecars.join(format!("{NAME}.json")), sidecar.to_string().as_bytes()).unwrap();
+}
+
 /// O agente prova quem é pela chave do sidecar; o dono, pela vida da sessão descoberta.
 #[tokio::test]
 async fn the_real_discovery_and_agent_identity_reach_the_same_project() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
-    let cwd = home.join("alpha");
-    let sidecars = home.join(".hangar/claude-headless");
-    fs::create_dir_all(&cwd).unwrap();
-    fs::create_dir_all(&sidecars).unwrap();
-    let sidecar = json!({"name":NAME, "key":KEY, "provider":"claude", "headless":true, "session_id":SID, "cwd":cwd});
-    hangar_core::fs::atomic_write(&sidecars.join(format!("{NAME}.json")), sidecar.to_string().as_bytes()).unwrap();
+    headless_session(home, &home.join("alpha"));
     let app = crate::memory::router(Arc::new(state(home)).memory_state());
     let send = async |request: axum::http::request::Builder, body: Value| {
         let request = request.uri("/api/memory").method("POST").body(Body::from(body.to_string())).unwrap();
@@ -142,6 +146,95 @@ async fn the_real_discovery_and_agent_identity_reach_the_same_project() {
     let (status, body) = send(Request::builder(), owner).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["notes"][0]["id"], id);
+}
+
+/// A voz lê só as camadas sem `sessao`, e o projeto da sessão com ela.
+#[tokio::test]
+async fn the_owner_voice_reads_the_layers_and_the_project_of_the_named_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    headless_session(home, &home.join("alpha"));
+    let st = Arc::new(state(home)).memory_state();
+    let tool = async |session: &str, name: &str, raw: Value| {
+        crate::memory::voice_tool(st.clone(), session, name, raw.as_object().unwrap().clone()).await
+    };
+    let personal = tool("", "memory_save", json!({"title": "Emojis", "body": "Sem emojis na chegada.", "layer": "pessoal"})).await.unwrap();
+    assert!(personal["note"]["id"].as_str().unwrap().starts_with("pessoal:"), "{personal}");
+    let refused = tool("", "memory_save", json!({"title": "Fila", "body": "Ordem de chegada."})).await.unwrap_err();
+    assert!(refused.starts_with("memory_voice_needs_session"), "{refused}");
+    let project = tool(NAME, "memory_save", json!({"title": "Fila", "body": "Ordem de chegada."})).await.unwrap()["note"]["id"].clone();
+
+    let ids = |found: Value| found["notes"].as_array().unwrap().iter().map(|n| n["id"].clone()).collect::<Vec<_>>();
+    let alone = ids(tool("", "memory_search", json!({"query": "chegada"})).await.unwrap());
+    assert_eq!(alone, [personal["note"]["id"].clone()], "sem sessão, só as camadas");
+    let with = ids(tool(NAME, "memory_search", json!({"query": "chegada"})).await.unwrap());
+    assert!(with.contains(&project) && with.contains(&personal["note"]["id"]), "{with:?}");
+    let missing = tool("nenhuma", "memory_search", json!({"query": "chegada"})).await.unwrap_err();
+    assert!(missing.starts_with("memory_voice_needs_session"), "{missing}");
+}
+
+/// O `remember` da voz: preferência volta na chamada seguinte, fato de projeto fica no projeto, e desligada vale o arquivo.
+#[tokio::test]
+async fn the_voice_remembers_in_the_hangar_memory_while_it_is_on() {
+    use crate::voice::assistant::{Remember, SharedMemory};
+    use crate::voice::assistant_kit::{HangarMemory, kit};
+    use crate::voice::memory::Kind;
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    headless_session(home, &home.join("alpha"));
+    let st = Arc::new(state(home));
+    let memory = HangarMemory(st.clone());
+    let own = crate::voice::machines::SelfApi::new("127.0.0.1:8765".parse().unwrap(), "dono");
+    let note = |kind, text: &str, replaces: Option<String>| Remember { kind, text: text.into(), replaces, session: NAME.into() };
+    assert!(!kit(&st, &own, 1).await.0.known);
+
+    let kept = memory.remember(note(Kind::Preferencia, "Fale devagar.", None)).await.unwrap().unwrap();
+    let opened = kit(&st, &own, 1).await.0;
+    assert!(opened.known && opened.context.contains(&kept.id), "{}", opened.context);
+    assert_eq!(opened.prefs, ["Fale devagar."]);
+    let fixed = memory.remember(note(Kind::Preferencia, "Fale depressa.", Some(kept.id.clone()))).await.unwrap().unwrap();
+    assert_eq!(fixed.id, kept.id);
+    assert_eq!(kit(&st, &own, 1).await.0.prefs, ["Fale depressa."]);
+
+    let project = memory.remember(note(Kind::Projeto, "O prazo é sexta.", None)).await.unwrap().unwrap();
+    assert!(!project.id.contains(':'), "fato de projeto fica no projeto: {}", project.id);
+    memory.forget(project.id, NAME.into()).await.unwrap().unwrap();
+    // Com uma sessão de outra máquina na tela, a nota pessoal se corrige e se apaga; o fato não vai ao projeto da xará daqui.
+    let away = format!("vm::{NAME}");
+    let fixed = memory.remember(Remember { session: away.clone(), ..note(Kind::Preferencia, "Fale normal.", Some(kept.id.clone())) }).await.unwrap().unwrap();
+    assert_eq!(fixed.id, kept.id);
+    let fact = memory.remember(Remember { session: away.clone(), ..note(Kind::Projeto, "O prazo é sábado.", None) }).await.unwrap().unwrap();
+    assert!(fact.id.starts_with("pessoal:"), "{}", fact.id);
+    for id in [fact.id, kept.id] { memory.forget(id, away.clone()).await.unwrap().unwrap(); }
+    assert!(kit(&st, &own, 1).await.0.prefs.is_empty());
+
+    hangar_memory::settings::set(&st.hangar_dir, false).unwrap();
+    assert!(memory.remember(note(Kind::Pessoa, "Médico.", None)).await.is_none());
+    assert!(memory.forget("pessoal:notes/x".into(), String::new()).await.is_none());
+}
+
+/// Com o Assistente ligado aqui, a chamada abre uma rodada só de cartões com o que ele sabe, e o fim dela fecha a rodada.
+#[tokio::test]
+async fn the_voice_call_borrows_the_assistant_only_while_it_is_on_and_until_the_call_ends() {
+    use crate::voice::assistant_kit::kit;
+    let dir = tempfile::tempdir().unwrap();
+    let st = Arc::new(state(dir.path()));
+    let own = crate::voice::machines::SelfApi::new("127.0.0.1:8765".parse().unwrap(), "dono");
+    let (off, round) = kit(&st, &own, 1).await;
+    assert!(off.mcp.is_none() && round.is_none());
+    assert!(off.context.contains("desligado"), "{}", off.context);
+
+    let on = hangar_api::assistant::Settings { enabled: true, beta: true, instructions: "INSTRUCAO-DO-DONO".into(), ..Default::default() };
+    let at = chrono::DateTime::parse_from_rfc3339("2026-10-01T12:00:00Z").unwrap().to_utc();
+    crate::assistant::with_store(&st, move |store| store.save_settings(on, at)).await.unwrap();
+    let (kit, round) = kit(&st, &own, 2).await;
+    assert!(kit.context.contains("INSTRUCAO-DO-DONO"), "{}", kit.context);
+    let mcp = kit.mcp.unwrap();
+    let token = mcp["http_headers"]["Authorization"].as_str().unwrap().strip_prefix("Bearer ").unwrap().to_owned();
+    assert_ne!(token, "dono", "o token do dono não vale nesse MCP");
+    assert!(st.assistant.round_for_token(token.as_bytes()).is_some_and(|round| round.cards_only()));
+    drop(round);
+    assert!(st.assistant.round_for_token(token.as_bytes()).is_none());
 }
 
 /// Nenhuma sessão da bancada alcança a memória do Hangar; as outras sessões alcançam.

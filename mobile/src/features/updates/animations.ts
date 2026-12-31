@@ -106,6 +106,8 @@ import { BenchRequestAnimation } from './BenchRequestAnimation';
 import { ModelMentionAnimation } from './ModelMentionAnimation';
 import { ActivityScreenAnimation } from './ActivityScreenAnimation';
 import { TranscriptionModelsAnimation } from './TranscriptionModelsAnimation';
+import { VoiceOrbAnimation } from './VoiceOrbAnimation';
+import { VoiceProvidersAnimation } from './VoiceProvidersAnimation';
 import { ShareIntoAnimation } from './ShareIntoAnimation';
 import { MainMachineAnimation } from './MainMachineAnimation';
 
@@ -226,6 +228,8 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'atividade-do-celular': ActivityScreenAnimation,
   'computer-steps': ComputerStepsAnimation,
   'modelos-transcricao': TranscriptionModelsAnimation,
+  'voz-codex-ou-google': VoiceProvidersAnimation,
+  'orbe-da-voz': VoiceOrbAnimation,
   'compartilhar-para-o-hangar': ShareIntoAnimation,
   'maquina-principal': MainMachineAnimation,
 };

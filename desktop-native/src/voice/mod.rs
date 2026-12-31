@@ -25,7 +25,7 @@ pub enum VoiceEvent {
     Failed(String, Option<String>),
 }
 
-enum Command { Screen(Option<(String, String)>), Reply(u64, bool, String), Mode(Mode) }
+enum Command { Screen(Option<(String, String)>), Reply(u64, bool, String), Mode(Mode), Unfulfilled(u64, bool) }
 
 pub struct Voice { commands: mpsc::UnboundedSender<Command>, muted: Arc<AtomicBool>, pause: Arc<audio::SpeechPause>, stop: Arc<Notify> }
 
@@ -59,6 +59,8 @@ impl Voice {
     pub fn screen(&self, screen: Option<(String, String)>) { let _ = self.commands.send(Command::Screen(screen)); }
     pub fn reply(&self, call: u64, ok: bool, text: String) { let _ = self.commands.send(Command::Reply(call, ok, text)); }
     pub fn set_mode(&self, mode: Mode) { let _ = self.commands.send(Command::Mode(mode)); }
+    /// Resposta ao aviso do que a voz disse e não fez: `run` executa agora; os dois tiram o aviso.
+    pub fn resolve_unfulfilled(&self, id: u64, run: bool) { let _ = self.commands.send(Command::Unfulfilled(id, run)); }
     // notify_one guarda a licença mesmo sem ninguém esperando ainda.
     pub fn stop(&mut self) { self.stop.notify_one(); }
 }
@@ -246,6 +248,7 @@ async fn run_call(setup: Setup, events: &async_channel::Sender<VoiceEvent>, inbo
                 Some(Command::Screen(screen)) => send(socket, json!({"type": "screen", "screen": screen_json(screen.as_ref(), &own, &peers)}))?,
                 Some(Command::Reply(call, ok, text)) => send(socket, json!({"type": "tool_result", "call": call, "ok": ok, "text": text}))?,
                 Some(Command::Mode(mode)) => send(socket, json!({"type": "mode", "mode": match mode { Mode::Direct => "direct", Mode::Plan => "plan" }}))?,
+                Some(Command::Unfulfilled(id, run)) => send(socket, json!({"type": "unfulfilled", "id": id, "run": run}))?,
                 None => return Ok(()),
             },
             _ = async { match resume_by { Some(at) => tokio::time::sleep_until(at).await, None => std::future::pending().await } } => {

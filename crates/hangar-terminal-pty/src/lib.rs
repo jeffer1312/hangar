@@ -4,6 +4,7 @@ use std::{ffi::OsString, path::PathBuf, time::Duration};
 #[cfg(all(test, windows))]
 #[path = "conpty_tests.rs"]
 mod conpty;
+pub mod console;
 pub mod pty;
 pub mod resolve;
 

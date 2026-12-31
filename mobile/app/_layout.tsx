@@ -40,6 +40,7 @@ import { restartHeld } from '../src/net/restartHold';
 import { useVoiceAudioState } from '../src/features/voice/audioSession';
 import { scheduleAfterFirstSessions } from '../src/net/startupDeferral';
 import { WorkingMarkPaused } from '../src/ui/WorkingMark';
+import { VoiceOrbRootSlot } from '../src/features/voice/VoiceOrbSlot';
 import { screenRemoved } from '../src/net/uiRuntime';
 
 const DeferredOverlays = lazy(() => import('../src/features/layout/DeferredOverlays'));
@@ -367,6 +368,7 @@ export default function Layout() {
         </ThemeProvider>
         </TabletShell>
         </View>
+        <VoiceOrbRootSlot />
         {/* Fora dos overlays adiados: o primeiro envio pode sair antes deles montarem, e sem a folha ele é recusado. */}
         <OverlayBoundary>
           <AiConsentHost />
