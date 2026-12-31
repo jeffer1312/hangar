@@ -219,7 +219,7 @@ impl Store {
     /// `assistant_unavailable` quando o banco falha.
     pub fn open_replies(&self) -> Result<Vec<(String, DateTime<Utc>)>, Error> {
         let mut chats: Vec<(String, DateTime<Utc>)> = Vec::new();
-        for message in open_cards(&self.lock()?)? {
+        for message in open_cards(&*self.lock()?)? {
             let Some(OpenReply { chat, read_at, .. }) = open_reply(&message) else { continue };
             match chats.iter_mut().find(|(known, _)| known == chat) {
                 Some((_, first)) => *first = read_at.min(*first),
