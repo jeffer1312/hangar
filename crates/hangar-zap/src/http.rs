@@ -95,6 +95,11 @@ impl ZapManager {
         install::local_agent(&self.ctx.paths.data)
     }
 
+    /// O Assistente roda nesta máquina.
+    pub async fn assistant_here(&self) -> bool {
+        (self.assistant_here)().await
+    }
+
     /// A conta que o ouvinte do Assistente atende: instalada, sem pausa e nesta máquina, que é a do Assistente.
     pub async fn serves_assistant(&self) -> Option<install::LocalAgent> {
         if install::paused(&self.ctx.paths) {

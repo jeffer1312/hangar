@@ -1601,14 +1601,23 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [Motivo](#assistente-acompanha-a-sessão-até-o-desfecho-21122026).
 - **O Assistente confere o WhatsApp pessoal, e só o dono manda mensagem por ele.** Com o `hangar-whatsapp` de pé e pareado
   nesta máquina, toda rodada que confere as novidades lê as conversas diretas e os grupos de `Settings::watched_contacts`
-  (`number = personal`), com a regra e o prazo do Slack e do Gmail; sem ele, o pedido não cita o WhatsApp. O vigia
-  (`hangar-assistant-service/src/personal.rs`) relê a cada 2 min, sem IA, só as conversas marcadas, e acorda uma rodada
-  `RoundOrigin::PersonalWhatsapp` só delas: a mensagem do dono não acorda, mensagens seguidas viram uma, e há 5 min entre
-  duas rodadas (1 h depois de uma que falhou ou bateu no teto). Para no horário de silêncio e fora de `assistant_here`. A
-  marca de até onde leu fica no banco, sem o texto. Essa rodada nasce como leitura de terceiros, não usa
-  `zap_notify`, `zap_call_owner` nem pendência urgente, e não conta para o `since` da seguinte. A resposta é
-  `whatsapp_reply`, sempre cartão, sem o código do número de agente; "Só avisar" e grupo não marcado são recusados no
-  servidor quando o dono não pediu. As regras do `zap_reply` não valem para o número pessoal.
+  (`number = personal`), com a regra e o prazo do Slack e do Gmail; sem número pareado, o pedido não cita o WhatsApp. A
+  janela é a dele: um dia antes da última rodada que o leu (`whatsapp_read_at`), no máximo 7 dias; fora do ar, a rodada diz
+  que não o leu e a seguinte cobre o buraco. A pendência tem a chave `whatsapp:<chat>:<id da mensagem que abriu o assunto>`:
+  dispensar um assunto não cala a conversa. O vigia (`hangar-assistant-service/src/personal.rs`) relê a cada 2 min, sem IA,
+  só as conversas marcadas, e acorda uma rodada `RoundOrigin::PersonalWhatsapp` só delas: a mensagem do dono não acorda,
+  mensagens seguidas viram uma, a atrasada até 5 min ainda conta, e há 5 min entre duas rodadas e 30 min entre duas do mesmo
+  grupo (1 h depois de uma que falhou ou bateu no teto). Para no horário de silêncio, fora de `assistant_here` e com o
+  WhatsApp fora do ar, e o despachante confere os três antes de tirar a conversa da fila; os avisos do Assistente desligados
+  não o param. A rodada `done` que leu a conversa, dele ou agendada, tira o pedido e avança a marca, que fica no banco sem o
+  texto. O número digitado com ou sem o nono dígito é a mesma conversa (`hangar_core::phone`). Essa rodada nasce como leitura
+  de terceiros, não usa `zap_notify`, `zap_call_owner` nem pendência urgente, e não conta para o `since` da seguinte; o push
+  dela e o aviso pelo número de agente levam só o nome da conversa. A resposta é `whatsapp_reply`, sempre cartão, sem o código
+  do número de agente, e na rodada do vigia só para as conversas dela; "Só avisar" e grupo não marcado são recusados no
+  servidor quando o dono não pediu (no app ou, sozinho, pelo número de agente). O dono que responde pelo celular fecha o
+  cartão aberto antes disso. O Aprovar espera o desfecho em até 90 s, com a vez do instalador: `unconfirmed` e `interrupted`
+  são envio incerto, a recusa que passa sozinha (teto de envios, serviço atualizando ou fora do ar) devolve o cartão a aberto
+  com o motivo, e a definitiva o falha. As regras do `zap_reply` não valem para o número pessoal.
   [Motivo](#o-assistente-confere-o-whatsapp-pessoal-31122026).
 - **O Assistente vê conversa de grupo no Slack.** Além de `to:me` e `from:me`, o pedido manda buscar o nome completo do
   dono sem @ (`"<nome>" after:<data> -from:me`, só com nome de mais de uma palavra, do GECOS ou do git) e ler as respostas
@@ -13032,14 +13041,28 @@ O dono pediu a leitura do WhatsApp dele no Assistente e escolheu, em 31/12/2026:
   direto. No número pessoal nada sai sem o dono.
 - **Por que a marca anda antes da rodada.** Se o servidor cair no meio, o aviso não sai duas vezes; a próxima rodada agendada
   relê a conversa, porque a do vigia não conta para o `since`.
+- **Por que a rodada que leu a conversa avança a marca.** Vigia e rodada agendada liam a mesma mensagem, e o dono recebia dois
+  avisos dela. Vale o que a rodada leu de fato: a página cortada não cobre o que ficou de fora, e a conversa segue na fila.
+- **Por que 5 min de folga na marca.** O serviço grava a mensagem com a hora de quem mandou, e ela pode chegar depois de outra
+  mais nova. Os ids vistos nessa janela impedem a repetição.
+- **Por que 30 min por grupo.** Grupo não para, e uma rodada a cada 5 min gastaria a cota do dia.
+- **Por que uma última leitura só do WhatsApp.** O `since` da rodada anterior perdia a mensagem que lá ainda não passava do prazo
+  e tudo o que chegou com o serviço fora do ar. O dia a mais é o do Slack, e cobre o prazo máximo de `pending_after_hours`.
+- **Por que conferir silêncio, serviço e máquina na hora de tirar da fila.** O vigia enfileira e o despachante roda depois: entre
+  um e outro o silêncio podia começar, e a rodada saía sem conseguir ler.
 - **Por que o banco não guarda o texto.** O arquivo das conversas é do `hangar-whatsapp`; a rodada guarda jid, nome, modo e hora.
 - **Por que o cartão do Assistente, e não o `whatsapp_draft`.** O rascunho do binário vence em 10 min, e a rodada roda com o dono
   longe. O cartão guarda o texto, e o Aprovar cria e envia o rascunho na hora, com os tetos e a recusa a contato novo do
   binário. O nome no cartão vem do serviço, não do modelo. A resposta perdida no caminho se confere pelo rascunho: o pendente é
-  recusado e o cartão falha; sem desfecho em 90 s, o cartão fica incerto e não oferece mandar de novo.
+  recusado e o cartão volta a aberto; sem desfecho em 90 s, ele fica incerto e não oferece mandar de novo.
+- **Por que `interrupted` é incerto.** O binário marca assim, na subida, todo rascunho que estava `sending` quando ele caiu: a
+  mensagem pode já ter ido. O `/send` recusado também só prova que nada saiu quando o rascunho aceita a recusa.
+- **Por que o cartão volta a aberto.** O teto de envios e a atualização do serviço passam sozinhos, e o cartão falho obrigava a pedir
+  outra resposta. O binário usa o mesmo código para o teto por minuto e o por dia, e os dois devolvem o cartão.
 - **Por que sem o código "1 A7".** Esse código sai pelo número de agente, com a prévia cortada; o que vai em nome do dono ele aprova
   no app, com o texto inteiro.
 - **Limites.** O registro do binário diz sempre `desktop`, porque ele só aceita `desktop` ou `mobile` e o Aprovar não diz de qual
-  veio. O push dessa rodada leva o nome do contato, ao contrário do push do rascunho, que não leva conteúdo.
+  veio. O push dessa rodada leva só a frase com o nome do contato, também pelo número de agente: o resumo da conversa passaria pela
+  tela bloqueada e por outro serviço. Enquanto uma resposta aprovada não termina, outro envio pelo WhatsApp espera a vez.
 
 Os testes foram escritos e não rodaram na máquina de quem escreveu; nenhuma conversa real foi lida.

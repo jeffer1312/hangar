@@ -2,9 +2,8 @@
 //! as frases dela. Nada sai por ele sem o dono aprovar.
 use chrono::{DateTime, Duration, Utc};
 use hangar_api::assistant::{WatchMode, WatchedChat, WatchedContact, WhatsappNumber};
+use hangar_core::phone::same_jid;
 use serde_json::Value;
-
-use crate::zap::watched_mode;
 
 /// A resposta pelo número pessoal; também a ferramenta do cartão que o dono aprova.
 pub const WHATSAPP_REPLY: &str = "whatsapp_reply";
@@ -15,21 +14,78 @@ pub const SOURCE: &str = "whatsapp";
 const SETTLE: Duration = Duration::seconds(60);
 /// Conversa que não para: a rodada sai mesmo assim.
 const LONGEST_WAIT: Duration = Duration::minutes(10);
+/// A mensagem que chega atrasada, com a hora anterior à última vista, ainda conta.
+const LATE: Duration = Duration::minutes(5);
 const GROUP: &str = "@g.us";
 const NAME_MAX: usize = 80;
 
-/// Até onde a conversa já foi vista: a hora da última mensagem e os ids das que chegaram nesse segundo.
+/// Até onde a conversa já foi vista.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mark {
+    /// Quando entrou na lista: nada antes disso conta.
+    pub entered: DateTime<Utc>,
+    /// A hora da última mensagem vista.
     pub at: DateTime<Utc>,
+    /// Os ids das vistas de [`Mark::from`] em diante.
     pub ids: Vec<String>,
+}
+
+impl Mark {
+    /// De onde a conversa é relida.
+    #[must_use]
+    pub fn from(&self) -> DateTime<Utc> {
+        self.entered.max(self.at - LATE)
+    }
+
+    /// A marca depois de ver `messages`.
+    fn seen<'a>(&self, messages: impl Iterator<Item = &'a Said> + Clone) -> Self {
+        let mut next = Self { at: messages.clone().map(|message| message.at).fold(self.at, Ord::max), ..self.clone() };
+        let from = next.from();
+        for message in messages.filter(|message| message.at >= from) {
+            if !next.ids.contains(&message.id) {
+                next.ids.push(message.id.clone());
+            }
+        }
+        next
+    }
+}
+
+/// Uma mensagem da conversa, sem o texto.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Said {
+    at: DateTime<Utc>,
+    id: String,
+    own: bool,
+}
+
+/// As mensagens de `GET /v1/messages`, pela hora. A reação não pede resposta e fica de fora.
+fn said(page: &Value) -> Vec<Said> {
+    let mut messages: Vec<Said> = page["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|message| message["kind"] != "reaction")
+        .filter_map(|message| {
+            Some(Said { at: crate::parse_stamp(message["at"].as_str()?)?, id: message["id"].as_str()?.to_owned(), own: message["from_me"] == true })
+        })
+        .collect();
+    messages.sort_by_key(|message| message.at);
+    messages
+}
+
+/// A hora da última mensagem do dono na página.
+#[must_use]
+pub fn last_own(page: &Value) -> Option<DateTime<Utc>> {
+    said(page).iter().rev().find(|message| message.own).map(|message| message.at)
 }
 
 /// O que uma leitura da conversa mostrou.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Look {
-    /// O dono escreveu depois da marca: o que esperava rodada antes disso ele já viu.
-    pub answered: bool,
+    /// O JID com que a conversa existe no serviço: o contato digitado pode ter o nono dígito a mais ou a menos.
+    pub chat: String,
+    /// A última mensagem do dono e a primeira dos outros depois dela: o que esperava rodada antes ele já viu.
+    pub answered: Option<(DateTime<Utc>, Option<DateTime<Utc>>)>,
     /// A marca nova e a mensagem mais antiga à espera de rodada; `None` = nada novo, ou a conversa ainda corre.
     pub news: Option<(Mark, Option<DateTime<Utc>>)>,
 }
@@ -37,30 +93,70 @@ pub struct Look {
 /// Lê a resposta de `GET /v1/messages` contra a marca da conversa. Só conta o que veio depois da última mensagem do dono.
 #[must_use]
 pub fn look(page: &Value, mark: &Mark, now: DateTime<Utc>) -> Look {
-    let mut fresh: Vec<(DateTime<Utc>, &str, bool)> = page["messages"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        // A reação não pede resposta.
-        .filter(|message| message["kind"] != "reaction")
-        .filter_map(|message| Some((crate::parse_stamp(message["at"].as_str()?)?, message["id"].as_str()?, message["from_me"] == true)))
-        .filter(|(at, id, _)| *at > mark.at || (*at == mark.at && !mark.ids.iter().any(|seen| seen == id)))
-        .collect();
-    fresh.sort_by_key(|(at, ..)| *at);
-    let own = fresh.iter().rposition(|(_, _, from_me)| *from_me);
-    let waiting = &fresh[own.map_or(0, |own| own + 1)..];
-    let settled = waiting
-        .first()
-        .zip(waiting.last())
-        .is_none_or(|((first, ..), (last, ..))| now - *last >= SETTLE || now - *first >= LONGEST_WAIT);
-    let news = fresh.last().filter(|_| settled).map(|(at, ..)| {
-        let mut ids: Vec<String> = fresh.iter().filter(|(other, ..)| other == at).map(|(_, id, _)| (*id).to_owned()).collect();
-        if *at == mark.at {
-            ids.extend(mark.ids.iter().cloned());
-        }
-        (Mark { at: *at, ids }, waiting.first().map(|(first, ..)| *first))
-    });
-    Look { answered: own.is_some(), news }
+    let messages = said(page);
+    let own = messages.iter().rposition(|message| message.own);
+    let later = &messages[own.map_or(0, |own| own + 1)..];
+    let fresh = |message: &&Said| message.at >= mark.from() && !mark.ids.contains(&message.id);
+    let waiting: Vec<DateTime<Utc>> = later.iter().filter(fresh).map(|message| message.at).collect();
+    let settled = waiting.first().zip(waiting.last()).is_none_or(|(first, last)| now - *last >= SETTLE || now - *first >= LONGEST_WAIT);
+    // A página cobre a folga inteira: os ids de antes dela não voltam.
+    let base = Mark { ids: Vec::new(), ..mark.clone() };
+    let news = (settled && messages.iter().any(|message| fresh(&message))).then(|| (base.seen(messages.iter()), waiting.first().copied()));
+    Look {
+        chat: page["chat"].as_str().unwrap_or_default().to_owned(),
+        answered: own.map(|own| (messages[own].at, later.first().map(|message| message.at))),
+        news,
+    }
+}
+
+/// O que a rodada leu de uma conversa, somadas as páginas.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatRead {
+    pub chat: String,
+    /// Daqui em diante nada ficou de fora.
+    from: DateTime<Utc>,
+    messages: Vec<Said>,
+}
+
+impl ChatRead {
+    /// O retorno de `whatsapp_read`, pedido com `since`; `None` sem mensagem nenhuma.
+    #[must_use]
+    pub fn of(page: &Value, since: Option<&str>) -> Option<Self> {
+        let messages = said(page);
+        let first = messages.first()?.at;
+        let cut = page["more"] == true || page["truncated"] == true;
+        let from = match since {
+            _ if cut => first,
+            Some(since) => crate::parse_stamp(since).unwrap_or(first),
+            None => DateTime::<Utc>::MIN_UTC,
+        };
+        Some(Self { chat: page["chat"].as_str()?.to_owned(), from, messages })
+    }
+
+    /// Outra página da mesma conversa.
+    pub fn join(&mut self, other: Self) {
+        self.from = self.from.min(other.from);
+        self.messages.extend(other.messages);
+    }
+
+    /// A marca depois da leitura; `None` quando ela pulou mensagens que o vigia ainda não viu.
+    #[must_use]
+    pub fn advance(&self, mark: &Mark) -> Option<Mark> {
+        (self.from <= mark.at).then(|| mark.seen(self.messages.iter()))
+    }
+
+    /// O que sobra na fila de quem esperava desde `since`, com a última mensagem vista em `seen`.
+    #[must_use]
+    pub fn left(&self, since: DateTime<Utc>, seen: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        let last = self.messages.iter().map(|message| message.at).max().unwrap_or(self.from);
+        if self.from > since || last < since { Some(since) } else { (seen > last).then_some(last) }
+    }
+}
+
+/// A conversa é um grupo.
+#[must_use]
+pub fn is_group(chat: &str) -> bool {
+    chat.ends_with(GROUP)
 }
 
 /// Por que a rodada não prepara resposta para a conversa.
@@ -75,10 +171,12 @@ pub enum ReplyBlock {
 /// A conversa que o dono não pediu naquela rodada segue a escolha dele nos contatos vigiados do número pessoal.
 #[must_use]
 pub fn reply_block(contacts: &[WatchedContact], chat: &str) -> Option<ReplyBlock> {
-    match watched_mode(contacts, WhatsappNumber::Personal, chat) {
+    // O contato digitado pode ter o nono dígito que a conversa não tem.
+    let contact = contacts.iter().find(|contact| contact.number == WhatsappNumber::Personal && same_jid(&contact.jid, chat));
+    match contact.map(|contact| contact.mode) {
         Some(WatchMode::Notify) => Some(ReplyBlock::NotifyOnly),
         Some(_) => None,
-        None => chat.ends_with(GROUP).then_some(ReplyBlock::GroupNotWatched),
+        None => is_group(chat).then_some(ReplyBlock::GroupNotWatched),
     }
 }
 
@@ -96,14 +194,14 @@ pub fn reply_preview(arguments: &Value) -> Option<String> {
     let (chat, text) = (field("chat")?, field("text")?);
     let number = chat.split('@').next().unwrap_or(chat);
     let who = field("name").filter(|name| *name != number).map_or_else(|| number.to_owned(), |name| format!("{name} ({number})"));
-    Some(if chat.ends_with(GROUP) {
+    Some(if is_group(chat) {
         format!("Responder no grupo {who} pelo seu WhatsApp: {text}")
     } else {
         format!("Responder a {who} pelo seu WhatsApp: {text}")
     })
 }
 
-/// A frase do servidor para a rodada que não escreveu nada, e o corpo do push dela.
+/// A frase do servidor para a rodada que não escreveu nada, e o aviso dela no celular.
 #[must_use]
 pub fn headline(chats: &[WatchedChat]) -> String {
     let names: Vec<String> = chats
@@ -111,7 +209,7 @@ pub fn headline(chats: &[WatchedChat]) -> String {
         .map(|chat| {
             let name = shown_name(&chat.name);
             let name = if name.is_empty() { chat.jid.split('@').next().unwrap_or(&chat.jid).to_owned() } else { name };
-            if chat.jid.ends_with(GROUP) { format!("grupo {name}") } else { name }
+            if is_group(&chat.jid) { format!("grupo {name}") } else { name }
         })
         .collect();
     format!("Chegou mensagem no seu WhatsApp: {}.", names.join(", "))

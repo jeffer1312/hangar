@@ -697,8 +697,8 @@ impl Store {
     }
 
     /// `open` → `started` (tarefa) | `approved` (ação, ou tarefa com destino) | `hidden`; `approved` → `sent` |
-    /// `uncertain` | `failed`, e a tarefa recusada no Mandar volta `approved` → `open` com o erro, para o dono trocar o
-    /// destino e mandar de novo; `hidden` descartado pelo dono → `open` (o Desfazer). Os outros estados são finais.
+    /// `uncertain` | `failed`, e o envio que certamente não saiu volta `approved` → `open` com o erro, para o dono mandar de
+    /// novo (na tarefa, também para outro destino); `hidden` descartado pelo dono → `open` (o Desfazer). Os outros estados são finais.
     /// A tarefa que falha ou volta perde a sessão: ela não recebeu o pedido.
     ///
     /// # Errors
@@ -2109,7 +2109,8 @@ fn check_transition(card: &Card, next: CardState) -> Result<(), Error> {
         | (Open, Approved, CardBody::Action { .. } | CardBody::Task { send_to: Some(_), .. })
         | (Approved, Sent | Uncertain | Failed, _) => Ok(()),
         (Hidden, Open, _) if !card.is_expired() && !card.is_superseded() && (card.dismissed.is_some() || card.dismissal.is_some()) => Ok(()),
-        (Approved, Open, CardBody::Task { .. }) => Ok(()),
+        // Só quem mandou sabe que nada saiu.
+        (Approved, Open, _) => Ok(()),
         (_, Open, _) => Err(not_dismissed()),
         (Open, Approved, CardBody::Task { .. }) => Err(Error::invalid("Diga a sessão que recebe o pedido.")),
         (Open, Started, _) => Err(Error::invalid(

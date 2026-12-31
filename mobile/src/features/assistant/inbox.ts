@@ -1,7 +1,7 @@
 import { AppState } from 'react-native';
 import { create } from 'zustand';
 import {
-  answerAssistantPending, approveAssistantCard, assistantDraftText, assistantInboxErrorText, resolveAssistantPending,
+  answerAssistantPending, approveAssistantCard, approveTimeout, assistantDraftText, assistantInboxErrorText, resolveAssistantPending,
   reviewActionErrorText, reviewActionForServer, snoozeAssistantPending,
   type AssistantCard, type AssistantPending, type ReviewTarget, type Server,
 } from '@hangar/core';
@@ -81,7 +81,7 @@ export const answerItem = (server: Server, pending: AssistantPending, text: stri
 export const replyItem = (server: Server, pending: AssistantPending, cardId: string, text?: string): InboxItem => ({
   pending, uncertain: m.assistant_send_uncertain(),
   run: async () => {
-    const card = await approveAssistantCard(server, cardId, text);
+    const card = await approveAssistantCard(server, cardId, text, approveTimeout(pending.source));
     return card.state === 'sent' ? null
       : card.state === 'uncertain' ? card.error ?? m.assistant_state_uncertain() : m.assistant_state_failed({ error: card.error ?? '' });
   },

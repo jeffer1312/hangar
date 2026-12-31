@@ -1164,6 +1164,8 @@ async fn run_whatsapp_reply(routes: &Routes, approved: Card, raw: serde_json::Ma
         match whatsapp.send_approved(field("chat"), field("text"), &origin).await {
             ApprovedEnd::Sent => (CardState::Sent, None),
             ApprovedEnd::NotSent(reason) => (CardState::Failed, Some(reason)),
+            // Nada saiu: o cartão volta a aberto com o motivo.
+            ApprovedEnd::Retry(reason) => (CardState::Open, Some(reason)),
             ApprovedEnd::Uncertain(reason) => (CardState::Uncertain, Some(reason)),
         }
     })

@@ -51,7 +51,7 @@ pub(crate) fn manager(st: &Arc<AppState>) -> Arc<ZapManager> {
 
 /// `hangar_assistant::assistant_here` com a configuração daqui e o `GET /api/assistant` dos peers; o peer que não
 /// responde fica de fora, como na conferência das máquinas. A configuração ilegível conta como fora daqui.
-pub(crate) async fn assistant_here(st: &Arc<AppState>) -> bool {
+async fn assistant_here(st: &Arc<AppState>) -> bool {
     let settings = match crate::assistant::with_store(st, |store| store.settings()).await {
         Ok(settings) => settings,
         Err(error) => {

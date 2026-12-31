@@ -215,7 +215,7 @@ Quando o Ardia (Beta) está ligado e o navegador Ardia está aberto nesta máqui
 - **Rascunho (`whatsapp_draft`):** crie somente quando o dono pedir explicitamente o envio e mostre destino, texto e arquivo antes. Aceita `text` (até 4096 chars), `file` (absoluto, até 100 MB; bloqueia pastas ocultas exceto `~/.hangar/worktrees/`, `.env*`, `*.key`, `*.pem` e symlinks) e `reply_to`. Aguarda até ~9 min pela decisão do dono no app:
   - `sent`: enviado (se `edited: true`, informe que saiu `sent_text`, não o `text` original).
   - `declined` / `expired`: não enviado.
-  - `failed`: não enviado, exceto `error: unconfirmed` (pode ter saído).
+  - `failed`: não enviado, exceto `error: unconfirmed` ou `interrupted` (pode ter saído).
   - `sending`: aprovado e ainda saindo — confira depois em `whatsapp_read`.
   - Nunca recrie o mesmo rascunho sem novo pedido do dono (inclusive em erros que retornam `id` do rascunho)."#,
     },

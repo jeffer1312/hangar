@@ -9,8 +9,9 @@ use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use futures_util::future::BoxFuture;
 use hangar_api::assistant::{AgentMessage, EngineProvider, FollowUpEvent, MessageKind, Round, RoundCall, RoundOrigin, RoundStatus, RoundTrigger, WatchedChat};
-use hangar_assistant::personal::headline;
-use hangar_assistant::prompt::{Context, FollowUpContext, PersonalContext, followup_prompt, is_morning, personal_prompt, prompt};
+use hangar_assistant::personal::{SOURCE as WHATSAPP, headline};
+use hangar_assistant::prompt::{Context, FollowUpContext, PersonalContext, Whatsapp, followup_prompt, is_morning, personal_prompt, prompt};
+use hangar_assistant::zap::from_third_party;
 use hangar_assistant::{Dispatcher, Error, Host, HostFuture, RoundOutcome, Store, parse_stamp};
 use hangar_claude_p::Output;
 use hangar_core::clock::wall_now;
@@ -19,7 +20,7 @@ use tokio::sync::watch;
 
 use super::engine::{self, Classified, Engine, Failure, Skip, Skipped};
 use super::followup::Followed;
-use super::host::Attachments;
+use super::host::{Attachments, PersonalWhatsapp};
 use super::steps::{logo_of, with_steps};
 use super::{SharedHost, blocking, with_store};
 
@@ -141,7 +142,7 @@ pub async fn run_round_from(
     }
     let watched = match &round.origin {
         Some(RoundOrigin::PersonalWhatsapp { chats }) if !chats.is_empty() => {
-            st.assistant().attach_personal(&round.id);
+            st.assistant().attach_personal(&round.id, chats.iter().map(|chat| chat.jid.clone()).collect());
             Some(chats.as_slice())
         }
         _ => None,
@@ -223,8 +224,18 @@ pub async fn run_round_from(
         cost_usd: cost.into_inner().unwrap_or_else(PoisonError::into_inner),
         stopped,
     };
+    // Na conversa com o dono a leitura responde a ele: o vigia e a próxima rodada seguem como estavam.
+    let read = (status == RoundStatus::Done && trigger != RoundTrigger::Owner)
+        .then(|| (std::mem::take(&mut writes.chats_read), writes.whatsapp_read == Some(true)));
     let round_id = round.id.clone();
     let finished = blocking(move || {
+        // Antes do fim da rodada: o despachante lê a fila logo depois dele.
+        if let Some((chats, whole)) = read {
+            let kept = store.personal_read(&chats).and_then(|()| if whole { store.set_whatsapp_read_at(now) } else { Ok(()) });
+            if let Err(error) = kept {
+                tracing::warn!(code = error.code, detail = ?error.detail, "o que a rodada leu do WhatsApp pessoal não foi gravado; a próxima relê");
+            }
+        }
         let note = match quiet.map(|quiet| (store.round_wrote(&round_id), quiet)) {
             None => note,
             Some((Ok(wrote), quiet)) => (!wrote).then_some(quiet),
@@ -259,8 +270,10 @@ pub async fn run_round_from(
                 tracing::warn!(code = error.code, detail = ?error.detail, "mensagem da rodada de acompanhamento ilegível; sem push");
                 None
             });
-            last.map(|(id, text)| (id, if text.trim().is_empty() { headline } else { text }))
+            last.map(|(id, text)| (id, if watched.is_some() || text.trim().is_empty() { headline } else { text }))
         }
+        // O aviso passa pela tela bloqueada: da conversa vigiada vai só o nome.
+        (Some((id, _)), alert) if let Some(chats) = watched => Some((id, alert.unwrap_or_else(|| headline(chats)))),
         (notify, _) => notify,
     };
     if !stopped && let Some((id, text)) = &notify {
@@ -375,10 +388,10 @@ async fn attempt(st: &SharedHost, executor: &dyn Executor, run: &Run<'_>, accoun
         };
         Ok((store.settings()?, messages, pending, left_out, store.open_cards()?, store.last_summary()?, store.tracked_pendings(now)?,
             store.dismissed_pendings(DISMISSED_IN_PROMPT)?, store.never_suggest_titles(DISMISSED_IN_PROMPT)?,
-            store.later_suggest_titles(DISMISSED_IN_PROMPT)?, store.journal_index(hangar_assistant::JOURNAL_INDEX_MAX)?))
+            store.later_suggest_titles(DISMISSED_IN_PROMPT)?, store.journal_index(hangar_assistant::JOURNAL_INDEX_MAX)?, store.whatsapp_read_at()?))
     });
     let (read, machine, rows) = tokio::join!(read, executor.machine(), executor.quotas(false));
-    let (settings, messages, names, left_out, cards, last_summary, pendings, dismissed, never_suggest, later_suggest, journal) = match read {
+    let (settings, messages, names, left_out, cards, last_summary, pendings, dismissed, never_suggest, later_suggest, journal, whatsapp_read_at) = match read {
         Ok(read) => read,
         Err(error) => {
             tracing::warn!(code = error.code, detail = ?error.detail, round = %round.id, "contexto da rodada do Assistente ilegível");
@@ -424,8 +437,19 @@ async fn attempt(st: &SharedHost, executor: &dyn Executor, run: &Run<'_>, accoun
             instructions: &settings.instructions,
         })
     } else if let Some(chats) = watched {
-        personal_prompt(&PersonalContext { now: local_now, chats, pendings: &pendings, instructions: &settings.instructions })
+        personal_prompt(&PersonalContext { now: local_now, chats, pendings: &pendings, dismissed: &dismissed, instructions: &settings.instructions })
     } else {
+        // A rodada que só atende terceiros nem cita o WhatsApp do dono.
+        let others = matches!(&round.origin, Some(RoundOrigin::Whatsapp { messages }) if messages.iter().any(from_third_party));
+        let whatsapp = match st.clone().personal_whatsapp().await {
+            _ if others => Whatsapp::Absent,
+            PersonalWhatsapp::Absent => Whatsapp::Absent,
+            PersonalWhatsapp::Down(reason) => {
+                st.assistant().read_failed(&round.id, WHATSAPP, &reason);
+                Whatsapp::Down
+            }
+            PersonalWhatsapp::On => Whatsapp::On { last: whatsapp_read_at },
+        };
         prompt(&Context {
             trigger: round.trigger,
             since,
@@ -444,7 +468,7 @@ async fn attempt(st: &SharedHost, executor: &dyn Executor, run: &Run<'_>, accoun
             never_suggest: &never_suggest,
             later_suggest: &later_suggest,
             slack: &slack,
-            whatsapp: st.clone().personal_whatsapp_on().await,
+            whatsapp,
             journal: &journal,
             origin: round.origin.as_ref(),
         })
@@ -641,6 +665,10 @@ impl Host for Dispatched {
 
     fn followup_waiting<'a>(&'a self, follow: &'a hangar_assistant::FollowUp) -> HostFuture<'a, bool> {
         Box::pin(super::followup::still_waiting(&self.st, follow))
+    }
+
+    fn personal_ready(&self) -> HostFuture<'_, bool> {
+        Box::pin(super::personal::ready(&self.st))
     }
 
     fn refuse_messages(&self, messages: Vec<AgentMessage>) {

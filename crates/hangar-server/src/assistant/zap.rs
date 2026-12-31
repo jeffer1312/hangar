@@ -26,6 +26,17 @@ pub(crate) async fn owner_quiet(st: &Arc<AppState>) -> bool {
     }
 }
 
+/// Só o horário de silêncio, sem os avisos do Assistente desligados. Sem as preferências lidas, o contato vigiado não espera.
+pub(crate) async fn quiet_hours(st: &Arc<AppState>) -> bool {
+    match crate::push::send::Sender::from_state(st.clone()) {
+        Ok(sender) => sender.quiet().await,
+        Err(code) => {
+            tracing::warn!(code, "preferências do push ilegíveis; os contatos vigiados seguem sem horário de silêncio");
+            false
+        }
+    }
+}
+
 /// [`forward_post`](super::service::zap::forward_post) neste servidor.
 pub fn forward_post(st: &Arc<AppState>, message_id: &str, text: &str) -> JoinHandle<()> {
     super::service::zap::forward_post(&shared(st), message_id, text)

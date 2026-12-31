@@ -14,7 +14,7 @@ use axum::response::{IntoResponse, Response};
 use chrono::Utc;
 use hangar_api::assistant::{AgentMessage, Card, CardBody, DoneAction, Filtered, FollowUpEvent, IntegrationLogo, Message, MessageKind, PendingAsk, RoundCall,
     RoundTrigger};
-use hangar_assistant::personal::{ReplyBlock, SOURCE as WHATSAPP_SOURCE, WHATSAPP_REPLY, reply_block, shown_name};
+use hangar_assistant::personal::{ChatRead, ReplyBlock, SOURCE as WHATSAPP_SOURCE, WHATSAPP_REPLY, reply_block, shown_name};
 use hangar_assistant::zap::{NEWCOMER, ReplyRoute, ZAP_CALL_OWNER, ZAP_NOTIFY, ZAP_REPLY};
 use hangar_assistant::{
     Change, HangarToolKind as Kind, JOURNAL_SEARCH_MAX, JournalKind, JournalPatch, JournalRecord, JournalStatus,
@@ -293,6 +293,9 @@ WhatsApp dele";
 const WHATSAPP_NOTIFY_ONLY: &str = "whatsapp_reply_notify_only: o dono vigia esta conversa em Só avisar; não prepare resposta. Conte a ele o que \
 chegou com assistant_post.";
 const WHATSAPP_GROUP: &str = "whatsapp_reply_group: este grupo não está entre os que o dono marcou; só ele pede resposta ali";
+const WHATSAPP_OTHER_CHAT: &str = "whatsapp_reply_other_chat: esta rodada só atende as conversas vigiadas do pedido; conte ao dono com assistant_post";
+/// As recusas do serviço que dizem que a leitura não aconteceu, e não que o pedido veio errado.
+const WHATSAPP_DOWN: [&str; 3] = ["whatsapp_off", "whatsapp_unreachable", "whatsapp_untrusted"];
 
 /// A resposta pelo WhatsApp pessoal do dono, só com o `hangar-whatsapp` instalado nesta máquina.
 static WHATSAPP_TOOL: LazyLock<Tool> = LazyLock::new(|| {
@@ -1095,10 +1098,13 @@ impl Handler {
         let whatsapp = self.st.whatsapp.get().filter(|whatsapp| whatsapp.is_installed()).ok_or(WHATSAPP_OFF)?;
         // O nome da conversa quem escolhe é o contato.
         round.mark_third_party_read();
-        let page = whatsapp.messages(&args.chat, None, 1).await.map_err(|refusal| format!("{}: {}", refusal.code, refusal.msg))?;
+        let page = whatsapp.messages(&args.chat, None, None, 1).await.map_err(|refusal| format!("{}: {}", refusal.code, refusal.msg))?;
         let chat = page["chat"].as_str().filter(|_| page["messages"].as_array().is_some_and(|messages| !messages.is_empty()))
             .ok_or("whatsapp_unknown_chat: não há conversa com esse chat; use o jid que whatsapp_chats traz")?;
-        if round.trigger != RoundTrigger::Owner {
+        if round.serves_other_chat(chat) {
+            return Err(WHATSAPP_OTHER_CHAT.to_owned());
+        }
+        if !round.owner_asked() {
             let settings = super::with_store(&self.st, |store| store.settings()).await.map_err(store_error)?;
             match reply_block(&settings.watched_contacts, chat) {
                 Some(ReplyBlock::NotifyOnly) => return Err(WHATSAPP_NOTIFY_ONLY.to_owned()),
@@ -1303,13 +1309,34 @@ impl Handler {
                 return Ok(result);
             }
         }
+        let since = raw.get("since").and_then(Value::as_str).map(str::to_owned);
         let result = self.run_hangar(name, raw).await;
+        if matches!(name, "whatsapp_chats" | "whatsapp_read") {
+            self.note_whatsapp(round, name, since.as_deref(), &result);
+        }
         if result.is_error != Some(true)
             && let Some((target, reply)) = seen
         {
             round.note_reply(target, reply);
         }
         Ok(result)
+    }
+
+    /// Guarda o que a rodada leu do WhatsApp pessoal: o fim dela avança o vigia, e a leitura que não saiu faz a próxima
+    /// rodada cobrir o buraco.
+    fn note_whatsapp(&self, round: &ActiveRound, name: &str, since: Option<&str>, result: &CallToolResult) {
+        let assistant = &self.st.assistant;
+        if result.is_error == Some(true) {
+            let text = result.content.first().and_then(|c| c.as_text()).map(|t| t.text.as_str()).unwrap_or_default();
+            if name == "whatsapp_chats" || WHATSAPP_DOWN.iter().any(|code| text.contains(code)) {
+                assistant.whatsapp_read(&round.id, false);
+                assistant.read_failed(&round.id, WHATSAPP_SOURCE, "o serviço do WhatsApp não respondeu");
+            }
+        } else if name == "whatsapp_chats" {
+            assistant.whatsapp_read(&round.id, true);
+        } else if let Some(read) = result.structured_content.as_ref().and_then(|page| ChatRead::of(page, since)) {
+            assistant.chat_read(&round.id, read);
+        }
     }
 
     /// A sessão que a rodada acompanha, quando é ela o `alvo` da chamada.

@@ -1,6 +1,7 @@
 //! Os formatos do zap que o Hangar lê e grava, com só os campos usados. Os nomes no JSON são os do
 //! `zap-api`; campo ausente fica com o valor zero, como no zap.
 
+use hangar_core::phone::without_ninth_digit;
 use serde::{Deserialize, Serialize};
 
 /// `GET /status`: a conta conectada ao WhatsApp e o número dela.
@@ -65,14 +66,6 @@ fn phone_number(jid: &str) -> Option<String> {
     let digits = cleaned.strip_prefix('+').unwrap_or(&cleaned);
     let valid = (10..=15).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit()) && !digits.starts_with('0');
     valid.then(|| digits.to_owned())
-}
-
-/// O número sem o nono dígito do celular brasileiro: o WhatsApp registra as contas antigas sem ele, e a pessoa digita com.
-fn without_ninth_digit(number: &str) -> String {
-    match number.as_bytes() {
-        [b'5', b'5', _, _, b'9', b'6'..=b'9', ..] if number.len() == 13 => format!("{}{}", &number[..4], &number[5..]),
-        _ => number.to_owned(),
-    }
 }
 
 /// O que a pessoa digitou parece um número do Brasil sem o 55: DDD e celular com o nono dígito, ou dez algarismos. O `+` na

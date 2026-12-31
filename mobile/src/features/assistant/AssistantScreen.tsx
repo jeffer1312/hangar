@@ -5,7 +5,7 @@ import { useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  approveAssistantCard, assistantActive, assistantBetaMachine, assistantSourceName, cardLinkIds, citedAssistantPendings, countOpenSuggestions,
+  approveAssistantCard, approveTimeout, assistantActive, assistantBetaMachine, assistantSourceName, cardLinkIds, citedAssistantPendings, countOpenSuggestions,
   createSessionForServer, discoverAssistant, dismissAssistantCard, editAssistantCard, errorText, expandMentionsForLegacyServer, getAssistant,
   isAssistantCardExpired, isAssistantCardSuperseded, markAssistantSeen, openCountKind, ownUpdatableServers,
   restoreAssistantCard, restoreAssistantCardsBatch, sendAssistantCard, startAssistantCard, ASSISTANT_CARDS_INBOX_API, ASSISTANT_MENTIONS_API, ASSISTANT_PENDING_INBOX_API,
@@ -549,7 +549,9 @@ export function Chat({ server, status, focused, cardsInboxOpen, pendingInbox, on
     try {
       const next = await action(server, card.id);
       setMessages((current) => current?.map((x) => (x.card?.id === next.id ? { ...x, card: next } : x)) ?? current);
-      haptic.success();
+      // Nada saiu e o cartão voltou a aberto.
+      if (next.state === 'open' && next.error) { haptic.error(); setNotice(m.assistant_state_failed({ error: next.error })); }
+      else haptic.success();
     } catch (e) {
       const code = errorCode(e);
       // Já não está aberto (outra tela agiu, venceu ou foi substituído): relê a conversa para mostrar o estado real.
@@ -751,7 +753,7 @@ export function Chat({ server, status, focused, cardsInboxOpen, pendingInbox, on
   const handlers = useMemo<CardHandlers>(() => ({
     busy: busyCards,
     onHide: (c) => void cardAction(c, hideAssistantCard),
-    onApprove: (c) => void cardAction(c, approveAssistantCard),
+    onApprove: (c) => void cardAction(c, (s, id) => approveAssistantCard(s, id, undefined, c.type === 'action' ? approveTimeout(c.tool) : undefined)),
     suggestion,
     // "servidor::nome" é de outra máquina; o nome sozinho, da dona desta conversa.
     onOpenSession: (card) => { if (card.session) openRef(card.session); },

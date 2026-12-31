@@ -1,7 +1,7 @@
 //! O WhatsApp pessoal: o que conta como mensagem nova, a fila das conversas vigiadas e o cartão da resposta.
 use chrono::{DateTime, Utc};
-use hangar_api::assistant::{RoundOrigin, RoundStatus, RoundTrigger, WatchMode, WatchedChat, WatchedContact, WhatsappNumber};
-use hangar_assistant::personal::{Look, Mark, ReplyBlock, WHATSAPP_REPLY, headline, look, reply_block, shown_name};
+use hangar_api::assistant::{CardBody, CardState, MessageKind, RoundOrigin, RoundStatus, RoundTrigger, WatchMode, WatchedChat, WatchedContact, WhatsappNumber};
+use hangar_assistant::personal::{ChatRead, Look, Mark, ReplyBlock, WHATSAPP_REPLY, headline, look, reply_block, shown_name};
 use hangar_assistant::{RoundOutcome, Store, hangar_action_topic_key, proposal_preview};
 use serde_json::{Value, json};
 
@@ -27,8 +27,13 @@ fn page(messages: Vec<Value>) -> Value {
     json!({"chat": ANA, "name": "Ana", "messages": messages, "more": false})
 }
 
+/// A conversa entrou na lista às 09:00.
 fn mark(at_: &str, ids: &[&str]) -> Mark {
-    Mark { at: at(at_), ids: ids.iter().map(|id| (*id).to_owned()).collect() }
+    Mark { entered: at("2026-12-31T09:00:00Z"), at: at(at_), ids: ids.iter().map(|id| (*id).to_owned()).collect() }
+}
+
+fn waiting(look: &Look) -> Option<DateTime<Utc>> {
+    look.news.as_ref().and_then(|(_, since)| *since)
 }
 
 fn contact(number: WhatsappNumber, jid: &str, name: &str, mode: WatchMode) -> WatchedContact {
@@ -41,9 +46,9 @@ fn a_message_counts_after_the_chat_goes_quiet() {
     let read = page(vec![message("A0", "2026-12-31T10:00:00Z", false, "text"), message("A1", "2026-12-31T10:05:00Z", false, "text"),
         message("A2", "2026-12-31T10:05:30Z", false, "text")]);
     let running = look(&read, &seen, at("2026-12-31T10:06:00Z"));
-    assert_eq!(running, Look { answered: false, news: None }, "ainda chegam mensagens");
+    assert_eq!(running, Look { chat: ANA.into(), answered: None, news: None }, "ainda chegam mensagens");
     let settled = look(&read, &seen, at("2026-12-31T10:06:30Z"));
-    assert_eq!(settled.news, Some((mark("2026-12-31T10:05:30Z", &["A2"]), Some(at("2026-12-31T10:05:00Z")))), "as duas viram um pedido só");
+    assert_eq!(waiting(&settled), Some(at("2026-12-31T10:05:00Z")), "as duas viram um pedido só");
     let (next, _) = settled.news.unwrap();
     assert_eq!(look(&read, &next, at("2026-12-31T10:20:00Z")).news, None, "a mesma mensagem não volta");
 }
@@ -60,12 +65,28 @@ fn the_owner_message_and_the_reaction_do_not_wake() {
     let seen = mark("2026-12-31T10:00:00Z", &[]);
     let now = at("2026-12-31T11:00:00Z");
     let answered = look(&page(vec![message("A1", "2026-12-31T10:05:00Z", false, "text"), message("A2", "2026-12-31T10:06:00Z", true, "text")]), &seen, now);
-    assert!(answered.answered);
-    assert_eq!(answered.news, Some((mark("2026-12-31T10:06:00Z", &["A2"]), None)), "o que o dono respondeu ele já viu");
+    assert_eq!(answered.answered, Some((at("2026-12-31T10:06:00Z"), None)));
+    assert_eq!((answered.news.is_some(), waiting(&answered)), (true, None), "o que o dono respondeu ele já viu");
     let after = look(&page(vec![message("A2", "2026-12-31T10:06:00Z", true, "text"), message("A3", "2026-12-31T10:07:00Z", false, "text")]), &seen, now);
-    assert_eq!(after.news.and_then(|(_, since)| since), Some(at("2026-12-31T10:07:00Z")), "só o que veio depois dele");
+    assert_eq!(waiting(&after), Some(at("2026-12-31T10:07:00Z")), "só o que veio depois dele");
     let reaction = look(&page(vec![message("R1", "2026-12-31T10:05:00Z", false, "reaction")]), &seen, now);
-    assert_eq!(reaction, Look { answered: false, news: None });
+    assert_eq!((reaction.answered, reaction.news), (None, None));
+}
+
+/// A mensagem que o serviço recebe depois, com a hora de antes da última vista, acorda uma vez; a vista não repete, e nada de
+/// antes de a conversa entrar na lista conta.
+#[test]
+fn a_late_message_counts_once() {
+    let now = at("2026-12-31T10:30:00Z");
+    let first = look(&page(vec![message("A2", "2026-12-31T10:10:00Z", false, "text")]), &mark("2026-12-31T10:00:00Z", &[]), now);
+    let (seen, _) = first.news.expect("a primeira é nova");
+    let read = page(vec![message("A1", "2026-12-31T10:08:00Z", false, "text"), message("A2", "2026-12-31T10:10:00Z", false, "text")]);
+    let late = look(&read, &seen, now);
+    assert_eq!(waiting(&late), Some(at("2026-12-31T10:08:00Z")));
+    let (seen, _) = late.news.unwrap();
+    assert_eq!(look(&read, &seen, now).news, None);
+    let entered = look(&page(vec![message("A0", "2026-12-31T08:59:00Z", false, "text")]), &mark("2026-12-31T09:00:00Z", &[]), now);
+    assert_eq!(entered.news, None, "a de antes da lista não conta");
 }
 
 #[test]
@@ -83,7 +104,7 @@ fn the_queue_survives_a_restart_and_does_not_repeat() {
     let (dir, store) = open();
     store.set_watched_contacts(WhatsappNumber::Personal, vec![contact(WhatsappNumber::Personal, ANA, "Ana", WatchMode::Draft)], now).unwrap();
     let marks = store.personal_marks(&[ANA.to_owned()], now).unwrap();
-    assert_eq!(marks, [(ANA.to_owned(), Mark { at: now, ids: Vec::new() })], "quem entra agora começa daqui");
+    assert_eq!(marks, [(ANA.to_owned(), Mark { entered: now, at: now, ids: Vec::new() })], "quem entra agora começa daqui");
     let seen = look(&page(vec![message("A1", "2026-12-31T10:05:00Z", false, "text")]), &marks[0].1, at("2026-12-31T10:10:00Z"));
     assert!(store.personal_looked(ANA, &seen).unwrap());
     drop(store);
@@ -91,14 +112,124 @@ fn the_queue_survives_a_restart_and_does_not_repeat() {
     let store = Store::open(&dir.path().join("assistant/assistant.sqlite3")).unwrap();
     let queued = store.queued_personal().unwrap();
     assert_eq!(queued, [WatchedChat { jid: ANA.into(), name: "Ana".into(), mode: WatchMode::Draft, since: "2026-12-31T10:05:00Z".into() }]);
-    assert_eq!(store.personal_marks(&[ANA.to_owned()], now).unwrap()[0].1, mark("2026-12-31T10:05:00Z", &["A1"]));
+    let kept = Mark { entered: now, ..mark("2026-12-31T10:05:00Z", &["A1"]) };
+    assert_eq!(store.personal_marks(&[ANA.to_owned()], now).unwrap()[0].1, kept);
     store.take_personal(&queued).unwrap();
     assert!(store.queued_personal().unwrap().is_empty(), "a rodada levou");
     store.requeue_personal(&queued).unwrap();
     assert_eq!(store.queued_personal().unwrap(), queued, "a rodada que não abriu devolve");
 
-    assert!(!store.personal_looked(ANA, &Look { answered: true, news: None }).unwrap(), "o dono respondeu antes da rodada");
+    let own = |hour: &str, after: Option<&str>| Look { chat: ANA.into(), answered: Some((at(hour), after.map(at))), news: None };
+    assert!(store.personal_looked(ANA, &own("2026-12-31T10:04:00Z", None)).unwrap(), "a resposta de antes da mensagem não a tira da fila");
+    assert!(store.personal_looked(ANA, &own("2026-12-31T10:06:00Z", Some("2026-12-31T10:07:00Z"))).unwrap());
+    assert_eq!(store.queued_personal().unwrap()[0].since, "2026-12-31T10:07:00Z", "o que veio depois da resposta ainda espera");
+    assert!(!store.personal_looked(ANA, &own("2026-12-31T10:08:00Z", None)).unwrap(), "o dono respondeu antes da rodada");
     assert!(store.queued_personal().unwrap().is_empty());
+}
+
+/// Uma conversa na fila desde 10:05, com a última mensagem vista às 10:10.
+fn queued(store: &Store) {
+    let now = at("2026-12-31T10:00:00Z");
+    store.set_watched_contacts(WhatsappNumber::Personal, vec![contact(WhatsappNumber::Personal, ANA, "Ana", WatchMode::Draft)], now).unwrap();
+    let marks = store.personal_marks(&[ANA.to_owned()], now).unwrap();
+    let news = page(vec![message("A1", "2026-12-31T10:05:00Z", false, "text"), message("A2", "2026-12-31T10:10:00Z", false, "text")]);
+    assert!(store.personal_looked(ANA, &look(&news, &marks[0].1, at("2026-12-31T10:20:00Z"))).unwrap());
+}
+
+/// A rodada que leu a conversa inteira tira o pedido e avança a marca: o vigia não acorda outra pelo mesmo.
+#[test]
+fn a_round_that_read_the_chat_settles_the_queue() {
+    let read = |messages: Vec<Value>, since: Option<&str>| ChatRead::of(&page(messages), since).unwrap();
+    let all = || vec![message("A1", "2026-12-31T10:05:00Z", false, "text"), message("A2", "2026-12-31T10:10:00Z", false, "text"),
+        message("A3", "2026-12-31T10:12:00Z", false, "text")];
+    let (_dir, store) = open();
+    queued(&store);
+    store.personal_read(&[read(all(), None)]).unwrap();
+    assert!(store.queued_personal().unwrap().is_empty());
+    let mark = store.personal_marks(&[ANA.to_owned()], at("2026-12-31T10:20:00Z")).unwrap().remove(0).1;
+    assert_eq!(look(&page(all()), &mark, at("2026-12-31T10:30:00Z")).news, None, "o que a rodada leu não volta");
+
+    // Lida só até a primeira: a segunda, que o vigia já tinha visto, segue esperando.
+    let (_dir, store) = open();
+    queued(&store);
+    store.personal_read(&[read(vec![message("A1", "2026-12-31T10:05:00Z", false, "text")], None)]).unwrap();
+    assert_eq!(store.queued_personal().unwrap().len(), 1);
+
+    // Lida só a ponta, cortada: o que ficou de fora segue esperando.
+    let (_dir, store) = open();
+    queued(&store);
+    let mut cut = page(vec![message("A2", "2026-12-31T10:10:00Z", false, "text")]);
+    cut["more"] = json!(true);
+    let mut partial = ChatRead::of(&cut, None).unwrap();
+    store.personal_read(&[partial.clone()]).unwrap();
+    assert_eq!(store.queued_personal().unwrap()[0].since, "2026-12-31T10:05:00Z");
+    // A página anterior completa a leitura.
+    partial.join(read(vec![message("A1", "2026-12-31T10:05:00Z", false, "text")], None));
+    store.personal_read(&[partial]).unwrap();
+    assert!(store.queued_personal().unwrap().is_empty());
+}
+
+/// O contato digitado com o nono dígito acha a conversa que existe sem ele, e é por ela que a rodada lê.
+#[test]
+fn a_contact_typed_with_the_ninth_digit_follows_the_real_chat() {
+    let real = "551199990012@s.whatsapp.net";
+    let now = at("2026-12-31T10:00:00Z");
+    let (_dir, store) = open();
+    store.set_watched_contacts(WhatsappNumber::Personal, vec![contact(WhatsappNumber::Personal, ANA, "Ana", WatchMode::Notify)], now).unwrap();
+    let marks = store.personal_marks(&[ANA.to_owned()], now).unwrap();
+    let mut news = page(vec![message("A1", "2026-12-31T10:05:00Z", false, "text")]);
+    news["chat"] = json!(real);
+    store.personal_looked(ANA, &look(&news, &marks[0].1, at("2026-12-31T10:10:00Z"))).unwrap();
+    let chats = store.queued_personal().unwrap();
+    assert_eq!((chats[0].jid.as_str(), chats[0].name.as_str()), (real, "Ana"));
+    assert_eq!(reply_block(&store.settings().unwrap().watched_contacts, real), Some(ReplyBlock::NotifyOnly));
+    store.take_personal(&chats).unwrap();
+    assert!(store.queued_personal().unwrap().is_empty());
+}
+
+/// O dono respondeu pelo celular: a resposta proposta antes disso fecha; a de depois e a de outra conversa ficam.
+#[test]
+fn the_owner_reply_closes_the_open_card() {
+    let (_dir, store) = open();
+    let propose = |chat: &str, at_: &str| {
+        let arguments = json!({"chat": chat, "name": "Ana", "text": "Chego às 15h."});
+        let body = CardBody::Action { integration: "Hangar".into(), tool: WHATSAPP_REPLY.into(), preview: "Responder a Ana".into(), arguments, config_fingerprint: String::new() };
+        store.add_message(MessageKind::Assistant, "", None, Some(body), at(at_)).unwrap().card.unwrap().id
+    };
+    let (ana, bruno) = (propose(ANA, "2026-12-31T10:00:00Z"), propose(BRUNO, "2026-12-31T10:00:00Z"));
+    let mut open = store.open_replies().unwrap();
+    open.sort();
+    assert_eq!(open, [(ANA.to_owned(), at("2026-12-31T10:00:00Z")), (BRUNO.to_owned(), at("2026-12-31T10:00:00Z"))]);
+    let now = at("2026-12-31T10:20:00Z");
+    assert_eq!(store.close_answered_replies(ANA, at("2026-12-31T09:59:00Z"), now).unwrap(), 0, "a mensagem de antes do cartão não o fecha");
+    assert_eq!(store.close_answered_replies(ANA, at("2026-12-31T10:10:00Z"), now).unwrap(), 1);
+    let closed = store.card(&ana).unwrap();
+    assert_eq!((closed.state, closed.is_superseded()), (CardState::Hidden, true));
+    assert_eq!(store.card(&bruno).unwrap().state, CardState::Open);
+}
+
+/// O envio que certamente não saiu volta a aberto com o motivo, e o dono aprova de novo.
+#[test]
+fn a_reply_that_did_not_leave_can_be_approved_again() {
+    let (_dir, store) = open();
+    let arguments = json!({"chat": ANA, "text": "Chego às 15h."});
+    let body = CardBody::Action { integration: "Hangar".into(), tool: WHATSAPP_REPLY.into(), preview: "Responder a Ana".into(), arguments, config_fingerprint: String::new() };
+    let card = store.add_message(MessageKind::Assistant, "", None, Some(body), at("2026-12-31T10:00:00Z")).unwrap().card.unwrap().id;
+    store.set_card_state(&card, CardState::Approved, None).unwrap();
+    let back = store.set_card_state(&card, CardState::Open, Some("limite de envios atingido")).unwrap();
+    assert_eq!((back.state, back.error.as_deref()), (CardState::Open, Some("limite de envios atingido")));
+    store.set_card_state(&card, CardState::Approved, None).unwrap();
+    store.set_card_state(&card, CardState::Sent, None).unwrap();
+    assert_eq!(store.set_card_state(&card, CardState::Open, None).unwrap_err().code, "assistant_card_not_dismissed", "a enviada não volta");
+}
+
+#[test]
+fn the_last_whatsapp_read_is_kept() {
+    let (_dir, store) = open();
+    assert_eq!(store.whatsapp_read_at().unwrap(), None);
+    let read = at("2026-12-31T10:00:00Z");
+    store.set_whatsapp_read_at(read).unwrap();
+    assert_eq!(store.whatsapp_read_at().unwrap(), Some(read));
 }
 
 #[test]

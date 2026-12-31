@@ -1,5 +1,5 @@
 //! O laço das rodadas: uma por vez, nos horários, no `catchup` e quando o dono pede.
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -10,6 +10,7 @@ use chrono_tz::Tz;
 use hangar_api::assistant::{AgentMessage, FollowUpEvent, Round, RoundOrigin, RoundStatus, RoundTrigger, Settings, WatchedChat};
 use tokio::sync::Notify;
 
+use crate::personal::is_group;
 use crate::schedule::{Next, next_round, round_end};
 use crate::{Error, FollowUp, Store};
 
@@ -19,6 +20,8 @@ const MAX_SLEEP: Duration = Duration::from_secs(60);
 const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(5 * 60);
 /// Entre duas rodadas dos contatos vigiados do WhatsApp pessoal: a conversa que não para não gasta uma por mensagem.
 const PERSONAL_GAP: chrono::Duration = chrono::Duration::minutes(5);
+/// O mesmo para cada grupo: ele não para, e uma rodada a cada poucos minutos gastaria o dia inteiro.
+const GROUP_GAP: chrono::Duration = chrono::Duration::minutes(30);
 /// A que falhou ou bateu no teto de uso: sem ela, cada mensagem nova repetiria o mesmo aviso.
 const PERSONAL_GAP_AFTER_FAILURE: chrono::Duration = chrono::Duration::hours(1);
 
@@ -41,6 +44,8 @@ pub trait Host: Send + Sync {
     fn followup_waiting<'a>(&'a self, _follow: &'a FollowUp) -> HostFuture<'a, bool> {
         Box::pin(async { true })
     }
+    /// Dá para atender os contatos vigiados do WhatsApp pessoal agora; `false` = eles esperam na fila.
+    fn personal_ready(&self) -> HostFuture<'_, bool>;
     /// O Assistente está desligado: estas mensagens não viram rodada e quem mandou precisa saber. Não bloqueia.
     fn refuse_messages(&self, messages: Vec<AgentMessage>);
 }
@@ -228,17 +233,27 @@ impl Dispatcher {
         // Só na primeira leitura: o pedido da primeira rodada que o ligar fez antes de o despachante existir.
         let mut boot = true;
         let mut personal_after: Option<DateTime<Utc>> = None;
+        let mut group_after: HashMap<String, DateTime<Utc>> = HashMap::new();
         loop {
             // O pedido sai antes da leitura: assim o descarte por "desligado" só usa configuração lida
             // depois dele, e o "liga e pede" do dono não se perde.
             let requested = self.shared.pending.lock().unwrap_or_else(PoisonError::into_inner).take();
             let mut messages = take_messages(&self.shared);
             let step = match self.read().await {
-                Ok(seen) => {
+                Ok(mut seen) => {
                     let missed = std::mem::take(&mut boot) && first_round_missing(&seen.settings, seen.last.as_ref());
                     let requested = requested.or(missed.then_some(RoundTrigger::Manual));
-                    let personal_free = personal_after.is_none_or(|after| self.host.now() >= after);
-                    self.step(seen, requested, !messages.is_empty(), personal_free)
+                    let now = self.host.now();
+                    group_after.retain(|_, after| now < *after);
+                    seen.personal.retain(|chat| personal_after.is_none_or(|after| now >= after) && !group_after.contains_key(&chat.jid));
+                    let step = self.step(&seen, requested, !messages.is_empty());
+                    // Só na vez deles: a conferência pergunta ao serviço do WhatsApp e às outras máquinas.
+                    if matches!(step, Step::Personal(_)) && !self.host.personal_ready().await {
+                        seen.personal.clear();
+                        self.step(&seen, requested, !messages.is_empty())
+                    } else {
+                        step
+                    }
                 }
                 Err(error) => {
                     if let Some(trigger) = requested {
@@ -279,8 +294,11 @@ impl Dispatcher {
                 }
                 Step::Personal(chats) => {
                     put_back(&self.shared, messages);
+                    let groups: Vec<String> = chats.iter().filter(|chat| is_group(&chat.jid)).map(|chat| chat.jid.clone()).collect();
                     let gap = if self.run_personal(chats).await { PERSONAL_GAP } else { PERSONAL_GAP_AFTER_FAILURE };
-                    personal_after = Some(self.host.now() + gap);
+                    let now = self.host.now();
+                    personal_after = Some(now + gap);
+                    group_after.extend(groups.into_iter().map(|jid| (jid, now + GROUP_GAP)));
                 }
                 Step::Off => {
                     self.drop_followups().await;
@@ -299,8 +317,8 @@ impl Dispatcher {
         }
     }
 
-    fn step(&self, seen: Seen, requested: Option<RoundTrigger>, has_messages: bool, personal_free: bool) -> Step {
-        let Seen { settings, last, last_scheduled, followup, personal } = &seen;
+    fn step(&self, seen: &Seen, requested: Option<RoundTrigger>, has_messages: bool) -> Step {
+        let Seen { settings, last, last_scheduled, followup, personal } = seen;
         let last = last.as_ref();
         if !settings.active() {
             // Desligado (ou fora do Beta): o pedido feito antes não roda quando religar.
@@ -315,7 +333,7 @@ impl Dispatcher {
             Some(Next::Now { trigger, since }) => Step::Run(trigger, since_floor(settings, since)),
             _ if has_messages => Step::Messages(since_floor(settings, last.and_then(round_end))),
             _ if let Some(follow) = followup => Step::FollowUp(follow.clone()),
-            _ if personal_free && !personal.is_empty() => Step::Personal(personal.clone()),
+            _ if !personal.is_empty() => Step::Personal(personal.clone()),
             Some(Next::At(at)) => Step::Sleep((at - now).to_std().unwrap_or(Duration::ZERO).min(MAX_SLEEP)),
             None => Step::Sleep(MAX_SLEEP),
         }

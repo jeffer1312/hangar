@@ -1,23 +1,49 @@
 //! Os contatos vigiados do WhatsApp pessoal: até onde cada conversa já foi vista e quais esperam rodada. O texto das mensagens
 //! não entra aqui.
 use chrono::{DateTime, Utc};
-use hangar_api::assistant::{WatchedChat, WhatsappNumber};
-use rusqlite::{Connection, OptionalExtension, params};
+use hangar_api::assistant::{Card, CardBody, CardState, Message, WatchedChat, WhatsappNumber};
+use hangar_core::phone::same_jid;
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
-use super::{Store, read_settings};
-use crate::personal::{Look, Mark};
+use super::{Store, mark_superseded, notify_card_changed, read_bodies, read_settings, write_message};
+use crate::personal::{ChatRead, Look, Mark, WHATSAPP_REPLY};
 use crate::{Error, parse_stamp, stamp};
+
+/// A última rodada que leu o WhatsApp pessoal inteiro (`marks`): a que não o leu não encolhe a janela da seguinte.
+const READ_MARK: &str = "whatsapp_read_at";
 
 pub(super) fn init(connection: &Connection) -> Result<(), Error> {
     connection.execute_batch(
-        "CREATE TABLE IF NOT EXISTS personal_watch (
+        "CREATE TABLE IF NOT EXISTS personal_chats (
             jid TEXT PRIMARY KEY,
+            chat TEXT NOT NULL,
+            entered_at TEXT NOT NULL,
             seen_at TEXT NOT NULL,
             seen_ids TEXT NOT NULL,
             since TEXT
         );",
     )?;
     Ok(())
+}
+
+const MARK_COLUMNS: &str = "entered_at, seen_at, seen_ids";
+
+/// As [`MARK_COLUMNS`] a partir da coluna `first`; `None` com a linha ilegível.
+fn read_mark(row: &Row<'_>, first: usize) -> rusqlite::Result<Option<Mark>> {
+    let (entered, at, ids): (String, String, String) = (row.get(first)?, row.get(first + 1)?, row.get(first + 2)?);
+    Ok(parse_stamp(&entered).zip(parse_stamp(&at)).zip(serde_json::from_str(&ids).ok()).map(|((entered, at), ids)| Mark { entered, at, ids }))
+}
+
+/// O cartão de resposta aberto da mensagem, com a conversa dele e a hora em que nasceu.
+fn open_reply(message: &Message) -> Option<(&str, DateTime<Utc>)> {
+    let card = message.card.as_ref().filter(|card| card.state == CardState::Open)?;
+    let CardBody::Action { tool, arguments, .. } = &card.body else { return None };
+    (tool == WHATSAPP_REPLY).then_some(())?;
+    Some((arguments.get("chat")?.as_str()?, parse_stamp(&message.at)?))
+}
+
+fn open_cards(connection: &Connection) -> Result<Vec<Message>, Error> {
+    read_bodies(connection, "SELECT body FROM messages WHERE card_id IS NOT NULL AND json_extract(body, '$.card.state') = 'open'", [])
 }
 
 impl Store {
@@ -29,24 +55,24 @@ impl Store {
     /// `assistant_unavailable` quando o banco falha.
     pub fn personal_marks(&self, jids: &[String], now: DateTime<Utc>) -> Result<Vec<(String, Mark)>, Error> {
         self.transaction(|tx| {
-            let known: Vec<String> = tx.prepare("SELECT jid FROM personal_watch")?.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
+            let known: Vec<String> = tx.prepare("SELECT jid FROM personal_chats")?.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
             for jid in known.iter().filter(|jid| !jids.contains(jid)) {
-                tx.execute("DELETE FROM personal_watch WHERE jid = ?1", [jid])?;
+                tx.execute("DELETE FROM personal_chats WHERE jid = ?1", [jid])?;
             }
             let mut marks = Vec::with_capacity(jids.len());
             for jid in jids {
-                let row: Option<(String, String)> = tx
-                    .query_row("SELECT seen_at, seen_ids FROM personal_watch WHERE jid = ?1", [jid], |row| Ok((row.get(0)?, row.get(1)?)))
-                    .optional()?;
-                let mark = row.and_then(|(at, ids)| Some(Mark { at: parse_stamp(&at)?, ids: serde_json::from_str(&ids).ok()? }));
+                let mark = tx
+                    .query_row(&format!("SELECT {MARK_COLUMNS} FROM personal_chats WHERE jid = ?1"), [jid], |row| read_mark(row, 0))
+                    .optional()?
+                    .flatten();
                 let mark = match mark {
                     Some(mark) => mark,
                     None => {
                         tx.execute(
-                            "INSERT OR REPLACE INTO personal_watch(jid, seen_at, seen_ids, since) VALUES(?1, ?2, '[]', NULL)",
+                            "INSERT OR REPLACE INTO personal_chats(jid, chat, entered_at, seen_at, seen_ids, since) VALUES(?1, ?1, ?2, ?2, '[]', NULL)",
                             params![jid, stamp(now)],
                         )?;
-                        Mark { at: now, ids: Vec::new() }
+                        Mark { entered: now, at: now, ids: Vec::new() }
                     }
                 };
                 marks.push((jid.clone(), mark));
@@ -63,18 +89,44 @@ impl Store {
     /// `assistant_unavailable` quando o banco falha.
     pub fn personal_looked(&self, jid: &str, look: &Look) -> Result<bool, Error> {
         self.transaction(|tx| {
-            if look.answered {
-                tx.execute("UPDATE personal_watch SET since = NULL WHERE jid = ?1", [jid])?;
+            if let Some((own, after)) = look.answered {
+                tx.execute("UPDATE personal_chats SET since = ?1 WHERE jid = ?2 AND since <= ?3", params![after.map(stamp), jid, stamp(own)])?;
             }
             if let Some((mark, since)) = &look.news {
+                write_mark(tx, jid, mark)?;
                 tx.execute(
-                    "UPDATE personal_watch SET seen_at = ?1, seen_ids = ?2, since = COALESCE(since, ?3) WHERE jid = ?4",
-                    params![stamp(mark.at), serde_json::json!(mark.ids).to_string(), since.map(stamp), jid],
+                    "UPDATE personal_chats SET chat = COALESCE(NULLIF(?1, ''), chat), since = MIN(COALESCE(since, ?2), COALESCE(?2, since)) WHERE jid = ?3",
+                    params![look.chat, since.map(stamp), jid],
                 )?;
             }
             let since: Option<Option<String>> =
-                tx.query_row("SELECT since FROM personal_watch WHERE jid = ?1", [jid], |row| row.get(0)).optional()?;
+                tx.query_row("SELECT since FROM personal_chats WHERE jid = ?1", [jid], |row| row.get(0)).optional()?;
             Ok(since.flatten().is_some())
+        })
+    }
+
+    /// Uma rodada que terminou bem leu `reads`: o vigia não acorda outra pelas mesmas mensagens.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn personal_read(&self, reads: &[ChatRead]) -> Result<(), Error> {
+        self.transaction(|tx| {
+            type Watched = (String, String, Option<String>, Option<Mark>);
+            let rows: Vec<Watched> = tx
+                .prepare(&format!("SELECT jid, chat, since, {MARK_COLUMNS} FROM personal_chats"))?
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, read_mark(row, 3)?)))?
+                .collect::<Result<_, _>>()?;
+            for (jid, chat, since, mark) in rows {
+                let (Some(read), Some(mark)) = (reads.iter().find(|read| same_jid(&read.chat, &chat)), mark) else { continue };
+                if let Some(next) = read.advance(&mark) {
+                    write_mark(tx, &jid, &next)?;
+                }
+                if let Some(since) = since.as_deref().and_then(parse_stamp) {
+                    tx.execute("UPDATE personal_chats SET since = ?1 WHERE jid = ?2", params![read.left(since, mark.at).map(stamp), jid])?;
+                }
+            }
+            Ok(())
         })
     }
 
@@ -85,9 +137,9 @@ impl Store {
     /// `assistant_unavailable` quando o banco falha.
     pub fn queued_personal(&self) -> Result<Vec<WatchedChat>, Error> {
         let connection = self.lock()?;
-        let queued: Vec<(String, String)> = connection
-            .prepare("SELECT jid, since FROM personal_watch WHERE since IS NOT NULL ORDER BY since, jid")?
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        let queued: Vec<(String, String, String)> = connection
+            .prepare("SELECT jid, chat, since FROM personal_chats WHERE since IS NOT NULL ORDER BY since, jid")?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
             .collect::<Result<_, _>>()?;
         if queued.is_empty() {
             return Ok(Vec::new());
@@ -95,9 +147,9 @@ impl Store {
         let contacts = read_settings(&connection)?.watched_contacts;
         Ok(queued
             .into_iter()
-            .filter_map(|(jid, since)| {
+            .filter_map(|(jid, chat, since)| {
                 let contact = contacts.iter().find(|contact| contact.number == WhatsappNumber::Personal && contact.jid == jid)?;
-                Some(WatchedChat { name: contact.name.clone(), mode: contact.mode, jid, since })
+                Some(WatchedChat { name: contact.name.clone(), mode: contact.mode, jid: chat, since })
             })
             .collect())
     }
@@ -110,7 +162,7 @@ impl Store {
     pub fn take_personal(&self, chats: &[WatchedChat]) -> Result<(), Error> {
         self.transaction(|tx| {
             for chat in chats {
-                tx.execute("UPDATE personal_watch SET since = NULL WHERE jid = ?1", [&chat.jid])?;
+                tx.execute("UPDATE personal_chats SET since = NULL WHERE chat = ?1", [&chat.jid])?;
             }
             Ok(())
         })
@@ -124,7 +176,7 @@ impl Store {
     pub fn requeue_personal(&self, chats: &[WatchedChat]) -> Result<(), Error> {
         self.transaction(|tx| {
             for chat in chats {
-                tx.execute("UPDATE personal_watch SET since = ?1 WHERE jid = ?2", params![chat.since, chat.jid])?;
+                tx.execute("UPDATE personal_chats SET since = ?1 WHERE chat = ?2", params![chat.since, chat.jid])?;
             }
             Ok(())
         })
@@ -138,9 +190,78 @@ impl Store {
     pub fn drop_personal(&self) -> Result<(), Error> {
         let connection = self.lock()?;
         // Conferido antes: desligado, o despachante passa aqui a cada volta.
-        if connection.query_row("SELECT EXISTS(SELECT 1 FROM personal_watch)", [], |row| row.get::<_, bool>(0))? {
-            connection.execute("DELETE FROM personal_watch", [])?;
+        if connection.query_row("SELECT EXISTS(SELECT 1 FROM personal_chats)", [], |row| row.get::<_, bool>(0))? {
+            connection.execute("DELETE FROM personal_chats", [])?;
         }
         Ok(())
     }
+
+    /// As conversas com cartão de resposta aberto e a hora do mais antigo de cada uma.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn open_replies(&self) -> Result<Vec<(String, DateTime<Utc>)>, Error> {
+        let mut chats: Vec<(String, DateTime<Utc>)> = Vec::new();
+        for message in open_cards(&self.lock()?)? {
+            let Some((chat, at)) = open_reply(&message) else { continue };
+            match chats.iter_mut().find(|(known, _)| known == chat) {
+                Some((_, first)) => *first = at.min(*first),
+                None => chats.push((chat.to_owned(), at)),
+            }
+        }
+        Ok(chats)
+    }
+
+    /// O dono escreveu em `chat` às `own`: as respostas propostas antes disso não servem mais. Devolve quantas fechou.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn close_answered_replies(&self, chat: &str, own: DateTime<Utc>, now: DateTime<Utc>) -> Result<usize, Error> {
+        self.transaction(|tx| {
+            let mut closed = 0;
+            for mut message in open_cards(tx)? {
+                if !open_reply(&message).is_some_and(|(card_chat, at)| card_chat == chat && at < own) {
+                    continue;
+                }
+                let Some(card) = message.card.as_mut() else { continue };
+                mark_superseded(card, "direct");
+                let saved: Card = card.clone();
+                write_message(tx, &message)?;
+                notify_card_changed(tx, &saved, now)?;
+                closed += 1;
+            }
+            Ok(closed)
+        })
+    }
+
+    /// O começo da última rodada que leu o WhatsApp pessoal.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn whatsapp_read_at(&self) -> Result<Option<DateTime<Utc>>, Error> {
+        let at: Option<String> = self.lock()?.query_row("SELECT value FROM marks WHERE name = ?1", [READ_MARK], |row| row.get(0)).optional()?;
+        Ok(at.as_deref().and_then(parse_stamp))
+    }
+
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn set_whatsapp_read_at(&self, at: DateTime<Utc>) -> Result<(), Error> {
+        self.lock()?.execute(
+            "INSERT INTO marks(name, value) VALUES(?1, ?2) ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+            params![READ_MARK, stamp(at)],
+        )?;
+        Ok(())
+    }
+}
+
+fn write_mark(tx: &Transaction<'_>, jid: &str, mark: &Mark) -> Result<(), Error> {
+    tx.execute(
+        "UPDATE personal_chats SET seen_at = ?1, seen_ids = ?2 WHERE jid = ?3",
+        params![stamp(mark.at), serde_json::json!(mark.ids).to_string(), jid],
+    )?;
+    Ok(())
 }

@@ -6,7 +6,7 @@ pub mod enable;
 pub mod engine;
 pub mod followup;
 pub mod host;
-mod personal;
+pub mod personal;
 pub mod round;
 pub mod steps;
 pub mod zap;
@@ -17,7 +17,9 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use hangar_api::assistant::{AgentMessage, RoundCall, RoundTrigger};
+use hangar_assistant::personal::ChatRead;
 use hangar_assistant::{DispatchHandle, Error, HostFuture, Store, store_path};
+use hangar_core::phone::same_jid;
 use serde_json::Value;
 use subtle::ConstantTimeEq;
 use tokio::sync::watch;
@@ -66,8 +68,8 @@ struct RoundGuards {
     whatsapp: Mutex<Vec<AgentMessage>>,
     /// A sessão que a rodada acompanha (`RoundOrigin::SessionFollowUp`).
     followed: OnceLock<followup::Followed>,
-    /// A rodada só atende contatos vigiados do WhatsApp pessoal (`RoundOrigin::PersonalWhatsapp`).
-    personal: AtomicBool,
+    /// As conversas vigiadas do WhatsApp pessoal que a rodada atende, e só elas (`RoundOrigin::PersonalWhatsapp`).
+    personal: OnceLock<Vec<String>>,
     /// O recado direto da rodada de acompanhamento já saiu ou está saindo.
     resumed: AtomicBool,
     /// A última resposta de cada sessão quando a rodada a leu: a resposta pronta (`PendingAsk`) só vale para a que ela leu.
@@ -93,7 +95,17 @@ impl ActiveRound {
 
     /// A rodada nasceu de mensagem de um contato vigiado do WhatsApp pessoal.
     pub fn serves_personal(&self) -> bool {
-        self.guards.personal.load(Ordering::SeqCst)
+        self.guards.personal.get().is_some()
+    }
+
+    /// A rodada nasceu de outra conversa do WhatsApp pessoal: o que se leu numa não vira resposta noutra.
+    pub fn serves_other_chat(&self, chat: &str) -> bool {
+        self.guards.personal.get().is_some_and(|chats| !chats.iter().any(|served| same_jid(served, chat)))
+    }
+
+    /// A ordem é do dono: ele escreveu no app, ou sozinho pelo número de agente.
+    pub fn owner_asked(&self) -> bool {
+        self.trigger == RoundTrigger::Owner || (self.has_whatsapp() && !self.serves_third_party())
     }
 
     /// Leu texto de terceiros além da sessão que acompanha: o recado a ela vira cartão.
@@ -199,6 +211,10 @@ pub struct RoundWrites {
     pub acted: bool,
     /// Deixou cartão para o dono.
     pub cards: bool,
+    /// O que ela leu de cada conversa do WhatsApp pessoal.
+    pub chats_read: Vec<ChatRead>,
+    /// Se leu o WhatsApp pessoal: `false` com o serviço fora do ar em alguma leitura; `None` = nem listou as conversas.
+    pub whatsapp_read: Option<bool>,
 }
 
 impl RoundWrites {
@@ -393,9 +409,9 @@ impl Assistant {
     }
 
     /// A rodada só atende contatos vigiados do WhatsApp pessoal: o texto deles já conta como lido.
-    pub(crate) fn attach_personal(&self, round_id: &str) {
+    pub(crate) fn attach_personal(&self, round_id: &str, chats: Vec<String>) {
         if let Some(grant) = self.rounds().get(round_id) {
-            grant.guards.personal.store(true, Ordering::SeqCst);
+            let _ = grant.guards.personal.set(chats);
             grant.guards.third_party_read.store(true, Ordering::SeqCst);
         }
     }
@@ -499,6 +515,25 @@ impl Assistant {
         let Some(slot) = self.slot(round_id) else { return };
         if let Some(writes) = lock(&slot).as_mut() {
             writes.failed(integration, reason);
+        }
+    }
+
+    /// A rodada leu uma página de uma conversa do WhatsApp pessoal.
+    pub fn chat_read(&self, round_id: &str, read: ChatRead) {
+        let Some(slot) = self.slot(round_id) else { return };
+        if let Some(writes) = lock(&slot).as_mut() {
+            match writes.chats_read.iter_mut().find(|known| same_jid(&known.chat, &read.chat)) {
+                Some(known) => known.join(read),
+                None => writes.chats_read.push(read),
+            }
+        }
+    }
+
+    /// A rodada listou as conversas do WhatsApp pessoal, ou o serviço não respondeu a uma leitura dele.
+    pub fn whatsapp_read(&self, round_id: &str, ok: bool) {
+        let Some(slot) = self.slot(round_id) else { return };
+        if let Some(writes) = lock(&slot).as_mut() {
+            writes.whatsapp_read = Some(ok && writes.whatsapp_read != Some(false));
         }
     }
 

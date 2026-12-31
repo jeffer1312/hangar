@@ -1,6 +1,7 @@
 //! As rotas contra um C2 de mentira em loopback, que confere a assinatura do pedido como o binário e
 //! assina (ou não) a resposta.
 use std::sync::Mutex;
+use std::time::Duration;
 
 use axum::body::Body;
 use hangar_core::auth::{Auth, TrustedHosts};
@@ -13,6 +14,8 @@ use crate::{control, outbox};
 
 const OWNER: &str = "dono-whatsapp";
 const KEY: [u8; 32] = [7; 32];
+/// Prazo que só estoura se o envio travar.
+const AMPLE: Duration = Duration::from_secs(60);
 /// Cabe num `i32` e passa do maior pid do Linux: nunca é um processo vivo.
 const DEAD_PID: u32 = 2_147_483_000;
 /// A subida desta vida do Hangar na prova: o C5 falso cria os rascunhos depois dela, no mesmo dia.
@@ -32,6 +35,8 @@ struct Scene {
 #[derive(Default)]
 struct Stall {
     on: std::sync::atomic::AtomicBool,
+    /// Ligado, quem fica preso é a leitura do rascunho, depois do `/send` respondido.
+    outcome: std::sync::atomic::AtomicBool,
     arrived: tokio::sync::Notify,
     release: tokio::sync::Notify,
 }
@@ -141,7 +146,8 @@ async fn fake_c2(request: Request, signing: Signing, seen: &Mutex<Vec<String>>, 
     if signing == Signing::Redirect && first {
         return (StatusCode::TEMPORARY_REDIRECT, [("location", uri.as_str())]).into_response();
     }
-    if method == "POST" && uri.ends_with("/send") && stall.on.load(std::sync::atomic::Ordering::SeqCst) {
+    let held = |flag: &std::sync::atomic::AtomicBool| flag.load(std::sync::atomic::Ordering::SeqCst);
+    if method == "POST" && uri.ends_with("/send") && held(&stall.on) || method == "GET" && uri.starts_with("/v1/outbox/") && held(&stall.outcome) {
         stall.arrived.notify_one();
         stall.release.notified().await;
     }
@@ -152,6 +158,9 @@ async fn fake_c2(request: Request, signing: Signing, seen: &Mutex<Vec<String>>, 
     } else {
         match (method.as_str(), uri.split('?').next().unwrap_or_default()) {
             ("GET", "/v1/status") => (200, json!({"api": 1, "version": "0.1.0", "state": "pairing", "qr": "2@abc,def"}).to_string().into_bytes()),
+            // A conta antiga, registrada sem o nono dígito: com ele, a conversa não existe.
+            ("GET", "/v1/messages") if uri.contains("5562999990001") => (200, json!({"chat": "5562999990001@s.whatsapp.net", "name": "",
+                "messages": [], "more": false}).to_string().into_bytes()),
             ("GET", "/v1/messages") => (200, json!({"chat": "5564999@s.whatsapp.net", "name": "Ana",
                 "messages": [{"id": "A1", "at": "2026-11-22T10:00:00Z", "from_me": false, "kind": "text", "text": "oi"}], "more": false})
                 .to_string().into_bytes()),
@@ -183,6 +192,7 @@ fn fake_outbox(method: &str, path: &str, uri: &str, body: &[u8], drafts: &Mutex<
                 match asked["chat"].as_str() {
                     Some("velho") => error(409, "outdated"),
                     Some("novo") => error(409, "new_contact"),
+                    Some("teto") => error(429, "rate_limited"),
                     _ => {
                         let draft = json!({"id": format!("d{}", drafts.len() + 1), "origin": asked["origin"], "chat": asked["chat"],
                             "text": asked["text"], "state": "pending", "created_at": "2026-11-24T10:00:00Z", "expires_at": "2099-01-01T00:00:00Z",
@@ -207,6 +217,7 @@ fn fake_outbox(method: &str, path: &str, uri: &str, body: &[u8], drafts: &Mutex<
         ("POST", "send-edited") if draft["no_edit_route"] == true => error(404, "bad_request"),
         ("POST", "send" | "send-edited" | "decline") if draft["state"] != "pending" => error(409, "answered"),
         ("POST", "send" | "send-edited") if draft["chat"] == "trocado" => error(409, "new_contact"),
+        ("POST", "send") if draft["chat"] == "cheio" => error(429, "rate_limited"),
         ("POST", "send-edited") if draft["chat"] == "antigo" => error(409, "outdated"),
         ("POST", "send-edited") => {
             let asked: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
@@ -225,6 +236,7 @@ fn fake_outbox(method: &str, path: &str, uri: &str, body: &[u8], drafts: &Mutex<
             let (state, why) = match draft["chat"].as_str() {
                 Some("entrega") => ("sent", ""),
                 Some("sem-resposta") => ("failed", "unconfirmed"),
+                Some("cortado") => ("failed", "interrupted"),
                 Some("barrado") => ("failed", "refused"),
                 _ => ("sending", ""),
             };
@@ -1058,22 +1070,99 @@ async fn the_approved_reply_goes_through_a_draft_and_reports_its_end() {
         let drafts = s.drafts.lock().unwrap();
         assert_eq!((&drafts[0]["text"], &drafts[0]["origin"]), (&json!("chego às 15h"), &json!("casa::assistente")));
     }
-    assert!(matches!(s.wa.send_approved("sem-resposta", "oi", "casa::assistente").await, ApprovedEnd::Uncertain(_)));
+    for unsure in ["sem-resposta", "cortado"] {
+        assert!(matches!(s.wa.send_approved(unsure, "oi", "casa::assistente").await, ApprovedEnd::Uncertain(_)), "{unsure}");
+    }
+    for passing in ["teto", "cheio"] {
+        assert!(matches!(s.wa.send_approved(passing, "oi", "casa::assistente").await, ApprovedEnd::Retry(_)), "{passing}: nada saiu, e o limite passa");
+    }
     assert!(matches!(s.wa.send_approved("barrado", "oi", "casa::assistente").await, ApprovedEnd::NotSent(_)));
     assert!(matches!(s.wa.send_approved("novo", "oi", "casa::assistente").await, ApprovedEnd::NotSent(_)), "contato novo é recusado no rascunho");
     assert!(matches!(s.wa.send_approved("trocado", "oi", "casa::assistente").await, ApprovedEnd::NotSent(_)));
     assert!(s.drafts.lock().unwrap().iter().all(|draft| draft["state"] != "pending"), "nenhum rascunho espera o dono de novo");
 }
 
+/// O `/send` recusado só vira "não mandou" com o rascunho fora da fila; com ele já respondido, quem diz é o desfecho.
+#[tokio::test]
+async fn a_refused_send_that_cannot_be_declined_follows_the_draft() {
+    let s = Scene::new();
+    s.serve_api(Signing::Signed, 2).await;
+    for (id, state, error) in [("s1", "sent", ""), ("s2", "failed", "interrupted"), ("s3", "failed", "refused")] {
+        s.drafts.lock().unwrap().push(json!({"id": id, "chat": "entrega", "state": state, "error": error}));
+    }
+    assert_eq!(s.wa.deliver("/v1/outbox/s1", AMPLE).await, ApprovedEnd::Sent);
+    assert!(matches!(s.wa.deliver("/v1/outbox/s2", AMPLE).await, ApprovedEnd::Uncertain(_)));
+    assert!(matches!(s.wa.deliver("/v1/outbox/s3", AMPLE).await, ApprovedEnd::NotSent(_)));
+    assert!(matches!(s.wa.deliver("/v1/outbox/apagado", AMPLE).await, ApprovedEnd::Uncertain(_)), "sem o rascunho, ninguém diz o fim");
+}
+
+/// Vencido o prazo antes do `/send`, nada saiu e dá para aprovar de novo; depois dele, o fim é incerto.
+#[tokio::test]
+async fn the_deadline_covers_the_wait_for_the_turn_and_the_outcome() {
+    let s = Scene::new();
+    s.serve_api(Signing::Signed, 2).await;
+    {
+        let _turn = s.wa.sending.lock().await;
+        assert!(matches!(s.wa.send_approved_within("entrega", "oi", "casa::assistente", Duration::ZERO).await, ApprovedEnd::Retry(_)));
+    }
+    assert!(s.seen.lock().unwrap().is_empty(), "com outro envio na vez, nada chega ao serviço");
+    s.drafts.lock().unwrap().push(json!({"id": "d1", "chat": "entrega", "state": "pending"}));
+    s.stall.on.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(matches!(s.wa.deliver("/v1/outbox/d1", Duration::ZERO).await, ApprovedEnd::Uncertain(_)));
+}
+
+/// Serviço fora do ar ou trocando de versão: o cartão pode ser aprovado de novo.
+#[tokio::test]
+async fn a_busy_or_stopped_service_lets_the_owner_approve_again() {
+    let s = Scene::new();
+    assert!(matches!(s.wa.send_approved("entrega", "oi", "casa::assistente").await, ApprovedEnd::Retry(_)), "desligado");
+    s.serve_api(Signing::Signed, 2).await;
+    let guard = s.wa.installer.inline().unwrap();
+    assert!(matches!(s.wa.send_approved("entrega", "oi", "casa::assistente").await, ApprovedEnd::Retry(_)), "instalador na vez");
+    drop(guard);
+    assert!(s.drafts.lock().unwrap().is_empty());
+}
+
+/// A troca de versão espera o desfecho, não só a resposta do `/send`.
+#[tokio::test]
+async fn the_approved_reply_holds_the_installer_until_its_end() {
+    let s = Scene::new();
+    s.serve_api(Signing::Signed, 2).await;
+    s.stall.outcome.store(true, std::sync::atomic::Ordering::SeqCst);
+    let send = s.wa.send_approved("entrega", "oi", "casa::assistente");
+    let control = async {
+        s.stall.arrived.notified().await;
+        assert!(s.wa.installer.reserve("update", install::Step::Download).is_err(), "o /send já respondeu, e a vez segue ocupada");
+        s.stall.release.notify_one();
+    };
+    let (end, ()) = tokio::join!(send, control);
+    assert_eq!(end, ApprovedEnd::Sent);
+    assert!(!s.wa.installer.busy(), "com o desfecho, a vez está livre");
+}
+
+/// O contato digitado com o nono dígito acha a conversa registrada sem ele.
+#[tokio::test]
+async fn a_chat_is_found_with_or_without_the_ninth_digit() {
+    let s = Scene::new();
+    s.serve(Signing::Signed).await;
+    let page = s.wa.messages("5562999990001@s.whatsapp.net", None, None, 1).await.unwrap();
+    assert_eq!(page["messages"][0]["id"], json!("A1"));
+    let seen = s.seen.lock().unwrap().clone();
+    assert!(seen.len() == 2 && seen[1].contains("556299990001"), "{seen:?}");
+}
+
 #[tokio::test]
 async fn the_assistant_reads_a_chat_and_needs_the_send_api_to_reply() {
     let s = Scene::new();
-    assert_eq!(s.wa.messages("5564999", None, 1).await.unwrap_err().code, "whatsapp_off");
+    assert_eq!(s.wa.reading().await, Reading::Absent, "sem instalação");
+    assert_eq!(s.wa.messages("5564999", None, None, 1).await.unwrap_err().code, "whatsapp_off");
     s.install("v0.1.0");
+    assert!(matches!(s.wa.reading().await, Reading::Down(_)), "instalado e fora do ar");
     s.serve(Signing::Signed).await;
-    let page = s.wa.messages("5564999", Some("2026-11-22T09:00:00Z"), 200).await.unwrap();
+    let page = s.wa.messages("5564999", Some("2026-11-22T09:00:00Z"), Some("A2"), 200).await.unwrap();
     assert_eq!((&page["name"], &page["messages"][0]["id"]), (&json!("Ana"), &json!("A1")));
-    assert!(!s.wa.connected().await, "sem número pareado");
+    assert!(s.seen.lock().unwrap().iter().any(|uri| uri.contains("before_id=A2")));
+    assert_eq!(s.wa.reading().await, Reading::Absent, "sem número pareado");
     assert!(matches!(s.wa.send_approved("entrega", "oi", "casa::assistente").await, ApprovedEnd::NotSent(_)));
     assert!(s.drafts.lock().unwrap().is_empty());
 }
