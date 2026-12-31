@@ -499,8 +499,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [Medição](#assistente-próprio-microfone-e-faixa-no-nativo-28122026).
 - **Assistente próprio no Linux: o quadro vem como textura da placa, de um Electron que o app baixa só para quem tem um
   assistente próprio ligado (`fluid.rs`, `desktop-native/assistant-browser/main.cjs`).** O instalador não o leva. Sem ele, com
-  `HANGAR_CHROMIUM` definido, ou se a primeira textura não chegar ou não abrir na placa do app, vale o Chromium de antes até o
-  app reabrir. A textura é copiada na chegada e confirmada logo depois da cópia, não da pintura. O perfil é outro
+  `HANGAR_CHROMIUM` definido, numa placa que não recebe textura de outro processo, ou se ele falhar ao abrir ou com a página à
+  vista, vale o Chromium de antes até o app reabrir, e a página volta sozinha nele. A textura é copiada na chegada, confirmada
+  logo depois da cópia, não da pintura, e a página só a solta com a confirmação, mesmo parada no meio. O perfil é outro
   (`assistant-browser`), e os logins do `chromium-assistant` vêm uma vez. Trocar a versão troca também o `SHA256`.
   [Medição](#assistente-próprio-no-linux-quadro-pela-placa-de-vídeo-31122026).
 - **Assistente próprio: ele desliga o do Hangar, salvo com os dois juntos (`together`): marcado pela pessoa, ou ligado pelo cartão
@@ -724,6 +725,10 @@ motor, Intel UHD 630, processador contado em núcleos (app e página):
 - **Cor.** A textura vem multiplicada pela transparência, e a faixa é transparente: a passagem para a textura do app desfaz a
   conta.
 - **Custo.** 118 MB de download e 305 MB no disco, só no Linux x86_64 e só com assistente próprio ligado.
+- **Página em branco.** O pedido de pintar feito com o endereço ainda carregando se perde: a página de outra origem vem numa
+  superfície nova. Em 63 aberturas forçadas nesse instante, 27 ficaram sem quadro; pedindo de novo no `did-navigate`, nenhuma.
+- **Lista de `<select>`.** Vem numa textura à parte, sem a posição dela, e é descartada. O Chromium sem janela também não a mostra.
+- **`prompt()`.** O Electron não o tem e lança erro; `alert` e `confirm` passam pela caixa do app.
 - **Windows.** Continua com a página pintada por imagem; não medido.
 
 ## Assistente próprio junto com o do Hangar (30/12/2026)

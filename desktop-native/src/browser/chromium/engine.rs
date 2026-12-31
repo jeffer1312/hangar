@@ -44,13 +44,16 @@ fn page_size(metadata: &Value) -> Option<(f32, f32)> {
 /// O que um quadro mostra: o tamanho da página e quanto ela estava rolada.
 type Seen = (Option<(f32, f32)>, f32);
 
-/// Um quadro chegado: base64, número para a confirmação e o que ele mostra.
-type Arrived = (String, Value, Seen);
+/// Como o quadro chega: imagem em base64, ou textura que já está na placa (`texture`).
+#[derive(Debug, PartialEq)]
+enum Picture { Encoded(String), Shared(Value) }
 
-/// Marca o quadro que veio como textura da placa, e não como imagem em base64.
-const SHARED: &str = "shared:";
+impl Picture {
+    fn is_shared(&self) -> bool { matches!(self, Self::Shared(_)) }
+}
 
-fn is_shared(data: &str) -> bool { data.starts_with(SHARED) }
+/// Um quadro chegado: a imagem, número para a confirmação e o que ele mostra.
+type Arrived = (Picture, Value, Seen);
 
 /// Limite de threads de decodificação divididas entre todos os `Engine`s (abas do painel e páginas da conversa).
 const FRAME_WORKERS: usize = 2;
@@ -240,7 +243,7 @@ impl FramePool {
 }
 
 #[cfg(test)]
-type TestUpload = Arc<dyn Fn(&str, &mut Vec<u8>, &mut Vec<u8>) -> Result<(), String> + Send + Sync>;
+type TestUpload = Arc<dyn Fn(&Picture, &mut Vec<u8>, &mut Vec<u8>) -> Result<(), String> + Send + Sync>;
 
 /// Dividido com a thread de leitura do pipe, que só guarda o quadro, e com o pool que o decodifica: nada passa pela interface.
 struct Surface {
@@ -282,7 +285,16 @@ struct Slot {
 impl Slot {
     /// O quadro a decodificar agora: só o mais recente, e só depois de a tela ter desenhado o anterior.
     /// A textura da placa não espera: a página a retoma logo, e o que se copiasse depois já seria outra coisa.
-    fn next(&mut self) -> Option<Arrived> { if self.unseen && !self.data.as_ref().is_some_and(|(data, ..)| is_shared(data)) { None } else { self.data.take() } }
+    fn next(&mut self) -> Option<Arrived> { if self.ready() { self.data.take() } else { None } }
+
+    fn ready(&self) -> bool { self.data.as_ref().is_some_and(|(data, ..)| !self.unseen || data.is_shared()) }
+
+    /// Reserva o próximo quadro para um worker; `true` manda quem chamou pôr a superfície na fila do pool.
+    fn claim(&mut self) -> bool {
+        let claimed = !self.closed && !self.scheduled && self.ready();
+        self.scheduled |= claimed;
+        claimed
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> { m.lock().unwrap_or_else(PoisonError::into_inner) }
@@ -330,8 +342,8 @@ impl Surface {
     fn frame(self: &Arc<Self>, mut params: Value) {
         let id = params["sessionId"].take();
         let data = match (params["shared"].take(), params.get_mut("data").map(Value::take)) {
-            (shared @ Value::Object(_), _) => format!("{SHARED}{shared}"),
-            (_, Some(Value::String(data))) => data,
+            (shared @ Value::Object(_), _) => Picture::Shared(shared),
+            (_, Some(Value::String(data))) => Picture::Encoded(data),
             _ => return (self.ack)(id),
         };
         trace::add(&trace::ARRIVED, 1);
@@ -339,14 +351,8 @@ impl Surface {
         let push = {
             let mut slot = lock(&self.slot);
             if slot.closed { return; }
-            let waits = slot.unseen && !is_shared(&data);
             if let Some((_, old, _)) = slot.data.replace((data, id, page)) { slot.owed.push(old); }
-            if !waits && !slot.scheduled {
-                slot.scheduled = true;
-                true
-            } else {
-                false
-            }
+            slot.claim()
         };
         if push { self.pool.push(Arc::clone(self)); }
     }
@@ -373,52 +379,55 @@ impl Surface {
         };
         #[cfg(not(test))]
         let uploaded = self.upload(&data, page, bytes, pixels);
-        match uploaded {
-            Ok(()) => {
-                let mut copied = None;
-                let stale = {
-                    let mut slot = lock(&self.slot);
-                    if slot.closed || slot.hide_gen != generation {
-                        // Mantém `scheduled = true` até finalizar o descarte (se `clear_gen` avançou, solta `shown`).
-                        Some((!slot.closed, slot.closed || slot.clear_gen != clear_gen))
-                    } else {
-                        trace::add(&trace::DECODED, 1);
-                        trace::add(&trace::DECODE_US, started.elapsed().as_micros() as u64);
-                        slot.scheduled = false;
-                        // Copiada a textura, a página já pode desenhar a próxima. Só espera a tela quando ela está atrasada.
-                        if !std::mem::replace(&mut slot.unseen, true) && is_shared(&data) { copied = Some(id.clone()); }
-                        else if let Some(old) = slot.drawn.replace(id.clone()) { slot.owed.push(old); }
-                        None
-                    }
-                };
-                if let Some((should_ack, drop_shown)) = stale {
-                    if drop_shown { *lock(&self.shown) = None; }
-                    let push = {
-                        let mut slot = lock(&self.slot);
-                        slot.scheduled = false;
-                        if !slot.closed && !slot.unseen && slot.data.is_some() { slot.scheduled = true; true } else { false }
-                    };
-                    if should_ack { (self.ack)(id); }
-                    if push { self.pool.push(Arc::clone(self)); }
-                } else {
-                    if let Some(id) = copied { (self.ack)(id); }
-                    let _ = self.events.try_send(Event::Frame);
-                }
-            }
-            Err(e) => {
-                eprintln!("[nav] quadro do Chromium descartado: {e}");
-                // Sem a textura não haverá outro quadro: a página fecha com aviso, e a próxima abre no Chromium.
-                if is_shared(&data) && super::fluid::give_up(&e) { let _ = self.events.try_send(Event::Closed); }
-                let (should_ack, push) = {
-                    let mut slot = lock(&self.slot);
+        let mut copied = None;
+        let stale = {
+            let mut slot = lock(&self.slot);
+            if slot.closed || slot.hide_gen != generation {
+                // Mantém `scheduled = true` até finalizar o descarte (se `clear_gen` avançou, solta `shown`).
+                Some((!slot.closed, slot.closed || slot.clear_gen != clear_gen))
+            } else {
+                if uploaded.is_ok() {
+                    trace::add(&trace::DECODED, 1);
+                    trace::add(&trace::DECODE_US, started.elapsed().as_micros() as u64);
                     slot.scheduled = false;
-                    let push = if !slot.closed && !slot.unseen && slot.data.is_some() { slot.scheduled = true; true } else { false };
-                    (!slot.closed, push)
-                };
-                if should_ack { (self.ack)(id); }
-                if push { self.pool.push(Arc::clone(self)); }
+                    // Copiada a textura, a página já pode desenhar a próxima. Só espera a tela quando ela está atrasada.
+                    if !std::mem::replace(&mut slot.unseen, true) && data.is_shared() { copied = Some(id.clone()); }
+                    else if let Some(old) = slot.drawn.replace(id.clone()) { slot.owed.push(old); }
+                }
+                None
+            }
+        };
+        match (stale, uploaded) {
+            (Some((should_ack, drop_shown)), _) => {
+                if drop_shown { *lock(&self.shown) = None; }
+                self.pass(should_ack.then_some(id));
+            }
+            (None, Ok(())) => {
+                if let Some(id) = copied { (self.ack)(id); }
+                let _ = self.events.try_send(Event::Frame);
+            }
+            (None, Err(e)) => {
+                eprintln!("[nav] quadro do Chromium descartado: {e}");
+                // Sem a textura não haverá outro quadro: a página fecha, e a próxima abre no Chromium.
+                if data.is_shared() {
+                    super::fluid::give_up(&e);
+                    let _ = self.events.try_send(Event::Closed);
+                }
+                let open = !lock(&self.slot).closed;
+                self.pass(open.then_some(id));
             }
         }
+    }
+
+    /// Termina um quadro que não vai à tela: confirma-o, se a página ainda espera, e passa ao próximo.
+    fn pass(self: &Arc<Self>, id: Option<Value>) {
+        let push = {
+            let mut slot = lock(&self.slot);
+            slot.scheduled = false;
+            slot.claim()
+        };
+        if let Some(id) = id { (self.ack)(id); }
+        if push { self.pool.push(Arc::clone(self)); }
     }
 
     /// A tela desenhou: confirma o quadro ao Chromium e libera o próximo para decodificar.
@@ -428,7 +437,7 @@ impl Surface {
             if std::mem::take(&mut slot.unseen) { trace::add(&trace::PAINTED, 1); }
             let drawn = slot.drawn.take();
             let owed = std::mem::take(&mut slot.owed);
-            let push = if !slot.closed && !slot.scheduled && slot.data.is_some() { slot.scheduled = true; true } else { false };
+            let push = slot.claim();
             (drawn, owed, push)
         };
         for id in drawn.into_iter().chain(owed) { (self.ack)(id); }
@@ -482,18 +491,17 @@ impl Surface {
     }
 
     /// Quadro que já está na placa: a página o desenhou numa textura dela, e aqui ele passa para a do app.
-    fn copy_shared(&self, spec: &str, (page, top): Seen) -> Result<(), String> {
-        let spec: Value = serde_json::from_str(spec).map_err(|e| e.to_string())?;
+    fn copy_shared(&self, spec: &Value, (page, top): Seen) -> Result<(), String> {
         // Solta a tranca antes de esperar a placa: a interface pinta com ela.
         let old = lock(&self.shown).as_ref().map(|s| (s.device.clone(), s.texture.clone()));
-        let (device, texture) = unpremultiplied(&spec, old.clone())?;
+        let (device, texture) = super::texture::unpremultiplied(spec, old.clone())?;
         if old.is_none_or(|(_, old)| old != texture) { self.replaced.store(true, Ordering::SeqCst); }
         *lock(&self.shown) = Some(Shown { texture, device, page, top });
         Ok(())
     }
 
-    fn upload(&self, data: &str, (page, top): Seen, bytes: &mut Vec<u8>, pixels: &mut Vec<u8>) -> Result<(), String> {
-        if let Some(spec) = data.strip_prefix(SHARED) { return self.copy_shared(spec, (page, top)); }
+    fn upload(&self, data: &Picture, (page, top): Seen, bytes: &mut Vec<u8>, pixels: &mut Vec<u8>) -> Result<(), String> {
+        let data = match data { Picture::Shared(spec) => return self.copy_shared(spec, (page, top)), Picture::Encoded(data) => data };
         bytes.clear();
         base64::engine::general_purpose::STANDARD.decode_vec(data, bytes).map_err(|e| e.to_string())?;
         let (width, height) = decode_png_into(bytes, pixels)?;
@@ -526,99 +534,6 @@ impl Surface {
         *shown = Some(Shown { texture, device, page, top });
         Ok(())
     }
-}
-
-/// A página vem com a cor multiplicada pela transparência, e a GPUI a quer inteira.
-const UNPREMULTIPLY: &str = "
-@group(0) @binding(0) var page: texture_2d<f32>;
-@vertex fn whole(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
-    return vec4<f32>(f32(i & 1u) * 4. - 1., f32(i >> 1u) * 4. - 1., 0., 1.);
-}
-@fragment fn plain(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
-    let color = textureLoad(page, vec2<u32>(at.xy), 0);
-    return vec4<f32>(color.rgb / max(color.a, 1. / 255.), color.a);
-}";
-
-/// Passa a textura de outro processo (`spec`, de `assistant-browser/main.cjs`) para uma do app, em `reuse` se ainda couber. Volta
-/// só com a passagem terminada: depois disso a página desenha de novo na dela.
-fn unpremultiplied(spec: &Value, reuse: Option<(wgpu::Device, wgpu::Texture)>) -> Result<(wgpu::Device, wgpu::Texture), String> {
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    static PIPELINE: Mutex<Option<(wgpu::Device, wgpu::TextureFormat, wgpu::RenderPipeline)>> = Mutex::new(None);
-    let number = |key: &str| spec[key].as_u64().ok_or_else(|| format!("textura sem {key}"));
-    let small = |key: &str| number(key).and_then(|n| i32::try_from(n).map_err(|e| format!("{key}: {e}")));
-    let modifier: u64 = spec["modifier"].as_str().and_then(|m| m.parse().ok()).ok_or("textura sem modifier")?;
-    let format = match spec["format"].as_str() {
-        Some("bgra") => wgpu::TextureFormat::Bgra8Unorm,
-        Some("rgba") => wgpu::TextureFormat::Rgba8Unorm,
-        other => return Err(format!("formato de textura {other:?}")),
-    };
-    let owned = |fd: libc::c_long, what: &str| if fd < 0 { Err(format!("{what}: {}", std::io::Error::last_os_error())) } else {
-        // SAFETY: o descritor acabou de ser criado para este processo.
-        Ok(unsafe { OwnedFd::from_raw_fd(fd as i32) })
-    };
-    // SAFETY: chamadas ao sistema sem ponteiros.
-    let owner = owned(unsafe { libc::syscall(libc::SYS_pidfd_open, small("pid")?, 0) }, "pidfd_open")?;
-    let fd = owned(unsafe { libc::syscall(libc::SYS_pidfd_getfd, owner.as_raw_fd(), small("fd")?, 0) }, "pidfd_getfd")?;
-    // O Vulkan não espera sozinho quem ainda desenha nela.
-    let mut busy = libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-    // SAFETY: um descritor vivo, e o tamanho é o da lista.
-    unsafe { libc::poll(&mut busy, 1, 100) };
-
-    let (device, queue) = gpui_renderer_wgpu::WgpuContext::shared_device().ok_or("a GPUI não expôs o device wgpu")?;
-    let (width, height) = (small("width")? as u32, small("height")? as u32);
-    let most = device.limits().max_texture_dimension_2d;
-    if width == 0 || height == 0 || width > most || height > most { return Err(format!("textura de {width}x{height}")); }
-    let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
-    let describe = |label, format, usage| wgpu::TextureDescriptor {
-        label: Some(label), size, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format, usage, view_formats: &[],
-        texture_binding_view_dimension: None,
-    };
-    // SAFETY: o descritor e as medidas são os da textura que a página entregou, e ela só a solta depois da nossa confirmação.
-    let source = unsafe {
-        let hal = device.as_hal::<wgpu::hal::api::Vulkan>().ok_or("o app não está em Vulkan")?;
-        let imported = hal.texture_from_dmabuf_fd(fd, &wgpu::hal::TextureDescriptor {
-            label: Some("assistente"), size, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format,
-            usage: wgpu::wgt::TextureUses::RESOURCE, memory_flags: wgpu::hal::MemoryFlags::empty(), texture_binding_view_dimension: None, view_formats: vec![],
-        }, modifier, number("stride")?, number("offset")?).map_err(|e| format!("importar textura: {e}"))?;
-        drop(hal);
-        device.create_texture_from_hal::<wgpu::hal::api::Vulkan>(imported, &describe("assistente", format, wgpu::TextureUsages::TEXTURE_BINDING), wgpu::wgt::TextureUses::RESOURCE, true)
-    };
-    let target = wgpu::TextureFormat::Rgba8Unorm;
-    let texture = reuse.filter(|(old, texture)| *old == device && texture.size() == size && texture.usage().contains(wgpu::TextureUsages::RENDER_ATTACHMENT))
-        .map_or_else(|| device.create_texture(&describe("navegador", target, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT)), |(_, texture)| texture);
-    let pipeline = {
-        let mut kept = lock(&PIPELINE);
-        if kept.as_ref().is_none_or(|(old, of, _)| *old != device || *of != format) {
-            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("assistente"), source: wgpu::ShaderSource::Wgsl(UNPREMULTIPLY.into()) });
-            let made = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("assistente"), layout: None,
-                vertex: wgpu::VertexState { module: &module, entry_point: Some("whole"), compilation_options: Default::default(), buffers: &[] },
-                primitive: Default::default(), depth_stencil: None, multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("plain"), compilation_options: Default::default(), targets: &[Some(target.into())] }),
-                multiview_mask: None, cache: None,
-            });
-            *kept = Some((device.clone(), format, made));
-        }
-        kept.as_ref().map(|(_, _, pipeline)| pipeline.clone()).ok_or("sem pipeline")?
-    };
-    let bound = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("assistente"), layout: &pipeline.get_bind_group_layout(0),
-        entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&source.create_view(&Default::default())) }] });
-    let mut encoder = device.create_command_encoder(&Default::default());
-    {
-        let view = texture.create_view(&Default::default());
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("assistente"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &view, depth_slice: None, resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } })],
-            ..Default::default()
-        });
-        pass.set_pipeline(&pipeline);
-        pass.set_bind_group(0, &bound, &[]);
-        pass.draw(0..3, 0..1);
-    }
-    let done = queue.submit([encoder.finish()]);
-    device.poll(wgpu::PollType::Wait { submission_index: done, timeout: Some(Duration::from_millis(500)) }).map_err(|e| e.to_string())?;
-    Ok((device, texture))
 }
 
 /// Decodifica PNG direto para RGBA reaproveitando `pixels`, sem alocar um `Vec` de megabytes por quadro.
@@ -838,52 +753,46 @@ impl Starter {
     pub fn start_assistant(self, site: crate::browser::AssistantSite, events: async_channel::Sender<Event>)
         -> impl Future<Output = Result<Engine, String>> + use<> {
         async move {
-            let engine = match self.assistant(&site, &events).await {
-                // O navegador fluido não abriu aqui: o de sempre assume.
-                Err(e) if super::fluid::give_up(&e) => {
-                    Browser::retire_assistant(&e);
-                    self.assistant(&site, &events).await?
-                }
-                opened => opened?,
-            };
+            let engine = self.fresh(Kind::Assistant, async |browser| self.assistant(browser, &site, &events).await).await?;
             engine.load(&site.url);
             Ok(engine)
         }
     }
 
-    async fn assistant(&self, site: &crate::browser::AssistantSite, events: &async_channel::Sender<Event>) -> Result<Engine, String> {
-        self.fresh(Kind::Assistant, async |browser| {
-            let shell = browser.is_shell();
-            if !shell {
-                self.browser_call(browser, "Browser.setPermission",
-                    json!({"origin": site.origin, "permission": {"name": "microphone"}, "setting": "granted"})).await?;
-            }
-            let engine = self.open(browser, Context::Profile, None, events.clone(), None).await?;
-            if let Some((cookies, profile)) = browser.take_logins() {
-                // Com o chaveiro trancado a leitura espera a pessoa: a página não espera junto.
-                let _ = select(pin!(super::carry::bring(browser, cookies, &self.background)), pin!(self.background.timer(Duration::from_secs(3)))).await;
-                super::fluid::brought(&profile);
-            }
-            let (script, style) = (crate::browser::assistant_script(site, "window.hangarHost(m)"), site.style());
-            let mut calls = vec![
-                ("Runtime.enable", json!({})),
-                ("Runtime.addBinding", json!({"name": "hangarHost"})),
-                ("Page.addScriptToEvaluateOnNewDocument", json!({"source": script})),
-                ("Page.addScriptToEvaluateOnNewDocument", json!({"source": crate::browser::NO_PASSKEY})),
-                ("Emulation.setDefaultBackgroundColorOverride", style.backdrop()),
-            ];
-            calls.extend(style.media().map(|media| ("Emulation.setEmulatedMedia", media)));
-            if shell {
-                browser.guard_microphone(engine.session.id(), &site.origin);
-                // Documento entregue por service worker não pausa no `Fetch` e escaparia do `mic_guard`; o desvio só
-                // vale com o domínio Network ligado.
-                calls.push(("Page.addScriptToEvaluateOnNewDocument", json!({"source": crate::browser::foreign_guard(&site.origin)})));
-                calls.extend([("Network.enable", json!({})), ("Network.setBypassServiceWorker", json!({"bypass": true}))]);
-            }
-            let sent: Vec<_> = calls.into_iter().map(|(method, params)| (method, engine.session.call(method, params))).collect();
-            for (method, call) in sent { answer(&self.background, method, call).await?; }
-            Ok(engine)
-        }).await
+    async fn assistant(&self, browser: &Rc<Browser>, site: &crate::browser::AssistantSite, events: &async_channel::Sender<Event>) -> Result<Engine, String> {
+        let shell = browser.is_shell();
+        if !shell {
+            self.browser_call(browser, "Browser.setPermission",
+                json!({"origin": site.origin, "permission": {"name": "microphone"}, "setting": "granted"})).await?;
+        }
+        let engine = self.open(browser, Context::Profile, None, events.clone(), None).await?;
+        if browser.is_fluid() && let Some(cookies) = super::fluid::pending_logins() {
+            // Com o chaveiro trancado a leitura espera a pessoa: a página não espera junto, e a próxima abertura tenta de novo.
+            let done = match select(pin!(super::carry::bring(browser, cookies, &self.background)), pin!(self.background.timer(Duration::from_secs(3)))).await {
+                Either::Left((done, _)) => done,
+                Either::Right(_) => { crate::log_line("assistant: logins from Chromium took too long, next opening tries again"); false }
+            };
+            super::fluid::brought(done);
+        }
+        let (script, style) = (crate::browser::assistant_script(site, "window.hangarHost(m)"), site.style());
+        let mut calls = vec![
+            ("Runtime.enable", json!({})),
+            ("Runtime.addBinding", json!({"name": "hangarHost"})),
+            ("Page.addScriptToEvaluateOnNewDocument", json!({"source": script})),
+            ("Page.addScriptToEvaluateOnNewDocument", json!({"source": crate::browser::NO_PASSKEY})),
+            ("Emulation.setDefaultBackgroundColorOverride", style.backdrop()),
+        ];
+        calls.extend(style.media().map(|media| ("Emulation.setEmulatedMedia", media)));
+        if shell {
+            browser.guard_microphone(engine.session.id(), &site.origin);
+            // Documento entregue por service worker não pausa no `Fetch` e escaparia do `mic_guard`; o desvio só
+            // vale com o domínio Network ligado.
+            calls.push(("Page.addScriptToEvaluateOnNewDocument", json!({"source": crate::browser::foreign_guard(&site.origin)})));
+            calls.extend([("Network.enable", json!({})), ("Network.setBypassServiceWorker", json!({"bypass": true}))]);
+        }
+        let sent: Vec<_> = calls.into_iter().map(|(method, params)| (method, engine.session.call(method, params))).collect();
+        for (method, call) in sent { answer(&self.background, method, call).await?; }
+        Ok(engine)
     }
 
     /// Página da conversa: alvo num contexto próprio (sem os cookies do painel) e documento posto direto, sem travar a
@@ -913,8 +822,18 @@ impl Starter {
     /// página nova cai ao nascer), descarta esse processo e tenta uma vez num novo. Aberturas simultâneas esperam o mesmo
     /// processo novo: o `shared_async` devolve o que já está subindo.
     async fn fresh(&self, kind: Kind, open: impl AsyncFn(&Rc<Browser>) -> Result<Engine, String>) -> Result<Engine, String> {
-        let browser = self.browser(kind).await?;
-        match open(&browser).await {
+        let browser = self.starting(kind).await?;
+        let tried = match browser.ready().await {
+            Ok(()) => open(&browser).await,
+            Err(e) if browser.is_fluid() => Err(e),
+            Err(e) => return Err(e),
+        };
+        match tried {
+            // Dali em diante o assistente abre no Chromium; outra página que ainda o use segue nele.
+            Err(e) if browser.is_fluid() => {
+                super::fluid::give_up(&e);
+                open(&self.browser(kind).await?).await
+            }
             Err(e) if !browser.alive() || e.starts_with(BORN_DEAD) => {
                 browser.retire(&e);
                 open(&self.browser(kind).await?).await
@@ -924,10 +843,15 @@ impl Starter {
     }
 
     async fn browser(&self, kind: Kind) -> Result<Rc<Browser>, String> {
-        Browser::wait_previous_exit(kind, &self.background).await;
-        let browser = Browser::shared_async(&self.executor, &self.background, kind, self.scale)?;
+        let browser = self.starting(kind).await?;
         browser.ready().await?;
         Ok(browser)
+    }
+
+    async fn starting(&self, kind: Kind) -> Result<Rc<Browser>, String> {
+        Browser::wait_previous_exit(kind, &self.background).await;
+        if kind == Kind::Assistant { self.background.spawn(async { super::fluid::prepare() }).await; }
+        Browser::shared_async(&self.executor, &self.background, kind, self.scale)
     }
 
     async fn browser_call(&self, browser: &Browser, method: &str, params: Value) -> Result<Value, String> {
@@ -948,14 +872,15 @@ impl Starter {
         if let Some(id) = context.id() { create["browserContextId"] = id.into(); }
         let created = self.browser_call(browser, "Target.createTarget", create).await?;
         let target = created["targetId"].as_str().ok_or("createTarget sem targetId")?.to_owned();
-        // A placa que desenhou a página pode não ser a do app: melhor saber antes de mostrar uma tela vazia.
-        if browser.is_fluid() {
-            let spec = created["shared"].clone();
-            self.background.spawn(async move { unpremultiplied(&spec, None).map(|_| ()) }).await?;
-        }
         browser.own(&target, true);
         browser.close_initial();
-        let opened = self.open_target(browser, &target, context, document, events, panel, panel, downloads).await;
+        // A placa que desenhou a página pode não ser a do app: melhor saber antes de mostrar uma tela vazia.
+        let proof = created["shared"].clone();
+        let served = if proof.is_null() { Ok(()) } else { self.background.spawn(async move { super::texture::unpremultiplied(&proof, None).map(|_| ()) }).await };
+        let opened = match served {
+            Ok(()) => self.open_target(browser, &target, context, document, events, panel, panel, downloads).await,
+            Err(e) => Err(e),
+        };
         if opened.is_err() {
             browser.own(&target, false);
             drop(browser.call(None, "Target.closeTarget", json!({"targetId": target})));
@@ -1381,6 +1306,9 @@ fn listen(
 }
 
 impl Engine {
+    /// Esta página é do navegador fluido, e o assistente já passou ao Chromium.
+    pub fn fell_back(&self) -> bool { self.session.browser().is_fluid() && super::fluid::failed() }
+
     pub fn alive(&self) -> bool { self.session.browser().alive() && !self.dead.get() }
 
     pub fn page(&self) -> model::PageState { self.state.borrow().clone() }
@@ -1956,16 +1884,16 @@ mod tests {
     #[test]
     fn only_the_latest_frame_is_decoded_after_the_last_one_was_drawn() {
         let mut slot = Slot::default();
-        let frame = |d: &str| Some((d.to_owned(), serde_json::Value::Null, (None, 0.)));
+        let frame = |d: &str| Some((super::Picture::Encoded(d.to_owned()), serde_json::Value::Null, (None, 0.)));
         slot.data = frame("a");
         slot.data = frame("b");
-        assert_eq!(slot.next().map(|f| f.0).as_deref(), Some("b"), "o quadro trocado antes de decodificar não volta");
+        assert_eq!(slot.next(), frame("b"), "o quadro trocado antes de decodificar não volta");
         slot.unseen = true;
         slot.data = frame("c");
         slot.data = frame("d");
         assert_eq!(slot.next(), None, "quadro anterior ainda não desenhado: espera");
         slot.unseen = false;
-        assert_eq!(slot.next().map(|f| f.0).as_deref(), Some("d"));
+        assert_eq!(slot.next(), frame("d"));
         assert_eq!(slot.next(), None);
     }
 
@@ -2552,9 +2480,10 @@ mod tests {
             let decoded_out = decoded.clone();
             s.test_upload = Some(Arc::new(move |data, bytes, pixels| {
                 bytes.clear();
+                let data = match data { super::Picture::Encoded(data) => data.clone(), super::Picture::Shared(spec) => spec.to_string() };
                 bytes.extend_from_slice(data.as_bytes());
                 pixels.resize(4096, 7);
-                decoded_out.lock().unwrap().push((name, data.to_owned()));
+                decoded_out.lock().unwrap().push((name, data));
                 Ok(())
             }));
             (Arc::new(s), received, acks)
@@ -2613,6 +2542,41 @@ mod tests {
         pool.shutdown(handles);
         assert!(super::lock(&pool.state).shrinks_done > before_shrink, "workers devem encolher buffers após hide()/close()");
         assert!(weak_a.upgrade().is_none() && weak_b.upgrade().is_none(), "pool não deve reter Surface após close()");
+    }
+
+    /// A página escondida (ou redimensionada) no meio da cópia já soltou a textura: a falha é daquele quadro, e não do navegador.
+    #[test]
+    fn a_texture_that_fails_after_the_page_hid_does_not_close_it() {
+        use std::sync::{Arc, Mutex, mpsc};
+        use std::time::Duration;
+
+        let (pool, handles) = super::FramePool::spawn(1);
+        let ((acked, acks), (entered, copying), (go, wait)) = (mpsc::channel(), mpsc::channel(), mpsc::channel::<()>());
+        let (events, received) = async_channel::unbounded();
+        let (acked, entered, wait) = (Mutex::new(acked), Mutex::new(entered), Mutex::new(wait));
+        let surface = Arc::new(super::Surface {
+            shown: Mutex::new(None),
+            slot: Mutex::default(),
+            replaced: std::sync::atomic::AtomicBool::new(false),
+            card: std::sync::atomic::AtomicBool::new(false),
+            events,
+            ack: Box::new(move |id| { let _ = acked.lock().unwrap().send(id); }),
+            pool: pool.clone(),
+            test_upload: Some(Arc::new(move |_, _, _| {
+                let _ = entered.lock().unwrap().send(());
+                let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(30));
+                Err("textura solta".into())
+            })),
+        });
+        surface.frame(json!({"sessionId": 1, "shared": {"fd": 1}}));
+        copying.recv_timeout(Duration::from_secs(30)).unwrap();
+        surface.hide();
+        go.send(()).unwrap();
+        assert_eq!(acks.recv_timeout(Duration::from_secs(30)).unwrap(), json!(1), "a página ainda espera a confirmação para seguir");
+        assert!(received.try_recv().is_err());
+        surface.close();
+        drop(surface);
+        pool.shutdown(handles);
     }
 
     /// Descanso de aba oculta no Linux: `sleep()` solta foco e congela; `wake()` acorda na ordem certa, unifica

@@ -7,6 +7,7 @@ mod fluid;
 mod launch;
 pub mod pipe;
 pub mod proxy;
+mod texture;
 
 pub use fluid::install as install_fluid;
 pub use engine::{Engine, POPUP_GONE, Wake, Warm};
