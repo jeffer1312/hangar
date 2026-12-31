@@ -1902,8 +1902,12 @@ fala em segundos inteiros. A fala que não virou pedido, a que interessa aqui, s
 - App fechado e reaberto no meio da chamada do Codex (0.180.0): em 4 de 4 vezes o `thread/realtime/start` voltou `realtime session is temporarily
   unavailable; retry the operation`, e a chamada ficava em "Conectando…". Repetido 1 s depois, voltou nas 3 em que a repetição existia.
 
-**Sem prova ainda:** a transcrição da resposta (o servidor de teste não tinha serviço de ditado), o `agy` no ConPTY do servidor em vez do
-psmux e a fala por cima com alto-falante de verdade, que depende do cancelamento de eco do aparelho.
+**Prova pelo servidor no Windows** (31/12/2026, DELPHI-02, binário do CI, `agy` no ConPTY do servidor, aparelho em outra máquina pela VPN, falas
+gravadas): a voz ouviu, chamou as ferramentas e respondeu, e nenhum `agy` sobrou no fim. Abertura em 11 s, e em 8 s com o servidor reaberto. Na
+primeira chamada de uma pasta pessoal nova foram 47 s: o `agy` falou a resposta à primeira mensagem por cima da primeira fala, que ele entendeu errado.
+
+**Sem prova ainda:** a transcrição da resposta (o servidor de teste não tinha serviço de ditado) e a fala por cima com
+alto-falante de verdade, que depende do cancelamento de eco do aparelho.
 
 **Fora:** escolher a voz do Gemini. O `agy` tem `userSettings.voiceName` (Kore, Charon, Puck, Aoede, Fenrir, Leda, Orus,
 Zephyr), mas não foi provado, e o Hangar não altera o `config.json` do dono; o `GET` não traz lista de vozes para o Google.
