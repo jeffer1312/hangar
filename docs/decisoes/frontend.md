@@ -728,9 +728,11 @@ fica num armazenamento próprio a partir do macOS 14; antes, é o mesmo do paine
 
 ## App fechava na lista de sessões (31/12/2026)
 
-- **Queda.** iPhone, versão 0.1.4 (build 19), `SIGSEGV` na rota `/`. Os 13 primeiros quadros do app são os da
-  [queda de 28/12](#app-fechava-na-conversa-com-a-lista-animando-por-baixo-28122026), todos deslocados em `0xbda0`: o mesmo caminho em
-  outro binário, `UIManager::animationTick` até o `Remove` sem pai. Os símbolos do build 19 não foram baixados.
+- **Queda.** iPhone, versão 0.1.4 (build 19), `SIGSEGV` na rota `/`, ao fechar uma sessão pela lista (relato do dono).
+- **Medido.** Os 13 primeiros quadros do app são os da [queda de 28/12](#app-fechava-na-conversa-com-a-lista-animando-por-baixo-28122026),
+  todos deslocados em `0xbda0`.
+- **Deduzido.** É o mesmo caminho em outro binário, `UIManager::animationTick` até o `Remove` sem pai: os símbolos do build 19 não foram
+  baixados. Fechar uma sessão que trabalha ou espera a pessoa tira a linha e armava a animação no mesmo desenho.
 - **O que faltava.** A correção de 28/12 só calava a lista coberta. À vista, ela seguia armando o `LayoutAnimation`.
 - **Agora.** O `LayoutAnimation` saiu do app. A célula da lista (`ListCell`) usa o Reanimated, com os mesmos 220 ms: a linha que muda de
   seção, ou de grupo que abre, surge no lugar novo e as outras deslizam. Como a animação é da célula, e não do app, a lista coberta também a usa.
