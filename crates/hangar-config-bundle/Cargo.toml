@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 hangar-core.workspace = true
+hangar-git-login.workspace = true
 hangar-harness-hooks.workspace = true
 hangar-placement.workspace = true
 hangar-registration.workspace = true

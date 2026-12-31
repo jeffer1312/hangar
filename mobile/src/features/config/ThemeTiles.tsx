@@ -3,12 +3,16 @@ import { StyleSheet } from 'react-native-unistyles';
 import { Icon } from '../../ui/Icon';
 import { useSettingsColors } from './colors';
 import type { Option } from './Segmented';
-import type { Paleta } from '../../theme/paleta';
+import { CLASSIC } from '../../theme/paleta';
 
 // Cores das miniaturas: chrome, fundo e linha de cada paleta do Rust (theme::thumbnail). Desenham o
 // tema da opção, não o que está na tela, por isso não vêm do tema atual.
 const MINI = {
   classic: {
+    dark: { side: CLASSIC.dark.side, main: CLASSIC.dark.base, line: CLASSIC.dark.outline },
+    light: { side: CLASSIC.light.side, main: CLASSIC.light.base, line: CLASSIC.light.outline },
+  },
+  classicBefore: {
     dark: { side: '#18151a', main: '#121013', line: 'rgba(138,129,134,0.55)' },
     light: { side: '#f6f3ee', main: '#fffdfa', line: 'rgba(111,102,96,0.55)' },
   },
@@ -18,6 +22,7 @@ const MINI = {
   },
 } as const;
 
+type MiniPalette = keyof typeof MINI;
 type Mode = 'system' | 'light' | 'dark';
 
 function Bars({ color }: { color: string }) {
@@ -30,7 +35,7 @@ function Bars({ color }: { color: string }) {
 }
 
 /** Janela em miniatura (mini_window do Rust): barra lateral a 30% e a conversa ao lado. */
-function MiniWindow({ mode, paleta, square }: { mode: 'light' | 'dark'; paleta: Paleta; square?: boolean }) {
+function MiniWindow({ mode, paleta, square }: { mode: 'light' | 'dark'; paleta: MiniPalette; square?: boolean }) {
   const p = MINI[paleta][mode];
   return (
     <View style={[styles.window, { backgroundColor: p.side }, square && { borderRadius: 0 }]}>
@@ -51,7 +56,7 @@ export function ThemeTiles({
   value: Mode;
   onChange: (v: Mode) => void;
   label: string;
-  paleta?: Paleta;
+  paleta?: MiniPalette;
 }) {
   const c = useSettingsColors();
   return (

@@ -1,6 +1,7 @@
 import { FirstPromptAnimation, MemoryHabitsAnimation, MemorySyncAnimation, PrivateMemoryAnimation, SemanticSearchAnimation, TeamDecisionAnimation } from './PrivateMemoryAnimation';
 import { KimiPermissionsAnimation } from './kimi-permissions-animation';
 import { AssistantEnginesAnimation } from './AssistantEnginesAnimation';
+import { PresentationAnimation } from './PresentationAnimation';
 import { VisualPageAnimation } from './VisualPageAnimation';
 import { ScheduledTasksAnimation } from './ScheduledTasksAnimation';
 import { ScheduledHiddenAnimation } from './ScheduledHiddenAnimation';
@@ -200,6 +201,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'ordem-das-contas': AccountOrderAnimation,
   'empresa-connect': CompanyConnectAnimation,
   'antes-e-depois-da-tela': VisualScreensAnimation,
+  'apresentacao-do-agente': PresentationAnimation,
   'comparacao-em-pagina': VisualPageAnimation,
   'dispensar-cartao-visual': VisualCardDismissAnimation,
   'company-invites-bar': CompanyInvitesBarAnimation,
@@ -207,6 +209,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'pair-access-level': PairAccessLevelAnimation,
   'webhooks-connect': WebhooksConnectAnimation,
   'continuar-em-outra-maquina': MachineMoveAnimation,
+  'levar-o-grupo': MachineMoveAnimation,
   'mcps-dos-agentes': AgentMcpsAnimation,
   'slack-um-clique': SlackAppAnimation,
   'google-um-clique': GoogleAppAnimation,

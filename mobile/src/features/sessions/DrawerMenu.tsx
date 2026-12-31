@@ -8,6 +8,7 @@ import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon, type IconName } from '../../ui/Icon';
 import { SPACE } from '../../theme/scale';
 import { superficie } from '../../theme/superficie';
+import { preopenChat } from '../../net/chatOpen';
 import { useSessions } from '../../stores/sessions';
 import { useSessionSubagents } from '../../stores/openSubagents';
 import { useListedRows } from './useListedRows';
@@ -65,7 +66,10 @@ export function DrawerMenu({ open, home = false, onClose, onDismiss, onOpenServe
   useLayoutEffect(() => { closeRef.current = onClose; }, [onClose]);
   const close = useCallback(() => closeRef.current(), []);
   const go = useCallback((path: string) => { close(); router.push(path as never); }, [router, close]);
-  const openSession = useCallback((session: AggSession) => go(`/s/${session.serverId}/${session.name}`), [go]);
+  const openSession = useCallback((session: AggSession) => {
+    preopenChat(session.serverId, session.name);
+    go(`/s/${session.serverId}/${session.name}`);
+  }, [go]);
   const ink = theme.tokens.text.primary;
   const accent = theme.tokens.accent.base;
   const item = (icon: IconName, label: string, onPress: () => void, opts: { sub?: string; right?: string; badge?: string; current?: boolean } = {}) =>

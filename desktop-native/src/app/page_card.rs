@@ -47,6 +47,8 @@ pub struct PageRef {
     #[serde(default)] pub own_theme: bool,
     // Site de verdade (modo URL): o cartão abre o endereço em vez de um documento.
     #[serde(default)] pub url: Option<String>,
+    // Apresentação: na conversa só o cartão com o botão que a abre.
+    #[serde(default)] pub presentation: Option<super::presentation::Deck>,
 }
 
 /// O resultado de MCP chega como texto, como lista de blocos `{type: "text", text}` ou, no Codex, como o
@@ -230,7 +232,7 @@ impl Budget {
 }
 
 #[derive(Debug, PartialEq)]
-pub enum HostMsg { Height(f32), Link(String, bool), Copy(String), Reveal { top: f32, bottom: f32, start: bool, scroll: f32 } }
+pub enum HostMsg { Height(f32), Link(String, bool), Copy(String), Reveal { top: f32, bottom: f32, start: bool, scroll: f32 }, Presentation(super::presentation::Ask) }
 
 /// Mensagem da página (`window.hangarHost`). Entrada não confiável: os iframes http(s) permitidos também chamam a
 /// ponte. Só os quatro métodos, altura finita e positiva, link só http(s), texto a copiar.
@@ -248,6 +250,7 @@ pub fn parse_host(raw: &str) -> Option<HostMsg> {
             let side = |k: &str| params[k].as_f64().filter(|v| v.is_finite() && *v >= 0.).map(|v| v as f32);
             Some(HostMsg::Reveal { top: side("top")?, bottom: side("bottom")?, start: params["start"] == true, scroll: side("scroll")? })
         }
+        "ui/presentation" => super::presentation::parse_ask(params).map(HostMsg::Presentation),
         "ui/copy" => params["text"].as_str().map(|text| HostMsg::Copy(text.to_owned())),
         _ => None,
     }
@@ -649,7 +652,7 @@ pub(super) fn card_background(own_theme: bool) -> Option<(u8, u8, u8)> {
     let a = crate::appearance::get();
     if a.busy_background() { return Some(hsla_rgb(theme::page_backdrop())); }
     if a.background == crate::appearance::Background::Plain && a.effective_reading() != crate::appearance::Reading::Sheet {
-        return Some(hsla_rgb(theme::background()));
+        return Some(hsla_rgb(theme::page_background()));
     }
     None
 }
@@ -741,7 +744,7 @@ pub(super) struct ThemeKey { surface: (u8, u8, u8), dark: bool, colors: [Hsla; 1
 fn theme_key(bg: Option<(u8, u8, u8)>) -> ThemeKey {
     let look = crate::appearance::get();
     let surface = bg.unwrap_or_else(|| {
-        let base = theme::background();
+        let base = theme::page_background();
         hsla_rgb(if look.effective_reading() == crate::appearance::Reading::Sheet { base.blend(theme::sheet()) } else { base })
     });
     ThemeKey { surface, dark: theme::is_dark(), colors: palette(), font: look.font.family(), text: super::scaled_metrics(false), bg }
@@ -1249,7 +1252,8 @@ impl Hangar {
         let start = view.page.url.as_deref().map(|url| view.running.as_ref().and_then(|r| r.at.clone()).unwrap_or_else(|| view.local_url(url)));
         #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         let start = None;
-        let source = page_fullscreen::Source { page: view.page.clone(), html: view.html.clone(), live: view.live, start, plain: false };
+        let source = page_fullscreen::Source { page: view.page.clone(), html: view.html.clone(), live: view.live, start, plain: false,
+            home: super::presentation::Home::Session, reply_to: None };
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         if source.live { self.pin_page_slot(cx); }
         let host = page_fullscreen::Host { hangar: cx.entity().downgrade(), api, name: key.name.clone(), runtime: self.runtime.clone(),
@@ -1276,6 +1280,7 @@ impl Hangar {
 
     /// `row` é a linha da conversa que desenha o cartão; a pendente (evento `page`) passa a vista à do transcript.
     pub(super) fn render_page_card(&mut self, row: String, page: PageRef, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(deck) = page.presentation.clone() { return self.render_presentation(page, &deck, cx); }
         let id = page.id.clone();
         let live = self.pages.live;
         self.pages.views.entry(id.clone()).or_insert_with(|| PageView {
@@ -1701,7 +1706,7 @@ mod tests {
 
     #[test]
     fn height_rules() {
-        let p = PageRef { id: "a".into(), title: "T".into(), height: Some(300), heights: [(728, 380)].into(), own_theme: false, url: None };
+        let p = PageRef { id: "a".into(), title: "T".into(), height: Some(300), heights: [(728, 380)].into(), own_theme: false, url: None, presentation: None };
         assert_eq!(frame_height(&p, 700., None), 300.);
         assert!(scrolls_inside(&p, 700., None, 2000.));
         let free = PageRef { height: None, ..p.clone() };

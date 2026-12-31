@@ -11,6 +11,10 @@ use zeroize::Zeroizing;
 
 use hangar_transcript::py::py_str;
 
+mod tunnel;
+
+pub use tunnel::SshLogin;
+
 /// Cada leitura do `call`: quem espera mais que isso por uma resposta recebe o erro do transporte, e o
 /// `call_unsent` diz se a conexão chegou a abrir.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(8);
@@ -26,6 +30,9 @@ const CUT_AFTER: Duration = Duration::from_secs(1);
 /// espera até `federation::JOIN_WAIT`, `op: message` até `fed_notice::DELIVER_WAIT`): maior que as
 /// duas, senão quem pede desiste antes do resultado e relata o contrário do que a dona fez.
 pub const OWNER_WAIT_TIMEOUT: Duration = Duration::from_secs(20);
+/// Leitura e prazo total da escrita do `relay`: acima do que a sessão de lá espera na porta mais a confirmação na tela, senão
+/// a recusa exata vira incerta; com o prazo de conexão do outro caminho, ainda cabe nos 60 s que a página espera.
+pub const RELAY_WRITE_TIMEOUT: Duration = Duration::from_secs(50);
 /// Leitura e prazo total da consulta longa do cofre (`/api/vault/requests/{id}/wait`): acima do que
 /// a dona segura (`vault::wire::WAIT_HOLD`), senão quem espera desiste antes do `pending`.
 pub const LONG_POLL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -35,6 +42,8 @@ pub const OPEN_TIMEOUT: Duration = Duration::from_secs(150);
 /// Leitura e prazo total de quem espera a outra máquina clonar um repositório: acima dos 10 min que ela
 /// dá ao `git clone`, senão quem pede desiste com o clone ainda correndo lá.
 pub const CLONE_TIMEOUT: Duration = Duration::from_secs(660);
+/// Cada leitura do `open`: cobre a miniatura que o outro PC ainda vai gerar e a pausa de uma rede lenta.
+const STREAM_READ_TIMEOUT: Duration = Duration::from_secs(20);
 /// Corpo com senha sem `Content-Length`: cobre a maior senha do cofre (16 KiB) com todo byte
 /// escapado no JSON, para o vetor não crescer.
 const SECRET_RESERVE: usize = 128 * 1024;
@@ -116,7 +125,7 @@ fn cfg(value: &Value) -> Option<PeerCfg> {
     let entry = value.as_object()?;
     let field = |k: &str| entry.get(k).and_then(Value::as_str).filter(|v| !v.is_empty());
     let connect = match (field("connect_url"), field("connect_token")) {
-        (Some(url), Some(token)) if !crate::is_device_entry(value) =>
+        (Some(url), Some(token)) =>
             Some(ConnectRoute { url: url.trim_end_matches('/').to_owned(), token: token.to_owned() }),
         _ => None,
     };
@@ -219,7 +228,7 @@ fn transport_kind(error:&reqwest::Error)->&'static str {
 
 /// Quanto um pedido espera a resposta: o comum, a dona que espera outras máquinas, a abertura de sessão.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Wait { Read, Owner, Open, Clone }
+enum Wait { Read, Owner, Relay, Open, Clone }
 
 #[derive(Clone)]
 pub struct PeerClient {
@@ -232,6 +241,8 @@ pub struct PeerClient {
     child_return: Option<bool>,
     notice: bool,
     connections: Arc<Connections>,
+    /// `with_ssh`: o SSH deste envio.
+    ssh: Option<Arc<tunnel::SshRoute>>,
 }
 
 /// Mudar a origem de um pedido preserva a rota aprendida e as conexões abertas.
@@ -239,6 +250,8 @@ pub struct PeerClient {
 struct Connections {
     /// O caminho que vem à frente, por máquina, e desde quando.
     routes: Mutex<HashMap<String, (Route, Instant)>>,
+    /// O caminho a tentar primeiro depois de um pedido largado no meio; ainda não atendeu nada, e `route` não o mostra.
+    untried: Mutex<HashMap<String, (Route, Instant)>>,
     /// Desde quando o salvo não conecta: o pedido com senha não paga o prazo dele de novo.
     saved_down: Mutex<HashMap<String, Instant>>,
     http: OnceLock<reqwest::Client>,
@@ -246,13 +259,18 @@ struct Connections {
     /// depois do 3xx parece não enviada, e o Connect repetiria o que lá já foi feito.
     writes: OnceLock<reqwest::Client>,
     waiting: OnceLock<reqwest::Client>,
+    /// A escrita do `relay`: sem redirect, com `RELAY_WRITE_TIMEOUT`.
+    relaying: OnceLock<reqwest::Client>,
     /// `call_opening`: sem redirect, com `OPEN_TIMEOUT`.
     opening: OnceLock<reqwest::Client>,
     /// `call_cloning`: sem redirect, com `CLONE_TIMEOUT`.
     cloning: OnceLock<reqwest::Client>,
     /// `send_secret` (curto e longo): sem redirect.
     secret: OnceLock<reqwest::Client>,
+    /// `open`: sem redirect e sem prazo total.
+    reading: OnceLock<reqwest::Client>,
     long: OnceLock<reqwest::Client>,
+    ssh: Mutex<HashMap<String, tunnel::Slot>>,
 }
 
 /// Quem chama com prazo menor que o de conexão larga o pedido antes de o caminho seguinte ser tentado: a chamada de depois começa por ele.
@@ -261,15 +279,14 @@ struct Cut<'a> { client: &'a PeerClient, server: &'a str, next: Option<Route>, s
 impl Drop for Cut<'_> {
     fn drop(&mut self) {
         let Some(route) = self.next.filter(|_| self.since.elapsed() >= CUT_AFTER) else { return };
-        self.client.remember(self.server, None);
-        self.client.remember(self.server, Some(route));
+        self.client.connections.untried.lock().unwrap_or_else(|e| e.into_inner()).insert(self.server.to_owned(), (route, Instant::now()));
     }
 }
 
 impl PeerClient {
     pub fn new(book: PeerBook) -> Self {
         Self { diagnostics: None, book: Arc::new(book), connect_route: false, secret_timeouts: None,
-            message_source: None, child_return: None, notice: false, connections: Arc::default() }
+            message_source: None, child_return: None, notice: false, connections: Arc::default(), ssh: None }
     }
 
     pub fn with_secret_timeouts(mut self, short: Duration, long: Duration) -> Self {
@@ -301,10 +318,15 @@ impl PeerClient {
     /// `None`: nenhuma chamada boa desde a subida ou desde que a conexão falhou.
     pub fn route(&self, server: &str) -> Option<Route> { self.connections.routes.lock().unwrap_or_else(|e| e.into_inner()).get(server).map(|(route, _)| *route) }
 
+    /// Um pedido largado no meio deixou outro caminho por tentar: repetir já começa por ele.
+    pub fn has_untried_path(&self, server: &str) -> bool { self.connections.untried.lock().unwrap_or_else(|e| e.into_inner()).contains_key(server) }
+
     fn remember(&self, server: &str, route: Option<Route>) {
+        // Entrou no lugar do preferido, que acabou de falhar: o prazo dele recomeça.
+        let stood_in = self.connections.untried.lock().unwrap_or_else(|e| e.into_inner()).remove(server).is_some();
         let mut routes = self.connections.routes.lock().unwrap_or_else(|e| e.into_inner());
         match route {
-            Some(route) if routes.get(server).is_some_and(|(known, _)| *known == route) => {}
+            Some(route) if !stood_in && routes.get(server).is_some_and(|(known, _)| *known == route) => {}
             Some(route) => { routes.insert(server.to_owned(), (route, Instant::now())); }
             None => { routes.remove(server); }
         }
@@ -316,7 +338,8 @@ impl PeerClient {
         let saved = (Route::Saved, cfg.base_url.as_str(), cfg.token.as_str());
         let Some(connect) = cfg.connect.as_ref().filter(|_| self.connect_route) else { return vec![saved] };
         let connect = (Route::Connect, connect.url.as_str(), connect.token.as_str());
-        let last = self.connections.routes.lock().unwrap_or_else(|e| e.into_inner()).get(server).copied();
+        let untried = self.connections.untried.lock().unwrap_or_else(|e| e.into_inner()).get(server).copied();
+        let last = untried.or_else(|| self.connections.routes.lock().unwrap_or_else(|e| e.into_inner()).get(server).copied());
         let connect_first = if secret {
             self.connections.saved_down.lock().unwrap_or_else(|e| e.into_inner()).get(server).is_some_and(|since| since.elapsed() < CONNECT_RETRY)
         } else {
@@ -376,8 +399,10 @@ impl PeerClient {
                 if route == Route::Connect || last { self.remember(server, None); }
                 ControlFlow::Continue((error, true))
             }
-            Err(Failed { error: error @ PeerError::Refused { status: 401, .. }, .. }) if route == Route::Connect => {
-                self.refuse_connect(server, token).await;
+            Err(Failed { error: PeerError::Refused { status: 401, detail }, .. }) if route == Route::Connect => {
+                // Suspensa lá até a conta confirmar: o caminho volta a valer sozinho.
+                if detail["params"]["suspended"] == true { self.remember(server, None); } else { self.refuse_connect(server, token).await; }
+                let error = PeerError::Refused { status: 401, detail };
                 ControlFlow::Continue((error, true))
             }
             // Conectou e caiu ou passou do prazo: o pedido não se repete, mas o próximo começa pelo salvo.
@@ -481,6 +506,23 @@ impl PeerClient {
         result
     }
 
+    /// O cliente HTTP de cada espera, criado no primeiro uso.
+    fn http(&self, wait: Wait, reads: bool) -> reqwest::Result<&reqwest::Client> {
+        let (slot, read, total) = match wait {
+            Wait::Owner => (&self.connections.waiting, OWNER_WAIT_TIMEOUT, OWNER_WAIT_TIMEOUT),
+            Wait::Relay => (&self.connections.relaying, RELAY_WRITE_TIMEOUT, RELAY_WRITE_TIMEOUT),
+            Wait::Open => (&self.connections.opening, OPEN_TIMEOUT, OPEN_TIMEOUT),
+            Wait::Clone => (&self.connections.cloning, CLONE_TIMEOUT, CLONE_TIMEOUT),
+            Wait::Read if reads => (&self.connections.http, READ_TIMEOUT, TOTAL_TIMEOUT),
+            Wait::Read => (&self.connections.writes, READ_TIMEOUT, TOTAL_TIMEOUT),
+        };
+        if let Some(http) = slot.get() { return Ok(http); }
+        let mut builder = hangar_core::net::http_client().connect_timeout(CONNECT_TIMEOUT).read_timeout(read).timeout(total);
+        if wait != Wait::Read || !reads { builder = builder.redirect(reqwest::redirect::Policy::none()); }
+        let built = builder.build()?;
+        Ok(slot.get_or_init(|| built))
+    }
+
     async fn send_inner(&self, agent: Option<&str>, wait: Wait, server: &str, method: reqwest::Method, path: &str, body: Option<&Value>, operation:Option<&Operation>)
         -> Result<(u16, Option<Value>), (PeerError, bool)> {
         let book = self.book.clone();
@@ -491,28 +533,67 @@ impl PeerClient {
             return Err((PeerError::Unknown, true));
         };
         let reads = method == reqwest::Method::GET || method == reqwest::Method::HEAD;
-        let (slot, read, total) = match wait {
-            Wait::Owner => (&self.connections.waiting, OWNER_WAIT_TIMEOUT, OWNER_WAIT_TIMEOUT),
-            Wait::Open => (&self.connections.opening, OPEN_TIMEOUT, OPEN_TIMEOUT),
-            Wait::Clone => (&self.connections.cloning, CLONE_TIMEOUT, CLONE_TIMEOUT),
-            Wait::Read if reads => (&self.connections.http, READ_TIMEOUT, TOTAL_TIMEOUT),
-            Wait::Read => (&self.connections.writes, READ_TIMEOUT, TOTAL_TIMEOUT),
-        };
-        let http = match slot.get() {
-            Some(http) => http,
-            None => {
-                let mut builder = hangar_core::net::http_client().connect_timeout(CONNECT_TIMEOUT).read_timeout(read).timeout(total);
-                if wait != Wait::Read || !reads { builder = builder.redirect(reqwest::redirect::Policy::none()); }
-                let built = builder.build().map_err(|e| (transport(server, &e), true))?;
-                slot.get_or_init(|| built)
-            }
-        };
+        let http = self.http(wait, reads).map_err(|e| (transport(server, &e), true))?;
         self.over_routes(server, &cfg, false, |at, route, base, token| {
             if at > 0 && let Some(operation) = operation {
                 operation.emit(serde_json::json!({"evento":"peer.outro_caminho","nivel":"aviso","etapa":route.name()}));
             }
             let (url, method) = (format!("{base}{path}"), method.clone());
             async move { request_observed(agent, self.message_source, self.child_return, self.notice, http, server, &url, Some(token), method, body, operation).await }
+        }).await
+    }
+
+    /// Repassa um pedido a uma sessão de lá: corpo cru nos dois sentidos (a resposta até `limit`), status 2xx exato e sem
+    /// redirect. A escrita espera `RELAY_WRITE_TIMEOUT`; o `GET`, o prazo do `call` (a leitura grande vai pelo `open`). O `bool` da falha é o do `call_unsent`.
+    pub async fn relay(&self, server: &str, method: reqwest::Method, path: &str, headers: &[(&'static str, String)], body: Option<bytes::Bytes>, limit: usize)
+        -> Result<(u16, Zeroizing<Vec<u8>>), (PeerError, bool)> {
+        let book = self.book.clone();
+        let key = server.to_owned();
+        let cfg = tokio::task::spawn_blocking(move || book.get(&key)).await.ok().flatten().ok_or((PeerError::Unknown, true))?;
+        let read = method == reqwest::Method::GET;
+        let http = self.http(if read { Wait::Read } else { Wait::Relay }, false).map_err(|e| (transport(server, &e), true))?;
+        self.over_routes(server, &cfg, false, |_, _, base, token| {
+            let (url, method, body) = (format!("{base}{path}"), method.clone(), body.clone());
+            async move {
+                // O Caddy também dá 502 vazio quando o Hangar cai depois de receber: a escrita não se repete.
+                raw_once(http, server, &url, token, method, "application/json", headers, body, limit).await
+                    .map_err(|failed| Failed { bare_502: read && failed.bare_502, ..failed })
+            }
+        }).await
+    }
+
+    /// Uma leitura de lá com o corpo ainda por ler: arquivo em fluxo ou histórico grande. Só há prazo por leitura, porque um vídeo
+    /// ou uma rede lenta levam o tempo que levarem. O 304 e o 416 são resposta: quem pediu a revalidação ou o trecho precisa deles.
+    /// Desistir no meio ou esperar demais por um arquivo não diz nada sobre o caminho, e por isso não troca a rota da máquina.
+    pub async fn open(&self, server: &str, path: String, headers: Vec<(&'static str, String)>) -> Result<reqwest::Response, (PeerError, bool)> {
+        let (client, server) = (self.clone(), server.to_owned());
+        // Em tarefa própria, o pedido largado termina sozinho em vez de cair no `Cut`.
+        tokio::spawn(async move { client.open_now(&server, &path, &headers).await }).await
+            .unwrap_or_else(|_| Err((PeerError::Transport("a leitura foi interrompida".into()), false)))
+    }
+
+    async fn open_now(&self, server: &str, path: &str, headers: &[(&'static str, String)]) -> Result<reqwest::Response, (PeerError, bool)> {
+        let book = self.book.clone();
+        let key = server.to_owned();
+        let cfg = tokio::task::spawn_blocking(move || book.get(&key)).await.ok().flatten().ok_or((PeerError::Unknown, true))?;
+        let http = match self.connections.reading.get() {
+            Some(http) => http,
+            None => {
+                let built = hangar_core::net::http_client().redirect(reqwest::redirect::Policy::none())
+                    .connect_timeout(CONNECT_TIMEOUT).read_timeout(STREAM_READ_TIMEOUT).build()
+                    .map_err(|e| (transport(server, &e), true))?;
+                self.connections.reading.get_or_init(|| built)
+            }
+        };
+        self.over_routes(server, &cfg, false, |_, _, base, token| {
+            let url = format!("{base}{path}");
+            async move {
+                let mut req = http.get(url).bearer_auth(token);
+                for (name, value) in headers { req = req.header(*name, value); }
+                let resp = req.send().await.map_err(|e| Failed { lost: !e.is_connect() && !e.is_timeout(), ..Failed::from_send(server, &e) })?;
+                if resp.status().is_success() || matches!(resp.status().as_u16(), 304 | 416) { return Ok(resp); }
+                Err(refusal(resp).await)
+            }
         }).await
     }
 
@@ -549,6 +630,10 @@ impl PeerClient {
         let key = server.to_owned();
         let cfg = tokio::task::spawn_blocking(move || book.get(&key)).await.ok().flatten().ok_or(PeerError::Unknown)?;
         let bytes = body.as_ref().map_or(limit, |(body, _)| body.len()) as u64;
+        if let Some(ssh) = &self.ssh {
+            let body = body.as_ref().map(|(body, kind)| (body.as_slice(), *kind));
+            if let Some(answer) = ssh.send(self, server, &cfg, &method, path, body, limit, upload_timeout(bytes)).await { return answer; }
+        }
         let http = hangar_core::net::http_client().redirect(reqwest::redirect::Policy::none()).connect_timeout(CONNECT_TIMEOUT)
             .timeout(upload_timeout(bytes)).build().map_err(|e| transport(server, &e))?;
         self.secret_over(&http, server, &cfg, method, path, body, limit).await
@@ -561,7 +646,7 @@ impl PeerClient {
         let body = body.map(|(body, _)| bytes::Bytes::from(body));
         self.over_routes(server, cfg, true, |_, _, base, token| {
             let (url, method, body) = (format!("{base}{path}"), method.clone(), body.clone());
-            async move { secret_once(http, server, &url, token, method, kind, body, limit).await }
+            async move { raw_once(http, server, &url, token, method, kind, &[], body, limit).await }
         }).await.map_err(|(e, _)| e)
     }
 
@@ -586,17 +671,12 @@ impl PeerClient {
                 for (name, value) in headers { req = req.header(*name, value); }
                 let mut resp = req.send().await.map_err(|e| Failed::from_send(server, &e))?;
                 let status = resp.status();
+                if !status.is_success() { return Err(refusal(resp).await); }
                 let mut raw = Vec::new();
-                let complete = loop {
-                    match resp.chunk().await {
-                        Ok(Some(chunk)) if raw.len() + chunk.len() <= MAX_BODY => raw.extend_from_slice(&chunk),
-                        Ok(Some(_)) => break false,
-                        Ok(None) => break true,
-                        Err(e) if status.is_success() => return Err(Failed::lost(transport(server, &e))),
-                        Err(_) => break false,
-                    }
-                };
-                if !status.is_success() { return Err(Failed::refused(status, &raw, complete)); }
+                while let Some(chunk) = resp.chunk().await.map_err(|e| Failed::lost(transport(server, &e)))? {
+                    if raw.len() + chunk.len() > MAX_BODY { break; }
+                    raw.extend_from_slice(&chunk);
+                }
                 Ok((status.as_u16(), serde_json::from_slice(&raw).ok()))
             }
         }).await.map_err(|(e, _)| e)
@@ -650,7 +730,7 @@ impl PeerClient {
     }
 }
 
-/// Erro de uma tentativa; `unsent`: a conexão nem abriu (DNS, recusada, prazo de conexão), nada chegou lá.
+/// Erro de uma tentativa; `unsent`: o endereço não forma um pedido ou a conexão nem abriu (DNS, recusada, prazo de conexão), nada chegou lá.
 /// `bare_502`: 502 com o corpo lido até o fim e vazio, a resposta padrão do Caddy de lá sem alcançar a 8768
 /// (sem `handle_errors` no Caddyfile). Os 502 do próprio Hangar sempre levam corpo; o `frps` e o `frpc` fora
 /// derrubam o TLS, que já é falha de conexão.
@@ -665,7 +745,10 @@ struct Failed {
 impl Failed {
     fn sent(error: PeerError) -> Self { Self { error, unsent: false, bare_502: false, lost: false } }
     fn lost(error: PeerError) -> Self { Self { lost: true, ..Self::sent(error) } }
-    fn from_send(label: &str, e: &reqwest::Error) -> Self { Self { error: transport(label, e), unsent: e.is_connect(), bare_502: false, lost: !e.is_connect() } }
+    fn from_send(label: &str, e: &reqwest::Error) -> Self {
+        let unsent = e.is_connect() || e.is_builder();
+        Self { error: transport(label, e), unsent, bare_502: false, lost: !unsent }
+    }
     /// Resposta fora de 2xx; `complete`: o corpo foi lido até o fim, sem corte nem erro no meio.
     fn refused(status: reqwest::StatusCode, raw: &[u8], complete: bool) -> Self {
         let text = String::from_utf8_lossy(raw);
@@ -678,10 +761,26 @@ impl Failed {
     }
 }
 
-/// Uma tentativa do `send_secret`, com o corpo 2xx cru em `Zeroizing`.
-async fn secret_once(http: &reqwest::Client, server: &str, url: &str, token: &str, method: reqwest::Method, kind: &str,
-                     body: Option<bytes::Bytes>, limit: usize) -> Result<(u16, Zeroizing<Vec<u8>>), Failed> {
+/// A recusa com o corpo dela, até `MAX_BODY`.
+async fn refusal(mut resp: reqwest::Response) -> Failed {
+    let status = resp.status();
+    let mut raw = Vec::new();
+    let (complete, lost) = loop {
+        match resp.chunk().await {
+            Ok(Some(chunk)) if raw.len() + chunk.len() <= MAX_BODY => raw.extend_from_slice(&chunk),
+            Ok(Some(_)) => break (false, false),
+            Ok(None) => break (true, false),
+            Err(_) => break (false, true),
+        }
+    };
+    Failed { lost, ..Failed::refused(status, &raw, complete) }
+}
+
+/// Uma tentativa do `send_secret` ou do `relay`, com o corpo 2xx cru em `Zeroizing`.
+async fn raw_once(http: &reqwest::Client, server: &str, url: &str, token: &str, method: reqwest::Method, kind: &str,
+                  headers: &[(&'static str, String)], body: Option<bytes::Bytes>, limit: usize) -> Result<(u16, Zeroizing<Vec<u8>>), Failed> {
     let mut req = http.request(method, url).header(reqwest::header::CONTENT_TYPE, kind).bearer_auth(token);
+    for (name, value) in headers { req = req.header(*name, value); }
     if let Some(body) = body { req = req.body(body); }
     let mut resp = req.send().await.map_err(|e| Failed::from_send(server, &e))?;
     let status = resp.status();
@@ -904,6 +1003,13 @@ mod connect_route_tests {
         assert_eq!(client.attempts("lab", &cfg, true)[0].0, Route::Saved, "o salvo respondeu");
     }
 
+    #[test]
+    fn an_entry_written_by_a_device_also_uses_its_connect_route() {
+        let entry = serde_json::json!({"base_url": "http://192.168.0.7:8765", "token": "dono", "connect": true,
+            "connect_url": "https://lab.acme.hangar.dev.br", "connect_token": "aparelho", "connect_device": "abc"});
+        assert_eq!(cfg(&entry).unwrap().connect.unwrap().url, "https://lab.acme.hangar.dev.br");
+    }
+
     /// Porta que aceita e nunca fala TLS: para o cliente é o mesmo que o endereço de outra rede, que não recusa nem responde.
     #[tokio::test(start_paused = true)]
     async fn an_address_that_never_answers_counts_as_unreached() {
@@ -921,6 +1027,16 @@ mod connect_route_tests {
         assert!(client.connections.saved_down.lock().unwrap().contains_key("lab"), "o pedido com senha também");
     }
 
+    #[tokio::test]
+    async fn an_address_that_builds_no_request_counts_as_unsent() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("peers.json");
+        std::fs::write(&file, serde_json::json!({"lab": {"base_url": "http://[", "token": "dono"}}).to_string()).unwrap();
+        let client = PeerClient::new(PeerBook::new(Some(file)));
+        let (error, unsent) = client.relay("lab", reqwest::Method::POST, "/x", &[], None, 1024).await.unwrap_err();
+        assert!(unsent, "{error:?}");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_call_cut_from_outside_leaves_the_other_route_first() {
         let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -936,7 +1052,17 @@ mod connect_route_tests {
             client.remember("lab", Some(Route::Saved));
             assert!(tokio::time::timeout(wait, client.call("lab", reqwest::Method::GET, "/x", None)).await.is_err());
             assert_eq!(first(), then, "{wait:?}");
+            assert_eq!(client.has_untried_path("lab"), then == Route::Connect, "só repete quem ficou com outro caminho por tentar");
+            assert_eq!(client.route("lab"), Some(Route::Saved), "o caminho que ainda não atendeu não aparece");
         }
+        // Rede local: a preferida volta à frente a cada prazo, e o Connect que já era o da vez anterior precisa de um prazo novo.
+        let cfg = PeerCfg { base_url: "http://192.168.0.7:8765".into(), ..client.book.get("lab").unwrap() };
+        client.remember("lab", Some(Route::Connect));
+        tokio::time::advance(CONNECT_RETRY).await;
+        assert_eq!(client.attempts("lab", &cfg, false)[0].0, Route::Saved);
+        drop(Cut { client: &client, server: "lab", next: Some(Route::Connect), since: Instant::now() - CUT_AFTER });
+        client.remember("lab", Some(Route::Connect));
+        assert_eq!(client.attempts("lab", &cfg, false)[0].0, Route::Connect);
     }
 
     /// Resposta 200 que não é JSON: chegou de lá, então não é "nada chegou" nem falha de rede.

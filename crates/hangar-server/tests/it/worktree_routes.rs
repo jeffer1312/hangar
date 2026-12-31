@@ -212,7 +212,8 @@ async fn cleanup_known_repo_is_safe_when_another_discovery_root_is_missing() {
     let settings=hangar_workspace::worktree_settings::WorktreeSettings { delete_unchanged: true, ..Default::default() };
     settings.save_at(&home.join(".hangar/worktree-settings.json"), &home).unwrap();
     let wt=root.join("repo-wt");
-    let past=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()-2*86400;
+    // Data fixa: a limpeza só exige que a última atividade tenha mais de um dia.
+    let past: u64 = 1_700_000_000;
     let git_config=tempfile::NamedTempFile::new().unwrap();
     let admin=std::process::Command::new("git").arg("-C").arg(&wt)
         .args(["rev-parse","--path-format=absolute","--git-path","commondir"])
@@ -275,8 +276,8 @@ async fn t4_context_unreadable_orchestration_preserves_worktree() {
         let home = root.join("home");
         let run = home.join(".hangar/orq/t4-run");
         std::fs::create_dir_all(&run).unwrap();
-        // estavel: só mantém o vigia vivo por mais de duas horas; não há asserção de tempo.
-        let stamp = chrono::Utc::now().to_rfc3339();
+        // Batimento no futuro distante: o vigia conta como vivo em qualquer data em que o teste rode.
+        let stamp = "2999-01-01T00:00:00+00:00";
         let config = run.join("orq.json");
         std::fs::write(&config, serde_json::json!({"auto":true,"repo":root.join("repo-wt"),"arbiter":"a"}).to_string()).unwrap();
         std::fs::write(run.join("eventos.jsonl"), format!("{}\n", serde_json::json!({"tipo":"execucao_inicio","gid":"t4-group","ts":stamp}))).unwrap();
@@ -451,6 +452,7 @@ fn t4_location_native_transcripts_preserve_worktree_and_opening_identity() {
         assert_eq!(location.git_cwd.as_deref(), git_cwd, "case {index}");
         assert_eq!(location.worktree_gone, gone, "case {index}");
         assert_eq!(location.worktree, !gone && worktree.is_some(), "case {index}");
+        if !gone { assert_eq!(location.repo.as_deref(), repo.file_name().and_then(|n| n.to_str()), "case {index}: a worktree leva o nome do repositório"); }
     }
     for (index, malformed) in [r#"["function_call", "cwd"]"#, "42", r#"{"type":"response_item","payload":["function_call"]}"#,
         r#"{"type":"response_item","payload":"custom_tool_call"}"#, r#"{"type":"response_item","payload":{"type":"function_call","arguments":"{\\"cmd\\": \\"cd /"#].into_iter().enumerate() {

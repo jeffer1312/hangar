@@ -316,6 +316,18 @@ describe('network', () => {
     expect(requests('casa')).toEqual(['GET /api/peers', 'POST /api/peers']);
   });
 
+  it('keeps out who was removed, unless the person asks', async () => {
+    const [servers, reads] = setup([{ server: 'casa', read: view('casa') }, { server: 'mesa', read: blank('mesa') }]);
+    for (const machine of ['casa', 'mesa']) replies[`${machine} POST /api/peers`] = [409, { detail: { code: 'peers_removed', params: {}, msg: 'x' } }];
+    expect((await settleMainMachine(servers, reads, null))?.failed).toEqual([]);
+    const registered = () => calls.filter((call) => call.request === 'POST /api/peers').map((call) => call.body.auto);
+    expect(registered()).toEqual([true, true]);
+    calls = [];
+    const outcome = await chooseMain(...setup([{ server: 'casa', read: blank('casa') }, { server: 'mesa', read: blank('mesa') }]), null, 'casa', []);
+    expect(outcome.failed.map((failure) => failure.server)).toEqual(['mesa']);
+    expect(registered()).toEqual([undefined]);
+  });
+
   it('never turns the credential of this device into a link', async () => {
     const [[casa, mesa], reads] = setup([{ server: 'casa', read: view('casa') }, { server: 'mesa', read: blank('mesa') }]);
     replies['mesa PUT /api/main-machine'] = [200, view('mesa', { main_known: false, error: 'main_machine_not_linked' })];

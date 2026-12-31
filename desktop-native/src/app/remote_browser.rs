@@ -527,9 +527,11 @@ impl Render for RemoteBrowser {
         } else {
             popup::anchor(div().flex_shrink_0(), crate::tour::anchors::BROWSER_POPOUT).child(popout_btn)
         };
-        let toolbar = div().id("remote-browser-toolbar").flex_shrink_0().flex().items_center().gap_1().px_2().py(px(6.))
+        let toolbar = div().id("remote-browser-toolbar").flex_shrink_0().flex().flex_wrap().items_center().gap_1().px_2().py(px(6.))
             .border_b_1().border_color(theme::border())
-            .child(back).child(forward).child(reload).child(address_bar).child(copy).child(open_out).child(popout);
+            .child(div().flex_grow(1.).flex_basis(px(300.)).min_w_0().flex().items_center().gap_1()
+                .child(back).child(forward).child(reload).child(address_bar))
+            .child(div().ml_auto().flex().items_center().gap_1().child(copy).child(open_out).child(popout));
         let notice = self.invalid.clone().or_else(|| self.notice.clone());
         div().size_full().flex().flex_col().key_context("BrowserPanel")
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {

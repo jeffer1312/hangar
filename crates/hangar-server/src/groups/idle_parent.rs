@@ -276,7 +276,7 @@ fn stuck(own: &Stop, children: &[(&str, Stop)], idle: f64) -> bool {
 async fn nothing_runs(st: &AppState, row: &SessionRow) -> bool { running(st, row).await == Some(false) }
 
 /// Comando, subagente ou tarefa ainda rodando na sessão parada, pelo processo ou pelo motor; `None` = não dá para saber.
-pub(super) async fn running(st: &AppState, row: &SessionRow) -> Option<bool> {
+pub(crate) async fn running(st: &AppState, row: &SessionRow) -> Option<bool> {
     if row.headless {
         // Só o motor do Claude diz o que segue em segundo plano.
         let Some(registry) = st.side.runtime.get().filter(|_| row.provider == "claude") else { return None };

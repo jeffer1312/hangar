@@ -801,6 +801,14 @@ impl Engine {
         if let Some(page) = &self.page { return page.cdp.fire("Runtime.evaluate", serde_json::json!({"expression": call, "userGesture": true})); }
         self.report(self.view.evaluate_script(&call));
     }
+    /// Entrega a chave à página do assistente (`assistant_access`).
+    pub fn assistant_access(&self, origin: &str, key: Option<(&str, &str)>) {
+        let call = super::assistant_access(origin, key);
+        #[cfg(target_os = "windows")]
+        self.evaluate(&call);
+        #[cfg(target_os = "macos")]
+        self.report(self.view.evaluate_script(&call));
+    }
     /// Atualiza a cor de fundo padrão da página da conversa (opaca atrás do cartão, ou transparente).
     #[cfg(target_os = "windows")]
     pub fn set_page_style(&self, style: crate::browser::PageStyle) {

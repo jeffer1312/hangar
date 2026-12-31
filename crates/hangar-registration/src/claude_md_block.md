@@ -13,7 +13,7 @@
 | `scheduled_tasks`, `continue_on_machine` | pedido numa hora marcada: `hangar-send --tasks`; continuar noutra máquina: `--continuar-em <máquina>` |
 | `browser*` | `hangar-preview <verbo>`; mockup: `hangar-preview open <arquivo.html>` |
 | `visual_check` | `hangar-preview shot` antes de editar e depois; mostre o par como em `html_render` |
-| `html_render` | antes e depois de qualquer tela (site, app, celular, relatório): sempre, com `before_after` e as duas imagens, sem esperar pedido; sem MCP, as duas imagens pelo caminho absoluto. Também dados de tendência ou comparação, propostas, plano, fluxo a explicar, sem esperar pedido (em texto não basta): arquivo HTML citado pelo caminho absoluto |
+| `html_render` | antes e depois de qualquer tela (site, app, celular, relatório): sempre, com `before_after` e as duas imagens, sem esperar pedido; sem MCP, as duas imagens pelo caminho absoluto. Proposta, plano ou ideia para ele decidir: `presentation`, também sem pedido; abre em tela cheia e a resposta volta como mensagem. Tendência, comparação e fluxo: `html`. Sem MCP: arquivo HTML citado pelo caminho absoluto |
 
 - **Recado:** por iniciativa própria, só quando o usuário pediu ou há pareamento ativo. Vai só a informação ou o pedido, sem saudação nem apresentação: cada palavra é token pago do outro lado. Outra máquina: endereço completo `servidor::sessao`, também na resposta.
 - **Quem fala no prefixo:**

@@ -111,8 +111,8 @@ function NightHome({ onClose, onPage }: { onClose: () => void; onPage: (page: Pa
           accessibilityState={{ busy: working, disabled: working || !ready }}
           accessibilityLabel={turnsOff ? m.night_turn_off() : m.night_turn_on()}>
           <View style={[styles.goFace, { backgroundColor: turnsOff ? theme.tokens.fillSubtle : c.accent, opacity: ready ? 1 : 0.5 }]}>
-            {working ? <ActivityIndicator size="small" color={turnsOff ? c.text : theme.ink.onAccent} />
-              : <Text style={[styles.goText, { color: turnsOff ? c.text : theme.ink.onAccent }]} maxFontSizeMultiplier={1.3}>{turnsOff ? m.night_turn_off() : m.night_turn_on()}</Text>}
+            {working ? <ActivityIndicator size="small" color={turnsOff ? c.text : theme.ink.onAction} />
+              : <Text style={[styles.goText, { color: turnsOff ? c.text : theme.ink.onAction }]} maxFontSizeMultiplier={1.3}>{turnsOff ? m.night_turn_off() : m.night_turn_on()}</Text>}
           </View>
         </Pressable>
       } />

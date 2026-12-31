@@ -53,7 +53,7 @@
     "agents": ["assistant", "memory", "harnesses", "scheduled", "orchestration", "orchestration_history", "windows", "jev", "bench"],
     "accounts": ["accounts", "limit_switch", "api_keys", "vault"],
     "integrations": ["integrations", "whatsapp", "webhooks", "plugins", "resource_catalog"],
-    "machines": ["servers", "connect", "devices", "shared_config", "guests", "company"],
+    "machines": ["servers", "connect", "devices", "guests", "company"],
     "system": ["status", "diary", "updates", "beta", "advanced", "manual"]
   },
   "pages": {
@@ -120,10 +120,6 @@
     "devices": {
       "area": "blue",
       "icon": "smartphone"
-    },
-    "shared_config": {
-      "area": "teal",
-      "icon": "share-2"
     },
     "accounts": {
       "area": "green",

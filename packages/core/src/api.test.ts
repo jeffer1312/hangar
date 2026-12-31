@@ -15,6 +15,7 @@ import { getConfig, getConfigForServer, patchConfigForServer, getHistory, getHis
 import { createLoopForServer, createSessionForServer, getSessionDefaultsForServer, readSessionDefaultsForServer, getFolderGitForServer, folderGitActionForServer, defaultBase, freshBase, baseChoices, commitsLeftOut, resumeArchivedConversation } from './api';
 import { logoutWhatsApp, uninstallWhatsApp, updateWhatsApp, wipeWhatsApp } from './api';
 import { createApiKey } from './apiKeys';
+import { fetchCostsForServer, fetchUsoForServer, motivoDoServidor } from './index';
 import { mensagemDeErro, formataErro } from './errosApi';
 import { getSyncSetupForServer, getNewChatCommandsForServer } from './api';
 import { fetchSessionsForServer, getSessions, openSessionsStream, probeServerResponse } from './api';
@@ -253,6 +254,7 @@ describe('rotaGenerica — o que pode ir pro diário de uso', () => {
   it('apaga o nome da sessão (agrupa, e não interessa: o campo `sessao` existe pra isso)', () => {
     expect(rotaGenerica('/api/sessions/api-front/select')).toBe('/api/sessions/*/select');
     expect(rotaGenerica('/api/opencode/providers/openai/login/oauth/atm_1/code')).toBe('/api/opencode/providers/openai/login/oauth/*/code');
+    expect(rotaGenerica('/api/presentations/abc123/state')).toBe('/api/presentations/*/state');
     expect(rotaGenerica('/api/opencode/credentials/crd_1')).toBe('/api/opencode/credentials/*');
     expect(rotaGenerica('/api/integrations/x/oauth/start')).toBe('/api/integrations/x/oauth/start');
     expect(rotaGenerica('/api/sessions/api-front/history?limit=40')).toBe('/api/sessions/*/history');
@@ -413,6 +415,7 @@ describe('getHistory', () => {
     await getHistory('sessao', 0);
 
     expect(fetchMock.mock.calls[0][0]).toBe('https://a.test/api/sessions/sessao/history?limit=0');
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({ cache: 'no-store' });
   });
 
   it('a página antiga vem resumida, e o trecho é buscado pelas duas pontas', async () => {
@@ -430,6 +433,14 @@ describe('getHistory', () => {
   it('servidor que não conhece o trecho devolve a conversa inteira, e isso é falha', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('[{"id":"a:1","kind":"user_msg"}]', { status: 200 }));
     await expect(getWorkDetail('sessao', 'a:1', 'a:9', 40)).rejects.toThrow('work_detail_unavailable');
+  });
+
+  it('só quem pede recebe a cauda cortada', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('[]', { status: 200 }));
+    await getHistory('sessao', 40, undefined, undefined, undefined, true);
+    await getHistoryDesde('sessao', 400, null, undefined, undefined, undefined, true);
+    await getHistoryDesde('sessao', 400, null);
+    expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).search)).toEqual(['?limit=40&lite=1', '?limit=400&lite=1', '?limit=400']);
   });
 });
 
@@ -1625,7 +1636,6 @@ it('desde a renovação, custos e uso levam o instante e a conta', async () => {
 });
 
 it('503 de custos vira a frase traduzida com o código; sem envelope fica o status', async () => {
-  const { fetchCostsForServer, fetchUsoForServer, motivoDoServidor } = await import('./index');
   const envelope = { ok: false, error_code: 'costs_no_disk', message: 'índice de custos indisponível',
     detail: { code: 'costs_no_disk', params: { motivo: 'índice de custos indisponível' }, msg: 'índice de custos indisponível — costs_no_disk' } };
   vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify(envelope), { status: 503 }));

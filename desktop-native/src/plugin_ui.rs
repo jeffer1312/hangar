@@ -234,6 +234,11 @@ pub fn shown_band<'a>(tree: &'a Value, promote_tasks: bool, replaced: &[String])
     (!draws_nothing(&band, promote_tasks)).then_some(band)
 }
 
+/// A faixa já tem o fundo dela: caixa dentro de caixa some. Fica a borda com cor pedida e a do que flutua por cima.
+fn borderless_in_band(props: &Value) -> bool {
+    !theme::before_themes() && props["borderColor"].is_null() && props["position"] != "absolute"
+}
+
 /// Nó que não deixa marca na tela: a faixa só com eles ficava como uma caixa vazia entre a conversa e o campo.
 fn draws_nothing(node: &Value, cards: bool) -> bool {
     match node {
@@ -246,7 +251,7 @@ fn draws_nothing(node: &Value, cards: bool) -> bool {
             if own_hover(node).is_some() || strip::parse_direct(node).is_some() { return false; }
             let props = &node["props"];
             matches!(node["type"].as_str(), Some("Box" | "Text"))
-                && props["borderStyle"].is_null() && props["backgroundColor"].is_null()
+                && (props["borderStyle"].is_null() || borderless_in_band(props)) && props["backgroundColor"].is_null()
                 && ["inverse", "underline", "strikethrough"].iter().all(|mark| props[*mark] != true)
                 && children(node).iter().all(|kid| draws_nothing(kid, cards))
         }
@@ -493,7 +498,7 @@ pub struct View<'a> {
 
 /// Onde a árvore está desenhada e o que o app oferece. `links` numera os links na ordem da árvore: o mesmo endereço
 /// duas vezes não repete o id do elemento.
-struct Ctx<'a> { site: &'a str, view: &'a View<'a>, place: Option<f64>, links: std::cell::Cell<usize> }
+struct Ctx<'a> { site: &'a str, view: &'a View<'a>, place: Option<f64>, band_width: Option<f32>, links: std::cell::Cell<usize> }
 
 impl Ctx<'_> {
     /// Id de um trecho: o lugar e o caminho dele na árvore.
@@ -794,11 +799,42 @@ pub fn tab_scroll_target(seen: Option<&str>, ids: &[String], active: Option<&str
     }
 }
 
-/// Conteúdo interno da faixa `above-prompt` sem a moldura externa, para embutir na barra única do rodapé.
-pub fn band_content(tree: &Value, view: &View, promote_tasks: bool) -> Option<AnyElement> {
+/// Só uma ação curta pode dividir a linha com o grupo. O cartão de contexto pode ter absorvido o resto.
+fn single_action(tree: &Value, replaced: &[String]) -> Option<style::ActionSpec> {
+    if tree["type"] != "Box" || own_hover(tree).is_some() || task_card::in_host(tree).is_some() { return None; }
+    if let Some(spec) = strip::parse_direct(tree) {
+        let mut spec = strip::yield_to_cards(spec, replaced)?;
+        if !spec.only_actions() || spec.alert.is_some() || spec.actions.len() != 1 { return None; }
+        return spec.actions.pop().filter(|action| !action.label.contains(['\n', '\r']));
+    }
+    let mut visible = children(tree).iter().filter(|child| !static_hidden(child));
+    let only = visible.next()?;
+    if visible.next().is_some() { return None; }
+    single_action(only, replaced)
+}
+
+pub(crate) struct Band {
+    pub(crate) body: AnyElement,
+    pub(crate) action_width: Option<f32>,
+}
+
+/// A largura acompanha idioma e tamanho da fonte. A ação conserva o botão e o clique do mod.
+pub(crate) fn band_content(tree: &Value, view: &View, promote_tasks: bool, width: f32, inline: Option<&Window>) -> Option<Band> {
     let cleaned = shown_band(tree, promote_tasks, &view.replaced_strips)?;
-    let c = Ctx { site: BAND_SITE, view, place: view.columns, links: Default::default() };
-    Some(node(&cleaned, &c, &Spot::root()))
+    let c = Ctx { site: BAND_SITE, view, place: view.columns, band_width: Some(width), links: Default::default() };
+    let action_width = inline.and_then(|window| {
+        let action = single_action(&cleaned, &view.replaced_strips)?;
+        if action.icon_only { return Some(24.); }
+        let mut style = window.text_style();
+        style.font_family = theme::ui_font().into();
+        style.font_weight = FontWeight::SEMIBOLD;
+        let run = style.to_run(action.label.len());
+        let size = 12.5 + crate::appearance::get().ui_text_offset as f32;
+        let line = window.text_system().shape_line(action.label.into(), px(size), &[run], None);
+        // Espaço do ícone, borda e recuos do botão.
+        Some(f32::from(line.width).ceil() + 40.)
+    });
+    Some(Band { body: node(&cleaned, &c, &Spot::root()), action_width })
 }
 
 /// Minimizar é uma preferência visual do app; o painel continua aberto no mod.
@@ -881,7 +917,7 @@ fn pane_body(pane: &Value, parsed: Option<&panel::PanelSpec>, id: &str, view: &V
     match parsed {
         Some(spec) => panel::render(spec, id, &pane["tree"], pane["plugin"].as_str(), view),
         None => {
-            let c = Ctx { site: id, view, place: pane["columns"].as_f64(), links: Default::default() };
+            let c = Ctx { site: id, view, place: pane["columns"].as_f64(), band_width: None, links: Default::default() };
             node(&pane["tree"], &c, &Spot::root())
         }
     }
@@ -1179,12 +1215,43 @@ fn box_background(p: &Value, place: Hsla) -> Option<Hsla> {
     color(&p["backgroundColor"]).or_else(|| (p["position"] == "absolute").then_some(place))
 }
 
+/// Na faixa do GitHub, só o título entre o número e os indicadores pode ganhar a linha de baixo.
+/// Se o mod mudar de forma ou usar controles no título, vale a árvore original.
+fn pull_request_title(header: &Value) -> Option<String> {
+    if header["props"]["key"] != "cab" { return None; }
+    let [left, right] = children(header) else { return None; };
+    let [toggle, number, title, ..] = children(left) else { return None; };
+    let (plugin, "alternar") = control_ref(toggle, "Button")? else { return None; };
+    if number["type"] != "Text" || title["type"] != "Box"
+        || !children(right).iter().any(|k| control_ref(k, "Button") == Some((plugin, "abrir-pr"))) { return None; }
+    let [text] = children(title) else { return None; };
+    if text["type"] != "Text" || text["props"]["wrap"] != "truncate-end" { return None; }
+    plain_deep(children(text)).filter(|t| !t.is_empty())
+}
+
+fn compact_pull_request(header: &Value, title: String, c: &Ctx, at: &Spot, lit: bool) -> AnyElement {
+    let left = at.child(0, lit);
+    let mut row = div().w_full().flex().flex_wrap().items_center().gap(px(6.)).gap_y(px(2.));
+    for (index, item) in children(&children(header)[0]).iter().enumerate() {
+        if index == 2 { continue; }
+        if index == 1 { row = row.child(node(item, c, &left.child(index, lit))).child(div().flex_1()); }
+        else { row = row.child(node(item, c, &left.child(index, lit))); }
+    }
+    row = row.child(node(&children(header)[1], c, &at.child(1, lit)));
+    div().w_full().min_w_0().flex().flex_col().gap(px(2.)).child(row)
+        .child(div().pl(px(24.)).min_w_0().whitespace_normal().text_color(theme::muted()).child(title))
+        .into_any_element()
+}
+
 /// `Box` do Ink em flexbox do gpui. O padrão do Ink é linha, não coluna.
 fn boxed(v: &Value, p: &Value, c: &Ctx, at: &Spot, lit: bool) -> AnyElement {
     if p["display"] == "none" { return div().into_any_element(); }
     // Com a lista de tarefas oculta na Aparência, o mod fica com as linhas dele, como no `hangar:tasks:v1`.
     if c.site == BAND_SITE && crate::appearance::get().task_list && let Some(card) = task_card::in_host(v) {
-        return task_card::render(&card, c.view);
+        return task_card::render(&card, c.view, c.band_width);
+    }
+    if c.band_width.is_some_and(|width| width < 540.) && let Some(title) = pull_request_title(v) {
+        return compact_pull_request(v, title, c, at, lit);
     }
     if c.site == BAND_SITE && let Some(spec) = strip::parse_direct(v) {
         return match strip::yield_to_cards(spec, &c.view.replaced_strips) {
@@ -1246,7 +1313,7 @@ fn boxed(v: &Value, p: &Value, c: &Ctx, at: &Spot, lit: bool) -> AnyElement {
     if let Some(v) = cols(&first(p, &["marginRight", "marginX", "margin"])) { el = el.mr(px(v)); }
     // O fundo do lugar, opaco: com o vidro o `inset` fica translúcido, e a linha de baixo atravessaria o cartão.
     if let Some(c) = box_background(p, theme::inset().alpha(1.)) { el = el.bg(c); }
-    if p["borderStyle"].is_string() {
+    if p["borderStyle"].is_string() && !(c.site == BAND_SITE && borderless_in_band(p)) {
         el = el.border_1().rounded(px(4.)).border_color(color(&p["borderColor"]).unwrap_or_else(theme::border));
     }
     if p["overflow"] == "hidden" { el = el.overflow_hidden(); }
@@ -1720,6 +1787,52 @@ mod tests {
             assert!(raster_row(&bar).is_none(), "{prop}");
         }
         assert!(raster_row(&json!({"type": "Box", "children": [{"type": "Raster", "props": {"columns": 0}}]})).is_none());
+    }
+
+    #[test]
+    fn only_a_plain_pr_title_can_leave_the_action_row() {
+        let mut header = json!({"type":"Box", "props":{"key":"cab"}, "children":[
+            {"type":"Box", "children":[
+                {"type":"Button", "press":{"plugin":"github-actions"}, "props":{"key":"alternar"}},
+                {"type":"Text", "children":["PR #12"]},
+                {"type":"Box", "children":[{"type":"Text", "props":{"wrap":"truncate-end"}, "children":["feature"]}]},
+                {"type":"Text", "children":["merged"]}
+            ]},
+            {"type":"Box", "children":[{"type":"Button", "press":{"plugin":"github-actions"}, "props":{"key":"abrir-pr"}}]}
+        ]});
+        assert_eq!(super::pull_request_title(&header).as_deref(), Some("feature"));
+        header["children"][0]["children"][2]["children"][0]["children"] = json!([{"type":"Link"}]);
+        assert!(super::pull_request_title(&header).is_none());
+        header["children"][0]["children"][2]["children"][0]["children"] = json!(["feature"]);
+        header["children"][1]["children"][0]["press"]["plugin"] = json!("another");
+        assert!(super::pull_request_title(&header).is_none());
+    }
+
+    #[test]
+    fn single_action_requires_a_short_strip_without_other_visible_content() {
+        let payload = json!({
+            "lead": { "label": "LOG-482", "pane_prefix": "log-" },
+            "actions": [{ "label": "Novidade", "icon": "sparkle", "button_key": "news" }]
+        });
+        let band = |payload: Value| json!({ "type": "Box", "children": [
+            { "type": "engine" }, { "type": "Box", "children": [
+                { "type": "Box", "props": { "key": format!("{}{}", super::strip::STRIP_META_PREFIX, payload), "display": "none" } },
+                { "type": "Button", "props": { "key": "news" } }
+            ] }
+        ] });
+        let cards = ["log-".to_owned()];
+        let simple = band(payload.clone());
+        assert_eq!(super::single_action(&simple, &cards).unwrap().button_key.as_deref(), Some("news"));
+        assert!(super::single_action(&simple, &[]).is_none());
+        let mut alert = payload.clone();
+        alert["alert"] = json!({ "tone": "warn", "title": "Conflito" });
+        assert!(super::single_action(&band(alert), &cards).is_none());
+        let mut long = payload.clone();
+        long["actions"][0]["label"] = json!("Abrir as novidades\nda semana");
+        assert!(super::single_action(&band(long), &cards).is_none());
+        let mut mixed = simple;
+        mixed["children"][0] = json!({ "type": "Text", "children": ["Outro mod"] });
+        assert!(super::single_action(&mixed, &cards).is_none());
     }
 
     #[test]
@@ -2282,14 +2395,15 @@ mod tests {
     fn a_band_that_draws_nothing_does_not_hold_the_bar() {
         let col = |kids: Value| json!({ "type": "Box", "props": { "flexDirection": "column" }, "children": kids });
         for empty in [col(json!([])), col(json!([null, false, "  "])),
-            col(json!([{ "type": "Text", "props": {}, "children": [" "] }, { "type": "engine", "ref": 3 }])), col(json!([col(json!([]))]))] {
+            col(json!([{ "type": "Text", "props": {}, "children": [" "] }, { "type": "engine", "ref": 3 }])), col(json!([col(json!([]))])),
+            json!({ "type": "Box", "props": { "borderStyle": "round" }, "children": [] })] {
             assert!(super::shown_band(&empty, false, &[]).is_none(), "{empty}");
         }
         for drawn in [col(json!([{ "type": "Text", "props": {}, "children": ["oi"] }])), col(json!([{ "type": "Text", "props": {}, "children": [0] }])),
             col(json!([{ "type": "Raster", "props": { "columns": 2 } }])),
             col(json!([{ "type": "Text", "props": { "inverse": true }, "children": ["   "] }])),
             col(json!([{ "type": "Text", "props": { "underline": true }, "children": ["   "] }])),
-            json!({ "type": "Box", "props": { "borderStyle": "round" }, "children": [] })] {
+            json!({ "type": "Box", "props": { "borderStyle": "round", "borderColor": "red" }, "children": [] })] {
             assert!(super::shown_band(&drawn, false, &[]).is_some(), "{drawn}");
         }
     }

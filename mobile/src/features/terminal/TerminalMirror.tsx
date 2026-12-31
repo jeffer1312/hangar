@@ -232,7 +232,7 @@ export function TerminalMirror({ serverId, name, aviso }: Props) {
           accessibilityLabel={m.term_enviar_com_enter()}
           accessibilityRole="button"
         >
-          <Text style={[styles.sendText, { color: theme.tokens.text.inverse }]}>{m.term_envia()}</Text>
+          <Text style={[styles.sendText, { color: theme.palette === 'classic' ? theme.ink.onAction : theme.tokens.text.inverse }]}>{m.term_envia()}</Text>
         </Pressable>
       </View>
 

@@ -556,6 +556,9 @@ jobs:
           api=$(sed -n 's/^pub const CLIENT_API: u32 = \([0-9][0-9]*\);.*/\1/p' ../hangar-api/src/lib.rs)
           test -n "$api" || { echo "::error::CLIENT_API não encontrado em crates/hangar-api/src/lib.rs"; exit 1; }
           gh release upload "$tag" hangar-server-* hangar-cano-* hangar-auth-* --repo "$GITHUB_REPOSITORY" --clobber
+          # O bootstrap baixa o servidor compactado. Por último, para ficar pouco tempo à frente do manifesto.
+          gzip -nk hangar-server-*
+          gh release upload "$tag" hangar-server-*.gz --repo "$GITHUB_REPOSITORY" --clobber
           python3 - "$tag" "$PLATFORM" "$protocol" "$api" <<'EOF'
           import hashlib, json, os, pathlib, random, re, shutil, subprocess, sys, time
 
@@ -574,8 +577,13 @@ jobs:
           # composto das fontes e continua no formato que o instalador e o rust_release.py leem.
           files = {}
           for f in sorted(pathlib.Path().glob("hangar-*")):
+              if f.suffix == ".gz":
+                  continue
               name = next(n for n in ("hangar-server", "hangar-cano", "hangar-auth") if f.name.startswith(n + "-"))
               files[f"{plat}/{name}"] = {"name": f.name, "sha256": hashlib.sha256(f.read_bytes()).hexdigest()}
+              # Campo raso: o bootstrap.sh lê a entrada por grep até a primeira chave que fecha.
+              if name == "hangar-server":
+                  files[f"{plat}/{name}"]["gzip"] = f.name + ".gz"
           put(pathlib.Path(f"server-{plat}.json"),
               {"platform": plat, "commit": sha, "protocol": int(protocol), "api": int(api), "files": files})
 

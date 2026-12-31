@@ -638,8 +638,7 @@ pub fn brain_badge(size_px: f32, icon_size: f32, live: Option<AnyElement>) -> Di
         // Parado acompanha a superfície do tema (sem tingir de azul no Neutro); ao vivo o pulso ganha a cor de destaque.
         None if theme::before_themes() => base.bg(theme::accent().alpha(0.16)).border_1().border_color(theme::accent().alpha(0.24))
             .child(small_icon(IconName::Brain, icon_size, theme::accent_text())),
-        None => base.bg(theme::raised()).border_1().border_color(theme::border_strong())
-            .child(small_icon(IconName::Brain, icon_size, theme::muted())),
+        None => base.child(small_icon(IconName::Brain, icon_size, theme::faint())),
     }
 }
 
@@ -989,6 +988,41 @@ pub fn glass_panel(panel: impl IntoElement, radius: Pixels) -> AnyElement {
     if theme::panel_glass() { Glass::new(panel, radius).into_any_element() } else { panel.into_any_element() }
 }
 
+/// Os lados em que a folha do conteúdo encosta na moldura; o canto só arredonda entre dois deles.
+#[derive(Clone, Copy)]
+pub struct SheetSides { pub top: bool, pub right: bool, pub bottom: bool, pub left: bool }
+
+/// Linha e cantos da folha, por cima do conteúdo: o GPUI só recorta em retângulo, então a cor da moldura cobre a ponta.
+/// Sem `frame` as pontas ficam como estão: na folha solta a tampa apagaria a sombra dela.
+pub fn sheet_edge(sides: SheetSides, frame: Option<Hsla>) -> Div {
+    let radius = theme::page_radius();
+    let SheetSides { top, right, bottom, left } = sides;
+    // Sem barra lateral a faixa de cima ou de baixo arredonda os dois cantos dela.
+    let bars_only = !left && !right;
+    let corners = [top && (left || bars_only), top && (right || bars_only), bottom && (right || bars_only), bottom && (left || bars_only)];
+    div().absolute().inset_0()
+        .children(frame.map(|frame| canvas(|_, _, _| {}, move |area, _, window, _| {
+            let r = px(radius);
+            for (at, _) in corners.iter().enumerate().filter(|(_, on)| **on) {
+                let (x, dx) = if matches!(at, 0 | 3) { (area.left(), 1.) } else { (area.right(), -1.) };
+                let (y, dy) = if at < 2 { (area.top(), 1.) } else { (area.bottom(), -1.) };
+                let mut tip = PathBuilder::fill();
+                tip.move_to(point(x, y));
+                for step in 0..=12 {
+                    let angle = std::f32::consts::FRAC_PI_2 * step as f32 / 12.;
+                    tip.line_to(point(x + r * (dx * (1. - angle.sin())), y + r * (dy * (1. - angle.cos()))));
+                }
+                tip.close();
+                if let Ok(path) = tip.build() { window.paint_path(path, frame); }
+            }
+        }).absolute().inset_0()))
+        .child(div().absolute().inset_0().border_color(theme::border())
+            .when(top, |el| el.border_t_1()).when(right, |el| el.border_r_1())
+            .when(bottom, |el| el.border_b_1()).when(left, |el| el.border_l_1())
+            .when(corners[0], |el| el.rounded_tl(px(radius))).when(corners[1], |el| el.rounded_tr(px(radius)))
+            .when(corners[2], |el| el.rounded_br(px(radius))).when(corners[3], |el| el.rounded_bl(px(radius))))
+}
+
 /// Superfície dos popovers do compositor: mesma borda de vidro e sombra `--elev-2` do web.
 pub fn popover(content: AnyElement, narrow: bool) -> AnyElement {
     popover_rounded(div().when(narrow, |el| el.w(px(380.))).child(content), 12.)
@@ -1019,6 +1053,13 @@ pub fn confirm_alert_with(window: &mut Window, cx: &mut App, title: String, desc
         .when_some(check.clone(), |el, (label, value)| el.child(confirm_check("confirm-check", label, value)))
         .into_any_element();
     confirm_dialog(window, cx, px(360.), px(150.), Some(title), Rc::new(body), Rc::new(|| true), ok, Some(variant), |d| d, act)
+}
+
+/// O mesmo alerta, mais largo e com o texto do Cancelar de quem chama.
+pub fn confirm_alert_or(window: &mut Window, cx: &mut App, title: String, description: String, cancel: String, ok: String,
+    act: impl Fn(&mut Window, &mut App) -> bool + 'static) {
+    let body = move |_: &mut Window, _: &mut App| alert_description(description.clone()).into_any_element();
+    confirm_dialog_or(window, cx, px(440.), px(170.), Some(title), Rc::new(body), Rc::new(|| true), cancel, ok, Some(ButtonVariant::Primary), |d| d, act)
 }
 
 /// Título do alerta de confirmação.
@@ -1060,6 +1101,14 @@ pub fn confirm_dialog(window: &mut Window, cx: &mut App, width: Pixels, height: 
     body: Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>, enabled: Rc<dyn Fn() -> bool>,
     ok: String, variant: Option<ButtonVariant>, restyle: fn(gpui_kit::component::dialog::Dialog) -> gpui_kit::component::dialog::Dialog,
     act: impl Fn(&mut Window, &mut App) -> bool + 'static) {
+    confirm_dialog_or(window, cx, width, height, title, body, enabled, crate::i18n::tr("cancel"), ok, variant, restyle, act)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn confirm_dialog_or(window: &mut Window, cx: &mut App, width: Pixels, height: Pixels, title: Option<String>,
+    body: Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>, enabled: Rc<dyn Fn() -> bool>, cancel: String,
+    ok: String, variant: Option<ButtonVariant>, restyle: fn(gpui_kit::component::dialog::Dialog) -> gpui_kit::component::dialog::Dialog,
+    act: impl Fn(&mut Window, &mut App) -> bool + 'static) {
     use gpui_kit::{base::actions::{Cancel, Confirm}, component::{WindowExt, dialog::DialogFooter}};
     let act = Rc::new(act);
     let pressed = Rc::new(Cell::new(false));
@@ -1078,7 +1127,7 @@ pub fn confirm_dialog(window: &mut Window, cx: &mut App, width: Pixels, height: 
             .child(body(window, cx))
             .footer(DialogFooter::new()
                 .child(OwnFocus { id: "cancel".into(), focus: Some(cancel_focus.clone()),
-                    button: alert_cancel_button().child(anchor(&cancel_from))
+                    button: alert_cancel_button().label(cancel.clone()).child(anchor(&cancel_from))
                         .on_key_down(swap_on_arrows(cancel_focus.clone(), ok_focus.clone()))
                         .on_click(move |_, window, cx| cancel_from.dispatch_action(&Cancel, window, cx)) })
                 .child(OwnFocus { id: "ok".into(), focus: Some(ok_focus.clone()),
@@ -1141,8 +1190,7 @@ pub fn state_chip(state: &str, label: String, large: bool) -> AnyElement {
         .child(label).into_any_element()
 }
 
-/// Selo do estado no cabeçalho da conversa nova: pílula com borda na cor do estado, o arco do Hangar animado enquanto
-/// roda, o nome do estado em negrito e, rodando, há quanto tempo (`since`) o turno começou.
+/// Durante o trabalho, o selo do cabeçalho mostra há quanto tempo o turno começou.
 pub fn beta_state_chip(state: &str, label: String, since: Option<Instant>) -> AnyElement {
     let (bg, fg) = theme::pill(state);
     let icon = match state {
@@ -1153,12 +1201,12 @@ pub fn beta_state_chip(state: &str, label: String, since: Option<Instant>) -> An
         "dead" => Some(small_icon(IconName::CircleX, 14., fg).into_any_element()),
         _ => None,
     };
-    div().id("header-state").flex_shrink_0().h(px(28.)).px(px(12.)).flex().items_center().gap(px(8.)).rounded_full()
-        .bg(bg).border_1().border_color(fg.alpha(0.4)).text_color(fg).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).whitespace_nowrap()
+    div().id("header-state").flex_shrink_0().h(px(30.)).px(px(12.)).flex().items_center().gap(px(7.)).rounded_full()
+        .bg(bg).text_color(fg).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).whitespace_nowrap()
         .children(icon).child(label)
         .when_some(since, |el, since| {
             let shown = format_ago(since.elapsed());
-            el.child(div().font_weight(FontWeight::NORMAL).text_color(theme::muted())
+            el.child(div().font_weight(FontWeight::NORMAL).text_color(theme::muted()).text_size(px(12.))
                     .child(crate::i18n::tr("beta_ago").replace("{time}", &shown)))
                 // Sem a marca animada no selo, nada garante outro desenho da raiz durante um turno longo e calado.
                 .child(div().absolute().size_0().child(AgoTick { key: "header-state-tick".into(), since, shown }))
@@ -1186,7 +1234,7 @@ pub fn subagents_tag(count: usize, short: bool) -> Div {
 /// `short` é a aba, estreita: a etiqueta curta e o espaço menor.
 pub fn subagents_and_review(subagents: usize, short: bool, review: Option<impl IntoElement>) -> Option<Div> {
     let tag = (subagents > 0).then(|| if short { subagents_tag(subagents, true) } else {
-        div().flex_shrink_0().flex().items_center().gap(px(4.)).text_size(px(11.)).text_color(theme::muted())
+        div().flex_shrink_0().flex().items_center().gap(px(4.)).text_size(px(11.5)).text_color(theme::muted())
             .child(bot_glyph(11., theme::muted(), 0.)).child(subagents_label(subagents))
     });
     (tag.is_some() || review.is_some())

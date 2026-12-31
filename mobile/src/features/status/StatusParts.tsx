@@ -249,7 +249,7 @@ export function Mono({ children, color }: { children: ReactNode; color?: string 
 export function ActionButton({ label, icon, onPress, primary }: { label: string; icon: IconName; onPress: () => void; primary?: boolean }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
-  const ink = primary ? INK.onAccent : c.text;
+  const ink = primary ? theme.ink.onAction : c.text;
   return <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={() => { haptic.selection(); onPress(); }}
     style={({ pressed }) => ({ minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: SPACE[1.5], paddingHorizontal: SPACE[3],
       borderRadius: RADIUS.sm, borderWidth: 1, borderColor: primary ? 'transparent' : c.borderStrong,
@@ -495,7 +495,7 @@ export function HealthGlyph({ dims, glow, bands, badge, markColor, mark = true, 
     {badge ? <View pointerEvents="none" style={{ position: 'absolute', top: dims.badge.top, right: dims.badge.right, minWidth: dims.badge.side,
       height: dims.badge.side, borderRadius: RADIUS.full, paddingHorizontal: SPACE[1], alignItems: 'center', justifyContent: 'center',
       backgroundColor: theme.tokens.status.error }}>
-      <Text style={{ color: INK.onAccent, fontSize: theme.base.text[dims.badge.text], fontWeight: theme.base.weight.bold }}>{badge}</Text>
+      <Text style={{ color: theme.ink.onStatus, fontSize: theme.base.text[dims.badge.text], fontWeight: theme.base.weight.bold }}>{badge}</Text>
     </View> : null}
   </>;
 }

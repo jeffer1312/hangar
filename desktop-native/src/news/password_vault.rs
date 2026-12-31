@@ -73,7 +73,7 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
                 .child(app::request_pair(allow, deny))
                 .into_any_element()
         } else {
-            let body = app::approve_body(Some("exec"), &tr("vault_news_command"), allow, deny);
+            let body = app::approve_body(Some("exec"), &tr("vault_news_command"), true, allow, deny);
             app::request_card("news", app::request_heading(tr("vault_request_heading"), &tr("vault_news_machine"), None), title, &tr("vault_news_reason"), body, None)
                 .mx_0().my_0().into_any_element()
         };

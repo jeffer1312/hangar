@@ -1,5 +1,5 @@
-import { healthOf, peerSnap, railMachines, statusBands, type StatusGlow, type StatusHealth, type StatusSnapshot } from '@hangar/core';
-import type { FeedState } from './useStatus';
+import { healthOf, peerSnap, railMachines, statusBands, type Server, type StatusGlow, type StatusHealth, type StatusSnapshot } from '@hangar/core';
+import type { FeedState, StatusView } from './useStatus';
 import { useMemo, useRef } from 'react';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -7,7 +7,9 @@ export interface RailItem {
   id: string;
   label: string;
   local: boolean;
-  /** Fora no bloco local: não é lida, aparece apagada e "não responde". */
+  /** Servidor do app correspondente a esta linha, para abrir conversas direto da máquina. */
+  serverId?: string;
+  /** Fora do ar ou estacionada: não é lida, aparece apagada e "não responde". */
   unreachable: boolean;
   /**
    * A leitura automática falhou sem retrato que ainda valha. É acompanhamento, não bloqueio: fica neutra, com
@@ -25,7 +27,7 @@ export interface RailItem {
 
 /** Mesma máquina, mesmo retrato e mesmo estado: a linha de antes serve. */
 const sameRow = (a: RailItem, b: Omit<RailItem, 'bands' | 'bad'>) => a.id === b.id && a.label === b.label && a.local === b.local
-  && a.unreachable === b.unreachable && a.failed === b.failed && a.snap === b.snap
+  && a.serverId === b.serverId && a.unreachable === b.unreachable && a.failed === b.failed && a.snap === b.snap
   && a.refreshing === b.refreshing && a.staleRead === b.staleRead && a.refreshFailed === b.refreshFailed;
 
 /** `prev`: a lista anterior; a linha que não mudou mantém o mesmo objeto, e o botão em `memo` não redesenha. */
@@ -44,10 +46,66 @@ export function railItems(local: StatusSnapshot, peers: Record<string, FeedState
   });
 }
 
-/** `railItems` recalculado só com retrato novo, daqui ou de fora, guardando as linhas que não mudaram. */
-export function useRailItems(local: StatusSnapshot | undefined, peers: Record<string, FeedState>): RailItem[] | null {
+/**
+ * Trilho montado a partir dos próprios servidores conectados no app, sem depender do `peers.json` de um único servidor.
+ * `primaryId` / `primaryView` é o servidor atualmente aberto via SSE; os demais vêm de `others` (leitura direta).
+ */
+export function serverRailItems(
+  servers: readonly Server[],
+  activeId: string | undefined,
+  primaryId: string | undefined,
+  primaryView: StatusView,
+  others: Record<string, FeedState>,
+  downIds: ReadonlySet<string>,
+  now = Date.now(),
+  prev?: RailItem[] | null,
+): RailItem[] | null {
+  if (servers.length < 2) return null;
+  return servers.map((s) => {
+    const local = s.id === activeId;
+    const isPrimary = s.id === primaryId;
+    let unreachable: boolean;
+    let snap: StatusSnapshot | undefined;
+    let failed: boolean;
+    let refreshing: boolean | undefined;
+    let staleRead: boolean | undefined;
+    let refreshFailed: boolean | undefined;
+    if (isPrimary) {
+      unreachable = primaryView.kind === 'down';
+      snap = primaryView.kind === 'ok' ? primaryView.snap : undefined;
+      failed = primaryView.kind === 'error';
+      refreshing = primaryView.kind === 'ok' ? primaryView.refreshing : undefined;
+      staleRead = primaryView.kind === 'ok' ? !!primaryView.failure : undefined;
+      refreshFailed = primaryView.kind === 'ok' ? !!primaryView.refreshFailed : undefined;
+    } else {
+      unreachable = downIds.has(s.id);
+      const st = others[s.id];
+      snap = unreachable ? undefined : peerSnap(st, now);
+      failed = !unreachable && !snap && !st?.refreshing && !!st?.failure;
+      refreshing = st?.refreshing;
+      staleRead = !!snap && !!st?.failure;
+      refreshFailed = !!snap && !!st?.refreshFailed;
+    }
+    const row = { id: s.id, label: s.label, local, serverId: s.id, unreachable, failed, snap, refreshing, staleRead, refreshFailed };
+    const before = prev?.find((it) => it.id === s.id);
+    if (before && sameRow(before, row)) return before;
+    return { ...row, bands: snap ? statusBands(snap) : null, bad: snap ? healthOf(snap).bad : 0 };
+  });
+}
+
+export function useServerRailItems(
+  servers: readonly Server[],
+  activeId: string | undefined,
+  primaryId: string | undefined,
+  primaryView: StatusView,
+  others: Record<string, FeedState>,
+  downIds: ReadonlySet<string>,
+): RailItem[] | null {
   const prev = useRef<RailItem[] | null>(null);
-  return useMemo(() => (prev.current = local ? railItems(local, peers, Date.now(), prev.current) : null), [local, peers]);
+  return useMemo(
+    () => (prev.current = serverRailItems(servers, activeId, primaryId, primaryView, others, downIds, Date.now(), prev.current)),
+    [servers, activeId, primaryId, primaryView, others, downIds],
+  );
 }
 
 /** Problemas sérios das outras máquinas com retrato válido: somam ao número do ícone. */

@@ -878,7 +878,7 @@ impl Hangar {
         }).absolute().size_0()
     }
 
-    fn machine_ident(&self, key: &str) -> Option<&str> {
+    pub(super) fn machine_ident(&self, key: &str) -> Option<&str> {
         match self.identity_slot(key) { Some(grouping::IdSlot::Known(id)) => Some(id), _ => None }
     }
 
@@ -1360,6 +1360,10 @@ impl Hangar {
             plugin_overlap,
             wanted,
         );
+        // Alinha a pílula à caixa; o painel recua se não couber.
+        let lean = self.lean_composer();
+        let pill_left = if lean { let column = self.chat_column(window); left.max((column.width - column.inner) / 2.) } else { left };
+        let left = pill_left.min(f32::from(viewport.width) - RIGHT_MARGIN - panel_w).max(left);
 
         let show_all = self.coord_float.show_all.contains(&session_target);
         let live_count = snap.children.iter().filter(|c| c.target.is_some() && c.state != "dead").count();
@@ -1549,8 +1553,9 @@ impl Hangar {
 
             let wrapped = div()
                 .absolute()
-                .left(px(left))
-                .bottom(px(BOTTOM_BASE))
+                .left(px(pill_left))
+                // Alinhada à caixa, ela chega perto do botão de ir ao fim, que fica no centro: sobe acima dele.
+                .bottom(px(BOTTOM_BASE + if lean && jump_center { JUMP_RESERVE } else { 0. }))
                 .child(self.mark_cover(super::panes::Area::Conversation))
                 .child(super::popup::anchor(div().child(floating_material(pill, 15.)), crate::tour::anchors::COORD_FLOAT));
             return Some(wrapped.into_any_element());

@@ -955,7 +955,7 @@ impl Hangar {
                     Some(spoken) => {
                         let sections: Vec<settings::Page> = settings::Page::sections().collect();
                         let keys: Vec<&str> = sections.iter().map(|p| p.key()).collect();
-                        match pick_section(spoken, &keys) {
+                        match pick_section(settings::Page::current_key(spoken), &keys) {
                             Some(i) => sections[i],
                             None => return Err(format!("Seção desconhecida: {spoken}. Seções: {}.", keys.join(", "))),
                         }
@@ -1315,7 +1315,8 @@ impl Hangar {
 
     /// Pílula da barra de cima; `None` sem a voz ligada no servidor conectado (ou sem Codex lá) e sem chamada viva, que
     /// pode estar noutro servidor depois de trocar o ativo.
-    pub(super) fn render_voice_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// `compact`: na chamada, só as ondas e o tempo; o resto vai para a dica.
+    pub(super) fn render_voice_pill(&self, compact: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.voice.enabled && self.voice.call.is_none() { return None; }
         let title = tr_shared("codex_voice_title", &[]);
         let failed = self.voice.error.is_some() || self.voice.call_error.is_some();
@@ -1327,20 +1328,24 @@ impl Hangar {
                 .child(chrome::small_icon(IconName::Mic, 14., theme::muted()))
                 .when(failed, |el| el.child(div().size(px(6.)).rounded_full().bg(theme::danger()))))
         } else {
-            let target = self.voice.target.as_ref().map(|(_, name)| short(name));
-            button.child(div().flex().items_center().gap(px(6.)).text_size(px(12.5))
+            let target = self.voice_target();
+            let tip = std::iter::once(self.voice_status()).chain(target.clone()).collect::<Vec<_>>().join(" · ");
+            button.when(compact, |el| el.accessibility_label(tip.clone()).tooltip(tip)).child(div().flex().items_center().gap(px(6.)).text_size(px(12.5))
                 .child(self.render_equalizer(3., 16., 2.))
                 .children(self.call_time().map(|time| div().text_color(theme::text()).child(time)))
-                .child(div().text_color(self.voice_state_color()).child(self.voice_status()))
-                .when(self.voice.mode == Mode::Plan, |el| el.child(div().flex_shrink_0().px(px(5.)).rounded(px(4.)).border_1().border_color(theme::border())
+                .when(!compact, |el| el.child(div().text_color(self.voice_state_color()).child(self.voice_status())))
+                .when(!compact && self.voice.mode == Mode::Plan, |el| el.child(div().flex_shrink_0().px(px(5.)).rounded(px(4.)).border_1().border_color(theme::border())
                     .text_size(px(10.)).text_color(theme::muted()).child(tr("voice_planning"))))
-                .children(target.map(|name| div().text_color(theme::faint()).child(name)))
+                .children(target.filter(|_| !compact).map(|name| div().text_color(theme::faint()).child(name)))
                 .when(self.voice.draft.is_some(), |el| el.child(div().size(px(6.)).rounded_full().bg(theme::warning())))
                 .when(failed, |el| el.child(div().size(px(6.)).rounded_full().bg(theme::danger())))
-                .child(beta_badge()))
+                .when(!compact, |el| el.child(beta_badge())))
         };
         Some(popup::anchor(div(), "topbar-voice").child(button).into_any_element())
     }
+
+    /// O nome curto da sessão com quem a chamada fala.
+    pub(super) fn voice_target(&self) -> Option<String> { self.voice.target.as_ref().map(|(_, name)| short(name)) }
 
     fn voice_status(&self) -> String {
         let Some(Phase::Live) = &self.voice.phase else { return tr_shared("codex_voice_connecting", &[]) };
@@ -1818,9 +1823,9 @@ mod tests {
 
     #[test]
     fn settings_section_is_picked_by_name_never_guessed() {
-        let keys = ["general", "appearance", "voice", "jev", "shared_config", "servers"];
+        let keys = ["general", "appearance", "voice", "jev", "resource_catalog", "servers"];
         assert_eq!(pick_section("Voice", &keys), Some(2));
-        assert_eq!(pick_section("shared config", &keys), Some(4), "separador não conta");
+        assert_eq!(pick_section("resource catalog", &keys), Some(4), "separador não conta");
         assert_eq!(pick_section("server", &keys), Some(5), "pedaço único");
         assert_eq!(pick_section("e", &keys), None, "várias casam: não é palpite");
         assert_eq!(pick_section("banana", &keys), None);

@@ -1,7 +1,6 @@
 // Peças visuais puras de Webhooks: usadas na tela real e na animação da novidade.
 import { Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { INK } from '../../theme/scale';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 export function statusColor(status: number | null | undefined, theme: ReturnType<typeof useUnistyles>['theme']) {
@@ -74,7 +73,7 @@ export function WebhookCard({
           ) : null}
           {onInspect ? (
             <Pressable onPress={onInspect} style={[styles.btn, { backgroundColor: theme.tokens.accent.base, borderColor: 'transparent' }]} accessibilityRole="button">
-              <Text style={[styles.btnTextStrong, { color: INK.onAccent }]}>{m.webhooks_inspect()}</Text>
+              <Text style={[styles.btnTextStrong, { color: theme.ink.onAction }]}>{m.webhooks_inspect()}</Text>
             </Pressable>
           ) : null}
         </View>

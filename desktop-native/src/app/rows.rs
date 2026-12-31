@@ -96,15 +96,17 @@ pub(crate) fn agent_clock() -> Div {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn agent_card(id: SharedString, name: String, description: String, model: Option<String>, failed: bool,
     timer: Option<AnyElement>, mark: Option<AnyElement>, ending: Option<AnyElement>, cx: &App) -> Button {
+    let in_work = !theme::before_themes();
     let tint = if failed { theme::warning() } else { theme::muted() };
     let label = format!("{}: {name} · {description}", super::activity::web("tool_abrir_agente"));
     // Conversa nova: o cartão na largura do conteúdo, ícone solto, o estado antes do modelo e o modelo com o ponto.
     if crate::appearance::conversation_beta() {
         return Button::new(id)
-            .custom(ButtonCustomVariant::new(cx).color(theme::raised()).foreground(theme::text()).hover(theme::hover()).active(theme::hover()))
-            .max_w_full().h(px(40.)).p_0().rounded(px(10.))
+            .custom(ButtonCustomVariant::new(cx).color(if in_work { transparent_black() } else { theme::raised() }).foreground(theme::text()).hover(theme::hover()).active(theme::hover()))
+            .max_w_full().h(px(if in_work { 28. } else { 40. })).p_0().rounded(px(if in_work { 8. } else { 10. }))
             .accessibility_label(label)
-            .child(div().h_full().min_w_0().pl(px(12.)).pr(px(10.)).rounded(px(10.)).border_1().border_color(theme::border())
+            .child(div().h_full().min_w_0()
+                .map(|el| if in_work { el.pl(px(8.)).pr(px(4.)) } else { el.pl(px(12.)).pr(px(10.)).rounded(px(10.)).border_1().border_color(theme::border()) })
                 .flex().items_center().gap(px(10.)).text_size(px(13.))
                 .child(chrome::small_icon(IconName::Bot, 16., tint))
                 .child(div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).text_color(if failed { theme::warning() } else { theme::text() }).child(name))
@@ -116,8 +118,9 @@ pub(crate) fn agent_card(id: SharedString, name: String, description: String, mo
                 .child(chrome::small_icon(IconName::ExternalLink, 14., theme::faint())));
     }
     Button::new(id)
-        .custom(ButtonCustomVariant::new(cx).color(theme::boxed()).foreground(theme::text()).hover(theme::hover()).active(theme::hover()))
-        .w_full().h(px(38.)).px(px(10.)).rounded(px(9.)).border_1().border_color(theme::border())
+        .custom(ButtonCustomVariant::new(cx).color(if in_work { transparent_black() } else { theme::boxed() }).foreground(theme::text()).hover(theme::hover()).active(theme::hover()))
+        .w_full().h(px(if in_work { 28. } else { 38. })).px(px(if in_work { 7. } else { 10. })).rounded(px(9.))
+        .when(!in_work, |el| el.border_1().border_color(theme::border()))
         .accessibility_label(label)
         .child(div().w_full().min_w_0().flex().items_center().gap(px(8.)).text_size(px(13.))
             // Ladrilho de 18 com o ícone de 12, como o do Zeron.
@@ -292,8 +295,13 @@ pub(super) fn tree_row_drawn(last: bool, line: Button, below: Option<AnyElement>
 }
 
 /// As linhas do grupo aberto numa tabela com borda.
-pub(super) fn chip_table(rows: Vec<AnyElement>) -> Div {
-    chip_box().children(rows.into_iter().enumerate().map(|(n, row)| div().when(n > 0, |el| el.border_t_1().border_color(theme::border())).child(row)))
+pub(super) fn chip_table(rows: Vec<AnyElement>) -> Div { ruled(chip_box(), rows) }
+
+/// A caixa das chamadas dentro do bloco de trabalho, que já tem o fundo dele: sem borda. No visual de antes, a de Chips.
+pub(super) fn call_box() -> Div { if theme::before_themes() { chip_box() } else { div().flex().flex_col().rounded(px(8.)).overflow_hidden() } }
+
+pub(super) fn ruled(frame: Div, rows: Vec<AnyElement>) -> Div {
+    frame.children(rows.into_iter().enumerate().map(|(n, row)| div().when(n > 0, |el| el.border_t_1().border_color(theme::border())).child(row)))
 }
 
 impl Hangar {
@@ -625,8 +633,7 @@ impl Hangar {
     pub(super) fn render_lettered(&mut self, id: &str, text: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
         let questions = crate::lettered_questions::parse(text);
         if questions.is_empty() { return None; }
-        let picks = self.selected_key().and_then(|key| self.lettered_picks.get(&key)).filter(|p| p.message == id)
-            .map(|p| p.picks.clone()).unwrap_or_default();
+        let picks = picks_for(&self.lettered_picks, self.selected_key(), id);
         let send = self.lettered_send(id, &questions.iter().map(|q| q.number).collect::<Vec<_>>(), &picks, cx);
         let lines = questions.into_iter().map(|question| {
             let number = question.number;
@@ -639,41 +646,56 @@ impl Hangar {
         Some(div().flex().flex_col().gap(px(4.)).children(lines).children(send).into_any_element())
     }
 
-    /// A resposta em trechos, cada pergunta seguida das letras dela; nada quando ela não tem perguntas.
-    pub(super) fn render_lettered_inline(&mut self, id: &str, markdown: &str, cx: &mut Context<Self>) -> Option<Vec<AnyElement>> {
-        let cuts = crate::lettered_questions::cuts(markdown);
-        if cuts.is_empty() { return None; }
-        let picks = self.selected_key().and_then(|key| self.lettered_picks.get(&key)).filter(|p| p.message == id)
-            .map(|p| p.picks.clone()).unwrap_or_default();
-        let numbers: Vec<Option<u8>> = cuts.iter().map(|(_, q)| q.number).collect();
-        // A resposta inteira desenhada antes (turno em andamento) não fica de sobra: a citação procuraria nela.
-        self.rich.remove(id);
+    /// Só a resposta atual recebe controles.
+    pub(super) fn render_lettered_inline(&mut self, id: &str, markdown: &str, can_reply: bool, cx: &mut Context<Self>) -> Option<Vec<AnyElement>> {
+        let mut local = crate::lettered_questions::InlineCache::default();
+        let cache = match self.prepared.get_mut(id) {
+            Some(Prepared::Message { letters, .. }) => letters,
+            _ => &mut local,
+        };
+        let (groups, changed) = cache.groups(markdown, can_reply);
+        let groups = groups?;
+        let picks = picks_for(&self.lettered_picks, self.selected_key(), id);
+        let mut numbers = Vec::new();
         let mut out = Vec::new();
-        let mut from = 0;
-        let pieces = cuts.into_iter().map(|(end, q)| (end, Some(q))).chain(std::iter::once((markdown.len(), None)));
-        for (n, (end, question)) in pieces.enumerate() {
-            let source = markdown[from..end].trim_end().to_owned();
-            if !source.trim().is_empty() {
-                let key = format!("{id}#q{n}");
-                let extensions = self.answer_extensions(&key, cx);
-                let view = self.text_view_with_extensions(&key, id, source, extensions.clone(), cx);
-                // A citação de um trecho volta à posição dele na resposta inteira.
-                if let Some(rich) = self.rich.get_mut(&key) { rich.offset = Some(from); }
-                out.push(chat_text_runnable(&view, cx, Some(cx.weak_entity()), &key)
-                    .markdown_extensions(extensions).into_any_element());
+        let prefix = format!("{id}#q");
+        let first_tick = self.render_tick;
+        let mut n = 0;
+        let mut text = |range: std::ops::Range<usize>, cx: &mut Context<Self>| {
+            let key = format!("{prefix}{n}");
+            n += 1;
+            let offset = range.start;
+            let source = markdown[range].trim_end().to_owned();
+            let extensions = self.answer_extensions(&key, cx);
+            let view = self.text_view_with_extensions(&key, id, source, extensions.clone(), cx);
+            // Mesmo texto em duas opções: a citação precisa do deslocamento exato de cada uma.
+            if let Some(rich) = self.rich.get_mut(&key) { rich.offset = Some(offset); }
+            chat_text_runnable(&view, cx, Some(cx.weak_entity()), &key).markdown_extensions(extensions)
+        };
+        for group in groups.iter() {
+            if !markdown[group.markdown.clone()].trim().is_empty() {
+                out.push(text(group.markdown.clone(), cx).into_any_element());
             }
-            if let Some(question) = question {
+            if let Some(layout) = &group.layout {
+                let style = theme::conversation_markdown(cx);
+                out.push(lettered_prompt(layout, style, |range| text(range, cx)).into_any_element());
+            }
+            if let Some(question) = &group.answer {
                 let number = question.number;
+                numbers.push(number);
                 // Logo abaixo da pergunta o número já está à vista: a linha leva só as letras.
-                out.push(lettered_line(None, question.letters.into_iter().map(|letter| {
+                out.push(lettered_line(None, question.letters.iter().map(|&letter| {
                     let message = id.to_owned();
                     lettered_button(id, number, letter, crate::lettered_questions::is_picked(&picks, number, letter), cx)
                         .on_click(cx.listener(move |this, _, window, cx| this.pick_letter(message.clone(), number, letter, window, cx)))
                 })).into_any_element());
             }
-            from = end;
         }
-        out.extend(self.lettered_send(id, &numbers, &picks, cx));
+        // Ao trocar de turno, a citação não pode encontrar a vista anterior.
+        if changed {
+            self.rich.retain(|key, rich| rich.row != id || rich.touched > first_tick || (key != id && !key.starts_with(&prefix)));
+        }
+        if can_reply { out.extend(self.lettered_send(id, &numbers, &picks, cx)); }
         Some(out)
     }
 
@@ -712,6 +734,47 @@ impl Hangar {
     }
 }
 
+fn picks_for(sessions: &HashMap<SessionKey, crate::lettered_questions::Picks>, selected: Option<SessionKey>, message: &str)
+    -> crate::lettered_questions::LetteredPicks {
+    selected.and_then(|key| sessions.get(&key)).filter(|p| p.message == message)
+        .map(|p| p.picks.clone()).unwrap_or_default()
+}
+
+fn lettered_prompt(layout: &hangar_api::lettered::Presentation, style: gpui_kit::base::TextViewStyle,
+    mut text: impl FnMut(std::ops::Range<usize>) -> gpui_kit::base::TextView) -> Div {
+    let appearance = appearance::get();
+    let scale = appearance.text_size as f32 / 100.;
+    // As alternativas são texto da resposta, no tamanho e na entrelinha dela; o enunciado é o título, um pouco maior.
+    let (size, line) = scaled_metrics(false);
+    let prompt = text(layout.prompt.clone()).font_weight(FontWeight::SEMIBOLD).text_size(px(1.21 * size))
+        .line_height(relative(1.4 * appearance.line_height as f32 / 100.))
+        .style(style.clone().with_list_marker_width(Some(px(26. * scale)))
+            .with_list_style(StyleRefinement::default().text_color(theme::text()).font_weight(FontWeight::MEDIUM).pr(px(7. * scale))));
+    let options = layout.options.iter().map(|option| {
+        let (ink, fill) = if option.recommendation.is_some() { (theme::accent_text(), theme::accent_dim()) }
+            else { (theme::muted(), theme::boxed()) };
+        let letter = div().flex().items_center().justify_center().flex_shrink_0().rounded(px(6.)).bg(fill)
+            .w(px(24. * scale)).min_h(px(24. * scale))
+            .child(text(option.letter.clone()).style(style.clone().with_foreground(ink)).font_weight(FontWeight::SEMIBOLD).text_size(px(13. * scale)));
+        let title = text(option.title.clone()).font_weight(FontWeight::SEMIBOLD).min_w_0().max_w_full();
+        let tag = option.recommendation.clone().map(|range| {
+            div().rounded(px(5.)).bg(fill).px(px(7. * scale)).py(px(2. * scale))
+                .child(text(range).style(style.clone().with_foreground(ink)).font_weight(FontWeight::MEDIUM).text_size(px(12. * scale)))
+        });
+        let explanation = (!option.explanation.is_empty()).then(|| {
+            div().relative().pl(px(9. * scale)).min_w_0().max_w_full()
+                .child(div().absolute().left_0().top(px(size * line / 2. - 1.5 * scale)).size(px(3. * scale)).rounded_full().bg(theme::faint()))
+                .child(text(option.explanation.clone()).style(style.clone().with_foreground(theme::muted())))
+        });
+        div().flex().items_start().gap(px(12. * scale)).child(letter)
+            .child(div().flex_1().min_w_0().flex().flex_wrap().items_center().gap_x(px(7. * scale))
+                .text_size(px(size)).line_height(relative(line))
+                .child(title).children(tag).children(explanation))
+    });
+    div().flex().flex_col().gap(px(14. * scale)).child(prompt)
+        .child(div().flex().flex_col().gap(px(11. * scale)).children(options))
+}
+
 fn prominent_letters() -> bool { appearance::get().answer_buttons == appearance::AnswerButtons::Prominent }
 
 /// Uma linha de letras: o número da pergunta e os botões dela, e no Destacado o "Responder:" antes deles. A conversa e
@@ -723,26 +786,45 @@ pub(crate) fn lettered_line(number: Option<u8>, buttons: impl IntoIterator<Item 
         .children(buttons)
 }
 
+struct LetterColors {
+    fill: Hsla,
+    ink: Hsla,
+    hover: Hsla,
+    border: Hsla,
+    pressed: (Hsla, Hsla),
+}
+
+fn letter_colors(prominent: bool, on: bool) -> LetterColors {
+    let (fill, ink, hover, border) = if on {
+        let accent = theme::accent();
+        (accent, theme::letter_ink(accent), accent, theme::accent_focus())
+    } else if prominent {
+        (theme::accent_dim(), theme::accent_text(), theme::selected_row(), theme::accent_focus())
+    } else {
+        (theme::boxed(), theme::text(), theme::hover(), theme::border_strong())
+    };
+    let press = theme::accent_press();
+    LetterColors { fill, ink, hover, border, pressed: (press, theme::letter_ink(press)) }
+}
+
 /// O botão de uma letra, sem o clique: `on` é a escolhida.
 pub(crate) fn lettered_button(message: &str, number: Option<u8>, letter: char, on: bool, cx: &App) -> Button {
     let choice = format!("{}{letter}", number.map(|n| n.to_string()).unwrap_or_default());
     let id = SharedString::from(format!("lettered-{message}-{choice}"));
     let label = tr("lettered_answer").replace("{choice}", &choice);
-    if prominent_letters() {
-        let accent = theme::accent();
-        // Escolhida: cheia na cor de destaque, com a tinta que lê sobre ela.
-        let (fill, ink, hover) = if on { (accent, theme::on_accent(), accent) } else { (accent.opacity(0.12), accent, accent.opacity(0.2)) };
-        return Button::new(id)
-            .custom(ButtonCustomVariant::new(cx).color(fill).foreground(ink).hover(hover).active(if on { accent } else { accent.opacity(0.28) }))
-            .small().h(px(30.)).min_w(px(36.)).rounded(px(8.)).border_1().border_color(if on { accent } else { accent.opacity(0.55) })
-            .font_weight(FontWeight::SEMIBOLD).selected(on).label(letter.to_string()).accessibility_label(label);
+    let prominent = prominent_letters();
+    let colors = letter_colors(prominent, on);
+    // O kit dilui a cor em repouso e usa a cor ativa na seleção.
+    let button = Button::new(id)
+        .custom(ButtonCustomVariant::new(cx).color(colors.fill).foreground(colors.ink).hover(colors.hover).active(colors.fill))
+        .bg(colors.fill).border_color(colors.border)
+        .active(|style| style.bg(colors.pressed.0).text_color(colors.pressed.1))
+        .small().border_1().selected(on).label(letter.to_string()).accessibility_label(label);
+    if prominent {
+        button.h(px(30.)).min_w(px(36.)).rounded(px(8.)).font_weight(FontWeight::SEMIBOLD)
+    } else {
+        button.min_w(px(32.)).rounded(px(6.))
     }
-    Button::new(id)
-        .custom(ButtonCustomVariant::new(cx).color(if on { theme::accent() } else { theme::boxed() })
-            .foreground(if on { theme::accent_text() } else { theme::text() }).hover(theme::hover()).active(theme::hover()))
-        .small().min_w(px(32.)).rounded(px(6.)).border_1().border_color(if on { theme::accent() } else { theme::border_strong() })
-        .selected(on).label(letter.to_string())
-        .accessibility_label(label)
 }
 
 /// As linhas `from..to` recortadas da fonte, sem o terminador da última (`\n` ou `\r\n`). `starts` é o começo de
@@ -829,6 +911,92 @@ pub(crate) fn task_columns(available_width: f32, count: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lettered_buttons_follow_the_current_palette_and_preference() {
+        use crate::appearance::{AnswerButtons, Appearance, with_test_appearance};
+        use crate::theme;
+        use hangar_themes::color::contrast;
+        let rgb = |color: super::Hsla| u32::from(color.to_rgb()) >> 8;
+        for palette in hangar_themes::builtin::all() {
+            let mut appearance = crate::themes::applied(palette, Appearance::default());
+            for (preference, prominent) in [(AnswerButtons::Subtle, false), (AnswerButtons::Prominent, true)] {
+                appearance.answer_buttons = preference;
+                with_test_appearance(appearance, || {
+                    assert_eq!(super::prominent_letters(), prominent);
+                    let idle = super::letter_colors(prominent, false);
+                    let expected = if prominent { (theme::accent_dim(), theme::accent_text()) } else { (theme::boxed(), theme::text()) };
+                    assert_eq!((idle.fill, idle.ink), expected, "{}", palette.id);
+                    let picked = super::letter_colors(prominent, true);
+                    assert_eq!(picked.fill, theme::accent(), "{}", palette.id);
+                    for (fill, ink) in [(picked.fill, picked.ink), picked.pressed] {
+                        assert!(contrast(rgb(ink), rgb(fill)) >= 4.5, "{}", palette.id);
+                    }
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn lettered_buttons_keep_contrast_with_a_custom_accent_matching_the_background() {
+        use crate::appearance::{Appearance, Hex, Swatch, ThemeMode, with_test_appearance};
+        use crate::theme;
+        use hangar_themes::color::contrast;
+        let rgb = |color: super::Hsla| u32::from(color.to_rgb()) >> 8;
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            for accent in [0x111114, 0xfdfcfc, 0x777777, 0xffff00] {
+                let mut appearance = Appearance { theme: mode, ..Appearance::default() };
+                appearance.colors_mut(mode == ThemeMode::Dark).accent = Swatch::Custom(Hex(accent));
+                with_test_appearance(appearance, || {
+                    for prominent in [false, true] {
+                        for on in [false, true] {
+                            let colors = super::letter_colors(prominent, on);
+                            if on {
+                                assert_eq!((colors.fill, colors.ink), (theme::accent(), theme::on_accent()));
+                            } else if prominent {
+                                assert_eq!((colors.fill, colors.ink), (theme::accent_dim(), theme::accent_text()));
+                            }
+                            for (fill, ink) in [(colors.fill, colors.ink), (colors.hover, colors.ink), colors.pressed] {
+                                assert!(contrast(rgb(ink), rgb(fill)) >= 4.5, "{accent:06x} prominent={prominent} on={on}");
+                            }
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn lettered_choices_are_scoped_to_the_selected_session_and_message() {
+        use crate::lettered_questions::{Picks, compose};
+        let session = |file: &str| super::SessionKey { server: "s".into(), name: "map".into(), jsonl: file.into() };
+        let mut selected = Picks::default();
+        selected.pick("q", None, 'A', "Sim.");
+        selected.pick("q", None, 'C', "Sim. A");
+        let sessions = super::HashMap::from([(session("first"), selected)]);
+        assert!(super::picks_for(&sessions, Some(session("second")), "q").is_empty());
+        assert!(super::picks_for(&sessions, Some(session("first")), "next").is_empty());
+        assert_eq!(compose(&super::picks_for(&sessions, Some(session("first")), "q")), "AC");
+    }
+
+    #[test]
+    fn lettered_quotes_locate_the_second_occurrence_after_markup_and_copy_keeps_the_original() {
+        use crate::api::dto::{ChatEvent, ChatEventExt};
+        use crate::{context_refs, lettered_questions};
+        let text = "Região <antiga>.\r\n\r\n1. Onde?\r\n- **A) Ler `área`** (Recomendado) — [Mapa](https://example.org)\r\n- **B) Ler `área`**";
+        let event = ChatEvent { kind: "assistant_msg".into(), text: Some(text.into()), ..Default::default() };
+        let super::Prepared::Message { markdown, map, .. } = super::prepare_message(&event, &Default::default()) else { panic!() };
+        assert!(markdown.contains("&lt;antiga>"));
+        let groups = lettered_questions::inline_groups(&markdown, false).unwrap();
+        let options = &groups[0].layout.as_ref().unwrap().options;
+        assert_eq!(&markdown[options[0].explanation.clone()], "[Mapa](https://example.org)");
+        let title = options[1].title.clone();
+        let start = title.start + "Ler `".len();
+        let quote = context_refs::quote_from("m", text, map.to_source(start..start + "área".len())).unwrap();
+        assert_eq!(quote.text, "`área`");
+        assert_eq!(context_refs::locate(text, &quote).unwrap().start, text.rfind("`área`").unwrap());
+        assert_eq!(event.body(), text);
+    }
+
     #[test]
     fn task_columns_scales_with_width_and_step_count() {
         assert_eq!(super::task_columns(360., 9), 1);

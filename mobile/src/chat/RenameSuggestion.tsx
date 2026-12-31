@@ -185,6 +185,6 @@ const styles = StyleSheet.create((theme) => ({
   pressed: { backgroundColor: theme.tokens.bg.hover },
   primary: { backgroundColor: theme.tokens.accent.base, borderColor: theme.tokens.accent.base },
   primaryPressed: { backgroundColor: theme.tokens.accent.press, borderColor: theme.tokens.accent.press },
-  primaryText: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold, color: theme.ink.onAccent },
+  primaryText: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold, color: theme.ink.onAction },
   off: { opacity: 0.45 },
 }));

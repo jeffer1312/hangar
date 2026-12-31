@@ -1,13 +1,13 @@
 import { useContext, useEffect, useMemo, useRef } from 'react';
-import { Pressable, Text, View } from 'react-native';
-import Animated, { Easing, FadeIn, FadeInDown, useAnimatedStyle, useReducedMotion } from 'react-native-reanimated';
+import { Animated as NativeAnimated, Pressable, Text, View } from 'react-native';
+import Animated, { Easing, FadeIn, FadeInDown, useReducedMotion } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { computerClock, computerStepIcon, computerStepText, formatDuration, splitComputerSteps, type ComputerStepIcon, type EtapaFerramenta } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { withAlpha } from '../../features/config/colors';
 import { DisclosureChevron } from '../../ui/DisclosureChevron';
 import { Icon, type IconName } from '../../ui/Icon';
-import { useLoop } from '../../ui/useLoop';
+import { loopCurve, useNativeLoop } from '../../ui/useNativeLoop';
 import { useNow } from '../../ui/useNow';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
 
@@ -26,9 +26,10 @@ function Clock({ since }: { since: number }) {
 
 function Spinner() {
   const { theme } = useUnistyles();
-  const { value: turn } = useLoop(true, 900, { to: 360 });
-  const spin = useAnimatedStyle(() => ({ transform: [{ rotate: `${turn.value}deg` }] }));
-  return <Animated.View style={[styles.spinner, { borderColor: theme.tokens.accent.dim, borderTopColor: theme.tokens.accent.base }, spin]} />;
+  const reduced = useReducedMotion();
+  const turn = useNativeLoop(!useContext(WorkingMarkPaused) && !reduced, 900);
+  const spin = useMemo(() => ({ transform: [{ rotate: loopCurve(turn, (t) => `${t * 360}deg`, 1) }] }), [turn]);
+  return <NativeAnimated.View style={[styles.spinner, { borderColor: theme.tokens.accent.dim, borderTopColor: theme.tokens.accent.base }, spin]} />;
 }
 
 function StepText({ verb, target, strong = false }: { verb: string; target: string; strong?: boolean }) {

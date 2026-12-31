@@ -42,6 +42,43 @@ const ENTRIES: &[HelpEntry] = &[
 - **Sessão já aberta vira filha:** `pair` com `alvo`, `link: true` e a tarefa em `initial_prompt` (em Claude, Codex e Antigravity chega com a linha de filha e a resposta volta sozinha; em Pi, omp, Kimi e OpenCode, só como recado). Não use `new_session` com `resume`: ele abre outra sessão com a conversa, não liga a que está aberta."#
     },
     HelpEntry {
+        topic: "presentation",
+        aliases: &["apresentação", "apresentacao", "proposta", "slides"],
+        summary: "Apresentação em tela cheia com cenas prontas ou livres, e a API `hangar` das cenas.",
+        tools: &[],
+        doc: r##"# presentation — apresentação interativa (`html_render` com `presentation`)
+
+O dono vê um botão na conversa, abre em tela cheia, percorre as cenas, escolhe, comenta, salva se quiser e envia. A resposta chega como mensagem dele, começando por `Resposta à apresentação "<título>"`.
+
+- **Antes de publicar:** levante os dados reais (código, rotas, banco) e confira com `draft: true` e `width: 1400`: o print traz todas as cenas empilhadas, e `console` traz o erro de cada uma. Corrigir depois de publicada é publicar outra.
+- **Quantas cenas:** as que o assunto pede. Um plano simples sai com duas ou três; escolha só, com uma cena de `decisions`.
+- **Exemplo:**
+```json
+{"title": "Servidor do chat", "presentation": {
+  "summary": "Onde fica, como funciona e o que falta decidir",
+  "scenes": [
+    {"title": "Onde fica", "headline": "Uma peça nova no meio do que já existe", "kind": "map",
+     "nodes": [{"id": "app", "label": "App", "note": "já existe"},
+               {"id": "srv", "label": "{{nome}}", "highlight": true, "text": "Recebe e guarda as mensagens.",
+                "children": [{"label": "Mensagens", "items": [{"title": "Enviar", "detail": "POST /mensagens"}]}]},
+               {"id": "bd", "label": "PostgreSQL"}],
+     "links": [["app", "srv"], ["srv", "bd"]]},
+    {"title": "Caminho", "kind": "flow", "cases": [{"name": "Enviar", "lanes": ["App", "Servidor"],
+     "steps": [{"from": "App", "to": "Servidor", "label": "Envia", "code": "POST /mensagens"}]}]},
+    {"title": "Decisões", "kind": "decisions", "items": [{"id": "nome", "question": "Como se chama?",
+     "options": [{"label": "chat-servidor", "text": "Segue os outros nomes.", "suggested": true}, {"label": "chat-api"}], "free": true}]},
+    {"title": "Protótipo", "html": "<div id=\"tela\"></div>", "css": "#tela{height:420px}",
+     "js": "const b=document.createElement('button');b.textContent='Gostei';b.onclick=()=>hangar.answer('Protótipo','aprovado');el.append(b)"}
+  ]}}
+```
+- **Cena:** `title`, `headline`, `text`, `id`, `kind`, `html` ou `path`, `css`, `js`; `approve: false` tira os botões de aprovar e comentar. `js` roda depois do `html` da cena, com `el` (a cena), `hangar` e `scene`, e aceita `await`.
+- **Apresentação:** `summary`, `scenes`, `accent` (cor), `css`, `js` (roda uma vez, com `hangar`), `start` (cena inicial), `send_label`, `reply: false` (só mostrar, sem resposta). `checklist` aceita `labels: {ok, pending, no}` e `item_label`.
+- **Tela inteira sua:** `html` ou `path` no lugar de `scenes`. O documento é seu, a moldura não aparece e a API `hangar` já está carregada: ponha você o botão que chama `hangar.send()`.
+- **API `hangar`:** `answer(rótulo, valor)` (`null` tira), `get(chave, padrão)`, `set(chave, valor)`, `response()` (o texto montado), `send(texto?)`, `save()`, `go(índice, id ou título)`, `next()`, `prev()`, `on("change" | "scene" | "sent", função)`, `reducedMotion`, e as cenas prontas em `map`, `flow`, `checklist`, `decisions` e `steps`, cada uma `(el, dados)`. O que passa por `set` e `answer` volta quando a pessoa reabre.
+- **Aparência:** as variáveis de tema do `html_render`. Imagem local por caminho absoluto é embutida no campo `image` e dentro de `html` e `css`. A cena ocupa a tela: altura em px ou flex, com largura fluida até ~390 px, para o celular.
+- **App antigo** mostra a apresentação dentro da conversa, sem o botão; ali Enviar copia a resposta."##,
+    },
+    HelpEntry {
         topic: "html_render",
         aliases: &["html", "diagrama"],
         summary: "Regras de rascunho (`draft`), layout fluido, variáveis de tema e `own_theme`.",
@@ -49,6 +86,7 @@ const ENTRIES: &[HelpEntry] = &[
         doc: r#"# html_render — guia detalhado
 
 - **Fluxo de publicação:** chame antes do texto final. Perguntas sobre a página (`AskUserQuestion`) vão em chamada separada depois desta. O leitor já vê a página acima da resposta — complemente apenas o que ela não mostra. Página publicada é imutável: para corrigir, publique novamente.
+- **Proposta, plano ou ideia para decidir:** `presentation`, com o guia em `hangar_help(topic="presentation")`.
 - **Antes e depois (`before_after`):** no lugar de `html`, uma lista de telas, cada uma com `title`, `before` e `after` (caminhos absolutos de imagem; até 12 telas). Vale para qualquer origem: site, app de desktop, celular, relatório, PDF em imagem. O Hangar monta a cortina de arrastar e o lado a lado. Tire os dois prints no mesmo tamanho e no mesmo estado, o de antes antes de mudar; se a tela já mudou, tire-o da versão anterior do código. Ex.: `{"title": "Página do PSS", "before_after": [{"title": "Opções", "before": "/abs/opcoes-antes.png", "after": "/abs/opcoes-depois.png"}]}`.
 - **Rascunho e validação (`draft: true`):** devolve print em imagem, `console` e `heights`. Use `width` (240–1600, padrão 728; ~390 para celular, ~1400 para coluna larga) e `theme` (`dark`|`light`) para conferir as outras larguras e o tema claro. O print vai até 4000 px, em partes quando é comprido; `content_height` é a altura real, e na conversa a página aparece inteira. Confira por esse print e publique: o dono vê a página uma vez, na conversa.
 - **Mockup de tela:** vai no navegador da sessão, não aqui (`hangar_help(topic="mockup")`). Só com o dono no celular ou o app desktop fechado ele sai por `html_render`.
@@ -68,7 +106,7 @@ const ENTRIES: &[HelpEntry] = &[
 - **Comece por `action: "schema"`:** devolve o JSON Schema completo, o exemplo Tokyo Night e todas as regras de validação.
 - **Ações:** `schema`, `list` (embutidos `classic`, `neutral`, `tokyo-night`, `dark`, `dark-contraste`, `claro`, `claude`, `fiorde`, `vidro` + do usuário e `active`), `install` (`theme` objeto ou `path` `.hangar-theme`/`.json`, `fonts` opcional `{"fonts/Minha.ttf":"<base64>"}`, `apply` padrão `true`), `apply` (`id`), `export` (`id`; sem `path` devolve JSON; com `path` grava `.hangar-theme`), `remove` (`id`, só tema do usuário). `server` atua noutra máquina de `peers.json`.
 - **Formato (`format: 1`):** `id` (`a-z`, `0-9`, `-`, 2–40 chars), `name`, `description`, `author`, `dark` e/ou `light`, `fonts` (`ui`, `reading`, `mono`, `files`), `radii` (`panel` 0–40, `control` 0–24, `pill`), `accent_source` (`fixed`|`system`), `settings` (ex.: `{"navigation":"bottom_tabs","panels":"floating","tool_look":"claude_desktop","column":100,"composer_pills":"ghost","composer_button":"circle","ui_text_offset":2}`; `ui_text_offset` 0–4).
-- **Paleta:** obrigatórios `background`, `sidebar`, `surface`, `inset`, `hover`, `user_bubble`, `selected`, `popover`, `raised`, `text`, `text_muted`, `text_faint`, `accent`. Opcionais: `on_accent`, `line`, `line_strong`, `border`, `border_strong`, `floating_background`, `floating_sidebar`, `floating_surface`, `floating_bubble`, `accent_soft`, `accent_text`, `glow`, `tab_text`, `tab_active_background`, `tab_active_border`, `tab_background`, `tab_border`, `composer_background`, `composer_border`, `input_background`, `link`, `code_background`, `code_text`, `success`/`warning`/`danger`/`info` (`{color, text, background}`) e `syntax` (`keyword`, `function`, `type`, `string`, `comment`, `number`, `constant`, `variable`, `operator`, `punctuation`, `tag`, `attribute`).
+- **Paleta:** obrigatórios `background`, `sidebar`, `surface`, `inset`, `hover`, `user_bubble`, `selected`, `popover`, `raised`, `text`, `text_muted`, `text_faint`, `accent`. Opcionais: `on_accent`, `line`, `line_strong`, `border`, `border_strong`, `floating_background`, `floating_sidebar`, `floating_surface`, `floating_bubble`, `accent_soft`, `accent_text`, `glow`, `logo_middle`, `logo_inner`, `tab_text`, `tab_active_background`, `tab_active_border`, `tab_background`, `tab_border`, `composer_background`, `composer_border`, `input_background`, `link`, `code_background`, `code_text`, `success`/`warning`/`danger`/`info` (`{color, text, background}`) e `syntax` (`keyword`, `function`, `type`, `string`, `comment`, `number`, `constant`, `variable`, `operator`, `punctuation`, `tag`, `attribute`).
 - **Cores e contraste:** aceita `#rrggbb`, `#rrggbbaa`, `transparent`, `accent` ou `mix(<cor> 30%, <cor>)`. `background` deve ser opaco; `text` e `text_muted` exigem contraste >= 4,5:1 sobre `background`/`sidebar`/`surface`/`composer_background` (e `popover`/`tab_active_background` para `text`).
 - **Fontes embutidas:** Geist, Inter, JetBrains Mono, Geist Mono, Instrument Sans, Source Serif 4, Plus Jakarta Sans, IBM Plex Mono, Manrope (outra fonte precisa vir em `fonts.files`)."#,
     },
@@ -137,7 +175,7 @@ Quando o Ardia (Beta) está ligado e o navegador Ardia está aberto nesta máqui
 - **Pedido em uma frase:** "compara a tela" (ou "confere se a tela mudou só onde devia") = `before` com a `url` da tela, a mudança, `after`.
 - **Comparação em HTML:** além dos prints, o par guarda o HTML congelado (sem script, sem senha) de antes e depois; o `after` devolve em `compare` o caminho da página que rola inteira e marca o que mudou. O dono abre pelo cartão do fim do turno; `browser_open` com esse caminho abre no navegador da sessão (só quando o navegador é desta máquina).
 - **Tool ausente:** nos primeiros segundos da sessão o MCP do Hangar ainda pode estar conectando; procure a tool de novo antes de concluir que ela não existe.
-- **Limites:** serve para URLs que sobrevivem ao reload (para modais/estados transitórios, use `browser` com `shot`). Em sessão Claude com o interruptor da conversa ligado e página local aberta, edições sem `visual_check` disparam captura automática no fim do turno."#,
+- **Limites:** serve para URLs que sobrevivem ao reload (para modais/estados transitórios, use `browser` com `shot`)."#,
     },
     HelpEntry {
         topic: "sessions",
@@ -179,10 +217,28 @@ Quando o Ardia (Beta) está ligado e o navegador Ardia está aberto nesta máqui
 
 - **Regra central:** segredos nunca passam pelo chat. Peça credenciais novas com `request_secret` (`label`, `reason`, `placeholder`, `temporary: true` dura 24 h só nesta sessão; aguarda até 10 min e devolve o nome da `entry` em `saved`).
 - **`vault_list`:** lista entradas (`name`, usuário, site e política `ask`|`free`), sem valores.
-- **`vault_exec`:** executa `command` no shell da sessão com `entry` na variável de ambiente `env` (`$TOKEN`); saída limitada aos últimos 8 KB com o segredo mascarado por `••••` (`timeout_s` padrão 120).
+- **`vault_exec`:** executa `command` no shell da sessão com `entry` na variável de ambiente `env` (`$TOKEN`); saída limitada aos últimos 8 KB com o segredo mascarado por `••••` (`timeout_s` padrão 120). No Linux, entrada com site `https` cadastrado entrega ao comando um valor provisório: o Hangar põe a senha real nos cabeçalhos dos pedidos HTTPS a esse site (e subdomínios), por um proxy só do comando. Esse valor só funciona durante o comando: não serve para login que grava a credencial (`gh auth login`, `docker login`). `note` na resposta diz por que a senha não chegou lá; não insista nem tente obter o valor real: diga ao dono o que ela pede.
 - **`vault_file`:** grava `entry` em arquivo privado temporário (0600 / ACL própria, some ao fechar a sessão ou em 24 h) e devolve `file`, `bytes`, `chars` e `ends_with_newline`. Passe apenas o caminho ao programa consumidor — nunca leia, conte, meça ou calcule hash do arquivo.
 - **`vault_fill`:** preenche campo `@eN` no navegador com `field: "username"` ou `"password"` (apenas no domínio/subdomínio da `url` da entrada); depois disso, `snapshot`/`eval`/`text`/`console` mascaram o valor com `••••`.
-- Entradas com `policy: ask` aguardam aprovação do dono por até 10 min."#,
+- Entradas com `policy: ask` aguardam aprovação do dono por até 10 min; aprovada, a mesma entrada sai sem novo pedido até o fim do turno, quando o Hangar reconhece o turno da sessão; senão (Kimi, Pi, omp e Antigravity com terminal, ou cofre em máquina de versão anterior), cada uso pede."#,
+    },
+    HelpEntry {
+        topic: "own_assistant",
+        aliases: &["assistente_proprio", "meu_assistente"],
+        summary: "Ligar no Hangar a página de um assistente do dono (`connect_assistant`) e o que a página combina com o app.",
+        tools: &["connect_assistant"],
+        doc: r#"# Assistente próprio — guia detalhado
+
+- **O que é:** uma página web do dono que abre numa aba do Hangar do computador, com botão na barra de cima. O dono liga pelo cartão; não peça a ele para colar endereço, senha ou token.
+- **`connect_assistant` (`name`, `url`):** chame com a página já no ar e testada. `https` ou, em `http`, só endereço desta máquina: fora disso o navegador não abre o microfone e o app não entrega a chave. O cartão aparece na conversa desta sessão no app do computador. `connected`: o dono aceitou e a chave foi emitida; o app grava em seguida. Peça a ele para conferir o botão na barra e, se não aparecer, peça de novo. `declined`: não peça de novo sem ele pedir. `timed_out`: ele não respondeu em 10 min; pergunte antes de repetir.
+- **A chave:** é só da página, sai em Configurações › Assistente e para de valer quando o dono troca para outro site (outro domínio ou porta) ou desliga o assistente. Você nunca a recebe, e não a procure em arquivo nem no navegador.
+- **Do lado da página**, só no quadro principal do endereço ligado:
+  - `window.hangarAssistant.features` lista o que este app atende; confira antes de pedir. `window.hangarAssistant.postMessage(JSON.stringify({type}))` manda o recado.
+  - `ready`: a página carregou e pode receber pedido (sem ele, a faixa não abre). `closed`: a conversa por voz acabou.
+  - `{"type": "session", "session": "nome"}` abre uma sessão no app (`máquina::nome` para outra máquina).
+  - `{"type": "access"}` pede a chave (com `access` em `features`). A resposta chega pelo evento da janela `hangar-assistant`, em `event.detail`: `{action: "access", url, token}`; `url` e `token` vêm nulos quando não há chave. Registre o ouvinte antes de pedir e peça a cada carga.
+  - O mesmo evento traz `{action: "talk"}` (começar ou encerrar a conversa) e `{action: "stop"}`.
+- **Usar a chave:** `Authorization: Bearer <token>` nas rotas do Hangar em `url`. Guarde só na memória da página ou, se ela tem servidor próprio, na memória dele: nada de URL, log, `localStorage` ou arquivo. Resposta 401: a chave foi trocada ou tirada; peça `access` uma vez e, sem chave nova, mostre que o acesso acabou."#,
     },
     HelpEntry {
         topic: "whatsapp",
@@ -197,7 +253,7 @@ Quando o Ardia (Beta) está ligado e o navegador Ardia está aberto nesta máqui
 - **Rascunho (`whatsapp_draft`):** crie somente quando o dono pedir explicitamente o envio e mostre destino, texto e arquivo antes. Aceita `text` (até 4096 chars), `file` (absoluto, até 100 MB; bloqueia pastas ocultas exceto `~/.hangar/worktrees/`, `.env*`, `*.key`, `*.pem` e symlinks) e `reply_to`. Aguarda até ~9 min pela decisão do dono no app:
   - `sent`: enviado (se `edited: true`, informe que saiu `sent_text`, não o `text` original).
   - `declined` / `expired`: não enviado.
-  - `failed`: não enviado, exceto `error: unconfirmed` (pode ter saído).
+  - `failed`: não enviado, exceto `error: unconfirmed` ou `interrupted` (pode ter saído).
   - `sending`: aprovado e ainda saindo — confira depois em `whatsapp_read`.
   - Nunca recrie o mesmo rascunho sem novo pedido do dono (inclusive em erros que retornam `id` do rascunho)."#,
     },
@@ -248,7 +304,7 @@ Falta de tool não quer dizer que o Hangar não faz: o app chama rotas do servid
 - **Conta:** `GET …/conta` lista os destinos; `POST …/conta` `{"config_dir":"…"}` (Claude) ou `{"engine_account":"…"}` (motor).
 - **Terminal ou sem terminal:** `POST …/modo-execucao` `{"terminal":true}`. Recarregar: `POST …/recarregar`.
 - **Retomar e reabrir:** `POST …/resume` (`{"session_id":"<uuid>"}` opcional) retoma a conversa da sessão; sessão derrubada (estado `dead` em `sessions`): `POST …/reopen` (`?continue=1` segue o turno) ou `POST …/dismiss` para tirá-la da lista; com `lifecycle_id` na linha (queda do psmux no Windows), passe `?lifecycle_id=<valor>` nas duas (`&continue=1` junto para seguir o turno). Conversa arquivada: `new_session` com `resume`.
-- **Mover outra sessão de máquina:** `GET …/move/preview?machine=<id>`, depois `POST …/move` `{"machine":"<id>"}` com o mesmo destino. A própria: `continue_on_machine`.
+- **Mover outra sessão de máquina:** `GET …/move/preview?machine=<id>`, depois `POST …/move` `{"machine":"<id>"}` com o mesmo destino. Opcionais: `files` (itens de `ignored` da prévia que também vão; o que pode ter senha só com o sim do usuário), `leave` (itens de `fresh` que ficam aqui) e `also` `[{"name":"<outra do grupo>"}]`. A própria: `continue_on_machine`.
 - **Ocultar da lista (segue rodando):** `PUT …/hidden`; mostrar de novo: `DELETE …/hidden`.
 - **Encadear:** quando `<nome>` terminar o turno, `text` vai para `target`: `PUT …/then` `{"target":"<outra>","text":"…"}`; `DELETE …/then` desfaz.
 - **Têm tool:** renomear (`session_rename`), descrição (`session_description`), ligar filha já aberta (`pair` com `link: true`), fechar (`close_session`)."#,
@@ -290,6 +346,20 @@ Falta de tool não quer dizer que o Hangar não faz: o app chama rotas do servid
 - **Link de página ou porta local para outra pessoa:** quando o dono pede um link de algo servido em `127.0.0.1:<porta>` (mock, servidor de dev) para mandar a alguém fora das máquinas dele, use `webhooks` com `action: "create"`, `name`, `port`, `scope: "session"` e `allowed_methods: ["GET", "HEAD"]`. A URL devolvida (`https://…--hook.….hangar.dev.br/wh_<token>`) repassa qualquer subcaminho para a porta (`…/wh_<token>/index.html`). Tudo o que a porta serve fica público para quem tiver a URL: sirva só a pasta da página (nunca a raiz do projeto, com `.env` e `.git`), diga ao dono que o link é público ao entregar e apague com `action: "delete"` quando ele terminar. Com `scope: "session"` o link some quando a sessão fecha ou o servidor reinicia; para durar, `scope: "machine"`. `html_render` e o navegador da sessão não dão link para quem está fora das máquinas do dono.
 - **`org_members`:** lista empresas e colegas da conta no Hangar Connect (`@conta`, papel e presença).
 - **`org_pair_request`:** envia pedido de par somente-leitura (`view`) para um colega da empresa; o colega decide na interface dele se aceita e qual sessão entra."#,
+    },
+    HelpEntry {
+        topic: "music",
+        aliases: &["musica", "música", "player", "mpris", "smtc"],
+        summary: "O que toca no PC deste servidor (`music`): estado, tocar, pausar, pular, posição e volume pelo controle de mídia do sistema.",
+        tools: &["music"],
+        doc: r#"# music — guia detalhado
+
+- **Alcance:** o que toca no PC deste servidor, pelo controle de mídia do sistema (MPRIS no Linux, SMTC no Windows): qualquer app que apareça ali (Spotify, VLC, navegador), sem login nem integração. No macOS não há leitor: os comandos devolvem `music_unavailable`.
+- **Ações:** `state` (cada player com faixa, posição, volume e o que ele aceita em `can`, e o `active`), `play`, `pause`, `toggle`, `next`, `previous`, `seek` (`position_ms`), `volume` (`percent` 0–100). Os comandos devolvem o estado depois deles.
+- **`player`:** o `id` de um player em `state`; sem ele, o ativo (o que toca, ou o último usado).
+- **Limites:** seek e volume dependem do app (`can.seek`, `can.volume`); no Windows não há volume por app. Esconder o cartão nas Configurações não desliga a ferramenta.
+- **Erros:** `music_no_player` (nenhum player, ou o pedido sumiu), `music_unsupported` (o app não aceita o comando), `music_invalid_command` (argumento inválido, como volume acima de 100), `music_unavailable` (controle de mídia fora ou app sem resposta). Diga ao usuário o que houve; não repita em laço.
+- **Segurança:** só o dono; sessão compartilhada é recusada (`music_shared_session`)."#,
     },
 ];
 

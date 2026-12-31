@@ -298,7 +298,7 @@ async fn catalog_is_the_python_one_with_the_whole_open_request() {
             for (key, schema) in python["inputSchema"]["properties"].as_object().unwrap() {
                 assert_eq!(&rust["inputSchema"]["properties"][key], schema, "parâmetro {key} do html_render igual ao Python");
             }
-            for added in ["path", "before_after"] { assert!(rust["inputSchema"]["properties"][added].is_object(), "falta {added} no html_render"); }
+            for added in ["path", "before_after", "presentation"] { assert!(rust["inputSchema"]["properties"][added].is_object(), "falta {added} no html_render"); }
             continue;
         }
         // `link` e `initial_prompt` vieram depois do Python: ligam como filha uma sessão já aberta.
@@ -562,9 +562,9 @@ async fn a_login_guest_session_acts_as_the_guest() {
     assert!(failed(&outside) && first_text(&outside).contains("dentro da pasta dele"), "{outside}");
     let inside = mcp.call("new_session", json!({"nome": "dentro", "cwd": root.join("nao-existe")})).await;
     assert!(failed(&inside) && first_text(&inside).contains("não existe"), "abre como ela, dentro da pasta: {inside}");
-    for tool in ["vault_list", "vault_exec", "vault_file", "vault_fill", "request_secret", "scheduled_tasks", "browser_open", "browser",
+    for tool in ["vault_list", "vault_exec", "vault_file", "vault_fill", "request_secret", "connect_assistant", "scheduled_tasks", "browser_open", "browser",
         "browser_batch", "browser_goal", "browser_check", "visual_check", "integrations_list", "integration_tools", "integration_call", "whatsapp_chats",
-        "whatsapp_draft", "mission", "session_description", "session_rename", "theme", "continue_on_machine", "machines"] {
+        "whatsapp_draft", "mission", "session_description", "session_rename", "theme", "continue_on_machine", "machines", "music"] {
         let result = mcp.call(tool, json!({})).await;
         assert!(failed(&result) && first_text(&result).starts_with("erro_fora_do_convidado"), "{tool}: {result}");
     }
@@ -588,6 +588,8 @@ async fn an_unreadable_guests_file_keeps_an_identified_session_off_the_owner_too
     assert!(failed(&read) && first_text(&read).starts_with("sessions_guests_unreadable"), "ler arquivo do disco é do dono: {read}");
     let read = mcp.call("html_render", json!({"title": "Oi", "before_after": [{"before": "/tmp/a.png", "after": "/tmp/b.png"}]})).await;
     assert!(failed(&read) && first_text(&read).starts_with("sessions_guests_unreadable"), "ler imagem do disco é do dono: {read}");
+    let deck = mcp.call("html_render", json!({"title": "Oi", "presentation": {"scenes": [{"path": "/tmp/dono.html"}]}})).await;
+    assert!(failed(&deck) && first_text(&deck).starts_with("sessions_guests_unreadable"), "a apresentação lê arquivo do dono: {deck}");
     let sent = mcp.call("send", json!({"alvo": "s1", "texto": "oi"})).await;
     assert!(failed(&sent) && first_text(&sent).contains("convidados"), "{sent}");
     // Corromper o arquivo não leva a sessão identificada ao que é do dono.
@@ -1091,6 +1093,13 @@ async fn html_render_publishes_for_the_caller() {
     assert_eq!(pair["structuredContent"]["hangar_page"]["title"], "Tela");
     let gone = mcp.call("html_render", json!({"title": "Tela", "before_after": [{"before": dir.path().join("falta.png"), "after": shot}]})).await;
     assert!(failed(&gone) && first_text(&gone).starts_with("erro_pagina_imagem_ausente"), "{gone}");
+    let scenes = json!({"scenes": [{"title": "Onde fica", "html": "<p>aqui</p>"}, {"kind": "decisions", "items": [{"id": "nome", "question": "Qual nome?", "options": ["A", "B"]}]}]});
+    // Há agente que manda o objeto como texto.
+    for spec in [scenes.clone(), json!(scenes.to_string())] {
+        let deck = mcp.call("html_render", json!({"title": "Proposta", "presentation": spec})).await;
+        assert!(!failed(&deck), "{deck}");
+        assert_eq!(deck["structuredContent"]["hangar_page"]["presentation"]["scenes"], 2, "{deck}");
+    }
     let secret = dir.path().join("chave.txt");
     std::fs::write(&secret, "x").unwrap();
     for path in [json!(secret), json!("p.html"), json!(dir.path().join("falta.html"))] {
@@ -1208,6 +1217,25 @@ impl hangar_server::vault::KeyStore for Keys {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn connect_assistant_tells_the_agent_the_outcome_and_never_the_key() {
+    let s = scene_tuned(false, None, false, "", Share::Absent, |st| {
+        st.connect_devices = Arc::new(hangar_server::connect::devices::Store::new(st.origins_home.join("connect"), None));
+    }).await;
+    let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%0")]).await;
+    let refused = mcp.call("connect_assistant", json!({"name": "Harvey", "url": "http://192.168.0.10:8790"})).await;
+    assert!(failed(&refused) && first_text(&refused).contains("own_assistant_address_insecure"), "{refused}");
+    let mut feed = s.state.own_assistant_requests.feed();
+    let asked = tokio::spawn(async move { mcp.call("connect_assistant", json!({"name": "Harvey", "url": "http://127.0.0.1:8790"})).await });
+    let card = tokio::time::timeout(Duration::from_secs(30), feed.wait_for(|feed| !feed.requests.is_empty())).await.unwrap().unwrap().requests[0].clone();
+    assert_eq!(card.origin, "local::s0");
+    let key: Value = client().post(format!("http://{}/api/own-assistant/requests/{}", s.addr, card.id)).bearer_auth(OWNER)
+        .json(&json!({"interaction_id": card.interaction_id, "decision": "allow"})).send().await.unwrap().json().await.unwrap();
+    let told = asked.await.unwrap();
+    assert_eq!(told["structuredContent"], json!({"status": "connected"}), "{told}");
+    for secret in ["token", "device_id"] { assert!(!told.to_string().contains(key[secret].as_str().unwrap()), "{secret}"); }
+}
+
 /// Com a sessão no app de outra máquina, o `vault_fill` lê a página pelo canal e manda o valor por dentro do servidor:
 /// o app recebe o valor e o domínio aprovado; a resposta, o `list` e a rota `browser-cmd` nunca o levam. Página que
 /// trocou de domínio entre as duas leituras não recebe nada.
@@ -1221,7 +1249,7 @@ async fn vault_fill_reaches_the_app_of_another_machine_inside_the_server() {
     s.state.vault.create(&s.state.hangar_dir).await.unwrap();
     s.state.vault.add(&s.state.hangar_dir, hangar_server::vault::NewEntry { name: "gh".into(), username: Some(USER.into()),
         password: zeroize::Zeroizing::new("senha-nao-usada".into()), url: Some("https://github.com".into()), notes: None,
-        policy: hangar_server::vault::Policy::Ask }).await.unwrap();
+        policy: hangar_server::vault::Policy::Ask, raw_env: false }).await.unwrap();
     // As páginas que o `url` responde, uma por leitura; a última se repete.
     let pages = Arc::new(Mutex::new(vec!["https://github.com/login".to_owned()]));
     let shown = pages.clone();
@@ -2349,6 +2377,292 @@ async fn fleet_machines_sessions_and_alias_resolution() {
     let self_alias = mcp.call("send", json!({"alvo": "note::s0", "texto": "oi"})).await;
     assert!(failed(&self_alias), "{self_alias}");
     assert!(first_text(&self_alias).contains("é esta sessão"), "{self_alias}");
+}
+
+/// `GET /api/fleet/sessions`: esta máquina e cada PC com as linhas como vieram, o que não responde à vista com o motivo,
+/// e pedidos juntos numa leitura só. A página do assistente lê com a credencial de aparelho, de outra origem.
+#[tokio::test(flavor = "multi_thread")]
+async fn fleet_sessions_route_joins_every_machine_and_shares_one_read() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let rows = json!([{"name": "task-101", "state": "idle", "cwd": "C:\\Work", "provider": "claude", "so_de_la": {"n": 1}}]);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (served, seen) = (rows.clone(), calls.clone());
+    let peer_app = axum::Router::new().route("/api/sessions", axum::routing::get(move || {
+        seen.fetch_add(1, Ordering::SeqCst);
+        let served = served.clone();
+        async move { hangar_core::http::json_response(axum::http::StatusCode::OK, served) }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let peer_addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, peer_app).await.unwrap() });
+    let (_dir, peers) = peer_client(json!({
+        "lab": {"base_url": format!("http://{peer_addr}"), "token": "tok-lab"},
+        "off": {"base_url": "http://127.0.0.1:1", "token": "tok-off"},
+        "skipped": {"base_url": format!("http://{peer_addr}"), "token": "tok-skipped", "enabled": false}
+    }));
+    let s = scene_tuned(true, Some(peers), false, "laptop-main", Share::Absent, |state| {
+        isolated_accounts(state);
+        state.connect_devices = Arc::new(hangar_server::connect::devices::Store::new(state.origins_home.join("connect"), None));
+    }).await;
+
+    let (first, second) = tokio::join!(s.state.fleet.sessions(&s.state), s.state.fleet.sessions(&s.state));
+    assert_eq!(first, second);
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "dois pedidos juntos leem cada PC uma vez");
+
+    let url = format!("http://{}/api/fleet/sessions", s.addr);
+    let read = |token: String| client().get(&url).bearer_auth(token).header("origin", "https://assistente.example").send();
+    let (_, device) = s.state.connect_devices.enroll("assistente").unwrap();
+    let answer = read(device).await.unwrap();
+    assert_eq!(answer.status(), 200);
+    assert_eq!(answer.headers()["access-control-allow-origin"], "*");
+    let text = answer.text().await.unwrap();
+    assert!(!text.contains("tok-lab") && !text.contains("tok-off"), "token de PC na resposta");
+    let body: Value = serde_json::from_str(&text).unwrap();
+    let machines = body["machines"].as_array().unwrap();
+    assert_eq!(machines.iter().map(|m| m["id"].as_str().unwrap()).collect::<Vec<_>>(), ["laptop-main", "lab", "off"]);
+
+    let own: Value = client().get(format!("http://{}/api/sessions", s.addr)).bearer_auth(OWNER).send().await.unwrap().json().await.unwrap();
+    let names = |rows: &Value| rows.as_array().unwrap().iter().map(|r| r["name"].clone()).collect::<Vec<_>>();
+    assert_eq!((&machines[0]["this_machine"], &machines[0]["online"]), (&json!(true), &json!(true)));
+    assert!(!names(&own).is_empty());
+    assert_eq!(names(&machines[0]["sessions"]), names(&own));
+    assert_eq!((&machines[1]["this_machine"], &machines[1]["online"], &machines[1]["sessions"]), (&json!(false), &json!(true), &rows));
+    assert!(machines[1].get("error").is_none(), "{}", machines[1]);
+    assert_eq!((&machines[2]["online"], &machines[2]["sessions"]), (&json!(false), &json!([])));
+    assert!(machines[2]["error"].as_str().is_some_and(|e| !e.is_empty()), "{}", machines[2]);
+
+    let stranger = read("errado".into()).await.unwrap();
+    assert_eq!(stranger.status(), 401);
+    assert_eq!(stranger.headers()["access-control-allow-origin"], "*", "a página lê o motivo da recusa");
+    server.abort();
+}
+
+/// Escrever e ler numa sessão de outro PC: vai e volta como veio, sem a credencial de ninguém; ação fora da lista e PC
+/// desconhecido não saem daqui.
+#[tokio::test(flavor = "multi_thread")]
+async fn fleet_sessions_route_relays_replies_and_history_as_they_came() {
+    use axum::http::{HeaderMap, Method, StatusCode, Uri};
+    let seen: Arc<Mutex<Vec<(String, String, String, Value)>>> = Arc::default();
+    let log = seen.clone();
+    let refusal = json!({"detail": {"code": "erro_interacao_desatualizada", "params": {"n": 1}, "msg": "mudou"}});
+    let refused = refusal.clone();
+    let peer_app = axum::Router::new().fallback(move |method: Method, uri: Uri, headers: HeaderMap, body: String| {
+        let (log, refused) = (log.clone(), refused.clone());
+        async move {
+            let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
+            let origin = ["x-hangar-message-source", "x-hangar-client", "x-hangar-machine", "x-hangar-notice"].map(header).join("/");
+            log.lock().unwrap().push((format!("{method} {uri}"), header("authorization"), origin,
+                serde_json::from_str(&body).unwrap_or(Value::Null)));
+            let (status, answer) = match uri.path().rsplit('/').next() {
+                Some("input") => (StatusCode::ACCEPTED, json!({"ok": true, "queue_id": "q1"})),
+                Some("answer") => (StatusCode::CONFLICT, refused),
+                Some("history") => {
+                    let mut page = hangar_core::http::json_response(StatusCode::OK, json!([{"kind": "user_msg", "id": "u1", "text": "oi"}]));
+                    page.headers_mut().insert("x-hangar-history-page", "before".parse().unwrap());
+                    return page;
+                }
+                _ => (StatusCode::OK, json!({"ok": true})),
+            };
+            hangar_core::http::json_response(status, answer)
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let peer_addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, peer_app).await.unwrap() });
+    let (_dir, peers) = peer_client(json!({
+        "lab": {"base_url": format!("http://{peer_addr}"), "token": "tok-lab"},
+        "skipped": {"base_url": format!("http://{peer_addr}"), "token": "tok-skipped", "enabled": false}
+    }));
+    let s = scene_tuned(true, Some(peers), false, "laptop-main", Share::Absent, |state| {
+        isolated_accounts(state);
+        state.connect_devices = Arc::new(hangar_server::connect::devices::Store::new(state.origins_home.join("connect"), None));
+    }).await;
+    let (_, device) = s.state.connect_devices.enroll("assistente").unwrap();
+    let ask = |method: Method, path: &str, body: Option<Value>| {
+        let request = client().request(method, format!("http://{}/api/fleet/sessions/{path}", s.addr)).bearer_auth(&device)
+            .header("origin", "https://assistente.example").header("x-hangar-message-source", "person")
+            .header("x-hangar-client", "ios").header("x-hangar-machine", "notebook").header("x-hangar-notice", "1");
+        let request = match body { Some(body) => request.header("content-type", "application/json").body(body.to_string()), None => request };
+        async move {
+            let response = request.send().await.unwrap();
+            assert_eq!(response.headers()["access-control-allow-origin"], "*");
+            if response.url().path().ends_with("/history") && response.status() == 200 {
+                assert_eq!(response.headers()["x-hangar-history-page"], "before", "sem ele, quem lê não sabe se o corte foi entendido");
+                assert_eq!(response.headers()["access-control-expose-headers"], "ETag, X-Hangar-History-Page");
+            }
+            let (status, text) = (response.status().as_u16(), response.text().await.unwrap());
+            assert!(!text.contains("tok-lab") && !text.contains("tok-skipped"), "token de PC na resposta");
+            (status, serde_json::from_str::<Value>(&text).unwrap())
+        }
+    };
+
+    // O nome com espaço, acento e `?` chega inteiro, sem abrir outro caminho lá.
+    let message = json!({"text": "segue", "steer": false, "so_da_pagina": [1, 2]});
+    assert_eq!(ask(Method::POST, "lab/caf%C3%A9%20%3F/input", Some(message.clone())).await, (202, json!({"ok": true, "queue_id": "q1"})));
+    assert_eq!(ask(Method::POST, "lab/s1/select", Some(json!({"option": 1}))).await, (200, json!({"ok": true})));
+    assert_eq!(ask(Method::POST, "lab/s1/answer", Some(json!({"interaction_id": "i1"}))).await, (409, refusal));
+    assert_eq!(ask(Method::GET, "lab/s1/history?limit=20&lite=1&token=segredo&before=u9", None).await,
+        (200, json!([{"kind": "user_msg", "id": "u1", "text": "oi"}])));
+    let call = |line: &str, origin: &str, body: Value| (line.to_owned(), "Bearer tok-lab".to_owned(), origin.to_owned(), body);
+    let expected = vec![
+        call("POST /api/sessions/caf%C3%A9%20%3F/input", "person/ios/notebook/", message),
+        call("POST /api/sessions/s1/select", "person/ios/notebook/", json!({"option": 1})),
+        call("POST /api/sessions/s1/answer", "person/ios/notebook/", json!({"interaction_id": "i1"})),
+        call("GET /api/sessions/s1/history?limit=20&lite=1&before=u9", "///", Value::Null),
+    ];
+    assert_eq!(*seen.lock().unwrap(), expected);
+
+    for (method, path) in [(Method::POST, "lab/s1/interrupt"), (Method::POST, "lab/s1/history"), (Method::GET, "lab/s1/input")] {
+        let outside = ask(method, path, Some(json!({}))).await;
+        assert_eq!(outside.0, 404, "{path}: {}", outside.1);
+    }
+    for machine in ["ninguem", "skipped", "laptop-main"] {
+        let (status, body) = ask(Method::POST, &format!("{machine}/s0/input"), Some(json!({"text": "oi"}))).await;
+        assert_eq!((status, &body["detail"]["code"]), (404, &json!("fleet_machine_unknown")), "{machine}: {body}");
+    }
+    assert_eq!(*seen.lock().unwrap(), expected, "nada disso chega ao outro PC");
+    server.abort();
+}
+
+/// O arquivo de uma sessão de outro PC chega com o trecho pedido e a política dele; a credencial da página e o `root` ficam aqui, e
+/// página sem política própria roda isolada desta origem.
+#[tokio::test(flavor = "multi_thread")]
+async fn fleet_file_route_streams_the_file_of_another_machine() {
+    use axum::http::{HeaderMap, StatusCode, Uri};
+    use axum::response::IntoResponse;
+    let seen: Arc<Mutex<Vec<(String, String, String)>>> = Arc::default();
+    let log = seen.clone();
+    let peer_app = axum::Router::new().fallback(move |uri: Uri, headers: HeaderMap| {
+        let log = log.clone();
+        async move {
+            let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
+            log.lock().unwrap().push((uri.to_string(), header("authorization"), header("range")));
+            match uri.path() {
+                "/api/sessions/s1/file" if headers.contains_key("if-none-match") => (StatusCode::NOT_MODIFIED, [("etag", "\"v1\"")]).into_response(),
+                "/api/sessions/s1/file" => (StatusCode::PARTIAL_CONTENT, [("content-type", "video/mp4"), ("content-range", "bytes 0-3/9"),
+                    ("etag", "\"v1\""), ("x-content-type-options", "nosniff"), ("x-interno", "lab")], vec![0u8, 159, 146, 150]).into_response(),
+                "/api/sessions/portal/file" => ([("content-type", "text/html"), ("x-content-type-options", "nosniff")], "<html>entre na rede</html>").into_response(),
+                _ => hangar_core::http::json_response(StatusCode::FORBIDDEN,
+                    json!({"detail": {"code": "erro_arquivo_nao_citado", "params": {}, "msg": "não citado"}})),
+            }
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let peer_addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, peer_app).await.unwrap() });
+    let (_dir, peers) = peer_client(json!({
+        "lab": {"base_url": format!("http://{peer_addr}"), "token": "tok-lab"},
+        "off": {"base_url": "http://127.0.0.1:1", "token": "tok-off"}
+    }));
+    let s = scene_tuned(true, Some(peers), false, "laptop-main", Share::Absent, isolated_accounts).await;
+    let ask = |path: &str| {
+        let request = client().get(format!("http://{}/api/fleet/sessions/{path}", s.addr)).bearer_auth(OWNER)
+            .header("origin", "https://assistente.example").header("range", "bytes=0-3");
+        async move { request.send().await.unwrap() }
+    };
+
+    let file = ask("lab/s1/file?path=%2Fv%2Fa%20b.mp4&w=480&root=1&token=segredo").await;
+    assert_eq!(file.status(), 206);
+    let headers = file.headers().clone();
+    for (name, value) in [("access-control-allow-origin", "*"), ("content-type", "video/mp4"), ("content-range", "bytes 0-3/9"), ("etag", "\"v1\"")] {
+        assert_eq!(headers[name], value, "{name}");
+    }
+    assert!(!headers.contains_key("x-interno"));
+    assert_eq!(file.bytes().await.unwrap().as_ref(), [0u8, 159, 146, 150]);
+    assert_eq!(*seen.lock().unwrap(),
+        [("/api/sessions/s1/file?path=%2Fv%2Fa+b.mp4&w=480".to_owned(), "Bearer tok-lab".to_owned(), "bytes=0-3".to_owned())]);
+
+    let portal = ask("lab/portal/file?path=%2Fa.html").await;
+    assert_eq!(portal.headers()["content-security-policy"], "sandbox allow-scripts allow-popups");
+    let kept = client().get(format!("http://{}/api/fleet/sessions/lab/s1/file?path=%2Fa.html", s.addr)).bearer_auth(OWNER)
+        .header("if-none-match", "\"v1\"").send().await.unwrap();
+    assert_eq!((kept.status().as_u16(), &kept.headers()["etag"]), (304, &reqwest::header::HeaderValue::from_static("\"v1\"")));
+    assert!(!kept.headers().contains_key("content-security-policy"), "o 304 mudaria a cópia que o navegador já tem");
+    for (path, status, code) in [("lab/outra/file?path=%2Fa", 403, "erro_arquivo_nao_citado"), ("off/s1/file?path=%2Fa", 502, "fleet_machine_unreachable")] {
+        let refused = ask(path).await;
+        assert_eq!(refused.status(), status, "{path}");
+        assert_eq!(refused.json::<Value>().await.unwrap()["detail"]["code"], code, "{path}");
+    }
+    server.abort();
+}
+
+/// Falha no caminho: só a conexão que não abriu, a credencial recusada ou a recusa de antes da escrita dizem "nada chegou"; a
+/// que caiu depois do envio, ou que lá pode ter gravado, é incerta e não se repete.
+#[tokio::test(flavor = "multi_thread")]
+async fn fleet_sessions_route_never_repeats_a_reply_that_may_have_arrived() {
+    use axum::http::StatusCode;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::AsyncReadExt;
+    let dropping = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dropping_addr = dropping.local_addr().unwrap();
+    let arrived = Arc::new(AtomicUsize::new(0));
+    let count = arrived.clone();
+    let cut = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = dropping.accept().await {
+            if socket.read(&mut [0u8; 4096]).await.is_ok_and(|read| read > 0) { count.fetch_add(1, Ordering::SeqCst); }
+        }
+    });
+    let answering = axum::Router::new()
+        .route("/api/sessions/recusa/input", axum::routing::post(|| async {
+            hangar_core::http::json_response(StatusCode::UNAUTHORIZED, json!({"detail": {"code": "erro_nao_autorizado", "params": {}, "msg": "unauthorized"}}))
+        }))
+        .route("/api/sessions/proxy/input", axum::routing::post(|| async { (StatusCode::BAD_GATEWAY, "<html>bad gateway</html>") }))
+        .route("/api/sessions/portal/input", axum::routing::post(|| async { "<html>entre na rede</html>" }))
+        // `{status}-{code}` no nome da sessão: a recusa que ela dá.
+        .route("/api/sessions/{name}/{action}", axum::routing::post(|axum::extract::Path((name, _)): axum::extract::Path<(String, String)>| async move {
+            let (status, code) = name.split_once('-').unwrap();
+            let detail = match code {
+                "server_starting" => json!(code),
+                "auth_store_unavailable" => json!({"error_code": code, "message": "autenticação indisponível"}),
+                "" => json!(""),
+                code => json!({"code": code, "params": {}, "msg": "x"}),
+            };
+            hangar_core::http::json_response(StatusCode::from_u16(status.parse().unwrap()).unwrap(), json!({"detail": detail}))
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let answering_addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, answering).await.unwrap() });
+    let (_dir, peers) = peer_client(json!({
+        "off": {"base_url": "http://127.0.0.1:1", "token": "tok-off"},
+        "cut": {"base_url": format!("http://{dropping_addr}"), "token": "tok-cut"},
+        "lab": {"base_url": format!("http://{answering_addr}"), "token": "tok-lab"}
+    }));
+    let s = scene_tuned(true, Some(peers), false, "laptop-main", Share::Absent, isolated_accounts).await;
+    let send = |path: &str| {
+        let request = client().post(format!("http://{}/api/fleet/sessions/{path}", s.addr)).bearer_auth(OWNER)
+            .header("content-type", "application/json").body(json!({"text": "segue"}).to_string());
+        async move {
+            let response = request.send().await.unwrap();
+            let (status, text) = (response.status().as_u16(), response.text().await.unwrap());
+            assert!(!text.contains("tok-"), "token de PC na resposta");
+            let body: Value = serde_json::from_str(&text).unwrap();
+            let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+            (status, text(&body["detail"]["code"]), text(&body["detail"]["params"]["code"]))
+        }
+    };
+    let refusal = |status: u16, code: &str, cause: &str| (status, code.to_owned(), cause.to_owned());
+    let unreachable = |cause: &str| refusal(502, "fleet_machine_unreachable", cause);
+    let uncertain = |cause: &str| refusal(504, "fleet_delivery_uncertain", cause);
+    assert_eq!(send("off/s1/input").await, unreachable(""));
+    assert_eq!(send("lab/recusa/input").await, unreachable("erro_nao_autorizado"), "a credencial recusada lá não é a da página");
+    assert_eq!(send("lab/429-erro_muitas_tentativas/input").await, unreachable("erro_muitas_tentativas"), "nem o bloqueio por repeti-la");
+    assert_eq!(send("lab/503-server_starting/input").await, unreachable(""));
+    assert_eq!(send("lab/503-auth_store_unavailable/answer").await, unreachable(""));
+    assert_eq!(send("lab/503-runtime_unhealthy/input").await, refusal(503, "runtime_unhealthy", ""), "recusa de antes da escrita vem como é");
+    assert_eq!(send("lab/409-erro_plano_fora_da_tela/select").await, refusal(409, "erro_plano_fora_da_tela", ""));
+    assert_eq!(send("lab/proxy/input").await, uncertain(""));
+    assert_eq!(send("lab/portal/input").await, uncertain(""), "200 que não é do Hangar não é entrega");
+    assert_eq!(send("lab/408-/input").await, uncertain(""));
+    for (path, code) in [("503-queue_io/input", "queue_io"), ("503-runtime_reply_lost/input", "runtime_reply_lost"),
+        ("502-erro_envio_falhou/answer", "erro_envio_falhou"), ("409-erro_sem_confirmacao_resposta/select", "erro_sem_confirmacao_resposta")] {
+        assert_eq!(send(&format!("lab/{path}")).await, uncertain(code), "{path}");
+    }
+    assert_eq!(send("cut/s1/input").await, uncertain(""));
+    assert_eq!(arrived.load(Ordering::SeqCst), 1, "a mensagem que pode ter chegado sai uma vez só");
+    let history = client().get(format!("http://{}/api/fleet/sessions/cut/s1/history?limit=5", s.addr)).bearer_auth(OWNER).send().await.unwrap();
+    assert_eq!(history.status(), 502, "leitura se pode pedir de novo");
+    cut.abort();
+    server.abort();
 }
 
 /// Sessão compartilhada (convite ativo) nunca vê a frota do dono em `machines`, `who_am_i` ou `sessions`.

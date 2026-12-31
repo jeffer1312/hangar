@@ -87,6 +87,8 @@ export interface SessionInfo {
   worktree_gone?: boolean;
   /** Raiz do repositório onde o agente trabalha quando saiu do da pasta de abertura; o git da sessão é lido ali. */
   git_cwd?: string | null;
+  /** Nome do repositório, o mesmo em todas as worktrees dele; ausente fora de um repositório ou em servidor antigo. */
+  repo?: string | null;
   /** Nome sugerido para a sessão de nome genérico; some quando a pessoa renomeia ou diz "agora não". */
   rename_suggestion?: string | null;
   /** A sugestão saiu com pouco contexto: o servidor gera outra na próxima mensagem da pessoa. */
@@ -221,7 +223,9 @@ export interface SessionInfo {
 export type PairLevel = 'full' | 'view';
 // `level`: o que esta sessão dá à de fora; `pending`: o par está em `full` e esta sessão ainda
 // não foi liberada (entrou no grupo por agente); `requested`: a outra pessoa pediu acesso completo.
-export interface PairExternal { alias: string; owner: string; session: string; address: string; level: PairLevel; pending: boolean; requested?: boolean; person?: PairPerson | null }
+export interface PairExternal { alias: string; owner: string; session: string; address: string; level: PairLevel; pending: boolean; requested?: boolean; person?: PairPerson | null;
+  // A máquina dele não abre daqui: `certificate` (o endereço está sem certificado) ou `offline`. Ausente = abre.
+  down?: string | null }
 // A pessoa da empresa do outro lado do par ou do convite; `display_name` vazio = só a conta. Ausente = par que não
 // veio da empresa: vale o nome de sempre. A foto sai da lista de membros da empresa.
 export interface PairPerson { account: string; display_name: string; org_slug: string }
@@ -321,6 +325,14 @@ export interface ChatEvent {
   task_card?: TaskCard | null;
   /** Só em `work`: o que o trecho fez. O `id` do evento é o do primeiro item dele. */
   work?: WorkSummary | null;
+  /** Só na cauda pedida com `lite`: o evento veio sem os textos grandes, e isto é o que a linha fechada mostra deles. A
+   *  chamada inteira vem por `getWorkDetail` com as duas pontas no id dela. */
+  lite?: LiteCall | null;
+}
+
+export interface LiteCall {
+  /** Linhas do `result`, que não veio. */
+  result_lines?: number;
 }
 
 /** O pedido de uma tarefa agendada, como estava na hora do envio. */
@@ -380,6 +392,10 @@ export interface SessionHandoff {
   not_undone?: string[];
   /** A máquina de destino não responde durante a abertura: a sessão fica parada aqui. */
   uncertain?: boolean;
+  /** O que vai pela rede, já compactado; só depois de empacotar. */
+  package_bytes?: number | null;
+  /** Quanto do pacote a máquina de destino já recebeu. */
+  sent_bytes?: number | null;
 }
 
 export type MachineMovePhase = 'checking' | 'waiting_idle' | 'parked' | 'packed' | 'sent' | 'opening'

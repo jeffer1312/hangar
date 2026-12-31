@@ -1101,7 +1101,7 @@ impl Hangar {
             self.load_assistant_zap_line(key, cx);
         }
         // No lugar dele, o próprio: a página inteira é do Assistente do Hangar, que fica desligado.
-        if self.own_assistant_chosen() {
+        if self.own_assistant_alone() {
             let errors: Vec<String> = self.assistant.page.errors.iter().map(|(_, error)| error.clone()).collect();
             return SettingsPage::bare(div().py(px(28.)).flex().flex_col().gap(px(16.))
                 .children(errors.into_iter().map(|error| settings_alert_banner(theme::Alert::Danger, error)))
@@ -1267,12 +1267,13 @@ impl Hangar {
         let master = toggle("assistant-page-master".into(), on, busy_master, tr("assistant_page_master_label"), window, cx, move |next, window, cx| {
             let _ = weak.update(cx, |this, cx| {
                 this.assistant.page.touch(Field::Master);
-                this.set_assistant_everywhere(next, window, cx, move |this, result, _, cx| match result {
-                    Ok(()) => {
-                        this.own_resume_settled();
-                        this.page_toast(tr(if next { "assistant_page_on_everywhere" } else { "assistant_page_off_everywhere" }), cx);
+                this.set_assistant_everywhere(next, window, cx, move |this, result, _, cx| {
+                    // O desligar volta com erro também quando só outra máquina não respondeu: a escolha da pessoa já vale.
+                    if !next || result.is_ok() { this.own_resume_settled(next); }
+                    match result {
+                        Ok(()) => this.page_toast(tr(if next { "assistant_page_on_everywhere" } else { "assistant_page_off_everywhere" }), cx),
+                        Err(error) => this.assistant.page.fail(Field::Master, error),
                     }
-                    Err(error) => this.assistant.page.fail(Field::Master, error),
                 })
             });
         });
@@ -1526,7 +1527,7 @@ impl Hangar {
                 .child(add))
     }
 
-    /// "O que ele acompanha": os três tipos de pendência, depois de quanto tempo sem resposta e o que ele não lê.
+    /// "O que ele acompanha": os tipos de pendência, depois de quanto tempo sem resposta e o que ele não lê.
     fn render_page_watch(&self, status: &Status, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let settings = &status.settings;
         let weak = cx.entity().downgrade();
@@ -1535,13 +1536,15 @@ impl Hangar {
                 .child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(title))
                 .child(div().text_size(px(12.)).text_color(theme::muted()).whitespace_normal().child(sub)))
             .child(right);
-        let switches = [("watch_waiting", settings.watch_waiting), ("watch_promised", settings.watch_promised), ("watch_hangar", settings.watch_hangar)]
-            .into_iter().map(|(field, on)| {
-                let title = tr(&format!("assistant_{field}"));
+        // Servidor anterior não guarda a escolha: sem ele, o interruptor voltaria sozinho.
+        let owed = self.page_machine().is_some_and(|m| m.supports_owed()).then_some(("watch_owed", settings.watch_owed));
+        let switches = [("watch_waiting", settings.watch_waiting), ("watch_promised", settings.watch_promised)].into_iter().chain(owed)
+            .chain([("watch_hangar", settings.watch_hangar)]).map(|(field, on)| {
+                let title = tr_shared(&format!("assistant_{field}"), &[]);
                 let weak = weak.clone();
                 let switch = toggle(SharedString::from(format!("assistant-page-{field}")), on, false, title.clone(), window, cx,
                     move |next, _, cx| { let _ = weak.update(cx, |this, cx| this.set_watch(field, next, cx)); });
-                line(title, tr(&format!("assistant_{field}_hint")), switch)
+                line(title, tr_shared(&format!("assistant_{field}_hint"), &[]), switch)
             }).collect::<Vec<_>>();
         let current = settings.pending_after_hours;
         let after_weak = weak.clone();
@@ -2250,7 +2253,7 @@ mod tests {
         assert_eq!((moved.watch_waiting, moved.watch_promised, moved.watch_hangar, moved.pending_after_hours, moved.ignored),
             (true, false, true, 8, vec!["#alertas".to_owned()]));
         let next = apply_patch(&settings, &serde_json::json!({ "watch_hangar": false })).expect("junta");
-        assert!(!next.watch_hangar && !next.watch_promised && next.pending_after_hours == 8, "só o interruptor mexido muda");
+        assert!(!next.watch_hangar && !next.watch_promised && next.watch_owed && next.pending_after_hours == 8, "só o interruptor mexido muda");
         assert_eq!(hours_label(1), tr("assistant_watch_hours_one"));
         assert_eq!(hours_label(4), tr("assistant_watch_hours").replace("{n}", "4"));
     }

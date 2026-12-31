@@ -48,8 +48,7 @@ export function ContextPanel({ serverId, name, focused, onPick }: Props) {
   const reviewShown = hasWorkReview(review);
   // Os prints de antes e depois também abrem a aba, mesmo sem revisão do conector.
   const visual = useVisual(serverId, name);
-  // Com a conversa desligada a aba fica, para ela poder ser religada no tablet.
-  const reviewTab = reviewShown || hasVisualPairs(visual) || visual?.listing?.enabled === false;
+  const reviewTab = reviewShown || hasVisualPairs(visual);
   // A escolha fica: sem a revisão (lista religando, revisão acabou) mostra o Contexto, e a Revisão volta quando reaparecer.
   const bench = useSessions((s) => isBenchSession(s, serverId, name));
   const shown = (value: PanelTab) => (bench ? value !== 'review' && value !== 'git' : value !== 'review' || reviewTab);

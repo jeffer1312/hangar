@@ -1177,9 +1177,10 @@ de voltar (até 12 horas) e use **Ligar**. Dá para desligar antes, a qualquer h
 - **Máquinas:** o modo liga em todas as suas que estiverem ligadas na hora.
 
 Com o modo ligado, a pergunta que tem opção recomendada espera 2 minutos e segue por ela (15 se você escreveu naquela
-sessão durante a noite). Sem recomendada, a sessão decide o que for de rotina e anota o resto. Isto espera por você mesmo
-assim: reiniciar ou atualizar o Hangar, abrir janela, apagar o que não volta, push forçado, build no EAS, mensagem em seu
-nome, produção, senha, mudança de escopo e tela sem mock aprovado. Kimi, Pi e omp podem parar numa pergunta se o terminal
+sessão durante a noite). A resposta vale como sua. Sem recomendada, a sessão decide o que for de rotina e anota o resto. Sessão usada
+nas últimas 24 horas que parou sem dizer que terminou recebe um pedido para continuar o que você já aprovou, até 3 vezes por noite.
+Isto espera por você mesmo assim: reiniciar ou atualizar o Hangar, abrir janela (o navegador do Hangar pode), apagar o que não volta,
+push forçado, build no EAS, mensagem em seu nome, produção, senha, mudança de escopo e tela nova sem mock aprovado. Kimi, Pi e omp podem parar numa pergunta se o terminal
 delas estiver aberto na tela.
 
 Na volta, o relatório **Bom dia** abre uma vez com o que espera por você, as escolhas feitas e o que terminou. O que espera
@@ -1572,6 +1573,33 @@ paga duas vezes) e uma barra de player aparece com posição e velocidade.
 piper, ou o que você tiver instalado na máquina do servidor. Com a chave da ElevenLabs vazia e o
 comando configurado, a leitura usa o motor local automaticamente.
 
+### Player do PC
+
+O app de desktop nativo mostra e comanda o que toca no computador onde roda o servidor do Hangar,
+pelo controle de mídia do sistema (MPRIS no Linux, SMTC no Windows). Vale para qualquer app que
+apareça ali (Spotify, VLC, o navegador), sem login. Vem desligado: ligue em **Configurações → Aparência →
+Player do PC**, escolhendo Cartão ou Faixa.
+
+- **Onde fica:** um cartão no rodapé da barra lateral, com capa, título, artista, posição, anterior,
+  tocar ou pausar, próxima e volume. Com a barra recolhida ou no layout de abas, o botão de nota
+  musical abre o mesmo cartão.
+- **Mais de um app:** com dois ou mais tocando ou pausados, o cartão mostra um seletor com o nome do
+  app e o título da faixa. A escolha vale até outro app começar a tocar.
+- **Agentes e voz:** os agentes e a voz ao vivo comandam pela ferramenta `music` do MCP do Hangar
+  ("pausa a música", "pula essa").
+- **Encolher ou desligar:** a seta do cartão o encolhe para uma faixa (capa, nome, tocar ou pausar e
+  próxima), e a seta da faixa abre o cartão de novo. O **X** desliga o player. As três opções (Cartão, Faixa
+  e Desligado) ficam em **Configurações → Aparência → Player do PC**. Desligado, o servidor para de acompanhar o
+  que toca; agentes e voz ainda comandam, com uma leitura só na hora do pedido.
+
+**Limites:**
+
+- Sem busca, fila nem playlists: o controle de mídia só expõe o que está tocando.
+- Seek e volume dependem do app: o botão some ou fica apagado quando o app não aceita.
+- No Windows não há volume por app, e o recurso ainda não foi provado numa máquina real. No macOS o
+  player não aparece.
+- Só o servidor desta máquina e só no app de desktop nativo (a web e o app do celular não têm).
+
 ## 5. Sessões-irmãs, pareamento e orquestração (hangar-send)
 
 **Histórico de orquestrações:** no app nativo, abra o relógio da barra superior. As execuções continuam disponíveis depois que a sessão sai da lista, com nome
@@ -1674,8 +1702,10 @@ mudar na principal chega às outras sozinho. Ajustes, chaves e regras podem ser 
 |---|---|---|
 | Ajustes do Hangar (voz, ditado, atalhos, avisos, padrões das sessões novas) | Skills, agentes, comandos e estilos | Login das contas |
 | Chaves de API e provedores | Hooks e plugins | Serviço instalado na própria máquina ou na rede de casa |
-| Regras pessoais (`CLAUDE.md`, `AGENTS.md` e `rules` da pasta `~/.claude`) | Servidores MCP e variáveis de ambiente | Pastas, editor e comandos escolhidos nela |
-| | Preferências do Claude Code e do Codex | `CLAUDE.local.md` e a aparência |
+| Regras pessoais (`CLAUDE.md`, `AGENTS.md`, `rules` e os `.md` de `docs`, na pasta `~/.claude`) | Servidores MCP e variáveis de ambiente | Pastas, editor e comandos escolhidos nela |
+| | Preferências do Claude Code e do Codex | `CLAUDE.local.md` |
+
+As contas do Claude, a aparência e o login do Git só vão quando você os [envia](#enviar-o-que-falta-numa-máquina).
 
 **Escolher.** Toque na máquina que será a principal. As outras aparecem marcadas: desmarque a que deve ficar separada e toque
 em **Ligar**. Máquina desligada recebe quando ligar. Na primeira vez, onde houver diferença vale o que está na principal, e o
@@ -1727,30 +1757,31 @@ traz. Para voltar a usar, coloque-o na máquina principal.
 **Se uma máquina não fica em dia**, abra-a em **Configurações → Máquinas**: o motivo aparece ali. Os mais comuns são a principal
 desligada, a máquina sem ligação com a principal (**Falta ligar**) e um Hangar antigo, que precisa ser atualizado.
 
-### Configuração compartilhada entre máquinas
+### Enviar o que falta numa máquina
 
-Para manter ajustes, chaves e regras iguais o tempo todo, use a [máquina principal](#máquina-principal-a-mesma-configuração-em-todas).
-Esta tela é a cópia feita na hora, de uma máquina para as que você escolher, e leva também as contas e a aparência.
+Em **Configurações → Servidores**, a lista diz em qual máquina **falta enviar** alguma coisa. Toque nela:
 
-Configurações → Servidor → **Configuração compartilhada** leva a configuração do Claude Code e do
-Codex de uma máquina para outras: skills, agents, hooks (com os arquivos que eles usam), barra de
-status, plugins, MCPs, variáveis de ambiente, motores, preferências do Hangar e o `AGENTS.md` e o
-`config.toml` do Codex. Também leva as contas Claude e a aparência do app nativo:
+1. O Hangar compara com a principal e mostra, por tipo, só o que falta: skills, plugins, hooks, MCPs, variáveis, chaves, contas do
+   Claude e aparência. Toque no texto de um tipo para ver cada item e o que ele faz, e desmarque o que não quer enviar. O que foi
+   apagado naquela máquina e a aparência vêm desmarcados.
+2. **Enviar para…** mostra o que vai mudar e pede confirmação. Dá para sair da tela, o envio continua.
+3. Cada tipo mostra se entrou. O que não entrou diz o motivo, e **Tentar de novo** repete só ele.
+4. Não quer enviar e não quer mais ver o aviso, ou prefere a versão daquela máquina? Toque em **Deixar algo como está ou usar o que
+   esta máquina tem**. O que ficou como estava volta a aparecer em **Rever**, na mesma tela.
 
-- **Contas Claude**: cada `~/.claude-<nome>` criada pelo Hangar chega ao destino com o mesmo nome,
-  o apelido e as chaves do `settings.json` que só ela tem. Conta nova nasce sem login (o destino
-  avisa e cada uma entra por Configurações → Contas e provedores); conta que já existe lá continua logada como
-  estava. Pasta `~/.claude-<nome>` que não é conta do Hangar fica intocada.
-- **Aparência do app nativo**: tema, cores, fundo (com a imagem), fontes e o jeito da conversa. O
-  app aberto no destino aplica sozinho em poucos segundos. Ficam em cada máquina os tamanhos
-  arrastados de painel, idioma, moeda, bandeja, preenchimento de senha e o aviso antes de comando
-  destrutivo.
+**Login do Git.** Plugin de repositório privado só instala onde o Git tem login no site dele. A linha **Login do Git** vem desligada.
+Ligue-a, ou toque em **Enviar o login e tentar de novo** quando o plugin falhar por isso: a máquina passa a baixar e enviar código
+naquele site com o seu usuário. O login vai direto da principal para ela, sem passar pelo app. Ela o guarda onde o Git dela já guarda
+logins. Se o Git dela não guarda nenhum, ou guarda só por alguns minutos (`cache`), o login daquele site fica no arquivo
+`~/.git-credentials`, em texto puro, que só o seu usuário lê. Só vale para site https; o que aceita
+apenas chave SSH precisa da chave cadastrada lá, e login que vence logo pede um token de acesso do site.
 
-1. Escolha a **origem** (qualquer máquina cadastrada), os **destinos** e o que levar.
-2. **Comparar** mostra, por destino, o que é novo, o que mudou, o que já é igual e o que só
-   existe lá (isso fica).
-3. **Enviar** baixa o pacote da origem uma vez e aplica em cada destino. Quem envia vence; o
-   destino guarda uma cópia do que trocou em `~/.hangar/config-sync/backups/<data-hora>/`.
+**Contas do Claude** chegam com o mesmo nome, o apelido e as chaves do `settings.json` que só elas têm, sem o login: entre em cada uma
+em Configurações → Contas e provedores. Conta que já existe lá continua logada. **Aparência** leva tema, cores, fundo, fontes e o jeito
+da conversa do app de computador; os tamanhos de painel, o idioma, a moeda e a bandeja ficam em cada máquina.
+
+O que só aquela máquina tem espera em **Falta decidir**. **Desfazer**, em Servidores, devolve o que foi enviado, menos as contas, a
+aparência e o login. Antes de trocar qualquer coisa, a máquina guarda uma cópia em `~/.hangar/config-sync/backups/<data-hora>/`.
 
 Os caminhos são resolvidos no destino (inclusive Windows), e o programa de um hook que não existe
 lá (o `node` de outra versão, por exemplo) é trocado pelo que o destino tem no PATH. Não vão:
@@ -1758,7 +1789,7 @@ credenciais (`.credentials.json`, `auth.json`), o login do `.claude.json` (nem o
 `settings.json` de cada conta as credenciais (`env`, `apiKeyHelper`), hooks, plugins e permissões,
 o `CLAUDE.local.md`, os hooks e skills do próprio Hangar e o MCP `hangar` de cada máquina. As pastas `.venv`,
 `node_modules` e `.git` de uma skill ficam de fora e, no destino, as que já existiam continuam.
-Máquina com Hangar anterior a esta tela aparece como "atualize o Hangar lá".
+Máquina com Hangar anterior a esta tela pede para ser atualizada.
 
 ## 7. Problemas comuns
 

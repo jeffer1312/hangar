@@ -231,7 +231,7 @@ fn read_call(seen: &mut Seen, call: &RoundCall, proposed_hangar: &mut usize, zon
             let title = text(args, "url").and_then(domain).map_or_else(|| "Página na web".to_owned(), |host| format!("Página {host}"));
             seen.slot(Slot::Other(step(RoundStepApp::Other, title, None)));
         }
-        tool if acts(tool, args) => *proposed_hangar += 1,
+        tool if acts(tool, args) || tool == crate::personal::WHATSAPP_REPLY => *proposed_hangar += 1,
         tool if SILENT.contains(&tool) || tool.starts_with("assistant_") => {}
         tool => seen.slot(Slot::Other(step(RoundStepApp::Other, humanize(tool), None))),
     }

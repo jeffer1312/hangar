@@ -13,7 +13,7 @@ export type RowSlot = 'line1' | 'line2' | 'line3' | 'line4' | 'line5' | 'main' |
 export type RowPiece =
   | 'name' | 'no_terminal' | 'badges' | 'group' | 'review' | 'questions' | 'orphan' | 'engine' | 'sync' | 'diff' | 'context' | 'spacer'
   | 'model' | 'plan' | 'loop' | 'limit' | 'dirty' | 'working_time' | 'children' | 'ports' | 'cost' | 'waiting' | 'queue'
-  | 'account' | 'time' | 'summary' | 'machine' | 'folder' | 'branch';
+  | 'account' | 'time' | 'summary' | 'machine' | 'folder' | 'branch' | 'repo';
 /** O jeito da peça; o nome é o da chave `native_row_layout_look_<jeito>`. */
 /** `auto` (só da branch): ícone de ramo só na branch da worktree, como a lista do celular sempre desenhou. */
 export type RowLook = 'auto' | 'icon_and_name' | 'name_only' | 'icon_only' | 'dot_and_name' | 'dot_only' | 'short' | 'clock' | 'one_line' | 'two_lines';
@@ -28,6 +28,8 @@ export type RowSlots = [RowSlot, RowItem[]][];
 
 export interface RowViewLayout {
   slots: RowSlots;
+  /** Distribuição anterior à escolha de um modelo, sem sobrescrever a aparência atual. */
+  ownSlots?: RowSlots;
   mark: RowMark;
   state: RowStateShow;
   /** Anel de contexto em volta da marca; não tem lugar nas faixas. */
@@ -60,7 +62,7 @@ export type RowEdit = { ok: true; view: RowViewLayout; piece: RowPiece } | { ok:
 export const ROW_PIECES: readonly RowPiece[] = [
   'name', 'no_terminal', 'badges', 'group', 'review', 'questions', 'orphan', 'engine', 'sync', 'diff', 'context', 'spacer',
   'model', 'plan', 'loop', 'limit', 'dirty', 'working_time', 'children', 'ports', 'cost', 'waiting', 'queue',
-  'account', 'time', 'summary', 'machine', 'folder', 'branch',
+  'account', 'time', 'summary', 'machine', 'folder', 'branch', 'repo',
 ];
 
 const LABEL_LOOKS: readonly RowLook[] = ['icon_and_name', 'name_only', 'icon_only'];
@@ -71,6 +73,7 @@ const LOOKS: Partial<Record<RowPiece, readonly RowLook[]>> = {
   machine: LABEL_LOOKS,
   folder: LABEL_LOOKS,
   branch: ['auto', ...LABEL_LOOKS],
+  repo: LABEL_LOOKS,
 };
 
 /** Os jeitos da peça, na ordem do menu; peça de um jeito só devolve lista vazia. */
@@ -125,8 +128,28 @@ export function pieceShown(view: RowViewLayout, piece: RowPiece): boolean {
 const cloneSlots = (slots: RowSlots): RowSlots => slots.map(([s, items]) => [s, items.map((i) => ({ ...i }))]);
 const cloneView = (view: RowViewLayout): RowViewLayout => ({ ...view, slots: cloneSlots(view.slots) });
 
+/** A pessoa tirou a peça do lugar ou do jeito de fábrica da lista: o que enxuga a linha não a esconde. */
+export function pickedInList(view: RowViewLayout, piece: RowPiece): boolean {
+  const place = (v: RowViewLayout) => {
+    const at = findPiece(v, piece);
+    return at ? `${at[0]}:${slotItems(v, at[0])[at[1]].look ?? ''}` : '';
+  };
+  const factory = listDefault();
+  if (place(view) !== place(factory)) return true;
+  // Trocou de lado com uma vizinha de fábrica da mesma linha. Só o índice não diz: a peça nova posta antes o muda.
+  const now = findPiece(view, piece);
+  const from = findPiece(factory, piece);
+  if (!now || !from) return false;
+  const row = slotItems(view, now[0]);
+  return slotItems(factory, from[0]).some((i, n) => {
+    if (i.piece === piece || i.piece === 'spacer') return false;
+    const at = row.findIndex((p) => p.piece === i.piece);
+    return at >= 0 && (at < now[1]) !== (n < from[1]);
+  });
+}
+
 /** As peças que entraram depois do desenho de antes: começam ocultas. */
-const NEWER: readonly RowPiece[] = ['model', 'plan', 'loop', 'limit', 'dirty', 'working_time', 'children', 'ports', 'cost', 'waiting', 'queue'];
+const NEWER: readonly RowItem[] = [...(['model', 'plan', 'loop', 'limit', 'dirty', 'working_time', 'children', 'ports', 'cost', 'waiting', 'queue'] as const).map((p) => item(p)), item('repo', 'icon_and_name')];
 
 function listDefault(): RowViewLayout {
   return {
@@ -138,7 +161,7 @@ function listDefault(): RowViewLayout {
         item('machine', 'icon_and_name'), item('account', 'dot_and_name')]],
       // A linha das marcas de sem pai, limite e continuar sozinho já existia no celular: entra como a 4ª.
       ['line4', [item('orphan'), item('limit'), item('loop')]],
-      ['hidden', [item('context'), ...NEWER.filter((p) => p !== 'loop' && p !== 'limit').map((p) => item(p))]],
+      ['hidden', [item('context'), ...NEWER.filter((i) => i.piece !== 'loop' && i.piece !== 'limit')]],
     ],
     mark: 'large', state: 'auto', ring: true, height: 'fit', groupLines: 'tree',
   };
@@ -149,7 +172,7 @@ const belowFull = (): RowItem[] => [item('folder', 'icon_and_name'), item('branc
 function tabsDefault(full: boolean): RowViewLayout {
   const main = [item('name'), ...(full ? [item('no_terminal')] : []), item('spacer'), item('review'), item('questions')];
   const hidden = [item('badges'), item('group'), item('time', 'short'), item('summary', 'one_line'), item('orphan'), item('engine'), item('diff'),
-    item('context'), item('account', 'dot_and_name'), ...NEWER.map((p) => item(p))];
+    item('context'), item('account', 'dot_and_name'), ...NEWER];
   return {
     slots: [
       ['main', main],
@@ -320,14 +343,15 @@ export function normalizeView(view: RowViewLayout, kind: RowView): RowViewLayout
 function readView(raw: unknown, kind: RowView, fallback: RowViewLayout): RowViewLayout {
   if (!raw || typeof raw !== 'object') return cloneView(fallback);
   const value = raw as Record<string, unknown>;
-  const slots: RowSlots = Array.isArray(value.slots)
-    ? value.slots.flatMap((pair): RowSlots => {
-      if (!Array.isArray(pair) || !isSlot(pair[0]) || !Array.isArray(pair[1])) return [];
-      return [[pair[0], pair[1].map(readItem).filter((i): i is RowItem => !!i)]];
-    })
-    : cloneSlots(fallback.slots);
+  const readSlots = (rows: unknown[]): RowSlots => rows.flatMap((pair): RowSlots => {
+    if (!Array.isArray(pair) || !isSlot(pair[0]) || !Array.isArray(pair[1])) return [];
+    return [[pair[0], pair[1].map(readItem).filter((i): i is RowItem => !!i)]];
+  });
+  const slots = Array.isArray(value.slots) ? readSlots(value.slots) : cloneSlots(fallback.slots);
+  const own = kind === 'list' && Array.isArray(value.ownSlots) ? readSlots(value.ownSlots) : [];
   return normalizeView({
     slots,
+    ...(own.some(([slot, items]) => LIST_LINE_SLOTS.includes(slot) && items.some((i) => i.piece === 'name')) ? { ownSlots: own } : {}),
     mark: pickOf(value.mark, ['large', 'small', 'none'] as const, fallback.mark),
     state: pickOf(value.state, ['auto', 'badge', 'end', 'text'] as const, fallback.state),
     ring: typeof value.ring === 'boolean' ? value.ring : fallback.ring,
@@ -427,7 +451,7 @@ const PRESET_LINES: Record<RowPreset, readonly (readonly RowPiece[])[]> = {
   full: [
     ['name', 'no_terminal', 'badges', 'review', 'questions', 'spacer', 'account', 'time'],
     ['summary'],
-    ['machine', 'folder', 'branch', 'sync', 'diff', 'dirty'],
+    ['machine', 'repo', 'folder', 'branch', 'sync', 'diff', 'dirty'],
     ['model', 'context', 'cost', 'plan', 'working_time', 'waiting', 'queue'],
     ['group', 'engine', 'orphan', 'children', 'loop', 'ports', 'limit'],
   ],
@@ -435,14 +459,21 @@ const PRESET_LINES: Record<RowPreset, readonly (readonly RowPiece[])[]> = {
 const LIST_LINE_SLOTS: readonly RowSlot[] = ['line1', 'line2', 'line3', ...EXTRA_LINES];
 
 /** A lista arrumada pelo modelo: só muda as peças de lugar; o jeito de cada uma e a aparência ficam como estavam. */
-export function applyRowPreset(view: RowViewLayout, preset: RowPreset): RowViewLayout {
+export function applyRowPreset(view: RowViewLayout, preset: RowPreset | null): RowViewLayout {
   const current = new Map(view.slots.flatMap(([, items]) => items).filter((i) => i.piece !== 'spacer').map((i) => [i.piece, i]));
+  if (preset === null) {
+    const { ownSlots, ...layout } = view;
+    if (!ownSlots || activeRowPreset(view) === null) return view;
+    const slots: RowSlots = ownSlots.map(([slot, items]) => [slot, items.map((i) => ({ ...(current.get(i.piece) ?? i) }))]);
+    return normalizeView({ ...layout, slots }, 'list');
+  }
+  const ownSlots = activeRowPreset(view) === null ? cloneSlots(view.slots) : view.ownSlots;
   const lines = PRESET_LINES[preset];
   const slots: RowSlots = LIST_LINE_SLOTS.slice(0, Math.max(3, lines.length))
     .map((slot, i) => [slot, (lines[i] ?? []).map((piece) => ({ ...(current.get(piece) ?? firstItem(piece)) }))]);
   const shown = new Set(lines.flat());
   const hidden = [...current.values()].filter((i) => !shown.has(i.piece)).map((i) => ({ ...i }));
-  return normalizeView({ ...view, slots: [...slots, ['hidden', hidden]] }, 'list');
+  return normalizeView({ ...view, ...(ownSlots ? { ownSlots } : {}), slots: [...slots, ['hidden', hidden]] }, 'list');
 }
 
 /** O modelo que a lista segue agora; `null` é "do meu jeito". Linha vazia a mais e jeito das peças não contam. */
@@ -548,6 +579,7 @@ export function pieceHasData(piece: RowPiece, s: SessionInfo & { outside?: unkno
       return !!s.cwd && base !== s.name && base !== worktreeName(s);
     }
     case 'branch': return !!(wt || s.branch);
+    case 'repo': return !!s.repo;
     case 'model': return !!s.model || !!parseStatusLine(s.status_line, s)?.model;
     case 'plan': return (s.plan_total ?? 0) > 0;
     case 'loop': return loopBadge(s.loop_status, s.loop_iter, s.loop_max) !== null;

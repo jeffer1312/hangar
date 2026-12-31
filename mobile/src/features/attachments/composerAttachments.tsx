@@ -4,6 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import type { PastedFile } from '@mattermost/react-native-paste-input';
 import { formataErro } from '@hangar/core';
 import { removeDraftAttachment, retainDraftAttachment } from '../../chat/draftAttachments';
+import { holdRestart } from '../../net/restartHold';
 import { withoutUpload } from '../../stores/drafts';
 import { AttachmentPreview } from '../../ui/AttachmentPreview';
 import { fromPastedFile, readClipboard, type PickedAttachment } from '../../ui/attachmentPicker';
@@ -24,6 +25,7 @@ export function createAttachmentSlot(): AttachmentSlot {
 }
 export function updateSlot(slot: AttachmentSlot, next: Partial<Omit<AttachmentSlot, 'listeners' | 'copies'>>): void {
   Object.assign(slot, next);
+  holdRestart(slot, slot.attachments.length > 0 || slot.copying > 0);
   for (const listener of slot.listeners) listener();
 }
 

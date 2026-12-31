@@ -58,7 +58,7 @@ impl RuntimeRegistry {
         let transcript = transfer::current_source(&current, &self.codex_environment());
         self.ingress().hold_transfer(name, Duration::from_secs(60)).await
             .map_err(|_| Stop::Before(refused("session_transfer_gate_unavailable", "a entrada da sessão não fechou")))?;
-        // `Headless`: o sidecar sem terminal fica para o desfazer reabrir pelo spec.
+        // `Headless`: o sidecar sem terminal fica, e o desfazer reabre por ele.
         let stopped = self.stop_claude(name, &current, Surface::Headless).await;
         self.ingress().release_transfer(name);
         stopped.map(|()| MovedSource { spec: current.spec, conversation: current.sid, transcript })

@@ -71,6 +71,7 @@ fn track(key: &str, title: &str, urgent: bool) -> Track {
         ask: None,
         stale: None,
         urgent,
+        owed: None,
     }
 }
 

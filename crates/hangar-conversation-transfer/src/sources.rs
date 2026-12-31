@@ -1,5 +1,6 @@
 //! Normalização das origens para o formato de histórico comum aos importadores.
 use std::collections::{HashMap, HashSet};
+use std::io::BufRead;
 
 use serde_json::{Map, Value, json};
 
@@ -23,6 +24,8 @@ pub enum SourceProvider {
 struct NormalizeState<'a> {
     session: &'a str,
     cwd: &'a str,
+    /// Chamada e resultado de ferramenta entram no histórico.
+    tools: bool,
     normalized: Vec<u8>,
     parent: Value,
     seen_ids: HashSet<String>,
@@ -41,10 +44,11 @@ struct EventFields<'a> {
 }
 
 impl<'a> NormalizeState<'a> {
-    fn new(session: &'a str, cwd: &'a str) -> Self {
+    fn new(session: &'a str, cwd: &'a str, tools: bool) -> Self {
         Self {
             session,
             cwd,
+            tools,
             normalized: Vec::new(),
             parent: Value::Null,
             seen_ids: HashSet::new(),
@@ -53,6 +57,9 @@ impl<'a> NormalizeState<'a> {
     }
 
     fn push_event(&mut self, event: EventFields<'_>, timestamp: &str) -> Result<(), TransferError> {
+        if !self.tools && matches!(event.kind, "tool_use" | "tool_result") {
+            return Ok(());
+        }
         let (role, block) = match event.kind {
             "user_msg" | "assistant_msg" => {
                 let role = if event.kind == "user_msg" {
@@ -136,15 +143,99 @@ pub fn normalize_source(
     session: &str,
     cwd: &str,
 ) -> Result<Vec<u8>, TransferError> {
-    match provider {
-        SourceProvider::Claude => Ok(raw.to_vec()),
-        SourceProvider::Antigravity => normalize_antigravity(raw, session, cwd),
-        SourceProvider::Codex => normalize_transcript(Provider::Codex, raw, session, cwd),
-        SourceProvider::Kimi => normalize_transcript(Provider::Kimi, raw, session, cwd),
-        SourceProvider::Pi => normalize_transcript(Provider::Pi, raw, session, cwd),
-        SourceProvider::Omp => normalize_transcript(Provider::Omp, raw, session, cwd),
-        SourceProvider::OpenCode => normalize_transcript(Provider::OpenCode, raw, session, cwd),
+    if provider == SourceProvider::Claude {
+        return Ok(raw.to_vec());
     }
+    normalize_events(provider, raw, NormalizeState::new(session, cwd, true))
+}
+
+/// O histórico que o dossiê usa, só com o texto das mensagens. A origem é lida uma linha por vez: conversa
+/// grande não fica inteira na memória.
+///
+/// # Errors
+/// As recusas de [`normalize_source`], e leitura que falhou.
+pub fn text_history(
+    provider: SourceProvider,
+    raw: impl BufRead,
+    session: &str,
+    cwd: &str,
+) -> Result<Vec<u8>, TransferError> {
+    if provider == SourceProvider::Claude {
+        return claude_text(raw);
+    }
+    normalize_events(provider, raw, NormalizeState::new(session, cwd, false))
+}
+
+fn normalize_events(
+    provider: SourceProvider,
+    raw: impl BufRead,
+    state: NormalizeState<'_>,
+) -> Result<Vec<u8>, TransferError> {
+    let provider = match provider {
+        SourceProvider::Antigravity => return normalize_antigravity(raw, state),
+        SourceProvider::Claude => Provider::Claude,
+        SourceProvider::Codex => Provider::Codex,
+        SourceProvider::Kimi => Provider::Kimi,
+        SourceProvider::Pi => Provider::Pi,
+        SourceProvider::Omp => Provider::Omp,
+        SourceProvider::OpenCode => Provider::OpenCode,
+    };
+    normalize_transcript(provider, raw, state)
+}
+
+/// Cada linha, com a quebra; a última sem quebra é escrita pela metade.
+fn each_line(
+    mut raw: impl BufRead,
+    mut read: impl FnMut(&[u8]) -> Result<(), TransferError>,
+) -> Result<(), TransferError> {
+    let mut line = Vec::new();
+    while raw
+        .read_until(b'\n', &mut line)
+        .map_err(|_| TransferError::new("session_transfer_source_unreadable"))?
+        > 0
+    {
+        if !line.ends_with(b"\n") {
+            return Err(TransferError::new("session_transfer_source_partial_line"));
+        }
+        read(&line)?;
+        line.clear();
+    }
+    Ok(())
+}
+
+/// O que liga uma linha do Claude à anterior e diz se ela conta.
+const CLAUDE_CHAIN: [&str; 9] = [
+    "type", "uuid", "parentUuid", "logicalParentUuid", "subtype", "leafUuid", "isSidechain",
+    "isCompactSummary", "isMeta",
+];
+
+fn claude_text(raw: impl BufRead) -> Result<Vec<u8>, TransferError> {
+    let mut out = Vec::new();
+    each_line(raw, |line| {
+        if line == b"\n" {
+            return Ok(());
+        }
+        let mut row: Value = serde_json::from_slice(line)?;
+        let fields = row
+            .as_object_mut()
+            .ok_or_else(|| TransferError::new("session_transfer_invalid_source_schema"))?;
+        fields.retain(|key, _| key == "message" || CLAUDE_CHAIN.contains(&key.as_str()));
+        if let Some(blocks) = row
+            .pointer_mut("/message/content")
+            .and_then(Value::as_array_mut)
+        {
+            // A imagem não vai, mas o dossiê conta quantas ficaram.
+            let image = crate::portable::has_image_block(blocks);
+            blocks.retain(|block| block["type"] == "text");
+            if image {
+                blocks.push(json!({"type": "image"}));
+            }
+        }
+        serde_json::to_writer(&mut out, &row)?;
+        out.push(b'\n');
+        Ok(())
+    })?;
+    Ok(out)
 }
 
 /// Congela o histórico exibido após uma troca anterior, sem reaproveitar sua cópia injetada.
@@ -193,14 +284,16 @@ pub fn compose_snapshot(rows: &[String]) -> Result<Vec<u8>, TransferError> {
     Ok(raw)
 }
 
-fn normalize_antigravity(raw: &[u8], session: &str, cwd: &str) -> Result<Vec<u8>, TransferError> {
-    if !raw.is_empty() && !raw.ends_with(b"\n") {
-        return Err(TransferError::new("session_transfer_source_partial_line"));
-    }
+fn normalize_antigravity(
+    raw: impl BufRead,
+    mut state: NormalizeState<'_>,
+) -> Result<Vec<u8>, TransferError> {
     let mut parser = AgyStream::for_transcript(None);
-    let mut state = NormalizeState::new(session, cwd);
     let mut last_step = None;
-    for line in raw.split(|b| *b == b'\n').filter(|line| !line.is_empty()) {
+    each_line(raw, |line| {
+        if line == b"\n" {
+            return Ok(());
+        }
         let row: Value = serde_json::from_slice(line)
             .map_err(|_| TransferError::new("session_transfer_invalid_source_json"))?;
         let step = row["step_index"]
@@ -227,21 +320,17 @@ fn normalize_antigravity(raw: &[u8], session: &str, cwd: &str) -> Result<Vec<u8>
             )?;
         }
         last_step = Some(step);
-    }
+        Ok(())
+    })?;
     state.finish()
 }
 
 fn normalize_transcript(
     provider: Provider,
-    raw: &[u8],
-    session: &str,
-    cwd: &str,
+    raw: impl BufRead,
+    mut state: NormalizeState<'_>,
 ) -> Result<Vec<u8>, TransferError> {
-    if !raw.is_empty() && !raw.ends_with(b"\n") {
-        return Err(TransferError::new("session_transfer_source_partial_line"));
-    }
     let mut parser = LineParser::new(provider);
-    let mut state = NormalizeState::new(session, cwd);
     let mut offset = 0usize;
     let mut last = Value::Null;
     // Macro porque o tipo do evento é do hangar-api, que este crate não importa.
@@ -263,7 +352,7 @@ fn normalize_transcript(
             )?;
         }};
     }
-    for line in raw.split_inclusive(|b| *b == b'\n') {
+    each_line(raw, |line| {
         let trimmed = line.strip_suffix(b"\n").unwrap_or(line);
         let trimmed = trimmed.strip_suffix(b"\r").unwrap_or(trimmed);
         if !trimmed.is_empty() {
@@ -278,7 +367,8 @@ fn normalize_transcript(
             last = row;
         }
         offset += line.len();
-    }
+        Ok(())
+    })?;
     // O Pi segura a mensagem do usuário até a linha seguinte: o último pedido só sai aqui.
     for event in parser.flush() {
         push!(&last, event);
@@ -579,5 +669,30 @@ mod tests {
             let dossier = crate::portable_dossier(&normalized, &header, crate::DEFAULT_HISTORY_BUDGET).unwrap();
             assert!(dossier.items.iter().any(|item| item.to_string().contains("Agora some 8")));
         }
+    }
+    /// O resumo da conversa grande lê só o texto e chega às mesmas mensagens do histórico inteiro.
+    #[test]
+    fn the_text_history_drops_tools_and_keeps_the_same_messages() {
+        let claude = concat!(
+            "{\"uuid\":\"u1\",\"parentUuid\":null,\"type\":\"user\",\"cwd\":\"/w\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Confira\"},{\"type\":\"image\",\"source\":{\"data\":\"PIXELS\"}}]}}\n",
+            "{\"uuid\":\"a1\",\"parentUuid\":\"u1\",\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Vou conferir\"},{\"type\":\"tool_use\",\"id\":\"t1\",\"input\":{\"command\":\"SAIDA\"}}]}}\n",
+            "{\"uuid\":\"r1\",\"parentUuid\":\"a1\",\"type\":\"user\",\"toolUseResult\":\"SAIDA\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":\"SAIDA\"}]}}\n",
+            "{\"uuid\":\"a2\",\"parentUuid\":\"r1\",\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Tudo certo\"}]}}\n",
+        );
+        let slim = text_history(SourceProvider::Claude, claude.as_bytes(), "s", "/w").unwrap();
+        let text = String::from_utf8(slim.clone()).unwrap();
+        assert!(!text.contains("SAIDA") && !text.contains("PIXELS"), "{text}");
+        let (whole, slim) = (selected(claude.as_bytes()).unwrap(), selected(&slim).unwrap());
+        assert_eq!((slim.items, slim.omitted_images), (whole.items, whole.omitted_images));
+        let cut = &claude.as_bytes()[..claude.len() - 1];
+        assert_eq!(text_history(SourceProvider::Claude, cut, "s", "/w").unwrap_err().code, "session_transfer_source_partial_line");
+
+        let agy = concat!(
+            "{\"step_index\":0,\"type\":\"USER_INPUT\",\"content\":\"Confira o relatório\"}\n",
+            "{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"content\":\"Vou conferir\",\"tool_calls\":[{\"name\":\"run_command\",\"args\":{\"command\":\"SAIDA\"}}]}\n",
+            "{\"step_index\":2,\"type\":\"RUN_COMMAND\",\"content\":\"SAIDA\",\"exit_code\":0}\n",
+        );
+        let slim = String::from_utf8(text_history(SourceProvider::Antigravity, agy.as_bytes(), "s", "/w").unwrap()).unwrap();
+        assert!(slim.contains("Vou conferir") && !slim.contains("SAIDA"), "{slim}");
     }
 }

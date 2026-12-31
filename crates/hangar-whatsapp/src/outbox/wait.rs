@@ -322,6 +322,11 @@ fn expired(id: &str) -> Value {
     outcome(id, &json!({"state": "expired"}))
 }
 
+/// O `error` do rascunho `failed` que pode ter saído: sem a confirmação do WhatsApp, ou cortado pela queda do serviço.
+pub fn may_have_left(error: &str) -> bool {
+    matches!(error, "unconfirmed" | "interrupted")
+}
+
 /// O resultado da tool para um estado final: `message_id` e `error` só quando vieram, e a edição do dono quando houve.
 fn outcome(id: &str, draft: &Value) -> Value {
     let state = draft["state"].as_str().unwrap_or_default();
@@ -337,7 +342,7 @@ fn outcome(id: &str, draft: &Value) -> Value {
         ("sent", _) => return with_edit(out, sent_text(draft)),
         ("declined", _) => format!("o dono recusou; {DONT_REPEAT}"),
         ("expired", _) => format!("o dono não respondeu a tempo; {DONT_REPEAT} sem ele pedir de novo"),
-        (_, Some("unconfirmed")) => format!("a mensagem pode ter saído (o WhatsApp não confirmou); {DONT_REPEAT}"),
+        (_, Some(error)) if may_have_left(error) => format!("a mensagem pode ter saído (o WhatsApp não confirmou); {DONT_REPEAT}"),
         (_, Some("reachout_locked")) => format!("o WhatsApp travou mensagens a contatos novos; insistir leva a ban: {DONT_REPEAT}"),
         _ => format!("o envio falhou; {DONT_REPEAT}"),
     };
@@ -444,15 +449,17 @@ mod tests {
         assert_eq!(expired("d1")["note"], json!(format!("o dono não respondeu a tempo; {DONT_REPEAT} sem ele pedir de novo")));
     }
 
-    /// `unconfirmed`: a mensagem talvez tenha saído; a tool diz isso e manda não repetir.
+    /// `unconfirmed` e `interrupted`: a mensagem talvez tenha saído; a tool diz isso e manda não repetir.
     #[test]
     fn an_unconfirmed_failure_says_the_message_may_have_left() {
-        let mut failed = draft("failed");
-        failed["error"] = json!("unconfirmed");
-        let Wait::Done(out) = wait_step("d1", Some(&failed), t("2026-11-24T10:05:00Z"), far()) else { panic!() };
-        assert_eq!(out["error"], json!("unconfirmed"));
-        let note = out["note"].as_str().unwrap();
-        assert!(note.contains("pode ter saído") && note.contains(DONT_REPEAT), "{note}");
+        for error in ["unconfirmed", "interrupted"] {
+            let mut failed = draft("failed");
+            failed["error"] = json!(error);
+            let Wait::Done(out) = wait_step("d1", Some(&failed), t("2026-11-24T10:05:00Z"), far()) else { panic!() };
+            assert_eq!(out["error"], json!(error));
+            let note = out["note"].as_str().unwrap();
+            assert!(note.contains("pode ter saído") && note.contains(DONT_REPEAT), "{note}");
+        }
     }
 
     /// Depois de um `wipe` o binário responde 404: estado final, sem saber se saiu.

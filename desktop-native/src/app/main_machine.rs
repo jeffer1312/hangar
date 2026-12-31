@@ -12,7 +12,9 @@ mod differences;
 pub(crate) mod news;
 #[cfg(any(test, debug_assertions))]
 mod preview;
-mod stage;
+mod send;
+pub(in crate::app) mod stage;
+pub(in crate::app) use send::{Shown as SendShown, link_row};
 
 /// De quanto em quanto tempo a escolha é levada às máquinas que ainda não a têm.
 const SETTLE_EVERY: Duration = Duration::from_secs(300);
@@ -34,6 +36,10 @@ pub(super) struct MainMachine {
     /// A tela de decidir. Fica guardada fechada: as escolhas marcadas e o que está andando moram nela.
     decider: Option<Entity<decide::Decider>>,
     abouts: decide::Abouts,
+    /// O envio para cada máquina, pelo `ServerEntry::id`: continua depois de a pessoa sair da página.
+    sends: HashMap<String, send::Slot>,
+    /// A máquina aberta em Servidores e o que o painel dela tem no alto.
+    shown: Option<(String, SendShown)>,
     chooser: Option<WeakEntity<Chooser>>,
     /// A escolha está sendo gravada: uma leitura do meio do caminho mostraria a de antes.
     saving: bool,
@@ -196,6 +202,7 @@ impl Hangar {
         let before = self.main_machine.remembered.clone();
         if self.main_machine.derive(&self.servers) { cx.notify(); }
         self.inform_decider(cx);
+        self.inform_send(cx);
         let Some(choice) = self.main_machine.remembered.clone().filter(|_| self.main_machine.loaded && self.main_machine.remembered != before) else { return };
         static LAST: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
         let ticket = save_ticket();
@@ -240,7 +247,8 @@ impl Hangar {
 
     fn main_machine_pace(&self, cx: &App) -> Duration {
         let m = &self.main_machine;
-        if let Some(pace) = self.main_machine.decider.as_ref().and_then(|view| view.read(cx).pace()) { return Duration::from_secs(pace); }
+        let deciding = m.decider.as_ref().and_then(|view| view.read(cx).pace());
+        if let Some(pace) = deciding.into_iter().chain(self.sending_pace()).min() { return Duration::from_secs(pace); }
         let linking = self.open_chooser().map(|chooser| matches!(chooser.read(cx).phase, Phase::Linking));
         Duration::from_secs(match linking {
             Some(true) => 1,
@@ -257,8 +265,12 @@ impl Hangar {
 
     /// O ícone da etiqueta da máquina; sem etiqueta, o notebook, como no resto do app.
     fn main_machine_icon(&self, server: &str) -> IconName {
-        self.servers.iter().find(|entry| entry.id == server).and_then(|entry| self.tags.get(&servers::norm(&entry.address)))
-            .and_then(|tags| tags.machine.as_ref()).map_or(IconName::Laptop, |tag| tags::machine_icon(&tag.icon))
+        self.servers.iter().find(|entry| entry.id == server).map_or(IconName::Laptop, |entry| self.machine_icon_at(&entry.address))
+    }
+
+    /// O mesmo ícone pelo endereço (ou pela chave dele).
+    pub(in crate::app) fn machine_icon_at(&self, address: &str) -> IconName {
+        self.tags.get(&servers::norm(address)).and_then(|tags| tags.machine.as_ref()).map_or(IconName::Laptop, |tag| tags::machine_icon(&tag.icon))
     }
 
     /// Grava a principal e as separadas em todas. O pedido segue mesmo com a tela fechada.

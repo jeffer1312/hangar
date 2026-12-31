@@ -302,6 +302,24 @@ async fn only_what_was_released_to_delete_goes_and_its_copy_stays_in_the_backup(
 }
 
 #[tokio::test]
+async fn the_files_the_rules_send_the_agent_to_read_travel_with_them() {
+    let (main, here) = (Machine::new(), Machine::new());
+    std::fs::create_dir_all(main.path(".claude/docs/guias")).unwrap();
+    main.write(".claude/docs/contas.md", "contas");
+    main.write(".claude/docs/guias/a.md", "guia");
+    main.write(".claude/docs/manual.pdf", "anexo");
+    std::fs::create_dir_all(main.path(".claude/docs/pasta.md")).unwrap();
+    main.write(".claude/docs/pasta.md/b.md", "guia");
+    main.write(".claude/CLAUDE.local.md", "só desta máquina");
+    let entries = ["claude_instructions/docs/contas.md"];
+    assert_eq!(main.snapshot().sides.keys().collect::<Vec<_>>(), entries, "anexo e subpasta ficam");
+    let outcomes = here.take(&main, &entries).await;
+    assert!(outcomes.len() == entries.len() && outcomes.values().all(applied), "{outcomes:?}");
+    assert_eq!(here.text(".claude/docs/contas.md"), "contas");
+    assert_eq!(here.snapshot().sides, main.snapshot().sides);
+}
+
+#[tokio::test]
 async fn an_engine_on_this_network_stays() {
     let (main, here) = (Machine::new(), Machine::new());
     main.write(".claude/engines.json", json!({"perto": {"base_url": "http://10.0.0.5:4000", "api_key": "k", "model": "m"}}));
@@ -644,6 +662,31 @@ esac
 
 #[cfg(unix)]
 #[tokio::test]
+async fn a_private_marketplace_without_a_git_login_says_which_site_asks_for_it() {
+    let (main, here) = (Machine::new(), Machine::new());
+    for machine in [&main, &here] {
+        std::fs::create_dir_all(machine.path(".claude/plugins")).unwrap();
+    }
+    main.write(".claude/plugins/known_marketplaces.json", json!({"loja": {"source": {"source": "git", "url": "https://git.example/grupo/loja.git"}}}));
+    main.write(".claude/settings.json", json!({"enabledPlugins": {"bom@loja": true}}));
+    main.write(".claude/plugins/installed_plugins.json", json!({"plugins": {"bom@loja": [{"scope": "user"}]}}));
+    let claude = here.path("claude");
+    // O Git diz qual site recusou; sem isso, é o da loja.
+    for (said, site) in [
+        ("Failed to clone: HTTPS authentication failed.", "git.example"),
+        ("fatal: could not read Username for 'https://Outro.example:8443': terminal prompts disabled", "outro.example:8443"),
+    ] {
+        let script = format!("#!/bin/sh\nif [ \"$2\" = marketplace ]; then echo \"{said}\" >&2; else echo 'Plugin not found' >&2; fi\nexit 1\n");
+        hangar_core::terminal_process::write_test_executable(&claude, script);
+        let expected = Outcome::Refused { code: "config_sync_marketplace_login".into(), detail: Some(site.into()) };
+        for entry in ["claude_plugins/marketplace:loja", "claude_plugins/plugin:bom@loja"] {
+            assert_eq!(tap(&here, Some(&main), entry, Some(&claude)).await, expected, "{entry}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn an_old_claude_that_would_erase_the_plugin_data_does_not_uninstall() {
     let here = Machine::new();
     std::fs::create_dir_all(here.path(".claude/plugins")).unwrap();
@@ -675,19 +718,19 @@ async fn a_plugin_does_not_replace_the_marketplace_of_the_same_name() {
     main.write(".claude/plugins/known_marketplaces.json", shop("dona/loja"));
     main.write(".claude/settings.json", json!({"enabledPlugins": {"bom@loja": true}, "extraKnownMarketplaces": shop("dona/loja")}));
     main.write(".claude/plugins/installed_plugins.json", json!({"plugins": {"bom@loja": [{"scope": "user"}]}}));
-    // A daqui pode estar só no registro do programa, ou só nos ajustes.
-    for (registry, settings) in [(shop("outra/loja"), json!({})), (json!({}), json!({"extraKnownMarketplaces": shop("outra/loja")}))] {
+    // A daqui pode estar só no registro do programa, ou só nos ajustes: aí ela ainda não foi baixada, e é a daqui que se baixa.
+    for (registry, settings, downloaded) in [(shop("outra/loja"), json!({}), None), (json!({}), json!({"extraKnownMarketplaces": shop("outra/loja")}), Some("outra/loja\n"))] {
         let here = Machine::new();
         std::fs::create_dir_all(here.path(".claude/plugins")).unwrap();
         here.write(".claude/plugins/known_marketplaces.json", &registry);
         here.write(".claude/settings.json", &settings);
         let (claude, added) = (here.path("claude"), here.path("adicionou"));
-        let script = format!("#!/bin/sh\nif [ \"$2\" = marketplace ]; then : > '{}'; fi\n", added.display());
+        let script = format!("#!/bin/sh\nif [ \"$2\" = marketplace ]; then echo \"$4\" >> '{}'; fi\n", added.display());
         hangar_core::terminal_process::write_test_executable(&claude, script);
         tap(&here, Some(&main), "claude_plugins/plugin:bom@loja", Some(&claude)).await;
         let now = read_json(&here.path(".claude/settings.json")).unwrap();
         assert_eq!((now.get("extraKnownMarketplaces"), &now["enabledPlugins"]), (settings.get("extraKnownMarketplaces"), &json!({"bom@loja": true})));
-        assert!(!added.exists());
+        assert_eq!(std::fs::read_to_string(&added).ok().as_deref(), downloaded);
     }
 }
 
@@ -735,6 +778,9 @@ fn a_script_of_one_side_shows_only_when_nobody_listed_brings_it() {
         let machine = Machine::new();
         std::fs::create_dir_all(machine.path("bin")).unwrap();
         std::fs::create_dir_all(machine.path(".claude/hooks")).unwrap();
+        std::fs::create_dir_all(machine.path(".claude/docs/guias")).unwrap();
+        machine.write(".claude/docs/guia.md", "guia");
+        machine.write(".claude/docs/guias/a.md", "guia");
         machine.write("bin/watch.sh", "echo 1");
         machine.write(".claude/hooks/aviso.sh", "echo 1");
         machine.write(".claude/hooks/.oculto.sh", "echo 1");
@@ -777,10 +823,13 @@ fn a_script_of_one_side_shows_only_when_nobody_listed_brings_it() {
     let other = machine(&[gate, ("Start", "bin/watch.sh")], true);
     assert_eq!(shown(&other, &broken, &[], &[]), ["claude_hooks/hooks:Start", GATE]);
     assert!(!shown(&other, &broken, &[], &[]).iter().any(|entry| entry == WATCH));
-    // O arquivo de `hooks/` já tem linha própria; o oculto não.
-    let own = machine(&[("Stop", ".claude/hooks/aviso.sh"), ("Start", ".claude/hooks/.oculto.sh")], false);
+    // O arquivo de `hooks/` e o guia solto já têm linha própria; o oculto e o guia de subpasta não.
+    let own = machine(
+        &[("Stop", ".claude/hooks/aviso.sh"), ("Start", ".claude/hooks/.oculto.sh"), ("SessionStart", ".claude/docs/guia.md"), ("SessionEnd", ".claude/docs/guias/a.md")],
+        false,
+    );
     let refs: Vec<&String> = own.sides.keys().filter(|entry| entry.contains("/ref:")).collect();
-    assert_eq!(refs, ["claude_hooks/ref:⟦CLAUDE⟧/hooks/.oculto.sh"]);
+    assert_eq!(refs, ["claude_hooks/ref:⟦CLAUDE⟧/docs/guias/a.md", "claude_hooks/ref:⟦CLAUDE⟧/hooks/.oculto.sh"]);
 }
 
 #[cfg(unix)]

@@ -297,7 +297,7 @@ dim_enum!(
 /// Etapa em que a mudança falhou: as fases de A e as etapas de B que voltam no erro dele.
 pub const MOVE_STAGES: &[&str] = &[
     "checking", "waiting_idle", "parked", "packed", "sent", "opening", "restoring", "recovery", "target",
-    "package", "clone", "name", "git", "resolve", "conversation", "open", "envelope", "queue",
+    "package", "clone", "name", "git", "files", "resolve", "conversation", "open", "envelope", "queue",
 ];
 /// Como a conversa foi: inteira (`native`) ou só o resumo (`summary`).
 pub const MOVE_CONVERSATIONS: &[&str] = &["native", "summary"];
@@ -544,6 +544,7 @@ const GROUP_LINES: &[&str] = &["tree", "strip", "none"];
 pub const SETTINGS: &[(&str, &[&str])] = &[
     ("theme", &["auto", "light", "dark", "desktop"]),
     ("panels", &["attached", "floating"]),
+    ("window_layout", &["sheet", "divided"]),
     ("palette", &["classic", "neutral"]),
     ("background", &["plain", "texture", "aurora", "image", "desktop"]),
     ("background_effect", &["none", "dither", "ascii", "halftone", "scanlines"]),
@@ -571,6 +572,7 @@ pub const SETTINGS: &[(&str, &[&str])] = &[
     ("session_order", &["auto", "manual"]),
     ("tabs_full", ON_OFF),
     ("tab_width", &["classic", "auto", "custom"]),
+    ("music_player", &["card", "strip", "hidden"]),
     ("list_group", &["none", "server", "project"]),
     ("list_organize", &["sessions", "conversations"]),
     ("home_screen", &["sessions", "new_conversation"]),
@@ -634,6 +636,7 @@ pub const SETTINGS: &[(&str, &[&str])] = &[
     ("row_sidebar_machine", ROW_SIDEBAR_SLOTS),
     ("row_sidebar_folder", ROW_SIDEBAR_SLOTS),
     ("row_sidebar_branch", ROW_SIDEBAR_SLOTS),
+    ("row_sidebar_repo", ROW_SIDEBAR_SLOTS),
     ("row_conversations_number", ROW_SIDEBAR_SLOTS),
     ("row_conversations_no_terminal", ROW_SIDEBAR_SLOTS),
     ("row_conversations_badges", ROW_SIDEBAR_SLOTS),
@@ -662,6 +665,7 @@ pub const SETTINGS: &[(&str, &[&str])] = &[
     ("row_conversations_machine", ROW_SIDEBAR_SLOTS),
     ("row_conversations_folder", ROW_SIDEBAR_SLOTS),
     ("row_conversations_branch", ROW_SIDEBAR_SLOTS),
+    ("row_conversations_repo", ROW_SIDEBAR_SLOTS),
     ("row_tabs_number", ROW_TAB_SLOTS),
     ("row_tabs_no_terminal", ROW_TAB_SLOTS),
     ("row_tabs_badges", ROW_TAB_SLOTS),
@@ -690,6 +694,7 @@ pub const SETTINGS: &[(&str, &[&str])] = &[
     ("row_tabs_machine", ROW_TAB_SLOTS),
     ("row_tabs_folder", ROW_TAB_SLOTS),
     ("row_tabs_branch", ROW_TAB_SLOTS),
+    ("row_tabs_repo", ROW_TAB_SLOTS),
     ("row_list_lines", &["three", "four", "five"]),
     ("row_list_mark", ROW_MARK),
     ("row_list_state", ROW_STATE),
@@ -723,6 +728,7 @@ pub const SETTINGS: &[(&str, &[&str])] = &[
     ("row_list_machine", ROW_SIDEBAR_SLOTS),
     ("row_list_folder", ROW_SIDEBAR_SLOTS),
     ("row_list_branch", ROW_SIDEBAR_SLOTS),
+    ("row_list_repo", ROW_SIDEBAR_SLOTS),
     // Melhorias opcionais da lista (`RowOption` do nativo, `ROW_OPTIONS` do core): ligada ou não, por vista.
     ("row_sidebar_waiting_group_on_top", ON_OFF),
     ("row_sidebar_group_colors", ON_OFF),

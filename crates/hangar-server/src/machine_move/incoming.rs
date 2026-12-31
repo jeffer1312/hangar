@@ -14,6 +14,7 @@ use futures_util::future::BoxFuture;
 use hangar_machine_move::archive;
 use hangar_machine_move::git;
 use hangar_machine_move::incoming::*;
+use hangar_machine_move::intake::{Intake, MAX_WHOLE_BYTES, PART_BYTES};
 pub use hangar_machine_move::incoming::{Incoming, Launch, Plan, Received, Undo, reserves};
 use hangar_machine_move::record::{IncomingPhase, IncomingRecord};
 use serde::Deserialize;
@@ -96,14 +97,33 @@ fn name_free(st: &AppState, name: &str, id: &str) -> Result<(), OpenError> {
     Ok(())
 }
 
+/// A branch já está aberta aqui: só passa quando é a pasta que a outra sessão da mesma pasta trouxe. Sem `state`, A ainda
+/// não mediu a dela, e a oferta repetida antes de parar confere.
+fn joinable(records: &[Incoming], source: &str, state: Option<&str>, branch: &str, folder: &str) -> Result<String, OpenError> {
+    folders_from(records, source).find(|known| Path::new(&known.cwd) == Path::new(folder) && state.is_none_or(|state| state == known.state))
+        .map(|known| known.cwd.clone())
+        .ok_or_else(|| OpenError::new(409, git::BRANCH_CHECKED_OUT, format!("a branch {branch} já está aberta em {folder}")).with_params(json!({"path": folder})))
+}
+
+/// A pasta que a outra sessão da mesma pasta já trouxe, ou aquela onde `branch` está aberta neste repositório, se esta mudança pode
+/// entrar nela.
+fn shared_folder(records: &[Incoming], source: &str, state: Option<&str>, root: Option<&str>, branch: Option<&str>) -> Result<Option<String>, OpenError> {
+    // Pelo estado primeiro: com HEAD solto não há branch para procurar.
+    if let Some(known) = state.and_then(|state| joined_folder(records, source, state, branch)) { return Ok(Some(known.cwd.clone())); }
+    // Lista que não se lê não recusa aqui: o import confere de novo antes de criar a worktree.
+    let (Some(root), Some(branch)) = (root, branch) else { return Ok(None) };
+    let Ok(Some(folder)) = git::checked_out_at(Path::new(root), branch) else { return Ok(None) };
+    joinable(records, source, state, branch, &folder).map(Some)
+}
+
 /// Tudo que recusa a oferta, sem efeito: nome, agente, motor, conta, repositório e pasta.
-fn plan_offer(st: &AppState, body: &OfferBody) -> Result<Plan, OpenError> {
+fn plan_offer(st: &AppState, body: &OfferBody, records: &[Incoming], state: Option<&str>) -> Result<Plan, OpenError> {
     let env = &st.accounts.env;
     if crate::list::discover_other::sanitize_session_name(&body.session) != body.session || body.session.is_empty() {
         return Err(OpenError::new(422, "machine_move_invalid_name", "nome de sessão inválido"));
     }
-    if body.bytes > git::MAX_PACKAGE_BYTES {
-        return Err(OpenError::new(413, "machine_move_package_too_big", "o pacote passa de 100 MiB"));
+    if body.bytes > MAX_WHOLE_BYTES {
+        return Err(OpenError::new(413, "machine_move_package_too_big", "as mudanças passam do que esta máquina recebe"));
     }
     name_free(st, &body.session, &body.id)?;
     let program = crate::harness_setup::commands::program(body.provider.name());
@@ -118,15 +138,15 @@ fn plan_offer(st: &AppState, body: &OfferBody) -> Result<Plan, OpenError> {
         return Err(OpenError::new(409, "machine_move_no_account", "nenhuma conta Codex nesta máquina"));
     }
     let (repo_root, clone_dir) = find_repo(st, &body.origin)?;
-    // Lista que não se lê não recusa aqui: o import confere de novo antes de criar a worktree.
-    if let (Some(root), Some(branch)) = (&repo_root, &body.branch) && let Ok(Some(folder)) = git::checked_out_at(Path::new(root), branch) {
-        return Err(OpenError::new(409, git::BRANCH_CHECKED_OUT, format!("a branch {branch} já está aberta em {folder}")).with_params(json!({"path": folder})));
-    }
+    let shared = shared_folder(records, &body.source, state, repo_root.as_deref(), body.branch.as_deref())?;
     let folder = match &repo_root {
         Some(root) => Path::new(root).file_name().map(|n| n.to_string_lossy().into_owned()),
         None => hangar_placement::clone::folder_name(&body.origin),
     }.ok_or_else(|| OpenError::new(422, "machine_move_invalid_origin", "origin sem nome de repositório"))?;
-    let cwd = planned_cwd(&env.home, &folder, &stem(body.branch.as_deref(), &body.session))?;
+    let cwd = match shared {
+        Some(cwd) => PathBuf::from(cwd),
+        None => planned_cwd(&env.home, &folder, &stem(body.branch.as_deref(), &body.session))?,
+    };
     Ok(Plan { provider: body.provider, surface: body.surface, engine: body.engine.clone(), origin: body.origin.clone(),
         branch: body.branch.clone(), repo_root, clone_dir, cwd: cwd.to_string_lossy().into_owned() })
 }
@@ -134,14 +154,24 @@ fn plan_offer(st: &AppState, body: &OfferBody) -> Result<Plan, OpenError> {
 /// `POST /api/machine-moves/incoming`: a oferta de A. Com `dry_run` só responde; sem ele grava a reserva.
 pub async fn offer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, request: Request) -> Response {
     if let Err(response) = owner_gate(&st, peer, &request).await { return response; }
+    let state = crate::auth::query_param(request.uri().query(), "state").as_deref().and_then(sha_of);
     let parsed = to_bytes(request.into_body(), 64 * 1024).await.ok().and_then(|raw| serde_json::from_slice::<OfferBody>(&raw).ok());
     let Some(body) = parsed else {
         return json_response(StatusCode::UNPROCESSABLE_ENTITY, detail_body("erro_corpo_invalido", "oferta de mudança inválida", json!({})));
     };
-    reply(blocking(move || make_offer(&st, body)).await)
+    reply(blocking(move || make_offer(&st, body, state.as_deref())).await)
 }
 
-fn make_offer(st: &AppState, body: OfferBody) -> Result<(StatusCode, Value), OpenError> {
+/// A oferta aceita: o estado, o que esta máquina recebe (`package`), que A lê antes de montar o pacote, e se a sessão entra na
+/// pasta que outra já trouxe (`joined`).
+fn offered(home: &Path, record: &Incoming, records: &[Incoming]) -> Value {
+    let mut out = view(record);
+    out["joined"] = json!(folders_from(records, &record.record.source).any(|folder| folder.cwd == record.plan.cwd));
+    out["package"] = json!(Intake::here(hangar_status::host::free_bytes(home)));
+    out
+}
+
+fn make_offer(st: &AppState, body: OfferBody, state: Option<&str>) -> Result<(StatusCode, Value), OpenError> {
     let home = home_of(st);
     let store = store(&home);
     store.path(&body.id).map_err(record_error)?;
@@ -153,10 +183,10 @@ fn make_offer(st: &AppState, body: OfferBody) -> Result<(StatusCode, Value), Ope
         st.diag.report("rust.machine_move_commit_assumed", session, "machine_move_commit_assumed", "mudança aberta sem a confirmação da origem há uma semana: dada por concluída");
     }
     let new = |plan| Incoming { record: IncomingRecord::new(&body.id, &body.session, &body.source, now()), plan, package: None,
-        undo: Undo::default(), target: None, detail: None, uncertain: false };
+        undo: Undo::default(), target: None, detail: None, uncertain: false, folder: None };
     if body.dry_run {
         drop(guard);
-        let mut out = view(&new(plan_offer(st, &body)?));
+        let mut out = offered(&home, &new(plan_offer(st, &body, &records, state)?), &records);
         out["phase"] = Value::Null;
         return Ok((StatusCode::OK, out));
     }
@@ -165,23 +195,30 @@ fn make_offer(st: &AppState, body: OfferBody) -> Result<(StatusCode, Value), Ope
         // A repetida renova a reserva: o prazo conta do último contato de A, que pode esperar o turno por horas.
         if matches!(existing.record.phase, IncomingPhase::Offered | IncomingPhase::Received) {
             existing.record.phase_at = now();
+            // A outra sessão da pasta pode ter clonado o repositório desde a oferta.
+            if existing.plan.repo_root.is_none() && let Ok((Some(root), _)) = find_repo(st, &body.origin) {
+                (existing.plan.repo_root, existing.plan.clone_dir) = (Some(root), None);
+            }
             // A pasta planejada ocupada desde a oferta: a primeira livre ao lado, que A confere antes de parar.
             let cwd = PathBuf::from(&existing.plan.cwd);
-            if cwd.exists() {
+            let shared = shared_folder(&records, &body.source, state, existing.plan.repo_root.as_deref(), existing.plan.branch.as_deref())?;
+            if let Some(shared) = shared {
+                existing.plan.cwd = shared;
+            } else if cwd.exists() {
                 let folder = cwd.parent().and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let planned = planned_cwd(&home, &folder, &stem(existing.plan.branch.as_deref(), &existing.record.session))?;
                 existing.plan.cwd = planned.to_string_lossy().into_owned();
             }
             store.save(&body.id, &existing).map_err(record_error)?;
         }
-        return Ok((StatusCode::OK, view(&existing)));
+        return Ok((StatusCode::OK, offered(&home, &existing, &records)));
     }
-    let record = new(plan_offer(st, &body)?);
+    let record = new(plan_offer(st, &body, &records, state)?);
     if reserving(&records, &body.session, None, now()) {
         return Err(OpenError::new(409, "machine_move_name_taken", format!("o nome {} já está reservado", body.session)));
     }
     store.save(&body.id, &record).map_err(record_error)?;
-    Ok((StatusCode::OK, view(&record)))
+    Ok((StatusCode::OK, offered(&home, &record, &records)))
 }
 
 /// `GET /api/machine-moves/incoming/{id}`.
@@ -191,9 +228,24 @@ pub async fn state(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
     reply(blocking(move || load(&home, &id)?.map(|record| (StatusCode::OK, view(&record))).ok_or_else(|| unknown(&id))).await)
 }
 
-fn sha_header(request: &Request) -> Option<String> {
-    let value = request.headers().get(SHA_HEADER)?.to_str().ok()?.trim().to_ascii_lowercase();
+fn sha_header(request: &Request) -> Option<String> { sha_of(request.headers().get(SHA_HEADER)?.to_str().ok()?) }
+
+fn sha_of(raw: &str) -> Option<String> {
+    let value = raw.trim().to_ascii_lowercase();
     (value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())).then_some(value)
+}
+
+/// O que chega mora numa pasta que só o dono da máquina lê.
+fn closed_cache(home: &Path) -> Result<(), OpenError> {
+    hangar_machine_move::private_cache(home).map(drop).map_err(|_| OpenError::new(500, "machine_move_package_io", "não consegui criar a pasta do pacote"))
+}
+
+/// A mudança ainda recebe o pacote. `false`: já passou dele com este mesmo sha256, e o pedido é repetição.
+fn receiving(record: &Incoming, sha256: Option<&str>) -> Result<bool, OpenError> {
+    if record.record.expired(now()) { return Err(OpenError::new(410, "machine_move_offer_expired", "a oferta venceu")); }
+    if matches!(record.record.phase, IncomingPhase::Offered | IncomingPhase::Received) { return Ok(true); }
+    if sha256.is_some() && record.package.as_ref().map(|p| p.sha256.as_str()) == sha256 { return Ok(false); }
+    Err(OpenError::new(409, "machine_move_package_late", "a mudança já passou do pacote"))
 }
 
 /// `PUT /api/machine-moves/incoming/{id}/package`: corpo cru lido em fluxo para o disco, conferido pelo sha256.
@@ -205,47 +257,101 @@ pub async fn package(State(st): State<Arc<AppState>>, ConnectInfo(peer): Connect
     };
     let home = home_of(&st);
     let (h, i) = (home.clone(), id.clone());
-    let current = match blocking(move || load(&h, &i)?.ok_or_else(|| unknown(&i))).await {
+    let current = match blocking(move || { closed_cache(&h)?; load(&h, &i)?.ok_or_else(|| unknown(&i)) }).await {
         Ok(record) => record,
         Err(error) => return reply(Err(error)),
     };
-    if current.record.expired(now()) { return reply(Err(OpenError::new(410, "machine_move_offer_expired", "a oferta venceu"))); }
-    let same = current.package.as_ref().is_some_and(|p| p.sha256 == expected);
-    if !matches!(current.record.phase, IncomingPhase::Offered | IncomingPhase::Received) {
-        return reply(if same { Ok((StatusCode::OK, view(&current))) } else {
-            Err(OpenError::new(409, "machine_move_package_late", "a mudança já passou do pacote"))
-        });
+    match receiving(&current, Some(&expected)) {
+        Ok(true) => {}
+        Ok(false) => return reply(Ok((StatusCode::OK, view(&current)))),
+        Err(error) => return reply(Err(error)),
     }
     let dir = package_dir(&home, &id);
     let part = dir.join(format!("package.{}.part", hangar_core::ids::random_hex(8)));
-    let written = receive(request, &dir, &part).await;
-    let (sha256, bytes) = match written {
-        Ok(done) => done,
-        Err(Some(response)) => { let _ = tokio::fs::remove_file(&part).await; return response; }
-        Err(None) => {
-            let _ = tokio::fs::remove_file(&part).await;
-            return reply(Err(OpenError::new(500, "machine_move_package_io", "não consegui gravar o pacote")));
-        }
-    };
-    if sha256 != expected {
-        let _ = tokio::fs::remove_file(&part).await;
-        return reply(Err(OpenError::new(422, "machine_move_package_hash_mismatch", "o pacote não confere com o sha256 enviado")));
-    }
+    let bytes = match receive_checked(request, &dir, &part, &expected).await { Ok(bytes) => bytes, Err(response) => return response };
     reply(blocking(move || {
         let tar = dir.join("package.tar");
         let result = change(&home, &id, |record| {
-            if record.package.as_ref().is_some_and(|p| p.sha256 == sha256) && tar.exists() { return Ok(view(record)); }
-            if !matches!(record.record.phase, IncomingPhase::Offered | IncomingPhase::Received) {
-                return Err(OpenError::new(409, "machine_move_package_late", "a mudança já passou do pacote"));
-            }
+            if record.package.as_ref().is_some_and(|p| p.sha256 == expected) && tar.exists() { return Ok(view(record)); }
+            receiving(record, None)?;
             std::fs::rename(&part, &tar).map_err(|_| OpenError::new(500, "machine_move_package_io", "não consegui gravar o pacote"))?;
-            record.package = Some(Received { sha256, bytes });
+            record.package = Some(Received { sha256: expected, bytes, parts: None });
             if record.record.phase == IncomingPhase::Offered { advance(record, IncomingPhase::Received)?; }
             Ok(view(record))
         });
         let _ = std::fs::remove_file(&part);
         result?.map(|body| (StatusCode::OK, body)).ok_or_else(|| unknown(&id))
     }).await)
+}
+
+/// `PUT …/{id}/package/{part}?sha256=`: um pedaço do pacote compactado, conferido e guardado; repetido, troca o anterior.
+pub async fn package_part(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, UrlPath((id, part)): UrlPath<(String, u32)>, request: Request) -> Response {
+    if let Err(response) = owner_gate(&st, peer, &request).await { return response; }
+    if let Some(response) = crate::http_body_limit::precheck_with_limit(request.headers(), PART_BYTES as usize) { return response; }
+    let Some(expected) = crate::auth::query_param(request.uri().query(), "sha256").as_deref().and_then(sha_of) else {
+        return reply(Err(OpenError::new(422, "machine_move_package_hash_missing", "falta o sha256 da parte")));
+    };
+    if u64::from(part) >= MAX_WHOLE_BYTES / PART_BYTES {
+        return reply(Err(OpenError::new(413, "machine_move_package_too_big", "o pacote passa do que esta máquina recebe")));
+    }
+    let home = home_of(&st);
+    let (h, i) = (home.clone(), id.clone());
+    // O registro lido primeiro: só um id que existe vira pasta.
+    let checked = blocking(move || { closed_cache(&h)?; receiving(&load(&h, &i)?.ok_or_else(|| unknown(&i))?, None) }).await;
+    if let Err(error) = checked { return reply(Err(error)); }
+    // Sem tamanho declarado, só o corpo diz que passou.
+    let request = request.map(|body| axum::body::Body::new(http_body_util::Limited::new(body, PART_BYTES as usize)));
+    let dir = parts_dir(&home, &id);
+    let arriving = dir.join(format!("{part:05}.{}.part", hangar_core::ids::random_hex(8)));
+    if let Err(response) = receive_checked(request, &dir, &arriving, &expected).await { return response; }
+    reply(blocking(move || {
+        let result = change(&home, &id, |record| {
+            receiving(record, None)?;
+            std::fs::rename(&arriving, archive::part_path(&dir, part)).map_err(|_| OpenError::new(500, "machine_move_package_io", "não consegui gravar o pacote"))?;
+            // Cada parte renova a reserva: em rede lenta o envio passa do prazo dela.
+            record.record.phase_at = now();
+            Ok(view(record))
+        });
+        let _ = std::fs::remove_file(&arriving);
+        result?.map(|body| (StatusCode::OK, body)).ok_or_else(|| unknown(&id))
+    }).await)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SealBody { sha256: String, bytes: u64, parts: u32 }
+
+/// `POST …/{id}/package`: todas as partes chegaram.
+pub async fn seal(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, UrlPath(id): UrlPath<String>, request: Request) -> Response {
+    if let Err(response) = owner_gate(&st, peer, &request).await { return response; }
+    let parsed = to_bytes(request.into_body(), 4096).await.ok().and_then(|raw| serde_json::from_slice::<SealBody>(&raw).ok());
+    let Some((body, sha256)) = parsed.and_then(|body| sha_of(&body.sha256).map(|sha256| (body, sha256))) else {
+        return json_response(StatusCode::UNPROCESSABLE_ENTITY, detail_body("erro_corpo_invalido", "fim do pacote inválido", json!({})));
+    };
+    let home = home_of(&st);
+    reply(blocking(move || change(&home, &id, |record| {
+        if !receiving(record, Some(&sha256))? { return Ok((StatusCode::OK, view(record))); }
+        let dir = parts_dir(&home, &id);
+        let arrived = (0..body.parts).try_fold(0u64, |total, part| std::fs::metadata(archive::part_path(&dir, part)).map(|meta| total + meta.len()));
+        if arrived.ok() != Some(body.bytes) || body.parts == 0 {
+            return Err(OpenError::new(409, "machine_move_package_missing", "faltam partes do pacote"));
+        }
+        record.package = Some(Received { sha256, bytes: body.bytes, parts: Some(body.parts) });
+        if record.record.phase == IncomingPhase::Offered { advance(record, IncomingPhase::Received)?; }
+        Ok((StatusCode::OK, view(record)))
+    })?.ok_or_else(|| unknown(&id))).await)
+}
+
+/// O corpo em `temp`, conferido pelo sha256; a recusa apaga o arquivo.
+async fn receive_checked(request: Request, dir: &Path, temp: &Path, expected: &str) -> Result<u64, Response> {
+    let refused = match receive(request, dir, temp).await {
+        Ok((sha256, bytes)) if sha256 == expected => return Ok(bytes),
+        Ok(_) => reply(Err(OpenError::new(422, "machine_move_package_hash_mismatch", "o que chegou não confere com o sha256 enviado"))),
+        Err(Some(response)) => response,
+        Err(None) => reply(Err(OpenError::new(500, "machine_move_package_io", "não consegui gravar o pacote"))),
+    };
+    let _ = tokio::fs::remove_file(temp).await;
+    Err(refused)
 }
 
 /// O corpo para `part`, com o sha256 calculado no caminho. `Err(Some)`: a resposta da recusa (teto).
@@ -450,7 +556,29 @@ mod tests {
         let mut record = IncomingRecord::new(id, name, "casa", at);
         record.phase = phase;
         Incoming { record, plan: Plan { provider: AgentProvider::Claude, surface: Surface::Terminal, engine: None, origin: "o".into(), branch: None,
-            repo_root: None, clone_dir: None, cwd: "/x".into() }, package: None, undo: Undo::default(), target: None, detail: None, uncertain: false }
+            repo_root: None, clone_dir: None, cwd: "/x".into() }, package: None, undo: Undo::default(), target: None, detail: None, uncertain: false, folder: None }
+    }
+
+    /// A segunda sessão da mesma pasta entra na que a primeira trouxe; outra pasta, outra origem ou outro estado, não.
+    #[test]
+    fn the_second_session_of_a_folder_joins_the_one_the_first_brought() {
+        let here = tempfile::Builder::new().prefix("t6-").tempdir().unwrap();
+        let cwd = here.path().to_string_lossy().into_owned();
+        let mut first = record("m1", "s", IncomingPhase::Committed, 1.0);
+        first.folder = Some(Folder { cwd: cwd.clone(), state: "a".into() });
+        let join = |records: &[Incoming], source: &str, state: Option<&str>, folder: &str| joinable(records, source, state, "feat", folder).map_err(|error| error.code);
+        let records = [first.clone()];
+        assert_eq!(join(&records, "casa", Some("a"), &cwd), Ok(cwd.clone()));
+        assert_eq!(join(&records, "casa", None, &cwd), Ok(cwd.clone()), "a pasta de lá ainda não foi medida");
+        let refused = Err(Some(git::BRANCH_CHECKED_OUT));
+        assert_eq!(join(&records, "casa", Some("b"), &cwd), refused);
+        assert_eq!(join(&records, "outra", Some("a"), &cwd), refused);
+        assert_eq!(join(&records, "casa", Some("a"), "/outra/pasta"), refused);
+        let detached = |state| shared_folder(&records, "casa", Some(state), None, None).ok().flatten();
+        assert_eq!((detached("a"), detached("b")), (Some(cwd.clone()), None), "com HEAD solto, só o estado diz que é a mesma");
+        assert_eq!(shared_folder(&records, "casa", Some("a"), None, Some("feat")).ok().flatten(), None, "a que ficou sem a branch não a recebe de volta");
+        first.record.phase = IncomingPhase::Undone;
+        assert_eq!(join(&[first], "casa", Some("a"), &cwd), refused, "a desfeita não deixou pasta");
     }
 
     /// A abertura comum consulta os registros que chegam: a reserva viva ocupa o nome, menos para a própria mudança.

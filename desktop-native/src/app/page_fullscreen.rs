@@ -6,6 +6,7 @@ use super::*;
 use gpui_kit::component::input::{Editor, EditorState};
 
 use super::page_card::{Miss, PageRef, miss, shot_width};
+use super::presentation::{Ask, Home, Op, reply_script, saving};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 use super::page_card::{ErrorTally, GESTURE, HostMsg, Running, dialog_box, forward_key, forward_pointer, fullscreen_background, parse_host};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -77,6 +78,13 @@ pub fn wheel_zoom(pending: f32, dy: f32) -> (Option<ZoomAction>, f32) {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FullSize { pub dialog_w: f32, pub stage_w: f32, pub stage_h: f32, pub top: f32 }
 
+/// A apresentação toma a janela, com um respiro em volta.
+fn stage_size(presentation: bool, (vw, vh): (f32, f32)) -> FullSize {
+    if !presentation { return full_size((vw, vh)); }
+    let dialog_w = (vw - 2. * EDGE).max(MIN_W);
+    FullSize { dialog_w, stage_w: (dialog_w - CHROME_W).max(1.), stage_h: (vh - 2. * EDGE - CHROME_H).max(MIN_H), top: EDGE }
+}
+
 /// Medidas do T3: 92% da largura e `min(86%, janela − 160)` de altura, centrado na vertical.
 pub fn full_size((vw, vh): (f32, f32)) -> FullSize {
     let dialog_w = (vw * 0.92).max(MIN_W);
@@ -104,6 +112,9 @@ pub(super) struct Source {
     pub start: Option<String>,
     /// Documento montado pelo app (comparação de prints): sem Fonte, Copiar e Salvar, que são do HTML do agente.
     pub plain: bool,
+    /// Apresentação: onde as escolhas são gravadas e a sessão que recebe a resposta.
+    pub home: Home,
+    pub reply_to: Option<SessionKey>,
 }
 
 /// De onde a página vem e para onde vão os quadros: o app, a sessão, o runtime dos pedidos e a janela do motor.
@@ -200,6 +211,7 @@ impl PageFullscreen {
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         if self.source.live {
             self.running = None;
+            if self.source.html.is_none() && self.source.page.presentation.is_some() { return self.fetch_presentation(window, cx); }
             let starter = match Engine::prepare(window, cx) {
                 Ok(starter) => starter,
                 Err(error) => { eprintln!("[pagina] tela cheia sem motor: {error}"); self.body = Body::Error; return; }
@@ -220,6 +232,127 @@ impl PageFullscreen {
         }
         let _ = window;
         self.fetch_shot(cx);
+    }
+
+    /// O documento da apresentação, sempre do servidor: as escolhas de antes vêm dentro dele.
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    fn fetch_presentation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (api, name, id, seq) = (self.host.api.clone(), self.host.name.clone(), self.source.page.id.clone(), self.seq);
+        let kept = self.source.home == Home::Kept;
+        let task = self.host.runtime.spawn(async move {
+            if kept {
+                let found = api.server_send(reqwest::Method::GET, &["presentations", &id], None, 30).await?;
+                return Ok::<_, Failure>(Ok(found["html"].as_str().unwrap_or_default().to_owned()));
+            }
+            match api.page(&name, &id, &[], &[("raw", "1")]).await {
+                Ok(bytes) => Ok(Ok(String::from_utf8_lossy(&bytes).into_owned())),
+                // A página some com a sessão; a cópia que a pessoa guardou, não.
+                Err(error) if miss(error.status, error.code.as_deref()) == Miss::Expired =>
+                    // Só a ausência da cópia (ou o convidado, que não a lê) confirma que expirou; o resto deixa tentar de novo.
+                    api.server_send(reqwest::Method::GET, &["presentations", &id], None, 30).await.map(Err)
+                        .map_err(|copy| if matches!(copy.status, Some(403 | 404)) { error } else { copy }),
+                Err(error) => Err(error),
+            }
+        });
+        self._load = cx.spawn_in(window, async move |this, cx| {
+            let result = task.await.unwrap_or_else(|_| Err(Failure::local("network_error")));
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.seq != seq { return; }
+                match result {
+                    Ok(Ok(html)) => this.start_with(html, window, cx),
+                    Ok(Err(copy)) => match this.adopt_kept(&copy) {
+                        Some(html) => this.start_with(html, window, cx),
+                        None => this.body = Body::Error,
+                    },
+                    Err(error) => this.body = if miss(error.status, error.code.as_deref()) == Miss::Expired { Body::Expired } else { Body::Error },
+                }
+                cx.notify();
+            });
+        });
+    }
+
+    /// Mostra o documento que já chegou. Abrir de novo depois de uma falha busca outro, com o que foi gravado até lá.
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    fn start_with(&mut self, html: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.source.html = Some(html.into());
+        self.start(window, cx);
+        self.source.html = None;
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    fn reply(&self, id: u64, ok: Option<bool>, data: &Value) {
+        if let Some(running) = &self.running { running.engine.evaluate(&reply_script(id, ok, data)); }
+    }
+
+    /// Pedido da apresentação. Chave errada não é da moldura (um iframe de terceiro): some sem resposta.
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    fn presentation_ask(&mut self, ask: Ask, cx: &mut Context<Self>) {
+        if self.source.page.presentation.as_ref().is_none_or(|deck| deck.key != ask.key) { return; }
+        let id = ask.id;
+        if let Op::Message(text) = ask.op {
+            // Só logo depois de um clique ou tecla: sozinha a página não fala com a sessão.
+            let asked = self.gesture.take().is_some_and(|at| at.elapsed() < GESTURE);
+            let sent = asked && self.source.reply_to.clone().is_some_and(|key|
+                self.host.hangar.update(cx, |hangar, cx| hangar.send_presentation_reply(&key, text, cx)).unwrap_or(false));
+            self.reply(id, Some(sent), &Value::Null);
+            // A conversa volta à frente, com o agente já trabalhando na resposta.
+            if sent {
+                let window = self.host.window;
+                cx.defer(move |cx| { let _ = window.update(cx, |_, window, cx| window.close_dialog(cx)); });
+            }
+            return;
+        }
+        // Script da página não abre nem apaga guardada de outra conversa sozinho.
+        if matches!(ask.op, Op::Open(_) | Op::Forget(_)) && !self.gesture.take().is_some_and(|at| at.elapsed() < GESTURE) {
+            return self.reply(id, Some(false), &Value::Null);
+        }
+        self.reply(id, None, &Value::Null);
+        let (api, opened) = (self.host.api.clone(), match &ask.op { Op::Open(page) => Some(page.clone()), _ => None });
+        let (op, home, name, page) = (ask.op, self.source.home.clone(), self.host.name.clone(), self.source.page.id.clone());
+        let task = self.host.runtime.spawn(async move {
+            if let Some((method, path, body)) = saving(&op, &home, &name, &page) { return api.server_send(method, &path, Some(body), 15).await; }
+            match &op {
+                Op::Open(page) => api.server_send(reqwest::Method::GET, &["presentations", page], None, 30).await,
+                Op::Forget(page) => api.server_send(reqwest::Method::DELETE, &["presentations", page], None, 15).await,
+                _ => api.server_send(reqwest::Method::GET, &["presentations"], None, 15).await,
+            }
+        });
+        let (window, seq) = (self.host.window, self.seq);
+        // Solta da entidade: fechar logo depois de escolher não pode cancelar a gravação.
+        cx.spawn(async move |this, cx| {
+            let result = task.await.unwrap_or_else(|_| Err(Failure::local("network_error")));
+            let _ = window.update(cx, |_, window, cx| this.update(cx, |this, cx| {
+                if let Err(error) = &result {
+                    crate::log_line(&format!("presentation.request_failed status={:?} code={}", error.status, error.code.as_deref().unwrap_or("-")));
+                }
+                // A tela já mostra outro documento: a resposta era do anterior.
+                if this.seq != seq { return; }
+                match (result, opened) {
+                    (Ok(found), Some(_)) => this.show_kept(id, &found, window, cx),
+                    (Ok(found), None) => this.reply(id, Some(true), &found),
+                    (Err(error), _) => this.reply(id, Some(false), &json!(error.code)),
+                }
+            }));
+        }).detach();
+    }
+
+    /// Troca a apresentação à vista por uma guardada. A resposta dela vai para a conversa de onde o diálogo foi aberto.
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    fn show_kept(&mut self, id: u64, found: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(html) = self.adopt_kept(found) else { return self.reply(id, Some(false), &Value::Null) };
+        self.start_with(html, window, cx);
+        cx.notify();
+    }
+
+    /// Passa a tela para uma guardada e devolve o documento dela; daqui em diante as gravações são nela.
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    fn adopt_kept(&mut self, found: &Value) -> Option<String> {
+        let deck = serde_json::from_value(found["presentation"].clone()).ok()?;
+        let (id, title, html) = (found["id"].as_str()?.to_owned(), found["title"].as_str()?.to_owned(), found["html"].as_str()?.to_owned());
+        let own_theme = found["own_theme"].as_bool().unwrap_or(false);
+        self.source.page = PageRef { id, title, own_theme, presentation: Some(deck), ..self.source.page.clone() };
+        self.source.home = Home::Kept;
+        Some(html)
     }
 
     #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -256,6 +389,7 @@ impl PageFullscreen {
             }
             // Link só logo depois de um clique ou tecla na página: sozinha ela não abre o navegador.
             crate::browser::Event::Host(raw) => match parse_host(&raw) {
+                Some(HostMsg::Presentation(ask)) => self.presentation_ask(ask, cx),
                 Some(HostMsg::Link(url, external)) if self.gesture.take().is_some_and(|at| at.elapsed() < GESTURE) => {
                     super::links::open_link_later(self.host.window, url, external, true, cx);
                 }
@@ -378,7 +512,8 @@ impl PageFullscreen {
 
 impl Render for PageFullscreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let size = full_size(viewport(window));
+        let presentation = self.source.page.presentation.is_some();
+        let size = stage_size(presentation, viewport(window));
         self.size = size;
         let title = self.source.page.title.clone();
         // Imagem estática no tema antigo: a do tema novo vem sem fechar o diálogo.
@@ -391,7 +526,8 @@ impl Render for PageFullscreen {
             running.push_theme(fullscreen_background(false));
         }
         let zoom = self.zoom;
-        let has_source = self.source.page.url.is_none() && !self.source.plain;
+        // O código da apresentação é quase todo moldura do Hangar: não interessa a quem a abriu.
+        let has_source = self.source.page.url.is_none() && !self.source.plain && !presentation;
         let source_ready = matches!(self.source_text, Some(Ok(_)));
         let source_actions = div().flex().items_center().gap_1()
             .child(Button::new("page-full-view").ghost().small()
@@ -543,6 +679,7 @@ impl Render for PageFullscreen {
 /// a imagem sai do atlas e a vaga do orçamento volta.
 pub(super) fn open(host: Host, source: Source, window: &mut Window, cx: &mut App) {
     let live = source.live;
+    let presentation = source.page.presentation.is_some();
     let full = cx.new(|cx| {
         let pin = host.hangar.clone();
         cx.on_release(move |full: &mut PageFullscreen, cx| {
@@ -551,7 +688,7 @@ pub(super) fn open(host: Host, source: Source, window: &mut Window, cx: &mut App
         }).detach();
         PageFullscreen {
             host, source,
-            body: Body::Loading, zoom: 1., wheel: 0., size: full_size(viewport(window)), focus: cx.focus_handle(), origin: Rc::default(),
+            body: Body::Loading, zoom: 1., wheel: 0., size: stage_size(presentation, viewport(window)), focus: cx.focus_handle(), origin: Rc::default(),
             gesture: None, pressed: false,
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             running: None,
@@ -559,10 +696,10 @@ pub(super) fn open(host: Host, source: Source, window: &mut Window, cx: &mut App
             showing_source: false, source_text: None, source_view: None, saved: None, _source: Task::ready(()),
         }
     });
-    full.update(cx, |full, cx| { full.start(window, cx); if !full.source.plain { full.fetch_source(cx); } });
+    full.update(cx, |full, cx| { full.start(window, cx); if !full.source.plain && !presentation { full.fetch_source(cx); } });
     let shown = full.clone();
     window.open_dialog(cx, move |dialog, window, _| {
-        let size = full_size(viewport(window));
+        let size = stage_size(presentation, viewport(window));
         dialog.w(px(size.dialog_w)).margin_top(px(size.top)).child(shown.clone())
     });
     // O kit põe o foco no diálogo ao abrir; teclado e zoom precisam dele no palco.

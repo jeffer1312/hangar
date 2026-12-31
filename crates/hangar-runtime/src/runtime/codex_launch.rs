@@ -20,8 +20,8 @@ const JEV_MARK:&str = "HANGAR_JEV";
 /// O auxiliar que o ambiente do servidor pode trazer, com a chave do provedor: sai antes do Jev da sessão,
 /// porque quem fala com o auxiliar é o proxy, e o `JEV_TEXTO_*` posto venceria o `JEV_AUX_*` dele.
 pub const STALE_AUX_VARS:[&str;7] = ["JEV_TEXTO_BASE_URL","JEV_TEXTO_API_KEY","JEV_TEXTO_MODELO","JEV_AUX_BASE_URL","JEV_AUX_API_KEY","JEV_AUX_MODELO","JEV_AUX_ESFORCO"];
-/// Da supervisão do servidor e diferentes a cada subida: na impressão do pool, a subida seguinte não
-/// adotaria o app-server sobrevivente. O Codex não as usa.
+/// Da supervisão do servidor e diferentes a cada subida: na impressão do pool, a sessão nova não dividiria o
+/// app-server que sobreviveu à subida anterior. O Codex não as usa.
 const PER_BOOT_VARS:[&str;11] = ["HANGAR_LAUNCHER_PID","INVOCATION_ID","JOURNAL_STREAM","NOTIFY_SOCKET","LISTEN_PID","LISTEN_FDS",
     "LISTEN_FDNAMES","WATCHDOG_PID","WATCHDOG_USEC","MANAGERPID","SYSTEMD_EXEC_PID"];
 

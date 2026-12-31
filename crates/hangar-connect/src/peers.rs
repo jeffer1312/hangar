@@ -4,6 +4,7 @@
 //! o dono aprovar o cartão em B (serviço antigo), e A entrega a B um aparelho que ela mesma emitiu. Aqui
 //! nada conhece o `peers.json`: quem liga passa `save`, e o `hangar-server` grava.
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -266,6 +267,10 @@ impl Links {
         }
     }
 
+    pub fn in_progress(&self, id: &str) -> bool {
+        self.lock().get(id).is_some_and(|row| matches!(row.stage, Stage::Requesting | Stage::WaitingApproval))
+    }
+
     pub fn list(&self) -> Vec<LinkRow> {
         let mut rows: Vec<LinkRow> = self.lock().values().cloned().collect();
         rows.sort_by(|a, b| a.machine_id.cmp(&b.machine_id));
@@ -276,6 +281,13 @@ impl Links {
 /// O bilhete da conta para entrar em outra máquina dela.
 #[derive(Deserialize, Serialize)]
 pub struct Issued { url: String, ticket: String, signature: String }
+
+impl Issued {
+    /// A conta já liberou quem pede: do outro lado não aparece cartão.
+    fn preapproved(&self) -> bool {
+        serde_json::from_str::<Value>(&self.ticket).is_ok_and(|ticket| ticket["preapproved"] == true)
+    }
+}
 
 /// Pedido com a chave desta máquina. O segredo de `verifier` fica com quem vai entrar: a credencial que nasce lá é dele.
 pub async fn issue_ticket(linked: &Linked, id: &str, device_name: &str, verifier: &str) -> Result<Issued, ConnectError> {
@@ -314,6 +326,20 @@ fn store_failed(_: Refusal) -> ConnectError {
     ConnectError::new(StatusCode::SERVICE_UNAVAILABLE, "connect_store_failed", "os aparelhos do Connect não foram gravados")
 }
 
+/// Entrega recíproca cuja resposta se perdeu na rede: o token local fica vivo até confirmar ou recusar na outra máquina.
+#[derive(Clone)]
+pub struct PendingHandover {
+    pub reach: String,
+    pub device_id: String,
+    pub token: String,
+    pub handed: Value,
+    pub entry: Value,
+}
+
+/// Resultado de reconciliar uma entrega recíproca pendente.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandoverOutcome { Done, StillUnreachable, RolledBack }
+
 /// O que a ligação precisa do servidor.
 pub struct PeerLinker {
     pub linked: Linked,
@@ -322,11 +348,40 @@ pub struct PeerLinker {
     pub server_id: String,
     pub links: Links,
     pub former: Option<FormerName>,
+    /// Ninguém pediu esta ligação: a outra máquina recusa se o dono de lá tirou esta.
+    pub auto: bool,
     /// Grava a entrada no `peers.json` desta máquina. Roda fora do executor assíncrono.
     pub save: Arc<dyn Fn(&Value) -> Result<(), ConnectError> + Send + Sync>,
+    /// Sinal de cancelamento cooperativo: evita interromper gravação de disco ou limpeza de credenciais.
+    pub cancel: Option<Arc<AtomicBool>>,
+    /// Desfaz a entrada gravada por `save` se a entrega recíproca falhar com recusa definitiva ou for cancelada após gravar.
+    pub rollback: Option<Arc<dyn Fn(&Value) + Send + Sync>>,
+    /// Registra uma entrega cuja resposta se perdeu sem confirmação de B, para reconciliar sem revogar um token possivelmente salvo lá.
+    pub on_ambiguous_handover: Option<Arc<dyn Fn(PendingHandover) + Send + Sync>>,
 }
 
 impl PeerLinker {
+    fn cancelled(&self) -> bool {
+        self.cancel.as_ref().is_some_and(|flag| flag.load(Ordering::Acquire))
+    }
+
+    fn cancelled_error() -> ConnectError {
+        ConnectError::new(StatusCode::CONFLICT, "connect_peer_cancelled", "a ligação automática foi cancelada")
+    }
+
+    async fn undo(&self, http: &reqwest::Client, reach: &str, device_id: &str, token: &str, entry: &Value) {
+        if let Some(rollback) = self.rollback.clone() {
+            let entry = entry.clone();
+            let _ = off_thread(move || { rollback(&entry); Ok::<(), ConnectError>(()) }).await;
+        }
+        if let Some(device) = entry["connect_return_device"].as_str().map(str::to_owned) {
+            let devices = self.devices.clone();
+            if let Err(kept) = off_thread(move || devices.remove(&device).map_err(store_failed)).await {
+                tracing::warn!(code = kept.code, "credencial emitida para outra máquina ficou sem uso: {}", kept.msg);
+            }
+        }
+        revoke_on_peer(http, reach, device_id, token).await;
+    }
     /// Em tarefa própria: o cartão leva minutos. `false`: esta ligação já está em curso. O andamento
     /// sai em `Links::list`.
     pub fn start(self, id: String) -> bool { self.run(id).is_some() }
@@ -345,17 +400,33 @@ impl PeerLinker {
         let machines = account_machines(&self.linked).await?;
         let machine = machines.iter().find(|machine| machine.machine_id == id)
             .ok_or_else(|| ConnectError::new(StatusCode::NOT_FOUND, "connect_peer_unknown", "essa máquina não está nesta conta"))?;
+        self.link_machine(machine).await
+    }
+
+    /// Como [`Self::link_account_machine`], aproveitando a máquina já lida da conta.
+    pub async fn link_machine(&self, machine: &AccountMachine) -> Result<Value, ConnectError> {
+        let id = machine.machine_id.as_str();
         let http = client(LINK_TIMEOUT)?;
         let secret = credentials::token();
         let issued = issue_ticket(&self.linked, id, &self.linked.machine_id, &credentials::hash(secret.as_bytes())).await?;
-        let reach = machine_base(&self.linked, machine, &issued.url)?;
-        let ticket = json!({"ticket": issued.ticket, "signature": issued.signature, "secret": secret});
-        let redeemed: Redeemed = fetch(post(&http, format!("{reach}/api/connect/redeem"), &ticket)).await
-            .map_err(|failure| failure.error(MACHINE))?;
+        if self.auto && !issued.preapproved() {
+            return Err(ConnectError::new(StatusCode::FORBIDDEN, "connect_peer_pending", "a outra máquina pediria a aprovação do dono: ligue-a pela tela"));
+        }
+        if self.cancelled() {
+            return Err(Self::cancelled_error());
+        }
+        let (reach, redeemed) = redeem(&http, &self.linked, machine, &issued, &secret).await?;
         if redeemed.status != "approved" {
+            if self.auto {
+                return Err(ConnectError::new(StatusCode::FORBIDDEN, "connect_peer_pending", "a outra máquina pede a aprovação do dono: ligue-a pela tela"));
+            }
             self.links.waiting(id);
         }
-        let token = approved_token(&http, &reach, &redeemed.device_id, &secret).await?;
+        let token = approved_token(&http, &reach, &redeemed.device_id, &secret, redeemed.status == "approved", self.cancel.as_deref()).await?;
+        if self.cancelled() {
+            revoke_on_peer(&http, &reach, &redeemed.device_id, &token).await;
+            return Err(Self::cancelled_error());
+        }
         let (entry, back) = match self.keep(&http, &reach, id, machine, &token).await {
             Ok(kept) => kept,
             Err(error) => {
@@ -364,11 +435,64 @@ impl PeerLinker {
                 return Err(error);
             }
         };
-        let handed = json!({"id": self.server_id, "base_url": format!("https://{}", self.linked.host), "token": back, "connect": true});
-        self.hand_over(&http, &reach, &token, &handed).await.map_err(|_| {
-            ConnectError::new(StatusCode::BAD_GATEWAY, "connect_peer_handover_failed", "a outra máquina não recebeu a credencial de volta; anuncie de novo para repetir")
-        })?;
+        if self.cancelled() {
+            self.undo(&http, &reach, &redeemed.device_id, &token, &entry).await;
+            return Err(Self::cancelled_error());
+        }
+        let handed = json!({"id": self.server_id, "base_url": format!("https://{}", self.linked.host), "token": back, "connect": true, "auto": self.auto});
+        match self.hand_over(&http, &reach, &token, &handed).await {
+            Ok(()) => {}
+            Err(Failure::Unreachable) if !self.cancelled() && self.on_ambiguous_handover.is_some() => {
+                if let Some(record) = &self.on_ambiguous_handover {
+                    record(PendingHandover {
+                        reach: reach.clone(),
+                        device_id: redeemed.device_id.clone(),
+                        token: token.clone(),
+                        handed,
+                        entry: entry.clone(),
+                    });
+                }
+                if self.cancelled() {
+                    self.undo(&http, &reach, &redeemed.device_id, &token, &entry).await;
+                    return Err(Self::cancelled_error());
+                }
+                return Err(ConnectError::new(StatusCode::BAD_GATEWAY, "connect_peer_handover_failed", "a outra máquina não respondeu à entrega da credencial de volta; será reconciliada na próxima tentativa"));
+            }
+            Err(_) => {
+                if self.rollback.is_some() {
+                    self.undo(&http, &reach, &redeemed.device_id, &token, &entry).await;
+                }
+                return Err(ConnectError::new(StatusCode::BAD_GATEWAY, "connect_peer_handover_failed", "a outra máquina não recebeu a credencial de volta; anuncie de novo para repetir"));
+            }
+        }
+        if self.cancelled() {
+            self.undo(&http, &reach, &redeemed.device_id, &token, &entry).await;
+            return Err(Self::cancelled_error());
+        }
         Ok(entry)
+    }
+
+    /// Reconcilia uma entrega cuja resposta se perdeu: reenvia a mesma credencial; só desfaz e revoga diante de recusa definitiva (4xx) ou cancelamento.
+    pub async fn reconcile_handover(&self, pending: &PendingHandover) -> HandoverOutcome {
+        let Ok(http) = client(LINK_TIMEOUT) else { return HandoverOutcome::StillUnreachable };
+        if self.cancelled() {
+            self.undo(&http, &pending.reach, &pending.device_id, &pending.token, &pending.entry).await;
+            return HandoverOutcome::RolledBack;
+        }
+        match self.hand_over(&http, &pending.reach, &pending.token, &pending.handed).await {
+            Ok(()) if self.cancelled() => {
+                self.undo(&http, &pending.reach, &pending.device_id, &pending.token, &pending.entry).await;
+                HandoverOutcome::RolledBack
+            }
+            Ok(()) => HandoverOutcome::Done,
+            // 5xx ou queda após um POST ambíguo não provam que B não gravou: mantém pendente para reconciliar sem revogar.
+            Err(Failure::Unreachable) if !self.cancelled() => HandoverOutcome::StillUnreachable,
+            Err(Failure::Refused(status)) if status >= 500 && !self.cancelled() => HandoverOutcome::StillUnreachable,
+            Err(_) => {
+                self.undo(&http, &pending.reach, &pending.device_id, &pending.token, &pending.entry).await;
+                HandoverOutcome::RolledBack
+            }
+        }
     }
 
     /// Entrega a B a credencial de volta. B não deixa um aparelho trocar o endereço de uma máquina salva (409): a entrada com
@@ -376,19 +500,30 @@ impl PeerLinker {
     async fn hand_over(&self, http: &reqwest::Client, reach: &str, token: &str, handed: &Value) -> Result<(), Failure> {
         let peers = format!("{reach}/api/peers");
         let send = || fetch::<Value>(post(http, peers.as_str(), handed).bearer_auth(token));
-        match send().await {
+        let first = match send().await {
+            Err(Failure::Unreachable) if !self.cancelled() => match send().await {
+                // O primeiro POST já pode ter gravado em B; um 5xx transitório na repetição não prova ausência de gravação.
+                Err(Failure::Refused(status)) if status >= 500 => Err(Failure::Unreachable),
+                other => other,
+            },
+            other => other,
+        };
+        match first {
             Err(Failure::Refused(409)) => {}
             sent => return sent.map(drop),
         }
         let rows: Vec<Value> = fetch(http.get(&peers).bearer_auth(token)).await?;
         let old = |row: &Value| row["id"] == self.server_id.as_str() && self.former.as_ref().is_some_and(|former| former.held_by(row));
         if !rows.iter().any(old) { return Err(Failure::Refused(409)); }
-        fetch::<Value>(http.delete(format!("{peers}/{}", self.server_id)).bearer_auth(token)).await?;
+        fetch::<Value>(http.delete(format!("{peers}/{}?renamed=true", self.server_id)).bearer_auth(token)).await?;
         // Sem a entrada antiga nem a nova, B deixaria de conhecer esta máquina.
         for wait in HANDOVER_WAITS {
+            if self.cancelled() { return Err(Failure::Unreachable); }
             if send().await.is_ok() { return Ok(()); }
+            if self.cancelled() { return Err(Failure::Unreachable); }
             tokio::time::sleep(wait).await;
         }
+        if self.cancelled() { return Err(Failure::Unreachable); }
         send().await.map(drop)
     }
 
@@ -418,6 +553,52 @@ impl PeerLinker {
     }
 }
 
+/// Resgata o bilhete em `machine`; devolve também por onde falar com ela.
+async fn redeem(http: &reqwest::Client, linked: &Linked, machine: &AccountMachine, issued: &Issued, secret: &str) -> Result<(String, Redeemed), ConnectError> {
+    let reach = machine_base(linked, machine, &issued.url)?;
+    let ticket = json!({"ticket": issued.ticket, "signature": issued.signature, "secret": secret});
+    let redeemed = fetch(post(http, format!("{reach}/api/connect/redeem"), &ticket)).await.map_err(|failure| failure.error(MACHINE))?;
+    Ok((reach, redeemed))
+}
+
+/// A credencial que outra máquina da conta emitiu para esta.
+pub struct AccountRoute { pub url: String, pub token: String, pub device: String }
+
+/// Entra em `machine` pela conta, para somar o Connect a `peer`, já salva por um endereço que daqui não abre. Ninguém pediu: só
+/// com a liberação da conta, sem cartão do outro lado, e só enquanto ela ainda guarda esta (`server_id`).
+pub async fn account_route(linked: &Linked, machine: &AccountMachine, peer: &str, server_id: &str) -> Result<AccountRoute, ConnectError> {
+    let http = client(LINK_TIMEOUT)?;
+    let secret = credentials::token();
+    let issued = issue_ticket(linked, &machine.machine_id, &linked.machine_id, &credentials::hash(secret.as_bytes())).await?;
+    if !issued.preapproved() {
+        return Err(ConnectError::new(StatusCode::FORBIDDEN, "connect_peer_pending", "a outra máquina pediria a aprovação do dono: ligue-a pela tela"));
+    }
+    let (reach, redeemed) = redeem(&http, linked, machine, &issued, &secret).await?;
+    // Hangar antigo lá não conhece a liberação e mostra o cartão: ninguém espera por ele aqui.
+    if redeemed.status != "approved" {
+        return Err(ConnectError::new(StatusCode::FORBIDDEN, "connect_peer_pending", "a outra máquina pede a aprovação do dono: ligue-a pela tela"));
+    }
+    let token = approved_token(&http, &reach, &redeemed.device_id, &secret, true, None).await?;
+    if let Err(error) = knows_both(&http, &reach, &token, peer, server_id).await {
+        revoke_on_peer(&http, &reach, &redeemed.device_id, &token).await;
+        return Err(error);
+    }
+    Ok(AccountRoute { url: format!("https://{}", machine.host), token, device: redeemed.device_id })
+}
+
+/// Quem respondeu é `peer`, e o dono de lá não tirou nem desligou esta máquina.
+async fn knows_both(http: &reqwest::Client, reach: &str, token: &str, peer: &str, server_id: &str) -> Result<(), ConnectError> {
+    let identity: Identity = fetch(http.get(format!("{reach}/api/peers/identificador")).bearer_auth(token)).await.map_err(|failure| failure.error(MACHINE))?;
+    if identity.identificador != peer {
+        return Err(ConnectError::new(StatusCode::CONFLICT, "connect_peer_unknown", format!("a máquina da conta não é '{peer}'")));
+    }
+    let rows: Vec<Value> = fetch(http.get(format!("{reach}/api/peers")).bearer_auth(token)).await.map_err(|failure| failure.error(MACHINE))?;
+    if !rows.iter().any(|row| row["id"] == server_id && row["enabled"] != false) {
+        return Err(ConnectError::new(StatusCode::CONFLICT, "connect_peer_unknown", format!("'{peer}' não guarda esta máquina")));
+    }
+    Ok(())
+}
+
 async fn revoke_on_peer(http: &reqwest::Client, reach: &str, device_id: &str, token: &str) {
     let outcome = http.delete(format!("{reach}/api/connect/devices/{device_id}")).bearer_auth(token).send().await;
     let failure = match &outcome {
@@ -439,11 +620,20 @@ fn watch_link(links: Links, id: String, link: JoinHandle<Result<Value, ConnectEr
     })
 }
 
-async fn approved_token(http: &reqwest::Client, base: &str, device_id: &str, secret: &str) -> Result<String, ConnectError> {
+async fn approved_token(http: &reqwest::Client, base: &str, device_id: &str, secret: &str, immediate: bool, cancel: Option<&AtomicBool>) -> Result<String, ConnectError> {
     let deadline = Instant::now() + APPROVAL_PATIENCE;
     let asked = json!({"device_id": device_id, "secret": secret});
+    let mut first = immediate;
     loop {
-        tokio::time::sleep(POLL_EVERY).await;
+        if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            return Err(PeerLinker::cancelled_error());
+        }
+        if !std::mem::take(&mut first) {
+            tokio::time::sleep(POLL_EVERY).await;
+            if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                return Err(PeerLinker::cancelled_error());
+            }
+        }
         match fetch::<Polled>(post(http, format!("{base}/api/connect/redeem/status"), &asked)).await {
             Ok(Polled { status, token: Some(token) }) if status == "approved" => return Ok(token),
             Ok(Polled { status, .. }) if status == "denied" => {
@@ -561,7 +751,8 @@ mod tests {
             let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
             let dir = tempfile::tempdir().unwrap();
             let linker = PeerLinker { linked: linked("https://connect.hangar.dev.br"), devices: Arc::new(Store::new(dir.path().to_path_buf(), None)),
-                server_id: "pc".into(), links: Links::default(), former: former("acme", "nome-antigo"), save: Arc::new(|_| Ok(())) };
+                server_id: "pc".into(), links: Links::default(), former: former("acme", "nome-antigo"), auto: false, save: Arc::new(|_| Ok(())),
+                cancel: None, rollback: None, on_ambiguous_handover: None };
             let handed = json!({"id": "pc", "base_url": "https://pc-a.acme.hangar.dev.br", "token": "volta", "connect": true});
             let sent = linker.hand_over(&client(LINK_TIMEOUT).unwrap(), &reach, "credencial", &handed).await;
             server.abort();
@@ -593,7 +784,37 @@ mod tests {
 
     async fn polled(status: &'static str, body: &'static str) -> Result<String, ConnectError> {
         let base = answering(status, body).await;
-        approved_token(&client(LINK_TIMEOUT).unwrap(), &base, "aparelho", "segredo").await
+        approved_token(&client(LINK_TIMEOUT).unwrap(), &base, "aparelho", "segredo", false, None).await
+    }
+
+    #[tokio::test]
+    async fn auto_link_refuses_unpreapproved_ticket_without_redeeming() {
+        use axum::routing::{get, post};
+        let redeemed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let redeemed_flag = redeemed.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let host = format!("http://{addr}");
+        let ticket = json!({"account": "acme"}).to_string();
+        let app = axum::Router::new()
+            .route("/v1/machines", get(|| async { json!([{"machine_id": "pc-b", "name": "pc-b", "host": "pc-b.acme.hangar.dev.br", "online": true}]).to_string() }))
+            .route("/v1/machines/pc-b/devices", post(move || {
+                let (url, ticket) = (host.clone(), ticket.clone());
+                async move { json!({"url": url, "ticket": ticket, "signature": "sig"}).to_string() }
+            }))
+            .route("/api/connect/redeem", post(move || {
+                redeemed_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                async { json!({"device_id": "d1", "status": "pending"}).to_string() }
+            }));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let linker = PeerLinker { linked: linked(&format!("http://{addr}")), devices: Arc::new(Store::new(dir.path().to_path_buf(), None)),
+            server_id: "pc-a".into(), links: Links::default(), former: None, auto: true, save: Arc::new(|_| Ok(())),
+            cancel: None, rollback: None, on_ambiguous_handover: None };
+        let err = linker.link_account_machine("pc-b").await.unwrap_err();
+        server.abort();
+        assert_eq!(err.code, "connect_peer_pending");
+        assert!(!redeemed.load(std::sync::atomic::Ordering::SeqCst), "sem bilhete pré-aprovado o auto-link não aciona a outra máquina");
     }
 
     #[tokio::test]

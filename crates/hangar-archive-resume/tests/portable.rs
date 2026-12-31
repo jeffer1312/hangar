@@ -1,7 +1,7 @@
 //! Conversa nativa levada a outra máquina: coletar em A, pôr em B, aposentar em A.
 use std::path::{Path, PathBuf};
 
-use hangar_archive_resume::portable::{collect, place, retire};
+use hangar_archive_resume::portable::{collect, place, retire, sizes};
 use hangar_session_open_policy::AgentProvider;
 
 const SID: &str = "11111111-1111-1111-1111-111111111111";
@@ -86,6 +86,8 @@ fn collect_kimi_takes_the_session_folder_and_only_its_index_line() {
     let index = files.iter().find(|(name, _)| name == "session_index.jsonl").unwrap();
     let line: serde_json::Value = serde_json::from_str(std::fs::read_to_string(&index.1).unwrap().trim()).unwrap();
     assert_eq!((line["sessionId"].as_str(), line["title"].as_str()), (Some(KIMI_SID), Some("t")));
+    let sent: u64 = files.iter().map(|(_, file)| std::fs::metadata(file).unwrap().len()).sum();
+    assert_eq!(sizes(AgentProvider::Kimi, &wire).unwrap().iter().sum::<u64>(), sent, "a prévia mede o que vai");
 }
 
 #[test]

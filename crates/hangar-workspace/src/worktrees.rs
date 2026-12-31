@@ -130,29 +130,34 @@ pub fn repo_root_of(path: &str) -> Option<String> {
         .map(text)
 }
 
-pub fn main_repo_of(root: &str) -> String {
+/// A pasta `.git` comum da worktree `root`; `None` fora de worktree.
+fn common_git_dir(root: &str) -> Option<PathBuf> {
     let dot = Path::new(root).join(".git");
-    if dot.is_file()
-        && let Ok(raw) = std::fs::read(&dot)
-        && let Some(target) = String::from_utf8_lossy(&raw)
-            .trim()
-            .strip_prefix("gitdir: ")
-    {
-        // normpath: com `worktree.useRelativePaths` o ponteiro vem com `..`.
-        let gitdir = normpath(&Path::new(root).join(target));
-        if gitdir
-            .parent()
-            .and_then(Path::file_name)
-            .is_some_and(|n| n == "worktrees")
-            && let Some(main) = gitdir
-                .parent()
-                .and_then(Path::parent)
-                .and_then(Path::parent)
-        {
-            return text(main);
-        }
+    if !dot.is_file() {
+        return None;
     }
-    root.to_owned()
+    let raw = std::fs::read(&dot).ok()?;
+    let pointer = String::from_utf8_lossy(&raw);
+    // normpath: com `worktree.useRelativePaths` o ponteiro vem com `..`.
+    let gitdir = normpath(&Path::new(root).join(pointer.trim().strip_prefix("gitdir: ")?));
+    let worktrees = gitdir.parent().filter(|dir| dir.file_name().is_some_and(|n| n == "worktrees"))?;
+    worktrees.parent().map(Path::to_path_buf)
+}
+
+pub fn main_repo_of(root: &str) -> String {
+    common_git_dir(root).as_deref().and_then(Path::parent).map_or_else(|| root.to_owned(), text)
+}
+
+/// O nome do repositório de `root`: a pasta do checkout principal, ou a do próprio repositório quando ele é bare.
+pub fn repo_name_of(root: &str) -> Option<String> {
+    let common = common_git_dir(root);
+    let bare = common.as_deref().filter(|dir| !dir.file_name().is_some_and(|n| n == ".git" || n == ".bare"));
+    let name = match bare {
+        Some(dir) => dir.file_name(),
+        None => common.as_deref().and_then(Path::parent).unwrap_or(Path::new(root)).file_name(),
+    }?;
+    let name = name.to_string_lossy();
+    Some(name.strip_suffix(".git").filter(|short| bare.is_some() && !short.is_empty()).unwrap_or(&name).to_owned())
 }
 
 /// O repositório principal de `tree`, só quando `tree` é a raiz de uma worktree e ele a lista: o ponteiro `.git`
@@ -2330,6 +2335,19 @@ mod tests {
         assert_eq!(main_repo_of(wt.to_str().unwrap()), text(&repo));
         assert_eq!(main_repo_of(repo.to_str().unwrap()), text(&repo));
         assert_eq!(worktree_paths(repo.to_str().unwrap()), [text(&wt)]);
+    }
+
+    #[test]
+    fn repo_name_is_the_main_checkout_or_the_bare_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        for (common, name) in [("hangar/.git", "hangar"), ("projetos/hangar.git", "hangar"), ("hangar/.bare", "hangar"), ("projetos/espelho", "espelho")] {
+            let wt = dir.path().join("wt");
+            std::fs::create_dir_all(&wt).unwrap();
+            let pointer = dir.path().join(common).join("worktrees/wt");
+            std::fs::write(wt.join(".git"), format!("gitdir: {}\n", pointer.display())).unwrap();
+            assert_eq!(repo_name_of(wt.to_str().unwrap()).as_deref(), Some(name), "{common}");
+        }
+        assert_eq!(repo_name_of(dir.path().join("solto").to_str().unwrap()).as_deref(), Some("solto"));
     }
 
     #[test]

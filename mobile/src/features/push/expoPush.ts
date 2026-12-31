@@ -5,6 +5,7 @@ import Constants from 'expo-constants';
 import * as Notifications from 'expo-notifications';
 import { isOwnMachine, subscribeExpoPushForServer, type Server } from '@hangar/core';
 import { useServers } from '../../stores/servers';
+import { preopenChat } from '../../net/chatOpen';
 import { openVaultRequest } from '../vault/target';
 import { openWhatsAppDraft } from '../whatsapp/target';
 import { getLocale } from '@hangar/core/src/paraglide/runtime';
@@ -156,6 +157,7 @@ export function openFromNotification(data: unknown, servers: Server[]): void {
     openVaultRequest({ serverId: d.server_id as string, requestId: d.request_id });
     router.push('/');
   } else if (known && typeof d.session === 'string' && d.session) {
+    preopenChat(d.server as string, d.session);
     router.push({ pathname: '/s/[server]/[name]', params: { server: d.server as string, name: d.session } });
   } else {
     router.push('/');

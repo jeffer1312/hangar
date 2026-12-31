@@ -127,6 +127,15 @@ pub struct TaskCard {
     pub sent_at: f64,
 }
 
+/// O que a linha fechada mostra do texto que ficou no servidor. Presente, mesmo vazio, diz que o evento veio cortado: a
+/// chamada inteira se pede pelo id dela.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiteCall {
+    /// Linhas do `result`, que não veio; 0 quando ele era só espaço.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_lines: Option<u32>,
+}
+
 /// Campos na ordem de models.py: o JSON sai com as chaves na ordem do `model_dump_json`.
 /// Contagens sem sinal porque o Python nunca manda negativo, e são os tipos que o desktop já lia.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -180,6 +189,9 @@ pub struct ChatEvent {
     /// Só em `user_msg` que uma tarefa agendada mandou. Ausente no JSON quando não vale.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_card: Option<TaskCard>,
+    /// Só na cauda do `/history` pedida com `lite=1`, em chamada e resultado que perderam texto. Ausente quando não vale.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lite: Option<LiteCall>,
     /// Byte logo após a linha do transcript: vira o `id:` do SSE e nunca vai no JSON (`exclude=True`).
     #[serde(skip)]
     pub offset: Option<u64>,

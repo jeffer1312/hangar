@@ -3,6 +3,7 @@
 mod comeback;
 pub mod cycle;
 mod differences;
+mod git_login;
 pub mod routes;
 mod snapshot;
 mod undo;
@@ -216,7 +217,7 @@ fn settle_choice(st: &Arc<AppState>, write: impl FnOnce(&str) -> io::Result<Choi
             if now == Role::Main {
                 state.become_main(|| random_hex(16));
             } else if was == Some(Role::Main) {
-                state.released.clear();
+                state.withdraw();
                 state.end_batches();
             }
             // Na entrada e na saída: uma rodada no meio da troca pode regravar o acerto depois de esquecido.
@@ -288,6 +289,8 @@ struct Published {
     revision: String,
     snapshot: Snapshot,
     released: BTreeMap<Entry, Release>,
+    /// O que foi mandado só para uma máquina.
+    sent: BTreeMap<String, BTreeMap<Entry, Release>>,
     /// Os lotes desfeitos, para quem estava desligado também desfazer.
     undone: Vec<String>,
     /// Quantas vezes a pessoa pediu cada um deles de novo.
@@ -324,7 +327,7 @@ fn publish_with(st: &Arc<AppState>, before: &State) -> io::Result<Option<Publish
     let led: BTreeMap<_, _> = snapshot.sides.iter().filter(|(entry, _)| !is_automatic(entry)).collect();
     let led = sha256_hex(&serde_json::to_vec(&led)?);
     update_state(&st.accounts.env.home, |state| {
-        if state.released != before.released || state.undone != before.undone || state.asked != before.asked || !state.undoing.is_empty() {
+        if state.released != before.released || state.sent != before.sent || state.undone != before.undone || state.asked != before.asked || !state.undoing.is_empty() {
             return None;
         }
         if state.store_id.is_empty() {
@@ -339,6 +342,7 @@ fn publish_with(st: &Arc<AppState>, before: &State) -> io::Result<Option<Publish
             revision: format!("{}:{}:{}:{changes}:{whole}", state.store_id, state.counter, state.trail.last().map_or("", String::as_str)),
             snapshot,
             released: state.released.clone(),
+            sent: state.sent.clone(),
             undone: state.undone.clone(),
             asked: state.asked.clone(),
         })
@@ -411,7 +415,7 @@ fn view(st: &Arc<AppState>) -> io::Result<Value> {
         });
         json!({"id": batch.id, "at": batch.at, "state": now, "failures": failures.collect::<Vec<_>>()})
     }).collect();
-    let syncs: Vec<Value> = differences::rows(st, &live.pending).into_iter().map(|mut row| {
+    let syncs: Vec<Value> = differences::rows(st, &live.pending, &state.failed, &live.differences).into_iter().map(|mut row| {
         let entry = row["entry"].as_str().unwrap_or("");
         let name = names.get(entry).cloned().or_else(|| differences::readable(entry).map(str::to_owned));
         if let Some(name) = name {
@@ -419,6 +423,8 @@ fn view(st: &Arc<AppState>) -> io::Result<Value> {
         }
         row
     }).collect();
+    // O que a pessoa deixou como está não é diferença, mas também não é igual.
+    let kept: Vec<&Entry> = state.ignored.keys().filter(|entry| follows && !live.differences.iter().any(|found| found.entry == **entry)).collect();
     let steps: Map<String, Value> = STEPS
         .into_iter()
         .map(|step| (step.to_owned(), json!(live.steps.get(step).copied().unwrap_or(Step::Waiting))))
@@ -435,6 +441,8 @@ fn view(st: &Arc<AppState>) -> io::Result<Value> {
         "conflicts": conflicts,
         "differences": differences,
         "can_undo": true,
+        "sends": true,
+        "kept": kept,
         "batches": batches,
         "syncs": syncs,
         "compared": role != Some(Role::Follower) || live.compared,

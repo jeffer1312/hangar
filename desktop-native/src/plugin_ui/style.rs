@@ -260,26 +260,15 @@ pub(super) fn url_click(url: &str) -> Click {
 }
 
 pub(super) fn render_badge(id: String, badge: &BadgeSpec, click: Option<Click>) -> AnyElement {
-    badge_element(id, badge, click, false)
-}
-
-/// Selo que quebra em mais linhas em vez de cortar o texto, para lugar estreito (os chips do cartão de contexto).
-pub(super) fn render_badge_wrapping(id: String, badge: &BadgeSpec) -> AnyElement {
-    badge_element(id, badge, None, true)
-}
-
-fn badge_element(id: String, badge: &BadgeSpec, click: Option<Click>, wrap: bool) -> AnyElement {
     let (bg, border, fg) = tone_colors(badge.tone);
     let icon_el = render_badge_icon(&id, badge.icon, fg);
     let el = div().flex().flex_row().items_center().border_1().border_color(border).bg(bg)
         .line_height(px(14.)).font_weight(FontWeight::MEDIUM).text_color(fg)
-        .when(!wrap, |d| d.flex_shrink_0().h(px(20.)).px(px(7.)).gap(px(4.)).rounded_full().text_size(px(11.)))
-        // No chip estreito cada pixel conta: menos recuo e letra um pouco menor, para a palavra caber inteira.
-        .when(wrap, |d| d.w_full().min_w_0().min_h(px(20.)).px(px(3.)).py(px(2.)).gap(px(2.)).rounded(px(8.)).text_size(px(10.)))
+        .flex_shrink_0().h(px(20.)).px(px(7.)).gap(px(4.)).rounded_full().text_size(px(11.))
         .when(badge.mono, |d| d.font_family(theme::CODE_MONO))
         .when(!badge.mono, |d| d.font_family(theme::ui_font()))
         .children(icon_el)
-        .child(div().when(wrap, |d| d.flex_1().min_w_0().whitespace_normal()).child(badge.text.clone()));
+        .child(div().child(badge.text.clone()));
 
     match (click, badge.tooltip.clone()) {
         (Some(on_click), tip) => {
@@ -308,7 +297,11 @@ pub(super) fn render_action_button(
 ) -> AnyElement {
     let height = if compact { px(24.) } else { px(28.) };
     let radius = if compact { px(6.) } else { px(7.) };
+    let news = compact && action.icon == ActionIcon::Sparkle && !action.icon_only;
     let (bg, border, fg, hover_bg, hover_border) = match (action.variant, action.tone) {
+        (ActionVariant::Ghost, None | Some(Tone::Info)) if news => (
+            transparent_black(), transparent_black(), theme::accent_text(), theme::hover(), transparent_black(),
+        ),
         (ActionVariant::Primary, _) => (
             theme::accent(),
             theme::accent(),
@@ -345,6 +338,7 @@ pub(super) fn render_action_button(
     let base = div().flex_shrink_0().flex().flex_row().items_center().justify_center().gap(px(5.))
         .h(height).rounded(radius).border_1().border_color(border).bg(bg)
         .font_family(theme::ui_font()).text_size(px(if compact { 11.5 } else { 12. })).line_height(px(16.))
+        .when(news, |d| d.text_size(px(12.5)))
         .font_weight(if action.variant == ActionVariant::Primary { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
         .text_color(fg)
         .when(action.icon_only, |d| d.w(height))

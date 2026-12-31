@@ -25,6 +25,9 @@ pub(super) struct Request {
     target: Option<String>,
     #[serde(default)]
     placeholder: Option<String>,
+    /// Permitir vale até o agente terminar a resposta.
+    #[serde(default)]
+    whole_turn: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -144,7 +147,7 @@ impl VaultRequests {
                 let allow = button("allow", tr("vault_request_allow")).primary().on_click(on(Decision::Allow, cx));
                 let deny = button("deny", tr("vault_request_deny")).outline().on_click(on(Decision::Deny, cx));
                 (approve_title(&r.origin, r.entry_name.as_deref().unwrap_or_default()),
-                    approve_body(r.usage.as_deref(), r.target.as_deref().unwrap_or_default(), allow, deny))
+                    approve_body(r.usage.as_deref(), r.target.as_deref().unwrap_or_default(), r.whole_turn, allow, deny))
             }
             Kind::Entry => {
                 let label = r.label.clone().unwrap_or_default();
@@ -200,7 +203,7 @@ pub(crate) fn request_pair(allow: Button, deny: Button) -> Div {
 }
 
 /// Corpo do cartão de aprovação: para que a senha vai ser usada, o comando e os dois botões. `usage` é `fill`, `exec` ou `file`.
-pub(crate) fn approve_body(usage: Option<&str>, target: &str, allow: Button, deny: Button) -> Div {
+pub(crate) fn approve_body(usage: Option<&str>, target: &str, whole_turn: bool, allow: Button, deny: Button) -> Div {
     let line = match usage {
         Some("fill") => tr("vault_request_use_fill").replace("{target}", target),
         Some("exec") => tr("vault_request_use_exec"),
@@ -211,6 +214,7 @@ pub(crate) fn approve_body(usage: Option<&str>, target: &str, allow: Button, den
     div().flex().flex_col().gap_1()
         .when(!line.is_empty(), |el| el.child(request_line(line)))
         .children(command)
+        .when(whole_turn, |el| el.child(request_line(tr("vault_request_whole_turn"))))
         .child(request_pair(allow, deny))
 }
 
@@ -299,21 +303,23 @@ impl Hangar {
             .flat_map(|key| self.vault[key].update(cx, |requests, cx| requests.render_where(keep, cx))).collect()
     }
 
-    /// Pedido da sessão aberta (do cofre ou rascunho de WhatsApp): dentro da conversa dela, acima da caixa de mensagem.
+    /// Pedido da sessão aberta (do cofre, rascunho de WhatsApp ou assistente próprio): dentro da conversa dela, acima da caixa de mensagem.
     pub(super) fn render_vault_session(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let here = self.vault_origin_here()?;
         let mut cards = self.vault_cards(&|origin: &str| origin == here, cx);
         cards.extend(self.whatsapp_cards(&|origin: &str| origin == here, cx));
+        cards.extend(self.own_request_cards(&|origin: &str| origin == here, true, cx));
         // A mesma contenção da coluna flutuante: cartões grandes rolam em vez de empurrar os botões e a caixa de mensagem para fora.
         (!cards.is_empty()).then(|| div().id("vault-session").flex_shrink_0().w_full().max_w(px(760.)).mx_auto().max_h(px(520.)).overflow_y_scroll()
             .flex().flex_col().children(cards).into_any_element())
     }
 
-    /// Pedido de outra sessão (do cofre ou rascunho de WhatsApp): flutua sobre a conversa, igual em toda forma de navegação.
+    /// Pedido de outra sessão (do cofre, rascunho de WhatsApp ou assistente próprio): flutua sobre a conversa, igual em toda forma de navegação.
     pub(super) fn render_vault_float(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let here = self.vault_origin_here();
         let mut cards = self.vault_cards(&|origin: &str| here.as_deref() != Some(origin), cx);
         cards.extend(self.whatsapp_cards(&|origin: &str| here.as_deref() != Some(origin), cx));
+        cards.extend(self.own_request_cards(&|origin: &str| here.as_deref() != Some(origin), false, cx));
         if cards.is_empty() { return None; }
         let cards = div().id("vault-float").max_h(px(520.)).overflow_y_scroll().py_1().flex().flex_col().children(cards);
         Some(div().absolute().top(px(52.)).right(px(16.)).occlude().child(chrome::popover(cards.into_any_element(), true)).into_any_element())

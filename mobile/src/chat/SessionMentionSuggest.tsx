@@ -415,8 +415,8 @@ export function SessionMentionPeekCard({
           accessibilityRole="button"
           accessibilityLabel={m.mention_open_session({ name: mentionChipLabel(mention) })}
         >
-          <Icon name="ExternalLink" size={13} color={theme.ink.onAccent} />
-          <Text style={[styles.peekOpenText, { color: theme.ink.onAccent }]}>{m.assistant_open_session()}</Text>
+          <Icon name="ExternalLink" size={13} color={theme.ink.onAction} />
+          <Text style={[styles.peekOpenText, { color: theme.ink.onAction }]}>{m.assistant_open_session()}</Text>
         </Pressable>
         <Pressable
           onPress={() => { haptic.selection(); onClose(); }}

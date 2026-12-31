@@ -11,7 +11,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-pub fn now() -> f64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64() }
+/// Carimbo dos marcadores: bem no futuro, como o `now() + 60` de antes, para o marcador nunca envelhecer
+/// durante o teste (o `idle` velho perante o transcript, o `awaiting_input` rebaixado), sem ler o relógio.
+const MARKER_TS: f64 = 4_000_000_000.0;
 
 struct FixtureProcesses;
 impl hangar_server::list::procs::ProcessView for FixtureProcesses {
@@ -36,7 +38,7 @@ pub fn sessions(root: &Path, n: usize) -> std::path::PathBuf {
         std::fs::create_dir_all(&cwd).unwrap();
         std::fs::write(proj.join(format!("{sid}.jsonl")), fake::claude_line(0)).unwrap();
         std::fs::create_dir_all(home.join(".claude/.hangar-state")).unwrap();
-        std::fs::write(home.join(format!(".claude/.hangar-state/{sid}.json")), format!(r#"{{"state":"idle","ts":{}}}"#, now() + 60.0)).unwrap();
+        std::fs::write(home.join(format!(".claude/.hangar-state/{sid}.json")), format!(r#"{{"state":"idle","ts":{MARKER_TS}}}"#)).unwrap();
         panes.push_str(&format!("s{i}\\t1\\t\\t{}\\t%%{i}\\t\\t\\t\\t0\\t0\\n", cwd.display()));
     }
     let script = root.join("tmux");
@@ -65,6 +67,7 @@ pub async fn server_trusting(root: &Path, n: usize, trusted: &str) -> Server {
     let mut state = AppState::new(config(trusted));
     state.diag = python.bind_diary(state.diag.clone());
     // Nunca o `~/.hangar` de quem roda os testes.
+    state.hangar_dir = home.join(".hangar");
     state.devices = Arc::new(hangar_server::devices::Registry::new(home.join(".hangar/devices.json")));
     let devices = Arc::new(hangar_server::connect::devices::Store::new(home.join(".hangar/connect"), None));
     state.connect_devices = devices.clone();
@@ -104,7 +107,7 @@ pub fn names(v: &Value) -> Vec<&str> { v.as_array().unwrap().iter().map(|r| r["n
 
 fn marker(root: &Path, i: usize, state: &str) -> (std::path::PathBuf, String) {
     let sid = format!("00000000-0000-0000-0000-{i:012}");
-    (root.join(format!("home/.claude/.hangar-state/{sid}.json")), format!(r#"{{"state":"{state}","ts":{}}}"#, now() + 60.0))
+    (root.join(format!("home/.claude/.hangar-state/{sid}.json")), format!(r#"{{"state":"{state}","ts":{MARKER_TS}}}"#))
 }
 
 pub fn write_marker(root: &Path, i: usize, state: &str) {

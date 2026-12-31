@@ -602,6 +602,29 @@ async fn memory_embedding_keeps_plain_ids_local_and_does_not_suspend_query_failu
     assert!(!marker_path(&st, &grant).exists());
 }
 
+/// Quem segura a trava do acesso só a solta quando a thread do runtime avisa: esperar por ela aqui pararia o servidor.
+#[tokio::test]
+async fn memory_embedding_waits_for_the_access_lock_off_the_runtime() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = Arc::new(setup(dir.path()));
+    settings::set(&st.hangar_dir, true).unwrap();
+    let guard = hangar_core::fs::lock_file(&st.hangar_dir.join("memory/access.lock")).unwrap();
+    let (free, freed) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        let answered = freed.recv_timeout(Duration::from_secs(10)).is_ok();
+        drop(guard);
+        answered
+    });
+    st.embeddings.wake.notify_one();
+    let worker = spawn(st.clone());
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    free.send(()).ok();
+    assert!(holder.join().unwrap(), "o runtime ficou parado na trava");
+    worker.abort();
+}
+
 #[tokio::test(start_paused = true)]
 async fn memory_embedding_pass_without_a_key_prepares_nothing_until_the_key_returns() {
     let dir = tempfile::tempdir().unwrap();

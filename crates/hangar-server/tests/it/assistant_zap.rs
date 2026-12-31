@@ -328,6 +328,10 @@ impl Host for FakeHost {
         })
     }
 
+    fn personal_ready(&self) -> HostFuture<'_, bool> {
+        Box::pin(async { false })
+    }
+
     fn refuse_messages(&self, _messages: Vec<AgentMessage>) {}
 }
 

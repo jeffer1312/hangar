@@ -190,5 +190,5 @@ const styles = StyleSheet.create((theme) => ({
   botao: { minHeight: 44, paddingHorizontal: theme.base.space[4], justifyContent: 'center',
            borderRadius: theme.base.radius.md, backgroundColor: theme.tokens.status.error },
   desligado: { opacity: 0.4 },
-  botaoTexto: { color: theme.ink.onAccent, fontWeight: theme.base.weight.semibold },
+  botaoTexto: { color: theme.ink.onStatus, fontWeight: theme.base.weight.semibold },
 }));

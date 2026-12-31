@@ -28,6 +28,10 @@ pub const RENAME_APPLY: &str = "rename-apply";
 /// A primeira risca do marcador de mensagens, com três perguntas ou mais.
 pub const RAIL: &str = "message-rail";
 pub const COMPOSER_GIT: &str = "composer-git";
+/// O "+" da caixa de mensagem: anexar, anexos recentes e comandos.
+pub const COMPOSER_ADD: &str = "composer-add";
+/// O "⋯" do rodapé da conversa: grupo de trabalho, orquestração e artefatos.
+pub const COMPOSER_MORE: &str = "composer-more";
 pub const RESOURCE_CATALOG: &str = "settings-resource-catalog";
 pub const LIMIT_SWITCH: &str = "settings-limit-switch";
 /// O cartão "Onde ele pensa" de Configurações › Assistente.
@@ -93,6 +97,8 @@ pub const HEALTH_ICON: &str = "hangar-health";
 /// O trilho das máquinas à esquerda do popover de saúde; só existe com duas máquinas ou mais.
 pub const HEALTH_MACHINES: &str = "hangar-health-machines";
 pub const STATUS_TABS: &str = "status-tabs";
+/// O player do PC: o cartão da barra cheia, ou o botão do trilho e da faixa de abas que abre o popover.
+pub const MUSIC: &str = "music-player";
 /// As peças de dentro do popover de saúde.
 pub const HEALTH_POPOVER: &[&str] = &[HEALTH_MACHINES];
 /// As contas do primeiro agente com mais de uma, no cartão "Contas dos agentes": arrastar muda a ordem.
@@ -128,7 +134,7 @@ pub const COMPANY: &str = "settings-company";
 pub const COMPANY_PHOTO: &str = "settings-company-photo";
 /// A entrada Webhooks em Configurações (URLs públicas fixas pelo Hangar Connect e inspetor ao vivo).
 pub const WEBHOOKS: &str = "settings-webhooks";
-/// "Telas · N" com o interruptor dos prints de antes e depois, no painel Contexto › Repositório.
+/// "Telas · N", os prints de antes e depois, no painel Contexto › Repositório.
 pub const VISUAL_SCREENS: &str = "visual-screens";
 /// "Marcar antes" / "Comparar" na barra do navegador da sessão: o par de prints tirado pelo dono.
 pub const VISUAL_MARK: &str = "visual-mark";
@@ -141,7 +147,7 @@ pub const MACHINE_MOVE: &str = "session-machine-move";
 /// A contagem na engrenagem da barra do topo; só existe com alguma diferença entre as máquinas.
 pub const MACHINE_DIFFERENCES: &str = "topbar-machine-differences";
 
-/// A marca do alerta de plugin recolhido, no canto de baixo; só existe depois de um "Agora não".
+/// A marca do alerta de plugin recolhido, no rodapé da conversa ou no canto de baixo; só existe depois de um "Agora não".
 pub const EXT_FLOAT_MARK: &str = "ext-float-mark";
 
 /// A galeria de temas da Aparência.
@@ -192,11 +198,13 @@ pub const TOPBAR_NIGHT: &str = "topbar-night";
 pub const COORD_FLOAT: &str = "coord-float";
 /// O grupo de subagentes na conversa, o último desenhado; só existe em conversa que abriu algum.
 pub const SUBAGENT_GROUP: &str = "subagent-group";
+/// O botão que abre a apresentação do agente; só existe em conversa que tem uma.
+pub const PRESENTATION_OPEN: &str = "presentation-open";
 pub const ALL: &[&str] = &[NEW_SESSION, TUTORIAL_FIRST_CHAT, TUTORIAL_GALLERY, TOPBAR_SEARCH, TOPBAR_TOURS, TOPBAR_PRESENCE, COMPOSER, MY_MESSAGES, COMPOSER_ACCOUNT, MACHINE_DIFFERENCES, ACCOUNT_ORDER, COMPACT_LIMIT, DICTATION_TOGGLE, CTL_MODE,
-    CTL_MODEL, QUEUE_PANEL, SESSION_ROW, CITE, TAB_KIDS, RENAME_APPLY, RAIL, COMPOSER_GIT, PICK_ELEMENT, RESOURCE_CATALOG, LIMIT_SWITCH, ASSISTANT_ENGINES, PRIVATE_MEMORY, MEMORY_HABITS, MEMORY_SYNC, MEMORY_SEMANTIC, MEMORY_FIRST_PROMPT, MEMORY_TEAM, SCHEDULED_TASKS, SCHEDULED_BADGE, SCHEDULED_MACHINES, SCHEDULED_NEW, TOPBAR_REVIEWS,
+    CTL_MODEL, QUEUE_PANEL, SESSION_ROW, CITE, TAB_KIDS, RENAME_APPLY, RAIL, COMPOSER_GIT, COMPOSER_ADD, COMPOSER_MORE, PICK_ELEMENT, RESOURCE_CATALOG, LIMIT_SWITCH, ASSISTANT_ENGINES, PRIVATE_MEMORY, MEMORY_HABITS, MEMORY_SYNC, MEMORY_SEMANTIC, MEMORY_FIRST_PROMPT, MEMORY_TEAM, SCHEDULED_TASKS, SCHEDULED_BADGE, SCHEDULED_MACHINES, SCHEDULED_NEW, TOPBAR_REVIEWS,
     SIDE_REVIEW, SIDE_MEDIA, SIDE_QUESTIONS, ROW_LAYOUT, CONNECT_EMAIL, CONNECT_PHONES, GROUP_TAG, FILTER_CHIPS,
-    SESSION_DESCRIPTION, BROWSER_TABS, BROWSER_DOWNLOADS, BROWSER_USE, BROWSER_POPOUT, CODEX_HOOKS, CREATE_AGY_ACCOUNT, COSTS_WEEK, COSTS_WEEK_RENEWAL, COSTS_LIMIT_COMPARE, HEALTH_ICON, HEALTH_MACHINES, STATUS_TABS, COMPANY, COMPANY_PHOTO, WEBHOOKS, CONTEXT_CARD, EXPANDED_TOP_ACTIONS, VISUAL_SCREENS, VISUAL_MARK, THEMES_GALLERY,
-    TOPBAR_COMPANY_INVITES, PAIR_ACCESS, MACHINE_MOVE, INTEGRATIONS_FOUND, SLACK_APP, GOOGLE_APP, INTEGRATIONS_REMOTE, TOPBAR_CENTRAL, TOPBAR_ASSISTANT, OWN_ASSISTANT, CENTRAL_COMPOSER, CENTRAL_MEMORY_MAP, EXT_FLOAT_MARK, TREE_ACTIONS, NEW_FOLDER, ADD_ROOT, PROJECT_FOLDERS, SETTINGS_GROUPS, API_KEYS, TRANSCRIPTION_MODELS, WHATSAPP_NUMBERS, BENCH, BENCH_DUEL, BENCH_REQUEST, TOPBAR_BENCH, TOPBAR_NIGHT, COORD_FLOAT, SUBAGENT_GROUP];
+    SESSION_DESCRIPTION, BROWSER_TABS, BROWSER_DOWNLOADS, BROWSER_USE, BROWSER_POPOUT, CODEX_HOOKS, CREATE_AGY_ACCOUNT, COSTS_WEEK, COSTS_WEEK_RENEWAL, COSTS_LIMIT_COMPARE, HEALTH_ICON, HEALTH_MACHINES, STATUS_TABS, MUSIC, COMPANY, COMPANY_PHOTO, WEBHOOKS, CONTEXT_CARD, EXPANDED_TOP_ACTIONS, VISUAL_SCREENS, VISUAL_MARK, THEMES_GALLERY,
+    TOPBAR_COMPANY_INVITES, PAIR_ACCESS, MACHINE_MOVE, INTEGRATIONS_FOUND, SLACK_APP, GOOGLE_APP, INTEGRATIONS_REMOTE, TOPBAR_CENTRAL, TOPBAR_ASSISTANT, OWN_ASSISTANT, CENTRAL_COMPOSER, CENTRAL_MEMORY_MAP, EXT_FLOAT_MARK, TREE_ACTIONS, NEW_FOLDER, ADD_ROOT, PROJECT_FOLDERS, SETTINGS_GROUPS, API_KEYS, TRANSCRIPTION_MODELS, WHATSAPP_NUMBERS, BENCH, BENCH_DUEL, BENCH_REQUEST, TOPBAR_BENCH, TOPBAR_NIGHT, COORD_FLOAT, SUBAGENT_GROUP, PRESENTATION_OPEN];
 
 /// A linha (ou aba) da sessão `name` da máquina `server`, em qualquer modo de navegação.
 pub fn session_row(server: &str, name: &str) -> String { format!("{SESSION_ROW}:{server}::{name}") }

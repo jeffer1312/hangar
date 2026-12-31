@@ -1,8 +1,7 @@
 import { useUnistyles } from 'react-native-unistyles';
 import { hexParaRgb } from '@hangar/core';
 
-// Tons do desktop Rust (theme.rs) que o tema compartilhado com a PWA não tem; calculados aqui
-// para não mexer no core.
+// Tons herdados pelo Neutro.
 const LINE = { dark: '255,248,244', light: '50,40,35' } as const;
 const INSET = { dark: '14,12,15', light: '240,235,227' } as const;
 
@@ -44,15 +43,16 @@ export function useSettingsColors() {
   const dark = rt.themeName === 'dark';
   const mode = dark ? 'dark' : 'light';
   const accent = theme.tokens.accent.base;
+  const classic = theme.palette === 'classic';
   return {
     dark,
     accent,
-    accentDim: withAlpha(accent, dark ? 0.16 : 0.12),
-    accentText: accentText(accent, dark),
-    border: `rgba(${LINE[mode]},0.08)`,
-    borderStrong: `rgba(${LINE[mode]},0.14)`,
+    accentDim: classic ? theme.tokens.accent.dim : withAlpha(accent, dark ? 0.16 : 0.12),
+    accentText: classic ? theme.accentText : accentText(accent, dark),
+    border: classic ? theme.tokens.border.default : `rgba(${LINE[mode]},0.08)`,
+    borderStrong: classic ? theme.tokens.border.strong : `rgba(${LINE[mode]},0.14)`,
     // Translúcido como o inset do Rust com fundo vazado: o papel de parede continua atravessando.
-    inset: `rgba(${INSET[mode]},0.55)`,
+    inset: classic ? withAlpha(theme.tokens.bg.surface, 0.55) : `rgba(${INSET[mode]},0.55)`,
     text: theme.tokens.text.primary,
     muted: theme.tokens.text.secondary,
     faint: theme.tokens.text.muted,

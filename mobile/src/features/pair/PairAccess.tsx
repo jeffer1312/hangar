@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  cancelPairAccessRequest, declinePairAccess, distinctPeople, errorText, pairChipGroups, pairExternals, pairShownName, personName,
+  cancelPairAccessRequest, checkExternalPairs, declinePairAccess, distinctPeople, errorText, pairChipGroups, pairExternals, pairShownName, personName,
   requestPairAccess, setPairAccess, type AggSession, type PairExternal, type PairLevel,
 } from '@hangar/core';
 import { useSessions } from '../../stores/sessions';
@@ -14,7 +14,7 @@ import { toast } from '../../ui/Toast';
 import { haptic } from '../../ui/haptics';
 import { superficie } from '../../theme/superficie';
 import { LevelChoice } from './PairInviteSheet';
-import { PairButton, PairLevelChip, PairPeopleChip, PairRequestCard, levelText, pairCardStyles as card } from './PairCards';
+import { PairButton, PairDownCard, PairDownChip, PairLevelChip, PairPeopleChip, PairRequestCard, levelText, pairCardStyles as card } from './PairCards';
 import { PairPersonPhoto } from './PairPersonPhoto';
 import { useTourAnchor } from '../tour/TourAnchor';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -38,7 +38,7 @@ function useOwnPairs(row: AggSession | undefined): PairExternal[] {
 }
 
 /** Uma ação do par por vez; a falha vira aviso. */
-function usePairAction<K>() {
+function usePairAction<K>(failed: (erro: string) => string = (erro) => m.pair_access_failed({ erro })) {
   const [busy, setBusy] = useState<K | null>(null);
   const run = async (key: K, task: () => Promise<void>) => {
     if (busy !== null) return;
@@ -46,7 +46,7 @@ function usePairAction<K>() {
     try {
       await task();
     } catch (e) {
-      toast.erro(m.pair_access_failed({ erro: errorText(e) }));
+      toast.erro(failed(errorText(e)));
     } finally {
       setBusy(null);
     }
@@ -99,11 +99,11 @@ export function PairAccessChips({ serverId, name }: { serverId: string; name: st
         const level = levelText(p.level);
         return (
           <Pressable key={pairKey(p)} hitSlop={{ top: 10, bottom: 10 }} accessibilityRole="button"
-            accessibilityLabel={m.pair_access_title({ dono: pairShownName(p) })} accessibilityValue={{ text: level }}
+            accessibilityLabel={m.pair_access_title({ dono: pairShownName(p) })} accessibilityValue={{ text: p.down ? m.pair_down_badge() : level }}
             onPress={() => { setMounted(true); setSelected(pairKey(p)); }}
             style={({ pressed }) => [styles.chipTap, pressed && { backgroundColor: theme.tokens.bg.hover }]}>
-            <PairLevelChip owner={pairShownName(p)} level={p.level}
-              photo={p.person ? <PairPersonPhoto serverId={serverId} person={p.person} size={14} /> : undefined} />
+            {p.down ? <PairDownChip owner={pairShownName(p)} /> : <PairLevelChip owner={pairShownName(p)} level={p.level}
+              photo={p.person ? <PairPersonPhoto serverId={serverId} person={p.person} size={14} /> : undefined} />}
           </Pressable>
         );
       })}
@@ -183,13 +183,33 @@ function PairAccessSheet({ open, serverId, name, pair: livePair, people: livePeo
   );
 }
 
-/** Acima da caixa de texto do dono: o par pediu acesso completo a esta sessão. */
+/** O par desta conversa cuja máquina não abre, com a máquina própria que o tem: da sessão própria ou da linha de fora. */
+function useDownPair(row: AggSession | undefined): { serverId: string; pair: PairExternal } | null {
+  const outside = row?.outside ?? null;
+  const local = useRow(outside?.localServerId ?? '', outside?.localSession ?? '');
+  const own = useOwnPairs(outside ? local : row);
+  const serverId = outside?.localServerId ?? row?.serverId;
+  const pair = own.find((p) => p.down && (!outside || (p.alias === outside.alias && p.session === row?.name)));
+  return pair && serverId ? { serverId, pair } : null;
+}
+
+function PairDownBanner({ found }: { found: { serverId: string; pair: PairExternal } }) {
+  const { busy, run } = usePairAction<true>((erro) => m.pair_down_check_failed({ erro }));
+  return (
+    <PairDownCard owner={pairShownName(found.pair)} down={found.pair.down ?? ''} busy={busy !== null}
+      onRetry={() => void run(true, async () => { haptic.selection(); await checkExternalPairs(serverOf(found.serverId)); })} />
+  );
+}
+
+/** Acima da caixa de texto do dono: o par fora do ar e o par que pediu acesso completo a esta sessão. */
 export function PairAccessRequestBanner({ serverId, name }: { serverId: string; name: string }) {
-  const pairs = useOwnPairs(useRow(serverId, name));
+  const row = useRow(serverId, name);
+  const pairs = useOwnPairs(row);
+  const down = useDownPair(row);
   const { busy, run } = usePairAction<string>();
   // O servidor decide por máquina (alias): um cartão por alias, mesmo com duas sessões dela pareadas.
   const asking = pairs.filter((p, i) => p.requested && pairs.findIndex((q) => q.requested && q.alias === p.alias) === i);
-  if (asking.length === 0) return null;
+  if (asking.length === 0 && !down) return null;
 
   const act = (p: PairExternal, allow: boolean) => run(p.alias, async () => {
     const server = serverOf(serverId);
@@ -200,6 +220,7 @@ export function PairAccessRequestBanner({ serverId, name }: { serverId: string; 
 
   return (
     <>
+      {down ? <PairDownBanner found={down} /> : null}
       {asking.map((p) => (
         <PairRequestCard key={p.alias} owner={pairShownName(p)} name={name} disabled={busy !== null} busy={busy === p.alias}
           onDecline={() => void act(p, false)} onAllow={() => void act(p, true)} />
@@ -213,8 +234,11 @@ export function PairGuestCard({ serverId, name, fallback }: { serverId: string; 
   const { theme } = useUnistyles();
   const row = useRow(serverId, name);
   const { busy: running, run } = usePairAction<true>();
+  const down = useDownPair(row);
   const owner = row?.outside ? pairShownName(row.outside) : null;
   if (!owner) return <>{fallback}</>;
+  // O pedido iria à máquina que não abre: falharia.
+  if (down) return <PairDownBanner found={down} />;
   const pending = row?.access_request === 'pending';
   // Recusado há pouco: o servidor segura um pedido novo por alguns minutos, então o cartão não oferece o botão.
   const declined = row?.access_request === 'declined';

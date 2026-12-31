@@ -405,6 +405,14 @@
           "$ref": "#/$defs/color",
           "description": "Luz do fundo Luz; sem ela, o destaque translúcido."
         },
+        "logo_middle": {
+          "$ref": "#/$defs/color",
+          "description": "Arco do meio do logo animado e da bolinha do trabalho; sem ele, o destaque."
+        },
+        "logo_inner": {
+          "$ref": "#/$defs/color",
+          "description": "Arco de dentro do logo animado e da bolinha do trabalho; sem ele, o destaque."
+        },
         "tab_text": {
           "$ref": "#/$defs/color",
           "description": "Nome das abas de sessão que não estão abertas; sem ele, a cor de sempre."

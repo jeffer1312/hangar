@@ -293,5 +293,5 @@ const styles = StyleSheet.create((theme) => ({
                    borderRadius: theme.base.radius.md, borderWidth: 1, borderColor: theme.tokens.border.default },
   botao: { minHeight: 44, paddingHorizontal: theme.base.space[4], justifyContent: 'center',
            borderRadius: theme.base.radius.md, backgroundColor: theme.tokens.status.error },
-  botaoTexto: { color: theme.ink.onAccent, fontWeight: theme.base.weight.semibold },
+  botaoTexto: { color: theme.ink.onStatus, fontWeight: theme.base.weight.semibold },
 }));

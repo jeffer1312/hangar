@@ -11,7 +11,7 @@ ROOT="$(mktemp -d)"
 trap 'rm -rf "$ROOT"' EXIT
 BASH_BIN=$(command -v bash)
 fail=0
-SYS_TOOLS="bash sh env cat mkdir cp printf awk dirname basename ls timeout setsid rm mv ln curl sha256sum tr grep sed mktemp chmod tee tail head cut date"
+SYS_TOOLS="bash sh env cat mkdir cp printf awk dirname basename ls timeout setsid rm mv ln curl sha256sum tr grep sed mktemp chmod tee tail head cut date sleep wc gzip"
 
 # new_box <nome>: S (raiz do caso), B (programas falsos), REL (as releases)
 new_box() {
@@ -92,6 +92,13 @@ publish() {
 EOF
 }
 
+# compress_server <canal>: põe o .gz do linux-x86_64 na release e no manifesto, na ordem de chaves do CI.
+compress_server() {
+  local dir="$REL/server-$1" name=hangar-server-linux-x86_64
+  gzip -nk "$dir/$name"
+  sed "s/\"name\": \"$name\"/\"gzip\": \"$name.gz\", &/" "$dir/server-latest.json" > "$dir/m" && mv "$dir/m" "$dir/server-latest.json"
+}
+
 # run_boot <saída> [args]
 run_boot() {
   local out=$1; shift
@@ -131,6 +138,78 @@ run_boot "$S/out" --beta --yes
 version_dir
 expect_eq "beta: install-package do beta" "$(head -1 "$S/server.log" 2>/dev/null)" "install-package --channel beta --release-base file://$REL" "$S/out"
 expect_eq "beta: só --yes chega ao install.sh" "$(paste -sd' ' "$V/args" 2>/dev/null)" '--yes'
+
+# --- Release com o servidor compactado: baixa o .gz (o cru nem está lá) e confere o sha256 do binário ---
+new_box gzip; publish latest; compress_server latest
+rm "$REL/server-latest/hangar-server-linux-x86_64"
+run_boot "$S/out" --app
+expect_eq "gzip: hangar-server rodou" "$(grep -c install-package "$S/server.log" 2>/dev/null)" 1 "$S/out"
+expect_line "gzip: conferido" "$S/out" 'conferido \(sha256\)'
+
+# fake_asset_curl: o corpo recebido trata o download do hangar-server ($n = tentativa, $out = arquivo, "$@" = o curl);
+# o resto vai ao curl de verdade, e a conferência da internet responde que sim.
+fake_asset_curl() {
+  cat > "$B/curl" <<EOF
+#!/bin/sh
+out=; prev=
+for a in "\$@"; do [ "\$prev" = -o ] && out=\$a; prev=\$a; u=\$a; done
+case \$u in
+  https://github.com) exit 0 ;;
+  */hangar-server-*) echo "\$*" >> "$S/asset.log"; n=\$(wc -l < "$S/asset.log" | tr -d ' ')
+$1
+  ;;
+esac
+exec "$S/sys/curl" "\$@"
+EOF
+  chmod +x "$B/curl"
+}
+
+# --- Conexão que cai no meio: continua de onde parou ---
+new_box retoma; publish latest
+fake_asset_curl "    if [ \$n = 1 ]; then head -c 100 '$REL/server-latest/hangar-server-linux-x86_64' > \"\$out\"; printf 200; exit 18; fi
+    wc -c < \"\$out\" > '$S/kept'"
+run_boot "$S/out" --app
+expect_line "retoma: diz que continua" "$S/out" 'o download parou em .*tentando continuar'
+expect_eq "retoma: a segunda tentativa parte do que veio" "$(tr -d ' ' < "$S/kept" 2>/dev/null)" 100 "$S/out"
+expect_line "retoma: o curl continua o arquivo" "$S/asset.log" '-C -'
+expect_eq "retoma: hangar-server rodou" "$(grep -c install-package "$S/server.log" 2>/dev/null)" 1 "$S/out"
+
+# --- Conexão parada: três tentativas sem receber nada e o código próprio ---
+new_box parado; publish latest
+fake_asset_curl '    printf 000; exit 28'
+run_boot "$S/out" --app
+expect_line "parado: código download-parado" "$S/out" '^##HANGAR-ERRO## download-parado$'
+expect_line "parado: diz quanto baixou" "$S/out" '^##HANGAR-FALHA## .*parou em 0 MB'
+expect_eq "parado: três tentativas" "$(grep -c . "$S/asset.log")" 3 "$S/out"
+expect_absent "parado: hangar-server não rodou" "$S/server.log"
+
+# --- Arquivo que não existe na release: tenta de novo (pode ser a troca em andamento), sem culpar a internet ---
+new_box asset-404; publish latest
+fake_asset_curl '    printf 404; exit 22'
+run_boot "$S/out" --app
+expect_eq "asset-404: três tentativas" "$(grep -c . "$S/asset.log")" 3 "$S/out"
+expect_line "asset-404: código inesperado" "$S/out" '^##HANGAR-ERRO## inesperado$'
+
+# --- Recusa do servidor: falha na hora ---
+new_box asset-403; publish latest
+fake_asset_curl '    printf 403; exit 22'
+run_boot "$S/out" --app
+expect_eq "asset-403: uma tentativa" "$(grep -c . "$S/asset.log")" 1 "$S/out"
+expect_line "asset-403: código inesperado" "$S/out" '^##HANGAR-ERRO## inesperado$'
+
+# --- Release trocada no meio do download: relê o manifesto e baixa de novo ---
+new_box trocada; publish latest linux-x86_64 "$(printf 'a%.0s' $(seq 64))"
+mv "$REL/server-latest/server-latest.json" "$S/old.json"; publish latest
+cat > "$B/curl" <<EOF
+#!/bin/sh
+for a in "\$@"; do u=\$a; done
+case \$u in */server-latest.json) [ -e "$S/read" ] || { : > "$S/read"; cat "$S/old.json"; exit 0; } ;; esac
+exec "$S/sys/curl" "\$@"
+EOF
+chmod +x "$B/curl"
+run_boot "$S/out" --app
+expect_line "trocada: diz que baixa de novo" "$S/out" 'baixando de novo'
+expect_eq "trocada: hangar-server rodou" "$(grep -c install-package "$S/server.log" 2>/dev/null)" 1 "$S/out"
 
 # --- sha256 que não confere: o binário não roda ---
 new_box sha; publish latest linux-x86_64 "$(printf 'a%.0s' $(seq 64))"

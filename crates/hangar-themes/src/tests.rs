@@ -16,13 +16,37 @@ fn every_builtin_theme_passes_its_own_validation() {
 }
 
 #[test]
+fn classic_keeps_readable_text_and_controls_on_all_its_surfaces() {
+    let theme = builtin::get(builtin::CLASSIC).unwrap();
+    for dark in [false, true] {
+        let p = theme.palette(dark).unwrap();
+        let accent = p.accent.resolve(0) >> 8;
+        let on = p.on_accent.as_ref().unwrap().resolve(accent) >> 8;
+        assert!(contrast(on, accent) >= 4.5, "on_accent {dark}");
+        let bg = p.background.resolve(accent) >> 8;
+        let solid = |c: &Color| color::over(c.resolve(accent), bg);
+        for surface in [&p.background, &p.sidebar, &p.surface, &p.user_bubble, &p.hover, &p.selected,
+            &p.popover, &p.raised, p.accent_soft.as_ref().unwrap(), p.input_background.as_ref().unwrap()] {
+            let back = solid(surface);
+            for ink in [&p.text, &p.text_muted, &p.text_faint, p.accent_text.as_ref().unwrap(),
+                &p.success.as_ref().unwrap().color, &p.warning.as_ref().unwrap().color, &p.danger.as_ref().unwrap().color] {
+                assert!(contrast(solid(ink), back) >= 4.5, "{} sobre {back:06x}", ink.as_str());
+            }
+            for edge in [&p.accent, p.border_strong.as_ref().unwrap()] {
+                assert!(contrast(solid(edge), back) >= 3., "{} sobre {back:06x}", edge.as_str());
+            }
+        }
+    }
+}
+
+#[test]
 fn the_ready_themes_keep_the_approved_text_contrast() {
     // Os pares medidos na referência aprovada: texto, secundário e apagado sobre o fundo.
     for (id, dark, pairs) in [
         ("tokyo-night", true, [(0xe5e7f0, 0x0e0f13), (0xb3b6c3, 0x0e0f13), (0x8a8ea0, 0x0e0f13)]),
         ("dark", true, [(0xededed, 0x000000), (0xa1a1a1, 0x000000), (0x7d7d7d, 0x000000)]),
         ("dark-contraste", true, [(0xf5f5f5, 0x000000), (0xa1a1a1, 0x000000), (0x8f8f8f, 0x000000)]),
-        ("claro", false, [(0x1d1d1b, 0xf8f8f7), (0x4f4f4b, 0xf8f8f7), (0x63635e, 0xf8f8f7)]),
+        ("claro", false, [(0x1b1b22, 0xffffff), (0x4f4f5b, 0xffffff), (0x62626e, 0xffffff)]),
         ("claude", false, [(0x1f1d1a, 0xf2efe6), (0x46423b, 0xf2efe6), (0x575249, 0xf2efe6)]),
         ("fiorde", true, [(0xe5edf6, 0x0e1520), (0xb5c7da, 0x0e1520), (0x9babbf, 0x0e1520)]),
         ("vidro", true, [(0xeaeef5, 0x0e1016), (0xaeb5c4, 0x0e1016), (0x8d95a6, 0x0e1016)]),

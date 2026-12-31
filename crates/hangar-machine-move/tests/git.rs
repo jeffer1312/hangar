@@ -105,7 +105,7 @@ impl World {
     fn export_capped(&self, from: &Path, cap: u64) -> Result<Export, git::GitError> {
         let out = self.root.join("out");
         fs::create_dir_all(&out).unwrap();
-        git::export(from, ID, &out, cap)
+        git::export(from, ID, &out, cap, &[])
     }
 }
 
@@ -210,6 +210,17 @@ fn research_case_arrives_with_the_same_status_and_the_source_unchanged() {
     assert!(!dest.join("debug.log").exists(), "arquivo ignorado não vai");
     assert!(text(&b, &["for-each-ref", "refs/hangar"]).is_empty(), "ref privada ficou");
     git::verify(&dest, &export.manifest).unwrap();
+}
+
+/// O pacote interrompido deixa a ref sem os objetos dela, e o git do repositório passa a falhar.
+#[test]
+fn a_ref_left_by_an_interrupted_package_is_removed() {
+    let w = World::new();
+    let left = w.a.join(".git/refs/hangar/machine-move").join(ID);
+    write(&left, format!("{}\n", "1".repeat(40)));
+    fails(&w.a, &["for-each-ref", "--format=%(objecttype)", "refs/hangar"]);
+    for _ in 0..2 { git::forget_export(&w.a, ID).unwrap(); }
+    assert!(text(&w.a, &["for-each-ref", "refs/hangar"]).is_empty() && !left.exists());
 }
 
 fn refusal(w: &World, from: &Path) -> &'static str {
@@ -507,19 +518,85 @@ fn export_writes_no_object_into_the_origin() {
     }
 }
 
+/// O arquivo novo desmarcado fica na origem, não chega lá e não pesa; o que se parece com ele vai.
+#[test]
+fn new_files_left_behind_stay_here_and_do_not_travel() {
+    let w = World::new();
+    write(&w.a.join("videos/filme.mp4"), noise(200_000, 3));
+    write(&w.a.join("nota [1].txt"), "fica\n");
+    write(&w.a.join("nota 1.txt"), "vai\n");
+    write(&w.a.join("keep.txt"), "mudou\n");
+    assert_eq!(hangar_machine_move::extra::fresh(&w.a), (vec![("videos/".to_owned(), 200_000), ("nota [1].txt".to_owned(), 5), ("nota 1.txt".to_owned(), 4)], 3));
+    let out = w.root.join("out");
+    let export = git::export(&w.a, ID, &out, 100_000, &["videos/".to_owned(), "nota [1].txt".to_owned()]).unwrap();
+    let b = w.clone("b");
+    sh(&b, &["checkout", "-q", "--detach"]);
+    let dest = w.root.join("b-main");
+    import(&b, &export, &dest).unwrap();
+    assert!(!dest.join("videos").exists() && !dest.join("nota [1].txt").exists());
+    assert_eq!(fs::read_to_string(dest.join("nota 1.txt")).unwrap(), "vai\n");
+    assert_eq!(fs::read_to_string(dest.join("keep.txt")).unwrap(), "mudou\n");
+    assert!(w.a.join("videos/filme.mp4").is_file(), "a origem fica como estava");
+}
+
+/// O que só uma regra da outra máquina ignorava não aparece como arquivo novo na pasta que chegou.
+#[test]
+fn what_only_the_other_machine_ignored_stays_ignored_here() {
+    let w = World::new();
+    write(&w.a.join(".gitignore"), "*.log\n");
+    let items = ["planos/".to_owned(), ".env".to_owned(), "nota [1].txt".to_owned(), "logs/".to_owned()];
+    let files = ["planos/fundo/a.md", ".env", "nota [1].txt", "logs/a.log"]
+        .map(|path| hangar_machine_move::extra::ExtraFile { path: path.into(), bytes: 1, mode: None, link: None });
+    let exclude = w.a.join(".git/info/exclude");
+    fs::create_dir_all(exclude.parent().unwrap()).unwrap();
+    // Regra antiga em Latin-1, sem quebra no fim.
+    fs::write(&exclude, b"/caf\xe9").unwrap();
+    for _ in 0..2 { git::ignore_here(&w.a, &items, &files).unwrap(); }
+    for file in &files { write(&w.a.join(&file.path), "x"); }
+    write(&w.a.join("nota 1.txt"), "x");
+    assert_eq!(text(&w.a, &["ls-files", "--others", "--exclude-standard"]), "nota 1.txt");
+    let raw = fs::read(&exclude).unwrap();
+    let rules = String::from_utf8_lossy(&raw);
+    assert!(raw.starts_with(b"/caf\xe9\n"), "{rules}");
+    assert_eq!((rules.matches("/.env").count(), rules.contains("/logs/")), (1, false), "{rules}");
+}
+
+/// Desmarcar um item só abre o espaço do que sai mesmo do pacote.
+#[test]
+fn a_new_item_weighs_only_what_leaves_the_package_with_it() {
+    let w = World::new();
+    let known = fs::read_to_string(w.a.join("keep.txt")).unwrap();
+    for (path, content) in [("a/igual.txt", "o mesmo conteudo"), ("b/igual.txt", "o mesmo conteudo"), ("c/copia.txt", known.as_str()), ("d/novo.txt", "so aqui")] { write(&w.a.join(path), content); }
+    let items = ["a/", "b/", "c/", "d/"].map(str::to_owned);
+    let (_, weights) = git::export_weighed(&w.a, ID, &w.root.join("out"), &items).unwrap();
+    assert_eq!(items.each_ref().map(|item| weights[item] > 0), [false, false, false, true], "{weights:?}");
+}
+
+/// A pasta que fica com os arquivos desmarcados não segura a branch, e nada nela muda.
+#[test]
+fn a_folder_left_behind_lets_go_of_the_branch() {
+    let w = World::new();
+    write(&w.a.join("keep.txt"), "mudou\n");
+    write(&w.a.join("novo.txt"), "novo\n");
+    let (tip, status) = (text(&w.a, &["rev-parse", "HEAD"]), text(&w.a, &["status", "--porcelain"]));
+    git::detach(&w.a).unwrap();
+    assert_eq!(git::branch_of(&w.a).unwrap(), None);
+    assert_eq!((text(&w.a, &["rev-parse", "HEAD"]), text(&w.a, &["status", "--porcelain"])), (tip, status));
+}
+
 /// A pasta do pacote nasce no export: nenhum chamador precisa lembrar de criá-la.
 #[test]
 fn export_makes_its_own_package_folder() {
     let w = World::new();
     let out = w.root.join("novo").join("pacote");
-    let export = git::export(&w.a, ID, &out, git::MAX_PACKAGE_BYTES).unwrap();
+    let export = git::export(&w.a, ID, &out, git::MAX_PACKAGE_BYTES, &[]).unwrap();
     assert!(export.bundle.starts_with(&out) && export.bundle.is_file());
 }
 
 #[test]
 fn relative_paths_refuse() {
     let w = World::new();
-    assert_eq!(git::export(&w.a, ID, Path::new("out"), git::MAX_PACKAGE_BYTES).unwrap_err().code, git::INVALID);
+    assert_eq!(git::export(&w.a, ID, Path::new("out"), git::MAX_PACKAGE_BYTES, &[]).unwrap_err().code, git::INVALID);
     let export = feature(&w);
     let b = w.clone("b");
     let err = git::import(&b, Path::new("t2move.bundle"), &export.manifest, &w.root.join("b-feat"), &mut |_| Ok(()));

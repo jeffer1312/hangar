@@ -42,7 +42,7 @@ export function NightChangeSheet({ open, question, options, answer, changedTo, b
         {error ? <Text style={styles.error} accessibilityRole="alert">{error}</Text> : null}
         <Pressable style={[styles.primary, !chosen && { opacity: 0.5 }]} onPress={() => onSend(chosen)} disabled={!chosen || busy} accessibilityRole="button"
           accessibilityLabel={m.night_change_send()} accessibilityState={{ disabled: !chosen || busy, busy }}>
-          {busy ? <ActivityIndicator color={theme.ink.onAccent} /> : <Text style={styles.primaryText}>{m.night_change_send()}</Text>}
+          {busy ? <ActivityIndicator color={theme.ink.onAction} /> : <Text style={styles.primaryText}>{m.night_change_send()}</Text>}
         </Pressable>
         <Pressable style={styles.secondary} onPress={onClose} accessibilityRole="button">
           <Text style={styles.secondaryText}>{m.comum_cancelar()}</Text>
@@ -63,7 +63,7 @@ const styles = StyleSheet.create((theme) => ({
   hint: { ...theme.type.caption, color: theme.tokens.text.muted },
   error: { ...theme.type.caption, color: theme.tokens.status.warning },
   primary: { minHeight: 50, borderRadius: theme.base.radius.md, backgroundColor: theme.tokens.accent.base, alignItems: 'center', justifyContent: 'center', marginTop: theme.base.space[2] },
-  primaryText: { ...theme.type.control, color: theme.ink.onAccent },
+  primaryText: { ...theme.type.control, color: theme.ink.onAction },
   secondary: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   secondaryText: { ...theme.type.label, color: theme.tokens.accent.base },
 }));

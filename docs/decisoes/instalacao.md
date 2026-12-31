@@ -606,9 +606,16 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   conferido por `Get-FileHash`; https nunca segue redirecionamento para http. O `install-package`
   recusa (4) também com a tarefa já gravada (`%LOCALAPPDATA%\hangar\hangar-backend.vbs`). O
   `install.ps1` do pacote pula `rust_release` e o hook de `git pull`; marca os passos com `install-package --mark-steps` depois da fumaça, com a mesma
-  condição do `HANGAR_FRESH_PACKAGE`. O download do `bootstrap.ps1` tem teto total (o
+  condição do `HANGAR_FRESH_PACKAGE`. Todo download do `bootstrap.ps1` tem teto total (o
   `--max-time` do curl), não só por leitura. A barra de status do
   Claude chama a cópia dos hooks (`~/.hangar/bin/hangar-hooks`), nos dois sistemas.
+- **O `hangar-server` do bootstrap vem compactado e continua de onde parou, nos dois sistemas.** O manifesto da
+  `server-<canal>` traz o nome do `.gz` em `gzip`, campo raso (o `bootstrap.sh` lê a entrada por grep até a primeira
+  chave que fecha); sem ele, baixa o binário cru. O sha256 é sempre o do binário aberto. Desiste depois de 3 tentativas
+  seguidas sem receber nada (60 s sem dados; no Windows, até 5 min pela resposta) ou de 1 h no total, com o código
+  `download-parado` e quanto baixou; recusa do servidor não se repete, menos o 404, que a publicação causa ao trocar o
+  arquivo. sha256 que não confere espera 20 s, relê o manifesto e baixa de novo uma vez, porque a release é reescrita a
+  cada push. O `install-package` tem 1 h para o pacote, mas recomeça do zero a cada queda, em até 3 tentativas. [Motivo](#download-da-instalação-em-conexão-lenta-31122026).
 - **No assistente do app nativo, o pacote em `~/.hangar/current` vence a pasta de trabalho do serviço**
   (`setup/local.rs::pick`). A migração no Windows troca só o `.vbs`: a tarefa segue com a pasta do clone, e
   escolher o clone faz o bootstrap recusar toda tentativa. Conferência interrompida procura a instalação de novo
@@ -1386,6 +1393,17 @@ Windows a troca falha por um instante com outro processo segurando o arquivo) e 
 No `-Update` nada é regravado, por isso passava. Não é alarme falso: com o `set -e`, o
 `mcp-register` falhando pula skills, agentes e o bloco do `CLAUDE.md`, e o servidor não refaz o MCP
 `hangar` nem o bloco. A prova é a instalação nova no Windows de teste terminar sem a pendência.
+
+## Download da instalação em conexão lenta (31/12/2026)
+
+Relatório de instalação `2026-12-31/a9d381b9` (Windows 11, app 0.1.0.18149): o download do
+`hangar-server-windows-x86_64.exe` estourou o tempo, com o `github.com` respondendo logo depois. O binário cru tem
+276 MB e o teto era de 10 min, numa tentativa só: abaixo de uns 460 KB/s nunca terminava, e tentar de novo recomeçava do
+zero. O código saía `inesperado`, sem dizer quanto tinha baixado, então não se sabe se a conexão era lenta ou parou.
+
+O pacote que vem depois já traz o mesmo binário e tem 96 MB no total: compactado, o download cai para menos disso. O
+GitHub aceita continuar do meio (`206` com `Content-Range`, conferido no arquivo publicado). O pacote, com teto de 15 min,
+barraria a mesma conexão no passo seguinte, e por isso o teto dele também subiu.
 
 ## Atualizar para no binário publicado (06/10/2026)
 

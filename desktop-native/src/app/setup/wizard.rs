@@ -568,8 +568,9 @@ fn suspend_updates(on: bool, cx: &mut App) {
 
 impl SetupWizard {
     /// `at_launch`: o app abriu sozinho ao iniciar (a recuperação de um conserto interrompido fica mais cautelosa).
-    pub(super) fn new(hangar: WeakEntity<Hangar>, runtime: tokio::runtime::Handle, origin: Origin, at_launch: bool, window: &mut Window,
-        cx: &mut Context<Self>) -> Self {
+    /// `name`: o nome que o Hangar daqui já tem.
+    pub(super) fn new(hangar: WeakEntity<Hangar>, runtime: tokio::runtime::Handle, origin: Origin, at_launch: bool, name: Option<String>,
+        window: &mut Window, cx: &mut Context<Self>) -> Self {
         let password = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(tr("setup_password_field")));
         let confirm = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(tr("setup_password_confirm")));
         let subscriptions = vec![cx.subscribe(&password, |_, _, _: &InputEvent, cx| cx.notify()),
@@ -583,7 +584,7 @@ impl SetupWizard {
             }
         }).detach();
         let (mode, dest) = local::fresh_here();
-        let machine = connect::machine_label(&super::super::invite::computer_name().unwrap_or_default());
+        let machine = connect::machine_label(&name.or_else(super::super::invite::computer_name).unwrap_or_default());
         let link = AccountLink { form: Some(connect::LinkForm::new(machine, Self::submit_link, window, cx)), ..AccountLink::default() };
         let mut wizard = Self {
             hangar, runtime, exe: std::env::current_exe().ok(), mode, dest, located: false,

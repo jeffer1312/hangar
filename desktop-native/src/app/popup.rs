@@ -238,7 +238,7 @@ impl<T: Clone> Presence<T> {
 
 /// Painel do compositor e a cópia do que ele mostra.
 #[derive(Clone)]
-enum Floating { Controls(super::controls::Open), Commands, Recent(Recent), NewChat(super::create::Menu), Usage, Context, Hangar, Health, Voice, Machines, Artifacts, WorktreeCleanup, Night,
+enum Floating { Controls(super::controls::Open), Commands, Recent(Recent), NewChat(super::create::Menu), Usage, Context, Hangar, Health, Voice, Machines, Artifacts, WorktreeCleanup, Night, Music,
     /// O menu de uma parte da frase do cartão de sugestão do Assistente.
     Suggestion,
     /// Mini-cartão Peek aberto ao clicar numa pílula de menção de sessão na conversa.
@@ -260,6 +260,8 @@ impl Hangar {
         if self.health_open { return Some(Floating::Health); }
         // O modo noite também: a lua mora na barra do topo.
         if self.night.open { return Some(Floating::Night); }
+        // O player também: o botão mora no trilho ou na faixa de abas.
+        if self.music_popover_open() { return Some(Floating::Music); }
         if self.machines_tray.open && appearance::get().navigation.tabs() && !page && !self.other_work_page_open()
             && !self.main_expanded() { return Some(Floating::Machines); }
         // O painel da voz também: a pílula mora na barra do topo. Sem a pílula, não há onde prendê-lo.
@@ -293,13 +295,14 @@ impl Hangar {
         let picker = self.pair_access.close();
         let open = folders || suggestion || mention_peek || self.controls_open() || self.command_panel || self.recent.is_some() || self.accounts.card || self.context_card
             || self.hangar_open || self.health_open || self.voice.open || self.machines_tray.open || self.artifacts.open || self.worktrees.cleanup_open
-            || picker || self.night.open;
+            || self.music.open || picker || self.night.open;
         self.worktrees.cleanup_open = false;
         (self.night.open, self.night.dragging) = (false, false);
         self.close_controls();
         self.hangar_open = false;
         self.health_open = false;
         self.machines_tray.open = false;
+        self.music.open = false;
         self.artifacts.open = false;
         self.voice.open = false;
         self.command_panel = false;
@@ -343,13 +346,20 @@ impl Hangar {
             Floating::Health => (crate::tour::anchors::HEALTH_ICON.to_owned(), Align::Start, true, Some(self.render_health_popover(window, cx))),
             Floating::Artifacts => {
                 placement = Placement::Top;
-                ("artifacts-toggle".to_owned(), Align::Start, true, Some(self.render_artifacts_panel(window, cx)))
+                // Sem o chip na linha, o painel se prende ao "⋯" de onde ele foi aberto.
+                let (anchor, align) = if anchor_peek("artifacts-toggle").is_some() { ("artifacts-toggle", Align::Start) }
+                    else { (crate::tour::anchors::COMPOSER_MORE, Align::End) };
+                (anchor.to_owned(), align, true, Some(self.render_artifacts_panel(window, cx)))
             }
             Floating::Machines => {
                 if appearance::get().navigation == appearance::Navigation::BottomTabs { placement = Placement::Top; }
                 ("machines-tray-toggle".to_owned(), Align::Start, true, Some(self.render_machines_tray(window, cx)))
             }
             Floating::Night => (crate::tour::anchors::TOPBAR_NIGHT.to_owned(), Align::End, false, Some(self.render_night_popover(window, cx))),
+            Floating::Music => {
+                if appearance::get().navigation == appearance::Navigation::BottomTabs { placement = Placement::Top; }
+                (crate::tour::anchors::MUSIC.to_owned(), Align::Start, true, self.render_music_card(true, cx))
+            }
             Floating::Voice => ("topbar-voice".to_owned(), Align::End, true, Some(self.render_voice_panel(window, cx))),
             Floating::Suggestion => {
                 let anchor = self.assistant.suggest.menu.as_ref().map(|m| m.anchor.clone())?;

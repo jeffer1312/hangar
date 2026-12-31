@@ -32,11 +32,6 @@ pub(super) fn parse_pair_link(raw: &str) -> Option<String> {
     code_ok.then(|| if funnel { format!("https://{host}:8443/par/{code}") } else { format!("https://{host}/par/{code}") })
 }
 
-/// Código do convite (usado, vencido, revogado…) tem frase própria; `Hangar::failure` leria todo 410 como "encerrado".
-pub(super) fn unreachable_text(stage: &str) -> String {
-    tr_shared(if stage == "dns" { "share_reach_failed_dns" } else { "share_reach_failed_funnel" }, &[])
-}
-
 /// Antes do aceite só se conhece a máquina do link: ela faz as vezes do dono na pergunta.
 pub(super) fn accept_level_title(raw: &str) -> String {
     match parse_pair_link(raw).and_then(|link| url::Url::parse(&link).ok()?.host_str()?.split('.').next().map(|machine| machine.trim_end_matches("--guest").to_owned())) {
@@ -50,6 +45,7 @@ pub(super) fn received_notice(level: PairLevel, owner: &str) -> String {
     tr_shared(if level == PairLevel::Full { "pair_level_received_full" } else { "pair_level_received_view" }, &[("dono", owner)])
 }
 
+/// Código do convite (usado, vencido, revogado…) tem frase própria; `Hangar::failure` leria todo 410 como "encerrado".
 fn accept_failure(error: &Failure) -> String {
     if error.detail.starts_with("erro_convite_") { tr_shared(&error.detail, &[]) } else { Hangar::failure(error) }
 }
@@ -64,6 +60,8 @@ pub(super) struct PairAcceptDialog {
     sessions: Vec<String>,
     busy: bool,
     error: Option<String>,
+    /// A recusa foi antes do resgate: o mesmo convite ainda vale.
+    invite_kept: bool,
     // O túnel que o aceite sobe ainda não está pronto: o aviso é o mesmo do compartilhar.
     blocked: Option<SharePrereqs>,
     /// O que quem convidou terá aqui; começa no mais fechado.
@@ -75,7 +73,7 @@ pub(super) struct PairAcceptDialog {
 impl PairAcceptDialog {
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy { return; }
-        self.blocked = None;
+        (self.blocked, self.invite_kept) = (None, false);
         let Some(link) = parse_pair_link(&self.input.read(cx).value()) else {
             self.error = Some(tr_shared("erro_par_link_invalido", &[]));
             cx.notify();
@@ -115,11 +113,12 @@ impl Render for PairAcceptDialog {
         let title = accept_level_title(&self.input.read(cx).value());
         col = col.child(super::share::level_choice("par-nivel", title, &group, Some(self.level), self.busy,
             |d: &mut PairAcceptDialog, level, cx| { d.level = level; cx.notify(); }, cx));
-        col.when(self.busy, |el| el.child(div().id("par-busy").role(Role::Status).text_sm().text_color(theme::muted()).child(tr("par_aceitando"))))
+        col.when(self.busy, |el| el.child(div().id("par-busy").role(Role::Status).text_sm().text_color(theme::muted()).whitespace_normal().child(tr_shared("pair_accept_checking", &[]))))
             .when_some(self.blocked.as_ref(), |el, prereqs| el.child(prerequisite_notice("par-blocked", prereqs, None, None)))
             .when_some(self.error.clone(), |el, error| el.child(div().id("par-error").role(Role::Alert).text_sm()
                 .text_color(theme::danger()).whitespace_normal().child(error)))
-            .child(div().flex().justify_end().child(Button::new("par-aceitar").primary().label(tr("par_aceitar")).disabled(self.busy)
+            .child(div().flex().justify_end().child(Button::new("par-aceitar").primary().label(if self.busy { tr_shared("pair_accept_preparing", &[]) } else if self.invite_kept { tr_shared("share_reach_retry", &[]) }
+                    else { tr("par_aceitar") }).disabled(self.busy)
                 .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))))
     }
 }
@@ -147,14 +146,14 @@ impl Hangar {
         // O título do nível segue o link digitado.
         let dialog = cx.new(|cx| {
             cx.observe(&input, |_, _, cx| cx.notify()).detach();
-            PairAcceptDialog { hangar, api, input: input.clone(), fixed: fixed.clone(), choice: None, sessions, busy: false, error: None,
+            PairAcceptDialog { hangar, api, input: input.clone(), fixed: fixed.clone(), choice: None, sessions, busy: false, error: None, invite_kept: false,
                 blocked: None, level: PairLevel::View, groups }
         });
         let title = match &fixed { Some(s) => tr_shared("native_par_titulo_sessao", &[("sessao", s)]), None => tr("par_titulo") };
-        window.open_dialog(cx, move |d, _, cx| {
-            let busy = dialog.read(cx).busy;
+        // Fecha mesmo com o aceite andando: ele leva até 3 min, e o resultado chega como aviso.
+        window.open_dialog(cx, move |d, _, _| {
             let confirm = dialog.clone();
-            popup::dialog(d).w(px(520.)).title(title.clone()).child(dialog.clone()).keyboard(!busy).overlay_closable(!busy).close_button(!busy)
+            popup::dialog(d).w(px(520.)).title(title.clone()).child(dialog.clone())
                 .on_ok(move |event, window, cx| {
                     // Enter no campo aceita; em outro controle segue para ele, como no resto do app.
                     if confirm.read(cx).input.read(cx).focus_handle(cx).is_focused(window) { confirm.update(cx, |d, cx| d.submit(window, cx)); false }
@@ -173,21 +172,23 @@ impl Hangar {
             let result: Result<PairAccepted, ShareFailure> = result.await.unwrap_or_else(|_| Err(ShareFailure::Other(Failure::local("network_error"))));
             let _ = this.update_in(cx, |this, window, cx| match result {
                 Ok(ok) => {
-                    window.close_all_dialogs(cx);
+                    if dialog.upgrade().is_some() { window.close_all_dialogs(cx); }
                     window.push_notification(Notification::success(tr_shared("native_par_aceito", &[("dono", &ok.owner), ("sessao", &ok.session)])), cx);
                     window.push_notification(Notification::info(received_notice(ok.level, &ok.owner)), cx);
                     this.refresh_external_pairs(window, cx);
                 }
-                Err(failure) => { let _ = dialog.update(cx, |d, cx| {
-                    d.busy = false;
-                    match &failure {
-                        ShareFailure::Blocked(prereqs) => (d.error, d.blocked) = (None, Some(prereqs.clone())),
-                        ShareFailure::Other(e) => (d.error, d.blocked) = (Some(accept_failure(e)), None),
-                        ShareFailure::NeedsRust => (d.error, d.blocked) = (Some(tr_shared("share_create_needs_rust", &[])), None),
-                        ShareFailure::Unreachable { stage, .. } => (d.error, d.blocked) = (Some(unreachable_text(stage)), None),
-                    }
-                    cx.notify();
-                }); }
+                Err(failure) => {
+                    let invite_kept = matches!(failure, ShareFailure::Unreachable { .. });
+                    let (error, blocked) = match failure {
+                        ShareFailure::Blocked(prereqs) => (None, Some(prereqs)),
+                        ShareFailure::Other(e) => (Some(accept_failure(&e)), None),
+                        ShareFailure::NeedsRust => (Some(tr_shared("share_create_needs_rust", &[])), None),
+                        ShareFailure::Unreachable { stage, .. } => (Some(api::invite_kept_text(&api::reach_failure_text(&stage))), None),
+                    };
+                    let text = error.clone().unwrap_or_else(|| tr_shared("erro_compartilhar_pre_requisito", &[]));
+                    let shown = dialog.update(cx, |d, cx| { (d.busy, d.error, d.blocked, d.invite_kept) = (false, error, blocked, invite_kept); cx.notify(); });
+                    if shown.is_err() { window.push_notification(Notification::error(text), cx); }
+                }
             });
         }).detach();
     }

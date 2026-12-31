@@ -97,6 +97,11 @@ const MAX_UNCONFIRMED: usize = 3;
 pub const LAST_SEEN_SAVE_EVERY: u64 = 60 * 60;
 
 impl Device {
+    /// Só entrada nascida com a senha: a resgatada por bilhete tem outra prova e outro dono da decisão.
+    fn enrolled_by(&self, install: &str) -> bool {
+        self.status == Status::Approved && self.verifier.is_none() && self.account_device.is_none() && self.install_id.as_deref() == Some(install)
+    }
+
     fn accepts(&self, hash: &str) -> bool {
         self.token_hash.iter().chain(&self.next_token_hash).chain(&self.unconfirmed_token_hashes).any(|known| same(known, hash))
     }
@@ -411,23 +416,29 @@ impl Store {
             return Err(Refusal::InstallId);
         }
         self.update(|state, now| {
-            let token = credentials::token();
-            let hash = Some(credentials::hash(token.as_bytes()));
-            // Só entrada nascida com a senha: a resgatada por bilhete tem outra prova e outro dono da decisão.
-            let mine = install_id.and_then(|install| state.devices.iter_mut().find(|d| d.status == Status::Approved
-                && d.verifier.is_none() && d.account_device.is_none() && d.install_id.as_deref() == Some(install)));
+            let mine = install_id.and_then(|install| state.devices.iter_mut().find(|d| d.enrolled_by(install)));
             if let Some(device) = mine {
-                (device.name, device.token_hash, device.next_token_hash) = (display_name(name), hash, None);
+                let token = credentials::token();
+                (device.name, device.token_hash, device.next_token_hash) = (display_name(name), Some(credentials::hash(token.as_bytes())), None);
                 device.unconfirmed_token_hashes.clear();
                 // O uso e a idade eram do token perdido: a entrada nova não pode parecer usada nem velha.
                 (device.last_seen, device.last_seen_saved, device.created_at) = (None, None, now);
                 return Ok((device.id.clone(), token));
             }
-            let id = credentials::id();
-            state.devices.push(Device { id: id.clone(), name: display_name(name), status: Status::Approved, created_at: now,
-                denied_at: None, verifier: None, token_hash: hash, next_token_hash: None, unconfirmed_token_hashes: Vec::new(), last_seen: None,
-                last_seen_saved: None, approved_by: None, approved_at: Some(now), install_id: install_id.map(str::to_owned), account_device: None });
-            Ok((id, token))
+            Ok(admit(state, now, name, install_id))
+        })
+    }
+
+    /// Como [`Store::enroll_install`], em entrada nova: a anterior da mesma instalação sai. Quem revogar a antiga pelo id dela
+    /// não leva a nova junto.
+    pub fn enroll_anew(&self, name: &str, install_id: &str) -> Result<(DeviceId, String), Refusal> {
+        if !valid_install(install_id) {
+            return Err(Refusal::InstallId);
+        }
+        self.update(|state, now| {
+            let old: HashSet<DeviceId> = state.devices.iter().filter(|d| d.enrolled_by(install_id)).flat_map(|d| cascade(state, &d.id)).collect();
+            withdraw(state, now, |device| old.contains(&device.id));
+            Ok(admit(state, now, name, Some(install_id)))
         })
     }
 
@@ -469,6 +480,15 @@ impl Store {
                 install_code: install.map(install_code), install_group: install.map(install_group),
                 account_device: d.account_device.clone() }
         }).collect()
+    }
+
+    /// Aparelho aprovado que só espera a conta confirmar a liberação: a recusa dele é passageira.
+    pub fn is_suspended(&self, token: &[u8]) -> bool {
+        let presented = credentials::hash(token);
+        let state = self.lock();
+        let suspended = self.lock_suspended();
+        suspended.as_ref().is_some_and(|ids| state.devices.iter()
+            .any(|d| d.status == Status::Approved && ids.contains(&d.id) && d.accepts(&presented)))
     }
 
     /// `last_seen` vai ao disco no primeiro uso e depois no máximo uma vez por [`LAST_SEEN_SAVE_EVERY`]; falha
@@ -539,6 +559,14 @@ impl Store {
     pub fn proof_key(&self, id: &str) -> Option<String> {
         self.lock().devices.iter().find(|d| d.id == id && d.status == Status::Approved).and_then(|d| d.token_hash.clone())
     }
+}
+
+fn admit(state: &mut State, now: u64, name: &str, install_id: Option<&str>) -> (DeviceId, String) {
+    let (id, token) = (credentials::id(), credentials::token());
+    state.devices.push(Device { id: id.clone(), name: display_name(name), status: Status::Approved, created_at: now,
+        denied_at: None, verifier: None, token_hash: Some(credentials::hash(token.as_bytes())), next_token_hash: None, unconfirmed_token_hashes: Vec::new(),
+        last_seen: None, last_seen_saved: None, approved_by: None, approved_at: Some(now), install_id: install_id.map(str::to_owned), account_device: None });
+    (id, token)
 }
 
 /// O estado inteiro acabou de ir ao disco: o `last_seen` de cada aparelho está lá.
@@ -829,12 +857,14 @@ mod tests {
         let released = redeem(&store, "n1", "s1", json!({"preapproved": true, "account_device": "D"})).unwrap();
         let Poll::Approved(Some(token)) = store.status(&released, "s1").unwrap() else { panic!("D sem token") };
         assert_eq!(store.verify(token.as_bytes()), None, "aparelho da conta resgatado com a suspensão ligada fica de fora");
+        assert!(store.is_suspended(token.as_bytes()) && !store.is_suspended(local_token.as_bytes()) && !store.is_suspended(b"outro"));
         let child = redeem(&store, "n2", "s2", json!({})).unwrap();
         store.approve(&child, Some(&released)).unwrap();
         let Poll::Approved(Some(child_token)) = store.status(&child, "s2").unwrap() else { panic!("filho sem token") };
         assert_eq!(store.verify(child_token.as_bytes()), None, "o que ele aprovou aqui também");
         assert_eq!(store.verify(local_token.as_bytes()), Some(local), "aprovado nesta máquina não depende da conta");
         assert!(store.suspend_account_devices(false));
+        assert!(!store.is_suspended(token.as_bytes()));
         assert_eq!(store.verify(token.as_bytes()), Some(released));
     }
 
@@ -863,6 +893,20 @@ mod tests {
         assert_eq!(rows.len(), 3);
         assert_eq!(rows.iter().find(|row| row.device_id == first).unwrap().name, "Pixel 8");
         assert!(matches!(store.enroll_install("x", Some("com espaço")), Err(Refusal::InstallId)));
+    }
+
+    #[test]
+    fn enrolling_anew_drops_the_old_entry_and_removing_it_late_spares_the_new_one() {
+        let dir = dir();
+        let store = store(&dir);
+        let (phone, _) = store.enroll_install("Pixel", Some("install-2")).unwrap();
+        let (first, lost) = store.enroll_anew("Harvey", "install-1").unwrap();
+        let (again, token) = store.enroll_anew("Harvey", "install-1").unwrap();
+        assert_ne!(first, again);
+        assert_eq!(store.verify(lost.as_bytes()), None);
+        assert!(matches!(store.remove(&first), Err(Refusal::Unknown)));
+        assert_eq!(store.verify(token.as_bytes()), Some(again));
+        assert!(store.is_active(&phone) && store.list().len() == 2);
     }
 
     #[test]

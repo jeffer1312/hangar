@@ -10,7 +10,8 @@ use axum::extract::{ConnectInfo, Path as UrlPath, Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use hangar_machine_move::git;
-use hangar_machine_move::mode;
+use hangar_machine_move::intake::{self, Intake};
+use hangar_machine_move::mode::{self, ConversationMode};
 use hangar_workspace::irreplaceable;
 use serde_json::{Value, json};
 
@@ -74,12 +75,15 @@ pub(crate) async fn check(st: &Arc<AppState>, runtime: &Arc<RuntimeRegistry>, na
         spec.surface = if open { Surface::Terminal } else { Surface::Headless };
     }
     let git_cwd = row.git_cwd.clone().or_else(|| row.cwd.clone()).ok_or_else(|| OpenError::new(409, "machine_move_no_git", "a sessão não está num repositório git"))?;
-    let (dir, h) = (git_cwd.clone(), home.clone());
-    let (url, branch, repo) = tokio::task::spawn_blocking(move || -> Result<_, OpenError> {
+    let (dir, h) = (git_cwd, home.clone());
+    let (url, branch, repo, git_cwd) = tokio::task::spawn_blocking(move || -> Result<_, OpenError> {
         let refused = |e: git::GitError| OpenError::new(409, e.code, e.detail);
-        let path = Path::new(&dir);
-        git::check(path).map_err(refused)?;
-        Ok((git::origin_url(path).map_err(refused)?, git::branch_of(path).map_err(refused)?, managed(&h, &dir)))
+        git::check(Path::new(&dir)).map_err(refused)?;
+        // Aberta numa subpasta, a mudança leva o repositório inteiro: os caminhos contam da raiz dele nas duas máquinas.
+        let root = git::root_of(Path::new(&dir)).map_err(refused)?;
+        let git_cwd = if hangar_workspace::real(&root) == hangar_workspace::real(Path::new(&dir)) { dir } else { root.to_string_lossy().into_owned() };
+        let (path, repo) = (Path::new(&git_cwd), managed(&h, &git_cwd));
+        Ok((git::origin_url(path).map_err(refused)?, git::branch_of(path).map_err(refused)?, repo, git_cwd))
     }).await.unwrap_or_else(|_| Err(OpenError::new(500, "machine_move_task_failed", "a conferência do git não terminou")))?;
     if let Some(groups) = &st.groups {
         match crate::groups::fed_exit::owner_supports_move(st, groups, name).await {
@@ -93,53 +97,93 @@ pub(crate) async fn check(st: &Arc<AppState>, runtime: &Arc<RuntimeRegistry>, na
 }
 
 /// Pastas que se refazem por comando: o `.pem` ou o `.env` de dentro veio do pacote.
-const REBUILT: [&str; 5] = ["node_modules", "target", "dist", ".venv", "venv"];
+const REBUILT: [&str; 11] = ["node_modules", "target", "dist", ".venv", "venv", ".next", ".turbo", ".gradle", ".dart_tool", "__pycache__", ".pytest_cache"];
 
-/// O tamanho, com teto de entradas (`node_modules` não segura a prévia), e se há algo que não se refaz lá, ele ou o de dentro.
-fn measure(path: &Path) -> (u64, bool) {
+/// Nome que costuma guardar senha: não vai sem a pessoa marcar.
+fn secret(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    crate::remote_fs::is_sensitive_filename(&name)
+        || ["secret", "credential", "credencia", "password", "passwd", "senha", "token"].iter().any(|word| name.contains(word))
+}
+
+/// Um item que o git ignora, como a tela o mostra.
+#[derive(Clone, Debug, PartialEq)]
+struct Ignored {
+    path: String,
+    bytes: u64,
+    /// Não se refaz lá.
+    keep: bool,
+    /// Por que não vem marcado: `secret` (pode ter senha), `rebuilt` (dá para refazer lá).
+    hint: Option<&'static str>,
+    /// Há algo que não se lê aqui ou com nome que o pacote não aceita: não dá para mandar.
+    blocked: bool,
+}
+
+/// O tamanho, com teto de entradas (`node_modules` não segura a prévia), e se há algo que não se refaz lá ou que
+/// pode ter senha, ele ou o de dentro.
+fn measure(dir: &Path, item: String) -> Ignored {
+    let path = &dir.join(&item);
     // ponytail: até 20 mil entradas por item ignorado; acima disso o número sai menor que o real.
     let mut left = 20_000u32;
     let mut stack = vec![(path.to_path_buf(), false)];
-    let (mut total, mut keep) = (0, false);
+    let (mut total, mut keep, mut hidden, mut blocked) = (0, false, false, false);
     while let Some((next, mut rebuilt)) = stack.pop() {
         // Pasta que não coube na conta: sem prova de que se refaz, ela aparece.
-        if left == 0 { keep |= !rebuilt || stack.iter().any(|(_, rebuilt)| !rebuilt); break; }
+        if left == 0 {
+            let unseen = !rebuilt || stack.iter().any(|(_, rebuilt)| !rebuilt);
+            (keep, hidden) = (keep || unseen, hidden || unseen);
+            break;
+        }
         left -= 1;
         let name = next.file_name().map(|name| name.to_string_lossy()).unwrap_or_default();
+        blocked |= next.file_name().and_then(|name| name.to_str()).is_none_or(|name| hangar_machine_move::archive::relative(name).is_none());
         rebuilt |= REBUILT.contains(&name.as_ref());
         keep |= !rebuilt && irreplaceable(&name);
+        hidden |= !rebuilt && secret(&name);
         let Ok(meta) = std::fs::symlink_metadata(&next) else { continue };
         if meta.is_dir() {
-            if let Ok(entries) = std::fs::read_dir(&next) { stack.extend(entries.flatten().map(|e| (e.path(), rebuilt))); }
-        } else { total += meta.len(); }
+            match std::fs::read_dir(&next) {
+                Ok(entries) => stack.extend(entries.flatten().map(|e| (e.path(), rebuilt))),
+                Err(_) => blocked = true,
+            }
+        } else {
+            total += meta.len();
+            blocked |= meta.is_file() && std::fs::File::open(&next).is_err();
+        }
     }
-    (total, keep)
+    // `build` também guarda o que não se refaz (chave de assinatura, banco): só sem nada disso dentro.
+    let rebuilt = item.trim_end_matches('/').split('/').any(|part| REBUILT.contains(&part) || part == "build" && !keep && !hidden);
+    Ignored { bytes: total, keep, hint: if rebuilt { Some("rebuilt") } else { hidden.then_some("secret") }, blocked, path: item }
 }
 
-/// `ignored`: caminho, tamanho e se não se refaz lá. Só a pasta que fica aqui (`sized`) é medida por dentro.
-struct Numbers { local_commits: u64, changed: usize, staged: usize, untracked: usize, ignored: Vec<(String, u64, bool)>, bytes: Result<u64, OpenError> }
+/// Um item novo, sem commit: o tamanho e o que ele pesa no pacote, já comprimido.
+#[derive(Clone, Debug, PartialEq)]
+struct New { path: String, bytes: u64, packed: u64 }
+
+struct Numbers { local_commits: u64, changed: usize, staged: usize, untracked: usize, ignored: Vec<Ignored>, fresh: Vec<New>, bytes: Result<u64, OpenError>, state: Option<String> }
 
 /// Depois do `check` que já passou.
-fn numbers(home: &Path, git_cwd: &str, sized: bool) -> Numbers {
+fn numbers(home: &Path, git_cwd: &str) -> Numbers {
     let dir = Path::new(git_cwd);
     let count = |args: &[&str]| git_out(dir, args).map_or(0, |out| out.split('\0').filter(|s| !s.is_empty()).count());
     let local_commits = git_out(dir, &["rev-list", "--count", "HEAD", "--not", "--remotes=origin"]).and_then(|s| s.trim().parse().ok()).unwrap_or(0);
-    let ignored = git_out(dir, &["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]).unwrap_or_default()
-        .split('\0').filter(|s| !s.is_empty()).map(|p| {
-            let (bytes, keep) = if sized { measure(&dir.join(p)) } else { (0, irreplaceable(p)) };
-            (p.to_owned(), bytes, keep)
-        }).collect();
+    let mut ignored: Vec<Ignored> = hangar_machine_move::extra::ignored(dir).into_iter().map(|item| measure(dir, item)).collect();
+    ignored.sort_by(|a, b| (!a.keep, a.hint == Some("rebuilt"), &a.path).cmp(&(!b.keep, b.hint == Some("rebuilt"), &b.path)));
     // O tamanho de verdade é o do bundle (a estimativa pelos objetos soltos não conta a compressão do pacote, e o
-    // teto recusa por ele): montado numa pasta à parte e apagado.
+    // teto recusa por ele): montado numa pasta à parte e apagado. Sem teto aqui: a tela diz quanto passa.
     // Id próprio: a ref do pacote é do repositório, e outra worktree dele pode montar a dela ao mesmo tempo.
     let id = format!("preview-{}", hangar_core::ids::random_hex(8));
     let scratch = super::cache_dir(home).join(&id);
-    let bytes = git::export_unchecked(dir, &id, &scratch, git::MAX_PACKAGE_BYTES)
-        .map(|export| export.manifest.bytes)
-        .map_err(|e| OpenError::new(409, e.code, e.detail).with_params(json!({"largest": e.largest})));
+    let (fresh, untracked) = hangar_machine_move::extra::fresh(dir);
+    let _ = hangar_machine_move::private_cache(home);
+    let export = git::export_weighed(dir, &id, &scratch, &fresh.iter().map(|(path, _)| path.clone()).collect::<Vec<_>>());
+    let state = export.as_ref().ok().and_then(|(export, _)| export.manifest.state.clone());
+    let packed = export.as_ref().map(|(_, packed)| packed.clone()).unwrap_or_default();
+    let fresh = fresh.into_iter().map(|(path, bytes)| New { packed: packed.get(&path).copied().unwrap_or(bytes), path, bytes }).collect();
+    let bytes = export.map(|(export, _)| export.manifest.bytes).map_err(|e| OpenError::new(409, e.code, e.detail).with_params(json!({"largest": e.largest})));
     let _ = std::fs::remove_dir_all(&scratch);
     Numbers { local_commits, changed: count(&["diff", "--name-only", "-z"]), staged: count(&["diff", "--cached", "--name-only", "-z"]),
-        untracked: count(&["ls-files", "--others", "--exclude-standard", "-z"]), ignored, bytes }
+        untracked, ignored, fresh, bytes, state }
 }
 
 fn refusal(machine: &str, error: &OpenError) -> Value {
@@ -155,19 +199,43 @@ static NUMBERS: Mutex<BTreeMap<String, Slot>> = Mutex::new(BTreeMap::new());
 /// Os números de agora pedidos juntos saem de uma conta só: a mesma pasta no mesmo commit por alguns segundos.
 const NUMBERS_FRESH: Duration = Duration::from_secs(15);
 
-async fn numbers_once(home: &Path, git_cwd: &str, sized: bool) -> Result<Arc<Numbers>, OpenError> {
-    let slot = NUMBERS.lock().unwrap_or_else(PoisonError::into_inner).entry(git_cwd.to_owned()).or_default().clone();
+/// Em tarefa própria: quem desiste de esperar não joga fora a conta de uma pasta pesada, e a próxima tentativa a encontra pronta.
+async fn numbers_once(home: &Path, git_cwd: &str) -> Result<Arc<Numbers>, OpenError> {
+    let (dir, h) = (git_cwd.to_owned(), home.to_owned());
+    tokio::spawn(numbers_now(h, dir)).await.unwrap_or_else(|_| Err(OpenError::new(500, "machine_move_task_failed", "a prévia do git não terminou")))
+}
+
+async fn numbers_now(h: std::path::PathBuf, dir: String) -> Result<Arc<Numbers>, OpenError> {
+    let slot = NUMBERS.lock().unwrap_or_else(PoisonError::into_inner).entry(dir.clone()).or_default().clone();
     let mut held = slot.lock().await;
     let failed = || OpenError::new(500, "machine_move_task_failed", "a prévia do git não terminou");
-    let (dir, h) = (git_cwd.to_owned(), home.to_owned());
     let tip = { let dir = dir.clone(); tokio::task::spawn_blocking(move || git_out(Path::new(&dir), &["rev-parse", "HEAD"]).unwrap_or_default()) }
         .await.map_err(|_| failed())?;
     if let Some((at, seen, numbers)) = held.as_ref() && at.elapsed() < NUMBERS_FRESH && *seen == tip {
         return Ok(numbers.clone());
     }
-    let numbers = Arc::new(tokio::task::spawn_blocking(move || numbers(&h, &dir, sized)).await.map_err(|_| failed())?);
+    let numbers = Arc::new(tokio::task::spawn_blocking(move || numbers(&h, &dir)).await.map_err(|_| failed())?);
     *held = Some((Instant::now(), tip, numbers.clone()));
     Ok(numbers)
+}
+
+/// Como a conversa vai e quanto ela ocupa: a mesma conta do pacote, feita antes de parar a sessão.
+async fn conversation(checked: &Checked, cwd_there: &str, there: Option<&Intake>, git_bytes: u64) -> Result<Value, OpenError> {
+    let mut mode = mode::mode(checked.origin.provider, Path::new(&checked.spec.cwd), Path::new(cwd_there));
+    let (mut bytes, mut over) = (None, None);
+    if mode == ConversationMode::Native && let Some(transcript) = checked.row.jsonl.clone() {
+        let provider = checked.origin.provider;
+        let weighed = tokio::task::spawn_blocking(move || hangar_archive_resume::portable::sizes(provider, Path::new(&transcript))
+            .map(intake::pieces_bytes)).await.map_err(|_| OpenError::new(500, "machine_move_task_failed", "a conversa não foi medida"))??;
+        mode = intake::fitted(mode, there, git_bytes, weighed, 0);
+        bytes = Some(weighed);
+        if mode != ConversationMode::Native { over = intake::git_excess(there, git_bytes, weighed); }
+    }
+    let mut out = json!(mode);
+    out["bytes"] = json!(bytes);
+    // Quanto o git precisa encolher para ela ir inteira.
+    out["over"] = json!(over);
+    Ok(out)
 }
 
 /// `agent`: quem pede é uma sessão; a compartilhada recusa.
@@ -176,13 +244,18 @@ async fn preview(st: &Arc<AppState>, name: &str, machine: &str, agent: bool) -> 
     let runtime = match super::outgoing::runtime_of(st) { Ok(runtime) => runtime, Err(error) => return refusal(machine, &error) };
     let checked = match check(st, &runtime, name, machine).await { Ok(checked) => checked, Err(error) => return refusal(machine, &error) };
     let home = st.accounts.env.home.clone();
-    let numbers = match numbers_once(&home, &checked.origin.git_cwd, !checked.origin.managed_worktree).await {
+    let (numbers, ssh) = tokio::join!(numbers_once(&home, &checked.origin.git_cwd), super::ssh::likely(st, machine));
+    let numbers = match numbers {
         Ok(numbers) => numbers,
         Err(error) => return refusal(machine, &error),
     };
     let bytes = match &numbers.bytes { Ok(bytes) => *bytes, Err(error) => return refusal(machine, error) };
-    let offer = checked.offer(&format!("preview{}", hangar_core::ids::random_hex(8)), name, &st.current_server_id(), true, bytes);
-    let there = match PeerTarget(st.clone()).call(machine, "POST", "/api/machine-moves/incoming".into(), Some(offer)).await {
+    let offer = checked.offer(&format!("preview{}", hangar_core::ids::random_hex(8)), name, &st.current_server_id(), true, 0);
+    let (h, to, dir) = (home.clone(), machine.to_owned(), checked.origin.git_cwd.clone());
+    let stayed = tokio::task::spawn_blocking(move || super::outgoing::left_before(&h, &to, &dir)).await.unwrap_or_default();
+    // A cópia de lá é sem o que ficou aqui: o estado desta conta, com tudo, não a acharia. A renovação confere com o que a pessoa escolher.
+    let state = numbers.state.as_deref().filter(|_| stayed.is_empty());
+    let there = match PeerTarget(st.clone()).call(machine, "POST", super::outgoing::offer_path(state), Some(offer)).await {
         Ok(there) => there,
         Err(error) => {
             let mut out = refusal(machine, &super::outgoing::peer_refusal(&error));
@@ -190,13 +263,27 @@ async fn preview(st: &Arc<AppState>, name: &str, machine: &str, agent: bool) -> 
             return out;
         }
     };
+    // Só enquanto a pasta de lá existe: sem ela, a próxima cópia é nova e leva o que a pessoa quiser.
+    let stayed = if there["joined"] == true { stayed } else { Default::default() };
     let cwd_there = there["cwd"].as_str().unwrap_or_default().to_owned();
-    let conversation = mode::mode(checked.origin.provider, Path::new(&checked.spec.cwd), Path::new(&cwd_there));
+    let takes = Intake::of(&there);
+    // Recusa só pelo tamanho que os arquivos novos resolvem: a tela diz quanto falta desmarcar.
+    let mut over = None;
+    let mut refused = Value::Null;
+    if let Some((code, msg)) = intake::git_refusal(takes.as_ref(), bytes, 0) {
+        let error = refusal(machine, &OpenError::new(409, code, msg));
+        let new: u64 = numbers.fresh.iter().map(|item| item.packed).sum();
+        over = intake::git_excess(takes.as_ref(), bytes, 0).filter(|over| (1..=new).contains(over));
+        if over.is_none() { return error; }
+        refused = error["refusal"].clone();
+    }
+    let conversation = match conversation(&checked, &cwd_there, takes.as_ref(), bytes).await { Ok(conversation) => conversation, Err(error) => return refusal(machine, &error) };
     let deleted = checked.origin.managed_worktree;
-    let mut ignored = numbers.ignored.clone();
-    ignored.sort_by_key(|(_, _, keep)| !keep);
+    let ignored = &numbers.ignored;
+    // A conversa que vai em resumo não pesa.
+    let whole = if conversation["mode"] == "native" { conversation["bytes"].as_u64().unwrap_or(0) } else { 0 };
     let mut warnings = Vec::new();
-    let lost: Vec<&str> = ignored.iter().filter(|(_, _, keep)| *keep).map(|(p, _, _)| p.as_str()).collect();
+    let lost: Vec<&str> = ignored.iter().filter(|item| item.keep).map(|item| item.path.as_str()).collect();
     if deleted && !lost.is_empty() {
         warnings.push(json!({"code": "machine_move_ignored_lost", "detail": format!("apagados aqui e sem cópia lá: {}", lost.join(", "))}));
     }
@@ -214,11 +301,17 @@ async fn preview(st: &Arc<AppState>, name: &str, machine: &str, agent: bool) -> 
         warnings.push(json!({"code": "machine_move_child_status_local", "detail": "estado e resposta de filha ligada só alcançam a mesma máquina"}));
     }
     json!({
-        "machine": machine, "ok": true, "branch": checked.branch, "local_commits": numbers.local_commits, "changed": numbers.changed,
+        "machine": machine, "ok": over.is_none(), "refusal": refused, "over": over, "branch": checked.branch, "local_commits": numbers.local_commits, "changed": numbers.changed,
         "staged": numbers.staged, "untracked": numbers.untracked, "bytes": bytes, "conversation": conversation,
-        "route": st.peers.upload_route(machine).await, "cwd_there": cwd_there, "clone": there["repo"]["clone_dir"].is_string(),
-        "ignored_deleted": if deleted { ignored.iter().map(|(p, _, _)| p.clone()).collect::<Vec<_>>() } else { Vec::new() },
-        "ignored_left": if deleted { Vec::new() } else { ignored.iter().map(|(p, b, keep)| json!({"path": p, "bytes": b, "keep": keep})).collect::<Vec<_>>() },
+        "route": if ssh && takes.is_some() { Some("ssh") } else { st.peers.upload_route(machine).await }, "cwd_there": cwd_there, "clone": there["repo"]["clone_dir"].is_string(),
+        // Os dois seguintes são o que o cliente anterior lê; o novo usa `ignored`, `deletes` e `files_room`.
+        "ignored_deleted": if deleted { ignored.iter().map(|item| item.path.clone()).collect::<Vec<_>>() } else { Vec::new() },
+        "ignored_left": if deleted { Vec::new() } else { ignored.iter().map(|item| json!({"path": item.path, "bytes": item.bytes, "keep": item.keep})).collect::<Vec<_>>() },
+        "ignored": ignored.iter().map(|item| json!({"path": item.path, "bytes": item.bytes, "keep": item.keep, "hint": item.hint, "blocked": item.blocked})).collect::<Vec<_>>(),
+        // O que é novo e vai com o git; o que a pessoa desmarca volta em `leave`. `stays`: já ficou aqui quando outra sessão da pasta foi, e a cópia de lá segue sem ele.
+        "fresh": numbers.fresh.iter().map(|item| json!({"path": item.path, "bytes": item.bytes, "packed": item.packed,
+            "hint": stayed.contains(&item.path).then_some("stays")})).collect::<Vec<_>>(),
+        "deletes": deleted, "files_room": intake::files_room(takes.as_ref(), bytes, whole), "folder": checked.origin.git_cwd,
         "warnings": warnings,
     })
 }
@@ -256,10 +349,32 @@ mod tests {
         (base, a)
     }
 
+    /// A conversa entra na conta, e o que não cabe lá é dito antes de parar a sessão.
+    #[tokio::test]
+    async fn the_preview_weighs_the_conversation_against_what_the_other_machine_takes() {
+        let base = tempfile::Builder::new().prefix("t7-").tempdir().unwrap();
+        let transcript = base.path().join("11111111-1111-4111-8111-111111111111.jsonl");
+        std::fs::write(&transcript, vec![b'x'; 5000]).unwrap();
+        let spec: SessionSpec = serde_json::from_value(json!({"version": 1, "key": "k1", "name": "s", "cwd": "/a", "provider": "claude", "surface": "headless",
+            "account": {"kind": "default"}, "account_source": "default", "jev": false, "read_only": false, "created_at": 1.0})).unwrap();
+        let checked = Checked {
+            origin: Origin { provider: spec.provider, surface: spec.surface, key: "k1".into(), cwd: "/a".into(), git_cwd: "/a".into(), repo: None, managed_worktree: false },
+            url: "o".into(), branch: None, spec,
+            row: serde_json::from_value(json!({"name": "s", "state": "idle", "provider": "claude", "jsonl": transcript})).unwrap(),
+        };
+        let roomy = conversation(&checked, "/b", Some(&Intake::here(None)), 0).await.unwrap();
+        assert_eq!(roomy["mode"], "native", "{roomy}");
+        assert!(roomy["bytes"].as_u64().is_some_and(|bytes| bytes >= 5000), "{roomy}");
+        let tight = conversation(&checked, "/b", Some(&Intake::here(Some(5000))), 0).await.unwrap();
+        assert_eq!((tight["mode"].as_str(), tight["reason"].as_str()), (Some("summary"), Some("no_space")), "{tight}");
+        let old = conversation(&checked, "/b", None, git::MAX_PACKAGE_BYTES).await.unwrap();
+        assert_eq!((old["mode"].as_str(), old["reason"].as_str()), (Some("summary"), Some("peer_outdated")), "{old}");
+    }
+
     #[test]
     fn the_preview_measures_the_package_in_a_folder_it_creates() {
         let (base, a) = repo();
-        let numbers = numbers(&base.path().join("home"), &a.to_string_lossy(), true);
+        let numbers = numbers(&base.path().join("home"), &a.to_string_lossy());
         assert!(numbers.bytes.as_ref().is_ok_and(|bytes| *bytes > 0), "{:?}", numbers.bytes);
     }
 
@@ -269,7 +384,7 @@ mod tests {
         let (base, a) = repo();
         let git = |args: &[&str]| std::process::Command::new("git").arg("-C").arg(&a).args(args).output().unwrap().status.success();
         assert!(git(&["update-ref", "refs/hangar/machine-move/preview", "HEAD"]));
-        numbers(&base.path().join("home"), &a.to_string_lossy(), true);
+        numbers(&base.path().join("home"), &a.to_string_lossy());
         assert!(git(&["rev-parse", "-q", "--verify", "refs/hangar/machine-move/preview"]), "a ref de outro pacote ficou");
     }
 
@@ -287,9 +402,62 @@ mod tests {
             std::fs::create_dir_all(a.join(file).parent().unwrap()).unwrap();
             std::fs::write(a.join(file), "x").unwrap();
         }
-        let ignored = numbers(&base.path().join("home"), &a.to_string_lossy(), true).ignored;
-        let keep = |path: &str| ignored.iter().find(|(p, _, _)| p == path).map(|(_, _, keep)| *keep);
+        let ignored = numbers(&base.path().join("home"), &a.to_string_lossy()).ignored;
+        let keep = |path: &str| ignored.iter().find(|item| item.path == path).map(|item| item.keep);
         assert_eq!((keep("data/"), keep("node_modules/"), keep("cache/")), (Some(true), Some(false), Some(false)), "{ignored:?}");
+    }
+
+    /// O arquivo novo aparece com o tamanho, à parte do que o git ignora.
+    #[test]
+    fn new_files_are_listed_with_their_size() {
+        let (base, a) = repo();
+        std::fs::write(a.join(".gitignore"), ".env\n").unwrap();
+        std::fs::write(a.join(".env"), "x").unwrap();
+        let fresh = numbers(&base.path().join("home"), &a.to_string_lossy()).fresh;
+        assert_eq!(fresh.iter().map(|item| (item.path.as_str(), item.bytes)).collect::<Vec<_>>(), [(".gitignore", 5), ("novo.txt", 5)]);
+    }
+
+    /// O texto que comprime muito não abre no pacote o espaço do tamanho dele no disco.
+    #[test]
+    fn a_new_file_weighs_what_it_takes_in_the_package() {
+        let (base, a) = repo();
+        std::fs::create_dir_all(a.join("dados")).unwrap();
+        std::fs::write(a.join("dados/tabela.csv"), "0,0,0,0\n".repeat(50_000)).unwrap();
+        let numbers = numbers(&base.path().join("home"), &a.to_string_lossy());
+        let table = numbers.fresh.iter().find(|item| item.path == "dados/").unwrap();
+        assert_eq!(table.bytes, 400_000);
+        assert!(table.packed > 0 && table.packed < 40_000 && table.packed <= *numbers.bytes.as_ref().unwrap(), "{table:?}");
+    }
+
+    /// O que não se lê ou não cabe no pacote é dito antes, em vez de derrubar a mudança depois.
+    #[cfg(unix)]
+    #[test]
+    fn an_item_that_cannot_be_packed_is_blocked_in_the_preview() {
+        let (base, a) = repo();
+        std::fs::write(a.join(".gitignore"), "logs/\nplanos/\n").unwrap();
+        for file in ["logs/12:00:00.log", "planos/a.md"] {
+            std::fs::create_dir_all(a.join(file).parent().unwrap()).unwrap();
+            std::fs::write(a.join(file), "x").unwrap();
+        }
+        let ignored = numbers(&base.path().join("home"), &a.to_string_lossy()).ignored;
+        assert_eq!(ignored.iter().map(|item| (item.path.as_str(), item.blocked)).collect::<Vec<_>>(), [("logs/", true), ("planos/", false)]);
+    }
+
+    /// O que pode ter senha e o que se refaz lá não vêm marcados; o tamanho vem para todos.
+    #[test]
+    fn each_ignored_item_says_why_it_would_not_go() {
+        let (base, a) = repo();
+        std::fs::write(a.join(".gitignore"), ".env\nplanos/\nnode_modules/\nconf/\nbuild/\n").unwrap();
+        for file in [".env", "planos/a.md", "node_modules/pkg/.env", "conf/server.key", "build/release.key", "sub/build/a.o"] {
+            std::fs::create_dir_all(a.join(file).parent().unwrap()).unwrap();
+            std::fs::write(a.join(file), "xx").unwrap();
+        }
+        let ignored = numbers(&base.path().join("home"), &a.to_string_lossy()).ignored;
+        let hint = |path: &str| ignored.iter().find(|item| item.path == path).map(|item| item.hint);
+        assert_eq!((hint(".env"), hint("conf/")), (Some(Some("secret")), Some(Some("secret"))), "{ignored:?}");
+        assert_eq!((hint("node_modules/"), hint("planos/")), (Some(Some("rebuilt")), Some(None)), "{ignored:?}");
+        assert_eq!((hint("build/"), hint("sub/build/")), (Some(Some("secret")), Some(Some("rebuilt"))), "{ignored:?}");
+        assert!(ignored.iter().all(|item| item.bytes == 2), "{ignored:?}");
     }
 
     #[test]

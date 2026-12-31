@@ -13,6 +13,7 @@ import { prefs } from './prefs';
 import { aplicarMaterial, CONVERSA_PADRAO, type Conversa } from '../theme/aplicarMaterial';
 export { leituraEmVigor } from '../theme/aplicarMaterial';
 import type { Paleta } from '../theme/paleta';
+import { readClassicBefore, saveClassicBefore } from '../theme/classicBefore';
 import { renamedInOrder, type SessionOrder } from '../features/sessions/manualOrder';
 
 export type Tema = 'system' | 'light' | 'dark';
@@ -228,6 +229,8 @@ interface Aparencia {
   efeitoProcessando: boolean;
   paleta: Paleta;
   setPaleta: (v: Paleta) => void;
+  /** Clássico com as cores anteriores à paleta grafite; escolher uma paleta ou voltar ao padrão sai dele. */
+  classicBefore: boolean;
   /** Índice em TINTAS (theme/paleta.ts); 0 = sem tinta. */
   tinta: number;
   setTinta: (v: number) => void;
@@ -305,6 +308,7 @@ function readInitialState() {
     efeitoImagem: null,
     efeitoProcessando: false,
     paleta: lerOpcao(K_PALETA, PALETAS, 'classic'),
+    classicBefore: readClassicBefore(),
     tinta: lerFaixa(K_TINTA, 0, 3, 0),
     forcaTinta: lerFaixa(K_FORCA_TINTA, 0.05, 1, FORCA_TINTA_PADRAO),
     leitura: lerOpcao(K_LEITURA, LEITURAS, 'auto'),
@@ -409,7 +413,8 @@ export const useAparencia = create<Aparencia>((set, get) => {
     efeitoImagem: null,
     efeitoProcessando: false,
     paleta: lerOpcao(K_PALETA, PALETAS, 'classic'),
-    setPaleta: (v) => material({ paleta: v }, () => prefs.set(K_PALETA, v)),
+    setPaleta: (v) => material({ paleta: v, classicBefore: false }, () => { prefs.set(K_PALETA, v); saveClassicBefore(false); }),
+    classicBefore: readClassicBefore(),
     tinta: lerFaixa(K_TINTA, 0, 3, 0),
     setTinta: (v) => {
       const n = Math.max(0, Math.min(3, Math.round(v)));
@@ -458,6 +463,7 @@ export const useAparencia = create<Aparencia>((set, get) => {
     },
     redefinir: () => {
       const s = get();
+      material({ classicBefore: false }, () => saveClassicBefore(false));
       s.setAcento(null);
       s.setTinta(0);
       s.setForcaTinta(FORCA_TINTA_PADRAO);

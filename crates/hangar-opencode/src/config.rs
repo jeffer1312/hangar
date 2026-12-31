@@ -66,13 +66,9 @@ mod tests {
     use std::collections::BTreeMap;
 
     #[cfg(unix)]
-    use std::os::unix::fs::PermissionsExt;
-
-    #[cfg(unix)]
     fn fake_opencode(dir: &std::path::Path, output: &str) -> BTreeMap<String, String> {
         let script = dir.join("opencode");
-        std::fs::write(&script, format!("#!/bin/sh\necho '{output}'\n")).unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        hangar_core::terminal_process::write_test_executable(&script, format!("#!/bin/sh\necho '{output}'\n"));
         BTreeMap::from([("PATH".to_owned(), dir.to_string_lossy().into_owned())])
     }
 
@@ -107,8 +103,7 @@ mod tests {
         let bin = home.path().join(".opencode/bin");
         std::fs::create_dir_all(&bin).unwrap();
         let script = bin.join("opencode");
-        std::fs::write(&script, "#!/bin/sh\necho 'opencode v1.18.10'\n").unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        hangar_core::terminal_process::write_test_executable(&script, "#!/bin/sh\necho 'opencode v1.18.10'\n");
         let env = BTreeMap::from([("PATH".to_owned(), "/nao/existe".to_owned())]);
         assert_eq!(config_support(&env, Some(home.path())), ConfigSupport::TooOld([1, 18, 10]));
     }

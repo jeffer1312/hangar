@@ -1,7 +1,8 @@
 //! Janela flutuante dos plugins externos (canal IPC, `ui.float.v1`): uma por vez, dentro da janela do Hangar, no canto
 //! superior direito e por cima de qualquer tela; arrastável pela barra e minimizável. O aviso de ausência vence o alerta,
-//! que vence a novidade. O alerta dispensado vira uma marca no canto de baixo, que o reabre. O estado é o evento `floats`
-//! da lista de cada máquina; os botões chamam `/api/ext-floats/*` da máquina que publicou.
+//! que vence a novidade. O alerta dispensado vira uma marca no canto de baixo, ou no rodapé da conversa, que o
+//! reabre. O estado é o evento `floats` da lista de cada máquina; os botões chamam `/api/ext-floats/*` da máquina que
+//! publicou.
 use hangar_api::ext_float::{Absent, Action, Severity, Variant};
 pub(crate) use hangar_api::ext_float::{Float, Kind};
 use serde::Deserialize;
@@ -13,6 +14,10 @@ const ALERT_WIDTH: f32 = 430.;
 const NEWS_WIDTH: f32 = 300.;
 const MARGIN: f32 = 16.;
 const FLOAT_BAR: f32 = 30.;
+/// Marcas à vista na linha do rodapé.
+const FOOTER_MARKS: usize = 2;
+
+fn minimized_width(panel: f32) -> f32 { ALERT_WIDTH.min(panel - 2. * MARGIN) }
 
 pub(super) use hangar_api::ext_float::Board;
 
@@ -167,6 +172,14 @@ impl Hangar {
         self.open_target(&target, window, cx);
     }
 
+    /// Na posição inicial, o plugin minimizado não deve tapar as abas ou o endereço do navegador.
+    pub(super) fn browser_float_slot(&self, panel: f32) -> Option<Div> {
+        let ui = &self.ext_float_ui;
+        if !ui.minimized || ui.shown.is_none() || ui.error.is_some() || ui.offset != (0., 0.) { return None; }
+        let width = minimized_width(panel);
+        Some(popup::anchor(div().relative().flex_shrink_0().w(px(width)).h(px(FLOAT_BAR)), "browser-minimized-plugin"))
+    }
+
     /// A janela flutuante, desenhada na raiz depois de todas as telas.
     pub(super) fn render_ext_float(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let active = self.active_key();
@@ -188,6 +201,17 @@ impl Hangar {
         let width = if news { NEWS_WIDTH } else { ALERT_WIDTH };
         let (sending, minimized) = (self.ext_float_ui.sending.is_some(), self.ext_float_ui.minimized);
 
+        let viewport = window.viewport_size();
+        let top_base = topbar::height() + 12.;
+        let ui = &self.ext_float_ui;
+        let browser = (minimized && !self.page_open() && !self.main_expanded() && self.side_browser())
+            .then(|| self.side_width(window)).flatten();
+        let width = browser.map_or(width, minimized_width);
+        let slot = (browser.is_some() && ui.offset == (0., 0.) && ui.error.is_none())
+            .then(|| popup::anchor_bounds("browser-minimized-plugin")).flatten();
+        // O arrasto parte do lugar que a pessoa vê, mesmo se a barra estiver na segunda linha.
+        let origin = slot.map_or(ui.offset, |b| (f32::from(b.left() - viewport.width) + MARGIN + width, f32::from(b.top()) - top_base));
+
         // Barra própria: arrasta a janela, minimiza e, quando a janela permite, dispensa.
         let closable = matches!(&shown, Shown::Float(_, f) if f.spec.dismissible);
         let FloatControls { minimize, close } = float_controls(news, closable, minimized, cx);
@@ -200,8 +224,8 @@ impl Hangar {
             });
         let controls = minimize.into_iter().chain(close).map(IntoElement::into_any_element).collect();
         let bar = float_bar(&label, bar_title(news, &label, machine.as_deref()), controls)
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                this.ext_float_ui.drag = Some((event.position, this.ext_float_ui.offset));
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                this.ext_float_ui.drag = Some((event.position, origin));
                 cx.stop_propagation();
                 cx.notify();
             }));
@@ -211,9 +235,7 @@ impl Hangar {
         });
 
         // Fica dentro da janela mesmo arrastada para longe ou depois de a janela encolher.
-        let viewport = window.viewport_size();
-        let top_base = topbar::height() + 12.;
-        let (dx, dy) = self.ext_float_ui.offset;
+        let (dx, dy) = origin;
         let max_dx = (f32::from(viewport.width) - width - 2. * MARGIN).max(0.);
         let max_dy = (f32::from(viewport.height) - top_base - 60.).max(0.);
         let (dx, dy) = (dx.clamp(-max_dx, 0.), dy.clamp(-top_base + 4., max_dy));
@@ -269,23 +291,64 @@ impl Hangar {
         absent_body(absent, side::ago(side::now_seconds() - absent.since), buttons)
     }
 
+    /// A caixa de mensagem da conversa aberta está à vista: sem página, visor de arquivo nem terminal cobrindo.
+    fn composer_on_screen(&self) -> bool {
+        !self.page_open() && !self.main_expanded() && !self.files_visible() && (self.terminal.is_none() || self.terminal_docked())
+            && self.selected.as_ref().is_some_and(|s| s.readable() && s.takes_messages())
+    }
+
+    /// A conversa aberta desenha as marcas no rodapé dela, onde elas não cobrem nada.
+    fn footer_holds_marks(&self) -> bool { self.lean_composer() && self.composer_on_screen() }
+
     /// Marcas no canto de baixo dos alertas recolhidos ("PPC: 1 problema"); o clique reabre o alerta.
     pub(super) fn render_ext_float_marks(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.footer_holds_marks() { return None; }
+        let pills: Vec<_> = self.collapsed_alerts().into_iter()
+            .map(|(key, float)| reopens(mark_pill(mark_id(&key, float), float), key, float, cx)).collect();
+        if pills.is_empty() { return None; }
+        Some(popup::anchor(div().absolute().bottom(px(12.)).right(px(MARGIN)).occlude().flex().gap(px(8.)).children(pills), crate::tour::anchors::EXT_FLOAT_MARK)
+            .into_any_element())
+    }
+
+    /// As mesmas marcas na linha do rodapé; `short` deixa o nome e a conta ("PPC 1"). As que não cabem viram "+N", que
+    /// reabre a próxima.
+    pub(super) fn render_footer_marks(&self, short: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.footer_holds_marks() { return None; }
+        let marks = self.collapsed_alerts();
+        if marks.is_empty() { return None; }
+        let hidden = &marks[marks.len().min(FOOTER_MARKS)..];
+        let rest = hidden.first().map(|(key, float)| {
+            let full = hidden.iter().map(|(_, float)| mark_text(float)).collect::<Vec<_>>().join(", ");
+            reopens(footer_mark("ext-float-marks-rest".into(), float, format!("+{}", hidden.len()), full), key.clone(), float, cx)
+        });
+        let pills: Vec<_> = marks.iter().take(FOOTER_MARKS).map(|(key, float)| {
+            let full = mark_text(float);
+            let label = if short { let (label, count) = mark_count(float); format!("{label} {count}") } else { full.clone() };
+            reopens(footer_mark(mark_id(key, float), float, label, full), key.clone(), float, cx)
+        }).collect();
+        Some(popup::anchor(div().min_w_0().max_w_full().flex().flex_wrap().justify_end().gap_x(px(6.)).gap_y(px(2.)).children(pills).children(rest),
+            crate::tour::anchors::EXT_FLOAT_MARK).into_any_element())
+    }
+
+    /// Os alertas que viraram marca, os da máquina aberta primeiro.
+    fn collapsed_alerts(&self) -> Vec<(String, &Float)> {
         let active = self.active_key();
         let mut marks: Vec<(String, &Float)> = self.ext_floats.iter()
             .flat_map(|(key, board)| board.floats.iter()
                 .filter(|f| f.spec.kind == Kind::Alert && f.dismissed && f.spec.severity != Severity::Ok).map(move |f| (key.clone(), f)))
             .collect();
-        if marks.is_empty() { return None; }
         marks.sort_by(|(ka, a), (kb, b)| (ka != &active, ka, &a.plugin, &a.spec.id).cmp(&(kb != &active, kb, &b.plugin, &b.spec.id)));
-        let pills = marks.into_iter().map(|(key, float)| {
-            let (plugin, id) = (float.plugin.clone(), float.spec.id.clone());
-            mark_pill(SharedString::from(format!("ext-float-mark-{key}-{}-{}", float.plugin, float.spec.id)), float)
-                .on_click(cx.listener(move |this, _, window, cx| this.ext_float_call(key.clone(), "reopen", json!({"plugin": plugin, "id": id}), window, cx)))
-        });
-        Some(popup::anchor(div().absolute().bottom(px(12.)).right(px(MARGIN)).occlude().flex().gap(px(8.)).children(pills), crate::tour::anchors::EXT_FLOAT_MARK)
-            .into_any_element())
+        marks
     }
+}
+
+fn mark_id(key: &str, float: &Float) -> SharedString { format!("ext-float-mark-{key}-{}-{}", float.plugin, float.spec.id).into() }
+
+/// O clique da marca, que reabre o alerta.
+fn reopens(pill: Stateful<Div>, key: String, float: &Float, cx: &mut Context<Hangar>) -> AnyElement {
+    let (plugin, id) = (float.plugin.clone(), float.spec.id.clone());
+    pill.on_click(cx.listener(move |this, _, window, cx| this.ext_float_call(key.clone(), "reopen", json!({"plugin": plugin, "id": id}), window, cx)))
+        .into_any_element()
 }
 
 // Peças da janela, sem estado do app: a tela real liga os cliques, e a animação da novidade desenha as mesmas.
@@ -453,20 +516,35 @@ fn absent_body(absent: &Absent, ago: String, buttons: Vec<AnyElement>) -> AnyEle
         .into_any_element()
 }
 
+/// O nome de quem avisa e quantos problemas o alerta junta.
+fn mark_count(float: &Float) -> (String, usize) {
+    (float.spec.label.clone().unwrap_or_else(|| float.plugin.clone()), float.spec.items.len().max(1))
+}
+
+fn mark_text(float: &Float) -> String {
+    let (label, count) = mark_count(float);
+    tr(if count == 1 { "ext_float_mark_one" } else { "ext_float_mark_many" }).replace("{n}", &count.to_string()).replace("{label}", &label)
+}
+
+/// A marca na altura dos itens do rodapé: o nome comprido corta, e `full` fica na dica.
+fn footer_mark(id: SharedString, float: &Float, label: String, full: String) -> Stateful<Div> {
+    mark_shape(id, float, div().min_w_0().truncate().child(label), full.clone())
+        .min_w_0().max_w(px(160.)).h(px(22.)).px(px(9.)).text_size(px(12.)).font_weight(FontWeight::MEDIUM)
+        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx))
+}
+
 /// Marca do alerta recolhido ("PPC: 1 problema"), na cor da gravidade.
-pub(crate) fn mark_pill(id: SharedString, float: &Float) -> Stateful<Div> {
-    let label = float.spec.label.clone().unwrap_or_else(|| float.plugin.clone());
-    let count = float.spec.items.len().max(1);
-    let text = tr(if count == 1 { "ext_float_mark_one" } else { "ext_float_mark_many" })
-        .replace("{n}", &count.to_string()).replace("{label}", &label);
+pub(crate) fn mark_pill(id: SharedString, float: &Float) -> Stateful<Div> { mark_shape(id, float, mark_text(float), mark_text(float)) }
+
+fn mark_shape(id: SharedString, float: &Float, label: impl IntoElement, full: String) -> Stateful<Div> {
     let color = severity_color(float.spec.severity);
     div().id(id).flex().items_center().gap(px(6.)).h(px(24.)).px(px(10.)).rounded_full()
         .border_1().border_color(color.opacity(0.35)).bg(color.opacity(0.12)).text_color(color)
         .text_size(px(11.5)).font_weight(FontWeight::SEMIBOLD).cursor_pointer()
-        .focusable().tab_stop(true).role(Role::Button).aria_label(text.clone())
+        .focusable().tab_stop(true).role(Role::Button).aria_label(full)
         .focus_visible(|el| el.border_color(theme::accent_focus()))
-        .child(div().size(px(7.)).rounded_full().bg(color))
-        .child(text)
+        .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(color))
+        .child(label)
 }
 
 #[cfg(test)]

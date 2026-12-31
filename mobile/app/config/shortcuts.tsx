@@ -810,6 +810,6 @@ const styles = StyleSheet.create((theme) => ({
   fileBody: { padding: theme.base.space[2], borderRadius: theme.base.radius.sm },
   buttons: { flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: theme.base.space[2] },
   primary: { height: 38, paddingHorizontal: theme.base.space[4], borderRadius: theme.base.radius.sm, alignItems: 'center', justifyContent: 'center' },
-  primaryText: { color: theme.ink.onAccent, fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
+  primaryText: { color: theme.ink.onAction, fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
   dim: { opacity: 0.5 },
 }));

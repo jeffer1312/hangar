@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import {
-  answerAssistantPending, assistantBetaMachine, assistantUploadUrlNative, cardLinkIds, discoverAssistant, featuredApps, getAssistantPendings, pickOwner,
+  answerAssistantPending, approveAssistantCard, approveTimeout, assistantBetaMachine, assistantUploadUrlNative, cardLinkIds, discoverAssistant, featuredApps, getAssistantPendings, pickOwner,
   dismissAssistantCard, getClientApiForServer, hangarPreviewParts, assistantTakesOpened, postAssistantMessage, putAssistantBeta, readsApp, restoreAssistantCard, sendAssistantCard, splitCardLinks, startAssistantCard, uploadAssistantFile, type AssistantIntegration,
   type AssistantStatus,
 } from './assistant';
@@ -194,6 +194,17 @@ it('descartar, desfazer e mandar: a rota de cada um; o descarte leva o id que o 
     ['/api/assistant/cards/c2/send', { session: 'memoria' }],
     ['/api/assistant/cards/c2/send', { session: 'casa::memoria' }],
   ]);
+});
+
+it('o Aprovar da resposta pelo WhatsApp espera mais que os 90 s do servidor; o das outras, o de sempre', async () => {
+  const deadline = vi.spyOn(AbortSignal, 'timeout');
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{}', { status: 200 }));
+  await approveAssistantCard(server('a'), 'c1', undefined, approveTimeout('whatsapp_reply'));
+  await approveAssistantCard(server('a'), 'c1', 'oi', approveTimeout('whatsapp'));
+  await approveAssistantCard(server('a'), 'c1', undefined, approveTimeout('send_message'));
+  const asked = deadline.mock.calls.map(([ms]) => ms);
+  expect(asked.slice(0, 2).every((ms) => ms > 90_000)).toBe(true);
+  expect(asked[2]).toBeLessThan(90_000);
 });
 
 it('a versão da API: a lida, 1 no servidor sem a rota, desconhecida sem resposta; só o anterior à 51 fica sem opened', async () => {

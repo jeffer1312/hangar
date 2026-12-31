@@ -224,7 +224,7 @@ export function isHiddenCoordinationEvent(
 
 /** Pergunta ao dono, pelo nome que cada agente usa. */
 const QUESTION_TOOLS = new Set(['AskUserQuestion', 'ExitPlanMode', 'request_user_input', 'question', 'ask']);
-const OWNER_HANGAR_TOOLS = new Set(['notify_owner', 'html_render', 'request_secret']);
+const OWNER_HANGAR_TOOLS = new Set(['notify_owner', 'html_render', 'request_secret', 'connect_assistant']);
 
 /** Pergunta ou plano posto diante da pessoa: a resposta dela volta como resultado da chamada, e não como mensagem. */
 export const asksOwner = (ev: ChatEvent) => ev.kind === 'tool_use' && (QUESTION_TOOLS.has(ev.tool_name ?? '') || ev.tool_name === 'ask_question');

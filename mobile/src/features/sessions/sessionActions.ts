@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { isFallenSession, isOrq, pairExternals, pairShownName, worktreeLabel, type AggSession, type PairExternal } from '@hangar/core';
+import { handoffBusy, isFallenSession, isOrq, pairExternals, pairShownName, worktreeLabel, type AggSession, type PairExternal } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { useWorkReviewSummary } from '../workReview/summaries';
 import { useVisualStore, visualKey } from '../visual/entries';
@@ -52,11 +52,11 @@ export function useSessionActions(s: AggSession, h: SessionMenuHandlers) {
   const foraNome = fora ? pairShownName(fora) : '';
   const pares = useMemo(() => (fora ? [] : pairExternals(s)), [s, fora]);
   const reviewSummary = useWorkReviewSummary(s.serverId, s.name);
-  // Sem revisão do conector, as telas guardadas (e o interruptor desligado) ainda abrem a folha pelo menu.
+  // Sem revisão do conector, as telas guardadas ainda abrem a folha pelo menu.
   // A revisão decidida sai da linha, mas a folha continua sendo dela: o item "visual" não volta por isso.
   const visualShown = useVisualStore((st) => {
     const listing = st.entries[visualKey(s.serverId, s.name)]?.listing;
-    return !!listing && (listing.pairs.length > 0 || listing.enabled === false);
+    return !!listing && listing.pairs.length > 0;
   }) && !reviewSummary?.badge && !fora && !!onWorkReview;
   const wtPath = s.worktree_path ?? (s.worktree ? s.cwd ?? null : null);
   // Convidado não abre worktree (o backend recusa).
@@ -69,7 +69,7 @@ export function useSessionActions(s: AggSession, h: SessionMenuHandlers) {
   const autoContinueOn = !s.auto_continue_off;
   const scheduledAction = !fora && !!s.scheduled && !!onScheduled;
   // Mudança já em curso, linha caída e orquestrador não se mudam (o servidor recusa).
-  const canMachineMove = !!onMachineMove && !orq && !fora && !fallen && !s.serverInvite && !s.handoff;
+  const canMachineMove = !!onMachineMove && !orq && !fora && !fallen && !s.serverInvite && !handoffBusy(s.handoff);
   // A filha escondida pela opção do Beta volta por lá: o servidor não sabe dela.
   const hiddenByOption = isHiddenRow(s) && !s.hidden_from_list;
   // A sessão de fora é de outra pessoa: nem renomear, nem fechar, só sair do par.

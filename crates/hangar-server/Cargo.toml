@@ -64,6 +64,7 @@ hangar-org.workspace = true
 hangar-webhooks.workspace = true
 hangar-machine-move.workspace = true
 hangar-main-machine.workspace = true
+hangar-git-login.workspace = true
 chrono-tz.workspace = true
 iana-time-zone.workspace = true
 hangar-conversation-transfer.workspace = true
@@ -80,6 +81,8 @@ hangar-cliproxy-setup.workspace = true
 hangar-whatsapp.workspace = true
 hangar-zap.workspace = true
 hangar-agy-mic.workspace = true
+# Player do que toca no PC (`music.rs`, `/api/music/*`).
+hangar-music.workspace = true
 hangar-projects.workspace = true
 hangar-auth = { path = "../hangar-auth" }
 hangar-browser-host = { path = "../hangar-browser-host" }
@@ -160,6 +163,8 @@ hangar-package = { path = "../hangar-package" }
 hangar-update-news = { path = "../hangar-update-news" }
 hangar-notice-ignores = { path = "../hangar-notice-ignores" }
 hangar-hide-children = { path = "../hangar-hide-children" }
+# O pedido de uma sessão para ligar o assistente próprio (`own_assistant/requests.rs`).
+hangar-own-assistant.workspace = true
 hangar-jev-aux-usage = { path = "../hangar-jev-aux-usage" }
 hangar-themes.workspace = true
 hangar-quota-history = { path = "../hangar-quota-history" }

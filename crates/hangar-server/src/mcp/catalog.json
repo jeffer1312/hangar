@@ -751,7 +751,7 @@
  },
  {
   "name": "html_render",
-  "description": "Mostra uma página HTML viva (gráfico, tabela, diagrama, simulação) dentro desta conversa, acima da resposta final, por `html` ou pelo `path` absoluto do arquivo.\n\n**Antes e depois de uma tela** (site, app, celular, relatório): sempre `before_after` com as duas imagens, sem o dono pedir; o Hangar monta a cortina grande.\n\nTendência ou comparação de dados, propostas, plano e fluxo saem assim, sem o dono pedir: em texto não basta. Publique antes do texto final, sem anunciar nem repetir a página nele.\n\nConfira com `draft: true`, que devolve o print. A conversa é o único lugar dela. Mockup de tela vai no navegador da sessão, pelo `browser_open`. `url` é só para site de verdade.\n\nA forma é sua: JavaScript, CSS, SVG, canvas, animação, abas, filtros, controles e bibliotecas ou fontes por CDN funcionam.\n\nLayout: a página continua o texto da resposta, na largura dela (~360 px no celular a ~1500 px), sobre o fundo da conversa. `html`, `body` e o elemento externo ficam sem cor de fundo, borda, título de página ou margem lateral; por dentro, componha como quiser. O conteúdo define a altura, sem limite: use px, não `vh` nem `height:100%`. Largura fluida; tabela larga em div com `overflow-x:auto`.\n\nTexto, fundos e bordas pelas variáveis do tema, que acompanham claro e escuro; em dados e ilustração, outras cores à vontade: `--background`, `--foreground`, `--card`, `--muted`, `--muted-foreground`, `--border`, `--primary`, `--primary-foreground`, `--success`, `--warning`, `--destructive`, `--info`, `--accent-surface`, `--code-background`, `--chart-1` a `--chart-6`, `--radius`, `--font-sans`, `--font-mono`.\n\n`own_theme`, imagens locais e site: `hangar_help(topic=\"html_render\")`.",
+  "description": "Mostra uma página HTML viva (gráfico, tabela, diagrama, simulação) dentro desta conversa, acima da resposta final, por `html` ou pelo `path` absoluto do arquivo.\n\n**Antes e depois de uma tela** (site, app, celular, relatório): sempre `before_after` com as duas imagens, sem o dono pedir; o Hangar monta a cortina grande.\n\n**Proposta, plano ou ideia para ele decidir**: `presentation`, sem ele pedir; abre em tela cheia por um botão e ele responde nela.\n\nTendência, comparação de dados e fluxo saem em `html`, sem o dono pedir: em texto não basta. Publique antes do texto final, sem anunciar nem repetir a página nele.\n\nConfira com `draft: true`, que devolve o print. Mockup de tela vai no navegador da sessão, pelo `browser_open`. `url` é só para site de verdade.\n\nA forma é sua: JavaScript, CSS, SVG, canvas, animação, abas, filtros, controles e bibliotecas ou fontes por CDN funcionam.\n\nLayout: a página continua o texto da resposta, na largura dela (~360 px no celular a ~1500 px), sobre o fundo da conversa. `html`, `body` e o elemento externo ficam sem cor de fundo, borda, título de página ou margem lateral; por dentro, componha como quiser. O conteúdo define a altura, sem limite: use px, não `vh` nem `height:100%`. Largura fluida; tabela larga em div com `overflow-x:auto`.\n\nTexto, fundos e bordas pelas variáveis do tema, que acompanham claro e escuro; em dados e ilustração, outras cores à vontade: `--background`, `--foreground`, `--card`, `--muted`, `--muted-foreground`, `--border`, `--primary`, `--primary-foreground`, `--success`, `--warning`, `--destructive`, `--info`, `--accent-surface`, `--code-background`, `--chart-1` a `--chart-6`, `--radius`, `--font-sans`, `--font-mono`.\n\n`own_theme`, imagens locais e site: `hangar_help(topic=\"html_render\")`.",
   "inputSchema": {
    "properties": {
     "title": {
@@ -812,6 +812,20 @@
      ],
      "default": null,
      "title": "Before After"
+    },
+    "presentation": {
+     "description": "Proposta, plano ou ideia para o dono entender e decidir: o Hangar põe um botão na conversa, abre em tela cheia, guarda as escolhas e devolve a resposta dele como mensagem.\n\n`{\"summary\": \"uma linha para o botão\", \"scenes\": [...]}`. Cada cena: `title` (nome curto no menu), `headline`, `text`, e o conteúdo, por `kind` ou livre. Dá para somar `kind`, `html` e `js` na mesma cena.\n- `map`: `nodes: [{id, label, note, text, highlight, items: [{title, detail}], children: [nodes], links}]`, `links: [[de, para, rótulo]]`; `col` e `row` são opcionais. `children` abre por dentro.\n- `flow`: `cases: [{name, lanes: [nomes], steps: [{from, to, label, text, code, fail}]}]`; `from` e `to` são o nome da raia.\n- `checklist`: `columns: [nomes]`, `items: [{group, title, cells: [por coluna], status: ok|pending|no, question, options}]`; com `question`, o item fica em aberto até ele responder.\n- `decisions`: `items: [{id, question, text, options: [{label, text, image, suggested}], multiple, free}]`.\n- `steps`: `items: [{title, text}]`; ele reordena e deixa para depois.\n- Livre: `html` (ou `path` de um .html), `css` e `js`, que recebe `el`, `hangar` e `scene`. Vale CDN, SVG, canvas, animação, qualquer tela.\n\n`{{id}}` num texto vira a opção escolhida na decisão de mesmo id. `accent`, `css` e `js` valem para a apresentação toda; `html` ou `path` no lugar de `scenes` entrega a tela inteira a você. API nas cenas livres: `hangar.answer(rótulo, valor)` entra na resposta, `hangar.get/set(chave, valor)` guarda, `hangar.send(texto)` envia, `hangar.go(cena)`, e `hangar.map/flow/checklist/decisions/steps(el, dados)`.\n\nUse dado real e mostre mais do que escreve. `draft: true` com `width` 1400 devolve todas as cenas num print e os erros. Mais: `hangar_help(topic=\"presentation\")`.",
+     "anyOf": [
+      {
+       "type": "object",
+       "additionalProperties": true
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Presentation"
     },
     "url": {
      "anyOf": [
@@ -1173,6 +1187,35 @@
   }
  },
  {
+  "name": "connect_assistant",
+  "description": "Pede ao dono para ligar no Hangar a página do assistente próprio dele, por um cartão no app do computador (espera até 10 min). Só a pedido do dono e com a página já no ar. `status`: `connected` (o dono aceitou e a chave da página foi emitida; o app dele grava em seguida), `declined` ou `timed_out`. A chave nunca vem aqui. Contrato da página: `hangar_help(\"own_assistant\")`.",
+  "inputSchema": {
+   "properties": {
+    "name": {
+     "description": "Nome do assistente, como aparece no botão da barra (até 40 caracteres)",
+     "title": "Name",
+     "type": "string"
+    },
+    "url": {
+     "description": "Endereço completo da página: https, ou http desta máquina (127.0.0.1, localhost), sem usuário e senha",
+     "title": "Url",
+     "type": "string"
+    }
+   },
+   "required": [
+    "name",
+    "url"
+   ],
+   "title": "connect_assistantArguments",
+   "type": "object"
+  },
+  "outputSchema": {
+   "additionalProperties": true,
+   "title": "connect_assistantDictOutput",
+   "type": "object"
+  }
+ },
+ {
   "name": "vault_list",
   "description": "Lista entradas do cofre do dono (`name`, usuário, site e política `ask`|`free`), sem expor valores.",
   "inputSchema": {
@@ -1200,7 +1243,7 @@
  },
  {
   "name": "vault_exec",
-  "description": "Executa `command` no shell da sessão com a entrada `entry` do cofre na variável de ambiente `env`, mascarando o valor por `••••` na saída (últimos 8 KB; aguarda aprovação até 10 min quando `policy: ask`).",
+  "description": "Executa `command` no shell da sessão com a entrada `entry` do cofre na variável de ambiente `env`, mascarando o valor por `••••` na saída (últimos 8 KB; aguarda aprovação até 10 min quando `policy: ask`). No Linux, entrada com site HTTPS entrega um valor provisório, que só vale durante o comando (não grave em login), e a senha real só entra em cabeçalho de pedido a esse site; `note` diz por que não entrou. Fora do Linux, com site local, com a máquina do cofre em versão antiga ou se o dono ligou a entrega direta, vem a senha real.",
   "inputSchema": {
    "properties": {
     "entry": {
@@ -1707,6 +1750,77 @@
   "outputSchema": {
    "additionalProperties": true,
    "title": "themeDictOutput",
+   "type": "object"
+  }
+ },
+ {
+  "name": "music",
+  "description": "O que toca no PC deste servidor, pelo controle de mídia do sistema (MPRIS no Linux, SMTC no Windows): `state` (players, faixa, posição e volume), `play`, `pause`, `toggle`, `next`, `previous`, `seek` (`position_ms`), `volume` (`percent` 0–100). `player` é o `id` de um player em `state`; sem ele, o ativo. Seek e volume dependem do app; no Windows não há volume. Guia: `hangar_help(topic=\"music\")`.",
+  "inputSchema": {
+   "properties": {
+    "action": {
+     "title": "Action",
+     "type": "string",
+     "enum": [
+      "state",
+      "play",
+      "pause",
+      "toggle",
+      "next",
+      "previous",
+      "seek",
+      "volume"
+     ]
+    },
+    "player": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Player"
+    },
+    "position_ms": {
+     "anyOf": [
+      {
+       "type": "integer",
+       "minimum": 0
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Position Ms"
+    },
+    "percent": {
+     "anyOf": [
+      {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 100
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Percent"
+    }
+   },
+   "required": [
+    "action"
+   ],
+   "title": "musicArguments",
+   "type": "object"
+  },
+  "outputSchema": {
+   "additionalProperties": true,
+   "title": "musicDictOutput",
    "type": "object"
   }
  },

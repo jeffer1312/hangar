@@ -21,6 +21,7 @@ mod bench_duel;
 mod bench_request;
 mod browser_downloads;
 mod browser_popout;
+mod presentation;
 mod visual_page;
 mod browser_use;
 mod browser_tabs;
@@ -62,6 +63,7 @@ mod private_memory;
 mod model_handoff;
 mod model_mention;
 mod my_messages;
+mod music_player;
 mod claude_providers;
 mod new_chat_mode;
 mod new_conversation;
@@ -130,6 +132,7 @@ mod week_limit;
 mod costs_renewal;
 mod costs_limit;
 mod night_mode;
+mod window_layout;
 mod working_orb;
 mod live_line;
 
@@ -170,6 +173,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "assistente-proprio" => Some(own_assistant::render),
         "assistente-motores" => Some(assistant_engines::render),
         "my-messages" => Some(my_messages::render),
+        "apresentacao-do-agente" => Some(presentation::render),
         "comparacao-em-pagina" => Some(visual_page::render),
         "navegador-da-sessao" => Some(browser_use::render),
         "codex-atividade" => Some(codex_activity::render),
@@ -272,7 +276,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "slack-um-clique" => Some(slack_app::render),
         "google-um-clique" => Some(google_app::render),
         "integracoes-entre-maquinas" => Some(remote_integrations::render),
-        "continuar-em-outra-maquina" => Some(machine_move::render),
+        "continuar-em-outra-maquina" | "levar-o-grupo" => Some(machine_move::render),
         "central-beta" => Some(central_beta::render),
         "central-bento" => Some(central_bento::render),
         "central-caixa-de-conversa" => Some(central_composer::render),
@@ -293,10 +297,12 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "nova-coordenacao" => Some(new_coordination::render),
         "modo-noite" => Some(night_mode::render),
         "bolinha-do-trabalho" => Some(working_orb::render),
+        "folha-unica" => Some(window_layout::render),
         "linha-ao-vivo" => Some(live_line::render),
         "modelo-com-arroba" => Some(model_mention::render),
         "modelos-transcricao" => Some(transcription_models::render),
         "maquina-principal" => Some(crate::app::main_machine::news::render),
+        "player-do-pc" => Some(music_player::render),
         _ => None,
     }
 }

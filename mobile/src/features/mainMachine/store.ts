@@ -116,7 +116,7 @@ function put(id: string, next: MainMachineRead, steady = false): void {
   if (remembered !== was) prefs.set(CHOICE_KEY, JSON.stringify(remembered));
 }
 
-async function readOne(server: Server, steady = false): Promise<void> {
+export async function readOne(server: Server, steady = false): Promise<void> {
   put(server.id, await readMainMachine(server), steady);
 }
 

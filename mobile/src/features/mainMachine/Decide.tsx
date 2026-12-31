@@ -281,7 +281,7 @@ function TextButton({ label, onPress }: { label: string; onPress: () => void }) 
 const translated = new Map<string, string>();
 
 /** As descrições no idioma da tela, pedidas só para a lista aberta. Até chegarem, e se não chegarem, vale o original. */
-function useAbouts(server: Server | undefined, texts: readonly string[]): { of: (text: string) => string; error: string } {
+export function useAbouts(server: Server | undefined, texts: readonly string[]): { of: (text: string) => string; error: string } {
   const lang = getLocale() === 'en' ? 'en' : 'pt';
   const [error, setError] = useState('');
   const [, redraw] = useState(0);
@@ -417,7 +417,7 @@ function Segments({ label, options, value, onPick }: {
       const on = choice === value;
       return <Pressable key={choice} accessibilityRole="radio" accessibilityLabel={text} accessibilityState={{ checked: on }} onPress={() => press(choice)}
         style={[styles.segment, stacked ? [styles.row, on && { backgroundColor: fill }] : { flex: shares[index] }]}>
-        <Text numberOfLines={2} style={[styles.segmentText, { color: !on ? c.muted : choice === 'leave' ? c.text : theme.ink.onAccent }]}>{text}</Text>
+        <Text numberOfLines={2} style={[styles.segmentText, { color: !on ? c.muted : choice === 'leave' ? c.text : choice === 'delete' ? theme.ink.onAccent : theme.ink.onAction }]}>{text}</Text>
       </Pressable>;
     })}
   </View>;

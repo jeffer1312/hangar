@@ -405,10 +405,10 @@ export const STATUS_EVENT = 'status';
  * cliente pede leve com a tela de Status fechada e completo com ela aberta. `icon`, só junto de `light`: apenas o
  * que o ícone fechado lê, sem repetir a cada leitura o que não mudou; servidor antigo o ignora e manda o leve.
  */
-export interface StatusRequestOptions { light?: boolean; icon?: boolean }
+export interface StatusRequestOptions { light?: boolean; icon?: boolean; timeoutMs?: number }
 
 export function getStatus(s: Server, opts: StatusRequestOptions = {}): Promise<StatusSnapshot> {
-  return apiFetchForServer<StatusSnapshot>(s, opts.light ? `/api/status?light=1${opts.icon ? '&icon=1' : ''}` : '/api/status');
+  return apiFetchForServer<StatusSnapshot>(s, opts.light ? `/api/status?light=1${opts.icon ? '&icon=1' : ''}` : '/api/status', undefined, opts.timeoutMs);
 }
 
 /**

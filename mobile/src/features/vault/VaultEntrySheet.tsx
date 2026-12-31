@@ -37,6 +37,9 @@ export function VaultEntrySheet({ server, keep, entry, onClose, onChanged }: {
   const [notes, setNotes] = useKept(`${keep}:notes`, entry?.notes ?? '');
   const [password, setPassword] = useState('');
   const [policy, setPolicy] = useKept<VaultPolicy>(`${keep}:policy`, entry?.policy ?? 'ask');
+  // Entrada de dona que não tem a opção fica sem a linha.
+  const hasRawEnv = !entry || entry.raw_env !== undefined;
+  const [rawEnv, setRawEnv] = useKept(`${keep}:rawEnv`, entry?.raw_env ?? false);
   const [shown, setShown] = useState<string | null>(null);
   const [busy, setBusy] = useKept(`${keep}:busy`, false);
   const [error, setError] = useKept(`${keep}:error`, '');
@@ -73,10 +76,13 @@ export function VaultEntrySheet({ server, keep, entry, onClose, onChanged }: {
         notes: opt(notes, entry.notes),
         password: password || undefined,
         policy: policy === entry.policy ? undefined : policy,
+        raw_env: !hasRawEnv || rawEnv === entry.raw_env ? undefined : rawEnv,
       };
       await updateVaultEntry(server, entry.id, change);
     } else {
-      await addVaultEntry(server, { name: trimmed, username: username.trim() || null, password, url: url.trim() || null, notes: notes.trim() || null, policy });
+      await addVaultEntry(server, { name: trimmed, username: username.trim() || null, password, url: url.trim() || null, notes: notes.trim() || null, policy,
+        // Só vai ligada: a dona de versão anterior recusa o campo.
+        raw_env: rawEnv || undefined });
     }
     setPassword('');
     toast.ok(m.vault_app_saved());
@@ -129,6 +135,10 @@ export function VaultEntrySheet({ server, keep, entry, onClose, onChanged }: {
     <MachineGroup>
       <PolicyRows value={policy} onChange={setPolicy} disabled={busy} />
     </MachineGroup>
+    {hasRawEnv ? <MachineGroup>
+      <MachineRow title={m.vault_app_raw_env()} description={m.vault_app_raw_env_hint()} checked={rawEnv} selected={rawEnv} disabled={busy}
+        onPress={() => setRawEnv(!rawEnv)} />
+    </MachineGroup> : null}
     {entry ? <MachineGroup>
       <MachineRow title={shown !== null ? m.vault_app_hide() : m.vault_app_reveal()} action disabled={busy} onPress={reveal} />
       {shown !== null ? <Text style={[styles.secret, { color: c.text }]}>{shown}</Text> : null}

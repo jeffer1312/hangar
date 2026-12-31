@@ -201,35 +201,38 @@ export function pngDataUri(png: Uint8Array): string {
   return `data:image/png;base64,${out}`;
 }
 
-export type MarkdownPart = { markdown: string } | { mermaid: string };
+export type MarkdownPart = { markdown: string; offset: number } | { mermaid: string };
 
 /**
  * Parte o markdown nos blocos ```mermaid, para quem desenha markdown sem poder interceptar um bloco
  * pela linguagem (o app). Cercas de outra linguagem são puladas inteiras: um ```mermaid escrito
  * dentro de um exemplo em ```md continua texto.
  */
-export function splitMermaidBlocks(markdown: string): MarkdownPart[] {
-  if (!/mermaid/i.test(markdown)) return [{ markdown }];
+export function splitMermaidBlocks(markdown: string, offset = 0): MarkdownPart[] {
+  if (!/mermaid/i.test(markdown)) return [{ markdown, offset }];
   const lines = markdown.split('\n');
   const parts: MarkdownPart[] = [];
-  let buf: string[] = [];
+  let from = 0;
+  const prose = (end: number) => {
+    const text = lines.slice(from, end).join('\n');
+    if (text.trim()) parts.push({ markdown: text, offset });
+  };
   let i = 0;
   while (i < lines.length) {
     const open = /^ {0,3}(`{3,}|~{3,})\s*([^\s`]*)/.exec(lines[i]);
-    if (!open) { buf.push(lines[i]); i++; continue; }
+    if (!open) { i++; continue; }
     const fence = open[1];
     const close = new RegExp(`^ {0,3}${fence[0] === '`' ? '`' : '~'}{${fence.length},}\\s*$`);
     let j = i + 1;
     while (j < lines.length && !close.test(lines[j])) j++;
     if (open[2].toLowerCase() === 'mermaid' && j < lines.length) {
-      if (buf.length) parts.push({ markdown: buf.join('\n') });
-      buf = [];
+      prose(i);
       parts.push({ mermaid: lines.slice(i + 1, j).join('\n') });
-    } else {
-      buf.push(...lines.slice(i, Math.min(j + 1, lines.length)));
+      // A citação precisa da posição na resposta inteira, mesmo se o texto se repetir no diagrama.
+      while (from <= j) offset += lines[from++].length + 1;
     }
     i = j + 1;
   }
-  if (buf.length) parts.push({ markdown: buf.join('\n') });
-  return parts.filter((p) => !('markdown' in p) || p.markdown.trim() !== '');
+  prose(lines.length);
+  return parts;
 }

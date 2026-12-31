@@ -1670,6 +1670,7 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "hangar-core",
+ "hangar-git-login",
  "hangar-harness-hooks",
  "hangar-placement",
  "hangar-registration",
@@ -1921,6 +1922,17 @@ dependencies = [
  "tokio",
  "tracing",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "hangar-git-login"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "zeroize",
 ]
 
 [[package]]
@@ -2200,6 +2212,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "zstd",
 ]
 
 [[package]]
@@ -2342,6 +2355,24 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "hangar-music"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "futures-util",
+ "hangar-core",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "windows",
+ "zbus",
 ]
 
 [[package]]
@@ -2511,6 +2542,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-own-assistant"
+version = "0.1.0"
+dependencies = [
+ "hangar-core",
+ "serde",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "hangar-package"
 version = "0.1.0"
 dependencies = [
@@ -2560,6 +2601,9 @@ dependencies = [
  "hangar-group-store",
  "hangar-telemetry",
  "hangar-transcript",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "proptest",
  "reqwest",
  "ring",
@@ -2998,6 +3042,7 @@ dependencies = [
  "hangar-docs",
  "hangar-dream",
  "hangar-ext-channel",
+ "hangar-git-login",
  "hangar-group-store",
  "hangar-guest-accounts",
  "hangar-guest-schema",
@@ -3022,6 +3067,7 @@ dependencies = [
  "hangar-memory-service",
  "hangar-mission",
  "hangar-mods",
+ "hangar-music",
  "hangar-nav-client",
  "hangar-night",
  "hangar-notice-actions",
@@ -3034,6 +3080,7 @@ dependencies = [
  "hangar-org",
  "hangar-orq",
  "hangar-orq-panel",
+ "hangar-own-assistant",
  "hangar-package",
  "hangar-pages",
  "hangar-pane-list",
@@ -3515,6 +3562,7 @@ dependencies = [
  "hangar-peer-store",
  "hangar-terminal-launch",
  "hangar-vault-keys",
+ "hangar-vault-proxy",
  "http-body-util",
  "percent-encoding",
  "reqwest",
@@ -3538,6 +3586,28 @@ dependencies = [
  "tracing",
  "windows-sys 0.61.2",
  "zbus",
+ "zeroize",
+]
+
+[[package]]
+name = "hangar-vault-proxy"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "bytes",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "memchr",
+ "rcgen",
+ "reqwest",
+ "ring",
+ "rustls",
+ "rustls-native-certs",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
  "zeroize",
 ]
 

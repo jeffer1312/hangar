@@ -198,6 +198,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `cwd` (os dois juntos: 422), exige `name`, só abre nesta máquina (`placement_not_here`) e é recusado a convidado. `cwd`
   inexistente continua `erro_cwd_inexistente`, e a pasta escolhida que sumiu também: ela não é recriada. Abertura recusada deixa a
   pasta: outra do mesmo nome, ou a que o tmux não confirmou, pode já rodar nela. [Decisão](#pasta-de-trabalho-do-assistente-próprio-29122026).
+- **Ligar o assistente próprio é pedido da sessão e resposta do dono; a página recebe uma credencial de aparelho, nunca a senha do
+  dono, e o agente só recebe `connected`, `declined` ou `timed_out`.** A tool `connect_assistant` abre o pedido
+  (`crates/hangar-own-assistant`), o evento `own_assistant` o leva só à lista do dono e ligar só vale com a senha do dono: aparelho
+  só recusa, senão a própria página emitiria outra chave. Há uma entrada por servidor (`install_id` fixo); ligar de novo tira a anterior
+  e cria outra, com id novo (`enroll_anew`). Em `http`, só endereço de loopback. [Decisão](#assistente-próprio-ligado-por-um-cartão-31122026).
 - **Padrão de abertura é do servidor; cliente só manda o que a pessoa escolheu naquela tela.**
   Opção nova de abertura entra no `SessionOpenRequest` como `Option` (omitido = padrão do
   servidor), com o padrão gravado no servidor (`session-defaults.json`, ou `session-options.json`
@@ -215,7 +220,16 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   conduz A e B. Fase gravada antes de cada chamada à outra máquina, rotas de B repetíveis pelo id, a trava
   (`machine_move/guard.rs`) barra todo caminho que revive a sessão em A até B confirmar, B mudo nunca vale
   como desfeito. B importa só em worktree nova e desfaz só o que criou. Grupo vai junto pelo `Move` da dona.
-  [Decisão](#continuar-a-sessão-em-outra-máquina-06122026).
+  Conversa grande vai compactada e em partes; o que não cabe lá vai por resumo, e a prévia diz isso antes, pela
+  mesma conta do pacote. A falha fica na linha até a pessoa escrever na sessão e avisa no celular.
+  Arquivo ignorado só vai marcado pela pessoa, e o que pode ter senha começa desmarcado; arquivo novo desmarcado
+  fica, e a pasta daqui não é apagada. As do grupo na mesma máquina vão no mesmo pedido, cada uma com a sua mudança.
+  O pacote vai pelo endereço direto, depois por SSH com a chave que já existe, depois pelo Hangar Connect.
+  O que a tela decide mora em `packages/core/src/machineMovePlan.ts` e `desktop-native/src/app/machine_move/plan.rs`: mude os dois.
+  [Decisão](#continuar-a-sessão-em-outra-máquina-06122026) ·
+  [Conversa grande](#conversa-grande-na-mudança-de-máquina-30122026) ·
+  [Grupo e arquivos](#grupo-e-arquivos-escolhidos-na-mudança-de-máquina-30122026) ·
+  [Envio por SSH](#envio-por-ssh-na-mudança-de-máquina-30122026).
 - **Balanceamento: a máquina da sessão nova é escolhida pelo servidor, só com `machine: "auto"`.**
   Passo antes do `decide()` no `POST /api/sessions` (`placement/`), com o `choose` puro no crate
   `hangar-placement`; nunca no `resolve_open()`. A tela pede `/api/placement/suggest` (sem efeito) e
@@ -293,6 +307,14 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Fim de turno do loop e do `then`, e a retomada na subida, releem a lista que falhou (2 s dobrando até
   60 s) enquanto houver loop ativo ou vínculo; transição nova da sessão cancela, para não dar duas voltas.
   Medidas em [plataforma.md](#lista-do-dono-no-hangar-server).
+- **As sessões de todos os PCs saem de uma leitura só, e PC que falha aparece com o motivo.** `GET /api/fleet/sessions` (`fleet.rs`, só do dono)
+  e a tool `sessions` do MCP chamam os PCs pela mesma `peer_sessions`, em paralelo e com prazo curto. Na rota, quem pede junto divide a leitura,
+  e a lista que não veio leva `error`, nunca só uma lista vazia. [Motivo](#sessões-de-todos-os-pcs-numa-rota-31122026).
+- **Escrever numa sessão de outro PC pela frota é repasse de lista fechada, e o que pode ter chegado nunca sai de novo sozinho.**
+  `/api/fleet/sessions/{machine}/{name}/…` aceita só `input`, `select` e `answer`, pelo `PeerClient::relay`, e as leituras `history` e `file` (sem o `root`), pelo `PeerClient::open`. O `unsent` deles, o 401 de lá
+  e o 429 `erro_muitas_tentativas` são 502 "nada chegou". No POST recusado, a regra do que é certo é a dos apps ([frontend.md](frontend.md#envio-que-não-saiu-e-envio-incerto-27112026),
+  com a lista `hangar_api::INPUT_REFUSED_BEFORE_WRITE`) e, no `answer`, a `answer_maybe_sent`; o resto é 504 incerto, com o código de lá em `params.code`, como a queda depois
+  do envio, o 2xx que não é JSON e o 502 vazio do Connect. Ação nova entra em `SESSION_ACTIONS`, com o método, nunca caminho livre. [Motivo](#responder-a-uma-sessão-de-outro-pc-31122026).
 - **A lista ao vivo só manda a diferença a quem anuncia `list_delta=1` (o app do celular), e ela sai do que aquela conexão recebeu.**
   A base é o último quadro da própria conexão ou o retrato que o `GET` com `list_delta=1` entregou ao mesmo leitor (`x-hangar-list-rev` → `list_rev`),
   nunca o último publicado. O convidado tem a diferença calculada sobre as linhas já recortadas dele, e o `seq` é sorteado: número em
@@ -493,6 +515,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 
 ### Rede, Connect e convidados
 
+- **O computador entra na conta do Connect com o nome que tem no Hangar, e endereço do Tailscale não sobrevive ao Tailscale.**
+  Ordem do nome: o que ele já teve naquela conta, o identificador do servidor, o do sistema. `CP_PUBLIC_URL` em `.ts.net` vale
+  como vazio (`pairing::live_public_url`) só quando o próprio `tailscale` confirma que saiu e o endereço não atende; o `.env` não é reescrito.
+  [Decisão](#nome-no-connect-e-endereço-do-tailscale-que-saiu-29122026).
+- **Máquina que o dono tirou só volta quando alguém a adiciona.** Gravação que ninguém pediu (igualar à principal, ligar as máquinas da
+  conta) manda `auto: true` e leva 409 `peers_removed`, que não é falha para a tela. Apagar por troca de nome vai com `?renamed=true`,
+  que não marca. [Decisão](#máquina-tirada-da-lista-não-volta-sozinha-29122026).
 - **Registro de peer nunca grava um endereço loopback, e endereço torto tem frase própria.**
   `127.0.0.1` gravado no outro lado aponta para ele mesmo: a volta bate nele, volta com o nome
   dele e o par falha PARECENDO registrado. Loopback → o endereço sai de `/api/alcance` do dono.
@@ -549,7 +578,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   página, pareamento, peers, Connect) sai pelo endereço salvo que respondeu (`route::owner_route`); com a rota no
   Connect e o salvo ainda não perguntado, ele é perguntado na hora, uma vez por decisão (`route::reach_owner`). Entre servidores a
   ordem é a mesma, menos o pedido que pode levar senha (`send_secret`), que começa pelo endereço salvo. O prazo de conexão do
-  `PeerClient` é menor que o de leitura, senão o endereço salvo que não responde nunca passa a vez ao Connect
+  `PeerClient` é menor que o de leitura, senão o endereço salvo que não responde nunca passa a vez ao Connect. Máquina da
+  conta cujo endereço salvo não abre, ou foi gravado por um aparelho, ganha o Connect pela conta, só com a liberação dela e
+  enquanto a outra ainda guarda esta
   ([motivo](#endereço-salvo-de-outra-rede-passa-a-vez-ao-connect-29122026)).
   No Expo, a procura do Tailscale de máquina sem `remote` espera 30 s, 1, 2, 5, 10 e 30 min a cada "não achei"
   seguido (`discoverRemoteRoute`); `esquecerRota` (queda da conexão, volta ao app) traz a espera de volta a 30 s.
@@ -597,6 +628,18 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   resto de `FROM_MAIN` (`Plan::returned`), e o aviso, no máximo um por dia, diz quem o traz quando dá para saber. Outra versão, "Deixar
   só lá" e lote desfeito continuam como pergunta. O plugin apagado sai das contas com qualquer valor.
   [Motivo](#o-apagado-que-volta-sai-de-novo-28122026).
+- **Envio que falha diz o motivo real.** A ordem à principal se repete pelo mesmo `id` quando a conexão cai, com um limite por toque, e
+  para quando um toque mais novo toma o lugar dele. Falta de login do Git tem código próprio (`config_sync_marketplace_login`), com o site
+  no `detail`, e nunca o endereço inteiro.
+  [Motivo](#o-envio-que-falha-diz-o-motivo-real-30122026).
+- **Enviar para uma máquina só não é liberação para todas.** O que vai para uma fica em `State::sent`, separado de `released`, e só
+  ela o recebe. O pedido vai por rota própria (`differences/send`, `heavy/send` na principal), que um Hangar anterior recusa. Contas
+  e aparência não são diferença: vão pelo pacote, só com o toque, e não se desfazem.
+  [Motivo](#o-envio-mora-na-tela-da-máquina-30122026).
+- **O login do Git só sai com o toque da pessoa, e nunca passa pelo app.** A máquina que precisa dele o busca na principal
+  (`git-login` e `git-login/deliver`), um site por vez e só https; a senha existe só nessa resposta e no gravador do Git. Login que
+  vence ou que o Git do destino não guarda é recusado com código próprio, nunca dado como feito.
+  [Motivo](#o-envio-mora-na-tela-da-máquina-30122026).
 - **Copiar para quem não tem nunca troca a versão de quem tem.** O pedido vai por rota própria (`differences/copy`, e
   `heavy/copy` até a principal), que um Hangar anterior recusa, e a liberação leva `missing`: a máquina que tem outra versão,
   mesmo desligada na hora do toque ou conhecendo a principal só depois, fica com a dela, e a diferença vira escolha. A origem de
@@ -611,7 +654,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `skills/synced` não se compara: o Claude Code a baixa da conta e a regrava em cada máquina.
   [Motivo](#a-principal-manda-sozinha-27122026). O toque vira uma liberação na principal, com o hash e um número: cada máquina a aplica uma vez, também a que estava desligada, e a edição posterior volta a ser diferença. "Deixar como está" vale
   até um dos lados mudar. Ficam em cada máquina (`portable.rs`): serviço, provedor e chave em endereço local, pasta, editor,
-  comando, contas, `CLAUDE.local.md` e o bloco do Hangar no `CLAUDE.md`. Serviço externo é uma entrada só (endereço, chave e
+  comando, contas, `CLAUDE.local.md` e o bloco do Hangar no `CLAUDE.md`. As regras são os `.md` soltos do `~/.claude` e de
+  `~/.claude/docs/` e o que há em `rules/` sem ponto no começo do nome: o que o `AGENTS.md` manda ler vai junto com ele. Serviço externo é uma entrada só (endereço, chave e
   modelo juntos) e vai no mesmo pacote da chave cadastrada. No `config.toml` do Codex, as variáveis de ambiente, o que a
   integração levou do Claude da máquina e o que o próprio Codex grava (`CodexLocal`) também ficam: não aparecem como diferença nem são trocados ao receber
   ([motivo](#o-que-o-hangar-põe-no-codex-não-é-diferença-27122026)). Valor de segredo só por `send_secret`/`send_heavy`: estado, log e
@@ -635,7 +679,12 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [plataforma.md](#compartilhar-sessão-a-porta-do-convidado-é-a-única-na-internet).
 - **Link de convite pela internet só aparece conferido de fora.** A criação (Rust) espera o nome no
   DNS público e a página do Funnel ou do Connect igual à de `127.0.0.1:8766`; não abriu, revoga e responde 409
-  `share_reach_failed` com a etapa. Os apps não chamam mais `/api/share/reachability`. Evidência em [plataforma.md](#link-de-convite-só-aparece-conferido-de-fora).
+  `share_reach_failed` com a etapa e, no Connect sem certificado, a causa lida do log do Caddy (`params.cause`). Os apps não chamam mais `/api/share/reachability`. Evidência em [plataforma.md](#link-de-convite-só-aparece-conferido-de-fora).
+- **O par só nasce com os dois lados abrindo, e o servidor vigia quem ficou de fora.** Quem aceita passa pela mesma
+  conferência antes de resgatar o código, que não é gasto na recusa. `share/peer_reach.rs` bate em `/par/0` de cada
+  máquina com par vivo a cada minuto, sem token, e põe `down` (`certificate` ou `offline`) no par da lista; os apps
+  mostram o aviso e religam a lista quando ele some. Sem internet aqui, ninguém é marcado.
+  [Motivo](#par-que-funcionava-num-sentido-só-29122026).
 - **Par externo: o token de entrada é a raiz `Share` de `kind: "pair"`, o de saída mora
   em `external_pairs.json`; os dois arquivos são só do Rust.** A pessoa da empresa mora no registro do
   convite (`shares.json`, campo `person`) e sai com ele
@@ -998,12 +1047,14 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   transcript. Conversa composta, página antiga, troca de agente não conferida e linha regravada pelo `--resume` depois dele saem
   sem o cabeçalho. O 304 não o traz. Leitor novo do `/history` que mude o que a cauda devolve mantém essa garantia.
   [Medição](frontend.md#histórico-diz-de-onde-a-conexão-continua-29122026).
+- **`/history?lite=1` corta os textos das ferramentas só na cauda; sem o parâmetro a resposta não muda.** Contrato em
+  [server-api.md](../server-api.md), motivo em [frontend.md](frontend.md#cauda-do-celular-sem-a-saída-das-ferramentas-29122026).
 - **O subagente do Claude é lido de onde a leitura parou, e o resultado tem de ser o da leitura do zero.** O resumo e o
   detalhe guardam por arquivo a posição (`Cursor` em `subagents/read.rs`) e só avançam em linha terminada. Continuar exige
   a prova de que o arquivo apenas cresceu; sem ela, recomeça. O que vem de fora do transcript (`.meta.json`, data do
   arquivo, nome de outra sessão) não entra no que fica guardado. [Medição](#subagente-lido-de-onde-parou-26122026).
   A lista e o detalhe saem comprimidos para quem aceita ([motivo](frontend.md#trabalho-repetido-com-a-conversa-só-aberta-29122026)).
-- **Página da conversa mora no Rust e some com a sessão.** `html_render` publica dentro do processo
+- **Página da conversa mora no Rust e some com a sessão, menos a apresentação que a pessoa guardou.** `html_render` publica dentro do processo
   do Rust (`pages::routes::publish_value`); lê o dono, convidado não vê. Link e URL do rascunho nunca
   levam token ao transcript; o documento da página nunca tem `allow-same-origin` nem token na URL
   (casca `blob:`; no nativo, contexto de navegador próprio).
@@ -1015,13 +1066,15 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Todo antes e depois de tela é mostrado por `html_render` com `before_after`**, de qualquer app ou aparelho; é parâmetro, e não
   tool, porque os apps instalados só desenham a página da chamada `html_render`. Evidência em
   [plataforma.md](#antes-e-depois-grande-na-conversa-com-qualquer-imagem-28122026).
+- **Proposta e plano são apresentação: `html_render` com `presentation`.** O Hangar desenha a moldura e as cenas prontas, o agente troca
+  o que quiser por HTML, CSS e JS dele, e a conversa mostra só o botão que abre em tela cheia. Evidência em
+  [plataforma.md](#apresentação-do-agente-com-resposta-na-sessão-30122026).
 - **Prints de antes e depois da tela são do Rust (`hangar-visual` e `visual.rs`), pelo navegador da sessão.**
-  O antes sai na primeira edição do turno (plugin do Claude, `tool.call` de Edit, Write, MultiEdit e
-  NotebookEdit) só com página local aberta; sempre ligado, sem interruptor geral, e só o da conversa (no
-  Contexto) desliga. O depois sai no `classic.Stop`, recarrega, volta à rolagem, congela animações por CSS e
-  compara. Nada abre sozinho: o resultado é o cartão no fim do turno e o item no Contexto. A diferença volta
-  ao agente como bloqueio do Stop, no máximo 3 vezes por turno; os outros agentes usam a tool
-  `visual_check`. A diferença é calculada e guardada no servidor (`diff.png`), refeita só quando as
+  Só saem por pedido: a tool `visual_check` (qualquer agente) ou os botões "Marcar antes" e "Comparar" do dono no
+  navegador. Nenhum hook de turno tira print nem devolve aviso ao agente
+  ([motivo](superado.md#prints-automáticos-de-antes-e-depois-no-turno-até-30122026)). O depois recarrega, volta à rolagem,
+  congela animações por CSS e compara. Nada abre sozinho: o resultado é o cartão no fim do turno e o item no Contexto. A
+  diferença é calculada e guardada no servidor (`diff.png`), refeita só quando as
   máscaras mudam; os clientes só exibem. Miniatura pede `?w=` (largura mostrada × densidade da tela), que só vale para
   `before.png` e `after.png`; a comparação aberta e a diferença usam o original.
   [Decisão](#prints-de-antes-e-depois-da-tela-05122026) e [miniaturas](#miniatura-dos-prints-reduzida-no-servidor-29122026).
@@ -1108,9 +1161,12 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [plataforma.md](#chaveiro-trancado-no-boot-o-rust-detecta-e-o-dono-destranca-de-outra-máquina-26102026).
 - **Cofre de senhas: um só, na máquina dona, chave no chaveiro dela; o valor nunca entra em
   transcript, evento, diário nem log.** As outras máquinas pedem pelos peers. Senha **pedir
-  sempre** só sai com aprovação do dono num cartão; **liberada** sai direto. O agente usa por
+  sempre** só sai com aprovação do dono num cartão, que
+  [vale até o fim do turno](#aprovação-do-cofre-vale-até-o-fim-do-turno-30122026); **liberada** sai direto. O agente usa por
   login preenchido no navegador da sessão, comando com variável de ambiente e saída apagada, ou
-  arquivo 0600 de vida curta. O `guard-tmux` recusa ler esse arquivo (Claude: `Bash|PowerShell|Read|Grep` e mais;
+  arquivo 0600 de vida curta. No Linux, comando com entrada de site `https` recebe um valor provisório, e um proxy só dele põe a senha
+  real nos cabeçalhos dos pedidos a esse site; `raw_env` desliga por entrada
+  ([detalhe](#comando-do-agente-recebe-valor-provisório-e-o-proxy-põe-a-senha-30122026)). O `guard-tmux` recusa ler esse arquivo (Claude: `Bash|PowerShell|Read|Grep` e mais;
   Kimi: `Bash`; Codex ainda não). Convidado não vê nem aprova. A aprovação não é barreira contra um
   agente decidido: ele alcança o chaveiro. Decisão e limites em
   [plataforma.md](#cofre-de-senhas-uma-máquina-dona-chave-no-chaveiro-uso-aprovado-por-senha-30102026).
@@ -1125,9 +1181,12 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   máquina ou o brilho, ou um anel salta 5 pontos ([motivo](#o-ícone-fechado-do-celular-recebe-só-o-que-mostra-29122026)).
   Campo novo que o ícone fechado passe a ler entra em `icon_of` e, se muda o desenho, em `IconShown` (`crates/hangar-server/src/status.rs`).
   O número do ícone conta só problema sério de agora (`exits_crash` e máquina remota fora nunca), somado o das outras
-  máquinas. O retrato de outra máquina vem pelo `GET /api/status/peer/{id}` do servidor local (o cliente não sabe qual servidor
-  dele é cada máquina), puxado só com o ícone ativo: 10 s com o popover aberto, 25 s fechado (abaixo dos 30 s em que o produtor de lá para), 5 s na
-  tela; o repasse espera até 25 s pelo primeiro retrato de lá e recusa o retrato que se diz desta máquina. O reinício recebe a intenção
+  máquinas. Nos dois apps (Expo e nativo), o trilho do Status lista todos os servidores próprios conectados no app
+  e lê `GET /api/status` direto em cada um (pela rota já resolvida do app, sem depender do `peers.json` de um servidor
+  ativo nem de o servidor ativo estar de pé); a rota `GET /api/status/peer/{id}` permanece no servidor para compatibilidade.
+  Com o Connect ligado, o servidor também liga automaticamente as outras máquinas online da mesma conta no `peers.json`
+  (`connect_auto_link`), respeitando entradas já presentes (inclusive `enabled: false`) e remoções em `peers-removed.json`
+  ([decisão](#status-direto-nos-pcs-do-app-e-auto-link-no-connect-30122026)). O reinício recebe a intenção
   (`Restarter::restart(RestartIntent)`, `restart_service` do motor git), e quem de fato derruba o
   servidor grava a marca antes (`update/stop_intent.rs`). Com o servidor parado ou travado, o nativo age pelo crate folha `hangar-local-server`, que guarda as
   primitivas do `current` e a `UpdateLock`; nenhuma dessas ações ganha rota. O reinício dali chama o mesmo
@@ -1358,7 +1417,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   (`privacy::bind`, `disclose`, `exclude_guest_session`) têm trava própria, `memory/privacy.lock`. Quem tem o
   `access.lock` pode pegá-la por dentro; o contrário nunca, senão as duas se esperam. Conta demorada (comparar
   vetores, ler o acervo para o Sonho) roda fora do `access.lock`, e só a leitura do índice fica sob o `store.lock`
-  do projeto; a gravação confere a revisão.
+  do projeto; a gravação confere a revisão. Quem espera uma das duas ou lê o acervo faz isso em `spawn_blocking` ou
+  `off_runtime`, nunca na thread do runtime, e um lote recebido lê o acervo uma vez só ([motivo](#servidor-mudo-durante-a-sincronização-da-memória-30122026)).
   As referências do Git de uma nota saem de `read_packed_refs`, que só relê o arquivo quando o Git o troca.
   [Medição](#trava-da-memória-e-troca-de-conta-24122026).
 - **Histórico quebrado da memória não se conserta sozinho.** Todo comando Git dela sai de `command()` (`store/git.rs`), que
@@ -1550,6 +1610,30 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   sozinho". A de terminal que cai some da lista, e a que o dono passa para outro agente ganha outra vida: nas duas o
   acompanhamento termina sem aviso.
   [Motivo](#assistente-acompanha-a-sessão-até-o-desfecho-21122026).
+- **O Assistente confere o WhatsApp pessoal, e só o dono manda mensagem por ele.** Com o `hangar-whatsapp` de pé e pareado
+  nesta máquina, toda rodada que confere as novidades lê as conversas diretas e os grupos de `Settings::watched_contacts`
+  (`number = personal`), com a regra e o prazo do Slack e do Gmail; sem número pareado, o pedido não cita o WhatsApp. A janela
+  é a dele: um dia antes da última rodada que o leu (`whatsapp_read_at`), no máximo 7 dias; fora do ar, a rodada diz que não o
+  leu e a seguinte cobre o buraco. Só conta como leitura a rodada sem origem que recebeu essa conferência no pedido. A
+  pendência tem a chave `whatsapp:<chat>:<id da mensagem que abriu o assunto>`: dispensar um assunto não cala a conversa. O
+  vigia (`hangar-assistant-service/src/personal.rs`) relê a cada 2 min, sem IA, só as conversas marcadas, e acorda uma rodada
+  `RoundOrigin::PersonalWhatsapp` só delas: a mensagem do dono não acorda, mensagens seguidas viram uma, a atrasada até 5 min
+  ainda conta, e há 5 min entre duas rodadas e 30 min entre duas do mesmo grupo (1 h depois de uma que falhou ou bateu no
+  teto). Para no horário de silêncio, fora de `assistant_here` e com o WhatsApp fora do ar, e o despachante confere os três
+  antes de tirar a conversa da fila; os avisos do Assistente desligados não o param. A rodada dele que termina `done` tira o
+  pedido e avança a marca, que fica no banco sem o texto; a agendada, só nas conversas que levou ao dono (pendência nova ou
+  reaberta, recado que cita a pendência com a última mensagem, ou cartão de resposta). O vigia só grava se a marca ainda é a
+  que ele leu. O número digitado com ou sem o nono dígito é a mesma conversa (`hangar_core::phone`). Essa rodada nasce como
+  leitura de terceiros, não usa `zap_notify`, `zap_call_owner` nem pendência urgente, e não conta para o `since` da seguinte;
+  o push dela e o aviso pelo número de agente levam só o nome da conversa. A resposta é `whatsapp_reply`, sempre cartão, sem o
+  código do número de agente, e na rodada do vigia só para as conversas dela; "Só avisar" e grupo não marcado são recusados no
+  servidor quando o dono não pediu (no app ou, sozinho, pelo número de agente). O dono que responde pelo celular depois do que
+  a rodada tinha lido (`read_at`) fecha o cartão, sem Desfazer; em grupo, só a mensagem dele que cita a respondida
+  (`message_id`). O Aprovar espera o desfecho em até 90 s, com a vez do instalador: `unconfirmed` e `interrupted` são envio
+  incerto, a recusa que passa sozinha (teto de envios, serviço atualizando ou fora do ar) devolve o cartão a aberto com o
+  motivo, e a definitiva o falha. Criado o rascunho, o cartão só reabre com a recusa dele confirmada (senão fica incerto) e
+  sem cartão mais novo do mesmo assunto. As regras do `zap_reply` não valem para o número pessoal.
+  [Motivo](#o-assistente-confere-o-whatsapp-pessoal-31122026).
 - **O Assistente vê conversa de grupo no Slack.** Além de `to:me` e `from:me`, o pedido manda buscar o nome completo do
   dono sem @ (`"<nome>" after:<data> -from:me`, só com nome de mais de uma palavra, do GECOS ou do git) e ler as respostas
   nas conversas de grupo mais recentes em que ele falou, e cada canal de `Settings::watched_channels` (até `WATCHED_MAX` =
@@ -1593,6 +1677,14 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   - O cartão de pendência adiada ou fechada não volta como solto (`held_cards`), nem conta no botão.
   - PR não tem botão de grupo nem Desfazer: confirma na linha, para o PR que a pergunta mostra, e não mescla com o CI rodando ou falho, mesmo
     quando o provedor aceita (sem CI, ou com ele pulado, mescla). [Motivo](#esperando-você-uma-lista-só-do-que-está-aberto-no-assistente-23122026).
+- **O que ficaram de entregar ao dono é pendência com `owed`, e quem cobra é ele** (`Pending::owed`, `Settings::watch_owed`,
+  `OWED_API = 85`). A rodada registra a promessa quando a vê (`kind=owed` no `assistant_pending_track`, com `who` e, se houve,
+  `due`); o servidor a guarda como `snoozed` e a abre na virada do dia seguinte ao combinado ou, sem dia, 2 dias depois da
+  mensagem, no fuso da máquina. No JSON ela vai com `kind: waiting`: o app anterior lê a lista inteira numa vez e um tipo novo a
+  derrubaria. A cobrança é o `reply_card`, sem botão de grupo; o texto lido na tela vai no corpo do `/approve` (`text`), num pedido só.
+  Enviada ou ignorada pelo dono, a pendência não fecha: volta a `snoozed` por 2 dias. Prazo novo fecha a cobrança do anterior. "Já veio" é o `resolve`. Desligar o interruptor fecha,
+  quando venceriam, as que ele ainda não viu (`Owed::held`). A ordem dos grupos e a regra de cada um seguem iguais em `assistant_inbox.rs::slot` e no core.
+  [Motivo](#o-que-ficaram-de-entregar-ao-dono-30122026).
 - **O cartão de tarefa do Assistente chega pronto para abrir.** `assistant_suggest_task` traz a frase inteira (máquina,
   pasta, agente, modelo, esforço, conta e os motivos de cada escolha), conferida antes de gravar em
   `assistant/suggest.rs`: máquina conhecida (gravada pelo id do peer; a própria fica vazia), pasta que existe só quando é esta
@@ -1667,7 +1759,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **WhatsApp lê tudo e envia só rascunho que o dono aprovou, por um binário de fora
   (`jeffer1312/hangar-whatsapp`), só do dono.** É o número pessoal; o número de agente tem regra própria, abaixo.
   O modelo só cria rascunho (`whatsapp_draft`); a
-  mensagem sai pelo "Enviar" do cartão no desktop nativo ou no Expo, nunca por outro caminho. Tetos
+  mensagem sai pelo "Enviar" do cartão no desktop nativo ou no Expo, ou pelo "Aprovar" do cartão `whatsapp_reply` do
+  Assistente, nunca por outro caminho. Tetos
   (3/min, 20/dia, rascunhos abertos), expiração em 10 min, recusa a contato novo, filtro de anexo e
   trava 463/475 sem reenvio ficam no binário. O dono pode editar só o texto no cartão (`send-edited`, binário api 3;
   binário antigo recebe 409 `whatsapp_edit_unsupported`, nunca o original no lugar). Atualiza sozinho: 2 min após a subida e de hora em hora, com os portões do hcu;
@@ -1735,8 +1828,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
     `deMim`) vira cartão ao dono, um aberto por pessoa: aprovado grava no `/conta`; recusado vai a `zap_ignored` e não
     pergunta de novo até o dono tirar. Grupo não pergunta: entra pela lista de grupos da tela.
   - **Contatos vigiados** (`Settings::watched_contacts`, até 10 por número): "Só avisar", "Rascunho" e "Responder",
-    este só no número de agente. No número pessoal é só configuração: o `hangar-whatsapp` não entrega evento de
-    mensagem nova, e o vigia de lá não age.
+    este só no número de agente. No pessoal, quem age é a regra
+    [O Assistente confere o WhatsApp pessoal](#o-assistente-confere-o-whatsapp-pessoal-31122026).
   - **Envio.** Cada resposta, aviso e cartão tem chave própria no `/agente/enviar` (`hangar-<rodada>-<seq>-<id>`, a do
     aviso e a do cartão): a reconexão repete a chave e o zap não manda duas vezes. 502 do zap, 409 da chave já
     tentada, outro 5xx e prazo querem dizer "pode ter saído" (`zap_reply_uncertain`): a nova tentativa sozinha usa a
@@ -1762,10 +1855,19 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   ainda esperam o pai parar. Sem recomendada, a
   sessão recebe "decida você", no máximo 5 vezes por noite. O pedido declarado pelo `notify_owner` segue a mesma regra
   e se encerra com a resposta; responder a um formulário não o encerra, e o que sobrar aberto vai ao relatório. Senha, token e pedido de permissão nunca são respondidos.
+- **A resposta do modo fala em nome do dono, que a deu ao ligar** (`hangar_night::answer`, `follow`): a sessão faz agora e não
+  pergunta de novo. A exceção vai no mesmo texto (merge sem a chave, apagar, reiniciar, produção, mensagem, escopo, tela nova): isso ela
+  não faz e termina na linha `Ficou para o dono: <números> — <o quê>`, que o servidor lê (`left`) e leva a "Esperando você", fora das
+  escolhas feitas. Pergunta repetida com a mesma opção não é respondida outra vez, e a em letras de mais de 24 h antes da noite fica como está.
+  `is_answer` reconhece também a marca antiga. [Motivo](#a-resposta-do-modo-noite-vale-como-do-dono-30122026).
+- **Sessão parada sem dizer que terminou é cobrada** (`asks::nudge`): 2 minutos depois de ligar, se já estava parada e foi usada nas
+  últimas 24 h, ou 15 minutos depois de parar durante a noite. Uma por minuto na máquina, até 3 por sessão e nunca duas vezes na mesma
+  resposta. A linha `Ficou para o dono`, mesmo com "nada", encerra. Filha, papel de orquestração, agendada, oculta, em loop, sem cota e quem espera um comando em segundo
+  plano ou uma filha trabalhando ficam de fora.
 - **O que espera o dono é barrado no servidor e no hook, não só pedido em texto:** merge sem a chave da sessão, EAS,
   apagar o que o git da própria branch não devolve, push forçado, reiniciar ou atualizar, abrir janela, escrever em
-  nome dele, cofre e mudar o próprio modo. A guarda é barreira contra descuido, não contra comando escondido em script.
-  Produção, mudança de escopo e tela sem mock aprovado ficam só no texto da regra. Convidado e conversa da
+  nome dele, cofre e mudar o próprio modo. O navegador da sessão é livre: ele fica dentro do app. A guarda é barreira contra descuido, não contra comando escondido em script.
+  Produção, mudança de escopo e tela nova ou redesenho sem mock aprovado ficam só no texto da regra. Convidado e conversa da
   bancada nunca entram no modo.
 - **Falha da noite aparece, nunca vira silêncio.** Relatório que não fecha chega ao app (`closing_failed`), e Desligar
   encerra a noite guardando o diário como `<id>.unreported.jsonl`. PR que não deu para consultar sai como não conferido,
@@ -1828,6 +1930,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   As mesmas rotas atendem dono e convidados nos roteadores Rust, com as permissões vigentes;
   não há leitor, handler ou teste Python dessa responsabilidade. Contrato e provas em
   [plataforma.md](#workflows-lidos-no-rust-10112026).
+- **O player do PC usa só o controle de mídia do sistema (MPRIS no Linux, SMTC no Windows); integração
+  por app foi descartada.** Vale para qualquer app que publique ali, sem login nem segredo guardado, e por
+  isso não há busca, fila nem playlists. O crate `hangar-music` lê e comanda; o `hangar-server` monta
+  `/api/music/*` só para o dono, publica o evento `music` na lista do dono e expõe a ferramenta `music`
+  do MCP. Seek e volume seguem o `can` de cada player; o SMTC não tem volume por app; o macOS não tem
+  leitor. O player vem desligado no app, e desligado o servidor não lê a música. Motivo em
+  [plataforma.md](#player-do-pc-pelo-controle-de-mídia-do-sistema-16122026).
 
 - **Integração mora numa máquina do dono; as outras usam por repasse ou por cópia com o mesmo login.**
   O repasse vem ligado para toda máquina do `peers.json` e se desliga por integração e por máquina; o
@@ -2025,6 +2134,10 @@ Limites conhecidos:
 - Script em "Deixar como está" continua com linha própria, para a pessoa poder voltar atrás. Tocado junto com o hook que ainda não
   está no destino, ele chega, mas a linha dele diz que falhou.
 - O padrão de sessão preso a uma conta do proxy não viaja, porque as contas são de cada máquina.
+- `~/.claude/docs/*.md` entrou nas regras em 30/12/2026: um `AGENTS.md` sincronizado mandava ler guias que a outra máquina não
+  tinha. Anexo e subpasta ficam, porque um lote acima do teto falha com as regras junto. Os guias têm primeira comparação própria
+  (`GUIDES`): o que só existia numa máquina vira pergunta, em vez de ir sozinho para todas. O Hangar anterior a isso recusa essas entradas com `config_sync_invalid_entry`, e elas aparecem como falha até ele
+  atualizar.
 
 Provas: `crates/hangar-main-machine/src/plan.rs` tem um teste por linha da decisão; `crates/hangar-server/tests/it/main_machine.rs`
 sobe duas e três máquinas de verdade em pastas temporárias e só troca a rede entre elas.
@@ -2142,6 +2255,55 @@ Provas: `what_returns_after_being_erased_leaves_again_without_a_question` e
 `what_returns_different_answered_or_after_the_undo_is_still_a_question` em `plan.rs`,
 `an_erased_plugin_leaves_every_account_whatever_its_value` em `claude_config.rs` e
 `what_a_script_brings_back_after_the_deletion_leaves_again_and_the_person_learns_who_did_it` em `tests/it/main_machine.rs`.
+
+## O envio mora na tela da máquina (30/12/2026)
+
+(Pedido do dono, com o vídeo do mock aprovado por ele.) Havia duas telas para a mesma coisa: Servidores mostrava "Falta decidir" e a
+Configuração compartilhada copiava na hora. Ele mandou um plugin pela segunda, a cópia falhou por falta de login do Git no destino e a
+tela disse "a principal está desligada"; depois não achou onde mandar as chaves. As duas viraram uma: a lista diz em qual máquina falta
+algo, e a tela dela mostra o que falta, envia e conta o resultado.
+
+- **Só da principal para a máquina aberta.** Escolher a origem saiu, porque quem manda é sempre a principal. A versão que só a outra
+  tem, o que foi apagado na principal e as versões diferentes continuam em "Falta decidir", onde dá para trazer ou deixar como está.
+- **`State::sent` é um mapa por máquina, e não uma marca na liberação.** Com a marca, a versão mandada a uma máquina tomaria o lugar da
+  liberada para todas, e quem estava desligado deixaria de receber a dela. Os dois mapas numeram pela mesma contagem, e a máquina recebe
+  o de número maior.
+- **"Deixar como está" tem volta** (`differences/ask`): sem ela, o que a pessoa dispensou só voltava quando um lado mudasse, e a tela
+  dizia que não havia nada a enviar. A entrada fica em dúvida (`State::doubt`), e não anda sozinha.
+- **A falha fica no estado da máquina** (`State::failed`) até a entrada entrar. Antes sumia no reinício, e a tela voltava a dizer só
+  que faltava enviar.
+- **Loja escrita nos ajustes e nunca baixada agora é baixada.** O `settings.json` levado antes já trazia a loja, o Hangar a dava por
+  presente, pulava o download e o Claude Code recusava o plugin com "has an entry under extraKnownMarketplaces".
+- **O login é buscado, não empurrado.** Quem precisa pede à principal pela ligação que já existe entre as duas, com `send_secret`: o app
+  só diz o site. Empurrar faria a senha passar pelo celular. `git credential fill` lê na principal; no destino, `approve` grava e um novo
+  `fill` confirma, porque o gravador `cache` e o Git sem gravador aceitam o `approve` e esquecem. Login com prazo (OAuth) é recusado,
+  porque só se renova na máquina de origem. Sem gravador que guarde, entra o `store` do Git só para aquele
+  site: a senha fica em texto puro em `~/.git-credentials`, com leitura só do dono, porque sem isso o plugin não se atualizaria sozinho.
+  Se o novo não fica guardado, o login que o destino já tinha volta. Site só com SSH tem
+  código próprio: senha não resolve. O site pedido é o que o Git diz ter recusado, porque o de um submódulo não é o da loja.
+- **Limites aceitos:** quem não tem principal, ou deixou a máquina separada, não copia mais nada pela tela (as rotas `/api/config-sync`
+  ficam). Enviar para várias de uma vez é só por "Falta decidir". Contas e aparência não entram no Desfazer.
+- **Não medido:** nenhum envio real entre duas máquinas até o registro desta entrada.
+
+## O envio que falha diz o motivo real (30/12/2026)
+
+O dono mandou um plugin para uma máquina nova e leu "A principal está desligada", com ela ligada: uma queda de conexão no envio da ordem
+bastava para isso, sem outra tentativa. O motivo de fundo era outro, e não aparecia: o plugin mora num GitLab privado e aquela máquina
+não tem login do Git nele. A loja falhava, e o plugin também, por falta dela.
+
+- **A ordem sai de novo, a cada 2 s, até cinco vezes por toque.** A principal reconhece o pedido pelo id, então repetir não grava duas
+  vezes. O limite é do toque inteiro, senão a principal desligada seguraria um cartão de dezenas de skills por minutos. Quem gastou o prazo
+  inteiro da tentativa não repete.
+- **Um toque mais novo na mesma entrada encerra a repetição.** Sem isso, um "levar" antigo chegaria depois do "apagar" e traria de volta
+  o que saiu.
+- **Sem resposta não é "desligada".** Daqui não dá para distinguir as duas coisas, e a frase diz só que não deu para falar com ela.
+- **Falta de login tem código próprio**, `config_sync_marketplace_login`, com o site no `detail`. O `claude` só diz isso em texto: vale
+  "authentication failed", "could not read Username" ou "Permission denied (publickey". O plugin que veio junto repete o motivo da loja,
+  porque o dele seria só "não encontrado".
+- **O app anterior** mostra a frase geral com o site, e o código cru no relatório da cópia manual.
+
+Provas: `a_private_marketplace_without_a_git_login_says_which_site_asks_for_it` em `entries_tests.rs` e
+`an_order_goes_again_when_the_connection_drops_once` em `tests/it/main_machine.rs`.
 
 ## Deixar todas iguais só copia o que falta (27/12/2026)
 
@@ -2438,10 +2600,9 @@ rotina com opção recomendada, ou descobria que uma delas tinha feito algo que 
   ignora a resposta do modo: contada como do dono, ela impediria o resultado de voltar ao pai. O modo não responde essas letras enquanto o pai trabalha ou tem recado na fila, que ele ainda vai ler (o pai noutra máquina não se vê daqui, e valem só os 15 minutos), nem
   segue pergunta de filha feita mais de uma hora antes da noite. Fica de fora a filha que acorda sozinha antes dos 15
   minutos e troca a pergunta por um "sigo esperando": as opções saem da última resposta.
-- **A resposta do modo diz que não é do dono:** ela sai com a marca `[hangar] Resposta do modo noite` (`hangar_night::answer`). Em
-  24/12/2026 o "1A 2A" do modo chegou igual a uma mensagem do dono, e a sessão o leu como autorização para mesclar três PRs
-  quando a trava acabou. A opção escolhida num formulário não tem onde levar a marca; o aviso do fim do modo diz que ela pode
-  ter vindo dele.
+- **Resposta marcada (a marca de "não é do dono" [saiu em 30/12/2026](#a-resposta-do-modo-noite-vale-como-do-dono-30122026)):** em
+  24/12/2026 o "1A 2A" do modo chegou igual a uma mensagem do dono, e a sessão o leu como autorização para mesclar três PRs quando a trava
+  acabou. A opção escolhida num formulário não tem onde levar a marca; o aviso do fim do modo cobre as duas.
 - **Liberar merge de todas (`merge_all`):** vale também para as ocultas e as que abrirem durante a noite. A escolha de cada
   sessão fica guardada à parte, e desligar a chave a devolve. A máquina que não conhece a chave fica de fora, e a tela diz
   qual: mandar todas pelo nome gravaria isso como a escolha de cada uma, e desligar não revogaria. Um ajuste que não é da
@@ -2473,6 +2634,26 @@ Reconhecer o processo do próprio Hangar pelo PID só existe no Linux. No Window
 só no Git Bash (Claude e Kimi); no PowerShell, no Codex e no `cmd` é `C:\tmp`, e continua barrado. Aviso guardado fica na memória: reiniciar o servidor
 no meio da noite o perde. A dona de uma integração em versão anterior a esta não conhece o modo e executa a escrita pedida
 por sessão de outra máquina. `git switch -c x && git push origin HEAD` saindo da `main` é barrado, porque a branch é lida antes. Falta medir o hook com cada agente em permissão total.
+
+## A resposta do modo noite vale como do dono (30/12/2026)
+
+Na noite de 29/12/2026 as sessões recusaram as 4 respostas em letras que o modo deu no notebook, porque ela dizia "não do dono; não
+libera o que espera por ele", e pararam antes das 2h. Uma perguntou de novo e ouviu o mesmo. O relatório contou as 4 como seguidas.
+
+- **Em nome do dono, por decisão dele:** ligar o modo é mandar seguir a recomendada no que não tem problema. A marca de 24/12/2026
+  existia porque um "1A 2A" solto virou autorização de merge depois das 06:00; agora quem impede isso é a exceção escrita junto da
+  resposta, que continua na conversa quando a trava acaba, e o aviso do fim do modo.
+- **Linha fixa em vez de interpretar a resposta:** em texto livre o servidor não sabe se a sessão fez ou recusou. A linha só tira
+  uma escolha das feitas quando cita a pergunta; sem isso é outro assunto e vira um item próprio.
+- **Pergunta repetida é a que traz a opção com o mesmo texto inteiro** (e a mesma pergunta, quando a opção não tem descrição). Só o rótulo ("Seguir", "Apagar") repete em assuntos
+  diferentes e pararia uma sessão que avança por etapas.
+- **"Tela sem mock" virou "tela nova ou redesenho":** a sessão recusou trocar o texto de um aviso por causa dela.
+- **Cobrança:** o modo só respondia pergunta, então quem parava sem perguntar, ou já estava parado, ficava até de manhã.
+- **Navegador liberado:** contava como abrir janela, e a conferência de telas de uma PM ficou para a manhã. `open` não abre
+  janela: com a sessão à vista no app, só a aba Navegador vem para a frente.
+
+Limites: a sessão que ignora a linha e não pergunta de novo ainda aparece como escolha feita. A escolha num formulário não pede
+a linha. Reiniciar o servidor no meio da noite perde a ligação entre a linha e a pergunta e recomeça a conta das cobranças.
 
 ## Nota repetida e preferência na captura (24/12/2026)
 
@@ -2676,6 +2857,24 @@ lendo todas.
 Limites: a gravação das ações do Sonho ainda segura o `access.lock` pela soma das notas alteradas, e a busca de um
 agente continua esperando a gravação em curso de outro projeto.
 
+## Servidor mudo durante a sincronização da memória (30/12/2026)
+
+Um Windows de 8 processadores parou de responder várias vezes no dia, e o vigia reiniciou o servidor. Uma coleta na máquina gravou uma
+dessas paradas, de 25 s: uma thread em cerca de 75% de um processador, dentro de `Journal::accept`, interpretando o YAML das notas, com
+o `access.lock` na mão; e uma thread do runtime parada na mesma trava, dentro do laço da busca por significado.
+
+- **O laço esperava a trava na thread do runtime.** `forget_legacy_grants` roda a cada volta completa e toma o `access.lock`; o resto do
+  laço já ia para `spawn_blocking`. Uma thread presa dessas segura o que estiver na vez dela. Que isso baste para calar o servidor inteiro
+  é a explicação mais provável, não medida.
+- **O lote relia o acervo a cada nota.** Cada nota recebida refazia os `index.md` lendo todas as outras. Agora o lote lê uma vez
+  (`Catalog`) e ajusta só o que muda, sob a mesma trava.
+- **O detalhe de uma rodada do Sonho** (`run_detail`) esperava do mesmo jeito e também foi para `spawn_blocking`.
+- **A rodada do Sonho** tomava as duas travas e lia o acervo na thread do runtime. Ela guarda referências entre um `await` e outro, então usa
+  `off_runtime`, que solta a thread sem mudar de tarefa, em vez de `spawn_blocking`.
+- **`lock_file` ocupada também espera por `off_runtime`**, para quem ainda a chama direto de código async (o `privacy.lock`, por exemplo).
+- **Limites:** cada nota do lote ainda é um commit próprio, e a edição à mão feita no meio de um lote só entra no `index.md` na gravação
+  seguinte.
+
 ## Captura enxuta e faxina do Sonho (21/12/2026)
 
 Medido nos dados do dono em 20 e 21/12: a captura automática (a cada pausa de 120 s) criava cerca de
@@ -2867,7 +3066,8 @@ Plano em `docs/planos/2026-12-20-assistente-whatsapp-zap.md`. O Assistente atend
 - **Contatos vigiados por número; o pessoal só configuração (Decisão 8).** O `hangar-whatsapp` não tem evento por
   mensagem nova (status, conversas, mensagens, busca, mídia e fila de envio, sem SSE nem webhook), e mudar o binário
   contraria o "número pessoal fica para depois". "Responder" vale só no número de agente: no pessoal o Assistente só
-  manda rascunho que o dono aprova.
+  manda rascunho que o dono aprova. Mudou em 31/12/2026:
+  [o vigia do pessoal age por leitura](#o-assistente-confere-o-whatsapp-pessoal-31122026).
 - **D4, plataformas** (suposição sem objeção do dono): o zap só publica Linux x86_64 (glibc 2.39 ou mais nova) e
   Windows x86_64. Mac e ARM ficam fora até haver pacote.
 - **Uma regra só de "o Assistente roda aqui".** Instalar, criar a conta e atender seguem
@@ -3110,6 +3310,30 @@ O servidor de antes recusa o corpo com `assistant_folder` (422 `erro_corpo_inval
 chama pode cair no caminho antigo por esse status. Conferido por teste (`tests/it/own_assistant.rs`): onde a pasta nasce, a que já
 existe, a escolhida que sumiu, a sessão de convidado. Sem prova: sessão real aberta com o campo.
 
+## Assistente próprio ligado por um cartão (31/12/2026)
+
+- **Caso.** O agente fazia a página do assistente, e a pessoa ainda tinha de abrir Configurações, colar o endereço e dar à página um
+  jeito de falar com o Hangar, que acabava sendo a senha do dono num arquivo. O dono pediu que o agente fizesse essa parte e aprovou
+  o cartão com Ligar e Agora não.
+- **Por que a credencial de aparelho do Connect.** Ela já nasce sem outra aprovação para quem tem a senha do dono, só o hash vai ao
+  disco, morre na hora com `remove` (e encerra o SSE aberto) e a camada `device_token_layer` roda em todo listener do dono, também sem
+  Connect ligado. Outro tipo de token duplicaria tudo isso.
+- **Limite.** A credencial alcança o que um aparelho do dono alcança, e o cartão diz isso: ficam de fora só as
+  rotas que recusam aparelho (senha do dono, tokens dos peers, emissão de credencial). Reduzir isso pede um escopo por credencial, que
+  a loja não tem.
+- **Uma entrada por servidor.** Dois computadores ligados ao mesmo servidor não têm chaves separadas: ligar no segundo troca a do
+  primeiro. Em troca, credencial perdida (arquivo apagado, resposta que não chegou) nunca se acumula. O id muda a cada
+  ligação: com o mesmo id, o primeiro computador, ao desligar, revogaria a chave do segundo.
+- **Endereço de loopback de outra máquina só avisa.** O `127.0.0.1` do pedido é da máquina da sessão. O app só reconhece a própria
+  máquina pelo loopback, e bloquear pegaria quem salvou este computador pelo IP da rede.
+- **Resposta em curso vence o prazo.** O pedido vale 10 min; se o dono clica no último instante, a espera segue até a chave ser emitida,
+  para o agente não dizer que ninguém respondeu.
+- **`http` só em loopback.** Fora dele o navegador não abre o microfone, e a chave passaria em claro pela rede.
+- **Evento próprio, não o `vault`.** O app anterior lê o corpo inteiro do `vault` com os tipos que conhece: um tipo novo esconderia
+  também os pedidos de senha.
+- **Sem prova ainda.** Compila, mas não rodou: o cartão no app, a entrega à página nos três sistemas e a revogação com a
+  máquina fora do ar.
+
 ## Assistente usa teto de uso da conta, não teto em dólar (17/12/2026)
 
 A rodada roda num `claude -p` na conta Claude da máquina, não em chave de API, e saía com `--max-budget-usd 0.50`.
@@ -3190,6 +3414,48 @@ com "abra uma sessão e rode X" viraria ordem. O Assistente age pelas tools como
 tools de navegador, grupo, cofre, memória do projeto, `interrupt` (só para a própria filha) e mover sessão: todas pedem uma
 sessão que chama. Conversa de outra sessão, busca na frota e arquivo contam como texto de terceiros: a sessão lida pode ter
 lido a web, um e-mail ou o Slack.
+
+## Player do PC pelo controle de mídia do sistema (16/12/2026)
+
+**Regra:** o player do PC lê e comanda o que toca no computador do servidor só pelo controle de mídia do
+sistema: MPRIS no barramento de sessão do Linux, SMTC (`Windows.Media.Control`) no Windows. Não há
+integração com app específico. O crate `hangar-music`, sobre o `hangar-core`, guarda modelo, escolha do
+player ativo, leitores, serviço, produtor do estado ao vivo e rotas; o `hangar-server` só o liga.
+
+**Por que a integração por app saiu.** A primeira versão comandava o Spotify pela Web API e o YouTube
+Music pelo Pear Desktop, com busca, fila e playlists. Pesquisado para levar o recurso a outras pessoas:
+
+- **Spotify Web API.** O nível gratuito ("Personal") exige que cada pessoa crie um app no painel de
+  desenvolvedor do Spotify, tenha Premium e vale para no máximo 5 contas além da dona do app. O nível
+  "Business" exige empresa registrada, verificação KYB e aprovação. Não há um app do Hangar que sirva a
+  todos: cada pessoa faria o cadastro.
+- **YouTube Music.** Não há API oficial de reprodução. O Pear Desktop exige instalar um app próprio e
+  fala por uma API não oficial (o plugin API Server dele).
+
+O código descartado está guardado na branch `backup/player-musica-apps`.
+
+**O que o controle de mídia dá e tira.** Funciona com qualquer app que publique ali (Spotify, VLC, o
+navegador, o próprio Pear), sem login nem segredo. Não tem busca, fila nem playlists. Seek e volume
+dependem do app: o MPRIS não tem `CanSetVolume`, e o volume conta como possível com `CanControl` e
+`Volume` presentes; o SMTC não tem volume por app. A família do Chromium é a exceção
+(28/12/2026, no Linux): publica `Volume` 1, aceita a gravação sem erro e continua em 1, então conta como sem
+volume; o Firefox grava e devolve o valor novo. No macOS não há leitor: estado vazio e comandos
+`music_unavailable`.
+
+**Lido na especificação do MPRIS 2.2:** o `org.mpris.MediaPlayer2.playerctld` é um proxy do playerctl e
+fica fora da lista, porque repetiria outro player. `SetPosition` com `trackid` velho é ignorado em
+silêncio, por isso o seek lê o `trackid` na hora do comando. O `zbus` não põe prazo nos métodos: todo
+pedido leva o prazo do relógio do serviço.
+
+**Quem recebe e onde se escolhe (28/12/2026).** O evento `music` só sai para a lista do dono que o pediu com
+`music=1`; celular e lista de outra máquina não o recebem. Cartão, faixa ou desligado é preferência do app
+(`music_player` na Aparência), não do servidor.
+
+**Desligado por padrão (30/12/2026).** Pedido do dono: quem atualiza não ganha o player sem escolher. Desligado, a
+lista não leva `music=1` e o servidor não lê nada; ligar ou desligar reconecta a lista desta máquina na hora. Agentes
+e voz seguem comandando, com a leitura feita no próprio pedido.
+
+**Não conferido:** o Windows numa máquina real (SMTC, AUMID de cada app, várias sessões com o mesmo AUMID).
 
 ## Worker Python da narração no Colab (14/12/2026)
 
@@ -3308,17 +3574,107 @@ Spec: `docs/specs/2026-12-06-continuar-em-outra-maquina-design.md`.
   pasta e stash). B importa sempre numa worktree nova, confere HEAD, índice e pasta, e desfaz só o que
   criou, gravando cada efeito antes de fazê-lo (`on_effect`). O `origin` do manifesto sai sem credencial.
   Recusados na v1: merge/rebase em andamento, submódulo, LFS, sparse, repositório sem `origin` buscado,
-  pacote acima de 100 MiB. Crate `hangar-machine-move`.
+  pacote acima de 100 MiB (teto trocado em
+  [30/12](#conversa-grande-na-mudança-de-máquina-30122026)). Crate `hangar-machine-move`.
 - **Duas fases.** Registro durável dos dois lados (`~/.hangar/machine-moves/`), fase gravada antes de
   cada chamada à outra máquina, rotas de B repetíveis pelo id. Com registro entre `parked` e
   `closing_source`, nada revive a sessão em A (`machine_move/guard.rs`); a recuperação roda antes do
   restore; B sem resposta nunca vale como desfeito; depois de `opened` em B só se anda para frente.
 - **Envio.** O pacote vai em fluxo do disco, com prazo pelo tamanho, rede local e endereço salvo antes
-  do Connect.
+  do Connect, com o [SSH](#envio-por-ssh-na-mudança-de-máquina-30122026) entre os dois.
 - **Grupo.** `OutboxItem::Move` aplicado pela dona como o rename; dona antiga recusa já no `checking`;
   ida e volta (A→B→A) resolvida pelo `since` e pelo 409 `group_move_pending`.
-- **Fora da v1.** `.env`, dependências, banco local e servidores rodando; LFS; várias sessões de uma vez;
+- **Fora da v1.** `.env`, dependências, banco local (os três entraram em
+  [30/12](#grupo-e-arquivos-escolhidos-na-mudança-de-máquina-30122026), com as sessões do grupo) e servidores rodando; LFS;
   sessão de convidado.
+
+## Conversa grande na mudança de máquina (30/12/2026)
+
+Uma sessão com 287 MB de conversa e 256 MB na pasta dela não mudava de máquina: o pacote passava do teto de
+100 MiB e a mudança era desfeita depois de parar a sessão. A prévia tinha dito `ok` com 434 bytes, porque só
+media o git, e a falha sumiu da tela em 30 segundos.
+
+- **Medição (zstd nível 3, uma thread, quatro conversas do Claude com os subagentes).** 550 MB viram 70 MB em
+  0,9 s; 401 viram 93; 394 viram 73; 318 viram 45. A conversa ocupa de 14% a 23% do tamanho original.
+- **Envio.** `tar` em zstd com checksum, em partes de 16 MiB: `PUT …/incoming/{id}/package/{part}?sha256=` e, no
+  fim, `POST …/incoming/{id}/package`. Cada parte é conferida, repetível e renova a reserva de B; a rede que cai
+  repete só a parte. O sha256 do pacote inteiro é somado durante a extração, sem reler o disco. Teto de 4 GiB
+  antes de compactar, valendo também para o que sai da extração.
+- **Quem diz o que recebe é B**, no campo `package` da resposta da oferta (`part_bytes`, `max_bytes`,
+  `free_bytes`). Campo novo no pedido de A não serve: o `OfferBody` recusa campo desconhecido, e B antigo
+  devolveria 422. Sem o campo, A manda o `tar` cru de até 100 MiB.
+- **Inteira ou resumo** sai do tamanho antes de compactar (`intake::fitted`), a mesma conta na prévia e no
+  pacote, para uma não prometer o que o outro não faz. Resumo quando passa do teto (`too_big`), quando B é
+  antigo (`peer_outdated`) ou quando não cabe no disco de lá (`no_space`): 2 vezes a conversa, porque o
+  pacote pode não encolher e fica junto do conteúdo aberto, mais 4 vezes o git, que já vem comprimido e lá vira
+  pacote, objetos e pasta. O git que sozinho não cabe recusa na prévia e, medido de novo com a mudança ainda
+  cancelável, antes de parar a sessão; o turno é conferido outra vez depois da medida, que demora. Branch,
+  commits e mudanças vão do mesmo jeito. No resumo a conversa inteira fica no Arquivo de A, porque só existe lá.
+- **O resumo lê a conversa uma linha por vez** (`text_history`) e guarda só o texto das mensagens: é justo na conversa
+  grande que ele entra, e a leitura inteira multiplicava o tamanho dela na memória do servidor.
+- **Falha.** Fica na linha até a pessoa escrever na sessão, com teto de 24 h, vai ao diário
+  (`rust.machine_move_failed`) e ao celular. O "Voltar aqui", que a própria pessoa pediu, segue com 30 s. A linha
+  com falha sai também quando outra sessão ocupa o nome, e não segura o continuar sozinho nem um pedido novo de mudança.
+  Vista ou não, fica no registro (`failure_seen`): a que ninguém viu volta à linha depois de o servidor reiniciar.
+- **Desfazer que B não ouviu.** A repete o `abort` por até 1 h, também depois de reiniciar: sem ele, o nome ficava reservado em B e a nova
+  tentativa era recusada.
+- **`erro_nome_em_uso` ao reabrir era falso.** A parada do Claude sem terminal deixa o arquivo da sessão de
+  propósito, e a volta passava pela abertura de sessão nova, que recusava o nome por causa desse arquivo. Agora
+  ela volta pelo próprio arquivo (`open_claude_headless`). Os outros agentes tiram o arquivo na parada.
+
+## Grupo e arquivos escolhidos na mudança de máquina (30/12/2026)
+
+Pedido do dono: levar o grupo inteiro e escolher o que vai de fora do git. No mesmo dia, uma sessão quase vazia foi
+recusada por todas as máquinas: a pasta dela tinha 750 MB de vídeos novos, sem commit, que o pacote do git leva sempre, e a
+tela só dizia que as mudanças passavam do tamanho.
+
+- **Pedido.** `POST …/move` aceita `files` (itens da lista de ignorados), `leave` (arquivos novos que ficam) e
+  `also: [{name, files, leave}]`. A resposta traz em `others` o id de cada companheira ou a recusa dela: uma recusada não
+  segura as outras. O cliente não manda campo vazio, porque o servidor anterior recusa o que não conhece.
+- **Cada sessão tem a sua mudança**, com as duas fases de sempre. Todas são reservadas em B antes de a primeira andar: é assim
+  que as que dividem a pasta se enxergam e abrem na mesma worktree lá. Quem divide a pasta manda os mesmos `files` e `leave`, porque a
+  cópia de lá é uma só: a primeira que chega leva os arquivos, e o que segue igual não viaja de novo (`files_there`). Isso só vale
+  quando B confirma a pasta (`joined` na oferta): com a pasta de lá já apagada, a segunda ida perdia o `.env`. Item que mudou aqui depois da
+  primeira ida mantém a pasta daqui, porque o que já está lá não é trocado.
+- **Prévia.** `ignored` com `keep`, `hint` (`secret`: pode ter senha; `rebuilt`: refaz-se lá) e `blocked` (não se lê aqui ou tem nome
+  que o pacote não aceita: aparece sem poder marcar), `fresh` (novos sem commit, a pasta nova como um item, maiores primeiro),
+  `deletes`, `files_room` e `folder`, que é a raiz do repositório mesmo com a sessão aberta numa subpasta. `fresh[].packed` é o que
+  o item pesa no pacote, já comprimido: descontar o tamanho em disco dizia que cabia e a mudança falhava depois. O conteúdo repetido em dois itens, ou que o repositório já tem, não conta. `over` acompanha a recusa que é só de tamanho e diz
+  quanto desmarcar; `conversation.over`, quanto tirar para a conversa ir inteira. O pacote da prévia é montado sem teto para
+  medir isso.
+- **O que começa marcado.** Os novos, que já iam, e o ignorado de até 100 MB sem `hint`. Senha só vai com a pessoa marcando.
+- **Arquivo novo desmarcado mantém a worktree daqui**, que sem isso seria apagada com ele dentro. Ela fica sem a branch (HEAD
+  solto), senão a sessão não conseguiria voltar. Outra sessão da pasta que vá depois o vê sem poder marcar
+  (`hint: "stays"`): a cópia de lá é sem ele, e com ele os estados não casam. B só junta na pasta que ainda está na mesma branch.
+- **A regra que ignora o arquivo pode ser só da máquina de origem** (`info/exclude`, gitignore global). O que chega e nada ignora no
+  destino entra no `info/exclude` de lá: sem isso o `.env` apareceria como arquivo novo e iria no próximo commit.
+- **Uma ida por vez para cada máquina.** Quem volta a trabalhar durante a medida devolve a vez às outras do grupo.
+- **O pacote mora numa pasta fechada (0700)** nas duas máquinas: ele leva `.env` e a conversa.
+- **B antigo** não diz `package.files` na resposta da oferta: `files_room` sai nulo e a tela pede para atualizá-lo.
+
+## Envio por SSH na mudança de máquina (30/12/2026)
+
+Pedido do dono: se ele já entra na outra máquina por SSH, a mudança usa isso sozinha.
+
+- **Ordem.** Endereço salvo que abre, SSH, Hangar Connect. Só o pacote vai por SSH; a oferta, o andamento e o fim seguem o caminho
+  comum, que já respondeu na prévia. Sem SSH, o envio é o de antes.
+- **Nada é perguntado nem aceito de novo.** `BatchMode=yes` e `StrictHostKeyChecking=yes`: sem chave aceita, ou com máquina fora do
+  `known_hosts`, o SSH não serve. O `ssh` é filho do servidor: a chave com senha só vale se o `SSH_AUTH_SOCK` estiver no ambiente dele. A
+  prévia não entra em lugar nenhum, porque o agente de chaves pode pedir um toque: ela olha o `known_hosts` e se a porta abre. Por isso a
+  tela pode dizer "por SSH" e o envio seguir pelo Connect, quando o login falha.
+- **O salto também não pergunta.** O `ssh` do `ProxyJump` não herda as opções: os dois rodam sem terminal, com `SSH_ASKPASS_REQUIRE=never` e
+  sem `DISPLAY`, e o que o `ssh` abriu morre com ele. O texto de erro dele vai no campo `detail` do log, que a telemetria descarta.
+- **Quem é a máquina.** O `Host` do `~/.ssh/config` com o nome dela, o que aponta (`ssh -G`) para o endereço salvo, e o próprio
+  endereço, até três. A conexão só vale depois de `/api/peers/prova` responder com a identidade e a senha certas; antes disso a senha não sai
+  daqui. Máquina salva pelo endereço do Connect fica de fora: a entrada pode ter só a credencial de aparelho.
+- **`ssh -W`, e não `-L`.** Com uma porta local, o `ssh` que caísse deixaria a porta livre para outro programa receber a senha na parte
+  seguinte. No `-W` o pedido vai pelo cano do processo, na mesma conexão que provou quem é, o `ssh` sai sozinho se o servidor morrer e os
+  encaminhamentos do `~/.ssh/config` da pessoa não abrem.
+- **Alvo.** O loopback de lá e, se nada escuta nele, o endereço salvo.
+- **Quando desiste.** Sem nome que leve à máquina, ou com SSH que não serviu, aquele envio para de procurar; o que não serviu fica 60 s sem nova
+  tentativa. Endereço direto que abre é olhado de novo a cada parte, porque
+  pode cair no meio.
+- **Queda no meio.** A parte se repete e o SSH reabre; se não reabrir, o resto vai pelo Connect.
 
 ## Empresa no Hangar Connect (05/12/2026)
 
@@ -5952,8 +6308,8 @@ removida. A transferência de atalhos, último consumidor Python dos marcadores,
 em 13/11/2026 (crate `hangar-shortcut-transfer`), e os utilitários Python saíram com ela.
 
 **Só manual vale para quem não tem máquina principal (27/12/2026):** com ela, tudo menos as contas e a aparência
-[vai sozinho](#a-principal-manda-sozinha-27122026). A tela de copiar continua, para levar qualquer item, as contas e a
-aparência incluídas, de uma máquina a outra na hora.
+[vai sozinho](#a-principal-manda-sozinha-27122026). A tela de copiar [saiu](#o-envio-mora-na-tela-da-máquina-30122026), e as contas
+e a aparência vão pela tela de cada máquina.
 
 (25/09/2026, pedido do usuário.) Levar a configuração de uma máquina para outras, só manual.
 Decisões dele, que o desenho não pode amolecer: quem envia vence; segredos vão (variáveis `env`,
@@ -9142,12 +9498,67 @@ As mensagens corrigidas levam acentos, mantendo os códigos usados pelos cliente
 ela não comprova aceleração da inferência de fala ou do modelo externo. Não atribuir ao Rust
 ganho de ponta a ponta que não tenha sido medido.
 
+## Comando do agente recebe valor provisório, e o proxy põe a senha (30/12/2026)
+
+**Regra.** No Linux, `vault_exec` de entrada com site `https` entrega ao comando um valor sorteado, e um proxy só dele
+(`crates/hangar-vault-proxy`, em 127.0.0.1, morre com o comando) põe a senha real. Ela só entra em **cabeçalho** de
+pedido HTTPS ao host da entrada ou a um subdomínio, na porta dela, com o certificado do site conferido e o `Host` igual
+ao da conexão. Os outros sites passam por túnel cego. Proxy que não abre é erro: o comando não roda com a senha real no
+lugar. A opção **Entregar a senha real aos comandos** (`raw_env`) desliga por entrada; sem site, com `http://` ou com
+dona de versão anterior o comando recebe a real, como antes. O site vem junto com a senha liberada (`Released`), da mesma
+leitura do cofre: renomear a entrada no meio não muda a entrega, e senha temporária funciona com o cofre trancado.
+
+**Por quê.** O pedido do dono é o agente não ler a senha. A saída mascarada não impede: o comando grava ou envia o
+valor. A ideia e parte das regras vêm do Varlock (MIT, `crates/hangar-vault-proxy/LICENSE-varlock`).
+
+**Escolhas.** Endereço e corpo ficam de fora porque o agente escolhe o conteúdo deles: uma senha posta no texto de um
+comentário volta na leitura seguinte. `Cookie`, `User-Agent`, `Referer`, `Content-*`, metadados e parecidos nunca a recebem. Nome de host que vem
+do comando só vale com letras, números, ponto, hífen e sublinhado, e o destino é conferido na URL já montada: `CONNECT
+outro.com/.site.com` termina como o site e levaria a senha a `outro.com`. O proxy pede
+resposta sem compressão e troca a senha de volta se o site a devolver. A autoridade que assina o certificado vive na
+memória; só a parte pública vai a um arquivo 0600, junto com as raízes do sistema e as do ambiente da sessão, porque
+`SSL_CERT_FILE`, `CURL_CA_BUNDLE` e afins trocam a lista inteira. `HTTP_PROXY` não é mexido.
+
+**Medição.** Em `httpbin.org/basic-auth`, que só responde 200 à senha certa, com senha inventada: `curl`, `urllib` do
+Python e `fetch` do Node 22 deram 200 sem receber a senha; `git ls-remote` e `gh api` a outros sites funcionaram pelo
+túnel. O `wget` recusou o certificado.
+
+**Limite.** O agente roda com o mesmo usuário: o chaveiro e o `vault_file` continuam alcançáveis, como na entrada do
+cofre. O site que devolve a senha comprimida ou transformada a revela. Programa que ignora `HTTPS_PROXY` ou não aceita o
+certificado (`wget`, Java, Rust com raízes próprias), WebSocket e gRPC não funcionam: o campo `note` da resposta diz a causa e a
+opção que resolve. Senha com menos de 8 caracteres funciona, mas
+não sai da resposta: ela aparece em texto comum, e a troca estragaria os dados. Senha de várias linhas e sessão que já usa outro proxy, são recusadas com o motivo. Site em `localhost` recebe a senha real, porque
+os programas o procuram sem proxy. Dona que volta a uma versão anterior perde a opção na gravação seguinte. Fora do Linux nada
+muda: o PowerShell e o curl do Windows não leem essas variáveis, e o macOS não foi
+testado.
+
+## Aprovação do cofre vale até o fim do turno (30/12/2026)
+
+**Regra.** Permitir numa senha "pedir sempre" libera aquela senha, para aquela sessão, até o turno do agente acabar;
+os outros pedidos dela já abertos no mesmo turno saem juntos. Outra senha, outra sessão e o turno seguinte pedem de
+novo. O primeiro uso depois do cadastro pelo cartão abre o turno do mesmo jeito.
+
+**Por quê.** Até aqui cada `vault_exec`, `vault_file` e `vault_fill` abria um cartão, inclusive no mesmo turno. Cartão
+repetido leva a aprovar sem ler ou a deixar a senha em "liberada".
+
+**Como o turno é reconhecido.** A máquina da sessão manda `turn` no `POST /api/vault/use` (`vault_host::turn`): a
+marca do servidor, a geração da sessão e o `turn_marker`. No Claude com terminal vai a contagem do plugin
+(`open_turn`), porque o `working_revision` some numa pergunta ou aviso no meio do turno. Kimi, Pi, omp e Antigravity
+com terminal ficam sem turno: o estado deles vem da tela, e dois turnos emendados parecem um só. Sem turno conhecido a
+aprovação vale para um uso, e o cartão não traz a linha "até o agente terminar" (`whole_turn`). Dona de versão anterior
+recusa o campo com `erro_corpo_invalido`; o pedido vai de novo sem ele e segue a regra antiga.
+
+**Limite.** Durante o turno o agente usa a senha em comandos que o dono não viu no cartão. App de versão anterior não
+mostra a linha do prazo. No Claude com terminal, a continuação depois de um hook de Stop conta como outro turno e pede
+de novo. Como o resto do pedido, o
+turno é declarado por quem pede.
+
 ## Cofre de senhas: uma máquina dona, chave no chaveiro, uso aprovado por senha (30/10/2026)
 
 **Regra.** O Hangar guarda as senhas do dono num **cofre** único, numa máquina dona; as outras máquinas pedem a ela pelos peers, por qualquer endereço que o
 `peers.json` dá, inclusive o `app.hangar.dev.br`. O arquivo é criptografado e a chave mora no
 chaveiro do sistema da dona. Cada senha é **pedir sempre** (padrão: o uso por agente abre cartão
-e push no celular, espera até 10 min) ou **liberada**. O agente usa por três caminhos: login
+e push no celular, espera até 10 min, e a aprovação [vale até o fim do turno](#aprovação-do-cofre-vale-até-o-fim-do-turno-30122026)) ou **liberada**. O agente usa por três caminhos: login
 preenchido pelo navegador da sessão (não vê o valor), comando no shell com o valor numa variável
 de ambiente e apagado da saída, e arquivo 0600 que some no fim da sessão ou em 24 h. Entrada pela
 tela dos três clientes e pelo cartão `request_secret`; ver e copiar não pedem confirmação extra.
@@ -9778,8 +10189,17 @@ VPN, mas as configurações da máquina principal não vinham: `main_machine_mai
 - **5 s para conectar, 8 s para ler.** Os 5 s contam também o TLS. A chamada seguinte já começa pelo Connect, por 5 min (`CONNECT_RETRY`).
 - **Quem espera menos de 5 s também ensina o caminho** (`Cut`). A frota, a busca e o aviso de grupo largam o pedido em 3 a 5 s, antes de o
   Connect ser tentado, e recomeçavam sempre pelo endereço morto. A primeira chamada ainda falha; a seguinte começa pelo outro caminho.
-- **Fora disto:** a tela de Status mede só o endereço salvo e segue mostrando a máquina fora do ar. O aviso de "Connect ligado" e a primeira
-  credencial do Connect saem pelo endereço salvo; quem nunca o alcançou não ganha o caminho sozinho.
+- **Quem nunca alcançou o endereço ganha o caminho pela conta** (`account_route`). A primeira credencial do Connect só saía pelo endereço
+  salvo, e a entrada gravada por um aparelho nem era tentada: foi o app do notebook que gravou aquele IP no Windows. O bilhete da
+  conta emite a credencial pelo próprio Connect, sem mexer no endereço salvo.
+- **Ninguém pediu, então nada aparece do outro lado.** Só com a liberação da conta (`preapproved`), sem cartão, e só se a outra máquina
+  responde pelo nome da entrada e ainda guarda esta: o dono que a tirou de lá não a vê voltar. Senão a credencial é revogada.
+- **Suspensão não é revogação.** Essa credencial é da conta, e a outra máquina a suspende na subida e enquanto a conta não confirma. O 401 leva
+  `params.suspended`, e o caminho fica; sem isso ele sumia com a marca que só o dono desfaz.
+- **Limites:** a máquina precisa ter na conta o mesmo nome do `peers.json`. Hangar antigo do outro lado, que não conhece a liberação, ainda
+  mostra o cartão.
+- **Fora disto:** a tela de Status mede só o endereço salvo e segue mostrando a máquina fora do ar. O aviso de "Connect ligado" também sai
+  só pelo endereço salvo.
 
 ## A chave do servidor é a segunda tentativa (29/12/2026)
 
@@ -11485,26 +11905,18 @@ O dono pediu várias vezes que todo antes e depois saísse numa comparação den
 
 ## Prints de antes e depois da tela (05/12/2026)
 
-Issue #771. Quando a sessão muda um front, o Hangar guarda um print de antes e um de depois da página aberta no
-navegador da sessão e mostra a diferença na conversa (cartão no fim do turno), no Contexto › Repositório do nativo
-e na Revisão do celular.
+Issue #771. O Hangar guarda um print de antes e um de depois da página aberta no navegador da sessão e mostra a
+diferença na conversa (cartão no fim do turno), no Contexto › Repositório do nativo e na Revisão do celular. A captura
+automática por turno e o interruptor da conversa saíram em 30/12/2026
+([superado](superado.md#prints-automáticos-de-antes-e-depois-no-turno-até-30122026)).
 
 - **Quem tira o print é o app que tem o navegador** (nativo ou o de outra máquina pelo `browser-host`); o servidor
-  só pede os verbos `url`, `eval`, `reload`/`goto` e `shot`. Sem app aberto não há print automático: o hook
-  segue calado e a tool `visual_check` devolve o motivo.
-- **Gatilho do Claude pelo plugin, não por hook de `settings.json`.** O `tool.call` de Edit, Write, MultiEdit e
-  NotebookEdit chama `/api/plugin/visual` (`moment` `before`) antes da primeira edição do turno, com prazo de 12 s (sem resposta, a
-  edição segue). O `classic.Stop` chama o depois, com prazo de 60 s, e devolve o relatório como `block`: o modelo
-  continua o mesmo turno, lê a imagem da diferença e confere. Outro Stop só pede depois de nova edição, no máximo 3
-  avisos por turno; bloqueio de outro hook recebe o aviso junto, nunca é trocado. Quando a captura automática dá 0%
-  (sem regiões mudadas), o par é descartado sem gravar, sem anunciar aos apps e sem bloquear o Stop; na tool
-  `visual_check`, o retorno de 0% é mantido. O servidor desiste do antes em 10 s
-  (o plugin em 12 s): um antes tirado com a edição já aplicada mostraria 0%. O `turn.start` descarta o antes de um
-  turno interrompido. O estilo que congela animações sai da página logo depois de cada print.
+  só pede os verbos `url`, `eval`, `reload`/`goto` e `shot`. Sem app aberto a tool
+  `visual_check` devolve o motivo.
+- **Turno novo descarta o antes pendente da tool** (`turn.start`); o do dono fica. O estilo que congela animações sai da
+  página logo depois de cada print, e o par de 0% é mantido, porque foi pedido.
 - **Os prints seguem a sessão:** renomear move a pasta; fechar ou reaproveitar o nome apaga. Nome de pasta com
   caractere trocado leva o hash do nome original, para "web.1" e "web-1" não dividirem pares.
-- **Página local** é `localhost`, `*.localhost`, loopback ou `0.0.0.0`, ou uma porta em que um processo da sessão
-  escuta (aba Portas). Outra página não é fotografada sozinha.
 - **Diferença falsa.** Antes de cada print o servidor injeta um estilo que desliga animação, transição e cursor
   piscando, e mede a posição do selo flutuante de dev do Next.js (`#__next-build-watcher`, `[data-nextjs-toast]`,
   `[data-next-badge-root]` e `[data-next-badge]`, inclusive dentro do shadow DOM de `<nextjs-portal>`, sem tocar em
@@ -11516,12 +11928,9 @@ e na Revisão do celular.
   virava uma caixa por palavra), e região com menos de 16 pixels
   é ruído. Máscaras (retângulos em pixels do print) tiram áreas da conta; mudar as máscaras refaz `diff.png`.
 - **Registro:** `~/.hangar/visual/<sessão>/<id>/` com `before.png`, `after.png`, `diff.png` e `pair.json`; 30 pares
-  por sessão. Sem interruptor geral (decisão do dono, 05/12/2026): o recurso é sempre ligado e só o interruptor da
-  conversa, no Contexto, desliga (`settings.json` da pasta da sessão; ausente = ligado). Nada abre sozinho: o
-  resultado aparece no cartão do fim do turno e no item do Contexto. Rotas só do dono; o evento `visual` do chat só
-  avisa que a lista mudou.
-- **Limites conhecidos:** o antes mostra a tela só no estado em que estava aberta; edição por Bash ou pelo Code Mode
-  não dispara o antes; o desktop nativo como tela a fotografar fica para outra etapa.
+  por sessão. Nada abre sozinho: o resultado aparece no cartão do fim do turno e no item do Contexto. Rotas só do dono; o evento
+  `visual` do chat só avisa que a lista mudou. O `GET` ainda manda `enabled: true`, que o app antigo exige.
+- **Limites conhecidos:** o antes mostra a tela só no estado em que estava aberta; o desktop nativo como tela a fotografar fica para outra etapa.
 
 ## Miniatura dos prints reduzida no servidor (29/12/2026)
 
@@ -11550,8 +11959,7 @@ lateral fixa sai só no topo e a coluna fica vazia embaixo; a cópia em HTML rol
 mouse e selecionar texto, e marca no próprio documento o que mudou. Ele escolheu o HTML, visto no modal e no
 navegador da sessão (também destacado), com o cartão e a seção Telas como hoje (nada abre sozinho).
 
-- **Captura.** `snapshot.js` roda depois do print, com prazo próprio (1,5 s no antes automático, que segura a
-  edição; 3 s nos demais). Percorre a página e o clone em paralelo e só escreve no clone. Copia as regras aplicadas
+- **Captura.** `snapshot.js` roda depois do print, com prazo próprio de 3 s. Percorre a página e o clone em paralelo e só escreve no clone. Copia as regras aplicadas
   de cada folha (inclusive `insertRule`) com `url()` absoluto, raiz de sombra aberta como template declarativo,
   canvas como imagem e imagens e fontes da mesma origem como `data:` até 8 MiB. Senha e campos com `autocomplete` de
   credencial saem vazios. Na página de teste: 22 ms, 44 KB, a página viva sem nenhuma marca.
@@ -11565,8 +11973,7 @@ navegador da sessão (também destacado), com o cartão e a seção Telas como h
 - **Aba nova sem campo novo no `nav`.** O app reconhece o caminho `/visual/<id>/compare` e abre ao lado: o pedido que
   volta depois de reconectar continua igual, e a aba da página em edição fica.
 - **Fácil de chamar.** O `after` repetido no mesmo turno virava "não há print de antes"; agora compara de novo (par
-  de id novo, porque os PNG de um id são `immutable`). O pendente copiado não é fechado pelo fim de turno automático.
-  O antes do dono fica à parte: o começo do turno e o Stop não o tocam; fechar ou trocar o nome da sessão o apaga.
+  de id novo, porque os PNG de um id são `immutable`). O antes do dono fica à parte: o começo do turno não o toca; fechar ou trocar o nome da sessão o apaga.
   Pasta sem par completo ainda sai em 24 h, inclusive a do antes do dono esquecido.
 - **Limites aceitos.** O JavaScript da página não roda na comparação; rolagem dentro de caixa interna não
   sincroniza; raiz de sombra fechada não aparece; recurso de outra origem pode faltar com o servidor de dev parado.
@@ -12539,3 +12946,217 @@ vista. O dono aprovou o cartão com o nome da tarefa, a etapa, o título e a hor
 **Limites.** Chave escrita à mão no pedido, sem nome nem formato que a denuncie, aparece. O registro é da máquina que enviou: noutra, o aviso perde o cartão e mostra os valores escondidos.
 O índice da busca não é refeito: o que entrou antes desta versão continua cru nele. O pedido por horário juntado a outra mensagem na fila fica como mensagem comum. A mensagem que chega ao aplicativo antes de o envio ter conversa sai sem cartão, e o que já foi publicado não é reenviado: o cartão aparece ao reabrir a conversa. Trocar de agente antes da primeira
 leitura tira o cartão do pedido por horário. Nada foi medido em uso real.
+
+## Nome no Connect e endereço do Tailscale que saiu (29/12/2026)
+
+Visto num PC com Windows que trocou de conta do Connect e desinstalou o Tailscale: ele entrou na conta como `desktop-…`, o nome do
+sistema, embora o Hangar o chamasse por outro nome, e a página Máquinas mostrava o endereço `.ts.net` com "Não respondeu".
+
+- **Nome.** `link_this_computer` lê o identificador do servidor na hora de ligar; se a leitura falha, vale o último que o app leu. Para não
+  entrar na lista como outra máquina enquanto liga ou não responde, este computador é reconhecido pelos dois nomes, o do Hangar e o do
+  sistema; o do Hangar fica em `connect-app-machines.json` (`this_name`) para valer também logo que o app abre. Quem já está ligado não muda.
+- **Endereço público.** Sai só com as duas provas: o `tailscale` não está instalado ou pede login (`BackendState` `NeedsLogin`), e o endereço não
+  atende. Subindo, parado ou sem resposta em 2 s ele fica. O comando fora do PATH do serviço (snap, WSL) também parece "não instalado", e por
+  isso o endereço que atende nunca sai. O Connect não entra no lugar dele no QR, porque a senha do dono é recusada lá.
+- **Par de fora** (`ephemeral`) não é linha da página Máquinas, a não ser quando é o servidor aberto.
+
+**Limites.** O convite comum continua em "Testando…" na página: ele não tem `/api/peers` para responder. No macOS, o atalho
+`~/.local/bin/tailscale` que o instalador cria sobrevive ao app, e o endereço antigo continua na lista. `somente_leitura.public_url` de
+`/api/config` mostra o valor do `.env` como está. Os testes foram escritos e não rodaram na
+máquina de quem escreveu.
+
+## Par que funcionava num sentido só (29/12/2026)
+
+Um par da empresa entre dois PCs ficou pronto e só um lado alcançava o outro. O endereço de convidado de quem
+**aceitou** (`<máquina>--guest.<conta>.hangar.dev.br`) recusava o TLS com `internal_error` das 20:58 às 21:10, enquanto o
+endereço do dono do mesmo PC respondia. O envio falhava com `erro_par_fora_do_ar`, sem dizer o motivo, e a tela não
+mostrava nada.
+
+- Só quem convida passava por `reach_or_revoke`. Quem aceita entrega o próprio endereço no resgate e agora espera por ele
+  antes (`unreached`, até 180 s; o prazo dos apps fica acima disso). A recusa não gasta o convite.
+- O certificado do site de convite é pedido na primeira publicação. No mesmo dia, o outro PC teve o pedido recusado pelo
+  Let's Encrypt (`HTTP 404 Certificate not found`, `HTTP 403 authorizations for these identifiers not found`) e conseguiu
+  pouco depois. O Caddy espaça cada vez mais as tentativas. Por que o PC de quem aceitou ficou sem ele **não foi
+  confirmado**: o log está lá.
+- O Caddy roda com `admin off`, então o motivo só existe em `connect-caddy.log`. `hangar_connect::certificate` lê o fim
+  dele; a varredura de convites anota `connect.guest_certificate_failed` no diário uma vez por recusa.
+- Os dois casos se separam pelo alerta do TLS, medido com `curl`: Caddy sem certificado responde `internal_error`; o
+  `frps` sem túnel para o nome responde `unrecognized_name`, que é máquina desligada.
+- Uma falha isolada não vira aviso: a segunda batida, 5 s depois, precisa falhar também. Quem já está marcado leva uma só por volta.
+
+## Máquina tirada da lista não volta sozinha (29/12/2026)
+
+O dono tirou um computador da página Máquinas e ele voltou minutos depois. O servidor apagava a entrada do `peers.json` sem guardar que foi de
+propósito, e dois caminhos a regravam sem ninguém pedir: `settle`, que liga à principal quem falta (ao abrir o app e ao adicionar máquina), e
+a ligação entre os computadores da conta do Connect logo que um entra no app. Qual dos dois agiu naquele caso não foi confirmado: o diário
+não registra gravação de máquina.
+
+- **Marca.** `peers-removed.json`, ao lado do `peers.json` e sob a mesma trava, guarda o nome e os endereços de quem saiu. Fica em arquivo
+  separado porque no `peers.json` toda chave é máquina. Adicionar sem `auto` apaga a marca, pelo nome ou pelo endereço.
+- **Outro nome, mesmo endereço.** A recusa compara os dois. Endereço que é só IP fica fora: na rede de casa ele passa de uma máquina para
+  outra. A ligação pela conta compara antes de pedir a liberação na outra máquina.
+- **O outro lado também conta.** A entrega da ligação automática e o anúncio de nome levam `auto`: quem tirou esta máquina não a recebe de volta.
+- **"Adicionar" num computador desligado** continua sendo pedido da pessoa quando ele entra depois (`wanted`), até o app fechar.
+- **O que não marca.** Troca de nome, troca de endereço na entrega do Connect e máquina que saiu da conta.
+- **Escolher a principal de novo** é pedido da pessoa e vai sem `auto`: liga até quem tinha sido tirado.
+- **Arquivo ilegível** não trava a lista: vai ao diário e vale como vazio.
+
+**Limites.** App de antes desta versão não manda `auto` e continua trazendo a máquina de volta. A marca é de cada servidor. Quem foi tirado e
+continua no app de outro aparelho aparece lá como "Falta ligar". Tirada com a principal aberta e adicionada de novo com outra máquina aberta,
+ela fica sem ligação com a principal, com a mesma frase: escolher a principal de novo liga. Os testes foram escritos e não rodaram na máquina de quem escreveu.
+
+## Status direto nos PCs do app e auto-link no Connect (30/12/2026)
+
+Caso relatado pelo dono em 30/12/2026: no celular com cinco máquinas na conta do Connect, o trilho da tela de Status
+mostrava apenas duas (`jefferson-felizardo` e `notebook-jefferson`) porque (1) o trilho dependia do `peers.json` do
+servidor ativo e do repasse `GET /api/status/peer/{id}`, ignorando os outros PCs já conectados no próprio app, e (2) o
+Connect não ligava automaticamente no `peers.json` as máquinas da mesma conta — cada PC tinha uma lista de peers
+diferente dependendo de onde o dono clicou "Ligar".
+
+- **Trilho do Status direto nos servidores próprios do app (Expo e nativo).** O trilho lista todos os servidores próprios
+  habilitados no app (`!invite && !disabled`), com o ativo primeiro, e consulta `GET /api/status` direto em cada um (no
+  Expo, a máquina aberta na tela abre SSE completo; no nativo e no resumo, polling leve/completo direto na `Api` de cada
+  servidor). Funciona mesmo quando o servidor ativo está fora do ar e não depende do `peers.json` de nenhuma máquina.
+  `GET /api/status/peer/{id}` segue disponível no servidor para versões anteriores dos clientes.
+- **Auto-link das máquinas online da conta no Connect (`machine_peers/connect_auto_link.rs`).** Quando o Connect chega em
+  `ready` ou a lista da conta é lida (`GET /api/connect/machines`), o servidor liga automaticamente no `peers.json` as
+  outras máquinas online da mesma conta que ainda não estão presentes, usando o bilhete pré-aprovado (`auto: true`, sem
+  abrir cartão manual nem poluir `GET /api/connect/peers` em caso de falha). Entradas já existentes no `peers.json`
+  (inclusive desativadas com `enabled: false`) e máquinas removidas manualmente (`peers-removed.json`) são preservadas.
+
+## O que ficaram de entregar ao dono (30/12/2026)
+
+O dono pediu, a partir do mock da página do assistente dele, uma lista de quem prometeu algo e não entregou, com a cobrança pronta.
+O Assistente já via o que espera o dono e o que ele prometeu; faltava o outro lado.
+
+- **Por que registrar na hora da promessa.** A rodada lê só desde a anterior. Se ela esperasse o prazo passar para registrar, a
+  mensagem da promessa já estaria fora da janela. Por isso a pendência nasce guardada, com o adiamento que já existia.
+- **Por que não um `PendingKind` novo.** O nativo lê a lista de pendências com `Vec<Pending>` e enum fechado: um valor desconhecido
+  derruba a lista toda no app que ainda não atualizou. Com o campo à parte, ele mostra a entrega como "Esperando você".
+- **Por que a cobrança não fecha a pendência.** Mandar a mensagem não traz a entrega. Ela sai da lista e volta em 2 dias; quem fecha
+  é a rodada que vê a entrega chegar ou o "Já veio".
+- **Por que o texto vai no `/approve`.** Em dois pedidos (`/edit` e depois `/approve`), fechar o app no prazo do Desfazer gravava a
+  edição e não mandava a mensagem: a saída do nativo espera pouco, e o servidor só termina o que já recebeu.
+- **Por que sem "cobrar todas".** Decisão do mock aprovado: cada mensagem vai para outra pessoa, em nome dele, e ele lê antes.
+- **Limite.** Entre a virada do dia e a rodada seguinte, a entrega aparece sem a mensagem escrita, só com "Já veio".
+
+Os testes foram escritos e não rodaram na máquina de quem escreveu.
+
+## Sessões de todos os PCs numa rota (31/12/2026)
+
+A página do assistente próprio do dono mostrava só as sessões do PC onde ela roda. A tool `sessions` do MCP já juntava todos, mas esconde o
+PC que não responde e só atende agente; o app do Hangar fala com cada PC, porque tem a credencial de cada um.
+
+- **Por que uma rota no servidor.** A página tem uma credencial de aparelho, a de um PC. O servidor já guarda as dos outros no `peers.json`, e
+  elas não saem de lá.
+- **Por que dividir a leitura por 3 s.** Cada pedido vira uma chamada por PC. Várias telas abertas, relendo sozinhas, multiplicariam isso.
+- **Por que repetir uma vez.** O endereço salvo que não responde gasta o prazo antes de o Connect ser tentado, e o PC apareceria fora do ar
+  com o Connect no ar. A repetição já começa pelo outro caminho.
+- **Por que 1,2 s para quem já estava fora.** A resposta sai quando o último PC termina: um PC desligado seguraria as sessões dos outros a cada
+  leitura. O prazo fica acima do `CUT_AFTER` do `PeerClient`, senão a chamada cortada não anota o outro caminho.
+- **Limite.** Esta máquina gravada no próprio `peers.json` com outro nome aparece duas vezes, como na tool.
+
+## O Assistente confere o WhatsApp pessoal (31/12/2026)
+
+O dono pediu a leitura do WhatsApp dele no Assistente e escolheu, em 31/12/2026: nas rodadas e na hora para quem ele marcar
+(1A), e grupo só os que ele marcar (2A). Isso muda a Decisão 8 do
+[número de agente](#número-de-agente-do-whatsapp-pelo-zap-20122026), em que o vigia do pessoal era só configuração.
+
+- **Por que ler de tempos em tempos.** O `hangar-whatsapp` não tem SSE nem webhook, e um evento novo exigiria outra versão do
+  binário em cada máquina. O vigia pede só `/v1/messages` das conversas marcadas (até 10), no loopback, a cada 2 min.
+  `/v1/chats` não entra: ele traria todas as conversas do dono para achar as mesmas 10.
+- **Por que esperar 60 s de silêncio (até 10 min).** Quem escreve em pedaços geraria uma rodada por mensagem.
+- **Por que uma origem própria, e não a do número de agente.** `RoundOrigin::Whatsapp` liga o `zap_reply`, que responde
+  direto. No número pessoal nada sai sem o dono.
+- **Por que a marca anda antes da rodada.** Se o servidor cair no meio, o aviso não sai duas vezes; a próxima rodada agendada
+  relê a conversa, porque a do vigia não conta para o `since`.
+- **Por que a rodada que leu a conversa avança a marca.** Vigia e rodada agendada liam a mesma mensagem, e o dono recebia dois
+  avisos dela. Vale o que a rodada leu de fato: a página cortada não cobre o que ficou de fora, e a conversa segue na fila. Dois
+  trechos com um buraco no meio não se somam: fica o mais novo.
+- **Por que a agendada só tira da fila o que levou ao dono.** Ela só registra o que passou do prazo, e o contato vigiado é para
+  avisar na hora: ler a conversa logo antes do vigia calava o aviso.
+- **Por que o vigia confere a marca antes de gravar.** A rodada que termina enquanto ele lê já andou a marca, e a velha por cima
+  punha a conversa de volta na fila.
+- **Por que 5 min de folga na marca.** O serviço grava a mensagem com a hora de quem mandou, e ela pode chegar depois de outra
+  mais nova. Os ids vistos nessa janela impedem a repetição.
+- **Por que 30 min por grupo.** Grupo não para, e uma rodada a cada 5 min gastaria a cota do dia.
+- **Por que uma última leitura só do WhatsApp.** O `since` da rodada anterior perdia a mensagem que lá ainda não passava do prazo
+  e tudo o que chegou com o serviço fora do ar. O dia a mais é o do Slack, e cobre o prazo máximo de `pending_after_hours`. A
+  rodada com origem (o vigia, um pedido pelo número de agente) lista as conversas sem conferir a janela, então não a avança.
+- **Por que conferir silêncio, serviço e máquina na hora de tirar da fila.** O vigia enfileira e o despachante roda depois: entre
+  um e outro o silêncio podia começar, e a rodada saía sem conseguir ler.
+- **Por que o banco não guarda o texto.** O arquivo das conversas é do `hangar-whatsapp`; a rodada guarda jid, nome, modo e hora.
+- **Por que o cartão do Assistente, e não o `whatsapp_draft`.** O rascunho do binário vence em 10 min, e a rodada roda com o dono
+  longe. O cartão guarda o texto, e o Aprovar cria e envia o rascunho na hora, com os tetos e a recusa a contato novo do
+  binário. O nome no cartão vem do serviço, não do modelo. A resposta perdida no caminho se confere pelo rascunho: o pendente é
+  recusado e o cartão volta a aberto; sem desfecho em 90 s, ele fica incerto e não oferece mandar de novo. A criação sem
+  resposta também o deixa incerto: falta o id para recusar o rascunho, que aprovado no app sairia junto com o do cartão.
+- **Por que o cartão guarda até onde a rodada leu.** Pela hora do cartão, a resposta do dono enquanto a rodada escrevia não
+  contava, e o Aprovar mandava a segunda. No grupo ele fala de tudo, e só a citação diz que aquilo foi respondido.
+- **Por que esse fechamento não tem Desfazer.** O vigia o fecharia de novo na volta seguinte, porque a mensagem do dono continua
+  depois do que a rodada leu; segurá-lo aberto pediria mais um estado no cartão.
+- **Por que `interrupted` é incerto.** O binário marca assim, na subida, todo rascunho que estava `sending` quando ele caiu: a
+  mensagem pode já ter ido. O `/send` recusado também só prova que nada saiu quando o rascunho aceita a recusa.
+- **Por que o cartão volta a aberto.** O teto de envios e a atualização do serviço passam sozinhos, e o cartão falho obrigava a pedir
+  outra resposta. O binário usa o mesmo código para o teto por minuto e o por dia, e os dois devolvem o cartão.
+- **Por que sem o código "1 A7".** Esse código sai pelo número de agente, com a prévia cortada; o que vai em nome do dono ele aprova
+  no app, com o texto inteiro.
+- **Limites.** O registro do binário diz sempre `desktop`, porque ele só aceita `desktop` ou `mobile` e o Aprovar não diz de qual
+  veio. O push dessa rodada leva só a frase com o nome do contato, também pelo número de agente: o resumo da conversa passaria pela
+  tela bloqueada e por outro serviço. Enquanto uma resposta aprovada não termina, outro envio pelo WhatsApp espera a vez.
+
+Os testes foram escritos e não rodaram na máquina de quem escreveu; nenhuma conversa real foi lida.
+
+## Responder a uma sessão de outro PC (31/12/2026)
+
+A página que lista as sessões de todos os PCs não conseguia responder às de fora: ela só tem a credencial de um. O repasse que já existia
+(`child_answer`, `send`) é de agente para agente e leva o remetente; aqui quem escreve é o dono.
+
+- **Por que lista fechada.** O repasse usa a credencial de dono daquele PC. Um caminho livre daria à página tudo o que ela abre, inclusive o que uma
+  credencial de aparelho não alcança.
+- **Por que o 401 de lá vira 502.** É a credencial deste PC recusada, não a da página; repassado, a página acharia que saiu da conta.
+- **Por que o 429 `erro_muitas_tentativas` também.** É o bloqueio por este PC repetir a credencial recusada; cru, a página acharia que a bloqueada é ela.
+- **Por que ter `code` não prova a recusa.** A fila da sessão que ainda abre grava e depois pode falhar com `queue_io` ou `runtime_reply_lost`, e o
+  `erro_envio_falhou` do "Conversar" quer dizer que o texto pode ter sido digitado. E falta de `code` não prova o contrário: `server_starting` vem como texto, e a
+  autenticação indisponível, em `error_code`; os dois saem antes de qualquer escrita.
+- **Por que o 502 vazio do Connect não se repete aqui.** Nas outras chamadas ele quer dizer que o Caddy não alcançou o Hangar, e o endereço salvo é tentado. O
+  Caddy também o dá quando o Hangar cai depois de receber, e com a espera longa da escrita isso duplicaria a mensagem. Não foi conferido num Caddy real.
+- **Por que 50 s de espera na escrita.** A sessão que troca de agente segura a porta de entrada por até 30 s, e com terminal a escrita só responde depois de
+  conferida na tela; prazo menor transformaria a recusa exata em incerta. Somados os 5 s de conexão do outro caminho, cabe nos 60 s da página. As leituras só têm prazo por leitura.
+- **Por que levar `X-Hangar-Client` e `X-Hangar-Machine`.** Sem eles, o `/input` de lá apaga o aparelho guardado do dono, e o agente deixa de saber que ele está no celular.
+- **Limite.** A cauda vai inteira a cada pedido, sem o `ETag` da rota de lá. As páginas antigas e o detalhe de um trabalho levam o `X-Hangar-History-Page`:
+  sem ele, o PC é antigo, ignorou o corte e devolveu a cauda.
+- **Por que esta máquina é 404.** A página já fala com ela por `/api/sessions`; um segundo caminho local não acrescenta nada.
+- **Por que as leituras vão pelo `open`, e não pelo `relay`.** O `relay` junta o corpo inteiro na memória e corta em 16 s: um vídeo, ou um histórico grande
+  numa rede lenta, não passaria. O `open` só tem prazo por leitura, e o `Range` segue para o vídeo poder ser avançado.
+- **Por que a leitura largada não troca a rota.** Quem fecha a conversa larga as miniaturas no meio. Nas outras chamadas isso faz a próxima começar pelo outro
+  caminho, e toda conversa com o PC da rede local passaria pelo Connect. O preço: um histórico cortado no meio do corpo também não troca a rota.
+- **Por que sem o `root`.** Com ele a rota de lá abre qualquer arquivo da pasta da sessão. A página só precisa do que a conversa cita, e essa conferência é a de lá.
+- **Por que página sem política ganha `sandbox`.** O arquivo sai na origem deste servidor. O HTML do Hangar vem sem política, porque já se isola num quadro, e a
+  página de login de uma rede no meio também: não dá para distinguir, e isoladas as duas funcionam. O 304 passa como veio, senão mudaria a cópia que o
+  navegador já tem.
+
+Os testes foram escritos e não rodaram na máquina de quem escreveu.
+
+## Apresentação do agente com resposta na sessão (30/12/2026)
+
+O dono pediu uma ideia "visualmente e não por texto" e recebia uma página presa na conversa, em que as escolhas não voltavam ao agente e
+que sumia com a sessão.
+
+- **`presentation` no `html_render`**, e não ferramenta nova: os apps só desenham a página dessa chamada, como no `before_after`.
+- **O agente manda dados ou manda tudo.** Cenas prontas (`map`, `flow`, `checklist`, `decisions`, `steps`), cena livre (`html`, `path`, `css`,
+  `js`) ou a tela inteira dele no lugar das cenas. `window.hangar` dá a qualquer uma as escolhas, a gravação e o envio.
+- **O botão na conversa** substitui a página embutida: o motor de página só nasce quando a pessoa abre.
+- **A resposta é mensagem da pessoa** na conversa de onde ela abriu a apresentação, inclusive uma guardada de outra sessão, e só sai com um toque
+  recente nela. Se o envio falha, no desktop o texto volta ao campo da conversa; no celular a tela só fecha depois de enviar, e as escolhas
+  gravadas permitem tentar de novo. Abrir e apagar guardada pede o mesmo toque.
+- **Chave por apresentação.** A moldura e o app a conhecem; o conteúdo de terceiro num iframe da cena também alcança a ponte e não a tem.
+- **Escolhas no servidor**, ao lado da página: abrir de novo, em qualquer aparelho, volta de onde parou. Cada tela manda só o que mudou nela,
+  porque a apresentação esquecida aberta num aparelho apagava o que foi respondido em outro.
+- **Guardar copia para `~/.hangar/apresentacoes/`**, fora de `paginas/`: a varredura de uma versão anterior apagaria a pasta. Só o dono lista, abre e apaga. Quando a página já sumiu, o
+  botão da conversa abre a cópia guardada dela.
+- **Convidado não publica apresentação com arquivo do disco**, como no `path`.
+
+**Limites.** App de antes desta versão mostra a apresentação como página comum e o envio copia o texto. No macOS o cartão abre a página
+no navegador do sistema, sem gravar nem enviar. A lista das guardadas só abre de dentro de uma apresentação, e a conversa arquivada no
+celular não a alcança.

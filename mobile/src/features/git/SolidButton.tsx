@@ -6,7 +6,7 @@ export function SolidButton({ label, icon, onPress, disabled = false, primary = 
   label: string; icon?: IconName; onPress: () => void; disabled?: boolean; primary?: boolean; grow?: boolean;
 }) {
   const { theme } = useUnistyles();
-  const ink = primary ? theme.ink.onAccent : theme.tokens.text.primary;
+  const ink = primary ? theme.ink.onAction : theme.tokens.text.primary;
   return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }} disabled={disabled} onPress={onPress}
     style={({ pressed }) => [styles.button, grow && styles.grow, primary && styles.primary, pressed && styles.pressed, disabled && styles.disabled]}>
     {icon ? <Icon name={icon} size={16} color={ink} /> : null}

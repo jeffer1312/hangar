@@ -2,6 +2,7 @@
 //! de porta; das portas que o Funnel aceita, a 8443 é a que sobra.
 use futures_util::future::BoxFuture;
 use serde_json::Value;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -61,9 +62,24 @@ pub struct Memo {
     failure: Mutex<Option<(Instant, String)>>,
     /// Último estado do Funnel confirmado ou aplicado; `None` = não se sabe.
     applied: Mutex<Option<bool>>,
+    /// Aceites de par em conferência: usam o Funnel antes de existir registro que o justifique.
+    holds: AtomicUsize,
+    /// O Funnel foi ligado por um aceite que ainda não tem registro: recusado, a varredura o desliga.
+    borrowed: AtomicBool,
+}
+
+/// Enquanto vive, a varredura não mexe no Funnel.
+pub struct Hold<'a>(&'a AtomicUsize);
+
+impl Drop for Hold<'_> {
+    fn drop(&mut self) { self.0.fetch_sub(1, Ordering::SeqCst); }
 }
 
 impl Memo {
+    pub fn hold(&self) -> Hold<'_> { self.holds.fetch_add(1, Ordering::SeqCst); Hold(&self.holds) }
+    pub fn held(&self) -> bool { self.holds.load(Ordering::SeqCst) > 0 }
+    pub fn borrowed(&self) -> bool { self.borrowed.load(Ordering::SeqCst) }
+    pub fn set_borrowed(&self, on: bool) { self.borrowed.store(on, Ordering::SeqCst); }
     pub fn applied(&self) -> Option<bool> { *self.applied.lock().unwrap_or_else(|e| e.into_inner()) }
     pub fn set_applied(&self, on: Option<bool>) { *self.applied.lock().unwrap_or_else(|e| e.into_inner()) = on; }
     pub fn forget_failure(&self) { *self.failure.lock().unwrap_or_else(|e| e.into_inner()) = None; }

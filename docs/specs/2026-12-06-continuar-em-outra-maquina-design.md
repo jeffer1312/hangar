@@ -248,7 +248,9 @@ espera o `commit`.
 | `GET /api/machine-moves/{id}` | dono, em A | fase, erro, `target` |
 | `POST /api/machine-moves/{id}/back` | dono, em A | "Voltar aqui", com o `abort` de B ou `force` |
 | `POST /api/machine-moves/incoming` | dono (A chamando B) | oferta (`dry_run` para a prévia) |
-| `PUT /api/machine-moves/incoming/{id}/package` | idem | corpo cru, teto 100 MiB (`http_body_limit`) |
+| `PUT /api/machine-moves/incoming/{id}/package` | idem | `tar` cru, teto 100 MiB (`http_body_limit`); o que a versão antiga manda |
+| `PUT /api/machine-moves/incoming/{id}/package/{part}?sha256=` | idem | parte do pacote compactado, até 16 MiB |
+| `POST /api/machine-moves/incoming/{id}/package` | idem | todas as partes chegaram |
 | `POST /api/machine-moves/incoming/{id}/open` | idem | 202; importa e abre |
 | `GET /api/machine-moves/incoming/{id}` | idem | fase, `target`, erro com `etapa` e `nao_desfeito` |
 | `POST /api/machine-moves/incoming/{id}/commit` · `/abort` | idem | fecha o desfazer · desfaz (recusa depois de `opened`) |

@@ -115,6 +115,7 @@ describe('Servidores: lista agrupada e endereço alternativo', () => {
     await render();
     expect(container.querySelector(`[aria-label="${m.config_maquinas_testar()}"]`)).toBeNull();
     await click(machine.label);
+    await click(m.mobile_machines_name_tag());
     expect(container.querySelector(`input[aria-label="${m.mobile_machines_endpoint()}"]`)).not.toBeNull();
     expect(calls('/api/config')).toHaveLength(0);
   });
@@ -187,6 +188,7 @@ describe('Máquinas: cadastro do aparelho', () => {
     await useServers.getState().load();
     const before = structuredClone(useServers.getState().servers);
     await render(); await click(useServers.getState().servers[0].label);
+    await click(m.mobile_machines_name_tag());
     await type(m.mobile_machines_label(), 'fixture-draft');
     await type(m.mobile_machines_endpoint(), duplicate.baseUrl);
     await click(m.mobile_machines_save());
@@ -199,6 +201,7 @@ describe('Máquinas: cadastro do aparelho', () => {
 
   it('guarda a identidade comprovada durante a edição quando o cadastro antigo ainda não tinha uma', async () => {
     await render(); await click(useServers.getState().servers[0].label);
+    await click(m.mobile_machines_name_tag());
     await type(m.mobile_machines_endpoint(), 'https://replacement.test');
     await click(m.mobile_machines_save());
     expect(useServers.getState().servers[0].lan).toEqual({ url: '', id: 'server-a' });
@@ -227,6 +230,7 @@ describe('Máquinas: cadastro do aparelho', () => {
       return original(url, init);
     });
     await render(); await click(useServers.getState().servers[0].label);
+    await click(m.mobile_machines_name_tag());
     await type(m.mobile_machines_endpoint(), 'https://replacement.test');
     await click(m.mobile_machines_save());
 
@@ -240,6 +244,7 @@ describe('Máquinas: cadastro do aparelho', () => {
 
   it('edita o apelido e persiste sem recriar a máquina nem trocar a seleção', async () => {
     await render(); await click(useServers.getState().servers[0].label);
+    await click(m.mobile_machines_name_tag());
     await type(m.mobile_machines_label(), 'fixture-renamed');
     await click(m.mobile_machines_save());
     expect(useServers.getState().servers[0]).toEqual({ ...machine, label: 'fixture-renamed' });
@@ -249,6 +254,7 @@ describe('Máquinas: cadastro do aparelho', () => {
 
   it('não envia token enquanto digita URL e preserva cadastro e rascunho se o teste falha', async () => {
     await render(); await click(useServers.getState().servers[0].label);
+    await click(m.mobile_machines_name_tag());
     await type(m.mobile_machines_label(), 'fixture-draft');
     await type(m.mobile_machines_endpoint(), 'https://new.test');
     expect(mocks.fetch.mock.calls.some(([url]) => String(url).startsWith('https://new.test'))).toBe(false);
@@ -281,6 +287,7 @@ describe('Máquinas: cadastro do aparelho', () => {
       return original(url, init);
     });
     await render(); await click(useServers.getState().servers[0].label);
+    await click(m.mobile_machines_name_tag());
     await type(m.mobile_machines_label(), 'fixture-draft');
     await type(m.mobile_machines_endpoint(), 'https://replacement.test');
     expect(mocks.fetch.mock.calls.some(([url]) => String(url).startsWith('https://replacement.test'))).toBe(false);
@@ -310,6 +317,7 @@ describe('Máquinas: cadastro do aparelho', () => {
       if (url === 'https://same-machine.test/api/config') return pendingConfig;
       return original(url, init);
     });
+    await click(m.mobile_machines_name_tag());
     await type(m.mobile_machines_endpoint(), 'https://same-machine.test');
     await click(m.mobile_machines_save());
     const destination = () => mocks.fetch.mock.calls.filter(([url]) => String(url).startsWith('https://same-machine.test'));
@@ -352,6 +360,7 @@ describe('Máquinas: ajustes no servidor', () => {
     await click(m.mobile_machines_save());
     expect(useServers.getState().servers[0].lan?.id).toBe('new-id');
     await click('fixture-back'); await click('fixture-back');
+    await click(m.mobile_machines_name_tag());
     await type(m.mobile_machines_endpoint(), 'https://replacement.test');
     await click(m.mobile_machines_save());
     expect(useServers.getState().servers[0].baseUrl).toBe('https://replacement.test');
@@ -443,6 +452,7 @@ describe('Máquinas: conexão e saída', () => {
     const original = mocks.fetch.getMockImplementation()!;
     mocks.fetch.mockImplementation(async (url: string, init?: RequestInit) => url.startsWith('https://late.test/api/peers/prova?')
       ? pending : original(url, init));
+    await click(m.mobile_machines_name_tag());
     await type(m.mobile_machines_endpoint(), 'https://late.test'); await click(m.mobile_machines_save());
     const destination = () => mocks.fetch.mock.calls.filter(([url]) => String(url).startsWith('https://late.test'));
     expect(destination()).toHaveLength(1);

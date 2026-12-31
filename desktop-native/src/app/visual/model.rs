@@ -1,5 +1,5 @@
 //! Contas sem tela dos prints de antes e depois: a leitura da rota `visual`, o texto da porcentagem e dos tamanhos, o
-//! endereço curto, o interruptor da conversa, a máscara arrastada e o turno de cada par na conversa.
+//! endereço curto, a máscara arrastada e o turno de cada par na conversa.
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -7,12 +7,12 @@ use std::collections::BTreeMap;
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, Hash)]
 pub(in crate::app) struct Rect { pub(in crate::app) x: u32, pub(in crate::app) y: u32, pub(in crate::app) w: u32, pub(in crate::app) h: u32 }
 
-/// Um par de prints: o de antes da primeira edição do turno e o do fim dele.
+/// Um par de prints, o de antes e o de depois.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub(in crate::app) struct Pair {
     pub(in crate::app) id: String,
     #[serde(default)] pub(in crate::app) url: String,
-    /// `auto` (tirado pelo Hangar, com a diferença devolvida ao agente) ou `tool`.
+    /// `tool`, `owner` ou `auto` (par antigo, tirado sozinho no turno, com a diferença devolvida ao agente).
     #[serde(default)] pub(in crate::app) source: String,
     /// Hora do print de antes, em ms.
     #[serde(default)] pub(in crate::app) created_at: u64,
@@ -38,18 +38,11 @@ impl Pair {
     }
 }
 
-/// `GET /api/sessions/{name}/visual`: `enabled` é o efetivo.
+/// `GET /api/sessions/{name}/visual`.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub(in crate::app) struct Listing {
-    #[serde(default)] pub(in crate::app) enabled: bool,
     /// Do mais novo para o mais velho.
     #[serde(default)] pub(in crate::app) pairs: Vec<Pair>,
-}
-
-
-impl Listing {
-    /// A resposta do interruptor só vale para o estado dele: os pares dela podem ser mais velhos que os da lista atual.
-    pub(in crate::app) fn take_switch(&mut self, answer: &Listing) { self.enabled = answer.enabled; }
 }
 
 /// O teto de máscaras por par no servidor.
@@ -69,10 +62,6 @@ impl Shot {
         match self { Shot::Before => "before.png", Shot::After => "after.png", Shot::Diff => "diff.png" }
     }
 }
-
-/// O que o PUT do interruptor da conversa leva ao trocar o estado `enabled`: desligar grava `false`; ligar volta ao
-/// padrão (`None`), que é ligado.
-pub(in crate::app) fn session_choice(enabled: bool) -> Option<bool> { enabled.then_some(false) }
 
 /// "14%", "0,4%", "0%": abaixo de 1% uma casa, com a vírgula ou o ponto do idioma (`decimal`).
 pub(in crate::app) fn percent(changed: f64, decimal: &str) -> String {
@@ -209,22 +198,6 @@ mod tests {
     }
 
     #[test]
-    fn the_switch_answer_keeps_the_pairs_of_the_current_listing() {
-        let masked = Pair { id: "2-0".into(), masks: vec![Rect { x: 1, y: 1, w: 5, h: 5 }], ..Default::default() };
-        let mut current = Listing { enabled: true, pairs: vec![masked.clone()] };
-        let answer = Listing { enabled: false, pairs: vec![Pair { id: "1-0".into(), ..Default::default() }] };
-        current.take_switch(&answer);
-        assert!(!current.enabled);
-        assert_eq!(current.pairs, vec![masked], "o retrato atrasado não troca os pares nem tira máscaras");
-    }
-
-    #[test]
-    fn turning_off_is_recorded_and_turning_on_goes_back_to_the_default() {
-        assert_eq!(session_choice(true), Some(false));
-        assert_eq!(session_choice(false), None);
-    }
-
-    #[test]
     fn mask_is_the_dragged_area_in_print_pixels() {
         // Imagem de 1280×800 desenhada em 640×400 a partir de (100, 50).
         let frame = (100., 50., 640., 400.);
@@ -276,11 +249,10 @@ mod tests {
 
     #[test]
     fn the_listing_reads_the_contract() {
-        let json = serde_json::json!({"enabled": true, "session": null, "pairs": [{"id": "1-0", "url": "http://localhost:5173/",
+        let json = serde_json::json!({"enabled": true, "pairs": [{"id": "1-0", "url": "http://localhost:5173/",
             "source": "auto", "created_at": 1, "width": 1280, "height": 800, "before_bytes": 1, "after_bytes": 2, "changed": 0.5,
             "regions": [{"x": 1, "y": 2, "w": 3, "h": 4}], "masks": []}]});
         let listing: Listing = serde_json::from_value(json).unwrap();
-        assert!(listing.enabled);
         assert_eq!(listing.pairs[0].regions, vec![Rect { x: 1, y: 2, w: 3, h: 4 }]);
         let masked = Pair { masks: vec![Rect { x: 1, y: 1, w: 5, h: 5 }], ..listing.pairs[0].clone() };
         assert_ne!(masked.masks_tag(), listing.pairs[0].masks_tag(), "máscara nova pede outra imagem da diferença");

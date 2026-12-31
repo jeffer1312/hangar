@@ -3,13 +3,14 @@
 use hangar_workspace::process::{self, Output};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     process::Command,
     time::Duration,
 };
 
-/// Teto do pacote: o mesmo corpo máximo que o destino aceita.
+/// Teto do pacote num pedido só: o corpo máximo que o destino aceita. Em partes vale o `intake::MAX_WHOLE_BYTES`.
 pub const MAX_PACKAGE_BYTES: u64 = 100 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(600);
 const LARGEST_SHOWN: usize = 10;
@@ -26,6 +27,9 @@ pub struct GitManifest {
     /// Vai vazio: ninguém compara, mas a versão anterior recusa o manifesto sem o campo.
     pub bundle_sha256: String,
     pub bytes: u64,
+    /// O estado exato da pasta (commit, stage e arquivos): duas sessões com o mesmo estado saíram da mesma pasta.
+    #[serde(default)]
+    pub state: Option<String>,
 }
 
 #[derive(Debug)]
@@ -228,13 +232,15 @@ fn without_userinfo(url: &str) -> String {
     }
 }
 
-fn snapshot_commit(git: &dyn Fn() -> Command, index: &Path, parent: &str, message: &str) -> Result<String> {
+/// O commit do retrato e a árvore dele.
+fn snapshot_commit(git: &dyn Fn() -> Command, index: &Path, parent: &str, message: &str) -> Result<(String, String)> {
     let tree = ok(git().env("GIT_INDEX_FILE", index).arg("write-tree"))?;
     // Identidade fixa: a origem pode não ter user.email, e o retrato não é commit de ninguém.
-    ok(git()
+    let commit = ok(git()
         .env("GIT_AUTHOR_NAME", "Hangar").env("GIT_AUTHOR_EMAIL", "hangar@localhost")
         .env("GIT_COMMITTER_NAME", "Hangar").env("GIT_COMMITTER_EMAIL", "hangar@localhost")
-        .args(["commit-tree", "--no-gpg-sign", &tree, "-p", parent, "-m", message]))
+        .args(["commit-tree", "--no-gpg-sign", &tree, "-p", parent, "-m", message]))?;
+    Ok((commit, tree))
 }
 
 fn valid_id(id: &str) -> bool {
@@ -250,13 +256,32 @@ fn in_ref(id: &str) -> String {
 }
 
 /// Monta o bundle em `out_dir` (absoluto) sem mudar refs, índice, pasta nem stash da origem.
-pub fn export(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64) -> Result<Export> {
+/// `leave`: os arquivos novos, sem commit, que ficam na origem.
+pub fn export(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64, leave: &[String]) -> Result<Export> {
     check(git_cwd)?;
-    export_unchecked(git_cwd, id, out_dir, max_bytes)
+    export_unchecked(git_cwd, id, out_dir, max_bytes, leave)
+}
+
+/// Tira a ref que um `export` interrompido deixou na origem; sem ela, não faz nada.
+pub fn forget_export(git_cwd: &Path, id: &str) -> Result<()> {
+    if !valid_id(id) {
+        return Err(fail(INVALID, "id inválido"));
+    }
+    git_ok(git_cwd, &["update-ref", "-d", &out_ref(id)]).map(drop)
 }
 
 /// O `export` para quem acabou de passar pelo `check`.
-pub fn export_unchecked(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64) -> Result<Export> {
+pub fn export_unchecked(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64, leave: &[String]) -> Result<Export> {
+    export_with(git_cwd, id, out_dir, max_bytes, leave, false, |_| Ok(())).map(|(export, ())| export)
+}
+
+/// O pacote da prévia, sem teto, e o que cada um de `items` (arquivos e pastas novos) pesa nele, já comprimido.
+pub fn export_weighed(git_cwd: &Path, id: &str, out_dir: &Path, items: &[String]) -> Result<(Export, BTreeMap<String, u64>)> {
+    export_with(git_cwd, id, out_dir, u64::MAX, &[], true, |job| job.weights(items))
+}
+
+/// `weighed`: os objetos soltos saem comprimidos como no pacote. `inspect` corre com os retratos ainda no disco.
+fn export_with<T>(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64, leave: &[String], weighed: bool, inspect: impl FnOnce(&ExportJob) -> Result<T>) -> Result<(Export, T)> {
     if !valid_id(id) {
         return Err(fail(INVALID, "id inválido"));
     }
@@ -265,13 +290,15 @@ pub fn export_unchecked(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64
     }
     fs::create_dir_all(out_dir).map_err(|e| fail(FAILED, format!("criar a pasta do pacote: {e}")))?;
     // Sobra de uma tentativa anterior com o mesmo id (processo que caiu no meio).
-    git_ok(git_cwd, &["update-ref", "-d", &out_ref(id)])?;
+    forget_export(git_cwd, id)?;
     let [index, real] = <[PathBuf; 2]>::try_from(git_paths(git_cwd, &["index", "objects"])?)
         .map_err(|_| fail(FAILED, "git rev-parse --git-path respondeu fora do esperado"))?;
     let job = ExportJob {
         cwd: git_cwd,
         id,
         max_bytes,
+        leave,
+        weighed,
         temp_index: out_dir.join(format!("{id}.index")),
         bundle: out_dir.join(format!("{id}.bundle")),
         objects: out_dir.join(format!("{id}.objects")),
@@ -279,7 +306,7 @@ pub fn export_unchecked(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64
     };
     fs::create_dir_all(&job.objects).map_err(|e| fail(FAILED, format!("criar a pasta dos objetos: {e}")))?;
     fs::copy(&index, &job.temp_index).map_err(|e| fail(FAILED, format!("copiar o índice: {e}")))?;
-    let result = job.run();
+    let result = job.run().and_then(|export| Ok((export, inspect(&job)?)));
     let _ = fs::remove_file(&job.temp_index);
     let _ = fs::remove_dir_all(&job.objects);
     if result.is_err() {
@@ -292,6 +319,8 @@ struct ExportJob<'a> {
     cwd: &'a Path,
     id: &'a str,
     max_bytes: u64,
+    leave: &'a [String],
+    weighed: bool,
     temp_index: PathBuf,
     bundle: PathBuf,
     /// Os objetos dos retratos: numa pasta à parte que lê os da origem, porque só o pacote os leva.
@@ -312,7 +341,77 @@ pub fn branch_of(cwd: &Path) -> Result<Option<String>> {
     }
 }
 
+/// A raiz da pasta de trabalho: a sessão pode estar aberta numa subpasta.
+pub fn root_of(cwd: &Path) -> Result<PathBuf> { git_ok(cwd, &["rev-parse", "--show-toplevel"]).map(PathBuf::from) }
+
+/// Solta a branch da pasta, no mesmo commit e com os arquivos como estão: a pasta que ficou não impede a sessão de voltar.
+pub fn detach(cwd: &Path) -> Result<()> { git_ok(cwd, &["checkout", "-q", "--detach"]).map(drop) }
+
+/// Dos `items` que chegaram com `files`, os que nada ignora aqui entram no `info/exclude`: a regra era só da outra máquina, e
+/// sem ela o `.env` iria no próximo commit.
+pub fn ignore_here(cwd: &Path, items: &[String], files: &[crate::extra::ExtraFile]) -> Result<()> {
+    if files.is_empty() { return Ok(()); }
+    let input = files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>().join("\0");
+    let out = process::run_program_with_input(git(cwd).args(["check-ignore", "-z", "--stdin"]), input.as_bytes(), TIMEOUT)
+        .map_err(|e| fail(FAILED, e.detail.as_str().unwrap_or("git falhou").to_owned()))?;
+    // 1: nenhum deles é ignorado.
+    if !matches!(out.code, 0 | 1) { return Err(fail(FAILED, hangar_workspace::git::scrub(&out.reason("git check-ignore falhou")))); }
+    let known: std::collections::HashSet<&str> = out.stdout.split('\0').collect();
+    let items = crate::extra::sorted(items);
+    let seen: std::collections::BTreeSet<&str> = files.iter().filter(|file| !known.contains(file.path.as_str()))
+        .filter_map(|file| crate::extra::holder(&items, &file.path)).map(|at| items[at].as_str()).filter(|item| !item.contains('\n')).collect();
+    if seen.is_empty() { return Ok(()); }
+    let exclude = git_paths(cwd, &["info/exclude"])?.remove(0);
+    let io = |e: std::io::Error| fail(FAILED, format!("gravar as regras do que é ignorado: {e}"));
+    // Em bytes e só acrescentando: as regras que a pessoa já tinha não são reescritas.
+    let before = match fs::read(&exclude) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        read => read.map_err(io)?,
+    };
+    let rules: String = seen.into_iter().map(exclude_rule).filter(|rule| !before.split(|byte| *byte == b'\n').any(|line| line == rule.as_bytes()))
+        .map(|rule| format!("{rule}\n")).collect();
+    if rules.is_empty() { return Ok(()); }
+    let gap = if before.is_empty() || before.ends_with(b"\n") { "" } else { "\n" };
+    if let Some(dir) = exclude.parent() { fs::create_dir_all(dir).map_err(io)?; }
+    fs::OpenOptions::new().create(true).append(true).open(&exclude)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, format!("{gap}{rules}").as_bytes())).map_err(io)
+}
+
+/// O caminho como regra que só casa com ele, a partir da raiz.
+fn exclude_rule(path: &str) -> String {
+    let mut rule = String::from("/");
+    for c in path.chars() {
+        if matches!(c, '*' | '?' | '[' | '\\') { rule.push('\\'); }
+        rule.push(c);
+    }
+    if rule.ends_with(' ') { rule.insert(rule.len() - 1, '\\'); }
+    rule
+}
+
 impl ExportJob<'_> {
+    fn weights(&self, items: &[String]) -> Result<BTreeMap<String, u64>> {
+        let items = crate::extra::sorted(items);
+        let staged = ok(self.git().env("GIT_INDEX_FILE", &self.temp_index).args(["ls-files", "-s", "-z"]))?;
+        let new: Vec<(usize, &str)> = staged.split('\0').filter_map(|entry| {
+            let (meta, path) = entry.split_once('\t')?;
+            Some((crate::extra::holder(&items, path)?, meta.split(' ').nth(1)?))
+        }).collect();
+        let mut out: BTreeMap<String, u64> = items.iter().map(|item| (item.clone(), 0)).collect();
+        if new.is_empty() { return Ok(out); }
+        // O conteúdo que está em mais de um item segue no pacote quando só um sai: não é peso de nenhum.
+        let mut owners: BTreeMap<&str, Option<usize>> = BTreeMap::new();
+        for (at, sha) in new { owners.entry(sha).and_modify(|owner| if *owner != Some(at) { *owner = None; }).or_insert(Some(at)); }
+        let input: String = owners.keys().map(|sha| format!("{sha}\n")).collect();
+        // Só a pasta dos objetos novos: o que o repositório já tinha não pesa no pacote por causa do item.
+        let sizes = process::run_program_with_input(self.git().env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES").env("GIT_NO_LAZY_FETCH", "1")
+            .args(["cat-file", "--batch-check=%(objectsize:disk)"]), input.as_bytes(), TIMEOUT)
+            .map_err(|e| fail(FAILED, e.detail.as_str().unwrap_or("git falhou").to_owned()))?;
+        for (owner, size) in owners.values().zip(sizes.stdout.lines()) {
+            if let Some(total) = owner.and_then(|at| out.get_mut(&items[at])) { *total += size.trim().parse::<u64>().unwrap_or(0); }
+        }
+        Ok(out)
+    }
+
     /// O git da origem com os objetos novos na pasta à parte.
     fn git(&self) -> Command {
         let mut c = git(self.cwd);
@@ -326,13 +425,18 @@ impl ExportJob<'_> {
         let origin = origin_url(cwd)?;
         let tip = git_ok(cwd, &["rev-parse", "HEAD^{commit}"])?;
         let branch = branch_of(cwd)?;
-        let index = snapshot_commit(&git, temp_index, &tip, &format!("hangar machine move {id} index"))?;
-        ok(git().env("GIT_INDEX_FILE", temp_index).args(["add", "--all", "--", ":/"]))?;
+        let (index, index_tree) = snapshot_commit(&git, temp_index, &tip, &format!("hangar machine move {id} index"))?;
+        let mut add = git();
+        if self.weighed { add.args(["-c", "core.looseCompression=-1"]); }
+        add.env("GIT_INDEX_FILE", temp_index).args(["add", "--all", "--", ":/"]);
+        // `literal`: nome com `*` ou `[` não vira padrão e não deixa outro arquivo para trás.
+        for path in self.leave { add.arg(format!(":(exclude,literal){}", path.trim_end_matches('/'))); }
+        ok(&mut add)?;
         // Pasta com repositório próprio dentro entra como submódulo no retrato.
         if has_gitlink(&ok(git().env("GIT_INDEX_FILE", temp_index).args(["ls-files", "-s", "-z"]))?) {
             return Err(fail(SUBMODULE, "há um repositório git dentro da pasta"));
         }
-        let worktree = snapshot_commit(&git, temp_index, &index, &format!("hangar machine move {id} worktree"))?;
+        let (worktree, worktree_tree) = snapshot_commit(&git, temp_index, &index, &format!("hangar machine move {id} worktree"))?;
         let reference = out_ref(id);
         ok(git().args(["update-ref", &reference, &worktree, ""]))?;
         let created = ok(git().args(["bundle", "create", "-q"]).arg(bundle)
@@ -346,9 +450,14 @@ impl ExportJob<'_> {
             e.largest = largest_new(&git, &worktree)?;
             return Err(e);
         }
+        let mut state = crate::archive::Sha256::new();
+        for part in [cwd.to_string_lossy().as_ref(), &tip, &index_tree, &worktree_tree] {
+            state.update(part.as_bytes());
+            state.update(b"\0");
+        }
         Ok(Export {
             bundle: bundle.clone(),
-            manifest: GitManifest { id: id.to_owned(), branch, tip, index, worktree, origin, bundle_sha256: String::new(), bytes },
+            manifest: GitManifest { id: id.to_owned(), branch, tip, index, worktree, origin, bundle_sha256: String::new(), bytes, state: Some(state.hex()) },
         })
     }
 }

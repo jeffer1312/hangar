@@ -53,6 +53,18 @@ pub fn http_client() -> reqwest::ClientBuilder {
     }
 }
 
+/// O outro lado atendeu, mas não tem certificado válido para o nome. O Caddy sem certificado recusa com
+/// `internal_error`; o `frps` sem túnel para o nome recusa com `unrecognized_name`, que é máquina desligada.
+pub fn lacks_certificate(error: &(dyn std::error::Error + 'static)) -> bool {
+    if let Some(tls) = error.downcast_ref::<rustls::Error>() {
+        return matches!(tls, rustls::Error::AlertReceived(rustls::AlertDescription::InternalError) | rustls::Error::InvalidCertificate(_));
+    }
+    // O `source` de um `io::Error` pula o erro que ele embrulha.
+    let wrapped = error.downcast_ref::<std::io::Error>().and_then(std::io::Error::get_ref)
+        .map(|inner| inner as &(dyn std::error::Error + 'static));
+    wrapped.or_else(|| error.source()).is_some_and(lacks_certificate)
+}
+
 /// Todo socket TCP do servidor, aceito ou aberto. Sem isso o Nagle segura o último pedaço de uma
 /// resposta em pedaços até o ACK atrasado do outro lado; o asyncio do Python já liga sozinho.
 pub fn nodelay(tcp: &mut tokio::net::TcpStream) {

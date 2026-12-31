@@ -198,6 +198,8 @@ pub struct SessionInfo {
     pub worktree_gone: bool,
     /// Raiz do repositório onde o agente trabalha quando saiu do da pasta de abertura; `None` = o cwd.
     pub git_cwd: Option<String>,
+    /// Nome do repositório, o mesmo em todas as worktrees dele; ausente fora de um repositório ou em servidor antigo.
+    #[serde(default)] pub repo: Option<String>,
     /// Servidores MCP criados por plugin (`$.tool.register`); a pele Terminal deixa as chamadas deles fora da dobra.
     #[serde(default)]
     pub plugin_tool_servers: Vec<String>,
@@ -312,6 +314,9 @@ pub struct PairExternalEntry {
     /// Quem é, quando o par veio da empresa no Hangar Connect; sem ela, vale o nome de sempre (`owner`).
     #[serde(default)]
     pub person: Option<PairPerson>,
+    /// A máquina dele não abre daqui: `certificate` (o endereço está sem certificado) ou `offline`.
+    #[serde(default)]
+    pub down: Option<String>,
 }
 
 impl PairExternalEntry {

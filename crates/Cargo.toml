@@ -41,6 +41,7 @@ members = [
     "hangar-docs",
     "hangar-dream",
     "hangar-ext-channel",
+    "hangar-git-login",
     "hangar-group-store",
     "hangar-guest-accounts",
     "hangar-guest-schema",
@@ -65,6 +66,7 @@ members = [
     "hangar-memory-service",
     "hangar-mission",
     "hangar-mods",
+    "hangar-music",
     "hangar-nav-client",
     "hangar-night",
     "hangar-notice-actions",
@@ -78,6 +80,7 @@ members = [
     "hangar-orq",
     "hangar-orq-panel",
     "hangar-other-terminal-policy",
+    "hangar-own-assistant",
     "hangar-package",
     "hangar-pages",
     "hangar-pane-list",
@@ -130,6 +133,7 @@ members = [
     "hangar-usage-diary",
     "hangar-vault",
     "hangar-vault-keys",
+    "hangar-vault-proxy",
     "hangar-video",
     "hangar-visual",
     "hangar-voice",
@@ -161,6 +165,7 @@ hangar-pane-list = { path = "hangar-pane-list" }
 hangar-claude-engine = { path = "hangar-claude-engine" }
 hangar-config-bundle = { path = "hangar-config-bundle" }
 hangar-main-machine = { path = "hangar-main-machine" }
+hangar-git-login = { path = "hangar-git-login" }
 hangar-workspace = { path = "hangar-workspace" }
 tar = { version = "=0.4.46", default-features = false }
 hangar-harness-hooks = { path = "hangar-harness-hooks" }
@@ -174,6 +179,7 @@ hangar-speech = { path = "hangar-speech" }
 hangar-plugin-state = { path = "hangar-plugin-state" }
 hangar-vault = { path = "hangar-vault" }
 hangar-vault-keys = { path = "hangar-vault-keys" }
+hangar-vault-proxy = { path = "hangar-vault-proxy" }
 hangar-restart-intent = { path = "hangar-restart-intent" }
 hangar-group-store = { path = "hangar-group-store" }
 hangar-interaction-policy = { path = "hangar-interaction-policy" }
@@ -217,6 +223,7 @@ hangar-install-setup = { path = "hangar-install-setup" }
 hangar-cliproxy-setup = { path = "hangar-cliproxy-setup" }
 hangar-managed-binary = { path = "hangar-managed-binary" }
 hangar-whatsapp = { path = "hangar-whatsapp" }
+hangar-own-assistant = { path = "hangar-own-assistant" }
 hangar-zap = { path = "hangar-zap" }
 hangar-agy-mic = { path = "hangar-agy-mic" }
 hangar-webrtc = { path = "hangar-webrtc" }
@@ -285,6 +292,8 @@ reqwest = { version = "=0.13.4", default-features = false, features = ["stream"]
 # Já vêm pelo reqwest/rustls; declarados aqui para o `hangar-core` compartilhar o `ClientConfig` em `OnceLock`.
 rustls = { version = "=0.23.45", default-features = false, features = ["std", "tls12", "aws_lc_rs"] }
 rustls-platform-verifier = "=0.7.1"
+rustls-native-certs = "=0.8.4"
+rcgen = { version = "=0.14.10", default-features = false, features = ["aws_lc_rs"] }
 subtle = "=2.6.1"
 tracing = "=0.1.44"
 tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["fmt", "std"] }
@@ -319,6 +328,7 @@ hangar-plugins = { path = "hangar-plugins" }
 hangar-workflows = { path = "hangar-workflows" }
 hangar-http-file = { path = "hangar-http-file" }
 hangar-desktop-theme = { path = "hangar-desktop-theme" }
+hangar-music = { path = "hangar-music" }
 hangar-shortcut-transfer = { path = "hangar-shortcut-transfer" }
 hangar-sidecar-prune = { path = "hangar-sidecar-prune" }
 hangar-usage-diary = { path = "hangar-usage-diary" }

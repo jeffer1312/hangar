@@ -106,6 +106,12 @@ pub struct Handoff {
     /// A outra máquina não respondeu no `opening`: a sessão fica parada aqui.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub uncertain: bool,
+    /// O tamanho do pacote montado, o que de fato é enviado.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_bytes: Option<u64>,
+    /// Quanto do pacote a outra máquina já recebeu.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_bytes: Option<u64>,
 }
 
 /// Etiqueta do grupo da sessão: texto curto e chave de cor das etiquetas (`slate`…`violet`), nunca valor de cor.
@@ -156,7 +162,8 @@ pub struct CurrentTool {
 /// Par de fora do grupo da sessão. `level` é o acesso DESTA sessão sob ele (`full`/`view`);
 /// `pending` = o par tem acesso completo e esta sessão ainda não (espera o "Liberar");
 /// `requested` = a outra pessoa pediu acesso completo a esta sessão e o dono ainda não respondeu;
-/// `person` = quem é, quando o par veio da empresa no Hangar Connect.
+/// `person` = quem é, quando o par veio da empresa no Hangar Connect;
+/// `down` = a máquina dele não abre daqui: `certificate` (o endereço está sem certificado) ou `offline`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairExternal {
     pub alias: String,
@@ -169,6 +176,8 @@ pub struct PairExternal {
     pub requested: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub person: Option<PairPerson>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub down: Option<String>,
 }
 
 /// A pessoa da empresa do outro lado de um par ou convite. `display_name` vazio = nome desconhecido: o
@@ -261,6 +270,9 @@ pub struct SessionRow {
     pub worktree_gone: bool,
     #[serde(default)]
     pub git_cwd: Option<String>,
+    /// Nome do repositório (a pasta do checkout principal), o mesmo em todas as worktrees dele.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
     #[serde(default)]
     pub git_dirty: Option<u32>,
     #[serde(default)]

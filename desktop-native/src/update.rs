@@ -1048,6 +1048,9 @@ impl Updater {
 
     pub fn server_outdated(&self) -> bool { outdated(self.active_api) }
 
+    /// O botão da barra está à vista: a barra conta o lugar dele.
+    pub fn shows_button(&self) -> bool { self.all_running || !matches!(self.run, Run::Idle) || self.idle_visible(&self.plan()) }
+
     pub fn active_api(&self) -> Option<u32> { self.active_api }
 
     /// Versão do servidor ativo e a deste app, para a explicação do aviso.
@@ -1525,6 +1528,11 @@ impl Updater {
     }
 
     /// Rótulo curto e explicação do botão parado, conforme o plano.
+    /// O rótulo da pílula com a atualização parada; `None` enquanto ela roda, que troca de texto a cada etapa.
+    pub fn idle_label(&self) -> Option<String> {
+        (!self.all_running && matches!(self.run, Run::Idle)).then(|| self.idle_texts(&self.plan()).0)
+    }
+
     fn idle_texts(&self, plan: &Plan) -> (String, String) {
         if !plan.visible() && self.idle_visible(plan) {
             return (tr_shared("update_all_button", &[("n", &self.update_all_count().to_string())]), tr_shared("update_all_title", &[]));

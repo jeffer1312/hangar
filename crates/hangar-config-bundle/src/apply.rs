@@ -1314,17 +1314,17 @@ fn remove_folder_entry(context: &Context, backups: &Path, item: &str, name: &str
 /// A pasta e o nome de uma entrada de arquivos, quando ela pode existir no item.
 fn folder_entry<'a>(item: &str, name: &'a str) -> Option<(&'a str, &'a str)> {
     let allowed: &[&str] = match item {
-        "claude_instructions" => &["rules", ""],
+        rules::ITEM => rules::FOLDERS,
         "claude_skills" => &["skills"],
         "claude_agents" => &["agents", "commands", "output-styles"],
         "claude_hooks" => &["hooks"],
         _ => &[],
     };
     let (folder, base) = name.rsplit_once('/').unwrap_or(("", name));
-    (allowed.contains(&folder)
+    ((allowed.contains(&folder) || item == rules::ITEM && folder.is_empty())
         && !base.is_empty()
         && ![".", ".."].contains(&base)
-        && (!folder.is_empty() || base.ends_with(".md"))
+        && (item != rules::ITEM || rules::accepts(folder, base))
         && !escapes(name))
     .then_some((folder, base))
 }

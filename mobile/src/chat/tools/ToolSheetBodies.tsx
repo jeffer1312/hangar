@@ -86,6 +86,9 @@ function kindLabel(kind: SheetModel['kind'], name: string | null | undefined): s
   }
 }
 
+/** O rótulo da folha pelo nome da ferramenta, para a chamada cujo texto ainda não chegou. */
+export const sheetLabel = (name: string | null | undefined) => kindLabel(toolSheetKind(name), name);
+
 const notesCount = (n: number) => (n === 1 ? m.mobile_tool_sheet_found_1() : m.mobile_tool_sheet_found({ n }));
 const sourcesCount = (n: number) => (n === 1 ? m.mobile_tool_sheet_sources_1() : m.mobile_tool_sheet_sources({ n }));
 

@@ -203,7 +203,7 @@ impl TermView {
             snapshot: self.cached_snapshot.clone(),
             line_cache: self.line_cache.clone(),
             foreground: crate::theme::text(),
-            background: crate::theme::background(),
+            background: crate::theme::page_background(),
         }
     }
 

@@ -395,7 +395,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   recente primeiro), e o motor hidrata a página em ordem. Aprovação pendente vem do retrato do cano
   (`pendentes`); pergunta assíncrona mais antiga que a página fica no estado que o Hangar grava na
   vista (`async_*`). Sem `async_seeded` na vista (vida anterior a esta regra, conversa nova da TUI)
-  lê o histórico inteiro uma vez. Turno sem id e turno cortado saem de
+  lê o histórico inteiro uma vez. Sem terminal, a retomada que passa do teto do cano ou não responde em 30 s sai
+  de novo uma vez, só com `excludeTurns` ([medição](#retomada-do-codex-acima-do-teto-do-cano-30122026)). Turno sem id e turno cortado saem de
   `thread/turns/list {limit:1, itemsView:"notLoaded"}`, nunca de `thread/read` com turnos. Ver
   [retomada paginada](#retomada-codex-paginada-20112026).
 - **WebSocket local do Codex sem teto de 8 MB.**
@@ -625,8 +626,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   é permitido (destrava turno preso); trocar o sandbox com turno rodando recusa com
   `erro_permissao_ocupada` (409). `initialize` repetido responde "Already initialized" e é
   sucesso; thread sem turno não tem rollout e o `resume` a recusa — processo novo abre outra,
-  cano vivo segue pronto na mesma (ela já está carregada nele). Subida recusada vira
-  `codex_conversa_nao_abriu` com o motivo, nunca sessão ociosa calada. Só `on-request` e
+  cano vivo segue pronto na mesma (ela já está carregada nele). Subida recusada ou sem resposta vira
+  `codex_conversa_nao_abriu` com o motivo, nunca sessão ociosa calada. A resposta JSON-RPC acima do teto o cano troca
+  por um erro com o mesmo `id` (`data.reason: oversized_line`); as outras linhas acima dele só vão ao log. Só `on-request` e
   `never` existem (`untrusted` morreu); o sandbox vai no `-c` da subida e trocar de modo reabre o
   servidor ocioso. Todo pedido do servidor tem resposta. Têm tela ou resposta própria: cartões de
   permissão, URL como cartão de link, `requestUserInput`, formulário MCP como pergunta nativa e
@@ -634,16 +636,21 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `attestation/generate`, v1 legado, desconhecido) recebe `-32601` + nota, nunca sucesso vazio;
   pedido de thread de subagente nunca é descartado. Um cliente por cano.
   Falha vira erro com código, nunca passagem ao Python; o código Python fica para o modo `python`.
-- **Pool do Codex sem terminal: a chave não leva o que muda a cada subida, e o pool gravado que não é o
-  atual solta as threads antes do `resume`.** A impressão do ambiente na `PoolKey` tira as variáveis da
+- **Pool do Codex sem terminal: depois do reinício do servidor, a sessão volta ao app-server gravado e vivo,
+  mesmo com a chave do pool mudada.** A impressão do ambiente na `PoolKey` tira as variáveis da
   supervisão (`PER_BOOT_VARS` em `runtime/codex_launch.rs`: `HANGAR_LAUNCHER_PID`, `INVOCATION_ID`…), senão
-  a subida seguinte não adota o app-server sobrevivente e sobe outro. Quando a chave muda mesmo assim, o
-  `acquire_codex_pool` chama `release_stale` (`thread/unsubscribe` no pool antigo) antes de abrir no novo:
-  o app-server antigo vivo recusa o `thread/resume` com "thread … already has an active writer". O slot
+  a subida seguinte não acharia o app-server sobrevivente pela chave. As da área de trabalho
+  (`HYPRLAND_INSTANCE_SIGNATURE`, `XDG_SESSION_ID`…) e as `-c` de uma versão nova também a mudam, e trocar
+  de processo com turno em curso falha: o Codex confirma o `thread/unsubscribe`, mas só solta a thread no fim
+  do turno, e o `thread/resume` no outro sai com "thread … already has an active writer". Por isso o
+  `acquire_codex_pool` procura antes o `surviving_key` (pool gravado, da mesma conta, vivo) na abertura e no
+  Reiniciar com turno em curso, da conversa ou de subagente. Ambiente e `-c` novos valem na sessão nova e no
+  Reiniciar com a sessão ociosa, que chama `release_stale` (`thread/unsubscribe` no pool antigo) antes de abrir no novo. O slot
   adotado só para soltar threads expira no prazo ocioso quando fica sem sessão e sem thread por religar, ou
   ao fim da janela de religação (30 s); o pool antigo que recusa soltar é encerrado só se nenhuma outra
   sessão o usa nem tem arquivo de sessão apontando para ele, senão o erro aparece. Ver
-  [pool depois do reinício](#pool-do-codex-sem-terminal-depois-do-reinício-11122026).
+  [pool depois do reinício](#pool-do-codex-sem-terminal-depois-do-reinício-11122026) e
+  [ambiente da área de trabalho](#ambiente-da-área-de-trabalho-e-o-pool-do-codex-30122026).
 - **Pool do Codex sem terminal: a identidade da sessão no MCP `hangar` vai por thread, nunca pelo ambiente.**
   O app-server do pool não tem `CP_SESSION_KEY`, então o `env_http_headers` do bloco registrado sai sem
   `X-Hangar-Key`. O `thread_config` (`runtime/codex_launch.rs`) manda
@@ -2369,6 +2376,27 @@ que não volta não segura o antigo para sempre) e
 `release_stale_does_not_kill_an_old_pool_another_session_still_points_to` (a recusa não derruba o turno de
 outra sessão). A atualização real numa máquina Windows não foi refeita.
 
+## Ambiente da área de trabalho e o pool do Codex (30/12/2026)
+
+**Medição.** Num PC Linux, três atualizações do servidor no mesmo dia, com sessões Codex sem terminal abertas. Às
+10:53 e às 14:04 a sessão ficou em `codex_conversa_nao_abriu` com "already has an active writer"; às 12:01
+seguiu no mesmo app-server. A diferença: o Hyprland tinha reiniciado às 10:26 e às 13:32, e nada mudou entre
+10:53 e 12:01. O gerenciador de usuário do systemd passa ao serviço as variáveis da sessão gráfica, que entram na
+impressão do ambiente. Ligar o PC faz o mesmo: o servidor sobe antes da área de trabalho, sem elas, e a primeira
+atualização as traz. Às 14:04 o app-server antigo, já fora dos sidecars, foi encerrado 10 s depois e cortou o turno.
+
+**Reprodução** (Codex 0.180.0, `CODEX_HOME` isolado, provedor falso, dois app-servers). Thread ociosa:
+`thread/closed` chega antes da resposta do `thread/unsubscribe`, e o `resume` no outro processo abre. Turno em
+curso: a resposta também é `unsubscribed`, mas o `resume` é recusado até o turno acabar.
+
+**Decisão.** Voltar ao pool gravado em vez de só ampliar a lista de variáveis ignoradas: a lista não cobre as `-c`
+que uma versão nova acrescenta, e mudar a impressão derrubaria as sessões na própria atualização que a corrige.
+Custo: o app-server adotado segue com o ambiente gráfico antigo até o Reiniciar, e uma sessão nova da mesma conta
+sobe outro processo enquanto houver sessão no antigo.
+
+**Prova.** `only_a_live_pool_of_the_same_account_survives_a_key_change` e
+`a_changed_environment_reattaches_to_the_surviving_app_server`. A atualização real com turno em curso não foi refeita.
+
 ## Tela de outra conta na retomada do Claude (08/12/2026)
 
 Desde o Claude Code 2.1.333, `--resume` de uma conversa criada noutra conta ou organização abre a tela
@@ -2806,6 +2834,25 @@ A religação que achava o arquivo da sessão apagado (`session_patch_owner`, se
 com o processo caindo, visto em 05/11/2026) tentava as 3 subidas, e cada uma subia e matava um
 processo. Agora a primeira recusa para o ator como fechado e vai ao diário como
 `codex_sidecar_gone`.
+
+## Retomada do Codex acima do teto do cano (30/12/2026)
+
+**Relato (Windows, servidor 0.1.0.17974).** Conversa sem terminal com 38,9 MB de rollout, cheia de imagens em base64. Depois
+de o servidor religar, a resposta do `thread/resume` veio com 21.599.052 bytes, o cano a pulou (teto de 16 MiB por linha) e a
+sessão ficou `idle` com mensagem na fila, sem aviso. O relato não diz se foi a página de 20 rodadas ou o histórico inteiro
+(`async_seeded` falso): os dois passam do teto quando as rodadas têm imagem.
+
+**Causa.** O prazo de 30 s do pedido vencia, mas sem terminal só marcava a operação como incerta. A sessão nunca ficava
+pronta, a fila não saía, e reiniciar repetia o mesmo pedido.
+
+**Decisão.** A retomada enxuta (só a conversa, sem rodadas) abre a sessão com o que o Hangar já guardou de perguntas e
+filhas. O prazo cobre o cano antigo ainda vivo, que não avisa; o cano novo responde com erro e a repetição sai na hora. O teto
+não subiu: a conversa continua crescendo, e cada linha é copiada várias vezes entre cano e servidor. Subir só no cano não
+resolve: o servidor também recusa linha acima de 16 MiB e encerra a leitura, o que derruba todas as sessões do mesmo app-server.
+Só o nível de esforço sem resposta abre a sessão assim mesmo, com `codex_esforco_nao_aplicado`, como na recusa dele.
+
+**Limite.** Pergunta assíncrona ou filha criada com o Hangar fora não aparece depois da retomada enxuta. Sem prova em uso
+real: a correção saiu de leitura do código e testes do motor e do cano.
 
 ## Troca de agente com a sessão trabalhando (20/11/2026)
 
@@ -5001,8 +5048,8 @@ do `turn/start` até o pedido chegar ao modelo:
 
 - **O pedido ao modelo saiu do mesmo tamanho** (42 KB) nos dois casos.
 - **O que se perde**: o Codex deixa de oferecer plugin que a conta não tem. Os instalados continuam.
-- **Atualização**: a `-c` entra na chave do app-server compartilhado, então a primeira subida com ela troca o processo das
-  sessões abertas, como já acontece quando a versão do Codex muda.
+- **Atualização**: a `-c` entra na chave do app-server compartilhado, então vale na sessão nova; a aberta segue no processo
+  que sobreviveu até o Reiniciar ([motivo](#ambiente-da-área-de-trabalho-e-o-pool-do-codex-30122026)).
 - **Quem quer a sugestão** tem a tabela `[tool_suggest]` ou escreve `tool_suggest = true` em `[features]` no `config.toml` da conta.
 
 ## Sobras da cópia entre contas Codex (28/12/2026)

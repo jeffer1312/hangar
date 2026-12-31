@@ -69,6 +69,10 @@ pub(super) struct Panes {
     /// Altura da coluna da sessão (cabeçalho, conversa, faixa de baixo e terminal). Não depende da faixa de baixo, por
     /// isso o teto dela, tirado daqui, não volta a si mesmo.
     pub column_height: Rc<Cell<f32>>,
+    /// A pasta, o estado e a descrição podem ganhar linhas na conversa estreita.
+    pub header_height: Rc<Cell<f32>>,
+    /// Espaço que os chips de passos, agentes e tempo deixaram para o mod na última linha.
+    pub band_width: Rc<Cell<f32>>,
     /// Altura da faixa do cofre, entre a conversa e a de baixo: sai do teto dela.
     pub vault_height: Rc<Cell<f32>>,
     /// Terminal encaixado no último desenho da raiz: ele muda sem mudar a coluna, e o teto da faixa de baixo depende dele.
@@ -79,7 +83,7 @@ pub(super) struct Panes {
 
 /// O que se pinta num lugar: a marca animada, o avatar trabalhando ou os segundos da linha "trabalhando".
 #[derive(Clone)]
-pub(super) enum Floating { Mark(Hsla), Avatar(super::chrome::AvatarLook), Elapsed(Instant, Option<SharedString>), Ago(Instant, Option<SharedString>, super::chrome::ElapsedLook), Shimmer(SharedString, super::chrome::ShimmerStyle), OrbLabel(super::working_orb::OrbActivity, SharedString, super::working_orb::OrbLabelStyle), BrainPulse(f32), SlideBar(Hsla), SpinRing(Hsla), Tunnel(TunnelLook), Glow(GlowLook), MemoryMap(MapLook) }
+pub(super) enum Floating { Mark(Hsla), Avatar(super::chrome::AvatarLook), Elapsed(Instant, Option<SharedString>), Ago(Instant, Option<SharedString>, super::chrome::ElapsedLook), Shimmer(SharedString, super::chrome::ShimmerStyle), OrbLabel(super::working_orb::OrbActivity, SharedString, super::working_orb::OrbLabelStyle), BrainPulse(f32), SlideBar(Hsla), SpinRing(Hsla), Tunnel(TunnelLook), Glow(GlowLook), MemoryMap(MapLook), MusicWalk(super::music::Walk) }
 
 /// Um lugar vazio deixado por uma área guardada: posição, recorte dela e quando o lugar nasceu. A área que não repinta
 /// deixa os lugares do último desenho, que continuam certos; a que redesenha apaga os seus e grava os que aparecerem.
@@ -107,6 +111,7 @@ impl Panes {
         Self {
             nav, conversation, bottom, side, top, dictation, _router, top_beside: Cell::new(None),
             bottom_height: Rc::new(Cell::new(120.)), column_height: Rc::new(Cell::new(0.)), vault_height: Rc::new(Cell::new(0.)),
+            header_height: Rc::new(Cell::new(super::SESSION_HEADER_HEIGHT)), band_width: Rc::default(),
             docked_term: Cell::new(0.), marks: Rc::default(),
         }
     }
@@ -300,6 +305,11 @@ impl Hangar {
     /// caixa gravou, pelo `working_mark_float` da mesma área.
     pub(super) fn working_mark_slot(&self, area: Area, key: impl Into<SharedString>, size: f32, color: Hsla) -> AnyElement {
         div().size(px(size)).flex_shrink_0().child(self.place(area, key, Floating::Mark(color))).into_any_element()
+    }
+
+    /// Uma parte da posição do player da barra lateral, do tamanho do lugar.
+    pub(super) fn music_walk_slot(&self, key: impl Into<SharedString>, walk: super::music::Walk) -> AnyElement {
+        self.place(Area::Nav, key, Floating::MusicWalk(walk))
     }
 
     /// O anel que gira no passo de agora do Computer Use, pintado fora da view guardada como a marca.
@@ -501,6 +511,7 @@ impl Element for FloatingMark {
                 Floating::Tunnel(look) => TunnelLogo::new(place.key.clone(), width, height, look).into_any_element(),
                 Floating::Glow(look) => ComposerGlow::new(place.key.clone(), look).into_any_element(),
                 Floating::MemoryMap(look) => MapPreview::new(place.key.clone(), look).into_any_element(),
+                Floating::MusicWalk(walk) => super::music::Walking::new(place.key.clone(), walk).into_any_element(),
             };
             let mut child = div().size_full().opacity(t).child(inner).into_any_element();
             window.with_content_mask(Some(ContentMask { bounds: place.clip }), |window| {
@@ -560,7 +571,7 @@ mod tests {
     impl Render for Slots {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             self.renders += 1;
-            let look = super::TunnelLook { color: gpui::red(), speed: 1., pulse: 0.1, paused: false };
+            let look = super::TunnelLook { color: gpui::red(), own_colors: false, speed: 1., pulse: 0.1, paused: false };
             div().size_full().child(super::mark_place(self.places.clone(), Area::Bottom, "logo".into(), super::Floating::Tunnel(look)))
         }
     }

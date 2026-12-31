@@ -1,0 +1,30 @@
+[package]
+name = "hangar-music"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+# Mesmas features do hangar-core: sem elas, compilar este crate sozinho guarda outra cópia de cada dependência.
+[dependencies]
+hangar-core.workspace = true
+axum.workspace = true
+futures-util.workspace = true
+# Capa por `https://` baixada no servidor.
+reqwest = { workspace = true, features = ["rustls", "multipart"] }
+serde = { workspace = true, features = ["alloc"] }
+serde_json = { workspace = true, features = ["float_roundtrip", "alloc", "unbounded_depth", "arbitrary_precision", "raw_value"] }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "io-std", "process", "sync", "time", "fs", "signal"] }
+tracing.workspace = true
+
+# MPRIS no D-Bus de sessão: mesma versão e features do hangar-server.
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "=5.19.0", default-features = false, features = ["tokio"] }
+
+# SMTC: a versão que o lockfile já tem; `Foundation_Collections` traz a lista de sessões e `Storage_Streams` a capa.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "=0.62.2", features = ["Media_Control", "Foundation", "Foundation_Collections", "Storage_Streams"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

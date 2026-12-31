@@ -14,6 +14,14 @@ export interface FakeMachine {
   compared?: boolean;
   /** Um Hangar antigo não diz que sabe desfazer. */
   can_undo?: boolean;
+  /** Um Hangar antigo não recebe só para si. */
+  sends?: boolean;
+  /** O que ficou em "Deixar como está". */
+  kept?: string[];
+  /** Os logins do Git que ela conhece. */
+  logins?: { site: string; ready: boolean }[];
+  /** As contas e a aparência dela, por item; sem isto, a leitura falha. */
+  manifest?: Record<string, { hashes: Record<string, string> }>;
   batches?: object[];
   /** Recusa a gravação com este código. */
   refuse?: string;
@@ -49,7 +57,9 @@ export function fakeNetwork(machines: Record<string, FakeMachine>, onPost: (mach
     const refused = (code: string) => json({ detail: { code, params: {}, msg: code } }, 500);
     if (machine.deny) return json({}, 401);
     if (url.pathname === '/api/peers') return json([]);
+    if (url.pathname === '/api/config-sync/manifest' && machine.manifest) return json({ version: 1, machine: name, items: machine.manifest });
     if (!url.pathname.startsWith('/api/main-machine')) return json({}, 404);
+    if (method === 'GET' && url.pathname.endsWith('/git-login')) return json({ sites: machine.logins ?? [] });
     if (method === 'PUT') {
       if (machine.refuse) return refused(machine.refuse);
       machine.choice = { main: body.main, apart: body.apart, ...(body.version ?? { stamp: body.known + 1, origin: name }) };
@@ -58,8 +68,8 @@ export function fakeNetwork(machines: Record<string, FakeMachine>, onPost: (mach
       if (code) return refused(code);
     }
     if (/\/differences\/(sync|copy)$/.test(url.pathname)) return json({ id: 'sync-1' });
-    const { choice, main_known = !!choice, steps = STEPS_DONE, error = null, differences = [], conflicts = [], syncs = [], compared = true, can_undo = true, batches = [] } = machine;
-    return json({ machine: name, choice, main_known, role: null, steps, synced_at: null, error, failures: [], conflicts, differences, syncs, compared, can_undo, batches });
+    const { choice, main_known = !!choice, steps = STEPS_DONE, error = null, differences = [], conflicts = [], syncs = [], compared = true, can_undo = true, sends = false, kept = [], batches = [] } = machine;
+    return json({ machine: name, choice, main_known, role: null, steps, synced_at: null, error, failures: [], conflicts, differences, syncs, compared, can_undo, sends, kept, batches });
   }));
   return calls;
 }

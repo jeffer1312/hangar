@@ -498,7 +498,7 @@ impl Executor {
         let state=self.queue.snapshot().await.map_err(|_|error("queue_io"))?;
         if state.generation!=self.target.generation{return Err(error("runtime_generation"));}
         Ok(json!({"key":self.target.key,"generation":self.target.generation,"revision":self.revision.load(Ordering::Acquire),
-            "view":{"terminal":true,"working_revision":self.working_revision(),"conversation":self.target.binding.conversation,"deliverable":self.deliverable && !self.cleared(&state),"preserve_binding":state.runtime_state["preserve_binding"],"clear_barrier":state.runtime_state["clear_barrier"],
+            "view":{"terminal":true,"working_revision":self.working_revision(),"open_turn":self.open_turn(),"conversation":self.target.binding.conversation,"deliverable":self.deliverable && !self.cleared(&state),"preserve_binding":state.runtime_state["preserve_binding"],"clear_barrier":state.runtime_state["clear_barrier"],
                 "input_stalled":self.stall.as_ref().filter(|s|s.surfaced).map(|s|s.code.clone()).or_else(||self.clear_notice.map(|_|"clear_not_applied".into()))
                     .or_else(||state.terminal_write_blocked(&self.target.binding.conversation).then(||if self.composer_held {"delivery_composer_busy"} else {"delivery_unproved"}.to_owned()))
                     .or_else(||self.no_safe_delivery.then(||"no_safe_delivery".to_owned()))
@@ -1845,6 +1845,9 @@ impl Executor {
         })
     }
 
+    fn open_turn(&self)->Option<u64> {
+        self.options.plugin.as_ref()?.open_turn(&crate::terminal_facts::LocalTerminalFacts::binding(&self.target)).ok().flatten()
+    }
     fn working_revision(&self)->Option<u64> {
         self.options.plugin.as_ref()?.working_revision(&crate::terminal_facts::LocalTerminalFacts::binding(&self.target),std::time::Instant::now()).ok().flatten()
     }

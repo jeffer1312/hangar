@@ -238,7 +238,7 @@ export function OpenCardRows({ state, items }: { state: OpenCards; items: readon
                   },
                 ]}
               >
-                {checked ? <Icon name="Check" size={12} color={theme.ink.onAccent} /> : null}
+                {checked ? <Icon name="Check" size={12} color={theme.ink.onAction} /> : null}
               </View>
             </Pressable>
             <View style={styles.rowBody}>

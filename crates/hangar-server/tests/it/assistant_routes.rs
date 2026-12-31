@@ -812,7 +812,7 @@ async fn assistant_routes_serve_and_change_pendings() {
     let track = |key: &str| hangar_assistant::Track {
         key: key.into(), kind: hangar_api::assistant::PendingKind::Waiting, source: "slack".into(), who: None,
         title: format!("Assunto {key}"), why: "DM há 5 h".into(), quote: None, link: None, at: "2026-12-15T08:00:00Z".into(),
-        session: None, reply_card: None, task_card: None, ask: None, stale: None, urgent: false,
+        session: None, reply_card: None, task_card: None, ask: None, stale: None, urgent: false, owed: None,
     };
     let (first, _) = store.track_pending(track("a"), at()).unwrap();
     let (second, _) = store.track_pending(track("b"), at()).unwrap();
@@ -864,6 +864,12 @@ async fn assistant_routes_serve_and_change_pendings() {
     let (status, card) = scene.call(Method::POST, &format!("/api/assistant/cards/{reply_card}/edit"), Some(json!({"text": "Olho amanhã"}))).await;
     assert_eq!((status, &card["arguments"]["text"]), (200, &json!("Olho amanhã")), "{card}");
     assert_eq!(card["preview"], json!(format_arguments_preview(&draft("Olho amanhã"))));
+    let approve = format!("/api/assistant/cards/{reply_card}/approve");
+    let (status, body) = scene.call(Method::POST, &approve, Some(json!({"text": " "}))).await;
+    assert_eq!((status, code(&body)), (400, &json!("assistant_invalid")), "sem texto não sai: {body}");
+    assert_eq!(scene.card_state(&reply_card).await, "open");
+    let (status, card) = scene.call(Method::POST, &approve, Some(json!({"text": "Olho hoje"}))).await;
+    assert_eq!((status, &card["arguments"]["text"]), (200, &json!("Olho hoje")), "o texto mudado sai no mesmo pedido: {card}");
     let (status, body) = scene.call(Method::POST, &format!("/api/assistant/cards/{gone}/edit"), Some(json!({"text": "x"}))).await;
     assert_eq!((status, code(&body)), (409, &json!("assistant_card_stale")), "a ferramenta do cartão precisa existir: {body}");
     let (status, body) = scene.call(Method::POST, &format!("/api/assistant/cards/{task_card}/edit"), Some(json!({"text": "x"}))).await;

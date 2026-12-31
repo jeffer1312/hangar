@@ -73,6 +73,7 @@ vi.mock('react-native', async (original) => {
 });
 
 import { SessionPickerSheet } from './SessionPickerSheet';
+import { setChatPreopener } from '../net/chatOpen';
 import { useRowOptions } from '../stores/rowOptions';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { newRoot, unmountAll } from '../tests/dom';
@@ -154,6 +155,8 @@ describe('SessionPickerSheet', () => {
     calls.replace.mockClear();
     calls.release.mockClear();
     const onClose = vi.fn();
+    const preopen = vi.fn();
+    setChatPreopener(preopen);
     const { container, render } = mount();
     await render({ serverId, onClose });
     const selected = container.querySelectorAll<HTMLButtonElement>('button[aria-selected="true"]');
@@ -166,9 +169,11 @@ describe('SessionPickerSheet', () => {
     await act(async () => selected[0].click());
     expect(onClose).not.toHaveBeenCalled();
     expect(calls.replace).not.toHaveBeenCalled();
+    expect(preopen).not.toHaveBeenCalled();
 
     await act(async () => other.click());
 
+    expect(preopen).toHaveBeenCalledExactlyOnceWith(destination.serverId, 'shared');
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(calls.replace).toHaveBeenCalledWith(`/s/${destination.serverId}/shared`);
     await unmountAll();

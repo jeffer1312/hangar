@@ -62,11 +62,29 @@ pub trait Host: Send + Sync + 'static {
 
     /// O push do Assistente ao dono; `Err` com o código quando não há configuração dele.
     fn push(self: Arc<Self>, message_id: &str, text: &str) -> Result<(), &'static str>;
-    /// O dono está no horário de silêncio do push do Assistente.
+    /// O push do Assistente ao dono está segurado: horário de silêncio, ou os avisos dele desligados.
     fn owner_quiet(self: Arc<Self>) -> BoxFuture<'static, bool>;
+    /// Só o horário de silêncio.
+    fn quiet_hours(self: Arc<Self>) -> BoxFuture<'static, bool>;
     fn zap_manager(self: Arc<Self>) -> Arc<ZapManager>;
+    /// O Assistente roda nesta máquina (`hangar_assistant::assistant_here`).
+    fn assistant_here(self: Arc<Self>) -> BoxFuture<'static, bool>;
+    /// Se dá para ler o WhatsApp pessoal desta máquina agora.
+    fn personal_whatsapp(self: Arc<Self>) -> BoxFuture<'static, PersonalWhatsapp>;
+    /// As mensagens mais novas de `chat` no WhatsApp pessoal desde `since` e, com `before`, antes dessa mensagem, como
+    /// `GET /v1/messages`; `Err` com o código.
+    fn personal_messages(self: Arc<Self>, chat: String, since: String, before: Option<String>) -> BoxFuture<'static, Result<Value, String>>;
     /// O motor de voz das ligações do zap de `client`; fraco no servidor.
     fn call_voice(self: Arc<Self>, client: ZapClient, notice: Arc<dyn OwnerNotice>) -> Arc<dyn VoiceEngine>;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PersonalWhatsapp {
+    /// Sem número pareado aqui.
+    Absent,
+    /// Pareado e fora do ar, com o motivo.
+    Down(String),
+    On,
 }
 
 /// A assinatura da lista de sessões; soltar encerra.

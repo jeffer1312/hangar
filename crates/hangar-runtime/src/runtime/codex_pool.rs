@@ -664,6 +664,22 @@ impl CodexSharedPool {
         self.unsubscribe_threads(&pool_key, known_threads).await
     }
 
+    /// Chave do pool gravado no sidecar quando ele é outro, da mesma conta, e segue vivo. Com turno em curso o
+    /// Codex confirma o `thread/unsubscribe`, mas só solta a thread no fim dele: passar a outro processo falharia.
+    pub async fn surviving_key(&self, recorded_cano: &Value, current: &PoolKey, sidecar_dir: &Path) -> Option<PoolKey> {
+        let old = shared_pool_key(recorded_cano).filter(|old| *old != current.cano_key())?.to_owned();
+        let pid = recorded_cano["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok()).filter(|pid| *pid != 0)?;
+        let (dir, home, backend) = (sidecar_dir.to_owned(), current.account_home.clone(), self.inner.backend.clone());
+        tokio::task::spawn_blocking(move || {
+            let record = load_record(&dir, &old)?;
+            let same = record.pool_key == old && record.key.cano_key() == old && record.cano.pid == pid && record.key.account_home == home;
+            (same && backend.liveness(pid, &old) == Liveness::Ours).then_some(record.key)
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
     /// Solta as threads da sessão do pool gravado no sidecar quando ele não é o da chave atual: o
     /// app-server antigo segue vivo e recusaria o `thread/resume` no novo ("already has an active writer").
     /// Devolve se o pool gravado era outro.
@@ -3609,6 +3625,28 @@ mod tests {
 
         io_a.stop_preserving_threads().await;
         b.connection.start(1, 32).stop_preserving_threads().await;
+    }
+
+    #[tokio::test]
+    async fn only_a_live_pool_of_the_same_account_survives_a_key_change() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sidecars = tmp.path().join("codex-sessions");
+        let home = tmp.path().join(".codex");
+        let (backend, _connected_rx) = MockBackend::new();
+        let old_key = test_key(&home);
+        let new_key = PoolKey { env_fingerprint: "fp-b".into(), extra_args: vec!["-c".into(), "x=1".into()], ..old_key.clone() };
+        let recorded = surviving_old_pool(&backend, &sidecars, &old_key, 4949);
+        let pool = CodexSharedPool::with_backend(Duration::from_secs(60), backend.clone());
+
+        assert_eq!(pool.surviving_key(&recorded, &new_key, &sidecars).await, Some(old_key.clone()));
+        assert_eq!(pool.surviving_key(&recorded, &old_key, &sidecars).await, None, "a chave atual segue o caminho comum");
+        let other_account = PoolKey { account_home: tmp.path().join(".codex-work"), ..new_key.clone() };
+        assert_eq!(pool.surviving_key(&recorded, &other_account, &sidecars).await, None, "a troca de conta não volta à antiga");
+        let mut replaced = recorded.clone();
+        replaced["pid"] = json!(5050);
+        assert_eq!(pool.surviving_key(&replaced, &new_key, &sidecars).await, None, "o registro é de outro processo");
+        backend.alive_pids.lock().unwrap().clear();
+        assert_eq!(pool.surviving_key(&recorded, &new_key, &sidecars).await, None, "processo morto");
     }
 
     #[tokio::test]

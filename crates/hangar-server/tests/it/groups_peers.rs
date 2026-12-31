@@ -251,10 +251,6 @@ fn the_connect_route_is_read_beside_the_saved_address_and_its_token_is_redacted(
     let book = PeerBook::new(Some(file.clone()));
     assert_eq!(book.get("lab").unwrap().connect, Some(ConnectRoute { url: "https://lab.acme.hangar.dev.br".into(), token: "aparelho".into() }));
     assert!(book.tokens().contains(&"aparelho".to_owned()), "a credencial de aparelho também sai do que volta ao modelo");
-    // Com a marca `connect` o próprio endereço já é o Connect: não há caminho a somar.
-    std::fs::write(&file, json!({"lab": {"base_url": "https://lab.acme.hangar.dev.br", "token": "t", "connect": true,
-        "connect_url": "https://x", "connect_token": "y"}}).to_string()).unwrap();
-    assert_eq!(book.get("lab").unwrap().connect, None);
 }
 
 #[tokio::test]
@@ -351,6 +347,21 @@ async fn a_refused_connect_credential_marks_the_entry() {
     assert_eq!(client.route("lab"), None);
 }
 
+/// Suspensa lá até a conta confirmar a liberação: o caminho fica, porque a recusa passa sozinha.
+#[tokio::test]
+async fn a_suspended_connect_credential_keeps_the_route() {
+    let dir = tempfile::tempdir().unwrap();
+    let connect = serve(Router::new().route("/x", any(|| async {
+        js(StatusCode::UNAUTHORIZED, json!({"detail": {"code": "erro_nao_autorizado", "params": {"suspended": true}, "msg": "unauthorized"}}))
+    }))).await;
+    let client = routed(dir.path(), &format!("http://{}", crate::refused_address()), &format!("http://{connect}"));
+    let err = client.call("lab", reqwest::Method::GET, "/x", None).await.unwrap_err();
+    assert!(matches!(err, PeerError::Refused { status: 401, .. }), "{err:?}");
+    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.path().join("peers.json")).unwrap()).unwrap();
+    assert_eq!(saved["lab"]["connect_token"], "aparelho");
+    assert!(saved["lab"].get("connect_refused").is_none());
+}
+
 /// O 401 chegou depois de o caminho ser trocado por outro aparelho: o novo fica, sem a marca.
 #[tokio::test]
 async fn a_late_refusal_keeps_a_route_saved_after_the_attempt() {
@@ -438,4 +449,22 @@ async fn an_empty_502_from_the_connect_proxy_falls_back_to_the_saved_address() {
     // Já com o endereço salvo à frente, o Connect não é mais chamado.
     client.call("lab", reqwest::Method::GET, "/x", None).await.unwrap();
     assert_eq!(*connect_hits.lock().unwrap(), 2);
+}
+
+/// No `relay`, o 502 vazio de uma escrita é incerto: o Hangar pode ter caído depois de receber. A leitura segue pelo salvo.
+#[tokio::test]
+async fn a_relayed_write_is_not_repeated_after_an_empty_502_from_the_connect_proxy() {
+    let (answer, connect_hits, connect) = switchable(200, r#"{"via":"connect"}"#).await;
+    let closed = format!("http://{}", crate::refused_address());
+    let dir = tempfile::tempdir().unwrap();
+    let client = routed(dir.path(), &closed, &format!("http://{connect}"));
+    client.call("lab", reqwest::Method::GET, "/x", None).await.unwrap();
+    *answer.lock().unwrap() = (502, "");
+    let (saved_seen, saved) = counting("saved", StatusCode::OK).await;
+    write_routed(&dir.path().join("peers.json"), &format!("http://{saved}"), &format!("http://{connect}"));
+    let sent = client.relay("lab", reqwest::Method::POST, "/x", &[], Some("{}".into()), 1024).await;
+    assert!(matches!(sent, Err((PeerError::Refused { status: 502, .. }, false))));
+    assert_eq!((*connect_hits.lock().unwrap(), saved_seen.lock().unwrap().len()), (2, 0));
+    assert_eq!(client.relay("lab", reqwest::Method::GET, "/x", &[], None, 1024).await.unwrap().0, 200);
+    assert_eq!(saved_seen.lock().unwrap().len(), 1);
 }

@@ -63,6 +63,13 @@ fn payloads_cover_every_notice() {
 }
 
 #[test]
+fn a_failed_machine_move_says_whether_the_session_is_still_here() {
+    let body = |here, locale| (Outgoing::single("s", Notice::MoveFailed { here }).body)(locale);
+    for locale in ["pt", "en"] { assert_ne!(body(true, locale), body(false, locale), "{locale}"); }
+    assert_ne!(body(true, "pt"), body(true, "en"));
+}
+
+#[test]
 fn background_scan_reads_open_turn_and_last_reply() {
     assert_eq!(cases::SCAN.len(), 10);
     for c in parsed(cases::SCAN) {

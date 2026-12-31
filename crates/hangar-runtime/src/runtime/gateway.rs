@@ -540,7 +540,9 @@ async fn attach_terminal_mods(mods:&crate::mods::state::Mods,target:&super::term
 }
 
 /// Adquire uma conexão multiplexada no pool compartilhado da conta Codex, grava `cano` no sidecar
-/// quando muda e atualiza `target.binding`/`target.metadata`.
+/// quando muda e atualiza `target.binding`/`target.metadata`. `keep_recorded`: o pool gravado e vivo vale
+/// mesmo com a chave mudada (o ambiente da área de trabalho muda entre duas subidas do servidor).
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn acquire_codex_pool(
     policy: &PolicyClient,
     codex_pool: &super::codex_pool::CodexSharedPool,
@@ -549,6 +551,7 @@ pub(super) async fn acquire_codex_pool(
     known_threads: &std::collections::HashSet<String>,
     force_reload: bool,
     allow_surviving: bool,
+    keep_recorded: bool,
 ) -> Result<super::codex_pool::AcquireOutcome, RuntimeError> {
     let (base, dir, mut meta) = (policy.codex_environment(), sidecar_dir.to_owned(), target.metadata.clone());
     let (name, key) = (target.name.clone(), target.key.clone());
@@ -556,7 +559,7 @@ pub(super) async fn acquire_codex_pool(
         fields.insert("name".into(), json!(target.name));
         fields.insert("key".into(), json!(target.key));
     }
-    let (cwd, pool_key, launch) = tokio::task::spawn_blocking(move || {
+    let (cwd, mut pool_key, mut launch) = tokio::task::spawn_blocking(move || {
         let cwd = super::launch_cwd::resolve(&base, &name, &key, &meta)?;
         let (pool_key, launch) = super::codex_launch::pool_launch_env(&base, &dir, &meta)?;
         Ok::<_, RuntimeError>((cwd, pool_key, launch))
@@ -567,6 +570,12 @@ pub(super) async fn acquire_codex_pool(
     policy
         .prepare_codex(launch.env.get("CODEX_HOME").ok_or_else(|| failure("codex_account_invalid"))?)
         .await?;
+    if keep_recorded && let Some(recorded) = codex_pool.surviving_key(&target.metadata["cano"], &pool_key, sidecar_dir).await {
+        tracing::info!(session = %target.name, recorded = %recorded.cano_key(), current = %pool_key.cano_key(), "o app-server do Codex que sobreviveu segue em uso com a chave do pool mudada");
+        // Se ele não atender, o `acquire` sobe outro com esta chave, e o processo se prova por ela.
+        launch.env.insert("HANGAR_CANO_KEY".into(), recorded.cano_key());
+        pool_key = recorded;
+    }
     let released = codex_pool.release_stale(&target.metadata["cano"], &pool_key, sidecar_dir, known_threads).await?;
     if force_reload && !released && !known_threads.is_empty() {
         codex_pool.unsubscribe_threads(&pool_key, known_threads).await?;
@@ -725,19 +734,29 @@ impl RuntimeRegistry {
     /// Registra a troca de agente à espera; devolve a geração dela. Pedido novo no mesmo nome substitui o que
     /// ainda espera; a troca que já transfere segue, e o pedido novo recebe `None`.
     pub fn hold_handoff(&self,name:&str,view:hangar_api::session::Handoff) -> Option<u64> {
-        static NEXT:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(1);
-        let generation = self.ingress.unless_provider_switch(name, || {
-            let mut all=self.handoffs.lock().unwrap_or_else(|e|e.into_inner());
-            if all.get(name).is_some_and(|p|p.view.state==HandoffState::Running) { return None; }
-            let generation=NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
-            all.insert(name.to_owned(),PendingHandoff { generation,view,cancelled:false });
-            Some(generation)
-        })?;
+        let generation = self.put_handoff(name,view)?;
         // ponytail: a troca vive só na memória; servidor reiniciado no meio a perde, e o diário e o log mostram o
         // início sem o "encerrada". Gravar em disco se isso acontecer de fato.
         tracing::info!(session=%name,generation,"troca de agente à espera do turno");
         self.diag.report("runtime.handoff_waiting",name,"handoff_waiting","troca de agente à espera do turno; vive só na memória do servidor");
         Some(generation)
+    }
+    fn put_handoff(&self,name:&str,view:hangar_api::session::Handoff) -> Option<u64> {
+        static NEXT:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(1);
+        self.ingress.unless_provider_switch(name, || {
+            let mut all=self.handoffs.lock().unwrap_or_else(|e|e.into_inner());
+            if all.get(name).is_some_and(|p|p.view.state==HandoffState::Running) { return None; }
+            let generation=NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+            // A que já entra falha não segura a fila, como a que falha no caminho.
+            let cancelled=view.state==HandoffState::Failed;
+            all.insert(name.to_owned(),PendingHandoff { generation,view,cancelled });
+            Some(generation)
+        })
+    }
+    /// A mudança de máquina que falhou antes desta subida volta à linha; ela já não segura a fila.
+    pub fn show_failed_move(&self,name:&str,view:hangar_api::session::Handoff) -> Option<u64> {
+        if view.state!=HandoffState::Failed || self.handoff_view(name).is_some() { return None; }
+        self.put_handoff(name,view)
     }
     /// O estado da troca, se ainda é a da geração `generation`.
     pub fn handoff_mark(&self,name:&str,generation:u64,state:HandoffState,code:Option<&str>) -> bool {
@@ -775,6 +794,13 @@ impl RuntimeRegistry {
     /// A troca falhou: a linha mostra o motivo até sair, e a fila já volta a entregar ao Claude.
     pub fn fail_handoff(&self,name:&str,generation:u64,code:&str) {
         if self.handoff_mark(name,generation,HandoffState::Failed,Some(code)) { self.drain_later(name,"fila solta depois da troca falha não drenou agora"); }
+    }
+    /// A pessoa escreveu na sessão: a falha da mudança de máquina já foi vista. `true` = havia uma na linha.
+    pub fn forget_failed_move(&self,name:&str) -> bool {
+        let mut all=self.handoffs.lock().unwrap_or_else(|e|e.into_inner());
+        let seen=all.get(name).is_some_and(|p|p.view.machine.is_some() && p.view.state==HandoffState::Failed);
+        if seen { all.remove(name); }
+        seen
     }
     /// As trocas que a lista mostra, por nome; quase sempre vazio.
     pub fn handoff_views(&self) -> BTreeMap<String,hangar_api::session::Handoff> {
@@ -2408,7 +2434,7 @@ impl RuntimeRegistry {
         let (launched_cano, connection, fresh): (Result<Option<process::Cano>,RuntimeError>, Option<super::actor::RuntimeConnection>, bool) = if let Some(sidecar_dir) = launch.filter(|_| use_codex_pool) {
             let known_threads = super::codex_pool::known_threads_from_meta(&metadata);
             // Na heap: o pool, a subida do cano e a captura do Claude juntos estouram a pilha do worker no build de debug.
-            match Box::pin(acquire_codex_pool(&self.policy,&self.codex_pool,&mut target,sidecar_dir,&known_threads,false,true)).await {
+            match Box::pin(acquire_codex_pool(&self.policy,&self.codex_pool,&mut target,sidecar_dir,&known_threads,false,true,true)).await {
                 Ok(outcome) => (Ok(None), Some(super::actor::RuntimeConnection::PooledCodex(outcome.connection)), outcome.fresh_thread),
                 Err(error) => {
                     if let Err(stop) = queue.shutdown().await {
@@ -4084,6 +4110,25 @@ mod tests {
         assert_eq!((shown.state, shown.code.as_deref()), (HandoffState::Failed, Some("session_transfer_login_required")));
         assert!(!registry.queue_held("s"), "a falha devolve a fila ao Claude");
         assert!(!registry.handoff_mark("s", generation + 1, HandoffState::Running, None), "outra geração não mexe na linha");
+    }
+
+    #[test]
+    fn only_the_failure_of_a_machine_move_leaves_the_row_when_the_person_writes() {
+        let registry = RuntimeRegistry::new("instance".into());
+        let moving = || hangar_api::session::Handoff { machine: Some("casa".into()), ..handoff_view() };
+        let generation = registry.hold_handoff("s", moving()).unwrap();
+        assert!(!registry.forget_failed_move("s") && registry.handoff_live("s", generation), "a mudança em curso fica");
+        registry.fail_handoff("s", generation, "machine_move_peer_unreachable");
+        assert!(registry.forget_failed_move("s") && registry.handoff_view("s").is_none());
+        let generation = registry.hold_handoff("s", handoff_view()).unwrap();
+        registry.fail_handoff("s", generation, "session_transfer_login_required");
+        assert!(!registry.forget_failed_move("s"), "a troca de agente tem o prazo dela");
+
+        let failed = || hangar_api::session::Handoff { state: HandoffState::Failed, ..moving() };
+        assert!(registry.show_failed_move("s", failed()).is_none(), "o que já está na linha fica");
+        assert!(registry.show_failed_move("t", moving()).is_none(), "só a que falhou volta");
+        assert!(registry.show_failed_move("t", failed()).is_some() && !registry.queue_held("t"), "a falha de antes da subida não segura a fila");
+        assert!(registry.forget_failed_move("t"));
     }
 
     #[tokio::test]

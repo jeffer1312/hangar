@@ -99,6 +99,8 @@ async fn list_srv(root: &Path, n: usize) -> Srv {
     let dirs = parse_dirs(&crate::fake::dirs_json(&home));
     let (python, _) = spawn_fake().await;
     let mut state = AppState::new(config(""));
+    // Nunca o `~/.hangar` de quem roda os testes.
+    state.hangar_dir = home.join(".hangar");
     state.devices = Arc::new(hangar_server::devices::Registry::new(home.join(".hangar/devices.json")));
     state.list = Arc::new(ListBridge::new(ListEnv { mux: Mux::with_program(&script, Duration::from_secs(5)),
         capture_program: script.into_os_string(), procs: Arc::new(hangar_server::list::procs::SystemProcs::default()), dirs },
@@ -116,6 +118,7 @@ async fn list_srv(root: &Path, n: usize) -> Srv {
 async fn plain_srv(dir: &Path, tune: impl FnOnce(&mut AppState)) -> Srv {
     let (python, _) = spawn_fake().await;
     let mut state = AppState::new(config("127.0.0.1"));
+    state.hangar_dir = dir.join(".hangar");
     state.side.locate = python.locate();
     tune(&mut state);
     serve(state, python, dir).await
@@ -195,10 +198,10 @@ async fn lista_do_convidado_marca_o_tipo_de_cada_sessao() {
 async fn stream_da_lista_filtrado_e_sem_contar_app() {
     let dir = tempfile::tempdir().unwrap();
     // O dono tem pedido de navegador e terminal de atalho: nenhum dos dois vai ao convidado.
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+    // Carimbo no futuro: o pedido segue vivo durante o teste inteiro, sem ler o relógio.
     let pending = dir.path().join("home/.hangar/nav/_pendentes.json");
     std::fs::create_dir_all(pending.parent().unwrap()).unwrap();
-    std::fs::write(&pending, json!({"s0": {"url": "http://127.0.0.1:5173/", "ts": now}}).to_string()).unwrap();
+    std::fs::write(&pending, json!({"s0": {"url": "http://127.0.0.1:5173/", "ts": 4_000_000_000.0}}).to_string()).unwrap();
     let srv = list_srv(dir.path(), 2).await;
     let t = srv.g.token("s0", Kind::Share);
     let mut es = open_sse(format!("http://{}/api/sessions/events?token={t}", srv.guest)).await;
@@ -796,9 +799,11 @@ async fn owner_and_invite_guest_share_one_panel() {
             None
         }).await.expect("o painel anterior fecha")
     };
-    let (owner, _) = tokio_tungstenite::connect_async(format!("ws://{}/api/sessions/t/term?token={OWNER}", srv.owner)).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async { while !srv.st.term.is_active("t") { tokio::time::sleep(Duration::from_millis(20)).await; } })
-        .await.expect("dono anexado");
+    let (mut owner, _) = tokio_tungstenite::connect_async(format!("ws://{}/api/sessions/t/term?token={OWNER}", srv.owner)).await.unwrap();
+    // A primeira saída do tmux só vem depois de o painel do dono se registrar.
+    let first = tokio::time::timeout(Duration::from_secs(5), owner.next()).await.expect("dono anexado").unwrap().unwrap();
+    assert!(matches!(first, tungstenite::Message::Binary(_)), "{first:?}");
+    assert!(srv.st.term.is_active("t"));
     let (guest, _) = tokio_tungstenite::connect_async(format!("ws://{}/api/sessions/t/term?token={t}", srv.guest)).await.unwrap();
     assert_eq!(close_of(owner).await, Some((1000, "outra conexao assumiu".to_string())));
     let (_owner, _) = tokio_tungstenite::connect_async(format!("ws://{}/api/sessions/t/term?token={OWNER}", srv.owner)).await.unwrap();

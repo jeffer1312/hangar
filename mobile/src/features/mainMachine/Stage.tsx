@@ -23,30 +23,30 @@ export const SETTLE: Ease = (x) => {
   return x <= 0 ? 0 : x >= 1 ? 1 : 1 - Math.exp(-6.2 * x) * Math.cos(8.4 * x);
 };
 
-function mix(a: number, b: number, t: number) { 'worklet'; return a + (b - a) * t; }
-function clamp(x: number) { 'worklet'; return Math.min(1, Math.max(0, x)); }
+export function mix(a: number, b: number, t: number) { 'worklet'; return a + (b - a) * t; }
+export function clamp(x: number) { 'worklet'; return Math.min(1, Math.max(0, x)); }
 /** Sobe e desce uma vez enquanto `x` vai de 0 a 1. */
-function bump(x: number) { 'worklet'; return x <= 0 || x >= 1 ? 0 : Math.sin(Math.PI * x); }
+export function bump(x: number) { 'worklet'; return x <= 0 || x >= 1 ? 0 : Math.sin(Math.PI * x); }
 
-interface Point { x: number; y: number }
-type Curve = [Point, Point, Point, Point];
+export interface Point { x: number; y: number }
+export type Curve = [Point, Point, Point, Point];
 /** A linha que sai para baixo e chega por cima. */
 function drop(p: Point, q: Point): Curve {
   'worklet';
   const y = (p.y + q.y) / 2;
   return [p, { x: p.x, y }, { x: q.x, y }, q];
 }
-function pathOf(c: Curve) {
+export function pathOf(c: Curve) {
   'worklet';
   return `M${c[0].x} ${c[0].y}C${c[1].x} ${c[1].y} ${c[2].x} ${c[2].y} ${c[3].x} ${c[3].y}`;
 }
-function pointAt(c: Curve, t: number): Point {
+export function pointAt(c: Curve, t: number): Point {
   'worklet';
   const u = 1 - t;
   const a = u * u * u, b = 3 * u * u * t, d = 3 * u * t * t, e = t * t * t;
   return { x: a * c[0].x + b * c[1].x + d * c[2].x + e * c[3].x, y: a * c[0].y + b * c[1].y + d * c[2].y + e * c[3].y };
 }
-function lengthOf(c: Curve) {
+export function lengthOf(c: Curve) {
   'worklet';
   let length = 0;
   let last = c[0];
@@ -57,7 +57,7 @@ function lengthOf(c: Curve) {
   }
   return length * 1.02;
 }
-function circle(x: number, y: number, r: number) {
+export function circle(x: number, y: number, r: number) {
   'worklet';
   return `M${x - r} ${y}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0`;
 }
@@ -76,7 +76,7 @@ export function useClock(running: boolean): SharedValue<number> {
 }
 
 /** Anda até `target`; o atraso vale só na ida. Com movimento reduzido, já nasce no fim. */
-function useTo(target: number, duration: number, delay = 0, easing: Ease = OUT): SharedValue<number> {
+export function useTo(target: number, duration: number, delay = 0, easing: Ease = OUT): SharedValue<number> {
   const still = useReducedMotion();
   const value = useSharedValue(still ? target : 0);
   useEffect(() => {
@@ -87,7 +87,7 @@ function useTo(target: number, duration: number, delay = 0, easing: Ease = OUT):
 }
 
 /** Segundos desde a última subida de `count`; parado, passa do fim de qualquer `bump`. */
-function usePulse(count: number, seconds: number): SharedValue<number> {
+export function usePulse(count: number, seconds: number): SharedValue<number> {
   const still = useReducedMotion();
   const value = useSharedValue(99);
   useEffect(() => {
@@ -195,10 +195,10 @@ export const Stage = memo(function Stage({ machines: all, picked, phase, beats, 
   </View>;
 });
 
-const AnimatedPath = Animated.createAnimatedComponent(Path);
+export const AnimatedPath = Animated.createAnimatedComponent(Path);
 // Traço maior que qualquer linha: só o deslocamento anda, porque a lista do tracejado não se anima no nativo.
-const WHOLE = 4000;
-const DASH = [2, 7];
+export const WHOLE = 4000;
+export const DASH = [2, 7];
 function flow(clock: number) { 'worklet'; return -((clock * 14) % 9); }
 
 /** Da marca até a máquina: pontilhada para as que esperam a escolha, cheia para a principal. */
@@ -349,7 +349,7 @@ function Tile({ icon, lit, steady = false, children }: { icon: IconName; lit: bo
     </View>
     {steady ? <TileLight /> : <Reveal on={lit} from={1} duration={400} delay={80} style={StyleSheet.absoluteFill}><TileLight /></Reveal>}
     {children}
-    <Icon name={icon} size={25} color={lit ? theme.ink.onAccent : c.text} />
+    <Icon name={icon} size={25} color={lit ? theme.ink.onAction : c.text} />
   </View>;
 }
 
@@ -433,16 +433,16 @@ function arc(main: Point, to: Point): Curve {
   return [p, { x: p.x + side * 16, y: p.y - 20 }, { x: q.x - side * 16, y: q.y - 20 }, q];
 }
 
-/** A principal no meio e as outras aos lados. `shrink`: 0 é o fim da escolha, 1 o palco compacto. */
-export function DecideStage({ main, others, cargo, moving, width, shrink }: {
-  main: DecideStop; others: readonly DecideStop[]; cargo: readonly DecideCargo[]; moving: boolean; width: number; shrink: SharedValue<number>;
+/** A principal no meio e as outras aos lados. `shrink`: 0 é o fim da escolha, 1 o palco compacto. `outward`: tudo sai dela para uma só, da esquerda para a direita. */
+export function DecideStage({ main, others, cargo, moving, width, shrink, outward = false }: {
+  main: DecideStop; others: readonly DecideStop[]; cargo: readonly DecideCargo[]; moving: boolean; width: number; shrink: SharedValue<number>; outward?: boolean;
 }) {
   const { theme } = useUnistyles();
   const trip = useTrip(moving && cargo.length > 0);
   const [before, ...after] = stagePlaces([{ role: 'main' }, ...others.map(() => ({ role: 'receives' as const }))], width).map((place) => place.to);
   const alone = others.length < 2;
-  const hub = { x: width * (alone ? 0.7 : 0.5), y: DECIDE_Y };
-  const spots = others.map((_, index): Point => ({ x: width * (alone ? 0.3 : index ? 0.8 : 0.2), y: DECIDE_Y }));
+  const hub = { x: width * (alone ? outward ? 0.3 : 0.7 : 0.5), y: DECIDE_Y };
+  const spots = others.map((_, index): Point => ({ x: width * (alone ? outward ? 0.7 : 0.3 : index ? 0.8 : 0.2), y: DECIDE_Y }));
   const load = trip ? cargo[(trip - 1) % cargo.length] : null;
   const source = load ? others.findIndex((stop) => stop.id === load.from) : -1;
   // O segundo trecho sai da principal quando o primeiro chega nela.
@@ -453,7 +453,7 @@ export function DecideStage({ main, others, cargo, moving, width, shrink }: {
     <Svg width={width} height={STAGE_HEIGHT} style={styles.layer} fill="none" strokeLinecap="round">
       {others.map((stop, index) => <Link key={stop.id} from={[before, after[index]]} to={[hub, spots[index]]} shrink={shrink} />)}
     </Svg>
-    {others.map((stop, index) => <DecideNode key={stop.id} stop={stop} from={after[index]} to={spots[index]} gap={gap} order={index + 1} shrink={shrink} ring={theme.tokens.bg.base}
+    {others.map((stop, index) => <DecideNode key={stop.id} stop={stop} picked={outward} from={after[index]} to={spots[index]} gap={gap} order={index + 1} shrink={shrink} ring={theme.tokens.bg.base}
       trip={load && index !== source ? trip : 0} arrives={start + FLIGHT_MS * 0.8} />)}
     <DecideNode stop={main} lit from={before} to={hub} gap={gap} order={0} shrink={shrink} ring={theme.tokens.bg.base} trip={load && source >= 0 ? trip : 0} arrives={FLIGHT_MS * 0.8} />
     {load ? <Flight key={trip} icon={load.icon} first={source < 0 ? null : arc(hub, spots[source])} rest={spots.filter((_, index) => index !== source).map((spot) => arc(hub, spot))} start={start} /> : null}
@@ -488,8 +488,8 @@ function Link({ from, to, shrink }: { from: readonly [Point, Point]; to: readonl
   return <AnimatedPath stroke={theme.tokens.accent.base} strokeWidth={2.6} animatedProps={props} />;
 }
 
-function DecideNode({ stop, lit = false, from, to, gap, order, shrink, ring, trip, arrives }: {
-  stop: DecideStop; lit?: boolean; from: Point; to: Point; gap: number; order: number; shrink: SharedValue<number>; ring: string;
+function DecideNode({ stop, lit = false, picked = false, from, to, gap, order, shrink, ring, trip, arrives }: {
+  stop: DecideStop; lit?: boolean; picked?: boolean; from: Point; to: Point; gap: number; order: number; shrink: SharedValue<number>; ring: string;
   /** A viagem que chega aqui; zero, nenhuma. */
   trip: number; arrives: number;
 }) {
@@ -506,7 +506,7 @@ function DecideNode({ stop, lit = false, from, to, gap, order, shrink, ring, tri
   // Na escolha o nome da principal fica ao lado dela; aqui, embaixo como os outros.
   const name = useAnimatedStyle(() => ({ opacity: lit ? clamp(shrink.value * 2 - 1) : 1 }));
   return <Animated.View style={[styles.node, anim]}>
-    <Tile icon={stop.icon} lit={lit} steady={lit} />
+    <Tile icon={stop.icon} lit={lit} steady={lit}>{picked ? <View style={[StyleSheet.absoluteFill, styles.tile, styles.picked, { borderColor: c.accent, boxShadow: `0px 0px 0px 5px ${withAlpha(c.accent, 0.14)}` }]} /> : null}</Tile>
     <Animated.Text numberOfLines={1} style={[styles.under, { color: c.text, width: label, left: (TILE - label) / 2 }, name]}>{stop.name}</Animated.Text>
     {stop.badge ? <NodeBadge kind={stop.badge} delay={order * 100} ring={ring} /> : null}
   </Animated.View>;
@@ -516,6 +516,7 @@ const styles = StyleSheet.create((theme) => ({
   layer: { position: 'absolute', top: 0, left: 0, overflow: 'visible' },
   node: { position: 'absolute', left: -TILE / 2, top: -TILE / 2, width: TILE, height: TILE },
   tile: { width: TILE, height: TILE, borderRadius: TILE_RADIUS, borderCurve: 'continuous' },
+  picked: { borderWidth: 2 },
   center: { alignItems: 'center', justifyContent: 'center' },
   under: { position: 'absolute', top: TILE + 8, textAlign: 'center', fontSize: theme.base.text.xs, fontWeight: theme.base.weight.medium },
   beside: { position: 'absolute', top: 7, left: TILE + 11 },

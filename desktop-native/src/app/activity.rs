@@ -1346,7 +1346,7 @@ impl ActivityPanel {
                 // Como o `Spinner` que o web põe sob a conversa do subagente enquanto ele roda.
                 // O "Carregar anteriores" da conversa principal, no mesmo lugar: acima da lista.
                 let older = opened.has_older.then(|| div().flex_shrink_0().px_4().py_2().flex().gap_2().items_center()
-                    .child(super::older_button("sub-older", opened.loading_older, cx)
+                    .child(super::older_button("sub-older", opened.loading_older)
                         .on_click(cx.listener(|this, _, _, cx| this.load_older(cx))))
                     .when(opened.loading_older, |el| el.child(div().text_sm().text_color(theme::muted()).child(tr("loading")))));
                 div().size_full().flex().flex_col().children(older).child(div().flex_1().min_h_0().child(conversation))
@@ -2036,11 +2036,12 @@ impl Hangar {
             let selected = current == Some(which);
             side_tab_slot(selected, side_tab_button(id, label, selected, extra, cx)
                 .on_click(cx.listener(move |this, _, window, cx| this.choose_side_tab(which, window, cx))))
+                .h(px(44.)).max_w_full()
         };
         let browser = self.side_key().is_some_and(|k| self.side.browser_open.contains(&k)).then(|| Button::new("side-tab-browser-close").ghost().xsmall().icon(TAB_CROSS)
             .tooltip(tr("browser_close")).accessibility_label(tr("browser_close"))
             .on_click(cx.listener(|this, _, window, cx| { cx.stop_propagation(); this.close_browser(window, cx); })));
-        div().id("side-tabs").role(Role::TabList).aria_label(tr("side_tabs")).flex_1().h_full().min_w_0().flex().gap(px(2.)).overflow_hidden()
+        div().id("side-tabs").role(Role::TabList).aria_label(tr("side_tabs")).flex_1().min_w_0().flex().flex_wrap().gap_x(px(2.))
             .child(tab("side-tab-context", if orq { tr_shared("orq_tab_title", &[]) } else { tr("side_context") }, SideTab::Context, None, cx))
             .when(questions > 0, |el| el.child(popup::anchor(tab("side-tab-questions", format!("{} · {questions}", tr("questions_tab")), SideTab::Questions, None, cx),
                 crate::tour::anchors::SIDE_QUESTIONS)))
@@ -2057,7 +2058,7 @@ impl Hangar {
                     .on_click(cx.listener(|this, _, _, cx| { cx.stop_propagation(); this.close_ports(cx); }));
                 el.child(tab("side-tab-ports", tr("ports_title"), SideTab::Ports, Some(close.into_any_element()), cx))
             })
-            .children(self.render_linked_tab(cx))
+            .children(self.render_linked_tab(cx).map(|tab| div().h(px(44.)).max_w_full().child(tab)))
             .into_any_element()
     }
 
@@ -2098,7 +2099,7 @@ impl Hangar {
                 .on_click(cx.listener(|this, _, window, cx| this.open_activity(window, cx))))
             // Selo no canto de fora do botão, sem cobrir as linhas do ícone.
             .when(badge > 0, |el| el.child(div().absolute().top(px(-6.)).right(px(-7.)).min_w(px(14.)).h(px(14.)).px(px(3.))
-                .rounded_full().bg(theme::accent()).text_color(gpui::white()).text_size(px(9.5)).font_weight(FontWeight::SEMIBOLD)
+                .rounded_full().bg(theme::accent()).text_color(theme::on_accent_or_white()).text_size(px(9.5)).font_weight(FontWeight::SEMIBOLD)
                 .flex().items_center().justify_center().child(badge.to_string())))
             .into_any_element())
     }

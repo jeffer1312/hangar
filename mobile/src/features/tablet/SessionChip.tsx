@@ -134,6 +134,7 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
   if (pendingQuestions > 0) parts.questions = { node: <Text style={[styles.pending, { color: [session, ...children].some(waitsForUser) ? theme.tokens.status.waiting : theme.tokens.status.warning }]}>{`? ${pendingQuestions}`}</Text>, join: 'gap' };
   if (folder && folder !== session.name) parts.folder = labeled('Folder', folder, lookOf(view, 'folder'));
   const branchLook = lookOf(view, 'branch');
+  if (session.repo) parts.repo = labeled('BookMarked', session.repo, lookOf(view, 'repo'));
   if (branch) parts.branch = labeled('GitBranch', branch, branchLook === 'auto' ? (session.worktree ? 'icon_and_name' : 'name_only') : branchLook);
   if (ahead > 0 || behind > 0) {
     parts.sync = {
@@ -196,7 +197,8 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
     };
   }
   // A conta só no ponto continua dita no leitor de tela, pelo rótulo da aba.
-  const tabLabel = account && pieceShown(view, 'account') ? `${aria}, ${m.sessao_conta({ n: account.label })}` : aria;
+  const tabLabel = [aria, session.repo && pieceShown(view, 'repo') ? session.repo : null,
+    account && pieceShown(view, 'account') ? m.sessao_conta({ n: account.label }) : null].filter(Boolean).join(', ');
   // A linha principal: o que vem antes do nome e logo depois dele fica no título; depois do espaço, no fim da aba.
   const main = slotItems(view, 'main').filter((it) => it.piece === 'spacer' || parts[it.piece]);
   const spacerAt = main.findIndex((it, i) => it.piece === 'spacer' && i > main.findIndex((x) => x.piece === 'name'));

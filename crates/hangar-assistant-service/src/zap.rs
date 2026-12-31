@@ -1063,6 +1063,10 @@ impl<H: Host> Host for WithZap<H> {
         })
     }
 
+    fn personal_ready(&self) -> HostFuture<'_, bool> {
+        self.inner.personal_ready()
+    }
+
     fn refuse_messages(&self, messages: Vec<AgentMessage>) {
         self.inner.refuse_messages(messages.clone());
         self.bridge.refuse(messages);
@@ -1196,6 +1200,7 @@ fn decided_text(decision: Decision, decided: Result<Value, Error>) -> String {
         (Decision::Approve, CardState::Sent) => format!("Aprovado e feito: {what}"),
         (Decision::Approve, CardState::Failed) => format!("Aprovado, mas não saiu ({error}): {what}"),
         (Decision::Approve, CardState::Uncertain) => format!("Aprovado, mas sem confirmação de que saiu ({error}). Confira antes de repetir: {what}"),
+        (Decision::Approve, CardState::Open) => format!("Ainda não saiu ({error}). O cartão segue aberto para aprovar de novo: {what}"),
         (Decision::Approve, _) => format!("Aprovado: {what}"),
     }
 }

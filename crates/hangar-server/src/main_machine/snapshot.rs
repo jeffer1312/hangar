@@ -84,7 +84,8 @@ impl Signature {
             }
             "claude_instructions" => {
                 let mut paths = vec![rules::copies_file(home)];
-                paths.extend(children(claude).into_iter().filter(|path| path.extension().is_some_and(|extension| extension == "md")));
+                let loose = children(claude).into_iter().chain(children(&claude.join("docs")));
+                paths.extend(loose.filter(|path| path.extension().is_some_and(|extension| extension == "md")));
                 tree(&claude.join("rules"), &mut paths, &mut HashSet::new());
                 paths
             }
@@ -346,6 +347,8 @@ mod tests {
         assert_eq!(cache.changes, changes + 1);
         cache.read(&ctx, items, at(2_000));
         assert_eq!(cache.changes, changes + 1);
+        write(&home.path().join(".claude/docs/guia.md"), "1", at(1_500));
+        assert!(cache.read(&ctx, items, at(2_000)).sides.contains_key("claude_instructions/docs/guia.md"));
     }
 
     #[test]

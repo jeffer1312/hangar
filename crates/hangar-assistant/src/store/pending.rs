@@ -1,13 +1,14 @@
 //! As pendências: o que espera o dono entre as rodadas, uma por assunto (`Pending::key`).
 use std::collections::HashMap;
 
-use chrono::{DateTime, Utc};
-use hangar_api::assistant::{Card, CardBody, CardState, DismissReason, Filtered, PENDING_ANSWER_MAX, PENDING_ANSWERS_MAX, Pending, PendingAsk, PendingBefore, PendingKind,
+use chrono::{DateTime, Duration, NaiveDate, Utc};
+use chrono_tz::Tz;
+use hangar_api::assistant::{Card, CardBody, CardState, DismissReason, Filtered, Owed, PENDING_ANSWER_MAX, PENDING_ANSWERS_MAX, Pending, PendingAsk, PendingBefore, PendingKind,
     PendingState, Settings};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
-use super::{Store, TEXT_MAX, card_message, read_bodies, read_settings, short};
+use super::{Store, TEXT_MAX, card_message, mark_superseded, notify_card_changed, read_bodies, read_settings, short, write_message};
 use crate::{Error, parse_stamp, stamp};
 
 /// Pendências e itens de fora citados por mensagem.
@@ -16,6 +17,11 @@ pub(super) const CITED_MAX: usize = 100;
 const REV_MARK: &str = "pendings_rev";
 /// A última mensagem gravada: a pendência só conta no selo quando uma depois dela a cita (`TOLD`).
 const LAST_SEQ: &str = "(SELECT COALESCE(MAX(seq), 0) FROM messages)";
+
+/// Dias sem entrega até a promessa sem dia combinado abrir, e até a já cobrada voltar.
+const OWED_DAYS: i64 = 2;
+/// O motivo da entrega guardada cujo acompanhamento o dono desligou antes de ela abrir.
+const OWED_OFF: &str = "Você desligou este acompanhamento";
 
 /// O que a rodada diz de uma pendência (`assistant_pending_track`).
 #[derive(Clone, Debug, Deserialize)]
@@ -51,6 +57,45 @@ pub struct Track {
     /// rodada diz agora vale, também para tirar a marca.
     #[serde(default)]
     pub urgent: bool,
+    /// O que outra pessoa ficou de entregar, conferido por quem chama (`Promise::new`).
+    #[serde(skip)]
+    pub owed: Option<Promise>,
+}
+
+/// A entrega prometida ao dono e quando ela passa a pedir cobrança.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Promise {
+    due: Option<NaiveDate>,
+    opens: DateTime<Utc>,
+}
+
+impl Promise {
+    /// `due`: o dia combinado (`AAAA-MM-DD`); `at`: a mensagem da promessa. Abre na virada do dia seguinte ao combinado ou,
+    /// sem ele, `OWED_DAYS` dias depois da promessa, no fuso da máquina: a primeira rodada do dia já a encontra aberta.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_invalid` para dia ou data ilegível.
+    pub fn new(due: Option<&str>, at: &str, zone: &Tz) -> Result<Self, Error> {
+        let at = parse_stamp(at).ok_or_else(|| Error::invalid("`at` precisa ser uma data RFC 3339."))?;
+        let due = due
+            .map(|due| NaiveDate::parse_from_str(due.trim(), "%Y-%m-%d").map_err(|_| Error::invalid("`due` precisa ser um dia AAAA-MM-DD.")))
+            .transpose()?;
+        let (day, wait) = due.map_or_else(|| (at.with_timezone(zone).date_naive(), OWED_DAYS), |due| (due, 1));
+        let opens = day
+            .checked_add_signed(Duration::days(wait))
+            .and_then(|day| day.and_hms_opt(0, 0, 0))
+            .ok_or_else(|| Error::invalid("`due` está fora do calendário."))?;
+        // A meia-noite pode não existir no fuso (mudança de horário): vale o primeiro instante que existe depois dela.
+        let opens = (0..=96)
+            .find_map(|quarter| (opens + Duration::minutes(15 * quarter)).and_local_timezone(*zone).earliest())
+            .map_or_else(|| opens.and_utc(), |at| at.with_timezone(&Utc));
+        Ok(Self { due, opens })
+    }
+
+    fn owed(self, held: bool) -> Owed {
+        Owed { due: self.due.map(|due| due.format("%Y-%m-%d").to_string()), held }
+    }
 }
 
 /// Se o `zap_call_owner` pode ligar pela pendência, e por que não.
@@ -77,13 +122,16 @@ pub enum Change {
     New,
     /// Voltou: a pessoa escreveu de novo depois de fechada ou adiada.
     Reopened,
+    /// A entrega ainda no prazo: guardada, sem aviso ao dono.
+    Held,
     Updated,
     Unchanged,
 }
 
 impl Store {
     /// Grava o que a rodada viu de um assunto. Dispensada nunca volta; resolvida ou adiada só volta com `at` mais novo
-    /// que o gravado; `session` deixa a pendência `working`.
+    /// que o gravado; `session` deixa a pendência `working`. A entrega (`owed`) ainda no prazo fica guardada
+    /// (`snoozed`) e abre sozinha quando ele passa.
     ///
     /// # Errors
     ///
@@ -108,15 +156,24 @@ impl Store {
         check_track(&track)?;
         let at = parse_stamp(&track.at).ok_or_else(|| Error::invalid("`at` precisa ser uma data RFC 3339."))?;
         let urgent = track.urgent;
+        let promise = track.owed;
+        let held = track.owed.map(|promise| promise.opens).filter(|opens| *opens > now).map(stamp);
         self.transaction(|tx| {
             let tracked = (|| -> Result<(Pending, Change), Error> {
-                if watch_gate && !watched(&read_settings(tx)?, track.kind) {
+                if watch_gate && !watched(&read_settings(tx)?, track.kind, promise.is_some()) {
                     return Err(Error::new(409, "assistant_pending_unwatched", "O dono desligou o acompanhamento deste tipo de pendência."));
                 }
                 check_card(tx, track.reply_card.as_deref(), false)?;
                 check_card(tx, track.task_card.as_deref(), true)?;
                 let Some(old) = by_key(tx, &track.key)? else {
-                    let state = if works(track.kind, track.session.as_deref()) { PendingState::Working } else { PendingState::Open };
+                    let state = if held.is_some() {
+                        PendingState::Snoozed
+                    } else if works(track.kind, track.session.as_deref()) {
+                        PendingState::Working
+                    } else {
+                        PendingState::Open
+                    };
+                    let change = if held.is_some() { Change::Held } else { Change::New };
                     let pending = Pending {
                         id: hangar_core::ids::random_hex(16),
                         key: track.key.clone(),
@@ -132,10 +189,11 @@ impl Store {
                         session: track.session,
                         reply_card: track.reply_card,
                         task_card: track.task_card,
-                        snooze_until: None,
+                        snooze_until: held,
                         resolved_reason: None,
                         ask: track.ask,
                         stale: track.stale,
+                        owed: promise.map(|promise| promise.owed(change == Change::Held)),
                         resolved_by_card: None,
                         resolved_from: None,
                         created_at: stamp(now),
@@ -143,7 +201,7 @@ impl Store {
                     };
                     tx.execute("INSERT INTO pendings(id, key, body) VALUES(?1, ?2, ?3)", params![pending.id, pending.key, serde_json::to_string(&pending)?])?;
                     bump(tx)?;
-                    return Ok((pending, Change::New));
+                    return Ok((pending, change));
                 };
                 let newer = parse_stamp(&old.at).is_none_or(|before| at > before);
                 let reopen = match old.state {
@@ -152,6 +210,8 @@ impl Store {
                     PendingState::Resolved | PendingState::Snoozed => true,
                     PendingState::Open | PendingState::Working => false,
                 };
+                // Prazo novo só com mensagem nova: volta a esperar.
+                let held = held.filter(|_| newer);
                 let mut next = old.clone();
                 next.kind = track.kind;
                 next.source = track.source;
@@ -163,6 +223,7 @@ impl Store {
                 next.link = track.link.or(if newer || track.ask.is_some() { None } else { next.link.take() });
                 next.ask = track.ask.or(if newer { None } else { next.ask.take() });
                 next.stale = track.stale;
+                next.owed = promise.map(|promise| promise.owed(held.is_some()));
                 if newer {
                     next.at = stamp(at);
                 }
@@ -178,17 +239,29 @@ impl Store {
                     next.state = PendingState::Open;
                 } else {
                     next.session = track.session.or(next.session);
-                    next.reply_card = track.reply_card.or(next.reply_card);
+                    // A cobrança escrita para o prazo anterior não vale mais.
+                    next.reply_card = track.reply_card.or(next.reply_card.filter(|_| held.is_none()));
                     next.task_card = track.task_card.or(next.task_card);
                 }
                 if next.state == PendingState::Open && works(next.kind, next.session.as_deref()) {
                     next.state = PendingState::Working;
                 }
-                let change = match (reopen, next == old) {
-                    (true, _) => Change::Reopened,
-                    (false, true) => return Ok((old, Change::Unchanged)),
-                    (false, false) => Change::Updated,
+                let change = if let Some(until) = held {
+                    next.state = PendingState::Snoozed;
+                    next.snooze_until = Some(until);
+                    Change::Held
+                } else if reopen {
+                    Change::Reopened
+                } else if next == old {
+                    return Ok((old, Change::Unchanged));
+                } else {
+                    Change::Updated
                 };
+                if next.owed.is_some() && next.reply_card != old.reply_card
+                    && let Some(card) = &old.reply_card
+                {
+                    drop_charge(tx, card, &old.id, now)?;
+                }
                 next.updated_at = stamp(now);
                 write(tx, &next)?;
                 Ok((next, change))
@@ -273,6 +346,12 @@ impl Store {
             }
             pending.state = PendingState::Snoozed;
             pending.snooze_until = Some(stamp(until));
+            if let Some(owed) = &mut pending.owed {
+                owed.held = false;
+            }
+            // O adiamento de agora vence o Ignorar da cobrança: o Desfazer dele não o apaga.
+            pending.resolved_by_card = None;
+            pending.resolved_from = None;
             pending.updated_at = stamp(now);
             Ok(())
         })
@@ -392,14 +471,18 @@ impl Store {
     ///
     /// `assistant_unavailable` quando o banco falha.
     pub fn expire_due(&self, now: DateTime<Utc>) -> Result<(), Error> {
+        let at = now;
         let now = stamp(now);
         let due: bool = self.lock()?.query_row(&format!("SELECT EXISTS(SELECT 1 {DUE})"), [&now], |row| row.get(0))?;
         if !due {
             return Ok(());
         }
         let changed = self.transaction(|tx| {
+            if !read_settings(tx)?.watch_owed {
+                close_held(tx, at)?;
+            }
             tx.execute(&format!("INSERT OR REPLACE INTO unseen_pendings(id, since) SELECT id, {LAST_SEQ} {DUE}"), [&now])?;
-            let changed = tx.execute(&format!("UPDATE pendings SET body = json_set(body, '$.state', 'open', '$.updated_at', ?1) WHERE id IN (SELECT id {DUE})"), [&now])?;
+            let changed = tx.execute(&format!("UPDATE pendings SET body = json_remove(json_set(body, '$.state', 'open', '$.updated_at', ?1), '$.owed.held') WHERE id IN (SELECT id {DUE})"), [&now])?;
             if changed > 0 {
                 bump(tx)?;
             }
@@ -527,10 +610,13 @@ pub(super) fn check_cited(tx: &Transaction<'_>, ids: &[String], filtered: &[Filt
 }
 
 /// Os ganchos dos cartões: o Iniciar e o Mandar da tarefa põem a pendência em andamento na sessão; a resposta enviada
-/// a fecha; o "Já resolvi" a resolve e o Desfazer dele (o cartão de volta a `open`) a reabre.
+/// a fecha, ou guarda por `OWED_DAYS` dias a entrega que ela cobrou, como o Ignorar da cobrança; o "Já resolvi" a resolve.
+/// O Desfazer destes dois (o cartão de volta a `open`) a devolve como estava.
 pub(super) fn card_changed(tx: &Transaction<'_>, card: &Card, now: DateTime<Utc>) -> Result<(), Error> {
     match card.state {
         CardState::Hidden if card.dismissed == Some(DismissReason::Done) => return resolve_by_card(tx, &card.id, now),
+        // Só o Ignorar do dono: o cartão vencido ou substituído ganha outro na rodada seguinte.
+        CardState::Hidden if !card.is_expired() && !card.is_superseded() => return ignore_charge(tx, &card.id, now),
         CardState::Open => return reopen_by_card(tx, &card.id, now),
         _ => {}
     }
@@ -551,6 +637,8 @@ pub(super) fn card_changed(tx: &Transaction<'_>, card: &Card, now: DateTime<Utc>
                 pending.updated_at = stamp(now);
             }
             PendingState::Dismissed | PendingState::Resolved => continue,
+            // A cobrança enviada não traz a entrega: se nada chegar, volta.
+            _ if closes && pending.owed.is_some() => wait_delivery(&mut pending, now),
             _ if closes => close(&mut pending, PendingState::Resolved, None, now),
             _ => {
                 pending.state = PendingState::Working;
@@ -582,11 +670,49 @@ fn resolve_by_card(tx: &Transaction<'_>, card: &str, now: DateTime<Utc>) -> Resu
     Ok(())
 }
 
-/// O Desfazer do "Já resolvi": a pendência que este cartão fechou volta como estava (adiada volta adiada, até a mesma
-/// hora); a fechada por outro cartão, ou já confirmada por um envio depois, fica.
+/// O Ignorar da cobrança: o dono trata com a pessoa por fora, e a entrega volta em `OWED_DAYS` dias se nada chegar. Aberta,
+/// ela ganharia outra cobrança igual na rodada seguinte.
+fn ignore_charge(tx: &Transaction<'_>, card: &str, now: DateTime<Utc>) -> Result<(), Error> {
+    for mut pending in by_card(tx, card)? {
+        if pending.owed.is_none() || pending.state != PendingState::Open || pending.reply_card.as_deref() != Some(card) {
+            continue;
+        }
+        pending.resolved_from = Some(PendingBefore { state: pending.state, snooze_until: pending.snooze_until.take() });
+        pending.resolved_by_card = Some(card.to_owned());
+        wait_delivery(&mut pending, now);
+        write(tx, &pending)?;
+    }
+    Ok(())
+}
+
+/// Já cobrada, ou deixada com o dono: some por `OWED_DAYS` dias.
+fn wait_delivery(pending: &mut Pending, now: DateTime<Utc>) {
+    pending.state = PendingState::Snoozed;
+    pending.snooze_until = Some(stamp(now + Duration::days(OWED_DAYS)));
+    pending.updated_at = stamp(now);
+}
+
+/// A cobrança que a pendência `from` deixou de citar: aberta, ou ignorada ainda com Desfazer, apareceria solta, pronta para
+/// sair fora de hora. A que cobra também outra entrega em aberto fica.
+fn drop_charge(tx: &Transaction<'_>, card: &str, from: &str, now: DateTime<Utc>) -> Result<(), Error> {
+    if by_card(tx, card)?.iter().any(|p| p.id != from && !matches!(p.state, PendingState::Resolved | PendingState::Dismissed)) {
+        return Ok(());
+    }
+    let mut message = card_message(tx, card)?;
+    let usable = |card: &&mut Card| card.state == CardState::Open || (card.state == CardState::Hidden && card.dismissal.is_some());
+    let Some(card) = message.card.as_mut().filter(usable) else { return Ok(()) };
+    let was_open = card.state == CardState::Open;
+    mark_superseded(card, "direct");
+    let saved = card.clone();
+    write_message(tx, &message)?;
+    if was_open { notify_card_changed(tx, &saved, now) } else { Ok(()) }
+}
+
+/// O Desfazer do "Já resolvi" e do Ignorar da cobrança: a pendência que este cartão tirou volta como estava (adiada volta
+/// adiada, até a mesma hora); a tirada por outro cartão, ou já confirmada por um envio depois, fica.
 fn reopen_by_card(tx: &Transaction<'_>, card: &str, now: DateTime<Utc>) -> Result<(), Error> {
     for mut pending in by_card(tx, card)? {
-        if pending.state != PendingState::Resolved || pending.resolved_by_card.as_deref() != Some(card) {
+        if !matches!(pending.state, PendingState::Resolved | PendingState::Snoozed) || pending.resolved_by_card.as_deref() != Some(card) {
             continue;
         }
         match pending.resolved_from.take() {
@@ -622,6 +748,17 @@ fn cited(filter: &str) -> String {
 /// O adiamento vencido; o `stamp` grava em UTC até o segundo, e a comparação de texto vale como a de datas.
 const DUE: &str = "FROM pendings WHERE json_extract(body, '$.state') = 'snoozed' AND json_extract(body, '$.snooze_until') <= ?1";
 
+/// As entregas guardadas que venceriam agora: com o acompanhamento desligado, fecham sem chegar ao dono. A que ele já viu
+/// e adiou volta.
+fn close_held(tx: &Transaction<'_>, now: DateTime<Utc>) -> Result<(), Error> {
+    let due: Vec<Pending> = read_bodies(tx, &format!("SELECT body {DUE} AND json_extract(body, '$.owed.held')"), [stamp(now)])?;
+    for mut pending in due {
+        close(&mut pending, PendingState::Resolved, Some(OWED_OFF.to_owned()), now);
+        write(tx, &pending)?;
+    }
+    Ok(())
+}
+
 fn bump(tx: &Transaction<'_>) -> Result<(), Error> {
     tx.execute(
         "INSERT INTO marks(name, value) VALUES(?1, '1') ON CONFLICT(name) DO UPDATE SET value = CAST(value AS INTEGER) + 1",
@@ -636,7 +773,10 @@ fn works(kind: PendingKind, session: Option<&str>) -> bool {
     session.is_some() && kind != PendingKind::Hangar
 }
 
-fn watched(settings: &Settings, kind: PendingKind) -> bool {
+fn watched(settings: &Settings, kind: PendingKind, owed: bool) -> bool {
+    if owed {
+        return settings.watch_owed;
+    }
     match kind {
         PendingKind::Waiting => settings.watch_waiting,
         PendingKind::Promised => settings.watch_promised,
@@ -647,6 +787,9 @@ fn watched(settings: &Settings, kind: PendingKind) -> bool {
 fn check_track(track: &Track) -> Result<(), Error> {
     let optional = |value: &Option<String>, max: usize| value.as_deref().is_none_or(|value| short(value, max));
     let quote_ok = track.quote.as_deref().is_none_or(|quote| !quote.trim().is_empty() && quote.len() <= TEXT_MAX && !quote.contains('\0'));
+    if track.owed.is_some() && track.who.is_none() {
+        return Err(Error::invalid("A entrega que ficaram de fazer precisa de who: quem prometeu."));
+    }
     if track.ask.as_ref().is_some_and(|ask| ask.answers.iter().any(|answer| answer.trim_start().starts_with('/'))) {
         return Err(Error::invalid("Resposta pronta não pode ser comando de barra: escreva o texto que o dono mandaria."));
     }

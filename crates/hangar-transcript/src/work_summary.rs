@@ -19,7 +19,7 @@ const SHOWN_WHOLE: &[&str] = &[
     "taskcreate", "taskupdate", "taskstop", "todowrite", "update_plan",
     // Perguntas e o que é posto diante da pessoa.
     "askuserquestion", "ask_question", "exitplanmode", "request_user_input", "question", "ask", "senduserfile",
-    "html_render", "notify_owner", "request_secret",
+    "html_render", "notify_owner", "request_secret", "connect_assistant",
     // Sessões do Hangar.
     "new_session", "send", "child_answer", "session_rename",
 ];
@@ -40,7 +40,7 @@ fn shown_whole(call: &ChatEvent) -> bool {
     input.get("run_in_background") == Some(&Value::Bool(true)) || command.is_some_and(|line| line.contains("hangar-send"))
 }
 
-fn is_work(event: &ChatEvent) -> bool {
+pub(crate) fn is_work(event: &ChatEvent) -> bool {
     match event.kind {
         ChatKind::Thinking => !event.is_progress_update(),
         ChatKind::ToolUse => !shown_whole(event),
@@ -49,12 +49,12 @@ fn is_work(event: &ChatEvent) -> bool {
 }
 
 /// O carregador de ferramentas é encanamento: as telas não o contam nem o mostram.
-fn is_loader(event: &ChatEvent) -> bool {
+pub(crate) fn is_loader(event: &ChatEvent) -> bool {
     event.tool_name.as_deref() == Some("ToolSearch")
 }
 
 /// Só o servidor MCP `hangar`: outro que comece igual não grava nota nossa.
-fn saves_memory(name: &str) -> bool {
+pub(crate) fn saves_memory(name: &str) -> bool {
     let tool = name.strip_prefix("mcp__").unwrap_or(name).strip_prefix("hangar");
     matches!(tool, Some("__memory_save" | ".memory_save" | "/memory_save"))
 }

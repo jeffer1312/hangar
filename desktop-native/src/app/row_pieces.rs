@@ -46,6 +46,12 @@ impl Parts {
 /// Uma faixa montada; `name_at` diz onde o nome caiu, para a aba pôr ali o título com a linha de baixo.
 pub(super) struct Line { pub(super) slot: Slot, pub(super) elements: Vec<AnyElement>, pub(super) name_at: Option<usize> }
 
+/// A faixa de máquina e Git já quebra quando falta largura. Na compacta só o título fica visível.
+pub(super) fn list_layout(layout: &ViewLayout, view: row_layout::View, compact: bool) -> Option<ViewLayout> {
+    if compact || !wraps_details(layout, Slot::Line3) { return None; }
+    layout.signals_below_name(view)
+}
+
 /// Só faixas técnicas de altura natural podem ocupar outra linha. O espaçador fixa a distribuição escolhida.
 pub(super) fn wraps_details(view: &ViewLayout, slot: Slot) -> bool {
     use ItemKind::*;
@@ -199,6 +205,7 @@ pub(super) fn has_data(kind: ItemKind, s: &SessionInfo, multi: bool) -> bool {
         ItemKind::Machine => multi,
         ItemKind::Folder => folder_name(s).is_some(),
         ItemKind::Branch => shown_branch(s).is_some(),
+        ItemKind::Repo => s.repo.is_some(),
         ItemKind::Model => s.model.is_some() || crate::status::parse(s.status_line.as_deref(), Some(s)).is_some_and(|f| f.model.is_some()),
         ItemKind::Plan => s.plan_total.is_some_and(|t| t > 0),
         ItemKind::Loop => s.loop_iter.is_some(),
@@ -253,7 +260,7 @@ impl<'a> GroupTrim<'a> {
     /// O nome sem o código do grupo na frente; a dica e a busca seguem com o inteiro.
     pub(super) fn name<'n>(&self, name: &'n str) -> &'n str { theme::trim_group_prefix(name, self.code) }
 
-    /// A branch que só repete o código do grupo sai.
+    /// A branch que só repete o código do grupo sai; quem chama a mantém quando a pessoa pôs a peça ali (`ViewLayout::picked`).
     pub(super) fn keeps_branch(&self, branch: &str) -> bool { !self.code.is_some_and(|code| code.eq_ignore_ascii_case(branch)) }
 
     /// A conta padrão não distingue ninguém dentro do grupo.
@@ -295,9 +302,21 @@ pub(super) fn ask_fill(on: bool, session: &SessionInfo, selected: bool) -> Optio
     asks(on, session, selected).then(|| theme::ask_highlight().opacity(0.14))
 }
 
-/// O mesmo na linha da lista, na cor da pergunta que ela mostra.
-pub(super) fn row_ask_fill(on: bool, session: &SessionInfo, selected: bool) -> Option<Hsla> {
-    asks(on, session, selected).then(|| theme::waiting().opacity(0.12))
+/// A espera tem linha própria, mesmo sem resumo, marca ou espaço ao lado do nome.
+pub(super) fn waiting_position(layout: &ViewLayout, lines: &[Line]) -> usize {
+    let summary = layout.shown_in(ItemKind::Summary);
+    lines.iter().position(|line| Some(line.slot) == summary)
+        .or_else(|| lines.iter().position(|line| line.name_at.is_some()).map(|i| i + 1))
+        .unwrap_or(0)
+}
+
+/// Uma pergunta na sessão compartilhada para leitura espera o dono dela.
+pub(super) fn waiting_for_me(session: &SessionInfo) -> bool {
+    !session.read_only() && session.waits_for_user()
+}
+
+pub(super) fn row_ask_fill(on: bool, session: &SessionInfo) -> Option<Hsla> {
+    (on && waiting_for_me(session)).then(|| theme::waiting().opacity(0.17))
 }
 
 fn asks(on: bool, session: &SessionInfo, selected: bool) -> bool { on && !selected && session.shown_state() == "awaiting_input" }
@@ -398,6 +417,53 @@ impl Hangar {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn lists_make_room_for_a_long_name_without_losing_the_other_fields_in_every_theme() {
+        use crate::appearance::{Appearance, with_test_appearance};
+        use row_layout::{RowLayout, View};
+        use ItemKind::*;
+        for (view, width) in [(View::Sidebar, 280.), (View::Conversations, 420.)] {
+            for theme in hangar_themes::builtin::all() {
+                let look = crate::themes::applied(theme, Appearance { sidebar_width: Some(width), ..Default::default() });
+                with_test_appearance(look, || {
+                    let rows = RowLayout::default_for(false);
+                    let layout = rows.view(view);
+                    let mut parts = Parts::default();
+                    parts.put(Name, Some(name_box("revisar-devolucoes-da-loja-principal")));
+                    for kind in [Account, Time, Group, Review, Machine, Branch, Summary] { parts.put(kind, Some(Empty)); }
+                    let shown = list_layout(layout, view, false).expect("faixa de detalhes flexível");
+                    assert_eq!(layout.shown_in(Review), Some(Slot::Line1));
+                    assert_eq!(shown.shown_in(Name), Some(Slot::Line1));
+                    assert_eq!(shown.shown_in(Time), Some(Slot::Line1));
+                    assert_eq!(shown.shown_in(Summary), Some(Slot::Line2));
+                    assert_eq!(shown.shown_in(Review), Some(Slot::Line3));
+                    assert_eq!(shown.shown_in(Group), (view == View::Sidebar).then_some(Slot::Line3));
+                    assert_eq!(shown.shown_in(Account), layout.shown_in(Account));
+                    let lines = assemble(&shown, parts, None);
+                    assert_eq!(lines[2].elements.len(), if view == View::Sidebar { 4 } else { 3 });
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn lists_leave_compact_fixed_custom_and_empty_rows_alone() {
+        use row_layout::{Height, RowLayout, View};
+        let mut layout = RowLayout::default_for(false).sidebar;
+        let mut parts = Parts::default();
+        parts.put(ItemKind::Name, Some(Empty));
+        let shown = list_layout(&layout, View::Sidebar, false).unwrap();
+        assert_eq!(assemble(&shown, parts, None).len(), 1, "sem sinais não há faixa extra");
+        assert!(list_layout(&layout, View::Sidebar, true).is_none());
+        assert!(list_layout(&layout, View::Tabs, false).is_none());
+        layout.height = Height::Same;
+        assert!(list_layout(&layout, View::Sidebar, false).is_none());
+        layout.height = Height::Fit;
+        let from = layout.find(ItemKind::Review).unwrap();
+        layout.move_item(from, (Slot::Line1, 0)).unwrap();
+        assert!(list_layout(&layout, View::Sidebar, false).is_none());
+    }
 
     #[test]
     fn worktree_and_diff_can_wrap_after_the_branch_without_changing_the_saved_line() {
@@ -525,6 +591,35 @@ mod tests {
             assert_eq!(key, case["key"].as_str().unwrap(), "{case}");
             assert_eq!(target.as_deref(), case["params"].get("target").and_then(Value::as_str), "{case}");
         }
+    }
+
+    #[test]
+    fn waiting_label_stays_above_the_question_or_below_the_name_without_a_summary() {
+        let mut view = row_layout::RowLayout::default_for(false).sidebar;
+        let line = |slot, name_at| Line { slot, name_at, elements: Vec::new() };
+        let lines = [line(Slot::Line1, Some(0)), line(Slot::Line2, None), line(Slot::Line3, None)];
+        assert_eq!(waiting_position(&view, &lines), 1);
+        view.place(ItemKind::Summary, Slot::Line3).unwrap();
+        assert_eq!(waiting_position(&view, &lines), 2);
+        assert_eq!(waiting_position(&view, &lines[..1]), 1);
+        view.place(ItemKind::Summary, Slot::Hidden).unwrap();
+        assert_eq!(waiting_position(&view, &lines), 1);
+    }
+
+    #[test]
+    fn pending_questions_and_lettered_replies_get_the_same_background_as_a_prompt() {
+        for session in [
+            SessionInfo { state: "working".into(), pending_questions: 1, ..Default::default() },
+            SessionInfo { state: "idle".into(), awaiting_reply: true, ..Default::default() },
+            SessionInfo { state: "awaiting_input".into(), ..Default::default() },
+        ] {
+            assert!(row_ask_fill(true, &session).is_some());
+            assert!(row_ask_fill(false, &session).is_none());
+        }
+        let guest = SessionInfo { guest_kind: Some("pair".into()), state: "awaiting_input".into(), ..Default::default() };
+        assert!(!waiting_for_me(&guest));
+        assert!(row_ask_fill(true, &guest).is_none());
+        assert!(row_ask_fill(true, &SessionInfo { state: "idle".into(), ..Default::default() }).is_none());
     }
 
     #[test]

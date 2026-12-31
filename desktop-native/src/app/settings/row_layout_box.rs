@@ -30,7 +30,7 @@ fn look_name(item: RowItem) -> Option<String> {
         RowItem::Account(AccountLook::DotAndName) => "dot_and_name", RowItem::Account(AccountLook::DotOnly) => "dot_only",
         RowItem::Time(TimeLook::Short) => "short", RowItem::Time(TimeLook::Clock) => "clock",
         RowItem::Summary(SummaryLook::OneLine) => "one_line", RowItem::Summary(SummaryLook::TwoLines) => "two_lines",
-        RowItem::Machine(look) | RowItem::Folder(look) | RowItem::Branch(look) => match look {
+        RowItem::Machine(look) | RowItem::Folder(look) | RowItem::Branch(look) | RowItem::Repo(look) => match look {
             LabelLook::IconAndName => "icon_and_name", LabelLook::NameOnly => "name_only", LabelLook::IconOnly => "icon_only",
         },
         _ => return None,
@@ -183,8 +183,10 @@ impl Hangar {
         let rows: Vec<AnyElement> = RowOption::offered(view).iter().map(|&option| {
             let key = option.key();
             let title = tr_shared(&format!("row_option_{key}"), &[]);
+            let hint = if option == RowOption::RowAskFill && view.is_list() { tr("row_layout_waiting_fill_hint") }
+                else { tr_shared(&format!("row_option_{key}_hint"), &[]) };
             div().flex().items_center().gap(px(12.)).py(px(6.))
-                .child(setting_text(title.clone(), Some(tr_shared(&format!("row_option_{key}_hint"), &[])), false))
+                .child(setting_text(title.clone(), Some(hint), false))
                 .child(Switch::new(SharedString::from(format!("row-option-{view:?}-{key}"))).checked(current.get(option)).accessibility_label(title)
                     .on_click(cx.listener(move |this, on: &bool, _, cx| this.set_row_option(view, option, *on, cx))))
                 .into_any_element()
@@ -261,7 +263,7 @@ impl Hangar {
             RowItem::Account(_) => tr("row_layout_sample_account"),
             RowItem::Time(TimeLook::Short) => tr("row_layout_look_short"), RowItem::Time(TimeLook::Clock) => tr("row_layout_look_clock"),
             RowItem::Summary(_) => tr("row_layout_sample_summary"), RowItem::Machine(_) => tr("row_layout_sample_machine"),
-            RowItem::Folder(_) => "hangar".into(), RowItem::Branch(_) => "fix/macos-server-tests".into(), RowItem::Model => tr("row_layout_sample_model"),
+            RowItem::Folder(_) | RowItem::Repo(_) => "hangar".into(), RowItem::Branch(_) => "fix/macos-server-tests".into(), RowItem::Model => tr("row_layout_sample_model"),
             RowItem::Plan => row_pieces::count_of(3, 7), RowItem::Loop => row_pieces::count_of(2, 10), RowItem::Limit => tr("row_layout_limit_back").replace("{reset}", "18:00"),
             RowItem::Dirty => tr("row_layout_dirty_n").replace("{n}", "3"),
             RowItem::WorkingTime => format!("{} {}", tr("row_layout_working_since"), side::ago(480.)), RowItem::Waiting => format!("{} {}", tr("row_layout_waiting_since"), side::ago(300.)),
@@ -280,7 +282,7 @@ impl Hangar {
             let piece = match item {
                 RowItem::Name => {
                     let name = row_pieces::name_box(&text);
-                    let label = if view.is_list() { list_session_name(text, current.options.row_compact) }
+                    let label = if view.is_list() { list_session_name(text) }
                         else { session_row_name(text).text_color(theme::text()) };
                     parts.put(kind, Some(name.child(label)));
                     continue;
@@ -291,6 +293,7 @@ impl Hangar {
                 RowItem::Machine(look) => row_pieces::label(SharedString::from("row-preview-machine-look"), IconName::House, text, look, 12., theme::accent()),
                 RowItem::Folder(look) => row_pieces::label(SharedString::from("row-preview-folder-look"), IconName::Folder, text, look, 12., theme::faint()),
                 RowItem::Branch(look) => row_pieces::label(SharedString::from("row-preview-branch-look"), IconName::GitBranch, text, look, 12., theme::faint()),
+                RowItem::Repo(look) => row_pieces::label(SharedString::from("row-preview-repo-look"), IconName::BookMarked, text, look, 12., theme::faint()),
                 RowItem::Orphan if !view.is_list() => badge(text, theme::muted()).into_any_element(),
                 RowItem::Account(look) if !view.is_list() => account_part("row-preview-account-look".into(), text, theme::accent(), look),
                 RowItem::Account(look) => row_account("row-preview-account-look".into(), text, theme::accent(), look),
@@ -310,7 +313,9 @@ impl Hangar {
                 .focusable().tab_stop(true).focus_visible(|el| el.bg(theme::hover())).role(Role::Button).aria_label(item_name(kind)).child(piece)
                 .on_click(cx.listener(move |this, _, _, cx| this.jump_to_piece(kind, cx)))));
         }
-        parts.yield_to_name(current);
+        let shifted = row_pieces::list_layout(current, view, current.options.row_compact);
+        let display = shifted.as_ref().unwrap_or(current);
+        parts.yield_to_name(display);
         let sample = SessionInfo { name: tr("row_layout_sample_name"), state: "working".into(), provider: "claude".into(), ..Default::default() };
         let mark = current.mark.side(if view.is_list() { 20. } else { 22. }, 14.).map(|size| {
             let look = row_pieces::look_for(current.state, &sample).calm(theme::inset(), 1., current.state == StateShow::BadgeOnMark);
@@ -319,7 +324,7 @@ impl Hangar {
         });
         let spinner = chrome::ring_canvas(14., 11., 1.5, [(0., 0.25, theme::accent())]).into_any_element();
         let end = row_pieces::state_end(current.state, &sample, false, Some(spinner));
-        let mut lines = row_pieces::assemble(current, parts, self.row_flash());
+        let mut lines = row_pieces::assemble(display, parts, self.row_flash());
         // A plaquinha fica em cima da borda da aba, fora das linhas.
         let plate = lines.iter().position(|l| l.slot == Slot::Plate).map(|at| lines.remove(at));
         if let Some((end, first)) = end.zip(lines.first_mut()) { first.elements.push(end); }
@@ -373,7 +378,7 @@ impl Hangar {
             .child(views).child(self.row_preview(view, &current, cx));
         let body = div().id("row-editor-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.settings_ui.row_scroll)
             // O conteúdo rola inteiro: na coluna com teto, os itens encolhiam.
-            .child(div().px(px(16.)).pb(px(12.)).flex().flex_col().child(self.row_presets(view, &current, cx)).child(content));
+            .child(div().px(px(16.)).pb(px(12.)).flex().flex_col().child(self.row_presets(view, &layout, cx)).child(content));
         let notice = self.settings_ui.row_notice.as_ref().filter(|(_, at)| at.elapsed() < NOTICE).map(|(text, _)| text.clone());
         let footer = div().flex_shrink_0().px(px(16.)).py(px(10.)).flex().flex_col().gap(px(8.)).border_t_1().border_color(separator())
             .child(div().text_size(px(11.5)).text_color(if notice.is_some() { theme::warning() } else { theme::faint() })
@@ -395,15 +400,22 @@ impl Hangar {
     }
 
     /// Os modelos prontos, à vista também ao arrastar.
-    fn row_presets(&self, view: View, current: &ViewLayout, cx: &mut Context<Self>) -> Div {
-        let preset = current.preset(view).and_then(|p| Preset::ALL.iter().position(|x| *x == p)).unwrap_or(Preset::ALL.len());
+    fn row_presets(&self, view: View, layout: &row_layout::RowLayout, cx: &mut Context<Self>) -> Div {
+        let current = layout.view(view);
+        let preset = layout.active_preset(view).and_then(|p| Preset::ALL.iter().position(|x| *x == p)).unwrap_or(Preset::ALL.len());
         let presets = track(["lean", "balanced", "full", "own"].into_iter().enumerate().map(|(at, key)| {
             let label = tr_shared(&format!("row_preset_{key}"), &[]);
             let button = choice_button(format!("row-editor-preset-{key}"), label.clone(), label, at == preset, 14., theme::muted(), cx);
-            match Preset::ALL.get(at).copied() {
-                Some(preset) => button.on_click(cx.listener(move |this, _, _, cx| this.edit_rows(view, |v| { v.apply_preset(view, preset); Ok(None) }, cx))),
-                None => button.disabled(at != preset).tooltip(tr("row_layout_own_hint")),
-            }
+            let choice = Preset::ALL.get(at).copied();
+            button.when(choice.is_none(), |button| button.disabled(at != preset && !current.has_own_rows())
+                .tooltip(tr(if current.has_own_rows() { "row_layout_own_restore" } else { "row_layout_own_hint" })))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let mut next = row_layout::get();
+                    if next.choose_preset(view, choice) {
+                        this.apply_row_layout(next, None, cx);
+                        this.redraw(panes::Area::Nav, cx);
+                    }
+                }))
         }).collect::<Vec<_>>());
         div().pt(px(6.)).pb(px(12.)).flex().flex_col().gap(px(6.)).child(div().text_size(px(13.)).text_color(theme::faint()).child(tr_shared("row_preset_title", &[]))).child(presets)
     }

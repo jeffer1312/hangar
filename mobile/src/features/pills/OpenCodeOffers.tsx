@@ -170,7 +170,7 @@ const styles = StyleSheet.create((theme) => ({
   filter: { height: 32, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], paddingHorizontal: theme.base.space[3], borderRadius: theme.base.radius.full, backgroundColor: theme.tokens.fillSubtle },
   filterOn: { backgroundColor: theme.tokens.accent.press },
   filterText: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.medium, color: theme.tokens.text.primary },
-  filterTextOn: { color: theme.ink.onAccent },
+  filterTextOn: { color: theme.ink.onAction },
   filterCount: { fontSize: theme.base.text.xxs, color: theme.tokens.text.secondary },
   list: { flex: 1, minHeight: 0 },
   listContent: { paddingBottom: theme.base.space[4] },

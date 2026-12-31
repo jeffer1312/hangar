@@ -18,6 +18,9 @@ use crate::client::{CallError, Client, Reply};
 use crate::install::{self, AutoUpdate, Busy, Context, Installed, Installer, UpdateCheck};
 use crate::outbox::{self, Outbox};
 
+mod assistant;
+pub use assistant::{ApprovedEnd, Reading, Refusal};
+
 const MAX_BODY: usize = 64 * 1024;
 const OWNER_ONLY: (&str, &str) = ("whatsapp_owner_only", "só o dono usa o WhatsApp do Hangar");
 const OFF_MSG: &str = "O WhatsApp está desligado. Ligue em Configurações > WhatsApp.";
@@ -33,6 +36,7 @@ const EDIT_UNSUPPORTED: (&str, &str) = ("whatsapp_edit_unsupported",
 const OUTDATED_MSG: &str = "o WhatsApp recusou a versão do hangar-whatsapp; atualize o hangar-whatsapp";
 /// Frase do envio recusado porque uma troca de versão, do dono ou do relógio, segura a vez.
 const UPDATING_MSG: &str = "o WhatsApp está atualizando; tente de novo em instantes";
+const BUSY: (&str, &str) = ("whatsapp_busy", "outra instalação ou remoção do WhatsApp está em curso");
 /// A tarefa da passada do relógio: as telas reagem só a `update`, que é a do dono.
 pub(crate) const AUTO_UPDATE_KIND: &str = "auto_update";
 
@@ -638,13 +642,19 @@ fn relay(reply: Reply) -> Response {
             refused(StatusCode::BAD_GATEWAY, "whatsapp_bad_reply", "o serviço do WhatsApp respondeu algo que não é JSON")
         };
     }
-    let parsed: Value = serde_json::from_slice(&reply.body).unwrap_or(Value::Null);
-    let code = c2_code(&reply.body).map_or_else(|| "whatsapp_error".to_owned(), |code| format!("whatsapp_{code}"));
-    // `outdated`: quem resolve é atualizar o binário, e a frase diz isso.
-    let msg = if code == "whatsapp_outdated" { OUTDATED_MSG } else { parsed["detail"]["msg"].as_str().unwrap_or("o serviço do WhatsApp recusou o pedido") };
+    let (code, msg) = c2_refusal(&reply.body);
     // 401 do binário é a assinatura do Hangar recusada (chave ou relógio), não o token de quem pediu.
     let status = if status == StatusCode::UNAUTHORIZED { StatusCode::BAD_GATEWAY } else { status };
-    detail(status, &code, msg, json!({}))
+    detail(status, &code, &msg, json!({}))
+}
+
+/// A recusa do C2: o código prefixado `whatsapp_` e a frase dela.
+fn c2_refusal(body: &[u8]) -> (String, String) {
+    let parsed: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+    let code = c2_code(body).map_or_else(|| "whatsapp_error".to_owned(), |code| format!("whatsapp_{code}"));
+    // `outdated`: quem resolve é atualizar o binário, e a frase diz isso.
+    let msg = if code == "whatsapp_outdated" { OUTDATED_MSG } else { parsed["detail"]["msg"].as_str().unwrap_or("o serviço do WhatsApp recusou o pedido") };
+    (code, msg.to_owned())
 }
 
 /// O `detail.code` do C2, só com letras minúsculas e `_`.
@@ -656,11 +666,17 @@ fn c2_code(body: &[u8]) -> Option<String> {
 }
 
 fn call_error(error: &CallError) -> Response {
+    let (status, code, msg) = logged_failure(error);
+    refused(status, code, msg)
+}
+
+/// [`call_failure`] com o detalhe no log: a frase da tela não o leva.
+fn logged_failure(error: &CallError) -> (StatusCode, &'static str, &'static str) {
     let (status, code, msg) = call_failure(error);
     if let CallError::Untrusted(detail) | CallError::Transport(detail) = error {
         tracing::warn!(code, %detail, "whatsapp: pedido ao serviço falhou");
     }
-    refused(status, code, msg)
+    (status, code, msg)
 }
 
 pub(crate) fn call_failure(error: &CallError) -> (StatusCode, &'static str, &'static str) {
@@ -674,12 +690,17 @@ pub(crate) fn call_failure(error: &CallError) -> (StatusCode, &'static str, &'st
 /// Envio recusado com a vez ocupada: `whatsapp_updating` só com uma troca de versão em curso; o resto é a operação de
 /// sempre.
 fn send_busy(wa: &WhatsApp) -> Response {
+    let (code, msg) = busy_reason(wa);
+    refused(StatusCode::CONFLICT, code, msg)
+}
+
+fn busy_reason(wa: &WhatsApp) -> (&'static str, &'static str) {
     let updating = matches!(wa.installer.running_kind(), Some(kind) if kind == "update" || kind == AUTO_UPDATE_KIND);
-    if updating { refused(StatusCode::CONFLICT, "whatsapp_updating", UPDATING_MSG) } else { busy() }
+    if updating { ("whatsapp_updating", UPDATING_MSG) } else { BUSY }
 }
 
 fn busy() -> Response {
-    refused(StatusCode::CONFLICT, "whatsapp_busy", "outra instalação ou remoção do WhatsApp está em curso")
+    refused(StatusCode::CONFLICT, BUSY.0, BUSY.1)
 }
 
 fn refused(status: StatusCode, code: &str, msg: &str) -> Response {

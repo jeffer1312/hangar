@@ -28,27 +28,27 @@ const SETTLE: f32 = 1.4;
 pub(super) const RELEASE: f32 = 20.;
 const LONG_AGO: f32 = -1000.;
 
-pub(super) type Spot = (f32, f32);
-pub(super) type Curve = [Spot; 4];
+pub(in crate::app) type Spot = (f32, f32);
+pub(in crate::app) type Curve = [Spot; 4];
 
-pub(super) fn mix(from: f32, to: f32, t: f32) -> f32 { from + (to - from) * t }
+pub(in crate::app) fn mix(from: f32, to: f32, t: f32) -> f32 { from + (to - from) * t }
 
 /// Os segundos desde que o palco abriu. `still`: movimento reduzido ou janela sem foco, tudo já no fim.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Clock { pub now: f32, pub still: bool }
+pub(in crate::app) struct Clock { pub now: f32, pub still: bool }
 
 impl Clock {
-    pub(super) fn run(self, at: f32, spec: Spec) -> f32 {
+    pub(in crate::app) fn run(self, at: f32, spec: Spec) -> f32 {
         if self.still { return 1.; }
         spec.ease(spec.raw_after(Duration::from_secs_f32((self.now - at).max(0.))))
     }
 
-    pub(super) fn since(self, at: Option<f32>, spec: Spec) -> f32 { at.map_or(0., |at| self.run(at, spec)) }
+    pub(in crate::app) fn since(self, at: Option<f32>, spec: Spec) -> f32 { at.map_or(0., |at| self.run(at, spec)) }
 
-    pub(super) fn spring(self, at: f32, secs: f32) -> f32 { if self.still { 1. } else { motion::spring((self.now - at) / secs) } }
+    pub(in crate::app) fn spring(self, at: f32, secs: f32) -> f32 { if self.still { 1. } else { motion::spring((self.now - at) / secs) } }
 
     /// Sobe e volta uma vez.
-    pub(super) fn bump(self, at: f32, secs: f32) -> f32 {
+    pub(in crate::app) fn bump(self, at: f32, secs: f32) -> f32 {
         let x = (self.now - at) / secs;
         if self.still || !(0. ..=1.).contains(&x) { 0. } else { (PI * x).sin() }
     }
@@ -173,7 +173,7 @@ pub(super) fn hang(from: Spot, to: Spot) -> Curve {
     [from, (from.0, middle), (to.0, middle), to]
 }
 
-pub(super) fn on_curve(curve: &Curve, t: f32) -> Spot {
+pub(in crate::app) fn on_curve(curve: &Curve, t: f32) -> Spot {
     let u = 1. - t;
     let at = |pick: fn(&Spot) -> f32| u * u * u * pick(&curve[0]) + 3. * u * u * t * pick(&curve[1]) + 3. * u * t * t * pick(&curve[2]) + t * t * t * pick(&curve[3]);
     (at(|spot| spot.0), at(|spot| spot.1))
@@ -182,13 +182,13 @@ pub(super) fn on_curve(curve: &Curve, t: f32) -> Spot {
 const SAMPLES: usize = 48;
 
 /// O começo da curva, até a fração `part`.
-pub(super) fn solid(curve: &Curve, part: f32) -> Vec<Vec<Spot>> {
+pub(in crate::app) fn solid(curve: &Curve, part: f32) -> Vec<Vec<Spot>> {
     if part <= 0.002 { return Vec::new(); }
     vec![(0..=SAMPLES).map(|i| on_curve(curve, part * i as f32 / SAMPLES as f32)).collect()]
 }
 
 /// Pontinhos de 2 px a cada 9, andando `drift` px na direção da curva.
-pub(super) fn dotted(curve: &Curve, drift: f32) -> Vec<Vec<Spot>> {
+pub(in crate::app) fn dotted(curve: &Curve, drift: f32) -> Vec<Vec<Spot>> {
     let points: Vec<Spot> = (0..=SAMPLES).map(|i| on_curve(curve, i as f32 / SAMPLES as f32)).collect();
     let mut reach = vec![0.];
     for pair in points.windows(2) { reach.push(reach[reach.len() - 1] + (pair[1].0 - pair[0].0).hypot(pair[1].1 - pair[0].1)); }
@@ -208,12 +208,12 @@ pub(super) fn dotted(curve: &Curve, drift: f32) -> Vec<Vec<Spot>> {
     dots
 }
 
-pub(super) struct Stroke { pub parts: Vec<Vec<Spot>>, pub width: f32, pub color: Hsla }
+pub(in crate::app) struct Stroke { pub parts: Vec<Vec<Spot>>, pub width: f32, pub color: Hsla }
 
-pub(super) struct Ring { pub center: Spot, pub radius: f32, pub color: Hsla, pub width: f32 }
+pub(in crate::app) struct Ring { pub center: Spot, pub radius: f32, pub color: Hsla, pub width: f32 }
 
 /// Anéis e traços atrás das máquinas, a partir do canto do palco.
-pub(super) fn drawing(rings: Vec<Ring>, strokes: Vec<Stroke>) -> impl IntoElement {
+pub(in crate::app) fn drawing(rings: Vec<Ring>, strokes: Vec<Stroke>) -> impl IntoElement {
     canvas(|_, _, _| {}, move |bounds, _, window, _| {
         let at = |spot: Spot| point(bounds.origin.x + px(spot.0), bounds.origin.y + px(spot.1));
         for ring in rings {
@@ -245,6 +245,8 @@ pub(super) struct Node {
     pub opacity: f32,
     /// Quanto do destaque: a escolhida e a que acabou de receber.
     pub lit: f32,
+    /// Quanto do contorno: a máquina aberta, que ainda vai receber.
+    pub ring: f32,
     /// O nome embaixo: texto, largura e opacidade.
     pub label: Option<(String, f32, f32)>,
     /// O nome ao lado, com "Principal" embaixo.
@@ -254,23 +256,26 @@ pub(super) struct Node {
 }
 
 /// O destaque em degradê, como o do botão que liga as máquinas.
-pub(super) fn accent_fill() -> gpui_kit::Background {
+pub(in crate::app) fn accent_fill() -> gpui_kit::Background {
     let accent = theme::accent();
     linear_gradient(180., linear_color_stop(Hsla { l: (accent.l + 0.05).min(1.), ..accent }, 0.), linear_color_stop(Hsla { l: (accent.l - 0.06).max(0.), ..accent }, 1.))
 }
 
-pub(super) fn halo(color: Hsla, blur: f32, spread: f32, down: f32) -> BoxShadow {
+pub(in crate::app) fn halo(color: Hsla, blur: f32, spread: f32, down: f32) -> BoxShadow {
     BoxShadow { color, offset: point(px(0.), px(down)), blur_radius: px(blur), spread_radius: px(spread), inset: false }
 }
 
 pub(super) fn node(node: Node) -> Div {
-    let Node { at, size: side_px, icon, opacity, lit, label, side, badge } = node;
+    let Node { at, size: side_px, icon, opacity, lit, ring, label, side, badge } = node;
     let (half, scale) = (side_px / 2., side_px / TILE);
     let radius = px(16. * scale);
     let accent = theme::accent();
+    let mut shadow = theme::card_shadow();
+    if ring > 0.01 { shadow.push(halo(accent.opacity(0.14 * ring), 0., 5. * scale, 0.)); }
     div().absolute().left(px(at.0 - half)).top(px(at.1 - half)).size(px(side_px)).opacity(opacity)
         .child(div().absolute().inset_0().rounded(radius).border_1().border_color(theme::glass_border())
-            .bg(linear_gradient(180., linear_color_stop(theme::elevated(), 0.), linear_color_stop(theme::raised(), 1.))).shadow(theme::card_shadow()))
+            .bg(linear_gradient(180., linear_color_stop(theme::elevated(), 0.), linear_color_stop(theme::raised(), 1.))).shadow(shadow))
+        .when(ring > 0.01, |el| el.child(div().absolute().inset_0().rounded(radius).border_2().border_color(accent.opacity(ring))))
         .when(lit > 0.01, |el| el.child(div().absolute().inset_0().rounded(radius).opacity(lit).bg(accent_fill())
             .shadow(vec![halo(accent.opacity(0.16), 0., 6. * scale, 0.), halo(accent.opacity(0.5), 34. * scale, 0., 10. * scale)])))
         .child(div().absolute().inset_0().flex().items_center().justify_center()
@@ -352,7 +357,7 @@ fn room(width: f32, count: usize) -> f32 {
     if row.len() > 1 { (row[1] - row[0]) * width } else { width * 0.6 }
 }
 
-fn arc(center: Spot, radius: f32, start: f32, sweep: f32) -> Vec<Spot> {
+pub(in crate::app) fn arc(center: Spot, radius: f32, start: f32, sweep: f32) -> Vec<Spot> {
     let steps = ((sweep / 6.).ceil() as usize).max(2);
     (0..=steps).map(|i| {
         let angle = (start + sweep * i as f32 / steps as f32).to_radians();
@@ -455,7 +460,7 @@ pub(super) fn stage(scene: &Scene) -> Div {
             .map(|(at, badge)| (badge, clock.spring(at + if badge == Badge::Later { 0.35 } else { 0.05 + order * 0.1 }, 0.45)));
         let is_main = Some(i) == main;
         node(Node {
-            at: (spots[i].0, spots[i].1 + (1. - shown) * 12. + float), size: tile * scale, icon: machine.icon, opacity, lit,
+            at: (spots[i].0, spots[i].1 + (1. - shown) * 12. + float), size: tile * scale, icon: machine.icon, opacity, lit, ring: 0.,
             label: Some((machine.name.clone(), space - 6., if is_main { 1. - linked.value(clock, 300, SHOW.lasting(200)) } else { 1. })),
             side: is_main.then(|| (machine.name.clone(), width / 2. - 58., linked.value(clock, 1000, SHOW.lasting(300)))),
             badge,

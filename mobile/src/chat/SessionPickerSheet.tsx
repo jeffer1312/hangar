@@ -8,6 +8,7 @@ import { groupGlobal, type AggSession } from '@hangar/core';
 import { Sheet } from '../ui/Sheet';
 import { ScrollWatch, useScrollWatch } from '../ui/onScreen';
 import { superficie } from '../theme/superficie';
+import { preopenChat } from '../net/chatOpen';
 import { useSessions } from '../stores/sessions';
 import { useListedRows } from '../features/sessions/useListedRows';
 import { useIdentities } from '../features/pair/identities';
@@ -97,6 +98,7 @@ function PickerList({ onClose, atual, serverId }: { onClose: () => void; atual: 
   }), [hiddenOpen]);
   const selectSession = useCallback((session: AggSession) => {
     if (session.name === atual && session.serverId === serverId) return;
+    preopenChat(session.serverId, session.name);
     onClose();
     router.replace(`/s/${session.serverId}/${session.name}` as never);
   }, [atual, serverId, onClose, router]);

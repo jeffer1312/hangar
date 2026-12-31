@@ -3,7 +3,7 @@
 //! dele depois, sem outro voo.
 use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, rc::Rc, sync::OnceLock, time::{Duration, Instant}};
 use gpui_kit::{prelude::FluentBuilder, *};
-use super::{Hangar, chat_text, conversation_text, panes::Area, user_bubble};
+use super::{Hangar, chat_text, conversation_text, panes::Area, user_bubble, user_bubble_padding};
 use crate::{api::dto::ChatEventExt, delivery::SessionKey, motion, queue_panel::{QueueEntry, QueuePanel}, theme};
 
 /// A linha local da bolha de quem acabou de enviar, no fim da conversa, até a do servidor chegar.
@@ -19,8 +19,7 @@ const TAKEOFF_WAIT: Duration = Duration::from_millis(600);
 const LANDING_WAIT: Duration = Duration::from_millis(200);
 /// Depois do pouso a cópia fica mais um instante por cima do destino: um quadro com os dois, nunca um sem nenhum.
 const OVERLAP: Duration = Duration::from_millis(50);
-/// Recuo do texto dentro da bolha do usuário (`user_bubble`) e dentro da linha do painel.
-const BUBBLE_PAD: (f32, f32) = (14., 10.);
+/// Recuo do texto dentro da linha do painel.
 const QUEUE_PAD: f32 = 4.;
 /// O servidor já respondeu ao envio e a linha dele não chegou dentro disto: o destino local sai sozinho. Antes da
 /// resposta ele fica: o servidor pode levar bem mais que isto para pôr a mensagem na fila.
@@ -286,7 +285,7 @@ impl Hangar {
             let target = if to_queue {
                 // O lugar da linha sai da conta das medidas do painel: a cópia parte já, sem esperar o desenho dele.
                 self.flight_places.queue.set(None);
-                guess = super::queue::row_place();
+                guess = super::queue::row_place(self.chat.queue_panel().entries.is_empty());
                 Target::Queue
             } else {
                 // A linha nasce fechada e sem lugar medido: abre ao longo do voo.
@@ -775,7 +774,7 @@ impl Hangar {
         // Texto novo no campo: a cópia parada por cima dele atrapalharia quem já digita a próxima.
         if to.is_none() && !from_queue && !self.composer.read(cx).value().is_empty() { return None; }
         let t = match phase { Phase::Flying(raw) => motion::FLIGHT.ease(raw), Phase::Landed => 1., _ => 0. };
-        let (pad_x, pad_y) = if to_queue { (QUEUE_PAD, 0.) } else { BUBBLE_PAD };
+        let (pad_x, pad_y) = if to_queue { (QUEUE_PAD, 0.) } else { user_bubble_padding() };
         // O texto parte de onde estava: o canto da cópia recua o que o destino tem de recuo.
         let from = point(start.x - px(pad_x), start.y - px(pad_y));
         let end = to.map_or(from, |to| to.origin);

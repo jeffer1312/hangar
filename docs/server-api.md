@@ -2,6 +2,11 @@
 
 Referência das rotas do dono documentadas fora do código. Arquitetura e instalação: [README](../README.md).
 
+**Apresentações (Rust, somente o dono):** a página publicada com `presentation` traz `hangar_page.presentation` (`key`, `scenes`, `summary`).
+`PUT /api/sessions/{name}/pages/{id}/state` grava `{"state": …}` (até 1 MiB), que volta embutido no documento seguinte;
+`POST /api/sessions/{name}/pages/{id}/keep` copia para as guardadas e devolve `{"id"}`. As guardadas ficam em `GET /api/presentations`,
+`GET|DELETE /api/presentations/{id}` e `PUT /api/presentations/{id}/state`, e não somem com a sessão. O `GET` aceita também o id da página publicada. Página ausente: `404 erro_pagina_expirou`.
+
 **API de artefatos (Rust, somente o dono):** `GET /api/sessions/{name}/artifacts` retorna
 `items` com referências de artefatos Claude (`id`, `url`, `title` e `version` opcional).
 A consulta é passiva e não publica conteúdo.
@@ -28,22 +33,62 @@ sai a lista inteira. Vale igual para convidado, sobre as linhas que ele vê.
 
 | Rota | Quem chama | O que faz |
 | --- | --- | --- |
-| `GET /api/main-machine` | app | a escolha, o papel desta máquina, o andamento das três etapas (`settings`, `keys`, `rules`), as falhas, os conflitos, as diferenças (com `about`, o que cada uma faz, e `version` e `main_version`, a versão desta máquina e a da principal, `null` no lado que não tem a entrada) e os envios (`syncs`: `{id, entry, name, keep, state, code, detail}`, com `state` = `sending`, `done` ou `failed`). Tudo o que a principal liberou e ainda falta aplicar nesta máquina aparece em `syncs` como `sending`, também antes da vez de cada um. `compared: false` diz que esta máquina ainda não terminou nenhuma comparação com a principal desde que o servidor subiu, e que lista vazia não quer dizer tudo igual; na principal, na separada e sem escolha é sempre `true`. `can_undo: true` diz que esta versão sabe desfazer, e `batches` traz o que esta máquina fez em cada confirmação, da mais nova à mais velha: `{id, at, state, failures}`, com `state` = `applied`, `undoing`, `undone` ou `partial`. Em cada conflito, `returned: true` diz que a entrada voltou depois de apagada e saiu de novo, e `source`, o script ou a pasta que a traz (`null` quando não se sabe). Nunca traz valor de segredo |
+| `GET /api/main-machine` | app | a escolha, o papel desta máquina, o andamento das três etapas (`settings`, `keys`, `rules`), as falhas, os conflitos, as diferenças (com `about`, o que cada uma faz, e `version` e `main_version`, a versão desta máquina e a da principal, `null` no lado que não tem a entrada) e os envios (`syncs`: `{id, entry, name, keep, state, code, detail}`, com `state` = `sending`, `done` ou `failed`). Tudo o que a principal liberou e ainda falta aplicar nesta máquina aparece em `syncs` como `sending`, também antes da vez de cada um. `compared: false` diz que esta máquina ainda não terminou nenhuma comparação com a principal desde que o servidor subiu, e que lista vazia não quer dizer tudo igual; na principal, na separada e sem escolha é sempre `true`. `sends: true` diz que esta versão recebe só para si (`differences/send`), e `kept`, as entradas em "Deixar como está". O que falhou ao entrar continua em `syncs` como `failed`, também depois de reiniciar, até entrar. `can_undo: true` diz que esta versão sabe desfazer, e `batches` traz o que esta máquina fez em cada confirmação, da mais nova à mais velha: `{id, at, state, failures}`, com `state` = `applied`, `undoing`, `undone` ou `partial`. Em cada conflito, `returned: true` diz que a entrada voltou depois de apagada e saiu de novo, e `source`, o script ou a pasta que a traz (`null` quando não se sabe). Nunca traz valor de segredo |
 | `PUT /api/main-machine` | app ou outra máquina | grava a escolha: `{main, apart, known}` do app, `{main, apart, version}` repassada por outra máquina |
 | `POST /api/main-machine/conflicts/seen` | app | `{seen: [{entry, at}]}`: o "Entendi" |
 | `POST /api/main-machine/differences/sync` | app | `{entries: [{entry, keep, missing, version, main_version}]}`, com `keep` = `here`, `main` ou `delete`. Responde `{id}` na hora, e o andamento sai no `GET`. `missing: true` (não vale com `delete`) só copia para quem não tem a entrada, como em `differences/copy`; os dois tipos no mesmo pedido fazem o hook esperar o script escolhido junto. `version` é a que a diferença mostrou nesta máquina: se o que está aqui agora é outra coisa, a entrada falha com `config_sync_item_changed` e nada muda. `main_version` é a que a mesma diferença mostrou da principal, conferida do mesmo jeito, e é ela que segue na ordem. Com `batch`, numa máquina que segue, a ausência de uma das duas quer dizer que aquele lado não tinha a entrada; sem `batch`, ou na principal, ausente não confere nada. Com `batch` e uma principal que não diz `undo` em `entries`, a entrada falha com `main_machine_outdated` antes de qualquer gravação. Um ajuste ou MCP apagado sai antes das contas que têm o mesmo valor, e o plugin, das que o têm com qualquer valor, tudo ou nada: com uma delas ocupada, a entrada falha com `config_sync_item_failed`, `detail` diz qual, e nada sai de nenhum lugar; a conta com arquivo ilegível não impede. O `batch` opcional (1 a 32 letras ou números, criado pelo app) junta tudo de uma confirmação, para desfazer depois |
 | `POST /api/main-machine/differences/copy` | app | o mesmo pedido, só para quem não tem a entrada: nenhuma outra versão é trocada. `keep` = `here` ou `main`. Também aceita `batch` |
+| `POST /api/main-machine/differences/send` | app | o mesmo pedido de `differences/sync`, numa máquina que segue e só com `keep: main`: traz a versão da principal só para ela, e as outras não mudam |
+| `GET /api/main-machine/git-login` | app | `{sites: [{site, ready}]}`: se o Git desta máquina tem login em cada site. Sem `?sites=a,b`, nos sites HTTPS das lojas de plugins dela |
+| `POST /api/main-machine/git-login` | app | `{site}`, numa máquina que segue: ela busca na principal o login do Git daquele site e o guarda. A resposta nunca traz o login. 409 com `main_machine_git_login_missing` (a principal não tem), `_temporary` (vence e só se renova lá), `_not_kept` (nenhum ajudante do Git guardou) ou `_unavailable` |
 | `POST /api/main-machine/differences/ignore` | app | `{entries}`: o "Deixar como está". Também aceita `batch` |
+| `POST /api/main-machine/differences/ask` | app | `{entries}`: o contrário de "Deixar como está". Cada uma volta a ser uma diferença que espera a pessoa, e nada se troca sozinho |
 | `POST /api/main-machine/undo` | app | `{batch}`, só na principal: ela devolve o que tinha antes da confirmação e cada outra máquina devolve o dela na rodada seguinte, também a que estava desligada. O que mudou depois não é tocado e sai em `failures`. Falha que pode passar (arquivo preso, rede, programa) é tentada em algumas rodadas antes de aparecer ali; o mesmo pedido de novo tenta outra vez o que não voltou, em todas as máquinas, menos `config_sync_item_changed` e `main_machine_undo_expired`. O plugin devolvido é instalado de novo e pode vir numa versão mais nova que a de antes. A principal anuncia às outras só as últimas 50 confirmações desfeitas: a que ficou desligada além disso não desfaz as mais antigas. Noutra máquina, 409 `main_machine_not_main`; confirmação que ela não guarda, 404 `main_machine_batch_unknown` |
 | `GET /api/main-machine/entries` | outra máquina | o que a principal tem, em hashes; `{same: true}` se nada mudou desde a `revision` pedida. As duas respostas trazem `undo: true`, esta principal sabe desfazer, e `undone`, as confirmações desfeitas; a completa traz `asked`, quantas vezes cada uma foi pedida de novo. Com `undo=1`, quem pede diz que sabe desfazer; sem ele, as liberações de uma confirmação não vêm, menos a cópia do que vai sozinho para quem não tem: é ela que mantém a versão própria da máquina |
 | `POST /api/main-machine/deposit` | outra máquina | entrega à principal o que vai sozinho, com o hash esperado de cada entrada |
 | `POST` e `GET /api/main-machine/heavy` | outra máquina | a ordem de um toque (uma entrada por pedido) e como ela está |
 | `POST /api/main-machine/heavy/copy` | outra máquina | a ordem de `differences/copy`; o andamento sai no `GET` de `heavy` |
+| `POST /api/main-machine/heavy/send` | outra máquina | a ordem de `differences/send`: a principal libera a entrada só para quem pediu, e a resposta já traz o recibo |
+| `POST /api/main-machine/git-login/deliver` | outra máquina | `{machine, site}`, na principal: a única resposta que leva um login do Git, sem cache |
 | `POST /api/main-machine/wake` | outra máquina | avisa que há novidade; a resposta traz a escolha em vigor |
 
 **Pasta do assistente próprio (somente o dono):** `GET /api/own-assistant` devolve `{name, folder, base}` (`base`: onde as pastas
 das sessões nascem, para ler) e `PUT` grava `name` e/ou `folder` (`""` volta à padrão). `POST /api/sessions` com
 `assistant_folder: true` e `name`, sem `cwd`, abre em `<base>/<name>`, criada se faltar.
+
+**Sessões de todos os PCs (somente o dono):** `GET /api/fleet/sessions` devolve `{machines: [{id, name?, this_machine, online, error?, sessions}]}`, esta
+máquina primeiro e depois cada PC ativo do `peers.json`. `sessions` traz as linhas de `GET /api/sessions` como cada PC as deu, e `name` é o rótulo do
+perfil da máquina. O PC cuja lista não veio aparece com `online: false`, o motivo em `error` e `sessions` vazia; se a lista que falhou é a daqui, vem
+`error` com `online: true`. Cada PC tem 2,5 s para responder, mais 2,5 s pelo outro caminho quando o primeiro não respondeu; o que já estava fora do ar tem 1,2 s. Pedidos em até 3 s dividem a mesma leitura. Uma página de outra origem pode ler, com a
+credencial de aparelho do dono no `Authorization`.
+
+**Escrever e ler numa sessão de outro PC (somente o dono):** `POST /api/fleet/sessions/{machine}/{name}/{input|select|answer}` e
+`GET /api/fleet/sessions/{machine}/{name}/{history|file}`, com `machine` igual ao `id` da lista acima e os segmentos codificados. O corpo, o
+limite e os cabeçalhos `X-Hangar-Message-Source`, `X-Hangar-Client` e `X-Hangar-Machine` são os de `/api/sessions/{name}/…`; nenhum outro cabeçalho segue. No
+sucesso, o status e o corpo são os daquele PC; na recusa, o status e só o `detail`, sem os campos ao lado dele nem o `Retry-After`. Outra ação ou outro método é
+404. Do histórico seguem `limit`, `lite`, `before`, `work`, `work_from`, `work_to` e `no_reopen`; volta o `X-Hangar-History-Page`, e não o `ETag`. Do arquivo citado na conversa seguem
+`path`, `w` e `download` (não o `root`), com `Range`, `If-Range` e `If-None-Match`; ele vem em fluxo, com o tipo, o tamanho, o trecho e a política daquele PC. Num pedido com `before` ou `work_from`/`work_to`, a resposta sem `X-Hangar-History-Page` é de um PC antigo, que devolveu a cauda. HTML ou XML sem política ganha `sandbox allow-scripts allow-popups`, e `nosniff` entra sempre, menos no 304. A escrita pode levar até 55 s para responder. A credencial do outro PC fica aqui. CORS como na lista. Falha no
+caminho, em `{detail: {code, params, msg}}`, com o código daquele PC em `params.code` quando ele mandou um:
+
+| Status e `code` | Quando |
+|---|---|
+| 404 `fleet_machine_unknown` | PC fora da lista, desligado nela, ou esta própria máquina (use `/api/sessions`) |
+| 502 `fleet_machine_unreachable` | nada chegou à sessão: sem conexão, aquele PC recusou ou bloqueou a credencial deste, ou ainda está subindo; na leitura, também a queda no caminho e o 5xx sem código, e no histórico a resposta que não é JSON |
+| 504 `fleet_delivery_uncertain` | pode ter chegado (queda depois do envio, 408, 5xx sem prova de que nada foi gravado): não mande de novo sem conferir a conversa. As outras recusas vêm com o status e o `code` daquele PC |
+
+**Ligar o assistente próprio (somente o dono):** a tool `connect_assistant` (`name`, `url`) abre um pedido e espera a decisão por até 10 min (o aceite já em curso é aguardado até a chave ser emitida); devolve só
+`{status}`: `connected`, `declined` ou `timed_out`. A lista do dono recebe `event: own_assistant` com `{requests: [{id, interaction_id, origin, name, url}]}`
+ao abrir e a cada mudança. `POST /api/own-assistant/requests/{id}` com `{interaction_id, decision}` responde: `decline` devolve `{ok}`; `allow` emite a
+credencial da página e devolve `{device_id, token}`, uma única vez e sem cache. Ligar de novo tira a chave anterior. `allow` só com a senha do dono: credencial de
+aparelho leva 403 `connect_owner_secret_refused`, também pelo Connect; pedido encerrado, 404 `own_assistant_request_lost`; já respondido, 409 `own_assistant_request_answered`; cartão
+antigo, 409 `erro_interacao_desatualizada`; chave não gravada, 503 `own_assistant_key_failed`, com o pedido ainda aberto. Revogar:
+`DELETE /api/connect/devices/{device_id}`.
+
+**Cauda sem a saída das ferramentas:** `GET /api/sessions/{name}/history?limit=N&lite=1` devolve os mesmos eventos, com os mesmos ids, ordem e cursor, sem os textos
+acima de 512 bytes das chamadas antigas. O evento que perdeu texto leva `lite` (`{"result_lines"?}`); no resultado, `result` vem nulo e `result_lines` conta as linhas
+dele. Vão inteiros: as 8 últimas chamadas, erro, chamada sem resultado, ferramenta com cartão próprio (`SHOWN_WHOLE`, em `work_summary.rs`), caminho, comando, `patch` e a
+edição ou gravação cujo resultado não traz `patch`. O `ETag` é outro. Servidor antigo ignora o parâmetro e manda tudo, sem `lite` em evento nenhum. `lite` não vale com `before` nem com
+`work_from`. A chamada inteira, com o resultado: `?work_from=<id>&work_to=<id>&limit=1`, com o id do `tool_use` (o do `tool_result` volta vazio).
 
 **Pedido de tarefa na conversa:** em `/history`, `/events` e na conversa arquivada, a `user_msg` que uma tarefa agendada mandou leva `task_card`
 (`{"task_id", "name", "source": "webhook"|"schedule", "schedule"?, "step"?, "title", "sent_at"}`; `schedule` no formato da tarefa, ausente no webhook; `sent_at` em

@@ -197,7 +197,7 @@ const styles = StyleSheet.create((theme) => ({
     minHeight: 44, paddingHorizontal: theme.base.space[4], borderRadius: theme.base.radius.full, alignItems: 'center', justifyContent: 'center',
     backgroundColor: theme.tokens.accent.base,
   },
-  saveText: { color: theme.ink.onAccent, fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
+  saveText: { color: theme.ink.onAction, fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
   done: { fontSize: theme.base.text.sm, color: theme.tokens.status.success },
   error: { fontSize: theme.base.text.xs, lineHeight: 18, color: theme.tokens.status.error },
 }));
