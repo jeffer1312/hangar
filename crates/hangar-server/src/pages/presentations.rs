@@ -78,16 +78,18 @@ async fn list(State(st): State<Arc<AppState>>) -> Result<Response, Response> {
         "session": m.kept_from.map(|k| k.session).unwrap_or_default()})).collect::<Vec<_>>())))
 }
 
-/// A guardada pronta para abrir: o documento com as escolhas e a chave que o app confere nos pedidos dela.
+/// A guardada pronta para abrir: o documento com as escolhas e a chave que o app confere nos pedidos dela. Aceita também
+/// o id da página publicada: o botão da conversa leva à cópia quando a página dela já sumiu.
 async fn open(State(st): State<Arc<AppState>>, Path(id): Path<String>) -> Result<Response, Response> {
-    let wanted = id.clone();
     let found = disk(&st, move |pages| {
-        let (Some(meta), Some(html)) = (pages.meta(KEPT, &wanted)?, pages.html(KEPT, &wanted)?) else { return Ok(None) };
-        Ok(Some((meta, html, pages.state(KEPT, &wanted)?)))
+        let id = if pages.meta(KEPT, &id)?.is_some() { id } else { let Some(copy) = pages.kept_copy(&id)? else { return Ok(None) }; copy };
+        let (Some(meta), Some(html)) = (pages.meta(KEPT, &id)?, pages.html(KEPT, &id)?) else { return Ok(None) };
+        let state = pages.state(KEPT, &id)?;
+        Ok(Some((id, meta, html, state)))
     }).await?;
-    let (meta, html, state) = found.ok_or_else(gone)?;
+    let (id, meta, html, state) = found.ok_or_else(gone)?;
     let (title, info) = (meta.title.clone(), meta.presentation.clone());
-    Ok(sent(json!({"id": id, "title": title, "presentation": info, "html": presentation::served(html, &meta, state)})))
+    Ok(sent(json!({"id": id, "title": title, "presentation": info, "own_theme": meta.own_theme, "html": presentation::served(html, &meta, state)})))
 }
 
 async fn put_kept_state(State(st): State<Arc<AppState>>, Path(id): Path<String>, body: Bytes) -> Result<Response, Response> {

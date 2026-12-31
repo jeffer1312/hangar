@@ -242,16 +242,26 @@ impl PageFullscreen {
         let task = self.host.runtime.spawn(async move {
             if kept {
                 let found = api.server_send(reqwest::Method::GET, &["presentations", &id], None, 30).await?;
-                return Ok::<_, Failure>(found["html"].as_str().unwrap_or_default().to_owned());
+                return Ok::<_, Failure>(Ok(found["html"].as_str().unwrap_or_default().to_owned()));
             }
-            api.page(&name, &id, &[], &[("raw", "1")]).await.map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            match api.page(&name, &id, &[], &[("raw", "1")]).await {
+                Ok(bytes) => Ok(Ok(String::from_utf8_lossy(&bytes).into_owned())),
+                // A página some com a sessão; a cópia que a pessoa guardou, não.
+                Err(error) if miss(error.status, error.code.as_deref()) == Miss::Expired =>
+                    api.server_send(reqwest::Method::GET, &["presentations", &id], None, 30).await.map(Err).map_err(|_| error),
+                Err(error) => Err(error),
+            }
         });
         self._load = cx.spawn_in(window, async move |this, cx| {
             let result = task.await.unwrap_or_else(|_| Err(Failure::local("network_error")));
             let _ = this.update_in(cx, |this, window, cx| {
                 if this.seq != seq { return; }
                 match result {
-                    Ok(html) => this.start_with(html, window, cx),
+                    Ok(Ok(html)) => this.start_with(html, window, cx),
+                    Ok(Err(copy)) => match this.adopt_kept(&copy) {
+                        Some(html) => this.start_with(html, window, cx),
+                        None => this.body = Body::Error,
+                    },
                     Err(error) => this.body = if miss(error.status, error.code.as_deref()) == Miss::Expired { Body::Expired } else { Body::Error },
                 }
                 cx.notify();
@@ -305,16 +315,20 @@ impl PageFullscreen {
                 _ => api.server_send(reqwest::Method::GET, &["presentations"], None, 15).await,
             }
         });
-        let window = self.host.window;
+        let (window, seq) = (self.host.window, self.seq);
         // Solta da entidade: fechar logo depois de escolher não pode cancelar a gravação.
         cx.spawn(async move |this, cx| {
             let result = task.await.unwrap_or_else(|_| Err(Failure::local("network_error")));
-            let _ = window.update(cx, |_, window, cx| this.update(cx, |this, cx| match (result, opened) {
-                (Ok(found), Some(_)) => this.show_kept(id, &found, window, cx),
-                (Ok(found), None) => this.reply(id, Some(true), &found),
-                (Err(error), _) => {
+            let _ = window.update(cx, |_, window, cx| this.update(cx, |this, cx| {
+                if let Err(error) = &result {
                     crate::log_line(&format!("presentation.request_failed status={:?} code={}", error.status, error.code.as_deref().unwrap_or("-")));
-                    this.reply(id, Some(false), &json!(error.code));
+                }
+                // A tela já mostra outro documento: a resposta era do anterior.
+                if this.seq != seq { return; }
+                match (result, opened) {
+                    (Ok(found), Some(_)) => this.show_kept(id, &found, window, cx),
+                    (Ok(found), None) => this.reply(id, Some(true), &found),
+                    (Err(error), _) => this.reply(id, Some(false), &json!(error.code)),
                 }
             }));
         }).detach();
@@ -323,14 +337,20 @@ impl PageFullscreen {
     /// Troca a apresentação à vista por uma guardada. A resposta dela vai para a conversa de onde o diálogo foi aberto.
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     fn show_kept(&mut self, id: u64, found: &Value, window: &mut Window, cx: &mut Context<Self>) {
-        let deck = serde_json::from_value(found["presentation"].clone()).ok();
-        let (Some(deck), Some(page), Some(title), Some(html)) = (deck, found["id"].as_str(), found["title"].as_str(), found["html"].as_str()) else {
-            return self.reply(id, Some(false), &Value::Null);
-        };
-        self.source.page = PageRef { id: page.to_owned(), title: title.to_owned(), presentation: Some(deck), ..self.source.page.clone() };
-        self.source.home = Home::Kept;
-        self.start_with(html.to_owned(), window, cx);
+        let Some(html) = self.adopt_kept(found) else { return self.reply(id, Some(false), &Value::Null) };
+        self.start_with(html, window, cx);
         cx.notify();
+    }
+
+    /// Passa a tela para uma guardada e devolve o documento dela; daqui em diante as gravações são nela.
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    fn adopt_kept(&mut self, found: &Value) -> Option<String> {
+        let deck = serde_json::from_value(found["presentation"].clone()).ok()?;
+        let (id, title, html) = (found["id"].as_str()?.to_owned(), found["title"].as_str()?.to_owned(), found["html"].as_str()?.to_owned());
+        let own_theme = found["own_theme"].as_bool().unwrap_or(false);
+        self.source.page = PageRef { id, title, own_theme, presentation: Some(deck), ..self.source.page.clone() };
+        self.source.home = Home::Kept;
+        Some(html)
     }
 
     #[cfg(any(target_os = "linux", target_os = "windows"))]

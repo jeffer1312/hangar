@@ -6,24 +6,42 @@ import type { ThemeParams } from './pageDocument';
 import { takeGesture } from './pageGesture';
 import { withDeviceViewport } from './pageViewport';
 
-type Kept = { id: string; key: string; title: string; html: string };
-type KeptReply = { id: string; title: string; html: string; presentation?: { key?: string } | null };
+export type Kept = { id: string; key: string; title: string; html: string; ownTheme: boolean };
+type KeptReply = { id: string; title: string; html: string; own_theme?: boolean; presentation?: { key?: string } | null };
+
+const asKept = (r: KeptReply): Kept | null => (r.presentation?.key ? { id: r.id, key: r.presentation.key, title: r.title, html: r.html, ownTheme: r.own_theme === true } : null);
 
 const json = (method: string, body: unknown): RequestInit => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
 // Os pedidos da apresentação aberta: escolhas gravadas, guardadas e a resposta como mensagem da pessoa na sessão.
-// `onSent`: a resposta saiu e a conversa volta à frente.
-export function usePresentation({ page, sessionName, serverId, web, touchedAt, params, onSent }: {
+// `onSent`: a resposta saiu e a conversa volta à frente. `expired`: a página sumiu com a sessão, e a tela procura a cópia guardada dela.
+// `kept` mora na tela porque a WebView também segue o tema da guardada.
+export function usePresentation({ page, sessionName, serverId, web, touchedAt, params, onSent, expired, kept, setKept }: {
   page: HtmlPageRef; sessionName: string; serverId: string; web: RefObject<WebView | null>; touchedAt: RefObject<number>; params: ThemeParams; onSent: () => void;
+  expired: boolean; kept: Kept | null; setKept: (kept: Kept) => void;
 }) {
   const server = useServers((s) => s.servers.find((x) => x.id === serverId) ?? null);
   // Uma guardada aberta no lugar da publicada: as gravações passam a ser nela.
-  const [kept, setKept] = useState<Kept | null>(null);
   const keptRef = useRef<Kept | null>(null);
+  const show = useCallback((next: Kept) => { keptRef.current = next; setKept(next); }, [setKept]);
+  // Só depois de procurar a cópia a tela diz que a apresentação expirou.
+  const [noCopy, setNoCopy] = useState(false);
+  const searching = expired && !!page.presentation && !!server && !kept && !noCopy;
+  useEffect(() => {
+    if (!searching || !server) return;
+    let live = true;
+    apiFetchForServer<KeptReply>(server, `/api/presentations/${encodeURIComponent(page.id)}`, undefined, 15000).then(asKept, () => null).then((found) => {
+      if (!live) return;
+      if (found) show(found); else setNoCopy(true);
+    });
+    return () => { live = false; };
+  }, [searching, server, page.id, show]);
   const onAsk = useCallback(async (ask: PresentationAsk) => {
     const key = keptRef.current?.key ?? page.presentation?.key;
     if (!server || !key || ask.key !== key) return;
-    const reply = (ok: boolean | null, data?: unknown) => web.current?.injectJavaScript(presentationReply(ask.id, ok, data));
+    // A tela que já mostra outra apresentação não recebe a resposta da anterior.
+    const from = keptRef.current;
+    const reply = (ok: boolean | null, data?: unknown) => { if (keptRef.current === from) web.current?.injectJavaScript(presentationReply(ask.id, ok, data)); };
     const call = <T,>(path: string, init?: RequestInit) => apiFetchForServer<T>(server, path, init, 15000);
     const own = `/api/sessions/${encodeURIComponent(sessionName)}/pages/${encodeURIComponent(page.id)}`;
     const saved = keptRef.current ? `/api/presentations/${encodeURIComponent(keptRef.current.id)}/state` : null;
@@ -37,11 +55,9 @@ export function usePresentation({ page, sessionName, serverId, web, touchedAt, p
         case 'kept': reply(true, await call('/api/presentations')); break;
         case 'kept_delete': await call(`/api/presentations/${encodeURIComponent(ask.page)}`, { method: 'DELETE' }); reply(true); break;
         case 'kept_open': {
-          const found = await call<KeptReply>(`/api/presentations/${encodeURIComponent(ask.page)}`);
-          if (!found.presentation?.key) { reply(false); break; }
-          const next = { id: found.id, key: found.presentation.key, title: found.title, html: found.html };
-          keptRef.current = next;
-          setKept(next);
+          const next = asKept(await call<KeptReply>(`/api/presentations/${encodeURIComponent(ask.page)}`));
+          if (!next) reply(false);
+          else if (keptRef.current === from) show(next);
           break;
         }
         case 'message': await sendInputForServer(server, sessionName, ask.text); reply(true); onSent(); break;
@@ -49,10 +65,10 @@ export function usePresentation({ page, sessionName, serverId, web, touchedAt, p
     } catch {
       reply(false);
     }
-  }, [server, page.id, page.presentation?.key, sessionName, web, touchedAt, onSent]);
+  }, [server, page.id, page.presentation?.key, sessionName, web, touchedAt, onSent, show]);
   // Trocar o tema não refaz o documento, que recarregaria sem as escolhas de agora: a cor nova chega pela ponte.
   const paramsRef = useRef(params);
   useEffect(() => { paramsRef.current = params; }, [params]);
-  const doc = useMemo(() => (kept ? withDeviceViewport(themedPageDocument(kept.html, paramsRef.current.theme, paramsRef.current.styles.variables)) : null), [kept]);
-  return { onAsk, doc, title: kept?.title ?? null };
+  const doc = useMemo(() => (kept ? withDeviceViewport(kept.ownTheme ? kept.html : themedPageDocument(kept.html, paramsRef.current.theme, paramsRef.current.styles.variables)) : null), [kept]);
+  return { onAsk, doc, title: kept?.title ?? null, searching };
 }

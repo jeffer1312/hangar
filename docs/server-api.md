@@ -5,7 +5,7 @@ Referência das rotas do dono documentadas fora do código. Arquitetura e instal
 **Apresentações (Rust, somente o dono):** a página publicada com `presentation` traz `hangar_page.presentation` (`key`, `scenes`, `summary`).
 `PUT /api/sessions/{name}/pages/{id}/state` grava `{"state": …}` (até 1 MiB), que volta embutido no documento seguinte;
 `POST /api/sessions/{name}/pages/{id}/keep` copia para as guardadas e devolve `{"id"}`. As guardadas ficam em `GET /api/presentations`,
-`GET|DELETE /api/presentations/{id}` e `PUT /api/presentations/{id}/state`, e não somem com a sessão. Página ausente: `404 erro_pagina_expirou`.
+`GET|DELETE /api/presentations/{id}` e `PUT /api/presentations/{id}/state`, e não somem com a sessão. O `GET` aceita também o id da página publicada. Página ausente: `404 erro_pagina_expirou`.
 
 **API de artefatos (Rust, somente o dono):** `GET /api/sessions/{name}/artifacts` retorna
 `items` com referências de artefatos Claude (`id`, `url`, `title` e `version` opcional).

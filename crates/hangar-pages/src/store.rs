@@ -131,11 +131,12 @@ impl Store {
         absent_is_none(std::fs::read_to_string(dir.join(format!("{id}.state"))))
     }
 
-    /// `false`: a página não existe mais.
+    /// `false`: a página não existe mais. Gravação que chega depois de uma mais nova do mesmo documento é ignorada.
     pub fn set_state(&self, key: &str, id: &str, state: &str) -> io::Result<bool> {
-        if self.meta(key, id)?.is_none() { return Ok(false); }
-        // Dois salvamentos ao mesmo tempo escreveriam no mesmo temporário.
+        // Dois salvamentos ao mesmo tempo escreveriam no mesmo temporário, e apagar no meio deixaria só as escolhas.
         let _turn = self.files.lock().unwrap_or_else(|e| e.into_inner());
+        if self.meta(key, id)?.is_none() { return Ok(false); }
+        if self.state(key, id)?.is_some_and(|saved| overtaken(&saved, state)) { return Ok(true); }
         write_atomic(&self.root.join(key).join(format!("{id}.state")), state.as_bytes()).map(|()| true)
     }
 
@@ -148,7 +149,7 @@ impl Store {
         std::fs::create_dir_all(&dir)?;
         #[cfg(unix)]
         { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?; }
-        let copy = self.kept()?.into_iter().find(|(_, m)| m.kept_from.as_ref().is_some_and(|k| k.page == id)).map_or_else(new_id, |(copy, _)| copy);
+        let copy = self.kept_copy(id)?.unwrap_or_else(new_id);
         meta.created = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
         meta.kept_from = Some(KeptFrom { session: session.to_owned(), page: id.to_owned() });
         write_atomic(&dir.join(format!("{copy}.html")), html.as_bytes())?;
@@ -156,6 +157,11 @@ impl Store {
         // Por último: a lista lê os `.json`, e cópia pela metade não aparece.
         write_atomic(&dir.join(format!("{copy}.json")), &serde_json::to_vec(&meta)?)?;
         Ok(Some(copy))
+    }
+
+    /// A cópia guardada de uma página publicada.
+    pub fn kept_copy(&self, page: &str) -> io::Result<Option<String>> {
+        Ok(self.kept()?.into_iter().find(|(_, m)| m.kept_from.as_ref().is_some_and(|k| k.page == page)).map(|(copy, _)| copy))
     }
 
     /// As guardadas, da mais nova para a mais antiga.
@@ -176,6 +182,8 @@ impl Store {
 
     pub fn forget(&self, id: &str) -> io::Result<()> {
         if !valid(id) { return Ok(()); }
+        // `keep` no meio deixaria a cópia na lista sem o documento.
+        let _turn = self.files.lock().unwrap_or_else(|e| e.into_inner());
         for kind in ["json", "html", "state"] { absent_is_none(std::fs::remove_file(self.root.join(KEPT).join(format!("{id}.{kind}"))))?; }
         Ok(())
     }
@@ -238,6 +246,15 @@ impl Store {
     }
 }
 
+/// `turn` da moldura: o documento aberto e o número do pedido. Documentos diferentes não se comparam.
+fn overtaken(saved: &str, incoming: &str) -> bool {
+    let turn = |state: &str| {
+        let state: serde_json::Value = serde_json::from_str(state).ok()?;
+        Some((state["turn"]["doc"].as_str()?.to_owned(), state["turn"]["n"].as_u64()?))
+    };
+    matches!((turn(saved), turn(incoming)), (Some((a, old)), Some((b, new))) if a == b && old > new)
+}
+
 fn absent_is_none<T>(r: io::Result<T>) -> io::Result<Option<T>> {
     match r { Ok(v) => Ok(Some(v)), Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None), Err(e) => Err(e) }
 }
@@ -297,8 +314,22 @@ mod tests {
         assert!(s.html("k", &id).unwrap().is_none());
         assert_eq!(s.kept().unwrap().len(), 1);
         assert_eq!((s.html(KEPT, &copy).unwrap().unwrap(), s.state(KEPT, &copy).unwrap().unwrap()), ("<p>x</p>".into(), "{\"scene\":2}".into()));
+        assert_eq!(s.kept_copy(&id).unwrap().as_deref(), Some(copy.as_str()), "a página que sumiu leva à cópia dela");
         s.forget(&copy).unwrap();
+        assert!(!s.set_state(KEPT, &copy, "{}").unwrap());
         assert!(s.kept().unwrap().is_empty() && s.html(KEPT, &copy).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_late_save_does_not_undo_a_newer_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::new(dir.path().into());
+        let id = s.save("k", "/t.jsonl", &page()).unwrap();
+        let state = |doc: &str, n: u64| format!("{{\"turn\":{{\"doc\":\"{doc}\",\"n\":{n}}}}}");
+        for (sent, kept) in [(state("a", 2), state("a", 2)), (state("a", 1), state("a", 2)), (state("b", 1), state("b", 1))] {
+            assert!(s.set_state("k", &id, &sent).unwrap());
+            assert_eq!(s.state("k", &id).unwrap(), Some(kept));
+        }
     }
 
     #[test]

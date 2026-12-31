@@ -8,12 +8,13 @@ const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&g
 const list=v=>Array.isArray(v)?v:v==null?[]:[v];
 
 /* Ponte: cada pedido leva a chave da apresentação; sem resposta do app em 1,5 s, ele não a conhece. */
-const waiting=new Map();let seq=0;
+// O id parte do relógio: a resposta a um documento anterior nesta mesma tela não casa com pedido deste.
+const waiting=new Map();let seq=Date.now()*1000;const doc=Math.random().toString(36).slice(2);
 const post=m=>{const s=JSON.stringify(m);if(window.hangarHost)window.hangarHost(s);else if(window.ReactNativeWebView)window.ReactNativeWebView.postMessage(s);else if(parent!==window)parent.postMessage(m,"*")};
-const ask=(op,params={})=>new Promise((ok,no)=>{const id=++seq;const late=setTimeout(()=>{waiting.delete(id);no(new Error("no-host"))},1500);waiting.set(id,{ok,no,late});post({jsonrpc:"2.0",method:"ui/presentation",params:{key:D.key,id,op,...params}})});
+const ask=(op,params={})=>new Promise((ok,no)=>{const id=++seq;if(params.state)params.state.turn={doc,n:id};const late=setTimeout(()=>{waiting.delete(id);no(new Error("no-host"))},1500);waiting.set(id,{ok,no,late});post({jsonrpc:"2.0",method:"ui/presentation",params:{key:D.key,id,op,...params}})});
 // `ok` nulo: o pedido chegou e ainda anda.
 window.__hangarReply=(id,ok,data)=>{const w=waiting.get(id);if(!w)return;clearTimeout(w.late);if(ok===null)return;waiting.delete(id);ok?w.ok(data):w.no(new Error(String(data||"")))};
-/* Uma gravação de cada vez: numa rede lenta, a antiga chegaria depois e venceria. `now` é o envio, que fecha a tela em seguida. */
+/* Uma gravação de cada vez. O envio fecha a tela em seguida e não espera a fila (`flush`): `turn` diz ao servidor qual é a mais nova. */
 let saving=0,last=Promise.resolve(),unsaved=()=>{};
 const put=()=>{saving=0;for(const k in placed)S.more[k]=placed[k]();return ask("state",{state:S}).catch(e=>{if(e.message!=="no-host")unsaved()})};
 const save=()=>{clearTimeout(saving);saving=setTimeout(()=>{last=last.then(put)},150)};
@@ -34,8 +35,10 @@ const opt=o=>typeof o==="string"?{label:o}:o;
 const chosen=d=>{const ops=list(d.options).map(opt),mine=S.values[d._k];if(mine!=null)return list(mine).map(i=>ops[i]).filter(Boolean);const s=ops.filter(o=>o.suggested);return d.multiple?s:s.slice(0,1)};
 
 /* Peça montada pelo agente com `hangar.decisions(...)` e afins: o que ela responde vai junto com as escolhas gravadas. */
-const placed={};
-const place=kind=>(el,data)=>{const d=tag(kind,data,data.id??`${S.scene??""}:${kind}:${list(data.items).map(x=>x.question??x.title??x).join("|")}`);if(!el.closest(".hp"))el.classList.add("hp-in","hp-body");if(ASKED[kind]){placed[d._p]=()=>ASKED[kind](fill(d));S.more[d._p]=placed[d._p]()}KINDS[kind](el,d)};
+const placed={},seats={};
+/* Peças iguais à vista ao mesmo tempo ganham número, na ordem em que entram; a redesenhada volta ao lugar dela. */
+const seat=(el,base)=>{const at=n=>n?`${base}#${n}`:base;let n=0;while(seats[at(n)]&&seats[at(n)]!==el)n++;if(!seats[at(n)])for(n=0;seats[at(n)]?.isConnected;)n++;seats[at(n)]=el;return at(n)};
+const place=kind=>(el,data)=>{const d=tag(kind,data,data.id??seat(el,`${S.scene??""}:${kind}:${list(data.items).map(x=>x.question??x.title??x).join("|")}`));if(!el.closest(".hp"))el.classList.add("hp-in","hp-body");if(ASKED[kind]){placed[d._p]=()=>ASKED[kind](fill(d));S.more[d._p]=placed[d._p]()}KINDS[kind](el,d)};
 const response=()=>{const out=[T("Resposta à apresentação","Reply to the presentation")+` "${D.title}"`,""],shown=scenes.map(s=>fill(s));
  for(const s of shown)if(ASKED[s.kind])out.push(...ASKED[s.kind](s));
  for(const k in placed)S.more[k]=placed[k]();
@@ -53,7 +56,7 @@ const hangar=window.hangar={data:D,get state(){return S},get(k,d){return k in S.
  response,send,save:()=>ask("keep",{state:S}),on(n,f){(subs[n]??=[]).push(f)},go(i){const n=typeof i==="number"?i:scenes.findIndex(s=>s.id===i||s.title===i);if(n>=0&&n<scenes.length)show(n)},next(){hangar.go(S.scene+1)},prev(){hangar.go(S.scene-1)},
  fill,map:place("map"),flow:place("flow"),checklist:place("checklist"),decisions:place("decisions"),steps:place("steps"),reducedMotion:still};
 /* HTML do agente: `innerHTML` não roda script, então cada um é refeito na ordem. */
-async function mount(el,html){el.innerHTML=html;for(const old of $$("script",el)){const s=document.createElement("script");for(const a of old.attributes)s.setAttribute(a.name,a.value);s.textContent=old.textContent;const wait=s.src&&!s.async?new Promise(r=>{s.onload=s.onerror=r}):null;old.replaceWith(s);if(wait)await wait}}
+async function mount(el,html){el.innerHTML=html;for(const old of $$("script",el)){const s=document.createElement("script");for(const a of old.attributes)s.setAttribute(a.name,a.value);s.textContent=old.textContent;/* Criado por script, ele nasce assíncrono e correria fora de ordem. */s.async=old.hasAttribute("async");const wait=s.src&&!s.async?new Promise(r=>{s.onload=s.onerror=r}):null;old.replaceWith(s);if(wait)await wait}}
 
 /* ---- mapa ---- */
 function map(el,data){let trail=[],sel=null,vb=[0,0,1,1],T0=vb;const W=218,H=92,GX=72,GY=40;

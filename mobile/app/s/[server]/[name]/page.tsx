@@ -2,7 +2,7 @@ import { useCallback, useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, Share, Text, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
+import { Stack, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import type { Edge } from 'react-native-safe-area-context';
@@ -15,7 +15,7 @@ import { hasImageBackground } from '../../../../src/theme/aplicarMaterial';
 import { HeaderBack, useGlassHeader } from '../../../../src/ui/glassHeader';
 import { Icon } from '../../../../src/ui/Icon';
 import { onlyInitial, usePageDocument, usePageWebView } from '../../../../src/chat/tools/pageDocument';
-import { usePresentation } from '../../../../src/chat/tools/usePresentation';
+import { usePresentation, type Kept } from '../../../../src/chat/tools/usePresentation';
 import { one, pageFromParams, sessionHref } from '../../../../src/chat/tools/pageRoute';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -67,14 +67,19 @@ function Shell({ title, serverId, sessionName, actions, children }:
 
 function PageView({ page, serverId, sessionName }: { page: HtmlPageRef; serverId: string; sessionName: string }) {
   const { theme } = useUnistyles();
-  const { state, doc, load, params, loadSource } = usePageDocument(page, sessionName, serverId);
-  const { web, applyTheme, touched, touchedAt, openLink, copy: copyFromPage } = usePageWebView(params, page.ownTheme);
+  const { state: published, doc, load, params, loadSource } = usePageDocument(page, sessionName, serverId);
+  const [kept, setKept] = useState<Kept | null>(null);
+  const { web, applyTheme, touched, touchedAt, openLink, copy: copyFromPage } = usePageWebView(params, (kept ?? page).ownTheme);
   const router = useRouter();
+  const navigation = useNavigation();
   const leave = useCallback(() => {
+    // O envio terminou depois de a pessoa já ter saído: voltar de novo a tiraria da conversa.
+    if (!navigation.isFocused()) return;
     if (router.canGoBack()) router.back();
     else router.replace(sessionHref(serverId, sessionName) as never);
-  }, [router, serverId, sessionName]);
-  const deck = usePresentation({ page, sessionName, serverId, web, touchedAt, params, onSent: leave });
+  }, [router, navigation, serverId, sessionName]);
+  const deck = usePresentation({ page, sessionName, serverId, web, touchedAt, params, onSent: leave, expired: published === 'expired', kept, setKept });
+  const state = kept ? 'ready' : deck.searching ? 'loading' : published;
   const { onAsk } = deck;
   // Fonte: o código da página, para ler, copiar e compartilhar (no iOS como arquivo .html, que a folha salva em Arquivos).
   const [showingSource, setShowingSource] = useState(false);
