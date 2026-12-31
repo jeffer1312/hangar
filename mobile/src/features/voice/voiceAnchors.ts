@@ -64,6 +64,6 @@ export function useVoiceRow(serverId: string, name: string) {
     return () => { set.delete(holder); if (!set.size && rows.get(key) === set) rows.delete(key); };
   }, [key, paused]);
   const ref = useCallback((view: View | null) => { holder.current = view; }, []);
-  const mark = useVoiceOrb((s) => (s.reachedRow === key ? 'reached' as const : s.warnedRow === key ? 'warned' as const : null));
+  const mark = useVoiceOrb((s) => (s.reachedRow === key ? (s.reachedClosing ? 'closing' as const : 'reached' as const) : s.warnedRow === key ? 'warned' as const : null));
   return { ref, mark };
 }

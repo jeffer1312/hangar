@@ -115,8 +115,8 @@ não abriu) ou `google_closed` (o `agy` encerrou a conversa). A oferta e a respo
 O `state` do WebSocket traz ainda três campos, iguais nos dois fornecedores; o cliente que não os conhece os ignora, e a tela segue sem eles
 quando o servidor não os manda:
 
-- `doing`: a ação sobre uma sessão que está em andamento, `{"id", "text", "session"}` ou `null`. `text` é a frase pronta ("Fechando a sessão
-  teste") e `session` é `null` enquanto a sessão ainda está nascendo. Sai quando a ação responde: se deu certo, aparece em `done`.
+- `doing`: a ação sobre uma sessão que está em andamento, `{"id", "action", "text", "session"}` ou `null`. `action` é
+  `close`, `interrupt`, `open` ou `send`; `text`, a frase pronta ("Fechando a sessão teste") e `session` é `null` enquanto a sessão ainda está nascendo. Sai quando a ação responde: se deu certo, aparece em `done`.
 - `done`: o que a voz fez na chamada, até 20 itens, o mais novo primeiro: `{"id", "text", "asked", "at", "session"}`. `text` é a frase
   pronta ("Fechou a sessão teste"), `asked` a fala que pediu ou `null`, `at` em ms desde 1970 e `session` `{"server", "name"}` ou `null`
   (`server` vazio é este servidor). Só entra o que deu certo; leitura não entra. No Google, `asked` pode chegar num retrato seguinte.

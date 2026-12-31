@@ -27,6 +27,8 @@ interface VoiceOrbStore {
   beam: VoiceOrbBeam | null;
   /** Sessão em que a voz está mexendo, ou acabou de mexer, e a que ela disse ter mexido sem mexer. */
   reachedRow: string | null;
+  /** A sessão alcançada está sendo fechada: a moldura fica vermelha. */
+  reachedClosing: boolean;
   warnedRow: string | null;
   /** Sobe quando a orbe volta ao botão. */
   landed: number;
@@ -34,7 +36,7 @@ interface VoiceOrbStore {
 
 export const useVoiceOrb = create<VoiceOrbStore>(() => ({
   look: null, place: 'root', inCall: false, muted: false, muteHeld: false, unfulfilled: null, sheetOpen: false,
-  born: false, flight: null, beam: null, reachedRow: null, warnedRow: null, landed: 0,
+  born: false, flight: null, beam: null, reachedRow: null, reachedClosing: false, warnedRow: null, landed: 0,
 }));
 
 /** A orbe chegou: no lugar dela ou de volta ao botão. */

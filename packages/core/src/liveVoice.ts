@@ -44,7 +44,7 @@ export const BACKSTAGE_KINDS = ['you', 'voice', 'heard', 'result', 'answer'] as 
 export type LiveVoiceBackstageKind = typeof BACKSTAGE_KINDS[number];
 export interface LiveVoiceDone { id: number; text: string; asked: string | null; at: number; session: { server: string; name: string } | null }
 /** Ação sobre uma sessão que ainda corre. `session` nula: a sessão está nascendo. */
-export interface LiveVoiceDoing { id: number; text: string; session: { server: string; name: string } | null }
+export interface LiveVoiceDoing { id: number; action?: string; text: string; session: { server: string; name: string } | null }
 /** A voz disse que fez e não fez. `action` nulo: sem alvo certo, só o aviso. */
 export interface LiveVoiceUnfulfilled { id: number; text: string; action?: string | null; dismiss: string; session: { server: string; name: string } | null }
 export interface LiveVoiceState {

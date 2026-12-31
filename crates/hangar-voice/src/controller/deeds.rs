@@ -163,7 +163,7 @@ impl Deeds {
     }
 
     pub(super) fn doing_json(&self) -> Value {
-        self.doing.last().map_or(Value::Null, |d| json!({"id": d.id, "text": d.text, "session": session_json(d.session.as_ref())}))
+        self.doing.last().map_or(Value::Null, |d| json!({"id": d.id, "action": action_code(d.act), "text": d.text, "session": session_json(d.session.as_ref())}))
     }
 
     pub(super) fn done_json(&self) -> Value {
@@ -198,6 +198,10 @@ fn warning_text(claim: &Claim, name: Option<&str>) -> String {
     };
     let said = if claim.doing { doing } else { did };
     match name { Some(name) => format!("A voz disse que {said} a {name}, mas {still}."), None => format!("A voz disse que {said} uma sessão, mas {none}.") }
+}
+
+fn action_code(act: Act) -> &'static str {
+    match act { Act::Close => "close", Act::Interrupt => "interrupt", Act::Open => "open", Act::Send => "send" }
 }
 
 fn doing_text(act: Act, name: &str) -> String {
@@ -449,7 +453,7 @@ mod tests {
         deeds.end(Act::Send, Some(&key("teste")));
         assert_eq!(deeds.doing_json()["session"]["name"], "backup", "a de outra sessão não termina esta");
         deeds.end(Act::Send, Some(&key("backup")));
-        assert_eq!(deeds.doing_json()["session"]["name"], "teste");
+        assert_eq!((&deeds.doing_json()["session"]["name"], &deeds.doing_json()["action"]), (&json!("teste"), &json!("close")));
         deeds.did("Fechou a sessão teste".into(), Some(Act::Close), Some(key("teste")), false, 1);
         assert!(deeds.doing_json().is_null());
         deeds.start(Act::Open, "Abrindo a sessão".into(), None);

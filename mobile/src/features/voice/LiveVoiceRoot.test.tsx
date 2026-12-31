@@ -224,7 +224,7 @@ test('o visto só aparece para o que foi feito depois de a chamada abrir', async
   } finally { vi.useRealTimers(); }
 });
 
-const closing = { id: 1, text: 'Fechando a sessão teste', session: { server: '', name: 'teste' } };
+const closing = { id: 1, action: 'close', text: 'Fechando a sessão teste', session: { server: '', name: 'teste' } };
 const closed = { ...did(2), text: 'Fechou a sessão teste', session: closing.session };
 /** Uma peça da tela com lugar conhecido: o navegador do teste não mede. */
 const placed = (x: number, y: number, w: number, h: number) =>
@@ -240,7 +240,7 @@ test('a ação em andamento acende a linha até acabar; a que falhou apaga sem v
   await setView({ phase: 'live', state: voiceState({ doing: closing }) });
   expect(useVoiceOrb.getState()).toMatchObject({ look: { form: 'act', title: closing.text }, reachedRow: voiceRowKey(a.id, 'teste') });
   await setView({ state: voiceState({ doing: { ...closing } }) });
-  expect(useVoiceOrb.getState().reachedRow).toBe(voiceRowKey(a.id, 'teste'));
+  expect(useVoiceOrb.getState()).toMatchObject({ reachedRow: voiceRowKey(a.id, 'teste'), reachedClosing: true });
   await setView({ state: voiceState({ doing: null }) });
   expect(useVoiceOrb.getState()).toMatchObject({ look: { form: 'idle' }, reachedRow: null });
 });

@@ -14,7 +14,7 @@ const REACHED_MS = 700;
 const DOCK_TOP = 90;
 
 /** A luz de uma ação. `deed`: o `doing` que a acendeu; nulo quando só o `done` chegou. */
-interface Light { deed: number | null; key: string | null; on: boolean; arrived: Promise<void> }
+interface Light { deed: number | null; key: string | null; closing: boolean; on: boolean; arrived: Promise<void> }
 interface Screen { open: boolean; reduced: boolean }
 
 let sequence = 0;
@@ -34,12 +34,12 @@ async function travel(light: Light, key: string, reduced: boolean, onLeave?: () 
     useVoiceOrb.setState({ beam: { id: ++sequence, from, to: { x: row.x + Math.max(row.w / 2, row.w - 52), y: row.y + row.h / 2 } } });
     await new Promise<void>((resolve) => { setTimeout(resolve, BEAM_MS); });
   } else await null;
-  if (light.on && showing()) useVoiceOrb.setState({ reachedRow: key });
+  if (light.on && showing()) useVoiceOrb.setState({ reachedRow: key, reachedClosing: light.closing });
 }
 
 /** Manda a luz até a linha da sessão. Com a folha aberta ou a linha fora da vista não há viagem, e ela já chegou. */
-function shine(deed: number | null, key: string | null, { open, reduced }: Screen, onLeave?: () => void): Light {
-  const light: Light = { deed, key, on: true, arrived: Promise.resolve() };
+function shine(deed: number | null, key: string | null, closing: boolean, { open, reduced }: Screen, onLeave?: () => void): Light {
+  const light: Light = { deed, key, closing, on: true, arrived: Promise.resolve() };
   if (key && !open) light.arrived = travel(light, key, reduced, onLeave);
   return light;
 }
@@ -84,7 +84,7 @@ export function useVoiceDeed(inCall: boolean, state: LiveVoiceState | null, scre
     const ended = led && led.deed !== doingId ? led : null;
     if (ended) light.current = null;
     const own = led && !ended ? null : ended?.key ? ended
-      : shine(null, rowOf(fresh.session), screen.current, () => { if (alive && !ended) setFeat({ step: 'act', text: fresh.text }); });
+      : shine(null, rowOf(fresh.session), false, screen.current, () => { if (alive && !ended) setFeat({ step: 'act', text: fresh.text }); });
     void (own?.arrived ?? Promise.resolve()).then(() => {
       if (!alive) return;
       if (ended) release(ended);
@@ -103,7 +103,7 @@ export function useVoiceDeed(inCall: boolean, state: LiveVoiceState | null, scre
 
   useEffect(() => {
     const led = light.current;
-    light.current = doing && shine(doing.id, rowOf(doing.session), screen.current);
+    light.current = doing && shine(doing.id, rowOf(doing.session), doing.action === 'close', screen.current);
     if (!led) return;
     // Acabou sem entrar em "O que foi feito": a linha apaga sem visto.
     dim(led);
