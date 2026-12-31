@@ -13,6 +13,7 @@ import secrets
 import shutil
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -88,6 +89,57 @@ MODELS = [("Cohere Transcribe 2", "cohere/transcribe-2", True, 0.09, 1100), ("Vo
 VOICE = {"groq_api_key": "sk-o••••7K4M", "transcription_base_url": "https://openrouter.ai/api/v1", "transcription_model": "cohere/transcribe-2"}
 LIVE_STEPS = [(4, "asking"), (9, "base"), (11.5, "finished"), (14, "arrived")]
 EVENTS = [{"kind": "user_msg", "id": "u1", "text": "Compara as três vozes para mim."}, {"kind": "assistant_msg", "id": "a1", "text": "Gerei as três vozes para comparar."}]
+
+
+# A folha única: tema, painéis e navegação de cada cena; as duas de conversa mostram a moldura em volta dela.
+REPO = Path(__file__).resolve().parents[2]
+SHEET = {"folha-colada": ("claro", "attached", "sidebar"), "folha-solta": ("claro", "floating", "sidebar"), "folha-abas": ("claro", "attached", "bottom_tabs"),
+         "folha-conversa": ("claro", "attached", "sidebar"), "folha-conversa-solta": ("claro", "floating", "sidebar"),
+         "folha-claude": ("claude", "attached", "bottom_tabs"), "folha-escuro": ("dark", "attached", "sidebar"),
+         "divisorias": ("claro", "attached", "sidebar"), "divisorias-solta": ("claro", "floating", "sidebar"),
+         "divisorias-conversa": ("claro", "attached", "sidebar"), "divisorias-escuro": ("dark", "attached", "sidebar")}
+USE = [("claude", 6.1, 41.8), ("codex", 2.4, 17.3), ("antigravity", 0.7, 3.9)]
+PROJECTS = [("/fixture/loja", 4.3, 29.5), ("/fixture/site-loja", 2.6, 18.2), ("/fixture/api-loja", 1.5, 10.6), ("/fixture/estudos", 0.8, 4.7)]
+WORK = EVENTS + [{"kind": "user_msg", "id": "u2", "text": "Agora deixa a do meio como padrão e confere se o texto ficou inteiro.", "ts": NOW - 95},
+    {"kind": "tool_use", "id": "t1", "tool_use_id": "t1", "tool_name": "Read", "tool_input": {"file_path": "/fixture/loja/vozes.json"}, "ts": NOW - 80},
+    {"kind": "tool_result", "id": "r1", "tool_use_id": "t1", "result": "3 vozes", "ts": NOW - 79}]
+
+
+def bucket(key, millions, cost, sessions=9):
+    return {"key": key, "input": millions * 1e6, "output": millions * 9e4, "cache_write": millions * 2e6, "cache_read": millions * 3e7, "cost": cost, "sessions": sessions}
+
+
+def central_bodies():
+    today = datetime.now()
+    days = [bucket((today - timedelta(days=6 - n)).strftime("%Y-%m-%d"), size, size * 6.6, 6) for n, size in enumerate([0.9, 1.4, 1.1, 0.4, 1.8, 2.1, 1.5])]
+    tasks = [{"id": f"t{n}", "revision": 1, "name": name, "prompt": "", "enabled": True, "schedule": {"kind": "daily"}, "target": {},
+              "next_run_at": (datetime.now(timezone.utc) + timedelta(hours=hours)).isoformat(), "last_status": "ok"}
+             for n, (name, hours) in enumerate([("Conferir a main de manhã", 9), ("Resumo da semana", 34)])]
+    accounts = [("claude", "Pessoal", 36, 3), ("claude", "Trabalho", 81, 1), ("codex", "Reserva", 12, 5)]
+    quotas = [{"id": f"{kind}:/fixture/.{kind}-{label}", "tipo": kind, "provedor": kind, "nome": label, "label": label, "estado": "lida", "ativa": n == 0,
+               "login": {"estado": "ok", "loggedIn": True}, "janelas": [{"rotulo": "5h", "pct": pct * 0.6, "reset_ts": NOW + 7200},
+                                                                      {"rotulo": "7d", "pct": pct, "reset_ts": NOW + days_left * 86400}]}
+              for n, (kind, label, pct, days_left) in enumerate(accounts)]
+    return {
+        "/api/costs": {"applied": {"period": "7d"}, "totals": bucket("total", 9.2, 63.0, 42), "by_day": days, "by_project": [bucket(*p) for p in PROJECTS],
+                       "by_source": [bucket(*s) for s in USE], "anterior": bucket("anterior", 8.1, 55.2, 37), "usd_brl": 5.4},
+        "/api/scheduled-tasks": {"tasks": tasks, "server_time": datetime.now(timezone.utc).isoformat(), "timezone": "America/Sao_Paulo"},
+        "/api/cotas": quotas,
+        "/api/credenciais": [{**quota, "cota": {"estado": "lida", "janelas": quota["janelas"], "idade_s": 20}} for quota in quotas],
+        "/api/session-defaults": {"defaults": None},
+        "/api/model-options": {"kind": "claude", "engine": None, "reduced": False, "models": [
+            {"id": key, "name": name, "desc": "", "active": key == "default"} for key, name in (("default", "Default"), ("opus", "Opus"), ("sonnet", "Sonnet"))]},
+        "/api/central/widgets": {"widgets": [], "active_profile_id": "default", "native_visibility_migrated": False, "profiles": [
+            {"id": "default", "name": "Padrão", "shortcuts": [{"id": "s1", "name": "loja", "cwd": "/fixture/loja", "provider": "claude"},
+                                                                 {"id": "s2", "name": "site-loja", "cwd": "/fixture/site-loja", "provider": "codex"}]},
+            {"id": "p2", "name": "Entrega"}]},
+    }
+
+
+def machine_status():
+    """O retrato do contrato da API, com a hora de agora e sem os alertas dele."""
+    body = json.loads((REPO / "crates/hangar-api/tests/fixtures/status.json").read_text())
+    return {**body, "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "attention": []}
 
 
 def transcription_models(scene):
@@ -179,8 +231,17 @@ class Handler(BaseHTTPRequestHandler):
             if scene == "music" and not self.server.away:
                 first.append(("music", music()))
             return self.stream("sessions", lambda: self.rows(scene), first)
+        if path == "/api/status/events" and scene.startswith("sheet"):
+            return self.stream("status", self.server.machine)
         parts = [unquote(p) for p in path.strip("/").split("/")]
         if len(parts) == 4 and parts[:2] == ["api", "sessions"]:
+            if scene.startswith("sheet") and parts[3] == "project-shortcuts":
+                return self.respond({"name": "loja", "key": "/fixture/loja", "items": []})
+            if scene == "sheet-work" and parts[2] == "migrar-npm-para-bun" and not self.server.away:
+                if parts[3] == "events":
+                    return self.stream("state", lambda: {"session": parts[2], "state": "working", "label": "Pensando…", "headless": True})
+                if parts[3] == "history":
+                    return self.respond(WORK)
             if parts[3] == "events":
                 return self.stream("state", lambda: {"session": parts[2], "state": "idle", "headless": True})
             if parts[3] in ("history", "subagents", "commands"):
@@ -196,6 +257,8 @@ class Handler(BaseHTTPRequestHandler):
         }
         if scene.startswith("models"):
             bodies |= {"/api/transcription/models": transcription_models(scene), "/api/api-keys": api_keys(scene)}
+        if scene.startswith("sheet"):
+            bodies |= central_bodies()
         self.respond(bodies[path]) if path in bodies else self.respond({"detail": "Not Found"}, 404)
 
     def do_POST(self):
@@ -232,6 +295,7 @@ CONFIGS = [
     ("ditado", "dictation", "tabs", False, None),
     *[(name, name, "tabs", False, None) for name in ("models-list", "models-measuring", "models-key-rejected", "models-no-list", "models-offline")],
     ("ao-vivo", "live", "conversations", False, {"options": MIX}),
+    *[(name, "sheet-work" if "conversa" in name else "sheet", navigation, False, {"options": MIX}) for name, (_, _, navigation) in SHEET.items()],
     *[(f"musica-{look}", "music", "conversations", False, {"options": MIX}) for look in ("card", "strip", "hidden")],
 ]
 
@@ -239,6 +303,19 @@ CONFIGS = [
 def music_look(name):
     """O player na largura de fábrica da barra, que é onde a faixa aperta."""
     return {"music_player": name.removeprefix("musica-"), "sidebar_width": 256} if name.startswith("musica-") else {}
+
+
+def sheet_look(name):
+    """O tema pronto com os ajustes dele, como o app o aplica, e a Central com os cartões que a fixture responde."""
+    if name not in SHEET:
+        return {}
+    theme, panels, navigation = SHEET[name]
+    ready = json.loads((REPO / f"crates/hangar-themes/builtin/{theme}.json").read_text())
+    widgets = {key: key in ("quotas", "machine", "attention_inbox", "usage", "usage_breakdown", "fleet") for key in ("quotas", "machine", "attention_inbox", "usage",
+        "usage_breakdown", "git_worktrees", "docker_ports", "ci_pipelines", "fleet", "scheduled", "github_trending", "github_activity", "gitlab_activity", "kubernetes", "memory_map")}
+    return {**ready["settings"], "theme_id": theme, "theme": "light" if "light" in ready else "dark", "panels": panels, "navigation": navigation,
+            "window_layout": "divided" if name.startswith("divisorias") else "sheet",
+            "sidebar_width": 320, "central_beta": True, "central_widgets": widgets}
 
 
 def write_config(root, look, name, navigation, compact, rows, token, notebook, away):
@@ -253,7 +330,7 @@ def write_config(root, look, name, navigation, compact, rows, token, notebook, a
         if (look / "themes").is_dir():
             shutil.copytree(look / "themes", config / "themes", dirs_exist_ok=True)
     (config / "appearance.json").write_text(json.dumps({**chosen, "language": "pt", "new_look_asked": True, "navigation": navigation,
-        "sidebar_compact": compact, "sidebar_width": 400, "manual_order": False, **music_look(name)}))
+        "sidebar_compact": compact, "sidebar_width": 400, "manual_order": False, **music_look(name), **sheet_look(name)}))
     # O tour e as dicas cobririam a tela fotografada.
     (config / "tour.json").write_text(json.dumps({"tour": "done", "tips": ["tour-version:99"], "tips_off": {"on": True, "at": "2026-01-01T00:00:00+00:00"}}))
     if rows:
@@ -276,6 +353,8 @@ if __name__ == "__main__":
         write_config(root, args.look, name, navigation, compact, rows, token, *addresses)
     for server, away in zip(servers, (False, True)):
         server.away, server.scenes, server.started = away, scenes, {}
+        machine = machine_status()
+        server.machine = lambda machine=machine: machine
         server.log = root / f"fixture-{server.server_port}.log"
     print(json.dumps({"pid": os.getpid(), "address": addresses[0]}), flush=True)
     threading.Thread(target=servers[1].serve_forever, daemon=True).start()

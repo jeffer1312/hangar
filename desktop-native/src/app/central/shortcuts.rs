@@ -103,10 +103,6 @@ fn section_label(text: String) -> Div {
     div().text_size(px(12.)).text_color(theme::muted()).child(text)
 }
 
-fn divider() -> Div {
-    div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(theme::border())
-}
-
 impl Hangar {
     fn central_shortcuts_supported(&self, cx: &App) -> bool {
         cx.try_global::<crate::update::Handle>()
@@ -205,12 +201,8 @@ impl Hangar {
         let agent = agent_label(&shortcut);
         let tip = format!("{}\n{machine_name} · {agent}", shortcut.cwd);
         let aria = tr("central_shortcut_apply").replace("{name}", &shortcut.name);
-        let fg = if current { theme::text() } else { theme::muted() };
-        let (bg, border) = if current {
-            (theme::accent().opacity(0.18), theme::accent().opacity(0.50))
-        } else {
-            (if fixed { theme::inset() } else { transparent_black() }, theme::border_strong())
-        };
+        let fg = if current { theme::accent_text() } else { theme::text() };
+        let bg = if current { theme::accent_dim() } else { transparent_black() };
         let action = if fixed {
             let id = shortcut.id.clone();
             // Antes de o servidor confirmar o atalho não tem id: ainda não dá para tirar.
@@ -236,37 +228,37 @@ impl Hangar {
             .group(group.clone())
             .role(Role::Button)
             .aria_label(aria)
-            .h(px(24.))
-            .pl(px(8.))
-            .pr(px(4.))
+            .h(px(26.))
+            .relative()
+            .px(px(8.))
             .flex_shrink_0()
-            .rounded(px(5.))
+            .rounded(px(7.))
             .bg(bg)
-            .border_1()
-            .border_color(border)
-            .when(!fixed, |el| el.border_dashed())
             .cursor_pointer()
             .hover(|s| s.bg(theme::hover()).text_color(theme::text()))
             .flex()
             .items_center()
             .gap(px(5.))
-            .font_family(theme::MONO)
-            .text_size(px(10.5))
+            .text_size(px(12.5))
             .font_weight(FontWeight::MEDIUM)
             .text_color(fg)
             .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
             .on_click(cx.listener(move |this, _, window, cx| this.apply_central_shortcut(apply.clone(), window, cx)))
-            .child(chrome::small_icon(IconName::Folder, 12., fg))
+            .child(chrome::small_icon(if fixed { IconName::Folder } else { IconName::Clock }, 13., if current { fg } else { theme::muted() }))
             .child(div().max_w(px(140.)).truncate().child(shortcut.name.clone()))
-            .child(div().text_size(px(9.5)).text_color(theme::faint()).whitespace_nowrap().child(agent))
-            .child(
+            // Sob o ponteiro a ação toma o lugar do nome do agente, para o clique nela não parecer clique no atalho.
+            .child(div().min_w(px(16.)).text_size(px(12.)).text_color(theme::faint()).whitespace_nowrap()
+                .when(action.is_some(), |el| el.group_hover(group.clone(), |s| s.opacity(0.))).child(agent))
+            .children(action.map(|action| {
                 div()
+                    .absolute()
+                    .right(px(6.))
+                    .top(px(5.))
                     .size(px(16.))
-                    .flex_shrink_0()
                     .opacity(0.)
                     .group_hover(group, |s| s.opacity(1.))
-                    .children(action),
-            )
+                    .child(action)
+            }))
             .into_any_element()
     }
 
@@ -280,7 +272,6 @@ impl Hangar {
         let mut out: Vec<AnyElement> = Vec::new();
         if supported {
             let add_tip = tr("central_shortcut_add");
-            out.push(divider().into_any_element());
             out.push(section_label(tr("central_shortcuts_fixed")).into_any_element());
             let pinned_count = pinned.len();
             for (ix, shortcut) in pinned.into_iter().enumerate() {
@@ -299,7 +290,6 @@ impl Hangar {
             }
         }
         if !recent.is_empty() {
-            out.push(divider().into_any_element());
             out.push(section_label(tr("central_shortcuts_recent")).into_any_element());
             for (ix, shortcut) in recent.into_iter().enumerate() {
                 let on = current.as_ref().is_some_and(|c| same_place(c, &shortcut));

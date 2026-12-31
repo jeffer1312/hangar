@@ -1495,7 +1495,7 @@ impl Hangar {
         Some(div().w(px(width)).h_full().flex_shrink_0().relative()
             .child(chrome::glass_panel(div().size_full().flex().flex_col().bg(theme::chrome()).overflow_hidden()
                 .map(|el| if floating { el.rounded(px(theme::panel_radius())).border_1().border_color(theme::border()).shadow(theme::panel_shadow()) }
-                    else { el.border_l_1().border_color(theme::border()) })
+                    else if theme::sheet_layout() { el } else { el.border_l_1().border_color(theme::border()) })
                 .child(header)
                 .when_some(below, |el, slot| el.child(div().flex_shrink_0().pl(px(16.)).py(px(3.)).child(slot)))
                 .children(self.render_subagent_tabs(cx))

@@ -43,7 +43,7 @@ impl Hangar {
                     .gap(px(8.))
                     .child(div().flex().flex_wrap().justify_between().items_center().gap(px(8.))
                         .child(div().min_w_0().truncate().text_xs().font_weight(FontWeight::MEDIUM).child(place.name()))
-                        .child(div().font_family(theme::MONO).text_size(px(11.)).text_color(theme::muted()).child(counts)))
+                        .child(div().text_size(px(12.)).text_color(theme::muted()).child(counts)))
                     .child(
                         div()
                             .id("central-memory-map-preview")

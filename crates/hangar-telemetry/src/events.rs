@@ -544,6 +544,7 @@ const GROUP_LINES: &[&str] = &["tree", "strip", "none"];
 pub const SETTINGS: &[(&str, &[&str])] = &[
     ("theme", &["auto", "light", "dark", "desktop"]),
     ("panels", &["attached", "floating"]),
+    ("window_layout", &["sheet", "divided"]),
     ("palette", &["classic", "neutral"]),
     ("background", &["plain", "texture", "aurora", "image", "desktop"]),
     ("background_effect", &["none", "dither", "ascii", "halftone", "scanlines"]),

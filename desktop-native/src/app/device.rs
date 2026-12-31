@@ -1438,7 +1438,7 @@ fn settings_values(a: &appearance::Appearance, seen: &crate::tour::state::Seen) 
     fn wire<T: serde::Serialize>(value: T) -> Value { serde_json::to_value(value).unwrap_or(Value::Null) }
     let on = |on: bool| Value::from(if on { "on" } else { "off" });
     let mut values = serde_json::json!({
-        "theme": wire(a.theme), "panels": wire(a.panels), "palette": wire(a.palette),
+        "theme": wire(a.theme), "panels": wire(a.panels), "window_layout": wire(a.window_layout), "palette": wire(a.palette),
         // `Light` é o fundo que o Expo chama `aurora` (o Electron já os juntava): um nome só no painel.
         "background": if a.background == Background::Light { Value::from("aurora") } else { wire(a.background) },
         "background_effect": wire(a.background_effect), "wallpaper": wire(a.wallpaper),
@@ -1691,7 +1691,7 @@ mod telemetry_tests {
         assert_eq!((get("navigation"), get("delivery"), get("tool_look"), get("tips"), get("tour"), get("compact_style")),
             ("sidebar".into(), "queue".into(), "classic".into(), "on".into(), "skipped".into(), "off".into()));
         assert!(!values.to_string().contains("Fira"), "{values}");
-        assert_eq!(get("answer_buttons"), "prominent");
+        assert_eq!((get("answer_buttons"), get("window_layout")), ("prominent".into(), "sheet".into()));
         assert_eq!((get("row_layout"), get("row_sidebar_summary"), get("row_tabs_machine"), get("row_sidebar_cost")),
             ("default".into(), "line2".into(), "plate".into(), "hidden".into()));
         a = a.compact_style();

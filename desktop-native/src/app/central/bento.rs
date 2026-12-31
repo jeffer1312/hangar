@@ -5,8 +5,11 @@ use hangar_api::central::WidgetSpan;
 use std::collections::BTreeMap;
 
 pub(super) const ROW_HEIGHT: f32 = 166.;
-pub(super) const GRID_GAP: f32 = 12.;
+/// Sem caixa em volta, é o vão que separa um bloco do outro.
+pub(super) fn grid_gap() -> f32 { if crate::theme::sheet_layout() { 28. } else { 12. } }
 pub(super) const MAX_ROWS: u8 = 4;
+/// Largura em que CPU, memória e disco cabem lado a lado; empilhados, o disco ficava fora do cartão.
+pub(super) const MACHINE_WIDE: f32 = 360.;
 
 /// Cartão já posicionado em células e coordenadas em pixels no palco da grade Bento 2D.
 #[derive(Clone, Debug, PartialEq)]
@@ -139,6 +142,8 @@ pub(super) fn balance_pairs(layout: &mut BentoLayout, pending: usize, saved: &BT
         let target = match card.id.as_str() {
             "quotas" => 310.,
             "machine" if card.width >= 410. => 262.,
+            // Mais estreito, a legenda de cada medida quebra em duas linhas.
+            "machine" if card.width >= MACHINE_WIDE => 294.,
             "attention-inbox" => 148. + 64. * pending.min(3) as f32,
             _ => continue,
         };
@@ -147,7 +152,7 @@ pub(super) fn balance_pairs(layout: &mut BentoLayout, pending: usize, saved: &BT
         }) else { continue };
         if saved.contains_key(&next.id) { continue; }
         // Ao redimensionar, o cartão volta à grade. Ceder menos de um passo mantém o sentido do primeiro gesto.
-        let freed = (card.height - target).max(0.).min((layout.row_pitch - GRID_GAP).max(0.));
+        let freed = (card.height - target).max(0.).min((layout.row_pitch - grid_gap()).max(0.));
         card.height -= freed;
         next.y -= freed;
         next.height += freed;
@@ -211,7 +216,7 @@ pub(super) fn reorder_widget_in_bento(
                 (id.clone(), span)
             })
             .collect();
-        let mut cells: Vec<(String, usize, usize)> = pack_bento(&items, cols, 1200., ROW_HEIGHT, GRID_GAP)
+        let mut cells: Vec<(String, usize, usize)> = pack_bento(&items, cols, 1200., ROW_HEIGHT, grid_gap())
             .placed
             .into_iter()
             .map(|c| (c.id, c.row, c.col))
@@ -290,7 +295,7 @@ mod tests {
     fn attention_gives_unused_height_to_the_next_card_without_touching_saved_sizes() {
         let cards = ["attention-inbox", "machine", "memory-map", "usage", "other"]
             .map(|id| (id.to_owned(), default_span(id)));
-        let original = pack_bento(&cards, 4, 940., ROW_HEIGHT, GRID_GAP);
+        let original = pack_bento(&cards, 4, 940., ROW_HEIGHT, grid_gap());
         let saved = BTreeMap::from([cards[3].clone()]);
         let mut empty = original.clone();
         balance_pairs(&mut empty, 0, &saved);
@@ -299,8 +304,8 @@ mod tests {
         assert!(pending.placed[0].height > empty.placed[0].height);
         for layout in [empty, pending] {
             let below = &layout.placed[2];
-            assert_eq!(layout.placed[0].height + GRID_GAP, below.y);
-            assert_eq!(below.y + below.height + GRID_GAP, layout.placed[4].y);
+            assert_eq!(layout.placed[0].height + grid_gap(), below.y);
+            assert_eq!(below.y + below.height + grid_gap(), layout.placed[4].y);
             for i in [1, 3, 4] { assert_eq!(layout.placed[i], original.placed[i]); }
         }
     }
@@ -310,13 +315,13 @@ mod tests {
         for row_height in [146., ROW_HEIGHT] {
             let cards = ["quotas", "machine", "attention-inbox", "usage", "usage-breakdown", "memory-map"]
                 .map(|id| (id.to_owned(), default_span(id)));
-            let mut auto = pack_bento(&cards, 6, 1360., row_height, GRID_GAP);
+            let mut auto = pack_bento(&cards, 6, 1360., row_height, grid_gap());
             balance_pairs(&mut auto, 0, &BTreeMap::new());
             for i in [2, 5] {
                 for direction in [-1., 1.] {
                     let mut manual = cards.clone();
                     manual[i].1 = resize_delta_to_span(cards[i].1, 0., direction * auto.row_pitch, auto.col_pitch, auto.row_pitch, 6);
-                    let mut resized = pack_bento(&manual, 6, 1360., row_height, GRID_GAP);
+                    let mut resized = pack_bento(&manual, 6, 1360., row_height, grid_gap());
                     balance_pairs(&mut resized, 0, &BTreeMap::from([manual[i].clone()]));
                     let delta = resized.placed[i].height - auto.placed[i].height;
                     assert!(delta * direction > 0., "card {i}, height {row_height}, delta {delta}");
@@ -335,8 +340,8 @@ mod tests {
             ("c".into(), WidgetSpan::new(2, 1)),
             ("d".into(), WidgetSpan::new(2, 1)),
         ];
-        let layout = pack_bento(&items, 6, 1200., ROW_HEIGHT, GRID_GAP);
-        assert_eq!(layout.stage_height, 3. * ROW_HEIGHT + 2. * GRID_GAP);
+        let layout = pack_bento(&items, 6, 1200., ROW_HEIGHT, grid_gap());
+        assert_eq!(layout.stage_height, 3. * ROW_HEIGHT + 2. * grid_gap());
         assert_eq!((layout.placed[0].col, layout.placed[0].row, layout.placed[0].row_span), (0, 0, 3));
         assert_eq!((layout.placed[1].col, layout.placed[1].row), (2, 0));
         assert_eq!((layout.placed[2].col, layout.placed[2].row), (4, 0));
@@ -356,7 +361,7 @@ mod tests {
             ("wide".into(), WidgetSpan::new(6, 2)),
             ("side".into(), WidgetSpan::new(3, 1)),
         ];
-        let narrow = pack_bento(&items, effective_columns(500., 6), 500., ROW_HEIGHT, GRID_GAP);
+        let narrow = pack_bento(&items, effective_columns(500., 6), 500., ROW_HEIGHT, grid_gap());
         assert_eq!(narrow.cols, 2);
         assert_eq!(narrow.placed[0].col_span, 2);
         assert_eq!(narrow.placed[1].col_span, 2);

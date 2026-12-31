@@ -989,6 +989,41 @@ pub fn glass_panel(panel: impl IntoElement, radius: Pixels) -> AnyElement {
     if theme::panel_glass() { Glass::new(panel, radius).into_any_element() } else { panel.into_any_element() }
 }
 
+/// Os lados em que a folha do conteúdo encosta na moldura; o canto só arredonda entre dois deles.
+#[derive(Clone, Copy)]
+pub struct SheetSides { pub top: bool, pub right: bool, pub bottom: bool, pub left: bool }
+
+/// Linha e cantos da folha, por cima do conteúdo: o GPUI só recorta em retângulo, então a cor da moldura cobre a ponta.
+/// Sem `frame` as pontas ficam como estão: na folha solta a tampa apagaria a sombra dela.
+pub fn sheet_edge(sides: SheetSides, frame: Option<Hsla>) -> Div {
+    let radius = theme::page_radius();
+    let SheetSides { top, right, bottom, left } = sides;
+    // Sem barra lateral a faixa de cima ou de baixo arredonda os dois cantos dela.
+    let bars_only = !left && !right;
+    let corners = [top && (left || bars_only), top && (right || bars_only), bottom && (right || bars_only), bottom && (left || bars_only)];
+    div().absolute().inset_0()
+        .children(frame.map(|frame| canvas(|_, _, _| {}, move |area, _, window, _| {
+            let r = px(radius);
+            for (at, _) in corners.iter().enumerate().filter(|(_, on)| **on) {
+                let (x, dx) = if matches!(at, 0 | 3) { (area.left(), 1.) } else { (area.right(), -1.) };
+                let (y, dy) = if at < 2 { (area.top(), 1.) } else { (area.bottom(), -1.) };
+                let mut tip = PathBuilder::fill();
+                tip.move_to(point(x, y));
+                for step in 0..=12 {
+                    let angle = std::f32::consts::FRAC_PI_2 * step as f32 / 12.;
+                    tip.line_to(point(x + r * (dx * (1. - angle.sin())), y + r * (dy * (1. - angle.cos()))));
+                }
+                tip.close();
+                if let Ok(path) = tip.build() { window.paint_path(path, frame); }
+            }
+        }).absolute().inset_0()))
+        .child(div().absolute().inset_0().border_color(theme::border())
+            .when(top, |el| el.border_t_1()).when(right, |el| el.border_r_1())
+            .when(bottom, |el| el.border_b_1()).when(left, |el| el.border_l_1())
+            .when(corners[0], |el| el.rounded_tl(px(radius))).when(corners[1], |el| el.rounded_tr(px(radius)))
+            .when(corners[2], |el| el.rounded_br(px(radius))).when(corners[3], |el| el.rounded_bl(px(radius))))
+}
+
 /// Superfície dos popovers do compositor: mesma borda de vidro e sombra `--elev-2` do web.
 pub fn popover(content: AnyElement, narrow: bool) -> AnyElement {
     popover_rounded(div().when(narrow, |el| el.w(px(380.))).child(content), 12.)
