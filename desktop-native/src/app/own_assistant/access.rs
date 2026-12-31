@@ -7,6 +7,9 @@ use super::*;
 pub(super) struct Access {
     /// A máquina que a emitiu, como o app a guarda (`servers::norm`).
     pub(super) server: String,
+    /// O nome dela, para quando sair do app.
+    #[serde(default)]
+    pub(super) label: String,
     pub(super) device_id: String,
     /// Onde a página alcança essa máquina.
     pub(super) url: String,
@@ -17,7 +20,7 @@ pub(super) struct Access {
 
 /// Chave que já saiu daqui e a máquina ainda não confirmou que tirou.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
-pub(super) struct Ending { server: String, device_id: String }
+pub(super) struct Ending { server: String, #[serde(default)] label: String, device_id: String }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -25,7 +28,7 @@ pub(super) struct Keys { access: Option<Access>, ending: Vec<Ending> }
 
 impl Keys {
     fn end(&mut self, old: Access) {
-        let old = Ending { server: old.server, device_id: old.device_id };
+        let old = Ending { server: old.server, label: old.label, device_id: old.device_id };
         if !self.ending.contains(&old) { self.ending.push(old); }
     }
 
@@ -71,9 +74,9 @@ impl Hangar {
             tokio::task::spawn_blocking(move || appearance::save_json(file("assistant-access.json"), generation, &WRITTEN, &keys)).await
                 .map_err(|error| Failure::local(error.to_string()))?.map_err(|error| Failure::local(error.to_string()))
         };
-        run_no_window(&self.runtime, write, cx, move |this: &mut Self, result, _| {
+        run_no_window(&self.runtime, write, cx, move |this: &mut Self, result, cx| {
             if this.own_assistant.key_saves != generation { return; }
-            this.own_assistant.keys_unsaved = result.is_err();
+            if std::mem::replace(&mut this.own_assistant.keys_unsaved, result.is_err()) != result.is_err() { cx.notify(); }
             if let Err(error) = result { crate::log_line(&format!("assistant: keys not saved: {}", error.detail)); }
         });
     }
@@ -107,15 +110,18 @@ impl Hangar {
     /// Tira na máquina as chaves que já saíram daqui. A que não respondeu fica anotada até a lista dela voltar.
     pub(super) fn end_own_keys(&mut self, server: Option<&str>, cx: &mut Context<Self>) {
         for old in self.own_assistant.keys.ending.clone() {
-            if server.is_some_and(|server| server != old.server) { continue; }
+            if server.is_some_and(|server| server != old.server) || self.own_assistant.keys_leaving.contains(&old) { continue; }
             let Some(api) = self.machine_api(&old.server) else { continue };
             let id = old.device_id.clone();
+            self.own_assistant.keys_leaving.push(old.clone());
             run_no_window(&self.runtime, async move { api.server_send(reqwest::Method::DELETE, &["connect", "devices", &id], None, 20).await }, cx, move |this: &mut Self, result, cx| {
+                this.own_assistant.keys_leaving.retain(|leaving| *leaving != old);
                 if let Err(error) = result && error.code.as_deref() != Some("connect_device_unknown") {
                     return crate::log_line(&format!("assistant: old key still valid: status {:?}, code {:?}", error.status, error.code));
                 }
                 this.own_assistant.keys.ending.retain(|ending| *ending != old);
                 this.save_own_keys(cx);
+                cx.notify();
             });
         }
     }
@@ -135,12 +141,27 @@ impl Hangar {
 
     /// A máquina que ainda não confirmou a retirada: até lá a chave antiga vale nela.
     pub(super) fn render_own_ending(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if self.own_assistant.keys_unsaved && self.own_assistant.keys.access.is_none() {
+            return Some(warned(tr("own_assistant_key_stays"), tr("retry"), cx.listener(|this, _, _, cx| this.save_own_keys(cx))));
+        }
         let old = self.own_assistant.keys.ending.first()?;
+        if self.server_entry(&old.server).is_none() {
+            let (gone, machine) = (old.clone(), if old.label.is_empty() { &old.server } else { &old.label });
+            return Some(warned(tr("own_assistant_key_orphan").replace("{machine}", machine), tr("close"), cx.listener(move |this, _, _, cx| {
+                this.own_assistant.keys.ending.retain(|ending| *ending != gone);
+                this.save_own_keys(cx);
+                cx.notify();
+            })));
+        }
         let text = tr("own_assistant_key_ending").replace("{machine}", &self.vault_machine_label(&old.server, cx));
-        Some(div().flex().flex_col().items_start().gap(px(8.))
-            .child(div().w_full().child(crate::app::settings::settings_alert_banner(theme::Alert::Warning, text)))
-            .child(press("own-assistant-key-retry", Look::Plain).child(tr("retry")).on_click(cx.listener(|this, _, _, cx| this.end_own_keys(None, cx)))))
+        Some(warned(text, tr("retry"), cx.listener(|this, _, _, cx| this.end_own_keys(None, cx))))
     }
+}
+
+fn warned(text: String, action: String, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Div {
+    div().flex().flex_col().items_start().gap(px(8.))
+        .child(div().w_full().child(crate::app::settings::settings_alert_banner(theme::Alert::Warning, text)))
+        .child(press("own-assistant-key-warned", Look::Plain).child(action).on_click(on_click))
 }
 
 #[cfg(test)]
@@ -148,7 +169,7 @@ mod tests {
     use super::{Access, Config, Keys};
 
     fn key(server: &str, id: &str, origin: &str) -> Access {
-        Access { server: server.into(), device_id: id.into(), url: format!("{server}/"), token: format!("chave-{id}"), origin: origin.into() }
+        Access { server: server.into(), label: "Casa".into(), device_id: id.into(), url: format!("{server}/"), token: format!("chave-{id}"), origin: origin.into() }
     }
 
     const PAGE: &str = "https://assistant.test";

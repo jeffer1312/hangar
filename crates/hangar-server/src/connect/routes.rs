@@ -100,7 +100,7 @@ async fn parse<T: DeserializeOwned>(req: Request) -> Result<T, Response> {
 }
 
 /// A loja grava com fsync: fora do executor assíncrono.
-async fn blocking<T: Send + 'static>(st: &AppState, op: impl FnOnce(&Store) -> Result<T, Refusal> + Send + 'static) -> Result<T, Refusal> {
+pub(crate) async fn blocking<T: Send + 'static>(st: &AppState, op: impl FnOnce(&Store) -> Result<T, Refusal> + Send + 'static) -> Result<T, Refusal> {
     let store = st.connect_devices.clone();
     tokio::task::spawn_blocking(move || op(&*store)).await.unwrap_or_else(|cause| Err(Refusal::Io(io::Error::other(cause))))
 }
@@ -208,7 +208,7 @@ struct EnrollBody { device_name: String, #[serde(default)] install_id: Option<St
 
 /// Só a senha do dono, de fora da entrada do Connect. Aparelho não passa: quem for revogado sairia
 /// com outra credencial, ou com a máquina ligada a outro serviço.
-fn owner_secret_refusal(req: &Request) -> Option<Response> {
+pub(crate) fn owner_secret_refusal(req: &Request) -> Option<Response> {
     if on_connect_port(req) {
         return Some(error(req.headers(), StatusCode::UNAUTHORIZED, "erro_nao_autorizado", "unauthorized"));
     }

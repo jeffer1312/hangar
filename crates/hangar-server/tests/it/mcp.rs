@@ -1208,9 +1208,6 @@ impl hangar_server::vault::KeyStore for Keys {
     }
 }
 
-/// Com a sessão no app de outra máquina, o `vault_fill` lê a página pelo canal e manda o valor por dentro do servidor:
-/// o app recebe o valor e o domínio aprovado; a resposta, o `list` e a rota `browser-cmd` nunca o levam. Página que
-/// trocou de domínio entre as duas leituras não recebe nada.
 #[tokio::test(flavor = "multi_thread")]
 async fn connect_assistant_tells_the_agent_the_outcome_and_never_the_key() {
     let s = scene_tuned(false, None, false, "", Share::Absent, |st| {
@@ -1230,6 +1227,9 @@ async fn connect_assistant_tells_the_agent_the_outcome_and_never_the_key() {
     for secret in ["token", "device_id"] { assert!(!told.to_string().contains(key[secret].as_str().unwrap()), "{secret}"); }
 }
 
+/// Com a sessão no app de outra máquina, o `vault_fill` lê a página pelo canal e manda o valor por dentro do servidor:
+/// o app recebe o valor e o domínio aprovado; a resposta, o `list` e a rota `browser-cmd` nunca o levam. Página que
+/// trocou de domínio entre as duas leituras não recebe nada.
 #[tokio::test(flavor = "multi_thread")]
 async fn vault_fill_reaches_the_app_of_another_machine_inside_the_server() {
     const USER: &str = "usuario-do-cofre-9Qz";

@@ -200,9 +200,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   pasta: outra do mesmo nome, ou a que o tmux não confirmou, pode já rodar nela. [Decisão](#pasta-de-trabalho-do-assistente-próprio-29122026).
 - **Ligar o assistente próprio é pedido da sessão e resposta do dono; a página recebe uma credencial de aparelho, nunca a senha do
   dono, e o agente só recebe `connected`, `declined` ou `timed_out`.** A tool `connect_assistant` abre o pedido
-  (`crates/hangar-own-assistant`), o evento `own_assistant` o leva só à lista do dono e a resposta só vale com a senha do dono: aparelho
-  leva 403, senão a própria página emitiria outra chave. Há uma entrada por servidor (`install_id` fixo), e ligar de novo troca a chave
-  dela. Em `http`, só endereço de loopback. [Decisão](#assistente-próprio-ligado-por-um-cartão-31122026).
+  (`crates/hangar-own-assistant`), o evento `own_assistant` o leva só à lista do dono e ligar só vale com a senha do dono: aparelho
+  só recusa, senão a própria página emitiria outra chave. Há uma entrada por servidor (`install_id` fixo); ligar de novo tira a anterior
+  e cria outra, com id novo (`enroll_anew`). Em `http`, só endereço de loopback. [Decisão](#assistente-próprio-ligado-por-um-cartão-31122026).
 - **Padrão de abertura é do servidor; cliente só manda o que a pessoa escolheu naquela tela.**
   Opção nova de abertura entra no `SessionOpenRequest` como `Option` (omitido = padrão do
   servidor), com o padrão gravado no servidor (`session-defaults.json`, ou `session-options.json`
@@ -3285,7 +3285,10 @@ existe, a escolhida que sumiu, a sessão de convidado. Sem prova: sessão real a
   rotas que recusam aparelho (senha do dono, tokens dos peers, emissão de credencial). Reduzir isso pede um escopo por credencial, que
   a loja não tem.
 - **Uma entrada por servidor.** Dois computadores ligados ao mesmo servidor não têm chaves separadas: ligar no segundo troca a do
-  primeiro. Em troca, credencial perdida (arquivo apagado, resposta que não chegou) nunca se acumula.
+  primeiro. Em troca, credencial perdida (arquivo apagado, resposta que não chegou) nunca se acumula. O id muda a cada
+  ligação: com o mesmo id, o primeiro computador, ao desligar, revogaria a chave do segundo.
+- **Endereço de loopback de outra máquina não liga.** O `127.0.0.1` do pedido é da máquina da sessão; daqui, a chave iria para o
+  programa que estivesse nessa porta neste computador.
 - **Resposta em curso vence o prazo.** O pedido vale 10 min; se o dono clica no último instante, a espera segue até a chave ser emitida,
   para o agente não dizer que ninguém respondeu.
 - **`http` só em loopback.** Fora dele o navegador não abre o microfone, e a chave passaria em claro pela rede.

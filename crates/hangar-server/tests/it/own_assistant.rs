@@ -143,13 +143,16 @@ async fn the_page_key_is_not_the_owner_password_and_stops_when_replaced_or_taken
     }
     let [(first_id, first), (id, token)] = &keys[..] else { panic!("duas chaves") };
     assert!(token != "fixture-owner" && token != first);
-    assert_eq!(first_id, id, "ligar de novo não soma aparelho");
+    assert!(first_id != id && !asked.devices.is_active(first_id) && asked.devices.list().len() == 1, "ligar de novo não soma aparelho");
     assert!(!asked.opens(first).await && asked.opens(token).await);
     // A chave da página não responde pedido: ela emitiria outra para si.
-    let _waiting = asked.requests.open("casa", "web", "Outro", "http://127.0.0.1:8791").unwrap();
+    let waiting = asked.requests.open("casa", "web", "Outro", "http://127.0.0.1:8791").unwrap();
     let card = asked.card();
     let refused = asked.answer(token, &card.id, json!({"interaction_id": card.interaction_id, "decision": "allow"})).await;
     assert_eq!((refused.0, code(&refused)), (403, "connect_owner_secret_refused"));
+    let declined = asked.answer(token, &card.id, json!({"interaction_id": card.interaction_id, "decision": "decline"})).await;
+    assert_eq!(declined.0, 200, "recusar não emite nada: {declined:?}");
+    assert_eq!(waiting.settle(IN_TIME).await, Outcome::Declined);
     let gone = asked.rig.send(reqwest::Method::DELETE, &format!("/api/connect/devices/{id}"), "fixture-owner", None).await;
     assert_eq!(gone.0, 200, "{gone:?}");
     assert!(!asked.opens(token).await && !asked.devices.is_active(id));

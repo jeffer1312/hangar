@@ -28,7 +28,7 @@ pub(super) fn address(text: &str) -> Address {
     if text.trim().is_empty() { return Address::Empty; }
     let Some(site) = AssistantSite::new(text, false, false) else { return Address::Bad };
     let Ok(url) = url::Url::parse(&site.url) else { return Address::Bad };
-    let local = crate::api::is_loopback(&url) || url.host_str().is_some_and(|name| name.ends_with(".localhost"));
+    let local = crate::browser::model::loopback(&url);
     if url.scheme() == "https" || local { Address::Good } else { Address::NoMicrophone }
 }
 

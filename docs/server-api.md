@@ -54,8 +54,8 @@ das sessões nascem, para ler) e `PUT` grava `name` e/ou `folder` (`""` volta à
 **Ligar o assistente próprio (somente o dono):** a tool `connect_assistant` (`name`, `url`) abre um pedido e espera até 10 min; devolve só
 `{status}`: `connected`, `declined` ou `timed_out`. A lista do dono recebe `event: own_assistant` com `{requests: [{id, interaction_id, origin, name, url}]}`
 ao abrir e a cada mudança. `POST /api/own-assistant/requests/{id}` com `{interaction_id, decision}` responde: `decline` devolve `{ok}`; `allow` emite a
-credencial da página e devolve `{device_id, token}`, uma única vez e sem cache. Ligar de novo troca a chave anterior. Só com a senha do dono: credencial de
-aparelho leva 403 `connect_owner_secret_refused`; pedido encerrado, 404 `own_assistant_request_lost`; já respondido, 409 `own_assistant_request_answered`; cartão
+credencial da página e devolve `{device_id, token}`, uma única vez e sem cache. Ligar de novo tira a chave anterior. `allow` só com a senha do dono: credencial de
+aparelho leva 403 `connect_owner_secret_refused` (pelo Connect, 401); pedido encerrado, 404 `own_assistant_request_lost`; já respondido, 409 `own_assistant_request_answered`; cartão
 antigo, 409 `erro_interacao_desatualizada`; chave não gravada, 503 `own_assistant_key_failed`, com o pedido ainda aberto. Revogar:
 `DELETE /api/connect/devices/{device_id}`.
 

@@ -70,7 +70,7 @@ impl Default for Requests {
 
 /// Sem controle nem marca de direção: elas trocariam no cartão a ordem do que a pessoa lê.
 fn name_ok(name: &str) -> bool {
-    let hidden = |c: char| c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}');
+    let hidden = |c: char| c.is_control() || matches!(c, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}');
     !name.is_empty() && name.chars().count() <= MAX_NAME && !name.contains(hidden)
 }
 
@@ -214,7 +214,7 @@ mod tests {
         }
         for open in ["http://assistant.test", "http://192.168.0.10:3000", "http://localhost.test"] { assert_eq!(address(open), Err(Refused::Insecure), "{open}"); }
         assert!(name_ok("Harvey") && name_ok("Zé da Silva"));
-        for bad in ["", "a\nb", "a\u{202e}b", "x".repeat(41).as_str()] { assert!(!name_ok(bad), "{bad:?}"); }
+        for bad in ["", "a\nb", "a\u{202e}b", "a\u{61c}b", "a\u{2028}b", "x".repeat(41).as_str()] { assert!(!name_ok(bad), "{bad:?}"); }
     }
 
     #[tokio::test(start_paused = true)]

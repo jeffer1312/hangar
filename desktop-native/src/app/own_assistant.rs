@@ -116,6 +116,8 @@ pub(super) struct OwnAssistant {
     key_saves: u64,
     /// A última gravação da chave falhou: ela só vale até o app fechar.
     keys_unsaved: bool,
+    /// Retiradas em voo: o evento da máquina que chega no meio não as repete.
+    keys_leaving: Vec<access::Ending>,
     /// Pedidos das sessões para ligar um assistente.
     cards: requests::Cards,
     _quit: Option<Subscription>,
@@ -178,12 +180,18 @@ impl Hangar {
     pub(super) fn own_assistant_active(&self) -> bool { self.own_assistant.config.active() }
 
     pub(super) fn start_own_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut unread = false;
         match file("assistant.json").map(|path| appearance::read_json::<Config>(&path)) {
             Some(Ok(Some(config))) => self.own_assistant.config = config,
-            Some(Err(error)) => crate::log_line(&format!("assistant: {error}")),
+            Some(Err(error)) => {
+                unread = true;
+                crate::log_line(&format!("assistant: {error}"));
+            }
             _ => {}
         }
         self.load_own_keys();
+        // A retirada que não chegou ao disco se refaz; sem ler a configuração, não dá para dizer que a chave sobrou.
+        if !unread { self.check_own_access(cx); }
         self.own_assistant._quit = Some(cx.on_app_quit(|_, _| { publish(false); async {} }));
         self.own_assistant_changed(window, cx);
     }

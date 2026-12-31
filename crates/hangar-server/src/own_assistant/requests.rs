@@ -5,9 +5,9 @@ use hangar_own_assistant::{AnswerError, Outcome};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{net::SocketAddr, sync::Arc};
-use crate::{connect::{devices::Refusal, gate::DeviceCaller}, routes::{AppState, gate}, session_write::{detail_body, json_response}};
+use crate::{connect::{devices::Refusal, routes::{blocking, owner_secret_refusal}}, routes::{AppState, gate}, session_write::{detail_body, json_response}};
 
-/// Uma entrada só na lista de aparelhos: ligar de novo troca a chave dela, e a anterior para de valer.
+/// Uma entrada só na lista de aparelhos: ligar de novo põe outra no lugar, e a chave anterior para de valer.
 const INSTALL: &str = "own-assistant";
 
 #[derive(Deserialize)]
@@ -35,33 +35,30 @@ fn key(body: Value) -> Response {
     response
 }
 
-/// `POST /api/own-assistant/requests/{id}`, só com a senha do dono.
+/// `POST /api/own-assistant/requests/{id}`: ligar, só com a senha do dono.
 pub async fn answer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Path(id): Path<String>, request: Request) -> Response {
-    // Aparelho não emite credencial: a página do próprio assistente, ou um celular revogado, sairia daqui com outra.
-    if request.extensions().get::<DeviceCaller>().is_some() {
-        return refused(StatusCode::FORBIDDEN, "connect_owner_secret_refused", "rota só do dono");
-    }
     if !(match gate(&st, peer, &request).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) }).1 {
         return crate::session_write::not_owner(&st, peer, request).await;
     }
+    let secret_only = owner_secret_refusal(&request);
     let Some(answer) = to_bytes(request.into_body(), 4 * 1024).await.ok().and_then(|raw| serde_json::from_slice::<Answer>(&raw).ok()) else {
         return refused(StatusCode::UNPROCESSABLE_ENTITY, "erro_corpo_invalido", "resposta ao pedido do assistente inválida");
     };
+    // Aparelho recusa, mas não emite credencial: a página do próprio assistente, ou um celular revogado, sairia daqui com outra.
+    if let Some(refusal) = secret_only.filter(|_| matches!(answer.decision, Decision::Allow)) { return refusal; }
     let claim = match st.own_assistant_requests.claim(&id, &answer.interaction_id) { Ok(claim) => claim, Err(error) => return unanswerable(error) };
     if matches!(answer.decision, Decision::Decline) {
         claim.settle(Outcome::Declined);
         return json_response(StatusCode::OK, json!({"ok": true}));
     }
-    let (devices, name) = (st.connect_devices.clone(), claim.name().to_owned());
-    let issued = tokio::task::spawn_blocking(move || devices.enroll_install(&name, Some(INSTALL))).await;
-    let cause = match issued {
-        Ok(Ok((device_id, token))) => {
+    let name = claim.name().to_owned();
+    let cause = match blocking(&st, move |devices| devices.enroll_anew(&name, INSTALL)).await {
+        Ok((device_id, token)) => {
             claim.settle(Outcome::Connected);
             return key(json!({"device_id": device_id, "token": token}));
         }
-        Ok(Err(Refusal::Io(cause))) => cause.to_string(),
-        Ok(Err(_)) => "recusada".into(),
-        Err(interrupted) => interrupted.to_string(),
+        Err(Refusal::Io(cause)) => cause.to_string(),
+        Err(_) => "recusada".into(),
     };
     // O pedido volta a esperar o dono com o `claim` solto.
     tracing::warn!(code = "own_assistant_key_failed", "a chave do assistente próprio não foi emitida: {cause}");
