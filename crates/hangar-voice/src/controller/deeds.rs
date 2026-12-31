@@ -96,11 +96,12 @@ impl Deeds {
         }
     }
 
-    /// Deu certo e entra na lista. `tapped`: pelo botão do aviso, sem fala.
+    /// Deu certo e entra na lista. `tapped`: pelo botão do aviso, sem fala. Sem `act`, o que se sabe que não mexeu em sessão (uma
+    /// nota guardada) não explica a voz dizer que fechou uma: quem pode ter mexido em qualquer coisa chama também `other`.
     pub(super) fn did(&mut self, text: String, act: Option<Act>, session: Option<Key>, tapped: bool, at: i64) {
         if let Some(act) = act { self.end(act, session.as_ref()); }
         if self.warning.as_ref().is_some_and(|w| Some(w.act) == act && (w.session.is_none() || w.session == session)) { self.warning = None; }
-        push(&mut self.ran, Deed { act, session: session.clone(), ok: true, at }, RAN_KEEP);
+        if act.is_some() { push(&mut self.ran, Deed { act, session: session.clone(), ok: true, at }, RAN_KEEP); }
         let (asked, asked_at) = match &self.asked {
             _ if tapped => (None, i64::MAX),
             Some((asked, from)) => (Some(asked.clone()), *from),
@@ -116,7 +117,7 @@ impl Deeds {
         push(&mut self.ran, Deed { act: Some(Act::Send), session: Some(session), ok: true, at }, RAN_KEEP);
     }
 
-    /// Algo que rodou e não entra na lista, porque não se sabe o que mudou.
+    /// Algo que rodou e pode ter mudado qualquer coisa: explica o que a voz disser.
     pub(super) fn other(&mut self, at: i64) { push(&mut self.ran, Deed { act: None, session: None, ok: true, at }, RAN_KEEP); }
 
     /// A ferramenta foi chamada; o resultado ainda não se sabe.
@@ -248,6 +249,11 @@ fn outside_deed(tool: &str, arguments: &Value) -> Option<(String, Option<Act>, O
     }
 }
 
+/// O que se sabe que fez e mesmo assim chega a qualquer sessão: o recado do grupo e a tarefa que roda.
+fn outside_reaches_sessions(tool: &str, arguments: &Value) -> bool {
+    tool == "group" || tool == "scheduled_tasks" && arguments["action"] == "run"
+}
+
 /// Ferramentas de MCP que só leem; as outras contam como algo que pode ter mudado qualquer coisa.
 fn outside_reads(tool: &str) -> bool {
     ["_read", "_search", "_list", "_status", "_tools"].iter().any(|end| tool.ends_with(end))
@@ -268,7 +274,14 @@ impl Controller {
     /// Uma ação que deu certo. `tapped`: pelo botão do aviso.
     pub(super) fn did(&mut self, tapped: bool, text: String, act: Option<Act>, session: Option<Key>) {
         self.deeds.did(text, act, session, tapped, now_ms());
+        self.clear_action_error();
         self.dirty = true;
+    }
+
+    /// Uma ação que deu certo e pode ter mexido em qualquer coisa.
+    pub(super) fn did_anything(&mut self, text: String) {
+        self.did(false, text, None, None);
+        self.deeds.other(now_ms());
     }
 
     pub(super) fn voice_said(&mut self, text: String, at: i64, late: bool) {
@@ -294,8 +307,8 @@ impl Controller {
         match deed {
             Some((text, act, name)) => {
                 let session = name.and_then(|name| self.session_named(&name));
-                self.deeds.did(text, act, session, false, now_ms());
-                self.dirty = true;
+                self.did(false, text, act, session);
+                if outside_reaches_sessions(tool, arguments) { self.deeds.other(now_ms()); }
             }
             None if !outside_reads(tool) => self.deeds.other(now_ms()),
             None => {}
@@ -303,10 +316,7 @@ impl Controller {
     }
 
     /// Uma escrita em serviço ligado, que só o servidor sabe distinguir da leitura.
-    pub(super) fn wrote_outside(&mut self, text: String) {
-        self.deeds.did(text, None, None, false, now_ms());
-        self.dirty = true;
-    }
+    pub(super) fn wrote_outside(&mut self, text: String) { self.did_anything(text); }
 
     /// Com ferramenta em curso ninguém sabe ainda se a voz mentiu.
     fn busy(&self) -> bool {
@@ -393,6 +403,18 @@ mod tests {
             deeds.talked(10_000);
             deeds.said(told.into(), 11_000, late, open(), 40_000);
             assert_eq!(!found(&mut deeds, 40_000).is_empty(), warns, "late={late}");
+        }
+    }
+
+    #[test]
+    fn a_saved_note_does_not_explain_a_close_and_an_open_ended_action_does() {
+        for (open_ended, warns) in [(false, true), (true, false)] {
+            let mut deeds = Deeds::default();
+            deeds.asked("fecha a sessão de teste".into(), 1_000);
+            deeds.said("Fechei a sessão teste.".into(), 2_000, false, open(), 3_000);
+            deeds.did("Guardou na memória: café".into(), None, None, false, 4_000);
+            if open_ended { deeds.other(4_000); }
+            assert_eq!(!found(&mut deeds, 2_000 + WAIT).is_empty(), warns, "open_ended={open_ended}");
         }
     }
 

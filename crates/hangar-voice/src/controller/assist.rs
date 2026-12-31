@@ -225,9 +225,7 @@ impl Controller {
                     log(format!("hangar_api status={status}"));
                     let ok = (200..300).contains(&status);
                     ctx.voice.reply(call, tool_reply(api_text(status, &value), ok));
-                    if ok && !reads {
-                        let _ = ctx.done.send(Done::Did { tapped: false, text: "Mudou algo no Hangar".to_owned(), act: None, session: None });
-                    }
+                    if ok && !reads { ctx.did_anything("Mudou algo no Hangar".to_owned()); }
                 }
                 Err(text) => ctx.fail(call, "hangar_api", format!("A chamada não teve resposta: {text}")),
             }
@@ -472,7 +470,7 @@ async fn run_shortcut(ctx: Ctx, call: CallId, ask: RunAsk) {
                     let text = if done["reused"] == true { format!("O atalho {label} já estava aberto; foi trazido para a frente.") }
                         else { format!("Atalho {label} rodando no terminal do atalho.") };
                     ctx.voice.reply(call, tool_reply(text, true));
-                    let _ = ctx.done.send(Done::Did { tapped: false, text: format!("Rodou o atalho {label}"), act: None, session: None });
+                    ctx.did_anything(format!("Rodou o atalho {label}"));
                 }
                 Err(text) => ctx.fail(call, "run_shortcut", format!("O atalho {label} falhou: {text}")),
             }

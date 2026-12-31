@@ -106,6 +106,8 @@ enum Done {
     PlanDelivered(Key),
     /// Uma ação que só a tarefa soube que deu certo.
     Did { tapped: bool, text: String, act: Option<Act>, session: Option<Key> },
+    /// Deu certo e pode ter mexido em qualquer coisa: computador, atalho ou rota.
+    DidAnything(String),
     Opened { call: CallId, machine: String, name: String, sent: Option<Result<Delivery, String>>, reopened: bool, notice: String },
     AskFailed(Key),
     /// `reopen_conversation` de uma sessão que está aberta: vira a troca de tela.
@@ -127,11 +129,14 @@ impl Ctx {
         self.voice.reply(call, tool_reply(text.clone(), false));
         let _ = self.done.send(Done::Failed { code, text });
     }
+    fn did_anything(&self, text: String) { let _ = self.done.send(Done::DidAnything(text)); }
 }
 
 #[derive(Default)]
 struct Snapshot {
     phase: &'static str, mode: Mode, activity: Activity, stalled: bool, reoffer: u64, draft: Option<String>, error: Option<(String, String)>,
+    /// `error` é de uma ação, não da chamada: a próxima fala ou ação que dá certo o tira da tela.
+    action_error: bool,
     plan: Option<(PathBuf, String)>, effective: Option<Effective>, context: Option<(u64, Option<u64>)>,
     five_hour: RateWindow, seven_day: RateWindow, backstage: VecDeque<BackstageLine>, thought: String, action: Option<OrganizerAction>,
     /// Sobe a cada gravação da memória na chamada; o aparelho relê a lista quando ele muda.
@@ -328,7 +333,7 @@ impl Controller {
                 self.device.send(ServerMsg::Closed);
                 return false;
             }
-            VoiceEvent::Phase(Phase::Live) => { self.snap.error = None; self.snap.phase = "live"; }
+            VoiceEvent::Phase(Phase::Live) => (self.snap.error, self.snap.action_error, self.snap.phase) = (None, false, "live"),
             VoiceEvent::Phase(Phase::Connecting) => self.snap.phase = "connecting",
             VoiceEvent::Draft(draft) => self.snap.draft = draft,
             VoiceEvent::Activity(activity) => self.snap.activity = activity,
@@ -343,9 +348,9 @@ impl Controller {
             VoiceEvent::MemoryChanged { saved } => {
                 self.snap.memory += 1;
                 let text = saved.map_or_else(|| "Apagou da memória".to_owned(), |text| format!("Guardou na memória: {}", assist::cut(&text, 80)));
-                self.deeds.did(text, None, None, false, deeds::now_ms());
+                self.did(false, text, None, None);
             }
-            VoiceEvent::Talking => self.deeds.talked(deeds::now_ms()),
+            VoiceEvent::Talking => { self.clear_action_error(); self.deeds.talked(deeds::now_ms()); }
             VoiceEvent::Said { text, at, late } => self.voice_said(text, at, late),
             VoiceEvent::Outside { tool, arguments, ok } => self.outside(&tool, &arguments, Some(ok)),
             VoiceEvent::Failed(failure) => self.call_failed(&failure),
@@ -386,6 +391,7 @@ impl Controller {
             VoiceEvent::Computer(call, objective) => self.computer(call, objective),
             VoiceEvent::Observe(call, request) => self.observe(call, request),
             VoiceEvent::Heard { turn, speech, recent } => {
+                self.clear_action_error();
                 self.deeds.asked(speech.clone(), deeds::now_ms());
                 // O trecho da delegação começa vazio a cada fala: o Jev vê também o anterior ("manda pra ela").
                 let before = std::mem::replace(&mut self.heard_recent, format!("{speech}\n{recent}"));
@@ -422,14 +428,15 @@ impl Controller {
             }
             Done::Sent { key, accepted, error: None, .. } => {
                 self.deeds.end(Act::Send, Some(&key));
-                if accepted { self.deeds.did(format!("Mandou o pedido para a sessão {}", key.1), Some(Act::Send), Some(key.clone()), false, deeds::now_ms()); }
+                if accepted { self.did(false, format!("Mandou o pedido para a sessão {}", key.1), Some(Act::Send), Some(key.clone())); }
                 self.follow_sent(key);
             }
             Done::PlanDelivered(key) => {
                 self.plan_key = None;
-                self.deeds.did(format!("Mandou o plano para a sessão {}", key.1), Some(Act::Send), Some(key), false, deeds::now_ms());
+                self.did(false, format!("Mandou o plano para a sessão {}", key.1), Some(Act::Send), Some(key));
             }
             Done::Did { tapped, text, act, session } => self.did(tapped, text, act, session),
+            Done::DidAnything(text) => self.did_anything(text),
             Done::Closed { call, key, result } => {
                 self.closing = false;
                 match result {
@@ -533,7 +540,7 @@ impl Controller {
         let cwd = session.filter(|s| s.server == HERE)
             .and_then(|s| self.rows.iter().find(|(m, r)| m == HERE && r.name == s.name))
             .and_then(|(_, r)| r.cwd.clone()).map(PathBuf::from);
-        self.voice.retarget(name, note, cwd);
+        self.voice.retarget(name, session.map(|s| s.server.clone()).unwrap_or_default(), note, cwd);
     }
 
     /// O plano nasce para a sessão que a chamada tem como alvo (`target`) e fica com ela até ser entregue.
@@ -594,11 +601,11 @@ impl Controller {
         match pending {
             Forwarded::Click { call, id, turn } if ok && text.starts_with(CLICK_ARMED) => self.click(call, &id, &turn, true),
             Forwarded::Act { call, deed } if ok && !text.starts_with(CLICK_ARMED) => {
-                self.did(false, deed, None, None);
+                self.did_anything(deed);
                 self.voice.reply(call, tool_reply(text, true));
             }
             Forwarded::Click { call, .. } if ok => {
-                self.did(false, CLICKED.to_owned(), None, None);
+                self.did_anything(CLICKED.to_owned());
                 self.voice.reply(call, tool_reply(text, true));
             }
             // A recusa sem texto é do aparelho; o idioma da fala é decidido aqui, não no cliente.
@@ -651,7 +658,11 @@ impl Controller {
         if !matches!(failure, VoiceFailure::Organizer | VoiceFailure::ModelSwitch | VoiceFailure::OwnFolder | VoiceFailure::AudioLost) {
             self.last_failure = Some((code, text.clone()));
         }
-        self.snap.error = Some((code.to_owned(), text));
+        (self.snap.error, self.snap.action_error) = (Some((code.to_owned(), text)), false);
+    }
+
+    fn clear_action_error(&mut self) {
+        if std::mem::take(&mut self.snap.action_error) { self.snap.error = None; }
     }
 
     /// Falha de ação (servidor, conexão): volta ao organizador e aparece no cartão. Nome ambíguo não passa por aqui.
@@ -672,7 +683,7 @@ impl Controller {
     fn action_failed(&mut self, code: &'static str, text: String) {
         log(format!("voice action failed code={code}"));
         self.diag.report("rust.voice_failed", "voice", code, "uma ação pedida por voz falhou");
-        self.snap.error = Some((code.to_owned(), format!("A ação pedida por voz falhou: {text}")));
+        (self.snap.error, self.snap.action_error) = (Some((code.to_owned(), format!("A ação pedida por voz falhou: {text}"))), true);
         self.dirty = true;
     }
 

@@ -5,7 +5,13 @@ use futures_util::future::BoxFuture;
 use serde_json::Value;
 use std::sync::Arc;
 
-/// Pedido do `remember`. `session`: a sessão de que a conversa trata, para o fato de projeto.
+/// A sessão de que a conversa trata, como a Memória a recebe: a de outra máquina leva o servidor na frente, porque aqui pode haver
+/// uma de mesmo nome em outro projeto.
+pub(crate) fn memory_session(server: &str, name: &str) -> String {
+    if server.is_empty() || name.is_empty() { name.to_owned() } else { format!("{server}::{name}") }
+}
+
+/// Pedido do `remember`. `session`: a sessão de que a conversa trata ([`memory_session`]), para o fato de projeto.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Remember { pub kind: Kind, pub text: String, pub replaces: Option<String>, pub session: String }
 

@@ -199,7 +199,13 @@ async fn the_voice_remembers_in_the_hangar_memory_while_it_is_on() {
     let project = memory.remember(note(Kind::Projeto, "O prazo é sexta.", None)).await.unwrap().unwrap();
     assert!(!project.id.contains(':'), "fato de projeto fica no projeto: {}", project.id);
     memory.forget(project.id, NAME.into()).await.unwrap().unwrap();
-    memory.forget(kept.id, String::new()).await.unwrap().unwrap();
+    // Com uma sessão de outra máquina na tela, a nota pessoal se corrige e se apaga; o fato não vai ao projeto da xará daqui.
+    let away = format!("vm::{NAME}");
+    let fixed = memory.remember(Remember { session: away.clone(), ..note(Kind::Preferencia, "Fale normal.", Some(kept.id.clone())) }).await.unwrap().unwrap();
+    assert_eq!(fixed.id, kept.id);
+    let fact = memory.remember(Remember { session: away.clone(), ..note(Kind::Projeto, "O prazo é sábado.", None) }).await.unwrap().unwrap();
+    assert!(fact.id.starts_with("pessoal:"), "{}", fact.id);
+    for id in [fact.id, kept.id] { memory.forget(id, away.clone()).await.unwrap().unwrap(); }
     assert!(kit(&st, &own, 1).await.0.prefs.is_empty());
 
     hangar_memory::settings::set(&st.hangar_dir, false).unwrap();

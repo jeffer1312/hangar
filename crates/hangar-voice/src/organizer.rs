@@ -1262,6 +1262,20 @@ impl Planner {
     pub fn destination(&self, said: Option<&str>, screen: &str) -> String {
         said.map(str::trim).filter(|s| !s.is_empty()).or(self.session()).unwrap_or(screen).to_owned()
     }
+    /// O `finish_plan`: o destino e o texto a entregar, ou a recusa (resposta e desfecho). `here`: a sessão da tela lê este disco.
+    pub fn finish(&self, action: FinishAction, said: Option<&str>, screen: &str, here: bool) -> Result<(String, String), (String, &'static str)> {
+        let destination = self.destination(said, screen);
+        let content = self.read().map_err(|error| {
+            super::log(format!("plan read failed kind={:?}", error.kind()));
+            ("Não consegui ler o plano; nada foi enviado.".to_owned(), "plan-read-failed")
+        })?;
+        if content.trim().is_empty() { return Err(("Plano vazio; escreva o plano com update_plan antes.".to_owned(), "refused-empty-plan")); }
+        if let Some(ask) = finish_where(said, &destination, screen) { return Err((ask, "refused-which-session")); }
+        // Sessão de outra máquina não lê o arquivo daqui, e um destino fora da tela pode ser de outra máquina: o conteúdo vai junto.
+        let away = !here || squash(&destination) != squash(screen);
+        let text = finish_request(self.path().unwrap_or(Path::new("")), action, away.then_some(content.as_str()));
+        Ok((destination, text))
+    }
     /// Uma pergunta por turno falado, só no Planejar.
     pub fn ask(&mut self, turn: &str, question: &str) -> Result<String, &'static str> {
         if self.mode != Mode::Plan { return Err("ask_session só funciona no modo Planejar."); }

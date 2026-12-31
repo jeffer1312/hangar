@@ -21,6 +21,9 @@ const TITLE_MAX: usize = 80;
 /// Recusa da memória do projeto quando a sessão não alcança um (`memory::voice_tool`).
 const NEEDS_SESSION: &str = "memory_voice_needs_session";
 
+/// O começo do id da rodada de uma chamada: nela, o que muda algo só sai no turno de uma fala do dono.
+pub(crate) const ROUND: &str = "voice-";
+
 /// Quanto a abertura espera saber qual máquina é a do Assistente: a resposta guardada é imediata, a nova pergunta aos peers.
 const HERE_WITHIN: Duration = Duration::from_secs(3);
 
@@ -64,14 +67,17 @@ pedir algo disso, diga que houve essa falha; o resto funciona normalmente.",
 
 /// O kit da chamada `call` do dono e a rodada dela; o convidado nunca recebe um.
 pub(crate) async fn kit(st: &Arc<AppState>, own: &SelfApi, call: u64) -> (AssistantKit, Option<Round>) {
-    let assistant = assistant_here(st).await;
-    let pendings = if assistant.is_ok() { open_pendings(st, Utc::now()).await } else { Vec::new() };
-    let memory: Vec<String> = memory_lines(st).await.into_iter().map(|line| format!("[{}] {}", line.id, line.text)).collect();
+    let assistant = async {
+        let assistant = assistant_here(st).await;
+        let pendings = if assistant.is_ok() { open_pendings(st, Utc::now()).await } else { Vec::new() };
+        (assistant, pendings)
+    };
+    let ((assistant, pendings), memory, (prefs, known)) = tokio::join!(assistant, memory_lines(st), personal(st));
+    let memory: Vec<String> = memory.into_iter().map(|line| format!("[{}] {}", line.id, line.text)).collect();
     let context = context(assistant.as_ref().map_err(|missing| *missing), &pendings, &memory);
-    let (prefs, known) = personal(st).await;
     let (round, mcp) = match assistant {
         Ok(_) => {
-            let id = format!("voice-{call}");
+            let id = format!("{ROUND}{call}");
             let token = st.assistant.begin_round(&id, RoundTrigger::Manual);
             st.assistant.set_cards_only(&id, true);
             let mcp = own.assistant_mcp(&token, TOOLS);
@@ -117,6 +123,22 @@ async fn personal(st: &AppState) -> (Vec<String>, bool) {
     (prefs, !notes.is_empty())
 }
 
+/// O título que a voz dá à nota de `text`.
+fn title_of(text: &str) -> String { text.chars().take(TITLE_MAX).collect() }
+
+/// O título e o corpo da nota `old` corrigida por `text`. A que a voz escreveu é só essa frase e troca inteira; a de uma sessão
+/// guarda mais do que ele corrigiu, então fica como está com a correção no fim.
+fn corrected(old: (&str, &str), new: (&str, &str), today: &str) -> (String, String) {
+    let ((old_title, old_body), (title, text)) = (old, new);
+    let old_body = old_body.trim_end();
+    let by_voice = title_of(old_body).trim_end() == old_title.strip_prefix(PREFERENCE_TITLE).unwrap_or(old_title).trim_end();
+    if by_voice || old_body.is_empty() { return (title.to_owned(), text.to_owned()); }
+    (old_title.to_owned(), format!("{old_body}\n\nCorreção de {today}: {text}"))
+}
+
+/// Só a nota do projeto depende da sessão: a Pessoal e o Conhecimento se alcançam de qualquer tela, também a de outra máquina.
+fn session_for<'a>(id: &str, session: &'a str) -> &'a str { if layer::split(id).0 == Layer::Project { session } else { "" } }
+
 fn one_line(text: &str) -> String { text.split_whitespace().collect::<Vec<_>>().join(" ") }
 
 pub(crate) struct HangarMemory(pub(crate) Arc<AppState>);
@@ -132,20 +154,24 @@ impl HangarMemory {
         crate::memory::voice_tool(self.0.memory_state(), session, name, raw).await
     }
 
-    async fn revision(&self, session: &str, id: &str) -> Result<Value, String> {
-        Ok(self.tool(session, "memory_read", json!({"id": id})).await?["note"]["revision"].clone())
+    async fn note(&self, session: &str, id: &str) -> Result<Value, String> {
+        Ok(self.tool(session, "memory_read", json!({"id": id})).await?["note"].take())
     }
 
     async fn save(&self, note: Remember) -> Result<Saved, String> {
         let text = one_line(&note.text);
         if text.is_empty() { return Err("Memória vazia não é guardada.".to_owned()); }
-        let title: String = text.chars().take(TITLE_MAX).collect();
+        let title = title_of(&text);
         let title = if note.kind == Kind::Preferencia { format!("{PREFERENCE_TITLE}{title}") } else { title };
         let mut raw = json!({"title": title, "body": text});
         if let Some(id) = &note.replaces {
-            raw["id"] = json!(id);
-            raw["expected_revision"] = self.revision(&note.session, id).await?;
-            let saved = self.tool(&note.session, "memory_save", raw).await?;
+            let session = session_for(id, &note.session);
+            let old = self.note(session, id).await?;
+            let field = |key: &str| old[key].as_str().unwrap_or_default();
+            let today = chrono::Local::now().format("%d/%m/%Y").to_string();
+            let (title, body) = corrected((field("title"), field("body")), (&title, &text), &today);
+            let raw = json!({"id": id, "expected_revision": old["revision"], "title": title, "body": body});
+            let saved = self.tool(session, "memory_save", raw).await?;
             return Ok(Saved { id: saved_id(&saved)?, place: "a mesma nota".to_owned() });
         }
         if note.kind == Kind::Projeto {
@@ -167,7 +193,8 @@ impl HangarMemory {
     }
 
     async fn erase(&self, id: &str, session: &str) -> Result<(), String> {
-        let revision = self.revision(session, id).await?;
+        let session = session_for(id, session);
+        let revision = self.note(session, id).await?["revision"].take();
         self.tool(session, "memory_forget", json!({"id": id, "expected_revision": revision})).await.map(drop)
     }
 }
@@ -189,6 +216,15 @@ impl SharedMemory for HangarMemory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_correction_replaces_the_phrase_of_the_voice_and_keeps_what_a_session_wrote() {
+        let fix = |title: &str, body: &str| corrected((title, body), ("Na voz: Fale depressa.", "Fale depressa."), "31/12/2026");
+        assert_eq!(fix("Na voz: Fale devagar.", "Fale devagar."), ("Na voz: Fale depressa.".to_owned(), "Fale depressa.".to_owned()));
+        let (title, body) = fix("Deploy da API", "Passo 1: build.\nPasso 2: publicar.\n");
+        assert_eq!(title, "Deploy da API");
+        assert!(body.starts_with("Passo 1: build.\nPasso 2: publicar.") && body.contains("31/12/2026") && body.ends_with("Fale depressa."), "{body}");
+    }
 
     #[test]
     fn without_the_assistant_the_voice_says_what_is_missing_and_keeps_the_memory() {

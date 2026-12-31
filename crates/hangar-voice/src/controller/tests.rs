@@ -172,7 +172,7 @@ async fn assemble(caps: &[&str], peers: Option<Value>, audio_grace: Duration, me
     let caps: Vec<String> = caps.iter().map(|c| (*c).to_owned()).collect();
     let (spawn, seen, push) = fake_app_server();
     let (tx, events) = async_channel::unbounded();
-    let options = CallOptions { voice: None, context: "ctx".into(), target: "hangar".into(), organizer: ModeModels::default(),
+    let options = CallOptions { voice: None, context: "ctx".into(), target: "hangar".into(), target_server: String::new(), organizer: ModeModels::default(),
         tools: tools_for(&caps), voice_dir: dir.path().join("voz"), audio_grace,
         hangar_mcp: Some(json!({"enabled": true, "url": format!("http://{addr}/mcp/"), "http_headers": {"X-Hangar-Voice": "n.sig"}})),
         command_limit: crate::call::COMMAND_LIMIT, result_silence: crate::organizer::RESULT_SILENCE, style: Default::default(), guest_root: None, assistant: None, spoken_turn: Arc::default() };
@@ -522,6 +522,33 @@ async fn the_button_does_what_the_voice_only_said() {
     let state = controller.state_json();
     assert!(state["done"][0]["text"].as_str().unwrap().contains("web") && state["done"][0]["asked"].is_null(), "{state}");
     assert!(state["doing"].is_null());
+}
+
+#[tokio::test]
+async fn the_error_of_an_action_leaves_with_the_next_speech_and_the_one_of_the_call_stays() {
+    let (mut controller, _events, _from_device, _rig) = assemble(&[], None, Duration::from_secs(600), None, None, None).await;
+    let fails = |controller: &mut Controller| { controller.on_done(Done::Failed { code: "open_session", text: "sem pasta".into() }); };
+    fails(&mut controller);
+    assert_eq!(controller.state_json()["error"]["code"], "open_session");
+    controller.on_event(VoiceEvent::Talking);
+    assert!(controller.state_json()["error"].is_null(), "ele já falou de novo");
+    fails(&mut controller);
+    controller.on_event(VoiceEvent::MemoryChanged { saved: Some("gosta de café".into()) });
+    assert!(controller.state_json()["error"].is_null(), "a ação seguinte deu certo");
+    controller.on_event(VoiceEvent::Failed(VoiceFailure::AudioLost));
+    controller.on_event(VoiceEvent::Talking);
+    assert!(!controller.state_json()["error"].is_null(), "o erro da chamada só sai com ela de pé");
+}
+
+#[tokio::test]
+async fn opening_on_an_unknown_machine_ends_the_action_on_the_screen() {
+    let (mut controller, _events, _from_device, _rig) = assemble(&[], None, Duration::from_secs(600), None, None, None).await;
+    let request = crate::organizer::OpenRequest { folder: "hangar".into(), provider: "claude", server: Some("máquina que não existe".into()), ..Default::default() };
+    controller.on_event(VoiceEvent::OpenSession(CallId(json!(1)), request));
+    assert_eq!(controller.state_json()["doing"]["action"], "open");
+    let failed = controller.done_rx.as_mut().unwrap().recv().await.unwrap();
+    controller.on_done(failed);
+    assert!(controller.state_json()["doing"].is_null());
 }
 
 #[tokio::test]

@@ -1,9 +1,9 @@
 //! A chamada de voz: o organizador e a conversa falada rodam aqui; o WebRTC é do aparelho, que manda a oferta e o nível do
 //! microfone e recebe a resposta SDP.
 use super::{log, observe, organizer, usage};
-use super::assistant::{AssistantKit, Remember, is_voice_file_id};
+use super::assistant::{AssistantKit, Remember, is_voice_file_id, memory_session};
 use super::organizer::{Effective, MIC_VOICE_LEVEL, Mode, ModeModel, ModeModels, Planner, REPEAT_NOTE, Results, SpeechHold,
-    SendGate, SpokenTurns, ToolCall, finish_request, parse_tool, send_allowed, settings_update, spoken_input, tool_reply,
+    SendGate, SpokenTurns, ToolCall, parse_tool, send_allowed, settings_update, spoken_input, tool_reply,
     organizer_start};
 use super::memory::Kind;
 use super::rpc::{Incoming, Rpc, RpcError, handshake};
@@ -135,11 +135,41 @@ fn backstage_input(text: &str) -> Backstage {
     Backstage::Heard(spoken_input(text).to_owned())
 }
 
-/// `target`: nome da sessão na tela.
+/// A ferramenta que o controlador atende e responde por [`Voice::reply`], com o desfecho do diário; `None` = quem atende é o motor.
+pub(crate) fn controller_event(parsed: ToolCall, call: CallId, turn: &str) -> Option<(VoiceEvent, &'static str)> {
+    Some(match parsed {
+        ToolCall::ReadSession { session, user_turns } => (VoiceEvent::ReadSession { call, session, user_turns }, "read"),
+        ToolCall::SwitchSession(name) => (VoiceEvent::SwitchSession { call, name }, "switch"),
+        ToolCall::HangarActions => (VoiceEvent::HangarActions(call), "hangar-actions"),
+        ToolCall::HangarAction { id, arg } => (VoiceEvent::HangarAction { call, id, arg }, "hangar-action"),
+        ToolCall::ReadScreen(area) => (VoiceEvent::ReadScreen(call, area), "read-screen"),
+        ToolCall::ClickScreen(id) => (VoiceEvent::ClickScreen { call, id, turn: turn.to_owned() }, "click-screen"),
+        ToolCall::Observe(request) => (VoiceEvent::Observe(call, request), "observe"),
+        ToolCall::Computer(objective) => (VoiceEvent::Computer(call, objective), "computer"),
+        ToolCall::ListSessions => (VoiceEvent::ListSessions(call), "list"),
+        ToolCall::OpenSession(request) => (VoiceEvent::OpenSession(call, request), "open"),
+        ToolCall::CloseSession(name) => (VoiceEvent::CloseSession { call, name }, "close"),
+        ToolCall::PairSessions(a, b) => (VoiceEvent::PairSessions(call, a, b), "pair"),
+        ToolCall::UnpairSession(name) => (VoiceEvent::UnpairSession(call, name), "unpair"),
+        ToolCall::FollowSession(name) => (VoiceEvent::FollowSession(call, name), "follow"),
+        ToolCall::UnfollowSession(name) => (VoiceEvent::UnfollowSession(call, name), "unfollow"),
+        ToolCall::Assist(assist) => (VoiceEvent::Assist { call, assist }, "assist"),
+        ToolCall::Send { .. } | ToolCall::Hold(_) | ToolCall::Discard | ToolCall::Unknown(_) | ToolCall::UpdatePlan(_) | ToolCall::ReadPlan
+            | ToolCall::AskSession(_) | ToolCall::FinishPlan { .. } | ToolCall::SetMode(_) | ToolCall::Quiet(_) | ToolCall::Remember { .. }
+            | ToolCall::Forget(_) => return None,
+    })
+}
+
+/// A liberação da escrita pelo MCP cai com a chamada, mesmo parada no meio.
+pub(crate) struct SpokenTurn(pub(crate) Arc<AtomicBool>);
+
+impl Drop for SpokenTurn { fn drop(&mut self) { self.0.store(false, Ordering::Release); } }
+
+/// `target`: nome da sessão na tela; `target_server`: o servidor dela, vazio para este.
 /// `organizer`: modelo e esforço do organizador por modo; a chamada nasce no Direto. `tools`: o catálogo do dono, fixo desde o
 /// `thread/start` (a thread não aceita catálogo novo).
 /// `voice_dir`: raiz da voz (`~/.hangar/voz` em produção), com a pasta própria do organizador e os planos.
-pub struct CallOptions { pub voice: Option<String>, pub context: String, pub target: String, pub organizer: ModeModels,
+pub struct CallOptions { pub voice: Option<String>, pub context: String, pub target: String, pub target_server: String, pub organizer: ModeModels,
     pub tools: Value, pub voice_dir: PathBuf,
     /// Quanto a chamada espera uma oferta nova depois que o áudio cai: o mesmo prazo do hub para o aparelho que sai.
     pub audio_grace: Duration,
@@ -160,7 +190,7 @@ pub struct CallOptions { pub voice: Option<String>, pub context: String, pub tar
 /// Sobe o app-server: o filho de verdade em produção, um falso nos testes.
 pub type Spawn = Box<dyn FnOnce() -> futures_util::future::BoxFuture<'static, Result<(Rpc, async_channel::Receiver<Incoming>), RpcError>> + Send>;
 
-pub(crate) enum Command { Retarget(String, String, Option<PathBuf>), Result(String, String), Listen(String, bool), Heard(String, String), PlanFailed(String), Reply(Value, Value), SetMode(Mode), Models(ModeModels), Answer(String), PlanDelivered,
+pub(crate) enum Command { Retarget { name: String, server: String, context: String, cwd: Option<PathBuf> }, Result(String, String), Listen(String, bool), Heard(String, String), PlanFailed(String), Reply(Value, Value), SetMode(Mode), Models(ModeModels), Answer(String), PlanDelivered,
     Sessions(Vec<String>), Jev { turn: String, speech: Option<String>, note: Option<String> },
     /// Fato que a voz precisa saber na próxima fala, sem dizer nada agora.
     Note(String),
@@ -200,8 +230,10 @@ impl Voice {
     pub fn level(&self, input: f32) { let _ = self.commands.send(Command::Level(input)); }
     /// O aparelho dono caiu: a conversa falada pode fechar sem encerrar a chamada.
     pub fn detached(&self) { let _ = self.commands.send(Command::Detached); }
-    /// `cwd`: pasta da nova sessão neste disco (`None` se for de outra máquina).
-    pub fn retarget(&self, name: String, context: String, cwd: Option<PathBuf>) { let _ = self.commands.send(Command::Retarget(name, context, cwd)); }
+    /// `server`: vazio é este; `cwd`: pasta da nova sessão neste disco (`None` se for de outra máquina).
+    pub fn retarget(&self, name: String, server: String, context: String, cwd: Option<PathBuf>) {
+        let _ = self.commands.send(Command::Retarget { name, server, context, cwd });
+    }
     pub fn session_result(&self, session: String, text: String) { let _ = self.commands.send(Command::Result(session, text)); }
     /// Ele pediu (ou deixou de pedir) os resultados desta sessão.
     pub fn listen(&self, session: String, on: bool) { let _ = self.commands.send(Command::Listen(session, on)); }
@@ -453,6 +485,7 @@ async fn tell_preference(rpc: &Rpc, thread: &str, preference: &str) -> String {
 
 async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Sender<VoiceEvent>, inbox: &mut mpsc::UnboundedReceiver<Command>,
     stopped: &Arc<AtomicBool>) -> Result<(), VoiceFailure> {
+    let spoken_turn = SpokenTurn(options.spoken_turn.clone());
     let (rpc, incoming) = spawn().await.map_err(rpc_failure).map_err(failed("app-server spawn"))?;
     log("app-server spawned");
     let config = handshake(&rpc).await.map_err(rpc_failure).map_err(failed("handshake"))?;
@@ -566,6 +599,8 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
     let mut cut_summary: Option<String> = None;
     // Preferências gravadas nesta chamada, que o prompt da abertura não tem.
     let mut new_prefs: Vec<String> = Vec::new();
+    // O que mudou na Memória do Hangar nesta chamada: o que o Assistente emprestou é o da abertura, e o organizador novo não saberia.
+    let mut memory_changes: Vec<String> = Vec::new();
     // Cada pedido leva o destino falado (vazio = a sessão da tela) e o turno da fala que o pediu.
     let mut gate: SendGate<(Value, Option<String>, String)> = SendGate::default();
     // O plano pedido espera o silêncio como o envio direto; a resposta do finish_plan só sai com a entrega real.
@@ -576,6 +611,7 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
     let mut activity = Activity::Idle;
     let mut planner = Planner::new(options.voice_dir.join("planos"));
     let mut target = options.target.clone();
+    let mut target_memory = memory_session(&options.target_server, &options.target);
     let mut target_cwd: Option<PathBuf> = None;
     let mut pending_context: Option<String> = None;
     // Notas ao organizador que a troca de sessão não pode descartar (fala perdida na queda, resto de leitura cortada).
@@ -730,6 +766,7 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                             let _ = rpc.request("thread/realtime/stop", json!({"threadId": old})).await;
                             log("organizer replaced: waiting for the device offer");
                             if planner.mode == Mode::Plan { carry.push(organizer::mode_note(Mode::Plan, planner.path())); }
+                            carry.extend(memory_changes.iter().cloned());
                             for ((id, ..), _) in gate.user_spoke() { let _ = rpc.respond(id, tool_reply("O turno foi interrompido; nada foi enviado.", false)).await; }
                             for ((id, _), _) in plan_gate.user_spoke() {
                                 let _ = rpc.respond(id, tool_reply("O turno foi interrompido; o plano não foi enviado e continua guardado.", false)).await;
@@ -889,13 +926,14 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                     log(format!("session answer bytes={} quiet={}", text.len(), results.quiet()));
                     if let Some(input) = results.push(String::new(), text) { start_summary(&rpc, &thread, input, &mut results, &mut out, organizer_busy, clock).await; }
                 }
-                Some(Command::Retarget(name, context, cwd)) => {
+                Some(Command::Retarget { name, server, context, cwd }) => {
                     log("retarget");
                     // O envio retido sem destino sairia para a sessão que está na tela agora; o nomeado segue para a dele.
                     for ((old, ..), _) in gate.take_for("") {
                         let _ = rpc.respond(old, tool_reply("Cancelado: a sessão mudou; nada foi enviado.", false)).await;
                     }
                     target = name.clone();
+                    target_memory = memory_session(&server, &name);
                     results.set_screen(&name);
                     target_cwd = cwd;
                     // Sem anúncio falado: a pessoa vê a tela. O contexto da sessão só entra quando ela voltar a falar; a troca
@@ -931,37 +969,19 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                     // pedido perdido (o modelo ouvia "já tratada" e desistia).
                     let repeat_blocked = params["turnId"].as_str().and_then(|t| repeated.get(t))
                         .is_some_and(|original| original.as_ref().is_none_or(|o| acted.get(o).is_some_and(|n| *n > 0)));
-                    let acting = parsed.acts().then(|| (id.to_string(), params["turnId"].as_str().map(str::to_owned)));
+                    let acts = parsed.acts();
+                    let asked_only = acts || matches!(parsed, ToolCall::SetMode(_) | ToolCall::Quiet(_));
+                    let acting = acts.then(|| (id.to_string(), params["turnId"].as_str().map(str::to_owned)));
                     let outcome = match parsed {
-                        ToolCall::ReadSession { session, user_turns } => {
-                            let _ = events.send(VoiceEvent::ReadSession { call: CallId(id), session, user_turns }).await;
-                            "read"
-                        }
                         ToolCall::Send { .. } | ToolCall::Hold(_) if !spoken.allows(&params) => {
                             let _ = rpc.respond(id, tool_reply("Pedido recusado: só uma fala do usuário pode gerar envio.", false)).await;
                             "refused-not-spoken"
                         }
-                        ToolCall::FinishPlan { .. } | ToolCall::AskSession(_) | ToolCall::SetMode(_) | ToolCall::SwitchSession(_)
-                            | ToolCall::OpenSession(_) | ToolCall::CloseSession(_) | ToolCall::PairSessions(..) | ToolCall::UnpairSession(_)
-                            | ToolCall::HangarAction { .. } | ToolCall::Computer(_) | ToolCall::ClickScreen(_)
-                            | ToolCall::Remember { .. } | ToolCall::Forget(_) | ToolCall::Quiet(_)
-                            if !spoken.allows(&params) => {
+                        _ if asked_only && !spoken.allows(&params) => {
                             let _ = rpc.respond(id, tool_reply("Só a pedido falado do usuário.", false)).await;
                             "refused-not-spoken"
                         }
-                        ToolCall::Assist(assist) if assist.acts() && !spoken.allows(&params) => {
-                            let _ = rpc.respond(id, tool_reply("Só a pedido falado do usuário.", false)).await;
-                            "refused-not-spoken"
-                        }
-                        ToolCall::Assist(assist) if assist.acts() && repeat_blocked => {
-                            let _ = rpc.respond(id, tool_reply("Fala repetida; já tratada.", false)).await;
-                            "refused-repeated"
-                        }
-                        ToolCall::Send { .. } | ToolCall::FinishPlan { .. } | ToolCall::AskSession(_) | ToolCall::SwitchSession(_)
-                            | ToolCall::OpenSession(_) | ToolCall::CloseSession(_) | ToolCall::PairSessions(..) | ToolCall::UnpairSession(_)
-                            | ToolCall::HangarAction { .. } | ToolCall::Computer(_) | ToolCall::ClickScreen(_)
-                            | ToolCall::Remember { .. } | ToolCall::Forget(_)
-                            if repeat_blocked => {
+                        _ if acts && repeat_blocked => {
                             let _ = rpc.respond(id, tool_reply("Fala repetida; já tratada.", false)).await;
                             "refused-repeated"
                         }
@@ -1018,29 +1038,9 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                             }
                             Err(why) => { let _ = rpc.respond(id, tool_reply(why, false)).await; "refused-ask" }
                         },
-                        ToolCall::FinishPlan { action, session } => {
-                            let destination = planner.destination(session.as_deref(), &target);
-                            let content = match planner.read() {
-                                Ok(content) => content,
-                                Err(error) => {
-                                    log(format!("plan read failed kind={:?}", error.kind()));
-                                    let _ = rpc.respond(id, tool_reply("Não consegui ler o plano; nada foi enviado.", false)).await;
-                                    log("tool call finish_plan outcome=plan-read-failed");
-                                    continue;
-                                }
-                            };
-                            if content.trim().is_empty() {
-                                let _ = rpc.respond(id, tool_reply("Plano vazio; escreva o plano com update_plan antes.", false)).await;
-                                "refused-empty-plan"
-                            } else if let Some(ask) = organizer::finish_where(session.as_deref(), &destination, &target) {
-                                let _ = rpc.respond(id, tool_reply(ask, false)).await;
-                                "refused-which-session"
-                            } else {
-                                let path = planner.path().map(|p| p.to_path_buf()).unwrap_or_default();
-                                // Sessão de outra máquina não lê o arquivo daqui, e um destino fora da tela pode ser de outra
-                                // máquina: nos dois casos o conteúdo vai junto.
-                                let away = target_cwd.is_none() || organizer::squash(&destination) != organizer::squash(&target);
-                                let text = finish_request(&path, action, away.then_some(content.as_str()));
+                        ToolCall::FinishPlan { action, session } => match planner.finish(action, session.as_deref(), &target, target_cwd.is_some()) {
+                            Err((why, outcome)) => { let _ = rpc.respond(id, tool_reply(why, false)).await; outcome }
+                            Ok((destination, text)) => {
                                 // Um plano por vez: o pedido agora substitui o que ainda esperava, e esse recebe resposta.
                                 for ((old, _), _) in plan_gate.user_spoke() {
                                     let _ = rpc.respond(old, tool_reply("Substituído por um pedido mais novo; este não foi enviado.", false)).await;
@@ -1053,43 +1053,22 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                                     Err(((id, _), why)) => { let _ = rpc.respond(id, tool_reply(why, false)).await; "refused-plan" }
                                 }
                             }
-                        }
-                        // A resposta vem da tela (`Voice::reply`), depois de resolver o nome.
-                        ToolCall::SwitchSession(name) => { let _ = events.send(VoiceEvent::SwitchSession { call: CallId(id), name }).await; "switch" }
-                        ToolCall::HangarActions => { let _ = events.send(VoiceEvent::HangarActions(CallId(id))).await; "hangar-actions" }
-                        ToolCall::HangarAction { id: action, arg } => { let _ = events.send(VoiceEvent::HangarAction { call: CallId(id), id: action, arg }).await; "hangar-action" }
-                        ToolCall::ReadScreen(area) => { let _ = events.send(VoiceEvent::ReadScreen(CallId(id), area)).await; "read-screen" }
-                        ToolCall::ClickScreen(target) => {
-                            let turn = params["turnId"].as_str().unwrap_or_default().to_owned();
-                            let _ = events.send(VoiceEvent::ClickScreen { call: CallId(id), id: target, turn }).await;
-                            "click-screen"
-                        }
-                        ToolCall::Observe(request) => { let _ = events.send(VoiceEvent::Observe(CallId(id), request)).await; "observe" }
-                        ToolCall::Computer(objective) => { let _ = events.send(VoiceEvent::Computer(CallId(id), objective)).await; "computer" }
-                        ToolCall::ListSessions => { let _ = events.send(VoiceEvent::ListSessions(CallId(id))).await; "list" }
-                        ToolCall::OpenSession(request) => { let _ = events.send(VoiceEvent::OpenSession(CallId(id), request)).await; "open" }
-                        ToolCall::CloseSession(name) => { let _ = events.send(VoiceEvent::CloseSession { call: CallId(id), name }).await; "close" }
-                        ToolCall::PairSessions(a, b) => { let _ = events.send(VoiceEvent::PairSessions(CallId(id), a, b)).await; "pair" }
-                        ToolCall::UnpairSession(name) => { let _ = events.send(VoiceEvent::UnpairSession(CallId(id), name)).await; "unpair" }
+                        },
                         ToolCall::Remember { kind, text, replaces } => {
-                            let note = Remember { kind, text: text.clone(), replaces, session: target.clone() };
+                            let note = Remember { kind, text: text.clone(), replaces, session: target_memory.clone() };
                             let done = remember_note(options.assistant.as_ref(), &memory_file, note).await;
                             let _ = rpc.respond(id, done.reply).await;
+                            if done.saved && options.assistant.is_some() { memory_changes.push(format!("Guardado na memória nesta conversa: {text}")); }
                             if done.saved { let _ = events.send(VoiceEvent::MemoryChanged { saved: Some(text) }).await; }
                             if let Some(text) = done.preference { new_prefs.push(tell_preference(&rpc, &thread, &text).await); }
                             done.outcome
                         }
                         ToolCall::Forget(memory) => {
-                            let (reply, outcome) = forget_note(options.assistant.as_ref(), &memory_file, memory, target.clone()).await;
+                            let (reply, outcome) = forget_note(options.assistant.as_ref(), &memory_file, memory.clone(), target_memory.clone()).await;
                             let _ = rpc.respond(id, reply).await;
+                            if outcome == FORGOT && options.assistant.is_some() { memory_changes.push(format!("Apagada da memória nesta conversa, já não vale: {memory}")); }
                             if outcome == FORGOT { let _ = events.send(VoiceEvent::MemoryChanged { saved: None }).await; }
                             outcome
-                        }
-                        ToolCall::FollowSession(name) => { let _ = events.send(VoiceEvent::FollowSession(CallId(id), name)).await; "follow" }
-                        ToolCall::UnfollowSession(name) => { let _ = events.send(VoiceEvent::UnfollowSession(CallId(id), name)).await; "unfollow" }
-                        ToolCall::Assist(assist) => {
-                            let _ = events.send(VoiceEvent::Assist { call: CallId(id), assist }).await;
-                            "assist"
                         }
                         ToolCall::Quiet(on) => {
                             let held = results.held();
@@ -1164,6 +1143,11 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                             let _ = rpc.respond(id, tool_reply(text, false)).await;
                             "unknown"
                         }
+                        // A resposta vem da tela (`Voice::reply`), depois de resolver o nome.
+                        other => match controller_event(other, CallId(id.clone()), params["turnId"].as_str().unwrap_or_default()) {
+                            Some((event, outcome)) => { let _ = events.send(event).await; outcome }
+                            None => { let _ = rpc.respond(id, tool_reply("Ferramenta sem quem a atenda; nada foi feito.", false)).await; "unknown" }
+                        },
                     };
                     log(format!("tool call {tool} outcome={outcome}"));
                     if let Some((call, Some(turn))) = acting && !failed_outcome(outcome) {
@@ -1182,7 +1166,7 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                 Ok(Incoming::Request { id, method, params }) if method == "item/commandExecution/requestApproval" => {
                     let command = params["command"].as_str();
                     let destructive = command.is_none_or(organizer::destructive);
-                    let fresh = spoken.allows(&params) && !params["turnId"].as_str().is_some_and(|t| repeated.contains_key(t));
+                    let fresh = fresh_turn(&spoken, &repeated, &params);
                     let ok = organizer::approve_command(command, fresh);
                     // Só o desfecho: o texto do comando é conversa e não vai ao diário.
                     log(format!("command approval destructive={destructive} accepted={ok}"));
@@ -1200,7 +1184,7 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                 // Os pedidos antigos do Codex também têm resposta na hora: nenhum fica esperando um clique que não existe.
                 Ok(Incoming::Request { id, method, params }) if method == "execCommandApproval" => {
                     let command = params["command"].as_array().and_then(|parts| argv_line(parts));
-                    let fresh = spoken.allows(&params) && !params["turnId"].as_str().is_some_and(|t| repeated.contains_key(t));
+                    let fresh = fresh_turn(&spoken, &repeated, &params);
                     let ok = organizer::approve_command(command.as_deref(), fresh);
                     log(format!("legacy command approval accepted={ok}"));
                     let _ = rpc.respond(id, json!({"decision": if ok { "approved" } else { "denied" }})).await;
@@ -1213,8 +1197,7 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                 // ferramenta. Vale como as outras ações: só em turno com fala do usuário que não seja repetida. O resto não
                 // tem quem preencha.
                 Ok(Incoming::Request { id, method, params }) if method == "mcpServer/elicitation/request" => {
-                    let accept = params["serverName"] == "hangar" && params["mode"] != "url" && spoken.allows(&params)
-                        && !params["turnId"].as_str().is_some_and(|t| repeated.contains_key(t));
+                    let accept = params["serverName"] == "hangar" && params["mode"] != "url" && fresh_turn(&spoken, &repeated, &params);
                     log(format!("mcp elicitation hangar={} accepted={accept}", params["serverName"] == "hangar"));
                     let reply = if accept { json!({"action": "accept", "content": {}, "_meta": null}) }
                         else { json!({"action": "decline", "content": null, "_meta": null}) };
@@ -1601,9 +1584,14 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
     if held > 0 { log(format!("held speech dropped at call end count={held} bytes={bytes}")); }
     if !out.parked.is_empty() { log(format!("parked speech dropped at call end count={}", out.parked.len())); }
     if results.held() > 0 { log(format!("session results unspoken at call end count={} quiet={}", results.held(), results.quiet())); }
-    options.spoken_turn.store(false, Ordering::Release);
+    drop(spoken_turn);
     let _ = rpc.request("thread/realtime/stop", json!({"threadId": thread})).await;
     outcome
+}
+
+/// O turno é de uma fala nova dele, não de uma repetida.
+fn fresh_turn(spoken: &SpokenTurns, repeated: &std::collections::HashMap<String, Option<String>>, params: &Value) -> bool {
+    spoken.allows(params) && !params["turnId"].as_str().is_some_and(|turn| repeated.contains_key(turn))
 }
 
 /// Rótulo de ferramenta que já voltou falha na hora: não conta como "agiu" para a fala repetida.
@@ -1774,7 +1762,7 @@ mod tests {
     fn options(tools: Value) -> CallOptions {
         // Nunca o HOME real: a chamada cria a pasta própria e os planos aqui.
         let voice_dir = std::env::temp_dir().join(format!("hangar-voice-call-{}", std::process::id()));
-        CallOptions { voice: None, context: "ctx".into(), target: "hangar".into(), organizer: ModeModels::default(), tools, voice_dir,
+        CallOptions { voice: None, context: "ctx".into(), target: "hangar".into(), target_server: String::new(), organizer: ModeModels::default(), tools, voice_dir,
             audio_grace: Duration::from_secs(600), hangar_mcp: None, guest_root: None, assistant: None, spoken_turn: Arc::default(), command_limit: COMMAND_LIMIT, result_silence: Duration::from_millis(600),
             style: Default::default() }
     }

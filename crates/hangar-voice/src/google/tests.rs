@@ -8,7 +8,7 @@ struct Home(tempfile::TempDir);
 
 impl Home {
     fn options(&self) -> CallOptions {
-        CallOptions { voice: None, context: "A sessão na tela agora é hangar.".into(), target: "hangar".into(), organizer: ModeModels::default(),
+        CallOptions { voice: None, context: "A sessão na tela agora é hangar.".into(), target: "hangar".into(), target_server: String::new(), organizer: ModeModels::default(),
             tools: catalog(&organizer::tools()), voice_dir: self.0.path().to_path_buf(), audio_grace: Duration::from_secs(600),
             command_limit: Duration::from_secs(60), hangar_mcp: None, result_silence: Duration::from_millis(600), style: Default::default(),
             guest_root: None, assistant: None, spoken_turn: Arc::default() }
@@ -20,8 +20,9 @@ fn home() -> Home { Home(tempfile::tempdir().unwrap()) }
 fn call<'a>(options: &'a CallOptions, events: &'a async_channel::Sender<VoiceEvent>) -> Call<'a> {
     Call { options, events, memory_file: super::super::memory::memory_path(&options.voice_dir), pending: HashMap::new(), next: 0,
         spoken: SpokenTurns::default(), gate: SendGate::default(), plan_gate: SendGate::default(), plan_call: None,
-        planner: Planner::new(options.voice_dir.join("planos")), target: options.target.clone(), target_cwd: None, notes: Vec::new(), results: Vec::new(),
-        host: host(Ok(())), audio: paused_audio(), tooled: false, held: None }
+        planner: Planner::new(options.voice_dir.join("planos")), target: options.target.clone(), target_cwd: None,
+        target_memory: memory_session(&options.target_server, &options.target), notes: Vec::new(), results: Vec::new(),
+        host: host(Ok(())), audio: paused_audio(), tooled: false, held: VecDeque::new() }
 }
 
 /// O som no relógio parado do teste.
@@ -52,6 +53,7 @@ async fn an_action_without_his_speech_is_refused_and_a_reading_is_not() {
     let refused = ask(&mut call, "close_session", json!({"name": "hangar"})).await.await.unwrap();
     assert_eq!(refused["success"], false);
     assert!(event(&events, |e| matches!(e, VoiceEvent::CloseSession { .. }).then_some(())).is_none());
+    assert_eq!(ask(&mut call, "set_mode", json!({"mode": "planejar"})).await.await.unwrap()["success"], false);
 
     let mut read = ask(&mut call, "list_sessions", json!({})).await;
     let id = event(&events, |e| match e { VoiceEvent::ListSessions(id) => Some(id), _ => None }).expect("o controlador atende");
@@ -124,11 +126,30 @@ async fn a_send_waits_for_silence_and_new_speech_cancels_it() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_send_waits_while_he_keeps_talking_past_the_noise_ceiling() {
+    let (home, (tx, events)) = (home(), async_channel::unbounded());
+    let options = home.options();
+    let mut call = call(&options, &tx);
+    let sent = |e| match e { VoiceEvent::Send { request, .. } => Some(request), _ => None };
+    call.spoken.heard(now());
+    drop(ask(&mut call, "send_to_session", json!({"request": "corrija o teste da fila", "session": "hangar"})).await);
+    for _ in 0..20 {
+        tokio::time::advance(SILENCE / 3).await;
+        call.on_speech();
+        call.tick();
+    }
+    assert!(event(&events, sent).is_none(), "ele ainda fala: o pedido velho não sai");
+    tokio::time::advance(SETTLE.max(SILENCE)).await;
+    call.tick();
+    assert!(event(&events, sent).is_some(), "calado, o pedido sai");
+}
+
+#[tokio::test(start_paused = true)]
 async fn session_results_and_screen_changes_reach_the_voice_through_the_next_tool() {
     let (home, (tx, _events)) = (home(), async_channel::unbounded());
     let options = home.options();
     let mut call = call(&options, &tx);
-    call.on_command(Command::Retarget("site".into(), "A sessão na tela agora é site.".into(), None));
+    call.on_command(Command::Retarget { name: "site".into(), server: String::new(), context: "A sessão na tela agora é site.".into(), cwd: None });
     call.on_command(Command::Result("hangar".into(), "Testes verdes.".into()));
     let plan = text(&ask(&mut call, "read_plan", json!({})).await.await.unwrap());
     assert!(plan.contains("A sessão na tela agora é site.") && plan.contains(RESULTS), "{plan}");
@@ -136,6 +157,34 @@ async fn session_results_and_screen_changes_reach_the_voice_through_the_next_too
     assert!(results.contains("Testes verdes.") && results.contains("hangar"), "{results}");
     let empty = text(&ask(&mut call, RESULTS, json!({})).await.await.unwrap());
     assert!(!empty.contains("Testes verdes."), "entregue uma vez só");
+}
+
+/// A Memória do Hangar do teste: guarda a sessão que veio em cada pedido.
+#[derive(Default)]
+struct Sessions(Mutex<Vec<String>>);
+
+impl crate::assistant::SharedMemory for Sessions {
+    fn remember(&self, note: Remember) -> BoxFuture<'_, Option<Result<crate::assistant::Saved, String>>> {
+        self.0.lock().unwrap().push(note.session);
+        Box::pin(std::future::ready(Some(Ok(crate::assistant::Saved { id: "notes/a".into(), place: "projeto".into() }))))
+    }
+    fn forget(&self, _: String, session: String) -> BoxFuture<'_, Option<Result<(), String>>> {
+        self.0.lock().unwrap().push(session);
+        Box::pin(std::future::ready(Some(Ok(()))))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_note_about_a_session_of_another_machine_carries_the_machine() {
+    let (home, (tx, _events), memory) = (home(), async_channel::unbounded(), Arc::new(Sessions::default()));
+    let kit = crate::assistant::AssistantKit { context: String::new(), prefs: Vec::new(), known: true, memory: memory.clone(), mcp: None };
+    let options = CallOptions { target_server: "vm".into(), assistant: Some(kit), ..home.options() };
+    let mut call = call(&options, &tx);
+    call.spoken.heard(now());
+    drop(ask(&mut call, "forget", json!({"id": "notes/a"})).await);
+    call.on_command(Command::Retarget { name: "site".into(), server: "casa".into(), context: String::new(), cwd: None });
+    drop(ask(&mut call, "forget", json!({"id": "notes/b"})).await);
+    assert_eq!(*memory.0.lock().unwrap(), ["vm::hangar", "casa::site"]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -223,16 +272,31 @@ async fn an_answer_he_talked_after_keeps_its_time_and_a_tool_drops_it() {
     exchange(&mut call);
     tokio::time::advance(claims::SETTLE - Duration::from_secs(5)).await;
     call.tick();
-    assert!(call.held.is_none() && call.audio.answer_age().is_some(), "a primeira venceu, a segunda ainda não");
+    assert!(call.held.is_empty() && call.audio.answer_age().is_some(), "a primeira venceu, a segunda ainda não");
     while said(events.recv().await.unwrap()).is_none() {}
 
     drop(ask(&mut call, "list_machines", json!({})).await);
-    assert!(call.audio.answer_age().is_none() && call.held.is_none(), "com ferramenta, a conversa do agy traz a fala");
+    assert!(call.audio.answer_age().is_none() && call.held.is_empty(), "com ferramenta, a conversa do agy traz a fala");
     call.audio.speak(&[1; RATE as usize]);
     call.pending.clear();
     tokio::time::advance(claims::SETTLE).await;
     call.tick();
     assert!(call.audio.answer_age().is_some(), "a fala depois da ferramenta não vai ao serviço");
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_answers_he_talked_over_are_both_checked() {
+    let (home, (tx, events)) = (home(), async_channel::unbounded());
+    let options = home.options();
+    let mut call = call(&options, &tx);
+    for _ in 0..3 {
+        exchange(&mut call);
+        tokio::time::advance(Duration::from_secs(4)).await;
+    }
+    assert_eq!(call.held.len(), 2, "a fala nova não apaga a resposta que ainda espera a ferramenta");
+    tokio::time::advance(claims::SETTLE).await;
+    for left in [1, 0] { call.tick(); assert_eq!(call.held.len(), left); }
+    for _ in 0..2 { while said(events.recv().await.unwrap()).is_none() {} }
 }
 
 #[tokio::test(start_paused = true)]

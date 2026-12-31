@@ -446,7 +446,7 @@ impl Controller {
                     let done = !text.trim_start().starts_with("parou");
                     log(format!("computer done completed={done}"));
                     ctx.voice.reply(call, tool_reply(text, done));
-                    if done { let _ = ctx.done.send(Done::Did { tapped: false, text: deed, act: None, session: None }); }
+                    if done { ctx.did_anything(deed); }
                 }
                 Err(text) => ctx.fail(call, "computer", text),
             }
@@ -462,7 +462,7 @@ impl Controller {
         tokio::spawn(async move {
             let machine = match pick_machine(&ctx.machines, request.server.as_deref()) {
                 Ok(machine) => machine,
-                Err(text) => { ctx.voice.reply(call, tool_reply(text, false)); return; }
+                Err(text) => { ctx.fail(call, "open_session", text); return; }
             };
             let work = request.request.clone();
             let created = create(&ctx.machines, &machine, &request).await;
@@ -631,7 +631,7 @@ impl Controller {
 
     pub(super) fn jev_acted(&mut self, turn: String, label: String, ok: bool, text: String) {
         log(format!("jev act=screen ok={ok}"));
-        if ok { self.did(false, format!("Na tela: {label}"), None, None); }
+        if ok { self.did_anything(format!("Na tela: {label}")); }
         let (speech, note) = if ok {
             (Some(format!("Pronto. {text}")), format!("O Hangar já fez na tela, a pedido do usuário: {label}. {text} Já confirmou \
                 por voz. Não repita a ação; se faltar um passo (uma seção, um botão), complete com as ferramentas de tela; se a \

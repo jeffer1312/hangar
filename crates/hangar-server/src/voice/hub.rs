@@ -272,6 +272,7 @@ impl VoiceHub {
                 Arc::new(crate::groups::peers::PeerClient::new(crate::groups::peers::PeerBook::new(None))), None, Some(root.clone())),
         };
         let name = screen.as_ref().map(|s| s.name.clone()).unwrap_or_default();
+        let target_server = screen.as_ref().map(|s| s.server.clone()).unwrap_or_default();
         let context = if name.is_empty() { "Nenhuma sessão aberta na tela.".to_owned() } else { format!("A sessão na tela agora é {name}.") };
         let hangar_mcp = if who.is_owner() { own.voice_mcp(&st.cfg.internal_secret) } else { None };
         if who.is_owner() && hangar_mcp.is_none() { super::log("voice mcp off: no random bytes for the signature"); }
@@ -282,7 +283,7 @@ impl VoiceHub {
         };
         let spoken_turn = if who.is_owner() { self.spoken_turn.clone() } else { Arc::default() };
         let tools = if who.is_owner() { tools_for(&caps) } else { guest_tools_for(&caps) };
-        let options = CallOptions { voice: chosen.voice.filter(|v| self.voice_allowed(v)), context, target: name,
+        let options = CallOptions { voice: chosen.voice.filter(|v| self.voice_allowed(v)), context, target: name, target_server,
             organizer: chosen.organizer, tools, voice_dir: who.voice_dir(&self.home),
             audio_grace: self.grace, hangar_mcp, command_limit: super::call::COMMAND_LIMIT, result_silence: super::organizer::RESULT_SILENCE,
             style: chosen.style, guest_root: guest_root.clone(), assistant, spoken_turn };

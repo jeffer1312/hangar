@@ -7,15 +7,16 @@ mod audio;
 pub use audio::{AudioClock, CallAudio, DevicePort, RATE};
 use audio::Answer;
 
-use super::assistant::Remember;
-use super::call::{Activity, Backstage, CallId, CallOptions, Command, FORGOT, Phase, VoiceEvent, VoiceFailure, forget_note, memory_context, remember_note};
+use super::assistant::{Remember, memory_session};
+use super::call::{Activity, Backstage, CallId, CallOptions, Command, FORGOT, Phase, SpokenTurn, VoiceEvent, VoiceFailure, controller_event, forget_note,
+    memory_context, remember_note};
 use super::claims;
 use super::log;
-use super::organizer::{self, Mode, OrganizerAction, Planner, SILENCE, SendGate, ToolCall, finish_request, parse_tool, send_allowed, tool_reply};
+use super::organizer::{self, Mode, OrganizerAction, Planner, SILENCE, SendGate, ToolCall, parse_tool, send_allowed, tool_reply};
 use futures_util::future::BoxFuture;
 use hangar_webrtc::RtcEvent;
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError, atomic::{AtomicBool, Ordering}};
@@ -43,6 +44,8 @@ const RESULTS_MAX: usize = 12;
 const RESULT_CHARS: usize = 1_200;
 /// Resposta mais curta que isto não afirma nada.
 const ANSWER_MIN: usize = RATE as usize / 2;
+/// Respostas da voz à espera do prazo da ferramenta; a mais velha se perde.
+const HELD_MAX: usize = 4;
 /// Tamanho da descrição de cada ferramenta na abertura.
 const DESCRIPTION_CHARS: usize = 260;
 
@@ -198,11 +201,6 @@ impl SpokenTurns {
     fn id(&self) -> String { format!("google-{}", self.turn) }
 }
 
-/// A liberação da escrita pelo MCP cai com a chamada, mesmo parada no meio.
-struct SpokenTurn(Arc<AtomicBool>);
-
-impl Drop for SpokenTurn { fn drop(&mut self) { self.0.store(false, Ordering::Release); } }
-
 /// Uma ferramenta à espera da resposta; `act`: a ação que ela é, para a mesma não sair duas vezes na mesma fala.
 struct Pending { reply: oneshot::Sender<Value>, act: Option<String> }
 
@@ -221,6 +219,8 @@ struct Call<'a> {
     planner: Planner,
     target: String,
     target_cwd: Option<PathBuf>,
+    /// A sessão da tela como a Memória a recebe.
+    target_memory: String,
     /// O que mudou na tela ou no modo desde a última ferramenta: vai na resposta da próxima, o único caminho até a voz.
     notes: Vec<String>,
     results: Vec<(String, String)>,
@@ -228,8 +228,8 @@ struct Call<'a> {
     audio: Arc<CallAudio>,
     /// Alguma ferramenta foi chamada desde a última fala dele.
     tooled: bool,
-    /// A resposta à fala anterior dele, com quando ele voltou a falar: a ferramenta dela ainda pode vir.
-    held: Option<(Answer, Instant)>,
+    /// As respostas às falas anteriores dele, com quando ele voltou a falar: a ferramenta delas ainda pode vir.
+    held: VecDeque<(Answer, Instant)>,
 }
 
 fn now() -> Instant { tokio::time::Instant::now().into_std() }
@@ -257,19 +257,37 @@ impl Call<'_> {
         }
     }
 
+    /// Ele fala agora. É fala medida, não ruído: enquanto dura, nem o teto da espera solta o pedido.
+    fn on_speech(&mut self) {
+        let at = now();
+        if self.spoken.heard(at) { self.new_speech(); }
+        self.gate.heard_speech(at);
+        self.plan_gate.heard_speech(at);
+    }
+
+    /// O aparelho parou de ouvir: a chamada volta a esperar uma oferta.
+    fn audio_lost(&self) {
+        self.emit(VoiceEvent::Phase(Phase::Connecting));
+        self.emit(VoiceEvent::Failed(VoiceFailure::AudioLost));
+    }
+
     /// Uma fala nova dele: a resposta à anterior sai da frente da que vem agora.
     fn new_speech(&mut self) {
         self.emit(VoiceEvent::Talking);
         let answer = self.audio.take_answer();
         // Antes da primeira fala dele a voz só cumprimentou.
-        self.held = answer.filter(|_| self.spoken.turn > 1 && !self.tooled).map(|answer| (answer, now()));
+        if let Some(answer) = answer.filter(|_| self.spoken.turn > 1 && !self.tooled) {
+            if self.held.len() == HELD_MAX { self.held.pop_front(); }
+            self.held.push_back((answer, now()));
+        }
         self.tooled = false;
         self.user_spoke();
     }
 
     /// A voz passou o pedido ao modelo: o que ela disse vem escrito na conversa, e o áudio não precisa ser transcrito.
     fn tool_ran(&mut self) {
-        (self.tooled, self.held) = (true, None);
+        self.tooled = true;
+        self.held.clear();
         drop(self.audio.take_answer());
     }
 
@@ -278,8 +296,8 @@ impl Call<'_> {
     fn hear_unbacked(&mut self) {
         if !self.pending.is_empty() { return; }
         let waited = |answer: &Answer, since: Instant| answer.ended + now().saturating_duration_since(since) >= claims::SETTLE;
-        let ready = if self.held.as_ref().is_some_and(|(answer, since)| waited(answer, *since)) {
-            self.held.take().map(|(answer, since)| (answer.began + now().saturating_duration_since(since), answer.pcm))
+        let ready = if self.held.front().is_some_and(|(answer, since)| waited(answer, *since)) {
+            self.held.pop_front().map(|(answer, since)| (answer.began + now().saturating_duration_since(since), answer.pcm))
         } else if self.spoken.turn > 0 && !self.tooled && self.audio.answer_age().is_some_and(|age| age >= claims::SETTLE) {
             self.audio.take_answer().map(|answer| (answer.began, answer.pcm))
         } else { None };
@@ -364,10 +382,10 @@ impl Call<'_> {
             };
             self.answer(id, text, true);
             "results"
-        } else if !known || LEFT_OUT.contains(&tool.as_str()) {
+        } else if !known {
             self.answer(id, format!("Ferramenta inexistente nesta chamada: {tool}"), false);
             "refused-catalog"
-        } else if (acts || matches!(parsed, ToolCall::Hold(_))) && !self.spoken.open(now()) {
+        } else if (acts || matches!(parsed, ToolCall::Hold(_) | ToolCall::SetMode(_))) && !self.spoken.open(now()) {
             self.answer(id, "Pedido recusado: só uma fala do usuário pode gerar uma ação.", false);
             "refused-not-spoken"
         } else if acts && !self.spoken.done.insert(act.clone()) {
@@ -381,9 +399,7 @@ impl Call<'_> {
     }
 
     async fn run_tool(&mut self, id: u64, turn: String, parsed: ToolCall) -> &'static str {
-        let call = || CallId(json!(id));
         match parsed {
-            ToolCall::ReadSession { session, user_turns } => { self.emit(VoiceEvent::ReadSession { call: call(), session, user_turns }); "read" }
             ToolCall::Send { .. } | ToolCall::Hold(_) if !send_allowed(self.planner.mode) => {
                 self.answer(id, "Modo Planejar: nada vai à sessão até finish_plan.", false);
                 "refused-plan-mode"
@@ -445,14 +461,14 @@ impl Call<'_> {
             ToolCall::FinishPlan { action, session } => self.finish_plan(id, action, session),
             ToolCall::SetMode(mode) => { let note = self.set_mode(mode); self.answer(id, note, true); "mode-set" }
             ToolCall::Remember { kind, text, replaces } => {
-                let note = Remember { kind, text: text.clone(), replaces, session: self.target.clone() };
+                let note = Remember { kind, text: text.clone(), replaces, session: self.target_memory.clone() };
                 let done = remember_note(self.options.assistant.as_ref(), &self.memory_file, note).await;
                 self.reply(id, done.reply);
                 if done.saved { self.emit(VoiceEvent::MemoryChanged { saved: Some(text) }); }
                 done.outcome
             }
             ToolCall::Forget(memory) => {
-                let (reply, outcome) = forget_note(self.options.assistant.as_ref(), &self.memory_file, memory, self.target.clone()).await;
+                let (reply, outcome) = forget_note(self.options.assistant.as_ref(), &self.memory_file, memory, self.target_memory.clone()).await;
                 self.reply(id, reply);
                 if outcome == FORGOT { self.emit(VoiceEvent::MemoryChanged { saved: None }); }
                 outcome
@@ -462,42 +478,18 @@ impl Call<'_> {
                 self.answer(id, format!("Argumento faltando ou inválido em {name}; corrija e chame de novo."), false);
                 "unknown"
             }
-            ToolCall::SwitchSession(name) => { self.emit(VoiceEvent::SwitchSession { call: call(), name }); "switch" }
-            ToolCall::HangarActions => { self.emit(VoiceEvent::HangarActions(call())); "hangar-actions" }
-            ToolCall::HangarAction { id: action, arg } => { self.emit(VoiceEvent::HangarAction { call: call(), id: action, arg }); "hangar-action" }
-            ToolCall::ReadScreen(area) => { self.emit(VoiceEvent::ReadScreen(call(), area)); "read-screen" }
-            ToolCall::ClickScreen(target) => { self.emit(VoiceEvent::ClickScreen { call: call(), id: target, turn }); "click-screen" }
-            ToolCall::Observe(request) => { self.emit(VoiceEvent::Observe(call(), request)); "observe" }
-            ToolCall::Computer(objective) => { self.emit(VoiceEvent::Computer(call(), objective)); "computer" }
-            ToolCall::ListSessions => { self.emit(VoiceEvent::ListSessions(call())); "list" }
-            ToolCall::OpenSession(request) => { self.emit(VoiceEvent::OpenSession(call(), request)); "open" }
-            ToolCall::CloseSession(name) => { self.emit(VoiceEvent::CloseSession { call: call(), name }); "close" }
-            ToolCall::PairSessions(a, b) => { self.emit(VoiceEvent::PairSessions(call(), a, b)); "pair" }
-            ToolCall::UnpairSession(name) => { self.emit(VoiceEvent::UnpairSession(call(), name)); "unpair" }
-            ToolCall::FollowSession(name) => { self.emit(VoiceEvent::FollowSession(call(), name)); "follow" }
-            ToolCall::UnfollowSession(name) => { self.emit(VoiceEvent::UnfollowSession(call(), name)); "unfollow" }
-            ToolCall::Assist(assist) => { self.emit(VoiceEvent::Assist { call: call(), assist }); "assist" }
+            other => match controller_event(other, CallId(json!(id)), &turn) {
+                Some((event, outcome)) => { self.emit(event); outcome }
+                None => { self.answer(id, "Ferramenta sem quem a atenda; nada foi feito.", false); "unknown" }
+            },
         }
     }
 
     fn finish_plan(&mut self, id: u64, action: organizer::FinishAction, session: Option<String>) -> &'static str {
-        let destination = self.planner.destination(session.as_deref(), &self.target);
-        let Ok(content) = self.planner.read() else {
-            self.answer(id, "Não consegui ler o plano; nada foi enviado.", false);
-            return "plan-read-failed";
+        let (destination, text) = match self.planner.finish(action, session.as_deref(), &self.target, self.target_cwd.is_some()) {
+            Ok(plan) => plan,
+            Err((why, outcome)) => { self.answer(id, why, false); return outcome; }
         };
-        if content.trim().is_empty() {
-            self.answer(id, "Plano vazio; escreva o plano com update_plan antes.", false);
-            return "refused-empty-plan";
-        }
-        if let Some(ask) = organizer::finish_where(session.as_deref(), &destination, &self.target) {
-            self.answer(id, ask, false);
-            return "refused-which-session";
-        }
-        let path = self.planner.path().map(|p| p.to_path_buf()).unwrap_or_default();
-        // Sessão de outra máquina não lê o arquivo daqui, e um destino fora da tela pode ser de outra máquina.
-        let away = self.target_cwd.is_none() || organizer::squash(&destination) != organizer::squash(&self.target);
-        let text = finish_request(&path, action, away.then_some(content.as_str()));
         let older: Vec<u64> = self.plan_gate.user_spoke().into_iter().map(|((old, _), _)| old).collect();
         for old in older { self.answer(old, "Substituído por um pedido mais novo; este não foi enviado.", false); }
         if let Some(old) = self.plan_call.take() {
@@ -515,10 +507,11 @@ impl Call<'_> {
             Command::Reply(id, reply) => if let Some(id) = id.as_u64() { self.reply(id, reply); },
             Command::SetMode(Mode::Plan) if self.target.is_empty() => self.notes.push("Ele tocou em Planejar sem sessão aberta; o modo não mudou.".into()),
             Command::SetMode(mode) => { let note = self.set_mode(mode); self.notes.push(note); }
-            Command::Retarget(name, context, cwd) => {
+            Command::Retarget { name, server, context, cwd } => {
                 // O envio retido sem destino sairia para a sessão que está na tela agora; o nomeado segue para a dele.
                 let moved: Vec<u64> = self.gate.take_for("").into_iter().map(|((id, ..), _)| id).collect();
                 for id in moved { self.answer(id, "Cancelado: a sessão mudou; nada foi enviado.", false); }
+                self.target_memory = memory_session(&server, &name);
                 (self.target, self.target_cwd) = (name, cwd);
                 self.notes.push(context);
             }
@@ -552,8 +545,9 @@ pub(crate) async fn run(options: GoogleOptions, events: &async_channel::Sender<V
     log(format!("google opening bytes={}", brief.opening.len()));
     let mut call = Call { events, memory_file: super::memory::memory_path(&options.voice_dir), pending: HashMap::new(), next: 0,
         spoken: SpokenTurns::default(), gate: SendGate::default(), plan_gate: SendGate::default(), plan_call: None,
-        planner: Planner::new(options.voice_dir.join("planos")), target: options.target.clone(), target_cwd: None, notes: Vec::new(),
-        results: Vec::new(), options: &options, host: host.clone(), audio: audio.clone(), tooled: false, held: None };
+        planner: Planner::new(options.voice_dir.join("planos")), target: options.target.clone(), target_cwd: None,
+        target_memory: memory_session(&options.target_server, &options.target), notes: Vec::new(), results: Vec::new(), options: &options, host: host.clone(),
+        audio: audio.clone(), tooled: false, held: VecDeque::new() };
     let _spoken = SpokenTurn(options.spoken_turn.clone());
     let mut voice = host.open(brief, audio.clone());
     let (told, lines) = async_channel::unbounded();
@@ -580,12 +574,19 @@ pub(crate) async fn run(options: GoogleOptions, events: &async_channel::Sender<V
                     log(format!("google offer bytes={}", sdp.len()));
                     // O par anterior cai antes: dois falariam com o `agy` ao mesmo tempo.
                     drop(peer.take());
-                    (detached, heard, live, offer_by) = (false, false, false, None);
+                    let waited = offer_by.take();
+                    (detached, heard, live) = (false, false, false);
                     let from = *device.lock().unwrap_or_else(PoisonError::into_inner);
-                    let (answer, connected) = connect(sdp, from, audio.clone()).await?;
-                    peer = Some(connected);
-                    call.notes.push(context);
-                    call.emit(VoiceEvent::Answer(seq, answer));
+                    match connect(sdp, from, audio.clone()).await {
+                        Ok((answer, connected)) => {
+                            peer = Some(connected);
+                            call.notes.push(context);
+                            call.emit(VoiceEvent::Answer(seq, answer));
+                        }
+                        Err(why) if !linked => return Err(why),
+                        // A oferta ruim de quem assume não acaba a conversa; o prazo não recomeça a cada tentativa.
+                        Err(_) => { offer_by = waited.or_else(|| Some(now() + options.audio_grace)); call.audio_lost(); }
+                    }
                 }
                 Some(Command::Live) => (heard, linked) = (true, true),
                 // Quem limita a espera passa a ser o prazo do hub.
@@ -607,15 +608,11 @@ pub(crate) async fn run(options: GoogleOptions, events: &async_channel::Sender<V
                         // Sem nunca ter conectado não há o que retomar: é a rede entre os dois.
                         if !linked { return Err(VoiceFailure::DeviceNetwork); }
                         offer_by = Some(now() + options.audio_grace);
-                        call.emit(VoiceEvent::Failed(VoiceFailure::AudioLost));
+                        call.audio_lost();
                     }
                 }
             },
-            Ok(()) = speech.changed() => {
-                if call.spoken.heard(now()) { call.new_speech(); }
-                call.gate.heard_voice(now());
-                call.plan_gate.heard_voice(now());
-            }
+            Ok(()) = speech.changed() => call.on_speech(),
             Ok(request) = tools.recv() => call.on_tool(request).await,
             Ok(line) = lines.recv() => call.on_line(line),
             () = &mut follow, if following => following = false,
