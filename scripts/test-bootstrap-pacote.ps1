@@ -115,11 +115,11 @@ Assert (($out -join "`n") -match 'conferido \(sha256\)') 'padrao: diz que confer
 # --- Release com o servidor compactado: baixa o .gz (o cru nem esta la) e confere o sha256 do binario ---
 Reset-Machine
 Publish 'latest' @{ name = 'hangar-server-windows-x86_64.exe'; sha256 = $shaServer; gzip = 'hangar-server-windows-x86_64.exe.gz' }
-$cru = Join-Path $releases 'server-latest\hangar-server-windows-x86_64.exe'
-$de = [IO.File]::OpenRead($cru); $para = [IO.File]::Create("$cru.gz")
-$gzip = New-Object IO.Compression.GZipStream $para, ([IO.Compression.CompressionMode]::Compress)
-$de.CopyTo($gzip); $gzip.Dispose(); $para.Dispose(); $de.Dispose()
-Remove-Item -Force $cru
+$rawServer = Join-Path $releases 'server-latest\hangar-server-windows-x86_64.exe'
+$source = [IO.File]::OpenRead($rawServer); $target = [IO.File]::Create("$rawServer.gz")
+$gzip = New-Object IO.Compression.GZipStream $target, ([IO.Compression.CompressionMode]::Compress)
+$source.CopyTo($gzip); $gzip.Dispose(); $target.Dispose(); $source.Dispose()
+Remove-Item -Force $rawServer
 $out = Run-Bootstrap @('-App')
 Assert (@((Calls) | Where-Object { $_ -like 'server install-package*' }).Count -eq 1) 'gzip: o hangar-server compactado rodou'
 Assert (($out -join "`n") -match 'conferido \(sha256\)') 'gzip: diz que conferiu'
@@ -321,42 +321,40 @@ Assert ($segundosLento -lt 8) "download lento: para perto dos 3 s (levou $([int]
 
 # --- Conexao que cai no meio: a segunda tentativa pede so o que falta ---
 function Nota($m) { }
-foreach ($nomeFuncao in 'Format-Received', 'Test-PermanentDownloadError', 'Get-LargeDownload') {
-    . ([scriptblock]::Create($bAst.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $nomeFuncao }, $true).Extent.Text))
+foreach ($functionName in 'Get-FileSize', 'Format-Received', 'Get-LargeDownload') {
+    . ([scriptblock]::Create($bAst.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $functionName }, $true).Extent.Text))
 }
-$conteudo = New-Object byte[] 100000
-for ($i = 0; $i -lt $conteudo.Length; $i++) { $conteudo[$i] = $i % 251 }
+$content = New-Object byte[] 100000
+for ($i = 0; $i -lt $content.Length; $i++) { $content[$i] = $i % 251 }
 $escuta = New-Object Net.Sockets.TcpListener ([Net.IPAddress]::Loopback, 0)
 $escuta.Start()
-$pedidos = [Collections.ArrayList]::Synchronized((New-Object Collections.ArrayList))
-$quebrado = [powershell]::Create().AddScript({
-    param($escuta, $conteudo, $pedidos)
-    foreach ($tentativa in 1, 2) {
+$offsets = [Collections.ArrayList]::Synchronized((New-Object Collections.ArrayList))
+$dropping = [powershell]::Create().AddScript({
+    param($escuta, $content, $offsets)
+    foreach ($attempt in 1, 2) {
         $c = $escuta.AcceptTcpClient(); $s = $c.GetStream()
-        $leitor = New-Object IO.StreamReader $s
-        $inicio = 0
-        while ($linha = $leitor.ReadLine()) { if ($linha -match '^Range: bytes=(\d+)-') { $inicio = [int]$Matches[1] } }
-        $null = $pedidos.Add($inicio)
-        $falta = $conteudo.Length - $inicio
-        $status = if ($inicio) { '206 Partial Content' } else { '200 OK' }
-        $h = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 $status`r`nContent-Length: $falta`r`nConnection: close`r`n`r`n")
+        $reader = New-Object IO.StreamReader $s
+        $offset = 0
+        while ($line = $reader.ReadLine()) { if ($line -match '^Range: bytes=(\d+)-') { $offset = [int]$Matches[1] } }
+        $null = $offsets.Add($offset)
+        $missing = $content.Length - $offset
+        $status = if ($offset) { '206 Partial Content' } else { '200 OK' }
+        $h = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 $status`r`nContent-Length: $missing`r`nConnection: close`r`n`r`n")
         $s.Write($h, 0, $h.Length)
-        $s.Write($conteudo, $inicio, $(if ($tentativa -eq 1) { 40000 } else { $falta }))
+        $s.Write($content, $offset, $(if ($attempt -eq 1) { 40000 } else { $missing }))
         $s.Flush(); $c.Close()
     }
-}).AddArgument($escuta).AddArgument($conteudo).AddArgument($pedidos)
-$rodando = $quebrado.BeginInvoke()
-$retomado = Join-Path $raiz 'retomado.bin'
-$erroRetomado = ''
-try { Get-LargeDownload "http://127.0.0.1:$($escuta.LocalEndpoint.Port)/x" $retomado } catch { $erroRetomado = "$_" }
+}).AddArgument($escuta).AddArgument($content).AddArgument($offsets)
+$rodando = $dropping.BeginInvoke()
+$resumed = Join-Path $raiz 'retomado.bin'
+$resumeError = ''
+try { Get-LargeDownload "http://127.0.0.1:$($escuta.LocalEndpoint.Port)/x" $resumed ([DateTime]::UtcNow.AddMinutes(1)) } catch { $resumeError = "$_" }
 $escuta.Stop()
-try { $null = $quebrado.EndInvoke($rodando) } catch { $erroRetomado += " servidor: $_" }
-$quebrado.Dispose()
-Assert (-not $erroRetomado) "retoma: termina sem erro ($erroRetomado)"
-Assert ($pedidos.Count -eq 2 -and $pedidos[1] -gt 0) "retoma: a segunda tentativa parte do que veio ($pedidos)"
-Assert ((Test-Path $retomado) -and [Convert]::ToBase64String([IO.File]::ReadAllBytes($retomado)) -eq [Convert]::ToBase64String($conteudo)) 'retoma: arquivo inteiro e na ordem'
-Assert (Test-PermanentDownloadError 'HTTP 404') 'HTTP 404 nao se repete'
-Assert (-not (Test-PermanentDownloadError 'HTTP 503')) 'HTTP 503 se repete'
+try { $null = $dropping.EndInvoke($rodando) } catch { $resumeError += " servidor: $_" }
+$dropping.Dispose()
+Assert (-not $resumeError) "retoma: termina sem erro ($resumeError)"
+Assert ($offsets.Count -eq 2 -and $offsets[1] -gt 0) "retoma: a segunda tentativa parte do que veio ($offsets)"
+Assert ((Test-Path $resumed) -and [Convert]::ToBase64String([IO.File]::ReadAllBytes($resumed)) -eq [Convert]::ToBase64String($content)) 'retoma: arquivo inteiro e na ordem'
 
 Remove-Item Env:HANGAR_RELEASE_BASE, Env:FAKE_LOG, Env:FAKE_INSTALL_SRC -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force $raiz -ErrorAction SilentlyContinue

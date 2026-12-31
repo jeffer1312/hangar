@@ -612,9 +612,10 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
 - **O `hangar-server` do bootstrap vem compactado e continua de onde parou, nos dois sistemas.** O manifesto da
   `server-<canal>` traz o nome do `.gz` em `gzip`, campo raso (o `bootstrap.sh` lê a entrada por grep até a primeira
   chave que fecha); sem ele, baixa o binário cru. O sha256 é sempre o do binário aberto. Desiste depois de 3 tentativas
-  seguidas sem receber nada (60 s sem dados cada) ou de 1 h no total, com o código `download-parado` e quanto baixou;
-  recusa do servidor não se repete. sha256 que não confere relê o manifesto e baixa de novo uma vez, porque a release é
-  reescrita a cada push. O `install-package` tem 1 h para o pacote. [Motivo](#download-da-instalação-em-conexão-lenta-31122026).
+  seguidas sem receber nada (60 s sem dados; no Windows, até 5 min pela resposta) ou de 1 h no total, com o código
+  `download-parado` e quanto baixou; recusa do servidor não se repete, menos o 404, que a publicação causa ao trocar o
+  arquivo. sha256 que não confere espera 20 s, relê o manifesto e baixa de novo uma vez, porque a release é reescrita a
+  cada push. O `install-package` tem 1 h para o pacote, mas recomeça do zero a cada queda, em até 3 tentativas. [Motivo](#download-da-instalação-em-conexão-lenta-31122026).
 - **No assistente do app nativo, o pacote em `~/.hangar/current` vence a pasta de trabalho do serviço**
   (`setup/local.rs::pick`). A migração no Windows troca só o `.vbs`: a tarefa segue com a pasta do clone, e
   escolher o clone faz o bootstrap recusar toda tentativa. Conferência interrompida procura a instalação de novo

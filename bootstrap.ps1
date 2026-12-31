@@ -301,27 +301,25 @@ function Install-WithoutPackage($motivo) {
 
 # Baixa <url> em <arquivo>. https nunca segue redirecionamento para http (o `--proto =https` do
 # bootstrap.sh); file:// so serve ao teste.
-# $segundos e o teto do download inteiro (o `--max-time` do curl), nao de cada leitura. Com $semDados, desiste
-# depois desse tempo sem receber nada, continua o que ja estiver em $arquivo e mostra o andamento.
-function Get-Download([string]$url, [string]$arquivo, [int]$segundos, [int]$semDados = 0) {
+# $segundos e o teto do download inteiro (o `--max-time` do curl), nao de cada leitura; 60 s
+# sem receber nada tambem encerram. Com -Resume, continua o que ja estiver em $arquivo e mostra o andamento.
+function Get-Download([string]$url, [string]$arquivo, [int]$segundos, [switch]$Resume) {
     $https = $url.StartsWith('https://')
     $prazo = [DateTime]::UtcNow.AddSeconds($segundos)
     $resta = { $ms = [int]($prazo - [DateTime]::UtcNow).TotalMilliseconds; if ($ms -le 0) { throw "o download passou de $segundos s" }; $ms }
-    $restaLeitura = { $ms = & $resta; if ($semDados) { [Math]::Min($ms, $semDados * 1000) } else { $ms } }
-    [long]$inicio = 0
-    if ($semDados -and (Test-Path -LiteralPath $arquivo)) { $inicio = (Get-Item -LiteralPath $arquivo).Length }
+    [long]$offset = if ($Resume) { Get-FileSize $arquivo } else { 0 }
     for ($salto = 0; $salto -lt 6; $salto++) {
         $req = [Net.WebRequest]::Create($url)
         # Proxy ou antivirus que examina o arquivo inteiro segura a resposta: ela espera mais que uma leitura.
-        $req.Timeout = if ($semDados) { [Math]::Min((& $resta), $semDados * 5000) } else { & $resta }
+        $req.Timeout = [Math]::Min((& $resta), 300000)
         if ($req -is [Net.HttpWebRequest]) {
             $req.AllowAutoRedirect = $false
             $req.ReadWriteTimeout = & $resta
             $req.UserAgent = 'hangar-bootstrap'
-            if ($inicio -gt 0) { $req.AddRange($inicio) }
+            if ($offset -gt 0) { $req.AddRange($offset) }
         }
         $resp = $null
-        $continua = $false
+        $partial = $false
         try {
             try { $resp = $req.GetResponse() }
             catch [Net.WebException] { $resp = $_.Exception.Response; if (-not $resp) { throw } }
@@ -333,28 +331,35 @@ function Get-Download([string]$url, [string]$arquivo, [int]$segundos, [int]$semD
                     continue
                 }
                 if ($status -ge 400) { throw "HTTP $status" }
-                $continua = ($status -eq 206)
+                $partial = ($status -eq 206)
             }
-            [long]$recebido = if ($continua) { $inicio } else { 0 }
-            [long]$total = if ($resp.ContentLength -ge 0) { $recebido + $resp.ContentLength } else { -1 }
-            $aviso = [DateTime]::UtcNow.AddSeconds(30)
+            [long]$received = if ($partial) { $offset } else { 0 }
+            [long]$total = if ($resp.ContentLength -ge 0) { $received + $resp.ContentLength } else { -1 }
+            $nextNote = [DateTime]::UtcNow.AddSeconds(30)
             $fluxo = $resp.GetResponseStream()
-            $gravado = if ($continua) { [IO.File]::Open($arquivo, [IO.FileMode]::Append) } else { [IO.File]::Create($arquivo) }
+            try { $gravado = if ($partial) { [IO.File]::Open($arquivo, [IO.FileMode]::Append) } else { [IO.File]::Create($arquivo) } }
+            catch { throw "nao consegui gravar em $($arquivo): $($_.Exception.Message)" }
             try {
                 $buf = New-Object byte[] 65536
                 while ($true) {
-                    if ($fluxo.CanTimeout) { $fluxo.ReadTimeout = & $restaLeitura }
+                    if ($fluxo.CanTimeout) { $fluxo.ReadTimeout = [Math]::Min((& $resta), 60000) }
                     $n = $fluxo.Read($buf, 0, $buf.Length)
                     if ($n -le 0) { break }
-                    try { $gravado.Write($buf, 0, $n) } catch { throw "nao consegui gravar em $($arquivo): $($_.Exception.Message)" }
-                    $recebido += $n
-                    if ($semDados -and [DateTime]::UtcNow -ge $aviso) {
-                        Nota "baixados $(Format-Received $recebido $total)"
-                        $aviso = [DateTime]::UtcNow.AddSeconds(30)
+                    try { $gravado.Write($buf, 0, $n) }
+                    catch {
+                        $reason = "nao consegui gravar em $($arquivo): $($_.Exception.Message)"
+                        # Com o disco cheio o Dispose falha de novo, e o erro dele taparia este.
+                        try { $gravado.Dispose() } catch { }
+                        throw $reason
+                    }
+                    $received += $n
+                    if ($Resume -and [DateTime]::UtcNow -ge $nextNote) {
+                        Nota "baixados $(Format-Received $received $total)"
+                        $nextNote = [DateTime]::UtcNow.AddSeconds(30)
                     }
                     $null = & $resta
                 }
-                if ($recebido -lt $total) { throw "a conexao caiu em $(Format-Received $recebido $total)" }
+                if ($received -lt $total) { throw "a conexao caiu em $(Format-Received $received $total)" }
             } finally { $gravado.Dispose(); $fluxo.Dispose() }
             return
         } finally { if ($resp) { $resp.Close() } }
@@ -362,43 +367,47 @@ function Get-Download([string]$url, [string]$arquivo, [int]$segundos, [int]$semD
     throw "redirecionamentos demais em $url"
 }
 
-function Format-Received([long]$recebido, [long]$total) {
-    $mb = [Math]::Floor($recebido / 1MB)
+function Get-FileSize([string]$path) {
+    if (Test-Path -LiteralPath $path) { return (Get-Item -LiteralPath $path).Length }
+    return 0
+}
+function Format-Received([long]$received, [long]$total = -1) {
+    $mb = [Math]::Floor($received / 1MB)
     if ($total -gt 0) { return "$mb de $([Math]::Ceiling($total / 1MB)) MB" }
     return "$mb MB"
 }
-# Falha que se repete igual na proxima tentativa: recusa do servidor, disco, redirecionamento.
-function Test-PermanentDownloadError([string]$motivo) {
-    return $motivo -match '^(HTTP 4(?!08|16|29)|nao consegui gravar|redirecionamento)'
-}
 # Arquivo grande em conexao lenta ou que cai: continua de onde parou, e so desiste depois de 3 tentativas
-# seguidas sem receber nada ou de 1 h no total.
-function Get-LargeDownload([string]$url, [string]$arquivo) {
-    $prazo = [DateTime]::UtcNow.AddHours(1)
-    $vazias = 0
+# seguidas sem receber nada ou no $deadline. Falha passageira que venceu sai como "parou em ...".
+function Get-LargeDownload([string]$url, [string]$path, [DateTime]$deadline) {
+    $stalls = 0
     while ($true) {
-        [long]$antes = if (Test-Path -LiteralPath $arquivo) { (Get-Item -LiteralPath $arquivo).Length } else { 0 }
+        $before = Get-FileSize $path
         try {
-            Get-Download $url $arquivo ([Math]::Max(1, [int]($prazo - [DateTime]::UtcNow).TotalSeconds)) 60
+            Get-Download $url $path ([Math]::Max(1, [int]($deadline - [DateTime]::UtcNow).TotalSeconds)) -Resume
             return
-        } catch { $motivo = $_.Exception.Message }
-        if (Test-PermanentDownloadError $motivo) { throw $motivo }
+        } catch {
+            $reason = $_.Exception.Message
+            # Recusa do servidor, disco e certificado se repetem iguais; o 404 passa, porque a publicacao
+            # apaga o arquivo antes de subir o novo.
+            if ($reason -match '^(HTTP 4(?!04|08|16|29)|nao consegui gravar|redirecionamento)' -or
+                $_.Exception.GetBaseException() -is [Security.Authentication.AuthenticationException]) { throw $reason }
+        }
         # 416: o que ja veio nao serve mais para continuar.
-        if ($motivo -eq 'HTTP 416') { Remove-Item -Force -LiteralPath $arquivo -ErrorAction SilentlyContinue }
-        [long]$depois = if (Test-Path -LiteralPath $arquivo) { (Get-Item -LiteralPath $arquivo).Length } else { 0 }
-        if ($depois -gt $antes) { $vazias = 0 } else { $vazias++ }
-        if ($vazias -ge 3 -or [DateTime]::UtcNow.AddSeconds(5) -ge $prazo) { throw "parou em $(Format-Received $depois -1): $motivo" }
-        Nota "o download parou em $(Format-Received $depois -1); tentando continuar"
+        if ($reason -eq 'HTTP 416') { Remove-Item -Force -LiteralPath $path -ErrorAction SilentlyContinue }
+        $after = Get-FileSize $path
+        if ($after -gt $before) { $stalls = 0 } else { $stalls++ }
+        if ($stalls -ge 3 -or [DateTime]::UtcNow.AddSeconds(5) -ge $deadline) { throw "parou em $(Format-Received $after): $reason" }
+        Nota "o download parou em $(Format-Received $after); tentando continuar"
         Start-Sleep -Seconds 3
     }
 }
-function Expand-Gzip([string]$origem, [string]$destino) {
-    $entrada = [IO.File]::OpenRead($origem)
+function Expand-Gzip([string]$source, [string]$target) {
+    $in = [IO.File]::OpenRead($source)
     try {
-        $gzip = New-Object IO.Compression.GZipStream $entrada, ([IO.Compression.CompressionMode]::Decompress)
-        $saida = [IO.File]::Create($destino)
-        try { $gzip.CopyTo($saida) } finally { $saida.Dispose(); $gzip.Dispose() }
-    } finally { $entrada.Dispose() }
+        $gzip = New-Object IO.Compression.GZipStream $in, ([IO.Compression.CompressionMode]::Decompress)
+        $out = [IO.File]::Create($target)
+        try { $gzip.CopyTo($out) } finally { $out.Dispose(); $gzip.Dispose() }
+    } finally { $in.Dispose() }
 }
 
 $jaInstalado = 'ja ha uma instalacao do Hangar nesta maquina: para atualizar, use o Atualizar do app; para seguir pelo git, rode com $env:CP_DEV = ''1'''
@@ -440,7 +449,8 @@ function Install-FromPackage {
             Install-WithoutPackage "o canal $canal nao tem pacote para $plat"
         }
         $exe = Join-Path $tmp 'hangar-server.exe'
-        for ($volta = 1; ; $volta++) {
+        $deadline = [DateTime]::UtcNow.AddHours(1)
+        for ($round = 1; ; $round++) {
             try { Get-Download "$url/server-latest.json" (Join-Path $tmp 'server-latest.json') 60 }
             catch { Stop-Bootstrap "nao consegui ler $url/server-latest.json ($($_.Exception.Message))" (Get-NetworkCode) }
             try { $manifesto = [IO.File]::ReadAllText((Join-Path $tmp 'server-latest.json')) | ConvertFrom-Json }
@@ -453,26 +463,30 @@ function Install-FromPackage {
             if ($nome -notmatch '^[A-Za-z0-9._-]+$' -or $sha -notmatch '^[0-9a-f]{64}$') {
                 Stop-Bootstrap "a release server-$canal tem o hangar-server para $plat, mas nao consegui ler o nome e o sha256 da entrada: $($entrada.Value | ConvertTo-Json -Compress)"
             }
-            $compactado = "$($entrada.Value.gzip)" -match '^[A-Za-z0-9._-]+$'
-            if ($compactado) { $nome = "$($entrada.Value.gzip)" }
-            $baixado = if ($compactado) { "$exe.gz" } else { $exe }
-            try { Get-LargeDownload "$url/$nome" $baixado }
+            $gzipped = "$($entrada.Value.gzip)" -match '^[A-Za-z0-9._-]+$'
+            if ($gzipped) { $nome = "$($entrada.Value.gzip)" }
+            $download = if ($gzipped) { "$exe.gz" } else { $exe }
+            try { Get-LargeDownload "$url/$nome" $download $deadline }
             catch {
-                $motivo = $_.Exception.Message
-                $codigo = Get-NetworkCode
-                if (-not $codigo -and -not (Test-PermanentDownloadError $motivo)) { $codigo = 'download-parado' }
-                Stop-Bootstrap "o download de $nome falhou ($motivo)" $codigo
+                $reason = $_.Exception.Message
+                $code = Get-NetworkCode
+                if (-not $code -and $reason -like 'parou em *' -and $reason -notlike '*: HTTP 404') { $code = 'download-parado' }
+                Stop-Bootstrap "o download de $nome falhou ($reason)" $code
             }
             $recebido = ''
             try {
-                if ($compactado) { Expand-Gzip $baixado $exe }
+                if ($gzipped) { Expand-Gzip $download $exe }
                 $recebido = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash.ToLower()
-            } catch { $recebido = "ilegivel: $($_.Exception.Message)" }
+            } catch {
+                if ($_.Exception.GetBaseException() -is [IO.IOException]) { Stop-Bootstrap "nao consegui abrir o hangar-server em $($tmp): $($_.Exception.Message)" }
+                $recebido = "ilegivel: $($_.Exception.Message)"
+            }
             if ($recebido -eq $sha) { break }
-            if ($volta -ge 2) { Stop-Bootstrap "o hangar-server baixado nao confere com o publicado (sha256 $recebido, esperado $sha)" }
-            # A release e reescrita a cada push: trocada no meio, o arquivo sai misturado ou de outra versao.
+            if ($round -ge 2) { Stop-Bootstrap "o hangar-server baixado nao confere com o publicado (sha256 $recebido, esperado $sha)" }
+            # A release e reescrita a cada push, e o manifesto por ultimo: a espera cobre a troca em andamento.
             Nota 'o arquivo baixado nao confere com o publicado; baixando de novo'
-            Remove-Item -Force -LiteralPath $baixado, $exe -ErrorAction SilentlyContinue
+            Remove-Item -Force -LiteralPath $download, $exe -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 20
         }
         Ok 'hangar-server conferido (sha256)'
 

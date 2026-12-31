@@ -183,12 +183,19 @@ expect_line "parado: diz quanto baixou" "$S/out" '^##HANGAR-FALHA## .*parou em 0
 expect_eq "parado: três tentativas" "$(grep -c . "$S/asset.log")" 3 "$S/out"
 expect_absent "parado: hangar-server não rodou" "$S/server.log"
 
-# --- Arquivo que não existe na release: falha na hora, sem repetir ---
+# --- Arquivo que não existe na release: tenta de novo (pode ser a troca em andamento), sem culpar a internet ---
 new_box asset-404; publish latest
 fake_asset_curl '    printf 404; exit 22'
 run_boot "$S/out" --app
-expect_eq "asset-404: uma tentativa" "$(grep -c . "$S/asset.log")" 1 "$S/out"
+expect_eq "asset-404: três tentativas" "$(grep -c . "$S/asset.log")" 3 "$S/out"
 expect_line "asset-404: código inesperado" "$S/out" '^##HANGAR-ERRO## inesperado$'
+
+# --- Recusa do servidor: falha na hora ---
+new_box asset-403; publish latest
+fake_asset_curl '    printf 403; exit 22'
+run_boot "$S/out" --app
+expect_eq "asset-403: uma tentativa" "$(grep -c . "$S/asset.log")" 1 "$S/out"
+expect_line "asset-403: código inesperado" "$S/out" '^##HANGAR-ERRO## inesperado$'
 
 # --- Release trocada no meio do download: relê o manifesto e baixa de novo ---
 new_box trocada; publish latest linux-x86_64 "$(printf 'a%.0s' $(seq 64))"
