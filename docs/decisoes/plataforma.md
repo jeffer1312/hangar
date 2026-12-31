@@ -1250,6 +1250,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   é um MCP à parte, só da rodada do Assistente: entra pelo token da rodada, não tem CLI de reserva e as
   ferramentas `assistant_*` gravam pelo `hangar-assistant`, não por rota; as do Hangar que ela recebe passam
   pelas mesmas tools do `/mcp/`, chamadas como o Assistente.
+  O `/mcp/voice/` (`voice/google/mcp.rs`) é o da chamada na voz do Google: só de loopback, pelo token da chamada aberta, que não
+  vale em outro MCP; leva o catálogo da voz, as ferramentas do Assistente e uma lista fixa do `hangar`, com a identidade da voz.
   Outra exceção: o `/mcp/call/` é a identidade limitada da ligação do número de agente (`agent_call/mcp.rs`,
   conferência em `hangar_mcp_stdio::call`). Só de loopback e só com o token da ligação aberta, que nasce no `start`
   (Gemini) ou no `grant_line` (Codex, sem `agy`) e cai no `stop` ou no `release_line`; as duas vozes chegam a ele pela
@@ -1939,7 +1941,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   O repasse vem ligado para toda máquina do `peers.json` e se desliga por integração e por máquina; o
   token nunca sai da dona. Quem chama vê `<id>@<apelido>` e só confere a trava de sessão compartilhada;
   filtro por projeto, política e cartão de escrita são da dona. O Assistente de outra máquina só lê, e a
-  voz dispensa o cartão só com o "sim" falado na máquina que chama. Cópia e token só pelo canal de segredo
+  voz dispensa o cartão só no pedido falado do dono na máquina que chama. Cópia e token só pelo canal de segredo
   entre máquinas; token renovado vai às outras cópias e só entra com geração mais nova. Integração de
   comando local ou `localhost` não se copia. O agente sabe pela linha `[hangar] Integrações` do
   `nav-hook`, lida do índice que o servidor grava.

@@ -103,3 +103,17 @@ avisos com o mesmo valor seguirem numa conversa só; em `target` `new`, o opcion
 até 256 caracteres cada) diz a etapa e o título do cartão do pedido na conversa; sem ele na edição os dois ficam, e `{}` os tira.
 O app nativo e o app do celular apresentam a lista e o editor em Configurações > Tarefas agendadas.
 Veja [os horários, destinos e a retomada](USAGE.md#tarefas-agendadas).
+
+**Voz ao vivo:** `GET /api/voice/settings` traz `settings.provider` (`codex` ou `google`) e `providers`, com
+`{id, available, reason}` de cada um nesta máquina; `enabled` responde pelo escolhido. `reason` é `null` quando serve; senão,
+`codex_missing`, `no_account`, `google_missing` (sem o `agy`), `google_signed_out` (falta entrar na conta) ou `google_checking`
+(a conferência ainda corre: consulte de novo). `PUT` com `provider` troca o fornecedor; sem o campo, fica o gravado. Convidado não vê
+`provider` nem `providers` e usa sempre o Codex. No WebSocket `/api/voice`, a abertura recusa com `error{code}` `google_missing` ou
+`google_signed_out`, e a chamada do Google acaba com `network` (sem caminho direto entre o aparelho e o servidor), `google_open` (a voz
+não abriu) ou `google_closed` (o `agy` encerrou a conversa). A oferta e a resposta WebRTC têm o mesmo formato nos dois fornecedores.
+
+**MCP da chamada do Google:** `/mcp/voice/`, só de loopback e só com o token da chamada aberta. Não é rota para clientes.
+
+**Memória pela voz do dono:** as tools `memory_search`, `memory_read`, `memory_save` e `memory_forget` do `/mcp/` aceitam `sessao` quando quem
+chama é a voz: com ela, o projeto da sessão e as camadas Pessoal e Conhecimento; sem ela, só as camadas, e o pedido da memória do
+projeto volta `memory_voice_needs_session`. Escrita de integração pela voz fora do turno de uma fala do dono volta `voice_not_asked`.

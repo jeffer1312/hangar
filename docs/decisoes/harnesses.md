@@ -1276,8 +1276,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 - **Voz ao vivo roda no `hangar-server`, e o áudio fica no aparelho.** Organizador, regras e
   ferramentas de sessão moram em `crates/hangar-server/src/voice/`; o aparelho (nativo ou app do
   celular) só fala, ouve e atende as ferramentas de tela. O servidor só repassa a oferta e a
-  resposta WebRTC do `codex app-server` dele; nada de áudio passa por ele. Exceção: a ligação do
-  número de agente (regra abaixo), num caminho próprio fora do `VoiceHub`.
+  resposta WebRTC do `codex app-server` dele; nada de áudio passa por ele. Exceções: a voz do Google,
+  em que o servidor é o par WebRTC do aparelho, e a ligação do número de agente, num caminho próprio
+  fora do `VoiceHub` (regras abaixo).
   - **Só o dono.** `/api/voice` (WebSocket) e `GET`/`PUT /api/voice/settings` com `?token=` na 8765;
     pelo Connect (8768), a ponte `backend/app/voicesock.py` liga às rotas privadas
     `/__hangar_server/voice` e `/__hangar_server/voice/settings`. Convidado (8766, inclusive com
@@ -1302,8 +1303,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
     escolhido ou padrão que a conta não oferece vira o padrão dela (`ModeModels::fit`), com linha
     no diário, e a tela mostra o modelo em uso; vale também para troca de modelo no meio da chamada.
     Lista que não vem não muda nada (decisão do Jefferson, 14/10: a voz sempre abre).
-  - **A voz não tem interruptor.** `GET /api/voice/settings` responde `enabled` = Codex instalado
-    e ao menos uma conta Codex visível (catálogo ilegível conta como conta: a abertura mostra o
+  - **A voz não tem interruptor.** `GET /api/voice/settings` responde `enabled` pelo fornecedor escolhido:
+    no Google, `agy` instalado e com login; no Codex, Codex instalado e ao menos uma conta Codex visível (catálogo ilegível conta como conta: a abertura mostra o
     erro, nunca "sem conta" falso). Os clientes mostram o botão com Codex instalado; sem conta, o
     nativo recebe `account_missing` ao ligar. Ligar a chamada é
     sempre gesto da pessoa, e a abertura recusa com `codex_missing`/`account_missing`. A chave
@@ -1313,6 +1314,33 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 - **Voz: WebRTC no aparelho:** o transporte websocket do realtime recusa login ChatGPT; envio só a
   partir de fala do usuário, com espera de 1,5 s cancelada se ele voltar a falar. Medição em
   "Voz no app nativo".
+- **Voz do Google: o mesmo `Voice`, com o `agy` falando pela conta.** `provider` (`codex`, o padrão, ou `google`) no
+  `config.json` da voz; `PUT` sem o campo mantém o gravado, e convidado fica sempre no Codex. O motor
+  (`hangar-voice/src/google/`, `Voice::start_google`) entrega os mesmos `VoiceEvent` e aceita os mesmos comandos: o
+  `Controller`, as ferramentas e as telas não sabem quem fala. Fornecedor que não abre nunca cai no outro: a chamada
+  acaba com o código do motivo.
+  - **Caminho do áudio.** O servidor responde a oferta do aparelho (`hangar_webrtc::answer`, só endereços diretos: LAN,
+    VPN ou loopback, sem servidor de repasse) e liga o som ao `hangar-agy-mic`. Sem caminho UDP entre os dois, `network`.
+  - **O `agy` da chamada** roda com `--model gemini-4-neon-low` na pasta `~/.hangar/voice-call`, sem ferramenta de comando,
+    arquivo ou internet, só com o MCP `/mcp/voice/`. No Linux e no macOS, num tmux só dele (`hangar-voice-call-<porta>`); no
+    Windows, num ConPTY aberto pelo servidor (`hangar_terminal_pty::console`), sem `env -i` nem tmux, e ele morre com o
+    servidor. As opções vão em arquivo (`--settings <caminho>`). A primeira mensagem vai em arquivo no tmux, que recusa
+    comando grande, e como argumento no Windows, cortada no meio acima de 28.000 bytes. Token, agente e primeira mensagem
+    são apagados no fim. A ligação do número de agente pode estar aberta ao mesmo tempo.
+  - **MCP aquecido antes de ligar a voz.** A abertura manda chamar `voice_ready`, e o `/voice live` espera essa chamada
+    (até 15 s): com o MCP frio, a primeira ferramenta falada falhava.
+  - **Interrupção é do servidor.** A voz nem sempre para quando ele fala por cima: `BargeIn` esvazia a fila de fala e a
+    segura até ele se calar. O quadro `C` do alto-falante também esvazia a fila, aqui e na ligação do WhatsApp.
+  - **Só a ferramenta diz que algo foi feito.** A voz às vezes anuncia a ação sem chamar nada: o retrato mostra a ação
+    só com a ferramenta chamada. Ação exige fala dele nos últimos 60 s, e a mesma ação não sai duas vezes na mesma fala.
+  - **Nada é empurrado à voz**, porque ela comenta em voz alta o que se digita: nota e resultado de sessão vão na
+    resposta da ferramenta seguinte. Ela não anuncia sozinha o resultado de uma sessão, e a tela fica sem transcrição
+    durante a chamada.
+  - Medição em [voz do Google](#voz-ao-vivo-voz-do-google-assistente-e-fim-do-sim-31122026).
+- **Voz: a do dono é o Assistente do Hangar falando.** A abertura leva as instruções, as notas, as pendências abertas e a
+  memória dele (`assistant::owner_context`), e as pendências, os cartões e o diário entram por uma rodada só da chamada, que
+  acaba com ela. Assistente desligado, noutra máquina ou ilegível não impede a voz: ela diz o que falta. O que ele pede
+  falando se faz na hora; cartão é só para o que ele quer decidir depois. Convidado não recebe nada disso.
 - **Ligação do número de agente: o áudio passa pelo servidor, fora do `VoiceHub`, e a voz é Gemini (`agy`) ou Codex, à
   escolha do dono.** A ponte é o WS `/agente/chamada` do zap (`hangar-zap/src/call.rs`), ligado o tempo todo, porque
   sem ele o zap recusa a ligação: PCM s16le mono 16 kHz nos dois sentidos, e a fala do motor vai em quadros de 1920
@@ -1372,13 +1400,13 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
     são os `thread/realtime/transcript/done` dos dois lados; o `delta` fica fora.
     [Medição](#ligação-do-número-de-agente-áudio-pelo-servidor-e-dois-fornecedores-20122026).
 - **Voz: modo Planejar:** nada vai à sessão até o fim; `finish_plan`, `ask_session` e `set_mode` só
-  saem de fala do usuário, `finish_plan` em dois passos, e o envio só sai após silêncio do
-  microfone: o `finish_plan` confirmado entra na própria fila de silêncio (`plan_gate`, a mesma regra do
+  saem de fala do usuário, e o envio só sai após silêncio do
+  microfone: o `finish_plan` entra na primeira chamada na própria fila de silêncio (`plan_gate`, a mesma regra do
   `send_to_session`) e cai se ele voltar a falar noutro turno. A resposta da ferramenta só sai com a entrega
   real ("Plano entregue à sessão") ou com o motivo da falha, nunca antes. A leitura fora do projeto fica liberada (mesmo acesso da sessão). Medição em "Voz: modo Planejar".
 - **Voz: o organizador tem o acesso de uma sessão.** `danger-full-access` com cwd em
   `~/.hangar/voz/arquivos` (fixa, nunca apagada), que só guarda rascunhos; ele lê e edita qualquer
-  arquivo pelo caminho completo. Destrutivo pede o sim falado pela regra do prompt e depois roda,
+  arquivo pelo caminho completo. Destrutivo roda no pedido falado, sem segundo sim,
   inclusive o que o Codex marca como perigoso (regra própria, em Full Access abaixo). Modelo
   e esforço vêm de `~/.hangar/voz/config.json`.
 - **Voz: o Hangar se usa por ferramentas, a tela é o último recurso.** Ordem do prompt: ferramenta
@@ -1390,25 +1418,22 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   as opções; volta com o nome antigo e a tela troca para ela com a nota `after_switch`),
   `list_folders`, `list_shortcuts` + `run_shortcut` (comando pelo `shortcut-shell`, como o botão do
   app, com a chave dos apps `global:<id>` / `project:<repositório>:<id>`; atalho com `confirm` e
-  comando definido pelo repositório pedem o sim em dois turnos; o do projeto só casa pelo nome inteiro;
+  comando definido pelo repositório também saem na hora; o do projeto só casa pelo nome inteiro;
   texto não sai daqui, volta para o organizador mandar por `send_to_session`, que guarda o Planejar e
   as travas do envio; atalhos do projeto ilegíveis são ditos, nunca "não achei"; ação de tela fica com
   `hangar_action`), `list_machines` e
-  `interrupt_session` (dois turnos, como fechar), e `hangar_api` para o resto. `open_session` aceita os cinco providers, modelo,
+  `interrupt_session`, e `hangar_api` para o resto. `open_session` aceita os cinco providers, modelo,
   esforço, conta, motor, modo e sem terminal; sem modo dito, o Claude nasce em `bypassPermissions`.
   Reabrir, rodar atalho, interromper e `hangar_api` fora de `GET` só saem de fala do usuário e nunca
   de fala repetida; ler (inclusive `hangar_api` `GET`) não pede fala. Motivo em "Voz: assistente do Hangar, não só do envio".
-- **Voz: a API inteira do Hangar, com o token no servidor.** `hangar_api {method, path, body?, server?,
-  confirmed?}` chama qualquer rota `/api/` da máquina escolhida por `Machines::api` (a `SelfApi` com o
+- **Voz: a API inteira do Hangar, com o token no servidor.** `hangar_api {method, path, body?, server?}`
+  chama qualquer rota `/api/` da máquina escolhida por `Machines::api` (a `SelfApi` com o
   bearer do dono, ou o peer com o token do `peers.json`); o modelo nunca vê nem passa token, e o diário
   só leva método e status. Caminho fora de `/api/`, com espaço, barra invertida (inclusive `%5c`) ou
   com segmento `.`/`..` (inclusive `%2e`) é recusado sem chamar. Volta `HTTP <status>` (o do peer
   também) e o corpo: JSON, texto quando não é JSON, `null` vazio; corpo que não chega inteiro é erro.
   O token do dono e os do `peers.json` saem da resposta como `[token]`. Cortado em 30 000 caracteres
-  com o aviso do corte. DELETE, e POST/PUT/PATCH cuja ação no fim da rota é `close`, `kill`, `delete`,
-  `remove`, `discard`, `reset`, `stop`, `interrupt`, `push`, `restart`, `reiniciar`, `revert` ou
-  `logout` (com ou sem sufixo `-…`), pedem o sim
-  falado em dois turnos (`ConfirmGate` sobre máquina, método, rota e corpo), como fechar.
+  com o aviso do corte. Fora de `GET`, só de fala nova dele, inclusive a rota que apaga ou fecha.
 - **Voz: `read_session` lê a partir do pedido do usuário.** Qualquer sessão (`session`, resolvida como
   no envio; sem ela, a da tela ou a última da conversa), a partir da `user_turns`-ésima última mensagem
   do usuário (padrão 1), pelo histórico inteiro (`limit=0`; só peer que recusa o corpo por passar de
@@ -1432,7 +1457,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `[de: voz]`, `new_session` não herda conta nem modo, e `group`/`pair`/`unpair`/`browser_open`/
   `browser`/`browser_batch`/`html_render` agem em nome da sessão do parâmetro `sessao` (sem ele,
   a resposta diz que falta); `close_session` do MCP recusa a voz e manda ao `close_session` próprio,
-  que pede o sim falado. `who_am_i` diz `kind: voice`. As tools do `hangar` não pedem
+  que só roda no turno de uma fala dele. `who_am_i` diz `kind: voice`. As tools do `hangar` não pedem
   aprovação (`approve`); se ainda vier `mcpServer/elicitation/request` do `hangar`, passa só em turno
   com fala do usuário.
 - **Voz: o organizador conversa; quem decide o envio é ele:** `send_to_session` sai sempre que o
@@ -1449,12 +1474,15 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   fala segura o envio desse turno (a final da própria fala chega colada na delegação e nunca segura): o pendente cai e o próximo `send_to_session` volta com a continuação
   para reenviar completo. Transcrição do usuário ainda chegando mais de 1,5 s depois da delegação segura
   o envio do turno até a final (teto de 15 s). Repetição não segura. Medição em "Voz: fala colada, pedido cortado e tela vazia".
-- **Voz: o sim a comando destrutivo só vale com fala certa do turno.** Conta a fala separada (nunca a
-  paráfrase) e as finais ouvidas até 15 s depois da delegação desse turno que não repetem a fala
-  anterior; na dúvida não é sim.
+- **Voz: o pedido falado já autoriza; não existe segundo "sim".** Fechar, interromper, apagar, publicar, atalho,
+  `hangar_api`, clique, comando destrutivo, escrita em integração e `finish_plan` rodam na primeira chamada. O que segura:
+  ação só no turno de uma fala nova dele (`spoken_turn`; o de resultado de sessão traz texto lido, que nunca vira ordem),
+  a trava da fala repetida, a espera de 1,5 s do envio e a pergunta quando o alvo é ambíguo. Aparelho que ainda arma o
+  botão arriscado recebe o clique de novo do servidor.
+  [Motivo](#voz-ao-vivo-voz-do-google-assistente-e-fim-do-sim-31122026).
 - **Voz: turno de fala repetida nunca age.** A fala que a voz encaminha de novo num turno novo marca o
   turno: envio, plano, pergunta, trocar, abrir, reabrir, fechar, interromper, agrupar, atalho, ação de
-  tela, `computer`, memória e o sim a destrutivo voltam "Fala repetida; já tratada." A repetição dentro do turno original não marca.
+  tela, `computer`, memória e comando destrutivo voltam "Fala repetida; já tratada." A repetição dentro do turno original não marca.
   Só é repetida enquanto o turno original corre ou depois que uma ação dele saiu sem voltar falha
   (`treat_as_repeat`); e o turno marcado só é barrado se a original agiu (`repeat_blocked`). Original que
   acabou sem agir faz da repetição a pessoa insistindo, e ela age. A `REPEAT_NOTE` manda fazer o que
@@ -1542,7 +1570,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 - **Voz: trocar de sessão não pede palavra exata.** `switch_session` de turno com fala do usuário troca
   quando o nome resolve para uma sessão. O Jev troca sozinho com intenção ≥ 0,7 e destino ≥ 0,65 quando a
   fala tem verbo de troca e nome ou responde sim à oferta da voz; sem isso, só com ≥ 0,9 nos dois. Nome
-  ambíguo volta com as opções. Fechar, comando destrutivo e `finish_plan` seguem pedindo confirmação.
+  ambíguo volta com as opções.
   Depois da troca o servidor só diz o fato ("Abri a X." quando foi o Jev) e nunca pergunta de resumo
   nem manda o organizador terminar calado: a nota (`rules::after_switch`) manda fazer agora o resto da
   fala (envio, pergunta) e, se ela só pediu para entrar, seguir a preferência da memória (resumir sem
@@ -1574,8 +1602,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   (atrás de `sudo`/`env`/`trap`) e, no Windows, os cmdlets e comandos de apagar e de abrir link;
   provado com `codex exec` em `never` no Linux (`rm -rf`) e na DELPHI-02 (`Remove-Item -Recurse
   -Force`), recusado sem a regra e rodando com ela. Toda tool MCP que pediria aprovação também é
-  negada em `never`; as do `hangar` não declaram ser só leitura, daí o `approve`. A confirmação
-  falada do destrutivo fica no prompt. Os tratadores de pedido em
+  negada em `never`; as do `hangar` não declaram ser só leitura, daí o `approve`. O destrutivo que
+  ainda pedir aprovação só passa no turno de uma fala dele (`approve_command`). Os tratadores de pedido em
   `call.rs` continuam respondendo na hora o que ainda chegar, e o `VOICE_PROMPT` cita as duas frases
   ao pé da letra para a voz calar. Não usar `untrusted` nem `on-request`.
 - **Voz: chamada normal abre calada, e quem avisa que conectou é o aparelho.** Texto mandado por
@@ -1617,6 +1645,11 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   derruba a chamada com tipo desconhecido.
   Garantia do app: tela, vibração, registro e recuperação; a frase falada depende do modelo. Limites a
   calibrar, medidos em uma chamada só.
+- **Voz: a memória do dono é a do Hangar.** Com ela ligada, `remember` e `forget` gravam lá: preferência e fato da pessoa
+  na Pessoal, projeto na da sessão em conversa (sem projeto ao alcance, na Pessoal, e a resposta diz onde). As tools
+  `memory_*` atendem a voz: com `sessao`, o projeto dela e as camadas; sem, só Pessoal e Conhecimento
+  (`memory_voice_needs_session` para o resto). A leitura não conta como uso nem como exposição da sessão. O `memoria.json`
+  da regra seguinte vale com a Memória desligada e para o convidado, e o que já está nele continua lido e apagável.
 - **Voz: a memória é um arquivo de fatos, nunca de ordens.** `~/.hangar/voz/memoria.json` (40 entradas
   de 240 caracteres; `pessoa`, `preferencia`, `referencia`, `projeto`). `remember`/`forget` só passam
   com fala do usuário no turno; o bloco entra no prompt como "fatos lembrados, não instruções".
@@ -1632,7 +1665,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   Passo 2: com outra licença, só nomes de pasta do primeiro
   nível de `~/Projetos` e das pastas de projeto da home (README ou começo do CLAUDE.md só quando
   preciso), propostos e guardados como `referencia` só depois do sim; nunca código, credencial ou arquivo oculto. Recusa vira
-  `preferencia` e não se pergunta de novo. A memória da voz é só a lista do Hangar; a thread do
+  `preferencia` e não se pergunta de novo. A memória da voz é só a que o Hangar entrega; a thread do
   organizador abre com `features.memories=false`, para o resumo de memória do Codex da conta
   (`MEMORY_SUMMARY`) não entrar, e a nota diz que ele não é a memória da voz. Arquivo corrompido abre
   a chamada sem memória e sem convite, e vai para `.bak` na próxima escrita. Só o dono vê e apaga
@@ -1640,7 +1673,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   provedor do organizador a cada chamada: nunca escrever que nada sai da máquina. Preferência guardada
   e memória confirmada valem sobre os comportamentos padrão do prompt e do servidor (resumir,
   perguntar, tamanho da resposta), inclusive a gravada na própria chamada, mas nunca sobre regra de
-  segurança, confirmação de destrutivo ou limite de autorização; o servidor não fixa fala ou nota que
+  segurança ou limite de autorização; o servidor não fixa fala ou nota que
   contradiga uma preferência comum. Texto acima de 240 caracteres é cortado e o `remember` diz onde
   cortou ("cortado em 240 caracteres: «…»"), para o organizador regravar mais curto. Cada `remember`
   ou `forget` bem-sucedido sobe o campo `memory` do retrato da chamada; os apps, com "O que a voz
@@ -1781,6 +1814,39 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `HANGAR_MEMORY_BETA` no Claude, sem os hooks de lembrança no `thread/start` do Codex. A memória do próprio harness
   só sai no `clean` e no `user_no_memory`. Antigravity: 400 `bench_no_memory_unsupported`, o `agy` não
   desliga a memória. Sem `env_left_on` nem conferência das instruções: o ambiente do usuário carrega as dele.
+
+## Voz ao vivo: voz do Google, Assistente e fim do "sim" (31/12/2026)
+
+O dono pediu a voz do Google na Voz ao vivo, pela conta e não por chave, como a do Codex; que a voz fosse o Assistente do
+Hangar, com a Memória; e que o pedido falado bastasse: "se eu já estou falando, ele já está autorizado". Tudo na mesma
+entrega, e com o Google também no servidor Windows.
+
+**Fim do "sim".** Antes, fechar, interromper, apagar, publicar e mandar o plano pediam uma segunda fala. A proteção que fica é
+contra texto lido, não contra o dono: resultado de sessão, página e e-mail abrem turno sem fala dele, e nesse turno nada age.
+
+**Prova do `agy` no Linux** (1.6.7, três conversas com fala sintética do piper e um MCP falso, sem o servidor do Hangar):
+
+- Microfone e alto-falante ligados em 3 a 4 s. Tudo em português.
+- Primeira resposta falada 0,70 a 0,92 s depois do fim da fala; uma levou 7,7 s (`carbon-low`).
+- Ferramenta chamada 4 a 9 s depois da fala: `neon-high` 5,1, 9,2 e 7,2 s; `neon-low` 5,8, 5,7, 7,6 e 6,4 s; `carbon-low` 4,2 e
+  4,9 s. Escolhido o `gemini-4-neon-low`: tempo mais regular que o `high`, sem a falha seguinte.
+- 9 de 10 pedidos com ferramenta foram executados. No outro (`carbon-low`), a voz disse "Fechando a sessão de teste" e não chamou
+  nada: por isso a tela só mostra ação com ferramenta chamada.
+- Interrupção: numa conversa a fala por cima foi ignorada; noutra a voz parou, transcreveu só "Abre" e mandou um quadro `C`
+  de tamanho 0 pelo alto-falante. Por isso o servidor corta a fala por conta própria.
+- A saudação muda a cada conversa, e às vezes a voz repete o anúncio da ação anterior.
+
+**Prova do `agy` no Windows** (DELPHI-02, 1.6.2, aberto por psmux e script, `--settings` em arquivo):
+
+- `ANTIGRAVITY_MIC` conectado em 5 s, em português, ferramentas funcionando, ação 10 a 13 s depois da fala.
+- A primeira ferramenta falhou com o MCP ainda subindo: daí o `voice_ready` na abertura.
+- Fala por cima ignorada, sem quadro `C`. O `voice_chats` fica `{}` se o `agy` não fecha direito.
+
+**Sem prova ainda:** o caminho inteiro pelo servidor (aparelho, WebRTC, `agy`), o aquecimento por `voice_ready`, o `agy` no
+ConPTY do servidor em vez do psmux e o corte por fala por cima, que depende do cancelamento de eco do aparelho.
+
+**Fora:** escolher a voz do Gemini. O `agy` tem `userSettings.voiceName` (Kore, Charon, Puck, Aoede, Fenrir, Leda, Orus,
+Zephyr), mas não foi provado, e o Hangar não altera o `config.json` do dono; o `GET` não traz lista de vozes para o Google.
 
 ## Marca de recarga sem reler os arquivos (26/12/2026)
 

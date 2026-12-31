@@ -25,6 +25,15 @@ contagem de commits em que a dependência acabou.
 - **Codex aberto pelo lançador em Python** (10823): a lista não reconhece mais o `python … hangar-codex-tui`; num terminal desses
   ainda aberto, quem identifica a sessão é o processo `codex` filho.
 
+## O segundo "sim" da voz ao vivo (até 31/12/2026)
+
+(→ [voz do Google, Assistente e fim do "sim"](harnesses.md#voz-ao-vivo-voz-do-google-assistente-e-fim-do-sim-31122026).)
+Fechar e interromper sessão, atalho com `confirm` ou do repositório, clique arriscado, escrita em integração e `finish_plan` pediam
+o sim falado em dois turnos. No `hangar_api`, pediam DELETE e o POST/PUT/PATCH cuja rota acabava em `close`, `kill`, `delete`, `remove`,
+`discard`, `reset`, `stop`, `interrupt`, `push`, `restart`, `reiniciar`, `revert` ou `logout` (`ConfirmGate` sobre máquina, método, rota e
+corpo). O sim valia só com a fala separada do turno e as finais ouvidas até 15 s depois da delegação. O parâmetro `confirmed` saiu das
+ferramentas. Saiu porque o dono decidiu que o pedido falado já autoriza.
+
 ## Conferência automática da sessão parada (22/12/2026)
 
 (Entrou no #1145 e saiu no mesmo dia → [a sessão chama o dono](plataforma.md#a-sessão-chama-o-dono-e-o-hangar-sabe-qual-conversa-está-à-vista-22122026).)
