@@ -31,6 +31,8 @@ const WORKSPACE: &str = "workspace";
 /// A pasta só do dono com o token e a primeira mensagem, que leva a memória dele.
 const SECRET: &str = "credential";
 const SOCKET: &str = "hangar-voice-call";
+/// Quadros dele à espera do microfone do `agy`: aqui cada um tem 20 ms, e isto guarda cerca de 1 s.
+const HEARD_BUFFER: usize = 50;
 /// O modelo que ouve e fala.
 const MODEL: &str = "gemini-4-neon-low";
 /// Quanto o `agy` tem para subir o MCP antes de a voz ligar mesmo assim: com o `/voice live` depois, a abertura ainda cabe no
@@ -209,7 +211,7 @@ async fn start(st: Arc<AppState>, door: Arc<Door>, shared: Arc<Shared>, brief: B
         Speech::Pcm(pcm) => speaker.speak(pcm),
         Speech::Cleared => speaker.clear(),
     });
-    let mic = Arc::new(AgyMic::bind(sink, MicOptions::default()).await.map_err(|error| format!("o microfone do agy não abriu ({error})"))?);
+    let mic = Arc::new(AgyMic::bind(sink, MicOptions { heard_buffer: HEARD_BUFFER, ..MicOptions::default() }).await.map_err(|error| format!("o microfone do agy não abriu ({error})"))?);
     let heard = mic.clone();
     audio.connect(move |pcm| heard.hear(pcm));
     let _ = shared.links.set(mic.links());
@@ -231,17 +233,20 @@ async fn start(st: Arc<AppState>, door: Arc<Door>, shared: Arc<Shared>, brief: B
     }.await;
     match opened {
         Ok(screen) => { *live = Some(Live { mic, screen, _turn: turn }); Ok(()) }
-        Err(error) => { forget_files(&root); Err(error) }
+        // O microfone guarda o som e o som guarda o microfone: sem o parar, a porta e a tarefa ficariam abertas.
+        Err(error) => { mic.stop().await; forget_files(&root); Err(error) }
     }
 }
 
 /// O que a chamada grava para o `agy` ler.
-struct Files { workspace: PathBuf, settings: PathBuf, opening: PathBuf }
+struct Files { workspace: PathBuf, settings: PathBuf, opening: PathBuf,
+    /// O processo do `agy`, para o servidor seguinte fechar o que este não viu acabar.
+    pane: PathBuf }
 
 impl Files {
     fn at(root: &Path) -> Self {
         let secret = root.join(SECRET);
-        Self { workspace: root.join(WORKSPACE), settings: secret.join("settings.json"), opening: secret.join("opening.txt") }
+        Self { workspace: root.join(WORKSPACE), settings: secret.join("settings.json"), opening: secret.join("opening.txt"), pane: secret.join("pane") }
     }
 
     fn write(root: &Path, port: u16, server: &Path, token: &str, tools: &[String], opening: &str) -> std::io::Result<Self> {
@@ -250,7 +255,7 @@ impl Files {
         std::fs::create_dir_all(&secret)?;
         hangar_core::fs::chmod(&secret, 0o700)?;
         let credential = credential_path(root);
-        Credential { url: format!("http://127.0.0.1:{port}{}", mcp::PATH), token: token.to_owned() }.write(&credential)?;
+        Credential { url: mcp_url(port), token: token.to_owned() }.write(&credential)?;
         let command = McpCommand { program: server.to_owned(),
             args: vec!["mcp-stdio".into(), "--call".into(), credential.to_string_lossy().into_owned()] };
         let agent = agent_path(&files.workspace);
@@ -270,11 +275,40 @@ impl Files {
             let program = Program { program: agy.to_owned(), args, env: call_env(true, inherited, mic), cwd: self.workspace.clone() };
             return Console::open(&program).map(Screen::Console).map_err(std::io::Error::other);
         }
-        // Com a porta no soquete, dois servidores da mesma pessoa não fecham a chamada um do outro.
-        let tmux = CallTmux { socket: format!("{SOCKET}-{port}"), ..CallTmux::default() };
+        let tmux = tmux_of(port);
         let pane = tmux.start(&self.workspace, &pane_command_from_file(agy, inherited, mic, MODEL, &self.opening))?;
+        if let Some(line) = pane.as_ref().and_then(Pane::to_line)
+            && let Err(error) = hangar_core::fs::atomic_write(&self.pane, line.as_bytes()) {
+            tracing::warn!(code = "voice_google_pane_unsaved", %error, "o processo do agy da voz não ficou anotado");
+        }
         Ok(Screen::Tmux(tmux, pane))
     }
+}
+
+fn mcp_url(port: u16) -> String { format!("http://127.0.0.1:{port}{}", mcp::PATH) }
+
+/// Com a porta no soquete, dois servidores da mesma pessoa não fecham a chamada um do outro.
+fn tmux_of(port: u16) -> CallTmux { CallTmux { socket: format!("{SOCKET}-{port}"), ..CallTmux::default() } }
+
+/// Na subida: o `agy` e os arquivos da chamada que o servidor anterior, morto no meio, não fechou. A primeira chamada espera.
+pub(crate) fn sweep(st: &AppState) {
+    let Ok(turn) = st.voice.google().turn.clone().try_lock_owned() else { return };
+    let (root, port) = (st.hangar_dir.join(FOLDER), st.cfg.listen.port());
+    tokio::task::spawn_blocking(move || {
+        let _turn = turn;
+        sweep_folder(&root, port);
+    });
+}
+
+/// Só o que a credencial diz ser do servidor desta porta: outro pode ter uma chamada aberta na mesma pasta.
+fn sweep_folder(root: &Path, port: u16) {
+    if !Credential::read(&credential_path(root)).is_ok_and(|credential| credential.url == mcp_url(port)) { return; }
+    super::log("google call left behind by the previous server: cleaning");
+    if !cfg!(windows) {
+        let pane = std::fs::read_to_string(Files::at(root).pane).ok().and_then(|line| Pane::from_line(&line));
+        if let Err(error) = tmux_of(port).stop(pane.as_ref()) { tracing::warn!(code = "voice_google_close_failed", %error, "o agy da chamada anterior não fechou"); }
+    }
+    forget_files(root);
 }
 
 fn credential_path(root: &Path) -> PathBuf { root.join(SECRET).join("mcp-call.json") }
@@ -282,7 +316,7 @@ fn credential_path(root: &Path) -> PathBuf { root.join(SECRET).join("mcp-call.js
 /// O token, o agente e a primeira mensagem não ficam no disco depois da chamada.
 fn forget_files(root: &Path) {
     let files = Files::at(root);
-    for file in [credential_path(root), agent_path(&files.workspace), files.opening, files.settings] {
+    for file in [credential_path(root), agent_path(&files.workspace), files.opening, files.settings, files.pane] {
         match std::fs::remove_file(&file) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => tracing::warn!(code = "voice_google_file_left", %error, "um arquivo da chamada ficou"),
             _ => {}

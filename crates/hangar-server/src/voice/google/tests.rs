@@ -28,6 +28,18 @@ fn the_call_folder_holds_the_bridge_the_rules_and_the_opening_and_leaves_nothing
 }
 
 #[test]
+fn the_next_server_cleans_only_the_call_of_its_own_port() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join(FOLDER);
+    let (door, _tools) = open();
+    let files = Files::write(&root, 1, Path::new("/opt/hangar-server"), door.token(), &door.names(), "Regras").unwrap();
+    sweep_folder(&root, 2);
+    assert!(files.opening.exists(), "a chamada é de outro servidor");
+    sweep_folder(&root, 1);
+    assert!(!files.opening.exists() && !credential_path(&root).exists());
+}
+
+#[test]
 fn an_opening_too_big_loses_the_middle_and_keeps_the_rules_and_the_tools() {
     let text = format!("REGRAS {} FERRAMENTAS", "é".repeat(OPENING_MAX));
     let cut = fit_opening(&text);

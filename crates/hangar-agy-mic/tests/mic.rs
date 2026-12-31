@@ -75,7 +75,7 @@ impl Spoken {
 
 async fn speaker_server() -> (AgyMic, Spoken) {
     let (sink, spoken) = recorder();
-    let mic = AgyMic::bind(sink, MicOptions { clock: no_ticks(), pause: never() }).await.expect("servidor");
+    let mic = AgyMic::bind(sink, MicOptions { clock: no_ticks(), pause: never(), ..MicOptions::default() }).await.expect("servidor");
     (mic, spoken)
 }
 
@@ -303,7 +303,7 @@ async fn read_bytes(agy: &mut TcpStream, n: usize) -> Vec<u8> {
 async fn the_microphone_sends_whatsapp_audio_at_once_and_silence_in_real_time() {
     let metronome = Metronome::new();
     let (sink, _spoken) = recorder();
-    let mic = AgyMic::bind(sink, MicOptions { clock: metronome.clock(), pause: at_once() }).await.expect("servidor");
+    let mic = AgyMic::bind(sink, MicOptions { clock: metronome.clock(), pause: at_once(), ..MicOptions::default() }).await.expect("servidor");
     let mut agy = TcpStream::connect(mic.addr()).await.expect("conexão");
     metronome.wait_microphone(1).await;
     let frame = samples(WHATSAPP_FRAME);
@@ -323,7 +323,7 @@ async fn the_microphone_sends_whatsapp_audio_at_once_and_silence_in_real_time() 
 async fn microphone_server() -> (AgyMic, Metronome) {
     let metronome = Metronome::new();
     let (sink, _spoken) = recorder();
-    let mic = AgyMic::bind(sink, MicOptions { clock: metronome.clock(), pause: at_once() }).await.expect("servidor");
+    let mic = AgyMic::bind(sink, MicOptions { clock: metronome.clock(), pause: at_once(), ..MicOptions::default() }).await.expect("servidor");
     (mic, metronome)
 }
 
@@ -394,7 +394,7 @@ async fn a_connection_silent_for_700_ms_is_the_microphone() {
     let metronome = Metronome::new();
     let (pause, mut pauses) = held_pause();
     let (sink, _spoken) = recorder();
-    let mic = AgyMic::bind(sink, MicOptions { clock: metronome.clock(), pause }).await.expect("servidor");
+    let mic = AgyMic::bind(sink, MicOptions { clock: metronome.clock(), pause, ..MicOptions::default() }).await.expect("servidor");
     let _agy = TcpStream::connect(mic.addr()).await.expect("conexão");
     let (duration, release) = tokio::time::timeout(CEILING, pauses.recv()).await.expect("espera pedida a tempo").expect("servidor vivo");
     assert_eq!(duration, Duration::from_millis(700));
@@ -408,7 +408,7 @@ async fn a_connection_silent_for_700_ms_is_the_microphone() {
 async fn a_speaker_that_greets_after_the_wait_still_speaks_and_hands_the_microphone_back() {
     let metronome = Metronome::new();
     let (sink, mut spoken) = recorder();
-    let mic = AgyMic::bind(sink, MicOptions { clock: metronome.clock(), pause: at_once() }).await.expect("servidor");
+    let mic = AgyMic::bind(sink, MicOptions { clock: metronome.clock(), pause: at_once(), ..MicOptions::default() }).await.expect("servidor");
     let mut microphone = TcpStream::connect(mic.addr()).await.expect("microfone");
     metronome.wait_microphone(1).await;
     // A espera já passou quando o alto-falante saúda: ele tomou a vez de microfone.
@@ -435,7 +435,7 @@ async fn links_show_when_the_agy_microphone_and_speaker_are_open() {
     let metronome = Metronome::new();
     let (pause, mut pauses) = held_pause();
     let (sink, _spoken) = recorder();
-    let mic = AgyMic::bind(sink, MicOptions { clock: metronome.clock(), pause }).await.expect("servidor");
+    let mic = AgyMic::bind(sink, MicOptions { clock: metronome.clock(), pause, ..MicOptions::default() }).await.expect("servidor");
     let mut links = mic.links();
     assert_eq!(*links.borrow(), Links::default(), "nada ligado antes do agy");
 

@@ -1,7 +1,7 @@
 //! O agy da ligação: o agente, as regras da sessão, o ambiente limpo e o tmux próprio.
 use std::path::{Path, PathBuf};
 
-use hangar_antigravity::call::{AGENT, CallTmux, McpCommand, agent_markdown, call_args, call_env, pane_command, settings};
+use hangar_antigravity::call::{AGENT, CallTmux, McpCommand, Pane, agent_markdown, call_args, call_env, pane_command, settings};
 use serde_json::Value;
 
 fn mcp() -> McpCommand {
@@ -204,6 +204,7 @@ fn call_stop_ends_an_agy_that_ignores_the_hangup() {
     let pid: u32 = report.recv_timeout(Duration::from_secs(20)).expect("o agy falso não rodou no pane").trim().parse().unwrap();
     reader.join().unwrap();
     assert_eq!(pid, pane.pid, "o pid guardado não é o do agy");
+    assert_eq!(Pane::from_line(&pane.to_line().unwrap()), Some(pane), "o servidor seguinte acha o mesmo processo");
     assert!(!gone(pid));
 
     tmux.stop(Some(&pane)).unwrap();

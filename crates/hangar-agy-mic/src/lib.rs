@@ -43,7 +43,7 @@ const GREETING_WAIT: Duration = Duration::from_millis(700);
 const GREETING_MAX: usize = 128;
 /// O começo de toda saudação: a conexão já tomada por microfone que diz isto era o alto-falante atrasado.
 const GREETING_PREFIX: &[u8] = b"JETSKI-AUDIO/";
-/// Quadros do WhatsApp à espera do microfone (cerca de 1 s); cheio, o novo se perde.
+/// Quadros do WhatsApp, de 60 ms, à espera do microfone (cerca de 1 s); cheio, o novo se perde.
 const HEARD_BUFFER: usize = 16;
 /// Áudio mandado além do relógio que ainda adia o silêncio: cobre um quadro do WhatsApp atrasado. Mais
 /// que isso atrasaria o silêncio que mostra ao Gemini o fim da fala.
@@ -90,11 +90,13 @@ pub struct MicOptions {
     pub clock: MicClock,
     /// A espera da saudação, que separa o microfone do alto-falante, e a do `accept` que falhou.
     pub pause: Pause,
+    /// Quantos quadros esperam o microfone; quem manda quadro menor que o do WhatsApp pede mais.
+    pub heard_buffer: usize,
 }
 
 impl Default for MicOptions {
     fn default() -> Self {
-        Self { clock: real_time_clock(), pause: Arc::new(|duration| Box::pin(tokio::time::sleep(duration))) }
+        Self { clock: real_time_clock(), pause: Arc::new(|duration| Box::pin(tokio::time::sleep(duration))), heard_buffer: HEARD_BUFFER }
     }
 }
 
@@ -265,7 +267,7 @@ async fn connection(stream: TcpStream, heard: Arc<Mutex<Heard>>, sink: SpeechSin
             }
         },
         () = (options.pause)(GREETING_WAIT) => {
-            if let Some((reader, writer, greeting)) = microphone(reader, writer, &heard, &options.clock).await {
+            if let Some((reader, writer, greeting)) = microphone(reader, writer, &heard, &options).await {
                 speaker(reader, writer, greeting, &sink, &heard).await;
             }
         }
@@ -273,12 +275,12 @@ async fn connection(stream: TcpStream, heard: Arc<Mutex<Heard>>, sink: SpeechSin
 }
 
 /// Volta com a conexão quando ela se revela o alto-falante, que saudou depois da espera.
-async fn microphone(mut reader: OwnedReadHalf, mut writer: OwnedWriteHalf, heard: &Mutex<Heard>, clock: &MicClock)
+async fn microphone(mut reader: OwnedReadHalf, mut writer: OwnedWriteHalf, heard: &Mutex<Heard>, options: &MicOptions)
 -> Option<(OwnedReadHalf, OwnedWriteHalf, Vec<u8>)> {
-    let (sender, mut receiver) = mpsc::channel(HEARD_BUFFER);
+    let (sender, mut receiver) = mpsc::channel(options.heard_buffer);
     let id = lock(heard).take_turn(sender);
     tracing::info!("microfone do agy ligado");
-    let mut ticks = clock();
+    let mut ticks = (options.clock)();
     let mut ahead = 0_usize;
     let mut scratch = [0_u8; 512];
     let mut bytes: Vec<u8> = Vec::new();

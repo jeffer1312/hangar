@@ -147,6 +147,19 @@ impl Pane {
         Self { pid, start: proc_stat(pid).and_then(|(_, start)| start) }
     }
 
+    /// Uma linha para guardar em disco, lida por [`Pane::from_line`]; `None` sem o começo do processo, que é o que garante depois
+    /// que o pid ainda é dele.
+    #[must_use]
+    pub fn to_line(&self) -> Option<String> {
+        self.start.map(|start| format!("{} {start}", self.pid))
+    }
+
+    #[must_use]
+    pub fn from_line(line: &str) -> Option<Self> {
+        let (pid, start) = line.trim().split_once(' ')?;
+        Some(Self { pid: pid.parse().ok()?, start: Some(start.parse().ok()?) })
+    }
+
     /// O mesmo processo segue vivo; o zumbi já saiu, só falta quem o recolha.
     fn running(&self) -> bool {
         if cfg!(target_os = "linux") {
