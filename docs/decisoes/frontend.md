@@ -4013,8 +4013,10 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
 - **Descartado.** Dar borda a cada parte (mais caixas, o defeito de origem) e uma cor por tipo de trabalho (compete com a resposta).
 - **Bloco sem depender das vizinhas na altura.** O respiro interno é constante em todas as linhas; o de fora, depois do bloco, entra na
   assinatura da linha (`after_card`). Medir pela vizinha deixaria a altura velha quando ela chegasse depois.
-- **Encaixe da faixa.** Não encaixa com o grupo na mesma linha, com o painel "Na fila" aberto entre as duas nem com transparência, em que
-  apareceria através da caixa.
+- **Encaixe da faixa.** Não encaixa com o grupo na mesma linha nem com transparência, em que apareceria através da caixa. O painel "Na fila"
+  fica acima da faixa, nunca entre ela e a caixa: aberto no meio, ele a soltava a cada mensagem que esperava a vez. Com os recados das
+  filhas agrupados na pílula, eles também não abrem o painel; aparecem com a entrega parada, com um comando recusado por haver fila e na
+  prévia da aba, que não tem a pílula.
 - **Sem prova ainda.** Clique e ponteiro, fundo com imagem e os visuais Chips, Claude Desktop e Árvore não foram vistos no app.
 
 ## Folha única como opção, e paleta nova do Claro (30/12/2026)

@@ -4162,7 +4162,7 @@ impl Hangar {
         view.update(cx, |view, _| if view.tags != *tags { view.tags = tags.clone(); });
         #[cfg(debug_assertions)]
         self.new_chat_from_env(&view, window, cx);
-        let composer = self.render_composer(false, false, false, 0, false, false, window, cx);
+        let composer = self.render_composer(false, false, false, false, window, cx);
         div().w_full().flex().flex_col().gap(px(8.))
             .child(composer)
             .children(self.first_chat_tutorial())
@@ -4203,7 +4203,7 @@ impl Hangar {
         });
         // Anexo recusado (grande demais, ilegível) avisa aqui, onde a tela sem sessão mostra os avisos dela.
         let block = self.render_new_chat_block("new-chat-note", &view, cx);
-        let composer = self.render_composer(false, false, false, 0, false, false, window, cx);
+        let composer = self.render_composer(false, false, false, false, window, cx);
         // A tela chega como um objeto só, descendo 10 px até o lugar (o `settle-down` do kit, no tempo do `fade-in`).
         let settle = motion::enter("new-chat-in", motion::FADE_IN, window, cx);
         // O fundo pertence à janela; a tela vazia nunca o cobre com uma superfície opaca. O compositor fica um pouco acima do meio.
