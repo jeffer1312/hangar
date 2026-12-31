@@ -51,6 +51,12 @@ sai a lista inteira. Vale igual para convidado, sobre as linhas que ele vê.
 das sessões nascem, para ler) e `PUT` grava `name` e/ou `folder` (`""` volta à padrão). `POST /api/sessions` com
 `assistant_folder: true` e `name`, sem `cwd`, abre em `<base>/<name>`, criada se faltar.
 
+**Sessões de todos os PCs (somente o dono):** `GET /api/fleet/sessions` devolve `{machines: [{id, name?, this_machine, online, error?, sessions}]}`, esta
+máquina primeiro e depois cada PC ativo do `peers.json`. `sessions` traz as linhas de `GET /api/sessions` como cada PC as deu, e `name` é o rótulo do
+perfil da máquina. O PC cuja lista não veio aparece com `online: false`, o motivo em `error` e `sessions` vazia; se a lista que falhou é a daqui, vem
+`error` com `online: true`. Cada PC tem 2,5 s para responder, mais 2,5 s pelo outro caminho quando o primeiro não respondeu; o que já estava fora do ar tem 1,2 s. Pedidos em até 3 s dividem a mesma leitura. Uma página de outra origem pode ler, com a
+credencial de aparelho do dono no `Authorization`.
+
 **Ligar o assistente próprio (somente o dono):** a tool `connect_assistant` (`name`, `url`) abre um pedido e espera a decisão por até 10 min (o aceite já em curso é aguardado até a chave ser emitida); devolve só
 `{status}`: `connected`, `declined` ou `timed_out`. A lista do dono recebe `event: own_assistant` com `{requests: [{id, interaction_id, origin, name, url}]}`
 ao abrir e a cada mudança. `POST /api/own-assistant/requests/{id}` com `{interaction_id, decision}` responde: `decline` devolve `{ok}`; `allow` emite a

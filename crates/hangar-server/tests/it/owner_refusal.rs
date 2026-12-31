@@ -108,6 +108,12 @@ async fn r5_account_switch_refuses_strangers_and_guests_in_rust() {
     family(&[("GET", "/api/sessions/s0/conta"), ("POST", "/api/sessions/s0/conta")], &[("PUT", "/api/sessions/s0/conta")]).await;
 }
 
+/// As sessões de todos os PCs são só do dono: nem o convidado que vê as sessões daqui lê as dos outros.
+#[tokio::test]
+async fn fleet_sessions_refuse_strangers_and_guests() {
+    family(&[], &[("GET", "/api/fleet/sessions")]).await;
+}
+
 /// R5, as demais rotas de sessão do Rust: outro método caía no Python, que não tem mais nenhuma delas.
 #[tokio::test]
 async fn r5_other_session_routes_refuse_strangers_and_guests_in_rust() {

@@ -1314,6 +1314,7 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/placement/suggest", axum::routing::post(crate::placement::suggest::suggest))
         .route("/api/placement/clone", axum::routing::post(crate::placement::clone::clone))
         .route("/api/fleet", get(crate::fleet::fleet_route))
+        .route("/api/fleet/sessions", get(crate::fleet::sessions_route))
         .route("/api/machine/profile", axum::routing::get(crate::fleet::profile_route).put(crate::fleet::profile_route))
         // A sessão que chega de outra máquina do dono: só o dono, nunca na 8766 nem repassada.
         .route("/api/machine-moves/incoming", axum::routing::post(crate::machine_move::incoming::offer))

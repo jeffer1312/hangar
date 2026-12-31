@@ -112,10 +112,7 @@ pub(super) async fn fleet_search(tools: &Tools, headers: &HeaderMap, a: FleetSea
             Some(peer_id) => (false, vec![peer_id]),
         }
     } else {
-        let peers = tools.st.peers.clone();
-        let keys = tokio::task::spawn_blocking(move || peers.enabled_ids()).await.unwrap_or_default();
-        let filtered = keys.into_iter().filter(|k| own_server.is_empty() || k != &own_server).collect();
-        (true, filtered)
+        (true, crate::fleet::other_ids(&tools.st).await)
     };
 
     let search_path = format!(
