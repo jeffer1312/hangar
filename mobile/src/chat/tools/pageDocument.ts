@@ -60,7 +60,7 @@ export function usePageWebView(params: ThemeParams, own: boolean) {
   const touched = useCallback(() => { touchedAt.current = Date.now(); }, []);
   const openLink = useCallback((url: string) => openPageLink(url, touchedAt), []);
   const copy = useCallback((text: string) => copyPageText(text, touchedAt), []);
-  return { web, applyTheme, touched, openLink, copy };
+  return { web, applyTheme, touched, touchedAt, openLink, copy };
 }
 
 // Documento da página com o tema do app: a mesma busca e o mesmo cache para o cartão e a tela cheia.
@@ -98,13 +98,14 @@ export function usePageDocument(page: HtmlPageRef, sessionName: string, serverId
       const next = pageFetchState(r.status, code);
       const text = next === 'ready' ? await r.text() : '';
       if (n !== seq.current) return;
-      if (next === 'ready') remember(key, { html: text, reported: null });
+      // A apresentação volta com as escolhas de agora: guardada aqui, reabriria com as de antes.
+      if (next === 'ready' && !page.presentation) remember(key, { html: text, reported: null });
       setRaw(text);
       setState(next);
     } catch {
       if (n === seq.current) setState(pageFetchState('network'));
     }
-  }, [base, auth, key, sessionName, page.id]);
+  }, [base, auth, key, sessionName, page.id, page.presentation]);
 
   useEffect(() => {
     // Página trocada: o que estava na tela era da anterior.

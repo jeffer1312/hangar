@@ -507,8 +507,9 @@ impl Hangar {
                 let html: Rc<str> = String::from_utf8_lossy(&bytes).into();
                 let host = super::page_fullscreen::Host { hangar: cx.entity().downgrade(), api, name, runtime: this.runtime.clone(),
                     window: window.window_handle() };
-                let page = super::page_card::PageRef { id: String::new(), title, height: None, heights: Default::default(), own_theme: true, url: None };
-                super::page_fullscreen::open(host, super::page_fullscreen::Source { page, html: Some(html), live: true, start: None, plain: true }, window, cx);
+                let page = super::page_card::PageRef { id: String::new(), title, height: None, heights: Default::default(), own_theme: true, url: None, presentation: None };
+                super::page_fullscreen::open(host, super::page_fullscreen::Source { page, html: Some(html), live: true, start: None, plain: true,
+                    home: super::presentation::Home::Session, reply_to: None }, window, cx);
             }
             Err(error) => {
                 crate::log_line(&format!("visual.page_failed status={:?} code={}", error.status, error.code.as_deref().unwrap_or("-")));
