@@ -307,8 +307,8 @@ const HANDOFF_RETRIES: u32 = 3;
 fn offer_refused(params: &Value) -> bool { params["message"].as_str().is_some_and(|m| m.contains("temporarily unavailable")) }
 
 /// A passagem em curso acabou (respondida, falhou ou estourou): a oferta que esperava vai ao laço.
-fn next_offer(answering: &mut Option<Instant>, waiting: &mut Option<(u64, String, String)>, early: &mut VecDeque<Command>) {
-    *answering = None;
+fn next_offer(answering: &mut bool, waiting: &mut Option<(u64, String, String)>, early: &mut VecDeque<Command>) {
+    *answering = false;
     if let Some((seq, sdp, context)) = waiting.take() { early.push_front(Command::Offer(seq, sdp, context)); }
 }
 
@@ -609,7 +609,10 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
     let audio_grace = options.audio_grace;
     let command_limit = options.command_limit;
     let mut last_offer = offer_seq;
-    let mut answering: Option<Instant> = None;
+    let mut answering = false;
+    // Prazo da resposta da última oferta: um erro solta a oferta seguinte (`answering`), mas só a resposta, a recusa ou outra oferta o
+    // encerram, porque o erro pode ser o da conversa velha. `overdue`: ele venceu e deu o áudio por caído.
+    let (mut answer_by, mut overdue): (Option<Instant>, bool) = (None, false);
     let mut waiting_offer: Option<(u64, String, String)> = None;
     // A oferta em curso, para repetir a que o Codex recusou; `retry_at`: quando.
     let mut current_offer: Option<(u64, String, String)> = None;
@@ -691,9 +694,10 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
         if retry_at.take_if(|at| clock.now() >= *at).is_some() && let Some((seq, sdp, context)) = current_offer.clone() {
             early.push_front(Command::Offer(seq, sdp, context));
         }
-        if answering.is_some_and(|at| clock.now() >= at) {
+        if answer_by.take_if(|at| clock.now() >= *at).is_some() {
             log("handoff sdp answer timed out");
             if waiting_offer.is_none() && !detached {
+                overdue = true;
                 (detached, out.away, audio_lost) = (true, true, Some(clock.now() + audio_grace));
                 audio_gone(events, &mut live_you, &mut live_voice).await;
             }
@@ -779,7 +783,7 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                     if cut { stalled_turn = Some(turn); }
                     // Interrupção aceita sem `turn/completed` também não pode calar o vigia: o próximo alarme troca o organizador.
                     watch.rearm(clock.now());
-                } else if answering.is_some() {
+                } else if answering {
                     // A resposta dessa oferta vem pela thread velha, e trocar agora a jogaria fora.
                     log("organizer replacement waits for the pending offer");
                     watch.rearm(clock.now());
@@ -878,8 +882,8 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                 Some(Command::Level(input)) => if input >= MIC_VOICE_LEVEL {
                     gate.heard_voice(clock.now()); plan_gate.heard_voice(clock.now()); out.hold.heard_voice(clock.now());
                 },
-                Some(Command::Detached) => { log("device detached"); detached = true; out.away = true; (retry_at, waiting_offer) = (None, None); }
-                Some(Command::Offer(seq, sdp, context)) if answering.is_some() => {
+                Some(Command::Detached) => { log("device detached"); detached = true; out.away = true; (retry_at, waiting_offer, answer_by, overdue) = (None, None, None, false); }
+                Some(Command::Offer(seq, sdp, context)) if answering => {
                     // A mais nova substitui a que esperava: a resposta desta é a única que o dono atual aplica.
                     log("handoff offer waits for the previous answer");
                     audio_lost = None;
@@ -889,7 +893,7 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                     // Outro aparelho assumiu (ou o mesmo voltou): a conversa falada recomeça na mesma thread, com o histórico dela.
                     log(format!("handoff offer bytes={}", sdp.len()));
                     if seq != last_offer { retries = 0; }
-                    (last_offer, answering, audio_lost, retry_at) = (seq, Some(clock.now() + ANSWER_WAIT), None, None);
+                    (last_offer, answering, audio_lost, retry_at, overdue) = (seq, true, None, None, false);
                     current_offer = Some((seq, sdp.clone(), context.clone()));
                     restarting = true;
                     detached = false;
@@ -911,6 +915,7 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                         log(format!("handoff realtime/start failed kind={}", rpc_error_kind(&error)));
                         break Err(VoiceFailure::Realtime(String::new()));
                     }
+                    answer_by = Some(clock.now() + ANSWER_WAIT);
                 }
                 Some(Command::Reply(id, reply)) => {
                     log(format!("tool reply success={}", reply["success"]));
@@ -1262,15 +1267,18 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                     }
                     if !ours { continue; }
                     if method == "thread/realtime/sdp" {
-                        retry_at = None;
+                        (retry_at, answer_by) = (None, None);
+                        // A resposta atrasada ainda conecta: a queda dada pelo prazo se desfaz.
+                        if std::mem::take(&mut overdue) { (detached, audio_lost) = (false, None); }
                         let _ = events.send(VoiceEvent::Answer(last_offer, params["sdp"].as_str().unwrap_or_default().to_owned())).await;
                         next_offer(&mut answering, &mut waiting_offer, &mut early);
                         continue;
                     }
                     // A passagem em curso falhou sem resposta: a oferta seguinte não fica presa atrás dela.
-                    if method == "thread/realtime/error" && answering.is_some() {
+                    if method == "thread/realtime/error" && answer_by.is_some() {
                         let refused = offer_refused(&params) && waiting_offer.is_none() && !detached;
                         log(format!("handoff offer failed without answer refused={refused} retries={retries}"));
+                        if refused { answer_by = None; }
                         if refused && retries < HANDOFF_RETRIES { retries += 1; retry_at = Some(clock.now() + HANDOFF_RETRY); }
                         // Esgotada, a chamada está sem áudio: segue o caminho da queda, com aviso e prazo.
                         else if refused { restarting = false; }
@@ -1918,11 +1926,23 @@ mod tests {
         assert!(!std::iter::from_fn(|| seen.try_recv().ok()).any(|m| m["method"] == "thread/realtime/start"));
     }
 
+    /// Sem resposta, com ou sem um erro que não é recusa, a chamada avisa a queda; a resposta que chega depois a desfaz.
     #[tokio::test(start_paused = true)]
-    async fn an_offer_without_any_answer_ends_as_lost_audio() {
-        let (voice, _seen, _push, events) = live_call(options(json!([]))).await;
-        voice.offer(2, "v=0 no-answer".into(), "ctx".into());
-        audio_lost(&events).await;
+    async fn an_offer_without_an_answer_is_lost_audio_until_the_late_answer() {
+        for error in [None, Some("ice failed")] {
+            let (voice, mut seen, push, events) = live_call(CallOptions { audio_grace: Duration::from_secs(5), ..options(json!([])) }).await;
+            voice.offer(2, "v=0 no-answer".into(), "ctx".into());
+            loop { let m = seen.recv().await.unwrap(); if m["method"] == "thread/realtime/start" && m["params"]["transport"]["sdp"] == "v=0 no-answer" { break; } }
+            if let Some(message) = error { push.send(json!({"method": "thread/realtime/error", "params": {"threadId": "t1", "message": message}})).unwrap(); }
+            audio_lost(&events).await;
+            push.send(json!({"method": "thread/realtime/sdp", "params": {"threadId": "t1", "sdp": "v=0 late"}})).unwrap();
+            assert_eq!(next_answer(&events).await, (2, "v=0 late".into()));
+            voice.live();
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            while let Ok(e) = events.try_recv() { assert!(!matches!(e, VoiceEvent::Phase(Phase::Closed)), "não encerrou"); }
+            voice.jev_verdict("turn-1".into(), Some("segue".into()), None);
+            loop { let m = seen.recv().await.unwrap(); if m["method"] == "thread/realtime/appendSpeech" && m["params"]["text"] == "segue" { break; } }
+        }
     }
 
     #[tokio::test]
