@@ -309,6 +309,9 @@ impl PeerClient {
     /// `None`: nenhuma chamada boa desde a subida ou desde que a conexão falhou.
     pub fn route(&self, server: &str) -> Option<Route> { self.connections.routes.lock().unwrap_or_else(|e| e.into_inner()).get(server).map(|(route, _)| *route) }
 
+    /// Um pedido largado no meio deixou outro caminho por tentar: repetir já começa por ele.
+    pub fn has_untried_path(&self, server: &str) -> bool { self.connections.untried.lock().unwrap_or_else(|e| e.into_inner()).contains_key(server) }
+
     fn remember(&self, server: &str, route: Option<Route>) {
         // Entrou no lugar do preferido, que acabou de falhar: o prazo dele recomeça.
         let stood_in = self.connections.untried.lock().unwrap_or_else(|e| e.into_inner()).remove(server).is_some();
@@ -960,6 +963,7 @@ mod connect_route_tests {
             client.remember("lab", Some(Route::Saved));
             assert!(tokio::time::timeout(wait, client.call("lab", reqwest::Method::GET, "/x", None)).await.is_err());
             assert_eq!(first(), then, "{wait:?}");
+            assert_eq!(client.has_untried_path("lab"), then == Route::Connect, "só repete quem ficou com outro caminho por tentar");
             assert_eq!(client.route("lab"), Some(Route::Saved), "o caminho que ainda não atendeu não aparece");
         }
         // Rede local: a preferida volta à frente a cada prazo, e o Connect que já era o da vez anterior precisa de um prazo novo.

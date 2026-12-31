@@ -22,6 +22,7 @@ use tower_service::Service;
 use super::identity::{self, Local, Origin};
 use super::integrations as mcp_integrations;
 use super::whatsapp::{self, Trim};
+use crate::fleet::SessionsMiss;
 use crate::groups::exit::segment;
 use crate::groups::{link_return, link_state};
 use crate::groups::model::Sidecar;
@@ -1710,7 +1711,6 @@ impl Tools {
     }
 
     async fn sessions(&self, headers: &HeaderMap, a: SessionsArgs) -> Outcome {
-        const REMOTE_SESSIONS_TIMEOUT: Duration = Duration::from_millis(2500);
         let (me, voice) = if identity::presented(headers) {
             let (name, voice) = self.caller(headers).await?;
             (Some(name), voice)
@@ -1755,10 +1755,7 @@ impl Tools {
         } else if a.all_machines == Some(false) {
             (true, Vec::new())
         } else {
-            let peers = self.st.peers.clone();
-            let keys = tokio::task::spawn_blocking(move || peers.enabled_ids()).await.unwrap_or_default();
-            let filtered = keys.into_iter().filter(|k| own_server.is_empty() || k != &own_server).collect();
-            (true, filtered)
+            (true, crate::fleet::other_ids(&self.st).await)
         };
 
         let mut out_rows: Vec<Value> = Vec::new();
@@ -1778,29 +1775,16 @@ impl Tools {
 
         if !remote_peers.is_empty() {
             let single_explicit = requested_machine.is_some();
-            let calls = remote_peers.into_iter().map(|peer_id| {
-                let peers = self.st.peers.clone();
-                async move {
-                    let res = tokio::time::timeout(
-                        REMOTE_SESSIONS_TIMEOUT,
-                        peers.call(&peer_id, reqwest::Method::GET, "/api/sessions", None),
-                    )
-                    .await;
-                    (peer_id, res)
-                }
-            });
-            for (peer_id, res) in futures_util::future::join_all(calls).await {
+            for (peer_id, res) in crate::fleet::peer_sessions(&self.st.peers, remote_peers, None).await {
                 match res {
-                    Ok(Ok(Some(Value::Array(items)))) => {
+                    Ok(items) => {
                         for s in &items {
                             out_rows.push(format_session_row(s, Some(peer_id.as_str()), None, false));
                         }
                     }
-                    Ok(Err(e)) if single_explicit => return Err(peer_failed(&e, &peer_id)),
-                    Err(_) if single_explicit => {
-                        return Err(format!("{peer_id}: sem resposta em {} ms", REMOTE_SESSIONS_TIMEOUT.as_millis()));
-                    }
-                    _ => {}
+                    Err(SessionsMiss::Failed(e)) if single_explicit => return Err(peer_failed(&e, &peer_id)),
+                    Err(miss) if single_explicit => return Err(miss.text(&peer_id)),
+                    Err(_) => {}
                 }
             }
             if let Some(name) = me_session.as_deref() {
