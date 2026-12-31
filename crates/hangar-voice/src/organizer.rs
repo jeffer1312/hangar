@@ -10,6 +10,8 @@ pub const SILENCE: Duration = Duration::from_millis(1200);
 /// Teto: ruído acima do limiar não pode segurar o envio. Fala de verdade vira transcrição em menos que isso; na rua o
 /// microfone fica acima do limiar sem parar.
 pub const MAX_WAIT: Duration = Duration::from_secs(4);
+/// Som medido como fala sem parar por mais que isso é música ou TV: o pedido volta sem sair, em vez de esperar calado.
+pub const ENDLESS_TALK: Duration = Duration::from_secs(25);
 /// RMS cru do microfone (depois do AEC/AGC) a partir do qual há voz.
 pub const MIC_VOICE_LEVEL: f32 = 0.02;
 pub const MIN_WORDS: usize = 3;
@@ -1460,6 +1462,12 @@ impl<T> SendGate<T> {
     }
     /// O usuário voltou a falar: todos os pedidos que esperavam caem.
     pub fn user_spoke(&mut self) -> Vec<(T, String)> { self.pending.drain(..).map(|(_, c, r, _)| (c, r)).collect() }
+    /// Tira os pedidos que esperam há mais de `limit`.
+    pub fn overdue(&mut self, now: Instant, limit: Duration) -> Vec<(T, String)> {
+        let (gone, kept): (Vec<_>, Vec<_>) = self.pending.drain(..).partition(|(.., at)| now.saturating_duration_since(*at) >= limit);
+        self.pending = kept;
+        gone.into_iter().map(|(_, c, r, _)| (c, r)).collect()
+    }
     /// O primeiro pedido assentado; os outros saem nos próximos ciclos.
     pub fn due(&mut self, now: Instant) -> Option<(T, String)> { self.due_except(now, |_| false) }
     /// Como `due`, sem soltar os pedidos que `held` segura (o usuário ainda fala no turno deles).

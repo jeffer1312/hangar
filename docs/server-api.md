@@ -120,8 +120,8 @@ outros casos, conta que não existe volta 400 `unknown_account`. Convidado não 
 `google_signed_out`, e a chamada do Google acaba com `network` (sem caminho direto entre o aparelho e o servidor), `google_open` (a voz
 não abriu) ou `google_closed` (o `agy` encerrou a conversa). A oferta e a resposta WebRTC têm o mesmo formato nos dois fornecedores.
 
-`error` do `state` (`{"code", "text"}` ou `null`) vem da chamada ou de uma ação. O de uma ação some na fala seguinte dele ou na próxima ação
-que dá certo; o da chamada, quando `phase` volta a `live`. `phase` só é `live` com o aparelho conectado e, no Google, com o `agy` já
+`error` do `state` (`{"code", "text"}` ou `null`) vem da chamada ou de uma ação. O de uma ação some na fala seguinte dele;
+o da chamada, quando `phase` volta a `live`. `phase` só é `live` com o aparelho conectado e, no Google, com o `agy` já
 ouvindo; áudio caído volta a `connecting` até a oferta seguinte.
 
 O `state` do WebSocket traz ainda três campos, iguais nos dois fornecedores; o cliente que não os conhece os ignora, e a tela segue sem eles

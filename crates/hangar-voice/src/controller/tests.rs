@@ -534,7 +534,7 @@ async fn the_error_of_an_action_leaves_with_the_next_speech_and_the_one_of_the_c
     assert!(controller.state_json()["error"].is_null(), "ele já falou de novo");
     fails(&mut controller);
     controller.on_event(VoiceEvent::MemoryChanged { saved: Some("gosta de café".into()) });
-    assert!(controller.state_json()["error"].is_null(), "a ação seguinte deu certo");
+    assert_eq!(controller.state_json()["error"]["code"], "open_session", "outra ação que deu certo não esconde a que falhou");
     controller.on_event(VoiceEvent::Failed(VoiceFailure::AudioLost));
     controller.on_event(VoiceEvent::Talking);
     assert!(!controller.state_json()["error"].is_null(), "o erro da chamada só sai com ela de pé");

@@ -274,7 +274,6 @@ impl Controller {
     /// Uma ação que deu certo. `tapped`: pelo botão do aviso.
     pub(super) fn did(&mut self, tapped: bool, text: String, act: Option<Act>, session: Option<Key>) {
         self.deeds.did(text, act, session, tapped, now_ms());
-        self.clear_action_error();
         self.dirty = true;
     }
 

@@ -12,7 +12,7 @@ use super::call::{Activity, Backstage, CallId, CallOptions, Command, FORGOT, Pha
     memory_context, remember_note};
 use super::claims;
 use super::log;
-use super::organizer::{self, Mode, OrganizerAction, Planner, SILENCE, SendGate, ToolCall, parse_tool, send_allowed, tool_reply};
+use super::organizer::{self, ENDLESS_TALK, Mode, OrganizerAction, Planner, SILENCE, SendGate, ToolCall, parse_tool, send_allowed, tool_reply};
 use futures_util::future::BoxFuture;
 use hangar_webrtc::RtcEvent;
 use serde_json::{Value, json};
@@ -357,6 +357,14 @@ impl Call<'_> {
             self.planner.sent();
             self.plan_call = Some(id);
             self.emit(VoiceEvent::Mode(Mode::Direct));
+        }
+        let mut stuck: Vec<u64> = self.gate.overdue(at, ENDLESS_TALK).into_iter().map(|((id, ..), _)| id).collect();
+        stuck.extend(self.plan_gate.overdue(at, ENDLESS_TALK).into_iter().map(|((id, _), _)| id));
+        for id in stuck {
+            log("send dropped: the microphone never went quiet");
+            self.emit(VoiceEvent::Draft(None));
+            self.answer(id, "Nada foi enviado: o microfone não para de captar som, talvez TV ou música. Diga isso a ele e peça para repetir o \
+                pedido com menos barulho ou desligando o microfone depois de falar.", false);
         }
     }
 

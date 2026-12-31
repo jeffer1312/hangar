@@ -145,6 +145,24 @@ async fn a_send_waits_while_he_keeps_talking_past_the_noise_ceiling() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_send_behind_a_sound_that_never_ends_comes_back_unsent() {
+    let (home, (tx, events)) = (home(), async_channel::unbounded());
+    let options = home.options();
+    let mut call = call(&options, &tx);
+    let sent = |e| match e { VoiceEvent::Send { request, .. } => Some(request), _ => None };
+    call.spoken.heard(now());
+    let stuck = ask(&mut call, "send_to_session", json!({"request": "corrija o teste da fila", "session": "hangar"})).await;
+    let step = SILENCE / 3;
+    for _ in 0..=ENDLESS_TALK.div_duration_f32(step).ceil() as u32 {
+        tokio::time::advance(step).await;
+        call.on_speech();
+        call.tick();
+    }
+    assert_eq!(stuck.await.unwrap()["success"], false);
+    assert!(event(&events, sent).is_none(), "nada sai com som sem fim");
+}
+
+#[tokio::test(start_paused = true)]
 async fn session_results_and_screen_changes_reach_the_voice_through_the_next_tool() {
     let (home, (tx, _events)) = (home(), async_channel::unbounded());
     let options = home.options();

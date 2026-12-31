@@ -1321,7 +1321,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   acaba com o código do motivo.
   - **Caminho do áudio.** O servidor responde a oferta do aparelho (`hangar_webrtc::answer`, só endereços diretos: LAN,
     VPN ou loopback, sem servidor de repasse) e liga o som ao `hangar-agy-mic`. Sem caminho UDP entre os dois, `network`.
-  - **O `agy` da chamada** roda com `--model gemini-4-neon-low` na pasta `~/.hangar/voice-call`, sem ferramenta de comando,
+  - **O `agy` da chamada** roda com `--model gemini-4-neon-low` na pasta `~/.hangar/voice-call-<porta>`, sem ferramenta de comando,
     arquivo ou internet, só com o MCP `/mcp/voice/`. No Linux e no macOS, num tmux só dele (`hangar-voice-call-<porta>`); no
     Windows, num ConPTY aberto pelo servidor (`hangar_terminal_pty::console`), sem `env -i` nem tmux, e ele morre com o
     servidor. As opções vão em arquivo (`--settings <caminho>`). A primeira mensagem vai em arquivo no tmux, que recusa
@@ -1338,7 +1338,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   - **Só a ferramenta diz que algo foi feito.** A voz às vezes anuncia a ação sem chamar nada: o retrato mostra a ação
     só com a ferramenta chamada, e o aviso da regra "A voz disse e não fez" cobre o resto. Ação exige fala
     dele nos últimos 60 s, e a mesma ação não sai duas vezes na mesma fala. Enquanto ele fala, o envio e o plano que esperam não saem:
-    a fala medida no microfone conta como fala, não como ruído com teto.
+    a fala medida no microfone conta como fala, não como ruído com teto. Som sem pausa por `ENDLESS_TALK` (TV, música) devolve o pedido
+    sem enviar, e a voz diz o motivo.
   - **Nada é empurrado à voz**, porque ela comenta em voz alta o que se digita: nota e resultado de sessão vão na
     resposta da ferramenta seguinte. Ela não anuncia sozinha o resultado de uma sessão.
   - **A conversa vem do transcript do `agy`, nunca da tela.** `voice/google/talk.rs` lê o `transcript_full.jsonl` a cada segundo, só
@@ -1357,7 +1358,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
     "fechei"; comando ou rota que ninguém sabe o que mudou explica qualquer um; leitura de conversa na mesma fala também. O que se sabe que
     não mexe em sessão (guardar uma nota, acompanhar) não explica nenhum.
   - O fim de uma ferramenta vai à chamada que a começou (`VoiceHub::tell` leva o número dela), nunca à seguinte.
-  - O erro de uma ação sai da tela na fala seguinte dele ou na próxima ação que dá certo; o da chamada, só com ela de pé.
+  - O erro de uma ação sai da tela na fala seguinte dele, nunca por outra ação que deu certo; o da chamada, só com ela de pé.
   - O botão da ação só existe com a sessão certa na lista. O toque vale como pedido, sem fala, e o resultado vira nota para a voz.
   - O diário leva o tipo da ação e se havia nome, nunca a fala nem o nome.
   - Medição em [voz do Google](#voz-ao-vivo-voz-do-google-assistente-e-fim-do-sim-31122026).

@@ -1,4 +1,4 @@
-//! O `agy` da voz do Google: uma pasta própria (`~/.hangar/voice-call`), sem terminal nem arquivos, só com o MCP da chamada,
+//! O `agy` da voz do Google: uma pasta própria (`~/.hangar/voice-call-<porta>`), sem terminal nem arquivos, só com o MCP da chamada,
 //! pelo token que nasce e morre com ela. No Linux e no macOS ele abre num tmux só dele; no Windows, num pseudoterminal do
 //! servidor. Uma chamada por vez, separada da ligação do número de agente: as duas podem estar abertas juntas.
 mod mcp;
@@ -152,7 +152,7 @@ impl Host for AgyHost {
     }
 
     fn follow(&self, told: async_channel::Sender<TalkLine>) -> BoxFuture<'_, ()> {
-        let tail = talk::Tail::new(self.st.accounts.env.home.clone(), self.st.hangar_dir.join(FOLDER).join(WORKSPACE), self.since_ms);
+        let tail = talk::Tail::new(self.st.accounts.env.home.clone(), call_root(&self.st).join(WORKSPACE), self.since_ms);
         Box::pin(talk::follow(tail, told))
     }
 
@@ -173,7 +173,7 @@ impl Host for AgyHost {
             self.shared.closed.store(true, Ordering::SeqCst);
             self.door.shut();
             drop(self.st.voice.google().door().take_if(|door| Arc::ptr_eq(door, &self.door)));
-            let (shared, root) = (self.shared.clone(), self.st.hangar_dir.join(FOLDER));
+            let (shared, root) = (self.shared.clone(), call_root(&self.st));
             tokio::spawn(async move {
                 let Some(Live { mic, screen, _turn }) = shared.live.lock().await.take() else { return };
                 mic.stop().await;
@@ -217,7 +217,7 @@ async fn start(st: Arc<AppState>, door: Arc<Door>, shared: Arc<Shared>, brief: B
     let _ = shared.links.set(mic.links());
     door.offer(brief.tools);
     *st.voice.google().door() = Some(door.clone());
-    let (root, port, mic_at) = (st.hangar_dir.join(FOLDER), st.cfg.listen.port(), mic.env_value());
+    let (root, port, mic_at) = (call_root(&st), st.cfg.listen.port(), mic.env_value());
     let opened = async {
         let (names, token, opening) = (door.names(), door.token().to_owned(), fit_opening(&brief.opening));
         let folder = root.clone();
@@ -285,6 +285,9 @@ impl Files {
     }
 }
 
+/// Uma pasta por porta: dois servidores da mesma pessoa não apagam os arquivos um do outro.
+fn call_root(st: &AppState) -> PathBuf { st.hangar_dir.join(format!("{FOLDER}-{}", st.cfg.listen.port())) }
+
 fn mcp_url(port: u16) -> String { format!("http://127.0.0.1:{port}{}", mcp::PATH) }
 
 /// Com a porta no soquete, dois servidores da mesma pessoa não fecham a chamada um do outro.
@@ -293,14 +296,14 @@ fn tmux_of(port: u16) -> CallTmux { CallTmux { socket: format!("{SOCKET}-{port}"
 /// Na subida: o `agy` e os arquivos da chamada que o servidor anterior, morto no meio, não fechou. A primeira chamada espera.
 pub(crate) fn sweep(st: &AppState) {
     let Ok(turn) = st.voice.google().turn.clone().try_lock_owned() else { return };
-    let (root, port) = (st.hangar_dir.join(FOLDER), st.cfg.listen.port());
+    let (root, port) = (call_root(st), st.cfg.listen.port());
     tokio::task::spawn_blocking(move || {
         let _turn = turn;
         sweep_folder(&root, port);
     });
 }
 
-/// Só o que a credencial diz ser do servidor desta porta: outro pode ter uma chamada aberta na mesma pasta.
+/// Só o que a credencial diz ser do servidor desta porta.
 fn sweep_folder(root: &Path, port: u16) {
     if !Credential::read(&credential_path(root)).is_ok_and(|credential| credential.url == mcp_url(port)) { return; }
     super::log("google call left behind by the previous server: cleaning");
