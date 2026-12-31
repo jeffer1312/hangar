@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use axum::body::{Body, to_bytes};
+use axum::body::to_bytes;
 use axum::extract::{ConnectInfo, Request, State};
-use axum::http::{HeaderValue, Method, StatusCode, header};
+use axum::http::{Method, StatusCode};
 use axum::response::Response;
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
@@ -29,6 +29,8 @@ const REFRESH_EVERY: Duration = Duration::from_secs(120);
 const CACHE_TTL_SECS: i64 = 60;
 const PEER_TIMEOUT: Duration = Duration::from_secs(3);
 const PEER_SESSIONS_TIMEOUT: Duration = Duration::from_millis(2500);
+/// O PC que o último retrato deu como fora do ar não segura a resposta dos outros; o que voltou atende dentro disto.
+const OFFLINE_SESSIONS_TIMEOUT: Duration = Duration::from_millis(1200);
 /// Várias telas abertas dividem a mesma leitura, em vez de cada uma chamar todos os PCs.
 const SESSIONS_TTL: Duration = Duration::from_secs(3);
 const MAX_PROFILE_BODY: usize = 32 * 1024;
@@ -277,20 +279,11 @@ pub async fn fleet_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
 /// `GET /api/fleet/sessions`: só do dono. O CORS vai também na recusa: quem lê é uma página de outra origem.
 pub async fn sessions_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let headers = req.headers().clone();
-    let admission = owner_gate(&st, peer, &req).await;
-    let mut response = match admission {
-        Err(refused) => refused,
-        Ok(_) => {
-            let body = st.fleet.sessions(&st).await;
-            let mut response = Response::new(Body::empty());
-            response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
-            let body = crate::routes::maybe_gzip_async(&headers, response.headers_mut(), body).await;
-            *response.body_mut() = Body::from(body);
-            response
-        }
-    };
-    crate::routes::cors(&headers, response.headers_mut());
-    response
+    if let Err(mut refused) = owner_gate(&st, peer, &req).await {
+        crate::routes::cors(&headers, refused.headers_mut());
+        return refused;
+    }
+    crate::routes::json_compressed(&headers, st.fleet.sessions(&st).await).await
 }
 
 /// `GET`/`PUT /api/machine/profile`: lê ou salva `~/.hangar/machine-profile.json` (só do dono).
@@ -674,7 +667,7 @@ pub(crate) async fn other_ids(st: &AppState) -> Vec<String> {
 /// Por que a lista de sessões de um peer não veio.
 pub(crate) enum SessionsMiss {
     Failed(PeerError),
-    TimedOut,
+    TimedOut(Duration),
     NotAList,
 }
 
@@ -682,30 +675,38 @@ impl SessionsMiss {
     pub(crate) fn text(&self, id: &str) -> String {
         match self {
             Self::Failed(error) => error.text(id),
-            Self::TimedOut => format!("{id}: sem resposta em {} ms", PEER_SESSIONS_TIMEOUT.as_millis()),
+            Self::TimedOut(waited) => format!("{id}: sem resposta em {} ms", waited.as_millis()),
             Self::NotAList => format!("{id}: a resposta não é uma lista de sessões"),
         }
     }
 }
 
-/// `GET /api/sessions` de cada peer, em paralelo e com prazo curto, na ordem de `ids`.
-pub(crate) async fn peer_sessions(peers: &Arc<PeerClient>, ids: Vec<String>) -> Vec<(String, Result<Vec<Value>, SessionsMiss>)> {
-    let calls = ids.into_iter().map(|id| {
-        let peers = peers.clone();
-        async move {
-            let call = peers.call(&id, reqwest::Method::GET, "/api/sessions", None);
-            let rows = match tokio::time::timeout(PEER_SESSIONS_TIMEOUT, call).await {
-                Ok(Ok(Some(Value::Array(rows)))) => Ok(rows),
-                Ok(Ok(_)) => Err(SessionsMiss::NotAList),
-                Ok(Err(error)) => Err(SessionsMiss::Failed(error)),
-                Err(_) => Err(SessionsMiss::TimedOut),
-            };
-            (id, rows)
-        }
+/// `GET /api/sessions` de cada peer, em paralelo e com prazo curto, na ordem de `ids`. `known`: o retrato que diz quem está
+/// fora do ar.
+pub(crate) async fn peer_sessions(peers: &PeerClient, ids: Vec<String>, known: Option<&FleetSnapshot>) -> Vec<(String, Result<Vec<Value>, SessionsMiss>)> {
+    let calls = ids.into_iter().map(|id| async move {
+        let off = known.is_some_and(|snap| snap.machines.iter().any(|m| m.id == id && !m.online));
+        let rows = peer_rows(peers, &id, off).await;
+        (id, rows)
     });
     join_all(calls).await
 }
 
+async fn peer_rows(peers: &PeerClient, id: &str, off: bool) -> Result<Vec<Value>, SessionsMiss> {
+    let wait = if off { OFFLINE_SESSIONS_TIMEOUT } else { PEER_SESSIONS_TIMEOUT };
+    let ask = || tokio::time::timeout(wait, peers.call(id, reqwest::Method::GET, "/api/sessions", None));
+    let (mut answer, mut waited) = (ask().await, wait);
+    // O caminho que não responde gasta o prazo inteiro, e o outro (o Connect) pode atender.
+    if answer.is_err() && !off && peers.has_untried_path(id) {
+        (answer, waited) = (ask().await, wait * 2);
+    }
+    match answer {
+        Ok(Ok(Some(Value::Array(rows)))) => Ok(rows),
+        Ok(Ok(_)) => Err(SessionsMiss::NotAList),
+        Ok(Err(error)) => Err(SessionsMiss::Failed(error)),
+        Err(_) => Err(SessionsMiss::TimedOut(waited)),
+    }
+}
 /// Um PC em `GET /api/fleet/sessions`. A lista que não veio leva `error`: vazia, ela diria "nenhuma sessão".
 #[derive(Serialize)]
 struct MachineSessions {
@@ -721,12 +722,8 @@ struct MachineSessions {
 
 async fn collect_sessions(st: &AppState) -> Vec<MachineSessions> {
     let local_id = st.current_server_id();
-    let ids = other_ids(st).await;
-    let (local, remote, known) = tokio::join!(
-        crate::list::hub::owner_rows(st),
-        peer_sessions(&st.peers, ids),
-        st.fleet.cached(&st.hangar_dir),
-    );
+    let (ids, known) = tokio::join!(other_ids(st), st.fleet.cached(&st.hangar_dir));
+    let (local, remote) = tokio::join!(crate::list::hub::owner_rows(st), peer_sessions(&st.peers, ids, known.as_ref()));
     let mut names: HashMap<String, String> = known
         .map(|snap| snap.machines.into_iter().filter_map(|m| Some((m.id, m.profile?.label?))).collect())
         .unwrap_or_default();

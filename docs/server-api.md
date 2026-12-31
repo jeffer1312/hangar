@@ -54,7 +54,7 @@ das sessões nascem, para ler) e `PUT` grava `name` e/ou `folder` (`""` volta à
 **Sessões de todos os PCs (somente o dono):** `GET /api/fleet/sessions` devolve `{machines: [{id, name?, this_machine, online, error?, sessions}]}`, esta
 máquina primeiro e depois cada PC ativo do `peers.json`. `sessions` traz as linhas de `GET /api/sessions` como cada PC as deu, e `name` é o rótulo do
 perfil da máquina. O PC cuja lista não veio aparece com `online: false`, o motivo em `error` e `sessions` vazia; se a lista que falhou é a daqui, vem
-`error` com `online: true`. Cada PC tem 2,5 s para responder, e pedidos em até 3 s dividem a mesma leitura. Uma página de outra origem pode ler, com a
+`error` com `online: true`. Cada PC tem 2,5 s para responder, mais 2,5 s pelo outro caminho quando o primeiro não respondeu; o que já estava fora do ar tem 1,2 s. Pedidos em até 3 s dividem a mesma leitura. Uma página de outra origem pode ler, com a
 credencial de aparelho do dono no `Authorization`.
 
 **Cauda sem a saída das ferramentas:** `GET /api/sessions/{name}/history?limit=N&lite=1` devolve os mesmos eventos, com os mesmos ids, ordem e cursor, sem os textos

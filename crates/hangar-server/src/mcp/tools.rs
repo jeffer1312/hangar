@@ -1771,7 +1771,7 @@ impl Tools {
 
         if !remote_peers.is_empty() {
             let single_explicit = requested_machine.is_some();
-            for (peer_id, res) in crate::fleet::peer_sessions(&self.st.peers, remote_peers).await {
+            for (peer_id, res) in crate::fleet::peer_sessions(&self.st.peers, remote_peers, None).await {
                 match res {
                     Ok(items) => {
                         for s in &items {
@@ -1779,7 +1779,7 @@ impl Tools {
                         }
                     }
                     Err(SessionsMiss::Failed(e)) if single_explicit => return Err(peer_failed(&e, &peer_id)),
-                    Err(miss @ SessionsMiss::TimedOut) if single_explicit => return Err(miss.text(&peer_id)),
+                    Err(miss) if single_explicit => return Err(miss.text(&peer_id)),
                     Err(_) => {}
                 }
             }

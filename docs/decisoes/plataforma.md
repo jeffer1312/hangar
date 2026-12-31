@@ -12987,4 +12987,8 @@ PC que não responde e só atende agente; o app do Hangar fala com cada PC, porq
 - **Por que uma rota no servidor.** A página tem uma credencial de aparelho, a de um PC. O servidor já guarda as dos outros no `peers.json`, e
   elas não saem de lá.
 - **Por que dividir a leitura por 3 s.** Cada pedido vira uma chamada por PC. Várias telas abertas, relendo sozinhas, multiplicariam isso.
+- **Por que repetir uma vez.** O endereço salvo que não responde gasta o prazo antes de o Connect ser tentado, e o PC apareceria fora do ar
+  com o Connect no ar. A repetição já começa pelo outro caminho.
+- **Por que 1,2 s para quem já estava fora.** A resposta sai quando o último PC termina: um PC desligado seguraria as sessões dos outros a cada
+  leitura. O prazo fica acima do `CUT_AFTER` do `PeerClient`, senão a chamada cortada não anota o outro caminho.
 - **Limite.** Esta máquina gravada no próprio `peers.json` com outro nome aparece duas vezes, como na tool.
