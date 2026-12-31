@@ -549,6 +549,9 @@ impl Api {
     /// O endereço salvo, mesmo quando os pedidos vão pela rede local (`route`).
     pub fn identity(&self) -> String { self.base.as_str().to_owned() }
 
+    /// O endereço da porta do dono que responde agora; `None` sem caminho confirmado até ela.
+    pub(crate) fn owner_url(&self) -> Option<String> { route::owner_port_base(self).map(String::from) }
+
     pub(crate) fn identity_str(&self) -> &str { self.base.as_str() }
 
     /// Mesmo endereço e mesmo token, sem expor o token a quem compara.

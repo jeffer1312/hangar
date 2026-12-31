@@ -51,7 +51,7 @@ sai a lista inteira. Vale igual para convidado, sobre as linhas que ele vê.
 das sessões nascem, para ler) e `PUT` grava `name` e/ou `folder` (`""` volta à padrão). `POST /api/sessions` com
 `assistant_folder: true` e `name`, sem `cwd`, abre em `<base>/<name>`, criada se faltar.
 
-**Ligar o assistente próprio (somente o dono):** a tool `connect_assistant` (`name`, `url`) abre um pedido e espera até 10 min; devolve só
+**Ligar o assistente próprio (somente o dono):** a tool `connect_assistant` (`name`, `url`) abre um pedido e espera a decisão por até 10 min (o aceite já em curso é aguardado até a chave ser emitida); devolve só
 `{status}`: `connected`, `declined` ou `timed_out`. A lista do dono recebe `event: own_assistant` com `{requests: [{id, interaction_id, origin, name, url}]}`
 ao abrir e a cada mudança. `POST /api/own-assistant/requests/{id}` com `{interaction_id, decision}` responde: `decline` devolve `{ok}`; `allow` emite a
 credencial da página e devolve `{device_id, token}`, uma única vez e sem cache. Ligar de novo tira a chave anterior. `allow` só com a senha do dono: credencial de

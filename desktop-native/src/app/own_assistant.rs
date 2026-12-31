@@ -116,12 +116,8 @@ pub(super) struct OwnAssistant {
     key_saves: u64,
     /// A última gravação da chave falhou: ela só vale até o app fechar.
     keys_unsaved: bool,
-    /// Retiradas em voo: o evento da máquina que chega no meio não as repete.
-    keys_leaving: Vec<access::Ending>,
-    /// Pediram a retirada com outra em voo: se ela falhar, vale tentar de novo.
-    keys_again: bool,
-    /// A máquina só aceita a retirada de quem tem a senha dela.
-    keys_refused: bool,
+    /// Em que pé está a retirada de cada chave que já saiu daqui.
+    keys_taking: HashMap<access::Ending, access::Taking>,
     /// Pedidos das sessões para ligar um assistente.
     cards: requests::Cards,
     _quit: Option<Subscription>,

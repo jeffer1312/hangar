@@ -18,8 +18,10 @@ struct Card { request: Request, sending: Option<bool>, error: Option<String>, ov
 /// O que acabou de ser ligado, à vista na conversa que pediu até a pessoa o abrir.
 struct Linked { origin: String, name: String }
 
+/// `allowing`: máquinas com um Ligar em voo. Cada uma só tem uma chave, e dois aceites deixariam valer a que não se guardou.
+/// Fica fora dos cartões, que a lista nova pode trocar no meio.
 #[derive(Default)]
-pub(super) struct Cards { open: HashMap<String, Vec<Card>>, linked: Option<Linked> }
+pub(super) struct Cards { open: HashMap<String, Vec<Card>>, linked: Option<Linked>, allowing: HashSet<String> }
 
 impl Cards {
     /// A lista nova da máquina. O cartão com resposta em voo fica: a máquina o fecha antes de a resposta chegar aqui. O que
@@ -112,6 +114,7 @@ impl Hangar {
     pub(in crate::app) fn own_requests_open(&self) -> bool { !self.own_assistant.cards.open.is_empty() }
 
     fn answer_own_request(&mut self, key: &str, id: &str, allow: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if allow && self.own_assistant.cards.allowing.contains(key) { return; }
         let api = self.machine_api(key);
         let Some(card) = self.own_assistant.cards.card(key, id).filter(|card| card.sending.is_none() && !card.over) else { return };
         cx.notify();
@@ -124,12 +127,14 @@ impl Hangar {
             return;
         };
         (card.sending, card.error) = (Some(allow), None);
-        let (request, at) = (card.request.clone(), api.identity());
+        let (request, route) = (card.request.clone(), api.clone());
+        if allow { self.own_assistant.cards.allowing.insert(key.to_owned()); }
         let body = json!({"interaction_id": request.interaction_id, "decision": if allow { "allow" } else { "decline" }});
         let path = request.id.clone();
         let sent = async move { api.server_send(reqwest::Method::POST, &["own-assistant", "requests", &path], Some(body), 30).await };
         let key = key.to_owned();
         run(&self.runtime, sent, window, cx, move |this: &mut Self, result, window, cx| {
+            if allow { this.own_assistant.cards.allowing.remove(&key); }
             let result = result.and_then(|reply| {
                 if !allow { return Ok(None); }
                 let text = |field: &str| reply[field].as_str().filter(|text| !text.is_empty()).map(str::to_owned);
@@ -138,6 +143,8 @@ impl Hangar {
             match result {
                 Ok(issued) => {
                     this.own_assistant.cards.remove(&key, &request.id);
+                    // O salvo pode não responder deste computador; o aceite saiu pela porta do dono que respondeu.
+                    let at = route.owner_url().unwrap_or_else(|| route.identity());
                     if let Some(issued) = issued { this.own_assistant_allowed(key, at, issued, request, window, cx); }
                 }
                 Err(error) => {
@@ -179,6 +186,7 @@ impl Hangar {
 
     fn render_own_request(&self, key: &str, card: &Card, cx: &mut Context<Self>) -> AnyElement {
         let (request, off) = (&card.request, card.sending.is_some());
+        let busy = off || self.own_assistant.cards.allowing.contains(key);
         let line = |icon: IconName, text: &str| div().flex().items_center().gap(px(10.))
             .child(div().flex_none().child(chrome::small_icon(icon, 16., theme::accent_text()))).child(div().min_w_0().whitespace_normal().child(tr(text)));
         let hangar = cx.entity().downgrade();
@@ -211,7 +219,7 @@ impl Hangar {
                     })))
             } else {
                 div().flex().items_center().gap(px(8.))
-                    .child(press(SharedString::from(format!("own-assistant-allow-{}", request.id)), Look::Primary).disabled(off).when(off, |el| el.opacity(0.7))
+                    .child(press(SharedString::from(format!("own-assistant-allow-{}", request.id)), Look::Primary).disabled(busy).when(busy, |el| el.opacity(0.7))
                         .child(tr(if card.sending == Some(true) { "own_assistant_ask_connecting" } else { "own_assistant_ask_connect" })).on_click(answer(true)))
                     .child(press(SharedString::from(format!("own-assistant-decline-{}", request.id)), Look::Plain).disabled(off).when(off, |el| el.opacity(0.7))
                         .child(tr("own_assistant_ask_later")).on_click(answer(false)))

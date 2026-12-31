@@ -17090,7 +17090,7 @@
   "native_own_assistant_linked_title": "{name} is connected",
   "native_own_assistant_linked_sub": "Address and key in place",
   "native_own_assistant_key": "Assistant key",
-  "native_own_assistant_key_sub": "With it, the page has the same access on {machine} as a device of yours. Changing the address or turning the assistant off also takes the key away.",
+  "native_own_assistant_key_sub": "With it, the page has the same access on {machine} as a device of yours. Switching to another site or turning the assistant off also takes the key away.",
   "native_own_assistant_key_remove": "Take the key away",
   "native_own_assistant_key_unsaved": "Couldn't save the key on this computer: it is lost when Hangar closes.",
   "native_own_assistant_key_stays": "Couldn't delete the key from this computer: it comes back when Hangar reopens.",

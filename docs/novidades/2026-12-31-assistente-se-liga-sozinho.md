@@ -8,4 +8,4 @@ ancora: own-assistant-mode
 
 Quando a página fica pronta, aparece um cartão na conversa. Clique em Ligar, e o assistente ganha o botão na barra de cima, sem você copiar endereço nem senha.
 
-Ele recebe uma chave só dele, que você tira em Configurações › Assistente. Trocar o endereço ou desligar o assistente também tira a chave.
+Ele recebe uma chave só dele, que você tira em Configurações › Assistente. Trocar para outro site ou desligar o assistente também tira a chave.

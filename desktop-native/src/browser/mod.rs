@@ -149,10 +149,11 @@ pub fn assistant_call(action: &str) -> String {
 }
 
 /// A resposta ao pedido `access`: onde o Hangar atende e a chave da página, ou nulos sem ela. A origem é conferida no próprio
-/// documento: entre o pedido e a entrega a página pode ter ido para outro site.
+/// documento: entre o pedido e a entrega a página pode ter ido para outro site. E antes de `isSecureContext`, que outro site
+/// pode trocar por um getter que lê este script.
 pub fn assistant_access(origin: &str, key: Option<(&str, &str)>) -> String {
     let detail = serde_json::json!({"action": "access", "url": key.map(|(url, _)| url), "token": key.map(|(_, token)| token)});
-    format!("(()=>{{if(window===top&&isSecureContext&&location.origin==={})window.dispatchEvent(new CustomEvent('hangar-assistant',{{detail:{detail}}}))}})()",
+    format!("(()=>{{if(window===top&&location.origin==={}&&isSecureContext)window.dispatchEvent(new CustomEvent('hangar-assistant',{{detail:{detail}}}))}})()",
         serde_json::Value::from(origin))
 }
 
@@ -409,7 +410,8 @@ mod tests {
     fn the_page_key_only_goes_to_the_main_frame_of_its_origin() {
         let script = super::assistant_access("https://assistant.test", Some(("http://127.0.0.1:8765/", "a'\"</script>")));
         let guard = script.find(r#"location.origin==="https://assistant.test""#).expect("confere a origem");
-        assert!(script.contains("window===top&&isSecureContext") && guard < script.find("dispatchEvent").unwrap(), "{script}");
+        let secure = script.find("isSecureContext").expect("confere o contexto");
+        assert!(script.contains("window===top&&") && guard < secure && secure < script.find("dispatchEvent").unwrap(), "{script}");
         assert!(script.contains(r#""token":"a'\"</script>""#), "o valor entra como literal JSON: {script}");
         assert!(super::assistant_access("https://assistant.test", None).contains(r#""token":null"#));
     }

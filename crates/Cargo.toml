@@ -223,6 +223,7 @@ hangar-install-setup = { path = "hangar-install-setup" }
 hangar-cliproxy-setup = { path = "hangar-cliproxy-setup" }
 hangar-managed-binary = { path = "hangar-managed-binary" }
 hangar-whatsapp = { path = "hangar-whatsapp" }
+hangar-own-assistant = { path = "hangar-own-assistant" }
 hangar-zap = { path = "hangar-zap" }
 hangar-agy-mic = { path = "hangar-agy-mic" }
 hangar-webrtc = { path = "hangar-webrtc" }

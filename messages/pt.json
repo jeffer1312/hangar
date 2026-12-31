@@ -17090,7 +17090,7 @@
   "native_own_assistant_linked_title": "{name} está ligado",
   "native_own_assistant_linked_sub": "Endereço e chave no lugar",
   "native_own_assistant_key": "Chave do assistente",
-  "native_own_assistant_key_sub": "Com ela, a página tem em {machine} o mesmo acesso de um aparelho seu. Trocar o endereço ou desligar o assistente também tira a chave.",
+  "native_own_assistant_key_sub": "Com ela, a página tem em {machine} o mesmo acesso de um aparelho seu. Trocar para outro site ou desligar o assistente também tira a chave.",
   "native_own_assistant_key_remove": "Tirar a chave",
   "native_own_assistant_key_unsaved": "Não consegui guardar a chave neste computador: ela se perde quando o Hangar fechar.",
   "native_own_assistant_key_stays": "Não consegui apagar a chave deste computador: ela volta quando o Hangar abrir de novo.",

@@ -3020,7 +3020,9 @@ impl Tools {
         let (name, origin) = self.resolve(headers).await?;
         if !origin.is_session() { return Err("own_assistant_not_a_session: só uma sessão do Hangar pede para ligar um assistente".into()); }
         self.vault_agent(&name).await?;
-        let waiting = self.st.own_assistant_requests.open(&self.vault_origin(), &name, &a.name, &a.url).map_err(|refused| refused.to_string())?;
+        // A identidade pode mudar depois da partida, e o app só acha a sessão pela atual.
+        let machine = Some(self.st.current_server_id()).filter(|id| !id.is_empty()).unwrap_or_else(|| "local".into());
+        let waiting = self.st.own_assistant_requests.open(&machine, &name, &a.name, &a.url).map_err(|refused| refused.to_string())?;
         // Só o desfecho: a credencial da página vai na resposta do dono, para o app.
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
         Ok(dict(json!({"status": waiting.settle(left).await})))

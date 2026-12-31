@@ -192,8 +192,8 @@ Quando o Ardia (Beta) está ligado e o navegador Ardia está aberto nesta máqui
         doc: r#"# Assistente próprio — guia detalhado
 
 - **O que é:** uma página web do dono que abre numa aba do Hangar do computador, com botão na barra de cima. O dono liga pelo cartão; não peça a ele para colar endereço, senha ou token.
-- **`connect_assistant` (`name`, `url`):** chame com a página já no ar e testada. `https` ou, em `http`, só endereço desta máquina: fora disso o navegador não abre o microfone e o app não entrega a chave. O cartão aparece na conversa desta sessão no app do computador. `connected`: avise o dono que o botão está na barra. `declined`: não peça de novo sem ele pedir. `timed_out`: ele não respondeu em 10 min; pergunte antes de repetir.
-- **A chave:** é só da página, sai em Configurações › Assistente e para de valer quando o dono troca o endereço ou desliga o assistente. Você nunca a recebe, e não a procure em arquivo nem no navegador.
+- **`connect_assistant` (`name`, `url`):** chame com a página já no ar e testada. `https` ou, em `http`, só endereço desta máquina: fora disso o navegador não abre o microfone e o app não entrega a chave. O cartão aparece na conversa desta sessão no app do computador. `connected`: o dono aceitou e a chave foi emitida; o app grava em seguida. Peça a ele para conferir o botão na barra e, se não aparecer, peça de novo. `declined`: não peça de novo sem ele pedir. `timed_out`: ele não respondeu em 10 min; pergunte antes de repetir.
+- **A chave:** é só da página, sai em Configurações › Assistente e para de valer quando o dono troca para outro site (outro domínio ou porta) ou desliga o assistente. Você nunca a recebe, e não a procure em arquivo nem no navegador.
 - **Do lado da página**, só no quadro principal do endereço ligado:
   - `window.hangarAssistant.features` lista o que este app atende; confira antes de pedir. `window.hangarAssistant.postMessage(JSON.stringify({type}))` manda o recado.
   - `ready`: a página carregou e pode receber pedido (sem ele, a faixa não abre). `closed`: a conversa por voz acabou.

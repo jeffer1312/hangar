@@ -1174,7 +1174,7 @@
  },
  {
   "name": "connect_assistant",
-  "description": "Pede ao dono para ligar no Hangar a página do assistente próprio dele, por um cartão no app do computador (espera até 10 min). Só a pedido do dono e com a página já no ar. `status`: `connected` (o app gravou nome e endereço, e a página pode pedir a chave dela), `declined` ou `timed_out`. A chave nunca vem aqui. Contrato da página: `hangar_help(\"own_assistant\")`.",
+  "description": "Pede ao dono para ligar no Hangar a página do assistente próprio dele, por um cartão no app do computador (espera até 10 min). Só a pedido do dono e com a página já no ar. `status`: `connected` (o dono aceitou e a chave da página foi emitida; o app dele grava em seguida), `declined` ou `timed_out`. A chave nunca vem aqui. Contrato da página: `hangar_help(\"own_assistant\")`.",
   "inputSchema": {
    "properties": {
     "name": {
