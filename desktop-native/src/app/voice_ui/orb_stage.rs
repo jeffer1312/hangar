@@ -234,7 +234,7 @@ impl OrbStage {
     }
 
     /// Texto e botões embaixo da orbe.
-    fn render_words(&self, shown: f32, turned: f32, cx: &mut Context<Self>) -> Div {
+    fn render_words(&self, shown: f32, turned: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let look = &self.look;
         let color = match look.state {
             OrbState::Listening => theme::accent_text(),
@@ -244,12 +244,13 @@ impl OrbStage {
             OrbState::Muted | OrbState::Paused => theme::muted(),
             _ => theme::text(),
         };
-        let text = div().w_full().text_center().font_weight(FontWeight::SEMIBOLD).text_color(color);
+        // Largura dita em número: em porcentagem, a quebra mede a frase mais larga que o painel e corta as pontas.
+        let text = div().w(px(self.width - 24.)).text_center().font_weight(FontWeight::SEMIBOLD).text_color(color);
         // A falha é a única que precisa caber inteira; da fala vale o fim, que é o que se acabou de dizer.
         let text = match look.state {
-            OrbState::Error => text.text_size(px(13.)).line_height(px(18.)).whitespace_normal().line_clamp(2),
+            OrbState::Error => text.text_size(px(12.5)).line_height(px(16.)).whitespace_normal().line_clamp(3),
             OrbState::Listening | OrbState::Speaking => text.text_size(px(16.)).line_height(px(21.)).overflow_hidden().whitespace_nowrap().text_ellipsis_start(),
-            _ => text.text_size(px(16.)).line_height(px(21.)).truncate(),
+            _ => text.text_size(px(16.)).line_height(px(21.)).whitespace_normal().line_clamp(2),
         }.child(look.text.clone());
         let sub = look.sub.clone().map(|sub| div().w_full().text_center().text_size(px(13.)).line_height(px(18.)).text_color(theme::muted())
             .map(|el| if look.ask.is_some() { el.whitespace_normal().line_clamp(2) } else { el.truncate() }).child(sub));
@@ -261,15 +262,17 @@ impl OrbStage {
         });
         let round = |id: &'static str, icon: IconName, label: String, fill: Hsla, ink: Hsla, cx: &App| Button::new(id)
             .custom(ButtonCustomVariant::new(cx).color(fill).foreground(ink).hover(fill.opacity(0.85)).active(fill.opacity(0.75)))
-            .icon(chrome::small_icon(icon, 16., ink)).size(px(36.)).rounded_full().accessibility_label(label.clone()).tooltip(label);
-        let (mic, mute, fill, ink) = if look.muted { (IconName::MicOff, "live_voice_unmute", theme::text(), theme::background()) }
+            // O kit dilui a cor do botão próprio a 20%: sem o fundo dito aqui, o ícone escuro some.
+            .bg(fill).icon(chrome::small_icon(icon, 16., ink)).size(px(36.)).rounded_full().accessibility_label(label.clone()).tooltip(label);
+        let (mic, mute, fill, ink) = if look.muted { (IconName::MicOff, "live_voice_unmute", theme::text(), theme::background().alpha(1.)) }
             else { (IconName::Mic, "live_voice_mute", theme::raised(), theme::text()) };
         let controls = div().flex().justify_center().gap(px(16.))
             .child(round("voice-orb-mute", mic, tr_shared(mute, &[]), fill, ink, cx).disabled(!look.live)
                 .on_click(cx.listener(|stage, _, window, cx| stage.ask_hangar(window, cx, |this, _, cx| this.toggle_voice_mute(cx)))))
             .child(round("voice-orb-stop", IconName::X, tr_shared("live_voice_stop", &[]), theme::danger(), gpui_kit::white(), cx)
                 .on_click(cx.listener(|stage, _, window, cx| stage.ask_hangar(window, cx, |this, _, cx| this.stop_voice(cx)))));
-        div().absolute().left(px(self.to.x - self.width / 2.)).top(px(self.to.y + TEXT)).w(px(self.width)).px(px(12.)).opacity(shown)
+        // Com id próprio: solto na janela, o texto é numerado junto com os das outras views, e o número de uma view guardada repete o dele.
+        div().id("voice-orb-words").role(Role::Group).absolute().left(px(self.to.x - self.width / 2.)).top(px(self.to.y + TEXT)).w(px(self.width)).px(px(12.)).opacity(shown)
             .flex().flex_col().items_center().gap(px(7.))
             .child(div().w_full().relative().top(px(6. * (1. - turned))).opacity(turned).child(text).children(sub))
             .children(ask).child(controls)
