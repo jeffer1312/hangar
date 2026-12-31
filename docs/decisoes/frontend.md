@@ -1685,6 +1685,12 @@ a sobra se distribui entre as abas visíveis. Se todas já cabem no tamanho de b
 As medidas de base guiam a rolagem. A posição e a largura ajustadas valem para o desenho, o clique e a prévia.
 A janela de filhas, a barra lateral, o seletor, a busca e o tablet não usam esse ajuste da faixa horizontal do desktop.
 
+**A página da faixa sai de uma conta só, sem ler a faixa já encolhida pelos contadores.** `TabLine` recebe as larguras de base, o espaço
+da barra para as abas e a largura do "+N", e devolve juntos as abas à vista, os contadores e as posições. Antes a conta lia a faixa já
+encolhida pelos contadores: cada "+N" que entrava ou saía desenhava um quadro errado, e em algumas larguras a página avançava
+e voltava sozinha a cada giro. Por isso o "+N" tem largura fixa (`counter_width`): o tamanho dele precisa ser conhecido antes do
+desenho. A roda, os contadores e a aba aberta usam a mesma âncora, a primeira aba da página.
+
 ## Melhorias da lista de sessões nascem desligadas (30/11/2026)
 
 > O fundo de espera da lista mudou em [30/12](#modelos-e-espera-na-lista-de-sessões-30122026).

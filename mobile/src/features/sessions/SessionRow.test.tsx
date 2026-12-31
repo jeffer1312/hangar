@@ -512,7 +512,7 @@ describe('SessionRow', () => {
     const onWorkReview = vi.fn();
     const session: AggSession = { ...base, name: 'api' };
     useVisualStore.setState({
-      entries: { [visualKey(session.serverId, session.name)]: { listing: { enabled: true, pairs: [{ id: 'p1', label: 'home', before: null, after: null, updated_at: 1 }] } } as never },
+      entries: { [visualKey(session.serverId, session.name)]: { listing: { pairs: [{ id: 'p1', label: 'home', before: null, after: null, updated_at: 1 }] } } as never },
     });
     const { container, root } = await render(session, { onWorkReview });
     try {
@@ -527,6 +527,17 @@ describe('SessionRow', () => {
       useVisualStore.setState({ entries: {} });
       act(() => root.unmount());
     }
+  });
+
+  it('telas guardadas, sem revisão do conector: o menu abre a folha', async () => {
+    const onWorkReview = vi.fn();
+    useVisualStore.setState({ entries: { [visualKey('s1', 'api')]: { listing: { pairs: [{ id: 'p1' }] } } as never } });
+    try {
+      const { container, root } = await render({ ...base, name: 'api', provider: 'claude' }, { onWorkReview });
+      await act(async () => { container.querySelector<HTMLButtonElement>('[data-action="visual"]')!.click(); });
+      expect(onWorkReview).toHaveBeenCalledWith(expect.objectContaining({ name: 'api' }));
+      act(() => root.unmount());
+    } finally { useVisualStore.setState({ entries: {} }); }
   });
 
   it('orquestrador com cwd: menu só com Git', async () => {
@@ -564,18 +575,6 @@ describe('SessionRow', () => {
       expect(paused.container.querySelector('[data-menu]')?.getAttribute('data-menu')).toBe('rename delete');
       act(() => paused.root.unmount());
     } finally { vi.useRealTimers(); }
-  });
-
-  it('interruptor das telas desligado, sem revisão do conector: o menu ainda abre a folha', async () => {
-    const onWorkReview = vi.fn();
-    useVisualStore.setState({ entries: { [visualKey('s1', 'api')]: { listing: { enabled: false, session: false, pairs: [] }, error: null, loading: false } } });
-    try {
-      const { container, root } = await render({ ...base, name: 'api', provider: 'claude' }, { onWorkReview });
-      expect(container.querySelector('[data-menu]')?.getAttribute('data-menu')).toBe('rename visual delete');
-      await act(async () => { container.querySelector<HTMLButtonElement>('[data-action="visual"]')!.click(); });
-      expect(onWorkReview).toHaveBeenCalledWith(expect.objectContaining({ name: 'api' }));
-      act(() => root.unmount());
-    } finally { useVisualStore.setState({ entries: {} }); }
   });
 
   it.each([

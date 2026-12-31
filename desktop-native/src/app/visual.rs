@@ -1,10 +1,9 @@
-//! Prints de antes e depois da página aberta no navegador da sessão: a seção Telas do painel Contexto (com o interruptor da
-//! conversa), o cartão no fim do turno da conversa e a comparação (a cortina de `work_review::compare`).
+//! Prints de antes e depois da página aberta no navegador da sessão: a seção Telas do painel Contexto, o cartão no
+//! fim do turno da conversa e a comparação (a cortina de `work_review::compare`).
 //! Tudo vem das rotas `visual` da sessão, só do dono; o evento `visual` do chat manda reler a lista.
 use super::*;
 use super::device::Remote;
 use super::work_review::compare;
-use gpui_kit::component::switch::Switch;
 use std::{collections::BTreeSet, rc::Rc};
 
 pub(in crate::app) mod model;
@@ -57,8 +56,6 @@ pub(super) struct Panel {
     images: MediaCache<ImageKey>,
     /// Imagem que falhou e em qual leitura; tentar a cada desenho seria um laço.
     failed: HashMap<ImageKey, u64>,
-    toggling: bool,
-    toggle_error: Option<String>,
     saving_masks: bool,
     mask_error: Option<String>,
     /// Pares dispensados do cartão na conversa por sessão (continuam na seção Telas do Contexto).
@@ -80,7 +77,7 @@ pub(super) struct Panel {
 impl Default for Panel {
     fn default() -> Self {
         Self { owner: None, read: Remote::default(), reads: 0, round: 0, images: MediaCache::with_budget(IMAGE_BUDGET), failed: HashMap::new(),
-            toggling: false, toggle_error: None, saving_masks: false, mask_error: None, dismissed: HashMap::new(), pending_rename: None,
+            saving_masks: false, mask_error: None, dismissed: HashMap::new(), pending_rename: None,
             dismiss_gen: 0, placed: None, compare: None, expanded_pair: None, load_handle: None }
     }
 }
@@ -338,10 +335,10 @@ impl Hangar {
         panel.expanded_pair = None;
         panel.round += 1;
         panel.read.reset();
-        (panel.owner, panel.placed, panel.toggling, panel.toggle_error, panel.saving_masks, panel.mask_error) = (owner, None, false, None, false, None);
+        (panel.owner, panel.placed, panel.saving_masks, panel.mask_error) = (owner, None, false, None);
     }
 
-    /// Evento `visual` do chat: a lista da sessão mudou (par novo, máscara, interruptor).
+    /// Evento `visual` do chat: a lista da sessão mudou (par novo, máscara).
     pub(super) fn visual_event(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.visual.owner.is_none() || self.visual.owner != self.visual_owner() { self.sync_visual(window, cx); return; }
         self.load_visual(window, cx);
@@ -403,11 +400,7 @@ impl Hangar {
         let panel = &mut self.visual;
         for image in panel.images.retain(keep) { cx.drop_image(image, Some(window)); }
         panel.failed.retain(|key, _| keep(key));
-        if panel.expanded_pair.as_ref().is_some_and(|id| !current.contains_key(id))
-            || !listing.as_ref().is_some_and(|l| l.enabled)
-        {
-            panel.expanded_pair = None;
-        }
+        if panel.expanded_pair.as_ref().is_some_and(|id| !current.contains_key(id)) { panel.expanded_pair = None; }
         if let Some(owner) = &panel.owner
             && !self.sidebar.renaming.contains(&super::sidebar::Target::new(&owner.0, &owner.1))
             && panel.pending_rename.as_ref().is_none_or(|(old, _)| old != owner)
@@ -464,37 +457,6 @@ impl Hangar {
             };
             for old in this.visual.images.insert(key, state) { cx.drop_image(old, Some(window)); }
         });
-    }
-
-    /// O interruptor da conversa: desligar grava a escolha; ligar volta ao padrão (ligado).
-    fn toggle_visual_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.visual.toggling { return; }
-        let Some((server, name)) = self.visual.owner.clone() else { return };
-        let Some(listing) = self.visual.listing() else { return };
-        let choice = model::session_choice(listing.enabled);
-        let Some(api) = self.api_for(&server) else { return };
-        (self.visual.toggling, self.visual.toggle_error) = (true, None);
-        let round = self.visual.round;
-        let request = async move {
-            let value = api.request(&name, reqwest::Method::PUT, &["visual"], None, Some(json!({"enabled": choice})), 15).await?;
-            serde_json::from_value::<Listing>(value).map_err(|_| Failure::local("invalid_response"))
-        };
-        run(&self.runtime, request, window, cx, move |this: &mut Hangar, result, window, cx| {
-            if this.visual.round != round { return; }
-            this.visual.toggling = false;
-            match result {
-                // Uma leitura ou máscara que chegou durante o PUT é mais nova que os pares da resposta: dela fica só o
-                // interruptor, e a releitura traz os pares de depois dele.
-                Ok(answer) => {
-                    if !answer.enabled { this.visual.expanded_pair = None; }
-                    if let Some(Ok(Some(listing))) = this.visual.read.value.as_mut() { listing.take_switch(&answer); }
-                    this.load_visual(window, cx);
-                    this.visual_changed(cx);
-                }
-                Err(error) => this.visual.toggle_error = Some(Self::read_failure(&error)),
-            }
-        });
-        cx.notify();
     }
 
     /// Grava as máscaras do par `id`: o servidor refaz a diferença e devolve o par com a mudança nova.
@@ -606,23 +568,9 @@ impl Hangar {
             Ok(Some(listing)) => listing,
         };
         self.visual.images.next_frame();
-        let toggling = self.visual.toggling;
-        let switch = div().flex().items_center().text_color(theme::muted())
-            .min_w_0().gap(px(10.)).text_size(px(12.5)).whitespace_normal()
-            .child(tr_shared("visual_switch", &[]))
-            .child(Switch::new("visual-session").checked(listing.enabled).disabled(toggling).tooltip(tr_shared("visual_switch_hint", &[]))
-                .accessibility_label(tr_shared("visual_switch", &[]))
-                .on_click(cx.listener(|this, _: &bool, window, cx| this.toggle_visual_session(window, cx))));
-        let head = super::popup::anchor(div().relative().flex().items_center().gap_2()
-            .flex_wrap().justify_between(), crate::tour::anchors::VISUAL_SCREENS)
-            .child(title(Some(listing.pairs.len()))).child(switch);
-        let mut body = div().flex().flex_col().child(head);
-        if let Some(error) = self.visual.toggle_error.clone() {
-            body = body.child(div().id("visual-toggle-error").role(Role::Alert).mt(px(8.)).text_size(px(12.5)).text_color(theme::danger()).whitespace_normal().child(error));
-        }
-        if !listing.enabled {
-            return Some(body.child(div().mt(px(10.)).text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(tr_shared("visual_off", &[]))));
-        }
+        let head = super::popup::anchor(div().relative().flex().items_center(), crate::tour::anchors::VISUAL_SCREENS)
+            .child(title(Some(listing.pairs.len())));
+        let body = div().flex().flex_col().child(head);
         if listing.pairs.is_empty() {
             let empty = tr_shared("visual_empty", &[]);
             let end = empty.find('.').map_or(empty.len(), |at| at + 1);
@@ -785,7 +733,6 @@ mod tests {
         panel.owner = Some(("srv".into(), "sess".into()));
         let seq = panel.read.start();
         panel.read.finish(seq, Ok(Some(Listing {
-            enabled: true,
             pairs: vec![pair("p2", 250_000), pair("p1", 150_000)],
         })));
         panel.reads = 1;
@@ -813,7 +760,7 @@ mod tests {
         let mut panel = Panel::default();
         panel.owner = Some(("srv".into(), "sess".into()));
         let seq = panel.read.start();
-        panel.read.finish(seq, Ok(Some(Listing { enabled: true, pairs: vec![pair("p1", 150_000)] })));
+        panel.read.finish(seq, Ok(Some(Listing { pairs: vec![pair("p1", 150_000)] })));
         panel.reads = 1;
         let events = vec![event("user_msg", 100.), event("assistant_msg", 101.)];
         let items = vec![Item::Event(0), Item::Event(1)];
@@ -825,7 +772,6 @@ mod tests {
 
         let seq = panel.read.start();
         panel.read.finish(seq, Ok(Some(Listing {
-            enabled: true,
             pairs: vec![pair("p2", 160_000), pair("p1", 150_000)],
         })));
         panel.reads = 2;
@@ -838,7 +784,7 @@ mod tests {
         let mut panel = Panel::default();
         panel.owner = Some(("srv".into(), "old".into()));
         let seq = panel.read.start();
-        panel.read.finish(seq, Ok(Some(Listing { enabled: true, pairs: vec![pair("p1", 150_000)] })));
+        panel.read.finish(seq, Ok(Some(Listing { pairs: vec![pair("p1", 150_000)] })));
         panel.reads = 1;
         let events = vec![event("user_msg", 100.), event("assistant_msg", 101.)];
         let items = vec![Item::Event(0), Item::Event(1)];

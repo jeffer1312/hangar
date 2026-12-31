@@ -19,7 +19,7 @@ pub const KEPT: usize = 30;
 pub struct Pair {
     pub id: String,
     pub url: String,
-    /// "auto" (hooks do turno), "tool" (visual_check) ou "owner" (botões do dono no navegador).
+    /// "tool" (visual_check), "owner" (botões do dono no navegador) ou "auto" (pares antigos, tirados sozinhos no turno).
     pub source: String,
     pub created_at: u64,
     pub width: u32,
@@ -67,12 +67,6 @@ pub struct CompleteMeta<'a> {
     pub after_masks: &'a ViewportMasks,
     pub vw: u32,
     pub html_error: Option<&'a str>,
-}
-
-#[derive(Default, Serialize, Deserialize)]
-struct Settings {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    enabled: Option<bool>,
 }
 
 pub struct Store {
@@ -174,17 +168,6 @@ impl Store {
         if let Ok(path) = self.doc(name, id, kind) { let _ = std::fs::remove_file(path); }
     }
 
-    /// A escolha da conversa; sem ela, ligado.
-    pub fn session_choice(&self, name: &str) -> Option<bool> {
-        read::<Settings>(&self.session(name).join("settings.json")).and_then(|s| s.enabled)
-    }
-
-    pub fn enabled(&self, name: &str) -> bool { self.session_choice(name).unwrap_or(true) }
-
-    pub fn set_session_enabled(&self, name: &str, enabled: Option<bool>) -> io::Result<()> {
-        write(&self.session(name).join("settings.json"), &Settings { enabled })
-    }
-
     /// Grava um dos prints (`before` ou `after`) do par; o servidor manda o app gravar direto em `file`.
     pub fn save(&self, name: &str, id: &str, side: &str, png: &[u8]) -> io::Result<PathBuf> {
         let path = self.file(name, id, side)?;
@@ -215,13 +198,11 @@ impl Store {
     /// vida do nome quando o print começou; encerrada, nada é publicado.
     pub fn complete(&self, name: &str, id: &str, url: &str, source: &str, created_at: u64, life: u64) -> io::Result<Pair> {
         let none = ViewportMasks::default();
-        self.complete_captured(name, CompleteMeta { id, url, source, created_at, life, before_masks: &none, after_masks: &none, vw: 0, html_error: None }, true)?
-            .ok_or_else(|| io::Error::other("par inesperado descartado"))
+        self.complete_captured(name, CompleteMeta { id, url, source, created_at, life, before_masks: &none, after_masks: &none, vw: 0, html_error: None })
     }
 
-    /// Conclui um par com máscaras automáticas medidas na viewport (ex.: selo de dev do Next.js) e controle sobre manter
-    /// ou descartar comparações de 0%.
-    pub fn complete_captured(&self, name: &str, meta: CompleteMeta<'_>, keep_unchanged: bool) -> io::Result<Option<Pair>> {
+    /// Conclui um par com máscaras automáticas medidas na viewport (ex.: selo de dev do Next.js).
+    pub fn complete_captured(&self, name: &str, meta: CompleteMeta<'_>) -> io::Result<Pair> {
         let mut pair = Pair { id: meta.id.to_owned(), url: meta.url.to_owned(), source: meta.source.to_owned(), created_at: meta.created_at,
             width: 0, height: 0, before_bytes: size(&self.file(name, meta.id, "before")?), after_bytes: size(&self.file(name, meta.id, "after")?),
             changed: 0.0, regions: Vec::new(), masks: Vec::new(),
@@ -230,17 +211,12 @@ impl Store {
         if pair.html {
             pair.html_changes = read::<crate::html_diff::HtmlDiff>(&self.doc(name, meta.id, "html-diff.json")?).map(|d| d.counts());
         }
-        let png = self.analyze(name, &mut pair, Some((meta.before_masks, meta.after_masks)), keep_unchanged)?;
+        let png = self.analyze(name, &mut pair, Some((meta.before_masks, meta.after_masks)))?;
         let lives = self.lives();
         if !lives.is(name, meta.life) { return Err(ended()) }
-        let Some(png) = png else {
-            self.discard(name, meta.id)?;
-            self.drop_empty(name);
-            return Ok(None)
-        };
         self.publish(&lives, name, &pair, &png)?;
         self.prune(name)?;
-        Ok(Some(pair))
+        Ok(pair)
     }
 
     /// Troca as máscaras e refaz a diferença (o cache de diff.png vale para as máscaras gravadas). Cada máscara é
@@ -254,18 +230,16 @@ impl Store {
             let r = Rect { x, y, w: m.x.saturating_add(m.w).min(w) - x, h: m.y.saturating_add(m.h).min(h) - y };
             (r.w > 0 && r.h > 0).then_some(r)
         }).collect();
-        let png = self.analyze(name, &mut pair, None, true)?.ok_or_else(|| io::Error::other("diferença ausente"))?;
+        let png = self.analyze(name, &mut pair, None)?;
         let lives = self.lives();
         if !lives.is(name, life) { return Err(ended()) }
         self.publish(&lives, name, &pair, &png)?;
         Ok(pair)
     }
 
-    /// Calcula a diferença e preenche o par; devolve o diff.png, ainda sem gravar (`None` quando `keep_unchanged` é
-    /// falso e a tela não mudou). Quando `auto_masks` vem preenchido, converte os retângulos da viewport para pixels do
-    /// print e preenche `pair.masks` antes de comparar.
-    fn analyze(&self, name: &str, pair: &mut Pair, auto_masks: Option<(&ViewportMasks, &ViewportMasks)>, keep_unchanged: bool)
-        -> io::Result<Option<Vec<u8>>> {
+    /// Calcula a diferença e preenche o par; devolve o diff.png, ainda sem gravar. Quando `auto_masks` vem
+    /// preenchido, converte os retângulos da viewport para pixels do print e preenche `pair.masks` antes de comparar.
+    fn analyze(&self, name: &str, pair: &mut Pair, auto_masks: Option<(&ViewportMasks, &ViewportMasks)>) -> io::Result<Vec<u8>> {
         let before = decode(&self.file(name, &pair.id, "before")?)?;
         let after = decode(&self.file(name, &pair.id, "after")?)?;
         if let Some((bm, am)) = auto_masks {
@@ -274,10 +248,9 @@ impl Store {
         }
         let c = compare(&before, &after, &pair.masks, &Options::default());
         (pair.width, pair.height, pair.changed, pair.regions) = (c.width, c.height, c.changed, c.regions);
-        if !keep_unchanged && pair.changed == 0.0 && pair.regions.is_empty() { return Ok(None) }
         let mut png = Vec::new();
         c.image.write_to(&mut io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(io::Error::other)?;
-        Ok(Some(png))
+        Ok(png)
     }
 
     /// diff.png e pair.json como uma revisão só: os dois ficam prontos ao lado antes de trocar qualquer um, e a
@@ -325,7 +298,7 @@ impl Store {
         Ok(())
     }
 
-    /// A sessão trocou de nome: os pares e o interruptor vão junto, e as vidas dos dois nomes acabam. `Ok(false)`: não
+    /// A sessão trocou de nome: os pares vão junto, e as vidas dos dois nomes acabam. `Ok(false)`: não
     /// havia o que mover. A pasta que sobrou no nome novo é de sessão que já acabou (o nome está sendo tomado agora) e
     /// sai, haja ou não o que mover.
     pub fn rename(&self, old: &str, new: &str) -> io::Result<bool> {
@@ -393,11 +366,6 @@ fn size(path: &Path) -> u64 { std::fs::metadata(path).map(|m| m.len()).unwrap_or
 
 fn read<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
     std::fs::read(path).ok().and_then(|raw| serde_json::from_slice(&raw).ok())
-}
-
-fn write<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
-    if let Some(dir) = path.parent() { std::fs::create_dir_all(dir)?; }
-    hangar_core::fs::atomic_write(path, &serde_json::to_vec(value).map_err(io::Error::other)?)
 }
 
 #[cfg(test)]
@@ -526,50 +494,6 @@ mod tests {
     }
 
     #[test]
-    fn the_session_starts_on_and_only_its_choice_turns_it_off() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::new(dir.path().to_owned());
-        assert!(store.enabled("s"));
-        store.set_session_enabled("s", Some(false)).unwrap();
-        assert!(!store.enabled("s"));
-        store.set_session_enabled("s", None).unwrap();
-        assert!(store.enabled("s"));
-    }
-
-    #[test]
-    fn an_unchanged_pair_is_discarded_when_only_changes_are_kept() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::new(dir.path().to_owned());
-        let life = store.life("s");
-        let none = ViewportMasks::default();
-        let complete = |id: &str, created_at: u64, life: u64| store.complete_captured("s", CompleteMeta { id, url: "u", source: "auto", created_at, life,
-            before_masks: &none, after_masks: &none, vw: 0, html_error: None }, false);
-        store.save("s", "1-0", "before", &png([255, 255, 255, 255])).unwrap();
-        store.save("s", "1-0", "after", &png([255, 255, 255, 255])).unwrap();
-        assert_eq!(complete("1-0", 1, life).unwrap(), None);
-        assert!(store.list("s").is_empty());
-        assert!(!dir.path().join(folder("s")).exists(), "par de 0% descartado não deixa pasta vazia");
-
-        // Com um par anterior real, o de 0% sai sem mexer nele.
-        store.save("s", "2-0", "before", &png([255, 255, 255, 255])).unwrap();
-        store.save("s", "2-0", "after", &png([0, 0, 0, 255])).unwrap();
-        let kept = complete("2-0", 2, store.life("s")).unwrap().unwrap();
-        store.save("s", "3-0", "before", &png([0, 0, 0, 255])).unwrap();
-        store.save("s", "3-0", "after", &png([0, 0, 0, 255])).unwrap();
-        assert_eq!(complete("3-0", 3, store.life("s")).unwrap(), None);
-        assert_eq!(store.list("s"), vec![kept]);
-        assert!(!store.dir("s", "3-0").unwrap().exists());
-
-        // Vida encerrada antes de terminar: devolve erro e não apaga nada da vida nova.
-        let ended_life = store.life("s");
-        store.forget("s").unwrap();
-        store.save("s", "4-0", "before", &png([10, 10, 10, 255])).unwrap();
-        store.save("s", "4-0", "after", &png([10, 10, 10, 255])).unwrap();
-        assert_eq!(complete("4-0", 4, ended_life).unwrap_err().kind(), io::ErrorKind::NotFound);
-        assert!(store.dir("s", "4-0").unwrap().exists(), "vida encerrada não apaga pasta da nova vida");
-    }
-
-    #[test]
     fn automatic_viewport_masks_ignore_only_the_badge_and_merge_across_shots() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path().to_owned());
@@ -589,8 +513,8 @@ mod tests {
         let after_masks = ViewportMasks { width: 100.0, height: 50.0, rects: vec![[4.0, 38.0, 10.0, 10.0]] };
         let meta = CompleteMeta { id: "1-0", url: "u", source: "auto", created_at: 1, life: store.life("s"),
             before_masks: &before_masks, after_masks: &after_masks, vw: 100, html_error: None };
-        assert_eq!(store.complete_captured("s", meta, false).unwrap(), None, "só o selo mudou: descarta como 0%");
-        assert!(store.list("s").is_empty());
+        let unchanged = store.complete_captured("s", meta).unwrap();
+        assert!(unchanged.changed == 0.0 && unchanged.regions.is_empty(), "só o selo mudou: {unchanged:?}");
 
         // Se outra área também mudou, o par fica gravado com a máscara única fundida do selo e só a área real conta.
         for y in 10..30 { for x in 100..140 { after_img.put_pixel(x, y, Rgba([0, 0, 0, 255])); } }
@@ -598,7 +522,7 @@ mod tests {
         store.save("s", "2-0", "after", &encode(&after_img)).unwrap();
         let meta = CompleteMeta { id: "2-0", url: "u", source: "auto", created_at: 2, life: store.life("s"),
             before_masks: &before_masks, after_masks: &after_masks, vw: 100, html_error: None };
-        let kept = store.complete_captured("s", meta, false).unwrap().unwrap();
+        let kept = store.complete_captured("s", meta).unwrap();
         assert_eq!(kept.masks, vec![Rect { x: 8, y: 76, w: 60, h: 20 }]);
         assert_eq!(kept.regions, vec![Rect { x: 100, y: 10, w: 40, h: 20 }]);
     }
@@ -639,7 +563,7 @@ mod tests {
             for kind in docs { store.save_doc("s", id, kind, b"<p>x</p>").unwrap(); }
             let meta = CompleteMeta { id, url: "u", source: "tool", created_at: 1, life: store.life("s"), before_masks: &none,
                 after_masks: &none, vw: 1280, html_error: None };
-            let pair = store.complete_captured("s", meta, true).unwrap().unwrap();
+            let pair = store.complete_captured("s", meta).unwrap();
             assert_eq!(pair.html, docs.len() == 2, "{id}");
             assert_eq!(pair.vw, 1280);
         }

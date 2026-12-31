@@ -41,10 +41,7 @@ No CLI: saída `ok: ...` ou `erro: ...` (exit 1 em `erro:` ou falha de transport
 - **`visual_check`** (MCP) — comparação visual antes/depois com diff de pixels (`state: "before"`
   **antes** de editar o front, `state: "after"` depois; `url` opcional). Como `after` recarrega a
   página e restaura só a rolagem, use para telas/URLs que sobrevivem ao reload (abrir a tela antes da
-  edição, comparar várias telas ou em agentes sem captura automática; para estados transitórios como
-  modais abertos, use `shot`). No Claude, com o interruptor da conversa ligado e página local aberta,
-  editar sem chamar `visual_check` tira o par automaticamente no fim do turno (também no Code Mode;
-  edição por comando de shell, como `sed`, não dispara). Pedido "compara a tela" = `before` com a
+  edição, comparar várias telas; para estados transitórios como modais abertos, use `shot`). Pedido "compara a tela" = `before` com a
   `url`, a mudança, `after`; o `after` pode ser chamado de novo no mesmo turno. O `after` devolve
   em `compare` o caminho da comparação em HTML (página inteira, o que mudou marcado), que o dono abre
   pelo cartão e o agente abre com `browser_open`. Tool ausente nos primeiros segundos da sessão: o MCP
@@ -58,8 +55,7 @@ No CLI: saída `ok: ...` ou `erro: ...` (exit 1 em `erro:` ou falha de transport
 1. O CLI acha o navegador da sua sessão sozinho (sidecar sem terminal, tmux com terminal).
    `open <url>` (nasce em 1280×800 mesmo fora da tela; passa ao tamanho do painel quando o usuário
    abre a sessão) → agir/ler → `close` (**feche ao terminar**; deixe aberto só se continuar usando
-   ou se o usuário for testar, informando isso). Num turno que editou arquivo com página local aberta,
-   não feche antes de o turno acabar: o print de depois sai dessa página no fim do turno.
+   ou se o usuário for testar, informando isso).
    Mockup: `open <arquivo.html>` direto, sem servidor local; mudou o arquivo, `open` de novo.
 2. Com navegador já aberto, prefira `goto <url>` (sem navegador aberto, ele abre), `back` (`Alt+ArrowLeft` não volta) ou `reload`
    (`open` traz o painel à frente se a sessão estiver na tela).

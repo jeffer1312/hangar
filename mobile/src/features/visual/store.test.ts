@@ -8,12 +8,12 @@ vi.mock('@hangar/core', async (original) => ({
 }));
 vi.mock('../../stores/servers', () => ({ useServers: Object.assign(() => null, { getState: () => ({ servers: [] }) }) }));
 
-import { _resetVisualForTests, applyVisualListing, applyVisualPair, beginVisualRename, dismissVisualPairs, reloadVisual, renameVisualDismissed, useVisualStore, visualKey, watchVisual } from './store';
+import { _resetVisualForTests, applyVisualPair, beginVisualRename, dismissVisualPairs, reloadVisual, renameVisualDismissed, useVisualStore, visualKey, watchVisual } from './store';
 
 const server: Server = { id: 'srv', label: 'pc', baseUrl: 'http://pc:8765', token: 'tok' };
 const pair = (id: string, changed = 0.1) => parseVisualPair({ id, url: 'http://x/a', source: 'auto', created_at: 1, width: 10, height: 10,
   before_bytes: 1, after_bytes: 1, changed, regions: [], masks: [] })!;
-const listing = (...pairs: ReturnType<typeof pair>[]): VisualListing => ({ enabled: true, session: null, pairs });
+const listing = (...pairs: ReturnType<typeof pair>[]): VisualListing => ({ pairs });
 const entry = () => useVisualStore.getState().entries[visualKey('srv', 'sess')];
 // As leituras são promessas já resolvidas: algumas voltas de microtarefa bastam.
 const settle = async () => { for (let turn = 0; turn < 20; turn++) await Promise.resolve(); };
@@ -67,13 +67,17 @@ describe('prints por sessão', () => {
   it('leitura que saiu antes de uma gravação não a desfaz, nem com o resultado nem com o erro, e lê de novo', async () => {
     let answer!: (value: VisualListing) => void;
     let fail!: (err: unknown) => void;
-    core.reply = [() => new Promise((resolve) => { answer = resolve; }), async () => ({ ...listing(pair('a')), enabled: false })];
+    core.reply = [async () => listing(pair('a'))];
     stops.push(watchVisual(server, 'sess'));
-    applyVisualListing('srv', 'sess', { ...listing(pair('a')), enabled: false });
+    await settle();
+    core.reply = [() => new Promise((resolve) => { answer = resolve; }), async () => listing(pair('a', 0.5))];
+    core.calls = 0;
+    reloadVisual('srv', 'sess');
+    applyVisualPair('srv', 'sess', pair('a', 0.5));
     answer(listing(pair('a'), pair('velho')));
     await settle();
     expect(entry()).toMatchObject({ error: null, loading: false });
-    expect(entry()!.listing).toMatchObject({ enabled: false, pairs: [{ id: 'a' }] });
+    expect(entry()!.listing!.pairs).toMatchObject([{ id: 'a', changed: 0.5 }]);
     expect(core.calls).toBe(2);
 
     core.reply = [() => new Promise((_resolve, reject) => { fail = reject; }), async () => listing(pair('a', 0.9))];
