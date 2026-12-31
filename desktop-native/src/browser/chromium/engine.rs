@@ -413,8 +413,9 @@ impl Surface {
                     super::fluid::give_up(&e);
                     let _ = self.events.try_send(Event::Closed);
                 }
-                let open = !lock(&self.slot).closed;
-                self.pass(open.then_some(id));
+                // Textura que falhou não é confirmada: a placa ainda pode estar lendo, e a página vai fechar.
+                let answers = !data.is_shared() && !lock(&self.slot).closed;
+                self.pass(answers.then_some(id));
             }
         }
     }

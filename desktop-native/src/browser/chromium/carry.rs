@@ -200,14 +200,14 @@ pub async fn sync_ardia(browser: Rc<Browser>, profile: PathBuf, ardia_db: PathBu
 }
 
 /// Os logins que o assistente próprio tinha no Chromium, no navegador que entrou no lugar dele. `false` quando vale tentar
-/// de novo na próxima abertura (chaveiro trancado, sem `sqlite3`).
+/// de novo na próxima abertura (chaveiro trancado, sem `sqlite3`, disco cheio).
 pub(super) async fn bring(browser: &Browser, cookies: PathBuf, background: &BackgroundExecutor) -> bool {
     let read = background.spawn(async move { disk::read(&disk::chrome_file(cookies)) }).await;
     let cookies = match read {
         Ok(cookies) => cookies,
         Err(e) => {
             crate::log_line(&format!("assistant: logins not brought from Chromium: {} {}", e.status_key(), e.detail()));
-            return !matches!(e, DiskError::NoSqlite | DiskError::NoKey | DiskError::NoKeyTool);
+            return false;
         }
     };
     let locked = cookies.iter().any(|c| c.get("__locked").is_some());

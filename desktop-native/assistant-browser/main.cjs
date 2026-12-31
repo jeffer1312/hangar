@@ -39,7 +39,7 @@ function guard() {
 class Page {
   constructor() {
     this.number = ++created; this.target = `assistant-${this.number}`; this.session = `session-${this.target}`;
-    this.size = { width: 1280, height: 800 }; this.casting = false; this.frame = 0; this.painted = 0;
+    this.size = { width: 1280, height: 800 }; this.casting = false; this.frame = 0; this.paints = 0;
     this.proof = null; this.sent = null; this.waiting = null; this.first = null;
     this.window = new BrowserWindow({ ...this.size, show: false, frame: false, transparent: true, backgroundColor: '#00000000',
       webPreferences: { offscreen: { useSharedTexture: true, deviceScaleFactor: 1 }, backgroundThrottling: false, sandbox: true } });
@@ -95,7 +95,7 @@ class Page {
     // A lista aberta de um `<select>` vem numa textura só dela, sem a página em volta.
     if (texture.textureInfo.widgetType === 'popup') return texture.release();
     if (texture.textureInfo.handle.nativePixmap.planes.length !== 1) { texture.release(); return this.unfit('textura em mais de um plano'); }
-    this.painted = Date.now();
+    this.paints++;
     if (this.first) {
       this.proof = texture;
       this.first.resolve(this.describe(texture));
@@ -153,9 +153,9 @@ class Page {
   /** O processo da placa caiu: ele volta sozinho, e a página tem de voltar a pintar com ela. */
   recover() {
     if (!this.casting) return;
-    const fell = Date.now();
+    const before = this.paints;
     this.web.invalidate();
-    setTimeout(() => { if (this.casting && this.painted < fell && !this.web.isDestroyed()) this.unfit('a placa de vídeo não voltou'); }, FIRST_FRAME_MS);
+    setTimeout(() => { if (this.casting && this.paints === before && !this.web.isDestroyed()) this.unfit('a placa de vídeo não voltou'); }, FIRST_FRAME_MS);
   }
 
   /** Em px de CSS. A página nasce do tamanho do quadro, e a densidade vem do `Emulation.setDeviceMetricsOverride`. */

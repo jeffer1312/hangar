@@ -132,6 +132,11 @@ pub async fn install() {
 }
 
 async fn download(home: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(home).map_err(|error| format!("{}: {error}", home.display()))?;
+    // Outro Hangar com a mesma pasta pessoal divide esta instalação.
+    let lock = std::fs::File::create(home.join(".lock")).map_err(|error| error.to_string())?;
+    lock.try_lock().map_err(|error| format!("another Hangar is installing it: {error}"))?;
+    if super::launch::usable(&home.join(VERSION).join("electron")) { return Ok(()); }
     // Na mesma pasta do destino: a troca final é um rename, que não deixa pasta pela metade.
     let staging = home.join(STAGING);
     let clean = |folder: PathBuf| async move {
@@ -154,8 +159,9 @@ async fn unpack(home: &Path, staging: &Path) -> Result<(), String> {
         let failed = |error: std::io::Error| error.to_string();
         let mut archive = zip::ZipArchive::new(std::fs::File::open(&zip).map_err(failed)?).map_err(|error| error.to_string())?;
         archive.extract(&unpacked).map_err(|error| error.to_string())?;
-        for old in std::fs::read_dir(&home).map_err(failed)?.flatten().filter(|entry| !entry.file_name().to_string_lossy().starts_with('.')) {
-            std::fs::remove_dir_all(old.path()).map_err(failed)?;
+        for old in std::fs::read_dir(&home).map_err(failed)? {
+            let old = old.map_err(failed)?;
+            if !old.file_name().to_string_lossy().starts_with('.') { std::fs::remove_dir_all(old.path()).map_err(failed)?; }
         }
         std::fs::rename(&unpacked, home.join(VERSION)).map_err(failed)
     }).await.map_err(|error| error.to_string())?

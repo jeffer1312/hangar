@@ -27,6 +27,26 @@ const UNPREMULTIPLY: &str = "
     return vec4<f32>(color.rgb / max(color.a, 1. / 255.), color.a);
 }";
 
+/// Espera a página terminar de desenhar na textura: o Vulkan não faz isso sozinho.
+fn drawn(texture: &std::os::fd::OwnedFd) -> Result<(), String> {
+    use std::os::fd::AsRawFd;
+    let until = Instant::now() + COPY_WAIT;
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        let mut busy = libc::pollfd { fd: texture.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        // SAFETY: um descritor vivo, e o tamanho é o da lista.
+        match unsafe { libc::poll(&mut busy, 1, left.as_millis() as i32) } {
+            0 => return Err("a página não terminou de desenhar a textura".into()),
+            n if n > 0 && busy.revents & libc::POLLIN != 0 => return Ok(()),
+            n if n > 0 => return Err(format!("esperar a textura: revents {}", busy.revents)),
+            _ => {
+                let error = std::io::Error::last_os_error();
+                if error.kind() != std::io::ErrorKind::Interrupted { return Err(format!("esperar a textura: {error}")); }
+            }
+        }
+    }
+}
+
 /// Passa a textura de outro processo (`spec`, de `assistant-browser/main.cjs`) para uma do app, em `reuse` se ainda couber. Volta
 /// só com a passagem terminada: depois disso a página desenha de novo na dela.
 pub fn unpremultiplied(spec: &Value, reuse: Option<(wgpu::Device, wgpu::Texture)>) -> Result<(wgpu::Device, wgpu::Texture), String> {
@@ -47,10 +67,7 @@ pub fn unpremultiplied(spec: &Value, reuse: Option<(wgpu::Device, wgpu::Texture)
     // SAFETY: chamadas ao sistema sem ponteiros.
     let owner = owned(unsafe { libc::syscall(libc::SYS_pidfd_open, small("pid")?, 0) }, "pidfd_open")?;
     let fd = owned(unsafe { libc::syscall(libc::SYS_pidfd_getfd, owner.as_raw_fd(), small("fd")?, 0) }, "pidfd_getfd")?;
-    // O Vulkan não espera sozinho quem ainda desenha nela.
-    let mut busy = libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-    // SAFETY: um descritor vivo, e o tamanho é o da lista.
-    unsafe { libc::poll(&mut busy, 1, 100) };
+    drawn(&fd)?;
 
     let (device, queue) = gpui_renderer_wgpu::WgpuContext::shared_device().ok_or("a GPUI não expôs o device wgpu")?;
     let (width, height) = (small("width")? as u32, small("height")? as u32);
