@@ -14,10 +14,10 @@ const asKept = (r: KeptReply): Kept | null => (r.presentation?.key ? { id: r.id,
 const json = (method: string, body: unknown): RequestInit => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
 // Os pedidos da apresentação aberta: escolhas gravadas, guardadas e a resposta como mensagem da pessoa na sessão.
-// `onSent`: a resposta saiu e a conversa volta à frente. `expired`: a página sumiu com a sessão, e a tela procura a cópia guardada dela.
+// `onSent`: a resposta saiu e a conversa volta à frente; `onFailed`: não saiu, e a tela pode já ter fechado. `expired`: a página sumiu com a sessão, e a tela procura a cópia guardada dela.
 // `kept` mora na tela porque a WebView também segue o tema da guardada.
-export function usePresentation({ page, sessionName, serverId, web, touchedAt, params, onSent, expired, kept, setKept }: {
-  page: HtmlPageRef; sessionName: string; serverId: string; web: RefObject<WebView | null>; touchedAt: RefObject<number>; params: ThemeParams; onSent: () => void;
+export function usePresentation({ page, sessionName, serverId, web, touchedAt, params, onSent, onFailed, expired, kept, setKept }: {
+  page: HtmlPageRef; sessionName: string; serverId: string; web: RefObject<WebView | null>; touchedAt: RefObject<number>; params: ThemeParams; onSent: () => void; onFailed: () => void;
   expired: boolean; kept: Kept | null; setKept: (kept: Kept) => void;
 }) {
   const server = useServers((s) => s.servers.find((x) => x.id === serverId) ?? null);
@@ -25,14 +25,19 @@ export function usePresentation({ page, sessionName, serverId, web, touchedAt, p
   const keptRef = useRef<Kept | null>(null);
   const show = useCallback((next: Kept) => { keptRef.current = next; setKept(next); }, [setKept]);
   // Só depois de procurar a cópia a tela diz que a apresentação expirou.
-  const [noCopy, setNoCopy] = useState(false);
-  const searching = expired && !!page.presentation && !!server && !kept && !noCopy;
+  const [miss, setMiss] = useState<'gone' | 'failed' | null>(null);
+  const wanted = expired && !!page.presentation && !!server && !kept;
+  const searching = wanted && miss == null;
   useEffect(() => {
     if (!searching || !server) return;
     let live = true;
-    apiFetchForServer<KeptReply>(server, `/api/presentations/${encodeURIComponent(page.id)}`, undefined, 15000).then(asKept, () => null).then((found) => {
+    apiFetchForServer<KeptReply>(server, `/api/presentations/${encodeURIComponent(page.id)}`, undefined, 15000).then((reply) => {
       if (!live) return;
-      if (found) show(found); else setNoCopy(true);
+      const found = asKept(reply);
+      if (found) show(found); else setMiss('failed');
+    }, (e: { status?: number }) => {
+      // Só a ausência (ou o convidado, que não lê as guardadas) confirma que expirou; o resto deixa tentar de novo.
+      if (live) setMiss(e.status === 404 || e.status === 403 ? 'gone' : 'failed');
     });
     return () => { live = false; };
   }, [searching, server, page.id, show]);
@@ -64,11 +69,12 @@ export function usePresentation({ page, sessionName, serverId, web, touchedAt, p
       }
     } catch {
       reply(false);
+      if (ask.op === 'message') onFailed();
     }
-  }, [server, page.id, page.presentation?.key, sessionName, web, touchedAt, onSent, show]);
+  }, [server, page.id, page.presentation?.key, sessionName, web, touchedAt, onSent, onFailed, show]);
   // Trocar o tema não refaz o documento, que recarregaria sem as escolhas de agora: a cor nova chega pela ponte.
   const paramsRef = useRef(params);
   useEffect(() => { paramsRef.current = params; }, [params]);
   const doc = useMemo(() => (kept ? withDeviceViewport(kept.ownTheme ? kept.html : themedPageDocument(kept.html, paramsRef.current.theme, paramsRef.current.styles.variables)) : null), [kept]);
-  return { onAsk, doc, title: kept?.title ?? null, searching };
+  return { onAsk, doc, title: kept?.title ?? null, searching, failed: wanted && miss === 'failed', retry: useCallback(() => setMiss(null), []) };
 }

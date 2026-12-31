@@ -248,7 +248,9 @@ impl PageFullscreen {
                 Ok(bytes) => Ok(Ok(String::from_utf8_lossy(&bytes).into_owned())),
                 // A página some com a sessão; a cópia que a pessoa guardou, não.
                 Err(error) if miss(error.status, error.code.as_deref()) == Miss::Expired =>
-                    api.server_send(reqwest::Method::GET, &["presentations", &id], None, 30).await.map(Err).map_err(|_| error),
+                    // Só a ausência da cópia (ou o convidado, que não a lê) confirma que expirou; o resto deixa tentar de novo.
+                    api.server_send(reqwest::Method::GET, &["presentations", &id], None, 30).await.map(Err)
+                        .map_err(|copy| if matches!(copy.status, Some(403 | 404)) { error } else { copy }),
                 Err(error) => Err(error),
             }
         });

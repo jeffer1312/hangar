@@ -150,6 +150,7 @@ impl Store {
         #[cfg(unix)]
         { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?; }
         let copy = self.kept_copy(id)?.unwrap_or_else(new_id);
+        if let (Some(new), Some(saved)) = (&state, self.state(KEPT, &copy)?) && overtaken(&saved, new) { return Ok(Some(copy)); }
         meta.created = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
         meta.kept_from = Some(KeptFrom { session: session.to_owned(), page: id.to_owned() });
         write_atomic(&dir.join(format!("{copy}.html")), html.as_bytes())?;
@@ -330,6 +331,9 @@ mod tests {
             assert!(s.set_state("k", &id, &sent).unwrap());
             assert_eq!(s.state("k", &id).unwrap(), Some(kept));
         }
+        let copy = s.keep("k", &id, "s", Some(&state("a", 2))).unwrap().unwrap();
+        assert_eq!(s.keep("k", &id, "s", Some(&state("a", 1))).unwrap().as_deref(), Some(copy.as_str()));
+        assert_eq!(s.state(KEPT, &copy).unwrap(), Some(state("a", 2)));
     }
 
     #[test]

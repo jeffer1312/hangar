@@ -7,18 +7,20 @@ const still=matchMedia("(prefers-reduced-motion:reduce)").matches;
 const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const list=v=>Array.isArray(v)?v:v==null?[]:[v];
 
-/* Ponte: cada pedido leva a chave da apresentação; sem resposta do app em 1,5 s, ele não a conhece. */
+/* Ponte: cada pedido leva a chave da apresentação; sem resposta do app no prazo, ele não a conhece. */
 // O id parte do relógio: a resposta a um documento anterior nesta mesma tela não casa com pedido deste.
 const waiting=new Map();let seq=Date.now()*1000;const doc=Math.random().toString(36).slice(2);
 const post=m=>{const s=JSON.stringify(m);if(window.hangarHost)window.hangarHost(s);else if(window.ReactNativeWebView)window.ReactNativeWebView.postMessage(s);else if(parent!==window)parent.postMessage(m,"*")};
 const ask=(op,params={})=>new Promise((ok,no)=>{const id=++seq;if(params.state)params.state.turn={doc,n:id};const late=setTimeout(()=>{waiting.delete(id);no(new Error("no-host"))},1500);waiting.set(id,{ok,no,late});post({jsonrpc:"2.0",method:"ui/presentation",params:{key:D.key,id,op,...params}})});
 // `ok` nulo: o pedido chegou e ainda anda.
 window.__hangarReply=(id,ok,data)=>{const w=waiting.get(id);if(!w)return;clearTimeout(w.late);if(ok===null)return;waiting.delete(id);ok?w.ok(data):w.no(new Error(String(data||"")))};
-/* Uma gravação de cada vez. O envio fecha a tela em seguida e não espera a fila (`flush`): `turn` diz ao servidor qual é a mais nova. */
-let saving=0,last=Promise.resolve(),unsaved=()=>{};
-const put=()=>{saving=0;for(const k in placed)S.more[k]=placed[k]();return ask("state",{state:S}).catch(e=>{if(e.message!=="no-host")unsaved()})};
-const save=()=>{clearTimeout(saving);saving=setTimeout(()=>{last=last.then(put)},150)};
-const flush=()=>{if(saving){clearTimeout(saving);put()}};
+/* A escolha sai na hora, sem esperar a gravação anterior: a tela pode fechar em seguida, e `turn` diz ao servidor qual é a mais nova.
+   Só o que vem em rajada, como a digitação, se junta. */
+let saving=0,due=false,unsaved=()=>{};
+const put=()=>{due=false;for(const k in placed)S.more[k]=placed[k]();return ask("state",{state:S}).catch(e=>{if(e.message!=="no-host")unsaved()})};
+const flush=()=>{if(due)put()};
+const save=()=>{due=true;if(!saving){saving=setTimeout(()=>{saving=0;flush()},150);queueMicrotask(flush)}};
+addEventListener("pagehide",flush);
 
 const subs={};const emit=(n,v)=>list(subs[n]).forEach(f=>{try{f(v)}catch(e){console.error(e)}});
 /* O que cada peça interativa responde. As chaves saem da posição, não do texto: ele muda com {{id}} e se repete. */
@@ -58,7 +60,6 @@ const hangar=window.hangar={data:D,get state(){return S},get(k,d){return k in S.
 /* HTML do agente: `innerHTML` não roda script, então cada um é refeito na ordem. */
 async function mount(el,html){el.innerHTML=html;for(const old of $$("script",el)){const s=document.createElement("script");for(const a of old.attributes)s.setAttribute(a.name,a.value);s.textContent=old.textContent;/* Criado por script, ele nasce assíncrono e correria fora de ordem. */s.async=old.hasAttribute("async");const wait=s.src&&!s.async?new Promise(r=>{s.onload=s.onerror=r}):null;old.replaceWith(s);if(wait)await wait}}
 
-/* ---- mapa ---- */
 function map(el,data){let trail=[],sel=null,vb=[0,0,1,1],T0=vb;const W=218,H=92,GX=72,GY=40;
  el.innerHTML=`<div class="hp-split"><div class="hp-pit hp-map"><svg preserveAspectRatio="xMidYMid meet"></svg><div class="hp-crumb"></div><div class="hp-ctl"><button class="hp-b s" data-z=".8" aria-label="${T("Aproximar","Zoom in")}">+</button><button class="hp-b s" data-z="1.25" aria-label="${T("Afastar","Zoom out")}">−</button><button class="hp-b s" data-z="0">${T("Ajustar","Fit")}</button></div></div><aside class="hp-side" aria-live="polite"></aside></div>`;
  const svg=$("svg",el),level=()=>trail.length?trail[trail.length-1]:data;
@@ -86,7 +87,6 @@ function map(el,data){let trail=[],sel=null,vb=[0,0,1,1],T0=vb;const W=218,H=92,
  let from=null,moved=false;svg.onpointerdown=e=>{from=[e.clientX,e.clientY,vb];moved=false};svg.onpointermove=e=>{if(!from||!e.buttons)return;const dx=e.clientX-from[0],dy=e.clientY-from[1];if(Math.abs(dx)+Math.abs(dy)>5)moved=true;if(moved){const v=from[2],k=Math.max(v[2]/svg.clientWidth,v[3]/svg.clientHeight);setv([v[0]-dx*k,v[1]-dy*k,v[2],v[3]])}};svg.onpointerup=svg.onpointerleave=()=>{from=null};
  draw();setv(T0)}
 
-/* ---- fluxo ---- */
 function flow(el,data){const cases=list(data.cases||data);let c=0,i=0,playing=false,timer=0;
  el.innerHTML=`<div class="hp-tabs"></div><div class="hp-split"><div class="hp-pit"><svg preserveAspectRatio="xMidYMid meet"></svg></div><aside class="hp-side" aria-live="polite"></aside></div><div class="hp-play"><button class="hp-b" data-p></button><button class="hp-b s" data-a aria-label="${T("Passo anterior","Previous step")}">←</button><input type="range" min="0" step="1" aria-label="${T("Passo","Step")}"><button class="hp-b s" data-n aria-label="${T("Próximo passo","Next step")}">→</button><span class="hp-mono"></span></div>`;
  const svg=$("svg",el),X=k=>86+k*166,stop=()=>{playing=false;clearTimeout(timer)};
@@ -103,7 +103,6 @@ function flow(el,data){const cases=list(data.cases||data);let c=0,i=0,playing=fa
  $("[data-p]",el).onclick=()=>{if(playing){stop();return draw()}if(i===list(cases[c].steps).length-1)i=0;playing=true;draw(1);run()};
  $("[data-a]",el).onclick=()=>{stop();i--;draw(1)};$("[data-n]",el).onclick=()=>{stop();i++;draw(1)};$("input",el).oninput=e=>{stop();i=+e.target.value;draw(1)};if(cases.length)draw()}
 
-/* ---- conferência ---- */
 function checklist(el,data){const its=list(data.items),cols=list(data.columns),W=Object.assign({ok:T("Coberto","Covered"),pending:T("Falta decidir","To decide"),no:T("Falta","Missing")},data.labels);let f="all",q="",sel=null;
  const st=c=>c.question?(S.values[c._k]!=null?"ok":"pending"):c.status||"ok";
  el.innerHTML=`<div class="hp-sum"></div><div class="hp-tiles"></div><div class="hp-tabs"><button class="hp-b" data-f="all">${T("Todos","All")}</button><button class="hp-b" data-f="open">${T("Em aberto","Open")}</button><input type="search" style="flex:1;min-width:150px" placeholder="${T("Buscar","Search")}" aria-label="${T("Buscar","Search")}"></div><div class="hp-scroll"></div>`;
@@ -117,16 +116,13 @@ function checklist(el,data){const its=list(data.items),cols=list(data.columns),W
   $$("[data-i]",el).forEach(b=>b.onclick=()=>{sel=+b.dataset.i;f="all";q=$("input",el).value="";draw();$(`[data-l="${sel}"]`,el).scrollIntoView({block:"center",behavior:still?"auto":"smooth"})})};
  $$("[data-f]",el).forEach(b=>b.onclick=()=>{f=b.dataset.f;sel=null;draw()});$("input",el).oninput=e=>{q=e.target.value.toLowerCase();draw()};draw()}
 
-/* ---- decisões ---- */
 function decisions(el,data){const draw=()=>{el.innerHTML=`<div class="hp-dec">${list(data.items).map((d,n)=>{const ops=list(d.options).map(opt),on=chosen(d);return`<section><h4>${esc(d.question)}</h4>${d.text?`<p class="txt">${esc(d.text)}</p>`:""}<div class="hp-ops">${ops.map((o,k)=>`<button class="hp-op" data-k="${n},${k}" aria-pressed="${on.some(x=>x.label===o.label)}">${o.image?`<img src="${esc(o.image)}" alt="">`:""}<strong>${esc(o.label)}</strong>${o.text?`<small>${esc(o.text)}</small>`:""}${o.suggested?`<em>${T("Sugestão do agente","Agent's suggestion")}</em>`:""}</button>`).join("")}</div>${d.free?`<input type="text" data-free="${n}" style="width:100%;margin-top:8px" placeholder="${T("Outra resposta ou detalhe","Another answer or detail")}" value="${esc(S.values["f:"+d._k]||"")}">`:""}</section>`}).join("")}</div>`;
  $$("[data-k]",el).forEach(b=>b.onclick=()=>{const[n,k]=b.dataset.k.split(",").map(Number),d=data.items[n],key=d._k;if(d.multiple){const cur=S.values[key]??list(d.options).map((o,i)=>opt(o).suggested?i:-1).filter(i=>i>=0);S.values[key]=cur.includes(k)?cur.filter(x=>x!==k):[...cur,k].sort((a,b)=>a-b)}else S.values[key]=k;save();draw();emit("change",key);$(`[data-k="${n},${k}"]`,el)?.focus()});
  $$("[data-free]",el).forEach(x=>x.oninput=()=>{const d=data.items[+x.dataset.free];S.values["f:"+d._k]=x.value;save()})};draw()}
 
-/* ---- etapas ---- */
 function steps(el,data){const key=data._p,gone=S.out[key]??={};const draw=()=>{const its=ordered(data);let n=0;el.innerHTML=`<div class="hp-steps">${its.map((x,i)=>`<div class="hp-step ${gone[x._k]?"out":""}"><b>${gone[x._k]?"–":++n}</b><div><strong>${esc(x.title)}</strong>${x.text?`<small>${esc(x.text)}</small>`:""}</div><div class="ac"><button class="hp-b s" data-m="${i},-1" ${i?"":"disabled"} aria-label="${T("Subir","Up")}: ${esc(x.title)}">↑</button><button class="hp-b s" data-m="${i},1" ${i<its.length-1?"":"disabled"} aria-label="${T("Descer","Down")}: ${esc(x.title)}">↓</button><button class="hp-b s" data-x="${i}">${gone[x._k]?T("Incluir","Include"):T("Deixar para depois","Later")}</button></div></div>`).join("")}</div>`;
  $$("[data-m]",el).forEach(b=>b.onclick=()=>{const[i,d]=b.dataset.m.split(",").map(Number),o=its.map(x=>x._k),[x]=o.splice(i,1);o.splice(i+d,0,x);S.order[key]=o;save();draw()});$$("[data-x]",el).forEach(b=>b.onclick=()=>{const t=its[b.dataset.x]._k;gone[t]?delete gone[t]:gone[t]=1;save();draw()})};draw()}
 
-/* ---- moldura ---- */
 const KINDS={map,flow,checklist,decisions,steps};
 const failed=(el,i,e)=>{console.error(`cena ${i+1}: ${e&&e.message||e}`);const p=document.createElement("p");p.className="hp-err";p.textContent=T("Erro nesta cena: ","Error in this scene: ")+(e&&e.message||e);el.append(p)};
 async function scene(host,i){const raw=scenes[i],s=fill(raw);host.innerHTML=`${s.headline||s.text||!raw.html?`<header>${s.headline!==""?`<h2>${esc(s.headline||name(s,i))}</h2>`:""}${s.text?`<p>${esc(s.text)}</p>`:""}</header>`:""}<div class="hp-body"></div>`;const body=$(".hp-body",host);
@@ -135,7 +131,10 @@ async function scene(host,i){const raw=scenes[i],s=fill(raw);host.innerHTML=`${s
   if(s.kind&&KINDS[s.kind]){const el=document.createElement("div");el.className="hp-body";body.append(el);KINDS[s.kind](el,s)}
   if(raw.js)await new Function("el","hangar","scene",`"use strict";return(async()=>{${raw.js}\n})()`)(body,hangar,s)}catch(e){failed(body,i,e)}}
 /* Apresentação toda escrita pelo agente: sem moldura, só a API, a cor, o estilo e o script gerais. */
-if(!D.scenes){if(D.accent)document.documentElement.style.setProperty("--accent",D.accent);if(D.css){const st=document.createElement("style");st.textContent=D.css;document.head.append(st)}
+const UNSAVED=T("As escolhas não foram gravadas","Your choices were not saved");
+if(!D.scenes){let warned=null;unsaved=()=>{if(warned)return;warned=document.createElement("div");warned.setAttribute("role","alert");warned.textContent=UNSAVED;
+  warned.style.cssText="position:fixed;left:12px;bottom:12px;z-index:2147483647;padding:8px 12px;border-radius:8px;background:#222;color:#fff;font:14px sans-serif";document.body.append(warned);setTimeout(()=>{warned.remove();warned=null},4000)};
+ if(D.accent)document.documentElement.style.setProperty("--accent",D.accent);if(D.css){const st=document.createElement("style");st.textContent=D.css;document.head.append(st)}
  if(D.js)addEventListener("DOMContentLoaded",()=>new Function("hangar",D.js)(hangar));return}
 const root=document.createElement("div");root.className="hp";if(D.accent)root.style.setProperty("--accent",D.accent);document.body.prepend(root);
 if(D.css){const st=document.createElement("style");st.textContent=D.css;document.head.append(st)}
@@ -153,14 +152,17 @@ const foot=()=>{const f=$(".hp-foot",root),i=S.scene,end=i>=scenes.length,open=!
  on("s",()=>hangar.save().then(()=>tell(T("Guardada","Saved")),e=>tell(e.message==="no-host"?T("Atualize o app para guardar","Update the app to save"):T("Não foi possível guardar","Could not save"))));
  on("e",e=>{e.target.disabled=true;send().then(ok=>tell(ok?T("Enviada","Sent"):T("Resposta copiada: cole na conversa","Reply copied: paste it in the chat")),()=>tell(T("Não foi possível enviar","Could not send")))})};
 const tell=t=>{said=t;foot();setTimeout(()=>{if(said===t){said="";foot()}},4000)};
-unsaved=()=>tell(T("As escolhas não foram gravadas","Your choices were not saved"));
+unsaved=()=>tell(UNSAVED);
 const approve=()=>{S.ok[S.scene]?delete S.ok[S.scene]:S.ok[S.scene]=1;save();rail();foot()};
 const comment=()=>{const h=$("[data-note]",root);if(h.firstChild){h.innerHTML="";return foot()}const i=S.scene;h.innerHTML=`<div class="hp-note"><textarea aria-label="${T("Comentário","Comment")}" placeholder="${T("O que mudar aqui?","What should change here?")}"></textarea><button class="hp-b p">${T("Guardar","Keep")}</button></div>`;const t=$("textarea",h);t.value=S.notes[i]||"";t.oninput=()=>{t.value.trim()?S.notes[i]=t.value.trim():delete S.notes[i];save()};$("button",h).onclick=()=>{h.innerHTML="";rail();foot()};foot();t.focus()};
 async function show(i){if(i<0||i>=total)return;S.scene=i;save();$("[data-note]",root).innerHTML="";rail();foot();const h=$(".hp-scene",root);h.scrollTop=0;
  if(i>=scenes.length)h.innerHTML=`<header><h2>${T("O que volta para o agente","What goes back to the agent")}</h2></header><div class="hp-body"><pre style="flex:1">${esc(response())}</pre></div>`;else await scene(h,i);emit("scene",i)}
-async function kept(){if($(".hp-drawer",root))return $(".hp-drawer",root).remove();let its;try{its=await ask("kept")}catch(e){return tell(e.message==="no-host"?T("Atualize o app para ver as guardadas","Update the app to see the saved ones"):T("Não foi possível ler as guardadas","Could not read the saved ones"))}
- const d=document.createElement("div");d.className="hp-drawer";d.innerHTML=`<header><h3>${T("Apresentações guardadas","Saved presentations")}</h3><button class="hp-b s" data-x>${T("Fechar","Close")}</button></header>${its.length?its.map(k=>`<div class="hp-kept"><strong>${esc(k.title)}</strong><small class="hp-muted">${esc(k.session)}, ${new Date(k.created*1000).toLocaleString()}</small><div><button class="hp-b s" data-op="${esc(k.id)}">${T("Abrir","Open")}</button><button class="hp-b s" data-del="${esc(k.id)}">${T("Apagar","Delete")}</button></div></div>`).join(""):`<p class="hp-muted">${T("Nada guardado ainda.","Nothing saved yet.")}</p>`}`;root.append(d);
- $("[data-x]",d).onclick=()=>d.remove();$$("[data-op]",d).forEach(b=>b.onclick=()=>ask("kept_open",{page:b.dataset.op}).catch(()=>tell(T("Não foi possível abrir","Could not open"))));$$("[data-del]",d).forEach(b=>b.onclick=()=>b.dataset.sure?ask("kept_delete",{page:b.dataset.del}).then(()=>b.closest(".hp-kept").remove(),()=>tell(T("Não foi possível apagar","Could not delete"))):(b.dataset.sure=1,b.textContent=T("Apagar mesmo?","Really delete?")))}
+async function kept(){if($(".hp-drawer",root))return $(".hp-drawer",root).remove();
+ const d=document.createElement("div");d.className="hp-drawer";const draw=body=>{d.innerHTML=`<header><h3>${T("Apresentações guardadas","Saved presentations")}</h3><button class="hp-b s" data-x>${T("Fechar","Close")}</button></header>${body}`;$("[data-x]",d).onclick=()=>d.remove()};
+ draw(`<p class="hp-muted" role="status">${T("Carregando…","Loading…")}</p>`);root.append(d);let its;
+ try{its=await ask("kept")}catch(e){const old=e.message==="no-host";draw(`<p role="alert">${old?T("Atualize o app para ver as guardadas","Update the app to see the saved ones"):T("Não foi possível ler as guardadas","Could not read the saved ones")}</p>${old?"":`<button class="hp-b s" data-r>${T("Tentar de novo","Try again")}</button>`}`);const b=$("[data-r]",d);if(b)b.onclick=()=>{d.remove();kept()};return}
+ draw(its.length?its.map(k=>`<div class="hp-kept"><strong>${esc(k.title)}</strong><small class="hp-muted">${esc(k.session)}, ${new Date(k.created*1000).toLocaleString()}</small><div><button class="hp-b s" data-op="${esc(k.id)}">${T("Abrir","Open")}</button><button class="hp-b s" data-del="${esc(k.id)}">${T("Apagar","Delete")}</button></div></div>`).join(""):`<p class="hp-muted">${T("Nada guardado ainda.","Nothing saved yet.")}</p>`);
+ $$("[data-op]",d).forEach(b=>b.onclick=()=>{b.disabled=true;flush();ask("kept_open",{page:b.dataset.op}).catch(()=>{b.disabled=false;tell(T("Não foi possível abrir","Could not open"))})});$$("[data-del]",d).forEach(b=>b.onclick=()=>b.dataset.sure?(b.disabled=true,ask("kept_delete",{page:b.dataset.del}).then(()=>b.closest(".hp-kept").remove(),()=>{b.disabled=false;tell(T("Não foi possível apagar","Could not delete"))})):(b.dataset.sure=1,b.textContent=T("Apagar mesmo?","Really delete?")))}
 addEventListener("keydown",e=>{if(e.defaultPrevented||e.ctrlKey||e.metaKey||e.altKey||/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)||e.target.isContentEditable)return;if(e.key==="ArrowRight"||e.key==="PageDown")show(S.scene+1);else if(e.key==="ArrowLeft"||e.key==="PageUp")show(S.scene-1)});
 show(Math.min(S.scene??(D.start||0),total-1)).then(()=>{if(D.js)new Function("hangar",D.js)(hangar)}).catch(e=>failed($(".hp-scene",root),-1,e));
 })();

@@ -78,8 +78,10 @@ function PageView({ page, serverId, sessionName }: { page: HtmlPageRef; serverId
     if (router.canGoBack()) router.back();
     else router.replace(sessionHref(serverId, sessionName) as never);
   }, [router, navigation, serverId, sessionName]);
-  const deck = usePresentation({ page, sessionName, serverId, web, touchedAt, params, onSent: leave, expired: published === 'expired', kept, setKept });
-  const state = kept ? 'ready' : deck.searching ? 'loading' : published;
+  // Com a tela aberta, a própria apresentação diz que não enviou.
+  const failed = useCallback(() => { if (!navigation.isFocused()) toast.erro(m.page_presentation_reply_failed()); }, [navigation]);
+  const deck = usePresentation({ page, sessionName, serverId, web, touchedAt, params, onSent: leave, onFailed: failed, expired: published === 'expired', kept, setKept });
+  const state = kept ? 'ready' : deck.searching ? 'loading' : deck.failed ? 'error' : published;
   const { onAsk } = deck;
   // Fonte: o código da página, para ler, copiar e compartilhar (no iOS como arquivo .html, que a folha salva em Arquivos).
   const [showingSource, setShowingSource] = useState(false);
@@ -156,7 +158,7 @@ function PageView({ page, serverId, sessionName }: { page: HtmlPageRef; serverId
     body = (
       <View style={styles.center} accessibilityRole="alert">
         <Text style={styles.note} selectable>{m.page_error({ title: page.title })}</Text>
-        <Pressable onPress={() => void load()} style={styles.retry} accessibilityRole="button" hitSlop={8}>
+        <Pressable onPress={deck.failed ? deck.retry : () => void load()} style={styles.retry} accessibilityRole="button" hitSlop={8}>
           <Text style={styles.retryText}>{m.page_retry()}</Text>
         </Pressable>
       </View>

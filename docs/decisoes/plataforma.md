@@ -13139,7 +13139,9 @@ que sumia com a sessão.
 - **O agente manda dados ou manda tudo.** Cenas prontas (`map`, `flow`, `checklist`, `decisions`, `steps`), cena livre (`html`, `path`, `css`,
   `js`) ou a tela inteira dele no lugar das cenas. `window.hangar` dá a qualquer uma as escolhas, a gravação e o envio.
 - **O botão na conversa** substitui a página embutida: o motor de página só nasce quando a pessoa abre.
-- **A resposta é mensagem da pessoa** na sessão que publicou, e só sai com um toque recente nela. Se o envio falha, o texto volta ao campo da conversa. Abrir e apagar guardada pede o mesmo toque.
+- **A resposta é mensagem da pessoa** na conversa de onde ela abriu a apresentação, inclusive uma guardada de outra sessão, e só sai com um toque
+  recente nela. Se o envio falha, no desktop o texto volta ao campo da conversa; no celular a tela só fecha depois de enviar, e as escolhas
+  gravadas permitem tentar de novo. Abrir e apagar guardada pede o mesmo toque.
 - **Chave por apresentação.** A moldura e o app a conhecem; o conteúdo de terceiro num iframe da cena também alcança a ponte e não a tem.
 - **Escolhas no servidor**, ao lado da página: abrir de novo, em qualquer aparelho, volta de onde parou.
 - **Guardar copia para `paginas/guardadas/`**, fora da varredura que apaga as páginas com a sessão. Só o dono lista, abre e apaga. Quando a página já sumiu, o

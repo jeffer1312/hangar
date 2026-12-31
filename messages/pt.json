@@ -10285,6 +10285,7 @@
   "native_tour_tip_presentation_body": "O agente montou uma apresentação para você: abra, percorra as cenas, escolha e responda por lá mesmo.",
   "page_presentation_open": "Abrir apresentação",
   "page_presentation_scene": "1 cena",
+  "page_presentation_reply_failed": "A resposta da apresentação não foi enviada. Abra a apresentação e envie de novo.",
   "page_presentation_scenes": "{n} cenas",
   "page_fullscreen": "Tela cheia",
   "page_zoom_in": "Ampliar",
