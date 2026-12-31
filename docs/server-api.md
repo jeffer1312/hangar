@@ -57,6 +57,19 @@ perfil da máquina. O PC cuja lista não veio aparece com `online: false`, o mot
 `error` com `online: true`. Cada PC tem 2,5 s para responder, mais 2,5 s pelo outro caminho quando o primeiro não respondeu; o que já estava fora do ar tem 1,2 s. Pedidos em até 3 s dividem a mesma leitura. Uma página de outra origem pode ler, com a
 credencial de aparelho do dono no `Authorization`.
 
+**Escrever e ler numa sessão de outro PC (somente o dono):** `POST /api/fleet/sessions/{machine}/{name}/{input|select|answer}` e
+`GET /api/fleet/sessions/{machine}/{name}/history?limit=&lite=1`, com `machine` igual ao `id` da lista acima e os segmentos codificados. O corpo, o
+limite e os cabeçalhos `X-Hangar-Message-Source`, `X-Hangar-Client` e `X-Hangar-Machine` são os de `/api/sessions/{name}/…`; nenhum outro cabeçalho segue. No
+sucesso, o status e o corpo são os daquele PC; na recusa, o status e só o `detail`, sem os campos ao lado dele nem o `Retry-After`. Outra ação ou outro método é
+404, e do histórico só `limit` e `lite` seguem. A escrita pode levar até 55 s para responder. A credencial do outro PC fica aqui. CORS como na lista. Falha no
+caminho, em `{detail: {code, params, msg}}`, com o código daquele PC em `params.code` quando ele mandou um:
+
+| Status e `code` | Quando |
+|---|---|
+| 404 `fleet_machine_unknown` | PC fora da lista, desligado nela, ou esta própria máquina (use `/api/sessions`) |
+| 502 `fleet_machine_unreachable` | nada chegou à sessão: sem conexão, aquele PC recusou ou bloqueou a credencial deste, ou ainda está subindo; no histórico, também a queda no caminho, a resposta que não é JSON e o 5xx sem código |
+| 504 `fleet_delivery_uncertain` | pode ter chegado (queda depois do envio, 408, 5xx sem prova de que nada foi gravado): não mande de novo sem conferir a conversa. As outras recusas vêm com o status e o `code` daquele PC |
+
 **Ligar o assistente próprio (somente o dono):** a tool `connect_assistant` (`name`, `url`) abre um pedido e espera a decisão por até 10 min (o aceite já em curso é aguardado até a chave ser emitida); devolve só
 `{status}`: `connected`, `declined` ou `timed_out`. A lista do dono recebe `event: own_assistant` com `{requests: [{id, interaction_id, origin, name, url}]}`
 ao abrir e a cada mudança. `POST /api/own-assistant/requests/{id}` com `{interaction_id, decision}` responde: `decline` devolve `{ok}`; `allow` emite a

@@ -114,6 +114,14 @@ async fn fleet_sessions_refuse_strangers_and_guests() {
     family(&[], &[("GET", "/api/fleet/sessions")]).await;
 }
 
+/// Nem escrever nem ler numa sessão de outro PC, também na ação que a rota não tem.
+#[tokio::test]
+async fn fleet_session_relay_refuses_strangers_and_guests() {
+    family(&[], &[("POST", "/api/fleet/sessions/lab/s0/input"), ("POST", "/api/fleet/sessions/lab/s0/select"),
+        ("POST", "/api/fleet/sessions/lab/s0/answer"), ("GET", "/api/fleet/sessions/lab/s0/history"),
+        ("POST", "/api/fleet/sessions/lab/s0/interrupt")]).await;
+}
+
 /// R5, as demais rotas de sessão do Rust: outro método caía no Python, que não tem mais nenhuma delas.
 #[tokio::test]
 async fn r5_other_session_routes_refuse_strangers_and_guests_in_rust() {

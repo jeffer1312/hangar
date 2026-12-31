@@ -84,6 +84,8 @@ fn masked_route_hides_every_user_chosen_segment() {
         ("/api/sessions/minha-sessao/input", "/api/sessions/*/input"),
         ("/api/sessions/minha-sessao/queue/entrada/steer", "/api/sessions/*/queue/*/steer"),
         ("/api/sessions/minha-sessao/workflows/rodada/agents/agente", "/api/sessions/*/workflows/*/agents/*"),
+        ("/api/fleet/sessions/casa/cliente-acme/input", "/api/fleet/sessions/*/*/input"),
+        ("/api/fleet/sessions", "/api/fleet/sessions"),
         ("/api/credenciais/claude/trabalho", "/api/credenciais/claude/*"),
         ("/api/credenciais/kimi/pessoal/login", "/api/credenciais/kimi/*/login"),
         ("/api/engines/meu-motor", "/api/engines/*"),

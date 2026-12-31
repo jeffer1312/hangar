@@ -79,8 +79,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   normalizado contra o transcript real.
 - **Envio só é incerto quando pode ter chegado; 503 com código anterior à escrita e conexão que
   não abriu voltam o texto como recusa, e o incerto some quando a conversa mostra a mensagem.** As
-  cópias são `input_not_sent`/`settle_input_refusal` (nativo) e `isInputRefusal` (core), com a
-  mesma lista de códigos. [Medição](#envio-que-não-saiu-e-envio-incerto-27112026).
+  cópias são `input_not_sent`/`settle_input_refusal` (nativo), `isInputRefusal` (core) e
+  `maybe_written` (repasse da frota, `fleet.rs`), com a mesma lista de códigos. [Medição](#envio-que-não-saiu-e-envio-incerto-27112026).
 - **Fechar uma sessão e criar outra com o MESMO nome**: a chave do `Chat` e a marca de exclusão
   não podem ser só o nome — sem a época de recriação, a conversa da morta fica montada; sem o
   `jsonl` na marca, a nova nasce escondida para sempre.
@@ -3049,9 +3049,10 @@ regra, não de volume: por isso a chave de envio (idempotência) ficou de fora.
   `reqwest::Error::is_connect() || is_builder()`, em `input_not_sent`), 4xx exceto 408 (prazo
   vencido no meio do caminho) e 503 com um código da lista abaixo. Todo o resto continua incerto:
   corte depois de conectar, 5xx sem código, 502/504 de proxy, 200 ilegível, 503 com código fora
-  da lista. A regra tem duas cópias que mudam juntas: `input_not_sent` + `settle_input_refusal`
-  (`desktop-native/src/api/mod.rs`) e `isInputRefusal` (`packages/core/src/api.ts`), cada uma com
-  a lista `INPUT_REFUSED_BEFORE_WRITE`.
+  da lista. A regra tem três cópias que mudam juntas: `input_not_sent` + `settle_input_refusal`
+  (`desktop-native/src/api/mod.rs`), `maybe_written` (`crates/hangar-server/src/fleet.rs`) e
+  `isInputRefusal` (`packages/core/src/api.ts`). A lista `INPUT_REFUSED_BEFORE_WRITE` é uma no Rust
+  (`crates/hangar-api/src/lib.rs`) e outra no core.
 - **Os 503 conferidos em `crates/hangar-server/src/session_write/`**, todos devolvidos antes de
   qualquer escrita na fila ou no agente:
 
