@@ -42,11 +42,11 @@ export interface VoiceMemory {
 /** Quem fala cada linha dos bastidores: ele, a voz, o que foi repassado ao organizador, resultado de sessão, resposta dele. */
 export const BACKSTAGE_KINDS = ['you', 'voice', 'heard', 'result', 'answer'] as const;
 export type LiveVoiceBackstageKind = typeof BACKSTAGE_KINDS[number];
-export interface LiveVoiceDone { id: number; text: string; asked: string | null; at: number; session: { server: string; name: string } | null }
+export interface LiveVoiceDone { id: number; text: string; asked: string | null; at: number; session: LiveVoiceScreen }
 /** Ação sobre uma sessão que ainda corre. `session` nula: a sessão está nascendo. */
-export interface LiveVoiceDoing { id: number; action?: string; text: string; session: { server: string; name: string } | null }
+export interface LiveVoiceDoing { id: number; action?: string; text: string; session: LiveVoiceScreen }
 /** A voz disse que fez e não fez. `action` nulo: sem alvo certo, só o aviso. */
-export interface LiveVoiceUnfulfilled { id: number; text: string; action?: string | null; dismiss: string; session: { server: string; name: string } | null }
+export interface LiveVoiceUnfulfilled { id: number; text: string; action?: string | null; dismiss: string; session: LiveVoiceScreen }
 export interface LiveVoiceState {
   phase: string;
   mode: 'direct' | 'plan' | null;
@@ -270,10 +270,10 @@ export function liveVoiceBlocked(reply: LiveVoiceSettingsReply): string | null {
   return reply.enabled ? null : google ? 'disabled' : 'no_account';
 }
 
-/** O servidor tem alguma voz para oferecer, ou uma que só espera o login do Google. */
+/** O servidor tem alguma voz para oferecer, ou uma que só espera o login do Google ou a resposta dele. */
 export function liveVoiceOffered(reply: LiveVoiceSettingsReply): boolean {
   return reply.codex || liveVoiceByGoogle(reply)
-    || !!reply.providers?.some(p => p.id === 'google' && (p.available || p.reason === 'google_signed_out'));
+    || !!reply.providers?.some(p => p.id === 'google' && (p.available || p.reason === 'google_signed_out' || p.reason === 'google_checking'));
 }
 
 /** Uma linha do resumo da Memória do Hangar: o lugar e o título da nota. `project`: nome do projeto, só em nota de projeto. */

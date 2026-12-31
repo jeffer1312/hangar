@@ -71,7 +71,7 @@ const callable = (server: Server) => !server.invite && !server.inviteEnded && !s
 const inCall = (view: LiveVoiceView) => view.phase === 'connecting' || view.phase === 'live';
 const errorCode = (error: unknown) => typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string' ? error.code : 'connection_lost';
 const errorText = (error: unknown) => motivoDoServidor(error) ?? (error instanceof Error && 'status' in error && typeof error.status === 'number' ? error.message : m.native_network_error());
-/** O login do Google ainda sem resposta é relido algumas vezes com os ajustes abertos. */
+/** O login do Google ainda sem resposta é relido algumas vezes, com a folha aberta ou não: o botão da voz depende dele. */
 const CHECK_AGAIN_MS = 3_000;
 const CHECK_TRIES = 5;
 const CONFIG_SECTIONS = new Set(['scheduled-tasks', 'geral', 'aparencia', 'usage-log', 'sobre', 'maquinas', 'shared-config',
@@ -108,7 +108,7 @@ export const useLiveVoice = create<LiveVoiceStore>((set, get) => {
   let modelsSequence = 0;
   let detailsSequence = 0;
   let memorySequence = 0;
-  let checksLeft = 0;
+  const googleChecks = new Map<string, { left: number; timer: ReturnType<typeof setTimeout> }>();
   const settingsRequests = new Map<string, { sequence: number; route: string; promise: Promise<void> }>();
 
   const updateView = (patch: Partial<LiveVoiceView>) => set(state => ({ view: { ...state.view, ...patch } }));
@@ -229,19 +229,26 @@ export const useLiveVoice = create<LiveVoiceStore>((set, get) => {
   }
   function handlers(token: number): LiveVoiceHandlers {
     const valid = () => generation === token;
+    let linked = false;
+    // O servidor pode abrir a voz depois do áudio do aparelho: só está ao vivo com os dois.
+    const phaseWith = (state: LiveVoiceView['state']): Partial<LiveVoiceView> => {
+      const phase = linked && state?.phase !== 'connecting' ? 'live' : 'connecting';
+      return phase === get().view.phase ? {} : { phase, ...(phase === 'live' ? { liveSince: Date.now() } : {}) };
+    };
     return {
       phase(phase) {
         if (!valid()) return;
         if (phase === 'closed') { void end(null); return; }
-        if (phase === 'live') cancelOpening();
-        updateView({ phase, ...(phase === 'live' ? { liveSince: Date.now() } : {}) });
+        linked = phase === 'live';
+        if (linked) cancelOpening();
+        updateView(phaseWith(get().view.state));
       },
       state(state) {
         if (!valid()) return;
         const previous = get().view.state;
         const previousMemory = previous?.memory;
         if (state.stalled === true && previous?.stalled !== true) haptic.stalled();
-        updateView({ state });
+        updateView({ state, ...phaseWith(state) });
         if (settingsOpen && state.memory !== previousMemory) void get().refreshMemory();
       },
       failed(code, detail) { if (valid()) void end({ code, ...(detail ? { detail } : {}) }); },
@@ -304,9 +311,14 @@ export const useLiveVoice = create<LiveVoiceStore>((set, get) => {
   }
 
   function checkGoogleAgain(server: Server): void {
-    if (checksLeft <= 0 || !settingsFor(server).reply?.providers?.some(p => p.reason === 'google_checking')) return;
-    checksLeft--;
-    setTimeout(() => { if (settingsOpen && sameServer(get().server, server)) void get().loadSettings(server, true); }, CHECK_AGAIN_MS);
+    const check = googleChecks.get(server.id);
+    clearTimeout(check?.timer);
+    if (!settingsFor(server).reply?.providers?.some(p => p.reason === 'google_checking')) { googleChecks.delete(server.id); return; }
+    const left = check?.left ?? CHECK_TRIES;
+    if (left <= 0) return;
+    googleChecks.set(server.id, { left: left - 1, timer: setTimeout(() => {
+      if (useServers.getState().servers.some(s => sameServer(s, server))) void get().loadSettings(server, true);
+    }, CHECK_AGAIN_MS) });
   }
   /** Fecha a folha e abre a página do servidor da voz; a chamada segue. */
   function openConfig(section: string): boolean {
@@ -454,10 +466,8 @@ export const useLiveVoice = create<LiveVoiceStore>((set, get) => {
           const reply = await loadLiveVoiceSettings(captured);
           if (settingsRequests.get(captured.id)?.sequence !== sequence) return;
           updateSettings(captured, view => ({ ...view, reply, loading: false }));
-          if (settingsOpen && sameServer(get().server, captured)) {
-            if (!liveVoiceByGoogle(reply)) void loadModels(captured, reply.settings.codex_account);
-            checkGoogleAgain(captured);
-          }
+          checkGoogleAgain(captured);
+          if (settingsOpen && sameServer(get().server, captured) && !liveVoiceByGoogle(reply)) void loadModels(captured, reply.settings.codex_account);
         } catch (error) {
           if (settingsRequests.get(captured.id)?.sequence === sequence)
             updateSettings(captured, view => ({ ...view, loading: false, error: errorText(error) }));
@@ -483,7 +493,8 @@ export const useLiveVoice = create<LiveVoiceStore>((set, get) => {
         updateSettings(server, view => ({ ...view, saving: false, saveError: null, reply: { ...previous, settings } }));
         // O que está pronto para ligar é do fornecedor: quem diz é o servidor.
         if (settings.provider !== previous.settings.provider) void get().loadSettings(server, true);
-        else if (settingsOpen && sameServer(get().server, server) && settings.provider !== 'google') void loadModels(server, settings.codex_account);
+        else if (settingsOpen && sameServer(get().server, server) && settings.provider !== 'google'
+          && (settings.codex_account !== previous.settings.codex_account || !settingsFor(server).models.length)) void loadModels(server, settings.codex_account);
       } catch (error) {
         updateSettings(server, view => ({ ...view, saving: false, saveError: errorText(error) }));
       }
@@ -492,7 +503,8 @@ export const useLiveVoice = create<LiveVoiceStore>((set, get) => {
       const server = currentServer();
       if (!server) return;
       settingsOpen = true;
-      checksLeft = CHECK_TRIES;
+      const check = googleChecks.get(server.id);
+      if (check) check.left = CHECK_TRIES;
       void loadDetails(server);
       void get().loadSettings(server, true);
       void get().refreshMemory();

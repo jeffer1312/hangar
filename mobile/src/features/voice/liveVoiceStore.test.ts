@@ -158,6 +158,28 @@ describe('Codex ou Google', () => {
     expect(api.models).not.toHaveBeenCalled();
   });
 
+  test('login do Google em conferência é relido com a folha fechada até a resposta chegar', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      api.settings.mockResolvedValueOnce(both('codex', 'google_checking')).mockResolvedValue(both('codex', null));
+      await useLiveVoice.getState().loadSettings(a);
+      expect(api.settings).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(3_000); await settle();
+      expect(useLiveVoice.getState().settingsByServer[a.id].view.reply?.providers?.[1].available).toBe(true);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(api.settings).toHaveBeenCalledTimes(2);
+    } finally { vi.useRealTimers(); }
+  });
+
+  test('o áudio ligado antes de a voz abrir no servidor continua conectando', async () => {
+    const instance = await startA();
+    instance.handlers.state({ ...state(), phase: 'connecting' });
+    instance.handlers.phase('live');
+    expect(useLiveVoice.getState().view).toMatchObject({ phase: 'connecting', liveSince: null });
+    instance.handlers.state(state());
+    expect(useLiveVoice.getState().view).toMatchObject({ phase: 'live', liveSince: expect.any(Number) });
+  });
+
   test('entrar na conta abre Contas do servidor da voz já no login, e a volta relê os ajustes', async () => {
     const { keptGet, keptKey, serverScope } = await import('../config/keptState');
     const { announceAntigravitySignedIn } = await import('../accounts/antigravitySignal');
