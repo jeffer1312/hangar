@@ -40,7 +40,8 @@ modelo e o esforço só desta conversa. Se a lista não mostra um modelo novo, t
 
 ## Mandar mensagens
 
-- **Enviar** manda o texto. O clipe anexa imagem ou arquivo.
+- **Enviar** manda o texto. Para anexar imagem ou arquivo no computador, abra o **+** da caixa e escolha
+  **Anexar arquivo**. No celular e no visual anterior do computador, use o clipe.
 - Mensagem mandada enquanto o agente trabalha espera no painel **Na fila**, acima da caixa de
   mensagem, e sai sozinha quando ele parar. **Orientar**, na linha da mensagem, entrega no meio da
   resposta.

@@ -131,12 +131,16 @@ fn proxy_windows(credential: &Credential) -> Option<&[QuotaWindow]> {
     (quota.state == "lida" && !quota.windows.is_empty()).then_some(quota.windows.as_slice())
 }
 
+/// A ocupação do contexto em número grande; sem leitura, um traço.
+fn big_percent(level: Option<chrome::ContextLevel>) -> Div {
+    div().flex_shrink_0().text_size(px(28.)).line_height(px(32.)).font_weight(FontWeight::SEMIBOLD).text_color(chrome::level_text(level, theme::text()))
+        .child(level.map(|l| format!("{}%", l.pct.round())).unwrap_or_else(|| "—".into()))
+}
+
 /// O número grande, a barra com o risco e a linha de onde o Claude compacta.
 pub(crate) fn context_gauge(level: Option<chrome::ContextLevel>, window: Option<String>, line: Option<String>, change: Option<AnyElement>) -> Div {
     let number = div().px(px(8.)).flex().items_baseline().gap(px(8.))
-        .child(div().flex_shrink_0().text_size(px(28.)).line_height(px(32.)).font_weight(FontWeight::SEMIBOLD)
-            .text_color(chrome::level_text(level, theme::text()))
-            .child(level.map(|l| format!("{}%", l.pct.round())).unwrap_or_else(|| "—".into())))
+        .child(big_percent(level))
         .child(div().min_w_0().truncate().text_xs().text_color(theme::faint())
             .child(window.map_or_else(|| tr("side_ctx_label"), |w| format!("{} · {w}", tr("side_ctx_label")))));
     let gauge = match level {
@@ -149,15 +153,22 @@ pub(crate) fn context_gauge(level: Option<chrome::ContextLevel>, window: Option<
 }
 
 /// O cartão do anel de contexto: quanto está ocupado, o custo e o prazo do cache em destaque, e o uso da sessão por assunto.
-#[allow(clippy::too_many_arguments)]
-fn context_card(level: Option<chrome::ContextLevel>, window: Option<String>, line: Option<String>, change: Option<AnyElement>, limit: Option<Div>,
-    cost: Option<String>, cache: Option<crate::chat::LastCache>, rows: Vec<(String, Vec<side::StatCell>)>) -> Div {
+struct ContextCard {
+    level: Option<chrome::ContextLevel>,
+    window: Option<String>,
+    line: Option<String>,
+    change: Option<AnyElement>,
+    limit: Option<Div>,
+    cost: Option<String>,
+    cache: Option<crate::chat::LastCache>,
+    rows: Vec<(String, Vec<side::StatCell>)>,
+}
+
+fn context_card(ContextCard { level, window, line, change, limit, cost, cache, rows }: ContextCard) -> Div {
     let head = div().flex().items_center().justify_between().gap(px(8.)).min_h(px(24.))
         .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(tr("ring_context")))
         .children(change.map(|change| div().mr(px(-6.)).child(change)));
-    let number = div().flex().items_baseline().gap(px(8.))
-        .child(div().flex_shrink_0().text_size(px(28.)).line_height(px(32.)).font_weight(FontWeight::SEMIBOLD).text_color(chrome::level_text(level, theme::text()))
-            .child(level.map(|l| format!("{}%", l.pct.round())).unwrap_or_else(|| "—".into())))
+    let number = div().flex().items_baseline().gap(px(8.)).child(big_percent(level))
         .children(window.map(|window| div().min_w_0().truncate().text_size(px(12.)).text_color(theme::muted()).child(window)));
     let note = |text: String| div().text_size(px(12.)).text_color(theme::muted()).whitespace_normal().child(text);
     let gauge = match level {
@@ -178,7 +189,7 @@ fn context_card(level: Option<chrome::ContextLevel>, window: Option<String>, lin
         tile(tr("ctx_card_prompt_cache"), div().flex().items_center().gap(px(6.)).text_color(ink)
             .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(dot)).child(div().min_w_0().truncate().child(text)))
     });
-    let cost_tile = cost.map(|cost| tile(tr("ctx_card_cost"), div().truncate().text_color(theme::text()).child(cost)));
+    let cost_tile = cost.map(|cost| tile(tr("row_layout_item_cost"), div().truncate().text_color(theme::text()).child(cost)));
     let tiles = (cost_tile.is_some() || cache_tile.is_some()).then(|| div().pt(px(12.)).flex().gap(px(8.)).children(cost_tile).children(cache_tile));
     let rows = rows.into_iter().enumerate().map(|(n, (title, cells))| {
         let empty = 3usize.saturating_sub(cells.len());
@@ -192,7 +203,7 @@ fn context_card(level: Option<chrome::ContextLevel>, window: Option<String>, lin
     }).collect::<Vec<_>>();
     div().px(px(14.)).pt(px(8.)).pb(px(8.)).rounded_md().bg(theme::popup_content_fill()).flex().flex_col()
         .child(head).child(number).child(gauge)
-        .children(limit.map(|limit| limit.mx(px(0.)).mt(px(10.))))
+        .children(limit.map(|limit| limit.mt(px(10.))))
         .children(tiles)
         .when(expired, |el| el.child(note(tr("ctx_card_cache_expired_note")).pt(px(8.))))
         .when(!rows.is_empty(), |el| el.child(div().pt(px(6.)).flex().flex_col().children(rows)))
@@ -230,15 +241,14 @@ impl Hangar {
         cx.notify();
     }
 
-    /// Cartão do anel de contexto, no padrão do de contas: o número grande com a barra, como o bloco do painel, o limite do
-    /// autocompact e o uso da sessão numa grade rotulada de duas colunas.
+    /// Cartão do anel de contexto, no padrão do de contas. No visual anterior, o uso da sessão vem numa grade de duas colunas.
     pub(in crate::app) fn render_context_card(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut status = self.status();
         // O risco acompanha o slider antes de salvar.
         if let (Some(status), Some(at)) = (status.as_mut(), self.picked_compact_point()) { (status.ctx_compact_at, status.ctx_compact_auto) = (at, at.is_none()); }
         let level = status.as_ref().and_then(chrome::ContextLevel::of);
         let before = theme::before_themes();
-        let amount = |n: f64| if before { side::tokens(n) } else { side::quantity(n) };
+        let amount: fn(f64) -> String = if before { side::tokens } else { side::quantity };
         let window = match (status.as_ref().and_then(|s| s.ctx_used), status.as_ref().and_then(|s| s.ctx_total)) {
             (Some(used), Some(total)) => Some(tr("side_ctx_of").replace("{used}", &amount(used)).replace("{total}", &amount(total))),
             (None, Some(total)) => Some(amount(total)),
@@ -248,13 +258,13 @@ impl Hangar {
         let change = (level.is_some() && self.compact_limit_editable()).then(|| popup::anchor(div().flex_shrink_0(), crate::tour::anchors::COMPACT_LIMIT)
             .child(compact_limit::change_button("compact-limit-open", if open { "compact_limit_close" } else if before { "compact_limit_change" } else { "compact_limit_change_limit" })
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_compact_limit(compact_limit::Place::Card, window, cx)))).into_any_element());
-        let line = side::compact_line(status.as_ref(), &amount).or_else(|| (change.is_some() && status.as_ref().is_some_and(|s| s.ctx_compact_auto)).then(|| tr_shared("ctx_compacts_auto", &[])));
-        let limit = (open && change.is_some()).then(|| div().mx(px(8.)).mb(px(6.)).pt(px(10.)).border_t_1().border_color(theme::border())
+        let line = side::compact_line(status.as_ref(), amount).or_else(|| (change.is_some() && status.as_ref().is_some_and(|s| s.ctx_compact_auto)).then(|| tr_shared("ctx_compacts_auto", &[])));
+        let limit = (open && change.is_some()).then(|| div().mb(px(6.)).pt(px(10.)).border_t_1().border_color(theme::border())
             .child(self.render_compact_limit(cx)));
         if !before {
             let cost = status.as_ref().and_then(|s| s.cost_usd).map(|usd| self.money(usd));
-            return context_card(level, window, line, change, limit, cost, crate::chat::last_cache(&self.chat.events),
-                self.stats.as_ref().map(side::stats_rows).unwrap_or_default()).into_any_element();
+            return context_card(ContextCard { level, window, line, change, limit, cost, cache: crate::chat::last_cache(&self.chat.events),
+                rows: self.stats.as_ref().map(side::stats_rows).unwrap_or_default() }).into_any_element();
         }
         let cells = self.stats.as_ref().map(side::stats_cells).unwrap_or_default();
         let grid = (!cells.is_empty()).then(|| div().px(px(8.)).pb(px(4.)).flex().flex_wrap().gap_y(px(6.))
@@ -265,7 +275,7 @@ impl Hangar {
         div().p(px(popup::INSET)).rounded_md().bg(theme::popup_content_fill()).flex().flex_col().gap(px(2.))
             .child(popup::title(tr("ring_context"), None))
             .child(context_gauge(level, window, line, change))
-            .children(limit)
+            .children(limit.map(|limit| limit.mx(px(8.))))
             .when_some(grid, |el, grid| el.child(popup::separator()).child(popup::title(tr("ctx_card_usage"), None)).child(grid))
             .into_any_element()
     }

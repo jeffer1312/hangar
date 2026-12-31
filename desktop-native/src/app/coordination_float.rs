@@ -1360,8 +1360,9 @@ impl Hangar {
             plugin_overlap,
             wanted,
         );
-        // Na conversa aberta a pílula começa na borda da caixa de mensagem, salvo o trilho; o painel, até onde a largura dele deixa.
-        let pill_left = if self.lean_composer() { let column = self.chat_column(window); left.max((column.width - column.inner) / 2.) } else { left };
+        // Alinha a pílula à caixa; o painel recua se não couber.
+        let lean = self.lean_composer();
+        let pill_left = if lean { let column = self.chat_column(window); left.max((column.width - column.inner) / 2.) } else { left };
         let left = pill_left.min(f32::from(viewport.width) - RIGHT_MARGIN - panel_w).max(left);
 
         let show_all = self.coord_float.show_all.contains(&session_target);
@@ -1553,7 +1554,8 @@ impl Hangar {
             let wrapped = div()
                 .absolute()
                 .left(px(pill_left))
-                .bottom(px(BOTTOM_BASE))
+                // Alinhada à caixa, ela chega perto do botão de ir ao fim, que fica no centro: sobe acima dele.
+                .bottom(px(BOTTOM_BASE + if lean && jump_center { JUMP_RESERVE } else { 0. }))
                 .child(self.mark_cover(super::panes::Area::Conversation))
                 .child(super::popup::anchor(div().child(floating_material(pill, 15.)), crate::tour::anchors::COORD_FLOAT));
             return Some(wrapped.into_any_element());

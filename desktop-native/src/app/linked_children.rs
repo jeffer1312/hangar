@@ -101,12 +101,14 @@ impl Hangar {
         let weak = cx.entity().downgrade();
         let key = current.clone();
         let aria = match &busy { Some(b) => format!("{title}, {b}"), None => title.clone() };
-        let width = self.chat_column(window).inner;
-        let below = !lean && (width < 460. || !label.is_empty() && width < 720.);
+        let column = self.chat_column(window);
+        let below = !lean && (column.inner < 460. || !label.is_empty() && column.narrow());
         // Na bandeja a linha é uma só: estreita, a tarefa do grupo desce para a lista aberta.
-        let beside = !label.is_empty() && !below && (!lean || width >= 720.);
-        // Na bandeja estreita não cabe nome: fica o avatar, com o nome na dica.
-        let named = !lean || width >= 560.;
+        let beside = !label.is_empty() && !below && (!lean || !column.narrow());
+        // Na bandeja estreita não cabe nome: fica o avatar. Nela o nome inteiro está sempre na dica.
+        let named = !lean || !column.slim();
+        let tip = |el: Stateful<Div>, text: String| el.aria_label(text.clone())
+            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(text.clone()).build(window, cx));
         let chips = div().id("group-members").min_w_0().flex().items_center().gap(px(6.)).overflow_x_scroll()
             .map(|el| if below { el.w_full().pl(px(24.)) } else { el.flex_1() })
             .children(others.iter().map(|&i| {
@@ -120,11 +122,14 @@ impl Hangar {
                     .on_click(cx.listener(move |this, _, window, cx| { cx.stop_propagation(); this.open_target(&pick, window, cx); }))
                     .child(self.linked_avatar("chip", t, s, 18.))
                     .when(named, |el| el.child(div().min_w_0().when(lean, |el| el.max_w(px(118.))).truncate().child(t.name.clone())))
-                    .when(!named, |el| { let name = t.name.clone(); el.px(px(3.)).tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(name.clone()).build(window, cx)) })
+                    .when(!named, |el| el.px(px(3.)))
+                    .when(lean, |el| tip(el.role(Role::Button), if t.server == current.server { t.name.clone() } else { format!("{} · {}", t.name, machines[i]) }))
                     .when(named && t.server != current.server, |el| el.child(div().min_w_0().truncate().text_size(px(11.)).text_color(theme::faint()).child(machines[i].clone())))
             }))
-            // Membro que não abre daqui: só o nome, apagado e sem clique.
-            .children(away.iter().map(|name| div().flex_shrink_0().px(px(10.)).py(px(2.)).rounded_full().border_1().border_color(theme::border())
+            // Membro que não abre daqui: só o nome, apagado e sem clique; sem lugar para nomes, a conta deles.
+            .when(!named && !away.is_empty(), |el| el.child(tip(div().id("group-away").role(Role::Label), away.join(", ")).flex_shrink_0().px(px(3.))
+                .text_size(px(12.)).text_color(theme::faint()).child(format!("+{}", away.len()))))
+            .children(away.iter().filter(|_| named).map(|name| div().flex_shrink_0().px(px(10.)).py(px(2.)).rounded_full().border_1().border_color(theme::border())
                 .text_size(px(12.5)).text_color(theme::faint()).child(name.clone())));
         let chevron = |color: Hsla| chrome::small_icon(if expanded { IconName::ChevronDown } else { IconName::ChevronRight }, 14., color);
         let mut heading = div().w_full().min_w_0().flex().items_center().gap(px(if lean { 10. } else { 8. }))

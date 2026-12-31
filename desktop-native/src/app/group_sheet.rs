@@ -172,7 +172,7 @@ impl Hangar {
     /// Grupo é por máquina: os membros estão na lista da máquina da sessão aberta.
     fn members_list(&self) -> &[SessionInfo] { self.session_server().map_or(&[], |server| self.sessions_of(&server)) }
 
-    fn live(&self, name: &str) -> Option<&SessionInfo> { self.members_list().iter().find(|s| s.name == name) }
+    pub(super) fn live(&self, name: &str) -> Option<&SessionInfo> { self.members_list().iter().find(|s| s.name == name) }
 
     pub(super) fn live_peers(&self, name: &str) -> Vec<String> { self.live(name).map(|s| s.peers().to_vec()).unwrap_or_default() }
 
@@ -194,8 +194,8 @@ impl Hangar {
         cx.notify();
     }
 
-    /// Chips do compositor: o do grupo (só o glifo sem grupo; com um par, o nome e o estado dele; com mais, "grupo (n)") e,
-    /// agrupada, o "mandar pro grupo".
+    /// Chips do rodapé no visual anterior: o do grupo (só o glifo sem grupo; com um par, o nome e o estado dele; com mais,
+    /// "grupo (n)") e, agrupada, o "mandar pro grupo". No atual, o "⋯" e `render_send_target` fazem esse papel.
     pub(super) fn render_group_chips(&self, session: &SessionInfo, label_width: f32, cx: &mut Context<Self>) -> Div {
         let peers = self.live_peers(&session.name);
         let label = match peers.as_slice() {

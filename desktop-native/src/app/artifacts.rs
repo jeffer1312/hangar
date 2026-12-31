@@ -123,8 +123,8 @@ impl Hangar {
         cx.notify();
     }
 
-    pub(super) fn render_artifacts_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let count = self.artifact_count()?.map_or_else(|| "…".to_owned(), |n| n.to_string());
+    pub(super) fn render_artifacts_button(&self, count: Option<Option<usize>>, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let count = count?.map_or_else(|| "…".to_owned(), |n| n.to_string());
         let label = tr("artifacts_count").replace("{n}", &count);
         // Conversa nova: "Artefatos 0" em 13 px, o número na cor do texto.
         let beta = crate::appearance::conversation_beta();

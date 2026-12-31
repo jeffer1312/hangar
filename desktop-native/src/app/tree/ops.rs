@@ -11,12 +11,18 @@ use std::rc::Rc;
 #[derive(Clone)]
 pub(super) struct ItemTarget { pub session: Option<String>, pub open: String, pub disk: Option<PathBuf>, pub full: String, pub dir: bool }
 
+/// Item de menu com ícone e nome; `detail` fica à direita, como a contagem ou a tecla.
+pub(in crate::app) fn menu_item(hangar: &WeakEntity<Hangar>, label: String, icon: impl Fn() -> AnyElement + 'static, detail: Option<String>,
+    run: impl Fn(&mut Hangar, &mut Window, &mut Context<Hangar>) + 'static) -> PopupMenuItem {
+    let (hangar, name) = (hangar.clone(), label.clone());
+    PopupMenuItem::element(move |_, _| tree_action_menu_row(Some(icon()), label.clone())
+            .when_some(detail.clone(), |el, detail| el.child(div().flex_shrink_0().font_family(theme::MONO).text_size(px(12.)).text_color(theme::faint()).child(detail))))
+        .accessibility_label(name)
+        .on_click(move |_, window, cx| { let _ = hangar.update(cx, |this, cx| run(this, window, cx)); })
+}
+
 fn item(hangar: &WeakEntity<Hangar>, label: String, icon: IconName, run: impl Fn(&mut Hangar, &mut Window, &mut Context<Hangar>) + 'static) -> PopupMenuItem {
-    let hangar = hangar.clone();
-    PopupMenuItem::element(move |_, _| tree_action_menu_row(
-        Some(chrome::small_icon(icon, 14., theme::muted()).into_any_element()),
-        label.clone(),
-    )).on_click(move |_, window, cx| { let _ = hangar.update(cx, |this, cx| run(this, window, cx)); })
+    menu_item(hangar, label, move || chrome::small_icon(icon, 14., theme::muted()).into_any_element(), None, run)
 }
 
 pub(super) fn item_menu(hangar: WeakEntity<Hangar>, target: ItemTarget) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {

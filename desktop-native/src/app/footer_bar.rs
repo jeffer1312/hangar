@@ -53,12 +53,16 @@ impl NoteLine {
             .child(div().size(px(16.)).flex_shrink_0().flex().items_center().justify_center().child(chrome::small_icon(icon, 14., tint)))
             .child(div().min_w_0().truncate().child(text))
             .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx));
-        match height {
-            // Presa ao pé da caixa que cresce ou encolhe: sai de trás do que vem embaixo, e volta para lá.
-            Some(height) => div().relative().w_full().flex_shrink_0().overflow_hidden().h(px(height))
-                .child(div().absolute().left_0().right_0().bottom_0().child(line)).into_any_element(),
-            None => line.flex_shrink_0().into_any_element(),
-        }
+        sliding_note(line.flex_shrink_0(), height)
+    }
+}
+
+/// Presa ao pé da caixa que cresce ou encolhe: sai de trás do que vem embaixo, e volta para lá.
+pub(super) fn sliding_note(line: impl IntoElement, height: Option<f32>) -> AnyElement {
+    match height {
+        Some(height) => div().relative().w_full().flex_shrink_0().overflow_hidden().h(px(height))
+            .child(div().absolute().left_0().right_0().bottom_0().child(line)).into_any_element(),
+        None => line.into_any_element(),
     }
 }
 
@@ -179,7 +183,7 @@ impl Hangar {
                 band,
                 max_height,
                 in_tray: lean,
-                hold_time: !lean || column.inner >= 560.,
+                hold_time: !lean || !column.slim(),
             },
             cx,
         ));

@@ -120,8 +120,15 @@ pub(super) fn repo(row: &RepoRow, detail: String, inner: f32) -> Div {
             .child(info).child(summary))
 }
 
+/// Tokens por extenso: "367 mil", "1 milhão", "2,5 mi".
 pub(in crate::app) fn quantity(n: f64) -> String {
-    if n < 1000. { tokens(n) } else { compact_limit::tokens_label((n / 1000.).round() as i64) }
+    if n < 1000. { return tokens(n); }
+    let thousands = (n / 1000.).round();
+    if thousands < 1000. { return compact_limit::tokens_label(thousands as i64); }
+    match trim_zero(format!("{:.1}", thousands / 1000.)).as_str() {
+        "1" => compact_limit::tokens_label(compact_limit::MAX),
+        millions => tr("ctx_card_millions").replace("{n}", &millions.replace('.', &tr("decimal"))),
+    }
 }
 
 fn usage_level(status: &StatusFields) -> Option<chrome::ContextLevel> {
@@ -146,7 +153,7 @@ pub(super) fn usage_notice(provider: &str, status: &StatusFields) -> Option<(&'s
 fn usage_caption(status: &StatusFields) -> Option<Div> {
     let used = status.ctx_used.filter(|n| *n >= 0.).map(quantity);
     let total = status.ctx_total.filter(|n| *n > 0.).map(|n| {
-        let key = if (n / 1000.).round() as i64 == compact_limit::MAX { "custos_limite_tokens_de" } else { "custos_limite_tokens" };
+        let key = if (n / 1000.).round() as i64 >= compact_limit::MAX { "custos_limite_tokens_de" } else { "custos_limite_tokens" };
         tr_shared(key, &[("n", &quantity(n))])
     });
     let number = |s: String| div().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(s);
@@ -234,9 +241,12 @@ mod tests {
     fn remaining_tokens_stop_at_the_compact_point_in_both_languages() {
         let mut status = StatusFields { ctx_used: Some(360_000.), ctx_compact_at: Some(512_000.), ..Default::default() };
         i18n::english_in_this_thread(false);
-        assert_eq!(quantity(1_000_000.), "1 milhão");
+        for (tokens, text) in [(367_000., "367 mil"), (999_600., "1 milhão"), (1_000_000., "1 milhão"), (1_048_576., "1 milhão"), (2_500_000., "2,5 mi")] {
+            assert_eq!(quantity(tokens), text);
+        }
         assert_eq!(compact_caption(&status), Some(("Compactação em 512 mil".into(), Some("faltam 152 mil".into()))));
         i18n::english_in_this_thread(true);
+        assert_eq!([quantity(1_048_576.), quantity(2_500_000.)], ["1M", "2.5M"]);
         assert_eq!(compact_caption(&status), Some(("Auto-compact at 512k".into(), Some("152k to go".into()))));
         status.ctx_used = Some(512_000.);
         assert!(compact_caption(&status).expect("atingiu o limite").1.is_none());

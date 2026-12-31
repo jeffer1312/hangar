@@ -387,15 +387,8 @@ pub(crate) fn composer_icons(cx: &App) -> [Button; 3] {
         chrome::icon_button("attach-recent", IconName::RotateCcwClock, tr("attach_recent"), cx)]
 }
 
-/// Item dos menus do "+" e do "⋯": ícone, nome e, à direita, a contagem ou a tecla.
-fn composer_menu_item(entity: &WeakEntity<Hangar>, icon: fn() -> AnyElement, label: String, detail: Option<String>,
-    act: fn(&mut Hangar, &mut Window, &mut Context<Hangar>)) -> PopupMenuItem {
-    let (entity, name) = (entity.clone(), label.clone());
-    PopupMenuItem::element(move |_, _| tree::tree_action_menu_row(Some(icon()), label.clone())
-            .when_some(detail.clone(), |el, detail| el.child(div().flex_shrink_0().font_family(theme::MONO).text_size(px(12.)).text_color(theme::faint()).child(detail))))
-        .accessibility_label(name)
-        .on_click(move |_, window, cx| { let _ = entity.update(cx, |this, cx| act(this, window, cx)); })
-}
+/// Ícone dos menus do "+" e do "⋯".
+fn composer_menu_icon(icon: IconName) -> impl Fn() -> AnyElement { move || chrome::small_icon(icon, 15., theme::muted()).into_any_element() }
 
 /// O microfone parado do compositor.
 pub(crate) fn composer_mic(label: String, cx: &App) -> Button { chrome::icon_button("dictation-toggle", IconName::Mic, label, cx) }
@@ -559,6 +552,11 @@ impl ChatColumn {
         let inner = ((width - 2. * inset).max(0.) * scale.min(1.)).min(column_ceiling(window) * scale);
         Self { width, inset, inner }
     }
+
+    /// Três degraus de aperto: some o que é apoio, somem os nomes dos membros do grupo, e os vãos encolhem.
+    fn narrow(self) -> bool { self.inner < 720. }
+    fn slim(self) -> bool { self.inner < 560. }
+    fn tight(self) -> bool { self.inner < 440. }
 
     /// As duas bordas do grupo, da faixa dos mods e da caixa de mensagem.
     fn band(self, el: impl IntoElement) -> Div {
@@ -8678,31 +8676,30 @@ impl Hangar {
         let button = chrome::icon_button("composer-add", IconName::Plus, tr("composer_add"), cx).icon(Icon::new(IconName::Plus).size(px(18.)))
             .w(px(30.)).h(px(30.)).rounded(px(8.)).disabled(!(files || recent || commands))
             .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| sidebar::menu_style(menu).min_w(px(210.))
-                .item(composer_menu_item(&entity, || chrome::small_icon(IconName::Paperclip, 15., theme::muted()).into_any_element(),
-                    tr("composer_add_file"), None, |this, _, cx| this.pick_files(cx)).disabled(!files))
-                .item(composer_menu_item(&entity, || chrome::small_icon(IconName::RotateCcwClock, 15., theme::muted()).into_any_element(),
-                    tr("composer_add_recent"), None, |this, _, cx| this.open_recent(cx)).disabled(!recent))
-                .item(composer_menu_item(&entity, || chrome::small_icon(IconName::SquareSlash, 15., theme::muted()).into_any_element(),
-                    tr("commands"), Some("/".into()), |this, window, cx| this.toggle_command_panel(window, cx)).disabled(!commands)));
+                .item(tree::menu_item(&entity, tr("composer_add_file"), composer_menu_icon(IconName::Paperclip), None,
+                    |this, _, cx| this.pick_files(cx)).disabled(!files))
+                .item(tree::menu_item(&entity, tr("composer_add_recent"), composer_menu_icon(IconName::RotateCcwClock), None,
+                    |this, _, cx| this.open_recent(cx)).disabled(!recent))
+                .item(tree::menu_item(&entity, tr("commands"), composer_menu_icon(IconName::SquareSlash), Some("/".into()),
+                    |this, window, cx| this.toggle_command_panel(window, cx)).disabled(!commands)));
         popup::anchor(popup::anchor(div().flex_shrink_0(), "attach-recent"), crate::tour::anchors::COMPOSER_ADD).child(button).into_any_element()
     }
 
     /// O "⋯" do rodapé: o que abre um painel e não tem o que dizer na linha a toda hora.
-    fn render_footer_more(&self, session: &SessionInfo, cx: &mut Context<Self>) -> AnyElement {
-        let peers = self.live_peers(&session.name).len();
+    fn render_footer_more(&self, session: &SessionInfo, artifacts: Option<Option<usize>>, cx: &mut Context<Self>) -> AnyElement {
+        let peers = self.live(&session.name).map_or(0, |s| s.peers().len());
         let group = (peers > 0).then(|| (peers + 1).to_string());
-        let artifacts = self.artifact_count();
         let entity = cx.entity().downgrade();
         let button = chrome::icon_button("composer-more", IconName::Ellipsis, tr("composer_more"), cx).w(px(26.)).h(px(22.))
             .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, _| {
                 let menu = sidebar::menu_style(menu).min_w(px(210.))
-                    .item(composer_menu_item(&entity, || grouping::glyph(15., theme::muted()).into_any_element(),
-                        tr("composer_more_group"), group.clone(), |this, window, cx| this.open_group_sheet(window, cx)))
-                    .item(composer_menu_item(&entity, || chrome::small_icon(IconName::Workflow, 15., theme::muted()).into_any_element(),
-                        tr_shared("orqcfg_titulo", &[]), None, |this, window, cx| this.open_orq_roles(window, cx)));
+                    .item(tree::menu_item(&entity, tr("composer_more_group"), || grouping::glyph(15., theme::muted()).into_any_element(), group.clone(),
+                        |this, window, cx| this.open_group_sheet(window, cx)))
+                    .item(tree::menu_item(&entity, tr_shared("orqcfg_titulo", &[]), composer_menu_icon(IconName::Workflow), None,
+                        |this, window, cx| this.open_orq_roles(window, cx)));
                 match artifacts {
-                    Some(count) => menu.item(composer_menu_item(&entity, || chrome::small_icon(IconName::ExternalLink, 15., theme::muted()).into_any_element(),
-                        tr("beta_artifacts"), Some(count.map_or_else(|| "…".into(), |n| n.to_string())), |this, _, cx| this.toggle_artifacts(cx))),
+                    Some(count) => menu.item(tree::menu_item(&entity, tr("beta_artifacts"), composer_menu_icon(IconName::ExternalLink),
+                        Some(count.map_or_else(|| "…".into(), |n| n.to_string())), |this, _, cx| this.toggle_artifacts(cx))),
                     None => menu,
                 }
             });
@@ -8850,8 +8847,8 @@ impl Hangar {
         let cache = crate::chat::last_cache(&self.chat.events).filter(|_| readable);
         let beta = in_conversation && appearance::conversation_beta();
         let column = self.chat_column(window);
-        let narrow = in_conversation && column.inner < 720.;
-        let tight = narrow && column.inner < 440.;
+        let narrow = in_conversation && column.narrow();
+        let tight = narrow && column.tight();
         // A revisão da branch (PR ou MR), quando o servidor acha uma: o chip abre a aba dela no git.
         let review_chip = if session.is_some() { self.review_chip(lean && narrow, cx) } else { None };
         let footer = (repo.is_some() || ctx_level.is_some() || session.is_some() || cache.is_some()).then(|| {
@@ -8861,7 +8858,6 @@ impl Hangar {
             // Commits para enviar e para puxar, os mesmos ↑↓ da linha da barra lateral.
             let (ahead, behind) = session.as_ref().map(|s| (s.git_ahead.filter(|n| *n > 0), s.git_behind.filter(|n| *n > 0))).unwrap_or((None, None));
             let folder = repo.clone().or_else(|| session.as_ref().and_then(folder_name));
-            let cost = status.as_ref().and_then(|s| s.cost_usd).map(|usd| self.money(usd));
             // Anéis de contexto e de uso da conta; sem dado dizem isso, nunca 0%.
             let percent = |level: Option<chrome::ContextLevel>| level.map(|l| format!("{}%", l.pct.round())).unwrap_or_else(|| tr("no_data"));
             // O anel mostra a janela de 5 h; conta que só publica a semanal (Codex, alguns planos) mostra a semanal.
@@ -8875,6 +8871,9 @@ impl Hangar {
                     .or_else(|| self.focused_account().filter(|_| readable).and_then(|(_, _, window)| window.map(|(_, pct)| pct)))
             };
             let marks = if lean { self.render_footer_marks(narrow, cx) } else { None };
+            let artifact_count = self.artifact_count();
+            // Vencido, o prazo fica só no cartão de contexto.
+            let cache = cache.filter(|cache| !lean || crate::chat::cache_left(*cache, side::now_seconds()).1);
             // Anel, nome curto e número com a mesma geometria nos dois; o detalhe de cada um abre num cartão, não numa dica.
             let ring = |id: &'static str, name: String, word: bool, level: Option<chrome::ContextLevel>, open: bool| Button::new(id)
                 .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::faint()).hover(theme::hover()).active(theme::hover()))
@@ -8886,6 +8885,12 @@ impl Hangar {
                         .text_color(if in_conversation { theme::muted() } else { theme::faint() }).child(name)))
                     .child(div().font_weight(FontWeight::MEDIUM)
                         .text_color(chrome::level_text(level, if in_conversation { theme::text() } else { theme::muted() })).child(percent(level))));
+            let context_word = !lean || !narrow || !tight && cache.is_none() && marks.is_none() && review_chip.is_none();
+            let context = ring("composer-ctx", tr("ring_context"), context_word, ctx_level, self.context_card)
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_context_card(cx)));
+            let account = ring("composer-account", self.focused_account().map(|(_, name, _)| name).unwrap_or_else(|| tr("ring_account")), true,
+                account.map(chrome::ContextLevel::plain), self.accounts.card)
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_usage_card(cx)));
             let has_git = !branch.is_empty();
             let ink = if in_conversation { theme::muted() } else { theme::faint() };
             if lean {
@@ -8912,19 +8917,11 @@ impl Hangar {
                         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
                         .on_click(cx.listener(|this, _, window, cx| this.open_git_panel(window, cx)))).into_any_element()
                 } else { place.into_any_element() };
-                // Vencido, o prazo fica só no cartão de contexto.
-                let cache = cache.filter(|cache| crate::chat::cache_left(*cache, side::now_seconds()).1);
-                let context_word = !narrow || !tight && cache.is_none() && marks.is_none() && review_chip.is_none();
                 // O recuo negativo desfaz o do botão: o vão entre os itens é o do que se vê.
-                let context = popup::anchor(div().flex_shrink_0().mx(px(-6.)), "composer-ctx")
-                    .child(ring("composer-ctx", tr("ring_context"), context_word, ctx_level, self.context_card)
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_context_card(cx))));
-                let account = popup::anchor(div().flex_shrink_0().mx(px(-6.)), crate::tour::anchors::COMPOSER_ACCOUNT)
-                    .child(ring("composer-account", self.focused_account().map(|(_, name, _)| name).unwrap_or_else(|| tr("ring_account")), true,
-                        account.map(chrome::ContextLevel::plain), self.accounts.card)
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_usage_card(cx))));
-                let more = session.as_ref().map(|session| self.render_footer_more(session, cx));
-                let artifacts = if !narrow && self.artifact_count().flatten().is_some_and(|n| n > 0) { self.render_artifacts_button(cx) } else { None };
+                let context = popup::anchor(div().flex_shrink_0().mx(px(-6.)), "composer-ctx").child(context);
+                let account = popup::anchor(div().flex_shrink_0().mx(px(-6.)), crate::tour::anchors::COMPOSER_ACCOUNT).child(account);
+                let more = session.as_ref().map(|session| self.render_footer_more(session, artifact_count, cx));
+                let artifacts = if !narrow && artifact_count.flatten().is_some_and(|n| n > 0) { self.render_artifacts_button(artifact_count, cx) } else { None };
                 let gap = px(if tight { 10. } else if narrow { 12. } else { 18. });
                 // O menor lugar do lado esquerdo; sem ele, os anéis descem em vez de passar da borda.
                 let least = 90. + if review_chip.is_none() { 0. } else if narrow { 60. } else { 90. } + if artifacts.is_some() { 110. } else { 0. };
@@ -8933,7 +8930,7 @@ impl Hangar {
                     .child(div().flex_1().min_w(px(least)).flex().items_center().gap(gap).child(place)
                         .children(review_chip.map(|chip| div().flex_shrink_0().mx(px(-6.)).child(chip)))
                         .children(artifacts.map(|chip| div().flex_shrink_0().mx(px(-6.)).child(chip))))
-                    .child(div().ml_auto().flex_shrink_0().flex().items_center().gap(gap)
+                    .child(div().ml_auto().max_w_full().min_w_0().flex().flex_wrap().justify_end().items_center().gap_x(gap).gap_y(px(2.))
                         .children(marks)
                         .when_some(cache, |el, cache| el.child(div().flex_shrink_0().mx(px(-6.)).child(cache_chip(cache))))
                         .child(context).child(account).children(more));
@@ -8958,14 +8955,13 @@ impl Hangar {
                     .tooltip(tr("git_open")).accessibility_label(tr("git_open")).child(place)
                     .on_click(cx.listener(|this, _, window, cx| this.open_git_panel(window, cx)))).into_any_element()
             } else { place.into_any_element() };
+            let cost = status.as_ref().and_then(|s| s.cost_usd).map(|usd| self.money(usd));
             // O recuo negativo põe o texto do último item na mesma borda da faixa da pasta, do outro lado.
             let usage = div().max_w_full().min_w_0().ml_auto().mr(px(-6.)).flex().flex_wrap().justify_end().items_center()
                 .gap(px(if beta && !tight { 8. } else { 2. })).gap_y(px(2.))
                 .when_some(cache, |el, cache| el.child(cache_chip(cache)))
-                .child(popup::anchor(div(), "composer-ctx").child(ring("composer-ctx", tr("ring_context"), true, ctx_level, self.context_card)
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_context_card(cx)))))
-                .child(popup::anchor(div(), crate::tour::anchors::COMPOSER_ACCOUNT).child(ring("composer-account", self.focused_account().map(|(_, name, _)| name).unwrap_or_else(|| tr("ring_account")), true, account.map(chrome::ContextLevel::plain), self.accounts.card)
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_usage_card(cx)))))
+                .child(popup::anchor(div(), "composer-ctx").child(context))
+                .child(popup::anchor(div(), crate::tour::anchors::COMPOSER_ACCOUNT).child(account))
                 .when_some(cost, |el, cost| el.child(div().flex_shrink_0().flex().items_center()
                     .when(!in_conversation, |el| el.child(div().text_color(theme::faint()).opacity(0.6).child("·")))
                     .child(div().h(px(22.)).px(px(6.)).flex().items_center().text_color(theme::muted()).child(cost))));
@@ -8973,7 +8969,7 @@ impl Hangar {
             let peer_width = if narrow { (column.inner - 120.).max(80.) }
                 else if beta { (column.inner - 820.).clamp(160., 300.) } else { 160. };
             let group = session.as_ref().map(|s| self.render_group_chips(s, peer_width, cx));
-            let artifacts = self.render_artifacts_button(cx);
+            let artifacts = self.render_artifacts_button(artifact_count, cx);
             let footer = composer_footer().when(in_conversation, |el| el.gap(px(if tight { 4. } else { 10. })).gap_y(px(4.))
                 .px(px(10.)).pt(px(9.)).text_size(px(12.)).text_color(theme::muted()));
             if narrow && session.as_ref().is_some_and(|s| !s.peers().is_empty()) {
@@ -9028,13 +9024,17 @@ impl Hangar {
             div().mt(px(-4.)).mb(px(-2.)).pl(px(10.)).text_size(px(12.5)).text_color(theme::faint())
                 .child(format!("{} · {}", tr(key), tr("beta_enter_sends")))
         });
-        let [commands, attach, recent] = composer_icons(cx);
-        let commands = commands.disabled(!readable).selected(self.command_panel)
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_command_panel(window, cx)));
-        let attach = attach.disabled(!attachable || uploading.is_some())
-            .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)));
-        let recent_btn = popup::anchor(div(), "attach-recent").child(recent
-            .disabled(!(readable || waiting_first) || uploading.is_some()).selected(self.recent.is_some()).on_click(cx.listener(|this, _, _, cx| this.open_recent(cx))));
+        // Na conversa aberta, os três moram no menu do "+".
+        let icons = (!lean).then(|| {
+            let [commands, attach, recent] = composer_icons(cx);
+            let commands = commands.disabled(!readable).selected(self.command_panel)
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_command_panel(window, cx)));
+            let attach = attach.disabled(!attachable || uploading.is_some())
+                .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)));
+            let recent = popup::anchor(div(), "attach-recent").child(recent
+                .disabled(!(readable || waiting_first) || uploading.is_some()).selected(self.recent.is_some()).on_click(cx.listener(|this, _, _, cx| this.open_recent(cx))));
+            [commands.into_any_element(), attach.into_any_element(), recent.into_any_element()]
+        });
         let (microphone, dictation_style, dictation_strip) = self.render_dictation(attachable, lean && narrow, cx);
         let microphone = if lean { microphone.w(px(30.)).h(px(30.)).rounded(px(8.)) } else { microphone };
         // Âncora aqui, não no `composer_mic`: a miniatura das novidades usa o mesmo botão e não é a peça da tela.
@@ -9052,7 +9052,7 @@ impl Hangar {
                 .child(div().w(px(1.)).h(px(14.)).mx(px(4.)).bg(theme::border()))
                 .child(view.render_bottom_pills(true, cx))));
             let actions = div().flex_shrink_0().flex().items_center().gap(px(2.))
-                .child(attach).child(microphone);
+                .children(icons.map(|[_, attach, _]| attach)).child(microphone);
             // Coluna estreita: os botões descem para a linha de baixo em vez de espremer o texto.
             let top = div().flex().flex_wrap().items_center().gap(px(10.)).gap_y(px(4.))
                 .children(self.central_composer_logo())
@@ -9081,7 +9081,7 @@ impl Hangar {
             (div().my(px(-8.)).child(field).into_any_element(), row)
         } else {
             let control_row = control_groups(
-                [commands.into_any_element(), attach.into_any_element(), recent_btn.into_any_element(), microphone.into_any_element()].into_iter().chain(dictation_style),
+                icons.into_iter().flatten().chain([microphone.into_any_element()]).chain(dictation_style),
                 steer_pill.into_iter().chain(pills).chain(mode), action, in_conversation && !narrow)
                 .when(narrow, |el| el.flex_col().items_start());
             (field.into_any_element(), control_row)
@@ -12700,12 +12700,7 @@ impl Hangar {
                 .text_color(if warning { theme::warning() } else { theme::muted() })
                 .child(div().min_w_0().truncate().child(note))
                 .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx)));
-            match note_height {
-                // Presa ao pé da caixa que cresce ou encolhe: sai de trás do que vem embaixo, e volta para lá.
-                Some(height) => div().relative().w_full().flex_shrink_0().overflow_hidden().h(px(height))
-                    .child(div().absolute().left_0().right_0().bottom_0().child(line)).into_any_element(),
-                None => line.into_any_element(),
-            }
+            footer_bar::sliding_note(line, note_height)
         });
         let unread_note = self.selected.as_ref().and_then(SessionInfo::unread_note);
         let notes = div().id("bottom-notes").w_full().min_h_0().flex_shrink(1.).flex().flex_col().overflow_y_scroll()

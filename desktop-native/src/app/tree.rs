@@ -11,6 +11,7 @@ use super::panes::Area;
 use std::path::Path;
 use source::{FileSource, Listing};
 use ops::item_menu;
+pub(super) use ops::menu_item;
 pub(super) use source::{read_local, resolve};
 
 const ROW_H: f32 = 26.;
