@@ -261,6 +261,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   mensagem), no "⋯" (o que abre um painel) ou no cartão do anel de contexto (medida da sessão); na linha, só enquanto pede atenção. Nota, grupo,
   mods, tarefas e agentes dividem a bandeja acima da caixa. Central, conversa nova, prévias e o visual anterior ficam fora.
   [Motivo](#rodapé-de-uma-linha-e-o--na-caixa-de-mensagem-31122026).
+- **A aba Contexto do painel lateral abre com um cartão só, que diz como o trabalho está** (`side/state.rs`): a revisão da branch; sem ela, o
+  ticket; sem os dois, a pasta. "Pronto para mesclar" só com o provedor e os checks de acordo. O que não muda o estado vira seção abaixo. A lista de
+  arquivos alterados e o rodapé com agente e servidor não voltam ao painel. Atalho novo entra no menu "Ações", não num bloco do corpo. As abas
+  ficam numa linha, com a escolhida sempre à vista e o resto no "⋯". Conversa antiga e visual anterior seguem com o painel deles.
+  [Motivo](#painel-lateral-pelo-estado-do-trabalho-31122026).
+- **Cartão de ticket de mod** (`context_cards`): `kind: "ticket"`, `kind_label`, `brand`, `facts` (`icon`, `text`) e `groups` (`icon`, `label`,
+  `values`) são opcionais. Sem `kind`, título em forma de chave ("ABC-12") já é ticket. Ícone desconhecido sai, o texto fica.
 
 ### App Expo
 
@@ -3940,6 +3947,23 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
 - **Tamanho em Anexos.** As conversas guardadas entram no total, que sem elas dizia não haver nada; ainda não têm linha própria na legenda.
 - **O desktop nativo não tem este recurso.**
 - **Falha de disco** vai ao diário como `chat.tail_failed`, com a operação e o nome do erro, sem caminho nem texto.
+
+## Painel lateral pelo estado do trabalho (31/12/2026)
+
+- **Caso.** A aba Contexto empilhava cartões de mesmo peso: uso, repositórios, telas, subagente e uma grade de atalhos, com as abas em duas
+  linhas. O dono apontou telas vazias, dois repositórios sem motivo aparente e falta de hierarquia.
+- **Como se escolheu.** Três tentativas em HTML foram reprovadas por serem chapadas. Dois agentes desenharam versões separadas, com dados reais, e
+  ele escolheu peça por peça, sem saber de quem era cada uma. O mock aprovado é a soma das escolhas.
+- **O que saiu.** Lista de arquivos alterados (a pedido dele; o Git continua a um clique), seção de telas vazia e o rodapé "Claude · servidor".
+- **O que mudou de lugar.** Atalhos, para uma barra fixa de cinco posições e o menu "Ações", agrupado por onde cada um roda. A principal segue o
+  trabalho: com ticket, o atalho que cita o projeto dele; sem, Rodar. Limites, conta e custo, para a seção do contexto.
+- **Descartado.** Barra de ícones sem nome e barra em duas linhas, mostradas lado a lado.
+- **Leitura da revisão.** O detalhe vem de `/api/reviews/branch`, a cada 90 s, a cada 20 s com checks rodando e no fim do turno, só com o painel à
+  vista. A resposta também atualiza o chip do rodapé da conversa.
+- **"N novos".** `git/repos` passou a mandar `untracked`. Servidor anterior não manda, e a linha mostra a branch no lugar.
+- **Botão do kit dilui a cor de repouso** (`ButtonCustomVariant`): fundo cheio num botão personalizado pede `.bg()` por cima.
+- **Prints do mock fora do repositório.** Eles têm dados de trabalho reais; `desktop-native/mocks/side-panel/` guarda a galeria, com dados inventados.
+- **Sem prova ainda.** Cliques, teclado, chamada de voz com a barra embaixo e Windows.
 
 ## Rodapé de uma linha e o "+" na caixa de mensagem (31/12/2026)
 

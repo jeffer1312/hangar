@@ -8,6 +8,9 @@ use super::device::Remote;
 use serde::Deserialize;
 use std::{collections::BTreeMap, rc::Rc};
 
+mod panel;
+pub(super) use panel::Uncommitted;
+
 /// O chip relê a revisão da branch depois disto; o servidor ainda guarda a resposta por uns segundos.
 const CHIP_TTL: Duration = Duration::from_secs(90);
 
@@ -842,6 +845,8 @@ pub(super) struct Reviews {
     /// Chip da faixa: por (servidor, pasta), quando foi pedido e o resumo da revisão da branch (sem revisão ou com
     /// falha, nada).
     chips: HashMap<(String, String), (Instant, Option<Summary>)>,
+    /// O detalhe da revisão da pasta aberta, para o painel lateral.
+    panel: Option<panel::PanelRead>,
 }
 
 impl Hangar {
@@ -1004,6 +1009,7 @@ impl Hangar {
                 for (key, (_, value)) in this.reviews.chips.iter_mut() {
                     if chip.as_ref() == Some(key) || value.as_ref().is_some_and(|v| v.url == summary.url) { *value = Some(summary.clone()); }
                 }
+                this.forget_panel_review();
                 cx.notify();
             });
         })
@@ -1039,6 +1045,7 @@ impl Hangar {
 
     /// A branch da pasta trocou: o chip dela é pedido de novo no próximo desenho, sem mostrar o da anterior.
     pub(super) fn forget_review_chip(&mut self, key: &(String, String), cx: &mut Context<Self>) {
+        self.forget_panel_review();
         if self.reviews.chips.remove(key).is_some() { cx.notify(); }
     }
 

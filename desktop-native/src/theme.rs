@@ -483,7 +483,7 @@ fn light_theme() -> bool { !legacy() && !desktop_painting() && !colors().dark }
 pub fn solid_float() -> bool { floating() && sheet_filled() && light_theme() }
 
 /// Os painéis deixam passar o que está atrás: soltos quase sempre, colados só com fundo ocupado "em tudo".
-fn see_through() -> bool { floating() && !solid_float() || backdrop_everywhere() }
+pub fn see_through() -> bool { floating() && !solid_float() || backdrop_everywhere() }
 
 fn hex(value: u32, alpha: f32) -> Hsla { Hsla::from(rgb(value)).alpha(alpha) }
 

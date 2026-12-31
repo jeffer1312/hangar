@@ -126,6 +126,9 @@ fn account_in_use<'a>(list: &'a [Credential], session: Option<&SessionInfo>) -> 
     list.iter().find(|c| c.kind == provider && account.map_or(c.active, |id| id == c.id))
 }
 
+/// Nome, plano e janelas (rótulo como o servidor manda, "5h", "7d" ou o modelo, e % usada) da conta que atende a sessão.
+pub(in crate::app) struct SideAccount { pub name: String, pub plan: Option<String>, pub limits: Vec<(String, f64)> }
+
 fn proxy_windows(credential: &Credential) -> Option<&[QuotaWindow]> {
     let quota = if credential.kind == "cliproxy" { credential.quota.as_ref() } else { credential.cliproxy_quota.as_ref() }?;
     (quota.state == "lida" && !quota.windows.is_empty()).then_some(quota.windows.as_slice())
@@ -399,6 +402,25 @@ impl Hangar {
             }
         };
         Some((c.kind.clone(), title, window))
+    }
+
+    /// A conta da sessão e as janelas dela para o painel lateral, na ordem da lista de contas.
+    pub(in crate::app) fn side_account(&self) -> Option<SideAccount> {
+        let c = account_in_use(self.session_accounts().ok()?, self.selected.as_ref())?;
+        let login = c.login.as_ref().filter(|l| l.logged_in == Some(true));
+        let name = c.alias.clone().filter(|a| !a.is_empty()).unwrap_or_else(|| c.name.clone());
+        let limits = if self.has_proxy_session() {
+            proxy_windows(c).into_iter().flatten().map(|w| (w.label.clone(), w.pct)).collect()
+        } else if c.kind == "antigravity" {
+            match build_row(c, &HashMap::new(), false, now()).quota {
+                QuotaView::Bars { bars, .. } => agy_group(bars, self.status().and_then(|s| s.model).map(|m| m.to_lowercase()).as_deref())
+                    .into_iter().map(|b| (b.label, b.pct)).collect(),
+                _ => Vec::new(),
+            }
+        } else {
+            c.quota.as_ref().filter(|q| q.state == "lida").map(|q| q.windows.iter().filter(|w| w.pct.is_finite()).map(|w| (w.label.clone(), w.pct)).collect()).unwrap_or_default()
+        };
+        Some(SideAccount { name, plan: login.and_then(|l| l.plan.clone()).filter(|p| !p.is_empty()), limits })
     }
 
     pub(in crate::app) fn has_proxy_session(&self) -> bool {

@@ -27,6 +27,8 @@ pub struct Repo {
     pub removed: u64,
     /// Arquivos mudados ou novos na working tree.
     pub files: u64,
+    /// Destes, os novos que o Git ainda não acompanha.
+    pub untracked: u64,
     pub ahead: u64,
     /// O da worktree do agente (`git_cwd`), que a janela de Git da sessão abre; o do cwd, quando ela não existe, fica sem.
     pub primary: bool,
@@ -117,7 +119,7 @@ fn read(root: &Path) -> Result<Repo> {
     let name = Path::new(&main).file_name().map_or_else(|| main.clone(), |n| n.to_string_lossy().into_owned());
     Ok(Repo {
         name, branch: status.branch.clone(), added: diff["added"].as_u64().unwrap_or(0), removed: diff["removed"].as_u64().unwrap_or(0),
-        files: status.untracked + status.changed_beyond_eol(root)?, ahead, root: root_text, primary: false, dim: false,
+        files: status.untracked + status.changed_beyond_eol(root)?, untracked: status.untracked, ahead, root: root_text, primary: false, dim: false,
     })
 }
 
@@ -219,7 +221,8 @@ mod tests {
         std::fs::write(dir.join("b.txt"), "mudou\n").unwrap();
         std::fs::create_dir_all(dir.join("nova")).unwrap();
         for n in 1..=3 { std::fs::write(dir.join(format!("nova/{n}.txt")), "x\n").unwrap(); }
-        assert_eq!(read(&dir).unwrap().files, 4, "três arquivos da pasta nova e o b.txt; o a.txt só mudou o fim de linha");
+        let dirty = read(&dir).unwrap();
+        assert_eq!((dirty.files, dirty.untracked), (4, 3), "três arquivos da pasta nova e o b.txt; o a.txt só mudou o fim de linha");
         git(&dir, &["add", "-A"]);
         git(&dir, &["commit", "-qm", "tudo"]);
         git(&dir, &["mv", "b.txt", "c.txt"]);

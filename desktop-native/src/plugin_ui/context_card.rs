@@ -32,6 +32,23 @@ pub enum CardLayout {
     Chips,
 }
 
+/// Um dado curto do cartão ("Frontend", "QA: não"), com o ícone pedido por nome.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CardFact { pub icon: Option<IconName>, pub text: String }
+
+/// Uma linha de etiquetas do cartão ("Versões" 4.0.21, 4.0.22).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CardGroup { pub icon: Option<IconName>, pub label: String, pub values: Vec<String> }
+
+/// O cartão de um ticket como o painel de estado o desenha: o status sai dos itens e os outros viram atalhos.
+pub struct Ticket {
+    /// Texto, fundo e tinta da pílula.
+    pub status: Option<(String, Hsla, Hsla)>,
+    pub links: Vec<TicketLink>,
+}
+
+pub struct TicketLink { pub label: String, pub value: Option<String>, pub ink: Hsla, pub pane: Option<String> }
+
 /// Cartão compacto publicado por um plugin para a aba `Contexto` do painel direito.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ContextCardSpec {
@@ -48,9 +65,37 @@ pub struct ContextCardSpec {
     pub expand_panes: Vec<String>,
     /// `lead.pane_prefix` da linha da faixa acima do prompt que este cartão substitui enquanto existir.
     pub replaces_strip: Option<String>,
+    /// `ticket`: o painel põe o cartão no lugar do estado do trabalho.
+    pub kind: Option<String>,
+    /// O tipo do ticket ("Melhoria"), ao lado da chave.
+    pub kind_label: Option<String>,
+    /// Marca de `assets/integrations` (`jira`).
+    pub brand: Option<String>,
+    pub facts: Vec<CardFact>,
+    pub groups: Vec<CardGroup>,
 }
 
 impl ContextCardSpec {
+    /// Cartão de ticket: o que o plugin diz, ou o título em forma de chave ("ABC-12") de quem ainda não diz.
+    pub fn is_ticket(&self) -> bool { self.kind.as_deref().map_or_else(|| ticket_key(&self.title), |kind| kind == "ticket") }
+
+    /// Os itens como o cartão de ticket os usa. O status é o selo do cartão ou o do item que abre o painel dele.
+    pub fn ticket(&self) -> Ticket {
+        let pill = |badge: &BadgeSpec| { let (fill, _, ink) = tone_colors(badge.tone); (badge.text.clone(), fill, ink) };
+        let own = if self.badge.is_some() { None } else {
+            self.items.iter().position(|item| item.badge.is_some() && (self.open_pane_id.is_none() || item.pane_id == self.open_pane_id))
+        };
+        Ticket {
+            status: self.badge.as_ref().or_else(|| self.items.get(own?)?.badge.as_ref()).map(pill),
+            links: self.items.iter().enumerate().filter(|(at, _)| Some(*at) != own).map(|(_, item)| TicketLink {
+                label: [Some(item.label.as_str()), item.detail.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" "),
+                value: item.badge.as_ref().map(|badge| badge.text.clone()),
+                ink: item.badge.as_ref().map_or_else(theme::muted, |badge| tone_colors(badge.tone).2),
+                pane: item.pane_id.clone().or_else(|| self.open_pane_id.clone()),
+            }).collect(),
+        }
+    }
+
     /// Painel que o cabeçalho abre no comportamento antigo: o `open_pane_id` ou o primeiro item com painel.
     pub fn header_pane(&self) -> Option<String> {
         self.open_pane_id.clone().or_else(|| self.items.iter().find_map(|item| item.pane_id.clone()))
@@ -161,7 +206,37 @@ fn parse_entry(entry: &Value) -> Option<ContextCardSpec> {
     let replaces_strip = non_empty_str(card, "replaces_strip");
     Some(ContextCardSpec {
         plugin, title, mono_title, subtitle, badge, items, footer, open_pane_id, layout, expand_panes, replaces_strip,
+        kind: non_empty_str(card, "kind"), kind_label: non_empty_str(card, "kind_label"), brand: non_empty_str(card, "brand"),
+        facts: list(card, "facts").filter_map(|fact| Some(CardFact { icon: fact_icon(fact), text: non_empty_str(fact, "text")? })).collect(),
+        groups: list(card, "groups").filter_map(parse_group).collect(),
     })
+}
+
+/// "ABC-12": letras maiúsculas (e números depois da primeira), hífen e o número.
+fn ticket_key(title: &str) -> bool {
+    title.split_once('-').is_some_and(|(project, number)| project.len() > 1 && project.starts_with(|c: char| c.is_ascii_uppercase())
+        && project.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()) && !number.is_empty() && number.chars().all(|c| c.is_ascii_digit()))
+}
+
+fn fact_icon(value: &Value) -> Option<IconName> {
+    Some(match value.get("icon")?.as_str()? {
+        "team" => IconName::UsersRound,
+        "person" => IconName::CircleUserRound,
+        "clock" => IconName::Clock3,
+        "comments" => IconName::MessageSquare,
+        "test" => IconName::FlaskConical,
+        "tag" => IconName::Tag,
+        "build" => IconName::Box,
+        _ => return None,
+    })
+}
+
+fn list<'a>(card: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> { card.get(key).and_then(Value::as_array).into_iter().flatten() }
+
+fn parse_group(group: &Value) -> Option<CardGroup> {
+    let values: Vec<String> = list(group, "values").filter_map(Value::as_str).map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned).collect();
+    if values.is_empty() { return None; }
+    Some(CardGroup { icon: fact_icon(group), label: non_empty_str(group, "label")?, values })
 }
 
 fn parse_item(item: &Value) -> Option<ContextCardItem> {
@@ -576,5 +651,30 @@ mod tests {
         let available = ["pm-jenkins".to_owned(), "outro".to_owned(), "pm-pm".to_owned()];
         assert_eq!(card.expand_targets(&available), ["pm-pm", "pm-jenkins"]);
         assert!(card.expand_targets(&["outro".to_owned()]).is_empty());
+    }
+
+    #[test]
+    fn a_ticket_is_told_by_the_kind_or_by_the_key_in_the_title() {
+        let card = |card: Value| parse_card(&json!({"plugin": "p", "card": card})).expect("cartão");
+        assert!(card(json!({"title": "ABC-12"})).is_ticket(), "plugin que ainda não manda o tipo");
+        assert!(card(json!({"title": "Entrega", "kind": "ticket"})).is_ticket());
+        assert!(!card(json!({"title": "ABC-12", "kind": "build"})).is_ticket());
+        for title in ["Entrega", "pm-1", "PM-", "PM-12a", "P-1"] { assert!(!card(json!({"title": title})).is_ticket(), "{title}"); }
+    }
+
+    #[test]
+    fn a_ticket_takes_its_status_from_its_own_item_and_the_rest_become_links() {
+        let card = parse_card(&json!({"plugin": "p", "card": {"title": "ABC-1", "open_pane_id": "pm", "brand": "jira", "kind_label": "Melhoria", "items": [
+            {"label": "Help", "pane_id": "pm", "badge": {"text": "Em desenvolvimento"}},
+            {"label": "MR", "detail": "49", "pane_id": "mr", "badge": {"text": "Falhou", "tone": "err"}},
+            {"label": "Jenkins"}],
+            "facts": [{"icon": "team", "text": "Web"}, {"icon": "inventado", "text": "QA: não"}, {"icon": "clock"}],
+            "groups": [{"icon": "tag", "label": "Versões", "values": ["4.0.21", " "]}, {"label": "Builds", "values": []}]}})).expect("cartão");
+        let ticket = card.ticket();
+        assert_eq!(ticket.status.map(|(text, ..)| text).as_deref(), Some("Em desenvolvimento"));
+        assert_eq!(ticket.links.iter().map(|l| (l.label.as_str(), l.value.as_deref(), l.pane.as_deref())).collect::<Vec<_>>(),
+            [("MR 49", Some("Falhou"), Some("mr")), ("Jenkins", None, Some("pm"))]);
+        assert_eq!(card.facts, [CardFact { icon: Some(IconName::UsersRound), text: "Web".into() }, CardFact { icon: None, text: "QA: não".into() }]);
+        assert_eq!(card.groups, [CardGroup { icon: Some(IconName::Tag), label: "Versões".into(), values: vec!["4.0.21".into()] }], "linha sem etiqueta sai");
     }
 }

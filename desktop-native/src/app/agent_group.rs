@@ -30,16 +30,16 @@ pub(super) enum AgentPhase { Running, Waiting, Done, Failed, Unsure(String) }
 pub(super) struct AgentLine {
     group: String,
     id: String,
-    request: (Option<String>, String),
-    task: String,
+    pub request: (Option<String>, String),
+    pub task: String,
     kind: String,
-    model: Option<String>,
+    pub model: Option<String>,
     pub phase: AgentPhase,
     started: Option<f64>,
     finished: Option<f64>,
-    elapsed: Option<Duration>,
+    pub elapsed: Option<Duration>,
     /// Nada enquanto a lista de subagentes não trouxe este.
-    calls: Option<u64>,
+    pub calls: Option<u64>,
     /// As últimas ações com o número de cada uma na contagem, que não muda quando chega outra.
     steps: Vec<(u64, String)>,
     ending: Option<String>,

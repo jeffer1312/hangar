@@ -1554,7 +1554,7 @@ impl Hangar {
         if typing { self.with_tab_preview_slot(cx, |this, cx| this.composer.update(cx, |input, cx| input.focus(window, cx))); }
     }
 
-    fn close_linked_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_linked_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_subagent_field(window, cx);
         let Some(tab) = self.act.linked.take() else { return };
         self.act.active_tab = tab_after_close(self.act.active_tab, tab.id, tab.previous, &self.act.tabs.iter().map(|t| t.id).collect::<Vec<_>>());
@@ -1802,6 +1802,12 @@ impl Hangar {
     pub(super) fn agent_work(&self, call: usize) -> Option<(u64, &[(String, String)], &str)> {
         let agent = self.conversation.activity.agents.iter().find(|agent| agent.call == call)?;
         match_agent(&self.act.subs, agent).filter(|sub| !sub.unreadable).map(|sub| (sub.calls, sub.recent.as_slice(), sub.last_text.as_str()))
+    }
+
+    /// O subagente desta chamada não recebe mensagem direta; nada enquanto a lista não o trouxe.
+    pub(super) fn agent_mute(&self, call: usize) -> bool {
+        self.conversation.activity.agents.iter().find(|agent| agent.call == call).and_then(|agent| match_agent(&self.act.subs, agent))
+            .is_some_and(|sub| !sub.can_message)
     }
 
     /// A lista diz que o subagente desta chamada terminou, mesmo sem resultado na conversa.
@@ -2075,7 +2081,7 @@ impl Hangar {
     }
 
     /// "Em segundo plano · N": agentes, subagentes e comandos ainda rodando.
-    fn background_label(&self) -> String {
+    pub(super) fn background_label(&self) -> String {
         let running = self.running_subagent_count() + self.chat.state.codex_commands.len();
         if running == 0 { tr("activity_background") } else { format!("{} · {running}", tr("activity_background")) }
     }

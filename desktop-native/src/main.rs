@@ -68,7 +68,8 @@ gpui_kit::assets::icon_assets!(ExtraIcons, [ArrowUp, Dices, Flag, X, Mail, QrCod
     CreditCard, House, Laptop, Briefcase, Cloud, KeyRound, Wallet, UserRound, CircleUser, Contact, BadgeCheck, AtSign, Ticket, IdCard,
     Recycle, ChartLine, ChartBar, PiggyBank, Gauge, Database, Coins, Boxes, TrendingUp, TrendingDown, Package, Puzzle, FlaskConical, UserPlus, Lock, MapPin,
     CircleQuestionMark, Pin, MessagesSquare, CircleArrowDown, NotebookPen, RadioTower, Webhook, Share2, Repeat, CalendarClock, LockKeyhole,
-    FolderPlus, AppWindow, PanelsTopLeft, SquareX, BookMarked, Ticket, ArrowLeftRight, Terminal, Blocks, Music, SkipBack, SkipForward]);
+    FolderPlus, AppWindow, PanelsTopLeft, SquareX, BookMarked, Ticket, ArrowLeftRight, Terminal, Blocks, Music, SkipBack, SkipForward,
+    FileDiff, CloudUpload, FolderGit2, Clock3, LayoutGrid, GitMerge, GitPullRequestClosed, GitPullRequestDraft, GitCommitHorizontal, CircleUserRound, CornerDownLeft, CircleMinus, UsersRound, Tag, Box, CodeXml]);
 
 pub const HANGAR_MARK: &str = "brand/hangar-mark.svg";
 /// O ícone colorido do app (`assets/brand/icon.svg` da raiz), desenhado por `img`.
@@ -100,7 +101,7 @@ fn integration_logo(path: &str) -> Option<&'static [u8]> {
         return Some(include_bytes!(concat!("../assets/integrations/", $name, ".svg")));
     })* None }} }
     logos!("google", "gmail", "googledrive", "googlecalendar", "notion", "linear", "slack", "figma", "atlassian", "github", "cloudflare",
-        "sentry", "supabase")
+        "sentry", "supabase", "jira", "gitlab")
 }
 
 struct AppAssets;

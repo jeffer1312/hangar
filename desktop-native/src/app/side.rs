@@ -1,6 +1,10 @@
 //! Painel direito da sessão: estado, contexto, limites, projeto e atalhos. Tudo lido de fontes do
 //! backend (stream, lista, rotas); nenhuma ação sai sem gesto, e desconhecido aparece como tal.
 mod context;
+mod dock;
+pub(in crate::app) mod parts;
+mod state;
+mod tabs;
 pub(super) use context::quantity;
 
 use super::*;
@@ -101,6 +105,8 @@ pub(super) struct RepoRow {
     added: u64,
     removed: u64,
     files: u64,
+    /// Dos arquivos, os que são novos; servidor anterior não manda.
+    untracked: Option<u64>,
     ahead: u64,
     /// A worktree do agente desta sessão: abre a janela de Git dela.
     primary: bool,
@@ -273,6 +279,10 @@ pub(super) struct Side {
     files_partial: Option<std::time::Instant>,
     /// Conversa nova: subagentes dispensados no painel, pelo id da chamada.
     beta_dismissed: HashSet<String>,
+    /// Listas do painel de estado abertas por inteiro ("Ver todos").
+    unfolded: HashSet<&'static str>,
+    /// O menu com todas as ações da barra do painel.
+    actions_open: bool,
     reloading: HashSet<SessionKey>,
     run_code_pending: HashSet<SessionKey>,
     /// Terminais de atalho com o fechamento pedido e sem resposta: o segundo clique não repete o pedido.
@@ -313,7 +323,7 @@ impl Default for Side {
     fn default() -> Self {
         let saved = appearance::get();
         Self { open: true, menu: false, small_width: None, width: saved.side_width, browser_width: saved.side_browser_width, drag: None, shortcuts: None, project: ProjectShortcuts::default(), cost: None, cost_task: None, cost_gen: 0, orq: Default::default(),
-            files: None, beta_files_sig: None, beta_files_failed: None, beta_files_last: None, files_gen: 0, files_auto: false, files_partial: None, beta_dismissed: HashSet::new(), reloading: HashSet::new(), run_code_pending: HashSet::new(), stop_pending: HashSet::new(), git: None, run: None, run_task: None, browsers: HashMap::new(), remote_browsers: HashMap::new(), detached_browsers: HashMap::new(), popouts_opening: HashSet::new(), browser_open: HashSet::new(), ports_open: HashSet::new(), tabs: HashMap::new(),
+            files: None, beta_files_sig: None, beta_files_failed: None, beta_files_last: None, files_gen: 0, files_auto: false, files_partial: None, beta_dismissed: HashSet::new(), unfolded: HashSet::new(), actions_open: false, reloading: HashSet::new(), run_code_pending: HashSet::new(), stop_pending: HashSet::new(), git: None, run: None, run_task: None, browsers: HashMap::new(), remote_browsers: HashMap::new(), detached_browsers: HashMap::new(), popouts_opening: HashSet::new(), browser_open: HashSet::new(), ports_open: HashSet::new(), tabs: HashMap::new(),
             #[cfg(target_os = "linux")] warm: None,
             shortcut_terms: HashMap::new(), shortcut_focus: HashMap::new(), shortcut_running: HashMap::new(), shortcut_recheck: HashMap::new() }
     }
@@ -354,8 +364,12 @@ impl Side {
         self.beta_files_sig = None;
         self.beta_files_failed = None;
         self.beta_files_last = None;
+        self.unfolded.clear();
+        self.actions_open = false;
         self.git = None;
     }
+
+    pub(super) fn unfolded(&self, key: &str) -> bool { self.unfolded.contains(key) }
 
     pub(super) fn stop_cost(&mut self) {
         if let Some((_, task)) = self.cost_task.take() { task.abort(); }
@@ -1086,30 +1100,44 @@ impl Hangar {
         std::iter::once(one(session)).chain(kids).collect::<Vec<_>>().join("|")
     }
 
-    /// Conversa nova: os repositórios que a sessão e as filhas ligadas alteraram, relidos sozinhos quando as contagens
-    /// mudam; o clique abre a janela de Git do repositório.
-    fn render_beta_project(&mut self, session: &SessionInfo, key: SessionKey, no_repo: bool, width: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let sig = self.repos_sig(session, &key);
-        let failed = self.side.beta_files_failed.as_ref().filter(|(owner, ..)| *owner == key);
-        let stale = self.side.beta_files_sig.as_ref().is_none_or(|(owner, old)| *owner != key || *old != sig)
+    /// Lê sozinho os repositórios quando as contagens mudam ou o prazo da falha venceu.
+    fn sync_repos(&mut self, session: &SessionInfo, key: &SessionKey, cx: &mut Context<Self>) {
+        let sig = self.repos_sig(session, key);
+        let failed = self.side.beta_files_failed.as_ref().filter(|(owner, ..)| owner == key);
+        let stale = self.side.beta_files_sig.as_ref().is_none_or(|(owner, old)| owner != key || *old != sig)
             || failed.is_some_and(|(_, at, _)| at.elapsed() >= BETA_FILES_RETRY);
         // Uma leitura por vez: a nova trocaria a geração e a resposta da pedida pela pessoa se perderia; a assinatura
         // que mudou no meio lê quando esta chegar.
         let partial = self.side.files_partial.is_some_and(|at| at.elapsed() < FILES_CHILDREN_WAIT);
-        let in_flight = self.side.files.as_ref().is_some_and(|(owner, slot)| *owner == key && (slot.is_none() || partial));
+        let in_flight = self.side.files.as_ref().is_some_and(|(owner, slot)| owner == key && (slot.is_none() || partial));
         // A assinatura só vale quando a leitura começou: sem conexão agora, a próxima vez tenta de novo.
         if stale && !in_flight && self.read_files(true, cx) { self.side.beta_files_sig = Some((key.clone(), sig)); }
-        let list = self.side.beta_files_last.as_ref().filter(|(owner, _)| owner == &key).map(|(_, list)| list.clone());
+    }
+
+    /// A última lista de repositórios lida com sucesso, à vista enquanto a seguinte chega.
+    fn known_repos(&self, key: &SessionKey) -> Option<RepoList> {
+        self.side.beta_files_last.as_ref().filter(|(owner, _)| owner == key).map(|(_, list)| list.clone())
+    }
+
+    /// A falha da leitura pedida pela pessoa aparece sempre; a da automática só sem lista boa à vista (`known`), e continua
+    /// à vista enquanto ela relê, para não piscar.
+    fn repos_failure(&self, key: &SessionKey, known: bool) -> Option<String> {
+        match self.side.files.as_ref().filter(|(owner, _)| owner == key).map(|(_, slot)| slot) {
+            Some(Some(Err(reason))) if !self.side.files_auto => Some(reason.clone()),
+            _ if !known => self.side.beta_files_failed.as_ref().filter(|(owner, ..)| owner == key).map(|(.., reason)| reason.clone()),
+            _ => None,
+        }
+    }
+
+    /// Conversa nova: os repositórios que a sessão e as filhas ligadas alteraram, relidos sozinhos quando as contagens
+    /// mudam; o clique abre a janela de Git do repositório.
+    fn render_beta_project(&mut self, session: &SessionInfo, key: SessionKey, no_repo: bool, width: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.sync_repos(session, &key, cx);
+        let list = self.known_repos(&key);
         // Sem pasta em repositório a seção só existe com repositório alterado; leitura e falha ficam fora da vista.
         if no_repo && list.as_ref().is_none_or(|list| list.rows.is_empty()) { return None; }
         let slot = self.side.files.as_ref().filter(|(owner, _)| owner == &key).map(|(_, slot)| slot);
-        // A falha da pedida pela pessoa aparece sempre; a da automática só sem lista boa à vista, e continua à vista
-        // enquanto ela relê, para não piscar.
-        let failure = match slot {
-            Some(Some(Err(reason))) if !self.side.files_auto => Some(reason.clone()),
-            _ if list.is_none() => self.side.beta_files_failed.as_ref().filter(|(owner, ..)| *owner == key).map(|(.., reason)| reason.clone()),
-            _ => None,
-        };
+        let failure = self.repos_failure(&key, list.is_some());
         let loading = (list.is_none() && failure.is_none() && matches!(slot, Some(None)))
             .then(|| div().mt(px(8.)).text_size(px(12.5)).text_color(theme::muted()).child(tr("side_files_loading")));
         let reload = chrome::icon_button("side-files-reload", IconName::RefreshCw, tr("side_files_reload"), cx)
@@ -1199,80 +1227,23 @@ impl Hangar {
     }
 
     pub(super) fn render_shortcuts(&self, readable: bool, width: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let key = self.selected_key();
-        let failure = |text: String| div().text_xs().text_color(theme::warning()).child(text);
+        let list = self.shown_shortcuts();
         // Carregando ou com erro, os do projeto não escondem os globais: o erro vira uma linha discreta embaixo.
-        let project = self.side.project.of(key.as_ref());
-        let project_error = match &self.side.project.list.value {
-            Some(Err(reason)) if self.side.project.owner == key => Some(failure(tr("side_project_shortcuts_failed").replace("{reason}", reason))),
-            _ => None,
-        };
-        let (globals, global_error) = match self.side.shortcuts.as_ref() {
-            Some(Ok(list)) => (list.as_slice(), None),
-            Some(Err(reason)) => (&[][..], Some(failure(tr("side_shortcuts_failed").replace("{reason}", reason)))),
-            None => (&[][..], None),
-        };
-        let mut list = merged_tiles(globals, project.map_or(&[][..], |p| p.items.as_slice()), project.map_or("", |p| p.key.as_str()));
-        // Os internos seguem as regras do "+" e do menu da sessão: some o bloco que não vale para esta sessão.
-        let session = self.selected.as_ref();
-        let (terminal, browser) = (self.side_menu_terminal(), self.side_menu_browser());
-        let mode = session.is_some_and(|s| super::create::has_surfaces(&s.provider));
-        let external = self.external_terminal_available();
-        list.retain(|(_, s, _)| match s { Shortcut::Terminal => terminal, Shortcut::Browser => browser, Shortcut::Mode => mode,
-            Shortcut::External => external, _ => true });
-        // O bloco de modo: o OpenCode troca sem reiniciar nada, então vale também no meio do turno.
-        let opencode = session.is_some_and(|s| s.provider == "opencode");
-        let idle = opencode || session.is_some_and(|s| s.state == "idle");
-        let headless = session.is_some_and(|s| s.headless);
+        let failures = self.shortcut_failures();
         if list.is_empty() {
-            let errors: Vec<Div> = global_error.into_iter().chain(project_error).collect();
-            return (!errors.is_empty()).then(|| div().flex().flex_col().gap_1().children(errors).into_any_element());
+            return (!failures.is_empty()).then(|| div().flex().flex_col().gap_1().children(failures).into_any_element());
         }
-        let project_tip = project.map(|p| tr("shortcuts_project_tip").replace("{name}", &p.name));
-        let busy = key.as_ref().is_some_and(|key| self.uploading.contains_key(key));
-        let running = self.side.run.as_ref().is_some_and(|(owner, on)| *on && Some(owner) == key.as_ref());
         let count = list.len();
         let tile = tile_width(inner_width(width), count);
-        // Uma linha por atalho No Hangar vivo que outra sessão abriu: vale também onde a dica do bloco não aparece.
-        let notes = key.as_ref().map(|key| self.hangar_notes(&key.server, &key.name, &list)).unwrap_or_default();
+        // Vale também onde a dica do bloco não aparece.
+        let notes = self.shortcut_origin_notes(&list);
         let buttons: Vec<Button> = list.into_iter().map(|(id, shortcut, own)| {
-            let live = key.as_ref().map(|key| self.tile_for(&key.server, &key.name, &shortcut)).unwrap_or_default();
-            let action = context::Action::new(&shortcut, running, &live, own);
-            let (size, ink) = (18., action.ink());
-            let icon = match &shortcut {
-                Shortcut::Attach => chrome::small_icon(IconName::Paperclip, size, ink).into_any_element(),
-                Shortcut::Run if running => chrome::small_icon(IconName::SquareTerminal, size, ink).into_any_element(),
-                Shortcut::Run => chrome::small_icon(IconName::Play, size, ink).into_any_element(),
-                Shortcut::Terminal | Shortcut::External => chrome::small_icon(IconName::SquareTerminal, size, ink).into_any_element(),
-                Shortcut::Mode => chrome::small_icon(IconName::GitBranch, size, ink).into_any_element(),
-                Shortcut::Browser => chrome::small_icon(IconName::Globe, size, ink).into_any_element(),
-                Shortcut::Send { icon, .. } | Shortcut::Shell { icon, .. } => shortcuts::icon_element(icon.as_deref(), size, ink),
-            };
-            let (label, tip) = match &shortcut {
-                Shortcut::Run if running => (tr("run_running"), tr("run_running_open")),
-                Shortcut::Run => (format!("{}…", tr("run_project")), tr("run_project")),
-                // O rótulo é o destino, como no menu da sessão; trocar reinicia o processo, então só parada.
-                Shortcut::Mode => {
-                    let label = super::activity::web(if headless { "modo_abrir_no_terminal" } else { "modo_continuar_sem_terminal" });
-                    let tip = super::activity::web(if !idle { "modo_so_ociosa" } else if headless { "modo_abrir_no_terminal_detalhe" }
-                        else if opencode { "opencode_close_terminal_sub" } else { "modo_continuar_sem_terminal_detalhe" });
-                    (label, tip)
-                }
-                _ if own => (shortcut.label(), project_tip.clone().unwrap_or_else(|| shortcut.label())),
-                _ => (shortcut.label(), shortcut.label()),
-            };
-            let missing = shortcut.missing_secret();
-            let tip = live.tip.clone().unwrap_or(tip);
-            let tip = if live.state == hangar_live::TileState::Running && !live.line.is_empty() {
-                format!("{tip} · {}", live.line)
-            } else { tip };
-            // A credencial em branco vale mais que a dica: o clique não roda nada.
-            let tip = missing.as_ref().map_or(tip, |name| tr("shortcut_secret_missing").replace("{name}", name));
-            let disabled = shortcut.disabled(readable, busy, idle);
-            let button = Button::new(SharedString::from(id)).tooltip(tip).disabled(disabled)
-                .when(missing.is_some(), |el| el.opacity(0.55))
+            let face = self.shortcut_face(&shortcut, own, readable);
+            let icon = dock::shortcut_icon(&shortcut, face.running, 18., face.action.ink());
+            let button = Button::new(SharedString::from(id)).tooltip(face.tip).disabled(face.disabled)
+                .when(face.missing, |el| el.opacity(0.55))
                 .on_click(cx.listener(move |this, _, window, cx| this.run_shortcut(shortcut.clone(), false, window, cx)));
-            action.button(button, label, icon, tile, cx)
+            face.action.button(button, face.label, icon, tile, cx)
         }).collect();
         let grid = div().flex().flex_wrap().gap(px(TILE_GAP)).children(buttons);
         let add = Button::new("side-shortcut-add").ghost().xsmall().icon(IconName::Plus).tooltip(tr("shortcuts_add"))
@@ -1283,16 +1254,7 @@ impl Hangar {
                 .child(count_title(tr("side_actions"), count))
                 .child(div().flex().items_center().gap(px(2.)).child(self.transfer_menu_button(cx)).child(add)))
             .child(grid)
-            // Uma nota só para todos os terminais abertos por outra sessão, com o nome do atalho em destaque.
-            .when(!notes.is_empty(), |el| el.child(div().flex().flex_col().gap(px(8.)).px(px(14.)).py(px(12.)).rounded(px(10.)).bg(theme::raised().opacity(0.5))
-                .text_size(px(12.)).line_height(px(18.)).text_color(theme::muted())
-                .children(notes.into_iter().map(|(label, origin, asking)| {
-                    let note = if asking { "atalho_tile_nota_hangar_pergunta" } else { "atalho_tile_nota_hangar" };
-                    let text = format!("{label} {}", tr_shared(note, &[("sessao", &origin)]));
-                    let bold = HighlightStyle { color: Some(theme::success_text()), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
-                    div().w_full().whitespace_normal().child(StyledText::new(text).with_highlights([(0..label.len(), bold)]))
-                }))))
-            .children(global_error).children(project_error).children(self.transfer_note_element()).into_any_element())
+            .children(notes).children(failures).children(self.transfer_note_element()).into_any_element())
     }
 
     // Mesma regra do botão de terminal do cabeçalho.
@@ -1410,9 +1372,6 @@ impl Hangar {
         let readable = self.selected.as_ref().is_some_and(|s| s.readable());
         let session = self.selected.clone()?;
         let status = self.status();
-        // Cabeçalho do mock: título "Contexto" e o botão de recolher. Nome e estado já estão no cabeçalho da conversa;
-        // o detalhe do estado e o loop descem para a primeira seção.
-        let detail = self.chat.state.label.clone().or(session.label.clone()).filter(|l| !l.trim().is_empty());
         // Só o dono lê a revisão. Lê com o painel à vista em qualquer aba: a achada só pela branch não está no evento da
         // lista, e sem esta leitura a aba Revisão nunca apareceria.
         if readable && !session.read_only() && !session.orq() { self.sync_work_review(window, cx); }
@@ -1421,11 +1380,13 @@ impl Hangar {
         let tab = (!self.subagent_tab_open() && !menu).then(|| self.side_tab());
         self.show_tree(tab == Some(SideTab::Files), None, cx);
         let tab_in = self.side_tab_in(window, cx);
-        let beta = appearance::conversation_beta();
         let mut plugin = (tab == Some(SideTab::Browser)).then(|| self.browser_float_slot(width)).flatten();
         let below = if width < 980. { plugin.take() } else { None };
         // O botão da aba já tem recuo interno. Em painéis estreitos as abas precisam de toda a largura.
-        let header = div().flex_shrink_0().min_h(px(44.)).relative().flex().items_center().gap_2()
+        let header = if self.state_side() {
+            let slot = plugin.map(|slot| (slot, super::ext_float::minimized_width(width)));
+            self.render_state_tabs(width, slot, window, cx)
+        } else { div().flex_shrink_0().min_h(px(44.)).relative().flex().items_center().gap_2()
             .map(|el| if width >= 380. { el.px(px(SIDE_PAD - 8.)) } else { el.px_2() })
             .child(div().absolute().left_0().right_0().bottom_0().h(px(1.)).bg(theme::border()))
             .child(self.render_side_title(cx))
@@ -1434,53 +1395,13 @@ impl Hangar {
                 .selected(menu).toggled(menu)
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_side_menu(cx)))))
             .child(chrome::icon_button("side-toggle", IconName::PanelRight, tr("side_hide"), cx).flex_shrink_0()
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_side(cx))));
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_side(cx)))) };
         let orq = session.orq();
-        let section = |body: AnyElement| div().mx(px(SIDE_PAD)).py(px(14.))
-            .border_b_1().border_color(theme::border()).child(body);
-        let detail = detail.filter(|_| !beta);
-        let mut content = div().flex().flex_col();
-        if readable {
-            content = content.children(self.render_plugin_context_cards(cx).map(|cards| div().px(px(SIDE_PAD)).pt(px(15.)).child(cards)));
-        }
-        if detail.is_some() || self.loop_text().is_some() {
-            content = content.child(div().px_4().pt_3().pb_2().flex().flex_col().gap(px(2.))
-                .when_some(detail, |el, d| el.child(div().truncate().text_xs().text_color(theme::faint()).child(d)))
-                .when_some(self.loop_text(), |el, text| el.child(div().truncate().text_xs().text_color(theme::accent()).child(text))));
-        }
-        if readable {
-            // Na sessão da outra pessoa só se lê: recarregar, arquivos e atalhos são recusados pelo servidor dela.
-            let read_only = session.read_only();
-            let motive = self.chat.state.recarregar_motivo.clone().filter(|_| !read_only && self.provider().1 && self.provider().0 == "claude");
-            let mut notices = Vec::new();
-            if let Some(motive) = motive {
-                let reloading = self.selected_key().is_some_and(|key| self.side.reloading.contains(&key));
-                notices.push(notice(tr("reload_hint").replace("{reason}", &tr(if motive == "config" { "reload_reason_config" } else { "reload_reason_other" })), false)
-                    .child(div().text_size(px(11.)).text_color(theme::faint()).child(tr(if reloading { "reload_running" } else if self.reload_allowed() { "reload_ready" } else { "reload_wait" })))
-                    .child(div().flex().child(notice_button("side-reload", tr("reload"), false, cx).disabled(!self.reload_allowed())
-                        .on_click(cx.listener(|this, _, _, cx| { this.confirm = Some(Confirm::Reload); cx.notify(); }))))
-                    .into_any_element());
-            }
-            notices.extend(self.render_ctx_warning(status.as_ref(), cx));
-            let agent = self.render_side_subagent(cx);
-            let context = self.render_context(status.as_ref(), width);
-            let linked = self.render_linked_section(cx);
-            let notices = (!notices.is_empty()).then(|| div().px_4().py_3().border_b_1().border_color(theme::border()).flex().flex_col().gap_2().children(notices));
-            // A lista de telas e os cartões da conversa são lidos por fora do painel.
-            let screens = if !read_only && tab == Some(SideTab::Context) && !orq {
-                self.render_visual_section(beta.then(|| inner_width(width)), window, cx)
-            } else { None };
-            let project = if read_only { None } else { self.render_project(status.as_ref(), width, cx) };
-            content = content.child(div().px(px(USAGE_PAD)).pt(px(15.)).pb(px(4.)).child(context))
-                .children(notices)
-                .children(project.map(section))
-                .children(agent.map(section))
-                .children(linked.map(section))
-                .children(screens.map(|screens| section(screens.into_any_element())));
-            if !read_only && let Some(actions) = self.render_shortcuts(readable, width, cx) {
-                content = content.child(div().px(px(SIDE_PAD)).py(px(11.)).child(actions));
-            }
-        }
+        let state = self.state_side();
+        let context = tab == Some(SideTab::Context) && !orq;
+        let content = if !state { self.render_classic_context(&session, status.as_ref(), tab, width, window, cx) }
+            else if context { self.render_state(&session, status.as_ref(), width, window, cx) } else { div() };
+        let dock = if state && context && readable && !session.read_only() { self.render_dock(readable, width, window, cx) } else { None };
         let queued = if readable { self.pending_count() } else { 0 };
         let orq_body = if orq && tab == Some(SideTab::Context) { self.render_orq_panel(cx) } else { div().into_any_element() };
         let review_body = if tab == Some(SideTab::Review) { self.render_work_review(width, window, cx) } else { None };
@@ -1543,15 +1464,14 @@ impl Hangar {
                     Some(SideTab::Context) => {
                         let scroll = div().id("side-scroll").min_h_0().overflow_y_scroll().child(if orq { orq_body } else { content.into_any_element() });
                         // Com chamada de voz, a rolagem encolhe ao conteúdo e a sobra embaixo recebe o cartão da voz.
-                        match self.render_voice_dock(cx) {
-                            Some(dock) => div().flex_1().min_h_0().flex().flex_col().child(scroll.flex_shrink(1.)).child(dock).into_any_element(),
-                            None => scroll.flex_1().into_any_element(),
-                        }
+                        let voice = self.render_voice_dock(cx);
+                        div().flex_1().min_h_0().flex().flex_col().child(if voice.is_some() { scroll.flex_shrink(1.) } else { scroll.flex_1() })
+                            .children(voice).children(dock).into_any_element()
                     }
                 }))
                 .child(div().flex_shrink_0().px(px(SIDE_PAD)).py(px(14.)).text_size(px(12.5))
                     // O rodapé fala da sessão aberta, não da conversa ao lado.
-                    .flex().when(linked, |el| el.hidden()).items_center().justify_between().gap_2().border_t_1().border_color(theme::border())
+                    .flex().when(linked || state, |el| el.hidden()).items_center().justify_between().gap_2().border_t_1().border_color(theme::border())
                     .child(div().min_w_0().flex().items_center().gap(px(7.)).text_color(theme::muted())
                         .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(agent_label(&session.provider)))
                         .child("·").child(chrome::small_icon(IconName::Monitor, 14., theme::muted()).flex_shrink_0())
@@ -1562,31 +1482,82 @@ impl Hangar {
             .into_any_element())
     }
 
+    /// A aba Contexto do visual anterior e da conversa antiga: uso, avisos, repositórios, subagente, telas e atalhos.
+    fn render_classic_context(&mut self, session: &SessionInfo, status: Option<&StatusFields>, tab: Option<SideTab>, width: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let (beta, readable) = (appearance::conversation_beta(), session.readable());
+        // Nome e estado já estão no cabeçalho da conversa; o detalhe do estado e o loop ficam na primeira seção.
+        let detail = self.chat.state.label.clone().or(session.label.clone()).filter(|l| !beta && !l.trim().is_empty());
+        let section = |body: AnyElement| div().mx(px(SIDE_PAD)).py(px(14.))
+            .border_b_1().border_color(theme::border()).child(body);
+        let mut content = div().flex().flex_col();
+        if readable {
+            content = content.children(self.render_plugin_context_cards(cx).map(|cards| div().px(px(SIDE_PAD)).pt(px(15.)).child(cards)));
+        }
+        if detail.is_some() || self.loop_text().is_some() {
+            content = content.child(div().px_4().pt_3().pb_2().flex().flex_col().gap(px(2.))
+                .when_some(detail, |el, d| el.child(div().truncate().text_xs().text_color(theme::faint()).child(d)))
+                .when_some(self.loop_text(), |el, text| el.child(div().truncate().text_xs().text_color(theme::accent()).child(text))));
+        }
+        if readable {
+            let read_only = session.read_only();
+            let mut notices: Vec<AnyElement> = self.render_reload_notice(session, cx).into_iter().collect();
+            notices.extend(self.render_ctx_warning(status, cx));
+            let agent = self.render_side_subagent(cx);
+            let context = self.render_context(status, width);
+            let linked = self.render_linked_section(cx);
+            let notices = (!notices.is_empty()).then(|| div().px_4().py_3().border_b_1().border_color(theme::border()).flex().flex_col().gap_2().children(notices));
+            // A lista de telas e os cartões da conversa são lidos por fora do painel.
+            let screens = if !read_only && tab == Some(SideTab::Context) && !session.orq() {
+                self.render_visual_section(beta.then(|| inner_width(width)), window, cx)
+            } else { None };
+            let project = if read_only { None } else { self.render_project(status, width, cx) };
+            content = content.child(div().px(px(USAGE_PAD)).pt(px(15.)).pb(px(4.)).child(context))
+                .children(notices)
+                .children(project.map(section))
+                .children(agent.map(section))
+                .children(linked.map(section))
+                .children(screens.map(|screens| section(screens.into_any_element())));
+            if !read_only && let Some(actions) = self.render_shortcuts(readable, width, cx) {
+                content = content.child(div().px(px(SIDE_PAD)).py(px(11.)).child(actions));
+            }
+        }
+        content
+    }
+
+    /// Pede recarregar quando a configuração mudou por fora. Na sessão da outra pessoa o servidor dela recusa.
+    fn render_reload_notice(&self, session: &SessionInfo, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if session.read_only() || !self.provider().1 || self.provider().0 != "claude" { return None; }
+        let motive = self.chat.state.recarregar_motivo.as_deref()?;
+        let reloading = self.selected_key().is_some_and(|key| self.side.reloading.contains(&key));
+        Some(notice(tr("reload_hint").replace("{reason}", &tr(if motive == "config" { "reload_reason_config" } else { "reload_reason_other" })), false)
+            .child(div().text_size(px(11.)).text_color(theme::faint()).child(tr(if reloading { "reload_running" } else if self.reload_allowed() { "reload_ready" } else { "reload_wait" })))
+            .child(div().flex().child(notice_button("side-reload", tr("reload"), false, cx).disabled(!self.reload_allowed())
+                .on_click(cx.listener(|this, _, _, cx| { this.confirm = Some(Confirm::Reload); cx.notify(); }))))
+            .into_any_element())
+    }
+
+    /// O cartão que a dica da tela grande aponta: o primeiro que a abre agora, com painel dela já publicado.
+    fn context_card_anchor(&self) -> Option<usize> {
+        let ids = crate::plugin_ui::pane_ids(&self.plugin_panes);
+        self.plugin_context_cards.iter().position(|card| card.expand_panes.iter().any(|id| ids.contains(id)))
+    }
+
+    fn render_plugin_context_card(&self, at: usize, card: &crate::plugin_ui::ContextCardSpec, cx: &mut Context<Self>) -> AnyElement {
+        let (view, plugin) = (cx.weak_entity(), card.plugin.clone());
+        let on_open: std::rc::Rc<dyn Fn(Option<String>, &mut Window, &mut App)> = std::rc::Rc::new(move |pane_id, window, cx| {
+            let _ = view.update(cx, |this, cx| this.open_context_card(&plugin, pane_id, window, cx));
+        });
+        let element = crate::plugin_ui::render_context_card(card, &format!("ctx-card-{at}"), on_open);
+        if self.context_card_anchor() != Some(at) { return element; }
+        popup::anchor(div().relative().w_full().min_w_0(), crate::tour::anchors::CONTEXT_CARD).child(element).into_any_element()
+    }
+
     /// Cartões de resumo vivo publicados por plugins na aba `Contexto` do painel direito.
     fn render_plugin_context_cards(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.plugin_context_cards.is_empty() {
             return None;
         }
-        // A dica da tela grande aponta o primeiro cartão que a abre agora, com painel dela já publicado.
-        let ids = crate::plugin_ui::pane_ids(&self.plugin_panes);
-        let anchor_at = self.plugin_context_cards.iter().position(|card| card.expand_panes.iter().any(|id| ids.contains(id)));
-        let cards: Vec<AnyElement> = self
-            .plugin_context_cards
-            .iter()
-            .enumerate()
-            .map(|(idx, card)| {
-                let view = cx.entity().downgrade();
-                let plugin = card.plugin.clone();
-                let on_open: std::rc::Rc<dyn Fn(Option<String>, &mut Window, &mut App)> =
-                    std::rc::Rc::new(move |pane_id, window, cx| {
-                        let _ = view.update(cx, |this, cx| this.open_context_card(&plugin, pane_id, window, cx));
-                    });
-                let element = crate::plugin_ui::render_context_card(card, &format!("ctx-card-{idx}"), on_open);
-                if anchor_at == Some(idx) {
-                    popup::anchor(div().relative().w_full().min_w_0(), crate::tour::anchors::CONTEXT_CARD).child(element).into_any_element()
-                } else { element }
-            })
-            .collect();
+        let cards: Vec<AnyElement> = self.plugin_context_cards.iter().enumerate().map(|(at, card)| self.render_plugin_context_card(at, card, cx)).collect();
         Some(div().w_full().min_w_0().flex().flex_col().gap(px(8.)).children(cards).into_any_element())
     }
 }
