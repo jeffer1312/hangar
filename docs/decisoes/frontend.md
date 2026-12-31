@@ -305,7 +305,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Na linha embaixo da caixa de mensagem do Expo, cada item abre o que ele mostra:** pasta → Arquivos, branch → Git em Branches, linhas
   alteradas → Git em Alterações, modo e conta → Sessão, o resto → Uso. Convidado, que não tem o Git, vai ao Uso.
 - **`LayoutAnimation` não entra no app Expo.** Ele anima a próxima mudança do app inteiro e fecha o app no iPhone; o
-  `scripts/check-rules.py` barra. Coberta (`WorkingMarkPaused`), a lista de sessões não anima.
+  `scripts/check-rules.py` barra. O `layout` do Reanimated não se liga e desliga a cada mudança: fica na célula.
   [Motivo](#app-fechava-na-lista-de-sessões-31122026). Animação usa o Reanimated; laço sem fim só de opacidade e transform usa o
   `useNativeLoop`. Na conversa isso é obrigatório: laço
   do Reanimated que sai da tela rodando trava o Android. Fica fora só o que dura pouco (barras de voz na chamada). [Motivo](#animação-de-conversa-fechada-travava-o-android-30122026).
@@ -732,12 +732,12 @@ fica num armazenamento próprio a partir do macOS 14; antes, é o mesmo do paine
   [queda de 28/12](#app-fechava-na-conversa-com-a-lista-animando-por-baixo-28122026), todos deslocados em `0xbda0`: o mesmo caminho em
   outro binário, `UIManager::animationTick` até o `Remove` sem pai. Os símbolos do build 19 não foram baixados.
 - **O que faltava.** A correção de 28/12 só calava a lista coberta. À vista, ela seguia armando o `LayoutAnimation`.
-- **Agora.** O `LayoutAnimation` saiu do app. Quando uma sessão muda de seção ou um grupo abre ou recolhe, a célula da lista (`ListCell`) usa o
-  Reanimated, com os mesmos 220 ms: a linha que mudou surge no lugar novo e as outras deslizam. Digitar na busca e rolar continuam sem animar.
+- **Agora.** O `LayoutAnimation` saiu do app. A célula da lista (`ListCell`) usa o Reanimated, com os mesmos 220 ms: a linha que muda de
+  seção, ou de grupo que abre, surge no lugar novo e as outras deslizam. Como a animação é da célula, e não do app, a lista coberta também a usa.
 - **Dois cuidados, lidos no código do React Native e do Reanimated 4.6.** A seção leva `key`: sem ela a chave da linha sai da posição da
-  seção, e uma seção nova no topo remontava a lista inteira. E o `layout` fica na célula até o movimento acabar: tirado no meio, a
-  animação em curso leva a linha de volta ao destino antigo.
-- **O que muda à vista.** A linha que sai some na hora, sem esmaecer: animar a saída seguraria a remoção no lado nativo, que é onde a queda acontece.
+  seção, e uma seção nova no topo remontava a lista inteira. E o `layout` fica sempre na célula: ligado só na hora, chega depois de o
+  Android calcular a mudança; tirado no meio do movimento, a animação em curso leva a linha de volta ao destino antigo.
+- **O que muda à vista.** As linhas também deslizam ao digitar na busca e quando uma de cima muda de altura. A linha que sai some na hora, sem esmaecer: animar a saída seguraria a remoção no lado nativo, que é onde a queda acontece.
 - **`native-9` mantido.** Só JavaScript, vai na OTA.
 - **Não provado.** A queda não foi reproduzida, e o movimento novo não foi visto em aparelho.
 

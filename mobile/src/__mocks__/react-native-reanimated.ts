@@ -20,7 +20,7 @@ export const withSequence = (...vs: any[]) => vs[vs.length - 1];
 export const interpolate = (_v: number, _i: number[], out: number[]) => out[0];
 export const interpolateColor = (_v: number, _i: number[], out: string[]) => out[0];
 export const Easing: any = new Proxy({}, { get: (_target, key) => key === 'bezierFn' ? () => passa : (...a: any[]) => a[0] ?? passa });
-export const FadeIn: any = { duration: () => FadeIn, delay: () => FadeIn, build: () => FadeIn };
+export const FadeIn: any = { duration: () => FadeIn, delay: () => FadeIn };
 // Construtor de animação de layout: toda chamada encadeada devolve o mesmo objeto.
 const layoutBuilder = (): any => new Proxy({}, { get: (_target, key, self) => {
   if (key === 'then' || typeof key === 'symbol') return undefined;

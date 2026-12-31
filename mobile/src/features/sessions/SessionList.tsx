@@ -89,16 +89,16 @@ const mensagemDe = (e: unknown): string => (e instanceof Error ? e.message : Str
 // O formulário remonta a home ao trocar de máquina; a memória fica fora do componente.
 const homeView = { collapsedGroups: new Set<string>() as ReadonlySet<string>, contentOffset: { x: 0, y: 0 } };
 
-const MOVE_MS = 220;
-// Com `build` aqui, as células dividem a mesma animação em vez de cada uma montar a sua a cada mudança.
-const MOVE = LinearTransition.duration(MOVE_MS).easing(Easing.inOut(Easing.ease)).build();
-const APPEAR = FadeIn.duration(MOVE_MS).build();
-const RowsMovingUntil = createContext<{ readonly current: number }>({ current: 0 });
+const MOVE = LinearTransition.duration(220).easing(Easing.inOut(Easing.ease));
+const APPEAR = FadeIn.duration(220);
+const RowsArriving = createContext<{ readonly current: boolean }>({ current: false });
 
-// Sem o `layout` no meio do movimento, o Reanimated leva a linha de volta ao destino antigo.
+// O `layout` fica sempre na célula: ligado e desligado a cada mudança, chega tarde ao Android, e tirado no meio
+// do movimento deixa a linha no lugar errado. O `entering` só vale no desenho que traz a linha, não na rolagem.
 function ListCell({ cellKey: _cellKey, index: _index, item: _item, ...props }: CellRendererProps<AggSession>) {
-  const moving = Date.now() < useContext(RowsMovingUntil).current;
-  return <Animated.View {...props} layout={moving ? MOVE : undefined} entering={moving ? APPEAR : undefined} />;
+  const reduced = useReducedMotion();
+  const arriving = useContext(RowsArriving).current;
+  return <Animated.View {...props} layout={reduced ? undefined : MOVE} entering={arriving && !reduced ? APPEAR : undefined} />;
 }
 
 interface Props {
@@ -606,18 +606,18 @@ export function SessionList({ onClose }: Props) {
   }, [drawnRows]);
   const variosServidores = servers.length > 1;
 
-  // Sessão que entra ou sai do topo surge no lugar novo e as outras deslizam. A chave ignora a
-  // busca: digitar não anima. Recolher e abrir também animam. Coberta, a lista não anima.
-  const reduced = useReducedMotion();
+  // Sessão que entra ou sai do topo, e linha de grupo que abre, surgem no lugar novo; as outras deslizam.
   const topoKey = useMemo(() => rows
     .filter((r) => !r.outside && (shownState(r) === 'awaiting_input' || r.state === 'working'))
     .map((r) => `${shownState(r)}:${r.serverId}::${r.name}`).sort().join('|'), [rows]);
   const placement = useMemo(() => ({}), [topoKey, recolhidos, hiddenOpen]);
   const drawn = useRef(placement);
-  const rowsMovingUntil = useRef(0);
-  // O dobro cobre o atraso até a animação começar na thread de UI.
-  if (!reduced && !paused && drawn.current !== placement) rowsMovingUntil.current = Date.now() + MOVE_MS * 2;
-  useLayoutEffect(() => { drawn.current = placement; }, [placement]);
+  const rowsArriving = useRef(false);
+  rowsArriving.current = drawn.current !== placement;
+  useLayoutEffect(() => {
+    drawn.current = placement;
+    rowsArriving.current = false;
+  });
 
   const alternarGrupo = useCallback(
     (id: string) => {
@@ -740,7 +740,7 @@ export function SessionList({ onClose }: Props) {
   else {
     corpo = (
       <ScrollWatch.Provider value={scrollWatch.value}>
-      <RowsMovingUntil.Provider value={rowsMovingUntil}>
+      <RowsArriving.Provider value={rowsArriving}>
       <SectionList
         CellRendererComponent={ListCell}
         sections={sections}
@@ -819,7 +819,7 @@ export function SessionList({ onClose }: Props) {
         keyboardDismissMode="on-drag"
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
       />
-      </RowsMovingUntil.Provider>
+      </RowsArriving.Provider>
       </ScrollWatch.Provider>
     );
   }
