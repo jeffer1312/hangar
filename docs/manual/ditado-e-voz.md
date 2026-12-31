@@ -67,6 +67,9 @@ botão fica na barra de cima; no celular, toque no botão **Voz ao vivo**.
   leva ao login.
 - A voz do Google precisa do aparelho e do servidor na mesma rede ou VPN.
 - O microfone só abre quando você começa a conversa.
+- Durante a conversa, uma orbe mostra se ela ouve, pensa, fala ou faz algo, em qualquer tela, com os botões
+  de silenciar e encerrar. Clique ou toque nela para abrir o painel da voz. No computador, arraste a orbe
+  para o pé da lista de sessões ou do painel da direita; sem espaço nos dois, ela fica na barra de cima.
 - **Pausar fala** para a resposta na hora e guarda o resto; **Retomar fala** continua do mesmo
   ponto. Enquanto está pausada, o microfone fica fechado.
 - O que você pede falando ela faz na hora, inclusive fechar uma sessão, apagar ou publicar. **O que foi

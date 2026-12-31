@@ -266,6 +266,12 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   mensagem), no "⋯" (o que abre um painel) ou no cartão do anel de contexto (medida da sessão); na linha, só enquanto pede atenção. Nota, grupo,
   mods, tarefas e agentes dividem a bandeja acima da caixa. Central, conversa nova, prévias e o visual anterior ficam fora.
   [Motivo](#rodapé-de-uma-linha-e-o--na-caixa-de-mensagem-31122026).
+- **A orbe da voz tem dois lugares, o pé da lista e o do painel da direita (`voice_orb`), e a área cede a altura.** As áreas só deixam
+  o lugar vazio (`orb_room`); quem pinta é a `OrbStage`, na raiz, para a animação não redesenhar área nenhuma. O estado sai de
+  `orb_state`, função pura do retrato da chamada. Sem lugar com altura (trilho, abas, página, janela baixa) vale a pílula da barra de cima.
+  A luz sai com `doing`, no começo da ação, e a linha fica acesa enquanto ela dura, em vermelho quando a ação é fechar (`action: "close"`);
+  servidor antigo não manda `doing`, e a luz sai com o item novo de `done`. Forma parada não pede
+  quadro. [Motivo](#orbe-da-voz-31122026).
 
 ### App Expo
 
@@ -434,6 +440,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **O idioma do aparelho no Expo sai de `resolveLocale` (`net/bootstrapLocale.ts`), nunca de `getLocales()` direto.** A consulta é
   nativa e síncrona; o valor fica guardado e é relido quando o app volta ao primeiro plano. Escolha manual vence na hora.
   [Motivo](#idioma-do-aparelho-consultado-uma-vez-no-expo-29122026).
+- **A orbe da voz ocupa lugar no layout e nunca cobre nada.** Ela mora no `VoiceOrbSlot` (acima do campo) ou no `VoiceOrbRootSlot` (pé do
+  app); tela nova com campo embaixo, ou folha nativa nova, entra em `voiceOrbPlace`. Só o `useVoiceOrbDirector` decide estado e
+  viagens, e só ele chama o `useVoiceDeed` (`voiceDeed.ts`), que cuida da luz, da linha acesa e do "certo". Linha de sessão nova usa `useVoiceRow` e `VoiceRowMark`, senão a luz não a acha. Forma parada não pede quadro.
+  [Motivo](#orbe-da-voz-31122026).
 
 ### Navegador embutido
 
@@ -499,6 +509,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   de uma sessão, que não desliga nada.** A página só pede ao
   app o que está em `window.hangarAssistant.features`; `session` abre uma sessão, e só com a página à vista.
   [Motivo](#assistente-próprio-junto-com-o-do-hangar-30122026).
+- **A conversa por voz é do app também no assistente próprio (`voice` em `features`).** A página pede `start`, `stop`, `mute` e `unmute`, e só à
+  vista; com `orb` e um retângulo ela desenha a orbe, e o app esconde a dele até ela mandar `null` ou sair da tela. O estado vai só
+  à página à vista, na origem configurada, quando muda, com o nível no máximo a 15 por segundo. `talk` continua para a página antiga.
+  [Contrato](#orbe-da-voz-31122026).
 - **A chave do assistente próprio só vai ao quadro principal da origem ligada, em contexto seguro, quando a página a pede
   (`access`).** O app a guarda em `assistant-access.json` (0600), fora do `assistant.json`, e nunca a põe em URL, log ou diário.
   Trocar a origem, desligar ou "Tirar a chave" a revoga na máquina que a emitiu; máquina fora do ar fica anotada e a revogação se
@@ -3990,3 +4004,22 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
   atrás, então na folha ele é opaco.
 - **Cantos da folha.** O GPUI só recorta em retângulo: `chrome::sheet_edge` cobre as pontas com a cor da moldura.
 - **Fora desta entrega.** O interior da conversa e o app do celular.
+
+## Orbe da voz (31/12/2026)
+
+O dono pediu algo mais bonito que o cartão da voz e aprovou em vídeo a orbe: os três arcos da marca feitos de 104 pontos, com uma forma
+por estado. No computador, dois lugares com encaixe no mais perto.
+
+- **Por que o lugar é cedido, e não flutuante.** Por cima da lista ou do painel, ela cobriria a sessão ou o arquivo que a pessoa lê.
+  Cada lugar cede 200 px, ou 256 px com os botões do aviso. Com menos de 560 px de janela não sobra altura útil, e a pílula fica.
+- **Por que na raiz.** As áreas da janela são guardadas entre quadros. Pintada dentro de uma, cada quadro da animação a redesenharia
+  inteira, e a viagem não atravessaria a janela.
+- **Formas ponto a ponto.** Toda forma tem os mesmos 104 pontos, e a troca liga o ponto N de uma ao N da outra em 380 ms.
+- **O brilho é sombra desfocada** no nativo: o GPUI não tem gradiente radial.
+- **Ação rápida.** A luz leva 0,55 s até a linha. O "certo" espera por ela, mesmo que a sessão já tenha saído da lista.
+- **Movimento reduzido.** A forma troca sem viagem, luz nem ondulação; a linha da sessão ainda acende.
+- **Página do assistente próprio.** Recados da página: `{"type":"voice","action":"start"|"stop"|"mute"|"unmute"}` e
+  `{"type":"voice","action":"orb","rect":[x,y,largura,altura]|null}`, em px da página, com lado de 8 a 1024. O app responde pelo evento
+  `hangar-assistant`: `{"type":"voice","state","text","level"}`, com `state` = `off`, `connecting`, `idle`, `listening`, `thinking`,
+  `speaking`, `acting`, `done`, `unfulfilled`, `muted`, `paused` ou `error`, `text` ou `null`, e `level` de 0 a 1.
+- **Sem prova ainda.** O nativo foi escrito sem compilar nem abrir o app.
