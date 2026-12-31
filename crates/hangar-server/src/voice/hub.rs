@@ -239,7 +239,11 @@ impl VoiceHub {
         let context = if name.is_empty() { "Nenhuma sessão aberta na tela.".to_owned() } else { format!("A sessão na tela agora é {name}.") };
         let hangar_mcp = if who.is_owner() { own.voice_mcp(&st.cfg.internal_secret) } else { None };
         if who.is_owner() && hangar_mcp.is_none() { super::log("voice mcp off: no random bytes for the signature"); }
-        let assistant = if who.is_owner() { Some(super::assistant_kit::kit(st).await) } else { None };
+        let call_id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
+        let (assistant, round) = match &who {
+            Identity::Owner => { let (kit, round) = super::assistant_kit::kit(st, &own, call_id).await; (Some(kit), round) }
+            Identity::Guest { .. } => (None, None),
+        };
         let tools = if who.is_owner() { tools_for(&caps) } else { guest_tools_for(&caps) };
         let options = CallOptions { voice: chosen.voice.filter(|v| self.voice_allowed(v)), context, target: name,
             organizer: chosen.organizer, tools, voice_dir: who.voice_dir(&self.home),
@@ -255,12 +259,12 @@ impl VoiceHub {
         let controller = Controller::new(voice, machines, jev, link.clone(), st.diag.clone());
         let (to_controller, from_device) = mpsc::unbounded_channel();
         let _ = to_controller.send(ToController::Device(device_hello));
-        let call_id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         log_owner("voice call opened", &client);
         *self.lock() = Some(LiveCall { call_id, who, epoch, client, to_controller, link });
         let (hub, telemetry, opened) = (self.clone(), st.telemetry.clone(), std::time::Instant::now());
         tokio::spawn(async move {
             let ended = controller.run(events, from_device).await;
+            drop(round);
             hub.ended(call_id);
             // A chamada inteira, também a que passou de um aparelho a outro, com o que a encerrou.
             if let Some(telemetry) = telemetry {
