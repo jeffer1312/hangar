@@ -2,8 +2,8 @@ import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type 
 import { AccessibilityInfo, ActivityIndicator, Platform, Pressable, ScrollView, Text, View, useWindowDimensions } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
-import type { Credencial, LiveVoiceState, LiveVoiceSettings, LiveVoiceSettingsReply, ModelOption, Server, VoiceMemory } from '@hangar/core';
-import { liveVoiceBackstageKeys, liveVoiceClock, liveVoiceSpeaker, liveVoiceStatus, liveVoiceThoughtTail } from '@hangar/core';
+import type { Credencial, LiveVoiceState, LiveVoiceSettings, LiveVoiceSettingsReply, ModelOption, Server, VoiceMemory, VoiceMemoryNote } from '@hangar/core';
+import { liveVoiceBackstageKeys, liveVoiceBlocked, liveVoiceByGoogle, liveVoiceClock, liveVoiceSpeaker, liveVoiceStatus, liveVoiceThoughtTail } from '@hangar/core';
 import { Sheet } from '../../ui/Sheet';
 import { Icon, type IconName } from '../../ui/Icon';
 import { superficie } from '../../theme/superficie';
@@ -11,6 +11,8 @@ import { mkMarkdownStyle } from '../../chat/AssistantBubble';
 import { Segmented } from '../config/Segmented';
 import { QuietPill } from '../create/QuietPill';
 import { VoiceBars, type VoiceBarsMode } from './VoiceBars';
+import { PROVIDER_REASONS, VoiceProviders } from './VoiceProviders';
+import { VoiceDone, VoiceUnfulfilled } from './VoiceDone';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -38,7 +40,8 @@ export interface LiveVoiceView {
     models: ModelOption[];
     modelsError: string | null;
   };
-  memory: { loading: boolean; entries: VoiceMemory[]; error: string | null; forgetError: string | null };
+  /** `hangar`: resumo da Memória do Hangar; ausente ou nulo, vale o arquivo da voz em `entries`. */
+  memory: { loading: boolean; entries: VoiceMemory[]; hangar?: VoiceMemoryNote[] | null; error: string | null; forgetError: string | null };
 }
 
 /** Níveis chegam a 10 Hz: só quem desenha as barras assina; a folha lê apenas quem está falando. */
@@ -64,6 +67,9 @@ export interface LiveVoiceSheetProps {
   onSaveSettings: (next: LiveVoiceSettings) => void;
   onSettingsOpen: () => void;
   onForgetMemory: (id: string) => void;
+  onOpenMemory: () => void;
+  onGoogleSignIn: () => void;
+  onUnfulfilled: (id: number, run: boolean) => void;
 }
 
 type Mode = 'direct' | 'plan';
@@ -89,11 +95,17 @@ const ERRORS: Record<string, () => string> = {
   taken: m.live_voice_taken,
   busy: m.live_voice_busy,
   owner_took_call: m.live_voice_owner_took_call,
+  google_missing: m.live_voice_error_google_missing,
+  google_signed_out: m.live_voice_error_google_signed_out,
+  google_open: m.live_voice_error_google_open,
+  google_closed: m.live_voice_error_google_closed,
 };
 const MEMORY_KINDS: Record<VoiceMemory['kind'], () => string> = {
   pessoa: m.live_voice_memory_kind_pessoa, preferencia: m.live_voice_memory_kind_preferencia,
   referencia: m.live_voice_memory_kind_referencia, projeto: m.live_voice_memory_kind_projeto,
 };
+const memoryPlace = (note: VoiceMemoryNote) => note.place === 'pessoal' ? m.memory_page_place_personal()
+  : note.place === 'conhecimento' ? m.memory_page_place_knowledge() : m.live_voice_memory_project({ name: note.project ?? '' });
 const modeLabel = (mode: Mode) => mode === 'direct' ? m.live_voice_mode_direct() : m.live_voice_mode_plan();
 const tierLabel = (tier: string) => tier === 'priority' ? m.live_voice_tier_fast() : tier === 'default' ? m.live_voice_tier_standard() : tier;
 
@@ -142,8 +154,16 @@ function CallOrb({ levels, live, muted, paused, activity }: {
   </>;
 }
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
-  return <View style={styles.section}><Text accessibilityRole="header" style={styles.label}>{title}</Text>{children}</View>;
+function Section({ title, action, children }: { title: string; action?: { title: string; onPress: () => void }; children: ReactNode }) {
+  return <View style={styles.section}>
+    {action ? <View style={styles.sectionHead}>
+      <Text accessibilityRole="header" style={styles.label}>{title}</Text>
+      <Pressable onPress={action.onPress} accessibilityRole="button" accessibilityLabel={action.title} hitSlop={12}>
+        <Text style={styles.linkText}>{action.title}</Text>
+      </Pressable>
+    </View> : <Text accessibilityRole="header" style={styles.label}>{title}</Text>}
+    {children}
+  </View>;
 }
 
 function Action({ title, onPress }: { title: string; onPress: () => void }) {
@@ -235,7 +255,7 @@ function Meter({ title, used }: { title: string; used: number }) {
 }
 
 export function LiveVoiceSheet({ open, view, levels, servers, serverId, onSelectServer, onDismiss, onStart, onStop, onToggleMute, onToggleSpeechPause, onMode, onRetry,
-  onSaveSettings, onSettingsOpen, onForgetMemory }: LiveVoiceSheetProps) {
+  onSaveSettings, onSettingsOpen, onForgetMemory, onOpenMemory, onGoogleSignIn, onUnfulfilled }: LiveVoiceSheetProps) {
   const { theme } = useUnistyles();
   const { height } = useWindowDimensions();
   // O `theme` é um Proxy novo a cada render; tokens e conversa só trocam quando o tema muda.
@@ -249,6 +269,11 @@ export function LiveVoiceSheet({ open, view, levels, servers, serverId, onSelect
   const { settings, memory, state } = view;
   const reply = settings.reply;
   const disabled = settings.saving || settings.loading;
+  const google = liveVoiceByGoogle(reply);
+  const blocked = reply ? liveVoiceBlocked(reply) : null;
+  const codexAccounts = settings.accounts.filter(c => c.tipo === 'codex');
+  const chosenAccount = codexAccounts.find(c => (c.codex_account ?? c.id) === reply?.settings.codex_account);
+  const errorText = (code: string) => (code === 'network' && google ? m.live_voice_error_google_network : ERRORS[code] ?? m.live_voice_error_failed)();
   const seconds = view.liveSince === null ? 0 : Math.max(0, Math.floor((now - view.liveSince) / 1000));
   const elapsed = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
   const thought = state?.activity && state.activity !== 'idle' ? liveVoiceThoughtTail(state.thought ?? '') : [];
@@ -290,7 +315,7 @@ export function LiveVoiceSheet({ open, view, levels, servers, serverId, onSelect
   const errors = <>
     {view.error ? (
       <View style={styles.notice}>
-        <Text style={styles.danger} accessibilityRole="alert">{(ERRORS[view.error.code] ?? m.live_voice_error_failed)()}</Text>
+        <Text style={styles.danger} accessibilityRole="alert">{errorText(view.error.code)}</Text>
         {view.error.detail ? <Text selectable style={styles.detail}>{view.error.detail}</Text> : null}
         <Action title={m.sync_retry()} onPress={onRetry} />
       </View>
@@ -306,8 +331,8 @@ export function LiveVoiceSheet({ open, view, levels, servers, serverId, onSelect
 
   // Antes de ligar, o centro diz se dá para ligar; a falha de carga ocupa o lugar do estado.
   const idleStatus = settings.loading && !reply ? m.comum_carregando()
-    : !reply ? null : !reply.codex ? m.live_voice_error_codex_missing() : !reply.enabled ? m.live_voice_error_no_account() : m.native_live_voice_ready();
-  const canStart = !inCall && !!reply && reply.codex && reply.enabled;
+    : !reply ? null : blocked ? (PROVIDER_REASONS[blocked] ?? m.live_voice_error_disabled)() : m.native_live_voice_ready();
+  const canStart = !inCall && !!reply && !blocked;
   // Anuncia o que muda de fato: nem o cronômetro (todo segundo) nem quem fala (a cada sílaba).
   const stalled = inCall && state?.stalled === true;
   const speechPaused = inCall && view.speechPaused === true;
@@ -341,7 +366,7 @@ export function LiveVoiceSheet({ open, view, levels, servers, serverId, onSelect
             <VoiceBars mode={{ kind: 'rest' }} color={theme.tokens.text.muted} count={7} height={64} width={7} gap={theme.base.space[1.5]} />
           </View>}
           {inCall ? null
-            : idleStatus ? <Text style={[styles.status, { color: reply && (!reply.codex || !reply.enabled) ? theme.tokens.status.error : theme.tokens.text.secondary }]}>{idleStatus}</Text>
+            : idleStatus ? <Text style={[styles.status, { color: blocked ? theme.tokens.status.error : theme.tokens.text.secondary }]}>{idleStatus}</Text>
               : <Text style={[styles.status, { color: theme.tokens.status.error }]} accessibilityRole="alert">{m.live_voice_error_failed()}</Text>}
           {view.phase === 'live' ? <Text style={styles.time}>{elapsed}</Text>
             : view.phase === 'connecting' || settings.loading && !reply ? <ActivityIndicator size="small" color={theme.tokens.accent.base} /> : null}
@@ -351,9 +376,12 @@ export function LiveVoiceSheet({ open, view, levels, servers, serverId, onSelect
         {state?.action && state.progress && busy ? <Text selectable style={styles.doing}>{state.progress}</Text> : null}
         {thought.map((line, i) => <Text key={i} selectable style={styles.thought} numberOfLines={1}>{line}</Text>)}
         {inCall && view.dictating ? <Text style={styles.doing}>{m.native_live_voice_dictation_hold()}</Text> : null}
+        {!inCall && blocked === 'google_signed_out' ? <Action title={m.live_voice_google_sign_in()} onPress={onGoogleSignIn} /> : null}
         {!inCall && !reply && settings.error ? <Text selectable style={styles.detail}>{settings.error}</Text> : null}
         {!inCall && !reply && !settings.loading && !view.error ? <Action title={m.sync_retry()} onPress={onRetry} /> : null}
       </View>
+      {inCall && state?.unfulfilled ? <VoiceUnfulfilled item={state.unfulfilled} onResolve={onUnfulfilled} /> : null}
+      {state?.done?.length ? <VoiceDone items={state.done} /> : null}
       {state?.plan ? <View style={styles.card}>
         <Text accessibilityRole="header" style={styles.label}>{m.live_voice_plan()}</Text>
         <EnrichedMarkdownText markdown={state.plan.markdown} markdownStyle={markdownStyle} flavor="github" />
@@ -418,30 +446,35 @@ export function LiveVoiceSheet({ open, view, levels, servers, serverId, onSelect
       </Section> : null}
       {settings.loading ? <Text style={styles.detail}>{m.comum_carregando()}</Text> : null}
       {settings.error && !reply ? <Text selectable style={styles.danger} accessibilityRole="alert">{settings.error}</Text> : null}
+      {reply?.providers && settings.guest !== true ? <Section title={m.live_voice_provider()}>
+        <VoiceProviders providers={reply.providers} chosen={google ? 'google' : 'codex'} disabled={disabled || inCall} onSignIn={onGoogleSignIn}
+          account={chosenAccount ? chosenAccount.apelido || chosenAccount.nome_natural || chosenAccount.nome : ''}
+          onChoose={provider => save({ ...reply.settings, provider })} />
+      </Section> : null}
       {reply ? (
         <Section title={m.live_voice_settings()}>
           <Text style={styles.detail}>{m.native_live_voice_next_call()}</Text>
           <View style={styles.group}>
-            {settings.guest !== false ? null : <MenuField title={m.live_voice_account()} value={reply.settings.codex_account} disabled={disabled}
-              choices={settings.accounts.filter(c => c.tipo === 'codex').map(c => ({ value: c.codex_account ?? c.id, label: c.apelido || c.nome_natural || c.nome }))}
+            {google || settings.guest !== false ? null : <MenuField title={m.live_voice_account()} value={reply.settings.codex_account} disabled={disabled}
+              choices={codexAccounts.map(c => ({ value: c.codex_account ?? c.id, label: c.apelido || c.nome_natural || c.nome }))}
               onChange={value => { if (value !== null) save({ ...reply.settings, codex_account: value }); }} />}
-            <MenuField title={m.live_voice_voice()} value={reply.settings.voice} disabled={disabled}
+            {google ? null : <MenuField title={m.live_voice_voice()} value={reply.settings.voice} disabled={disabled}
               choices={[{ value: null, label: m.live_voice_default() }, ...reply.voices.map(value => ({ value, label: value }))]}
-              onChange={voice => save({ ...reply.settings, voice })} />
+              onChange={voice => save({ ...reply.settings, voice })} />}
             {reply.settings.style ? <MenuField title={m.live_voice_style()} value={reply.settings.style} disabled={disabled}
               choices={[{ value: 'conversational', label: m.live_voice_style_conversational() }, { value: 'direct', label: m.live_voice_style_direct() }]}
               onChange={style => save({ ...reply.settings, style: style === 'direct' ? 'direct' : 'conversational' })} /> : null}
           </View>
           {reply.settings.style ? <Text style={styles.detail}>{reply.settings.style === 'direct' ? m.live_voice_style_direct_hint()
             : m.live_voice_style_conversational_hint()} {m.live_voice_style_next_call()}</Text> : null}
-          {!settings.loading && settings.guest === false && !settings.accounts.some(c => c.tipo === 'codex') ? <Text style={styles.detail}>{m.native_live_voice_accounts_empty()}</Text> : null}
-          {settings.modelsError ? <>
+          {google ? null : !settings.loading && settings.guest === false && !codexAccounts.length ? <Text style={styles.detail}>{m.native_live_voice_accounts_empty()}</Text> : null}
+          {google ? null : settings.modelsError ? <>
             <Text style={styles.danger} accessibilityRole="alert">{m.comum_falha_carregar_modelos()}</Text>
             <Text selectable style={styles.detail}>{settings.modelsError}</Text>
           </> : !settings.loading && settings.models.length === 0 ? <Text style={styles.detail}>{m.native_live_voice_models_empty()}</Text> : null}
         </Section>
       ) : null}
-      {reply ? MODES.map(mode => {
+      {reply && !google ? MODES.map(mode => {
         const pair = reply.settings.organizer[mode];
         const model = settings.models.find(item => item.id === pair.model);
         const efforts = model ? model.efforts ?? [] : settings.models.reduce<string[] | null>((all, item) =>
@@ -461,7 +494,7 @@ export function LiveVoiceSheet({ open, view, levels, servers, serverId, onSelect
       }) : null}
       {settings.saving ? <Text style={styles.detail}>{m.native_live_voice_saving()}</Text> : null}
       {settings.saveError ? <Text selectable style={styles.danger} accessibilityRole="alert">{settings.saveError}</Text> : null}
-      <Section title={m.live_voice_memory_title()}>
+      <Section title={m.live_voice_memory_title()} action={memory.hangar ? { title: m.live_voice_memory_open(), onPress: onOpenMemory } : undefined}>
         {memory.loading ? <Text style={styles.detail}>{m.comum_carregando()}</Text> : null}
         {memory.error ? <>
           <Text style={styles.danger} accessibilityRole="alert">{m.live_voice_memory_error()}</Text>
@@ -471,8 +504,14 @@ export function LiveVoiceSheet({ open, view, levels, servers, serverId, onSelect
           <Text style={styles.danger} accessibilityRole="alert">{m.live_voice_memory_forget_failed()}</Text>
           <Text selectable style={styles.detail}>{memory.forgetError}</Text>
         </> : null}
-        {!memory.loading && !memory.error && memory.entries.length === 0 ? <Text style={styles.detail}>{m.live_voice_memory_empty()}</Text> : null}
-        {memory.entries.length ? <View style={styles.group}>
+        {!memory.loading && !memory.error && (memory.hangar ?? memory.entries).length === 0 ? <Text style={styles.detail}>{m.live_voice_memory_empty()}</Text> : null}
+        {memory.hangar?.length ? <View style={styles.group}>
+          {memory.hangar.map((note, i) => <View key={i} style={[styles.note, i > 0 && styles.noteLine]}>
+            <Text style={styles.detail}>{memoryPlace(note)}</Text>
+            <Text selectable style={styles.text}>{note.title}</Text>
+          </View>)}
+        </View> : null}
+        {!memory.hangar && memory.entries.length ? <View style={styles.group}>
           {memory.entries.map(entry => (
             <View key={entry.id} style={styles.memory}>
               <View style={styles.heading}>
@@ -568,6 +607,9 @@ const styles = StyleSheet.create((theme) => ({
   linkText: { ...theme.type.label, color: theme.tokens.accent.base },
   content: { gap: theme.base.space[5], paddingBottom: theme.base.space[6] },
   section: { gap: theme.base.space[2] },
+  sectionHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: theme.base.space[3] },
+  note: { gap: theme.base.space[0.5], paddingVertical: theme.base.space[2] },
+  noteLine: { borderTopWidth: 1, borderColor: theme.tokens.border.subtle },
   group: { paddingHorizontal: theme.base.space[3], borderRadius: theme.base.radius.md, backgroundColor: superficie(theme) },
   meters: { flexDirection: 'row', gap: theme.base.space[4], paddingVertical: theme.base.space[3] },
   lines: { gap: theme.base.space[1.5], paddingVertical: theme.base.space[3] },

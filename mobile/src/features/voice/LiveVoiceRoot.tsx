@@ -82,6 +82,7 @@ export function LiveVoiceRoot() {
       onToggleSpeechPause={store.toggleSpeechPause}
       onMode={store.setMode} onRetry={() => { void store.retry(); }}
       onSaveSettings={next => { void store.saveSettings(next); }} onSettingsOpen={store.openSettings}
-      onForgetMemory={id => { void store.forgetMemory(id); }} />
+      onForgetMemory={id => { void store.forgetMemory(id); }} onOpenMemory={store.openMemory} onGoogleSignIn={store.signInGoogle}
+      onUnfulfilled={store.resolveUnfulfilled} />
   </>;
 }

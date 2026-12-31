@@ -380,6 +380,10 @@ export class LiveVoiceCall {
     if (this.attempt) this.send(this.attempt, { type: 'mode', mode });
   }
 
+  resolveUnfulfilled(id: number, run: boolean): void {
+    if (this.attempt) this.send(this.attempt, { type: 'unfulfilled', id, run });
+  }
+
   async stop(): Promise<void> {
     const call = this.attempt;
     if (!call) return;
