@@ -112,6 +112,10 @@ impl Host for AppState {
         Box::pin(crate::night::refuse(self, session, "message", detail))
     }
 
+    fn voice_in_spoken_turn(&self) -> bool {
+        self.voice.spoken_turn().load(std::sync::atomic::Ordering::Acquire)
+    }
+
     fn open_browser<'a>(&'a self, url: &'a str) -> BoxFuture<'a, Result<(), AccountError>> {
         Box::pin(self.login_browser.open_default_url(url))
     }

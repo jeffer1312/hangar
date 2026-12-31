@@ -2161,18 +2161,6 @@
      "default": null,
      "title": "Reason"
     },
-    "confirmed": {
-     "anyOf": [
-      {
-       "type": "boolean"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null,
-     "title": "Confirmed"
-    },
     "session": {
      "anyOf": [
       {

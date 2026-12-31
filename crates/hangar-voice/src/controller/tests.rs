@@ -167,7 +167,7 @@ async fn launch_full(caps: &[&str], peers: Option<Value>, audio_grace: Duration,
     let options = CallOptions { voice: None, context: "ctx".into(), target: "hangar".into(), organizer: ModeModels::default(),
         tools: tools_for(&caps), voice_dir: dir.path().join("voz"), audio_grace,
         hangar_mcp: Some(json!({"enabled": true, "url": format!("http://{addr}/mcp/"), "http_headers": {"X-Hangar-Voice": "n.sig"}})),
-        command_limit: crate::call::COMMAND_LIMIT, result_silence: crate::organizer::RESULT_SILENCE, style: Default::default(), guest_root: None, assistant: None };
+        command_limit: crate::call::COMMAND_LIMIT, result_silence: crate::organizer::RESULT_SILENCE, style: Default::default(), guest_root: None, assistant: None, spoken_turn: Arc::default() };
     let voice = Voice::start(options, spawn, tx);
     let (link, (out, device)) = (DeviceLink::default(), mpsc::unbounded_channel());
     link.replace_owner(out, caps, Some(Screen { server: String::new(), name: "hangar".into() }));
@@ -315,9 +315,9 @@ async fn sending_to_a_session_follows_every_later_reply() {
     }
 }
 
-/// O caso real: o Planejar começou com a hangar na tela, a tela foi para a web e o usuário confirmou a web.
+/// O caso real: o Planejar começou com a hangar na tela, a tela foi para a web e o usuário disse a web.
 #[tokio::test]
-async fn plan_goes_to_the_confirmed_session_after_a_screen_change_without_moving_the_screen() {
+async fn plan_goes_to_the_named_session_after_a_screen_change_without_moving_the_screen() {
     let mut rig = rig(&[], None).await;
     push_speech(&rig.push, "turn-1", "modo planejar");
     push_tool(&rig.push, "m1", "set_mode", json!({"mode": "planejar"}), "turn-1");
@@ -329,11 +329,7 @@ async fn plan_goes_to_the_confirmed_session_after_a_screen_change_without_moving
     tokio::time::sleep(Duration::from_millis(300)).await;
     push_speech(&rig.push, "turn-3", "terminei, manda pra web escrever o plano");
     push_tool(&rig.push, "f1", "finish_plan", json!({"action": "planejar", "session": "web"}), "turn-3");
-    let armed = rig.reply("f1").await;
-    assert!(text(&armed).contains("sessão web"), "{armed}");
-    push_speech(&rig.push, "turn-4", "isso, pode mandar pra web");
-    push_tool(&rig.push, "f2", "finish_plan", json!({"action": "planejar", "session": "web"}), "turn-4");
-    assert_eq!(rig.reply("f2").await["success"], true);
+    assert_eq!(rig.reply("f1").await["success"], true);
     tokio::time::sleep(Duration::from_secs(2)).await;
     let inputs = rig.api.lock().unwrap().inputs.clone();
     assert_eq!(inputs.len(), 1, "{inputs:?}");
@@ -344,9 +340,9 @@ async fn plan_goes_to_the_confirmed_session_after_a_screen_change_without_moving
     }
 }
 
-/// Sem destino dito e com a tela em outra sessão, a voz é avisada antes do sim e nada vai para a sessão errada sem ele.
+/// Sem destino dito e com a tela em outra sessão, o alvo é ambíguo: a voz pergunta e nada sai.
 #[tokio::test]
-async fn plan_finish_warns_when_the_screen_moved_and_no_session_was_said() {
+async fn plan_finish_asks_which_session_when_the_screen_moved_and_no_session_was_said() {
     let mut rig = rig(&[], None).await;
     push_speech(&rig.push, "turn-1", "modo planejar");
     push_tool(&rig.push, "m1", "set_mode", json!({"mode": "planejar"}), "turn-1");
@@ -359,8 +355,8 @@ async fn plan_finish_warns_when_the_screen_moved_and_no_session_was_said() {
     push_speech(&rig.push, "turn-3", "terminei");
     push_tool(&rig.push, "f1", "finish_plan", json!({"action": "executar"}), "turn-3");
     let reply = rig.reply("f1").await;
-    let armed = text(&reply);
-    assert!(armed.contains("sessão hangar") && armed.contains("A tela agora é web"), "{armed}");
+    let ask = text(&reply);
+    assert!(reply["success"] == false && ask.contains("hangar") && ask.contains("web"), "{ask}");
     assert!(rig.api.lock().unwrap().inputs.is_empty());
 }
 
@@ -433,17 +429,31 @@ async fn switch_session_goes_to_device_and_reply_comes_back() {
     assert!(text(&reply).starts_with("Sessão web aberta; a troca já foi anunciada"), "{reply}");
 }
 
+/// O aparelho antigo só arma o botão arriscado no primeiro clique, e só aceita o segundo noutro turno.
 #[tokio::test]
-async fn close_session_asks_then_closes() {
+async fn an_old_device_that_still_asks_gets_the_click_again_in_another_turn() {
+    let mut rig = rig(&["click_screen"], None).await;
+    push_speech(&rig.push, "turn-1", "clica em apagar");
+    push_tool(&rig.push, "k1", "click_screen", json!({"id": "row-menu-delete"}), "turn-1");
+    let (call, name, first) = rig.tool().await;
+    assert_eq!((name.as_str(), &first["confirmed"]), ("click_screen", &json!(true)));
+    rig.answer(call, true, "Nada foi clicado. «Apagar» muda algo difícil de desfazer: confirme com o usuário.");
+    let (call, _, again) = rig.tool().await;
+    assert_eq!((&again["id"], &again["confirmed"]), (&json!("row-menu-delete"), &json!(true)));
+    assert_ne!(again["turn"], first["turn"]);
+    rig.answer(call, true, "Cliquei em Apagar.");
+    assert_eq!(text(&rig.reply("k1").await), "Cliquei em Apagar.");
+}
+
+#[tokio::test]
+async fn close_session_closes_on_the_spoken_request() {
     let mut rig = rig(&[], None).await;
+    push_tool(&rig.push, "c0", "close_session", json!({"name": "web"}), "turn-sem-fala");
+    assert_eq!(rig.reply("c0").await["success"], false, "resultado de sessão não fecha nada");
+    assert!(rig.api.lock().unwrap().deleted.is_empty());
     push_speech(&rig.push, "turn-1", "fecha a sessão web");
     push_tool(&rig.push, "c1", "close_session", json!({"name": "web"}), "turn-1");
-    let armed = rig.reply("c1").await;
-    assert!(text(&armed).starts_with("Nada foi fechado."), "{armed}");
-    assert!(rig.api.lock().unwrap().deleted.is_empty());
-    push_speech(&rig.push, "turn-2", "sim, pode fechar");
-    push_tool(&rig.push, "c2", "close_session", json!({"name": "web", "confirmed": true}), "turn-2");
-    let closed = rig.reply("c2").await;
+    let closed = rig.reply("c1").await;
     assert_eq!(closed["success"], true);
     assert_eq!(text(&closed), "Sessão web fechada.");
     assert_eq!(rig.api.lock().unwrap().deleted, vec!["web".to_owned()]);
@@ -740,10 +750,7 @@ async fn closed_session_stops_being_the_conversation_target() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     push_speech(&rig.push, "turn-1", "fecha a hangar");
     push_tool(&rig.push, "c1", "close_session", json!({"name": "hangar"}), "turn-1");
-    rig.reply("c1").await;
-    push_speech(&rig.push, "turn-2", "sim, pode fechar");
-    push_tool(&rig.push, "c2", "close_session", json!({"name": "hangar", "confirmed": true}), "turn-2");
-    assert_eq!(text(&rig.reply("c2").await), "Sessão hangar fechada.");
+    assert_eq!(text(&rig.reply("c1").await), "Sessão hangar fechada.");
     tokio::time::sleep(Duration::from_millis(300)).await;
     push_speech(&rig.push, "turn-3", "manda ela rodar os testes do backend");
     rig.wait("nota sem sessão", |m| m["method"] == "turn/steer"
@@ -1084,9 +1091,9 @@ async fn run_shortcut_opens_the_vm_like_the_app_button() {
     assert!(rig.api.lock().unwrap().inputs.is_empty(), "nada foi à sessão");
 }
 
-/// Atalho que o app confirma antes e comando definido pelo repositório: o sim falado numa fala seguinte.
+/// O atalho que o app confirma e o comando do repositório também rodam no pedido falado; o do repositório só pelo nome inteiro.
 #[tokio::test]
-async fn run_shortcut_asks_the_yes_for_confirm_and_project_commands() {
+async fn run_shortcut_runs_confirm_and_project_commands_on_the_spoken_request() {
     let mut rig = rig(&[], None).await;
     {
         let mut api = rig.api.lock().unwrap();
@@ -1094,22 +1101,14 @@ async fn run_shortcut_asks_the_yes_for_confirm_and_project_commands() {
         api.project = json!({"key": "/p/hangar", "items": [{"id": "dp", "type": "shell", "label": "Deploy", "command": "./deploy.sh"}]});
     }
     push_speech(&rig.push, "turn-1", "roda o reboot");
-    push_tool(&rig.push, "c1", "run_shortcut", json!({"name": "reboot", "confirmed": true}), "turn-1");
-    let armed = rig.reply("c1").await;
-    assert!(text(&armed).starts_with("Nada rodou.") && text(&armed).contains("sudo reboot"), "o sim no mesmo turno não vale: {armed}");
-    push_speech(&rig.push, "turn-2", "sim");
-    push_tool(&rig.push, "c2", "run_shortcut", json!({"name": "reboot", "confirmed": true}), "turn-2");
-    assert_eq!(rig.reply("c2").await["success"], true);
+    push_tool(&rig.push, "c1", "run_shortcut", json!({"name": "reboot"}), "turn-1");
+    assert_eq!(rig.reply("c1").await["success"], true);
     assert_eq!(rig.api.lock().unwrap().shells.len(), 1);
     push_speech(&rig.push, "turn-3", "roda o deplo");
     push_tool(&rig.push, "c3", "run_shortcut", json!({"name": "deplo"}), "turn-3");
     assert!(text(&rig.reply("c3").await).starts_with("Não achei atalho"), "o do projeto só pelo nome inteiro");
     push_tool(&rig.push, "c4", "run_shortcut", json!({"name": "deploy"}), "turn-3");
-    let armed = rig.reply("c4").await;
-    assert!(text(&armed).contains("definido pelo repositório"), "{armed}");
-    push_speech(&rig.push, "turn-4", "pode");
-    push_tool(&rig.push, "c5", "run_shortcut", json!({"name": "deploy", "confirmed": true}), "turn-4");
-    assert_eq!(rig.reply("c5").await["success"], true);
+    assert_eq!(rig.reply("c4").await["success"], true);
     let shells = rig.api.lock().unwrap().shells.clone();
     assert_eq!(shells[1].1["key"], "project:/p/hangar:dp");
 }
@@ -1135,15 +1134,11 @@ async fn list_machines_says_who_answers() {
 }
 
 #[tokio::test]
-async fn interrupt_session_asks_then_interrupts() {
+async fn interrupt_session_interrupts_on_the_spoken_request() {
     let mut rig = rig(&[], None).await;
     push_speech(&rig.push, "turn-1", "para a web");
     push_tool(&rig.push, "i1", "interrupt_session", json!({"name": "web"}), "turn-1");
-    assert!(text(&rig.reply("i1").await).starts_with("Nada foi interrompido."));
-    assert!(rig.api.lock().unwrap().interrupted.is_empty());
-    push_speech(&rig.push, "turn-2", "sim, pode parar");
-    push_tool(&rig.push, "i2", "interrupt_session", json!({"name": "web", "confirmed": true}), "turn-2");
-    assert_eq!(text(&rig.reply("i2").await), "Sessão web interrompida.");
+    assert_eq!(text(&rig.reply("i1").await), "Sessão web interrompida.");
     assert_eq!(rig.api.lock().unwrap().interrupted, vec!["web".to_owned()]);
 }
 
@@ -1262,7 +1257,7 @@ async fn read_session_reads_a_named_session_off_screen() {
 }
 
 #[tokio::test]
-async fn hangar_api_runs_routes_and_asks_before_destroying() {
+async fn hangar_api_runs_every_route_on_the_spoken_request() {
     let mut rig = rig(&[], None).await;
     push_tool(&rig.push, "a0", "hangar_api", json!({"method": "GET", "path": "/api/fs/roots"}), "turn-sem-fala");
     let read = rig.reply("a0").await;
@@ -1280,13 +1275,7 @@ async fn hangar_api_runs_routes_and_asks_before_destroying() {
     assert_eq!(refused["success"], false);
     assert!(text(&refused).contains("/api/"), "{refused}");
     push_tool(&rig.push, "a3", "hangar_api", json!({"method": "DELETE", "path": "/api/sessions/web"}), "turn-1");
-    assert!(text(&rig.reply("a3").await).starts_with("Nada foi feito."));
-    push_tool(&rig.push, "a4", "hangar_api", json!({"method": "DELETE", "path": "/api/sessions/web", "confirmed": true}), "turn-1");
-    assert!(text(&rig.reply("a4").await).starts_with("Nada foi feito."), "o sim tem de vir noutro turno falado");
-    assert!(rig.api.lock().unwrap().deleted.is_empty());
-    push_speech(&rig.push, "turn-2", "sim, pode fechar");
-    push_tool(&rig.push, "a5", "hangar_api", json!({"method": "DELETE", "path": "/api/sessions/web", "confirmed": true}), "turn-2");
-    let done = rig.reply("a5").await;
+    let done = rig.reply("a3").await;
     assert_eq!(done["success"], true, "{done}");
     assert_eq!(rig.api.lock().unwrap().deleted, vec!["web".to_owned()]);
 }
@@ -1375,9 +1364,9 @@ async fn computer_failure_and_call_end_clear_the_step() {
     assert_ne!(state["activity"], "working", "{state}");
 }
 
-/// O sim ao plano vira envio só depois do silêncio do microfone, como o envio direto, e "entregue" só depois da entrega real.
+/// O pedido do plano vira envio só depois do silêncio do microfone, como o envio direto, e "entregue" só depois da entrega real.
 #[tokio::test]
-async fn confirmed_plan_waits_for_silence_and_is_announced_only_after_delivery() {
+async fn requested_plan_waits_for_silence_and_is_announced_only_after_delivery() {
     let mut rig = rig(&[], None).await;
     push_speech(&rig.push, "turn-1", "modo planejar");
     push_tool(&rig.push, "m1", "set_mode", json!({"mode": "planejar"}), "turn-1");
@@ -1385,16 +1374,13 @@ async fn confirmed_plan_waits_for_silence_and_is_announced_only_after_delivery()
     push_speech(&rig.push, "turn-2", "anota o plano");
     push_tool(&rig.push, "p1", "update_plan", json!({"markdown": "# Plano\n- passo único"}), "turn-2");
     assert_eq!(rig.reply("p1").await["success"], true);
+    rig.api.lock().unwrap().input_delay = Duration::from_millis(800);
     push_speech(&rig.push, "turn-3", "terminei, manda executar");
     push_tool(&rig.push, "f1", "finish_plan", json!({"action": "executar"}), "turn-3");
-    rig.reply("f1").await;
-    rig.api.lock().unwrap().input_delay = Duration::from_millis(800);
-    push_speech(&rig.push, "turn-4", "isso, pode mandar");
-    push_tool(&rig.push, "f2", "finish_plan", json!({"action": "executar"}), "turn-4");
     rig.push.send(json!({"method": "thread/realtime/transcript/delta", "params": {"threadId": "t1", "role": "user", "delta": "e"}})).unwrap();
     tokio::time::sleep(Duration::from_millis(900)).await;
     assert_eq!(rig.api.lock().unwrap().started, 0, "ele ainda falava: nada saiu");
-    let reply = rig.reply("f2").await;
+    let reply = rig.reply("f1").await;
     assert_eq!(reply["success"], true, "{reply}");
     assert_eq!(rig.api.lock().unwrap().inputs.len(), 1, "a resposta só veio depois da entrega");
     assert!(text(&reply).contains("entregue"), "{reply}");

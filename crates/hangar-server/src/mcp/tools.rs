@@ -38,8 +38,8 @@ use hangar_api::session::SessionRow;
 use hangar_whatsapp::outbox;
 use zeroize::Zeroizing;
 
-const VOICE_CLOSE_REFUSED: &str = "recusado: a voz fecha sessão pela própria ferramenta close_session, que pede o sim \
-falado do usuário";
+const VOICE_CLOSE_REFUSED: &str = "recusado: a voz fecha sessão pela própria ferramenta close_session, que só roda \
+no turno de uma fala do usuário";
 const VOICE_NEEDS_SESSION: &str = "quem chama (a voz ou o Assistente) não é uma sessão: passe `sessao` com o nome da sessão em nome de \
 quem agir (tool `sessions`)";
 const JEV_OFF: &str = "o Jev não chegou ligado nesta chamada: ou a sessão nasceu sem ele (abra uma com \

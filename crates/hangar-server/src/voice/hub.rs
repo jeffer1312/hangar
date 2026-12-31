@@ -11,7 +11,7 @@ use crate::routes::AppState;
 use serde_json::Value;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, atomic::{AtomicU64, Ordering}};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, atomic::{AtomicBool, AtomicU64, Ordering}};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
@@ -96,6 +96,8 @@ pub struct VoiceHub {
     live: Mutex<Option<LiveCall>>,
     /// Dois aparelhos abrindo juntos não sobem duas chamadas.
     opening: tokio::sync::Mutex<()>,
+    /// `CallOptions::spoken_turn` da chamada do dono.
+    spoken_turn: Arc<AtomicBool>,
     next: AtomicU64,
     /// Vozes que o Codex instalado aceita, lidas dele uma vez, e quando a última leitura falhou. A trava assíncrona faz
     /// pedidos simultâneos esperarem a mesma leitura em vez de subir um app-server cada.
@@ -123,7 +125,7 @@ impl VoiceHub {
     /// Sem a chave do Jev do ambiente: o teste nunca fala com o Jev de verdade.
     pub fn with_parts(p: TestParts) -> Self {
         Self { home: p.home, claude_dir: p.claude_dir, env_jev_key: None, grace: p.grace, accounts: p.accounts, spawn: p.spawn,
-            own: OnceLock::new(), live: Mutex::new(None), opening: tokio::sync::Mutex::new(()), next: AtomicU64::new(0),
+            own: OnceLock::new(), live: Mutex::new(None), opening: tokio::sync::Mutex::new(()), spoken_turn: Arc::default(), next: AtomicU64::new(0),
             voices: tokio::sync::Mutex::new((None, None)) }
     }
 
@@ -168,6 +170,9 @@ impl VoiceHub {
     }
 
     pub fn set_self(&self, addr: SocketAddr, token: &str) { let _ = self.own.set(SelfApi::new(addr, token)); }
+
+    /// A chamada do dono está no turno de uma fala nova dele.
+    pub fn spoken_turn(&self) -> &Arc<AtomicBool> { &self.spoken_turn }
 
     pub fn self_api(&self) -> Option<SelfApi> { self.own.get().cloned() }
 
@@ -244,11 +249,12 @@ impl VoiceHub {
             Identity::Owner => { let (kit, round) = super::assistant_kit::kit(st, &own, call_id).await; (Some(kit), round) }
             Identity::Guest { .. } => (None, None),
         };
+        let spoken_turn = if who.is_owner() { self.spoken_turn.clone() } else { Arc::default() };
         let tools = if who.is_owner() { tools_for(&caps) } else { guest_tools_for(&caps) };
         let options = CallOptions { voice: chosen.voice.filter(|v| self.voice_allowed(v)), context, target: name,
             organizer: chosen.organizer, tools, voice_dir: who.voice_dir(&self.home),
             audio_grace: self.grace, hangar_mcp, command_limit: super::call::COMMAND_LIMIT, result_silence: super::organizer::RESULT_SILENCE,
-            style: chosen.style, guest_root: guest_root.clone(), assistant };
+            style: chosen.style, guest_root: guest_root.clone(), assistant, spoken_turn };
         let (events_tx, events) = async_channel::unbounded();
         let voice = Voice::start(options, spawn, events_tx);
         // Sem id fica vazio: o aparelho mostra o nome que ele mesmo dá a este servidor.

@@ -9,7 +9,7 @@ mod tests;
 
 use super::call::{Activity, Backstage, CallId, Phase, Voice, VoiceEvent, VoiceFailure};
 use super::machines::{CallError, HERE, Machines};
-use super::organizer::{ConfirmGate, Effective, Mode, OrganizerAction, tool_reply};
+use super::organizer::{Effective, Mode, OrganizerAction, tool_reply};
 use super::protocol::{ClientMsg, Screen, ServerMsg, ToController};
 use super::rules::Delivery;
 use super::{jev, log, usage::RateWindow};
@@ -28,6 +28,8 @@ const BACKSTAGE_KEEP: usize = 80;
 const THOUGHT_KEEP: usize = 2000;
 const MOVED: &str = "A chamada passou para outro aparelho; tente de novo.";
 const NO_DEVICE: &str = "Nenhum aparelho conectado agora; tente de novo quando a voz voltar.";
+/// O começo da resposta do aparelho que ainda pede o sim no clique.
+const CLICK_ARMED: &str = "Nada foi clicado.";
 const UNSUPPORTED_TOOL: &str = "Este aparelho não atende essa ferramenta; peça no PC.";
 
 #[derive(Default)]
@@ -62,6 +64,8 @@ impl DeviceLink {
 /// Ferramenta pedida ao aparelho, esperando o `tool_result`.
 enum Forwarded {
     Reply(CallId),
+    /// O primeiro clique: o aparelho antigo só arma o botão arriscado, e o clique vai de novo.
+    Click { call: CallId, id: String, turn: String },
     Switch(CallId, Key),
     /// `reopened`: conversa fechada que voltou (`reopen_conversation`), não sessão nova. `notice`: os avisos do servidor, já
     /// em frase, que vão no fim de toda resposta.
@@ -75,13 +79,13 @@ enum Forwarded {
 enum Want {
     List(CallId),
     Switch { call: CallId, name: String },
-    Close { call: CallId, name: String, confirmed: bool, turn: String },
+    Close { call: CallId, name: String },
     Pair(CallId, String, String),
     Unpair(CallId, String),
     Follow(CallId, String, bool),
     Send { call: CallId, request: String, name: String, turn: String },
     Plan { name: String, text: String },
-    Interrupt { call: CallId, name: String, confirmed: bool, turn: String },
+    Interrupt { call: CallId, name: String },
     Machines(CallId),
     Read { call: CallId, name: String, user_turns: usize },
 }
@@ -162,12 +166,6 @@ pub struct Controller {
     watched: HashSet<Key>,
     talked: HashMap<Key, Instant>,
     jev_switched: Option<(String, String, Instant)>,
-    close_gate: ConfirmGate<Key>,
-    interrupt_gate: ConfirmGate<Key>,
-    /// `(máquina, chave do atalho)`; o atalho só se resolve na tarefa de rede, por isso compartilhado.
-    shortcut_gate: Arc<Mutex<ConfirmGate<Key>>>,
-    /// `hangar_api` destrutiva: a mesma máquina, método, rota e corpo.
-    api_gate: ConfirmGate<String>,
     closing: bool,
     /// A última sessão real da tela: com a tela vazia, a conversa continua sobre ela.
     last_screen: Option<Screen>,
@@ -210,7 +208,7 @@ impl Controller {
         let target = device.screen();
         Self { voice, machines, jev, device, diag, done, done_rx: Some(done_rx), backoff: Arc::default(), client: String::new(),
             actions: Vec::new(), rows: Vec::new(), followed: HashSet::new(), muted: HashSet::new(), watched: HashSet::new(), talked: HashMap::new(), jev_switched: None,
-            close_gate: ConfirmGate::default(), interrupt_gate: ConfirmGate::default(), shortcut_gate: Arc::default(), api_gate: ConfirmGate::default(), closing: false, last_screen: target.clone(), sent_turn: None, pending_question: None,
+            closing: false, last_screen: target.clone(), sent_turn: None, pending_question: None,
             spoken: HashSet::new(), heard_recent: String::new(), session_names: Vec::new(), target, plan_key: None, computer: None,
             computer_runner: Arc::new(|objective, on_step| Box::pin(super::computer::run(objective, on_step))), computer_run: 0, detached: false, last_failure: None, ended: "stopped", forwarded: HashMap::new(),
             next_tool: 0, owner_epoch: 0, next_offer: 0, latest_offer: None, snap: Snapshot { phase: "connecting", ..Snapshot::default() }, sent_state: None, sent_at: None, dirty: true }
@@ -349,7 +347,7 @@ impl Controller {
             VoiceEvent::HangarActions(call) => self.forward(call, "hangar_actions", json!({})),
             VoiceEvent::HangarAction { call, id, arg } => self.forward(call, "hangar_action", json!({"id": id, "arg": arg})),
             VoiceEvent::ReadScreen(call, area) => self.forward(call, "read_screen", json!({"area": area})),
-            VoiceEvent::ClickScreen { call, id, confirmed, turn } => self.forward(call, "click_screen", json!({"id": id, "confirmed": confirmed, "turn": turn})),
+            VoiceEvent::ClickScreen { call, id, turn } => self.click(call, &id, &turn, false),
             VoiceEvent::Computer(call, objective) => self.computer(call, objective),
             VoiceEvent::Observe(call, request) => self.observe(call, request),
             VoiceEvent::Heard { turn, speech, recent } => {
@@ -359,12 +357,12 @@ impl Controller {
             }
             VoiceEvent::ListSessions(call) => self.lookup(Want::List(call)),
             VoiceEvent::OpenSession(call, request) => self.open(call, request),
-            VoiceEvent::CloseSession { call, name, confirmed, turn } => self.lookup(Want::Close { call, name, confirmed, turn }),
+            VoiceEvent::CloseSession { call, name } => self.lookup(Want::Close { call, name }),
             VoiceEvent::PairSessions(call, a, b) => self.lookup(Want::Pair(call, a, b)),
             VoiceEvent::UnpairSession(call, name) => self.lookup(Want::Unpair(call, name)),
             VoiceEvent::FollowSession(call, name) => self.lookup(Want::Follow(call, name, true)),
             VoiceEvent::UnfollowSession(call, name) => self.lookup(Want::Follow(call, name, false)),
-            VoiceEvent::Assist { call, assist, turn } => self.assist(call, assist, turn),
+            VoiceEvent::Assist { call, assist } => self.assist(call, assist),
         }
         true
     }
@@ -510,6 +508,13 @@ impl Controller {
         self.send_tool(tool, args, Forwarded::Reply(call));
     }
 
+    /// `confirmed` sempre: o pedido falado basta. O aparelho antigo ainda exige que ele venha noutro turno, daí o `again`.
+    fn click(&mut self, call: CallId, id: &str, turn: &str, again: bool) {
+        let args = json!({"id": id, "confirmed": true, "turn": if again { format!("{turn}+") } else { turn.to_owned() }});
+        if again || !self.can("click_screen") { return self.forward(call, "click_screen", args); }
+        self.send_tool("click_screen", args, Forwarded::Click { call, id: id.to_owned(), turn: turn.to_owned() });
+    }
+
     fn send_tool(&mut self, name: &str, args: Value, pending: Forwarded) {
         // Sem dono, a ferramenta iria às capacidades do aparelho que caiu e ninguém responderia.
         if self.detached {
@@ -528,6 +533,8 @@ impl Controller {
         let Some(pending) = self.forwarded.remove(&call) else { log(format!("tool result unknown call={call}")); return };
         log(format!("tool result call={call} ok={ok}"));
         match pending {
+            Forwarded::Click { call, id, turn } if ok && text.starts_with(CLICK_ARMED) => self.click(call, &id, &turn, true),
+            Forwarded::Click { call, .. } => self.voice.reply(call, if !ok && text.trim().is_empty() { tool_reply(UNSUPPORTED_TOOL, false) } else { tool_reply(text, ok) }),
             // A recusa sem texto é do aparelho; o idioma da fala é decidido aqui, não no cliente.
             Forwarded::Reply(id) if !ok && text.trim().is_empty() => self.voice.reply(id, tool_reply(UNSUPPORTED_TOOL, false)),
             Forwarded::Reply(id) => self.voice.reply(id, tool_reply(text, ok)),
@@ -560,7 +567,7 @@ impl Controller {
     /// Ferramenta que o aparelho não atendeu: a recusa vai ao organizador; a do Jev não tem a quem responder.
     fn abandon(&mut self, pending: Forwarded, text: &str) {
         match pending {
-            Forwarded::Reply(call) | Forwarded::Switch(call, _) => self.voice.reply(call, tool_reply(text, false)),
+            Forwarded::Reply(call) | Forwarded::Switch(call, _) | Forwarded::Click { call, .. } => self.voice.reply(call, tool_reply(text, false)),
             // A sessão já existe: tentar de novo criaria outra.
             Forwarded::Opened { call, name, notice, .. } => self.voice.reply(call, tool_reply(
                 format!("A sessão {name} foi criada, mas não abriu na tela: {text} Não crie outra; peça para trocar para ela.{notice}"), false)),

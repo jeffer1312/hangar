@@ -1,15 +1,15 @@
 //! Ferramentas do Hangar que a voz resolve pela mesma API dos apps: conversas fechadas, pastas, atalhos, máquinas e
-//! interromper. Leitura e ação rodam numa tarefa; o laço só guarda a trava do sim.
+//! interromper. Leitura e ação rodam numa tarefa.
 use super::tools::{folder_name, folders, pick_machine};
 use super::{Controller, Ctx, Done, Key, Want};
 use crate::call::CallId;
 use crate::machines::{HERE, Machines};
-use crate::organizer::{Assist, ConfirmGate, squash, tool_reply};
+use crate::organizer::{Assist, squash, tool_reply};
 use crate::rules::{SessionMatch, match_session};
 use crate::log;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::{Value, json};
-use std::{collections::HashSet, sync::{Arc, Mutex}, time::Instant};
+use std::collections::HashSet;
 
 /// O teto da rota de recentes.
 const RECENT_CAP: usize = 100;
@@ -103,8 +103,6 @@ impl Shortcut {
         let key = format!("project:{repo}:{}", item["id"].as_str().unwrap_or_default());
         Self { item, key, project: true }
     }
-    /// O app pergunta antes (`confirm`); o comando que o repositório define também pede o sim.
-    pub fn needs_yes(&self) -> bool { self.item["confirm"] == true || (self.project && self.item["type"] == "shell") }
 }
 
 /// `project_unread`: a sessão tem projeto, mas os atalhos dele não vieram; a resposta diz isso em vez de "não achei".
@@ -169,7 +167,7 @@ pub(super) fn shell_body(shortcut: &Shortcut) -> Value {
 }
 
 impl Controller {
-    pub(super) fn assist(&mut self, call: CallId, assist: Assist, turn: String) {
+    pub(super) fn assist(&mut self, call: CallId, assist: Assist) {
         log(format!("assist {}", match &assist {
             Assist::RecentConversations { .. } => "recent", Assist::ReopenConversation { .. } => "reopen", Assist::ListFolders { .. } => "folders",
             Assist::ListShortcuts { .. } => "shortcuts", Assist::RunShortcut { .. } => "run-shortcut", Assist::ListMachines => "machines",
@@ -177,7 +175,7 @@ impl Controller {
         }));
         match assist {
             Assist::ListMachines => self.lookup(Want::Machines(call)),
-            Assist::InterruptSession { name, confirmed } => self.lookup(Want::Interrupt { call, name, confirmed, turn }),
+            Assist::InterruptSession { name } => self.lookup(Want::Interrupt { call, name }),
             Assist::RecentConversations { query, server } => { let ctx = self.ctx(); tokio::spawn(recent_conversations(ctx, call, query, server)); }
             Assist::ReopenConversation { name, id, server } => {
                 // As abertas da máquina: nome que não está fechado mas está aberto vira troca de tela, não "não achei".
@@ -191,21 +189,21 @@ impl Controller {
                 let (ctx, session) = (self.ctx(), self.session_on(server.as_deref()));
                 tokio::spawn(list_shortcuts(ctx, call, server, session));
             }
-            Assist::RunShortcut { name, server, confirmed } => {
+            Assist::RunShortcut { name, server } => {
                 let (ctx, session) = (self.ctx(), self.session_on(server.as_deref()));
                 // Atalho "No Hangar" só usa a sessão como endereço: sem a da conversa, qualquer uma da máquina serve.
                 let machine = pick_machine(&self.machines, server.as_deref()).unwrap_or_default();
                 let any = self.rows.iter().find(|(m, _)| *m == machine).map(|(_, r)| r.name.clone());
-                let ask = RunAsk { spoken: name, server, session, any, confirmed, turn, gate: self.shortcut_gate.clone() };
+                let ask = RunAsk { spoken: name, server, session, any };
                 tokio::spawn(run_shortcut(ctx, call, ask));
             }
-            Assist::HangarApi { method, path, body, server, confirmed } => self.hangar_api(call, ApiAsk { method, path, body, server, confirmed }, &turn),
+            Assist::HangarApi { method, path, body, server } => self.hangar_api(call, ApiAsk { method, path, body, server }),
         }
     }
 
-    /// Qualquer rota `/api/` com o token do dono, que nunca sai daqui. A destrutiva pede o sim em duas chamadas, como fechar.
-    fn hangar_api(&mut self, call: CallId, ask: ApiAsk, turn: &str) {
-        let ApiAsk { method, path, body, server, confirmed } = ask;
+    /// Qualquer rota `/api/` com o token do dono, que nunca sai daqui.
+    fn hangar_api(&mut self, call: CallId, ask: ApiAsk) {
+        let ApiAsk { method, path, body, server } = ask;
         let method = match method.as_str() {
             "GET" => reqwest::Method::GET, "POST" => reqwest::Method::POST, "PUT" => reqwest::Method::PUT,
             "PATCH" => reqwest::Method::PATCH, "DELETE" => reqwest::Method::DELETE,
@@ -216,18 +214,8 @@ impl Controller {
             Ok(machine) => machine,
             Err(text) => { self.voice.reply(call, tool_reply(text, false)); return; }
         };
-        let destructive = api_destructive(&method, &path);
-        if destructive {
-            let target = format!("{machine} {method} {path} {}", body.as_ref().map(Value::to_string).unwrap_or_default());
-            if !self.api_gate.check(target, confirmed, turn, Instant::now()) {
-                log("hangar_api armed");
-                self.voice.reply(call, tool_reply(format!("Nada foi feito. Confirme com o usuário, dizendo o que isso faz: {method} {path} em {}? \
-                    Só depois de um sim explícito, chame hangar_api de novo com o mesmo pedido e confirmed true.", self.machines.label(&machine)), true));
-                return;
-            }
-        }
         // Só o método no diário: a rota pode levar nome de sessão ou texto.
-        log(format!("hangar_api {method} destructive={destructive}"));
+        log(format!("hangar_api {method}"));
         let ctx = self.ctx();
         tokio::spawn(async move {
             match ctx.machines.api(&machine, method, &path, body).await {
@@ -246,20 +234,12 @@ impl Controller {
         self.talk_key().filter(|(m, _)| *m == machine).map(|(_, n)| n)
     }
 
-    /// Parar o que a sessão faz é destrutivo pelo pedido dele: duas chamadas (`ConfirmGate`), como fechar.
-    pub(super) fn interrupt(&mut self, call: CallId, rows: &[(String, hangar_api::session::SessionRow)], unreachable: &[String], spoken: &str,
-        confirmed: bool, turn: &str) {
+    pub(super) fn interrupt(&mut self, call: CallId, rows: &[(String, hangar_api::session::SessionRow)], unreachable: &[String], spoken: &str) {
         let i = match self.resolve("interrupt_session", rows, unreachable, spoken) {
             Ok(i) => i,
             Err(text) => { self.voice.reply(call, tool_reply(text, false)); return; }
         };
         let key: Key = (rows[i].0.clone(), rows[i].1.name.clone());
-        if !self.interrupt_gate.check(key.clone(), confirmed, turn, Instant::now()) {
-            log("interrupt_session armed");
-            self.voice.reply(call, tool_reply(format!("Nada foi interrompido. Confirme com o usuário: interromper a sessão {} em {}? \
-                Só depois de um sim explícito, chame interrupt_session de novo com confirmed true.", key.1, self.machines.label(&key.0)), true));
-            return;
-        }
         log("interrupt_session sent");
         let ctx = self.ctx();
         tokio::spawn(async move {
@@ -412,7 +392,7 @@ async fn list_shortcuts(ctx: Ctx, call: CallId, server: Option<String>, session:
 }
 
 /// O que `hangar_api` leva da chamada.
-pub(super) struct ApiAsk { pub method: String, pub path: String, pub body: Option<Value>, pub server: Option<String>, pub confirmed: bool }
+pub(super) struct ApiAsk { pub method: String, pub path: String, pub body: Option<Value>, pub server: Option<String> }
 
 /// Teto, em caracteres, da resposta da API que volta ao organizador.
 const API_CAP: usize = 30_000;
@@ -428,16 +408,6 @@ pub(super) fn api_path(path: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// DELETE, e a ação no fim da rota que fecha, mata, apaga, descarta, para, interrompe, publica, reinicia, reverte ou desloga.
-pub(super) fn api_destructive(method: &reqwest::Method, path: &str) -> bool {
-    if *method == reqwest::Method::DELETE { return true; }
-    if *method == reqwest::Method::GET { return false; }
-    let last = path.split(['?', '#']).next().unwrap_or_default().trim_end_matches('/').rsplit('/').next().unwrap_or_default().to_lowercase();
-    ["close", "kill", "delete", "remove", "discard", "reset", "stop", "interrupt", "push", "restart", "reiniciar",
-        "revert", "logout"].iter()
-        .any(|w| last == *w || last.starts_with(&format!("{w}-")))
-}
-
 /// Status e corpo; o corpo longo é cortado e a resposta diz que foi.
 pub(super) fn api_text(status: u16, value: &Value) -> String {
     let body = value.to_string();
@@ -447,13 +417,12 @@ pub(super) fn api_text(status: u16, value: &Value) -> String {
         body.chars().take(API_CAP).collect::<String>())
 }
 
-/// O que `run_shortcut` leva da chamada: a sessão da conversa nesta máquina (`session`), qualquer sessão dela (`any`,
-/// endereço do atalho "No Hangar") e a trava do sim.
-pub(super) struct RunAsk { pub spoken: String, pub server: Option<String>, pub session: Option<String>, pub any: Option<String>,
-    pub confirmed: bool, pub turn: String, pub gate: Arc<Mutex<ConfirmGate<Key>>> }
+/// O que `run_shortcut` leva da chamada: a sessão da conversa nesta máquina (`session`) e qualquer sessão dela (`any`,
+/// endereço do atalho "No Hangar").
+pub(super) struct RunAsk { pub spoken: String, pub server: Option<String>, pub session: Option<String>, pub any: Option<String> }
 
 async fn run_shortcut(ctx: Ctx, call: CallId, ask: RunAsk) {
-    let RunAsk { spoken, server, session, any, confirmed, turn, gate } = ask;
+    let RunAsk { spoken, server, session, any } = ask;
     let machine = match pick_machine(&ctx.machines, server.as_deref()) { Ok(m) => m, Err(text) => { ctx.voice.reply(call, tool_reply(text, false)); return; } };
     let found = match shortcuts(&ctx.machines, &machine, session.as_deref()).await {
         Ok(found) => found,
@@ -483,18 +452,6 @@ async fn run_shortcut(ctx: Ctx, call: CallId, ask: RunAsk) {
                 ctx.voice.reply(call, tool_reply(format!("O atalho {label} roda na pasta de uma sessão; não há sessão desta máquina na conversa."), false));
                 return;
             };
-            let target = (machine.clone(), shortcut.key.clone());
-            let open = !shortcut.needs_yes() || {
-                let mut gate = gate.lock().unwrap_or_else(|e| e.into_inner());
-                gate.check(target, confirmed, &turn, Instant::now())
-            };
-            if !open {
-                log(format!("run_shortcut armed project={}", shortcut.project));
-                let from = if shortcut.project { " (definido pelo repositório)" } else { "" };
-                ctx.voice.reply(call, tool_reply(format!("Nada rodou. Confirme com o usuário: rodar o atalho {label}{from}, que executa '{}'? \
-                    Só depois de um sim explícito, chame run_shortcut de novo com confirmed true.", cut(item["command"].as_str().unwrap_or_default(), 80)), true));
-                return;
-            }
             let path = format!("/api/sessions/{}/shortcut-shell", enc(&owner));
             match ctx.machines.call(&machine, reqwest::Method::POST, &path, Some(shell_body(shortcut))).await {
                 Ok(done) => {
@@ -509,9 +466,8 @@ async fn run_shortcut(ctx: Ctx, call: CallId, ask: RunAsk) {
         // Não manda daqui: o envio passa por send_to_session, que respeita o modo Planejar e as travas do envio.
         Some("send_text") => {
             log("run_shortcut send_text handed back");
-            let ask = if shortcut.needs_yes() { " Este atalho pede confirmação no app: pergunte ao usuário antes de mandar." } else { "" };
             ctx.voice.reply(call, tool_reply(format!("O atalho {label} é um texto para a sessão; nada foi mandado. Para usá-lo, chame \
-                send_to_session com exatamente este texto: {}{ask}", item["text"].as_str().unwrap_or_default()), true));
+                send_to_session com exatamente este texto: {}", item["text"].as_str().unwrap_or_default()), true));
         }
         _ => ctx.voice.reply(call, tool_reply(format!("O atalho {label} é uma ação da tela: use hangar_action."), false)),
     }
@@ -526,18 +482,10 @@ mod tests {
     }
 
     #[test]
-    fn api_only_under_api_and_destructive_by_method_or_action() {
+    fn api_only_under_api() {
         assert!(api_path("/api/sessions").is_ok() && api_path("/api/search?q=a b").is_err(), "espaço na rota");
         for bad in ["/mcp/", "api/sessions", "/api/../mcp/", "/api/%2E%2E/internal", "http://x/api/sessions", "/api/..\\mcp/",
             "/api/x\\y", "/api/%5c..%5cmcp", "/api/%5C..", "/api/x?q=a%5Cb"] { assert!(api_path(bad).is_err(), "{bad}"); }
-        let (get, post, delete) = (reqwest::Method::GET, reqwest::Method::POST, reqwest::Method::DELETE);
-        assert!(api_destructive(&delete, "/api/sessions/web"));
-        for path in ["/api/worktrees/delete", "/api/worktrees/delete-merged", "/api/hangar-terminals/t1/close", "/api/sessions/x/git/push",
-            "/api/sessions/x/interrupt?clear=false", "/api/atualizacao/reiniciar", "/api/x/restart", "/api/x/git/revert", "/api/auth/logout"] {
-            assert!(api_destructive(&post, path), "{path}");
-        }
-        assert!(!api_destructive(&post, "/api/sessions/close-x/input"), "só a ação no fim conta, não o nome da sessão");
-        assert!(!api_destructive(&get, "/api/worktrees/delete") && !api_destructive(&post, "/api/archive/p/i/resume"));
     }
 
     #[test]
@@ -571,13 +519,12 @@ mod tests {
     }
 
     #[test]
-    fn project_shortcut_needs_the_exact_name_and_the_yes() {
+    fn project_shortcut_needs_the_exact_name() {
         let items = [Shortcut::global(json!({"id": "a", "type": "shell", "label": "Deploy VPS", "command": "x"})),
             Shortcut::of_project("/r", json!({"id": "b", "type": "shell", "label": "Deploy", "command": "y"})),
             Shortcut::global(json!({"id": "c", "type": "send_text", "label": "Continuar", "text": "ok", "confirm": true}))];
         assert_eq!(pick_shortcut(&items, "vps"), SessionMatch::One(0), "global aceita pedaço do nome");
         assert_eq!(pick_shortcut(&items, "Deplo"), SessionMatch::One(0), "o do projeto não casa por pedaço");
         assert_eq!(pick_shortcut(&items, "deploy"), SessionMatch::Many(vec![0, 1]), "nome inteiro: o do projeto entra");
-        assert!(!items[0].needs_yes() && items[1].needs_yes() && items[2].needs_yes(), "comando do repositório e confirm pedem o sim");
     }
 }

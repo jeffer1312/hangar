@@ -702,7 +702,7 @@ async fn close_session_refuses_itself_unknown_server_and_unknown() {
     assert!(failed(&closed), "{closed}");
     let voice = hangar_server::voice::machines::voice_signature(SECRET).unwrap();
     let refused = Mcp::open(s.addr, &[("x-hangar-voice", &voice)]).await.call("close_session", json!({"alvo": "outra"})).await;
-    assert!(failed(&refused) && first_text(&refused).contains("sim"), "fechar pela voz só com o sim falado");
+    assert!(failed(&refused) && first_text(&refused).contains("close_session"), "a voz fecha pela ferramenta dela");
 }
 
 /// `servidor::sessao` pelo ponto de entrada: fecha lá, com o token de lá e dizendo quem pediu.

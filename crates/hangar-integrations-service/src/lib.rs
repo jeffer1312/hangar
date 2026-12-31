@@ -14,16 +14,12 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use hangar_integrations::{
     ApprovalConfig, ApprovalStore, BuiltinApi, ClientConfig, IntegrationRegistry, McpClientManager,
     OAuthManager, SecretKeyStore, SecretStore, ToolsCache,
 };
-
-const VOICE_CONFIRMATION_TTL: Duration = Duration::from_secs(120);
-
-type VoiceConfirmationKey = (String, Option<String>, String, String, String);
 
 /// Serviço compartilhado do servidor para gerenciar integrações MCP externas.
 pub struct IntegrationsService {
@@ -41,9 +37,6 @@ pub struct IntegrationsService {
     last_cancel_warnings: Mutex<HashMap<String, String>>,
     /// Travas por integração para serializar mutações administrativas (`create`, `patch`, `delete`, `AllowAlways`).
     locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
-    /// Confirmações de uso único emitidas para chamadas de escrita pela voz, indexadas por
-    /// `(voice_token, target_session, integration_id, tool_name, args_hash)`.
-    voice_confirmations: Mutex<HashMap<VoiceConfirmationKey, Instant>>,
     /// Chamadas que outras máquinas do dono repassaram para cá.
     pub calls: calls::RemoteCalls,
     /// Cópias desta máquina em outras e o envio dos tokens renovados.
@@ -136,7 +129,6 @@ impl IntegrationsService {
             last_errors: Mutex::new(HashMap::new()),
             last_cancel_warnings: Mutex::new(HashMap::new()),
             locks: Mutex::new(HashMap::new()),
-            voice_confirmations: Mutex::new(HashMap::new()),
             calls: calls::RemoteCalls::default(),
             sync: sync::SyncState::default(),
         }
@@ -162,66 +154,6 @@ impl IntegrationsService {
                 .clone()
         };
         lock.lock_owned().await
-    }
-
-    /// Registra autorização pendente de voz vinculada ao token de voz, sessão alvo, integração, ferramenta e argumentos.
-    pub fn record_voice_confirmation(
-        &self,
-        voice_token: &str,
-        target_session: Option<&str>,
-        integration_id: &str,
-        tool_name: &str,
-        args_hash: String,
-    ) {
-        let now = Instant::now();
-        let mut guard = self
-            .voice_confirmations
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        guard.retain(|_, expires_at| *expires_at > now);
-        guard.insert(
-            (
-                voice_token.to_owned(),
-                target_session.map(str::to_owned),
-                integration_id.to_owned(),
-                tool_name.to_owned(),
-                args_hash,
-            ),
-            now + VOICE_CONFIRMATION_TTL,
-        );
-    }
-
-    /// Consome atomicamente uma confirmação de voz prévia se presente para o mesmo escopo e dentro do prazo.
-    pub fn consume_voice_confirmation(
-        &self,
-        voice_token: &str,
-        target_session: Option<&str>,
-        integration_id: &str,
-        tool_name: &str,
-        args_hash: &str,
-    ) -> bool {
-        let now = Instant::now();
-        let mut guard = self
-            .voice_confirmations
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        guard.retain(|_, expires_at| *expires_at > now);
-        let key = (
-            voice_token.to_owned(),
-            target_session.map(str::to_owned),
-            integration_id.to_owned(),
-            tool_name.to_owned(),
-            args_hash.to_owned(),
-        );
-        guard.remove(&key).is_some()
-    }
-
-    /// Remove confirmações de voz pendentes da integração após alteração sensível ou exclusão.
-    pub fn clear_voice_confirmations(&self, integration_id: &str) {
-        self.voice_confirmations
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .retain(|(_, _, id, _, _), _| id != integration_id);
     }
 
     /// Registra a última mensagem de falha operacional em memória (sem segredos).

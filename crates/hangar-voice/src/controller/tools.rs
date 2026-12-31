@@ -40,7 +40,7 @@ impl Controller {
         match want {
             Want::List(call) => self.list(call, &rows, &unreachable),
             Want::Switch { call, name } => self.switch(call, &rows, &unreachable, &name),
-            Want::Close { call, name, confirmed, turn } => self.close(call, &rows, &unreachable, &name, confirmed, &turn),
+            Want::Close { call, name } => self.close(call, &rows, &unreachable, &name),
             Want::Pair(call, a, b) => self.pair(call, &rows, &unreachable, &a, &b),
             Want::Unpair(call, name) => self.unpair(call, &rows, &unreachable, &name),
             Want::Follow(call, name, on) => self.follow(call, &rows, &unreachable, &name, on),
@@ -52,7 +52,7 @@ impl Controller {
                 Ok(i) => self.send_plan_to((rows[i].0.clone(), rows[i].1.name.clone()), text),
                 Err(why) => self.voice.plan_failed(format!("{why} Para reenviar, diga para qual sessão mandar e chame finish_plan de novo com session.")),
             },
-            Want::Interrupt { call, name, confirmed, turn } => self.interrupt(call, &rows, &unreachable, &name, confirmed, &turn),
+            Want::Interrupt { call, name } => self.interrupt(call, &rows, &unreachable, &name),
             Want::Machines(call) => self.list_machines(call, &rows, &unreachable),
             Want::Read { call, name, user_turns } => match self.resolve("read_session", &rows, &unreachable, &name) {
                 Ok(i) => {
@@ -183,8 +183,7 @@ impl Controller {
         self.voice.reply(call, tool_reply(text, true));
     }
 
-    /// Fechar em duas chamadas (`ConfirmGate`): a primeira só arma e pede a confirmação.
-    fn close(&mut self, call: CallId, rows: &Rows, unreachable: &[String], spoken: &str, confirmed: bool, turn: &str) {
+    fn close(&mut self, call: CallId, rows: &Rows, unreachable: &[String], spoken: &str) {
         let i = match self.resolve("close_session", rows, unreachable, spoken) {
             Ok(i) => i,
             Err(text) => { self.voice.reply(call, tool_reply(text, false)); return; }
@@ -200,12 +199,6 @@ impl Controller {
             return;
         }
         let key = (machine.clone(), session.name.clone());
-        if !self.close_gate.check(key.clone(), confirmed, turn, Instant::now()) {
-            log("close_session armed");
-            self.voice.reply(call, tool_reply(format!("Nada foi fechado. Confirme com o usuário: fechar a sessão {} em {}? \
-                Só depois de um sim explícito, chame close_session de novo com confirmed true.", key.1, self.machines.label(&key.0)), true));
-            return;
-        }
         log("close_session sent");
         self.closing = true;
         let ctx = self.ctx();

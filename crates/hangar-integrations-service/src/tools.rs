@@ -2,7 +2,7 @@
 //! e ferramentas fixadas `int__<id>__<tool>`), com guarda de sessão compartilhada, filtro por
 //! projeto, aprovações com cancelamento, ramo de voz e envelope de conteúdo externo.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -76,8 +76,6 @@ pub struct IntegrationCallArgs {
     pub arguments: Option<Value>,
     #[serde(default)]
     pub reason: Option<String>,
-    #[serde(default)]
-    pub confirmed: Option<bool>,
     #[serde(default)]
     pub session: Option<String>,
 }
@@ -300,7 +298,7 @@ pub(crate) struct PeerCaller {
     pub project_paths: Vec<String>,
     #[serde(default)]
     pub origin: CallOrigin,
-    /// A voz de lá já ouviu o sim falado do dono para esta chamada: a escrita dispensa o cartão daqui.
+    /// O dono pediu falando, na voz de lá: a escrita dispensa o cartão daqui.
     #[serde(default)]
     pub voice_confirmed: bool,
     /// A sessão está no modo noite da máquina dela, que é o que vale para ela.
@@ -675,8 +673,8 @@ pub async fn integration_call(
     if let Some((id, machine)) = remote::split_remote(&args.integration) {
         let machine = &remote::peer_key(st, machine).await;
         remote::ensure_usable_here(st, id, machine).await?;
-        let call = RemoteCall { headers, caller_name: &caller_name, origin, target_session, id, machine };
-        return Box::pin(remote_call(st, api, call, &args.tool, args_value, args.reason, args.confirmed, external_started)).await;
+        let call = RemoteCall { caller_name: &caller_name, origin, target_session, id, machine };
+        return Box::pin(remote_call(st, api, call, &args.tool, args_value, args.reason, external_started)).await;
     }
 
     let config = load_integration(st, &args.integration)?;
@@ -700,7 +698,6 @@ pub async fn integration_call(
         &args.tool,
         args_value,
         args.reason,
-        args.confirmed,
         false,
         external_started,
     )
@@ -717,7 +714,6 @@ async fn remote_paths(st: &dyn Host, target_session: Option<&str>) -> Result<Vec
 
 /// Quem pede uma chamada a uma integração de outra máquina (`id@machine`).
 struct RemoteCall<'a> {
-    headers: &'a HeaderMap,
     caller_name: &'a str,
     origin: CallOrigin,
     target_session: Option<&'a str>,
@@ -725,7 +721,7 @@ struct RemoteCall<'a> {
     machine: &'a str,
 }
 
-/// Chamada repassada à dona (C1). Aqui ficam só a trava de sessão compartilhada e o sim falado da voz; repasse,
+/// Chamada repassada à dona (C1). Aqui ficam só a trava de sessão compartilhada e a do turno falado da voz; repasse,
 /// projeto, política e cartão são da dona. O C1 não cancela na dona: quem desiste depois do envio não sabe o efeito.
 #[allow(clippy::too_many_arguments)]
 async fn remote_call(
@@ -735,10 +731,9 @@ async fn remote_call(
     tool: &str,
     args_value: Value,
     reason: Option<String>,
-    confirmed: Option<bool>,
     external_started: Arc<AtomicBool>,
 ) -> Result<CallToolResult, String> {
-    let RemoteCall { headers, caller_name, origin, target_session, id, machine } = call;
+    let RemoteCall { caller_name, origin, target_session, id, machine } = call;
     let owner = Owner { peers: st.peers(), key: machine };
     let me = st.current_server_id();
     if me.trim().is_empty() {
@@ -753,10 +748,7 @@ async fn remote_call(
             format!("integration_tool_not_found: ferramenta '{tool}' não encontrada na integração '{integration}'")
         })?;
         if found.effective_access == ToolAccess::AskWrite {
-            let voice = VoiceWrite { headers, target_session, integration: &integration, tool };
-            if let Some(challenge) = voice_challenge(st, voice, &args_value, confirmed) {
-                return Ok(challenge);
-            }
+            voice_asked(st, &integration, tool)?;
             voice_confirmed = true;
         }
     }
@@ -796,39 +788,11 @@ async fn remote_call(
     Err(reply["message"].as_str().map_or_else(|| format!("{code}: a máquina '{machine}' recusou a chamada"), str::to_owned))
 }
 
-/// Uma escrita pedida pela voz.
-#[derive(Clone, Copy)]
-struct VoiceWrite<'a> {
-    headers: &'a HeaderMap,
-    target_session: Option<&'a str>,
-    integration: &'a str,
-    tool: &'a str,
-}
-
-/// A escrita pela voz só segue com o sim falado do dono: sem ele, arma a confirmação e devolve o pedido dela.
-/// `None` = confirmada agora.
-fn voice_challenge(st: &dyn Host, voice: VoiceWrite<'_>, args_value: &Value, confirmed: Option<bool>) -> Option<CallToolResult> {
-    let VoiceWrite { headers, target_session, integration, tool } = voice;
-    let voice_token = headers.get("x-hangar-voice").and_then(|v| v.to_str().ok()).unwrap_or_default();
-    let args_hash = canonical_args_hash(args_value);
-    if confirmed == Some(true)
-        && st.integrations().consume_voice_confirmation(voice_token, target_session, integration, tool, &args_hash)
-    {
-        return None;
-    }
-    // Chamada `confirmed: true` sem desafio prévio nunca arma nova confirmação reutilizável.
-    if confirmed != Some(true) {
-        st.integrations().record_voice_confirmation(voice_token, target_session, integration, tool, args_hash);
-    }
-    Some(dict_result(json!({
-        "status": "voice_confirmation_required",
-        "integration": integration,
-        "tool": tool,
-        "arguments_preview": format_arguments_preview(args_value),
-        "message": format!(
-            "A ferramenta '{tool}' da integração '{integration}' pode alterar dados externos. Resuma em voz a integração, ferramenta e argumentos principais, peça o sim falado do dono e só depois chame integration_call novamente com confirmed: true."
-        ),
-    })))
+/// A voz escreve no pedido falado do dono, sem segunda confirmação; num turno sem fala dele (o resultado de uma sessão), o que
+/// está mandando é texto lido, e nada sai.
+fn voice_asked(st: &dyn Host, integration: &str, tool: &str) -> Result<(), String> {
+    if st.voice_in_spoken_turn() { return Ok(()); }
+    Err(format!("voice_not_asked: '{tool}' da integração '{integration}' escreve em serviço externo e só roda no pedido falado do dono; nada foi enviado."))
 }
 
 pub async fn call_pinned_tool(
@@ -998,13 +962,12 @@ pub async fn execute_checked_call(
     tool_name: &str,
     args_value: Value,
     reason: Option<String>,
-    confirmed: Option<bool>,
     from_pinned_alias: bool,
     external_started: Arc<AtomicBool>,
 ) -> Result<CallToolResult, String> {
     let caller = Caller::Local { server_id, headers, name: caller_name, origin: origin.into(), session: target_session };
     // No heap: o núcleo dentro do future de quem chama estourava a pilha da thread do tokio no build de debug.
-    Box::pin(checked_call(st, api, caller, config, tool_name, args_value, reason, confirmed, from_pinned_alias, external_started))
+    Box::pin(checked_call(st, api, caller, config, tool_name, args_value, reason, from_pinned_alias, external_started))
         .await
 }
 
@@ -1019,7 +982,6 @@ pub(crate) async fn checked_call(
     tool_name: &str,
     args_value: Value,
     reason: Option<String>,
-    confirmed: Option<bool>,
     from_pinned_alias: bool,
     external_started: Arc<AtomicBool>,
 ) -> Result<CallToolResult, String> {
@@ -1079,7 +1041,7 @@ pub(crate) async fn checked_call(
         if let Some(refusal) = refusal { return Err(refusal); }
     }
 
-    let mut waited_for_approval = false;
+    let mut approved = false;
     match access {
         ToolAccess::Blocked => {
             return Err(format!(
@@ -1089,15 +1051,12 @@ pub(crate) async fn checked_call(
         }
         ToolAccess::Read | ToolAccess::AllowedAlways => {}
         ToolAccess::AskWrite => {
-            if let Caller::Local { origin: CallOrigin::Voice, headers, session: target_session, .. } = caller {
-                let voice = VoiceWrite { headers, target_session, integration: &config.id, tool: &discovered.name };
-                if let Some(challenge) = voice_challenge(st, voice, &args_value, confirmed) {
-                    return Ok(challenge);
-                }
-                waited_for_approval = true;
+            if let Caller::Local { origin: CallOrigin::Voice, .. } = caller {
+                voice_asked(st, &config.id, &discovered.name)?;
+                approved = true;
             } else if let Caller::Peer { caller: PeerCaller { origin: CallOrigin::Voice, voice_confirmed: true, .. }, .. } = caller {
-                // O sim falado da outra máquina vale como o da voz daqui: uma confirmação só.
-                waited_for_approval = true;
+                // O pedido falado na outra máquina vale como o da voz daqui.
+                approved = true;
             } else {
                 check_local_auth_state(st, &config).await?;
                 let (origin_label, session_key) = match caller {
@@ -1169,7 +1128,7 @@ pub(crate) async fn checked_call(
                         ));
                     }
                 }
-                waited_for_approval = true;
+                approved = true;
             }
         }
     }
@@ -1183,7 +1142,7 @@ pub(crate) async fn checked_call(
         &discovered,
         args_value,
         expected_config_fp,
-        waited_for_approval,
+        approved,
         from_pinned_alias,
         external_started,
     )
@@ -1546,55 +1505,6 @@ pub(super) fn assign_mcp_tool_names(integration_id: &str, tool_names: &[&str]) -
     }
 
     out
-}
-
-fn hash_canonical_value(ctx: &mut ring::digest::Context, val: &Value) {
-    match val {
-        Value::Null => ctx.update(b"n"),
-        Value::Bool(b) => {
-            ctx.update(b"b");
-            ctx.update(&[u8::from(*b)]);
-        }
-        Value::Number(num) => {
-            ctx.update(b"d");
-            let text = num.to_string();
-            ctx.update(&(text.len() as u64).to_le_bytes());
-            ctx.update(text.as_bytes());
-        }
-        Value::String(s) => {
-            ctx.update(b"s");
-            ctx.update(&(s.len() as u64).to_le_bytes());
-            ctx.update(s.as_bytes());
-        }
-        Value::Array(items) => {
-            ctx.update(b"a");
-            ctx.update(&(items.len() as u64).to_le_bytes());
-            for item in items {
-                hash_canonical_value(ctx, item);
-            }
-        }
-        Value::Object(map) => {
-            ctx.update(b"o");
-            ctx.update(&(map.len() as u64).to_le_bytes());
-            let ordered: BTreeMap<&str, &Value> =
-                map.iter().map(|(k, v)| (k.as_str(), v)).collect();
-            for (k, v) in ordered {
-                ctx.update(&(k.len() as u64).to_le_bytes());
-                ctx.update(k.as_bytes());
-                hash_canonical_value(ctx, v);
-            }
-        }
-    }
-}
-
-fn canonical_args_hash(val: &Value) -> String {
-    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
-    hash_canonical_value(&mut ctx, val);
-    ctx.finish()
-        .as_ref()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }
 
 fn sanitize_segment(raw: &str) -> String {
