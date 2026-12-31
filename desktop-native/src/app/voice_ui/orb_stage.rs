@@ -263,7 +263,7 @@ impl OrbStage {
         let controls = div().flex().justify_center().gap(px(16.))
             .child(round("voice-orb-mute", mic, tr_shared(mute, &[]), fill, ink, cx).disabled(!look.live)
                 .on_click(cx.listener(|stage, _, window, cx| stage.ask_hangar(window, cx, |this, _, cx| this.toggle_voice_mute(cx)))))
-            .child(round("voice-orb-stop", IconName::X, tr_shared("live_voice_stop", &[]), theme::danger(), white(), cx)
+            .child(round("voice-orb-stop", IconName::X, tr_shared("live_voice_stop", &[]), theme::danger(), gpui_kit::white(), cx)
                 .on_click(cx.listener(|stage, _, window, cx| stage.ask_hangar(window, cx, |this, _, cx| this.stop_voice(cx)))));
         div().absolute().left(px(self.to.x - self.width / 2.)).top(px(self.to.y + TEXT)).w(px(self.width)).px(px(12.)).opacity(shown)
             .flex().flex_col().items_center().gap(px(7.))
@@ -298,7 +298,7 @@ fn paint_light(from: Spot, row: Bounds<Pixels>, elapsed: f32, window: &mut Windo
     }
     if u < 1.02 {
         let dot = Bounds::centered_at(at(head), size(px(6.8), px(6.8)));
-        window.paint_quad(fill(dot, if theme::is_dark() { white() } else { color }).corner_radii(px(3.4)));
+        window.paint_quad(fill(dot, if theme::is_dark() { gpui_kit::white() } else { color }).corner_radii(px(3.4)));
     }
 }
 

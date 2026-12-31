@@ -114,7 +114,7 @@ pub(super) struct Page {
     pub(super) focus: FocusHandle,
     origin: Rc<Cell<Point<Pixels>>>,
     /// O tamanho dela no último quadro.
-    area: Rc<Cell<Size<Pixels>>>,
+    area: Rc<Cell<gpui_kit::Size<Pixels>>>,
     /// Onde ela disse que desenha a orbe da voz.
     orb: Option<[f32; 4]>,
     pressed: bool,
