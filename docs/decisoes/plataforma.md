@@ -310,6 +310,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **As sessões de todos os PCs saem de uma leitura só, e PC que falha aparece com o motivo.** `GET /api/fleet/sessions` (`fleet.rs`, só do dono)
   e a tool `sessions` do MCP chamam os PCs pela mesma `peer_sessions`, em paralelo e com prazo curto. Na rota, quem pede junto divide a leitura,
   e a lista que não veio leva `error`, nunca só uma lista vazia. [Motivo](#sessões-de-todos-os-pcs-numa-rota-31122026).
+- **Escrever numa sessão de outro PC pela frota é repasse de lista fechada, e o que pode ter chegado nunca sai de novo sozinho.**
+  `/api/fleet/sessions/{machine}/{name}/…` aceita só `input`, `select`, `answer` e `history`, pelo `PeerClient::relay`. Só o `unsent` dele, ou o 401
+  de lá, é 502 "nada chegou"; queda depois do envio, 5xx sem `code` e 2xx que não é JSON são 504 incerto. Ação nova entra em `SESSION_ACTIONS`,
+  nunca caminho livre. [Motivo](#responder-a-uma-sessão-de-outro-pc-31122026).
 - **A lista ao vivo só manda a diferença a quem anuncia `list_delta=1` (o app do celular), e ela sai do que aquela conexão recebeu.**
   A base é o último quadro da própria conexão ou o retrato que o `GET` com `list_delta=1` entregou ao mesmo leitor (`x-hangar-list-rev` → `list_rev`),
   nunca o último publicado. O convidado tem a diferença calculada sobre as linhas já recortadas dele, e o `seq` é sorteado: número em
@@ -13021,3 +13025,17 @@ PC que não responde e só atende agente; o app do Hangar fala com cada PC, porq
 - **Por que 1,2 s para quem já estava fora.** A resposta sai quando o último PC termina: um PC desligado seguraria as sessões dos outros a cada
   leitura. O prazo fica acima do `CUT_AFTER` do `PeerClient`, senão a chamada cortada não anota o outro caminho.
 - **Limite.** Esta máquina gravada no próprio `peers.json` com outro nome aparece duas vezes, como na tool.
+
+## Responder a uma sessão de outro PC (31/12/2026)
+
+A página que lista as sessões de todos os PCs não conseguia responder às de fora: ela só tem a credencial de um. O repasse que já existia
+(`child_answer`, `send`) é de agente para agente e leva o remetente; aqui quem escreve é o dono.
+
+- **Por que lista fechada.** O repasse usa a credencial de dono daquele PC. Um caminho livre daria à página tudo o que ela abre, inclusive o que uma
+  credencial de aparelho não alcança.
+- **Por que o 401 de lá vira 502.** É a credencial deste PC recusada, não a da página; repassado, a página acharia que saiu da conta.
+- **Por que 5xx sem `code` é incerto.** O Hangar manda código; sem ele, quem respondeu foi um proxy no caminho, ou o Hangar que caiu no meio.
+- **Por que 20 s de espera.** Com terminal, a escrita só responde depois de conferida na tela; com os 8 s comuns, entrega boa apareceria como incerta.
+- **Por que esta máquina é 404.** A página já fala com ela por `/api/sessions`; um segundo caminho local não acrescenta nada.
+
+Os testes foram escritos e não rodaram na máquina de quem escreveu.

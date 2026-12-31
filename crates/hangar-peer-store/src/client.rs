@@ -250,7 +250,7 @@ struct Connections {
     /// Desde quando o salvo não conecta: o pedido com senha não paga o prazo dele de novo.
     saved_down: Mutex<HashMap<String, Instant>>,
     http: OnceLock<reqwest::Client>,
-    /// Pedidos que mudam algo lá (`writes`, e `waiting`, que só leva POST): sem redirect. Uma conexão que falha
+    /// Pedidos que mudam algo lá (`writes`, e `waiting`, que leva POST e o `relay`): sem redirect. Uma conexão que falha
     /// depois do 3xx parece não enviada, e o Connect repetiria o que lá já foi feito.
     writes: OnceLock<reqwest::Client>,
     waiting: OnceLock<reqwest::Client>,
@@ -497,6 +497,22 @@ impl PeerClient {
         result
     }
 
+    /// O cliente HTTP de cada espera, criado no primeiro uso.
+    fn http(&self, wait: Wait, reads: bool) -> reqwest::Result<&reqwest::Client> {
+        let (slot, read, total) = match wait {
+            Wait::Owner => (&self.connections.waiting, OWNER_WAIT_TIMEOUT, OWNER_WAIT_TIMEOUT),
+            Wait::Open => (&self.connections.opening, OPEN_TIMEOUT, OPEN_TIMEOUT),
+            Wait::Clone => (&self.connections.cloning, CLONE_TIMEOUT, CLONE_TIMEOUT),
+            Wait::Read if reads => (&self.connections.http, READ_TIMEOUT, TOTAL_TIMEOUT),
+            Wait::Read => (&self.connections.writes, READ_TIMEOUT, TOTAL_TIMEOUT),
+        };
+        if let Some(http) = slot.get() { return Ok(http); }
+        let mut builder = hangar_core::net::http_client().connect_timeout(CONNECT_TIMEOUT).read_timeout(read).timeout(total);
+        if wait != Wait::Read || !reads { builder = builder.redirect(reqwest::redirect::Policy::none()); }
+        let built = builder.build()?;
+        Ok(slot.get_or_init(|| built))
+    }
+
     async fn send_inner(&self, agent: Option<&str>, wait: Wait, server: &str, method: reqwest::Method, path: &str, body: Option<&Value>, operation:Option<&Operation>)
         -> Result<(u16, Option<Value>), (PeerError, bool)> {
         let book = self.book.clone();
@@ -507,28 +523,28 @@ impl PeerClient {
             return Err((PeerError::Unknown, true));
         };
         let reads = method == reqwest::Method::GET || method == reqwest::Method::HEAD;
-        let (slot, read, total) = match wait {
-            Wait::Owner => (&self.connections.waiting, OWNER_WAIT_TIMEOUT, OWNER_WAIT_TIMEOUT),
-            Wait::Open => (&self.connections.opening, OPEN_TIMEOUT, OPEN_TIMEOUT),
-            Wait::Clone => (&self.connections.cloning, CLONE_TIMEOUT, CLONE_TIMEOUT),
-            Wait::Read if reads => (&self.connections.http, READ_TIMEOUT, TOTAL_TIMEOUT),
-            Wait::Read => (&self.connections.writes, READ_TIMEOUT, TOTAL_TIMEOUT),
-        };
-        let http = match slot.get() {
-            Some(http) => http,
-            None => {
-                let mut builder = hangar_core::net::http_client().connect_timeout(CONNECT_TIMEOUT).read_timeout(read).timeout(total);
-                if wait != Wait::Read || !reads { builder = builder.redirect(reqwest::redirect::Policy::none()); }
-                let built = builder.build().map_err(|e| (transport(server, &e), true))?;
-                slot.get_or_init(|| built)
-            }
-        };
+        let http = self.http(wait, reads).map_err(|e| (transport(server, &e), true))?;
         self.over_routes(server, &cfg, false, |at, route, base, token| {
             if at > 0 && let Some(operation) = operation {
                 operation.emit(serde_json::json!({"evento":"peer.outro_caminho","nivel":"aviso","etapa":route.name()}));
             }
             let (url, method) = (format!("{base}{path}"), method.clone());
             async move { request_observed(agent, self.message_source, self.child_return, self.notice, http, server, &url, Some(token), method, body, operation).await }
+        }).await
+    }
+
+    /// Repassa um pedido a uma sessão de lá: corpo cru nos dois sentidos (a resposta até `limit`), status 2xx exato e sem
+    /// redirect. Espera `OWNER_WAIT_TIMEOUT`: a escrita no terminal só responde depois de conferida. O `bool` da falha é o do `call_unsent`.
+    pub async fn relay(&self, server: &str, method: reqwest::Method, path: &str, body: Option<Vec<u8>>, limit: usize)
+        -> Result<(u16, Zeroizing<Vec<u8>>), (PeerError, bool)> {
+        let book = self.book.clone();
+        let key = server.to_owned();
+        let cfg = tokio::task::spawn_blocking(move || book.get(&key)).await.ok().flatten().ok_or((PeerError::Unknown, true))?;
+        let http = self.http(Wait::Owner, false).map_err(|e| (transport(server, &e), true))?;
+        let body = body.map(bytes::Bytes::from);
+        self.over_routes(server, &cfg, false, |_, _, base, token| {
+            let (url, method, body) = (format!("{base}{path}"), method.clone(), body.clone());
+            async move { raw_once(http, server, &url, token, method, "application/json", self.message_source, body, limit).await }
         }).await
     }
 
@@ -581,7 +597,7 @@ impl PeerClient {
         let body = body.map(|(body, _)| bytes::Bytes::from(body));
         self.over_routes(server, cfg, true, |_, _, base, token| {
             let (url, method, body) = (format!("{base}{path}"), method.clone(), body.clone());
-            async move { secret_once(http, server, &url, token, method, kind, body, limit).await }
+            async move { raw_once(http, server, &url, token, method, kind, None, body, limit).await }
         }).await.map_err(|(e, _)| e)
     }
 
@@ -698,10 +714,11 @@ impl Failed {
     }
 }
 
-/// Uma tentativa do `send_secret`, com o corpo 2xx cru em `Zeroizing`.
-async fn secret_once(http: &reqwest::Client, server: &str, url: &str, token: &str, method: reqwest::Method, kind: &str,
-                     body: Option<bytes::Bytes>, limit: usize) -> Result<(u16, Zeroizing<Vec<u8>>), Failed> {
+/// Uma tentativa do `send_secret` ou do `relay`, com o corpo 2xx cru em `Zeroizing`.
+async fn raw_once(http: &reqwest::Client, server: &str, url: &str, token: &str, method: reqwest::Method, kind: &str,
+                  message_source: Option<&str>, body: Option<bytes::Bytes>, limit: usize) -> Result<(u16, Zeroizing<Vec<u8>>), Failed> {
     let mut req = http.request(method, url).header(reqwest::header::CONTENT_TYPE, kind).bearer_auth(token);
+    if let Some(source) = message_source { req = req.header("x-hangar-message-source", source); }
     if let Some(body) = body { req = req.body(body); }
     let mut resp = req.send().await.map_err(|e| Failed::from_send(server, &e))?;
     let status = resp.status();

@@ -8,7 +8,8 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::body::to_bytes;
-use axum::extract::{ConnectInfo, Request, State};
+use axum::extract::rejection::PathRejection;
+use axum::extract::{ConnectInfo, Path as UrlPath, Request, State};
 use axum::http::{Method, StatusCode};
 use axum::response::Response;
 use futures_util::future::join_all;
@@ -22,7 +23,7 @@ use hangar_placement::{KnownRepo, MachineFacts};
 use crate::groups::peers::{PeerClient, PeerError};
 use crate::placement::facts;
 use crate::routes::{AppState, owner_gate};
-use crate::session_write::{detail_body, json_response};
+use crate::session_write::{BODY_LIMIT, detail_body, invalid_body, json_response, too_large};
 
 const INITIAL_DELAY: Duration = Duration::from_secs(2);
 const REFRESH_EVERY: Duration = Duration::from_secs(120);
@@ -33,6 +34,8 @@ const PEER_SESSIONS_TIMEOUT: Duration = Duration::from_millis(2500);
 const OFFLINE_SESSIONS_TIMEOUT: Duration = Duration::from_millis(1200);
 /// Várias telas abertas dividem a mesma leitura, em vez de cada uma chamar todos os PCs.
 const SESSIONS_TTL: Duration = Duration::from_secs(3);
+/// O que se repassa a uma sessão de outro PC: lista fechada, nunca um caminho que veio no pedido.
+const SESSION_ACTIONS: [&str; 4] = ["input", "select", "answer", "history"];
 const MAX_PROFILE_BODY: usize = 32 * 1024;
 const MAX_REPOS_SUMMARY: usize = 5;
 const MAX_NOTES_SUMMARY_CHARS: usize = 90;
@@ -284,6 +287,85 @@ pub async fn sessions_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): 
         return refused;
     }
     crate::routes::json_compressed(&headers, st.fleet.sessions(&st).await).await
+}
+
+/// `POST /api/fleet/sessions/{machine}/{name}/{input|select|answer}` e `GET .../history`: só do dono. A resposta é a daquele PC;
+/// o CORS vai também na recusa, como na lista.
+pub async fn session_route(
+    State(st): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    path: Result<UrlPath<(String, String)>, PathRejection>,
+    req: Request,
+) -> Response {
+    let headers = req.headers().clone();
+    let admitted = owner_gate(&st, peer, &req).await;
+    let mut response = match (admitted, path) {
+        (Err(refused), _) => refused,
+        (Ok(_), Ok(UrlPath((machine, name)))) => relay(&st, &machine, &name, req).await,
+        (Ok(_), Err(_)) => crate::routes::not_found(&headers),
+    };
+    crate::routes::cors(&headers, response.headers_mut());
+    response
+}
+
+async fn relay(st: &AppState, machine: &str, name: &str, req: Request) -> Response {
+    let headers = req.headers().clone();
+    let action = req.uri().path().rsplit('/').next().and_then(|last| SESSION_ACTIONS.into_iter().find(|action| *action == last));
+    // `.` e `..` sobem no caminho mesmo codificados.
+    let Some(action) = action.filter(|_| !matches!(name, "." | "..")) else { return crate::routes::not_found(&headers) };
+    if !other_ids(st).await.iter().any(|id| id == machine) { return machine_unknown(st, machine); }
+    let mut path = format!("/api/sessions/{}/{action}", hangar_core::http::path_segment(name));
+    let read = action == "history";
+    let sent = if read {
+        // Só o que a leitura usa: a credencial de quem pede pode vir na query.
+        let query = form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes()).filter(|(key, _)| matches!(key.as_ref(), "limit" | "lite")))
+            .finish();
+        if !query.is_empty() { path = format!("{path}?{query}"); }
+        st.peers.relay(machine, reqwest::Method::GET, &path, None, BODY_LIMIT).await
+    } else {
+        if !crate::session_write::input::json_content_type(&headers) { return invalid_body(&headers); }
+        let Ok(body) = to_bytes(req.into_body(), BODY_LIMIT).await else { return too_large(&headers) };
+        let source = crate::session_write::message_source::declared_source(&headers).map_or("excluded", |source| source.as_str());
+        st.peers.with_message_source(source).relay(machine, reqwest::Method::POST, &path, Some(body.to_vec()), BODY_LIMIT).await
+    };
+    match sent {
+        // Página de login de uma rede no meio também responde 200.
+        Ok((_, raw)) if serde_json::from_slice::<serde::de::IgnoredAny>(&raw).is_err() => relay_failed(machine, action, "corpo que não é JSON", read),
+        Ok((status, mut raw)) => {
+            let mut response = crate::routes::json_compressed(&headers, std::mem::take(&mut *raw)).await;
+            *response.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
+            response
+        }
+        Err((PeerError::Unknown, _)) => machine_unknown(st, machine),
+        Err((PeerError::Refused { status, detail }, unsent)) => {
+            let cause = format!("HTTP {status}");
+            // 401 é a credencial deste PC recusada lá, e não a da página; 3xx não é resposta do Hangar.
+            if unsent || status == 401 || status < 400 { return relay_failed(machine, action, &cause, true); }
+            // 5xx sem código é de quem está no caminho, ou do Hangar que caiu no meio.
+            if status >= 500 && detail.get("code").is_none() { return relay_failed(machine, action, &cause, read); }
+            json_response(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), json!({"detail": detail}))
+        }
+        Err((error, unsent)) => relay_failed(machine, action, &error.text(machine), read || unsent),
+    }
+}
+
+/// `repeatable`: nada chegou lá, ou era só leitura.
+fn relay_failed(machine: &str, action: &str, cause: &str, repeatable: bool) -> Response {
+    tracing::warn!(code = "fleet_relay_failed", peer = machine, action, repeatable, "pedido a uma sessão de outro PC sem resposta: {cause}");
+    let (status, code, msg) = if repeatable {
+        (StatusCode::BAD_GATEWAY, "fleet_machine_unreachable", "não foi possível falar com esse PC; nada chegou à sessão")
+    } else {
+        (StatusCode::GATEWAY_TIMEOUT, "fleet_delivery_uncertain", "esse PC não confirmou, e a resposta pode ter chegado; confira a conversa antes de mandar de novo")
+    };
+    json_response(status, detail_body(code, msg, json!({})))
+}
+
+fn machine_unknown(st: &AppState, machine: &str) -> Response {
+    let local_id = st.current_server_id();
+    let here = machine == if local_id.is_empty() { "local" } else { local_id.as_str() };
+    let msg = if here { "esta é a própria máquina: use /api/sessions" } else { "esse PC não está na lista de máquinas" };
+    json_response(StatusCode::NOT_FOUND, detail_body("fleet_machine_unknown", msg, json!({})))
 }
 
 /// `GET`/`PUT /api/machine/profile`: lê ou salva `~/.hangar/machine-profile.json` (só do dono).

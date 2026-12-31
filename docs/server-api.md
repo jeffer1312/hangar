@@ -57,6 +57,17 @@ perfil da máquina. O PC cuja lista não veio aparece com `online: false`, o mot
 `error` com `online: true`. Cada PC tem 2,5 s para responder, mais 2,5 s pelo outro caminho quando o primeiro não respondeu; o que já estava fora do ar tem 1,2 s. Pedidos em até 3 s dividem a mesma leitura. Uma página de outra origem pode ler, com a
 credencial de aparelho do dono no `Authorization`.
 
+**Escrever e ler numa sessão de outro PC (somente o dono):** `POST /api/fleet/sessions/{machine}/{name}/{input|select|answer}` e
+`GET /api/fleet/sessions/{machine}/{name}/history?limit=&lite=1`, com `machine` igual ao `id` da lista acima e os segmentos codificados. O corpo, o
+limite e o `X-Hangar-Message-Source` são os de `/api/sessions/{name}/…`, e o status e o corpo da resposta são os daquele PC; outra ação é 404, e do
+histórico só `limit` e `lite` seguem. A credencial do outro PC fica aqui. CORS como na lista. Falha no caminho, em `{detail: {code, msg}}`:
+
+| Status e `code` | Quando |
+|---|---|
+| 404 `fleet_machine_unknown` | PC fora da lista, desligado nela, ou esta própria máquina (use `/api/sessions`) |
+| 502 `fleet_machine_unreachable` | nada chegou à sessão (sem conexão, ou aquele PC recusou a credencial deste); no histórico, qualquer falha |
+| 504 `fleet_delivery_uncertain` | pode ter chegado: não mande de novo sem conferir a conversa |
+
 **Ligar o assistente próprio (somente o dono):** a tool `connect_assistant` (`name`, `url`) abre um pedido e espera a decisão por até 10 min (o aceite já em curso é aguardado até a chave ser emitida); devolve só
 `{status}`: `connected`, `declined` ou `timed_out`. A lista do dono recebe `event: own_assistant` com `{requests: [{id, interaction_id, origin, name, url}]}`
 ao abrir e a cada mudança. `POST /api/own-assistant/requests/{id}` com `{interaction_id, decision}` responde: `decline` devolve `{ok}`; `allow` emite a
