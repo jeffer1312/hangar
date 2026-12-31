@@ -195,7 +195,7 @@ pub struct AppState {
     pub bench: Arc<hangar_bench::Service>,
     /// Prints de antes e depois da página aberta no navegador da sessão (`~/.hangar/visual`).
     pub visual: Arc<crate::visual::Visual>,
-    /// Uma vez por sessão: os verbos do navegador dela não se misturam (MCP e prints automáticos).
+    /// Uma vez por sessão: os verbos do navegador dela não se misturam (MCP e botões do dono).
     pub nav_locks: std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Telemetria anônima; só a subida real (`main.rs`) liga, e `None` quando o estado não se lê.
     pub telemetry: Option<Arc<hangar_telemetry::Telemetry>>,
@@ -1345,7 +1345,7 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         // Descrição da sessão no cabeçalho: só o dono, nunca repassada (o Python não tem a rota).
         .route("/api/sessions/{name}/description", axum::routing::put(crate::session_description::route).post(crate::session_description::route))
         // Prints de antes e depois da tela: só o dono, nunca repassados (o Python não tem as rotas).
-        .route("/api/sessions/{name}/visual", get(crate::visual::session_route).put(crate::visual::session_route))
+        .route("/api/sessions/{name}/visual", get(crate::visual::session_route))
         .route("/api/sessions/{name}/visual/mark", axum::routing::post(crate::visual::mark_route))
         .route("/api/sessions/{name}/visual/{id}/masks", axum::routing::put(crate::visual::masks_route))
         .route("/api/sessions/{name}/visual/{id}/{file}", get(crate::visual::image_route))

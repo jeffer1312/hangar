@@ -137,7 +137,7 @@ Quando o Ardia (Beta) está ligado e o navegador Ardia está aberto nesta máqui
 - **Pedido em uma frase:** "compara a tela" (ou "confere se a tela mudou só onde devia") = `before` com a `url` da tela, a mudança, `after`.
 - **Comparação em HTML:** além dos prints, o par guarda o HTML congelado (sem script, sem senha) de antes e depois; o `after` devolve em `compare` o caminho da página que rola inteira e marca o que mudou. O dono abre pelo cartão do fim do turno; `browser_open` com esse caminho abre no navegador da sessão (só quando o navegador é desta máquina).
 - **Tool ausente:** nos primeiros segundos da sessão o MCP do Hangar ainda pode estar conectando; procure a tool de novo antes de concluir que ela não existe.
-- **Limites:** serve para URLs que sobrevivem ao reload (para modais/estados transitórios, use `browser` com `shot`). Em sessão Claude com o interruptor da conversa ligado e página local aberta, edições sem `visual_check` disparam captura automática no fim do turno."#,
+- **Limites:** serve para URLs que sobrevivem ao reload (para modais/estados transitórios, use `browser` com `shot`)."#,
     },
     HelpEntry {
         topic: "sessions",

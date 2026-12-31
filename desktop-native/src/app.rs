@@ -1425,7 +1425,7 @@ pub struct Hangar {
     work_reviews: HashMap<String, HashMap<String, WorkReviewSummary>>,
     /// Seção da revisão do trabalho da sessão aberta, na aba Contexto.
     work_review: work_review::Panel,
-    /// Prints de antes e depois da sessão aberta: a seção Telas do Contexto (com o interruptor da conversa) e o cartão do turno.
+    /// Prints de antes e depois da sessão aberta: a seção Telas do Contexto e o cartão do turno.
     visual: visual::Panel,
     /// Avisos em que a pessoa agiu nesta janela (id do evento): seguem na tela com Desfazer ou com o erro.
     notice_acted: HashMap<String, notice_line::Acted>,
