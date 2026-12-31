@@ -274,7 +274,7 @@ pub fn mobile_screen(route: &str) -> Code {
 /// Como a chamada de voz acabou: sem falha (`stopped`), o aparelho ou o motor que sumiu, ou o código da falha que a encerrou.
 pub const VOICE_ENDS: &[&str] = &[
     "stopped", "device_gone", "engine_gone", "microphone", "speaker", "app_server", "realtime", "network", "timeout",
-    "audio_stopped", "closed", "audio_lost",
+    "audio_stopped", "closed", "audio_lost", "google_open", "google_closed",
 ];
 
 /// Como o passo da atualização que falhou saiu: prazo estourado, código 1, outro código, ou rodou sem deixar a prova.

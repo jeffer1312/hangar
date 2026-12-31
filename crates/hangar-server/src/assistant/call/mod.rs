@@ -25,6 +25,7 @@ use super::zap::OwnerNotice;
 use super::{lock, with_store};
 use crate::routes::AppState;
 
+pub(crate) use gemini::{VOICE_LIVE, turn_on};
 pub(crate) use owner::call_owner;
 
 /// O fim da ligação visto pelo motor: `None` enquanto ela está no ar.

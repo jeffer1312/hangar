@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
-use hangar_agy_mic::{AgyMic, Links, MicClock, MicOptions, Pause, SpeechSink};
+use hangar_agy_mic::{AgyMic, Links, MicClock, MicOptions, Pause, Speech, SpeechSink};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -52,9 +52,12 @@ fn recorder() -> (SpeechSink, Spoken) {
     let samples = Arc::new(Mutex::new(Vec::new()));
     let (counter, count) = watch::channel(0);
     let kept = Arc::clone(&samples);
-    let sink: SpeechSink = Arc::new(move |pcm: &[i16]| {
+    let sink: SpeechSink = Arc::new(move |speech: Speech<'_>| {
         let mut kept = kept.lock().unwrap();
-        kept.extend_from_slice(pcm);
+        match speech {
+            Speech::Pcm(pcm) => kept.extend_from_slice(pcm),
+            Speech::Cleared => kept.clear(),
+        }
         counter.send_replace(kept.len());
     });
     (sink, Spoken { samples, count })
@@ -188,6 +191,33 @@ async fn speech_above_8_khz_does_not_fold_into_the_16_khz_line() {
     // 10 kHz não cabe a 16 kHz; sem filtro, voltaria como 6 kHz com a força inteira.
     let folded = speaker_tone_rms(10_000.0).await;
     assert!(folded < 350.0, "10 kHz rebatido com força {folded}");
+}
+
+/// A interrupção chega entre dois quadros, no mesmo envio: só a fala de depois dela sobra, do começo.
+#[tokio::test]
+async fn an_interruption_drops_the_speech_that_came_before_it() {
+    let payload: Vec<u8> = [900_i16; 1_200].iter().flat_map(|sample| sample.to_le_bytes()).collect();
+    let after = speaker_frames(&payload, &[payload.len()]);
+    let (mic, mut spoken) = speaker_server().await;
+    let mut agy = open_speaker(&mic).await;
+    let mut stream = speaker_frames(&[7; 6_000], &[6_000]);
+    stream.extend([b'C', 0, 0, 0, 0]);
+    stream.extend(&after);
+    agy.write_all(&stream).await.expect("fala, interrupção e fala");
+    let kept = tokio::time::timeout(CEILING, async {
+        loop {
+            spoken.count.changed().await.expect("servidor vivo");
+            let kept = spoken.samples.lock().unwrap().clone();
+            if kept.len() == 800 { break kept; }
+        }
+    }).await.expect("a fala de depois a tempo");
+
+    let (alone, mut expected) = speaker_server().await;
+    let mut agy = open_speaker(&alone).await;
+    agy.write_all(&after).await.expect("só a fala de depois");
+    assert_eq!(kept, expected.wait(800).await, "o filtro também recomeça");
+    mic.stop().await;
+    alone.stop().await;
 }
 
 #[tokio::test]

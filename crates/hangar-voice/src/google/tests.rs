@@ -1,0 +1,232 @@
+use super::*;
+use crate::call::Voice;
+use crate::organizer::{ModeModels, SETTLE};
+
+type Events = async_channel::Receiver<VoiceEvent>;
+
+struct Home(tempfile::TempDir);
+
+impl Home {
+    fn options(&self) -> CallOptions {
+        CallOptions { voice: None, context: "A sessão na tela agora é hangar.".into(), target: "hangar".into(), organizer: ModeModels::default(),
+            tools: catalog(&organizer::tools()), voice_dir: self.0.path().to_path_buf(), audio_grace: Duration::from_secs(600),
+            command_limit: Duration::from_secs(60), hangar_mcp: None, result_silence: Duration::from_millis(600), style: Default::default(),
+            guest_root: None, assistant: None, spoken_turn: Arc::default() }
+    }
+}
+
+fn home() -> Home { Home(tempfile::tempdir().unwrap()) }
+
+fn call<'a>(options: &'a CallOptions, events: &'a async_channel::Sender<VoiceEvent>) -> Call<'a> {
+    Call { options, events, memory_file: super::super::memory::memory_path(&options.voice_dir), pending: HashMap::new(), next: 0,
+        spoken: SpokenTurns::default(), gate: SendGate::default(), plan_gate: SendGate::default(), plan_call: None,
+        planner: Planner::new(options.voice_dir.join("planos")), target: options.target.clone(), target_cwd: None, notes: Vec::new(), results: Vec::new() }
+}
+
+/// O `agy` chama `tool`; a resposta chega pelo canal devolvido.
+async fn ask(call: &mut Call<'_>, tool: &str, arguments: Value) -> oneshot::Receiver<Value> {
+    let (reply, answered) = oneshot::channel();
+    call.on_tool(ToolRequest { tool: tool.into(), arguments, reply }).await;
+    answered
+}
+
+fn text(reply: &Value) -> String {
+    reply["contentItems"].as_array().into_iter().flatten().filter_map(|item| item["text"].as_str()).collect::<Vec<_>>().join("\n")
+}
+
+/// O primeiro evento que `pick` reconhece entre os que já saíram.
+fn event<T>(events: &Events, pick: impl Fn(VoiceEvent) -> Option<T>) -> Option<T> { std::iter::from_fn(|| events.try_recv().ok()).find_map(pick) }
+
+#[tokio::test(start_paused = true)]
+async fn an_action_without_his_speech_is_refused_and_a_reading_is_not() {
+    let (home, (tx, events)) = (home(), async_channel::unbounded());
+    let options = home.options();
+    let mut call = call(&options, &tx);
+    let refused = ask(&mut call, "close_session", json!({"name": "hangar"})).await.await.unwrap();
+    assert_eq!(refused["success"], false);
+    assert!(event(&events, |e| matches!(e, VoiceEvent::CloseSession { .. }).then_some(())).is_none());
+
+    let mut read = ask(&mut call, "list_sessions", json!({})).await;
+    let id = event(&events, |e| match e { VoiceEvent::ListSessions(id) => Some(id), _ => None }).expect("o controlador atende");
+    assert!(read.try_recv().is_err(), "a voz espera o controlador");
+    call.on_command(Command::Reply(id.0, tool_reply("hangar, parada", true)));
+    assert_eq!(text(&read.await.unwrap()), "hangar, parada");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_spoken_action_goes_once_per_speech_and_may_be_retried_when_it_failed() {
+    let (home, (tx, events)) = (home(), async_channel::unbounded());
+    let options = home.options();
+    let mut call = call(&options, &tx);
+    let close = |e| match e { VoiceEvent::CloseSession { call, .. } => Some(call), _ => None };
+    call.spoken.heard(now());
+    let first = ask(&mut call, "close_session", json!({"name": "hangar"})).await;
+    let id = event(&events, close).expect("fecha sem pedir o sim");
+    let again = ask(&mut call, "close_session", json!({"name": "hangar"})).await.await.unwrap();
+    assert_eq!(again["success"], false, "a mesma ação na mesma fala não sai duas vezes");
+    call.on_command(Command::Reply(id.0, tool_reply("não achei", false)));
+    assert_eq!(first.await.unwrap()["success"], false);
+    drop(ask(&mut call, "close_session", json!({"name": "hangar"})).await);
+    assert!(event(&events, close).is_some(), "a que falhou pode ser refeita");
+    tokio::time::advance(SILENCE).await;
+    assert!(call.spoken.heard(now()), "depois da pausa é outra fala");
+    drop(ask(&mut call, "close_session", json!({"name": "hangar"})).await);
+    assert!(event(&events, close).is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_mcp_write_is_open_only_while_his_speech_is_recent() {
+    let (home, (tx, _events)) = (home(), async_channel::unbounded());
+    let options = home.options();
+    let mut call = call(&options, &tx);
+    call.tick();
+    assert!(!options.spoken_turn.load(Ordering::Acquire));
+    call.spoken.heard(now());
+    call.tick();
+    assert!(options.spoken_turn.load(Ordering::Acquire));
+    tokio::time::advance(SPOKEN_FOR).await;
+    call.tick();
+    assert!(!options.spoken_turn.load(Ordering::Acquire));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_send_waits_for_silence_and_new_speech_cancels_it() {
+    let (home, (tx, events)) = (home(), async_channel::unbounded());
+    let options = home.options();
+    let mut call = call(&options, &tx);
+    let sent = |e| match e { VoiceEvent::Send { request, .. } => Some(request), _ => None };
+    let request = json!({"request": "corrija o teste da fila", "session": "hangar"});
+    call.spoken.heard(now());
+    let cancelled = ask(&mut call, "send_to_session", request.clone()).await;
+    call.tick();
+    assert!(event(&events, sent).is_none(), "a janela para segurar");
+    tokio::time::advance(SILENCE).await;
+    assert!(call.spoken.heard(now()));
+    call.user_spoke();
+    let reply = cancelled.await.unwrap();
+    assert_eq!(reply["success"], false);
+    assert!(text(&reply).contains("hold_request"), "diz como segurar: {}", text(&reply));
+    tokio::time::advance(SETTLE).await;
+    call.tick();
+    assert!(event(&events, sent).is_none(), "o cancelado não sai depois");
+
+    drop(ask(&mut call, "send_to_session", request).await);
+    tokio::time::advance(SETTLE).await;
+    call.tick();
+    assert_eq!(event(&events, sent).as_deref(), Some("corrija o teste da fila"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn session_results_and_screen_changes_reach_the_voice_through_the_next_tool() {
+    let (home, (tx, _events)) = (home(), async_channel::unbounded());
+    let options = home.options();
+    let mut call = call(&options, &tx);
+    call.on_command(Command::Retarget("site".into(), "A sessão na tela agora é site.".into(), None));
+    call.on_command(Command::Result("hangar".into(), "Testes verdes.".into()));
+    let plan = text(&ask(&mut call, "read_plan", json!({})).await.await.unwrap());
+    assert!(plan.contains("A sessão na tela agora é site.") && plan.contains(RESULTS), "{plan}");
+    let results = text(&ask(&mut call, RESULTS, json!({})).await.await.unwrap());
+    assert!(results.contains("Testes verdes.") && results.contains("hangar"), "{results}");
+    let empty = text(&ask(&mut call, RESULTS, json!({})).await.await.unwrap());
+    assert!(!empty.contains("Testes verdes."), "entregue uma vez só");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_screen_shows_an_action_only_while_the_tool_runs() {
+    let (home, (tx, events)) = (home(), async_channel::unbounded());
+    let options = home.options();
+    let mut call = call(&options, &tx);
+    let _waiting = ask(&mut call, "list_machines", json!({})).await;
+    let (mut shown, mut id) = (None, None);
+    while let Ok(e) = events.try_recv() {
+        match e {
+            VoiceEvent::Action(action) => shown = action,
+            VoiceEvent::Assist { call, .. } => id = Some(call),
+            VoiceEvent::TurnDone => panic!("a ferramenta ainda roda"),
+            _ => {}
+        }
+    }
+    assert_eq!(shown, Some(OrganizerAction::Tool("list_machines".into())));
+    call.on_command(Command::Reply(id.expect("vai ao controlador").0, tool_reply("esta", true)));
+    assert!(event(&events, |e| matches!(e, VoiceEvent::TurnDone).then_some(())).is_some(), "respondida, a ação sai da tela");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_tool_outside_the_catalog_is_refused() {
+    let (home, (tx, _events)) = (home(), async_channel::unbounded());
+    let options = CallOptions { tools: catalog(&organizer::tools_for(&[])), ..home.options() };
+    let mut call = call(&options, &tx);
+    call.spoken.heard(now());
+    for tool in ["read_screen", "quiet", "rm"] {
+        assert_eq!(ask(&mut call, tool, json!({"on": true})).await.await.unwrap()["success"], false, "{tool}");
+    }
+}
+
+#[test]
+fn the_opening_lists_every_tool_with_its_arguments() {
+    let home = home();
+    let options = home.options();
+    let served = [json!({"name": "integration_call", "description": "Chama uma integração.", "inputSchema": {"type": "object",
+        "properties": {"integration": {"type": "string"}, "arguments": {"type": "object"}}, "required": ["integration"]}})];
+    let text = opening(&options, &options.tools, &served);
+    for tool in options.tools.as_array().unwrap() { assert!(text.contains(&format!("- {}(", tool["name"].as_str().unwrap())), "{}", tool["name"]); }
+    assert!(!text.contains("- quiet("));
+    let line = |name: &str| text.lines().find(|l| l.starts_with(&format!("- {name}("))).unwrap_or_default().to_owned();
+    assert!(line("send_to_session").contains("request: string") && line("send_to_session").contains("session?: string"), "{}", line("send_to_session"));
+    assert!(line("set_mode").contains("mode: direto|planejar"), "{}", line("set_mode"));
+    assert!(line("integration_call").contains("arguments?: object"), "{}", line("integration_call"));
+    assert!(text.contains(&options.context) && text.trim_end().ends_with(START));
+}
+
+/// O `agy` do teste: abre com `opened` e encerra a conversa quando `over` é avisado.
+struct FakeHost { opened: Result<(), String>, over: tokio::sync::Notify, closed: tokio::sync::watch::Sender<bool> }
+
+impl Host for FakeHost {
+    fn open(&self, _: Brief, _: Arc<CallAudio>) -> BoxFuture<'_, Result<(), String>> { Box::pin(std::future::ready(self.opened.clone())) }
+    fn over(&self) -> BoxFuture<'_, ()> { Box::pin(self.over.notified()) }
+    fn close(&self) -> BoxFuture<'_, ()> { Box::pin(async { self.closed.send_replace(true); }) }
+}
+
+/// A falha que encerrou a chamada, se houve, e se o `agy` já estava fechado quando a tela soube do fim.
+async fn ended(host: Arc<FakeHost>, stop: bool) -> (Option<VoiceFailure>, bool) {
+    let home = home();
+    let (tx, events) = async_channel::unbounded();
+    let (_tools_tx, tools) = async_channel::unbounded();
+    let options = GoogleOptions { call: home.options(), host: host.clone(), tools, served: Vec::new(), device: Arc::default() };
+    let voice = Voice::start_google(options, tx);
+    if stop { voice.stop(); }
+    let mut failure = None;
+    loop {
+        match events.recv().await.expect("a chamada avisa o fim") {
+            VoiceEvent::Failed(why) => failure = Some(why),
+            VoiceEvent::Phase(Phase::Closed) => return (failure, *host.closed.borrow()),
+            _ => {}
+        }
+    }
+}
+
+fn host(opened: Result<(), String>) -> Arc<FakeHost> {
+    Arc::new(FakeHost { opened, over: tokio::sync::Notify::new(), closed: tokio::sync::watch::channel(false).0 })
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_way_the_call_ends_closes_the_agy_first() {
+    let (failure, closed) = ended(host(Err("sem login".into())), false).await;
+    assert!(matches!(failure, Some(VoiceFailure::GoogleOpen(why)) if why == "sem login") && closed);
+    let over = host(Ok(()));
+    over.over.notify_one();
+    let (failure, closed) = ended(over, false).await;
+    assert!(matches!(failure, Some(VoiceFailure::GoogleClosed)) && closed);
+    let (failure, closed) = ended(host(Ok(())), true).await;
+    assert!(failure.is_none() && closed, "parar também fecha");
+    let (failure, closed) = ended(host(Ok(())), false).await;
+    assert!(matches!(failure, Some(VoiceFailure::Timeout)) && closed, "aparelho que nunca oferece");
+}
+
+#[test]
+fn the_answer_uses_the_loopback_only_when_there_is_nothing_else() {
+    let sdp = "a=candidate:1 1 udp 2130706431 127.0.0.1 5000 typ host\r\n";
+    let ips = answer_ips(sdp, Some(IpAddr::from([127, 0, 0, 1])));
+    assert!(ips.len() == 1 || ips.iter().all(|ip| !ip.is_loopback()), "{ips:?}");
+    assert!(!ips.is_empty());
+}

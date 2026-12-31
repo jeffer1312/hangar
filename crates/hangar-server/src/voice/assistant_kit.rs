@@ -25,7 +25,7 @@ const NEEDS_SESSION: &str = "memory_voice_needs_session";
 const HERE_WITHIN: Duration = Duration::from_secs(3);
 
 /// As ferramentas do Assistente que a voz não tem no `hangar`; as outras repetiriam as dela no catálogo de todo turno.
-const TOOLS: &[&str] = &["assistant_pending_track", "assistant_pending_resolve", "assistant_suggest_task", "assistant_propose_action",
+pub(super) const TOOLS: &[&str] = &["assistant_pending_track", "assistant_pending_resolve", "assistant_suggest_task", "assistant_propose_action",
     "assistant_journal_search", "assistant_journal_read", "assistant_journal_update"];
 
 const SAME_ASSISTANT: &str = "Você é o Assistente do Hangar do dono, falando por voz: o mesmo da tela Assistente, com as mesmas instruções, \
@@ -38,6 +38,7 @@ agora, pelas suas ferramentas; cartão é só para o que ele quer decidir depois
 pub(crate) struct Round {
     st: Arc<AppState>,
     id: String,
+    pub(super) token: String,
 }
 
 impl Drop for Round {
@@ -73,7 +74,8 @@ pub(crate) async fn kit(st: &Arc<AppState>, own: &SelfApi, call: u64) -> (Assist
             let id = format!("voice-{call}");
             let token = st.assistant.begin_round(&id, RoundTrigger::Manual);
             st.assistant.set_cards_only(&id, true);
-            (Some(Round { st: st.clone(), id }), Some(own.assistant_mcp(&token, TOOLS)))
+            let mcp = own.assistant_mcp(&token, TOOLS);
+            (Some(Round { st: st.clone(), id, token }), Some(mcp))
         }
         Err(missing) => { super::log(format!("voice without the assistant: {missing:?}")); (None, None) }
     };

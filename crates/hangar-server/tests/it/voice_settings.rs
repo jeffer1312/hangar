@@ -51,6 +51,33 @@ async fn invalid_voice_and_unknown_account_are_refused() {
 }
 
 #[tokio::test]
+async fn the_provider_is_kept_by_a_client_that_does_not_know_it_and_the_reading_says_which_ones_serve() {
+    let home = tempfile::tempdir().unwrap();
+    let addr = crate::voice_support::server(home.path()).await;
+    let google = |body: &Value| body["providers"].as_array().unwrap().iter().find(|p| p["id"] == "google").cloned().unwrap();
+    let (_, body) = get(addr, fake::OWNER).await;
+    assert_eq!(body["settings"]["provider"], "codex");
+    assert_eq!(google(&body), json!({"id": "google", "available": false, "reason": "google_missing"}));
+
+    let old = json!({"voice": "sol", "codex_account": "default", "organizer": {"direct": {"effort": "low"}, "plan": {"effort": "low"}}});
+    let mut chosen = old.clone(); chosen["provider"] = json!("google");
+    assert_eq!(put(addr, chosen).await.1["settings"]["provider"], "google");
+    assert_eq!(put(addr, old).await.1["settings"]["provider"], "google", "o cliente antigo não apaga a escolha");
+    let (_, body) = get(addr, fake::OWNER).await;
+    assert_eq!((&body["settings"]["provider"], &body["enabled"]), (&json!("google"), &json!(false)), "sem o agy a voz escolhida não abre");
+}
+
+#[tokio::test]
+async fn the_google_voice_is_saved_without_any_codex_account() {
+    let home = tempfile::tempdir().unwrap();
+    let addr = crate::voice_support::server_with_accounts(home.path(), Vec::new()).await;
+    let body = json!({"voice": "sol", "codex_account": "default", "organizer": {"direct": {"effort": "low"}, "plan": {"effort": "low"}}});
+    assert_eq!(put(addr, body.clone()).await, (400, json!({"error_code": "unknown_account"})));
+    let mut google = body; google["provider"] = json!("google");
+    assert_eq!(put(addr, google).await.0, 200);
+}
+
+#[tokio::test]
 async fn no_codex_account_means_unavailable_and_guest_token_refused() {
     let home = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(home.path().join(".claude")).unwrap();

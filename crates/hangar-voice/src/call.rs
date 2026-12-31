@@ -5,6 +5,7 @@ use super::assistant::{AssistantKit, Remember, is_voice_file_id};
 use super::organizer::{Effective, MIC_VOICE_LEVEL, Mode, ModeModel, ModeModels, Planner, REPEAT_NOTE, Results, SpeechHold,
     SendGate, SpokenTurns, ToolCall, finish_request, parse_tool, send_allowed, settings_update, spoken_input, tool_reply,
     organizer_start};
+use super::memory::Kind;
 use super::rpc::{Incoming, Rpc, RpcError, handshake};
 use serde_json::{Value, json};
 use std::{collections::VecDeque, path::PathBuf, sync::{Arc, atomic::{AtomicBool, Ordering}}, time::{Duration, Instant}};
@@ -17,7 +18,13 @@ pub enum VoiceFailure { AppServer, Realtime(String), Network, Timeout, Organizer
     /// A conversa falada caiu sem a chamada acabar: espera uma oferta nova.
     AudioLost,
     /// Nenhuma oferta nova veio no prazo depois da queda do áudio: a chamada acabou.
-    AudioLostEnded }
+    AudioLostEnded,
+    /// O aparelho e este servidor não acharam caminho de rede para o áudio (voz do Google).
+    DeviceNetwork,
+    /// A voz do Google não abriu; o motivo vai à tela.
+    GoogleOpen(String),
+    /// O `agy` encerrou a conversa falada.
+    GoogleClosed }
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum Activity { #[default] Idle, Thinking, Searching, Working }
 pub enum VoiceEvent {
@@ -140,7 +147,7 @@ pub struct CallOptions { pub voice: Option<String>, pub context: String, pub tar
 /// Sobe o app-server: o filho de verdade em produção, um falso nos testes.
 pub type Spawn = Box<dyn FnOnce() -> futures_util::future::BoxFuture<'static, Result<(Rpc, async_channel::Receiver<Incoming>), RpcError>> + Send>;
 
-enum Command { Retarget(String, String, Option<PathBuf>), Result(String, String), Listen(String, bool), Heard(String, String), PlanFailed(String), Reply(Value, Value), SetMode(Mode), Models(ModeModels), Answer(String), PlanDelivered,
+pub(crate) enum Command { Retarget(String, String, Option<PathBuf>), Result(String, String), Listen(String, bool), Heard(String, String), PlanFailed(String), Reply(Value, Value), SetMode(Mode), Models(ModeModels), Answer(String), PlanDelivered,
     Sessions(Vec<String>), Jev { turn: String, speech: Option<String>, note: Option<String> },
     /// Número da oferta, SDP e a nota da sessão na tela do aparelho que ofereceu.
     Offer(u64, String, String), Live, Level(f32), Detached }
@@ -154,6 +161,18 @@ impl Voice {
         let (stopped, stop) = (Arc::new(AtomicBool::new(false)), Arc::new(Notify::new()));
         tokio::spawn(call(options, spawn, events, inbox, stopped.clone(), stop.clone()));
         Voice { commands, stopped, stop }
+    }
+    /// A chamada na voz do Google: o mesmo par de canais, com outro motor atrás.
+    pub fn start_google(options: super::google::GoogleOptions, events: async_channel::Sender<VoiceEvent>) -> Voice {
+        let (commands, mut inbox) = mpsc::unbounded_channel();
+        let (stopped, stop) = (Arc::new(AtomicBool::new(false)), Arc::new(Notify::new()));
+        let voice = Voice { commands, stopped: stopped.clone(), stop: stop.clone() };
+        tokio::spawn(async move {
+            log("call start provider=google");
+            let host = options.host.clone();
+            supervise(super::google::run(options, &events, &mut inbox), host.close(), &events, &stopped, &stop).await;
+        });
+        voice
     }
     /// Oferta WebRTC de um aparelho: a primeira abre a conversa falada; as seguintes são a passagem para ele.
     /// A resposta volta com o mesmo `seq`.
@@ -196,7 +215,7 @@ impl Voice {
 
 /// Só o tipo: a mensagem de `Realtime` vem do servidor e pode repetir o texto enviado.
 fn failure_kind(failure: &VoiceFailure) -> String {
-    match failure { VoiceFailure::Realtime(_) => "Realtime".to_owned(), other => format!("{other:?}") }
+    match failure { VoiceFailure::Realtime(_) => "Realtime".to_owned(), VoiceFailure::GoogleOpen(_) => "GoogleOpen".to_owned(), other => format!("{other:?}") }
 }
 
 /// Comando que espera (`--watch`, `tail -f`) prende o turno do organizador e a voz fica sem resposta: passou disto, interrompe.
@@ -253,14 +272,22 @@ fn log_notification(method: &str, params: &Value, ours: bool, last_delta: &mut O
 async fn call(options: CallOptions, spawn: Spawn, events: async_channel::Sender<VoiceEvent>, mut inbox: mpsc::UnboundedReceiver<Command>,
     stopped: Arc<AtomicBool>, stop: Arc<Notify>) {
     log(format!("call start voice={}", options.voice.as_deref().unwrap_or("default")));
+    // Largar o future derruba o app-server (kill_on_drop): não há o que fechar depois.
+    supervise(run_call(options, spawn, &events, &mut inbox, &stopped), std::future::ready(()), &events, &stopped, &stop).await;
+}
+
+/// A chamada do começo ao fim, com os dois avisos de fase. Parar vale em qualquer fase; `close` roda em todo fim, antes de a tela
+/// saber dele.
+async fn supervise(run: impl Future<Output = Result<(), VoiceFailure>>, close: impl Future<Output = ()>, events: &async_channel::Sender<VoiceEvent>,
+    stopped: &AtomicBool, stop: &Notify) {
     log("phase Connecting");
     let _ = events.send(VoiceEvent::Phase(Phase::Connecting)).await;
-    // Parar vale em qualquer fase: largar o future derruba o app-server (kill_on_drop).
     let outcome = tokio::select! {
-        outcome = run_call(options, spawn, &events, &mut inbox, &stopped) => outcome,
+        outcome = run => outcome,
         _ = stop.notified() => { log("stop requested"); Ok(()) },
     };
     stopped.store(true, Ordering::Relaxed);
+    close.await;
     match &outcome { Ok(()) => log("call end ok"), Err(failure) => log(format!("call end failure={}", failure_kind(failure))) }
     if let Err(failure) = outcome { let _ = events.send(VoiceEvent::Failed(failure)).await; }
     log("phase Closed");
@@ -300,7 +327,7 @@ fn rpc_error_kind(error: &RpcError) -> &'static str {
 /// (nota do organizador, primeira conversa, preferências da voz) pela memória de agora. Ilegível: abre sem memória e sem
 /// convite de perfil; a tela mostra o erro. Vazia: a voz convida ao conectar, porque o organizador só fala depois de a pessoa
 /// falar; `invite` falso é o organizador trocado no meio da chamada, que já passou desse convite.
-fn memory_context(file: &std::path::Path, style: super::settings::Style, assistant: Option<&AssistantKit>, invite: bool) -> (String, bool, String) {
+pub(crate) fn memory_context(file: &std::path::Path, style: super::settings::Style, assistant: Option<&AssistantKit>, invite: bool) -> (String, bool, String) {
     let invite = invite && assistant.is_none_or(|kit| !kit.known);
     let today = chrono::Local::now().date_naive();
     // Quem fala também parafraseia: sem as preferências, ela resumia e enchia a espera apesar do que ele pediu.
@@ -330,6 +357,67 @@ pub(crate) async fn remember_shared(assistant: Option<&AssistantKit>, file: &std
         if !matches!(gone, Ok(Ok(true))) { reply.push_str(&format!(" A antiga {old} continua no arquivo da voz: apague com forget.")); }
     }
     Some(Ok(reply))
+}
+
+/// O que o `remember` fez. `preference`: o texto que passa a valer na fala desta chamada.
+pub(crate) struct Remembered { pub reply: Value, pub saved: bool, pub preference: Option<String>, pub outcome: &'static str }
+
+impl Remembered {
+    fn refused(why: impl Into<String>, outcome: &'static str) -> Self { Self { reply: tool_reply(why, false), saved: false, preference: None, outcome } }
+    fn saved(reply: String, kind: Kind, text: String) -> Self {
+        Self { reply: tool_reply(reply, true), saved: true, preference: (kind == Kind::Preferencia).then_some(text), outcome: "remembered" }
+    }
+}
+
+/// `remember` na Memória do Hangar ou, com ela desligada, no arquivo da voz.
+pub(crate) async fn remember_note(assistant: Option<&AssistantKit>, file: &std::path::Path, note: Remember) -> Remembered {
+    let Remember { kind, text, replaces, .. } = note.clone();
+    match remember_shared(assistant, file, note).await {
+        Some(Ok(reply)) => return Remembered::saved(reply, kind, text),
+        Some(Err(why)) => return Remembered::refused(why, "memory-io"),
+        None => {}
+    }
+    let today = chrono::Local::now().date_naive();
+    // I/O de arquivo fora do worker da chamada (a trava é compartilhada com a rota DELETE).
+    let (file, said) = (file.to_owned(), text.clone());
+    let done = tokio::task::spawn_blocking(move || super::memory::remember(&file, kind, &text, replaces.as_deref(), today)).await
+        .inspect_err(|e| log(format!("memory task failed op=remember panic={}", e.is_panic()))).ok();
+    match done {
+        None => Remembered::refused("Não consegui gravar a memória.", "memory-io"),
+        Some(Ok(entry)) => { let reply = super::memory::saved_reply(&entry, &said); Remembered::saved(reply, entry.kind, entry.text) }
+        Some(Err(super::memory::Refusal::Full(list))) => {
+            let ids: Vec<String> = list.iter().map(|e| format!("{} {}", e.id, e.text)).collect();
+            Remembered::refused(format!("Memória cheia ({}). Substitua uma com replaces ou apague com forget:\n{}",
+                super::memory::MAX_ENTRIES, ids.join("\n")), "memory-full")
+        }
+        Some(Err(super::memory::Refusal::Unknown(missing))) => Remembered::refused(format!("Não existe memória {missing}."), "memory-unknown"),
+        Some(Err(super::memory::Refusal::Empty)) => Remembered::refused("Memória vazia não é guardada.", "memory-empty"),
+        Some(Err(super::memory::Refusal::Io(why))) => Remembered::refused(format!("Não consegui gravar a memória: {why}"), "memory-io"),
+    }
+}
+
+/// O desfecho do `forget` que apagou.
+pub(crate) const FORGOT: &str = "forgot";
+
+pub(crate) async fn forget_note(assistant: Option<&AssistantKit>, file: &std::path::Path, memory: String, session: String) -> (Value, &'static str) {
+    let shared = match assistant.filter(|_| !is_voice_file_id(&memory)) {
+        Some(kit) => kit.memory.forget(memory.clone(), session).await,
+        None => None,
+    };
+    let gone = || (tool_reply("Apagado; já não vale nesta conversa.", true), FORGOT);
+    match shared {
+        Some(Ok(())) => return gone(),
+        Some(Err(why)) => return (tool_reply(why, false), "memory-io"),
+        None => {}
+    }
+    let file = file.to_owned();
+    let done = tokio::task::spawn_blocking(move || super::memory::forget(&file, &memory)).await
+        .inspect_err(|e| log(format!("memory task failed op=forget panic={}", e.is_panic()))).ok();
+    match done {
+        Some(Ok(true)) => gone(),
+        Some(Ok(false)) => (tool_reply("Essa memória não existe.", false), "forget-unknown"),
+        Some(Err(_)) | None => (tool_reply("Não consegui ler a memória para apagar.", false), "memory-io"),
+    }
 }
 
 /// O prompt da voz é fixo desde a abertura: a preferência nova entra como contexto, que não é falado.
@@ -957,69 +1045,18 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                         ToolCall::PairSessions(a, b) => { let _ = events.send(VoiceEvent::PairSessions(CallId(id), a, b)).await; "pair" }
                         ToolCall::UnpairSession(name) => { let _ = events.send(VoiceEvent::UnpairSession(CallId(id), name)).await; "unpair" }
                         ToolCall::Remember { kind, text, replaces } => {
-                            let note = Remember { kind, text: text.clone(), replaces: replaces.clone(), session: target.clone() };
-                            match remember_shared(options.assistant.as_ref(), &memory_file, note).await {
-                                Some(Ok(reply)) => {
-                                    let _ = rpc.respond(id, tool_reply(reply, true)).await;
-                                    let _ = events.send(VoiceEvent::MemoryChanged).await;
-                                    if kind == super::memory::Kind::Preferencia { new_prefs.push(tell_preference(&rpc, &thread, &text).await); }
-                                    "remembered"
-                                }
-                                Some(Err(why)) => { let _ = rpc.respond(id, tool_reply(why, false)).await; "memory-io" }
-                                None => {
-                                    let today = chrono::Local::now().date_naive();
-                                    // I/O de arquivo fora do worker da chamada (a trava é compartilhada com a rota DELETE).
-                                    let (file, said) = (memory_file.clone(), text.clone());
-                                    let done = tokio::task::spawn_blocking(move || super::memory::remember(&file, kind, &text, replaces.as_deref(), today)).await
-                                        .inspect_err(|e| log(format!("memory task failed op=remember panic={}", e.is_panic()))).ok();
-                                    match done {
-                                        None => { let _ = rpc.respond(id, tool_reply("Não consegui gravar a memória.", false)).await; "memory-io" }
-                                        Some(Ok(entry)) => {
-                                            let _ = rpc.respond(id, tool_reply(super::memory::saved_reply(&entry, &said), true)).await;
-                                            let _ = events.send(VoiceEvent::MemoryChanged).await;
-                                            if entry.kind == super::memory::Kind::Preferencia { new_prefs.push(tell_preference(&rpc, &thread, &entry.text).await); }
-                                            "remembered"
-                                        }
-                                        Some(Err(super::memory::Refusal::Full(list))) => {
-                                            let ids: Vec<String> = list.iter().map(|e| format!("{} {}", e.id, e.text)).collect();
-                                            let _ = rpc.respond(id, tool_reply(format!("Memória cheia ({}). Substitua uma com replaces ou apague com forget:\n{}",
-                                                super::memory::MAX_ENTRIES, ids.join("\n")), false)).await;
-                                            "memory-full"
-                                        }
-                                        Some(Err(super::memory::Refusal::Unknown(missing))) => { let _ = rpc.respond(id, tool_reply(format!("Não existe memória {missing}."), false)).await; "memory-unknown" }
-                                        Some(Err(super::memory::Refusal::Empty)) => { let _ = rpc.respond(id, tool_reply("Memória vazia não é guardada.", false)).await; "memory-empty" }
-                                        Some(Err(super::memory::Refusal::Io(why))) => { let _ = rpc.respond(id, tool_reply(format!("Não consegui gravar a memória: {why}"), false)).await; "memory-io" }
-                                    }
-                                }
-                            }
+                            let note = Remember { kind, text, replaces, session: target.clone() };
+                            let done = remember_note(options.assistant.as_ref(), &memory_file, note).await;
+                            let _ = rpc.respond(id, done.reply).await;
+                            if done.saved { let _ = events.send(VoiceEvent::MemoryChanged).await; }
+                            if let Some(text) = done.preference { new_prefs.push(tell_preference(&rpc, &thread, &text).await); }
+                            done.outcome
                         }
                         ToolCall::Forget(memory) => {
-                            let shared = match options.assistant.as_ref().filter(|_| !is_voice_file_id(&memory)) {
-                                Some(kit) => kit.memory.forget(memory.clone(), target.clone()).await,
-                                None => None,
-                            };
-                            match shared {
-                                Some(Ok(())) => {
-                                    let _ = rpc.respond(id, tool_reply("Apagado; já não vale nesta conversa.", true)).await;
-                                    let _ = events.send(VoiceEvent::MemoryChanged).await;
-                                    "forgot"
-                                }
-                                Some(Err(why)) => { let _ = rpc.respond(id, tool_reply(why, false)).await; "memory-io" }
-                                None => {
-                                    let file = memory_file.clone();
-                                    let done = tokio::task::spawn_blocking(move || super::memory::forget(&file, &memory)).await
-                                        .inspect_err(|e| log(format!("memory task failed op=forget panic={}", e.is_panic()))).ok();
-                                    match done {
-                                        Some(Ok(true)) => {
-                                            let _ = rpc.respond(id, tool_reply("Apagado; já não vale nesta conversa.", true)).await;
-                                            let _ = events.send(VoiceEvent::MemoryChanged).await;
-                                            "forgot"
-                                        }
-                                        Some(Ok(false)) => { let _ = rpc.respond(id, tool_reply("Essa memória não existe.", false)).await; "forget-unknown" }
-                                        Some(Err(_)) | None => { let _ = rpc.respond(id, tool_reply("Não consegui ler a memória para apagar.", false)).await; "memory-io" }
-                                    }
-                                }
-                            }
+                            let (reply, outcome) = forget_note(options.assistant.as_ref(), &memory_file, memory, target.clone()).await;
+                            let _ = rpc.respond(id, reply).await;
+                            if outcome == FORGOT { let _ = events.send(VoiceEvent::MemoryChanged).await; }
+                            outcome
                         }
                         ToolCall::FollowSession(name) => { let _ = events.send(VoiceEvent::FollowSession(CallId(id), name)).await; "follow" }
                         ToolCall::UnfollowSession(name) => { let _ = events.send(VoiceEvent::UnfollowSession(CallId(id), name)).await; "unfollow" }

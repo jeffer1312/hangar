@@ -1,7 +1,8 @@
 //! O `agy` da ligação do número de agente: uma pasta própria com o agente `ligacao`, sem terminal, sem arquivos e
 //! sem a web, cujo único MCP é a ponte `hangar-server mcp-stdio --call` na identidade limitada da ligação. Roda
 //! num tmux próprio (`-L`, sem a configuração da pessoa), sem janela, com o ambiente limpo e o microfone falso pelo
-//! `ANTIGRAVITY_MIC`. Duas camadas fecham as ferramentas: o agente (`tools: []`, `excludeDefaultComponents`,
+//! `ANTIGRAVITY_MIC`. A voz do Google na Voz ao vivo usa o mesmo agente, com outra pasta e outro soquete; no Windows ela abre
+//! sem tmux, pelos mesmos argumentos e ambiente. Duas camadas fecham as ferramentas: o agente (`tools: []`, `excludeDefaultComponents`,
 //! `inheritCustomizations: false`) e as regras do `--settings` desta sessão.
 use std::io;
 use std::path::{Path, PathBuf};
@@ -16,6 +17,9 @@ pub const AGENT: &str = "ligacao";
 pub const SOCKET: &str = "hangar-agent-call";
 /// O que o ambiente limpo leva do ambiente de quem lança.
 const KEPT: [&str; 5] = ["HOME", "PATH", "LANG", "USER", "SHELL"];
+/// O mesmo no Windows: sem elas o `agy` não acha a casa da pessoa nem abre soquete.
+const KEPT_WINDOWS: [&str; 18] = ["USERPROFILE", "HOMEDRIVE", "HOMEPATH", "USERNAME", "PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE",
+    "COMSPEC", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS"];
 /// Quanto o agy tem para sair depois do SIGTERM, antes do SIGKILL.
 const GRACE: Duration = Duration::from_secs(3);
 /// Quanto se espera o agy sair depois do SIGKILL.
@@ -53,7 +57,7 @@ ToolName uma destas: {}. Você não tem terminal, arquivos nem a web.", tools.jo
     format!("---\nname: {AGENT}\ndescription: {}\nmainAgent: true\nsubagent: false\ntools: []\nexcludeDefaultComponents: true\n\
 inheritCustomizations: false\nmcpServers:\n  - name: {}\n    command: {}\n    args: {}\n---\n\n# Ligação do agente\n\n{}\n\n\
 ## Ferramentas\n\n{tools_section}\n",
-        quote("A voz do Assistente do Hangar na ligação do WhatsApp do agente."), quote(AGENT),
+        quote("A voz do Assistente do Hangar numa conversa falada."), quote(AGENT),
         quote(&mcp.program.to_string_lossy()), Value::from(mcp.args.clone()), instructions.trim())
 }
 
@@ -69,23 +73,49 @@ pub fn settings() -> String {
 /// a conversa.
 #[must_use]
 pub fn pane_command(agy: &Path, inherited: &dyn Fn(&str) -> Option<String>, mic: &str, opening: &str) -> Vec<String> {
-    let mut argv = vec!["env".to_owned(), "-i".to_owned()];
-    for key in KEPT {
-        if let Some(value) = inherited(key) {
-            argv.push(format!("{key}={value}"));
-        }
-    }
-    if inherited("LANG").is_none() {
-        argv.push("LANG=C.UTF-8".to_owned());
-    }
-    argv.extend(["TERM=xterm-256color".to_owned(), "COLORTERM=truecolor".to_owned()]);
-    let process = crate::env::process_env(&crate::Account::default(), std::iter::empty()).without_browser();
-    argv.extend(process.set.into_iter().map(|(key, value)| format!("{key}={value}")));
-    argv.push(format!("ANTIGRAVITY_MIC={mic}"));
-    argv.push(agy.to_string_lossy().into_owned());
-    argv.extend(["--agent".to_owned(), AGENT.to_owned(), "--no-server".to_owned(), "--settings".to_owned(), settings(),
-        "--prompt-interactive".to_owned(), opening.to_owned()]);
+    let mut argv = clean_env(agy, &call_env(false, inherited, mic));
+    argv.extend(call_args(None, &settings()));
+    argv.extend(["--prompt-interactive".to_owned(), opening.to_owned()]);
     argv
+}
+
+/// Como o [`pane_command`], com o modelo escolhido e a primeira mensagem lida de `opening`: a da Voz ao vivo leva a lista das
+/// ferramentas, e o tmux recusa um comando desse tamanho.
+#[must_use]
+pub fn pane_command_from_file(agy: &Path, inherited: &dyn Fn(&str) -> Option<String>, mic: &str, model: &str, opening: &Path) -> Vec<String> {
+    let mut argv = vec!["sh".to_owned(), "-c".to_owned(), r#"opening=$(cat "$0") && exec "$@" --prompt-interactive "$opening""#.to_owned(),
+        opening.to_string_lossy().into_owned()];
+    argv.extend(clean_env(agy, &call_env(false, inherited, mic)));
+    argv.extend(call_args(Some(model), &settings()));
+    argv
+}
+
+/// `env -i` com `env` e o programa.
+fn clean_env(agy: &Path, env: &[(String, String)]) -> Vec<String> {
+    ["env".to_owned(), "-i".to_owned()].into_iter().chain(env.iter().map(|(key, value)| format!("{key}={value}")))
+        .chain([agy.to_string_lossy().into_owned()]).collect()
+}
+
+/// O ambiente inteiro do `agy` da ligação: o mínimo de quem lança e o login no arquivo da conta padrão, sem navegador.
+#[must_use]
+pub fn call_env(windows: bool, inherited: &dyn Fn(&str) -> Option<String>, mic: &str) -> Vec<(String, String)> {
+    let kept: &[&str] = if windows { &KEPT_WINDOWS } else { &KEPT };
+    let mut env: Vec<(String, String)> = kept.iter().filter_map(|key| Some(((*key).to_owned(), inherited(key)?))).collect();
+    if !windows && inherited("LANG").is_none() {
+        env.push(("LANG".to_owned(), "C.UTF-8".to_owned()));
+    }
+    env.extend([("TERM".to_owned(), "xterm-256color".to_owned()), ("COLORTERM".to_owned(), "truecolor".to_owned())]);
+    env.extend(crate::env::process_env(&crate::Account::default(), std::iter::empty()).without_browser().set);
+    env.push(("ANTIGRAVITY_MIC".to_owned(), mic.to_owned()));
+    env
+}
+
+/// Os argumentos do `agy` da ligação, menos a primeira mensagem. `settings`: as regras de [`settings`] ou o arquivo com elas.
+#[must_use]
+pub fn call_args(model: Option<&str>, settings: &str) -> Vec<String> {
+    let mut args = vec!["--agent".to_owned(), AGENT.to_owned(), "--no-server".to_owned(), "--settings".to_owned(), settings.to_owned()];
+    if let Some(model) = model { args.extend(["--model".to_owned(), model.to_owned()]); }
+    args
 }
 
 /// O tmux da ligação. `program` e `env` são do tmux em si; o `agy` recebe só o ambiente do `pane_command`.

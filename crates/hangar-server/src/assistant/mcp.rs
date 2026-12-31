@@ -412,6 +412,19 @@ pub fn router(st: Arc<AppState>, api: Router, tools: Arc<Tools>) -> Router {
         .layer(axum::middleware::from_fn_with_state(st, gate))
 }
 
+/// Do catálogo da rodada, as ferramentas nomeadas, para quem as oferece por outro MCP.
+pub(crate) fn catalog_of(names: &[&str]) -> Vec<Tool> { TOOLS.iter().filter(|tool| names.contains(&&*tool.name)).cloned().collect() }
+
+/// Uma ferramenta na rodada do token, com as mesmas regras do `/mcp/assistant/`.
+pub(crate) async fn call_in_round(st: &Arc<AppState>, api: &Router, tools: &Arc<Tools>, token: &str, name: &str, raw: JsonObject) -> CallToolResult {
+    let handler = Handler { st: st.clone(), api: api.clone(), tools: tools.clone() };
+    let outcome = match st.assistant.round_for_token(token.as_bytes()) {
+        Some(round) => Box::pin(handler.call(&round, name, raw)).await,
+        None => Err(super::ROUND_CLOSED.into()),
+    };
+    outcome.unwrap_or_else(|msg| CallToolResult::error(vec![ContentBlock::text(msg)]))
+}
+
 /// Só desta máquina e só com o token de uma rodada aberta; o bearer do dono não vale aqui.
 async fn gate(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, mut req: Request, next: Next) -> Response {
     let (client_ip, _) = st.cfg.trusted.resolve(peer.ip(), req.headers());

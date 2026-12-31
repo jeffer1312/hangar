@@ -22,6 +22,7 @@ use hangar_integrations::{IntegrationConfig, config_fingerprint};
 
 use crate::routes::AppState;
 
+pub(crate) use call::{VOICE_LIVE, turn_on};
 pub use round::spawn;
 pub use service::{ActiveRound, Assistant, RoundWrites, engine};
 pub(crate) use service::{ROUND_CLOSED, SharedHost, blocking, followup, lock};

@@ -6,6 +6,7 @@ pub mod assistant;
 pub mod call;
 pub mod computer;
 pub mod controller;
+pub mod google;
 pub mod jev;
 pub mod line;
 pub mod machines;
