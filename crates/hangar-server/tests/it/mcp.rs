@@ -298,7 +298,7 @@ async fn catalog_is_the_python_one_with_the_whole_open_request() {
             for (key, schema) in python["inputSchema"]["properties"].as_object().unwrap() {
                 assert_eq!(&rust["inputSchema"]["properties"][key], schema, "parâmetro {key} do html_render igual ao Python");
             }
-            for added in ["path", "before_after"] { assert!(rust["inputSchema"]["properties"][added].is_object(), "falta {added} no html_render"); }
+            for added in ["path", "before_after", "presentation"] { assert!(rust["inputSchema"]["properties"][added].is_object(), "falta {added} no html_render"); }
             continue;
         }
         // `link` e `initial_prompt` vieram depois do Python: ligam como filha uma sessão já aberta.
@@ -588,6 +588,8 @@ async fn an_unreadable_guests_file_keeps_an_identified_session_off_the_owner_too
     assert!(failed(&read) && first_text(&read).starts_with("sessions_guests_unreadable"), "ler arquivo do disco é do dono: {read}");
     let read = mcp.call("html_render", json!({"title": "Oi", "before_after": [{"before": "/tmp/a.png", "after": "/tmp/b.png"}]})).await;
     assert!(failed(&read) && first_text(&read).starts_with("sessions_guests_unreadable"), "ler imagem do disco é do dono: {read}");
+    let deck = mcp.call("html_render", json!({"title": "Oi", "presentation": {"scenes": [{"path": "/tmp/dono.html"}]}})).await;
+    assert!(failed(&deck) && first_text(&deck).starts_with("sessions_guests_unreadable"), "a apresentação lê arquivo do dono: {deck}");
     let sent = mcp.call("send", json!({"alvo": "s1", "texto": "oi"})).await;
     assert!(failed(&sent) && first_text(&sent).contains("convidados"), "{sent}");
     // Corromper o arquivo não leva a sessão identificada ao que é do dono.
@@ -1091,6 +1093,13 @@ async fn html_render_publishes_for_the_caller() {
     assert_eq!(pair["structuredContent"]["hangar_page"]["title"], "Tela");
     let gone = mcp.call("html_render", json!({"title": "Tela", "before_after": [{"before": dir.path().join("falta.png"), "after": shot}]})).await;
     assert!(failed(&gone) && first_text(&gone).starts_with("erro_pagina_imagem_ausente"), "{gone}");
+    let scenes = json!({"scenes": [{"title": "Onde fica", "html": "<p>aqui</p>"}, {"kind": "decisions", "items": [{"id": "nome", "question": "Qual nome?", "options": ["A", "B"]}]}]});
+    // Há agente que manda o objeto como texto.
+    for spec in [scenes.clone(), json!(scenes.to_string())] {
+        let deck = mcp.call("html_render", json!({"title": "Proposta", "presentation": spec})).await;
+        assert!(!failed(&deck), "{deck}");
+        assert_eq!(deck["structuredContent"]["hangar_page"]["presentation"]["scenes"], 2, "{deck}");
+    }
     let secret = dir.path().join("chave.txt");
     std::fs::write(&secret, "x").unwrap();
     for path in [json!(secret), json!("p.html"), json!(dir.path().join("falta.html"))] {

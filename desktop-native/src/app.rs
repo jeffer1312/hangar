@@ -110,6 +110,7 @@ mod orq_timeline;
 mod panes;
 pub(crate) mod page_card;
 mod page_fullscreen;
+pub(crate) mod presentation;
 mod queue;
 mod linked_children;
 mod linked_subagents;

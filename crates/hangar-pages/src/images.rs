@@ -59,38 +59,66 @@ pub(crate) fn load(path: &str) -> Result<String, InlineError> {
     Ok(format!("data:{kind};base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes)))
 }
 
-/// O total é contado a cada imagem: o mesmo arquivo citado milhares de vezes estouraria a memória
-/// antes de uma checagem só no fim. Cada caminho é lido uma vez por chamada.
-fn replace(html: &str, max: usize, mut on_error: impl FnMut(InlineError) -> Option<InlineError>) -> Result<String, InlineError> {
-    let mut failed = None;
-    let mut too_large = false;
-    let mut total = html.len();
-    let mut cache: HashMap<String, Option<String>> = HashMap::new();
-    let out = PATH.replace_all(html, |c: &Captures| {
-        if failed.is_some() || too_large { return c[0].to_owned(); }
-        let (path, quoted) = match (c.name("p"), c.name("u")) { (Some(p), _) => (p.as_str(), true), (_, Some(u)) => (u.as_str(), false), _ => unreachable!() };
-        if !cache.contains_key(path) {
-            let data = load(path).map_err(|e| failed = on_error(e)).ok();
-            cache.insert(path.to_owned(), data);
+/// As imagens de um documento. O total é contado a cada uma: o mesmo arquivo citado milhares de vezes estouraria a memória
+/// antes de uma checagem só no fim. Cada caminho é lido uma vez. Na publicação, a que falta ou não é imagem recusa a
+/// página; no rascunho ela entra em `missing` e a página segue.
+pub(crate) struct Images { draft: bool, max: usize, total: usize, read: HashMap<String, Option<String>>, pub(crate) missing: Vec<String> }
+
+impl Images {
+    pub(crate) fn new(draft: bool) -> Images { Images { draft, max: PAGE_MAX, total: 0, read: HashMap::new(), missing: Vec::new() } }
+
+    fn count(&mut self, bytes: usize) -> Result<(), InlineError> {
+        self.total += bytes;
+        if self.total > self.max { Err(InlineError::PageTooLarge) } else { Ok(()) }
+    }
+
+    fn data(&mut self, path: &str) -> Result<Option<&str>, InlineError> {
+        if !self.read.contains_key(path) {
+            let data = match load(path) {
+                Ok(data) => Some(data),
+                Err(_) if self.draft => { self.missing.push(path.to_owned()); None }
+                Err(e) => return Err(e),
+            };
+            self.read.insert(path.to_owned(), data);
         }
-        let Some(data) = cache[path].as_deref() else { return c[0].to_owned() };
-        total += data.len();
-        if total > max { too_large = true; return c[0].to_owned(); }
-        if quoted { let q = &c["q"]; format!("{q}{data}{q}") } else { format!("url({data})") }
-    }).into_owned();
-    if let Some(e) = failed { return Err(e); }
-    if too_large || out.len() > max { return Err(InlineError::PageTooLarge); }
-    Ok(out)
+        let size = self.read[path].as_ref().map_or(0, String::len);
+        self.count(size)?;
+        Ok(self.read[path].as_deref())
+    }
+
+    /// Campo que é só o endereço da imagem: o caminho absoluto vale inteiro, com espaço ou aspas.
+    pub(crate) fn address(&mut self, text: &str) -> Result<Option<String>, InlineError> {
+        static LOCAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:/[^/]|[a-z]:[\\/])").unwrap());
+        if !LOCAL.is_match(text) { return Ok(None); }
+        Ok(self.data(text)?.map(str::to_owned))
+    }
+
+    /// HTML, CSS ou JS: os caminhos citados nele.
+    pub(crate) fn markup(&mut self, html: &str) -> Result<String, InlineError> {
+        self.count(html.len())?;
+        let mut failed = None;
+        let out = PATH.replace_all(html, |c: &Captures| {
+            if failed.is_some() { return c[0].to_owned(); }
+            let (path, quoted) = match (c.name("p"), c.name("u")) { (Some(p), _) => (p.as_str(), true), (_, Some(u)) => (u.as_str(), false), _ => unreachable!() };
+            match self.data(path) {
+                Ok(Some(data)) if quoted => { let q = &c["q"]; format!("{q}{data}{q}") }
+                Ok(Some(data)) => format!("url({data})"),
+                Ok(None) => c[0].to_owned(),
+                Err(e) => { failed = Some(e); c[0].to_owned() }
+            }
+        }).into_owned();
+        failed.map_or(Ok(out), Err)
+    }
 }
 
 /// Publicação: qualquer imagem que falte ou não seja imagem recusa a página inteira.
-pub fn inline(html: &str) -> Result<String, InlineError> { replace(html, PAGE_MAX, Some) }
+pub fn inline(html: &str) -> Result<String, InlineError> { Images::new(false).markup(html) }
 
 /// Rascunho: o que falta vira lista e a página segue; só o tamanho total recusa.
 pub fn scan(html: &str) -> Result<Inlined, InlineError> {
-    let mut missing = Vec::new();
-    let html = replace(html, PAGE_MAX, |e| { if let Some(p) = e.path() { missing.push(p.to_owned()); } None })?;
-    Ok(Inlined { html, missing })
+    let mut images = Images::new(true);
+    let html = images.markup(html)?;
+    Ok(Inlined { html, missing: images.missing })
 }
 
 #[cfg(test)]
@@ -142,7 +170,7 @@ mod tests {
         let p = dir.path().join("a.png");
         std::fs::write(&p, PNG_1PX).unwrap();
         let html = format!("<img src=\"{}\">", p.display()).repeat(10);
-        let err = replace(&html, html.len() + 100, Some).unwrap_err();
+        let err = Images { max: html.len() + 100, ..Images::new(false) }.markup(&html).unwrap_err();
         assert!(matches!(err, InlineError::PageTooLarge));
     }
 }

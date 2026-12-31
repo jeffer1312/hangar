@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use super::chrome::{self, Job, Shot};
 use super::store::{NewPage, Store};
 use hangar_nav_client::is_html;
-use super::{HEIGHT_MAX, HEIGHT_MIN, HTML_MAX_CHARS, TITLE_MAX_CHARS, Theme, WIDTHS, images, theme};
+use super::{HEIGHT_MAX, HEIGHT_MIN, HTML_MAX_CHARS, TITLE_MAX_CHARS, Theme, WIDTHS, images, presentation, presentations, theme};
 use crate::nav_requests::TICKET_PARAM;
 use crate::routes::{AppState, INFO_REASON, cors, gate, on_connect_port, on_guest_port, pass, route_failed};
 
@@ -28,6 +28,8 @@ const MESSAGE: &str = "Mostrada ao leitor acima da resposta. Não mencione nem d
 const MESSAGE_LOCAL: &str = "Mostrada ao leitor acima da resposta. O endereço local abre no app desktop (o de outra máquina \
     pela porta repassada) e no app do celular pelo túnel de porta, só se a porta estiver na lista de portas desta sessão; \
     porta fora da lista ou app antigo no celular: publique de novo com `html` ou mande print pelo caminho absoluto.";
+const MESSAGE_PRESENTATION: &str = "Publicada: o dono vê um botão na conversa, abre em tela cheia e responde nela. A resposta chega aqui \
+    como mensagem dele. Se você depende dela, encerre o turno; não repita as escolhas em texto.";
 const OWNER_ON_PHONE: &str = "O dono está no celular agora.";
 const SHOT_WIDTH: u32 = 728;
 const DRAFT_WIDTH_MIN: u32 = 240;
@@ -44,6 +46,8 @@ pub struct PublishBody {
     html: Option<String>,
     #[serde(default)]
     url: Option<String>,
+    #[serde(default)]
+    presentation: Option<Value>,
     title: String,
     // Com sinal: altura negativa recebe a mensagem do limite, não "corpo inválido".
     #[serde(default)]
@@ -73,7 +77,7 @@ pub async fn publish_value(st: &AppState, body: Value) -> Value {
     }
 }
 
-struct Prepared { id: String, html: String, missing: Vec<String>, bin: Option<PathBuf> }
+struct Prepared { id: String, html: String, missing: Vec<String>, bin: Option<PathBuf>, presentation: Option<presentation::Presentation> }
 
 /// Endereço do modo URL, normalizado. O site abre no perfil do painel, que pode ter o login do Hangar.
 fn site_url(raw: &str) -> Result<String, Value> {
@@ -119,6 +123,7 @@ pub(crate) fn machine_name() -> Option<String> {
 
 async fn publish(st: &AppState, b: PublishBody) -> Value {
     let site = match (&b.html, &b.url) {
+        (None, None) if b.presentation.is_some() => None,
         (Some(html), None) => {
             let chars = html.chars().count();
             if chars == 0 || chars > HTML_MAX_CHARS { return fail("erro_pagina_invalida", "html precisa ter de 1 a 512000 caracteres"); }
@@ -151,25 +156,36 @@ async fn publish(st: &AppState, b: PublishBody) -> Value {
         announce(st, &b.session, &key, &conv, &out);
         return out;
     }
+    // A moldura das cenas é do Hangar e tira as cores do tema dele.
+    let own_theme = b.own_theme && b.presentation.as_ref().is_none_or(|spec| spec.get("scenes").is_none_or(Value::is_null));
     // `height` só vale para site: página com altura fixa rolaria dentro do quadro, em vez de seguir a conversa.
-    let (pages, chromium, draft, own_theme, html) = (st.pages.clone(), st.chromium, b.draft, b.own_theme, b.html.unwrap_or_default());
+    let (pages, chromium, draft, own_theme, html, spec) = (st.pages.clone(), st.chromium, b.draft, own_theme, b.html.unwrap_or_default(), b.presentation);
     let (key2, title2) = (key.clone(), title.clone());
     // Imagens, tema e gravação leem e escrevem disco: fora da thread do runtime.
     let prepared = tokio::task::spawn_blocking(move || -> Result<Prepared, Value> {
         let too_large = |e: images::InlineError| fail(e.code(), e.path().unwrap_or("a página com as imagens passa de 25 MiB"));
-        let (html, missing) = if draft {
+        let mut presentation = None;
+        let (html, missing) = if let Some(spec) = spec {
+            let read = |path: &str| page_file(path);
+            let built = presentation::build(&title2, spec, draft, hangar_core::ids::random_hex(16), &read).map_err(|e| match e {
+                presentation::BuildError::Invalid(why) => fail("erro_pagina_invalida", &why),
+                presentation::BuildError::Image(e) => too_large(e),
+            })?;
+            presentation = Some(built.info);
+            (built.html, built.missing)
+        } else if draft {
             images::scan(&html).map(|s| (s.html, s.missing)).map_err(too_large)?
         } else {
             (images::inline(&html).map_err(too_large)?, Vec::new())
         };
-        let page = NewPage { html, title: title2, height: None, heights: BTreeMap::new(), draft, own_theme, url: None };
+        let page = NewPage { html, title: title2, height: None, heights: BTreeMap::new(), draft, own_theme, url: None, presentation: presentation.clone() };
         let id = pages.save(&key2, &jsonl, &page).map_err(|e| {
             tracing::warn!(key = %key2, "página não gravada: {e}");
             fail("erro_pagina_nao_gravada", "não foi possível gravar a página")
         })?;
-        Ok(Prepared { id, html: theme::inject(&page.html, !own_theme), missing, bin: chromium() })
+        Ok(Prepared { id, html: theme::inject(&page.html, !own_theme), missing, bin: chromium(), presentation })
     }).await;
-    let Prepared { id, html, missing, bin } = match prepared {
+    let Prepared { id, html, missing, bin, presentation } = match prepared {
         Ok(Ok(p)) => p,
         Ok(Err(v)) => return v,
         Err(e) => {
@@ -213,7 +229,10 @@ async fn publish(st: &AppState, b: PublishBody) -> Value {
         if unpainted { out["result"]["draft"]["warning"] = json!(UNPAINTED); }
         return out;
     }
-    let out = published(json!({"id": id, "title": title, "height": null, "heights": heights, "own_theme": own_theme}), &console, browser, browser_reason, unpainted);
+    let mut page = json!({"id": id, "title": title, "height": null, "heights": heights, "own_theme": own_theme});
+    if let Some(info) = &presentation { page["presentation"] = json!(info); }
+    let mut out = published(page, &console, browser, browser_reason, unpainted);
+    if presentation.is_some() { out["result"]["message"] = json!(MESSAGE_PRESENTATION); }
     announce(st, &b.session, &key, &conv, &out);
     out
 }
@@ -333,7 +352,7 @@ async fn store_file(st: &AppState, name: &str, key: String, jsonl: String, path:
             html = images::inline(&html).map_err(|e| FilePageRefusal { status: StatusCode::UNPROCESSABLE_ENTITY, code: e.code(),
                 msg: format!("{}: {}", e.code(), e.path().unwrap_or("a página com as imagens passa de 25 MiB")).into() })?;
         }
-        let page = NewPage { html, title: file_title(&path), height: None, heights: BTreeMap::new(), draft: !inline, own_theme: true, url: None };
+        let page = NewPage { html, title: file_title(&path), height: None, heights: BTreeMap::new(), draft: !inline, own_theme: true, url: None, presentation: None };
         // O do agente fica aberto para o dono: vale enquanto a sessão existir, uma página por arquivo.
         let saved = if inline { pages.save_file(&key, &jsonl, &path, &page) } else { pages.save(&key, &jsonl, &page) };
         saved.map_err(|e| {
@@ -419,7 +438,7 @@ fn loopback_url(url: &str) -> bool {
 /// Modo URL: só o endereço vai para o disco; sem medição nem print.
 /// `phone`: endereço local com a última mensagem do dono vinda do celular; o aviso ao agente diz isso.
 async fn publish_site(st: &AppState, key: String, jsonl: String, title: String, height: u32, url: String, phone: bool) -> Value {
-    let page = NewPage { html: String::new(), title: title.clone(), height: Some(height), heights: BTreeMap::new(), draft: false, own_theme: false, url: Some(url.clone()) };
+    let page = NewPage { html: String::new(), title: title.clone(), height: Some(height), heights: BTreeMap::new(), draft: false, own_theme: false, url: Some(url.clone()), presentation: None };
     let pages = st.pages.clone();
     match tokio::task::spawn_blocking(move || pages.save(&key, &jsonl, &page).map_err(|e| (key, e))).await {
         Ok(Ok(id)) => {
@@ -490,7 +509,9 @@ pub async fn page(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInf
     let found = tokio::task::spawn_blocking(move || -> std::io::Result<_> {
         let Some(meta) = pages.meta(&key, &id)? else { return Ok(None) };
         if meta.url.is_some() { return Ok(Some(None)); }
-        Ok(pages.html(&key, &id)?.map(|html| Some((html, meta))))
+        // Só a apresentação guarda escolhas; a Fonte é a página como foi publicada.
+        let state = if meta.presentation.is_some() && !source { pages.state(&key, &id)? } else { None };
+        Ok(pages.html(&key, &id)?.map(|html| Some((html, meta, state))))
     }).await;
     let found = match found {
         Ok(Ok(f)) => f,
@@ -498,10 +519,11 @@ pub async fn page(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInf
         Err(e) => return read_failed(&st, &headers, &name, e),
     };
     let Some(found) = found else { return expired(&headers) };
-    let Some((html, meta)) = found else { return no_html(&headers) };
+    let Some((html, meta, state)) = found else { return no_html(&headers) };
+    let (living, title) = (meta.presentation.is_some(), meta.title.clone());
     let mut r = if raw {
         // `source`: a página como o agente a escreveu (Fonte, copiar, salvar), sem o tema e a ponte.
-        let mut r = Response::new(Body::from(if source { theme::source(html, &meta) } else { theme::served(html, &meta) }));
+        let mut r = Response::new(Body::from(if source { theme::source(html, &meta) } else { presentation::served(html, &meta, state) }));
         let h = r.headers_mut();
         h.insert(header::CONTENT_TYPE, "text/plain; charset=utf-8".parse().unwrap());
         h.insert("content-security-policy", "sandbox".parse().unwrap());
@@ -509,10 +531,19 @@ pub async fn page(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInf
         h.insert(header::CACHE_CONTROL, "private, max-age=3600".parse().unwrap());
         r
     } else {
-        isolated_shell(&theme::served(html, &meta), &meta.title)
+        isolated_shell(&presentation::served(html, &meta, state), &title)
     };
+    // As escolhas mudam o documento: reabrir não pode trazer o de antes.
+    if living { r.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store")); }
     cors(&headers, r.headers_mut());
     r
+}
+
+/// O `.html` que o agente já gravou, citado pela apresentação.
+fn page_file(path: &str) -> Result<String, String> {
+    let file = PathBuf::from(path);
+    if !file.is_absolute() || !is_html(&file) { return Err(format!("{path}: path precisa ser o caminho absoluto de um .html ou .htm")); }
+    read_html(&file).map_err(|r| format!("{path}: {}", r.msg))
 }
 
 /// O iframe é opaco e sem `allow-top-navigation`: o link da página só abre se a casca abrir por ele.
@@ -526,8 +557,7 @@ const STRIP_TOKEN: &str = "var q=new URLSearchParams(location.search);if(q.has(\
 pub(crate) fn isolated_shell(html: &str, title: &str) -> Response {
     let title = crate::workspace_routes::html_escape(title);
     // Sem `<` cru o conteúdo nunca fecha o `<script>` nem abre comentário dentro dele.
-    let data = serde_json::to_string(html).unwrap_or_default()
-        .replace('<', "\\u003c").replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029");
+    let data = presentation::embedded(&json!(html));
     // O token sai do endereço antes de tudo: `browser url`/abas/snapshot levariam ele ao transcript,
     // que convidado e par leem. Recarregar a casca depois dá 401; rascunho é de vida curta.
     let body = format!(

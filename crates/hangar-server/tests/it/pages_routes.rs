@@ -199,3 +199,43 @@ async fn url_draft_only_validates_and_bad_urls_are_refused() {
     assert_eq!(code(publish(&s, json!({"session": "s1", "url": "https://example.com", "html": "<p></p>", "title": "x"})).await), "erro_pagina_invalida");
     assert_eq!(code(publish(&s, json!({"session": "s1", "title": "x"})).await), "erro_pagina_invalida");
 }
+
+async fn owner_send(s: &Scene, method: reqwest::Method, path: &str, body: Value) -> reqwest::Response {
+    client().request(method, format!("http://{}{path}", s.public)).bearer_auth(OWNER).json(&body).send().await.unwrap()
+}
+
+#[tokio::test]
+async fn a_presentation_keeps_the_choices_and_outlives_the_session() {
+    use reqwest::Method;
+    let s = scene().await;
+    let res = publish(&s, json!({"session": "s1", "title": "Servidor", "presentation": {"scenes": [{"title": "Um", "html": "<p>oi</p>"}]}})).await;
+    let page = &res["result"]["hangar_page"];
+    let id = page["id"].as_str().unwrap_or_else(|| panic!("{res}")).to_owned();
+    assert_eq!(page["presentation"]["scenes"], 1);
+    assert!(!page["presentation"]["key"].as_str().unwrap().is_empty());
+
+    let saved = owner_send(&s, Method::PUT, &format!("/api/sessions/s1/pages/{id}/state"), json!({"state": {"nome": "marca-7341"}})).await;
+    assert_eq!(saved.status(), 200);
+    let raw = owner_get(&s, &format!("/api/sessions/s1/pages/{id}?raw=1")).await.text().await.unwrap();
+    assert!(raw.contains("marca-7341"), "a página reabre com o que foi escolhido");
+
+    let kept: Value = owner_send(&s, Method::POST, &format!("/api/sessions/s1/pages/{id}/keep"), json!({})).await.json().await.unwrap();
+    let copy = kept["id"].as_str().unwrap().to_owned();
+    let list: Value = owner_get(&s, "/api/presentations").await.json().await.unwrap();
+    assert_eq!((&list[0]["id"], &list[0]["title"]), (&json!(copy), &json!("Servidor")));
+    let open: Value = owner_get(&s, &format!("/api/presentations/{copy}")).await.json().await.unwrap();
+    assert!(open["html"].as_str().unwrap().contains("marca-7341"));
+
+    let anonymous = client().get(format!("http://{}/api/presentations", s.public)).send().await.unwrap();
+    assert_eq!(anonymous.status(), 401);
+    assert_eq!(owner_send(&s, Method::DELETE, &format!("/api/presentations/{copy}"), json!({})).await.status(), 200);
+    assert_eq!(owner_get(&s, &format!("/api/presentations/{copy}")).await.status(), 404);
+}
+
+#[tokio::test]
+async fn a_common_page_is_not_kept_as_a_presentation() {
+    let s = scene().await;
+    let res = publish(&s, json!({"session": "s1", "html": "<p>oi</p>", "title": "Oi"})).await;
+    let id = res["result"]["hangar_page"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(owner_send(&s, reqwest::Method::POST, &format!("/api/sessions/s1/pages/{id}/keep"), json!({})).await.status(), 404);
+}

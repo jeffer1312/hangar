@@ -3,6 +3,7 @@
 pub mod before_after;
 pub mod chrome;
 pub mod images;
+pub mod presentation;
 pub mod store;
 pub mod theme;
 
