@@ -676,7 +676,8 @@ run_sheet() {
         [[ $st != *conversa* ]] || open=" HANGAR_NATIVE_OPEN=session:migrar-npm-para-bun"
         specs+=("${st#folha-}|XDG_CONFIG_HOME='$TMP_ROOT/$SCREEN-fixture/config-$st' HANGAR_NATIVE_KEEP_MOTION=1$open|3500")
     done
-    specs+=("ajuste|XDG_CONFIG_HOME='$TMP_ROOT/$SCREEN-fixture/config-folha-colada' HANGAR_NATIVE_OPEN=settings:appearance#settings_window_layout|3500")
+    specs+=("ajuste|XDG_CONFIG_HOME='$TMP_ROOT/$SCREEN-fixture/config-folha-colada' HANGAR_NATIVE_OPEN=settings:appearance#settings_theme|3500")
+    specs+=("novidade|XDG_CONFIG_HOME='$TMP_ROOT/$SCREEN-fixture/config-folha-colada' HANGAR_NATIVE_KEEP_MOTION=1 HANGAR_NATIVE_PREVIEW=folha-unica|3500")
     run_fixture_screen sidebar_fixture.py "${specs[@]}"
 }
 

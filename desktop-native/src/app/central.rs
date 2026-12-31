@@ -3249,7 +3249,7 @@ impl Hangar {
                             .child(label)
                     }));
 
-                let wide = width >= 410.;
+                let wide = width >= bento::MACHINE_WIDE;
                 let metric = |label: String, value: String, capacity: String, color: Hsla, bar: Div, glyph: Option<Div>| {
                     inner_box(div().min_w_0().when(wide, |el| el.flex_1())).flex().flex_col().gap(px(4.))
                         .child(div().flex().items_center().justify_between().min_h(px(18.))
@@ -3270,7 +3270,7 @@ impl Hangar {
                 let disk = m.disk_pct.map(|pct| metric(tr("central_machine_disk"), format!("{}%", pct.round()),
                     format!("{} / {}", m.disk_used, m.disk_total), quota_bar_color(pct), usage_bar(pct), None));
                 div().flex().flex_col().gap(px(9.))
-                    .child(div().flex().items_stretch().when(!wide, |el| el.flex_col()).gap(px(if wide { 18. } else { 10. }))
+                    .child(div().flex().items_stretch().when(!wide, |el| el.flex_col()).gap(px(match (wide, theme::sheet_layout()) { (true, true) => 18., (true, false) => 8., _ => 10. }))
                         .child(cpu).child(memory).children(disk))
                     .child(legend)
                     .when(m.disk_pct.is_some(), |el| el.child(
@@ -3491,7 +3491,7 @@ impl Hangar {
                 .gap(px(8.))
                 .when(total_count == 0, |el| el
                     .child(chrome::small_icon(IconName::Check, 15., theme::success())))
-                .child(div().text_xs().text_color(theme::muted()).child(empty_text))
+                .child(div().min_w_0().whitespace_normal().text_xs().text_color(theme::muted()).child(empty_text))
                 .into_any_element()
         } else {
             div()
@@ -3790,10 +3790,14 @@ impl Hangar {
                 .justify_between()
                 .gap(px(10.))
                 .child(div().flex().flex_wrap().gap(px(6.)).children(totals.into_iter().map(|(label, value, color)| {
+                    // Na caixa o rótulo só cabe inteiro com o ponto ao lado do número.
+                    let (dot, sheet) = (div().size(px(6.)).flex_shrink_0().rounded_full().bg(color), theme::sheet_layout());
+                    let (dot, beside) = if sheet { (Some(dot), None) } else { (None, Some(dot)) };
                     inner_box(div().flex_1().min_w(px(98.))).flex().flex_col().gap(px(1.))
-                        .child(div().text_size(px(23.)).line_height(px(28.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(value))
-                        .child(div().flex().items_center().gap(px(6.)).text_size(px(12.5)).text_color(theme::muted())
-                            .child(div().size(px(6.)).rounded_full().bg(color)).child(label))
+                        .child(div().flex().items_center().justify_between().text_size(px(23.)).line_height(px(28.)).font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme::text()).child(value).children(beside))
+                        .child(div().flex().items_center().gap(px(6.)).text_size(px(if sheet { 12.5 } else { 11. })).text_color(theme::muted())
+                            .children(dot).child(div().min_w_0().truncate().child(label)))
                 })))
                 .child(
                     div()

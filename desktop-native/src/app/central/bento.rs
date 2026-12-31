@@ -8,6 +8,8 @@ pub(super) const ROW_HEIGHT: f32 = 166.;
 /// Sem caixa em volta, é o vão que separa um bloco do outro.
 pub(super) fn grid_gap() -> f32 { if crate::theme::sheet_layout() { 28. } else { 12. } }
 pub(super) const MAX_ROWS: u8 = 4;
+/// Largura em que CPU, memória e disco cabem lado a lado; empilhados, o disco ficava fora do cartão.
+pub(super) const MACHINE_WIDE: f32 = 360.;
 
 /// Cartão já posicionado em células e coordenadas em pixels no palco da grade Bento 2D.
 #[derive(Clone, Debug, PartialEq)]
@@ -140,6 +142,8 @@ pub(super) fn balance_pairs(layout: &mut BentoLayout, pending: usize, saved: &BT
         let target = match card.id.as_str() {
             "quotas" => 310.,
             "machine" if card.width >= 410. => 262.,
+            // Mais estreito, a legenda de cada medida quebra em duas linhas.
+            "machine" if card.width >= MACHINE_WIDE => 294.,
             "attention-inbox" => 148. + 64. * pending.min(3) as f32,
             _ => continue,
         };
