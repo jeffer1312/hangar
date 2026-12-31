@@ -566,6 +566,14 @@ describe('navegação e ferramentas somente sobre a tela visível', () => {
     expect(instance.handlers.switchTo({ server: 'peer-b-on-a', baseUrl: b.baseUrl, name: 'no-local-token' })).toBe(false);
   });
 
+  test('acha neste aparelho a sessão que o retrato cita, e nada para máquina desconhecida', async () => {
+    await startA(); await settle();
+    const { locateSession } = useLiveVoice.getState();
+    expect(locateSession({ server: '', name: 'da própria' })).toEqual({ serverId: a.id, name: 'da própria' });
+    expect(locateSession({ server: 'peer-b-on-a', name: 'da outra' })).toEqual({ serverId: b.id, name: 'da outra' });
+    expect(locateSession({ server: 'sem-cadastro', name: 'x' })).toBeNull();
+  });
+
   test('falha do mapa de peers registra só código e mantém recusa segura', async () => {
     api.peers.mockRejectedValueOnce(new Error('network-token-must-not-leak'));
     useLiveVoice.getState().registerNavigation(vi.fn());

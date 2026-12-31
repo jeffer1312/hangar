@@ -51,6 +51,8 @@ interface LiveVoiceStore {
   /** Contas do servidor da voz, já no login da conta Google padrão. */
   signInGoogle(): void;
   resolveUnfulfilled(id: number, run: boolean): void;
+  /** A sessão que o retrato da chamada cita, nas máquinas deste aparelho. */
+  locateSession(session: { server: string; name: string }): { serverId: string; name: string } | null;
   registerNavigation(navigate: Navigation): () => void;
   registerChat(context: { serverId: string; name: string; terminal: boolean }): () => void;
   setRoute(route: LiveVoiceRoute): void;
@@ -532,6 +534,14 @@ export const useLiveVoice = create<LiveVoiceStore>((set, get) => {
       if (server && openConfig('contas')) keptSet(keptKey('accounts', serverScope(server), 'agyLogin'), { accountId: 'default' });
     },
     resolveUnfulfilled(id, run) { if (inCall(get().view)) call?.resolveUnfulfilled(id, run); },
+    locateSession({ server: id, name }) {
+      const pinned = get().server;
+      if (!pinned) return null;
+      if (!id) return { serverId: pinned.id, name };
+      const matches = peers.filter(peer => peer.id === id);
+      const own = matches.length === 1 ? ownMatch(peerAddresses(matches[0])) : null;
+      return own ? { serverId: own.id, name } : null;
+    },
     registerNavigation(navigate) {
       const registration = { navigate };
       navigator = registration;

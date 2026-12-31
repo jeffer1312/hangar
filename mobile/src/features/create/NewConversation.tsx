@@ -46,6 +46,7 @@ import * as m from '@hangar/core/src/paraglide/messages';
 import { TourHidden, useTourAnchor } from '../tour/TourAnchor';
 import { reportTourAction } from '../tour/anchors';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
+import { useVoiceOrbShown, VOICE_ORB_COMPACT, VoiceOrbSlot } from '../voice/VoiceOrbSlot';
 
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 const RISE_SPRING = { damping: 18, stiffness: 210, mass: 1 };
@@ -354,7 +355,9 @@ export function NewConversation({
 
   // Tela baixa (iPhone SE, celular deitado): a faixa do meio cede antes do campo, senão o Enviar sai da área.
   // Com sugestões abertas ela não cede: é onde a lista cabe.
-  const middleReserve = suggesting ? MIDDLE_RESERVE : Math.min(MIDDLE_RESERVE, Math.max(MIDDLE_MIN_RESERVE, areaHeight * 0.15));
+  const voiceShown = useVoiceOrbShown();
+  const middleReserve = (suggesting ? MIDDLE_RESERVE : Math.min(MIDDLE_RESERVE, Math.max(MIDDLE_MIN_RESERVE, areaHeight * 0.15)))
+    + (home && voiceShown ? VOICE_ORB_COMPACT : 0);
   const fieldMax = areaHeight && blockHeight && fieldHeight
     ? Math.max(FIELD_MIN_HEIGHT, Math.min(FIELD_MAX_HEIGHT, areaHeight - middleReserve - (blockHeight - fieldHeight)))
     : FIELD_MAX_HEIGHT;
@@ -497,6 +500,7 @@ export function NewConversation({
       </Animated.View>
       </View>
 
+      {home ? <VoiceOrbSlot /> : null}
       <Animated.View style={home ? [styles.formFrame, frameStyle] : styles.shrink}>
       {home ? <Animated.View style={[styles.launcherPosition, launcherStyle]} pointerEvents={collapsed ? 'auto' : 'none'}
         accessibilityElementsHidden={!collapsed} importantForAccessibility={collapsed ? 'auto' : 'no-hide-descendants'}

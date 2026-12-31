@@ -10,7 +10,9 @@ import { superficie } from '../../theme/superficie';
 import { mkMarkdownStyle } from '../../chat/AssistantBubble';
 import { Segmented } from '../config/Segmented';
 import { QuietPill } from '../create/QuietPill';
-import { VoiceBars, type VoiceBarsMode } from './VoiceBars';
+import { useHeldSpeaker, useOrbLevel, VoiceOrb } from './VoiceOrb';
+import { orbForm } from './voiceOrbModel';
+import { liveVoiceErrorText } from './voiceErrors';
 import { PROVIDER_REASONS, VoiceProviders } from './VoiceProviders';
 import { VoiceDone, VoiceUnfulfilled } from './VoiceDone';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
@@ -44,7 +46,7 @@ export interface LiveVoiceView {
   memory: { loading: boolean; entries: VoiceMemory[]; hangar?: VoiceMemoryNote[] | null; error: string | null; forgetError: string | null };
 }
 
-/** Níveis chegam a 10 Hz: só quem desenha as barras assina; a folha lê apenas quem está falando. */
+/** Níveis chegam a 10 Hz: só quem desenha a orbe assina; a folha lê apenas quem está falando. */
 export interface LiveVoiceLevels {
   get(): LiveVoiceView['levels'];
   subscribe(listener: () => void): () => void;
@@ -75,31 +77,6 @@ export interface LiveVoiceSheetProps {
 type Mode = 'direct' | 'plan';
 type Choice = { value: string | null; label: string };
 const MODES: Mode[] = ['direct', 'plan'];
-const ERRORS: Record<string, () => string> = {
-  disabled: m.live_voice_error_disabled,
-  codex_missing: m.live_voice_error_codex_missing,
-  account_missing: m.live_voice_error_account_missing,
-  unknown_account: m.live_voice_error_account_missing,
-  connection_lost: m.live_voice_error_connection_lost,
-  microphone: m.native_live_voice_error_microphone,
-  playback: m.native_live_voice_error_playback,
-  notifications_permission: m.native_live_voice_error_notifications_permission,
-  audio_interrupted: m.native_live_voice_error_audio_interrupted,
-  focus_lost: m.native_live_voice_error_focus_lost,
-  foreground_required: m.native_live_voice_error_foreground_required,
-  dictation_active: m.native_live_voice_error_dictation_active,
-  audio_levels_unavailable: m.native_live_voice_error_audio_levels_unavailable,
-  audio_restore: m.native_live_voice_error_audio_restore,
-  opening_timeout: m.native_live_voice_error_opening_timeout,
-  timeout: m.live_voice_error_timeout,
-  taken: m.live_voice_taken,
-  busy: m.live_voice_busy,
-  owner_took_call: m.live_voice_owner_took_call,
-  google_missing: m.live_voice_error_google_missing,
-  google_signed_out: m.live_voice_error_google_signed_out,
-  google_open: m.live_voice_error_google_open,
-  google_closed: m.live_voice_error_google_closed,
-};
 const MEMORY_KINDS: Record<VoiceMemory['kind'], () => string> = {
   pessoa: m.live_voice_memory_kind_pessoa, preferencia: m.live_voice_memory_kind_preferencia,
   referencia: m.live_voice_memory_kind_referencia, projeto: m.live_voice_memory_kind_projeto,
@@ -115,42 +92,30 @@ const STATUS: Record<ReturnType<typeof liveVoiceStatus>, () => string> = {
   working: m.live_voice_status_working, listening: m.codex_voice_listening,
 };
 type Status = ReturnType<typeof liveVoiceStatus>;
-// Mesma cor no equalizador e no rótulo: você no destaque, a voz em verde, agindo em aviso.
 function statusColor(theme: ReturnType<typeof useUnistyles>['theme'], status: Status): string {
   switch (status) {
     case 'you': return theme.tokens.accent.base;
-    case 'voice': return theme.tokens.status.success;
-    case 'thinking': return theme.tokens.text.primary;
-    case 'searching': case 'working': return theme.tokens.status.warning;
-    default: return theme.tokens.text.muted;
-  }
-}
-function barsMode(status: Status, levels: LiveVoiceView['levels']): VoiceBarsMode {
-  switch (status) {
-    case 'you': return { kind: 'level', value: levels.input };
-    case 'voice': return { kind: 'level', value: levels.output };
-    case 'thinking': case 'searching': case 'working': return { kind: 'wave', fast: true };
-    case 'listening': return { kind: 'wave', fast: false };
-    default: return { kind: 'rest' };
+    case 'muted': case 'connecting': return theme.tokens.text.muted;
+    default: return theme.tokens.text.primary;
   }
 }
 
-// Único ponto que assina os níveis: quem fala vira cor, barras e rótulo aqui, sem redesenhar a folha.
+const SHEET_ORB = 60;
+
+// Único ponto que assina os níveis: quem fala vira forma, cor e rótulo aqui, sem redesenhar a folha.
 function CallOrb({ levels, live, muted, paused, activity }: {
   levels: LiveVoiceLevels; live: boolean; muted: boolean; paused: boolean; activity: LiveVoiceState['activity'] | undefined;
 }) {
   const { theme } = useUnistyles();
-  const current = useSyncExternalStore(levels.subscribe, levels.get);
-  const status = liveVoiceStatus(live, liveVoiceSpeaker(current.input, current.output, muted), muted, activity);
+  const speaker = useSyncExternalStore(levels.subscribe, () => { const now = levels.get(); return liveVoiceSpeaker(now.input, now.output, muted); });
+  const held = useHeldSpeaker(speaker);
+  const status = liveVoiceStatus(live, speaker, muted, activity);
   // Na pausa o áudio segue chegando e o nível acusa fala, mas ninguém está ouvindo.
-  const tone = paused ? theme.tokens.text.muted : statusColor(theme, status);
+  const form = paused ? 'mute' : orbForm(liveVoiceStatus(live, held, muted, activity));
+  const level = useOrbLevel(levels, form);
   return <>
-    <View style={styles.orb}>
-      <View style={[styles.orbRing, { backgroundColor: tone }]} />
-      <View style={[styles.orbCore, { backgroundColor: tone }]} />
-      <VoiceBars mode={paused ? { kind: 'rest' } : barsMode(status, current)} color={tone} count={7} height={64} width={7} gap={theme.base.space[1.5]} />
-    </View>
-    <Text style={[styles.status, { color: tone }]} numberOfLines={paused ? 2 : 1}>{paused ? m.codex_voice_paused() : STATUS[status]()}</Text>
+    <View style={styles.orb}><VoiceOrb form={form} radius={SHEET_ORB} level={level} /></View>
+    <Text style={[styles.status, { color: paused ? theme.tokens.text.muted : statusColor(theme, status) }]} numberOfLines={paused ? 2 : 1}>{paused ? m.codex_voice_paused() : STATUS[status]()}</Text>
   </>;
 }
 
@@ -273,7 +238,6 @@ export function LiveVoiceSheet({ open, view, levels, servers, serverId, onSelect
   const blocked = reply ? liveVoiceBlocked(reply) : null;
   const codexAccounts = settings.accounts.filter(c => c.tipo === 'codex');
   const chosenAccount = codexAccounts.find(c => (c.codex_account ?? c.id) === reply?.settings.codex_account);
-  const errorText = (code: string) => (code === 'network' && google ? m.live_voice_error_google_network : ERRORS[code] ?? m.live_voice_error_failed)();
   const seconds = view.liveSince === null ? 0 : Math.max(0, Math.floor((now - view.liveSince) / 1000));
   const elapsed = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
   const thought = state?.activity && state.activity !== 'idle' ? liveVoiceThoughtTail(state.thought ?? '') : [];
@@ -315,7 +279,7 @@ export function LiveVoiceSheet({ open, view, levels, servers, serverId, onSelect
   const errors = <>
     {view.error ? (
       <View style={styles.notice}>
-        <Text style={styles.danger} accessibilityRole="alert">{errorText(view.error.code)}</Text>
+        <Text style={styles.danger} accessibilityRole="alert">{liveVoiceErrorText(view.error.code, google)}</Text>
         {view.error.detail ? <Text selectable style={styles.detail}>{view.error.detail}</Text> : null}
         <Action title={m.sync_retry()} onPress={onRetry} />
       </View>
@@ -360,11 +324,7 @@ export function LiveVoiceSheet({ open, view, levels, servers, serverId, onSelect
       {errors}
       <View style={styles.stage}>
         <View style={styles.stage} accessible accessibilityLiveRegion="polite" accessibilityLabel={announcement}>
-          {inCall ? <CallOrb levels={levels} live={view.phase === 'live'} muted={muted} paused={speechPaused} activity={state?.activity} /> : <View style={styles.orb}>
-            <View style={[styles.orbRing, { backgroundColor: theme.tokens.text.muted }]} />
-            <View style={[styles.orbCore, { backgroundColor: theme.tokens.text.muted }]} />
-            <VoiceBars mode={{ kind: 'rest' }} color={theme.tokens.text.muted} count={7} height={64} width={7} gap={theme.base.space[1.5]} />
-          </View>}
+          {inCall ? <CallOrb levels={levels} live={view.phase === 'live'} muted={muted} paused={speechPaused} activity={state?.activity} /> : <View style={styles.orb}><VoiceOrb form={canStart ? 'idle' : 'mute'} radius={SHEET_ORB} /></View>}
           {inCall ? null
             : idleStatus ? <Text style={[styles.status, { color: blocked ? theme.tokens.status.error : theme.tokens.text.secondary }]}>{idleStatus}</Text>
               : <Text style={[styles.status, { color: theme.tokens.status.error }]} accessibilityRole="alert">{m.live_voice_error_failed()}</Text>}
@@ -533,7 +493,7 @@ export function LiveVoiceSheet({ open, view, levels, servers, serverId, onSelect
 
   return (
     <Sheet open={open} sizes={['large']} onDismiss={onDismiss} scrollable>
-      {/* A folha fechada continua montada: as barras param com ela. */}
+      {/* A folha fechada continua montada: a orbe para com ela. */}
       <WorkingMarkPaused.Provider value={!open}>
       <View style={[styles.wrap, { height: height * 0.84 }]}>
         <View style={styles.header}>
@@ -579,9 +539,8 @@ const styles = StyleSheet.create((theme) => ({
   scroll: { flex: 1 },
   stageScroll: { flexGrow: 1, justifyContent: 'center', gap: theme.base.space[4], paddingVertical: theme.base.space[4] },
   stage: { alignItems: 'center', gap: theme.base.space[2] },
+  // O brilho passa da orbe e cabe nesta folga.
   orb: { width: 176, height: 176, alignItems: 'center', justifyContent: 'center', marginBottom: theme.base.space[2] },
-  orbRing: { position: 'absolute', width: 176, height: 176, borderRadius: theme.base.radius.full, opacity: 0.1 },
-  orbCore: { position: 'absolute', width: 128, height: 128, borderRadius: theme.base.radius.full, opacity: 0.14 },
   status: { ...theme.type.title, textAlign: 'center' },
   time: { ...theme.type.label, color: theme.tokens.text.secondary, fontVariant: ['tabular-nums'] },
   doing: { ...theme.type.meta, color: theme.tokens.text.secondary, textAlign: 'center' },

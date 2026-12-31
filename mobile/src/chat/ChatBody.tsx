@@ -42,6 +42,7 @@ import { PendingPlan } from './PendingPlan';
 import { listOnlyProblem, SessionProblem, showsSessionProblem } from './SessionProblem';
 import { SessionPickerSheet } from './SessionPickerSheet';
 import { useLiveVoice } from '../features/voice/liveVoiceStore';
+import { useVoiceOrbShown, VoiceOrbSlot } from '../features/voice/VoiceOrbSlot';
 import { PlanActions } from './PlanActions';
 import { ensureAiConsent, hasAiConsent, requireAiConsent } from '../features/aiConsent/aiConsent';
 import { askPayloadFromToolUse, canChooseSurface, directChat, setSessionDescription, codexSubagentState, fetchSessionsForServer, hasAgentIdentity, isOrq, linkedChildrenForParent, matchAgentSubagent, selectOptionForServer, submitSelectedForServer, interrupt, recarregarSessao, setModoExecucao, implementCodexPlan, setPermissionMode, projectSubagentActivity, reachedAgent, subagentEnded, subagentsRunning, isEmptyBand } from '@hangar/core';
@@ -618,7 +619,9 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
   // Só o stream da sessão diz `dead`: aí não há para quem escrever, o composer vira o aviso.
   const dead = stateEvent?.state === 'dead';
   const modsCanMount = !servidorSumiu && !codexPreThread && !dead && fetchedSession !== null;
-  const overlayH = modsH > 0 || modsShown && modsCanMount ? 0 : dockH;
+  // Com a orbe da voz acima do campo a conversa acaba antes dela, em vez de passar por baixo.
+  const voiceShown = useVoiceOrbShown();
+  const overlayH = voiceShown || modsH > 0 || modsShown && modsCanMount ? 0 : dockH;
   useEffect(() => {
     if (servidorSumiu) return;
     return useLiveVoice.getState().registerChat({ serverId, name,
@@ -917,6 +920,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
             />
           )}
         </View>
+        <VoiceOrbSlot />
         <ComposerDock onLayout={({ nativeEvent: { layout } }) => {
           setDockH(layout.height);
           // No tablet os painéis podem deixar a conversa mais estreita que a tela do celular.

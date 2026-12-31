@@ -93,6 +93,7 @@ import { HANGAR_MARK_ARCS } from '../../ui/HangarMark';
 import { clearWorkReviewSummaries, setWorkReviewSummaries } from '../workReview/summaries';
 import { useVisualStore, visualKey } from '../visual/entries';
 import { publishOpenSubagents } from '../../stores/openSubagents';
+import { useVoiceOrb, voiceRowKey } from '../voice/voiceOrbStore';
 import { subagentsCountLabel } from '@hangar/core';
 
 // O tema de teste não traz as pílulas de estado, que pintam a marca da linha.
@@ -117,6 +118,21 @@ async function render(session: AggSession, extra: Record<string, unknown> = {}) 
 
 describe('SessionRow', () => {
   afterEach(() => { Platform.OS = 'android'; clearKeptRowSummaries(); });
+
+  it('a voz marca só a linha que alcançou e a que disse ter mexido sem mexer', async () => {
+    const { container, root } = await render({ ...base, name: 'api' });
+    const mark = () => container.querySelector('[testid^="voice-row-"]')?.getAttribute('testid') ?? null;
+    try {
+      await act(async () => useVoiceOrb.setState({ reachedRow: voiceRowKey('s1', 'outra') }));
+      expect(mark()).toBeNull();
+      await act(async () => useVoiceOrb.setState({ warnedRow: voiceRowKey('s1', 'api') }));
+      expect(mark()).toBe('voice-row-warned');
+      await act(async () => useVoiceOrb.setState({ reachedRow: voiceRowKey('s1', 'api') }));
+      expect(mark()).toBe('voice-row-reached');
+    } finally {
+      act(() => { useVoiceOrb.setState({ reachedRow: null, warnedRow: null }); root.unmount(); });
+    }
+  });
 
   it.each([false, true])('ícone de computador antecede o servidor sem mudar sua cor ou anúncio (compact=%s)', async (compact) => {
     const session: AggSession = { ...base, name: 'api', worktree: true, worktree_path: '/repo/api', branch: 'fix/api' };
