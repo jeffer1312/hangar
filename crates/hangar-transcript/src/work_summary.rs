@@ -19,7 +19,7 @@ const SHOWN_WHOLE: &[&str] = &[
     "taskcreate", "taskupdate", "taskstop", "todowrite", "update_plan",
     // Perguntas e o que é posto diante da pessoa.
     "askuserquestion", "ask_question", "exitplanmode", "request_user_input", "question", "ask", "senduserfile",
-    "html_render", "notify_owner", "request_secret",
+    "html_render", "notify_owner", "request_secret", "connect_assistant",
     // Sessões do Hangar.
     "new_session", "send", "child_answer", "session_rename",
 ];

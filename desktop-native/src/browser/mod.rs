@@ -106,7 +106,7 @@ if(window!==top||location.origin!=={origin}||window.hangarAssistant)return;
 const send=t=>{{const m={token}+t;{send}}};
 send('{{"type":"document"}}');
 addEventListener('DOMContentLoaded',()=>{{if(performance.getEntriesByType('navigation')[0]?.responseStatus>=500)send('{{"type":"down"}}')}});
-Object.defineProperty(window,'hangarAssistant',{{value:Object.freeze({{postMessage:m=>send(String(m)),features:Object.freeze(['session'])}})}});
+Object.defineProperty(window,'hangarAssistant',{{value:Object.freeze({{postMessage:m=>send(String(m)),features:Object.freeze(['session','access'])}})}});
 addEventListener('load',()=>{{
 const links=[...document.querySelectorAll('link[rel~="icon"][href]')];
 const pick=links.find(l=>/svg/.test(l.type+l.href))||links[links.length-1];
@@ -146,6 +146,15 @@ return o&&o.publicKey?Promise.reject(new DOMException('','NotAllowedError')):own
 /// O pedido do app à página: `talk` ou `stop`.
 pub fn assistant_call(action: &str) -> String {
     format!("window.dispatchEvent(new CustomEvent('hangar-assistant',{{detail:{{action:{}}}}}))", serde_json::Value::from(action))
+}
+
+/// A resposta ao pedido `access`: onde o Hangar atende e a chave da página, ou nulos sem ela. A origem é conferida no próprio
+/// documento: entre o pedido e a entrega a página pode ter ido para outro site. E antes de `isSecureContext`, que outro site
+/// pode trocar por um getter que lê este script.
+pub fn assistant_access(origin: &str, key: Option<(&str, &str)>) -> String {
+    let detail = serde_json::json!({"action": "access", "url": key.map(|(url, _)| url), "token": key.map(|(_, token)| token)});
+    format!("(()=>{{if(window===top&&location.origin==={}&&isSecureContext)window.dispatchEvent(new CustomEvent('hangar-assistant',{{detail:{detail}}}))}})()",
+        serde_json::Value::from(origin))
 }
 
 /// JS que preenche o primeiro campo de senha VISÍVEL e o texto/email antes dele. Valor como literal JSON (nunca
@@ -395,6 +404,16 @@ mod tests {
         for bad in ["", "assistant.test", "file:///etc/passwd", "javascript:alert(1)", "https://me:pw@assistant.test/", "hangar://assistant/talk"] {
             assert_eq!(site(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn the_page_key_only_goes_to_the_main_frame_of_its_origin() {
+        let script = super::assistant_access("https://assistant.test", Some(("http://127.0.0.1:8765/", "a'\"</script>")));
+        let guard = script.find(r#"location.origin==="https://assistant.test""#).expect("confere a origem");
+        let secure = script.find("isSecureContext").expect("confere o contexto");
+        assert!(script.contains("window===top&&") && guard < secure && secure < script.find("dispatchEvent").unwrap(), "{script}");
+        assert!(script.contains(r#""token":"a'\"</script>""#), "o valor entra como literal JSON: {script}");
+        assert!(super::assistant_access("https://assistant.test", None).contains(r#""token":null"#));
     }
 
     #[cfg(not(target_os = "macos"))]

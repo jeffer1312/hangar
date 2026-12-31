@@ -198,6 +198,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `cwd` (os dois juntos: 422), exige `name`, só abre nesta máquina (`placement_not_here`) e é recusado a convidado. `cwd`
   inexistente continua `erro_cwd_inexistente`, e a pasta escolhida que sumiu também: ela não é recriada. Abertura recusada deixa a
   pasta: outra do mesmo nome, ou a que o tmux não confirmou, pode já rodar nela. [Decisão](#pasta-de-trabalho-do-assistente-próprio-29122026).
+- **Ligar o assistente próprio é pedido da sessão e resposta do dono; a página recebe uma credencial de aparelho, nunca a senha do
+  dono, e o agente só recebe `connected`, `declined` ou `timed_out`.** A tool `connect_assistant` abre o pedido
+  (`crates/hangar-own-assistant`), o evento `own_assistant` o leva só à lista do dono e ligar só vale com a senha do dono: aparelho
+  só recusa, senão a própria página emitiria outra chave. Há uma entrada por servidor (`install_id` fixo); ligar de novo tira a anterior
+  e cria outra, com id novo (`enroll_anew`). Em `http`, só endereço de loopback. [Decisão](#assistente-próprio-ligado-por-um-cartão-31122026).
 - **Padrão de abertura é do servidor; cliente só manda o que a pessoa escolheu naquela tela.**
   Opção nova de abertura entra no `SessionOpenRequest` como `Option` (omitido = padrão do
   servidor), com o padrão gravado no servidor (`session-defaults.json`, ou `session-options.json`
@@ -3280,6 +3285,30 @@ conexão; a pasta mora só no servidor.
 O servidor de antes recusa o corpo com `assistant_folder` (422 `erro_corpo_invalido`, por `deny_unknown_fields`) sem abrir nada: quem
 chama pode cair no caminho antigo por esse status. Conferido por teste (`tests/it/own_assistant.rs`): onde a pasta nasce, a que já
 existe, a escolhida que sumiu, a sessão de convidado. Sem prova: sessão real aberta com o campo.
+
+## Assistente próprio ligado por um cartão (31/12/2026)
+
+- **Caso.** O agente fazia a página do assistente, e a pessoa ainda tinha de abrir Configurações, colar o endereço e dar à página um
+  jeito de falar com o Hangar, que acabava sendo a senha do dono num arquivo. O dono pediu que o agente fizesse essa parte e aprovou
+  o cartão com Ligar e Agora não.
+- **Por que a credencial de aparelho do Connect.** Ela já nasce sem outra aprovação para quem tem a senha do dono, só o hash vai ao
+  disco, morre na hora com `remove` (e encerra o SSE aberto) e a camada `device_token_layer` roda em todo listener do dono, também sem
+  Connect ligado. Outro tipo de token duplicaria tudo isso.
+- **Limite.** A credencial alcança o que um aparelho do dono alcança, e o cartão diz isso: ficam de fora só as
+  rotas que recusam aparelho (senha do dono, tokens dos peers, emissão de credencial). Reduzir isso pede um escopo por credencial, que
+  a loja não tem.
+- **Uma entrada por servidor.** Dois computadores ligados ao mesmo servidor não têm chaves separadas: ligar no segundo troca a do
+  primeiro. Em troca, credencial perdida (arquivo apagado, resposta que não chegou) nunca se acumula. O id muda a cada
+  ligação: com o mesmo id, o primeiro computador, ao desligar, revogaria a chave do segundo.
+- **Endereço de loopback de outra máquina só avisa.** O `127.0.0.1` do pedido é da máquina da sessão. O app só reconhece a própria
+  máquina pelo loopback, e bloquear pegaria quem salvou este computador pelo IP da rede.
+- **Resposta em curso vence o prazo.** O pedido vale 10 min; se o dono clica no último instante, a espera segue até a chave ser emitida,
+  para o agente não dizer que ninguém respondeu.
+- **`http` só em loopback.** Fora dele o navegador não abre o microfone, e a chave passaria em claro pela rede.
+- **Evento próprio, não o `vault`.** O app anterior lê o corpo inteiro do `vault` com os tipos que conhece: um tipo novo esconderia
+  também os pedidos de senha.
+- **Sem prova ainda.** Compila, mas não rodou: o cartão no app, a entrega à página nos três sistemas e a revogação com a
+  máquina fora do ar.
 
 ## Assistente usa teto de uso da conta, não teto em dólar (17/12/2026)
 
