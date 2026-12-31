@@ -224,6 +224,7 @@ describe('protocolo público e níveis puros', () => {
     expect(parseLiveVoiceMessage(JSON.stringify({ type: 'state', state: told }))).toEqual({ type: 'state', state: told });
     expect(isLiveVoiceState(state)).toBe(true);
     expect(isLiveVoiceState({ ...told, unfulfilled: null })).toBe(true);
+    expect(isLiveVoiceState({ ...told, unfulfilled: { id: 3, text: 'x', dismiss: 'Entendi', session: null } })).toBe(true);
     expect(isLiveVoiceState({ ...told, done: [{ id: 2 }] })).toBe(false);
   });
 

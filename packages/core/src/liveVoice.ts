@@ -44,7 +44,7 @@ export const BACKSTAGE_KINDS = ['you', 'voice', 'heard', 'result', 'answer'] as 
 export type LiveVoiceBackstageKind = typeof BACKSTAGE_KINDS[number];
 export interface LiveVoiceDone { id: number; text: string; asked: string | null; at: number; session: { server: string; name: string } | null }
 /** A voz disse que fez e não fez. `action` nulo: sem alvo certo, só o aviso. */
-export interface LiveVoiceUnfulfilled { id: number; text: string; action: string | null; dismiss: string; session: { server: string; name: string } | null }
+export interface LiveVoiceUnfulfilled { id: number; text: string; action?: string | null; dismiss: string; session: { server: string; name: string } | null }
 export interface LiveVoiceState {
   phase: string;
   mode: 'direct' | 'plan' | null;
@@ -141,7 +141,7 @@ function done(value: unknown): value is LiveVoiceDone {
     && (value.session === null || screen(value.session));
 }
 function unfulfilled(value: unknown): value is LiveVoiceUnfulfilled {
-  return object(value) && finite(value.id) && typeof value.text === 'string' && nullableString(value.action) && typeof value.dismiss === 'string'
+  return object(value) && finite(value.id) && typeof value.text === 'string' && (value.action === undefined || nullableString(value.action)) && typeof value.dismiss === 'string'
     && (value.session === null || screen(value.session));
 }
 export function isLiveVoiceState(value: unknown): value is LiveVoiceState {
