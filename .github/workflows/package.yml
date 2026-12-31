@@ -290,8 +290,15 @@ jobs:
               if a["name"] != mine["asset"]:
                   if subprocess.run(["gh", "release", "delete-asset", tag, a["name"], "--repo", repo, "-y"]).returncode:
                       print(f"::warning::não apaguei {a['name']} de {tag}; a release se aproxima do teto de assets")
-          subprocess.run(["gh", "api", "-X", "PATCH", f"repos/{repo}/git/refs/tags/{tag}", "-f",
-                          f"sha={mine['commit']}", "-F", "force=true"], check=True, stdout=subprocess.DEVNULL)
+          # O GitHub às vezes recusa (403) levar a tag a um commit com workflow diferente do da main. O pacote já subiu com
+          # este mesmo token e nada lê o commit da tag: vira aviso, e ela anda na próxima. Outra falha segue vermelha.
+          moved = subprocess.run(["gh", "api", "-X", "PATCH", f"repos/{repo}/git/refs/tags/{tag}", "-f",
+                                  f"sha={mine['commit']}", "-F", "force=true"], capture_output=True, text=True)
+          if moved.returncode:
+              print(moved.stderr, file=sys.stderr)
+              if "Resource not accessible by integration" not in moved.stderr:
+                  sys.exit(f"não movi a tag {tag}")
+              print(f"::warning::o GitHub recusou mover a tag {tag} (403); o pacote foi publicado e a tag anda na próxima")
           EOF
 
   # A release que a página do repositório mostra como "Mais recente". As releases fixas são reescritas e o GitHub

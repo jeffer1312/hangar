@@ -177,4 +177,10 @@ jobs:
           # A tag fica fixa (o atualizador do app lê `native-latest` ou `native-<branch>`); o título mostra a versão publicada.
           gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --title "$title" --notes "$notes"
           gh release upload "$tag" native-latest.json --repo "$GITHUB_REPOSITORY" --clobber
-          gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" -f sha="$GITHUB_SHA" -F force=true >/dev/null
+          # O GitHub às vezes recusa (403) levar a tag a um commit com workflow diferente do da main. Os arquivos já subiram com
+          # este mesmo token e nada lê o commit da tag: vira aviso, e ela anda na próxima. Outra falha segue vermelha.
+          if ! refused=$(gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" -f sha="$GITHUB_SHA" -F force=true 2>&1 >/dev/null); then
+            echo "$refused" >&2
+            grep -qF 'Resource not accessible by integration' <<<"$refused" || exit 1
+            echo "::warning::o GitHub recusou mover a tag $tag (403); a versão foi publicada e a tag anda na próxima"
+          fi
