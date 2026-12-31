@@ -119,6 +119,7 @@ async fn fleet_sessions_refuse_strangers_and_guests() {
 async fn fleet_session_relay_refuses_strangers_and_guests() {
     family(&[], &[("POST", "/api/fleet/sessions/lab/s0/input"), ("POST", "/api/fleet/sessions/lab/s0/select"),
         ("POST", "/api/fleet/sessions/lab/s0/answer"), ("GET", "/api/fleet/sessions/lab/s0/history"),
+        ("GET", "/api/fleet/sessions/lab/s0/file"),
         ("POST", "/api/fleet/sessions/lab/s0/interrupt")]).await;
 }
 

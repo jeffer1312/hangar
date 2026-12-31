@@ -2,6 +2,11 @@
 
 Referência das rotas do dono documentadas fora do código. Arquitetura e instalação: [README](../README.md).
 
+**Apresentações (Rust, somente o dono):** a página publicada com `presentation` traz `hangar_page.presentation` (`key`, `scenes`, `summary`).
+`PUT /api/sessions/{name}/pages/{id}/state` grava `{"state": …}` (até 1 MiB), que volta embutido no documento seguinte;
+`POST /api/sessions/{name}/pages/{id}/keep` copia para as guardadas e devolve `{"id"}`. As guardadas ficam em `GET /api/presentations`,
+`GET|DELETE /api/presentations/{id}` e `PUT /api/presentations/{id}/state`, e não somem com a sessão. O `GET` aceita também o id da página publicada. Página ausente: `404 erro_pagina_expirou`.
+
 **API de artefatos (Rust, somente o dono):** `GET /api/sessions/{name}/artifacts` retorna
 `items` com referências de artefatos Claude (`id`, `url`, `title` e `version` opcional).
 A consulta é passiva e não publica conteúdo.
@@ -58,16 +63,17 @@ perfil da máquina. O PC cuja lista não veio aparece com `online: false`, o mot
 credencial de aparelho do dono no `Authorization`.
 
 **Escrever e ler numa sessão de outro PC (somente o dono):** `POST /api/fleet/sessions/{machine}/{name}/{input|select|answer}` e
-`GET /api/fleet/sessions/{machine}/{name}/history?limit=&lite=1`, com `machine` igual ao `id` da lista acima e os segmentos codificados. O corpo, o
+`GET /api/fleet/sessions/{machine}/{name}/{history|file}`, com `machine` igual ao `id` da lista acima e os segmentos codificados. O corpo, o
 limite e os cabeçalhos `X-Hangar-Message-Source`, `X-Hangar-Client` e `X-Hangar-Machine` são os de `/api/sessions/{name}/…`; nenhum outro cabeçalho segue. No
 sucesso, o status e o corpo são os daquele PC; na recusa, o status e só o `detail`, sem os campos ao lado dele nem o `Retry-After`. Outra ação ou outro método é
-404, e do histórico só `limit` e `lite` seguem. A escrita pode levar até 55 s para responder. A credencial do outro PC fica aqui. CORS como na lista. Falha no
+404. Do histórico seguem `limit`, `lite`, `before`, `work`, `work_from`, `work_to` e `no_reopen`; volta o `X-Hangar-History-Page`, e não o `ETag`. Do arquivo citado na conversa seguem
+`path`, `w` e `download` (não o `root`), com `Range`, `If-Range` e `If-None-Match`; ele vem em fluxo, com o tipo, o tamanho, o trecho e a política daquele PC. Num pedido com `before` ou `work_from`/`work_to`, a resposta sem `X-Hangar-History-Page` é de um PC antigo, que devolveu a cauda. HTML ou XML sem política ganha `sandbox allow-scripts allow-popups`, e `nosniff` entra sempre, menos no 304. A escrita pode levar até 55 s para responder. A credencial do outro PC fica aqui. CORS como na lista. Falha no
 caminho, em `{detail: {code, params, msg}}`, com o código daquele PC em `params.code` quando ele mandou um:
 
 | Status e `code` | Quando |
 |---|---|
 | 404 `fleet_machine_unknown` | PC fora da lista, desligado nela, ou esta própria máquina (use `/api/sessions`) |
-| 502 `fleet_machine_unreachable` | nada chegou à sessão: sem conexão, aquele PC recusou ou bloqueou a credencial deste, ou ainda está subindo; no histórico, também a queda no caminho, a resposta que não é JSON e o 5xx sem código |
+| 502 `fleet_machine_unreachable` | nada chegou à sessão: sem conexão, aquele PC recusou ou bloqueou a credencial deste, ou ainda está subindo; na leitura, também a queda no caminho e o 5xx sem código, e no histórico a resposta que não é JSON |
 | 504 `fleet_delivery_uncertain` | pode ter chegado (queda depois do envio, 408, 5xx sem prova de que nada foi gravado): não mande de novo sem conferir a conversa. As outras recusas vêm com o status e o `code` daquele PC |
 
 **Ligar o assistente próprio (somente o dono):** a tool `connect_assistant` (`name`, `url`) abre um pedido e espera a decisão por até 10 min (o aceite já em curso é aguardado até a chave ser emitida); devolve só
