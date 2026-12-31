@@ -3941,6 +3941,9 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
 - **O que ficou na linha.** Branch com as mudanças, revisão quando existe, contexto e conta. A pasta já está no cabeçalho, na lista e no painel.
 - **Para onde foi o resto.** Custo e cache, para o cartão do anel de contexto. Grupo, orquestração e artefatos, para o "⋯". O envio para o
   grupo virou botão com nome na caixa. Nenhum dado saiu do app.
+- **Cartão do anel de contexto.** O primeiro, com dois blocos cinza e uma tabela de doze números, foi reprovado: nada dominava. O aprovado tem uma
+  régua até a compactação, cache e custo lado a lado e barras das partes de tokens e de tempo, com tudo à vista. Descartada a versão com anel
+  grande e tempo, tokens e velocidade em abas, que escondia dado atrás de clique.
 - **O que volta para a linha.** O prazo do cache no último quinto dele, os artefatos quando há algum e cabe, e a marca do alerta de plugin.
 - **Referências lidas na documentação.** Claude Desktop, Cursor, Zed e VS Code: anexos atrás de um "+", contexto num anel com o detalhe no
   clique, e a faixa do que mudou em cima do campo.

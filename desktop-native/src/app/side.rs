@@ -426,7 +426,7 @@ pub(super) fn compact_line(status: Option<&StatusFields>, amount: fn(f64) -> Str
 
 fn trim_zero(s: String) -> String { s.strip_suffix(".0").map(str::to_owned).unwrap_or(s) }
 
-fn duration(ms: f64) -> String {
+pub(super) fn duration(ms: f64) -> String {
     let s = ms / 1000.;
     if s < 10. { format!("{s:.1}s") } else if s < 60. { format!("{}s", s.round()) }
     else if s < 3600. { format!("{}m{:02}s", (s / 60.).floor(), (s % 60.).floor()) }
@@ -507,28 +507,9 @@ pub(super) fn stats_cells(stats: &Stats) -> Vec<(String, String)> {
     cells
 }
 
-/// Um valor do cartão de contexto e o que ele mede.
-pub(super) type StatCell = (String, String);
-
-/// O uso da sessão por assunto, até três valores em cada; o que não foi medido fica fora, e assunto vazio também.
-pub(super) fn stats_rows(stats: &Stats) -> Vec<(String, Vec<StatCell>)> {
-    let cell = |value: String, label: &str| (value, tr(label));
-    let decimal = |s: String| s.replace('.', &tr("decimal"));
-    let rate = |v: Option<f64>, exact: bool, label: &str| v.filter(|v| *v > 0.).map(|v| cell(format!("{}{}", if exact { "" } else { "~" }, v.round()), label));
-    let time = |ms: Option<f64>, about: &str, label: &str| ms.filter(|v| *v > 0.).map(|ms| cell(format!("{about}{}", decimal(duration(ms))), label));
-    let rows = [
-        ("usage_card_session", vec![Some(cell(harness::grouped_number(stats.turns), "ctx_card_cell_turns")), Some(cell(harness::grouped_number(stats.steps), "ctx_card_cell_calls")),
-            stats.cache_pct.map(|pct| cell(format!("{}%", pct.round()), "ctx_card_cell_cache_pct"))]),
-        // Entrada só com o que não veio do cache, que tem o valor dele ao lado.
-        ("ctx_card_row_tokens", vec![Some(cell(quantity(stats.in_tok.saturating_sub(stats.cache_read_tok) as f64), "ctx_card_cell_in")),
-            Some(cell(quantity(stats.out_tok as f64), "ctx_card_cell_out")),
-            (stats.cache_read_tok > 0).then(|| cell(quantity(stats.cache_read_tok as f64), "ctx_card_cell_cache"))]),
-        ("ctx_card_row_time", vec![time(stats.llm_ms, "", "ctx_card_cell_model"),
-            time(stats.tool_ms, "", "ctx_card_cell_tools"), time(stats.ttft_ms, "~", "ctx_card_cell_ttft")]),
-        ("ctx_card_row_rate", vec![rate(stats.tok_s_now, stats.tok_s_exact, "ctx_card_cell_now"),
-            rate(stats.tok_s_recent, stats.tok_s_exact, "ctx_card_cell_recent"), rate(stats.tok_s, false, "ctx_card_cell_average")]),
-    ];
-    rows.into_iter().map(|(title, cells)| (tr(title), cells.into_iter().flatten().collect::<Vec<_>>())).filter(|(_, cells)| !cells.is_empty()).collect()
+/// Os tokens da sessão em partes que não se repetem: lidos do cache, entrada fora dele e saída.
+pub(super) fn token_parts(stats: &Stats) -> [u64; 3] {
+    [stats.cache_read_tok, stats.in_tok.saturating_sub(stats.cache_read_tok), stats.out_tok]
 }
 
 impl Hangar {
@@ -1789,14 +1770,10 @@ mod tests {
     }
 
     #[test]
-    fn stats_rows_group_by_subject_and_leave_out_what_was_not_measured() {
-        crate::i18n::english_in_this_thread(false);
-        let mut stats = crate::api::dto::Stats { turns: 19, steps: 1_889, in_tok: 60_300_000, out_tok: 367_000, cache_read_tok: 57_800_000, tok_s: Some(124.), tok_s_now: Some(127.),
-            tok_s_exact: true, ..Default::default() };
-        let values = |stats: &crate::api::dto::Stats| super::stats_rows(stats).into_iter().map(|(_, cells)| cells.into_iter().map(|(value, _)| value).collect::<Vec<_>>()).collect::<Vec<_>>();
-        assert_eq!(values(&stats), [vec!["19", "1.889"], vec!["2,5 mi", "367 mil", "57,8 mi"], vec!["127", "~124"]]);
-        stats.llm_ms = Some(125_000.);
-        assert_eq!(values(&stats)[2], ["2m05s"]);
+    fn token_parts_add_up_to_the_session_total() {
+        let stats = crate::api::dto::Stats { in_tok: 60_300_000, out_tok: 367_000, cache_read_tok: 57_800_000, ..Default::default() };
+        assert_eq!(super::token_parts(&stats), [57_800_000, 2_500_000, 367_000]);
+        assert_eq!(super::token_parts(&stats).iter().sum::<u64>(), stats.in_tok + stats.out_tok);
     }
 
     #[gpui::test]

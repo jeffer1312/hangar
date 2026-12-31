@@ -152,61 +152,141 @@ pub(crate) fn context_gauge(level: Option<chrome::ContextLevel>, window: Option<
     div().w_full().flex().flex_col().gap(px(2.)).child(number).child(gauge)
 }
 
-/// O cartão do anel de contexto: quanto está ocupado, o custo e o prazo do cache em destaque, e o uso da sessão por assunto.
-struct ContextCard {
+/// O cartão do anel de contexto: a régua até a compactação, cache e custo lado a lado, e o uso da sessão em barras.
+struct ContextCard<'a> {
     level: Option<chrome::ContextLevel>,
     window: Option<String>,
+    total: Option<f64>,
+    compact_at: Option<f64>,
+    left: Option<f64>,
     line: Option<String>,
     change: Option<AnyElement>,
     limit: Option<Div>,
     cost: Option<String>,
     cache: Option<crate::chat::LastCache>,
-    rows: Vec<(String, Vec<side::StatCell>)>,
+    stats: Option<&'a crate::api::dto::Stats>,
 }
 
-fn context_card(ContextCard { level, window, line, change, limit, cost, cache, rows }: ContextCard) -> Div {
-    let head = div().flex().items_center().justify_between().gap(px(8.)).min_h(px(24.))
-        .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(tr("ring_context")))
-        .children(change.map(|change| div().mr(px(-6.)).child(change)));
-    let number = div().flex().items_baseline().gap(px(8.)).child(big_percent(level))
-        .children(window.map(|window| div().min_w_0().truncate().text_size(px(12.)).text_color(theme::muted()).child(window)));
+/// Onde fica o rótulo da compactação sob a régua, e se o zero e o total cabem ao lado dele.
+fn ruler_labels(at: f64) -> (f32, bool, bool) {
+    ((at / 100.).clamp(0.2, 0.8) as f32, at >= 30., at <= 70.)
+}
+
+fn context_ruler(level: chrome::ContextLevel, total: Option<f64>, compact_at: Option<f64>) -> Div {
+    let used = level.pct.clamp(0., 100.);
+    let mark = level.compact.zip(compact_at);
+    let track = div().relative().h(px(8.)).w_full().rounded_full().bg(theme::quiet_fill())
+        .children(mark.filter(|(at, _)| *at > used).map(|(at, _)| div().absolute().top_0().bottom_0().left(relative((used / 100.) as f32))
+            .w(relative(((at - used) / 100.) as f32)).bg(gpui::pattern_slash(level.color().opacity(0.4), 2., 4.))))
+        .child(div().h_full().rounded_full().bg(level.color()).w(relative((used / 100.) as f32)))
+        .children(mark.map(|(at, _)| chrome::compact_tick(at)));
+    let (place, zero, full) = mark.map_or((0.5, true, true), |(at, _)| ruler_labels(at));
+    let labels = div().relative().h(px(16.)).flex().justify_between().text_size(px(11.)).line_height(px(16.)).text_color(theme::muted())
+        .child(div().when(zero, |el| el.child("0")))
+        .child(div().when(full, |el| el.children(total.map(side::quantity))))
+        .children(mark.map(|(_, tokens)| div().absolute().top_0().left(relative(place)).ml(px(-80.)).w(px(160.)).text_center().whitespace_nowrap()
+            .font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(tr("ctx_card_compacts_about").replace("{at}", &side::quantity(tokens)))));
+    div().w_full().flex().flex_col().gap(px(4.)).child(track).child(labels)
+}
+
+/// Uma medida com o total à direita, a barra das partes e a legenda.
+fn split_metric(name: String, headline: Option<String>, parts: Vec<(f64, Hsla, Div)>) -> Div {
+    let sum = parts.iter().map(|(share, ..)| share).sum::<f64>().max(1.);
+    let mut bar = div().w_full().h(px(5.)).flex().gap(px(1.)).rounded_full().overflow_hidden();
+    let mut legend = div().flex().flex_wrap().gap_x(px(12.)).gap_y(px(2.));
+    for (share, color, label) in parts {
+        bar = bar.child(div().h_full().min_w(px(3.)).flex_basis(relative((share / sum) as f32)).flex_shrink(1.).bg(color));
+        legend = legend.child(label.flex().items_center().gap(px(4.)).whitespace_nowrap());
+    }
+    div().flex().flex_col().gap(px(5.)).text_size(px(11.5)).text_color(theme::muted())
+        .child(div().flex().items_center().justify_between().gap(px(8.)).text_size(px(12.)).text_color(theme::text())
+            .child(div().min_w_0().truncate().child(name)).children(headline.map(|text| div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).child(text))))
+        .child(bar).child(legend)
+}
+
+fn session_metrics(stats: &crate::api::dto::Stats) -> Vec<Div> {
+    let strong = |text: String| div().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(text);
+    let swatch = |color: Hsla| div().size(px(7.)).flex_shrink_0().rounded(px(2.)).bg(color);
+    let time = |ms: f64| side::duration(ms).replace('.', &tr("decimal"));
+    let positive = |value: Option<f64>| value.filter(|v| *v > 0.);
+    let mut groups = Vec::new();
+    let tokens = side::token_parts(stats);
+    let sum = tokens.iter().sum::<u64>();
+    if sum > 0 {
+        let parts = tokens.into_iter().zip([(theme::success(), "ctx_card_cell_cache"), (theme::accent(), "ctx_card_cell_in"), (theme::warning(), "ctx_card_cell_out")])
+            .filter(|(count, _)| *count > 0)
+            .map(|(count, (color, label))| (count as f64, color, div().child(swatch(color)).child(strong(side::quantity(count as f64))).child(tr(label)))).collect();
+        groups.push(split_metric(tr("ctx_card_tokens"), Some(tr("ctx_card_tokens_total").replace("{n}", &side::quantity(sum as f64))), parts));
+    }
+    let first = positive(stats.ttft_ms).map(|ms| tr("ctx_card_first_reply").replace("{t}", &time(ms)));
+    let parts = [(stats.llm_ms, theme::accent(), "ctx_card_llm"), (stats.tool_ms, theme::muted().opacity(0.45), "ctx_card_tools")].into_iter()
+        .filter_map(|(ms, color, label)| positive(ms).map(|ms| (ms, color, div().child(swatch(color)).child(tr(label)).child(strong(time(ms)))))).collect::<Vec<_>>();
+    if !parts.is_empty() { groups.push(split_metric(tr("ctx_card_time"), first, parts)); }
+    let rate = |value: Option<f64>, exact: bool| positive(value).map(|v| format!("{}{}", if exact { "" } else { "~" }, v.round()));
+    let now = rate(stats.tok_s_now, stats.tok_s_exact);
+    let others = [(rate(stats.tok_s_recent, stats.tok_s_exact), "ctx_card_cell_recent"), (rate(stats.tok_s, false), "ctx_card_cell_average")].into_iter()
+        .filter_map(|(value, label)| value.map(|value| div().flex().gap(px(4.)).whitespace_nowrap().child(tr(label)).child(strong(value)))).collect::<Vec<_>>();
+    if now.is_some() || !others.is_empty() {
+        groups.push(div().pt(px(10.)).border_t_1().border_color(theme::border()).flex().items_baseline().justify_between().gap(px(8.)).text_size(px(11.5)).text_color(theme::muted())
+            .child(div().flex().items_baseline().gap(px(4.)).children(now.map(|now| strong(now).text_size(px(15.)))).child(tr("ctx_card_rate_unit")))
+            .child(div().flex().gap(px(12.)).children(others)));
+    }
+    groups
+}
+
+fn context_card(ContextCard { level, window, total, compact_at, left, line, change, limit, cost, cache, stats }: ContextCard) -> Div {
     let note = |text: String| div().text_size(px(12.)).text_color(theme::muted()).whitespace_normal().child(text);
-    let gauge = match level {
-        Some(level) => div().pt(px(8.)).flex().flex_col().gap(px(8.)).child(chrome::context_meter(level)).children(line.map(note)),
-        None => div().pt(px(4.)).child(note(tr("side_ctx_unknown"))),
-    };
-    let tile = |label: String, value: Div| div().flex_1().min_w_0().px(px(11.)).py(px(9.)).rounded(px(9.)).bg(theme::quiet_fill()).flex().flex_col().gap(px(2.))
+    let head = div().flex().items_center().justify_between().gap(px(8.)).min_h(px(24.))
+        .child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::muted()).child(tr("ctx_card_window").to_uppercase()))
+        .children(change.map(|change| div().mr(px(-6.)).child(change)));
+    let left = left.filter(|left| *left > 0.);
+    let number = div().flex().items_end().justify_between().gap(px(10.))
+        .child(div().min_w_0().flex().items_baseline().gap(px(8.)).child(big_percent(level))
+            .children(window.map(|window| div().min_w_0().truncate().text_size(px(12.)).text_color(theme::muted()).child(window))))
+        .children(left.map(|left| div().flex_shrink_0().flex().flex_col().items_end().text_size(px(11.5)).line_height(px(15.)).text_color(theme::muted())
+            .child(div().text_size(px(13.)).line_height(px(17.)).font_weight(FontWeight::SEMIBOLD).text_color(chrome::level_text(level, theme::text())).child(side::quantity(left)))
+            .child(tr("ctx_card_until_compact"))));
+    let hero = div().px(px(18.)).pt(px(10.)).pb(px(12.)).flex().flex_col().child(head).child(number)
+        .map(|el| match level {
+            Some(level) => el.child(context_ruler(level, total, compact_at).mt(px(10.))).children(line.filter(|_| left.is_none()).map(|line| note(line).pt(px(4.)))),
+            None => el.child(note(tr("side_ctx_unknown")).pt(px(4.))),
+        })
+        .children(limit.map(|limit| limit.mt(px(10.))));
+
+    let cell = |label: String, value: Div, under: Option<String>| div().flex_1().min_w_0().px(px(18.)).py(px(11.)).flex().flex_col().gap(px(3.))
         .child(div().truncate().text_size(px(12.)).text_color(theme::muted()).child(label))
-        .child(value.min_w_0().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD));
-    let left = cache.map(|cache| crate::chat::cache_left(cache, side::now_seconds()));
-    let expired = left.as_ref().is_some_and(|(_, _, label)| label.is_none());
-    let cache_tile = left.map(|(_, ending, label)| {
-        let (text, dot, ink) = match label {
-            None => (tr("ctx_card_cache_expired"), theme::muted().opacity(0.5), theme::text()),
+        .child(value.min_w_0().text_size(px(17.)).line_height(px(22.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()))
+        .children(under.map(|text| div().truncate().text_size(px(11.5)).text_color(theme::muted()).child(text)));
+    let lasts = cache.map(|cache| crate::chat::cache_left(cache, side::now_seconds()));
+    let expired = lasts.as_ref().is_some_and(|(_, _, label)| label.is_none());
+    let pill = lasts.map(|(_, ending, label)| {
+        let (text, tone, ink) = match label {
+            None => (tr("ctx_card_cache_expired"), theme::muted(), theme::muted()),
             Some(label) if ending => (tr("ctx_card_cache_ending").replace("{label}", &label), theme::warning(), theme::warning_text()),
-            Some(label) => (tr("ctx_card_cache_lasts").replace("{label}", &label), theme::success(), theme::text()),
+            Some(label) => (tr("ctx_card_cache_lasts").replace("{label}", &label), theme::success(), theme::success_text()),
         };
-        tile(tr("ctx_card_prompt_cache"), div().flex().items_center().gap(px(6.)).text_color(ink)
-            .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(dot)).child(div().min_w_0().truncate().child(text)))
+        div().min_w_0().px(px(7.)).rounded_full().bg(tone.opacity(0.13)).flex().items_center().gap(px(5.)).text_size(px(11.5)).line_height(px(18.)).text_color(ink)
+            .child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(tone)).child(div().min_w_0().truncate().child(text))
     });
-    let cost_tile = cost.map(|cost| tile(tr("row_layout_item_cost"), div().truncate().text_color(theme::text()).child(cost)));
-    let tiles = (cost_tile.is_some() || cache_tile.is_some()).then(|| div().pt(px(12.)).flex().gap(px(8.)).children(cost_tile).children(cache_tile));
-    let rows = rows.into_iter().enumerate().map(|(n, (title, cells))| {
-        let empty = 3usize.saturating_sub(cells.len());
-        div().py(px(7.)).flex().items_baseline().gap(px(10.)).when(n > 0, |el| el.border_t_1().border_color(theme::border()))
-            .child(div().w(px(64.)).flex_shrink_0().text_size(px(12.)).text_color(theme::muted()).child(title))
-            .children(cells.into_iter().map(|(value, label)| div().flex_1().min_w_0().flex().flex_col().gap(px(1.))
-                .child(div().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(value))
-                .child(div().truncate().text_size(px(11.5)).text_color(theme::muted()).child(label))))
-            // As colunas ficam no lugar mesmo com valor faltando.
-            .children((0..empty).map(|_| div().flex_1()))
-    }).collect::<Vec<_>>();
-    div().px(px(14.)).pt(px(8.)).pb(px(8.)).rounded_md().bg(theme::popup_content_fill()).flex().flex_col()
-        .child(head).child(number).child(gauge)
-        .children(limit.map(|limit| limit.mt(px(10.))))
-        .children(tiles)
-        .when(expired, |el| el.child(note(tr("ctx_card_cache_expired_note")).pt(px(8.))))
-        .when(!rows.is_empty(), |el| el.child(div().pt(px(6.)).flex().flex_col().children(rows)))
+    let share = stats.and_then(|s| s.cache_pct).map(|pct| format!("{}%", pct.round()));
+    let read = stats.map(|s| s.cache_read_tok).filter(|n| *n > 0).map(|n| tr("ctx_card_cache_read").replace("{n}", &side::quantity(n as f64)));
+    let cache_cell = (share.is_some() || pill.is_some()).then(|| cell(tr("ctx_card_prompt_cache"),
+        div().flex().items_center().gap(px(7.)).children(share.map(|share| div().flex_shrink_0().child(share))).children(pill), read));
+    let count = |n: u64, one: &str, many: &str| format!("{} {}", harness::grouped_number(n), tr(if n == 1 { one } else { many }));
+    let turns = stats.map(|s| count(s.turns, "ctx_card_cell_turn", "ctx_card_cell_turns"));
+    let calls = stats.map(|s| count(s.steps, "ctx_card_cell_call", "ctx_card_cell_calls"));
+    let cost_cell = match (cost, turns.zip(calls)) {
+        (Some(cost), uses) => Some(cell(tr("row_layout_item_cost"), div().truncate().child(cost), uses.map(|(turns, calls)| format!("{turns} · {calls}")))),
+        (None, Some((turns, calls))) => Some(cell(tr("usage_card_session"), div().truncate().child(turns), Some(calls))),
+        (None, None) => None,
+    };
+    let split = cache_cell.is_some() && cost_cell.is_some();
+    let strip = (cache_cell.is_some() || cost_cell.is_some()).then(|| div().border_t_1().border_b_1().border_color(theme::border()).bg(theme::quiet_fill().opacity(0.5)).flex()
+        .children(cache_cell).children(cost_cell.map(|el| el.when(split, |el| el.border_l_1().border_color(theme::border())))));
+    let metrics = stats.map(session_metrics).unwrap_or_default();
+    div().rounded(px(11.)).bg(theme::boxed()).flex().flex_col().child(hero).children(strip)
+        .when(expired, |el| el.child(note(tr("ctx_card_cache_expired_note")).px(px(18.)).pt(px(10.))))
+        .when(!metrics.is_empty(), |el| el.child(div().px(px(18.)).pt(px(12.)).pb(px(14.)).flex().flex_col().gap(px(12.)).children(metrics)))
 }
 
 struct UsageActionCtx<'a> {
@@ -263,8 +343,10 @@ impl Hangar {
             .child(self.render_compact_limit(cx)));
         if !before {
             let cost = status.as_ref().and_then(|s| s.cost_usd).map(|usd| self.money(usd));
-            return context_card(ContextCard { level, window, line, change, limit, cost, cache: crate::chat::last_cache(&self.chat.events),
-                rows: self.stats.as_ref().map(side::stats_rows).unwrap_or_default() }).into_any_element();
+            let compact_at = status.as_ref().and_then(|s| s.ctx_compact_at);
+            let left = compact_at.zip(status.as_ref().and_then(|s| s.ctx_used)).map(|(at, used)| at - used);
+            return context_card(ContextCard { level, window, total: status.as_ref().and_then(|s| s.ctx_total), compact_at, left, line, change, limit, cost,
+                cache: crate::chat::last_cache(&self.chat.events), stats: self.stats.as_ref() }).into_any_element();
         }
         let cells = self.stats.as_ref().map(side::stats_cells).unwrap_or_default();
         let grid = (!cells.is_empty()).then(|| div().px(px(8.)).pb(px(4.)).flex().flex_wrap().gap_y(px(6.))
@@ -798,6 +880,13 @@ fn usage_meter(row_id: &str, ix: usize, bar: &UsageBarView, fill: f32) -> AnyEle
 #[cfg(test)]
 mod tests {
     use super::super::{Credential, QuotaView};
+
+    #[test]
+    fn the_compact_label_never_covers_the_ends_of_the_ruler() {
+        assert_eq!(super::ruler_labels(51.7), (0.517, true, true));
+        assert_eq!(super::ruler_labels(93.5), (0.8, true, false));
+        assert_eq!(super::ruler_labels(5.), (0.2, false, true));
+    }
     use crate::api::dto::SessionInfo;
     use serde_json::json;
 

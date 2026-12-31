@@ -118,6 +118,8 @@ impl Hangar {
                 div().id(SharedString::from(format!("group-chip-{i}"))).flex_shrink_0().max_w_full().flex().items_center().gap(px(6.)).pl(px(3.)).pr(px(10.)).py(px(2.))
                     .rounded_full().bg(theme::hover()).border_1().border_color(theme::border()).text_size(px(12.5))
                     .when(flat, |el| el.rounded(px(5.)).border_0().bg(transparent_black()).px(px(7.)).text_size(px(12.)).text_color(theme::body_text()))
+                    // Na bandeja o nome cede antes de a linha rolar.
+                    .when(lean && named, |el| el.flex_shrink(1.).min_w(px(72.)))
                     .cursor_pointer().hover(|el| el.bg(theme::accent_dim()))
                     .on_click(cx.listener(move |this, _, window, cx| { cx.stop_propagation(); this.open_target(&pick, window, cx); }))
                     .child(self.linked_avatar("chip", t, s, 18.))
