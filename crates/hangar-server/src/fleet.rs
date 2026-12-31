@@ -16,6 +16,7 @@ use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use hangar_peer_store::client::RELAY_WRITE_TIMEOUT;
 use hangar_placement::profile::{self, MachineCapabilities, MachineProfile, MachineService, normalize_machine_token};
 use hangar_placement::store::SaveError;
 use hangar_placement::{KnownRepo, MachineFacts};
@@ -35,7 +36,10 @@ const OFFLINE_SESSIONS_TIMEOUT: Duration = Duration::from_millis(1200);
 /// Várias telas abertas dividem a mesma leitura, em vez de cada uma chamar todos os PCs.
 const SESSIONS_TTL: Duration = Duration::from_secs(3);
 /// O que se repassa a uma sessão de outro PC: lista fechada, nunca um caminho que veio no pedido.
-const SESSION_ACTIONS: [&str; 4] = ["input", "select", "answer", "history"];
+const SESSION_ACTIONS: [(&str, Method); 4] = [("input", Method::POST), ("select", Method::POST), ("answer", Method::POST), ("history", Method::GET)];
+/// De onde o dono escreveu: sem eles, a sessão de lá esquece o aparelho dele.
+const ORIGIN_HEADERS: [&str; 2] = ["x-hangar-client", "x-hangar-machine"];
+const _: () = assert!(RELAY_WRITE_TIMEOUT.as_secs() > crate::routes::WRITE_GATE_WAIT.as_secs());
 const MAX_PROFILE_BODY: usize = 32 * 1024;
 const MAX_REPOS_SUMMARY: usize = 5;
 const MAX_NOTES_SUMMARY_CHARS: usize = 90;
@@ -294,25 +298,25 @@ pub async fn sessions_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): 
 pub async fn session_route(
     State(st): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    path: Result<UrlPath<(String, String)>, PathRejection>,
+    path: Result<UrlPath<(String, String, String)>, PathRejection>,
     req: Request,
 ) -> Response {
     let headers = req.headers().clone();
     let admitted = owner_gate(&st, peer, &req).await;
     let mut response = match (admitted, path) {
         (Err(refused), _) => refused,
-        (Ok(_), Ok(UrlPath((machine, name)))) => relay(&st, &machine, &name, req).await,
+        (Ok(_), Ok(UrlPath((machine, name, action)))) => relay(&st, &machine, &name, &action, req).await,
         (Ok(_), Err(_)) => crate::routes::not_found(&headers),
     };
     crate::routes::cors(&headers, response.headers_mut());
     response
 }
 
-async fn relay(st: &AppState, machine: &str, name: &str, req: Request) -> Response {
+async fn relay(st: &AppState, machine: &str, name: &str, action: &str, req: Request) -> Response {
     let headers = req.headers().clone();
-    let action = req.uri().path().rsplit('/').next().and_then(|last| SESSION_ACTIONS.into_iter().find(|action| *action == last));
+    let listed = SESSION_ACTIONS.iter().any(|(known, method)| *known == action && method == req.method());
     // `.` e `..` sobem no caminho mesmo codificados.
-    let Some(action) = action.filter(|_| !matches!(name, "." | "..")) else { return crate::routes::not_found(&headers) };
+    if !listed || matches!(name, "." | "..") { return crate::routes::not_found(&headers); }
     if !other_ids(st).await.iter().any(|id| id == machine) { return machine_unknown(st, machine); }
     let mut path = format!("/api/sessions/{}/{action}", hangar_core::http::path_segment(name));
     let read = action == "history";
@@ -322,16 +326,18 @@ async fn relay(st: &AppState, machine: &str, name: &str, req: Request) -> Respon
             .extend_pairs(form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes()).filter(|(key, _)| matches!(key.as_ref(), "limit" | "lite")))
             .finish();
         if !query.is_empty() { path = format!("{path}?{query}"); }
-        st.peers.relay(machine, reqwest::Method::GET, &path, None, BODY_LIMIT).await
+        st.peers.relay(machine, reqwest::Method::GET, &path, &[], None, BODY_LIMIT).await
     } else {
         if !crate::session_write::input::json_content_type(&headers) { return invalid_body(&headers); }
         let Ok(body) = to_bytes(req.into_body(), BODY_LIMIT).await else { return too_large(&headers) };
         let source = crate::session_write::message_source::declared_source(&headers).map_or("excluded", |source| source.as_str());
-        st.peers.with_message_source(source).relay(machine, reqwest::Method::POST, &path, Some(body.to_vec()), BODY_LIMIT).await
+        let mut origin = vec![("x-hangar-message-source", source.to_owned())];
+        origin.extend(ORIGIN_HEADERS.into_iter().filter_map(|header| Some((header, headers.get(header)?.to_str().ok()?.to_owned()))));
+        st.peers.relay(machine, reqwest::Method::POST, &path, &origin, Some(body), BODY_LIMIT).await
     };
     match sent {
         // Página de login de uma rede no meio também responde 200.
-        Ok((_, raw)) if serde_json::from_slice::<serde::de::IgnoredAny>(&raw).is_err() => relay_failed(machine, action, "corpo que não é JSON", read),
+        Ok((_, raw)) if serde_json::from_slice::<serde::de::IgnoredAny>(&raw).is_err() => relay_failed(machine, action, "corpo que não é JSON", None, read),
         Ok((status, mut raw)) => {
             let mut response = crate::routes::json_compressed(&headers, std::mem::take(&mut *raw)).await;
             *response.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
@@ -340,25 +346,43 @@ async fn relay(st: &AppState, machine: &str, name: &str, req: Request) -> Respon
         Err((PeerError::Unknown, _)) => machine_unknown(st, machine),
         Err((PeerError::Refused { status, detail }, unsent)) => {
             let cause = format!("HTTP {status}");
-            // 401 é a credencial deste PC recusada lá, e não a da página; 3xx não é resposta do Hangar.
-            if unsent || status == 401 || status < 400 { return relay_failed(machine, action, &cause, true); }
-            // 5xx sem código é de quem está no caminho, ou do Hangar que caiu no meio.
-            if status >= 500 && detail.get("code").is_none() { return relay_failed(machine, action, &cause, read); }
-            json_response(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), json!({"detail": detail}))
+            let body = json!({"detail": detail});
+            let code = body["detail"]["code"].as_str();
+            // O 401, e o bloqueio por repeti-lo, são da credencial deste PC, e não da página; 3xx não é resposta do Hangar.
+            let credential = status == 401 || (status == 429 && code == Some("erro_muitas_tentativas"));
+            if unsent || credential || status < 400 { return relay_failed(machine, action, &cause, code, true); }
+            if !read && maybe_written(action, status, &body) { return relay_failed(machine, action, &cause, code, false); }
+            // Sem código, a página não teria o que mostrar.
+            if status >= 500 && code.is_none() { return relay_failed(machine, action, &cause, None, true); }
+            json_response(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), body)
         }
-        Err((error, unsent)) => relay_failed(machine, action, &error.text(machine), read || unsent),
+        Err((error, unsent)) => relay_failed(machine, action, &error.text(machine), None, read || unsent),
     }
 }
 
-/// `repeatable`: nada chegou lá, ou era só leitura.
-fn relay_failed(machine: &str, action: &str, cause: &str, repeatable: bool) -> Response {
+/// A recusa de lá pode ter vindo depois da escrita: no `/input` e no `/select`, a regra "não saiu" dos apps
+/// (`isInputRefusal`); no `/answer`, a de quem responde a uma filha.
+fn maybe_written(action: &str, status: u16, body: &Value) -> bool {
+    let detail = &body["detail"];
+    let before_write = status == 503 && (detail.as_str() == Some("server_starting")
+        // A autenticação indisponível (`auth::unavailable`) responde sem `code`.
+        || detail["error_code"].as_str().is_some_and(|code| code.starts_with("auth_"))
+        || detail["code"].as_str().is_some_and(|code| hangar_api::INPUT_REFUSED_BEFORE_WRITE.contains(&code)));
+    if before_write { return false; }
+    if action == "answer" { return crate::groups::link_return::answer_maybe_sent(status, body); }
+    status >= 500 || status == 408 || crate::mcp::tools::unconfirmed(status, body)
+}
+
+/// `code`: o de lá, quando veio um. `repeatable`: nada chegou lá, ou era só leitura.
+fn relay_failed(machine: &str, action: &str, cause: &str, code: Option<&str>, repeatable: bool) -> Response {
+    let params = code.map_or_else(|| json!({}), |code| json!({"code": code}));
     tracing::warn!(code = "fleet_relay_failed", peer = machine, action, repeatable, "pedido a uma sessão de outro PC sem resposta: {cause}");
     let (status, code, msg) = if repeatable {
         (StatusCode::BAD_GATEWAY, "fleet_machine_unreachable", "não foi possível falar com esse PC; nada chegou à sessão")
     } else {
         (StatusCode::GATEWAY_TIMEOUT, "fleet_delivery_uncertain", "esse PC não confirmou, e a resposta pode ter chegado; confira a conversa antes de mandar de novo")
     };
-    json_response(status, detail_body(code, msg, json!({})))
+    json_response(status, detail_body(code, msg, params))
 }
 
 fn machine_unknown(st: &AppState, machine: &str) -> Response {

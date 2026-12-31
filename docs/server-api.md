@@ -59,14 +59,16 @@ credencial de aparelho do dono no `Authorization`.
 
 **Escrever e ler numa sessão de outro PC (somente o dono):** `POST /api/fleet/sessions/{machine}/{name}/{input|select|answer}` e
 `GET /api/fleet/sessions/{machine}/{name}/history?limit=&lite=1`, com `machine` igual ao `id` da lista acima e os segmentos codificados. O corpo, o
-limite e o `X-Hangar-Message-Source` são os de `/api/sessions/{name}/…`, e o status e o corpo da resposta são os daquele PC; outra ação é 404, e do
-histórico só `limit` e `lite` seguem. A credencial do outro PC fica aqui. CORS como na lista. Falha no caminho, em `{detail: {code, msg}}`:
+limite e os cabeçalhos `X-Hangar-Message-Source`, `X-Hangar-Client` e `X-Hangar-Machine` são os de `/api/sessions/{name}/…`; nenhum outro cabeçalho segue. No
+sucesso, o status e o corpo são os daquele PC; na recusa, o status e só o `detail`, sem os campos ao lado dele nem o `Retry-After`. Outra ação ou outro método é
+404, e do histórico só `limit` e `lite` seguem. A escrita pode levar até 55 s para responder. A credencial do outro PC fica aqui. CORS como na lista. Falha no
+caminho, em `{detail: {code, params, msg}}`, com o código daquele PC em `params.code` quando ele mandou um:
 
 | Status e `code` | Quando |
 |---|---|
 | 404 `fleet_machine_unknown` | PC fora da lista, desligado nela, ou esta própria máquina (use `/api/sessions`) |
-| 502 `fleet_machine_unreachable` | nada chegou à sessão (sem conexão, ou aquele PC recusou a credencial deste); no histórico, qualquer falha |
-| 504 `fleet_delivery_uncertain` | pode ter chegado: não mande de novo sem conferir a conversa |
+| 502 `fleet_machine_unreachable` | nada chegou à sessão: sem conexão, aquele PC recusou ou bloqueou a credencial deste, ou ainda está subindo; no histórico, qualquer falha sem código |
+| 504 `fleet_delivery_uncertain` | pode ter chegado (queda depois do envio, 408, 5xx sem prova de que nada foi gravado): não mande de novo sem conferir a conversa. As outras recusas vêm com o status e o `code` daquele PC |
 
 **Ligar o assistente próprio (somente o dono):** a tool `connect_assistant` (`name`, `url`) abre um pedido e espera a decisão por até 10 min (o aceite já em curso é aguardado até a chave ser emitida); devolve só
 `{status}`: `connected`, `declined` ou `timed_out`. A lista do dono recebe `event: own_assistant` com `{requests: [{id, interaction_id, origin, name, url}]}`

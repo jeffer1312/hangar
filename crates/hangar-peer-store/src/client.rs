@@ -30,6 +30,9 @@ const CUT_AFTER: Duration = Duration::from_secs(1);
 /// espera até `federation::JOIN_WAIT`, `op: message` até `fed_notice::DELIVER_WAIT`): maior que as
 /// duas, senão quem pede desiste antes do resultado e relata o contrário do que a dona fez.
 pub const OWNER_WAIT_TIMEOUT: Duration = Duration::from_secs(20);
+/// Leitura e prazo total da escrita do `relay`: acima do que a sessão de lá espera na porta mais a confirmação na tela, senão
+/// a recusa exata vira incerta; com o prazo de conexão do outro caminho, ainda cabe nos 60 s que a página espera.
+pub const RELAY_WRITE_TIMEOUT: Duration = Duration::from_secs(50);
 /// Leitura e prazo total da consulta longa do cofre (`/api/vault/requests/{id}/wait`): acima do que
 /// a dona segura (`vault::wire::WAIT_HOLD`), senão quem espera desiste antes do `pending`.
 pub const LONG_POLL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -223,7 +226,7 @@ fn transport_kind(error:&reqwest::Error)->&'static str {
 
 /// Quanto um pedido espera a resposta: o comum, a dona que espera outras máquinas, a abertura de sessão.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Wait { Read, Owner, Open, Clone }
+enum Wait { Read, Owner, Relay, Open, Clone }
 
 #[derive(Clone)]
 pub struct PeerClient {
@@ -250,10 +253,12 @@ struct Connections {
     /// Desde quando o salvo não conecta: o pedido com senha não paga o prazo dele de novo.
     saved_down: Mutex<HashMap<String, Instant>>,
     http: OnceLock<reqwest::Client>,
-    /// Pedidos que mudam algo lá (`writes`, e `waiting`, que leva POST e o `relay`): sem redirect. Uma conexão que falha
+    /// Pedidos que mudam algo lá (`writes`, e `waiting`, que só leva POST): sem redirect. Uma conexão que falha
     /// depois do 3xx parece não enviada, e o Connect repetiria o que lá já foi feito.
     writes: OnceLock<reqwest::Client>,
     waiting: OnceLock<reqwest::Client>,
+    /// A escrita do `relay`: sem redirect, com `RELAY_WRITE_TIMEOUT`.
+    relaying: OnceLock<reqwest::Client>,
     /// `call_opening`: sem redirect, com `OPEN_TIMEOUT`.
     opening: OnceLock<reqwest::Client>,
     /// `call_cloning`: sem redirect, com `CLONE_TIMEOUT`.
@@ -501,6 +506,7 @@ impl PeerClient {
     fn http(&self, wait: Wait, reads: bool) -> reqwest::Result<&reqwest::Client> {
         let (slot, read, total) = match wait {
             Wait::Owner => (&self.connections.waiting, OWNER_WAIT_TIMEOUT, OWNER_WAIT_TIMEOUT),
+            Wait::Relay => (&self.connections.relaying, RELAY_WRITE_TIMEOUT, RELAY_WRITE_TIMEOUT),
             Wait::Open => (&self.connections.opening, OPEN_TIMEOUT, OPEN_TIMEOUT),
             Wait::Clone => (&self.connections.cloning, CLONE_TIMEOUT, CLONE_TIMEOUT),
             Wait::Read if reads => (&self.connections.http, READ_TIMEOUT, TOTAL_TIMEOUT),
@@ -534,17 +540,21 @@ impl PeerClient {
     }
 
     /// Repassa um pedido a uma sessão de lá: corpo cru nos dois sentidos (a resposta até `limit`), status 2xx exato e sem
-    /// redirect. Espera `OWNER_WAIT_TIMEOUT`: a escrita no terminal só responde depois de conferida. O `bool` da falha é o do `call_unsent`.
-    pub async fn relay(&self, server: &str, method: reqwest::Method, path: &str, body: Option<Vec<u8>>, limit: usize)
+    /// redirect. A escrita espera `RELAY_WRITE_TIMEOUT`; o `GET`, o prazo do `call`. O `bool` da falha é o do `call_unsent`.
+    pub async fn relay(&self, server: &str, method: reqwest::Method, path: &str, headers: &[(&'static str, String)], body: Option<bytes::Bytes>, limit: usize)
         -> Result<(u16, Zeroizing<Vec<u8>>), (PeerError, bool)> {
         let book = self.book.clone();
         let key = server.to_owned();
         let cfg = tokio::task::spawn_blocking(move || book.get(&key)).await.ok().flatten().ok_or((PeerError::Unknown, true))?;
-        let http = self.http(Wait::Owner, false).map_err(|e| (transport(server, &e), true))?;
-        let body = body.map(bytes::Bytes::from);
+        let read = method == reqwest::Method::GET;
+        let http = self.http(if read { Wait::Read } else { Wait::Relay }, false).map_err(|e| (transport(server, &e), true))?;
         self.over_routes(server, &cfg, false, |_, _, base, token| {
             let (url, method, body) = (format!("{base}{path}"), method.clone(), body.clone());
-            async move { raw_once(http, server, &url, token, method, "application/json", self.message_source, body, limit).await }
+            async move {
+                // O Caddy também dá 502 vazio quando o Hangar cai depois de receber: a escrita não se repete.
+                raw_once(http, server, &url, token, method, "application/json", headers, body, limit).await
+                    .map_err(|failed| Failed { bare_502: read && failed.bare_502, ..failed })
+            }
         }).await
     }
 
@@ -597,7 +607,7 @@ impl PeerClient {
         let body = body.map(|(body, _)| bytes::Bytes::from(body));
         self.over_routes(server, cfg, true, |_, _, base, token| {
             let (url, method, body) = (format!("{base}{path}"), method.clone(), body.clone());
-            async move { raw_once(http, server, &url, token, method, kind, None, body, limit).await }
+            async move { raw_once(http, server, &url, token, method, kind, &[], body, limit).await }
         }).await.map_err(|(e, _)| e)
     }
 
@@ -716,9 +726,9 @@ impl Failed {
 
 /// Uma tentativa do `send_secret` ou do `relay`, com o corpo 2xx cru em `Zeroizing`.
 async fn raw_once(http: &reqwest::Client, server: &str, url: &str, token: &str, method: reqwest::Method, kind: &str,
-                  message_source: Option<&str>, body: Option<bytes::Bytes>, limit: usize) -> Result<(u16, Zeroizing<Vec<u8>>), Failed> {
+                  headers: &[(&'static str, String)], body: Option<bytes::Bytes>, limit: usize) -> Result<(u16, Zeroizing<Vec<u8>>), Failed> {
     let mut req = http.request(method, url).header(reqwest::header::CONTENT_TYPE, kind).bearer_auth(token);
-    if let Some(source) = message_source { req = req.header("x-hangar-message-source", source); }
+    for (name, value) in headers { req = req.header(*name, value); }
     if let Some(body) = body { req = req.body(body); }
     let mut resp = req.send().await.map_err(|e| Failed::from_send(server, &e))?;
     let status = resp.status();
