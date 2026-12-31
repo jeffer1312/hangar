@@ -169,7 +169,7 @@ impl Hangar {
             .child(div().min_w_0().truncate().text_size(px(12.)).text_color(theme::muted())
                 .child(tr("create_step_time").replace("{passo}", &step).replace("{segundos}", &seconds.to_string())));
         let bubble = self.render_opening_bubble(cx);
-        let composer = self.render_composer(false, false, false, 0, false, false, window, cx);
+        let composer = self.render_composer(false, false, false, false, window, cx);
         div().id("new-chat").size_full().flex().flex_col()
             .child(div().flex_1().min_h_0().flex().flex_col().justify_end().relative().opacity(shown).top(px(rise))
                 .child(row_frame(bubble, true, None)).child(row_frame(line.into_any_element(), false, None)))

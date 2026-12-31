@@ -304,9 +304,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   mover e ligar não fecham. [Motivo](#menus-da-sessão-no-celular-em-folha-própria-24122026).
 - **Na linha embaixo da caixa de mensagem do Expo, cada item abre o que ele mostra:** pasta → Arquivos, branch → Git em Branches, linhas
   alteradas → Git em Alterações, modo e conta → Sessão, o resto → Uso. Convidado, que não tem o Git, vai ao Uso.
-- **`LayoutAnimation` só com a tela à vista.** Ele anima a próxima mudança do app inteiro, não a da tela que pediu; coberta
-  (`WorkingMarkPaused`), a tela não chama. Animação nova usa o Reanimated; laço sem fim só de opacidade e transform usa o
-  `useNativeLoop`. [Motivo](#app-fechava-na-conversa-com-a-lista-animando-por-baixo-28122026). Na conversa isso é obrigatório: laço
+- **`LayoutAnimation` não entra no app Expo.** Ele anima a próxima mudança do app inteiro e fecha o app no iPhone; o
+  `scripts/check-rules.py` barra. O `layout` do Reanimated não se liga e desliga a cada mudança: fica na célula.
+  [Motivo](#app-fechava-na-lista-de-sessões-31122026). Animação usa o Reanimated; laço sem fim só de opacidade e transform usa o
+  `useNativeLoop`. Na conversa isso é obrigatório: laço
   do Reanimated que sai da tela rodando trava o Android. Fica fora só o que dura pouco (barras de voz na chamada). [Motivo](#animação-de-conversa-fechada-travava-o-android-30122026).
 - **O app do celular busca a OTA também ao voltar para a tela**, no máximo a cada 30 min, e reinicia com ela na volta seguinte, depois de 10 min fora,
   só na lista, sem folha aberta, anexo por enviar, gravação ou chamada (`liveUpdate.ts` e `restartHold.ts`, em `mobile/src/net`). [Motivo](#animação-de-conversa-fechada-travava-o-android-30122026).
@@ -763,6 +764,23 @@ motor, Intel UHD 630, processador contado em núcleos (app e página):
 - **Exclusão pela Apple** sempre que a conta não tem senha e o aparelho tem a Apple: o código por e-mail dependeria do repasse dela.
 - **Sem prova ainda.** Em aparelho: tudo. Antes do build de loja, Sign in with Apple precisa estar ligado no App ID, e
   `hangar.dev.br` registrado na Apple como remetente, senão os códigos não chegam a quem escondeu o e-mail.
+
+## App fechava na lista de sessões (31/12/2026)
+
+- **Queda.** iPhone, versão 0.1.4 (build 19), `SIGSEGV` na rota `/`, ao fechar uma sessão pela lista (relato do dono).
+- **Medido.** Os 13 primeiros quadros do app são os da [queda de 28/12](#app-fechava-na-conversa-com-a-lista-animando-por-baixo-28122026),
+  todos deslocados em `0xbda0`.
+- **Deduzido.** É o mesmo caminho em outro binário, `UIManager::animationTick` até o `Remove` sem pai: os símbolos do build 19 não foram
+  baixados. Fechar uma sessão que trabalha ou espera a pessoa tira a linha e armava a animação no mesmo desenho.
+- **O que faltava.** A correção de 28/12 só calava a lista coberta. À vista, ela seguia armando o `LayoutAnimation`.
+- **Agora.** O `LayoutAnimation` saiu do app. A célula da lista (`ListCell`) usa o Reanimated, com os mesmos 220 ms: a linha que muda de
+  seção, ou de grupo que abre, surge no lugar novo e as outras deslizam. Como a animação é da célula, e não do app, a lista coberta também a usa.
+- **Dois cuidados, lidos no código do React Native e do Reanimated 4.6.** A seção leva `key`: sem ela a chave da linha sai da posição da
+  seção, e uma seção nova no topo remontava a lista inteira. E o `layout` fica sempre na célula: ligado só na hora, chega depois de o
+  Android calcular a mudança; tirado no meio do movimento, a animação em curso leva a linha de volta ao destino antigo.
+- **O que muda à vista.** As linhas também deslizam ao digitar na busca e quando uma de cima muda de altura. A linha que sai some na hora, sem esmaecer: animar a saída seguraria a remoção no lado nativo, que é onde a queda acontece.
+- **`native-9` mantido.** Só JavaScript, vai na OTA.
+- **Não provado.** A queda não foi reproduzida, e o movimento novo não foi visto em aparelho.
 
 ## App fechava na conversa com a lista animando por baixo (28/12/2026)
 
@@ -4034,8 +4052,10 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
 - **Descartado.** Dar borda a cada parte (mais caixas, o defeito de origem) e uma cor por tipo de trabalho (compete com a resposta).
 - **Bloco sem depender das vizinhas na altura.** O respiro interno é constante em todas as linhas; o de fora, depois do bloco, entra na
   assinatura da linha (`after_card`). Medir pela vizinha deixaria a altura velha quando ela chegasse depois.
-- **Encaixe da faixa.** Não encaixa com o grupo na mesma linha, com o painel "Na fila" aberto entre as duas nem com transparência, em que
-  apareceria através da caixa.
+- **Encaixe da faixa.** Não encaixa com o grupo na mesma linha nem com transparência, em que apareceria através da caixa. O painel "Na fila"
+  fica acima da faixa, nunca entre ela e a caixa: aberto no meio, ele a soltava a cada mensagem que esperava a vez. Com os recados das
+  filhas agrupados na pílula, eles também não abrem o painel; aparecem com a entrega parada, com um comando recusado por haver fila e na
+  prévia da aba, que não tem a pílula.
 - **Sem prova ainda.** Clique e ponteiro, fundo com imagem e os visuais Chips, Claude Desktop e Árvore não foram vistos no app.
 
 ## Folha única como opção, e paleta nova do Claro (30/12/2026)

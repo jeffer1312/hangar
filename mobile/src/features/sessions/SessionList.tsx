@@ -1,6 +1,6 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ActionSheetIOS, Alert, LayoutAnimation, Platform, Pressable, RefreshControl, SectionList, Text, TextInput, View, ActivityIndicator } from 'react-native';
-import { useReducedMotion } from 'react-native-reanimated';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { ActionSheetIOS, Alert, Platform, Pressable, RefreshControl, SectionList, Text, TextInput, View, ActivityIndicator, type CellRendererProps } from 'react-native';
+import Animated, { Easing, FadeIn, LinearTransition, useReducedMotion } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
 import { useShallow } from 'zustand/react/shallow';
@@ -89,8 +89,17 @@ const mensagemDe = (e: unknown): string => (e instanceof Error ? e.message : Str
 // O formulário remonta a home ao trocar de máquina; a memória fica fora do componente.
 const homeView = { collapsedGroups: new Set<string>() as ReadonlySet<string>, contentOffset: { x: 0, y: 0 } };
 
-const animarSecao = () =>
-  LayoutAnimation.configureNext(LayoutAnimation.create(220, LayoutAnimation.Types.easeInEaseOut, LayoutAnimation.Properties.opacity));
+const MOVE = LinearTransition.duration(220).easing(Easing.inOut(Easing.ease));
+const APPEAR = FadeIn.duration(220);
+const RowsArriving = createContext<{ readonly current: boolean }>({ current: false });
+
+// O `layout` fica sempre na célula: ligado e desligado a cada mudança, chega tarde ao Android, e tirado no meio
+// do movimento deixa a linha no lugar errado. O `entering` só vale no desenho que traz a linha, não na rolagem.
+function ListCell({ cellKey: _cellKey, index: _index, item: _item, ...props }: CellRendererProps<AggSession>) {
+  const reduced = useReducedMotion();
+  const arriving = useContext(RowsArriving).current;
+  return <Animated.View {...props} layout={reduced ? undefined : MOVE} entering={arriving && !reduced ? APPEAR : undefined} />;
+}
 
 interface Props {
   onClose: () => void;
@@ -497,7 +506,8 @@ export function SessionList({ onClose }: Props) {
   const shownRows = useMemo(() => filterByChip(rows, activeChip, looks), [rows, activeChip, looks]);
   const sections = useMemo(() => {
     const built = buildSessionSections(shownRows, hiddenOpen ? 'expanded' : 'collapsed', modo, busca, recolhidos, undefined, pairGroups, undefined, identities, looks, ranks, waitingOnTop);
-    return modo === 'server' ? orderMachineSections(built, machineOrder) : built;
+    // Sem `key`, a lista usa a posição da seção: uma seção nova no topo remontaria todas as linhas abaixo.
+    return (modo === 'server' ? orderMachineSections(built, machineOrder) : built).map((s) => ({ ...s, key: s.id }));
   }, [shownRows, hiddenOpen, busca, modo, recolhidos, pairGroups, identities, looks, ranks, machineOrder, waitingOnTop]);
   // As máquinas na ordem da tela e, para cada uma, se pode subir e descer (toque longo no cabeçalho).
   const machineIds = useMemo(() => (modo === 'server' ? sections.filter(isMachineSection).map((s) => s.id) : []), [modo, sections]);
@@ -596,22 +606,21 @@ export function SessionList({ onClose }: Props) {
   }, [drawnRows]);
   const variosServidores = servers.length > 1;
 
-  // Sessão que entra ou sai do topo desliza para o lugar novo em vez de pular. A chave ignora a
-  // busca: digitar não anima. Recolher e abrir animam no próprio toque. Coberta, a lista não anima: o
-  // `LayoutAnimation` vale para o app inteiro e pegaria as mensagens da conversa aberta por cima.
-  const reduced = useReducedMotion();
+  // Sessão que entra ou sai do topo, e linha de grupo que abre, surgem no lugar novo; as outras deslizam.
   const topoKey = useMemo(() => rows
     .filter((r) => !r.outside && (shownState(r) === 'awaiting_input' || r.state === 'working'))
     .map((r) => `${shownState(r)}:${r.serverId}::${r.name}`).sort().join('|'), [rows]);
-  const ultimoTopo = useRef(topoKey);
-  if (ultimoTopo.current !== topoKey) {
-    ultimoTopo.current = topoKey;
-    if (!reduced && !paused) animarSecao();
-  }
+  const placement = useMemo(() => ({}), [topoKey, recolhidos, hiddenOpen]);
+  const drawn = useRef(placement);
+  const rowsArriving = useRef(false);
+  rowsArriving.current = drawn.current !== placement;
+  useLayoutEffect(() => {
+    drawn.current = placement;
+    rowsArriving.current = false;
+  });
 
   const alternarGrupo = useCallback(
     (id: string) => {
-      if (!reduced) animarSecao();
       if (id === HIDDEN_SECTION_ID) { setHiddenSectionOpen(!hiddenOpen); return; }
       setRecolhidos((atual) => {
         const novo = new Set(atual);
@@ -622,18 +631,17 @@ export function SessionList({ onClose }: Props) {
         return novo;
       });
     },
-    [modo, hiddenOpen, reduced],
+    [modo, hiddenOpen],
   );
 
   const toggleAllGroups = useCallback(() => {
-    if (!reduced) animarSecao();
     setRecolhidos((atual) => {
       const novo = new Set(atual);
       for (const k of groupKeys) if (allCollapsed) novo.delete(k); else novo.add(k);
       homeView.collapsedGroups = novo;
       return novo;
     });
-  }, [groupKeys, allCollapsed, reduced]);
+  }, [groupKeys, allCollapsed]);
 
   // A etiqueta é gravada pelo servidor do membro escolhido por `groupTagEditor`; convite e sessão de fora não gravam.
   const openGroupTag = useCallback((s: AggSession, head: { gid: string; tag: GroupTagTarget['tag'] }) => {
@@ -732,7 +740,9 @@ export function SessionList({ onClose }: Props) {
   else {
     corpo = (
       <ScrollWatch.Provider value={scrollWatch.value}>
+      <RowsArriving.Provider value={rowsArriving}>
       <SectionList
+        CellRendererComponent={ListCell}
         sections={sections}
         ref={homeList}
         contentOffset={initialHomeOffset}
@@ -809,6 +819,7 @@ export function SessionList({ onClose }: Props) {
         keyboardDismissMode="on-drag"
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
       />
+      </RowsArriving.Provider>
       </ScrollWatch.Provider>
     );
   }

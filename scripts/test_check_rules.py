@@ -186,6 +186,11 @@ class CheckRules(unittest.TestCase):
         self.passes("mobile/src/a.test.tsx", "vi.mock('expo-haptics', () => ({}));\n")
         self.passes("mobile/src/b.tsx", "haptics.selection();\n")
 
+    def test_layout_animation_in_the_expo_app_is_refused(self):
+        self.refused("mobile/src/a.tsx", "import { LayoutAnimation, View } from 'react-native';\n", "LAYOUT_ANIMATION")
+        self.refused("mobile/index.js", "LayoutAnimation.easeInEaseOut();\n", "LAYOUT_ANIMATION")
+        self.passes("mobile/src/b.tsx", "import { RowLayoutAnimation } from './RowLayoutAnimation';\n")
+
     def test_a_call_with_a_raw_base_url_is_refused_in_every_form(self):
         forms = [
             "fetch(`${s.baseUrl}/api/x`);\n",
