@@ -763,7 +763,7 @@ run_voice() {
     [[ -n ${GALERIA_HEIGHT:-} ]] || WIN_H=860
     local fixture_args=() specs=() entry st demo wait_id
     [[ -z ${GALERIA_LOOK:-} ]] || fixture_args=(--look "$GALERIA_LOOK")
-    for entry in codex:settings:voice-providers google:settings:voice-memory-open sign-in:settings:voice-google-sign-in \
+    for entry in codex:settings:voice-providers google:settings:voice-memory-open sign-in:settings:voice-google-sign-in terms:settings:voice-google-terms \
         memory-file:settings:voice-memory-forget-0 done:done:voice-done unfulfilled:unfulfilled:voice-unfulfilled; do
         IFS=: read -r st demo wait_id <<<"$entry"
         specs+=("$st|XDG_CONFIG_HOME='$TMP_ROOT/$SCREEN-fixture/config-voice-$st' HANGAR_VOICE_DEMO=$demo|1500|$wait_id")

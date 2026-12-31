@@ -20,7 +20,7 @@ export interface LiveVoiceSettings {
   /** `codex` ou `google`. Ausente: servidor só com o Codex, ou convidado. */
   provider?: string;
 }
-/** `reason`: por que não serve agora (`codex_missing`, `no_account`, `google_missing`, `google_signed_out`, `google_checking`). */
+/** `reason`: por que não serve agora (`codex_missing`, `no_account`, `google_missing`, `google_signed_out`, `google_terms`, `google_checking`). */
 export interface LiveVoiceProvider { id: string; available: boolean; reason: string | null }
 export interface LiveVoiceSettingsReply {
   enabled: boolean;
@@ -270,10 +270,10 @@ export function liveVoiceBlocked(reply: LiveVoiceSettingsReply): string | null {
   return reply.enabled ? null : google ? 'disabled' : 'no_account';
 }
 
-/** O servidor tem alguma voz para oferecer, ou uma que só espera o login do Google ou a resposta dele. */
+/** O servidor tem alguma voz para oferecer, ou uma que só espera a conta do Google (login, Termos ou a conferência). */
 export function liveVoiceOffered(reply: LiveVoiceSettingsReply): boolean {
   return reply.codex || liveVoiceByGoogle(reply)
-    || !!reply.providers?.some(p => p.id === 'google' && (p.available || p.reason === 'google_signed_out' || p.reason === 'google_checking'));
+    || !!reply.providers?.some(p => p.id === 'google' && (p.available || p.reason === 'google_signed_out' || p.reason === 'google_terms' || p.reason === 'google_checking'));
 }
 
 /** Uma linha do resumo da Memória do Hangar: o lugar e o título da nota. `project`: nome do projeto, só em nota de projeto. */

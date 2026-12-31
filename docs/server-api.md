@@ -112,12 +112,12 @@ Veja [os horários, destinos e a retomada](USAGE.md#tarefas-agendadas).
 
 **Voz ao vivo:** `GET /api/voice/settings` traz `settings.provider` (`codex` ou `google`) e `providers`, com
 `{id, available, reason}` de cada um nesta máquina; `enabled` responde pelo escolhido. `reason` é `null` quando serve; senão,
-`codex_missing`, `no_account`, `google_missing` (sem o `agy`), `google_signed_out` (falta entrar na conta) ou `google_checking`
+`codex_missing`, `no_account`, `google_missing` (sem o `agy`), `google_signed_out` (falta entrar na conta), `google_terms` (faltam os Termos do Google) ou `google_checking`
 (a conferência ainda corre: consulte de novo). `PUT` com `provider` troca o fornecedor; sem o campo, fica o gravado. Na volta
 do Google ao Codex, se a `codex_account` gravada já não existe, vale a `default` (ou a primeira visível) e a resposta traz a que ficou; nos
 outros casos, conta que não existe volta 400 `unknown_account`. Convidado não vê
-`provider` nem `providers` e usa sempre o Codex. No WebSocket `/api/voice`, a abertura recusa com `error{code}` `google_missing` ou
-`google_signed_out`, e a chamada do Google acaba com `network` (sem caminho direto entre o aparelho e o servidor), `google_open` (a voz
+`provider` nem `providers` e usa sempre o Codex. No WebSocket `/api/voice`, a abertura recusa com `error{code}` `google_missing`,
+`google_signed_out` ou `google_terms`, e a chamada do Google acaba com `network` (sem caminho direto entre o aparelho e o servidor), `google_open` (a voz
 não abriu) ou `google_closed` (o `agy` encerrou a conversa). A oferta e a resposta WebRTC têm o mesmo formato nos dois fornecedores.
 
 `error` do `state` (`{"code", "text"}` ou `null`) vem da chamada ou de uma ação. O de uma ação some na fala seguinte dele;

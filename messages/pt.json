@@ -173,6 +173,8 @@
   "live_voice_google_sign_in": "Entrar na conta",
   "live_voice_google_checking": "Conferindo a conta do Google deste servidor…",
   "live_voice_error_google_signed_out": "Falta entrar na conta do Google neste servidor.",
+  "live_voice_error_google_terms": "Falta aceitar os Termos do Google na conta deste servidor.",
+  "live_voice_google_accept_terms": "Aceitar os Termos",
   "live_voice_error_google_missing": "A voz do Google usa o Antigravity, que não está instalado neste servidor.",
   "live_voice_error_google_network": "A voz do Google precisa deste aparelho e do servidor na mesma rede ou VPN. Confira a conexão e tente de novo.",
   "live_voice_error_google_open": "A voz do Google não abriu neste servidor. Tente de novo.",

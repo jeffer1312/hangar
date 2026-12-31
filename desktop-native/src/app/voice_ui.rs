@@ -614,6 +614,7 @@ fn failure_text(code: &str) -> Option<String> {
         "refused" | "bad_hello" => tr("voice_refused"),
         "google_missing" => tr_shared("live_voice_error_google_missing", &[]),
         "google_signed_out" => tr_shared("live_voice_error_google_signed_out", &[]),
+        "google_terms" => tr_shared("live_voice_error_google_terms", &[]),
         "google_open" => tr_shared("live_voice_error_google_open", &[]),
         "google_closed" => tr_shared("live_voice_error_google_closed", &[]),
         _ => return None,
@@ -1735,7 +1736,7 @@ impl Hangar {
         body.child(self.render_voice_memory(cx))
     }
 
-    /// O que a voz lembra entre chamadas: o resumo da Memória do Hangar ou, sem ela, o arquivo da voz com um apagar por linha.
+    /// O que a voz lembra entre chamadas: o resumo da Memória do Hangar, quando ligada, e o arquivo da voz com um apagar por linha.
     fn render_voice_memory(&self, cx: &mut Context<Self>) -> Div {
         let mut list = div().flex().flex_col().gap(px(4.))
             .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme::muted()).child(tr_shared("live_voice_memory_title", &[])));
@@ -1743,19 +1744,24 @@ impl Hangar {
         match self.voice.memory.as_ref().filter(|(server, _)| *server == self.active_key()) {
             None => list = list.child(div().text_xs().text_color(theme::muted()).child(tr_shared("comum_carregando", &[]))),
             Some((_, Err(_))) => list = list.child(div().text_xs().text_color(theme::danger()).child(tr_shared("live_voice_memory_error", &[]))),
-            Some((_, Ok(VoiceMemory::Hangar(notes)))) => list = list.child(self.render_hangar_memory(notes, cx)),
-            Some((_, Ok(VoiceMemory::File(entries)))) if entries.is_empty() =>
-                list = list.child(div().text_xs().text_color(theme::faint()).child(tr_shared("live_voice_memory_empty", &[]))),
-            Some((_, Ok(VoiceMemory::File(entries)))) => for (i, (id, kind, text)) in memory_rows(entries).into_iter().enumerate() {
-                let forget = tr_shared("live_voice_memory_forget", &[("text", text.as_str())]);
-                list = list.child(div().flex().items_center().justify_between().gap(px(8.))
-                    .child(div().flex_1().min_w_0().flex().flex_col()
-                        .child(div().text_size(px(10.)).text_color(theme::faint()).child(kind))
-                        .child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(text)))
-                    .child(Button::new(SharedString::from(format!("voice-memory-forget-{i}"))).ghost().xsmall().icon(IconName::Trash)
-                        .tooltip(forget.clone()).accessibility_label(forget)
-                        .on_click(cx.listener(move |this, _, _, cx| this.forget_voice_memory(id.clone(), cx)))));
-            },
+            Some((_, Ok(VoiceMemory { hangar, file }))) => {
+                let notes = hangar.as_deref().unwrap_or_default();
+                if notes.is_empty() && file.is_empty() {
+                    list = list.child(div().text_xs().text_color(theme::faint()).whitespace_normal().child(tr_shared("live_voice_memory_empty", &[])));
+                }
+                list = list.children(Self::voice_memory_notes(notes));
+                for (i, (id, kind, text)) in memory_rows(file).into_iter().enumerate() {
+                    let forget = tr_shared("live_voice_memory_forget", &[("text", text.as_str())]);
+                    list = list.child(div().flex().items_center().justify_between().gap(px(8.))
+                        .child(div().flex_1().min_w_0().flex().flex_col()
+                            .child(div().text_size(px(10.)).text_color(theme::faint()).child(kind))
+                            .child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(text)))
+                        .child(Button::new(SharedString::from(format!("voice-memory-forget-{i}"))).ghost().xsmall().icon(IconName::Trash)
+                            .tooltip(forget.clone()).accessibility_label(forget)
+                            .on_click(cx.listener(move |this, _, _, cx| this.forget_voice_memory(id.clone(), cx)))));
+                }
+                if hangar.is_some() { list = list.child(self.open_memory_button(cx)); }
+            }
         }
         if let Some(error) = &self.voice.memory_error {
             list = list.child(div().text_xs().text_color(theme::danger()).whitespace_normal().child(error.clone()));
@@ -1894,7 +1900,7 @@ mod tests {
     fn every_call_failure_code_has_a_voice_text() {
         for code in ["microphone", "speaker", "app_server", "realtime", "network", "timeout", "organizer", "closed", "audio_stopped", "disabled",
             "codex_missing", "account_missing", "connection_lost", "taken", "busy", "owner_took_call", "refused", "bad_hello", "failed",
-            "google_missing", "google_signed_out", "google_open", "google_closed"] {
+            "google_missing", "google_signed_out", "google_terms", "google_open", "google_closed"] {
             let text = failure_text(code).unwrap_or_default();
             assert!(!text.is_empty() && !text.starts_with("voice_") && !text.contains("terminal"), "{code}: {text}");
         }

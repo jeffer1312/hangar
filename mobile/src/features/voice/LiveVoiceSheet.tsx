@@ -71,6 +71,7 @@ export interface LiveVoiceSheetProps {
   onForgetMemory: (id: string) => void;
   onOpenMemory: () => void;
   onGoogleSignIn: () => void;
+  onGoogleTerms: () => void;
   onUnfulfilled: (id: number, run: boolean) => void;
 }
 
@@ -220,7 +221,7 @@ function Meter({ title, used }: { title: string; used: number }) {
 }
 
 export function LiveVoiceSheet({ open, view, levels, servers, serverId, onSelectServer, onDismiss, onStart, onStop, onToggleMute, onToggleSpeechPause, onMode, onRetry,
-  onSaveSettings, onSettingsOpen, onForgetMemory, onOpenMemory, onGoogleSignIn, onUnfulfilled }: LiveVoiceSheetProps) {
+  onSaveSettings, onSettingsOpen, onForgetMemory, onOpenMemory, onGoogleSignIn, onGoogleTerms, onUnfulfilled }: LiveVoiceSheetProps) {
   const { theme } = useUnistyles();
   const { height } = useWindowDimensions();
   const covered = useContext(WorkingMarkPaused);
@@ -337,6 +338,7 @@ export function LiveVoiceSheet({ open, view, levels, servers, serverId, onSelect
         {thought.map((line, i) => <Text key={i} selectable style={styles.thought} numberOfLines={1}>{line}</Text>)}
         {inCall && view.dictating ? <Text style={styles.doing}>{m.native_live_voice_dictation_hold()}</Text> : null}
         {!inCall && blocked === 'google_signed_out' ? <Action title={m.live_voice_google_sign_in()} onPress={onGoogleSignIn} /> : null}
+        {!inCall && blocked === 'google_terms' ? <Action title={m.live_voice_google_accept_terms()} onPress={onGoogleTerms} /> : null}
         {!inCall && !reply && settings.error ? <Text selectable style={styles.detail}>{settings.error}</Text> : null}
         {!inCall && !reply && !settings.loading && !view.error ? <Action title={m.sync_retry()} onPress={onRetry} /> : null}
       </View>
@@ -407,7 +409,7 @@ export function LiveVoiceSheet({ open, view, levels, servers, serverId, onSelect
       {settings.loading ? <Text style={styles.detail}>{m.comum_carregando()}</Text> : null}
       {settings.error && !reply ? <Text selectable style={styles.danger} accessibilityRole="alert">{settings.error}</Text> : null}
       {reply?.providers && settings.guest !== true ? <Section title={m.live_voice_provider()}>
-        <VoiceProviders providers={reply.providers} chosen={google ? 'google' : 'codex'} disabled={disabled || inCall} onSignIn={onGoogleSignIn}
+        <VoiceProviders providers={reply.providers} chosen={google ? 'google' : 'codex'} disabled={disabled || inCall} onSignIn={onGoogleSignIn} onTerms={onGoogleTerms}
           account={chosenAccount ? chosenAccount.apelido || chosenAccount.nome_natural || chosenAccount.nome : ''}
           onChoose={provider => save({ ...reply.settings, provider })} />
       </Section> : null}
@@ -464,14 +466,14 @@ export function LiveVoiceSheet({ open, view, levels, servers, serverId, onSelect
           <Text style={styles.danger} accessibilityRole="alert">{m.live_voice_memory_forget_failed()}</Text>
           <Text selectable style={styles.detail}>{memory.forgetError}</Text>
         </> : null}
-        {!memory.loading && !memory.error && (memory.hangar ?? memory.entries).length === 0 ? <Text style={styles.detail}>{m.live_voice_memory_empty()}</Text> : null}
+        {!memory.loading && !memory.error && !memory.hangar?.length && !memory.entries.length ? <Text style={styles.detail}>{m.live_voice_memory_empty()}</Text> : null}
         {memory.hangar?.length ? <View style={styles.group}>
           {memory.hangar.map((note, i) => <View key={i} style={[styles.note, i > 0 && styles.noteLine]}>
             <Text style={styles.detail}>{memoryPlace(note)}</Text>
             <Text selectable style={styles.text}>{note.title}</Text>
           </View>)}
         </View> : null}
-        {!memory.hangar && memory.entries.length ? <View style={styles.group}>
+        {memory.entries.length ? <View style={styles.group}>
           {memory.entries.map(entry => (
             <View key={entry.id} style={styles.memory}>
               <View style={styles.heading}>

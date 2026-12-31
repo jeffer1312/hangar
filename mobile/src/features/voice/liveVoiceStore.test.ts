@@ -197,13 +197,12 @@ describe('Codex ou Google', () => {
     expect(api.settings).toHaveBeenCalledExactlyOnceWith(a);
   });
 
-  test('com a Memória do Hangar ligada vale o resumo dela; desligada, o arquivo da voz', async () => {
+  test('com a Memória do Hangar ligada o resumo dela vem junto do arquivo da voz; desligada, só o arquivo', async () => {
     const note = { place: 'pessoal', title: 'Respostas curtas' };
     api.summary.mockResolvedValueOnce([note]);
     openA();
     await useLiveVoice.getState().refreshMemory();
-    expect(useLiveVoice.getState().view.memory).toMatchObject({ hangar: [note], entries: [], error: null });
-    expect(api.memory).not.toHaveBeenCalled();
+    expect(useLiveVoice.getState().view.memory).toMatchObject({ hangar: [note], entries: [memory], error: null });
     await useLiveVoice.getState().refreshMemory();
     expect(useLiveVoice.getState().view.memory).toMatchObject({ hangar: null, entries: [memory] });
   });

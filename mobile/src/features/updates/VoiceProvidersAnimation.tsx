@@ -23,7 +23,7 @@ export function VoiceProvidersAnimation({ width }: { width: number }) {
   const t = useScriptStep(STEPS, CYCLE, STILL, still);
   const done: LiveVoiceDone[] = [{ id: 1, text: m.news_voice_providers_done(), asked: m.news_voice_providers_asked(), at: new Date(2026, 0, 1, 9, 30).getTime(), session: null }];
   return <View ref={stage} style={[styles.stage, { width }]} pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-    <VoiceProviders providers={PROVIDERS} chosen={t >= GOOGLE ? 'google' : 'codex'} account="" disabled={false} onChoose={noop} onSignIn={noop} />
+    <VoiceProviders providers={PROVIDERS} chosen={t >= GOOGLE ? 'google' : 'codex'} account="" disabled={false} onChoose={noop} onSignIn={noop} onTerms={noop} />
     <View style={styles.done}>
       {t >= DONE ? <Animated.View entering={still ? undefined : FadeIn.duration(220)}><VoiceDone items={done} /></Animated.View> : null}
     </View>

@@ -88,7 +88,7 @@ beforeEach(() => {
   view = initialView();
   serverId = 'server-a';
   callbacks = { onSelectServer: vi.fn(), onDismiss: vi.fn(), onStart: vi.fn(), onStop: vi.fn(), onToggleMute: vi.fn(), onMode: vi.fn(), onRetry: vi.fn(),
-    onSaveSettings: vi.fn(), onSettingsOpen: vi.fn(), onForgetMemory: vi.fn(), onOpenMemory: vi.fn(), onGoogleSignIn: vi.fn(), onUnfulfilled: vi.fn() };
+    onSaveSettings: vi.fn(), onSettingsOpen: vi.fn(), onForgetMemory: vi.fn(), onOpenMemory: vi.fn(), onGoogleSignIn: vi.fn(), onGoogleTerms: vi.fn(), onUnfulfilled: vi.fn() };
 });
 afterEach(async () => { await act(async () => root.unmount()); vi.useRealTimers(); });
 const render = (open = true) => act(async () => root.render(createElement(LiveVoiceSheet, { levels: staticLevels, open, view, servers, serverId, ...callbacks })));
@@ -138,6 +138,15 @@ describe('Codex ou Google na folha', () => {
     expect(container.textContent).toContain(m.live_voice_error_google_signed_out());
     await click(m.live_voice_google_sign_in());
     expect(callbacks.onGoogleSignIn).toHaveBeenCalledOnce();
+  });
+
+  it('sem os Termos aceitos o cartão leva ao aceite, não ao login', async () => {
+    offer('codex', 'google_terms');
+    await openDetails();
+    expect(card('Google').disabled).toBe(true);
+    await click(m.live_voice_google_accept_terms());
+    expect(callbacks.onGoogleTerms).toHaveBeenCalledOnce();
+    expect(button(m.live_voice_google_sign_in())).toBeUndefined();
   });
 
   it.each([['google_missing', m.live_voice_error_google_missing], ['google_checking', m.live_voice_google_checking]] as const)('motivo %s tem texto próprio e nenhum login', async (reason, text) => {

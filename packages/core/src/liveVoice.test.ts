@@ -81,6 +81,8 @@ describe('quem fala: Codex ou Google', () => {
     { name: 'Codex sem conta', value: chosen('codex', 'no_account', null), blocked: 'no_account', offered: true },
     { name: 'Google pronto sem Codex', value: chosen('google', 'codex_missing', null), blocked: null, offered: true },
     { name: 'Google sem login', value: chosen('google', null, 'google_signed_out'), blocked: 'google_signed_out', offered: true },
+    { name: 'Google sem os Termos aceitos', value: chosen('google', null, 'google_terms'), blocked: 'google_terms', offered: true },
+    { name: 'sem Codex, os Termos do Google mantêm o botão', value: chosen('codex', 'codex_missing', 'google_terms'), blocked: 'codex_missing', offered: true },
     { name: 'login do Google ainda sem resposta não segura', value: chosen('google', null, 'google_checking'), blocked: null, offered: true },
     { name: 'sem Codex, o login do Google mantém o botão', value: chosen('codex', 'codex_missing', 'google_signed_out'), blocked: 'codex_missing', offered: true },
     { name: 'sem Codex, a conferência do Google mantém o botão', value: chosen('codex', 'codex_missing', 'google_checking'), blocked: 'codex_missing', offered: true },

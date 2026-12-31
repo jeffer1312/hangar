@@ -8,10 +8,10 @@ pub(in crate::app) struct ProviderRow { id: String, available: bool, #[serde(def
 /// `providers` da resposta; vazio no servidor antigo e para o convidado, que não escolhe.
 pub(super) fn provider_rows(body: &Value) -> Vec<ProviderRow> { serde_json::from_value(body["providers"].clone()).unwrap_or_default() }
 
-/// O servidor tem alguma voz para oferecer, ou uma que só espera o login do Google ou a conferência dele.
+/// O servidor tem alguma voz para oferecer, ou uma que só espera a conta do Google (login, Termos ou a conferência dela).
 pub(super) fn voice_offered(body: &Value, rows: &[ProviderRow]) -> bool {
     body["codex"] == true || body["settings"]["provider"] == GOOGLE
-        || rows.iter().any(|p| p.id == GOOGLE && (p.available || matches!(p.reason.as_deref(), Some("google_signed_out" | "google_checking"))))
+        || rows.iter().any(|p| p.id == GOOGLE && (p.available || matches!(p.reason.as_deref(), Some("google_signed_out" | "google_terms" | "google_checking"))))
 }
 
 /// O login do Google ainda não respondeu: vale ler de novo.
@@ -24,6 +24,7 @@ fn reason_text(reason: &str) -> Option<String> {
         "no_account" => tr_shared("live_voice_error_no_account", &[]),
         "google_missing" => tr_shared("live_voice_error_google_missing", &[]),
         "google_signed_out" => tr_shared("live_voice_error_google_signed_out", &[]),
+        "google_terms" => tr_shared("live_voice_error_google_terms", &[]),
         "google_checking" => tr_shared("live_voice_google_checking", &[]),
         _ => return None,
     })
@@ -115,9 +116,9 @@ pub(crate) fn done_card(list: impl IntoElement) -> Div {
         .child(list)
 }
 
-/// De onde vem o que a voz lembra: o arquivo dela ou, com a Memória do Hangar ligada, o resumo das notas (lugar, título).
+/// O que a voz lembra: o arquivo dela e, com a Memória do Hangar ligada, também o resumo das notas (lugar, título).
 #[derive(Clone, Debug, PartialEq)]
-pub(in crate::app) enum VoiceMemory { File(Vec<Value>), Hangar(Vec<(String, String)>) }
+pub(in crate::app) struct VoiceMemory { pub(super) hangar: Option<Vec<(String, String)>>, pub(super) file: Vec<Value> }
 
 /// Servidor sem a Memória, ou que não a abre a quem pede: vale o arquivo da voz.
 fn memory_closed(status: Option<u16>) -> bool { matches!(status, Some(401 | 403 | 404 | 405)) }
@@ -146,13 +147,14 @@ async fn hangar_memory(api: &Api) -> Result<Vec<(String, String)>, Failure> {
 
 pub(super) async fn read_voice_memory(api: &Api) -> Result<VoiceMemory, String> {
     let code = |error: Failure| error.code.unwrap_or_else(|| "memory_unreadable".into());
-    match api.server_read(&["memory", "config"], &[], 8).await {
-        Ok(config) if config["enabled"] == true => return hangar_memory(api).await.map(VoiceMemory::Hangar).map_err(code),
+    let hangar = match api.server_read(&["memory", "config"], &[], 8).await {
+        Ok(config) if config["enabled"] == true => Some(hangar_memory(api).await.map_err(code)?),
         Err(error) if !memory_closed(error.status) => return Err(code(error)),
-        _ => {}
-    }
+        _ => None,
+    };
     let list = api.server_read(&["voice", "memory"], &[], 8).await.map_err(code)?;
-    list["entries"].as_array().cloned().map(VoiceMemory::File).ok_or_else(|| "invalid_response".to_owned())
+    let file = list["entries"].as_array().cloned().ok_or_else(|| "invalid_response".to_owned())?;
+    Ok(VoiceMemory { hangar, file })
 }
 
 impl Hangar {
@@ -195,7 +197,10 @@ impl Hangar {
             Some(settings::settings_alert_banner(theme::Alert::Warning, text)
                 .when(reason == "google_signed_out", |el| el.child(Button::new("voice-google-sign-in").ghost().xsmall().flex_shrink_0()
                     .label(tr_shared("live_voice_google_sign_in", &[]))
-                    .on_click(cx.listener(|this, _, window, cx| { this.voice.open = false; this.open_google_sign_in(window, cx); })))).into_any_element())
+                    .on_click(cx.listener(|this, _, window, cx| { this.voice.open = false; this.open_google_sign_in(window, cx); }))))
+                .when(reason == "google_terms", |el| el.child(Button::new("voice-google-terms").ghost().xsmall().flex_shrink_0()
+                    .label(tr_shared("live_voice_google_accept_terms", &[]))
+                    .on_click(cx.listener(|this, _, window, cx| { this.voice.open = false; this.open_settings(settings::Page::Accounts, window, cx); })))).into_any_element())
         }).collect();
         let block = div().flex().flex_col().gap(px(8.)).child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme::muted()).child(title)).child(track);
         Some(popup::anchor(block, crate::tour::anchors::VOICE_PROVIDERS).children(notices))
@@ -231,14 +236,15 @@ impl Hangar {
     }
 
     /// Resumo da Memória do Hangar: as notas se leem, mudam e apagam na página dela.
-    pub(super) fn render_hangar_memory(&self, notes: &[(String, String)], cx: &mut Context<Self>) -> Div {
-        div().flex().flex_col().gap(px(4.))
-            .when(notes.is_empty(), |el| el.child(div().text_xs().text_color(theme::faint()).whitespace_normal().child(tr_shared("live_voice_memory_empty", &[]))))
-            .children(notes.iter().map(|(place, title)| div().min_w_0().flex().flex_col()
-                .child(div().text_size(px(10.)).text_color(theme::faint()).truncate().child(place.clone()))
-                .child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(title.clone()))))
-            .child(div().flex().child(Button::new("voice-memory-open").ghost().small().label(tr_shared("live_voice_memory_open", &[]))
-                .on_click(cx.listener(|this, _, window, cx| { this.voice.open = false; this.open_settings(settings::Page::Memory, window, cx); }))))
+    pub(super) fn voice_memory_notes(notes: &[(String, String)]) -> impl Iterator<Item = Div> + '_ {
+        notes.iter().map(|(place, title)| div().min_w_0().flex().flex_col()
+            .child(div().text_size(px(10.)).text_color(theme::faint()).truncate().child(place.clone()))
+            .child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(title.clone())))
+    }
+
+    pub(super) fn open_memory_button(&self, cx: &mut Context<Self>) -> Div {
+        div().flex().child(Button::new("voice-memory-open").ghost().small().label(tr_shared("live_voice_memory_open", &[]))
+            .on_click(cx.listener(|this, _, window, cx| { this.voice.open = false; this.open_settings(settings::Page::Memory, window, cx); })))
     }
 
     /// A orbe num estado, sem chamada: só para fotografar.
@@ -327,6 +333,7 @@ mod tests {
         assert!(!offered(false, Value::Null, Value::Null), "servidor antigo sem Codex");
         assert!(offered(false, json!("codex"), json!([row("codex", Some("codex_missing")), row("google", None)])));
         assert!(offered(false, json!("codex"), json!([row("codex", Some("codex_missing")), row("google", Some("google_signed_out"))])));
+        assert!(offered(false, json!("codex"), json!([row("codex", Some("codex_missing")), row("google", Some("google_terms"))])));
         assert!(!offered(false, json!("codex"), json!([row("codex", Some("codex_missing")), row("google", Some("google_missing"))])));
         assert!(offered(false, json!("codex"), json!([row("codex", Some("codex_missing")), row("google", Some("google_checking"))])), "o botão não espera a conferência do login");
         assert!(offered(false, json!("google"), json!([row("google", Some("google_missing"))])), "escolhido, o cartão diz o que falta");
@@ -334,9 +341,9 @@ mod tests {
 
     #[test]
     fn every_provider_reason_has_its_own_text() {
-        let texts: Vec<String> = ["codex_missing", "no_account", "google_missing", "google_signed_out", "google_checking"].into_iter().filter_map(reason_text).collect();
-        assert_eq!(texts.len(), 5);
-        assert_eq!(texts.iter().collect::<std::collections::HashSet<_>>().len(), 5);
+        let texts: Vec<String> = ["codex_missing", "no_account", "google_missing", "google_signed_out", "google_terms", "google_checking"].into_iter().filter_map(reason_text).collect();
+        assert_eq!(texts.len(), 6);
+        assert_eq!(texts.iter().collect::<std::collections::HashSet<_>>().len(), 6);
         assert!(texts.iter().all(|t| !t.starts_with("live_voice_")), "chave traduzida: {texts:?}");
         assert_eq!(reason_text("futuro"), None);
         assert!(google_checking(&provider_rows(&json!({"providers": [row("google", Some("google_checking"))]}))));

@@ -254,7 +254,7 @@ def api_keys(scene):
 def voice_bodies(scene):
     """Os ajustes da voz ao vivo e o que ela lembra; em `voice-memory-file` a Memória do Hangar está desligada."""
     google = scene in ("voice-google", "voice-done", "voice-unfulfilled")
-    signed_out = scene == "voice-sign-in"
+    refusal = {"voice-sign-in": "google_signed_out", "voice-terms": "google_terms"}.get(scene)
     pair = {"model": None, "effort": "low", "tier": None}
     account = {"id": "codex:/fixture/.codex", "tipo": "codex", "codex_account": "default", "ativa": True, "nome": "default", "apelido": "Trabalho"}
     note = {"id": "m1", "kind": "preferencia", "text": "Prefere respostas curtas", "learned": "2026-01-01", "confirmed": "2026-01-01"}
@@ -263,7 +263,7 @@ def voice_bodies(scene):
             "settings": {"voice": None, "codex_account": "default", "organizer": {"direct": pair, "plan": pair}, "style": "conversational",
                          "provider": "google" if google else "codex"},
             "providers": [{"id": "codex", "available": True, "reason": None},
-                          {"id": "google", "available": not signed_out, "reason": "google_signed_out" if signed_out else None}]},
+                          {"id": "google", "available": refusal is None, "reason": refusal}]},
         "/api/voice/memory": {"entries": [note]},
         "/api/credenciais": [account],
         "/api/model-options": {"kind": "codex", "engine": None, "reduced": False, "models": []},
@@ -434,7 +434,7 @@ CONFIGS = [
     ("abas", "base", "tabs", False, None),
     ("ditado", "dictation", "tabs", False, None),
     *[(name, name, "tabs", False, None) for name in ("models-list", "models-measuring", "models-key-rejected", "models-no-list", "models-offline")],
-    *[(name, name, "tabs", False, None) for name in ("voice-codex", "voice-google", "voice-sign-in", "voice-memory-file", "voice-done", "voice-unfulfilled")],
+    *[(name, name, "tabs", False, None) for name in ("voice-codex", "voice-google", "voice-sign-in", "voice-terms", "voice-memory-file", "voice-done", "voice-unfulfilled")],
     *[(name, "voice-google", "sidebar", False, {"options": MIX}) for name in ("voice-orb-side", "voice-orb-list")],
     ("ao-vivo", "live", "conversations", False, {"options": MIX}),
     *[(name, "sheet-work" if "conversa" in name else "sheet", navigation, False, {"options": MIX}) for name, (_, _, navigation) in SHEET.items()],

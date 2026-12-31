@@ -50,6 +50,8 @@ interface LiveVoiceStore {
   openMemory(): void;
   /** Contas do servidor da voz, já no login da conta Google padrão. */
   signInGoogle(): void;
+  /** Contas do servidor da voz, onde a pessoa aceita os Termos do Google. */
+  openGoogleTerms(): void;
   resolveUnfulfilled(id: number, run: boolean): void;
   /** A sessão que o retrato da chamada cita, nas máquinas deste aparelho. */
   locateSession(session: { server: string; name: string }): { serverId: string; name: string } | null;
@@ -516,7 +518,7 @@ export const useLiveVoice = create<LiveVoiceStore>((set, get) => {
       updateView({ memory: { ...get().view.memory, loading: true, error: null } });
       try {
         const hangar = await voiceMemorySummary(server);
-        const entries = hangar ? [] : await listVoiceMemory(server);
+        const entries = await listVoiceMemory(server);
         if (sequence === memorySequence && sameServer(get().server, server))
           updateView({ memory: { ...get().view.memory, entries, hangar, loading: false, error: null } });
       } catch (error) {
@@ -545,6 +547,7 @@ export const useLiveVoice = create<LiveVoiceStore>((set, get) => {
       // Depois de navegar: trocar o servidor ativo zera o que as páginas guardaram.
       if (server && openConfig('contas')) keptSet(keptKey('accounts', serverScope(server), 'agyLogin'), { accountId: 'default' });
     },
+    openGoogleTerms() { openConfig('contas'); },
     resolveUnfulfilled(id, run) { if (inCall(get().view)) call?.resolveUnfulfilled(id, run); },
     locateSession({ server: id, name }) {
       const pinned = get().server;

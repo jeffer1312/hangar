@@ -173,6 +173,8 @@
   "live_voice_google_sign_in": "Sign in",
   "live_voice_google_checking": "Checking this server's Google account…",
   "live_voice_error_google_signed_out": "This server is not signed in to a Google account yet.",
+  "live_voice_error_google_terms": "The Google Terms have not been accepted for this server's account yet.",
+  "live_voice_google_accept_terms": "Accept the Terms",
   "live_voice_error_google_missing": "The Google voice uses Antigravity, which is not installed on this server.",
   "live_voice_error_google_network": "The Google voice needs this device and the server on the same network or VPN. Check the connection and try again.",
   "live_voice_error_google_open": "The Google voice did not open on this server. Try again.",

@@ -24,6 +24,7 @@ const ERRORS: Record<string, () => string> = {
   google_checking: m.live_voice_google_checking,
   google_missing: m.live_voice_error_google_missing,
   google_signed_out: m.live_voice_error_google_signed_out,
+  google_terms: m.live_voice_error_google_terms,
   google_open: m.live_voice_error_google_open,
   google_closed: m.live_voice_error_google_closed,
 };

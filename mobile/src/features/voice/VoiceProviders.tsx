@@ -14,7 +14,7 @@ function Card({ voice, lines, on, available, disabled, onPress }: {
   voice: Voice; lines: string[]; on: boolean; available: boolean; disabled: boolean; onPress: () => void;
 }) {
   const { theme } = useUnistyles();
-  const name = voice === 'google' ? 'Google' : 'Codex';
+  const name = voice === 'google' ? m.connect_google() : 'Codex';
   const blocked = disabled || !available;
   return (
     <Pressable onPress={() => { if (!on) onPress(); }} disabled={blocked} accessibilityRole="radio"
@@ -31,10 +31,12 @@ function Card({ voice, lines, on, available, disabled, onPress }: {
 }
 
 /** Quem fala na chamada. `account`: nome da conta Codex escolhida; vazio, a padrão. */
-export function VoiceProviders({ providers, chosen, account, disabled, onChoose, onSignIn }: {
-  providers: LiveVoiceProvider[]; chosen: Voice; account: string; disabled: boolean; onChoose: (voice: Voice) => void; onSignIn: () => void;
+export function VoiceProviders({ providers, chosen, account, disabled, onChoose, onSignIn, onTerms }: {
+  providers: LiveVoiceProvider[]; chosen: Voice; account: string; disabled: boolean; onChoose: (voice: Voice) => void; onSignIn: () => void; onTerms: () => void;
 }) {
   const { theme } = useUnistyles();
+  const fix = (reason?: string | null) => reason === 'google_signed_out' ? { label: m.live_voice_google_sign_in(), onPress: onSignIn }
+    : reason === 'google_terms' ? { label: m.live_voice_google_accept_terms(), onPress: onTerms } : null;
   const row = (voice: Voice) => providers.find(p => p.id === voice);
   const lines: Record<Voice, string[]> = {
     codex: [account ? m.live_voice_provider_account({ account }) : m.live_voice_provider_account_default(), m.live_voice_provider_codex_plan()],
@@ -49,12 +51,13 @@ export function VoiceProviders({ providers, chosen, account, disabled, onChoose,
       const reason = row(voice)?.reason;
       const text = reason ? liveVoiceReasonText(reason) : undefined;
       if (!text) return null;
+      const action = fix(reason);
       if (reason === 'google_checking') return <Text key={voice} style={styles.line}>{text}</Text>;
       return <View key={voice} style={styles.notice}>
         <Icon name="TriangleAlert" size={16} color={theme.tokens.status.warning} />
         <Text style={styles.noticeText}>{text}</Text>
-        {reason === 'google_signed_out' ? <Pressable onPress={onSignIn} accessibilityRole="button" accessibilityLabel={m.live_voice_google_sign_in()} style={styles.link}>
-          <Text style={styles.linkText}>{m.live_voice_google_sign_in()}</Text>
+        {action ? <Pressable onPress={action.onPress} accessibilityRole="button" accessibilityLabel={action.label} style={styles.link}>
+          <Text style={styles.linkText}>{action.label}</Text>
         </Pressable> : null}
       </View>;
     })}
