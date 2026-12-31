@@ -73,6 +73,7 @@ pub(crate) async fn kit(st: &Arc<AppState>, own: &SelfApi, call: u64) -> (Assist
         (assistant, pendings)
     };
     let ((assistant, pendings), memory, (prefs, known)) = tokio::join!(assistant, memory_lines(st), personal(st));
+    let remembered = memory.iter().map(|line| line.text.clone()).collect();
     let memory: Vec<String> = memory.into_iter().map(|line| format!("[{}] {}", line.id, line.text)).collect();
     let context = context(assistant.as_ref().map_err(|missing| *missing), &pendings, &memory);
     let (round, mcp) = match assistant {
@@ -85,7 +86,7 @@ pub(crate) async fn kit(st: &Arc<AppState>, own: &SelfApi, call: u64) -> (Assist
         }
         Err(missing) => { super::log(format!("voice without the assistant: {missing:?}")); (None, None) }
     };
-    (AssistantKit { context, prefs, known, memory: Arc::new(HangarMemory(st.clone())), mcp }, round)
+    (AssistantKit { context, prefs, remembered, known, memory: Arc::new(HangarMemory(st.clone())), mcp }, round)
 }
 
 /// O Assistente ligado nesta máquina, com a configuração dele.

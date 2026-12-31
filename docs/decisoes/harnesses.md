@@ -1304,7 +1304,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
     no diário, e a tela mostra o modelo em uso; vale também para troca de modelo no meio da chamada.
     Lista que não vem não muda nada (decisão do Jefferson, 14/10: a voz sempre abre).
   - **A voz não tem interruptor.** `GET /api/voice/settings` responde `enabled` pelo fornecedor escolhido:
-    no Google, `agy` instalado e com login; no Codex, Codex instalado e ao menos uma conta Codex visível (catálogo ilegível conta como conta: a abertura mostra o
+    no Google, `agy` instalado, com login e com os Termos do Google aceitos (sem o aceite, `google_terms`: o `agy` abriria na tela dos
+    Termos, e o Enter do `/voice live` responderia por ele); no Codex, Codex instalado e ao menos uma conta Codex visível (catálogo ilegível conta como conta: a abertura mostra o
     erro, nunca "sem conta" falso). Os clientes mostram o botão com Codex instalado; sem conta, o
     nativo recebe `account_missing` ao ligar. Ligar a chamada é
     sempre gesto da pessoa, e a abertura recusa com `codex_missing`/`account_missing`. A chave
@@ -1325,14 +1326,17 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
     arquivo ou internet, só com o MCP `/mcp/voice/`. No Linux e no macOS, num tmux só dele (`hangar-voice-call-<porta>`); no
     Windows, num ConPTY aberto pelo servidor (`hangar_terminal_pty::console`), sem `env -i` nem tmux, e ele morre com o
     servidor. As opções vão em arquivo (`--settings <caminho>`). A primeira mensagem vai em arquivo no tmux, que recusa
-    comando grande, e como argumento no Windows, cortada no meio acima de 28.000 bytes. Token, agente e primeira mensagem
+    comando grande, e como argumento no Windows. Token, agente e primeira mensagem
     são apagados no fim. A ligação do número de agente pode estar aberta ao mesmo tempo. Na subida, o servidor fecha o `agy` e apaga os
     arquivos da chamada que o anterior não viu acabar (`google::sweep`): só se a credencial da pasta é da porta dele, e só o processo anotado
     nela, com pid e hora de começo.
-  - **A primeira mensagem aparece no `ps` desta máquina**, com as instruções, as notas e a memória dele, enquanto a chamada dura: ela é
-    argumento do `agy`. No arquivo do agente a voz não a lê, e pelo `voice_ready` não se provou que leia.
-  - **MCP aquecido antes de ligar a voz.** A abertura manda chamar `voice_ready`, e o `/voice live` espera essa chamada
-    (até 15 s): com o MCP frio, a primeira ferramenta falada falhava.
+  - **Cada papel lê o seu.** Quem fala ao vivo só lê a primeira mensagem: as regras da fala, o estilo e as preferências. O agente, que chama
+    as ferramentas, lê também o arquivo dele: a memória, os fatos do Assistente e a lista de ferramentas. Nome de ferramenta na primeira
+    mensagem faz a voz tentar chamá-la, e o `agy` recusa a fala inteira. A primeira mensagem aparece no `ps` desta máquina enquanto a
+    chamada dura; a memória não.
+  - **A voz liga depois de o `agy` ler as ferramentas** (o `tools/list` do MCP) e de um tempo para a resposta à primeira mensagem
+    (`OPENING_TURN`). Antes disso ela diz essa resposta em voz alta, por cima do começo do que ele fala. Sem o `tools/list` em 15 s, liga assim mesmo.
+  - **A conversa fica em `conversas/`**, como a do Codex, pelas linhas do transcript.
   - **Interrupção é do servidor.** A voz nem sempre para quando ele fala por cima: `BargeIn` esvazia a fila de fala e a
     segura até ele se calar. O quadro `C` do alto-falante também esvazia a fila, aqui e na ligação do WhatsApp.
   - **Só a ferramenta diz que algo foi feito.** A voz às vezes anuncia a ação sem chamar nada: o retrato mostra a ação
@@ -1681,7 +1685,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 - **Voz: a memória do dono é a do Hangar.** Com ela ligada, `remember` e `forget` gravam lá: preferência e fato da pessoa
   na Pessoal, projeto na da sessão em conversa (sem projeto ao alcance, na Pessoal, e a resposta diz onde). As tools
   `memory_*` atendem a voz: com `sessao`, o projeto dela e as camadas; sem, só Pessoal e Conhecimento
-  (`memory_voice_needs_session` para o resto). A leitura não conta como uso nem como exposição da sessão. O `memoria.json`
+  (`memory_voice_needs_session` para o resto). No Codex, a voz também recebe as notas nos `initialItems` (`voice_memory`, até 4.000 bytes): no
+  `prompt` ela as ignora e diz que não sabe nada dele. A leitura não conta como uso nem como exposição da sessão. O `memoria.json`
   da regra seguinte vale com a Memória desligada e para o convidado, e o que já está nele continua lido e apagável.
 - **Voz: a memória é um arquivo de fatos, nunca de ordens.** `~/.hangar/voz/memoria.json` (40 entradas
   de 240 caracteres; `pessoa`, `preferencia`, `referencia`, `projeto`). `remember`/`forget` só passam
@@ -1872,7 +1877,7 @@ contra texto lido, não contra o dono: resultado de sessão, página e e-mail ab
 **Prova do `agy` no Windows** (DELPHI-02, 1.6.2, aberto por psmux e script, `--settings` em arquivo):
 
 - `ANTIGRAVITY_MIC` conectado em 5 s, em português, ferramentas funcionando, ação 10 a 13 s depois da fala.
-- A primeira ferramenta falhou com o MCP ainda subindo: daí o `voice_ready` na abertura.
+- A primeira ferramenta falhou com o MCP ainda subindo: por isso a voz espera o `tools/list`.
 - Fala por cima ignorada, sem quadro `C`. O `voice_chats` fica `{}` se o `agy` não fecha direito.
 
 **A voz disse e não fez.** O prazo de 15 s vem dos tempos acima: a ação sai de 4 a 9 s depois da fala no Linux e de 10 a 13 s no
@@ -1880,9 +1885,20 @@ Windows. O `voice_chats` só fica pronto no fim da conversa, e o `transcript_ful
 fala em segundos inteiros. A fala que não virou pedido, a que interessa aqui, só entra nele no pedido seguinte: por isso a transcrição do
 áudio dessa resposta. O WAV vai em 16 kHz, um canal e 16 bits, que passa pelo serviço do ditado sem conversão em arquivo.
 
-**Sem prova ainda:** a lista do que foi feito e o aviso numa chamada real, a leitura do transcript durante ela, a transcrição da resposta, o
-caminho inteiro pelo servidor (aparelho, WebRTC, `agy`), o aquecimento por `voice_ready`, o `agy` no
-ConPTY do servidor em vez do psmux e o corte por fala por cima, que depende do cancelamento de eco do aparelho.
+**Prova pelo servidor no Linux** (31/12/2026, `agy` 1.6.7, app nativo, falas gravadas num microfone virtual, servidor de desenvolvimento):
+
+- Os dois fornecedores listaram sessões, fecharam uma, anotaram pendência, responderam com a memória e mandaram recado a outra sessão, sem
+  pedir confirmação. "O que foi feito" e o aviso "Nada foi feito" apareceram numa chamada real.
+- Abertura: 16 s esperando `voice_ready`, que o `agy` nunca chamava (a primeira resposta não tem as ferramentas do MCP); 3 s só com o
+  `tools/list`, com a voz dizendo "Pronto" por cima dele; 6 s com `OPENING_TURN`, a que ficou.
+- Com a lista de ferramentas na primeira mensagem, o `agy` registrou `voice_tool_call` com erro e `tool:unknown` em 6 de 19 chamadas, e em 3 delas
+  nada foi feito. Com ela só no arquivo do agente: nenhum erro e 8 de 8 sessões fechadas.
+- Fala por cima da voz: em 3 tentativas, 2 se perderam e 1 parou a voz e foi atendida. É do `agy`; repetir depois funciona.
+- No Codex, "o que você sabe sobre mim" voltava "só sei o que você disse aqui", sem consultar o organizador, que tinha a memória. A regra de
+  encaminhar no `prompt` não mudou nada (0 de 6); com a memória nos `initialItems`, 5 de 5, em cerca de 4 s.
+
+**Sem prova ainda:** a transcrição da resposta (o servidor de teste não tinha serviço de ditado), o `agy` no ConPTY do servidor em vez do
+psmux e a fala por cima com alto-falante de verdade, que depende do cancelamento de eco do aparelho.
 
 **Fora:** escolher a voz do Gemini. O `agy` tem `userSettings.voiceName` (Kore, Charon, Puck, Aoede, Fenrir, Leda, Orus,
 Zephyr), mas não foi provado, e o Hangar não altera o `config.json` do dono; o `GET` não traz lista de vozes para o Google.

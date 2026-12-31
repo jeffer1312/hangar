@@ -31,6 +31,8 @@ pub struct AssistantKit {
     pub context: String,
     /// Preferências sobre como a voz fala, guardadas na Memória do Hangar.
     pub prefs: Vec<String>,
+    /// As notas da Memória do Hangar que já estão no `context`, sem id: é o que a voz lembra sem o organizador.
+    pub remembered: Vec<String>,
     /// A memória já conhece o dono: sem o convite da primeira conversa.
     pub known: bool,
     pub memory: Arc<dyn SharedMemory>,

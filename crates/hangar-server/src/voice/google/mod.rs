@@ -28,7 +28,7 @@ pub(super) use mcp::{Door, Served};
 
 const FOLDER: &str = "voice-call";
 const WORKSPACE: &str = "workspace";
-/// A pasta só do dono com o token e a primeira mensagem, que leva a memória dele.
+/// A pasta só do dono com o token e a primeira mensagem, que leva as preferências dele.
 const SECRET: &str = "credential";
 const SOCKET: &str = "hangar-voice-call";
 /// Quadros dele à espera do microfone do `agy`: aqui cada um tem 20 ms, e isto guarda cerca de 1 s.
@@ -38,29 +38,33 @@ const MODEL: &str = "gemini-4-neon-low";
 /// Quanto o `agy` tem para subir o MCP antes de a voz ligar mesmo assim: com o `/voice live` depois, a abertura ainda cabe no
 /// prazo do celular.
 const READY_WAIT: Duration = Duration::from_secs(15);
-/// Teto da primeira mensagem, em bytes: a linha de comando do Windows não passa de 32 mil caracteres e a do Linux leva 128 KiB
-/// por argumento.
-const OPENING_MAX: usize = if cfg!(windows) { 28_000 } else { 100_000 };
-/// O que fica do começo da mensagem cortada: as regras. O fim traz as ferramentas.
-const OPENING_HEAD: usize = 6_000;
-/// O corpo do agente: a voz não o lê, só o modelo de texto da abertura.
-const AGENT_BODY: &str = "Siga a primeira mensagem da conversa: ela traz as regras e as ferramentas desta chamada.";
+/// Quanto o `agy` leva, já com as ferramentas, para responder à primeira mensagem: ligada antes disso, a voz fala essa resposta por
+/// cima do começo do que ele diz.
+const OPENING_TURN: Duration = Duration::from_secs(3);
 
 /// Se esta máquina fala pela voz do Google.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Reach { Ready, NoAgy, SignedOut }
+pub enum Reach { Ready, NoAgy, SignedOut, Terms }
 
 impl Reach {
     /// O código da recusa, para o aparelho.
     pub fn refusal(self) -> Option<&'static str> {
-        match self { Self::Ready => None, Self::NoAgy => Some("google_missing"), Self::SignedOut => Some("google_signed_out") }
+        match self {
+            Self::Ready => None,
+            Self::NoAgy => Some("google_missing"),
+            Self::SignedOut => Some("google_signed_out"),
+            Self::Terms => Some("google_terms"),
+        }
     }
 }
 
 /// Bloqueia: sem resposta guardada, pergunta ao `agy`. O login que não se soube conta como pronto: a abertura mostra o erro.
 pub(super) fn reach(st: &AppState) -> Reach {
     if crate::cli_probe::resolve_program("agy", &st.accounts.env).is_none() { return Reach::NoAgy; }
-    match crate::accounts::antigravity::probe_signed(&st.accounts.env, &Account::default()) { Some(false) => Reach::SignedOut, _ => Reach::Ready }
+    let (env, account) = (&st.accounts.env, Account::default());
+    if crate::accounts::antigravity::probe_signed(env, &account) == Some(false) { return Reach::SignedOut; }
+    // Sem o aceite o `agy` abre na tela dos Termos, e o Enter do `/voice live` responderia por ele.
+    if hangar_antigravity::probe::onboarding_complete(&account, &env.home) { Reach::Ready } else { Reach::Terms }
 }
 
 /// As chamadas do Google deste servidor.
@@ -123,9 +127,8 @@ impl AgyHost {
 
     async fn voice_on(&self) -> Result<(), String> {
         let mut ready = self.door.ready();
-        if tokio::time::timeout(READY_WAIT, ready.wait_for(|ready| *ready)).await.is_err() {
-            super::log("google tools did not answer in time; the voice opens anyway");
-        }
+        let listed = tokio::time::timeout(READY_WAIT, ready.wait_for(|ready| *ready)).await.is_ok();
+        if listed { tokio::time::sleep(OPENING_TURN).await; } else { super::log("google tools did not answer in time; the voice opens anyway"); }
         let mut links = self.shared.links.get().cloned().ok_or("o microfone do agy não abriu")?;
         let opened = turn_on(&mut links, || async {
             match &*self.shared.live.lock().await { Some(live) => live.screen.type_line(VOICE_LIVE).await, None => Err("a chamada acabou".to_owned()) }
@@ -219,9 +222,9 @@ async fn start(st: Arc<AppState>, door: Arc<Door>, shared: Arc<Shared>, brief: B
     *st.voice.google().door() = Some(door.clone());
     let (root, port, mic_at) = (call_root(&st), st.cfg.listen.port(), mic.env_value());
     let opened = async {
-        let (names, token, opening) = (door.names(), door.token().to_owned(), fit_opening(&brief.opening));
+        let (names, token, opening, agent) = (door.names(), door.token().to_owned(), brief.opening, brief.agent);
         let folder = root.clone();
-        let files = blocking(move || Files::write(&folder, port, &server, &token, &names, &opening)).await?;
+        let files = blocking(move || Files::write(&folder, port, &server, &token, &names, &agent, &opening)).await?;
         // Sem ela o agy para na pergunta de confiança da pasta e a voz não liga.
         let own = Account::default().settings_path(&st.accounts.env.home);
         hangar_antigravity::settings::trust_workspace(&own, &files.workspace).map_err(|error| format!("a pasta da chamada não ficou confiável no agy ({error})"))?;
@@ -249,7 +252,7 @@ impl Files {
         Self { workspace: root.join(WORKSPACE), settings: secret.join("settings.json"), opening: secret.join("opening.txt"), pane: secret.join("pane") }
     }
 
-    fn write(root: &Path, port: u16, server: &Path, token: &str, tools: &[String], opening: &str) -> std::io::Result<Self> {
+    fn write(root: &Path, port: u16, server: &Path, token: &str, tools: &[String], instructions: &str, opening: &str) -> std::io::Result<Self> {
         let files = Self::at(root);
         let secret = root.join(SECRET);
         std::fs::create_dir_all(&secret)?;
@@ -261,7 +264,7 @@ impl Files {
         let agent = agent_path(&files.workspace);
         if let Some(parent) = agent.parent() { std::fs::create_dir_all(parent)?; }
         let tools: Vec<&str> = tools.iter().map(String::as_str).collect();
-        hangar_core::fs::atomic_write(&agent, agent_markdown(&command, AGENT_BODY, &tools).as_bytes())?;
+        hangar_core::fs::atomic_write(&agent, agent_markdown(&command, instructions, &tools).as_bytes())?;
         hangar_core::fs::atomic_write(&files.settings, settings().as_bytes())?;
         hangar_core::fs::atomic_write(&files.opening, opening.as_bytes())?;
         Ok(files)
@@ -325,15 +328,6 @@ fn forget_files(root: &Path) {
             _ => {}
         }
     }
-}
-
-/// A mensagem inteira ou, grande demais, sem o meio: é lá que estão a memória e os fatos do Assistente.
-fn fit_opening(text: &str) -> String {
-    if text.len() <= OPENING_MAX { return text.to_owned(); }
-    super::log(format!("google opening cut bytes={}", text.len()));
-    let head = &text[..text.floor_char_boundary(OPENING_HEAD)];
-    let tail = &text[text.ceil_char_boundary(text.len() - (OPENING_MAX - OPENING_HEAD))..];
-    format!("{head}\n[…]\n{tail}")
 }
 
 /// A porta aberta de uma chamada nova: o token e por onde as ferramentas chegam ao motor.

@@ -234,6 +234,7 @@ Quando encaminhar ao organizador
 - Pergunta sobre o que você consegue fazer, se tem acesso a algo ou sobre uma ferramenta pelo nome: encaminhe. Nunca responda
   você mesma 'não consigo' ou 'não tenho acesso'.
 - Em todo encaminhamento, comece o input com as palavras exatas do usuário, entre aspas, e depois o seu resumo curto.
+- Pendências, o que já foi combinado e o que guardar, anotar ou esquecer: encaminhe.
 - Pedido de silêncio até ele voltar ('não me avisa nada até eu voltar') e a volta ('voltei', 'me dá o resumo'): encaminhe.
 - Parar ou voltar a acompanhar uma sessão, e pedido que ele repete (o anterior não aconteceu): encaminhe.
 - Encaminhe cada fala uma vez só.

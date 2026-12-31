@@ -22,7 +22,8 @@ fn call<'a>(options: &'a CallOptions, events: &'a async_channel::Sender<VoiceEve
         spoken: SpokenTurns::default(), gate: SendGate::default(), plan_gate: SendGate::default(), plan_call: None,
         planner: Planner::new(options.voice_dir.join("planos")), target: options.target.clone(), target_cwd: None,
         target_memory: memory_session(&options.target_server, &options.target), notes: Vec::new(), results: Vec::new(),
-        host: host(Ok(())), audio: paused_audio(), tooled: false, held: VecDeque::new() }
+        host: host(Ok(())), audio: paused_audio(), tooled: false, held: VecDeque::new(),
+        transcript: Transcript::open(&options.voice_dir, chrono::DateTime::UNIX_EPOCH.with_timezone(&chrono::Local)) }
 }
 
 /// O som no relógio parado do teste.
@@ -195,7 +196,7 @@ impl crate::assistant::SharedMemory for Sessions {
 #[tokio::test(start_paused = true)]
 async fn a_note_about_a_session_of_another_machine_carries_the_machine() {
     let (home, (tx, _events), memory) = (home(), async_channel::unbounded(), Arc::new(Sessions::default()));
-    let kit = crate::assistant::AssistantKit { context: String::new(), prefs: Vec::new(), known: true, memory: memory.clone(), mcp: None };
+    let kit = crate::assistant::AssistantKit { context: String::new(), prefs: Vec::new(), remembered: Vec::new(), known: true, memory: memory.clone(), mcp: None };
     let options = CallOptions { target_server: "vm".into(), assistant: Some(kit), ..home.options() };
     let mut call = call(&options, &tx);
     call.spoken.heard(now());
@@ -237,19 +238,24 @@ async fn a_tool_outside_the_catalog_is_refused() {
 }
 
 #[test]
-fn the_opening_lists_every_tool_with_its_arguments() {
+fn only_the_agent_reads_the_tools_and_the_memory() {
     let home = home();
-    let options = home.options();
+    let kit = crate::assistant::AssistantKit { context: "FATOS DELE".into(), prefs: Vec::new(), remembered: Vec::new(), known: true, memory: Arc::new(Sessions::default()), mcp: None };
+    let options = CallOptions { assistant: Some(kit), ..home.options() };
     let served = [json!({"name": "integration_call", "description": "Chama uma integração.", "inputSchema": {"type": "object",
         "properties": {"integration": {"type": "string"}, "arguments": {"type": "object"}}, "required": ["integration"]}})];
-    let text = opening(&options, &options.tools, &served);
-    for tool in options.tools.as_array().unwrap() { assert!(text.contains(&format!("- {}(", tool["name"].as_str().unwrap())), "{}", tool["name"]); }
+    let Brief { opening, agent: text, .. } = brief(&options, &served);
+    for tool in options.tools.as_array().unwrap() {
+        let name = tool["name"].as_str().unwrap();
+        assert!(text.contains(&format!("- {name}(")) && !opening.contains(name), "{name}");
+    }
+    assert!(text.contains("FATOS DELE") && !opening.contains("FATOS DELE") && !opening.contains("call_mcp_tool"));
     assert!(!text.contains("- quiet("));
     let line = |name: &str| text.lines().find(|l| l.starts_with(&format!("- {name}("))).unwrap_or_default().to_owned();
     assert!(line("send_to_session").contains("request: string") && line("send_to_session").contains("session?: string"), "{}", line("send_to_session"));
     assert!(line("set_mode").contains("mode: direto|planejar"), "{}", line("set_mode"));
     assert!(line("integration_call").contains("arguments?: object"), "{}", line("integration_call"));
-    assert!(text.contains(&options.context) && text.trim_end().ends_with(START));
+    assert!(text.contains(&options.context) && opening.contains(&options.context) && opening.trim_end().ends_with(START));
 }
 
 /// O texto que o serviço do ditado do teste devolve.
@@ -321,7 +327,7 @@ async fn two_answers_he_talked_over_are_both_checked() {
 async fn the_lines_of_the_agy_reach_the_backstage_and_only_the_voice_is_checked() {
     let (home, (tx, events)) = (home(), async_channel::unbounded());
     let options = home.options();
-    let call = call(&options, &tx);
+    let mut call = call(&options, &tx);
     for (who, text) in [(Talker::Person, "fecha a teste"), (Talker::Voice, "Fechando"), (Talker::Agent, "Fechei a teste.")] {
         call.on_line(TalkLine { who, text: text.into(), at: 1_000 });
     }
@@ -334,6 +340,8 @@ async fn the_lines_of_the_agy_reach_the_backstage_and_only_the_voice_is_checked(
         }
     }
     assert_eq!(shown, [Backstage::You("fecha a teste".into()), Backstage::Voice("Fechando".into()), Backstage::Answer("Fechei a teste.".into())]);
+    let saved = std::fs::read_to_string(&call.transcript.path).unwrap();
+    for line in ["**Você:** fecha a teste", "**Voz:** Fechando", "**Organizador:** Fechei a teste."] { assert!(saved.contains(line), "{saved}"); }
     assert_eq!(checked, [("Fechando".to_owned(), true), ("Fechei a teste.".to_owned(), false)]);
 }
 

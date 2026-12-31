@@ -14,7 +14,7 @@ fn the_call_folder_holds_the_bridge_the_rules_and_the_opening_and_leaves_nothing
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join(FOLDER);
     let (door, _tools) = open();
-    let files = Files::write(&root, 8765, Path::new("/opt/hangar-server"), door.token(), &door.names(), "Regras \"da voz\"").unwrap();
+    let files = Files::write(&root, 8765, Path::new("/opt/hangar-server"), door.token(), &door.names(), "Regras do agente", "Regras \"da voz\"").unwrap();
     let credential = Credential::read(&credential_path(&root)).unwrap();
     assert_eq!(credential.token, door.token());
     assert!(credential.url.ends_with(mcp::PATH), "{}", credential.url);
@@ -32,7 +32,7 @@ fn the_next_server_cleans_only_the_call_of_its_own_port() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join(FOLDER);
     let (door, _tools) = open();
-    let files = Files::write(&root, 1, Path::new("/opt/hangar-server"), door.token(), &door.names(), "Regras").unwrap();
+    let files = Files::write(&root, 1, Path::new("/opt/hangar-server"), door.token(), &door.names(), "Regras do agente", "Regras").unwrap();
     sweep_folder(&root, 2);
     assert!(files.opening.exists(), "a chamada é de outro servidor");
     sweep_folder(&root, 1);
@@ -40,17 +40,10 @@ fn the_next_server_cleans_only_the_call_of_its_own_port() {
 }
 
 #[test]
-fn an_opening_too_big_loses_the_middle_and_keeps_the_rules_and_the_tools() {
-    let text = format!("REGRAS {} FERRAMENTAS", "é".repeat(OPENING_MAX));
-    let cut = fit_opening(&text);
-    assert!(cut.len() <= OPENING_MAX + 16 && cut.starts_with("REGRAS") && cut.ends_with("FERRAMENTAS"), "{}", cut.len());
-    assert_eq!(fit_opening("curta"), "curta");
-}
-
-#[test]
 fn only_a_known_problem_refuses_the_call() {
     assert_eq!(Reach::Ready.refusal(), None);
-    assert_ne!(Reach::NoAgy.refusal(), Reach::SignedOut.refusal());
+    let refusals: std::collections::HashSet<_> = [Reach::NoAgy, Reach::SignedOut, Reach::Terms].into_iter().filter_map(Reach::refusal).collect();
+    assert_eq!(refusals.len(), 3);
 }
 
 #[tokio::test]

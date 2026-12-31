@@ -10,7 +10,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use hangar_mcp_stdio::call::{Mode, fit_answers};
-use hangar_voice::google::{READY, ToolRequest};
+use hangar_voice::google::ToolRequest;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, JsonObject, ListToolsResult, PaginatedRequestParams, ServerCapabilities,
     ServerConfig, Tool,
@@ -61,6 +61,7 @@ pub(crate) struct Door {
     served: Served,
     /// O catálogo da voz, dado na abertura do `agy`.
     voice: Mutex<Vec<Tool>>,
+    /// O `agy` já leu as ferramentas: ligada antes disso, a voz falharia na primeira ação.
     ready: watch::Sender<bool>,
     /// Fecha com a chamada: a ferramenta em voo para de esperar.
     over: watch::Sender<bool>,
@@ -158,10 +159,6 @@ struct Handler { st: Arc<AppState>, api: Router, tools: Arc<Tools> }
 
 impl Handler {
     async fn call(&self, door: &Door, tool: &str, arguments: JsonObject) -> CallToolResult {
-        if tool == READY {
-            door.ready.send_replace(true);
-            return CallToolResult::success(vec![ContentBlock::text("As ferramentas respondem. Escreva só 'pronto'.")]);
-        }
         let named = |list: &[Tool]| list.iter().any(|listed| listed.name == tool);
         let (hangar, assistant) = (named(&door.served.hangar), named(&door.served.assistant));
         if !hangar && !assistant { return door.ask(tool, Value::Object(arguments)).await; }
@@ -195,7 +192,9 @@ impl ServerHandler for Handler {
     fn get_info(&self) -> ServerConfig { ServerConfig::new(ServerCapabilities::builder().enable_tools().build()) }
 
     async fn list_tools(&self, _: Option<PaginatedRequestParams>, context: RequestContext<RoleServer>) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(door_of(&context).map(|door| door.listed()).unwrap_or_default()))
+        let door = door_of(&context);
+        if let Some(door) = &door { door.ready.send_replace(true); }
+        Ok(ListToolsResult::with_all_items(door.map(|door| door.listed()).unwrap_or_default()))
     }
 
     async fn call_tool(&self, request: CallToolRequestParams, context: RequestContext<RoleServer>) -> Result<CallToolResponse, ErrorData> {
