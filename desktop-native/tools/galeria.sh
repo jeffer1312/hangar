@@ -30,7 +30,7 @@ Telas disponíveis:
   music-player     Player do PC: cartão, faixa, escondido, o ajuste na Aparência e a novidade (sidebar_fixture.py)
   dictation        Ditado: pílula com o limite, áudios do rascunho, tirar, Desfazer, parada no limite e áudio guardado (sidebar_fixture.py)
   transcription-models  Modelos da transcrição na página Voz: lista, medindo, chave recusada, serviço sem lista e sem internet (sidebar_fixture.py)
-  voice            Cartão da voz: quem fala (Codex, Google, Google sem login), o que ela lembra sem a Memória, o que foi feito e o aviso do que não foi (sidebar_fixture.py)
+  voice            Cartão da voz: quem fala (Codex, Google, Google sem login), o que ela lembra sem a Memória, o que foi feito e o aviso do que não foi; e a orbe em cada estado, no painel da direita e na lista (sidebar_fixture.py)
 
 Opções:
   --no-build          Pula o `scripts/cargo-pinned build` e usa o binário já compilado
@@ -767,6 +767,11 @@ run_voice() {
         memory-file:settings:voice-memory-forget-0 done:done:voice-done unfulfilled:unfulfilled:voice-unfulfilled; do
         IFS=: read -r st demo wait_id <<<"$entry"
         specs+=("$st|XDG_CONFIG_HOME='$TMP_ROOT/$SCREEN-fixture/config-voice-$st' HANGAR_VOICE_DEMO=$demo|1500|$wait_id")
+    done
+    for st in side list; do
+        for demo in connecting idle listening thinking speaking acting done unfulfilled muted paused error; do
+            specs+=("orbe-$st-$demo|XDG_CONFIG_HOME='$TMP_ROOT/$SCREEN-fixture/config-voice-orb-$st' HANGAR_NATIVE_KEEP_MOTION=1 HANGAR_NATIVE_OPEN=session:conferir-ci-e-pacotes-da-main HANGAR_VOICE_DEMO=orb-$demo|3000|voice-orb")
+        done
     done
     run_fixture_screen sidebar_fixture.py "${specs[@]}"
 }

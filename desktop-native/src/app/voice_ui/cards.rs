@@ -51,13 +51,41 @@ pub(crate) fn provider_card(google: bool, lines: Vec<String>, on: bool, availabl
 
 pub(crate) fn provider_track(codex: Button, google: Button) -> Div { div().flex().items_stretch().gap(px(8.)).child(codex).child(google) }
 
+/// A sessão de que o item fala; `server` vazio é a máquina da voz.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub(crate) struct VoiceSession { #[serde(default)] pub(super) server: String, pub(super) name: String }
+
 /// O que a voz fez nesta chamada, do mais novo ao mais velho.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub(crate) struct DoneItem {
+    #[serde(default)] pub(crate) id: u64,
+    pub(crate) text: String,
+    #[serde(default)] pub(crate) asked: Option<String>,
+    pub(crate) at: i64,
+    #[serde(default)] pub(crate) session: Option<VoiceSession>,
+}
+
+/// A ação sobre uma sessão que corre agora. Servidor antigo não a manda.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
-pub(crate) struct DoneItem { pub(crate) text: String, #[serde(default)] pub(crate) asked: Option<String>, pub(crate) at: i64 }
+pub(in crate::app) struct Doing { pub(super) id: u64, pub(super) text: String, #[serde(default)] pub(super) session: Option<VoiceSession>, #[serde(default)] action: Option<String> }
+
+impl Doing {
+    /// A sessão está sendo fechada: a linha dela acende em vermelho.
+    pub(super) fn closes(&self) -> bool { self.action.as_deref() == Some("close") }
+}
+
+pub(super) fn parse_doing(state: &Value) -> Option<Doing> { serde_json::from_value(state["doing"].clone()).ok() }
 
 /// A voz disse que fez e não fez. Sem `action`, só dá para dispensar o aviso.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
-pub(in crate::app) struct Unfulfilled { id: u64, text: String, #[serde(default)] action: Option<String>, dismiss: String }
+pub(in crate::app) struct Unfulfilled { id: u64, text: String, #[serde(default)] action: Option<String>, dismiss: String, #[serde(default)] session: Option<VoiceSession> }
+
+impl Unfulfilled {
+    pub(super) fn text(&self) -> &str { &self.text }
+    pub(super) fn session(&self) -> Option<&VoiceSession> { self.session.as_ref() }
+    /// O número do aviso, o rótulo de fazer agora (se dá) e o de dispensar.
+    pub(super) fn buttons(&self) -> (u64, Option<String>, String) { (self.id, self.action.clone(), self.dismiss.clone()) }
+}
 
 /// Item que não se lê sai sozinho, sem levar a lista.
 pub(super) fn parse_done(state: &Value) -> Vec<DoneItem> {
@@ -221,14 +249,49 @@ impl Hangar {
                 .on_click(cx.listener(|this, _, window, cx| { this.voice.open = false; this.open_settings(settings::Page::Memory, window, cx); }))))
     }
 
+    /// A orbe num estado, sem chamada: só para fotografar.
+    #[cfg(debug_assertions)]
+    fn orb_demo(&mut self, state: &str, cx: &mut Context<Self>) {
+        let said = |kind: &str, text: &str| parse_backstage(&json!({"kind": kind, "text": text, "live": true})).into_iter().collect();
+        let v = &mut self.voice;
+        (v.orb.demo, v.phase) = (true, Some(Phase::Live));
+        // Uma sessão da lista da galeria, para a linha dela acender.
+        let session = json!({"server": "", "name": "voz-natural-colab"});
+        match state {
+            "connecting" => v.phase = Some(Phase::Connecting),
+            "listening" => {
+                (v.levels, v.shown) = ((0.7, 0.), Some((Speaker::You, std::time::Instant::now())));
+                v.backstage = said("you", "avisa a loja que o preço mudou");
+            }
+            "speaking" => {
+                (v.levels, v.shown) = ((0., 0.7), Some((Speaker::Voice, std::time::Instant::now())));
+                v.backstage = said("voice", "Pronto, avisei a sessão loja.");
+            }
+            "thinking" => v.activity = CallActivity::Thinking,
+            "acting" => (v.activity, v.doing) = (CallActivity::Working, parse_doing(&json!({"doing": {"id": 1, "text": "Fechando a sessão voz-natural-colab", "session": session, "action": "close"}}))),
+            "done" => {
+                v.done = parse_done(&json!({"done": [{"id": 1, "text": "Fechou a sessão voz-natural-colab", "at": 0, "session": session}]}));
+                v.orb.hold_done();
+            }
+            "unfulfilled" => v.unfulfilled = parse_unfulfilled(&json!({"unfulfilled": {"id": 1, "text": "A voz disse que ia fechar a sessão voz-natural-colab, mas não fechou.",
+                "action": "Fechar a sessão", "dismiss": "Deixar aberta", "session": session}})),
+            "muted" => v.muted = true,
+            "paused" => v.speech_paused = true,
+            "error" => v.error = Some(tr("voice_network")),
+            _ => {}
+        }
+        cx.notify();
+    }
+
     /// Só para fotografar no build de debug: `HANGAR_VOICE_DEMO=settings|done|unfulfilled` abre o cartão com os Ajustes ou com
-    /// o que uma chamada deixa nele.
+    /// o que uma chamada deixa nele; `orb-<estado>` põe a orbe no lugar dela.
     #[cfg(debug_assertions)]
     pub(super) fn voice_demo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         static SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         let Ok(state) = std::env::var("HANGAR_VOICE_DEMO") else { return };
         if SHOWN.swap(true, std::sync::atomic::Ordering::Relaxed) { return; }
         if state == "settings" { self.show_voice_providers(window, cx); return; }
+        if let Some(state) = state.strip_prefix("orb-") { return self.orb_demo(state, cx); }
         self.toggle_voice_panel(window, cx);
         // Meio-dia de hoje: a hora do print não muda com a da máquina.
         let noon = chrono::Local::now().date_naive().and_hms_opt(12, 0, 0).and_then(|t| t.and_local_timezone(chrono::Local).single()).map_or(0, |t| t.timestamp_millis());
@@ -246,6 +309,19 @@ impl Hangar {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn the_running_action_is_read_only_when_the_server_sends_it_whole() {
+        let read = |doing: Value| parse_doing(&json!({"doing": doing}));
+        let on = read(json!({"id": 3, "text": "Fechando a sessão teste", "session": {"server": "vps", "name": "teste"}})).unwrap();
+        assert_eq!((on.id, on.text.as_str(), on.session), (3, "Fechando a sessão teste", Some(VoiceSession { server: "vps".into(), name: "teste".into() })));
+        assert!(read(json!({"id": 4, "text": "Agendando", "session": null})).is_some_and(|doing| doing.session.is_none() && !doing.closes()));
+        assert!(read(json!({"id": 5, "text": "Fechando", "session": null, "action": "close"})).is_some_and(|doing| doing.closes()));
+        assert!(read(json!({"id": 6, "text": "Mandando", "session": null, "action": "send"})).is_some_and(|doing| !doing.closes()));
+        assert_eq!(read(Value::Null), None);
+        assert_eq!(read(json!({"text": "sem número"})), None);
+        assert_eq!(parse_doing(&json!({})), None, "servidor antigo");
+    }
 
     fn row(id: &str, reason: Option<&str>) -> Value { json!({"id": id, "available": reason.is_none(), "reason": reason}) }
 
@@ -278,7 +354,8 @@ mod tests {
     fn done_and_unfulfilled_read_the_server_snapshot() {
         let state = json!({"done": [{"id": 2, "text": "Fechou a loja", "asked": null, "at": 1000, "session": {"server": "", "name": "loja"}}, {"id": 1}],
             "unfulfilled": {"id": 7, "text": "Não fechou", "dismiss": "Deixar", "session": null}});
-        assert_eq!(parse_done(&state), [DoneItem { text: "Fechou a loja".into(), asked: None, at: 1000 }], "item que não se lê sai sozinho");
+        assert_eq!(parse_done(&state), [DoneItem { id: 2, text: "Fechou a loja".into(), asked: None, at: 1000,
+            session: Some(VoiceSession { server: String::new(), name: "loja".into() }) }], "item que não se lê sai sozinho");
         assert_eq!(parse_unfulfilled(&state), Some(Unfulfilled { id: 7, text: "Não fechou".into(), action: None, dismiss: "Deixar".into() }));
         assert!(parse_done(&json!({})).is_empty() && parse_unfulfilled(&json!({"unfulfilled": null})).is_none(), "servidor antigo");
     }

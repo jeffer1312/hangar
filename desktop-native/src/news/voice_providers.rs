@@ -26,7 +26,7 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
     let codex = app::voice_provider_card(false, vec![tr_shared("live_voice_provider_codex_plan", &[])], !google, true, cx).tab_stop(false);
     let google = app::voice_provider_card(true, vec![tr_shared("live_voice_provider_google_account", &[])], google, true, cx).tab_stop(false);
     let at = chrono::Local::now().date_naive().and_hms_opt(9, 30, 0).and_then(|t| t.and_local_timezone(chrono::Local).single()).map_or(0, |t| t.timestamp_millis());
-    let done = [app::VoiceDoneItem { text: tr_shared("news_voice_providers_done", &[]), asked: Some(tr_shared("news_voice_providers_asked", &[])), at }];
+    let done = [app::VoiceDoneItem { text: tr_shared("news_voice_providers_done", &[]), asked: Some(tr_shared("news_voice_providers_asked", &[])), at, ..Default::default() }];
     div().id("news-voice-providers").relative().w(width).p(px(8.)).rounded(px(9.)).border_1().border_color(theme::border()).bg(theme::raised()).overflow_hidden()
         .flex().flex_col().gap(px(8.))
         .child(app::voice_provider_track(codex, google))

@@ -809,6 +809,14 @@ impl Engine {
         #[cfg(target_os = "macos")]
         self.report(self.view.evaluate_script(&call));
     }
+    /// Conta à página do assistente em que pé está a conversa por voz (`assistant_voice`).
+    pub fn assistant_voice(&self, origin: &str, detail: &serde_json::Value) {
+        let call = super::assistant_voice(origin, detail);
+        #[cfg(target_os = "windows")]
+        self.evaluate(&call);
+        #[cfg(target_os = "macos")]
+        self.report(self.view.evaluate_script(&call));
+    }
     /// Atualiza a cor de fundo padrão da página da conversa (opaca atrás do cartão, ou transparente).
     #[cfg(target_os = "windows")]
     pub fn set_page_style(&self, style: crate::browser::PageStyle) {

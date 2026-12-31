@@ -106,7 +106,7 @@ if(window!==top||location.origin!=={origin}||window.hangarAssistant)return;
 const send=t=>{{const m={token}+t;{send}}};
 send('{{"type":"document"}}');
 addEventListener('DOMContentLoaded',()=>{{if(performance.getEntriesByType('navigation')[0]?.responseStatus>=500)send('{{"type":"down"}}')}});
-Object.defineProperty(window,'hangarAssistant',{{value:Object.freeze({{postMessage:m=>send(String(m)),features:Object.freeze(['session','access'])}})}});
+Object.defineProperty(window,'hangarAssistant',{{value:Object.freeze({{postMessage:m=>send(String(m)),features:Object.freeze(['session','access','voice'])}})}});
 addEventListener('load',()=>{{
 const links=[...document.querySelectorAll('link[rel~="icon"][href]')];
 const pick=links.find(l=>/svg/.test(l.type+l.href))||links[links.length-1];
@@ -154,6 +154,13 @@ pub fn assistant_call(action: &str) -> String {
 pub fn assistant_access(origin: &str, key: Option<(&str, &str)>) -> String {
     let detail = serde_json::json!({"action": "access", "url": key.map(|(url, _)| url), "token": key.map(|(_, token)| token)});
     format!("(()=>{{if(window===top&&location.origin==={}&&isSecureContext)window.dispatchEvent(new CustomEvent('hangar-assistant',{{detail:{detail}}}))}})()",
+        serde_json::Value::from(origin))
+}
+
+/// Em que pé está a conversa por voz do app, para a página desenhar a orbe dela. A origem é conferida no próprio documento, como
+/// na chave: o que se fala não vai a outro site.
+pub fn assistant_voice(origin: &str, detail: &serde_json::Value) -> String {
+    format!("(()=>{{if(window===top&&location.origin==={})window.dispatchEvent(new CustomEvent('hangar-assistant',{{detail:{detail}}}))}})()",
         serde_json::Value::from(origin))
 }
 
@@ -414,6 +421,14 @@ mod tests {
         assert!(script.contains("window===top&&") && guard < secure && secure < script.find("dispatchEvent").unwrap(), "{script}");
         assert!(script.contains(r#""token":"a'\"</script>""#), "o valor entra como literal JSON: {script}");
         assert!(super::assistant_access("https://assistant.test", None).contains(r#""token":null"#));
+    }
+
+    #[test]
+    fn what_is_said_in_the_call_only_goes_to_the_main_frame_of_the_origin() {
+        let script = super::assistant_voice("https://assistant.test", &serde_json::json!({"type": "voice", "state": "listening", "text": "a\"b", "level": 0.5}));
+        let guard = script.find(r#"window===top&&location.origin==="https://assistant.test""#).expect("confere a origem");
+        assert!(guard < script.find("dispatchEvent").unwrap(), "{script}");
+        assert!(script.contains(r#""text":"a\"b""#), "o texto entra como literal JSON: {script}");
     }
 
     #[cfg(not(target_os = "macos"))]

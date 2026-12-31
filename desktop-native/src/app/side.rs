@@ -1540,15 +1540,10 @@ impl Hangar {
                                     .into_any_element(),
                             },
                         }).into_any_element(),
-                    Some(SideTab::Context) => {
-                        let scroll = div().id("side-scroll").min_h_0().overflow_y_scroll().child(if orq { orq_body } else { content.into_any_element() });
-                        // Com chamada de voz, a rolagem encolhe ao conteúdo e a sobra embaixo recebe o cartão da voz.
-                        match self.render_voice_dock(cx) {
-                            Some(dock) => div().flex_1().min_h_0().flex().flex_col().child(scroll.flex_shrink(1.)).child(dock).into_any_element(),
-                            None => scroll.flex_1().into_any_element(),
-                        }
-                    }
+                    Some(SideTab::Context) => div().id("side-scroll").flex_1().min_h_0().overflow_y_scroll()
+                        .child(if orq { orq_body } else { content.into_any_element() }).into_any_element(),
                 }))
+                .children(self.orb_room(crate::appearance::OrbPlace::Side))
                 .child(div().flex_shrink_0().px(px(SIDE_PAD)).py(px(14.)).text_size(px(12.5))
                     // O rodapé fala da sessão aberta, não da conversa ao lado.
                     .flex().when(linked, |el| el.hidden()).items_center().justify_between().gap_2().border_t_1().border_color(theme::border())

@@ -435,6 +435,7 @@ CONFIGS = [
     ("ditado", "dictation", "tabs", False, None),
     *[(name, name, "tabs", False, None) for name in ("models-list", "models-measuring", "models-key-rejected", "models-no-list", "models-offline")],
     *[(name, name, "tabs", False, None) for name in ("voice-codex", "voice-google", "voice-sign-in", "voice-memory-file", "voice-done", "voice-unfulfilled")],
+    *[(name, "voice-google", "sidebar", False, {"options": MIX}) for name in ("voice-orb-side", "voice-orb-list")],
     ("ao-vivo", "live", "conversations", False, {"options": MIX}),
     *[(name, "sheet-work" if "conversa" in name else "sheet", navigation, False, {"options": MIX}) for name, (_, _, navigation) in SHEET.items()],
     *[(f"trabalho-{name}", {"rodando": "talk-work", "grupo": "talk-group"}.get(name, "talk"), "sidebar", False, {"options": MIX}) for name in TALK],
@@ -446,6 +447,11 @@ CONFIGS = [
 def music_look(name):
     """O player na largura de fábrica da barra, que é onde a faixa aperta."""
     return {"music_player": name.removeprefix("musica-"), "sidebar_width": 256} if name.startswith("musica-") else {}
+
+
+def orb_look(name):
+    """O pé em que a orbe da voz mora."""
+    return {"voice_orb": name.removeprefix("voice-orb-")} if name.startswith("voice-orb-") else {}
 
 
 def sheet_look(name):
@@ -483,7 +489,7 @@ def write_config(root, look, name, navigation, compact, rows, token, notebook, a
         if (look / "themes").is_dir():
             shutil.copytree(look / "themes", config / "themes", dirs_exist_ok=True)
     (config / "appearance.json").write_text(json.dumps({**chosen, "language": "pt", "new_look_asked": True, "navigation": navigation,
-        "sidebar_compact": compact, "sidebar_width": 400, "manual_order": False, **music_look(name), **sheet_look(name)}))
+        "sidebar_compact": compact, "sidebar_width": 400, "manual_order": False, **music_look(name), **orb_look(name), **sheet_look(name)}))
     # O tour e as dicas cobririam a tela fotografada.
     (config / "tour.json").write_text(json.dumps({"tour": "done", "tips": ["tour-version:99"], "tips_off": {"on": True, "at": "2026-01-01T00:00:00+00:00"}}))
     if rows:

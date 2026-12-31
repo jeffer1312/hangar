@@ -16,7 +16,7 @@ mod access;
 #[path = "own_assistant/requests.rs"]
 pub(super) mod requests;
 pub(crate) use options::mode_option;
-use page::{Page, Said};
+use page::{Page, Said, VoiceAsk};
 
 pub(super) const TALK_LINK: &str = "hangar://assistant/talk";
 /// Quanto a faixa tem para ficar pronta; depois, o login venceu ou a página está fora, e a aba mostra o que houve.
@@ -237,6 +237,7 @@ impl Hangar {
     }
 
     fn own_page_said(&mut self, strip: bool, page: &Entity<Page>, said: &Said, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(said, Said::Ready) { self.voice_page_forgot(cx); }
         match said {
             Said::Ready if strip => if self.own_assistant.strip == Strip::Opening { self.raise_strip(page, window, cx); },
             // Entrou pela aba: o login vale para a faixa, que tinha parado nele.
@@ -250,6 +251,10 @@ impl Hangar {
             Said::Icon(png) => self.keep_own_icon(png.clone(), cx),
             Said::Session(session) => self.own_page_session(strip, session, window, cx),
             Said::Access => self.give_own_access(page, cx),
+            Said::Voice(VoiceAsk::Start) => self.voice_page_asked(true, cx),
+            Said::Voice(VoiceAsk::Stop) => self.voice_page_asked(false, cx),
+            Said::Voice(ask) => if self.voice.call.is_some() { self.mute_voice(*ask == VoiceAsk::Mute, cx) },
+            Said::Orb => if !crate::motion::tick_root(cx) { cx.notify(); },
             Said::Waiting => self.own_sign_in(page, cx),
             Said::Failed if strip => match self.own_assistant.strip {
                 Strip::Opening | Strip::Up => self.strip_gave_up(window, cx),
@@ -468,6 +473,23 @@ impl Hangar {
                 base().h(px(STRIP_HEIGHT.min(room))).occlude().children(self.own_page_uncovered(page, window, cx)).into_any_element()
             }
         })
+    }
+
+    /// A página à vista: a faixa de pé vence a aba.
+    fn own_page_in_sight(&self, cx: &App) -> Option<&Entity<Page>> {
+        let own = &self.own_assistant;
+        let strip = own.strip_page.as_ref().filter(|_| own.strip == Strip::Up);
+        strip.or_else(|| own.tab.as_ref().filter(|_| own.open)).map(|(page, _)| page).filter(|page| page.read(cx).on_screen())
+    }
+
+    /// A página que acompanha a conversa por voz agora.
+    pub(super) fn own_page_listening(&self, cx: &App) -> Option<EntityId> { self.own_page_in_sight(cx).map(|page| page.entity_id()) }
+
+    /// Onde a página à vista desenha a orbe da voz.
+    pub(super) fn own_orb_rect(&self, cx: &App) -> Option<Bounds<Pixels>> { self.own_page_in_sight(cx)?.read(cx).orb() }
+
+    pub(super) fn own_page_voice(&self, detail: &Value, cx: &App) {
+        if let Some(page) = self.own_page_in_sight(cx) { page.read(cx).tell_voice(detail); }
     }
 
     /// A aba, carregada e à vista, mostra o que o Assistente do Hangar achou.

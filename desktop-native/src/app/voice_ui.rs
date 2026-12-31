@@ -2,11 +2,15 @@
 //! servidor conduz a conversa; aqui ficam o desenho, os ajustes e as ferramentas de tela.
 use super::*;
 mod cards;
-use cards::{DoneItem, ProviderRow, Unfulfilled, google_checking, parse_done, parse_unfulfilled, provider_rows, read_voice_memory, voice_offered};
+mod orb;
+mod orb_stage;
+use cards::{Doing, DoneItem, ProviderRow, Unfulfilled, VoiceSession, google_checking, parse_doing, parse_done, parse_unfulfilled, provider_rows, read_voice_memory, voice_offered};
 pub(super) use cards::VoiceMemory;
+pub(crate) use orb::{OrbPose, OrbState, orb_face};
 pub(crate) use cards::{DoneItem as VoiceDoneItem, done_card, done_rows, provider_card, provider_track};
 use serde::{Deserialize, Serialize};
 use gpui_kit::component::{select::{Select, SelectEvent, SelectState}, searchable_list::SearchableListItem};
+use gpui_kit::base::Placement;
 use crate::voice::{Mode, Phase, Voice, VoiceEvent};
 
 #[derive(Clone)]
@@ -288,6 +292,9 @@ pub(super) struct VoiceUi {
     pub(super) done: Vec<DoneItem>,
     pub(super) done_scroll: ScrollHandle,
     pub(super) unfulfilled: Option<Unfulfilled>,
+    /// A ação sobre uma sessão que corre agora.
+    pub(super) doing: Option<Doing>,
+    pub(super) orb: orb_stage::OrbUi,
     /// Do mais velho ao mais novo.
     pub(super) backstage: Vec<BackstageLine>,
     pub(super) backstage_open: bool,
@@ -309,8 +316,6 @@ pub(super) struct VoiceUi {
     /// Árvore de acessibilidade mantida sem leitor de tela: na chamada (para o `read_screen`) ou com `HANGAR_A11Y_DUMP`.
     pub(super) a11y_retained: bool,
     pub(super) a11y_dump: bool,
-    /// Altura livre embaixo do painel lateral, medida no último quadro: o cartão da voz só aparece quando cabe.
-    pub(super) dock_room: std::rc::Rc<std::cell::Cell<f32>>,
     /// Leitura do botão mais nova: uma em espera para tentar de novo para quando outra começa.
     pub(super) gate_round: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
@@ -512,19 +517,6 @@ pub(super) fn action_text(action: &OrganizerAction) -> String {
     }
 }
 
-/// Altura fixa do cartão da voz no pé do painel lateral.
-pub(super) const VOICE_DOCK_H: f32 = 96.;
-
-pub(super) fn voice_dock_fits(room: f32) -> bool { room >= VOICE_DOCK_H }
-
-/// Linha do cartão do painel: a ação em curso, senão a etapa no computador, senão a sessão que a voz conhece.
-pub(super) fn dock_line(action: Option<&OrganizerAction>, progress: Option<&str>, target: Option<&str>) -> Option<String> {
-    action.map(action_text).or_else(|| progress.map(str::to_owned))
-        .or_else(|| target.map(|name| tr("side_voice_session").replace("{name}", name)))
-}
-
-/// O cartão da voz no painel. Altura e entrelinha fixas por linha: borda 1 + 12 + 16 + 8 + 20 + 8 + 16 + 12 = 93 cabe em
-/// `VOICE_DOCK_H`; com a entrelinha padrão, a última linha passava da altura e era cortada.
 /// Botão que pausa e retoma a fala da assistente, separado do que silencia o microfone.
 pub(crate) fn speech_pause_button(paused: bool) -> Button {
     let label = if paused { "codex_voice_resume_short" } else { "codex_voice_pause_short" };
@@ -562,23 +554,6 @@ pub(crate) fn call_footer() -> Div {
 }
 
 pub(crate) fn call_actions() -> Div { div().flex().justify_end().gap(px(8.)) }
-
-pub(super) fn dock_card(equalizer: Div, status: String, color: Hsla, time: Option<String>, line: Option<String>) -> Stateful<Div> {
-    div().id("side-voice").debug_selector(|| "voice-dock".into()).h(px(VOICE_DOCK_H)).flex_shrink_0().overflow_hidden().px_4().py(px(12.))
-        .border_t_1().border_color(theme::border()).flex().flex_col().gap(px(8.))
-        .child(chrome::section_label(tr("side_voice")).h(px(16.)).line_height(px(16.)))
-        .child(div().h(px(20.)).flex().items_center().gap(px(10.))
-            .child(equalizer)
-            .child(div().flex_1().min_w_0().truncate().text_sm().line_height(px(20.)).font_weight(FontWeight::MEDIUM).text_color(color).child(status))
-            .children(time.map(|time| div().flex_shrink_0().text_xs().line_height(px(16.)).text_color(theme::faint()).child(time))))
-        .children(line.map(|text| div().debug_selector(|| "voice-dock-line".into()).h(px(16.)).truncate().text_xs().line_height(px(16.))
-            .text_color(theme::muted()).child(text)))
-}
-
-/// A sobra embaixo das seções: o medidor ocupa ela inteira e o cartão encosta no topo dela, logo abaixo das Ações.
-pub(super) fn dock_slot(measure: impl IntoElement, card: Option<Stateful<Div>>) -> Div {
-    div().flex_1().min_h_0().relative().overflow_hidden().flex().flex_col().child(measure).children(card)
-}
 
 pub(super) fn call_clock(elapsed: Duration) -> String {
     let s = elapsed.as_secs();
@@ -840,8 +815,8 @@ impl Hangar {
         self.voice.activity = CallActivity::Idle;
         (self.voice.thought, self.voice.action, self.voice.progress) = (String::new(), None, None);
         self.voice.shown = None;
-        self.voice.unfulfilled = None;
-        self.voice.dock_room.set(0.);
+        (self.voice.unfulfilled, self.voice.doing) = (None, None);
+        self.voice.orb.call_over();
     }
 
     pub(super) fn stop_voice(&mut self, cx: &mut Context<Self>) {
@@ -858,7 +833,7 @@ impl Hangar {
         self.voice.ticker = Some(cx.spawn(async move |this, cx| loop {
             let into = since.elapsed().subsec_millis() as u64;
             cx.background_executor().timer(Duration::from_millis(1000 - into)).await;
-            if this.update(cx, |_, cx| cx.notify()).is_err() { break; }
+            if this.update(cx, |this, cx| if this.voice_meter_shown() { cx.notify(); }).is_err() { break; }
         }));
     }
 
@@ -1105,6 +1080,7 @@ impl Hangar {
         }
         self.voice.done = parse_done(state);
         self.voice.unfulfilled = parse_unfulfilled(state);
+        self.voice.doing = parse_doing(state);
         self.voice.thought = text(&state["thought"]).unwrap_or_default();
         self.voice.action = parse_action(&state["action"]);
         self.voice.progress = text(&state["progress"]).filter(|p| !p.trim().is_empty());
@@ -1139,10 +1115,16 @@ impl Hangar {
                 let changed = bars(self.voice.levels) != bars(levels) || shown != old_shown || step != self.voice.anim_step;
                 self.voice.anim_step = step;
                 self.voice.levels = levels;
+                self.orb_heard_level(cx);
+                // Só a orbe na tela: as barras e o tempo não estão à vista, e a troca de quem fala é dela.
+                if !self.voice_meter_shown() {
+                    if shown != old_shown && !motion::tick_root(cx) { cx.notify(); }
+                    return;
+                }
                 if !changed { return; }
                 self.voice.frame = self.voice.frame.wrapping_add(1);
             }
-            VoiceEvent::State(state) => self.voice_state(&state),
+            VoiceEvent::State(state) => { self.voice_state(&state); self.orb_heard_state(cx); }
             VoiceEvent::Tool { call, name, args } => self.voice_tool(call, &name, args, window, cx),
             VoiceEvent::Taken => { self.voice.error = Some(tr("voice_taken")); self.voice.phase = None; }
             VoiceEvent::Failed(code, detail) => {
@@ -1323,6 +1305,8 @@ impl Hangar {
     /// `compact`: na chamada, só as ondas e o tempo; o resto vai para a dica.
     pub(super) fn render_voice_pill(&self, compact: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.voice.enabled && self.voice.call.is_none() { return None; }
+        // A orbe saiu daqui e volta para cá: fica o lugar do botão.
+        if self.voice_orb_out() { return Some(popup::anchor(div().relative().flex_shrink_0().w(px(30.)).h(px(26.)), "topbar-voice").into_any_element()); }
         let title = tr_shared("codex_voice_title", &[]);
         let failed = self.voice.error.is_some() || self.voice.call_error.is_some();
         let button = Button::new("topbar-voice").ghost().small().h(px(26.)).px(px(8.)).rounded_full().selected(self.voice.open)
@@ -1411,22 +1395,16 @@ impl Hangar {
         row.children(equalizer(level, self.voice.frame, min, max).map(|h| div().w(px(width)).h(px(h)).rounded_full().bg(color)))
     }
 
-    /// Cartão compacto da chamada logo abaixo das seções do painel lateral, dentro da sobra embaixo delas. A sobra é medida a cada
-    /// quadro e o cartão some quando não cabe, em vez de empurrar o painel ou criar rolagem.
-    pub(super) fn render_voice_dock(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.voice.call.as_ref()?;
-        let room = self.voice.dock_room.clone();
-        let shown = voice_dock_fits(room.get());
-        let owner = cx.entity().downgrade();
-        let measure = canvas(move |bounds, _, cx| {
-            let height = f32::from(bounds.size.height);
-            let flipped = voice_dock_fits(height) != voice_dock_fits(room.get());
-            room.set(height);
-            if flipped { cx.defer(move |cx| { let _ = owner.update(cx, |_, cx| cx.notify()); }); }
-        }, |_, _, _, _| {}).absolute().inset_0();
-        let line = dock_line(self.voice.action.as_ref(), self.voice.progress.as_deref(), self.voice.target.as_ref().map(|(_, name)| name.as_str()));
-        let card = dock_card(self.render_equalizer(3., 18., 3.), self.voice_status(), self.voice_state_color(), self.call_time(), line);
-        Some(dock_slot(measure, shown.then_some(card)).into_any_element())
+    /// Silencia ou volta a ouvir. Ditando, a chamada fica surda e a tela mostra isso; a escolha vale no fim.
+    pub(super) fn mute_voice(&mut self, wanted: bool, cx: &mut Context<Self>) {
+        self.voice.muted = self.dictation.voice_choice(wanted);
+        if let Some(call) = &self.voice.call { call.set_muted(self.voice.muted); }
+        cx.notify();
+    }
+
+    fn toggle_voice_mute(&mut self, cx: &mut Context<Self>) {
+        let wanted = !self.dictation.voice_wanted().unwrap_or(self.voice.muted);
+        self.mute_voice(wanted, cx);
     }
 
     /// Só o que foi medido: contexto da thread do organizador e janelas da conta. Sem dado, nada aparece.
@@ -1544,7 +1522,9 @@ impl Hangar {
     /// presos; o miolo rola quando o cartão não cabe na janela.
     pub(super) fn render_voice_panel(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let live = self.voice.call.is_some();
-        let top = popup::anchor_bounds("topbar-voice").map_or(px(0.), |t| t.bottom());
+        // Preso à orbe, o cartão abre ao lado dela e tem a altura da janela.
+        let (anchor, side) = self.voice_panel_anchor();
+        let top = if side == Placement::Bottom { popup::anchor_bounds(anchor).map_or(px(0.), |t| t.bottom()) } else { px(0.) };
         let height = (window.viewport_size().height - top - px(32.)).max(px(240.));
         let mut header = call_header();
         let mut body = div().flex().flex_col().gap(px(12.)).px(px(16.)).pb(px(4.));
@@ -1647,13 +1627,7 @@ impl Hangar {
                     })))
                 .child(mute_button(self.voice.muted)
                     .disabled(!matches!(self.voice.phase, Some(Phase::Live)))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        // Ditando, a chamada fica surda e o painel mostra isso; o clique troca a escolha que vale no fim.
-                        let wanted = !this.dictation.voice_wanted().unwrap_or(this.voice.muted);
-                        this.voice.muted = this.dictation.voice_choice(wanted);
-                        if let Some(call) = &this.voice.call { call.set_muted(this.voice.muted); }
-                        cx.notify();
-                    })))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_voice_mute(cx))))
                 .child(stop_button()
                     .on_click(cx.listener(|this, _, _, cx| this.stop_voice(cx))))
         } else {
@@ -1851,42 +1825,6 @@ mod tests {
         assert_eq!(tail[0].chars().count(), 10);
         assert!(tail[0].ends_with('…'));
         assert!(thought_tail("a\nb\nc\nd", 3, 140) == ["b", "c", "d"]);
-    }
-
-    /// Painel com Ações em cima e a sobra embaixo, como no `render_side` durante a chamada.
-    struct Panel { actions: f32 }
-
-    impl gpui::Render for Panel {
-        fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
-            let card = dock_card(div().w(px(20.)).h(px(18.)), "Pode falar — microfone ligado".into(), theme::text(), Some("01:05".into()),
-                Some("Na sessão voz-correcoes".into()));
-            div().size_full().flex().flex_col()
-                .child(div().debug_selector(|| "actions".into()).h(px(self.actions)).flex_shrink_0())
-                .child(dock_slot(div().absolute().inset_0(), Some(card)))
-        }
-    }
-
-    #[::gpui::test]
-    fn voice_dock_sits_right_under_the_actions_and_shows_its_last_line_whole(cx: &mut gpui::TestAppContext) {
-        let (_, cx) = cx.add_window_view(|_, _| Panel { actions: 300. });
-        cx.simulate_resize(gpui::size(px(360.), px(800.)));
-        cx.run_until_parked();
-        cx.update(|window, cx| { let _ = window.draw(cx); });
-        let (actions, card, line) = (cx.debug_bounds("actions").unwrap(), cx.debug_bounds("voice-dock").unwrap(), cx.debug_bounds("voice-dock-line").unwrap());
-        assert_eq!(card.top(), actions.bottom(), "encosta nas Ações, não no pé do painel");
-        assert!(line.bottom() <= card.bottom(), "a última linha cabe no cartão: {:?} > {:?}", line.bottom(), card.bottom());
-    }
-
-    #[test]
-    fn voice_dock_shows_only_with_room_and_names_what_happens() {
-        assert!(!voice_dock_fits(0.));
-        assert!(!voice_dock_fits(VOICE_DOCK_H - 1.));
-        assert!(voice_dock_fits(VOICE_DOCK_H));
-        let search = OrganizerAction::Search("tokio".into());
-        assert_eq!(dock_line(Some(&search), Some("Lendo a tela"), Some("hangar")), Some(action_text(&search)), "a ação vence");
-        assert_eq!(dock_line(None, Some("Lendo a tela"), Some("hangar")).as_deref(), Some("Lendo a tela"));
-        assert!(dock_line(None, None, Some("hangar")).is_some_and(|l| l.contains("hangar")));
-        assert_eq!(dock_line(None, None, None), None);
     }
 
     #[test]

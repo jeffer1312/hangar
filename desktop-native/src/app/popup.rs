@@ -361,7 +361,11 @@ impl Hangar {
                 if appearance::get().navigation == appearance::Navigation::BottomTabs { placement = Placement::Top; }
                 (crate::tour::anchors::MUSIC.to_owned(), Align::Start, true, self.render_music_card(true, cx))
             }
-            Floating::Voice => ("topbar-voice".to_owned(), Align::End, true, Some(self.render_voice_panel(window, cx))),
+            Floating::Voice => {
+                let (anchor, side) = self.voice_panel_anchor();
+                placement = side;
+                (anchor.to_owned(), Align::End, true, Some(self.render_voice_panel(window, cx)))
+            }
             Floating::Suggestion => {
                 let anchor = self.assistant.suggest.menu.as_ref().map(|m| m.anchor.clone())?;
                 if vertical_room(anchor_bounds(&anchor), viewport, false).0 { placement = Placement::Top; }

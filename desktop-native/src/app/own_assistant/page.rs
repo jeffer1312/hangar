@@ -16,6 +16,10 @@ pub(super) enum Said {
     Session(String),
     /// Pede a chave dela.
     Access,
+    /// Pede algo da conversa por voz, que é do app.
+    Voice(VoiceAsk),
+    /// Passou a desenhar a orbe, mudou-a de lugar ou deixou de desenhar.
+    Orb,
     /// Esc na faixa.
     Escape,
     /// Carregou sem dar sinal de pronta: pode ser a tela de login.
@@ -23,6 +27,9 @@ pub(super) enum Said {
     /// Não abriu, ou caiu.
     Failed,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum VoiceAsk { Start, Stop, Mute, Unmute }
 
 /// Mensagem de `window.hangarAssistant`. Entrada de página: o que não é conhecido não vale nada.
 #[derive(Debug, PartialEq)]
@@ -32,6 +39,9 @@ enum Message {
     Icon(Vec<u8>),
     Session(String),
     Access,
+    Voice(VoiceAsk),
+    /// Onde a página desenha a orbe (x, y, largura e altura, em px dela); `None`: não desenha.
+    Orb(Option<[f32; 4]>),
     /// Do script do app: um documento novo começou, e o pronto do anterior não vale para ele.
     Document,
     /// Do script do app: o servidor respondeu 5xx.
@@ -41,6 +51,18 @@ enum Message {
 /// O ícone é um PNG de 64 px: bem abaixo disto.
 const ICON_MAX: usize = 128 * 1024;
 const SESSION_MAX: usize = 256;
+/// Limites do retângulo da orbe: tamanho em px e distância do canto da página.
+const ORB_SIZE: std::ops::RangeInclusive<f32> = 8. ..=1024.;
+const ORB_FAR: f32 = 16_384.;
+
+/// `None`: não é um retângulo que sirva; `Some(None)`: a página não desenha a orbe.
+fn orb_rect(rect: &Value) -> Option<Option<[f32; 4]>> {
+    if rect.is_null() { return Some(None); }
+    let sides = rect.as_array().filter(|sides| sides.len() == 4)?;
+    let number = |at: usize| sides[at].as_f64().map(|n| n as f32).filter(|n| n.is_finite() && n.abs() <= ORB_FAR);
+    let rect = [number(0)?, number(1)?, number(2)?, number(3)?];
+    (ORB_SIZE.contains(&rect[2]) && ORB_SIZE.contains(&rect[3])).then_some(Some(rect))
+}
 
 fn parse(raw: &str) -> Option<Message> {
     if raw.len() > ICON_MAX { return None; }
@@ -51,6 +73,14 @@ fn parse(raw: &str) -> Option<Message> {
         "document" => Some(Message::Document),
         "down" => Some(Message::Down),
         "access" => Some(Message::Access),
+        "voice" => Some(match message["action"].as_str()? {
+            "start" => Message::Voice(VoiceAsk::Start),
+            "stop" => Message::Voice(VoiceAsk::Stop),
+            "mute" => Message::Voice(VoiceAsk::Mute),
+            "unmute" => Message::Voice(VoiceAsk::Unmute),
+            "orb" => Message::Orb(orb_rect(&message["rect"])?),
+            _ => return None,
+        }),
         "session" => {
             let target = message["session"].as_str()?.trim();
             (target.len() <= SESSION_MAX && !target.contains(char::is_control) && target.split("::").all(|part| !part.is_empty())).then(|| Message::Session(target.to_owned()))
@@ -83,6 +113,10 @@ pub(super) struct Page {
     running: Option<Running>,
     pub(super) focus: FocusHandle,
     origin: Rc<Cell<Point<Pixels>>>,
+    /// O tamanho dela no último quadro.
+    area: Rc<Cell<Size<Pixels>>>,
+    /// Onde ela disse que desenha a orbe da voz.
+    orb: Option<[f32; 4]>,
     pressed: bool,
     /// O último clique ou tecla da pessoa: só logo depois dele o que a página copia vai ao sistema.
     #[cfg(not(target_os = "macos"))]
@@ -127,7 +161,7 @@ impl Page {
         #[cfg(not(target_os = "macos"))]
         let handle = window.window_handle();
         let page = cx.new(|cx| Self {
-            site, #[cfg(not(target_os = "macos"))] window: handle, running: None, focus: cx.focus_handle().tab_index(0).tab_stop(true), origin: Rc::default(), pressed: false,
+            site, #[cfg(not(target_os = "macos"))] window: handle, running: None, focus: cx.focus_handle().tab_index(0).tab_stop(true), origin: Rc::default(), area: Rc::default(), orb: None, pressed: false,
             loading: false, home: false, away: None, ready: false, wanted: false, asked_access: false, error: None, down: false, #[cfg(target_os = "macos")] arrived: false, shown: Rc::default(), external: None,
             #[cfg(not(target_os = "macos"))] cursor: CursorStyle::Arrow,
             #[cfg(not(target_os = "macos"))] probe: (false, None),
@@ -149,6 +183,20 @@ impl Page {
         if let Some(engine) = self.engine().filter(|_| self.home) { engine.assistant_access(&self.site.origin, key); }
     }
 
+    /// À vista e carregada na origem configurada: só assim ela mexe na conversa por voz e recebe o que se fala.
+    pub(super) fn on_screen(&self) -> bool { self.shown.get() && self.home && self.ready }
+
+    /// Onde ela desenha a orbe, na janela; rolada para fora da página, é como se não desenhasse.
+    pub(super) fn orb(&self) -> Option<Bounds<Pixels>> {
+        let [x, y, w, h] = self.orb.filter(|_| self.on_screen())?;
+        let at = Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+        Bounds::new(Point::default(), self.area.get()).contains(&at.center()).then(|| Bounds::new(self.origin.get() + at.origin, at.size))
+    }
+
+    pub(super) fn tell_voice(&self, detail: &Value) {
+        if let Some(engine) = self.engine().filter(|_| self.home) { engine.assistant_voice(&self.site.origin, detail); }
+    }
+
     /// Carregando ou parada no login: o login de outra página no mesmo perfil invalidaria o desta.
     pub(super) fn signing_in(&self) -> bool { !self.ready && self.error.is_none() }
 
@@ -166,6 +214,7 @@ impl Page {
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.seq += 1;
         (self.running, self.error, self.away, self.down, self.ready, self.loading) = (None, None, None, false, false, true);
+        self.orb = None;
         #[cfg(not(target_os = "macos"))]
         { self.signed = false; }
         cx.notify();
@@ -282,7 +331,7 @@ impl Page {
                 if !state.loading { self.away = away(state.url.as_deref(), &self.site.url); }
                 self.home = state.url.as_deref().and_then(|u| url::Url::parse(u).ok()).is_some_and(|u| u.origin().ascii_serialization() == self.site.origin);
                 // Em outra origem ou caída, não há quem responda; carga que não troca o documento (download) não a desfaz.
-                if !self.home { (self.ready, self.down, self.asked_access) = (false, false, false); }
+                if !self.home { (self.ready, self.down, self.asked_access, self.orb) = (false, false, false, None); }
                 // Durante a recarga o motor ainda traz o erro da carga anterior.
                 let error = state.error.or_else(|| state.unreachable.then(|| tr("own_assistant_down"))).filter(|_| !state.loading);
                 self.failed_with(error, cx);
@@ -303,7 +352,7 @@ impl Page {
             }
             Heard::Host(raw) if self.home => match raw.strip_prefix(self.site.token.as_str()).and_then(parse) {
                 Some(Message::Document) => {
-                    (self.ready, self.down, self.asked_access) = (false, false, false);
+                    (self.ready, self.down, self.asked_access, self.orb) = (false, false, false, None);
                     self.failed_with(None, cx);
                     cx.notify();
                 }
@@ -329,6 +378,9 @@ impl Page {
                     self.asked_access = true;
                     cx.emit(Said::Access);
                 }
+                // Escondida, a página não abre o microfone nem encerra a conversa.
+                Some(Message::Voice(ask)) => if self.shown.get() { cx.emit(Said::Voice(ask)); },
+                Some(Message::Orb(rect)) => if self.orb != rect { self.orb = rect; cx.emit(Said::Orb); },
                 // Fora da tela, a página não troca a conversa em que a pessoa está.
                 Some(Message::Session(target)) => if self.shown.get() { cx.emit(Said::Session(target)); },
                 None => {}
@@ -484,8 +536,8 @@ impl Render for Page {
             None => None,
         };
         let place = self.engine().filter(|_| self.error.is_none()).cloned().map(|engine| {
-            let (origin, shown) = (self.origin.clone(), self.shown.clone());
-            canvas(|_, _, _| {}, move |bounds, _, window, _| { shown.set(true); origin.set(bounds.origin); engine.place(bounds, window); }).absolute().inset_0()
+            let (origin, area, shown) = (self.origin.clone(), self.area.clone(), self.shown.clone());
+            canvas(|_, _, _| {}, move |bounds, _, window, _| { shown.set(true); origin.set(bounds.origin); area.set(bounds.size); engine.place(bounds, window); }).absolute().inset_0()
         });
         #[cfg(not(target_os = "macos"))]
         let dialog = self.running.as_ref().and_then(|r| r.dialog.as_ref())
@@ -537,7 +589,22 @@ impl Render for Page {
 
 #[cfg(test)]
 mod tests {
-    use super::{ICON_MAX, Message, SESSION_MAX, away, parse};
+    use super::{ICON_MAX, Message, SESSION_MAX, VoiceAsk, away, parse};
+
+    #[test]
+    fn the_page_asks_the_call_only_by_known_actions_and_a_sane_rectangle() {
+        let asks = |body: &str| parse(&format!(r#"{{"type":"voice",{body}}}"#));
+        for (action, ask) in [("start", VoiceAsk::Start), ("stop", VoiceAsk::Stop), ("mute", VoiceAsk::Mute), ("unmute", VoiceAsk::Unmute)] {
+            assert_eq!(asks(&format!(r#""action":"{action}""#)), Some(Message::Voice(ask)));
+        }
+        assert_eq!(asks(r#""action":"orb","rect":[10,-20.5,96,96]"#), Some(Message::Orb(Some([10., -20.5, 96., 96.]))));
+        assert_eq!(asks(r#""action":"orb","rect":null"#), Some(Message::Orb(None)));
+        for bad in [r#""action":"record""#, r#""action":1"#, r#""rect":null"#, r#""action":"orb","rect":[1,2,3]"#, r#""action":"orb","rect":[0,0,96,96,1]"#,
+            r#""action":"orb","rect":[0,0,"96",96]"#, r#""action":"orb","rect":[0,0,0,96]"#, r#""action":"orb","rect":[0,0,96,5000]"#,
+            r#""action":"orb","rect":[1e300,0,96,96]"#, r#""action":"orb","rect":{"x":1}"#] {
+            assert_eq!(asks(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn a_page_stopped_on_the_sign_in_is_away_from_home() {

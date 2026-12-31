@@ -173,8 +173,8 @@ pub(crate) use login_expiring::{login_expiring_banner, login_expiring_button, lo
 pub(crate) use night::{Dial, dial_view, pill_face};
 pub(crate) use notice_line::{api_error_box, auto_continue_row, fix_open_button, fix_result_row, ignore_button, ignored_text, notice_action_button, notice_body,
     notice_fixed, notice_fixing, notice_head, notice_head_marked, notice_reinstalled, notice_rule_line, notice_spin, undo_button};
-pub(crate) use voice_ui::{VoiceDoneItem, call_actions, call_footer, call_header, call_status, done_card as voice_done_card, done_rows as voice_done_rows,
-    equalizer as voice_equalizer, mute_button, provider_card as voice_provider_card, provider_track as voice_provider_track, speech_pause_button, stop_button};
+pub(crate) use voice_ui::{OrbPose, OrbState, VoiceDoneItem, call_actions, call_footer, call_header, call_status, done_card as voice_done_card, done_rows as voice_done_rows,
+    equalizer as voice_equalizer, mute_button, orb_face, provider_card as voice_provider_card, provider_track as voice_provider_track, speech_pause_button, stop_button};
 pub(crate) use rename_suggest::{Strip as RenameStrip, beta_rename_strip, rename_strip};
 pub(crate) use session_description::{LINE_HEIGHT as DESCRIPTION_LINE_HEIGHT, description_button, description_edit_line, description_line};
 pub(crate) use controls::{SPEED_TIERS, speed_label, speed_texts};
@@ -10731,6 +10731,7 @@ impl Hangar {
             .children((!multi).then(|| self.render_keyring_notice(&self.active_key(), false, cx)).flatten())
             .children((!multi).then(|| self.render_login_expiring_notice(&self.active_key(), false, false, None, cx)).flatten())
             .children(self.render_music_sidebar(cx))
+            .children(self.orb_room(appearance::OrbPlace::List))
             .child(div().flex_shrink_0().px(px(16.)).py(px(8.)).flex().items_center().justify_between().gap_2()
                 // Na troca de forma, só enquanto esta camada está à vista (o par do trilho em `render_nav_rail`).
                 .child(div().flex_shrink_0().map(|el| if self.rail_progress().is_none_or(|p| p < 0.5) { popup::anchor(el, crate::tour::anchors::NEW_SESSION) } else { el })
@@ -13137,6 +13138,15 @@ impl Hangar {
         cx.notify();
     }
 
+    /// A faixa rolável das linhas de sessão, na navegação de agora: linha rolada para fora ainda tem posição.
+    fn rows_viewport(&self) -> Bounds<Pixels> {
+        let a = appearance::get();
+        let fit_content = a.panels == appearance::Panels::Floating && a.sidebar_height == appearance::SidebarHeight::Content;
+        if a.navigation.tabs() { self.tabs_scroll.bounds() }
+        else if self.rail() { self.rows_scroll.bounds() }
+        else { self.sidebar.list_state(fit_content).viewport_bounds() }
+    }
+
     /// A peça que depende da tela: a linha de sessão.
     fn tour_anchor(&self, anchor: &str, celebrating: bool) -> Option<String> {
         use crate::tour::anchors;
@@ -13151,12 +13161,8 @@ impl Hangar {
             return popup::anchor_bounds(anchor).filter(|b| view.contains(&b.center())).map(|_| anchor.to_owned());
         }
         if anchor != anchors::SESSION_ROW { return Some(anchor.to_owned()); }
-        let a = appearance::get();
-        let fit_content = a.panels == appearance::Panels::Floating && a.sidebar_height == appearance::SidebarHeight::Content;
-        // À vista = desenhada e com o meio dentro da faixa rolável da lista (linha rolada para fora ainda tem posição).
-        let view = if a.navigation.tabs() { self.tabs_scroll.bounds() }
-            else if self.rail() { self.rows_scroll.bounds() }
-            else { self.sidebar.list_state(fit_content).viewport_bounds() };
+        // À vista = desenhada e com o meio dentro da faixa rolável da lista.
+        let view = self.rows_viewport();
         // Sem virar leitor: rolar a lista não redesenha a janela por linha; a escolhida é lida no `render_tour`.
         let shown = |row: &str| popup::anchor_peek(row).filter(|b| view.contains(&b.center()));
         // Fica na mesma linha enquanto ela seguir à vista; senão a aberta; senão a de cima. Na comemoração, a última
@@ -13403,6 +13409,7 @@ impl Render for Hangar {
             self.sidebar.flip.borrow_mut().clear();
             self.sidebar.row_motion.borrow_mut().clear();
         }
+        self.frame_orb(!list_hidden, slide.is_none() && !page_open && !files_expanded && self.side_width(window).is_some(), window, cx);
         let nav = if list_hidden { None }
             else if tabs { Some(self.pane_element(panes::Area::Nav, StyleRefinement::default().w_full().h(px(session_tabs::bar_height())).flex_shrink_0()
                 .bg(if chat_background { theme::background().alpha(1.) } else { transparent_black() }))) }
@@ -13781,6 +13788,7 @@ impl Render for Hangar {
             // Janela dos plugins externos: por cima de qualquer tela, abaixo dos menus e diálogos.
             .children(ext_float_marks)
             .children(ext_float)
+            .children(self.render_orb(cx))
             .children(self.render_new_look_trial(cx))
             .children(self.render_landing_ghost(cx))
             // O painel aberto pelo compositor da prévia (modelo, histórico, comandos) é desenhado com a conversa dela.
