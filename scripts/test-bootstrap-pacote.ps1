@@ -112,6 +112,18 @@ Assert (-not ($calls | Where-Object { $_ -like 'git *' })) 'padrao: nenhum git'
 Assert (-not (Get-ChildItem (Join-Path $perfil '.hangar\cache') -Filter 'bootstrap.*' -ErrorAction SilentlyContinue)) 'padrao: o temporario sai'
 Assert (($out -join "`n") -match 'conferido \(sha256\)') 'padrao: diz que conferiu'
 
+# --- Release com o servidor compactado: baixa o .gz (o cru nem esta la) e confere o sha256 do binario ---
+Reset-Machine
+Publish 'latest' @{ name = 'hangar-server-windows-x86_64.exe'; sha256 = $shaServer; gzip = 'hangar-server-windows-x86_64.exe.gz' }
+$cru = Join-Path $releases 'server-latest\hangar-server-windows-x86_64.exe'
+$de = [IO.File]::OpenRead($cru); $para = [IO.File]::Create("$cru.gz")
+$gzip = New-Object IO.Compression.GZipStream $para, ([IO.Compression.CompressionMode]::Compress)
+$de.CopyTo($gzip); $gzip.Dispose(); $para.Dispose(); $de.Dispose()
+Remove-Item -Force $cru
+$out = Run-Bootstrap @('-App')
+Assert (@((Calls) | Where-Object { $_ -like 'server install-package*' }).Count -eq 1) 'gzip: o hangar-server compactado rodou'
+Assert (($out -join "`n") -match 'conferido \(sha256\)') 'gzip: diz que conferiu'
+
 # --- CP_CANAL=beta: release server-beta e canal beta ---
 Reset-Machine; Publish 'beta'
 $out = Run-Bootstrap @() @{ CP_CANAL = 'beta' }
@@ -306,6 +318,45 @@ $escuta.Stop(); $null = $lento.EndInvoke($rodando); $lento.Dispose()
 # O prazo vence no meio de uma leitura (timeout dela) ou entre duas (o teto do Get-Download).
 Assert ($erroLento -match 'passou de 3 s|timed out') "download lento: para no teto total ($erroLento)"
 Assert ($segundosLento -lt 8) "download lento: para perto dos 3 s (levou $([int]$segundosLento) s)"
+
+# --- Conexao que cai no meio: a segunda tentativa pede so o que falta ---
+function Nota($m) { }
+foreach ($nomeFuncao in 'Format-Received', 'Test-PermanentDownloadError', 'Get-LargeDownload') {
+    . ([scriptblock]::Create($bAst.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $nomeFuncao }, $true).Extent.Text))
+}
+$conteudo = New-Object byte[] 100000
+for ($i = 0; $i -lt $conteudo.Length; $i++) { $conteudo[$i] = $i % 251 }
+$escuta = New-Object Net.Sockets.TcpListener ([Net.IPAddress]::Loopback, 0)
+$escuta.Start()
+$pedidos = [Collections.ArrayList]::Synchronized((New-Object Collections.ArrayList))
+$quebrado = [powershell]::Create().AddScript({
+    param($escuta, $conteudo, $pedidos)
+    foreach ($tentativa in 1, 2) {
+        $c = $escuta.AcceptTcpClient(); $s = $c.GetStream()
+        $leitor = New-Object IO.StreamReader $s
+        $inicio = 0
+        while ($linha = $leitor.ReadLine()) { if ($linha -match '^Range: bytes=(\d+)-') { $inicio = [int]$Matches[1] } }
+        $null = $pedidos.Add($inicio)
+        $falta = $conteudo.Length - $inicio
+        $status = if ($inicio) { '206 Partial Content' } else { '200 OK' }
+        $h = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 $status`r`nContent-Length: $falta`r`nConnection: close`r`n`r`n")
+        $s.Write($h, 0, $h.Length)
+        $s.Write($conteudo, $inicio, $(if ($tentativa -eq 1) { 40000 } else { $falta }))
+        $s.Flush(); $c.Close()
+    }
+}).AddArgument($escuta).AddArgument($conteudo).AddArgument($pedidos)
+$rodando = $quebrado.BeginInvoke()
+$retomado = Join-Path $raiz 'retomado.bin'
+$erroRetomado = ''
+try { Get-LargeDownload "http://127.0.0.1:$($escuta.LocalEndpoint.Port)/x" $retomado } catch { $erroRetomado = "$_" }
+$escuta.Stop()
+try { $null = $quebrado.EndInvoke($rodando) } catch { $erroRetomado += " servidor: $_" }
+$quebrado.Dispose()
+Assert (-not $erroRetomado) "retoma: termina sem erro ($erroRetomado)"
+Assert ($pedidos.Count -eq 2 -and $pedidos[1] -gt 0) "retoma: a segunda tentativa parte do que veio ($pedidos)"
+Assert ((Test-Path $retomado) -and [Convert]::ToBase64String([IO.File]::ReadAllBytes($retomado)) -eq [Convert]::ToBase64String($conteudo)) 'retoma: arquivo inteiro e na ordem'
+Assert (Test-PermanentDownloadError 'HTTP 404') 'HTTP 404 nao se repete'
+Assert (-not (Test-PermanentDownloadError 'HTTP 503')) 'HTTP 503 se repete'
 
 Remove-Item Env:HANGAR_RELEASE_BASE, Env:FAKE_LOG, Env:FAKE_INSTALL_SRC -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force $raiz -ErrorAction SilentlyContinue
