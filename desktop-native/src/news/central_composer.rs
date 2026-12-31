@@ -54,7 +54,7 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
     let folder = tr_shared("news_tags_sample_session", &[]);
 
     // As mesmas peças do compositor da Central: o logo em miniatura e a borda que acende pelo tamanho do texto.
-    let tunnel = TunnelLook { color: theme::accent(), speed: 0.75, pulse: 0.06, paused: reduced };
+    let tunnel = TunnelLook { color: theme::accent(), own_colors: true, speed: 0.75, pulse: 0.06, paused: reduced };
     let logo = |size: f32| div().flex_shrink_0().size(px(size)).mt(px(-1.))
         .child(TunnelLogo::new("news-central-composer-logo", size, size, tunnel));
     let glow = ComposerGlow::new("news-central-composer-glow", GlowLook {

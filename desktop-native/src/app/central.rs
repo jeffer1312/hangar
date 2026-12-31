@@ -1810,18 +1810,19 @@ impl Hangar {
         let online_count = machines.iter().filter(|m| m.online).count();
         let voice_live = self.voice.call.is_some();
 
-        let (state_text, tunnel_color, tunnel_speed, tunnel_pulse) = if voice_live {
-            (tr("central_state_voice"), theme::info(), 1.35, 0.13)
+        let (state_text, tunnel_color, own_colors, tunnel_speed, tunnel_pulse) = if voice_live {
+            (tr("central_state_voice"), theme::info(), false, 1.35, 0.13)
         } else if total_waiting > 0 {
-            (format!("{} · {total_waiting}", tr("central_state_attention")), theme::warning(), 1.15, 0.11)
+            (format!("{} · {total_waiting}", tr("central_state_attention")), theme::warning(), false, 1.15, 0.11)
         } else if total_working > 0 {
-            (format!("{} · {total_working}", tr("central_state_working")), theme::accent(), 1.0, 0.08)
+            (format!("{} · {total_working}", tr("central_state_working")), theme::accent(), true, 1.0, 0.08)
         } else {
-            (tr("central_state_idle"), theme::accent(), 0.45, 0.03)
+            (tr("central_state_idle"), theme::accent(), true, 0.45, 0.03)
         };
 
         let tunnel_look = TunnelLook {
             color: tunnel_color,
+            own_colors,
             speed: tunnel_speed,
             pulse: tunnel_pulse,
             paused: app_look.central_motion_paused,
