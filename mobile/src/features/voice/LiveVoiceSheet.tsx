@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { memo, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { AccessibilityInfo, ActivityIndicator, Platform, Pressable, ScrollView, Text, View, useWindowDimensions } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
@@ -12,8 +12,8 @@ import { Segmented } from '../config/Segmented';
 import { QuietPill } from '../create/QuietPill';
 import { useHeldSpeaker, useOrbLevel, VoiceOrb } from './VoiceOrb';
 import { orbForm } from './voiceOrbModel';
-import { liveVoiceErrorText } from './voiceErrors';
-import { PROVIDER_REASONS, VoiceProviders } from './VoiceProviders';
+import { liveVoiceErrorText, liveVoiceReasonText } from './voiceErrors';
+import { VoiceProviders } from './VoiceProviders';
 import { VoiceDone, VoiceUnfulfilled } from './VoiceDone';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -223,6 +223,7 @@ export function LiveVoiceSheet({ open, view, levels, servers, serverId, onSelect
   onSaveSettings, onSettingsOpen, onForgetMemory, onOpenMemory, onGoogleSignIn, onUnfulfilled }: LiveVoiceSheetProps) {
   const { theme } = useUnistyles();
   const { height } = useWindowDimensions();
+  const covered = useContext(WorkingMarkPaused);
   // O `theme` é um Proxy novo a cada render; tokens e conversa só trocam quando o tema muda.
   const markdownStyle = useMemo(() => mkMarkdownStyle(theme), [theme.tokens, theme.conversa]);
   // Tela de chamada e Detalhes se revezam na mesma folha; a escondida não fica montada.
@@ -236,8 +237,7 @@ export function LiveVoiceSheet({ open, view, levels, servers, serverId, onSelect
   const disabled = settings.saving || settings.loading;
   const google = liveVoiceByGoogle(reply);
   const blocked = reply ? liveVoiceBlocked(reply) : null;
-  const codexAccounts = settings.accounts.filter(c => c.tipo === 'codex');
-  const chosenAccount = codexAccounts.find(c => (c.codex_account ?? c.id) === reply?.settings.codex_account);
+  const chosenAccount = settings.accounts.find(c => (c.codex_account ?? c.id) === reply?.settings.codex_account);
   const seconds = view.liveSince === null ? 0 : Math.max(0, Math.floor((now - view.liveSince) / 1000));
   const elapsed = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
   const thought = state?.activity && state.activity !== 'idle' ? liveVoiceThoughtTail(state.thought ?? '') : [];
@@ -295,7 +295,7 @@ export function LiveVoiceSheet({ open, view, levels, servers, serverId, onSelect
 
   // Antes de ligar, o centro diz se dá para ligar; a falha de carga ocupa o lugar do estado.
   const idleStatus = settings.loading && !reply ? m.comum_carregando()
-    : !reply ? null : blocked ? (PROVIDER_REASONS[blocked] ?? m.live_voice_error_disabled)() : m.native_live_voice_ready();
+    : !reply ? null : blocked ? liveVoiceReasonText(blocked) ?? m.live_voice_error_disabled() : m.native_live_voice_ready();
   const canStart = !inCall && !!reply && !blocked;
   // Anuncia o que muda de fato: nem o cronômetro (todo segundo) nem quem fala (a cada sílaba).
   const stalled = inCall && state?.stalled === true;
@@ -416,7 +416,7 @@ export function LiveVoiceSheet({ open, view, levels, servers, serverId, onSelect
           <Text style={styles.detail}>{m.native_live_voice_next_call()}</Text>
           <View style={styles.group}>
             {google || settings.guest !== false ? null : <MenuField title={m.live_voice_account()} value={reply.settings.codex_account} disabled={disabled}
-              choices={codexAccounts.map(c => ({ value: c.codex_account ?? c.id, label: c.apelido || c.nome_natural || c.nome }))}
+              choices={settings.accounts.map(c => ({ value: c.codex_account ?? c.id, label: c.apelido || c.nome_natural || c.nome }))}
               onChange={value => { if (value !== null) save({ ...reply.settings, codex_account: value }); }} />}
             {google ? null : <MenuField title={m.live_voice_voice()} value={reply.settings.voice} disabled={disabled}
               choices={[{ value: null, label: m.live_voice_default() }, ...reply.voices.map(value => ({ value, label: value }))]}
@@ -427,7 +427,7 @@ export function LiveVoiceSheet({ open, view, levels, servers, serverId, onSelect
           </View>
           {reply.settings.style ? <Text style={styles.detail}>{reply.settings.style === 'direct' ? m.live_voice_style_direct_hint()
             : m.live_voice_style_conversational_hint()} {m.live_voice_style_next_call()}</Text> : null}
-          {google ? null : !settings.loading && settings.guest === false && !codexAccounts.length ? <Text style={styles.detail}>{m.native_live_voice_accounts_empty()}</Text> : null}
+          {google ? null : !settings.loading && settings.guest === false && !settings.accounts.length ? <Text style={styles.detail}>{m.native_live_voice_accounts_empty()}</Text> : null}
           {google ? null : settings.modelsError ? <>
             <Text style={styles.danger} accessibilityRole="alert">{m.comum_falha_carregar_modelos()}</Text>
             <Text selectable style={styles.detail}>{settings.modelsError}</Text>
@@ -494,7 +494,7 @@ export function LiveVoiceSheet({ open, view, levels, servers, serverId, onSelect
   return (
     <Sheet open={open} sizes={['large']} onDismiss={onDismiss} scrollable>
       {/* A folha fechada continua montada: a orbe para com ela. */}
-      <WorkingMarkPaused.Provider value={!open}>
+      <WorkingMarkPaused.Provider value={covered || !open}>
       <View style={[styles.wrap, { height: height * 0.84 }]}>
         <View style={styles.header}>
           {details ? <Pressable onPress={toggleDetails} accessibilityRole="button" accessibilityLabel={m.native_live_voice_settings_memory()}

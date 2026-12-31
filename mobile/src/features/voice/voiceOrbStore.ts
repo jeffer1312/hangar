@@ -1,5 +1,4 @@
 import { create } from 'zustand';
-import type { LiveVoiceUnfulfilled } from '@hangar/core';
 import type { VoiceOrbLook, VoiceOrbPlace } from './voiceOrbModel';
 
 /** Quanto a luz leva da orbe até a linha da sessão. */
@@ -9,18 +8,11 @@ export interface Point { x: number; y: number }
 export type VoiceOrbFlight = { id: number; kind: 'birth' | 'end'; from: Point; to: Point };
 export type VoiceOrbBeam = { id: number; from: Point; to: Point };
 
-/** Tudo que as telas precisam da orbe, sem os módulos da chamada: a lista e o campo leem daqui. Quem escreve é o
- *  `useVoiceOrbDirector`. */
+/** O que só a orbe tem: onde ela está, o que mostra e as viagens. A lista e o campo leem daqui sem os módulos da chamada; o que é da
+ *  chamada se lê do `useLiveVoice`. Quem escreve é o `useVoiceOrbDirector`. */
 interface VoiceOrbStore {
   look: VoiceOrbLook | null;
   place: VoiceOrbPlace;
-  /** A chamada está de pé; sem ela, `look` só mostra a falha. */
-  inCall: boolean;
-  muted: boolean;
-  /** O ditado segura o microfone: o botão não muda nada. */
-  muteHeld: boolean;
-  unfulfilled: LiveVoiceUnfulfilled | null;
-  sheetOpen: boolean;
   /** A orbe já chegou ao lugar dela; antes disso ela está no botão ou a caminho. */
   born: boolean;
   flight: VoiceOrbFlight | null;
@@ -35,8 +27,7 @@ interface VoiceOrbStore {
 }
 
 export const useVoiceOrb = create<VoiceOrbStore>(() => ({
-  look: null, place: 'root', inCall: false, muted: false, muteHeld: false, unfulfilled: null, sheetOpen: false,
-  born: false, flight: null, beam: null, reachedRow: null, reachedClosing: false, warnedRow: null, landed: 0,
+  look: null, place: 'root', born: false, flight: null, beam: null, reachedRow: null, reachedClosing: false, warnedRow: null, landed: 0,
 }));
 
 /** A orbe chegou: no lugar dela ou de volta ao botão. */

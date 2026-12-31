@@ -20,11 +20,16 @@ const ERRORS: Record<string, () => string> = {
   taken: m.live_voice_taken,
   busy: m.live_voice_busy,
   owner_took_call: m.live_voice_owner_took_call,
+  no_account: m.live_voice_error_no_account,
+  google_checking: m.live_voice_google_checking,
   google_missing: m.live_voice_error_google_missing,
   google_signed_out: m.live_voice_error_google_signed_out,
   google_open: m.live_voice_error_google_open,
   google_closed: m.live_voice_error_google_closed,
 };
+
+/** Por que um fornecedor não liga agora (`LiveVoiceProvider.reason`). */
+export const liveVoiceReasonText = (reason: string): string | undefined => ERRORS[reason]?.();
 
 /** A falha de rede pesa mais na voz do Google, que passa pelo servidor: o texto diz o que conferir. */
 export const liveVoiceErrorText = (code: string, google: boolean): string =>

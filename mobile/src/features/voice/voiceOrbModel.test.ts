@@ -41,12 +41,16 @@ describe('forma da orbe pelo retrato da chamada', () => {
     expect(look({ state: { ...working, progress: 'Lendo a tela' } })?.title).toBe('Lendo a tela');
   });
 
-  it('o que não foi feito vence a fala e o destaque; travou e erro vencem tudo', () => {
+  it('o que não foi feito vence a fala e o destaque; falha de ação fica por último', () => {
     const warned = state({ unfulfilled });
     const feat = { step: 'ok' as const, text: 'Fechou' };
     expect(look({ state: warned, speaker: 'voice', feat })).toMatchObject({ form: 'warn', tone: 'warn', detail: unfulfilled.text });
-    expect(look({ state: { ...warned, stalled: true } })?.tone).toBe('error');
-    expect(look({ state: { ...warned, error: { code: 'x', text: 'sem cota' } } })).toMatchObject({ tone: 'error', title: 'sem cota' });
+    const failed = { error: { code: 'x', text: 'sem cota' } };
+    expect(look({ state: { ...warned, ...failed, stalled: true } })?.detail).toBe(unfulfilled.text);
+    expect(look({ state: state(failed), speaker: 'voice' })?.form).toBe('speak');
+    expect(look({ state: state({ ...failed, activity: 'thinking' }) })?.form).toBe('think');
+    expect(look({ state: state(failed), muted: true })).toMatchObject({ form: 'warn', tone: 'error', title: 'sem cota' });
+    expect(look({ state: state({ stalled: true }) })).toMatchObject({ form: 'think', detail: m.codex_voice_stalled() });
     expect(look({ speaker: 'voice', feat })).toMatchObject({ form: 'ok', tone: 'ok', title: 'Fechou' });
   });
 });

@@ -102,13 +102,14 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-test('nível de áudio a 10 Hz não redesenha a folha da chamada', async () => {
+test('nível de áudio a 10 Hz e troca de quem fala não redesenham a folha da chamada', async () => {
   act(() => useLiveVoice.setState({ view: { ...idle(), phase: 'live', serverLabel: a.label } }));
   await mount(<LiveVoiceRoot />);
   const before = harness.sheetRenders;
   for (let i = 1; i <= 5; i++) {
     act(() => useLiveVoice.setState(state => ({ view: { ...state.view, levels: { input: i / 10, output: 0 } } })));
   }
+  expect(useVoiceOrb.getState().look?.form).toBe('listen');
   expect(harness.sheetRenders).toBe(before);
 });
 
@@ -190,7 +191,7 @@ test('a orbe segue a chamada pelas telas e some com ela', async () => {
   const { root } = await mount(<LiveVoiceRoot />);
   expect(useVoiceOrb.getState().look).toBeNull();
   await setView({ phase: 'live', state: voiceState() });
-  expect(useVoiceOrb.getState()).toMatchObject({ look: { form: 'idle' }, place: 'screen', inCall: true, born: true });
+  expect(useVoiceOrb.getState()).toMatchObject({ look: { form: 'idle' }, place: 'screen', born: true });
   harness.segments = ['config'];
   await act(async () => root.render(<LiveVoiceRoot />));
   expect(useVoiceOrb.getState().place).toBe('root');
@@ -264,14 +265,15 @@ test('ação rápida: a luz sai no começo e chega antes do visto', async () => 
   } finally { forget(); vi.useRealTimers(); }
 });
 
-test('a linha que já saiu da lista não segura o visto', async () => {
+test('a linha fora da vista acende sem viagem e não segura o visto', async () => {
   harness.reduced = false;
   const forget = registerVoiceOrb({ current: placed(150, 600, 80, 80) });
   try {
     await mount(<LiveVoiceRoot />);
     await setView({ phase: 'live', state: voiceState({ doing: closing }) });
+    expect(useVoiceOrb.getState()).toMatchObject({ look: { form: 'act' }, beam: null, reachedRow: voiceRowKey(a.id, 'teste') });
     await setView({ state: voiceState({ doing: null, done: [closed] }) });
-    expect(useVoiceOrb.getState()).toMatchObject({ look: { form: 'ok', title: closed.text }, beam: null, reachedRow: null });
+    expect(useVoiceOrb.getState()).toMatchObject({ look: { form: 'ok', title: closed.text }, beam: null });
   } finally { forget(); }
 });
 
@@ -293,9 +295,9 @@ test('a sessão que a voz não mexeu fica marcada na lista até o aviso sair', a
   await mount(<LiveVoiceRoot />);
   const unfulfilled = { id: 1, text: 'continua aberta', action: null, dismiss: 'ok', session: { server: '', name: 'teste' } };
   await setView({ phase: 'live', state: voiceState({ unfulfilled }) });
-  expect(useVoiceOrb.getState()).toMatchObject({ warnedRow: voiceRowKey(a.id, 'teste'), unfulfilled });
+  expect(useVoiceOrb.getState()).toMatchObject({ look: { form: 'warn' }, warnedRow: voiceRowKey(a.id, 'teste') });
   await setView({ state: voiceState() });
-  expect(useVoiceOrb.getState()).toMatchObject({ warnedRow: null, unfulfilled: null });
+  expect(useVoiceOrb.getState()).toMatchObject({ look: { form: 'idle' }, warnedRow: null });
 });
 
 test('barras do botão da conversa param quando outra tela cobre a conversa', async () => {

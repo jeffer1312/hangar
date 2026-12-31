@@ -7,6 +7,7 @@ import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { TourAnchor } from '../tour/TourAnchor';
 import { LiveVoiceButton } from './LiveVoiceButton';
 import { useLiveVoice } from './liveVoiceStore';
+import { orbAway, useVoiceOrb } from './voiceOrbStore';
 
 /** `tourId`: a dica da escolha de quem fala, só onde o servidor a oferece. */
 export function LiveVoiceChatButton({ serverId, name = '', tourId }: { serverId: string; name?: string; tourId?: string }) {
@@ -18,6 +19,8 @@ export function LiveVoiceChatButton({ serverId, name = '', tourId }: { serverId:
   const muted = useLiveVoice(state => state.view.muted);
   const failed = useLiveVoice(state => !!state.view.error);
   const entry = useLiveVoice(state => state.settingsByServer[serverId]);
+  // Com a orbe fora dele, o botão é um lugar vazio: a dica não aponta para lá.
+  const away = useVoiceOrb(orbAway);
   const paused = useContext(WorkingMarkPaused);
   // Tela empilhada por cima mantém a conversa montada: as barras param com ela escondida.
   const focused = useIsFocused();
@@ -37,5 +40,5 @@ export function LiveVoiceChatButton({ serverId, name = '', tourId }: { serverId:
     <LiveVoiceButton phase={hasCall ? phase : 'idle'} muted={hasCall && muted} error={failed || !!settings?.error}
       visible={visible} onPress={() => useLiveVoice.getState().openFor(serverId, name)} />
   </WorkingMarkPaused.Provider>;
-  return tourId ? <TourAnchor id={visible && settings?.reply?.providers ? tourId : null}>{button}</TourAnchor> : button;
+  return tourId ? <TourAnchor id={visible && !away && settings?.reply?.providers ? tourId : null}>{button}</TourAnchor> : button;
 }

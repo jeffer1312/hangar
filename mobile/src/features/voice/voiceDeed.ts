@@ -25,11 +25,10 @@ export const rowOf = (session: LiveVoiceDone['session'] | undefined): string | n
   return found && voiceRowKey(found.serverId, found.name);
 };
 
-async function travel(light: Light, key: string, reduced: boolean, onLeave?: () => void): Promise<void> {
-  if (!reduced) {
-    const from = await measureVoiceOrb();
-    const row = from && await measureVoiceRow(key, { width: Dimensions.get('window').width, top: 0, bottom: from.y - DOCK_TOP });
-    if (!from || !row || !showing()) return;
+async function travel(light: Light, key: string, still: boolean, onLeave?: () => void): Promise<void> {
+  const from = still ? null : await measureVoiceOrb();
+  const row = from && await measureVoiceRow(key, { width: Dimensions.get('window').width, top: 0, bottom: from.y - DOCK_TOP });
+  if (from && row && showing()) {
     onLeave?.();
     useVoiceOrb.setState({ beam: { id: ++sequence, from, to: { x: row.x + Math.max(row.w / 2, row.w - 52), y: row.y + row.h / 2 } } });
     await new Promise<void>((resolve) => { setTimeout(resolve, BEAM_MS); });
@@ -37,10 +36,10 @@ async function travel(light: Light, key: string, reduced: boolean, onLeave?: () 
   if (light.on && showing()) useVoiceOrb.setState({ reachedRow: key, reachedClosing: light.closing });
 }
 
-/** Manda a luz até a linha da sessão. Com a folha aberta ou a linha fora da vista não há viagem, e ela já chegou. */
+/** Acende a linha da sessão. Com a folha aberta ou a linha fora da vista a luz não viaja, e a linha já está acesa quando aparecer. */
 function shine(deed: number | null, key: string | null, closing: boolean, { open, reduced }: Screen, onLeave?: () => void): Light {
   const light: Light = { deed, key, closing, on: true, arrived: Promise.resolve() };
-  if (key && !open) light.arrived = travel(light, key, reduced, onLeave);
+  if (key) light.arrived = travel(light, key, open || reduced, onLeave);
   return light;
 }
 

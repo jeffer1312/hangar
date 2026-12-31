@@ -1,15 +1,18 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef } from 'react';
 import { Platform } from 'react-native';
+import { useSegments } from 'expo-router';
 import { useReducedMotion } from 'react-native-reanimated';
 import { liveVoiceByGoogle, liveVoiceSpeaker } from '@hangar/core';
 import { useLiveVoice } from './liveVoiceStore';
-import type { LiveVoiceView } from './LiveVoiceSheet';
 import { liveVoiceErrorText } from './voiceErrors';
 import { useHeldSpeaker } from './VoiceOrb';
 import { rowOf, useVoiceDeed } from './voiceDeed';
-import { voiceOrbLook, voiceOrbPlace } from './voiceOrbModel';
+import { voiceOrbLook, voiceOrbPlace, type VoiceOrbLook } from './voiceOrbModel';
+import { useCallView } from './voiceLevels';
 import { landFlight, useVoiceOrb } from './voiceOrbStore';
 import { lastVoiceOrb, measureVoiceButton, measureVoiceOrb } from './voiceAnchors';
+
+const VoiceOrbFlights = lazy(() => import('./VoiceOrbFlights'));
 
 /** A tela acabou de montar a orbe: espera ela ter lugar antes de voar até lá. */
 const PLACE_TRY_MS = 60;
@@ -25,8 +28,21 @@ function fly(kind: 'birth' | 'end', from: { x: number; y: number }, to: { x: num
   setTimeout(() => landFlight(id), FLIGHT_GUARD_MS);
 }
 
-/** Transforma o retrato da chamada no que a orbe mostra e cuida das viagens dela. Um só, na raiz do app. */
-export function useVoiceOrbDirector({ view, open, segments }: { view: Omit<LiveVoiceView, 'levels'>; open: boolean; segments: readonly string[] }): void {
+const sameLook = (a: VoiceOrbLook | null, b: VoiceOrbLook | null): boolean =>
+  a === b || !!a && !!b && a.form === b.form && a.tone === b.tone && a.title === b.title && a.detail === b.detail;
+
+/** Um só, na raiz do app e ao lado da folha: a troca de quem fala redesenha isto, e não ela. */
+export function VoiceOrbDirector() {
+  useVoiceOrbDirector();
+  const flying = useVoiceOrb((s) => s.flight !== null || s.beam !== null);
+  return flying ? <Suspense fallback={null}><VoiceOrbFlights /></Suspense> : null;
+}
+
+/** Transforma o retrato da chamada no que a orbe mostra e cuida das viagens dela. */
+function useVoiceOrbDirector(): void {
+  const segments: readonly string[] = useSegments();
+  const open = useLiveVoice((s) => s.open);
+  const view = useCallView();
   const reduced = useReducedMotion();
   const { phase, state } = view;
   const inCall = phase === 'connecting' || phase === 'live';
@@ -44,17 +60,12 @@ export function useVoiceOrbDirector({ view, open, segments }: { view: Omit<LiveV
   const { step, text } = useVoiceDeed(inCall, state, context) ?? { step: null, text: '' };
   const look = useMemo(() => voiceOrbLook({ phase, error: errorText, state, muted, paused, speaker, feat: step && { step, text } }),
     [phase, errorText, state, muted, paused, speaker, step, text]);
-  const unfulfilled = (inCall && state?.unfulfilled) || null;
 
   useEffect(() => {
-    useVoiceOrb.setState((s) => ({
-      // O retrato chega várias vezes por segundo: igual ao anterior, as telas não redesenham.
-      look: s.look && look && s.look.form === look.form && s.look.tone === look.tone && s.look.title === look.title && s.look.detail === look.detail ? s.look : look,
-      place, inCall, muted, muteHeld: !!view.dictating, sheetOpen: open,
-      unfulfilled: s.unfulfilled?.id === unfulfilled?.id && s.unfulfilled?.text === unfulfilled?.text && s.unfulfilled?.action === unfulfilled?.action ? s.unfulfilled : unfulfilled,
-    }));
-  }, [look, place, inCall, muted, view.dictating, open, unfulfilled]);
-  useEffect(() => () => useVoiceOrb.setState({ look: null, born: false, flight: null, beam: null, reachedRow: null, warnedRow: null, unfulfilled: null }), []);
+    // O retrato chega várias vezes por segundo: igual ao anterior, as telas não redesenham.
+    useVoiceOrb.setState((s) => (s.place === place && sameLook(s.look, look) ? s : { place, look: sameLook(s.look, look) ? s.look : look }));
+  }, [look, place]);
+  useEffect(() => () => useVoiceOrb.setState({ look: null, born: false, flight: null, beam: null, reachedRow: null, warnedRow: null }), []);
 
   // Nasce do botão na primeira vez que a folha sai da frente. Coberta por uma folha nativa, espera.
   const showing = look !== null;
@@ -89,6 +100,6 @@ export function useVoiceOrbDirector({ view, open, segments }: { view: Omit<LiveV
     void measureVoiceButton().then((to) => { if (to && useVoiceOrb.getState().look === null) fly('end', from, to); });
   }, [showing]);
 
-  const warned = unfulfilled ? rowOf(unfulfilled.session) : null;
+  const warned = inCall && state?.unfulfilled ? rowOf(state.unfulfilled.session) : null;
   useEffect(() => { useVoiceOrb.setState({ warnedRow: warned }); }, [warned]);
 }

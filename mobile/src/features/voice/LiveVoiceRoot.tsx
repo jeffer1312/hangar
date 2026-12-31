@@ -1,15 +1,11 @@
-import { Suspense, lazy, useEffect } from 'react';
+import { useEffect } from 'react';
 import { AppState } from 'react-native';
 import { useGlobalSearchParams, useRouter, useSegments } from 'expo-router';
-import { useShallow } from 'zustand/shallow';
 import { useServers } from '../../stores/servers';
 import { LiveVoiceSheet } from './LiveVoiceSheet';
 import { useLiveVoice, type LiveVoiceDestination } from './liveVoiceStore';
-import { voiceLevels } from './voiceLevels';
-import { useVoiceOrbDirector } from './voiceOrbDirector';
-import { useVoiceOrb } from './voiceOrbStore';
-
-const VoiceOrbFlights = lazy(() => import('./VoiceOrbFlights'));
+import { useCallView, voiceLevels } from './voiceLevels';
+import { VoiceOrbDirector } from './VoiceOrbDirector';
 
 const first = (value: string | string[] | undefined) => Array.isArray(value) ? value[0] : value;
 
@@ -20,8 +16,7 @@ export function LiveVoiceRoot() {
   const params = useGlobalSearchParams<{ server?: string | string[]; name?: string | string[] }>();
   const servers = useServers(state => state.servers);
   const open = useLiveVoice(state => state.open);
-  // Sem os níveis: eles mudam 10 vezes por segundo e só a orbe os lê.
-  const view = useLiveVoice(useShallow(state => { const { levels: _, ...rest } = state.view; return rest; }));
+  const view = useCallView();
   const server = useLiveVoice(state => state.server);
   const serverId = first(params.server);
   const name = first(params.name);
@@ -61,12 +56,9 @@ export function LiveVoiceRoot() {
 
   useEffect(() => { useLiveVoice.getState().reconcileServers(); }, [servers]);
 
-  useVoiceOrbDirector({ view, open, segments });
-  const flying = useVoiceOrb(state => state.flight !== null || state.beam !== null);
-
   const store = useLiveVoice.getState();
   return <>
-    {flying ? <Suspense fallback={null}><VoiceOrbFlights /></Suspense> : null}
+    <VoiceOrbDirector />
     <LiveVoiceSheet open={open} view={view} levels={voiceLevels} serverId={server?.id ?? null}
       servers={servers.filter(s => !s.invite && !s.inviteEnded && !s.removed && !s.disabled && !!s.token)}
       onSelectServer={store.selectServer} onDismiss={store.dismiss}

@@ -5,17 +5,10 @@ import { Icon } from '../../ui/Icon';
 import { ProviderGlyph } from '../../ui/ProviderGlyph';
 import { superficie } from '../../theme/superficie';
 import { GoogleMark } from '../connect/GoogleMark';
+import { liveVoiceReasonText } from './voiceErrors';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 type Voice = 'codex' | 'google';
-
-export const PROVIDER_REASONS: Record<string, () => string> = {
-  codex_missing: m.live_voice_error_codex_missing,
-  no_account: m.live_voice_error_no_account,
-  google_missing: m.live_voice_error_google_missing,
-  google_signed_out: m.live_voice_error_google_signed_out,
-  google_checking: m.live_voice_google_checking,
-};
 
 function Card({ voice, lines, on, available, disabled, onPress }: {
   voice: Voice; lines: string[]; on: boolean; available: boolean; disabled: boolean; onPress: () => void;
@@ -54,7 +47,7 @@ export function VoiceProviders({ providers, chosen, account, disabled, onChoose,
     </View>
     {(['codex', 'google'] as const).map(voice => {
       const reason = row(voice)?.reason;
-      const text = reason ? PROVIDER_REASONS[reason]?.() : undefined;
+      const text = reason ? liveVoiceReasonText(reason) : undefined;
       if (!text) return null;
       if (reason === 'google_checking') return <Text key={voice} style={styles.line}>{text}</Text>;
       return <View key={voice} style={styles.notice}>
