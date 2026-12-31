@@ -13143,8 +13143,9 @@ que sumia com a sessão.
   recente nela. Se o envio falha, no desktop o texto volta ao campo da conversa; no celular a tela só fecha depois de enviar, e as escolhas
   gravadas permitem tentar de novo. Abrir e apagar guardada pede o mesmo toque.
 - **Chave por apresentação.** A moldura e o app a conhecem; o conteúdo de terceiro num iframe da cena também alcança a ponte e não a tem.
-- **Escolhas no servidor**, ao lado da página: abrir de novo, em qualquer aparelho, volta de onde parou.
-- **Guardar copia para `paginas/guardadas/`**, fora da varredura que apaga as páginas com a sessão. Só o dono lista, abre e apaga. Quando a página já sumiu, o
+- **Escolhas no servidor**, ao lado da página: abrir de novo, em qualquer aparelho, volta de onde parou. Cada tela manda só o que mudou nela,
+  porque a apresentação esquecida aberta num aparelho apagava o que foi respondido em outro.
+- **Guardar copia para `~/.hangar/apresentacoes/`**, fora de `paginas/`: a varredura de uma versão anterior apagaria a pasta. Só o dono lista, abre e apaga. Quando a página já sumiu, o
   botão da conversa abre a cópia guardada dela.
 - **Convidado não publica apresentação com arquivo do disco**, como no `path`.
 

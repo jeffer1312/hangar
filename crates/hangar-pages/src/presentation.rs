@@ -1,6 +1,6 @@
 //! Apresentação interativa que o agente monta e a pessoa abre em tela cheia: cenas prontas (mapa, fluxo, conferência,
 //! decisões, etapas) ou HTML, CSS e JS dele. O Hangar põe a moldura, guarda as escolhas e devolve a resposta à sessão.
-use crate::images::{self, InlineError};
+use crate::images::{self, Images, InlineError};
 use crate::store::PageMeta;
 use crate::theme;
 use serde::{Deserialize, Serialize};
@@ -31,21 +31,13 @@ pub fn embedded(value: &Value) -> String {
     value.to_string().replace('<', "\\u003c").replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029")
 }
 
-/// Imagem local citada em HTML ou CSS vira `data:`. Caminho sozinho só no campo `image`: em outro, é texto a mostrar.
-fn inline(value: &mut Value, image: bool, draft: bool, missing: &mut Vec<String>) -> Result<(), BuildError> {
+/// Imagem local vira `data:` onde ela é imagem: no campo `image` e no que é HTML, CSS ou JS. O resto é texto a mostrar.
+fn inline(name: &str, value: &mut Value, found: &mut Images) -> Result<(), InlineError> {
     match value {
-        Value::String(text) => {
-            let bare = image && images::citable(text);
-            let source = if bare { format!("\"{text}\"") } else { std::mem::take(text) };
-            let out = if draft {
-                let scanned = images::scan(&source)?;
-                missing.extend(scanned.missing);
-                scanned.html
-            } else { images::inline(&source)? };
-            *text = if bare { out.trim_matches('"').to_owned() } else { out };
-        }
-        Value::Array(items) => for item in items { inline(item, false, draft, missing)?; },
-        Value::Object(fields) => for (name, field) in fields { inline(field, name == "image", draft, missing)?; },
+        Value::String(text) if name == "image" => if let Some(data) = found.address(text)? { *text = data; },
+        Value::String(text) if matches!(name, "html" | "css" | "js") => *text = found.markup(text)?,
+        Value::Array(items) => for item in items { inline("", item, found)?; },
+        Value::Object(fields) => for (name, field) in fields { inline(name, field, found)?; },
         _ => {}
     }
     Ok(())
@@ -83,9 +75,9 @@ pub fn build(title: &str, spec: Value, draft: bool, key: String, read: &dyn Fn(&
         _ => return invalid("presentation leva scenes (uma ou mais) ou html/path com a página inteira"),
     };
     let summary = spec.get("summary").and_then(Value::as_str).map(str::to_owned);
-    let mut missing = Vec::new();
+    let mut found = Images::new(draft);
     let mut spec = Value::Object(spec);
-    inline(&mut spec, false, draft, &mut missing)?;
+    inline("", &mut spec, &mut found)?;
     spec["title"] = json!(title);
     spec["key"] = json!(key);
     spec["draft"] = json!(draft);
@@ -93,16 +85,15 @@ pub fn build(title: &str, spec: Value, draft: bool, key: String, read: &dyn Fn(&
     let data = format!("<script type=\"application/json\" id=\"hangar-presentation\">{}</script>", embedded(&spec));
     let html = match custom {
         Some(Value::String(own)) => {
-            let mut own = Value::String(own);
-            inline(&mut own, false, draft, &mut missing)?;
+            let own = found.markup(&own)?;
             // A API antes do documento do agente, para os scripts dele já a acharem.
-            theme::insert_in_head(own.as_str().unwrap_or_default(), &format!("<meta charset=\"utf-8\"><style>{CSS}</style>{data}<script>{JS}</script>"))
+            theme::insert_in_head(&own, &format!("<meta charset=\"utf-8\"><style>{CSS}</style>{data}<script>{JS}</script>"))
         }
         Some(_) => return invalid("html precisa ser texto"),
         None => format!("<!doctype html><html><head><meta charset=\"utf-8\"><style>{CSS}</style></head><body>{data}<script>{JS}</script></body></html>"),
     };
     if html.len() > images::PAGE_MAX { return Err(InlineError::PageTooLarge.into()); }
-    Ok(Built { html, info: Presentation { key, scenes, summary }, missing })
+    Ok(Built { html, info: Presentation { key, scenes, summary }, missing: found.missing })
 }
 
 /// O documento com o que a pessoa já escolheu, para reabrir de onde parou.
@@ -132,13 +123,19 @@ mod tests {
     fn a_scene_may_come_from_a_file_and_carry_local_images() {
         let dir = tempfile::tempdir().unwrap();
         let shot = dir.path().join("a.png");
+        let spaced = dir.path().join("Captura de tela.png");
         std::fs::write(&shot, [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]).unwrap();
+        std::fs::copy(&shot, &spaced).unwrap();
         let shot = shot.to_string_lossy().into_owned();
         let read = |path: &str| { assert_eq!(path, "/x/cena.html"); Ok(format!("<img src=\"{shot}\">")) };
-        let spec = json!({"scenes": [{"path": "/x/cena.html"}, {"kind": "decisions", "items": [{"question": "?", "text": "/assets/logo.png", "options": [{"label": "a", "image": shot}]}]}]});
+        let spec = json!({"scenes": [{"path": "/x/cena.html"}, {"kind": "decisions", "items": [{"question": "?", "text": "<img src=\"/assets/logo.png\">", "options": [{"label": "a", "image": spaced}]}]}]});
         let built = build("t", spec, false, "k".into(), &read).unwrap();
         assert_eq!(built.html.matches("data:image/png;base64,").count(), 2);
         assert!(!built.html.contains(&shot));
+        assert!(built.html.contains("/assets/logo.png"), "texto a mostrar fica como veio");
+        let absent = json!({"scenes": [{"kind": "decisions", "items": [{"question": "?", "options": [{"label": "a", "image": "/nao/existe aqui.png"}]}]}]});
+        assert!(matches!(made(absent.clone()), Err(BuildError::Image(InlineError::Missing(_)))));
+        assert_eq!(build("t", absent, true, "k".into(), &none).unwrap().missing, ["/nao/existe aqui.png"]);
     }
 
     #[test]

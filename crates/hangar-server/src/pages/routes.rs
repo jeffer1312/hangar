@@ -156,8 +156,10 @@ async fn publish(st: &AppState, b: PublishBody) -> Value {
         announce(st, &b.session, &key, &conv, &out);
         return out;
     }
+    // A moldura das cenas é do Hangar e tira as cores do tema dele.
+    let own_theme = b.own_theme && b.presentation.as_ref().is_none_or(|spec| spec.get("scenes").is_none_or(Value::is_null));
     // `height` só vale para site: página com altura fixa rolaria dentro do quadro, em vez de seguir a conversa.
-    let (pages, chromium, draft, own_theme, html, spec) = (st.pages.clone(), st.chromium, b.draft, b.own_theme, b.html.unwrap_or_default(), b.presentation);
+    let (pages, chromium, draft, own_theme, html, spec) = (st.pages.clone(), st.chromium, b.draft, own_theme, b.html.unwrap_or_default(), b.presentation);
     let (key2, title2) = (key.clone(), title.clone());
     // Imagens, tema e gravação leem e escrevem disco: fora da thread do runtime.
     let prepared = tokio::task::spawn_blocking(move || -> Result<Prepared, Value> {
