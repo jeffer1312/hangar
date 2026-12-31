@@ -95,7 +95,8 @@ pub(crate) fn agent_clock() -> Div {
 /// O cartão do subagente sem estado: o tempo, a marca e o fim vêm prontos de quem chama.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn agent_card(id: SharedString, name: String, description: String, model: Option<String>, failed: bool,
-    timer: Option<AnyElement>, mark: Option<AnyElement>, ending: Option<AnyElement>, in_work: bool, cx: &App) -> Button {
+    timer: Option<AnyElement>, mark: Option<AnyElement>, ending: Option<AnyElement>, cx: &App) -> Button {
+    let in_work = !theme::before_themes();
     let tint = if failed { theme::warning() } else { theme::muted() };
     let label = format!("{}: {name} · {description}", super::activity::web("tool_abrir_agente"));
     // Conversa nova: o cartão na largura do conteúdo, ícone solto, o estado antes do modelo e o modelo com o ponto.
@@ -370,7 +371,7 @@ impl Hangar {
         }))) };
         let mark = running.then(|| self.working_mark_slot(super::panes::Area::Conversation, format!("agent-{key}"), 12., theme::accent()));
         let ending = failed.then(|| if duration.is_some() { chrome::small_icon(IconName::CircleX, 13., theme::warning()).into_any_element() } else { failed_ending() });
-        let card = agent_card(SharedString::from(format!("agent-card-{key}")), name, description, model, failed, timer, mark, ending, !theme::before_themes(), cx)
+        let card = agent_card(SharedString::from(format!("agent-card-{key}")), name, description, model, failed, timer, mark, ending, cx)
             .on_click(cx.listener(move |this, _, _, cx| this.open_agent(request.clone(), cx)));
         // Conversa nova: o cartão tem a largura do conteúdo e fica encostado à esquerda da coluna.
         if crate::appearance::conversation_beta() { return Some(div().w_full().flex().child(card).into_any_element()); }

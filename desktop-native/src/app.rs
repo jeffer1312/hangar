@@ -6867,18 +6867,24 @@ impl Hangar {
         // Publicada dentro de um script que ainda roda: fica depois da última mensagem até o resultado chegar ao transcript.
         // Só num turno: com a sessão parada o transcript manda.
         if self.chat.in_turn() { for (page, _) in &self.chat.pending_pages { ids.push(format!("{PENDING_PAGE}{}", page.id)); signatures.push(String::new()); } }
+        // O respiro depois do bloco também vale para a mensagem ao vivo: a gravada toma o lugar dela sem pular.
+        let room = |ids: &[String]| {
+            let below_work = if ids.last().is_some_and(|id| id == LIVE_THINKING) { !theme::before_themes() }
+                else { ids.len() == items - from && prefix.last().is_some_and(|item| work_item(item, events)) };
+            if below_work { "card".to_owned() } else { String::new() }
+        };
         // Prints de um turno sem mensagem do agente: o cartão fica no fim, depois das mensagens.
         let visual_moved = if self.in_tab_preview { Vec::new() } else { self.visual.place(events, prefix, self.chat.version()) };
         if !self.in_tab_preview && let Some(tail) = self.visual.tail() { ids.push(visual::VISUAL_TAIL.into()); signatures.push(tail); }
         // A bolha local de quem acabou de enviar fica onde a linha do servidor vai entrar: logo depois das mensagens.
-        if local_send { ids.push(send_flight::LOCAL_SEND.into()); signatures.push(String::new()); }
+        if local_send { signatures.push(room(&ids)); ids.push(send_flight::LOCAL_SEND.into()); }
         let keep_live_thinking = self.chat.state.state == "working"
             || self.row_ids.iter().any(|id| id == LIVE_THINKING);
         if has_live_thinking && !absorbs_live && keep_live_thinking {
             ids.push(LIVE_THINKING.into());
             signatures.push(format!("cap:{}", self.chat.live_thinking.len()));
         }
-        if !self.visible_preview.text.is_empty() && !self.preview_hidden_by_coord() { ids.push(PREVIEW.into()); signatures.push(String::new()); }
+        if !self.visible_preview.text.is_empty() && !self.preview_hidden_by_coord() { signatures.push(room(&ids)); ids.push(PREVIEW.into()); }
         if opening { ids.push(landing::OPENING.into()); signatures.push(String::new()); }
         // A linha entrar ou sair do trecho muda a altura dele.
         let work_at = (0..ids.len()).rev().find(|&i| !self.is_tasks_row(from + i)).filter(|&i| self.hosts_work_line(from + i, &ids[i]));
@@ -7350,8 +7356,10 @@ impl Hangar {
         if self.tree_motion { motion::request_frame(window, cx); }
         // A linha de aviso tem o ritmo das linhas de ferramenta, não o de uma mensagem.
         let message = id == PREVIEW || id == landing::OPENING || id == send_flight::LOCAL_SEND || notice.is_none() && compacted.is_none() && matches!(self.prefix_items().get(index), Some(Item::Event(_)));
-        let card_gap = after_card(self.prefix_items(), &self.chat.events, index);
-        let work = self.work_row(index).then(|| WorkEdges { first: index == 0 || !self.work_row(index - 1), last: !self.work_row(index + 1) });
+        let in_work = self.work_row(index);
+        let card_gap = after_card(self.prefix_items(), &self.chat.events, index)
+            || index > 0 && tail_message(&id) && self.work_row(index - 1);
+        let work = in_work.then(|| WorkEdges { first: !self.work_beside((0..index).rev()), last: !self.work_beside(index + 1..self.row_ids.len()) });
         // Conversa nova (pele Terminal): o trilho que liga os passos, interrompido em volta do ponto de cada linha.
         let rail = self.rail_dot(index).map(|dot| Rail {
             top: index > 0 && self.rail_dot(index - 1).is_some(),
@@ -7398,6 +7406,13 @@ impl Hangar {
             Some(WORKING) => self.chat.turn_done.is_none() || self.sending_shown(),
             Some(_) => self.prefix_items().get(index).is_some_and(|item| work_item(item, &self.chat.events)),
         }
+    }
+
+    /// Se a primeira linha à vista em `rows` é trabalho: a mensagem na fila e o aviso ignorado não têm altura e não partem o bloco.
+    fn work_beside(&self, mut rows: impl Iterator<Item = usize>) -> bool {
+        let hidden = |at: usize| self.row_signatures.get(at).is_some_and(|signature| signature.starts_with("queued"))
+            || matches!(self.prefix_items().get(at), Some(Item::Event(i)) if self.chat.events.get(*i).is_some_and(|event| self.notice_row_hidden(event)));
+        rows.find(|&at| !hidden(at)).is_some_and(|at| self.work_row(at))
     }
 
     /// Se a linha `index` entra no trilho da conversa nova e onde fica o centro do ponto dela, medido do topo da linha:
@@ -7622,13 +7637,12 @@ impl Hangar {
                 .into_any_element();
         }
         let row = if sending {
-            working_line_box().when(!theme::before_themes(), |el| el.px(px(7.))).child(self.orb_label_slot(panes::Area::Conversation, "working-orb", working_orb::OrbActivity::Think, tr("sending"),
+            working_line_box().child(self.orb_label_slot(panes::Area::Conversation, "working-orb", working_orb::OrbActivity::Think, tr("sending"),
                 working_orb::OrbLabelStyle { gap: 8., size: 12., weight: FontWeight::NORMAL }))
         } else {
-            self.work_line(&[]).0.map(|el| if !theme::before_themes() { el.px(px(7.)) }
-                // Sem recuo: a marca começa na borda da coluna, alinhada com o texto das mensagens.
-                else { el.when(appearance::conversation_beta(), |el| el.border_t_1().border_color(theme::border())) })
+            self.work_line(&[]).0.when(theme::before_themes() && appearance::conversation_beta(), |el| el.border_t_1().border_color(theme::border()))
         };
+        let row = row.when(!theme::before_themes(), |el| el.px(px(WORK_LINE_INSET)));
         if cx.reduce_motion() { return row.into_any_element(); }
         row.with_animation("working-line-in", Animation::new(WORKING_FADE).with_easing(motion::ease_out),
             |el, t| el.opacity(t).top(px(6. * (1. - t)))).into_any_element()
@@ -8754,7 +8768,10 @@ impl Hangar {
                 .child("·").child(div().underline().child(tr("queue_send_action"))))
             .on_click(cx.listener(|this, _, _, cx| this.act(Action::Steer, String::new(), cx))));
         // O painel "Na fila" acima do cartão; o Kimi segue também com o chip (a fila dele é a da TUI).
+        let queue_closed = self.queue.settled_closed();
         let queue_panel = if readable { self.render_queue_panel(window, cx) } else { None };
+        // A faixa de cima já foi desenhada com o painel como estava antes.
+        if self.queue.settled_closed() != queue_closed { motion::request_frame(window, cx); }
         let queue_row = queue_chip.map(|chip| div().mb(px(8.)).px(px(12.)).py(px(4.)).flex().items_center().gap_2().rounded(px(10.))
             .border_1().border_color(theme::border_strong()).text_size(px(12.5)).text_color(theme::muted())
             .child(chrome::small_icon(IconName::List, 14., theme::faint())).child(chip));
@@ -8967,7 +8984,7 @@ impl Hangar {
         // Na Central, os pontinhos da borda acendem a partir do logo conforme o texto cresce.
         let panel = if central {
             div().relative().child(panel).children(self.central_composer_glow(central_chars, focused)).into_any_element()
-        } else if in_conversation && self.bar_tucked && tag_card.is_none() && queue_row.is_none() {
+        } else if in_conversation && self.bar_tucked {
             // O fundo da faixa de cima continua atrás dos cantos da caixa.
             div().relative().child(div().absolute().top_0().left_0().right_0().h(px(18.)).bg(theme::work_fill())).child(panel).into_any_element()
         } else { panel };
@@ -9430,18 +9447,20 @@ fn chat_text_runnable(view: &Entity<TextViewState>, cx: &App, runner: Option<Wea
 const ROW_GROUP: &str = "message-row";
 
 /// Recuo e coluna de uma linha da conversa; mensagem tem mais ar em cima e embaixo.
-/// Linha logo depois de um cartão que não é outro cartão, ou do bloco de trabalho: sem respiro ela encosta no fundo dele. Entra na assinatura da linha, para a altura medida acompanhar quando o cartão chega antes dela.
+/// Linha logo depois de um cartão que não é outro cartão, ou do bloco de trabalho: sem respiro ela encosta no fundo dele.
+/// Entra na assinatura da linha, para a altura medida acompanhar quando o cartão chega antes dela.
 fn after_card(items: &[Item], events: &[ChatEvent], index: usize) -> bool {
-    let card = |item: Option<&Item>| match item {
-        Some(Item::Agents { .. }) => true,
-        Some(Item::Tool(t)) => conversation::opens_card(events, *t),
+    let card = |item: &Item| match item {
+        Item::Agents { .. } => true,
+        Item::Tool(t) => conversation::opens_card(events, *t),
         _ => false,
     };
-    let work = |item: Option<&Item>| item.is_some_and(|item| work_item(item, events));
-    if index == 0 || items.get(index).is_none() { return false; }
-    let (before, now) = (items.get(index - 1), items.get(index));
-    if work(before) { !work(now) } else { card(before) && !card(now) }
+    let Some((before, now)) = index.checked_sub(1).and_then(|at| items.get(at)).zip(items.get(index)) else { return false };
+    if work_item(before, events) { !work_item(now, events) } else { card(before) && (work_item(now, events) || !card(now)) }
 }
+
+/// Mensagem que ainda não está no transcript: a gravada entra no lugar dela com a mesma altura.
+fn tail_message(id: &str) -> bool { id == PREVIEW || id == send_flight::LOCAL_SEND }
 
 /// O trabalho do agente: ferramentas, pensamento e subagentes. Página, Computer Use e sessão ligada têm cartão próprio, e
 /// no visual Chips as chamadas já vêm na tabela delas.
@@ -9452,7 +9471,7 @@ fn work_item(item: &Item, events: &[ChatEvent]) -> bool {
     match item {
         Item::Tool(t) if events.get(t.call).is_some_and(|call| conversation::is_agent_call(call.tool_name.as_deref())) => !linked(t),
         Item::Tool(t) => !conversation::opens_card(events, *t) && !chips(),
-        Item::Group { tools, .. } => conversation::has_visible_thinking(events, tools) || !chips(),
+        Item::Group { tools, .. } => !chips() || conversation::has_visible_thinking(events, tools),
         Item::Agents { tools, .. } => !tools.iter().any(linked),
         _ => false,
     }
@@ -9464,6 +9483,9 @@ fn work_item(item: &Item, events: &[ChatEvent]) -> bool {
 struct WorkEdges { first: bool, last: bool }
 
 const WORK_PAD: f32 = 4.;
+
+/// Recuo da linha ao vivo no bloco: a bolinha fica na coluna dos ícones das outras linhas.
+pub(super) const WORK_LINE_INSET: f32 = 7.;
 
 fn work_frame(inner: AnyElement, WorkEdges { first, last }: WorkEdges) -> Div {
     let block = div().w_full().px(px(6.)).py(px(WORK_PAD)).bg(theme::work_fill())
@@ -12520,7 +12542,9 @@ impl Hangar {
             .child(tr("pending_question"))
             .when_some(self.chat.state.question.clone(), |el, question| el.child(div().text_color(theme::text()).child(questions::linked_text(&question, "pending-question")))))
             .into_any_element()));
-        let plugin_space = self.render_plugin_space(interaction, readable, docked, window, cx);
+        // Sem a caixa logo abaixo (só leitura, orquestração, o chip da fila no meio), a faixa não tem onde encaixar.
+        let meets_composer = orq.is_none() && !read_only && !(steer && queued > 0);
+        let plugin_space = self.render_plugin_space(interaction, readable, docked, meets_composer, window, cx);
         // Faixas e avisos entre a conversa e o compositor ficam na mesma coluna das mensagens. Sem espaço, encolhem e
         // rolam por dentro (a faixa do mod cede primeiro): o erro com o "tentar de novo" continua alcançável.
         // A nota de ação entra e sai pela altura, que é fixa (uma linha; o texto inteiro fica na dica): a raiz conta a
@@ -12571,7 +12595,7 @@ impl Hangar {
     }
 
     /// Uma área só: pergunta e mod nunca são empilhados, e a troca mantém a altura do painel aberto.
-    fn render_plugin_space(&mut self, question: Option<AnyElement>, readable: bool, docked: bool, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_plugin_space(&mut self, question: Option<AnyElement>, readable: bool, docked: bool, meets_composer: bool, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         use crate::plugin_ui::presentation::{Display, Presentation};
         let ids = if readable { crate::plugin_ui::pane_ids(&self.plugin_panes) } else { Vec::new() };
         let active = self.active_plugin_pane(&ids);
@@ -12653,7 +12677,7 @@ impl Hangar {
             Display::None => None,
         };
         let collapsed = !docked && !self.plugin_expanded_shown() && matches!(display, Display::None | Display::Minimized);
-        let dock = self.render_footer_dock(readable, height, collapsed, window, cx);
+        let dock = self.render_footer_dock(readable, height, collapsed, meets_composer, window, cx);
         let back = docked.then(|| self.render_question_docked(cx));
         space.into_iter().chain(back).chain(dock).collect()
     }
@@ -14275,6 +14299,7 @@ mod tests {
         let batch = vec![Item::Agents { id: "a".into(), tools: vec![Tool { call: 0, result: None }, Tool { call: 1, result: None }] }, tool(3)];
         assert_eq!(room(&batch), [false; 5], "o lote e o comando seguem no mesmo bloco de trabalho");
         assert_eq!(room(&[tool(3), Item::Event(2)]), [false, true, false, false, false], "o que vem depois do bloco respira");
+        assert_eq!(room(&[tool(4), tool(0)]), [false, true, false, false, false], "o bloco respira depois de um cartão");
     }
 
     #[test]

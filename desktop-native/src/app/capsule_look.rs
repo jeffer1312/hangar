@@ -540,7 +540,7 @@ impl Hangar {
         Button::new(SharedString::from(format!("work-line-{row}")))
             .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::text())
                 .hover(theme::hover()).active(theme::hover()))
-            .w_full().h_auto().pl(px(if theme::before_themes() { 4. } else { 7. })).pr(px(4.)).py(px(0.)).rounded(px(8.)).toggled(open)
+            .w_full().h_auto().pl(px(if theme::before_themes() { 4. } else { WORK_LINE_INSET })).pr(px(4.)).py(px(0.)).rounded(px(8.)).toggled(open)
             .accessibility_label(done.iter().fold(action, |label, item| format!("{label} · {item}")))
             .child(div().w_full().flex().items_center().gap(px(10.))
                 .child(line.min_w_0().when(clock_slot || !appearance::conversation_beta() || !theme::before_themes(), |el| el.flex_1()))

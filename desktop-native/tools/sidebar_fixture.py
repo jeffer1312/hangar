@@ -371,7 +371,7 @@ def music_look(name):
 
 def sheet_look(name):
     """O tema pronto com os ajustes dele, como o app o aplica, e a Central com os cartões que a fixture responde."""
-    if name.removeprefix("trabalho-") in TALK and name.startswith("trabalho-"):
+    if name.startswith("trabalho-"):
         theme, mode, panels = TALK[name.removeprefix("trabalho-")]
         ready = json.loads((REPO / f"crates/hangar-themes/builtin/{theme}.json").read_text())
         return {**ready.get("settings", {}), "theme_id": theme, "theme": mode, "panels": panels, "navigation": "sidebar", "window_layout": "sheet", "sidebar_width": 320,

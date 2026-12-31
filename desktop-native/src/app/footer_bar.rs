@@ -88,6 +88,7 @@ impl Hangar {
         readable: bool,
         max_height: f32,
         collapsed: bool,
+        meets_composer: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -112,7 +113,7 @@ impl Hangar {
         self.bar_tucked = false;
         if !should_show_bar(!task_lists.is_empty(), !agents.is_empty(), band.is_some()) { return out; }
         // Com o grupo na mesma faixa ou o painel "Na fila" no meio, ela não encosta na caixa.
-        self.bar_tucked = theme::tucks_bar() && group.is_none() && self.queue.settled_closed();
+        self.bar_tucked = meets_composer && theme::tucks_bar() && group.is_none() && self.queue.settled_closed();
 
         // Não muta `footer_drawer` durante `render`: no quadro de carregamento ou em prévia de aba
         // as listas ainda podem estar vazias; `effective_drawer` decide o desenho atual sem apagar a escolha.

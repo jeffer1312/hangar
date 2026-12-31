@@ -651,8 +651,13 @@ pub fn quiet_fill() -> Hsla { let c = colors(); hex(c.text, if c.dark { 0.10 } e
 /// cor da caixa de mensagem nos temas em que as duas são próximas.
 pub fn work_fill() -> Hsla {
     let c = colors();
-    if see_through() || !sheet_filled() && appearance::get().background != Backdrop::Plain { return hex(c.text, 0.05); }
-    tinted(work_tone(if sheet_filled() || !floating() { c.bg } else { c.float_bg }, c.raised, c.text), 1.)
+    if see_through() || appearance::get().background != Backdrop::Plain { return hex(c.text, 0.05); }
+    // Chamada a cada linha à vista e a cada quadro: só refaz a conta quando a paleta muda.
+    thread_local! { static LAST: std::cell::Cell<Option<([u32; 3], u32)>> = const { std::cell::Cell::new(None) }; }
+    let key = [c.bg, c.raised, c.text];
+    let tone = LAST.get().filter(|(seen, _)| *seen == key).map_or_else(|| work_tone(c.bg, c.raised, c.text), |(_, tone)| tone);
+    LAST.set(Some((key, tone)));
+    tinted(tone, 1.)
 }
 
 const WORK_STEP: f32 = 1.10;
@@ -1571,11 +1576,13 @@ mod tests {
         use hangar_themes::color::contrast;
         let looks = [super::CLASSIC_DARK, super::CLASSIC_LIGHT, super::NEUTRAL_DARK, super::NEUTRAL_LIGHT].into_iter()
             .map(|c| ("fixed".to_owned(), c))
-            .chain(["claude", "claro", "dark", "dark-contraste", "fiorde", "tokyo-night", "vidro"].into_iter().map(|id| {
+            .chain(hangar_themes::builtin::all().iter().flat_map(|file| {
                 use crate::appearance::{Appearance, ThemeId, ThemeMode, with_test_appearance};
-                let theme = if hangar_themes::builtin::get(id).unwrap().light.is_some() { ThemeMode::Light } else { ThemeMode::Dark };
-                let a = Appearance { theme, theme_id: Some(ThemeId::intern(id)), ..Appearance::default() };
-                (id.to_owned(), with_test_appearance(a, super::colors))
+                let modes = [(ThemeMode::Dark, file.dark.is_some()), (ThemeMode::Light, file.light.is_some())];
+                modes.into_iter().filter(|(_, has)| *has).map(|(theme, _)| {
+                    let a = Appearance { theme, theme_id: Some(ThemeId::intern(&file.id)), ..Appearance::default() };
+                    (file.id.clone(), with_test_appearance(a, super::colors))
+                })
             }));
         for (id, c) in looks {
             let tone = super::work_tone(c.bg, c.raised, c.text);

@@ -51,7 +51,7 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
         };
         // Miniatura só leitura: o cartão da conversa, sem ação nem foco.
         Some(app::agent_card(SharedString::from(format!("news-agent-{i}")), agent.name.into(), tr_shared(agent.task, &[]), None, false,
-            Some(timer.into_any_element()), mark, None, false, cx).tab_stop(false).into_any_element())
+            Some(timer.into_any_element()), mark, None, cx).tab_stop(false).into_any_element())
     }).collect::<Vec<_>>();
     let stage = div().id("news-codex-activity").w_full().rounded(px(9.)).border_1().border_color(theme::border().alpha(0.06)).bg(theme::inset())
         .overflow_hidden().flex().flex_col().gap_2();
