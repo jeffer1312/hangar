@@ -1213,13 +1213,13 @@ async fn connect_assistant_tells_the_agent_the_outcome_and_never_the_key() {
     let s = scene_tuned(false, None, false, "", Share::Absent, |st| {
         st.connect_devices = Arc::new(hangar_server::connect::devices::Store::new(st.origins_home.join("connect"), None));
     }).await;
-    let mut mcp = Mcp::open(s.addr, &[("x-hangar-key", "k123")]).await;
+    let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%0")]).await;
     let refused = mcp.call("connect_assistant", json!({"name": "Harvey", "url": "http://192.168.0.10:8790"})).await;
     assert!(failed(&refused) && first_text(&refused).contains("own_assistant_address_insecure"), "{refused}");
     let mut feed = s.state.own_assistant_requests.feed();
     let asked = tokio::spawn(async move { mcp.call("connect_assistant", json!({"name": "Harvey", "url": "http://127.0.0.1:8790"})).await });
     let card = tokio::time::timeout(Duration::from_secs(30), feed.wait_for(|feed| !feed.requests.is_empty())).await.unwrap().unwrap().requests[0].clone();
-    assert_eq!(card.origin, "local::sem-term");
+    assert_eq!(card.origin, "local::s0");
     let key: Value = client().post(format!("http://{}/api/own-assistant/requests/{}", s.addr, card.id)).bearer_auth(OWNER)
         .json(&json!({"interaction_id": card.interaction_id, "decision": "allow"})).send().await.unwrap().json().await.unwrap();
     let told = asked.await.unwrap();
