@@ -13153,10 +13153,14 @@ que sumia com a sessão.
 - **Chave por apresentação.** A moldura e o app a conhecem; o conteúdo de terceiro num iframe da cena também alcança a ponte e não a tem.
 - **Escolhas no servidor**, ao lado da página: abrir de novo, em qualquer aparelho, volta de onde parou. Cada tela manda só o que mudou nela,
   porque a apresentação esquecida aberta num aparelho apagava o que foi respondido em outro.
-- **Guardar copia para `~/.hangar/apresentacoes/`**, fora de `paginas/`: a varredura de uma versão anterior apagaria a pasta. Só o dono lista, abre e apaga. Quando a página já sumiu, o
+- **Sem botão de guardar.** "Guardadas", "Salvar" e o "Guardar" do comentário confundiam, porque as escolhas já eram gravadas sozinhas. A que a
+  pessoa respondeu fica em "Anteriores" sem ela pedir; saem as mais antigas depois de 50, porque cada uma pode ter 25 MiB.
+- **A cópia fica em `~/.hangar/apresentacoes/`**, fora de `paginas/`: a varredura de uma versão anterior apagaria a pasta. Só o dono lista, abre e apaga. Quando a página já sumiu, o
   botão da conversa abre a cópia guardada dela.
 - **Convidado não publica apresentação com arquivo do disco**, como no `path`.
 
-**Limites.** App de antes desta versão mostra a apresentação como página comum e o envio copia o texto. No macOS o cartão abre a página
-no navegador do sistema, sem gravar nem enviar. A lista das guardadas só abre de dentro de uma apresentação, e a conversa arquivada no
+**Limites.** O servidor se atualiza sozinho e o app espera a pessoa: a apresentação chega a app que não a conhece, que a põe
+na conversa como página comum. Ali a moldura vira página corrida, sem rolagem por dentro, avisa que falta atualizar e troca Enviar por
+Copiar resposta; o aviso fica até a pessoa mudar de cena. No macOS o cartão abre a página
+no navegador do sistema, sem gravar nem enviar. A lista das anteriores só abre de dentro de uma apresentação, e a conversa arquivada no
 celular não a alcança.
