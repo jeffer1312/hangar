@@ -221,7 +221,15 @@ fn fake_outbox(method: &str, path: &str, uri: &str, body: &[u8], drafts: &Mutex<
             (202, draft.to_string().into_bytes())
         }
         ("POST", "send") => {
-            draft["state"] = json!("sending");
+            // O envio de verdade termina depois; aqui a conversa diz o fim que a próxima leitura traz.
+            let (state, why) = match draft["chat"].as_str() {
+                Some("entrega") => ("sent", ""),
+                Some("sem-resposta") => ("failed", "unconfirmed"),
+                Some("barrado") => ("failed", "refused"),
+                _ => ("sending", ""),
+            };
+            draft["state"] = json!(state);
+            draft["error"] = json!(why);
             draft["answered_at"] = json!("2026-11-24T10:01:00Z");
             draft["via"] = serde_json::from_slice::<Value>(body).unwrap_or(Value::Null)["via"].clone();
             (202, draft.to_string().into_bytes())
@@ -1037,4 +1045,35 @@ async fn an_automatic_update_that_fails_keeps_the_installed_tag() {
     assert_eq!(got.result.map_err(|f| f.code), Err(crate::release::CODES.download_failed));
     assert_eq!(s.wa.installer.job(), Value::Null);
     assert!(!s.wa.installer.busy());
+}
+
+/// A resposta aprovada no cartão do Assistente vai pelo rascunho do binário e volta com o fim dele; a recusada não deixa
+/// rascunho aberto.
+#[tokio::test]
+async fn the_approved_reply_goes_through_a_draft_and_reports_its_end() {
+    let s = Scene::new();
+    s.serve_api(Signing::Signed, 2).await;
+    assert_eq!(s.wa.send_approved("entrega", "chego às 15h", "casa::assistente").await, ApprovedEnd::Sent);
+    {
+        let drafts = s.drafts.lock().unwrap();
+        assert_eq!((&drafts[0]["text"], &drafts[0]["origin"]), (&json!("chego às 15h"), &json!("casa::assistente")));
+    }
+    assert!(matches!(s.wa.send_approved("sem-resposta", "oi", "casa::assistente").await, ApprovedEnd::Uncertain(_)));
+    assert!(matches!(s.wa.send_approved("barrado", "oi", "casa::assistente").await, ApprovedEnd::NotSent(_)));
+    assert!(matches!(s.wa.send_approved("novo", "oi", "casa::assistente").await, ApprovedEnd::NotSent(_)), "contato novo é recusado no rascunho");
+    assert!(matches!(s.wa.send_approved("trocado", "oi", "casa::assistente").await, ApprovedEnd::NotSent(_)));
+    assert!(s.drafts.lock().unwrap().iter().all(|draft| draft["state"] != "pending"), "nenhum rascunho espera o dono de novo");
+}
+
+#[tokio::test]
+async fn the_assistant_reads_a_chat_and_needs_the_send_api_to_reply() {
+    let s = Scene::new();
+    assert_eq!(s.wa.messages("5564999", None, 1).await.unwrap_err().code, "whatsapp_off");
+    s.install("v0.1.0");
+    s.serve(Signing::Signed).await;
+    let page = s.wa.messages("5564999", Some("2026-11-22T09:00:00Z"), 200).await.unwrap();
+    assert_eq!((&page["name"], &page["messages"][0]["id"]), (&json!("Ana"), &json!("A1")));
+    assert!(!s.wa.connected().await, "sem número pareado");
+    assert!(matches!(s.wa.send_approved("entrega", "oi", "casa::assistente").await, ApprovedEnd::NotSent(_)));
+    assert!(s.drafts.lock().unwrap().is_empty());
 }

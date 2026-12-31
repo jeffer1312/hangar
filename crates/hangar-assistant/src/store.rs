@@ -16,6 +16,7 @@ use hangar_api::assistant::{
 mod followup;
 mod journal;
 mod pending;
+mod personal;
 
 pub use followup::{FOLLOWUP_MAX_AGE_SECS, FOLLOWUP_RESUMES_MAX, FollowUp, NewFollowUp, followup_topic_key};
 
@@ -140,6 +141,7 @@ impl Store {
             )?;
         journal::init(&connection)?;
         followup::init(&connection)?;
+        personal::init(&connection)?;
         // A tabela criada antes da marca de avisado ganha a coluna.
         if connection.prepare("SELECT asked FROM approval_codes LIMIT 0").is_err() {
             connection.execute("ALTER TABLE approval_codes ADD COLUMN asked INTEGER NOT NULL DEFAULT 0", [])?;
@@ -1447,8 +1449,8 @@ impl Store {
         .pop())
     }
 
-    /// A última rodada que olhou as novidades do dono, base do `since` da seguinte: a que só acompanhou uma sessão não leu
-    /// integração nenhuma.
+    /// A última rodada que olhou as novidades do dono, base do `since` da seguinte: a que só acompanhou uma sessão, ou só leu
+    /// os contatos vigiados do WhatsApp pessoal, não leu integração nenhuma.
     ///
     /// # Errors
     ///
@@ -1457,7 +1459,8 @@ impl Store {
         let connection = self.lock()?;
         Ok(read_bodies(
             &connection,
-            "SELECT body FROM rounds WHERE json_extract(body, '$.origin.kind') IS NOT 'session_followup' ORDER BY seq DESC LIMIT 1",
+            "SELECT body FROM rounds WHERE COALESCE(json_extract(body, '$.origin.kind'), '') NOT IN ('session_followup', 'personal_whatsapp') \
+             ORDER BY seq DESC LIMIT 1",
             [],
         )?
         .pop())
@@ -1691,6 +1694,7 @@ pub fn hangar_action_topic_key(tool: &str, arguments: &serde_json::Value) -> Opt
             Some(format!("hangar:scheduled_tasks:{}:{}", action.to_lowercase(), normalize_topic(target)))
         }
         crate::zap::NEWCOMER => field("jid").map(newcomer_topic_key),
+        crate::personal::WHATSAPP_REPLY => field("chat").map(|chat| format!("hangar:{tool}:{}", chat.to_lowercase())),
         "assistant_memory_save" => {
             let title = field("title")?;
             let layer = field("layer").unwrap_or("pessoal").to_lowercase();

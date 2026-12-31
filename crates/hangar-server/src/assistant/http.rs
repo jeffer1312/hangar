@@ -21,6 +21,7 @@ use hangar_api::assistant::{
 };
 use hangar_assistant::{Error, HostFuture, Next, Store, next_round, stamp};
 use hangar_integrations::{DiscoveredTool, IntegrationConfig, IntegrationStatus, config_fingerprint};
+use hangar_whatsapp::ApprovedEnd;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -1057,6 +1058,9 @@ async fn approve_hangar(routes: &Routes, id: String, tool: String, arguments: Va
     if tool == hangar_assistant::zap::ZAP_REPLY {
         return Ok(json!(run_zap_reply(routes, card, raw).await));
     }
+    if tool == hangar_assistant::personal::WHATSAPP_REPLY {
+        return Ok(json!(run_whatsapp_reply(routes, card, raw).await));
+    }
     if tool == hangar_assistant::zap::NEWCOMER {
         return Ok(json!(run_zap_allow(routes, card, raw).await));
     }
@@ -1133,16 +1137,47 @@ where
     F: FnOnce(Arc<super::zap::ZapBridge>, String) -> Fut + Send + 'static,
     Fut: std::future::Future<Output = Result<(), super::zap::ReplyFailure>> + Send + 'static,
 {
-    let (st, card) = (routes.st.clone(), approved.clone());
-    let ran = tokio::spawn(async move {
+    let (st, card) = (routes.st.clone(), approved.id.clone());
+    run_sending_card(routes, approved, dropped_log, dropped, async move {
         let done = match st.assistant.zap() {
-            Some(bridge) => op(bridge, card.id.clone()).await,
+            Some(bridge) => op(bridge, card).await,
             None => Err(super::zap::ReplyFailure::NotSent(super::zap::ZAP_OFF.to_owned())),
         };
-        let (state, reason) = match done {
+        match done {
             Ok(()) => (CardState::Sent, None),
             Err(failure) => (if failure.uncertain() { CardState::Uncertain } else { CardState::Failed }, Some(failure.reason().to_owned())),
+        }
+    })
+    .await
+}
+
+/// A resposta pelo WhatsApp pessoal que o dono aprovou no cartão: sai pelo rascunho do `hangar-whatsapp`, com os tetos dele.
+async fn run_whatsapp_reply(routes: &Routes, approved: Card, raw: serde_json::Map<String, Value>) -> Card {
+    let st = routes.st.clone();
+    let dropped = "O envio caiu no meio. Confira no WhatsApp antes de repetir.";
+    run_sending_card(routes, approved, "a resposta pelo WhatsApp pessoal caiu no meio", dropped, async move {
+        let field = |key: &str| raw.get(key).and_then(Value::as_str).unwrap_or_default();
+        let Some(whatsapp) = st.whatsapp.get().filter(|whatsapp| whatsapp.is_installed()) else {
+            return (CardState::Failed, Some("o WhatsApp não está mais instalado nesta máquina".to_owned()));
         };
+        let origin = format!("{}::assistente", st.current_server_id());
+        match whatsapp.send_approved(field("chat"), field("text"), &origin).await {
+            ApprovedEnd::Sent => (CardState::Sent, None),
+            ApprovedEnd::NotSent(reason) => (CardState::Failed, Some(reason)),
+            ApprovedEnd::Uncertain(reason) => (CardState::Uncertain, Some(reason)),
+        }
+    })
+    .await
+}
+
+/// Roda o envio do cartão em tarefa própria, que o cliente que desiste não corta, e grava o fim dele.
+async fn run_sending_card<Fut>(routes: &Routes, approved: Card, dropped_log: &'static str, dropped: &str, send: Fut) -> Card
+where
+    Fut: std::future::Future<Output = (CardState, Option<String>)> + Send + 'static,
+{
+    let (st, card) = (routes.st.clone(), approved.clone());
+    let ran = tokio::spawn(async move {
+        let (state, reason) = send.await;
         finish_card(&st, &card, state, reason).await
     })
     .await;

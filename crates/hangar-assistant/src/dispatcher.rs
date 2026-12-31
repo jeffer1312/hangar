@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
-use hangar_api::assistant::{AgentMessage, FollowUpEvent, Round, RoundOrigin, RoundStatus, RoundTrigger, Settings};
+use hangar_api::assistant::{AgentMessage, FollowUpEvent, Round, RoundOrigin, RoundStatus, RoundTrigger, Settings, WatchedChat};
 use tokio::sync::Notify;
 
 use crate::schedule::{Next, next_round, round_end};
@@ -17,6 +17,10 @@ use crate::{Error, FollowUp, Store};
 const MAX_SLEEP: Duration = Duration::from_secs(60);
 /// Espera depois de uma rodada que nem chegou a ser gravada, para o `catchup` não girar sem parar.
 const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(5 * 60);
+/// Entre duas rodadas dos contatos vigiados do WhatsApp pessoal: a conversa que não para não gasta uma por mensagem.
+const PERSONAL_GAP: chrono::Duration = chrono::Duration::minutes(5);
+/// A que falhou ou bateu no teto de uso: sem ela, cada mensagem nova repetiria o mesmo aviso.
+const PERSONAL_GAP_AFTER_FAILURE: chrono::Duration = chrono::Duration::hours(1);
 
 pub type HostFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -119,6 +123,11 @@ impl DispatchHandle {
         self.shared.wake.notify_one();
     }
 
+    /// Uma conversa vigiada do WhatsApp pessoal entrou na fila do banco (`Store::personal_looked`).
+    pub fn personal_queued(&self) {
+        self.shared.wake.notify_one();
+    }
+
     /// Pede uma rodada (`owner` ou `manual`). Durante outra rodada, ela roda logo que a atual
     /// termina. `owner` vence `manual`: só ela pode gravar notas.
     pub fn request(&self, trigger: RoundTrigger) {
@@ -192,6 +201,8 @@ struct Seen {
     last: Option<Round>,
     last_scheduled: Option<Round>,
     followup: Option<FollowUp>,
+    /// As conversas vigiadas do WhatsApp pessoal que esperam rodada.
+    personal: Vec<WatchedChat>,
 }
 
 enum Step {
@@ -200,6 +211,8 @@ enum Step {
     Messages(Option<DateTime<Utc>>),
     /// Uma sessão acompanhada que parou, numa rodada `manual` só dela.
     FollowUp(FollowUp),
+    /// Só as conversas vigiadas do WhatsApp pessoal, numa rodada `manual` delas.
+    Personal(Vec<WatchedChat>),
     Sleep(Duration),
     /// Desligado ou fora do Beta.
     Off,
@@ -214,6 +227,7 @@ impl Dispatcher {
     pub async fn run(self) {
         // Só na primeira leitura: o pedido da primeira rodada que o ligar fez antes de o despachante existir.
         let mut boot = true;
+        let mut personal_after: Option<DateTime<Utc>> = None;
         loop {
             // O pedido sai antes da leitura: assim o descarte por "desligado" só usa configuração lida
             // depois dele, e o "liga e pede" do dono não se perde.
@@ -223,7 +237,8 @@ impl Dispatcher {
                 Ok(seen) => {
                     let missed = std::mem::take(&mut boot) && first_round_missing(&seen.settings, seen.last.as_ref());
                     let requested = requested.or(missed.then_some(RoundTrigger::Manual));
-                    self.step(seen, requested, !messages.is_empty())
+                    let personal_free = personal_after.is_none_or(|after| self.host.now() >= after);
+                    self.step(seen, requested, !messages.is_empty(), personal_free)
                 }
                 Err(error) => {
                     if let Some(trigger) = requested {
@@ -262,8 +277,14 @@ impl Dispatcher {
                     put_back(&self.shared, messages);
                     self.run_followup(follow).await;
                 }
+                Step::Personal(chats) => {
+                    put_back(&self.shared, messages);
+                    let gap = if self.run_personal(chats).await { PERSONAL_GAP } else { PERSONAL_GAP_AFTER_FAILURE };
+                    personal_after = Some(self.host.now() + gap);
+                }
                 Step::Off => {
                     self.drop_followups().await;
+                    self.drop_personal().await;
                     release_messages(&self.shared);
                     if !messages.is_empty() {
                         self.host.refuse_messages(messages);
@@ -278,8 +299,8 @@ impl Dispatcher {
         }
     }
 
-    fn step(&self, seen: Seen, requested: Option<RoundTrigger>, has_messages: bool) -> Step {
-        let Seen { settings, last, last_scheduled, followup } = &seen;
+    fn step(&self, seen: Seen, requested: Option<RoundTrigger>, has_messages: bool, personal_free: bool) -> Step {
+        let Seen { settings, last, last_scheduled, followup, personal } = &seen;
         let last = last.as_ref();
         if !settings.active() {
             // Desligado (ou fora do Beta): o pedido feito antes não roda quando religar.
@@ -294,6 +315,7 @@ impl Dispatcher {
             Some(Next::Now { trigger, since }) => Step::Run(trigger, since_floor(settings, since)),
             _ if has_messages => Step::Messages(since_floor(settings, last.and_then(round_end))),
             _ if let Some(follow) = followup => Step::FollowUp(follow.clone()),
+            _ if personal_free && !personal.is_empty() => Step::Personal(personal.clone()),
             Some(Next::At(at)) => Step::Sleep((at - now).to_std().unwrap_or(Duration::ZERO).min(MAX_SLEEP)),
             None => Step::Sleep(MAX_SLEEP),
         }
@@ -311,6 +333,38 @@ impl Dispatcher {
                 self.fail_running().await;
                 self.sleep(RETRY_AFTER_FAILURE).await;
             }
+        }
+    }
+
+    /// A rodada das conversas vigiadas do WhatsApp pessoal. Elas saem da fila antes: se o servidor cair no meio, quem as
+    /// cobre é a próxima agendada, e o mesmo aviso não sai duas vezes. `true` = terminou `done`.
+    async fn run_personal(&self, chats: Vec<WatchedChat>) -> bool {
+        self.personal_store(chats.clone(), Store::take_personal).await;
+        let origin = RoundOrigin::PersonalWhatsapp { chats: chats.clone() };
+        match self.run_host(RoundTrigger::Manual, None, Some(origin)).await {
+            Ok(round) => round.status == RoundStatus::Done,
+            Err(error) => {
+                tracing::warn!(code = error.code, detail = ?error.detail, "rodada dos contatos vigiados do Assistente não gravada");
+                self.fail_running().await;
+                self.personal_store(chats, Store::requeue_personal).await;
+                false
+            }
+        }
+    }
+
+    async fn personal_store(&self, chats: Vec<WatchedChat>, run: fn(&Store, &[WatchedChat]) -> Result<(), Error>) {
+        let store = self.store.clone();
+        let written = tokio::task::spawn_blocking(move || run(&store, &chats)).await;
+        if let Err(error) = written.map_err(|_| Error::unavailable()).flatten() {
+            tracing::warn!(code = error.code, detail = ?error.detail, "fila dos contatos vigiados do WhatsApp pessoal não gravada");
+        }
+    }
+
+    async fn drop_personal(&self) {
+        let store = self.store.clone();
+        let dropped = tokio::task::spawn_blocking(move || store.drop_personal()).await;
+        if let Err(error) = dropped.map_err(|_| Error::unavailable()).flatten() {
+            tracing::warn!(code = error.code, detail = ?error.detail, "contatos vigiados do WhatsApp pessoal seguem gravados com o Assistente desligado");
         }
     }
 
@@ -374,6 +428,7 @@ impl Dispatcher {
                 last: store.last_news_round()?,
                 last_scheduled: store.last_scheduled_round()?,
                 followup: store.next_followup(now)?,
+                personal: store.queued_personal()?,
             })
         })
             .await

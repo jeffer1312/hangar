@@ -142,7 +142,7 @@ export function assistantDraftText(card: AssistantCard): string | null {
 }
 /** O nome da origem de uma pendência (`hangar_api::assistant::source_name`). */
 export const assistantSourceName = (source: string, integrations: readonly AssistantIntegration[]): string =>
-  source === 'hangar' ? 'Hangar' : integrations.find((i) => i.id === source)?.name ?? source;
+  source === 'hangar' ? 'Hangar' : source === 'whatsapp' ? 'WhatsApp' : integrations.find((i) => i.id === source)?.name ?? source;
 export const IGNORED_ITEM_MAX = 80;
 export type AssistantRoundTrigger = 'schedule' | 'catchup' | 'owner' | 'manual';
 export type AssistantRoundStatus = 'running' | 'done' | 'failed' | 'limited';

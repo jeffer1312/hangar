@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
-use hangar_api::assistant::{AgentMessage, FollowUpEvent, Round, RoundOrigin, RoundStatus, RoundTrigger, Settings};
+use hangar_api::assistant::{AgentMessage, FollowUpEvent, Round, RoundOrigin, RoundStatus, RoundTrigger, Settings, WatchMode, WatchedChat, WatchedContact, WhatsappNumber};
+use hangar_assistant::personal::{Look, Mark};
 use hangar_assistant::{Dispatcher, Error, Host, HostFuture, MESSAGES_MAX, NewFollowUp, Refused, RoundOutcome, Store};
 use hangar_scheduled_tasks::zone_or_utc;
 use tokio::sync::{Semaphore, mpsc};
@@ -379,6 +380,50 @@ async fn dispatcher_scheduled_round_leaves_third_party_messages_for_their_own_ro
     let second = next_call(&mut s.calls).await.expect("a de terceiros");
     assert_eq!((second.0, second.2), (RoundTrigger::Manual, whatsapp(vec![message(19, "resuma o dia")])));
     no_more_calls(&mut s.calls).await;
+}
+
+/// A conversa vigiada do WhatsApp pessoal espera a vez do dono e roda sozinha, uma vez, sem mover o `since`.
+#[tokio::test(start_paused = true)]
+async fn dispatcher_personal_chat_runs_after_the_owner_once() {
+    let now = at("2026-12-15T09:00:00-03:00");
+    let mut s = setup(now);
+    let chat = queue_personal(&s.store, now);
+    s.gate.add_permits(10);
+    let (handle, dispatcher) = Dispatcher::new(s.store.clone(), s.host.clone());
+    handle.request(RoundTrigger::Owner);
+    tokio::spawn(dispatcher.run());
+
+    assert_eq!(next_call(&mut s.calls).await.map(|call| call.0), Some(RoundTrigger::Owner));
+    let origin = RoundOrigin::PersonalWhatsapp { chats: vec![chat] };
+    assert_eq!(next_call(&mut s.calls).await, Some((RoundTrigger::Manual, None, Some(origin))));
+    no_more_calls(&mut s.calls).await;
+    assert!(s.store.queued_personal().unwrap().is_empty());
+    assert_eq!(s.store.last_news_round().unwrap().unwrap().trigger, RoundTrigger::Owner);
+}
+
+#[tokio::test(start_paused = true)]
+async fn dispatcher_off_forgets_the_personal_chats() {
+    let now = at("2026-12-15T09:00:00-03:00");
+    let mut s = setup(now);
+    queue_personal(&s.store, now);
+    let settings = s.store.settings().unwrap();
+    s.store.save_settings(Settings { enabled: false, ..settings }, now).unwrap();
+    let (_handle, dispatcher) = Dispatcher::new(s.store.clone(), s.host.clone());
+    tokio::spawn(dispatcher.run());
+
+    no_more_calls(&mut s.calls).await;
+    assert!(s.store.queued_personal().unwrap().is_empty());
+}
+
+/// Uma conversa vigiada com mensagem à espera de rodada.
+fn queue_personal(store: &Store, now: DateTime<Utc>) -> WatchedChat {
+    let (jid, since) = ("5511999990012@s.whatsapp.net", at("2026-12-15T08:50:00-03:00"));
+    let contact = WatchedContact { number: WhatsappNumber::Personal, jid: jid.into(), name: "Ana".into(), mode: WatchMode::Draft };
+    store.set_watched_contacts(WhatsappNumber::Personal, vec![contact], now).unwrap();
+    store.personal_marks(&[jid.to_owned()], at("2026-12-15T08:00:00-03:00")).unwrap();
+    let look = Look { answered: false, news: Some((Mark { at: since, ids: vec!["A1".into()] }, Some(since))) };
+    assert!(store.personal_looked(jid, &look).unwrap());
+    store.queued_personal().unwrap().pop().unwrap()
 }
 
 /// A sessão acompanhada espera a vez do dono, roda sozinha e não conta como a última rodada que olhou as novidades.

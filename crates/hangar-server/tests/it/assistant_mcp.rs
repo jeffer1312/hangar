@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use axum::Router;
 use chrono::{TimeZone, Utc};
 use futures_util::future::BoxFuture;
-use hangar_api::assistant::{CardBody, CardState, FollowUpEvent, MessageKind, RoundOrigin, RoundStatus, RoundTrigger, Settings};
+use hangar_api::assistant::{CardBody, CardState, FollowUpEvent, MessageKind, RoundOrigin, RoundStatus, RoundTrigger, Settings, WatchMode, WatchedChat, WatchedContact, WhatsappNumber};
 use hangar_assistant::NewFollowUp;
 use hangar_integrations::{
     AuthConfig, IntegrationConfig, MemoryKeyStore, PermissionPolicy, Transport, config_fingerprint,
@@ -130,6 +130,26 @@ impl Scene {
         std::fs::write(service.join("install.json"), json!({"tag": "v1", "binary": binary}).to_string()).unwrap();
     }
 
+    /// O `hangar-whatsapp` de mentira, assinado como o de verdade: toda conversa se chama Ana e todo rascunho mandado sai.
+    async fn serve_whatsapp(&mut self) -> Arc<Mutex<Vec<Value>>> {
+        self.install_whatsapp();
+        let drafts: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let kept = drafts.clone();
+        let app = Router::new().fallback(move |request: axum::extract::Request| {
+            let drafts = kept.clone();
+            async move { fake_whatsapp(request, &drafts).await }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        self.tasks.push(tokio::spawn(async move { axum::serve(listener, app).await.unwrap() }));
+        let data = self._dir.path().join(".hangar/whatsapp");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("control.key"), "07".repeat(32)).unwrap();
+        let control = json!({"version": 1, "api": 2, "port": port, "pid": std::process::id()});
+        std::fs::write(data.join("control.json"), control.to_string()).unwrap();
+        drafts
+    }
+
     fn upstream_calls(&self) -> Vec<String> {
         self.upstream.calls.lock().unwrap().clone()
     }
@@ -138,6 +158,39 @@ impl Scene {
         for task in &self.tasks { task.abort(); }
         self.state.integrations.shutdown().await;
     }
+}
+
+async fn fake_whatsapp(request: axum::extract::Request, drafts: &Mutex<Vec<Value>>) -> axum::response::Response {
+    use hangar_whatsapp::control::{SIGNATURE_HEADER, sign_response};
+    let (method, uri) = (request.method().as_str().to_owned(), request.uri().clone());
+    let asked = request.headers().get(SIGNATURE_HEADER).and_then(|v| v.to_str().ok()).unwrap_or_default().to_owned();
+    let ts = asked.split('.').next().unwrap_or_default().to_owned();
+    let body = axum::body::to_bytes(request.into_body(), usize::MAX).await.unwrap();
+    let (status, answer) = match (method.as_str(), uri.path()) {
+        ("GET", "/v1/messages") => {
+            let chat = form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes()).find(|(key, _)| key == "chat").unwrap().1.into_owned();
+            (200, json!({"chat": chat, "name": "Ana", "more": false,
+                "messages": [{"id": "A1", "at": "2026-12-31T10:00:00Z", "from_me": false, "kind": "text", "text": "texto inventado"}]}))
+        }
+        ("POST", "/v1/outbox") => {
+            let mut draft: Value = serde_json::from_slice(&body).unwrap();
+            draft["id"] = json!("d1");
+            draft["state"] = json!("pending");
+            drafts.lock().unwrap().push(draft.clone());
+            (201, draft)
+        }
+        ("POST", "/v1/outbox/d1/send") => {
+            let mut drafts = drafts.lock().unwrap();
+            drafts[0]["state"] = json!("sent");
+            (202, drafts[0].clone())
+        }
+        ("GET", "/v1/outbox/d1") => (200, drafts.lock().unwrap()[0].clone()),
+        _ => (404, json!({"detail": {"code": "bad_request", "msg": "rota desconhecida"}})),
+    };
+    let answer = answer.to_string();
+    axum::response::Response::builder().status(status)
+        .header(SIGNATURE_HEADER, sign_response(&[7; 32], &ts, status, answer.as_bytes()))
+        .body(answer.into()).unwrap()
 }
 
 /// Um cliente MCP da rodada, com o token dela no `Authorization`, como o `--mcp-config` manda.
@@ -786,5 +839,68 @@ async fn assistant_followup_round_only_posts_and_proposes() {
     let state = |id: &str| store.card(id).unwrap().state;
     assert_eq!((state(&cards[0]), state(&cards[1])), (CardState::Hidden, CardState::Open), "o novo substitui o anterior");
     assert_eq!(store.followup(&follow.id).unwrap().unwrap().resumes, 0, "cartão não gasta recado direto");
+    scene.shutdown().await;
+}
+
+/// A resposta pelo WhatsApp pessoal é sempre cartão, segue a escolha do dono por conversa e só sai quando ele aprova.
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_whatsapp_reply_is_a_card_that_leaves_only_when_approved() {
+    const ANA: &str = "5511999990012@s.whatsapp.net";
+    const BRUNO: &str = "5511999990013@s.whatsapp.net";
+    const MESA: &str = "120363000000000000@g.us";
+    let mut scene = Scene::new().await;
+    let now = Utc.with_ymd_and_hms(2026, 12, 31, 10, 0, 0).unwrap();
+    let token = scene.state.assistant.begin_round("sem", RoundTrigger::Schedule);
+    let mut round = RoundClient::open(scene.addr, &token).await;
+    assert!(!round.tools().await.iter().any(|tool| tool == "whatsapp_reply"), "sem o WhatsApp instalado a rodada não a vê");
+    scene.state.assistant.end_round("sem");
+
+    let drafts = scene.serve_whatsapp().await;
+    let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
+    let bruno = WatchedContact { number: WhatsappNumber::Personal, jid: BRUNO.into(), name: "Bruno".into(), mode: WatchMode::Notify };
+    store.set_watched_contacts(WhatsappNumber::Personal, vec![bruno], now).unwrap();
+    let token = scene.state.assistant.begin_round("agenda", RoundTrigger::Schedule);
+    let mut round = RoundClient::open(scene.addr, &token).await;
+    assert!(round.tools().await.iter().any(|tool| tool == "whatsapp_reply"));
+    let notify_only = round.call("whatsapp_reply", json!({"chat": BRUNO, "text": "oi"})).await;
+    assert!(failure(&notify_only).starts_with("whatsapp_reply_notify_only:"), "{notify_only}");
+    let group = round.call("whatsapp_reply", json!({"chat": MESA, "text": "oi"})).await;
+    assert!(failure(&group).starts_with("whatsapp_reply_group:"), "{group}");
+    let proposed = success(&round.call("whatsapp_reply", json!({"chat": ANA, "text": "Chego às 15h."})).await);
+    let card = proposed["card_id"].as_str().expect("vira cartão").to_owned();
+    assert!(drafts.lock().unwrap().is_empty(), "nada saiu nem virou rascunho antes do dono");
+    let pending = json!({"key": format!("whatsapp:{ANA}"), "kind": "waiting", "source": "whatsapp", "who": "Ana", "title": "Dizer a hora",
+        "why": "Perguntou a hora", "at": "2026-12-31T10:00:00Z", "reply_card": card});
+    assert_eq!(success(&round.call("assistant_pending_track", pending).await)["change"], "new");
+    scene.state.assistant.end_round("agenda");
+
+    let CardBody::Action { preview, .. } = store.card(&card).unwrap().body else { panic!("cartão de ação") };
+    assert!(preview.contains("Ana") && preview.contains("Chego às 15h."), "{preview}");
+    let approved: Value = client().post(format!("http://{}/api/assistant/cards/{card}/approve", scene.addr)).bearer_auth(OWNER)
+        .send().await.unwrap().json().await.unwrap();
+    assert_eq!(approved["state"], json!("sent"), "{approved}");
+    let sent = drafts.lock().unwrap().clone();
+    assert_eq!((sent.len(), &sent[0]["chat"], &sent[0]["text"]), (1, &json!(ANA), &json!("Chego às 15h.")));
+    scene.shutdown().await;
+}
+
+/// A rodada dos contatos vigiados não liga nem abre urgência para o dono, e a que não escreve nada conta quem escreveu.
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_personal_round_tells_who_wrote() {
+    let scene = Scene::new().await;
+    let now = Utc.with_ymd_and_hms(2026, 12, 31, 10, 0, 0).unwrap();
+    let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
+    store.save_settings(Settings { enabled: true, beta: true, ..Settings::default() }, now).unwrap();
+    let chats = vec![WatchedChat { jid: "5511999990012@s.whatsapp.net".into(), name: "Ana".into(), mode: WatchMode::Draft, since: "2026-12-31T09:50:00Z".into() }];
+    let urgent = json!({"key": "k", "kind": "hangar", "title": "t", "why": "w", "source": "hangar", "at": "2026-12-31T10:00:00Z", "urgent": true});
+    let model = Calls { addr: scene.addr, calls: vec![("assistant_pending_track", urgent), ("zap_notify", json!({"text": "oi"}))], replies: Mutex::default() };
+    let round = run_round_from(&scene.state, &model, RoundTrigger::Manual, None, Some(RoundOrigin::PersonalWhatsapp { chats }), now).await.unwrap();
+    assert_eq!(round.status, RoundStatus::Done);
+    for reply in model.replies.lock().unwrap().iter() {
+        assert!(failure(reply).starts_with("assistant_personal_post_only:"), "{reply}");
+    }
+    let last = store.messages(None, 1).unwrap().pop().unwrap();
+    assert_eq!((last.kind, last.round.as_deref()), (MessageKind::System, Some(round.id.as_str())));
+    assert!(last.text.contains("Ana"), "{}", last.text);
     scene.shutdown().await;
 }

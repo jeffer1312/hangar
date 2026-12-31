@@ -1594,6 +1594,17 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   sozinho". A de terminal que cai some da lista, e a que o dono passa para outro agente ganha outra vida: nas duas o
   acompanhamento termina sem aviso.
   [Motivo](#assistente-acompanha-a-sessão-até-o-desfecho-21122026).
+- **O Assistente confere o WhatsApp pessoal, e só o dono manda mensagem por ele.** Com o `hangar-whatsapp` de pé e pareado
+  nesta máquina, toda rodada que confere as novidades lê as conversas diretas e os grupos de `Settings::watched_contacts`
+  (`number = personal`), com a regra e o prazo do Slack e do Gmail; sem ele, o pedido não cita o WhatsApp. O vigia
+  (`hangar-assistant-service/src/personal.rs`) relê a cada 2 min, sem IA, só as conversas marcadas, e acorda uma rodada
+  `RoundOrigin::PersonalWhatsapp` só delas: a mensagem do dono não acorda, mensagens seguidas viram uma, e há 5 min entre
+  duas rodadas (1 h depois de uma que falhou ou bateu no teto). Para no horário de silêncio e fora de `assistant_here`. A
+  marca de até onde leu fica no banco, sem o texto. Essa rodada nasce como leitura de terceiros, não usa
+  `zap_notify`, `zap_call_owner` nem pendência urgente, e não conta para o `since` da seguinte. A resposta é
+  `whatsapp_reply`, sempre cartão, sem o código do número de agente; "Só avisar" e grupo não marcado são recusados no
+  servidor quando o dono não pediu. As regras do `zap_reply` não valem para o número pessoal.
+  [Motivo](#o-assistente-confere-o-whatsapp-pessoal-31122026).
 - **O Assistente vê conversa de grupo no Slack.** Além de `to:me` e `from:me`, o pedido manda buscar o nome completo do
   dono sem @ (`"<nome>" after:<data> -from:me`, só com nome de mais de uma palavra, do GECOS ou do git) e ler as respostas
   nas conversas de grupo mais recentes em que ele falou, e cada canal de `Settings::watched_channels` (até `WATCHED_MAX` =
@@ -1719,7 +1730,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **WhatsApp lê tudo e envia só rascunho que o dono aprovou, por um binário de fora
   (`jeffer1312/hangar-whatsapp`), só do dono.** É o número pessoal; o número de agente tem regra própria, abaixo.
   O modelo só cria rascunho (`whatsapp_draft`); a
-  mensagem sai pelo "Enviar" do cartão no desktop nativo ou no Expo, nunca por outro caminho. Tetos
+  mensagem sai pelo "Enviar" do cartão no desktop nativo ou no Expo, ou pelo "Aprovar" do cartão `whatsapp_reply` do
+  Assistente, nunca por outro caminho. Tetos
   (3/min, 20/dia, rascunhos abertos), expiração em 10 min, recusa a contato novo, filtro de anexo e
   trava 463/475 sem reenvio ficam no binário. O dono pode editar só o texto no cartão (`send-edited`, binário api 3;
   binário antigo recebe 409 `whatsapp_edit_unsupported`, nunca o original no lugar). Atualiza sozinho: 2 min após a subida e de hora em hora, com os portões do hcu;
@@ -1787,8 +1799,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
     `deMim`) vira cartão ao dono, um aberto por pessoa: aprovado grava no `/conta`; recusado vai a `zap_ignored` e não
     pergunta de novo até o dono tirar. Grupo não pergunta: entra pela lista de grupos da tela.
   - **Contatos vigiados** (`Settings::watched_contacts`, até 10 por número): "Só avisar", "Rascunho" e "Responder",
-    este só no número de agente. No número pessoal é só configuração: o `hangar-whatsapp` não entrega evento de
-    mensagem nova, e o vigia de lá não age.
+    este só no número de agente. No pessoal, quem age é a regra
+    [O Assistente confere o WhatsApp pessoal](#o-assistente-confere-o-whatsapp-pessoal-31122026).
   - **Envio.** Cada resposta, aviso e cartão tem chave própria no `/agente/enviar` (`hangar-<rodada>-<seq>-<id>`, a do
     aviso e a do cartão): a reconexão repete a chave e o zap não manda duas vezes. 502 do zap, 409 da chave já
     tentada, outro 5xx e prazo querem dizer "pode ter saído" (`zap_reply_uncertain`): a nova tentativa sozinha usa a
@@ -3025,7 +3037,8 @@ Plano em `docs/planos/2026-12-20-assistente-whatsapp-zap.md`. O Assistente atend
 - **Contatos vigiados por número; o pessoal só configuração (Decisão 8).** O `hangar-whatsapp` não tem evento por
   mensagem nova (status, conversas, mensagens, busca, mídia e fila de envio, sem SSE nem webhook), e mudar o binário
   contraria o "número pessoal fica para depois". "Responder" vale só no número de agente: no pessoal o Assistente só
-  manda rascunho que o dono aprova.
+  manda rascunho que o dono aprova. Mudou em 31/12/2026:
+  [o vigia do pessoal age por leitura](#o-assistente-confere-o-whatsapp-pessoal-31122026).
 - **D4, plataformas** (suposição sem objeção do dono): o zap só publica Linux x86_64 (glibc 2.39 ou mais nova) e
   Windows x86_64. Mac e ARM ficam fora até haver pacote.
 - **Uma regra só de "o Assistente roda aqui".** Instalar, criar a conta e atender seguem
@@ -12975,3 +12988,29 @@ O Assistente já via o que espera o dono e o que ele prometeu; faltava o outro l
 - **Limite.** Entre a virada do dia e a rodada seguinte, a entrega aparece sem a mensagem escrita, só com "Já veio".
 
 Os testes foram escritos e não rodaram na máquina de quem escreveu.
+
+## O Assistente confere o WhatsApp pessoal (31/12/2026)
+
+O dono pediu a leitura do WhatsApp dele no Assistente e escolheu, em 31/12/2026: nas rodadas e na hora para quem ele marcar
+(1A), e grupo só os que ele marcar (2A). Isso muda a Decisão 8 do
+[número de agente](#número-de-agente-do-whatsapp-pelo-zap-20122026), em que o vigia do pessoal era só configuração.
+
+- **Por que ler de tempos em tempos.** O `hangar-whatsapp` não tem SSE nem webhook, e um evento novo exigiria outra versão do
+  binário em cada máquina. O vigia pede só `/v1/messages` das conversas marcadas (até 10), no loopback, a cada 2 min.
+  `/v1/chats` não entra: ele traria todas as conversas do dono para achar as mesmas 10.
+- **Por que esperar 60 s de silêncio (até 10 min).** Quem escreve em pedaços geraria uma rodada por mensagem.
+- **Por que uma origem própria, e não a do número de agente.** `RoundOrigin::Whatsapp` liga o `zap_reply`, que responde
+  direto. No número pessoal nada sai sem o dono.
+- **Por que a marca anda antes da rodada.** Se o servidor cair no meio, o aviso não sai duas vezes; a próxima rodada agendada
+  relê a conversa, porque a do vigia não conta para o `since`.
+- **Por que o banco não guarda o texto.** O arquivo das conversas é do `hangar-whatsapp`; a rodada guarda jid, nome, modo e hora.
+- **Por que o cartão do Assistente, e não o `whatsapp_draft`.** O rascunho do binário vence em 10 min, e a rodada roda com o dono
+  longe. O cartão guarda o texto, e o Aprovar cria e envia o rascunho na hora, com os tetos e a recusa a contato novo do
+  binário. O nome no cartão vem do serviço, não do modelo. A resposta perdida no caminho se confere pelo rascunho: o pendente é
+  recusado e o cartão falha; sem desfecho em 90 s, o cartão fica incerto e não oferece mandar de novo.
+- **Por que sem o código "1 A7".** Esse código sai pelo número de agente, com a prévia cortada; o que vai em nome do dono ele aprova
+  no app, com o texto inteiro.
+- **Limites.** O registro do binário diz sempre `desktop`, porque ele só aceita `desktop` ou `mobile` e o Aprovar não diz de qual
+  veio. O push dessa rodada leva o nome do contato, ao contrário do push do rascunho, que não leva conteúdo.
+
+Os testes foram escritos e não rodaram na máquina de quem escreveu; nenhuma conversa real foi lida.

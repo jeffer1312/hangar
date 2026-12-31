@@ -10,6 +10,7 @@ use hangar_api::session::SessionRow;
 use hangar_core::clock::wall_now;
 use hangar_integrations::IntegrationConfig;
 use hangar_zap::{VoiceEngine, ZapClient, ZapManager};
+use serde_json::Value;
 
 use super::Assistant;
 use super::engine::Classified;
@@ -23,6 +24,9 @@ use crate::groups::peers::PeerClient;
 use crate::list::hub::InternalSubscription;
 use crate::mcp::identity::ASSISTANT;
 use crate::routes::AppState;
+
+/// O teto de mensagens por leitura do serviço: a página traz as mais novas.
+const WATCHED_PAGE: u32 = 200;
 
 impl Host for AppState {
     fn assistant(&self) -> &Arc<Assistant> {
@@ -134,6 +138,27 @@ impl Host for AppState {
 
     fn zap_manager(self: Arc<Self>) -> Arc<ZapManager> {
         crate::zap_update::manager(&self)
+    }
+
+    fn assistant_here(self: Arc<Self>) -> BoxFuture<'static, bool> {
+        Box::pin(async move { crate::zap_update::assistant_here(&self).await })
+    }
+
+    fn personal_whatsapp_on(self: Arc<Self>) -> BoxFuture<'static, bool> {
+        Box::pin(async move {
+            match self.whatsapp.get() {
+                Some(whatsapp) => whatsapp.connected().await,
+                None => false,
+            }
+        })
+    }
+
+    fn personal_messages(self: Arc<Self>, chat: String, since: String) -> BoxFuture<'static, Result<Value, String>> {
+        Box::pin(async move {
+            let whatsapp = self.whatsapp.get().ok_or_else(|| "whatsapp_off".to_owned())?;
+            // Só o código: a frase do serviço pode citar a conversa.
+            whatsapp.messages(&chat, Some(&since), WATCHED_PAGE).await.map_err(|refusal| refusal.code)
+        })
     }
 
     fn call_voice(self: Arc<Self>, client: ZapClient, notice: Arc<dyn OwnerNotice>) -> Arc<dyn VoiceEngine> {

@@ -6,6 +6,7 @@ pub mod enable;
 pub mod engine;
 pub mod followup;
 pub mod host;
+mod personal;
 pub mod round;
 pub mod steps;
 pub mod zap;
@@ -65,6 +66,8 @@ struct RoundGuards {
     whatsapp: Mutex<Vec<AgentMessage>>,
     /// A sessão que a rodada acompanha (`RoundOrigin::SessionFollowUp`).
     followed: OnceLock<followup::Followed>,
+    /// A rodada só atende contatos vigiados do WhatsApp pessoal (`RoundOrigin::PersonalWhatsapp`).
+    personal: AtomicBool,
     /// O recado direto da rodada de acompanhamento já saiu ou está saindo.
     resumed: AtomicBool,
     /// A última resposta de cada sessão quando a rodada a leu: a resposta pronta (`PendingAsk`) só vale para a que ela leu.
@@ -86,6 +89,11 @@ impl ActiveRound {
     /// A sessão que a rodada acompanha.
     pub fn followed(&self) -> Option<&followup::Followed> {
         self.guards.followed.get()
+    }
+
+    /// A rodada nasceu de mensagem de um contato vigiado do WhatsApp pessoal.
+    pub fn serves_personal(&self) -> bool {
+        self.guards.personal.load(Ordering::SeqCst)
     }
 
     /// Leu texto de terceiros além da sessão que acompanha: o recado a ela vira cartão.
@@ -381,6 +389,14 @@ impl Assistant {
     pub fn attach_whatsapp(&self, round_id: &str, messages: Vec<AgentMessage>) {
         if let Some(grant) = self.rounds().get(round_id) {
             *lock(&grant.guards.whatsapp) = messages;
+        }
+    }
+
+    /// A rodada só atende contatos vigiados do WhatsApp pessoal: o texto deles já conta como lido.
+    pub(crate) fn attach_personal(&self, round_id: &str) {
+        if let Some(grant) = self.rounds().get(round_id) {
+            grant.guards.personal.store(true, Ordering::SeqCst);
+            grant.guards.third_party_read.store(true, Ordering::SeqCst);
         }
     }
 

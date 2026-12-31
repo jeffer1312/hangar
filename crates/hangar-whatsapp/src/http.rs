@@ -18,6 +18,9 @@ use crate::client::{CallError, Client, Reply};
 use crate::install::{self, AutoUpdate, Busy, Context, Installed, Installer, UpdateCheck};
 use crate::outbox::{self, Outbox};
 
+mod assistant;
+pub use assistant::{ApprovedEnd, Refusal};
+
 const MAX_BODY: usize = 64 * 1024;
 const OWNER_ONLY: (&str, &str) = ("whatsapp_owner_only", "só o dono usa o WhatsApp do Hangar");
 const OFF_MSG: &str = "O WhatsApp está desligado. Ligue em Configurações > WhatsApp.";

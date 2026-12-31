@@ -8,8 +8,9 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use futures_util::future::BoxFuture;
-use hangar_api::assistant::{AgentMessage, EngineProvider, FollowUpEvent, MessageKind, Round, RoundCall, RoundOrigin, RoundStatus, RoundTrigger};
-use hangar_assistant::prompt::{Context, FollowUpContext, followup_prompt, is_morning, prompt};
+use hangar_api::assistant::{AgentMessage, EngineProvider, FollowUpEvent, MessageKind, Round, RoundCall, RoundOrigin, RoundStatus, RoundTrigger, WatchedChat};
+use hangar_assistant::personal::headline;
+use hangar_assistant::prompt::{Context, FollowUpContext, PersonalContext, followup_prompt, is_morning, personal_prompt, prompt};
 use hangar_assistant::{Dispatcher, Error, Host, HostFuture, RoundOutcome, Store, parse_stamp};
 use hangar_claude_p::Output;
 use hangar_core::clock::wall_now;
@@ -138,13 +139,20 @@ pub async fn run_round_from(
     if let Some(followed) = &followed {
         st.assistant().attach_followup(&round.id, followed.clone());
     }
+    let watched = match &round.origin {
+        Some(RoundOrigin::PersonalWhatsapp { chats }) if !chats.is_empty() => {
+            st.assistant().attach_personal(&round.id);
+            Some(chats.as_slice())
+        }
+        _ => None,
+    };
     // A lista avisa que a rodada começou (`ListEvent::running`).
     st.assistant().mark_changed();
     let _grant = EndRound { assistant: st.assistant(), round_id: &round.id };
     let calls = Mutex::new(Vec::new());
     let cost = Mutex::new(None);
     let mut account = None;
-    let run = Run { store: &store, round: &round, token: &token, calls: &calls, cost: &cost, stop: &stop, followed: followed.as_ref(), now };
+    let run = Run { store: &store, round: &round, token: &token, calls: &calls, cost: &cost, stop: &stop, followed: followed.as_ref(), watched, now };
     let outcome = if followed.is_none() && matches!(round.origin, Some(RoundOrigin::SessionFollowUp { .. })) {
         Outcome::Failed("o acompanhamento da sessão não se leu".to_owned())
     } else {
@@ -154,10 +162,11 @@ pub async fn run_round_from(
     let mut writes = st.assistant().end_round(&round.id).unwrap_or_default();
     let end = now + chrono::Duration::from_std(clock.elapsed()).unwrap_or_default();
     // Decidido pelo que a rodada deixou na conversa, já no banco: sem nada dela, "nada novo" ou o que não leu.
-    let quiet = match &followed {
-        // O dono sempre fica sabendo que a sessão parou.
-        Some(followed) => matches!(outcome, Outcome::Done).then(|| (MessageKind::System, followed.headline())),
-        None => (matches!(outcome, Outcome::Done) && !writes.acted).then(|| unwritten(&writes)),
+    let quiet = match (&followed, watched) {
+        // O dono sempre fica sabendo que a sessão parou, ou que o contato vigiado escreveu.
+        (Some(followed), _) => matches!(outcome, Outcome::Done).then(|| (MessageKind::System, followed.headline())),
+        (None, Some(chats)) => matches!(outcome, Outcome::Done).then(|| (MessageKind::System, headline(chats))),
+        (None, None) => (matches!(outcome, Outcome::Done) && !writes.acted).then(|| unwritten(&writes)),
     };
     let (status, note) = match outcome {
         Outcome::Done => (RoundStatus::Done, None),
@@ -177,8 +186,17 @@ pub async fn run_round_from(
             (RoundStatus::Failed, Some((MessageKind::System, format!("A rodada falhou: {reason}"))))
         }
     };
-    let (note, alert) = match &followed {
-        Some(followed) if !stopped => {
+    let (note, alert) = match (&followed, watched) {
+        (None, Some(chats)) if !stopped => {
+            let round_id = round.id.clone();
+            // Não `writes.messages`: a pendência registrada sem recado também conta lá.
+            let wrote = with_store(st, move |store| store.round_wrote(&round_id)).await.unwrap_or_else(|error| {
+                tracing::warn!(code = error.code, detail = ?error.detail, "conversa da rodada dos contatos vigiados ilegível");
+                false
+            });
+            personal_end(&headline(chats), status, wrote, writes.cards, note)
+        }
+        (Some(followed), _) if !stopped => {
             let round_id = round.id.clone();
             // Como o despachante decide se repete a rodada.
             let told = status == RoundStatus::Done
@@ -275,6 +293,20 @@ fn followup_end(followed: &Followed, status: RoundStatus, told: bool, cards: boo
     (note, alert)
 }
 
+/// O mesmo na rodada dos contatos vigiados do WhatsApp pessoal: cartão, falha e rodada que não escreveu nada avisam o dono.
+/// Quando ela escreveu sem pedir aviso, vale a escolha dela.
+fn personal_end(headline: &str, status: RoundStatus, wrote: bool, cards: bool, note: Option<(MessageKind, String)>)
+    -> (Option<(MessageKind, String)>, Option<String>) {
+    let failed = status != RoundStatus::Done;
+    let note = note.map(|(kind, text)| (kind, format!("{headline} {text}")));
+    let alert = if cards {
+        Some(format!("{headline} Há um rascunho para você aprovar."))
+    } else {
+        (failed || !wrote).then(|| headline.to_owned())
+    };
+    (note, alert)
+}
+
 /// O acompanhamento e o item do diário dele, para a rodada que o atende.
 async fn load_followed(st: &SharedHost, id: &str) -> Option<Followed> {
     let id = id.to_owned();
@@ -312,12 +344,14 @@ struct Run<'a> {
     stop: &'a watch::Receiver<u64>,
     /// A rodada só acompanha esta sessão.
     followed: Option<&'a Followed>,
+    /// A rodada só atende estas conversas do WhatsApp pessoal.
+    watched: Option<&'a [WatchedChat]>,
     now: DateTime<Utc>,
 }
 
 /// Roda no motor da vez e, no limite ou sem login, segue para o próximo da lista. `account` fica com o último usado.
 async fn attempt(st: &SharedHost, executor: &dyn Executor, run: &Run<'_>, account: &mut Option<String>) -> Outcome {
-    let Run { store, round, token, calls, cost, stop, followed, now } = *run;
+    let Run { store, round, token, calls, cost, stop, followed, watched, now } = *run;
     let store = store.clone();
     let by_owner = round.trigger == RoundTrigger::Owner;
     // `last_summary`, não as mensagens do pedido: um dia movimentado as empurra para fora da janela.
@@ -389,6 +423,8 @@ async fn attempt(st: &SharedHost, executor: &dyn Executor, run: &Run<'_>, accoun
             resumes_left: followed.follow.resumes_left(),
             instructions: &settings.instructions,
         })
+    } else if let Some(chats) = watched {
+        personal_prompt(&PersonalContext { now: local_now, chats, pendings: &pendings, instructions: &settings.instructions })
     } else {
         prompt(&Context {
             trigger: round.trigger,
@@ -408,6 +444,7 @@ async fn attempt(st: &SharedHost, executor: &dyn Executor, run: &Run<'_>, accoun
             never_suggest: &never_suggest,
             later_suggest: &later_suggest,
             slack: &slack,
+            whatsapp: st.clone().personal_whatsapp_on().await,
             journal: &journal,
             origin: round.origin.as_ref(),
         })
@@ -705,6 +742,7 @@ pub fn spawn(st: SharedHost, executor: Box<dyn Executor>) -> tokio::task::JoinHa
         let (handle, dispatcher) = Dispatcher::new(store, host);
         let _ = st.assistant().dispatch.set(handle.clone());
         tokio::spawn(super::followup::watch(st.clone()));
+        tokio::spawn(super::personal::watch(st.clone()));
         tokio::spawn(super::zap::supervise(st.clone(), bridge, handle));
         dispatcher.run().await;
     })

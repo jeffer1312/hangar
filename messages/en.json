@@ -15971,7 +15971,7 @@
   "whatsapp_agent_notify_body": "The Assistant's notices also arrive through this number, outside the notifications' quiet hours.",
   "whatsapp_watched_title": "Watched contacts",
   "whatsapp_watched_body_agent": "A message from anyone here wakes the Assistant right away, without waiting for the next scheduled time. \"Reply\" goes out through this number.",
-  "whatsapp_watched_body_personal": "Saved for now; it takes effect once this number runs through Hangar. From then on, it only notifies you or prepares a draft for you to approve.",
+  "whatsapp_watched_body_personal": "A message from anyone listed here calls the Assistant within a few minutes. It only notifies you or prepares a draft for you to approve. Groups are part of its rounds only when they are on this list.",
   "whatsapp_watched_mode_notify": "Just notify",
   "whatsapp_watched_mode_draft": "Draft",
   "whatsapp_watched_mode_reply": "Reply",

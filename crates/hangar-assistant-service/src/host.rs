@@ -65,6 +65,12 @@ pub trait Host: Send + Sync + 'static {
     /// O dono está no horário de silêncio do push do Assistente.
     fn owner_quiet(self: Arc<Self>) -> BoxFuture<'static, bool>;
     fn zap_manager(self: Arc<Self>) -> Arc<ZapManager>;
+    /// O Assistente roda nesta máquina (`hangar_assistant::assistant_here`).
+    fn assistant_here(self: Arc<Self>) -> BoxFuture<'static, bool>;
+    /// O WhatsApp pessoal está instalado, de pé e pareado nesta máquina.
+    fn personal_whatsapp_on(self: Arc<Self>) -> BoxFuture<'static, bool>;
+    /// As mensagens de `chat` no WhatsApp pessoal desde `since`, como `GET /v1/messages`; `Err` com o código.
+    fn personal_messages(self: Arc<Self>, chat: String, since: String) -> BoxFuture<'static, Result<Value, String>>;
     /// O motor de voz das ligações do zap de `client`; fraco no servidor.
     fn call_voice(self: Arc<Self>, client: ZapClient, notice: Arc<dyn OwnerNotice>) -> Arc<dyn VoiceEngine>;
 }
