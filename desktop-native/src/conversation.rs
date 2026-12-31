@@ -193,6 +193,11 @@ pub fn coord_peer(peer: &crate::cards::PeerMessage, known_children: &HashSet<Str
     }
 }
 
+/// Mensagem que o filtro das filhas tira da conversa e do painel "Na fila": retorno, recado ou aviso automático.
+pub fn is_child_chatter(text: &str, known_children: &HashSet<String>) -> bool {
+    coord_message(text).is_some_and(|peer| coord_peer(&peer, known_children).is_some())
+}
+
 fn hidden_message(event: &ChatEvent, view: View, known_children: &HashSet<String>) -> bool {
     let text = event.text.as_deref().or(event.result.as_deref()).unwrap_or("");
     match event.kind.as_str() {
@@ -1819,6 +1824,11 @@ mod tests {
         let built = super::build_with_children(&events, view, &HashSet::new(), &known);
         let ids: Vec<String> = built.iter().map(|i| i.id(&events)).collect();
         assert_eq!(ids, vec!["u1", "c1", "u3", "u4", "a2"]);
+
+        // O painel "Na fila" esconde as mesmas mensagens que a conversa.
+        let waiting: Vec<&str> = events.iter().filter(|e| e.kind == "user_msg" && !super::is_child_chatter(e.text.as_deref().unwrap_or(""), &known))
+            .map(|e| e.id.as_str()).collect();
+        assert_eq!(waiting, vec!["u1", "u3", "u4"]);
 
         let mut inc = super::incremental::Incremental::default();
         inc.set_known_children(known.clone());

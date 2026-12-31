@@ -81,9 +81,6 @@ impl QueueUi {
         (self.slide, self.drawn, self.planned) = (None, None, None);
     }
 
-    /// O painel está fechado e parado.
-    pub(super) fn settled_closed(&self) -> bool { !self.open && self.slide.is_none() }
-
     /// Quanto da altura o painel mostra agora: 1 aberto, 0 fechado, entre os dois enquanto desliza.
     fn fraction(&self) -> f32 {
         match self.slide {
@@ -145,10 +142,15 @@ fn merged_place_above(card: Bounds<Pixels>) -> Bounds<Pixels> {
 }
 
 /// O lugar da linha local do painel agora, pelo cartão do composer do último quadro; `None` sem ele na tela.
-/// `alone`: nada esperava na fila antes dela.
-pub(super) fn row_place(alone: bool) -> Option<Bounds<Pixels>> {
+/// `alone`: nada esperava na fila antes dela. `dock`: a faixa que fica entre o painel e a caixa.
+pub(super) fn row_place(alone: bool, dock: Option<Bounds<Pixels>>) -> Option<Bounds<Pixels>> {
     let place = if alone && small_window() { merged_place_above } else { row_place_above };
-    popup::anchor_peek(crate::tour::anchors::COMPOSER).map(place)
+    popup::anchor_peek(crate::tour::anchors::COMPOSER).map(|card| place(under_the_panel(card, dock)))
+}
+
+/// O que o painel tem logo abaixo: a caixa ou, com ela, a faixa encostada em cima.
+fn under_the_panel(card: Bounds<Pixels>, dock: Option<Bounds<Pixels>>) -> Bounds<Pixels> {
+    Bounds::new(point(card.origin.x, dock.map_or(card.origin.y, |dock| dock.origin.y)), card.size)
 }
 
 /// Quem entra no turno em andamento por mensagem: os modos de entrega valem para ele.
@@ -371,7 +373,25 @@ impl Hangar {
         match (self.queue.drawn, self.queue.planned) { (Some(before), Some(now)) => now - before, _ => 0. }
     }
 
-    pub(super) fn render_queue_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// O painel "Na fila" e, no Kimi, também o chip (a fila dele é a da TUI), na coluna da caixa de mensagem.
+    pub(super) fn render_queue_area(&mut self, readable: bool, busy: bool, steered: usize, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let panel = if readable { self.render_queue_panel(window, cx) } else { None };
+        let row = (steered > 0).then(|| {
+            let chip = Button::new("steer").ghost().xsmall().disabled(busy)
+                .accessibility_label(tr("queue_send_now").replace("{n}", &steered.to_string()))
+                .child(div().flex().items_center().gap_1().text_xs().text_color(theme::accent())
+                    .child("⏳").child(div().font_weight(FontWeight::SEMIBOLD).child(tr("queue_count").replace("{n}", &steered.to_string())))
+                    .child("·").child(div().underline().child(tr("queue_send_action"))))
+                .on_click(cx.listener(|this, _, _, cx| this.act(Action::Steer, String::new(), cx)));
+            div().mb(px(8.)).px(px(12.)).py(px(4.)).flex().items_center().gap_2().rounded(px(10.))
+                .border_1().border_color(theme::border_strong()).text_size(px(12.5)).text_color(theme::muted())
+                .child(chrome::small_icon(IconName::List, 14., theme::faint())).child(chip)
+        });
+        if panel.is_none() && row.is_none() { return None; }
+        Some(self.chat_column(window).band(div().w_full().children(panel).children(row)).flex_shrink_0().into_any_element())
+    }
+
+    fn render_queue_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.idle_tick(cx);
         let (planned, _) = (self.queue.planned.take(), self.queue.drawn.take());
         // O Jev decide no Enter: a leitura dele não pode esperar o painel aparecer.
@@ -380,8 +400,10 @@ impl Hangar {
         let read_only = self.selected.as_ref().is_some_and(|s| s.read_only());
         let stalled = stalled_notice(&panel, self.chat.state.problema.as_deref(), read_only);
         // A mensagem enviada com a sessão parada fica na conversa até ser entregue: não entra no painel.
-        let (mut entries, actions, steer): (Vec<QueueEntry>, bool, bool) =
-            (panel.entries.iter().filter(|e| !self.send_keeps_in_chat(&e.id)).cloned().collect(), panel.actions, panel.steer);
+        // O recado de filha agrupado na pílula também não: ele abriria o painel só até ser entregue. Parado, aparece com o aviso.
+        let grouped = !stalled && self.should_filter_child_chatter();
+        let (mut entries, actions, steer): (Vec<QueueEntry>, bool, bool) = (panel.entries.iter().filter(|e| !self.send_keeps_in_chat(&e.id)
+            && !(grouped && conversation::is_child_chatter(&e.text, self.conversation.known_children()))).cloned().collect(), panel.actions, panel.steer);
         drop(panel);
         // A que saiu do campo com a sessão trabalhando já tem a linha dela, local, até a do servidor tomar o lugar.
         if let Some(text) = self.local_queue_text(&entries) { entries.push(QueueEntry { id: send_flight::LOCAL_QUEUE.into(), text, ts: None, task_request: false }); }
@@ -583,7 +605,7 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::{DeliveryMode, MERGED_PANEL, effective_mode, merged_place_above, panel_height, row_label, row_place_above, sends_direct, stalled_notice};
+    use super::{DeliveryMode, MERGED_PANEL, effective_mode, merged_place_above, panel_height, row_label, row_place_above, sends_direct, stalled_notice, under_the_panel};
     use crate::api::dto::ChatEvent;
     use gpui_kit::{Bounds, point, px, size};
 
@@ -600,6 +622,17 @@ mod tests {
         // O cartão do composer em (22, 735), com 1320 de largura: a linha medida na tela ficou em (33, 699), 1298 x 20.
         let card = Bounds::new(point(px(22.), px(735.)), size(px(1320.), px(90.)));
         assert_eq!(row_place_above(card), Bounds::new(point(px(33.), px(699.)), size(px(1298.), px(20.))));
+    }
+
+    #[test]
+    fn the_bar_glued_to_the_composer_pushes_the_queue_up() {
+        let card = Bounds::new(point(px(22.), px(735.)), size(px(1320.), px(90.)));
+        // A faixa ocupa a largura da conversa; o painel segue a da caixa.
+        let dock = Bounds::new(point(px(0.), px(687.)), size(px(1364.), px(48.)));
+        let (free, pushed) = (row_place_above(under_the_panel(card, None)), row_place_above(under_the_panel(card, Some(dock))));
+        assert_eq!(free, row_place_above(card));
+        assert_eq!(pushed.origin, point(free.origin.x, free.origin.y - px(48.)));
+        assert_eq!(pushed.size, free.size);
     }
 
     #[test]

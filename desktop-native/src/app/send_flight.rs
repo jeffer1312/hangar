@@ -40,6 +40,8 @@ const REMEMBERED: usize = 8;
 pub(super) struct Places {
     pub input: Cell<Option<Bounds<Pixels>>>,
     pub queue: Cell<Option<Bounds<Pixels>>>,
+    /// A faixa entre o painel "Na fila" e a caixa de mensagem; `None` sem ela.
+    pub dock: Cell<Option<Bounds<Pixels>>>,
     pub bubble: Cell<Option<Bounds<Pixels>>>,
     /// Altura da linha da bolha, medida com ela ainda fechada: a linha abre até essa altura ao longo do voo.
     pub row: Cell<f32>,
@@ -285,7 +287,7 @@ impl Hangar {
             let target = if to_queue {
                 // O lugar da linha sai da conta das medidas do painel: a cópia parte já, sem esperar o desenho dele.
                 self.flight_places.queue.set(None);
-                guess = super::queue::row_place(self.chat.queue_panel().entries.is_empty());
+                guess = super::queue::row_place(self.chat.queue_panel().entries.is_empty(), self.flight_places.dock.get());
                 Target::Queue
             } else {
                 // A linha nasce fechada e sem lugar medido: abre ao longo do voo.
