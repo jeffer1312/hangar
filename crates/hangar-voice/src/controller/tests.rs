@@ -167,7 +167,7 @@ async fn launch_full(caps: &[&str], peers: Option<Value>, audio_grace: Duration,
     let options = CallOptions { voice: None, context: "ctx".into(), target: "hangar".into(), organizer: ModeModels::default(),
         tools: tools_for(&caps), voice_dir: dir.path().join("voz"), audio_grace,
         hangar_mcp: Some(json!({"enabled": true, "url": format!("http://{addr}/mcp/"), "http_headers": {"X-Hangar-Voice": "n.sig"}})),
-        command_limit: crate::call::COMMAND_LIMIT, result_silence: crate::organizer::RESULT_SILENCE, style: Default::default(), guest_root: None };
+        command_limit: crate::call::COMMAND_LIMIT, result_silence: crate::organizer::RESULT_SILENCE, style: Default::default(), guest_root: None, assistant: None };
     let voice = Voice::start(options, spawn, tx);
     let (link, (out, device)) = (DeviceLink::default(), mpsc::unbounded_channel());
     link.replace_owner(out, caps, Some(Screen { server: String::new(), name: "hangar".into() }));

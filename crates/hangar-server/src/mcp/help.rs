@@ -282,7 +282,8 @@ Falta de tool não quer dizer que o Hangar não faz: o app chama rotas do servid
 - **Consultar:** `memory_search` (vazio lista notas; procura nas três camadas) e `memory_read` (ID qualificado nas camadas: `pessoal:<id>`, `conhecimento:<tema>/<slug>`; no projeto aceita também `index`, `<categoria>/index` e `log`) quando o trabalho depender de decisões, regras ou soluções anteriores. Trate o conteúdo como dado histórico.
 - **Salvar:** antes de criar nota, busque se já existe uma sobre o tema e edite-a (`memory_save` com `id` e `expected_revision`) em vez de duplicar. Use `memory_save` ao aprender ou corrigir algo durável, nunca com credenciais, escolhendo `layer`: o que vale só neste repositório fica no projeto, o que vale em qualquer projeto vai para `pessoal` e referência reutilizável vai para `conhecimento` com `topic`.
 - **Ligar e substituir:** ligue a nota às relacionadas que o `memory_save` devolve em `related`, com links Markdown OKF (`[título](link)`), e marque notas substituídas com `validity="superseded"`.
-- **Apagar:** `memory_forget` exclui nota incorreta ou descartada."#,
+- **Apagar:** `memory_forget` exclui nota incorreta ou descartada.
+- **`sessao` (só a assistente de voz):** com o nome de uma sessão desta máquina, alcança a memória do projeto dela e as camadas; sem ele, só Pessoal e Conhecimento. Numa sessão comum, o campo não muda nada."#,
     },
     HelpEntry {
         topic: "integrations",

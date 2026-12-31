@@ -191,7 +191,7 @@ impl VoiceHub {
     }
 
     /// O aparelho vira dono: assume a chamada viva ou abre uma. `Err` é o código que vai ao aparelho.
-    pub async fn attach(self: &Arc<Self>, st: &AppState, hello: Hello, who: Identity) -> Result<Attached, &'static str> {
+    pub async fn attach(self: &Arc<Self>, st: &Arc<AppState>, hello: Hello, who: Identity) -> Result<Attached, &'static str> {
         let _opening = self.opening.lock().await;
         let (owner, from_call) = mpsc::unbounded_channel();
         let epoch = self.next.fetch_add(1, Ordering::Relaxed) + 1;
@@ -239,11 +239,12 @@ impl VoiceHub {
         let context = if name.is_empty() { "Nenhuma sessão aberta na tela.".to_owned() } else { format!("A sessão na tela agora é {name}.") };
         let hangar_mcp = if who.is_owner() { own.voice_mcp(&st.cfg.internal_secret) } else { None };
         if who.is_owner() && hangar_mcp.is_none() { super::log("voice mcp off: no random bytes for the signature"); }
+        let assistant = if who.is_owner() { Some(super::assistant_kit::kit(st).await) } else { None };
         let tools = if who.is_owner() { tools_for(&caps) } else { guest_tools_for(&caps) };
         let options = CallOptions { voice: chosen.voice.filter(|v| self.voice_allowed(v)), context, target: name,
             organizer: chosen.organizer, tools, voice_dir: who.voice_dir(&self.home),
             audio_grace: self.grace, hangar_mcp, command_limit: super::call::COMMAND_LIMIT, result_silence: super::organizer::RESULT_SILENCE,
-            style: chosen.style, guest_root: guest_root.clone() };
+            style: chosen.style, guest_root: guest_root.clone(), assistant };
         let (events_tx, events) = async_channel::unbounded();
         let voice = Voice::start(options, spawn, events_tx);
         // Sem id fica vazio: o aparelho mostra o nome que ele mesmo dá a este servidor.

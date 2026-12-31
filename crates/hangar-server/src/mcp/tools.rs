@@ -1116,7 +1116,7 @@ impl Tools {
             "accounts" => match args(name, raw) { Ok(a) => self.accounts(headers, a).await, Err(e) => Err(e) },
             "account_order" => match args(name, raw) { Ok(a) => self.account_order(headers, a).await, Err(e) => Err(e) },
             "memory_search" | "memory_read" | "memory_save" | "memory_forget" =>
-                crate::memory::tool(self.st.memory_state(), headers, name, raw).await.map(dict),
+                self.memory(headers, name, raw).await,
             "fleet_search" => match args(name, raw) { Ok(a) => super::fleet::fleet_search(self, headers, a).await, Err(e) => Err(e) },
             "session_read" => match args(name, raw) { Ok(a) => super::fleet::session_read(self, headers, a).await, Err(e) => Err(e) },
             "remote_read" => match args(name, raw) { Ok(a) => super::remote_fs::remote_read(self, headers, a).await, Err(e) => Err(e) },
@@ -1329,6 +1329,17 @@ impl Tools {
     pub(crate) async fn call_as_assistant(&self, name: &str, raw: JsonObject) -> CallToolResult {
         // Em debug o futuro de todas as tools junto estoura a pilha do worker, como no `/mcp/`.
         identity::as_assistant(Box::pin(self.call(name, raw, &HeaderMap::new(), None, None))).await
+    }
+
+    /// A memória: a sessão alcança o projeto dela; a voz do dono, o da sessão de `sessao` ou só as camadas.
+    async fn memory(&self, headers: &HeaderMap, name: &str, mut raw: JsonObject) -> Outcome {
+        let session = raw.remove("sessao");
+        let state = self.st.memory_state();
+        if !matches!(self.resolve(headers).await, Ok((_, Origin::Voice))) {
+            return crate::memory::tool(state, headers, name, raw).await.map(dict);
+        }
+        let session = session.as_ref().and_then(Value::as_str).unwrap_or_default();
+        crate::memory::voice_tool(state, session, name, raw).await.map(dict)
     }
 
     /// A sessão em nome de quem a tool age. A voz não tem grupo, navegador nem conversa: diz qual.

@@ -2,6 +2,7 @@
 #[cfg(test)]
 pub(crate) mod test_support;
 
+pub mod assistant;
 pub mod call;
 pub mod computer;
 pub mod controller;

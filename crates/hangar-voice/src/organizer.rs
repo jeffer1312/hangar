@@ -492,7 +492,7 @@ pub fn organizer_style(style: Style) -> &'static str {
 /// Abre a preferência gravada durante a chamada quando ela entra no contexto da voz.
 pub const VOICE_PREFERENCE_PREFIX: &str = "Preferência que o usuário acabou de pedir para guardar, sobre como você fala; vale daqui em diante:";
 
-const MEMORY_SOURCE: &str = "A memória da voz é só a lista que o Hangar entrega aqui, com ids [mN], gravada com remember. Resumo de \
+const MEMORY_SOURCE: &str = "A sua memória é a que o Hangar entrega: a lista com ids [mN] e, quando ligada, a Memória do Hangar. Resumo de \
     memória do próprio Codex (MEMORY_SUMMARY, memórias de outras conversas do Codex) não é a memória da voz: não o apresente como \
     lembrança da voz nem o use para pular a primeira conversa.";
 
@@ -555,6 +555,18 @@ pub fn organizer_start(config: &Value, own: &Path, session: Option<&Path>, conte
     if let Some(tier) = &pair.tier { start["serviceTier"] = json!(tier); }
     start
 }
+
+/// O que o Assistente empresta: o que ele sabe entra depois da memória, e as ferramentas dele num MCP próprio.
+pub fn lend_assistant(start: &mut Value, kit: &crate::assistant::AssistantKit) {
+    if !kit.context.is_empty() {
+        let instructions = start["developerInstructions"].as_str().unwrap_or_default();
+        start["developerInstructions"] = json!(format!("{instructions}\n\n{}", kit.context));
+    }
+    if let Some(entry) = &kit.mcp { start["config"]["mcp_servers"][ASSISTANT_MCP] = entry.clone(); }
+}
+
+/// O nome do MCP do Assistente na thread do organizador.
+pub const ASSISTANT_MCP: &str = "assistente";
 
 /// Regras do Codex só da pasta do organizador: com `never`, o comando que o Codex marca como perigoso (`rm -f`; no Windows
 /// apagar com `-Force`/`/f`/`/s` e abrir link no navegador) volta recusado, e pedir aprovação faria a voz falar "aprove no

@@ -298,7 +298,7 @@ fn quote_of(text: &str) -> String {
 }
 
 /// O começo do texto, numa linha só.
-fn excerpt(text: &str, max: usize) -> String {
+pub(super) fn excerpt(text: &str, max: usize) -> String {
     let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if flat.chars().count() <= max {
         return flat;

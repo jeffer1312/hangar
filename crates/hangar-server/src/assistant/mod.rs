@@ -8,6 +8,7 @@ pub mod http;
 pub mod mcp;
 mod media;
 mod memory;
+pub(crate) mod owner_context;
 pub mod round;
 pub mod suggest;
 mod web;
