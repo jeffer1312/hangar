@@ -217,7 +217,8 @@ pub(super) async fn bring(browser: &Browser, cookies: PathBuf, background: &Back
     };
     let written = set(browser, &missing).await;
     crate::log_line(&format!("assistant: {written} of {} cookies brought from Chromium", missing.len()));
-    !locked && (written > 0 || missing.is_empty())
+    // Navegador que caiu no meio também recusa os que faltavam.
+    browser.alive() && !locked && (written > 0 || missing.is_empty())
 }
 
 /// Conta a tentativa que falhou; no limite, desiste.

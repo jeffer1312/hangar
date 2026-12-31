@@ -850,7 +850,7 @@ impl Starter {
 
     async fn starting(&self, kind: Kind) -> Result<Rc<Browser>, String> {
         Browser::wait_previous_exit(kind, &self.background).await;
-        if kind == Kind::Assistant { self.background.spawn(async { super::fluid::prepare() }).await; }
+        if kind == Kind::Assistant && !Browser::running(kind) { self.background.spawn(async { super::fluid::prepare() }).await; }
         Browser::shared_async(&self.executor, &self.background, kind, self.scale)
     }
 

@@ -88,7 +88,12 @@ fn seed(profile: &Path, chromium: &Path) {
 }
 
 /// O banco de cookies do Chromium que falta trazer (`carry::bring`), com o processo já de pé: o Electron não lê os que o Chromium cifrou.
-pub fn pending_logins() -> Option<PathBuf> { profiles().and_then(|(profile, chromium)| pending(&profile, &chromium)) }
+pub fn pending_logins() -> Option<PathBuf> {
+    // Uma tentativa por execução: com o chaveiro trancado, aba e faixa gastariam juntas as que restam.
+    static ASKED: AtomicBool = AtomicBool::new(false);
+    if ASKED.swap(true, Ordering::SeqCst) { return None; }
+    profiles().and_then(|(profile, chromium)| pending(&profile, &chromium))
+}
 
 fn pending(profile: &Path, chromium: &Path) -> Option<PathBuf> {
     if tries(profile) >= TRIES { return None; }

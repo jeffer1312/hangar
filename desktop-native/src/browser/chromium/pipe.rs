@@ -526,6 +526,9 @@ impl Browser {
         async move { if let Some(sync) = pending { sync.await; } }
     }
 
+    /// Há um em uso, que o próximo pedido aproveita.
+    pub fn running(kind: Kind) -> bool { Self::current(kind).is_some() }
+
     fn current(kind: Kind) -> Option<Rc<Browser>> {
         SHARED.with(|s| s.borrow()[kind as usize].upgrade()).filter(|b| b.alive() && !(b.is_fluid && super::fluid::failed()))
     }

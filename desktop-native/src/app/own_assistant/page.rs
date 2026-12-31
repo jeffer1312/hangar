@@ -265,9 +265,10 @@ impl Page {
     pub(super) fn hide(&self) { self.shown.set(false); if let Some(engine) = self.engine() { engine.hide(); } }
 
     fn heard(&mut self, event: Heard, cx: &mut Context<Self>) {
-        // Falhou com esta página à vista: ela volta sozinha, no outro navegador.
+        // A aba volta sozinha, no outro navegador. A faixa segue o caminho de toda falha dela, que abre a aba: as duas
+        // recomeçando juntas disputariam o login.
         #[cfg(target_os = "linux")]
-        if self.engine().is_some_and(|engine| engine.fell_back() && (matches!(event, Heard::Closed) || !engine.alive())) {
+        if !self.site.transparent && self.engine().is_some_and(|engine| engine.fell_back() && (matches!(event, Heard::Closed) || !engine.alive())) {
             let window = self.window;
             self.running = None;
             return cx.spawn(async move |this, cx| {
