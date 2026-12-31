@@ -60,7 +60,9 @@ pub(super) struct Answer { pub(super) pcm: Vec<i16>, pub(super) began: Duration,
 struct Spoken { pcm: Vec<i16>, began: Duration, ended: Duration }
 
 #[derive(Default)]
-struct State { queue: VecDeque<i16>, played: Option<Duration>, barge: BargeIn, spoken: Option<Spoken> }
+struct State { queue: VecDeque<i16>, played: Option<Duration>, barge: BargeIn, spoken: Option<Spoken>,
+    /// O som mais forte dele e o da voz desde a última leitura, para o diário.
+    peaks: (f32, f32) }
 
 pub struct CallAudio {
     clock: AudioClock,
@@ -120,9 +122,11 @@ impl CallAudio {
         if pcm.is_empty() { return; }
         let now = (self.clock)();
         let took = Duration::from_millis((pcm.len() / SAMPLES_PER_MS) as u64);
+        let heard = level(&pcm);
         let speaking = {
             let mut state = self.lock();
-            state.barge.heard(level(&pcm), took, now);
+            state.peaks.0 = state.peaks.0.max(heard);
+            state.barge.heard(heard, took, now);
             let speaking = state.barge.speaking(now);
             let voice_on = !state.queue.is_empty() || state.played.is_some_and(|at| now.saturating_sub(at) <= STILL_PLAYING);
             if speaking && voice_on {
@@ -140,9 +144,13 @@ impl CallAudio {
         let now = (self.clock)();
         let mut state = self.lock();
         let ready = state.queue.len().min(frame.len());
-        for (out, sample) in frame.iter_mut().zip(state.queue.drain(..ready)) { *out = f32::from(sample) / 32_768.0; }
+        let said: Vec<i16> = state.queue.drain(..ready).collect();
+        for (out, sample) in frame.iter_mut().zip(&said) { *out = f32::from(*sample) / 32_768.0; }
         frame[ready..].fill(0.0);
-        if ready > 0 { state.played = Some(now); }
+        if ready > 0 {
+            state.peaks.1 = state.peaks.1.max(level(&said));
+            state.played = Some(now);
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, State> { self.state.lock().unwrap_or_else(PoisonError::into_inner) }
@@ -176,6 +184,8 @@ impl Port for DevicePort {
     fn play(&mut self, samples: &[f32]) {
         self.audio.hear(samples.iter().map(|s| (s * 32_768.0).round().clamp(-32_768.0, 32_767.0) as i16).collect());
     }
+
+    fn levels(&self) -> (f32, f32) { std::mem::take(&mut self.audio.lock().peaks) }
 
     fn connected(&mut self) { self.covered = (self.audio.clock)(); }
 }
@@ -255,6 +265,18 @@ mod tests {
         line.audio.speak(&[1_000; 2 * FRAME]);
         assert_eq!(sounding(&line.pass(3, 0.0)), 2 * FRAME, "calado há mais de 500 ms, a resposta nova sai inteira");
         assert_eq!(line.to_voice.lock().unwrap().len(), 60 * FRAME, "o que ele falou foi todo ao agy");
+    }
+
+    #[test]
+    fn the_levels_tell_the_loudest_sound_of_each_side_since_the_last_reading() {
+        let mut line = Line::new();
+        assert_eq!(line.port.levels(), (0.0, 0.0));
+        line.audio.speak(&[8_192; FRAME]);
+        line.pass(1, LOUD);
+        line.pass(3, 0.0);
+        let (heard, said) = line.port.levels();
+        assert!((heard - LOUD).abs() < 0.001 && (said - 0.25).abs() < 0.001, "{heard} {said}");
+        assert_eq!(line.port.levels(), (0.0, 0.0));
     }
 
     #[test]
