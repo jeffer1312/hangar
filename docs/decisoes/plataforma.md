@@ -3287,8 +3287,8 @@ existe, a escolhida que sumiu, a sessão de convidado. Sem prova: sessão real a
 - **Uma entrada por servidor.** Dois computadores ligados ao mesmo servidor não têm chaves separadas: ligar no segundo troca a do
   primeiro. Em troca, credencial perdida (arquivo apagado, resposta que não chegou) nunca se acumula. O id muda a cada
   ligação: com o mesmo id, o primeiro computador, ao desligar, revogaria a chave do segundo.
-- **Endereço de loopback de outra máquina não liga.** O `127.0.0.1` do pedido é da máquina da sessão; daqui, a chave iria para o
-  programa que estivesse nessa porta neste computador.
+- **Endereço de loopback de outra máquina só avisa.** O `127.0.0.1` do pedido é da máquina da sessão. O app só reconhece a própria
+  máquina pelo loopback, e bloquear pegaria quem salvou este computador pelo IP da rede.
 - **Resposta em curso vence o prazo.** O pedido vale 10 min; se o dono clica no último instante, a espera segue até a chave ser emitida,
   para o agente não dizer que ninguém respondeu.
 - **`http` só em loopback.** Fora dele o navegador não abre o microfone, e a chave passaria em claro pela rede.

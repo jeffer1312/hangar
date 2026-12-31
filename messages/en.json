@@ -17095,6 +17095,7 @@
   "native_own_assistant_key_unsaved": "Couldn't save the key on this computer: it is lost when Hangar closes.",
   "native_own_assistant_key_stays": "Couldn't delete the key from this computer: it comes back when Hangar reopens.",
   "native_own_assistant_key_orphan": "The previous key still works on {machine}, which left this Hangar. To take it away, remove the device in its connections.",
+  "native_own_assistant_key_refused": "The previous key still works on {machine}, and this connection can't take it away. Connect to it with the server password and try again.",
   "native_own_assistant_key_ending": "The previous key still works on {machine}, which didn't answer. Hangar takes it away as soon as it is back.",
   "native_news_own_assistant_name": "My assistant",
   "native_tour_tip_own_assistant_title": "Use an assistant of yours",

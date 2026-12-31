@@ -40,12 +40,13 @@ pub async fn answer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
     if !(match gate(&st, peer, &request).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) }).1 {
         return crate::session_write::not_owner(&st, peer, request).await;
     }
-    let secret_only = owner_secret_refusal(&request);
+    let secret = owner_secret_refusal(&request).is_none();
     let Some(answer) = to_bytes(request.into_body(), 4 * 1024).await.ok().and_then(|raw| serde_json::from_slice::<Answer>(&raw).ok()) else {
         return refused(StatusCode::UNPROCESSABLE_ENTITY, "erro_corpo_invalido", "resposta ao pedido do assistente inválida");
     };
     // Aparelho recusa, mas não emite credencial: a página do próprio assistente, ou um celular revogado, sairia daqui com outra.
-    if let Some(refusal) = secret_only.filter(|_| matches!(answer.decision, Decision::Allow)) { return refusal; }
+    // 403 também pelo Connect, onde o app lê um 401 como credencial revogada e larga a máquina.
+    if !secret && matches!(answer.decision, Decision::Allow) { return refused(StatusCode::FORBIDDEN, "connect_owner_secret_refused", "rota só do dono"); }
     let claim = match st.own_assistant_requests.claim(&id, &answer.interaction_id) { Ok(claim) => claim, Err(error) => return unanswerable(error) };
     if matches!(answer.decision, Decision::Decline) {
         claim.settle(Outcome::Declined);

@@ -17095,6 +17095,7 @@
   "native_own_assistant_key_unsaved": "Não consegui guardar a chave neste computador: ela se perde quando o Hangar fechar.",
   "native_own_assistant_key_stays": "Não consegui apagar a chave deste computador: ela volta quando o Hangar abrir de novo.",
   "native_own_assistant_key_orphan": "A chave anterior ainda vale em {machine}, que saiu deste Hangar. Para tirar, remova o aparelho nas conexões dela.",
+  "native_own_assistant_key_refused": "A chave anterior ainda vale em {machine}, e esta conexão não pode tirá-la. Conecte nela com a senha do servidor e tente de novo.",
   "native_own_assistant_key_ending": "A chave anterior ainda vale em {machine}, que não respondeu. O Hangar tira assim que ela voltar.",
   "native_news_own_assistant_name": "Meu assistente",
   "native_tour_tip_own_assistant_title": "Use um assistente seu",

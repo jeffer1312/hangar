@@ -113,7 +113,7 @@ impl Hangar {
 
     fn answer_own_request(&mut self, key: &str, id: &str, allow: bool, window: &mut Window, cx: &mut Context<Self>) {
         let api = self.machine_api(key);
-        let Some(card) = self.own_assistant.cards.card(key, id).filter(|card| card.sending.is_none() && !card.over && !(allow && elsewhere(&card.request.url, key))) else { return };
+        let Some(card) = self.own_assistant.cards.card(key, id).filter(|card| card.sending.is_none() && !card.over) else { return };
         cx.notify();
         if allow && address(&card.request.url) != Address::Good {
             card.error = Some(tr("own_assistant_bad_address"));
@@ -202,7 +202,7 @@ impl Hangar {
             .child(note(tr("own_assistant_ask_undo"), theme::muted()))
             .when(elsewhere, |el| el.child(note(tr("own_assistant_ask_elsewhere").replace("{machine}", &self.vault_machine_label(key, cx)), theme::warning_text())))
             .children(card.error.clone().map(|error| div().id(SharedString::from(format!("own-assistant-ask-error-{}", request.id))).role(Role::Alert).child(note(error, theme::danger_text()))))
-            .child(if card.over {
+            .child(if card.over && !off {
                 let (key, id) = (key.to_owned(), request.id.clone());
                 div().flex().child(press(SharedString::from(format!("own-assistant-over-{}", request.id)), Look::Plain).child(tr("close"))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -211,7 +211,7 @@ impl Hangar {
                     })))
             } else {
                 div().flex().items_center().gap(px(8.))
-                    .child(press(SharedString::from(format!("own-assistant-allow-{}", request.id)), Look::Primary).disabled(off || elsewhere).when(off || elsewhere, |el| el.opacity(0.7))
+                    .child(press(SharedString::from(format!("own-assistant-allow-{}", request.id)), Look::Primary).disabled(off).when(off, |el| el.opacity(0.7))
                         .child(tr(if card.sending == Some(true) { "own_assistant_ask_connecting" } else { "own_assistant_ask_connect" })).on_click(answer(true)))
                     .child(press(SharedString::from(format!("own-assistant-decline-{}", request.id)), Look::Plain).disabled(off).when(off, |el| el.opacity(0.7))
                         .child(tr("own_assistant_ask_later")).on_click(answer(false)))
@@ -282,7 +282,7 @@ mod tests {
     }
 
     #[test]
-    fn an_address_of_another_machine_is_not_opened_from_here() {
+    fn an_address_of_another_machine_is_warned_about() {
         assert!(elsewhere("http://127.0.0.1:8790/", "http://vps:8765") && elsewhere("http://jarvis.localhost/", "http://vps:8765"));
         assert!(!elsewhere("http://127.0.0.1:8790/", "http://127.0.0.1:8765") && !elsewhere("https://assistant.test/", "http://vps:8765"));
     }

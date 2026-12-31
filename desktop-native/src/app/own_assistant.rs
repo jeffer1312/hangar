@@ -118,6 +118,10 @@ pub(super) struct OwnAssistant {
     keys_unsaved: bool,
     /// Retiradas em voo: o evento da máquina que chega no meio não as repete.
     keys_leaving: Vec<access::Ending>,
+    /// Pediram a retirada com outra em voo: se ela falhar, vale tentar de novo.
+    keys_again: bool,
+    /// A máquina só aceita a retirada de quem tem a senha dela.
+    keys_refused: bool,
     /// Pedidos das sessões para ligar um assistente.
     cards: requests::Cards,
     _quit: Option<Subscription>,

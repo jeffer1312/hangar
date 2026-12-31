@@ -110,15 +110,23 @@ impl Hangar {
     /// Tira na máquina as chaves que já saíram daqui. A que não respondeu fica anotada até a lista dela voltar.
     pub(super) fn end_own_keys(&mut self, server: Option<&str>, cx: &mut Context<Self>) {
         for old in self.own_assistant.keys.ending.clone() {
-            if server.is_some_and(|server| server != old.server) || self.own_assistant.keys_leaving.contains(&old) { continue; }
+            if server.is_some_and(|server| server != old.server) { continue; }
+            if self.own_assistant.keys_leaving.contains(&old) {
+                self.own_assistant.keys_again = true;
+                continue;
+            }
             let Some(api) = self.machine_api(&old.server) else { continue };
             let id = old.device_id.clone();
             self.own_assistant.keys_leaving.push(old.clone());
             run_no_window(&self.runtime, async move { api.server_send(reqwest::Method::DELETE, &["connect", "devices", &id], None, 20).await }, cx, move |this: &mut Self, result, cx| {
                 this.own_assistant.keys_leaving.retain(|leaving| *leaving != old);
                 if let Err(error) = result && error.code.as_deref() != Some("connect_device_unknown") {
-                    return crate::log_line(&format!("assistant: old key still valid: status {:?}, code {:?}", error.status, error.code));
+                    crate::log_line(&format!("assistant: old key still valid: status {:?}, code {:?}", error.status, error.code));
+                    this.own_assistant.keys_refused = error.code.as_deref() == Some("connect_device_not_yours");
+                    if std::mem::take(&mut this.own_assistant.keys_again) { this.end_own_keys(None, cx); }
+                    return cx.notify();
                 }
+                this.own_assistant.keys_refused = false;
                 this.own_assistant.keys.ending.retain(|ending| *ending != old);
                 this.save_own_keys(cx);
                 cx.notify();
@@ -129,11 +137,13 @@ impl Hangar {
     /// Em Configurações: de que máquina é a chave e o botão que a tira.
     pub(super) fn render_own_key(&self, cx: &mut Context<Self>) -> Option<Div> {
         let key = self.own_assistant.keys.access.as_ref()?;
+        // Fora do app, `vault_machine_label` diria o nome da máquina ativa.
+        let machine = if self.server_entry(&key.server).is_none() && !key.label.is_empty() { key.label.clone() } else { self.vault_machine_label(&key.server, cx) };
         let note = |text: String, color: Hsla| div().text_size(px(12.)).text_color(color).whitespace_normal().child(text);
         Some(div().w_full().max_w(px(560.)).flex().items_center().gap(px(16.))
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(4.))
                 .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(tr("own_assistant_key")))
-                .child(note(tr("own_assistant_key_sub").replace("{machine}", &self.vault_machine_label(&key.server, cx)), theme::faint()))
+                .child(note(tr("own_assistant_key_sub").replace("{machine}", &machine), theme::faint()))
                 .when(self.own_assistant.keys_unsaved, |el| el.child(note(tr("own_assistant_key_unsaved"), theme::warning_text()))))
             .child(press("own-assistant-key-remove", Look::Plain).child(tr("own_assistant_key_remove"))
                 .on_click(cx.listener(|this, _, _, cx| this.take_own_access(cx)))))
@@ -153,7 +163,7 @@ impl Hangar {
                 cx.notify();
             })));
         }
-        let text = tr("own_assistant_key_ending").replace("{machine}", &self.vault_machine_label(&old.server, cx));
+        let text = tr(if self.own_assistant.keys_refused { "own_assistant_key_refused" } else { "own_assistant_key_ending" }).replace("{machine}", &self.vault_machine_label(&old.server, cx));
         Some(warned(text, tr("retry"), cx.listener(|this, _, _, cx| this.end_own_keys(None, cx))))
     }
 }

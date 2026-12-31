@@ -847,3 +847,22 @@ async fn a_watcher_born_after_the_revocation_ends_at_once() {
     tokio::time::timeout(Duration::from_secs(1), watcher.until_ended()).await
         .expect("o vigia confere antes da primeira espera");
 }
+
+/// Pelo Connect, um 401 faria o app largar a máquina como se a credencial tivesse sido revogada.
+#[tokio::test]
+async fn through_connect_a_device_declines_the_assistant_request_and_never_gets_a_key() {
+    let requests = Arc::new(hangar_own_assistant::Requests::default());
+    let own = requests.clone();
+    let e = entrance(move |state, _| state.own_assistant_requests = own).await;
+    let (_, token) = e.store.enroll("celular").unwrap();
+    let waiting = requests.open("casa", "web", "Harvey", "http://127.0.0.1:8790").unwrap();
+    let card = requests.feed().borrow().requests[0].clone();
+    let answer = |decision: &str| post(e.connect, &format!("/api/own-assistant/requests/{}", card.id), json!({"interaction_id": card.interaction_id, "decision": decision}))
+        .bearer_auth(&token).send();
+    let refused = answer("allow").await.unwrap();
+    assert_eq!(refused.status(), 403);
+    assert_eq!(body_of(refused).await["detail"]["code"], "connect_owner_secret_refused");
+    assert_eq!(e.store.list().len(), 1);
+    assert_eq!(answer("decline").await.unwrap().status(), 200);
+    assert_eq!(waiting.settle(Duration::from_secs(60)).await, hangar_own_assistant::Outcome::Declined);
+}
