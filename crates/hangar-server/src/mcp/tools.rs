@@ -22,6 +22,7 @@ use tower_service::Service;
 use super::identity::{self, Local, Origin};
 use super::integrations as mcp_integrations;
 use super::whatsapp::{self, Trim};
+use crate::fleet::SessionsMiss;
 use crate::groups::exit::segment;
 use crate::groups::{link_return, link_state};
 use crate::groups::model::Sidecar;
@@ -558,6 +559,9 @@ struct ChildAnswer { alvo: String, interaction_id: String, answers: Vec<Value> }
 
 #[derive(Deserialize)]
 struct RequestSecret { label: String, reason: String, #[serde(default)] placeholder: Option<String> }
+
+#[derive(Deserialize)]
+struct ConnectAssistant { name: String, url: String }
 
 #[derive(Deserialize)]
 struct VaultExec { entry: String, env: String, command: String, reason: String, #[serde(default)] timeout_s: Option<u64> }
@@ -1136,6 +1140,7 @@ impl Tools {
             "browser_check" => match args(name, raw) { Ok(a) => self.browser_check(headers, a).await, Err(e) => Err(e) },
             "visual_check" => match args(name, raw) { Ok(a) => self.visual_check(headers, a).await, Err(e) => Err(e) },
             "request_secret" => match args(name, raw) { Ok(a) => self.request_secret(headers, a).await, Err(e) => Err(e) },
+            "connect_assistant" => match args(name, raw) { Ok(a) => self.connect_assistant(headers, a).await, Err(e) => Err(e) },
             "mission" => match args(name, raw) { Ok(a) => self.mission(headers, a).await, Err(e) => Err(e) },
             "scheduled_tasks" => match args(name, raw) { Ok(a) => self.scheduled_tasks(headers, a).await, Err(e) => Err(e) },
             "notify_owner" => match args(name, raw) { Ok(a) => self.notify_owner(headers, a).await, Err(e) => Err(e) },
@@ -1706,7 +1711,6 @@ impl Tools {
     }
 
     async fn sessions(&self, headers: &HeaderMap, a: SessionsArgs) -> Outcome {
-        const REMOTE_SESSIONS_TIMEOUT: Duration = Duration::from_millis(2500);
         let (me, voice) = if identity::presented(headers) {
             let (name, voice) = self.caller(headers).await?;
             (Some(name), voice)
@@ -1751,10 +1755,7 @@ impl Tools {
         } else if a.all_machines == Some(false) {
             (true, Vec::new())
         } else {
-            let peers = self.st.peers.clone();
-            let keys = tokio::task::spawn_blocking(move || peers.enabled_ids()).await.unwrap_or_default();
-            let filtered = keys.into_iter().filter(|k| own_server.is_empty() || k != &own_server).collect();
-            (true, filtered)
+            (true, crate::fleet::other_ids(&self.st).await)
         };
 
         let mut out_rows: Vec<Value> = Vec::new();
@@ -1774,29 +1775,16 @@ impl Tools {
 
         if !remote_peers.is_empty() {
             let single_explicit = requested_machine.is_some();
-            let calls = remote_peers.into_iter().map(|peer_id| {
-                let peers = self.st.peers.clone();
-                async move {
-                    let res = tokio::time::timeout(
-                        REMOTE_SESSIONS_TIMEOUT,
-                        peers.call(&peer_id, reqwest::Method::GET, "/api/sessions", None),
-                    )
-                    .await;
-                    (peer_id, res)
-                }
-            });
-            for (peer_id, res) in futures_util::future::join_all(calls).await {
+            for (peer_id, res) in crate::fleet::peer_sessions(&self.st.peers, remote_peers, None).await {
                 match res {
-                    Ok(Ok(Some(Value::Array(items)))) => {
+                    Ok(items) => {
                         for s in &items {
                             out_rows.push(format_session_row(s, Some(peer_id.as_str()), None, false));
                         }
                     }
-                    Ok(Err(e)) if single_explicit => return Err(peer_failed(&e, &peer_id)),
-                    Err(_) if single_explicit => {
-                        return Err(format!("{peer_id}: sem resposta em {} ms", REMOTE_SESSIONS_TIMEOUT.as_millis()));
-                    }
-                    _ => {}
+                    Err(SessionsMiss::Failed(e)) if single_explicit => return Err(peer_failed(&e, &peer_id)),
+                    Err(miss) if single_explicit => return Err(miss.text(&peer_id)),
+                    Err(_) => {}
                 }
             }
             if let Some(name) = me_session.as_deref() {
@@ -3009,6 +2997,22 @@ impl outbox::DraftPort for DraftRoute<'_> {
     }
 }
 
+/// Ligar o assistente próprio: a sessão pede, o dono responde no cartão do app.
+impl Tools {
+    async fn connect_assistant(&self, headers: &HeaderMap, a: ConnectAssistant) -> Outcome {
+        let deadline = tokio::time::Instant::now() + exec::BUDGET;
+        let (name, origin) = self.resolve(headers).await?;
+        if !origin.is_session() { return Err("own_assistant_not_a_session: só uma sessão do Hangar pede para ligar um assistente".into()); }
+        self.vault_agent(&name).await?;
+        // A identidade pode mudar depois da partida, e o app só acha a sessão pela atual.
+        let machine = Some(self.st.current_server_id()).filter(|id| !id.is_empty()).unwrap_or_else(|| "local".into());
+        let waiting = self.st.own_assistant_requests.open(&machine, &name, &a.name, &a.url).map_err(|refused| refused.to_string())?;
+        // Só o desfecho: a credencial da página vai na resposta do dono, para o app.
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        Ok(dict(json!({"status": waiting.settle(left).await})))
+    }
+}
+
 /// O cofre (`vault/exec.rs`): o valor nunca entra no resultado nem no erro.
 impl Tools {
     /// A sessão pela chave dela, nunca pelo pane nem pelo nome: é a chave que a dona prende à
@@ -3330,7 +3334,7 @@ mod tests {
     /// Tool nova no catálogo precisa ser classificada: liberada ao convidado (`guest_tool`) ou só do dono aqui.
     #[test]
     fn every_catalog_tool_is_classified_for_the_login_guest() {
-        const OWNER_ONLY: [&str; 42] = ["memory_search", "memory_read", "memory_save", "memory_forget", "theme", "browser_open", "browser", "browser_batch", "browser_goal", "browser_check", "visual_check", "request_secret",
+        const OWNER_ONLY: [&str; 43] = ["connect_assistant", "memory_search", "memory_read", "memory_save", "memory_forget", "theme", "browser_open", "browser", "browser_batch", "browser_goal", "browser_check", "visual_check", "request_secret",
             "vault_list", "vault_exec", "vault_file", "vault_fill", "mission", "scheduled_tasks", "notify_owner", "session_description", "session_rename", "whatsapp_chats", "whatsapp_read",
             "whatsapp_search", "whatsapp_request_media", "whatsapp_draft", "integrations_list", "integration_tools", "integration_call",
             "org_members", "org_pair_request", "webhooks", "continue_on_machine", "machines", "accounts", "account_order", "fleet_search", "session_read",

@@ -450,3 +450,21 @@ async fn an_empty_502_from_the_connect_proxy_falls_back_to_the_saved_address() {
     client.call("lab", reqwest::Method::GET, "/x", None).await.unwrap();
     assert_eq!(*connect_hits.lock().unwrap(), 2);
 }
+
+/// No `relay`, o 502 vazio de uma escrita é incerto: o Hangar pode ter caído depois de receber. A leitura segue pelo salvo.
+#[tokio::test]
+async fn a_relayed_write_is_not_repeated_after_an_empty_502_from_the_connect_proxy() {
+    let (answer, connect_hits, connect) = switchable(200, r#"{"via":"connect"}"#).await;
+    let closed = format!("http://{}", crate::refused_address());
+    let dir = tempfile::tempdir().unwrap();
+    let client = routed(dir.path(), &closed, &format!("http://{connect}"));
+    client.call("lab", reqwest::Method::GET, "/x", None).await.unwrap();
+    *answer.lock().unwrap() = (502, "");
+    let (saved_seen, saved) = counting("saved", StatusCode::OK).await;
+    write_routed(&dir.path().join("peers.json"), &format!("http://{saved}"), &format!("http://{connect}"));
+    let sent = client.relay("lab", reqwest::Method::POST, "/x", &[], Some("{}".into()), 1024).await;
+    assert!(matches!(sent, Err((PeerError::Refused { status: 502, .. }, false))));
+    assert_eq!((*connect_hits.lock().unwrap(), saved_seen.lock().unwrap().len()), (2, 0));
+    assert_eq!(client.relay("lab", reqwest::Method::GET, "/x", &[], None, 1024).await.unwrap().0, 200);
+    assert_eq!(saved_seen.lock().unwrap().len(), 1);
+}

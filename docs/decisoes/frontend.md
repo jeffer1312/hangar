@@ -79,8 +79,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   normalizado contra o transcript real.
 - **Envio só é incerto quando pode ter chegado; 503 com código anterior à escrita e conexão que
   não abriu voltam o texto como recusa, e o incerto some quando a conversa mostra a mensagem.** As
-  cópias são `input_not_sent`/`settle_input_refusal` (nativo) e `isInputRefusal` (core), com a
-  mesma lista de códigos. [Medição](#envio-que-não-saiu-e-envio-incerto-27112026).
+  cópias são `input_not_sent`/`settle_input_refusal` (nativo), `isInputRefusal` (core) e
+  `maybe_written` (repasse da frota, `fleet.rs`), com a mesma lista de códigos. [Medição](#envio-que-não-saiu-e-envio-incerto-27112026).
 - **Fechar uma sessão e criar outra com o MESMO nome**: a chave do `Chat` e a marca de exclusão
   não podem ser só o nome — sem a época de recriação, a conversa da morta fica montada; sem o
   `jsonl` na marca, a nova nasce escondida para sempre.
@@ -490,9 +490,15 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   tela ficam negadas também na origem configurada. Essa opção nunca entra no Chromium do painel. A página fala por
   `window.hangarAssistant` e ouve o evento `hangar-assistant`; página do navegador embutido não abre `hangar://assistant/`.
   [Medição](#assistente-próprio-microfone-e-faixa-no-nativo-28122026).
-- **Assistente próprio: ele desliga o do Hangar, salvo com os dois juntos ligado pela pessoa (`together`).** A página só pede ao
+- **Assistente próprio: ele desliga o do Hangar, salvo com os dois juntos (`together`): marcado pela pessoa, ou ligado pelo cartão
+  de uma sessão, que não desliga nada.** A página só pede ao
   app o que está em `window.hangarAssistant.features`; `session` abre uma sessão, e só com a página à vista.
   [Motivo](#assistente-próprio-junto-com-o-do-hangar-30122026).
+- **A chave do assistente próprio só vai ao quadro principal da origem ligada, em contexto seguro, quando a página a pede
+  (`access`).** O app a guarda em `assistant-access.json` (0600), fora do `assistant.json`, e nunca a põe em URL, log ou diário.
+  Trocar a origem, desligar ou "Tirar a chave" a revoga na máquina que a emitiu; máquina fora do ar fica anotada e a revogação se
+  repete quando a lista dela volta. Ligar em outro site limpa a faixa e a senha do cofre do anterior.
+  [Decisão](plataforma.md#assistente-próprio-ligado-por-um-cartão-31122026).
 
 ### Eventos SSE do chat
 
@@ -3047,9 +3053,10 @@ regra, não de volume: por isso a chave de envio (idempotência) ficou de fora.
   `reqwest::Error::is_connect() || is_builder()`, em `input_not_sent`), 4xx exceto 408 (prazo
   vencido no meio do caminho) e 503 com um código da lista abaixo. Todo o resto continua incerto:
   corte depois de conectar, 5xx sem código, 502/504 de proxy, 200 ilegível, 503 com código fora
-  da lista. A regra tem duas cópias que mudam juntas: `input_not_sent` + `settle_input_refusal`
-  (`desktop-native/src/api/mod.rs`) e `isInputRefusal` (`packages/core/src/api.ts`), cada uma com
-  a lista `INPUT_REFUSED_BEFORE_WRITE`.
+  da lista. A regra tem três cópias que mudam juntas: `input_not_sent` + `settle_input_refusal`
+  (`desktop-native/src/api/mod.rs`), `maybe_written` (`crates/hangar-server/src/fleet.rs`) e
+  `isInputRefusal` (`packages/core/src/api.ts`). A lista `INPUT_REFUSED_BEFORE_WRITE` é uma no Rust
+  (`crates/hangar-api/src/lib.rs`) e outra no core.
 - **Os 503 conferidos em `crates/hangar-server/src/session_write/`**, todos devolvidos antes de
   qualquer escrita na fila ou no agente:
 

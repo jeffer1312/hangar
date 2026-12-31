@@ -166,6 +166,7 @@ export function nightKindLabel(w: Pick<NightWaiting, 'kind' | 'detail' | 'target
   if (w.kind === 'merge') return w.pr ? m.night_kind_merge_pr({ number: w.pr.number }) : w.target ? m.night_kind_push({ branch: w.target }) : m.night_kind_merge();
   if (w.kind === 'delete' && w.target) return m.night_kind_delete_one({ name: w.target });
   if (w.kind === 'window' && w.detail === 'browser_open') return m.night_kind_browser();
+  if (w.kind === 'vault' && w.detail === 'connect_assistant') return m.night_kind_assistant();
   const label = { eas: m.night_kind_eas, delete: m.night_kind_delete, force_push: m.night_kind_force_push, restart: m.night_kind_restart,
     'window': m.night_kind_window, message: m.night_kind_message, vault: m.night_kind_vault, mode: m.night_kind_mode,
     question: m.night_kind_question, permission: m.night_kind_permission, secret: m.night_kind_secret }[w.kind];

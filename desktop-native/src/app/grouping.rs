@@ -660,8 +660,8 @@ impl Hangar {
     /// na próxima lista que chegar. Uma leitura por máquina, nunca por linha nem por quadro.
     pub(super) fn ensure_identities(&mut self) {
         // Com uma máquina só, o identificador só importa se algum grupo cita outra (membro `máquina::nome`) ou se um pedido
-        // do cofre, de integração, um rascunho de WhatsApp ou a página do assistente próprio precisa achar a sessão.
-        if !self.multi_server() && self.vault.is_empty() && self.integrations.is_empty() && self.whatsapp_outbox.is_empty() && !self.own_assistant_active() && !self.sessions.iter().any(|s| s.peers().iter().any(|p| p.contains("::"))) { return; }
+        // do cofre, de integração, um rascunho de WhatsApp ou o assistente próprio precisa achar a sessão.
+        if !self.multi_server() && self.vault.is_empty() && self.integrations.is_empty() && self.whatsapp_outbox.is_empty() && !self.own_assistant_active() && !self.own_requests_open() && !self.sessions.iter().any(|s| s.peers().iter().any(|p| p.contains("::"))) { return; }
         for key in self.group_machines() {
             let due = match self.sidebar.grouping.ids.get(&key) { None => true, Some(IdSlot::Failed(at)) => at.elapsed() >= ID_RETRY, _ => false };
             let Some(api) = due.then(|| self.machine_api(&key)).flatten() else { continue };

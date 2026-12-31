@@ -324,18 +324,18 @@ fn session_life_key(code: &str) -> Option<(&str, Option<&'static str>)> {
 
 /// O Connect recusa estas ou as atende como aparelho, com menos do que o dono pode.
 fn owner_path(path: &[&str]) -> bool {
-    matches!(path, ["alcance", "pareamento"] | ["connect", ..])
+    matches!(path, ["alcance", "pareamento"] | ["connect", ..] | ["own-assistant", "requests", _])
         || matches!(path, ["peers", rest @ ..] if *rest != ["identificador"])
 }
 
-/// O que o Connect recusa ao aparelho (`connect/gate.rs`, `connect/routes.rs` do servidor):
+/// O que o Connect recusa ao aparelho (`connect/gate.rs`, `connect/routes.rs` e `own_assistant/requests.rs` do servidor):
 /// só isto espera a pergunta ao endereço salvo.
 fn connect_refuses(method: &Method, path: &[&str]) -> bool {
     match path {
         ["alcance", "pareamento"] | ["peers", _, .., "token"] => true,
         ["peers", "app-list"] => method == Method::PUT,
         ["connect"] => method == Method::DELETE,
-        ["connect", "link" | "retry"] | ["connect", "devices", "self"] => method == Method::POST,
+        ["connect", "link" | "retry"] | ["connect", "devices", "self"] | ["own-assistant", "requests", _] => method == Method::POST,
         // Pelo Connect o aparelho só revoga a si, o que ele aprovou e pedido pendente.
         ["connect", "devices", _] => method == Method::DELETE,
         _ => false,
@@ -548,6 +548,9 @@ impl Api {
 
     /// O endereço salvo, mesmo quando os pedidos vão pela rede local (`route`).
     pub fn identity(&self) -> String { self.base.as_str().to_owned() }
+
+    /// O endereço da porta do dono que responde agora; `None` sem caminho confirmado até ela.
+    pub(crate) fn owner_url(&self) -> Option<String> { route::owner_port_base(self).map(String::from) }
 
     pub(crate) fn identity_str(&self) -> &str { self.base.as_str() }
 
@@ -1705,18 +1708,12 @@ async fn failed_response(response: Response, post: bool, method: &str, identity:
 /// Corte depois de conectar fica incerto: o servidor pode ter gravado.
 fn input_not_sent(error: &reqwest::Error) -> bool { error.is_connect() || error.is_builder() }
 
-/// Os 503 do `/input` que o servidor só dá antes de gravar. Lista fechada: a fila da sessão que ainda abre grava e
-/// depois pode falhar com o código do ator (`other_terminal_life_changed`, `queue_io`), e isso fica incerto.
-const INPUT_REFUSED_BEFORE_WRITE: &[&str] = &["runtime_unhealthy", "runtime_unavailable", "runtime_watcher",
-    "orq_runs_unavailable", "codex_terminal_unadopted", "codex_sidecar_invalid", "claude_sidecar_invalid",
-    "antigravity_sidecar_invalid", "opencode_sidecar_unreadable", "erro_lista_indisponivel", "erro_mux_indisponivel"];
-
 /// A regra "não saiu" do `/input`, a mesma do `isInputRefusal` do core: só o 503 de código que vem antes de gravar
 /// é recusa; o resto (`runtime_reply_lost` incluído) fica incerto. 408 é prazo de quem estava no meio: incerto.
 fn settle_input_refusal(mut failure: Failure) -> Failure {
     match failure.status {
         Some(503) if failure.detail == "server_starting"
-            || failure.code.as_deref().is_some_and(|code| INPUT_REFUSED_BEFORE_WRITE.contains(&code)) => failure.uncertain = false,
+            || failure.code.as_deref().is_some_and(|code| hangar_api::INPUT_REFUSED_BEFORE_WRITE.contains(&code)) => failure.uncertain = false,
         Some(408) => failure.uncertain = true,
         _ => {}
     }

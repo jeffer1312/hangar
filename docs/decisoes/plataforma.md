@@ -198,6 +198,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `cwd` (os dois juntos: 422), exige `name`, só abre nesta máquina (`placement_not_here`) e é recusado a convidado. `cwd`
   inexistente continua `erro_cwd_inexistente`, e a pasta escolhida que sumiu também: ela não é recriada. Abertura recusada deixa a
   pasta: outra do mesmo nome, ou a que o tmux não confirmou, pode já rodar nela. [Decisão](#pasta-de-trabalho-do-assistente-próprio-29122026).
+- **Ligar o assistente próprio é pedido da sessão e resposta do dono; a página recebe uma credencial de aparelho, nunca a senha do
+  dono, e o agente só recebe `connected`, `declined` ou `timed_out`.** A tool `connect_assistant` abre o pedido
+  (`crates/hangar-own-assistant`), o evento `own_assistant` o leva só à lista do dono e ligar só vale com a senha do dono: aparelho
+  só recusa, senão a própria página emitiria outra chave. Há uma entrada por servidor (`install_id` fixo); ligar de novo tira a anterior
+  e cria outra, com id novo (`enroll_anew`). Em `http`, só endereço de loopback. [Decisão](#assistente-próprio-ligado-por-um-cartão-31122026).
 - **Padrão de abertura é do servidor; cliente só manda o que a pessoa escolheu naquela tela.**
   Opção nova de abertura entra no `SessionOpenRequest` como `Option` (omitido = padrão do
   servidor), com o padrão gravado no servidor (`session-defaults.json`, ou `session-options.json`
@@ -302,6 +307,14 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Fim de turno do loop e do `then`, e a retomada na subida, releem a lista que falhou (2 s dobrando até
   60 s) enquanto houver loop ativo ou vínculo; transição nova da sessão cancela, para não dar duas voltas.
   Medidas em [plataforma.md](#lista-do-dono-no-hangar-server).
+- **As sessões de todos os PCs saem de uma leitura só, e PC que falha aparece com o motivo.** `GET /api/fleet/sessions` (`fleet.rs`, só do dono)
+  e a tool `sessions` do MCP chamam os PCs pela mesma `peer_sessions`, em paralelo e com prazo curto. Na rota, quem pede junto divide a leitura,
+  e a lista que não veio leva `error`, nunca só uma lista vazia. [Motivo](#sessões-de-todos-os-pcs-numa-rota-31122026).
+- **Escrever numa sessão de outro PC pela frota é repasse de lista fechada, e o que pode ter chegado nunca sai de novo sozinho.**
+  `/api/fleet/sessions/{machine}/{name}/…` aceita só `input`, `select`, `answer` e `history`, pelo `PeerClient::relay`. O `unsent` dele, o 401 de lá
+  e o 429 `erro_muitas_tentativas` são 502 "nada chegou". No POST recusado, a regra do que é certo é a dos apps ([frontend.md](frontend.md#envio-que-não-saiu-e-envio-incerto-27112026),
+  com a lista `hangar_api::INPUT_REFUSED_BEFORE_WRITE`) e, no `answer`, a `answer_maybe_sent`; o resto é 504 incerto, com o código de lá em `params.code`, como a queda depois
+  do envio, o 2xx que não é JSON e o 502 vazio do Connect. Ação nova entra em `SESSION_ACTIONS`, com o método, nunca caminho livre. [Motivo](#responder-a-uma-sessão-de-outro-pc-31122026).
 - **A lista ao vivo só manda a diferença a quem anuncia `list_delta=1` (o app do celular), e ela sai do que aquela conexão recebeu.**
   A base é o último quadro da própria conexão ou o retrato que o `GET` com `list_delta=1` entregou ao mesmo leitor (`x-hangar-list-rev` → `list_rev`),
   nunca o último publicado. O convidado tem a diferença calculada sobre as linhas já recortadas dele, e o `seq` é sorteado: número em
@@ -3267,6 +3280,30 @@ conexão; a pasta mora só no servidor.
 O servidor de antes recusa o corpo com `assistant_folder` (422 `erro_corpo_invalido`, por `deny_unknown_fields`) sem abrir nada: quem
 chama pode cair no caminho antigo por esse status. Conferido por teste (`tests/it/own_assistant.rs`): onde a pasta nasce, a que já
 existe, a escolhida que sumiu, a sessão de convidado. Sem prova: sessão real aberta com o campo.
+
+## Assistente próprio ligado por um cartão (31/12/2026)
+
+- **Caso.** O agente fazia a página do assistente, e a pessoa ainda tinha de abrir Configurações, colar o endereço e dar à página um
+  jeito de falar com o Hangar, que acabava sendo a senha do dono num arquivo. O dono pediu que o agente fizesse essa parte e aprovou
+  o cartão com Ligar e Agora não.
+- **Por que a credencial de aparelho do Connect.** Ela já nasce sem outra aprovação para quem tem a senha do dono, só o hash vai ao
+  disco, morre na hora com `remove` (e encerra o SSE aberto) e a camada `device_token_layer` roda em todo listener do dono, também sem
+  Connect ligado. Outro tipo de token duplicaria tudo isso.
+- **Limite.** A credencial alcança o que um aparelho do dono alcança, e o cartão diz isso: ficam de fora só as
+  rotas que recusam aparelho (senha do dono, tokens dos peers, emissão de credencial). Reduzir isso pede um escopo por credencial, que
+  a loja não tem.
+- **Uma entrada por servidor.** Dois computadores ligados ao mesmo servidor não têm chaves separadas: ligar no segundo troca a do
+  primeiro. Em troca, credencial perdida (arquivo apagado, resposta que não chegou) nunca se acumula. O id muda a cada
+  ligação: com o mesmo id, o primeiro computador, ao desligar, revogaria a chave do segundo.
+- **Endereço de loopback de outra máquina só avisa.** O `127.0.0.1` do pedido é da máquina da sessão. O app só reconhece a própria
+  máquina pelo loopback, e bloquear pegaria quem salvou este computador pelo IP da rede.
+- **Resposta em curso vence o prazo.** O pedido vale 10 min; se o dono clica no último instante, a espera segue até a chave ser emitida,
+  para o agente não dizer que ninguém respondeu.
+- **`http` só em loopback.** Fora dele o navegador não abre o microfone, e a chave passaria em claro pela rede.
+- **Evento próprio, não o `vault`.** O app anterior lê o corpo inteiro do `vault` com os tipos que conhece: um tipo novo esconderia
+  também os pedidos de senha.
+- **Sem prova ainda.** Compila, mas não rodou: o cartão no app, a entrega à página nos três sistemas e a revogação com a
+  máquina fora do ar.
 
 ## Assistente usa teto de uso da conta, não teto em dólar (17/12/2026)
 
@@ -12973,5 +13010,42 @@ O Assistente já via o que espera o dono e o que ele prometeu; faltava o outro l
   edição e não mandava a mensagem: a saída do nativo espera pouco, e o servidor só termina o que já recebeu.
 - **Por que sem "cobrar todas".** Decisão do mock aprovado: cada mensagem vai para outra pessoa, em nome dele, e ele lê antes.
 - **Limite.** Entre a virada do dia e a rodada seguinte, a entrega aparece sem a mensagem escrita, só com "Já veio".
+
+Os testes foram escritos e não rodaram na máquina de quem escreveu.
+
+## Sessões de todos os PCs numa rota (31/12/2026)
+
+A página do assistente próprio do dono mostrava só as sessões do PC onde ela roda. A tool `sessions` do MCP já juntava todos, mas esconde o
+PC que não responde e só atende agente; o app do Hangar fala com cada PC, porque tem a credencial de cada um.
+
+- **Por que uma rota no servidor.** A página tem uma credencial de aparelho, a de um PC. O servidor já guarda as dos outros no `peers.json`, e
+  elas não saem de lá.
+- **Por que dividir a leitura por 3 s.** Cada pedido vira uma chamada por PC. Várias telas abertas, relendo sozinhas, multiplicariam isso.
+- **Por que repetir uma vez.** O endereço salvo que não responde gasta o prazo antes de o Connect ser tentado, e o PC apareceria fora do ar
+  com o Connect no ar. A repetição já começa pelo outro caminho.
+- **Por que 1,2 s para quem já estava fora.** A resposta sai quando o último PC termina: um PC desligado seguraria as sessões dos outros a cada
+  leitura. O prazo fica acima do `CUT_AFTER` do `PeerClient`, senão a chamada cortada não anota o outro caminho.
+- **Limite.** Esta máquina gravada no próprio `peers.json` com outro nome aparece duas vezes, como na tool.
+
+## Responder a uma sessão de outro PC (31/12/2026)
+
+A página que lista as sessões de todos os PCs não conseguia responder às de fora: ela só tem a credencial de um. O repasse que já existia
+(`child_answer`, `send`) é de agente para agente e leva o remetente; aqui quem escreve é o dono.
+
+- **Por que lista fechada.** O repasse usa a credencial de dono daquele PC. Um caminho livre daria à página tudo o que ela abre, inclusive o que uma
+  credencial de aparelho não alcança.
+- **Por que o 401 de lá vira 502.** É a credencial deste PC recusada, não a da página; repassado, a página acharia que saiu da conta.
+- **Por que o 429 `erro_muitas_tentativas` também.** É o bloqueio por este PC repetir a credencial recusada; cru, a página acharia que a bloqueada é ela.
+- **Por que ter `code` não prova a recusa.** A fila da sessão que ainda abre grava e depois pode falhar com `queue_io` ou `runtime_reply_lost`, e o
+  `erro_envio_falhou` do "Conversar" quer dizer que o texto pode ter sido digitado. E falta de `code` não prova o contrário: `server_starting` vem como texto, e a
+  autenticação indisponível, em `error_code`; os dois saem antes de qualquer escrita.
+- **Por que o 502 vazio do Connect não se repete aqui.** Nas outras chamadas ele quer dizer que o Caddy não alcançou o Hangar, e o endereço salvo é tentado. O
+  Caddy também o dá quando o Hangar cai depois de receber, e com a espera longa da escrita isso duplicaria a mensagem. Não foi conferido num Caddy real.
+- **Por que 50 s de espera na escrita.** A sessão que troca de agente segura a porta de entrada por até 30 s, e com terminal a escrita só responde depois de
+  conferida na tela; prazo menor transformaria a recusa exata em incerta. Somados os 5 s de conexão do outro caminho, cabe nos 60 s da página. O histórico usa o
+  prazo comum.
+- **Por que levar `X-Hangar-Client` e `X-Hangar-Machine`.** Sem eles, o `/input` de lá apaga o aparelho guardado do dono, e o agente deixa de saber que ele está no celular.
+- **Limite.** O histórico vai inteiro a cada pedido, sem o `ETag` da rota de lá: a página só o lê ao abrir a conversa.
+- **Por que esta máquina é 404.** A página já fala com ela por `/api/sessions`; um segundo caminho local não acrescenta nada.
 
 Os testes foram escritos e não rodaram na máquina de quem escreveu.
