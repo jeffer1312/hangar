@@ -507,8 +507,9 @@ impl Hangar {
                 let html: Rc<str> = String::from_utf8_lossy(&bytes).into();
                 let host = super::page_fullscreen::Host { hangar: cx.entity().downgrade(), api, name, runtime: this.runtime.clone(),
                     window: window.window_handle() };
-                let page = super::page_card::PageRef { id: String::new(), title, height: None, heights: Default::default(), own_theme: true, url: None };
-                super::page_fullscreen::open(host, super::page_fullscreen::Source { page, html: Some(html), live: true, start: None, plain: true }, window, cx);
+                let page = super::page_card::PageRef { id: String::new(), title, height: None, heights: Default::default(), own_theme: true, url: None, presentation: None };
+                super::page_fullscreen::open(host, super::page_fullscreen::Source { page, html: Some(html), live: true, start: None, plain: true,
+                    home: super::presentation::Home::Session, reply_to: None }, window, cx);
             }
             Err(error) => {
                 crate::log_line(&format!("visual.page_failed status={:?} code={}", error.status, error.code.as_deref().unwrap_or("-")));
@@ -571,6 +572,8 @@ impl Hangar {
         let head = super::popup::anchor(div().relative().flex().items_center(), crate::tour::anchors::VISUAL_SCREENS)
             .child(title(Some(listing.pairs.len())));
         let body = div().flex().flex_col().child(head);
+        // O painel de estado só mostra seção com conteúdo.
+        if listing.pairs.is_empty() && self.state_side() { return None; }
         if listing.pairs.is_empty() {
             let empty = tr_shared("visual_empty", &[]);
             let end = empty.find('.').map_or(empty.len(), |at| at + 1);

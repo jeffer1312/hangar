@@ -217,7 +217,7 @@ async function ensureOk(res: Response, server?: Server | null): Promise<void> {
 //    `/api/claude-configs/<nome>` é o rótulo da conta. O diário promete, no topo do lib/diag.ts,
 //    não guardar caminho de arquivo do projeto — e sem `archive` nesta lista ele guardava, em toda
 //    retomada de conversa arquivada (é POST, então entra mesmo dando certo).
-const SEGMENTOS_OPACOS = /\/(sessions|servers|agents|archive|claude-configs|projects|codex-contas|antigravity-contas|conta-estado|credentials|login\/(?:oauth|command))\/[^/]+/g;
+const SEGMENTOS_OPACOS = /\/(sessions|servers|agents|archive|claude-configs|projects|codex-contas|antigravity-contas|conta-estado|credentials|presentations|login\/(?:oauth|command))\/[^/]+/g;
 
 // Id de entrada da fila; `reorder` é rota fixa e fica.
 const ID_DA_FILA = /\/queue\/(?!reorder(?:\/|$))[^/]+/g;
@@ -2730,7 +2730,7 @@ export async function getUpdateNotesEm(s: Server | null, fetcher?: typeof fetch)
 }
 
 /** Sobe junto com o `NEWS_APP_LEVEL` de `desktop-native/src/update/confirm.rs`. */
-export const NEWS_APP_LEVEL = 38;
+export const NEWS_APP_LEVEL = 39;
 
 /** Novidades das atualizações que este aparelho ainda não viu e este app sabe mostrar; `through` é o que marcar
  *  visto. Servidor sem a rota (404/405): `null`. */

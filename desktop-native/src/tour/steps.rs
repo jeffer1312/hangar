@@ -150,7 +150,8 @@ const fn sighted(step: Step) -> Tip { Tip { step, on_sight: true } }
 const fn called(step: Step) -> Tip { Tip { step, on_sight: false } }
 
 /// As dicas próprias, fora do tour: cada uma aparece uma vez, presa à peça dela.
-pub const TIPS: [Tip; 93] = [
+pub const TIPS: [Tip; 95] = [
+    sighted(step("presentation", anchors::PRESENTATION_OPEN, "tour_tip_presentation_title", "tour_tip_presentation_body")),
     sighted(step("tutorials", anchors::TUTORIAL_FIRST_CHAT, "tour_tip_tutorials_title", "tour_tip_tutorials_body")),
     sighted(step("tutorial-gallery", anchors::TUTORIAL_GALLERY, "tour_tip_gallery_title", "tour_tip_gallery_body")),
     sighted(step("my-messages", anchors::MY_MESSAGES, "tour_tip_my_messages_title", "tour_tip_my_messages_body")),
@@ -188,6 +189,7 @@ pub const TIPS: [Tip; 93] = [
     sighted(step("side-review", anchors::SIDE_REVIEW, "tour_tip_side_review_title", "tour_tip_side_review_body")),
     sighted(step("media", anchors::SIDE_MEDIA, "tour_tip_media_title", "tour_tip_media_body")),
     sighted(step("side-questions", anchors::SIDE_QUESTIONS, "tour_tip_side_questions_title", "tour_tip_side_questions_body")),
+    sighted(step("side-actions", anchors::SIDE_ACTIONS, "tour_tip_side_actions_title", "tour_tip_side_actions_body")),
     sighted(step("row-layout", anchors::ROW_LAYOUT, "tour_tip_row_layout_title", "tour_tip_row_layout_body")),
     sighted(step("connect-email", anchors::CONNECT_EMAIL, "tour_tip_connect_email_title", "tour_tip_connect_email_body")),
     sighted(step("connect-phones", anchors::CONNECT_PHONES, "tour_tip_connect_phones_title", "tour_tip_connect_phones_body")),

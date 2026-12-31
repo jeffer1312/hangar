@@ -6,7 +6,10 @@ import { reachedAgent } from './reachedAgent';
 import { hangarToolName, parseToolJson } from './toolSheet';
 import type { ChatEvent } from './types';
 
-export type HtmlPageRef = { id: string; title: string; height: number | null; heights: Record<string, number>; ownTheme: boolean; url?: string };
+export type HtmlPageRef = { id: string; title: string; height: number | null; heights: Record<string, number>; ownTheme: boolean; url?: string; presentation?: PageDeck };
+// Apresentação: na conversa só o cartão com o botão. `key` é a senha dos pedidos dela: um iframe de terceiro numa cena
+// também alcança a ponte.
+export type PageDeck = { key: string; scenes: number; summary?: string };
 export type PageFetchState = 'loading' | 'ready' | 'error' | 'expired';
 
 const MIN = 80;
@@ -33,6 +36,11 @@ export function htmlPageFromResult(toolName: string | null | undefined, result: 
   if (!page || typeof page.id !== 'string' || typeof page.title !== 'string') return null;
   const ref: HtmlPageRef = { id: page.id, title: page.title, height: typeof page.height === 'number' ? page.height : null,
     heights: cleanHeights(page.heights), ownTheme: page.own_theme === true };
+  const deck = page.presentation as { key?: unknown; scenes?: unknown; summary?: unknown } | undefined;
+  if (typeof deck?.key === 'string' && deck.key) {
+    ref.presentation = { key: deck.key, scenes: typeof deck.scenes === 'number' ? deck.scenes : 0 };
+    if (typeof deck.summary === 'string' && deck.summary.trim()) ref.presentation.summary = deck.summary;
+  }
   // Só http(s): o app abre esse endereço direto.
   if (typeof page.url === 'string' && /^https?:\/\//i.test(page.url)) ref.url = page.url;
   return ref;
@@ -186,7 +194,27 @@ export function pageExpandable(ref: HtmlPageRef, state: PageFetchState): boolean
   return !ref.url && state === 'ready';
 }
 
-export type HostMessage = { kind: 'height'; height: number; viewport: boolean } | { kind: 'link'; url: string } | { kind: 'copy'; text: string };
+export type HostMessage = { kind: 'height'; height: number; viewport: boolean } | { kind: 'link'; url: string } | { kind: 'copy'; text: string }
+  | { kind: 'presentation'; ask: PresentationAsk };
+
+// Pedido da apresentação (`ui/presentation`): gravar as escolhas, guardar, listar, abrir e apagar as guardadas, responder.
+export type PresentationAsk = { id: number; key: string } & (
+  | { op: 'state' | 'keep'; state: unknown } | { op: 'kept' } | { op: 'kept_open' | 'kept_delete'; page: string } | { op: 'message'; text: string });
+
+export function parsePresentationAsk(p: unknown): PresentationAsk | null {
+  if (!p || typeof p !== 'object') return null;
+  const { id, key, op, state, page, text } = p as Record<string, unknown>;
+  if (typeof id !== 'number' || typeof key !== 'string' || !key) return null;
+  if (op === 'state' || op === 'keep') return { id, key, op, state };
+  if (op === 'kept') return { id, key, op };
+  if ((op === 'kept_open' || op === 'kept_delete') && typeof page === 'string' && page) return { id, key, op, page };
+  if (op === 'message' && typeof text === 'string' && text.trim()) return { id, key, op, text };
+  return null;
+}
+
+// Script da resposta. `ok` nulo diz à página que o pedido chegou e ainda anda.
+export const presentationReply = (id: number, ok: boolean | null, data: unknown = null) =>
+  `window.__hangarReply&&window.__hangarReply(${id},${ok},${JSON.stringify(data)});true`;
 
 // Mensagem da página do agente, não confiável: só altura finita positiva, link http(s) e texto a copiar. Chega como texto
 // do WebView do app ou como objeto do postMessage do PWA.
@@ -200,6 +228,10 @@ export function parseHostMessage(data: unknown): HostMessage | null {
   const h = params?.height;
   if (method === 'ui/notifications/size-changed' && typeof h === 'number' && Number.isFinite(h) && h > 0) {
     return { kind: 'height', height: h, viewport: params?.viewport === true };
+  }
+  if (method === 'ui/presentation') {
+    const ask = parsePresentationAsk(params);
+    return ask && { kind: 'presentation', ask };
   }
   const url = params?.url;
   if (method === 'ui/open-link' && typeof url === 'string' && /^https?:\/\//i.test(url)) return { kind: 'link', url };
