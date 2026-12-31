@@ -7,18 +7,19 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use axum::body::to_bytes;
+use axum::body::{Body, to_bytes};
 use axum::extract::{ConnectInfo, Request, State};
-use axum::http::{Method, StatusCode};
+use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::response::Response;
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use hangar_placement::profile::{self, MachineCapabilities, MachineProfile, MachineService, normalize_machine_token};
 use hangar_placement::store::SaveError;
 use hangar_placement::{KnownRepo, MachineFacts};
 
+use crate::groups::peers::{PeerClient, PeerError};
 use crate::placement::facts;
 use crate::routes::{AppState, owner_gate};
 use crate::session_write::{detail_body, json_response};
@@ -27,6 +28,9 @@ const INITIAL_DELAY: Duration = Duration::from_secs(2);
 const REFRESH_EVERY: Duration = Duration::from_secs(120);
 const CACHE_TTL_SECS: i64 = 60;
 const PEER_TIMEOUT: Duration = Duration::from_secs(3);
+const PEER_SESSIONS_TIMEOUT: Duration = Duration::from_millis(2500);
+/// Várias telas abertas dividem a mesma leitura, em vez de cada uma chamar todos os PCs.
+const SESSIONS_TTL: Duration = Duration::from_secs(3);
 const MAX_PROFILE_BODY: usize = 32 * 1024;
 const MAX_REPOS_SUMMARY: usize = 5;
 const MAX_NOTES_SUMMARY_CHARS: usize = 90;
@@ -104,6 +108,8 @@ enum CacheState {
 pub struct Fleet {
     cache: RwLock<CacheState>,
     refresh_lock: tokio::sync::Mutex<()>,
+    /// A última resposta de `/api/fleet/sessions`; a trava segura quem pede durante a leitura.
+    sessions: tokio::sync::Mutex<Option<(Instant, Vec<u8>)>>,
 }
 
 impl Fleet {
@@ -176,6 +182,19 @@ impl Fleet {
         let st = st.clone();
         tokio::spawn(async move { crate::integrations::agent_index::write(&st).await });
         snap
+    }
+
+    /// O corpo de `GET /api/fleet/sessions`: as sessões desta máquina e as de cada peer ativo.
+    pub async fn sessions(&self, st: &AppState) -> Vec<u8> {
+        let mut last = self.sessions.lock().await;
+        if let Some((at, body)) = &*last
+            && at.elapsed() < SESSIONS_TTL
+        {
+            return body.clone();
+        }
+        let body = json!({"machines": collect_sessions(st).await}).to_string().into_bytes();
+        *last = Some((Instant::now(), body.clone()));
+        body
     }
 
     /// Resolve `raw` para a máquina local ou para uma chave ativa do `peers.json` (aceita id, server_id, rótulo, apelido e grafia tolerante).
@@ -253,6 +272,25 @@ pub async fn fleet_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
         .any(|(k, v)| k == "refresh" && matches!(v.as_ref(), "1" | "true"));
     let snap = st.fleet.snapshot(&st, refresh).await;
     json_response(StatusCode::OK, json!(snap))
+}
+
+/// `GET /api/fleet/sessions`: só do dono. O CORS vai também na recusa: quem lê é uma página de outra origem.
+pub async fn sessions_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+    let headers = req.headers().clone();
+    let admission = owner_gate(&st, peer, &req).await;
+    let mut response = match admission {
+        Err(refused) => refused,
+        Ok(_) => {
+            let body = st.fleet.sessions(&st).await;
+            let mut response = Response::new(Body::empty());
+            response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            let body = crate::routes::maybe_gzip_async(&headers, response.headers_mut(), body).await;
+            *response.body_mut() = Body::from(body);
+            response
+        }
+    };
+    crate::routes::cors(&headers, response.headers_mut());
+    response
 }
 
 /// `GET`/`PUT /api/machine/profile`: lê ou salva `~/.hangar/machine-profile.json` (só do dono).
@@ -625,6 +663,88 @@ fn pick_unique(matches: &[&FleetMachine]) -> Option<ResolveResult> {
     }
 }
 
+/// As chaves ativas do `peers.json`, sem a desta máquina.
+pub(crate) async fn other_ids(st: &AppState) -> Vec<String> {
+    let local_id = st.current_server_id();
+    let peers = st.peers.clone();
+    let keys = tokio::task::spawn_blocking(move || peers.enabled_ids()).await.unwrap_or_default();
+    keys.into_iter().filter(|key| local_id.is_empty() || *key != local_id).collect()
+}
+
+/// Por que a lista de sessões de um peer não veio.
+pub(crate) enum SessionsMiss {
+    Failed(PeerError),
+    TimedOut,
+    NotAList,
+}
+
+impl SessionsMiss {
+    pub(crate) fn text(&self, id: &str) -> String {
+        match self {
+            Self::Failed(error) => error.text(id),
+            Self::TimedOut => format!("{id}: sem resposta em {} ms", PEER_SESSIONS_TIMEOUT.as_millis()),
+            Self::NotAList => format!("{id}: a resposta não é uma lista de sessões"),
+        }
+    }
+}
+
+/// `GET /api/sessions` de cada peer, em paralelo e com prazo curto, na ordem de `ids`.
+pub(crate) async fn peer_sessions(peers: &Arc<PeerClient>, ids: Vec<String>) -> Vec<(String, Result<Vec<Value>, SessionsMiss>)> {
+    let calls = ids.into_iter().map(|id| {
+        let peers = peers.clone();
+        async move {
+            let call = peers.call(&id, reqwest::Method::GET, "/api/sessions", None);
+            let rows = match tokio::time::timeout(PEER_SESSIONS_TIMEOUT, call).await {
+                Ok(Ok(Some(Value::Array(rows)))) => Ok(rows),
+                Ok(Ok(_)) => Err(SessionsMiss::NotAList),
+                Ok(Err(error)) => Err(SessionsMiss::Failed(error)),
+                Err(_) => Err(SessionsMiss::TimedOut),
+            };
+            (id, rows)
+        }
+    });
+    join_all(calls).await
+}
+
+/// Um PC em `GET /api/fleet/sessions`. A lista que não veio leva `error`: vazia, ela diria "nenhuma sessão".
+#[derive(Serialize)]
+struct MachineSessions {
+    id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    this_machine: bool,
+    online: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+    sessions: Vec<Value>,
+}
+
+async fn collect_sessions(st: &AppState) -> Vec<MachineSessions> {
+    let local_id = st.current_server_id();
+    let ids = other_ids(st).await;
+    let (local, remote, known) = tokio::join!(
+        crate::list::hub::owner_rows(st),
+        peer_sessions(&st.peers, ids),
+        st.fleet.cached(&st.hangar_dir),
+    );
+    let mut names: HashMap<String, String> = known
+        .map(|snap| snap.machines.into_iter().filter_map(|m| Some((m.id, m.profile?.label?))).collect())
+        .unwrap_or_default();
+    let mut entry = |id: String, this_machine: bool, rows: Result<Vec<Value>, String>| {
+        let (sessions, error) = match rows {
+            Ok(rows) => (rows, None),
+            Err(error) => (Vec::new(), Some(error)),
+        };
+        MachineSessions { name: names.remove(&id), id, this_machine, online: this_machine || error.is_none(), error, sessions }
+    };
+    let mut machines = vec![entry(if local_id.is_empty() { "local".into() } else { local_id }, true, local)];
+    machines.extend(remote.into_iter().map(|(id, rows)| {
+        let rows = rows.map_err(|miss| miss.text(&id));
+        entry(id, false, rows)
+    }));
+    machines
+}
+
 async fn collect_snapshot(st: &Arc<AppState>, previous: Option<&FleetSnapshot>) -> FleetSnapshot {
     let local_id = st.current_server_id();
     let prev_by_id: HashMap<&str, &FleetMachine> = previous
@@ -653,9 +773,7 @@ async fn collect_snapshot(st: &Arc<AppState>, previous: Option<&FleetSnapshot>) 
         }
     };
 
-    let peers = st.peers.clone();
-    let keys = tokio::task::spawn_blocking(move || peers.enabled_ids()).await.unwrap_or_default();
-    let shared_keys: Vec<String> = keys.into_iter().filter(|key| local_id.is_empty() || *key != local_id).collect();
+    let shared_keys = other_ids(st).await;
     let remote_futures = shared_keys
         .iter()
         .cloned()

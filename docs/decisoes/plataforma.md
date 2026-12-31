@@ -302,6 +302,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Fim de turno do loop e do `then`, e a retomada na subida, releem a lista que falhou (2 s dobrando até
   60 s) enquanto houver loop ativo ou vínculo; transição nova da sessão cancela, para não dar duas voltas.
   Medidas em [plataforma.md](#lista-do-dono-no-hangar-server).
+- **As sessões de todos os PCs saem de uma leitura só, e PC que falha aparece com o motivo.** `GET /api/fleet/sessions` (`fleet.rs`, só do dono)
+  e a tool `sessions` do MCP chamam os PCs pela mesma `peer_sessions`, em paralelo e com prazo curto. Na rota, quem pede junto divide a leitura,
+  e a lista que não veio leva `error`, nunca só uma lista vazia. [Motivo](#sessões-de-todos-os-pcs-numa-rota-31122026).
 - **A lista ao vivo só manda a diferença a quem anuncia `list_delta=1` (o app do celular), e ela sai do que aquela conexão recebeu.**
   A base é o último quadro da própria conexão ou o retrato que o `GET` com `list_delta=1` entregou ao mesmo leitor (`x-hangar-list-rev` → `list_rev`),
   nunca o último publicado. O convidado tem a diferença calculada sobre as linhas já recortadas dele, e o `seq` é sorteado: número em
@@ -12975,3 +12978,13 @@ O Assistente já via o que espera o dono e o que ele prometeu; faltava o outro l
 - **Limite.** Entre a virada do dia e a rodada seguinte, a entrega aparece sem a mensagem escrita, só com "Já veio".
 
 Os testes foram escritos e não rodaram na máquina de quem escreveu.
+
+## Sessões de todos os PCs numa rota (31/12/2026)
+
+A página do assistente próprio do dono mostrava só as sessões do PC onde ela roda. A tool `sessions` do MCP já juntava todos, mas esconde o
+PC que não responde e só atende agente; o app do Hangar fala com cada PC, porque tem a credencial de cada um.
+
+- **Por que uma rota no servidor.** A página tem uma credencial de aparelho, a de um PC. O servidor já guarda as dos outros no `peers.json`, e
+  elas não saem de lá.
+- **Por que dividir a leitura por 3 s.** Cada pedido vira uma chamada por PC. Várias telas abertas, relendo sozinhas, multiplicariam isso.
+- **Limite.** Esta máquina gravada no próprio `peers.json` com outro nome aparece duas vezes, como na tool.

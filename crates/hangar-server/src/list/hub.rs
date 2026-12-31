@@ -1485,12 +1485,7 @@ pub async fn list(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInf
             Err(()) => return unavailable(&st, req.headers(), ListError { code: "guests_worker_failed", detail: "" }),
         }
     } else { match &guest {
-        None => {
-            let mut rows = visible(&produced);
-            let fallen = st.list.env().dirs.as_ref().map(|dirs| crate::session_open::fallen::rows(&dirs.home, &rows)).unwrap_or_default();
-            rows.extend(fallen.iter());
-            list_view(rows.iter().copied())
-        }
+        None => owner_view(&st, &produced),
         Some((guest, share)) => list_view(&guest_rows(visible(&produced), guest, &guest_requests(guest, &share.access_requests))),
     }};
     let view = match view {
@@ -1508,6 +1503,27 @@ pub async fn list(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInf
     *resp.body_mut() = Body::from(body);
     cors(req.headers(), resp.headers_mut());
     resp
+}
+
+/// O que o dono vê: as sessões vivas e as que caíram e dá para reabrir.
+fn owner_view(st: &AppState, produced: &Produced) -> serde_json::Result<ListView> {
+    let mut rows = visible(produced);
+    let fallen = st.list.env().dirs.as_ref().map(|dirs| crate::session_open::fallen::rows(&dirs.home, &rows)).unwrap_or_default();
+    rows.extend(fallen.iter());
+    list_view(rows.iter().copied())
+}
+
+/// As linhas de `GET /api/sessions` do dono, para quem as junta com as de outros PCs. O erro é a frase da falha.
+pub(crate) async fn owner_rows(st: &AppState) -> Result<Vec<Value>, String> {
+    let read = async {
+        let broken = |_| ListError { code: "list_unserializable", detail: "" };
+        let view = owner_view(st, &st.list.snapshot().await?).map_err(broken)?;
+        serde_json::from_str(&view.array()).map_err(broken)
+    };
+    read.await.map_err(|e: ListError| {
+        st.diag.report("rust.list_route_failed", "", e.code, "lista do dono indisponível para a frota");
+        unavailable_detail(&e)["msg"].as_str().unwrap_or(e.code).to_owned()
+    })
 }
 
 /// 503 no formato do `api.py` (`_mux_indisponivel`, `_lista_indisponivel`): "não sei quais sessões

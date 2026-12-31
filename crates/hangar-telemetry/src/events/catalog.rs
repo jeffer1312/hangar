@@ -699,7 +699,7 @@ pub const API_ROUTES: &[(&str, &str)] = &[
     ("/api/claude/commands", "claude.commands"), ("/api/harness/conserto/{}", "harness.conserto.item"),
     ("/api/dream/runs/{}/calls", "dream.runs.calls"), ("/api/dream/runs/{}/undo", "dream.runs.undo"),
     ("/api/sessions/{}/model/options", "sessions.model.options"), ("/api/archive/{}/{}/history", "archive.history"),
-    ("/api/own-assistant", "own_assistant"), ("/api/orgs", "orgs"), ("/api/orgs/profile", "orgs.profile"), ("/api/orgs/join", "orgs.join"),
+    ("/api/fleet/sessions", "fleet.sessions"), ("/api/own-assistant", "own_assistant"), ("/api/orgs", "orgs"), ("/api/orgs/profile", "orgs.profile"), ("/api/orgs/join", "orgs.join"),
     ("/api/orgs/invites", "orgs.invites"), ("/api/orgs/{}/members", "orgs.members"),
     ("/api/orgs/{}/members/{}", "orgs.members.item"), ("/api/orgs/{}/join-invites", "orgs.join_invites"),
     ("/api/orgs/{}/join-invites/{}", "orgs.join_invites.item"), ("/api/orgs/invites/{}", "orgs.invites.item"),

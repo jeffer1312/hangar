@@ -2351,6 +2351,64 @@ async fn fleet_machines_sessions_and_alias_resolution() {
     assert!(first_text(&self_alias).contains("é esta sessão"), "{self_alias}");
 }
 
+/// `GET /api/fleet/sessions`: esta máquina e cada PC com as linhas como vieram, o que não responde à vista com o motivo,
+/// e pedidos juntos numa leitura só. A página do assistente lê com a credencial de aparelho, de outra origem.
+#[tokio::test(flavor = "multi_thread")]
+async fn fleet_sessions_route_joins_every_machine_and_shares_one_read() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let rows = json!([{"name": "task-101", "state": "idle", "cwd": "C:\\Work", "provider": "claude", "so_de_la": {"n": 1}}]);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (served, seen) = (rows.clone(), calls.clone());
+    let peer_app = axum::Router::new().route("/api/sessions", axum::routing::get(move || {
+        seen.fetch_add(1, Ordering::SeqCst);
+        let served = served.clone();
+        async move { hangar_core::http::json_response(axum::http::StatusCode::OK, served) }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let peer_addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, peer_app).await.unwrap() });
+    let (_dir, peers) = peer_client(json!({
+        "lab": {"base_url": format!("http://{peer_addr}"), "token": "tok-lab"},
+        "off": {"base_url": "http://127.0.0.1:1", "token": "tok-off"},
+        "skipped": {"base_url": format!("http://{peer_addr}"), "token": "tok-skipped", "enabled": false}
+    }));
+    let s = scene_tuned(true, Some(peers), false, "laptop-main", Share::Absent, |state| {
+        isolated_accounts(state);
+        state.connect_devices = Arc::new(hangar_server::connect::devices::Store::new(state.origins_home.join("connect"), None));
+    }).await;
+
+    let (first, second) = tokio::join!(s.state.fleet.sessions(&s.state), s.state.fleet.sessions(&s.state));
+    assert_eq!(first, second);
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "dois pedidos juntos leem cada PC uma vez");
+
+    let url = format!("http://{}/api/fleet/sessions", s.addr);
+    let read = |token: String| client().get(&url).bearer_auth(token).header("origin", "https://assistente.example").send();
+    let (_, device) = s.state.connect_devices.enroll("assistente").unwrap();
+    let answer = read(device).await.unwrap();
+    assert_eq!(answer.status(), 200);
+    assert_eq!(answer.headers()["access-control-allow-origin"], "*");
+    let text = answer.text().await.unwrap();
+    assert!(!text.contains("tok-lab") && !text.contains("tok-off"), "token de PC na resposta");
+    let body: Value = serde_json::from_str(&text).unwrap();
+    let machines = body["machines"].as_array().unwrap();
+    assert_eq!(machines.iter().map(|m| m["id"].as_str().unwrap()).collect::<Vec<_>>(), ["laptop-main", "lab", "off"]);
+
+    let own: Value = client().get(format!("http://{}/api/sessions", s.addr)).bearer_auth(OWNER).send().await.unwrap().json().await.unwrap();
+    let names = |rows: &Value| rows.as_array().unwrap().iter().map(|r| r["name"].clone()).collect::<Vec<_>>();
+    assert_eq!((&machines[0]["this_machine"], &machines[0]["online"]), (&json!(true), &json!(true)));
+    assert!(!names(&own).is_empty());
+    assert_eq!(names(&machines[0]["sessions"]), names(&own));
+    assert_eq!((&machines[1]["this_machine"], &machines[1]["online"], &machines[1]["sessions"]), (&json!(false), &json!(true), &rows));
+    assert!(machines[1].get("error").is_none(), "{}", machines[1]);
+    assert_eq!((&machines[2]["online"], &machines[2]["sessions"]), (&json!(false), &json!([])));
+    assert!(machines[2]["error"].as_str().is_some_and(|e| !e.is_empty()), "{}", machines[2]);
+
+    let stranger = read("errado".into()).await.unwrap();
+    assert_eq!(stranger.status(), 401);
+    assert_eq!(stranger.headers()["access-control-allow-origin"], "*", "a página lê o motivo da recusa");
+    server.abort();
+}
+
 /// Sessão compartilhada (convite ativo) nunca vê a frota do dono em `machines`, `who_am_i` ou `sessions`.
 #[tokio::test(flavor = "multi_thread")]
 async fn fleet_mcp_tools_enforce_shared_session_guard() {

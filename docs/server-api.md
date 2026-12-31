@@ -51,6 +51,12 @@ sai a lista inteira. Vale igual para convidado, sobre as linhas que ele vê.
 das sessões nascem, para ler) e `PUT` grava `name` e/ou `folder` (`""` volta à padrão). `POST /api/sessions` com
 `assistant_folder: true` e `name`, sem `cwd`, abre em `<base>/<name>`, criada se faltar.
 
+**Sessões de todos os PCs (somente o dono):** `GET /api/fleet/sessions` devolve `{machines: [{id, name?, this_machine, online, error?, sessions}]}`, esta
+máquina primeiro e depois cada PC ativo do `peers.json`. `sessions` traz as linhas de `GET /api/sessions` como cada PC as deu, e `name` é o rótulo do
+perfil da máquina. O PC cuja lista não veio aparece com `online: false`, o motivo em `error` e `sessions` vazia; se a lista que falhou é a daqui, vem
+`error` com `online: true`. Cada PC tem 2,5 s para responder, e pedidos em até 3 s dividem a mesma leitura. Uma página de outra origem pode ler, com a
+credencial de aparelho do dono no `Authorization`.
+
 **Cauda sem a saída das ferramentas:** `GET /api/sessions/{name}/history?limit=N&lite=1` devolve os mesmos eventos, com os mesmos ids, ordem e cursor, sem os textos
 acima de 512 bytes das chamadas antigas. O evento que perdeu texto leva `lite` (`{"result_lines"?}`); no resultado, `result` vem nulo e `result_lines` conta as linhas
 dele. Vão inteiros: as 8 últimas chamadas, erro, chamada sem resultado, ferramenta com cartão próprio (`SHOWN_WHOLE`, em `work_summary.rs`), caminho, comando, `patch` e a
