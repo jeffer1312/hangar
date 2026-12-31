@@ -42,8 +42,8 @@ pub const OPEN_TIMEOUT: Duration = Duration::from_secs(150);
 /// Leitura e prazo total de quem espera a outra máquina clonar um repositório: acima dos 10 min que ela
 /// dá ao `git clone`, senão quem pede desiste com o clone ainda correndo lá.
 pub const CLONE_TIMEOUT: Duration = Duration::from_secs(660);
-/// Cada leitura do `download`: cobre a miniatura que o outro PC ainda vai gerar e a pausa de uma rede lenta.
-const DOWNLOAD_READ_TIMEOUT: Duration = Duration::from_secs(20);
+/// Cada leitura do `open`: cobre a miniatura que o outro PC ainda vai gerar e a pausa de uma rede lenta.
+const STREAM_READ_TIMEOUT: Duration = Duration::from_secs(20);
 /// Corpo com senha sem `Content-Length`: cobre a maior senha do cofre (16 KiB) com todo byte
 /// escapado no JSON, para o vetor não crescer.
 const SECRET_RESERVE: usize = 128 * 1024;
@@ -267,8 +267,8 @@ struct Connections {
     cloning: OnceLock<reqwest::Client>,
     /// `send_secret` (curto e longo): sem redirect.
     secret: OnceLock<reqwest::Client>,
-    /// `download`: sem redirect e sem prazo total.
-    downloading: OnceLock<reqwest::Client>,
+    /// `open`: sem redirect e sem prazo total.
+    reading: OnceLock<reqwest::Client>,
     long: OnceLock<reqwest::Client>,
     ssh: Mutex<HashMap<String, tunnel::Slot>>,
 }
@@ -544,7 +544,7 @@ impl PeerClient {
     }
 
     /// Repassa um pedido a uma sessão de lá: corpo cru nos dois sentidos (a resposta até `limit`), status 2xx exato e sem
-    /// redirect. A escrita espera `RELAY_WRITE_TIMEOUT`; o `GET`, o prazo do `call`. O `bool` da falha é o do `call_unsent`.
+    /// redirect. A escrita espera `RELAY_WRITE_TIMEOUT`; o `GET`, o prazo do `call` (a leitura grande vai pelo `open`). O `bool` da falha é o do `call_unsent`.
     pub async fn relay(&self, server: &str, method: reqwest::Method, path: &str, headers: &[(&'static str, String)], body: Option<bytes::Bytes>, limit: usize)
         -> Result<(u16, Zeroizing<Vec<u8>>), (PeerError, bool)> {
         let book = self.book.clone();
@@ -562,19 +562,27 @@ impl PeerClient {
         }).await
     }
 
-    /// Um arquivo de lá, em fluxo: volta com os cabeçalhos lidos e o corpo por ler, sem prazo total (um vídeo leva o tempo
-    /// que levar). O 304 e o 416 são resposta, não recusa: quem pediu o trecho ou a revalidação precisa deles.
-    pub async fn download(&self, server: &str, path: &str, headers: &[(&'static str, String)]) -> Result<reqwest::Response, (PeerError, bool)> {
+    /// Uma leitura de lá com o corpo ainda por ler: arquivo em fluxo ou histórico grande. Só há prazo por leitura, porque um vídeo
+    /// ou uma rede lenta levam o tempo que levarem. O 304 e o 416 são resposta: quem pediu a revalidação ou o trecho precisa deles.
+    /// Desistir no meio ou esperar demais por um arquivo não diz nada sobre o caminho, e por isso não troca a rota da máquina.
+    pub async fn open(&self, server: &str, path: String, headers: Vec<(&'static str, String)>) -> Result<reqwest::Response, (PeerError, bool)> {
+        let (client, server) = (self.clone(), server.to_owned());
+        // Em tarefa própria, o pedido largado termina sozinho em vez de cair no `Cut`.
+        tokio::spawn(async move { client.open_now(&server, &path, &headers).await }).await
+            .unwrap_or_else(|_| Err((PeerError::Transport("a leitura foi interrompida".into()), false)))
+    }
+
+    async fn open_now(&self, server: &str, path: &str, headers: &[(&'static str, String)]) -> Result<reqwest::Response, (PeerError, bool)> {
         let book = self.book.clone();
         let key = server.to_owned();
         let cfg = tokio::task::spawn_blocking(move || book.get(&key)).await.ok().flatten().ok_or((PeerError::Unknown, true))?;
-        let http = match self.connections.downloading.get() {
+        let http = match self.connections.reading.get() {
             Some(http) => http,
             None => {
                 let built = hangar_core::net::http_client().redirect(reqwest::redirect::Policy::none())
-                    .connect_timeout(CONNECT_TIMEOUT).read_timeout(DOWNLOAD_READ_TIMEOUT).build()
+                    .connect_timeout(CONNECT_TIMEOUT).read_timeout(STREAM_READ_TIMEOUT).build()
                     .map_err(|e| (transport(server, &e), true))?;
-                self.connections.downloading.get_or_init(|| built)
+                self.connections.reading.get_or_init(|| built)
             }
         };
         self.over_routes(server, &cfg, false, |_, _, base, token| {
@@ -582,18 +590,9 @@ impl PeerClient {
             async move {
                 let mut req = http.get(url).bearer_auth(token);
                 for (name, value) in headers { req = req.header(*name, value); }
-                let mut resp = req.send().await.map_err(|e| Failed::from_send(server, &e))?;
-                let status = resp.status();
-                if status.is_success() || matches!(status.as_u16(), 304 | 416) { return Ok(resp); }
-                let mut raw = Vec::new();
-                let complete = loop {
-                    match resp.chunk().await {
-                        Ok(Some(chunk)) if raw.len() + chunk.len() <= MAX_BODY => raw.extend_from_slice(&chunk),
-                        Ok(None) => break true,
-                        Ok(Some(_)) | Err(_) => break false,
-                    }
-                };
-                Err(Failed::refused(status, &raw, complete))
+                let resp = req.send().await.map_err(|e| Failed { lost: !e.is_connect() && !e.is_timeout(), ..Failed::from_send(server, &e) })?;
+                if resp.status().is_success() || matches!(resp.status().as_u16(), 304 | 416) { return Ok(resp); }
+                Err(refusal(resp).await)
             }
         }).await
     }
@@ -672,17 +671,12 @@ impl PeerClient {
                 for (name, value) in headers { req = req.header(*name, value); }
                 let mut resp = req.send().await.map_err(|e| Failed::from_send(server, &e))?;
                 let status = resp.status();
+                if !status.is_success() { return Err(refusal(resp).await); }
                 let mut raw = Vec::new();
-                let complete = loop {
-                    match resp.chunk().await {
-                        Ok(Some(chunk)) if raw.len() + chunk.len() <= MAX_BODY => raw.extend_from_slice(&chunk),
-                        Ok(Some(_)) => break false,
-                        Ok(None) => break true,
-                        Err(e) if status.is_success() => return Err(Failed::lost(transport(server, &e))),
-                        Err(_) => break false,
-                    }
-                };
-                if !status.is_success() { return Err(Failed::refused(status, &raw, complete)); }
+                while let Some(chunk) = resp.chunk().await.map_err(|e| Failed::lost(transport(server, &e)))? {
+                    if raw.len() + chunk.len() > MAX_BODY { break; }
+                    raw.extend_from_slice(&chunk);
+                }
                 Ok((status.as_u16(), serde_json::from_slice(&raw).ok()))
             }
         }).await.map_err(|(e, _)| e)
@@ -765,6 +759,21 @@ impl Failed {
         };
         Self { bare_502, ..Self::sent(PeerError::Refused { status: status.as_u16(), detail }) }
     }
+}
+
+/// A recusa com o corpo dela, até `MAX_BODY`.
+async fn refusal(mut resp: reqwest::Response) -> Failed {
+    let status = resp.status();
+    let mut raw = Vec::new();
+    let (complete, lost) = loop {
+        match resp.chunk().await {
+            Ok(Some(chunk)) if raw.len() + chunk.len() <= MAX_BODY => raw.extend_from_slice(&chunk),
+            Ok(Some(_)) => break (false, false),
+            Ok(None) => break (true, false),
+            Err(_) => break (false, true),
+        }
+    };
+    Failed { lost, ..Failed::refused(status, &raw, complete) }
 }
 
 /// Uma tentativa do `send_secret` ou do `relay`, com o corpo 2xx cru em `Zeroizing`.

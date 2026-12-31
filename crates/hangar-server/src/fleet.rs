@@ -42,6 +42,8 @@ const SESSION_ACTIONS: [(&str, Method); 5] =
 /// de fora: por aqui só abre o que a conversa cita.
 const HISTORY_QUERY: &[&str] = &["limit", "lite", "before", "work", "work_from", "work_to", "no_reopen"];
 const FILE_QUERY: &[&str] = &["path", "w", "download"];
+const HISTORY_PAGE: &str = "x-hangar-history-page";
+const NOT_JSON: &str = "corpo que não é JSON";
 const FILE_REQUEST_HEADERS: [&str; 3] = ["range", "if-range", "if-none-match"];
 const FILE_RESPONSE_HEADERS: [&str; 12] = ["content-type", "content-length", "content-range", "content-disposition", "content-security-policy",
     "accept-ranges", "cache-control", "etag", "last-modified", "referrer-policy", "vary", "x-content-type-options"];
@@ -317,6 +319,9 @@ pub async fn session_route(
         (Ok(_), Err(_)) => crate::routes::not_found(&headers),
     };
     crate::routes::cors(&headers, response.headers_mut());
+    if headers.contains_key(axum::http::header::ORIGIN) && response.headers().contains_key(HISTORY_PAGE) {
+        response.headers_mut().insert(axum::http::header::ACCESS_CONTROL_EXPOSE_HEADERS, axum::http::HeaderValue::from_static("ETag, X-Hangar-History-Page"));
+    }
     response
 }
 
@@ -327,34 +332,49 @@ async fn relay(st: &AppState, machine: &str, name: &str, action: &str, req: Requ
     if !listed || matches!(name, "." | "..") { return crate::routes::not_found(&headers); }
     if !other_ids(st).await.iter().any(|id| id == machine) { return machine_unknown(st, machine); }
     let path = format!("/api/sessions/{}/{action}", hangar_core::http::path_segment(name));
-    if action == "file" {
-        let asked = picked(&headers, &FILE_REQUEST_HEADERS);
-        return match st.peers.download(machine, &with_query(path, &req, FILE_QUERY), &asked).await {
-            Ok(file) => file_response(file),
-            Err((error, unsent)) => relay_refused(st, machine, action, error, unsent),
+    if req.method() == Method::GET {
+        let (keys, asked) = if action == "file" { (FILE_QUERY, picked(&headers, &FILE_REQUEST_HEADERS)) } else { (HISTORY_QUERY, Vec::new()) };
+        return match st.peers.open(machine, with_query(path, &req, keys), asked).await {
+            Ok(file) if action == "file" => file_response(file),
+            Ok(page) => history_response(machine, &headers, page).await,
+            Err((error, unsent)) => relay_refused(st, machine, action, error, unsent, true),
         };
     }
-    let read = action == "history";
-    let sent = if read {
-        st.peers.relay(machine, reqwest::Method::GET, &with_query(path, &req, HISTORY_QUERY), &[], None, BODY_LIMIT).await
-    } else {
-        if !crate::session_write::input::json_content_type(&headers) { return invalid_body(&headers); }
-        let Ok(body) = to_bytes(req.into_body(), BODY_LIMIT).await else { return too_large(&headers) };
-        let source = crate::session_write::message_source::declared_source(&headers).map_or("excluded", |source| source.as_str());
-        let mut origin = vec![("x-hangar-message-source", source.to_owned())];
-        origin.extend(picked(&headers, &ORIGIN_HEADERS));
-        st.peers.relay(machine, reqwest::Method::POST, &path, &origin, Some(body), BODY_LIMIT).await
-    };
-    match sent {
+    if !crate::session_write::input::json_content_type(&headers) { return invalid_body(&headers); }
+    let Ok(body) = to_bytes(req.into_body(), BODY_LIMIT).await else { return too_large(&headers) };
+    let source = crate::session_write::message_source::declared_source(&headers).map_or("excluded", |source| source.as_str());
+    let mut origin = vec![("x-hangar-message-source", source.to_owned())];
+    origin.extend(picked(&headers, &ORIGIN_HEADERS));
+    match st.peers.relay(machine, reqwest::Method::POST, &path, &origin, Some(body), BODY_LIMIT).await {
         // Página de login de uma rede no meio também responde 200.
-        Ok((_, raw)) if serde_json::from_slice::<serde::de::IgnoredAny>(&raw).is_err() => relay_failed(machine, action, "corpo que não é JSON", None, read),
+        Ok((_, raw)) if !is_json(&raw) => relay_failed(machine, action, NOT_JSON, None, false),
         Ok((status, mut raw)) => {
             let mut response = crate::routes::json_compressed(&headers, std::mem::take(&mut *raw)).await;
             *response.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
             response
         }
-        Err((error, unsent)) => relay_refused(st, machine, action, error, unsent),
+        Err((error, unsent)) => relay_refused(st, machine, action, error, unsent, false),
     }
+}
+
+fn is_json(raw: &[u8]) -> bool { serde_json::from_slice::<serde::de::IgnoredAny>(raw).is_ok() }
+
+/// O histórico com o cabeçalho que diz se aquele PC entendeu o corte: um Hangar antigo ignora `before` e devolve a cauda.
+async fn history_response(machine: &str, headers: &axum::http::HeaderMap, mut page: reqwest::Response) -> Response {
+    let answered = page.headers().get(HISTORY_PAGE).cloned();
+    let mut raw = Vec::new();
+    loop {
+        match page.chunk().await {
+            Ok(Some(chunk)) if raw.len() + chunk.len() <= BODY_LIMIT => raw.extend_from_slice(&chunk),
+            Ok(Some(_)) => return relay_failed(machine, "history", "histórico acima do limite", None, true),
+            Ok(None) => break,
+            Err(error) => return relay_failed(machine, "history", &format!("a leitura caiu no meio: {}", error.without_url()), None, true),
+        }
+    }
+    if !is_json(&raw) { return relay_failed(machine, "history", NOT_JSON, None, true); }
+    let mut response = crate::routes::json_compressed(headers, raw).await;
+    if let Some(value) = answered { response.headers_mut().insert(HISTORY_PAGE, value); }
+    response
 }
 
 fn picked(headers: &axum::http::HeaderMap, names: &[&'static str]) -> Vec<(&'static str, String)> {
@@ -368,8 +388,8 @@ fn with_query(path: String, req: &Request, keys: &[&str]) -> String {
     if query.is_empty() { path } else { format!("{path}?{query}") }
 }
 
-/// O arquivo passa sem ser guardado aqui. Sem a política de lá (a página de login de uma rede no meio), o conteúdo não roda
-/// script na origem deste servidor.
+/// O arquivo passa sem ser guardado aqui. Página sem política própria roda isolada da origem deste servidor: a do Hangar de lá já
+/// se isola num quadro, e a de login de uma rede no meio, não.
 fn file_response(file: reqwest::Response) -> Response {
     let mut response = Response::new(axum::body::Body::empty());
     *response.status_mut() = file.status();
@@ -377,16 +397,19 @@ fn file_response(file: reqwest::Response) -> Response {
     for name in FILE_RESPONSE_HEADERS {
         if let Some(value) = file.headers().get(name) { headers.insert(name, value.clone()); }
     }
-    if !headers.contains_key("x-content-type-options") {
-        headers.insert("content-security-policy", axum::http::HeaderValue::from_static("sandbox; script-src 'none'"));
+    // No 304 os cabeçalhos atualizam a cópia do navegador: nada pode entrar além do que veio.
+    if file.status() != StatusCode::NOT_MODIFIED {
+        let kind = headers.get("content-type").and_then(|kind| kind.to_str().ok()).unwrap_or("text/html").to_ascii_lowercase();
+        if !headers.contains_key("content-security-policy") && (kind.starts_with("text/html") || kind.contains("xml")) {
+            headers.insert("content-security-policy", axum::http::HeaderValue::from_static("sandbox allow-scripts allow-popups"));
+        }
         headers.insert("x-content-type-options", axum::http::HeaderValue::from_static("nosniff"));
     }
     *response.body_mut() = axum::body::Body::from_stream(file.bytes_stream());
     response
 }
 
-fn relay_refused(st: &AppState, machine: &str, action: &str, error: PeerError, unsent: bool) -> Response {
-    let read = matches!(action, "history" | "file");
+fn relay_refused(st: &AppState, machine: &str, action: &str, error: PeerError, unsent: bool, read: bool) -> Response {
     let (status, detail) = match error {
         PeerError::Unknown => return machine_unknown(st, machine),
         PeerError::Refused { status, detail } => (status, detail),

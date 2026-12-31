@@ -2447,7 +2447,11 @@ async fn fleet_sessions_route_relays_replies_and_history_as_they_came() {
             let (status, answer) = match uri.path().rsplit('/').next() {
                 Some("input") => (StatusCode::ACCEPTED, json!({"ok": true, "queue_id": "q1"})),
                 Some("answer") => (StatusCode::CONFLICT, refused),
-                Some("history") => (StatusCode::OK, json!([{"kind": "user_msg", "id": "u1", "text": "oi"}])),
+                Some("history") => {
+                    let mut page = hangar_core::http::json_response(StatusCode::OK, json!([{"kind": "user_msg", "id": "u1", "text": "oi"}]));
+                    page.headers_mut().insert("x-hangar-history-page", "before".parse().unwrap());
+                    return page;
+                }
                 _ => (StatusCode::OK, json!({"ok": true})),
             };
             hangar_core::http::json_response(status, answer)
@@ -2473,6 +2477,10 @@ async fn fleet_sessions_route_relays_replies_and_history_as_they_came() {
         async move {
             let response = request.send().await.unwrap();
             assert_eq!(response.headers()["access-control-allow-origin"], "*");
+            if response.url().path().ends_with("/history") && response.status() == 200 {
+                assert_eq!(response.headers()["x-hangar-history-page"], "before", "sem ele, quem lê não sabe se o corte foi entendido");
+                assert_eq!(response.headers()["access-control-expose-headers"], "ETag, X-Hangar-History-Page");
+            }
             let (status, text) = (response.status().as_u16(), response.text().await.unwrap());
             assert!(!text.contains("tok-lab") && !text.contains("tok-skipped"), "token de PC na resposta");
             (status, serde_json::from_str::<Value>(&text).unwrap())
@@ -2508,7 +2516,7 @@ async fn fleet_sessions_route_relays_replies_and_history_as_they_came() {
 }
 
 /// O arquivo de uma sessão de outro PC chega com o trecho pedido e a política dele; a credencial da página e o `root` ficam aqui, e
-/// a resposta que não é do Hangar não roda script nesta origem.
+/// página sem política própria roda isolada desta origem.
 #[tokio::test(flavor = "multi_thread")]
 async fn fleet_file_route_streams_the_file_of_another_machine() {
     use axum::http::{HeaderMap, StatusCode, Uri};
@@ -2521,9 +2529,10 @@ async fn fleet_file_route_streams_the_file_of_another_machine() {
             let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
             log.lock().unwrap().push((uri.to_string(), header("authorization"), header("range")));
             match uri.path() {
+                "/api/sessions/s1/file" if headers.contains_key("if-none-match") => (StatusCode::NOT_MODIFIED, [("etag", "\"v1\"")]).into_response(),
                 "/api/sessions/s1/file" => (StatusCode::PARTIAL_CONTENT, [("content-type", "video/mp4"), ("content-range", "bytes 0-3/9"),
                     ("etag", "\"v1\""), ("x-content-type-options", "nosniff"), ("x-interno", "lab")], vec![0u8, 159, 146, 150]).into_response(),
-                "/api/sessions/portal/file" => ([("content-type", "text/html")], "<html>entre na rede</html>").into_response(),
+                "/api/sessions/portal/file" => ([("content-type", "text/html"), ("x-content-type-options", "nosniff")], "<html>entre na rede</html>").into_response(),
                 _ => hangar_core::http::json_response(StatusCode::FORBIDDEN,
                     json!({"detail": {"code": "erro_arquivo_nao_citado", "params": {}, "msg": "não citado"}})),
             }
@@ -2555,7 +2564,11 @@ async fn fleet_file_route_streams_the_file_of_another_machine() {
         [("/api/sessions/s1/file?path=%2Fv%2Fa+b.mp4&w=480".to_owned(), "Bearer tok-lab".to_owned(), "bytes=0-3".to_owned())]);
 
     let portal = ask("lab/portal/file?path=%2Fa.html").await;
-    assert_eq!(portal.headers()["content-security-policy"], "sandbox; script-src 'none'");
+    assert_eq!(portal.headers()["content-security-policy"], "sandbox allow-scripts allow-popups");
+    let kept = client().get(format!("http://{}/api/fleet/sessions/lab/s1/file?path=%2Fa.html", s.addr)).bearer_auth(OWNER)
+        .header("if-none-match", "\"v1\"").send().await.unwrap();
+    assert_eq!((kept.status().as_u16(), &kept.headers()["etag"]), (304, &reqwest::header::HeaderValue::from_static("\"v1\"")));
+    assert!(!kept.headers().contains_key("content-security-policy"), "o 304 mudaria a cópia que o navegador já tem");
     for (path, status, code) in [("lab/outra/file?path=%2Fa", 403, "erro_arquivo_nao_citado"), ("off/s1/file?path=%2Fa", 502, "fleet_machine_unreachable")] {
         let refused = ask(path).await;
         assert_eq!(refused.status(), status, "{path}");

@@ -61,8 +61,8 @@ credencial de aparelho do dono no `Authorization`.
 `GET /api/fleet/sessions/{machine}/{name}/{history|file}`, com `machine` igual ao `id` da lista acima e os segmentos codificados. O corpo, o
 limite e os cabeçalhos `X-Hangar-Message-Source`, `X-Hangar-Client` e `X-Hangar-Machine` são os de `/api/sessions/{name}/…`; nenhum outro cabeçalho segue. No
 sucesso, o status e o corpo são os daquele PC; na recusa, o status e só o `detail`, sem os campos ao lado dele nem o `Retry-After`. Outra ação ou outro método é
-404. Do histórico seguem `limit`, `lite`, `before`, `work`, `work_from`, `work_to` e `no_reopen`, sem os cabeçalhos de página nem o `ETag`. Do arquivo citado na conversa seguem
-`path`, `w` e `download` (não o `root`), com `Range`, `If-Range` e `If-None-Match`; ele vem em fluxo, com o tipo, o tamanho, o trecho e a política daquele PC. PC com Hangar antigo que não conhece `before` devolve a cauda de novo. A escrita pode levar até 55 s para responder. A credencial do outro PC fica aqui. CORS como na lista. Falha no
+404. Do histórico seguem `limit`, `lite`, `before`, `work`, `work_from`, `work_to` e `no_reopen`; volta o `X-Hangar-History-Page`, e não o `ETag`. Do arquivo citado na conversa seguem
+`path`, `w` e `download` (não o `root`), com `Range`, `If-Range` e `If-None-Match`; ele vem em fluxo, com o tipo, o tamanho, o trecho e a política daquele PC. Sem `X-Hangar-History-Page` na resposta, aquele PC é antigo e devolveu a cauda. A escrita pode levar até 55 s para responder. A credencial do outro PC fica aqui. CORS como na lista. Falha no
 caminho, em `{detail: {code, params, msg}}`, com o código daquele PC em `params.code` quando ele mandou um:
 
 | Status e `code` | Quando |
