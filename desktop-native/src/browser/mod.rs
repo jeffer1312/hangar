@@ -148,21 +148,20 @@ pub fn assistant_call(action: &str) -> String {
     format!("window.dispatchEvent(new CustomEvent('hangar-assistant',{{detail:{{action:{}}}}}))", serde_json::Value::from(action))
 }
 
-/// A resposta ao pedido `access`: onde o Hangar atende e a chave da página, ou nulos sem ela. A origem é conferida no próprio
-/// documento: entre o pedido e a entrega a página pode ter ido para outro site. E antes de `isSecureContext`, que outro site
-/// pode trocar por um getter que lê este script.
-pub fn assistant_access(origin: &str, key: Option<(&str, &str)>) -> String {
-    let detail = serde_json::json!({"action": "access", "url": key.map(|(url, _)| url), "token": key.map(|(_, token)| token)});
-    format!("(()=>{{if(window===top&&location.origin==={}&&isSecureContext)window.dispatchEvent(new CustomEvent('hangar-assistant',{{detail:{detail}}}))}})()",
-        serde_json::Value::from(origin))
+/// Entrega `detail` à página. A origem é conferida no próprio documento: entre o pedido e a entrega ela pode ter ido para outro
+/// site. E antes de `isSecureContext` (`secure`), que outro site pode trocar por um getter que lê este script.
+fn assistant_event(origin: &str, secure: bool, detail: &serde_json::Value) -> String {
+    format!("(()=>{{if(window===top&&location.origin==={}{})window.dispatchEvent(new CustomEvent('hangar-assistant',{{detail:{detail}}}))}})()",
+        serde_json::Value::from(origin), if secure { "&&isSecureContext" } else { "" })
 }
 
-/// Em que pé está a conversa por voz do app, para a página desenhar a orbe dela. A origem é conferida no próprio documento, como
-/// na chave: o que se fala não vai a outro site.
-pub fn assistant_voice(origin: &str, detail: &serde_json::Value) -> String {
-    format!("(()=>{{if(window===top&&location.origin==={})window.dispatchEvent(new CustomEvent('hangar-assistant',{{detail:{detail}}}))}})()",
-        serde_json::Value::from(origin))
+/// A resposta ao pedido `access`: onde o Hangar atende e a chave da página, ou nulos sem ela.
+pub fn assistant_access(origin: &str, key: Option<(&str, &str)>) -> String {
+    assistant_event(origin, true, &serde_json::json!({"action": "access", "url": key.map(|(url, _)| url), "token": key.map(|(_, token)| token)}))
 }
+
+/// Em que pé está a conversa por voz do app, para a página desenhar a orbe dela.
+pub fn assistant_voice(origin: &str, detail: &serde_json::Value) -> String { assistant_event(origin, false, detail) }
 
 /// JS que preenche o primeiro campo de senha VISÍVEL e o texto/email antes dele. Valor como literal JSON (nunca
 /// concatenado na string do script): senha com aspas, barra ou template não vira código. Devolve `true` se achou.

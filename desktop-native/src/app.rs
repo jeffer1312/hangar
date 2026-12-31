@@ -13783,13 +13783,14 @@ impl Render for Hangar {
                         None => el.child(content).when_some(side, |el, side| el.child(side)),
                     }),
             }))
+            // Embaixo de tudo o que flutua: ela só enfeita o lugar que a lista ou o painel cedeu.
+            .children(self.render_orb(cx))
             .children(live)
             .children(row_editor)
             .children(root_integration_float)
             // Janela dos plugins externos: por cima de qualquer tela, abaixo dos menus e diálogos.
             .children(ext_float_marks)
             .children(ext_float)
-            .children(self.render_orb(cx))
             .children(self.render_new_look_trial(cx))
             .children(self.render_landing_ghost(cx))
             // O painel aberto pelo compositor da prévia (modelo, histórico, comandos) é desenhado com a conversa dela.

@@ -1,6 +1,7 @@
 //! A orbe da voz: os três arcos da marca feitos de 104 pontos, com uma forma por estado da chamada. Aqui ficam a escolha do
 //! estado, a conta das formas e a pintura; quem anda, arrasta e responde ao clique é `orb_stage`.
 use super::*;
+use crate::app::main_machine::stage::{halo, mix};
 use std::f32::consts::{PI, TAU};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,7 +66,8 @@ pub(super) fn orb_state(facts: &OrbFacts) -> OrbState {
         CallActivity::Idle if f.stalled => return OrbState::Thinking,
         CallActivity::Idle => {}
     }
-    if f.failed { OrbState::Error } else if f.muted { OrbState::Muted } else { OrbState::Idle }
+    // A falha de uma ação não encerra a chamada: qualquer outro estado vale mais.
+    if f.muted { OrbState::Muted } else if f.failed { OrbState::Error } else { OrbState::Idle }
 }
 
 /// Há item mais novo que o último visto. O primeiro retrato da chamada só marca o que já estava lá.
@@ -81,11 +83,9 @@ const ARCS: [(f32, f32, usize); 3] = [(0.96, 28., 24), (0.65, 19., 17), (0.36, 8
 #[derive(Clone, Copy, Debug)]
 struct Dot { x: f32, y: f32, z: f32, r: f32, a: f32, lit: f32 }
 
-fn lerp(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
-
 impl Dot {
     fn mix(self, to: Self, t: f32) -> Self {
-        Self { x: lerp(self.x, to.x, t), y: lerp(self.y, to.y, t), z: lerp(self.z, to.z, t), r: lerp(self.r, to.r, t), a: lerp(self.a, to.a, t), lit: lerp(self.lit, to.lit, t) }
+        Self { x: mix(self.x, to.x, t), y: mix(self.y, to.y, t), z: mix(self.z, to.z, t), r: mix(self.r, to.r, t), a: mix(self.a, to.a, t), lit: mix(self.lit, to.lit, t) }
     }
 }
 
@@ -116,8 +116,8 @@ fn shape(state: OrbState, sec: f32, since: f32, level: f32) -> Vec<Dot> {
         OrbState::Done => flat(&|j| {
             const BEND: f32 = 0.34;
             let (lane, u) = ((j % 3) as f32 - 1., (j / 3) as f32 / 34.);
-            let (x, y) = if u < BEND { let v = u / BEND; (lerp(-0.72, -0.2, v), lerp(0.02, -0.5, v)) }
-                else { let v = (u - BEND) / (1. - BEND); (lerp(-0.2, 0.76, v), lerp(-0.5, 0.56, v)) };
+            let (x, y) = if u < BEND { let v = u / BEND; (mix(-0.72, -0.2, v), mix(0.02, -0.5, v)) }
+                else { let v = (u - BEND) / (1. - BEND); (mix(-0.2, 0.76, v), mix(-0.5, 0.56, v)) };
             Dot { x: x + lane * 0.055, y: y + lane * 0.065, z: 0., r: 3.2, a: 1., lit: 0.5 }
         }),
         OrbState::Unfulfilled | OrbState::Error => {
@@ -125,13 +125,13 @@ fn shape(state: OrbState, sec: f32, since: f32, level: f32) -> Vec<Dot> {
             flat(&|j| {
                 if j < 78 {
                     let (lane, u) = ((j % 3) as f32 - 1., (j / 3) as f32 / 25.);
-                    return Dot { x: lane * lerp(0.13, 0.08, u) + shake, y: lerp(0.95, -0.28, u), z: 0., r: 3.3, a: 1., lit: 0.5 };
+                    return Dot { x: lane * mix(0.13, 0.08, u) + shake, y: mix(0.95, -0.28, u), z: 0., r: 3.3, a: 1., lit: 0.5 };
                 }
                 let (angle, radius) = ((j - 78) as f32 * 2.4, 0.17 * ((j - 78) as f32 / 26.).sqrt());
                 Dot { x: angle.cos() * radius + shake, y: -0.74 + angle.sin() * radius, z: 0., r: 3.2, a: 1., lit: 0.5 }
             })
         }
-        OrbState::Muted => flat(&|j| Dot { x: lerp(-1.05, 1.05, (j % 52) as f32 / 51.), y: if j < 52 { 0.05 } else { -0.05 }, z: 0., r: 3.6, a: 1., lit: 0.1 }),
+        OrbState::Muted => flat(&|j| Dot { x: mix(-1.05, 1.05, (j % 52) as f32 / 51.), y: if j < 52 { 0.05 } else { -0.05 }, z: 0., r: 3.6, a: 1., lit: 0.1 }),
         OrbState::Connecting | OrbState::Idle | OrbState::Paused | OrbState::Thinking | OrbState::Acting => sphere(state, sec),
     }
 }
@@ -207,8 +207,6 @@ impl OrbPose {
     pub(crate) fn still(state: OrbState) -> Self { Self { state, from: None, sec: 1.1, since: 99., level: 0.35 } }
 }
 
-fn shadow(color: Hsla, blur: f32) -> BoxShadow { BoxShadow { color, offset: point(px(0.), px(0.)), blur_radius: px(blur), spread_radius: px(0.), inset: false } }
-
 fn disc(center: Point<Pixels>, radius: f32) -> Bounds<Pixels> { Bounds::centered_at(center, size(px(radius * 2.), px(radius * 2.))) }
 
 pub(super) fn paint_orb(center: Point<Pixels>, radius: f32, pose: &OrbPose, window: &mut Window) {
@@ -219,20 +217,15 @@ pub(super) fn paint_orb(center: Point<Pixels>, radius: f32, pose: &OrbPose, wind
     if let Some((from, t)) = pose.from {
         let (old_base, old_lit) = colors(from.tone());
         (base, lit) = (old_base.blend(base.alpha(t)), old_lit.blend(lit.alpha(t)));
-        glow = lerp(glow_of(from), glow, t);
+        glow = mix(glow_of(from), glow, t);
         dots = shape(from, pose.sec, 99., pose.level).into_iter().zip(dots).map(|(old, new)| old.mix(new, t)).collect();
     }
     let glow = glow * if theme::is_dark() { 0.3 } else { 0.13 };
-    window.paint_drop_shadows(disc(center, radius * 0.6), Corners::all(px(radius * 0.6)), &[shadow(base.alpha(glow), radius * 0.45)]);
+    window.paint_drop_shadows(disc(center, radius * 0.6), Corners::all(px(radius * 0.6)), &[halo(base.alpha(glow), radius * 0.45, 0., 0.)]);
     dots.sort_by(|a, b| a.z.total_cmp(&b.z));
-    // Caminho, não `paint_quad`: o quad encaixa no pixel da tela, e um ponto deste tamanho tremeria ao andar.
-    const SIDES: usize = 12;
-    let circle: [(f32, f32); SIDES] = std::array::from_fn(|i| (i as f32 / SIDES as f32 * TAU).sin_cos());
     for dot in dots {
-        let (x, y, r) = (dot.x * radius * 0.94, -dot.y * radius * 0.94, (dot.r * radius / 64.).max(0.35));
-        let mut path = PathBuilder::fill();
-        path.add_polygon(&circle.map(|(s, c)| point(center.x + px(x + r * c), center.y + px(y + r * s))), true);
-        if let Ok(path) = path.build() { window.paint_path(path, base.blend(lit.alpha(dot.lit)).opacity(dot.a.clamp(0., 1.))); }
+        let at = center + point(px(dot.x * radius * 0.94), px(-dot.y * radius * 0.94));
+        working_orb::paint_dot(at, (dot.r * radius / 64.).max(0.35), base.blend(lit.alpha(dot.lit)).opacity(dot.a.clamp(0., 1.)), window);
     }
     let ring = (pose.since - 0.1) / 0.6;
     if pose.state == OrbState::Done && ring > 0. && ring < 1. {
@@ -273,7 +266,9 @@ mod tests {
         assert_eq!(state(OrbFacts { doing: true, voice_speaks: true, ..live }), OrbState::Acting, "a ação aparece desde o começo");
         assert_eq!(state(OrbFacts { doing: true, done: true, ..live }), OrbState::Done, "a anterior terminou e outra já corre");
         assert_eq!(state(OrbFacts { unfulfilled: true, done: true, voice_speaks: true, ..live }), OrbState::Unfulfilled);
-        assert_eq!(state(OrbFacts { failed: true, muted: true, ..live }), OrbState::Error);
+        assert_eq!(state(OrbFacts { failed: true, ..live }), OrbState::Error);
+        assert_eq!(state(OrbFacts { failed: true, muted: true, ..live }), OrbState::Muted, "a falha da ação não esconde o microfone fechado");
+        assert_eq!(state(OrbFacts { failed: true, you_speak: true, ..live }), OrbState::Listening);
         assert_eq!(state(OrbFacts { failed: true, voice_speaks: true, ..live }), OrbState::Speaking);
     }
 

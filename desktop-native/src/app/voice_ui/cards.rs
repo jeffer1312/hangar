@@ -8,10 +8,10 @@ pub(in crate::app) struct ProviderRow { id: String, available: bool, #[serde(def
 /// `providers` da resposta; vazio no servidor antigo e para o convidado, que não escolhe.
 pub(super) fn provider_rows(body: &Value) -> Vec<ProviderRow> { serde_json::from_value(body["providers"].clone()).unwrap_or_default() }
 
-/// O servidor tem alguma voz para oferecer, ou uma que só espera o login do Google.
+/// O servidor tem alguma voz para oferecer, ou uma que só espera o login do Google ou a conferência dele.
 pub(super) fn voice_offered(body: &Value, rows: &[ProviderRow]) -> bool {
     body["codex"] == true || body["settings"]["provider"] == GOOGLE
-        || rows.iter().any(|p| p.id == GOOGLE && (p.available || p.reason.as_deref() == Some("google_signed_out")))
+        || rows.iter().any(|p| p.id == GOOGLE && (p.available || matches!(p.reason.as_deref(), Some("google_signed_out" | "google_checking"))))
 }
 
 /// O login do Google ainda não respondeu: vale ler de novo.
@@ -94,23 +94,18 @@ pub(super) fn parse_done(state: &Value) -> Vec<DoneItem> {
 
 pub(super) fn parse_unfulfilled(state: &Value) -> Option<Unfulfilled> { serde_json::from_value(state["unfulfilled"].clone()).ok() }
 
-/// Hora local HH:MM.
-fn minute(at: i64) -> String {
-    use chrono::TimeZone;
-    chrono::Local.timestamp_millis_opt(at).single().map(|t| t.format("%H:%M").to_string()).unwrap_or_default()
-}
-
 pub(crate) fn done_rows(items: &[DoneItem]) -> Div {
     div().flex().flex_col().children(items.iter().enumerate().map(|(n, item)| {
         let asked = item.asked.as_deref().filter(|t| !t.trim().is_empty()).map(|text| tr_shared("live_voice_done_asked", &[("text", text)]));
-        let spoken = [Some(item.text.clone()), asked.clone(), Some(minute(item.at))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+        let clock = visual::model::clock(item.at as u64);
+        let spoken = [Some(item.text.clone()), asked.clone(), Some(clock.clone())].into_iter().flatten().collect::<Vec<_>>().join(" · ");
         div().id(SharedString::from(format!("voice-done-{n}"))).role(Role::ListItem).aria_label(spoken)
             .flex().items_start().gap(px(8.)).py(px(6.)).when(n > 0, |el| el.border_t_1().border_color(theme::border()))
             .child(div().pt(px(1.)).flex_shrink_0().child(chrome::small_icon(IconName::CircleCheck, 14., theme::success())))
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(1.))
                 .child(div().text_xs().text_color(theme::text()).whitespace_normal().child(item.text.clone()))
                 .children(asked.map(|line| div().text_size(px(11.)).text_color(theme::faint()).whitespace_normal().child(line))))
-            .child(div().flex_shrink_0().text_size(px(11.)).text_color(theme::faint()).child(minute(item.at)))
+            .child(div().flex_shrink_0().text_size(px(11.)).text_color(theme::faint()).child(clock))
     }))
 }
 
@@ -139,13 +134,14 @@ fn summary_places(places: &Value) -> Vec<(String, String, u32)> {
 }
 
 async fn hangar_memory(api: &Api) -> Result<Vec<(String, String)>, Failure> {
-    let mut notes = Vec::new();
-    for (place, label, limit) in summary_places(&api.server_read(&["memory", "places"], &[], 8).await?) {
+    let places = summary_places(&api.server_read(&["memory", "places"], &[], 8).await?);
+    let reads: Vec<_> = places.iter().map(|(place, _, limit)| {
         let body = json!({"place": place, "action": "list", "sort": "recent", "limit": limit});
-        let page = api.server_send(reqwest::Method::POST, &["memory", "place"], Some(body), 8).await?;
-        notes.extend(page["notes"].as_array().into_iter().flatten().filter_map(|n| Some((label.clone(), n["title"].as_str()?.to_owned()))));
-    }
-    Ok(notes)
+        api.server_send(reqwest::Method::POST, &["memory", "place"], Some(body), 8)
+    }).collect();
+    let pages = futures::future::try_join_all(reads).await?;
+    Ok(places.iter().zip(&pages).flat_map(|((_, label, _), page)| page["notes"].as_array().into_iter().flatten()
+        .filter_map(move |n| Some((label.clone(), n["title"].as_str()?.to_owned())))).collect())
 }
 
 pub(super) async fn read_voice_memory(api: &Api) -> Result<VoiceMemory, String> {
@@ -216,10 +212,6 @@ impl Hangar {
     pub(super) fn render_unfulfilled(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let item = self.voice.unfulfilled.as_ref()?;
         let id = item.id;
-        let answer = move |this: &mut Hangar, run: bool, cx: &mut Context<Hangar>| {
-            if let Some(call) = &this.voice.call { call.resolve_unfulfilled(id, run); }
-            cx.notify();
-        };
         let title = tr_shared("live_voice_unfulfilled_title", &[]);
         Some(div().id("voice-unfulfilled").role(Role::Alert).aria_label(format!("{title}. {}", item.text))
             .flex().flex_col().gap(px(6.)).p(px(10.)).rounded(px(9.)).border_1().border_color(theme::warning())
@@ -227,8 +219,8 @@ impl Hangar {
                 .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme::warning_text()).child(title)))
             .child(div().text_xs().text_color(theme::text()).whitespace_normal().child(item.text.clone()))
             .child(div().flex().flex_wrap().justify_end().gap(px(6.))
-                .child(Button::new("voice-unfulfilled-dismiss").ghost().small().label(item.dismiss.clone()).on_click(cx.listener(move |this, _, _, cx| answer(this, false, cx))))
-                .children(item.action.clone().map(|action| Button::new("voice-unfulfilled-run").primary().small().label(action).on_click(cx.listener(move |this, _, _, cx| answer(this, true, cx))))))
+                .child(Button::new("voice-unfulfilled-dismiss").ghost().small().label(item.dismiss.clone()).on_click(cx.listener(move |this, _, _, cx| this.answer_unfulfilled(id, false, cx))))
+                .children(item.action.clone().map(|action| Button::new("voice-unfulfilled-run").primary().small().label(action).on_click(cx.listener(move |this, _, _, cx| this.answer_unfulfilled(id, true, cx))))))
             .into_any_element())
     }
 
@@ -336,7 +328,8 @@ mod tests {
         assert!(offered(false, json!("codex"), json!([row("codex", Some("codex_missing")), row("google", None)])));
         assert!(offered(false, json!("codex"), json!([row("codex", Some("codex_missing")), row("google", Some("google_signed_out"))])));
         assert!(!offered(false, json!("codex"), json!([row("codex", Some("codex_missing")), row("google", Some("google_missing"))])));
-        assert!(offered(false, json!("google"), json!([row("google", Some("google_checking"))])), "escolhido, o botão não some enquanto confere");
+        assert!(offered(false, json!("codex"), json!([row("codex", Some("codex_missing")), row("google", Some("google_checking"))])), "o botão não espera a conferência do login");
+        assert!(offered(false, json!("google"), json!([row("google", Some("google_missing"))])), "escolhido, o cartão diz o que falta");
     }
 
     #[test]
@@ -356,7 +349,7 @@ mod tests {
             "unfulfilled": {"id": 7, "text": "Não fechou", "dismiss": "Deixar", "session": null}});
         assert_eq!(parse_done(&state), [DoneItem { id: 2, text: "Fechou a loja".into(), asked: None, at: 1000,
             session: Some(VoiceSession { server: String::new(), name: "loja".into() }) }], "item que não se lê sai sozinho");
-        assert_eq!(parse_unfulfilled(&state), Some(Unfulfilled { id: 7, text: "Não fechou".into(), action: None, dismiss: "Deixar".into() }));
+        assert_eq!(parse_unfulfilled(&state), Some(Unfulfilled { id: 7, text: "Não fechou".into(), action: None, dismiss: "Deixar".into(), session: None }));
         assert!(parse_done(&json!({})).is_empty() && parse_unfulfilled(&json!({"unfulfilled": null})).is_none(), "servidor antigo");
     }
 

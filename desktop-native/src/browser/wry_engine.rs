@@ -802,20 +802,14 @@ impl Engine {
         self.report(self.view.evaluate_script(&call));
     }
     /// Entrega a chave à página do assistente (`assistant_access`).
-    pub fn assistant_access(&self, origin: &str, key: Option<(&str, &str)>) {
-        let call = super::assistant_access(origin, key);
-        #[cfg(target_os = "windows")]
-        self.evaluate(&call);
-        #[cfg(target_os = "macos")]
-        self.report(self.view.evaluate_script(&call));
-    }
+    pub fn assistant_access(&self, origin: &str, key: Option<(&str, &str)>) { self.tell_assistant(&super::assistant_access(origin, key)); }
     /// Conta à página do assistente em que pé está a conversa por voz (`assistant_voice`).
-    pub fn assistant_voice(&self, origin: &str, detail: &serde_json::Value) {
-        let call = super::assistant_voice(origin, detail);
+    pub fn assistant_voice(&self, origin: &str, detail: &serde_json::Value) { self.tell_assistant(&super::assistant_voice(origin, detail)); }
+    fn tell_assistant(&self, call: &str) {
         #[cfg(target_os = "windows")]
-        self.evaluate(&call);
+        self.evaluate(call);
         #[cfg(target_os = "macos")]
-        self.report(self.view.evaluate_script(&call));
+        self.report(self.view.evaluate_script(call));
     }
     /// Atualiza a cor de fundo padrão da página da conversa (opaca atrás do cartão, ou transparente).
     #[cfg(target_os = "windows")]

@@ -253,7 +253,9 @@ impl Hangar {
             Said::Access => self.give_own_access(page, cx),
             Said::Voice(VoiceAsk::Start) => self.voice_page_asked(true, cx),
             Said::Voice(VoiceAsk::Stop) => self.voice_page_asked(false, cx),
-            Said::Voice(ask) => if self.voice.call.is_some() { self.mute_voice(*ask == VoiceAsk::Mute, cx) },
+            Said::Voice(VoiceAsk::Resolve(run)) => self.voice_page_answered(*run, cx),
+            Said::Voice(VoiceAsk::Card) => self.voice_page_card(window, cx),
+            Said::Voice(ask @ (VoiceAsk::Mute | VoiceAsk::Unmute)) => if self.voice.call.is_some() { self.mute_voice(*ask == VoiceAsk::Mute, cx) },
             Said::Orb => if !crate::motion::tick_root(cx) { cx.notify(); },
             Said::Waiting => self.own_sign_in(page, cx),
             Said::Failed if strip => match self.own_assistant.strip {
@@ -474,6 +476,9 @@ impl Hangar {
             }
         })
     }
+
+    /// A faixa cobre a base da janela, de ponta a ponta.
+    pub(super) fn own_strip_up(&self) -> bool { matches!(self.own_assistant.strip, Strip::Up | Strip::Leaving) }
 
     /// A página à vista: a faixa de pé vence a aba.
     fn own_page_in_sight(&self, cx: &App) -> Option<&Entity<Page>> {

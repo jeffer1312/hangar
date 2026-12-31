@@ -2,9 +2,10 @@
 //! seguir e o atalho responder na hora; escondida, ela só deixa de mandar quadros.
 use super::*;
 use crate::browser::{Engine, Event as Heard, Pointer};
+use crate::app::page_card::GESTURE;
 #[cfg(not(target_os = "macos"))]
-use crate::app::{browser::{cursor_at, cursor_style}, page_card::{GESTURE, Running, dialog_box, forward_key}};
-use std::{cell::Cell, rc::Rc};
+use crate::app::{browser::{cursor_at, cursor_style}, page_card::{Running, dialog_box, forward_key}};
+use std::{cell::Cell, rc::Rc, time::Instant};
 
 /// O que a página conta ao app.
 pub(super) enum Said {
@@ -29,7 +30,26 @@ pub(super) enum Said {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum VoiceAsk { Start, Stop, Mute, Unmute }
+pub(super) enum VoiceAsk {
+    Start,
+    Stop,
+    Mute,
+    Unmute,
+    /// Responde ao aviso do que a voz disse e não fez: fazer agora ou deixar.
+    Resolve(bool),
+    /// Do app, no lugar de um pedido cujo gesto ele não vê: o cartão da voz, para a pessoa clicar.
+    Card,
+}
+
+/// O que vale do pedido. Abrir o microfone e responder ao aviso são da pessoa: só logo depois de um clique ou tecla dela na
+/// página. `seen`: neste sistema o app vê esse gesto.
+fn weigh(ask: VoiceAsk, gesture: bool, seen: bool) -> Option<VoiceAsk> {
+    match ask {
+        VoiceAsk::Stop | VoiceAsk::Mute => Some(ask),
+        _ if gesture => Some(ask),
+        _ => (!seen).then_some(VoiceAsk::Card),
+    }
+}
 
 /// Mensagem de `window.hangarAssistant`. Entrada de página: o que não é conhecido não vale nada.
 #[derive(Debug, PartialEq)]
@@ -78,6 +98,7 @@ fn parse(raw: &str) -> Option<Message> {
             "stop" => Message::Voice(VoiceAsk::Stop),
             "mute" => Message::Voice(VoiceAsk::Mute),
             "unmute" => Message::Voice(VoiceAsk::Unmute),
+            "resolve" => Message::Voice(VoiceAsk::Resolve(message["run"].as_bool()?)),
             "orb" => Message::Orb(orb_rect(&message["rect"])?),
             _ => return None,
         }),
@@ -118,9 +139,9 @@ pub(super) struct Page {
     /// Onde ela disse que desenha a orbe da voz.
     orb: Option<[f32; 4]>,
     pressed: bool,
-    /// O último clique ou tecla da pessoa: só logo depois dele o que a página copia vai ao sistema.
-    #[cfg(not(target_os = "macos"))]
-    gesture: Option<std::time::Instant>,
+    /// O último clique ou tecla da pessoa, ou o atalho da conversa: só logo depois dele o que a página copia vai ao sistema e
+    /// ela liga a voz. No macOS o clique cai na janela filha e o app não o vê.
+    gesture: Option<Instant>,
     loading: bool,
     /// A página à vista é da origem configurada: só dela as mensagens valem.
     home: bool,
@@ -165,8 +186,8 @@ impl Page {
             loading: false, home: false, away: None, ready: false, wanted: false, asked_access: false, error: None, down: false, #[cfg(target_os = "macos")] arrived: false, shown: Rc::default(), external: None,
             #[cfg(not(target_os = "macos"))] cursor: CursorStyle::Arrow,
             #[cfg(not(target_os = "macos"))] probe: (false, None),
-            #[cfg(not(target_os = "macos"))] signed: false, #[cfg(not(target_os = "macos"))] gesture: None,
-            seq: 0, _start: Task::ready(()),
+            #[cfg(not(target_os = "macos"))] signed: false,
+            gesture: None, seq: 0, _start: Task::ready(()),
         });
         page.update(cx, |page, cx| page.start(window, cx));
         page
@@ -275,7 +296,10 @@ impl Page {
     /// Começa ou encerra a conversa (a página alterna). Ainda não pronta, o pedido espera por ela.
     pub(super) fn talk(&mut self) {
         match self.engine().filter(|_| self.ready) {
-            Some(engine) => engine.assistant_action("talk"),
+            Some(engine) => {
+                engine.assistant_action("talk");
+                self.gesture = Some(Instant::now());
+            }
             None => self.wanted = true,
         }
     }
@@ -379,7 +403,17 @@ impl Page {
                     cx.emit(Said::Access);
                 }
                 // Escondida, a página não abre o microfone nem encerra a conversa.
-                Some(Message::Voice(ask)) => if self.shown.get() { cx.emit(Said::Voice(ask)); },
+                Some(Message::Voice(ask)) => if self.on_screen() {
+                    let gesture = self.gesture.is_some_and(|at| at.elapsed() < GESTURE);
+                    match weigh(ask, gesture, cfg!(not(target_os = "macos"))) {
+                        Some(ask) => {
+                            // Um gesto, um pedido: o seguinte precisa de outro.
+                            if !matches!(ask, VoiceAsk::Stop | VoiceAsk::Mute) { self.gesture = None; }
+                            cx.emit(Said::Voice(ask));
+                        }
+                        None => crate::log_line("assistant: voice request refused (no recent click or key)"),
+                    }
+                },
                 Some(Message::Orb(rect)) => if self.orb != rect { self.orb = rect; cx.emit(Said::Orb); },
                 // Fora da tela, a página não troca a conversa em que a pessoa está.
                 Some(Message::Session(target)) => if self.shown.get() { cx.emit(Said::Session(target)); },
@@ -455,8 +489,7 @@ impl Page {
         match kind {
             Pointer::Down => {
                 self.pressed = true;
-                #[cfg(not(target_os = "macos"))]
-                { self.gesture = Some(std::time::Instant::now()); }
+                self.gesture = Some(Instant::now());
             }
             // Soltura de um arrasto que não começou nesta página não é dela.
             Pointer::Up if !std::mem::take(&mut self.pressed) => return,
@@ -468,7 +501,7 @@ impl Page {
     #[cfg(not(target_os = "macos"))]
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.dialog_open() { return; }
-        self.gesture = Some(std::time::Instant::now());
+        self.gesture = Some(Instant::now());
         let k = &event.keystroke;
         // Na aba o Esc é da página, que sai da conversa em tela cheia com ele.
         if self.site.transparent && k.key == "escape" { cx.stop_propagation(); return cx.emit(Said::Escape); }
@@ -589,7 +622,7 @@ impl Render for Page {
 
 #[cfg(test)]
 mod tests {
-    use super::{ICON_MAX, Message, SESSION_MAX, VoiceAsk, away, parse};
+    use super::{ICON_MAX, Message, SESSION_MAX, VoiceAsk, away, parse, weigh};
 
     #[test]
     fn the_page_asks_the_call_only_by_known_actions_and_a_sane_rectangle() {
@@ -597,13 +630,25 @@ mod tests {
         for (action, ask) in [("start", VoiceAsk::Start), ("stop", VoiceAsk::Stop), ("mute", VoiceAsk::Mute), ("unmute", VoiceAsk::Unmute)] {
             assert_eq!(asks(&format!(r#""action":"{action}""#)), Some(Message::Voice(ask)));
         }
+        assert_eq!(asks(r#""action":"resolve","run":true"#), Some(Message::Voice(VoiceAsk::Resolve(true))));
+        assert_eq!(asks(r#""action":"resolve","run":false"#), Some(Message::Voice(VoiceAsk::Resolve(false))));
         assert_eq!(asks(r#""action":"orb","rect":[10,-20.5,96,96]"#), Some(Message::Orb(Some([10., -20.5, 96., 96.]))));
         assert_eq!(asks(r#""action":"orb","rect":null"#), Some(Message::Orb(None)));
-        for bad in [r#""action":"record""#, r#""action":1"#, r#""rect":null"#, r#""action":"orb","rect":[1,2,3]"#, r#""action":"orb","rect":[0,0,96,96,1]"#,
+        for bad in [r#""action":"resolve""#, r#""action":"resolve","run":"true""#, r#""action":"card""#, r#""action":"record""#, r#""action":1"#, r#""rect":null"#, r#""action":"orb","rect":[1,2,3]"#, r#""action":"orb","rect":[0,0,96,96,1]"#,
             r#""action":"orb","rect":[0,0,"96",96]"#, r#""action":"orb","rect":[0,0,0,96]"#, r#""action":"orb","rect":[0,0,96,5000]"#,
             r#""action":"orb","rect":[1e300,0,96,96]"#, r#""action":"orb","rect":{"x":1}"#] {
             assert_eq!(asks(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn only_a_gesture_of_the_person_opens_the_microphone() {
+        for ask in [VoiceAsk::Start, VoiceAsk::Unmute, VoiceAsk::Resolve(true), VoiceAsk::Resolve(false)] {
+            assert_eq!(weigh(ask, true, true), Some(ask));
+            assert_eq!(weigh(ask, false, true), None, "{ask:?}");
+            assert_eq!(weigh(ask, false, false), Some(VoiceAsk::Card), "sem como ver o gesto, a pessoa clica no cartão: {ask:?}");
+        }
+        for ask in [VoiceAsk::Stop, VoiceAsk::Mute] { assert_eq!(weigh(ask, false, true), Some(ask), "fechar o microfone não espera gesto"); }
     }
 
     #[test]

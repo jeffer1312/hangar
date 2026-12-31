@@ -2,6 +2,7 @@
 //! e a orbe é pintada pela raiz por cima dele: a animação não redesenha a área, e a viagem atravessa a janela inteira.
 use super::*;
 use super::orb::{OrbFacts, OrbPose, OrbState, fresh_done, light_color, orb_state, paint_orb};
+use crate::app::main_machine::stage::mix;
 use crate::appearance::OrbPlace;
 use gpui_kit::base::Placement;
 use std::time::Instant;
@@ -11,9 +12,10 @@ const RADIUS: f32 = 46.;
 /// Do topo do lugar ao centro da orbe, e do centro ao texto.
 const CENTER: f32 = 58.;
 const TEXT: f32 = 50.;
-/// Altura que a área cede: sem e com os botões do aviso.
+/// Altura que a área cede: sem os botões do aviso, com eles lado a lado e com um embaixo do outro.
 const ROOM: f32 = 200.;
 const ROOM_ASKING: f32 = 256.;
+const ROOM_STACKED: f32 = 296.;
 /// Abaixo disto a lista ou o painel ficariam sem altura útil, e vale a pílula da barra de cima.
 const MIN_WINDOW: f32 = 560.;
 /// Quanto o ponteiro anda antes de o clique virar arrasto.
@@ -73,8 +75,7 @@ impl Trip {
 
 /// O ponto do arco em `t`, de 0 a 1.
 fn along(from: Spot, to: Spot, bow: f32, t: f32) -> Spot {
-    let mix = |a: f32, b: f32| a + (b - a) * t;
-    Spot { x: mix(from.x, to.x), y: mix(from.y, to.y) + (std::f32::consts::PI * t).sin() * bow, r: mix(from.r, to.r) }
+    Spot { x: mix(from.x, to.x, t), y: mix(from.y, to.y, t) + (std::f32::consts::PI * t).sin() * bow, r: mix(from.r, to.r, t) }
 }
 
 /// De onde a orbe nasceu: a volta é ao mesmo tipo de lugar, com o arco de cada um.
@@ -83,7 +84,16 @@ enum Home { Button, Page }
 
 /// O aviso do que a voz disse e não fez, com os botões dele.
 #[derive(Clone, PartialEq)]
-struct Ask { id: u64, action: Option<SharedString>, dismiss: SharedString }
+struct Ask { id: u64, action: Option<SharedString>, dismiss: SharedString, stacked: bool }
+
+/// Os dois botões não cabem lado a lado em `width` px: a conta sobra, para nunca faltar altura.
+fn stacks(action: Option<&str>, dismiss: &str, width: f32) -> bool {
+    action.is_some_and(|action| topbar::text_width(action) + topbar::text_width(dismiss) + 2. * 20. + 8. > width - 24.)
+}
+
+fn room_height(ask: Option<&Ask>) -> f32 {
+    match ask { None => ROOM, Some(ask) if ask.stacked => ROOM_STACKED, Some(_) => ROOM_ASKING }
+}
 
 /// Por que a linha da sessão está acesa.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -154,12 +164,6 @@ impl OrbStage {
         if self.look.state != look.state { (self.before, self.changed) = (Some(self.look.state), Instant::now()); }
         self.look = look;
         self.touch(cx);
-    }
-
-    fn hear(&mut self, level: f32, cx: &mut Context<Self>) {
-        if self.level == level { return; }
-        self.level = level;
-        if self.look.state.moves() && chrome::motion_allowed(cx) { self.touch(cx); }
     }
 
     /// Vai para o lugar; no mesmo lugar, acompanha a área que mudou de tamanho.
@@ -251,7 +255,7 @@ impl OrbStage {
             .map(|el| if look.ask.is_some() { el.whitespace_normal().line_clamp(2) } else { el.truncate() }).child(sub));
         let ask = look.ask.clone().map(|ask| {
             let answer = |run: bool, id: u64| cx.listener(move |stage: &mut Self, _: &ClickEvent, window, cx| stage.ask_hangar(window, cx, move |this, _, cx| this.answer_unfulfilled(id, run, cx)));
-            div().flex().flex_wrap().justify_center().gap(px(8.))
+            div().flex().justify_center().gap(px(8.)).when(ask.stacked, |el| el.w_full().flex_col())
                 .children(ask.action.map(|action| Button::new("voice-orb-run").primary().small().h(px(32.)).label(action).on_click(answer(true, ask.id))))
                 .child(Button::new("voice-orb-dismiss").outline().small().h(px(32.)).label(ask.dismiss).on_click(answer(false, ask.id)))
         });
@@ -384,7 +388,7 @@ impl Render for OrbStage {
 }
 
 /// O que já foi dito à página do assistente próprio.
-struct Told { page: EntityId, state: &'static str, text: Option<String>, level: f32, at: Instant }
+struct Told { page: EntityId, state: &'static str, text: Option<String>, ask: Option<u64>, level: f32, at: Instant }
 
 /// O item que acabou de ser feito, com o que a luz ainda leva para chegar à linha antes do "certo".
 struct Flash { at: Instant, wait: Duration }
@@ -411,7 +415,7 @@ pub(in crate::app) struct OrbUi {
     stage: Option<Entity<OrbStage>>,
     /// A área que cede a altura agora.
     place: Option<OrbPlace>,
-    asking: bool,
+    height: f32,
     /// Os lugares que existem agora: painel, lista.
     rooms: (bool, bool),
     /// Arrastando, com o lugar em que ela encaixaria.
@@ -450,8 +454,9 @@ fn live_words(lines: &[BackstageLine], voice: bool) -> Option<SharedString> {
 impl Hangar {
     fn voice_alive(&self) -> bool { self.voice.call.is_some() || self.voice.orb.demo }
 
-    /// A chamada tem a orbe, no app ou na página do assistente próprio: a pílula da barra de cima só guarda o lugar do botão.
-    pub(in crate::app) fn voice_orb_out(&self) -> bool { self.voice_alive() && (self.voice.orb.place.is_some() || self.voice.orb.page.is_some()) }
+    /// A orbe do app está na tela: a pílula da barra de cima só guarda o lugar do botão. Com a orbe da página ela fica, porque é
+    /// por ela que se chega ao cartão e ao aviso.
+    pub(in crate::app) fn voice_orb_out(&self) -> bool { self.voice_alive() && self.voice.orb.place.is_some() }
 
     /// O tempo e as barras da chamada estão na tela: a pílula ou o cartão.
     pub(super) fn voice_meter_shown(&self) -> bool { self.voice.open || !self.voice_orb_out() }
@@ -470,7 +475,7 @@ impl Hangar {
         let there = if place == OrbPlace::Side { orb.rooms.0 } else { orb.rooms.1 };
         if orb.place != Some(place) && !(orb.drag.is_some() && there) { return None; }
         let near = orb.drag == Some(place);
-        let room = div().relative().w_full().flex_shrink_0().h(px(if orb.asking && orb.place == Some(place) { ROOM_ASKING } else { ROOM }))
+        let room = div().relative().w_full().flex_shrink_0().h(px(if orb.place == Some(place) { orb.height } else { ROOM }))
             .when(orb.drag.is_some(), |el| el.child(div().absolute().inset(px(8.)).rounded(px(18.)).border_1().border_dashed()
                 .border_color(if near { theme::accent() } else { theme::border_strong() }).when(near, |el| el.bg(theme::accent_dim()))));
         let room = popup::anchor(room, room_id(place));
@@ -484,15 +489,18 @@ impl Hangar {
         let alive = self.voice_alive();
         if !alive && self.voice.orb.stage.is_none() && self.voice.orb.place.is_none() && self.voice.orb.page.is_none() { return; }
         let page = self.own_orb_rect(cx).filter(|_| alive);
-        let tall = f32::from(window.viewport_size().height) >= MIN_WINDOW;
+        // A faixa do assistente próprio cobre o pé da janela, com os dois lugares.
+        let tall = f32::from(window.viewport_size().height) >= MIN_WINDOW && !self.own_strip_up();
         let list = rows && !appearance::get().navigation.tabs() && !self.rail() && self.rail_progress().is_none();
         let rooms = (side && tall, list && tall);
         let place = (alive && page.is_none()).then(|| orb_place(appearance::get().voice_orb, rooms.0, rooms.1)).flatten();
         let drag = self.voice.orb.drag.filter(|_| place.is_some());
-        let asking = self.voice.unfulfilled.is_some();
+        let width = if place == Some(OrbPlace::Side) { self.side_width(window).unwrap_or_default() } else { self.nav_width() };
+        let ask = self.orb_ask(width);
+        let height = room_height(ask.as_ref());
         let orb = &mut self.voice.orb;
-        if (orb.place, orb.rooms, orb.asking, orb.drag, orb.page.is_some()) != (place, rooms, asking, drag, page.is_some()) {
-            (orb.place, orb.rooms, orb.asking, orb.drag) = (place, rooms, asking, drag);
+        if (orb.place, orb.rooms, orb.height, orb.drag) != (place, rooms, height, drag) {
+            (orb.place, orb.rooms, orb.height, orb.drag) = (place, rooms, height, drag);
             for area in [panes::Area::Nav, panes::Area::Side, panes::Area::Top] { self.redraw(area, cx); }
             // O aviso feito durante o desenho não pede quadro sozinho.
             motion::request_frame(window, cx);
@@ -505,7 +513,7 @@ impl Hangar {
         let room = place.and_then(|place| Some((place, popup::anchor_bounds(room_id(place))?)));
         match (room, self.voice.orb.stage.clone()) {
             (Some((place, at)), stage) => {
-                let look = self.orb_look(cx);
+                let look = self.orb_look(ask, cx);
                 let stage = stage.unwrap_or_else(|| {
                     let (from, home) = from_page.map(|at| (Spot::page(at), Home::Page)).or(button).unwrap_or((Spot::room(at), Home::Button));
                     OrbStage::new(cx.entity().downgrade(), look.clone(), from, home, cx)
@@ -514,7 +522,7 @@ impl Hangar {
                 stage.update(cx, |stage, cx| {
                     stage.go(place, at, cx);
                     stage.wear(look, cx);
-                    stage.hear(level, cx);
+                    stage.level = level;
                 });
                 (self.voice.orb.stage, self.voice.orb.from_page) = (Some(stage), None);
             }
@@ -537,7 +545,7 @@ impl Hangar {
     fn orb_facts(&self) -> OrbFacts {
         let flash = self.voice.orb.flash.as_ref().filter(|flash| flash.shown());
         OrbFacts {
-            live: matches!(self.voice.phase, Some(Phase::Live)),
+            live: self.voice_is_live(),
             failed: self.voice.error.is_some() || self.voice.call_error.is_some(),
             unfulfilled: self.voice.unfulfilled.is_some(),
             lighting: flash.is_some_and(Flash::lighting),
@@ -579,11 +587,15 @@ impl Hangar {
         }
     }
 
-    fn orb_look(&self, cx: &App) -> Look {
+    fn orb_ask(&self, width: f32) -> Option<Ask> {
+        let (id, action, dismiss) = self.voice.unfulfilled.as_ref()?.buttons();
+        Some(Ask { id, stacked: stacks(action.as_deref(), &dismiss, width), action: action.map(Into::into), dismiss: dismiss.into() })
+    }
+
+    fn orb_look(&self, ask: Option<Ask>, cx: &App) -> Look {
         let facts = self.orb_facts();
         let state = orb_state(&facts);
         let (text, sub) = self.orb_words(state);
-        let ask = self.voice.unfulfilled.as_ref().map(|item| { let (id, action, dismiss) = item.buttons(); Ask { id, action: action.map(Into::into), dismiss: dismiss.into() } });
         let row = match &self.voice.unfulfilled {
             Some(item) => item.session().and_then(|session| self.orb_row(session, cx)).map(|row| (row, RowTone::Warning)),
             None => self.voice.doing.as_ref().and_then(|item| Some((self.orb_row(item.session.as_ref()?, cx)?, RowTone::of(item)))),
@@ -619,7 +631,7 @@ impl Hangar {
             self.voice.orb.light_left = self.light_row(session, tone, cx).then(Instant::now);
         }
         let newest = self.voice.done.iter().map(|item| item.id).max();
-        if !fresh_done(&mut self.voice.orb.seen, newest) || !self.voice_orb_out() { return; }
+        if !fresh_done(&mut self.voice.orb.seen, newest) { return; }
         let flown = self.voice.orb.light_left.take().map(|left| left.elapsed());
         let session = self.voice.done.first().and_then(|item| item.session.clone());
         let lit = flown.is_none() && self.light_row(session, RowTone::Working, cx);
@@ -636,11 +648,11 @@ impl Hangar {
         }).detach();
     }
 
-    /// O nível do microfone e da voz: só a orbe e a página redesenham.
+    /// O nível do microfone e da voz. A orbe só o guarda: enquanto anda, ela já se redesenha no relógio dela.
     pub(super) fn orb_heard_level(&mut self, cx: &mut Context<Self>) {
         if let Some(stage) = self.voice.orb.stage.clone() {
             let level = self.orb_level(orb_state(&self.orb_facts()));
-            stage.update(cx, |stage, cx| stage.hear(level, cx));
+            stage.update(cx, |stage, _| stage.level = level);
         }
         self.tell_voice_page(cx);
     }
@@ -671,7 +683,7 @@ impl Hangar {
         if look.voice_orb != place { self.apply_appearance(appearance::Appearance { voice_orb: place, ..look }, true, cx); }
     }
 
-    fn answer_unfulfilled(&mut self, id: u64, run: bool, cx: &mut Context<Self>) {
+    pub(super) fn answer_unfulfilled(&mut self, id: u64, run: bool, cx: &mut Context<Self>) {
         if let Some(call) = &self.voice.call { call.resolve_unfulfilled(id, run); }
         cx.notify();
     }
@@ -690,10 +702,14 @@ impl Hangar {
             None => match &self.voice.error { Some(error) => (OrbState::Error.wire(), Some(error.clone())), None => ("off", None) },
         };
         let level = state.map_or(0., |state| (self.orb_level(state).clamp(0., 1.) * 100.).round() / 100.);
-        if let Some(told) = &self.voice.orb.told && told.page == page && told.state == name && told.text == text
+        let ask = self.voice.unfulfilled.as_ref().filter(|_| state == Some(OrbState::Unfulfilled)).map(Unfulfilled::buttons);
+        let asked = ask.as_ref().map(|(id, ..)| *id);
+        if let Some(told) = &self.voice.orb.told && told.page == page && told.state == name && told.text == text && told.ask == asked
             && (told.level == level || told.at.elapsed() < PAGE_LEVEL_EVERY) { return; }
-        self.own_page_voice(&json!({"type": "voice", "state": name, "text": text, "level": level}), cx);
-        self.voice.orb.told = Some(Told { page, state: name, text, level, at: Instant::now() });
+        let mut detail = json!({"type": "voice", "state": name, "text": text, "level": level});
+        if let Some((_, action, dismiss)) = ask { (detail["action"], detail["dismiss"]) = (action.into(), dismiss.into()); }
+        self.own_page_voice(&detail, cx);
+        self.voice.orb.told = Some(Told { page, state: name, text, ask: asked, level, at: Instant::now() });
     }
 
     /// A página recarregou: o que ela sabia foi embora.
@@ -707,6 +723,17 @@ impl Hangar {
             (false, true) => self.stop_voice(cx),
             _ => {}
         }
+    }
+
+    /// Responde ao aviso que a página recebeu por último: outro que tenha chegado no meio não leva a resposta deste.
+    pub(in crate::app) fn voice_page_answered(&mut self, run: bool, cx: &mut Context<Self>) {
+        if let Some(id) = self.voice.orb.told.as_ref().and_then(|told| told.ask) { self.answer_unfulfilled(id, run, cx); }
+    }
+
+    /// Sem como ver o gesto da pessoa na página, o cartão da voz abre para ela clicar.
+    pub(in crate::app) fn voice_page_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.voice.enabled && self.voice.call.is_none() { return self.voice_page_asked(true, cx); }
+        if !self.voice.open { self.toggle_voice_panel(window, cx); }
     }
 }
 
@@ -733,6 +760,15 @@ mod tests {
         assert_eq!(nearest(point(px(900.), px(400.)), Some(side), Some(list)), Some(OrbPlace::Side));
         assert_eq!(nearest(point(px(900.), px(400.)), None, Some(list)), Some(OrbPlace::List));
         assert_eq!(nearest(point(px(0.), px(0.)), None, None), None);
+    }
+
+    #[test]
+    fn the_buttons_of_the_warning_always_have_room() {
+        let ask = |stacked| Ask { id: 1, action: Some("Fechar agora".into()), dismiss: "Deixar aberta".into(), stacked };
+        assert!(stacks(Some("Interromper agora"), "Deixar trabalhando", 300.), "painel na largura comum");
+        assert!(!stacks(Some("Fechar agora"), "Deixar aberta", 300.));
+        assert!(!stacks(None, "Entendi", 200.), "um botão só");
+        assert!(room_height(None) < room_height(Some(&ask(false))) && room_height(Some(&ask(false))) < room_height(Some(&ask(true))));
     }
 
     #[test]

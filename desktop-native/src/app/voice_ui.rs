@@ -25,7 +25,7 @@ impl SearchableListItem for VoiceChoice {
 const DEFAULT_ACCOUNT: &str = "default";
 /// O `provider` das escolhas quando quem fala é o Google; qualquer outro valor é o Codex.
 const GOOGLE: &str = "google";
-/// O login do Google ainda sem resposta é relido algumas vezes com o cartão aberto.
+/// O login do Google ainda sem resposta é relido algumas vezes, com o cartão fechado também: é ele que decide o botão.
 const CHECK_AGAIN: Duration = Duration::from_secs(3);
 const CHECK_TRIES: u8 = 5;
 
@@ -253,6 +253,8 @@ pub(super) struct VoiceUi {
     /// Sobe a cada chamada nova ou parada: eventos de uma chamada velha não mexem na atual.
     pub(super) generation: u64,
     pub(super) phase: Option<Phase>,
+    /// O servidor ainda abre a voz (o `agy` do Google sobe depois de o áudio ligar).
+    pub(super) server_connecting: bool,
     /// Ganhos 0..1 (entrada, saída), já com o `level_gain`.
     pub(super) levels: (f32, f32),
     /// Quem aparece falando e desde quando a leitura crua concorda com isso: evita o rótulo piscar.
@@ -632,6 +634,12 @@ impl Hangar {
 
     /// Trava, escolhas e contas do servidor conectado; a voz roda nele.
     pub(super) fn refresh_voice_gate(&mut self, cx: &mut Context<Self>) {
+        self.voice.checks_left = CHECK_TRIES;
+        self.read_voice_gate(true, cx);
+    }
+
+    /// `accounts`: lê também as contas Codex, que o login do Google não muda.
+    fn read_voice_gate(&mut self, accounts: bool, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone() else {
             self.voice.enabled = false;
             // Sem servidor conectado a chamada não tem a quem falar: encerra em vez de deixar o microfone aberto.
@@ -654,14 +662,14 @@ impl Hangar {
             }
             if let Err(error) = &gate { crate::voice::log(format!("gate read failed status={:?} gave_up", error.status)); }
             // Só o 404 (servidor anterior aos convidados com login) vale como dono; outra falha deixa a lista como estava.
-            let accounts = match api.server_read(&["me"], &[], 8).await {
+            let accounts = if !accounts { None } else { match api.server_read(&["me"], &[], 8).await {
                 Err(error) if error.status != Some(404) => {
                     crate::voice::log(format!("me read failed status={:?}", error.status));
                     None
                 }
                 Ok(me) if me["role"] == "guest" => voice_accounts(Some(&me), None),
                 me => voice_accounts(me.ok().as_ref(), api.server_read(&["credenciais"], &[], 15).await.ok().as_ref()),
-            };
+            } };
             // Outra leitura já começou, ou a voz foi trocada aqui: esta resposta é velha.
             if round.load(std::sync::atomic::Ordering::SeqCst) != mine { return; }
             let _ = tx.send(Envelope { connection, selection: None, payload: Payload::VoiceGate(server, gate.ok(), accounts) }).await;
@@ -718,11 +726,14 @@ impl Hangar {
             // Codex sem conta mostra o botão: ligar a chamada traz a recusa `account_missing` com o texto, em vez de sumir calado.
             self.voice.providers = provider_rows(body);
             self.voice.enabled = voice_offered(body, &self.voice.providers);
-            if self.voice.open && self.voice.checks_left > 0 && google_checking(&self.voice.providers) {
+            if self.voice.checks_left > 0 && google_checking(&self.voice.providers) {
                 self.voice.checks_left -= 1;
+                let round = self.voice.gate_round.clone();
+                let read = round.load(std::sync::atomic::Ordering::SeqCst);
                 cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(CHECK_AGAIN).await;
-                    let _ = this.update(cx, |this, cx| if this.voice.open { this.refresh_voice_gate(cx); });
+                    // Uma leitura pedida no meio da espera vale por esta, e traz as contas.
+                    if round.load(std::sync::atomic::Ordering::SeqCst) == read { let _ = this.update(cx, |this, cx| this.read_voice_gate(false, cx)); }
                 }).detach();
             }
             self.voice.voices = body["voices"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
@@ -768,7 +779,7 @@ impl Hangar {
         self.voice.draft = None;
         self.voice.levels = (0., 0.);
         (self.voice.live_since, self.voice.ticker) = (None, None);
-        self.voice.phase = Some(Phase::Connecting);
+        (self.voice.phase, self.voice.server_connecting) = (Some(Phase::Connecting), false);
         let (generation, connection, tx) = (self.voice.generation, self.connection, self.tx.clone());
         self.runtime.spawn(async move {
             while let Ok(event) = events.recv().await {
@@ -807,7 +818,7 @@ impl Hangar {
     /// Volta o cartão ao estado sem chamada; o que o usuário ainda lê (plano, bastidores, contexto) fica.
     fn reset_call_view(&mut self) {
         self.voice.server = None;
-        self.voice.phase = None;
+        (self.voice.phase, self.voice.server_connecting) = (None, false);
         self.voice.mode = Mode::Direct;
         self.voice.draft = None;
         self.voice.levels = (0., 0.);
@@ -833,8 +844,19 @@ impl Hangar {
         self.voice.ticker = Some(cx.spawn(async move |this, cx| loop {
             let into = since.elapsed().subsec_millis() as u64;
             cx.background_executor().timer(Duration::from_millis(1000 - into)).await;
-            if this.update(cx, |this, cx| if this.voice_meter_shown() { cx.notify(); }).is_err() { break; }
+            if this.update(cx, |this, cx| if this.voice_meter_shown() { this.notify_areas(panes::AreaSet::TOP, cx); }).is_err() { break; }
         }));
+    }
+
+    /// O áudio daqui ligou e o servidor abriu a voz: só com os dois alguém ouve e responde.
+    fn voice_is_live(&self) -> bool { matches!(self.voice.phase, Some(Phase::Live)) && !self.voice.server_connecting }
+
+    /// A chamada passou a estar ao vivo: a falha de antes sai e o cronômetro anda.
+    fn voice_went_live(&mut self, was: bool, cx: &mut Context<Self>) {
+        if was || !self.voice_is_live() { return; }
+        self.voice.error = None;
+        self.voice.live_since.get_or_insert_with(std::time::Instant::now);
+        self.start_call_clock(cx);
     }
 
     /// O selo só muda quando o retrato do servidor confirma o modo.
@@ -1045,10 +1067,10 @@ impl Hangar {
         });
     }
 
-    /// Retrato publicado pelo servidor. A fase fica com o áudio deste aparelho: o servidor pode dizer "ao vivo" antes de o
-    /// áudio daqui conectar.
+    /// Retrato publicado pelo servidor. A fase dele não manda sozinha: ele pode dizer "ao vivo" antes de o áudio daqui conectar.
     fn voice_state(&mut self, state: &Value) {
         let text = |v: &Value| v.as_str().map(str::to_owned);
+        self.voice.server_connecting = state["phase"] == "connecting";
         self.voice.mode = if state["mode"] == "plan" { Mode::Plan } else { Mode::Direct };
         self.voice.activity = match state["activity"].as_str() {
             Some("thinking") => CallActivity::Thinking,
@@ -1095,12 +1117,9 @@ impl Hangar {
         match event {
             VoiceEvent::Phase(Phase::Closed) => { self.voice.call = None; self.reset_call_view(); }
             VoiceEvent::Phase(phase) => {
-                if matches!(phase, Phase::Live) {
-                    self.voice.error = None;
-                    self.voice.live_since.get_or_insert_with(std::time::Instant::now);
-                    self.start_call_clock(cx);
-                }
+                let was = self.voice_is_live();
                 self.voice.phase = Some(phase);
+                self.voice_went_live(was, cx);
             }
             VoiceEvent::Levels(input, output) => {
                 // ~16 Hz: a janela só repinta quando a barra muda de passo ou quem fala muda.
@@ -1111,6 +1130,8 @@ impl Hangar {
                 let (old_shown, since) = self.voice.shown.unwrap_or((Speaker::Idle, now));
                 let (shown, since) = settled_speaker(old_shown, since, speaker(levels.0, levels.1, muted), now);
                 self.voice.shown = Some((shown, since));
+                // Como o servidor faz com a falha dele: a fala seguinte a tira da tela.
+                if shown == Speaker::You && shown != old_shown { self.voice.error = None; }
                 let step = self.voice.live_since.map_or(0, |since| since.elapsed().as_millis() / ANIM_STEP);
                 let changed = bars(self.voice.levels) != bars(levels) || shown != old_shown || step != self.voice.anim_step;
                 self.voice.anim_step = step;
@@ -1123,8 +1144,16 @@ impl Hangar {
                 }
                 if !changed { return; }
                 self.voice.frame = self.voice.frame.wrapping_add(1);
+                return self.notify_areas(panes::AreaSet::TOP, cx);
             }
-            VoiceEvent::State(state) => { self.voice_state(&state); self.orb_heard_state(cx); }
+            // Só a barra de cima, o cartão e a orbe mostram a chamada; os dois últimos são da raiz.
+            VoiceEvent::State(state) => {
+                let was = self.voice_is_live();
+                self.voice_state(&state);
+                self.voice_went_live(was, cx);
+                self.orb_heard_state(cx);
+                return self.notify_areas(panes::AreaSet::TOP, cx);
+            }
             VoiceEvent::Tool { call, name, args } => self.voice_tool(call, &name, args, window, cx),
             VoiceEvent::Taken => { self.voice.error = Some(tr("voice_taken")); self.voice.phase = None; }
             VoiceEvent::Failed(code, detail) => {
@@ -1140,7 +1169,6 @@ impl Hangar {
         self.close_popups();
         self.voice.open = open;
         if open {
-            self.voice.checks_left = CHECK_TRIES;
             // Outro aparelho pode ter mudado as escolhas: o cartão relê o servidor ao abrir.
             self.refresh_voice_gate(cx);
             if self.voice.settings_open { self.refresh_voice_memory(); }
@@ -1337,7 +1365,7 @@ impl Hangar {
     pub(super) fn voice_target(&self) -> Option<String> { self.voice.target.as_ref().map(|(_, name)| short(name)) }
 
     fn voice_status(&self) -> String {
-        let Some(Phase::Live) = &self.voice.phase else { return tr_shared("codex_voice_connecting", &[]) };
+        if !self.voice_is_live() { return tr_shared("codex_voice_connecting", &[]); }
         if self.voice.stalled { return tr_shared("codex_voice_stalled", &[]); }
         if self.voice.speech_paused { return tr_shared("codex_voice_paused", &[]); }
         match self.shown_speaker() {
@@ -1359,7 +1387,7 @@ impl Hangar {
 
     /// Cor do estado da chamada: a mesma no equalizador e no rótulo.
     fn voice_state_color(&self) -> Hsla {
-        if !matches!(self.voice.phase, Some(Phase::Live)) || self.voice.speech_paused { return theme::muted(); }
+        if !self.voice_is_live() || self.voice.speech_paused { return theme::muted(); }
         if self.voice.stalled { return theme::warning(); }
         match self.shown_speaker() {
             Speaker::Voice => theme::success(),
@@ -1379,7 +1407,7 @@ impl Hangar {
         let (input, output) = self.voice.levels;
         let who = self.shown_speaker();
         let row = div().h(px(max)).flex().gap(px(2.));
-        if who == Speaker::Idle && !self.voice.muted && !self.voice.speech_paused && matches!(self.voice.phase, Some(Phase::Live)) {
+        if who == Speaker::Idle && !self.voice.muted && !self.voice.speech_paused && self.voice_is_live() {
             let elapsed = self.voice.live_since.map_or(Duration::ZERO, |since| since.elapsed());
             let bars = if self.voice.activity == CallActivity::Idle { wave_bars(elapsed, min, max, ANIM_STEP * 2, 0.2) }
                 else { wave_bars(elapsed, min, max, ANIM_STEP, 0.6) };
@@ -1547,7 +1575,7 @@ impl Hangar {
             body = body.child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(tr("voice_call_elsewhere").replace("{client}", client)));
         }
         body = body.children(self.render_unfulfilled(cx));
-        let ready = live && matches!(self.voice.phase, Some(Phase::Live));
+        let ready = live && self.voice_is_live();
         body = body.child(div().flex().items_center().gap(px(6.))
             .child(Button::new("voice-mode-direct").ghost().small().rounded_full().label(tr("voice_mode_direct"))
                 .selected(self.voice.mode == Mode::Direct).aria_selected(self.voice.mode == Mode::Direct).disabled(!ready)
@@ -1619,14 +1647,14 @@ impl Hangar {
         let actions = if live {
             call_actions()
                 .child(speech_pause_button(self.voice.speech_paused)
-                    .disabled(!matches!(self.voice.phase, Some(Phase::Live)))
+                    .disabled(!self.voice_is_live())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.voice.speech_paused = !this.voice.speech_paused;
                         if let Some(call) = &this.voice.call { call.set_speech_paused(this.voice.speech_paused); }
                         cx.notify();
                     })))
                 .child(mute_button(self.voice.muted)
-                    .disabled(!matches!(self.voice.phase, Some(Phase::Live)))
+                    .disabled(!self.voice_is_live())
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_voice_mute(cx))))
                 .child(stop_button()
                     .on_click(cx.listener(|this, _, _, cx| this.stop_voice(cx))))
