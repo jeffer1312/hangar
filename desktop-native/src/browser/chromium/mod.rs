@@ -3,8 +3,10 @@
 //! aos dois sistemas.
 pub mod carry;
 mod engine;
+mod fluid;
 mod launch;
 pub mod pipe;
 pub mod proxy;
 
+pub use fluid::install as install_fluid;
 pub use engine::{Engine, POPUP_GONE, Wake, Warm};

@@ -190,6 +190,22 @@ pub async fn sync_ardia(browser: Rc<Browser>, profile: PathBuf, ardia_db: PathBu
     }
 }
 
+/// Os logins que o assistente próprio tinha no Chromium, no navegador que entrou no lugar dele. Uma vez só: o que falhar
+/// a pessoa refaz entrando de novo, e o Chromium guarda o dele.
+pub async fn bring(browser: &Browser, cookies: PathBuf, background: &BackgroundExecutor) {
+    if cookies.as_os_str().is_empty() { return; }
+    let read = background.spawn(async move { disk::read(&disk::chrome_file(cookies)) }).await;
+    let cookies = match read {
+        Ok(cookies) => cookies,
+        Err(e) => return crate::log_line(&format!("assistant: logins not brought from Chromium: {} {}", e.status_key(), e.detail())),
+    };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+    let lasting: Vec<Value> = cookies.into_iter()
+        .filter(|c| c.get("__locked").is_none() && c["expires"].as_f64().is_some_and(|e| e > now)).collect();
+    let written = set(browser, &lasting).await;
+    crate::log_line(&format!("assistant: {written} of {} cookies brought from Chromium", lasting.len()));
+}
+
 /// Conta a tentativa que falhou; no limite, desiste.
 fn retry_or_give_up(profile: &Path, copy: &Path, lost: bool) {
     let tries = side_of(copy, ".tries");

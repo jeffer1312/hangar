@@ -84,6 +84,9 @@ fontconfig-parser = { version = "=0.5.8", default-features = false }
 aes = "=0.8.4"
 cbc = { version = "=0.1.2", features = ["block-padding"] }
 gpui_renderer_wgpu = "=0.3.0"
+# Abre o pacote do navegador do assistente próprio, com o bit de execução dele; a mesma versão do `hangar-themes`.
+zip = { version = "=8.6.0", default-features = false, features = ["deflate"] }
+tempfile = "=3.27.0"
 # Ícone na bandeja (StatusNotifierItem) sobre o zbus que o notify-rust já traz. Sem a feature padrão `tokio`: ela
 # trocaria o executor do zbus para todos os usuários dele.
 ksni = { version = "=0.3.6", default-features = false, features = ["async-io", "blocking"] }
