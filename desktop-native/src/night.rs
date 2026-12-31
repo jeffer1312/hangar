@@ -216,6 +216,7 @@ pub fn kind_label(waiting: &NightWaiting) -> String {
         ("merge", None, Some(branch)) => return tr_shared("night_kind_push", &[("branch", branch)]),
         ("delete", _, Some(name)) => return tr_shared("night_kind_delete_one", &[("name", name)]),
         ("window", ..) if waiting.detail == "browser_open" => "night_kind_browser",
+        ("vault", ..) if waiting.detail == "connect_assistant" => "night_kind_assistant",
         (kind, ..) => kind_key(kind),
     };
     tr_shared(key, &[])

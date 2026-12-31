@@ -11,6 +11,10 @@ mod page;
 mod options;
 #[path = "own_assistant/work_folder.rs"]
 mod work_folder;
+#[path = "own_assistant/access.rs"]
+mod access;
+#[path = "own_assistant/requests.rs"]
+pub(super) mod requests;
 pub(crate) use options::mode_option;
 use page::{Page, Said};
 
@@ -107,6 +111,15 @@ pub(super) struct OwnAssistant {
     handover: Option<Task<()>>,
     /// Conta as gravações do arquivo: a mais velha que chegar depois não vale.
     saves: u64,
+    /// A chave da página, fora do `assistant.json`.
+    keys: access::Keys,
+    key_saves: u64,
+    /// A última gravação da chave falhou: ela só vale até o app fechar.
+    keys_unsaved: bool,
+    /// Em que pé está a retirada de cada chave que já saiu daqui.
+    keys_taking: HashMap<access::Ending, access::Taking>,
+    /// Pedidos das sessões para ligar um assistente.
+    cards: requests::Cards,
     _quit: Option<Subscription>,
 }
 
@@ -167,11 +180,18 @@ impl Hangar {
     pub(super) fn own_assistant_active(&self) -> bool { self.own_assistant.config.active() }
 
     pub(super) fn start_own_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut unread = false;
         match file("assistant.json").map(|path| appearance::read_json::<Config>(&path)) {
             Some(Ok(Some(config))) => self.own_assistant.config = config,
-            Some(Err(error)) => crate::log_line(&format!("assistant: {error}")),
+            Some(Err(error)) => {
+                unread = true;
+                crate::log_line(&format!("assistant: {error}"));
+            }
             _ => {}
         }
+        self.load_own_keys();
+        // A retirada que não chegou ao disco se refaz; sem ler a configuração, não dá para dizer que a chave sobrou.
+        if !unread { self.check_own_access(cx); }
         self.own_assistant._quit = Some(cx.on_app_quit(|_, _| { publish(false); async {} }));
         self.own_assistant_changed(window, cx);
     }
@@ -229,6 +249,7 @@ impl Hangar {
             Said::Escape => self.leave_strip(window, cx),
             Said::Icon(png) => self.keep_own_icon(png.clone(), cx),
             Said::Session(session) => self.own_page_session(strip, session, window, cx),
+            Said::Access => self.give_own_access(page, cx),
             Said::Waiting => self.own_sign_in(page, cx),
             Said::Failed if strip => match self.own_assistant.strip {
                 Strip::Opening | Strip::Up => self.strip_gave_up(window, cx),
@@ -386,6 +407,7 @@ impl Hangar {
         self.command_panel = false;
         if self.own_assistant.tab.is_none() { self.own_assistant.tab = Some(self.own_page(site, window, cx)); }
         (self.own_assistant.open, self.own_assistant.selected) = (true, self.selected_key());
+        self.own_assistant_seen();
         if let Some((page, _)) = &self.own_assistant.tab { page.update(cx, |page, cx| { page.revive_failed(window, cx); window.focus(&page.focus, cx); }); }
         // Como na página dele: pergunta de novo às máquinas, que pode ser o que faltava para marcar como visto.
         if !self.own_assistant_alone() { self.discover_assistant(cx); }

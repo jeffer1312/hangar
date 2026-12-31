@@ -200,7 +200,7 @@ pub(crate) fn owner_only_tool(name: &str, args: &serde_json::Map<String, Value>)
     Some(match name {
         "whatsapp_draft" | "org_pair_request" => "message",
         "webhooks" if !matches!(args.get("action").and_then(Value::as_str), Some("list" | "requests" | "pause")) => "message",
-        "request_secret" | "vault_exec" | "vault_file" | "vault_fill" => "vault",
+        "request_secret" | "connect_assistant" | "vault_exec" | "vault_file" | "vault_fill" => "vault",
         "continue_on_machine" => "restart",
         _ => return None,
     })
@@ -701,7 +701,7 @@ mod tests {
         let args = |value: Value| value.as_object().cloned().unwrap();
         assert_eq!(owner_only_tool("webhooks", &args(json!({"action": "list"}))), None);
         assert_eq!(owner_only_tool("webhooks", &args(json!({"action": "create"}))), Some("message"));
-        assert_eq!(owner_only_tool("request_secret", &args(json!({}))), Some("vault"));
+        for asks in ["request_secret", "connect_assistant"] { assert_eq!(owner_only_tool(asks, &args(json!({}))), Some("vault"), "{asks}"); }
         for free in ["html_render", "browser_open"] { assert_eq!(owner_only_tool(free, &args(json!({}))), None, "{free}"); }
     }
 }

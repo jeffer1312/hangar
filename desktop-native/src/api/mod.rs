@@ -324,18 +324,18 @@ fn session_life_key(code: &str) -> Option<(&str, Option<&'static str>)> {
 
 /// O Connect recusa estas ou as atende como aparelho, com menos do que o dono pode.
 fn owner_path(path: &[&str]) -> bool {
-    matches!(path, ["alcance", "pareamento"] | ["connect", ..])
+    matches!(path, ["alcance", "pareamento"] | ["connect", ..] | ["own-assistant", "requests", _])
         || matches!(path, ["peers", rest @ ..] if *rest != ["identificador"])
 }
 
-/// O que o Connect recusa ao aparelho (`connect/gate.rs`, `connect/routes.rs` do servidor):
+/// O que o Connect recusa ao aparelho (`connect/gate.rs`, `connect/routes.rs` e `own_assistant/requests.rs` do servidor):
 /// só isto espera a pergunta ao endereço salvo.
 fn connect_refuses(method: &Method, path: &[&str]) -> bool {
     match path {
         ["alcance", "pareamento"] | ["peers", _, .., "token"] => true,
         ["peers", "app-list"] => method == Method::PUT,
         ["connect"] => method == Method::DELETE,
-        ["connect", "link" | "retry"] | ["connect", "devices", "self"] => method == Method::POST,
+        ["connect", "link" | "retry"] | ["connect", "devices", "self"] | ["own-assistant", "requests", _] => method == Method::POST,
         // Pelo Connect o aparelho só revoga a si, o que ele aprovou e pedido pendente.
         ["connect", "devices", _] => method == Method::DELETE,
         _ => false,
@@ -548,6 +548,9 @@ impl Api {
 
     /// O endereço salvo, mesmo quando os pedidos vão pela rede local (`route`).
     pub fn identity(&self) -> String { self.base.as_str().to_owned() }
+
+    /// O endereço da porta do dono que responde agora; `None` sem caminho confirmado até ela.
+    pub(crate) fn owner_url(&self) -> Option<String> { route::owner_port_base(self).map(String::from) }
 
     pub(crate) fn identity_str(&self) -> &str { self.base.as_str() }
 
