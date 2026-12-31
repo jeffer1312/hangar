@@ -687,7 +687,19 @@ jobs:
               sys.exit(f"{LATEST} não estabilizou")
           EOF
           if [ "$(cat topo)" = "$SHA" ]; then
-            gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" -f sha="$SHA" -F force=true >/dev/null
+            # O token do job não leva a tag a um commit cujo .github/workflows a main já mudou (403). Os arquivos já estão
+            # na release e nada lê o commit da tag: ela anda na próxima publicação. Qualquer outra falha segue vermelha.
+            if ! refused=$(gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" -f sha="$SHA" -F force=true 2>&1 >/dev/null); then
+              echo "$refused" >&2
+              wf() { gh api "repos/$GITHUB_REPOSITORY/contents/.github?ref=$1" --jq '.[] | select(.name == "workflows") | .sha'; }
+              wf_commit=$(wf "$SHA"); wf_main=$(wf main)
+              if grep -qF 'Resource not accessible by integration' <<<"$refused" \
+                && [ -n "$wf_commit" ] && [ -n "$wf_main" ] && [ "$wf_commit" != "$wf_main" ]; then
+                echo "::warning::os workflows de $SHA diferem da main; a versão foi publicada e a tag $tag só anda na próxima"
+              else
+                exit 1
+              fi
+            fi
           else
             echo "::notice::a release já tem commit mais novo ($(cat topo)); a tag $tag fica nele."
           fi

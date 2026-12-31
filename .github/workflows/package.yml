@@ -290,8 +290,22 @@ jobs:
               if a["name"] != mine["asset"]:
                   if subprocess.run(["gh", "release", "delete-asset", tag, a["name"], "--repo", repo, "-y"]).returncode:
                       print(f"::warning::não apaguei {a['name']} de {tag}; a release se aproxima do teto de assets")
-          subprocess.run(["gh", "api", "-X", "PATCH", f"repos/{repo}/git/refs/tags/{tag}", "-f",
-                          f"sha={mine['commit']}", "-F", "force=true"], check=True, stdout=subprocess.DEVNULL)
+          # O token do job não leva a tag a um commit cujo .github/workflows a main já mudou (403). O pacote já está
+          # na release e nada lê o commit da tag: ela anda na próxima publicação. Qualquer outra falha segue vermelha.
+          moved = subprocess.run(["gh", "api", "-X", "PATCH", f"repos/{repo}/git/refs/tags/{tag}", "-f",
+                                  f"sha={mine['commit']}", "-F", "force=true"], capture_output=True, text=True)
+          if moved.returncode:
+              print(moved.stderr, file=sys.stderr)
+
+              def workflows(ref):
+                  return subprocess.run(["gh", "api", f"repos/{repo}/contents/.github?ref={ref}", "--jq",
+                                         '.[] | select(.name == "workflows") | .sha'],
+                                        check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
+
+              theirs, main = workflows(mine["commit"]), workflows("main")
+              if "Resource not accessible by integration" not in moved.stderr or not theirs or not main or theirs == main:
+                  sys.exit(f"não movi a tag {tag}")
+              print(f"::warning::os workflows de {mine['commit']} diferem da main; o pacote foi publicado e a tag {tag} só anda na próxima")
           EOF
 
   # A release que a página do repositório mostra como "Mais recente". As releases fixas são reescritas e o GitHub

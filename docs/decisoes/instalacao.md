@@ -495,6 +495,13 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   versão no `package-latest.json`, marcada como mais recente e com o "O que mudou" desde a vitrine anterior,
   e apaga a anterior com a tag dela. As fixas nascem com `--latest=false`; atualização e instaladores
   continuam lendo só elas.
+- **Tag de release fixa que o GitHub recusa mover por workflow alterado não derruba a publicação (31/12/2026).** O
+  `GITHUB_TOKEN` recebe 403 ("Resource not accessible by integration") ao levar uma tag a um commit cujo
+  `.github/workflows` já mudou na `main`: basta um merge que toque um workflow enquanto o build roda. Foi o Native do
+  #1531, com o #1529 mesclado no meio (run 53017695421); o Package falhou igual em 29/11 e 06/12/2026. A tag é o último
+  passo e os arquivos já subiram, mas o vermelho impedia o Native macOS, que só roda com o Native verde. Native,
+  `server-jobs.yml` e Package conferem os dois sinais (o texto do 403 e a pasta diferente da `main`), avisam e deixam a tag
+  para a próxima publicação; qualquer outra falha ao mover a tag segue vermelha.
 - **Extração conferida.** O extrator (`crates/hangar-package`) extrai em `versions/<versao>.tmp/`,
   confere o sha256 de cada arquivo e só então renomeia para o nome final, com novas tentativas
   enquanto o sistema diz "em uso"; pasta incompleta nunca tem o nome de versão. No Windows, acesso
