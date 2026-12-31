@@ -1836,7 +1836,7 @@ impl Hangar {
     }
 
     /// O microfone, a pílula do estilo (ao lado dele, como no web) e a faixa de estado do ditado, só quando há o que mostrar.
-    pub(super) fn render_dictation(&self, readable: bool, cx: &mut Context<Self>) -> (Button, Option<AnyElement>, Option<AnyElement>) {
+    pub(super) fn render_dictation(&self, readable: bool, short: bool, cx: &mut Context<Self>) -> (Button, Option<AnyElement>, Option<AnyElement>) {
         let here = self.dictation_here(cx);
         let recording = self.dictation.recorder.is_some();
         let in_flight = self.dictation.request.is_some();
@@ -1863,7 +1863,7 @@ impl Hangar {
                 // Conversa nova: rótulo e valor, "Ditado: só limpar", como os outros seletores com borda.
                 let value = style_label(style);
                 let value = value.chars().next().map(|c| c.to_lowercase().chain(value.chars().skip(1)).collect()).unwrap_or(value);
-                super::beta_pill("dictation-style", "", Some(tr("beta_dictation_label")), value, None, cx)
+                super::beta_pill("dictation-style", "", (!short).then(|| tr("beta_dictation_label")), value, None, cx)
             } else { super::menu_pill("dictation-style", style_label(style), false, cx) })
             .tooltip(tr("dictation_style")).accessibility_label(format!("{}: {}", tr("dictation_style"), style_label(style)))
             .disabled(in_flight || !readable)

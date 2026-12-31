@@ -387,6 +387,9 @@ pub(crate) fn composer_icons(cx: &App) -> [Button; 3] {
         chrome::icon_button("attach-recent", IconName::RotateCcwClock, tr("attach_recent"), cx)]
 }
 
+/// Ícone dos menus do "+" e do "⋯".
+fn composer_menu_icon(icon: IconName) -> impl Fn() -> AnyElement { move || chrome::small_icon(icon, 15., theme::muted()).into_any_element() }
+
 /// O microfone parado do compositor.
 pub(crate) fn composer_mic(label: String, cx: &App) -> Button { chrome::icon_button("dictation-toggle", IconName::Mic, label, cx) }
 
@@ -549,6 +552,11 @@ impl ChatColumn {
         let inner = ((width - 2. * inset).max(0.) * scale.min(1.)).min(column_ceiling(window) * scale);
         Self { width, inset, inner }
     }
+
+    /// Três degraus de aperto: some o que é apoio, somem os nomes dos membros do grupo, e os vãos encolhem.
+    fn narrow(self) -> bool { self.inner < 720. }
+    fn slim(self) -> bool { self.inner < 560. }
+    fn tight(self) -> bool { self.inner < 440. }
 
     /// As duas bordas do grupo, da faixa dos mods e da caixa de mensagem.
     fn band(self, el: impl IntoElement) -> Div {
@@ -8667,6 +8675,57 @@ impl Hangar {
             .into_any_element()
     }
 
+    /// Rodapé de uma linha, "+" na caixa e bandeja única: só a conversa aberta. A Central, a conversa nova e as prévias
+    /// (aba, ticket e subagente) ficam no desenho anterior.
+    pub(super) fn lean_composer(&self) -> bool { !theme::before_themes() && !self.in_tab_preview && !self.new_chat_screen() }
+
+    fn toggle_command_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.command_panel = !self.command_panel;
+        if self.command_panel {
+            self.close_controls();
+            self.close_recent();
+            self.ensure_commands(true, cx);
+            self.command_search.update(cx, |input, cx| { input.set_value("", window, cx); input.focus(window, cx); });
+        }
+        cx.notify();
+    }
+
+    /// O "+" da caixa. Os anexos recentes se prendem a ele, daí a segunda âncora.
+    fn render_composer_add(&self, files: bool, recent: bool, commands: bool, cx: &mut Context<Self>) -> AnyElement {
+        let entity = cx.entity().downgrade();
+        let button = chrome::icon_button("composer-add", IconName::Plus, tr("composer_add"), cx).icon(Icon::new(IconName::Plus).size(px(18.)))
+            .w(px(30.)).h(px(30.)).rounded(px(8.)).disabled(!(files || recent || commands))
+            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| sidebar::menu_style(menu).min_w(px(210.))
+                .item(tree::menu_item(&entity, tr("composer_add_file"), composer_menu_icon(IconName::Paperclip), None,
+                    |this, _, cx| this.pick_files(cx)).disabled(!files))
+                .item(tree::menu_item(&entity, tr("composer_add_recent"), composer_menu_icon(IconName::RotateCcwClock), None,
+                    |this, _, cx| this.open_recent(cx)).disabled(!recent))
+                .item(tree::menu_item(&entity, tr("commands"), composer_menu_icon(IconName::SquareSlash), Some("/".into()),
+                    |this, window, cx| this.toggle_command_panel(window, cx)).disabled(!commands)));
+        popup::anchor(popup::anchor(div().flex_shrink_0(), "attach-recent"), crate::tour::anchors::COMPOSER_ADD).child(button).into_any_element()
+    }
+
+    /// O "⋯" do rodapé: o que abre um painel e não tem o que dizer na linha a toda hora.
+    fn render_footer_more(&self, session: &SessionInfo, artifacts: Option<Option<usize>>, cx: &mut Context<Self>) -> AnyElement {
+        let peers = self.live(&session.name).map_or(0, |s| s.peers().len());
+        let group = (peers > 0).then(|| (peers + 1).to_string());
+        let entity = cx.entity().downgrade();
+        let button = chrome::icon_button("composer-more", IconName::Ellipsis, tr("composer_more"), cx).w(px(26.)).h(px(22.))
+            .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, _| {
+                let menu = sidebar::menu_style(menu).min_w(px(210.))
+                    .item(tree::menu_item(&entity, tr("composer_more_group"), || grouping::glyph(15., theme::muted()).into_any_element(), group.clone(),
+                        |this, window, cx| this.open_group_sheet(window, cx)))
+                    .item(tree::menu_item(&entity, tr_shared("orqcfg_titulo", &[]), composer_menu_icon(IconName::Workflow), None,
+                        |this, window, cx| this.open_orq_roles(window, cx)));
+                match artifacts {
+                    Some(count) => menu.item(tree::menu_item(&entity, tr("beta_artifacts"), composer_menu_icon(IconName::ExternalLink),
+                        Some(count.map_or_else(|| "…".into(), |n| n.to_string())), |this, _, cx| this.toggle_artifacts(cx))),
+                    None => menu,
+                }
+            });
+        popup::anchor(div().flex_shrink_0().mx(px(-5.)), crate::tour::anchors::COMPOSER_MORE).child(button).into_any_element()
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn render_composer(&mut self, readable: bool, busy: bool, steer: bool, queued: usize, sending: bool, stopping: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         // Conversa fechada aberta: o campo escreve para ela, e o Enviar a retoma (`send_reopen`).
@@ -8744,6 +8803,7 @@ impl Hangar {
         let preview = self.in_tab_preview;
         let editable = readable || waiting_first || new_chat || reopen;
         let in_conversation = !self.new_chat_screen();
+        let lean = self.lean_composer();
         let textarea = Textarea::new(&self.composer).accessibility_id("composer-input").appearance(false)
             .disabled(!editable || creating || resuming).on_paste(move |item, window, cx| {
                 paste_target.update(cx, |this, cx| { if preview { this.enter_tab_preview_event(window, cx); } this.paste(item, cx) }).unwrap_or(false)
@@ -8804,13 +8864,13 @@ impl Hangar {
             .border_1().border_color(theme::border_strong()).text_size(px(12.5)).text_color(theme::muted())
             .child(chrome::small_icon(IconName::List, 14., theme::faint())).child(chip));
         let session = self.selected.clone().filter(|_| readable);
-        // A revisão da branch (PR ou MR), quando o servidor acha uma: o chip abre a aba dela no git.
-        let review_chip = if session.is_some() { self.review_chip(cx) } else { None };
         let cache = crate::chat::last_cache(&self.chat.events).filter(|_| readable);
         let beta = in_conversation && appearance::conversation_beta();
         let column = self.chat_column(window);
-        let narrow = in_conversation && column.inner < 720.;
-        let tight = narrow && column.inner < 440.;
+        let narrow = in_conversation && column.narrow();
+        let tight = narrow && column.tight();
+        // A revisão da branch (PR ou MR), quando o servidor acha uma: o chip abre a aba dela no git.
+        let review_chip = if session.is_some() { self.review_chip(lean && narrow, cx) } else { None };
         let footer = (repo.is_some() || ctx_level.is_some() || session.is_some() || cache.is_some()).then(|| {
             let branch = status.as_ref().and_then(|s| s.branch.clone()).or_else(|| session.as_ref().and_then(|s| s.branch.clone())).unwrap_or_default();
             let dirty = status.as_ref().and_then(|s| s.dirty) == Some(true);
@@ -8818,7 +8878,6 @@ impl Hangar {
             // Commits para enviar e para puxar, os mesmos ↑↓ da linha da barra lateral.
             let (ahead, behind) = session.as_ref().map(|s| (s.git_ahead.filter(|n| *n > 0), s.git_behind.filter(|n| *n > 0))).unwrap_or((None, None));
             let folder = repo.clone().or_else(|| session.as_ref().and_then(folder_name));
-            let cost = status.as_ref().and_then(|s| s.cost_usd).map(|usd| self.money(usd));
             // Anéis de contexto e de uso da conta; sem dado dizem isso, nunca 0%.
             let percent = |level: Option<chrome::ContextLevel>| level.map(|l| format!("{}%", l.pct.round())).unwrap_or_else(|| tr("no_data"));
             // O anel mostra a janela de 5 h; conta que só publica a semanal (Codex, alguns planos) mostra a semanal.
@@ -8831,18 +8890,71 @@ impl Hangar {
                     .or_else(|| status.as_ref().filter(|_| readable).and_then(|s| s.five_hour_pct.or(s.weekly_pct).or(s.monthly_pct)))
                     .or_else(|| self.focused_account().filter(|_| readable).and_then(|(_, _, window)| window.map(|(_, pct)| pct)))
             };
+            let marks = if lean { self.render_footer_marks(narrow, cx) } else { None };
+            let artifact_count = self.artifact_count();
+            // Vencido, o prazo fica só no cartão de contexto.
+            let cache = cache.filter(|cache| !lean || crate::chat::cache_left(*cache, side::now_seconds()).1);
             // Anel, nome curto e número com a mesma geometria nos dois; o detalhe de cada um abre num cartão, não numa dica.
-            let ring = |id: &'static str, name: String, level: Option<chrome::ContextLevel>, open: bool| Button::new(id)
+            let ring = |id: &'static str, name: String, word: bool, level: Option<chrome::ContextLevel>, open: bool| Button::new(id)
                 .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::faint()).hover(theme::hover()).active(theme::hover()))
                 .when(open, |el| el.bg(theme::hover())).flex_shrink_0().h(px(22.)).px(px(6.)).rounded(px(6.))
                 .accessibility_label(format!("{name}: {}", percent(level)))
                 .child(div().flex().items_center().gap(px(5.)).text_xs()
                     .child(chrome::ring(level))
-                    .child(div().max_w(px(160.)).truncate().text_color(if in_conversation { theme::muted() } else { theme::faint() }).child(name))
+                    .when(word, |el| el.child(div().max_w(px(if lean && tight { 56. } else if lean && narrow { 96. } else { 160. })).truncate()
+                        .text_color(if in_conversation { theme::muted() } else { theme::faint() }).child(name)))
                     .child(div().font_weight(FontWeight::MEDIUM)
                         .text_color(chrome::level_text(level, if in_conversation { theme::text() } else { theme::muted() })).child(percent(level))));
+            let context_word = !lean || !narrow || !tight && cache.is_none() && marks.is_none() && review_chip.is_none();
+            let context = ring("composer-ctx", tr("ring_context"), context_word, ctx_level, self.context_card)
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_context_card(cx)));
+            let account = ring("composer-account", self.focused_account().map(|(_, name, _)| name).unwrap_or_else(|| tr("ring_account")), true,
+                account.map(chrome::ContextLevel::plain), self.accounts.card)
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_usage_card(cx)));
             let has_git = !branch.is_empty();
             let ink = if in_conversation { theme::muted() } else { theme::faint() };
+            if lean {
+                let mono = || div().flex_shrink_0().font_family(theme::MONO).text_size(px(12.));
+                let icon = |icon: IconName| div().flex_shrink_0().child(chrome::small_icon(icon, 14., ink));
+                let tip = format!("{branch} · {}", tr("git_open"));
+                // Sem git, a pasta ocupa o lugar da branch.
+                let place = div().min_w_0().h(px(22.)).flex().items_center().gap(px(6.)).text_color(ink)
+                    .map(|el| if has_git {
+                        el.child(icon(IconName::GitBranch)).child(div().min_w_0().truncate().font_family(theme::MONO).text_size(px(12.)).child(branch))
+                            .when(dirty, |el| el.child(div().flex_shrink_0().text_color(theme::warning()).child("*")))
+                    } else {
+                        el.when_some(folder, |el, folder| el.child(icon(IconName::Folder)).child(div().min_w_0().truncate().child(folder)))
+                    })
+                    .when_some(added, |el, n| el.child(mono().text_color(theme::success()).child(format!("+{n}"))))
+                    .when_some(removed, |el, n| el.child(mono().text_color(theme::removed()).child(format!("−{n}"))))
+                    .when_some(ahead, |el, n| el.child(mono().text_color(theme::accent_text()).child(format!("↑{n}"))))
+                    .when_some(behind, |el, n| el.child(mono().text_color(theme::warning()).child(format!("↓{n}"))));
+                // O botão do kit não encolhe: com ele, a branch comprida empurraria a linha.
+                let place = if has_git {
+                    popup::anchor(div().min_w_0().mx(px(-5.)), crate::tour::anchors::COMPOSER_GIT).child(place.id("composer-git").px(px(5.)).rounded(px(6.))
+                        .cursor_pointer().hover(|el| el.bg(theme::hover())).focusable().tab_stop(true).role(Role::Button).aria_label(tip.clone())
+                        .focus_visible(|el| el.bg(theme::hover()))
+                        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                        .on_click(cx.listener(|this, _, window, cx| this.open_git_panel(window, cx)))).into_any_element()
+                } else { place.into_any_element() };
+                // O recuo negativo desfaz o do botão: o vão entre os itens é o do que se vê.
+                let context = popup::anchor(div().flex_shrink_0().mx(px(-6.)), "composer-ctx").child(context);
+                let account = popup::anchor(div().flex_shrink_0().mx(px(-6.)), crate::tour::anchors::COMPOSER_ACCOUNT).child(account);
+                let more = session.as_ref().map(|session| self.render_footer_more(session, artifact_count, cx));
+                let artifacts = if !narrow && artifact_count.flatten().is_some_and(|n| n > 0) { self.render_artifacts_button(artifact_count, cx) } else { None };
+                let gap = px(if tight { 10. } else if narrow { 12. } else { 18. });
+                // O menor lugar do lado esquerdo; sem ele, os anéis descem em vez de passar da borda.
+                let least = 90. + if review_chip.is_none() { 0. } else if narrow { 60. } else { 90. } + if artifacts.is_some() { 110. } else { 0. };
+                // À esquerda, a borda do texto e dos ícones da caixa; à direita, a do Enviar.
+                return div().pt(px(10.)).pl(px(21.)).pr(px(11.)).flex().flex_wrap().items_center().gap_x(gap).gap_y(px(2.)).text_size(px(12.5)).text_color(theme::muted())
+                    .child(div().flex_1().min_w(px(least)).flex().items_center().gap(gap).child(place)
+                        .children(review_chip.map(|chip| div().flex_shrink_0().mx(px(-6.)).child(chip)))
+                        .children(artifacts.map(|chip| div().flex_shrink_0().mx(px(-6.)).child(chip))))
+                    .child(div().ml_auto().max_w_full().min_w_0().flex().flex_wrap().justify_end().items_center().gap_x(gap).gap_y(px(2.))
+                        .children(marks)
+                        .when_some(cache, |el, cache| el.child(div().flex_shrink_0().mx(px(-6.)).child(cache_chip(cache))))
+                        .child(context).child(account).children(more));
+            }
             let count = |el: Div| if beta { el.font_family(theme::MONO).text_size(px(12.)) } else { el };
             let place = div().min_w_0().flex().items_center().text_color(ink)
                 .map(|el| if in_conversation { el.text_size(px(12.)).gap(px(5.)) } else { el.text_xs().gap(px(6.)) })
@@ -8863,14 +8975,13 @@ impl Hangar {
                     .tooltip(tr("git_open")).accessibility_label(tr("git_open")).child(place)
                     .on_click(cx.listener(|this, _, window, cx| this.open_git_panel(window, cx)))).into_any_element()
             } else { place.into_any_element() };
+            let cost = status.as_ref().and_then(|s| s.cost_usd).map(|usd| self.money(usd));
             // O recuo negativo põe o texto do último item na mesma borda da faixa da pasta, do outro lado.
             let usage = div().max_w_full().min_w_0().ml_auto().mr(px(-6.)).flex().flex_wrap().justify_end().items_center()
                 .gap(px(if beta && !tight { 8. } else { 2. })).gap_y(px(2.))
                 .when_some(cache, |el, cache| el.child(cache_chip(cache)))
-                .child(popup::anchor(div(), "composer-ctx").child(ring("composer-ctx", tr("ring_context"), ctx_level, self.context_card)
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_context_card(cx)))))
-                .child(popup::anchor(div(), crate::tour::anchors::COMPOSER_ACCOUNT).child(ring("composer-account", self.focused_account().map(|(_, name, _)| name).unwrap_or_else(|| tr("ring_account")), account.map(chrome::ContextLevel::plain), self.accounts.card)
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_usage_card(cx)))))
+                .child(popup::anchor(div(), "composer-ctx").child(context))
+                .child(popup::anchor(div(), crate::tour::anchors::COMPOSER_ACCOUNT).child(account))
                 .when_some(cost, |el, cost| el.child(div().flex_shrink_0().flex().items_center()
                     .when(!in_conversation, |el| el.child(div().text_color(theme::faint()).opacity(0.6).child("·")))
                     .child(div().h(px(22.)).px(px(6.)).flex().items_center().text_color(theme::muted()).child(cost))));
@@ -8878,7 +8989,7 @@ impl Hangar {
             let peer_width = if narrow { (column.inner - 120.).max(80.) }
                 else if beta { (column.inner - 820.).clamp(160., 300.) } else { 160. };
             let group = session.as_ref().map(|s| self.render_group_chips(s, peer_width, cx));
-            let artifacts = self.render_artifacts_button(cx);
+            let artifacts = self.render_artifacts_button(artifact_count, cx);
             let footer = composer_footer().when(in_conversation, |el| el.gap(px(if tight { 4. } else { 10. })).gap_y(px(4.))
                 .px(px(10.)).pt(px(9.)).text_size(px(12.)).text_color(theme::muted()));
             if narrow && session.as_ref().is_some_and(|s| !s.peers().is_empty()) {
@@ -8933,23 +9044,19 @@ impl Hangar {
             div().mt(px(-4.)).mb(px(-2.)).pl(px(10.)).text_size(px(12.5)).text_color(theme::faint())
                 .child(format!("{} · {}", tr(key), tr("beta_enter_sends")))
         });
-        let [commands, attach, recent] = composer_icons(cx);
-        let commands = commands.disabled(!readable).selected(self.command_panel)
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.command_panel = !this.command_panel;
-                if this.command_panel {
-                    this.close_controls();
-                    this.close_recent();
-                    this.ensure_commands(true, cx);
-                    this.command_search.update(cx, |input, cx| { input.set_value("", window, cx); input.focus(window, cx); });
-                }
-                cx.notify();
-            }));
-        let attach = attach.disabled(!attachable || uploading.is_some())
-            .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)));
-        let recent_btn = popup::anchor(div(), "attach-recent").child(recent
-            .disabled(!(readable || waiting_first) || uploading.is_some()).selected(self.recent.is_some()).on_click(cx.listener(|this, _, _, cx| this.open_recent(cx))));
-        let (microphone, dictation_style, dictation_strip) = self.render_dictation(attachable, cx);
+        // Na conversa aberta, os três moram no menu do "+".
+        let icons = (!lean).then(|| {
+            let [commands, attach, recent] = composer_icons(cx);
+            let commands = commands.disabled(!readable).selected(self.command_panel)
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_command_panel(window, cx)));
+            let attach = attach.disabled(!attachable || uploading.is_some())
+                .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)));
+            let recent = popup::anchor(div(), "attach-recent").child(recent
+                .disabled(!(readable || waiting_first) || uploading.is_some()).selected(self.recent.is_some()).on_click(cx.listener(|this, _, _, cx| this.open_recent(cx))));
+            [commands.into_any_element(), attach.into_any_element(), recent.into_any_element()]
+        });
+        let (microphone, dictation_style, dictation_strip) = self.render_dictation(attachable, lean && narrow, cx);
+        let microphone = if lean { microphone.w(px(30.)).h(px(30.)).rounded(px(8.)) } else { microphone };
         // Âncora aqui, não no `composer_mic`: a miniatura das novidades usa o mesmo botão e não é a peça da tela.
         let microphone = popup::anchor(div(), crate::tour::anchors::DICTATION_TOGGLE).child(microphone);
         let steer_pill = steer_text.then(|| chrome::pill_button("steer-text", cx).label(tr("steer_text")).disabled(blocked)
@@ -8965,7 +9072,7 @@ impl Hangar {
                 .child(div().w(px(1.)).h(px(14.)).mx(px(4.)).bg(theme::border()))
                 .child(view.render_bottom_pills(true, cx))));
             let actions = div().flex_shrink_0().flex().items_center().gap(px(2.))
-                .child(attach).child(microphone);
+                .children(icons.map(|[_, attach, _]| attach)).child(microphone);
             // Coluna estreita: os botões descem para a linha de baixo em vez de espremer o texto.
             let top = div().flex().flex_wrap().items_center().gap(px(10.)).gap_y(px(4.))
                 .children(self.central_composer_logo())
@@ -8980,14 +9087,29 @@ impl Hangar {
                 .children(pills)
                 .children(mode);
             (div().flex().flex_col().gap(px(8.)).child(top).children(block).into_any_element(), bottom)
+        } else if lean {
+            let add = self.render_composer_add(attachable && uploading.is_none(), (readable || waiting_first) && uploading.is_none(), readable, cx);
+            let target = session.as_ref().and_then(|session| self.render_send_target(session, narrow, cx));
+            let ghost = appearance::get().composer_pills == appearance::ComposerPills::Ghost;
+            let row = div().w_full().flex().flex_wrap().items_center().gap_x(px(if narrow { 8. } else { 14. })).gap_y(px(4.))
+                .child(add)
+                .child(div().min_w_0().flex().items_center().gap(px(2.)).child(microphone).children(dictation_style))
+                .child(div().ml_auto().max_w_full().min_w_0().flex().flex_wrap().justify_end().items_center().gap(px(if ghost { 2. } else if narrow { 4. } else { 6. })).gap_y(px(4.))
+                    .children(steer_pill).children(target).children(pills).children(mode)
+                    .child(div().flex_shrink_0().ml(px(if narrow { 2. } else { 6. })).child(action)));
+            // O campo já traz 8 px dele em cima e embaixo: o vão da caixa conta do texto.
+            (div().my(px(-8.)).child(field).into_any_element(), row)
         } else {
             let control_row = control_groups(
-                [commands.into_any_element(), attach.into_any_element(), recent_btn.into_any_element(), microphone.into_any_element()].into_iter().chain(dictation_style),
+                icons.into_iter().flatten().chain([microphone.into_any_element()]).chain(dictation_style),
                 steer_pill.into_iter().chain(pills).chain(mode), action, in_conversation && !narrow)
                 .when(narrow, |el| el.flex_col().items_start());
             (field.into_any_element(), control_row)
         };
         let owner_ask = self.render_owner_ask(readable, blocked || stopping, cx);
+        // Anexos e contexto citado começam na borda do texto, que tem o recuo do próprio campo.
+        let refs_tray = refs_tray.map(|el| if lean { div().px(px(10.)).child(el).into_any_element() } else { el });
+        let tray = tray.map(|el| if lean { div().px(px(10.)).mb(px(-2.)).child(el).into_any_element() } else { el });
         let card = composer_card(focused || owner_ask.is_some())
             .when(in_conversation, |el| el.rounded(px(17.)).pl(px(12.)).pr(px(14.)).shadow(theme::composer_shadow()))
             .when(narrow, |el| el.px(px(if tight { 5. } else { 10. })))
@@ -8995,10 +9117,11 @@ impl Hangar {
             .when(beta && narrow && !central && !new_chat, |el| el.gap(px(14.)).pt(px(14.)).pb(px(12.)))
             .when(in_conversation && !narrow, |el| el.gap(px(16.)).pt(px(11.)).pb(px(13.)))
             .when(small_window() && !central && !new_chat, |el| el.gap(px(4.)).pt(px(8.)).pb(px(6.)))
+            .when(lean, |el| el.px(px(10.)).map(|el| if small_window() { el.gap(px(10.)).pt(px(10.)).pb(px(6.)) } else { el.gap(px(14.)).pt(px(14.)).pb(px(10.)) }))
             .children(owner_ask)
             .children(refs_tray)
             .when_some(tray, |el, tray| el.child(tray))
-            .when_some(uploading, |el, (done, total)| el.child(div().text_xs().text_color(theme::accent())
+            .when_some(uploading, |el, (done, total)| el.child(div().when(lean, |el| el.px(px(10.))).text_xs().text_color(theme::accent())
                 .child(tr("attach_progress").replace("{done}", &done.to_string()).replace("{total}", &total.to_string()))))
             .children(self.queue_editing_note())
             .child(body)
@@ -12578,7 +12701,6 @@ impl Hangar {
             .into_any_element()));
         // Sem a caixa logo abaixo (só leitura, orquestração, o chip da fila no meio), a faixa não tem onde encaixar.
         let meets_composer = orq.is_none() && !read_only && !(steer && queued > 0);
-        let plugin_space = self.render_plugin_space(interaction, readable, docked, meets_composer, window, cx);
         // Faixas e avisos entre a conversa e o compositor ficam na mesma coluna das mensagens. Sem espaço, encolhem e
         // rolam por dentro (a faixa do mod cede primeiro): o erro com o "tentar de novo" continua alcançável.
         // A nota de ação entra e sai pela altura, que é fixa (uma linha; o texto inteiro fica na dica): a raiz conta a
@@ -12586,18 +12708,19 @@ impl Hangar {
         if let Some(note) = &action_note { self.note_last = Some(note.clone()); }
         let note_height = self.note_slide.height(action_note.is_some(), send_flight::NOTE_HEIGHT, !cx.reduce_motion());
         if note_height.is_some() { motion::request_frame(window, cx); }
-        let action_note = action_note.or_else(|| self.note_last.clone().filter(|_| note_height.is_some())).map(|(note, warning)| {
+        let action_note = action_note.or_else(|| self.note_last.clone().filter(|_| note_height.is_some()));
+        // Na conversa aberta quem a desenha é a bandeja acima da caixa.
+        let (action_note, dock_note) = if self.lean_composer() {
+            (None, action_note.map(|(text, warning)| footer_bar::NoteLine { text, warning, height: note_height }))
+        } else { (action_note, None) };
+        let plugin_space = self.render_plugin_space(interaction, readable, docked, meets_composer, dock_note, window, cx);
+        let action_note = action_note.map(|(note, warning)| {
             let full = note.clone();
             let line = in_column(div().id("action-note").h(px(send_flight::NOTE_HEIGHT)).flex().items_center().text_xs()
                 .text_color(if warning { theme::warning() } else { theme::muted() })
                 .child(div().min_w_0().truncate().child(note))
                 .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx)));
-            match note_height {
-                // Presa ao pé da caixa que cresce ou encolhe: sai de trás do que vem embaixo, e volta para lá.
-                Some(height) => div().relative().w_full().flex_shrink_0().overflow_hidden().h(px(height))
-                    .child(div().absolute().left_0().right_0().bottom_0().child(line)).into_any_element(),
-                None => line.into_any_element(),
-            }
+            footer_bar::sliding_note(line, note_height)
         });
         let unread_note = self.selected.as_ref().and_then(SessionInfo::unread_note);
         let notes = div().id("bottom-notes").w_full().min_h_0().flex_shrink(1.).flex().flex_col().overflow_y_scroll()
@@ -12629,7 +12752,8 @@ impl Hangar {
     }
 
     /// Uma área só: pergunta e mod nunca são empilhados, e a troca mantém a altura do painel aberto.
-    fn render_plugin_space(&mut self, question: Option<AnyElement>, readable: bool, docked: bool, meets_composer: bool, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    #[allow(clippy::too_many_arguments)]
+    fn render_plugin_space(&mut self, question: Option<AnyElement>, readable: bool, docked: bool, meets_composer: bool, note: Option<footer_bar::NoteLine>, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         use crate::plugin_ui::presentation::{Display, Presentation};
         let ids = if readable { crate::plugin_ui::pane_ids(&self.plugin_panes) } else { Vec::new() };
         let active = self.active_plugin_pane(&ids);
@@ -12711,7 +12835,7 @@ impl Hangar {
             Display::None => None,
         };
         let collapsed = !docked && !self.plugin_expanded_shown() && matches!(display, Display::None | Display::Minimized);
-        let dock = self.render_footer_dock(readable, height, collapsed, meets_composer, window, cx);
+        let dock = self.render_footer_dock(readable, height, collapsed, meets_composer, note, window, cx);
         let back = docked.then(|| self.render_question_docked(cx));
         space.into_iter().chain(back).chain(dock).collect()
     }

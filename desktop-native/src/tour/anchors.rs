@@ -28,6 +28,10 @@ pub const RENAME_APPLY: &str = "rename-apply";
 /// A primeira risca do marcador de mensagens, com três perguntas ou mais.
 pub const RAIL: &str = "message-rail";
 pub const COMPOSER_GIT: &str = "composer-git";
+/// O "+" da caixa de mensagem: anexar, anexos recentes e comandos.
+pub const COMPOSER_ADD: &str = "composer-add";
+/// O "⋯" do rodapé da conversa: grupo de trabalho, orquestração e artefatos.
+pub const COMPOSER_MORE: &str = "composer-more";
 pub const RESOURCE_CATALOG: &str = "settings-resource-catalog";
 pub const LIMIT_SWITCH: &str = "settings-limit-switch";
 /// O cartão "Onde ele pensa" de Configurações › Assistente.
@@ -143,7 +147,7 @@ pub const MACHINE_MOVE: &str = "session-machine-move";
 /// A contagem na engrenagem da barra do topo; só existe com alguma diferença entre as máquinas.
 pub const MACHINE_DIFFERENCES: &str = "topbar-machine-differences";
 
-/// A marca do alerta de plugin recolhido, no canto de baixo; só existe depois de um "Agora não".
+/// A marca do alerta de plugin recolhido, no rodapé da conversa ou no canto de baixo; só existe depois de um "Agora não".
 pub const EXT_FLOAT_MARK: &str = "ext-float-mark";
 
 /// A galeria de temas da Aparência.
@@ -195,7 +199,7 @@ pub const COORD_FLOAT: &str = "coord-float";
 /// O grupo de subagentes na conversa, o último desenhado; só existe em conversa que abriu algum.
 pub const SUBAGENT_GROUP: &str = "subagent-group";
 pub const ALL: &[&str] = &[NEW_SESSION, TUTORIAL_FIRST_CHAT, TUTORIAL_GALLERY, TOPBAR_SEARCH, TOPBAR_TOURS, TOPBAR_PRESENCE, COMPOSER, MY_MESSAGES, COMPOSER_ACCOUNT, MACHINE_DIFFERENCES, ACCOUNT_ORDER, COMPACT_LIMIT, DICTATION_TOGGLE, CTL_MODE,
-    CTL_MODEL, QUEUE_PANEL, SESSION_ROW, CITE, TAB_KIDS, RENAME_APPLY, RAIL, COMPOSER_GIT, PICK_ELEMENT, RESOURCE_CATALOG, LIMIT_SWITCH, ASSISTANT_ENGINES, PRIVATE_MEMORY, MEMORY_HABITS, MEMORY_SYNC, MEMORY_SEMANTIC, MEMORY_FIRST_PROMPT, MEMORY_TEAM, SCHEDULED_TASKS, SCHEDULED_BADGE, SCHEDULED_MACHINES, SCHEDULED_NEW, TOPBAR_REVIEWS,
+    CTL_MODEL, QUEUE_PANEL, SESSION_ROW, CITE, TAB_KIDS, RENAME_APPLY, RAIL, COMPOSER_GIT, COMPOSER_ADD, COMPOSER_MORE, PICK_ELEMENT, RESOURCE_CATALOG, LIMIT_SWITCH, ASSISTANT_ENGINES, PRIVATE_MEMORY, MEMORY_HABITS, MEMORY_SYNC, MEMORY_SEMANTIC, MEMORY_FIRST_PROMPT, MEMORY_TEAM, SCHEDULED_TASKS, SCHEDULED_BADGE, SCHEDULED_MACHINES, SCHEDULED_NEW, TOPBAR_REVIEWS,
     SIDE_REVIEW, SIDE_MEDIA, SIDE_QUESTIONS, ROW_LAYOUT, CONNECT_EMAIL, CONNECT_PHONES, GROUP_TAG, FILTER_CHIPS,
     SESSION_DESCRIPTION, BROWSER_TABS, BROWSER_DOWNLOADS, BROWSER_USE, BROWSER_POPOUT, CODEX_HOOKS, CREATE_AGY_ACCOUNT, COSTS_WEEK, COSTS_WEEK_RENEWAL, COSTS_LIMIT_COMPARE, HEALTH_ICON, HEALTH_MACHINES, STATUS_TABS, MUSIC, COMPANY, COMPANY_PHOTO, WEBHOOKS, CONTEXT_CARD, EXPANDED_TOP_ACTIONS, VISUAL_SCREENS, VISUAL_MARK, THEMES_GALLERY,
     TOPBAR_COMPANY_INVITES, PAIR_ACCESS, MACHINE_MOVE, INTEGRATIONS_FOUND, SLACK_APP, GOOGLE_APP, INTEGRATIONS_REMOTE, TOPBAR_CENTRAL, TOPBAR_ASSISTANT, OWN_ASSISTANT, CENTRAL_COMPOSER, CENTRAL_MEMORY_MAP, EXT_FLOAT_MARK, TREE_ACTIONS, NEW_FOLDER, ADD_ROOT, PROJECT_FOLDERS, SETTINGS_GROUPS, API_KEYS, TRANSCRIPTION_MODELS, WHATSAPP_NUMBERS, BENCH, BENCH_DUEL, BENCH_REQUEST, TOPBAR_BENCH, TOPBAR_NIGHT, COORD_FLOAT, SUBAGENT_GROUP];

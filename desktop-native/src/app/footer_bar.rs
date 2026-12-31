@@ -39,6 +39,33 @@ struct FooterTaskList {
     tasks: Vec<Task>,
 }
 
+/// A nota do que acabou de ser feito ("Respostas enviadas."). `height` é a do quadro enquanto ela entra ou sai.
+pub(super) struct NoteLine { pub text: String, pub warning: bool, pub height: Option<f32> }
+
+impl NoteLine {
+    /// Primeira linha da bandeja; sem bandeja, começa na borda do texto da caixa de mensagem.
+    fn draw(self, in_tray: bool) -> AnyElement {
+        let Self { text, warning, height } = self;
+        let full = text.clone();
+        let (icon, tint) = if warning { (IconName::TriangleAlert, theme::warning()) } else { (IconName::Check, theme::success()) };
+        let line = div().id("action-note").w_full().h(px(super::send_flight::NOTE_HEIGHT)).pl(px(if in_tray { 14. } else { 21. })).pr(px(14.))
+            .flex().items_center().gap(px(10.)).text_size(px(12.5)).text_color(if warning { theme::warning() } else { theme::muted() })
+            .child(div().size(px(16.)).flex_shrink_0().flex().items_center().justify_center().child(chrome::small_icon(icon, 14., tint)))
+            .child(div().min_w_0().truncate().child(text))
+            .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx));
+        sliding_note(line.flex_shrink_0(), height)
+    }
+}
+
+/// Presa ao pé da caixa que cresce ou encolhe: sai de trás do que vem embaixo, e volta para lá.
+pub(super) fn sliding_note(line: impl IntoElement, height: Option<f32>) -> AnyElement {
+    match height {
+        Some(height) => div().relative().w_full().flex_shrink_0().overflow_hidden().h(px(height))
+            .child(div().absolute().left_0().right_0().bottom_0().child(line)).into_any_element(),
+        None => line.into_any_element(),
+    }
+}
+
 struct StatusBarView<'a> {
     task_lists: &'a [FooterTaskList],
     agents: &'a [AgentLine],
@@ -47,6 +74,10 @@ struct StatusBarView<'a> {
     group: Option<AnyElement>,
     band: Option<crate::plugin_ui::Band>,
     max_height: f32,
+    /// Linha da bandeja da conversa aberta: o tom e os cantos são dela.
+    in_tray: bool,
+    /// Guarda o lugar do tempo mesmo sem trabalho; na bandeja estreita ele abriria uma linha vazia.
+    hold_time: bool,
 }
 
 impl Hangar {
@@ -83,12 +114,14 @@ impl Hangar {
     }
 
     /// Renderiza a gaveta aberta (se houver) e a barra única do rodapé (passos, subagentes ou faixa do mod).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_footer_dock(
         &mut self,
         readable: bool,
         max_height: f32,
         collapsed: bool,
         meets_composer: bool,
+        note: Option<NoteLine>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -98,22 +131,29 @@ impl Hangar {
         let working_live = self.chat.state.state == "working";
         let column = self.chat_column(window);
         let width = if self.in_tab_preview { 0. } else { self.panes.band_width.get() };
-        let mut group = self.render_linked_children(window, cx);
-        let can_inline = group.is_some() && collapsed && task_lists.is_empty() && agents.is_empty()
+        let lean = self.lean_composer();
+        let mut group = self.render_linked_children(lean, window, cx);
+        let can_inline = !lean && group.is_some() && collapsed && task_lists.is_empty() && agents.is_empty()
             && self.selected_target().is_some_and(|key| !self.linked_children_open.contains(&key));
         let band = (readable && !crate::plugin_ui::is_empty(&self.plugin_band)).then(|| crate::plugin_ui::band_content(
             &self.plugin_band, &self.plugin_view(cx), promote_tasks, width, can_inline.then_some(&*window),
         )).flatten();
         let share = share_group_row(column.inner, band.as_ref().and_then(|band| band.action_width));
         let mut out = Vec::with_capacity(3);
-        if !share && let Some(element) = group.take() {
+        let has_bar = should_show_bar(!task_lists.is_empty(), !agents.is_empty(), band.is_some());
+        if lean && group.is_none() && !has_bar {
+            self.bar_tucked = false;
+            out.extend(note.map(|note| column.band(note.draw(false)).flex_shrink_0().into_any_element()));
+            return out;
+        }
+        if !lean && !share && let Some(element) = group.take() {
             let row = column.band(element).flex_shrink_0().pt(px(7.)).pb(px(3.));
             out.push(row.into_any_element());
         }
         self.bar_tucked = false;
-        if !should_show_bar(!task_lists.is_empty(), !agents.is_empty(), band.is_some()) { return out; }
-        // Com o grupo na mesma faixa ou o painel "Na fila" no meio, ela não encosta na caixa.
-        self.bar_tucked = meets_composer && theme::tucks_bar() && group.is_none() && self.queue.settled_closed();
+        if !lean && !has_bar { return out; }
+        // Com o painel "Na fila" no meio, ela não encosta na caixa; fora da bandeja, nem com o grupo na mesma faixa.
+        self.bar_tucked = meets_composer && theme::tucks_bar() && (lean || group.is_none()) && self.queue.settled_closed();
 
         // Não muta `footer_drawer` durante `render`: no quadro de carregamento ou em prévia de aba
         // as listas ainda podem estar vazias; `effective_drawer` decide o desenho atual sem apagar a escolha.
@@ -132,7 +172,8 @@ impl Hangar {
             }
         };
 
-        let bar = self.render_status_bar(
+        let tray_group = if lean { group.take() } else { None };
+        let bar = has_bar.then(|| self.render_status_bar(
             StatusBarView {
                 task_lists: &task_lists,
                 agents: &agents,
@@ -141,14 +182,28 @@ impl Hangar {
                 group,
                 band,
                 max_height,
+                in_tray: lean,
+                hold_time: !lean || !column.slim(),
             },
             cx,
-        );
+        ));
 
-        let frame = |el| column.band(el).flex_shrink(1.);
+        let frame = |el: AnyElement| column.band(el).flex_shrink(1.);
         if let Some(drawer) = drawer {
             out.push(frame(drawer).into_any_element());
         }
+        if lean {
+            // A caixa de mensagem pinta o tom atrás dos cantos de cima dela: encostada, a bandeja não precisa passar por baixo.
+            let tray = div().id("footer-tray").w_full().min_h_0().flex_shrink(1.).max_h(px(max_height)).overflow_x_hidden().overflow_y_scroll()
+                .flex().flex_col().p(px(6.)).bg(theme::work_fill()).rounded(px(17.))
+                .map(|el| if self.bar_tucked { el.rounded_b(px(0.)) } else { el.mb(px(6.)) })
+                .children(note.map(|note| note.draw(true)))
+                .children(tray_group.map(|group| div().w_full().flex_shrink_0().child(group)))
+                .children(bar);
+            out.push(frame(tray.into_any_element()).min_h(px(BAND_MIN_HEIGHT)).pt(px(8.)).into_any_element());
+            return out;
+        }
+        let Some(bar) = bar else { return out };
         out.push(
             frame(bar)
                 .min_h(px(BAND_MIN_HEIGHT))
@@ -347,6 +402,9 @@ impl Hangar {
                 .child(self.slide_bar_slot(panes::Area::Bottom, "footer-bar-subagents-line", theme::accent()))
         });
         let shared = view.group.is_some();
+        let in_tray = view.in_tray;
+        // O recuo da linha leva o ícone da pílula à mesma coluna dos ícones da bandeja.
+        let tray_pad = if steps_pill.is_some() || agents_pill.is_some() { 6. } else { 14. };
         let band_el = view.band.map(|band| {
             let width = self.panes.band_width.clone();
             let bottom = self.panes.bottom.entity_id();
@@ -392,6 +450,7 @@ impl Hangar {
             .when(!theme::before_themes(), |el| el.border_0().bg(theme::work_fill()))
             .when(self.bar_tucked, |el| el.mb_0().px(px(12.)).py(px(8.)).rounded_t(px(17.)).rounded_b(px(0.)))
             .when(shared, |el| el.p_0().border_0().bg(transparent_black()))
+            .when(in_tray, |el| el.flex_shrink_0().min_h(px(32.)).mb_0().pl(px(tray_pad)).pr(px(4.)).py(px(4.)).rounded(px(9.)).bg(transparent_black()))
             .font_family(theme::ui_font())
             .text_size(px(12.5))
             .line_height(px(18.))
@@ -407,7 +466,7 @@ impl Hangar {
             .children(steps_pill)
             .children(agents_pill)
             .children(band_el)
-            .when(!shared || view.working_live, |el| el.child(div().ml_auto().flex_shrink_0().min_w(px(WORKING_SLOT_W))
+            .when(!shared && view.hold_time || view.working_live, |el| el.child(div().ml_auto().flex_shrink_0().min_w(px(WORKING_SLOT_W))
                 .h(px(24.)).flex().items_center().justify_end().children(working_el)))
             .children(background)
             .into_any_element()

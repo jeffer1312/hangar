@@ -1,6 +1,7 @@
 //! Painel direito da sessão: estado, contexto, limites, projeto e atalhos. Tudo lido de fontes do
 //! backend (stream, lista, rotas); nenhuma ação sai sem gesto, e desconhecido aparece como tal.
 mod context;
+pub(super) use context::quantity;
 
 use super::*;
 use crate::status::StatusFields;
@@ -415,17 +416,17 @@ fn context_available(status: &StatusFields) -> Option<f64> {
 }
 
 /// Onde o Claude compacta sozinho e quanto falta; `None` sem ponto de compactação.
-pub(super) fn compact_line(status: Option<&StatusFields>) -> Option<String> {
+pub(super) fn compact_line(status: Option<&StatusFields>, amount: fn(f64) -> String) -> Option<String> {
     let status = status?;
     let at = status.ctx_compact_at?;
     let left = at - status.ctx_used?;
-    Some(if left > 0. { tr_shared("ctx_compacts_at", &[("at", &tokens(at)), ("left", &tokens(left))]) }
-        else { tr_shared("ctx_compacts_soon", &[("at", &tokens(at))]) })
+    Some(if left > 0. { tr_shared("ctx_compacts_at", &[("at", &amount(at)), ("left", &amount(left))]) }
+        else { tr_shared("ctx_compacts_soon", &[("at", &amount(at))]) })
 }
 
 fn trim_zero(s: String) -> String { s.strip_suffix(".0").map(str::to_owned).unwrap_or(s) }
 
-fn duration(ms: f64) -> String {
+pub(super) fn duration(ms: f64) -> String {
     let s = ms / 1000.;
     if s < 10. { format!("{s:.1}s") } else if s < 60. { format!("{}s", s.round()) }
     else if s < 3600. { format!("{}m{:02}s", (s / 60.).floor(), (s % 60.).floor()) }
@@ -504,6 +505,11 @@ pub(super) fn stats_cells(stats: &Stats) -> Vec<(String, String)> {
         cells.push((tr("ctx_card_cache"), value));
     }
     cells
+}
+
+/// Os tokens da sessão em partes que não se repetem: lidos do cache, entrada fora dele e saída.
+pub(super) fn token_parts(stats: &Stats) -> [u64; 3] {
+    [stats.cache_read_tok, stats.in_tok.saturating_sub(stats.cache_read_tok), stats.out_tok]
 }
 
 impl Hangar {
@@ -1761,6 +1767,13 @@ mod tests {
     fn token_and_duration_formats() {
         assert_eq!((tokens(590.), tokens(40_400.), tokens(1_000_000.), tokens(1_250_000.)), ("590".into(), "40k".into(), "1M".into(), "1.3M".into()));
         assert_eq!((duration(1_500.), duration(42_000.), duration(125_000.)), ("1.5s".into(), "42s".into(), "2m05s".into()));
+    }
+
+    #[test]
+    fn token_parts_add_up_to_the_session_total() {
+        let stats = crate::api::dto::Stats { in_tok: 60_300_000, out_tok: 367_000, cache_read_tok: 57_800_000, ..Default::default() };
+        assert_eq!(super::token_parts(&stats), [57_800_000, 2_500_000, 367_000]);
+        assert_eq!(super::token_parts(&stats).iter().sum::<u64>(), stats.in_tok + stats.out_tok);
     }
 
     #[gpui::test]
