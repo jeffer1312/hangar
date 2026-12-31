@@ -346,7 +346,10 @@ impl Hangar {
             Floating::Health => (crate::tour::anchors::HEALTH_ICON.to_owned(), Align::Start, true, Some(self.render_health_popover(window, cx))),
             Floating::Artifacts => {
                 placement = Placement::Top;
-                ("artifacts-toggle".to_owned(), Align::Start, true, Some(self.render_artifacts_panel(window, cx)))
+                // Sem o chip na linha, o painel se prende ao "⋯" de onde ele foi aberto.
+                let (anchor, align) = if anchor_peek("artifacts-toggle").is_some() { ("artifacts-toggle", Align::Start) }
+                    else { (crate::tour::anchors::COMPOSER_MORE, Align::End) };
+                (anchor.to_owned(), align, true, Some(self.render_artifacts_panel(window, cx)))
             }
             Floating::Machines => {
                 if appearance::get().navigation == appearance::Navigation::BottomTabs { placement = Placement::Top; }

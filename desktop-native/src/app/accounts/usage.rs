@@ -148,6 +148,56 @@ pub(crate) fn context_gauge(level: Option<chrome::ContextLevel>, window: Option<
     div().w_full().flex().flex_col().gap(px(2.)).child(number).child(gauge)
 }
 
+/// O cartão do anel de contexto: quanto está ocupado, o custo e o prazo do cache em destaque, e o uso da sessão por assunto.
+#[allow(clippy::too_many_arguments)]
+fn context_card(level: Option<chrome::ContextLevel>, window: Option<String>, line: Option<String>, change: Option<AnyElement>, limit: Option<Div>,
+    cost: Option<String>, cache: Option<crate::chat::LastCache>, rows: Vec<(String, Vec<side::StatCell>)>) -> Div {
+    let head = div().flex().items_center().justify_between().gap(px(8.)).min_h(px(24.))
+        .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(tr("ring_context")))
+        .children(change.map(|change| div().mr(px(-6.)).child(change)));
+    let number = div().flex().items_baseline().gap(px(8.))
+        .child(div().flex_shrink_0().text_size(px(28.)).line_height(px(32.)).font_weight(FontWeight::SEMIBOLD).text_color(chrome::level_text(level, theme::text()))
+            .child(level.map(|l| format!("{}%", l.pct.round())).unwrap_or_else(|| "—".into())))
+        .children(window.map(|window| div().min_w_0().truncate().text_size(px(12.)).text_color(theme::muted()).child(window)));
+    let note = |text: String| div().text_size(px(12.)).text_color(theme::muted()).whitespace_normal().child(text);
+    let gauge = match level {
+        Some(level) => div().pt(px(8.)).flex().flex_col().gap(px(8.)).child(chrome::context_meter(level)).children(line.map(note)),
+        None => div().pt(px(4.)).child(note(tr("side_ctx_unknown"))),
+    };
+    let tile = |label: String, value: Div| div().flex_1().min_w_0().px(px(11.)).py(px(9.)).rounded(px(9.)).bg(theme::quiet_fill()).flex().flex_col().gap(px(2.))
+        .child(div().truncate().text_size(px(12.)).text_color(theme::muted()).child(label))
+        .child(value.min_w_0().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD));
+    let left = cache.map(|cache| crate::chat::cache_left(cache, side::now_seconds()));
+    let expired = left.as_ref().is_some_and(|(_, _, label)| label.is_none());
+    let cache_tile = left.map(|(_, ending, label)| {
+        let (text, dot, ink) = match label {
+            None => (tr("ctx_card_cache_expired"), theme::muted().opacity(0.5), theme::text()),
+            Some(label) if ending => (tr("ctx_card_cache_ending").replace("{label}", &label), theme::warning(), theme::warning_text()),
+            Some(label) => (tr("ctx_card_cache_lasts").replace("{label}", &label), theme::success(), theme::text()),
+        };
+        tile(tr("ctx_card_prompt_cache"), div().flex().items_center().gap(px(6.)).text_color(ink)
+            .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(dot)).child(div().min_w_0().truncate().child(text)))
+    });
+    let cost_tile = cost.map(|cost| tile(tr("ctx_card_cost"), div().truncate().text_color(theme::text()).child(cost)));
+    let tiles = (cost_tile.is_some() || cache_tile.is_some()).then(|| div().pt(px(12.)).flex().gap(px(8.)).children(cost_tile).children(cache_tile));
+    let rows = rows.into_iter().enumerate().map(|(n, (title, cells))| {
+        let empty = 3usize.saturating_sub(cells.len());
+        div().py(px(7.)).flex().items_baseline().gap(px(10.)).when(n > 0, |el| el.border_t_1().border_color(theme::border()))
+            .child(div().w(px(64.)).flex_shrink_0().text_size(px(12.)).text_color(theme::muted()).child(title))
+            .children(cells.into_iter().map(|(value, label)| div().flex_1().min_w_0().flex().flex_col().gap(px(1.))
+                .child(div().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(value))
+                .child(div().truncate().text_size(px(11.5)).text_color(theme::muted()).child(label))))
+            // As colunas ficam no lugar mesmo com valor faltando.
+            .children((0..empty).map(|_| div().flex_1()))
+    }).collect::<Vec<_>>();
+    div().px(px(14.)).pt(px(8.)).pb(px(8.)).rounded_md().bg(theme::popup_content_fill()).flex().flex_col()
+        .child(head).child(number).child(gauge)
+        .children(limit.map(|limit| limit.mx(px(0.)).mt(px(10.))))
+        .children(tiles)
+        .when(expired, |el| el.child(note(tr("ctx_card_cache_expired_note")).pt(px(8.))))
+        .when(!rows.is_empty(), |el| el.child(div().pt(px(6.)).flex().flex_col().children(rows)))
+}
+
 struct UsageActionCtx<'a> {
     session: Option<&'a SessionInfo>,
     proxy: bool,
@@ -187,18 +237,25 @@ impl Hangar {
         // O risco acompanha o slider antes de salvar.
         if let (Some(status), Some(at)) = (status.as_mut(), self.picked_compact_point()) { (status.ctx_compact_at, status.ctx_compact_auto) = (at, at.is_none()); }
         let level = status.as_ref().and_then(chrome::ContextLevel::of);
+        let before = theme::before_themes();
+        let amount = |n: f64| if before { side::tokens(n) } else { side::quantity(n) };
         let window = match (status.as_ref().and_then(|s| s.ctx_used), status.as_ref().and_then(|s| s.ctx_total)) {
-            (Some(used), Some(total)) => Some(tr("side_ctx_of").replace("{used}", &side::tokens(used)).replace("{total}", &side::tokens(total))),
-            (None, Some(total)) => Some(side::tokens(total)),
+            (Some(used), Some(total)) => Some(tr("side_ctx_of").replace("{used}", &amount(used)).replace("{total}", &amount(total))),
+            (None, Some(total)) => Some(amount(total)),
             _ => None,
         };
         let open = self.compact_limit.open_at(&compact_limit::Place::Card);
         let change = (level.is_some() && self.compact_limit_editable()).then(|| popup::anchor(div().flex_shrink_0(), crate::tour::anchors::COMPACT_LIMIT)
-            .child(compact_limit::change_button("compact-limit-open", if open { "compact_limit_close" } else { "compact_limit_change" })
+            .child(compact_limit::change_button("compact-limit-open", if open { "compact_limit_close" } else if before { "compact_limit_change" } else { "compact_limit_change_limit" })
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_compact_limit(compact_limit::Place::Card, window, cx)))).into_any_element());
-        let line = side::compact_line(status.as_ref()).or_else(|| (change.is_some() && status.as_ref().is_some_and(|s| s.ctx_compact_auto)).then(|| tr_shared("ctx_compacts_auto", &[])));
+        let line = side::compact_line(status.as_ref(), &amount).or_else(|| (change.is_some() && status.as_ref().is_some_and(|s| s.ctx_compact_auto)).then(|| tr_shared("ctx_compacts_auto", &[])));
         let limit = (open && change.is_some()).then(|| div().mx(px(8.)).mb(px(6.)).pt(px(10.)).border_t_1().border_color(theme::border())
             .child(self.render_compact_limit(cx)));
+        if !before {
+            let cost = status.as_ref().and_then(|s| s.cost_usd).map(|usd| self.money(usd));
+            return context_card(level, window, line, change, limit, cost, crate::chat::last_cache(&self.chat.events),
+                self.stats.as_ref().map(side::stats_rows).unwrap_or_default()).into_any_element();
+        }
         let cells = self.stats.as_ref().map(side::stats_cells).unwrap_or_default();
         let grid = (!cells.is_empty()).then(|| div().px(px(8.)).pb(px(4.)).flex().flex_wrap().gap_y(px(6.))
             .children(cells.into_iter().map(|(label, value)| div().w(relative(0.5)).pr(px(12.)).flex().items_baseline().justify_between().gap(px(8.))

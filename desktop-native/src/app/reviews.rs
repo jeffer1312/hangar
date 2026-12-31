@@ -1042,8 +1042,9 @@ impl Hangar {
         if self.reviews.chips.remove(key).is_some() { cx.notify(); }
     }
 
-    /// O chip da faixa: pede o resumo da revisão da branch da sessão aberta quando o pedido anterior venceu.
-    pub(super) fn review_chip(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// O chip da faixa: pede o resumo da revisão da branch da sessão aberta quando o pedido anterior venceu. `short`: só os
+    /// números, para a coluna estreita.
+    pub(super) fn review_chip(&mut self, short: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let dir = self.selected.as_ref()?.git_dir()?.to_owned();
         let api = self.session_api()?;
         let key = (super::servers::norm(&api.identity()), dir);
@@ -1064,7 +1065,8 @@ impl Hangar {
         }
         let s = self.reviews.chips.get(&key)?.1.as_ref()?;
         let open = s.open_threads.unwrap_or(0) as usize;
-        let label = format!("{} {}", if s.gitlab() { tr("review_kind_mr") } else { tr("review_kind_pr") }, s.number_label());
+        let label = if short { s.number_label() }
+            else { format!("{} {}", if s.gitlab() { tr("review_kind_mr") } else { tr("review_kind_pr") }, s.number_label()) };
         Some(Button::new("composer-review")
             .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::faint()).hover(theme::hover()).active(theme::hover()))
             .flex_shrink_0().h(px(22.)).px(px(6.)).rounded(px(6.)).tooltip(tr("review_chip_tip")).accessibility_label(tr("review_chip_tip"))
@@ -1072,7 +1074,8 @@ impl Hangar {
                 .child(chrome::small_icon(IconName::GitPullRequest, 14., theme::faint()))
                 .child(div().text_color(theme::muted()).child(label))
                 .child(div().size(px(6.)).rounded_full().bg(status_color(s.pipeline.as_deref())))
-                .when(open > 0, |el| el.child(div().text_color(theme::warning()).child(super::rows::counted("review_threads_open", open)))))
+                .when(open > 0, |el| el.child(div().text_color(theme::warning())
+                    .child(if short { open.to_string() } else { super::rows::counted("review_threads_open", open) }))))
             .on_click(cx.listener(|this, _, window, cx| this.open_git_review(window, cx)))
             .into_any_element())
     }

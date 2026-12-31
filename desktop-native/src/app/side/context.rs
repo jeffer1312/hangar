@@ -120,7 +120,7 @@ pub(super) fn repo(row: &RepoRow, detail: String, inner: f32) -> Div {
             .child(info).child(summary))
 }
 
-fn quantity(n: f64) -> String {
+pub(in crate::app) fn quantity(n: f64) -> String {
     if n < 1000. { tokens(n) } else { compact_limit::tokens_label((n / 1000.).round() as i64) }
 }
 

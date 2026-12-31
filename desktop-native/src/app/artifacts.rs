@@ -109,11 +109,22 @@ impl Hangar {
         }
     }
 
-    pub(super) fn render_artifacts_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Quantos artefatos a conversa tem: `None` onde eles não existem, `Some(None)` antes da primeira leitura.
+    pub(super) fn artifact_count(&self) -> Option<Option<usize>> {
         let owner = self.artifact_owner()?;
-        let count = if self.artifacts.owner.as_ref() == Some(&owner) {
-            self.artifacts.items().map(|items| items.len().to_string()).unwrap_or_else(|| "…".into())
-        } else { "…".into() };
+        Some(self.artifacts.items().filter(|_| self.artifacts.owner.as_ref() == Some(&owner)).map(|items| items.len()))
+    }
+
+    pub(super) fn toggle_artifacts(&mut self, cx: &mut Context<Self>) {
+        let opening = !self.artifacts.open;
+        self.close_popups();
+        self.artifacts.open = opening;
+        if opening { self.refresh_artifacts(cx); }
+        cx.notify();
+    }
+
+    pub(super) fn render_artifacts_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let count = self.artifact_count()?.map_or_else(|| "…".to_owned(), |n| n.to_string());
         let label = tr("artifacts_count").replace("{n}", &count);
         // Conversa nova: "Artefatos 0" em 13 px, o número na cor do texto.
         let beta = crate::appearance::conversation_beta();
@@ -125,13 +136,7 @@ impl Hangar {
         } else { button.icon(IconName::ExternalLink).label(label) };
         Some(popup::anchor(div().relative(), "artifacts-toggle")
             .child(button.tooltip(tr("artifacts_open")).selected(self.artifacts.open)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    let opening = !this.artifacts.open;
-                    this.close_popups();
-                    this.artifacts.open = opening;
-                    if opening { this.refresh_artifacts(cx); }
-                    cx.notify();
-                }))).into_any_element())
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_artifacts(cx)))).into_any_element())
     }
 
     pub(super) fn render_artifacts_panel(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

@@ -1,6 +1,7 @@
 //! Painel direito da sessão: estado, contexto, limites, projeto e atalhos. Tudo lido de fontes do
 //! backend (stream, lista, rotas); nenhuma ação sai sem gesto, e desconhecido aparece como tal.
 mod context;
+pub(super) use context::quantity;
 
 use super::*;
 use crate::status::StatusFields;
@@ -415,12 +416,12 @@ fn context_available(status: &StatusFields) -> Option<f64> {
 }
 
 /// Onde o Claude compacta sozinho e quanto falta; `None` sem ponto de compactação.
-pub(super) fn compact_line(status: Option<&StatusFields>) -> Option<String> {
+pub(super) fn compact_line(status: Option<&StatusFields>, amount: &impl Fn(f64) -> String) -> Option<String> {
     let status = status?;
     let at = status.ctx_compact_at?;
     let left = at - status.ctx_used?;
-    Some(if left > 0. { tr_shared("ctx_compacts_at", &[("at", &tokens(at)), ("left", &tokens(left))]) }
-        else { tr_shared("ctx_compacts_soon", &[("at", &tokens(at))]) })
+    Some(if left > 0. { tr_shared("ctx_compacts_at", &[("at", &amount(at)), ("left", &amount(left))]) }
+        else { tr_shared("ctx_compacts_soon", &[("at", &amount(at))]) })
 }
 
 fn trim_zero(s: String) -> String { s.strip_suffix(".0").map(str::to_owned).unwrap_or(s) }
@@ -504,6 +505,36 @@ pub(super) fn stats_cells(stats: &Stats) -> Vec<(String, String)> {
         cells.push((tr("ctx_card_cache"), value));
     }
     cells
+}
+
+/// Um valor do cartão de contexto e o que ele mede.
+pub(super) type StatCell = (String, String);
+
+/// O uso da sessão por assunto, até três valores em cada; o que não foi medido fica fora, e assunto vazio também.
+pub(super) fn stats_rows(stats: &Stats) -> Vec<(String, Vec<StatCell>)> {
+    let cell = |value: String, label: &str| (value, tr(label));
+    let decimal = |s: String| s.replace('.', &tr("decimal"));
+    let mark = if tr("decimal") == "," { "." } else { "," };
+    let count = |n: u64| {
+        let digits = n.to_string();
+        digits.as_bytes().rchunks(3).rev().map(|part| String::from_utf8_lossy(part)).collect::<Vec<_>>().join(mark)
+    };
+    let amount = |n: u64| if n >= 1_000_000 { tr("ctx_card_millions").replace("{n}", &decimal(trim_zero(format!("{:.1}", n as f64 / 1e6)))) } else { context::quantity(n as f64) };
+    let rate = |v: Option<f64>, exact: bool, label: &str| v.filter(|v| *v > 0.).map(|v| cell(format!("{}{}", if exact { "" } else { "~" }, v.round()), label));
+    let time = |ms: Option<f64>, about: &str, label: &str| ms.filter(|v| *v > 0.).map(|ms| cell(format!("{about}{}", decimal(duration(ms))), label));
+    let rows = [
+        ("ctx_card_row_session", vec![Some(cell(count(stats.turns), "ctx_card_cell_turns")), Some(cell(count(stats.steps), "ctx_card_cell_calls")),
+            stats.cache_pct.map(|pct| cell(format!("{}%", pct.round()), "ctx_card_cell_cache_pct"))]),
+        // Entrada só com o que não veio do cache, que tem o valor dele ao lado.
+        ("ctx_card_row_tokens", vec![Some(cell(amount(stats.in_tok.saturating_sub(stats.cache_read_tok)), "ctx_card_cell_in")),
+            Some(cell(amount(stats.out_tok), "ctx_card_cell_out")),
+            (stats.cache_read_tok > 0).then(|| cell(amount(stats.cache_read_tok), "ctx_card_cell_cache"))]),
+        ("ctx_card_row_time", vec![time(stats.llm_ms, "", "ctx_card_cell_model"),
+            time(stats.tool_ms, "", "ctx_card_cell_tools"), time(stats.ttft_ms, "~", "ctx_card_cell_ttft")]),
+        ("ctx_card_row_rate", vec![rate(stats.tok_s_now, stats.tok_s_exact, "ctx_card_cell_now"),
+            rate(stats.tok_s_recent, stats.tok_s_exact, "ctx_card_cell_recent"), rate(stats.tok_s, false, "ctx_card_cell_average")]),
+    ];
+    rows.into_iter().map(|(title, cells)| (tr(title), cells.into_iter().flatten().collect::<Vec<_>>())).filter(|(_, cells)| !cells.is_empty()).collect()
 }
 
 impl Hangar {
@@ -1761,6 +1792,16 @@ mod tests {
     fn token_and_duration_formats() {
         assert_eq!((tokens(590.), tokens(40_400.), tokens(1_000_000.), tokens(1_250_000.)), ("590".into(), "40k".into(), "1M".into(), "1.3M".into()));
         assert_eq!((duration(1_500.), duration(42_000.), duration(125_000.)), ("1.5s".into(), "42s".into(), "2m05s".into()));
+    }
+
+    #[test]
+    fn stats_rows_group_by_subject_and_leave_out_what_was_not_measured() {
+        let mut stats = crate::api::dto::Stats { turns: 19, steps: 1_889, in_tok: 60_300_000, out_tok: 367_000, cache_read_tok: 57_800_000, tok_s: Some(124.), tok_s_now: Some(127.),
+            tok_s_exact: true, ..Default::default() };
+        let values = |stats: &crate::api::dto::Stats| super::stats_rows(stats).into_iter().map(|(_, cells)| cells.into_iter().map(|(value, _)| value).collect::<Vec<_>>()).collect::<Vec<_>>();
+        assert_eq!(values(&stats), [vec!["19", "1.889"], vec!["2,5 mi", "367 mil", "57,8 mi"], vec!["127", "~124"]]);
+        stats.llm_ms = Some(125_000.);
+        assert_eq!(values(&stats)[2], ["2m05s"]);
     }
 
     #[gpui::test]

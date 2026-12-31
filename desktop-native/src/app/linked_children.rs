@@ -59,8 +59,8 @@ impl Hangar {
         Some((current, members, away))
     }
 
-    /// O grupo da conversa aberta; sem grupo, nada.
-    pub(super) fn render_linked_children(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// O grupo da conversa aberta; sem grupo, nada. `lean`: a linha da bandeja acima da caixa.
+    pub(super) fn render_linked_children(&mut self, lean: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (current, members, away) = self.open_group()?;
         // A máquina de cada um, com o ícone, como a legenda das abas.
         let machines: Vec<String> = members.iter().map(|(t, _)| self.machine_label(&t.server, cx)).collect();
@@ -91,7 +91,7 @@ impl Hangar {
         // Com rolagem, quem pede resposta e quem trabalha vem primeiro; o nome desempata.
         if others.len() > LIST_ROWS { others.sort_by_key(|&i| rank(tone(members[i].1.shown_state()))); }
         let expanded = self.linked_children_open.contains(&current);
-        let flat = !expanded;
+        let flat = lean || !expanded;
         let total = (members.len() + away.len()).to_string();
         let title = tr_shared("native_group_panel_title", &[("count", &total)]);
         let working = others.iter().filter(|&&i| sidebar::working(members[i].1)).count();
@@ -102,7 +102,11 @@ impl Hangar {
         let key = current.clone();
         let aria = match &busy { Some(b) => format!("{title}, {b}"), None => title.clone() };
         let width = self.chat_column(window).inner;
-        let below = width < 460. || !label.is_empty() && width < 720.;
+        let below = !lean && (width < 460. || !label.is_empty() && width < 720.);
+        // Na bandeja a linha é uma só: estreita, a tarefa do grupo desce para a lista aberta.
+        let beside = !label.is_empty() && !below && (!lean || width >= 720.);
+        // Na bandeja estreita não cabe nome: fica o avatar, com o nome na dica.
+        let named = !lean || width >= 560.;
         let chips = div().id("group-members").min_w_0().flex().items_center().gap(px(6.)).overflow_x_scroll()
             .map(|el| if below { el.w_full().pl(px(24.)) } else { el.flex_1() })
             .children(others.iter().map(|&i| {
@@ -114,23 +118,30 @@ impl Hangar {
                     .when(flat, |el| el.rounded(px(5.)).border_0().bg(transparent_black()).px(px(7.)).text_size(px(12.)).text_color(theme::body_text()))
                     .cursor_pointer().hover(|el| el.bg(theme::accent_dim()))
                     .on_click(cx.listener(move |this, _, window, cx| { cx.stop_propagation(); this.open_target(&pick, window, cx); }))
-                    .child(self.linked_avatar("chip", t, s, 18.)).child(div().min_w_0().truncate().child(t.name.clone()))
-                    .when(t.server != current.server, |el| el.child(div().min_w_0().truncate().text_size(px(11.)).text_color(theme::faint()).child(machines[i].clone())))
+                    .child(self.linked_avatar("chip", t, s, 18.))
+                    .when(named, |el| el.child(div().min_w_0().when(lean, |el| el.max_w(px(118.))).truncate().child(t.name.clone())))
+                    .when(!named, |el| { let name = t.name.clone(); el.px(px(3.)).tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(name.clone()).build(window, cx)) })
+                    .when(named && t.server != current.server, |el| el.child(div().min_w_0().truncate().text_size(px(11.)).text_color(theme::faint()).child(machines[i].clone())))
             }))
             // Membro que não abre daqui: só o nome, apagado e sem clique.
             .children(away.iter().map(|name| div().flex_shrink_0().px(px(10.)).py(px(2.)).rounded_full().border_1().border_color(theme::border())
                 .text_size(px(12.5)).text_color(theme::faint()).child(name.clone())));
-        let mut heading = div().w_full().min_w_0().flex().items_center().gap(px(8.))
-            .child(chrome::small_icon(if expanded { IconName::ChevronDown } else { IconName::ChevronRight }, 14., theme::muted()))
-            .child(super::grouping::glyph(if flat { 14. } else { 16. }, if flat { theme::muted() } else { theme::text() }))
-            .child(div().flex_shrink_0().whitespace_nowrap().font_weight(FontWeight::SEMIBOLD).child(title))
-            .when(!label.is_empty() && !below, |el| el.child(div().flex_shrink_0().max_w(px(280.)).truncate().text_color(theme::muted())
+        let chevron = |color: Hsla| chrome::small_icon(if expanded { IconName::ChevronDown } else { IconName::ChevronRight }, 14., color);
+        let mut heading = div().w_full().min_w_0().flex().items_center().gap(px(if lean { 10. } else { 8. }))
+            .when(!lean, |el| el.child(chevron(theme::muted())))
+            .child(super::grouping::glyph(if flat && !lean { 14. } else { 16. }, if lean { theme::faint() } else if flat { theme::muted() } else { theme::text() }))
+            .child(div().flex_shrink_0().whitespace_nowrap().font_weight(if lean { FontWeight::MEDIUM } else { FontWeight::SEMIBOLD }).child(title))
+            .when(beside, |el| el.child(div().flex_shrink_0().max_w(px(280.)).truncate().text_color(theme::muted())
                 .when(flat, |el| el.max_w(relative(0.32))).child(label.clone())));
         let second_row = if below { Some(chips) } else { heading = heading.child(chips); None };
         let heading = heading.children(busy.map(|b| div().ml_auto().flex_shrink_0().flex().items_center().gap(px(6.)).whitespace_nowrap().text_color(theme::muted())
-                .child(div().size(px(8.)).rounded_full().bg(theme::success())).child(b)));
+                .child(div().size(px(8.)).rounded_full().bg(theme::success())).child(b)))
+            .when(lean, |el| el.child(div().flex_shrink_0().child(chevron(theme::faint()))));
         let header = AccordionTrigger::new("linked-children-header").open(expanded).track_focus(&focus)
-            .flex().flex_col().gap(px(3.)).min_w_0().px(px(10.)).py(px(7.)).cursor_pointer().hover(|el| el.bg(theme::hover()))
+            .flex().flex_col().gap(px(3.)).min_w_0().px(px(10.)).py(px(7.)).cursor_pointer()
+            // O tom da bandeja já é um degrau: o realce é sobre ele, e não a cor de passagem da janela.
+            .hover(|el| el.bg(if lean { theme::text().opacity(0.05) } else { theme::hover() }))
+            .when(lean, |el| el.h(px(32.)).py_0().pl(px(14.)).pr(px(8.)).rounded(px(9.)).justify_center())
             .when(focus.is_focused(window), |el| el.focus_ring_style(window, cx))
             .aria_label(aria)
             .on_change(move |open, _, _, cx| {
@@ -147,7 +158,8 @@ impl Hangar {
         let list = expanded.then(|| {
             let open_label = tr_shared("linked_children_open", &[]);
             div().id("linked-children-list").max_h(px(LIST_MAX)).overflow_y_scroll().flex().flex_col().py(px(4.))
-                .border_t_1().border_color(theme::border())
+                .when(!lean, |el| el.border_t_1().border_color(theme::border()))
+                .when(lean && !beside && !label.is_empty(), |el| el.child(div().px(px(14.)).pb(px(4.)).text_color(theme::muted()).whitespace_normal().child(label.clone())))
                 .children(others.iter().map(|&i| {
                     let (t, s) = &members[i];
                     let provider = super::orchestration::provider_name(&s.provider);

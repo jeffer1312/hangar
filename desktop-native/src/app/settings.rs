@@ -830,10 +830,12 @@ impl Hangar {
         cx.notify();
     }
 
-    /// Só para fotografar no build de debug: `HANGAR_NATIVE_OPEN=session:<nome>` abre a conversa assim que ela chega na lista.
+    /// Só para fotografar no build de debug: `HANGAR_NATIVE_OPEN=session:<nome>` abre a conversa assim que ela chega na lista;
+    /// com `#context` no fim, o cartão do contexto abre em seguida.
     #[cfg(debug_assertions)]
     pub(super) fn open_session_from_env(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(name) = std::env::var("HANGAR_NATIVE_OPEN").ok().and_then(|open| open.strip_prefix("session:").map(str::to_owned)) else { return };
+        let (name, card) = match name.strip_suffix("#context") { Some(name) => (name.to_owned(), true), None => (name, false) };
         static OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if OPENED.swap(true, std::sync::atomic::Ordering::Relaxed) { return; }
         cx.spawn_in(window, async move |this, cx| loop {
@@ -843,7 +845,13 @@ impl Hangar {
                 this.select(session, window, cx);
                 true
             });
-            if !matches!(opened, Ok(false)) { return; }
+            if !matches!(opened, Ok(false)) {
+                if card {
+                    cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+                    let _ = this.update(cx, |this, cx| this.toggle_context_card(cx));
+                }
+                return;
+            }
         }).detach();
     }
 

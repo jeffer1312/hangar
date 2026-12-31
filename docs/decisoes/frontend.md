@@ -257,6 +257,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   altura da linha não pode depender das vizinhas: a lista é virtual e não mede de novo quando elas mudam; só o arredondamento das pontas
   depende. A faixa acima da caixa de mensagem usa o mesmo tom e encaixa atrás dela (`bar_tucked`). Nada disso vale para quem ficou no
   visual anterior (`before_themes`). [Motivo](#trabalho-do-agente-num-tom-só-na-conversa-31122026).
+- **O rodapé da conversa é uma linha só: branch, revisão, contexto e conta** (`lean_composer`). Item novo entra no "+" da caixa (o que vai na
+  mensagem), no "⋯" (o que abre um painel) ou no cartão do anel de contexto (medida da sessão); na linha, só enquanto pede atenção. Nota, grupo,
+  mods, tarefas e agentes dividem a bandeja acima da caixa. Central, conversa nova, prévias e o visual anterior ficam fora.
+  [Motivo](#rodapé-de-uma-linha-e-o--na-caixa-de-mensagem-31122026).
 
 ### App Expo
 
@@ -3929,6 +3933,19 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
 - **Tamanho em Anexos.** As conversas guardadas entram no total, que sem elas dizia não haver nada; ainda não têm linha própria na legenda.
 - **O desktop nativo não tem este recurso.**
 - **Falha de disco** vai ao diário como `chat.tail_failed`, com a operação e o nome do erro, sem caminho nem texto.
+
+## Rodapé de uma linha e o "+" na caixa de mensagem (31/12/2026)
+
+- **Caso.** O rodapé juntava até onze itens, em duas linhas na janela estreita, e a marca do alerta de plugin cobria os últimos. O dono pediu
+  para rever o que ainda precisava estar ali, e não só o espaçamento.
+- **O que ficou na linha.** Branch com as mudanças, revisão quando existe, contexto e conta. A pasta já está no cabeçalho, na lista e no painel.
+- **Para onde foi o resto.** Custo e cache, para o cartão do anel de contexto. Grupo, orquestração e artefatos, para o "⋯". O envio para o
+  grupo virou botão com nome na caixa. Nenhum dado saiu do app.
+- **O que volta para a linha.** O prazo do cache no último quinto dele, os artefatos quando há algum e cabe, e a marca do alerta de plugin.
+- **Referências lidas na documentação.** Claude Desktop, Cursor, Zed e VS Code: anexos atrás de um "+", contexto num anel com o detalhe no
+  clique, e a faixa do que mudou em cima do campo.
+- **Descartado.** Só acertar os espaços e manter os onze itens, mostrado ao lado no mock.
+- **Sem prova ainda.** Cliques, os menus do "+" e do "⋯" abertos, e a troca de largura com a janela aberta.
 
 ## Trabalho do agente num tom só na conversa (31/12/2026)
 

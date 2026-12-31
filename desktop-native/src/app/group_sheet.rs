@@ -230,6 +230,23 @@ impl Hangar {
         div().max_w_full().flex_shrink_0().flex().flex_wrap().items_center().gap(px(2.)).child(chip).children(both).child(orq)
     }
 
+    /// Para quem vai o que está no campo, com par ou grupo: só a sessão aberta ou todos. `short` deixa só o ícone enquanto
+    /// vale o de sempre, que é só a sessão aberta.
+    pub(super) fn render_send_target(&self, session: &SessionInfo, short: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let peers = self.live_peers(&session.name);
+        if peers.is_empty() { return None; }
+        let on = self.selected_key().is_some_and(|key| self.group_targets(&key, "").is_some());
+        let tip = if on { web("composer_mandando_grupo") } else { web_with("composer_mandar_tambem", "n", &peers.join(", ")) };
+        let ink = if on { theme::accent_text() } else { theme::muted() };
+        Some(Button::new("composer-send-group").custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(ink)
+                .hover(theme::hover()).active(theme::hover())).when(on, |el| el.bg(theme::accent_dim())).selected(on)
+            .flex_shrink_0().h(px(30.)).px(px(8.)).rounded(px(8.)).tooltip(tip).accessibility_label(web("composer_mandar_grupo"))
+            .child(div().flex().items_center().gap(px(6.)).text_size(px(13.)).text_color(ink).whitespace_nowrap()
+                .child(chrome::small_icon(IconName::ArrowLeftRight, 14., ink))
+                .when(on || !short, |el| el.child(tr(if on { "composer_to_group" } else { "composer_only_here" }))))
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_send_to_group(cx))).into_any_element())
+    }
+
     // ── Painel ──
 
     /// O chip do compositor: o painel da sessão aberta.

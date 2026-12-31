@@ -73,6 +73,20 @@ def home(step="base"):
     return rows
 
 
+def footer_rows(scene):
+    """A lista das cenas do rodapé: a conversa com cota lida; na completa, em grupo de três; na sem git, só com a pasta."""
+    rows = home()
+    for row in rows:
+        if row["name"] == TALK_SESSION:
+            row["status_line"] = FOOTER_LINE if scene in ("talk-full", "talk-plain") else FOOTER_LINE.replace(" 172k/200k", "")
+            row["context"] = {"used": 418_000, "window": 1_000_000, "compact_at": 187_000 if scene in ("talk-full", "talk-plain") else 517_000}
+            if scene == "talk-plain":
+                row.update(cwd="/fixture/anotacoes", branch=None, git_ahead=None, git_added=None, git_removed=None)
+        if scene == "talk-full" and row["name"] in FOOTER_TEAM:
+            row.update(pair_gid="grupo-pacote", pair_task="Pacote do Windows", pair_peers=[m for m in FOOTER_TEAM if m != row["name"]])
+    return rows
+
+
 AWAY = [session("relatorio-de-dezembro", minutes=120, folder="estudos", branch="main", last_reply="Relatório de dezembro pronto", **context(11))]
 RECENT = [{"project": "p", "session_id": f"recente-{n}", "cwd": "/fixture/loja", "mtime": NOW - 3600 * hours, "preview": title, "provider": provider, "conta": "Pessoal"}
           for n, (provider, title, hours) in enumerate([("claude", "Alteração na skill de preparar as sessões", 1), ("codex", "Revisar o PR dos pacotes", 2),
@@ -102,6 +116,22 @@ SHEET = {"folha-colada": ("claro", "attached", "sidebar"), "folha-solta": ("clar
 TALK = {"claro": ("claro", "light", "attached"), "escuro": ("classic", "dark", "attached"), "claude": ("claude", "light", "attached"), "dark": ("dark", "dark", "attached"),
         "solta": ("claro", "light", "floating"), "rodando": ("claro", "light", "attached"), "grupo": ("claro", "light", "attached")}
 TALK_SESSION = "conferir-ci-e-pacotes-da-main"
+# O rodapé da conversa e a caixa de mensagem: a cena, o tema e, na estreita, a coluna de leitura mais curta.
+FOOTER = {"normal": ("talk-quiet", "claro", "light", {}), "tudo": ("talk-full", "claro", "light", {}), "estreito": ("talk-full", "claro", "light", {"column": 60}),
+          "sem-git": ("talk-plain", "claro", "light", {}), "escuro": ("talk-full", "classic", "dark", {}),
+          "contexto": ("talk-quiet", "claro", "light", {}), "contexto-acabando": ("talk-full", "claro", "light", {}), "contexto-vencido": ("talk-stale", "claro", "light", {}),
+          "contexto-escuro": ("talk-quiet", "classic", "dark", {})}
+FOOTER_SCENES = ("talk-quiet", "talk-full", "talk-plain", "talk-stale")
+FOOTER_AGE = {"talk-full": 3150, "talk-stale": 4000}
+FOOTER_STATS = {"turns": 19, "steps": 1889, "in_tok": 60_300_000, "out_tok": 367_000, "llm_ms": 2_964_000, "tool_ms": 8_940_000, "tok_s": 124, "cache_pct": 96,
+                "cache_read_tok": 57_800_000, "ttft_ms": 5700, "tok_s_now": 127, "tok_s_recent": 132, "tok_s_exact": True}
+FOOTER_LINE = "🤖 Opus5 (high✦) │ 💬 20k/1k 172k/200k │ ⚡5h:34% ↺54m 📅7d:12% ↺seg 14h │ 💵 $4.20"
+FOOTER_TEAM = [TALK_SESSION, "migrar-npm-para-bun", "revisar-textos-do-site"]
+FOOTER_REVIEW = {"provider": "github", "host": "github.com", "repo": "loja/site", "number": 88, "url": "https://github.com/loja/site/pull/88", "title": "Assinar o pacote do Windows",
+                 "author": "loja", "mine": True, "state": "open", "source": "fix/macos-server-tests", "target": "main", "pipeline": "success", "open_threads": 2}
+FOOTER_ARTIFACTS = [{"id": f"loja{n}", "url": f"https://claude.ai/artifact/loja{n}", "title": title, "version": "1"} for n, title in enumerate(["Relatório do pacote", "Tabela dos testes"])]
+FOOTER_ALERT = {"plugin": "ppc", "id": "servico", "kind": "alert", "severity": "warn", "label": "PPC", "title": "Um serviço parou", "dismissed": True, "updated_at": NOW - 300,
+                "items": [{"title": "O índice da busca não responde", "severity": "warn"}]}
 USE = [("claude", 6.1, 41.8), ("codex", 2.4, 17.3), ("antigravity", 0.7, 3.9)]
 PROJECTS = [("/fixture/loja", 4.3, 29.5), ("/fixture/site-loja", 2.6, 18.2), ("/fixture/api-loja", 1.5, 10.6), ("/fixture/estudos", 0.8, 4.7)]
 WORK = EVENTS + [{"kind": "user_msg", "id": "u2", "text": "Agora deixa a do meio como padrão e confere se o texto ficou inteiro.", "ts": NOW - 95},
@@ -148,6 +178,12 @@ TALK_EVENTS = [
 ]
 TALK_RUNNING = TALK_EVENTS + [{"kind": "user_msg", "id": "t-u2", "text": "roda de novo só pra garantir", "ts": NOW - 40}, *work("w5", 35, 2, FIXES[:2]),
     {"kind": "tool_use", "id": "w5-live", "tool_use_id": "w5-live", "tool_name": "Bash", "tool_input": {"command": "gh run watch 4822"}, "ts": NOW - 13}]
+
+
+def footer_events(scene):
+    """A mesma conversa com o cache da última resposta: valendo, acabando ou vencido, conforme há quanto tempo ela parou."""
+    old = [{**event, "ts": event["ts"] - FOOTER_AGE.get(scene, 900)} for event in TALK_EVENTS]
+    return old[:-1] + [{**old[-1], "cache_read": 170_000, "cache_ttl_s": 3600}]
 
 
 def text_node(text, **props):
@@ -253,6 +289,8 @@ class Handler(BaseHTTPRequestHandler):
     def rows(self, scene):
         if self.server.away:
             return AWAY
+        if scene in FOOTER_SCENES:
+            return footer_rows(scene)
         if scene != "live":
             return home(scene)
         since = time.time() - self.server.started.setdefault(scene, time.time())
@@ -285,6 +323,8 @@ class Handler(BaseHTTPRequestHandler):
             first = [("tags", {"machine_id": MACHINES[self.server.away]})]
             if scene == "music" and not self.server.away:
                 first.append(("music", music()))
+            if scene == "talk-full" and not self.server.away:
+                first.append(("floats", {"floats": [FOOTER_ALERT], "absent": []}))
             return self.stream("sessions", lambda: self.rows(scene), first)
         if path == "/api/status/events" and scene.startswith("sheet"):
             return self.stream("status", self.server.machine)
@@ -296,10 +336,14 @@ class Handler(BaseHTTPRequestHandler):
                 running = scene == "talk-work"
                 if parts[3] == "events":
                     state = {"session": parts[2], "state": "working" if running else "idle", "headless": True, **({"label": "Pensando…"} if running else {})}
-                    first = [("plugin_ui", {"above": BAND, "panes": [], "shown_id": None, "source": "surface"})] if scene != "talk-group" else []
+                    first = [("plugin_ui", {"above": BAND, "panes": [], "shown_id": None, "source": "surface"})] if scene in ("talk", "talk-work", "talk-full") else []
+                    if scene in FOOTER_SCENES:
+                        first.append(("stats", FOOTER_STATS))
                     return self.stream("state", lambda: state, first)
                 if parts[3] == "history":
-                    return self.respond(TALK_RUNNING if running else TALK_EVENTS)
+                    return self.respond(TALK_RUNNING if running else footer_events(scene) if scene in FOOTER_SCENES else TALK_EVENTS)
+                if parts[3] == "artifacts":
+                    return self.respond({"items": FOOTER_ARTIFACTS if scene == "talk-full" else []})
             if scene == "sheet-work" and parts[2] == "migrar-npm-para-bun" and not self.server.away:
                 if parts[3] == "events":
                     return self.stream("state", lambda: {"session": parts[2], "state": "working", "label": "Pensando…", "headless": True})
@@ -318,6 +362,8 @@ class Handler(BaseHTTPRequestHandler):
                             "somente_leitura": {"server_id": MACHINES[self.server.away], "terminal_origem_ok": True, "versao": "fixture"},
                             "variaveis_env": []},
         }
+        if scene == "talk-full":
+            bodies["/api/reviews/branch"] = {"state": "found", "host": "github.com", "branch": FOOTER_REVIEW["source"], "summary": FOOTER_REVIEW}
         if scene.startswith("models"):
             bodies |= {"/api/transcription/models": transcription_models(scene), "/api/api-keys": api_keys(scene)}
         if scene.startswith("sheet"):
@@ -360,6 +406,7 @@ CONFIGS = [
     ("ao-vivo", "live", "conversations", False, {"options": MIX}),
     *[(name, "sheet-work" if "conversa" in name else "sheet", navigation, False, {"options": MIX}) for name, (_, _, navigation) in SHEET.items()],
     *[(f"trabalho-{name}", {"rodando": "talk-work", "grupo": "talk-group"}.get(name, "talk"), "sidebar", False, {"options": MIX}) for name in TALK],
+    *[(f"rodape-{name}", scene, "sidebar", False, {"options": MIX}) for name, (scene, *_) in FOOTER.items()],
     *[(f"musica-{look}", "music", "conversations", False, {"options": MIX}) for look in ("card", "strip", "hidden")],
 ]
 
@@ -371,11 +418,16 @@ def music_look(name):
 
 def sheet_look(name):
     """O tema pronto com os ajustes dele, como o app o aplica, e a Central com os cartões que a fixture responde."""
-    if name.startswith("trabalho-"):
-        theme, mode, panels = TALK[name.removeprefix("trabalho-")]
+    if name.startswith(("trabalho-", "rodape-")):
+        extra = {}
+        if name.startswith("rodape-"):
+            _, theme, mode, extra = FOOTER[name.removeprefix("rodape-")]
+            panels = "attached"
+        else:
+            theme, mode, panels = TALK[name.removeprefix("trabalho-")]
         ready = json.loads((REPO / f"crates/hangar-themes/builtin/{theme}.json").read_text())
         return {**ready.get("settings", {}), "theme_id": theme, "theme": mode, "panels": panels, "navigation": "sidebar", "window_layout": "sheet", "sidebar_width": 320,
-                "conversation_beta": True, "tool_look": "terminal", "thinking_collapsed": True}
+                "conversation_beta": True, "tool_look": "terminal", "thinking_collapsed": True, **extra}
     if name not in SHEET:
         return {}
     theme, panels, navigation = SHEET[name]
