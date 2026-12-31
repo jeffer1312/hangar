@@ -671,6 +671,7 @@ async fn new_session_opens_with_the_caller_as_creator_and_the_whole_request() {
     let refused = mcp.call("new_session", json!({"nome": "n2", "cwd": "/tmp", "provider": "pi", "headless": true})).await;
     assert!(failed(&refused) && first_text(&refused).contains("headless só vale"));
     let voice = hangar_server::voice::machines::voice_signature(SECRET).unwrap();
+    s.state.voice.spoken_turn().store(true, std::sync::atomic::Ordering::Release);
     let mut voz = Mcp::open(s.addr, &[("x-hangar-voice", &voice)]).await;
     let voiced = voz.call("new_session", json!({"nome": "n3", "cwd": "/nao/existe", "provider": "codex"})).await;
     assert!(failed(&voiced) && first_text(&voiced).contains("não existe"), "{voiced}");
@@ -1113,6 +1114,7 @@ async fn voice_names_the_session_it_acts_for() {
     let s = scene_owned().await;
     desktop(&s.home, |verb| format!("ok: {verb}")).await;
     let voice = hangar_server::voice::machines::voice_signature(SECRET).unwrap();
+    s.state.voice.spoken_turn().store(true, std::sync::atomic::Ordering::Release);
     let mut mcp = Mcp::open(s.addr, &[("x-hangar-voice", &voice)]).await;
     assert!(!failed(&mcp.call("send", json!({"alvo": "s1", "texto": "terminei"})).await));
     assert_eq!(s.sink.last("s1").as_deref(), Some("[de: voz] terminei"));
