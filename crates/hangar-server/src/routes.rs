@@ -34,6 +34,7 @@ use crate::transcript::{InternalInfo, SKIPPED_LINES, history_etag, merged_histor
 const PING_EVERY: Duration = Duration::from_secs(10);
 const COMMENT_EVERY: Duration = Duration::from_secs(15);
 const SEND_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const WRITE_GATE_WAIT: Duration = Duration::from_secs(30);
 
 pub struct AppState {
     pub scheduled_tasks: Arc<crate::scheduled_tasks::Service>,
@@ -457,7 +458,7 @@ impl AppState {
             artifacts: Arc::default(),
             chromium: crate::pages::chrome::find,
             cliproxy_units: hangar_cliproxy_setup::detect::system_units,
-            write_gate_wait: std::time::Duration::from_secs(30),
+            write_gate_wait: WRITE_GATE_WAIT,
             btw_programs: Default::default(),
             voice: Arc::new(crate::voice::hub::VoiceHub::new()),
             speech: Arc::default(),
@@ -1166,7 +1167,7 @@ async fn error_code(response: Response) -> (Response, Option<String>) {
 /// Famílias do roteador cujo segmento seguinte é nome ou id escolhido por alguém: (família, segmentos
 /// fixos depois dela, segmentos de nome). A mais longa que casa vale.
 const NAMED_SEGMENTS: &[(&[&str], usize, usize)] = &[
-    (&["api", "sessions"], 0, 1), (&["api", "archive"], 0, 2), (&["api", "credenciais"], 1, 1),
+    (&["api", "sessions"], 0, 1), (&["api", "fleet", "sessions"], 0, 2), (&["api", "archive"], 0, 2), (&["api", "credenciais"], 1, 1),
     (&["api", "engines"], 0, 1), (&["api", "plugins", "marketplaces"], 0, 1), (&["api", "plugins"], 0, 1),
     (&["api", "codex-contas"], 0, 1), (&["api", "antigravity-contas"], 0, 1), (&["api", "claude-configs"], 0, 1), (&["api", "guests"], 0, 1),
     (&["api", "external-pairs"], 0, 1), (&["api", "peers"], 0, 1), (&["api", "groups"], 0, 1),
@@ -1315,6 +1316,8 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/placement/clone", axum::routing::post(crate::placement::clone::clone))
         .route("/api/fleet", get(crate::fleet::fleet_route))
         .route("/api/fleet/sessions", get(crate::fleet::sessions_route))
+        // Quais ações e com que método: `fleet::SESSION_ACTIONS`.
+        .route("/api/fleet/sessions/{machine}/{name}/{action}", get(crate::fleet::session_route).post(crate::fleet::session_route).fallback(pass_registered))
         .route("/api/machine/profile", axum::routing::get(crate::fleet::profile_route).put(crate::fleet::profile_route))
         // A sessão que chega de outra máquina do dono: só o dono, nunca na 8766 nem repassada.
         .route("/api/machine-moves/incoming", axum::routing::post(crate::machine_move::incoming::offer))

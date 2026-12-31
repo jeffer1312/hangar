@@ -310,6 +310,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **As sessões de todos os PCs saem de uma leitura só, e PC que falha aparece com o motivo.** `GET /api/fleet/sessions` (`fleet.rs`, só do dono)
   e a tool `sessions` do MCP chamam os PCs pela mesma `peer_sessions`, em paralelo e com prazo curto. Na rota, quem pede junto divide a leitura,
   e a lista que não veio leva `error`, nunca só uma lista vazia. [Motivo](#sessões-de-todos-os-pcs-numa-rota-31122026).
+- **Escrever numa sessão de outro PC pela frota é repasse de lista fechada, e o que pode ter chegado nunca sai de novo sozinho.**
+  `/api/fleet/sessions/{machine}/{name}/…` aceita só `input`, `select`, `answer` e `history`, pelo `PeerClient::relay`. O `unsent` dele, o 401 de lá
+  e o 429 `erro_muitas_tentativas` são 502 "nada chegou". No POST recusado, a regra do que é certo é a dos apps ([frontend.md](frontend.md#envio-que-não-saiu-e-envio-incerto-27112026),
+  com a lista `hangar_api::INPUT_REFUSED_BEFORE_WRITE`) e, no `answer`, a `answer_maybe_sent`; o resto é 504 incerto, com o código de lá em `params.code`, como a queda depois
+  do envio, o 2xx que não é JSON e o 502 vazio do Connect. Ação nova entra em `SESSION_ACTIONS`, com o método, nunca caminho livre. [Motivo](#responder-a-uma-sessão-de-outro-pc-31122026).
 - **A lista ao vivo só manda a diferença a quem anuncia `list_delta=1` (o app do celular), e ela sai do que aquela conexão recebeu.**
   A base é o último quadro da própria conexão ou o retrato que o `GET` com `list_delta=1` entregou ao mesmo leitor (`x-hangar-list-rev` → `list_rev`),
   nunca o último publicado. O convidado tem a diferença calculada sobre as linhas já recortadas dele, e o `seq` é sorteado: número em
@@ -13098,3 +13103,26 @@ O dono pediu a leitura do WhatsApp dele no Assistente e escolheu, em 31/12/2026:
   tela bloqueada e por outro serviço. Enquanto uma resposta aprovada não termina, outro envio pelo WhatsApp espera a vez.
 
 Os testes foram escritos e não rodaram na máquina de quem escreveu; nenhuma conversa real foi lida.
+
+## Responder a uma sessão de outro PC (31/12/2026)
+
+A página que lista as sessões de todos os PCs não conseguia responder às de fora: ela só tem a credencial de um. O repasse que já existia
+(`child_answer`, `send`) é de agente para agente e leva o remetente; aqui quem escreve é o dono.
+
+- **Por que lista fechada.** O repasse usa a credencial de dono daquele PC. Um caminho livre daria à página tudo o que ela abre, inclusive o que uma
+  credencial de aparelho não alcança.
+- **Por que o 401 de lá vira 502.** É a credencial deste PC recusada, não a da página; repassado, a página acharia que saiu da conta.
+- **Por que o 429 `erro_muitas_tentativas` também.** É o bloqueio por este PC repetir a credencial recusada; cru, a página acharia que a bloqueada é ela.
+- **Por que ter `code` não prova a recusa.** A fila da sessão que ainda abre grava e depois pode falhar com `queue_io` ou `runtime_reply_lost`, e o
+  `erro_envio_falhou` do "Conversar" quer dizer que o texto pode ter sido digitado. E falta de `code` não prova o contrário: `server_starting` vem como texto, e a
+  autenticação indisponível, em `error_code`; os dois saem antes de qualquer escrita.
+- **Por que o 502 vazio do Connect não se repete aqui.** Nas outras chamadas ele quer dizer que o Caddy não alcançou o Hangar, e o endereço salvo é tentado. O
+  Caddy também o dá quando o Hangar cai depois de receber, e com a espera longa da escrita isso duplicaria a mensagem. Não foi conferido num Caddy real.
+- **Por que 50 s de espera na escrita.** A sessão que troca de agente segura a porta de entrada por até 30 s, e com terminal a escrita só responde depois de
+  conferida na tela; prazo menor transformaria a recusa exata em incerta. Somados os 5 s de conexão do outro caminho, cabe nos 60 s da página. O histórico usa o
+  prazo comum.
+- **Por que levar `X-Hangar-Client` e `X-Hangar-Machine`.** Sem eles, o `/input` de lá apaga o aparelho guardado do dono, e o agente deixa de saber que ele está no celular.
+- **Limite.** O histórico vai inteiro a cada pedido, sem o `ETag` da rota de lá: a página só o lê ao abrir a conversa.
+- **Por que esta máquina é 404.** A página já fala com ela por `/api/sessions`; um segundo caminho local não acrescenta nada.
+
+Os testes foram escritos e não rodaram na máquina de quem escreveu.

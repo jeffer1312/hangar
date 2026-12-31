@@ -1708,18 +1708,12 @@ async fn failed_response(response: Response, post: bool, method: &str, identity:
 /// Corte depois de conectar fica incerto: o servidor pode ter gravado.
 fn input_not_sent(error: &reqwest::Error) -> bool { error.is_connect() || error.is_builder() }
 
-/// Os 503 do `/input` que o servidor só dá antes de gravar. Lista fechada: a fila da sessão que ainda abre grava e
-/// depois pode falhar com o código do ator (`other_terminal_life_changed`, `queue_io`), e isso fica incerto.
-const INPUT_REFUSED_BEFORE_WRITE: &[&str] = &["runtime_unhealthy", "runtime_unavailable", "runtime_watcher",
-    "orq_runs_unavailable", "codex_terminal_unadopted", "codex_sidecar_invalid", "claude_sidecar_invalid",
-    "antigravity_sidecar_invalid", "opencode_sidecar_unreadable", "erro_lista_indisponivel", "erro_mux_indisponivel"];
-
 /// A regra "não saiu" do `/input`, a mesma do `isInputRefusal` do core: só o 503 de código que vem antes de gravar
 /// é recusa; o resto (`runtime_reply_lost` incluído) fica incerto. 408 é prazo de quem estava no meio: incerto.
 fn settle_input_refusal(mut failure: Failure) -> Failure {
     match failure.status {
         Some(503) if failure.detail == "server_starting"
-            || failure.code.as_deref().is_some_and(|code| INPUT_REFUSED_BEFORE_WRITE.contains(&code)) => failure.uncertain = false,
+            || failure.code.as_deref().is_some_and(|code| hangar_api::INPUT_REFUSED_BEFORE_WRITE.contains(&code)) => failure.uncertain = false,
         Some(408) => failure.uncertain = true,
         _ => {}
     }
