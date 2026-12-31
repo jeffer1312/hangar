@@ -23,6 +23,8 @@ pub struct Saved { pub id: String, pub place: String }
 pub trait SharedMemory: Send + Sync {
     fn remember(&self, note: Remember) -> BoxFuture<'_, Option<Result<Saved, String>>>;
     fn forget(&self, id: String, session: String) -> BoxFuture<'_, Option<Result<(), String>>>;
+    /// As notas do momento, uma por linha e sem id: é o que a voz lembra sem o organizador. Vazio com a memória desligada.
+    fn notes(&self) -> BoxFuture<'_, Vec<String>>;
 }
 
 #[derive(Clone)]
@@ -31,8 +33,6 @@ pub struct AssistantKit {
     pub context: String,
     /// Preferências sobre como a voz fala, guardadas na Memória do Hangar.
     pub prefs: Vec<String>,
-    /// As notas da Memória do Hangar que já estão no `context`, sem id: é o que a voz lembra sem o organizador.
-    pub remembered: Vec<String>,
     /// A memória já conhece o dono: sem o convite da primeira conversa.
     pub known: bool,
     pub memory: Arc<dyn SharedMemory>,

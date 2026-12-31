@@ -191,12 +191,13 @@ impl crate::assistant::SharedMemory for Sessions {
         self.0.lock().unwrap().push(session);
         Box::pin(std::future::ready(Some(Ok(()))))
     }
+    fn notes(&self) -> BoxFuture<'_, Vec<String>> { Box::pin(std::future::ready(Vec::new())) }
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_note_about_a_session_of_another_machine_carries_the_machine() {
     let (home, (tx, _events), memory) = (home(), async_channel::unbounded(), Arc::new(Sessions::default()));
-    let kit = crate::assistant::AssistantKit { context: String::new(), prefs: Vec::new(), remembered: Vec::new(), known: true, memory: memory.clone(), mcp: None };
+    let kit = crate::assistant::AssistantKit { context: String::new(), prefs: Vec::new(), known: true, memory: memory.clone(), mcp: None };
     let options = CallOptions { target_server: "vm".into(), assistant: Some(kit), ..home.options() };
     let mut call = call(&options, &tx);
     call.spoken.heard(now());
@@ -240,7 +241,7 @@ async fn a_tool_outside_the_catalog_is_refused() {
 #[test]
 fn only_the_agent_reads_the_tools_and_the_memory() {
     let home = home();
-    let kit = crate::assistant::AssistantKit { context: "FATOS DELE".into(), prefs: Vec::new(), remembered: Vec::new(), known: true, memory: Arc::new(Sessions::default()), mcp: None };
+    let kit = crate::assistant::AssistantKit { context: "FATOS DELE".into(), prefs: Vec::new(), known: true, memory: Arc::new(Sessions::default()), mcp: None };
     let options = CallOptions { assistant: Some(kit), ..home.options() };
     let served = [json!({"name": "integration_call", "description": "Chama uma integração.", "inputSchema": {"type": "object",
         "properties": {"integration": {"type": "string"}, "arguments": {"type": "object"}}, "required": ["integration"]}})];

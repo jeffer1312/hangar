@@ -135,18 +135,21 @@ fn age(e: &Entry, today: NaiveDate) -> i64 {
     NaiveDate::parse_from_str(&e.confirmed, "%Y-%m-%d").map_or(0, |d| (today - d).num_days().max(0))
 }
 
+/// O texto da entrada, com a data no fato de projeto; `None` = velho demais para o prompt.
+pub(crate) fn dated(e: &Entry, today: NaiveDate) -> Option<String> {
+    let (days, text) = (age(e, today), clean(&e.text));
+    match e.kind {
+        Kind::Projeto if days > HIDDEN_DAYS => None,
+        Kind::Projeto if days > STALE_DAYS => Some(format!("{text} ({}; antiga: confira)", e.confirmed)),
+        Kind::Projeto => Some(format!("{text} ({})", e.confirmed)),
+        _ => Some(text),
+    }
+}
+
 pub fn prompt_block(entries: &[Entry], today: NaiveDate) -> String {
     let label = |k: Kind| match k { Kind::Pessoa => "pessoa", Kind::Preferencia => "preferência", Kind::Referencia => "referência", Kind::Projeto => "projeto" };
-    let lines: Vec<String> = entries.iter().take(MAX_ENTRIES).filter_map(|e| {
-        let days = age(e, today);
-        let text = clean(&e.text);
-        match e.kind {
-            Kind::Projeto if days > HIDDEN_DAYS => None,
-            Kind::Projeto if days > STALE_DAYS => Some(format!("- [{}] {} {} ({}; antiga: confira)", e.id, label(e.kind), text, e.confirmed)),
-            Kind::Projeto => Some(format!("- [{}] {} {} ({})", e.id, label(e.kind), text, e.confirmed)),
-            _ => Some(format!("- [{}] {} {}", e.id, label(e.kind), text)),
-        }
-    }).collect();
+    let lines: Vec<String> = entries.iter().take(MAX_ENTRIES)
+        .filter_map(|e| Some(format!("- [{}] {} {}", e.id, label(e.kind), dated(e, today)?))).collect();
     lines.join("\n")
 }
 

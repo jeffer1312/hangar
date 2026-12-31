@@ -1286,7 +1286,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   - **Uma chamada por servidor; quem abre por último assume.** O aparelho anterior recebe `taken`.
     2 minutos sem aparelho encerram a chamada; reabrir antes disso continua a mesma thread do
     organizador (`thread/realtime/start` de novo, com `includeStartupContext: true`). A troca se
-    reconhece pelo `started` + `sdp` novos, nunca esperando o `closed` da anterior.
+    reconhece pelo `started` + `sdp` novos, nunca esperando o `closed` da anterior. Oferta que o Codex recusa vai de novo, até
+    3 vezes a cada segundo: ele nega a conversa nova enquanto a do aparelho que caiu ainda fecha. Esgotadas, vale a queda do áudio.
   - **Catálogo de ferramentas fixo no `thread/start`**, pelas capacidades do primeiro dono:
     `thread/settings/update` ignora `dynamicTools` sem erro. Dono posterior sem a ferramenta de
     tela recebe a recusa escrita pelo servidor.
@@ -1685,8 +1686,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 - **Voz: a memória do dono é a do Hangar.** Com ela ligada, `remember` e `forget` gravam lá: preferência e fato da pessoa
   na Pessoal, projeto na da sessão em conversa (sem projeto ao alcance, na Pessoal, e a resposta diz onde). As tools
   `memory_*` atendem a voz: com `sessao`, o projeto dela e as camadas; sem, só Pessoal e Conhecimento
-  (`memory_voice_needs_session` para o resto). No Codex, a voz também recebe as notas nos `initialItems` (`voice_memory`, até 4.000 bytes): no
-  `prompt` ela as ignora e diz que não sabe nada dele. A leitura não conta como uso nem como exposição da sessão. O `memoria.json`
+  (`memory_voice_needs_session` para o resto). No Codex, a voz também recebe as notas nos `initialItems` (`voice_memory`, até 4.000 bytes,
+  as do Hangar antes das do arquivo): no `prompt` ela as ignora e diz que não sabe nada dele. Elas são lidas de novo na troca de aparelho,
+  para a nota apagada na conversa não voltar. A leitura não conta como uso nem como exposição da sessão. O `memoria.json`
   da regra seguinte vale com a Memória desligada e para o convidado, e o que já está nele continua lido e apagável.
 - **Voz: a memória é um arquivo de fatos, nunca de ordens.** `~/.hangar/voz/memoria.json` (40 entradas
   de 240 caracteres; `pessoa`, `preferencia`, `referencia`, `projeto`). `remember`/`forget` só passam
@@ -1896,6 +1898,8 @@ fala em segundos inteiros. A fala que não virou pedido, a que interessa aqui, s
 - Fala por cima da voz: em 3 tentativas, 2 se perderam e 1 parou a voz e foi atendida. É do `agy`; repetir depois funciona.
 - No Codex, "o que você sabe sobre mim" voltava "só sei o que você disse aqui", sem consultar o organizador, que tinha a memória. A regra de
   encaminhar no `prompt` não mudou nada (0 de 6); com a memória nos `initialItems`, 5 de 5, em cerca de 4 s.
+- App fechado e reaberto no meio da chamada do Codex (0.180.0): em 2 de 2 vezes o `thread/realtime/start` voltou `realtime session is temporarily
+  unavailable; retry the operation`, e a chamada ficava em "Conectando…". Repetido 1 s depois, a chamada voltou.
 
 **Sem prova ainda:** a transcrição da resposta (o servidor de teste não tinha serviço de ditado), o `agy` no ConPTY do servidor em vez do
 psmux e a fala por cima com alto-falante de verdade, que depende do cancelamento de eco do aparelho.

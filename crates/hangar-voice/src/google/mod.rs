@@ -132,9 +132,8 @@ const START: &str = "Agora, antes de a voz ligar, escreva só 'pronto', sem cham
 fn catalog(tools: &Value) -> Value {
     let mut list: Vec<Value> = tools.as_array().into_iter().flatten()
         .filter(|t| !LEFT_OUT.contains(&t["name"].as_str().unwrap_or_default())).cloned().collect();
-    let plain = |name: &str, description: &str| json!({"type": "function", "name": name, "description": description,
-        "inputSchema": {"type": "object", "properties": {}, "required": [], "additionalProperties": false}});
-    list.push(plain(RESULTS, "Entrega e tira da fila os resultados das sessões que chegaram desde a última vez."));
+    list.push(json!({"type": "function", "name": RESULTS, "description": "Entrega e tira da fila os resultados das sessões que chegaram desde a última vez.",
+        "inputSchema": {"type": "object", "properties": {}, "required": [], "additionalProperties": false}}));
     Value::Array(list)
 }
 
