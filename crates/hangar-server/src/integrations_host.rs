@@ -116,8 +116,12 @@ impl Host for AppState {
         self.voice.spoken_turn().load(std::sync::atomic::Ordering::Acquire)
     }
 
-    fn voice_wrote(&self, integration: &str, tool: &str) {
-        self.voice.tell(crate::voice::protocol::ToController::WroteOutside(format!("Fez no {integration}: {}", tool.replace('_', " "))));
+    fn voice_call(&self) -> Option<u64> {
+        self.voice.owner_call()
+    }
+
+    fn voice_wrote(&self, call: u64, integration: &str, tool: &str) {
+        self.voice.tell(call, crate::voice::protocol::ToController::WroteOutside(format!("Fez no {integration}: {}", tool.replace('_', " "))));
     }
 
     fn open_browser<'a>(&'a self, url: &'a str) -> BoxFuture<'a, Result<(), AccountError>> {

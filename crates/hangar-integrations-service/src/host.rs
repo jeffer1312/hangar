@@ -81,8 +81,10 @@ pub trait Host: Send + Sync {
     fn night_refuse<'a>(&'a self, session: &'a str, detail: String) -> BoxFuture<'a, Option<String>>;
     /// A voz do dono está no turno de uma fala dele: só aí ela escreve num serviço externo.
     fn voice_in_spoken_turn(&self) -> bool;
-    /// A voz escreveu num serviço externo e deu certo.
-    fn voice_wrote(&self, integration: &str, tool: &str);
+    /// A chamada de voz aberta do dono.
+    fn voice_call(&self) -> Option<u64>;
+    /// A voz escreveu num serviço externo pela chamada `call` e deu certo.
+    fn voice_wrote(&self, call: u64, integration: &str, tool: &str);
     /// Abre o endereço no navegador padrão desta máquina.
     fn open_browser<'a>(&'a self, url: &'a str) -> BoxFuture<'a, Result<(), AccountError>>;
     /// Antes de gravar uma mudança de integração.
@@ -153,8 +155,12 @@ impl<T: Host + ?Sized> Host for Arc<T> {
         (**self).voice_in_spoken_turn()
     }
 
-    fn voice_wrote(&self, integration: &str, tool: &str) {
-        (**self).voice_wrote(integration, tool)
+    fn voice_call(&self) -> Option<u64> {
+        (**self).voice_call()
+    }
+
+    fn voice_wrote(&self, call: u64, integration: &str, tool: &str) {
+        (**self).voice_wrote(call, integration, tool)
     }
 
     fn open_browser<'a>(&'a self, url: &'a str) -> BoxFuture<'a, Result<(), AccountError>> {

@@ -733,15 +733,17 @@ async fn remote_call(
     }
     let paths = remote_paths(st, target_session).await?;
     let mut voice_confirmed = false;
+    let mut voice_call = None;
     if origin == CallOrigin::Voice {
         let integration = format!("{id}@{machine}");
         let tools = owner.tools(id, &me, &paths).await.map_err(|e| e.message(machine))?;
         let found = tools.iter().find(|t| t.name == tool).ok_or_else(|| {
             format!("integration_tool_not_found: ferramenta '{tool}' não encontrada na integração '{integration}'")
         })?;
-        if found.effective_access == ToolAccess::AskWrite {
+        if matches!(found.effective_access, ToolAccess::AskWrite | ToolAccess::AllowedAlways) {
             voice_asked(st, &integration, tool)?;
             voice_confirmed = true;
+            voice_call = st.voice_call();
         }
     }
     let night = origin.is_session() && st.night_includes(caller_name).await;
@@ -768,9 +770,11 @@ async fn remote_call(
         st.ensure_unshared(api, session_name).await?;
     }
     if reply["status"] == "ok" {
-        return serde_json::from_value(reply["result"].take()).map_err(|_| {
+        let result: CallToolResult = serde_json::from_value(reply["result"].take()).map_err(|_| {
             format!("integration_owner_offline: a máquina '{machine}' respondeu fora do contrato das integrações")
-        });
+        })?;
+        if let Some(call) = voice_call.filter(|_| result.is_error != Some(true)) { st.voice_wrote(call, &format!("{id}@{machine}"), tool); }
+        return Ok(result);
     }
     let code = reply["code"].as_str().unwrap_or("integration_error");
     // A dona só barra; o relatório da noite é o desta máquina.
@@ -1030,6 +1034,8 @@ pub(crate) async fn checked_call(
             _ => None,
         };
         if let Some(refusal) = refusal { return Err(refusal); }
+        // "Sempre permitido" dispensa o cartão, não o pedido falado: texto lido não escreve em nome dele.
+        if let Caller::Local { origin: CallOrigin::Voice, .. } = caller { voice_asked(st, &config.id, &discovered.name)?; }
     }
 
     let mut approved = false;
@@ -1043,7 +1049,6 @@ pub(crate) async fn checked_call(
         ToolAccess::Read | ToolAccess::AllowedAlways => {}
         ToolAccess::AskWrite => {
             if let Caller::Local { origin: CallOrigin::Voice, .. } = caller {
-                voice_asked(st, &config.id, &discovered.name)?;
                 approved = true;
             } else if let Caller::Peer { caller: PeerCaller { origin: CallOrigin::Voice, voice_confirmed: true, .. }, .. } = caller {
                 // O pedido falado na outra máquina vale como o da voz daqui.
@@ -1126,6 +1131,7 @@ pub(crate) async fn checked_call(
 
     let integration_id = config.id.clone();
     let voice_writes = access != ToolAccess::Read && matches!(caller, Caller::Local { origin: CallOrigin::Voice, .. });
+    let voice_call = voice_writes.then(|| st.voice_call()).flatten();
     let integration_name = config.name.clone();
     let output = admit_and_send_scoped(
         st,
@@ -1144,7 +1150,7 @@ pub(crate) async fn checked_call(
     if output.is_error {
         Ok(CallToolResult::error(vec![ContentBlock::text(wrapped)]))
     } else {
-        if voice_writes { st.voice_wrote(&integration_name, &discovered.name); }
+        if let Some(call) = voice_call { st.voice_wrote(call, &integration_name, &discovered.name); }
         Ok(CallToolResult::success(vec![ContentBlock::text(wrapped)]))
     }
 }

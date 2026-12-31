@@ -136,17 +136,18 @@ pub(super) fn fitted(tool: &str, result: &CallToolResult) -> CallToolResult {
 }
 
 /// Uma ferramenta que não passa pelo motor, contada à chamada no começo e no fim, também se quem pediu desistir no meio.
-struct Told { st: Arc<AppState>, tool: String, arguments: Value, ok: bool }
+struct Told { st: Arc<AppState>, call: Option<u64>, tool: String, arguments: Value, ok: bool }
 
 impl Told {
     fn start(st: &Arc<AppState>, tool: &str, arguments: &JsonObject) -> Self {
-        let told = Self { st: st.clone(), tool: tool.to_owned(), arguments: Value::Object(arguments.clone()), ok: false };
+        let told = Self { st: st.clone(), call: st.voice.owner_call(), tool: tool.to_owned(), arguments: Value::Object(arguments.clone()), ok: false };
         told.tell(None);
         told
     }
 
     fn tell(&self, ok: Option<bool>) {
-        self.st.voice.tell(ToController::Outside { tool: self.tool.clone(), arguments: self.arguments.clone(), ok });
+        let Some(call) = self.call else { return };
+        self.st.voice.tell(call, ToController::Outside { tool: self.tool.clone(), arguments: self.arguments.clone(), ok });
     }
 }
 

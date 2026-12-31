@@ -1893,6 +1893,10 @@ async fn mcp_voice_origin_reads_confirms_writes_respects_read_only_and_shared_se
             policy: PermissionPolicy::ReadOnly,
             ..http_config("global-ro", &mock.url())
         });
+        scene.register(IntegrationConfig {
+            allowed_tools: std::iter::once("write_action".to_owned()).collect(),
+            ..http_config("global-always", &mock.url())
+        });
 
         let voice = voice_signature(SECRET).unwrap();
         let mut mcp = McpClient::open(scene.addr, &[("x-hangar-voice", &voice)]).await;
@@ -1966,6 +1970,9 @@ async fn mcp_voice_origin_reads_confirms_writes_respects_read_only_and_shared_se
         let args = json!({"integration": "global-ask", "tool": "write_action", "arguments": {"payload": "pedido-falado"}});
         let unasked = mcp.call("integration_call", args.clone()).await;
         assert!(is_error(&unasked) && first_text(&unasked).starts_with("voice_not_asked:"));
+        let always = json!({"integration": "global-always", "tool": "write_action", "arguments": {"payload": "texto lido"}});
+        let unasked = mcp.call("integration_call", always).await;
+        assert!(is_error(&unasked) && first_text(&unasked).starts_with("voice_not_asked:"), "sempre permitido dispensa o cartão, não o pedido");
         assert_eq!(mock.tool_calls().len(), calls_before);
 
         // No turno da fala dele, a escrita sai na primeira chamada, sem cartão.

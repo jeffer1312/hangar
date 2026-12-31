@@ -192,9 +192,12 @@ impl VoiceHub {
     /// A chamada do dono está no turno de uma fala nova dele.
     pub fn spoken_turn(&self) -> &Arc<AtomicBool> { &self.spoken_turn }
 
-    /// Conta à chamada do dono algo que o servidor fez por ela.
-    pub(crate) fn tell(&self, msg: ToController) {
-        if let Some(call) = &*self.lock() && call.who.is_owner() { let _ = call.to_controller.send(msg); }
+    /// O número da chamada aberta do dono.
+    pub(crate) fn owner_call(&self) -> Option<u64> { self.lock().as_ref().filter(|call| call.who.is_owner()).map(|call| call.call_id) }
+
+    /// Conta à chamada `call` algo que o servidor fez por ela. O fim de uma ferramenta de chamada que já acabou não entra na seguinte.
+    pub(crate) fn tell(&self, call: u64, msg: ToController) {
+        if let Some(live) = &*self.lock() && live.call_id == call && live.who.is_owner() { let _ = live.to_controller.send(msg); }
     }
 
     pub fn self_api(&self) -> Option<SelfApi> { self.own.get().cloned() }
