@@ -716,7 +716,7 @@ run_side_panel() {
     [[ -n ${GALERIA_WIDTH:-} ]] || WIN_W=1500
     [[ -n ${GALERIA_HEIGHT:-} ]] || WIN_H=880
     local fixture_args=() specs=() st menu
-    for st in pr bloqueado ticket parada estreito estreito-bloqueado escuro escuro-bloqueado claude falha acoes acoes-estreito; do
+    for st in pr bloqueado ticket parada estreito estreito-bloqueado escuro escuro-bloqueado claude falha acoes acoes-estreito minimo leitura; do
         menu=""
         [[ $st != acoes* ]] || menu="#actions"
         specs+=("$st|XDG_CONFIG_HOME='$TMP_ROOT/$SCREEN-fixture/config-painel-$st' HANGAR_NATIVE_OPEN=session:conferir-ci-e-pacotes-da-main$menu|4500")

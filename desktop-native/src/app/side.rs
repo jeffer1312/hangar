@@ -282,7 +282,7 @@ pub(super) struct Side {
     /// Listas do painel de estado abertas por inteiro ("Ver todos").
     unfolded: HashSet<&'static str>,
     /// O menu com todas as ações da barra do painel.
-    actions_open: bool,
+    pub(super) actions_open: bool,
     reloading: HashSet<SessionKey>,
     run_code_pending: HashSet<SessionKey>,
     /// Terminais de atalho com o fechamento pedido e sem resposta: o segundo clique não repete o pedido.
@@ -1226,7 +1226,7 @@ impl Hangar {
         Some(div().flex().flex_col().child(section_title(tr("beta_side_subagent"))).child(card).into_any_element())
     }
 
-    pub(super) fn render_shortcuts(&self, readable: bool, width: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_shortcuts(&self, width: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
         let list = self.shown_shortcuts();
         // Carregando ou com erro, os do projeto não escondem os globais: o erro vira uma linha discreta embaixo.
         let failures = self.shortcut_failures();
@@ -1238,7 +1238,7 @@ impl Hangar {
         // Vale também onde a dica do bloco não aparece.
         let notes = self.shortcut_origin_notes(&list);
         let buttons: Vec<Button> = list.into_iter().map(|(id, shortcut, own)| {
-            let face = self.shortcut_face(&shortcut, own, readable);
+            let face = self.shortcut_face(&shortcut, own);
             let icon = dock::shortcut_icon(&shortcut, face.running, 18., face.action.ink());
             let button = Button::new(SharedString::from(id)).tooltip(face.tip).disabled(face.disabled)
                 .when(face.missing, |el| el.opacity(0.55))
@@ -1399,9 +1399,10 @@ impl Hangar {
         let orq = session.orq();
         let state = self.state_side();
         let context = tab == Some(SideTab::Context) && !orq;
+        let shortcuts = if state && context { self.shown_shortcuts() } else { Vec::new() };
         let content = if !state { self.render_classic_context(&session, status.as_ref(), tab, width, window, cx) }
-            else if context { self.render_state(&session, status.as_ref(), width, window, cx) } else { div() };
-        let dock = if state && context && readable && !session.read_only() { self.render_dock(readable, width, window, cx) } else { None };
+            else if context { self.render_state(&session, status.as_ref(), &shortcuts, width, window, cx) } else { div() };
+        let dock = (state && context && readable && !session.read_only()).then(|| self.render_dock(&shortcuts, width, window, cx));
         let queued = if readable { self.pending_count() } else { 0 };
         let orq_body = if orq && tab == Some(SideTab::Context) { self.render_orq_panel(cx) } else { div().into_any_element() };
         let review_body = if tab == Some(SideTab::Review) { self.render_work_review(width, window, cx) } else { None };
@@ -1517,7 +1518,7 @@ impl Hangar {
                 .children(agent.map(section))
                 .children(linked.map(section))
                 .children(screens.map(|screens| section(screens.into_any_element())));
-            if !read_only && let Some(actions) = self.render_shortcuts(readable, width, cx) {
+            if !read_only && let Some(actions) = self.render_shortcuts(width, cx) {
                 content = content.child(div().px(px(SIDE_PAD)).py(px(11.)).child(actions));
             }
         }

@@ -387,21 +387,21 @@ impl Hangar {
         let c = account_in_use(self.session_accounts().ok()?, self.selected.as_ref())?;
         let login = c.login.as_ref().filter(|l| l.logged_in == Some(true));
         let title = c.alias.clone().filter(|a| !a.is_empty()).or_else(|| login.and_then(|l| l.email.clone())).unwrap_or_else(|| c.name.clone());
-        let model = self.status().and_then(|s| s.model).map(|m| m.to_lowercase());
         let window = if self.has_proxy_session() {
             proxy_windows(c).and_then(|windows| windows.iter().filter(|w| !w.por_modelo).max_by(|a, b| a.pct.total_cmp(&b.pct)))
                 .map(|w| (w.label.clone(), w.pct))
         } else {
-            match build_row(c, &HashMap::new(), false, now()).quota {
-                QuotaView::Bars { bars, .. } if c.kind == "antigravity" => {
-                    let bars = agy_group(bars, model.as_deref());
-                    fullest(&bars, None).map(|b| (b.label.clone(), b.pct))
-                }
-                QuotaView::Bars { bars, .. } => fullest(&bars, model.as_deref()).map(|b| (b.label.clone(), b.pct)),
-                _ => None,
-            }
+            let (bars, model) = self.session_bars(c);
+            fullest(&bars, model.as_deref()).map(|b| (b.label.clone(), b.pct))
         };
         Some((c.kind.clone(), title, window))
+    }
+
+    /// As barras da conta e o modelo que ainda escolhe entre elas: as do Antigravity já vêm só com as do modelo em uso.
+    fn session_bars(&self, c: &Credential) -> (Vec<Bar>, Option<String>) {
+        let QuotaView::Bars { bars, .. } = build_row(c, &HashMap::new(), false, now()).quota else { return (Vec::new(), None) };
+        let model = self.status().and_then(|s| s.model).map(|m| m.to_lowercase());
+        if c.kind == "antigravity" { (agy_group(bars, model.as_deref()), None) } else { (bars, model) }
     }
 
     /// A conta da sessão e as janelas dela para o painel lateral, na ordem da lista de contas.
@@ -412,13 +412,9 @@ impl Hangar {
         let limits = if self.has_proxy_session() {
             proxy_windows(c).into_iter().flatten().map(|w| (w.label.clone(), w.pct)).collect()
         } else if c.kind == "antigravity" {
-            match build_row(c, &HashMap::new(), false, now()).quota {
-                QuotaView::Bars { bars, .. } => agy_group(bars, self.status().and_then(|s| s.model).map(|m| m.to_lowercase()).as_deref())
-                    .into_iter().map(|b| (b.label, b.pct)).collect(),
-                _ => Vec::new(),
-            }
+            self.session_bars(c).0.into_iter().map(|b| (b.label, b.pct)).collect()
         } else {
-            c.quota.as_ref().filter(|q| q.state == "lida").map(|q| q.windows.iter().filter(|w| w.pct.is_finite()).map(|w| (w.label.clone(), w.pct)).collect()).unwrap_or_default()
+            c.read_windows().into_iter().flatten().filter(|w| w.pct.is_finite()).map(|w| (w.label.clone(), w.pct)).collect()
         };
         Some(SideAccount { name, plan: login.and_then(|l| l.plan.clone()).filter(|p| !p.is_empty()), limits })
     }

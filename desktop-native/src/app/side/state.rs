@@ -21,17 +21,17 @@ fn limit_label(window: &str) -> String {
     match window { "5h" => tr("side_limit_5h"), "7d" => tr("side_limit_week"), "30d" => tr("side_limit_month"), other => tr("side_limit_other").replace("{name}", other) }
 }
 
-/// O repositório da pasta da sessão: o lido ou, até a leitura chegar, o das contagens da lista.
+/// O repositório da pasta da sessão: o lido ou, até a leitura chegar, o das contagens da lista. Lista sem ele é pasta sem Git.
 fn main_repo(list: Option<&RepoList>, session: &SessionInfo) -> Option<RepoRow> {
     match list {
-        Some(list) => list.primary.clone().or_else(|| list.rows.first().cloned()),
+        Some(list) => list.primary.clone().or_else(|| list.rows.iter().find(|row| row.primary).cloned()),
         None => session.branch.as_ref().and_then(|_| repo_of_session(session)),
     }
 }
 
 /// As outras pastas: as que têm o que mostrar e as que já ficaram limpas.
-fn other_repos(list: Option<&RepoList>, main: Option<&RepoRow>) -> (Vec<RepoRow>, Vec<RepoRow>) {
-    list.map(|list| list.rows.iter().filter(|row| main.is_none_or(|main| main.root != row.root)).cloned().partition(|row| row.files > 0 || row.ahead > 0)).unwrap_or_default()
+fn other_repos<'a>(list: Option<&'a RepoList>, main: Option<&RepoRow>) -> (Vec<&'a RepoRow>, Vec<&'a RepoRow>) {
+    list.map(|list| list.rows.iter().filter(|row| main.is_none_or(|main| main.root != row.root)).partition(|row| row.files > 0 || row.ahead > 0)).unwrap_or_default()
 }
 
 /// "4 modificados · 3 novos"; servidor sem a conta dos novos, nada.
@@ -45,18 +45,19 @@ fn under(text: String) -> AnyElement {
     div().w_full().min_w_0().truncate().text_size(px(12.)).line_height(px(16.)).text_color(theme::muted()).child(text).into_any_element()
 }
 
-/// O estado da pasta: o que falta gravar, o que falta enviar ou nada.
-fn local_hero(room: Room, repo: Option<&RepoRow>) -> Div {
-    let Some(repo) = repo else { return parts::hero(room, Mood::Quiet, IconName::Folder, tr("side_no_repo"), None, None) };
+/// O estado da pasta: o que falta gravar, o que está à frente da base ou nada. Sem leitura (`known`) ainda não há o que dizer.
+fn local_hero(room: Room, repo: Option<&RepoRow>, known: bool) -> Option<Div> {
+    if !known { return None; }
+    let Some(repo) = repo else { return Some(parts::hero(room, Mood::Quiet, IconName::Folder, tr("side_no_repo"), None, None)) };
     let branch = repo.branch.clone().unwrap_or_else(|| repo.name.clone());
-    if repo.files > 0 {
+    Some(if repo.files > 0 {
         parts::hero(room, Mood::Calm, IconName::FileDiff, counted("side_dirty_files", repo.files as usize),
             parts::diff(repo.added, repo.removed).map(|el| el.text_size(px(13.))), Some(under(dirty_parts(repo).unwrap_or(branch))))
     } else if repo.ahead > 0 {
-        parts::hero(room, Mood::Calm, IconName::CloudUpload, counted("side_ahead", repo.ahead as usize), None, Some(under(branch)))
+        parts::hero(room, Mood::Calm, IconName::GitCommitHorizontal, counted("side_ahead", repo.ahead as usize), None, Some(under(branch)))
     } else {
         parts::hero(room, Mood::Good, IconName::CircleCheck, tr("side_clean"), None, Some(under(branch)))
-    }
+    })
 }
 
 fn state_pill(state: &str) -> Div {
@@ -73,10 +74,10 @@ fn state_pill(state: &str) -> Div {
 fn repo_tail(row: &RepoRow, narrow: bool) -> Div {
     let clean = row.files == 0 && row.ahead == 0;
     let ahead = (row.ahead > 0).then(|| {
-        let text = if narrow && row.files > 0 { row.ahead.to_string() } else { tr("side_to_push").replace("{n}", &row.ahead.to_string()) };
+        let text = if narrow && row.files > 0 { row.ahead.to_string() } else { tr("side_repo_ahead").replace("{n}", &row.ahead.to_string()) };
         div().flex().items_center().gap(px(2.)).child(text).child(chrome::small_icon(IconName::ArrowUp, 13., theme::muted()))
     });
-    div().when(row.files > 0 && !narrow, |el| el.child(counted("side_files_count", row.files as usize)))
+    div().when(row.files > 0 && !narrow, |el| el.child(counted("capsule_files", row.files as usize)))
         .children(parts::diff(row.added, row.removed)).children(ahead).when(clean, |el| el.child(tr("side_repo_clean")))
 }
 
@@ -97,27 +98,30 @@ impl Hangar {
         cx.notify();
     }
 
-    pub(super) fn render_state(&mut self, session: &SessionInfo, status: Option<&StatusFields>, width: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_state(&mut self, session: &SessionInfo, status: Option<&StatusFields>, shortcuts: &[(String, Shortcut, bool)], width: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let room = Room::new(width);
         // Na sessão da outra pessoa só se lê: git, arquivos e atalhos são recusados pelo servidor dela.
         let own = session.readable() && !session.read_only();
-        if own && self.session_accounts().value.is_none() { self.ensure_session_accounts(cx); }
+        // Revisões e contas são do dono do servidor: ao convidado elas são recusadas.
+        let host = own && session.guest_kind.is_none() && !self.active_invite();
+        if host && self.session_accounts().value.is_none() { self.ensure_session_accounts(cx); }
         let key = self.selected_key().filter(|_| own);
         if let Some(key) = &key { self.sync_repos(session, key, cx); }
         let list = key.as_ref().and_then(|key| self.known_repos(key));
-        let main = if own { main_repo(list.as_ref(), session) } else { None };
+        let main = if own { main_repo(list.as_ref(), session) } else { main_repo(None, session).map(|row| RepoRow { primary: false, ..row }) };
+        let known = list.is_some() || main.is_some() && session.git_dirty.is_some();
         let (changed, clean) = other_repos(list.as_ref(), main.as_ref());
         // Mesclada ou fechada, a revisão só vale enquanto a pasta não tem trabalho novo.
         let dirty = main.as_ref().is_some_and(|row| row.files > 0);
-        let review = if own { self.panel_review(cx) } else { None }.filter(|review| review.open() || !dirty);
+        let review = if host { self.panel_review(cx) } else { None }.filter(|review| review.open() || !dirty);
         let cards = self.plugin_context_cards.clone();
         let ticket = cards.iter().position(ContextCardSpec::is_ticket);
 
         let local = main.as_ref().map(|row| Uncommitted { files: row.files, added: row.added, removed: row.removed });
         let state = match (&review, ticket) {
             (Some(review), ticket) => self.render_review_state(review, local, ticket.is_none(), room, cx),
-            (None, Some(at)) => self.render_ticket_state(at, &cards[at], main.as_ref(), room, cx),
-            (None, None) => self.render_folder_state(session, main.as_ref(), list.as_ref(), room, cx),
+            (None, Some(at)) => self.render_ticket_state(at, &cards[at], local_hero(room, main.as_ref(), known), room, cx),
+            (None, None) => self.render_folder_state(session, main.as_ref(), known, list.as_ref(), room, cx),
         };
         let mut sections: Vec<AnyElement> = Vec::new();
         for (at, card) in cards.iter().enumerate().filter(|(at, _)| review.is_some() || Some(*at) != ticket) {
@@ -129,14 +133,14 @@ impl Hangar {
         sections.extend(review.as_ref().and_then(|review| self.render_review_activity(review, few, room, cx)));
         sections.extend(self.render_state_agents(room, cx));
         if own { sections.extend(self.render_visual_section(Some(room.inner()), window, cx).map(IntoElement::into_any_element)); }
-        sections.push(self.render_usage(status, room, cx));
-        if own { sections.extend(self.render_shortcut_notes()); }
+        sections.push(self.render_usage(session, status, host, room, cx));
+        if own { sections.extend(self.render_shortcut_notes(shortcuts)); }
 
         div().w_full().min_w_0().flex().flex_col().px(px(room.pad())).pb(px(if room.narrow { 16. } else { 24. }))
             .children(main.as_ref().map(|main| self.render_repo_line(main, &changed, &clean, list.as_ref(), room, cx)))
             .when(main.is_none(), |el| el.pt(px(room.pad())))
             .children(key.as_ref().filter(|_| main.is_some()).and_then(|key| self.render_repos_failure(key, list.is_some(), cx)))
-            .children(self.panel_review_failure().filter(|_| own && main.is_some()).map(|reason| div().mb(px(8.)).whitespace_normal().text_size(px(12.)).line_height(px(16.))
+            .children(self.panel_review_failure().filter(|_| host && main.is_some()).map(|reason| div().mb(px(8.)).whitespace_normal().text_size(px(12.)).line_height(px(16.))
                 .text_color(theme::warning_text()).child(tr("side_review_unread").replace("{reason}", reason))))
             .children(self.render_reload_notice(session, cx).map(|notice| div().mb(px(8.)).child(notice)))
             .child(state)
@@ -145,7 +149,7 @@ impl Hangar {
     }
 
     /// Pasta / branch, que abre o Git, e a lista das outras pastas.
-    fn render_repo_line(&self, main: &RepoRow, changed: &[RepoRow], clean: &[RepoRow], list: Option<&RepoList>, room: Room, cx: &mut Context<Self>) -> Div {
+    fn render_repo_line(&self, main: &RepoRow, changed: &[&RepoRow], clean: &[&RepoRow], list: Option<&RepoList>, room: Room, cx: &mut Context<Self>) -> Div {
         let icon = |name| chrome::small_icon(name, 16., theme::faint()).flex_shrink_0();
         let body = div().w_full().min_w_0().flex().items_center().gap(px(if room.narrow { 6. } else { 8. })).text_size(px(13.)).line_height(px(20.)).text_color(theme::muted())
             .child(icon(IconName::FolderGit2))
@@ -155,11 +159,11 @@ impl Hangar {
         let spoken = format!("{} {}", main.name, main.branch.clone().unwrap_or_default());
         let (slot, open) = parts::open_line("side-repo-open".into(), spoken, body, cx);
         let (row, panel) = (main.clone(), opens_session_git(main, list));
-        let others: Vec<(RepoRow, bool)> = changed.iter().chain(clean).map(|row| (row.clone(), opens_session_git(row, list))).collect();
+        let others: Vec<(RepoRow, bool)> = changed.iter().chain(clean).map(|&row| (row.clone(), opens_session_git(row, list))).collect();
         let menu = (!others.is_empty()).then(|| {
             let (weak, main) = (cx.weak_entity(), main.clone());
             let label = tr("side_other_folders");
-            Button::new("side-other-folders").custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::muted()).hover(theme::hover()).active(theme::hover()))
+            parts::quiet_button("side-other-folders", theme::muted(), cx)
                 .flex_shrink_0().h(px(28.)).px(px(4.)).mr(px(-4.)).rounded(px(6.)).tooltip(label.clone()).accessibility_label(label.clone())
                 .child(div().flex().items_center().gap(px(4.)).text_size(px(12.)).font_weight(FontWeight::MEDIUM)
                     .when(!room.narrow, |el| el.child(label)).child(chrome::small_icon(IconName::ChevronDown, 14., theme::muted())))
@@ -194,12 +198,12 @@ impl Hangar {
     }
 
     /// Sem revisão nem ticket: o estado da pasta e da sessão.
-    fn render_folder_state(&self, session: &SessionInfo, main: Option<&RepoRow>, list: Option<&RepoList>, room: Room, cx: &mut Context<Self>) -> Div {
+    fn render_folder_state(&self, session: &SessionInfo, main: Option<&RepoRow>, known: bool, list: Option<&RepoList>, room: Room, cx: &mut Context<Self>) -> Div {
         let state = if self.chat.state.state.is_empty() { &session.state } else { &self.chat.state.state };
-        let name = main.map(|row| row.name.clone()).or_else(|| std::path::Path::new(session.git_dir()?).file_name().map(|n| n.to_string_lossy().into_owned()))
+        let name = main.map(|row| row.name.clone()).or_else(|| session.git_dir().map(|dir| crate::composer::basename(dir).to_owned()))
             .unwrap_or_else(|| session.name.clone());
         let icon = chrome::small_icon(if main.is_some() { IconName::FolderGit2 } else { IconName::Folder }, 16., theme::faint()).flex_shrink_0();
-        let foot = main.map(|main| {
+        let foot = main.filter(|_| known).map(|main| {
             let (row, panel) = (main.clone(), opens_session_git(main, list));
             let note = if main.files == 0 {
                 Some(div().flex().items_center().gap(px(6.)).child(chrome::small_icon(IconName::CircleCheck, 14., theme::success_text())).child(tr("side_no_local_changes")))
@@ -209,7 +213,7 @@ impl Hangar {
                     .on_click(cx.listener(move |this, _, window, cx| this.open_repo(&row, panel, window, cx)))))
         });
         parts::card(false)
-            .child(parts::floor(room, true).child(parts::eyebrow(icon.into_any_element(), div().child(name), None, Some(state_pill(state)))).child(local_hero(room, main)))
+            .child(parts::floor(room, true).child(parts::eyebrow(icon.into_any_element(), div().child(name), None, Some(state_pill(state)))).children(local_hero(room, main, known)))
             .children(foot)
     }
 
@@ -246,17 +250,16 @@ impl Hangar {
                 .children(link.value.clone().map(|value| div().text_color(link.ink).font_weight(FontWeight::MEDIUM).child(value)));
             let Some(pane) = link.pane else { return body.into_any_element() };
             let (plugin, spoken) = (card.plugin.clone(), [Some(link.label), link.value].into_iter().flatten().collect::<Vec<_>>().join(" "));
-            Button::new(SharedString::from(format!("side-ticket-{at}-link-{n}")))
-                .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::muted()).hover(theme::hover()).active(theme::hover()))
+            parts::quiet_button(SharedString::from(format!("side-ticket-{at}-link-{n}")), theme::muted(), cx)
                 .h(px(24.)).px(px(4.)).mx(px(-4.)).rounded(px(6.)).accessibility_label(spoken).child(body)
                 .on_click(cx.listener(move |this, _, window, cx| this.open_context_card(&plugin, Some(pane.clone()), window, cx))).into_any_element()
         }).collect()
     }
 
-    fn render_ticket_state(&self, at: usize, card: &ContextCardSpec, main: Option<&RepoRow>, room: Room, cx: &mut Context<Self>) -> Div {
+    fn render_ticket_state(&self, at: usize, card: &ContextCardSpec, folder: Option<Div>, room: Room, cx: &mut Context<Self>) -> Div {
         let (title, facts, links) = (Self::ticket_title(card), Self::ticket_facts(card, room), self.render_ticket_links(at, card, cx));
         parts::card(false)
-            .child(parts::floor(room, true).child(self.render_ticket_head(at, card, room, cx)).child(local_hero(room, main)))
+            .child(parts::floor(room, true).child(self.render_ticket_head(at, card, room, cx)).children(folder))
             .when(title.is_some() || !facts.is_empty(), |el| el.child(parts::floor(room, false).children(title).children(facts)))
             .when(!links.is_empty() || card.footer.is_some(), |el| el.child(parts::foot(room).children(links)
                 .children(card.footer.clone().map(|text| div().whitespace_normal().child(text)))))
@@ -305,12 +308,12 @@ impl Hangar {
         let Some((tip, _)) = warning.filter(|_| !self.open_read_only()) else {
             return Some(shell.child(body.min_h(px(40.)).px(px(room.pad())).py(px(8.))).into_any_element());
         };
-        Some(shell.child(Button::new("side-compact").custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::text()).hover(theme::hover()).active(theme::hover()))
+        Some(shell.child(parts::quiet_button("side-compact", theme::text(), cx)
             .w_full().h_auto().min_h(px(40.)).px(px(room.pad())).py(px(8.)).rounded(px(11.)).tooltip(tr(tip)).accessibility_label(format!("{}: {text}", tr("side_compact"))).child(body)
             .on_click(cx.listener(|this, _, window, cx| this.fill_command("compact", true, window, cx)))).into_any_element())
     }
 
-    fn render_other_repos(&self, changed: &[RepoRow], clean: &[RepoRow], main: Option<&RepoRow>, list: Option<&RepoList>, room: Room, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_other_repos(&self, changed: &[&RepoRow], clean: &[&RepoRow], main: Option<&RepoRow>, list: Option<&RepoList>, room: Room, cx: &mut Context<Self>) -> Option<AnyElement> {
         if changed.is_empty() { return None; }
         let open = self.side.unfolded("clean");
         let more = (!clean.is_empty()).then(|| {
@@ -321,7 +324,7 @@ impl Hangar {
         let title = tr(if room.narrow { "side_other_folders" } else { "side_other_changed" });
         let shown = changed.iter().chain(if open { clean } else { &[] });
         Some(div().flex().flex_col().child(parts::section_head(title, Some(changed.len().to_string()), more))
-            .child(div().id("side-repos-list").max_h(px(FOLDERS_HEIGHT)).overflow_y_scroll().mx(px(-8.)).px(px(8.)).children(shown.enumerate().map(|(n, row)| {
+            .child(div().id("side-repos-list").max_h(px(FOLDERS_HEIGHT)).overflow_y_scroll().mx(px(-8.)).px(px(8.)).children(shown.enumerate().map(|(n, &row)| {
                 let (target, panel) = (row.clone(), opens_session_git(row, list));
                 let text = repo_text(row, main);
                 let body = parts::line(chrome::small_icon(IconName::GitBranch, 16., theme::faint()), text.clone(), Some(repo_tail(row, room.narrow)));
@@ -333,22 +336,22 @@ impl Hangar {
 
     /// Os subagentes da conversa: os que rodam na frente, depois os mais novos.
     fn render_state_agents(&self, room: Room, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let mut agents: Vec<_> = self.conversation.activity.agents.iter().filter_map(|agent| Some((agent.call, self.agent_line("side", agent.call)?))).collect();
+        let mut agents: Vec<_> = self.conversation.activity.agents.iter().filter_map(|agent| Some((agent.call, self.agent_phase(agent.call)?))).collect();
         if agents.is_empty() { return None; }
         let live = |phase: &AgentPhase| matches!(phase, AgentPhase::Running | AgentPhase::Waiting);
-        agents.sort_by_key(|(call, line)| (!live(&line.phase), std::cmp::Reverse(*call)));
-        let count = |test: &dyn Fn(&AgentPhase) -> bool| agents.iter().filter(|(_, line)| test(&line.phase)).count();
-        let calls: u64 = agents.iter().filter_map(|(_, line)| line.calls).sum();
+        agents.sort_by_key(|(call, phase)| (!live(phase), std::cmp::Reverse(*call)));
+        let count = |test: &dyn Fn(&AgentPhase) -> bool| agents.iter().filter(|(_, phase)| test(phase)).count();
+        let calls: u64 = agents.iter().filter_map(|(call, _)| self.agent_work(*call)).map(|(calls, ..)| calls).sum();
         let note = [("side_agents_running", count(&live)), ("agents_done", count(&|phase| *phase == AgentPhase::Done)), ("side_agents_failed", count(&|phase| *phase == AgentPhase::Failed))]
             .into_iter().filter(|(_, n)| *n > 0).map(|(key, n)| counted(key, n))
-            .chain((calls > 0 && !room.narrow).then(|| counted("side_calls", calls as usize))).collect::<Vec<_>>().join(" · ");
+            .chain((calls > 0 && !room.narrow).then(|| counted("chip_calls", calls as usize))).collect::<Vec<_>>().join(" · ");
         let open = self.side.unfolded("agents");
         let alone = agents.len() == 1;
         let more = (agents.len() > AGENTS_SHOWN).then(|| parts::fold_link("side-agents-all", open, tr("side_show_every"), cx)
             .on_click(cx.listener(|this, _, _, cx| this.toggle_side_fold("agents", cx))));
         let unread = self.subagents_unread().then(|| div().py(px(4.)).text_size(px(12.)).text_color(theme::warning_text()).child(super::super::activity::web("atividade_erro_subagentes")));
         Some(div().flex().flex_col().child(parts::section_head(tr("side_agents"), Some(note), more))
-            .children(agents.into_iter().take(if open { usize::MAX } else { AGENTS_SHOWN }).map(|(call, line)| {
+            .children(agents.into_iter().take(if open { usize::MAX } else { AGENTS_SHOWN }).filter_map(|(call, _)| Some((call, self.agent_line("side", call)?))).map(|(call, line)| {
                 let icon = match &line.phase {
                     AgentPhase::Running => chrome::hangar_mark(16., theme::accent()).into_any_element(),
                     AgentPhase::Waiting => chrome::small_icon(IconName::Hourglass, 16., theme::muted()).into_any_element(),
@@ -356,7 +359,7 @@ impl Hangar {
                     AgentPhase::Failed => chrome::small_icon(IconName::CircleX, 16., theme::danger_text()).into_any_element(),
                     AgentPhase::Unsure(_) => chrome::small_icon(IconName::Info, 16., theme::faint()).into_any_element(),
                 };
-                let tail = div().when(!room.narrow, |el| el.children(line.calls.map(|n| counted("side_calls", n as usize)))).children(line.elapsed.map(span))
+                let tail = div().when(!room.narrow, |el| el.children(line.calls.map(|n| counted("chip_calls", n as usize)))).children(line.elapsed.map(span))
                     .when(!room.narrow, |el| el.children(line.model.as_deref().map(crate::status::model_label)));
                 let mute = alone && line.phase == AgentPhase::Done && self.agent_mute(call);
                 let body = div().w_full().min_w_0().flex().flex_col().child(parts::line(icon, line.task.clone(), Some(tail)))
@@ -367,9 +370,9 @@ impl Hangar {
             })).children(unread).into_any_element())
     }
 
-    /// Contexto, conta, janelas e custo numa seção só; "Detalhes" abre o cartão do anel.
-    fn render_usage(&self, status: Option<&StatusFields>, room: Room, cx: &mut Context<Self>) -> AnyElement {
-        let level = status.and_then(context::usage_level);
+    /// A leitura do contexto e a barra dela; nada antes da primeira medida.
+    fn context_reading(status: Option<&StatusFields>, room: Room) -> Option<Div> {
+        let level = status.and_then(context::usage_level)?;
         let used = status.and_then(|s| s.ctx_used).filter(|n| *n >= 0.);
         let total = status.and_then(|s| s.ctx_total).filter(|n| *n > 0.);
         let amount = match (used, total) {
@@ -378,22 +381,27 @@ impl Hangar {
             (None, total) => total.map(quantity),
         };
         let compact = status.and_then(|s| s.ctx_compact_at).filter(|at| *at > 0.);
-        let warned = level.is_some_and(|level| level.alert().is_some());
+        let warned = level.alert().is_some();
         let right = match (compact, used) {
             // Com o aviso à vista ele já diz quanto falta: aqui fica o ponto.
             (Some(at), Some(used)) if !warned && used < at => Some(tr(if room.narrow { "side_compact_remaining" } else { "side_compact_left" }).replace("{left}", &quantity(at - used))),
             (Some(at), _) => Some(tr("side_compacts_at").replace("{at}", &quantity(at))),
             (None, _) => status.and_then(context_available).map(|left| tr("side_context_available").replace("{tokens}", &quantity(left))),
         };
-        let reading = level.map(|level| div().w_full().min_w_0().flex().items_baseline().justify_between().gap(px(8.)).text_size(px(13.)).line_height(px(20.))
+        let reading = div().w_full().min_w_0().flex().items_baseline().justify_between().gap(px(8.)).text_size(px(13.)).line_height(px(20.))
             .child(div().min_w_0().flex().items_baseline().gap(px(5.)).child(parts::strong(format!("{}%", level.pct.round())).text_color(chrome::level_text(Some(level), theme::text())))
                 .children(amount.map(|amount| div().min_w_0().truncate().text_color(theme::faint()).child(format!("· {amount}")))))
-            .children(right.map(|right| div().flex_shrink_0().text_size(px(12.)).text_color(theme::muted()).child(right))));
-        let meter = level.map(|level| div().relative().mt(px(8.)).h(px(6.)).w_full().rounded_full().bg(theme::quiet_fill())
+            .children(right.map(|right| div().flex_shrink_0().text_size(px(12.)).text_color(theme::muted()).child(right)));
+        let meter = div().relative().mt(px(8.)).h(px(6.)).w_full().rounded_full().bg(theme::quiet_fill())
             .child(div().h_full().rounded_full().bg(level.color()).w(relative((level.pct.clamp(0., 100.) / 100.) as f32)))
-            .children(level.compact.map(|at| chrome::compact_tick(at).top(px(-3.)).bottom(px(-3.)))));
+            .children(level.compact.map(|at| chrome::compact_tick(at).top(px(-3.)).bottom(px(-3.))));
+        Some(div().w_full().flex().flex_col().child(reading).child(meter))
+    }
 
-        let account = self.side_account();
+    /// Conta, janelas e custo em colunas, e o que falta dizer do custo.
+    fn usage_cells(&self, status: Option<&StatusFields>, host: bool) -> (Vec<(String, Div)>, Option<String>) {
+        // As contas lidas são as do dono daqui, não as de quem abriu a sessão de fora.
+        let account = if host { self.side_account() } else { None };
         let limits = account.as_ref().map(|account| account.limits.clone()).filter(|limits| !limits.is_empty()).unwrap_or_else(|| status.map(|s| [("5h", s.five_hour_pct), ("7d", s.weekly_pct), ("30d", s.monthly_pct)]
             .into_iter().filter_map(|(label, pct)| Some((label.to_owned(), pct?))).collect()).unwrap_or_default());
         let value = |text: String| parts::strong(text).text_size(px(13.)).line_height(px(20.));
@@ -407,15 +415,25 @@ impl Hangar {
         // Com três janelas a linha só cabe com o rótulo curto.
         let long = cells.len() < 4;
         cells.extend(cost.map(|cost| (tr(if long { "side_cost" } else { "side_cost_short" }), value(cost))));
+        (cells, cost_note)
+    }
+
+    /// Contexto, conta, janelas e custo numa seção só; "Detalhes" abre o cartão do anel.
+    fn render_usage(&self, session: &SessionInfo, status: Option<&StatusFields>, host: bool, room: Room, cx: &mut Context<Self>) -> AnyElement {
+        let reading = Self::context_reading(status, room);
+        let auto = reading.is_some() && status.is_some_and(|status| status.ctx_compact_auto && status.ctx_compact_at.is_none());
+        let (cells, cost_note) = self.usage_cells(status, host);
         let table = (!cells.is_empty()).then(|| div().w_full().min_w_0().mt(px(12.)).flex().flex_wrap().gap_y(px(8.)).when(!room.narrow, |el| el.justify_between().gap_x(px(16.)))
             .children(cells.into_iter().map(|(label, value)| div().min_w_0().flex().flex_col().when(room.narrow, |el| el.w(relative(0.5)).pr(px(8.)))
                 .child(div().truncate().text_size(px(12.)).line_height(px(16.)).text_color(theme::faint()).child(label)).child(value))));
         let small = |text: String| div().mt(px(8.)).whitespace_normal().text_size(px(12.)).line_height(px(16.)).child(text);
         div().w_full().flex().flex_col()
-            .child(parts::section_head(tr("side_usage"), None, Some(parts::link("side-usage-details", tr("side_details"), Some(IconName::ChevronRight), cx)
+            // O cartão do anel mora no compositor: sem ele, o link não abriria nada.
+            .child(parts::section_head(tr("side_usage"), None, session.takes_messages().then(|| parts::link("side-usage-details", tr("side_details"), Some(IconName::ChevronRight), cx)
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_context_card(cx))))))
-            .children(reading).children(meter)
-            .when(level.is_none(), |el| el.child(small(tr("side_ctx_unknown")).mt_0().text_color(theme::faint())))
+            .when(reading.is_none(), |el| el.child(small(tr("side_ctx_unknown")).mt_0().text_color(theme::faint())))
+            .children(reading)
+            .when(auto, |el| el.child(small(tr_shared("ctx_compacts_auto", &[])).text_color(theme::faint())))
             .children(table)
             .children(cost_note.map(|note| small(note).text_color(theme::faint())))
             .children(self.limited_line().map(|line| line.mt(px(8.))))
@@ -453,6 +471,8 @@ mod tests {
         let (changed, clean) = other_repos(Some(&list), Some(&main));
         assert_eq!((changed.iter().map(|r| r.root.as_str()).collect::<Vec<_>>(), clean.len()), (vec!["/b"], 1));
         assert!(opens_session_git(&row("/a", 2, 0), Some(&list)) && !opens_session_git(&row("/b", 0, 1), Some(&list)));
+        let elsewhere = RepoList { rows: vec![row("/b", 1, 0)], primary: None };
+        assert_eq!(main_repo(Some(&elsewhere), &SessionInfo::default()), None, "repositório de outra pasta não é o da sessão");
     }
 
     #[test]

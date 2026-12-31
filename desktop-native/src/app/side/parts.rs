@@ -1,5 +1,6 @@
 //! Peças do painel de estado: o cartão, o bloco de estado, as seções e as linhas. Só desenho; quem chama traz os dados.
 use super::*;
+use super::super::harness::grouped_number;
 
 /// Largura em que o painel larga colunas e rótulos de apoio.
 const NARROW: f32 = 400.;
@@ -66,7 +67,7 @@ pub(in crate::app) fn pill(text: String, mood: Mood) -> Div {
 /// Marca, identificação, origem apagada e a pílula do estado.
 pub(in crate::app) fn eyebrow(mark: AnyElement, name: Div, detail: Option<String>, badge: Option<Div>) -> Div {
     div().w_full().min_w_0().flex().items_center().gap(px(8.)).child(mark)
-        .child(name.flex_shrink_0().text_size(px(13.)).line_height(px(20.)).font_weight(FontWeight::SEMIBOLD))
+        .child(name.min_w_0().truncate().text_size(px(13.)).line_height(px(20.)).font_weight(FontWeight::SEMIBOLD))
         .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(theme::faint()).children(detail))
         .children(badge)
 }
@@ -87,19 +88,8 @@ pub(in crate::app) fn hero(room: Room, mood: Mood, icon: IconName, title: String
 /// "+12 −3"; nada sem linha mudada.
 pub(in crate::app) fn diff(added: u64, removed: u64) -> Option<Div> {
     (added > 0 || removed > 0).then(|| div().flex_shrink_0().flex().gap(px(6.)).font_weight(FontWeight::SEMIBOLD).whitespace_nowrap()
-        .child(div().text_color(theme::success_text()).child(format!("+{}", grouped(added))))
-        .child(div().text_color(theme::danger_text()).child(format!("−{}", grouped(removed)))))
-}
-
-/// Milhar separado, como o idioma escreve.
-pub(in crate::app) fn grouped(n: u64) -> String {
-    let digits = n.to_string();
-    let mark = if crate::i18n::english() { ',' } else { '.' };
-    digits.chars().enumerate().fold(String::new(), |mut out, (at, digit)| {
-        if at > 0 && (digits.len() - at).is_multiple_of(3) { out.push(mark); }
-        out.push(digit);
-        out
-    })
+        .child(div().text_color(theme::success_text()).child(format!("+{}", grouped_number(added))))
+        .child(div().text_color(theme::danger_text()).child(format!("−{}", grouped_number(removed)))))
 }
 
 /// Uma linha de 28 px: ícone, texto que corta e a ponta direita.
@@ -110,17 +100,21 @@ pub(in crate::app) fn line(icon: impl IntoElement, text: impl IntoElement, tail:
         .children(tail.map(|tail| tail.flex_shrink_0().flex().items_center().gap(px(8.)).text_size(px(12.)).text_color(theme::muted()).whitespace_nowrap()))
 }
 
+/// Botão sem fundo até o ponteiro passar.
+pub(in crate::app) fn quiet_button(id: impl Into<ElementId>, ink: Hsla, cx: &App) -> Button {
+    Button::new(id).custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(ink).hover(theme::hover()).active(theme::hover()))
+}
+
 /// A linha que abre alguma coisa: o fundo do hover passa um pouco da margem, sem deslocar o texto.
 pub(in crate::app) fn open_line(id: String, spoken: String, body: Div, cx: &App) -> (Div, Button) {
-    let button = Button::new(SharedString::from(id))
-        .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::text()).hover(theme::hover()).active(theme::hover()))
+    let button = quiet_button(SharedString::from(id), theme::text(), cx)
         .w_full().h_auto().min_h(px(28.)).px(px(8.)).py_0().rounded(px(6.)).accessibility_label(spoken).child(body);
     (div().mx(px(-8.)), button)
 }
 
 /// Ação em texto no fim de uma linha de título.
 pub(in crate::app) fn link(id: &'static str, label: String, icon: Option<IconName>, cx: &App) -> Button {
-    Button::new(id).custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::accent_text()).hover(theme::hover()).active(theme::hover()))
+    quiet_button(id, theme::accent_text(), cx)
         .flex_shrink_0().h(px(24.)).px(px(4.)).mr(px(-4.)).rounded(px(6.)).accessibility_label(label.clone())
         .child(div().flex().items_center().gap(px(4.)).text_size(px(12.)).line_height(px(16.)).font_weight(FontWeight::MEDIUM)
             .child(label).children(icon.map(|icon| chrome::small_icon(icon, 14., theme::accent_text()))))
@@ -128,7 +122,7 @@ pub(in crate::app) fn link(id: &'static str, label: String, icon: Option<IconNam
 
 /// "Ver todos" e "Mostrar menos" de uma lista.
 pub(in crate::app) fn fold_link(id: &'static str, open: bool, more: String, cx: &App) -> Button {
-    let (label, icon) = if open { (tr("side_show_less"), IconName::ChevronUp) } else { (more, IconName::ChevronDown) };
+    let (label, icon) = if open { (tr("show_less"), IconName::ChevronUp) } else { (more, IconName::ChevronDown) };
     link(id, label, Some(icon), cx)
 }
 
@@ -168,15 +162,7 @@ pub(in crate::app) fn brand(name: &str) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{Room, grouped};
-
-    #[test]
-    fn thousands_follow_the_language() {
-        crate::i18n::english_in_this_thread(false);
-        assert_eq!([grouped(0), grouped(999), grouped(1481), grouped(1_234_567)], ["0", "999", "1.481", "1.234.567"]);
-        crate::i18n::english_in_this_thread(true);
-        assert_eq!(grouped(1481), "1,481");
-    }
+    use super::Room;
 
     #[test]
     fn the_narrow_panel_starts_at_four_hundred() {

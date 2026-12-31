@@ -136,7 +136,8 @@ FOOTER_ALERT = {"plugin": "ppc", "id": "servico", "kind": "alert", "severity": "
 PANEL = {"pr": ("panel-pr", "claro", "light", 516), "bloqueado": ("panel-blocked", "claro", "light", 516), "ticket": ("panel-ticket", "claro", "light", 516),
          "parada": ("panel-idle", "claro", "light", 516), "estreito": ("panel-pr", "claro", "light", 300), "estreito-bloqueado": ("panel-blocked", "claro", "light", 300),
          "escuro": ("panel-pr", "classic", "dark", 516), "escuro-bloqueado": ("panel-blocked", "classic", "dark", 516), "claude": ("panel-ticket", "claude", "light", 516),
-         "falha": ("panel-fail", "claro", "light", 516), "acoes": ("panel-pr", "claro", "light", 516), "acoes-estreito": ("panel-pr", "classic", "dark", 300)}
+         "falha": ("panel-fail", "claro", "light", 516), "acoes": ("panel-pr", "claro", "light", 516), "acoes-estreito": ("panel-pr", "classic", "dark", 300),
+         "minimo": ("panel-pr", "claro", "light", 240), "leitura": ("panel-guest", "claro", "light", 516)}
 PANEL_SHORTCUTS = [
     {"id": "auto", "type": "send_text", "label": "Orquestrar Auto", "text": "/orquestrar-auto", "icon": "glifo:bolt"},
     {"id": "review", "type": "send_text", "label": "Revisar o código", "text": "/code-review", "icon": "glifo:star"},
@@ -213,7 +214,8 @@ def panel_repo(name, branch, files=0, untracked=0, ahead=0, added=0, removed=0, 
 
 def panel_repos(scene):
     own = {"panel-pr": panel_repo("loja", "fix/macos-server-tests", 9, 2, 1, 238, 36, primary=True), "panel-blocked": panel_repo("loja", "ABC-12", primary=True),
-           "panel-ticket": panel_repo("loja", "ABC-12", 7, 3, 0, 27, 9, primary=True), "panel-idle": panel_repo("loja", "chore/bun", ahead=1, primary=True), "panel-fail": panel_repo("loja", "chore/bun", 2, 0, 0, 12, 4, primary=True)}[scene]
+           "panel-ticket": panel_repo("loja", "ABC-12", 7, 3, 0, 27, 9, primary=True), "panel-idle": panel_repo("loja", "chore/bun", ahead=1, primary=True), "panel-fail": panel_repo("loja", "chore/bun", 2, 0, 0, 12, 4, primary=True),
+           "panel-guest": panel_repo("loja", "chore/bun", primary=True)}[scene]
     others = [panel_repo("site", "fix/assinatura", ahead=3), panel_repo("loja", "feat/vozes", 1, 0, 1, 27, 0, root="/fixture/loja-vozes"), panel_repo("api", "ABC-12", ahead=5),
               *[panel_repo(f"limpa-{n}", "main") for n in range(4)]] if scene in ("panel-pr", "panel-blocked") else []
     return {"repos": [own, *others], "primary": own}
@@ -273,6 +275,9 @@ def panel_rows(scene):
             row.update(cwd="/fixture/loja", branch=branch["branch"], git_dirty=branch["files"], git_ahead=branch["ahead"], git_added=branch["added"], git_removed=branch["removed"],
                        state="working" if busy else "idle", status_line="🤖 Opus5 (high✦) │ 💬 20k/1k " + ("515k/1000k" if scene == "panel-pr" else "184k/1000k") + " │ 💵 $24.10",
                        context={"used": 515_000 if scene == "panel-pr" else 184_000, "window": 1_000_000, "compact_at": 517_000})
+            if scene == "panel-guest":
+                # O par de fora só manda a pasta e a branch, sem contagem.
+                row.update(guest_kind="pair", git_dirty=None, git_ahead=None, git_added=None, git_removed=None)
     return rows
 
 

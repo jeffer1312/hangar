@@ -1,5 +1,7 @@
 //! A revisão da branch no painel lateral: a leitura com prazo, o cartão de estado e a atividade dela.
 use super::*;
+use super::super::harness::grouped_number;
+use super::super::rows::counted;
 use super::super::side::parts::{self, Mood, Room};
 
 /// Com o pipeline andando, o cartão relê mais cedo do que o chip.
@@ -11,6 +13,7 @@ const JOBS_SHOWN: usize = 4;
 const FAILED_SHOWN: usize = 3;
 /// Acima disto a barra soma por estado: um segmento por check viraria risco.
 const SEGMENTS_MAX: usize = 48;
+const TIGHT: f32 = 280.;
 
 /// A leitura do detalhe da revisão da pasta da sessão aberta.
 pub(super) struct PanelRead {
@@ -100,9 +103,9 @@ fn job_running(job: &Job) -> bool { matches!(job.status.as_str(), "running" | "p
 /// "19 passaram · 3 puladas", só o que houver; estreito, sem as puladas.
 fn job_counts(jobs: &[Job], narrow: bool) -> String {
     let count = |test: &dyn Fn(&Job) -> bool| jobs.iter().filter(|job| test(job)).count();
-    [("side_jobs_failed", count(&job_failed)), ("side_jobs_running", count(&job_running)), ("side_jobs_passed", count(&|job| job.status == "success")),
+    [("tools_failed", count(&job_failed)), ("side_agents_running", count(&job_running)), ("side_jobs_passed", count(&|job| job.status == "success")),
         ("side_jobs_skipped", if narrow { 0 } else { count(&|job| job.status == "skipped") })]
-        .into_iter().filter(|(_, n)| *n > 0).map(|(key, n)| super::super::rows::counted(key, n)).collect::<Vec<_>>().join(" · ")
+        .into_iter().filter(|(_, n)| *n > 0).map(|(key, n)| counted(key, n)).collect::<Vec<_>>().join(" · ")
 }
 
 fn job_color(status: &str) -> Hsla {
@@ -125,6 +128,14 @@ fn job_entry(job: &Job) -> Div {
     div().min_w_0().flex().items_center().gap(px(4.))
         .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(job.name.clone()))
         .children(end.map(|end| div().flex_shrink_0().text_color(if job_failed(job) { theme::danger_text() } else { theme::muted() }).child(end)))
+}
+
+/// O número e a base em negrito. A base fecha a frase e pode trazer o mesmo número no nome ("release/2").
+fn behind_marks(text: &str, number: &str, base: &str) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
+    let bold = HighlightStyle { font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
+    let base = text.rfind(base).map(|at| at..at + base.len());
+    let number = text.find(number).map(|at| at..at + number.len()).filter(|range| base.as_ref().is_none_or(|base| range.end <= base.start));
+    number.into_iter().chain(base).map(|range| (range, bold)).collect()
 }
 
 fn job_word(status: &str) -> String {
@@ -153,13 +164,9 @@ fn commented_code(thread: &Thread) -> Option<String> {
 
 /// "31 dez, 09:50"; no painel estreito, só a hora.
 fn stamp(at: &str, narrow: bool) -> String {
-    use chrono::Datelike;
     let Ok(at) = chrono::DateTime::parse_from_rfc3339(at) else { return String::new() };
-    let at = at.with_timezone(&chrono::Local);
-    let time = at.format("%H:%M").to_string();
-    if narrow { return time; }
-    let month = tr("side_months").split(',').nth(at.month0() as usize).unwrap_or_default().to_owned();
-    tr("side_day_time").replace("{day}", &at.day().to_string()).replace("{month}", &month).replace("{time}", &time)
+    let at = at.with_timezone(&chrono::Local).naive_local();
+    if narrow { at.format("%H:%M").to_string() } else { super::super::status::date_time(at) }
 }
 
 fn activity_icon(kind: &str) -> IconName {
@@ -214,7 +221,7 @@ fn segments(jobs: &[Job]) -> Div {
 
 fn thread_note(thread: &Thread) -> Div {
     let first = thread.comments.first();
-    let place = thread.file.as_deref().map(|file| file.rsplit(['/', '\\']).next().unwrap_or(file).to_owned()).map(|file| match thread.line {
+    let place = thread.file.as_deref().map(|file| crate::composer::basename(file).to_owned()).map(|file| match thread.line {
         Some(line) => tr("side_review_place").replace("{file}", &file).replace("{line}", &line.to_string()),
         None => file,
     });
@@ -233,10 +240,12 @@ impl Hangar {
     /// A revisão da branch da sessão aberta. Pede o detalhe quando o anterior venceu, o turno acabou ou a branch mudou; até ele
     /// chegar, vale o resumo do chip.
     pub(in crate::app) fn panel_review(&mut self, cx: &mut Context<Self>) -> Option<PanelReview> {
-        let session = self.selected.as_ref()?;
-        let (dir, branch) = (session.git_dir()?.to_owned(), session.branch.clone()?);
-        let turn = if session.state == "working" { None } else { session.last_activity.map(f64::to_bits) };
-        let api = self.session_api()?;
+        let place = self.selected.as_ref().and_then(|session| {
+            let turn = if session.state == "working" { None } else { session.last_activity.map(f64::to_bits) };
+            Some((session.git_dir()?.to_owned(), session.branch.clone()?, turn, self.session_api()?))
+        });
+        // Sem branch não há revisão, e a falha da sessão anterior não é desta.
+        let Some((dir, branch, turn, api)) = place else { self.reviews.panel = None; return None };
         let key = (super::super::servers::norm(&api.identity()), dir);
         let same = self.reviews.panel.as_ref().is_some_and(|read| read.key == key && read.branch == branch);
         if !same { self.reviews.panel = None; }
@@ -255,9 +264,12 @@ impl Hangar {
                     match result {
                         Ok(data) => {
                             let data = prepared(data);
-                            this.reviews.chips.insert(chip, (asked, data.review.as_ref().map(|d| d.summary.clone()).or_else(|| data.summary.clone())));
-                            (read.data, read.failed) = (Some(data), None);
+                            this.reviews.chips.insert(chip, (asked, data.best_summary().cloned()));
+                            read.failed = data.unread_text().map(|(title, _)| title);
+                            read.data = Some(data);
                         }
+                        // Servidor sem a rota ou que não a abre para esta conta: não há revisão a mostrar.
+                        Err(error) if matches!(error.status, Some(403 | 404)) => read.failed = None,
                         Err(error) => {
                             let reason = failure_text(&error);
                             if read.failed.as_ref() != Some(&reason) { crate::log_line(&format!("painel: leitura da revisão da branch falhou: {reason}")); }
@@ -278,15 +290,15 @@ impl Hangar {
         }
         let data = self.reviews.panel.as_ref()?.data.clone();
         let summary = match &data {
-            Some(data) => data.review.as_ref().map(|d| d.summary.clone()).or_else(|| data.summary.clone()),
+            Some(data) => data.best_summary().cloned(),
             None => self.reviews.chips.get(&key).and_then(|(_, summary)| summary.clone()),
         }?;
         Some(PanelReview { summary, data })
     }
 
-    /// A falha da leitura sem nenhuma anterior à vista: sem ela, a branch pareceria não ter revisão.
+    /// A falha da leitura sem nenhuma boa à vista: sem ela, a branch pareceria não ter revisão.
     pub(in crate::app) fn panel_review_failure(&self) -> Option<&str> {
-        self.reviews.panel.as_ref().filter(|read| read.data.is_none())?.failed.as_deref()
+        self.reviews.panel.as_ref().filter(|read| read.data.as_ref().is_none_or(|data| data.unread_text().is_some()))?.failed.as_deref()
     }
 
     /// A próxima vez que o painel desenhar, ele lê a revisão de novo, com a de agora à vista.
@@ -327,8 +339,8 @@ impl Hangar {
         let changed = detail.map(|d| {
             let (added, removed) = d.files.iter().fold((0, 0), |(a, r), f| (a + u64::from(f.additions), r + u64::from(f.deletions)));
             div().flex().flex_wrap().items_center().gap_x(px(12.)).gap_y(px(4.))
-                .child(div().flex().items_center().gap(px(6.)).child(parts::strong(super::super::rows::counted("side_files_count", d.files.len()))).children(parts::diff(added, removed)))
-                .when(!blocked, |el| el.children(open.map(|n| div().child(super::super::rows::counted("side_threads_count", n)))))
+                .child(div().flex().items_center().gap(px(6.)).child(parts::strong(counted("capsule_files", d.files.len()))).children(parts::diff(added, removed)))
+                .when(!blocked, |el| el.children(open.map(|n| div().child(counted("side_threads_count", n)))))
         });
         let send = (blocked && !self.open_read_only()).then(|| detail.map(blocked_prompt)).flatten().map(|text| Button::new("side-review-send")
             .custom(ButtonCustomVariant::new(cx).color(theme::accent()).foreground(theme::on_accent_or_white()).hover(theme::accent_press()).active(theme::accent_press()))
@@ -340,7 +352,7 @@ impl Hangar {
                 this.send_review_threads(SendThreads { server: this.open_server(), sessions: vec![name], text: text.clone() }, window, cx);
             })));
         let local = local.filter(|l| l.files > 0 && !blocked).map(|l| div().flex().items_center().gap(px(6.)).child(tr("side_uncommitted"))
-            .child(parts::strong(super::super::rows::counted("side_files_short", l.files as usize))).children(parts::diff(l.added, l.removed)));
+            .child(parts::strong(counted("side_files_short", l.files as usize))).children(parts::diff(l.added, l.removed)));
         let foot = changed.is_some() || local.is_some() || send.is_some();
         parts::card(blocked).child(head).children(body)
             .when(foot, |el| el.child(parts::foot(room).children(changed).children(local).children(send)))
@@ -358,13 +370,17 @@ impl Hangar {
         };
         let open = self.side.unfolded("jobs");
         let more = d.jobs.len() > JOBS_SHOWN;
-        let tail = div().flex().items_center().gap(px(8.)).font_weight(FontWeight::NORMAL).text_color(theme::muted()).child(job_counts(&d.jobs, room.narrow))
+        // No painel mínimo a contagem não cabe ao lado do título: desce uma linha.
+        let tight = room.width < TIGHT;
+        let counts = job_counts(&d.jobs, room.narrow);
+        let tail = div().flex().items_center().gap(px(8.)).font_weight(FontWeight::NORMAL).text_color(theme::muted()).when(!tight, |el| el.child(counts.clone()))
             .when(more, |el| el.child(parts::fold_link("side-review-jobs", open, tr("side_show_n").replace("{n}", &d.jobs.len().to_string()), cx)
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_side_fold("jobs", cx)))));
         let small = || div().w_full().min_w_0().text_size(px(12.)).line_height(px(16.));
         let main = main_jobs(&d.jobs);
         Some(parts::floor(room, false)
             .child(row(icon, ink, parts::strong(tr(title)).truncate().into_any_element(), Some(tail.into_any_element())))
+            .when(tight && !counts.is_empty(), |el| el.child(small().pl(px(24.)).truncate().text_color(theme::muted()).child(counts)))
             .when(!d.jobs.is_empty(), |el| el.child(segments(&d.jobs)))
             .when(!main.is_empty(), |el| el.child(small().mt(px(8.)).flex().flex_wrap().gap_x(px(12.)).gap_y(px(4.)).children(main.into_iter().map(|job| job_entry(job).max_w_full()))))
             .when(open && more, |el| el.child(self.review_all_jobs(&d.jobs, room))))
@@ -384,13 +400,11 @@ impl Hangar {
         let mut rows: Vec<Div> = failed.iter().take(FAILED_SHOWN).map(|job| row(IconName::CircleX, theme::danger_text(), parts::strong(job.name.clone()).truncate().into_any_element(),
             Some(div().text_color(theme::danger_text()).child(job_word(&job.status)).into_any_element()))).collect();
         if failed.len() > FAILED_SHOWN {
-            rows.push(div().pl(px(24.)).text_size(px(12.)).text_color(theme::muted()).child(super::super::rows::counted("side_jobs_more_failed", failed.len() - FAILED_SHOWN)));
+            rows.push(div().pl(px(24.)).text_size(px(12.)).text_color(theme::muted()).child(counted("side_jobs_more_failed", failed.len() - FAILED_SHOWN)));
         }
         if let Some(n) = behind {
-            let text = tr(if n == 1 { "side_review_behind_1" } else { "side_review_behind" }).replace("{n}", &parts::grouped(n)).replace("{base}", &d.summary.target);
-            let strong = |part: &str| text.rfind(part).map(|at| (at..at + part.len(), HighlightStyle { font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() }));
-            let mut marks: Vec<_> = [strong(&d.summary.target), (n > 1).then(|| strong(&parts::grouped(n))).flatten()].into_iter().flatten().collect();
-            marks.sort_by_key(|(range, _)| range.start);
+            let text = tr(if n == 1 { "side_review_behind_1" } else { "side_review_behind" }).replace("{n}", &grouped_number(n)).replace("{base}", &d.summary.target);
+            let marks = behind_marks(&text, &grouped_number(n), &d.summary.target);
             rows.push(row(IconName::RotateCcwClock, theme::faint(), div().truncate().child(StyledText::new(text.clone()).with_highlights(marks)).into_any_element(),
                 (!room.narrow).then(|| div().text_color(theme::warning_text()).child(tr("side_review_outdated")).into_any_element())));
         }
@@ -400,9 +414,7 @@ impl Hangar {
         if d.summary.conflicts == Some(true) && !codes.contains(&"conflict") { codes.push("conflict"); }
         rows.extend(codes.into_iter().map(|code| {
             let text = blocker_text(code);
-            let mut letters = text.chars();
-            let text = letters.next().map(|first| first.to_uppercase().chain(letters).collect::<String>()).unwrap_or_default();
-            row(IconName::CircleX, theme::danger_text(), div().truncate().child(text).into_any_element(), None)
+            row(IconName::CircleX, theme::danger_text(), div().truncate().child(super::super::controls::capitalized(&text)).into_any_element(), None)
         }));
         let checks = failed.is_empty().then(|| self.review_jobs(d, room, cx)).flatten();
         if rows.is_empty() && thread.is_none() { return checks; }
@@ -452,6 +464,21 @@ mod tests {
         assert_eq!(verdict(&Summary { conflicts: Some(true), ..summary("success") }, None), Verdict::Blocked);
         assert_eq!(verdict(&Summary { draft: true, ..summary("failed") }, None), Verdict::Draft);
         assert_eq!(verdict(&Summary { state: "merged".into(), ..summary("failed") }, None), Verdict::Merged);
+    }
+
+    #[test]
+    fn a_base_with_the_same_number_keeps_the_count_in_bold() {
+        let marks = |text: &str, n: &str, base: &str| behind_marks(text, n, base).into_iter().map(|(range, _)| text[range].to_owned()).collect::<Vec<_>>();
+        assert_eq!(marks("2 commits atrás de release/2", "2", "release/2"), ["2", "release/2"]);
+        assert_eq!(marks("Um commit atrás de v1", "1", "v1"), ["v1"], "o número só no nome da base");
+    }
+
+    #[test]
+    fn a_host_without_login_says_why_the_review_is_missing() {
+        crate::i18n::english_in_this_thread(false);
+        let of = |state: &str| BranchReview { state: state.into(), host: "github.com".into(), ..Default::default() }.unread_text().map(|(title, _)| title);
+        assert_eq!(of("no_login").as_deref(), Some("Sem login em github.com"));
+        assert_eq!((of("ok"), of("none"), of("no_remote")), (None, None, None));
     }
 
     #[test]

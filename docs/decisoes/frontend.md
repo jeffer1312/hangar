@@ -3961,6 +3961,9 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
 - **Leitura da revisão.** O detalhe vem de `/api/reviews/branch`, a cada 90 s, a cada 20 s com checks rodando e no fim do turno, só com o painel à
   vista. A resposta também atualiza o chip do rodapé da conversa.
 - **"N novos".** `git/repos` passou a mandar `untracked`. Servidor anterior não manda, e a linha mostra a branch no lugar.
+- **"N à frente", não "N a enviar".** O `ahead` do servidor conta contra a base, não contra o remoto: branch já publicada também tem.
+- **Sem contagem, sem veredito.** Sessão que só manda pasta e branch (par de fora, servidor que ainda não leu) mostra as duas e o estado dela;
+  "Sem alterações" e "Pasta sem repositório Git" só depois de uma leitura. Revisão e contas são do dono: convidado não as pede.
 - **Botão do kit dilui a cor de repouso** (`ButtonCustomVariant`): fundo cheio num botão personalizado pede `.bg()` por cima.
 - **Prints do mock fora do repositório.** Eles têm dados de trabalho reais; `desktop-native/mocks/side-panel/` guarda a galeria, com dados inventados.
 - **Sem prova ainda.** Cliques, teclado, chamada de voz com a barra embaixo e Windows.

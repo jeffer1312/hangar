@@ -1798,22 +1798,24 @@ impl Hangar {
         agent_model(&self.act.subs, agent, asked)
     }
 
+    /// O subagente desta chamada na lista do disco.
+    fn sub_of(&self, call: usize) -> Option<&SubRun> {
+        self.conversation.activity.agents.iter().find(|agent| agent.call == call).and_then(|agent| match_agent(&self.act.subs, agent))
+    }
+
     /// O que o subagente desta chamada fez, quando ele já está na lista: chamadas, as últimas ações e o último texto.
     pub(super) fn agent_work(&self, call: usize) -> Option<(u64, &[(String, String)], &str)> {
-        let agent = self.conversation.activity.agents.iter().find(|agent| agent.call == call)?;
-        match_agent(&self.act.subs, agent).filter(|sub| !sub.unreadable).map(|sub| (sub.calls, sub.recent.as_slice(), sub.last_text.as_str()))
+        self.sub_of(call).filter(|sub| !sub.unreadable).map(|sub| (sub.calls, sub.recent.as_slice(), sub.last_text.as_str()))
     }
 
     /// O subagente desta chamada não recebe mensagem direta; nada enquanto a lista não o trouxe.
     pub(super) fn agent_mute(&self, call: usize) -> bool {
-        self.conversation.activity.agents.iter().find(|agent| agent.call == call).and_then(|agent| match_agent(&self.act.subs, agent))
-            .is_some_and(|sub| !sub.can_message)
+        self.sub_of(call).is_some_and(|sub| !sub.can_message)
     }
 
     /// A lista diz que o subagente desta chamada terminou, mesmo sem resultado na conversa.
     pub(super) fn agent_ended(&self, call: usize) -> bool {
-        self.conversation.activity.agents.iter().find(|agent| agent.call == call).and_then(|agent| match_agent(&self.act.subs, agent))
-            .is_some_and(|sub| sub.finished || sub.state.as_deref() == Some("finished"))
+        self.sub_of(call).is_some_and(|sub| sub.finished || sub.state.as_deref() == Some("finished"))
     }
 
     /// Começo do subagente lido por referência: o da conversa ou, sem ele, o da lista de subagentes.

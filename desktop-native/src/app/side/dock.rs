@@ -40,8 +40,8 @@ fn dock_icon(shortcut: &Shortcut, running: bool, size: f32, ink: Hsla) -> AnyEle
 
 /// As posições da barra, a principal primeiro. Com ticket, a principal é o pedido ao agente que cita o projeto dele ("Finalizar ABC");
 /// sem, Rodar. Depois Terminal, Navegador e o editor, e o que sobrar de lugar vai pela ordem da lista.
-fn picks(list: &[Shortcut], ticket: Option<&str>, room: usize) -> Vec<usize> {
-    let find = |test: &dyn Fn(&Shortcut) -> bool| list.iter().position(test);
+fn picks(list: &[&Shortcut], ticket: Option<&str>, room: usize) -> Vec<usize> {
+    let find = |test: &dyn Fn(&Shortcut) -> bool| list.iter().position(|shortcut| test(shortcut));
     let project = ticket.and_then(|key| key.split_once('-')).map(|(project, _)| project.to_lowercase());
     let asks = |s: &Shortcut| matches!(s, Shortcut::Send { label, .. } if project.as_deref().is_some_and(|project| label.to_lowercase().split_whitespace().any(|word| word == project)));
     let Some(main) = find(&asks).or_else(|| find(&|s| *s == Shortcut::Run)).or(if list.is_empty() { None } else { Some(0) }) else { return Vec::new() };
@@ -75,8 +75,9 @@ impl Hangar {
         list
     }
 
-    pub(super) fn shortcut_face(&self, shortcut: &Shortcut, own: bool, readable: bool) -> Face {
+    pub(super) fn shortcut_face(&self, shortcut: &Shortcut, own: bool) -> Face {
         let (key, session) = (self.selected_key(), self.selected.as_ref());
+        let readable = session.is_some_and(|s| s.readable());
         // O bloco de modo: o OpenCode troca sem reiniciar nada, então vale também no meio do turno.
         let opencode = session.is_some_and(|s| s.provider == "opencode");
         let idle = opencode || session.is_some_and(|s| s.state == "idle");
@@ -133,24 +134,23 @@ impl Hangar {
     }
 
     /// O que os atalhos têm a dizer sem abrir o menu: falha de leitura, terminal de outra sessão e a última importação.
-    pub(super) fn render_shortcut_notes(&self) -> Option<AnyElement> {
-        let (failures, origins, transfer) = (self.shortcut_failures(), self.shortcut_origin_notes(&self.shown_shortcuts()), self.transfer_note_element());
+    pub(super) fn render_shortcut_notes(&self, list: &[(String, Shortcut, bool)]) -> Option<AnyElement> {
+        let (failures, origins, transfer) = (self.shortcut_failures(), self.shortcut_origin_notes(list), self.transfer_note_element());
         if failures.is_empty() && origins.is_none() && transfer.is_none() { return None; }
         Some(div().w_full().flex().flex_col().gap(px(8.)).children(failures).children(origins).children(transfer).into_any_element())
     }
 
-    pub(super) fn render_dock(&self, readable: bool, width: f32, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let list = self.shown_shortcuts();
+    pub(super) fn render_dock(&self, list: &[(String, Shortcut, bool)], width: f32, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let room = Room::new(width);
-        let plain: Vec<Shortcut> = list.iter().map(|(_, s, _)| s.clone()).collect();
+        let plain: Vec<&Shortcut> = list.iter().map(|(_, s, _)| s).collect();
         let ticket = self.plugin_context_cards.iter().find(|card| card.is_ticket()).map(|card| card.title.clone());
         let picked = picks(&plain, ticket.as_deref(), if room.narrow { 2 } else { 3 });
         // O que está escondido no menu e pede atenção acende o botão dele.
-        let hidden = list.iter().enumerate().filter(|(at, _)| !picked.contains(at)).map(|(_, (_, s, own))| self.shortcut_face(s, *own, readable).action)
+        let hidden = list.iter().enumerate().filter(|(at, _)| !picked.contains(at)).map(|(_, (_, s, own))| self.shortcut_face(s, *own).action)
             .filter(|action| action.state() != TileState::Idle).max_by_key(|action| action.state() == TileState::Asking).map(|action| action.ink());
         let buttons: Vec<Button> = picked.iter().enumerate().map(|(place, &at)| {
             let (id, shortcut, own) = &list[at];
-            let face = self.shortcut_face(shortcut, *own, readable);
+            let face = self.shortcut_face(shortcut, *own);
             let label = if *shortcut == Shortcut::Run && !face.running { shortcut.label() } else { face.label.clone() };
             // Estreito, "Finalizar ABC" não cabe: fica o verbo, e a dica diz o nome inteiro.
             let label = if room.narrow && place == 0 { label.split_whitespace().next().unwrap_or(&label).to_owned() } else { label };
@@ -168,22 +168,22 @@ impl Hangar {
         let menu = Popover::new("dock-actions-menu").anchor(Anchor::BottomRight).open(open).p(px(8.)).trigger_style(StyleRefinement::default().flex_1().min_w_0())
             .on_open_change({ let view = view.clone(); move |open, _, cx| view.update(cx, |this, cx| { this.side.actions_open = *open; cx.notify(); }) })
             .trigger(trigger)
-            .content(move |_, _, cx| view.update(cx, |this, cx| this.render_actions_menu(readable, menu_width, tall, cx)));
-        Some(div().flex_shrink_0().w_full().h(px(HEIGHT)).px(px(if room.narrow { 8. } else { 12. })).flex().items_center().gap(px(4.))
+            .content(move |_, _, cx| view.update(cx, |this, cx| this.render_actions_menu(menu_width, tall, cx)));
+        div().flex_shrink_0().w_full().h(px(HEIGHT)).px(px(if room.narrow { 8. } else { 12. })).flex().items_center().gap(px(4.))
             .border_t_1().border_color(theme::border())
             .children(buttons.into_iter().map(|button| div().flex_1().min_w_0().child(button)))
-            .child(popup::anchor(div().relative().flex_1().min_w_0(), crate::tour::anchors::SIDE_ACTIONS).child(menu)).into_any_element())
+            .child(popup::anchor(div().relative().flex_1().min_w_0(), crate::tour::anchors::SIDE_ACTIONS).child(menu)).into_any_element()
     }
 
     /// Todas as ações, separadas por onde cada uma roda.
-    fn render_actions_menu(&self, readable: bool, width: f32, tall: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn render_actions_menu(&self, width: f32, tall: f32, cx: &mut Context<Self>) -> AnyElement {
         let list = self.shown_shortcuts();
         let count = list.len();
         let columns = if width <= 360. { 1. } else { 2. };
         let mut groups: [(&str, Vec<Button>); 3] = [("side_actions_agent", Vec::new()), ("side_actions_hangar", Vec::new()), ("side_actions_computer", Vec::new())];
         for (id, shortcut, own) in list {
             let at = match shortcut { Shortcut::Send { .. } => 0, Shortcut::Shell { .. } => 2, _ => 1 };
-            let face = self.shortcut_face(&shortcut, own, readable);
+            let face = self.shortcut_face(&shortcut, own);
             let ink = face.action.ink();
             let idle = face.action.state() == TileState::Idle;
             let spoken = if idle { face.label.clone() } else { format!("{} · {}", face.label, face.action.line()) };
@@ -193,8 +193,7 @@ impl Hangar {
                 .when(!idle, |el| el.child(div().flex_shrink_0().max_w(px(110.)).truncate().text_size(px(12.)).text_color(ink).child(face.action.line().to_owned())))
                 .when(own, |el| el.child(chrome::small_icon(IconName::Folder, 13., theme::faint()).flex_shrink_0()))
                 .when(face.action.hangar(), |el| el.child(chrome::small_icon(IconName::Globe, 13., theme::faint()).flex_shrink_0()));
-            groups[at].1.push(Button::new(SharedString::from(format!("menu-{id}")))
-                .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::text()).hover(theme::hover()).active(theme::hover()))
+            groups[at].1.push(super::parts::quiet_button(SharedString::from(format!("menu-{id}")), theme::text(), cx)
                 .w_full().h(px(32.)).px(px(8.)).rounded(px(8.)).tooltip(face.tip).disabled(face.disabled).when(face.missing, |el| el.opacity(0.55))
                 .accessibility_label(spoken).child(body)
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -247,7 +246,7 @@ mod tests {
             .into_iter().chain([Shortcut::Run, Shortcut::Terminal, Shortcut::Browser]).collect()
     }
 
-    fn names(list: &[Shortcut], ticket: Option<&str>, room: usize) -> Vec<String> { picks(list, ticket, room).into_iter().map(|at| list[at].label()).collect() }
+    fn names(list: &[Shortcut], ticket: Option<&str>, room: usize) -> Vec<String> { picks(&list.iter().collect::<Vec<_>>(), ticket, room).into_iter().map(|at| list[at].label()).collect() }
 
     #[test]
     fn the_main_action_follows_the_ticket_and_the_usual_ones_come_next() {

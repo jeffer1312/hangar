@@ -112,6 +112,22 @@ pub(super) struct Detail {
 #[serde(default)]
 pub(super) struct BranchReview { pub(super) state: String, host: String, pub(super) branch: String, pub(super) cli: Option<String>, pub(super) summary: Option<Summary>, review: Option<Detail> }
 
+impl BranchReview {
+    /// O resumo do detalhe, mais novo que o avulso.
+    fn best_summary(&self) -> Option<&Summary> { self.review.as_ref().map(|d| &d.summary).or(self.summary.as_ref()) }
+
+    /// O servidor não consegue ler revisões daquele host: título e o que fazer.
+    fn unread_text(&self) -> Option<(String, String)> {
+        let cli = self.cli.as_deref().unwrap_or("gh");
+        match self.state.as_str() {
+            "no_login" => Some((tr("review_no_login_title").replace("{host}", &self.host),
+                tr("review_no_login_hint").replace("{comando}", &format!("{cli} auth login --hostname {}", self.host)))),
+            "cli_missing" => Some((tr("review_cli_missing_title").replace("{cli}", cli), tr("review_cli_missing_hint"))),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 struct HostRow { host: String, repos: u32, state: String, cli: Option<String>, user: Option<String>, error: Option<String> }
@@ -546,20 +562,18 @@ pub(super) fn failure_text(error: &Failure) -> String {
 
 impl ReviewView {
     fn render_state(&self, data: &BranchReview, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let command = |cli: &str, host: &str| format!("{cli} auth login --hostname {host}");
+        let unread = data.unread_text();
+        let retry = unread.is_some();
         let (title, hint) = match data.state.as_str() {
             "ok" => return None,
             "none" => (tr("review_none_title").replace("{branch}", &data.branch), tr("review_none_hint").replace("{host}", &data.host)),
-            "no_login" => (tr("review_no_login_title").replace("{host}", &data.host),
-                tr("review_no_login_hint").replace("{comando}", &command(data.cli.as_deref().unwrap_or("gh"), &data.host))),
-            "cli_missing" => (tr("review_cli_missing_title").replace("{cli}", data.cli.as_deref().unwrap_or("gh")), tr("review_cli_missing_hint")),
             "unsupported" => (tr("review_unsupported_title").replace("{host}", &data.host), tr("review_unsupported_hint")),
-            _ => (tr("review_no_remote_title"), tr("review_no_remote_hint")),
+            _ => unread.unwrap_or_else(|| (tr("review_no_remote_title"), tr("review_no_remote_hint"))),
         };
         Some(div().py(px(36.)).px_4().flex().flex_col().items_center().gap(px(6.))
             .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).whitespace_normal().child(title))
             .child(div().max_w(px(520.)).text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().text_center().child(hint))
-            .when(matches!(data.state.as_str(), "no_login" | "cli_missing"), |el| el.child(
+            .when(retry, |el| el.child(
                 Button::new("review-retry").outline().small().mt_2().label(tr("retry")).on_click(cx.listener(|this, _, _, cx| this.load(cx)))))
             .into_any_element())
     }

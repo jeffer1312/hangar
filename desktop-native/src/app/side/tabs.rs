@@ -1,7 +1,8 @@
 //! As abas do painel de estado numa linha só: a que não cabe vai para o "…", e a escolhida fica sempre à vista.
 use super::*;
-use super::parts::Room;
+use super::parts::{self, Room};
 use crate::app::activity::web;
+use crate::app::agent_group::text_width;
 use crate::app::sidebar::Target;
 
 const HEIGHT: f32 = 44.;
@@ -37,12 +38,6 @@ fn fit_tabs(widths: &[f32], chosen: Option<usize>, gap: f32, room: f32) -> Vec<u
         shown.push(at);
     }
     shown
-}
-
-fn text_width(text: &str, window: &Window) -> f32 {
-    let mut style = window.text_style();
-    style.font_weight = FontWeight::MEDIUM;
-    f32::from(window.text_system().shape_line(SharedString::from(text.to_owned()), px(TEXT), &[style.to_run(text.len())], None).width)
 }
 
 impl Hangar {
@@ -96,7 +91,7 @@ impl Hangar {
             else { let tab = Place::Tab(self.side_tab()); tabs.iter().position(|item| item.place == tab) };
         let mut badge = self.work_review_tab_badge(cx);
         let widths: Vec<f32> = tabs.iter().enumerate().map(|(at, item)| {
-            let text = text_width(&item.label, window).ceil();
+            let text = text_width(&item.label, TEXT, window).ceil();
             let text = if matches!(item.place, Place::Agent(_)) { text.min(NAME_MAX) } else { text };
             text + if Some(at) == current { LEAD } else { 0. } + if item.closes.is_some() { CLOSE } else { 0. }
                 + if badge.is_some() && item.place == Place::Tab(SideTab::Review) { BADGE } else { 0. }
@@ -127,8 +122,7 @@ impl Hangar {
             Button::new(SharedString::from(format!("{}-close", item.id))).ghost().xsmall().icon(IconName::Close).tooltip(label).accessibility_label(spoken)
                 .on_click(cx.listener(move |this, _, window, cx| { cx.stop_propagation(); this.close_state_tab(&closing, window, cx); }))
         });
-        let button = Button::new(item.id).custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(if selected { theme::text() } else { theme::muted() })
-                .hover(theme::hover()).active(theme::hover()))
+        let button = parts::quiet_button(item.id, if selected { theme::text() } else { theme::muted() }, cx)
             .h(px(28.)).px(px(6.)).mx(px(-6.)).rounded(px(6.)).role(Role::Tab).aria_selected(selected).accessibility_label(item.label.clone())
             .child(div().flex().items_center().gap(px(6.)).children(lead)
                 .child(div().when(agent, |el| el.max_w(px(NAME_MAX))).truncate().text_size(px(TEXT)).line_height(px(20.)).font_weight(FontWeight::MEDIUM).child(item.label.clone()))
