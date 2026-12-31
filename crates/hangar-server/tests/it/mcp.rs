@@ -2456,7 +2456,11 @@ async fn fleet_sessions_route_relays_replies_and_history_as_they_came() {
             let (status, answer) = match uri.path().rsplit('/').next() {
                 Some("input") => (StatusCode::ACCEPTED, json!({"ok": true, "queue_id": "q1"})),
                 Some("answer") => (StatusCode::CONFLICT, refused),
-                Some("history") => (StatusCode::OK, json!([{"kind": "user_msg", "id": "u1", "text": "oi"}])),
+                Some("history") => {
+                    let mut page = hangar_core::http::json_response(StatusCode::OK, json!([{"kind": "user_msg", "id": "u1", "text": "oi"}]));
+                    page.headers_mut().insert("x-hangar-history-page", "before".parse().unwrap());
+                    return page;
+                }
                 _ => (StatusCode::OK, json!({"ok": true})),
             };
             hangar_core::http::json_response(status, answer)
@@ -2482,6 +2486,10 @@ async fn fleet_sessions_route_relays_replies_and_history_as_they_came() {
         async move {
             let response = request.send().await.unwrap();
             assert_eq!(response.headers()["access-control-allow-origin"], "*");
+            if response.url().path().ends_with("/history") && response.status() == 200 {
+                assert_eq!(response.headers()["x-hangar-history-page"], "before", "sem ele, quem lê não sabe se o corte foi entendido");
+                assert_eq!(response.headers()["access-control-expose-headers"], "ETag, X-Hangar-History-Page");
+            }
             let (status, text) = (response.status().as_u16(), response.text().await.unwrap());
             assert!(!text.contains("tok-lab") && !text.contains("tok-skipped"), "token de PC na resposta");
             (status, serde_json::from_str::<Value>(&text).unwrap())
@@ -2493,14 +2501,14 @@ async fn fleet_sessions_route_relays_replies_and_history_as_they_came() {
     assert_eq!(ask(Method::POST, "lab/caf%C3%A9%20%3F/input", Some(message.clone())).await, (202, json!({"ok": true, "queue_id": "q1"})));
     assert_eq!(ask(Method::POST, "lab/s1/select", Some(json!({"option": 1}))).await, (200, json!({"ok": true})));
     assert_eq!(ask(Method::POST, "lab/s1/answer", Some(json!({"interaction_id": "i1"}))).await, (409, refusal));
-    assert_eq!(ask(Method::GET, "lab/s1/history?limit=20&lite=1&token=segredo", None).await,
+    assert_eq!(ask(Method::GET, "lab/s1/history?limit=20&lite=1&token=segredo&before=u9", None).await,
         (200, json!([{"kind": "user_msg", "id": "u1", "text": "oi"}])));
     let call = |line: &str, origin: &str, body: Value| (line.to_owned(), "Bearer tok-lab".to_owned(), origin.to_owned(), body);
     let expected = vec![
         call("POST /api/sessions/caf%C3%A9%20%3F/input", "person/ios/notebook/", message),
         call("POST /api/sessions/s1/select", "person/ios/notebook/", json!({"option": 1})),
         call("POST /api/sessions/s1/answer", "person/ios/notebook/", json!({"interaction_id": "i1"})),
-        call("GET /api/sessions/s1/history?limit=20&lite=1", "///", Value::Null),
+        call("GET /api/sessions/s1/history?limit=20&lite=1&before=u9", "///", Value::Null),
     ];
     assert_eq!(*seen.lock().unwrap(), expected);
 
@@ -2513,6 +2521,68 @@ async fn fleet_sessions_route_relays_replies_and_history_as_they_came() {
         assert_eq!((status, &body["detail"]["code"]), (404, &json!("fleet_machine_unknown")), "{machine}: {body}");
     }
     assert_eq!(*seen.lock().unwrap(), expected, "nada disso chega ao outro PC");
+    server.abort();
+}
+
+/// O arquivo de uma sessão de outro PC chega com o trecho pedido e a política dele; a credencial da página e o `root` ficam aqui, e
+/// página sem política própria roda isolada desta origem.
+#[tokio::test(flavor = "multi_thread")]
+async fn fleet_file_route_streams_the_file_of_another_machine() {
+    use axum::http::{HeaderMap, StatusCode, Uri};
+    use axum::response::IntoResponse;
+    let seen: Arc<Mutex<Vec<(String, String, String)>>> = Arc::default();
+    let log = seen.clone();
+    let peer_app = axum::Router::new().fallback(move |uri: Uri, headers: HeaderMap| {
+        let log = log.clone();
+        async move {
+            let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
+            log.lock().unwrap().push((uri.to_string(), header("authorization"), header("range")));
+            match uri.path() {
+                "/api/sessions/s1/file" if headers.contains_key("if-none-match") => (StatusCode::NOT_MODIFIED, [("etag", "\"v1\"")]).into_response(),
+                "/api/sessions/s1/file" => (StatusCode::PARTIAL_CONTENT, [("content-type", "video/mp4"), ("content-range", "bytes 0-3/9"),
+                    ("etag", "\"v1\""), ("x-content-type-options", "nosniff"), ("x-interno", "lab")], vec![0u8, 159, 146, 150]).into_response(),
+                "/api/sessions/portal/file" => ([("content-type", "text/html"), ("x-content-type-options", "nosniff")], "<html>entre na rede</html>").into_response(),
+                _ => hangar_core::http::json_response(StatusCode::FORBIDDEN,
+                    json!({"detail": {"code": "erro_arquivo_nao_citado", "params": {}, "msg": "não citado"}})),
+            }
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let peer_addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, peer_app).await.unwrap() });
+    let (_dir, peers) = peer_client(json!({
+        "lab": {"base_url": format!("http://{peer_addr}"), "token": "tok-lab"},
+        "off": {"base_url": "http://127.0.0.1:1", "token": "tok-off"}
+    }));
+    let s = scene_tuned(true, Some(peers), false, "laptop-main", Share::Absent, isolated_accounts).await;
+    let ask = |path: &str| {
+        let request = client().get(format!("http://{}/api/fleet/sessions/{path}", s.addr)).bearer_auth(OWNER)
+            .header("origin", "https://assistente.example").header("range", "bytes=0-3");
+        async move { request.send().await.unwrap() }
+    };
+
+    let file = ask("lab/s1/file?path=%2Fv%2Fa%20b.mp4&w=480&root=1&token=segredo").await;
+    assert_eq!(file.status(), 206);
+    let headers = file.headers().clone();
+    for (name, value) in [("access-control-allow-origin", "*"), ("content-type", "video/mp4"), ("content-range", "bytes 0-3/9"), ("etag", "\"v1\"")] {
+        assert_eq!(headers[name], value, "{name}");
+    }
+    assert!(!headers.contains_key("x-interno"));
+    assert_eq!(file.bytes().await.unwrap().as_ref(), [0u8, 159, 146, 150]);
+    assert_eq!(*seen.lock().unwrap(),
+        [("/api/sessions/s1/file?path=%2Fv%2Fa+b.mp4&w=480".to_owned(), "Bearer tok-lab".to_owned(), "bytes=0-3".to_owned())]);
+
+    let portal = ask("lab/portal/file?path=%2Fa.html").await;
+    assert_eq!(portal.headers()["content-security-policy"], "sandbox allow-scripts allow-popups");
+    let kept = client().get(format!("http://{}/api/fleet/sessions/lab/s1/file?path=%2Fa.html", s.addr)).bearer_auth(OWNER)
+        .header("if-none-match", "\"v1\"").send().await.unwrap();
+    assert_eq!((kept.status().as_u16(), &kept.headers()["etag"]), (304, &reqwest::header::HeaderValue::from_static("\"v1\"")));
+    assert!(!kept.headers().contains_key("content-security-policy"), "o 304 mudaria a cópia que o navegador já tem");
+    for (path, status, code) in [("lab/outra/file?path=%2Fa", 403, "erro_arquivo_nao_citado"), ("off/s1/file?path=%2Fa", 502, "fleet_machine_unreachable")] {
+        let refused = ask(path).await;
+        assert_eq!(refused.status(), status, "{path}");
+        assert_eq!(refused.json::<Value>().await.unwrap()["detail"]["code"], code, "{path}");
+    }
     server.abort();
 }
 

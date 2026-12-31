@@ -311,7 +311,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   e a tool `sessions` do MCP chamam os PCs pela mesma `peer_sessions`, em paralelo e com prazo curto. Na rota, quem pede junto divide a leitura,
   e a lista que não veio leva `error`, nunca só uma lista vazia. [Motivo](#sessões-de-todos-os-pcs-numa-rota-31122026).
 - **Escrever numa sessão de outro PC pela frota é repasse de lista fechada, e o que pode ter chegado nunca sai de novo sozinho.**
-  `/api/fleet/sessions/{machine}/{name}/…` aceita só `input`, `select`, `answer` e `history`, pelo `PeerClient::relay`. O `unsent` dele, o 401 de lá
+  `/api/fleet/sessions/{machine}/{name}/…` aceita só `input`, `select` e `answer`, pelo `PeerClient::relay`, e as leituras `history` e `file` (sem o `root`), pelo `PeerClient::open`. O `unsent` deles, o 401 de lá
   e o 429 `erro_muitas_tentativas` são 502 "nada chegou". No POST recusado, a regra do que é certo é a dos apps ([frontend.md](frontend.md#envio-que-não-saiu-e-envio-incerto-27112026),
   com a lista `hangar_api::INPUT_REFUSED_BEFORE_WRITE`) e, no `answer`, a `answer_maybe_sent`; o resto é 504 incerto, com o código de lá em `params.code`, como a queda depois
   do envio, o 2xx que não é JSON e o 502 vazio do Connect. Ação nova entra em `SESSION_ACTIONS`, com o método, nunca caminho livre. [Motivo](#responder-a-uma-sessão-de-outro-pc-31122026).
@@ -13122,11 +13122,19 @@ A página que lista as sessões de todos os PCs não conseguia responder às de 
 - **Por que o 502 vazio do Connect não se repete aqui.** Nas outras chamadas ele quer dizer que o Caddy não alcançou o Hangar, e o endereço salvo é tentado. O
   Caddy também o dá quando o Hangar cai depois de receber, e com a espera longa da escrita isso duplicaria a mensagem. Não foi conferido num Caddy real.
 - **Por que 50 s de espera na escrita.** A sessão que troca de agente segura a porta de entrada por até 30 s, e com terminal a escrita só responde depois de
-  conferida na tela; prazo menor transformaria a recusa exata em incerta. Somados os 5 s de conexão do outro caminho, cabe nos 60 s da página. O histórico usa o
-  prazo comum.
+  conferida na tela; prazo menor transformaria a recusa exata em incerta. Somados os 5 s de conexão do outro caminho, cabe nos 60 s da página. As leituras só têm prazo por leitura.
 - **Por que levar `X-Hangar-Client` e `X-Hangar-Machine`.** Sem eles, o `/input` de lá apaga o aparelho guardado do dono, e o agente deixa de saber que ele está no celular.
-- **Limite.** O histórico vai inteiro a cada pedido, sem o `ETag` da rota de lá: a página só o lê ao abrir a conversa.
+- **Limite.** A cauda vai inteira a cada pedido, sem o `ETag` da rota de lá. As páginas antigas e o detalhe de um trabalho levam o `X-Hangar-History-Page`:
+  sem ele, o PC é antigo, ignorou o corte e devolveu a cauda.
 - **Por que esta máquina é 404.** A página já fala com ela por `/api/sessions`; um segundo caminho local não acrescenta nada.
+- **Por que as leituras vão pelo `open`, e não pelo `relay`.** O `relay` junta o corpo inteiro na memória e corta em 16 s: um vídeo, ou um histórico grande
+  numa rede lenta, não passaria. O `open` só tem prazo por leitura, e o `Range` segue para o vídeo poder ser avançado.
+- **Por que a leitura largada não troca a rota.** Quem fecha a conversa larga as miniaturas no meio. Nas outras chamadas isso faz a próxima começar pelo outro
+  caminho, e toda conversa com o PC da rede local passaria pelo Connect. O preço: um histórico cortado no meio do corpo também não troca a rota.
+- **Por que sem o `root`.** Com ele a rota de lá abre qualquer arquivo da pasta da sessão. A página só precisa do que a conversa cita, e essa conferência é a de lá.
+- **Por que página sem política ganha `sandbox`.** O arquivo sai na origem deste servidor. O HTML do Hangar vem sem política, porque já se isola num quadro, e a
+  página de login de uma rede no meio também: não dá para distinguir, e isoladas as duas funcionam. O 304 passa como veio, senão mudaria a cópia que o
+  navegador já tem.
 
 Os testes foram escritos e não rodaram na máquina de quem escreveu.
 
