@@ -140,6 +140,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 
 - **Mensagem com `task_card` é cartão, não bolha, no nativo e no Expo.** O aplicativo não mascara nada: `text` já vem sem as chaves. O texto aberto rola dentro da caixa também no Expo, exceção
   aprovada à altura natural. `source` ou `schedule.kind` desconhecido tira só a frequência. Entrada da fila com `task_request` não oferece Editar. [Motivo](#cartão-do-pedido-de-tarefa-29122026).
+- **Na Voz ao vivo, "Quem fala" só existe quando o servidor manda `providers`.** Servidor antigo e convidado ficam com a tela
+  anterior, e o `PUT` das escolhas só leva `provider` a quem o mandou. Com o Google escolhido, voz, conta e modelos do Codex somem.
+  "O que a voz lembra" é o resumo da Memória do Hangar, sem apagar por linha; o arquivo da voz só aparece com a Memória desligada ou
+  fechada a quem pede (401, 403, 404, 405), e falha de leitura aparece como falha. O código `network` tem um texto por fornecedor.
+  Clique por voz não pede confirmação na tela. [Motivo](harnesses.md#voz-ao-vivo-voz-do-google-assistente-e-fim-do-sim-31122026).
 - **Pastas da nova conversa ficam em Configurações › Pastas de projetos**, a primeira página de "Sessões e projetos" nos dois
   apps, e o menu de pastas do nativo leva até ela. Adicionar e tirar valem na hora, por `/api/fs/roots`, sem rascunho nem Salvar;
   a pasta que sumiu do disco aparece avisada, nunca some calada. [Motivo](#pastas-de-projetos-têm-página-própria-27122026).

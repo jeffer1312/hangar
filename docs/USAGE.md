@@ -443,9 +443,10 @@ conexão do celular ficam acima dos guias. A busca inclui os vídeos e os guias 
   reutiliza a referência capturada na primeira organização.
 - **Voz ao vivo (Beta):** uma conversa falada com um assistente que lê e acompanha as sessões,
   troca de sessão pela fala, manda pedidos a elas e, no modo **Planejar**, monta um plano antes de
-  mandar. Aparece sozinha em todo servidor com o `codex` instalado e ao menos uma conta Codex; não
-  há nada para ativar. O microfone só abre quando você liga a conversa, e ela gasta a conta Codex
-  desse servidor.
+  mandar. Aparece sozinha em todo servidor com o `codex` instalado ou com o `agy` (Antigravity) logado
+  na conta do Google; não há nada para ativar. Em **Quem fala**, nos ajustes dela, você escolhe Codex ou
+  Google, e a conversa gasta a conta escolhida desse servidor. A do Google precisa do aparelho e do
+  servidor na mesma rede ou VPN. O microfone só abre quando você liga a conversa.
   - **No PC (app nativo):** a pílula da voz fica na barra de cima. Ela atende também os pedidos de
     tela (trocar de sessão, ler a tela, clicar, abrir telas do Hangar).
   - **No celular (app):** o botão de microfone **Voz ao vivo** aparece no topo da lista de sessões e
