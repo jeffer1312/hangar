@@ -6844,7 +6844,7 @@ impl Hangar {
             let id = item.id(events);
             let day = matches!(item, Item::Event(_)) && self.orq_days.contains(&id);
             let signature = if day { format!("day{}", signature(item, events)) } else { signature(item, events) };
-            let signature = if after_card(prefix, events, from + n) { format!("card{signature}") } else { signature };
+            let signature = if after_card(prefix, events, from + n, |event| self.event_collapsed(event)) { format!("card{signature}") } else { signature };
             let signature = if cap_live == Some(from + n) {
                 if absorbs_live { format!("{signature}|cap-live:{}", self.chat.live_thinking.len()) }
                 else { format!("{signature}|cap-live") }
@@ -6868,9 +6868,11 @@ impl Hangar {
         // Só num turno: com a sessão parada o transcript manda.
         if self.chat.in_turn() { for (page, _) in &self.chat.pending_pages { ids.push(format!("{PENDING_PAGE}{}", page.id)); signatures.push(String::new()); } }
         // O respiro depois do bloco também vale para a mensagem ao vivo: a gravada toma o lugar dela sem pular.
+        let ends_in_work = prefix.iter().rev().find(|item| !collapsed(item, events, |event| self.event_collapsed(event)))
+            .is_some_and(|item| work_item(item, events));
         let room = |ids: &[String]| {
             let below_work = if ids.last().is_some_and(|id| id == LIVE_THINKING) { !theme::before_themes() }
-                else { ids.len() == items - from && prefix.last().is_some_and(|item| work_item(item, events)) };
+                else { ends_in_work && ids.len() == items - from };
             if below_work { "card".to_owned() } else { String::new() }
         };
         // Prints de um turno sem mensagem do agente: o cartão fica no fim, depois das mensagens.
@@ -7357,9 +7359,10 @@ impl Hangar {
         // A linha de aviso tem o ritmo das linhas de ferramenta, não o de uma mensagem.
         let message = id == PREVIEW || id == landing::OPENING || id == send_flight::LOCAL_SEND || notice.is_none() && compacted.is_none() && matches!(self.prefix_items().get(index), Some(Item::Event(_)));
         let in_work = self.work_row(index);
-        let card_gap = after_card(self.prefix_items(), &self.chat.events, index)
-            || index > 0 && tail_message(&id) && self.work_row(index - 1);
-        let work = in_work.then(|| WorkEdges { first: !self.work_beside((0..index).rev()), last: !self.work_beside(index + 1..self.row_ids.len()) });
+        let above_work = self.work_beside((0..index).rev());
+        let card_gap = after_card(self.prefix_items(), &self.chat.events, index, |event| self.event_collapsed(event))
+            || tail_message(&id) && above_work;
+        let work = in_work.then(|| WorkEdges { first: !above_work, last: !self.work_beside(index + 1..self.row_ids.len()) });
         // Conversa nova (pele Terminal): o trilho que liga os passos, interrompido em volta do ponto de cada linha.
         let rail = self.rail_dot(index).map(|dot| Rail {
             top: index > 0 && self.rail_dot(index - 1).is_some(),
@@ -7410,9 +7413,14 @@ impl Hangar {
 
     /// Se a primeira linha à vista em `rows` é trabalho: a mensagem na fila e o aviso ignorado não têm altura e não partem o bloco.
     fn work_beside(&self, mut rows: impl Iterator<Item = usize>) -> bool {
-        let hidden = |at: usize| self.row_signatures.get(at).is_some_and(|signature| signature.starts_with("queued"))
-            || matches!(self.prefix_items().get(at), Some(Item::Event(i)) if self.chat.events.get(*i).is_some_and(|event| self.notice_row_hidden(event)));
+        let hidden = |at: usize| self.prefix_items().get(at).is_some_and(|item| collapsed(item, &self.chat.events, |event| self.event_collapsed(event)));
         rows.find(|&at| !hidden(at)).is_some_and(|at| self.work_row(at))
+    }
+
+    /// Linha sem altura: a mensagem que está no painel "Na fila" e o aviso que o dono mandou ignorar. O painel só é montado
+    /// para linha da fila: por linha da conversa custaria a cada quadro.
+    fn event_collapsed(&self, event: &ChatEvent) -> bool {
+        event.id.starts_with("queued-") && self.queue_hides(&event.id, &self.chat.queue_panel()) || self.notice_row_hidden(event)
     }
 
     /// Se a linha `index` entra no trilho da conversa nova e onde fica o centro do ponto dela, medido do topo da linha:
@@ -9449,14 +9457,20 @@ const ROW_GROUP: &str = "message-row";
 /// Recuo e coluna de uma linha da conversa; mensagem tem mais ar em cima e embaixo.
 /// Linha logo depois de um cartão que não é outro cartão, ou do bloco de trabalho: sem respiro ela encosta no fundo dele.
 /// Entra na assinatura da linha, para a altura medida acompanhar quando o cartão chega antes dela.
-fn after_card(items: &[Item], events: &[ChatEvent], index: usize) -> bool {
+/// `hidden` diz quais eventos não têm altura: a linha à vista antes deles é a que conta.
+fn after_card(items: &[Item], events: &[ChatEvent], index: usize, hidden: impl Fn(&ChatEvent) -> bool) -> bool {
     let card = |item: &Item| match item {
         Item::Agents { .. } => true,
         Item::Tool(t) => conversation::opens_card(events, *t),
         _ => false,
     };
-    let Some((before, now)) = index.checked_sub(1).and_then(|at| items.get(at)).zip(items.get(index)) else { return false };
+    let Some(now) = items.get(index) else { return false };
+    let Some(before) = items[..index].iter().rev().find(|item| !collapsed(item, events, &hidden)) else { return false };
     if work_item(before, events) { !work_item(now, events) } else { card(before) && (work_item(now, events) || !card(now)) }
+}
+
+fn collapsed(item: &Item, events: &[ChatEvent], hidden: impl Fn(&ChatEvent) -> bool) -> bool {
+    matches!(item, Item::Event(i) if events.get(*i).is_some_and(hidden))
 }
 
 /// Mensagem que ainda não está no transcript: a gravada entra no lugar dela com a mesma altura.
@@ -14289,17 +14303,19 @@ mod tests {
     fn row_after_a_card_gets_room_but_the_next_card_does_not() {
         let call = |name: &str| ChatEvent { kind: "tool_use".into(), tool_name: Some(name.into()), ..Default::default() };
         const PAGE: &str = "mcp__hangar__html_render";
-        let events = vec![call("Agent"), call("Agent"), ChatEvent { kind: "thinking".into(), ..Default::default() }, call("Bash"), call(PAGE), call(PAGE)];
+        let events = vec![call("Agent"), call("Agent"), ChatEvent { kind: "thinking".into(), ..Default::default() }, call("Bash"), call(PAGE), call(PAGE),
+            ChatEvent { kind: "queued".into(), ..Default::default() }];
         use crate::conversation::{Item, Tool};
         let tool = |call| Item::Tool(Tool { call, result: None });
         assert!(super::work_item(&tool(0), &events) && super::work_item(&tool(3), &events) && !super::work_item(&tool(4), &events));
         let items = vec![tool(4), tool(5), Item::Group { id: "g".into(), tools: vec![Tool { call: 2, result: None }] }, tool(3)];
-        let room = |items: &[Item]| (0..5).map(|i| super::after_card(items, &events, i)).collect::<Vec<bool>>();
+        let room = |items: &[Item]| (0..5).map(|i| super::after_card(items, &events, i, |event| event.kind == "queued")).collect::<Vec<bool>>();
         assert_eq!(room(&items), [false, false, true, false, false]);
         let batch = vec![Item::Agents { id: "a".into(), tools: vec![Tool { call: 0, result: None }, Tool { call: 1, result: None }] }, tool(3)];
         assert_eq!(room(&batch), [false; 5], "o lote e o comando seguem no mesmo bloco de trabalho");
         assert_eq!(room(&[tool(3), Item::Event(2)]), [false, true, false, false, false], "o que vem depois do bloco respira");
         assert_eq!(room(&[tool(4), tool(0)]), [false, true, false, false, false], "o bloco respira depois de um cartão");
+        assert_eq!(room(&[tool(3), Item::Event(6), Item::Event(2)]), [false, true, true, false, false], "a linha sem altura não tira o respiro da seguinte");
     }
 
     #[test]

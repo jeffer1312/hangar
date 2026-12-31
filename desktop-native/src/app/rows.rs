@@ -295,8 +295,13 @@ pub(super) fn tree_row_drawn(last: bool, line: Button, below: Option<AnyElement>
 }
 
 /// As linhas do grupo aberto numa tabela com borda.
-pub(super) fn chip_table(rows: Vec<AnyElement>) -> Div {
-    chip_box().children(rows.into_iter().enumerate().map(|(n, row)| div().when(n > 0, |el| el.border_t_1().border_color(theme::border())).child(row)))
+pub(super) fn chip_table(rows: Vec<AnyElement>) -> Div { ruled(chip_box(), rows) }
+
+/// A caixa das chamadas dentro do bloco de trabalho, que já tem o fundo dele: sem borda. No visual de antes, a de Chips.
+pub(super) fn call_box() -> Div { if theme::before_themes() { chip_box() } else { div().flex().flex_col().rounded(px(8.)).overflow_hidden() } }
+
+pub(super) fn ruled(frame: Div, rows: Vec<AnyElement>) -> Div {
+    frame.children(rows.into_iter().enumerate().map(|(n, row)| div().when(n > 0, |el| el.border_t_1().border_color(theme::border())).child(row)))
 }
 
 impl Hangar {

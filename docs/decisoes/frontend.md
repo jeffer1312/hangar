@@ -255,8 +255,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Na conversa, o trabalho do agente usa um tom só (`theme::work_fill`), e a resposta fica no fundo da página.** Linhas seguidas de
   ferramenta, pensamento, subagente e a linha ao vivo formam um bloco (`work_frame`), sem borda, cartão ou selo com fundo dentro dele. A
   altura da linha não pode depender das vizinhas: a lista é virtual e não mede de novo quando elas mudam; só o arredondamento das pontas
-  depende. A faixa acima da caixa de mensagem usa o mesmo tom e encaixa atrás dela (`bar_tucked`). Nada disso vale em "Conversa de antes"
-  (`before_themes`). [Motivo](#trabalho-do-agente-num-tom-só-na-conversa-31122026).
+  depende. A faixa acima da caixa de mensagem usa o mesmo tom e encaixa atrás dela (`bar_tucked`). Nada disso vale para quem ficou no
+  visual anterior (`before_themes`). [Motivo](#trabalho-do-agente-num-tom-só-na-conversa-31122026).
 
 ### App Expo
 

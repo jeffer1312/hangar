@@ -234,6 +234,11 @@ pub fn shown_band<'a>(tree: &'a Value, promote_tasks: bool, replaced: &[String])
     (!draws_nothing(&band, promote_tasks)).then_some(band)
 }
 
+/// A faixa já tem o fundo dela: caixa dentro de caixa some. Fica a borda com cor pedida e a do que flutua por cima.
+fn borderless_in_band(props: &Value) -> bool {
+    !theme::before_themes() && props["borderColor"].is_null() && props["position"] != "absolute"
+}
+
 /// Nó que não deixa marca na tela: a faixa só com eles ficava como uma caixa vazia entre a conversa e o campo.
 fn draws_nothing(node: &Value, cards: bool) -> bool {
     match node {
@@ -246,7 +251,7 @@ fn draws_nothing(node: &Value, cards: bool) -> bool {
             if own_hover(node).is_some() || strip::parse_direct(node).is_some() { return false; }
             let props = &node["props"];
             matches!(node["type"].as_str(), Some("Box" | "Text"))
-                && props["borderStyle"].is_null() && props["backgroundColor"].is_null()
+                && (props["borderStyle"].is_null() || borderless_in_band(props)) && props["backgroundColor"].is_null()
                 && ["inverse", "underline", "strikethrough"].iter().all(|mark| props[*mark] != true)
                 && children(node).iter().all(|kid| draws_nothing(kid, cards))
         }
@@ -1308,9 +1313,7 @@ fn boxed(v: &Value, p: &Value, c: &Ctx, at: &Spot, lit: bool) -> AnyElement {
     if let Some(v) = cols(&first(p, &["marginRight", "marginX", "margin"])) { el = el.mr(px(v)); }
     // O fundo do lugar, opaco: com o vidro o `inset` fica translúcido, e a linha de baixo atravessaria o cartão.
     if let Some(c) = box_background(p, theme::inset().alpha(1.)) { el = el.bg(c); }
-    // A faixa já tem o fundo dela: caixa dentro de caixa some. Fica a borda com cor pedida e a do que flutua por cima.
-    let nested = c.site == BAND_SITE && !theme::before_themes() && p["borderColor"].is_null() && p["position"] != "absolute";
-    if p["borderStyle"].is_string() && !nested {
+    if p["borderStyle"].is_string() && !(c.site == BAND_SITE && borderless_in_band(p)) {
         el = el.border_1().rounded(px(4.)).border_color(color(&p["borderColor"]).unwrap_or_else(theme::border));
     }
     if p["overflow"] == "hidden" { el = el.overflow_hidden(); }
@@ -2392,14 +2395,15 @@ mod tests {
     fn a_band_that_draws_nothing_does_not_hold_the_bar() {
         let col = |kids: Value| json!({ "type": "Box", "props": { "flexDirection": "column" }, "children": kids });
         for empty in [col(json!([])), col(json!([null, false, "  "])),
-            col(json!([{ "type": "Text", "props": {}, "children": [" "] }, { "type": "engine", "ref": 3 }])), col(json!([col(json!([]))]))] {
+            col(json!([{ "type": "Text", "props": {}, "children": [" "] }, { "type": "engine", "ref": 3 }])), col(json!([col(json!([]))])),
+            json!({ "type": "Box", "props": { "borderStyle": "round" }, "children": [] })] {
             assert!(super::shown_band(&empty, false, &[]).is_none(), "{empty}");
         }
         for drawn in [col(json!([{ "type": "Text", "props": {}, "children": ["oi"] }])), col(json!([{ "type": "Text", "props": {}, "children": [0] }])),
             col(json!([{ "type": "Raster", "props": { "columns": 2 } }])),
             col(json!([{ "type": "Text", "props": { "inverse": true }, "children": ["   "] }])),
             col(json!([{ "type": "Text", "props": { "underline": true }, "children": ["   "] }])),
-            json!({ "type": "Box", "props": { "borderStyle": "round" }, "children": [] })] {
+            json!({ "type": "Box", "props": { "borderStyle": "round", "borderColor": "red" }, "children": [] })] {
             assert!(super::shown_band(&drawn, false, &[]).is_some(), "{drawn}");
         }
     }
