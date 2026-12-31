@@ -647,6 +647,38 @@ pub fn lifted() -> Option<(Hsla, Vec<BoxShadow>)> {
 /// Fundo de botão e trilho sem contorno: um véu da tinta do texto, que aparece sobre a folha e sobre a moldura.
 pub fn quiet_fill() -> Hsla { let c = colors(); hex(c.text, if c.dark { 0.10 } else { 0.06 }) }
 
+/// Fundo do trabalho do agente na conversa: `raised`, só até ficar um degrau distante do fundo. Inteiro, ele encosta na
+/// cor da caixa de mensagem nos temas em que as duas são próximas.
+pub fn work_fill() -> Hsla {
+    let c = colors();
+    if see_through() || appearance::get().background != Backdrop::Plain { return hex(c.text, 0.05); }
+    // Chamada a cada linha à vista e a cada quadro: só refaz a conta quando a paleta muda.
+    thread_local! { static LAST: std::cell::Cell<Option<([u32; 3], u32)>> = const { std::cell::Cell::new(None) }; }
+    let key = [c.bg, c.raised, c.text];
+    let tone = LAST.get().filter(|(seen, _)| *seen == key).map_or_else(|| work_tone(c.bg, c.raised, c.text), |(_, tone)| tone);
+    LAST.set(Some((key, tone)));
+    tinted(tone, 1.)
+}
+
+const WORK_STEP: f32 = 1.10;
+
+fn work_tone(back: u32, raised: u32, text: u32) -> u32 {
+    let contrast = |c: u32| hangar_themes::color::contrast(c, back);
+    let toward = if contrast(raised) >= WORK_STEP - 0.02 { raised } else { text };
+    (1..=50).map(|n| mix(back, toward, n as f32 / 50.)).find(|c| contrast(*c) >= WORK_STEP).unwrap_or(toward)
+}
+
+/// Sombra da caixa de mensagem na conversa, que fica por cima do resto também com os painéis colados.
+pub fn composer_shadow() -> Vec<BoxShadow> {
+    if before_themes() || see_through() || floating() { return card_shadow(); }
+    let shadow = |y: f32, blur: f32, alpha: f32| BoxShadow { color: hsla(0.66, 0.3, 0.12, alpha), offset: point(px(0.), px(y)),
+        blur_radius: px(blur), spread_radius: px(0.), inset: false };
+    if colors().dark { vec![shadow(1., 2., 0.4), shadow(10., 28., 0.45)] } else { vec![shadow(1., 3., 0.08), shadow(10., 28., 0.10)] }
+}
+
+/// A faixa acima da caixa de mensagem encaixa atrás dela; com transparência, apareceria através da caixa.
+pub fn tucks_bar() -> bool { !before_themes() && !see_through() }
+
 /// Os três arcos do logo animado. Aviso e voz pintam todos na cor do estado, que em alguns temas é igual ao
 /// destaque: por isso quem chama diz se o logo está nas cores dele.
 pub fn logo_arcs(state: Hsla, own_colors: bool) -> [Hsla; 3] {
@@ -1537,6 +1569,28 @@ mod tests {
             let own = super::logo_arcs(accent, true);
             assert!(own[0] == accent && own[1] != accent && own[2] != accent);
         });
+    }
+
+    #[test]
+    fn agent_work_stays_one_step_from_the_page_and_readable_in_every_theme() {
+        use hangar_themes::color::contrast;
+        let looks = [super::CLASSIC_DARK, super::CLASSIC_LIGHT, super::NEUTRAL_DARK, super::NEUTRAL_LIGHT].into_iter()
+            .map(|c| ("fixed".to_owned(), c))
+            .chain(hangar_themes::builtin::all().iter().flat_map(|file| {
+                use crate::appearance::{Appearance, ThemeId, ThemeMode, with_test_appearance};
+                let modes = [(ThemeMode::Dark, file.dark.is_some()), (ThemeMode::Light, file.light.is_some())];
+                modes.into_iter().filter(|(_, has)| *has).map(|(theme, _)| {
+                    let a = Appearance { theme, theme_id: Some(ThemeId::intern(&file.id)), ..Appearance::default() };
+                    (file.id.clone(), with_test_appearance(a, super::colors))
+                })
+            }));
+        for (id, c) in looks {
+            let tone = super::work_tone(c.bg, c.raised, c.text);
+            assert!((1.07..1.16).contains(&contrast(tone, c.bg)), "{id}: {}", contrast(tone, c.bg));
+            assert!(contrast(c.faint, tone) >= 4.4, "{id}: {}", contrast(c.faint, tone));
+        }
+        let c = super::CLASSIC_DARK;
+        assert!(contrast(super::work_tone(c.bg, c.raised, c.text), c.boxed) > 1.1, "a caixa de mensagem não se mistura ao trabalho");
     }
 
     #[test]

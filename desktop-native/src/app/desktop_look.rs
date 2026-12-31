@@ -60,7 +60,7 @@ pub(super) fn exit_code_line(output: &str) -> Option<Div> {
 /// O grupo: a linha do resumo e, aberto, o cartão com uma linha por chamada.
 pub(crate) fn group_block(header: Button, open: bool, rows: Vec<AnyElement>) -> AnyElement {
     div().flex().flex_col().gap_1().child(div().flex().min_w_0().child(header))
-        .when(open, |el| el.child(super::rows::chip_table(rows))).into_any_element()
+        .when(open, |el| el.child(super::rows::ruled(super::rows::call_box(), rows))).into_any_element()
 }
 
 /// Uma chamada do cartão: a linha e, aberta, o corpo.
@@ -116,7 +116,7 @@ impl Hangar {
     /// Chamada solta (dentro do pensamento): a mesma linha, num cartão de uma linha.
     pub(super) fn render_desktop_tool(&mut self, tool: Tool, row: &str, cx: &mut Context<Self>) -> AnyElement {
         let line = self.render_desktop_call(tool, row, cx);
-        super::rows::chip_box().child(line).into_any_element()
+        super::rows::call_box().child(line).into_any_element()
     }
 
     fn render_desktop_call(&mut self, tool: Tool, row: &str, cx: &mut Context<Self>) -> AnyElement {
