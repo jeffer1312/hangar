@@ -77,6 +77,10 @@ LINE_RULES = (
         ("mobile/*.ts", "mobile/*.tsx"), re.compile(r"['\"]expo-haptics['\"]|\bHaptics\.\w+|\bVibration\.\w+"),
         re.compile(r"^mobile/src/ui/haptics\.ts$")),
     LineRule(
+        "LAYOUT_ANIMATION", "LayoutAnimation no app Expo",
+        "Ele anima a próxima mudança do app inteiro e fecha o app no iPhone: use o Reanimated (layout, entering).",
+        ("mobile/*.ts", "mobile/*.tsx", "mobile/*.js", "mobile/*.jsx"), re.compile(r"\bLayoutAnimation\b"), re.compile(r"(?!)")),
+    LineRule(
         "ENDERECO", "Chamada com baseUrl cru",
         "Toda URL de chamada a um servidor sai por baseOf(servidor) (ou getBaseUrl do ApiEnv): baseUrl cru ignora a rede local.",
         tuple(f"{folder}/*.{ext}" for folder in ("mobile/src", "mobile/app", "packages/core/src")
