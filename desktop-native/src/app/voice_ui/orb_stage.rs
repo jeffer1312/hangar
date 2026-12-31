@@ -13,7 +13,7 @@ const RADIUS: f32 = 46.;
 const CENTER: f32 = 58.;
 const TEXT: f32 = 50.;
 /// Altura que a área cede: sem os botões do aviso, com eles lado a lado e com um embaixo do outro.
-const ROOM: f32 = 200.;
+const ROOM: f32 = 212.;
 const ROOM_ASKING: f32 = 256.;
 const ROOM_STACKED: f32 = 296.;
 /// Abaixo disto a lista ou o painel ficariam sem altura útil, e vale a pílula da barra de cima.

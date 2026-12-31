@@ -574,8 +574,11 @@ def music_look(name):
 
 
 def orb_look(name):
-    """O pé em que a orbe da voz mora."""
-    return {"voice_orb": name.removeprefix("voice-orb-")} if name.startswith("voice-orb-") else {}
+    """O pé em que a orbe da voz mora; no do painel, com a barra de Ações embaixo dela."""
+    if not name.startswith("voice-orb-"):
+        return {}
+    place = name.removeprefix("voice-orb-")
+    return {"voice_orb": place, "conversation_beta": place == "side"}
 
 
 def sheet_look(name):

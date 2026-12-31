@@ -143,8 +143,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   aprovada à altura natural. `source` ou `schedule.kind` desconhecido tira só a frequência. Entrada da fila com `task_request` não oferece Editar. [Motivo](#cartão-do-pedido-de-tarefa-29122026).
 - **Na Voz ao vivo, "Quem fala" só existe quando o servidor manda `providers`.** Servidor antigo e convidado ficam com a tela
   anterior, e o `PUT` das escolhas só leva `provider` a quem o mandou. Com o Google escolhido, voz, conta e modelos do Codex somem.
-  "O que a voz lembra" é o resumo da Memória do Hangar, sem apagar por linha; o arquivo da voz só aparece com a Memória desligada ou
-  fechada a quem pede (401, 403, 404, 405), e falha de leitura aparece como falha. O código `network` tem um texto por fornecedor.
+  "O que a voz lembra" é o resumo da Memória do Hangar, sem apagar por linha, e embaixo as entradas do arquivo da voz, cada uma com o
+  apagar dela: elas seguem valendo na chamada. Com a Memória desligada ou fechada a quem pede (401, 403, 404, 405), só o arquivo. Falha de
+  leitura aparece como falha, e a do arquivo não esconde o resumo. O código `network` tem um texto por fornecedor.
   Clique por voz não pede confirmação na tela. [Motivo](harnesses.md#voz-ao-vivo-voz-do-google-assistente-e-fim-do-sim-31122026).
 - **Pastas da nova conversa ficam em Configurações › Pastas de projetos**, a primeira página de "Sessões e projetos" nos dois
   apps, e o menu de pastas do nativo leva até ela. Adicionar e tirar valem na hora, por `/api/fs/roots`, sem rascunho nem Salvar;
@@ -4048,7 +4049,7 @@ O dono pediu algo mais bonito que o cartão da voz e aprovou em vídeo a orbe: o
 por estado. No computador, dois lugares com encaixe no mais perto.
 
 - **Por que o lugar é cedido, e não flutuante.** Por cima da lista ou do painel, ela cobriria a sessão ou o arquivo que a pessoa lê.
-  Cada lugar cede 200 px, 256 px com os botões do aviso lado a lado ou 296 px com um embaixo do outro, quando a largura não dá para
+  Cada lugar cede 212 px, 256 px com os botões do aviso lado a lado ou 296 px com um embaixo do outro, quando a largura não dá para
   os dois ("Interromper agora" e "Deixar trabalhando" em 300 px). Com menos de 560 px de janela não sobra altura útil, e a pílula fica.
 - **Por que na raiz.** As áreas da janela são guardadas entre quadros. Pintada dentro de uma, cada quadro da animação a redesenharia
   inteira, e a viagem não atravessaria a janela.
@@ -4064,4 +4065,5 @@ por estado. No computador, dois lugares com encaixe no mais perto.
   também `action`, o rótulo de fazer agora ou `null` quando não dá, e `dismiss`, o de deixar como está.
 - **Falha de uma ação.** Ela não encerra a chamada. O servidor limpa a dele na fala seguinte, e o app faz o mesmo com a sua (ajuste
   que não salvou): sem isso a orbe ficava no "!" até o fim.
-- **Sem prova ainda.** O nativo foi escrito sem compilar nem abrir o app.
+- **Prova.** No Linux, o app aberto numa chamada de verdade: estados, luz, mudo, arraste entre os dois lugares e encerrar. Sem prova no
+  Windows, no macOS e num celular de verdade.

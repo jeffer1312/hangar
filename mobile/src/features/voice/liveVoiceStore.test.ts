@@ -207,6 +207,17 @@ describe('Codex ou Google', () => {
     expect(useLiveVoice.getState().view.memory).toMatchObject({ hangar: null, entries: [memory] });
   });
 
+  test('o arquivo da voz que não abre não esconde o resumo da Memória do Hangar', async () => {
+    const note = { place: 'pessoal', title: 'Respostas curtas' };
+    openA(); await settle();
+    api.summary.mockResolvedValueOnce([note]);
+    api.memory.mockRejectedValueOnce(Object.assign(new Error('unreadable'), { code: 'memory_unreadable' }));
+    await useLiveVoice.getState().refreshMemory();
+    const view = useLiveVoice.getState().view.memory;
+    expect(view).toMatchObject({ hangar: [note], loading: false });
+    expect(view.error).toBeTruthy();
+  });
+
   test('a resposta ao aviso do que faltou vai à chamada aberta', async () => {
     const instance = await startA();
     useLiveVoice.getState().resolveUnfulfilled(4, true);

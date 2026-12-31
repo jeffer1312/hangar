@@ -116,9 +116,10 @@ pub(crate) fn done_card(list: impl IntoElement) -> Div {
         .child(list)
 }
 
-/// O que a voz lembra: o arquivo dela e, com a Memória do Hangar ligada, também o resumo das notas (lugar, título).
+/// O que a voz lembra: o arquivo dela e, com a Memória do Hangar ligada, também o resumo das notas (lugar, título). `file` vazio de
+/// leitura (`None`) só com o resumo na tela: sozinho, o arquivo que não abre é a falha da área inteira.
 #[derive(Clone, Debug, PartialEq)]
-pub(in crate::app) struct VoiceMemory { pub(super) hangar: Option<Vec<(String, String)>>, pub(super) file: Vec<Value> }
+pub(in crate::app) struct VoiceMemory { pub(super) hangar: Option<Vec<(String, String)>>, pub(super) file: Option<Vec<Value>> }
 
 /// Servidor sem a Memória, ou que não a abre a quem pede: vale o arquivo da voz.
 fn memory_closed(status: Option<u16>) -> bool { matches!(status, Some(401 | 403 | 404 | 405)) }
@@ -147,13 +148,20 @@ async fn hangar_memory(api: &Api) -> Result<Vec<(String, String)>, Failure> {
 
 pub(super) async fn read_voice_memory(api: &Api) -> Result<VoiceMemory, String> {
     let code = |error: Failure| error.code.unwrap_or_else(|| "memory_unreadable".into());
-    let hangar = match api.server_read(&["memory", "config"], &[], 8).await {
-        Ok(config) if config["enabled"] == true => Some(hangar_memory(api).await.map_err(code)?),
-        Err(error) if !memory_closed(error.status) => return Err(code(error)),
-        _ => None,
+    let hangar = async {
+        match api.server_read(&["memory", "config"], &[], 8).await {
+            Ok(config) if config["enabled"] == true => hangar_memory(api).await.map(Some).map_err(code),
+            Err(error) if !memory_closed(error.status) => Err(code(error)),
+            _ => Ok(None),
+        }
     };
-    let list = api.server_read(&["voice", "memory"], &[], 8).await.map_err(code)?;
-    let file = list["entries"].as_array().cloned().ok_or_else(|| "invalid_response".to_owned())?;
+    let file = async {
+        let list = api.server_read(&["voice", "memory"], &[], 8).await.map_err(code)?;
+        list["entries"].as_array().cloned().ok_or_else(|| "invalid_response".to_owned())
+    };
+    let (hangar, file) = futures::future::join(hangar, file).await;
+    let hangar = hangar?;
+    let file = if hangar.is_some() { file.ok() } else { Some(file?) };
     Ok(VoiceMemory { hangar, file })
 }
 
@@ -194,13 +202,15 @@ impl Hangar {
             let reason = p.reason.as_deref()?;
             let text = reason_text(reason)?;
             if reason == "google_checking" { return Some(div().text_xs().text_color(theme::muted()).whitespace_normal().child(text).into_any_element()); }
+            let terms = reason == "google_terms";
+            let fix = if terms { Some(("voice-google-terms", "live_voice_google_accept_terms")) }
+                else { (reason == "google_signed_out").then_some(("voice-google-sign-in", "live_voice_google_sign_in")) };
             Some(settings::settings_alert_banner(theme::Alert::Warning, text)
-                .when(reason == "google_signed_out", |el| el.child(Button::new("voice-google-sign-in").ghost().xsmall().flex_shrink_0()
-                    .label(tr_shared("live_voice_google_sign_in", &[]))
-                    .on_click(cx.listener(|this, _, window, cx| { this.voice.open = false; this.open_google_sign_in(window, cx); }))))
-                .when(reason == "google_terms", |el| el.child(Button::new("voice-google-terms").ghost().xsmall().flex_shrink_0()
-                    .label(tr_shared("live_voice_google_accept_terms", &[]))
-                    .on_click(cx.listener(|this, _, window, cx| { this.voice.open = false; this.open_settings(settings::Page::Accounts, window, cx); })))).into_any_element())
+                .children(fix.map(|(id, label)| Button::new(id).ghost().xsmall().flex_shrink_0().label(tr_shared(label, &[]))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.voice.open = false;
+                        if terms { this.open_settings(settings::Page::Accounts, window, cx) } else { this.open_google_sign_in(window, cx) }
+                    })))).into_any_element())
         }).collect();
         let block = div().flex().flex_col().gap(px(8.)).child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme::muted()).child(title)).child(track);
         Some(popup::anchor(block, crate::tour::anchors::VOICE_PROVIDERS).children(notices))

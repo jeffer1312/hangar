@@ -485,7 +485,8 @@ conexão do celular ficam acima dos guias. A busca inclui os vídeos e os guias 
     **Abrir a Memória** leva às notas, onde você muda ou apaga.
   - **Com a Memória desligada,** a voz guarda uma lista só dela, no arquivo `~/.hangar/voz/memoria.json` do servidor,
     e você apaga cada item em **O que a voz lembra**. Cada um tem até 240 caracteres; se passar, ela avisa que
-    cortou. O que já estava nessa lista continua valendo depois que você liga a Memória.
+    cortou. O que já estava nessa lista continua valendo depois que você liga a Memória, e continua ali, embaixo do
+    resumo, para você apagar.
   - **Primeira conversa pelo Codex.** Se ela ainda não sabe nada de você, ao conectar ela se apresenta e pede licença
     para ler, só leitura, seu `~/.claude/CLAUDE.md` e seus `~/.codex/AGENTS*.md`, e depois só os nomes das suas
     pastas principais. Ela conta o que entendeu e só guarda depois que você confirmar ou corrigir. Se você

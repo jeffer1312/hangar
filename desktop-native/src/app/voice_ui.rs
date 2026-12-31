@@ -1746,11 +1746,13 @@ impl Hangar {
             Some((_, Err(_))) => list = list.child(div().text_xs().text_color(theme::danger()).child(tr_shared("live_voice_memory_error", &[]))),
             Some((_, Ok(VoiceMemory { hangar, file }))) => {
                 let notes = hangar.as_deref().unwrap_or_default();
-                if notes.is_empty() && file.is_empty() {
+                if file.is_none() { list = list.child(div().text_xs().text_color(theme::danger()).child(tr_shared("live_voice_memory_error", &[]))); }
+                let file = file.as_deref();
+                if notes.is_empty() && file.is_some_and(<[Value]>::is_empty) {
                     list = list.child(div().text_xs().text_color(theme::faint()).whitespace_normal().child(tr_shared("live_voice_memory_empty", &[])));
                 }
                 list = list.children(Self::voice_memory_notes(notes));
-                for (i, (id, kind, text)) in memory_rows(file).into_iter().enumerate() {
+                for (i, (id, kind, text)) in memory_rows(file.unwrap_or_default()).into_iter().enumerate() {
                     let forget = tr_shared("live_voice_memory_forget", &[("text", text.as_str())]);
                     list = list.child(div().flex().items_center().justify_between().gap(px(8.))
                         .child(div().flex_1().min_w_0().flex().flex_col()

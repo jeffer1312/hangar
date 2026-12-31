@@ -516,15 +516,11 @@ export const useLiveVoice = create<LiveVoiceStore>((set, get) => {
       if (!server) return;
       const sequence = ++memorySequence;
       updateView({ memory: { ...get().view.memory, loading: true, error: null } });
-      try {
-        const hangar = await voiceMemorySummary(server);
-        const entries = await listVoiceMemory(server);
-        if (sequence === memorySequence && sameServer(get().server, server))
-          updateView({ memory: { ...get().view.memory, entries, hangar, loading: false, error: null } });
-      } catch (error) {
-        if (sequence === memorySequence && sameServer(get().server, server))
-          updateView({ memory: { ...get().view.memory, loading: false, error: errorText(error) } });
-      }
+      const [hangar, entries] = await Promise.allSettled([voiceMemorySummary(server), listVoiceMemory(server)]);
+      if (sequence !== memorySequence || !sameServer(get().server, server)) return;
+      const failed = [hangar, entries].find(read => read.status === 'rejected');
+      updateView({ memory: { ...get().view.memory, loading: false, error: failed ? errorText(failed.reason) : null,
+        ...(hangar.status === 'fulfilled' && { hangar: hangar.value }), ...(entries.status === 'fulfilled' && { entries: entries.value }) } });
     },
     async forgetMemory(id) {
       const server = currentServer();
