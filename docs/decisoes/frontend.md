@@ -62,7 +62,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [Decisão](#configurações-começou-continua-saiu-e-voltou-a-tela-mostra-17122026).
 - **As linhas de "O que ele conferiu" (`Round.steps`) são texto do servidor em pt-BR e não viram
   chave**, como as mensagens do Assistente: título e detalhe chegam prontos e os clientes só
-  desenham. O que é da tela em volta delas (rótulos, "Detalhes técnicos") continua em `m.<chave>()`.
+  desenham. O que é da tela em volta delas (rótulos, "Detalhes técnicos") continua em `m.<chave>()`. O mesmo vale
+  para `done`, `doing` e `unfulfilled` da Voz ao vivo: o texto e os rótulos dos botões do aviso (`action`, `dismiss`).
   [Motivo](#o-que-ele-conferiu-é-texto-do-servidor-em-pt-br-17122026).
 - **O padrão de criação marcado no desktop é do servidor.** Modelo, esforço e permissão são
   publicados em `/api/session-defaults`, por provedor, motor e conta do motor; o APK lê o mesmo
@@ -268,7 +269,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [Motivo](#rodapé-de-uma-linha-e-o--na-caixa-de-mensagem-31122026).
 - **A orbe da voz tem dois lugares, o pé da lista e o do painel da direita (`voice_orb`), e a área cede a altura.** As áreas só deixam
   o lugar vazio (`orb_room`); quem pinta é a `OrbStage`, na raiz, para a animação não redesenhar área nenhuma. O estado sai de
-  `orb_state`, função pura do retrato da chamada. Sem lugar com altura (trilho, abas, página, janela baixa) vale a pílula da barra de cima.
+  `orb_state`, função pura do retrato da chamada; ao vivo só com o áudio daqui e a voz do servidor (`phase`) prontos, e a falha de uma
+  ação é o último estado. Sem lugar com altura (trilho, abas, página, janela baixa, faixa do assistente próprio de pé) vale a pílula da barra de cima.
+  A orbe fica embaixo de tudo o que flutua. Retrato, nível e relógio da chamada redesenham só a barra de cima e a raiz (`notify_areas`).
   A luz sai com `doing`, no começo da ação, e a linha fica acesa enquanto ela dura, em vermelho quando a ação é fechar (`action: "close"`);
   servidor antigo não manda `doing`, e a luz sai com o item novo de `done`. Forma parada não pede
   quadro. [Motivo](#orbe-da-voz-31122026).
@@ -509,8 +512,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   de uma sessão, que não desliga nada.** A página só pede ao
   app o que está em `window.hangarAssistant.features`; `session` abre uma sessão, e só com a página à vista.
   [Motivo](#assistente-próprio-junto-com-o-do-hangar-30122026).
-- **A conversa por voz é do app também no assistente próprio (`voice` em `features`).** A página pede `start`, `stop`, `mute` e `unmute`, e só à
-  vista; com `orb` e um retângulo ela desenha a orbe, e o app esconde a dele até ela mandar `null` ou sair da tela. O estado vai só
+- **A conversa por voz é do app também no assistente próprio (`voice` em `features`).** A página pede `start`, `stop`, `mute`, `unmute` e
+  `resolve`, e só à vista. `start`, `unmute` e `resolve` exigem um clique, tecla ou atalho da conversa nos 2 s antes, um gesto por pedido, porque
+  ligar a chamada é sempre gesto da pessoa. No macOS o app não vê o clique na página, e o pedido sem o atalho abre o cartão da voz para ela clicar.
+  Com `orb` e um retângulo ela desenha a orbe, e o app esconde a dele até ela mandar `null` ou sair da tela; a pílula da barra de cima continua. O estado vai só
   à página à vista, na origem configurada, quando muda, com o nível no máximo a 15 por segundo. `talk` continua para a página antiga.
   [Contrato](#orbe-da-voz-31122026).
 - **A chave do assistente próprio só vai ao quadro principal da origem ligada, em contexto seguro, quando a página a pede
@@ -1150,6 +1155,11 @@ português: as mensagens dele, o resumo e o fim da rodada já são texto do serv
 mandar dados estruturados (app, tipo de busca, datas, contagens) e escrever as frases e os plurais duas vezes, no
 desktop nativo e no Expo, para um texto que fica ao lado de mensagens que não se traduzem. Se o Assistente passar a
 falar outro idioma, as linhas acompanham pelo servidor.
+
+**Voz ao vivo (31/12/2026).** O que foi feito (`done`), a ação em curso (`doing`) e o aviso do que ela disse e não fez
+(`unfulfilled`) seguem a mesma exceção, inclusive os dois botões do aviso. A frase nasce no servidor, junto da ferramenta que
+agiu ("Fechou a sessão teste"), e o botão combina com ela ("Fechar agora", "Deixar aberta"). A voz é o Assistente falando
+português, e a frase fica ao lado da fala dele, que também não se traduz. O título do aviso e os rótulos em volta são chaves.
 
 ## Configurações do Expo: a regra das listas agrupadas sai (16/12/2026)
 
@@ -4011,15 +4021,20 @@ O dono pediu algo mais bonito que o cartão da voz e aprovou em vídeo a orbe: o
 por estado. No computador, dois lugares com encaixe no mais perto.
 
 - **Por que o lugar é cedido, e não flutuante.** Por cima da lista ou do painel, ela cobriria a sessão ou o arquivo que a pessoa lê.
-  Cada lugar cede 200 px, ou 256 px com os botões do aviso. Com menos de 560 px de janela não sobra altura útil, e a pílula fica.
+  Cada lugar cede 200 px, 256 px com os botões do aviso lado a lado ou 296 px com um embaixo do outro, quando a largura não dá para
+  os dois ("Interromper agora" e "Deixar trabalhando" em 300 px). Com menos de 560 px de janela não sobra altura útil, e a pílula fica.
 - **Por que na raiz.** As áreas da janela são guardadas entre quadros. Pintada dentro de uma, cada quadro da animação a redesenharia
   inteira, e a viagem não atravessaria a janela.
 - **Formas ponto a ponto.** Toda forma tem os mesmos 104 pontos, e a troca liga o ponto N de uma ao N da outra em 380 ms.
 - **O brilho é sombra desfocada** no nativo: o GPUI não tem gradiente radial.
 - **Ação rápida.** A luz leva 0,55 s até a linha. O "certo" espera por ela, mesmo que a sessão já tenha saído da lista.
 - **Movimento reduzido.** A forma troca sem viagem, luz nem ondulação; a linha da sessão ainda acende.
-- **Página do assistente próprio.** Recados da página: `{"type":"voice","action":"start"|"stop"|"mute"|"unmute"}` e
+- **Página do assistente próprio.** Recados da página: `{"type":"voice","action":"start"|"stop"|"mute"|"unmute"}`,
+  `{"type":"voice","action":"resolve","run":true|false}`, que responde ao último aviso que ela recebeu, e
   `{"type":"voice","action":"orb","rect":[x,y,largura,altura]|null}`, em px da página, com lado de 8 a 1024. O app responde pelo evento
   `hangar-assistant`: `{"type":"voice","state","text","level"}`, com `state` = `off`, `connecting`, `idle`, `listening`, `thinking`,
-  `speaking`, `acting`, `done`, `unfulfilled`, `muted`, `paused` ou `error`, `text` ou `null`, e `level` de 0 a 1.
+  `speaking`, `acting`, `done`, `unfulfilled`, `muted`, `paused` ou `error`, `text` ou `null`, e `level` de 0 a 1. Em `unfulfilled` vêm
+  também `action`, o rótulo de fazer agora ou `null` quando não dá, e `dismiss`, o de deixar como está.
+- **Falha de uma ação.** Ela não encerra a chamada. O servidor limpa a dele na fala seguinte, e o app faz o mesmo com a sua (ajuste
+  que não salvou): sem isso a orbe ficava no "!" até o fim.
 - **Sem prova ainda.** O nativo foi escrito sem compilar nem abrir o app.
