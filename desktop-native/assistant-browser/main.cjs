@@ -29,21 +29,22 @@ const isMicrophone = (kind, origin, media) => kind === 'media' && media.length >
 // O texto copiado chega ao sistema pelo app, que confere o clique; aqui a página só não pode receber erro.
 const allowed = (kind, origin, media) => kind === 'clipboard-sanitized-write' || isMicrophone(kind, origin, media);
 
-function guard(store) {
+function guard() {
+  const store = session.defaultSession;
   store.setPermissionRequestHandler((_, kind, answer, details) => answer(allowed(kind, details.securityOrigin ?? details.requestingUrl ?? '', details.mediaTypes ?? [])));
   store.setPermissionCheckHandler((_, kind, origin, details) => allowed(kind, details.securityOrigin ?? origin, details.mediaType ? [details.mediaType] : []));
   store.on('will-download', (event) => event.preventDefault());
 }
 
 class Page {
-  constructor(store) {
+  constructor() {
     this.number = ++created; this.target = `assistant-${this.number}`; this.session = `session-${this.target}`;
     this.size = { width: 1280, height: 800 }; this.casting = false; this.frame = 0; this.sent = null; this.waiting = null; this.first = null;
     this.window = new BrowserWindow({ ...this.size, show: false, frame: false, transparent: true, backgroundColor: '#00000000',
-      webPreferences: { session: store, offscreen: { useSharedTexture: true, deviceScaleFactor: 1 }, backgroundThrottling: false, sandbox: true } });
+      webPreferences: { offscreen: { useSharedTexture: true, deviceScaleFactor: 1 }, backgroundThrottling: false, sandbox: true } });
     this.web = this.window.webContents;
     this.web.setFrameRate(FPS);
-    this.web.on('paint', (event) => this.paint(event.texture));
+    this.web.on('paint', (event, _, image) => this.paint(event.texture, image));
     // Aba ou janela nova abre no mesmo lugar: não há onde mostrá-la.
     this.web.setWindowOpenHandler(({ url }) => { if (/^https?:/i.test(url)) this.web.loadURL(url).catch(() => {}); return { action: 'deny' }; });
     this.web.debugger.attach('1.3');
@@ -64,9 +65,13 @@ class Page {
     try { return await painted; } catch (error) { this.window.destroy(); throw error; } finally { this.first = null; if (!this.web.isDestroyed()) this.web.stopPainting(); }
   }
 
-  paint(texture) {
-    if (this.first) return texture ? this.first.resolve(this.deliver(texture)) : this.first.reject(new Error('o Electron pinta sem a placa de vídeo'));
-    if (!texture) return;
+  paint(texture, image) {
+    if (!texture) {
+      // O primeiro aviso de toda página vem vazio; imagem pronta é que diz que a placa ficou de fora.
+      if (!image.isEmpty()) this.first?.reject(new Error('o Electron pinta sem a placa de vídeo'));
+      return;
+    }
+    if (this.first) return this.first.resolve(this.deliver(texture));
     if (!this.casting) return texture.release();
     // O que espera a vez é sempre o mais novo: perder o último deixaria a tela parada num quadro velho.
     if (this.sent) { this.waiting?.release(); this.waiting = texture; return; }
@@ -128,11 +133,11 @@ const browser = {
   'Browser.setPermission': ({ permission, setting, origin }) => { if (permission?.name === 'microphone') microphone = setting === 'granted' ? origin : null; return {}; },
   'Browser.getWindowForTarget': ({ targetId }) => ({ windowId: found(targetId).number, bounds: {} }),
   'Browser.setWindowBounds': ({ windowId, bounds }) => { found(`assistant-${windowId}`).resize(bounds); return {}; },
-  'Browser.close': async () => { const kept = session.fromPath(`${profile}/Default`); kept.flushStorageData(); await kept.cookies.flushStore(); setImmediate(() => app.exit(0)); return {}; },
+  'Browser.close': async () => { session.defaultSession.flushStorageData(); await session.defaultSession.cookies.flushStore(); setImmediate(() => app.exit(0)); return {}; },
   'Storage.getCookies': store('Storage.getCookies'),
   'Storage.setCookies': store('Storage.setCookies'),
   'Target.getTargets': () => ({ targetInfos: [] }),
-  'Target.createTarget': async () => { const page = new Page(session.fromPath(`${profile}/Default`)); return { shared: await page.open(), targetId: page.target }; },
+  'Target.createTarget': async () => { const page = new Page(); return { shared: await page.open(), targetId: page.target }; },
   'Target.attachToTarget': ({ targetId }) => ({ sessionId: found(targetId).session }),
   'Target.closeTarget': ({ targetId }) => { const page = pages.get(targetId); if (page) setImmediate(() => page.window.destroy()); return { success: !!page }; },
 };
@@ -158,7 +163,7 @@ async function handle({ id, method, params = {}, sessionId }) {
 
 app.on('window-all-closed', () => {});
 app.whenReady().then(() => {
-  guard(session.fromPath(`${profile}/Default`));
+  guard();
   const input = new net.Socket({ fd: 3, readable: true, writable: false });
   let rest = Buffer.alloc(0);
   input.on('data', (chunk) => {

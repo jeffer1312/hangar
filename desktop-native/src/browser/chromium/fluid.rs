@@ -63,12 +63,13 @@ pub fn args(profile: &Path, scale: &str) -> Vec<String> {
 /// (`carry::bring`), porque o Electron não lê os que o Chromium cifrou. Devolve o banco deles.
 pub fn seed(profile: &Path, chromium: &Path) -> Option<PathBuf> {
     if profile.join(BROUGHT).exists() { return None; }
-    let (from, to) = (chromium.join("Default"), profile.join("Default"));
+    let from = chromium.join("Default");
     for name in ["Local Storage", "IndexedDB"] {
-        if !from.join(name).is_dir() || to.join(name).exists() { continue; }
-        if let Err(error) = copy_folder(&from.join(name), &to.join(name)) {
+        let to = profile.join(name);
+        if !from.join(name).is_dir() || to.exists() { continue; }
+        if let Err(error) = copy_folder(&from.join(name), &to) {
             crate::log_line(&format!("assistant: {name} not brought from Chromium: {error}"));
-            let _ = std::fs::remove_dir_all(to.join(name));
+            let _ = std::fs::remove_dir_all(&to);
         }
     }
     Some([from.join("Network/Cookies"), from.join("Cookies")].into_iter().find(|file| file.is_file()).unwrap_or_default())
@@ -151,11 +152,11 @@ mod tests {
         std::fs::write(old.join("Default/Local Storage/leveldb/000003.log"), "chave").unwrap();
         std::fs::write(old.join("Default/Cookies"), "banco").unwrap();
         assert_eq!(seed(&new, &old), Some(old.join("Default/Cookies")));
-        assert_eq!(std::fs::read(new.join("Default/Local Storage/leveldb/000003.log")).unwrap(), b"chave");
+        assert_eq!(std::fs::read(new.join("Local Storage/leveldb/000003.log")).unwrap(), b"chave");
         // O que a página gravou no novo não é trocado pelo velho, mesmo antes de os cookies chegarem.
-        std::fs::write(new.join("Default/Local Storage/leveldb/000003.log"), "nova").unwrap();
+        std::fs::write(new.join("Local Storage/leveldb/000003.log"), "nova").unwrap();
         assert!(seed(&new, &old).is_some());
-        assert_eq!(std::fs::read(new.join("Default/Local Storage/leveldb/000003.log")).unwrap(), b"nova");
+        assert_eq!(std::fs::read(new.join("Local Storage/leveldb/000003.log")).unwrap(), b"nova");
         brought(&new);
         assert_eq!(seed(&new, &old), None);
     }
