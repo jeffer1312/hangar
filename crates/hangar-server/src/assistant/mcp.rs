@@ -12,9 +12,9 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use chrono::Utc;
-use hangar_api::assistant::{AgentMessage, Card, CardBody, DoneAction, Filtered, FollowUpEvent, IntegrationLogo, Message, MessageKind, PendingAsk, RoundCall,
+use hangar_api::assistant::{AgentMessage, Card, CardBody, DoneAction, Filtered, FollowUpEvent, IntegrationLogo, Message, MessageKind, Pending, PendingAsk, RoundCall,
     RoundTrigger};
-use hangar_assistant::personal::{ChatRead, ReplyBlock, SOURCE as WHATSAPP_SOURCE, WHATSAPP_REPLY, reply_block, shown_name};
+use hangar_assistant::personal::{ChatRead, ReplyBlock, SOURCE as WHATSAPP_SOURCE, WHATSAPP_REPLY, is_about, reply_block, shown_name};
 use hangar_assistant::zap::{NEWCOMER, ReplyRoute, ZAP_CALL_OWNER, ZAP_NOTIFY, ZAP_REPLY};
 use hangar_assistant::{
     Change, HangarToolKind as Kind, JOURNAL_SEARCH_MAX, JournalKind, JournalPatch, JournalRecord, JournalStatus,
@@ -301,9 +301,10 @@ const WHATSAPP_DOWN: [&str; 3] = ["whatsapp_off", "whatsapp_unreachable", "whats
 static WHATSAPP_TOOL: LazyLock<Tool> = LazyLock::new(|| {
     let text = json!({"type": "string"});
     tool(WHATSAPP_REPLY, "Prepara uma resposta pelo WhatsApp pessoal do dono: vira cartão e só sai quando ele aprova, mesmo quando ele \
-pediu. chat: o jid da conversa, como whatsapp_chats e whatsapp_read o trazem; text: a mensagem pronta, do jeito que ele escreve. Um cartão \
+pediu. chat: o jid da conversa, como whatsapp_chats e whatsapp_read o trazem; text: a mensagem pronta, do jeito que ele escreve; \
+message_id: em grupo, o id da mensagem respondida (o cartão sai sozinho se o dono responder a ela pelo celular). Um cartão \
 aberto por conversa: o novo toma o lugar do anterior. Devolve o card_id, que o assistant_post cita como \
-[título](assistant-card:<card_id>).", false, json!({"chat": text, "text": text}), &["chat", "text"])
+[título](assistant-card:<card_id>).", false, json!({"chat": text, "text": text, "message_id": text}), &["chat", "text"])
 });
 
 const RESTRICTED: &str = "restrita a projetos: o Assistente não roda dentro de um projeto";
@@ -507,6 +508,7 @@ struct ZapReplyArgs {
 struct WhatsappReplyArgs {
     chat: String,
     text: String,
+    message_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -677,7 +679,15 @@ impl Handler {
             "assistant_post" => {
                 let a: PostArgs = parse(raw)?;
                 let message = self.in_round(round, move |store, round_id, writes| {
+                    // Antes de postar: a falha aqui não deixa o recado gravado com a chamada em erro.
+                    let cited = store.pendings(&a.pendings, Utc::now())?;
                     let message = store.add_post(&a.text, Some(round_id), a.summary, a.pendings, a.filtered, Utc::now())?;
+                    // O resumo também cita a pendência antiga, que nada diz da mensagem que chegou depois dela.
+                    let covers = |pending: &Pending| writes.chats_read.iter().any(|read| {
+                        is_about(&pending.key, &read.chat) && hangar_assistant::parse_stamp(&pending.at).is_some_and(|at| at >= read.last())
+                    });
+                    let told: Vec<String> = cited.into_iter().filter(covers).map(|pending| pending.key).collect();
+                    writes.told.extend(told);
                     if a.notify {
                         writes.notify = Some((message.id.clone(), message.text.clone()));
                     }
@@ -703,7 +713,10 @@ impl Handler {
                 let (pending, change) = self
                     .in_round(round, move |store, _, writes| {
                         let tracked = store.track_pending(track, Utc::now())?;
-                        writes.acted |= matches!(tracked.1, Change::New | Change::Reopened);
+                        if matches!(tracked.1, Change::New | Change::Reopened) {
+                            writes.acted = true;
+                            writes.told.push(tracked.0.key.clone());
+                        }
                         Ok(tracked)
                     })
                     .await?;
@@ -1112,10 +1125,14 @@ impl Handler {
                 None => {}
             }
         }
+        // O que chegou enquanto ela escrevia ficou fora da resposta. Sem ter lido a conversa, vale a última mensagem de agora.
+        let read_at = self.st.assistant.chat_read_until(&round.id, chat).map_or_else(|| page["messages"][0]["at"].clone(), |at| json!(hangar_assistant::stamp(at)));
         let mut raw = JsonObject::new();
         raw.insert("chat".into(), json!(chat));
         raw.insert("name".into(), json!(shown_name(page["name"].as_str().unwrap_or_default())));
         raw.insert("text".into(), json!(text));
+        raw.insert("read_at".into(), read_at);
+        raw.insert("message_id".into(), json!(args.message_id));
         self.propose_hangar(round, WHATSAPP_REPLY, raw, REASON_WHATSAPP_REPLY).await
     }
 
@@ -1309,10 +1326,10 @@ impl Handler {
                 return Ok(result);
             }
         }
-        let since = raw.get("since").and_then(Value::as_str).map(str::to_owned);
+        let asked = matches!(name, "whatsapp_chats" | "whatsapp_read").then(|| Value::Object(raw.clone()));
         let result = self.run_hangar(name, raw).await;
-        if matches!(name, "whatsapp_chats" | "whatsapp_read") {
-            self.note_whatsapp(round, name, since.as_deref(), &result);
+        if let Some(asked) = &asked {
+            self.note_whatsapp(round, name, asked, &result);
         }
         if result.is_error != Some(true)
             && let Some((target, reply)) = seen
@@ -1324,7 +1341,7 @@ impl Handler {
 
     /// Guarda o que a rodada leu do WhatsApp pessoal: o fim dela avança o vigia, e a leitura que não saiu faz a próxima
     /// rodada cobrir o buraco.
-    fn note_whatsapp(&self, round: &ActiveRound, name: &str, since: Option<&str>, result: &CallToolResult) {
+    fn note_whatsapp(&self, round: &ActiveRound, name: &str, asked: &Value, result: &CallToolResult) {
         let assistant = &self.st.assistant;
         if result.is_error == Some(true) {
             let text = result.content.first().and_then(|c| c.as_text()).map(|t| t.text.as_str()).unwrap_or_default();
@@ -1334,7 +1351,7 @@ impl Handler {
             }
         } else if name == "whatsapp_chats" {
             assistant.whatsapp_read(&round.id, true);
-        } else if let Some(read) = result.structured_content.as_ref().and_then(|page| ChatRead::of(page, since)) {
+        } else if let Some(read) = result.structured_content.as_ref().and_then(|page| ChatRead::of(page, asked)) {
             assistant.chat_read(&round.id, read);
         }
     }
@@ -1727,6 +1744,11 @@ impl Handler {
                     None => store.add_message(MessageKind::Assistant, "", Some(round_id), Some(card), now)?,
                 };
                 writes.cards = true;
+                if let Some(Card { body: CardBody::Action { tool, arguments, .. }, .. }) = &message.card
+                    && tool == WHATSAPP_REPLY
+                {
+                    writes.told.extend(arguments["chat"].as_str().map(str::to_owned));
+                }
                 if let Some(saved_card) = &message.card {
                     let mut record = journal_from_card(round_id, saved_card, third_party, &local_machine);
                     if is_owner {

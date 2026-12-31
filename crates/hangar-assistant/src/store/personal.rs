@@ -4,9 +4,10 @@ use chrono::{DateTime, Utc};
 use hangar_api::assistant::{Card, CardBody, CardState, Message, WatchedChat, WhatsappNumber};
 use hangar_core::phone::same_jid;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use serde_json::Value;
 
 use super::{Store, mark_superseded, notify_card_changed, read_bodies, read_settings, write_message};
-use crate::personal::{ChatRead, Look, Mark, WHATSAPP_REPLY};
+use crate::personal::{ChatRead, Look, Mark, WHATSAPP_REPLY, owner_replied};
 use crate::{Error, parse_stamp, stamp};
 
 /// A última rodada que leu o WhatsApp pessoal inteiro (`marks`): a que não o leu não encolhe a janela da seguinte.
@@ -34,12 +35,25 @@ fn read_mark(row: &Row<'_>, first: usize) -> rusqlite::Result<Option<Mark>> {
     Ok(parse_stamp(&entered).zip(parse_stamp(&at)).zip(serde_json::from_str(&ids).ok()).map(|((entered, at), ids)| Mark { entered, at, ids }))
 }
 
-/// O cartão de resposta aberto da mensagem, com a conversa dele e a hora em que nasceu.
-fn open_reply(message: &Message) -> Option<(&str, DateTime<Utc>)> {
+/// O que o cartão de resposta aberto guarda para saber que o dono já respondeu por fora.
+struct OpenReply<'a> {
+    chat: &'a str,
+    /// Até onde a rodada tinha lido ao escrever a resposta.
+    read_at: DateTime<Utc>,
+    message_id: Option<&'a str>,
+}
+
+fn open_reply(message: &Message) -> Option<OpenReply<'_>> {
     let card = message.card.as_ref().filter(|card| card.state == CardState::Open)?;
     let CardBody::Action { tool, arguments, .. } = &card.body else { return None };
     (tool == WHATSAPP_REPLY).then_some(())?;
-    Some((arguments.get("chat")?.as_str()?, parse_stamp(&message.at)?))
+    let field = |key: &str| arguments.get(key).and_then(Value::as_str);
+    Some(OpenReply { chat: field("chat")?, read_at: parse_stamp(field("read_at")?)?, message_id: field("message_id") })
+}
+
+fn mark_of(connection: &Connection, jid: &str) -> Result<Option<Mark>, Error> {
+    let mark = connection.query_row(&format!("SELECT {MARK_COLUMNS} FROM personal_chats WHERE jid = ?1"), [jid], |row| read_mark(row, 0)).optional()?;
+    Ok(mark.flatten())
 }
 
 fn open_cards(connection: &Connection) -> Result<Vec<Message>, Error> {
@@ -61,17 +75,15 @@ impl Store {
             }
             let mut marks = Vec::with_capacity(jids.len());
             for jid in jids {
-                let mark = tx
-                    .query_row(&format!("SELECT {MARK_COLUMNS} FROM personal_chats WHERE jid = ?1"), [jid], |row| read_mark(row, 0))
-                    .optional()?
-                    .flatten();
-                let mark = match mark {
+                let mark = match mark_of(tx, jid)? {
                     Some(mark) => mark,
                     None => {
                         tx.execute(
                             "INSERT OR REPLACE INTO personal_chats(jid, chat, entered_at, seen_at, seen_ids, since) VALUES(?1, ?1, ?2, ?2, '[]', NULL)",
                             params![jid, stamp(now)],
                         )?;
+                        // Como o banco a devolve, até o segundo: `personal_looked` compara as duas.
+                        let now = parse_stamp(&stamp(now)).unwrap_or(now);
                         Mark { entered: now, at: now, ids: Vec::new() }
                     }
                 };
@@ -81,14 +93,18 @@ impl Store {
         })
     }
 
-    /// Grava o que a leitura de `jid` mostrou. A marca anda junto com o pedido de rodada: um reinício não repete a mensagem.
-    /// Devolve se a conversa espera rodada.
+    /// Grava o que a leitura de `jid` a partir de `mark` mostrou. A marca anda junto com o pedido de rodada: um reinício não
+    /// repete a mensagem. Uma rodada que andou a marca no meio já leu isso, e a leitura é descartada. Devolve se a conversa
+    /// espera rodada.
     ///
     /// # Errors
     ///
     /// `assistant_unavailable` quando o banco falha.
-    pub fn personal_looked(&self, jid: &str, look: &Look) -> Result<bool, Error> {
+    pub fn personal_looked(&self, jid: &str, mark: &Mark, look: &Look) -> Result<bool, Error> {
         self.transaction(|tx| {
+            if mark_of(tx, jid)?.as_ref() != Some(mark) {
+                return Ok(false);
+            }
             if let Some((own, after)) = look.answered {
                 tx.execute("UPDATE personal_chats SET since = ?1 WHERE jid = ?2 AND since <= ?3", params![after.map(stamp), jid, stamp(own)])?;
             }
@@ -105,7 +121,7 @@ impl Store {
         })
     }
 
-    /// Uma rodada que terminou bem leu `reads`: o vigia não acorda outra pelas mesmas mensagens.
+    /// Uma rodada que terminou bem leu `reads` e as levou ao dono: o vigia não acorda outra pelas mesmas mensagens.
     ///
     /// # Errors
     ///
@@ -196,7 +212,7 @@ impl Store {
         Ok(())
     }
 
-    /// As conversas com cartão de resposta aberto e a hora do mais antigo de cada uma.
+    /// As conversas com cartão de resposta aberto e desde quando reler cada uma.
     ///
     /// # Errors
     ///
@@ -204,25 +220,25 @@ impl Store {
     pub fn open_replies(&self) -> Result<Vec<(String, DateTime<Utc>)>, Error> {
         let mut chats: Vec<(String, DateTime<Utc>)> = Vec::new();
         for message in open_cards(&self.lock()?)? {
-            let Some((chat, at)) = open_reply(&message) else { continue };
+            let Some(OpenReply { chat, read_at, .. }) = open_reply(&message) else { continue };
             match chats.iter_mut().find(|(known, _)| known == chat) {
-                Some((_, first)) => *first = at.min(*first),
-                None => chats.push((chat.to_owned(), at)),
+                Some((_, first)) => *first = read_at.min(*first),
+                None => chats.push((chat.to_owned(), read_at)),
             }
         }
         Ok(chats)
     }
 
-    /// O dono escreveu em `chat` às `own`: as respostas propostas antes disso não servem mais. Devolve quantas fechou.
+    /// Fecha as respostas de `chat` que o dono já deu por fora, pelas mensagens de `page` ([`owner_replied`]). Devolve quantas.
     ///
     /// # Errors
     ///
     /// `assistant_unavailable` quando o banco falha.
-    pub fn close_answered_replies(&self, chat: &str, own: DateTime<Utc>, now: DateTime<Utc>) -> Result<usize, Error> {
+    pub fn close_answered_replies(&self, chat: &str, page: &Value, now: DateTime<Utc>) -> Result<usize, Error> {
         self.transaction(|tx| {
             let mut closed = 0;
             for mut message in open_cards(tx)? {
-                if !open_reply(&message).is_some_and(|(card_chat, at)| card_chat == chat && at < own) {
+                if !open_reply(&message).is_some_and(|reply| reply.chat == chat && owner_replied(page, chat, reply.read_at, reply.message_id)) {
                     continue;
                 }
                 let Some(card) = message.card.as_mut() else { continue };

@@ -948,7 +948,7 @@ async fn assistant_whatsapp_reply_follows_who_asked_for_the_round() {
 }
 
 /// A volta do vigia fecha a resposta que o dono já deu pelo celular, põe a conversa na fila mesmo com os avisos do Assistente
-/// desligados, e a rodada agendada que a lê tira o pedido dela e guarda até onde leu.
+/// desligados, e a rodada agendada que a leva ao dono tira o pedido dela. A que só a leu deixa o aviso com o vigia.
 #[tokio::test(flavor = "multi_thread")]
 async fn assistant_personal_watch_and_the_scheduled_round_do_not_repeat_each_other() {
     const ANA: &str = "5511999990012@s.whatsapp.net";
@@ -964,7 +964,7 @@ async fn assistant_personal_watch_and_the_scheduled_round_do_not_repeat_each_oth
         .body(json!({"session": "assistant", "muted": true}).to_string()).send().await.unwrap();
     assert_eq!(muted.status(), 200);
     let body = CardBody::Action { integration: "Hangar".into(), tool: "whatsapp_reply".into(), preview: "Responder a Ana".into(),
-        arguments: json!({"chat": ANA, "text": "Chego às 15h."}), config_fingerprint: String::new() };
+        arguments: json!({"chat": ANA, "text": "Chego às 15h.", "read_at": at(0).to_rfc3339()}), config_fingerprint: String::new() };
     let card = store.add_message(MessageKind::Assistant, "", None, Some(body), at(1)).unwrap().card.unwrap().id;
     let shared: hangar_assistant_service::SharedHost = scene.state.clone();
     let watch = |minute: u32| hangar_assistant_service::personal::pass(&shared, at(minute));
@@ -977,12 +977,29 @@ async fn assistant_personal_watch_and_the_scheduled_round_do_not_repeat_each_oth
     assert_eq!(store.card(&card).unwrap().state, CardState::Hidden, "respondida pelo celular");
     assert_eq!(store.queued_personal().unwrap().len(), 1, "o que veio depois da resposta pede rodada");
 
-    let model = Calls { addr: scene.addr, calls: vec![("whatsapp_chats", json!({})), ("whatsapp_read", json!({"chat": ANA}))], replies: Mutex::default() };
+    let read = vec![("whatsapp_chats", json!({})), ("whatsapp_read", json!({"chat": ANA}))];
+    let model = Calls { addr: scene.addr, calls: read.clone(), replies: Mutex::default() };
+    let asked = AgentMessage { seq: 7, id: "H7".into(), contact: "Dono".into(), text: "quem me escreveu?".into(), owner: true, group: false, kind: None, watch: None };
+    run_round_from(&scene.state, &model, RoundTrigger::Manual, None, Some(RoundOrigin::Whatsapp { messages: vec![asked] }), at(11)).await.unwrap();
+    assert_eq!(store.whatsapp_read_at().unwrap(), None, "a pergunta do dono não conferiu a janela inteira");
     run_round_from(&scene.state, &model, RoundTrigger::Schedule, None, None, at(12)).await.unwrap();
-    assert!(store.queued_personal().unwrap().is_empty(), "a rodada já a leu");
     assert_eq!(store.whatsapp_read_at().unwrap(), Some(at(12)));
+    assert_eq!(store.queued_personal().unwrap().len(), 1, "lida e não contada ao dono: o vigia ainda avisa");
+    let pending = json!({"key": format!("whatsapp:{ANA}:A3"), "kind": "waiting", "source": "whatsapp", "who": "Ana", "title": "Dizer a hora",
+        "why": "Perguntou a hora", "at": at(6).to_rfc3339()});
+    let model = Calls { addr: scene.addr, calls: [read, vec![("assistant_pending_track", pending)]].concat(), replies: Mutex::default() };
+    run_round_from(&scene.state, &model, RoundTrigger::Schedule, None, None, at(13)).await.unwrap();
+    assert!(store.queued_personal().unwrap().is_empty(), "a rodada a levou ao dono");
     watch(20).await.unwrap();
     assert!(store.queued_personal().unwrap().is_empty(), "a mesma mensagem não pede outra");
+
+    messages.lock().unwrap().push(message("A4", 21, false));
+    watch(23).await.unwrap();
+    let old = store.tracked_pendings(at(23)).unwrap().pop().unwrap().id;
+    let post = ("assistant_post", json!({"text": "Bom dia.", "pendings": [old]}));
+    let model = Calls { addr: scene.addr, calls: vec![("whatsapp_read", json!({"chat": ANA})), post], replies: Mutex::default() };
+    run_round_from(&scene.state, &model, RoundTrigger::Schedule, None, None, at(24)).await.unwrap();
+    assert_eq!(store.queued_personal().unwrap().len(), 1, "citar a pendência antiga não conta a mensagem nova");
     scene.shutdown().await;
 }
 

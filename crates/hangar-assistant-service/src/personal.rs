@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use hangar_api::assistant::WhatsappNumber;
-use hangar_assistant::personal::{last_own, look};
+use hangar_assistant::personal::look;
 use hangar_assistant::{Error, stamp};
 use serde_json::{Value, json};
 
@@ -78,8 +78,7 @@ pub async fn pass(st: &SharedHost, now: DateTime<Utc>) -> Result<(), String> {
     for (chat, at) in replies {
         match read(st, &chat, at).await {
             Ok(page) => {
-                let Some(own) = last_own(&page) else { continue };
-                if with_store(st, move |store| store.close_answered_replies(&chat, own, now)).await.map_err(code_of)? > 0 {
+                if with_store(st, move |store| store.close_answered_replies(&chat, &page, now)).await.map_err(code_of)? > 0 {
                     st.assistant().mark_changed();
                 }
             }
@@ -100,7 +99,7 @@ pub async fn pass(st: &SharedHost, now: DateTime<Utc>) -> Result<(), String> {
         if seen.answered.is_none() && seen.news.is_none() {
             continue;
         }
-        queued |= with_store(st, move |store| store.personal_looked(&jid, &seen)).await.map_err(code_of)?;
+        queued |= with_store(st, move |store| store.personal_looked(&jid, &mark, &seen)).await.map_err(code_of)?;
     }
     if queued && let Some(dispatch) = st.assistant().dispatch() {
         dispatch.personal_queued();
@@ -109,16 +108,18 @@ pub async fn pass(st: &SharedHost, now: DateTime<Utc>) -> Result<(), String> {
 }
 
 async fn read(st: &SharedHost, chat: &str, since: DateTime<Utc>) -> Result<Value, String> {
-    whole(|before| st.clone().personal_messages(chat.to_owned(), stamp(since), before)).await
+    whole(chat, |chat, before| st.clone().personal_messages(chat, stamp(since), before)).await
 }
 
-/// A conversa inteira, das páginas mais novas às mais velhas: o serviço corta em `more`.
-async fn whole<F: Future<Output = Result<Value, String>>>(page: impl Fn(Option<String>) -> F) -> Result<Value, String> {
-    let mut whole = page(None).await?;
+/// A conversa inteira, das páginas mais novas às mais velhas: o serviço corta em `more`. As seguintes saem pela conversa que a
+/// primeira achou, que pode não ter o nono dígito de `chat`: o id de onde seguir só existe nela.
+async fn whole<F: Future<Output = Result<Value, String>>>(chat: &str, page: impl Fn(String, Option<String>) -> F) -> Result<Value, String> {
+    let mut whole = page(chat.to_owned(), None).await?;
+    let found = whole["chat"].as_str().unwrap_or(chat).to_owned();
     for _ in 1..PAGES {
         let first = whole["messages"][0]["id"].as_str().filter(|_| whole["more"] == true).map(str::to_owned);
         let Some(first) = first else { break };
-        let older = page(Some(first)).await?;
+        let older = page(found.clone(), Some(first)).await?;
         let mut messages = older["messages"].as_array().cloned().unwrap_or_default();
         messages.extend(whole["messages"].as_array().cloned().unwrap_or_default());
         whole["messages"] = json!(messages);
@@ -133,12 +134,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_chat_with_more_pages_is_read_to_the_oldest() {
-        let page = |id: &str, more: bool| json!({"chat": "c", "messages": [{"id": id}], "more": more});
-        let read = whole(|before| {
-            std::future::ready(Ok(match before.as_deref() {
-                None => page("A3", true),
-                Some("A3") => page("A2", true),
-                Some("A2") => page("A1", false),
+        let page = |id: &str, more: bool| json!({"chat": "real", "messages": [{"id": id}], "more": more});
+        let read = whole("digitado", |chat, before| {
+            std::future::ready(Ok(match (chat.as_str(), before.as_deref()) {
+                ("digitado", None) => page("A3", true),
+                ("real", Some("A3")) => page("A2", true),
+                ("real", Some("A2")) => page("A1", false),
                 other => panic!("página a mais: {other:?}"),
             }))
         })

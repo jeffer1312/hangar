@@ -699,7 +699,8 @@ impl Store {
     /// `open` → `started` (tarefa) | `approved` (ação, ou tarefa com destino) | `hidden`; `approved` → `sent` |
     /// `uncertain` | `failed`, e o envio que certamente não saiu volta `approved` → `open` com o erro, para o dono mandar de
     /// novo (na tarefa, também para outro destino); `hidden` descartado pelo dono → `open` (o Desfazer). Os outros estados são finais.
-    /// A tarefa que falha ou volta perde a sessão: ela não recebeu o pedido.
+    /// A tarefa que falha ou volta perde a sessão: ela não recebeu o pedido. Com um cartão mais novo do mesmo assunto, o que
+    /// voltaria a `open` fica substituído por ele.
     ///
     /// # Errors
     ///
@@ -756,6 +757,7 @@ impl Store {
             if let Err(err) = check_transition(card, next) {
                 return Ok(Err(err));
             }
+            let returned = card.state == CardState::Approved && next == CardState::Open;
             card.state = next;
             if matches!(next, CardState::Sent | CardState::Uncertain | CardState::Failed) {
                 forget_used_code(card);
@@ -764,8 +766,11 @@ impl Store {
             if matches!(next, CardState::Failed | CardState::Open) && matches!(card.body, CardBody::Task { .. }) {
                 card.session = None;
             }
-            let updated = card.clone();
             let msg_seq = message_seq(tx, &message.id)?;
+            if returned && let Some(newer) = newer_card(tx, card.topic_key.as_deref(), msg_seq)? {
+                mark_superseded(card, &newer);
+            }
+            let updated = card.clone();
             write_message(tx, &message)?;
             notify_card_changed(tx, &updated, now)?;
             // Quando um envio conclui em `sent`, fecha apenas propostas anteriores (`seq < msg_seq`) do mesmo assunto
@@ -1916,6 +1921,16 @@ fn supersede_open_tx(
         }
     }
     Ok(count)
+}
+
+/// O cartão mais novo do assunto `topic_key` depois da mensagem `seq`.
+fn newer_card(tx: &Transaction<'_>, topic_key: Option<&str>, seq: i64) -> Result<Option<String>, Error> {
+    let newer = tx.query_row(
+        "SELECT card_id FROM messages WHERE card_id IS NOT NULL AND seq > ?1 AND json_extract(body, '$.card.topic_key') = ?2 ORDER BY seq DESC LIMIT 1",
+        params![seq, topic_key],
+        |row| row.get(0),
+    );
+    Ok(newer.optional()?)
 }
 
 /// Mensagem nova: o cartão dela nasce `open`.

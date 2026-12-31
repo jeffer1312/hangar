@@ -56,6 +56,8 @@ struct Said {
     at: DateTime<Utc>,
     id: String,
     own: bool,
+    /// A mensagem que ela cita.
+    reply_to: Option<String>,
 }
 
 /// As mensagens de `GET /v1/messages`, pela hora. A reação não pede resposta e fica de fora.
@@ -66,17 +68,30 @@ fn said(page: &Value) -> Vec<Said> {
         .flatten()
         .filter(|message| message["kind"] != "reaction")
         .filter_map(|message| {
-            Some(Said { at: crate::parse_stamp(message["at"].as_str()?)?, id: message["id"].as_str()?.to_owned(), own: message["from_me"] == true })
+            Some(Said {
+                at: crate::parse_stamp(message["at"].as_str()?)?,
+                id: message["id"].as_str()?.to_owned(),
+                own: message["from_me"] == true,
+                reply_to: message["reply_to"].as_str().map(str::to_owned),
+            })
         })
         .collect();
     messages.sort_by_key(|message| message.at);
     messages
 }
 
-/// A hora da última mensagem do dono na página.
+/// O dono já respondeu em `chat` depois de `read_at`, até onde a rodada tinha lido. No grupo ele fala de tudo: só conta a
+/// mensagem que cita `message_id`, a respondida.
 #[must_use]
-pub fn last_own(page: &Value) -> Option<DateTime<Utc>> {
-    said(page).iter().rev().find(|message| message.own).map(|message| message.at)
+pub fn owner_replied(page: &Value, chat: &str, read_at: DateTime<Utc>, message_id: Option<&str>) -> bool {
+    let cites = |message: &Said| message_id.is_some() && message.reply_to.as_deref() == message_id;
+    said(page).iter().any(|message| message.own && message.at > read_at && (!is_group(chat) || cites(message)))
+}
+
+/// A chave da pendência (`whatsapp:<chat>:<id>`), ou o próprio JID, é da conversa `chat`.
+#[must_use]
+pub fn is_about(key: &str, chat: &str) -> bool {
+    key.split(':').any(|part| same_jid(part, chat))
 }
 
 /// O que uma leitura da conversa mostrou.
@@ -113,30 +128,51 @@ pub fn look(page: &Value, mark: &Mark, now: DateTime<Utc>) -> Look {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChatRead {
     pub chat: String,
-    /// Daqui em diante nada ficou de fora.
+    /// Daqui até o fim do trecho nada ficou de fora.
     from: DateTime<Utc>,
+    /// O trecho acaba logo antes desta mensagem (`before_id`).
+    before: Option<String>,
+    /// O trecho acaba nesta hora (`until`).
+    until: Option<String>,
     messages: Vec<Said>,
 }
 
 impl ChatRead {
-    /// O retorno de `whatsapp_read`, pedido com `since`; `None` sem mensagem nenhuma.
+    /// O retorno de `whatsapp_read` aos argumentos `asked`; `None` sem mensagem nenhuma.
     #[must_use]
-    pub fn of(page: &Value, since: Option<&str>) -> Option<Self> {
+    pub fn of(page: &Value, asked: &Value) -> Option<Self> {
+        let field = |key: &str| asked[key].as_str().filter(|value| !value.is_empty());
         let messages = said(page);
         let first = messages.first()?.at;
         let cut = page["more"] == true || page["truncated"] == true;
-        let from = match since {
+        let from = match field("since") {
             _ if cut => first,
             Some(since) => crate::parse_stamp(since).unwrap_or(first),
             None => DateTime::<Utc>::MIN_UTC,
         };
-        Some(Self { chat: page["chat"].as_str()?.to_owned(), from, messages })
+        let [before, until] = ["before_id", "until"].map(|key| field(key).map(str::to_owned));
+        Some(Self { chat: page["chat"].as_str()?.to_owned(), from, before, until, messages })
     }
 
-    /// Outra página da mesma conversa.
+    /// Outra página da mesma conversa. Com um buraco entre as duas fica a mais nova: ninguém leu o que está no meio.
     pub fn join(&mut self, other: Self) {
-        self.from = self.from.min(other.from);
-        self.messages.extend(other.messages);
+        let older = if other.last() > self.last() { std::mem::replace(self, other) } else { other };
+        if older.reaches(self) {
+            self.from = self.from.min(older.from);
+            self.messages.extend(older.messages);
+        }
+    }
+
+    /// O trecho vai até o começo de `newer`.
+    fn reaches(&self, newer: &Self) -> bool {
+        self.before.as_ref().is_none_or(|before| newer.messages.iter().any(|message| message.id == *before))
+            && self.until.as_deref().is_none_or(|until| crate::parse_stamp(until).is_some_and(|until| until >= newer.from))
+    }
+
+    /// A hora da última mensagem lida.
+    #[must_use]
+    pub fn last(&self) -> DateTime<Utc> {
+        self.messages.iter().map(|message| message.at).max().unwrap_or(self.from)
     }
 
     /// A marca depois da leitura; `None` quando ela pulou mensagens que o vigia ainda não viu.
@@ -148,7 +184,7 @@ impl ChatRead {
     /// O que sobra na fila de quem esperava desde `since`, com a última mensagem vista em `seen`.
     #[must_use]
     pub fn left(&self, since: DateTime<Utc>, seen: DateTime<Utc>) -> Option<DateTime<Utc>> {
-        let last = self.messages.iter().map(|message| message.at).max().unwrap_or(self.from);
+        let last = self.last();
         if self.from > since || last < since { Some(since) } else { (seen > last).then_some(last) }
     }
 }

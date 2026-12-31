@@ -433,7 +433,10 @@ fn queue_personal(store: &Store, now: DateTime<Utc>) -> WatchedChat {
 /// O vigia viu mensagem nova em `jid`.
 fn arrive(store: &Store, jid: &str, since: DateTime<Utc>) {
     let look = Look { chat: jid.to_owned(), answered: None, news: Some((Mark { entered: since, at: since, ids: vec!["A1".into()] }, Some(since))) };
-    assert!(store.personal_looked(jid, &look).unwrap());
+    // Com a lista inteira: a conversa fora dela seria esquecida.
+    let watched: Vec<String> = store.settings().unwrap().watched_contacts.into_iter().map(|contact| contact.jid).collect();
+    let mark = store.personal_marks(&watched, since).unwrap().into_iter().find(|(known, _)| known == jid).unwrap().1;
+    assert!(store.personal_looked(jid, &mark, &look).unwrap());
 }
 
 /// No silêncio, sem o WhatsApp de pé ou com o Assistente noutra máquina, a conversa espera na fila e roda depois.

@@ -14,9 +14,9 @@ const APPROVED_VIA: &str = "desktop";
 const MAYBE_SENT: &str = "a mensagem pode ter saído; confira no WhatsApp antes de repetir";
 const BUSY_SENDING: &str = "outro envio pelo WhatsApp ainda não terminou; nada saiu";
 const NO_ANSWER: &str = "o serviço do WhatsApp não respondeu ao envio; nada saiu";
+const MAYBE_DRAFT: &str = "o serviço do WhatsApp não respondeu, e o rascunho pode ter ficado lá; confira antes de repetir";
 /// As recusas que passam sozinhas: nada saiu, e aprovar de novo daqui a pouco funciona.
-const PASSING: [&str; 6] =
-    ["whatsapp_rate_limited", "whatsapp_too_many_drafts", "whatsapp_busy", "whatsapp_updating", "whatsapp_off", "whatsapp_unreachable"];
+const PASSING: [&str; 5] = ["whatsapp_rate_limited", "whatsapp_too_many_drafts", "whatsapp_busy", "whatsapp_updating", "whatsapp_off"];
 
 /// O pedido que o serviço recusou, com o código da rota (`whatsapp_…`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,6 +50,11 @@ impl From<Refusal> for ApprovedEnd {
     fn from(refusal: Refusal) -> Self {
         if PASSING.contains(&refusal.code.as_str()) { Self::Retry(refusal.msg) } else { Self::NotSent(refusal.msg) }
     }
+}
+
+/// O pedido pode ter chegado, e a resposta dele não: ela não diz nada.
+fn lost(reply: &Result<Reply, CallError>) -> bool {
+    matches!(reply, Err(CallError::Transport(_) | CallError::Untrusted(_)))
 }
 
 fn answered(reply: Result<Reply, CallError>) -> Result<Value, Refusal> {
@@ -108,7 +113,7 @@ impl WhatsApp {
         self.send_approved_within(chat, text, origin, SEND_WITHIN).await
     }
 
-    async fn send_approved_within(&self, chat: &str, text: &str, origin: &str, within: Duration) -> ApprovedEnd {
+    pub(super) async fn send_approved_within(&self, chat: &str, text: &str, origin: &str, within: Duration) -> ApprovedEnd {
         let until = Instant::now() + within;
         if api_at_least(self, outbox::SEND_API, SEND_UNSUPPORTED).is_err() {
             return ApprovedEnd::NotSent(SEND_UNSUPPORTED.1.to_owned());
@@ -117,9 +122,12 @@ impl WhatsApp {
         let Ok(_turn) = timeout_at(until, self.sending.lock()).await else { return ApprovedEnd::Retry(BUSY_SENDING.to_owned()) };
         let Ok(_guard) = self.installer.inline() else { return ApprovedEnd::Retry(busy_reason(self).1.to_owned()) };
         let body = json!({"chat": chat, "text": text, "origin": origin});
-        // O rascunho que ficar por criar aqui não sai sem o dono, e o próximo Aprovar recebe o mesmo.
         let created = timeout_at(until, self.client.call(Method::POST, "/v1/outbox", &[], Some(&body))).await;
-        let Ok(created) = created else { return ApprovedEnd::Retry(NO_ANSWER.to_owned()) };
+        // Sem o id não há como recusar o rascunho que talvez exista: aberto, o cartão mandaria outro igual.
+        let Some(created) = created.ok().filter(|created| !lost(created)) else {
+            self.outbox.poke();
+            return ApprovedEnd::Uncertain(MAYBE_DRAFT.to_owned());
+        };
         let draft = match answered(created) {
             Ok(draft) => draft,
             Err(refusal) => return refusal.into(),
@@ -133,15 +141,13 @@ impl WhatsApp {
     }
 
     /// Manda o rascunho e espera o desfecho. Vencido `within`, o envio pode estar no meio.
-    async fn deliver(&self, path: &str, within: Duration) -> ApprovedEnd {
+    pub(super) async fn deliver(&self, path: &str, within: Duration) -> ApprovedEnd {
         timeout(within, async {
             let sent = self.client.call(Method::POST, &format!("{path}/send"), &[], Some(&json!({"via": APPROVED_VIA}))).await;
-            // A resposta que se perdeu no caminho não diz nada: quem diz é o rascunho.
-            let lost = matches!(sent, Err(CallError::Transport(_) | CallError::Untrusted(_)));
-            let off = matches!(sent, Err(CallError::Off(_)));
+            let lost = lost(&sent);
             let Err(refusal) = answered(sent) else { return self.approved_end(path).await };
-            // Sem conexão, o pedido nem saiu daqui; nos outros, a recusa só vale com o rascunho fora da fila.
-            if off || (!lost && self.decline(path).await) {
+            // A recusa só vale com o rascunho fora da fila; no resto, quem diz o fim é ele.
+            if !lost && self.decline(path).await {
                 return ApprovedEnd::from(refusal);
             }
             self.approved_end(path).await

@@ -9,7 +9,7 @@ use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use futures_util::future::BoxFuture;
 use hangar_api::assistant::{AgentMessage, EngineProvider, FollowUpEvent, MessageKind, Round, RoundCall, RoundOrigin, RoundStatus, RoundTrigger, WatchedChat};
-use hangar_assistant::personal::{SOURCE as WHATSAPP, headline};
+use hangar_assistant::personal::{SOURCE as WHATSAPP, headline, is_about};
 use hangar_assistant::prompt::{Context, FollowUpContext, PersonalContext, Whatsapp, followup_prompt, is_morning, personal_prompt, prompt};
 use hangar_assistant::zap::from_third_party;
 use hangar_assistant::{Dispatcher, Error, Host, HostFuture, RoundOutcome, Store, parse_stamp};
@@ -225,8 +225,16 @@ pub async fn run_round_from(
         stopped,
     };
     // Na conversa com o dono a leitura responde a ele: o vigia e a próxima rodada seguem como estavam.
-    let read = (status == RoundStatus::Done && trigger != RoundTrigger::Owner)
-        .then(|| (std::mem::take(&mut writes.chats_read), writes.whatsapp_read == Some(true)));
+    let read = (status == RoundStatus::Done && trigger != RoundTrigger::Owner).then(|| {
+        let mut chats = std::mem::take(&mut writes.chats_read);
+        // A conversa lida de que o dono não ficou sabendo segue com o vigia: o prazo da agendada não vale para ela.
+        chats.retain(|read| match watched {
+            Some(mine) => mine.iter().any(|chat| is_about(&chat.jid, &read.chat)),
+            None => writes.told.iter().any(|told| is_about(told, &read.chat)),
+        });
+        // Com origem, a rodada atende um pedido, e a janela inteira fica para a próxima.
+        (chats, round.origin.is_none() && writes.whatsapp_read == Some(true))
+    });
     let round_id = round.id.clone();
     let finished = blocking(move || {
         // Antes do fim da rodada: o despachante lê a fila logo depois dele.
@@ -450,6 +458,10 @@ async fn attempt(st: &SharedHost, executor: &dyn Executor, run: &Run<'_>, accoun
             }
             PersonalWhatsapp::On => Whatsapp::On { last: whatsapp_read_at },
         };
+        // O serviço que volta no meio não faz desta uma leitura: o pedido não a mandou conferir tudo.
+        if !matches!(whatsapp, Whatsapp::On { .. }) {
+            st.assistant().whatsapp_read(&round.id, false);
+        }
         prompt(&Context {
             trigger: round.trigger,
             since,

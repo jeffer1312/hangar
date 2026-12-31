@@ -1096,7 +1096,7 @@ async fn a_refused_send_that_cannot_be_declined_follows_the_draft() {
     assert!(matches!(s.wa.deliver("/v1/outbox/apagado", AMPLE).await, ApprovedEnd::Uncertain(_)), "sem o rascunho, ninguém diz o fim");
 }
 
-/// Vencido o prazo antes do `/send`, nada saiu e dá para aprovar de novo; depois dele, o fim é incerto.
+/// Vencido o prazo à espera da vez, nada saiu e dá para aprovar de novo; com o rascunho já pedido, o fim é incerto.
 #[tokio::test]
 async fn the_deadline_covers_the_wait_for_the_turn_and_the_outcome() {
     let s = Scene::new();
@@ -1109,6 +1109,8 @@ async fn the_deadline_covers_the_wait_for_the_turn_and_the_outcome() {
     s.drafts.lock().unwrap().push(json!({"id": "d1", "chat": "entrega", "state": "pending"}));
     s.stall.on.store(true, std::sync::atomic::Ordering::SeqCst);
     assert!(matches!(s.wa.deliver("/v1/outbox/d1", Duration::ZERO).await, ApprovedEnd::Uncertain(_)));
+    let unanswered = s.wa.send_approved_within("entrega", "oi", "casa::assistente", Duration::ZERO).await;
+    assert!(matches!(unanswered, ApprovedEnd::Uncertain(_)), "o rascunho pode ter sido criado, e não há id para recusá-lo");
 }
 
 /// Serviço fora do ar ou trocando de versão: o cartão pode ser aprovado de novo.
@@ -1116,6 +1118,8 @@ async fn the_deadline_covers_the_wait_for_the_turn_and_the_outcome() {
 async fn a_busy_or_stopped_service_lets_the_owner_approve_again() {
     let s = Scene::new();
     assert!(matches!(s.wa.send_approved("entrega", "oi", "casa::assistente").await, ApprovedEnd::Retry(_)), "desligado");
+    let dropped = s.wa.deliver("/v1/outbox/d1", Duration::ZERO).await;
+    assert!(matches!(dropped, ApprovedEnd::Uncertain(_)), "caiu com o rascunho criado: sem a recusa dele, o cartão não reabre");
     s.serve_api(Signing::Signed, 2).await;
     let guard = s.wa.installer.inline().unwrap();
     assert!(matches!(s.wa.send_approved("entrega", "oi", "casa::assistente").await, ApprovedEnd::Retry(_)), "instalador na vez");

@@ -16,6 +16,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
+use chrono::{DateTime, Utc};
 use hangar_api::assistant::{AgentMessage, RoundCall, RoundTrigger};
 use hangar_assistant::personal::ChatRead;
 use hangar_assistant::{DispatchHandle, Error, HostFuture, Store, store_path};
@@ -213,7 +214,10 @@ pub struct RoundWrites {
     pub cards: bool,
     /// O que ela leu de cada conversa do WhatsApp pessoal.
     pub chats_read: Vec<ChatRead>,
-    /// Se leu o WhatsApp pessoal: `false` com o serviço fora do ar em alguma leitura; `None` = nem listou as conversas.
+    /// As pendências (pela chave) e as respostas (pelo JID) que ela levou ao dono: dizem de que conversas ele já sabe.
+    pub told: Vec<String>,
+    /// Se leu o WhatsApp pessoal: `false` sem ele no pedido ou com o serviço fora do ar em alguma leitura; `None` = nem
+    /// listou as conversas.
     pub whatsapp_read: Option<bool>,
 }
 
@@ -529,7 +533,14 @@ impl Assistant {
         }
     }
 
-    /// A rodada listou as conversas do WhatsApp pessoal, ou o serviço não respondeu a uma leitura dele.
+    /// Até onde a rodada leu a conversa `chat` do WhatsApp pessoal; `None` = não a leu.
+    pub fn chat_read_until(&self, round_id: &str, chat: &str) -> Option<DateTime<Utc>> {
+        let slot = self.slot(round_id)?;
+        let writes = lock(&slot);
+        writes.as_ref()?.chats_read.iter().find(|read| same_jid(&read.chat, chat)).map(ChatRead::last)
+    }
+
+    /// A rodada listou as conversas do WhatsApp pessoal (`ok`), ou não pôde lê-lo.
     pub fn whatsapp_read(&self, round_id: &str, ok: bool) {
         let Some(slot) = self.slot(round_id) else { return };
         if let Some(writes) = lock(&slot).as_mut() {
