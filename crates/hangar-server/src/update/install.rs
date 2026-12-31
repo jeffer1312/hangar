@@ -159,7 +159,7 @@ pub fn cli(args: &[String]) -> ExitCode {
         Ok(client) => client,
         Err(e) => { eprintln!("cliente http: {e}"); return ExitCode::from(1); }
     };
-    let fetcher = migrate::ReleaseFetcher { client, platform: super::platform(), deadline: Duration::from_secs(900),
+    let fetcher = migrate::ReleaseFetcher { client, platform: super::platform(), deadline: Duration::from_secs(3600),
         base_url: base_url.trim_end_matches('/').to_owned() };
     let tasks_dir = cfg!(windows).then(|| env.base.get("LOCALAPPDATA").filter(|v| !v.is_empty()).map(|d| PathBuf::from(d).join("hangar"))).flatten();
     let machine = Machine { home: home.clone(), systemd_dir: config.join("systemd").join("user"), tasks_dir,

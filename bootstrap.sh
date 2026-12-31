@@ -245,6 +245,45 @@ sha256_de() {
   else shasum -a 256 "$1" | awk '{print $1}'; fi
 }
 
+file_size() { if [ -f "$1" ]; then wc -c < "$1" | tr -d ' '; else echo 0; fi; }
+
+# Arquivo grande em conexão lenta ou que cai: continua de onde parou, e só desiste depois de 3 tentativas
+# seguidas sem receber nada ou no prazo. Falha: DOWNLOAD_WHY tem o motivo e DOWNLOAD_CODE o código.
+DOWNLOAD_WHY=''; DOWNLOAD_CODE=''
+fetch_large() { # fetch_large <url> <arquivo> <prazo em $SECONDS>
+  local stalls=0 before after rc http notifier
+  while :; do
+    before=$(file_size "$2"); rc=0
+    # Sem linha nova o assistente mostra "demorando"; o aviso morre junto com este script.
+    ( while sleep 30 >/dev/null 2>&1 && kill -0 $$ 2>/dev/null; do nota "baixados $(($(file_size "$2") / 1048576)) MB"; done ) &
+    notifier=$!
+    # shellcheck disable=SC2086
+    http=$(curl $PROTO -fsSL -C - --connect-timeout 30 --speed-limit 1 --speed-time 60 --max-time $(($3 > SECONDS ? $3 - SECONDS : 1)) \
+      -w '%{http_code}' -o "$2" "$1") || rc=$?
+    kill "$notifier" 2>/dev/null || true
+    wait "$notifier" 2>/dev/null || true
+    [ "$rc" != 0 ] || return 0
+    DOWNLOAD_WHY="curl $rc, HTTP $http"; DOWNLOAD_CODE=''
+    case $rc in
+      5|6|7|16|18|28|35|52|55|56|92) DOWNLOAD_CODE=download-parado ;;
+      33) rm -f "$2" ;;   # o servidor não continua do meio
+      22) case $http in
+            408|429|5*) DOWNLOAD_CODE=download-parado ;;
+            404) ;;   # a publicação apaga o arquivo antes de subir o novo
+            416) rm -f "$2" ;;
+            *) return 1 ;;
+          esac ;;
+      *) return 1 ;;
+    esac
+    after=$(file_size "$2")
+    if [ "$after" -gt "$before" ]; then stalls=0; else stalls=$((stalls + 1)); fi
+    DOWNLOAD_WHY="parou em $((after / 1048576)) MB; $DOWNLOAD_WHY"
+    if [ "$stalls" -ge 3 ] || [ $((SECONDS + 5)) -ge "$3" ]; then return 1; fi
+    nota "o download parou em $((after / 1048576)) MB; tentando continuar"
+    sleep 3
+  done
+}
+
 JA_INSTALADO="já há uma instalação do Hangar nesta máquina: para atualizar, use o Atualizar do app; para seguir pelo git, rode com --dev"
 
 TMP=''
@@ -271,7 +310,7 @@ trap on_exit EXIT
 
 # O caminho pelo pacote. Não volta.
 pelo_pacote() {
-  local plat url manifesto entrada nome sha recebido rc indice
+  local plat url manifesto entrada nome sha gz download code recebido round deadline rc indice
   # Re-rodar continua de onde parou: o pacote já instalado roda o instalador dele de novo.
   if [ -f "$PACOTE/manifest.json" ] && [ ! -e "$PACOTE/.git" ]; then
     ok "o Hangar já está instalado pelo pacote — rodando o instalador dele de novo (atualizar é pelo app)"
@@ -303,25 +342,42 @@ pelo_pacote() {
 
   say "Baixando o Hangar (canal $CANAL)"
   url="$RELEASES/server-$CANAL"
-  # shellcheck disable=SC2086  # PROTO vazio some, cheio vira dois argumentos
-  manifesto=$(curl $PROTO -fsSL --max-time 60 "$url/server-latest.json") \
-    || fail_with "$(net_code)" "não consegui ler $url/server-latest.json"
-  # O manifesto é JSON indentado com objetos rasos por arquivo: sem espaço e quebra, cada entrada é `"<sistema>/<nome>":{…}`.
-  entrada=$(printf '%s' "$manifesto" | tr -d ' \t\r\n' | grep -o "\"$plat/hangar-server\":{[^}]*}" || true)
-  nome=$(printf '%s' "$entrada" | sed -n 's/.*"name":"\([A-Za-z0-9._-]*\)".*/\1/p')
-  sha=$(printf '%s' "$entrada" | sed -n 's/.*"sha256":"\([0-9a-fA-F]\{64\}\)".*/\1/p' | tr 'A-F' 'a-f')
-  [ -n "$entrada" ] || sem_pacote "a release server-$CANAL não publica o hangar-server para $plat" "$@"
-  if [ -z "$nome" ] || [ -z "$sha" ]; then
-    fail "a release server-$CANAL tem o hangar-server para $plat, mas não consegui ler o nome e o sha256 da entrada: $entrada"
-  fi
-
   # Em ~/.hangar e não no /tmp: o /tmp montado com noexec não roda o binário.
   mkdir -p "$HOME/.hangar/cache"
   TMP=$(mktemp -d "$HOME/.hangar/cache/bootstrap.XXXXXX")
-  # shellcheck disable=SC2086
-  curl $PROTO -fsSL --max-time 600 -o "$TMP/hangar-server" "$url/$nome" || fail_with "$(net_code)" "o download de $nome falhou"
-  recebido=$(sha256_de "$TMP/hangar-server")
-  [ "$recebido" = "$sha" ] || fail "o hangar-server baixado não confere com o publicado (sha256 $recebido, esperado $sha)"
+  deadline=$((SECONDS + 3600))
+  for round in 1 2; do
+    # shellcheck disable=SC2086  # PROTO vazio some, cheio vira dois argumentos
+    manifesto=$(curl $PROTO -fsSL --max-time 60 "$url/server-latest.json") \
+      || fail_with "$(net_code)" "não consegui ler $url/server-latest.json"
+    # O manifesto é JSON indentado com objetos rasos por arquivo: sem espaço e quebra, cada entrada é `"<sistema>/<nome>":{…}`.
+    entrada=$(printf '%s' "$manifesto" | tr -d ' \t\r\n' | grep -o "\"$plat/hangar-server\":{[^}]*}" || true)
+    nome=$(printf '%s' "$entrada" | sed -n 's/.*"name":"\([A-Za-z0-9._-]*\)".*/\1/p')
+    sha=$(printf '%s' "$entrada" | sed -n 's/.*"sha256":"\([0-9a-fA-F]\{64\}\)".*/\1/p' | tr 'A-F' 'a-f')
+    gz=$(printf '%s' "$entrada" | sed -n 's/.*"gzip":"\([A-Za-z0-9._-]*\)".*/\1/p')
+    [ -n "$entrada" ] || { limpa_tmp; sem_pacote "a release server-$CANAL não publica o hangar-server para $plat" "$@"; }
+    if [ -z "$nome" ] || [ -z "$sha" ]; then
+      fail "a release server-$CANAL tem o hangar-server para $plat, mas não consegui ler o nome e o sha256 da entrada: $entrada"
+    fi
+    download="$TMP/hangar-server"
+    if [ -n "$gz" ] && command -v gzip >/dev/null; then nome=$gz; download="$TMP/hangar-server.gz"; else gz=''; fi
+
+    fetch_large "$url/$nome" "$download" "$deadline" || {
+      code=$(net_code)
+      fail_with "${code:-$DOWNLOAD_CODE}" "o download de $nome falhou ($DOWNLOAD_WHY)"
+    }
+    # Arquivo misturado não abre, e a conferência do sha256 o recusa; inteiro que não abre é o disco.
+    if [ -n "$gz" ] && ! gzip -dc "$download" > "$TMP/hangar-server" && gzip -t "$download" 2>/dev/null; then
+      fail "não consegui descompactar o hangar-server em $TMP (confira o espaço em disco)"
+    fi
+    recebido=$(sha256_de "$TMP/hangar-server")
+    [ "$recebido" != "$sha" ] || break
+    [ "$round" = 1 ] || fail "o hangar-server baixado não confere com o publicado (sha256 $recebido, esperado $sha)"
+    # A release é reescrita a cada push, e o manifesto por último: a espera cobre a troca em andamento.
+    nota "o arquivo baixado não confere com o publicado; baixando de novo"
+    rm -f "$download" "$TMP/hangar-server"
+    sleep 20
+  done
   chmod +x "$TMP/hangar-server"
   ok "hangar-server conferido (sha256)"
 
