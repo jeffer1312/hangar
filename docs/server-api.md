@@ -109,3 +109,39 @@ avisos com o mesmo valor seguirem numa conversa só; em `target` `new`, o opcion
 até 256 caracteres cada) diz a etapa e o título do cartão do pedido na conversa; sem ele na edição os dois ficam, e `{}` os tira.
 O app nativo e o app do celular apresentam a lista e o editor em Configurações > Tarefas agendadas.
 Veja [os horários, destinos e a retomada](USAGE.md#tarefas-agendadas).
+
+**Voz ao vivo:** `GET /api/voice/settings` traz `settings.provider` (`codex` ou `google`) e `providers`, com
+`{id, available, reason}` de cada um nesta máquina; `enabled` responde pelo escolhido. `reason` é `null` quando serve; senão,
+`codex_missing`, `no_account`, `google_missing` (sem o `agy`), `google_signed_out` (falta entrar na conta), `google_terms` (faltam os Termos do Google) ou `google_checking`
+(a conferência ainda corre: consulte de novo). `PUT` com `provider` troca o fornecedor; sem o campo, fica o gravado. Na volta
+do Google ao Codex, se a `codex_account` gravada já não existe, vale a `default` (ou a primeira visível) e a resposta traz a que ficou; nos
+outros casos, conta que não existe volta 400 `unknown_account`. Convidado não vê
+`provider` nem `providers` e usa sempre o Codex. No WebSocket `/api/voice`, a abertura recusa com `error{code}` `google_missing`,
+`google_signed_out` ou `google_terms`, e a chamada do Google acaba com `network` (sem caminho direto entre o aparelho e o servidor), `google_open` (a voz
+não abriu) ou `google_closed` (o `agy` encerrou a conversa). A oferta e a resposta WebRTC têm o mesmo formato nos dois fornecedores.
+
+`error` do `state` (`{"code", "text"}` ou `null`) vem da chamada ou de uma ação. O de uma ação some na fala seguinte dele;
+o da chamada, quando `phase` volta a `live`. `phase` só é `live` com o aparelho conectado e, no Google, com o `agy` já
+ouvindo; áudio caído volta a `connecting` até a oferta seguinte.
+
+O `state` do WebSocket traz ainda três campos, iguais nos dois fornecedores; o cliente que não os conhece os ignora, e a tela segue sem eles
+quando o servidor não os manda:
+
+- `doing`: a ação sobre uma sessão que está em andamento, `{"id", "action", "text", "session"}` ou `null`. `action` é
+  `close`, `interrupt`, `open` ou `send`; `text`, a frase pronta ("Fechando a sessão teste") e `session` é `null` enquanto a sessão ainda está nascendo. Sai quando a ação responde: se deu certo, aparece em `done`.
+- `done`: o que a voz fez na chamada, até 20 itens, o mais novo primeiro: `{"id", "text", "asked", "at", "session"}`. `text` é a frase
+  pronta ("Fechou a sessão teste"), `asked` a fala que pediu ou `null`, `at` em ms desde 1970 e `session` `{"server", "name"}` ou `null`
+  (`server` vazio é este servidor). Só entra o que deu certo; leitura não entra. No Google, `asked` pode chegar num retrato seguinte.
+- `unfulfilled`: `null` ou `{"id", "text", "action", "dismiss", "session"}`, quando a voz disse ter feito algo que não aconteceu. `action` é
+  o texto do botão que faz a ação agora, `null` quando não há alvo certo; `dismiss`, o do que só tira o aviso.
+
+O aparelho responde ao aviso com `{"type": "unfulfilled", "id", "run"}`: `run: true` faz a ação e `false` não; os dois tiram o aviso, e `id`
+de um aviso que já saiu não faz nada. O resultado da ação aparece em `done`, ou em `error` se falhou.
+
+**MCP da chamada do Google:** `/mcp/voice/`, só de loopback e só com o token da chamada aberta. Não é rota para clientes.
+
+**Memória pela voz do dono:** as tools `memory_search`, `memory_read`, `memory_save` e `memory_forget` do `/mcp/` aceitam `sessao` quando quem
+chama é a voz: com ela, o projeto da sessão e as camadas Pessoal e Conhecimento; sem ela, só as camadas, e o pedido da memória do
+projeto volta `memory_voice_needs_session`. Pela voz, toda tool que muda algo
+(`memory_save`, `memory_forget`, `send`, `scheduled_tasks`, as do `/mcp/assistant/` na rodada da chamada e a escrita de integração, também a
+"sempre permitida" e a de outra máquina) volta `voice_not_asked` fora do turno de uma fala do dono.

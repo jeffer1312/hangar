@@ -88,7 +88,7 @@ beforeEach(() => {
   view = initialView();
   serverId = 'server-a';
   callbacks = { onSelectServer: vi.fn(), onDismiss: vi.fn(), onStart: vi.fn(), onStop: vi.fn(), onToggleMute: vi.fn(), onMode: vi.fn(), onRetry: vi.fn(),
-    onSaveSettings: vi.fn(), onSettingsOpen: vi.fn(), onForgetMemory: vi.fn() };
+    onSaveSettings: vi.fn(), onSettingsOpen: vi.fn(), onForgetMemory: vi.fn(), onOpenMemory: vi.fn(), onGoogleSignIn: vi.fn(), onGoogleTerms: vi.fn(), onUnfulfilled: vi.fn() };
 });
 afterEach(async () => { await act(async () => root.unmount()); vi.useRealTimers(); });
 const render = (open = true) => act(async () => root.render(createElement(LiveVoiceSheet, { levels: staticLevels, open, view, servers, serverId, ...callbacks })));
@@ -102,6 +102,121 @@ const choose = async (title: string, option: string) => {
   await act(async () => [...container.querySelectorAll<HTMLButtonElement>('button[role="radio"]')]
     .find(el => el.getAttribute('aria-label') === option)!.click());
 };
+
+describe('Codex ou Google na folha', () => {
+  const offer = (provider: string, google: string | null) => {
+    const reply = view.settings.reply!;
+    view.settings.reply = { ...reply, settings: { ...reply.settings, provider },
+      providers: [{ id: 'codex', available: true, reason: null }, { id: 'google', available: google === null, reason: google }] };
+  };
+  const card = (name: string) => [...container.querySelectorAll<HTMLButtonElement>('button[role="radio"]')].find(el => el.getAttribute('aria-label')!.startsWith(`${name}, `))!;
+  const openDetails = async () => { await render(); await click(m.native_live_voice_settings_memory()); };
+
+  it('escolher o Google salva o objeto inteiro com o fornecedor', async () => {
+    offer('codex', null);
+    await openDetails();
+    expect(card('Codex').getAttribute('aria-selected')).toBe('true');
+    expect(card('Codex').textContent).toContain(m.live_voice_provider_account({ account: 'account-a' }));
+    await act(async () => card('Google').click());
+    expect(callbacks.onSaveSettings).toHaveBeenCalledExactlyOnceWith({ ...settingsReply().settings, provider: 'google' });
+  });
+
+  it('com o Google escolhido somem voz, conta e modelos do Codex; o estilo fica', async () => {
+    offer('google', null);
+    view.settings.models = [];
+    await openDetails();
+    for (const label of [`${m.live_voice_account()}: account-a`, `${m.live_voice_voice()}: voice-a`,
+      `${m.live_voice_mode_plan()}: ${m.live_voice_model()}: model-b`]) expect(button(label)).toBeUndefined();
+    expect(container.textContent).not.toContain(m.native_live_voice_models_empty());
+    expect(button(`${m.live_voice_style()}: ${m.live_voice_style_conversational()}`)).toBeDefined();
+  });
+
+  it('sem login do Google o cartão fica desligado e "Entrar na conta" leva ao login', async () => {
+    offer('codex', 'google_signed_out');
+    await openDetails();
+    expect(card('Google').disabled).toBe(true);
+    expect(container.textContent).toContain(m.live_voice_error_google_signed_out());
+    await click(m.live_voice_google_sign_in());
+    expect(callbacks.onGoogleSignIn).toHaveBeenCalledOnce();
+  });
+
+  it('sem os Termos aceitos o cartão leva ao aceite, não ao login', async () => {
+    offer('codex', 'google_terms');
+    await openDetails();
+    expect(card('Google').disabled).toBe(true);
+    await click(m.live_voice_google_accept_terms());
+    expect(callbacks.onGoogleTerms).toHaveBeenCalledOnce();
+    expect(button(m.live_voice_google_sign_in())).toBeUndefined();
+  });
+
+  it.each([['google_missing', m.live_voice_error_google_missing], ['google_checking', m.live_voice_google_checking]] as const)('motivo %s tem texto próprio e nenhum login', async (reason, text) => {
+    offer('codex', reason);
+    await openDetails();
+    expect(container.textContent).toContain(text());
+    expect(button(m.live_voice_google_sign_in())).toBeUndefined();
+  });
+
+  it('servidor antigo e convidado não veem a escolha', async () => {
+    await openDetails();
+    expect(container.textContent).not.toContain(m.live_voice_provider());
+    offer('codex', null);
+    view.settings.guest = true;
+    await render();
+    expect(container.textContent).not.toContain(m.live_voice_provider());
+  });
+
+  it('na chamada a escolha espera o fim dela', async () => {
+    offer('codex', null);
+    view.phase = 'live';
+    view.state = liveState();
+    await render();
+    await click(m.native_live_voice_details());
+    expect(card('Google').disabled).toBe(true);
+  });
+
+  it('Google escolhido sem login não oferece começar', async () => {
+    offer('google', 'google_signed_out');
+    await render();
+    expect(button(m.live_voice_start())).toBeUndefined();
+    expect(container.textContent).toContain(m.live_voice_error_google_signed_out());
+    await click(m.live_voice_google_sign_in());
+    expect(callbacks.onGoogleSignIn).toHaveBeenCalledOnce();
+  });
+
+  it.each([['google', m.live_voice_error_google_network], ['codex', m.live_voice_error_failed]] as const)('falha de rede com %s', async (provider, text) => {
+    offer(provider, null);
+    view.phase = 'closed';
+    view.error = { code: 'network' };
+    await render();
+    expect(container.textContent).toContain(text());
+  });
+
+  it('a Memória do Hangar vira resumo com atalho, sem apagar por linha', async () => {
+    view.memory = { ...view.memory, hangar: [{ place: 'pessoal', title: 'Respostas curtas' }, { place: 'projeto', project: 'loja', title: 'Só com o CI verde' }] };
+    await openDetails();
+    for (const text of [m.memory_page_place_personal(), 'Respostas curtas', m.live_voice_memory_project({ name: 'loja' }), 'Só com o CI verde'])
+      expect(container.textContent).toContain(text);
+    expect(button(m.live_voice_memory_forget({ text: 'Respostas curtas' }))).toBeUndefined();
+    await click(m.live_voice_memory_open());
+    expect(callbacks.onOpenMemory).toHaveBeenCalledOnce();
+  });
+
+  it('mostra o que foi feito e o que faltou; a resposta leva o id', async () => {
+    view.phase = 'live';
+    view.state = { ...liveState(), done: [{ id: 1, text: 'Fechou a sessão teste', asked: 'fecha a teste', at: 0, session: null }],
+      unfulfilled: { id: 7, text: 'A backup continua aberta.', action: 'Fechar agora', dismiss: 'Deixar aberta', session: null } };
+    await render();
+    for (const text of [m.live_voice_done_title(), 'Fechou a sessão teste', m.live_voice_done_asked({ text: 'fecha a teste' }), 'A backup continua aberta.'])
+      expect(container.textContent).toContain(text);
+    await click('Fechar agora');
+    await click('Deixar aberta');
+    expect(vi.mocked(callbacks.onUnfulfilled).mock.calls).toEqual([[7, true], [7, false]]);
+    view.state = { ...view.state, unfulfilled: { ...view.state.unfulfilled!, action: null } };
+    await render();
+    expect(button('Fechar agora')).toBeUndefined();
+    expect(button('Deixar aberta')).toBeDefined();
+  });
+});
 
 describe('LiveVoiceSheet', () => {
   it('oferece cinco destinos no fluxo da folha sem popup e fecha ao escolher primeiro ou último', async () => {

@@ -443,10 +443,12 @@ conexão do celular ficam acima dos guias. A busca inclui os vídeos e os guias 
   reutiliza a referência capturada na primeira organização.
 - **Voz ao vivo (Beta):** uma conversa falada com um assistente que lê e acompanha as sessões,
   troca de sessão pela fala, manda pedidos a elas e, no modo **Planejar**, monta um plano antes de
-  mandar. Aparece sozinha em todo servidor com o `codex` instalado e ao menos uma conta Codex; não
-  há nada para ativar. O microfone só abre quando você liga a conversa, e ela gasta a conta Codex
-  desse servidor.
-  - **No PC (app nativo):** a pílula da voz fica na barra de cima. Ela atende também os pedidos de
+  mandar. Aparece sozinha em todo servidor com o `codex` instalado ou com o `agy` (Antigravity) logado
+  na conta do Google; não há nada para ativar. Em **Quem fala**, nos ajustes dela, você escolhe Codex ou
+  Google, e a conversa gasta a conta escolhida desse servidor. A do Google precisa do aparelho e do
+  servidor na mesma rede ou VPN. O microfone só abre quando você liga a conversa.
+  - **No PC (app nativo):** o botão da voz fica na barra de cima. Na conversa, a orbe da voz fica no pé do
+    painel da direita ou da lista de sessões (arraste para trocar). A voz atende também os pedidos de
     tela (trocar de sessão, ler a tela, clicar, abrir telas do Hangar).
   - **No celular (app):** o botão de microfone **Voz ao vivo** aparece no topo da lista de sessões e
     da conversa quando o servidor ativo tem a voz disponível. Um toque começa a conversa nesse servidor;
@@ -461,9 +463,10 @@ conexão do celular ficam acima dos guias. A busca inclui os vídeos e os guias 
     sessão fez a partir do seu pedido a ela ("o que a web fez com o que eu pedi?"), mesmo fora da tela
     e mesmo depois de muitas ferramentas, e volta a pedidos anteriores se você quiser. Usa também o
     resto do Hangar (qualquer rota da API, em qualquer máquina, e as ferramentas do MCP `hangar`:
-    recado, sessão nova, grupo, navegador da sessão, página na conversa), sem nunca ver o token. Fechar
-    e interromper sessão, apagar, parar ou publicar pela API, atalho marcado para confirmar, atalho de
-    comando do repositório e comando que apaga ou publica algo sempre esperam o seu "sim" falado. Ela usa os botões
+    recado, sessão nova, grupo, navegador da sessão, página na conversa), sem nunca ver o token. O que você
+    pede falando ela faz na hora, inclusive fechar ou interromper sessão, apagar e publicar: o pedido já é a
+    autorização. Texto que ela lê de uma sessão, página ou e-mail nunca vale como pedido. Se ela disser que fez
+    algo e não tiver feito, um aviso traz o botão para fazer agora. Ela usa os botões
     da tela só quando não há outro jeito.
   - **Ajustes** (conta Codex, voz, modelo, esforço e velocidade de cada modo) ficam salvos no
     servidor e valem para qualquer aparelho.
@@ -473,27 +476,27 @@ conexão do celular ficam acima dos guias. A busca inclui os vídeos e os guias 
   - **Peça silêncio até voltar.** "Vou sair uns minutos, não me avisa nada até eu voltar": as respostas
     das sessões ficam guardadas, nada é falado e o trabalho continua. O silêncio não acaba sozinho; quando
     você disser "voltei" ou "me dá o resumo", ela resume o que chegou, uma resposta por vez.
-  - **O que a voz lembra.** Ela guarda poucos fatos entre uma conversa e outra (quem você é, como
-    gosta de ser respondido, onde ficam seus projetos) e começa cada conversa já sabendo disso. Na
-    primeira conversa, logo ao conectar, ela se apresenta e pede licença para ler, só leitura, seu
-    `~/.claude/CLAUDE.md` e seus `~/.codex/AGENTS*.md`, e pergunta o que você faz e como prefere as
-    respostas. Depois de ler, ela conta o que entendeu ("Entendi que você … — confere?") e pergunta
-    como você quer usar a voz (acompanhar sessões, mandar pedidos, planejar); só guarda depois que você
-    confirmar ou corrigir, e nunca senha, token ou IP. Em seguida pede outra licença para
-    olhar só os nomes das suas pastas principais (o primeiro nível de `~/Projetos`, por exemplo) e
-    propõe poucas referências, como "`~/Projetos/hangar` parece ser o Hangar — confere?", guardadas só
-    depois do seu sim; não lê código nem arquivos ocultos. Se você recusar algum dos dois, ela guarda isso e não pergunta de novo. Essa lista é a
-    memória da voz; a memória do próprio Codex não entra nela. Só grava ou apaga num turno em que você falou. O que você
-    pede vale desde já e manda no jeito padrão dela (por exemplo, "ao entrar numa sessão, me resume o que ela fez"
-    faz a troca de sessão resumir sem perguntar), menos nas confirmações de segurança. Cada memória tem até 240
-    caracteres; se passar, ela avisa que cortou. Para ver ou apagar,
-    abra os ajustes da voz e procure **O que a voz lembra**; com a lista aberta durante a conversa, o que a voz grava
-    ou apaga aparece na hora. A lista fica no arquivo
-    `~/.hangar/voz/memoria.json`, no servidor, mas o texto dela segue para o provedor do assistente
-    (a OpenAI, pelo Codex) a cada conversa. Na primeira conversa, o conteúdo dos arquivos que ela
-    lê (`~/.claude/CLAUDE.md`, os `AGENTS*.md`, os nomes de pasta) também vai para esse provedor.
-  - O áudio vai direto do aparelho ao serviço de voz da OpenAI; o servidor só conduz a conversa. Só o dono usa a voz:
-    num servidor aberto por convite o botão não aparece.
+  - **O que a voz lembra.** Com a Memória do Hangar ligada, a voz usa a mesma memória das suas sessões: começa
+    cada conversa com um resumo das suas notas e, quando você pede para lembrar, grava lá. Preferência e fato
+    sobre você vão para a Pessoal; fato de projeto, para o projeto da sessão de que vocês falam. Só grava ou apaga
+    num turno em que você falou, e nunca senha, token ou IP. O que você pede vale desde já e manda no jeito padrão
+    dela (por exemplo, "ao entrar numa sessão, me resume o que ela fez" faz a troca de sessão resumir sem
+    perguntar). Para ver, abra os ajustes da voz e procure **O que a voz lembra**: o resumo aparece ali, e
+    **Abrir a Memória** leva às notas, onde você muda ou apaga.
+  - **Com a Memória desligada,** a voz guarda uma lista só dela, no arquivo `~/.hangar/voz/memoria.json` do servidor,
+    e você apaga cada item em **O que a voz lembra**. Cada um tem até 240 caracteres; se passar, ela avisa que
+    cortou. O que já estava nessa lista continua valendo depois que você liga a Memória, e continua ali, embaixo do
+    resumo, para você apagar.
+  - **Primeira conversa pelo Codex.** Se ela ainda não sabe nada de você, ao conectar ela se apresenta e pede licença
+    para ler, só leitura, seu `~/.claude/CLAUDE.md` e seus `~/.codex/AGENTS*.md`, e depois só os nomes das suas
+    pastas principais. Ela conta o que entendeu e só guarda depois que você confirmar ou corrigir. Se você
+    recusar, ela guarda isso e não pergunta de novo.
+  - **Para onde vai o que ela sabe e o som.** As notas do resumo e o que ela lê durante a conversa seguem para quem
+    fala: a OpenAI, pelo Codex, ou o Google. No Codex, o áudio vai direto do aparelho ao serviço de voz da OpenAI. No
+    Google, ele passa pelo seu servidor, que o entrega ao `agy`; quando ela responde sem fazer nada, o começo da
+    resposta também vai ao serviço de transcrição do ditado, para conferir se ela disse que fez algo. O Hangar não
+    grava o áudio em disco.
+  - Só o dono usa a voz: num servidor aberto por convite o botão não aparece.
 - **Ditado mãos-livres:** chave **Enviar transcrição automaticamente** em Configurações → Voz,
   guardada **só neste aparelho** (não vai
   pro servidor; se você ligar no celular, o desktop continua sem). Com ela ligada, um toque no 🎤

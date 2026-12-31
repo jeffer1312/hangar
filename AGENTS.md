@@ -26,9 +26,9 @@ Only terminal sessions use the tmux pane for live **state** and input. Server pi
   [`docs/decisoes/harnesses.md`](docs/decisoes/harnesses.md).
 - Voz ao vivo — roda no `hangar-server` (rotas em `crates/hangar-server/src/voice/`, motor em
   `crates/hangar-voice/`), **disponível em todo
-  servidor com Codex instalado e ao menos uma conta Codex**, sem interruptor; o microfone só abre
+  servidor com conta Codex ou, escolhido o Google, com o `agy` logado**, sem interruptor; o microfone só abre
   quando a pessoa liga a chamada. Uma chamada por
-  servidor, só do dono (`/api/voice`); o áudio fica no
+  servidor, só do dono (`/api/voice`); no Codex, o áudio fica no
   aparelho. Clientes: nativo (`desktop-native/src/voice/`) e celular
   (`mobile/src/features/voice/`). Contrato: "Regras vigentes" de
   [`docs/decisoes/harnesses.md`](docs/decisoes/harnesses.md).

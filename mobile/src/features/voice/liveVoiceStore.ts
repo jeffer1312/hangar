@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import {
-  baseOf, loadLiveVoiceSettings, saveLiveVoiceSettings, listVoiceMemory, forgetVoiceMemory,
+  baseOf, loadLiveVoiceSettings, saveLiveVoiceSettings, listVoiceMemory, forgetVoiceMemory, voiceMemorySummary, liveVoiceByGoogle,
   getMeForServer, listarCredenciais, modelOptionsForServer, probeServerResponse, registrarDiag, motivoDoServidor,
 } from '@hangar/core';
 import type { LiveVoiceAction, LiveVoiceHandlers, LiveVoiceScreen, LiveVoiceSettings, Server } from '@hangar/core';
@@ -9,6 +9,8 @@ import * as m from '@hangar/core/src/paraglide/messages';
 import { ensureAiConsent, hasAiConsent } from '../aiConsent/aiConsent';
 import { haptic } from '../../ui/haptics';
 import { toast } from '../../ui/Toast';
+import { onAntigravitySignedIn } from '../accounts/antigravitySignal';
+import { keptKey, keptSet, serverScope } from '../config/keptState';
 import { setLiveVoiceAudioActive, useVoiceAudioState } from './audioSession';
 import type { LiveVoiceCall } from './liveVoice';
 import type { LiveVoiceView } from './LiveVoiceSheet';
@@ -45,6 +47,14 @@ interface LiveVoiceStore {
   openSettings(): void;
   refreshMemory(): Promise<void>;
   forgetMemory(id: string): Promise<void>;
+  openMemory(): void;
+  /** Contas do servidor da voz, já no login da conta Google padrão. */
+  signInGoogle(): void;
+  /** Contas do servidor da voz, onde a pessoa aceita os Termos do Google. */
+  openGoogleTerms(): void;
+  resolveUnfulfilled(id: number, run: boolean): void;
+  /** A sessão que o retrato da chamada cita, nas máquinas deste aparelho. */
+  locateSession(session: { server: string; name: string }): { serverId: string; name: string } | null;
   registerNavigation(navigate: Navigation): () => void;
   registerChat(context: { serverId: string; name: string; terminal: boolean }): () => void;
   setRoute(route: LiveVoiceRoute): void;
@@ -63,6 +73,9 @@ const callable = (server: Server) => !server.invite && !server.inviteEnded && !s
 const inCall = (view: LiveVoiceView) => view.phase === 'connecting' || view.phase === 'live';
 const errorCode = (error: unknown) => typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string' ? error.code : 'connection_lost';
 const errorText = (error: unknown) => motivoDoServidor(error) ?? (error instanceof Error && 'status' in error && typeof error.status === 'number' ? error.message : m.native_network_error());
+/** O login do Google ainda sem resposta é relido algumas vezes, com a folha aberta ou não: o botão da voz depende dele. */
+const CHECK_AGAIN_MS = 3_000;
+const CHECK_TRIES = 5;
 const CONFIG_SECTIONS = new Set(['scheduled-tasks', 'geral', 'aparencia', 'usage-log', 'sobre', 'maquinas', 'shared-config',
   'contas', 'orchestration', 'harnesses', 'voice', 'jev', 'notifications', 'shortcuts', 'attachments', 'project-folders', 'worktrees', 'advanced']);
 
@@ -97,6 +110,7 @@ export const useLiveVoice = create<LiveVoiceStore>((set, get) => {
   let modelsSequence = 0;
   let detailsSequence = 0;
   let memorySequence = 0;
+  const googleChecks = new Map<string, { left: number; timer: ReturnType<typeof setTimeout> }>();
   const settingsRequests = new Map<string, { sequence: number; route: string; promise: Promise<void> }>();
 
   const updateView = (patch: Partial<LiveVoiceView>) => set(state => ({ view: { ...state.view, ...patch } }));
@@ -217,19 +231,26 @@ export const useLiveVoice = create<LiveVoiceStore>((set, get) => {
   }
   function handlers(token: number): LiveVoiceHandlers {
     const valid = () => generation === token;
+    let linked = false;
+    // O servidor pode abrir a voz depois do áudio do aparelho: só está ao vivo com os dois.
+    const phaseWith = (state: LiveVoiceView['state']): Partial<LiveVoiceView> => {
+      const phase = linked && state?.phase !== 'connecting' ? 'live' : 'connecting';
+      return phase === get().view.phase ? {} : { phase, ...(phase === 'live' ? { liveSince: Date.now() } : {}) };
+    };
     return {
       phase(phase) {
         if (!valid()) return;
         if (phase === 'closed') { void end(null); return; }
-        if (phase === 'live') cancelOpening();
-        updateView({ phase, ...(phase === 'live' ? { liveSince: Date.now() } : {}) });
+        linked = phase === 'live';
+        if (linked) cancelOpening();
+        updateView(phaseWith(get().view.state));
       },
       state(state) {
         if (!valid()) return;
         const previous = get().view.state;
         const previousMemory = previous?.memory;
         if (state.stalled === true && previous?.stalled !== true) haptic.stalled();
-        updateView({ state });
+        updateView({ state, ...phaseWith(state) });
         if (settingsOpen && state.memory !== previousMemory) void get().refreshMemory();
       },
       failed(code, detail) { if (valid()) void end({ code, ...(detail ? { detail } : {}) }); },
@@ -291,6 +312,24 @@ export const useLiveVoice = create<LiveVoiceStore>((set, get) => {
     }
   }
 
+  function checkGoogleAgain(server: Server): void {
+    const check = googleChecks.get(server.id);
+    clearTimeout(check?.timer);
+    if (!settingsFor(server).reply?.providers?.some(p => p.reason === 'google_checking')) { googleChecks.delete(server.id); return; }
+    const left = check?.left ?? CHECK_TRIES;
+    if (left <= 0) return;
+    googleChecks.set(server.id, { left: left - 1, timer: setTimeout(() => {
+      if (useServers.getState().servers.some(s => sameServer(s, server))) void get().loadSettings(server, true);
+    }, CHECK_AGAIN_MS) });
+  }
+  /** Fecha a folha e abre a página do servidor da voz; a chamada segue. */
+  function openConfig(section: string): boolean {
+    const server = currentServer();
+    if (!server || !navigator || navigator.navigate({ kind: 'settings', serverId: server.id, section }) === false) return false;
+    get().dismiss();
+    return true;
+  }
+
   function availableServer(preferredId: string | null): Server | undefined {
     const { servers, activeId } = useServers.getState();
     const own = servers.filter(callable);
@@ -309,6 +348,10 @@ export const useLiveVoice = create<LiveVoiceStore>((set, get) => {
     void get().loadSettings(server, true);
   }
 
+  onAntigravitySignedIn(serverId => {
+    const server = currentServer();
+    if (server?.id === serverId) void get().loadSettings(server, true);
+  });
   useVoiceAudioState.subscribe((state, previous) => {
     if (state.dictations === previous.dictations || !inCall(get().view)) return;
     const muted = userMuted || state.dictations > 0;
@@ -425,7 +468,8 @@ export const useLiveVoice = create<LiveVoiceStore>((set, get) => {
           const reply = await loadLiveVoiceSettings(captured);
           if (settingsRequests.get(captured.id)?.sequence !== sequence) return;
           updateSettings(captured, view => ({ ...view, reply, loading: false }));
-          if (settingsOpen && sameServer(get().server, captured)) void loadModels(captured, reply.settings.codex_account);
+          checkGoogleAgain(captured);
+          if (settingsOpen && sameServer(get().server, captured) && !liveVoiceByGoogle(reply)) void loadModels(captured, reply.settings.codex_account);
         } catch (error) {
           if (settingsRequests.get(captured.id)?.sequence === sequence)
             updateSettings(captured, view => ({ ...view, loading: false, error: errorText(error) }));
@@ -449,7 +493,10 @@ export const useLiveVoice = create<LiveVoiceStore>((set, get) => {
       try {
         const settings = await saveLiveVoiceSettings(server, value);
         updateSettings(server, view => ({ ...view, saving: false, saveError: null, reply: { ...previous, settings } }));
-        if (settingsOpen && sameServer(get().server, server)) void loadModels(server, settings.codex_account);
+        // O que está pronto para ligar é do fornecedor: quem diz é o servidor.
+        if (settings.provider !== previous.settings.provider) void get().loadSettings(server, true);
+        else if (settingsOpen && sameServer(get().server, server) && settings.provider !== 'google'
+          && (settings.codex_account !== previous.settings.codex_account || !settingsFor(server).models.length)) void loadModels(server, settings.codex_account);
       } catch (error) {
         updateSettings(server, view => ({ ...view, saving: false, saveError: errorText(error) }));
       }
@@ -458,6 +505,8 @@ export const useLiveVoice = create<LiveVoiceStore>((set, get) => {
       const server = currentServer();
       if (!server) return;
       settingsOpen = true;
+      const check = googleChecks.get(server.id);
+      if (check) check.left = CHECK_TRIES;
       void loadDetails(server);
       void get().loadSettings(server, true);
       void get().refreshMemory();
@@ -467,14 +516,11 @@ export const useLiveVoice = create<LiveVoiceStore>((set, get) => {
       if (!server) return;
       const sequence = ++memorySequence;
       updateView({ memory: { ...get().view.memory, loading: true, error: null } });
-      try {
-        const entries = await listVoiceMemory(server);
-        if (sequence === memorySequence && sameServer(get().server, server))
-          updateView({ memory: { ...get().view.memory, entries, loading: false, error: null } });
-      } catch (error) {
-        if (sequence === memorySequence && sameServer(get().server, server))
-          updateView({ memory: { ...get().view.memory, loading: false, error: errorText(error) } });
-      }
+      const [hangar, entries] = await Promise.allSettled([voiceMemorySummary(server), listVoiceMemory(server)]);
+      if (sequence !== memorySequence || !sameServer(get().server, server)) return;
+      const failed = [hangar, entries].find(read => read.status === 'rejected');
+      updateView({ memory: { ...get().view.memory, loading: false, error: failed ? errorText(failed.reason) : null,
+        ...(hangar.status === 'fulfilled' && { hangar: hangar.value }), ...(entries.status === 'fulfilled' && { entries: entries.value }) } });
     },
     async forgetMemory(id) {
       const server = currentServer();
@@ -490,6 +536,22 @@ export const useLiveVoice = create<LiveVoiceStore>((set, get) => {
       } catch (error) {
         if (sameServer(get().server, server)) updateView({ memory: { ...get().view.memory, forgetError: errorText(error) } });
       }
+    },
+    openMemory() { openConfig('memoria'); },
+    signInGoogle() {
+      const server = currentServer();
+      // Depois de navegar: trocar o servidor ativo zera o que as páginas guardaram.
+      if (server && openConfig('contas')) keptSet(keptKey('accounts', serverScope(server), 'agyLogin'), { accountId: 'default' });
+    },
+    openGoogleTerms() { openConfig('contas'); },
+    resolveUnfulfilled(id, run) { if (inCall(get().view)) call?.resolveUnfulfilled(id, run); },
+    locateSession({ server: id, name }) {
+      const pinned = get().server;
+      if (!pinned) return null;
+      if (!id) return { serverId: pinned.id, name };
+      const matches = peers.filter(peer => peer.id === id);
+      const own = matches.length === 1 ? ownMatch(peerAddresses(matches[0])) : null;
+      return own ? { serverId: own.id, name } : null;
     },
     registerNavigation(navigate) {
       const registration = { navigate };

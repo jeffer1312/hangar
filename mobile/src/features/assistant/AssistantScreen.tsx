@@ -28,6 +28,7 @@ import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
 import { AppsCard } from './AssistantApps';
 import { AssistantComposer, assistantDraftFiles, releaseAssistantDraftFiles } from './AssistantComposer';
+import { VoiceOrbSlot } from '../voice/VoiceOrbSlot';
 import { AssistantIntro, introSeen } from './AssistantIntro';
 import { AssistantMark } from './AssistantMark';
 import { MessageRow, ReadingRow, enterUp, pendingBusyKey, type CardHandlers, type PendingAction, type RoundView } from './AssistantMessage';
@@ -222,6 +223,8 @@ export function AssistantScreen() {
           : <Chat key={phase.server.id} server={phase.server} status={phase.status}
             focused={focused} cardsInboxOpen={cardsInboxOpen} pendingInbox={pendingInbox} onCloseCardsInbox={closeCardsInbox}
             onDisabled={() => void discover()} onStatus={(status) => setPhase({ ...phase, status })} />}
+        {/* Com a conversa aberta ela fica acima do campo. */}
+        {phase.kind === 'on' ? null : <VoiceOrbSlot />}
       </KeyboardAvoidingView>
       {intro && place ? <AssistantIntro enabled={!!on} apps={place.status.integrations}
         onTurnOn={async () => { if (off) await turnOnAssistant({ server: off.server, status: off.status }); }}

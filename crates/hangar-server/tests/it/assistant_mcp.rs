@@ -913,6 +913,20 @@ async fn assistant_whatsapp_reply_refused_for_now_stays_open() {
     scene.shutdown().await;
 }
 
+/// A chamada de voz lê o diário a qualquer hora e só muda algo no pedido falado do dono.
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_mcp_of_a_voice_call_changes_something_only_when_the_owner_spoke() {
+    let scene = Scene::new().await;
+    let token = scene.state.assistant.begin_round("voice-1", RoundTrigger::Manual);
+    let mut round = RoundClient::open(scene.addr, &token).await;
+    let resolve = json!({"key": "nao-existe", "reason": "ele disse"});
+    success(&round.call("assistant_journal_search", json!({})).await);
+    assert!(failure(&round.call("assistant_pending_resolve", resolve.clone()).await).starts_with("voice_not_asked:"));
+    scene.state.voice.spoken_turn().store(true, std::sync::atomic::Ordering::Release);
+    assert!(!failure(&round.call("assistant_pending_resolve", resolve).await).starts_with("voice_not_asked:"), "com a fala dele, quem recusa é a pendência que falta");
+    scene.shutdown().await;
+}
+
 /// A rodada do vigia só responde nas conversas dela; a que o dono pediu pelo número de agente é ordem dele, mesmo na
 /// conversa em "Só avisar".
 #[tokio::test(flavor = "multi_thread")]

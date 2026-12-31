@@ -2,14 +2,16 @@
 //! acompanhar, respostas faladas, ferramentas de tela repassadas ao aparelho e o retrato do estado).
 //! O laço nunca espera rede: cada chamada roda em tarefa própria e o que muda estado volta por `Done`.
 mod assist;
+mod deeds;
 mod tools;
 mod watch;
 #[cfg(test)]
 mod tests;
 
 use super::call::{Activity, Backstage, CallId, Phase, Voice, VoiceEvent, VoiceFailure};
+use super::claims::Act;
 use super::machines::{CallError, HERE, Machines};
-use super::organizer::{ConfirmGate, Effective, Mode, OrganizerAction, tool_reply};
+use super::organizer::{Effective, Mode, OrganizerAction, tool_reply};
 use super::protocol::{ClientMsg, Screen, ServerMsg, ToController};
 use super::rules::Delivery;
 use super::{jev, log, usage::RateWindow};
@@ -28,6 +30,9 @@ const BACKSTAGE_KEEP: usize = 80;
 const THOUGHT_KEEP: usize = 2000;
 const MOVED: &str = "A chamada passou para outro aparelho; tente de novo.";
 const NO_DEVICE: &str = "Nenhum aparelho conectado agora; tente de novo quando a voz voltar.";
+/// O começo da resposta do aparelho que ainda pede o sim no clique.
+const CLICK_ARMED: &str = "Nada foi clicado.";
+const CLICKED: &str = "Clicou num botão da tela do Hangar";
 const UNSUPPORTED_TOOL: &str = "Este aparelho não atende essa ferramenta; peça no PC.";
 
 #[derive(Default)]
@@ -62,6 +67,10 @@ impl DeviceLink {
 /// Ferramenta pedida ao aparelho, esperando o `tool_result`.
 enum Forwarded {
     Reply(CallId),
+    /// Ação de tela: `deed` é o que ela fez, em frase.
+    Act { call: CallId, deed: String },
+    /// O primeiro clique: o aparelho antigo só arma o botão arriscado, e o clique vai de novo.
+    Click { call: CallId, id: String, turn: String },
     Switch(CallId, Key),
     /// `reopened`: conversa fechada que voltou (`reopen_conversation`), não sessão nova. `notice`: os avisos do servidor, já
     /// em frase, que vão no fim de toda resposta.
@@ -75,13 +84,13 @@ enum Forwarded {
 enum Want {
     List(CallId),
     Switch { call: CallId, name: String },
-    Close { call: CallId, name: String, confirmed: bool, turn: String },
+    Close { call: CallId, name: String },
     Pair(CallId, String, String),
     Unpair(CallId, String),
     Follow(CallId, String, bool),
     Send { call: CallId, request: String, name: String, turn: String },
     Plan { name: String, text: String },
-    Interrupt { call: CallId, name: String, confirmed: bool, turn: String },
+    Interrupt { call: CallId, name: String },
     Machines(CallId),
     Read { call: CallId, name: String, user_turns: usize },
 }
@@ -90,10 +99,15 @@ enum Done {
     Rows { rows: Vec<(String, SessionRow)>, unreachable: Vec<String>, want: Want },
     Watch { rows: Vec<(String, SessionRow)>, unreachable: Vec<String>, fired: Vec<(Key, SessionRow)> },
     History { key: Key, row: SessionRow, result: Result<Vec<ChatEvent>, String> },
-    Sent { key: Key, turn: String, error: Option<CallError> },
+    /// `accepted`: a sessão recebeu ou pôs na fila.
+    Sent { key: Key, turn: String, accepted: bool, error: Option<CallError> },
     Closed { call: CallId, key: Key, result: Result<(), String> },
     /// A sessão aceitou o plano: o próximo nasce para a sessão da tela de então.
-    PlanDelivered,
+    PlanDelivered(Key),
+    /// Uma ação que só a tarefa soube que deu certo.
+    Did { tapped: bool, text: String, act: Option<Act>, session: Option<Key> },
+    /// Deu certo e pode ter mexido em qualquer coisa: computador, atalho ou rota.
+    DidAnything(String),
     Opened { call: CallId, machine: String, name: String, sent: Option<Result<Delivery, String>>, reopened: bool, notice: String },
     AskFailed(Key),
     /// `reopen_conversation` de uma sessão que está aberta: vira a troca de tela.
@@ -115,11 +129,14 @@ impl Ctx {
         self.voice.reply(call, tool_reply(text.clone(), false));
         let _ = self.done.send(Done::Failed { code, text });
     }
+    fn did_anything(&self, text: String) { let _ = self.done.send(Done::DidAnything(text)); }
 }
 
 #[derive(Default)]
 struct Snapshot {
     phase: &'static str, mode: Mode, activity: Activity, stalled: bool, reoffer: u64, draft: Option<String>, error: Option<(String, String)>,
+    /// `error` é de uma ação, não da chamada: a próxima fala ou ação que dá certo o tira da tela.
+    action_error: bool,
     plan: Option<(PathBuf, String)>, effective: Option<Effective>, context: Option<(u64, Option<u64>)>,
     five_hour: RateWindow, seven_day: RateWindow, backstage: VecDeque<BackstageLine>, thought: String, action: Option<OrganizerAction>,
     /// Sobe a cada gravação da memória na chamada; o aparelho relê a lista quando ele muda.
@@ -162,12 +179,6 @@ pub struct Controller {
     watched: HashSet<Key>,
     talked: HashMap<Key, Instant>,
     jev_switched: Option<(String, String, Instant)>,
-    close_gate: ConfirmGate<Key>,
-    interrupt_gate: ConfirmGate<Key>,
-    /// `(máquina, chave do atalho)`; o atalho só se resolve na tarefa de rede, por isso compartilhado.
-    shortcut_gate: Arc<Mutex<ConfirmGate<Key>>>,
-    /// `hangar_api` destrutiva: a mesma máquina, método, rota e corpo.
-    api_gate: ConfirmGate<String>,
     closing: bool,
     /// A última sessão real da tela: com a tela vazia, a conversa continua sobre ela.
     last_screen: Option<Screen>,
@@ -199,6 +210,7 @@ pub struct Controller {
     /// `(seq, dono)` da última oferta repassada: só a resposta dela vai ao aparelho.
     latest_offer: Option<(u64, u64)>,
     snap: Snapshot,
+    deeds: deeds::Deeds,
     sent_state: Option<Value>,
     sent_at: Option<Instant>,
     dirty: bool,
@@ -210,10 +222,10 @@ impl Controller {
         let target = device.screen();
         Self { voice, machines, jev, device, diag, done, done_rx: Some(done_rx), backoff: Arc::default(), client: String::new(),
             actions: Vec::new(), rows: Vec::new(), followed: HashSet::new(), muted: HashSet::new(), watched: HashSet::new(), talked: HashMap::new(), jev_switched: None,
-            close_gate: ConfirmGate::default(), interrupt_gate: ConfirmGate::default(), shortcut_gate: Arc::default(), api_gate: ConfirmGate::default(), closing: false, last_screen: target.clone(), sent_turn: None, pending_question: None,
+            closing: false, last_screen: target.clone(), sent_turn: None, pending_question: None,
             spoken: HashSet::new(), heard_recent: String::new(), session_names: Vec::new(), target, plan_key: None, computer: None,
             computer_runner: Arc::new(|objective, on_step| Box::pin(super::computer::run(objective, on_step))), computer_run: 0, detached: false, last_failure: None, ended: "stopped", forwarded: HashMap::new(),
-            next_tool: 0, owner_epoch: 0, next_offer: 0, latest_offer: None, snap: Snapshot { phase: "connecting", ..Snapshot::default() }, sent_state: None, sent_at: None, dirty: true }
+            next_tool: 0, owner_epoch: 0, next_offer: 0, latest_offer: None, snap: Snapshot { phase: "connecting", ..Snapshot::default() }, deeds: deeds::Deeds::default(), sent_state: None, sent_at: None, dirty: true }
     }
 
     fn ctx(&self) -> Ctx { Ctx { voice: self.voice.clone(), machines: self.machines.clone(), done: self.done.clone(), backoff: self.backoff.clone() } }
@@ -232,7 +244,7 @@ impl Controller {
                     None => { log("device channel closed"); self.voice.stop(); self.ended = "device_gone"; false }
                 },
                 Some(done) = done_rx.recv() => self.on_done(done),
-                _ = ask_tick.tick() => { self.ask_expiry(); true }
+                _ = ask_tick.tick() => { self.ask_expiry(); self.check_claims(deeds::now_ms()); true }
                 _ = tokio::time::sleep_until(tokio::time::Instant::from_std(flush.unwrap_or_else(Instant::now))), if flush.is_some() => {
                     self.flush_state();
                     true
@@ -262,6 +274,8 @@ impl Controller {
                 self.drop_forwarded("owner changed");
             }
             ToController::Models(models) => self.voice.set_models(models),
+            ToController::Outside { tool, arguments, ok } => self.outside(&tool, &arguments, ok),
+            ToController::WroteOutside(text) => self.wrote_outside(text),
             ToController::Device(msg) => match msg {
                 ClientMsg::Hello { client, screen, caps, actions } => {
                     log(format!("device hello client={client} caps={} actions={}", caps.len(), actions.len()));
@@ -289,6 +303,7 @@ impl Controller {
                 ClientMsg::Screen { screen } => self.on_screen(screen),
                 ClientMsg::ToolResult { call, ok, text } => self.on_tool_result(call, ok, text),
                 ClientMsg::Mode { mode } => self.voice.set_mode(if matches!(mode.as_str(), "plan" | "planejar") { Mode::Plan } else { Mode::Direct }),
+                ClientMsg::Unfulfilled { id, run } => self.answer_warning(id, run),
                 ClientMsg::Stop => { log("stop by device"); self.voice.stop(); return false; }
                 ClientMsg::Ping => self.device.send(ServerMsg::Pong),
             },
@@ -299,6 +314,7 @@ impl Controller {
     fn on_event(&mut self, event: VoiceEvent) -> bool {
         self.dirty = true;
         let last_failure = self.last_failure.take();
+        if let Some(act) = tried(&event) { self.deeds.tried(act, deeds::now_ms()); }
         match event {
             VoiceEvent::Phase(Phase::Closed) => {
                 // A chamada morreu por falha: o aparelho recebe o código, não só o retrato.
@@ -308,6 +324,8 @@ impl Controller {
                 }
                 self.stop_computer();
                 self.pending_question = None;
+                self.deeds.clear_warning();
+                self.deeds.end_all();
                 let s = &mut self.snap;
                 (s.phase, s.mode, s.draft, s.activity, s.action, s.stalled) = ("closed", Mode::Direct, None, Activity::Idle, None, false);
                 s.thought.clear();
@@ -315,16 +333,26 @@ impl Controller {
                 self.device.send(ServerMsg::Closed);
                 return false;
             }
-            VoiceEvent::Phase(Phase::Live) => { self.snap.error = None; self.snap.phase = "live"; }
+            VoiceEvent::Phase(Phase::Live) => (self.snap.error, self.snap.action_error, self.snap.phase) = (None, false, "live"),
             VoiceEvent::Phase(Phase::Connecting) => self.snap.phase = "connecting",
             VoiceEvent::Draft(draft) => self.snap.draft = draft,
             VoiceEvent::Activity(activity) => self.snap.activity = activity,
             VoiceEvent::Stalled(stalled) => self.snap.stalled = stalled,
             VoiceEvent::Reoffer => self.snap.reoffer += 1,
             VoiceEvent::Thought(delta) => push_thought(&mut self.snap.thought, &delta),
-            VoiceEvent::Action(action) => self.snap.action = action,
+            VoiceEvent::Action(action) => {
+                if matches!(action, Some(OrganizerAction::Command(_))) { self.deeds.other(deeds::now_ms()); }
+                self.snap.action = action;
+            }
             VoiceEvent::TurnDone => (self.snap.thought, self.snap.action) = (String::new(), None),
-            VoiceEvent::MemoryChanged => self.snap.memory += 1,
+            VoiceEvent::MemoryChanged { saved } => {
+                self.snap.memory += 1;
+                let text = saved.map_or_else(|| "Apagou da memória".to_owned(), |text| format!("Guardou na memória: {}", assist::cut(&text, 80)));
+                self.did(false, text, None, None);
+            }
+            VoiceEvent::Talking => { self.clear_action_error(); self.deeds.talked(deeds::now_ms()); }
+            VoiceEvent::Said { text, at, late } => self.voice_said(text, at, late),
+            VoiceEvent::Outside { tool, arguments, ok } => self.outside(&tool, &arguments, Some(ok)),
             VoiceEvent::Failed(failure) => self.call_failed(&failure),
             VoiceEvent::Mode(mode) => {
                 if mode == Mode::Plan { self.mark_plan(); }
@@ -338,10 +366,20 @@ impl Controller {
                 self.snap.seven_day = seven_day.or(self.snap.seven_day);
             }
             VoiceEvent::Organizer(effective) => self.snap.effective = Some(effective),
-            VoiceEvent::Backstage(line, at) => add_backstage(&mut self.snap.backstage, line, at, false),
+            VoiceEvent::Backstage(line, at) => {
+                match &line {
+                    Backstage::You(text) => self.deeds.line(text, at),
+                    Backstage::Result(_) => self.deeds.read(at),
+                    _ => {}
+                }
+                add_backstage(&mut self.snap.backstage, line, at, false);
+            }
             VoiceEvent::Speaking(line, at) => add_backstage(&mut self.snap.backstage, line, at, true),
             VoiceEvent::Answer(seq, sdp) => self.answer(seq, sdp),
-            VoiceEvent::ReadSession { call, session, user_turns } => self.read_session(call, session, user_turns),
+            VoiceEvent::ReadSession { call, session, user_turns } => {
+                self.deeds.read(deeds::now_ms());
+                self.read_session(call, session, user_turns);
+            }
             VoiceEvent::Send { call, request, session, turn } => self.send(call, request, session, turn),
             VoiceEvent::AskSession(question) => self.ask(question),
             VoiceEvent::SendPlan { session, text } => self.send_plan(session, text),
@@ -349,22 +387,24 @@ impl Controller {
             VoiceEvent::HangarActions(call) => self.forward(call, "hangar_actions", json!({})),
             VoiceEvent::HangarAction { call, id, arg } => self.forward(call, "hangar_action", json!({"id": id, "arg": arg})),
             VoiceEvent::ReadScreen(call, area) => self.forward(call, "read_screen", json!({"area": area})),
-            VoiceEvent::ClickScreen { call, id, confirmed, turn } => self.forward(call, "click_screen", json!({"id": id, "confirmed": confirmed, "turn": turn})),
+            VoiceEvent::ClickScreen { call, id, turn } => self.click(call, &id, &turn, false),
             VoiceEvent::Computer(call, objective) => self.computer(call, objective),
             VoiceEvent::Observe(call, request) => self.observe(call, request),
             VoiceEvent::Heard { turn, speech, recent } => {
+                self.clear_action_error();
+                self.deeds.asked(speech.clone(), deeds::now_ms());
                 // O trecho da delegação começa vazio a cada fala: o Jev vê também o anterior ("manda pra ela").
                 let before = std::mem::replace(&mut self.heard_recent, format!("{speech}\n{recent}"));
                 self.jev_ask(turn, speech, recent, &before);
             }
             VoiceEvent::ListSessions(call) => self.lookup(Want::List(call)),
             VoiceEvent::OpenSession(call, request) => self.open(call, request),
-            VoiceEvent::CloseSession { call, name, confirmed, turn } => self.lookup(Want::Close { call, name, confirmed, turn }),
+            VoiceEvent::CloseSession { call, name } => self.lookup(Want::Close { call, name }),
             VoiceEvent::PairSessions(call, a, b) => self.lookup(Want::Pair(call, a, b)),
             VoiceEvent::UnpairSession(call, name) => self.lookup(Want::Unpair(call, name)),
             VoiceEvent::FollowSession(call, name) => self.lookup(Want::Follow(call, name, true)),
             VoiceEvent::UnfollowSession(call, name) => self.lookup(Want::Follow(call, name, false)),
-            VoiceEvent::Assist { call, assist, turn } => self.assist(call, assist, turn),
+            VoiceEvent::Assist { call, assist } => self.assist(call, assist),
         }
         true
     }
@@ -374,7 +414,8 @@ impl Controller {
             Done::Rows { rows, unreachable, want } => self.on_rows(rows, unreachable, want),
             Done::Watch { rows, unreachable, fired } => self.on_watch(rows, &unreachable, fired),
             Done::History { key, row, result } => self.on_history(key, row, result),
-            Done::Sent { key, turn, error: Some(error) } => {
+            Done::Sent { key, turn, error: Some(error), .. } => {
+                self.deeds.end(Act::Send, Some(&key));
                 // Recusa certa não entregou nada: a sessão volta a poder receber o reenvio do mesmo turno e deixa de ser
                 // vigiada. Incerto fica marcado e vigiado, porque pode ter chegado.
                 if error.certain {
@@ -385,13 +426,23 @@ impl Controller {
                 }
                 self.action_failed("send_to_session", error.text);
             }
-            Done::Sent { key, error: None, .. } => self.follow_sent(key),
-            Done::PlanDelivered => self.plan_key = None,
+            Done::Sent { key, accepted, error: None, .. } => {
+                self.deeds.end(Act::Send, Some(&key));
+                if accepted { self.did(false, format!("Mandou o pedido para a sessão {}", key.1), Some(Act::Send), Some(key.clone())); }
+                self.follow_sent(key);
+            }
+            Done::PlanDelivered(key) => {
+                self.plan_key = None;
+                self.did(false, format!("Mandou o plano para a sessão {}", key.1), Some(Act::Send), Some(key));
+            }
+            Done::Did { tapped, text, act, session } => self.did(tapped, text, act, session),
+            Done::DidAnything(text) => self.did_anything(text),
             Done::Closed { call, key, result } => {
                 self.closing = false;
                 match result {
                     Ok(()) => {
                         log("close_session closed");
+                        self.did(call.tapped(), format!("Fechou a sessão {}", key.1), Some(Act::Close), Some(key.clone()));
                         self.voice.reply(call, tool_reply(format!("Sessão {} fechada.", key.1), true));
                         self.followed.remove(&key);
                         // Outra sessão pode nascer com o mesmo nome e não herda o silêncio desta.
@@ -402,7 +453,7 @@ impl Controller {
                             if self.target.is_none() { self.retarget(); }
                         }
                     }
-                    Err(text) => self.fail(call, "close_session", text),
+                    Err(text) => { self.deeds.end(Act::Close, Some(&key)); self.fail(call, "close_session", text); }
                 }
             }
             Done::Opened { call, machine, name, sent, reopened, notice } => self.opened(call, machine, name, sent, reopened, notice),
@@ -415,7 +466,10 @@ impl Controller {
                 self.voice.session_answer("A pergunta não chegou à sessão.".into());
             },
             Done::Jev(asked, result) => self.on_jev(asked, result),
-            Done::Failed { code, text } => self.action_failed(code, text),
+            Done::Failed { code, text } => {
+                match code { "interrupt_session" => self.deeds.end(Act::Interrupt, None), "open_session" => self.deeds.end(Act::Open, None), _ => {} }
+                self.action_failed(code, text);
+            }
             Done::ComputerStep { run, step } => if run == self.computer_run && self.snap.computer.is_some() {
                 self.snap.computer = Some(sentence(&step));
             },
@@ -468,6 +522,8 @@ impl Controller {
     /// Depois de cada lista nova: sessão da última tela sumida e tela vazia, a chamada fica sem alvo.
     fn rows_changed(&mut self, unreachable: &[String]) {
         if self.forget_gone_screen(Some(unreachable)) && self.target.is_none() { self.retarget(); }
+        let (rows, machines) = (&self.rows, &self.machines);
+        self.deeds.closed_elsewhere(|(machine, name)| !unreachable.contains(&machines.label(machine)) && !rows.iter().any(|(m, r)| m == machine && r.name == *name));
     }
 
     /// Passa à chamada a sessão de que a conversa trata. Tela vazia não apaga isso: segue com a última sessão real.
@@ -484,7 +540,7 @@ impl Controller {
         let cwd = session.filter(|s| s.server == HERE)
             .and_then(|s| self.rows.iter().find(|(m, r)| m == HERE && r.name == s.name))
             .and_then(|(_, r)| r.cwd.clone()).map(PathBuf::from);
-        self.voice.retarget(name, note, cwd);
+        self.voice.retarget(name, session.map(|s| s.server.clone()).unwrap_or_default(), note, cwd);
     }
 
     /// O plano nasce para a sessão que a chamada tem como alvo (`target`) e fica com ela até ser entregue.
@@ -507,7 +563,22 @@ impl Controller {
             self.voice.reply(call, tool_reply(format!("Este aparelho não atende {tool}; peça no PC."), false));
             return;
         }
-        self.send_tool(tool, args, Forwarded::Reply(call));
+        let pending = match tool {
+            "hangar_action" => {
+                let label = self.actions.iter().find(|a| a["id"] == args["id"]).and_then(|a| a["label"].as_str()).filter(|l| !l.is_empty());
+                Forwarded::Act { deed: label.map_or_else(|| "Fez uma ação na tela do Hangar".to_owned(), |label| format!("Na tela: {label}")), call }
+            }
+            "click_screen" => Forwarded::Act { call, deed: CLICKED.to_owned() },
+            _ => Forwarded::Reply(call),
+        };
+        self.send_tool(tool, args, pending);
+    }
+
+    /// `confirmed` sempre: o pedido falado basta. O aparelho antigo ainda exige que ele venha noutro turno, daí o `again`.
+    fn click(&mut self, call: CallId, id: &str, turn: &str, again: bool) {
+        let args = json!({"id": id, "confirmed": true, "turn": if again { format!("{turn}+") } else { turn.to_owned() }});
+        if again || !self.can("click_screen") { return self.forward(call, "click_screen", args); }
+        self.send_tool("click_screen", args, Forwarded::Click { call, id: id.to_owned(), turn: turn.to_owned() });
     }
 
     fn send_tool(&mut self, name: &str, args: Value, pending: Forwarded) {
@@ -528,9 +599,19 @@ impl Controller {
         let Some(pending) = self.forwarded.remove(&call) else { log(format!("tool result unknown call={call}")); return };
         log(format!("tool result call={call} ok={ok}"));
         match pending {
+            Forwarded::Click { call, id, turn } if ok && text.starts_with(CLICK_ARMED) => self.click(call, &id, &turn, true),
+            Forwarded::Act { call, deed } if ok && !text.starts_with(CLICK_ARMED) => {
+                self.did_anything(deed);
+                self.voice.reply(call, tool_reply(text, true));
+            }
+            Forwarded::Click { call, .. } if ok => {
+                self.did_anything(CLICKED.to_owned());
+                self.voice.reply(call, tool_reply(text, true));
+            }
             // A recusa sem texto é do aparelho; o idioma da fala é decidido aqui, não no cliente.
-            Forwarded::Reply(id) if !ok && text.trim().is_empty() => self.voice.reply(id, tool_reply(UNSUPPORTED_TOOL, false)),
-            Forwarded::Reply(id) => self.voice.reply(id, tool_reply(text, ok)),
+            Forwarded::Reply(id) | Forwarded::Act { call: id, .. } | Forwarded::Click { call: id, .. } if !ok && text.trim().is_empty() =>
+                self.voice.reply(id, tool_reply(UNSUPPORTED_TOOL, false)),
+            Forwarded::Reply(id) | Forwarded::Act { call: id, .. } | Forwarded::Click { call: id, .. } => self.voice.reply(id, tool_reply(text, ok)),
             Forwarded::Switch(id, key) => self.switched(id, key, ok, text),
             Forwarded::Opened { call, name, reopened: true, notice, .. } if ok => self.voice.reply(call, tool_reply(format!(
                 "Conversa reaberta como sessão {name} e aberta na tela; a troca já foi anunciada, não repita. {}{notice}", super::rules::after_switch(&name)), true)),
@@ -560,7 +641,8 @@ impl Controller {
     /// Ferramenta que o aparelho não atendeu: a recusa vai ao organizador; a do Jev não tem a quem responder.
     fn abandon(&mut self, pending: Forwarded, text: &str) {
         match pending {
-            Forwarded::Reply(call) | Forwarded::Switch(call, _) => self.voice.reply(call, tool_reply(text, false)),
+            Forwarded::Reply(call) | Forwarded::Switch(call, _) | Forwarded::Click { call, .. } | Forwarded::Act { call, .. } =>
+                self.voice.reply(call, tool_reply(text, false)),
             // A sessão já existe: tentar de novo criaria outra.
             Forwarded::Opened { call, name, notice, .. } => self.voice.reply(call, tool_reply(
                 format!("A sessão {name} foi criada, mas não abriu na tela: {text} Não crie outra; peça para trocar para ela.{notice}"), false)),
@@ -576,7 +658,11 @@ impl Controller {
         if !matches!(failure, VoiceFailure::Organizer | VoiceFailure::ModelSwitch | VoiceFailure::OwnFolder | VoiceFailure::AudioLost) {
             self.last_failure = Some((code, text.clone()));
         }
-        self.snap.error = Some((code.to_owned(), text));
+        (self.snap.error, self.snap.action_error) = (Some((code.to_owned(), text)), false);
+    }
+
+    fn clear_action_error(&mut self) {
+        if std::mem::take(&mut self.snap.action_error) { self.snap.error = None; }
     }
 
     /// Falha de ação (servidor, conexão): volta ao organizador e aparece no cartão. Nome ambíguo não passa por aqui.
@@ -597,7 +683,7 @@ impl Controller {
     fn action_failed(&mut self, code: &'static str, text: String) {
         log(format!("voice action failed code={code}"));
         self.diag.report("rust.voice_failed", "voice", code, "uma ação pedida por voz falhou");
-        self.snap.error = Some((code.to_owned(), format!("A ação pedida por voz falhou: {text}")));
+        (self.snap.error, self.snap.action_error) = (Some((code.to_owned(), format!("A ação pedida por voz falhou: {text}"))), true);
         self.dirty = true;
     }
 
@@ -644,6 +730,9 @@ impl Controller {
             "server": self.machines.own_label,
             "client": self.client,
             "memory": s.memory,
+            "doing": self.deeds.doing_json(),
+            "done": self.deeds.done_json(),
+            "unfulfilled": self.deeds.warning_json(),
         })
     }
 
@@ -655,6 +744,18 @@ impl Controller {
         self.sent_state = Some(state.clone());
         self.sent_at = Some(Instant::now());
         self.device.send(ServerMsg::State { state });
+    }
+}
+
+/// A ação de sessão que o pedido tenta.
+fn tried(event: &VoiceEvent) -> Option<Act> {
+    match event {
+        VoiceEvent::CloseSession { .. } => Some(Act::Close),
+        VoiceEvent::Send { .. } | VoiceEvent::SendPlan { .. } | VoiceEvent::AskSession(_) => Some(Act::Send),
+        VoiceEvent::SwitchSession { .. } | VoiceEvent::OpenSession(..) => Some(Act::Open),
+        VoiceEvent::Assist { assist: super::organizer::Assist::ReopenConversation { .. }, .. } => Some(Act::Open),
+        VoiceEvent::Assist { assist: super::organizer::Assist::InterruptSession { .. }, .. } => Some(Act::Interrupt),
+        _ => None,
     }
 }
 
@@ -686,5 +787,9 @@ fn failure_text(failure: &VoiceFailure) -> (&'static str, String) {
         VoiceFailure::Closed => ("closed", "A OpenAI encerrou a chamada.".into()),
         VoiceFailure::AudioLost => ("audio_lost", "O áudio da chamada caiu; conecte de novo para continuar a mesma conversa.".into()),
         VoiceFailure::AudioLostEnded => ("audio_lost", "O áudio da chamada caiu e nenhum aparelho reconectou a tempo; a chamada foi encerrada.".into()),
+        VoiceFailure::DeviceNetwork => ("network", "O aparelho não ligou o áudio a este servidor: na voz do Google os dois precisam se alcançar direto, na mesma \
+            rede ou pela VPN, com UDP liberado.".into()),
+        VoiceFailure::GoogleOpen(why) => ("google_open", format!("A voz do Google não abriu: {why}")),
+        VoiceFailure::GoogleClosed => ("google_closed", "O Google encerrou a conversa falada. Tente conectar novamente.".into()),
     }
 }

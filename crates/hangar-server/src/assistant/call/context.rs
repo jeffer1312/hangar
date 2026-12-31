@@ -6,17 +6,9 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use hangar_api::assistant::{Pending, RoundTrigger, Settings};
 use hangar_zap::{CallDirection, CallMode, CallStart};
-use serde_json::Value;
 
-use super::super::with_store;
+use super::super::owner_context::{clip, facts, memory_lines, open_pendings};
 use crate::routes::AppState;
-
-/// Pendências que a ligação com o dono leva, das mais velhas.
-const PENDINGS_MAX: usize = 20;
-/// Notas da Memória que a ligação com o dono leva.
-const MEMORY_MAX: usize = 12;
-/// Teto de cada linha de pendência ou de memória.
-const LINE_MAX: usize = 300;
 
 /// O recado: quem liga não é o dono, e nada dele entra aqui.
 pub(super) const MESSAGE: &str = "Você atende, por voz, uma ligação para o número de WhatsApp de um assistente. Quem liga não é o \
@@ -85,15 +77,8 @@ pub(super) async fn prepare(st: &Arc<AppState>, call: &CallStart, settings: &Set
     if call.mode != CallMode::Owner {
         return Prepared::message();
     }
-    let pendings = match with_store(st, move |store| store.tracked_pendings(now)).await {
-        // A entrega ainda no prazo não pede nada: o dono nem a viu.
-        Ok(pendings) => pendings.into_iter().filter(|pending| !pending.owed.as_ref().is_some_and(|owed| owed.held)).collect(),
-        Err(error) => {
-            tracing::warn!(code = error.code, detail = ?error.detail, call = %call.id, "pendências ilegíveis; a ligação segue sem elas");
-            Vec::new()
-        }
-    };
-    let memory = memory_lines(st).await;
+    let pendings = open_pendings(st, now).await;
+    let memory: Vec<String> = memory_lines(st).await.into_iter().map(|line| line.text).collect();
     let reason = (call.direction == CallDirection::Outgoing).then_some(call.reason.as_deref()).flatten();
     let instructions = owner_instructions(settings, &pendings, &memory, reason);
     let opening = owner_opening(reason);
@@ -121,53 +106,6 @@ fn owner_instructions(settings: &Settings, pendings: &[Pending], memory: &[Strin
         Some(reason) => out.push_str(&format!("\n\nFoi você quem ligou para ele, por este motivo: {}. Comece dizendo isso.", clip(reason))),
         None => out.push_str("\n\nFoi ele quem ligou: atenda e pergunte em que pode ajudar."),
     }
-    let instructions = settings.instructions.trim();
-    if !instructions.is_empty() {
-        out.push_str(&format!("\n\nInstruções do dono, para seguir:\n{instructions}"));
-    }
-    if !settings.notes.is_empty() {
-        out.push_str("\n\nNotas que ele pediu para lembrar:");
-        for note in &settings.notes {
-            out.push_str(&format!("\n- {}", clip(&note.text)));
-        }
-    }
-    if !pendings.is_empty() {
-        out.push_str("\n\nPendências abertas dele:");
-        for pending in pendings.iter().take(PENDINGS_MAX) {
-            let late = if pending.owed.is_some() { " ficou de entregar a ele e não entregou" } else { "" };
-            let who = pending.who.as_deref().map(|who| format!(" ({}{late})", clip(who))).unwrap_or_default();
-            out.push_str(&format!("\n- {}{who}: {}", clip(&pending.title), clip(&pending.why)));
-        }
-    }
-    if !memory.is_empty() {
-        out.push_str("\n\nO que a Memória do Hangar diz dele:");
-        for line in memory {
-            out.push_str(&format!("\n- {line}"));
-        }
-    }
+    out.push_str(&facts(settings, pendings, false, memory));
     out
-}
-
-/// As notas da Memória do Hangar (Pessoal e Conhecimento), uma linha cada; desligada ou ilegível, nenhuma.
-async fn memory_lines(st: &AppState) -> Vec<String> {
-    let found = match super::super::memory::search(st.hangar_dir.clone(), String::new(), MEMORY_MAX).await {
-        Ok(found) => found,
-        Err(error) => {
-            tracing::debug!(%error, "memória fora da ligação com o dono");
-            return Vec::new();
-        }
-    };
-    let text = |note: &Value, key: &str| note.get(key).and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty()).map(str::to_owned);
-    found["notes"].as_array().into_iter().flatten().filter_map(|note| {
-        let title = text(note, "title")?;
-        Some(match text(note, "snippet").or_else(|| text(note, "body")) {
-            Some(body) => clip(&format!("{title}: {body}")),
-            None => clip(&title),
-        })
-    }).collect()
-}
-
-/// Uma linha com no máximo `LINE_MAX` caracteres.
-fn clip(text: &str) -> String {
-    super::excerpt(text, LINE_MAX)
 }

@@ -74,6 +74,8 @@ export function tourText(id: string): { title: string; body: string } {
     case 'bench': return { title: m.native_tour_tip_bench_title(), body: m.mobile_tour_tip_bench_body() };
     case 'bench-request': return { title: m.native_tour_tip_bench_request_title(), body: m.native_tour_tip_bench_request_body() };
     case 'bench-duel': return { title: m.native_tour_tip_bench_duel_title(), body: m.mobile_tour_tip_bench_duel_body() };
+    case 'voice-providers': return { title: m.mobile_tour_tip_voice_providers_title(), body: m.mobile_tour_tip_voice_providers_body() };
+    case 'voice-orb': return { title: m.mobile_tour_tip_voice_orb_title(), body: m.mobile_tour_tip_voice_orb_body() };
     case 'subagent-group': return { title: m.mobile_tour_tip_subagent_title(), body: m.mobile_tour_tip_subagent_body() };
     default: return { title: m.mobile_tour_tip_media_title(), body: m.mobile_tour_tip_media_body() };
   }

@@ -109,6 +109,8 @@ mod slack_app;
 mod google_app;
 mod remote_integrations;
 mod speech_pause;
+mod voice_orb;
+mod voice_providers;
 mod speed_choice;
 mod session_vault;
 mod telemetry_consent;
@@ -194,6 +196,8 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "modo-da-conversa" => Some(new_chat_mode::render),
         "pilula-do-ditado" => Some(dictation_pill::render),
         "pausar-fala" => Some(speech_pause::render),
+        "voz-codex-ou-google" => Some(voice_providers::render),
+        "orbe-da-voz" => Some(voice_orb::render),
         "hangar-connect" => Some(connect_approval::render),
         "worktree-atualizada" => Some(worktree_fresh::render),
         "compactar-parada" => Some(compact_idle::render),

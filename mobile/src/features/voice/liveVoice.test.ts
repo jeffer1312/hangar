@@ -875,6 +875,8 @@ describe('LiveVoiceCall público', () => {
     expect(handlers.runAction).toHaveBeenCalledWith('sessions', 'a');
     call.setMode('planejar'); call.setScreen({ server: 'peer', name: 'other' });
     expect(socket.messages).toContainEqual({ type: 'mode', mode: 'planejar' });
+    call.resolveUnfulfilled(3, true);
+    expect(socket.messages).toContainEqual({ type: 'unfulfilled', id: 3, run: true });
     expect(socket.messages).toContainEqual({ type: 'screen', screen: { server: 'peer', name: 'other' } });
     expect(fetch).not.toHaveBeenCalled();
   });

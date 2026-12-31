@@ -994,6 +994,12 @@ impl Hangar {
         }).detach();
     }
 
+    /// Contas, já no login da conta Google padrão do servidor conectado.
+    pub(super) fn open_google_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(Page::Accounts, window, cx);
+        self.start_agy(Some("default".into()), window, cx);
+    }
+
     fn accounts_send_later(&self) -> impl Fn(AccountsReply) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> + Send + 'static {
         let (tx, connection) = (self.tx.clone(), self.connection);
         move |reply| {

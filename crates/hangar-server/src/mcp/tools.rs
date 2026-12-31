@@ -38,8 +38,8 @@ use hangar_api::session::SessionRow;
 use hangar_whatsapp::outbox;
 use zeroize::Zeroizing;
 
-const VOICE_CLOSE_REFUSED: &str = "recusado: a voz fecha sessão pela própria ferramenta close_session, que pede o sim \
-falado do usuário";
+const VOICE_CLOSE_REFUSED: &str = "recusado: a voz fecha sessão pela própria ferramenta close_session, que só roda \
+no turno de uma fala do usuário";
 const VOICE_NEEDS_SESSION: &str = "quem chama (a voz ou o Assistente) não é uma sessão: passe `sessao` com o nome da sessão em nome de \
 quem agir (tool `sessions`)";
 const JEV_OFF: &str = "o Jev não chegou ligado nesta chamada: ou a sessão nasceu sem ele (abra uma com \
@@ -1053,6 +1053,24 @@ fn answer_page(text: &str, offset: usize, key: &str) -> Value {
     json!({"text": page, "offset": offset, "total_chars": total, "next_offset": (end < total).then_some(end), "answer_key": key})
 }
 
+/// O que a voz chama também fora de uma fala do dono: só lê, ou confere e recusa por conta própria. O resto muda algo, e quem o pede
+/// sem ele falar é um texto lido.
+fn voice_reads(name: &str, raw: &JsonObject) -> bool {
+    let action = raw.get("action").and_then(Value::as_str);
+    match name {
+        "who_am_i" | "sessions" | "child_status" | "machines" | "accounts" | "memory_search" | "memory_read" | "fleet_search" | "session_read"
+            | "remote_read" | "remote_list" | "remote_status" | "vault_list" | "whatsapp_chats" | "whatsapp_read" | "whatsapp_search"
+            | "integrations_list" | "integration_tools" | "org_members" | "hangar_help" => true,
+        "integration_call" | "close_session" => true,
+        "contract" => raw.get("conteudo").is_none_or(Value::is_null),
+        "scheduled_tasks" => matches!(action, Some("list" | "deliveries")),
+        "theme" => matches!(action, Some("schema" | "list")),
+        "music" => action == Some("state"),
+        "webhooks" => matches!(action, Some("list" | "requests")),
+        _ => name.starts_with("int__"),
+    }
+}
+
 /// O texto da resposta `key` voltou ao pai: o aviso de que ela não voltou grava a mesma chave e não conta.
 fn returned_text(link: Option<&link_state::LinkReturn>, key: &str) -> bool {
     link.is_some_and(|l| l.returned_key.as_deref() == Some(key) && !l.returned_notice)
@@ -1114,6 +1132,13 @@ impl Tools {
             };
             if let Some(refusal) = refusal { return CallToolResult::error(vec![ContentBlock::text(refusal)]); }
         }
+        if headers.contains_key("x-hangar-voice") && !voice_reads(name, &raw)
+            && !self.st.voice.spoken_turn().load(std::sync::atomic::Ordering::Acquire)
+            && matches!(self.resolve(headers).await, Ok((_, Origin::Voice))) {
+            fail("voice_not_asked");
+            return CallToolResult::error(vec![ContentBlock::text(format!(
+                "voice_not_asked: {name} muda algo e a voz só faz isso no pedido falado do dono; nada foi feito"))]);
+        }
         let outcome = GUEST.scope(guest, async move { match name {
             "who_am_i" => self.who_am_i(headers).await,
             "sessions" => match args(name, raw) { Ok(a) => self.sessions(headers, a).await, Err(e) => Err(e) },
@@ -1121,7 +1146,7 @@ impl Tools {
             "accounts" => match args(name, raw) { Ok(a) => self.accounts(headers, a).await, Err(e) => Err(e) },
             "account_order" => match args(name, raw) { Ok(a) => self.account_order(headers, a).await, Err(e) => Err(e) },
             "memory_search" | "memory_read" | "memory_save" | "memory_forget" =>
-                crate::memory::tool(self.st.memory_state(), headers, name, raw).await.map(dict),
+                self.memory(headers, name, raw).await,
             "fleet_search" => match args(name, raw) { Ok(a) => super::fleet::fleet_search(self, headers, a).await, Err(e) => Err(e) },
             "session_read" => match args(name, raw) { Ok(a) => super::fleet::session_read(self, headers, a).await, Err(e) => Err(e) },
             "remote_read" => match args(name, raw) { Ok(a) => super::remote_fs::remote_read(self, headers, a).await, Err(e) => Err(e) },
@@ -1334,6 +1359,17 @@ impl Tools {
     pub(crate) async fn call_as_assistant(&self, name: &str, raw: JsonObject) -> CallToolResult {
         // Em debug o futuro de todas as tools junto estoura a pilha do worker, como no `/mcp/`.
         identity::as_assistant(Box::pin(self.call(name, raw, &HeaderMap::new(), None, None))).await
+    }
+
+    /// A memória: a sessão alcança o projeto dela; a voz do dono, o da sessão de `sessao` ou só as camadas.
+    async fn memory(&self, headers: &HeaderMap, name: &str, mut raw: JsonObject) -> Outcome {
+        let session = raw.remove("sessao");
+        let state = self.st.memory_state();
+        if !matches!(self.resolve(headers).await, Ok((_, Origin::Voice))) {
+            return crate::memory::tool(state, headers, name, raw).await.map(dict);
+        }
+        let session = session.as_ref().and_then(Value::as_str).unwrap_or_default();
+        crate::memory::voice_tool(state, session, name, raw).await.map(dict)
     }
 
     /// A sessão em nome de quem a tool age. A voz não tem grupo, navegador nem conversa: diz qual.
@@ -3269,7 +3305,9 @@ mod tests {
             .route("/api/external-pairs/send", post(refused(StatusCode::NOT_FOUND, "erro_par_inexistente")))
             .route("/api/sessions/{name}/pair/contract", get(|| async { StatusCode::BAD_GATEWAY }));
         let home = tempfile::tempdir().unwrap();
-        let tools = Tools::new(crate::telemetry_hooks::test_state(home.path(), false), api);
+        let st = crate::telemetry_hooks::test_state(home.path(), false);
+        let spoken = st.voice.spoken_turn().clone();
+        let tools = Tools::new(st, api);
         let mut voice = HeaderMap::new();
         voice.insert("x-hangar-voice", crate::voice::machines::voice_signature("s").unwrap().parse().unwrap());
         let cases = [
@@ -3289,11 +3327,17 @@ mod tests {
             ("html_render", json!({"title": "t", "html": "", "sessao": "x"}), voice.clone(), "erro_pagina_invalida"),
             ("html_render", json!({"title": "t", "path": "p.html", "sessao": "x"}), voice.clone(), "erro_pagina_invalida"),
         ];
-        for (name, args, headers, cause) in cases {
-            let call = tools.call(name, args.as_object().unwrap().clone(), &headers, None, None);
-            let (result, _, failure, _) = observed(Box::pin(call)).await;
-            assert_eq!(result.is_error, Some(true), "{name} {args}");
-            assert_eq!(failure, Some(cause), "{name} {args}");
+        let unasked = [("memory_save", json!({"title": "t", "body": "b"})), ("memory_forget", json!({"id": "pessoal:notes/a", "expected_revision": 1})),
+            ("scheduled_tasks", json!({"action": "create"})), ("send", json!({"alvo": "a", "texto": "oi"}))]
+            .map(|(name, args)| (name, args, voice.clone(), "voice_not_asked"));
+        for (asked, cases) in [(false, unasked.to_vec()), (true, cases.to_vec())] {
+            spoken.store(asked, std::sync::atomic::Ordering::Release);
+            for (name, args, headers, cause) in cases {
+                let call = tools.call(name, args.as_object().unwrap().clone(), &headers, None, None);
+                let (result, _, failure, _) = observed(Box::pin(call)).await;
+                assert_eq!(result.is_error, Some(true), "{name} {args}");
+                assert_eq!(failure, Some(cause), "{name} {args}");
+            }
         }
     }
 
@@ -3589,6 +3633,7 @@ mod tests {
             MusicCaller::Voice => {
                 let signature = hangar_voice::machines::voice_signature(&st.cfg.internal_secret).unwrap();
                 headers.insert("x-hangar-voice", signature.parse().unwrap());
+                st.voice.spoken_turn().store(true, Ordering::Release);
             }
             _ => { headers.insert("x-hangar-key", "k1".parse().unwrap()); }
         }

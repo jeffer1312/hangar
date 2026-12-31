@@ -2175,18 +2175,6 @@
      "default": null,
      "title": "Reason"
     },
-    "confirmed": {
-     "anyOf": [
-      {
-       "type": "boolean"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null,
-     "title": "Confirmed"
-    },
     "session": {
      "anyOf": [
       {
@@ -2621,6 +2609,10 @@
      "minimum": 1,
      "maximum": 30,
      "default": 10
+    },
+    "sessao": {
+     "type": "string",
+     "default": ""
     }
    },
    "additionalProperties": false
@@ -2639,6 +2631,10 @@
     "history": {
      "type": "boolean",
      "default": false
+    },
+    "sessao": {
+     "type": "string",
+     "default": ""
     }
    },
    "required": [
@@ -2699,6 +2695,10 @@
      "type": "string",
      "maxLength": 48,
      "pattern": "^[a-z0-9-]+$"
+    },
+    "sessao": {
+     "type": "string",
+     "default": ""
     }
    },
    "required": [
@@ -2721,6 +2721,10 @@
     "expected_revision": {
      "type": "integer",
      "minimum": 1
+    },
+    "sessao": {
+     "type": "string",
+     "default": ""
     }
    },
    "required": [

@@ -1893,6 +1893,10 @@ async fn mcp_voice_origin_reads_confirms_writes_respects_read_only_and_shared_se
             policy: PermissionPolicy::ReadOnly,
             ..http_config("global-ro", &mock.url())
         });
+        scene.register(IntegrationConfig {
+            allowed_tools: std::iter::once("write_action".to_owned()).collect(),
+            ..http_config("global-always", &mock.url())
+        });
 
         let voice = voice_signature(SECRET).unwrap();
         let mut mcp = McpClient::open(scene.addr, &[("x-hangar-voice", &voice)]).await;
@@ -1961,112 +1965,30 @@ async fn mcp_voice_origin_reads_confirms_writes_respects_read_only_and_shared_se
         assert!(!is_error(&read_res) && first_text(&read_res).contains("read:voz"));
         assert_eq!(scene.state.integrations.approvals.open_count(), 0);
 
-        // Escrita com `confirmed: true` sem desafio prévio é recusada (devolve desafio de voz) sem chamar mock.
+        // Num turno sem fala do dono, o que pede a escrita é texto lido: nada sai.
         let calls_before = mock.tool_calls().len();
-        let unprompted = structured(
-            &mcp.call(
-                "integration_call",
-                json!({
-                    "integration": "global-ask",
-                    "tool": "write_action",
-                    "arguments": {"payload": "sem-desafio"},
-                    "confirmed": true
-                }),
-            )
-            .await,
-        );
-        assert_eq!(unprompted["status"], "voice_confirmation_required");
+        let args = json!({"integration": "global-ask", "tool": "write_action", "arguments": {"payload": "pedido-falado"}});
+        let unasked = mcp.call("integration_call", args.clone()).await;
+        assert!(is_error(&unasked) && first_text(&unasked).starts_with("voice_not_asked:"));
+        let always = json!({"integration": "global-always", "tool": "write_action", "arguments": {"payload": "texto lido"}});
+        let unasked = mcp.call("integration_call", always).await;
+        assert!(is_error(&unasked) && first_text(&unasked).starts_with("voice_not_asked:"), "sempre permitido dispensa o cartão, não o pedido");
         assert_eq!(mock.tool_calls().len(), calls_before);
 
-        // Escrita sem `confirmed: true` registra desafio vinculado aos argumentos exatos.
-        let confirm_needed = structured(
-            &mcp.call(
-                "integration_call",
-                json!({
-                    "integration": "global-ask",
-                    "tool": "write_action",
-                    "arguments": {"payload": "sim-falado", "extra": 1}
-                }),
-            )
-            .await,
-        );
-        assert_eq!(confirm_needed["status"], "voice_confirmation_required");
-        assert_eq!(confirm_needed["integration"], "global-ask");
-        assert_eq!(confirm_needed["tool"], "write_action");
-        assert!(confirm_needed["arguments_preview"]
-            .as_str()
-            .unwrap()
-            .contains("sim-falado"));
-        assert!(!confirm_needed["message"].as_str().unwrap().is_empty());
+        // No turno da fala dele, a escrita sai na primeira chamada, sem cartão.
+        scene.state.voice.spoken_turn().store(true, std::sync::atomic::Ordering::Release);
+        let wrote = mcp.call("integration_call", args).await;
+        assert!(!is_error(&wrote) && first_text(&wrote).contains("wrote:pedido-falado"));
+        assert_eq!(mock.tool_calls().len(), calls_before + 1);
         assert_eq!(scene.state.integrations.approvals.open_count(), 0);
-        assert_eq!(mock.tool_calls().len(), calls_before);
 
-        // Alterar argumentos depois do desafio recusa mesmo com `confirmed: true`.
-        let changed_args = structured(
-            &mcp.call(
-                "integration_call",
-                json!({
-                    "integration": "global-ask",
-                    "tool": "write_action",
-                    "arguments": {"payload": "adulterado", "extra": 1},
-                    "confirmed": true
-                }),
-            )
-            .await,
-        );
-        assert_eq!(changed_args["status"], "voice_confirmation_required");
-        assert_eq!(mock.tool_calls().len(), calls_before);
-
-        // Novo desafio para os argumentos reais, seguido de `confirmed: true` (em outra ordem de chaves), executa uma vez.
-        let _ = structured(
-            &mcp.call(
-                "integration_call",
-                json!({
-                    "integration": "global-ask",
-                    "tool": "write_action",
-                    "arguments": {"payload": "sim-falado", "extra": 1}
-                }),
-            )
-            .await,
-        );
-        let confirmed_ok = mcp
-            .call(
-                "integration_call",
-                json!({
-                    "integration": "global-ask",
-                    "tool": "write_action",
-                    "arguments": {"extra": 1, "payload": "sim-falado"},
-                    "confirmed": true
-                }),
-            )
-            .await;
-        assert!(!is_error(&confirmed_ok) && first_text(&confirmed_ok).contains("wrote:sim-falado"));
-        assert_eq!(mock.tool_calls().len(), calls_before + 1);
-
-        // Replay imediato com `confirmed: true` é bloqueado porque a confirmação é de uso único.
-        let replay = structured(
-            &mcp.call(
-                "integration_call",
-                json!({
-                    "integration": "global-ask",
-                    "tool": "write_action",
-                    "arguments": {"payload": "sim-falado", "extra": 1},
-                    "confirmed": true
-                }),
-            )
-            .await,
-        );
-        assert_eq!(replay["status"], "voice_confirmation_required");
-        assert_eq!(mock.tool_calls().len(), calls_before + 1);
-
-        // Voz passando `session` compartilhada com `confirmed: true` ainda é recusada.
+        // Voz passando `session` compartilhada ainda é recusada.
         let shared_call = mcp
             .call(
                 "integration_call",
                 json!({
                     "integration": "scoped-ask",
                     "tool": "write_action",
-                    "confirmed": true,
                     "session": "s-shared"
                 }),
             )
@@ -2076,14 +1998,13 @@ async fn mcp_voice_origin_reads_confirms_writes_respects_read_only_and_shared_se
                 && first_text(&shared_call).starts_with("integration_shared_session:")
         );
 
-        // `read_only` bloqueia escrita mesmo com `confirmed: true` na voz.
+        // `read_only` bloqueia escrita também na voz.
         let ro_voice = mcp
             .call(
                 "integration_call",
                 json!({
                     "integration": "global-ro",
-                    "tool": "write_action",
-                    "confirmed": true
+                    "tool": "write_action"
                 }),
             )
             .await;

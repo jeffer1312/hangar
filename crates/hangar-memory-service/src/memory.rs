@@ -740,6 +740,19 @@ enum Caller {
         key: Option<String>,
         sid: Option<String>,
     },
+    /// A voz do dono em nome da sessão: age como agente, mas o que ela lê não entra na conversa da sessão.
+    Voice,
+}
+
+/// O agente cria sem revisão ou edita com ela, e nunca fixa nem grava resumo ou conflito.
+fn agent_may_save(action: &Action) -> bool {
+    let Action::Save { note } = action else { return true };
+    let creating = note.id.is_none() && note.expected_revision == 0;
+    let editing = note.id.is_some() && note.expected_revision > 0;
+    (creating || editing)
+        && !note.pinned.unwrap_or(false)
+        && note.kind != Some(hangar_memory::store::Kind::Summary)
+        && note.validity != Some(hangar_memory::store::Validity::Conflicted)
 }
 
 pub(crate) async fn for_agent(
@@ -759,16 +772,8 @@ pub(crate) async fn for_agent(
     {
         return Err(Error::Disabled);
     }
-    if let Action::Save { note } = &action {
-        let creating = note.id.is_none() && note.expected_revision == 0;
-        let editing = note.id.is_some() && note.expected_revision > 0;
-        if (!creating && !editing)
-            || note.pinned.unwrap_or(false)
-            || note.kind == Some(hangar_memory::store::Kind::Summary)
-            || note.validity == Some(hangar_memory::store::Validity::Conflicted)
-        {
-            return Err(Error::UnknownProject);
-        }
+    if !agent_may_save(&action) {
+        return Err(Error::UnknownProject);
     }
     let AgentSession { name, by_key } = st
         .host
@@ -863,6 +868,7 @@ async fn execute(
     } else {
         scope(&st, name).await?
     };
+    let discloses = matches!(caller, Caller::Agent { .. });
     let agent = match caller {
         Caller::Owner(selected) => {
             if !authorized.owner_life(expected) {
@@ -885,8 +891,15 @@ async fn execute(
             }
             true
         }
+        Caller::Voice => {
+            if expected != authorized.life {
+                return Err(Error::UnknownProject);
+            }
+            true
+        }
     };
-    let plan = if agent { usage::Plan::of(&action) } else { None };
+    // O uso por nota é dos agentes: a voz não é a sessão em nome de quem ela lê.
+    let plan = if discloses { usage::Plan::of(&action) } else { None };
     // O esquecer do agente apaga o uso pelo registro dele; o do dono não passa por lá.
     let owner_forgot = match &action {
         Action::Forget { id, confirm: true, .. } if !agent => Some(id.clone()),
@@ -915,6 +928,7 @@ async fn execute(
             authorized,
             scoped,
             agent,
+            discloses,
             query,
             query_consent,
             limit,
@@ -962,7 +976,7 @@ async fn execute(
             let saving = matches!(action, Action::Save { .. });
             if which != Layer::Project {
                 let writing = saving || matches!(action, Action::Forget { .. });
-                if agent && writing {
+                if discloses && writing {
                     privacy::disclose(&dir, check.identity())?;
                 }
                 let layer_store = hangar_memory::layer::open(&root, which)?;
@@ -974,7 +988,7 @@ async fn execute(
                 if agent && saving {
                     layers::attach_related(&root, store, which, &mut result);
                 }
-                if agent && exposes(&result) {
+                if discloses && exposes(&result) {
                     privacy::disclose(&dir, check.identity())?;
                 }
                 return Ok(result);
@@ -1000,7 +1014,9 @@ async fn execute(
                 Action::Save { note } if agent && note.id.is_some() => {
                     let draft = layers::edit_draft(store, note)?;
                     // Marcar antes de gravar: falha depois da gravação esconderia uma edição já feita.
-                    privacy::disclose(&dir, check.identity())?;
+                    if discloses {
+                        privacy::disclose(&dir, check.identity())?;
+                    }
                     let mut result = json!({"note": store.save(draft)?});
                     state.embeddings.changed();
                     state.memory_sync.wake.notify_one();
@@ -1012,7 +1028,9 @@ async fn execute(
                     expected_revision,
                     confirm: true,
                 } if agent => {
-                    privacy::disclose(&dir, check.identity())?;
+                    if discloses {
+                        privacy::disclose(&dir, check.identity())?;
+                    }
                     store.delete(&id, expected_revision)?;
                     state.embeddings.changed();
                     state.memory_sync.wake.notify_one();
@@ -1056,7 +1074,7 @@ async fn execute(
                 }
                 result
             };
-            if agent && exposes(&result) {
+            if discloses && exposes(&result) {
                 privacy::disclose(&dir, check.identity())?;
             }
             Ok(result)
@@ -1099,6 +1117,7 @@ async fn execute_search(
     authorized: Scope,
     scoped: bool,
     agent: bool,
+    discloses: bool,
     query: String,
     query_consent: Option<String>,
     limit: Option<usize>,
@@ -1114,7 +1133,7 @@ async fn execute_search(
         && (agent || query_consent.is_some())
         && embedding::enabled_for(&st, &authorized.project);
     let clamped = limit.unwrap_or(10).clamp(1, 30);
-    let searched = agent.then(|| query.clone());
+    let searched = discloses.then(|| query.clone());
     let candidates = if can_escalate {
         clamped.max(30)
     } else {
@@ -1153,7 +1172,7 @@ async fn execute_search(
                     result["storage_path"] = json!(store.path().to_string_lossy());
                     embedding::attach_status(&state, store, &mut result, available);
                 }
-                if agent && result["notes"].as_array().is_some_and(|a| !a.is_empty()) {
+                if discloses && result["notes"].as_array().is_some_and(|a| !a.is_empty()) {
                     privacy::disclose(&dir, check.identity())?;
                 }
                 Ok(Step::Done(result))
@@ -1204,7 +1223,7 @@ async fn execute_search(
                         result["storage_path"] = json!(store.path().to_string_lossy());
                         embedding::attach_status(&state, store, &mut result, available);
                     }
-                    if agent && result["notes"].as_array().is_some_and(|a| !a.is_empty()) {
+                    if discloses && result["notes"].as_array().is_some_and(|a| !a.is_empty()) {
                         privacy::disclose(&dir, check.identity())?;
                     }
                     Ok(result)
@@ -1297,8 +1316,86 @@ pub async fn tool(
     st: Arc<MemoryState>,
     headers: &HeaderMap,
     name: &str,
-    mut raw: serde_json::Map<String, Value>,
+    raw: serde_json::Map<String, Value>,
 ) -> Result<Value, String> {
+    let action = tool_action(name, raw)?;
+    for_agent(st, headers, action)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+const VOICE_PROJECT: &str = "memory_voice_needs_session: a memória do projeto pede `sessao` com o nome de uma sessão desta máquina que \
+trabalha nele; sem ela valem só as camadas Pessoal (pessoal:<id>, layer=\"pessoal\") e Conhecimento (conhecimento:<tema>/<slug>, \
+layer=\"conhecimento\" com topic)";
+
+/// As tools da memória para a voz do dono, que não é sessão. Com `session`, a memória do projeto dela e as camadas; sem,
+/// só as camadas. Quem chama já conferiu que é a voz do dono.
+///
+/// # Errors
+///
+/// O motivo em texto, para o modelo.
+pub async fn voice_tool(
+    st: Arc<MemoryState>,
+    session: &str,
+    name: &str,
+    raw: serde_json::Map<String, Value>,
+) -> Result<Value, String> {
+    let action = tool_action(name, raw)?;
+    if !agent_may_save(&action) {
+        return Err(Error::Invalid.to_string());
+    }
+    let session = session.trim();
+    if session.is_empty() {
+        return in_layers(st, action).await;
+    }
+    let life = st
+        .host
+        .session_life(session)
+        .await
+        .ok_or_else(|| VOICE_PROJECT.to_owned())?;
+    execute(st, session, &life, action, Caller::Voice)
+        .await
+        .map_err(|e| match e {
+            Error::UnknownProject => VOICE_PROJECT.to_owned(),
+            e => e.to_string(),
+        })
+}
+
+/// Busca, leitura, gravação e exclusão só nas camadas, sem projeto.
+async fn in_layers(st: Arc<MemoryState>, action: Action) -> Result<Value, String> {
+    let which = layers::target(&action).map_err(|e| e.to_string())?;
+    let searching = matches!(action, Action::Search { .. });
+    if which == Layer::Project && !searching {
+        return Err(VOICE_PROJECT.to_owned());
+    }
+    let writing = matches!(action, Action::Save { .. } | Action::Forget { .. });
+    let state = st.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let cfg = settings::read(&state.hangar_dir)?;
+        if !cfg.enabled {
+            return Err(Error::Disabled);
+        }
+        settings::with_enabled(&state.hangar_dir, cfg.generation, |root| {
+            if let Action::Search { query, limit, .. } = action {
+                let mut result = json!({"notes": []});
+                layers::append_search(root, &query, limit.unwrap_or(10).clamp(1, 30), &mut result)?;
+                return Ok(result);
+            }
+            layers::execute(&hangar_memory::layer::open(root, which)?, which, action, true)
+        })
+    })
+    .await
+    .map_err(|_| Error::Unavailable.to_string())?
+    .map_err(|e| e.to_string())?;
+    if writing {
+        st.embeddings.changed();
+        st.memory_sync.wake.notify_one();
+    }
+    Ok(result)
+}
+
+/// A tool do MCP como ação da memória.
+fn tool_action(name: &str, mut raw: serde_json::Map<String, Value>) -> Result<Action, String> {
     let invalid = || "memory_invalid: argumentos de memória inválidos".to_owned();
     let verb = match name {
         "memory_search" => "search",
@@ -1323,10 +1420,7 @@ pub async fn tool(
     if raw.insert("action".into(), json!(verb)).is_some() {
         return Err(invalid());
     }
-    let action = serde_json::from_value(Value::Object(raw)).map_err(|_| invalid())?;
-    for_agent(st, headers, action)
-        .await
-        .map_err(|e| e.to_string())
+    serde_json::from_value(Value::Object(raw)).map_err(|_| invalid())
 }
 
 pub mod layers;

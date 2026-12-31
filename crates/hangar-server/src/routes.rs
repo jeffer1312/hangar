@@ -520,6 +520,7 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     // Guarda a porta real vinculada (mesmo quando cfg.listen usa :0) para o callback OAuth.
     state.integrations.set_local_port(local_addr.port());
     state.voice.set_self(local_addr, &state.cfg.auth_token);
+    crate::voice::google::sweep(&state);
     crate::bench_service::bind(&state, local_addr);
     let reserved_ports: Vec<u16> = [local_addr.port()].into_iter()
         .chain(plugin.as_ref().and_then(|plugin| plugin.local_addr().ok()).map(|addr| addr.port()))
@@ -1036,8 +1037,9 @@ fn router_with(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router {
     let assistant_tools = Arc::new(crate::mcp::tools::Tools::new(state.clone(), api.clone()));
     let assistant = crate::assistant::mcp::router(state.clone(), api.clone(), assistant_tools.clone());
     let agent_call = crate::agent_call::router(state.clone(), crate::assistant::mcp::router(state.clone(), api.clone(), assistant_tools.clone()));
+    let voice_mcp = crate::voice::google::router(state.clone(), api.clone(), assistant_tools.clone());
     let assistant_routes = crate::assistant::http::router(state.clone(), api.clone(), assistant_tools);
-    api.clone().merge(crate::mcp::router(state.clone(), api)).merge(assistant).merge(agent_call).merge(assistant_routes)
+    api.clone().merge(crate::mcp::router(state.clone(), api)).merge(assistant).merge(agent_call).merge(voice_mcp).merge(assistant_routes)
         // Por dentro do porteiro: o login do convidado e a marca `NotOwner` já estão no pedido.
         .layer(axum::middleware::from_fn_with_state(state.clone(), crate::telemetry_hooks::count_feature))
         .layer(axum::middleware::from_fn_with_state(state.clone(), crate::login_guests::gate::guard))

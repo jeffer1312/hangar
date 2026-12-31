@@ -1,12 +1,16 @@
 import { useContext, useEffect } from 'react';
 import { useIsFocused } from 'expo-router';
+import { liveVoiceOffered } from '@hangar/core';
 import { useServers } from '../../stores/servers';
 import { useRouteBase } from '../../net/routeBase';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
+import { TourAnchor } from '../tour/TourAnchor';
 import { LiveVoiceButton } from './LiveVoiceButton';
 import { useLiveVoice } from './liveVoiceStore';
+import { orbAway, useVoiceOrb } from './voiceOrbStore';
 
-export function LiveVoiceChatButton({ serverId, name = '' }: { serverId: string; name?: string }) {
+/** `tourId`: a dica da escolha de quem fala, só onde o servidor a oferece. */
+export function LiveVoiceChatButton({ serverId, name = '', tourId }: { serverId: string; name?: string; tourId?: string }) {
   const server = useServers(state => state.servers.find(item => item.id === serverId));
   // A rota ativa pode trocar (externa → rede local) sem mudar `server.baseUrl`; sem acompanhar, um erro inicial fica preso em "Falha".
   const routeBase = useRouteBase(server);
@@ -15,6 +19,8 @@ export function LiveVoiceChatButton({ serverId, name = '' }: { serverId: string;
   const muted = useLiveVoice(state => state.view.muted);
   const failed = useLiveVoice(state => !!state.view.error);
   const entry = useLiveVoice(state => state.settingsByServer[serverId]);
+  // Com a orbe fora dele, o botão é um lugar vazio: a dica não aponta para lá.
+  const away = useVoiceOrb(orbAway);
   const paused = useContext(WorkingMarkPaused);
   // Tela empilhada por cima mantém a conversa montada: as barras param com ela escondida.
   const focused = useIsFocused();
@@ -29,9 +35,10 @@ export function LiveVoiceChatButton({ serverId, name = '' }: { serverId: string;
     if (current) void useLiveVoice.getState().loadSettings(current);
   }, [serverId, server?.token, server?.baseUrl, routeBase, eligible]);
 
-  return <WorkingMarkPaused.Provider value={paused || !focused}>
+  const visible = hasCall || eligible && (!settings?.reply || liveVoiceOffered(settings.reply) || !!settings.error);
+  const button = <WorkingMarkPaused.Provider value={paused || !focused}>
     <LiveVoiceButton phase={hasCall ? phase : 'idle'} muted={hasCall && muted} error={failed || !!settings?.error}
-      visible={hasCall || eligible && (!settings?.reply || settings.reply.codex || !!settings.error)}
-      onPress={() => useLiveVoice.getState().openFor(serverId, name)} />
+      visible={visible} onPress={() => useLiveVoice.getState().openFor(serverId, name)} />
   </WorkingMarkPaused.Provider>;
+  return tourId ? <TourAnchor id={visible && !away && settings?.reply?.providers ? tourId : null}>{button}</TourAnchor> : button;
 }
