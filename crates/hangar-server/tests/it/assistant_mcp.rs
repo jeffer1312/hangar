@@ -964,7 +964,7 @@ async fn assistant_personal_watch_and_the_scheduled_round_do_not_repeat_each_oth
         .body(json!({"session": "assistant", "muted": true}).to_string()).send().await.unwrap();
     assert_eq!(muted.status(), 200);
     let body = CardBody::Action { integration: "Hangar".into(), tool: "whatsapp_reply".into(), preview: "Responder a Ana".into(),
-        arguments: json!({"chat": ANA, "text": "Chego às 15h.", "read_at": at(0).to_rfc3339()}), config_fingerprint: String::new() };
+        arguments: json!({"chat": ANA, "text": "Chego às 15h.", "read_at": at(0).to_rfc3339()}), config_fingerprint: "Hangar".into() };
     let card = store.add_message(MessageKind::Assistant, "", None, Some(body), at(1)).unwrap().card.unwrap().id;
     let shared: hangar_assistant_service::SharedHost = scene.state.clone();
     let watch = |minute: u32| hangar_assistant_service::personal::pass(&shared, at(minute));

@@ -214,7 +214,7 @@ fn a_contact_typed_with_the_ninth_digit_follows_the_real_chat() {
 /// Um cartão de resposta em `chat`, escrito às 10:05 por uma rodada que leu até as 10:00.
 fn propose(store: &Store, chat: &str) -> String {
     let arguments = json!({"chat": chat, "name": "Ana", "text": "Chego às 15h.", "read_at": "2026-12-31T10:00:00Z", "message_id": "A1"});
-    let body = CardBody::Action { integration: "Hangar".into(), tool: WHATSAPP_REPLY.into(), preview: "Responder a Ana".into(), arguments, config_fingerprint: String::new() };
+    let body = CardBody::Action { integration: "Hangar".into(), tool: WHATSAPP_REPLY.into(), preview: "Responder a Ana".into(), arguments, config_fingerprint: "Hangar".into() };
     store.add_message(MessageKind::Assistant, "", None, Some(body), at("2026-12-31T10:05:00Z")).unwrap().card.unwrap().id
 }
 
