@@ -16,6 +16,7 @@ use hangar_api::assistant::{
 mod followup;
 mod journal;
 mod pending;
+mod personal;
 
 pub use followup::{FOLLOWUP_MAX_AGE_SECS, FOLLOWUP_RESUMES_MAX, FollowUp, NewFollowUp, followup_topic_key};
 
@@ -23,7 +24,7 @@ pub use journal::{
     JOURNAL_INDEX_MAX, JOURNAL_SEARCH_MAX, JournalEntry, JournalIndexItem, JournalKind, JournalPatch, JournalRecord,
     JournalStatus,
 };
-pub use pending::{Change, OwnerCallGate, Track};
+pub use pending::{Change, OwnerCallGate, Promise, Track};
 
 /// O que só o fim da rodada sabe: as tools do Hangar que agiram direto, o gasto informado pelo `claude -p` e se ela
 /// parou a pedido.
@@ -140,6 +141,7 @@ impl Store {
             )?;
         journal::init(&connection)?;
         followup::init(&connection)?;
+        personal::init(&connection)?;
         // A tabela criada antes da marca de avisado ganha a coluna.
         if connection.prepare("SELECT asked FROM approval_codes LIMIT 0").is_err() {
             connection.execute("ALTER TABLE approval_codes ADD COLUMN asked INTEGER NOT NULL DEFAULT 0", [])?;
@@ -695,9 +697,10 @@ impl Store {
     }
 
     /// `open` → `started` (tarefa) | `approved` (ação, ou tarefa com destino) | `hidden`; `approved` → `sent` |
-    /// `uncertain` | `failed`, e a tarefa recusada no Mandar volta `approved` → `open` com o erro, para o dono trocar o
-    /// destino e mandar de novo; `hidden` descartado pelo dono → `open` (o Desfazer). Os outros estados são finais.
-    /// A tarefa que falha ou volta perde a sessão: ela não recebeu o pedido.
+    /// `uncertain` | `failed`, e o envio que certamente não saiu volta `approved` → `open` com o erro, para o dono mandar de
+    /// novo (na tarefa, também para outro destino); `hidden` descartado pelo dono → `open` (o Desfazer). Os outros estados são finais.
+    /// A tarefa que falha ou volta perde a sessão: ela não recebeu o pedido. Com um cartão mais novo do mesmo assunto, o que
+    /// voltaria a `open` fica substituído por ele.
     ///
     /// # Errors
     ///
@@ -754,6 +757,7 @@ impl Store {
             if let Err(err) = check_transition(card, next) {
                 return Ok(Err(err));
             }
+            let returned = card.state == CardState::Approved && next == CardState::Open;
             card.state = next;
             if matches!(next, CardState::Sent | CardState::Uncertain | CardState::Failed) {
                 forget_used_code(card);
@@ -762,8 +766,11 @@ impl Store {
             if matches!(next, CardState::Failed | CardState::Open) && matches!(card.body, CardBody::Task { .. }) {
                 card.session = None;
             }
-            let updated = card.clone();
             let msg_seq = message_seq(tx, &message.id)?;
+            if returned && let Some(newer) = newer_card(tx, card.topic_key.as_deref(), msg_seq)? {
+                mark_superseded(card, &newer);
+            }
+            let updated = card.clone();
             write_message(tx, &message)?;
             notify_card_changed(tx, &updated, now)?;
             // Quando um envio conclui em `sent`, fecha apenas propostas anteriores (`seq < msg_seq`) do mesmo assunto
@@ -1447,8 +1454,8 @@ impl Store {
         .pop())
     }
 
-    /// A última rodada que olhou as novidades do dono, base do `since` da seguinte: a que só acompanhou uma sessão não leu
-    /// integração nenhuma.
+    /// A última rodada que olhou as novidades do dono, base do `since` da seguinte: a que só acompanhou uma sessão, ou só leu
+    /// os contatos vigiados do WhatsApp pessoal, não leu integração nenhuma.
     ///
     /// # Errors
     ///
@@ -1457,7 +1464,8 @@ impl Store {
         let connection = self.lock()?;
         Ok(read_bodies(
             &connection,
-            "SELECT body FROM rounds WHERE json_extract(body, '$.origin.kind') IS NOT 'session_followup' ORDER BY seq DESC LIMIT 1",
+            "SELECT body FROM rounds WHERE COALESCE(json_extract(body, '$.origin.kind'), '') NOT IN ('session_followup', 'personal_whatsapp') \
+             ORDER BY seq DESC LIMIT 1",
             [],
         )?
         .pop())
@@ -1691,6 +1699,7 @@ pub fn hangar_action_topic_key(tool: &str, arguments: &serde_json::Value) -> Opt
             Some(format!("hangar:scheduled_tasks:{}:{}", action.to_lowercase(), normalize_topic(target)))
         }
         crate::zap::NEWCOMER => field("jid").map(newcomer_topic_key),
+        crate::personal::WHATSAPP_REPLY => field("chat").map(|chat| format!("hangar:{tool}:{}", chat.to_lowercase())),
         "assistant_memory_save" => {
             let title = field("title")?;
             let layer = field("layer").unwrap_or("pessoal").to_lowercase();
@@ -1914,6 +1923,16 @@ fn supersede_open_tx(
     Ok(count)
 }
 
+/// O cartão mais novo do assunto `topic_key` depois da mensagem `seq`.
+fn newer_card(tx: &Transaction<'_>, topic_key: Option<&str>, seq: i64) -> Result<Option<String>, Error> {
+    let newer = tx.query_row(
+        "SELECT card_id FROM messages WHERE card_id IS NOT NULL AND seq > ?1 AND json_extract(body, '$.card.topic_key') = ?2 ORDER BY seq DESC LIMIT 1",
+        params![seq, topic_key],
+        |row| row.get(0),
+    );
+    Ok(newer.optional()?)
+}
+
 /// Mensagem nova: o cartão dela nasce `open`.
 fn new_message(
     kind: MessageKind,
@@ -2105,7 +2124,8 @@ fn check_transition(card: &Card, next: CardState) -> Result<(), Error> {
         | (Open, Approved, CardBody::Action { .. } | CardBody::Task { send_to: Some(_), .. })
         | (Approved, Sent | Uncertain | Failed, _) => Ok(()),
         (Hidden, Open, _) if !card.is_expired() && !card.is_superseded() && (card.dismissed.is_some() || card.dismissal.is_some()) => Ok(()),
-        (Approved, Open, CardBody::Task { .. }) => Ok(()),
+        // Só quem mandou sabe que nada saiu.
+        (Approved, Open, _) => Ok(()),
         (_, Open, _) => Err(not_dismissed()),
         (Open, Approved, CardBody::Task { .. }) => Err(Error::invalid("Diga a sessão que recebe o pedido.")),
         (Open, Started, _) => Err(Error::invalid(

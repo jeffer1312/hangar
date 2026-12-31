@@ -30,8 +30,8 @@ para ela.
 
 ## Painel do grupo
 
-No computador, clique no chip do grupo, ao lado da caixa de mensagem. O painel mostra os membros e a
-conversa do grupo. A estrela marca a sessão principal, a que abre quando você clica na aba do grupo, e o ✕
+No computador, abra o **⋯** abaixo da caixa de mensagem e escolha **Grupo de trabalho**. No visual
+anterior, clique no chip do grupo, no mesmo lugar. O painel mostra os membros e a conversa do grupo. A estrela marca a sessão principal, a que abre quando você clica na aba do grupo, e o ✕
 tira outra sessão do grupo sem fechá-la. Mensagens longas abrem com **Mostrar tudo**.
 
 ## Sair do grupo

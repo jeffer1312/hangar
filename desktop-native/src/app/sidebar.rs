@@ -357,6 +357,8 @@ pub(super) struct Sidebar {
     pub(super) tab_flip: Rc<RefCell<motion::FlipBook>>,
     /// Início do deslize que acompanha a aba aberta. Outra ordem substitui o anterior.
     pub(super) tab_follow: std::cell::Cell<Option<Instant>>,
+    /// O espaço que as abas podem dividir com os botões "+N", medido no último desenho.
+    pub(super) tab_area: f32,
     /// A linha desenhada agora está trocando de seção: o avatar dela fica parado (`nav_avatar`).
     pub(super) still_avatar: std::cell::Cell<bool>,
     /// Estado virtualizado da lista da barra lateral cheia (`gpui::list`) e as chaves do último quadro para `splice`.
@@ -393,7 +395,7 @@ impl Sidebar {
         cx.subscribe(&filter, |this, _, _: &InputEvent, cx| this.notify_areas(panes::AreaSet::NAV, cx)).detach();
         Self { filter, chip: None, collapsed: load_json(collapsed_path()), group_leads: load_json(group_leads_path()), leads_gen: 0, order: super::manual_order::load(), order_gen: 0, machine_order: super::machine_order::load(), machine_order_gen: 0, deleting: HashSet::new(), dismissing: HashSet::new(), revealed: HashMap::new(), editing: None, renaming: HashSet::new(), reopening: HashSet::new(), follow: None, lost: None, moving: HashMap::new(),
             menu: None, menu_seq: 0, rename_seq: 0, chain: None, chain_seq: 0, focus_tab: None, remote_focus: HashMap::new(), collapse_gen: 0, button_menu: None, hover: None, last_sub: Default::default(), press_seq: 0,
-            long_pressed: false, rail_anim: None, resize: None, grouping: Default::default(), flip: Default::default(), tab_flip: Default::default(), tab_follow: Default::default(), still_avatar: Default::default(),
+            long_pressed: false, rail_anim: None, resize: None, grouping: Default::default(), flip: Default::default(), tab_flip: Default::default(), tab_follow: Default::default(), tab_area: 0., still_avatar: Default::default(),
             list: ListState::new(0, ListAlignment::Top, px(160.)), list_keys: RefCell::new(Vec::new()),
             fit_list: ListState::new(0, ListAlignment::Top, px(2400.)), fit_list_keys: RefCell::new(Vec::new()),
             state_since: Default::default(), row_motion: Default::default(), opened_at: Instant::now(), list_key_at: Default::default(),
@@ -2175,7 +2177,8 @@ pub(crate) fn menu_label(label: String) -> Div { popup::title(label, Some("esc")
 /// A moldura e a seta que os cabeçalhos de grupo dividem.
 pub(super) fn group_header_frame<E: Styled + ParentElement>(el: E, turn: f32, arrow: Hsla) -> E {
     el.flex_shrink_0().px(px(7.)).pt(px(11.)).pb(px(4.)).rounded(px(8.)).border_1().border_color(transparent_black())
-        .flex().items_center().gap(px(9.)).text_size(px(13.)).line_height(px(20.)).text_color(theme::muted())
+        .flex().items_center().gap(px(5.)).text_size(px(12.5))
+        .line_height(px(20.)).text_color(theme::muted())
         .child(chrome::fold_triangle_colored(turn, arrow))
 }
 
@@ -2732,11 +2735,12 @@ impl Hangar {
         vault_chips.extend(self.render_integration_chips(true, cx));
         vault_chips.extend(self.render_whatsapp_chips(true, cx));
         vault_chips.extend(self.render_login_expiring_rail(cx));
+        let brand_height = topbar::first_height();
         div().w_full().min_h_0().flex().flex_col().items_center().when(!fit_content, |el| el.h_full())
             // O ponto do chip "N no Hangar" fica no canto da marca.
-            .child(div().relative().h(px(44.)).w_full().flex_shrink_0().flex().items_center().justify_center()
-                .child(self.render_health_icon(34., self.rail_progress().is_none_or(|p| p >= 0.5), cx))
-                .children(self.render_hangar_chip(hangar_live::Chip::Dot, cx).map(|dot| div().absolute().top(px(6.)).right(px(8.)).child(dot))))
+            .child(div().relative().h(px(brand_height)).w_full().flex_shrink_0().flex().items_center().justify_center()
+                .child(self.render_health_icon(brand_height - 10., self.rail_progress().is_none_or(|p| p >= 0.5), cx))
+                .children(self.render_hangar_chip(hangar_live::Chip::Dot, cx).map(|dot| div().absolute().top(px(brand_height / 2. - 16.)).right(px(8.)).child(dot))))
             // A tela sem sessão da barra aberta, só com o ícone.
             .child(div().id("rail-new-chat").flex_shrink_0().size(px(36.)).mb(px(4.)).flex().items_center().justify_center().rounded(px(8.))
                 .role(Role::Button).aria_selected(on).aria_label(tr("new_chat_title"))
@@ -2810,7 +2814,8 @@ impl Hangar {
         let tip_text = tip.clone();
         let el = div().id(SharedString::from(format!("rail-{row_key}"))).relative().flex_shrink_0().w_full().min_h(px(44.)).pt(px(3.))
             .flex().flex_col().items_center().gap(px(2.)).rounded(px(8.)).cursor_pointer()
-            .when(selected, |el| el.bg(theme::accent_dim()).child(div().absolute().left_0().top_0().bottom_0().w(px(3.)).bg(theme::accent())))
+            .when(selected, |el| el.bg(if theme::classic() { theme::selected_row() } else { theme::accent_dim() })
+                .child(div().absolute().left_0().top_0().bottom_0().w(px(3.)).bg(if theme::classic() { theme::accent_focus() } else { theme::accent() })))
             .when(!selected, |el| el.hover(|el| el.bg(theme::hover())))
             .when_some(row_pieces::ask_fill(options.row_ask_fill, &session, selected), |el, fill| el.bg(fill))
             .role(Role::Button).aria_selected(selected).aria_label(self.session_number_label(&target, tip))

@@ -86,29 +86,41 @@ impl PeerTarget {
         use tokio::io::AsyncReadExt;
         let unread = |error: std::io::Error| Remote::Unreachable(format!("o pacote não foi lido aqui: {error}"));
         let mut file = tokio::fs::File::open(&package.tar).await.map_err(unread)?;
+        let peers = super::ssh::sender(&self.0, machine).await;
         let mut parts = 0u32;
         loop {
             let mut chunk = Vec::new();
             (&mut file).take(part_bytes).read_to_end(&mut chunk).await.map_err(unread)?;
             if chunk.is_empty() { break; }
             let path = format!("{}?sha256={}", incoming(id, &format!("package/{parts}")), hangar_core::ids::sha256_hex(&chunk));
-            self.send_again(machine, reqwest::Method::PUT, &path, &chunk, "application/octet-stream").await?;
+            send_again(&peers, machine, reqwest::Method::PUT, &path, &chunk, "application/octet-stream").await?;
             parts += 1;
+            self.show_sent(id, (u64::from(parts) * part_bytes).min(package.bytes));
         }
         let end = json!({"sha256": package.sha256, "bytes": package.bytes, "parts": parts}).to_string();
-        self.send_again(machine, reqwest::Method::POST, &incoming(id, "package"), end.as_bytes(), "application/json").await
+        send_again(&peers, machine, reqwest::Method::POST, &incoming(id, "package"), end.as_bytes(), "application/json").await
     }
 
-    /// B aceita repetição: a rede que cai no meio repete só este pedido.
-    async fn send_again(&self, machine: &str, method: reqwest::Method, path: &str, body: &[u8], kind: &'static str) -> Result<(), Remote> {
-        let mut waits = PART_RETRIES.iter();
-        loop {
-            let sent = self.0.peers.send_heavy(machine, method.clone(), path, Some((body.to_vec(), kind)), PART_ANSWER).await.map_err(|error| remote(machine, error));
-            match (sent, waits.next()) {
-                // 502 a 504 sem código vem do caminho até lá, não do Hangar de lá.
-                (Err(Remote::Unreachable(_) | Remote::Refused { status: 502..=504, code: None, .. }), Some(wait)) => tokio::time::sleep(*wait).await,
-                (sent, _) => return sent.map(drop),
-            }
+    /// O andamento do envio na linha da sessão.
+    fn show_sent(&self, id: &str, sent: u64) {
+        let Ok(runtime) = runtime_of(&self.0) else { return };
+        let Ok(Some(rec)) = load(&self.0.accounts.env.home, id) else { return };
+        let Some(generation) = runtime.move_hold(&rec.record.session, id) else { return };
+        let view = hangar_api::session::Handoff { sent_bytes: Some(sent), ..handoff_view(&rec, rec.record.phase) };
+        runtime.handoff_update(&rec.record.session, generation, view);
+        self.0.list.invalidate();
+    }
+}
+
+/// B aceita repetição: a rede que cai no meio repete só este pedido.
+async fn send_again(peers: &crate::groups::peers::PeerClient, machine: &str, method: reqwest::Method, path: &str, body: &[u8], kind: &'static str) -> Result<(), Remote> {
+    let mut waits = PART_RETRIES.iter();
+    loop {
+        let sent = peers.send_heavy(machine, method.clone(), path, Some((body.to_vec(), kind)), PART_ANSWER).await.map_err(|error| remote(machine, error));
+        match (sent, waits.next()) {
+            // 502 a 504 sem código vem do caminho até lá, não do Hangar de lá.
+            (Err(Remote::Unreachable(_) | Remote::Refused { status: 502..=504, code: None, .. }), Some(wait)) => tokio::time::sleep(*wait).await,
+            (sent, _) => return sent.map(drop),
         }
     }
 }
@@ -148,29 +160,41 @@ fn summary(spec: &SessionSpec, transcript: &Path, sid: &str) -> Result<String, S
     Ok(hangar_conversation_transfer::dossier_text(&context))
 }
 
+/// Quantas vezes o pacote recomeça quando um arquivo escolhido some durante a cópia.
+const GONE_RETRIES: usize = 3;
+
 /// O `tar` em disco: manifesto, bundle do git, conversa (ou resumo) e a fila que espera.
 fn pack_package(env: &crate::accounts::environment::AccountEnvironment, me: &str, rec: &Outgoing, dir: &Path) -> Result<Package, StepFailed> {
-    use hangar_machine_move::{archive, git, intake, manifest::*, mode};
+    use hangar_machine_move::{archive, extra, git, intake, manifest::*, mode};
     let parked = rec.parked.as_ref().ok_or_else(|| step_failed("machine_move_not_parked", "a sessão não foi parada"))?;
     let spec = &parked.spec;
     let transcript = PathBuf::from(parked.transcript.clone().unwrap_or_default());
     let sid = parked.conversation.clone().unwrap_or_default();
     let io = |what: &str| step_failed("machine_move_package_io", format!("{what} não foi gravado"));
+    hangar_machine_move::private_cache(&env.home).map_err(|_| io("o pacote"))?;
     // Sobra de uma tentativa que caiu: o export exige pasta limpa.
     let _ = std::fs::remove_dir_all(dir);
     std::fs::create_dir_all(dir).map_err(|_| io("o pacote"))?;
     // Com o `check` de novo: desde o `checking` o agente trabalhou o turno inteiro nesta pasta.
-    let export = git::export(Path::new(&rec.origin.git_cwd), &rec.record.id, dir, intake::git_ceiling(rec.intake.as_ref()))
+    let export = git::export(Path::new(&rec.origin.git_cwd), &rec.record.id, dir, intake::git_ceiling(rec.intake.as_ref()), &rec.leave)
         .map_err(|e| step_failed(e.code, e.detail))?;
     let mut files: Vec<(String, PathBuf)> = vec![(super::PACKAGE_BUNDLE.into(), export.bundle.clone())];
+    let collect = || -> Result<_, StepFailed> {
+        let found = extra::collect(Path::new(&rec.origin.git_cwd), &rec.files).map_err(|e| step_failed(e.code.unwrap_or("machine_move_file_unreadable"), e.msg))?;
+        let items = extra::items(&rec.files, &found);
+        let (there, changed) = files_there(&env.home, rec, &items);
+        Ok((extra::without(found, &there), items, there, changed))
+    };
+    let (mut extra, mut items, mut there, mut changed) = collect()?;
     // A pasta e a conversa cresceram até o fim do turno: o tamanho decide de novo aqui.
-    if let Some((code, msg)) = intake::git_refusal(rec.intake.as_ref(), export.manifest.bytes) { return Err(step_failed(code, msg)); }
+    let files_bytes = extra::weight(&extra);
+    if let Some((code, msg)) = intake::git_refusal(rec.intake.as_ref(), export.manifest.bytes, files_bytes) { return Err(step_failed(code, msg)); }
     let base = mode::mode(rec.origin.provider, Path::new(&spec.cwd), Path::new(&rec.cwd_there));
     let pieces = if base == mode::ConversationMode::Native {
         let pieces = portable::collect(spec.provider, &transcript, &dir.join("staging"))
             .map_err(|e| step_failed(e.code.unwrap_or("machine_move_conversation_io"), e.msg))?;
         let sizes = pieces.iter().map(|(_, file)| std::fs::metadata(file).map_or(0, |meta| meta.len()));
-        let whole = intake::fitted(base, rec.intake.as_ref(), export.manifest.bytes, intake::pieces_bytes(sizes)) == base;
+        let whole = intake::fitted(base, rec.intake.as_ref(), export.manifest.bytes, intake::pieces_bytes(sizes), files_bytes) == base;
         whole.then_some(pieces)
     } else { None };
     let (conversation, kind) = match pieces {
@@ -189,26 +213,39 @@ fn pack_package(env: &crate::accounts::environment::AccountEnvironment, me: &str
     let queue = waiting_rows(env, &spec.key)?;
     let ids = queue.iter().map(row_key).collect();
     let engine = match &spec.account { crate::session_open::Account::Engine { name, .. } => Some(name.clone()), _ => None };
-    let manifest = Manifest {
+    let mut manifest = Manifest {
         format: FORMAT, id: rec.record.id.clone(),
         session: SessionManifest { name: rec.record.session.clone(), provider: rec.origin.provider, surface: rec.origin.surface,
             model: spec.model.clone(), effort: spec.effort.clone(), permission: spec.permission_mode.map(|m| m.name().to_owned()), engine },
-        git: export.manifest, conversation, queue,
+        git: export.manifest, conversation, queue, files: Vec::new(), items: rec.files.clone(), there: Vec::new(),
         source: SourceManifest { machine: me.into(), os: std::env::consts::OS.into(), cwd: spec.cwd.clone() },
     };
     let manifest_path = dir.join(super::PACKAGE_MANIFEST);
-    std::fs::write(&manifest_path, manifest.to_json()).map_err(|_| io("o manifesto"))?;
-    files.insert(0, (super::PACKAGE_MANIFEST.into(), manifest_path));
+    files.insert(0, (super::PACKAGE_MANIFEST.into(), manifest_path.clone()));
     let tar = dir.join("package.tar");
-    let entries: Vec<(&str, &Path)> = files.iter().map(|(name, path)| (name.as_str(), path.as_path())).collect();
     let part_bytes = rec.intake.as_ref().map(|intake| intake.part_bytes);
-    let packed = if part_bytes.is_some() { archive::pack_compressed(&tar, &entries) } else { archive::pack(&tar, &entries) }
-        .map_err(|e| step_failed(e.code(), e.to_string()))?;
+    let mut again = GONE_RETRIES;
+    let packed = loop {
+        let outside: Vec<(String, PathBuf)> = extra.iter().filter(|(file, _)| file.link.is_none()).map(|(file, here)| (file.packed(), here.clone())).collect();
+        manifest.files = extra.into_iter().map(|(file, _)| file).collect();
+        manifest.there = there.iter().cloned().collect();
+        std::fs::write(&manifest_path, manifest.to_json()).map_err(|_| io("o manifesto"))?;
+        let entries: Vec<(&str, &Path)> = files.iter().chain(&outside).map(|(name, path)| (name.as_str(), path.as_path())).collect();
+        match if part_bytes.is_some() { archive::pack_compressed(&tar, &entries) } else { archive::pack(&tar, &entries) } {
+            Ok(packed) => break packed,
+            // Arquivo apagado ou encurtado entre a lista e a cópia: a lista é refeita.
+            Err(archive::ArchiveError::Io(error)) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::UnexpectedEof) && again > 0 && !outside.is_empty() => {
+                again -= 1;
+                (extra, items, there, changed) = collect()?;
+            }
+            Err(error) => return Err(step_failed(error.code(), error.to_string())),
+        }
+    };
     // O cabeçalho do `tar` cru soma pouco por arquivo, mas a versão antiga recusa um byte acima.
     if part_bytes.is_none() && packed.bytes > git::MAX_PACKAGE_BYTES {
         return Err(step_failed("machine_move_package_too_big", "o pacote passa do que a outra máquina recebe"));
     }
-    Ok(Package { tar, sha256: packed.sha256, bytes: packed.bytes, queue: ids, mode: kind.into(), part_bytes })
+    Ok(Package { tar, sha256: packed.sha256, bytes: packed.bytes, queue: ids, mode: kind.into(), part_bytes, items, changed })
 }
 
 impl ServerSource {
@@ -264,8 +301,20 @@ impl ServerSource {
                 Err(_) => left.push("a conversa ficou no Arquivo daqui".into()),
             }
         }
+        // Outra sessão ainda usa a pasta, ou uma dentro dela: a última a sair a apaga.
+        let folder = hangar_workspace::real(Path::new(&rec.origin.git_cwd));
+        let shared = st.list.discover(None).await.is_ok_and(|rows| rows.iter()
+            .any(|row| row.name != name && row.git_cwd.as_ref().or(row.cwd.as_ref()).is_some_and(|cwd| hangar_workspace::real(Path::new(cwd)).starts_with(&folder))));
         // Só a worktree do Hangar: a pasta principal nunca. Os arquivos ignorados saem junto: a prévia já avisou dos que não voltam.
-        if rec.origin.managed_worktree && let Some(repo) = rec.origin.repo.clone() {
+        let ends = rec.origin.managed_worktree && !shared;
+        let changed = rec.package.as_ref().is_some_and(|package| package.changed);
+        if ends && changed { left.push("a pasta daqui ficou: arquivos fora do git mudaram depois que outra sessão os levou".into()); }
+        // O que a pessoa deixou aqui, ou mudou depois da cópia, só existe nesta pasta: ela fica, sem segurar a branch.
+        if ends && (changed || !rec.leave.is_empty()) {
+            let path = folder.clone();
+            let loose = tokio::task::spawn_blocking(move || hangar_machine_move::git::detach(&path)).await;
+            if !matches!(loose, Ok(Ok(()))) { left.push("a pasta que ficou ainda segura a branch".into()); }
+        } else if ends && let Some(repo) = rec.origin.repo.clone() {
             match crate::worktree_routes::fresh_context(st).await {
                 Err(error) => left.push(format!("a worktree ficou: {error:?}")),
                 Ok(ctx) => {
@@ -372,16 +421,19 @@ impl Source for ServerSource {
         })
     }
 
-    fn measure<'a>(&'a self, rec: &'a Outgoing, dir: &'a Path) -> BoxFuture<'a, Result<u64, StepFailed>> {
-        use hangar_machine_move::{git, intake};
+    fn measure<'a>(&'a self, rec: &'a Outgoing, dir: &'a Path) -> BoxFuture<'a, Result<Measured, StepFailed>> {
+        use hangar_machine_move::{extra, git, intake};
         Box::pin(async move {
             let (cwd, id, dir, ceiling) = (PathBuf::from(&rec.origin.git_cwd), rec.record.id.clone(), dir.to_owned(), intake::git_ceiling(rec.intake.as_ref()));
+            let (chosen, leave, home) = (rec.files.clone(), rec.leave.clone(), self.home());
             tokio::task::spawn_blocking(move || {
-                let bytes = git::export(&cwd, &id, &dir, ceiling).map(|export| export.manifest.bytes);
+                hangar_machine_move::private_cache(&home).map_err(|_| step_failed("machine_move_package_io", "a pasta do pacote não foi criada"))?;
+                let export = git::export(&cwd, &id, &dir, ceiling, &leave);
                 let _ = std::fs::remove_dir_all(&dir);
-                bytes
+                let manifest = export.map_err(|e| step_failed(e.code, e.detail))?.manifest;
+                let files = extra::collect(&cwd, &chosen).map_err(|e| step_failed(e.code.unwrap_or("machine_move_file_unreadable"), e.msg))?;
+                Ok(Measured { git: manifest.bytes, items: extra::items(&chosen, &files), state: manifest.state })
             }).await.map_err(|_| step_failed("machine_move_task_failed", "as mudanças não foram medidas"))?
-                .map_err(|e| step_failed(e.code, e.detail))
         })
     }
 
@@ -474,59 +526,124 @@ fn spawn_drive(st: &Arc<AppState>, runtime: &Arc<RuntimeRegistry>, id: String, o
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct MoveBody { machine: String }
+struct MoveBody {
+    machine: String,
+    /// Itens de `ignored` da prévia que vão junto.
+    #[serde(default)]
+    files: Vec<String>,
+    /// Itens de `fresh` da prévia que ficam aqui.
+    #[serde(default)]
+    leave: Vec<String>,
+    /// As outras sessões do grupo que vão no mesmo pedido.
+    #[serde(default)]
+    also: Vec<AlsoBody>,
+}
 
-/// `POST /api/sessions/{name}/move`: confere, reserva em B e responde 202; a mudança corre em tarefa própria.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AlsoBody { name: String, #[serde(default)] files: Vec<String>, #[serde(default)] leave: Vec<String> }
+
+/// Repositório que compila ao lado do código tem milhares de ignorados soltos, e cada um vai pelo caminho.
+const MOVE_BODY: usize = 8 * 1024 * 1024;
+
+/// `POST /api/sessions/{name}/move`: confere, reserva em B e responde 202; a mudança corre em tarefa própria. A recusa
+/// de uma sessão de `also` vem em `others` e não segura as demais.
 pub async fn start_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, UrlPath(name): UrlPath<String>, request: Request) -> Response {
     if let Err(response) = owner_gate(&st, peer, &request).await { return response; }
     let agent = super::from_agent(request.headers());
-    let parsed = axum::body::to_bytes(request.into_body(), 16 * 1024).await.ok().and_then(|raw| serde_json::from_slice::<MoveBody>(&raw).ok());
+    let parsed = axum::body::to_bytes(request.into_body(), MOVE_BODY).await.ok().and_then(|raw| serde_json::from_slice::<MoveBody>(&raw).ok());
     let Some(body) = parsed else {
         return json_response(StatusCode::UNPROCESSABLE_ENTITY, detail_body("erro_corpo_invalido", "pedido de mudança inválido", json!({})));
     };
-    let result = start(&st, &name, &body.machine, agent).await;
-    crate::telemetry_hooks::machine_move_started(st.counting(), &result);
-    reply(result)
+    // Tarefa própria: o app que fecha no meio do pedido não deixa sessão reservada sem ninguém que a leve.
+    reply(tokio::spawn(async move { start(&st, &name, body, agent).await }).await
+        .unwrap_or_else(|_| Err(OpenError::new(500, "machine_move_task_failed", "o pedido de mudança não terminou"))))
 }
 
 /// `agent`: quem pede é uma sessão (tool ou `hangar-send`), não a tela do dono.
-async fn start(st: &Arc<AppState>, name: &str, machine: &str, agent: bool) -> Result<(StatusCode, Value), OpenError> {
+async fn start(st: &Arc<AppState>, name: &str, body: MoveBody, agent: bool) -> Result<(StatusCode, Value), OpenError> {
+    let counted = |result: Result<String, OpenError>| {
+        crate::telemetry_hooks::machine_move_started(st.counting(), &result);
+        result
+    };
+    let machine = body.machine.as_str();
+    let own = AlsoBody { name: name.to_owned(), files: body.files, leave: body.leave };
+    let id = counted(hold(st, own, machine, agent).await)?;
+    let mut seen = BTreeSet::from([name.to_owned()]);
+    let also: Vec<AlsoBody> = body.also.into_iter().filter(|other| seen.insert(other.name.clone())).collect();
+    let others = futures_util::future::join_all(also.into_iter().map(|other| async move {
+        let name = other.name.clone();
+        (name, hold(st, other, machine, agent).await)
+    })).await;
+    // Só depois de todas reservadas: as que dividem a pasta se enxergam antes de a primeira parar.
+    let runtime = runtime_of(st)?;
+    spawn_drive(st, &runtime, id.clone(), false);
+    let others: Vec<Value> = others.into_iter().map(|(session, held)| match counted(held) {
+        Ok(id) => {
+            spawn_drive(st, &runtime, id.clone(), false);
+            json!({"session": session, "id": id})
+        }
+        Err(error) => json!({"session": session, "refusal": {"code": error.code.unwrap_or("machine_move_failed"), "detail": error.msg, "params": error.params}}),
+    }).collect();
+    Ok((StatusCode::ACCEPTED, json!({"id": id, "others": others})))
+}
+
+/// A mudança reservada em B depois de a sessão já estar na fila daqui: grava a falha, solta B e devolve a recusa.
+async fn give_up(st: &Arc<AppState>, runtime: &Arc<RuntimeRegistry>, rec: &mut Outgoing, status: u16, code: &'static str, msg: &str) -> OpenError {
+    let home = st.accounts.env.home.clone();
+    fail(rec, "checking", code, msg);
+    rec.failure_seen = true;
+    step(&home, rec, OutgoingPhase::Failed);
+    withdraw(&home, &PeerTarget(st.clone()), rec).await;
+    if rec.abort_pending { spawn_drive(st, runtime, rec.record.id.clone(), false); }
+    OpenError::new(status, code, msg)
+}
+
+/// Confere, reserva o nome em B e segura a linha daqui; quem chama põe a mudança para andar.
+async fn hold(st: &Arc<AppState>, AlsoBody { name, files, leave }: AlsoBody, machine: &str, agent: bool) -> Result<String, OpenError> {
+    let name = name.as_str();
+    if let Some(path) = leave.iter().find(|path| !hangar_machine_move::extra::inside(path)) {
+        return Err(OpenError::new(422, "machine_move_file_name", format!("{path} não é um caminho da pasta")));
+    }
     if agent { crate::mcp::shared_guard::ensure_movable(st, name).await?; }
     let runtime = runtime_of(st)?;
     let checked = super::preview::check(st, &runtime, name, machine).await?;
+    if !files.is_empty() {
+        let (dir, chosen) = (PathBuf::from(&checked.origin.git_cwd), files.clone());
+        let known = tokio::task::spawn_blocking(move || {
+            let ignored: BTreeSet<String> = hangar_machine_move::extra::ignored(&dir).into_iter().collect();
+            chosen.iter().all(|path| ignored.contains(path))
+        }).await.unwrap_or(false);
+        if !known { return Err(OpenError::new(409, "machine_move_files_unlisted", "um dos arquivos escolhidos não está mais entre os que o git ignora; abra a mudança de novo")); }
+    }
     let home = st.accounts.env.home.clone();
     let id = hangar_core::ids::random_hex(16);
     let mut rec = Outgoing::new(&id, name, machine, checked.origin.clone(), "", now());
+    (rec.files, rec.leave) = (files, leave);
     rec.offer = Some(checked.offer(&id, name, &st.current_server_id(), false, 0));
     let dst = PeerTarget(st.clone());
-    let again = |rec: &Outgoing| if rec.abort_pending { spawn_drive(st, &runtime, rec.record.id.clone(), false); };
     let answer = match reserve(&home, &mut rec, &dst).await {
         Ok(answer) => answer,
-        Err(error) => { again(&rec); return Err(error); }
+        Err(error) => {
+            if rec.abort_pending { spawn_drive(st, &runtime, rec.record.id.clone(), false); }
+            return Err(error);
+        }
     };
+    if let Some((code, msg)) = hangar_machine_move::intake::files_refusal(rec.intake.as_ref(), !rec.files.is_empty()) {
+        return Err(give_up(st, &runtime, &mut rec, 409, code, msg).await);
+    }
     rec.cwd_there = answer["cwd"].as_str().unwrap_or_default().to_owned();
     // A falha anterior sai com o pedido novo, que toma a linha dela.
     forget_failure(st, name);
     let Some(generation) = runtime.hold_handoff(name, handoff_view(&rec, OutgoingPhase::WaitingIdle)) else {
-        fail(&mut rec, "checking", "session_transfer_busy", "outra troca já segura esta sessão");
-        rec.failure_seen = true;
-        step(&home, &mut rec, OutgoingPhase::Failed);
-        withdraw(&home, &dst, &mut rec).await;
-        again(&rec);
-        return Err(OpenError::new(409, "session_transfer_busy", "outra troca já segura esta sessão"));
+        return Err(give_up(st, &runtime, &mut rec, 409, "session_transfer_busy", "outra troca já segura esta sessão").await);
     };
     if !step(&home, &mut rec, OutgoingPhase::WaitingIdle) {
         runtime.release_handoff(name, generation, true);
-        fail(&mut rec, "checking", "machine_move_record_io", "o registro da mudança não foi gravado");
-        rec.failure_seen = true;
-        step(&home, &mut rec, OutgoingPhase::Failed);
-        withdraw(&home, &dst, &mut rec).await;
-        again(&rec);
-        return Err(OpenError::new(500, "machine_move_record_io", "o registro da mudança não foi gravado"));
+        return Err(give_up(st, &runtime, &mut rec, 500, "machine_move_record_io", "o registro da mudança não foi gravado").await);
     }
     st.list.invalidate();
-    spawn_drive(st, &runtime, id.clone(), false);
-    Ok((StatusCode::ACCEPTED, json!({"id": id})))
+    Ok(id)
 }
 
 

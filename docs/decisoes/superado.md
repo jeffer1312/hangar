@@ -512,3 +512,13 @@ omp. O login do Codex é o de `/api/codex-contas/{id}/login`, pelo app-server. A
 (Retirados em 26/12/2026: não há servidor Python para responder nem chamar.) `hangar-server open` tratava 421 e
 `session_open_needs_rust_server` como servidor fora do ar. `hangar-server provider-info` com `read-only` montava o envelope
 `bwrap` para a orquestração em Python; a abertura monta o mesmo envelope em processo, e `orq-info` continua.
+
+## Prints automáticos de antes e depois no turno (até 30/12/2026)
+
+(Retirados em 30/12/2026 → [prints por pedido](plataforma.md#prints-de-antes-e-depois-da-tela-05122026).) O plugin do Claude chamava
+`/api/plugin/visual` antes da primeira edição do turno (Edit, Write, MultiEdit, NotebookEdit) e no `classic.Stop`, com página
+local aberta no navegador da sessão, e o relatório voltava ao agente como bloqueio do Stop. A edição de qualquer arquivo disparava,
+e a página que muda sozinha (dado, relógio) virava par: o cartão aparecia sem ninguém ter mexido na tela. Os dois donos acharam que
+só poluía a conversa. Saíram o hook, a rota, a origem `auto`, o descarte de 0% e o interruptor da conversa, que só controlava essa
+captura. Plugin antigo numa sessão viva recebe 404 e segue sem print; o interruptor do app antigo recebe 405 e mostra erro. A orientação de mostrar o antes e depois de uma tela por
+`html_render` ([decisão](plataforma.md#antes-e-depois-grande-na-conversa-com-qualquer-imagem-28122026)) continua.

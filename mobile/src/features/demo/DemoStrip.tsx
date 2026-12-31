@@ -17,7 +17,7 @@ export function DemoStrip({ onLeave }: { onLeave?: () => void }) {
     <Pressable accessibilityRole="button" accessibilityLabel={m.install_title()} style={styles.install}
       onPress={() => { onLeave?.(); router.push('/install' as never); }}>
       <View style={[styles.pill, { backgroundColor: theme.tokens.accent.base }]}>
-        <Text style={[styles.pillText, { color: theme.ink.onAccent }]}>{m.demo_install()}</Text>
+        <Text style={[styles.pillText, { color: theme.ink.onAction }]}>{m.demo_install()}</Text>
       </View>
     </Pressable>
   </View>;

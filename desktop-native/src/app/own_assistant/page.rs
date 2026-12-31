@@ -12,6 +12,10 @@ pub(super) enum Said {
     Closed,
     /// O ícone dela, em PNG.
     Icon(Vec<u8>),
+    /// A sessão que ela pede para abrir, como `nome` ou `máquina::nome`.
+    Session(String),
+    /// Pede a chave dela.
+    Access,
     /// Esc na faixa.
     Escape,
     /// Carregou sem dar sinal de pronta: pode ser a tela de login.
@@ -26,6 +30,8 @@ enum Message {
     Ready,
     Closed,
     Icon(Vec<u8>),
+    Session(String),
+    Access,
     /// Do script do app: um documento novo começou, e o pronto do anterior não vale para ele.
     Document,
     /// Do script do app: o servidor respondeu 5xx.
@@ -34,6 +40,7 @@ enum Message {
 
 /// O ícone é um PNG de 64 px: bem abaixo disto.
 const ICON_MAX: usize = 128 * 1024;
+const SESSION_MAX: usize = 256;
 
 fn parse(raw: &str) -> Option<Message> {
     if raw.len() > ICON_MAX { return None; }
@@ -43,6 +50,11 @@ fn parse(raw: &str) -> Option<Message> {
         "closed" => Some(Message::Closed),
         "document" => Some(Message::Document),
         "down" => Some(Message::Down),
+        "access" => Some(Message::Access),
+        "session" => {
+            let target = message["session"].as_str()?.trim();
+            (target.len() <= SESSION_MAX && !target.contains(char::is_control) && target.split("::").all(|part| !part.is_empty())).then(|| Message::Session(target.to_owned()))
+        }
         "icon" => {
             use base64::Engine as _;
             let png = message["data"].as_str()?.strip_prefix("data:image/png;base64,")?;
@@ -83,6 +95,8 @@ pub(super) struct Page {
     ready: bool,
     /// Pedido de conversa feito antes de ela estar pronta.
     wanted: bool,
+    /// Este documento pediu a chave: a que chegar ou sair depois também vai a ele.
+    asked_access: bool,
     error: Option<String>,
     /// O servidor respondeu 5xx: o motor não conta isso como erro de carga.
     down: bool,
@@ -114,7 +128,7 @@ impl Page {
         let handle = window.window_handle();
         let page = cx.new(|cx| Self {
             site, #[cfg(not(target_os = "macos"))] window: handle, running: None, focus: cx.focus_handle().tab_index(0).tab_stop(true), origin: Rc::default(), pressed: false,
-            loading: false, home: false, away: None, ready: false, wanted: false, error: None, down: false, #[cfg(target_os = "macos")] arrived: false, shown: Rc::default(), external: None,
+            loading: false, home: false, away: None, ready: false, wanted: false, asked_access: false, error: None, down: false, #[cfg(target_os = "macos")] arrived: false, shown: Rc::default(), external: None,
             #[cfg(not(target_os = "macos"))] cursor: CursorStyle::Arrow,
             #[cfg(not(target_os = "macos"))] probe: (false, None),
             #[cfg(not(target_os = "macos"))] signed: false, #[cfg(not(target_os = "macos"))] gesture: None,
@@ -125,6 +139,15 @@ impl Page {
     }
 
     pub(super) fn ready(&self) -> bool { self.ready }
+
+    pub(super) fn origin(&self) -> &str { &self.site.origin }
+
+    pub(super) fn asked_access(&self) -> bool { self.asked_access }
+
+    /// O endereço do Hangar e a chave, ou nada, para a página que os pediu.
+    pub(super) fn give_access(&self, key: Option<(&str, &str)>) {
+        if let Some(engine) = self.engine().filter(|_| self.home) { engine.assistant_access(&self.site.origin, key); }
+    }
 
     /// Carregando ou parada no login: o login de outra página no mesmo perfil invalidaria o desta.
     pub(super) fn signing_in(&self) -> bool { !self.ready && self.error.is_none() }
@@ -259,7 +282,7 @@ impl Page {
                 if !state.loading { self.away = away(state.url.as_deref(), &self.site.url); }
                 self.home = state.url.as_deref().and_then(|u| url::Url::parse(u).ok()).is_some_and(|u| u.origin().ascii_serialization() == self.site.origin);
                 // Em outra origem ou caída, não há quem responda; carga que não troca o documento (download) não a desfaz.
-                if !self.home { (self.ready, self.down) = (false, false); }
+                if !self.home { (self.ready, self.down, self.asked_access) = (false, false, false); }
                 // Durante a recarga o motor ainda traz o erro da carga anterior.
                 let error = state.error.or_else(|| state.unreachable.then(|| tr("own_assistant_down"))).filter(|_| !state.loading);
                 self.failed_with(error, cx);
@@ -280,7 +303,7 @@ impl Page {
             }
             Heard::Host(raw) if self.home => match raw.strip_prefix(self.site.token.as_str()).and_then(parse) {
                 Some(Message::Document) => {
-                    (self.ready, self.down) = (false, false);
+                    (self.ready, self.down, self.asked_access) = (false, false, false);
                     self.failed_with(None, cx);
                     cx.notify();
                 }
@@ -302,6 +325,12 @@ impl Page {
                 }
                 Some(Message::Closed) => cx.emit(Said::Closed),
                 Some(Message::Icon(png)) => cx.emit(Said::Icon(png)),
+                Some(Message::Access) => {
+                    self.asked_access = true;
+                    cx.emit(Said::Access);
+                }
+                // Fora da tela, a página não troca a conversa em que a pessoa está.
+                Some(Message::Session(target)) => if self.shown.get() { cx.emit(Said::Session(target)); },
                 None => {}
             },
             Heard::External(url) => {
@@ -508,7 +537,7 @@ impl Render for Page {
 
 #[cfg(test)]
 mod tests {
-    use super::{ICON_MAX, Message, away, parse};
+    use super::{ICON_MAX, Message, SESSION_MAX, away, parse};
 
     #[test]
     fn a_page_stopped_on_the_sign_in_is_away_from_home() {
@@ -526,10 +555,14 @@ mod tests {
         assert_eq!(parse(r#"{"type":"icon","data":"data:image/png;base64,iVBORw=="}"#), Some(Message::Icon(vec![0x89, b'P', b'N', b'G'])));
         assert_eq!(parse(r#"{"type":"document"}"#), Some(Message::Document));
         assert_eq!(parse(r#"{"type":"down"}"#), Some(Message::Down));
-        for bad in ["", "ready", "{}", r#"{"type":"talk"}"#, r#"{"type":"icon","data":"https://x.test/a.png"}"#, r#"{"type":"icon","data":"data:image/png;base64,***"}"#] {
+        assert_eq!(parse(r#"{"type":"access"}"#), Some(Message::Access));
+        assert_eq!(parse(r#"{"type":"session","session":" vps::site "}"#), Some(Message::Session("vps::site".into())));
+        for bad in ["", "ready", "{}", r#"{"type":"talk"}"#, r#"{"type":"session"}"#, r#"{"type":"session","session":"  "}"#, r#"{"type":"session","session":"vps::"}"#, r#"{"type":"session","session":"a\nb"}"#, r#"{"type":"icon","data":"https://x.test/a.png"}"#, r#"{"type":"icon","data":"data:image/png;base64,***"}"#] {
             assert_eq!(parse(bad), None, "{bad}");
         }
         let huge = format!(r#"{{"type":"icon","data":"data:image/png;base64,{}"}}"#, "A".repeat(ICON_MAX));
         assert_eq!(parse(&huge), None);
+        let long = format!(r#"{{"type":"session","session":"{}"}}"#, "a".repeat(SESSION_MAX + 1));
+        assert_eq!(parse(&long), None);
     }
 }

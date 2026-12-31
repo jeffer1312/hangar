@@ -8,25 +8,38 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::body::to_bytes;
-use axum::extract::{ConnectInfo, Request, State};
+use axum::extract::rejection::PathRejection;
+use axum::extract::{ConnectInfo, Path as UrlPath, Request, State};
 use axum::http::{Method, StatusCode};
 use axum::response::Response;
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
+use hangar_peer_store::client::RELAY_WRITE_TIMEOUT;
 use hangar_placement::profile::{self, MachineCapabilities, MachineProfile, MachineService, normalize_machine_token};
 use hangar_placement::store::SaveError;
 use hangar_placement::{KnownRepo, MachineFacts};
 
+use crate::groups::peers::{PeerClient, PeerError};
 use crate::placement::facts;
 use crate::routes::{AppState, owner_gate};
-use crate::session_write::{detail_body, json_response};
+use crate::session_write::{BODY_LIMIT, detail_body, invalid_body, json_response, too_large};
 
 const INITIAL_DELAY: Duration = Duration::from_secs(2);
 const REFRESH_EVERY: Duration = Duration::from_secs(120);
 const CACHE_TTL_SECS: i64 = 60;
 const PEER_TIMEOUT: Duration = Duration::from_secs(3);
+const PEER_SESSIONS_TIMEOUT: Duration = Duration::from_millis(2500);
+/// O PC que o último retrato deu como fora do ar não segura a resposta dos outros; o que voltou atende dentro disto.
+const OFFLINE_SESSIONS_TIMEOUT: Duration = Duration::from_millis(1200);
+/// Várias telas abertas dividem a mesma leitura, em vez de cada uma chamar todos os PCs.
+const SESSIONS_TTL: Duration = Duration::from_secs(3);
+/// O que se repassa a uma sessão de outro PC: lista fechada, nunca um caminho que veio no pedido.
+const SESSION_ACTIONS: [(&str, Method); 4] = [("input", Method::POST), ("select", Method::POST), ("answer", Method::POST), ("history", Method::GET)];
+/// De onde o dono escreveu: sem eles, a sessão de lá esquece o aparelho dele.
+const ORIGIN_HEADERS: [&str; 2] = ["x-hangar-client", "x-hangar-machine"];
+const _: () = assert!(RELAY_WRITE_TIMEOUT.as_secs() > crate::routes::WRITE_GATE_WAIT.as_secs());
 const MAX_PROFILE_BODY: usize = 32 * 1024;
 const MAX_REPOS_SUMMARY: usize = 5;
 const MAX_NOTES_SUMMARY_CHARS: usize = 90;
@@ -104,6 +117,8 @@ enum CacheState {
 pub struct Fleet {
     cache: RwLock<CacheState>,
     refresh_lock: tokio::sync::Mutex<()>,
+    /// A última resposta de `/api/fleet/sessions`; a trava segura quem pede durante a leitura.
+    sessions: tokio::sync::Mutex<Option<(Instant, Vec<u8>)>>,
 }
 
 impl Fleet {
@@ -176,6 +191,19 @@ impl Fleet {
         let st = st.clone();
         tokio::spawn(async move { crate::integrations::agent_index::write(&st).await });
         snap
+    }
+
+    /// O corpo de `GET /api/fleet/sessions`: as sessões desta máquina e as de cada peer ativo.
+    pub async fn sessions(&self, st: &AppState) -> Vec<u8> {
+        let mut last = self.sessions.lock().await;
+        if let Some((at, body)) = &*last
+            && at.elapsed() < SESSIONS_TTL
+        {
+            return body.clone();
+        }
+        let body = json!({"machines": collect_sessions(st).await}).to_string().into_bytes();
+        *last = Some((Instant::now(), body.clone()));
+        body
     }
 
     /// Resolve `raw` para a máquina local ou para uma chave ativa do `peers.json` (aceita id, server_id, rótulo, apelido e grafia tolerante).
@@ -253,6 +281,115 @@ pub async fn fleet_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
         .any(|(k, v)| k == "refresh" && matches!(v.as_ref(), "1" | "true"));
     let snap = st.fleet.snapshot(&st, refresh).await;
     json_response(StatusCode::OK, json!(snap))
+}
+
+/// `GET /api/fleet/sessions`: só do dono. O CORS vai também na recusa: quem lê é uma página de outra origem.
+pub async fn sessions_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+    let headers = req.headers().clone();
+    if let Err(mut refused) = owner_gate(&st, peer, &req).await {
+        crate::routes::cors(&headers, refused.headers_mut());
+        return refused;
+    }
+    crate::routes::json_compressed(&headers, st.fleet.sessions(&st).await).await
+}
+
+/// `POST /api/fleet/sessions/{machine}/{name}/{input|select|answer}` e `GET .../history`: só do dono. A resposta é a daquele PC;
+/// o CORS vai também na recusa, como na lista.
+pub async fn session_route(
+    State(st): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    path: Result<UrlPath<(String, String, String)>, PathRejection>,
+    req: Request,
+) -> Response {
+    let headers = req.headers().clone();
+    let admitted = owner_gate(&st, peer, &req).await;
+    let mut response = match (admitted, path) {
+        (Err(refused), _) => refused,
+        (Ok(_), Ok(UrlPath((machine, name, action)))) => relay(&st, &machine, &name, &action, req).await,
+        (Ok(_), Err(_)) => crate::routes::not_found(&headers),
+    };
+    crate::routes::cors(&headers, response.headers_mut());
+    response
+}
+
+async fn relay(st: &AppState, machine: &str, name: &str, action: &str, req: Request) -> Response {
+    let headers = req.headers().clone();
+    let listed = SESSION_ACTIONS.iter().any(|(known, method)| *known == action && method == req.method());
+    // `.` e `..` sobem no caminho mesmo codificados.
+    if !listed || matches!(name, "." | "..") { return crate::routes::not_found(&headers); }
+    if !other_ids(st).await.iter().any(|id| id == machine) { return machine_unknown(st, machine); }
+    let mut path = format!("/api/sessions/{}/{action}", hangar_core::http::path_segment(name));
+    let read = action == "history";
+    let sent = if read {
+        // Só o que a leitura usa: a credencial de quem pede pode vir na query.
+        let query = form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes()).filter(|(key, _)| matches!(key.as_ref(), "limit" | "lite")))
+            .finish();
+        if !query.is_empty() { path = format!("{path}?{query}"); }
+        st.peers.relay(machine, reqwest::Method::GET, &path, &[], None, BODY_LIMIT).await
+    } else {
+        if !crate::session_write::input::json_content_type(&headers) { return invalid_body(&headers); }
+        let Ok(body) = to_bytes(req.into_body(), BODY_LIMIT).await else { return too_large(&headers) };
+        let source = crate::session_write::message_source::declared_source(&headers).map_or("excluded", |source| source.as_str());
+        let mut origin = vec![("x-hangar-message-source", source.to_owned())];
+        origin.extend(ORIGIN_HEADERS.into_iter().filter_map(|header| Some((header, headers.get(header)?.to_str().ok()?.to_owned()))));
+        st.peers.relay(machine, reqwest::Method::POST, &path, &origin, Some(body), BODY_LIMIT).await
+    };
+    match sent {
+        // Página de login de uma rede no meio também responde 200.
+        Ok((_, raw)) if serde_json::from_slice::<serde::de::IgnoredAny>(&raw).is_err() => relay_failed(machine, action, "corpo que não é JSON", None, read),
+        Ok((status, mut raw)) => {
+            let mut response = crate::routes::json_compressed(&headers, std::mem::take(&mut *raw)).await;
+            *response.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
+            response
+        }
+        Err((PeerError::Unknown, _)) => machine_unknown(st, machine),
+        Err((PeerError::Refused { status, detail }, unsent)) => {
+            let cause = format!("HTTP {status}");
+            let body = json!({"detail": detail});
+            let code = body["detail"]["code"].as_str();
+            // O 401, e o bloqueio por repeti-lo, são da credencial deste PC, e não da página; 3xx não é resposta do Hangar.
+            let credential = status == 401 || (status == 429 && code == Some("erro_muitas_tentativas"));
+            if unsent || credential || status < 400 { return relay_failed(machine, action, &cause, code, true); }
+            if !read && maybe_written(action, status, &body) { return relay_failed(machine, action, &cause, code, false); }
+            // Sem código, a página não teria o que mostrar.
+            if status >= 500 && code.is_none() { return relay_failed(machine, action, &cause, None, true); }
+            json_response(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), body)
+        }
+        Err((error, unsent)) => relay_failed(machine, action, &error.text(machine), None, read || unsent),
+    }
+}
+
+/// A recusa de lá pode ter vindo depois da escrita: no `/input` e no `/select`, a regra "não saiu" dos apps
+/// (`isInputRefusal`); no `/answer`, a de quem responde a uma filha.
+fn maybe_written(action: &str, status: u16, body: &Value) -> bool {
+    let detail = &body["detail"];
+    let before_write = status == 503 && (detail.as_str() == Some("server_starting")
+        // A autenticação indisponível (`auth::unavailable`) responde sem `code`.
+        || detail["error_code"].as_str().is_some_and(|code| code.starts_with("auth_"))
+        || detail["code"].as_str().is_some_and(|code| hangar_api::INPUT_REFUSED_BEFORE_WRITE.contains(&code)));
+    if before_write { return false; }
+    if action == "answer" { return crate::groups::link_return::answer_maybe_sent(status, body); }
+    status >= 500 || status == 408 || crate::mcp::tools::unconfirmed(status, body)
+}
+
+/// `code`: o de lá, quando veio um. `repeatable`: nada chegou lá, ou era só leitura.
+fn relay_failed(machine: &str, action: &str, cause: &str, code: Option<&str>, repeatable: bool) -> Response {
+    let params = code.map_or_else(|| json!({}), |code| json!({"code": code}));
+    tracing::warn!(code = "fleet_relay_failed", peer = machine, action, repeatable, "pedido a uma sessão de outro PC sem resposta: {cause}");
+    let (status, code, msg) = if repeatable {
+        (StatusCode::BAD_GATEWAY, "fleet_machine_unreachable", "não foi possível falar com esse PC; nada chegou à sessão")
+    } else {
+        (StatusCode::GATEWAY_TIMEOUT, "fleet_delivery_uncertain", "esse PC não confirmou, e a resposta pode ter chegado; confira a conversa antes de mandar de novo")
+    };
+    json_response(status, detail_body(code, msg, params))
+}
+
+fn machine_unknown(st: &AppState, machine: &str) -> Response {
+    let local_id = st.current_server_id();
+    let here = machine == if local_id.is_empty() { "local" } else { local_id.as_str() };
+    let msg = if here { "esta é a própria máquina: use /api/sessions" } else { "esse PC não está na lista de máquinas" };
+    json_response(StatusCode::NOT_FOUND, detail_body("fleet_machine_unknown", msg, json!({})))
 }
 
 /// `GET`/`PUT /api/machine/profile`: lê ou salva `~/.hangar/machine-profile.json` (só do dono).
@@ -625,6 +762,92 @@ fn pick_unique(matches: &[&FleetMachine]) -> Option<ResolveResult> {
     }
 }
 
+/// As chaves ativas do `peers.json`, sem a desta máquina.
+pub(crate) async fn other_ids(st: &AppState) -> Vec<String> {
+    let local_id = st.current_server_id();
+    let peers = st.peers.clone();
+    let keys = tokio::task::spawn_blocking(move || peers.enabled_ids()).await.unwrap_or_default();
+    keys.into_iter().filter(|key| local_id.is_empty() || *key != local_id).collect()
+}
+
+/// Por que a lista de sessões de um peer não veio.
+pub(crate) enum SessionsMiss {
+    Failed(PeerError),
+    TimedOut(Duration),
+    NotAList,
+}
+
+impl SessionsMiss {
+    pub(crate) fn text(&self, id: &str) -> String {
+        match self {
+            Self::Failed(error) => error.text(id),
+            Self::TimedOut(waited) => format!("{id}: sem resposta em {} ms", waited.as_millis()),
+            Self::NotAList => format!("{id}: a resposta não é uma lista de sessões"),
+        }
+    }
+}
+
+/// `GET /api/sessions` de cada peer, em paralelo e com prazo curto, na ordem de `ids`. `known`: o retrato que diz quem está
+/// fora do ar.
+pub(crate) async fn peer_sessions(peers: &PeerClient, ids: Vec<String>, known: Option<&FleetSnapshot>) -> Vec<(String, Result<Vec<Value>, SessionsMiss>)> {
+    let calls = ids.into_iter().map(|id| async move {
+        let off = known.is_some_and(|snap| snap.machines.iter().any(|m| m.id == id && !m.online));
+        let rows = peer_rows(peers, &id, off).await;
+        (id, rows)
+    });
+    join_all(calls).await
+}
+
+async fn peer_rows(peers: &PeerClient, id: &str, off: bool) -> Result<Vec<Value>, SessionsMiss> {
+    let wait = if off { OFFLINE_SESSIONS_TIMEOUT } else { PEER_SESSIONS_TIMEOUT };
+    let ask = || tokio::time::timeout(wait, peers.call(id, reqwest::Method::GET, "/api/sessions", None));
+    let (mut answer, mut waited) = (ask().await, wait);
+    // O caminho que não responde gasta o prazo inteiro, e o outro (o Connect) pode atender.
+    if answer.is_err() && !off && peers.has_untried_path(id) {
+        (answer, waited) = (ask().await, wait * 2);
+    }
+    match answer {
+        Ok(Ok(Some(Value::Array(rows)))) => Ok(rows),
+        Ok(Ok(_)) => Err(SessionsMiss::NotAList),
+        Ok(Err(error)) => Err(SessionsMiss::Failed(error)),
+        Err(_) => Err(SessionsMiss::TimedOut(waited)),
+    }
+}
+/// Um PC em `GET /api/fleet/sessions`. A lista que não veio leva `error`: vazia, ela diria "nenhuma sessão".
+#[derive(Serialize)]
+struct MachineSessions {
+    id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    this_machine: bool,
+    online: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+    sessions: Vec<Value>,
+}
+
+async fn collect_sessions(st: &AppState) -> Vec<MachineSessions> {
+    let local_id = st.current_server_id();
+    let (ids, known) = tokio::join!(other_ids(st), st.fleet.cached(&st.hangar_dir));
+    let (local, remote) = tokio::join!(crate::list::hub::owner_rows(st), peer_sessions(&st.peers, ids, known.as_ref()));
+    let mut names: HashMap<String, String> = known
+        .map(|snap| snap.machines.into_iter().filter_map(|m| Some((m.id, m.profile?.label?))).collect())
+        .unwrap_or_default();
+    let mut entry = |id: String, this_machine: bool, rows: Result<Vec<Value>, String>| {
+        let (sessions, error) = match rows {
+            Ok(rows) => (rows, None),
+            Err(error) => (Vec::new(), Some(error)),
+        };
+        MachineSessions { name: names.remove(&id), id, this_machine, online: this_machine || error.is_none(), error, sessions }
+    };
+    let mut machines = vec![entry(if local_id.is_empty() { "local".into() } else { local_id }, true, local)];
+    machines.extend(remote.into_iter().map(|(id, rows)| {
+        let rows = rows.map_err(|miss| miss.text(&id));
+        entry(id, false, rows)
+    }));
+    machines
+}
+
 async fn collect_snapshot(st: &Arc<AppState>, previous: Option<&FleetSnapshot>) -> FleetSnapshot {
     let local_id = st.current_server_id();
     let prev_by_id: HashMap<&str, &FleetMachine> = previous
@@ -653,9 +876,7 @@ async fn collect_snapshot(st: &Arc<AppState>, previous: Option<&FleetSnapshot>) 
         }
     };
 
-    let peers = st.peers.clone();
-    let keys = tokio::task::spawn_blocking(move || peers.enabled_ids()).await.unwrap_or_default();
-    let shared_keys: Vec<String> = keys.into_iter().filter(|key| local_id.is_empty() || *key != local_id).collect();
+    let shared_keys = other_ids(st).await;
     let remote_futures = shared_keys
         .iter()
         .cloned()

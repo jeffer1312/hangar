@@ -1,6 +1,6 @@
 //! Configurações › Assistente: a escolha entre o Assistente do Hangar e o próprio, e os campos do próprio.
 use super::*;
-use crate::app::settings::{settings_alert_banner, page_kit::{card, seg, seg_option}};
+use crate::app::settings::{settings_alert_banner, page_kit::{card, seg, seg_option, toggle}};
 use crate::app::vault::Entry;
 use gpui_kit::component::menu::PopupMenuItem;
 
@@ -22,14 +22,29 @@ struct Fields { name: Entity<InputState>, url: Entity<InputState>, strip: Entity
 
 /// O que dizer de um endereço digitado: inválido, ou aberto sem microfone (a página só o pede em `https` ou nesta máquina).
 #[derive(Debug, PartialEq)]
-enum Address { Empty, Good, NoMicrophone, Bad }
+pub(super) enum Address { Empty, Good, NoMicrophone, Bad }
 
-fn address(text: &str) -> Address {
+pub(super) fn address(text: &str) -> Address {
     if text.trim().is_empty() { return Address::Empty; }
     let Some(site) = AssistantSite::new(text, false, false) else { return Address::Bad };
     let Ok(url) = url::Url::parse(&site.url) else { return Address::Bad };
-    let local = crate::api::is_loopback(&url) || url.host_str().is_some_and(|name| name.ends_with(".localhost"));
+    let local = crate::browser::model::loopback(&url);
     if url.scheme() == "https" || local { Address::Good } else { Address::NoMicrophone }
+}
+
+/// O que a escolha pede ao Assistente do Hangar.
+#[derive(Debug, PartialEq)]
+enum Handover { Off, On, Nothing }
+
+/// `asked`: a pessoa acabou de marcar que os dois ficam ligados; sem isso, desligado noutro aparelho ele fica desligado.
+/// `hangar_on`: ele está ligado em alguma máquina.
+fn handover(config: &Config, asked: bool, hangar_on: bool) -> Handover {
+    match (config.on, config.together) {
+        (true, true) if !hangar_on && (asked || config.resume) => Handover::On,
+        (true, false) if hangar_on && config.active() => Handover::Off,
+        (false, _) if config.resume => Handover::On,
+        _ => Handover::Nothing,
+    }
 }
 
 /// Uma das duas opções de quem é o assistente, sem o clique; a novidade desenha as mesmas.
@@ -70,7 +85,10 @@ impl Hangar {
         self.set_own_config(next, window, cx);
     }
 
-    fn set_own_config(&mut self, next: Config, window: &mut Window, cx: &mut Context<Self>) {
+    /// Os campos nascem de novo com o que está gravado.
+    pub(super) fn forget_own_fields(&mut self) { (self.own_assistant.form.fields, self.own_assistant.form.save) = (None, None); }
+
+    pub(super) fn set_own_config(&mut self, next: Config, window: &mut Window, cx: &mut Context<Self>) {
         let before = std::mem::replace(&mut self.own_assistant.config, next);
         let now = &self.own_assistant.config;
         if before == *now {
@@ -79,6 +97,7 @@ impl Hangar {
             return;
         }
         let (was, active, chosen, renamed) = (before.active(), now.active(), before.on != now.on, before.name != now.name);
+        let together = before.together != now.together;
         let moved = before.url != now.url;
         // Página de outro endereço, ou modo desligado: as abertas saem, e com elas o microfone.
         if !active || moved || before.strip_url != now.strip_url || before.login != now.login {
@@ -92,7 +111,8 @@ impl Hangar {
             self.own_assistant.icon_read = true;
             store_icon(&self.runtime, None);
         }
-        if chosen || active != was { self.hand_over(window, cx); }
+        self.check_own_access(cx);
+        if chosen || together || active != was { self.hand_over(window, cx); }
         if renamed { self.rename_own_work(cx); } else if chosen { self.sync_own_work(cx); }
         self.save_own_assistant();
         self.own_assistant_changed(window, cx);
@@ -103,28 +123,41 @@ impl Hangar {
     /// desligado. Com outra troca em voo, espera por ela: o pedido feito no meio se perderia.
     fn hand_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Também espera a resposta das máquinas: antes dela não se sabe em qual o do Hangar está ligado.
-        let asking = self.own_assistant_active() && self.assistant_owner_api().is_none() && !self.assistant.pending.is_empty();
+        let config = &self.own_assistant.config;
+        // Com os dois juntos, espera também a dona: logo depois de um desligar, a resposta dela ainda é a de antes.
+        let asking = config.on && (config.together || self.assistant_owner_api().is_none()) && !self.assistant.pending.is_empty();
         self.own_assistant.handover = (asking || self.assistant_switching()).then(|| cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(200)).await;
             let _ = this.update_in(cx, |this, window, cx| this.hand_over(window, cx));
         }));
         if self.own_assistant.handover.is_some() { return; }
-        let config = &self.own_assistant.config;
-        if config.active() && self.assistant_owner_api().is_some() {
-            self.own_assistant.config.resume = true;
-            self.save_own_assistant();
-            self.set_assistant_everywhere(false, window, cx, |this, result, _, cx| this.own_switch_done(result, cx));
-        } else if !config.on && config.resume {
-            self.set_assistant_everywhere(true, window, cx, |this, result, _, cx| {
-                if result.is_ok() { this.own_assistant.config.resume = false; this.save_own_assistant(); }
+        match handover(&self.own_assistant.config, self.own_assistant.asked, self.assistant_owner_api().is_some()) {
+            Handover::Off => {
+                self.own_assistant.config.resume = true;
+                self.save_own_assistant();
+                self.set_assistant_everywhere(false, window, cx, |this, result, _, cx| this.own_switch_done(result, cx));
+            }
+            Handover::On => self.set_assistant_everywhere(true, window, cx, |this, result, _, cx| {
+                if result.is_ok() { (this.own_assistant.config.resume, this.own_assistant.asked) = (false, false); this.save_own_assistant(); }
                 this.own_switch_done(result, cx);
-            });
+            }),
+            Handover::Nothing => {
+                self.own_assistant.asked = false;
+                // Já ligado junto: a lembrança de religar não serve mais, e o ligaria depois de um desligar noutro aparelho.
+                let config = &mut self.own_assistant.config;
+                if config.on && config.together && std::mem::take(&mut config.resume) { self.save_own_assistant(); }
+            }
         }
     }
 
-    /// A pessoa mexeu no interruptor do Assistente do Hangar: vale o que ela pôs, e o religar pendente não o desfaz.
-    pub(in crate::app) fn own_resume_settled(&mut self) {
-        if !self.own_assistant.config.on && std::mem::take(&mut self.own_assistant.config.resume) { self.save_own_assistant(); }
+    /// A pessoa mexeu no interruptor do Assistente do Hangar: vale o que ela pôs, o religar pendente não o desfaz, e
+    /// desligado ele não atende mais junto com o próprio.
+    pub(in crate::app) fn own_resume_settled(&mut self, hangar_on: bool) {
+        self.own_assistant.asked = false;
+        let config = &mut self.own_assistant.config;
+        let mut changed = std::mem::take(&mut config.resume);
+        if !hangar_on { changed |= std::mem::take(&mut config.together); }
+        if changed { self.save_own_assistant(); }
     }
 
     fn own_switch_done(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {
@@ -178,7 +211,8 @@ impl Hangar {
         }
     }
 
-    pub(in crate::app) fn own_assistant_chosen(&self) -> bool { self.own_assistant.config.on }
+    /// O próprio no lugar do Assistente do Hangar, que fica desligado.
+    pub(in crate::app) fn own_assistant_alone(&self) -> bool { self.own_assistant.config.on && !self.own_assistant.config.together }
 
     /// O cartão do topo da página: quem atende e, no próprio, os campos dele.
     pub(in crate::app) fn render_own_assistant_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -191,6 +225,7 @@ impl Hangar {
         }).collect());
         let body = if on { self.render_own_fields(window, cx) }
             else { div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(tr("own_assistant_mode_hangar_sub")) };
+        let body = body.children(self.render_own_ending(cx).map(|ending| div().pt(px(18.)).child(ending)));
         let choice = popup::anchor(choice, crate::tour::anchors::OWN_ASSISTANT);
         card(ICON_SWAP, tr("own_assistant_title"), Some(tr("own_assistant_sub")), Some(choice.into_any_element()), body)
     }
@@ -218,10 +253,25 @@ impl Hangar {
             .child(field(tr("own_assistant_url"), input(&fields.url, "own_assistant_url"), hint(url, "own_assistant_url_sub")))
             .child(field(tr("own_assistant_strip"), input(&fields.strip, "own_assistant_strip"), hint(strip, "own_assistant_strip_sub")));
         if !cfg!(target_os = "macos") { body = body.child(field(tr("own_assistant_login"), self.own_login_picker(cx), note(tr("own_assistant_login_sub"), theme::faint()))); }
+        body = body.children(self.render_own_key(cx));
+        let together = self.own_assistant.config.together;
+        let weak = cx.entity().downgrade();
+        let switch = toggle("own-assistant-together".into(), together, self.assistant_switching(), tr("own_assistant_together"), window, cx, move |next, window, cx| {
+            let _ = weak.update(cx, |this, cx| {
+                this.own_assistant.asked = next;
+                let next = Config { together: next, ..this.own_assistant.config.clone() };
+                this.set_own_config(next, window, cx);
+            });
+        });
+        body = body.child(div().w_full().max_w(px(560.)).flex().items_center().gap(px(16.))
+            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(4.))
+                .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(tr("own_assistant_together")))
+                .child(note(tr("own_assistant_together_sub"), theme::faint())))
+            .child(switch));
         // Só depois de a troca assentar: durante ela a resposta das máquinas ainda é a de antes.
         // O do Hangar ficou ligado em alguma máquina: os dois não atendem juntos.
         let settling = self.own_assistant.handover.is_some() || self.assistant_switching() || !self.assistant.pending.is_empty();
-        let both = active && !settling && self.assistant_owner_api().is_some();
+        let both = !settling && handover(&self.own_assistant.config, false, self.assistant_owner_api().is_some()) == Handover::Off;
         body.children(both.then(|| div().flex().flex_col().items_start().gap(px(8.))
                 .child(div().w_full().child(settings_alert_banner(theme::Alert::Warning, tr("own_assistant_both"))))
                 .child(press("own-assistant-pause", Look::Plain).child(tr("own_assistant_pause"))
@@ -259,7 +309,20 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::{Address, address};
+    use super::{Address, Config, Handover, address, handover};
+
+    #[test]
+    fn the_own_assistant_replaces_the_hangar_one_unless_both_stay_on() {
+        let config = |on, together, resume| Config { on, together, resume, url: "https://assistant.test".into(), ..Default::default() };
+        assert_eq!(handover(&config(true, false, false), false, true), Handover::Off);
+        assert_eq!(handover(&config(true, false, true), false, false), Handover::Nothing, "já desligado");
+        assert_eq!(handover(&config(true, true, false), true, true), Handover::Nothing, "os dois ligados");
+        assert_eq!(handover(&config(true, true, false), true, false), Handover::On, "marcar liga o que estava desligado");
+        assert_eq!(handover(&config(true, true, true), false, false), Handover::On, "volta o que o próprio tinha desligado");
+        assert_eq!(handover(&config(true, true, false), false, false), Handover::Nothing, "desligado noutro aparelho");
+        assert_eq!(handover(&config(false, false, true), false, false), Handover::On);
+        assert_eq!(handover(&config(false, false, false), false, false), Handover::Nothing);
+    }
 
     #[test]
     fn the_address_says_when_the_microphone_will_not_open() {

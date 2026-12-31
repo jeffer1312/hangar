@@ -209,6 +209,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'pair-access-level': PairAccessLevelAnimation,
   'webhooks-connect': WebhooksConnectAnimation,
   'continuar-em-outra-maquina': MachineMoveAnimation,
+  'levar-o-grupo': MachineMoveAnimation,
   'mcps-dos-agentes': AgentMcpsAnimation,
   'slack-um-clique': SlackAppAnimation,
   'google-um-clique': GoogleAppAnimation,

@@ -11,6 +11,10 @@ mod page;
 mod options;
 #[path = "own_assistant/work_folder.rs"]
 mod work_folder;
+#[path = "own_assistant/access.rs"]
+mod access;
+#[path = "own_assistant/requests.rs"]
+pub(super) mod requests;
 pub(crate) use options::mode_option;
 use page::{Page, Said};
 
@@ -23,6 +27,8 @@ const LEAVE_WAIT: Duration = Duration::from_millis(1200);
 const WARM_UP: Duration = Duration::from_secs(5);
 /// Quanto a faixa que deu lugar à aba segura o motor: a aba já o pegou bem antes.
 const HAND_OVER: Duration = Duration::from_secs(5);
+const SESSION_WAIT: Duration = Duration::from_millis(250);
+const SESSION_TRIES: usize = 12;
 /// A faixa mostra a página ancorada na base; mais alta que isto ela só cobriria a conversa.
 const STRIP_HEIGHT: f32 = 560.;
 
@@ -40,6 +46,8 @@ struct Config {
     login: Option<(String, String)>,
     /// O Assistente do Hangar estava ligado quando este entrou no lugar dele: voltando, ele religa.
     resume: bool,
+    /// Os dois atendem: a página mostra o que o Assistente do Hangar achou.
+    together: bool,
 }
 
 impl Config {
@@ -91,14 +99,27 @@ pub(super) struct OwnAssistant {
     /// Quem tinha o teclado antes da faixa.
     back: Option<FocusHandle>,
     wait: Option<Task<()>>,
+    /// Sessão pedida pela página que ainda não chegou à lista; outro pedido toma o lugar.
+    session: Option<Task<()>>,
     warm: Option<Task<()>>,
     form: options::Form,
     /// O arquivo com o PID está no disco.
     published: bool,
+    /// A pessoa acabou de marcar que os dois ficam ligados, e o do Hangar ainda não ligou.
+    asked: bool,
     /// Troca com o Assistente do Hangar esperando a anterior terminar.
     handover: Option<Task<()>>,
     /// Conta as gravações do arquivo: a mais velha que chegar depois não vale.
     saves: u64,
+    /// A chave da página, fora do `assistant.json`.
+    keys: access::Keys,
+    key_saves: u64,
+    /// A última gravação da chave falhou: ela só vale até o app fechar.
+    keys_unsaved: bool,
+    /// Em que pé está a retirada de cada chave que já saiu daqui.
+    keys_taking: HashMap<access::Ending, access::Taking>,
+    /// Pedidos das sessões para ligar um assistente.
+    cards: requests::Cards,
     _quit: Option<Subscription>,
 }
 
@@ -130,8 +151,9 @@ fn store_icon(runtime: &tokio::runtime::Runtime, png: Option<Vec<u8>>) {
     });
 }
 
-/// O botão do assistente próprio na barra de cima, sem o clique; a novidade desenha o mesmo.
-pub(crate) fn topbar_button(on: bool, name: String, icon: Option<Arc<RenderImage>>, cx: &App) -> Button {
+/// O botão do assistente próprio na barra de cima, com o que o do Hangar achou e ainda não foi visto, sem o clique; a novidade desenha o mesmo.
+pub(crate) fn topbar_button(on: bool, name: String, icon: Option<Arc<RenderImage>>, unseen: usize, ping: Option<(u64, Instant)>, cx: &App) -> Button {
+    let label = super::assistant::unseen_label(name.clone(), unseen);
     let ink = if on { theme::accent_text() } else { theme::muted() };
     let icon = match icon {
         Some(icon) => img(icon).size(px(16.)).rounded(px(4.)).into_any_element(),
@@ -141,8 +163,9 @@ pub(crate) fn topbar_button(on: bool, name: String, icon: Option<Arc<RenderImage
         .custom(ButtonCustomVariant::new(cx).color(if on { theme::accent_dim() } else { transparent_black() }).foreground(ink).hover(theme::hover()).active(theme::hover()))
         .h(px(26.)).px(px(8.)).rounded(px(6.)).selected(on)
         .when(on, |el| el.bg(theme::accent_dim()).border_1().border_color(theme::accent().opacity(0.35)))
-        .accessibility_label(name.clone()).tooltip(name.clone())
-        .child(div().flex().items_center().gap(px(6.)).text_size(px(12.)).child(icon).child(div().max_w(px(160.)).truncate().child(name)))
+        .accessibility_label(label.clone()).tooltip(label)
+        .child(div().flex().items_center().gap(px(6.)).text_size(px(12.)).child(icon).child(div().max_w(px(160.)).truncate().child(name))
+            .children(super::assistant::unseen_badge(unseen, ping, cx)))
 }
 
 /// O aviso de que a faixa vem.
@@ -157,11 +180,18 @@ impl Hangar {
     pub(super) fn own_assistant_active(&self) -> bool { self.own_assistant.config.active() }
 
     pub(super) fn start_own_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut unread = false;
         match file("assistant.json").map(|path| appearance::read_json::<Config>(&path)) {
             Some(Ok(Some(config))) => self.own_assistant.config = config,
-            Some(Err(error)) => crate::log_line(&format!("assistant: {error}")),
+            Some(Err(error)) => {
+                unread = true;
+                crate::log_line(&format!("assistant: {error}"));
+            }
             _ => {}
         }
+        self.load_own_keys();
+        // A retirada que não chegou ao disco se refaz; sem ler a configuração, não dá para dizer que a chave sobrou.
+        if !unread { self.check_own_access(cx); }
         self.own_assistant._quit = Some(cx.on_app_quit(|_, _| { publish(false); async {} }));
         self.own_assistant_changed(window, cx);
     }
@@ -210,11 +240,16 @@ impl Hangar {
         match said {
             Said::Ready if strip => if self.own_assistant.strip == Strip::Opening { self.raise_strip(page, window, cx); },
             // Entrou pela aba: o login vale para a faixa, que tinha parado nele.
-            Said::Ready => if let Some(strip) = self.own_strip_page(window, cx) { strip.update(cx, |strip, cx| strip.revive(window, cx)); },
+            Said::Ready => {
+                if let Some(strip) = self.own_strip_page(window, cx) { strip.update(cx, |strip, cx| strip.revive(window, cx)); }
+                self.mark_assistant_seen(cx);
+            }
             Said::Closed | Said::Escape if !strip => {}
             Said::Closed => if matches!(self.own_assistant.strip, Strip::Up | Strip::Leaving) { self.drop_strip(window, cx); },
             Said::Escape => self.leave_strip(window, cx),
             Said::Icon(png) => self.keep_own_icon(png.clone(), cx),
+            Said::Session(session) => self.own_page_session(strip, session, window, cx),
+            Said::Access => self.give_own_access(page, cx),
             Said::Waiting => self.own_sign_in(page, cx),
             Said::Failed if strip => match self.own_assistant.strip {
                 Strip::Opening | Strip::Up => self.strip_gave_up(window, cx),
@@ -224,6 +259,43 @@ impl Hangar {
             },
             Said::Failed => {}
         }
+    }
+
+    /// A página pediu uma sessão. A que ela acabou de criar ainda não está na lista: espera um pouco antes de avisar que sumiu.
+    fn own_page_session(&mut self, strip: bool, session: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let session = session.to_owned();
+        if self.show_own_session(strip, &session, window, cx) { return; }
+        let from = (self.selected_key(), self.page_open());
+        self.own_assistant.session = Some(cx.spawn_in(window, async move |this, cx| {
+            for _ in 0..SESSION_TRIES {
+                cx.background_executor().timer(SESSION_WAIT).await;
+                // A pessoa foi para outra conversa ou página no meio: a tela não troca de novo. A faixa pode ter se despedido sozinha.
+                let done = this.update_in(cx, |this, window, cx| {
+                    let left = (this.selected_key(), this.page_open()) != from || !strip && !this.own_assistant.open;
+                    left || this.show_own_session(strip, &session, window, cx)
+                });
+                if done.unwrap_or(true) { return; }
+            }
+            let _ = this.update_in(cx, |this, window, cx| this.open_pending_session(&session, window, cx));
+        }));
+    }
+
+    /// Mostra a sessão, se já está na lista ou se a lista da máquina dela ainda vem. A faixa cobriria o campo de mensagem
+    /// dela, e a página aberta por baixo, a conversa.
+    fn show_own_session(&mut self, strip: bool, session: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((server, name)) = self.assistant_session_home(session).filter(|(server, name)| {
+            self.target_session(&super::sidebar::Target::new(server, name)).is_some()
+                || !self.is_active_key(server) && self.remote.get(server).is_some_and(|list| !list.loaded && list.error.is_none())
+        }) else { return false };
+        self.own_assistant.session = None;
+        if strip {
+            if matches!(self.own_assistant.strip, Strip::Opening | Strip::Up) { self.leave_strip(window, cx); }
+            self.close_pages(window, cx);
+            self.work_review.close_full();
+            self.assistant.open = false;
+        }
+        self.open_assistant_session_on(server, name, window, cx);
+        true
     }
 
     fn keep_own_icon(&mut self, png: Vec<u8>, cx: &mut Context<Self>) {
@@ -277,6 +349,7 @@ impl Hangar {
     }
 
     fn leave_strip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.own_assistant.session = None;
         let Some((page, _)) = &self.own_assistant.strip_page else { return };
         page.update(cx, |page, _| page.stop());
         if self.own_assistant.strip != Strip::Up { return self.drop_strip(window, cx); }
@@ -334,7 +407,11 @@ impl Hangar {
         self.command_panel = false;
         if self.own_assistant.tab.is_none() { self.own_assistant.tab = Some(self.own_page(site, window, cx)); }
         (self.own_assistant.open, self.own_assistant.selected) = (true, self.selected_key());
+        self.own_assistant_seen();
         if let Some((page, _)) = &self.own_assistant.tab { page.update(cx, |page, cx| { page.revive_failed(window, cx); window.focus(&page.focus, cx); }); }
+        // Como na página dele: pergunta de novo às máquinas, que pode ser o que faltava para marcar como visto.
+        if !self.own_assistant_alone() { self.discover_assistant(cx); }
+        self.mark_assistant_seen(cx);
         self.redraw(panes::Area::Top, cx);
         cx.notify();
     }
@@ -393,6 +470,19 @@ impl Hangar {
         })
     }
 
+    /// A aba, carregada e à vista, mostra o que o Assistente do Hangar achou.
+    pub(super) fn own_assistant_shows_hangar(&self, cx: &App) -> bool {
+        self.own_assistant.open && !self.own_assistant_alone() && self.own_assistant.tab.as_ref().is_some_and(|(page, _)| page.read(cx).ready())
+    }
+
+    /// Só com os dois ligados: sozinho, o próprio avisa do jeito dele.
+    fn own_assistant_unseen(&self) -> usize { if self.own_assistant_alone() { 0 } else { self.assistant_unseen_cards() } }
+
+    /// A largura do botão dele, por alto, para a conta do que cabe na barra.
+    pub(super) fn own_assistant_button_width(&self) -> f32 {
+        38. + topbar::text_width(&self.own_assistant_name()).min(160.) + if self.own_assistant_unseen() > 0 { 22. } else { 0. }
+    }
+
     fn own_assistant_name(&self) -> String {
         let name = self.own_assistant.config.name.trim();
         if name.is_empty() { tr("assistant_title") } else { name.to_owned() }
@@ -400,7 +490,8 @@ impl Hangar {
 
     /// O botão da barra de cima, com o nome escolhido e o ícone da página.
     pub(super) fn render_own_assistant_button(&self, cx: &mut Context<Self>) -> AnyElement {
-        topbar_button(self.own_assistant.open, self.own_assistant_name(), self.own_assistant.icon.clone(), cx)
+        topbar_button(self.own_assistant.open, self.own_assistant_name(), self.own_assistant.icon.clone(),
+            self.own_assistant_unseen(), self.assistant.ping, cx)
             .on_click(cx.listener(|this, _, window, cx| this.toggle_own_assistant(window, cx)))
             .into_any_element()
     }

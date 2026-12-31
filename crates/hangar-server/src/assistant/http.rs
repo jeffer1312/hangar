@@ -21,6 +21,7 @@ use hangar_api::assistant::{
 };
 use hangar_assistant::{Error, HostFuture, Next, Store, next_round, stamp};
 use hangar_integrations::{DiscoveredTool, IntegrationConfig, IntegrationStatus, config_fingerprint};
+use hangar_whatsapp::ApprovedEnd;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -60,7 +61,7 @@ impl CardDesk for RouteDesk {
     fn approve<'a>(&'a self, id: &'a str) -> HostFuture<'a, Result<Value, Error>> {
         Box::pin(async move {
             let routes = self.0.upgrade().ok_or_else(Error::unavailable)?;
-            approve_detached(&routes, id.to_owned()).await
+            approve_detached(&routes, id.to_owned(), None).await
         })
     }
 
@@ -299,7 +300,17 @@ async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
             let id = (*id).to_owned();
             detached(routes, id.clone(), move |routes| async move { send_card(&routes, &id, &session).await }).await
         }
-        ("POST", ["cards", id, "approve"]) => approve_detached(routes, (*id).to_owned()).await,
+        ("POST", ["cards", id, "approve"]) => {
+            // Corpo opcional: só a cobrança manda o texto da tela.
+            #[derive(Default, Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Approve {
+                #[serde(default)]
+                text: Option<String>,
+            }
+            let Approve { text } = optional_body(req).await?;
+            approve_detached(routes, (*id).to_owned(), text).await
+        }
         ("POST", ["cards", id, "edit"]) => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -310,22 +321,7 @@ async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
                 title: Option<String>,
             }
             let Edit { text, title } = body(req).await?;
-            let id = (*id).to_owned();
-            let (schema, hangar_tool) = edit_schema(routes, &id).await?;
-            let card = with_store(st, move |store| {
-                store.edit_action_card(&id, &text, title.as_deref(), |arguments| {
-                    // A mesma conferência da proposta: o texto editado precisa caber na ferramenta.
-                    if let (Some(schema), Some(fields)) = (&schema, arguments.as_object()) {
-                        super::mcp::check_schema(schema, fields).map_err(|e| Error::invalid(format!("O texto não serve para a ferramenta: {e}")))?;
-                    }
-                    let preview = super::mcp::checked_preview(arguments).map_err(|()| Error::invalid("O texto ficou grande demais para a prévia do cartão."))?;
-                    // A ação do Hangar segue como frase depois de editada, como na proposta.
-                    Ok(hangar_tool.as_deref().and_then(|tool| hangar_assistant::proposal_preview(tool, arguments, None)).unwrap_or(preview))
-                })
-            })
-            .await?;
-            st.assistant.mark_changed();
-            Ok(json!(card))
+            Ok(json!(edit_card(routes, (*id).to_owned(), text, title).await?))
         }
         ("GET", ["pendings"]) => with_store(st, move |store| pendings(store, &query)).await,
         ("POST", ["pendings", id, "answer"]) => {
@@ -570,8 +566,33 @@ async fn dismiss_card(st: &Arc<AppState>, id: String, reason: DismissReason, dis
 }
 
 /// O Aprovar de um cartão: o da tela e o "1 <código>" do dono no WhatsApp do agente.
-async fn approve_detached(routes: &Arc<Routes>, id: String) -> Result<Value, Error> {
-    detached(routes, id.clone(), move |routes| async move { approve(&routes, &id).await }).await
+/// `text`: o texto que o dono mudou, gravado antes no mesmo pedido, para o app que fecha no meio não deixar a mensagem editada e parada.
+async fn approve_detached(routes: &Arc<Routes>, id: String, text: Option<String>) -> Result<Value, Error> {
+    detached(routes, id.clone(), move |routes| async move {
+        if let Some(text) = text {
+            edit_card(&routes, id.clone(), text, None).await?;
+        }
+        approve(&routes, &id).await
+    })
+    .await
+}
+
+/// O Editar do rascunho, com a mesma conferência da proposta: o texto precisa caber na ferramenta.
+async fn edit_card(routes: &Routes, id: String, text: String, title: Option<String>) -> Result<Card, Error> {
+    let (schema, hangar_tool) = edit_schema(routes, &id).await?;
+    let card = with_store(&routes.st, move |store| {
+        store.edit_action_card(&id, &text, title.as_deref(), |arguments| {
+            if let (Some(schema), Some(fields)) = (&schema, arguments.as_object()) {
+                super::mcp::check_schema(schema, fields).map_err(|e| Error::invalid(format!("O texto não serve para a ferramenta: {e}")))?;
+            }
+            let preview = super::mcp::checked_preview(arguments).map_err(|()| Error::invalid("O texto ficou grande demais para a prévia do cartão."))?;
+            // A ação do Hangar segue como frase depois de editada, como na proposta.
+            Ok(hangar_tool.as_deref().and_then(|tool| hangar_assistant::proposal_preview(tool, arguments, None)).unwrap_or(preview))
+        })
+    })
+    .await?;
+    routes.st.assistant.mark_changed();
+    Ok(card)
 }
 
 /// O `GET /api/assistant`, também a resposta do `PUT /beta`.
@@ -1037,6 +1058,9 @@ async fn approve_hangar(routes: &Routes, id: String, tool: String, arguments: Va
     if tool == hangar_assistant::zap::ZAP_REPLY {
         return Ok(json!(run_zap_reply(routes, card, raw).await));
     }
+    if tool == hangar_assistant::personal::WHATSAPP_REPLY {
+        return Ok(json!(run_whatsapp_reply(routes, card, raw).await));
+    }
     if tool == hangar_assistant::zap::NEWCOMER {
         return Ok(json!(run_zap_allow(routes, card, raw).await));
     }
@@ -1113,16 +1137,49 @@ where
     F: FnOnce(Arc<super::zap::ZapBridge>, String) -> Fut + Send + 'static,
     Fut: std::future::Future<Output = Result<(), super::zap::ReplyFailure>> + Send + 'static,
 {
-    let (st, card) = (routes.st.clone(), approved.clone());
-    let ran = tokio::spawn(async move {
+    let (st, card) = (routes.st.clone(), approved.id.clone());
+    run_sending_card(routes, approved, dropped_log, dropped, async move {
         let done = match st.assistant.zap() {
-            Some(bridge) => op(bridge, card.id.clone()).await,
+            Some(bridge) => op(bridge, card).await,
             None => Err(super::zap::ReplyFailure::NotSent(super::zap::ZAP_OFF.to_owned())),
         };
-        let (state, reason) = match done {
+        match done {
             Ok(()) => (CardState::Sent, None),
             Err(failure) => (if failure.uncertain() { CardState::Uncertain } else { CardState::Failed }, Some(failure.reason().to_owned())),
+        }
+    })
+    .await
+}
+
+/// A resposta pelo WhatsApp pessoal que o dono aprovou no cartão: sai pelo rascunho do `hangar-whatsapp`, com os tetos dele.
+async fn run_whatsapp_reply(routes: &Routes, approved: Card, raw: serde_json::Map<String, Value>) -> Card {
+    let st = routes.st.clone();
+    let dropped = "O envio caiu no meio. Confira no WhatsApp antes de repetir.";
+    run_sending_card(routes, approved, "a resposta pelo WhatsApp pessoal caiu no meio", dropped, async move {
+        let field = |key: &str| raw.get(key).and_then(Value::as_str).unwrap_or_default();
+        let Some(whatsapp) = st.whatsapp.get().filter(|whatsapp| whatsapp.is_installed()) else {
+            return (CardState::Failed, Some("o WhatsApp não está mais instalado nesta máquina".to_owned()));
         };
+        let origin = format!("{}::assistente", st.current_server_id());
+        match whatsapp.send_approved(field("chat"), field("text"), &origin).await {
+            ApprovedEnd::Sent => (CardState::Sent, None),
+            ApprovedEnd::NotSent(reason) => (CardState::Failed, Some(reason)),
+            // Nada saiu: o cartão volta a aberto com o motivo.
+            ApprovedEnd::Retry(reason) => (CardState::Open, Some(reason)),
+            ApprovedEnd::Uncertain(reason) => (CardState::Uncertain, Some(reason)),
+        }
+    })
+    .await
+}
+
+/// Roda o envio do cartão em tarefa própria, que o cliente que desiste não corta, e grava o fim dele.
+async fn run_sending_card<Fut>(routes: &Routes, approved: Card, dropped_log: &'static str, dropped: &str, send: Fut) -> Card
+where
+    Fut: std::future::Future<Output = (CardState, Option<String>)> + Send + 'static,
+{
+    let (st, card) = (routes.st.clone(), approved.clone());
+    let ran = tokio::spawn(async move {
+        let (state, reason) = send.await;
         finish_card(&st, &card, state, reason).await
     })
     .await;

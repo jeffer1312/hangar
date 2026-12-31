@@ -9,7 +9,7 @@ use hangar_api::central::{
     ListItem, MeterRow, StatusTile, WidgetBlock, WidgetSnapshot, WidgetStatus, WidgetTone,
 };
 
-/// Botão retangular técnico (estilo HUD) usado em toda a Central no lugar das pílulas ovais do kit padrão.
+/// Botão da Central. Compacto fica sem fundo até o ponteiro chegar; o de tamanho cheio tem um véu; ligado, o destaque suave.
 pub(crate) fn hud_button(
     id: impl Into<ElementId>,
     icon: Option<IconName>,
@@ -17,37 +17,29 @@ pub(crate) fn hud_button(
     active: bool,
     compact: bool,
 ) -> Stateful<Div> {
-    let h = px(if compact { 24. } else { 30. });
-    let px_pad = px(if label.is_none() {
-        if compact { 6. } else { 8. }
-    } else if compact {
-        8.
+    let h = px(if compact { 26. } else { 32. });
+    let px_pad = px(match (label.is_none(), compact) { (true, true) => 6., (true, false) => 9., (false, true) => 9., (false, false) => 12. });
+    let icon_size = if compact { 14. } else { 15. };
+    let (bg, hover_bg, fg) = if active {
+        (theme::accent_dim(), theme::accent_dim(), theme::accent_text())
     } else {
-        11.
-    });
-    let icon_size = if compact { 12. } else { 13.5 };
-    let bg = if active { theme::accent().opacity(0.18) } else { theme::inset() };
-    let hover_bg = if active { theme::accent().opacity(0.26) } else { theme::hover() };
-    let border = if active { theme::accent().opacity(0.50) } else { theme::border_strong() };
-    let fg = if active { theme::text() } else { theme::muted() };
+        (if compact { transparent_black() } else { theme::quiet_fill() }, theme::hover(), if compact { theme::muted() } else { theme::text() })
+    };
 
     div()
         .id(id)
         .h(h)
         .px(px_pad)
         .flex_shrink_0()
-        .rounded(px(5.))
+        .rounded(px(7.))
         .bg(bg)
-        .border_1()
-        .border_color(border)
         .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg).text_color(theme::text()))
+        .hover(move |s| s.bg(hover_bg).text_color(if active { fg } else { theme::text() }))
         .flex()
         .items_center()
         .justify_center()
         .gap(px(6.))
-        .font_family(theme::MONO)
-        .text_size(px(if compact { 10.5 } else { 11.5 }))
+        .text_size(px(if compact { 12.5 } else { 13. }))
         .font_weight(FontWeight::MEDIUM)
         .text_color(fg)
         .when_some(icon, |el, ic| el.child(chrome::small_icon(ic, icon_size, fg)))
@@ -197,7 +189,6 @@ fn render_metric_spark(value: &str, secondary: Option<&str>, series: &[f64], foo
                 .gap(px(8.))
                 .child(
                     div()
-                        .font_family(theme::MONO)
                         .text_size(px(20.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme::text())
@@ -206,8 +197,7 @@ fn render_metric_spark(value: &str, secondary: Option<&str>, series: &[f64], foo
                 .when_some(secondary, |el, sec| {
                     el.child(
                         div()
-                            .font_family(theme::MONO)
-                            .text_size(px(11.))
+                            .text_size(px(12.))
                             .text_color(theme::accent_text())
                             .child(sec.to_owned()),
                     )
@@ -231,8 +221,7 @@ fn render_metric_spark(value: &str, secondary: Option<&str>, series: &[f64], foo
                     .items_center()
                     .justify_between()
                     .gap(px(8.))
-                    .font_family(theme::MONO)
-                    .text_size(px(10.))
+                    .text_size(px(12.))
                     .text_color(theme::faint())
                     .children(footer.iter().cloned().map(|item| div().child(item))),
             )
@@ -259,7 +248,6 @@ fn render_meters(items: &[MeterRow]) -> AnyElement {
                         .items_baseline()
                         .justify_between()
                         .gap(px(8.))
-                        .font_family(theme::MONO)
                         .child(div().min_w_0().truncate().text_xs().text_color(theme::text()).child(row.label.clone()))
                         .child(div().flex_shrink_0().text_xs().font_weight(FontWeight::MEDIUM).text_color(color).child(row.value.clone())),
                 )
@@ -275,7 +263,7 @@ fn render_meters(items: &[MeterRow]) -> AnyElement {
                     )
                 })
                 .when_some(row.detail.as_ref(), |el, d| {
-                    el.child(div().font_family(theme::MONO).text_size(px(10.)).text_color(theme::faint()).child(d.clone()))
+                    el.child(div().text_size(px(12.)).text_color(theme::faint()).child(d.clone()))
                 })
         }))
         .into_any_element()
@@ -359,8 +347,7 @@ fn render_list_refs(
                                     .flex()
                                     .items_center()
                                     .gap(px(8.))
-                                    .font_family(theme::MONO)
-                                    .text_size(px(11.))
+                                    .text_size(px(12.))
                                     .text_color(theme::faint())
                                     .when_some(meta_text, |row, m| {
                                         row.child(
@@ -384,10 +371,7 @@ fn render_list_refs(
                             .py(px(2.))
                             .rounded(px(4.))
                             .bg(badge_color.opacity(0.14))
-                            .border_1()
-                            .border_color(badge_color.opacity(0.38))
-                            .font_family(theme::MONO)
-                            .text_size(px(10.5))
+                            .text_size(px(12.))
                             .text_color(if item.tone == WidgetTone::Neutral { theme::muted() } else { badge_color })
                             .whitespace_nowrap()
                             .child(badge.clone()),
@@ -405,23 +389,14 @@ fn render_status_grid(items: &[StatusTile]) -> AnyElement {
         .gap(px(8.))
         .children(items.iter().map(|tile| {
             let color = tone_color(tile.tone);
-            div()
-                .flex_1()
-                .min_w(px(92.))
-                .px(px(9.))
-                .py(px(7.))
-                .rounded(px(5.))
-                .bg(theme::inset())
-                .border_1()
-                .border_color(theme::border())
+            super::inner_box(div().flex_1().min_w(px(92.)))
                 .flex()
                 .flex_col()
                 .gap(px(3.))
-                .font_family(theme::MONO)
-                .child(div().min_w_0().truncate().text_size(px(9.5)).text_color(theme::faint()).child(tile.label.clone()))
+                .child(div().min_w_0().truncate().text_size(px(12.)).text_color(theme::faint()).child(tile.label.clone()))
                 .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(color).child(tile.value.clone()))
                 .when_some(tile.detail.as_ref(), |el, d| {
-                    el.child(div().text_size(px(9.5)).text_color(theme::muted()).child(d.clone()))
+                    el.child(div().text_size(px(12.)).text_color(theme::muted()).child(d.clone()))
                 })
         }))
         .into_any_element()

@@ -2542,6 +2542,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-own-assistant"
+version = "0.1.0"
+dependencies = [
+ "hangar-core",
+ "serde",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "hangar-package"
 version = "0.1.0"
 dependencies = [
@@ -2591,6 +2601,9 @@ dependencies = [
  "hangar-group-store",
  "hangar-telemetry",
  "hangar-transcript",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "proptest",
  "reqwest",
  "ring",
@@ -3067,6 +3080,7 @@ dependencies = [
  "hangar-org",
  "hangar-orq",
  "hangar-orq-panel",
+ "hangar-own-assistant",
  "hangar-package",
  "hangar-pages",
  "hangar-pane-list",

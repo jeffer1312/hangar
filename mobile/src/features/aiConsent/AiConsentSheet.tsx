@@ -122,7 +122,7 @@ function AiConsentContent({ onAnswer }: { onAnswer: (ok: boolean) => void }) {
       </Pressable>
       <Pressable accessibilityRole="button" accessibilityLabel={m.ai_consent_continue()} onPress={() => onAnswer(true)}
         style={({ pressed }) => [styles.button, { backgroundColor: theme.tokens.accent.base }, pressed && { opacity: 0.8 }]}>
-        <Text style={[styles.buttonText, { color: theme.ink.onAccent }]}>{m.ai_consent_continue()}</Text>
+        <Text style={[styles.buttonText, { color: theme.ink.onAction }]}>{m.ai_consent_continue()}</Text>
       </Pressable>
     </View>
   </ScrollView>;

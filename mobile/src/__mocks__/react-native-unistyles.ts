@@ -1,4 +1,7 @@
 const mockTheme: any = {
+  palette: 'classic',
+  accentText: '#00f',
+  selection: '#eef',
   tokens: {
     bg: { base: '#fff', surface: '#eee', elevated: '#ddd', hover: '#ddd' },
     text: { primary: '#000', secondary: '#666', muted: '#999', inverse: '#fff' },
@@ -36,7 +39,7 @@ const mockTheme: any = {
     badge: { fontSize: 11, fontWeight: '700', lineHeight: 13 },
     mono: { fontSize: 13, fontWeight: '400', lineHeight: 18, fontFamily: 'monospace' },
   },
-  ink: { onAccent: '#ffffff', scrim: 'rgba(0,0,0,0.6)' },
+  ink: { onAccent: '#ffffff', onAction: '#ffffff', onStatus: '#ffffff', scrim: 'rgba(0,0,0,0.6)' },
   panelAlpha: 0.86,
   surfaceAlpha: 1,
   conversa: { texto: 1, linha: 1, codigo: 14, coluna: 1 },

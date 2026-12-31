@@ -1,4 +1,4 @@
-//! Prints de antes e depois da página local aberta no navegador da sessão: o servidor liga o fluxo do crate
+//! Prints de antes e depois da página aberta no navegador da sessão, pedidos pelo agente ou pelo dono: o servidor liga o fluxo do crate
 //! `hangar-visual` ao navegador da sessão (app desta máquina ou de outra pelo `browser-host`), às rotas e ao evento.
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -6,7 +6,7 @@ use std::sync::{Arc, LazyLock, PoisonError};
 use std::time::Duration;
 
 use axum::extract::{ConnectInfo, Path, Request, State};
-use axum::http::{Method, StatusCode, header};
+use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use hangar_browser_host::Reply;
 use hangar_nav_client as nav;
@@ -69,14 +69,6 @@ impl hangar_visual::Browser for ServerBrowser<'_> {
         Box::pin(self.run(name, verb, args))
     }
 
-    fn session_ports<'a>(&'a self, name: &'a str) -> Fut<'a, Vec<u16>> {
-        Box::pin(async move {
-            self.0.list.snapshot().await.ok()
-                .and_then(|s| s.rows.iter().find(|r| r.name == name).map(|r| r.ports.iter().map(|p| p.port).collect()))
-                .unwrap_or_default()
-        })
-    }
-
     fn announce(&self, name: &str) { announce(self.0, name); }
 }
 
@@ -102,13 +94,8 @@ fn json_ok<T: serde::Serialize>(value: &T) -> Response {
 }
 
 fn listing(store: &Store, name: &str) -> Value {
-    let session = store.session_choice(name);
-    json!({"enabled": session.unwrap_or(true), "session": session, "pairs": store.list(name)})
-}
-
-#[derive(Deserialize)]
-struct Choice {
-    enabled: Option<bool>,
+    // App antigo recusa a lista sem `enabled`.
+    json!({"enabled": true, "pairs": store.list(name)})
 }
 
 #[derive(Deserialize)]
@@ -128,23 +115,11 @@ async fn body<T: for<'de> Deserialize<'de>>(req: Request) -> Result<T, Response>
 
 fn finish(headers: &header::HeaderMap, mut response: Response) -> Response { cors(headers, response.headers_mut()); response }
 
-/// GET a lista e o interruptor da conversa; PUT {enabled: true|false|null} (null volta ao padrão, ligado).
+/// GET a lista de pares da sessão.
 pub async fn session_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Path(name): Path<String>, req: Request) -> Response {
     let headers = req.headers().clone();
     if let Err(r) = owner(&st, peer, &req).await { return finish(&headers, r) }
-    let store = st.visual.store.clone();
-    let response = if req.method() == Method::PUT {
-        match body::<Choice>(req).await {
-            Err(r) => r,
-            Ok(choice) => match store.set_session_enabled(&name, choice.enabled) {
-                Ok(()) => { announce(&st, &name); json_ok(&listing(&store, &name)) }
-                Err(e) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "visual_write_failed", &e.to_string()),
-            },
-        }
-    } else {
-        json_ok(&listing(&store, &name))
-    };
-    finish(&headers, response)
+    finish(&headers, json_ok(&listing(&st.visual.store, &name)))
 }
 
 /// O bilhete do `nav` que abre a comparação deste par no navegador da sessão.
@@ -217,9 +192,8 @@ pub async fn mark_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): Conn
             let _held = lock.lock().await;
             let browser = ServerBrowser(&st);
             match moment.as_str() {
-                "before" => match st.visual.before(&browser, &name, Origin::Owner, None, None).await {
-                    Ok(Some(page)) => json_ok(&json!({"page": page})),
-                    Ok(None) => refuse(StatusCode::CONFLICT, "visual_no_page", "nenhuma página aberta no navegador da sessão"),
+                "before" => match st.visual.before(&browser, &name, Origin::Owner, None).await {
+                    Ok(page) => json_ok(&json!({"page": page})),
                     Err(e) => refuse(StatusCode::CONFLICT, "visual_before_failed", &e),
                 },
                 "after" => {

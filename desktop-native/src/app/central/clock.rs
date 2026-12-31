@@ -46,14 +46,14 @@ impl Render for LiveClockView {
         let month = months[now.month0() as usize];
         let date = format!("{weekday}, {:02} {month}", now.day());
         let visible = self.visible.clone();
-        let date = div().whitespace_nowrap().text_size(px(11.)).line_height(px(13.)).text_color(theme::muted()).child(date);
+        let date = div().whitespace_nowrap().text_size(px(13.)).line_height(px(16.)).text_color(theme::muted()).child(date);
 
         let frame = div()
             .relative()
             .size_full()
             .flex()
             .map(|el| if self.inline { el.items_center().justify_end().gap(px(12.)) } else { el.flex_col().items_end().gap(px(4.)) })
-            .font_family(theme::MONO)
+            .font_features(chrome::tabular())
             .child(
                 canvas(
                     move |bounds, window, _| visible.set(window.content_mask().bounds.intersects(&bounds)),

@@ -571,7 +571,7 @@ mod tests {
     impl Render for Slots {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             self.renders += 1;
-            let look = super::TunnelLook { color: gpui::red(), speed: 1., pulse: 0.1, paused: false };
+            let look = super::TunnelLook { color: gpui::red(), own_colors: false, speed: 1., pulse: 0.1, paused: false };
             div().size_full().child(super::mark_place(self.places.clone(), Area::Bottom, "logo".into(), super::Floating::Tunnel(look)))
         }
     }

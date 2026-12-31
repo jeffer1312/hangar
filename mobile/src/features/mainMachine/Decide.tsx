@@ -417,7 +417,7 @@ function Segments({ label, options, value, onPick }: {
       const on = choice === value;
       return <Pressable key={choice} accessibilityRole="radio" accessibilityLabel={text} accessibilityState={{ checked: on }} onPress={() => press(choice)}
         style={[styles.segment, stacked ? [styles.row, on && { backgroundColor: fill }] : { flex: shares[index] }]}>
-        <Text numberOfLines={2} style={[styles.segmentText, { color: !on ? c.muted : choice === 'leave' ? c.text : theme.ink.onAccent }]}>{text}</Text>
+        <Text numberOfLines={2} style={[styles.segmentText, { color: !on ? c.muted : choice === 'leave' ? c.text : choice === 'delete' ? theme.ink.onAccent : theme.ink.onAction }]}>{text}</Text>
       </Pressable>;
     })}
   </View>;

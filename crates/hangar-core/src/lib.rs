@@ -39,6 +39,7 @@ pub mod net;
 pub mod orq_codec;
 pub mod path_markers;
 pub mod paths;
+pub mod phone;
 // Descritor de segurança do Windows: chamadas de `windows-sys`.
 #[cfg(windows)]
 #[allow(unsafe_code)]

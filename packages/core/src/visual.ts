@@ -7,7 +7,7 @@ import type { Server } from './servers';
 
 /** Retângulo em pixels do print. */
 export interface VisualRect { x: number; y: number; w: number; h: number }
-/** `auto`: o Hangar tirou sozinho no turno; `tool`: o agente pediu pela ferramenta; `owner`: o dono marcou no navegador. */
+/** `tool`: o agente pediu pela ferramenta; `owner`: o dono marcou no navegador; `auto`: par antigo, tirado sozinho no turno. */
 export type VisualSource = 'auto' | 'tool' | 'owner';
 export interface VisualPair {
   id: string;
@@ -26,8 +26,8 @@ export interface VisualPair {
   /** Há a cópia em HTML de antes e de depois: a comparação em página abre. */
   html?: boolean;
 }
-/** `GET /api/sessions/{nome}/visual`: `enabled` é o efetivo; `session` nulo é o padrão, ligado. */
-export interface VisualListing { enabled: boolean; session: boolean | null; pairs: VisualPair[] }
+/** `GET /api/sessions/{nome}/visual`. */
+export interface VisualListing { pairs: VisualPair[] }
 export type VisualImage = 'before' | 'after' | 'diff';
 
 /** Teto de máscaras que o servidor aceita por par. */
@@ -68,11 +68,8 @@ export function parseVisualPair(v: unknown): VisualPair | null {
 
 // Par torto sai sozinho, como as linhas da lista: os outros continuam comparáveis.
 export function parseVisualListing(raw: unknown): VisualListing | null {
-  if (!isObject(raw) || typeof raw.enabled !== 'boolean') return null;
-  if (raw.session !== null && raw.session !== undefined && typeof raw.session !== 'boolean') return null;
-  if (!Array.isArray(raw.pairs)) return null;
-  const pairs = raw.pairs.map(parseVisualPair).filter((p): p is VisualPair => p !== null);
-  return { enabled: raw.enabled, session: typeof raw.session === 'boolean' ? raw.session : null, pairs };
+  if (!isObject(raw) || !Array.isArray(raw.pairs)) return null;
+  return { pairs: raw.pairs.map(parseVisualPair).filter((p): p is VisualPair => p !== null) };
 }
 
 const invalid = () => Object.assign(new Error('invalid_response'), { code: 'invalid_response' });
@@ -81,14 +78,6 @@ const pairRoute = (name: string, id: string) => `${route(name)}/${encodeURICompo
 
 export async function getVisual(server: Server, name: string): Promise<VisualListing> {
   const parsed = parseVisualListing(await apiFetchForServer<unknown>(server, route(name)));
-  if (!parsed) throw invalid();
-  return parsed;
-}
-
-/** Escolha da conversa; `null` volta ao padrão, ligado. */
-export async function setVisualSession(server: Server, name: string, enabled: boolean | null): Promise<VisualListing> {
-  const parsed = parseVisualListing(await apiFetchForServer<unknown>(server, route(name),
-    { method: 'PUT', body: JSON.stringify({ enabled }) }));
   if (!parsed) throw invalid();
   return parsed;
 }

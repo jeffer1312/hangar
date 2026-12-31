@@ -16,6 +16,7 @@ export function Segmented<T extends string>({
   onChange,
   label,
   disabled = false,
+  reselect = false,
   minHeight,
 }: {
   options: ReadonlyArray<Option<T>>;
@@ -25,6 +26,8 @@ export function Segmented<T extends string>({
   label: string;
   /** Escolha sem efeito agora (outra opção manda nela): fica à vista e apagada, como no Rust. */
   disabled?: boolean;
+  /** Tocar na opção já marcada também conta como escolha. */
+  reselect?: boolean;
   minHeight?: number;
 }) {
   const c = useSettingsColors();
@@ -35,7 +38,7 @@ export function Segmented<T extends string>({
         return (
           <Pressable
             key={o.v}
-            onPress={() => { if (!on) onChange(o.v); }}
+            onPress={() => { if (!on || reselect) onChange(o.v); }}
             disabled={disabled}
             style={({ pressed }) => [
               styles.option,

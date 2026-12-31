@@ -111,6 +111,9 @@ struct Published {
     /// `{active, finished}` da bancada; só o dono recebe.
     bench: Option<Bytes>,
     bench_seq: u64,
+    /// `{requests}` das sessões que pedem para ligar o assistente próprio; só o dono recebe.
+    own_assistant: Option<Bytes>,
+    own_assistant_seq: u64,
     /// `MusicState` do que toca nesta máquina; só o dono recebe.
     music: Option<Bytes>,
     music_seq: u64,
@@ -153,6 +156,8 @@ pub struct ListHub {
     assistant: std::sync::OnceLock<(Arc<crate::assistant::Assistant>, PathBuf)>,
     /// O andamento da bancada; ligado com o estado do servidor.
     bench: std::sync::OnceLock<watch::Receiver<hangar_bench::Feed>>,
+    /// Pedidos para ligar o assistente próprio; ligado com o estado do servidor.
+    own_assistant: std::sync::OnceLock<OwnAssistantFeed>,
     /// Chaveiro desta máquina: a lista do dono publica o estado dele.
     pub keyring: Arc<crate::keyring::Keyring>,
     /// Etiquetas de máquina e contas: a lista do dono publica o evento `tags`.
@@ -177,6 +182,7 @@ impl Default for ListHub {
             connect: std::sync::OnceLock::new(),
             assistant: std::sync::OnceLock::new(),
             bench: std::sync::OnceLock::new(),
+            own_assistant: std::sync::OnceLock::new(),
             keyring: Arc::new(crate::keyring::Keyring::system()),
             tags: Default::default(),
             notice_ignores: Default::default(),
@@ -221,6 +227,9 @@ impl ListHub {
 
     /// A primeira ligação vale: a bancada do servidor é uma só.
     pub fn bind_bench(&self, feed: watch::Receiver<hangar_bench::Feed>) { let _ = self.bench.set(feed); }
+
+    /// A primeira ligação vale: os pedidos do servidor são de uma fila só.
+    pub fn bind_own_assistant(&self, feed: OwnAssistantFeed) { let _ = self.own_assistant.set(feed); }
 
     /// A primeira ligação vale: o Assistente do servidor é um só.
     pub fn bind_assistant(&self, assistant: &Arc<crate::assistant::Assistant>, hangar_dir: &Path) {
@@ -328,6 +337,7 @@ struct Last { sig: Option<String>, nav: Vec<(String, crate::nav_requests::Marker
     /// Já saiu um `assistant`; com a última leitura em falha, quando tentar de novo.
     assistant_published: bool, assistant_retry: Option<tokio::time::Instant>,
     bench: Option<Value>,
+    own_assistant: Option<Arc<hangar_own_assistant::Feed>>,
     music: Option<Arc<str>>,
     notice_ignores: Option<Arc<str>>, notice_ignores_failed: bool, hide_children: Option<Arc<str>>, work_reviews: Option<Value>, floats: Option<Arc<str>>,
     /// Versão do motor e linhas da última leitura dos resumos: iguais, o corpo não mudou.
@@ -376,6 +386,7 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
     let login_reading = Arc::new(AtomicBool::new(false));
     let mut assistant = None;
     let mut bench = hub.bench.get().cloned();
+    let mut own_assistant = hub.own_assistant.get().cloned();
     let mut music = None;
     loop {
         bind_outbox(&hub, &mut outbox);
@@ -419,6 +430,7 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
         // Sem o supervisor ligado o produtor não sabe do Connect: um `null` aqui seria falso para a lista que chega já.
         if let Some(host) = connect_host(&mut connect) { publish_connect(&hub.tx, &mut last, host); }
         publish_bench(&hub.tx, &mut last, current_bench(&mut bench));
+        publish_own_assistant(&hub.tx, &mut last, current_own_assistant(&mut own_assistant));
         // Só a lista do dono recebe: sem ela (convidado, assinatura interna) nada é lido.
         if clients > 0 {
             publish_tags(&hub.tx, &mut last, hub.tags.read().await, &diag);
@@ -476,6 +488,10 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
                 }
                 () = outbox_changed(&mut outbox) => {
                     publish_whatsapp_outbox(&hub.tx, &mut last, current_outbox(&mut outbox));
+                    continue;
+                }
+                () = own_assistant_changed(&mut own_assistant) => {
+                    publish_own_assistant(&hub.tx, &mut last, current_own_assistant(&mut own_assistant));
                     continue;
                 }
                 () = bench_changed(&mut bench) => {
@@ -991,6 +1007,30 @@ fn publish_bench(tx: &watch::Sender<Arc<Published>>, last: &mut Last, event: Opt
     tx.send_replace(Arc::new(next));
 }
 
+type OwnAssistantFeed = watch::Receiver<Arc<hangar_own_assistant::Feed>>;
+
+fn current_own_assistant(feed: &mut Option<OwnAssistantFeed>) -> Option<Arc<hangar_own_assistant::Feed>> {
+    feed.as_mut().map(|feed| feed.borrow_and_update().clone())
+}
+
+/// Um pedido abriu ou fechou; sem a fila ligada, nunca.
+async fn own_assistant_changed(feed: &mut Option<OwnAssistantFeed>) {
+    if let Some(feed) = feed.as_mut() && feed.changed().await.is_ok() { return; }
+    std::future::pending::<()>().await;
+}
+
+/// Fora da rodada; sai na primeira volta, mesmo sem pedido, e a cada mudança.
+fn publish_own_assistant(tx: &watch::Sender<Arc<Published>>, last: &mut Last, feed: Option<Arc<hangar_own_assistant::Feed>>) {
+    let Some(feed) = feed else { return };
+    if last.own_assistant.as_ref() == Some(&feed) { return; }
+    let Ok(json) = serde_json::to_string(&*feed) else { return };
+    let mut next = (**tx.borrow()).clone();
+    next.own_assistant = Some(sse_frame("own_assistant", &json, None));
+    next.own_assistant_seq += 1;
+    last.own_assistant = Some(feed);
+    tx.send_replace(Arc::new(next));
+}
+
 /// O Assistente e os avisos de mudança dele (`Assistant::changed`, `pendings_changed` e `reading_changed`).
 struct AssistantFeed { assistant: Arc<crate::assistant::Assistant>, dir: PathBuf, changed: watch::Receiver<u64>, pendings: watch::Receiver<u64>,
     reading: watch::Receiver<u64> }
@@ -1196,7 +1236,7 @@ fn viewer(req: &Request, grant: Option<&Arc<hangar_core::guest::GuestGrant>>) ->
 
 /// O que uma conexão já entregou.
 #[derive(Default)]
-struct Sent { list: ListMode, sessions: u64, error: u64, shortcuts: u64, keyring: u64, login_expiring: u64, tags: u64, notice_ignores: u64, hide_children: u64, floats: u64, work_reviews: u64, devices: u64, vault: u64, integrations_approvals: u64, whatsapp_outbox: u64, connect: u64, assistant: u64, bench: u64, music: u64, nav: HashMap<String, f64> }
+struct Sent { list: ListMode, sessions: u64, error: u64, shortcuts: u64, keyring: u64, login_expiring: u64, tags: u64, notice_ignores: u64, hide_children: u64, floats: u64, work_reviews: u64, devices: u64, vault: u64, integrations_approvals: u64, whatsapp_outbox: u64, connect: u64, assistant: u64, bench: u64, own_assistant: u64, music: u64, nav: HashMap<String, f64> }
 
 /// Quadros que esta conexão ainda não mandou do que está publicado.
 fn frames(p: &Published, sent: &mut Sent) -> Vec<Bytes> {
@@ -1272,6 +1312,10 @@ fn frames(p: &Published, sent: &mut Sent) -> Vec<Bytes> {
     if let Some(b) = p.bench.as_ref().filter(|_| sent.bench != p.bench_seq) {
         sent.bench = p.bench_seq;
         out.push(b.clone());
+    }
+    if let Some(o) = p.own_assistant.as_ref().filter(|_| sent.own_assistant != p.own_assistant_seq) {
+        sent.own_assistant = p.own_assistant_seq;
+        out.push(o.clone());
     }
     if let Some(m) = p.music.as_ref().filter(|_| sent.music != p.music_seq) {
         sent.music = p.music_seq;
@@ -1485,12 +1529,7 @@ pub async fn list(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInf
             Err(()) => return unavailable(&st, req.headers(), ListError { code: "guests_worker_failed", detail: "" }),
         }
     } else { match &guest {
-        None => {
-            let mut rows = visible(&produced);
-            let fallen = st.list.env().dirs.as_ref().map(|dirs| crate::session_open::fallen::rows(&dirs.home, &rows)).unwrap_or_default();
-            rows.extend(fallen.iter());
-            list_view(rows.iter().copied())
-        }
+        None => owner_view(&st, &produced),
         Some((guest, share)) => list_view(&guest_rows(visible(&produced), guest, &guest_requests(guest, &share.access_requests))),
     }};
     let view = match view {
@@ -1508,6 +1547,27 @@ pub async fn list(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInf
     *resp.body_mut() = Body::from(body);
     cors(req.headers(), resp.headers_mut());
     resp
+}
+
+/// O que o dono vê: as sessões vivas e as que caíram e dá para reabrir.
+fn owner_view(st: &AppState, produced: &Produced) -> serde_json::Result<ListView> {
+    let mut rows = visible(produced);
+    let fallen = st.list.env().dirs.as_ref().map(|dirs| crate::session_open::fallen::rows(&dirs.home, &rows)).unwrap_or_default();
+    rows.extend(fallen.iter());
+    list_view(rows.iter().copied())
+}
+
+/// As linhas de `GET /api/sessions` do dono, para quem as junta com as de outros PCs. O erro é a frase da falha.
+pub(crate) async fn owner_rows(st: &AppState) -> Result<Vec<Value>, String> {
+    let read = async {
+        let broken = |_| ListError { code: "list_unserializable", detail: "" };
+        let view = owner_view(st, &st.list.snapshot().await?).map_err(broken)?;
+        serde_json::from_str(&view.array()).map_err(broken)
+    };
+    read.await.map_err(|e: ListError| {
+        st.diag.report("rust.list_route_failed", "", e.code, "lista do dono indisponível para a frota");
+        unavailable_detail(&e)["msg"].as_str().unwrap_or(e.code).to_owned()
+    })
 }
 
 /// 503 no formato do `api.py` (`_mux_indisponivel`, `_lista_indisponivel`): "não sei quais sessões
@@ -2047,6 +2107,24 @@ mod tests {
         let is_approvals = |f: &Bytes| f.starts_with(b"event: integrations_approvals\r\n");
         assert!(owner.iter().any(is_approvals));
         assert!(!guest.iter().any(is_approvals));
+    }
+
+    #[tokio::test]
+    async fn the_request_to_connect_an_assistant_reaches_the_owner_list_and_never_a_guest() {
+        assert!(crate::side::owner_only(b"event: own_assistant\r\ndata: {}\r\n\r\n"), "no chat também é só do dono");
+        let requests = Arc::new(hangar_own_assistant::Requests::default());
+        let hub = Arc::new(ListHub::default());
+        hub.bind_own_assistant(requests.feed());
+        let _waiting = requests.open("casa", "web", "Harvey", "http://127.0.0.1:8790").unwrap();
+        let mut last = Last::default();
+        publish_own_assistant(&hub.tx, &mut last, current_own_assistant(&mut hub.own_assistant.get().cloned()));
+        let seq = hub.tx.borrow().own_assistant_seq;
+        publish_own_assistant(&hub.tx, &mut last, current_own_assistant(&mut hub.own_assistant.get().cloned()));
+        assert_eq!(hub.tx.borrow().own_assistant_seq, seq, "igual não republica");
+        let (owner, guest) = owner_and_guest_frames(hub).await;
+        let is_request = |f: &Bytes| f.starts_with(b"event: own_assistant\r\n");
+        assert!(owner.iter().any(is_request));
+        assert!(!guest.iter().any(is_request));
     }
 
     fn outbox_feed(ids: &[&str]) -> Arc<hangar_whatsapp::outbox::Feed> {

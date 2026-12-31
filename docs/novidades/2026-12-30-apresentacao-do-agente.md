@@ -5,7 +5,7 @@ onde: todos
 experimente: Peça "me apresente a ideia visualmente" antes de uma mudança grande.
 animacao: apresentacao-do-agente
 ancora: presentation-open
-app: 37
+app: 39
 ---
 
 Peça uma proposta ou um plano e o agente monta uma apresentação. Na conversa aparece o botão Abrir apresentação: ela ocupa a tela, com mapas, fluxos, comparações e escolhas em que você mexe.

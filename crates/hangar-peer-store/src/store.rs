@@ -125,9 +125,17 @@ impl Store {
     pub fn put_from(&self, body: &Value, device: Option<&str>) -> Result<Value, Error> {
         self.put_with_route(body, device).map(|(rows, _)| rows)
     }
+    /// Como `put_from`, mas recusa com 409 `peers_already_exists` se o identificador ou o endereço já
+    /// existir em `peers.json` sob a trava do armazenamento.
+    pub fn put_if_absent(&self, body: &Value, device: Option<&str>) -> Result<Value, Error> {
+        self.put_inner(body, device, true).map(|(rows, _)| rows)
+    }
     /// Como `put_from`, devolvendo o caminho do Connect que saiu porque o dono mudou o endereço: quem chama
     /// revoga o aparelho dele, que é da máquina antiga.
     pub fn put_with_route(&self, body: &Value, device: Option<&str>) -> Result<(Value, Option<OldRoute>), Error> {
+        self.put_inner(body, device, false)
+    }
+    fn put_inner(&self, body: &Value, device: Option<&str>, only_if_absent: bool) -> Result<(Value, Option<OldRoute>), Error> {
         let empty=Value::String(String::new());
         let id = body.get("id").filter(|v|truthy(v)).unwrap_or(&empty);
         valid_id(&id)?;
@@ -153,6 +161,18 @@ impl Store {
         let address = base.trim_end_matches('/');
         let mut moved = None;
         self.change(|data| {
+            if only_if_absent {
+                let exists = data.get(id).is_some_and(|known| is_peer(known) || truthy(&known["base_url"]))
+                    || data.values().any(|entry| {
+                        ["base_url", "connect_url"].iter().any(|field| {
+                            entry.get(*field).and_then(Value::as_str)
+                                .is_some_and(|url| url.trim_end_matches('/').eq_ignore_ascii_case(address))
+                        })
+                    });
+                if exists {
+                    return Err(Error { status: 409, code: "peers_already_exists", msg: format!("'{id}' já está cadastrada") });
+                }
+            }
             if !data.get(id).is_some_and(|known|truthy(&known["base_url"])) {
                 if body["auto"]==true {
                     if self.kept_out(id,Some(address)) {return Err(Error{status:409,code:"peers_removed",msg:format!("'{id}' foi tirada desta máquina")});}
@@ -236,6 +256,26 @@ impl Store {
             refused = true;
             Ok(Value::Null)
         }).map(|_| refused)
+    }
+    /// Remove `id` sem marcar em `peers-removed.json` apenas se o token gravado ainda for `token`,
+    /// preservando o bloco `app` caso exista, como `remove`.
+    pub fn remove_if_token(&self, id: &str, token: &str) -> Result<bool, Error> {
+        valid_id(&json!(id)).map_err(|e| Error::missing(e.msg))?;
+        let mut removed = false;
+        self.change(|data| {
+            if let Some(entry) = data.get(id).filter(|v| v.get("token").and_then(Value::as_str) == Some(token)) {
+                if let Some(app) = entry.get("app").filter(|v| v.is_object()) {
+                    let mut retained = Map::new();
+                    retained.insert("app".into(), codec::clone_value(app));
+                    if let Some(previous) = data.insert(id.to_owned(), Value::Object(retained)) { codec::discard(previous); }
+                } else if let Some(previous) = data.remove(id) {
+                    codec::discard(previous);
+                }
+                removed = true;
+            }
+            Ok(Value::Null)
+        })?;
+        Ok(removed)
     }
     /// Devolve as linhas e a entrada como estava ao sair, lida sob a mesma trava: o caminho do Connect gravado
     /// até o último instante também é revogado.
@@ -693,5 +733,31 @@ mod connect_route_tests {
         let newer = json!({"id": "note", "base_url": "https://note.tail.ts.net", "token": "senha-mais-nova"});
         store.put_from(&newer, None).unwrap();
         assert!(saved(&store)["note"].get("connect_refused").is_none());
+    }
+
+    #[test]
+    fn put_if_absent_preserves_existing_id_or_address_and_remove_if_token_checks_token() {
+        let (_dir, store) = store_with(tailscale());
+        store.set_connect_route("note", NOTE, "https://note.acme.hangar.dev.br", "aparelho", "abc").unwrap();
+        let same_id = json!({"id": "note", "base_url": "https://other.acme.hangar.dev.br", "token": "t", "connect": true, "auto": true});
+        assert_eq!(store.put_if_absent(&same_id, Some("dev-1")).unwrap_err().code, "peers_already_exists");
+        let same_base = json!({"id": "alias", "base_url": "https://note.tail.ts.net/", "token": "t", "connect": true, "auto": true});
+        assert_eq!(store.put_if_absent(&same_base, Some("dev-1")).unwrap_err().code, "peers_already_exists");
+        let same_route = json!({"id": "alias", "base_url": "https://note.acme.hangar.dev.br", "token": "t", "connect": true, "auto": true});
+        assert_eq!(store.put_if_absent(&same_route, Some("dev-1")).unwrap_err().code, "peers_already_exists");
+        let fresh = json!({"id": "pc-b", "base_url": "https://pc-b.acme.hangar.dev.br", "token": "tok-auto", "connect": true, "auto": true});
+        store.put_if_absent(&fresh, Some("dev-2")).unwrap();
+        assert_eq!(saved(&store)["pc-b"]["token"], "tok-auto");
+        assert!(!store.remove_if_token("pc-b", "tok-outro").unwrap());
+        assert!(saved(&store).get("pc-b").is_some());
+        assert!(store.remove_if_token("pc-b", "tok-auto").unwrap());
+        assert!(saved(&store).get("pc-b").is_none());
+        assert!(!store.kept_out("pc-b", Some("https://pc-b.acme.hangar.dev.br")));
+        // Quando a chave já tinha metadado `app`, `remove_if_token` preserva `app` como `remove`.
+        std::fs::write(&store.path, json!({"app-only": {"app": {"version": "1.0"}}}).to_string()).unwrap();
+        let over_app = json!({"id": "app-only", "base_url": "https://app.acme.hangar.dev.br", "token": "tok-app", "connect": true, "auto": true});
+        store.put_if_absent(&over_app, Some("dev-3")).unwrap();
+        assert!(store.remove_if_token("app-only", "tok-app").unwrap());
+        assert_eq!(saved(&store)["app-only"], json!({"app": {"version": "1.0"}}));
     }
 }

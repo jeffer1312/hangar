@@ -274,6 +274,7 @@ impl Hangar {
         self.login_expiring.retain(|key, _| *key == active || wanted.iter().any(|s| &norm(&s.address) == key));
         self.sync_login_expiring_redraw(cx);
         self.vault.retain(|key, _| *key == active || wanted.iter().any(|s| &norm(&s.address) == key));
+        self.drop_own_requests(|key| key == active || wanted.iter().any(|s| norm(&s.address) == key));
         // Invalida também quando a credencial ou o escopo de acesso muda antes de a nova lista abrir SSE.
         drop_stale_remote_integrations(&self.remote, &mut self.integrations, &active, &wanted, cx);
         // Tirar do mapa não basta: o diálogo aberto segura um clone e seguiria com o cartão e o relógio.
@@ -317,6 +318,7 @@ impl Hangar {
         self.main_machine_list_changed(cx);
         // A lista desta máquina que saiu aqui não passa pelo `Offline`, que é quem tira o cartão do player.
         self.music_source_check(cx);
+        self.status_ensure();
     }
 
     /// Lista boa da máquina `key`; devolve o mesmo que `receive_remote`.

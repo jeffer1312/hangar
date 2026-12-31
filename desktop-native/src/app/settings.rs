@@ -12,7 +12,7 @@ use gpui_kit::component::{color_picker::{ColorPicker, ColorPickerEvent, ColorPic
 mod navigation;
 pub(crate) use navigation::settings_groups_preview;
 mod appearance_page;
-pub(crate) use appearance_page::appearance_preview;
+pub(crate) use appearance_page::{appearance_preview, window_layout_thumbnail};
 mod themes_gallery;
 mod row_layout_box;
 mod beta_page;
@@ -156,10 +156,11 @@ impl Page {
 
 /// Linhas da Aparência que a busca acha: título e descrição, como chaves de tradução. O título é também
 /// o que a linha desenhada compara para se destacar.
-const APPEARANCE_ROWS: [(&str, Option<&str>); 47] = [
+const APPEARANCE_ROWS: [(&str, Option<&str>); 48] = [
     ("settings_live", None), ("settings_reset", Some("settings_reset_hint")),
     ("settings_style", Some("settings_style_hint")), ("settings_theme", None),
-    ("settings_panels", Some("settings_panels_floating_desc")), ("settings_themes_group", Some("settings_themes_desc")),
+    ("settings_panels", Some("settings_panels_floating_desc")), ("settings_window_layout", Some("settings_window_layout_sheet_desc")),
+    ("settings_themes_group", Some("settings_themes_desc")),
     ("settings_accent", None), ("settings_tint", Some("settings_tint_desc")), ("settings_tint_strength", None),
     ("settings_text_color", Some("settings_text_color_desc")), ("settings_background", None),
     ("settings_background_scope", None), ("settings_image", Some("settings_image_desc")),
@@ -384,7 +385,9 @@ enum Area { Text, Code, Terminal }
 
 /// Base do 100% do texto, maior opção e teto do "Personalizado", em px. Antes dos temas o 100% dizia 14 px.
 fn text_scale() -> (f32, u16, f32) {
-    if theme::before_themes() { (14., 20, 21.) } else { (super::CONVERSATION_BASE_PX, 19, 19.5) }
+    if theme::before_themes() { return (14., 20, 21.); }
+    let base = super::conversation_metrics(false).0;
+    (base, (base * 1.5) as u16, base * 1.5)
 }
 
 impl Area {
@@ -827,6 +830,31 @@ impl Hangar {
         cx.notify();
     }
 
+    /// Só para fotografar no build de debug: `HANGAR_NATIVE_OPEN=session:<nome>` abre a conversa assim que ela chega na lista;
+    /// com `#context` no fim, o cartão do contexto abre em seguida.
+    #[cfg(debug_assertions)]
+    pub(super) fn open_session_from_env(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = std::env::var("HANGAR_NATIVE_OPEN").ok().and_then(|open| open.strip_prefix("session:").map(str::to_owned)) else { return };
+        let (name, card) = match name.strip_suffix("#context") { Some(name) => (name.to_owned(), true), None => (name, false) };
+        static OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if OPENED.swap(true, std::sync::atomic::Ordering::Relaxed) { return; }
+        cx.spawn_in(window, async move |this, cx| loop {
+            cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+            let opened = this.update_in(cx, |this, window, cx| {
+                let Some(session) = this.sessions.iter().find(|s| s.name == name && s.readable()).cloned() else { return false };
+                this.select(session, window, cx);
+                true
+            });
+            if !matches!(opened, Ok(false)) {
+                if card {
+                    cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+                    let _ = this.update(cx, |this, cx| this.toggle_context_card(cx));
+                }
+                return;
+            }
+        }).detach();
+    }
+
     /// Idioma trocado: o texto guardado no campo de busca acompanha.
     pub(super) fn relabel_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_ui.search.update(cx, |input, cx| input.set_placeholder(tr("settings_search"), window, cx));
@@ -990,11 +1018,13 @@ impl Hangar {
             before.table_chart, before.code_font, before.code_size, before.conversation_beta)
             != (next.tool_look, next.task_list, next.thinking_collapsed,
                 next.table_chart, next.code_font, next.code_size, next.conversation_beta);
-        let look_changed = (before.theme_id, before.palette, before.theme, before.font,
+        let look_changed = (before.theme_id, before.palette, before.classic_before, before.theme, before.font,
             before.ui_text_offset, before.text_size, before.line_height)
-            != (next.theme_id, next.palette, next.theme, next.font,
+            != (next.theme_id, next.palette, next.classic_before, next.theme, next.font,
                 next.ui_text_offset, next.text_size, next.line_height);
-        if rows_changed || look_changed {
+        let dark = theme::is_dark();
+        let accent_changed = before.colors(dark).accent != next.colors(dark).accent;
+        if rows_changed || look_changed || accent_changed {
             self.restyle_conversation(cx);
         }
         if (!next.tab_preview || !next.navigation.tabs()) && !self.subagent_beside() { self.close_tab_preview(cx); }
@@ -2134,7 +2164,7 @@ mod tests {
 
     #[test]
     fn text_sizes_keep_the_old_labels_before_the_themes() {
-        use crate::appearance::{Appearance, with_test_appearance};
+        use crate::appearance::{Appearance, Palette, with_test_appearance};
         use super::Area;
         let new = Appearance::default();
         with_test_appearance(Appearance { before_themes: true, ..new }, || {
@@ -2144,10 +2174,15 @@ mod tests {
             assert!(Area::Text.sizes().contains(&107));
             assert_eq!(Area::Text.stored(30.), 150, "personalizado até 21 px");
         });
-        with_test_appearance(new, || {
-            assert_eq!(Area::Text.sizes().len(), 11, "9 a 19 px");
-            assert_eq!(Area::Text.px(100), 13.);
-        });
+        for palette in [Palette::Classic, Palette::Neutral] {
+            with_test_appearance(Appearance { palette, ..new }, || {
+                assert_eq!(Area::Text.sizes().len(), 11, "9 a 19 px");
+                assert_eq!(Area::Text.px(100), 13.);
+                assert_eq!(Area::Text.stored(16.), 123);
+                assert_eq!(super::px_number(Area::Text.px(123)), "16", "a lista mostra o tamanho escolhido");
+                assert_eq!(Area::Text.stored(30.), 150, "personalizado até 19,5 px");
+            });
+        }
     }
 
     #[test]

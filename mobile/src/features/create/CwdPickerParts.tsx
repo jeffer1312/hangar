@@ -2,7 +2,6 @@ import { useState, type ReactNode } from 'react';
 import { Pressable, Text, TextInput, View, type TextInputProps } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Icon } from '../../ui/Icon';
-import { INK } from '../../theme/scale';
 import { useSettingsColors } from '../config/colors';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -235,7 +234,7 @@ const styles = StyleSheet.create((theme) => ({
   formBtnTxt: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
   formError: { fontSize: theme.base.text.xs, color: theme.tokens.status.error },
   formHint: { fontSize: theme.base.text.xs },
-  primaryTxt: { color: INK.onAccent },
+  primaryTxt: { color: theme.ink.onAction },
   rootForm: { gap: theme.base.space[1.5], padding: theme.base.space[3], borderRadius: theme.base.radius.md, borderWidth: 1 },
   rootFormTitle: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
   rootFormHelp: { fontSize: theme.base.text.xs },

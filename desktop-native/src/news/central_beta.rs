@@ -22,16 +22,16 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
     };
     let compact = width < px(COMPACT_BELOW);
 
-    let (state_text, color) = match phase {
-        1 => (format!("{} · 1", tr("central_state_attention")), theme::warning()),
-        2 => (tr("central_state_idle"), theme::success()),
-        _ => (format!("{} · 3", tr("central_state_working")), theme::accent()),
+    let (state_text, color, own_colors) = match phase {
+        1 => (format!("{} · 1", tr("central_state_attention")), theme::warning(), false),
+        2 => (tr("central_state_idle"), theme::success(), false),
+        _ => (format!("{} · 3", tr("central_state_working")), theme::accent(), true),
     };
     let tunnel = TunnelLogo::new(
         "news-central-tunnel",
         if compact { 58. } else { 86. },
         if compact { 44. } else { 62. },
-        TunnelLook { color, speed: 0.75, pulse: 0.06, paused: reduced },
+        TunnelLook { color, own_colors, speed: 0.75, pulse: 0.06, paused: reduced },
     );
 
     if compact {

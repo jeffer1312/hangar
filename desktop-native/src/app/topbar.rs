@@ -3,10 +3,8 @@
 //! duplo clique maximiza, como a barra de título do Zeron e do Zed: a janela não tem decoração no Linux. No Windows a
 //! barra do sistema some e os botões dela são desenhados aqui; no macOS fica a do sistema.
 //!
-//! Colados, ela é a barra de título do Zeron: sem linha embaixo e o conteúdo um pouco abaixo do meio. Com a barra
-//! lateral à esquerda, a lateral sobe até o topo e esta começa na borda dela, com a cor do chat; nas abas e nas páginas
-//! vai de ponta a ponta com o material da lateral. Soltos, é a faixa do web: sem fundo, o papel de parede passa por
-//! trás, só uma linha fina embaixo, e os painéis flutuam abaixo dela com a margem deles.
+//! Com a lateral à esquerda, a barra começa na borda dela. Nas abas e nas páginas, vai de ponta a ponta.
+//! Com painéis flutuantes, fica sem fundo para mostrar o papel de parede.
 use std::rc::Rc;
 
 use super::*;
@@ -14,10 +12,7 @@ use super::costs::web;
 use crate::tour::steps::TourId;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 
-/// Colada, a altura e o respiro de cima da barra de título do Zeron.
 const TOPBAR_HEIGHT: f32 = 38.;
-const TOPBAR_TOP_PAD: f32 = 4.;
-/// Solta, a altura da faixa de abas do web.
 const TOPBAR_FLOATING_HEIGHT: f32 = 44.;
 const ICON: f32 = 28.;
 const GAP: f32 = 6.;
@@ -89,7 +84,7 @@ impl Pieces {
     }
 }
 
-fn text_width(text: &str) -> f32 { text.chars().count() as f32 * 7.2 }
+pub(super) fn text_width(text: &str) -> f32 { text.chars().count() as f32 * 7.2 }
 
 /// Item do menu "…": roda depois de o menu fechar, para o foco dele não tirar o que o item abriu.
 fn more_item(weak: &WeakEntity<Hangar>, icon: IconName, label: String, off: bool, act: fn(&mut Hangar, &mut Window, &mut Context<Hangar>)) -> PopupMenuItem {
@@ -123,9 +118,9 @@ pub(super) fn window_buttons(window: &Window, floating: bool) -> Div {
         .window_control_area(area)
         .child(Icon::new(icon).size(px(14.)));
     let max = if window.is_maximized() { IconName::WindowRestore } else { IconName::WindowMaximize };
-    // Encostados no canto da janela, como os do sistema: desfazem o respiro da barra à direita e em cima.
+    // Encostados no canto da janela, como os do sistema: desfazem o respiro da barra à direita.
     div().flex_shrink_0().self_stretch().flex().ml(px(4.))
-        .mr(px(if floating { -8. } else { -6. })).mt(px(if floating { 0. } else { -TOPBAR_TOP_PAD }))
+        .mr(px(if floating { -8. } else { -6. }))
         .child(button("window-min", IconName::WindowMinimize, WindowControlArea::Min, false))
         .child(button("window-max", max, WindowControlArea::Max, false))
         .child(button("window-close", IconName::WindowClose, WindowControlArea::Close, true))
@@ -136,7 +131,8 @@ fn two_rows() -> bool {
     appearance::get().navigation.tabs() && !small_window() && (680.0..1260.0).contains(&COLUMN_FRAME.get())
 }
 
-fn first_height() -> f32 { if theme::is_floating() { TOPBAR_FLOATING_HEIGHT } else { TOPBAR_HEIGHT } }
+/// A primeira linha da barra, sem a segunda das abas.
+pub(super) fn first_height() -> f32 { if theme::is_floating() { TOPBAR_FLOATING_HEIGHT } else { TOPBAR_HEIGHT } }
 
 /// A raiz e os painéis flutuantes precisam reservar a mesma altura da barra.
 pub(super) fn height() -> f32 { first_height() + if two_rows() { 36. } else { 0. } }
@@ -255,14 +251,17 @@ impl Hangar {
         let focused = self.focused_account().or_else(|| proxy.then(|| ("codex".into(), tr("create_proxy_choose_account"), None)));
         let tabs = appearance::get().navigation.tabs();
         let central_on = self.central_enabled();
-        let assistant_on = self.own_assistant_active() || self.assistant_beta(cx);
+        // Os dois juntos: sem o botão do Assistente do Hangar na barra, a dona dele ainda precisa ser descoberta.
+        let own = self.own_assistant_active();
+        let beta = !(own && self.own_assistant_alone()) && self.assistant_beta(cx);
+        let assistant_on = own || beta;
         let in_call = self.voice.call.is_some();
         let cleaning = cleanup.is_some() || bench.is_some();
         let invites = self.render_company_invites_button(online, cx);
         let update = updater.as_ref().map(|u| u.read(cx)).filter(|u| u.shows_button())
             .map(|u| u.idle_label().map_or(UPDATING, |label| 42. + text_width(&label)));
         let pieces = Pieces {
-            left: if tabs { 108. } else { 0. } + if central_on { 50. + text_width(&tr("central_title")) } else { 0. } + if assistant_on { 130. } else { 0. },
+            left: if tabs { 108. } else { 0. } + if central_on { 50. + text_width(&tr("central_title")) } else { 0. } + if own { self.own_assistant_button_width() } else if assistant_on { 130. } else { 0. },
             pills: usize::from(cleanup.is_some()) + usize::from(bench.is_some()),
             update,
             outdated: updater.as_ref().is_some_and(|u| u.read(cx).server_outdated()),
@@ -286,13 +285,15 @@ impl Hangar {
             (f32::from(window.viewport_size().width) * 0.265).clamp(260., 420.)
         } else { 420. };
         let search = Button::new("topbar-search")
-            .custom(ButtonCustomVariant::new(cx).color(theme::inset()).foreground(theme::muted()).hover(theme::hover()).active(theme::hover()))
-            .w(px(search_width)).max_w_full().min_w_0().h(px(26.)).px(px(10.)).rounded(px(8.)).border_1().border_color(theme::control_border()).disabled(!online)
+            .custom(ButtonCustomVariant::new(cx).color(if theme::classic() { theme::boxed() } else if theme::sheet_layout() { theme::quiet_fill() } else { theme::inset() })
+                .foreground(theme::muted()).hover(theme::hover()).active(theme::hover()))
+            .w(px(search_width)).max_w_full().min_w_0().h(px(26.)).px(px(10.)).rounded(px(8.)).border_1()
+            .border_color(if theme::classic() { theme::border() } else if theme::sheet_layout() { transparent_black() } else { theme::control_border() }).disabled(!online)
             .accessibility_label(web("lista_buscar"))
             .child(div().w_full().flex().items_center().gap(px(8.))
                 .child(chrome::small_icon(IconName::Search, 14., theme::faint()))
                 .child(div().flex_1().min_w_0().truncate().text_left().text_size(px(13.)).text_color(theme::faint()).child(format!("{}…", web("lista_buscar"))))
-                .child(chrome::kbd("Ctrl K")))
+                .child(chrome::kbd("Ctrl K").border_0().text_size(px(11.5)).when(theme::classic(), |el| el.text_color(theme::muted()))))
             .on_click(cx.listener(|this, _, window, cx| this.toggle_search(window, cx)));
         let search = if stacked || room < Room::SearchIcon { shrinking(search).min_w(px(SEARCH_MIN)) } else {
             control(Button::new("topbar-search").custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::muted())
@@ -387,15 +388,21 @@ impl Hangar {
                 .accessibility_label(tip.clone()).tooltip(tip)
                 .on_click(cx.listener(|this, _, window, cx| this.open_settings(settings::Page::Servers, window, cx)))
         });
+        let lifted = theme::lifted();
         let central_active = central_on && self.new_chat_screen() && self.reopen.is_none() && !self.page_open();
         let central_btn = central_on.then(|| {
+            let (fill, ink) = match &lifted { Some((fill, _)) => (*fill, theme::text()), None => (theme::accent_dim(), theme::accent_text()) };
             Button::new("topbar-central")
                 .custom(ButtonCustomVariant::new(cx)
-                    .color(if central_active { theme::accent_dim() } else { transparent_black() })
-                    .foreground(if central_active { theme::accent_text() } else { theme::muted() })
+                    .color(if central_active { fill } else { transparent_black() })
+                    .foreground(if central_active { ink } else { theme::muted() })
                     .hover(theme::hover()).active(theme::hover()))
                 .h(px(26.)).px(px(8.)).rounded(px(6.)).disabled(!online)
-                .when(central_active, |el| el.bg(theme::accent_dim()).border_1().border_color(theme::accent().opacity(0.35)))
+                .when(central_active, |el| match lifted.clone() {
+                    Some((_, shadow)) => el.bg(fill).shadow(shadow),
+                    None if theme::sheet_layout() => el.bg(fill),
+                    None => el.bg(fill).border_1().border_color(theme::accent().opacity(0.35)),
+                })
                 .accessibility_label(tr("central_open_tip")).tooltip(tr("central_open_tip"))
                 .child(div().flex().items_center().gap(px(5.)).text_size(px(12.))
                     .child(svg().path(crate::HANGAR_MARK).size(px(13.)).text_color(if central_active { theme::accent_text() } else { theme::muted() }))
@@ -405,16 +412,16 @@ impl Hangar {
         // O Assistente fica no Beta: fora dele, nem o botão nem a dica presa a ele.
         let assistant = if self.own_assistant_active() { Some(control(self.render_own_assistant_button(cx)).into_any_element()) } else { self.assistant_beta(cx)
             .then(|| popup::anchor(control(self.render_assistant_button(online, cx)), crate::tour::anchors::TOPBAR_ASSISTANT).into_any_element()) };
-        // Colada, a barra continua a lateral que está embaixo dela: a de conversas tem superfície própria.
-        let page_open = self.page_open();
+        // Colada, a barra tem a cor da lateral: a de conversas tem superfície própria. Na folha única a linha de baixo fica
+        // só nas páginas que tomam a janela; na conversa e na Central a borda é a da folha.
+        let (page_open, sheet) = (self.page_open(), theme::sheet_layout());
         let wall = if !page_open && appearance::get().navigation == appearance::Navigation::Conversations { theme::conversation_sidebar().0 }
             else { theme::chrome() };
         let bar = div().id("topbar").w_full().flex_shrink_0().flex().items_center().gap(px(8.))
-            .h(px(height()))
-            .map(|el| if floating { el.px(px(8.)).border_b_1().border_color(theme::border_strong()) }
-                else { el.pt(px(TOPBAR_TOP_PAD)).pl(px(10.)).pr(px(6.)) })
-            // Ao lado da lateral, sem fundo próprio: o que está atrás é o do chat.
-            .when(!floating && beside.is_none(), |el| el.bg(wall))
+            .h(px(height())).border_b_1()
+            .map(|el| if floating { el.px(px(8.)) } else { el.pl(px(10.)).pr(px(6.)) })
+            .when(!floating && (sheet || beside.is_none() || theme::classic()), |el| el.bg(wall))
+            .border_color(if sheet && !page_open { transparent_black() } else if floating && !sheet { theme::border_strong() } else { theme::border() })
             .window_control_area(WindowControlArea::Drag)
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                 this.topbar.should_move = true;
@@ -490,7 +497,7 @@ impl Hangar {
             };
             bar.child(row).child(fixed).when(cfg!(target_os = "windows"), |el| el.child(window_buttons(window, floating)))
         };
-        if floating || beside.is_some() { bar.into_any_element() } else { chrome::glass_panel(bar, px(0.)) }
+        if floating || !sheet && beside.is_some() { bar.into_any_element() } else { chrome::glass_panel(bar, px(0.)) }
     }
 }
 

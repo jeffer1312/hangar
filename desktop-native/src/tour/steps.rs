@@ -150,7 +150,7 @@ const fn sighted(step: Step) -> Tip { Tip { step, on_sight: true } }
 const fn called(step: Step) -> Tip { Tip { step, on_sight: false } }
 
 /// As dicas próprias, fora do tour: cada uma aparece uma vez, presa à peça dela.
-pub const TIPS: [Tip; 92] = [
+pub const TIPS: [Tip; 94] = [
     sighted(step("presentation", anchors::PRESENTATION_OPEN, "tour_tip_presentation_title", "tour_tip_presentation_body")),
     sighted(step("tutorials", anchors::TUTORIAL_FIRST_CHAT, "tour_tip_tutorials_title", "tour_tip_tutorials_body")),
     sighted(step("tutorial-gallery", anchors::TUTORIAL_GALLERY, "tour_tip_gallery_title", "tour_tip_gallery_body")),
@@ -173,6 +173,8 @@ pub const TIPS: [Tip; 92] = [
     sighted(step("rename", anchors::RENAME_APPLY, "tour_tip_rename_title", "tour_tip_rename_body")),
     sighted(step("rail", anchors::RAIL, "tour_tip_rail_title", "tour_tip_rail_body")),
     sighted(step("git", anchors::COMPOSER_GIT, "tour_tip_git_title", "tour_tip_git_body")),
+    sighted(step("composer-add", anchors::COMPOSER_ADD, "tour_tip_composer_add_title", "tour_tip_composer_add_body")),
+    sighted(step("composer-more", anchors::COMPOSER_MORE, "tour_tip_composer_more_title", "tour_tip_composer_more_body")),
     sighted(step("pick-element", anchors::PICK_ELEMENT, "tour_tip_pick_title", "tour_tip_pick_body")),
     called(step(PRESENCE, anchors::TOPBAR_PRESENCE, "tour_tip_presence_title", "tour_tip_presence_body")),
     called(step("slash", anchors::COMPOSER, "tour_tip_slash_title", "tour_tip_slash_body")),

@@ -127,6 +127,32 @@ pub(crate) fn pills(snapshot: &StatusSnapshot) -> Vec<Pill> {
     }).collect()
 }
 
+/// Uma máquina própria cadastrada no app, para montar o trilho sem depender do `peers.json` de um servidor.
+pub(crate) struct RailServer { pub id: String, pub label: String, pub this: bool, pub unreachable: bool }
+
+/// O trilho a partir dos servidores próprios do app, só com dois ou mais. Funciona mesmo sem retrato do servidor ativo
+/// ou com ele fora do ar: os outros continuam clicáveis.
+pub(crate) fn rail_servers<'a>(
+    servers: &[RailServer],
+    local: Option<&'a StatusSnapshot>,
+    local_down: bool,
+    remote: impl Fn(&str) -> (Reach, Option<&'a StatusSnapshot>),
+) -> Vec<RailItem> {
+    if servers.len() < 2 { return Vec::new(); }
+    servers.iter().map(|s| {
+        let (reach, snapshot) = if s.this {
+            if local_down { (Reach::Unreachable, None) }
+            else if let Some(snap) = local { (Reach::Ready, Some(snap)) }
+            else { (Reach::Loading, None) }
+        } else if s.unreachable {
+            (Reach::Unreachable, None)
+        } else {
+            remote(&s.id)
+        };
+        RailItem { id: s.id.clone(), label: s.label.clone(), this: s.this, reach, icon: icon(snapshot, false) }
+    }).collect()
+}
+
 /// O trilho, só com duas máquinas ou mais. Fora do ar na lista desta, ou sem resposta, os anéis ficam vazios.
 pub(crate) fn rail<'a>(local: &StatusSnapshot, remote: impl Fn(&str) -> (Reach, Option<&'a StatusSnapshot>)) -> Vec<RailItem> {
     if listed(local).nth(1).is_none() { return Vec::new(); }
@@ -442,5 +468,31 @@ mod tests {
         local.machines = Some(vec![pc, mac]);
         let pills: Vec<_> = pills(&local).into_iter().map(|p| (p.label, p.state, p.latency)).collect();
         assert_eq!(pills, [("pc".to_owned(), MachineState::Ok, Some("0 ms".to_owned())), ("mac".to_owned(), MachineState::Down, None)]);
+    }
+
+    #[test]
+    fn rail_servers_shows_every_app_server_even_when_active_is_down_or_has_no_peers() {
+        let mut local = with_pc(1000, [100, 250, 150], [Some(2.), Some(20.), Some(8.)]);
+        local.machines = Some(vec![machine("pc", true, MachineState::Ok)]);
+        let mut note = with_pc(1000, [200, 100, 100], [Some(5.), Some(5.), Some(5.)]);
+        note.attention = bad(2);
+        let one = [RailServer { id: "https://a.test".into(), label: "Casa".into(), this: true, unreachable: false }];
+        assert!(rail_servers(&one, Some(&local), false, |_| (Reach::Loading, None)).is_empty());
+        let servers = [
+            RailServer { id: "https://a.test".into(), label: "Casa".into(), this: true, unreachable: false },
+            RailServer { id: "https://b.test".into(), label: "Notebook".into(), this: false, unreachable: false },
+            RailServer { id: "https://c.test".into(), label: "VPS".into(), this: false, unreachable: true },
+        ];
+        let items = rail_servers(&servers, None, true, |id| match id {
+            "https://b.test" => (Reach::Ready, Some(&note)),
+            "https://c.test" => panic!("servidor offline não é lido"),
+            _ => (Reach::Loading, None),
+        });
+        let look: Vec<_> = items.iter().map(|i| (i.label.as_str(), i.this, i.reach, i.icon.badge)).collect();
+        assert_eq!(look, [
+            ("Casa", true, Reach::Unreachable, Badge::None),
+            ("Notebook", false, Reach::Ready, Badge::Count(2)),
+            ("VPS", false, Reach::Unreachable, Badge::None),
+        ]);
     }
 }

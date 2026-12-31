@@ -31,7 +31,7 @@ export function CheckRow({ title, description, meta, metaLabel, checked, onToggl
       {description ? <Text style={[styles.description, { color: c.muted }]}>{description}</Text> : null}
     </View>
     <View style={[styles.box, checked ? { backgroundColor: c.accent, borderColor: c.accent } : { borderColor: c.borderStrong }]}>
-      {checked ? <Icon name="Check" size={14} color={theme.ink.onAccent} /> : null}
+      {checked ? <Icon name="Check" size={14} color={theme.ink.onAction} /> : null}
     </View>
   </Pressable>;
 }

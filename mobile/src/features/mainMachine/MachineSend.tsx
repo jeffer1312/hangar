@@ -211,7 +211,7 @@ function Check({ label, checked, disabled, onPress }: { label: string; checked: 
   return <Pressable accessibilityRole="checkbox" accessibilityLabel={label} accessibilityState={{ checked, disabled }} disabled={disabled}
     onPress={() => { haptic.selection(); onPress(); }} style={[styles.mark, disabled && styles.off]}>
     <View style={[styles.box, { borderColor: c.faint }]}>
-      <Reveal on={checked !== false} from={0.7} style={[styles.boxOn, { backgroundColor: c.accent }]}><Icon name={checked === 'mixed' ? 'Minus' : 'Check'} size={15} color={theme.ink.onAccent} /></Reveal>
+      <Reveal on={checked !== false} from={0.7} style={[styles.boxOn, { backgroundColor: c.accent }]}><Icon name={checked === 'mixed' ? 'Minus' : 'Check'} size={15} color={theme.ink.onAction} /></Reveal>
     </View>
   </Pressable>;
 }

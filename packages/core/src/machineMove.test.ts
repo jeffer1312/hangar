@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import * as m from './paraglide/messages';
-import { cancelMachineMove, getMachineMovePreview, machineIdOf, machineMoveBack, machineMoveBackCanForce, machineMoveCandidate, machineMoveConversationText, machineMoveLeftText, machineMoveWarnings, readMachineMovePreview,
+import { cancelMachineMove, getMachineMovePreview, machineIdOf, machineMoveBack, machineMoveBackCanForce, machineMoveCandidate, machineMoveLeftText, machineMoveReasonText, machineMoveWarnings, readMachineMovePreview,
   startMachineMove } from './machineMove';
 
 beforeEach(() => {
@@ -24,7 +24,8 @@ function routes(table: Record<string, { status?: number; body: unknown }>) {
 it('a prévia lida sem campo nenhum não quebra e não inventa conteúdo', () => {
   expect(readMachineMovePreview({}, 'nb')).toEqual({
     machine: 'nb', ok: false, refusal: null, branch: null, local_commits: 0, changed: 0, staged: 0, untracked: 0, bytes: 0,
-    conversation: { mode: null, reason: null }, route: null, cwd_there: null, clone: false, ignored_deleted: [], ignored_left: [], warnings: [],
+    conversation: { mode: null, reason: null }, route: null, cwd_there: null, clone: false, ignored_deleted: [], ignored_left: [], ignored: null,
+    fresh: [], over: null, deletes: false, files_room: null, folder: null, warnings: [],
   });
 });
 
@@ -39,7 +40,19 @@ it('a prévia completa chega como o servidor mandou; tipo errado vira o vazio do
     conversation: { mode: 'native', reason: null }, ignored_deleted: ['.env'], ignored_left: [{ path: 'node_modules', bytes: 420 }],
     warnings: [{ code: 'share_closed', detail: 'convite' }] });
   expect(readMachineMovePreview({ ok: false, refusal: { code: 'merge_in_progress' } }, 'nb').refusal).toEqual({ code: 'merge_in_progress', detail: null });
+  expect(readMachineMovePreview({ route: 'ssh' }, 'nb').route).toBe('ssh');
   expect(readMachineMovePreview({ route: 'pombo', conversation: { mode: 'x' } }, 'nb')).toMatchObject({ route: null, conversation: { mode: null } });
+});
+
+it('o que vai junto só entra no pedido quando existe, e a recusa de uma do grupo volta com o motivo', async () => {
+  const fetch = routes({ 'POST https://pc.test/api/sessions/a/move': { status: 202, body: { id: 'mv1', others: [
+    { session: 'b', id: 'mv2' }, { session: 'c', refusal: { code: 'machine_move_orq', detail: 'não' } }, { id: 'sem-nome' }] } } });
+  const started = await startMachineMove(pc, 'a', 'nb', { files: ['planos/'], leave: ['videos/'],
+    also: [{ name: 'b', files: [], leave: ['videos/'] }, { name: 'c', files: [], leave: [] }] });
+  expect(started.others).toEqual([{ session: 'b', id: 'mv2', refusal: null }, { session: 'c', id: null, refusal: { code: 'machine_move_orq', detail: 'não' } }]);
+  await startMachineMove(pc, 'a', 'nb', { files: [], leave: [], also: [] });
+  expect(fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
+    { machine: 'nb', files: ['planos/'], leave: ['videos/'], also: [{ name: 'b', leave: ['videos/'] }, { name: 'c' }] }, { machine: 'nb' }]);
 });
 
 it('as rotas vão à máquina da sessão com o nome e a máquina de destino codificados', async () => {
@@ -50,7 +63,7 @@ it('as rotas vão à máquina da sessão com o nome e a máquina de destino codi
     'POST https://pc.test/api/machine-moves/mv1/back': { body: {} },
   });
   expect((await getMachineMovePreview(pc, 'a b', 'nb')).bytes).toBe(10);
-  expect(await startMachineMove(pc, 'a b', 'nb')).toEqual({ id: 'mv1' });
+  expect(await startMachineMove(pc, 'a b', 'nb')).toEqual({ id: 'mv1', others: [] });
   await cancelMachineMove(pc, 'a b');
   await machineMoveBack(pc, 'mv1', true);
   const bodies = fetch.mock.calls.map(([url, init]) => [String(url), init?.body ?? null]);
@@ -122,15 +135,10 @@ it('os ignorados que não vão são contados depois dos primeiros', () => {
 });
 
 it('o motivo do resumo sai no idioma do app; motivo novo aparece como veio', () => {
-  expect(machineMoveConversationText({ mode: 'native', reason: null })).toBe(m.machine_move_conversation_native());
-  const whole = readMachineMovePreview({ conversation: { mode: 'native', bytes: 287 * 1024 * 1024 } }, 'nb').conversation;
-  expect(machineMoveConversationText(whole)).toBe(`${m.machine_move_conversation_native()} · 287 MB`);
-  expect(machineMoveConversationText({ mode: 'summary', reason: 'no_space' }))
-    .toBe(`${m.machine_move_conversation_summary()} · ${m.machine_move_reason_no_space()}`);
-  expect(machineMoveConversationText({ mode: 'summary', reason: 'other_path' }))
-    .toBe(`${m.machine_move_conversation_summary()} · ${m.machine_move_reason_other_path()}`);
-  expect(machineMoveConversationText({ mode: 'summary', reason: 'motivo_novo' })).toBe(`${m.machine_move_conversation_summary()} · motivo_novo`);
-  expect(machineMoveConversationText({ mode: null, reason: null })).toBeNull();
+  expect(machineMoveReasonText('no_space')).toBe(m.machine_move_reason_no_space());
+  expect(machineMoveReasonText('other_path')).toBe(m.machine_move_reason_other_path());
+  expect(machineMoveReasonText('motivo_novo')).toBe('motivo_novo');
+  expect(machineMoveReasonText(null)).toBeNull();
 });
 
 it('voltar sem a confirmação de lá só é oferecido quando a recusa traz params.force', async () => {

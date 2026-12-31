@@ -1,7 +1,6 @@
-import { comAcento, hexParaRgb, type ThemeTokens } from '@hangar/core';
+import { comAcento, hexParaRgb, themeDark, themeLight, type ThemeTokens } from '@hangar/core';
 
-// Paleta, tinta e contraste do desktop Rust (theme.rs), derivados aqui sobre os tokens do core: o
-// core é o tema da PWA e não pode mudar por escolha feita no celular.
+// O Neutro herda cores da base do core. A paleta nova só entra depois da escolha.
 
 export type Paleta = 'classic' | 'neutral';
 type Modo = 'dark' | 'light';
@@ -22,11 +21,56 @@ const misturarRgb = (rgb: readonly number[], b: string, t: number): [number, num
   return [0, 1, 2].map((i) => Math.round(rgb[i] + (y[i] - rgb[i]) * t)) as [number, number, number];
 };
 
+export const CLASSIC = {
+  dark: {
+    base: '#111114', side: '#1d1d22', surface: '#26262d', bubble: '#29292f',
+    primary: '#f2f1f5', secondary: '#c5c3cc', muted: '#aaa8b4',
+    selection: '#303049', soft: '#30304e', action: '#a1a5fb', onAction: '#17172b', accentText: '#b8baff',
+    line: '#39383f', outline: '#8b8a99', success: '#6cdb9a', warning: '#ffc270', error: '#ff9394',
+  },
+  light: {
+    base: '#fdfcfc', side: '#f0eff1', surface: '#fdfcfc', bubble: '#eae9ef',
+    primary: '#1c1b21', secondary: '#46454f', muted: '#595761',
+    selection: '#e2e2f9', soft: '#e5e5fc', action: '#5256c2', onAction: '#fdfdfe', accentText: '#4a50b9',
+    line: '#d4d2d9', outline: '#777581', success: '#14683c', warning: '#8f4d01', error: '#af2b32',
+  },
+};
+
 /** Destaque de fábrica de cada paleta: a primeira amostra da Cor. */
 export const ACENTO_PALETA: Record<Paleta, Record<Modo, string>> = {
-  classic: { dark: '#7c87e8', light: '#5b6ad0' },
+  classic: { dark: CLASSIC.dark.action, light: CLASSIC.light.action },
   neutral: { dark: '#459bf7', light: '#0863c4' },
 };
+
+/** Primeira amostra de Cor e de Tinta do Clássico anterior à paleta grafite. */
+export const CLASSIC_BEFORE = {
+  accent: { dark: themeDark.accent.base, light: themeLight.accent.base },
+  noTint: { dark: themeDark.bg.surface, light: themeLight.bg.surface },
+};
+
+function classicTokens(t: ThemeTokens, mode: Modo): ThemeTokens {
+  const p = CLASSIC[mode];
+  const rgba = (color: string, opacity: number) => `rgba(${hexParaRgb(color)!.join(',')},${opacity})`;
+  return {
+    ...t,
+    bg: { base: p.base, surface: p.side, elevated: p.surface, hover: p.bubble },
+    veuRgb: hexParaRgb(p.base)!,
+    border: { subtle: p.line, default: p.line, strong: p.outline },
+    fillSubtle: rgba(p.primary, 0.055),
+    text: { primary: p.primary, secondary: p.secondary, muted: p.muted, inverse: p.onAction },
+    accent: { base: p.action, dim: p.soft, press: misturar(p.action, '#000000', 0.1) },
+    chart: [p.action, t.chart[1], t.chart[2], t.chart[3]],
+    bubbleUser: p.bubble,
+    glass: { ...t.glass, panelRgb: hexParaRgb(p.side)!, rgb: hexParaRgb(p.surface)!, border: p.line },
+    status: { ...t.status, success: p.success, warning: p.warning, error: p.error },
+    pill: {
+      working: { bg: p.soft, fg: p.accentText },
+      idle: { bg: rgba(p.success, 0.12), fg: p.success },
+      dead: { bg: rgba(p.error, 0.12), fg: p.error },
+      input: { bg: rgba(p.warning, 0.12), fg: p.warning },
+    },
+  };
+}
 
 // NEUTRAL_DARK / NEUTRAL_LIGHT do theme.rs, cada cor no papel do token que o core dá à Clássica.
 const NEUTRO: Record<Modo, (t: ThemeTokens) => ThemeTokens> = {
@@ -59,12 +103,14 @@ export const TINTAS: Record<Modo, readonly string[]> = {
 };
 /** Amostra do "sem tinta": o fundo da barra (chrome) de cada paleta. */
 export const SEM_TINTA: Record<Paleta, Record<Modo, string>> = {
-  classic: { dark: '#18151a', light: '#f6f3ee' },
+  classic: { dark: CLASSIC.dark.side, light: CLASSIC.light.side },
   neutral: { dark: '#1c1c1c', light: '#f7f7f7' },
 };
 
 export interface Cores {
   paleta: Paleta;
+  /** Clássico com as cores de fábrica do core, de antes da paleta grafite. */
+  classicBefore?: boolean;
   acento: string | null;
   tinta: number;
   forcaTinta: number;
@@ -73,7 +119,9 @@ export interface Cores {
 }
 
 export function tokensDe(fabrica: ThemeTokens, modo: Modo, c: Cores): ThemeTokens {
-  const base = c.paleta === 'neutral' ? comAcento(NEUTRO[modo](fabrica), ACENTO_PALETA.neutral[modo]) : fabrica;
+  const base = c.paleta === 'neutral'
+    ? comAcento(NEUTRO[modo](fabrica), ACENTO_PALETA.neutral[modo])
+    : c.classicBefore ? fabrica : classicTokens(fabrica, modo);
   let t = comAcento(base, c.acento);
   // `tinted` do Rust: só o fundo da janela, os painéis e o véu levam a tinta; caixas e textos não.
   const tinta = TINTAS[modo][c.tinta];
@@ -102,4 +150,52 @@ export function tokensDe(fabrica: ThemeTokens, modo: Modo, c: Cores): ThemeToken
     };
   }
   return t;
+}
+
+function luminance(color: string) {
+  const [r, g, b] = hexParaRgb(color)!.map((channel) => {
+    const x = channel / 255;
+    return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+// A tinta escolhida pode ser clara ou escura nos dois modos.
+function actionInk(background: string) {
+  const l = luminance(background) + 0.05;
+  return 1.05 / l >= l / 0.05 ? '#ffffff' : '#000000';
+}
+
+function readableAccent(color: string, mode: Modo, backgrounds: string[]) {
+  const dark = mode === 'dark';
+  const opposite = dark ? '#ffffff' : '#000000';
+  const levels = backgrounds.map(luminance);
+  const edge = (dark ? Math.max(...levels) : Math.min(...levels)) + 0.05;
+  for (let i = 0; i < 10; i++) {
+    const ink = misturar(color, opposite, i / 10);
+    const level = luminance(ink) + 0.05;
+    if ((dark ? level / edge : edge / level) >= 4.5) return ink;
+  }
+  return opposite;
+}
+
+export function paletteColors(factory: ThemeTokens, mode: Modo, colors: Cores) {
+  const tokens = tokensDe(factory, mode, colors);
+  // As cores anteriores não têm os papéis da paleta grafite: as peças as pintam pelo caminho do Neutro.
+  const palette: Paleta = colors.classicBefore ? 'neutral' : colors.paleta;
+  const p = CLASSIC[mode];
+  const accent = tokens.accent.base;
+  const custom = palette === 'classic' && accent !== p.action;
+  const selection = palette === 'neutral' ? tokens.accent.dim
+    : custom ? misturar(tokens.bg.surface, accent, 0.1) : p.selection;
+  const accentText = palette === 'neutral' ? accent
+    : custom ? readableAccent(accent, mode, [tokens.bg.surface, tokens.bg.elevated, selection, tokens.bubbleUser]) : p.accentText;
+  const onStatus = palette === 'neutral' ? '#ffffff' : p.onAction;
+  const onAction = custom ? actionInk(accent) : onStatus;
+  if (custom) {
+    // A cor de pressão acompanha a tinta do botão também perto do cinza médio.
+    if (actionInk(tokens.accent.press) !== onAction) tokens.accent.press = misturar(accent, '#ffffff', 0.1);
+    tokens.pill.working.fg = accentText;
+  }
+  return { palette, tokens, selection, accentText, onAction, onStatus };
 }

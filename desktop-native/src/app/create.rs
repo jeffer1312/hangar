@@ -4543,9 +4543,10 @@ impl Hangar {
             Button::new(id).custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::muted()).hover(theme::hover()).active(theme::hover()))
                 .icon(chrome::small_icon(IconName::Plus, 16., theme::muted())).size(px(28.)).rounded(px(6.)).flex_shrink_0().tooltip_with_action(tr("create_title"), &super::OpenNewSession, None)
         } else {
-            // O `.cta-new` do web: pílula cheia no destaque, com o rótulo curto; o nome inteiro fica no leitor de tela.
-            Button::new(id).primary().icon(IconName::Plus).label(super::costs::web("lista_nova_curto")).h(px(36.)).px(px(12.)).rounded_full()
-                .font_weight(FontWeight::SEMIBOLD).flex_shrink_0().tooltip_with_action(tr("create_title"), &super::OpenNewSession, None)
+            Button::new(id).primary().icon(IconName::Plus).label(super::costs::web("lista_nova_curto")).h(px(33.)).px(px(12.)).rounded(px(9.))
+                .font_weight(FontWeight::MEDIUM).text_size(px(13.5)).flex_shrink_0().tooltip_with_action(tr("create_title"), &super::OpenNewSession, None)
+                .when(theme::classic(), |el| el.custom(ButtonCustomVariant::new(cx).color(theme::text()).foreground(theme::background())
+                    .hover(theme::text().opacity(0.9)).active(theme::text().opacity(0.82))))
         };
         FocusOnClick { id: id.into(), button: button.accessibility_label(tr("create_title")).disabled(self.api.is_none()), open: Rc::new(move |window, cx| {
             let _ = weak.update(cx, |this, cx| this.open_new_session(None, window, cx));

@@ -728,8 +728,12 @@ impl Hangar {
         ];
 
         let waiting = if variant == "assistant-cards-waiting" { Self::inbox_preview(&at_now) } else { super::inbox::Inbox::preview(Vec::new(), Vec::new()) };
-        let open_items = if matches!(variant, "assistant-cards-empty" | "assistant-cards-waiting") {
+        let open_items = if variant == "assistant-cards-empty" {
             Vec::new()
+        } else if variant == "assistant-cards-waiting" {
+            let mut charge = action_card("e1", "Oi Marina, conseguiu fechar a planilha de custos?", CardState::Open, None, None, None);
+            if let CardBody::Action { arguments, preview, .. } = &mut charge.body { *arguments = json!({ "text": preview }); }
+            vec![OpenCardItem { message_id: "m-e1".into(), at: at_now.clone(), card: charge }]
         } else {
             vec![
                 OpenCardItem {
@@ -792,6 +796,8 @@ impl Hangar {
             pending("s1", "video-da-tela", "", ask("video-da-tela", "O vídeo está pronto. Aprova o mock e as 4 perguntas?", &["A em todas"])),
             pending("s2", "hangar", "", ask("hangar", "Aprova o mock do anel do autocompact?", &["Aprovo"])),
             pending("s3", "instalador-windows", "", ask("instalador-windows", "Gero o instalador e abro num Windows de teste?", &["Pode testar"])),
+            pending("e1", "Planilha de custos", "", json!({"kind": "waiting", "who": "Marina", "quote": "te mando a planilha amanhã cedo", "reply_card": "e1",
+                "owed": {"due": (chrono::Local::now().date_naive() - chrono::Days::new(1)).to_string()}})),
             pending("p1", "#1199 Pedir a pasta quando o clone some", "CI verde, sem conflito.", pr(1199)),
             pending("p2", "#1197 Abrir a tarefa na máquina sugerida", "", pr(1197)),
             pending("o1", "Merge do PR #1194", "", json!({"stale": "Já foi mesclado hoje às 14:55."})),

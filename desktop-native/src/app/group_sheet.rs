@@ -172,7 +172,7 @@ impl Hangar {
     /// Grupo é por máquina: os membros estão na lista da máquina da sessão aberta.
     fn members_list(&self) -> &[SessionInfo] { self.session_server().map_or(&[], |server| self.sessions_of(&server)) }
 
-    fn live(&self, name: &str) -> Option<&SessionInfo> { self.members_list().iter().find(|s| s.name == name) }
+    pub(super) fn live(&self, name: &str) -> Option<&SessionInfo> { self.members_list().iter().find(|s| s.name == name) }
 
     pub(super) fn live_peers(&self, name: &str) -> Vec<String> { self.live(name).map(|s| s.peers().to_vec()).unwrap_or_default() }
 
@@ -194,8 +194,8 @@ impl Hangar {
         cx.notify();
     }
 
-    /// Chips do compositor: o do grupo (só o glifo sem grupo; com um par, o nome e o estado dele; com mais, "grupo (n)") e,
-    /// agrupada, o "mandar pro grupo".
+    /// Chips do rodapé no visual anterior: o do grupo (só o glifo sem grupo; com um par, o nome e o estado dele; com mais,
+    /// "grupo (n)") e, agrupada, o "mandar pro grupo". No atual, o "⋯" e `render_send_target` fazem esse papel.
     pub(super) fn render_group_chips(&self, session: &SessionInfo, label_width: f32, cx: &mut Context<Self>) -> Div {
         let peers = self.live_peers(&session.name);
         let label = match peers.as_slice() {
@@ -205,7 +205,7 @@ impl Hangar {
         };
         let paired_state = match peers.as_slice() { [one] => self.live(one).map(|s| s.state.clone()), _ => None };
         let tip = if peers.is_empty() { web("composer_parear_outra") } else { web_with("composer_grupo_voce", "n", &peers.join(", ")) };
-        let color = if peers.is_empty() { theme::faint() } else { theme::accent() };
+        let color = if peers.is_empty() { theme::faint() } else if theme::classic() { theme::body_text() } else { theme::accent() };
         let quiet = |id: &'static str| Button::new(id).custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::faint())
             .hover(theme::hover()).active(theme::hover())).flex_shrink_0().h(px(22.)).px(px(6.)).rounded(px(6.));
         let chip = quiet("composer-group").tooltip(tip).accessibility_label(web("composer_pareamento_sessoes"))
@@ -219,7 +219,8 @@ impl Hangar {
             let label = web(if peers.len() == 1 { "composer_pros_dois" } else { "composer_pro_grupo" });
             quiet("composer-send-group").when(on, |el| el.bg(theme::accent_dim())).selected(on).tooltip(tip)
                 .accessibility_label(web("composer_mandar_grupo"))
-                .child(div().flex().items_center().gap(px(5.)).text_xs().text_color(if on { theme::accent() } else { theme::faint() })
+                .child(div().flex().items_center().gap(px(5.)).text_xs().text_color(if on && theme::classic() { theme::accent_text() }
+                    else if on { theme::accent() } else { theme::faint() })
                     .child("⇄").when(on, |el| el.child(label)))
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_send_to_group(cx)))
         });
@@ -227,6 +228,23 @@ impl Hangar {
             .child(chrome::small_icon(IconName::Workflow, 13., theme::faint()))
             .on_click(cx.listener(|this, _, window, cx| this.open_orq_roles(window, cx)));
         div().max_w_full().flex_shrink_0().flex().flex_wrap().items_center().gap(px(2.)).child(chip).children(both).child(orq)
+    }
+
+    /// Para quem vai o que está no campo, com par ou grupo: só a sessão aberta ou todos. `short` deixa só o ícone enquanto
+    /// vale o de sempre, que é só a sessão aberta.
+    pub(super) fn render_send_target(&self, session: &SessionInfo, short: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let peers = self.live_peers(&session.name);
+        if peers.is_empty() { return None; }
+        let on = self.selected_key().is_some_and(|key| self.group_targets(&key, "").is_some());
+        let tip = if on { web("composer_mandando_grupo") } else { web_with("composer_mandar_tambem", "n", &peers.join(", ")) };
+        let ink = if on { theme::accent_text() } else { theme::muted() };
+        Some(Button::new("composer-send-group").custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(ink)
+                .hover(theme::hover()).active(theme::hover())).when(on, |el| el.bg(theme::accent_dim())).selected(on)
+            .flex_shrink_0().h(px(30.)).px(px(8.)).rounded(px(8.)).tooltip(tip).accessibility_label(web("composer_mandar_grupo"))
+            .child(div().flex().items_center().gap(px(6.)).text_size(px(13.)).text_color(ink).whitespace_nowrap()
+                .child(chrome::small_icon(IconName::ArrowLeftRight, 14., ink))
+                .when(on || !short, |el| el.child(tr(if on { "composer_to_group" } else { "composer_only_here" }))))
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_send_to_group(cx))).into_any_element())
     }
 
     // ── Painel ──

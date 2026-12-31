@@ -1346,7 +1346,7 @@ impl ActivityPanel {
                 // Como o `Spinner` que o web põe sob a conversa do subagente enquanto ele roda.
                 // O "Carregar anteriores" da conversa principal, no mesmo lugar: acima da lista.
                 let older = opened.has_older.then(|| div().flex_shrink_0().px_4().py_2().flex().gap_2().items_center()
-                    .child(super::older_button("sub-older", opened.loading_older, cx)
+                    .child(super::older_button("sub-older", opened.loading_older)
                         .on_click(cx.listener(|this, _, _, cx| this.load_older(cx))))
                     .when(opened.loading_older, |el| el.child(div().text_sm().text_color(theme::muted()).child(tr("loading")))));
                 div().size_full().flex().flex_col().children(older).child(div().flex_1().min_h_0().child(conversation))
@@ -2099,7 +2099,7 @@ impl Hangar {
                 .on_click(cx.listener(|this, _, window, cx| this.open_activity(window, cx))))
             // Selo no canto de fora do botão, sem cobrir as linhas do ícone.
             .when(badge > 0, |el| el.child(div().absolute().top(px(-6.)).right(px(-7.)).min_w(px(14.)).h(px(14.)).px(px(3.))
-                .rounded_full().bg(theme::accent()).text_color(gpui::white()).text_size(px(9.5)).font_weight(FontWeight::SEMIBOLD)
+                .rounded_full().bg(theme::accent()).text_color(theme::on_accent_or_white()).text_size(px(9.5)).font_weight(FontWeight::SEMIBOLD)
                 .flex().items_center().justify_center().child(badge.to_string())))
             .into_any_element())
     }

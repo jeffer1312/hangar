@@ -372,6 +372,7 @@ async fn finish(st: &Arc<AppState>, client: &ZapClient, notice: &dyn OwnerNotice
         ask: None,
         stale: None,
         urgent: false,
+        owed: None,
     };
     match with_store(st, move |store| store.track_call_message(track, Utc::now())).await {
         Ok(_) => st.assistant.mark_pendings_changed(),

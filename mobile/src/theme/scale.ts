@@ -23,5 +23,5 @@ export const TYPE = {
   mono: { fontSize: TEXT.xs, fontWeight: WEIGHT.normal, lineHeight: 18, fontFamily: MONO },
 } as const;
 
-// Cores que não mudam com tema nem acento: texto sobre o destaque/estado e o véu sobre mídia.
+// Branco fixo sobre mídia e véu. Sobre botões, o tema calcula onAction pelo destaque em uso.
 export const INK = { onAccent: '#ffffff', scrim: 'rgba(0,0,0,0.6)' } as const;

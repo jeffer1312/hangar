@@ -8,6 +8,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 
 ### Todas as interfaces
 
+- **Mudar as cores de um tema pronto não muda quem já o tinha recolorido.** Quem está no padrão recebe as cores novas; quem escolheu destaque ou
+  tinta sobre o Clássico fica com as anteriores (`classic_before` no nativo, `classicBefore` no celular) até escolher um tema. Fonte, tamanho e
+  posição das barras não contam. [Motivo](#clássico-recolorido-mantém-as-cores-anteriores-30122026).
 - **São dois clientes: o desktop nativo (`desktop-native/`) e o app do celular (`mobile/`). A tela web não existe mais.** O
   servidor não serve página do Hangar, e nenhum texto manda abrir o Hangar no navegador. O nativo não importa
   `packages/core`; compartilha a API do servidor e `messages/*.json`. `frontend/package.json`, sem código, fica: não o apague
@@ -76,8 +79,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   normalizado contra o transcript real.
 - **Envio só é incerto quando pode ter chegado; 503 com código anterior à escrita e conexão que
   não abriu voltam o texto como recusa, e o incerto some quando a conversa mostra a mensagem.** As
-  cópias são `input_not_sent`/`settle_input_refusal` (nativo) e `isInputRefusal` (core), com a
-  mesma lista de códigos. [Medição](#envio-que-não-saiu-e-envio-incerto-27112026).
+  cópias são `input_not_sent`/`settle_input_refusal` (nativo), `isInputRefusal` (core) e
+  `maybe_written` (repasse da frota, `fleet.rs`), com a mesma lista de códigos. [Medição](#envio-que-não-saiu-e-envio-incerto-27112026).
 - **Fechar uma sessão e criar outra com o MESMO nome**: a chave do `Chat` e a marca de exclusão
   não podem ser só o nome — sem a época de recriação, a conversa da morta fica montada; sem o
   `jsonl` na marca, a nova nasce escondida para sempre.
@@ -143,6 +146,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 
 ### Desktop nativo
 
+- **A base do texto da conversa é 13 px, com entrelinha 1,62 na resposta e 1,5 no balão, em todos os temas** (`current_metrics`). Temas e
+  preferências guardam porcentagem dela, então mudar a base muda a letra de quem só atualizou. Título e alternativa
+  saem dela, o código na linha é 12,2 px para acompanhá-la; o campo de mensagem e o nome da sessão não seguem `text_size`. [Motivo](#base-do-texto-da-conversa-no-nativo-30122026).
+- **O recuo do balão acompanha a letra** (`user_bubble_padding`), e a cópia que voa do campo até a conversa usa o mesmo. A caixa
+  de mensagem da conversa cresce com o que é digitado, sem altura mínima. [Motivo](#base-do-texto-da-conversa-no-nativo-30122026).
 - **Sem Hangar no computador e sem conexão salva, o app abre em "Boas-vindas ao Hangar"**, em tela cheia, com **Instalar neste computador** em destaque e
   **Já uso o Hangar**; endereço e token ficam num link embaixo. Um Hangar achado no computador continua indo ao cartão "já está neste computador".
 - **O assistente só termina depois de passar por "Sua conta" e "Suas pastas".** As duas têm **Fazer depois**, que não segura as etapas seguintes. O
@@ -153,6 +161,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   passos `2026-10-02-electron-removido-*` o tiram de quem ainda o tem, menos no macOS. O nativo atende o
   `hangar-preview` (um navegador por sessão, até 8 abas, repasse em `/cdp`): no Windows por CDP dentro do WebView2; no
   Linux por um Chromium sem janela com CDP por pipe, pintado no painel pelo screencast.
+- **No Clássico, as abas de sessões preenchem a barra quando há mais sessões do que espaço.** Pode entrar mais
+  uma aba se as larguras de base encolherem em até 10%. Caso contrário, as visíveis dividem o espaço livre.
+  Automático continua medindo o conteúdo e Personalizado conserva a largura digitada.
+  [Decisão](#encaixe-das-abas-no-clássico-30122026).
 - **Na barra de abas, "Esperando você" fica na placa de cima, antes da conta, e o agendamento na linha de baixo: nada disso
   divide a linha com o nome.** Vale para o estado "Automático" na conversa nova e "Ícone no fim"; aba com menos de 200 px
   mostra só o ícone. No Automático, só o avatar mostra que a sessão trabalha; sem avatar, o ícone fica no fim da linha.
@@ -236,6 +248,19 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **No Linux, as fontes do sistema são aquecidas em paralelo antes do `gpui_kit::application()`** (`font_warmup.rs`), com as
   mesmas pastas, extensões e tabelas que o fontdb lê. Ao atualizar o `cosmic-text` ou o `fontdb`, confira se essa lista mudou.
   [Medição](#fontes-do-sistema-aquecidas-antes-da-janela-no-linux-26122026).
+- **A moldura da janela é escolha da pessoa, não do tema: `appearance.window_layout`, "Folha única" (padrão) ou "Com divisórias".**
+  Linha entre áreas, caixa na Central e fundo de campo da barra perguntam a `theme::sheet_layout()`; tela nova precisa ficar certa nos
+  dois. Tema muda cor, nunca liga nem desliga a folha. Na folha, painel solto de tema claro sobre fundo liso é opaco, e a Solidez não
+  age nele. [Decisão](#folha-única-como-opção-e-paleta-nova-do-claro-30122026).
+- **Na conversa, o trabalho do agente usa um tom só (`theme::work_fill`), e a resposta fica no fundo da página.** Linhas seguidas de
+  ferramenta, pensamento, subagente e a linha ao vivo formam um bloco (`work_frame`), sem borda, cartão ou selo com fundo dentro dele. A
+  altura da linha não pode depender das vizinhas: a lista é virtual e não mede de novo quando elas mudam; só o arredondamento das pontas
+  depende. A faixa acima da caixa de mensagem usa o mesmo tom e encaixa atrás dela (`bar_tucked`). Nada disso vale para quem ficou no
+  visual anterior (`before_themes`). [Motivo](#trabalho-do-agente-num-tom-só-na-conversa-31122026).
+- **O rodapé da conversa é uma linha só: branch, revisão, contexto e conta** (`lean_composer`). Item novo entra no "+" da caixa (o que vai na
+  mensagem), no "⋯" (o que abre um painel) ou no cartão do anel de contexto (medida da sessão); na linha, só enquanto pede atenção. Nota, grupo,
+  mods, tarefas e agentes dividem a bandeja acima da caixa. Central, conversa nova, prévias e o visual anterior ficam fora.
+  [Motivo](#rodapé-de-uma-linha-e-o--na-caixa-de-mensagem-31122026).
 
 ### App Expo
 
@@ -465,6 +490,15 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   tela ficam negadas também na origem configurada. Essa opção nunca entra no Chromium do painel. A página fala por
   `window.hangarAssistant` e ouve o evento `hangar-assistant`; página do navegador embutido não abre `hangar://assistant/`.
   [Medição](#assistente-próprio-microfone-e-faixa-no-nativo-28122026).
+- **Assistente próprio: ele desliga o do Hangar, salvo com os dois juntos (`together`): marcado pela pessoa, ou ligado pelo cartão
+  de uma sessão, que não desliga nada.** A página só pede ao
+  app o que está em `window.hangarAssistant.features`; `session` abre uma sessão, e só com a página à vista.
+  [Motivo](#assistente-próprio-junto-com-o-do-hangar-30122026).
+- **A chave do assistente próprio só vai ao quadro principal da origem ligada, em contexto seguro, quando a página a pede
+  (`access`).** O app a guarda em `assistant-access.json` (0600), fora do `assistant.json`, e nunca a põe em URL, log ou diário.
+  Trocar a origem, desligar ou "Tirar a chave" a revoga na máquina que a emitiu; máquina fora do ar fica anotada e a revogação se
+  repete quando a lista dela volta. Ligar em outro site limpa a faixa e a senha do cofre do anterior.
+  [Decisão](plataforma.md#assistente-próprio-ligado-por-um-cartão-31122026).
 
 ### Eventos SSE do chat
 
@@ -486,6 +520,22 @@ O que os clientes ouvem em `/events`:
   arquivo. O drain resolve o adapter na hora. Ao mexer nesse fluxo, leia a
   [evidência de troca de provider](harnesses.md#troca-de-provider-durante-o-sse).
 
+## Base do texto da conversa no nativo (30/12/2026)
+
+O PR #1508 passou a base do Clássico de 13 px para 16,5 px na resposta e 15,5 px no balão, e o #1511 levou os mesmos valores a todos os
+temas. As porcentagens gravadas continuaram iguais e passaram a multiplicar a base maior: +27% na resposta e +19% no balão, sem ninguém
+ter mudado nada. Quem tinha escolhido 16 px (123% de 13) passou a ler em 20,3 px, e Aparência mostrava 20,5. A altura da linha da resposta
+em 100% foi de 21 px para 26 px. O campo de mensagem e o nome da sessão também passaram a crescer com `text_size`.
+
+A base voltou a 13 px, 1,62 e 1,5, sem converter o que está gravado: quem escolheu um tamanho entre as duas
+versões guardou a porcentagem da base maior e precisa escolher de novo. A organização das perguntas ficou: o enunciado é 1,21 vez o texto
+da resposta (a proporção do desenho, 20 para 16,5), e as alternativas têm o tamanho e a entrelinha da resposta.
+
+Com a letra de volta aos 13 px, os espaços desenhados para a maior sobraram e a tela parecia vazia. O recuo do balão passou a guardar a
+proporção do desenho (18 e 14 px para letra de 15,5), e o cabeçalho da conversa foi de 88 para 68 px. A caixa de mensagem perdeu o mínimo de
+110 px, e a barra de cima com painéis colados e a busca voltaram a 38 e 26 px, porque o texto delas não tinha crescido. A marca, na lateral
+aberta e na recolhida, segue a altura da barra.
+
 ## Conversa ao vivo desenhada em lote no celular (29/12/2026)
 
 - **Caso.** Cada mensagem do SSE avisava a tela em separado. O reenvio da reconexão, de até 40 eventos, e a rajada de um turno com muitas
@@ -504,6 +554,18 @@ O que os clientes ouvem em `/events`:
 - **Referência.** O T3 Code junta do mesmo jeito: retém o reenvio até o aviso de que acabou e publica uma vez.
 - **Sem prova ainda.** Nada foi medido no aparelho. O React já junta os eventos que chegam no mesmo pedaço da rede, então o ganho em
   desenhos aparece nos que chegam em pedaços separados.
+
+## Clássico recolorido mantém as cores anteriores (30/12/2026)
+
+O #1508 trocou a paleta do Clássico. A escolha gravada guarda só o destaque e a tinta, e o resto vem do tema: quem tinha posto um destaque
+verde manteve o verde e recebeu fundo, lateral e textos novos sem pedir. Tema salvo não sofreu, porque leva a paleta inteira no arquivo.
+
+- **Decidido uma vez, na primeira leitura sem a marca.** Olhar só as cores a cada desenho faria o fundo voltar ao antigo para quem está no
+  padrão novo e escolhe um destaque hoje. A marca também conserta quem atualizou antes desta versão.
+- **Só cor conta** (decisão do dono). Contar qualquer ajuste deixaria quase todo mundo que usa o Clássico na paleta anterior.
+- **Sai da paleta anterior** quem escolhe um tema ou paleta, inclusive o próprio Clássico, ou usa Voltar ao padrão. No nativo, "Salvar como
+  tema" guarda as cores que estão na tela.
+- No nativo as cores estão em `classic-before.json`, fora da galeria. No celular são as de fábrica do core, desenhadas pelo caminho do Neutro.
 
 ## Trabalho repetido com a conversa só aberta (29/12/2026)
 
@@ -622,6 +684,20 @@ porque a conversa começa pelo atalho, sem clique na página (`--autoplay-policy
 No Windows a página é pintada como a da conversa, numa WebView2 com pasta própria e `PermissionRequested` por origem. No macOS é
 janela filha, e o wry não diz qual origem pediu o microfone: vale a página à vista, com o `foreign_guard` nos quadros. O login
 fica num armazenamento próprio a partir do macOS 14; antes, é o mesmo do painel.
+
+## Assistente próprio junto com o do Hangar (30/12/2026)
+
+- **Caso.** Uma página que só dá outra cara ao Assistente do Hangar, lendo as pendências e respondendo pela API dele, ficava
+  vazia: escolher o próprio desligava justamente quem ela mostra.
+- **Desligado por padrão.** Quem tem um assistente que lê o Slack sozinho receberia tudo em dobro.
+- **Com os dois ligados, a página de Configurações do Assistente do Hangar aparece embaixo do cartão.** Sem ela não haveria
+  onde escolher os aplicativos e os horários dele. Desligá-lo ali desfaz a escolha dos dois juntos.
+- **O botão da barra é o do próprio e leva o número do que o do Hangar achou.** Só conta como visto com a
+  aba pronta (o `ready` da página) e a janela em uso: parada no login, com erro ou minimizada, ninguém viu nada.
+- **`{"type":"session","session":"nome"}`** abre a sessão no app, e `máquina::nome` diz de qual máquina. Só o
+  nome vale para a dona do Assistente do Hangar ou, sem ela, para a máquina conectada. A sessão recém-criada
+  pode chegar à lista depois do pedido, por isso o app espera até 3 s antes de avisar que ela não existe. Não é link
+  `hangar://` porque qualquer site o chamaria. Escondida, a página não troca a conversa em que a pessoa está.
 
 ## Entrar com a Apple e com o Google no iPhone (28/12/2026)
 
@@ -1614,6 +1690,22 @@ O trilho e as abas mantêm o espaço e os indicadores próprios.
 Restaurar devolve as posições e os espaços sem desfazer ajustes posteriores de aparência. Cada vista guarda a sua cópia
 no aparelho. Voltar ao padrão limpa a cópia daquela vista.
 
+## Encaixe das abas no Clássico (30/12/2026)
+
+As capturas mostravam cerca de 210 px livres junto ao contador esquerdo ou direito. Esse espaço era menor que a
+largura de uma aba inteira. O dono escolheu aproveitar a sobra para exibir mais uma sessão se bastasse reduzir um
+pouco as larguras. O limite é 10%, preservando a proporção entre grupos e abas soltas. Quando a vizinha não cabe,
+a sobra se distribui entre as abas visíveis. Se todas já cabem no tamanho de base, os controles continuam logo após a última.
+
+As medidas de base guiam a rolagem. A posição e a largura ajustadas valem para o desenho, o clique e a prévia.
+A janela de filhas, a barra lateral, o seletor, a busca e o tablet não usam esse ajuste da faixa horizontal do desktop.
+
+**A página da faixa sai de uma conta só, sem ler a faixa já encolhida pelos contadores.** `TabLine` recebe as larguras de base, o espaço
+da barra para as abas e a largura do "+N", e devolve juntos as abas à vista, os contadores e as posições. Antes a conta lia a faixa já
+encolhida pelos contadores: cada "+N" que entrava ou saía desenhava um quadro errado, e em algumas larguras a página avançava
+e voltava sozinha a cada giro. Por isso o "+N" tem largura fixa (`counter_width`): o tamanho dele precisa ser conhecido antes do
+desenho. A roda, os contadores e a aba aberta usam a mesma âncora, a primeira aba da página.
+
 ## Melhorias da lista de sessões nascem desligadas (30/11/2026)
 
 > O fundo de espera da lista mudou em [30/12](#modelos-e-espera-na-lista-de-sessões-30122026).
@@ -1657,7 +1749,8 @@ uma vez para quem já a usa. Quem quer liga uma a uma ou todas pelo "Ligar tudo"
   agente pela marca animada; com o contador também escondido, a marca vai para o fim da aba. Sem isso o grupo parecia
   parado até abrir a janela das filhas.
 - **A largura da aba do nativo é escolha** (23/12/2026, pedido do dono; no dia 22 o automático valia para todos e não
-  agradou): `Appearance.tab_width`, com `classic` de fábrica (240 px; 300 na solta da conversa nova), `auto` (mede o
+  agradou): `Appearance.tab_width`, com `classic` de fábrica (bases de 240 px e 300 px na solta da conversa nova,
+  [ajustadas à faixa](#encaixe-das-abas-no-clássico-30122026)), `auto` (mede o
   conteúdo, com a clássica de máximo) e `custom` (`tab_custom_width`, de 140 a 600 px). No automático, a placa e as
   etiquetas da borda contam na largura (`fit_tab`), senão cobririam a aba vizinha; na janela das filhas, em coluna, a largura continua fixa.
 - **O que não é opção.** A máquina na linha usa sempre nome, ícone e cor da etiqueta de `/api/tags` (era
@@ -2960,9 +3053,10 @@ regra, não de volume: por isso a chave de envio (idempotência) ficou de fora.
   `reqwest::Error::is_connect() || is_builder()`, em `input_not_sent`), 4xx exceto 408 (prazo
   vencido no meio do caminho) e 503 com um código da lista abaixo. Todo o resto continua incerto:
   corte depois de conectar, 5xx sem código, 502/504 de proxy, 200 ilegível, 503 com código fora
-  da lista. A regra tem duas cópias que mudam juntas: `input_not_sent` + `settle_input_refusal`
-  (`desktop-native/src/api/mod.rs`) e `isInputRefusal` (`packages/core/src/api.ts`), cada uma com
-  a lista `INPUT_REFUSED_BEFORE_WRITE`.
+  da lista. A regra tem três cópias que mudam juntas: `input_not_sent` + `settle_input_refusal`
+  (`desktop-native/src/api/mod.rs`), `maybe_written` (`crates/hangar-server/src/fleet.rs`) e
+  `isInputRefusal` (`packages/core/src/api.ts`). A lista `INPUT_REFUSED_BEFORE_WRITE` é uma no Rust
+  (`crates/hangar-api/src/lib.rs`) e outra no core.
 - **Os 503 conferidos em `crates/hangar-server/src/session_write/`**, todos devolvidos antes de
   qualquer escrita na fila ou no agente:
 
@@ -3846,3 +3940,48 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
 - **Tamanho em Anexos.** As conversas guardadas entram no total, que sem elas dizia não haver nada; ainda não têm linha própria na legenda.
 - **O desktop nativo não tem este recurso.**
 - **Falha de disco** vai ao diário como `chat.tail_failed`, com a operação e o nome do erro, sem caminho nem texto.
+
+## Rodapé de uma linha e o "+" na caixa de mensagem (31/12/2026)
+
+- **Caso.** O rodapé juntava até onze itens, em duas linhas na janela estreita, e a marca do alerta de plugin cobria os últimos. O dono pediu
+  para rever o que ainda precisava estar ali, e não só o espaçamento.
+- **O que ficou na linha.** Branch com as mudanças, revisão quando existe, contexto e conta. A pasta já está no cabeçalho, na lista e no painel.
+- **Para onde foi o resto.** Custo e cache, para o cartão do anel de contexto. Grupo, orquestração e artefatos, para o "⋯". O envio para o
+  grupo virou botão com nome na caixa. Nenhum dado saiu do app.
+- **Cartão do anel de contexto.** O primeiro, com dois blocos cinza e uma tabela de doze números, foi reprovado: nada dominava. O aprovado tem uma
+  régua até a compactação, cache e custo lado a lado e barras das partes de tokens e de tempo, com tudo à vista. Descartada a versão com anel
+  grande e tempo, tokens e velocidade em abas, que escondia dado atrás de clique.
+- **O que volta para a linha.** O prazo do cache no último quinto dele, os artefatos quando há algum e cabe, e a marca do alerta de plugin.
+- **Referências lidas na documentação.** Claude Desktop, Cursor, Zed e VS Code: anexos atrás de um "+", contexto num anel com o detalhe no
+  clique, e a faixa do que mudou em cima do campo.
+- **Descartado.** Só acertar os espaços e manter os onze itens, mostrado ao lado no mock.
+- **Sem prova ainda.** Cliques, os menus do "+" e do "⋯" abertos, e a troca de largura com a janela aberta.
+
+## Trabalho do agente num tom só na conversa (31/12/2026)
+
+- **Caso.** No tema Claro a resposta, o "Pensou", o cartão de subagentes, a faixa do job e a caixa de mensagem ficavam todos no mesmo branco,
+  separados só por bordas, com caixa dentro de caixa. O dono pediu mais diferença entre as partes e que a regra valesse em todos os temas.
+- **O mesmo defeito nos outros temas, medido.** Contraste entre o fundo da conversa e `surface`: 1,00 em Claro, Clássico claro e Neutro
+  claro; 1,05 no Claude; 1,08 no Tokyo Night; 1,11 no Dark; 1,13 em Fiorde e Neutro escuro; 1,18 no Vidro; 1,25 no Clássico escuro.
+- **O tom é `raised` limitado a um degrau de 1,10 do fundo.** O `raised` inteiro do Clássico escuro quase igualava a caixa de mensagem. Tema em
+  que ele não chega a esse degrau anda em direção ao texto; com transparência ou imagem de fundo, entra um véu de 5% do texto.
+- **Descartado.** Dar borda a cada parte (mais caixas, o defeito de origem) e uma cor por tipo de trabalho (compete com a resposta).
+- **Bloco sem depender das vizinhas na altura.** O respiro interno é constante em todas as linhas; o de fora, depois do bloco, entra na
+  assinatura da linha (`after_card`). Medir pela vizinha deixaria a altura velha quando ela chegasse depois.
+- **Encaixe da faixa.** Não encaixa com o grupo na mesma linha, com o painel "Na fila" aberto entre as duas nem com transparência, em que
+  apareceria através da caixa.
+- **Sem prova ainda.** Clique e ponteiro, fundo com imagem e os visuais Chips, Claude Desktop e Árvore não foram vistos no app.
+
+## Folha única como opção, e paleta nova do Claro (30/12/2026)
+
+- **Pedido.** O dono achou o tema Claro sem contraste e amador, e a animação da marca sem cor nele. Trocar só as cores não bastou: ele
+  aprovou, num protótipo e depois na galeria, as barras num plano só com o conteúdo numa folha, e a Central sem caixas.
+- **Opcional.** Ele não quer a folha em todo computador dele. Ela é o padrão, em todos os temas, e "Com divisórias" devolve as linhas entre
+  as áreas e as caixas da Central. O resto da Central nova vale nos dois: letras e logo maiores, botões sem contorno, e a voz, a pausa e
+  os widgets na faixa de perfis.
+- **Por que a animação era cinza.** O destaque do Claro era grafite, e logo e bolinha pintam com o destaque. Agora ele é índigo, e os tokens
+  opcionais `logo_middle` e `logo_inner` dão as cores dos outros arcos. Tema sem eles segue numa cor só.
+- **Painel solto manchado.** No Claro, o painel translúcido deixava ver por baixo a própria sombra. Sobre fundo liso não há o que mostrar
+  atrás, então na folha ele é opaco.
+- **Cantos da folha.** O GPUI só recorta em retângulo: `chrome::sheet_edge` cobre as pontas com a cor da moldura.
+- **Fora desta entrega.** O interior da conversa e o app do celular.

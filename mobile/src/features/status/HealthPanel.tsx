@@ -32,9 +32,9 @@ function Flatline({ color }: { color: string }) {
  * Painel do ícone: o resumo do Status num toque, preso ao ícone. O celular não reinicia servidor.
  * `onNavigate` roda ao sair do painel para outra tela (a gaveta que o contém se fecha).
  */
-export function HealthPanel({ open, anchor, view, serverId, items, onRetry, onReload, onClose, onNavigate }: {
+export function HealthPanel({ open, anchor, view, serverId, items, onRetry, onReconnect, onReload, onClose, onNavigate }: {
   open: boolean; anchor: View | null; view: StatusView; serverId?: string; items?: RailItem[] | null; onRetry: () => void;
-  onReload?: (id: string) => void; onClose: () => void; onNavigate?: () => void;
+  onReconnect?: () => void; onReload?: (id: string) => void; onClose: () => void; onNavigate?: () => void;
 }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
@@ -67,12 +67,11 @@ export function HealthPanel({ open, anchor, view, serverId, items, onRetry, onRe
   const label = remote?.label ?? local?.label ?? (view.kind === 'none' ? '' : view.label);
   const snap = remote ? remote.snap : view.kind === 'ok' ? view.snap : undefined;
   const busy = remote ? remote.refreshing : view.kind === 'ok' && view.refreshing;
-  const updatingList = remote?.unreachable && view.kind === 'ok' && view.manualRefresh;
   const refreshFailed = remote ? remote.refreshFailed : view.kind === 'ok' && view.refreshFailed;
   const health = snap && healthOf(snap);
   const warnings = health?.warn === 1 ? m.status_pop_soft_one() : m.status_pop_soft({ count: String(health?.warn ?? 0) });
-  const refresh = () => remote && !remote.unreachable && onReload ? onReload(remote.id) : onRetry();
-  const body = snap ? <Summary snap={snap} serverId={remote ? undefined : serverId} pills={!items} go={go} openStatus={openStatus} />
+  const refresh = () => remote ? (remote.unreachable ? (onReconnect ?? onRetry)() : onReload ? onReload(remote.id) : onRetry()) : onRetry();
+  const body = snap ? <Summary snap={snap} serverId={remote ? remote.serverId : serverId} pills={!items} go={go} openStatus={openStatus} />
     : remote ? remote.unreachable ? failed(m.mobile_status_machine_unreachable({ name: label })) : remote.failed ? failed(label) : loading(label)
         : view.kind === 'down' ? <>
           <Header color={error} mark="!" title={m.status_down_title({ server: view.label })}
@@ -117,8 +116,7 @@ export function HealthPanel({ open, anchor, view, serverId, items, onRetry, onRe
                 <Text style={{ color: theme.tokens.status.warning, fontSize: theme.base.text.xxs }}>{warnings}</Text>
                 <Icon name="ChevronRight" size={12} color={theme.tokens.status.warning} />
               </Pressable> : health && !health.bad ? <Text style={{ color: c.muted, fontSize: theme.base.text.xxs }}>{m.status_no_warnings()}</Text> : null}
-              {updatingList ? <Text accessibilityLiveRegion="polite" style={{ color: c.muted, ...theme.type.meta }}>{m.status_loading()}</Text>
-                : busy && !snap ? null : retry ? <ActionButton icon="RefreshCw" label={remote?.unreachable ? m.status_check_availability() : m.status_retry()} onPress={refresh} />
+              {busy && !snap ? null : retry ? <ActionButton icon="RefreshCw" label={remote?.unreachable ? m.status_check_availability() : m.status_retry()} onPress={refresh} />
                 : <ActionButton primary icon="Activity" label={m.status_pop_open()} onPress={() => openStatus()} />}
             </View>
           </ScrollView>

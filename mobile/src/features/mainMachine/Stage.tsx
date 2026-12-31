@@ -23,30 +23,30 @@ export const SETTLE: Ease = (x) => {
   return x <= 0 ? 0 : x >= 1 ? 1 : 1 - Math.exp(-6.2 * x) * Math.cos(8.4 * x);
 };
 
-function mix(a: number, b: number, t: number) { 'worklet'; return a + (b - a) * t; }
-function clamp(x: number) { 'worklet'; return Math.min(1, Math.max(0, x)); }
+export function mix(a: number, b: number, t: number) { 'worklet'; return a + (b - a) * t; }
+export function clamp(x: number) { 'worklet'; return Math.min(1, Math.max(0, x)); }
 /** Sobe e desce uma vez enquanto `x` vai de 0 a 1. */
-function bump(x: number) { 'worklet'; return x <= 0 || x >= 1 ? 0 : Math.sin(Math.PI * x); }
+export function bump(x: number) { 'worklet'; return x <= 0 || x >= 1 ? 0 : Math.sin(Math.PI * x); }
 
-interface Point { x: number; y: number }
-type Curve = [Point, Point, Point, Point];
+export interface Point { x: number; y: number }
+export type Curve = [Point, Point, Point, Point];
 /** A linha que sai para baixo e chega por cima. */
 function drop(p: Point, q: Point): Curve {
   'worklet';
   const y = (p.y + q.y) / 2;
   return [p, { x: p.x, y }, { x: q.x, y }, q];
 }
-function pathOf(c: Curve) {
+export function pathOf(c: Curve) {
   'worklet';
   return `M${c[0].x} ${c[0].y}C${c[1].x} ${c[1].y} ${c[2].x} ${c[2].y} ${c[3].x} ${c[3].y}`;
 }
-function pointAt(c: Curve, t: number): Point {
+export function pointAt(c: Curve, t: number): Point {
   'worklet';
   const u = 1 - t;
   const a = u * u * u, b = 3 * u * u * t, d = 3 * u * t * t, e = t * t * t;
   return { x: a * c[0].x + b * c[1].x + d * c[2].x + e * c[3].x, y: a * c[0].y + b * c[1].y + d * c[2].y + e * c[3].y };
 }
-function lengthOf(c: Curve) {
+export function lengthOf(c: Curve) {
   'worklet';
   let length = 0;
   let last = c[0];
@@ -57,7 +57,7 @@ function lengthOf(c: Curve) {
   }
   return length * 1.02;
 }
-function circle(x: number, y: number, r: number) {
+export function circle(x: number, y: number, r: number) {
   'worklet';
   return `M${x - r} ${y}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0`;
 }
@@ -76,7 +76,7 @@ export function useClock(running: boolean): SharedValue<number> {
 }
 
 /** Anda até `target`; o atraso vale só na ida. Com movimento reduzido, já nasce no fim. */
-function useTo(target: number, duration: number, delay = 0, easing: Ease = OUT): SharedValue<number> {
+export function useTo(target: number, duration: number, delay = 0, easing: Ease = OUT): SharedValue<number> {
   const still = useReducedMotion();
   const value = useSharedValue(still ? target : 0);
   useEffect(() => {
@@ -87,7 +87,7 @@ function useTo(target: number, duration: number, delay = 0, easing: Ease = OUT):
 }
 
 /** Segundos desde a última subida de `count`; parado, passa do fim de qualquer `bump`. */
-function usePulse(count: number, seconds: number): SharedValue<number> {
+export function usePulse(count: number, seconds: number): SharedValue<number> {
   const still = useReducedMotion();
   const value = useSharedValue(99);
   useEffect(() => {
@@ -195,10 +195,10 @@ export const Stage = memo(function Stage({ machines: all, picked, phase, beats, 
   </View>;
 });
 
-const AnimatedPath = Animated.createAnimatedComponent(Path);
+export const AnimatedPath = Animated.createAnimatedComponent(Path);
 // Traço maior que qualquer linha: só o deslocamento anda, porque a lista do tracejado não se anima no nativo.
-const WHOLE = 4000;
-const DASH = [2, 7];
+export const WHOLE = 4000;
+export const DASH = [2, 7];
 function flow(clock: number) { 'worklet'; return -((clock * 14) % 9); }
 
 /** Da marca até a máquina: pontilhada para as que esperam a escolha, cheia para a principal. */
@@ -349,7 +349,7 @@ function Tile({ icon, lit, steady = false, children }: { icon: IconName; lit: bo
     </View>
     {steady ? <TileLight /> : <Reveal on={lit} from={1} duration={400} delay={80} style={StyleSheet.absoluteFill}><TileLight /></Reveal>}
     {children}
-    <Icon name={icon} size={25} color={lit ? theme.ink.onAccent : c.text} />
+    <Icon name={icon} size={25} color={lit ? theme.ink.onAction : c.text} />
   </View>;
 }
 

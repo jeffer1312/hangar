@@ -17,6 +17,15 @@ pub struct Manifest {
     /// Linhas da fila durável que esperam entrega, na ordem, como a fila as grava.
     #[serde(default)]
     pub queue: Vec<serde_json::Value>,
+    /// Arquivos fora do git que a pessoa escolheu; só vão a quem disse que os recebe (`Intake::files`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<crate::extra::ExtraFile>,
+    /// Os itens da lista de ignorados que trouxeram os `files`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<String>,
+    /// Os `items` que não vieram porque a outra sessão da pasta já os trouxe: só valem se esta entrar na mesma.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub there: Vec<String>,
     pub source: SourceManifest,
 }
 

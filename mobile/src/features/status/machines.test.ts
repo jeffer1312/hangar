@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import * as m from '@hangar/core/src/paraglide/messages';
-import { PEER_STALE_MS, healthOf, peerIds, railMachines, type StatusMachine, type StatusSnapshot } from '@hangar/core';
-import { mergedHealth, railItems, remoteBad } from './machines';
+import { PEER_STALE_MS, healthOf, peerIds, railMachines, type Server, type StatusMachine, type StatusSnapshot } from '@hangar/core';
+import { mergedHealth, railItems, remoteBad, serverRailItems } from './machines';
 
 const NOW = 1_000_000_000;
 const machine = (id: string, extra: Partial<StatusMachine> = {}): StatusMachine =>
@@ -75,5 +75,27 @@ describe('trilho de máquinas', () => {
     // A daqui ganhou retrato novo: linha nova.
     expect(next[0]).not.toBe(first[0]);
     expect(railItems(local, { note: { snap: snap({ host }), at: NOW } }, NOW, first)![1]).not.toBe(first[1]);
+  });
+
+  it('trilho por servidores do app mostra todos os PCs próprios mesmo sem peers no servidor ativo', () => {
+    const s1: Server = { id: 's1', label: 'Casa', baseUrl: 'https://casa.test', token: 't1' };
+    const s2: Server = { id: 's2', label: 'Notebook', baseUrl: 'https://note.test', token: 't2' };
+    const s3: Server = { id: 's3', label: 'VPS', baseUrl: 'https://vps.test', token: 't3' };
+    const onlyLocal = snap({ host, attention: [bad()], machines: [machine('casa', { this_machine: true })] });
+    expect(serverRailItems([s1], 's1', 's1', { kind: 'ok', label: 'Casa', snap: onlyLocal }, {}, new Set(), NOW)).toBeNull();
+    const items = serverRailItems(
+      [s1, s2, s3],
+      's1',
+      's1',
+      { kind: 'down', label: 'Casa' },
+      { s2: { snap: snap({ host, attention: [bad(), bad()] }), at: NOW - 1000 } },
+      new Set(['s3']),
+      NOW,
+    )!;
+    expect(items.map((it) => [it.id, it.label, it.local, it.serverId, it.bad, it.unreachable])).toEqual([
+      ['s1', 'Casa', true, 's1', 0, true],
+      ['s2', 'Notebook', false, 's2', 2, false],
+      ['s3', 'VPS', false, 's3', 0, true],
+    ]);
   });
 });

@@ -47,7 +47,7 @@ export function Button({ kind = 'primary', label, onPress, disabled = false, loa
   const look = kind === 'primary'
     ? { backgroundColor: disabled ? c.inset : c.accent, borderColor: 'transparent' }
     : { backgroundColor: superficie(theme, 0.6), borderColor: kind === 'danger' ? withAlpha(danger, 0.35) : c.border };
-  const color = kind === 'primary' ? (disabled ? c.faint : theme.ink.onAccent) : kind === 'danger' ? danger : c.accentText;
+  const color = kind === 'primary' ? (disabled ? c.faint : theme.ink.onAction) : kind === 'danger' ? danger : c.accentText;
   return <Pressable onPress={onPress} disabled={disabled || loading} accessibilityRole="button" accessibilityLabel={label}
     accessibilityState={{ disabled: disabled || loading, busy: loading }}
     style={({ pressed }) => [styles.button, look, kind !== 'primary' && disabled && { opacity: 0.5 }, pressed && { opacity: 0.8 }]}>
@@ -70,7 +70,7 @@ export function Check({ checked, label, onToggle, disabled }: { checked: boolean
   return <Pressable onPress={onToggle} disabled={disabled} accessibilityRole="checkbox" accessibilityLabel={label}
     accessibilityState={{ checked, disabled: !!disabled }} hitSlop={6} style={styles.check}>
     <View style={[styles.box, checked ? { backgroundColor: c.accent, borderColor: c.accent } : { borderColor: c.borderStrong }]}>
-      {checked ? <Icon name="Check" size={14} color={theme.ink.onAccent} /> : null}
+      {checked ? <Icon name="Check" size={14} color={theme.ink.onAction} /> : null}
     </View>
     <Text style={[styles.checkText, { color: c.text }]}>{label}</Text>
   </Pressable>;

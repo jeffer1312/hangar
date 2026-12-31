@@ -78,7 +78,7 @@ impl<'de> Deserialize<'de> for ThemeId {
 #[serde(rename_all = "snake_case")]
 pub enum SidebarHeight { Full, Content }
 
-/// Largura das abas: a fixa de sempre, a do conteúdo (com a fixa como máximo) ou a digitada em `tab_custom_width`.
+/// Clássico ajusta a faixa, Automático mede o conteúdo e Personalizado fixa `tab_custom_width`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TabWidth { Auto, Custom, #[serde(other)] Classic }
@@ -181,6 +181,11 @@ pub enum ThinkingTools { None, Search, All }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AskHighlight { Accent, Amber }
+
+/// Moldura da janela: as barras num plano só com o conteúdo numa folha, ou cada área separada por uma linha.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowLayout { Sheet, Divided }
 
 /// Botões das letras sob as perguntas da resposta: o discreto de antes ou o destacado, na cor de destaque.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -297,6 +302,7 @@ impl Default for CentralWidgets {
 #[serde(default)]
 pub struct Appearance {
     pub panels: Panels,
+    pub window_layout: WindowLayout,
     pub theme: ThemeMode,
     pub palette: Palette,
     /// Tema pronto ou do usuário em uso; ausente, vale a `palette` (Clássico ou Neutro), como antes dos temas.
@@ -332,6 +338,8 @@ pub struct Appearance {
     /// Respondeu ao aviso do visual novo (`app::new_look`); só quem tem `before_themes` o vê.
     #[serde(default)]
     pub new_look_asked: bool,
+    /// Clássico com as cores anteriores à paleta grafite. Decidido uma vez, na leitura do arquivo que ainda não tem o campo.
+    pub classic_before: bool,
     /// Pixels somados a todo texto do app, interface e conversa (0–4).
     pub ui_text_offset: u8,
     pub line_height: u16,
@@ -444,10 +452,10 @@ pub struct Appearance {
     pub assistant_video_seen: bool,
 }
 
-const DEFAULT: Appearance = Appearance { panels: Panels::Attached, theme: ThemeMode::Dark, palette: Palette::Classic, theme_id: None,
+const DEFAULT: Appearance = Appearance { panels: Panels::Attached, window_layout: WindowLayout::Sheet, theme: ThemeMode::Dark, palette: Palette::Classic, theme_id: None,
     desktop_text: DesktopText::Desktop, dark: MODE_COLORS, light: MODE_COLORS, transparency: 40, surface_material: SurfaceMaterial::Glass, solidity: 70,
     background: Background::Plain, background_effect: crate::effects::BackgroundEffect::None, background_scope: BackgroundScope::Everywhere, wallpaper: Wallpaper::Window, reading: Reading::Auto, sheet_solidity: 60, text_contrast: 30,
-    font: Font::System, text_size: 100, before_themes: false, new_look_asked: false, ui_text_offset: 0, line_height: 100, column: 100, sidebar_height: SidebarHeight::Full,
+    font: Font::System, text_size: 100, before_themes: false, new_look_asked: false, classic_before: false, ui_text_offset: 0, line_height: 100, column: 100, sidebar_height: SidebarHeight::Full,
     navigation: Navigation::Sidebar, show_remote_tabs: true, sidebar_width: None, ticket_detail_width: None, coord_panel_size: None, sidebar_compact: false, tabs_full: false, tab_width: TabWidth::Classic, tab_custom_width: 180, tab_preview: false, tabs_working_first: false, tabs_recent_first: false, manual_order: false, music_player: MusicPlayer::Hidden, live_corner: [16., 16.],
     side_width: 300., side_browser_width: None, terminal_height: 260.,
     tool_look: ToolLook::Classic, task_list: true, task_list_default_on: true, thinking_tools: ThinkingTools::Search, thinking_collapsed: true, table_chart: false, conversation_beta: false, claude_code_mode: false, central_beta: false, central_widgets: CENTRAL_WIDGETS_DEFAULT, central_motion_paused: false, ask_highlight: AskHighlight::Accent, answer_buttons: AnswerButtons::Prominent, composer_pills: ComposerPills::Bordered, composer_button: ComposerButton::Auto,
@@ -484,7 +492,7 @@ impl Appearance {
 
     /// "Voltar ao padrão" do web: não mexe em tema, fonte, fundo, painéis nem no jeito da conversa.
     pub fn reset_keeping_choices(self) -> Self {
-        Self { panels: self.panels, font: self.font, theme: self.theme, palette: self.palette, theme_id: self.theme_id, before_themes: self.before_themes, new_look_asked: self.new_look_asked, desktop_text: self.desktop_text,
+        Self { panels: self.panels, window_layout: self.window_layout, font: self.font, theme: self.theme, palette: self.palette, theme_id: self.theme_id, before_themes: self.before_themes, new_look_asked: self.new_look_asked, desktop_text: self.desktop_text,
             surface_material: self.surface_material,
             background: self.background, background_effect: self.background_effect, background_scope: self.background_scope, wallpaper: self.wallpaper, tool_look: self.tool_look, task_list: self.task_list, task_list_default_on: self.task_list_default_on,
             thinking_tools: self.thinking_tools, thinking_collapsed: self.thinking_collapsed, table_chart: self.table_chart, answer_buttons: self.answer_buttons, conversation_beta: self.conversation_beta, claude_code_mode: self.claude_code_mode, central_beta: self.central_beta, central_widgets: self.central_widgets, central_motion_paused: self.central_motion_paused, navigation: self.navigation, show_remote_tabs: self.show_remote_tabs, sidebar_width: self.sidebar_width, ticket_detail_width: self.ticket_detail_width, coord_panel_size: self.coord_panel_size, sidebar_compact: self.sidebar_compact, live_corner: self.live_corner,
@@ -820,7 +828,14 @@ pub fn load() -> Result<Appearance, String> {
             Ok(first)
         }
         Err(e) => Err(e.to_string()),
-        Ok(bytes) => parse(&bytes),
+        Ok(bytes) => {
+            let appearance = parse(&bytes)?;
+            // Gravado já: a configuração compartilhada leva o arquivo campo a campo, e outra máquina decidiria sem as cores daqui.
+            if !classic_decided(&bytes) && let Err(e) = write(&path, &appearance) {
+                crate::log_line(&format!("appearance classic_before ({}): {e}", path.display()));
+            }
+            Ok(appearance)
+        }
     }
 }
 
@@ -852,14 +867,27 @@ fn has_state(dir: &std::path::Path) -> bool {
 /// Aparência de quem ainda não gravou nenhuma: instalação existente fica no visual de antes; a nova, no padrão novo.
 fn first_appearance(existing: bool) -> Appearance { Appearance { before_themes: existing, ..DEFAULT } }
 
-/// Lê o arquivo gravado: corta os valores fora da faixa e liga a lista de tarefas uma vez para quem a tinha desligada
-/// antes de ela nascer ligada.
+/// Destaque ou tinta escolhidos sobre o Clássico: o resto das cores vem do tema, e mudá-lo mudaria o que a pessoa montou.
+pub(crate) fn recolored_classic(a: &Appearance) -> bool {
+    crate::themes::active_id(a) == hangar_themes::builtin::CLASSIC
+        && [a.dark, a.light].iter().any(|c| c.accent != Swatch::Preset(0) || c.tint != Swatch::Preset(0))
+}
+
+fn classic_decided(bytes: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    struct Decided { classic_before: Option<bool> }
+    serde_json::from_slice::<Decided>(bytes).is_ok_and(|file| file.classic_before.is_some())
+}
+
+/// Lê o arquivo gravado: corta os valores fora da faixa, liga a lista de tarefas uma vez para quem a tinha desligada
+/// antes de ela nascer ligada e decide uma vez as cores do Clássico.
 fn parse(bytes: &[u8]) -> Result<Appearance, String> {
     let mut appearance = serde_json::from_slice::<Appearance>(bytes).map(Appearance::clamped).map_err(|e| e.to_string())?;
     if !appearance.task_list_default_on {
         appearance.task_list = true;
         appearance.task_list_default_on = true;
     }
+    if !classic_decided(bytes) { appearance.classic_before = recolored_classic(&appearance); }
     Ok(appearance)
 }
 
@@ -903,6 +931,28 @@ pub fn changed_on_disk() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_classic_recolored_before_the_new_palette_keeps_the_previous_colors() {
+        let accent = ModeColors { accent: Swatch::Preset(3), ..MODE_COLORS };
+        let tint = ModeColors { tint: Swatch::Preset(1), ..MODE_COLORS };
+        let without_field = |a: Appearance| {
+            let mut file = serde_json::to_value(a).unwrap();
+            file.as_object_mut().unwrap().remove("classic_before");
+            parse(&serde_json::to_vec(&file).unwrap()).unwrap().classic_before
+        };
+        for (kept, a) in [
+            (true, Appearance { dark: accent, ..DEFAULT }), (true, Appearance { light: tint, ..DEFAULT }),
+            (false, DEFAULT), (false, Appearance { text_size: 123, navigation: Navigation::BottomTabs, ..DEFAULT }),
+            (false, Appearance { dark: accent, palette: Palette::Neutral, ..DEFAULT }),
+            (false, Appearance { dark: accent, theme_id: Some(ThemeId::intern("claude")), ..DEFAULT }),
+        ] { assert_eq!(without_field(a), kept, "{a:?}"); }
+        // Já decidido: escolher uma cor depois não traz a paleta anterior.
+        for classic_before in [false, true] {
+            let a = Appearance { dark: accent, classic_before, ..DEFAULT };
+            assert_eq!(parse(&serde_json::to_vec(&a).unwrap()).unwrap(), a);
+        }
+    }
 
     #[test]
     fn an_existing_installation_keeps_the_look_from_before_the_themes() {
@@ -1164,6 +1214,13 @@ mod tests {
         let text = serde_json::to_string(&custom).unwrap();
         assert!(text.contains("\"#12ab9f\""));
         assert_eq!(serde_json::from_str::<Appearance>(&text).unwrap(), custom);
+    }
+
+    #[test]
+    fn window_layout_starts_on_the_sheet_and_survives_the_reset() {
+        assert_eq!(serde_json::from_str::<Appearance>(r#"{"panels":"attached"}"#).unwrap().window_layout, WindowLayout::Sheet);
+        let divided: Appearance = serde_json::from_str(r#"{"window_layout":"divided"}"#).unwrap();
+        assert_eq!(divided.reset_keeping_choices().window_layout, WindowLayout::Divided);
     }
 
     #[test]

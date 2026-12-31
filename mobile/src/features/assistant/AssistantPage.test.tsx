@@ -352,6 +352,21 @@ it('o que ele acompanha: interruptores, horas e a lista do que ignorar gravam s�
   await until(() => expect(sent('casa.test', '/api/assistant/settings', 'PUT').at(-1)).toEqual({ ignored: ['@bot alerta'] }));
 });
 
+it('o que ficaram de entregar só tem interruptor quando o servidor manda o campo', async () => {
+  const watch = { ...baseSettings(), watch_waiting: true, watch_promised: true, watch_hangar: true, pending_after_hours: 4, ignored: [] };
+  states['casa.test'].settings = watch;
+  await mount(); await opened();
+  await until(() => expect(host.textContent).toContain(m.assistant_watch_promised()));
+  expect(host.textContent).not.toContain(m.assistant_watch_owed());
+  await act(async () => root.unmount());
+  host = document.createElement('div'); root = createRoot(host);
+  states['casa.test'].settings = { ...watch, watch_owed: true };
+  await mount(); await opened();
+  await until(() => expect(checked(m.assistant_watch_owed())).toBe('true'));
+  await act(async () => find(m.assistant_watch_owed())!.click());
+  await until(() => expect(sent('casa.test', '/api/assistant/settings', 'PUT')).toEqual([{ watch_owed: false }]));
+});
+
 it('servidor sem o que ele acompanha não mostra a seção; a gravação que falha volta o interruptor', async () => {
   await mount(); await opened();
   expect(host.textContent).not.toContain(m.assistant_watch_title());

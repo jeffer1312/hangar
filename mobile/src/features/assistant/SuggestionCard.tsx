@@ -329,7 +329,7 @@ function LaunchButton({ label, icon, phase, onPress }: { label: string; icon: Ic
   const { theme } = useUnistyles();
   const reduced = useReducedMotion();
   const [width, setWidth] = useState<number | undefined>();
-  const ink = theme.ink.onAccent;
+  const ink = theme.ink.onAction;
   const enter = reduced ? undefined : fadeIn;
   // O Tap põe o estilo dentro do Pressable: quem cresce na barra é esta caixa.
   return <View style={styles.grow}><Tap onPress={onPress} disabled={phase !== 'idle'} label={label} scale={0.97} hitSlop={6}
@@ -351,8 +351,8 @@ function OpenButton({ label, onPress }: { label: string; onPress: () => void }) 
   return <Animated.View entering={reduced ? undefined : fadeIn} style={styles.grow}>
     <Tap onPress={onPress} label={label} scale={0.97} hitSlop={6} style={[styles.primary, { backgroundColor: theme.tokens.status.success }]}>
       <View style={styles.primaryRow}>
-        <Icon name="ExternalLink" size={14} color={theme.ink.onAccent} />
-        <Text style={[styles.primaryText, { color: theme.ink.onAccent }]}>{label}</Text>
+        <Icon name="ExternalLink" size={14} color={theme.ink.onStatus} />
+        <Text style={[styles.primaryText, { color: theme.ink.onStatus }]}>{label}</Text>
       </View>
     </Tap>
   </Animated.View>;

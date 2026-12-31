@@ -652,7 +652,7 @@ pub(super) fn card_background(own_theme: bool) -> Option<(u8, u8, u8)> {
     let a = crate::appearance::get();
     if a.busy_background() { return Some(hsla_rgb(theme::page_backdrop())); }
     if a.background == crate::appearance::Background::Plain && a.effective_reading() != crate::appearance::Reading::Sheet {
-        return Some(hsla_rgb(theme::background()));
+        return Some(hsla_rgb(theme::page_background()));
     }
     None
 }
@@ -744,7 +744,7 @@ pub(super) struct ThemeKey { surface: (u8, u8, u8), dark: bool, colors: [Hsla; 1
 fn theme_key(bg: Option<(u8, u8, u8)>) -> ThemeKey {
     let look = crate::appearance::get();
     let surface = bg.unwrap_or_else(|| {
-        let base = theme::background();
+        let base = theme::page_background();
         hsla_rgb(if look.effective_reading() == crate::appearance::Reading::Sheet { base.blend(theme::sheet()) } else { base })
     });
     ThemeKey { surface, dark: theme::is_dark(), colors: palette(), font: look.font.family(), text: super::scaled_metrics(false), bg }

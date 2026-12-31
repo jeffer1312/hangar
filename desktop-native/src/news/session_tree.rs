@@ -41,7 +41,7 @@ fn row(i: usize, asking: bool) -> Stateful<Div> {
     let el = app::session_row_frame(SharedString::from(format!("news-tree-row-{i}")), false).items_start()
         .child(chrome::session_avatar(&look, 20., None))
         .child(app::session_row_text()
-            .child(app::list_session_name(tr_shared(names[i], &[]), false))
+            .child(app::list_session_name(tr_shared(names[i], &[])))
             .child(app::session_row_summary(sub, if asks { theme::waiting() } else { theme::muted() }, 1)));
     app::group_edge(el, GroupLines::Tree, i == names.len() - 1, None, false)
 }

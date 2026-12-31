@@ -1187,6 +1187,35 @@
   }
  },
  {
+  "name": "connect_assistant",
+  "description": "Pede ao dono para ligar no Hangar a página do assistente próprio dele, por um cartão no app do computador (espera até 10 min). Só a pedido do dono e com a página já no ar. `status`: `connected` (o dono aceitou e a chave da página foi emitida; o app dele grava em seguida), `declined` ou `timed_out`. A chave nunca vem aqui. Contrato da página: `hangar_help(\"own_assistant\")`.",
+  "inputSchema": {
+   "properties": {
+    "name": {
+     "description": "Nome do assistente, como aparece no botão da barra (até 40 caracteres)",
+     "title": "Name",
+     "type": "string"
+    },
+    "url": {
+     "description": "Endereço completo da página: https, ou http desta máquina (127.0.0.1, localhost), sem usuário e senha",
+     "title": "Url",
+     "type": "string"
+    }
+   },
+   "required": [
+    "name",
+    "url"
+   ],
+   "title": "connect_assistantArguments",
+   "type": "object"
+  },
+  "outputSchema": {
+   "additionalProperties": true,
+   "title": "connect_assistantDictOutput",
+   "type": "object"
+  }
+ },
+ {
   "name": "vault_list",
   "description": "Lista entradas do cofre do dono (`name`, usuário, site e política `ask`|`free`), sem expor valores.",
   "inputSchema": {

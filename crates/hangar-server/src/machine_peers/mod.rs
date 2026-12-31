@@ -1,5 +1,6 @@
 //! Máquinas do dono, lista dos apps e alcance, sem passagem pelo backend Python.
 pub mod cli;
+pub mod connect_auto_link;
 pub mod connect_route;
 pub mod doctor;
 pub mod pairing;
@@ -251,16 +252,9 @@ impl Service {
             });
         }
         let id = self.identity();
-        let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, self.token.as_bytes());
         // A prova de aparelho é pública: sem o host, uma rede hostil a repassaria do endereço do Connect.
-        let signed = match &self.proof_host {
-            Some(host) => format!("{challenge}|{id}|{host}"),
-            None => format!("{challenge}|{id}"),
-        };
-        let digest = ring::hmac::sign(&key, signed.as_bytes());
-        Ok(
-            json!({"identificador":id,"prova":digest.as_ref().iter().map(|b|format!("{b:02x}")).collect::<String>()}),
-        )
+        let proof = hangar_peer_store::proof(&self.token, challenge, &id, self.proof_host.as_deref());
+        Ok(json!({"identificador":id,"prova":proof}))
     }
 }
 

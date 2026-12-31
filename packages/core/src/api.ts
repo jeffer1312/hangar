@@ -2084,7 +2084,7 @@ export function isNoResponse(e: unknown): boolean {
   return typeof e === 'object' && e !== null && _semResposta.has(e);
 }
 
-// Os 503 do `/input` que o servidor só dá antes de gravar; a mesma lista do `INPUT_REFUSED_BEFORE_WRITE` do nativo.
+// Os 503 do `/input` que o servidor só dá antes de gravar; a mesma lista do `INPUT_REFUSED_BEFORE_WRITE` de `hangar-api`.
 // Lista fechada: a fila da sessão que ainda abre grava e depois pode falhar com o código do ator, e reenviar duplicaria.
 const INPUT_REFUSED_BEFORE_WRITE = new Set(['server_starting', 'runtime_unhealthy', 'runtime_unavailable', 'runtime_watcher',
   'orq_runs_unavailable', 'codex_terminal_unadopted', 'codex_sidecar_invalid', 'claude_sidecar_invalid',
@@ -2730,7 +2730,7 @@ export async function getUpdateNotesEm(s: Server | null, fetcher?: typeof fetch)
 }
 
 /** Sobe junto com o `NEWS_APP_LEVEL` de `desktop-native/src/update/confirm.rs`. */
-export const NEWS_APP_LEVEL = 37;
+export const NEWS_APP_LEVEL = 39;
 
 /** Novidades das atualizações que este aparelho ainda não viu e este app sabe mostrar; `through` é o que marcar
  *  visto. Servidor sem a rota (404/405): `null`. */

@@ -5,7 +5,7 @@ import { fmtBytes } from './format';
 import type { Server } from './servers';
 import * as m from './paraglide/messages';
 
-export type MachineMoveRoute = 'lan' | 'saved' | 'connect';
+export type MachineMoveRoute = 'lan' | 'saved' | 'ssh' | 'connect';
 export interface MachineMoveRefusal { code: string; detail: string | null }
 export interface MachineMovePreview {
   machine: string;
@@ -18,18 +18,36 @@ export interface MachineMovePreview {
   untracked: number;
   bytes: number;
   /** `bytes`: o tamanho da conversa inteira; servidor de antes não o manda. */
-  conversation: { mode: 'native' | 'summary' | null; reason: string | null; bytes?: number };
+  /** `over`: no resumo por tamanho, quanto tirar dos arquivos novos para ela ir inteira. */
+  conversation: { mode: 'native' | 'summary' | null; reason: string | null; bytes?: number; over?: number };
   route: MachineMoveRoute | null;
   cwd_there: string | null;
   clone: boolean;
   ignored_deleted: string[];
   /** `keep`: não se refaz lá (`.env`, banco local, chave); vem primeiro. */
   ignored_left: { path: string; bytes: number; keep?: boolean }[];
+  /** Tudo que o git ignora na pasta; `null` = servidor de antes, que não leva arquivo nem grupo. */
+  ignored: MachineMoveIgnored[] | null;
+  /** O que é novo e vai com o git, se a pessoa não desmarcar; a pasta inteira nova é um item só. */
+  fresh: MachineMoveFresh[];
+  /** Recusada só pelo tamanho: quanto tirar dos arquivos novos para caber lá. */
+  over: number | null;
+  /** A pasta daqui sai quando a sessão vai. */
+  deletes: boolean;
+  /** Quanto cabe lá dos arquivos fora do git; `null` = a outra máquina não os recebe. */
+  files_room: number | null;
+  /** A pasta da sessão aqui: as sessões da mesma pasta dividem os arquivos. */
+  folder: string | null;
   warnings: MachineMoveRefusal[];
 }
 
-// A abertura do pacote lá pode levar o clone inteiro; a prévia só pergunta a B, sem reservar nada.
-const PREVIEW_WAIT = 20_000;
+/** `hint`: por que não vem marcado (pode ter senha, dá para refazer lá). `blocked`: não se lê aqui ou tem nome que o pacote não aceita. */
+export interface MachineMoveIgnored { path: string; bytes: number; keep: boolean; hint: 'secret' | 'rebuilt' | null; blocked: boolean }
+/** `packed`: o que pesa no pacote, já comprimido. `stays`: já ficou aqui quando outra sessão da pasta foi: a cópia de lá segue sem ele, e não dá para marcar. */
+export interface MachineMoveFresh { path: string; bytes: number; packed: number; stays: boolean }
+
+// Uma pasta com muito arquivo novo leva dezenas de segundos para ser medida.
+const PREVIEW_WAIT = 60_000;
 
 type Obj = Record<string, unknown>;
 const obj = (v: unknown): Obj | null => (v && typeof v === 'object' && !Array.isArray(v) ? v as Obj : null);
@@ -49,7 +67,7 @@ export function readMachineMovePreview(raw: unknown, machine: string): MachineMo
   const o = obj(raw) ?? {};
   const conv = obj(o.conversation);
   const mode = conv?.mode === 'native' || conv?.mode === 'summary' ? conv.mode : null;
-  const route = o.route === 'lan' || o.route === 'saved' || o.route === 'connect' ? o.route : null;
+  const route = o.route === 'lan' || o.route === 'saved' || o.route === 'ssh' || o.route === 'connect' ? o.route : null;
   return {
     machine: str(o.machine) ?? machine,
     ok: o.ok === true,
@@ -60,7 +78,7 @@ export function readMachineMovePreview(raw: unknown, machine: string): MachineMo
     staged: num(o.staged),
     untracked: num(o.untracked),
     bytes: num(o.bytes),
-    conversation: { mode, reason: str(conv?.reason), bytes: num(conv?.bytes) || undefined },
+    conversation: { mode, reason: str(conv?.reason), bytes: num(conv?.bytes) || undefined, ...(typeof conv?.over === 'number' ? { over: num(conv.over) } : {}) },
     route,
     cwd_there: str(o.cwd_there),
     clone: o.clone === true,
@@ -71,6 +89,22 @@ export function readMachineMovePreview(raw: unknown, machine: string): MachineMo
       // Servidor de antes da marca: vale o nome.
       return path ? [{ path, bytes: num(obj(e)?.bytes), ...((typeof keep === 'boolean' ? keep : IRREPLACEABLE.test(path)) ? { keep: true } : {}) }] : [];
     }),
+    ignored: Array.isArray(o.ignored) ? o.ignored.flatMap((e) => {
+      const item = obj(e);
+      const path = str(item?.path);
+      const hint = item?.hint === 'secret' || item?.hint === 'rebuilt' ? item.hint : null;
+      return path ? [{ path, bytes: num(item?.bytes), keep: item?.keep === true, hint, blocked: item?.blocked === true }] : [];
+    }) : null,
+    fresh: list(o.fresh).flatMap((e) => {
+      const item = obj(e);
+      const path = str(item?.path);
+      const bytes = num(item?.bytes);
+      return path ? [{ path, bytes, packed: typeof item?.packed === 'number' ? num(item.packed) : bytes, stays: item?.hint === 'stays' }] : [];
+    }),
+    over: typeof o.over === 'number' ? num(o.over) : null,
+    deletes: o.deletes === true,
+    files_room: typeof o.files_room === 'number' ? num(o.files_room) : null,
+    folder: str(o.folder),
     warnings: list(o.warnings).flatMap((w) => refusalOf(w) ?? []),
   };
 }
@@ -90,8 +124,28 @@ export async function getMachineMovePreview(server: Server, name: string, machin
   }
 }
 
-export function startMachineMove(server: Server, name: string, machine: string): Promise<{ id: string }> {
-  return apiFetchForServer<{ id: string }>(server, sessionPath(name), { method: 'POST', body: JSON.stringify({ machine }) }, PREVIEW_WAIT);
+/** A máquina aceita a sessão, inteira ou depois de a pessoa desmarcar arquivos novos. */
+export const machineMoveUsable = (p: MachineMovePreview): boolean => p.ok || p.over !== null;
+
+/** O que vai além da própria sessão: os arquivos fora do git, os novos que ficam aqui e as outras do grupo, cada uma com os da pasta dela. */
+export interface MachineMoveLoad { files: string[]; leave: string[]; also: { name: string; files: string[]; leave: string[] }[] }
+export interface MachineMoveStarted { id: string; others: { session: string; id: string | null; refusal: MachineMoveRefusal | null }[] }
+
+// Cada sessão do grupo confere o git daqui e reserva o nome lá antes da resposta.
+const START_WAIT = 90_000;
+
+/** Campo vazio não vai: o servidor de antes recusa o que não conhece. */
+export async function startMachineMove(server: Server, name: string, machine: string, load?: MachineMoveLoad): Promise<MachineMoveStarted> {
+  const filled = ({ files, leave }: { files: string[]; leave: string[] }) => ({ ...(files.length ? { files } : {}), ...(leave.length ? { leave } : {}) });
+  const body = { machine, ...(load ? filled(load) : {}), ...(load?.also.length ? { also: load.also.map((other) => ({ name: other.name, ...filled(other) })) } : {}) };
+  const raw = obj(await apiFetchForServer<unknown>(server, sessionPath(name), { method: 'POST', body: JSON.stringify(body) }, START_WAIT));
+  return {
+    id: str(raw?.id) ?? '',
+    others: list(raw?.others).flatMap((e) => {
+      const session = str(obj(e)?.session);
+      return session ? [{ session, id: str(obj(e)?.id), refusal: refusalOf(obj(e)?.refusal) }] : [];
+    }),
+  };
 }
 
 /** Só vale enquanto a mudança espera o fim do turno. */
@@ -173,6 +227,12 @@ const MOVE_CODE_TEXT: Record<string, () => string> = {
   machine_move_interrupted: m.machine_move_code_interrupted,
   machine_move_undone: m.machine_move_code_undone,
   group_move_pending: m.machine_move_code_group_move_pending,
+  machine_move_file_name: m.machine_move_code_file_name,
+  machine_move_file_unreadable: m.machine_move_code_file_unreadable,
+  machine_move_files_corrupt: m.machine_move_code_files_corrupt,
+  machine_move_files_io: m.machine_move_code_files_io,
+  machine_move_files_outdated: m.machine_move_code_files_outdated,
+  machine_move_files_unlisted: m.machine_move_code_files_unlisted,
 };
 
 /** A frase do código da mudança; `null` quando ele não tem. */
@@ -193,13 +253,9 @@ const SUMMARY_REASON: Record<string, () => string> = {
   no_space: m.machine_move_reason_no_space,
 };
 
-/** Como a conversa vai: inteira, com o tamanho, ou resumo com o motivo; `null` quando o servidor não disse. */
-export function machineMoveConversationText(c: MachineMovePreview['conversation']): string | null {
-  if (c.mode === 'native') return c.bytes ? `${m.machine_move_conversation_native()} · ${fmtBytes(c.bytes)}` : m.machine_move_conversation_native();
-  if (c.mode !== 'summary') return null;
-  const reason = c.reason ? (own(SUMMARY_REASON, c.reason) ? SUMMARY_REASON[c.reason]() : c.reason) : null;
-  return reason ? `${m.machine_move_conversation_summary()} · ${reason}` : m.machine_move_conversation_summary();
-}
+/** Por que a conversa vai em resumo; motivo novo aparece como veio. */
+export const machineMoveReasonText = (reason: string | null): string | null =>
+  reason ? (own(SUMMARY_REASON, reason) ? SUMMARY_REASON[reason]() : reason) : null;
 
 const LEFT_SHOWN = 4;
 
@@ -225,7 +281,7 @@ export function machineMoveCandidate(c: MachineMoveCandidateState, open: number)
     case 'failed': return { text: m.machine_move_status_unread({ error: c.error }), selectable: false };
   }
   const p = c.preview;
-  if (!p.ok) return { text: p.refusal ? machineMoveRefusalText(p.refusal) : m.machine_move_status_refused(), selectable: false };
+  if (!machineMoveUsable(p)) return { text: p.refusal ? machineMoveRefusalText(p.refusal) : m.machine_move_status_refused(), selectable: false };
   const repo = p.clone ? m.machine_move_status_clone() : m.machine_move_status_has_repo();
-  return { text: open > 0 ? `${repo} · ${m.machine_move_status_sessions({ n: open })}` : repo, selectable: true };
+  return { text: open > 0 ? `${repo} · ${open === 1 ? m.machine_move_sessions_one() : m.machine_move_status_sessions({ n: open })}` : repo, selectable: true };
 }

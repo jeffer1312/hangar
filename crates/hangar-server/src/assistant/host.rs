@@ -9,13 +9,15 @@ use hangar_api::chat::ChatEvent;
 use hangar_api::session::SessionRow;
 use hangar_core::clock::wall_now;
 use hangar_integrations::IntegrationConfig;
+use hangar_whatsapp::Reading;
 use hangar_zap::{VoiceEngine, ZapClient, ZapManager};
+use serde_json::Value;
 
 use super::Assistant;
 use super::engine::Classified;
 use super::service::Host;
 use super::service::followup::FollowedTurn;
-use super::service::host::{Attachments, RowFeed};
+use super::service::host::{Attachments, PersonalWhatsapp, RowFeed};
 use super::service::zap::OwnerNotice;
 use crate::claude_p::Output;
 use crate::groups::link_return;
@@ -23,6 +25,9 @@ use crate::groups::peers::PeerClient;
 use crate::list::hub::InternalSubscription;
 use crate::mcp::identity::ASSISTANT;
 use crate::routes::AppState;
+
+/// O teto de mensagens por leitura do serviço: a página traz as mais novas.
+const WATCHED_PAGE: u32 = 200;
 
 impl Host for AppState {
     fn assistant(&self) -> &Arc<Assistant> {
@@ -132,8 +137,36 @@ impl Host for AppState {
         Box::pin(async move { super::zap::owner_quiet(&self).await })
     }
 
+    fn quiet_hours(self: Arc<Self>) -> BoxFuture<'static, bool> {
+        Box::pin(async move { super::zap::quiet_hours(&self).await })
+    }
+
     fn zap_manager(self: Arc<Self>) -> Arc<ZapManager> {
         crate::zap_update::manager(&self)
+    }
+
+    fn assistant_here(self: Arc<Self>) -> BoxFuture<'static, bool> {
+        // A resposta guardada do zap: a nova pergunta a todos os peers.
+        Box::pin(async move { crate::zap_update::manager(&self).assistant_here().await })
+    }
+
+    fn personal_whatsapp(self: Arc<Self>) -> BoxFuture<'static, PersonalWhatsapp> {
+        Box::pin(async move {
+            let Some(whatsapp) = self.whatsapp.get() else { return PersonalWhatsapp::Absent };
+            match whatsapp.reading().await {
+                Reading::Absent => PersonalWhatsapp::Absent,
+                Reading::Down(reason) => PersonalWhatsapp::Down(reason),
+                Reading::On => PersonalWhatsapp::On,
+            }
+        })
+    }
+
+    fn personal_messages(self: Arc<Self>, chat: String, since: String, before: Option<String>) -> BoxFuture<'static, Result<Value, String>> {
+        Box::pin(async move {
+            let whatsapp = self.whatsapp.get().ok_or_else(|| "whatsapp_off".to_owned())?;
+            // Só o código: a frase do serviço pode citar a conversa.
+            whatsapp.messages(&chat, Some(&since), before.as_deref(), WATCHED_PAGE).await.map_err(|refusal| refusal.code)
+        })
     }
 
     fn call_voice(self: Arc<Self>, client: ZapClient, notice: Arc<dyn OwnerNotice>) -> Arc<dyn VoiceEngine> {

@@ -106,7 +106,7 @@ O dono vê um botão na conversa, abre em tela cheia, percorre as cenas, escolhe
 - **Comece por `action: "schema"`:** devolve o JSON Schema completo, o exemplo Tokyo Night e todas as regras de validação.
 - **Ações:** `schema`, `list` (embutidos `classic`, `neutral`, `tokyo-night`, `dark`, `dark-contraste`, `claro`, `claude`, `fiorde`, `vidro` + do usuário e `active`), `install` (`theme` objeto ou `path` `.hangar-theme`/`.json`, `fonts` opcional `{"fonts/Minha.ttf":"<base64>"}`, `apply` padrão `true`), `apply` (`id`), `export` (`id`; sem `path` devolve JSON; com `path` grava `.hangar-theme`), `remove` (`id`, só tema do usuário). `server` atua noutra máquina de `peers.json`.
 - **Formato (`format: 1`):** `id` (`a-z`, `0-9`, `-`, 2–40 chars), `name`, `description`, `author`, `dark` e/ou `light`, `fonts` (`ui`, `reading`, `mono`, `files`), `radii` (`panel` 0–40, `control` 0–24, `pill`), `accent_source` (`fixed`|`system`), `settings` (ex.: `{"navigation":"bottom_tabs","panels":"floating","tool_look":"claude_desktop","column":100,"composer_pills":"ghost","composer_button":"circle","ui_text_offset":2}`; `ui_text_offset` 0–4).
-- **Paleta:** obrigatórios `background`, `sidebar`, `surface`, `inset`, `hover`, `user_bubble`, `selected`, `popover`, `raised`, `text`, `text_muted`, `text_faint`, `accent`. Opcionais: `on_accent`, `line`, `line_strong`, `border`, `border_strong`, `floating_background`, `floating_sidebar`, `floating_surface`, `floating_bubble`, `accent_soft`, `accent_text`, `glow`, `tab_text`, `tab_active_background`, `tab_active_border`, `tab_background`, `tab_border`, `composer_background`, `composer_border`, `input_background`, `link`, `code_background`, `code_text`, `success`/`warning`/`danger`/`info` (`{color, text, background}`) e `syntax` (`keyword`, `function`, `type`, `string`, `comment`, `number`, `constant`, `variable`, `operator`, `punctuation`, `tag`, `attribute`).
+- **Paleta:** obrigatórios `background`, `sidebar`, `surface`, `inset`, `hover`, `user_bubble`, `selected`, `popover`, `raised`, `text`, `text_muted`, `text_faint`, `accent`. Opcionais: `on_accent`, `line`, `line_strong`, `border`, `border_strong`, `floating_background`, `floating_sidebar`, `floating_surface`, `floating_bubble`, `accent_soft`, `accent_text`, `glow`, `logo_middle`, `logo_inner`, `tab_text`, `tab_active_background`, `tab_active_border`, `tab_background`, `tab_border`, `composer_background`, `composer_border`, `input_background`, `link`, `code_background`, `code_text`, `success`/`warning`/`danger`/`info` (`{color, text, background}`) e `syntax` (`keyword`, `function`, `type`, `string`, `comment`, `number`, `constant`, `variable`, `operator`, `punctuation`, `tag`, `attribute`).
 - **Cores e contraste:** aceita `#rrggbb`, `#rrggbbaa`, `transparent`, `accent` ou `mix(<cor> 30%, <cor>)`. `background` deve ser opaco; `text` e `text_muted` exigem contraste >= 4,5:1 sobre `background`/`sidebar`/`surface`/`composer_background` (e `popover`/`tab_active_background` para `text`).
 - **Fontes embutidas:** Geist, Inter, JetBrains Mono, Geist Mono, Instrument Sans, Source Serif 4, Plus Jakarta Sans, IBM Plex Mono, Manrope (outra fonte precisa vir em `fonts.files`)."#,
     },
@@ -175,7 +175,7 @@ Quando o Ardia (Beta) está ligado e o navegador Ardia está aberto nesta máqui
 - **Pedido em uma frase:** "compara a tela" (ou "confere se a tela mudou só onde devia") = `before` com a `url` da tela, a mudança, `after`.
 - **Comparação em HTML:** além dos prints, o par guarda o HTML congelado (sem script, sem senha) de antes e depois; o `after` devolve em `compare` o caminho da página que rola inteira e marca o que mudou. O dono abre pelo cartão do fim do turno; `browser_open` com esse caminho abre no navegador da sessão (só quando o navegador é desta máquina).
 - **Tool ausente:** nos primeiros segundos da sessão o MCP do Hangar ainda pode estar conectando; procure a tool de novo antes de concluir que ela não existe.
-- **Limites:** serve para URLs que sobrevivem ao reload (para modais/estados transitórios, use `browser` com `shot`). Em sessão Claude com o interruptor da conversa ligado e página local aberta, edições sem `visual_check` disparam captura automática no fim do turno."#,
+- **Limites:** serve para URLs que sobrevivem ao reload (para modais/estados transitórios, use `browser` com `shot`)."#,
     },
     HelpEntry {
         topic: "sessions",
@@ -223,6 +223,24 @@ Quando o Ardia (Beta) está ligado e o navegador Ardia está aberto nesta máqui
 - Entradas com `policy: ask` aguardam aprovação do dono por até 10 min; aprovada, a mesma entrada sai sem novo pedido até o fim do turno, quando o Hangar reconhece o turno da sessão; senão (Kimi, Pi, omp e Antigravity com terminal, ou cofre em máquina de versão anterior), cada uso pede."#,
     },
     HelpEntry {
+        topic: "own_assistant",
+        aliases: &["assistente_proprio", "meu_assistente"],
+        summary: "Ligar no Hangar a página de um assistente do dono (`connect_assistant`) e o que a página combina com o app.",
+        tools: &["connect_assistant"],
+        doc: r#"# Assistente próprio — guia detalhado
+
+- **O que é:** uma página web do dono que abre numa aba do Hangar do computador, com botão na barra de cima. O dono liga pelo cartão; não peça a ele para colar endereço, senha ou token.
+- **`connect_assistant` (`name`, `url`):** chame com a página já no ar e testada. `https` ou, em `http`, só endereço desta máquina: fora disso o navegador não abre o microfone e o app não entrega a chave. O cartão aparece na conversa desta sessão no app do computador. `connected`: o dono aceitou e a chave foi emitida; o app grava em seguida. Peça a ele para conferir o botão na barra e, se não aparecer, peça de novo. `declined`: não peça de novo sem ele pedir. `timed_out`: ele não respondeu em 10 min; pergunte antes de repetir.
+- **A chave:** é só da página, sai em Configurações › Assistente e para de valer quando o dono troca para outro site (outro domínio ou porta) ou desliga o assistente. Você nunca a recebe, e não a procure em arquivo nem no navegador.
+- **Do lado da página**, só no quadro principal do endereço ligado:
+  - `window.hangarAssistant.features` lista o que este app atende; confira antes de pedir. `window.hangarAssistant.postMessage(JSON.stringify({type}))` manda o recado.
+  - `ready`: a página carregou e pode receber pedido (sem ele, a faixa não abre). `closed`: a conversa por voz acabou.
+  - `{"type": "session", "session": "nome"}` abre uma sessão no app (`máquina::nome` para outra máquina).
+  - `{"type": "access"}` pede a chave (com `access` em `features`). A resposta chega pelo evento da janela `hangar-assistant`, em `event.detail`: `{action: "access", url, token}`; `url` e `token` vêm nulos quando não há chave. Registre o ouvinte antes de pedir e peça a cada carga.
+  - O mesmo evento traz `{action: "talk"}` (começar ou encerrar a conversa) e `{action: "stop"}`.
+- **Usar a chave:** `Authorization: Bearer <token>` nas rotas do Hangar em `url`. Guarde só na memória da página ou, se ela tem servidor próprio, na memória dele: nada de URL, log, `localStorage` ou arquivo. Resposta 401: a chave foi trocada ou tirada; peça `access` uma vez e, sem chave nova, mostre que o acesso acabou."#,
+    },
+    HelpEntry {
         topic: "whatsapp",
         aliases: &["zap", "mensagens"],
         summary: "Leitura arquivada (`whatsapp_chats`/`read`/`search`), mídia sob demanda e regras de aprovação de `whatsapp_draft`.",
@@ -235,7 +253,7 @@ Quando o Ardia (Beta) está ligado e o navegador Ardia está aberto nesta máqui
 - **Rascunho (`whatsapp_draft`):** crie somente quando o dono pedir explicitamente o envio e mostre destino, texto e arquivo antes. Aceita `text` (até 4096 chars), `file` (absoluto, até 100 MB; bloqueia pastas ocultas exceto `~/.hangar/worktrees/`, `.env*`, `*.key`, `*.pem` e symlinks) e `reply_to`. Aguarda até ~9 min pela decisão do dono no app:
   - `sent`: enviado (se `edited: true`, informe que saiu `sent_text`, não o `text` original).
   - `declined` / `expired`: não enviado.
-  - `failed`: não enviado, exceto `error: unconfirmed` (pode ter saído).
+  - `failed`: não enviado, exceto `error: unconfirmed` ou `interrupted` (pode ter saído).
   - `sending`: aprovado e ainda saindo — confira depois em `whatsapp_read`.
   - Nunca recrie o mesmo rascunho sem novo pedido do dono (inclusive em erros que retornam `id` do rascunho)."#,
     },
@@ -286,7 +304,7 @@ Falta de tool não quer dizer que o Hangar não faz: o app chama rotas do servid
 - **Conta:** `GET …/conta` lista os destinos; `POST …/conta` `{"config_dir":"…"}` (Claude) ou `{"engine_account":"…"}` (motor).
 - **Terminal ou sem terminal:** `POST …/modo-execucao` `{"terminal":true}`. Recarregar: `POST …/recarregar`.
 - **Retomar e reabrir:** `POST …/resume` (`{"session_id":"<uuid>"}` opcional) retoma a conversa da sessão; sessão derrubada (estado `dead` em `sessions`): `POST …/reopen` (`?continue=1` segue o turno) ou `POST …/dismiss` para tirá-la da lista; com `lifecycle_id` na linha (queda do psmux no Windows), passe `?lifecycle_id=<valor>` nas duas (`&continue=1` junto para seguir o turno). Conversa arquivada: `new_session` com `resume`.
-- **Mover outra sessão de máquina:** `GET …/move/preview?machine=<id>`, depois `POST …/move` `{"machine":"<id>"}` com o mesmo destino. A própria: `continue_on_machine`.
+- **Mover outra sessão de máquina:** `GET …/move/preview?machine=<id>`, depois `POST …/move` `{"machine":"<id>"}` com o mesmo destino. Opcionais: `files` (itens de `ignored` da prévia que também vão; o que pode ter senha só com o sim do usuário), `leave` (itens de `fresh` que ficam aqui) e `also` `[{"name":"<outra do grupo>"}]`. A própria: `continue_on_machine`.
 - **Ocultar da lista (segue rodando):** `PUT …/hidden`; mostrar de novo: `DELETE …/hidden`.
 - **Encadear:** quando `<nome>` terminar o turno, `text` vai para `target`: `PUT …/then` `{"target":"<outra>","text":"…"}`; `DELETE …/then` desfaz.
 - **Têm tool:** renomear (`session_rename`), descrição (`session_description`), ligar filha já aberta (`pair` com `link: true`), fechar (`close_session`)."#,
