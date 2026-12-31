@@ -156,9 +156,7 @@ pub(crate) fn context_gauge(level: Option<chrome::ContextLevel>, window: Option<
 struct ContextCard<'a> {
     level: Option<chrome::ContextLevel>,
     window: Option<String>,
-    total: Option<f64>,
-    compact_at: Option<f64>,
-    left: Option<f64>,
+    status: Option<&'a crate::status::StatusFields>,
     line: Option<String>,
     change: Option<AnyElement>,
     limit: Option<Div>,
@@ -190,14 +188,10 @@ fn context_ruler(level: chrome::ContextLevel, total: Option<f64>, compact_at: Op
 }
 
 /// Uma medida com o total à direita, a barra das partes e a legenda.
-fn split_metric(name: String, headline: Option<String>, parts: Vec<(f64, Hsla, Div)>) -> Div {
-    let sum = parts.iter().map(|(share, ..)| share).sum::<f64>().max(1.);
-    let mut bar = div().w_full().h(px(5.)).flex().gap(px(1.)).rounded_full().overflow_hidden();
-    let mut legend = div().flex().flex_wrap().gap_x(px(12.)).gap_y(px(2.));
-    for (share, color, label) in parts {
-        bar = bar.child(div().h_full().min_w(px(3.)).flex_basis(relative((share / sum) as f32)).flex_shrink(1.).bg(color));
-        legend = legend.child(label.flex().items_center().gap(px(4.)).whitespace_nowrap());
-    }
+fn split_metric(name: String, headline: Option<String>, parts: Vec<(f64, Hsla, [Div; 2])>) -> Div {
+    let bar = costs::stack_bar(parts.iter().map(|(share, color, _)| (*share, *color)).collect()).h(px(5.)).gap(px(1.)).rounded_full();
+    let legend = div().flex().flex_wrap().gap_x(px(12.)).gap_y(px(2.)).children(parts.into_iter().map(|(_, color, label)| div().flex().items_center().gap(px(4.))
+        .whitespace_nowrap().child(costs::swatch(color).size(px(7.))).children(label)));
     div().flex().flex_col().gap(px(5.)).text_size(px(11.5)).text_color(theme::muted())
         .child(div().flex().items_center().justify_between().gap(px(8.)).text_size(px(12.)).text_color(theme::text())
             .child(div().min_w_0().truncate().child(name)).children(headline.map(|text| div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).child(text))))
@@ -206,7 +200,7 @@ fn split_metric(name: String, headline: Option<String>, parts: Vec<(f64, Hsla, D
 
 fn session_metrics(stats: &crate::api::dto::Stats) -> Vec<Div> {
     let strong = |text: String| div().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(text);
-    let swatch = |color: Hsla| div().size(px(7.)).flex_shrink_0().rounded(px(2.)).bg(color);
+    let plain = |text: String| div().child(text);
     let time = |ms: f64| side::duration(ms).replace('.', &tr("decimal"));
     let positive = |value: Option<f64>| value.filter(|v| *v > 0.);
     let mut groups = Vec::new();
@@ -215,31 +209,33 @@ fn session_metrics(stats: &crate::api::dto::Stats) -> Vec<Div> {
     if sum > 0 {
         let parts = tokens.into_iter().zip([(theme::success(), "ctx_card_cell_cache"), (theme::accent(), "ctx_card_cell_in"), (theme::warning(), "ctx_card_cell_out")])
             .filter(|(count, _)| *count > 0)
-            .map(|(count, (color, label))| (count as f64, color, div().child(swatch(color)).child(strong(side::quantity(count as f64))).child(tr(label)))).collect();
+            .map(|(count, (color, label))| (count as f64, color, [strong(side::quantity(count as f64)), plain(tr(label))])).collect();
         groups.push(split_metric(tr("ctx_card_tokens"), Some(tr("ctx_card_tokens_total").replace("{n}", &side::quantity(sum as f64))), parts));
     }
     let first = positive(stats.ttft_ms).map(|ms| tr("ctx_card_first_reply").replace("{t}", &time(ms)));
     let parts = [(stats.llm_ms, theme::accent(), "ctx_card_llm"), (stats.tool_ms, theme::muted().opacity(0.45), "ctx_card_tools")].into_iter()
-        .filter_map(|(ms, color, label)| positive(ms).map(|ms| (ms, color, div().child(swatch(color)).child(tr(label)).child(strong(time(ms)))))).collect::<Vec<_>>();
+        .filter_map(|(ms, color, label)| positive(ms).map(|ms| (ms, color, [plain(tr(label)), strong(time(ms))]))).collect::<Vec<_>>();
     if !parts.is_empty() { groups.push(split_metric(tr("ctx_card_time"), first, parts)); }
     let rate = |value: Option<f64>, exact: bool| positive(value).map(|v| format!("{}{}", if exact { "" } else { "~" }, v.round()));
     let now = rate(stats.tok_s_now, stats.tok_s_exact);
     let others = [(rate(stats.tok_s_recent, stats.tok_s_exact), "ctx_card_cell_recent"), (rate(stats.tok_s, false), "ctx_card_cell_average")].into_iter()
         .filter_map(|(value, label)| value.map(|value| div().flex().gap(px(4.)).whitespace_nowrap().child(tr(label)).child(strong(value)))).collect::<Vec<_>>();
     if now.is_some() || !others.is_empty() {
+        let unit = tr(if now.is_some() { "ctx_card_rate_unit" } else { "ctx_card_rate_unit_only" });
         groups.push(div().pt(px(10.)).border_t_1().border_color(theme::border()).flex().items_baseline().justify_between().gap(px(8.)).text_size(px(11.5)).text_color(theme::muted())
-            .child(div().flex().items_baseline().gap(px(4.)).children(now.map(|now| strong(now).text_size(px(15.)))).child(tr("ctx_card_rate_unit")))
+            .child(div().flex().items_baseline().gap(px(4.)).children(now.map(|now| strong(now).text_size(px(15.)))).child(unit))
             .child(div().flex().gap(px(12.)).children(others)));
     }
     groups
 }
 
-fn context_card(ContextCard { level, window, total, compact_at, left, line, change, limit, cost, cache, stats }: ContextCard) -> Div {
+fn context_card(ContextCard { level, window, status, line, change, limit, cost, cache, stats }: ContextCard) -> Div {
     let note = |text: String| div().text_size(px(12.)).text_color(theme::muted()).whitespace_normal().child(text);
     let head = div().flex().items_center().justify_between().gap(px(8.)).min_h(px(24.))
-        .child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::muted()).child(tr("ctx_card_window").to_uppercase()))
+        .child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::muted()).child(tr("accounts_engine_window").to_uppercase()))
         .children(change.map(|change| div().mr(px(-6.)).child(change)));
-    let left = left.filter(|left| *left > 0.);
+    let (total, compact_at) = (status.and_then(|s| s.ctx_total), status.and_then(|s| s.ctx_compact_at));
+    let left = compact_at.zip(status.and_then(|s| s.ctx_used)).map(|(at, used)| at - used).filter(|left| *left > 0.);
     let number = div().flex().items_end().justify_between().gap(px(10.))
         .child(div().min_w_0().flex().items_baseline().gap(px(8.)).child(big_percent(level))
             .children(window.map(|window| div().min_w_0().truncate().text_size(px(12.)).text_color(theme::muted()).child(window))))
@@ -256,7 +252,7 @@ fn context_card(ContextCard { level, window, total, compact_at, left, line, chan
     let cell = |label: String, value: Div, under: Option<String>| div().flex_1().min_w_0().px(px(18.)).py(px(11.)).flex().flex_col().gap(px(3.))
         .child(div().truncate().text_size(px(12.)).text_color(theme::muted()).child(label))
         .child(value.min_w_0().text_size(px(17.)).line_height(px(22.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()))
-        .children(under.map(|text| div().truncate().text_size(px(11.5)).text_color(theme::muted()).child(text)));
+        .children(under.map(|text| div().whitespace_normal().text_size(px(11.5)).text_color(theme::muted()).child(text)));
     let lasts = cache.map(|cache| crate::chat::cache_left(cache, side::now_seconds()));
     let expired = lasts.as_ref().is_some_and(|(_, _, label)| label.is_none());
     let pill = lasts.map(|(_, ending, label)| {
@@ -272,20 +268,23 @@ fn context_card(ContextCard { level, window, total, compact_at, left, line, chan
     let read = stats.map(|s| s.cache_read_tok).filter(|n| *n > 0).map(|n| tr("ctx_card_cache_read").replace("{n}", &side::quantity(n as f64)));
     let cache_cell = (share.is_some() || pill.is_some()).then(|| cell(tr("ctx_card_prompt_cache"),
         div().flex().items_center().gap(px(7.)).children(share.map(|share| div().flex_shrink_0().child(share))).children(pill), read));
-    let count = |n: u64, one: &str, many: &str| format!("{} {}", harness::grouped_number(n), tr(if n == 1 { one } else { many }));
-    let turns = stats.map(|s| count(s.turns, "ctx_card_cell_turn", "ctx_card_cell_turns"));
-    let calls = stats.map(|s| count(s.steps, "ctx_card_cell_call", "ctx_card_cell_calls"));
+    let count = |n: u64, one: String, many: String| format!("{} {}", harness::grouped_number(n), if n == 1 { one } else { many });
+    let turns = stats.map(|s| count(s.turns, tr_shared("usage_tile_turn", &[]), tr_shared("uso_num_turnos", &[])));
+    let calls = stats.map(|s| count(s.steps, tr("ctx_card_cell_call"), tr_shared("uso_num_chamadas", &[])));
     let cost_cell = match (cost, turns.zip(calls)) {
         (Some(cost), uses) => Some(cell(tr("row_layout_item_cost"), div().truncate().child(cost), uses.map(|(turns, calls)| format!("{turns} · {calls}")))),
         (None, Some((turns, calls))) => Some(cell(tr("usage_card_session"), div().truncate().child(turns), Some(calls))),
         (None, None) => None,
     };
     let split = cache_cell.is_some() && cost_cell.is_some();
-    let strip = (cache_cell.is_some() || cost_cell.is_some()).then(|| div().border_t_1().border_b_1().border_color(theme::border()).bg(theme::quiet_fill().opacity(0.5)).flex()
-        .children(cache_cell).children(cost_cell.map(|el| el.when(split, |el| el.border_l_1().border_color(theme::border())))));
     let metrics = stats.map(session_metrics).unwrap_or_default();
+    // Sem nada embaixo, a faixa é o pé do cartão e acompanha o canto dele.
+    let last = metrics.is_empty() && !expired;
+    let strip = (cache_cell.is_some() || cost_cell.is_some()).then(|| div().border_t_1().border_color(theme::border()).bg(theme::quiet_fill().opacity(0.5)).flex()
+        .map(|el| if last { el.rounded_b(px(11.)) } else { el.border_b_1() })
+        .children(cache_cell).children(cost_cell.map(|el| el.when(split, |el| el.border_l_1().border_color(theme::border())))));
     div().rounded(px(11.)).bg(theme::boxed()).flex().flex_col().child(hero).children(strip)
-        .when(expired, |el| el.child(note(tr("ctx_card_cache_expired_note")).px(px(18.)).pt(px(10.))))
+        .when(expired, |el| el.child(note(tr("ctx_card_cache_expired_note")).px(px(18.)).pt(px(10.)).when(metrics.is_empty(), |el| el.pb(px(12.)))))
         .when(!metrics.is_empty(), |el| el.child(div().px(px(18.)).pt(px(12.)).pb(px(14.)).flex().flex_col().gap(px(12.)).children(metrics)))
 }
 
@@ -343,9 +342,7 @@ impl Hangar {
             .child(self.render_compact_limit(cx)));
         if !before {
             let cost = status.as_ref().and_then(|s| s.cost_usd).map(|usd| self.money(usd));
-            let compact_at = status.as_ref().and_then(|s| s.ctx_compact_at);
-            let left = compact_at.zip(status.as_ref().and_then(|s| s.ctx_used)).map(|(at, used)| at - used);
-            return context_card(ContextCard { level, window, total: status.as_ref().and_then(|s| s.ctx_total), compact_at, left, line, change, limit, cost,
+            return context_card(ContextCard { level, window, status: status.as_ref(), line, change, limit, cost,
                 cache: crate::chat::last_cache(&self.chat.events), stats: self.stats.as_ref() }).into_any_element();
         }
         let cells = self.stats.as_ref().map(side::stats_cells).unwrap_or_default();
