@@ -360,6 +360,8 @@ function Get-Download([string]$url, [string]$arquivo, [int]$segundos, [switch]$R
                     $null = & $resta
                 }
                 if ($received -lt $total) { throw "a conexao caiu em $(Format-Received $received $total)" }
+                # O fim do arquivo so chega ao disco aqui.
+                try { $gravado.Dispose() } catch { throw "nao consegui gravar em $($arquivo): $($_.Exception.Message)" }
             } finally { $gravado.Dispose(); $fluxo.Dispose() }
             return
         } finally { if ($resp) { $resp.Close() } }
