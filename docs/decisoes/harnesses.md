@@ -1326,14 +1326,19 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
     Windows, num ConPTY aberto pelo servidor (`hangar_terminal_pty::console`), sem `env -i` nem tmux, e ele morre com o
     servidor. As opções vão em arquivo (`--settings <caminho>`). A primeira mensagem vai em arquivo no tmux, que recusa
     comando grande, e como argumento no Windows, cortada no meio acima de 28.000 bytes. Token, agente e primeira mensagem
-    são apagados no fim. A ligação do número de agente pode estar aberta ao mesmo tempo.
+    são apagados no fim. A ligação do número de agente pode estar aberta ao mesmo tempo. Na subida, o servidor fecha o `agy` e apaga os
+    arquivos da chamada que o anterior não viu acabar (`google::sweep`): só se a credencial da pasta é da porta dele, e só o processo anotado
+    nela, com pid e hora de começo.
+  - **A primeira mensagem aparece no `ps` desta máquina**, com as instruções, as notas e a memória dele, enquanto a chamada dura: ela é
+    argumento do `agy`. No arquivo do agente a voz não a lê, e pelo `voice_ready` não se provou que leia.
   - **MCP aquecido antes de ligar a voz.** A abertura manda chamar `voice_ready`, e o `/voice live` espera essa chamada
     (até 15 s): com o MCP frio, a primeira ferramenta falada falhava.
   - **Interrupção é do servidor.** A voz nem sempre para quando ele fala por cima: `BargeIn` esvazia a fila de fala e a
     segura até ele se calar. O quadro `C` do alto-falante também esvazia a fila, aqui e na ligação do WhatsApp.
   - **Só a ferramenta diz que algo foi feito.** A voz às vezes anuncia a ação sem chamar nada: o retrato mostra a ação
     só com a ferramenta chamada, e o aviso da regra "A voz disse e não fez" cobre o resto. Ação exige fala
-    dele nos últimos 60 s, e a mesma ação não sai duas vezes na mesma fala.
+    dele nos últimos 60 s, e a mesma ação não sai duas vezes na mesma fala. Enquanto ele fala, o envio e o plano que esperam não saem:
+    a fala medida no microfone conta como fala, não como ruído com teto.
   - **Nada é empurrado à voz**, porque ela comenta em voz alta o que se digita: nota e resultado de sessão vão na
     resposta da ferramenta seguinte. Ela não anuncia sozinha o resultado de uma sessão.
   - **A conversa vem do transcript do `agy`, nunca da tela.** `voice/google/talk.rs` lê o `transcript_full.jsonl` a cada segundo, só
@@ -1344,12 +1349,15 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
     vale a linha atrasada do transcript.
   - Medição em [voz do Google](#voz-ao-vivo-voz-do-google-assistente-e-fim-do-sim-31122026).
 - **Voz: "O que foi feito" e "a voz disse e não fez" saem do controlador, iguais nos dois fornecedores** (`controller/deeds.rs`).
-  - `done` só recebe o que a ferramenta devolveu com sucesso, no ponto em que ela devolve. Ferramenta nova que muda algo chama `did`;
-    leitura não chama. A do MCP do Hangar ganha a frase em `outside_deed`.
+  - `done` só recebe o que a ferramenta devolveu com sucesso, no ponto em que ela devolve. Ferramenta nova que muda algo chama `did`, ou
+    `did_anything` se pode ter mexido em qualquer coisa; leitura não chama. A do MCP do Hangar ganha a frase em `outside_deed`.
   - `claims::unfulfilled` é pura e, na dúvida, não avisa: pergunta, negação, relato de outro, coisa que não é sessão e nome que
     ela não reconhece não contam. Só fechar, interromper, abrir e enviar entram.
   - O aviso espera `claims::SETTLE` desde a fala e nunca sai com ferramenta em curso. Ação tentada explica o "fechando"; feita, o
-    "fechei"; comando ou rota que ninguém sabe o que mudou explica qualquer um; leitura de conversa na mesma fala também.
+    "fechei"; comando ou rota que ninguém sabe o que mudou explica qualquer um; leitura de conversa na mesma fala também. O que se sabe que
+    não mexe em sessão (guardar uma nota, acompanhar) não explica nenhum.
+  - O fim de uma ferramenta vai à chamada que a começou (`VoiceHub::tell` leva o número dela), nunca à seguinte.
+  - O erro de uma ação sai da tela na fala seguinte dele ou na próxima ação que dá certo; o da chamada, só com ela de pé.
   - O botão da ação só existe com a sessão certa na lista. O toque vale como pedido, sem fala, e o resultado vira nota para a voz.
   - O diário leva o tipo da ação e se havia nome, nunca a fala nem o nome.
   - Medição em [voz do Google](#voz-ao-vivo-voz-do-google-assistente-e-fim-do-sim-31122026).
@@ -1357,6 +1365,14 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   memória dele (`assistant::owner_context`), e as pendências, os cartões e o diário entram por uma rodada só da chamada, que
   acaba com ela. Assistente desligado, noutra máquina ou ilegível não impede a voz: ela diz o que falta. O que ele pede
   falando se faz na hora; cartão é só para o que ele quer decidir depois. Convidado não recebe nada disso.
+  - **Nota sobre projeto leva a máquina.** A sessão da conversa chega à Memória como `servidor::sessao` quando não é daqui, e o fato vai
+    para a Pessoal: pelo nome só, iria ao projeto da xará desta máquina. Nota Pessoal ou de Conhecimento não depende da sessão.
+  - **Corrigir não apaga o que uma sessão escreveu.** A nota feita pela voz é uma frase e troca inteira; a de uma sessão fica como está,
+    com a correção datada no fim.
+- **Voz: escrita por MCP também exige a fala do dono.** O `/mcp/` com a assinatura da voz (`voice_reads`), o `/mcp/assistant/` na rodada da
+  chamada e toda escrita de integração, inclusive a "sempre permitida" e a de outra máquina, recusam com `voice_not_asked` fora do
+  `spoken_turn`. Tool nova que só lê entra em `voice_reads`; fora da lista, ela conta como escrita. A liberação cai com a chamada, mesmo
+  parada no meio (`SpokenTurn`).
 - **Ligação do número de agente: o áudio passa pelo servidor, fora do `VoiceHub`, e a voz é Gemini (`agy`) ou Codex, à
   escolha do dono.** A ponte é o WS `/agente/chamada` do zap (`hangar-zap/src/call.rs`), ligado o tempo todo, porque
   sem ele o zap recusa a ligação: PCM s16le mono 16 kHz nos dois sentidos, e a fala do motor vai em quadros de 1920

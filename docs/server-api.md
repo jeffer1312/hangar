@@ -112,10 +112,16 @@ Veja [os horários, destinos e a retomada](USAGE.md#tarefas-agendadas).
 **Voz ao vivo:** `GET /api/voice/settings` traz `settings.provider` (`codex` ou `google`) e `providers`, com
 `{id, available, reason}` de cada um nesta máquina; `enabled` responde pelo escolhido. `reason` é `null` quando serve; senão,
 `codex_missing`, `no_account`, `google_missing` (sem o `agy`), `google_signed_out` (falta entrar na conta) ou `google_checking`
-(a conferência ainda corre: consulte de novo). `PUT` com `provider` troca o fornecedor; sem o campo, fica o gravado. Convidado não vê
+(a conferência ainda corre: consulte de novo). `PUT` com `provider` troca o fornecedor; sem o campo, fica o gravado. Na volta
+do Google ao Codex, se a `codex_account` gravada já não existe, vale a `default` (ou a primeira visível) e a resposta traz a que ficou; nos
+outros casos, conta que não existe volta 400 `unknown_account`. Convidado não vê
 `provider` nem `providers` e usa sempre o Codex. No WebSocket `/api/voice`, a abertura recusa com `error{code}` `google_missing` ou
 `google_signed_out`, e a chamada do Google acaba com `network` (sem caminho direto entre o aparelho e o servidor), `google_open` (a voz
 não abriu) ou `google_closed` (o `agy` encerrou a conversa). A oferta e a resposta WebRTC têm o mesmo formato nos dois fornecedores.
+
+`error` do `state` (`{"code", "text"}` ou `null`) vem da chamada ou de uma ação. O de uma ação some na fala seguinte dele ou na próxima ação
+que dá certo; o da chamada, quando `phase` volta a `live`. `phase` só é `live` com o aparelho conectado e, no Google, com o `agy` já
+ouvindo; áudio caído volta a `connecting` até a oferta seguinte.
 
 O `state` do WebSocket traz ainda três campos, iguais nos dois fornecedores; o cliente que não os conhece os ignora, e a tela segue sem eles
 quando o servidor não os manda:
@@ -135,4 +141,6 @@ de um aviso que já saiu não faz nada. O resultado da ação aparece em `done`,
 
 **Memória pela voz do dono:** as tools `memory_search`, `memory_read`, `memory_save` e `memory_forget` do `/mcp/` aceitam `sessao` quando quem
 chama é a voz: com ela, o projeto da sessão e as camadas Pessoal e Conhecimento; sem ela, só as camadas, e o pedido da memória do
-projeto volta `memory_voice_needs_session`. Escrita de integração pela voz fora do turno de uma fala do dono volta `voice_not_asked`.
+projeto volta `memory_voice_needs_session`. Pela voz, toda tool que muda algo
+(`memory_save`, `memory_forget`, `send`, `scheduled_tasks`, as do `/mcp/assistant/` na rodada da chamada e a escrita de integração, também a
+"sempre permitida" e a de outra máquina) volta `voice_not_asked` fora do turno de uma fala do dono.
