@@ -638,8 +638,7 @@ pub fn brain_badge(size_px: f32, icon_size: f32, live: Option<AnyElement>) -> Di
         // Parado acompanha a superfície do tema (sem tingir de azul no Neutro); ao vivo o pulso ganha a cor de destaque.
         None if theme::before_themes() => base.bg(theme::accent().alpha(0.16)).border_1().border_color(theme::accent().alpha(0.24))
             .child(small_icon(IconName::Brain, icon_size, theme::accent_text())),
-        None => base.bg(theme::raised()).border_1().border_color(theme::border_strong())
-            .child(small_icon(IconName::Brain, icon_size, theme::muted())),
+        None => base.child(small_icon(IconName::Brain, icon_size, theme::faint())),
     }
 }
 

@@ -96,15 +96,17 @@ pub(crate) fn agent_clock() -> Div {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn agent_card(id: SharedString, name: String, description: String, model: Option<String>, failed: bool,
     timer: Option<AnyElement>, mark: Option<AnyElement>, ending: Option<AnyElement>, cx: &App) -> Button {
+    let in_work = !theme::before_themes();
     let tint = if failed { theme::warning() } else { theme::muted() };
     let label = format!("{}: {name} · {description}", super::activity::web("tool_abrir_agente"));
     // Conversa nova: o cartão na largura do conteúdo, ícone solto, o estado antes do modelo e o modelo com o ponto.
     if crate::appearance::conversation_beta() {
         return Button::new(id)
-            .custom(ButtonCustomVariant::new(cx).color(theme::raised()).foreground(theme::text()).hover(theme::hover()).active(theme::hover()))
-            .max_w_full().h(px(40.)).p_0().rounded(px(10.))
+            .custom(ButtonCustomVariant::new(cx).color(if in_work { transparent_black() } else { theme::raised() }).foreground(theme::text()).hover(theme::hover()).active(theme::hover()))
+            .max_w_full().h(px(if in_work { 28. } else { 40. })).p_0().rounded(px(if in_work { 8. } else { 10. }))
             .accessibility_label(label)
-            .child(div().h_full().min_w_0().pl(px(12.)).pr(px(10.)).rounded(px(10.)).border_1().border_color(theme::border())
+            .child(div().h_full().min_w_0()
+                .map(|el| if in_work { el.pl(px(8.)).pr(px(4.)) } else { el.pl(px(12.)).pr(px(10.)).rounded(px(10.)).border_1().border_color(theme::border()) })
                 .flex().items_center().gap(px(10.)).text_size(px(13.))
                 .child(chrome::small_icon(IconName::Bot, 16., tint))
                 .child(div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).text_color(if failed { theme::warning() } else { theme::text() }).child(name))
@@ -116,8 +118,9 @@ pub(crate) fn agent_card(id: SharedString, name: String, description: String, mo
                 .child(chrome::small_icon(IconName::ExternalLink, 14., theme::faint())));
     }
     Button::new(id)
-        .custom(ButtonCustomVariant::new(cx).color(theme::boxed()).foreground(theme::text()).hover(theme::hover()).active(theme::hover()))
-        .w_full().h(px(38.)).px(px(10.)).rounded(px(9.)).border_1().border_color(theme::border())
+        .custom(ButtonCustomVariant::new(cx).color(if in_work { transparent_black() } else { theme::boxed() }).foreground(theme::text()).hover(theme::hover()).active(theme::hover()))
+        .w_full().h(px(if in_work { 28. } else { 38. })).px(px(if in_work { 7. } else { 10. })).rounded(px(9.))
+        .when(!in_work, |el| el.border_1().border_color(theme::border()))
         .accessibility_label(label)
         .child(div().w_full().min_w_0().flex().items_center().gap(px(8.)).text_size(px(13.))
             // Ladrilho de 18 com o ícone de 12, como o do Zeron.
@@ -292,8 +295,13 @@ pub(super) fn tree_row_drawn(last: bool, line: Button, below: Option<AnyElement>
 }
 
 /// As linhas do grupo aberto numa tabela com borda.
-pub(super) fn chip_table(rows: Vec<AnyElement>) -> Div {
-    chip_box().children(rows.into_iter().enumerate().map(|(n, row)| div().when(n > 0, |el| el.border_t_1().border_color(theme::border())).child(row)))
+pub(super) fn chip_table(rows: Vec<AnyElement>) -> Div { ruled(chip_box(), rows) }
+
+/// A caixa das chamadas dentro do bloco de trabalho, que já tem o fundo dele: sem borda. No visual de antes, a de Chips.
+pub(super) fn call_box() -> Div { if theme::before_themes() { chip_box() } else { div().flex().flex_col().rounded(px(8.)).overflow_hidden() } }
+
+pub(super) fn ruled(frame: Div, rows: Vec<AnyElement>) -> Div {
+    frame.children(rows.into_iter().enumerate().map(|(n, row)| div().when(n > 0, |el| el.border_t_1().border_color(theme::border())).child(row)))
 }
 
 impl Hangar {

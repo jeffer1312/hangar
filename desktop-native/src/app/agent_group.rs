@@ -356,19 +356,24 @@ impl Hangar {
         let counts = outcome_counts(&lines);
         let name = [title.clone(), facts.clone()].into_iter().chain(counts.iter().map(|(text, _)| text.clone())).filter(|text| !text.is_empty()).collect::<Vec<_>>().join(", ");
         let key = id.to_owned();
-        let head = line_button(format!("{id}-head"), 32., cx).toggled(open).accessibility_label(name)
+        // No bloco de trabalho a linha segue as colunas do resumo de pensamento: ícone, contagem, tempo e seta.
+        let block = !theme::before_themes();
+        let head = line_button(format!("{id}-head"), if block { 28. } else { 32. }, cx).when(block, |el| el.px(px(4.))).toggled(open).accessibility_label(name)
             .child(div().w_full().h_full().min_w_0().flex().items_center().gap(px(8.)).text_size(px(13.))
-                .child(chrome::small_icon(IconName::Bot, 14., theme::muted()))
-                .child(div().flex_shrink_0().font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(title))
-                .child(div().flex_1().min_w_0().truncate().text_color(theme::faint()).child(facts))
-                .children(counts.into_iter().map(|(text, color)| div().flex_shrink_0().text_color(color).child(text)))
+                .child(div().when(block, |el| el.w(px(24.)).flex_shrink_0().flex().justify_center())
+                    .child(chrome::small_icon(IconName::Bot, if block { 15. } else { 14. }, if block { theme::faint() } else { theme::muted() })))
+                .child(div().flex_shrink_0().font_weight(FontWeight::MEDIUM).text_color(if block { theme::muted() } else { theme::text() }).child(title))
+                .child(div().flex_1().min_w_0().truncate().when(block, |el| el.text_size(px(12.))).text_color(theme::faint()).child(facts))
+                .children(counts.into_iter().map(|(text, color)| div().flex_shrink_0().when(block, |el| el.text_size(px(12.))).text_color(color).child(text)))
+                .when(block, |el| el.child(div().w(px(TIME_W)).flex_shrink_0()))
                 .child(chevron(turn)))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(key.clone(), cx)));
         let body = (turn > 0.).then(|| {
             let max = lines.len() as f32 * (ROW + 1.) + BODY_MAX;
             folding(self.render_agent_lines(Area::Conversation, &lines, window, cx).pt(px(2.)), turn, max)
         });
-        div().w_full().max_w(px(GROUP_MAX_W)).flex().flex_col().p(px(4.)).rounded(px(12.)).border_1().border_color(theme::border()).bg(theme::boxed())
+        div().w_full().flex().flex_col()
+            .when(!block, |el| el.max_w(px(GROUP_MAX_W)).p(px(4.)).rounded(px(12.)).border_1().border_color(theme::border()).bg(theme::boxed()))
             .font_family(theme::ui_font()).child(head).children(body).into_any_element()
     }
 }
