@@ -172,7 +172,8 @@ async fn deliver(api: &Api, pending: &str, what: &Outgoing) -> Result<Value, Fai
         Outgoing::Approve { card, text } => (["assistant", "cards", card.as_str(), "approve"], text.as_ref().map(|text| json!({ "text": text }))),
         Outgoing::Resolve => (["assistant", "pendings", pending, "resolve"], None),
     };
-    api.server_send(reqwest::Method::POST, &path, body, SEND_TIMEOUT).await
+    let timeout = if matches!(what, Outgoing::Approve { .. }) { super::APPROVE_TIMEOUT } else { SEND_TIMEOUT };
+    api.server_send(reqwest::Method::POST, &path, body, timeout).await
 }
 
 impl Hangar {
@@ -331,8 +332,12 @@ impl Hangar {
                 match (what, result) {
                     (Outgoing::Approve { .. }, Ok(value)) => {
                         let card = serde_json::from_value::<Card>(value).ok();
-                        match card.as_ref().filter(|c| matches!(c.state, CardState::Failed | CardState::Uncertain)).map(state_text) {
-                            Some(text) => this.inbox_failed(&pending, text.unwrap_or_else(|| tr("assistant_err_uncertain")), cx),
+                        match card.as_ref().filter(|c| matches!(c.state, CardState::Failed | CardState::Uncertain | CardState::Open)).map(state_text) {
+                            Some(text) => {
+                                this.inbox_failed(&pending, text.unwrap_or_else(|| tr("assistant_err_uncertain")), cx);
+                                // Nada saiu e o cartão segue aberto: o texto escrito volta para mandar de novo.
+                                if card.as_ref().is_some_and(card_open) { this.assistant.inbox.restore_draft(&pending); }
+                            }
                             None => this.assistant.inbox.drop_row(&pending),
                         }
                         if let Some(card) = card { this.assistant_replace_card(card); }

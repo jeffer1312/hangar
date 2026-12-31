@@ -7,6 +7,7 @@ mod error;
 mod machine;
 pub mod media;
 mod overview;
+pub mod personal;
 pub mod prompt;
 mod schedule;
 mod steps;

@@ -322,7 +322,7 @@ impl Hangar {
             Some(row)
         } else { None };
         let state = state_text(card).map(|text| div().text_xs().text_color(match card.state {
-            CardState::Failed => theme::danger_text(), CardState::Uncertain => theme::warning(), _ => theme::muted() }).whitespace_normal().child(text));
+            CardState::Failed | CardState::Open => theme::danger_text(), CardState::Uncertain => theme::warning(), _ => theme::muted() }).whitespace_normal().child(text));
         let error = self.assistant.card_errors.get(&card.id).cloned().map(|e| error_line(format!("assistant-pending-card-error-{}", card.id), e));
         option_block(tr("assistant_pending_reply_title"), div().flex().flex_col().gap(px(6.)).child(draft).children(actions).children(state).children(error))
     }

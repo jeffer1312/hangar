@@ -526,9 +526,23 @@ pub enum RoundOrigin {
     /// acompanhamento dela.
     #[serde(rename = "session_followup")]
     SessionFollowUp { followup: String, session: String, event: FollowUpEvent },
+    /// Contatos vigiados do WhatsApp pessoal com mensagem nova.
+    #[serde(rename = "personal_whatsapp")]
+    PersonalWhatsapp { chats: Vec<WatchedChat> },
     /// Origem que esta versão não conhece: a rodada ainda se lê.
     #[serde(other)]
     Other,
+}
+
+/// Uma conversa vigiada do WhatsApp pessoal que acordou o Assistente. Sem o texto: a rodada o lê do `hangar-whatsapp`, e a
+/// mensagem não ganha outra cópia no disco.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchedChat {
+    pub jid: String,
+    pub name: String,
+    pub mode: WatchMode,
+    /// A mensagem nova mais antiga ainda sem rodada.
+    pub since: String,
 }
 
 /// Por que a sessão acompanhada pelo Assistente pediu uma rodada.
@@ -1068,11 +1082,15 @@ pub fn editable_field(arguments: &Value) -> Option<&'static str> {
     ["text", "body", "message"].into_iter().find(|key| arguments.get(key).is_some_and(Value::is_string))
 }
 
-/// O nome da origem de uma pendência para a tela: o da integração com esse id, "Hangar" para `hangar`, senão o próprio id.
+/// O nome da origem de uma pendência para a tela: o da integração com esse id, "Hangar" para `hangar`, "WhatsApp" para
+/// `whatsapp` (o número pessoal), senão o próprio id.
 #[must_use]
 pub fn source_name<'a>(source: &'a str, integrations: &'a [Integration]) -> &'a str {
     if source == "hangar" {
         return "Hangar";
+    }
+    if source == "whatsapp" {
+        return "WhatsApp";
     }
     integrations.iter().find(|i| i.id == source).map_or(source, |i| i.name.as_str())
 }

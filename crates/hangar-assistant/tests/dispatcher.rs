@@ -1,10 +1,11 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
-use hangar_api::assistant::{AgentMessage, FollowUpEvent, Round, RoundOrigin, RoundStatus, RoundTrigger, Settings};
+use hangar_api::assistant::{AgentMessage, FollowUpEvent, Round, RoundOrigin, RoundStatus, RoundTrigger, Settings, WatchMode, WatchedChat, WatchedContact, WhatsappNumber};
+use hangar_assistant::personal::{Look, Mark};
 use hangar_assistant::{Dispatcher, Error, Host, HostFuture, MESSAGES_MAX, NewFollowUp, Refused, RoundOutcome, Store};
 use hangar_scheduled_tasks::zone_or_utc;
 use tokio::sync::{Semaphore, mpsc};
@@ -15,10 +16,12 @@ fn at(s: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
 }
 
-/// Relógio parado em `now`; cada rodada avisa ao começar e só termina com uma licença do `gate`.
+/// Relógio parado em `now` até o teste o mover; cada rodada avisa ao começar e só termina com uma licença do `gate`.
 struct FakeHost {
     store: Arc<Store>,
-    now: DateTime<Utc>,
+    now: Mutex<DateTime<Utc>>,
+    /// Dá para atender os contatos vigiados.
+    personal_ready: AtomicBool,
     calls: mpsc::UnboundedSender<Call>,
     refused: mpsc::UnboundedSender<Vec<AgentMessage>>,
     gate: Arc<Semaphore>,
@@ -30,7 +33,7 @@ struct FakeHost {
 
 impl Host for FakeHost {
     fn now(&self) -> DateTime<Utc> {
-        self.now
+        *self.now.lock().unwrap()
     }
     fn timezone(&self) -> Tz {
         zone_or_utc(Some("America/Sao_Paulo"))
@@ -41,14 +44,17 @@ impl Host for FakeHost {
                 self.calls.send((trigger, since, origin)).unwrap();
                 panic!("host quebrado");
             }
-            let round = self.store.start_round_from(trigger, since, origin.clone(), self.now)?;
+            let round = self.store.start_round_from(trigger, since, origin.clone(), self.now())?;
             self.calls.send((trigger, since, origin)).unwrap();
             if self.panic_after_start.swap(false, Ordering::SeqCst) {
                 panic!("host quebrado no meio da rodada");
             }
             self.gate.acquire().await.unwrap().forget();
-            self.store.finish_round_with(&round.id, RoundStatus::Done, None, Vec::new(), RoundOutcome::default(), self.now)
+            self.store.finish_round_with(&round.id, RoundStatus::Done, None, Vec::new(), RoundOutcome::default(), self.now())
         })
+    }
+    fn personal_ready(&self) -> HostFuture<'_, bool> {
+        Box::pin(async { self.personal_ready.load(Ordering::SeqCst) })
     }
     fn refuse_messages(&self, messages: Vec<AgentMessage>) {
         self.refused.send(messages).unwrap();
@@ -71,7 +77,7 @@ fn setup(now: DateTime<Utc>) -> Setup {
     let (sender, calls) = mpsc::unbounded_channel();
     let (refuse, refused) = mpsc::unbounded_channel();
     let gate = Arc::new(Semaphore::new(0));
-    let host = Arc::new(FakeHost { store: store.clone(), now, calls: sender, refused: refuse, gate: gate.clone(),
+    let host = Arc::new(FakeHost { store: store.clone(), now: Mutex::new(now), personal_ready: AtomicBool::new(true), calls: sender, refused: refuse, gate: gate.clone(),
         panic_next: AtomicBool::new(false), panic_after_start: AtomicBool::new(false) });
     Setup { _dir: dir, store, calls, refused, gate, host }
 }
@@ -379,6 +385,109 @@ async fn dispatcher_scheduled_round_leaves_third_party_messages_for_their_own_ro
     let second = next_call(&mut s.calls).await.expect("a de terceiros");
     assert_eq!((second.0, second.2), (RoundTrigger::Manual, whatsapp(vec![message(19, "resuma o dia")])));
     no_more_calls(&mut s.calls).await;
+}
+
+/// A conversa vigiada do WhatsApp pessoal espera a vez do dono e roda sozinha, uma vez, sem mover o `since`.
+#[tokio::test(start_paused = true)]
+async fn dispatcher_personal_chat_runs_after_the_owner_once() {
+    let now = at("2026-12-15T09:00:00-03:00");
+    let mut s = setup(now);
+    let chat = queue_personal(&s.store, now);
+    s.gate.add_permits(10);
+    let (handle, dispatcher) = Dispatcher::new(s.store.clone(), s.host.clone());
+    handle.request(RoundTrigger::Owner);
+    tokio::spawn(dispatcher.run());
+
+    assert_eq!(next_call(&mut s.calls).await.map(|call| call.0), Some(RoundTrigger::Owner));
+    let origin = RoundOrigin::PersonalWhatsapp { chats: vec![chat] };
+    assert_eq!(next_call(&mut s.calls).await, Some((RoundTrigger::Manual, None, Some(origin))));
+    no_more_calls(&mut s.calls).await;
+    assert!(s.store.queued_personal().unwrap().is_empty());
+    assert_eq!(s.store.last_news_round().unwrap().unwrap().trigger, RoundTrigger::Owner);
+}
+
+#[tokio::test(start_paused = true)]
+async fn dispatcher_off_forgets_the_personal_chats() {
+    let now = at("2026-12-15T09:00:00-03:00");
+    let mut s = setup(now);
+    queue_personal(&s.store, now);
+    let settings = s.store.settings().unwrap();
+    s.store.save_settings(Settings { enabled: false, ..settings }, now).unwrap();
+    let (_handle, dispatcher) = Dispatcher::new(s.store.clone(), s.host.clone());
+    tokio::spawn(dispatcher.run());
+
+    no_more_calls(&mut s.calls).await;
+    assert!(s.store.queued_personal().unwrap().is_empty());
+}
+
+/// Uma conversa vigiada com mensagem à espera de rodada.
+fn queue_personal(store: &Store, now: DateTime<Utc>) -> WatchedChat {
+    let (jid, since) = ("5511999990012@s.whatsapp.net", at("2026-12-15T08:50:00-03:00"));
+    let contact = WatchedContact { number: WhatsappNumber::Personal, jid: jid.into(), name: "Ana".into(), mode: WatchMode::Draft };
+    store.set_watched_contacts(WhatsappNumber::Personal, vec![contact], now).unwrap();
+    store.personal_marks(&[jid.to_owned()], at("2026-12-15T08:00:00-03:00")).unwrap();
+    arrive(store, jid, since);
+    store.queued_personal().unwrap().pop().unwrap()
+}
+
+/// O vigia viu mensagem nova em `jid`.
+fn arrive(store: &Store, jid: &str, since: DateTime<Utc>) {
+    let look = Look { chat: jid.to_owned(), answered: None, news: Some((Mark { entered: since, at: since, ids: vec!["A1".into()] }, Some(since))) };
+    // Com a lista inteira: a conversa fora dela seria esquecida.
+    let watched: Vec<String> = store.settings().unwrap().watched_contacts.into_iter().map(|contact| contact.jid).collect();
+    let mark = store.personal_marks(&watched, since).unwrap().into_iter().find(|(known, _)| known == jid).unwrap().1;
+    assert!(store.personal_looked(jid, &mark, &look).unwrap());
+}
+
+/// No silêncio, sem o WhatsApp de pé ou com o Assistente noutra máquina, a conversa espera na fila e roda depois.
+#[tokio::test(start_paused = true)]
+async fn dispatcher_keeps_the_personal_chat_queued_until_it_can_be_served() {
+    let now = at("2026-12-15T09:00:00-03:00");
+    let mut s = setup(now);
+    let chat = queue_personal(&s.store, now);
+    s.host.personal_ready.store(false, Ordering::SeqCst);
+    s.gate.add_permits(10);
+    let (_handle, dispatcher) = Dispatcher::new(s.store.clone(), s.host.clone());
+    tokio::spawn(dispatcher.run());
+
+    no_more_calls(&mut s.calls).await;
+    assert_eq!(s.store.queued_personal().unwrap(), std::slice::from_ref(&chat), "nada saiu da fila");
+    s.host.personal_ready.store(true, Ordering::SeqCst);
+    let origin = RoundOrigin::PersonalWhatsapp { chats: vec![chat] };
+    assert_eq!(next_call(&mut s.calls).await, Some((RoundTrigger::Manual, None, Some(origin))));
+}
+
+/// O grupo espera meia hora entre as rodadas dele; a conversa direta, cinco minutos.
+#[tokio::test(start_paused = true)]
+async fn dispatcher_spaces_the_group_rounds_more_than_the_direct_ones() {
+    const ANA: &str = "5511999990012@s.whatsapp.net";
+    const MESA: &str = "120363000000000000@g.us";
+    let start = at("2026-12-15T09:00:00-03:00");
+    let mut s = setup(start);
+    let contact = |jid: &str| WatchedContact { number: WhatsappNumber::Personal, jid: jid.into(), name: "n".into(), mode: WatchMode::Draft };
+    s.store.set_watched_contacts(WhatsappNumber::Personal, vec![contact(ANA), contact(MESA)], start).unwrap();
+    s.store.personal_marks(&[ANA.to_owned(), MESA.to_owned()], start).unwrap();
+    s.gate.add_permits(10);
+    let (_handle, dispatcher) = Dispatcher::new(s.store.clone(), s.host.clone());
+    let both = |s: &Setup| {
+        arrive(&s.store, ANA, start);
+        arrive(&s.store, MESA, start);
+    };
+    let served = |call: Option<Call>| match call.and_then(|call| call.2) {
+        Some(RoundOrigin::PersonalWhatsapp { chats }) => chats.into_iter().map(|chat| chat.jid).collect::<Vec<_>>(),
+        other => panic!("rodada inesperada: {other:?}"),
+    };
+    both(&s);
+    tokio::spawn(dispatcher.run());
+    assert_eq!(served(next_call(&mut s.calls).await), [MESA, ANA]);
+
+    both(&s);
+    no_more_calls(&mut s.calls).await;
+    *s.host.now.lock().unwrap() = start + chrono::Duration::minutes(5);
+    assert_eq!(served(next_call(&mut s.calls).await), [ANA], "o grupo ainda espera");
+    no_more_calls(&mut s.calls).await;
+    *s.host.now.lock().unwrap() = start + chrono::Duration::minutes(30);
+    assert_eq!(served(next_call(&mut s.calls).await), [MESA]);
 }
 
 /// A sessão acompanhada espera a vez do dono, roda sozinha e não conta como a última rodada que olhou as novidades.

@@ -14,7 +14,7 @@ use crate::http::call_failure;
 
 mod wait;
 
-pub use wait::{DONT_REPEAT, DRAFT_MAYBE_CREATED, Declined, DraftPort, Progress, Read, wait_draft};
+pub use wait::{DONT_REPEAT, DRAFT_MAYBE_CREATED, Declined, DraftPort, Progress, Read, may_have_left, wait_draft};
 
 /// A versão da API do binário que traz a rota de envio por rascunho.
 pub const SEND_API: u32 = 2;

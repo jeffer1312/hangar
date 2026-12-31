@@ -127,6 +127,9 @@ pub fn proposal_preview(tool: &str, args: &Value, current_task: Option<&str>) ->
     if tool == crate::zap::ZAP_REPLY {
         return crate::zap::reply_preview(args);
     }
+    if tool == crate::personal::WHATSAPP_REPLY {
+        return crate::personal::reply_preview(args);
+    }
     let call = RoundCall { tool: tool.to_owned(), arguments: args.clone(), failed: false, unread: false, file: None };
     let done = done_action(&call, None, None)?;
     let target = done.target.clone().unwrap_or_default();

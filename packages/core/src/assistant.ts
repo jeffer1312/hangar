@@ -142,7 +142,7 @@ export function assistantDraftText(card: AssistantCard): string | null {
 }
 /** O nome da origem de uma pendência (`hangar_api::assistant::source_name`). */
 export const assistantSourceName = (source: string, integrations: readonly AssistantIntegration[]): string =>
-  source === 'hangar' ? 'Hangar' : integrations.find((i) => i.id === source)?.name ?? source;
+  source === 'hangar' ? 'Hangar' : source === 'whatsapp' ? 'WhatsApp' : integrations.find((i) => i.id === source)?.name ?? source;
 export const IGNORED_ITEM_MAX = 80;
 export type AssistantRoundTrigger = 'schedule' | 'catchup' | 'owner' | 'manual';
 export type AssistantRoundStatus = 'running' | 'done' | 'failed' | 'limited';
@@ -405,8 +405,13 @@ export const hideAssistantCard = (server: Server, id: string, dismissal?: string
   apiFetchForServer<AssistantCard>(server, cardPath(id, 'hide'), dismissal ? json('POST', { dismissal }) : { method: 'POST' });
 /** Além do `assistant_card_not_open`, 409 `assistant_card_stale` quando a configuração da integração mudou. `text`: a mensagem
  * que o dono leu na tela, gravada e enviada no mesmo pedido (servidor com `owed`). */
-export const approveAssistantCard = (server: Server, id: string, text?: string) =>
-  apiFetchForServer<AssistantCard>(server, cardPath(id, 'approve'), text === undefined ? { method: 'POST' } : json('POST', { text }));
+export const approveAssistantCard = (server: Server, id: string, text?: string, timeoutMs?: number) =>
+  apiFetchForServer<AssistantCard>(server, cardPath(id, 'approve'), text === undefined ? { method: 'POST' } : json('POST', { text }), timeoutMs);
+/** O Aprovar da resposta pelo WhatsApp pessoal só volta com o desfecho do envio, em até 90 s no servidor. */
+const WHATSAPP_APPROVE_TIMEOUT_MS = 100_000;
+/** O prazo do Aprovar: `source` é a ferramenta do cartão ou a origem da pendência. */
+export const approveTimeout = (source: string): number | undefined =>
+  source === 'whatsapp_reply' || source === 'whatsapp' ? WHATSAPP_APPROVE_TIMEOUT_MS : undefined;
 /** Só depois que a sessão nasceu: cancelar o diálogo não marca o cartão. `session` grava no cartão a sessão aberta e `opened`
  * o que ela abriu de fato. Sem os dois o corpo fica vazio, como o servidor antigo espera. */
 export function startAssistantCard(server: Server, id: string, session?: string, opened?: AssistantOpened) {

@@ -12,8 +12,9 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use chrono::Utc;
-use hangar_api::assistant::{AgentMessage, Card, CardBody, DoneAction, Filtered, FollowUpEvent, IntegrationLogo, Message, MessageKind, PendingAsk, RoundCall,
+use hangar_api::assistant::{AgentMessage, Card, CardBody, DoneAction, Filtered, FollowUpEvent, IntegrationLogo, Message, MessageKind, Pending, PendingAsk, RoundCall,
     RoundTrigger};
+use hangar_assistant::personal::{ChatRead, ReplyBlock, SOURCE as WHATSAPP_SOURCE, WHATSAPP_REPLY, is_about, reply_block, shown_name};
 use hangar_assistant::zap::{NEWCOMER, ReplyRoute, ZAP_CALL_OWNER, ZAP_NOTIFY, ZAP_REPLY};
 use hangar_assistant::{
     Change, HangarToolKind as Kind, JOURNAL_SEARCH_MAX, JournalKind, JournalPatch, JournalRecord, JournalStatus,
@@ -69,6 +70,8 @@ const REASON_FOLLOWUP_SPENT: &str = "não executou direto: acabaram os recados d
 Cite o cartão no assistant_post.";
 const FOLLOWUP_POST_ONLY: &str = "assistant_followup_post_only: a rodada que acompanha uma sessão só fala com o dono pelo assistant_post \
 (notify=true quando ele precisa agir)";
+const PERSONAL_POST_ONLY: &str = "assistant_personal_post_only: a rodada dos contatos vigiados do WhatsApp pessoal atende texto de terceiros e \
+só fala com o dono pelo assistant_post (notify=true quando ele precisa agir), sem ligação nem pendência urgente";
 const REASON_CARDS_ONLY: &str = "não executou direto: nesta rodada o motor lê a web sem o Hangar ver (modo somente cartões); \
 virou um cartão de ação que o dono aprova. Cite o cartão no assistant_post.";
 const REASON_THIRD_PARTY_READ: &str = "não executou direto: esta rodada já leu texto de terceiros (integrações, WhatsApp, página da web, \
@@ -246,7 +249,7 @@ enum OwnerOrderCheck {
 /// A tool que um cartão `HANGAR` pode rodar ao ser aprovado: só as que agem, da lista da rodada.
 /// Ferramenta do Hangar que o cartão aprovado pode executar diretamente (`approve_hangar`).
 pub(crate) fn hangar_action(name: &str) -> bool {
-    name == "assistant_memory_save" || name == ZAP_REPLY || name == NEWCOMER || hangar_tool_kind(name, None) == Some(Kind::Act)
+    name == "assistant_memory_save" || name == ZAP_REPLY || name == NEWCOMER || name == WHATSAPP_REPLY || hangar_tool_kind(name, None) == Some(Kind::Act)
 }
 
 /// Teto do texto de `zap_reply` e `zap_notify`.
@@ -280,6 +283,28 @@ em outra rodada; nunca na rodada com mensagem de quem não é o dono. reason: um
 Devolve result (atendida, nao_atendida, recusada).", false,
             json!({"pending_id": text, "reason": text}), &["pending_id", "reason"]),
     ]
+});
+
+const WHATSAPP_OFF: &str = "whatsapp_off: o WhatsApp do dono não está instalado nesta máquina";
+const REASON_WHATSAPP_REPLY: &str = "não enviou: resposta pelo WhatsApp do dono sempre vira cartão, que ele aprova antes de sair. Cite o \
+cartão no assistant_post e, havendo pendência da conversa, passe o card_id em reply_card.";
+const WHATSAPP_THIRD_PARTY: &str = "whatsapp_reply_third_party: esta rodada atende mensagem de quem não é o dono, e daqui não se escreve pelo \
+WhatsApp dele";
+const WHATSAPP_NOTIFY_ONLY: &str = "whatsapp_reply_notify_only: o dono vigia esta conversa em Só avisar; não prepare resposta. Conte a ele o que \
+chegou com assistant_post.";
+const WHATSAPP_GROUP: &str = "whatsapp_reply_group: este grupo não está entre os que o dono marcou; só ele pede resposta ali";
+const WHATSAPP_OTHER_CHAT: &str = "whatsapp_reply_other_chat: esta rodada só atende as conversas vigiadas do pedido; conte ao dono com assistant_post";
+/// As recusas do serviço que dizem que a leitura não aconteceu, e não que o pedido veio errado.
+const WHATSAPP_DOWN: [&str; 3] = ["whatsapp_off", "whatsapp_unreachable", "whatsapp_untrusted"];
+
+/// A resposta pelo WhatsApp pessoal do dono, só com o `hangar-whatsapp` instalado nesta máquina.
+static WHATSAPP_TOOL: LazyLock<Tool> = LazyLock::new(|| {
+    let text = json!({"type": "string"});
+    tool(WHATSAPP_REPLY, "Prepara uma resposta pelo WhatsApp pessoal do dono: vira cartão e só sai quando ele aprova, mesmo quando ele \
+pediu. chat: o jid da conversa, como whatsapp_chats e whatsapp_read o trazem; text: a mensagem pronta, do jeito que ele escreve; \
+message_id: em grupo, o id da mensagem respondida (o cartão sai sozinho se o dono responder a ela pelo celular). Um cartão \
+aberto por conversa: o novo toma o lugar do anterior. Devolve o card_id, que o assistant_post cita como \
+[título](assistant-card:<card_id>).", false, json!({"chat": text, "text": text, "message_id": text}), &["chat", "text"])
 });
 
 const RESTRICTED: &str = "restrita a projetos: o Assistente não roda dentro de um projeto";
@@ -418,6 +443,9 @@ impl ServerHandler for Handler {
         if self.st.assistant.zap().is_some_and(|bridge| bridge.is_live()) {
             tools.extend(ZAP_TOOLS.iter().cloned());
         }
+        if crate::mcp::whatsapp_enabled(&self.st) {
+            tools.push(WHATSAPP_TOOL.clone());
+        }
         tools.extend(crate::mcp::active_catalog(&self.st).into_iter().filter(|tool| hangar_tool_kind(&tool.name, None).is_some()).map(|mut tool| {
             if hangar_tool_kind(&tool.name, None) == Some(Kind::Act) {
                 let mut schema = (*tool.input_schema).clone();
@@ -474,6 +502,13 @@ struct PostArgs {
 struct ZapReplyArgs {
     seq: i64,
     text: String,
+}
+
+#[derive(Deserialize)]
+struct WhatsappReplyArgs {
+    chat: String,
+    text: String,
+    message_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -591,6 +626,9 @@ impl Handler {
         if calls_owner && round.followed().is_some() {
             return Err(FOLLOWUP_POST_ONLY.to_owned());
         }
+        if calls_owner && round.serves_personal() {
+            return Err(PERSONAL_POST_ONLY.to_owned());
+        }
         // Antes da chamada: até o erro dela traz o dado do dono.
         if hangar_assistant::zap::reads_owner_data(name, raw.get("action").and_then(Value::as_str)) {
             round.mark_owner_data_read();
@@ -641,7 +679,15 @@ impl Handler {
             "assistant_post" => {
                 let a: PostArgs = parse(raw)?;
                 let message = self.in_round(round, move |store, round_id, writes| {
+                    // Antes de postar: a falha aqui não deixa o recado gravado com a chamada em erro.
+                    let cited = store.pendings(&a.pendings, Utc::now())?;
                     let message = store.add_post(&a.text, Some(round_id), a.summary, a.pendings, a.filtered, Utc::now())?;
+                    // O resumo também cita a pendência antiga, que nada diz da mensagem que chegou depois dela.
+                    let covers = |pending: &Pending| writes.chats_read.iter().any(|read| {
+                        is_about(&pending.key, &read.chat) && hangar_assistant::parse_stamp(&pending.at).is_some_and(|at| at >= read.last())
+                    });
+                    let told: Vec<String> = cited.into_iter().filter(covers).map(|pending| pending.key).collect();
+                    writes.told.extend(told);
                     if a.notify {
                         writes.notify = Some((message.id.clone(), message.text.clone()));
                     }
@@ -667,7 +713,10 @@ impl Handler {
                 let (pending, change) = self
                     .in_round(round, move |store, _, writes| {
                         let tracked = store.track_pending(track, Utc::now())?;
-                        writes.acted |= matches!(tracked.1, Change::New | Change::Reopened);
+                        if matches!(tracked.1, Change::New | Change::Reopened) {
+                            writes.acted = true;
+                            writes.told.push(tracked.0.key.clone());
+                        }
                         Ok(tracked)
                     })
                     .await?;
@@ -988,6 +1037,10 @@ impl Handler {
                 let a: ZapReplyArgs = parse(raw)?;
                 self.zap_reply(round, a).await
             }
+            WHATSAPP_REPLY => {
+                let a: WhatsappReplyArgs = parse(raw)?;
+                self.whatsapp_reply(round, a).await
+            }
             "zap_notify" => {
                 let a: ZapNotifyArgs = parse(raw)?;
                 self.zap_notify(round, &a.text).await
@@ -1046,6 +1099,41 @@ impl Handler {
                 proposed
             }
         }
+    }
+
+    /// A resposta pelo WhatsApp pessoal: sempre cartão, com ou sem ordem citada. A conversa e o nome dela vêm do serviço, não do
+    /// modelo: é por eles que o dono sabe para quem aprova.
+    async fn whatsapp_reply(&self, round: &ActiveRound, args: WhatsappReplyArgs) -> Result<CallToolResult, String> {
+        if round.serves_third_party() {
+            return Err(WHATSAPP_THIRD_PARTY.to_owned());
+        }
+        let text = zap_text(&args.text)?;
+        let whatsapp = self.st.whatsapp.get().filter(|whatsapp| whatsapp.is_installed()).ok_or(WHATSAPP_OFF)?;
+        // O nome da conversa quem escolhe é o contato.
+        round.mark_third_party_read();
+        let page = whatsapp.messages(&args.chat, None, None, 1).await.map_err(|refusal| format!("{}: {}", refusal.code, refusal.msg))?;
+        let chat = page["chat"].as_str().filter(|_| page["messages"].as_array().is_some_and(|messages| !messages.is_empty()))
+            .ok_or("whatsapp_unknown_chat: não há conversa com esse chat; use o jid que whatsapp_chats traz")?;
+        if round.serves_other_chat(chat) {
+            return Err(WHATSAPP_OTHER_CHAT.to_owned());
+        }
+        if !round.owner_asked() {
+            let settings = super::with_store(&self.st, |store| store.settings()).await.map_err(store_error)?;
+            match reply_block(&settings.watched_contacts, chat) {
+                Some(ReplyBlock::NotifyOnly) => return Err(WHATSAPP_NOTIFY_ONLY.to_owned()),
+                Some(ReplyBlock::GroupNotWatched) => return Err(WHATSAPP_GROUP.to_owned()),
+                None => {}
+            }
+        }
+        // O que chegou enquanto ela escrevia ficou fora da resposta. Sem ter lido a conversa, vale a última mensagem de agora.
+        let read_at = self.st.assistant.chat_read_until(&round.id, chat).map_or_else(|| page["messages"][0]["at"].clone(), |at| json!(hangar_assistant::stamp(at)));
+        let mut raw = JsonObject::new();
+        raw.insert("chat".into(), json!(chat));
+        raw.insert("name".into(), json!(shown_name(page["name"].as_str().unwrap_or_default())));
+        raw.insert("text".into(), json!(text));
+        raw.insert("read_at".into(), read_at);
+        raw.insert("message_id".into(), json!(args.message_id));
+        self.propose_hangar(round, WHATSAPP_REPLY, raw, REASON_WHATSAPP_REPLY).await
     }
 
     /// Aviso ao dono pelo número de agente; fora do horário de silêncio do push.
@@ -1238,13 +1326,34 @@ impl Handler {
                 return Ok(result);
             }
         }
+        let asked = matches!(name, "whatsapp_chats" | "whatsapp_read").then(|| Value::Object(raw.clone()));
         let result = self.run_hangar(name, raw).await;
+        if let Some(asked) = &asked {
+            self.note_whatsapp(round, name, asked, &result);
+        }
         if result.is_error != Some(true)
             && let Some((target, reply)) = seen
         {
             round.note_reply(target, reply);
         }
         Ok(result)
+    }
+
+    /// Guarda o que a rodada leu do WhatsApp pessoal: o fim dela avança o vigia, e a leitura que não saiu faz a próxima
+    /// rodada cobrir o buraco.
+    fn note_whatsapp(&self, round: &ActiveRound, name: &str, asked: &Value, result: &CallToolResult) {
+        let assistant = &self.st.assistant;
+        if result.is_error == Some(true) {
+            let text = result.content.first().and_then(|c| c.as_text()).map(|t| t.text.as_str()).unwrap_or_default();
+            if name == "whatsapp_chats" || WHATSAPP_DOWN.iter().any(|code| text.contains(code)) {
+                assistant.whatsapp_read(&round.id, false);
+                assistant.read_failed(&round.id, WHATSAPP_SOURCE, "o serviço do WhatsApp não respondeu");
+            }
+        } else if name == "whatsapp_chats" {
+            assistant.whatsapp_read(&round.id, true);
+        } else if let Some(read) = result.structured_content.as_ref().and_then(|page| ChatRead::of(page, asked)) {
+            assistant.chat_read(&round.id, read);
+        }
     }
 
     /// A sessão que a rodada acompanha, quando é ela o `alvo` da chamada.
@@ -1635,6 +1744,11 @@ impl Handler {
                     None => store.add_message(MessageKind::Assistant, "", Some(round_id), Some(card), now)?,
                 };
                 writes.cards = true;
+                if let Some(Card { body: CardBody::Action { tool, arguments, .. }, .. }) = &message.card
+                    && tool == WHATSAPP_REPLY
+                {
+                    writes.told.extend(arguments["chat"].as_str().map(str::to_owned));
+                }
                 if let Some(saved_card) = &message.card {
                     let mut record = journal_from_card(round_id, saved_card, third_party, &local_machine);
                     if is_owner {
@@ -1653,7 +1767,9 @@ impl Handler {
         self.st.assistant.mark_changed();
         // O cartão de uma rodada com pedido do WhatsApp também pede a decisão ao dono por lá, com o código dele.
         if round.has_whatsapp()
-            && let Some(Card { id, body: CardBody::Action { .. }, .. }) = &message.card
+            && let Some(Card { id, body: CardBody::Action { tool, .. }, .. }) = &message.card
+            // O que sai em nome do dono ele aprova no app, onde lê a conversa e o texto inteiros.
+            && tool != WHATSAPP_REPLY
         {
             super::zap::ask_owner_later(&super::shared(&self.st), id);
         }
@@ -1695,10 +1811,10 @@ impl Handler {
         Ok(())
     }
 
-    /// A origem da pendência: `hangar` ou uma integração que a rodada lê (ligada, sem restrição de projeto, não tirada
+    /// A origem da pendência: `hangar`, o WhatsApp pessoal instalado ou uma integração que a rodada lê (ligada, sem restrição de projeto, não tirada
     /// pelo dono).
     async fn check_source(&self, source: &str) -> Result<(), String> {
-        if source == "hangar" {
+        if source == "hangar" || (source == WHATSAPP_SOURCE && crate::mcp::whatsapp_enabled(&self.st)) {
             return Ok(());
         }
         let excluded = self.excluded().await?;

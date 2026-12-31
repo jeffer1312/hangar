@@ -41,6 +41,8 @@ use serde::Deserialize;
 use std::rc::Rc;
 
 const TIMEOUT: u64 = 15;
+/// O Aprovar da resposta pelo WhatsApp só volta com o desfecho do envio, em até 90 s no servidor.
+const APPROVE_TIMEOUT: u64 = 100;
 const PAGE: &str = "200";
 /// As esperas (em segundos) até perguntar de novo à máquina que não respondeu; depois delas, `RETRY_STEADY`.
 const RETRY_WAITS: [u64; 3] = [3, 10, 30];
@@ -553,7 +555,10 @@ fn state_text(card: &Card) -> Option<String> {
         };
         return Some(tr(key));
     }
+    let failed = card.error.as_deref().filter(|e| !e.is_empty());
     let key = match card.state {
+        // Aprovada e devolvida sem sair: o motivo fica ao lado do Aprovar.
+        CardState::Open if failed.is_some() && matches!(card.body, CardBody::Action { .. }) => "assistant_card_failed",
         CardState::Open | CardState::Hidden => return None,
         CardState::Started => "assistant_card_started",
         CardState::Approved => "assistant_card_approved",
@@ -562,7 +567,7 @@ fn state_text(card: &Card) -> Option<String> {
         CardState::Failed => "assistant_card_failed",
     };
     let text = tr(key);
-    Some(match card.error.as_deref().filter(|e| !e.is_empty()) { Some(e) if card.state == CardState::Failed => format!("{text} {e}"), _ => text })
+    Some(match failed { Some(e) if matches!(card.state, CardState::Failed | CardState::Open) => format!("{text} {e}"), _ => text })
 }
 
 /// O agente do cartão entre os que o diálogo conhece.
@@ -1277,7 +1282,8 @@ impl Hangar {
         if !self.assistant.busy.insert(card.clone()) { return; }
         self.assistant.card_errors.remove(&card);
         let id = card.clone();
-        run_no_window(&self.runtime, async move { api.server_send(reqwest::Method::POST, &["assistant", "cards", &id, action], body, TIMEOUT).await }, cx,
+        let timeout = if action == "approve" { APPROVE_TIMEOUT } else { TIMEOUT };
+        run_no_window(&self.runtime, async move { api.server_send(reqwest::Method::POST, &["assistant", "cards", &id, action], body, timeout).await }, cx,
             move |this: &mut Self, result, cx| {
                 this.assistant.busy.remove(&card);
                 match result {
@@ -1784,7 +1790,7 @@ pub(crate) fn card_view(card: &Card, busy: bool, error: Option<String>, wire: im
     };
     let id = card.id.clone();
     let state = state_text(card).map(|text| {
-        let color = match card.state { CardState::Failed => theme::danger_text(), CardState::Uncertain => theme::warning(), _ => theme::muted() };
+        let color = match card.state { CardState::Failed | CardState::Open => theme::danger_text(), CardState::Uncertain => theme::warning(), _ => theme::muted() };
         div().text_xs().text_color(color).whitespace_normal().child(text)
     });
     let error = error
@@ -2474,7 +2480,8 @@ mod tests {
         assert!(!card_open(&card(CardState::Uncertain, false, false)));
         assert!(!card_open(&card(CardState::Hidden, true, false)));
         assert!(!card_open(&card(CardState::Hidden, false, true)));
-        assert!(state_text(&card(CardState::Open, false, false)).is_none());
+        assert!(state_text(&Card { error: None, ..card(CardState::Open, false, false) }).is_none());
+        assert!(state_text(&card(CardState::Open, false, false)).unwrap().ends_with("timeout"), "devolvido sem sair, diz por quê");
         assert_eq!(state_text(&card(CardState::Uncertain, false, false)), Some(tr("assistant_card_uncertain")));
         assert_eq!(state_text(&card(CardState::Hidden, true, false)), Some(tr("assistant_card_expired")));
         assert_eq!(state_text(&card(CardState::Hidden, false, true)), Some(tr("assistant_card_superseded")));

@@ -6,6 +6,7 @@ pub mod enable;
 pub mod engine;
 pub mod followup;
 pub mod host;
+pub mod personal;
 pub mod round;
 pub mod steps;
 pub mod zap;
@@ -15,8 +16,11 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
+use chrono::{DateTime, Utc};
 use hangar_api::assistant::{AgentMessage, RoundCall, RoundTrigger};
+use hangar_assistant::personal::ChatRead;
 use hangar_assistant::{DispatchHandle, Error, HostFuture, Store, store_path};
+use hangar_core::phone::same_jid;
 use serde_json::Value;
 use subtle::ConstantTimeEq;
 use tokio::sync::watch;
@@ -65,6 +69,8 @@ struct RoundGuards {
     whatsapp: Mutex<Vec<AgentMessage>>,
     /// A sessão que a rodada acompanha (`RoundOrigin::SessionFollowUp`).
     followed: OnceLock<followup::Followed>,
+    /// As conversas vigiadas do WhatsApp pessoal que a rodada atende, e só elas (`RoundOrigin::PersonalWhatsapp`).
+    personal: OnceLock<Vec<String>>,
     /// O recado direto da rodada de acompanhamento já saiu ou está saindo.
     resumed: AtomicBool,
     /// A última resposta de cada sessão quando a rodada a leu: a resposta pronta (`PendingAsk`) só vale para a que ela leu.
@@ -86,6 +92,21 @@ impl ActiveRound {
     /// A sessão que a rodada acompanha.
     pub fn followed(&self) -> Option<&followup::Followed> {
         self.guards.followed.get()
+    }
+
+    /// A rodada nasceu de mensagem de um contato vigiado do WhatsApp pessoal.
+    pub fn serves_personal(&self) -> bool {
+        self.guards.personal.get().is_some()
+    }
+
+    /// A rodada nasceu de outra conversa do WhatsApp pessoal: o que se leu numa não vira resposta noutra.
+    pub fn serves_other_chat(&self, chat: &str) -> bool {
+        self.guards.personal.get().is_some_and(|chats| !chats.iter().any(|served| same_jid(served, chat)))
+    }
+
+    /// A ordem é do dono: ele escreveu no app, ou sozinho pelo número de agente.
+    pub fn owner_asked(&self) -> bool {
+        self.trigger == RoundTrigger::Owner || (self.has_whatsapp() && !self.serves_third_party())
     }
 
     /// Leu texto de terceiros além da sessão que acompanha: o recado a ela vira cartão.
@@ -191,6 +212,13 @@ pub struct RoundWrites {
     pub acted: bool,
     /// Deixou cartão para o dono.
     pub cards: bool,
+    /// O que ela leu de cada conversa do WhatsApp pessoal.
+    pub chats_read: Vec<ChatRead>,
+    /// As pendências (pela chave) e as respostas (pelo JID) que ela levou ao dono: dizem de que conversas ele já sabe.
+    pub told: Vec<String>,
+    /// Se leu o WhatsApp pessoal: `false` sem ele no pedido ou com o serviço fora do ar em alguma leitura; `None` = nem
+    /// listou as conversas.
+    pub whatsapp_read: Option<bool>,
 }
 
 impl RoundWrites {
@@ -384,6 +412,14 @@ impl Assistant {
         }
     }
 
+    /// A rodada só atende contatos vigiados do WhatsApp pessoal: o texto deles já conta como lido.
+    pub(crate) fn attach_personal(&self, round_id: &str, chats: Vec<String>) {
+        if let Some(grant) = self.rounds().get(round_id) {
+            let _ = grant.guards.personal.set(chats);
+            grant.guards.third_party_read.store(true, Ordering::SeqCst);
+        }
+    }
+
     /// A sessão que a rodada acompanha: só o recado a ela sai direto.
     pub(crate) fn attach_followup(&self, round_id: &str, followed: followup::Followed) {
         if let Some(grant) = self.rounds().get(round_id) {
@@ -483,6 +519,32 @@ impl Assistant {
         let Some(slot) = self.slot(round_id) else { return };
         if let Some(writes) = lock(&slot).as_mut() {
             writes.failed(integration, reason);
+        }
+    }
+
+    /// A rodada leu uma página de uma conversa do WhatsApp pessoal.
+    pub fn chat_read(&self, round_id: &str, read: ChatRead) {
+        let Some(slot) = self.slot(round_id) else { return };
+        if let Some(writes) = lock(&slot).as_mut() {
+            match writes.chats_read.iter_mut().find(|known| same_jid(&known.chat, &read.chat)) {
+                Some(known) => known.join(read),
+                None => writes.chats_read.push(read),
+            }
+        }
+    }
+
+    /// Até onde a rodada leu a conversa `chat` do WhatsApp pessoal; `None` = não a leu.
+    pub fn chat_read_until(&self, round_id: &str, chat: &str) -> Option<DateTime<Utc>> {
+        let slot = self.slot(round_id)?;
+        let writes = lock(&slot);
+        writes.as_ref()?.chats_read.iter().find(|read| same_jid(&read.chat, chat)).map(ChatRead::last)
+    }
+
+    /// A rodada listou as conversas do WhatsApp pessoal (`ok`), ou não pôde lê-lo.
+    pub fn whatsapp_read(&self, round_id: &str, ok: bool) {
+        let Some(slot) = self.slot(round_id) else { return };
+        if let Some(writes) = lock(&slot).as_mut() {
+            writes.whatsapp_read = Some(ok && writes.whatsapp_read != Some(false));
         }
     }
 

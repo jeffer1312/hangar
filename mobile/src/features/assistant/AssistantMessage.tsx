@@ -271,10 +271,12 @@ const stateText = (card: AssistantCard) => {
     return card.superseded_by === 'direct' ? m.assistant_state_superseded_direct() : m.assistant_state_superseded();
   }
   if (card.state === 'failed') return m.assistant_state_failed({ error: card.error ?? '' });
+  // Aprovado e devolvido sem sair: o motivo fica ao lado do Aprovar.
+  if (card.state === 'open' && card.type === 'action' && card.error) return m.assistant_state_failed({ error: card.error });
   return STATE_TEXT[card.state]?.();
 };
 const stateColor = (card: AssistantCard, theme: Theme, muted: string) =>
-  card.state === 'failed' || card.state === 'uncertain' ? theme.tokens.status.error
+  card.state === 'failed' || card.state === 'uncertain' || (card.state === 'open' && card.error) ? theme.tokens.status.error
     : card.state === 'sent' || card.state === 'started' ? theme.tokens.status.success : muted;
 
 /** Aprovar do cartão de ação aberto; `approve` troca o Aprovar direto, `approveLabel` o rótulo dele. A tarefa usa a frase de abertura. */
@@ -339,10 +341,13 @@ export function CardView({ card, busy, handlers, serverId }: { card: AssistantCa
       {/* O texto exato que sai, montado pelo servidor: é ele que a pessoa aprova. */}
       <Text selectable style={styles.calls}>{card.preview}</Text>
     </>}
-    {card.state === 'open' && card.type === 'action' ? <View style={styles.cardActions}>
-      <Pill label={m.assistant_hide()} onPress={() => handlers.onHide(card)} disabled={busy} />
-      <ActionPill card={card} busy={busy} handlers={handlers} />
-    </View> : status ? <Text selectable accessibilityLiveRegion="polite"
+    {card.state === 'open' && card.type === 'action' ? <>
+      {status ? <Text selectable style={[styles.tag, { color: stateColor(card, theme, c.muted) }]}>{status}</Text> : null}
+      <View style={styles.cardActions}>
+        <Pill label={m.assistant_hide()} onPress={() => handlers.onHide(card)} disabled={busy} />
+        <ActionPill card={card} busy={busy} handlers={handlers} />
+      </View>
+    </> : status ? <Text selectable accessibilityLiveRegion="polite"
       style={[styles.tag, { color: stateColor(card, theme, c.muted) }]}>{status}</Text> : null}
     {opensSession(card) ? <View style={styles.cardActions}><OpenSessionPill card={card} handlers={handlers} /></View> : null}
   </View>;
@@ -498,7 +503,8 @@ function PendingCard({ pending: p, reply, task, handlers }: {
         ? <TextInput multiline autoFocus value={editing} onChangeText={setEditing} accessibilityLabel={replyTitle}
           style={[styles.draft, styles.draftInput, { borderColor: c.borderStrong }]} />
         : <Text selectable style={styles.draft}>{reply.preview}</Text>}
-      {reply.state !== 'open' ? <CardStatus card={reply} handlers={handlers} />
+      {reply.state !== 'open' || reply.error ? <CardStatus card={reply} handlers={handlers} /> : null}
+      {reply.state !== 'open' ? null
         : editing !== null ? <View style={styles.cardActions}>
           <Button kind="ghost" label={m.comum_cancelar()} onPress={() => setEditing(null)} disabled={replyBusy} />
           <Button kind="primary" label={m.assistant_pending_edit_save()} busy={replyBusy} disabled={!editing.trim()}
