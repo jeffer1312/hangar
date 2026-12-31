@@ -24,7 +24,7 @@ pub(super) struct PanelRead {
     asked: Instant,
     loading: bool,
     data: Option<Rc<BranchReview>>,
-    /// Por que a última leitura não veio.
+    /// Por que a última leitura não veio, para o log não repetir a mesma falha.
     failed: Option<String>,
 }
 
@@ -265,11 +265,13 @@ impl Hangar {
                         Ok(data) => {
                             let data = prepared(data);
                             this.reviews.chips.insert(chip, (asked, data.best_summary().cloned()));
-                            read.failed = data.unread_text().map(|(title, _)| title);
-                            read.data = Some(data);
+                            (read.data, read.failed) = (Some(data), None);
                         }
                         // Servidor sem a rota ou que não a abre para esta conta: não há revisão a mostrar.
-                        Err(error) if matches!(error.status, Some(403 | 404)) => read.failed = None,
+                        Err(error) if matches!(error.status, Some(403 | 404)) => {
+                            (read.data, read.failed) = (None, None);
+                            this.reviews.chips.insert(chip, (asked, None));
+                        }
                         Err(error) => {
                             let reason = failure_text(&error);
                             if read.failed.as_ref() != Some(&reason) { crate::log_line(&format!("painel: leitura da revisão da branch falhou: {reason}")); }
@@ -280,25 +282,27 @@ impl Hangar {
                     this.notify_areas(panes::AreaSet::SIDE | panes::AreaSet::BOTTOM, cx);
                     Some(running)
                 }).ok().flatten();
-                if running != Some(true) { return; }
-                // Sem nada mudando na conversa não haveria outro desenho para reler o pipeline.
-                cx.background_executor().timer(RUNNING_TTL + Duration::from_secs(1)).await;
+                let Some(running) = running else { return };
+                // Sem nada mudando na conversa não haveria outro desenho para reler. Com o painel fechado, o aviso não desenha nada e a espera acaba.
+                cx.background_executor().timer(if running { RUNNING_TTL } else { CHIP_TTL } + Duration::from_secs(1)).await;
                 let _ = this.update(cx, |this, cx| {
                     if !this.window_tray.hidden && this.reviews.panel.as_ref().is_some_and(|read| read.asked == asked) { this.notify_areas(panes::AreaSet::SIDE, cx); }
                 });
             }).detach();
         }
-        let data = self.reviews.panel.as_ref()?.data.clone();
+        let read = self.reviews.panel.as_ref()?;
+        let data = read.data.clone();
         let summary = match &data {
             Some(data) => data.best_summary().cloned(),
-            None => self.reviews.chips.get(&key).and_then(|(_, summary)| summary.clone()),
+            // O chip é por pasta: o resumo guardado pode ser da branch anterior.
+            None => self.reviews.chips.get(&key).and_then(|(_, summary)| summary.clone()).filter(|summary| summary.source == read.branch),
         }?;
         Some(PanelReview { summary, data })
     }
 
-    /// A falha da leitura sem nenhuma boa à vista: sem ela, a branch pareceria não ter revisão.
-    pub(in crate::app) fn panel_review_failure(&self) -> Option<&str> {
-        self.reviews.panel.as_ref().filter(|read| read.data.as_ref().is_none_or(|data| data.unread_text().is_some()))?.failed.as_deref()
+    /// O que impede o servidor de ler revisões desta branch e só a pessoa resolve. A leitura que falhou sozinha vai ao log e se repete.
+    pub(in crate::app) fn panel_review_blocked(&self) -> Option<String> {
+        self.reviews.panel.as_ref()?.data.as_ref()?.unread_text().map(|(title, _)| title)
     }
 
     /// A próxima vez que o painel desenhar, ele lê a revisão de novo, com a de agora à vista.

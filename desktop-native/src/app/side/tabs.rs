@@ -40,6 +40,9 @@ fn fit_tabs(widths: &[f32], chosen: Option<usize>, gap: f32, room: f32) -> Vec<u
     shown
 }
 
+/// O título cede para o ícone e o × da aba do subagente caberem na linha.
+fn name_max(limit: f32) -> f32 { NAME_MAX.min(limit - LEAD - CLOSE).max(0.) }
+
 impl Hangar {
     fn state_tabs(&self) -> Vec<Item> {
         let session = self.selected.as_ref();
@@ -90,26 +93,27 @@ impl Hangar {
             else if self.subagent_tab_open() || self.side_menu_shown() { None }
             else { let tab = Place::Tab(self.side_tab()); tabs.iter().position(|item| item.place == tab) };
         let mut badge = self.work_review_tab_badge(cx);
+        let taken = extra.as_ref().map_or(0., |(_, width)| width + gap);
+        let limit = room.inner() - MORE - gap - taken;
         let widths: Vec<f32> = tabs.iter().enumerate().map(|(at, item)| {
             let text = text_width(&item.label, TEXT, window).ceil();
-            let text = if matches!(item.place, Place::Agent(_)) { text.min(NAME_MAX) } else { text };
+            let text = if matches!(item.place, Place::Agent(_)) { text.min(name_max(limit)) } else { text };
             text + if Some(at) == current { LEAD } else { 0. } + if item.closes.is_some() { CLOSE } else { 0. }
                 + if badge.is_some() && item.place == Place::Tab(SideTab::Review) { BADGE } else { 0. }
         }).collect();
-        let taken = extra.as_ref().map_or(0., |(_, width)| width + gap);
-        let shown = fit_tabs(&widths, current, gap, room.inner() - MORE - gap - taken);
+        let shown = fit_tabs(&widths, current, gap, limit);
         let hidden: Vec<Item> = tabs.iter().enumerate().filter(|(at, _)| !shown.contains(at)).map(|(_, item)| item.clone()).collect();
         let row = div().id("side-tabs").role(Role::TabList).aria_label(tr("side_tabs")).flex_1().min_w_0().h_full().flex().gap(px(gap))
             .children(shown.into_iter().map(|at| {
                 let item = &tabs[at];
                 let badge = if item.place == Place::Tab(SideTab::Review) { badge.take() } else { None };
-                self.render_state_tab(item, Some(at) == current, badge, cx)
+                self.render_state_tab(item, Some(at) == current, badge, name_max(limit), cx)
             }));
         div().flex_shrink_0().w_full().h(px(HEIGHT)).px(px(room.pad())).flex().items_center().gap(px(gap)).border_b_1().border_color(theme::border())
             .child(row).children(extra.map(|(slot, _)| slot)).child(self.render_tabs_menu(hidden, cx))
     }
 
-    fn render_state_tab(&self, item: &Item, selected: bool, badge: Option<AnyElement>, cx: &mut Context<Self>) -> Div {
+    fn render_state_tab(&self, item: &Item, selected: bool, badge: Option<AnyElement>, name_max: f32, cx: &mut Context<Self>) -> Div {
         let (place, closing) = (item.place.clone(), item.place.clone());
         let agent = matches!(item.place, Place::Agent(_));
         let lead = selected.then(|| match self.linked_tab_face().filter(|_| agent) {
@@ -125,7 +129,7 @@ impl Hangar {
         let button = parts::quiet_button(item.id, if selected { theme::text() } else { theme::muted() }, cx)
             .h(px(28.)).px(px(6.)).mx(px(-6.)).rounded(px(6.)).role(Role::Tab).aria_selected(selected).accessibility_label(item.label.clone())
             .child(div().flex().items_center().gap(px(6.)).children(lead)
-                .child(div().when(agent, |el| el.max_w(px(NAME_MAX))).truncate().text_size(px(TEXT)).line_height(px(20.)).font_weight(FontWeight::MEDIUM).child(item.label.clone()))
+                .child(div().when(agent, |el| el.max_w(px(name_max))).truncate().text_size(px(TEXT)).line_height(px(20.)).font_weight(FontWeight::MEDIUM).child(item.label.clone()))
                 .children(badge).children(close))
             .on_click(cx.listener(move |this, _, window, cx| this.choose_state_tab(&place, window, cx)));
         let slot = div().relative().flex_shrink_0().h_full().flex().items_center().child(button)
@@ -159,7 +163,13 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::fit_tabs;
+    use super::{CLOSE, LEAD, NAME_MAX, fit_tabs, name_max};
+
+    #[test]
+    fn a_long_agent_title_shrinks_before_the_close_button_leaves_the_row() {
+        assert_eq!(name_max(400.), NAME_MAX);
+        assert_eq!(name_max(169.) + LEAD + CLOSE, 169.);
+    }
 
     #[test]
     fn tabs_that_do_not_fit_leave_in_order_and_the_chosen_one_stays() {

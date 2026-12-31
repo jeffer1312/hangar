@@ -896,6 +896,7 @@ impl Hangar {
     pub(super) fn reset_reviews_connection(&mut self) {
         self.reviews.machines.clear();
         self.reviews.chips.clear();
+        self.reviews.panel = None;
         self.reviews.open = None;
     }
 

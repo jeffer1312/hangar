@@ -27,7 +27,10 @@ pub(super) fn shortcut_icon(shortcut: &Shortcut, running: bool, size: f32, ink: 
 /// O atalho de terminal que abre a pasta num editor.
 fn opens_editor(shortcut: &Shortcut) -> bool {
     let Shortcut::Shell { command, .. } = shortcut else { return false };
-    let program = command.split_whitespace().next().unwrap_or_default();
+    // Caminho com espaço vem entre aspas.
+    let command = command.trim_start();
+    let quoted = command.chars().next().filter(|c| matches!(c, '"' | '\'')).and_then(|quote| command[1..].split(quote).next());
+    let program = quoted.or_else(|| command.split_whitespace().next()).unwrap_or_default();
     let program = program.rsplit(['/', '\\']).next().unwrap_or(program).to_lowercase();
     EDITORS.contains(&program.strip_suffix(".exe").or_else(|| program.strip_suffix(".cmd")).unwrap_or(&program))
 }
@@ -179,6 +182,10 @@ impl Hangar {
     fn render_actions_menu(&self, width: f32, tall: f32, cx: &mut Context<Self>) -> AnyElement {
         let list = self.shown_shortcuts();
         let count = list.len();
+        // "Nenhuma ação" só depois de as duas listas virem.
+        let (key, failures) = (self.selected_key(), self.shortcut_failures());
+        let read = matches!(self.side.shortcuts, Some(Ok(_))) && (self.open_read_only() || self.side.project.of(key.as_ref()).is_some());
+        let empty = div().px(px(8.)).py(px(12.)).text_size(px(12.)).text_color(theme::muted());
         let columns = if width <= 360. { 1. } else { 2. };
         let mut groups: [(&str, Vec<Button>); 3] = [("side_actions_agent", Vec::new()), ("side_actions_hangar", Vec::new()), ("side_actions_computer", Vec::new())];
         for (id, shortcut, own) in list {
@@ -214,7 +221,7 @@ impl Hangar {
                 .child(div().flex_1().text_size(px(12.)).text_color(theme::faint()).child(count.to_string()))
                 .child(add).child(self.transfer_menu_button(cx)))
             .child(div().id("dock-actions-list").max_h(px(tall - 32.)).overflow_y_scroll().flex().flex_col()
-                .when(count == 0, |el| el.child(div().px(px(8.)).py(px(12.)).text_size(px(12.)).text_color(theme::muted()).child(tr("side_actions_none"))))
+                .when(count == 0, |el| el.child(if failures.is_empty() { empty.child(tr(if read { "side_actions_none" } else { "shortcuts_loading" })) } else { empty.children(failures) }))
                 .children(groups.into_iter().filter(|(_, rows)| !rows.is_empty()).map(|(title, rows)| div().w_full().flex().flex_col()
                     .child(div().px(px(8.)).pt(px(12.)).pb(px(4.)).text_size(px(12.)).line_height(px(16.)).font_weight(FontWeight::MEDIUM).text_color(theme::faint()).child(tr(title)))
                     .child(div().w_full().flex().flex_wrap().children(rows.into_iter().map(|row| div().w(relative(1. / columns)).min_w_0().child(row)))))))
@@ -237,7 +244,7 @@ fn dock_button(id: SharedString, icon: AnyElement, label: String, main: bool, ma
 
 #[cfg(test)]
 mod tests {
-    use super::{Shortcut, picks};
+    use super::{Shortcut, opens_editor, picks};
     use crate::app::side::parse_shortcuts;
 
     fn list() -> Vec<Shortcut> {
@@ -255,6 +262,16 @@ mod tests {
         assert_eq!(names(&list, Some("ABC-12"), 3), ["Finalizar Abc", "Terminal", "Navegador", "VScode"]);
         assert_eq!(names(&list, None, 3), ["Rodar", "Terminal", "Navegador", "VScode"]);
         assert_eq!(names(&list, Some("XYZ-1"), 2), ["Rodar", "Terminal", "Navegador"], "ticket sem atalho que o cite");
+    }
+
+    #[test]
+    fn an_editor_path_in_quotes_is_still_an_editor() {
+        let editor = |command: &str| {
+            let raw = serde_json::json!([{"id": "a", "type": "shell", "label": "x", "command": command}]).to_string();
+            opens_editor(&parse_shortcuts(&raw)[0])
+        };
+        assert!(editor(r#""C:\Program Files\Microsoft VS Code\Code.exe" ."#) && editor("'/opt/my apps/zed' .") && editor("\"/usr/bin/code\" ."));
+        assert!(!editor(r#""/opt/code tools/run" ."#) && !editor("\""));
     }
 
     #[test]

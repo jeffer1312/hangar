@@ -83,7 +83,9 @@ impl ContextCardSpec {
     pub fn ticket(&self) -> Ticket {
         let pill = |badge: &BadgeSpec| { let (fill, _, ink) = tone_colors(badge.tone); (badge.text.clone(), fill, ink) };
         let own = if self.badge.is_some() { None } else {
-            self.items.iter().position(|item| item.badge.is_some() && (self.open_pane_id.is_none() || item.pane_id == self.open_pane_id))
+            // A ordem de `item_for`: quem aponta o painel vence quem só o herda.
+            let with = |test: &dyn Fn(&ContextCardItem) -> bool| self.items.iter().position(|item| item.badge.is_some() && test(item));
+            with(&|item| self.open_pane_id.is_none() || item.pane_id == self.open_pane_id).or_else(|| with(&|item| item.pane_id.is_none()))
         };
         Ticket {
             status: self.badge.as_ref().or_else(|| self.items.get(own?)?.badge.as_ref()).map(pill),
@@ -674,6 +676,11 @@ mod tests {
         assert_eq!(ticket.status.map(|(text, ..)| text).as_deref(), Some("Em desenvolvimento"));
         assert_eq!(ticket.links.iter().map(|l| (l.label.as_str(), l.value.as_deref(), l.pane.as_deref())).collect::<Vec<_>>(),
             [("MR 49", Some("Falhou"), Some("mr")), ("Jenkins", None, Some("pm"))]);
+        let status = |items: serde_json::Value| parse_card(&json!({"plugin": "p", "card": {"title": "ABC-1", "open_pane_id": "pm", "items": items}})).expect("cartão")
+            .ticket().status.map(|(text, ..)| text);
+        let (heir, own) = (json!({"label": "A", "badge": {"text": "Herdado"}}), json!({"label": "B", "pane_id": "pm", "badge": {"text": "Próprio"}}));
+        assert_eq!(status(json!([heir])).as_deref(), Some("Herdado"));
+        assert_eq!(status(json!([heir, own])).as_deref(), Some("Próprio"), "quem aponta o painel vence quem só o herda");
         assert_eq!(card.facts, [CardFact { icon: Some(IconName::UsersRound), text: "Web".into() }, CardFact { icon: None, text: "QA: não".into() }]);
         assert_eq!(card.groups, [CardGroup { icon: Some(IconName::Tag), label: "Versões".into(), values: vec!["4.0.21".into()] }], "linha sem etiqueta sai");
     }

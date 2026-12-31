@@ -531,6 +531,7 @@ impl Hangar {
         self.side.open = !self.side.open;
         // Abre nas abas; o menu de ferramentas fica atrás do "+".
         self.side.menu = false;
+        self.side.actions_open = false;
         if !self.side.open { self.side.stop_cost(); } else { self.flush_deferred_side_loads(); }
         self.sync_activity(cx);
         cx.notify();
@@ -1399,6 +1400,8 @@ impl Hangar {
         let orq = session.orq();
         let state = self.state_side();
         let context = tab == Some(SideTab::Context) && !orq;
+        // O menu Ações é da barra do Contexto: sem ela na tela, não volta aberto.
+        if !context { self.side.actions_open = false; }
         let shortcuts = if state && context { self.shown_shortcuts() } else { Vec::new() };
         let content = if !state { self.render_classic_context(&session, status.as_ref(), tab, width, window, cx) }
             else if context { self.render_state(&session, status.as_ref(), &shortcuts, width, window, cx) } else { div() };

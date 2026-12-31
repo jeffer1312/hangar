@@ -140,8 +140,8 @@ impl Hangar {
             .children(main.as_ref().map(|main| self.render_repo_line(main, &changed, &clean, list.as_ref(), room, cx)))
             .when(main.is_none(), |el| el.pt(px(room.pad())))
             .children(key.as_ref().filter(|_| main.is_some()).and_then(|key| self.render_repos_failure(key, list.is_some(), cx)))
-            .children(self.panel_review_failure().filter(|_| host && main.is_some()).map(|reason| div().mb(px(8.)).whitespace_normal().text_size(px(12.)).line_height(px(16.))
-                .text_color(theme::warning_text()).child(tr("side_review_unread").replace("{reason}", reason))))
+            .children(self.panel_review_blocked().filter(|_| host && main.is_some()).map(|reason| div().mb(px(8.)).whitespace_normal().text_size(px(12.)).line_height(px(16.))
+                .text_color(theme::warning_text()).child(tr("side_review_unread").replace("{reason}", &reason))))
             .children(self.render_reload_notice(session, cx).map(|notice| div().mb(px(8.)).child(notice)))
             .child(state)
             .children(self.render_live_notice(status, room, cx))
@@ -349,7 +349,7 @@ impl Hangar {
         let alone = agents.len() == 1;
         let more = (agents.len() > AGENTS_SHOWN).then(|| parts::fold_link("side-agents-all", open, tr("side_show_every"), cx)
             .on_click(cx.listener(|this, _, _, cx| this.toggle_side_fold("agents", cx))));
-        let unread = self.subagents_unread().then(|| div().py(px(4.)).text_size(px(12.)).text_color(theme::warning_text()).child(super::super::activity::web("atividade_erro_subagentes")));
+        let unread = self.subagents_unread().then(|| div().py(px(4.)).text_size(px(12.)).text_color(theme::muted()).child(super::super::activity::web("atividade_erro_subagentes")));
         Some(div().flex().flex_col().child(parts::section_head(tr("side_agents"), Some(note), more))
             .children(agents.into_iter().take(if open { usize::MAX } else { AGENTS_SHOWN }).filter_map(|(call, _)| Some((call, self.agent_line("side", call)?))).map(|(call, line)| {
                 let icon = match &line.phase {
