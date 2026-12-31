@@ -4434,6 +4434,10 @@ impl Hangar {
         let history = self.delivery.history(&key, &text);
         // Envio recusado ou incerto: o destino local que o mostrava sai, e o texto volta ao campo mais abaixo.
         if result.is_err() { self.send_failed(&key, &text, cx); }
+        // O aviso manda orientar ou apagar o que espera: as agrupadas precisam estar à vista.
+        if result.as_ref().is_err_and(|error| error.code.as_deref() == Some("erro_comando_nao_executado")) && self.selected_key().as_ref() == Some(&key) {
+            self.queue.show_grouped = true;
+        }
         // Respondido: o destino local passa a ter prazo para a linha do servidor; mandada ao turno, não passa pela fila.
         if let Ok(delivery) = &result {
             // Entregue sem fila pelo que o servidor diz, com ou sem o Jev: a nota dele só existe quando ele decidiu.
@@ -12698,7 +12702,8 @@ impl Hangar {
         let (action_note, dock_note) = if self.lean_composer() {
             (None, action_note.map(|(text, warning)| footer_bar::NoteLine { text, warning, height: note_height }))
         } else { (action_note, None) };
-        let (plugin_space, dock) = self.render_plugin_space(interaction, readable, docked, meets_composer, dock_note, window, cx);
+        let (plugin_space, collapsed) = self.render_plugin_space(interaction, readable, docked, window, cx);
+        let dock = self.render_footer_dock(readable, plugin_space_height(window), collapsed, meets_composer, dock_note, window, cx);
         let action_note = action_note.map(|(note, warning)| {
             let full = note.clone();
             let line = in_column(div().id("action-note").h(px(send_flight::NOTE_HEIGHT)).flex().items_center().text_xs()
@@ -12728,9 +12733,13 @@ impl Hangar {
             .children(plugin_space);
         // A fila fica acima da faixa, que não se solta da caixa de mensagem.
         let queue = if meets_composer { self.render_queue_area(readable, busy, if steer { queued } else { 0 }, window, cx) } else { None };
-        if dock.is_empty() { self.flight_places.dock.set(None); }
-        let dock = (!dock.is_empty()).then(|| div().id("bottom-dock").relative().w_full().min_h_0().flex_shrink(1.).flex().flex_col().overflow_y_scroll()
-            .children(dock).child(send_flight::record(&self.flight_places, |p| &p.dock)));
+        // A prévia da aba e a conversa ao lado também passam por aqui: o lugar é só o da conversa principal.
+        let main = !self.in_tab_preview;
+        if main && dock.is_empty() { self.flight_places.dock.set(None); }
+        // Sem espaço ela encolhe até uma linha com o respiro de cima; o resto sai do cartão. A nota sozinha entra pela altura dela.
+        let floor = if self.bar_tucked || self.footer_bar_shown() { BAND_MIN_HEIGHT + 8. } else { 0. };
+        let dock = (!dock.is_empty()).then(|| div().id("bottom-dock").relative().w_full().min_h(px(floor)).flex_shrink(1.).flex().flex_col().overflow_y_scroll()
+            .children(dock).when(main, |el| el.child(send_flight::record(&self.flight_places, |p| &p.dock))));
         content = content.child(notes).children(queue).children(dock)
             .map(|el| match orq {
                 Some(orq) => el.child(in_column(self.render_orq_footer(&orq, cx))),
@@ -12741,9 +12750,9 @@ impl Hangar {
         content.into_any_element()
     }
 
-    /// Uma área só: pergunta e mod nunca são empilhados, e a troca mantém a altura do painel aberto. A faixa vem à parte.
-    #[allow(clippy::too_many_arguments)]
-    fn render_plugin_space(&mut self, question: Option<AnyElement>, readable: bool, docked: bool, meets_composer: bool, note: Option<footer_bar::NoteLine>, window: &mut Window, cx: &mut Context<Self>) -> (Vec<AnyElement>, Vec<AnyElement>) {
+    /// Uma área só: pergunta e mod nunca são empilhados, e a troca mantém a altura do painel aberto. Diz também
+    /// se não há painel aberto, e a faixa pode dividir a linha com o grupo.
+    fn render_plugin_space(&mut self, question: Option<AnyElement>, readable: bool, docked: bool, window: &mut Window, cx: &mut Context<Self>) -> (Vec<AnyElement>, bool) {
         use crate::plugin_ui::presentation::{Display, Presentation};
         let ids = if readable { crate::plugin_ui::pane_ids(&self.plugin_panes) } else { Vec::new() };
         let active = self.active_plugin_pane(&ids);
@@ -12825,9 +12834,8 @@ impl Hangar {
             Display::None => None,
         };
         let collapsed = !docked && !self.plugin_expanded_shown() && matches!(display, Display::None | Display::Minimized);
-        let dock = self.render_footer_dock(readable, height, collapsed, meets_composer, note, window, cx);
         let back = docked.then(|| self.render_question_docked(cx));
-        (space.into_iter().chain(back).collect(), dock)
+        (space.into_iter().chain(back).collect(), collapsed)
     }
 
     /// O painel direito abrindo ou fechando na mesma conversa: a largura dele e quanto está à vista (0 a 1), pedindo

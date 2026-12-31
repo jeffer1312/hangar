@@ -67,6 +67,8 @@ pub(super) struct QueueUi {
     shape: (usize, bool),
     /// A mensagem está na linha do cabeçalho, no último desenho.
     merged: bool,
+    /// Um comando foi recusado porque há mensagem esperando: as agrupadas aparecem, para a pessoa orientar ou apagar.
+    pub(super) show_grouped: bool,
     /// A altura deslizante com que o painel foi desenhado no último quadro, e a que a raiz já contou para este.
     drawn: Option<f32>,
     planned: Option<f32>,
@@ -76,7 +78,7 @@ impl QueueUi {
     /// Outra conversa abre com o painel aberto.
     pub(super) fn on_select(&mut self) {
         (self.collapsed, self.drop, self.dragged) = (false, None, None);
-        (self.shown_text, self.settled) = (None, false);
+        (self.shown_text, self.settled, self.show_grouped) = (None, false, false);
         // O deslize era do painel da outra conversa: a raiz não conta altura por ele.
         (self.slide, self.drawn, self.planned) = (None, None, None);
     }
@@ -373,6 +375,25 @@ impl Hangar {
         match (self.queue.drawn, self.queue.planned) { (Some(before), Some(now)) => now - before, _ => 0. }
     }
 
+    fn queue_stalled(&self, panel: &model::QueuePanel) -> bool {
+        stalled_notice(panel, self.chat.state.problema.as_deref(), self.selected.as_ref().is_some_and(|s| s.read_only()))
+    }
+
+    /// Se a entrada tem linha no painel. A mensagem enviada com a sessão parada fica na conversa até ser entregue. O recado
+    /// de filha agrupado na pílula abriria o painel só até ser entregue: aparece com a entrega parada, com um comando
+    /// recusado por causa dele e na prévia da aba, que não tem pílula.
+    fn queue_shows(&self, entry: &QueueEntry, stalled: bool) -> bool {
+        let grouped = !stalled && !self.queue.show_grouped && !self.in_tab_preview && self.should_filter_child_chatter();
+        !self.send_keeps_in_chat(&entry.id) && !(grouped && conversation::is_child_chatter(&entry.text, self.conversation.known_children()))
+    }
+
+    /// Nenhuma mensagem do servidor tem linha no painel: a próxima fica sozinha nele.
+    pub(super) fn queue_shows_nothing(&self) -> bool {
+        let panel = self.chat.queue_panel();
+        let stalled = self.queue_stalled(&panel);
+        !panel.entries.iter().any(|entry| self.queue_shows(entry, stalled))
+    }
+
     /// O painel "Na fila" e, no Kimi, também o chip (a fila dele é a da TUI), na coluna da caixa de mensagem.
     pub(super) fn render_queue_area(&mut self, readable: bool, busy: bool, steered: usize, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let panel = if readable { self.render_queue_panel(window, cx) } else { None };
@@ -397,14 +418,12 @@ impl Hangar {
         // O Jev decide no Enter: a leitura dele não pode esperar o painel aparecer.
         if steers_by_message(self.provider().0) && appearance::get().delivery_mode() == DeliveryMode::Jev { self.refresh_queue_jev(cx); }
         let panel = self.chat.queue_panel();
-        let read_only = self.selected.as_ref().is_some_and(|s| s.read_only());
-        let stalled = stalled_notice(&panel, self.chat.state.problema.as_deref(), read_only);
-        // A mensagem enviada com a sessão parada fica na conversa até ser entregue: não entra no painel.
-        // O recado de filha agrupado na pílula também não: ele abriria o painel só até ser entregue. Parado, aparece com o aviso.
-        let grouped = !stalled && self.should_filter_child_chatter();
-        let (mut entries, actions, steer): (Vec<QueueEntry>, bool, bool) = (panel.entries.iter().filter(|e| !self.send_keeps_in_chat(&e.id)
-            && !(grouped && conversation::is_child_chatter(&e.text, self.conversation.known_children()))).cloned().collect(), panel.actions, panel.steer);
+        let stalled = self.queue_stalled(&panel);
+        let (mut entries, actions, steer): (Vec<QueueEntry>, bool, bool) =
+            (panel.entries.iter().filter(|e| self.queue_shows(e, stalled)).cloned().collect(), panel.actions, panel.steer);
+        let emptied = panel.entries.is_empty();
         drop(panel);
+        if emptied { self.queue.show_grouped = false; }
         // A que saiu do campo com a sessão trabalhando já tem a linha dela, local, até a do servidor tomar o lugar.
         if let Some(text) = self.local_queue_text(&entries) { entries.push(QueueEntry { id: send_flight::LOCAL_QUEUE.into(), text, ts: None, task_request: false }); }
         // Uma cópia por quadro, dividida pelas linhas e pelos handlers de setas e de soltar.

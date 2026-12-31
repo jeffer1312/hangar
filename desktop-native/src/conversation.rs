@@ -193,7 +193,7 @@ pub fn coord_peer(peer: &crate::cards::PeerMessage, known_children: &HashSet<Str
     }
 }
 
-/// Mensagem que o filtro das filhas tira da conversa e do painel "Na fila": retorno, recado ou aviso automático.
+/// Retorno, recado ou aviso automático que o painel "Na fila" não mostra; a conversa decide pelo mesmo `coord_peer`.
 pub fn is_child_chatter(text: &str, known_children: &HashSet<String>) -> bool {
     coord_message(text).is_some_and(|peer| coord_peer(&peer, known_children).is_some())
 }
