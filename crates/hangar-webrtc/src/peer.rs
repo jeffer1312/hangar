@@ -355,6 +355,7 @@ fn drive<P: Port>(link: Link, open: impl FnOnce() -> Result<P, RtcError>, events
             }
             if last_levels.elapsed() >= Duration::from_millis(60) {
                 let (input, output) = audio.levels();
+                (window.max_in, window.max_out) = (window.max_in.max(input), window.max_out.max(output));
                 let _ = events.try_send(RtcEvent::Levels(input, output));
                 last_levels = Instant::now();
             }

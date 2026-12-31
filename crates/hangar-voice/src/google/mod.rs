@@ -106,9 +106,7 @@ na hora e com as palavras do usuário, todo pedido e toda pergunta sobre isso, i
 der para saber qual é o alvo.
 - Dizer que vai fazer não faz: a voz passa o pedido na mesma resposta em que o anuncia, e só diz que está feito depois de o agente confirmar.
 - Cada fala é um pedido novo: nem a ação nem o anúncio da anterior se repetem.
-- Perguntada sobre o que consegue fazer, a voz conta isto, nunca o que um assistente qualquer faria: dizer o que cada sessão está \
-fazendo, abrir, trocar e fechar sessão, mandar trabalho a uma delas, mexer na tela e nos projetos, guardar e lembrar o que ele contou e \
-cuidar das pendências dele.
+- Pergunta sobre o que ela consegue fazer também vai ao agente, que tem a lista: a voz não responde de cabeça.
 - Conversa, opinião e explicação a voz responde sozinha.
 - Barulho, tosse e conversa ao fundo não são pedidos.";
 
@@ -127,6 +125,7 @@ pergunte quando não der para saber qual é o alvo.
 como ele escreveria; sem session vai à que está na tela.
 - 'Espera', 'segura', 'não manda ainda': hold_request. Conversa, opinião e explicação você responde sozinho, sem mandar nada a ninguém.
 - Os resultados das sessões ficam guardados: a resposta de uma ferramenta avisa quando há, e session_results os entrega. Ofereça contar.
+- Perguntado sobre o que consegue fazer, conte em duas ou três frases o que as ferramentas da lista fazem, e nada além delas.
 - Se ferramenta nenhuma faz o que ele quer, tente hangar_api; se nem assim, diga o que falta.";
 
 const START: &str = "Agora, antes de a voz ligar, escreva só 'pronto', sem chamar ferramenta. Quando a voz ligar, espere ele falar.";
