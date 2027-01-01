@@ -337,8 +337,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
     ([motivo](#balão-do-tour-no-expo-só-com-a-peça-à-vista-22122026)).
 - **Folha de escolha no Expo é `auto` sem `scrollable`, com `SheetScroll` para lista longa, e nunca abre outra folha por cima.**
   [Motivo](#folhas-de-custos-no-tamanho-do-conteúdo-22122026).
-- **Folha `scrollable` no Expo tem uma `ScrollView` (ou lista) dentro.** Com `View` comum ela não rola, e o fim fica embaixo da barra
-  do Android. [Motivo](#folha-rolável-sem-rolagem-dentro-01012027).
+- **Folha `scrollable` no Expo cujo conteúdo pode passar da tela tem uma `ScrollView` (ou lista) dentro.** Com `View` comum ela não
+  rola, e o fim fica embaixo da barra do Android. Fica fora a câmera do leitor de QR, que usa `scrollable` só para ter altura. [Motivo](#folha-rolável-sem-rolagem-dentro-01012027).
 - **Escolher modelo no Expo é uma peça só (`ModelPicker`), na conversa nova e na aberta:** agentes ao lado, lista em cartões por
   provedor, raciocínio no pé, favoritos e busca entre todos. Modelo de outro agente leva a conversa, sempre com confirmação. Folha
   com rodapé fixo tem altura calculada (`tallSheetHeight`), nunca `scrollable`.
