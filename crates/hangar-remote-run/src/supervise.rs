@@ -27,6 +27,8 @@ const WAIT_LIMIT: Duration = Duration::from_secs(5 * 60);
 /// O supervisor assume em milissegundos; passou disto, o systemd não o abriu.
 const START_LIMIT: Duration = Duration::from_secs(15);
 
+static COLOR: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\x1b\[[0-9;]*m").expect("expressão fixa"));
+
 /// O que vem do ambiente desta máquina: o do servidor traz credencial, que o comando não pode ver.
 const INHERITED: [&str; 12] = ["HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "TZ", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
     "SSH_AUTH_SOCK", "CARGO_HOME", "RUSTUP_HOME", "HANGAR_BUILD_LOCK"];
@@ -221,6 +223,8 @@ impl Work<'_> {
         let seen = Mutex::new(Seen::default());
         let uses_turn = turn.lock().unwrap_or_else(PoisonError::into_inner).is_some();
         let note = |line: &str| {
+            // Com `CARGO_TERM_COLOR=always`, as frases que se procuram vêm com cor no meio.
+            let line = &*COLOR.replace_all(line, "");
             let line_start = line.trim_start();
             if line_start.starts_with("Finished `") { turn.lock().unwrap_or_else(PoisonError::into_inner).take(); }
             // Os doctests compilam no fim: a vez volta se estiver livre, sem esperar, porque o cargo já começou.
