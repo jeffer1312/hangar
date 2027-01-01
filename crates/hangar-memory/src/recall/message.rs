@@ -10,8 +10,11 @@ use crate::layer::{Layer, qualify};
 use crate::store::{SearchHit, Store, Validity, content_words};
 use crate::{Error, summary};
 
+/// As vagas de cada camada entre as candidatas: sem elas, as notas do projeto tomavam quase todas, e a melhor de Conhecimento
+/// nem era avaliada. A vaga que uma camada não usa passa às outras.
+const SEATS: [(Layer, usize); 3] = [(Layer::Project, 8), (Layer::Personal, 3), (Layer::Knowledge, 3)];
 /// Quantas candidatas vão para a escolha.
-const MAX_CANDIDATES: usize = 14;
+const MAX_CANDIDATES: usize = SEATS[0].1 + SEATS[1].1 + SEATS[2].1;
 const PER_PROJECT: usize = 6;
 const PER_LAYER: usize = 3;
 /// Mensagem menor que isto não diz o assunto.
@@ -116,7 +119,7 @@ fn excerpt(title: &str, text: &str, asked: &[(String, usize)]) -> String {
     if opening.contains(&line) { format!("{title}: {opening}") } else { format!("{title}: {opening} (…) {line}") }
 }
 
-/// As notas que podem servir à mensagem, com as do projeto na frente. `before` é o fim do que o agente tinha dito.
+/// As notas que podem servir à mensagem, com vagas para cada camada. `before` é o fim do que o agente tinha dito.
 /// A camada que falha fica de fora, com aviso no log.
 ///
 /// # Errors
@@ -127,42 +130,55 @@ pub fn candidates(project: &Store, memory_root: &Path, text: &str, before: &str)
     let said = by_rarity(project, &layers, before)?;
     let rare = join(asked.iter().take(6));
     let mixed = join(asked.iter().take(4).chain(said.iter().take(3)));
-    let mut lists = Vec::new();
-    for query in [cut(text, QUERY_CHARS).to_owned(), rare, mixed] {
-        let end = (0..=query.len().min(QUERY_BYTES)).rev().find(|end| query.is_char_boundary(*end)).unwrap_or(0);
-        let query = &query[..end];
+    let queries: Vec<String> = [cut(text, QUERY_CHARS).to_owned(), rare, mixed]
+        .into_iter()
+        .map(|query| {
+            let end = (0..=query.len().min(QUERY_BYTES)).rev().find(|end| query.is_char_boundary(*end)).unwrap_or(0);
+            query[..end].to_owned()
+        })
         // A busca sem termos listaria as notas mais novas.
-        if query.is_empty() {
-            continue;
-        }
-        let mut list: Vec<(Layer, SearchHit)> =
-            project.search_local(query, PER_PROJECT)?.hits.into_iter().map(|hit| (Layer::Project, hit)).collect();
+        .filter(|query| !query.is_empty())
+        .collect();
+    let mut lists = BTreeMap::<Layer, Vec<Vec<SearchHit>>>::new();
+    for query in &queries {
+        lists.entry(Layer::Project).or_default().push(project.search_local(query, PER_PROJECT)?.hits);
         for (layer, store) in &layers {
             let found = crate::layer::or_left_out(*layer, store.path(), store.search_local(query, PER_LAYER));
-            list.extend(found.into_iter().flat_map(|found| found.hits).map(|hit| (*layer, hit)));
+            lists.entry(*layer).or_default().extend(found.map(|found| found.hits));
         }
-        lists.push(list);
     }
-    let mut chosen: Vec<Candidate> = Vec::new();
+    let mut chosen = Vec::new();
+    let mut spare = Vec::new();
+    for (layer, seats) in SEATS {
+        let hits = ranked(lists.get(&layer).map_or(&[], Vec::as_slice));
+        for (position, hit) in hits.into_iter().enumerate() {
+            if position < seats { &mut chosen } else { &mut spare }.push((layer, hit));
+        }
+    }
+    chosen.extend(spare);
+    chosen.truncate(MAX_CANDIDATES);
+    Ok(chosen
+        .into_iter()
+        .map(|(layer, hit)| Candidate {
+            id: qualify(layer, &hit.note.id),
+            revision: hit.note.revision,
+            excerpt: excerpt(&scrub(&hit.note.title), &scrub(&hit.note.body), &asked),
+            digest: digest(&hit.note),
+        })
+        .collect())
+}
+
+/// As notas vigentes de uma camada, sem repetir: a primeira de cada busca, depois a segunda de cada uma.
+fn ranked(lists: &[Vec<SearchHit>]) -> Vec<&SearchHit> {
+    let mut found: Vec<&SearchHit> = Vec::new();
     for position in 0..lists.iter().map(Vec::len).max().unwrap_or(0) {
-        for (layer, hit) in lists.iter().filter_map(|list| list.get(position)) {
-            let id = qualify(*layer, &hit.note.id);
-            if hit.note.validity != Validity::Current || chosen.iter().any(|c| c.id == id) {
-                continue;
-            }
-            let note = &hit.note;
-            chosen.push(Candidate {
-                id,
-                revision: note.revision,
-                excerpt: excerpt(&scrub(&note.title), &scrub(&note.body), &asked),
-                digest: digest(note),
-            });
-            if chosen.len() == MAX_CANDIDATES {
-                return Ok(chosen);
+        for hit in lists.iter().filter_map(|list| list.get(position)) {
+            if hit.note.validity == Validity::Current && !found.iter().any(|seen| seen.note.id == hit.note.id) {
+                found.push(hit);
             }
         }
     }
-    Ok(chosen)
+    found
 }
 
 /// O texto entregue ao agente. A nota que mudou, saiu ou foi apagada durante a escolha fica de fora.
@@ -253,6 +269,34 @@ mod tests {
         assert!(candidates(&store, &root, &wide, "").unwrap().iter().any(|c| c.id == target));
         let found = candidates(&store, &root, "e isso ja foi feito mesmo?", "Falta conferir a loja.").unwrap();
         assert_eq!(found.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), [target.as_str()]);
+    }
+
+    #[test]
+    fn many_project_notes_leave_room_for_the_other_layers() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("memory");
+        let store = Store::new(&dir.path().join("project"));
+        // As três buscas trazem notas diferentes: a mensagem inteira, as palavras raras dela e o que o agente disse antes.
+        for n in 0..6 {
+            note(&store, &format!("Servidor relatório instalador {n}"), "O servidor gera o relatório do instalador.");
+        }
+        for word in ["abacate", "bigorna", "caderno", "dromedário", "escada", "ferradura", "girafa", "helicóptero", "igreja"] {
+            note(&store, &format!("Nota {word}"), &format!("Aqui se fala de {word}."));
+        }
+        let text = "servidor relatório instalador: abacate, bigorna, caderno, dromedário, escada e ferradura, de quem é a máquina?";
+        let before = "Falei de girafa, helicóptero e igreja.";
+        let alone = candidates(&store, &root, text, before).unwrap().len();
+        let mut expected = Vec::new();
+        for layer in [Layer::Personal, Layer::Knowledge] {
+            let shared = crate::layer::open(&root, layer).unwrap();
+            expected.push(qualify(layer, &note(&shared, "Dono da máquina", "A máquina do servidor é do Diogenes.")));
+        }
+        let found = candidates(&store, &root, text, before).unwrap();
+        for id in expected {
+            assert!(found.iter().any(|c| c.id == id), "{id}");
+        }
+        assert!(alone > SEATS[0].1, "a vaga sem uso fica com o projeto: {alone}");
+        assert!(found.len() <= MAX_CANDIDATES);
     }
 
     #[test]
