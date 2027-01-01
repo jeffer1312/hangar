@@ -223,7 +223,7 @@ fn read_each_message(root: &Path) -> bool {
 pub fn set_each_message(hangar_dir: &Path, on: bool) -> Result<Settings, Error> {
     let root = hangar_dir.join("memory");
     // A escolha de outra máquina pode chegar antes de a memória ser ligada aqui.
-    std::fs::create_dir_all(&root)?;
+    create_private(&root)?;
     let _guard = lock_file(&root.join("access.lock"))?;
     if on {
         atomic_write(&root.join(EACH_MESSAGE_FILE), b"true")?;
@@ -425,13 +425,7 @@ pub fn update_config(
     if root.is_symlink() {
         return Err(Error::Unavailable);
     }
-    let mut builder = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.recursive(true).create(&root)?;
+    create_private(&root)?;
     let _guard = lock_file(&root.join("access.lock"))?;
     let mut settings = read(hangar_dir)?;
     let has_summary = summary.is_some();
@@ -563,18 +557,23 @@ pub fn update_config(
     Ok(settings)
 }
 
-fn create_storage_dir(hangar_dir: &Path, path: &Path) -> Result<String, Error> {
-    // Recusa antes de criar, para a recusa não deixar pastas vazias para trás.
-    if reserved_area(hangar_dir, &planned_path(path)?)? {
-        return Err(Error::Invalid);
-    }
+/// Pasta que só o dono abre.
+fn create_private(path: &Path) -> std::io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
-    builder.recursive(true).create(path)?;
+    builder.recursive(true).create(path)
+}
+
+fn create_storage_dir(hangar_dir: &Path, path: &Path) -> Result<String, Error> {
+    // Recusa antes de criar, para a recusa não deixar pastas vazias para trás.
+    if reserved_area(hangar_dir, &planned_path(path)?)? {
+        return Err(Error::Invalid);
+    }
+    create_private(path)?;
     if path.is_symlink() {
         return Err(Error::Invalid);
     }
@@ -1092,6 +1091,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
         set_each_message(home, true).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(home.join("memory")).unwrap().permissions().mode() & 0o777, 0o700);
+        }
         assert!(!read(home).unwrap().enabled);
         set_each_message(home, false).unwrap();
         assert!(!set(home, true).unwrap().each_message);
