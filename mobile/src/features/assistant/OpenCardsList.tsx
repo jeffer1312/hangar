@@ -42,6 +42,24 @@ function expiresHint(expiresAt: string | null | undefined): string | null {
 /** O Desfazer de um ignorar. `onUndo` devolve o erro, para quem o mostra. */
 export interface DismissUndo { dismissal: string; at: number; text: string; onUndo: () => Promise<string | null>; onDone: () => void }
 
+/** O erro de uma leitura. Com algo já na tela, só a que a pessoa pediu o mostra: o da automática já fica no diário do `apiFetch`. */
+export function useReadError() {
+  const [error, setError] = useState('');
+  const asked = useRef(false);
+  const shown = useRef(false);
+  const start = useCallback((byPerson: boolean) => {
+    // A automática que passa na frente responde também pela pedida.
+    asked.current ||= byPerson;
+    if (asked.current || !shown.current) setError('');
+  }, []);
+  const done = useCallback(() => { asked.current = false; shown.current = true; setError(''); }, []);
+  const failed = useCallback((e: unknown) => {
+    if (asked.current || !shown.current) setError(errorText(e));
+    asked.current = false;
+  }, []);
+  return { error, start, done, failed };
+}
+
 /** `apply`: o que mais a leitura trouxe, gravado só quando ela é a mais nova. */
 export type OpenCardsRead = Awaited<ReturnType<typeof listOpenAssistantCards>> & { apply?: () => void };
 
@@ -49,7 +67,7 @@ export type OpenCardsRead = Awaited<ReturnType<typeof listOpenAssistantCards>> &
 export function useOpenCards(server: Server, onBatchDismissed: (result: BatchDismissResult) => void,
   read: (server: Server) => Promise<OpenCardsRead> = listOpenAssistantCards) {
   const [items, setItems] = useState<OpenAssistantCard[] | null>(null);
-  const [loadError, setLoadError] = useState('');
+  const { error: loadError, start, done, failed } = useReadError();
   const [error, setError] = useState('');
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [busy, setBusy] = useState(false);
@@ -57,21 +75,22 @@ export function useOpenCards(server: Server, onBatchDismissed: (result: BatchDis
   const gen = useRef(0);
   useEffect(() => () => { gen.current++; }, []);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (byPerson = false) => {
     const mine = ++gen.current;
-    setLoadError('');
+    start(byPerson);
     try {
       const res = await read(server);
       if (mine !== gen.current) return;
       res.apply?.();
       setItems(res.cards);
+      done();
       setAssistantCounts(server.id, res.open_cards, res.unseen_cards);
       const live = new Set(res.cards.map((x) => x.card.id));
       setSelected((prev) => new Set([...prev].filter((id) => live.has(id))));
     } catch (e) {
-      if (mine === gen.current) setLoadError(errorText(e));
+      if (mine === gen.current) failed(e);
     }
-  }, [server, read]);
+  }, [server, read, start, done, failed]);
 
   const toggle = (id: string) => {
     haptic.selection();

@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Pressable, Text, View, type LayoutChangeEvent, type StyleProp, type ViewStyle } from 'react-native';
 import Animated, {
   cancelAnimation, Easing, interpolateColor, useAnimatedStyle, useReducedMotion, useSharedValue, withDelay, withRepeat, withTiming,
 } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import type { ThemeTokens } from '@hangar/core';
 import { superficie } from '../../theme/superficie';
 import { DisclosureChevron } from '../../ui/DisclosureChevron';
 import { Icon, type IconName } from '../../ui/Icon';
@@ -14,18 +15,27 @@ import { useSettingsColors, withAlpha } from '../config/colors';
 export const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
 const EASE_IO = Easing.bezier(0.77, 0, 0.175, 1);
 
-/** As cores do mock em tokens do tema: superfícies do vidro, fios, texto e destaque. */
-export function usePalette() {
+export interface Palette {
+  s1: string; s2: string; s3: string; canvas: string; line: string; line2: string; ink: string; sub: string; ter: string;
+  acc: string; acc2: string; onAcc: string; ok: string; warn: string; danger: string; accA: (a: number) => string;
+  /** Os mesmos tons para quem só aceita o tema, como o Markdown, que pinta o link com o `accentText`. */
+  tokens: ThemeTokens; accentText: string;
+}
+/** As cores escolhidas na Aparência, para tudo o que fica dentro das peças. */
+export const PiecePalette = createContext<Palette | null>(null);
+
+/** As cores do mock em tokens do tema: superfícies do vidro, fios, texto e destaque. Dentro das peças do Assistente, as da Aparência. */
+export function usePalette(): Palette {
   const { theme } = useUnistyles();
   const c = useSettingsColors();
-  return {
+  const piece = useContext(PiecePalette);
+  return piece ?? {
     s1: superficie(theme, 0.6), s2: superficie(theme, 0.8), s3: c.hover, canvas: c.inset,
     line: c.border, line2: c.borderStrong, ink: c.text, sub: c.muted, ter: c.faint,
-    acc: c.accent, acc2: c.accentText, onAcc: theme.ink.onAction, ok: theme.tokens.status.success, danger: theme.tokens.status.error,
-    accA: (a: number) => withAlpha(c.accent, a),
+    acc: c.accent, acc2: c.accentText, onAcc: theme.ink.onAction, ok: theme.tokens.status.success, warn: theme.tokens.status.warning,
+    danger: theme.tokens.status.error, accA: (a: number) => withAlpha(c.accent, a), tokens: theme.tokens, accentText: theme.accentText,
   };
 }
-export type Palette = ReturnType<typeof usePalette>;
 
 /** Entrada da página uma vez: sobe 8 pt e aparece; com movimento reduzido, só aparece. */
 export function Reveal({ delay = 0, children, style }: { delay?: number; children: ReactNode; style?: StyleProp<ViewStyle> }) {

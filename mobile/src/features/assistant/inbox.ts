@@ -3,11 +3,13 @@ import { create } from 'zustand';
 import {
   answerAssistantPending, approveAssistantCard, approveTimeout, assistantDraftText, assistantInboxErrorText, resolveAssistantPending,
   reviewActionErrorText, reviewActionForServer, snoozeAssistantPending,
-  type AssistantCard, type AssistantPending, type ReviewTarget, type Server,
+  type AggSession, type AssistantCard, type AssistantPending, type ReviewTarget, type Server,
 } from '@hangar/core';
+import { useSessions } from '../../stores/sessions';
 import { haptic } from '../../ui/haptics';
 import { toast } from '../../ui/Toast';
 import { mergeAssistantPendings } from './model';
+import { splitSessionRef } from './suggestion';
 import { UNDO_MS } from './UndoToast';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -23,6 +25,8 @@ export type InboxRow =
 interface InboxItem { pending: AssistantPending; run: () => Promise<string | null>; uncertain?: string }
 export interface InboxBatch { id: number; at: number; serverId: string; kind: InboxKind; items: InboxItem[] }
 type Rows = Record<string, InboxRow>;
+/** `seen`: a sessão que pergunta como estava no toque; a que andou, ou perguntou outra coisa, não é mais a que a pessoa decidiu. */
+export interface Decided { session: string; seen: readonly AggSession[] }
 
 /** Fora da folha, por servidor: fechar no meio do envio não perde o andamento nem o erro. */
 export const useInbox = create<{
@@ -36,9 +40,11 @@ export const useInbox = create<{
   /** A outra resposta ou a cobrança que o dono escreveu, por `writtenKey`: fica até sair, com a linha fora da tela ou a folha
    * fechada. `reply`: a pergunta (`ask.reply`) ou o cartão da cobrança para o qual ele escreve. */
   written: Record<string, { text: string; reply: string }>;
-  /** O servidor da lista na tela; sem ela, a falha vira aviso do app. */
-  shown: string | null;
-}>(() => ({ rows: {}, batches: [], settled: {}, sending: {}, written: {}, shown: null }));
+  /** As perguntas de sessão que a pessoa respondeu, adiou ou tirou neste aparelho, por servidor e pendência. */
+  decided: Record<string, Record<string, Decided>>;
+  /** As pendências com a linha à vista em cada lista na tela; a falha das outras vira aviso do app. */
+  shown: readonly { serverId: string; ids: ReadonlySet<string> }[];
+}>(() => ({ rows: {}, batches: [], settled: {}, sending: {}, written: {}, decided: {}, shown: [] }));
 
 const timers = new Map<number, ReturnType<typeof setTimeout>>();
 let lastBatch = 0;
@@ -50,6 +56,16 @@ function setRows(serverId: string, ids: readonly string[], row: InboxRow | null)
     return { rows: { ...s.rows, [serverId]: rows } };
   });
 }
+
+/** Guarda o que a pessoa acabou de decidir; com `on` falso, desfaz: a decisão não valeu. */
+export const decide = (serverId: string, pendings: readonly AssistantPending[], on: boolean) => useInbox.setState((s) => {
+  const decided = { ...s.decided[serverId] };
+  for (const { id, ask } of pendings) {
+    if (!on) delete decided[id];
+    else if (ask) decided[id] = { session: ask.session, seen: useSessions.getState().rows.filter((row) => row.name === splitSessionRef(ask.session).name) };
+  }
+  return { decided: { ...s.decided, [serverId]: decided } };
+});
 
 const bumped = (counts: Record<string, number>, serverId: string, by = 1) => ({ ...counts, [serverId]: (counts[serverId] ?? 0) + by });
 export const refreshInbox = (serverId: string) =>
@@ -145,6 +161,7 @@ export function queueInbox(serverId: string, kind: InboxKind, wanted: readonly I
   haptic.selection();
   const id = ++lastBatch;
   setRows(serverId, items.map((x) => x.pending.id), { phase: 'waiting', kind });
+  if (kind !== 'messages') decide(serverId, items.map((x) => x.pending), true);
   useInbox.setState((s) => ({ batches: [...s.batches, { id, at: Date.now(), serverId, kind, items }] }));
   timers.set(id, setTimeout(() => void sendBatch(id), UNDO_MS));
 }
@@ -160,12 +177,15 @@ function takeBatch(id: number): InboxBatch | null {
 
 export function undoInbox(id: number): void {
   const batch = takeBatch(id);
-  if (batch) setRows(batch.serverId, batch.items.map((x) => x.pending.id), null);
+  if (!batch) return;
+  setRows(batch.serverId, batch.items.map((x) => x.pending.id), null);
+  decide(batch.serverId, batch.items.map((x) => x.pending), false);
 }
 
 function fail(serverId: string, pending: AssistantPending, text: string, merge = false): void {
   setRows(serverId, [pending.id], { phase: 'error', text, updatedAt: pending.updated_at, merge });
-  if (useInbox.getState().shown === serverId) haptic.error();
+  decide(serverId, [pending], false);
+  if (useInbox.getState().shown.some((list) => list.serverId === serverId && list.ids.has(pending.id))) haptic.error();
   else toast.erro(`${pending.title}: ${text}`);
 }
 

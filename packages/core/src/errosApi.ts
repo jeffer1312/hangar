@@ -785,6 +785,11 @@ const ERROS: Record<string, (params: Parametros) => string> = {
   assistant_not_found: () => m.assistant_error_not_found(),
   assistant_note_not_found: () => m.assistant_error_note_not_found(),
   assistant_send_failed: () => m.assistant_error_send_failed(),
+  look_changed: () => m.assistant_look_err_changed(),
+  look_invalid: () => m.assistant_look_err_invalid(),
+  look_image_missing: () => m.assistant_look_err_image_missing(),
+  look_undo_missing: () => m.assistant_look_err_undo_missing(),
+  look_unavailable: () => m.assistant_look_err_unavailable(),
   memory_note_unreadable: (p) => m.memory_note_unreadable({ note: fmtParam(p.note) }),
 };
 

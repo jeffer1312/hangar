@@ -8,17 +8,20 @@ import { prefs } from '../../stores/prefs';
 import type { AttachmentSlot } from '../attachments/composerAttachments';
 
 /** Evento `assistant` da lista de cada servidor: cartões abertos, cartões e pendências ainda não vistos (`unseenCards`), o que
- * espera o dono (`inbox`; ausente em servidor antigo), quantas vezes a conversa mudou, se a rodada roda, a revisão das pendências e o que a rodada lê agora. */
-export interface AssistantLive { openCards: number; unseenCards?: number; inbox?: number; changes: number; running: boolean; pendingsRev: number; reading?: string | null }
+ * espera o dono (`inbox`; ausente em servidor antigo), quantas vezes a conversa mudou, se a rodada roda, a revisão das pendências, o que a rodada lê agora e a marca da
+ * aparência (`lookRev`), que só diz que ela mudou. */
+export interface AssistantLive {
+  openCards: number; unseenCards?: number; inbox?: number; changes: number; running: boolean; pendingsRev: number; reading?: string | null; lookRev?: string;
+}
 export const useAssistantLive = create<{ byServer: Record<string, AssistantLive> }>(() => ({ byServer: {} }));
 
 /** Frame torto ou repetido mantém o último. */
 export function applyAssistantEvent(serverId: string, data: string): void {
   let raw: unknown;
   try { raw = JSON.parse(data); } catch { return; }
-  const { open_cards: open, unseen_cards: unseen, messages_changed: changed, running, pendings_rev: rev, reading, inbox } = (raw ?? {}) as {
+  const { open_cards: open, unseen_cards: unseen, messages_changed: changed, running, pendings_rev: rev, reading, inbox, look_rev: lookRev } = (raw ?? {}) as {
     open_cards?: unknown; unseen_cards?: unknown; messages_changed?: unknown; running?: unknown; pendings_rev?: unknown; reading?: unknown;
-    inbox?: unknown;
+    inbox?: unknown; look_rev?: unknown;
   };
   if (typeof open !== 'number' || !Number.isFinite(open)) return;
   const prev = useAssistantLive.getState().byServer[serverId];
@@ -31,9 +34,11 @@ export function applyAssistantEvent(serverId: string, data: string): void {
     running: running === true,
     pendingsRev: typeof rev === 'number' && Number.isFinite(rev) ? rev : 0,
     reading: typeof reading === 'string' && reading ? reading : null,
+    ...(typeof lookRev === 'string' ? { lookRev } : {}),
   };
   if (prev && prev.openCards === next.openCards && prev.unseenCards === next.unseenCards && prev.inbox === next.inbox && prev.changes === next.changes
-    && prev.running === next.running && prev.pendingsRev === next.pendingsRev && (prev.reading ?? null) === next.reading) return;
+    && prev.running === next.running && prev.pendingsRev === next.pendingsRev && (prev.reading ?? null) === next.reading
+    && prev.lookRev === next.lookRev) return;
   useAssistantLive.setState((s) => ({ byServer: { ...s.byServer, [serverId]: next } }));
 }
 
@@ -52,6 +57,7 @@ export function setAssistantCounts(serverId: string, openCards: number, unseenCa
           running: prev?.running ?? false,
           pendingsRev: prev?.pendingsRev ?? 0,
           reading: prev?.reading ?? null,
+          lookRev: prev?.lookRev,
         },
       },
     };

@@ -35,13 +35,13 @@ function Tone({ index, paths, fill, opacity }: { index: number; paths: SharedVal
 }
 
 /** O desenho numa cor. Na troca de estado as duas cores ficam juntas, uma saindo e a outra entrando. */
-function Layer({ skin, dark, size, paths, shown, fade, fixed }: {
-  skin: VoiceOrbSkin; dark: boolean; size: number; paths: SharedValue<string[]>; shown: SharedValue<VoiceOrbSkin>; fade: SharedValue<number>;
+function Layer({ skin, dark, accent, size, paths, shown, fade, fixed }: {
+  skin: VoiceOrbSkin; dark: boolean; accent?: string; size: number; paths: SharedValue<string[]>; shown: SharedValue<VoiceOrbSkin>; fade: SharedValue<number>;
   /** Sem relógio: o desenho pronto, sem nada para a thread de UI acompanhar. */
   fixed: string[] | null;
 }) {
   const id = useId().replace(/[^a-zA-Z0-9]/g, '');
-  const { low, high, glow } = orbColors(skin, dark);
+  const { low, high, glow } = orbColors(skin, dark, accent);
   const fills = useMemo(() => VOICE_ORB_TONES.map(([light]) => misturar(low, high, light)), [low, high]);
   const style = useAnimatedStyle(() => ({ opacity: shown.value === skin ? fade.value : 1 - fade.value }));
   const drawing = <Svg width={size} height={size} viewBox={`${-ORB_BOX} ${-ORB_BOX} ${ORB_BOX * 2} ${ORB_BOX * 2}`}>
@@ -98,8 +98,8 @@ export function useOrbLevel(levels: LiveVoiceLevels, form: VoiceOrbForm): Shared
 }
 
 /** A orbe da voz, com `radius` de raio; o brilho passa dele e não ocupa lugar. Parada, silenciada e nos avisos não pede quadro
- *  nenhum; com movimento reduzido ela só troca de desenho. */
-export const VoiceOrb = memo(function VoiceOrb({ form, radius, level }: { form: VoiceOrbForm; radius: number; level?: SharedValue<number> }) {
+ *  nenhum; com movimento reduzido ela só troca de desenho. `accent`: a cor do repouso. */
+export const VoiceOrb = memo(function VoiceOrb({ form, radius, level, accent }: { form: VoiceOrbForm; radius: number; level?: SharedValue<number>; accent?: string }) {
   const { rt } = useUnistyles();
   const dark = rt.themeName !== 'light';
   const reduced = useReducedMotion();
@@ -169,7 +169,7 @@ export const VoiceOrb = memo(function VoiceOrb({ form, radius, level }: { form: 
 
   const size = (radius * 2 * ORB_BOX) / ORB_R;
   const leaving = orbSkin(settled);
-  const layer = (which: VoiceOrbSkin) => <Layer key={which} skin={which} dark={dark} size={size} paths={paths} shown={shownSkin} fade={fade} fixed={fixed} />;
+  const layer = (which: VoiceOrbSkin) => <Layer key={which} skin={which} dark={dark} accent={accent} size={size} paths={paths} shown={shownSkin} fade={fade} fixed={fixed} />;
   return (
     <View testID={`voice-orb-${form}`} style={{ width: radius * 2, height: radius * 2 }} pointerEvents="none"
       accessibilityElementsHidden importantForAccessibility="no-hide-descendants">

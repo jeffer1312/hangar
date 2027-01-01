@@ -1,5 +1,7 @@
 // A orbe da voz: 104 pontos que trocam de forma conforme o que a chamada está fazendo. Tudo aqui roda na thread de UI, sem
 // medida de tela: a caixa vai de -`ORB_BOX` a `ORB_BOX`, e o raio da orbe é `ORB_R`.
+import { misturar } from '../../theme/paleta';
+
 export type VoiceOrbForm = 'spin' | 'idle' | 'listen' | 'think' | 'act' | 'speak' | 'ok' | 'warn' | 'mute';
 
 export const ORB_R = 64;
@@ -174,7 +176,9 @@ const SKINS: Partial<Record<VoiceOrbForm, VoiceOrbSkin>> = { act: 'act', listen:
 /** Pele da forma: as que dividem a mesma cor e o mesmo brilho não trocam de camada. */
 export const orbSkin = (form: VoiceOrbForm): VoiceOrbSkin => SKINS[form] ?? 'blue';
 
-export function orbColors(skin: VoiceOrbSkin, dark: boolean): { low: string; high: string; glow: number } {
-  const [low, high] = COLORS[dark ? 'dark' : 'light'][skin === 'act' ? 'blue' : skin];
+/** `accent`: a cor escolhida na Aparência do Assistente, no lugar do azul. */
+export function orbColors(skin: VoiceOrbSkin, dark: boolean, accent?: string): { low: string; high: string; glow: number } {
+  const [low, high] = accent && skin === 'blue' ? [accent, misturar(accent, dark ? '#ffffff' : '#000000', dark ? 0.8 : 0.35)]
+    : COLORS[dark ? 'dark' : 'light'][skin === 'act' ? 'blue' : skin];
   return { low, high, glow: (dark ? 0.3 : 0.13) * (skin === 'act' ? 1.5 : skin === 'mute' ? 0.15 : 1) };
 }

@@ -68,3 +68,14 @@ it('o que espera o dono vem do evento e sobrevive à contagem de cartões; servi
   setAssistantCounts('casa', 1, 0);
   expect(useAssistantLive.getState().byServer.casa).toMatchObject({ openCards: 1, inbox: 7 });
 });
+
+it('a marca da aparência vem do evento, avisa quando muda e sobrevive à contagem de cartões', () => {
+  const event = (rev: string) => applyAssistantEvent('casa', JSON.stringify({ messages_changed: false, open_cards: 2, look_rev: rev }));
+  event('a');
+  const first = useAssistantLive.getState().byServer.casa;
+  event('a');
+  expect(useAssistantLive.getState().byServer.casa).toBe(first);
+  event('b');
+  setAssistantCounts('casa', 1, 0);
+  expect(useAssistantLive.getState().byServer.casa?.lookRev).toBe('b');
+});
