@@ -87,8 +87,11 @@ export function AssistantBoard({ server, look, view, lookError, running, offline
   const presentations = usePresentations(server, active);
   const identities = useContext(SuggestionIdentities);
   const rows = useSessions(useShallow((s) => waiting(listedRows(s.rows))));
-  // Máquina sem resposta não prova que nada espera a pessoa.
-  const reached = useSessions((s) => (s.byServer.some((b) => b.error) ? 'missing' : s.byServer.some((b) => !b.loaded) ? 'loading' : 'all'));
+  // Máquina sem resposta não prova que nada espera a pessoa. A de convite fica fora, como as sessões dela.
+  const reached = useSessions((s) => {
+    const own = s.byServer.filter((b) => !b.server.invite);
+    return own.some((b) => b.error) ? 'missing' : own.some((b) => !b.loaded) ? 'loading' : 'all';
+  });
   const decided = useInbox((s) => s.decided[server.id]) ?? NO_DECIDED;
   const sessions = useMemo(() => {
     const keyOf = (ref: string | null) => {
@@ -105,18 +108,19 @@ export function AssistantBoard({ server, look, view, lookError, running, offline
 
   const of = (p: AssistantPending) => ({ server, pending: p, row: rowOf(p), handlers, ...linked(p) });
   const retryInbox = () => void load();
+  const needsYou = firstBare([
+    ...sessions.map((s) => (first: boolean) => <PlainRow key={`session:${s.serverId}:${s.name}`} first={first} title={s.label || s.name} tag={s.serverLabel}
+      body={brief(s.question || s.owner_ask?.reason || s.last_reply || '', NOTE_MAX) || m.assistant_board_session_waiting()} action={m.assistant_board_open()}
+      onPress={() => openSession(s.serverId, s.name)} />),
+    ...asks.map((p) => (first: boolean) => <AskRow key={p.id} {...of(p)} first={first} lead />),
+    ...singles.map((p) => (first: boolean) => <SingleRow key={p.id} {...of(p)} first={first} lead onClear={() => clear([p])} />),
+    ...owed.map((p) => (first: boolean) => <OwedRow key={p.id} {...of(p)} first={first} onClear={() => clear([p])} />),
+    ...stale.map((p) => (first: boolean) => <StaleRow key={p.id} {...of(p)} first={first} onClear={() => clear([p])} />),
+  ]);
+  const waits = needsYou.length;
+  const known = ready && (waits > 0 || reached !== 'loading');
   const content: Record<AssistantLookPieceId, Omit<PieceContent, 'id' | 'title' | 'empty'>> = {
-    needs_you: {
-      ready, error, onRetry: retryInbox, rows: firstBare([
-        ...sessions.map((s) => (first: boolean) => <PlainRow key={`session:${s.serverId}:${s.name}`} first={first} title={s.label || s.name} tag={s.serverLabel}
-          body={brief(s.question || s.owner_ask?.reason || s.last_reply || '', NOTE_MAX) || m.assistant_board_session_waiting()} action={m.assistant_board_open()}
-          onPress={() => openSession(s.serverId, s.name)} />),
-        ...asks.map((p) => (first: boolean) => <AskRow key={p.id} {...of(p)} first={first} lead />),
-        ...singles.map((p) => (first: boolean) => <SingleRow key={p.id} {...of(p)} first={first} lead onClear={() => clear([p])} />),
-        ...owed.map((p) => (first: boolean) => <OwedRow key={p.id} {...of(p)} first={first} onClear={() => clear([p])} />),
-        ...stale.map((p) => (first: boolean) => <StaleRow key={p.id} {...of(p)} first={first} onClear={() => clear([p])} />),
-      ]),
-    },
+    needs_you: { ready: known, error, onRetry: retryInbox, rows: needsYou },
     to_open: {
       ready: ready && !!presentations.list, error: [...new Set([error, presentations.error])].filter(Boolean).join(' '),
       onRetry: () => { retryInbox(); void presentations.load(); }, rows: firstBare([
@@ -130,10 +134,7 @@ export function AssistantBoard({ server, look, view, lookError, running, offline
     },
     reply: { ready, error, onRetry: retryInbox, rows: firstBare(replies.map((p) => (first: boolean) => <WrittenReplyRow key={p.id} {...of(p)} first={first} />)) },
   };
-  const waits = content.needs_you.rows.length;
-  const known = ready && (waits > 0 || reached !== 'loading');
-  content.needs_you.ready = known;
-  const stopped = sessions.length + asks.length;
+  const stopped = sessions.length + asks.length + singles.filter((p) => p.ask).length;
   const { last, answer, card } = useSpoken(server.id);
   const reading = useAssistantLive((s) => s.byServer[server.id]?.reading ?? null);
   const news = [card ? cardText(card) : '', answer ? spoken(answer) : ''].filter(Boolean).join('\n');

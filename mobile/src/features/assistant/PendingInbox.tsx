@@ -245,6 +245,8 @@ function progressOf(row: InboxRow | undefined): { text: string; done: boolean } 
   }
 }
 
+/** Os blocos de texto da nota. */
+const NOTE_BLOCKS = ['paragraph', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'list', 'blockquote'] as const;
 /** Uma linha: tocar nela abre o detalhe. `note` é texto do modelo em Markdown; `below` fica embaixo do texto, como as ações largas.
  * `tag`: o que vai pequeno ao lado do título. `control`: quem chama abre e fecha o detalhe; nela o andamento toma o lugar das ações de baixo e do detalhe, que volta com o Desfazer. */
 export function InboxLine({ title, tag, body, note, row, error, action, below, detail, first, control }: {
@@ -256,7 +258,8 @@ export function InboxLine({ title, tag, body, note, row, error, action, below, d
   // No tamanho das outras linhas: o da conversa passava o do título.
   const muted = useMemo(() => {
     const base = mkMutedMarkdownStyle({ ...theme, tokens: p.tokens, accentText: p.accentText });
-    return { ...base, paragraph: { ...base.paragraph, fontSize: theme.base.text.xs, lineHeight: Math.round(theme.base.text.xs * 1.4) } };
+    const size = { fontSize: theme.base.text.xs, lineHeight: Math.round(theme.base.text.xs * 1.4) };
+    return { ...base, ...Object.fromEntries(NOTE_BLOCKS.map((block) => [block, { ...base[block], ...size }])) };
   }, [theme, p.tokens, p.accentText]);
   const [own, setOwn] = useState(false);
   const progress = progressOf(row);

@@ -225,6 +225,41 @@ it('a cor que outro aparelho gravou no meio do envio fica; a mudança seguinte d
   expect(sent).toHaveLength(2);
 });
 
+it.each([
+  ['outra cor', () => changeAssistantLook(casa, 'accent', () => ({ accent: '#2ec4b6' })), () => changeAssistantLook(casa, 'accent', () => ({ accent: '#f0b429' })), '#f0b429'],
+  ['o personagem', () => changeAssistantLook(casa, 'character', () => ({ character: 'owl' })), () => changeAssistantLook(casa, 'accent', () => ({ accent: '#f0b429' })), '#f0b429'],
+  ['o personagem, antes do Voltar ao padrão', () => changeAssistantLook(casa, 'character', () => ({ character: 'owl' })), () => resetAssistantLook(casa), '#7c87e8'],
+])('a cor que gravou sem resposta não derruba a mudança seguinte, mesmo falhando no meio %s', async (_, between, last, accent) => {
+  const failed = () => vi.waitFor(() => { expect(entry().jobs).toEqual([]); expect(entry().failed?.text).toBeTruthy(); });
+  patch = (body) => { save(body); return down(); };
+  changeAssistantLook(casa, 'accent', () => ({ accent: '#ff7a59' }));
+  await failed();
+  read = down;
+  between();
+  await failed();
+  expect(sent).toHaveLength(1);
+  read = () => json(file);
+  patch = save;
+  last();
+  await vi.waitFor(() => expect(entry().jobs).toEqual([]));
+  expect(sent).toHaveLength(2);
+  expect(entry().view?.look.accent).toBe(accent);
+});
+
+it('outra peça movida em outro aparelho não derruba a mudança de lugar daqui', async () => {
+  patch = down;
+  moveReplyUp();
+  await vi.waitFor(() => expect(entry().failed?.text).toBeTruthy());
+  chosenThere({ pieces: [piece('to_open'), piece('reply'), piece('needs_you')] });
+  readAssistantLook(casa);
+  await vi.waitFor(() => expect(entry().view?.rev).toBe('outro'));
+  expect(entry().failed?.jobs).toHaveLength(1);
+  patch = save;
+  retryAssistantLook(casa);
+  await vi.waitFor(() => expect(entry().jobs).toEqual([]));
+  expect(entry().view?.look.pieces.map((p) => p.id)).toEqual(['reply', 'to_open', 'needs_you']);
+});
+
 it('o app reaberto traz a última aparência e de quem ela é; a máquina removida some', async () => {
   vi.resetModules();
   const reopened = await import('./look');

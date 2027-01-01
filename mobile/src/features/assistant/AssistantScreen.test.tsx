@@ -9,7 +9,7 @@ import * as m from '@hangar/core/src/paraglide/messages';
 
 type Leave = (event: { data: { action: { type: string } } }) => void;
 const h = vi.hoisted(() => ({ push: vi.fn(), back: vi.fn(), replace: vi.fn(), dispatch: vi.fn(), params: {} as Record<string, string>, held: null as Leave | null,
-  scrollToIndex: vi.fn() }));
+  scrollToIndex: vi.fn(), markdownStyles: new Map<string, Record<string, { fontSize?: number }> | undefined>() }));
 vi.mock('react-native', async (original) => {
   const native = await original<typeof import('react-native')>();
   return { ...native, FlatList: ({ ref, ...props }: { ref?: Ref<unknown> }) => {
@@ -67,7 +67,10 @@ vi.mock('../../net/uploadFromDisk', () => ({
   diskFileSize: async () => 4096,
 }));
 vi.mock('react-native-keyboard-controller', async () => ({ KeyboardAvoidingView: (await import('react-native')).View }));
-vi.mock('react-native-enriched-markdown', () => ({ EnrichedMarkdownText: ({ markdown }: { markdown: string }) => createElement('article', null, markdown) }));
+vi.mock('react-native-enriched-markdown', () => ({ EnrichedMarkdownText: ({ markdown, markdownStyle }: { markdown: string; markdownStyle?: Record<string, { fontSize?: number }> }) => {
+  h.markdownStyles.set(markdown, markdownStyle);
+  return createElement('article', null, markdown);
+} }));
 vi.mock('../../chat/AssistantBubble', () => ({ mkMarkdownStyle: () => ({}), mkMutedMarkdownStyle: () => ({}),
   AssistantBubble: ({ text }: { text: string }) => createElement('article', null, text) }));
 vi.mock('../../ui/Screen', () => ({ Screen: ({ children }: { children: ReactNode }) => children }));
@@ -125,7 +128,7 @@ const calls = (path: string, method = 'GET') => fetchMock.mock.calls.filter(([ur
 
 beforeEach(() => {
   _resetApiEnvForTests(); _limparEsfriamentoParaTestes(); _resetDiagForTests();
-  h.push.mockReset(); h.back.mockReset(); h.replace.mockReset(); h.dispatch.mockReset(); h.scrollToIndex.mockReset(); h.params = {}; h.held = null;
+  h.push.mockReset(); h.back.mockReset(); h.replace.mockReset(); h.dispatch.mockReset(); h.scrollToIndex.mockReset(); h.params = {}; h.held = null; h.markdownStyles.clear();
   useSessions.getState().rows = []; useSessions.getState().byServer = []; copies.removed = []; ids.map = new Map(); ids.loading = new Set();
   useAssistantLive.setState({ byServer: {} });
   useAssistantLook.setState({ owner: null, byServer: {} });
@@ -1943,6 +1946,32 @@ it('com uma máquina sem resposta, a peça vazia diz que não sabe em vez de diz
   await mount(); await boardShown();
   expect(host.textContent).toContain(m.assistant_board_unknown());
   expect(host.textContent).not.toContain(m.assistant_board_needs_you_empty());
+});
+
+it.each([
+  ['encerrado', { server: { id: 'convite', invite: true, inviteEnded: true }, sessions: [], loaded: false, error: null }],
+  ['fora do ar', { server: { id: 'convite', invite: true }, sessions: [], loaded: false, error: 'offline' }],
+])('o convite %s não deixa a peça carregando nem sem saber', async (_, bucket) => {
+  withBoard();
+  useSessions.getState().byServer = [bucket] as never;
+  await mount(); await boardShown();
+  expect(host.textContent).toContain(m.assistant_board_needs_you_empty());
+  expect(host.textContent).not.toContain(m.assistant_board_unknown());
+});
+
+it('a sessão que pergunta com mais de uma resposta entra na conta do balão', async () => {
+  withBoard([asking('a'), asking('b', ['Sim', 'Não'])]);
+  await mount(); await boardShown();
+  expect(balloon().textContent).toContain(m.assistant_board_sessions_many({ count: 2 }));
+});
+
+it('a nota da linha tem um tamanho só, também na lista, na citação e nos títulos', async () => {
+  withBoard([plain('x', { why: '- um item' })]);
+  await mount(); await boardShown();
+  const style = h.markdownStyles.get('- um item')!;
+  const sizes = ['paragraph', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'list', 'blockquote'].map((block) => style[block]?.fontSize);
+  expect(sizes).toEqual(sizes.map(() => expect.any(Number)));
+  expect(new Set(sizes).size).toBe(1);
 });
 
 const openSessionA = () => button(`${m.assistant_board_open()} sessao-a`);

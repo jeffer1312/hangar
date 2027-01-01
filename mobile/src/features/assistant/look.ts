@@ -13,15 +13,19 @@ type LookField = 'character' | 'accent' | 'all' | 'file' | `on:${string}` | `pla
 type Change = (look: AssistantLook) => AssistantLookChange;
 /** Uma mudança na fila, guardada como intenção ("desligar X", "X no lugar 2"), nunca como a lista de peças pronta: a lista desfaria o que outro
  * aparelho mudou. `apply` já a mostra, `send` a calcula e grava sobre a aparência que está no servidor. `undoable`: a tela oferece o Desfazer dela.
- * `once`: não se repete sobre outra aparência, nem no "Tentar de novo". `known`: o que a pessoa viu naquele campo, ou gravou daqui; outro valor ali é
+ * `once`: não se repete sobre outra aparência, nem no "Tentar de novo". `known`: o que a pessoa viu naquele campo, ou mandou daqui; outro valor ali é
  * escolha de outro aparelho. */
 interface LookJob {
   field: LookField; change?: Change; known?: Set<string>;
   apply: (look: AssistantLook) => AssistantLook; send: (server: Server, view: AssistantLookView) => Promise<AssistantLookView>; undoable?: boolean; once?: boolean;
 }
 /** `jobs`: o que ainda não gravou, na ordem dos toques. `failed`: o motivo e o que não gravou; sem nada, foi a leitura. `undo`: a mudança que o
- * Desfazer da tela volta. `current`: `view` veio da máquina; do disco, ou de antes de uma falha, ela se mostra mas não serve de base para gravar. */
-interface LookEntry { view: AssistantLookView | null; jobs: readonly LookJob[]; failed: { text: string; jobs: readonly LookJob[] } | null; undo?: string | null; current?: boolean }
+ * Desfazer da tela volta. `current`: `view` veio da máquina; do disco, ou de antes de uma falha, ela se mostra mas não serve de base para gravar.
+ * `unconfirmed`: por campo, o que foi enviado sem resposta e pode estar na máquina, até ela ser lida. */
+interface LookEntry {
+  view: AssistantLookView | null; jobs: readonly LookJob[]; failed: { text: string; jobs: readonly LookJob[] } | null; undo?: string | null; current?: boolean;
+  unconfirmed?: Readonly<Record<string, string>>;
+}
 const EMPTY: LookEntry = { view: null, jobs: [], failed: null };
 
 // Em disco: com a máquina do Assistente fora do ar, o app reaberto ainda mostra a última aparência conhecida.
@@ -55,24 +59,54 @@ const put = (serverId: string, next: (entry: LookEntry) => Partial<LookEntry>) =
 });
 const without = (jobs: readonly LookJob[], job: LookJob) => jobs.filter((x) => x !== job);
 
-/** O valor do campo, para comparar. O lugar conta as desligadas: desligar outra peça não muda o desta. */
+const pieceIn = (field: LookField) => field.slice(field.indexOf(':') + 1);
+/** O valor do campo, para comparar. O do lugar é a ordem inteira, com as desligadas: desligar uma peça não a muda. */
 function valueOf(field: LookField, look: AssistantLook): string {
   if (field === 'character' || field === 'accent') return look[field];
-  const id = field.slice(field.indexOf(':') + 1);
-  if (field.startsWith('on:')) return String(look.pieces.find((p) => p.id === id)?.on);
-  if (field.startsWith('place:')) return String(look.pieces.findIndex((p) => p.id === id));
+  if (field.startsWith('on:')) return String(look.pieces.find((p) => p.id === pieceIn(field))?.on);
+  if (field.startsWith('place:')) return JSON.stringify(look.pieces.map((p) => p.id));
   return JSON.stringify([look.character, look.accent, look.surface, look.background, look.pieces]);
+}
+const fieldsOf = (look: AssistantLook): LookField[] =>
+  ['character', 'accent', 'all', ...look.pieces.flatMap((p): LookField[] => [`on:${p.id}`, `place:${p.id}`])];
+/** Quantas peças seguem na mesma ordem entre si: o tamanho da maior sequência comum às duas listas. */
+function keptInOrder(before: readonly string[], after: readonly string[]): number {
+  const runs: number[] = [];
+  for (const id of after) {
+    const at = before.indexOf(id);
+    runs.push(at < 0 ? 0 : 1 + Math.max(0, ...runs.filter((_, i) => before.indexOf(after[i]) < at)));
+  }
+  return Math.max(0, ...runs);
+}
+/** A própria peça mudou de lugar: sem ela, a sequência que ficou em ordem não encurta. O índice mudaria também com a mudança de outra. */
+function pieceMoved(id: string, before: readonly string[], after: readonly string[]): boolean {
+  const others = (order: readonly string[]) => order.filter((x) => x !== id);
+  return keptInOrder(others(before), others(after)) === keptInOrder(before, after);
 }
 /** Outro aparelho escolheu, no mesmo campo, algo que a pessoa não viu nem pediu: a mudança daqui caiu. */
 function fell({ field, known, apply }: LookJob, look: AssistantLook): boolean {
   const there = valueOf(field, look);
-  return !!known?.size && !known.has(there) && there !== valueOf(field, apply(look));
+  if (!known?.size || known.has(there) || there === valueOf(field, apply(look))) return false;
+  if (!field.startsWith('place:')) return true;
+  const order = look.pieces.map((p) => p.id);
+  return [...known].every((seen) => pieceMoved(pieceIn(field), JSON.parse(seen) as string[], order));
 }
 /** A aparência lida da máquina, sem as mudanças que ela derrubou; o aviso sai com a última que não gravou. */
 function taken(entry: LookEntry, view: AssistantLookView) {
   const stands = (jobs: readonly LookJob[]) => jobs.filter((job) => !fell(job, view.look));
   const left = stands(entry.failed?.jobs ?? []);
-  return { view, current: true, jobs: stands(entry.jobs), failed: entry.failed?.jobs.length ? (left.length ? { ...entry.failed, jobs: left } : null) : entry.failed };
+  return { view, current: true, unconfirmed: undefined, jobs: stands(entry.jobs), failed: entry.failed?.jobs.length ? (left.length ? { ...entry.failed, jobs: left } : null) : entry.failed };
+}
+
+/** `look` saiu daqui: nas mudanças que ainda não gravaram, não conta como escolha de outro aparelho. */
+function learn(serverId: string, look: AssistantLook): void {
+  const { jobs, failed } = entryOf(serverId);
+  for (const job of [...jobs, ...(failed?.jobs ?? [])]) job.known?.add(valueOf(job.field, look));
+}
+/** O envio que falhou pode ter gravado. As mudanças que ainda vêm também precisam saber, mesmo depois de ele sair de `failed`. */
+function keepUnconfirmed(serverId: string, look: AssistantLook): void {
+  learn(serverId, look);
+  put(serverId, () => ({ unconfirmed: Object.fromEntries(fieldsOf(look).map((field) => [field, valueOf(field, look)])) }));
 }
 
 const changeJob = (field: LookField, change: Change, undoable?: boolean, known = new Set<string>()): LookJob => ({
@@ -126,7 +160,8 @@ export function readAssistantLook(server: Server): void {
 }
 
 function enqueue(server: Server, job: LookJob): void {
-  const { view: seen, failed, jobs } = entryOf(server.id);
+  const { view: seen, failed, jobs, unconfirmed } = entryOf(server.id);
+  if (unconfirmed && job.field in unconfirmed) job.known?.add(unconfirmed[job.field]);
   // O que ainda não gravou também conta: um pedido sem resposta pode ter chegado à máquina.
   let look = seen?.look;
   if (look) job.known?.add(valueOf(job.field, look));
@@ -135,6 +170,13 @@ function enqueue(server: Server, job: LookJob): void {
   put(server.id, (e) => ({ jobs: [...e.jobs, job], failed: e.jobs.length ? failedAfter(e.failed, job) : null }));
   inLine(server.id, async (live) => {
     const dropped = () => !entryOf(server.id).jobs.includes(job);
+    const send = async (on: AssistantLookView) => {
+      try { return await job.send(server, on); }
+      catch (e) {
+        if (live() && errorCode(e) !== 'look_changed') keepUnconfirmed(server.id, job.apply(on.look));
+        throw e;
+      }
+    };
     try {
       if (dropped()) return;
       const entry = entryOf(server.id);
@@ -144,7 +186,7 @@ function enqueue(server: Server, job: LookJob): void {
       put(server.id, (e) => taken(e, base));
       if (dropped()) return;
       let saved: AssistantLookView;
-      try { saved = await job.send(server, view); }
+      try { saved = await send(view); }
       catch (e) {
         // Outro aparelho, ou um editor, mudou antes: a mesma mudança vai sobre o que está lá agora.
         if (errorCode(e) !== 'look_changed') throw e;
@@ -153,14 +195,13 @@ function enqueue(server: Server, job: LookJob): void {
         put(server.id, (now) => taken(now, fresh));
         if (job.once) throw e;
         if (dropped()) return;
-        saved = await job.send(server, fresh);
+        saved = await send(fresh);
       }
       if (!live()) return;
       // Sem mudar nada o servidor não guarda retrato: o `undo` dele seria o de uma mudança anterior.
       const undo = job.undoable && saved.rev !== view.rev ? saved.undo : null;
       put(server.id, (e) => ({ view: saved, jobs: without(e.jobs, job), undo }));
-      const after = entryOf(server.id);
-      for (const x of [...after.jobs, ...(after.failed?.jobs ?? [])]) x.known?.add(valueOf(x.field, saved.look));
+      learn(server.id, saved.look);
     } catch (e) {
       if (!live()) return;
       const rest = without(entryOf(server.id).jobs, job);

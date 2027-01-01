@@ -4192,7 +4192,8 @@ Assistente (`/api/assistant/look`) e vale em todos os aparelhos.
   aparência nova, uma vez; a mudança é uma função da aparência, e não a lista pronta, para não desfazer a do outro aparelho. Depois de uma falha, ou com a
   aparência só do disco, a máquina é lida antes de qualquer gravação. O "Tentar de novo" não refaz a escolha que outra do mesmo campo já trocou, e o
   "Voltar ao padrão" ou a peça movida se refazem por baixo do que veio depois. Cada mudança guarda o que a pessoa via no campo: se a máquina traz
-  outro valor ali, foi outro aparelho, e a mudança daqui sai da fila com o aviso dela.
+  outro valor ali, foi outro aparelho, e a mudança daqui sai da fila com o aviso dela. O que foi enviado sem resposta fica guardado por campo até a
+  máquina ser lida, e não conta como de outro aparelho. O lugar se compara pela ordem entre as peças, nunca pelo índice: outra peça movida lá não derruba a mudança desta.
 - **Sessão que espera só some pelo que a pessoa fez.** "Precisa de você" esconde a sessão quando a pergunta dela foi respondida, adiada ou tirada
   neste aparelho, e só enquanto a pergunta e a atividade são as do toque. A hora da pendência fechada não serve: a rodada a fecha bem depois.
 - **Falha sem linha à vista vira aviso do app.** Peça desligada, grupo fechado e folha fechada contam como fora da vista.
