@@ -1523,7 +1523,7 @@ async fn optional_body<T: DeserializeOwned + Default>(req: Request) -> Result<T,
 
 pub(super) async fn body<T: DeserializeOwned>(req: Request) -> Result<T, Error> {
     let raw = axum::body::to_bytes(req.into_body(), BODY_MAX).await.map_err(|_| Error::invalid("corpo grande demais ou ilegível"))?;
-    serde_json::from_slice(&raw).map_err(|_| Error::invalid("corpo inválido"))
+    serde_json::from_slice(&raw).map_err(|error| Error::invalid(format!("corpo inválido: {error}")))
 }
 
 pub(super) fn failure(error: &Error) -> Response {

@@ -4,17 +4,17 @@ use std::fs::{self, File};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
-use hangar_core::fs::{atomic_write, lock_file, read_replaced};
+use hangar_core::fs::{atomic_write, lock_file, read_replaced, through_links};
 use hangar_core::ids::{random_hex, sha256_hex};
+use hangar_core::warn_limit;
 use serde::{Deserialize, Serialize};
 
 use crate::model::{Broken, Character, ImageName, Look, PERSONALITY_MAX, Patch, PersonalityText, READY_CHARACTERS, View};
-use crate::picture::{self, MAX_IMAGE_BYTES};
+use crate::picture;
 
 const LOOK: &str = "look.json";
 const LAST_GOOD: &str = "last-good.json";
 const PERSONALITY: &str = "personality.md";
-const PERSONALITY_BEFORE: &str = "personality.before.md";
 const IMAGES: &str = "images";
 const UNDO: &str = "undo";
 const UNDO_MAX: usize = 10;
@@ -25,13 +25,6 @@ const ABSENT: &str = "absent";
 #[derive(Clone, Debug)]
 pub struct LookStore {
     dir: PathBuf,
-}
-
-/// Uma imagem de `images/`, com o tipo do conteúdo.
-#[derive(Debug)]
-pub struct Image {
-    pub bytes: Vec<u8>,
-    pub media: &'static str,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -48,6 +41,8 @@ pub enum LookError {
     ImageUnsupported,
     #[error("A imagem é grande demais: use uma de até 10 MB.")]
     ImageTooLarge,
+    #[error("A imagem tem dimensões grandes demais: reduza-a antes de enviar.")]
+    ImageDimensions,
     #[error("A personalidade leva até 2.000 caracteres.")]
     PersonalityTooLong,
     #[error("A pasta da aparência não pôde ser lida ou gravada: {0}")]
@@ -66,8 +61,10 @@ struct Loaded {
 /// Um retrato do Desfazer.
 #[derive(Serialize, Deserialize)]
 struct Change {
-    /// O `look.json` de antes, como estava; `None` quando ainda não existia.
-    before: Option<String>,
+    /// Os bytes exatos do `look.json` que o Desfazer traz; `None` quando ainda não existia.
+    before: Option<Vec<u8>>,
+    /// O `rev` de que a mudança partiu. Numa rodada, `before` é mais antigo que ele.
+    from: String,
     /// O `rev` que a mudança deixou: com outro no arquivo, algo mudou depois.
     after: String,
     group: Option<String>,
@@ -94,14 +91,38 @@ impl LookStore {
         self.refreshed()
     }
 
-    /// Muda quando a aparência ou a personalidade mudam: diz às telas que releiam.
+    /// Muda quando a aparência, a personalidade, a lista de imagens ou o Desfazer mudam: diz às telas que releiam.
     ///
     /// # Errors
     ///
     /// `Io`.
     pub fn stamp(&self) -> Result<String> {
-        let (look, personality) = (self.view()?.rev, self.personality()?.rev);
-        Ok(sha256_hex(format!("{look} {personality}").as_bytes()))
+        let _lock = self.lock()?;
+        let loaded = self.load()?;
+        if loaded.look.is_ok() {
+            self.keep_last_good(loaded.raw.as_deref());
+        }
+        let undo = self.last_change(&loaded.rev)?.map(|(id, _)| id);
+        let seen = (loaded.rev, self.personality()?.rev, self.images()?, undo);
+        Ok(sha256_hex(format!("{seen:?}").as_bytes()))
+    }
+
+    /// As pastas em que uma mudança muda o `stamp`, criadas aqui porque a que não existe não se observa.
+    ///
+    /// # Errors
+    ///
+    /// Quando não se criam.
+    pub fn watched_folders(&self) -> io::Result<[PathBuf; 2]> {
+        let images = self.dir.join(IMAGES);
+        fs::create_dir_all(&images)?;
+        Ok([self.dir.clone(), images])
+    }
+
+    /// Se a mudança em `path`, dentro de `watched_folders`, pode mudar o `stamp`. Pelo nome: o sistema pode dar o caminho com os links resolvidos.
+    #[must_use]
+    pub fn affects_stamp(&self, path: &Path) -> bool {
+        let named = |name: &str| path.file_name().is_some_and(|last| last == name);
+        path.file_name() == self.dir.file_name() || [LOOK, PERSONALITY, IMAGES].into_iter().any(named) || path.parent().is_some_and(|dir| dir.ends_with(IMAGES))
     }
 
     /// Muda os campos que vieram. Com a mesma chave em `group`, mudanças seguidas dividem um retrato, e um Desfazer volta todas.
@@ -139,15 +160,14 @@ impl LookStore {
             return Err(LookError::UndoMissing);
         }
         let loaded = self.load()?;
-        let change = self.change(id)?.ok_or(LookError::UndoMissing)?;
-        if ids.last().is_none_or(|last| last != id) || change.after != loaded.rev {
+        let Some((_, change)) = self.last_change(&loaded.rev)?.filter(|(last, _)| last == id) else {
             return Err(loaded.look.map_or_else(LookError::Invalid, |_| LookError::Changed));
+        };
+        self.swap(&loaded.rev, change.before.as_deref())?;
+        // Os órfãos depois dele partiam do arquivo que acabou de sair e prenderiam o Desfazer seguinte.
+        for done in ids.iter().filter(|known| known.as_str() >= id) {
+            fs::remove_file(self.undo_path(done))?;
         }
-        match change.before {
-            Some(before) => atomic_write(&self.dir.join(LOOK), before.as_bytes())?,
-            None => fs::remove_file(self.dir.join(LOOK))?,
-        }
-        fs::remove_file(self.undo_path(id))?;
         self.refreshed()
     }
 
@@ -179,7 +199,7 @@ impl LookStore {
         Ok(PersonalityText { text: raw.map_or_else(String::new, |raw| String::from_utf8_lossy(&raw).into_owned()), rev })
     }
 
-    /// Grava o `personality.md` e guarda o de antes ao lado.
+    /// Grava o `personality.md`.
     ///
     /// # Errors
     ///
@@ -195,10 +215,7 @@ impl LookStore {
             return Err(LookError::Changed);
         }
         if before.as_deref() != Some(text.as_bytes()) {
-            if let Some(before) = before {
-                atomic_write(&self.dir.join(PERSONALITY_BEFORE), &before)?;
-            }
-            atomic_write(&path, text.as_bytes())?;
+            atomic_write(&through_links(&path), text.as_bytes())?;
         }
         self.personality()
     }
@@ -207,7 +224,7 @@ impl LookStore {
     ///
     /// # Errors
     ///
-    /// `ImageUnsupported`, `ImageTooLarge` e `Io`.
+    /// `ImageUnsupported`, `ImageTooLarge`, `ImageDimensions` e `Io`.
     pub fn add_image(&self, bytes: Vec<u8>) -> Result<ImageName> {
         let picture = picture::prepare(bytes)?;
         let file = format!("{}.{}", random_hex(8), picture.extension);
@@ -217,30 +234,26 @@ impl LookStore {
         Ok(name)
     }
 
-    /// Os bytes da imagem, com o tipo pelo conteúdo.
+    /// A imagem aberta e o caminho dela.
     ///
     /// # Errors
     ///
-    /// `ImageMissing`, também para link simbólico; `ImageTooLarge` e `ImageUnsupported` para o arquivo posto à mão; `Io`.
-    pub fn image(&self, name: &ImageName) -> Result<Image> {
+    /// `ImageMissing`, também para link simbólico, e `Io`.
+    pub fn image(&self, name: &ImageName) -> Result<(File, PathBuf)> {
         let path = self.existing(name)?;
-        if fs::metadata(&path)?.len() > MAX_IMAGE_BYTES as u64 {
-            return Err(LookError::ImageTooLarge);
-        }
-        let bytes = fs::read(path)?;
-        let media = picture::media(&bytes).ok_or(LookError::ImageUnsupported)?;
-        Ok(Image { bytes, media })
+        Ok((File::open(&path)?, path))
     }
 
     /// Apaga a imagem. A que está em uso sai antes da aparência: o personagem volta ao orbe, e o fundo fica sem imagem.
     ///
     /// # Errors
     ///
-    /// `ImageMissing`, `Invalid` com o `look.json` quebrado e `Io`.
+    /// `ImageMissing`, `Invalid` com o `look.json` quebrado, `Changed` quando ele muda no meio e `Io`.
     pub fn delete_image(&self, name: &ImageName) -> Result<View> {
         let _lock = self.lock()?;
         let path = self.existing(name)?;
-        let look = self.load()?.look.map_err(LookError::Invalid)?;
+        let loaded = self.load()?;
+        let look = loaded.look.map_err(LookError::Invalid)?;
         let mut next = look.clone();
         if next.character.image().as_ref() == Some(name) {
             next.character = Character::default();
@@ -249,11 +262,12 @@ impl LookStore {
             next.background = None;
         }
         if next != look {
-            atomic_write(&self.dir.join(LOOK), &text_of(&next)?)?;
+            self.swap(&loaded.rev, Some(&text_of(&next)?))?;
         }
         // O Desfazer traria de volta uma imagem que não existe mais.
         for id in self.undo_ids()? {
-            if self.change(&id)?.and_then(|change| change.before).is_some_and(|before| before.contains(name.as_str())) {
+            let before = self.change(&id)?.and_then(|change| Look::parse(&change.before?).ok());
+            if before.is_some_and(|look| look.background.as_ref() == Some(name) || look.character.image().as_ref() == Some(name)) {
                 fs::remove_file(self.undo_path(&id))?;
             }
         }
@@ -278,18 +292,12 @@ impl LookStore {
         let loaded = self.load()?;
         let (look, error) = match loaded.look {
             Ok(look) => {
-                let last_good = self.dir.join(LAST_GOOD);
-                if let Some(raw) = loaded.raw && read_optional(&last_good)?.as_ref() != Some(&raw) {
-                    atomic_write(&last_good, &raw)?;
-                }
+                self.keep_last_good(loaded.raw.as_deref());
                 (look, None)
             }
             Err(broken) => (self.last_good()?, Some(broken)),
         };
-        let undo = match self.undo_ids()?.pop() {
-            Some(id) => self.change(&id)?.filter(|change| change.after == loaded.rev).map(|_| id),
-            None => None,
-        };
+        let undo = self.last_change(&loaded.rev)?.map(|(id, _)| id);
         Ok(View { look, rev: loaded.rev, error, characters: READY_CHARACTERS.map(str::to_owned).into(), images: self.images()?, undo })
     }
 
@@ -298,30 +306,73 @@ impl LookStore {
         Ok(read_optional(&self.dir.join(LAST_GOOD))?.and_then(|raw| Look::parse(&raw).ok()).unwrap_or_default())
     }
 
-    /// Guarda o retrato antes do arquivo: a queda entre os dois só deixa um retrato que não serve, nunca uma mudança sem Desfazer.
-    fn commit(&self, before: Option<&[u8]>, rev: &str, next: &Look, group: Option<&str>) -> io::Result<()> {
-        let text = text_of(next)?;
-        self.remember(before, rev, rev_of(Some(&text)), group)?;
-        atomic_write(&self.dir.join(LOOK), &text)
+    /// Sem `look.json` em vigor, a cópia sai: a aparência desfeita não volta como a última que funcionou. A falha só avisa, porque a
+    /// aparência lida vale sem a cópia.
+    fn keep_last_good(&self, raw: Option<&[u8]>) {
+        let path = self.dir.join(LAST_GOOD);
+        let kept = read_optional(&path).and_then(|saved| match raw {
+            _ if saved.as_deref() == raw => Ok(()),
+            Some(raw) => atomic_write(&path, raw),
+            None => fs::remove_file(&path),
+        });
+        if let Err(error) = kept && warn_limit::allow(None, "look_last_good_unsaved") {
+            tracing::warn!(code = "look_last_good_unsaved", error = %error, "a última aparência que funcionou não pôde ser guardada");
+        }
     }
 
-    fn remember(&self, before: Option<&[u8]>, rev: &str, after: String, group: Option<&str>) -> io::Result<()> {
-        let mut ids = self.undo_ids()?;
-        if let Some(last) = ids.last() && group.is_some()
-            && let Some(change) = self.change(last)?.filter(|change| change.group.as_deref() == group && change.after == rev)
-        {
-            return atomic_write(&self.undo_path(last), &serde_json::to_vec(&Change { after, ..change })?);
+    /// Troca o `look.json`, só se ele ainda é o que se leu: o editor da pessoa não conhece a trava. Grava no alvo do link simbólico,
+    /// que não é observado quando fica fora da pasta.
+    fn swap(&self, rev: &str, next: Option<&[u8]>) -> Result<()> {
+        let path = through_links(&self.dir.join(LOOK));
+        if rev_of(read_optional(&path)?.as_deref()) != rev {
+            return Err(LookError::Changed);
         }
+        match next {
+            Some(text) => atomic_write(&path, text)?,
+            None => fs::remove_file(path)?,
+        }
+        Ok(())
+    }
+
+    /// Guarda o retrato antes do arquivo: a queda entre os dois só deixa um órfão, nunca uma mudança sem Desfazer.
+    fn commit(&self, before: Option<&[u8]>, rev: &str, next: &Look, group: Option<&str>) -> Result<()> {
+        let text = text_of(next)?;
+        // Na mesma rodada, o retrato novo leva o começo dela e, com a mudança gravada, toma o lugar do anterior.
+        let round = self.last_change(rev)?.filter(|(_, last)| group.is_some() && last.group.as_deref() == group);
+        let (replaced, before) = match round {
+            Some((id, last)) => (Some(id), last.before),
+            None => (None, before.map(<[u8]>::to_vec)),
+        };
+        let mut ids = self.undo_ids()?;
+        let order = ids.last().and_then(|last| undo_order(last)).map_or(1, |order| order + 1);
+        let path = self.undo_path(&format!("{order:010}-{}", random_hex(4)));
+        let change = Change { before, from: rev.to_owned(), after: rev_of(Some(&text)), group: group.map(str::to_owned) };
         fs::create_dir_all(self.dir.join(UNDO))?;
-        let next = ids.last().and_then(|last| undo_order(last)).map_or(1, |order| order + 1);
-        let id = format!("{next:010}-{}", random_hex(4));
-        let change = Change { before: before.map(|raw| String::from_utf8_lossy(raw).into_owned()), after, group: group.map(str::to_owned) };
-        atomic_write(&self.undo_path(&id), &serde_json::to_vec(&change)?)?;
-        ids.push(id);
-        for old in &ids[..ids.len().saturating_sub(UNDO_MAX)] {
+        atomic_write(&path, &serde_json::to_vec(&change).map_err(io::Error::from)?)?;
+        if let Err(error) = self.swap(rev, Some(&text)) {
+            // O que não sair fica órfão, e `last_change` o pula.
+            let _ = fs::remove_file(path);
+            return Err(error);
+        }
+        let stale = ids.split_off(ids.partition_point(|known| replaced.as_ref().is_none_or(|first| known < first)));
+        let excess = (ids.len() + 1).saturating_sub(UNDO_MAX);
+        for old in ids[..excess].iter().chain(&stale) {
             fs::remove_file(self.undo_path(old))?;
         }
         Ok(())
+    }
+
+    /// O retrato que o Desfazer volta com este `rev` no arquivo. O do fim que parte dele sem tê-lo mudado é órfão de uma queda e não
+    /// conta; outro que não bate é de antes de uma edição à mão, e nada anterior a ela volta.
+    fn last_change(&self, rev: &str) -> io::Result<Option<(String, Change)>> {
+        for id in self.undo_ids()?.into_iter().rev() {
+            match self.change(&id)? {
+                Some(change) if change.after == rev => return Ok(Some((id, change))),
+                Some(change) if change.from != rev => return Ok(None),
+                _ => {}
+            }
+        }
+        Ok(None)
     }
 
     /// Da mais velha para a mais nova.

@@ -20,4 +20,4 @@ pub use character::{CHARACTER_MEDIA, ready_character};
 #[cfg(feature = "store")]
 pub use picture::{MAX_IMAGE_BYTES, MAX_IMAGE_SIDE};
 #[cfg(feature = "store")]
-pub use store::{Image, LookError, LookStore};
+pub use store::{LookError, LookStore};

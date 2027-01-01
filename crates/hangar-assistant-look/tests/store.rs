@@ -3,7 +3,7 @@ use std::fs;
 use std::io::Cursor;
 use std::path::PathBuf;
 
-use hangar_assistant_look::{Character, ImageName, LookError, LookStore, MAX_IMAGE_SIDE, Patch, PERSONALITY_MAX, View};
+use hangar_assistant_look::{Character, ImageName, Look, LookError, LookStore, MAX_IMAGE_SIDE, Patch, PERSONALITY_MAX, View};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -29,13 +29,17 @@ impl Scene {
         self.store.dir().join(name)
     }
 
-    fn write_by_hand(&self, text: &str) {
+    fn write_by_hand(&self, text: impl AsRef<[u8]>) {
         fs::write(self.file("look.json"), text).unwrap();
     }
 
     fn change(&self, fields: Value, group: Option<&str>) -> View {
         let rev = self.store.view().unwrap().rev;
         self.store.patch(patch(&rev, fields), group).unwrap()
+    }
+
+    fn bytes(&self, name: &ImageName) -> Vec<u8> {
+        fs::read(self.store.image(name).unwrap().1).unwrap()
     }
 
     fn accent(&self) -> String {
@@ -114,6 +118,94 @@ fn undo_brings_back_the_whole_group_and_refuses_when_something_changed_later() {
     assert!(matches!(scene.store.undo("../look"), Err(LookError::UndoMissing)));
 }
 
+/// Como a queda entre o retrato e o `look.json`: a mudança de antes continua com Desfazer.
+#[test]
+fn a_change_that_never_reached_the_file_does_not_block_undo() {
+    let scene = Scene::new();
+    let first = scene.change(json!({"accent": "#111111"}), None).undo;
+    let before = fs::read(scene.file("look.json")).unwrap();
+    scene.change(json!({"accent": "#222222"}), None);
+    scene.write_by_hand(before);
+    let view = scene.store.view().unwrap();
+    assert!(first.is_some() && view.undo == first);
+    assert_eq!(scene.store.undo(&view.undo.unwrap()).unwrap().look.accent, Look::default().accent);
+}
+
+/// O `/proc` se lê e não aceita arquivo novo, nem do root.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_write_that_fails_leaves_the_undo_as_it_was() {
+    let scene = Scene::new();
+    let first = scene.change(json!({"accent": "#111111"}), None).undo;
+    let before = fs::read(scene.file("look.json")).unwrap();
+    fs::remove_file(scene.file("look.json")).unwrap();
+    std::os::unix::fs::symlink("/proc/version", scene.file("look.json")).unwrap();
+    // A troca gravaria o mesmo texto que o primeiro retrato deixou: se o novo sobrasse, o Desfazer o escolheria.
+    let broken = scene.store.view().unwrap();
+    assert!(matches!(scene.store.use_last_good(&broken.rev), Err(LookError::Io(_))));
+    fs::remove_file(scene.file("look.json")).unwrap();
+    scene.write_by_hand(before);
+    assert_eq!(scene.store.view().unwrap().undo, first);
+}
+
+#[test]
+fn undo_returns_a_file_in_another_encoding_byte_for_byte() {
+    let scene = Scene::new();
+    let latin1 = b"{\"accent\": \"verm\xe9lho\"}";
+    scene.write_by_hand(latin1);
+    let broken = scene.store.view().unwrap();
+    let fixed = scene.store.use_last_good(&broken.rev).unwrap();
+    scene.store.undo(&fixed.undo.unwrap()).unwrap();
+    assert_eq!(fs::read(scene.file("look.json")).unwrap(), latin1);
+}
+
+#[test]
+fn a_look_that_was_undone_is_not_the_last_good_one() {
+    let scene = Scene::new();
+    let view = scene.change(json!({"accent": "#111111"}), None);
+    scene.store.undo(&view.undo.unwrap()).unwrap();
+    scene.write_by_hand("{");
+    let view = scene.store.view().unwrap();
+    assert!(view.error.is_some());
+    assert_eq!(view.look, Look::default());
+}
+
+#[test]
+fn a_last_good_copy_that_cannot_be_written_does_not_stop_the_look() {
+    let scene = Scene::new();
+    fs::create_dir(scene.file("last-good.json")).unwrap();
+    assert_eq!(scene.change(json!({"accent": "#111111"}), None).look.accent.as_str(), "#111111");
+    assert_eq!(scene.accent(), "#111111");
+}
+
+#[test]
+fn the_stamp_follows_the_images_and_the_undo() {
+    let scene = Scene::new();
+    let empty = scene.store.stamp().unwrap();
+    assert_eq!(scene.store.stamp().unwrap(), empty);
+    scene.store.add_image(png(8, 8)).unwrap();
+    let with_image = scene.store.stamp().unwrap();
+    assert_ne!(with_image, empty);
+    scene.change(json!({"accent": "#111111"}), None);
+    let with_undo = scene.store.stamp().unwrap();
+    fs::remove_dir_all(scene.file("undo")).unwrap();
+    assert_ne!(scene.store.stamp().unwrap(), with_undo);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_look_file_that_is_a_link_stays_a_link() {
+    let scene = Scene::new();
+    let target = scene.home.path().join("dotfiles.json");
+    fs::write(&target, "{}").unwrap();
+    std::os::unix::fs::symlink(&target, scene.file("look.json")).unwrap();
+    let view = scene.change(json!({"accent": "#111111"}), None);
+    assert!(scene.file("look.json").is_symlink());
+    assert!(fs::read_to_string(&target).unwrap().contains("#111111"));
+    scene.store.undo(&view.undo.unwrap()).unwrap();
+    assert_eq!(fs::read_to_string(&target).unwrap(), "{}");
+}
+
 #[test]
 fn only_the_ten_last_changes_are_kept() {
     let scene = Scene::new();
@@ -133,14 +225,15 @@ fn an_image_is_known_by_its_content_and_shrunk_to_the_limit() {
     let scene = Scene::new();
     assert!(matches!(scene.store.add_image(b"<svg xmlns='http://www.w3.org/2000/svg'/>".to_vec()), Err(LookError::ImageUnsupported)));
     assert!(matches!(scene.store.add_image(png(8, 8)[..40].to_vec()), Err(LookError::ImageUnsupported)), "só o começo de um PNG");
+    assert!(matches!(scene.store.add_image(png(20_000, 1)), Err(LookError::ImageDimensions)));
 
     let small = encoded(image::DynamicImage::new_rgb8(8, 8), image::ImageFormat::Jpeg);
     let name = scene.store.add_image(small.clone()).unwrap();
-    let kept = scene.store.image(&name).unwrap();
-    assert_eq!((kept.media, kept.bytes), ("image/jpeg", small), "a que já cabe fica como veio");
+    assert!(name.as_str().ends_with(".jpg"));
+    assert_eq!(scene.bytes(&name), small, "a que já cabe fica como veio");
 
     let name = scene.store.add_image(png(MAX_IMAGE_SIDE * 2, 64)).unwrap();
-    let shrunk = image::load_from_memory(&scene.store.image(&name).unwrap().bytes).unwrap();
+    let shrunk = image::load_from_memory(&scene.bytes(&name)).unwrap();
     assert_eq!((shrunk.width(), shrunk.height()), (MAX_IMAGE_SIDE, 32));
     assert_eq!(scene.store.view().unwrap().images.len(), 2);
 }
@@ -159,8 +252,32 @@ fn deleting_the_image_in_use_puts_the_orb_back_and_undo_does_not_bring_it_back()
 }
 
 #[test]
-fn an_image_name_is_never_a_path() {
-    for bad in ["../look.json", "a/b.png", "a\\b.png", ".png", "..", "look.json", "a.PNG.exe", ""] {
+fn undo_never_brings_back_a_deleted_image_and_keeps_the_others() {
+    let scene = Scene::new();
+    fs::create_dir_all(scene.file("images")).unwrap();
+    for name in ["mar.png", "alto mar.png"] {
+        fs::write(scene.file("images").join(name), png(8, 8)).unwrap();
+    }
+    let name = ImageName::parse("mar.png").unwrap();
+    scene.change(json!({"background": "alto mar.png"}), None);
+    scene.change(json!({"background": name}), None);
+    scene.change(json!({"background": null}), None);
+    assert_eq!(scene.store.delete_image(&name).unwrap().undo, None, "o que se desfaria agora é a imagem apagada");
+
+    scene.change(json!({"background": "alto mar.png"}), None);
+    scene.change(json!({"accent": "#111111"}), None);
+    fs::write(scene.file("images/mar.png"), png(8, 8)).unwrap();
+    let undo = scene.store.delete_image(&name).unwrap().undo.expect("outra imagem com o nome dentro do dela não conta");
+    assert_eq!(json!(scene.store.undo(&undo).unwrap().look.background), json!("alto mar.png"));
+}
+
+#[test]
+fn an_image_name_takes_what_people_write_and_is_never_a_path() {
+    for good in ["Férias na praia (2).JPG", "foto.WebP"] {
+        assert!(ImageName::parse(good).is_some(), "{good}");
+    }
+    let long = format!("{}.png", "a".repeat(255));
+    for bad in ["../look.json", "a/b.png", "a\\b.png", "c:b.png", "a\nb.png", ".png", ".a.png", "..", "look.json", "a.PNG.exe", "", long.as_str()] {
         assert!(ImageName::parse(bad).is_none(), "{bad}");
         assert!(Character::parse(&format!("own:{bad}")).is_none(), "{bad}");
     }
@@ -182,7 +299,7 @@ fn a_symbolic_link_in_the_folder_is_not_an_image() {
 }
 
 #[test]
-fn the_personality_has_its_own_rev_a_limit_and_the_text_of_before() {
+fn the_personality_has_its_own_rev_and_a_limit() {
     let scene = Scene::new();
     let empty = scene.store.personality().unwrap();
     assert_eq!(empty.text, "");
@@ -191,5 +308,4 @@ fn the_personality_has_its_own_rev_a_limit_and_the_text_of_before() {
     assert!(matches!(scene.store.save_personality(&"é".repeat(PERSONALITY_MAX + 1), &first.rev), Err(LookError::PersonalityTooLong)));
     let long = "é".repeat(PERSONALITY_MAX);
     assert_eq!(scene.store.save_personality(&long, &first.rev).unwrap().text, long);
-    assert_eq!(fs::read_to_string(scene.file("personality.before.md")).unwrap(), "Fale pouco.");
 }
