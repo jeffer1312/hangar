@@ -80,6 +80,12 @@ A pedido do dono, o Assistente muda a aparência pela tool `assistant_look` do M
 "Mudou a aparência" de `steps`, em `GET /api/assistant/rounds/{id}`, trazem então `look_undo`, o `id` de `POST /api/assistant/look/undo`, que volta o que a
 rodada mudou; se a pessoa mexeu na aparência no meio dela, só a parte depois dessa edição, que fica. O campo falta nas outras, e só vale enquanto for igual ao `undo` da aparência.
 
+**Agenda do Assistente (somente o dono):** `GET /api/assistant/agenda` devolve `{state, day, time_zone, events}` com os compromissos de hoje no fuso da máquina do
+Assistente, lidos da Google Agenda ligada nela sem rodada e sem cartão. `state` é `ready`, `missing` (nenhuma agenda ligada, ou só agenda restrita a projetos) ou `excluded` (há, mas está em
+`excluded_integrations`); nos dois últimos, `events` vem vazio. Cada evento é `{id, title, start, end, all_day}`: `title` é `null` sem nome, e `start` e `end` são RFC 3339
+com fuso, `null` no dia todo. Dia todo primeiro, depois pela hora; cancelado e recusado pela pessoa ficam fora. A leitura vale 5 min, e `?fresh=1` a refaz. A que falha é
+503 `assistant_agenda_unreadable` com o motivo, nunca uma lista vazia. Desde a API 89 (`AGENDA_API`).
+
 **Sessões de todos os PCs (somente o dono):** `GET /api/fleet/sessions` devolve `{machines: [{id, name?, this_machine, online, error?, sessions}]}`, esta
 máquina primeiro e depois cada PC ativo do `peers.json`. `sessions` traz as linhas de `GET /api/sessions` como cada PC as deu, e `name` é o rótulo do
 perfil da máquina. O PC cuja lista não veio aparece com `online: false`, o motivo em `error` e `sessions` vazia; se a lista que falhou é a daqui, vem

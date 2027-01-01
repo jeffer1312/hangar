@@ -1,6 +1,7 @@
 // A aparência da tela do Assistente, guardada na máquina em que ele roda (`/api/assistant/look`): o personagem, a cor e as
 // peças. Contrato de `crates/hangar-assistant-look/src/model.rs`; as cores são a conta do `color.rs`, com os mesmos exemplos.
 import { apiFetchForServer } from './api';
+import { ASSISTANT_AGENDA_API } from './assistant';
 import { hexParaRgb } from './corTema';
 import { baseOf } from './rota';
 import type { Server } from './servers';
@@ -9,7 +10,7 @@ export type AssistantLookTone = 'dark' | 'light';
 /** `auto` segue o claro ou escuro do app. */
 export type AssistantLookSurface = 'auto' | AssistantLookTone;
 /** As peças que este app desenha, na ordem de fábrica. A que ele não conhece fica no arquivo e não aparece. */
-export const ASSISTANT_LOOK_PIECES = ['needs_you', 'to_open', 'reply'] as const;
+export const ASSISTANT_LOOK_PIECES = ['needs_you', 'to_open', 'reply', 'agenda'] as const;
 export type AssistantLookPieceId = typeof ASSISTANT_LOOK_PIECES[number];
 /** `side` só vale no computador. Os campos de um servidor mais novo voltam como vieram. */
 export interface AssistantLookPiece { id: string; on: boolean; side: 'left' | 'right'; [extra: string]: unknown }
@@ -77,16 +78,18 @@ export function parseAssistantLookView(raw: unknown): AssistantLookView | null {
   return { ...view, look, error: view.error ?? null, characters: view.characters ?? [], images: view.images ?? [], undo: view.undo ?? null } as AssistantLookView;
 }
 
-const known = (piece: AssistantLookPiece): piece is AssistantLookPiece & { id: AssistantLookPieceId } =>
-  (ASSISTANT_LOOK_PIECES as readonly string[]).includes(piece.id);
-/** As peças que este app sabe desenhar, ligadas ou não, na ordem da pessoa. */
-export const knownLookPieces = (pieces: readonly AssistantLookPiece[]) => pieces.filter(known);
+/** `api`: a versão da máquina do Assistente. A anterior à Agenda a traz na lista, mas não tem de onde a encher. */
+const isKnown = (api: number) => (piece: AssistantLookPiece): piece is AssistantLookPiece & { id: AssistantLookPieceId } =>
+  (ASSISTANT_LOOK_PIECES as readonly string[]).includes(piece.id) && (piece.id !== 'agenda' || api >= ASSISTANT_AGENDA_API);
+/** As peças que este app sabe desenhar com essa máquina, ligadas ou não, na ordem da pessoa. */
+export const knownLookPieces = (pieces: readonly AssistantLookPiece[], api: number) => pieces.filter(isKnown(api));
 /** As que estão na tela. */
-export const shownLookPieces = (pieces: readonly AssistantLookPiece[]) => knownLookPieces(pieces).filter((p) => p.on);
+export const shownLookPieces = (pieces: readonly AssistantLookPiece[], api: number) => knownLookPieces(pieces, api).filter((p) => p.on);
 
 /** Leva a peça ao lugar `to` entre as que estão na tela; as desligadas e as desconhecidas ficam onde estavam. */
-export function moveLookPiece(pieces: AssistantLookPiece[], id: string, to: number): AssistantLookPiece[] {
-  const shown = shownLookPieces(pieces);
+export function moveLookPiece(pieces: AssistantLookPiece[], id: string, to: number, api: number): AssistantLookPiece[] {
+  const known = isKnown(api);
+  const shown = shownLookPieces(pieces, api);
   const from = shown.findIndex((p) => p.id === id);
   const at = Math.max(0, Math.min(to, shown.length - 1));
   if (from < 0 || from === at) return pieces;
@@ -98,9 +101,10 @@ export function moveLookPiece(pieces: AssistantLookPiece[], id: string, to: numb
 export const toggleLookPiece = (pieces: readonly AssistantLookPiece[], id: string, on: boolean) => pieces.map((p) => (p.id === id ? { ...p, on } : p));
 
 /** "Voltar ao padrão": o que a folha Aparência muda, como vem de fábrica. As peças que este app não desenha ficam como estão. */
-export function defaultLookChange(look: AssistantLook): AssistantLookChange {
-  const factory = ASSISTANT_LOOK_PIECES.flatMap((id) => look.pieces.filter((p) => p.id === id))
-    .map((p): AssistantLookPiece => ({ ...p, on: true, side: p.id === 'needs_you' ? 'left' : 'right' }));
+export function defaultLookChange(look: AssistantLook, api: number): AssistantLookChange {
+  const known = isKnown(api);
+  const factory = ASSISTANT_LOOK_PIECES.flatMap((id) => look.pieces.filter((p) => p.id === id && known(p)))
+    .map((p): AssistantLookPiece => ({ ...p, on: true, side: p.id === 'needs_you' || p.id === 'agenda' ? 'left' : 'right' }));
   return { character: 'orb', accent: ASSISTANT_LOOK_ACCENTS[0], surface: 'auto', background: null, personality: ASSISTANT_PERSONALITIES[0],
     pieces: [...factory, ...look.pieces.filter((p) => !known(p))] };
 }

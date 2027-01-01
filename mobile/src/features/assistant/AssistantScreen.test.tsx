@@ -293,7 +293,7 @@ it('Iniciar que falha mostra o erro no cartão e não marca nada', async () => {
   routes['POST /api/sessions'] = () => json({ detail: { code: 'boom', msg: 'a pasta não existe' } }, 400);
   await mount(); await opened_();
   await act(async () => button(m.assistant_start())!.click());
-  await until(() => expect(host.querySelector('[role="alert"]')?.textContent).toContain('boom'));
+  await until(() => expect(host.querySelector('[role="alert"]')?.textContent).toContain('a pasta não existe'));
   expect(calls('/api/assistant/cards/k1/start', 'POST')).toHaveLength(0);
   expect(button(m.assistant_start())).toBeTruthy();
 });
@@ -1487,7 +1487,7 @@ it('Cobrar abre a mensagem num campo, e o texto mudado sai junto da aprovação'
 
 it('a cobrança recusada continua no campo com o texto escrito', async () => {
   routes['POST /api/assistant/cards/k3/approve'] = (init) => {
-    if (JSON.parse(String(init?.body)).text === 'Ana, conseguiu ver?') return json({ detail: { code: 'boom', msg: 'x' } }, 400);
+    if (JSON.parse(String(init?.body)).text === 'Ana, conseguiu ver?') return json({ detail: { code: 'boom', msg: 'a conversa acabou' } }, 400);
     waiting = [];
     return json({ ...reply, state: 'sent' });
   };
@@ -1499,7 +1499,7 @@ it('a cobrança recusada continua no campo com o texto escrito', async () => {
   vi.useFakeTimers();
   await tap(inSheet(`${m.assistant_inbox_send_one()} Entrega e1`));
   await pass(5000);
-  await until(() => expect(host.querySelector('section [role="alert"]')?.textContent).toContain('boom'));
+  await until(() => expect(host.querySelector('section [role="alert"]')?.textContent).toContain('a conversa acabou'));
   expect(chargeField()!.value).toBe('Ana, conseguiu ver?');
   await writeCharge('Opa Ana');
   await tap(inSheet(`${m.assistant_inbox_send_one()} Entrega e1`));
@@ -1843,7 +1843,7 @@ it('com a aparência a tela abre pelas peças: pergunta com o botão da resposta
   await mount(); await boardShown();
   expect(host.textContent).toContain('Pergunta a?');
   expect(host.textContent).toContain(m.assistant_board_sessions_one());
-  // A Agenda vem do servidor ligada, mas este app ainda não a desenha.
+  // A Agenda vem ligada, mas esta máquina é anterior à leitura dela.
   expect(host.textContent).not.toMatch(/agenda/i);
   await tap(button(`${m.assistant_board_open()} Plano da tela`));
   expect(h.push).toHaveBeenCalledWith(expect.stringMatching(/^\/s\/casa\/mock-tela\/page\?id=ap1/));
@@ -1851,6 +1851,75 @@ it('com a aparência a tela abre pelas peças: pergunta com o botão da resposta
   await tap(button('Pode seguir a sessao-a'));
   await pass(5000);
   expect(posts()).toEqual(['/api/assistant/pendings/a/answer']);
+});
+
+/** As peças numa máquina que lê a Agenda. */
+function withAgenda(agenda: Record<string, unknown>) {
+  withBoard();
+  routes['GET /api/client-api'] = () => json({ api: 89 });
+  routes['GET /api/assistant/agenda'] = () => json({ state: 'ready', day: '2027-01-01', time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone, events: [], ...agenda });
+}
+// No relógio do aparelho, qualquer que seja o fuso do teste.
+const todayAt = (hour: number, minute = 0) => new Date(2027, 0, 1, hour, minute).toISOString();
+const meeting = (id: string, from: number, over: Record<string, unknown> = {}) => ({ id, title: `Compromisso ${id}`, start: todayAt(from), end: todayAt(from + 1), all_day: false, ...over });
+
+it('a Agenda mostra a hora e o nome do que ainda não terminou, sem número no título nem no balão', async () => {
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date(2027, 0, 1, 10, 30) });
+  withAgenda({ events: [meeting('folga', 0, { all_day: true, start: null, end: null }),
+    meeting('congresso', 0, { start: new Date(2026, 11, 30, 9).toISOString(), end: new Date(2027, 0, 3, 18).toISOString() }),
+    meeting('plantao', 0, { start: new Date(2026, 11, 31, 22).toISOString(), end: todayAt(12) }), meeting('cedo', 8), meeting('agora', 10), meeting('tarde', 14, { title: null })] });
+  await mount(); await boardShown();
+  await until(() => expect(host.textContent).toContain('Compromisso agora'));
+  const row = (label: string) => host.querySelector(`[aria-label="${label}"]`);
+  expect(row(`${m.assistant_board_agenda_all_day()}, Compromisso folga`)).toBeTruthy();
+  expect(row(`${m.assistant_board_agenda_all_day()}, Compromisso congresso`)).toBeTruthy();
+  expect(row(`${m.assistant_board_agenda_until({ time: '12:00' })}, Compromisso plantao`)).toBeTruthy();
+  expect(row('10:00, Compromisso agora')).toBeTruthy();
+  expect(row(`14:00, ${m.assistant_board_agenda_untitled()}`)).toBeTruthy();
+  expect(host.textContent).not.toContain('Compromisso cedo');
+  const titles = [...host.querySelectorAll('[role="header"], [role="heading"]')].map((x) => x.textContent?.trim());
+  expect(titles).toContain(m.assistant_board_agenda());
+  // Compromisso não espera resposta: o balão segue com a última fala.
+  expect(balloon().textContent).toContain('Bom dia');
+});
+
+it.each([
+  ['sem compromisso', [], m.assistant_board_agenda_empty],
+  ['com todos terminados', [meeting('cedo', 8)], m.assistant_board_agenda_done],
+])('a Agenda %s diz isso', async (_, events, text) => {
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date(2027, 0, 1, 12) });
+  withAgenda({ events });
+  await mount(); await boardShown();
+  await until(() => expect(host.textContent).toContain(text()));
+});
+
+it.each([
+  ['sem conexão abre as integrações da máquina dele', 'missing', m.assistant_board_agenda_missing, m.assistant_board_agenda_connect, '/config/integrations'],
+  ['fora do que ele usa abre as configurações', 'excluded', m.assistant_board_agenda_excluded, m.assistant_board_agenda_settings, '/config/assistant'],
+])('a Agenda %s', async (_, state, text, action, path) => {
+  withAgenda({ state });
+  await mount(); await boardShown();
+  await until(() => expect(host.textContent).toContain(text()));
+  await tap(button(action()));
+  expect(h.push).toHaveBeenCalledWith(path);
+});
+
+it('a folha Aparência liga e desliga a Agenda na máquina que a lê', async () => {
+  withAgenda({});
+  await mount(); await boardShown();
+  await until(() => expect(host.textContent).toContain(m.assistant_board_agenda_empty()));
+  routes['PATCH /api/assistant/look'] = (init) => {
+    const { rev: _, ...change } = JSON.parse(String(init?.body));
+    return json(lookView({ rev: 'r2', look: { ...lookView().look, ...change } }));
+  };
+  const toggleAgenda = async () => tap(host.querySelector<HTMLButtonElement>(`section [role="switch"][aria-label="${m.assistant_board_agenda()}"]`) ?? undefined);
+  await tap(button(m.assistant_look_title()));
+  await toggleAgenda();
+  await until(() => expect(host.textContent).not.toContain(m.assistant_board_agenda_empty()));
+  await toggleAgenda();
+  await until(() => expect(host.textContent).toContain(m.assistant_board_agenda_empty()));
+  await until(() => expect(sent('/api/assistant/look', 'PATCH')).toHaveLength(2));
+  expect(sent('/api/assistant/look', 'PATCH').map((x) => x.pieces.find((p: { id: string }) => p.id === 'agenda').on)).toEqual([false, true]);
 });
 
 it('a conversa inteira abre pelo balão e pelo botão, e volta para as peças', async () => {
@@ -2239,7 +2308,7 @@ it('na folha Aparência cada toque já grava, e só aparece o que este app sabe 
   await until(() => expect(sent('/api/assistant/look', 'PATCH')).toHaveLength(3));
   expect(sent('/api/assistant/look', 'PATCH').map((x) => x.rev)).toEqual(['r1', 'r1+', 'r1++']);
   expect(view.look).toMatchObject({ character: 'robot', accent: '#2ec4b6' });
-  // A peça que este app não desenha volta ao servidor como veio.
+  // A peça que não aparece volta ao servidor como veio.
   expect(view.look.pieces).toEqual([pieceOf('needs_you', 'left'), pieceOf('to_open'), { ...pieceOf('reply'), on: false }, pieceOf('agenda', 'left')]);
   await until(() => expect(host.textContent).not.toContain(m.assistant_board_reply_empty()));
 });

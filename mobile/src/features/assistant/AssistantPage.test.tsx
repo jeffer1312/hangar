@@ -124,7 +124,7 @@ const inputProps = (label: string) => {
   const el = field(label) as unknown as Record<string, Record<string, () => void>>;
   return el[Object.keys(el).find((k) => k.startsWith('__reactProps$'))!];
 };
-const failPut = (hostName: string) => { routes[`PUT ${hostName}/api/assistant/settings`] = () => json({ detail: { code: 'boom', msg: 'x' } }, 500); };
+const failPut = (hostName: string) => { routes[`PUT ${hostName}/api/assistant/settings`] = () => json({ detail: { code: 'boom', msg: 'servidor caiu' } }, 500); };
 
 it('o interruptor único desliga em toda máquina ligada e religa na dona', async () => {
   useServers.setState({ servers: [casa, note], activeId: 'casa' });
@@ -202,7 +202,7 @@ it('"Ele usa" tira o app do Assistente; falha volta o interruptor e mostra o err
 
   routes['PUT casa.test/api/assistant/settings'] = () => json({ detail: { code: 'boom', msg: 'servidor caiu' } }, 500);
   await act(async () => find(label)!.click());
-  await until(() => expect(host.querySelector('[role="alert"]')?.textContent).toBe(m.assistant_page_save_failed({ error: 'boom' })));
+  await until(() => expect(host.querySelector('[role="alert"]')?.textContent).toBe(m.assistant_page_save_failed({ error: 'servidor caiu' })));
   expect(checked(label)).toBe('false');
 });
 
@@ -228,7 +228,7 @@ it('teto de uso que não grava volta ao valor salvo', async () => {
   failPut('casa.test');
   await type(m.assistant_page_quota_label(), '80');
   await act(async () => inputProps(m.assistant_page_quota_label()).onEndEditing());
-  await until(() => expect(host.querySelector('[role="alert"]')?.textContent).toBe(m.assistant_page_save_failed({ error: 'boom' })));
+  await until(() => expect(host.querySelector('[role="alert"]')?.textContent).toBe(m.assistant_page_save_failed({ error: 'servidor caiu' })));
   expect(field(m.assistant_page_quota_label()).value).toBe('90');
 });
 
@@ -377,7 +377,7 @@ it('servidor sem o que ele acompanha não mostra a seção; a gravação que fal
   await mount(); await opened();
   await act(async () => find(m.assistant_watch_hangar())!.click());
   await until(() => expect(checked(m.assistant_watch_hangar())).toBe('true'));
-  await until(() => expect(host.textContent).toContain(m.assistant_page_save_failed({ error: 'boom' })));
+  await until(() => expect(host.textContent).toContain(m.assistant_page_save_failed({ error: 'servidor caiu' })));
 });
 
 const slackChannels = (complete = true) => json({ integration: 'slack', complete, channels: [
@@ -493,7 +493,7 @@ it('duas falhas consecutivas no esforço restauram o último valor confirmado', 
     find(m.assistant_page_effort_low())!.click();
   });
   await until(() => expect(sent('casa.test', '/api/assistant/settings', 'PUT')).toEqual([{ effort: 'high' }, { effort: 'low' }]));
-  await until(() => expect(host.querySelector('[role="alert"]')?.textContent).toBe(m.assistant_page_save_failed({ error: 'boom' })));
+  await until(() => expect(host.querySelector('[role="alert"]')?.textContent).toBe(m.assistant_page_save_failed({ error: 'servidor caiu' })));
   // Se voltou ao confirmado (null) em vez de ficar preso em 'high', tocar em Alto dispara uma nova gravação.
   await act(async () => find(m.assistant_page_effort_high())!.click());
   await until(() => expect(sent('casa.test', '/api/assistant/settings', 'PUT')).toHaveLength(3));

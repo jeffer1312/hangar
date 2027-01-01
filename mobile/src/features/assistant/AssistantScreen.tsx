@@ -41,7 +41,7 @@ import {
   useAssistantDraft, useAssistantLive, useAssistantPendings, useAssistantSnapshot,
   forgetAssistantServers,
 } from './model';
-import { forgetAssistantLooks, keepAssistantLooks, readAssistantLook, retryAssistantLook, useAssistantLook, useShownLook, type ShownLook } from './look';
+import { forgetAssistantLooks, keepAssistantLooks, keepLookApi, readAssistantLook, retryAssistantLook, useAssistantLook, useShownLook, type ShownLook } from './look';
 import { messageUndos, useLookUndos } from './lookChange';
 import { LookChangeNote } from './LookChangeNote';
 import { LookSheet } from './LookSheet';
@@ -227,7 +227,9 @@ export function AssistantScreen() {
     let live = true;
     void getClientApiForServer(server)
       .then((api) => {
-        if (live && typeof api === 'number') setInboxApi({ server: server.id, api });
+        if (!live || typeof api !== 'number') return;
+        setInboxApi({ server: server.id, api });
+        keepLookApi(server.id, api);
       })
       .catch(() => { /* servidor antigo ou indisponível: mantém sem caixa */ });
     return () => { live = false; };
@@ -973,7 +975,7 @@ export function Chat({ server, status, focused, cardsInboxOpen, pendingInbox, ha
 
   const body = onBoard
     ? look && lookView ? <AssistantBoard server={server} look={look} view={lookView} lookError={lookError} running={status.running} offline={offline} lookUndos={lookUndos}
-      active={focused && !cardsInboxOpen} handlers={boardHandlers} onBatchDismissed={onBatchDismissed} onTalk={openTalk} />
+      active={focused && !cardsInboxOpen} handlers={boardHandlers} onBatchDismissed={onBatchDismissed} onTalk={openTalk} onConnect={connect} />
       : lookError ? <Centered><Notice text={m.assistant_look_failed({ error: lookError })} error /><Pill label={m.assistant_retry()} icon="RotateCw" onPress={() => retryAssistantLook(server)} /></Centered>
       : <Centered><ActivityIndicator /><Muted>{m.assistant_loading()}</Muted></Centered>
     : messages === null

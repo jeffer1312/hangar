@@ -14,6 +14,7 @@ use hangar_api::assistant::{PendingAsk, RoundTrigger};
 use hangar_assistant_look::{Colors, Look, Piece, Side, Surface, Tone, View as LookView};
 use std::cell::RefCell;
 
+mod agenda;
 mod character;
 mod kept;
 mod look;
@@ -26,7 +27,7 @@ use kept::Kept;
 use look::{Remembered, background_picture, character_picture};
 pub(crate) use model::mix_colors;
 pub(in crate::app) use model::{Decided, Decisions};
-use model::{Change, Place, Queue, Step, asking_sessions, asks_now, column, place_of, place_piece, step_place, waiting_keys};
+use model::{AGENDA, Change, Place, Queue, Step, asking_sessions, asks_now, column, known_at, place_of, place_piece, step_place, waiting_keys};
 
 /// Abaixo disto as três colunas não cabem e o quadro vira uma só.
 const THREE_COLUMNS: f32 = 940.;
@@ -132,6 +133,7 @@ pub(in crate::app) struct Board {
     remembered: Option<Remembered>,
     pictures: HashMap<String, MediaState>,
     kept: Remote<Vec<Kept>>,
+    agenda: agenda::Agenda,
     /// As sessões esperando a pessoa que nenhuma pendência mostra, lidas uma vez por desenho do quadro.
     sessions: Vec<(String, SessionInfo)>,
     pub(super) sheet: bool,
@@ -262,7 +264,7 @@ fn board_words(title: String, place: Option<String>, line: Option<AnyElement>) -
         .children(line.map(|line| div().text_size(px(14.)).text_color(theme::body_text()).whitespace_normal().child(line)))
 }
 
-fn piece_title(id: &str) -> String { tr_shared(&format!("assistant_piece_{id}"), &[]) }
+fn piece_title(id: &str) -> String { if id == AGENDA { tr_shared("assistant_board_agenda", &[]) } else { tr_shared(&format!("assistant_piece_{id}"), &[]) } }
 
 /// A fala sem marcação, numa linha.
 fn plain_speech(text: &str) -> String {
@@ -313,11 +315,11 @@ fn piece_slots(id: &str) -> &'static [Slot] {
     match id { "needs_you" => &[Slot::Asks, Slot::Singles, Slot::Owed, Slot::Stale], "to_open" => &[Slot::Prs], "reply" => &[Slot::Replies], _ => &[] }
 }
 
-/// A peça que mostra `slot` está ligada.
-fn slot_shown(pieces: &[Piece], slot: Slot) -> bool { column(pieces, None).any(|piece| piece_slots(&piece.id).contains(&slot)) }
+/// A peça que mostra `slot` está ligada. A Agenda não mostra pendência.
+fn slot_shown(pieces: &[Piece], slot: Slot) -> bool { column(pieces, known_at(None), None).any(|piece| piece_slots(&piece.id).contains(&slot)) }
 
 /// O que uma peça mostra no lugar dos itens, ou depois deles.
-enum Note { Loading, Empty(&'static str), Failed(String) }
+enum Note { Loading, Empty(&'static str), Failed(String), NoAgenda { excluded: bool } }
 
 impl Hangar {
     /// O quadro está na tela, com a dona respondendo; a conversa aberta por ele não conta.
@@ -350,6 +352,7 @@ impl Hangar {
         if !std::mem::take(&mut self.assistant.board.conversation) { return; }
         self.reload_inbox(true, cx);
         self.load_kept_presentations(cx);
+        self.assistant.board.agenda.ask_again();
     }
 
     /// Esc na página: solta a peça no lugar de antes, fecha a folha Aparência e volta da conversa ao quadro, um de cada vez, antes
@@ -393,6 +396,7 @@ impl Hangar {
         let colors = self.paint_board(&look, window, cx);
         self.assistant.board.sessions = self.board_sessions(cx);
         self.settle_talk(cx);
+        self.keep_agenda(&look, cx);
         let floating = theme::is_floating();
         let taken = if self.assistant.cards_inbox.open && away.is_none() { DRAWER } else { 0. } + if floating { 20. } else { 0. };
         let width = f32::from(window.viewport_size().width) - taken;
@@ -422,7 +426,7 @@ impl Hangar {
         let single = width < THREE_COLUMNS;
         // Com a folha Aparência aberta, o aviso é dela.
         let notices = if away.is_some() || self.assistant.board.sheet { None } else { self.render_board_notices(cx) };
-        let pieces = match &self.assistant.board.lifted { Some(lifted) => place_piece(&look.pieces, &lifted.id, lifted.place), None => look.pieces.clone() };
+        let pieces = match &self.assistant.board.lifted { Some(lifted) => place_piece(&look.pieces, self.board_known(), &lifted.id, lifted.place), None => look.pieces.clone() };
         let bubble = self.render_board_speech(away, cx);
         let middle = |this: &mut Self, height: Option<f32>, cx: &mut Context<Self>| {
             let character = this.render_board_character(look, cx);
@@ -596,7 +600,7 @@ impl Hangar {
     // ------------------------------------------------------------------------------------------------- peças
 
     fn render_board_column(&mut self, pieces: &[Piece], side: Option<Side>, single: bool, width: f32, away: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let shown: Vec<String> = column(pieces, side).map(|piece| piece.id.clone()).collect();
+        let shown: Vec<String> = column(pieces, self.board_known(), side).map(|piece| piece.id.clone()).collect();
         let flips = self.assistant.board.flips.get_or_insert_with(|| [(); 2].map(|()| Rc::new(RefCell::new(motion::FlipBook::paced(motion::BOARD_SLIDE)))));
         let book = flips[usize::from(side == Some(Side::Right))].clone();
         let keyed: Vec<(String, String)> = shown.iter().map(|id| (id.clone(), String::new())).collect();
@@ -628,14 +632,15 @@ impl Hangar {
     /// Uma peça. `placed`: a lista, se é coluna única e a largura, para o arraste e o menu "Mover"; nenhum é a peça no ar.
     fn render_piece(&self, id: &str, placed: Option<(&[Piece], bool, f32)>, away: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let (mut rows, note) = self.piece_rows(id, away, window, cx);
-        let count = rows.len();
+        // A Agenda não espera nada da pessoa: sem número.
+        let count = if id == AGENDA { 0 } else { rows.len() };
         if let Some(note) = note { rows.push(self.render_piece_note(id, note, cx)); }
         let menu = placed.and_then(|(pieces, single, _)| self.render_move_menu(id, pieces, single, cx));
-        let key = id.to_owned();
+        let (key, known) = (id.to_owned(), self.board_known());
         let weak = cx.entity().downgrade();
         let handle = move |head: Div| {
             let Some((pieces, single, width)) = placed else { return head.into_any_element() };
-            let Some(place) = place_of(pieces, &key, single) else { return head.into_any_element() };
+            let Some(place) = place_of(pieces, known, &key, single) else { return head.into_any_element() };
             head.id(SharedString::from(format!("assistant-piece-head-{key}"))).cursor_grab().on_drag(PieceDrag, move |_, _, _, cx| {
                 let height = popup::anchor_peek(&piece_anchor(&key)).map_or(120., |at| f32::from(at.size.height));
                 let _ = weak.update(cx, |this, cx| { this.assistant.board.lifted = Some(Lifted { id: key.clone(), place, height }); cx.notify(); });
@@ -656,8 +661,9 @@ impl Hangar {
 
     /// "Mover", para quem não arrasta: só os passos que existem.
     fn render_move_menu(&self, id: &str, pieces: &[Piece], single: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let known = self.board_known();
         let steps: Vec<(&'static str, Place)> = [("assistant_move_up", Step::Up), ("assistant_move_down", Step::Down), ("assistant_move_across", Step::Across)].into_iter()
-            .filter_map(|(label, step)| Some((label, step_place(pieces, id, step, single)?))).collect();
+            .filter_map(|(label, step)| Some((label, step_place(pieces, known, id, step, single)?))).collect();
         if steps.is_empty() { return None; }
         let (weak, id) = (cx.entity().downgrade(), id.to_owned());
         let label = tr_shared("assistant_move", &[("piece", &piece_title(&id))]);
@@ -671,8 +677,8 @@ impl Hangar {
     }
 
     fn move_piece(&mut self, id: &str, place: Place, cx: &mut Context<Self>) {
-        let pieces = self.board_look().pieces;
-        if place_piece(&pieces, id, place) != pieces { self.change_look(Change::Move { id: id.to_owned(), place }, cx); }
+        let (pieces, known) = (self.board_look().pieces, self.board_known());
+        if place_piece(&pieces, known, id, place) != pieces { self.change_look(Change::Move { id: id.to_owned(), place, known }, cx); }
     }
 
     /// O ponteiro andou com uma peça: as outras abrem espaço onde ela cairia.
@@ -683,7 +689,7 @@ impl Hangar {
             Some(if at.x < board.center().x { Side::Left } else { Side::Right })
         };
         let pieces = self.board_look().pieces;
-        let index = column(&pieces, side).filter(|piece| piece.id != id)
+        let index = column(&pieces, self.board_known(), side).filter(|piece| piece.id != id)
             .filter(|piece| popup::anchor_peek(&piece_anchor(&piece.id)).is_some_and(|bounds| bounds.center().y < at.y)).count();
         let Some(lifted) = &mut self.assistant.board.lifted else { return };
         let place = Place { side, index };
@@ -698,13 +704,17 @@ impl Hangar {
 
     fn render_piece_note(&self, id: &str, note: Note, cx: &mut Context<Self>) -> AnyElement {
         let text = |text: String| div().text_size(px(14.)).text_color(theme::muted()).whitespace_normal().child(text);
+        let agenda = id == AGENDA;
         match note {
             Note::Loading => text(tr("loading")).into_any_element(),
             Note::Empty(key) => text(tr_shared(key, &[])).into_any_element(),
+            Note::NoAgenda { excluded } => self.render_no_agenda(excluded, cx),
             Note::Failed(reason) => div().id(SharedString::from(format!("assistant-piece-error-{id}"))).role(Role::Alert).flex().items_center().gap(px(12.))
-                .child(text(tr_shared("assistant_piece_failed", &[("reason", &reason)])).flex_1().min_w_0())
+                // O motivo da agenda já diz o que não deu para ler.
+                .child(text(if agenda { reason } else { tr_shared("assistant_piece_failed", &[("reason", &reason)]) }).flex_1().min_w_0())
                 .child(page_button(Button::new(SharedString::from(format!("assistant-piece-retry-{id}"))).small().label(tr("retry")), Weight::Line, cx)
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if agenda { return this.load_agenda(true, cx); }
                         this.reload_inbox(false, cx);
                         if this.assistant.board.kept.ok().is_none() { this.load_kept_presentations(cx); }
                     }))).into_any_element(),
@@ -725,6 +735,7 @@ impl Hangar {
             for (server, session) in &self.assistant.board.sessions { rows.push(self.render_board_session(server, session, cx)); }
         }
         if away { return (rows, Some(Note::Empty("assistant_piece_away"))); }
+        if id == AGENDA { return self.agenda_rows(); }
         // O cartão diz quais rascunhos ainda valem: sem ele, a lista de mensagens sairia errada.
         let (pendings, cards) = (&self.assistant.inbox.items, &self.assistant.cards_inbox.items);
         let mut failed = pendings.failed().or_else(|| cards.failed());

@@ -3,7 +3,7 @@
 use super::super::super::settings::{page_kit, to_hex};
 use super::super::*;
 use super::look::ready_picture;
-use super::model::{Change, KNOWN};
+use super::model::Change;
 use super::piece_title;
 use crate::media::MediaState;
 use gpui_kit::base::Button as Press;
@@ -122,7 +122,8 @@ impl Hangar {
                 .icon(Icon::new(IconName::Palette).size(px(SWATCH)).text_color(transparent_black())))))));
 
         let mut pieces = div().flex().flex_col();
-        for piece in look.pieces.iter().filter(|piece| KNOWN.contains(&piece.id.as_str())) {
+        let drawn = self.board_known();
+        for piece in look.pieces.iter().filter(|piece| drawn.contains(&piece.id.as_str())) {
             let (weak, id, title) = (cx.entity().downgrade(), piece.id.clone(), piece_title(&piece.id));
             let toggle = page_kit::toggle(SharedString::from(format!("assistant-look-piece-{id}")), piece.on, locked, title.clone(), window, cx,
                 move |on, _, cx| { let _ = weak.update(cx, |this, cx| this.change_look(Change::Show { id: id.clone(), on }, cx)); });

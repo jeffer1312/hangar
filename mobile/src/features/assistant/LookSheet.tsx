@@ -15,7 +15,7 @@ import { CHARACTER_NAMES, LookImage } from './AssistantCharacter';
 import { Button, Collapse, Tap, Toggle, usePalette } from './AssistantPageParts';
 import { ColorPicker } from './ColorPicker';
 import { hsvToHex } from './hsv';
-import { changeAssistantLook, resetAssistantLook, undoLookReset } from './look';
+import { changeAssistantLook, resetAssistantLook, undoLookReset, useLookApi } from './look';
 import { PersonalityField } from './PersonalityField';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -53,6 +53,7 @@ export function LookSheet({ open, onDismiss, ...props }: Props & { open: boolean
 function LookSheetBody({ server, personality, look, view, error, undo }: Props) {
   const p = usePalette();
   const insets = useSafeAreaInsets();
+  const api = useLookApi(server.id);
   const ready = (ASSISTANT_LOOK_ACCENTS as readonly string[]).includes(look.accent);
   const [free, setFree] = useState(!ready);
   const [writing, setWriting] = useState(false);
@@ -92,7 +93,7 @@ function LookSheetBody({ server, personality, look, view, error, undo }: Props) 
       <Collapse open={free}><ColorPicker value={look.accent} onChange={(accent) => changeAssistantLook(server, 'accent', () => ({ accent }))} /></Collapse>
 
       <Section title={m.assistant_look_pieces()} />
-      {knownLookPieces(look.pieces).map((piece) => <View key={piece.id} style={styles.piece}>
+      {knownLookPieces(look.pieces, api).map((piece) => <View key={piece.id} style={styles.piece}>
         <Text style={[styles.pieceName, { color: p.ink }]}>{PIECE_NAMES[piece.id]()}</Text>
         <Toggle large value={piece.on} label={PIECE_NAMES[piece.id]()} onChange={(on) => changeAssistantLook(server, `on:${piece.id}`, (l) => ({ pieces: toggleLookPiece(l.pieces, piece.id, on) }))} />
       </View>)}

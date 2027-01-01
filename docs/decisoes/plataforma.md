@@ -3,7 +3,6 @@
 Decisões medidas, com data e número. As regras vigentes ficam na seção abaixo (o `AGENTS.md` traz só as
 que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo assunto.
 
-
 ## Regras vigentes
 
 ### Sessões: abrir, listar, estado, escrita e fila
@@ -1785,6 +1784,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   - **A personalidade entra só onde o Assistente fala com o dono:** a rodada da conversa, a voz ao vivo (Codex e Google) e a ligação com ele
     pelo número de agente. Vai depois das regras e diz que não as libera. Nunca na agendada, em `personal_prompt`, no acompanhamento nem no
     que sai a outra pessoa. O Direto não acrescenta texto. [Motivo](#a-aparência-do-assistente-por-texto-01012027).
+- **A agenda de hoje do Assistente é lida pelo servidor, sem rodada de IA e sem cartão** (`assistant/agenda.rs`, `GET /api/assistant/agenda`,
+  `CLIENT_API` e `AGENDA_API` 89): `list_events` de cada Google Agenda ligada, em uso e sem restrição de projeto, por `integration_page::read_page`
+  (`execute_checked_call` com `Origin::Assistant`, que só lê; os canais do Slack usam o mesmo). O log da falha leva só o código: o texto de fora fica na resposta. O dia é o do fuso da máquina. Cancelado e recusado pela pessoa ficam fora. A falha, inclusive numa só de várias agendas, é 503 com o
+  motivo, nunca "sem compromissos". A leitura boa vale 5 min por integração e dia, com a configuração inteira na chave, e pedidos juntos dividem a
+  mesma; a falha não fica guardada. [Motivo](#a-agenda-do-assistente-01012027).
 - **Computer Use e transferência de atalhos são do Rust.** `/api/computer-control*` mora no crate
   `hangar-computer-control-setup` e `/api/shortcuts/*` no `hangar-shortcut-transfer`, sem reserva
   Python. O hcu se instala sozinho da release e se atualiza só por tag
@@ -2082,6 +2086,21 @@ conversa ocupa pouco, quem pesa é o comando. Aqui só o comando viaja.
   O nome vem no pedido, então isso evita engano, e não ataque de quem já tem o token.
 - **Instalar pacote passa por um programa do root que só instala.** Liberar o `apt-get` no sudo seria liberar tudo, porque ele aceita opção
   que roda comando. O nome do pacote vem da busca pelo arquivo que faltou, nunca da mensagem do compilador.
+
+## A agenda do Assistente (01/01/2027)
+
+A peça Agenda estava na tela aprovada e escondida, à espera de prova de que o servidor lê o dia sozinho. Em 01/01/2027, `list_events` da integração
+`google-calendar-app` respondeu em 1 s com `read_only_hint: true` e acesso `read`, sem IA e sem cartão. Plano em
+`docs/planos/2026-12-31-assistente-do-seu-jeito.md`, Task 9.
+
+- **Dia vazio não traz `events`.** A resposta só tem `summary`, `timeZone` e `accessRole`. Sem nenhum deles, é falha: um erro em outro formato viraria
+  "Nada na agenda hoje".
+- **Páginas de 10, e menores quando não cabem.** A integração corta a resposta em 64 KiB, e convidados e descrição pesam: a página cortada recomeça a
+  leitura com 5, 2 e 1, e só um compromisso que não cabe sozinho é falha. Passar de 100 vai para o log (`assistant_agenda_cut`).
+- **Agenda restrita a projetos fica fora.** Ela recusa toda chamada sem sessão, e uma só derrubaria as outras em toda leitura.
+- **Todas as agendas em uso, e não a primeira.** Quem liga a pessoal e a do trabalho veria metade do dia sem aviso. O compromisso que está nas duas
+  sai uma vez, pelo id.
+- **A configuração inteira na chave do guardado.** Entrar com outra conta na mesma integração troca o rótulo da conta, e o guardado era da conta anterior.
 
 ## A aparência do Assistente por texto (01/01/2027)
 
@@ -4496,7 +4515,6 @@ mídia, e deixa o dono editar o texto antes de enviar. Contrato C7 em `docs/api.
 - **Foto e recentes são de terceiro.** Foto só JPEG (os clientes recusam outro formato); nome de documento e
   legenda passam pela marca de invisíveis e nunca vão à tool.
 
-
 ## WhatsApp atualiza sozinho (26/11/2026)
 
 Com o WhatsApp instalado, a release nova do `hangar-whatsapp` chega sem o dono abrir Configurações >
@@ -5308,7 +5326,6 @@ texto, mas o backend a enviaria para o endpoint padrão do LLM.
   navegador.
 
 ## Grupo: o protocolo é do HOOK, a saída é de UMA esteira, e o anti-loop é do backend
-
 
   (`app/pair_texto.py` + `hooks/pair_hook.py` + `api._avisar_saida` + `registry._varrer_pares_mortos`,
   02/09/2026). Os nomes Python abaixo são a origem das regras: desde 20/10/2026 o texto mora em
@@ -7804,7 +7821,6 @@ porque quem o fecha espera a mesma barreira. O diário de falha do runtime leva 
 fora, porque algumas carregam saída do modelo; o ponto do `raise` já diz qual frase foi. O campo
 não se chama `origem` porque o `diag.registrar` grava o dele por cima.
 
-
 ## Escritas do Claude no hangar-server
 
 (07/10/2026, parte 5-0, branch `hangar-server-parte5-claude`, contrato 37.) As rotas de
@@ -8493,7 +8509,6 @@ Python fica com Pi, omp, Kimi e o modo `python`.
   cache; Chromium ausente, fila cheia ou prazo é 503, fora do cache, e o cliente oferece "Tentar de
   novo".
 
-
 ## Abertura de sessão única no Rust
 
 (16/10/2026, pedido do usuário: "independente de onde eu abrir, é uma sessão do Hangar".) Antes,
@@ -8649,7 +8664,6 @@ virando em 3 dias; a regra antiga escolhia B.
   valendo para ele. Convidado da 8766 continua decidido pelo porteiro, sem Origin, como antes.
 - Removidos por ficarem sem chamador: `crates/hangar-server/src/term/origin.rs` e a rota interna
   `POST /internal/term/origin`; contrato interno 74 → 75.
-
 
 ## Feed do condutor no Rust, watchdog compartilhado no Python
 
@@ -12077,7 +12091,6 @@ desenhar as miniaturas.
   no lugar até ele chegar. O app do computador ainda pede o original para a miniatura dele.
 - **Versões misturadas.** Servidor antigo ignora `w` e manda o original; app antigo não manda `w`.
 - **Sem prova ainda.** Memória, rede e tempo não foram medidos num aparelho.
-
 
 ## Comparação em HTML (11/12/2026)
 

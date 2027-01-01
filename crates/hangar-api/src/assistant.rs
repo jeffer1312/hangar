@@ -859,6 +859,8 @@ pub const OWED_API: u32 = 85;
 pub const LOOK_API: u32 = 87;
 /// A API do servidor em que o Assistente muda a aparência a pedido (`look_undo`) e segue a personalidade escolhida.
 pub const PERSONALITY_API: u32 = 88;
+/// A API do servidor em que o Assistente ganhou a agenda de hoje (`GET /api/assistant/agenda`).
+pub const AGENDA_API: u32 = 89;
 /// A API do servidor em que a configuração ganhou `effort` (esforço de raciocínio do Assistente).
 pub const EFFORT_API: u32 = 60;
 /// Níveis válidos para `Settings::effort` (`None` = padrão do motor).
@@ -911,6 +913,38 @@ pub struct SlackChannel {
     pub is_private: bool,
     #[serde(default)]
     pub num_members: Option<u64>,
+}
+
+/// A agenda de hoje (`GET /api/assistant/agenda`), no fuso da máquina do Assistente.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Agenda {
+    pub state: AgendaState,
+    /// `2027-01-01`.
+    pub day: String,
+    /// O nome IANA (`America/Sao_Paulo`).
+    pub time_zone: String,
+    /// Dia todo primeiro, depois pela hora; vazio fora de `Ready`.
+    pub events: Vec<AgendaEvent>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AgendaState {
+    Ready,
+    /// Nenhuma Google Agenda ligada nesta máquina.
+    Missing,
+    /// Há, mas o dono a tirou do Assistente (`Settings::excluded_integrations`).
+    Excluded,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgendaEvent {
+    pub id: String,
+    pub title: Option<String>,
+    /// RFC 3339 com fuso; `None` no dia todo.
+    pub start: Option<String>,
+    pub end: Option<String>,
+    pub all_day: bool,
 }
 
 /// Uma integração na tela do Assistente (`GET /api/assistant`). Gmail, Google Agenda e Slack aparecem sempre;
