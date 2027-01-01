@@ -6,7 +6,11 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 
 const api = vi.hoisted(() => ({ createPairInvite: vi.fn() }));
 const share = vi.hoisted(() => vi.fn());
-vi.mock('react-native', async (original) => ({ ...await original<typeof import('react-native')>(), Share: { share } }));
+vi.mock('react-native', async (original) => ({
+  ...await original<typeof import('react-native')>(),
+  Share: { share },
+  ScrollView: ({ children }: { children: ReactNode }) => createElement('section', null, children),
+}));
 vi.mock('../../ui/Sheet', () => ({ Sheet: ({ children }: { children: ReactNode }) => createElement('div', null, children) }));
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn() }));
 vi.mock('../../ui/Toast', () => ({ toast: { ok: vi.fn(), erro: vi.fn() } }));
@@ -42,6 +46,12 @@ describe('PairInviteSheet', () => {
   });
   afterEach(async () => {
     await act(async () => { roots.splice(0).forEach((root) => root.unmount()); });
+  });
+
+  // A folha só dá a margem da barra do sistema à rolagem que acha no conteúdo.
+  it('o último botão fica dentro da rolagem da folha', async () => {
+    const el = await montar();
+    expect(el.querySelector('section [aria-label="native_par_convidar"]')).not.toBeNull();
   });
 
   it('acesso completo diz quais sessões ficam abertas e cria o convite com o nível', async () => {

@@ -337,6 +337,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
     ([motivo](#balão-do-tour-no-expo-só-com-a-peça-à-vista-22122026)).
 - **Folha de escolha no Expo é `auto` sem `scrollable`, com `SheetScroll` para lista longa, e nunca abre outra folha por cima.**
   [Motivo](#folhas-de-custos-no-tamanho-do-conteúdo-22122026).
+- **Folha `scrollable` no Expo cujo conteúdo pode passar da tela tem uma `ScrollView` (ou lista) dentro.** Com `View` comum ela não
+  rola, e o fim fica embaixo da barra do Android. Fica fora a câmera do leitor de QR, que usa `scrollable` só para ter altura. [Motivo](#folha-rolável-sem-rolagem-dentro-01012027).
 - **Escolher modelo no Expo é uma peça só (`ModelPicker`), na conversa nova e na aberta:** agentes ao lado, lista em cartões por
   provedor, raciocínio no pé, favoritos e busca entre todos. Modelo de outro agente leva a conversa, sempre com confirmação. Folha
   com rodapé fixo tem altura calculada (`tallSheetHeight`), nunca `scrollable`; conteúdo que pode passar da tela vai no `SheetBody`
@@ -3437,6 +3439,14 @@ Decisão:
   altura do conteúdo no detent `auto`. O filtro abria um cartão no meio da página e cada linha dele, outra folha grande.
 - **Regra.** Folha `auto` com `View` comum e `SheetScroll` (até 60% da altura) na lista; o filtro troca de conteúdo na
   mesma folha. `NativeTabs.Trigger.Badge` com texto aparece mesmo com `hidden`: sem valor, o selo não é montado.
+
+## Folha rolável sem rolagem dentro (01/01/2027)
+
+- **Caso.** No Android com três botões, "Convidar para parear" ficava embaixo da barra do sistema, e a folha não rolava.
+- **Causa.** Com `scrollable`, a true-sheet 3.11 procura uma `ScrollView` no conteúdo e põe nela a margem da barra e a do teclado
+  (`setupScrollable`, em `TrueSheetContentView.kt`). Sem nenhuma, sai calada. Cinco folhas tinham `View` comum: convite e aceite de par,
+  pessoas na sessão, convites da empresa e convite no login.
+- **Sem prova ainda.** Em aparelho: a rolagem até o último botão, com e sem o teclado aberto.
 
 ## Folha do app só desmonta depois de sair (22/12/2026)
 

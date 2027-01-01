@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { Pressable, ScrollView, Text, View } from 'react-native';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
@@ -179,11 +179,11 @@ export function LoginScreen() {
           onTypeCode={() => { setScanning(false); setManual({ base: '', token: '' }); }} /> : null}
       </Sheet>
       <Sheet open={inviteOpen} sizes={['auto', 'large']} scrollable onDismiss={() => setInviteOpen(false)}>
-        {inviteOpen ? <View style={styles.inviteForm}>
+        {inviteOpen ? <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={styles.inviteForm}>
           <InvitePanel key={inviteLink} initialLink={inviteLink}
             onAccepted={(server, session) => router.replace(`/s/${encodeURIComponent(server.id)}/${encodeURIComponent(session)}`)} />
           <Other label={m.comum_cancelar()} onPress={() => setInviteOpen(false)} />
-        </View> : null}
+        </ScrollView> : null}
       </Sheet>
     </Screen>
   );
