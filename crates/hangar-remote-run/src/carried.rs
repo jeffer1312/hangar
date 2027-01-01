@@ -23,14 +23,15 @@ pub fn select(vars: impl Iterator<Item = (String, String)>) -> Vec<(String, Stri
 
 /// O próprio shell muda.
 const SHELL: [&str; 8] = ["PATH", "PWD", "OLDPWD", "SHLVL", "_", "TERM", "COLUMNS", "LINES"];
-/// Mudam o resultado mesmo que o projeto não as cite: quem as lê é o compilador ou uma dependência. O `insta` grava
-/// arquivos do projeto, que não voltam de lá.
+/// Mudam o resultado mesmo que o projeto não as cite: quem as lê é o compilador ou uma dependência.
 const ALWAYS_READ: [&str; 8] = ["HOME", "CC", "CXX", "AR", "CFLAGS", "CXXFLAGS", "LDFLAGS", "DATABASE_URL"];
-const ALWAYS_READ_PREFIXES: [&str; 7] = ["INSTA_", "XDG_", "RUSTC", "SQLX_", "LD_", "PKG_CONFIG", "OPENSSL_"];
+const ALWAYS_READ_PREFIXES: [&str; 6] = ["XDG_", "RUSTC", "SQLX_", "LD_", "PKG_CONFIG", "OPENSSL_"];
 
 /// A variável posta para este comando (diferente em algum ambiente de `bases`) que não iria: o teste que depende dela
 /// passaria lá sem testar nada. `read`: o projeto a cita.
 pub fn left_behind(mine: &[(String, String)], bases: &[Vec<(String, String)>], read: impl Fn(&str) -> bool) -> Option<String> {
+    // O `insta` grava arquivos do projeto, que não voltam de lá: com opção dele, mesmo herdada, o comando fica.
+    if let Some((name, _)) = mine.iter().find(|(name, _)| name.starts_with("INSTA_")) { return Some(name.clone()); }
     mine.iter().filter(|pair| bases.iter().any(|base| !base.contains(pair))).find(|(name, value)| {
         let name = name.as_str();
         let sent = travels(name) && !with_password(value);
@@ -62,6 +63,8 @@ mod tests {
         for (name, value) in [("RUN_DB_TESTS", "1"), ("HANGAR_CANO_BIN", "/x"), ("DB", "b"), ("HOME", "/vazia"), ("CARGO_REGISTRY_TOKEN", "x"), ("CARGO_HTTP_PROXY", "http://a:b@p")] {
             assert_eq!(left_behind(&with(name, value), &bases, read).as_deref(), Some(name));
         }
+        let inherited = vars(&[("INSTA_UPDATE", "always")]);
+        assert!(left_behind(&inherited, &[inherited.clone()], read).is_some());
         // Um script no meio já nasceu com ela; o shell de antes, não.
         let mine = with("RUN_DB_TESTS", "1");
         assert!(left_behind(&mine, &[mine.clone(), base.clone()], read).is_some());

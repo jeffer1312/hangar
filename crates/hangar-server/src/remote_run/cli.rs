@@ -94,19 +94,26 @@ fn prepare(machine: &str, argv: &[String]) -> Result<Outgoing, String> {
 fn shells_above() -> Vec<Vec<(String, String)>> {
     const SHELLS: [&str; 7] = ["bash", "dash", "fish", "ksh", "nu", "sh", "zsh"];
     const PASSES: [&str; 14] = ["env", "ionice", "just", "make", "nice", "nohup", "rtk", "script", "setsid", "stdbuf", "strace", "time", "timeout", "xargs"];
-    let (mut pid, mut found, mut inside_shell) = (std::os::unix::process::parent_id(), Vec::new(), false);
+    let (mut pid, mut found) = (std::os::unix::process::parent_id(), Vec::new());
+    let (mut inside_shell, mut from_script) = (false, false);
     while pid > 0 {
         let (Ok(raw), Ok(stat)) = (std::fs::read(format!("/proc/{pid}/environ")), std::fs::read_to_string(format!("/proc/{pid}/stat"))) else { break };
         // `pid (nome) estado pai …`, e o nome pode ter espaço e parêntese.
         let Some((name, rest)) = stat.split_once('(').and_then(|(_, rest)| rest.rsplit_once(')')) else { break };
-        // Um script leva o nome do arquivo dele; o executável é que diz que é um shell.
-        let program = std::fs::read_link(format!("/proc/{pid}/exe")).ok().and_then(|exe| Some(exe.file_name()?.to_string_lossy().into_owned()));
-        let program = program.as_deref().unwrap_or(name);
-        let shell = SHELLS.contains(&program);
-        if inside_shell && !shell && !PASSES.contains(&program) { return found; }
-        inside_shell |= shell;
-        if shell || found.is_empty() {
+        // Um script leva o nome do arquivo dele, e o executável trocado com a sessão aberta ganha um sufixo: vale qualquer um dos dois.
+        let program = std::fs::read_link(format!("/proc/{pid}/exe")).ok().and_then(|exe| Some(exe.file_name()?.to_string_lossy().into_owned())).unwrap_or_default();
+        let is_one_of = |list: &[&str]| list.contains(&name) || list.contains(&program.trim_end_matches(" (deleted)"));
+        let shell = is_one_of(&SHELLS);
+        let last = inside_shell && !shell && !is_one_of(&PASSES);
+        // `bash -c 'X=1 ./script'` vira o próprio script: o ambiente de antes da variável só está no programa acima dele.
+        if shell || found.is_empty() || (last && from_script) {
             found.push(String::from_utf8_lossy(&raw).split('\0').filter_map(|pair| pair.split_once('=')).map(|(name, value)| (name.to_owned(), value.to_owned())).collect());
+        }
+        if last { return found; }
+        if shell {
+            inside_shell = true;
+            let command = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+            from_script = command.split(|byte| *byte == 0).nth(1).is_some_and(|arg| !arg.is_empty() && !arg.starts_with(b"-"));
         }
         pid = rest.split_whitespace().nth(1).and_then(|pid| pid.parse().ok()).unwrap_or(0);
     }
