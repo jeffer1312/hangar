@@ -9,13 +9,14 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use hangar_machine_move::git;
 use hangar_machine_move::incoming::blocking;
-use hangar_remote_run::carried::secret_file;
+use hangar_machine_move::outgoing::Remote;
 use hangar_remote_run::protocol::{Chunk, MAX_PACKAGE_BYTES, Outgoing, Package, RunState};
 use serde_json::{Value, json};
 
 use super::{body, io};
 use crate::groups::peers::PeerError;
-use crate::machine_move::{reply, ssh};
+use crate::machine_move::{outgoing::send_again, reply, ssh};
+use crate::mcp::{identity, shared_guard};
 use crate::routes::{AppState, owner_gate};
 use crate::session_open::OpenError;
 
@@ -23,7 +24,7 @@ fn there(id: &str, what: &str) -> String { format!("/api/remote-runs/{id}/{what}
 
 fn refused(machine: &str, error: PeerError) -> OpenError {
     match error {
-        PeerError::Refused { status: 404, detail } if detail.get("code").is_none() => OpenError::new(409, "remote_run_outdated", format!("o Hangar de {machine} ainda não roda comandos das outras")),
+        error if error.missing_route() => OpenError::new(409, "remote_run_outdated", format!("o Hangar de {machine} ainda não roda comandos das outras")),
         PeerError::Refused { status, detail } => {
             let said = detail.get("msg").and_then(Value::as_str).map_or_else(|| detail.to_string(), str::to_owned);
             OpenError::new(status, "remote_run_refused", format!("{machine}: {said}"))
@@ -45,10 +46,8 @@ pub async fn start(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
 }
 
 async fn begin(st: &Arc<AppState>, request: Request) -> Result<(StatusCode, Value), OpenError> {
+    unseen(st, request.headers()).await?;
     let mut wanted: Outgoing = body(request).await?;
-    if let Some(name) = &wanted.session && crate::mcp::shared_guard::seen_from_outside(st, name).await {
-        return Err(OpenError::new(403, "remote_run_shared", "a sessão é vista por gente de fora, e o código dela não vai a outra máquina"));
-    }
     wanted.request.from = st.current_server_id();
     if !wanted.request.valid() { return Err(OpenError::new(422, "remote_run_invalid", "este comando não roda em outra máquina")); }
     st.peers.call_opening(&wanted.machine, reqwest::Method::POST, "/api/remote-runs", Some(&json!(wanted.request))).await
@@ -58,9 +57,39 @@ async fn begin(st: &Arc<AppState>, request: Request) -> Result<(StatusCode, Valu
     delivered.map(|()| (StatusCode::CREATED, json!({})))
 }
 
+/// A sessão que chamou não é vista por gente de fora. A que não se descobre qual é conta como vista; sem identidade
+/// nenhuma, é a pessoa no terminal dela.
+async fn unseen(st: &Arc<AppState>, headers: &axum::http::HeaderMap) -> Result<(), OpenError> {
+    if !identity::presented(headers) { return Ok(()); }
+    let local = identity::Local { home: &st.accounts.env.home, mux: &st.list.env().mux };
+    let hidden = match identity::resolve(headers, &local, &st.cfg.internal_secret).await {
+        Ok((name, _)) => shared_guard::ensure_movable(st, &name).await.is_ok(),
+        Err(_) => false,
+    };
+    if hidden { return Ok(()); }
+    Err(OpenError::new(403, "remote_run_shared", "a sessão pode ser vista por gente de fora, e o código dela não vai a outra máquina"))
+}
+
 async fn deliver(st: &Arc<AppState>, wanted: &Outgoing) -> Result<(), OpenError> {
     let (machine, id) = (wanted.machine.as_str(), wanted.request.id.clone());
-    let have = copy_ready(st, machine, &id).await?;
+    // O trabalho já acabou lá: quem pediu lê o motivo na saída, como o de qualquer outro.
+    let Some(have) = copy_ready(st, machine, &id).await? else { return Ok(()) };
+    tokio::select! {
+        sent = send(st, wanted, have) => sent,
+        () = keep_alive(st, machine, &id) => unreachable!("o sinal de vida não termina"),
+    }
+}
+
+/// Montar o pacote numa máquina ocupada pode passar do prazo de contato de lá.
+async fn keep_alive(st: &AppState, machine: &str, id: &str) {
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+        let _ = call(st, machine, reqwest::Method::GET, &there(id, "output?from=0")).await;
+    }
+}
+
+async fn send(st: &Arc<AppState>, wanted: &Outgoing, have: Vec<String>) -> Result<(), OpenError> {
+    let (machine, id) = (wanted.machine.as_str(), wanted.request.id.clone());
     let (home, root) = (st.accounts.env.home.clone(), wanted.request.checkout.clone());
     let packed = blocking({
         let id = id.clone();
@@ -74,12 +103,14 @@ async fn deliver(st: &Arc<AppState>, wanted: &Outgoing) -> Result<(), OpenError>
     }).await;
     let (bundle, package) = packed?;
     let path = format!("{}?package={}", there(&id, "package"), package.to_param().map_err(|error| io(error.into()))?);
-    ssh::sender(st, machine).await.send_heavy(machine, reqwest::Method::PUT, &path, Some((bundle, "application/octet-stream")), 64 * 1024).await
-        .map(drop).map_err(|error| refused(machine, error))
+    send_again(&ssh::sender(st, machine).await, machine, reqwest::Method::PUT, &path, &bundle, "application/octet-stream").await.map_err(|error| match error {
+        Remote::Refused { status, detail, .. } => OpenError::new(status, "remote_run_refused", format!("{machine}: {detail}")),
+        Remote::Unreachable(text) => OpenError::new(502, "remote_run_unreachable", text),
+    })
 }
 
-/// Espera a cópia de lá e devolve os commits que ela tem.
-async fn copy_ready(st: &AppState, machine: &str, id: &str) -> Result<Vec<String>, OpenError> {
+/// Espera a cópia de lá e devolve os commits que ela tem. `None`: o trabalho acabou antes disso.
+async fn copy_ready(st: &AppState, machine: &str, id: &str) -> Result<Option<Vec<String>>, OpenError> {
     let mut heard = std::time::Instant::now();
     loop {
         match call(st, machine, reqwest::Method::GET, &there(id, "output?from=0")).await {
@@ -87,8 +118,8 @@ async fn copy_ready(st: &AppState, machine: &str, id: &str) -> Result<Vec<String
                 heard = std::time::Instant::now();
                 let chunk: Chunk = serde_json::from_value(answer).map_err(|error| io(error.into()))?;
                 match chunk.status.state {
-                    RunState::AwaitingPackage { have } => return Ok(have),
-                    RunState::Failed { detail, .. } => return Err(OpenError::new(409, "remote_run_refused", format!("{machine}: {detail}"))),
+                    RunState::AwaitingPackage { have } => return Ok(Some(have)),
+                    state if state.finished() => return Ok(None),
                     _ => {}
                 }
             }
@@ -101,9 +132,18 @@ async fn copy_ready(st: &AppState, machine: &str, id: &str) -> Result<Vec<String
     }
 }
 
+/// Arquivo novo que não sai desta máquina, mesmo fora do `.gitignore`.
+fn secret_file(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    !["example", "sample", "template"].iter().any(|end| name.ends_with(end)) && crate::remote_fs::is_sensitive_filename(&name)
+}
+
 fn pack(root: &Path, id: &str, folder: &Path, have: &[String]) -> Result<(Vec<u8>, Package), OpenError> {
     let failed = |error: git::GitError| OpenError::new(409, error.code, error.detail);
     hangar_remote_run::private_dir(folder).map_err(io)?;
+    if let Some(path) = git::added(root).map_err(failed)?.into_iter().find(|path| secret_file(path)) {
+        return Err(OpenError::new(409, "remote_run_secret", format!("{path} é novo, parece ter senha e já está no stage")));
+    }
     let leave: Vec<String> = git::untracked(root).map_err(failed)?.into_iter().filter(|path| secret_file(path)).collect();
     let export = git::export_from(root, id, folder, MAX_PACKAGE_BYTES, &leave, have).map_err(failed)?;
     let bundle = std::fs::read(&export.bundle).map_err(io)?;
@@ -127,4 +167,15 @@ pub async fn cancel(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
 async fn relay(st: &AppState, machine: &str, id: &str, method: reqwest::Method, what: &str) -> Response {
     if !hangar_remote_run::protocol::valid_id(id) { return reply(Err(OpenError::new(422, "remote_run_invalid", "id inválido"))); }
     reply(call(st, machine, method, &there(id, what)).await.map(|answer| (StatusCode::OK, answer)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::secret_file;
+
+    #[test]
+    fn a_new_file_with_credentials_stays() {
+        for path in [".env", "api/.env.local", "certs/Site.PEM", "a.key", ".npmrc"] { assert!(secret_file(path), "{path}"); }
+        for path in [".env.example", "src/env.rs", "src/token.rs", "Cargo.toml"] { assert!(!secret_file(path), "{path}"); }
+    }
 }

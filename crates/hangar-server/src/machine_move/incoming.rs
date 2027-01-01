@@ -74,11 +74,22 @@ fn first_with_origin<'a>(repos: &'a [String], origin: &str) -> Option<&'a String
     repos.get(best.into_inner())
 }
 
-/// O repositório daqui com o mesmo `origin`, ou a pasta onde clonar.
-pub(crate) fn find_repo(st: &AppState, origin: &str) -> Result<(Option<String>, Option<String>), OpenError> {
+/// As pastas varridas desta máquina e os repositórios delas.
+fn scanned(st: &AppState) -> Result<(Vec<String>, Vec<String>), OpenError> {
     let unreadable = |_| OpenError::new(500, "machine_move_scan_unavailable", "não consegui ler as pastas varridas desta máquina");
     let roots = crate::worktree_context::roots(st).map_err(unreadable)?;
     let repos = hangar_workspace::worktrees::discover_repositories(&roots).repos;
+    Ok((roots, repos))
+}
+
+/// O repositório daqui com o mesmo `origin`.
+pub(crate) fn repo_with_origin(st: &AppState, origin: &str) -> Result<Option<String>, OpenError> {
+    Ok(first_with_origin(&scanned(st)?.1, origin).cloned())
+}
+
+/// O repositório daqui com o mesmo `origin`, ou a pasta onde clonar.
+fn find_repo(st: &AppState, origin: &str) -> Result<(Option<String>, Option<String>), OpenError> {
+    let (roots, repos) = scanned(st)?;
     if let Some(root) = first_with_origin(&repos, origin) { return Ok((Some(root.clone()), None)); }
     let configured = hangar_placement::store::load(&st.accounts.env.home).ok()
         .and_then(|config| config.clone_dirs.get(&st.current_server_id()).cloned());

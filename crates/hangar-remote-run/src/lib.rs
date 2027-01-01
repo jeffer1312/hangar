@@ -2,6 +2,7 @@
 //! servidor e a saída em disco, que a origem retoma de onde parou. O servidor só liga as rotas.
 #![forbid(unsafe_code)]
 
+use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 
 pub mod carried;
@@ -39,8 +40,25 @@ pub const ORIGIN_PATIENCE: f64 = 150.0;
 
 /// Segundos desde o boot, contando o tempo suspenso: um notebook que dorme não ganha prazo.
 #[cfg(target_os = "linux")]
-pub fn uptime() -> Option<f64> {
-    std::fs::read_to_string("/proc/uptime").ok()?.split_whitespace().next()?.parse().ok()
+pub fn uptime() -> f64 {
+    std::fs::read_to_string("/proc/uptime").ok().and_then(|text| text.split_whitespace().next()?.parse().ok()).unwrap_or_default()
 }
 #[cfg(not(target_os = "linux"))]
-pub fn uptime() -> Option<f64> { None }
+pub fn uptime() -> f64 { 0.0 }
+
+/// A trava, se ninguém a segura.
+fn try_lock(path: &Path) -> std::io::Result<Option<File>> {
+    let file = File::options().create(true).append(true).open(path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(error)) => Err(error),
+    }
+}
+
+/// O código como o shell o dá: 128 mais o sinal para quem morreu por um.
+pub fn exit_code(status: std::process::ExitStatus) -> i32 {
+    #[cfg(unix)]
+    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) { return 128 + signal; }
+    status.code().unwrap_or(1)
+}

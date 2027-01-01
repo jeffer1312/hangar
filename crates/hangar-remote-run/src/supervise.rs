@@ -1,8 +1,7 @@
 //! Quem roda o comando na executora: um processo fora do servidor, que morre sozinho quando a origem some.
 use std::collections::BTreeSet;
-use std::fs::{self, File, TryLockError};
+use std::fs::{self, File};
 use std::io::{self, Read};
-use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, PoisonError};
@@ -21,7 +20,7 @@ use crate::protocol::{FailReason, RunRequest, RunState, Status};
 use crate::runs::{Order, Run};
 use crate::{role, verdict};
 
-const TICK: Duration = Duration::from_millis(500);
+const TICK: Duration = Duration::from_millis(100);
 const DISK_EVERY: Duration = Duration::from_secs(10);
 /// O supervisor assume em milissegundos; passou disto, o systemd não o abriu.
 const START_LIMIT: Duration = Duration::from_secs(15);
@@ -75,7 +74,10 @@ pub fn supervise(home: &Path, run: &Run) -> io::Result<()> {
         Err(Stop(reason, detail)) => RunState::Failed { reason, detail },
     };
     let _ = fs::remove_file(run.bundle());
-    work.enter(end)
+    work.enter(end)?;
+    // Depois do resultado: apagar um `target` demora, e a origem não espera por isso.
+    copies::sweep(home, SystemTime::now(), false);
+    Ok(())
 }
 
 struct Work<'a> {
@@ -92,7 +94,7 @@ impl Work<'_> {
     }
 
     fn keep_going(&self) -> Result<(), Stop> {
-        match self.run.stop_reason(crate::uptime().unwrap_or_default()) {
+        match self.run.stop_reason(crate::uptime()) {
             Some(reason) => Err(Stop(reason, String::new())),
             None => Ok(()),
         }
@@ -122,7 +124,7 @@ impl Work<'_> {
         inside(&cwd)?;
         if tool == Tool::Pinned { inside(&fs::canonicalize(cwd.join(&request.argv[0]))?)?; }
         let path = eligible::cargo_path(self.home);
-        let here = eligible::cargo_version(&request.argv, tool, &folder, &cwd, &path).map_err(|error| Stop(FailReason::NoTool, error.to_string()))?;
+        let here = eligible::cargo_version(&request.argv, &tool.folder(&folder, &cwd), &path).map_err(|error| Stop(FailReason::NoTool, error.to_string()))?;
         if here != request.toolchain { return Err(Stop(FailReason::NoTool, format!("esta máquina tem {here}; a origem, {}", request.toolchain))); }
 
         let _turn = if tool == Tool::Cargo {
@@ -136,10 +138,8 @@ impl Work<'_> {
     /// Falta de disco apaga primeiro as cópias livres e, se não bastar, a própria.
     fn make_room(&self, copy: &Copy) -> Result<(), Stop> {
         let enough = || hangar_status::host::free_bytes(self.home).is_none_or(|free| free >= DISK_TO_START);
-        let now = SystemTime::now();
-        copies::sweep(self.home, now, false);
         if enough() { return Ok(()); }
-        copies::sweep(self.home, now, true);
+        copies::sweep(self.home, SystemTime::now(), true);
         if role::load(self.home)?.role.installs() { packages::clean(); }
         if enough() { return Ok(()); }
         if copy.folder.exists() { hangar_core::fs::remove_tree(&copy.folder)?; }
@@ -157,14 +157,16 @@ impl Work<'_> {
         self.enter(RunState::AwaitingPackage { have })?;
         let package = self.wait_for(|| self.run.package())?;
         self.enter(RunState::Preparing)?;
-        let leftovers = copy.leftovers(&request.checkout);
+        // Duas máquinas costumam ter o projeto no mesmo caminho.
+        let owner = format!("{} {}", request.from, request.checkout);
+        let leftovers = copy.leftovers(&owner);
         copy.hand_over()?;
         if let Err(error) = git_copy::apply(folder, &self.run.bundle(), &package.manifest, leftovers) {
             // O pacote chegou conferido: o defeito é da cópia, e a próxima vez cria outra.
             hangar_core::fs::remove_tree(folder)?;
             return Err(git_stop(FailReason::Transfer)(error));
         }
-        copy.belongs_to(&request.checkout)?;
+        copy.belongs_to(&owner)?;
         Ok(())
     }
 
@@ -179,11 +181,10 @@ impl Work<'_> {
             let mut command = scoped(&request.id, &argv);
             command.current_dir(cwd).env_clear().envs(env.iter().map(|(name, value)| (name, value))).env("PATH", path);
             let (code, seen) = self.execute(command, &log)?;
-            if seen.stale { copy.mark_stale()?; }
             if code == 0 { return Ok(code); }
             if !repeated && role::load(self.home)?.role.installs() {
                 repeated = true;
-                let installed = packages::install(&seen.wants, cwd);
+                let installed = packages::install(&seen.wants, cwd, path);
                 if !installed.is_empty() {
                     log.write(Channel::Err, format!("hangar: faltava {} nesta máquina; instalado, rodando de novo\n", installed.join(", ")).as_bytes())?;
                     self.status.installed.extend(installed);
@@ -191,6 +192,8 @@ impl Work<'_> {
                     continue;
                 }
             }
+            // O compilado não combina com os fontes: a próxima vez começa de uma cópia nova.
+            if seen.stale { hangar_core::fs::remove_tree(&copy.folder)?; }
             return match seen.lacks {
                 Some(line) => Err(Stop(FailReason::NoTool, line)),
                 None => Ok(code),
@@ -221,8 +224,7 @@ impl Work<'_> {
         let status = ended?;
         copied?;
         if out_of_memory && !status.success() { return Err(Stop(FailReason::Memory, String::new())); }
-        let code = status.code().or_else(|| status.signal().map(|signal| 128 + signal)).unwrap_or(1);
-        Ok((code, seen.into_inner().unwrap_or_else(PoisonError::into_inner)))
+        Ok((crate::exit_code(status), seen.into_inner().unwrap_or_else(PoisonError::into_inner)))
     }
 
     fn watch(&self, child: &mut Child) -> Result<std::process::ExitStatus, Stop> {
@@ -264,12 +266,7 @@ fn copy_all(log: &Log, channel: Channel, from: Option<impl Read>, seen: impl FnM
 /// A vez de compilar, a mesma trava do `cargo-pinned`.
 fn build_turn() -> io::Result<Option<File>> {
     let path = std::env::var_os("HANGAR_BUILD_LOCK").map_or_else(|| PathBuf::from("/tmp/hangar-build.lock"), PathBuf::from);
-    let file = File::options().create(true).append(true).open(path)?;
-    match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
-        Err(TryLockError::WouldBlock) => Ok(None),
-        Err(TryLockError::Error(error)) => Err(error),
-    }
+    crate::try_lock(&path)
 }
 
 /// O comando no próprio escopo, com prioridade baixa e teto de memória; morre junto com o supervisor.

@@ -21,7 +21,7 @@ pub struct RunRequest {
     /// Pasta do comando dentro do checkout.
     pub cwd_rel: String,
     pub env: Vec<(String, String)>,
-    /// A linha do `cargo --version` na origem: outra versão dá outro resultado.
+    /// Versão e arquitetura do cargo na origem: outra dá outro resultado.
     pub toolchain: String,
 }
 
@@ -118,8 +118,6 @@ impl Package {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Outgoing {
     pub machine: String,
-    /// A sessão que chamou: a vista por gente de fora não leva o código a outra máquina.
-    pub session: Option<String>,
     pub request: RunRequest,
 }
 

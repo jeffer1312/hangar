@@ -14,6 +14,8 @@ use std::{
 pub const MAX_PACKAGE_BYTES: u64 = 100 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(600);
 const LARGEST_SHOWN: usize = 10;
+/// A base de quem só conta com o que o origin publicou.
+const PUBLISHED: &str = "--remotes=origin";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitManifest {
@@ -177,8 +179,7 @@ pub fn check(git_cwd: &Path) -> Result<()> {
         return Err(fail(SUBMODULE, "repositório com submódulo"));
     }
     // Repositório dentro da pasta aparece como "pasta/" e entraria no retrato como submódulo.
-    let untracked = git_ok(git_cwd, &["ls-files", "--others", "--exclude-standard", "-z"])?;
-    if untracked.split('\0').any(|entry| entry.ends_with('/')) {
+    if untracked(git_cwd)?.iter().any(|entry| entry.ends_with('/')) {
         return Err(fail(SUBMODULE, "há um repositório git dentro da pasta"));
     }
     let sparse = run(git(git_cwd).args(["config", "--type=bool", "core.sparseCheckout"]))?;
@@ -215,6 +216,16 @@ fn check_lfs(cwd: &Path) -> Result<()> {
 pub fn untracked(root: &Path) -> Result<Vec<String>> {
     let list = git_ok(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
     Ok(list.split('\0').filter(|path| !path.is_empty()).map(str::to_owned).collect())
+}
+
+/// Os arquivos novos que já estão no stage, inclusive só anunciados (`add -N`).
+pub fn added(root: &Path) -> Result<Vec<String>> {
+    let mut all = Vec::new();
+    for scope in [&["--cached"][..], &[]] {
+        let list = ok(git(root).args(["diff", "--no-ext-diff", "--no-renames", "--name-only", "--diff-filter=A", "-z"]).args(scope).arg("HEAD"))?;
+        all.extend(list.split('\0').filter(|path| !path.is_empty()).map(str::to_owned));
+    }
+    Ok(all)
 }
 
 /// O `origin` sem usuário e senha: é o que vai na oferta, no manifesto e nos registros.
@@ -278,7 +289,7 @@ pub fn forget_export(git_cwd: &Path, id: &str) -> Result<()> {
 
 /// O `export` para quem acabou de passar pelo `check`.
 pub fn export_unchecked(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64, leave: &[String]) -> Result<Export> {
-    export_with(git_cwd, id, out_dir, max_bytes, leave, &[], false, |_| Ok(())).map(|(export, ())| export)
+    export_with(git_cwd, id, out_dir, max_bytes, leave, &[PUBLISHED.to_owned()], false, |_| Ok(())).map(|(export, ())| export)
 }
 
 /// O pacote para uma cópia que já existe lá: parte dos commits que ela tem (`have`), e não do que o origin publicou.
@@ -297,11 +308,11 @@ pub fn export_from(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64, lea
 
 /// O pacote da prévia, sem teto, e o que cada um de `items` (arquivos e pastas novos) pesa nele, já comprimido.
 pub fn export_weighed(git_cwd: &Path, id: &str, out_dir: &Path, items: &[String]) -> Result<(Export, BTreeMap<String, u64>)> {
-    export_with(git_cwd, id, out_dir, u64::MAX, &[], &[], true, |job| job.weights(items))
+    export_with(git_cwd, id, out_dir, u64::MAX, &[], &[PUBLISHED.to_owned()], true, |job| job.weights(items))
 }
 
 /// `weighed`: os objetos soltos saem comprimidos como no pacote. `inspect` corre com os retratos ainda no disco.
-fn export_with<T>(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64, leave: &[String], have: &[String], weighed: bool, inspect: impl FnOnce(&ExportJob) -> Result<T>) -> Result<(Export, T)> {
+fn export_with<T>(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64, leave: &[String], base: &[String], weighed: bool, inspect: impl FnOnce(&ExportJob) -> Result<T>) -> Result<(Export, T)> {
     if !valid_id(id) {
         return Err(fail(INVALID, "id inválido"));
     }
@@ -318,7 +329,7 @@ fn export_with<T>(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64, leav
         id,
         max_bytes,
         leave,
-        have,
+        base,
         weighed,
         temp_index: out_dir.join(format!("{id}.index")),
         bundle: out_dir.join(format!("{id}.bundle")),
@@ -341,8 +352,8 @@ struct ExportJob<'a> {
     id: &'a str,
     max_bytes: u64,
     leave: &'a [String],
-    /// Commits que o destino já tem; vazio = o que o origin publicou.
-    have: &'a [String],
+    /// O que o destino já tem, e por isso não vai no pacote.
+    base: &'a [String],
     weighed: bool,
     temp_index: PathBuf,
     bundle: PathBuf,
@@ -462,17 +473,14 @@ impl ExportJob<'_> {
         let (worktree, worktree_tree) = snapshot_commit(&git, temp_index, &index, &format!("hangar machine move {id} worktree"))?;
         let reference = out_ref(id);
         ok(git().args(["update-ref", &reference, &worktree, ""]))?;
-        let mut create = git();
-        create.args(["bundle", "create", "-q"]).arg(bundle).args([reference.as_str(), "--not"]);
-        if self.have.is_empty() { create.arg("--remotes=origin"); } else { create.args(self.have); }
-        let created = ok(&mut create);
+        let created = ok(git().args(["bundle", "create", "-q"]).arg(bundle).args([reference.as_str(), "--not"]).args(self.base));
         let dropped = ok(git().args(["update-ref", "-d", &reference, &worktree]));
         created?;
         dropped?;
         let bytes = fs::metadata(bundle).map_err(|e| fail(FAILED, format!("ler o pacote: {e}")))?.len();
         if bytes > self.max_bytes {
             let mut e = fail(TOO_BIG, format!("pacote de {bytes} bytes passa do teto de {}", self.max_bytes));
-            e.largest = largest_new(&git, &worktree)?;
+            e.largest = largest_new(&git, &worktree, self.base)?;
             return Err(e);
         }
         let mut state = crate::archive::Sha256::new();
@@ -487,9 +495,9 @@ impl ExportJob<'_> {
     }
 }
 
-/// Os maiores arquivos de W cujo conteúdo vai no pacote (ainda não publicado no origin).
-fn largest_new(git: &dyn Fn() -> Command, worktree: &str) -> Result<Vec<LargeFile>> {
-    let objects = ok(git().args(["rev-list", "--objects", worktree, "--not", "--remotes=origin"]))?;
+/// Os maiores arquivos de W cujo conteúdo vai no pacote (fora do que o destino já tem).
+fn largest_new(git: &dyn Fn() -> Command, worktree: &str, base: &[String]) -> Result<Vec<LargeFile>> {
+    let objects = ok(git().args(["rev-list", "--objects", worktree, "--not"]).args(base))?;
     let new: std::collections::HashSet<&str> = objects.lines().filter_map(|l| l.split(' ').next()).collect();
     let tree = ok(git().args(["ls-tree", "-r", "-l", "-z", worktree]))?;
     let mut files: Vec<LargeFile> = tree.split('\0').filter_map(|entry| {
@@ -564,22 +572,23 @@ pub fn import(repo: &Path, bundle: &Path, manifest: &GitManifest, dest: &Path, o
     }
 }
 
+/// O que chegou em `reference` é o retrato do manifesto: pasta, índice e commit, um em cima do outro.
+pub(crate) fn check_chain(repo: &Path, reference: &str, m: &GitManifest) -> Result<()> {
+    for (rev, want) in [(reference.to_owned(), &m.worktree), (format!("{reference}^1"), &m.index), (format!("{reference}^1^1"), &m.tip)] {
+        if resolve(repo, &format!("{rev}^{{commit}}"))?.as_deref() != Some(want.as_str()) {
+            return Err(fail(VERIFY_FAILED, format!("o pacote não traz a cadeia esperada ({rev})")));
+        }
+    }
+    Ok(())
+}
+
 fn import_steps(bundle: &Path, m: &GitManifest, done: &mut Imported, on_effect: OnEffect) -> Result<()> {
     let repo = done.repo.clone();
     let reference = in_ref(&m.id);
     on_effect(done)?;
     ok(git(&repo).args(["fetch", "--no-tags", "-q"]).arg(bundle)
         .arg(format!("{}:{reference}", out_ref(&m.id))))?;
-    let chain = [
-        (reference.clone(), &m.worktree),
-        (format!("{reference}^1"), &m.index),
-        (format!("{reference}^1^1"), &m.tip),
-    ];
-    for (rev, want) in chain {
-        if resolve(&repo, &format!("{rev}^{{commit}}"))?.as_deref() != Some(want.as_str()) {
-            return Err(fail(VERIFY_FAILED, format!("o pacote não traz a cadeia esperada ({rev})")));
-        }
-    }
+    check_chain(&repo, &reference, m)?;
     if let Some(b) = &m.branch {
         let full = format!("refs/heads/{b}");
         match resolve(&repo, &full)? {

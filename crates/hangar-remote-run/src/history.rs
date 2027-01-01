@@ -24,6 +24,8 @@ pub struct Entry {
     /// Quando o comando se repetiu aqui.
     pub here: Option<i32>,
     pub reason: Option<FailReason>,
+    /// O que a máquina instalou para o comando rodar.
+    pub installed: Vec<String>,
     /// O código mudou na origem enquanto rodava.
     pub changed: bool,
 }

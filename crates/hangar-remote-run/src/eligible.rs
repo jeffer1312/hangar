@@ -11,6 +11,16 @@ pub enum Tool {
     Pinned,
 }
 
+impl Tool {
+    /// De onde o cargo roda: o `cargo-pinned` entra em `crates/` antes de chamá-lo.
+    pub fn folder(self, root: &Path, cwd: &Path) -> std::path::PathBuf {
+        if self == Self::Pinned { root.join("crates") } else { cwd.to_owned() }
+    }
+}
+
+/// O `+toolchain` do comando.
+pub fn toolchain_arg(argv: &[String]) -> Option<&String> { argv.get(1).filter(|arg| arg.starts_with('+')) }
+
 /// Por que o comando fica na origem.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stay {
@@ -59,14 +69,14 @@ pub fn portable(argv: &[String]) -> Result<Tool, Stay> {
     Ok(tool)
 }
 
-/// O `cargo --version` que o comando usaria: o `rust-toolchain.toml` da pasta e o `+toolchain` decidem.
-pub fn cargo_version(argv: &[String], tool: Tool, root: &Path, cwd: &Path, path: &std::ffi::OsStr) -> std::io::Result<String> {
-    // O `cargo-pinned` entra em `crates/` antes de chamar o cargo.
-    let folder = if tool == Tool::Pinned { root.join("crates") } else { cwd.to_owned() };
-    let out = std::process::Command::new("cargo").args(argv.get(1).filter(|arg| arg.starts_with('+'))).arg("--version")
+/// A versão e a arquitetura do cargo que o comando usaria: o `rust-toolchain.toml` da pasta e o `+toolchain` decidem.
+pub fn cargo_version(argv: &[String], folder: &Path, path: &std::ffi::OsStr) -> std::io::Result<String> {
+    let out = std::process::Command::new("cargo").args(toolchain_arg(argv)).arg("-vV")
         .current_dir(folder).env("PATH", path).stdin(std::process::Stdio::null()).output()?;
     if !out.status.success() { return Err(std::io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_owned())); }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let host = text.lines().find_map(|line| line.strip_prefix("host: ")).unwrap_or_default();
+    Ok(format!("{} {host}", text.lines().next().unwrap_or_default()))
 }
 
 /// O PATH com o cargo do rustup na frente: um serviço não herda o do terminal.

@@ -518,7 +518,7 @@ async fn check_local_guests(
     }
 }
 
-pub(crate) async fn own_peer_ids(st: &AppState) -> HashSet<String> {
+async fn own_peer_ids(st: &AppState) -> HashSet<String> {
     let peers = st.peers.clone();
     let mut own = tokio::task::spawn_blocking(move || peers.ids()).await.unwrap_or_default();
     let here = st

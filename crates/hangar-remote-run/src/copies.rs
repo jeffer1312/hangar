@@ -1,5 +1,5 @@
 //! As cópias de projeto na executora: uma por repositório, de um comando por vez, com o que já foi compilado.
-use std::fs::{self, File, TryLockError};
+use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -10,13 +10,15 @@ use hangar_machine_move::git_copy::Leftovers;
 /// Livre no disco para aceitar um comando, e abaixo do qual o que está rodando para.
 pub const DISK_TO_START: u64 = 15 * 1024 * 1024 * 1024;
 pub const DISK_TO_GO_ON: u64 = 5 * 1024 * 1024 * 1024;
+const BUILD: Leftovers = Leftovers::Only(&["target"]);
 /// Cópia parada há mais que isto sai.
 const KEEP: Duration = Duration::from_secs(7 * 24 * 3600);
 
 /// A cópia reservada; a trava sai com ela, mesmo que o processo morra.
 pub struct Copy {
     pub folder: PathBuf,
-    notes: PathBuf,
+    /// Quem a usou por último.
+    owner: PathBuf,
     _lock: File,
 }
 
@@ -35,40 +37,26 @@ pub fn take(home: &Path, origin: &str) -> io::Result<Option<Copy>> { take_named(
 fn take_named(base: &Path, name: &str) -> io::Result<Option<Copy>> {
     let notes = base.join(".notes");
     fs::create_dir_all(&notes)?;
-    let lock = File::options().create(true).append(true).open(notes.join(format!("{name}.lock")))?;
-    match lock.try_lock() {
-        Ok(()) => Ok(Some(Copy { folder: base.join(name), notes: notes.join(name), _lock: lock })),
-        Err(TryLockError::WouldBlock) => Ok(None),
-        Err(TryLockError::Error(error)) => Err(error),
-    }
+    let lock = crate::try_lock(&notes.join(format!("{name}.lock")))?;
+    Ok(lock.map(|lock| Copy { folder: base.join(name), owner: notes.join(format!("{name}.owner")), _lock: lock }))
 }
 
 impl Copy {
-    fn note(&self, what: &str) -> PathBuf { self.notes.with_extension(what) }
-
-    /// O que fica na cópia quando `checkout` a recebe.
-    pub fn leftovers(&self, checkout: &str) -> Leftovers {
-        if self.note("stale").exists() { return Leftovers::Nothing; }
-        match fs::read_to_string(self.note("checkout")) {
-            Ok(last) if last == checkout => Leftovers::KeepIgnored,
-            _ => Leftovers::KeepBuild,
+    /// O que fica na cópia quando `owner` (máquina e checkout) a recebe. De outro, sai tudo menos o compilado: um arquivo
+    /// gerado lá faria passar o que aqui falharia.
+    pub fn leftovers(&self, owner: &str) -> Leftovers {
+        match fs::read_to_string(&self.owner) {
+            Ok(last) if last == owner => Leftovers::Ignored,
+            _ => BUILD,
         }
     }
 
     /// Antes de mexer nos arquivos: se cair no meio, a próxima troca limpa os ignorados.
-    pub fn hand_over(&self) -> io::Result<()> { missing_is_fine(fs::remove_file(self.note("checkout"))) }
-
-    pub fn belongs_to(&self, checkout: &str) -> io::Result<()> {
-        fs::write(self.note("checkout"), checkout)?;
-        missing_is_fine(fs::remove_file(self.note("stale")))
+    pub fn hand_over(&self) -> io::Result<()> {
+        match fs::remove_file(&self.owner) { Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()), other => other }
     }
 
-    /// O compilado não combina com os fontes: a próxima vez começa do zero.
-    pub fn mark_stale(&self) -> io::Result<()> { fs::write(self.note("stale"), "") }
-}
-
-fn missing_is_fine(result: io::Result<()>) -> io::Result<()> {
-    match result { Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()), other => other }
+    pub fn belongs_to(&self, owner: &str) -> io::Result<()> { fs::write(&self.owner, owner) }
 }
 
 /// Apaga as cópias livres paradas há mais de uma semana, ou todas as livres (`all`) quando falta disco.
@@ -79,11 +67,9 @@ fn sweep_in(base: &Path, now: SystemTime, all: bool) {
         let Ok(name) = entry.file_name().into_string() else { continue };
         if name.starts_with('.') || !entry.file_type().is_ok_and(|kind| kind.is_dir()) { continue; }
         let Ok(Some(copy)) = take_named(base, &name) else { continue };
-        let used = fs::metadata(copy.note("checkout")).or_else(|_| fs::metadata(&copy.folder)).and_then(|meta| meta.modified());
+        let used = fs::metadata(&copy.owner).or_else(|_| fs::metadata(&copy.folder)).and_then(|meta| meta.modified());
         let idle = used.is_ok_and(|at| now.duration_since(at).is_ok_and(|age| age > KEEP));
-        if (all || idle) && hangar_core::fs::remove_tree(&copy.folder).is_ok() {
-            for what in ["checkout", "stale"] { let _ = fs::remove_file(copy.note(what)); }
-        }
+        if (all || idle) && hangar_core::fs::remove_tree(&copy.folder).is_ok() { let _ = copy.hand_over(); }
     }
 }
 
@@ -98,16 +84,12 @@ mod tests {
         // O mesmo repositório por ssh é a mesma cópia; outro com o mesmo nome, não.
         assert!(take(home.path(), "git@example.com:a/app.git").unwrap().is_none());
         assert!(take(home.path(), "https://example.com/b/app.git").unwrap().is_some());
-        assert_eq!(first.leftovers("/h/app"), Leftovers::KeepBuild);
+        assert_eq!(first.leftovers("/h/app"), BUILD);
         first.belongs_to("/h/app").unwrap();
-        assert_eq!(first.leftovers("/h/app"), Leftovers::KeepIgnored);
-        assert_eq!(first.leftovers("/h/app-2"), Leftovers::KeepBuild);
+        assert_eq!(first.leftovers("/h/app"), Leftovers::Ignored);
+        assert_eq!(first.leftovers("/h/app-2"), BUILD);
         first.hand_over().unwrap();
-        assert_eq!(first.leftovers("/h/app"), Leftovers::KeepBuild);
-        first.mark_stale().unwrap();
-        assert_eq!(first.leftovers("/h/app"), Leftovers::Nothing);
-        first.belongs_to("/h/app").unwrap();
-        assert_eq!(first.leftovers("/h/app"), Leftovers::KeepIgnored);
+        assert_eq!(first.leftovers("/h/app"), BUILD);
         drop(first);
         assert!(take(home.path(), "git@example.com:a/app.git").unwrap().is_some());
     }
@@ -121,7 +103,7 @@ mod tests {
             fs::create_dir_all(&copy.folder).unwrap();
             copy.belongs_to("/h").unwrap();
             let at = if name == "recent" { used + KEEP } else { used };
-            File::options().write(true).open(copy.note("checkout")).unwrap().set_modified(at).unwrap();
+            File::options().write(true).open(&copy.owner).unwrap().set_modified(at).unwrap();
         }
         let busy = take_named(dir.path(), "busy").unwrap().unwrap();
         let now = used + KEEP + Duration::from_secs(1);

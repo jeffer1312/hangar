@@ -1,6 +1,6 @@
 //! Um trabalho na executora: a pasta dele é a conversa entre o servidor, que atende as rotas, e o supervisor, que
 //! roda o comando fora do servidor. Reiniciar o servidor não perde nada.
-use std::fs::{self, File, TryLockError};
+use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -83,19 +83,16 @@ impl Run {
 
     /// A trava do supervisor: dura enquanto ele viver.
     pub fn supervise(&self) -> io::Result<Option<File>> {
-        let file = File::options().create(true).append(true).open(self.dir.join("alive.lock"))?;
-        match file.try_lock() {
-            Ok(()) => Ok(Some(file)),
-            Err(TryLockError::WouldBlock) => Ok(None),
-            Err(TryLockError::Error(error)) => Err(error),
-        }
+        crate::try_lock(&self.dir.join("alive.lock"))
     }
     fn supervised(&self) -> io::Result<bool> { Ok(self.supervise()?.is_none()) }
 
     /// A origem deu sinal de vida agora.
     pub fn touch(&self) -> io::Result<()> {
-        let now = crate::uptime().unwrap_or_default();
-        hangar_core::fs::atomic_write(&self.dir.join("contact"), now.to_string().as_bytes())
+        // Sem fsync: o valor não vale depois de a máquina reiniciar, e o disco está ocupado compilando.
+        let part = self.dir.join(format!("contact.{}", hangar_core::ids::random_hex(8)));
+        fs::write(&part, crate::uptime().to_string())?;
+        fs::rename(part, self.dir.join("contact"))
     }
     fn contact(&self) -> Option<f64> { fs::read_to_string(self.dir.join("contact")).ok()?.parse().ok() }
 
@@ -104,8 +101,8 @@ impl Run {
     /// Por que o comando deve parar agora.
     pub fn stop_reason(&self, now: f64) -> Option<FailReason> {
         if self.dir.join("cancel").exists() { return Some(FailReason::Cancelled); }
-        // Contato no futuro: a máquina reiniciou.
-        self.contact().is_none_or(|last| now < last || now - last > crate::EXECUTOR_PATIENCE).then_some(FailReason::LostContact)
+        // Contato bem no futuro: a máquina reiniciou. Pouco no futuro é um gravado depois de `now` ser lido.
+        self.contact().is_none_or(|last| last - now > 5.0 || now - last > crate::EXECUTOR_PATIENCE).then_some(FailReason::LostContact)
     }
 
     /// O pacote conferido, no lugar. Repetido, vale o primeiro.
@@ -169,6 +166,7 @@ mod tests {
         fs::write(run.dir().join("contact"), "1000").unwrap();
         assert_eq!(run.stop_reason(1000.0 + crate::EXECUTOR_PATIENCE), None);
         assert_eq!(run.stop_reason(1001.0 + crate::EXECUTOR_PATIENCE), Some(FailReason::LostContact));
+        assert_eq!(run.stop_reason(999.0), None);
         assert_eq!(run.stop_reason(5.0), Some(FailReason::LostContact));
         run.cancel().unwrap();
         assert_eq!(run.stop_reason(1000.0), Some(FailReason::Cancelled));

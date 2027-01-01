@@ -94,8 +94,7 @@ async fn only_a_machine_of_the_owner_and_only_where_the_person_allowed() {
     assert_eq!((status, body["role"].as_str()), (200, Some("help")));
     // Ligada, a recusa passa a ser outra: aqui não existe o repositório.
     let (status, body) = machine.ask(OWNER, &request("nb")).await;
-    assert_eq!(status, 409);
-    assert_ne!(code(&body), "remote_run_off");
+    assert_eq!((status, code(&body)), (409, "remote_run_no_repo"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

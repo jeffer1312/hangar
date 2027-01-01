@@ -2,9 +2,9 @@
 //! dela fica igual aos arquivos, e o git só regrava o que mudou de conteúdo.
 use std::{fs, path::Path};
 
-use crate::git::{FAILED, GitManifest, Result, VERIFY_FAILED, fail, git, git_ok, in_ref, ok, out_ref, resolve, run, validate};
+use crate::git::{FAILED, GitManifest, Result, VERIFY_FAILED, check_chain, fail, git, git_ok, in_ref, ok, out_ref, run, validate};
 
-/// O último retrato aplicado: com ele, o próximo pacote leva só a diferença.
+/// O commit da origem no último pacote, que ela ainda tem: o próximo não leva de novo os que não foram publicados.
 const LAST: &str = "refs/hangar/copy/last";
 /// Commits oferecidos a quem monta o pacote, dos mais novos para os mais velhos.
 const TIPS: &str = "--count=200";
@@ -40,12 +40,10 @@ pub fn tips(copy: &Path) -> Result<Vec<String>> {
 /// O que sobra na cópia além do retrato.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Leftovers {
-    /// Mesmo checkout: os ignorados ficam.
-    KeepIgnored,
-    /// Outro checkout: os ignorados saem, menos o `target`, para um arquivo de lá não fazer passar o que aqui falharia.
-    KeepBuild,
-    /// O que já estava compilado não serve.
-    Nothing,
+    /// Todos os ignorados pelo git.
+    Ignored,
+    /// Dos ignorados, só os com estes nomes.
+    Only(&'static [&'static str]),
 }
 
 /// Leva a cópia ao retrato `manifest`: HEAD no commit da origem, pasta e índice nos arquivos dela.
@@ -54,12 +52,7 @@ pub fn apply(copy: &Path, bundle: &Path, manifest: &GitManifest, leftovers: Left
     let reference = in_ref(&manifest.id);
     ok(git(copy).args(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--"]).arg(bundle)
         .arg(format!("+{}:{reference}", out_ref(&manifest.id))))?;
-    let chain = [(reference.clone(), &manifest.worktree), (format!("{reference}^1"), &manifest.index), (format!("{reference}^1^1"), &manifest.tip)];
-    for (rev, want) in chain {
-        if resolve(copy, &format!("{rev}^{{commit}}"))?.as_deref() != Some(want.as_str()) {
-            return Err(fail(VERIFY_FAILED, format!("o pacote não traz a cadeia esperada ({rev})")));
-        }
-    }
+    check_chain(copy, &reference, manifest)?;
     // Um git que caiu no meio deixa a trava do índice; a cópia é de um comando por vez.
     let lock = copy.join(".git").join("index.lock");
     if lock.exists() { fs::remove_file(&lock).map_err(|e| fail(FAILED, format!("soltar o índice da cópia: {e}")))?; }
@@ -67,15 +60,16 @@ pub fn apply(copy: &Path, bundle: &Path, manifest: &GitManifest, leftovers: Left
     if reset.code != 0 || reset.stderr.lines().any(|line| line.starts_with("error:")) {
         return Err(fail(FAILED, hangar_workspace::git::scrub(&reset.reason("git reset falhou"))));
     }
-    let clean: &[&str] = match leftovers {
-        Leftovers::KeepIgnored => &["clean", "-ffdq"],
-        Leftovers::KeepBuild => &["clean", "-ffdxq", "-e", "target"],
-        Leftovers::Nothing => &["clean", "-ffdxq"],
-    };
-    git_ok(copy, clean)?;
+    let mut clean = git(copy);
+    clean.args(["clean", "-ffdq"]);
+    if let Leftovers::Only(names) = leftovers {
+        clean.arg("-x");
+        for name in names { clean.args(["-e", name]); }
+    }
+    ok(&mut clean)?;
     // Só o HEAD muda: o índice fica nos arquivos, com as datas que evitam regravar tudo na próxima vez.
     git_ok(copy, &["update-ref", "--no-deref", "HEAD", &manifest.tip])?;
-    git_ok(copy, &["update-ref", LAST, &manifest.worktree])?;
+    git_ok(copy, &["update-ref", LAST, &manifest.tip])?;
     git_ok(copy, &["update-ref", "-d", &reference])?;
     let tree = git_ok(copy, &["rev-parse", &format!("{}^{{tree}}", manifest.worktree)])?;
     if git_ok(copy, &["write-tree"])? != tree || run(git(copy).args(["diff-files", "--quiet"]))?.code != 0 {
@@ -93,6 +87,7 @@ mod tests {
     use super::*;
     use crate::git::{BASE_MISSING, export_from};
 
+    const BUILD: Leftovers = Leftovers::Only(&["target"]);
     const LIMIT: u64 = 100 * 1024 * 1024;
 
     fn sh(cwd: &Path, args: &[&str]) -> String {
@@ -138,7 +133,7 @@ mod tests {
     fn only_what_changed_is_rewritten_and_the_build_stays() {
         let case = Case::new();
         let (work, copy) = (case.at("work"), case.at("copies/app"));
-        case.send("um", Leftovers::KeepBuild);
+        case.send("um", BUILD);
         assert_eq!(sh(&copy, &["remote", "get-url", "origin"]), sh(&case.at("there"), &["remote", "get-url", "origin"]));
         let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
         for name in ["same.rs", "edited.rs"] {
@@ -155,7 +150,7 @@ mod tests {
         fs::write(work.join("new.rs"), "novo").unwrap();
         fs::write(work.join(".env"), "segredo").unwrap();
         let status = sh(&work, &["status", "--porcelain"]);
-        case.send("dois", Leftovers::KeepIgnored);
+        case.send("dois", Leftovers::Ignored);
         assert_eq!(modified(&copy.join("same.rs")), old);
         assert_ne!(modified(&copy.join("edited.rs")), old);
         assert_eq!(fs::read_to_string(copy.join("edited.rs")).unwrap(), "depois");
@@ -164,9 +159,9 @@ mod tests {
         assert_eq!(sh(&copy, &["rev-parse", "HEAD"]), sh(&work, &["rev-parse", "HEAD"]));
         assert_eq!(sh(&work, &["status", "--porcelain"]), status, "a origem não muda");
 
-        case.send("tres", Leftovers::KeepBuild);
+        case.send("tres", BUILD);
         assert!(copy.join("target/x").exists() && !copy.join("cache/x").exists());
-        case.send("quatro", Leftovers::Nothing);
+        case.send("quatro", Leftovers::Only(&[]));
         assert!(!copy.join("target").exists());
     }
 
@@ -178,8 +173,13 @@ mod tests {
         sh(&work, &["commit", "-qam", "novo"]);
         // Já está no origin da origem, mas a outra máquina ainda não buscou.
         sh(&work, &["push", "-q", "origin", "main"]);
-        case.send("um", Leftovers::KeepBuild);
+        case.send("um", BUILD);
         assert_eq!(sh(&case.at("copies/app"), &["rev-parse", "HEAD"]), sh(&work, &["rev-parse", "HEAD"]));
+        // Commit sem push também só viaja uma vez.
+        fs::write(work.join("edited.rs"), "sem push").unwrap();
+        sh(&work, &["commit", "-qam", "local"]);
+        case.send("tres", BUILD);
+        assert!(tips(&case.at("copies/app")).unwrap().contains(&sh(&work, &["rev-parse", "HEAD"])));
         let refused = export_from(&work, "dois", &case.at("out"), LIMIT, &[], &["a".repeat(40)]).unwrap_err();
         assert_eq!(refused.code, BASE_MISSING);
     }

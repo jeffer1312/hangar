@@ -49,19 +49,24 @@ pub fn wanted(line: &str, out: &mut BTreeSet<Want>) {
     if line.contains("Unable to find libclang") { out.insert(Want { kind: Kind::Library, name: "clang".into() }); }
 }
 
-/// Instala cada item e devolve o que entrou. `cwd` decide a toolchain do rustup.
-pub fn install(items: &BTreeSet<Want>, cwd: &Path) -> Vec<String> {
+/// Instala cada item e devolve o que entrou. `cwd` decide a toolchain do rustup, e `path` o encontra.
+pub fn install(items: &BTreeSet<Want>, cwd: &Path, path: &std::ffi::OsStr) -> Vec<String> {
     let manager = Manager::here();
     let mut done = Vec::new();
     let mut refreshed = false;
     for want in items {
         let installed = if want.kind.from_rustup() {
             let what = if want.kind == Kind::Target { "target" } else { "component" };
-            succeeds(Command::new("rustup").args([what, "add", &want.name]).current_dir(cwd)).then(|| want.name.clone())
+            succeeds(Command::new("rustup").args([what, "add", &want.name]).env("PATH", path).current_dir(cwd)).then(|| want.name.clone())
         } else {
             manager.and_then(|manager| {
-                if !refreshed { refreshed = true; manager.prepare(); }
-                manager.find(want).filter(|package| privileged(&["install", package]))
+                let attempt = || manager.find(want).filter(|package| privileged(&["install", package]));
+                attempt().or_else(|| {
+                    if refreshed { return None; }
+                    refreshed = true;
+                    manager.prepare();
+                    attempt()
+                })
             })
         };
         done.extend(installed);
