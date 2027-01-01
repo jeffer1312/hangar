@@ -1382,6 +1382,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-assistant-look"
+version = "0.1.0"
+dependencies = [
+ "hangar-core",
+ "image",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "hangar-assistant-service"
 version = "0.1.0"
 dependencies = [
@@ -3017,6 +3029,7 @@ dependencies = [
  "hangar-api",
  "hangar-archive-resume",
  "hangar-assistant",
+ "hangar-assistant-look",
  "hangar-assistant-service",
  "hangar-auth",
  "hangar-auto-continue",

@@ -98,6 +98,8 @@ serde_json = { workspace = true, features = ["float_roundtrip", "alloc", "unboun
 indexmap.workspace = true
 hangar-api.workspace = true
 hangar-assistant.workspace = true
+# A aparência do Assistente (`assistant/look.rs`).
+hangar-assistant-look.workspace = true
 hangar-assistant-service.workspace = true
 hangar-codex.workspace = true
 hangar-core.workspace = true

@@ -848,6 +848,8 @@ impl EngineProvider {
 pub const PENDING_INBOX_API: u32 = 68;
 /// A API do servidor em que as pendências ganharam `owed` e a configuração, `watch_owed`.
 pub const OWED_API: u32 = 85;
+/// A API do servidor em que o Assistente ganhou a aparência (`/api/assistant/look`) e o evento, `look_rev`.
+pub const LOOK_API: u32 = 87;
 /// A API do servidor em que a configuração ganhou `effort` (esforço de raciocínio do Assistente).
 pub const EFFORT_API: u32 = 60;
 /// Níveis válidos para `Settings::effort` (`None` = padrão do motor).
@@ -1074,6 +1076,9 @@ pub struct ListEvent {
     /// diz o genérico.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reading: Option<String>,
+    /// Muda com o `look.json` e com o `personality.md`: a tela relê a aparência. `None` antes da primeira leitura e em servidor anterior a `LOOK_API`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look_rev: Option<String>,
 }
 
 /// O argumento de texto que o Editar do cartão de ação troca: o primeiro entre `text`, `body` e `message` que seja texto.

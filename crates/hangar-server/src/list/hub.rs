@@ -152,8 +152,8 @@ pub struct ListHub {
     whatsapp: std::sync::OnceLock<OutboxFeed>,
     /// Ligado na primeira lista do dono (`events`).
     connect: std::sync::OnceLock<Arc<Supervisor>>,
-    /// O Assistente e a pasta do banco dele; ligado na primeira lista do dono (`events`).
-    assistant: std::sync::OnceLock<(Arc<crate::assistant::Assistant>, PathBuf)>,
+    /// O Assistente, a pasta do banco dele e o observador da aparência; ligado na primeira lista do dono (`events`).
+    assistant: std::sync::OnceLock<(Arc<crate::assistant::Assistant>, PathBuf, crate::assistant::look::Feed)>,
     /// O andamento da bancada; ligado com o estado do servidor.
     bench: std::sync::OnceLock<watch::Receiver<hangar_bench::Feed>>,
     /// Pedidos para ligar o assistente próprio; ligado com o estado do servidor.
@@ -231,9 +231,9 @@ impl ListHub {
     /// A primeira ligação vale: os pedidos do servidor são de uma fila só.
     pub fn bind_own_assistant(&self, feed: OwnAssistantFeed) { let _ = self.own_assistant.set(feed); }
 
-    /// A primeira ligação vale: o Assistente do servidor é um só.
+    /// A primeira ligação vale: o Assistente do servidor é um só. Dentro do runtime: o observador da aparência nasce aqui.
     pub fn bind_assistant(&self, assistant: &Arc<crate::assistant::Assistant>, hangar_dir: &Path) {
-        let _ = self.assistant.set((assistant.clone(), hangar_dir.to_path_buf()));
+        self.assistant.get_or_init(|| (assistant.clone(), hangar_dir.to_path_buf(), crate::assistant::look::Feed::start(hangar_dir)));
     }
 
     fn hand_out(&self, viewer: String, view: &ListView) {
@@ -336,6 +336,8 @@ struct Last { sig: Option<String>, nav: Vec<(String, crate::nav_requests::Marker
     connect: Option<Option<String>>,
     /// Já saiu um `assistant`; com a última leitura em falha, quando tentar de novo.
     assistant_published: bool, assistant_retry: Option<tokio::time::Instant>,
+    /// O último `assistant` que saiu: a mudança só da aparência o repete, com o `messages_changed` que um leitor lento pode não ter visto.
+    assistant_event: hangar_api::assistant::ListEvent,
     bench: Option<Value>,
     own_assistant: Option<Arc<hangar_own_assistant::Feed>>,
     music: Option<Arc<str>>,
@@ -462,6 +464,7 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
                 let changed = last.assistant_published;
                 publish_assistant(&hub.tx, &mut last, assistant.as_ref(), changed, tokio::time::Instant::now(), &diag).await;
             }
+            publish_look(&hub.tx, &mut last, assistant.as_ref());
         }
         // Sem lista do dono o produtor para e esvazia o canal: o quadro guardado sai junto.
         publish_music(&hub.tx, &mut last, current_music(&mut music));
@@ -532,8 +535,13 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
                     if let Some(json) = devices.current() { publish_devices(&hub.tx, &mut last, json); }
                     continue;
                 }
-                messages_changed = assistant_changed(&mut assistant), if clients > 0 => {
-                    publish_assistant(&hub.tx, &mut last, assistant.as_ref(), messages_changed, tokio::time::Instant::now(), &diag).await;
+                change = assistant_changed(&mut assistant), if clients > 0 => {
+                    if change == AssistantChange::Look {
+                        publish_look(&hub.tx, &mut last, assistant.as_ref());
+                    } else {
+                        let messages_changed = change == AssistantChange::Messages;
+                        publish_assistant(&hub.tx, &mut last, assistant.as_ref(), messages_changed, tokio::time::Instant::now(), &diag).await;
+                    }
                     continue;
                 }
                 () = music_changed(&mut music), if clients > 0 => {
@@ -1031,25 +1039,34 @@ fn publish_own_assistant(tx: &watch::Sender<Arc<Published>>, last: &mut Last, fe
     tx.send_replace(Arc::new(next));
 }
 
-/// O Assistente e os avisos de mudança dele (`Assistant::changed`, `pendings_changed` e `reading_changed`).
+/// O Assistente e os avisos de mudança dele (`Assistant::changed`, `pendings_changed`, `reading_changed` e o `rev` da aparência).
 struct AssistantFeed { assistant: Arc<crate::assistant::Assistant>, dir: PathBuf, changed: watch::Receiver<u64>, pendings: watch::Receiver<u64>,
-    reading: watch::Receiver<u64> }
+    reading: watch::Receiver<u64>, look: watch::Receiver<Option<String>> }
 
 /// Lista aberta antes da primeira do dono: até a ligação, o produtor o procura a cada volta.
 fn bind_assistant(hub: &ListHub, feed: &mut Option<AssistantFeed>) {
     if feed.is_none() {
-        *feed = hub.assistant.get().map(|(assistant, dir)| AssistantFeed { assistant: assistant.clone(), dir: dir.clone(), changed: assistant.changed(),
-            pendings: assistant.pendings_changed(), reading: assistant.reading_changed() });
+        *feed = hub.assistant.get().map(|(assistant, dir, look)| AssistantFeed { assistant: assistant.clone(), dir: dir.clone(), changed: assistant.changed(),
+            pendings: assistant.pendings_changed(), reading: assistant.reading_changed(), look: look.revs() });
     }
 }
 
-/// `true` = mensagem nova; `false` = só pendência ou o que a rodada lê mudou.
-async fn assistant_changed(feed: &mut Option<AssistantFeed>) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AssistantChange {
+    Messages,
+    /// Só pendência ou o que a rodada lê.
+    Counts,
+    /// Só o `look.json`: não depende do banco.
+    Look,
+}
+
+async fn assistant_changed(feed: &mut Option<AssistantFeed>) -> AssistantChange {
     if let Some(feed) = feed {
         tokio::select! {
-            Ok(()) = feed.changed.changed() => return true,
-            Ok(()) = feed.pendings.changed() => return false,
-            Ok(()) = feed.reading.changed() => return false,
+            Ok(()) = feed.changed.changed() => return AssistantChange::Messages,
+            Ok(()) = feed.pendings.changed() => return AssistantChange::Counts,
+            Ok(()) = feed.reading.changed() => return AssistantChange::Counts,
+            Ok(()) = feed.look.changed() => return AssistantChange::Look,
             else => {}
         }
     }
@@ -1087,7 +1104,6 @@ async fn publish_assistant(tx: &watch::Sender<Arc<Published>>, last: &mut Last, 
         }
     };
     last.assistant_retry = None;
-    let mut next = (**tx.borrow()).clone();
     let reading = running.then(|| feed.assistant.reading()).flatten();
     let event = hangar_api::assistant::ListEvent {
         messages_changed: messages_changed || expired_cards > 0,
@@ -1098,10 +1114,25 @@ async fn publish_assistant(tx: &watch::Sender<Arc<Published>>, last: &mut Last, 
         inbox: Some(inbox),
         pendings_rev,
         reading,
+        look_rev: feed.look.borrow().clone(),
     };
+    last.assistant_published = true;
+    send_assistant(tx, last, event);
+}
+
+/// Com outro `look_rev`, repete o último evento com ele. Sai também com o banco ilegível: se ele nunca se leu, com as contagens zeradas.
+fn publish_look(tx: &watch::Sender<Arc<Published>>, last: &mut Last, feed: Option<&AssistantFeed>) {
+    let Some(rev) = feed.and_then(|feed| feed.look.borrow().clone()) else { return };
+    if last.assistant_event.look_rev.as_ref() == Some(&rev) { return }
+    let event = hangar_api::assistant::ListEvent { look_rev: Some(rev), ..last.assistant_event.clone() };
+    send_assistant(tx, last, event);
+}
+
+fn send_assistant(tx: &watch::Sender<Arc<Published>>, last: &mut Last, event: hangar_api::assistant::ListEvent) {
+    let mut next = (**tx.borrow()).clone();
     next.assistant = Some(sse_frame("assistant", &serde_json::to_string(&event).unwrap_or_default(), None));
     next.assistant_seq += 1;
-    last.assistant_published = true;
+    last.assistant_event = event;
     tx.send_replace(Arc::new(next));
 }
 
@@ -2255,7 +2286,34 @@ mod tests {
 
     fn assistant_feed(dir: &Path) -> AssistantFeed {
         let assistant = Arc::new(crate::assistant::Assistant::default());
-        AssistantFeed { changed: assistant.changed(), pendings: assistant.pendings_changed(), reading: assistant.reading_changed(), assistant, dir: dir.into() }
+        let look = watch::channel(None).1;
+        AssistantFeed { changed: assistant.changed(), pendings: assistant.pendings_changed(), reading: assistant.reading_changed(), look, assistant, dir: dir.into() }
+    }
+
+    /// A aparência chega às telas mesmo com o banco que não abre, uma vez por `rev`.
+    #[tokio::test(start_paused = true)]
+    async fn a_look_change_goes_out_without_the_assistant_store() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("hangar");
+        // Uma pasta no lugar do arquivo do banco: ele existe e não abre.
+        std::fs::create_dir_all(hangar_assistant::store_path(&dir)).unwrap();
+        let (looks, look) = watch::channel(Some("r1".to_owned()));
+        let feed = AssistantFeed { look, ..assistant_feed(&dir) };
+        let (tx, _rx) = watch::channel(Arc::new(Published::default()));
+        let mut last = Last::default();
+        publish_assistant(&tx, &mut last, Some(&feed), false, tokio::time::Instant::now(), &DiagClient::new()).await;
+        assert!(tx.borrow().assistant.is_none(), "o banco não se leu");
+        publish_look(&tx, &mut last, Some(&feed));
+        let sent = |rev: &str| tx.borrow().assistant.as_ref().is_some_and(|f| String::from_utf8_lossy(f).contains(&format!("\"look_rev\":\"{rev}\"")));
+        assert!(sent("r1"));
+        let seq = tx.borrow().assistant_seq;
+        publish_look(&tx, &mut last, Some(&feed));
+        assert_eq!(tx.borrow().assistant_seq, seq, "igual não republica");
+        looks.send_replace(Some("r2".to_owned()));
+        let mut feed = Some(feed);
+        assert_eq!(assistant_changed(&mut feed).await, AssistantChange::Look);
+        publish_look(&tx, &mut last, feed.as_ref());
+        assert!(sent("r2"));
     }
 
     #[tokio::test(start_paused = true)]

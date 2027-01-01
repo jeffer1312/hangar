@@ -1,0 +1,18 @@
+{
+  "colors": [
+    {"accent": "#7c87e8", "tone": "dark", "background": "#181a28", "border": "#484b6a", "text": "#f4f5f9", "muted": "#a0a2aa", "button": "#636cba", "button_text": "#ffffff"},
+    {"accent": "#7c87e8", "tone": "light", "background": "#f7f8fe", "border": "#c1c3de", "text": "#15171d", "muted": "#6b6d73", "button": "#636cba", "button_text": "#ffffff"},
+    {"accent": "#000000", "tone": "dark", "background": "#0e1015", "border": "#27282c", "text": "#f4f5f9", "muted": "#9d9ea2", "button": "#333333", "button_text": "#ffffff"},
+    {"accent": "#000000", "tone": "light", "background": "#f0f0f0", "border": "#a0a0a1", "text": "#15171d", "muted": "#68696d", "button": "#000000", "button_text": "#ffffff"},
+    {"accent": "#ffffff", "tone": "dark", "background": "#22242a", "border": "#6a6b70", "text": "#f4f5f9", "muted": "#a4a6aa", "button": "#ffffff", "button_text": "#000000"},
+    {"accent": "#ffffff", "tone": "light", "background": "#ffffff", "border": "#e3e3e4", "text": "#15171d", "muted": "#6e6f73", "button": "#cccccc", "button_text": "#000000"},
+    {"accent": "#ffff00", "tone": "dark", "background": "#222415", "border": "#6a6b2c", "text": "#f4f5f9", "muted": "#a4a6a2", "button": "#ffff00", "button_text": "#000000"},
+    {"accent": "#ffff00", "tone": "light", "background": "#fffff0", "border": "#e3e3a1", "text": "#15171d", "muted": "#6e6f6d", "button": "#d9d900", "button_text": "#000000"},
+    {"accent": "#0000ff", "tone": "dark", "background": "#0e102a", "border": "#272870", "text": "#f4f5f9", "muted": "#9d9eaa", "button": "#0000ff", "button_text": "#ffffff"},
+    {"accent": "#0000ff", "tone": "light", "background": "#f0f0ff", "border": "#a0a0e4", "text": "#15171d", "muted": "#686973", "button": "#0000ff", "button_text": "#ffffff"},
+    {"accent": "#777777", "tone": "dark", "background": "#17191f", "border": "#46484c", "text": "#f4f5f9", "muted": "#a0a1a6", "button": "#717171", "button_text": "#ffffff"},
+    {"accent": "#777777", "tone": "light", "background": "#f7f7f7", "border": "#bfbfc0", "text": "#15171d", "muted": "#6b6c70", "button": "#717171", "button_text": "#ffffff"},
+    {"accent": "#e9b93f", "tone": "dark", "background": "#201e1a", "border": "#64583d", "text": "#f4f5f9", "muted": "#a3a3a4", "button": "#e9b93f", "button_text": "#000000"},
+    {"accent": "#e9b93f", "tone": "light", "background": "#fefbf3", "border": "#ddd1b1", "text": "#15171d", "muted": "#6e6e6e", "button": "#e9b93f", "button_text": "#000000"}
+  ]
+}
