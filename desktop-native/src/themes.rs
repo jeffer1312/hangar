@@ -1,6 +1,6 @@
 //! Temas do app: os embutidos (`hangar-themes`) e os do usuário, na pasta `themes/` ao lado da Aparência. A pasta
 //! é relida quando muda (o agente instala por ela, pelo servidor) e as fontes dos pacotes entram no sistema de texto.
-use crate::appearance::{self, Appearance, CodeFont, Font, Palette, Swatch, ThemeId, ThemeMode};
+use crate::appearance::{self, Appearance, CodeFont, Font, Palette, Swatch, ThemeId, ThemeMode, ToolLook};
 use gpui_kit::App;
 use hangar_themes::{Package, ThemeFile, builtin, package, store};
 use std::{borrow::Cow, collections::HashMap, io::ErrorKind, path::{Path, PathBuf}, sync::{Arc, Mutex, RwLock, atomic::{AtomicU64, Ordering}}, time::SystemTime};
@@ -194,8 +194,9 @@ pub(crate) fn customized_since(a: &Appearance, base: Option<&Appearance>) -> boo
         Some(base) => base != a,
         None => find(active_id(a)).is_some_and(|theme| {
             let mut next = applied(&theme, *a);
-            // O Claro já ligou o Terminal: quem o escolheu naquela época não personalizou nada.
-            if theme.id == "claro" && a.tool_look == appearance::ToolLook::Terminal { next.tool_look = a.tool_look; }
+            // O que o tema ligava antes do Etapas: quem o escolheu naquela época não personalizou nada.
+            let before = if matches!(theme.id.as_str(), "claro" | "dark") { ToolLook::Terminal } else { ToolLook::Classic };
+            if next.tool_look == ToolLook::Steps && a.tool_look == before { next.tool_look = before; }
             next != *a
         }),
     }
@@ -488,14 +489,16 @@ mod tests {
     }
 
     #[test]
-    fn claro_starts_on_steps_and_the_look_does_not_leak_to_the_next_theme() {
-        use crate::appearance::ToolLook;
-        let claro = applied(builtin::get("claro").unwrap(), Appearance::default());
-        assert_eq!(claro.tool_look, ToolLook::Steps);
-        assert_eq!(applied(builtin::get("dark").unwrap(), claro).tool_look, ToolLook::Terminal);
-        assert_eq!(applied(builtin::get(builtin::CLASSIC).unwrap(), claro).tool_look, ToolLook::Classic);
-        assert!(!customized_since(&Appearance { tool_look: ToolLook::Terminal, ..claro }, None), "estilo que o Claro ligava antes");
-        assert!(customized_since(&Appearance { tool_look: ToolLook::Chips, ..claro }, None));
+    fn standard_themes_start_on_steps_without_marking_who_kept_the_former_look() {
+        for (id, before) in [("claro", ToolLook::Terminal), ("dark", ToolLook::Terminal), (builtin::CLASSIC, ToolLook::Classic), (builtin::NEUTRAL, ToolLook::Classic)] {
+            let now = applied(builtin::get(id).unwrap(), Appearance { tool_look: ToolLook::Tree, ..Appearance::default() });
+            assert_eq!(now.tool_look, ToolLook::Steps, "{id}");
+            assert!(!customized_since(&Appearance { tool_look: before, ..now }, None), "{id}: estilo que o tema ligava antes");
+            assert!(customized_since(&Appearance { tool_look: ToolLook::Chips, ..now }, None), "{id}");
+        }
+        for id in ["tokyo-night", "fiorde", "vidro", "dark-contraste"] {
+            assert_eq!(applied(builtin::get(id).unwrap(), Appearance::default()).tool_look, ToolLook::Terminal, "{id}");
+        }
     }
 
     #[test]

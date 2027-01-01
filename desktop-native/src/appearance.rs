@@ -382,6 +382,8 @@ pub struct Appearance {
     pub side_browser_width: Option<f32>,
     pub terminal_height: f32,
     pub voice_orb: OrbPlace,
+    /// Ausente no arquivo = instalação de antes do Etapas: fica com o estilo que via.
+    #[serde(default = "tool_look_before_steps")]
     pub tool_look: ToolLook,
     /// Lista de tarefas do agente (TaskCreate/TaskUpdate) como um bloco de progresso na conversa.
     pub task_list: bool,
@@ -465,7 +467,7 @@ const DEFAULT: Appearance = Appearance { panels: Panels::Attached, window_layout
     font: Font::System, text_size: 100, before_themes: false, new_look_asked: false, classic_before: false, ui_text_offset: 0, line_height: 100, column: 100, sidebar_height: SidebarHeight::Full,
     navigation: Navigation::Sidebar, show_remote_tabs: true, sidebar_width: None, ticket_detail_width: None, coord_panel_size: None, sidebar_compact: false, tabs_full: false, tab_width: TabWidth::Classic, tab_custom_width: 180, tab_preview: false, tabs_working_first: false, tabs_recent_first: false, manual_order: false, music_player: MusicPlayer::Hidden, live_corner: [16., 16.],
     side_width: 300., side_browser_width: None, terminal_height: 260., voice_orb: OrbPlace::Side,
-    tool_look: ToolLook::Classic, task_list: true, task_list_default_on: true, thinking_tools: ThinkingTools::Search, thinking_collapsed: true, table_chart: false, conversation_beta: false, claude_code_mode: false, central_beta: false, central_widgets: CENTRAL_WIDGETS_DEFAULT, central_motion_paused: false, ask_highlight: AskHighlight::Accent, answer_buttons: AnswerButtons::Prominent, composer_pills: ComposerPills::Bordered, composer_button: ComposerButton::Auto,
+    tool_look: ToolLook::Steps, task_list: true, task_list_default_on: true, thinking_tools: ThinkingTools::Search, thinking_collapsed: true, table_chart: false, conversation_beta: false, claude_code_mode: false, central_beta: false, central_widgets: CENTRAL_WIDGETS_DEFAULT, central_motion_paused: false, ask_highlight: AskHighlight::Accent, answer_buttons: AnswerButtons::Prominent, composer_pills: ComposerPills::Bordered, composer_button: ComposerButton::Auto,
     language: Language::System, currency: Currency::Usd, hands_free: false, skip_chat_confirmations: false, delivery: None, steer_while_working: false, jev_delivery: false, accounts_compact: false, machines_tray_compact: false, sidebar_group: SidebarGroup::None, side_tab: SideTab::Context,
     terminal_font: CodeFont::JetBrainsMono, terminal_size: 12, code_font: CodeFont::JetBrainsMono, code_size: 25, keep_in_tray: false, chrome_autofill: false, full_chrome: false, ardia_browser: false, auto_browser_login: false, integrations_how_hidden: false, memory_how_hidden: false, memory_video_seen: false, assistant_video_seen: false };
 
@@ -848,6 +850,8 @@ pub fn load() -> Result<Appearance, String> {
 
 fn before_themes_file() -> bool { true }
 
+fn tool_look_before_steps() -> ToolLook { ToolLook::Classic }
+
 /// Aparência de antes de experimentar o visual novo; enquanto houver, o arquivo guarda o visual anterior.
 static TRIAL: RwLock<Option<Appearance>> = RwLock::new(None);
 
@@ -872,7 +876,10 @@ fn has_state(dir: &std::path::Path) -> bool {
 }
 
 /// Aparência de quem ainda não gravou nenhuma: instalação existente fica no visual de antes; a nova, no padrão novo.
-fn first_appearance(existing: bool) -> Appearance { Appearance { before_themes: existing, ..DEFAULT } }
+fn first_appearance(existing: bool) -> Appearance {
+    let tool_look = if existing { tool_look_before_steps() } else { DEFAULT.tool_look };
+    Appearance { before_themes: existing, tool_look, ..DEFAULT }
+}
 
 /// Destaque ou tinta escolhidos sobre o Clássico: o resto das cores vem do tema, e mudá-lo mudaria o que a pessoa montou.
 pub(crate) fn recolored_classic(a: &Appearance) -> bool {
@@ -974,7 +981,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("connection.json"), "{}").unwrap();
         assert!(has_state(dir.path()));
-        assert_eq!(first_appearance(true), Appearance { before_themes: true, ..DEFAULT });
+        assert_eq!(first_appearance(true), Appearance { before_themes: true, tool_look: ToolLook::Classic, ..DEFAULT });
 
         // Instalação nova: pasta vazia ou só com o que esta versão cria; vale o padrão novo.
         let fresh = tempfile::tempdir().unwrap();
@@ -983,7 +990,7 @@ mod tests {
         for name in ["instance", "applied.json", "native-crash.txt"] { std::fs::write(fresh.path().join(name), "").unwrap(); }
         std::fs::create_dir(fresh.path().join("themes")).unwrap();
         assert!(!has_state(fresh.path()));
-        assert!(!first_appearance(false).before_themes);
+        assert_eq!(first_appearance(false), DEFAULT);
         assert!(!has_state(&fresh.path().join("nao-existe")));
 
         // Experimentando, o arquivo guarda o visual anterior: fechar o app no meio volta a ele e o aviso reaparece.
@@ -1306,7 +1313,8 @@ mod tests {
     fn conversation_choices_default_like_the_web_and_survive_reset() {
         let a = Appearance::default();
         // A lista de tarefas é a exceção: no app do PC ela nasce ligada.
-        assert_eq!((a.tool_look, a.thinking_tools, a.table_chart), (ToolLook::Classic, ThinkingTools::Search, false));
+        assert_eq!((a.tool_look, a.thinking_tools, a.table_chart), (ToolLook::Steps, ThinkingTools::Search, false));
+        assert_eq!(parse(b"{}").unwrap().tool_look, ToolLook::Classic, "arquivo de antes do Etapas mantém o estilo");
         let custom = Appearance { tool_look: ToolLook::Chips, task_list: false, thinking_tools: ThinkingTools::All, table_chart: true, ..a };
         let reset = custom.reset_keeping_choices();
         assert_eq!((reset.tool_look, reset.task_list, reset.thinking_tools, reset.table_chart), (ToolLook::Chips, false, ThinkingTools::All, true));
