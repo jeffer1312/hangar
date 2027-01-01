@@ -26,10 +26,11 @@ export interface AssistantLook {
   pieces: AssistantLookPiece[];
   [extra: string]: unknown;
 }
-/** `error`: o arquivo está quebrado, e `look` é a última aparência que funcionou. */
+/** `error`: o arquivo está quebrado, e `look` é a última aparência que funcionou. `own_characters`: as imagens que a pessoa criou como personagem,
+ * da mais antiga à mais nova; a máquina anterior à `ASSISTANT_CHARACTER_API` não manda. */
 export interface AssistantLookView {
   look: AssistantLook; rev: string; error: { line: number; message: string } | null;
-  characters: string[]; images: string[]; undo: string | null;
+  characters: string[]; images: string[]; own_characters?: string[]; undo: string | null;
 }
 /** O campo ausente fica como está; `pieces` vai inteira, na ordem nova. */
 export type AssistantLookChange = Partial<Pick<AssistantLook, 'character' | 'accent' | 'surface' | 'background' | 'personality' | 'pieces'>>;
@@ -58,6 +59,10 @@ export const restoreAssistantLook = (server: Server, rev: string) =>
 /** Volta a mudança `id` (o `undo` da aparência), que precisa ser a última: depois de outra, 409 `look_changed`. */
 export const undoAssistantLook = (server: Server, id: string) =>
   apiFetchForServer<AssistantLookView>(server, `${root}/undo`, post('POST', { id }));
+
+/** Apaga uma imagem da pessoa. Em uso como personagem, a aparência volta ao orbe. */
+export const deleteAssistantImage = (server: Server, file: string) =>
+  apiFetchForServer<AssistantLookView>(server, `${root}/images/${encodeURIComponent(file)}`, { method: 'DELETE' });
 
 export const getAssistantPersonality = (server: Server) => apiFetchForServer<AssistantPersonalityText>(server, `${root}/personality`);
 /** Com outro `rev` no arquivo, 409 `look_changed`. */

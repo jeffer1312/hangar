@@ -43,16 +43,32 @@ export async function pickImages(): Promise<PickedAttachment[]> {
   }
 }
 
+/** Uma imagem da galeria. `original`: sem recomprimir, porque no Android o WebP voltaria como JPEG e perderia a transparência. */
+export async function pickImage(original = false): Promise<PickedAttachment | null> {
+  try {
+    const res = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      quality: original ? 1 : 0.8,
+      // Só o iOS lê: a foto HEIC chega como JPEG, que o servidor sabe abrir.
+      preferredAssetRepresentationMode: ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Compatible,
+    });
+    return res.canceled || !res.assets?.[0] ? null : fromImageAsset(res.assets[0]);
+  } catch (e) {
+    if (isDenied(e)) throw new Error(m.composer_sem_acesso_fotos());
+    throw e;
+  }
+}
+
 // Vídeo longo demora a subir, e servidor sem o teto maior de vídeo recusa o que passa de 100 MiB.
 const CAMERA_VIDEO_MAX_SECONDS = 300;
 
-// Foto ou vídeo na hora. A permissão é pedida antes: negada, o aviso diz onde liberar em vez de falhar calado.
-export async function pickCamera(): Promise<PickedAttachment | null> {
+// Foto ou vídeo na hora; `photoOnly`, só foto. A permissão é pedida antes: negada, o aviso diz onde liberar em vez de falhar calado.
+export async function pickCamera(photoOnly = false): Promise<PickedAttachment | null> {
   try {
     const perm = await ImagePicker.requestCameraPermissionsAsync();
     if (!perm.granted) throw new Error(m.composer_sem_acesso_camera());
     const res = await ImagePicker.launchCameraAsync({
-      mediaTypes: MEDIA_TYPES,
+      mediaTypes: photoOnly ? ['images'] : MEDIA_TYPES,
       quality: 0.8,
       videoMaxDuration: CAMERA_VIDEO_MAX_SECONDS,
       // Só o iOS lê: o padrão (alta) passa de 100 MiB bem antes de 5 min.

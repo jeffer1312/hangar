@@ -57,8 +57,8 @@ das sessões nascem, para ler) e `PUT` grava `name` e/ou `folder` (`""` volta à
 `assistant_folder: true` e `name`, sem `cwd`, abre em `<base>/<name>`, criada se faltar.
 
 **Aparência do Assistente (somente o dono):** guardada em `~/.hangar/assistant/look/` da máquina em que o Assistente roda; o `look.json` também se edita à mão.
-`GET /api/assistant/look` devolve `{look, rev, error, characters, images, undo}`: `characters` traz os ids dos personagens prontos, `images` os arquivos
-da pessoa e os fundos que o Assistente desenhou (`generated-…`, apagados sozinhos quando ninguém mais os usa) e `undo` o id da mudança que o Desfazer volta agora (`null` quando não há ou algo mudou depois). Com o arquivo quebrado, `error` é `{line, message}` e `look`, a última
+`GET /api/assistant/look` devolve `{look, rev, error, characters, images, own_characters, undo}`: `characters` traz os ids dos personagens prontos, `own_characters`
+os de `images` que a pessoa criou (`character-…`, do mais antigo ao mais novo; desde a API 90, `CHARACTER_API`), `images` os arquivos da pessoa e os fundos que o Assistente desenhou (`generated-…`, apagados sozinhos quando ninguém mais os usa) e `undo` o id da mudança que o Desfazer volta agora (`null` quando não há ou algo mudou depois). Com o arquivo quebrado, `error` é `{line, message}` e `look`, a última
 aparência que funcionou. Toda mudança manda o `rev` que leu e recebe a aparência nova no mesmo formato.
 
 | Rota | O que faz |
@@ -68,6 +68,7 @@ aparência que funcionou. Toda mudança manda o `rev` que leu e recebe a aparên
 | `POST /api/assistant/look/restore` | `{rev}`: troca o arquivo quebrado pelo último que funcionou; o Desfazer devolve o quebrado |
 | `GET` e `PUT /api/assistant/look/personality` | `{text, rev}`, até 2.000 caracteres, com `rev` próprio |
 | `POST /api/assistant/look/images` | o arquivo cru no corpo (PNG, JPEG ou WebP, até 10 MB), reduzido a 2048 px de lado; responde `{file}`, que vale como `background` e, com `own:` na frente, como `character` |
+| `POST /api/assistant/look/characters` | o mesmo corpo, guardado como personagem da pessoa (`character-…`), sem o pôr em uso; responde `{file}`. A imagem sem transparência vira um recorte redondo, e a outra perde as margens vazias |
 | `GET` e `DELETE /api/assistant/look/images/{file}` | a imagem, com `ETag` e o nome codificado na URL; apagar a que está em uso volta o personagem ao orbe ou tira o fundo |
 | `GET /api/assistant/look/characters/{id}` | o desenho do personagem pronto, com `ETag`; o `orb` é desenhado pelo app |
 
@@ -75,6 +76,21 @@ Recusas: 409 `look_changed` (outro mudou antes), 409 `look_invalid` (arquivo que
 `look_image_name` e `look_personality_too_long`, 413 `look_image_too_large` (arquivo) e `look_image_dimensions` (lado ou total de pixels), 415 `look_image_unsupported`, 503 `look_unavailable`. O evento `assistant` da lista do dono traz
 `look_rev`, um valor que muda quando o `look.json`, o `personality.md`, a lista de arquivos de `images/` ou o `undo` mudam, também por um editor: a tela relê. Ele não é o `rev`
 dos pedidos, e falta até a primeira leitura da aparência e do banco do Assistente.
+
+**Personagem desenhado pela IA (somente o dono, desde a API 90):** um por vez na máquina, pelo `codex` e pela conta que a rodada do Assistente escolheria.
+`GET /api/assistant/look/drawing` devolve `{state, id, source, description, error, available}`. `state` é `idle`, `drawing`, `ready` ou `failed`; `source` é `photo` ou
+`description`; `available` diz se há o programa `codex` e uma conta Codex com login, também quando ela está no limite. O estado vive na memória do servidor.
+
+| Rota | O que faz |
+| --- | --- |
+| `POST /api/assistant/look/drawing` | `{description}` (1 a 500 caracteres) ou a foto crua no corpo, com `Content-Type: image/*` e os limites de `POST /look/images`; responde o estado, já em `drawing`. O desenho pronto e não usado é descartado |
+| `GET /api/assistant/look/drawing/image?id=…` | o PNG pronto, sem cache |
+| `POST /api/assistant/look/drawing/use` | `{id, rev}`: guarda o pronto como personagem, o põe em uso com Desfazer e devolve a aparência |
+| `DELETE /api/assistant/look/drawing` | cancela o que desenha, depois de matar o processo, ou descarta o que terminou; responde o estado |
+
+Recusas: 409 `look_drawing_busy` (há um em andamento), 409 `look_drawing_no_codex`, 404 `look_drawing_gone` (o `id` não é o do pronto) e, em `use`, 409 `look_changed` e
+`look_invalid`, que deixam o desenho pronto. Em `failed`, `error` é `{code, msg}`: `look_drawing_limit`, `look_drawing_refused` (terminou sem imagem), `look_drawing_timeout` (5 min),
+`look_drawing_no_codex` ou `look_drawing_failed`, com o motivo em `msg`.
 
 A pedido do dono, o Assistente muda a aparência pela tool `assistant_look` do MCP dele. A mensagem da rodada, em `GET /api/assistant/messages`, e a linha
 "Mudou a aparência" de `steps`, em `GET /api/assistant/rounds/{id}`, trazem então `look_undo`, o `id` de `POST /api/assistant/look/undo`, que volta o que a

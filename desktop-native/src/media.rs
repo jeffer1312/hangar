@@ -200,12 +200,19 @@ fn animated(bytes: &[u8]) -> Option<Vec<Frame>> {
 /// Imagem de fundo ou papel de parede, reduzida ao tamanho de uma tela grande.
 pub fn backdrop(bytes: &[u8]) -> Option<Arc<RenderImage>> { decode(bytes, BACKDROP_SIDE, BACKDROP_SIDE, None) }
 
+/// Bloqueante: os bytes de um arquivo de imagem de até `max` bytes. O erro volta como chave de tradução.
+pub fn read_picture(path: &std::path::Path, max: u64) -> Result<Vec<u8>, &'static str> {
+    if std::fs::metadata(path).map_err(|_| "backdrop_missing")?.len() > max { return Err("backdrop_too_big"); }
+    let bytes = std::fs::read(path).map_err(|_| "backdrop_missing")?;
+    // O arquivo pode ter crescido entre a conferência e a leitura.
+    if bytes.len() as u64 > max { return Err("backdrop_too_big"); }
+    Ok(bytes)
+}
+
 /// Bloqueante: valida o arquivo escolhido e guarda uma cópia em `dest`, trocando a anterior só se tudo deu certo.
 /// O erro volta como chave de tradução.
 pub fn adopt_backdrop(source: &std::path::Path, dest: &std::path::Path) -> Result<Arc<RenderImage>, &'static str> {
-    let meta = std::fs::metadata(source).map_err(|_| "backdrop_missing")?;
-    if meta.len() > BACKDROP_MAX_BYTES { return Err("backdrop_too_big"); }
-    let bytes = std::fs::read(source).map_err(|_| "backdrop_missing")?;
+    let bytes = read_picture(source, BACKDROP_MAX_BYTES)?;
     let image = backdrop(&bytes).ok_or("backdrop_invalid")?;
     let dir = dest.parent().ok_or("backdrop_not_saved")?;
     std::fs::create_dir_all(dir).map_err(|_| "backdrop_not_saved")?;
@@ -534,6 +541,16 @@ mod tests {
         // Muitos quadros de 1×1 não passam do teto de bytes, mas passam do de quadros.
         assert_eq!(thumbnail(&gif(241, 1, 1)).unwrap().frame_count(), 1);
         assert_eq!(thumbnail(&gif(240, 1, 1)).unwrap().frame_count(), 240);
+    }
+
+    #[test]
+    fn a_picture_is_read_up_to_the_limit_of_who_asks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("foto.png");
+        std::fs::write(&path, b"1234").unwrap();
+        assert_eq!(read_picture(&path, 4).as_deref(), Ok(&b"1234"[..]));
+        assert_eq!(read_picture(&path, 3), Err("backdrop_too_big"));
+        assert_eq!(read_picture(&dir.path().join("sumiu.png"), 4), Err("backdrop_missing"));
     }
 
     #[test]

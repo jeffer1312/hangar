@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture;
@@ -16,7 +17,9 @@ use super::engine::{self, Classified, Failure};
 use super::service::host::Attachments;
 use super::service::round::private_write;
 use super::{service, shared};
+use crate::accounts::AccountGuard;
 use crate::claude_p::Output;
+use crate::dictation::context::Context;
 use crate::dream::cli::{self, Login, Spec};
 use crate::routes::AppState;
 
@@ -28,6 +31,8 @@ const DEFAULT_CLAUDE_MODEL: &str = "sonnet";
 /// Imagens do dono que seguem por rodada: o resto vira nota no pedido.
 const IMAGES_MAX: usize = 5;
 const FOLDERS_IN_PROMPT: usize = 20;
+/// A falha de `open_codex` na conta cuja pasta não existe.
+pub(super) const NO_ACCOUNT_FOLDER: &str = "a pasta da conta não existe";
 
 /// [`service::round::run_round_from`] neste servidor.
 ///
@@ -130,19 +135,7 @@ impl Cli {
     async fn codex(&self, attempt: Attempt<'_>) -> Result<Output, Failure> {
         let st = &self.st;
         let start = Failure::Start;
-        let wanted = attempt.engine.account.as_deref();
-        let accounts = st.accounts.visible_codex_accounts().map_err(|error| start(format!("contas Codex ilegíveis ({})", error.code)))?;
-        let account = accounts
-            .into_iter()
-            .find(|account| match wanted {
-                None => account.is_default,
-                Some(id) => account.id == id,
-            })
-            .ok_or_else(|| start(format!("a conta Codex {} não existe nesta máquina", wanted.unwrap_or("padrão"))))?;
-        let context = crate::dictation::context::account("codex", &account.home, &st.accounts.env).map_err(|code| start(codex_reason(code)))?;
-        // A conta em login ou troca (trava exclusiva) não roda agora.
-        let _guard = crate::dictation::harness::account_guard(st, &context).map_err(|code| start(codex_reason(code)))?;
-        let mut command = st.accounts.codex_command().ok_or_else(|| start("codex CLI não encontrado".to_owned()))?;
+        let (context, _guard, mut command) = open_codex(st, attempt.engine.account.as_deref()).map_err(start)?;
         // Uma pasta por tentativa: a conta seguinte grava as mesmas imagens sem esbarrar nas da anterior.
         let images_dir = tempfile::Builder::new().prefix("imagens-").tempdir_in(attempt.mcp.dir).map_err(|e| start(format!("imagem do dono: {}", e.kind())))?;
         let images = image_files(images_dir.path(), attempt.prompt.images).map_err(|e| start(format!("imagem do dono: {}", e.kind())))?;
@@ -151,13 +144,14 @@ impl Cli {
             crate::dictation::catalog::codex_configuration(&context.home).ok()?.get("model")?.as_str().map(str::to_owned)
         });
         command.args(engine::codex::args(crate::dictation::catalog::codex_minimal_config(), model.as_deref(), attempt.effort, attempt.mcp.url, attempt.mcp.dir, &images));
-        let mut environment = context.env.clone();
-        crate::dictation::harness::codex_account_overrides(&mut command, st, &context, &mut environment).map_err(|code| start(codex_reason(code)))?;
-        command.arg("-");
-        environment.insert(engine::codex::TOKEN_ENV.to_owned(), attempt.mcp.token.to_owned());
-        command.current_dir(attempt.mcp.dir).env_clear().envs(environment);
-        cli::stream(command, attempt.prompt.text, ROUND_TIMEOUT, attempt.on_line, &|_| true, stopped(attempt.stop), "codex exec").await
-            .map_err(failure)
+        let exec = CodexExec {
+            dir: attempt.mcp.dir,
+            env: &[(engine::codex::TOKEN_ENV, attempt.mcp.token)],
+            text: attempt.prompt.text,
+            timeout: ROUND_TIMEOUT,
+            on_line: attempt.on_line,
+        };
+        codex_exec(st, &context, command, exec, stopped(attempt.stop)).await
     }
 
     async fn antigravity(&self, attempt: Attempt<'_>) -> Result<Output, Failure> {
@@ -195,6 +189,49 @@ impl Cli {
         );
         engine::antigravity::run(command, driver, ROUND_TIMEOUT, attempt.on_line, stopped(attempt.stop)).await
     }
+}
+
+/// A conta Codex (`None` = a padrão), presa enquanto a guarda viver, e o `codex` ainda sem argumentos.
+pub(super) fn open_codex(st: &AppState, wanted: Option<&str>) -> Result<(Context, AccountGuard, tokio::process::Command), String> {
+    let accounts = st.accounts.visible_codex_accounts().map_err(|error| format!("contas Codex ilegíveis ({})", error.code))?;
+    let account = accounts
+        .into_iter()
+        .find(|account| match wanted {
+            None => account.is_default,
+            Some(id) => account.id == id,
+        })
+        .ok_or_else(|| format!("a conta Codex {} não existe nesta máquina", wanted.unwrap_or("padrão")))?;
+    let context = crate::dictation::context::account("codex", &account.home, &st.accounts.env).map_err(codex_reason)?;
+    // A conta em login ou troca (trava exclusiva) não roda agora.
+    let guard = crate::dictation::harness::account_guard(st, &context).map_err(codex_reason)?;
+    let command = st.accounts.codex_command().ok_or_else(|| "codex CLI não encontrado".to_owned())?;
+    Ok((context, guard, command))
+}
+
+/// O que uma execução do `codex exec` leva além dos argumentos.
+pub(super) struct CodexExec<'a> {
+    pub(super) dir: &'a Path,
+    /// Somado ao ambiente da conta.
+    pub(super) env: &'a [(&'a str, &'a str)],
+    pub(super) text: &'a str,
+    pub(super) timeout: Duration,
+    pub(super) on_line: &'a (dyn Fn(&str) + Sync),
+}
+
+/// Roda o `command` de `open_codex`, já com os argumentos, no ambiente da conta.
+pub(super) async fn codex_exec(
+    st: &Arc<AppState>,
+    context: &Context,
+    mut command: tokio::process::Command,
+    exec: CodexExec<'_>,
+    stop: impl std::future::Future<Output = ()>,
+) -> Result<Output, Failure> {
+    let mut environment = context.env.clone();
+    crate::dictation::harness::codex_account_overrides(&mut command, st, context, &mut environment).map_err(|code| Failure::Start(codex_reason(code)))?;
+    command.arg("-");
+    environment.extend(exec.env.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())));
+    command.current_dir(exec.dir).env_clear().envs(environment);
+    cli::stream(command, exec.text, exec.timeout, exec.on_line, &|_| true, stop, "codex exec").await.map_err(failure)
 }
 
 /// A falha do `claude -p` (`dream::cli`) como a da rodada.
@@ -291,7 +328,7 @@ fn recent_folders(st: &AppState) -> Result<Vec<String>, &'static str> {
 fn codex_reason(code: &str) -> String {
     match code {
         "dictation_account_busy" => "a conta está em login ou troca de conta".into(),
-        "dictation_target_missing" => "a pasta da conta não existe".into(),
+        "dictation_target_missing" => NO_ACCOUNT_FOLDER.into(),
         "dictation_harness_unsupported" => "a configuração da conta não é suportada".into(),
         other => other.to_owned(),
     }

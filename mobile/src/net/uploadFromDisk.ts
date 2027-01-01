@@ -14,6 +14,10 @@ export async function diskFileSize(uri: string): Promise<number | undefined> {
   }
 }
 
+/** O arquivo escolhido no aparelho, pronto para o core subir. */
+export const diskUpload = async ({ uri, mime, size }: { uri: string; mime: string; size?: number }) =>
+  ({ type: mime, size: size ?? await diskFileSize(uri), send: sendFromDisk(uri) });
+
 // O iOS sobe poucos arquivos por vez: o que está na fila só anda quando os outros andam.
 let activity = 0;
 

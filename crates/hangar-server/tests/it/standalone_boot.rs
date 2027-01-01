@@ -233,6 +233,18 @@ fn d27_empty_token_refuses_to_start() {
     assert_eq!(events(&diary(home.path()), "hangar_server.partida")[0]["codigo"], "startup_refused");
 }
 
+/// Com `CP_RUST_NO_ORPHAN_SWEEP=1` (o `command` daqui), o servidor de ensaio não apaga o que o da máquina está usando.
+#[test]
+fn a_rehearsal_boot_leaves_the_drawing_folder_alone() {
+    let home = tempfile::tempdir().unwrap();
+    let port = free_port();
+    write_env(home.path(), &format!("CP_PORT={port}\nCP_AUTH_TOKEN=proof\n"));
+    let request = home.path().join(".hangar/assistant/drawing/request-1");
+    std::fs::create_dir_all(&request).unwrap();
+    let _server = start(home.path(), port);
+    assert!(request.exists());
+}
+
 #[test]
 fn b04_change_me_on_loopback_warns_and_serves() {
     let home = tempfile::tempdir().unwrap();

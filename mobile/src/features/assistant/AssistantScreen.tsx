@@ -81,12 +81,15 @@ const BACK = new Set(['GO_BACK', 'POP']);
 // Só a volta das integrações relê as máquinas: a de uma sessão aberta pelo cartão não muda o Assistente.
 let integrationsOpened = false;
 
-// Conectar abre as integrações da máquina do Assistente, que passa a ser a ativa.
-function openIntegrations(router: ReturnType<typeof useRouter>, serverId: string) {
+// As configurações são da máquina ativa: a do Assistente passa a ser ela.
+function openConfig(router: ReturnType<typeof useRouter>, serverId: string, route: string) {
   const servers = useServers.getState();
   if (servers.activeId !== serverId) servers.setActive(serverId);
+  router.push(route as never);
+}
+function openIntegrations(router: ReturnType<typeof useRouter>, serverId: string) {
   integrationsOpened = true;
-  router.push('/config/integrations' as never);
+  openConfig(router, serverId, '/config/integrations');
 }
 
 /** Horário da próxima rodada, calculado pela máquina dona no fuso dela. */
@@ -780,7 +783,7 @@ export function Chat({ server, status, focused, cardsInboxOpen, pendingInbox, ha
     const to = sessionTarget(ref, server.id, server.id, identitiesRef.current);
     if (to) openSession(to.serverId, to.name);
   }, [server.id]);
-  const { look, view: lookView, error: lookError, undo: lookUndo } = shownLook;
+  const { look, view: lookView, error: lookError, undo: lookUndo, undoCharacter } = shownLook;
   const lookRev = useAssistantLive((s) => s.byServer[server.id]?.lookRev);
   useEffect(() => { if (hasBoard && focused) readAssistantLook(server); }, [hasBoard, focused, lookRev, server]);
   const offline = useSessions((s) => s.byServer.some((b) => b.server.id === server.id && b.error === 'offline'));
@@ -1025,7 +1028,8 @@ export function Chat({ server, status, focused, cardsInboxOpen, pendingInbox, ha
         </>}
         <AssistantComposer server={server} sending={sending} orb={!onBoard || !look} onSend={send} />
         <SuggestionSheets handlers={suggestion} onDismiss={dismiss} />
-        {look && lookView ? <LookSheet open={lookOpen} server={server} personality={personality} look={look} view={lookView} error={lookError} undo={lookUndo} onDismiss={onCloseLook} /> : null}
+        {look && lookView ? <LookSheet open={lookOpen} server={server} personality={personality} look={look} view={lookView} error={lookError} undo={lookUndo} undoCharacter={undoCharacter}
+          onDismiss={onCloseLook} onConnectCodex={() => openConfig(router, server.id, '/config/contas')} /> : null}
         <OpenCardsSheet
           open={cardsInboxOpen}
           server={server}

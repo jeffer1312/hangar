@@ -423,7 +423,7 @@ mod tests {
     }
 
     fn view(rev: &str, look: Look) -> View {
-        View { look, rev: rev.into(), error: None, characters: Vec::new(), images: Vec::new(), undo: None }
+        View { look, rev: rev.into(), error: None, characters: Vec::new(), images: Vec::new(), own_characters: Vec::new(), undo: None }
     }
 
     fn accent(hex: &str) -> Change { Change::Accent(Accent::parse(hex).expect("cor válida")) }

@@ -3,6 +3,7 @@
 mod agenda;
 pub mod background;
 mod call;
+pub mod drawing;
 pub mod enable;
 mod help;
 mod host;

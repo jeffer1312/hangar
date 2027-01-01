@@ -2,8 +2,9 @@
 //! para a fila de gravação; a folha usa as cores do app, não as do quadro.
 use super::super::super::settings::{page_kit, to_hex};
 use super::super::*;
-use super::look::ready_picture;
+use super::look::{own_picture, ready_picture};
 use super::model::Change;
+use super::own::{Step, Tile};
 use super::piece_title;
 use crate::media::MediaState;
 use gpui_kit::base::Button as Press;
@@ -42,9 +43,8 @@ fn paint_wheel(bounds: Bounds<Pixels>, window: &mut Window) {
 impl Hangar {
     /// O botão "Aparência". Aberta da conversa, a folha volta ao quadro, que é o que ela muda.
     pub(in crate::app) fn toggle_look_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let open = !self.assistant.board.sheet;
-        self.assistant.board.sheet = open;
-        if open {
+        if !self.close_look_sheet(cx) {
+            self.assistant.board.sheet = true;
             self.leave_board_conversation(cx);
             self.assistant.cards_inbox.open = false;
             let accent = self.board_look().accent.rgb();
@@ -62,6 +62,7 @@ impl Hangar {
             self.assistant.board.picker = Some((state, [changes, moves]));
             self.load_look_pictures(cx);
             self.open_personality(window, cx);
+            self.read_drawing(window, cx);
         }
         cx.notify();
     }
@@ -89,23 +90,47 @@ impl Hangar {
         // Saindo, a folha já devolveu o aviso ao quadro.
         let notices = if open { self.render_board_notices(cx) } else { None };
         let accent: Hsla = rgb(look.accent.rgb()).into();
-        let characters = div().flex().flex_wrap().gap_y(px(8.)).children(READY_CHARACTERS.into_iter().map(|id| {
-            let name = tr_shared(&format!("assistant_character_{id}"), &[]);
-            let selected = look.character.as_str() == id;
-            let drawing = match ready_picture(id).map(|key| board.pictures.get(&key)) {
-                None => AssistantMark::new("assistant-look-orb", 38., MarkMode::Still).colors(accent, accent).into_any_element(),
-                Some(Some(MediaState::Image(image))) => img(image.clone()).h(px(58.)).w(px(70.)).object_fit(ObjectFit::Contain).into_any_element(),
-                Some(Some(MediaState::Failed(_))) => chrome::small_icon(IconName::ImageOff, 18., theme::faint()).into_any_element(),
-                Some(_) => div().into_any_element(),
-            };
-            Press::new(SharedString::from(format!("assistant-look-character-{id}"))).w(px((WIDTH - 2. * PAD) / 4. - 1.)).flex().flex_col().items_center().gap(px(3.)).cursor_pointer()
-                .accessibility_label(name.clone()).aria_selected(selected).disabled(locked)
-                .focus_visible(|s| s.opacity(0.8))
-                .child(ring(selected, 16.).child(div().w(px(74.)).h(px(70.)).rounded(px(12.)).border_1().border_color(theme::border()).bg(theme::raised())
-                    .flex().items_center().justify_center().overflow_hidden().child(drawing)))
-                .child(div().text_size(px(12.)).text_color(theme::text()).child(name))
+        let photo = |image: &Arc<RenderImage>| img(image.clone()).h(px(58.)).w(px(70.)).object_fit(ObjectFit::Contain).into_any_element();
+        let face = |key: Option<String>| match key.map(|key| board.pictures.get(&key)) {
+            None => AssistantMark::new("assistant-look-orb", 38., MarkMode::Still).colors(accent, accent).into_any_element(),
+            Some(Some(MediaState::Image(image))) => photo(image),
+            Some(Some(MediaState::Failed(_))) => chrome::small_icon(IconName::ImageOff, 18., theme::faint()).into_any_element(),
+            Some(_) => div().into_any_element(),
+        };
+        let tile = |id: &str, name: String, selected: bool, face: AnyElement| Press::new(SharedString::from(format!("assistant-look-character-{id}")))
+            .w(px((WIDTH - 2. * PAD) / 4. - 1.)).flex().flex_col().items_center().gap(px(3.)).cursor_pointer()
+            .accessibility_label(name.clone()).aria_selected(selected).disabled(locked)
+            .focus_visible(|s| s.opacity(0.8))
+            .child(ring(selected, 16.).child(div().w(px(74.)).h(px(70.)).rounded(px(12.)).border_1().border_color(theme::border()).bg(theme::raised())
+                .flex().items_center().justify_center().overflow_hidden().child(face)))
+            .child(div().w_full().text_center().whitespace_normal().text_size(px(12.)).text_color(theme::text()).child(name));
+        let mut characters = div().flex().flex_wrap().gap_y(px(8.)).children(READY_CHARACTERS.into_iter().map(|id| {
+            tile(id, tr_shared(&format!("assistant_character_{id}"), &[]), look.character.as_str() == id, face(ready_picture(id)))
                 .on_click(cx.listener(move |this, _, _, cx| this.choose_character(id, cx)))
         }));
+        let makes = self.makes_characters();
+        let own = board.view.as_ref().filter(|_| makes).map_or(&[][..], |view| view.own_characters.as_slice());
+        for (at, image) in own.iter().enumerate() {
+            let id = Character::own(image);
+            let name = tr_shared("assistant_create_mine", &[("n", &(at + 1).to_string())]);
+            characters = characters.child(tile(id.as_str(), name, look.character == id, face(Some(own_picture(image))))
+                .on_click(cx.listener(move |this, _, _, cx| this.choose_character(id.as_str(), cx))));
+        }
+        if makes {
+            let (face, name) = match board.creator.as_ref().map_or(Tile::New, |(creator, _)| creator.read(cx).tile()) {
+                Tile::New => (chrome::small_icon(IconName::Plus, 24., theme::accent()).into_any_element(), "assistant_create_tile"),
+                Tile::Drawing => (chrome::Spinner::new("assistant-look-drawing", IconName::LoaderCircle, px(24.), theme::accent()).into_any_element(), "assistant_create_drawing"),
+                Tile::Ready(Some(image)) => (photo(&image), "assistant_create_ready"),
+                Tile::Ready(None) => (chrome::small_icon(IconName::Sparkles, 22., theme::accent()).into_any_element(), "assistant_create_ready"),
+            };
+            characters = characters.child(tile("new", tr_shared(name, &[]), false, face).on_click(cx.listener(|this, _, window, cx| this.open_creator(Step::Pick, window, cx))));
+        }
+        let worn = look.character.image().filter(|image| own.contains(image)).map(|image| div().mt(px(8.)).flex().child(Button::new("assistant-look-delete-character").ghost().small()
+            .label(tr_shared("assistant_create_delete", &[])).loading(board.erase.loading).disabled(locked || board.erase.loading)
+            .on_click(cx.listener(move |this, _, window, cx| this.ask_delete_character(image.clone(), window, cx)))));
+        let erase_failed = board.erase.failed().map(|reason| div().id("assistant-look-delete-failed").role(Role::Alert).mt(px(6.)).text_size(px(13.)).text_color(theme::warning_text())
+            .whitespace_normal().child(reason));
+        let made = board.made_undo().map(|undo| div().mt(px(8.)).child(self.render_look_change(undo, cx)));
 
         let ready = ACCENTS.iter().any(|(hex, _)| *hex == look.accent.as_str());
         let swatches = div().flex().items_center().gap(px(3.)).children(ACCENTS.into_iter().map(|(hex, name)| {
@@ -144,7 +169,7 @@ impl Hangar {
                 .child(title).children(notices.map(|notices| div().mt(px(12.)).child(notices)))
                 .when(loading, |el| el.child(heading(tr("loading"))))
                 // Sem a aparência da dona, o padrão marcado passaria pela escolha dela.
-                .when(known, |el| el.child(heading(tr_shared("assistant_look_character", &[]))).child(characters)
+                .when(known, |el| el.child(heading(tr_shared("assistant_look_character", &[]))).child(characters).children(worn).children(erase_failed).children(made)
                     .child(heading(tr_shared("assistant_look_color", &[]))).child(swatches)
                     .child(heading(tr_shared("assistant_look_pieces", &[]))).child(pieces)
                     .children(personality.map(|personality| div().child(heading(tr_shared("assistant_personality_title", &[]))).child(personality)))

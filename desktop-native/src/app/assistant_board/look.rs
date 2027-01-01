@@ -5,11 +5,11 @@ use super::super::*;
 use super::{Board, Talk, Undo};
 use crate::media::MediaState;
 use hangar_api::assistant::LOOK_API;
-use hangar_assistant_look::{Look, Patch, READY_CHARACTERS, View as LookView};
+use hangar_assistant_look::{ImageName, Look, Patch, READY_CHARACTERS, View as LookView};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Lado maior dos desenhos e do fundo na memória: o que a tela mostra deles, com folga para a de alta densidade.
-const CHARACTER_SIZE: (u32, u32) = (860, 860);
+pub(super) const CHARACTER_SIZE: (u32, u32) = (860, 860);
 const BACKGROUND_SIZE: (u32, u32) = (2560, 1600);
 
 /// A última aparência lida, com a máquina de onde veio e o nível de API dela, que diz as peças que ela serve.
@@ -23,10 +23,18 @@ pub(super) fn ready_picture(id: &str) -> Option<String> { (id != READY_CHARACTER
 
 /// O desenho do personagem em uso.
 pub(super) fn character_picture(look: &Look) -> Option<String> {
-    match look.character.image() { Some(own) => Some(format!("images/{}", own.as_str())), None => ready_picture(look.character.as_str()) }
+    match look.character.image() { Some(own) => Some(own_picture(&own)), None => ready_picture(look.character.as_str()) }
 }
 
-pub(super) fn background_picture(look: &Look) -> Option<String> { look.background.as_ref().map(|name| format!("images/{}", name.as_str())) }
+pub(super) fn background_picture(look: &Look) -> Option<String> { look.background.as_ref().map(own_picture) }
+
+pub(super) fn own_picture(name: &ImageName) -> String { format!("images/{}", name.as_str()) }
+
+/// As imagens da pessoa que `look` usa e as dos personagens dela, que a folha mostra.
+fn own_pictures(look: &Look, view: Option<&LookView>) -> HashSet<String> {
+    let characters = view.into_iter().flat_map(|view| &view.own_characters).map(own_picture);
+    [character_picture(look), background_picture(look)].into_iter().flatten().chain(characters).filter(|key| key.starts_with("images/")).collect()
+}
 
 /// O arquivo da cópia de um desenho. A chave só tem nome de personagem pronto, igual em toda máquina, ou de imagem já validado, que
 /// duas donas podem repetir. O `-` só separa a dona da imagem: dentro dela, duas donas dariam o mesmo arquivo.
@@ -64,7 +72,7 @@ async fn fetch(api: Option<Api>, key: String, copy: Option<PathBuf>, (w, h): (u3
 }
 
 /// Devolve a memória de vídeo depois da troca: até lá o personagem de antes ainda é pintado, sumindo.
-fn release(images: Vec<Arc<RenderImage>>, cx: &mut App) {
+pub(super) fn release(images: Vec<Arc<RenderImage>>, cx: &mut App) {
     if images.is_empty() { return; }
     cx.spawn(async move |cx| {
         cx.background_executor().timer(motion::CHARACTER_GROW.total()).await;
@@ -111,10 +119,20 @@ impl Board {
         release(gone.into_iter().filter_map(|picture| match picture { MediaState::Image(image) => Some(image), _ => None }).collect(), cx);
     }
 
+    /// A imagem da pessoa que saiu de uso não fica na memória; os personagens prontos e, com a folha Aparência aberta, os dela ficam.
+    fn drop_unused(&mut self, look: &Look, cx: &mut App) {
+        let used = own_pictures(look, self.view.as_ref().filter(|_| self.sheet));
+        self.keep_pictures(|key, _| !key.starts_with("images/") || used.contains(key), cx);
+    }
+
     /// Outra dona: a aparência, a conversa pelo balão e o que se ia gravar eram da anterior.
     pub(in crate::app) fn reset(&mut self, cx: &mut App) {
         (self.view, self.read_error, self.save_error, self.seen_rev, self.talk) = (None, None, None, None, None);
+        self.leaving = None;
         (self.reread, self.reading, self.asked, self.sheet) = (false, false, false, false);
+        if let Some((creator, _)) = self.creator.take() { creator.update(cx, |creator, cx| creator.close(cx)); }
+        self.made = None;
+        self.erase.reset();
         self.queue.clear();
         self.undo.clear();
         self.read_seq += 1;
@@ -221,10 +239,12 @@ impl Hangar {
         });
     }
 
-    fn take_look(&mut self, view: LookView, cx: &mut Context<Self>) {
+    pub(super) fn take_look(&mut self, view: LookView, cx: &mut Context<Self>) {
         let board = &mut self.assistant.board;
         // O que falhou já não vale: o aviso da falha sai junto.
         if board.queue.settle(&view) { board.save_error = None; }
+        if let Some(made) = &mut board.made { made.arrived(&view); }
+        if board.view.as_ref().is_some_and(|old| old.look.character != view.look.character) { board.forget_erase_failure(); }
         (board.view, board.read_error) = (Some(view), None);
         board.settle_undo();
         self.remember_look(cx);
@@ -239,6 +259,7 @@ impl Hangar {
     pub(super) fn change_look(&mut self, change: Change, cx: &mut Context<Self>) {
         let board = &mut self.assistant.board;
         let seen = board.read_look();
+        if matches!(change, Change::Character(_)) { board.forget_erase_failure(); }
         board.queue.push(change, seen);
         board.save_error = None;
         self.load_look_pictures(cx);
@@ -359,7 +380,7 @@ impl Hangar {
         static GENERATION: AtomicU64 = AtomicU64::new(0);
         let Some(key) = self.assistant.owner.clone() else { return };
         let (Some(folder), Some(view)) = (folder(), self.assistant.board.view.clone()) else { return };
-        let used: HashSet<String> = [character_picture(&view.look), background_picture(&view.look)].into_iter().flatten().map(|picture| copy_name(&picture, &key)).collect();
+        let used: HashSet<String> = own_pictures(&view.look, Some(&view)).iter().map(|picture| copy_name(picture, &key)).collect();
         let kept = Remembered { key, view, api: self.assistant_owner().and_then(|m| m.api_level) };
         if self.assistant.board.remembered.as_ref() == Some(&kept) { return; }
         self.assistant.board.remembered = Some(kept.clone());
@@ -372,11 +393,19 @@ impl Hangar {
         }).detach();
     }
 
-    /// A imagem da pessoa que saiu de uso não fica na memória; os personagens prontos ficam, para a folha Aparência.
     fn drop_unused_images(&mut self, cx: &mut Context<Self>) {
         let look = self.board_look();
-        let used = [character_picture(&look), background_picture(&look)];
-        self.assistant.board.keep_pictures(|key, _| !key.starts_with("images/") || used.iter().flatten().any(|used| used == key), cx);
+        self.assistant.board.drop_unused(&look, cx);
+    }
+
+    /// Fecha a folha Aparência; `false`: já estava fechada. Ela sai pintando os personagens da pessoa, que são soltos depois.
+    pub(in crate::app) fn close_look_sheet(&mut self, cx: &mut Context<Self>) -> bool {
+        if !std::mem::take(&mut self.assistant.board.sheet) { return false; }
+        self.assistant.board.leaving = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(motion::BOARD_SHEET.total()).await;
+            let _ = this.update(cx, |this, cx| if !this.assistant.board.sheet { this.drop_unused_images(cx); });
+        }));
+        true
     }
 
     /// Busca o que a tela usa e ainda não tem; com a folha aberta, todos os personagens.
@@ -384,7 +413,10 @@ impl Hangar {
         let look = self.board_look();
         let background = background_picture(&look);
         let mut wanted: Vec<String> = [character_picture(&look), background.clone()].into_iter().flatten().collect();
-        if self.assistant.board.sheet { wanted.extend(READY_CHARACTERS.into_iter().filter_map(ready_picture)); }
+        if self.assistant.board.sheet {
+            wanted.extend(READY_CHARACTERS.into_iter().filter_map(ready_picture));
+            wanted.extend(self.assistant.board.view.iter().flat_map(|view| &view.own_characters).map(own_picture));
+        }
         // Sem a dona, as imagens são as da última conhecida.
         let home = self.assistant.owner.clone().or_else(|| self.assistant.board.remembered.as_ref().map(|kept| kept.key.clone())).unwrap_or_default();
         for key in wanted {
@@ -416,11 +448,11 @@ pub(super) fn read_body<T: serde::de::DeserializeOwned>(what: &str, value: Value
 #[cfg(test)]
 mod tests {
     use super::super::model::Change;
-    use super::{Board, LookView, Remembered, background_picture, character_picture, copy_name, ready_picture, sweep};
+    use super::{Board, LookView, MediaState, Remembered, background_picture, character_picture, copy_name, own_pictures, ready_picture, sweep};
     use hangar_assistant_look::{Accent, Character, ImageName, Look};
 
     fn view(rev: &str) -> LookView {
-        LookView { look: Look::default(), rev: rev.into(), error: None, characters: Vec::new(), images: Vec::new(), undo: None }
+        LookView { look: Look::default(), rev: rev.into(), error: None, characters: Vec::new(), images: Vec::new(), own_characters: Vec::new(), undo: None }
     }
 
     #[test]
@@ -459,6 +491,31 @@ mod tests {
         (look.character, look.background) = (Character::own(&image), Some(image));
         assert_eq!(character_picture(&look).as_deref(), Some("images/gato.png"));
         assert_eq!(background_picture(&look).as_deref(), Some("images/gato.png"));
+    }
+
+    #[test]
+    fn the_characters_of_the_person_stay_while_the_sheet_shows_them() {
+        let image = |name: &str| ImageName::parse(name).expect("nome válido");
+        let look = Look { character: Character::own(&image("gato.png")), background: Some(image("cidade.png")), ..Look::default() };
+        let kept = LookView { own_characters: vec![image("gato.png"), image("cachorro.png")], ..view("r1") };
+        let keys = |list: &[&str]| list.iter().map(|name| format!("images/{name}")).collect::<std::collections::HashSet<_>>();
+        assert_eq!(own_pictures(&look, Some(&kept)), keys(&["gato.png", "cachorro.png", "cidade.png"]));
+        assert_eq!(own_pictures(&look, None), keys(&["gato.png", "cidade.png"]), "fechada, só o que está em uso");
+        assert!(own_pictures(&Look::default(), None).is_empty(), "o pronto não é da pessoa");
+    }
+
+    #[::gpui::test]
+    fn closing_the_sheet_lets_go_of_the_pictures_only_it_showed(cx: &mut gpui::TestAppContext) {
+        let image = |name: &str| ImageName::parse(name).expect("nome válido");
+        let look = Look { character: Character::own(&image("gato.png")), ..Look::default() };
+        let mut board = Board { view: Some(LookView { own_characters: vec![image("gato.png"), image("cachorro.png")], ..view("r1") }), sheet: true, ..Board::default() };
+        for key in ["images/gato.png", "images/cachorro.png", "images/antigo.png", "characters/owl"] { board.pictures.insert(key.into(), MediaState::Loading); }
+        let left = |board: &Board| { let mut keys: Vec<String> = board.pictures.keys().cloned().collect(); keys.sort(); keys };
+        cx.update(|cx| board.drop_unused(&look, cx));
+        assert_eq!(left(&board), ["characters/owl", "images/cachorro.png", "images/gato.png"], "aberta, ela ainda os pinta");
+        board.sheet = false;
+        cx.update(|cx| board.drop_unused(&look, cx));
+        assert_eq!(left(&board), ["characters/owl", "images/gato.png"]);
     }
 
     #[test]

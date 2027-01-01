@@ -42,9 +42,7 @@ fn sha256(bytes: &[u8]) -> [u8; 32] {
 pub fn load(path: &Path, effect: BackgroundEffect, light: bool) -> Result<Arc<RenderImage>, &'static str> {
     // Antes de ler o arquivo e de esperar a vez: `clear` feito depois disso já invalida esta carga.
     let generation = CACHE.lock().unwrap_or_else(|e| e.into_inner()).generation;
-    if std::fs::metadata(path).map_err(|_| "backdrop_missing")?.len() > crate::media::BACKDROP_MAX_BYTES { return Err("backdrop_too_big"); }
-    let bytes = std::fs::read(path).map_err(|_| "backdrop_missing")?;
-    if bytes.len() as u64 > crate::media::BACKDROP_MAX_BYTES { return Err("backdrop_too_big"); }
+    let bytes = crate::media::read_picture(path, crate::media::BACKDROP_MAX_BYTES)?;
     let digest = sha256(&bytes);
     let key = key(effect, light);
     let _loading = LOADING.lock().unwrap_or_else(|e| e.into_inner());

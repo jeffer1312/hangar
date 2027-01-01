@@ -19,7 +19,7 @@ Uso: desktop-native/tools/galeria.sh <tela> [opções]
 Telas disponíveis:
   instalador       Assistente de instalação (todos os estados + comparação com o mock)
   assistant-cards  Painel "Esperando você" do Assistente (grupos, cartões, seleção, Desfazer e vazio)
-  assistant-board  Quadro do Assistente: orbe, robô com a folha Aparência, teal com capivara, imagem de fundo, claro, vazio, erro, dona fora do ar, a personalidade própria, a mudança com Desfazer, a Agenda sem conta e a novidade (sidebar_fixture.py)
+  assistant-board  Quadro do Assistente: orbe, robô com a folha Aparência, teal com capivara, imagem de fundo, claro, vazio, erro, dona fora do ar, a personalidade própria, a mudança com Desfazer, a Agenda sem conta, cada passo do "Criar o meu" personagem, um próprio em uso e a novidade (sidebar_fixture.py)
   computer-steps   Cartão do Computer Use na conversa: rodando, muitas etapas, acabou, parou e a novidade
   costs            Custos com o limite semanal e a página desde a renovação de uma conta (costs_fixture.py)
   new-chat         Caixa de nova conversa da Central: pronta, branch já aberta e os menus de pasta, branch e conta (new_chat_fixture.py)
@@ -521,9 +521,14 @@ run_assistant_board() {
     # A prévia da novidade só abre um tempo depois de o app subir.
     local PREVIEW_WAIT=3
     local fixture_args=() specs=() st open height
-    for st in orbe aparencia capivara fundo claro vazio erro fora-do-ar personalidade mudou agenda; do
+    for st in orbe aparencia capivara fundo claro vazio erro fora-do-ar personalidade mudou agenda criar criar-foto criar-descrever criar-desenhando criar-pronto criar-falhou proprio; do
         open=assistant height=""
-        [[ $st != aparencia && $st != personalidade ]] || open=assistant#look
+        case $st in
+            aparencia | personalidade | proprio) open=assistant#look ;;
+            criar-foto) open=assistant#create:photo ;;
+            criar-descrever) open=assistant#create:describe ;;
+            criar*) open=assistant#create ;;
+        esac
         # A personalidade é o fim da folha, que na altura de fábrica só aparece rolando.
         [[ $st != personalidade || -n ${GALERIA_HEIGHT:-} ]] || height=1000
         specs+=("$st|XDG_CONFIG_HOME='$TMP_ROOT/$SCREEN-fixture/config-assistente-$st' HANGAR_NATIVE_KEEP_MOTION=1 HANGAR_NATIVE_OPEN=$open|5000||$height")

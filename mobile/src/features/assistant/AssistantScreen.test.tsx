@@ -10,7 +10,7 @@ import * as m from '@hangar/core/src/paraglide/messages';
 type List = { onScrollToIndexFailed?: (info: { index: number; averageItemLength: number }) => void; onContentSizeChange?: () => void; onScrollBeginDrag?: () => void };
 type Leave = (event: { data: { action: { type: string } } }) => void;
 const h = vi.hoisted(() => ({ push: vi.fn(), back: vi.fn(), replace: vi.fn(), dispatch: vi.fn(), params: {} as Record<string, string>, held: null as Leave | null,
-  scrollToIndex: vi.fn(), list: {} as List, markdownStyles: new Map<string, Record<string, { fontSize?: number; color?: string }> | undefined>() }));
+  sheetClosed: null as (() => void) | null, scrollToIndex: vi.fn(), list: {} as List, markdownStyles: new Map<string, Record<string, { fontSize?: number; color?: string }> | undefined>() }));
 vi.mock('react-native', async (original) => {
   const native = await original<typeof import('react-native')>();
   return { ...native, FlatList: ({ ref, ...props }: { ref?: Ref<unknown> } & List) => {
@@ -24,7 +24,11 @@ vi.mock('expo-router', () => ({ useRouter: () => ({ push: h.push, back: h.back, 
 // O gesto do iOS e o voltar do Android: `held` é quem os segura.
 vi.mock('expo-router/react-navigation', () => ({ usePreventRemove: (on: boolean, leave: Leave) => { h.held = on ? leave : null; }, useIsFocused: () => true, useHeaderHeight: () => 64 }));
 vi.mock('../../ui/Toast', () => ({ toast: { erro: vi.fn() } }));
-vi.mock('../../ui/Sheet', () => ({ Sheet: ({ children, open }: { children: ReactNode; open?: boolean }) => (open ? createElement('section', null, children) : null) }));
+// `sheetClosed`: a folha nativa terminou de sair da tela; o teste diz quando.
+vi.mock('../../ui/Sheet', () => ({ Sheet: ({ children, open, onDismiss }: { children: ReactNode; open?: boolean; onDismiss?: () => void }) => {
+  if (open) h.sheetClosed = onDismiss ?? null;
+  return open ? createElement('section', null, children) : null;
+} }));
 vi.mock('@react-native-menu/menu', () => ({ MenuView: ({ children }: { children: ReactNode }) => children }));
 // Módulos nativos que o compositor e as bolhas reais puxam; aqui não importam.
 // A abertura do Assistente já vista: a conversa aparece direto.
@@ -34,7 +38,10 @@ vi.mock('expo-glass-effect', async () => ({ GlassView: (await import('react-nati
 vi.mock('expo-linear-gradient', async () => ({ LinearGradient: (await import('react-native')).View }));
 vi.mock('expo-clipboard', () => ({}));
 vi.mock('expo-audio', () => ({ createAudioPlayer: vi.fn() }));
-vi.mock('expo-image-picker', () => ({}));
+// A galeria e a câmera do aparelho.
+const picker = vi.hoisted(() => ({ launchImageLibraryAsync: vi.fn(), launchCameraAsync: vi.fn(), requestCameraPermissionsAsync: async () => ({ granted: true }),
+  UIImagePickerControllerQualityType: { Medium: 1 }, UIImagePickerPreferredAssetRepresentationMode: { Compatible: 'compatible' } }));
+vi.mock('expo-image-picker', () => picker);
 vi.mock('expo-document-picker', () => ({}));
 vi.mock('../../stores/prefs', () => ({ prefs: { getBoolean: () => undefined, getString: () => undefined, set: () => {} } }));
 vi.mock('../ditado/ditadoEstiloStore', () => ({ dictationStyleStore: () => ({ getState: () => ({ pronto: false }) }) }));
@@ -67,6 +74,8 @@ vi.mock('../../chat/draftAttachments', () => ({
 vi.mock('../../net/uploadFromDisk', () => ({
   sendFromDisk: (uri: string) => (url: string, init?: RequestInit) => globalThis.fetch(url, { ...init, body: uri }),
   diskFileSize: async () => 4096,
+  diskUpload: async ({ uri, mime, size }: { uri: string; mime: string; size?: number }) =>
+    ({ type: mime, size, send: (url: string, init?: RequestInit) => globalThis.fetch(url, { ...init, body: uri }) }),
 }));
 vi.mock('react-native-keyboard-controller', async () => ({ KeyboardAvoidingView: (await import('react-native')).View }));
 vi.mock('react-native-enriched-markdown', () => ({ EnrichedMarkdownText: ({ markdown, markdownStyle }: { markdown: string; markdownStyle?: Record<string, { fontSize?: number; color?: string }> }) => {
@@ -133,7 +142,8 @@ const calls = (path: string, method = 'GET') => fetchMock.mock.calls.filter(([ur
 
 beforeEach(() => {
   _resetApiEnvForTests(); _limparEsfriamentoParaTestes(); _resetDiagForTests();
-  h.push.mockReset(); h.back.mockReset(); h.replace.mockReset(); h.dispatch.mockReset(); h.scrollToIndex.mockReset(); h.params = {}; h.held = null; h.markdownStyles.clear();
+  h.push.mockReset(); h.back.mockReset(); h.replace.mockReset(); h.dispatch.mockReset(); h.scrollToIndex.mockReset(); h.params = {}; h.held = null; h.sheetClosed = null; h.markdownStyles.clear();
+  picker.launchImageLibraryAsync.mockReset(); picker.launchCameraAsync.mockReset();
   useSessions.getState().rows = []; useSessions.getState().byServer = []; copies.removed = []; ids.map = new Map(); ids.loading = new Set();
   useAssistantLive.setState({ byServer: {} });
   useAssistantLook.setState({ owner: null, byServer: {} });
@@ -2339,6 +2349,245 @@ it('a personalidade grava no toque, e o Escrever abre o texto, que grava na paus
   expect(host.textContent).toContain(m.assistant_page_count({ count: 11, max: 2000 }));
   await pass(1000);
   expect(sent('/api/assistant/look/personality', 'PUT')).toEqual([{ rev: 't1', text: 'Fale muito.' }]);
+});
+
+const drawingState = (over: Record<string, unknown> = {}) => ({ state: 'idle', id: null, source: null, description: null, error: null, available: true, ...over });
+/** A folha Aparência aberta numa máquina que cria personagens; `drawing` é o que ela responde sobre o desenho. */
+async function openCreator(drawing: Record<string, unknown> = {}, own: string[] = ['character-a.png']) {
+  withBoard();
+  routes['GET /api/client-api'] = () => json({ api: 90 });
+  routes['GET /api/assistant/agenda'] = () => json({ state: 'missing', day: '2027-01-01', time_zone: 'UTC', events: [] });
+  routes['GET /api/assistant/look'] = () => json(lookView({ own_characters: own }));
+  routes['GET /api/assistant/look/drawing'] = () => json(drawingState(drawing));
+  await mount(); await boardShown();
+  await tap(button(m.assistant_look_title()));
+  await until(() => expect(calls('/api/assistant/look/drawing')).not.toHaveLength(0));
+  await settle();
+}
+const picked = (uri: string) => ({ canceled: false, assets: [{ uri, type: 'image', fileName: 'x.png', mimeType: 'image/png', fileSize: 9, width: 1, height: 1 }] });
+const wornFile = (init?: RequestInit) => lookView({ rev: 'r2', undo: 'u1', own_characters: ['character-a.png', 'character-b.png'],
+  look: { ...lookView().look, ...(init ? { character: JSON.parse(String(init.body)).character } : {}) } });
+
+it('máquina anterior ao personagem próprio não o oferece nem pergunta pelo desenho', async () => {
+  withBoard();
+  routes['GET /api/client-api'] = () => json({ api: 89 });
+  routes['GET /api/assistant/agenda'] = () => json({ state: 'missing', day: '2027-01-01', time_zone: 'UTC', events: [] });
+  routes['GET /api/assistant/look'] = () => json(lookView({ own_characters: ['character-a.png'] }));
+  await mount(); await boardShown();
+  await tap(button(m.assistant_look_title()));
+  expect(radio(m.assistant_look_character_robot())).toBeTruthy();
+  expect(radio(m.assistant_create_mine({ n: 1 }))).toBeUndefined();
+  expect(inSheet(m.assistant_create_tile())).toBeUndefined();
+  expect(calls('/api/assistant/look/drawing')).toHaveLength(0);
+});
+
+it('a imagem da pessoa vai para a máquina, já fica em uso e traz o Desfazer', async () => {
+  await openCreator();
+  routes['POST /api/assistant/look/characters'] = () => json({ file: 'character-b.png' });
+  routes['PATCH /api/assistant/look'] = (init) => json(wornFile(init));
+  routes['POST /api/assistant/look/undo'] = () => json(lookView({ rev: 'r3', own_characters: ['character-a.png', 'character-b.png'] }));
+  picker.launchImageLibraryAsync.mockResolvedValue(picked('file:///gato.png'));
+  await tap(inSheet(m.assistant_create_tile()));
+  await tap(inSheet(m.assistant_create_image()));
+  await until(() => expect(radio(m.assistant_create_mine({ n: 2 }))?.getAttribute('aria-checked')).toBe('true'));
+  const [, upload] = calls('/api/assistant/look/characters', 'POST')[0];
+  expect(upload).toMatchObject({ body: 'file:///gato.png', headers: { 'Content-Type': 'image/png' } });
+  expect(sent('/api/assistant/look', 'PATCH')).toEqual([{ rev: 'r1', character: 'own:character-b.png' }]);
+  await until(() => expect(inSheet(m.assistant_create_image())).toBeUndefined());
+  await tap(inSheet(m.comum_desfazer()));
+  await until(() => expect(sent('/api/assistant/look/undo', 'POST')).toEqual([{ id: 'u1' }]));
+});
+
+it('a imagem recusada diz o motivo no diálogo e não troca o personagem', async () => {
+  await openCreator();
+  routes['POST /api/assistant/look/characters'] = () => json({ detail: { code: 'look_image_unsupported', msg: 'tipo não aceito' } }, 415);
+  picker.launchImageLibraryAsync.mockResolvedValue(picked('file:///gato.gif'));
+  await tap(inSheet(m.assistant_create_tile()));
+  await tap(inSheet(m.assistant_create_image()));
+  await until(() => expect(host.querySelector('section [role="alert"]')?.textContent).toBe(m.assistant_look_image_unsupported()));
+  expect(inSheet(m.assistant_create_image())).toBeTruthy();
+  expect(calls('/api/assistant/look', 'PATCH')).toHaveLength(0);
+});
+
+it('a foto só é pedida depois do aviso, e o desenho é acompanhado até ficar pronto e ser usado', async () => {
+  await openCreator();
+  await tap(inSheet(m.assistant_create_tile()));
+  await tap(inSheet(m.assistant_create_photo()));
+  expect(host.textContent).toContain(m.assistant_create_photo_notice());
+  expect(picker.launchCameraAsync).not.toHaveBeenCalled();
+  routes['POST /api/assistant/look/drawing'] = () => json(drawingState({ state: 'drawing', id: 'd1', source: 'photo' }));
+  picker.launchCameraAsync.mockResolvedValue(picked('file:///eu.jpg'));
+  vi.useFakeTimers();
+  await tap(inSheet(m.assistant_create_take_photo()));
+  await until(() => expect(host.textContent).toContain(m.assistant_create_drawing_hint()));
+  expect(calls('/api/assistant/look/drawing', 'POST')[0][1]).toMatchObject({ body: 'file:///eu.jpg', headers: { 'Content-Type': 'image/png' } });
+  routes['GET /api/assistant/look/drawing'] = () => json(drawingState({ state: 'ready', id: 'd1', source: 'photo' }));
+  await pass(2000);
+  await until(() => expect(inSheet(m.assistant_create_use())).toBeTruthy());
+  // A foto já foi apagada: outro desenho pede outra foto.
+  expect(inSheet(m.assistant_create_again())).toBeUndefined();
+  expect(inSheet(m.assistant_create_pick_other())).toBeTruthy();
+  const reads = calls('/api/assistant/look/drawing').length;
+  await pass(10_000);
+  expect(calls('/api/assistant/look/drawing')).toHaveLength(reads);
+  routes['POST /api/assistant/look/drawing/use'] = () => json(lookView({ rev: 'r2', undo: 'u1', own_characters: ['character-a.png', 'character-b.png'],
+    look: { ...lookView().look, character: 'own:character-b.png' } }));
+  await tap(inSheet(m.assistant_create_use()));
+  await until(() => expect(radio(m.assistant_create_mine({ n: 2 }))?.getAttribute('aria-checked')).toBe('true'));
+  expect(sent('/api/assistant/look/drawing/use', 'POST')).toEqual([{ id: 'd1', rev: 'r1' }]);
+  await until(() => expect(inSheet(m.assistant_create_use())).toBeUndefined());
+  expect(inSheet(m.assistant_create_tile())).toBeTruthy();
+});
+
+it('fechar não cancela: a casa da grade diz em que pé está, e tocar nela volta ao desenho, que se cancela ali', async () => {
+  await openCreator({ state: 'drawing', id: 'd1', source: 'description', description: 'Um gato' });
+  await until(() => expect(inSheet(m.assistant_create_drawing())).toBeTruthy());
+  await tap(inSheet(m.assistant_create_drawing()));
+  expect(host.textContent).toContain(m.assistant_create_drawing_hint());
+  // O do cartão; o primeiro é o fundo.
+  expect(sheetButtons(m.native_close())).toHaveLength(2);
+  await tap(sheetButtons(m.native_close())[1]);
+  expect(host.textContent).not.toContain(m.assistant_create_drawing_hint());
+  expect(calls('/api/assistant/look/drawing', 'DELETE')).toHaveLength(0);
+  await tap(inSheet(m.assistant_create_drawing()));
+  routes['DELETE /api/assistant/look/drawing'] = () => json(drawingState());
+  await tap(inSheet(m.comum_cancelar()));
+  await until(() => expect(inSheet(m.assistant_create_describe())).toBeTruthy());
+  expect(inSheet(m.assistant_create_tile())).toBeTruthy();
+});
+
+it('a descrição não enviada continua lá depois de fechar a folha, e o de novo manda a mesma', async () => {
+  await openCreator();
+  const field = () => host.querySelector<HTMLTextAreaElement>(`section textarea[aria-label="${m.assistant_create_describe_field()}"]`)!;
+  const describe = async () => { await tap(inSheet(m.assistant_create_tile())); await tap(inSheet(m.assistant_create_describe())); };
+  await describe();
+  expect(inSheet(m.assistant_create_draw())?.disabled).toBe(true);
+  await act(async () => { field().value = 'Um gato de astronauta'; field().dispatchEvent(new Event('input', { bubbles: true })); });
+  await act(async () => h.sheetClosed!());
+  expect(host.querySelector('section')).toBeNull();
+  await tap(button(m.assistant_look_title()));
+  await describe();
+  expect(field().value).toBe('Um gato de astronauta');
+  routes['POST /api/assistant/look/drawing'] = () => json(drawingState({ state: 'failed', id: 'd1', source: 'description', description: 'Um gato de astronauta',
+    error: { code: 'look_drawing_failed', msg: 'o programa caiu' } }));
+  await tap(inSheet(m.assistant_create_draw()));
+  await until(() => expect(host.textContent).toContain('o programa caiu'));
+  expect(host.textContent).toContain(m.assistant_create_err_failed());
+  await tap(inSheet(m.assistant_create_again()));
+  await until(() => expect(sent('/api/assistant/look/drawing', 'POST')).toEqual(Array(2).fill({ description: 'Um gato de astronauta' })));
+});
+
+it('o pedido recusado porque outro aparelho já desenha mostra esse desenho', async () => {
+  await openCreator();
+  await tap(inSheet(m.assistant_create_tile()));
+  await tap(inSheet(m.assistant_create_photo()));
+  routes['POST /api/assistant/look/drawing'] = () => json({ detail: { code: 'look_drawing_busy', msg: 'x' } }, 409);
+  routes['GET /api/assistant/look/drawing'] = () => json(drawingState({ state: 'drawing', id: 'd9', source: 'description', description: 'Uma arara' }));
+  picker.launchImageLibraryAsync.mockResolvedValue(picked('file:///eu.jpg'));
+  vi.useFakeTimers();
+  await tap(inSheet(m.assistant_create_pick_photo()));
+  await until(() => expect(host.textContent).toContain(m.assistant_create_drawing_hint()));
+  expect(host.textContent).toContain(m.assistant_create_err_busy());
+  // Terminado o do outro aparelho, a recusa não vale mais, e o passo da foto não volta.
+  routes['GET /api/assistant/look/drawing'] = () => json(drawingState({ state: 'ready', id: 'd9', source: 'description', description: 'Uma arara' }));
+  await pass(2000);
+  await until(() => expect(inSheet(m.assistant_create_use())).toBeTruthy());
+  expect(host.textContent).not.toContain(m.assistant_create_err_busy());
+});
+
+it('o desenho que começou em outro aparelho aparece ao abrir o diálogo', async () => {
+  await openCreator();
+  routes['GET /api/assistant/look/drawing'] = () => json(drawingState({ state: 'drawing', id: 'd9', source: 'description', description: 'Uma arara' }));
+  await tap(inSheet(m.assistant_create_tile()));
+  await until(() => expect(host.textContent).toContain(m.assistant_create_drawing_hint()));
+});
+
+it.each([
+  ['que entrou mostra o desenho, sem erro', { state: 'drawing', id: 'd2', source: 'description', description: 'Um gato' }, true],
+  ['que não entrou diz o erro e mantém o texto', {}, false],
+])('o pedido sem resposta %s', async (_, after, entered) => {
+  definirSemPrazo(() => true);
+  await openCreator();
+  await tap(inSheet(m.assistant_create_tile()));
+  await tap(inSheet(m.assistant_create_describe()));
+  const field = () => host.querySelector<HTMLTextAreaElement>(`section textarea[aria-label="${m.assistant_create_describe_field()}"]`);
+  await act(async () => { field()!.value = 'Um gato'; field()!.dispatchEvent(new Event('input', { bubbles: true })); });
+  routes['POST /api/assistant/look/drawing'] = () => { throw new TypeError('sem rede'); };
+  routes['GET /api/assistant/look/drawing'] = () => json(drawingState(after));
+  const before = calls('/api/assistant/look/drawing').length;
+  await tap(inSheet(m.assistant_create_draw()));
+  await until(() => expect(calls('/api/assistant/look/drawing').length).toBeGreaterThan(before));
+  await settle();
+  expect(host.textContent!.includes(m.assistant_create_drawing_hint())).toBe(entered);
+  expect(host.querySelector('section [role="alert"]') === null).toBe(entered);
+  expect(field()?.value).toBe(entered ? undefined : 'Um gato');
+});
+
+it('a imagem que falha com o diálogo fechado diz o motivo na próxima abertura', async () => {
+  await openCreator();
+  let answer!: (response: Response) => void;
+  routes['POST /api/assistant/look/characters'] = () => new Promise<Response>((resolve) => { answer = resolve; });
+  picker.launchImageLibraryAsync.mockResolvedValue(picked('file:///gato.gif'));
+  await tap(inSheet(m.assistant_create_tile()));
+  await tap(inSheet(m.assistant_create_image()));
+  await until(() => expect(calls('/api/assistant/look/characters', 'POST')).toHaveLength(1));
+  await tap(inSheet(m.native_close()));
+  await act(async () => answer(json({ detail: { code: 'look_image_too_large', msg: 'x' } }, 413)));
+  await settle();
+  await tap(inSheet(m.assistant_create_tile()));
+  await until(() => expect(host.textContent).toContain(m.assistant_look_image_too_large()));
+});
+
+it('cancelar a galeria relê o desenho que a escolha deixou de ler', async () => {
+  await openCreator();
+  await tap(inSheet(m.assistant_create_tile()));
+  await settle();
+  let choose!: (value: unknown) => void;
+  picker.launchImageLibraryAsync.mockReturnValue(new Promise((resolve) => { choose = resolve; }));
+  await tap(inSheet(m.assistant_create_image()));
+  routes['GET /api/assistant/look/drawing'] = () => json(drawingState({ state: 'drawing', id: 'd9', source: 'photo' }));
+  await act(async () => choose({ canceled: true, assets: null }));
+  await until(() => expect(host.textContent).toContain(m.assistant_create_drawing_hint()));
+});
+
+it.each([
+  ['a descrição', { source: 'description', description: 'Um gato' }, m.assistant_create_again],
+  ['a foto', { source: 'photo' }, m.assistant_create_pick_other],
+])('sem conta do Codex, refazer %s diz o que falta em vez de pedir', async (_, drawing, label) => {
+  await openCreator({ state: 'ready', id: 'd1', available: false, ...drawing });
+  await tap(inSheet(m.assistant_create_ready()));
+  await tap(inSheet(label()));
+  expect(host.textContent).toContain(m.assistant_create_no_codex());
+  expect(calls('/api/assistant/look/drawing', 'POST')).toHaveLength(0);
+  await tap(inSheet(m.comum_voltar()));
+  expect(inSheet(m.assistant_create_use())).toBeTruthy();
+});
+
+it('sem conta do Codex, a foto diz o que falta, e o Conectar abre as contas com a folha já fechada', async () => {
+  await openCreator({ available: false });
+  await tap(inSheet(m.assistant_create_tile()));
+  await tap(inSheet(m.assistant_create_photo()));
+  expect(host.textContent).toContain(m.assistant_create_no_codex());
+  expect(inSheet(m.assistant_create_take_photo())).toBeUndefined();
+  await tap(inSheet(m.assistant_create_connect_codex()));
+  expect(host.querySelector('section')).toBeNull();
+  expect(h.push).not.toHaveBeenCalled();
+  await act(async () => h.sheetClosed!());
+  expect(h.push).toHaveBeenCalledWith('/config/contas');
+});
+
+it('o personagem da pessoa em uso se apaga depois de confirmar', async () => {
+  await openCreator();
+  expect(inSheet(m.assistant_create_delete())).toBeUndefined();
+  routes['PATCH /api/assistant/look'] = (init) => json(wornFile(init));
+  await tap(radio(m.assistant_create_mine({ n: 1 })));
+  const ask = vi.spyOn(Alert, 'alert').mockImplementation(() => {});
+  await tap(inSheet(m.assistant_create_delete()));
+  expect(calls('/api/assistant/look/images/character-a.png', 'DELETE')).toHaveLength(0);
+  routes['DELETE /api/assistant/look/images/character-a.png'] = () => json(lookView({ rev: 'r3', own_characters: [] }));
+  await act(async () => ask.mock.calls[0][2]!.find((b) => b.style === 'destructive')!.onPress!());
+  await until(() => expect(radio(m.assistant_create_mine({ n: 1 }))).toBeUndefined());
+  expect(radio(m.assistant_look_character_orb())?.getAttribute('aria-checked')).toBe('true');
 });
 
 it('máquina que ainda não segue a personalidade não a oferece', async () => {

@@ -24,6 +24,8 @@ mod voice_support;
 mod workspace_fixture;
 
 mod accounts_catalog;
+#[cfg(unix)]
+mod assistant_drawing;
 mod assistant_enable;
 mod assistant_look;
 mod assistant_mcp;

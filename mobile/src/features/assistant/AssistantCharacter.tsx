@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { Animated as NativeAnimated, View, type ImageStyle, type StyleProp } from 'react-native';
-import { Image } from 'expo-image';
+import { Image, type ImageProps } from 'expo-image';
 import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withSpring, withTiming } from 'react-native-reanimated';
 import { StyleSheet } from 'react-native-unistyles';
-import { assistantCharacterUrl, fileAuthHeader, type AssistantLook, type Server } from '@hangar/core';
+import { assistantCharacterUrl, assistantDrawingUrl, fileAuthHeader, type AssistantLook, type Server } from '@hangar/core';
 import { useRouteBase } from '../../net/routeBase';
 import { loopCurve, useNativeLoop } from '../../ui/useNativeLoop';
 import { VoiceOrb } from '../voice/VoiceOrb';
@@ -20,17 +20,26 @@ export const CHARACTER_NAMES: Readonly<Record<string, () => string>> = {
   pilot: m.assistant_look_character_pilot, domo: m.assistant_look_character_domo, mechanic: m.assistant_look_character_mechanic,
 };
 
-/** Uma imagem da aparência, da máquina do Assistente: um personagem ou `own:<arquivo>`. `cacheKey` sem o endereço: a guardada no aparelho serve por qualquer rota, e com a máquina fora. */
+/** Uma imagem da máquina do Assistente. `cacheKey` diz qual é, sem o endereço: a guardada no aparelho serve por qualquer rota, e com a máquina fora. */
+function MachineImage({ server, url, cacheKey, ...props }: { server: Server; url: (server: Server) => string; cacheKey: string } & Omit<ImageProps, 'source' | 'transition'>) {
+  const base = useRouteBase(server);
+  const reduced = useReducedMotion();
+  const source = useMemo(() => ({ uri: url(server), headers: fileAuthHeader(server), cacheKey }), [server, base, cacheKey]);
+  return <Image {...props} source={source} transition={reduced ? 0 : 180} />;
+}
+
+/** Uma imagem da aparência: um personagem ou `own:<arquivo>`. */
 export function LookImage({ server, image, fit, style, onError }: {
   server: Server; image: string; fit: 'contain' | 'cover'; style: StyleProp<ImageStyle>; onError?: () => void;
 }) {
-  const base = useRouteBase(server);
-  const reduced = useReducedMotion();
-  const source = useMemo(() => ({
-    uri: assistantCharacterUrl(server, image), headers: fileAuthHeader(server), cacheKey: `assistant-look:${server.id}:${image}`,
-  }), [server, base, image]);
-  return <Image source={source} contentFit={fit} transition={reduced ? 0 : 180} style={style} onError={onError}
+  return <MachineImage server={server} url={(s) => assistantCharacterUrl(s, image)} cacheKey={`assistant-look:${server.id}:${image}`} contentFit={fit} style={style} onError={onError}
     accessible={false} importantForAccessibility="no-hide-descendants" />;
+}
+
+/** O desenho pronto que ainda não foi usado. Fica só na memória: descartado, ele some também do aparelho. */
+export function DrawingImage({ server, id, label, style, onError }: { server: Server; id: string; label: string; style: StyleProp<ImageStyle>; onError: () => void }) {
+  return <MachineImage server={server} url={(s) => assistantDrawingUrl(s, id)} cacheKey={`assistant-drawing:${server.id}:${id}`} cachePolicy="memory" contentFit="contain" style={style} onError={onError}
+    accessible accessibilityRole="image" accessibilityLabel={label} />;
 }
 
 /** Quem acabou de ser escolhido chega crescendo; o que já estava na tela não. */
