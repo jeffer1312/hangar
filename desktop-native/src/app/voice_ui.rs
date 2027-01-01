@@ -6,7 +6,7 @@ mod orb;
 mod orb_stage;
 use cards::{Doing, DoneItem, ProviderRow, Unfulfilled, VoiceSession, google_checking, parse_doing, parse_done, parse_unfulfilled, provider_rows, read_voice_memory, voice_offered};
 pub(super) use cards::VoiceMemory;
-pub(crate) use orb::{OrbPose, OrbState, orb_face};
+pub(crate) use orb::{OrbPose, OrbState, orb_face, paint_rest as paint_rest_orb};
 pub(crate) use cards::{DoneItem as VoiceDoneItem, done_card, done_rows, provider_card, provider_track};
 use serde::{Deserialize, Serialize};
 use gpui_kit::component::{select::{Select, SelectEvent, SelectState}, searchable_list::SearchableListItem};

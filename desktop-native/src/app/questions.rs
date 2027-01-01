@@ -323,6 +323,14 @@ fn context_block(view: Entity<TextViewState>) -> Div {
     div().rounded_md().bg(theme::raised()).px_3().py_2().text_sm().child(TextView::new(&view).selectable(true).scrollable(false).on_link_click(open_web_link))
 }
 
+/// As opções do menu do terminal que dá para responder fora da conversa: de escolha única, com o pedido identificado.
+pub(super) fn menu_answers(session: &SessionInfo) -> Vec<String> {
+    // Sessão só de leitura (par de fora): o servidor recusa a resposta.
+    if session.read_only() || session.interaction_id.is_none() || session.question.is_none() || list_form(session).is_some() { return Vec::new(); }
+    // Menu de várias marcas pede marcar e confirmar no terminal.
+    session.options.clone().filter(|options| !options.iter().any(|option| interaction::checkbox(option).is_some())).unwrap_or_default()
+}
+
 fn waiting(session: &SessionInfo) -> bool { session.state == "awaiting_input" || session.pending_questions > 0 }
 
 /// O formulário sem a moldura: o cartão de cima e o painel o emolduram cada um do seu jeito.
@@ -649,6 +657,27 @@ impl Hangar {
         self.send_member(key, server, name, "answer", body, Action::Answer.seconds(), cx);
     }
 
+    /// O andamento da resposta dada a uma sessão fora da conversa dela, se é falha, e se ela ainda segura os botões.
+    pub(super) fn member_status(&self, key: &str) -> (Option<(String, bool)>, bool) {
+        let Some(item) = self.member_asks.get(key) else { return (None, false) };
+        let status = if let Some(error) = &item.error { Some((error.clone(), true)) }
+            else if item.sending { Some((tr("sending"), false)) }
+            else if item.sent() { Some((tr("option_sent"), false)) }
+            else { None };
+        (status, item.busy())
+    }
+
+    /// Responde o menu do terminal de uma sessão que não está aberta. `index` conta a partir de 0.
+    pub(super) fn answer_session_menu(&mut self, target: &Target, session: &SessionInfo, index: usize, cx: &mut Context<Self>) {
+        let (key, Some(id)) = (target.id(), session.interaction_id.clone()) else { return };
+        if self.member_asks.get(&key).is_none_or(|item| item.seen != id) {
+            self.member_asks.insert(key.clone(), MemberAsk { seen: id.clone(), ..Default::default() });
+        }
+        // `/select` conta as opções a partir de 1, como o menu do terminal.
+        let body = json!({"option": index + 1, "interaction_id": id});
+        self.send_member(&key, &target.server, &target.name, "select", body, Action::Select(index + 1).seconds(), cx);
+    }
+
     /// Um envio por vez por item; a recusa fica no item, e o sucesso o segura até a lista dizer que a pergunta acabou.
     #[allow(clippy::too_many_arguments)]
     fn send_member(&mut self, key: &str, server: &str, name: &str, path: &'static str, body: Value, seconds: u64, cx: &mut Context<Self>) {
@@ -790,7 +819,22 @@ impl Hangar {
 #[cfg(test)]
 mod tests {
     use super::{card, field, member_context, new_input, reopen_pill, CONTEXT_CHARS};
-    use crate::api::dto::ChatEvent;
+    use crate::api::dto::{ChatEvent, SessionInfo};
+    use serde_json::json;
+
+    #[test]
+    fn only_an_identified_single_choice_menu_is_answered_outside_the_conversation() {
+        let session = |extra: serde_json::Value| -> SessionInfo {
+            let mut body = json!({"name": "portal-web", "state": "awaiting_input", "question": "Posso apagar?", "options": ["Pode apagar", "Deixa"], "interaction_id": "q1"});
+            body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            serde_json::from_value(body).unwrap()
+        };
+        assert_eq!(super::menu_answers(&session(json!({}))), ["Pode apagar", "Deixa"]);
+        for (why, extra) in [("sem id do pedido", json!({"interaction_id": null})), ("várias marcas", json!({"options": ["[ ] Site", "[x] Loja"]})), ("par de fora", json!({"guest_kind": "pair"})),
+            ("formulário", json!({"ask_form": {"interaction_id": "f1", "questions": [{"header": "H", "question": "Qual?", "multiSelect": false, "options": [{"label": "A"}]}]}}))] {
+            assert!(super::menu_answers(&session(extra)).is_empty(), "{why}");
+        }
+    }
 
     #[test]
     fn member_context_takes_the_last_agent_text_and_keeps_its_end() {

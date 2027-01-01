@@ -7,6 +7,8 @@ use super::*;
 use super::costs::page_frame;
 #[path = "assistant_cards.rs"]
 mod cards;
+#[path = "assistant_board/mod.rs"]
+mod board;
 #[path = "assistant_done.rs"]
 mod done;
 #[path = "assistant_feed.rs"]
@@ -30,6 +32,7 @@ mod round_steps;
 mod page;
 pub(crate) use page::{engine_chip, engine_row};
 pub(crate) use page::{radio_dot, tag};
+pub(crate) use board::{CharacterFace, Weight as BoardWeight, board_item, mix_colors, page_button, piece_card, speech};
 use feed::{Block, cited_ids, split_cited, summary_frame};
 use mark::{AssistantMark, MarkMode};
 use std::time::Instant;
@@ -270,6 +273,8 @@ pub(super) struct Assistant {
     pub(super) cards_inbox: cards::CardsInbox,
     /// "Esperando você": as pendências abertas da dona e os envios que ainda dá para desfazer.
     pub(super) inbox: inbox::Inbox,
+    /// O quadro: a aparência que a pessoa escolheu e as peças.
+    pub(super) board: board::Board,
     /// O que espera o dono por máquina, do evento (`None` em servidor antigo → vale `open_cards`).
     inbox_counts: HashMap<String, Option<usize>>,
     /// O estado da página Configurações › Assistente.
@@ -705,7 +710,8 @@ impl Hangar {
         if is_owner && event.unseen_cards.is_some_and(|n| n > 0) {
             self.mark_assistant_seen(cx);
         }
-        if self.assistant.open && self.assistant.cards_inbox.open && is_owner && (list_moved || event.messages_changed) && !self.inbox_sending() { self.reload_inbox(true, cx); }
+        if is_owner { self.look_moved(event.look_rev.as_ref(), cx); }
+        if self.inbox_in_sight() && is_owner && (list_moved || event.messages_changed) && !self.inbox_sending() { self.reload_inbox(true, cx); }
         if event.messages_changed && watching && is_owner {
             if self.assistant.open { self.load_assistant_news(cx); }
             // O evento não diz se a rodada começou ou acabou (o "lendo…"): o estado é relido a cada um.
@@ -726,6 +732,8 @@ impl Hangar {
         self.close_popups();
         self.command_panel = false;
         (self.assistant.open, self.assistant.selected, self.assistant.notice) = (true, self.assistant_selected(), None);
+        let board = &mut self.assistant.board;
+        (board.conversation, board.talking, board.sheet) = (false, false, false);
         if self.assistant.input.is_none() {
             // O mesmo campo do compositor das sessões: cresce até 10 linhas, Enter envia e Shift+Enter quebra a linha.
             let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 10).submit_on_enter(true).placeholder(tr("assistant_placeholder")));
@@ -748,8 +756,9 @@ impl Hangar {
         if self.assistant.owner.is_some() {
             self.load_assistant_news(cx);
             self.mark_assistant_seen(cx);
-            if self.assistant.cards_inbox.open { self.reload_inbox(true, cx); }
+            if self.assistant.cards_inbox.open && !self.assistant_supports_look() { self.reload_inbox(true, cx); }
         }
+        self.load_board(cx);
         self.sync_assistant_pendings(cx);
         cx.notify();
     }
@@ -771,6 +780,7 @@ impl Hangar {
 
     /// Pergunta a cada máquina própria; a dona é a ligada primeiro. A resposta anterior de cada uma segue valendo até a nova.
     pub(super) fn discover_assistant(&mut self, cx: &mut Context<Self>) {
+        self.recall_look(cx);
         self.assistant.seq += 1;
         let mut before: HashMap<String, Machine> = self.assistant.machines.drain(..).map(|m| (m.key.clone(), m)).collect();
         self.assistant.machines = self.worktree_sources().into_iter()
@@ -840,6 +850,7 @@ impl Hangar {
     /// mantém a dona atual (para não apagar a conversa à toa), mas já adota uma máquina ativa se não havia dona
     /// (ou se a anterior desligou) sem travar a tela em "Desligado" pelo timeout dos demais.
     fn assistant_settle_owner(&mut self, cx: &mut Context<Self>) {
+        self.forget_moved_look();
         let has_pending = !self.assistant.pending.is_empty();
         let old_owner = self.assistant.owner.clone();
         let owner = resolve_owner(&self.assistant.machines, old_owner.as_deref(), &self.assistant.pending);
@@ -857,6 +868,7 @@ impl Hangar {
             a.rounds.clear();
             a.cards_inbox.reset();
             a.inbox.reset();
+            a.board.reset();
             a.mention.retarget_for_owner(old_owner.as_deref(), new_owner.as_deref(), &ids);
             (a.pendings, a.pendings_rev, a.pendings_read_rev, a.pending_menu, a.reply_edit) = (HashMap::new(), None, None, None, None);
         }
@@ -869,7 +881,9 @@ impl Hangar {
             else { self.forget_assistant_uploads(&self.assistant_attachment_ids()); }
         }
         if !has_pending {
-            let beta = self.assistant_beta_machine().and_then(|m| m.status.ready()).is_some_and(|s| s.settings.beta);
+            let beta = self.assistant_beta_machine().and_then(|m| m.status.ready()).is_some_and(|s| s.settings.beta)
+                // A dona conhecida fora do ar: a página diz qual é, no lugar de sumir.
+                || self.board_away().is_some();
             self.assistant.beta = beta;
             // Fora do Beta a página não fica aberta; servidor antigo, sem o campo, conta como fora.
             if !beta { self.assistant.open = false; }
@@ -879,6 +893,8 @@ impl Hangar {
         }
         if self.assistant.owner.is_some() {
             if read && self.assistant.open { self.load_assistant_messages(cx); }
+            // Sem troca, a versão dela pode ter chegado só agora.
+            if (changed || self.assistant.board.unread()) && self.assistant.open { self.load_board(cx); }
             self.mark_assistant_seen(cx);
         }
         cx.notify();
@@ -1055,6 +1071,7 @@ impl Hangar {
             }
         }
         self.assistant.busy.insert("send".into());
+        self.assistant.board.talking = self.assistant_board_shown();
         self.assistant.notice = None;
         self.action_feedback.remove(&key);
         let chosen = super::mention::reconcile_mentions(&text, std::mem::take(&mut self.assistant.mention.chosen));
@@ -1448,7 +1465,9 @@ impl Hangar {
         let view = self.assistant_view();
         let header = self.render_assistant_header(&view, cx);
         let retry = cx.listener(|this, _, _, cx| this.discover_assistant(cx));
+        let away = self.board_away();
         let (body, ready) = match &view {
+            _ if away.is_some() => (None, None),
             // Texto parado, como o "Carregando" da conversa: sem peça animada que siga girando depois.
             View::Loading => (Some(in_column(div().py_2().text_sm().text_color(theme::muted()).child(tr("loading"))).into_any_element()), None),
             View::NoMachine => (Some(assistant_error(tr("assistant_err_no_machine"), retry).into_any_element()), None),
@@ -1463,14 +1482,16 @@ impl Hangar {
         let view_ready = matches!(view, View::Ready(..));
         let (body, bottom) = match (body, ready) {
             (Some(body), _) => (body, None),
+            (None, Some((_, _, composer))) if self.assistant_board_shown() => (self.render_board(Some(composer), None, window, cx), None),
             (None, Some((apps, typing, composer))) => (self.render_assistant_feed(apps, typing, window, cx), Some(composer)),
-            (None, None) => (div().into_any_element(), None),
+            (None, None) => (self.render_board(None, away, window, cx), None),
         };
         let drawer = if view_ready { self.render_assistant_cards_drawer(window, cx) } else { None };
         let main = div().flex_1().min_w_0().h_full().flex().flex_col().child(header)
             .child(div().flex_1().min_h_0().flex().flex_col().child(body))
             .children(bottom);
-        page_frame(div().size_full().flex().flex_row().child(main).children(drawer))
+        let sheet = if view_ready { self.render_look_sheet(window, cx) } else { None };
+        page_frame(div().relative().size_full().overflow_hidden().flex().flex_row().child(main).children(drawer).children(sheet))
     }
 
     /// O cabeçalho da sessão: avatar ✦, nome, máquina, a descrição embaixo e, à direita, o selo de estado, Rodar agora
@@ -1514,6 +1535,15 @@ impl Hangar {
             chrome::icon_button("assistant-settings", IconName::Settings, tr("assistant_settings_title"), cx)
                 .on_click(cx.listener(|this, _, window, cx| this.open_settings(super::settings::Page::Assistant, window, cx))).into_any_element(),
         ]);
+        let look = (ready.is_some() && self.assistant_supports_look()).then(|| {
+            let (conversation, sheet) = (self.assistant.board.conversation, self.assistant.board.sheet);
+            let open = Button::new("assistant-look").outline().h(px(34.)).px(px(13.)).rounded(px(10.)).selected(sheet)
+                .icon(Icon::new(IconName::Palette).size(px(18.))).label(tr_shared("assistant_look_open", &[]))
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_look_sheet(window, cx)));
+            [Button::new("assistant-conversation").ghost().small().icon(IconName::MessageSquare).label(tr_shared("assistant_board_conversation", &[])).selected(conversation)
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_board_conversation(cx))).into_any_element(),
+                popup::anchor(div().flex_shrink_0(), crate::tour::anchors::ASSISTANT_LOOK).child(open).into_any_element()]
+        });
         div().h(px(SESSION_HEADER_HEIGHT)).pl(px(20.)).pr(px(12.)).flex_shrink_0().flex().items_center().gap(px(12.))
             .when(theme::is_floating(), |el| el.mx(px(4.)))
             .child(avatar)
@@ -1525,6 +1555,7 @@ impl Hangar {
             .children(chip)
             .children(inbox_btn)
             .children(actions.into_iter().flatten())
+            .children(look.into_iter().flatten())
     }
 
     fn render_assistant_notice(&self) -> Option<Stateful<Div>> {
@@ -1813,6 +1844,7 @@ impl Hangar {
         let Some(input) = self.assistant.input.clone() else { return div().into_any_element() };
         let key = assistant_key();
         let beta = appearance::conversation_beta();
+        let board = self.assistant_board_shown();
         let sending = self.assistant.busy.contains("send");
         let uploading = self.uploading.contains_key(&key);
         let attached = self.attachments.get(&key).is_some_and(|list| !list.is_empty());
@@ -1837,38 +1869,50 @@ impl Hangar {
         let [_, attach, _] = composer_icons(cx);
         let attach = attach.disabled(sending || uploading).on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)));
         let use_pill_button = match appearance::get().composer_button {
-            appearance::ComposerButton::Auto => beta,
+            appearance::ComposerButton::Auto => beta && !board,
             appearance::ComposerButton::Pill => true,
             appearance::ComposerButton::Circle => false,
         };
         let ready = !empty && !sending && !uploading && !mic.recording && !mic.transcribing;
         let label = tr(if sending { "sending" } else { "send" });
-        let action = if use_pill_button { beta_send_button(ready, label, cx) } else { send_button("assistant-send", ready, label, cx) }
+        let send = || if use_pill_button { beta_send_button(ready, label, cx) } else { send_button("assistant-send", ready, label, cx).when(board, |el| el.size(px(38.))) };
+        // No quadro, o Enviar tem a cor que a pessoa escolheu.
+        let action = match self.board_paint().filter(|_| ready) { Some(colors) => theme::with_page(&colors, send), None => send() }
             .on_click(cx.listener(|this, _, window, cx| this.send_assistant_message(window, cx)));
         let mention_popup = self.render_assistant_mention_popup(window, cx);
+        let (above, inline) = if board { (None, Some(field)) } else { (Some(field), None) };
         let card = composer_card(focused)
             .when(beta, |el| el.rounded(px(16.)).pl(px(19.)).pr(px(10.)))
+            .when(board, |el| el.rounded(px(18.)).pl(px(19.)).pr(px(10.)).py(px(10.)))
             .children(self.render_attachments(&key, cx))
             .children(self.render_assistant_mention_tray(sending, window, cx))
-            .child(field)
+            .children(above)
             .children(self.render_voices(&key, cx))
-            .child(composer_control_row([attach.into_any_element(), microphone.into_any_element()], Vec::<AnyElement>::new(), action));
+            .child(if board {
+                // Baixo, para sobrar quadro: os botões ficam na linha do texto e no pé dele quando ele cresce.
+                div().flex().items_end().gap(px(6.)).child(div().flex_1().min_w_0().min_h(px(38.)).flex().flex_col().justify_center().children(inline))
+                    .child(div().h(px(38.)).flex_shrink_0().flex().items_center().gap(px(6.)).child(attach).child(microphone).child(action))
+            } else { composer_control_row([attach.into_any_element(), microphone.into_any_element()], Vec::<AnyElement>::new(), action) });
         let panel = chrome::glass_panel(card, px(if beta { 16. } else { 18. }));
         // O aviso dos anexos (o que não entrou, onde o Baixar salvou) e a falha do ditado deste campo, junto do aviso da página.
-        let problems = [self.action_feedback.get(&key).cloned(), mic.error.map(|error| (error, true))].into_iter().flatten()
-            .map(|(text, error)| div().py_1().text_xs().text_color(if error { theme::warning() } else { theme::muted() }).whitespace_normal().child(text));
-        div().id("assistant-composer").relative().flex_shrink_0().w_full().px(px(12.)).pb(px(10.)).flex().justify_center()
+        let problems: Vec<Div> = [self.action_feedback.get(&key).cloned(), mic.error.map(|error| (error, true))].into_iter().flatten()
+            .map(|(text, error)| div().py_1().text_xs().text_color(if error { theme::warning() } else { theme::muted() }).whitespace_normal().child(text)).collect();
+        let notice = self.render_assistant_notice();
+        // Sobre o quadro o aviso precisa de fundo próprio: a cor e a imagem de trás são da pessoa.
+        let notices = (notice.is_some() || !problems.is_empty()).then(|| div().when(board, |el| el.mb(px(8.)).px(px(12.)).rounded(px(10.)).bg(theme::surface()))
+            .children(notice).children(problems));
+        let column = if board { div().w_full() } else { column_box() };
+        div().id("assistant-composer").relative().flex_shrink_0().w_full().map(|el| if board { el.px(px(40.)).pb(px(24.)) } else { el.px(px(12.)).pb(px(10.)) }).flex().justify_center()
             .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(theme::accent_dim()))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.read_paths(paths.paths().to_vec(), cx)))
             // A pílula da gravação se põe acima desta âncora, como sobre o compositor da sessão.
-            .child(popup::anchor(column_box().relative().flex().flex_col(), crate::tour::anchors::COMPOSER)
+            .child(popup::anchor(column.relative().flex().flex_col(), crate::tour::anchors::COMPOSER)
                 .when_some(mention_popup, |el, popup| {
                     el.child(div().absolute().left_0().bottom(relative(1.)).pb_2().occlude().child(popup))
                 })
-                .children(self.render_assistant_notice())
-                .children(problems)
+                .children(notices)
                 .child(panel)
-                .child(self.render_assistant_footer(status, cx)))
+                .when(!board, |el| el.child(self.render_assistant_footer(status, cx))))
             .into_any_element()
     }
 

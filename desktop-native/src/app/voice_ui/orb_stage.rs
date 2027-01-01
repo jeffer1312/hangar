@@ -28,7 +28,18 @@ const LIGHT_ENDS: f32 = 0.825;
 /// O nível vai à página no máximo a cada tanto.
 const PAGE_LEVEL_EVERY: Duration = Duration::from_millis(66);
 
-fn room_id(place: OrbPlace) -> &'static str { match place { OrbPlace::Side => "voice-orb-side", OrbPlace::List => "voice-orb-list" } }
+/// Raio no lugar do personagem do Assistente, a largura da fala ali e a altura que ela e os botões pedem embaixo da orbe.
+const BOARD_RADIUS: f32 = 104.;
+const BOARD_WIDTH: f32 = 340.;
+const BOARD_WORDS: f32 = 190.;
+
+/// Onde a orbe pousa: numa das duas áreas, à escolha da pessoa, ou no lugar do personagem na página do Assistente.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Seat { Area(OrbPlace), Board }
+
+fn room_id(seat: Seat) -> &'static str {
+    match seat { Seat::Area(OrbPlace::Side) => "voice-orb-side", Seat::Area(OrbPlace::List) => "voice-orb-list", Seat::Board => "voice-orb-board" }
+}
 
 /// O lugar escolhido, se ele existe agora; senão o outro.
 fn orb_place(chosen: OrbPlace, side: bool, list: bool) -> Option<OrbPlace> {
@@ -56,7 +67,13 @@ fn nearest(at: Point<Pixels>, side: Option<Bounds<Pixels>>, list: Option<Bounds<
 struct Spot { x: f32, y: f32, r: f32 }
 
 impl Spot {
-    fn room(at: Bounds<Pixels>) -> Self { Self { x: at.center().x.into(), y: f32::from(at.top()) + CENTER, r: RADIUS } }
+    fn seat(seat: Seat, at: Bounds<Pixels>) -> Self {
+        let (x, top) = (at.center().x.into(), f32::from(at.top()));
+        if seat != Seat::Board { return Self { x, y: top + CENTER, r: RADIUS }; }
+        // A fala e os botões ficam embaixo dela: a orbe cresce com o que sobra.
+        let r = ((f32::from(at.size.height) - BOARD_WORDS) / 2.).clamp(RADIUS, BOARD_RADIUS);
+        Self { x, y: top + r, r }
+    }
     fn button(at: Bounds<Pixels>) -> Self { Self { x: at.center().x.into(), y: at.center().y.into(), r: 7. } }
     fn page(at: Bounds<Pixels>) -> Self {
         Self { x: at.center().x.into(), y: at.center().y.into(), r: (f32::from(at.size.width).min(f32::from(at.size.height)) / 2.).clamp(8., 120.) }
@@ -121,7 +138,7 @@ pub(super) struct OrbStage {
     before: Option<OrbState>,
     changed: Instant,
     level: f32,
-    place: Option<OrbPlace>,
+    place: Option<Seat>,
     width: f32,
     to: Spot,
     trip: Option<Trip>,
@@ -167,9 +184,9 @@ impl OrbStage {
     }
 
     /// Vai para o lugar; no mesmo lugar, acompanha a área que mudou de tamanho.
-    fn go(&mut self, place: OrbPlace, room: Bounds<Pixels>, cx: &mut Context<Self>) {
+    fn go(&mut self, place: Seat, room: Bounds<Pixels>, cx: &mut Context<Self>) {
         if self.dragged() { return; }
-        let to = Spot::room(room);
+        let to = Spot::seat(place, room);
         let width = f32::from(room.size.width);
         if self.place == Some(place) && !self.leaving {
             if self.to != to || self.width != width { (self.to, self.width) = (to, width); self.touch(cx); }
@@ -226,6 +243,7 @@ impl OrbStage {
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event.keystroke.key.as_str() {
             "enter" | "space" => self.ask_hangar(window, cx, |this, window, cx| this.toggle_voice_panel(window, cx)),
+            "left" | "right" if self.place == Some(Seat::Board) => return,
             "left" => self.ask_hangar(window, cx, |this, _, cx| this.choose_orb_place(OrbPlace::List, cx)),
             "right" => self.ask_hangar(window, cx, |this, _, cx| this.choose_orb_place(OrbPlace::Side, cx)),
             _ => return,
@@ -272,7 +290,9 @@ impl OrbStage {
             .child(round("voice-orb-stop", IconName::X, tr_shared("live_voice_stop", &[]), theme::danger(), gpui_kit::white(), cx)
                 .on_click(cx.listener(|stage, _, window, cx| stage.ask_hangar(window, cx, |this, _, cx| this.stop_voice(cx)))));
         // Com id próprio: solto na janela, o texto é numerado junto com os das outras views, e o número de uma view guardada repete o dele.
-        div().id("voice-orb-words").role(Role::Group).absolute().left(px(self.to.x - self.width / 2.)).top(px(self.to.y + TEXT)).w(px(self.width)).px(px(12.)).opacity(shown)
+        div().id("voice-orb-words").role(Role::Group).absolute().left(px(self.to.x - self.width / 2.)).top(px(self.to.y + self.to.r + TEXT - RADIUS)).w(px(self.width)).px(px(12.)).opacity(shown)
+            // Na página do Assistente o fundo é da pessoa (cor ou imagem): a fala leva base própria.
+            .when(self.place == Some(Seat::Board), |el| el.mt(px(10.)).py(px(10.)).rounded(px(16.)).bg(theme::surface()).border_1().border_color(theme::border()))
             .flex().flex_col().items_center().gap(px(7.))
             .child(div().w_full().relative().top(px(6. * (1. - turned))).opacity(turned).child(text).children(sub))
             .children(ask).child(controls)
@@ -416,8 +436,8 @@ fn light_before_done(flown: Option<Duration>, now: bool) -> Duration {
 #[derive(Default)]
 pub(in crate::app) struct OrbUi {
     stage: Option<Entity<OrbStage>>,
-    /// A área que cede a altura agora.
-    place: Option<OrbPlace>,
+    /// Onde ela está agora.
+    place: Option<Seat>,
     height: f32,
     /// Os lugares que existem agora: painel, lista.
     rooms: (bool, bool),
@@ -467,7 +487,7 @@ impl Hangar {
     /// Onde o cartão da voz se prende, e de que lado dele.
     pub(in crate::app) fn voice_panel_anchor(&self) -> (&'static str, Placement) {
         match self.voice.orb.place.filter(|place| popup::anchor_peek(room_id(*place)).is_some()) {
-            Some(place) => (room_id(place), if place == OrbPlace::Side { Placement::Left } else { Placement::Right }),
+            Some(place) => (room_id(place), if place == Seat::Area(OrbPlace::Side) { Placement::Left } else { Placement::Right }),
             None => ("topbar-voice", Placement::Bottom),
         }
     }
@@ -476,13 +496,19 @@ impl Hangar {
     pub(in crate::app) fn orb_room(&self, place: OrbPlace) -> Option<AnyElement> {
         let orb = &self.voice.orb;
         let there = if place == OrbPlace::Side { orb.rooms.0 } else { orb.rooms.1 };
-        if orb.place != Some(place) && !(orb.drag.is_some() && there) { return None; }
+        let here = orb.place == Some(Seat::Area(place));
+        if !here && !(orb.drag.is_some() && there) { return None; }
         let near = orb.drag == Some(place);
-        let room = div().relative().w_full().flex_shrink_0().h(px(if orb.place == Some(place) { orb.height } else { ROOM }))
+        let room = div().relative().w_full().flex_shrink_0().h(px(if here { orb.height } else { ROOM }))
             .when(orb.drag.is_some(), |el| el.child(div().absolute().inset(px(8.)).rounded(px(18.)).border_1().border_dashed()
                 .border_color(if near { theme::accent() } else { theme::border_strong() }).when(near, |el| el.bg(theme::accent_dim()))));
-        let room = popup::anchor(room, room_id(place));
-        Some(if orb.place == Some(place) { popup::anchor(room, crate::tour::anchors::VOICE_ORB) } else { room }.into_any_element())
+        let room = popup::anchor(room, room_id(Seat::Area(place)));
+        Some(if here { popup::anchor(room, crate::tour::anchors::VOICE_ORB) } else { room }.into_any_element())
+    }
+
+    /// O lugar vazio do personagem do Assistente, enquanto a orbe da chamada o ocupa.
+    pub(in crate::app) fn orb_board_room(&self) -> Option<AnyElement> {
+        (self.voice.orb.place == Some(Seat::Board)).then(|| popup::anchor(popup::anchor(div().relative().size_full(), room_id(Seat::Board)), crate::tour::anchors::VOICE_ORB).into_any_element())
     }
 
     /// Uma vez por quadro da raiz, antes das áreas: decide quem mostra a orbe e a leva até lá. `rows` diz se há lista de sessões
@@ -496,9 +522,14 @@ impl Hangar {
         let tall = f32::from(window.viewport_size().height) >= MIN_WINDOW && !self.own_strip_up();
         let list = rows && !appearance::get().navigation.tabs() && !self.rail() && self.rail_progress().is_none();
         let rooms = (side && tall, list && tall);
-        let place = (alive && page.is_none()).then(|| orb_place(appearance::get().voice_orb, rooms.0, rooms.1)).flatten();
+        let place = (alive && page.is_none()).then(|| if tall && self.assistant_board_shown() { Some(Seat::Board) }
+            else { orb_place(appearance::get().voice_orb, rooms.0, rooms.1).map(Seat::Area) }).flatten();
         let drag = self.voice.orb.drag.filter(|_| place.is_some());
-        let width = if place == Some(OrbPlace::Side) { self.side_width(window).unwrap_or_default() } else { self.nav_width() };
+        let width = match place {
+            Some(Seat::Board) => BOARD_WIDTH,
+            Some(Seat::Area(OrbPlace::Side)) => self.side_width(window).unwrap_or_default(),
+            _ => self.nav_width(),
+        };
         let ask = self.orb_ask(width);
         let height = room_height(ask.as_ref());
         let orb = &mut self.voice.orb;
@@ -518,7 +549,7 @@ impl Hangar {
             (Some((place, at)), stage) => {
                 let look = self.orb_look(ask, cx);
                 let stage = stage.unwrap_or_else(|| {
-                    let (from, home) = from_page.map(|at| (Spot::page(at), Home::Page)).or(button).unwrap_or((Spot::room(at), Home::Button));
+                    let (from, home) = from_page.map(|at| (Spot::page(at), Home::Page)).or(button).unwrap_or((Spot::seat(place, at), Home::Button));
                     OrbStage::new(cx.entity().downgrade(), look.clone(), from, home, cx)
                 });
                 let level = self.orb_level(look.state);
@@ -661,13 +692,13 @@ impl Hangar {
     }
 
     fn orb_rooms(&self) -> (Option<Bounds<Pixels>>, Option<Bounds<Pixels>>) {
-        let at = |there: bool, place| popup::anchor_peek(room_id(place)).filter(|_| there);
+        let at = |there: bool, place| popup::anchor_peek(room_id(Seat::Area(place))).filter(|_| there);
         (at(self.voice.orb.rooms.0, OrbPlace::Side), at(self.voice.orb.rooms.1, OrbPlace::List))
     }
 
     fn orb_dragging(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         let (side, list) = self.orb_rooms();
-        let near = nearest(at, side, list).or(self.voice.orb.place);
+        let near = nearest(at, side, list).or(match self.voice.orb.place { Some(Seat::Area(place)) => Some(place), _ => None });
         if self.voice.orb.drag == near { return; }
         self.voice.orb.drag = near;
         self.notify_areas(panes::AreaSet::NAV | panes::AreaSet::SIDE, cx);
@@ -678,6 +709,8 @@ impl Hangar {
         self.voice.orb.drag = None;
         if let Some(place) = nearest(at, side, list) { self.choose_orb_place(place, cx); }
         self.notify_areas(panes::AreaSet::NAV | panes::AreaSet::SIDE, cx);
+        // Solta na página do Assistente, ela volta ao lugar do personagem: quem a leva é a raiz.
+        cx.notify();
     }
 
     /// A escolha fica salva neste aparelho.
@@ -757,6 +790,15 @@ mod tests {
     }
 
     #[test]
+    fn in_the_character_seat_the_orb_shrinks_to_leave_room_for_the_words() {
+        let at = |height: f32| Spot::seat(Seat::Board, Bounds::new(point(px(470.), px(212.)), size(px(340.), px(height))));
+        assert_eq!(at(430.), Spot { x: 640., y: 212. + BOARD_RADIUS, r: BOARD_RADIUS });
+        let low = at(330.);
+        assert!(low.r < BOARD_RADIUS && low.y + low.r + BOARD_WORDS <= 212. + 330., "a fala e os botões continuam dentro do lugar");
+        assert_eq!(at(120.).r, RADIUS, "nunca menor que nas áreas");
+    }
+
+    #[test]
     fn a_drop_in_the_middle_snaps_to_the_nearest_place() {
         let (side, list) = (room(980., 700.), room(0., 700.));
         assert_eq!(nearest(point(px(300.), px(400.)), Some(side), Some(list)), Some(OrbPlace::List));
@@ -776,7 +818,7 @@ mod tests {
 
     #[test]
     fn a_trip_starts_where_it_was_and_lands_on_the_place_even_if_it_moved() {
-        let (from, to) = (Spot { x: 0., y: 0., r: 7. }, Spot::room(room(980., 700.)));
+        let (from, to) = (Spot { x: 0., y: 0., r: 7. }, Spot::seat(Seat::Area(OrbPlace::Side), room(980., 700.)));
         assert_eq!(along(from, to, -150., 0.), from);
         let landed = along(from, to, -150., 1.);
         assert!((landed.x - to.x).abs() < 0.1 && (landed.y - to.y).abs() < 0.1 && landed.r == to.r);

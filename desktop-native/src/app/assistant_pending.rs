@@ -2,6 +2,7 @@
 //! que abre embaixo de cada uma (citação, rascunho de resposta, tarefa numa sessão, Dispensar e Lembrar amanhã), a linha
 //! "Deixei de fora" e as chamadas `/api/assistant/pendings`.
 use super::*;
+use super::board::{Weight, page_button};
 use gpui_kit::base::Button as Press;
 use crate::i18n::tr_shared;
 use hangar_api::assistant::{Filtered, FilteredReason, Integration, Pending, PendingKind, PendingState, editable_field, source_name};
@@ -311,12 +312,12 @@ impl Hangar {
         let actions = if card_open(card) {
             let (edit, approve) = (card.id.clone(), card.id.clone());
             let row = match editing {
-                Some(_) => actions_row().child(pill(id("save"), tr("assistant_pending_edit_save"), true).loading(busy).disabled(busy)
+                Some(_) => actions_row().child(page_button(pill(id("save"), tr("assistant_pending_edit_save"), true), Weight::Full, cx).loading(busy).disabled(busy)
                     .on_click(cx.listener(move |this, _, _, cx| this.save_reply_edit(edit.clone(), cx)))),
                 None => actions_row()
-                    .when(editable, |row| row.child(Button::new(id("edit")).xsmall().ghost().rounded(px(99.)).label(tr("assistant_pending_edit")).disabled(busy)
+                    .when(editable, |row| row.child(page_button(Button::new(id("edit")).xsmall().ghost().rounded(px(99.)).label(tr("assistant_pending_edit")), Weight::Quiet, cx).disabled(busy)
                         .on_click(cx.listener(move |this, _, window, cx| this.start_reply_edit(edit.clone(), window, cx)))))
-                    .when(send, |row| row.child(pill(id("send"), tr("assistant_pending_send"), true).loading(busy).disabled(busy)
+                    .when(send, |row| row.child(page_button(pill(id("send"), tr("assistant_pending_send"), true), Weight::Full, cx).loading(busy).disabled(busy)
                         .on_click(cx.listener(move |this, _, _, cx| this.assistant_card_action(approve.clone(), "approve", cx))))),
             };
             Some(row)

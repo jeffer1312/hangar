@@ -210,6 +210,17 @@ impl OrbPose {
 fn disc(center: Point<Pixels>, radius: f32) -> Bounds<Pixels> { Bounds::centered_at(center, size(px(radius * 2.), px(radius * 2.))) }
 
 pub(super) fn paint_orb(center: Point<Pixels>, radius: f32, pose: &OrbPose, window: &mut Window) {
+    paint_in(center, radius, pose, theme::is_dark(), colors, window);
+}
+
+/// Em repouso, na cor que a pessoa escolheu: o personagem do Assistente do Hangar. `dark` é o do fundo em que ela está.
+pub(crate) fn paint_rest(center: Point<Pixels>, radius: f32, accent: u32, dark: bool, window: &mut Window) {
+    let base: Hsla = rgb(accent).into();
+    let lit = Hsla { l: if dark { mix(base.l, 1., 0.75) } else { base.l * 0.6 }, ..base };
+    paint_in(center, radius, &OrbPose::still(OrbState::Idle), dark, |_| (base, lit), window);
+}
+
+fn paint_in(center: Point<Pixels>, radius: f32, pose: &OrbPose, dark: bool, colors: impl Fn(Tone) -> (Hsla, Hsla), window: &mut Window) {
     let (mut base, mut lit) = colors(pose.state.tone());
     let mut dots = shape(pose.state, pose.sec, pose.since, pose.level);
     let glow_of = |state: OrbState| match state { OrbState::Muted => 0.15, OrbState::Acting => 1.5, _ => 1. };
@@ -220,7 +231,7 @@ pub(super) fn paint_orb(center: Point<Pixels>, radius: f32, pose: &OrbPose, wind
         glow = mix(glow_of(from), glow, t);
         dots = shape(from, pose.sec, 99., pose.level).into_iter().zip(dots).map(|(old, new)| old.mix(new, t)).collect();
     }
-    let glow = glow * if theme::is_dark() { 0.3 } else { 0.13 };
+    let glow = glow * if dark { 0.3 } else { 0.13 };
     window.paint_drop_shadows(disc(center, radius * 0.6), Corners::all(px(radius * 0.6)), &[halo(base.alpha(glow), radius * 0.45, 0., 0.)]);
     dots.sort_by(|a, b| a.z.total_cmp(&b.z));
     for dot in dots {

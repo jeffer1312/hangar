@@ -1713,6 +1713,11 @@ impl Hangar {
         );
     }
 
+    /// As sessões de todas as máquinas esperando a pessoa.
+    pub(super) fn waiting_sessions(&self, cx: &App) -> Vec<(String, SessionInfo)> {
+        self.collect_fleet(cx).1.into_iter().filter(|(_, session)| session.waits_for_user() && !session.is_subagent()).collect()
+    }
+
     fn collect_fleet(&self, cx: &App) -> (Vec<FleetMachine>, Vec<(String, SessionInfo)>) {
         let active_key = self.active_key();
         let mut machines = Vec::new();

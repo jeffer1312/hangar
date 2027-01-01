@@ -199,7 +199,19 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Aparência relê. Validação recusa texto abaixo de 4,5:1. Cor nova de interface entra como token do tema, não como
   constante. [Decisão](plataforma.md#temas-do-nativo-como-dado-05122026). Exceção: as nove cores de área dos selos e
   ícones das Configurações (`settings/page_seal.rs`, `mobile/src/features/config/settingsPages.ts`) são da marca, iguais
-  em todo tema e nos dois apps; o tema só escolhe o tom da lista (claro no escuro, escuro no claro).
+  em todo tema e nos dois apps; o tema só escolhe o tom da lista (claro no escuro, escuro no claro). Segunda exceção: o
+  quadro do Assistente, com as cores que a pessoa escolheu nele (próxima regra).
+- **No quadro do Assistente valem as cores de `hangar-assistant-look`, e só nele.** O que se monta dentro de
+  `theme::with_page` lê os mesmos tokens (`theme::text()`, `theme::surface()`) já nas cores da página; cabeçalho, folha
+  Aparência, compositor (menos o Enviar) e avisos ficam nas do app. Botão do kit lê o tema ao desenhar, depois do
+  `with_page`: peça que entra no quadro passa os dela por `page_button`. Cor nova entra em `Colors`, no crate, para os dois
+  apps terem a mesma. [Motivo](#quadro-do-assistente-31122026).
+- **O quadro e a gaveta "Esperando você" mostram as mesmas pendências pelo mesmo código** (`inbox_words`, `render_inbox_ends`,
+  `render_inbox_under`): ação nova entra lá e vale nos dois. Sessão parada que já tem pendência não se repete na peça. Cada toque
+  da folha Aparência vale na tela na hora e entra numa fila que grava um por vez; o que falha continua na tela, com "Tentar de
+  novo". Com a dona fora do ar aparece a última aparência guardada no aparelho e o nome da máquina; servidor anterior a `LOOK_API`
+  fica na conversa. Peça que ainda não funciona não aparece (`KNOWN`, em `assistant_board/model.rs`).
+  [Motivo](#quadro-do-assistente-31122026).
 - **Mods no nativo começam minimizados e têm altura estável entre abas; Minimizar é local.**
   Perguntas ocupam o mesmo espaço do mod e só devolvem o painel quando a interação termina. Minimização manual, aba e
   rolagem pertencem à sessão. Evidência em [frontend.md](#mods-altura-estável-e-pergunta-no-mesmo-espaço-16102026).
@@ -268,10 +280,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   mensagem), no "⋯" (o que abre um painel) ou no cartão do anel de contexto (medida da sessão); na linha, só enquanto pede atenção. Nota, grupo,
   mods, tarefas e agentes dividem a bandeja acima da caixa. Central, conversa nova, prévias e o visual anterior ficam fora.
   [Motivo](#rodapé-de-uma-linha-e-o--na-caixa-de-mensagem-31122026).
-- **A orbe da voz tem dois lugares, o pé da lista e o do painel da direita (`voice_orb`), e a área cede a altura.** As áreas só deixam
+- **A orbe da voz tem dois lugares que a pessoa escolhe, o pé da lista e o do painel da direita (`voice_orb`), e a área cede a altura;
+  no quadro do Assistente ela fica no lugar do personagem enquanto a chamada dura.** As áreas só deixam
   o lugar vazio (`orb_room`); quem pinta é a `OrbStage`, na raiz, para a animação não redesenhar área nenhuma. O estado sai de
   `orb_state`, função pura do retrato da chamada; ao vivo só com o áudio daqui e a voz do servidor (`phase`) prontos, e a falha de uma
-  ação é o último estado. Sem lugar com altura (trilho, abas, página, janela baixa, faixa do assistente próprio de pé) vale a pílula da barra de cima.
+  ação é o último estado. Sem lugar com altura (trilho, abas, outra página, janela baixa, faixa do assistente próprio de pé) vale a pílula da barra de cima.
   A orbe fica embaixo de tudo o que flutua. Retrato, nível e relógio da chamada redesenham só a barra de cima e a raiz (`notify_areas`).
   A luz sai com `doing`, no começo da ação, e a linha fica acesa enquanto ela dura, em vermelho quando a ação é fechar (`action: "close"`);
   servidor antigo não manda `doing`, e a luz sai com o item novo de `done`. Forma parada não pede
@@ -4127,6 +4140,29 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
   atrás, então na folha ele é opaco.
 - **Cantos da folha.** O GPUI só recorta em retângulo: `chrome::sheet_edge` cobre as pontas com a cor da moldura.
 - **Fora desta entrega.** O interior da conversa e o app do celular.
+
+## Quadro do Assistente (31/12/2026)
+
+A página do Assistente abria na conversa, e o que esperava a pessoa ficava numa gaveta. O dono aprovou o quadro: personagem com
+balão no meio, peças dos lados, cor, fundo e ordem escolhidos por ele. A aparência mora na máquina dona (`look.json`).
+
+**Cor.** O quadro pode ser claro num app escuro, e o contraste do texto é garantido por `Colors::of`, não pelo tema. Copiar linhas,
+detalhe e rascunho da gaveta com cores por parâmetro daria duas versões de cada uma; por isso a troca fica nos tokens, presa ao
+desenho do quadro (`with_page` desfaz ao sair, também em erro). O limite é o kit: `Button` resolve a cor no desenho, quando a troca
+já acabou, e aí entra `page_button`.
+
+**Gravação.** O `PATCH` exige o `rev` lido. Dois toques seguidos com o mesmo `rev` dariam 409 no segundo; a fila manda um, junta
+os que chegam no caminho e usa o `rev` da resposta. Em `look_changed` ela relê e tenta a mesma mudança uma vez; na segunda recusa,
+avisa.
+
+**Dona fora do ar.** Na abertura do app, a máquina que não responde nunca chega a ser escolhida como dona, e o botão do Assistente
+sumia. A última aparência guardada diz qual era ela. Quando essa máquina responde com o Assistente desligado, a cópia é apagada.
+
+**Arraste.** A GPUI não gira nem escala uma `div`: a peça no ar fica 3% mais larga, com sombra e borda na cor escolhida, no lugar da
+inclinação do mock.
+
+**Orbe da chamada.** A regra anterior mandava usar a pílula em qualquer página. No quadro o personagem dá o lugar, e a orbe encolhe
+para as palavras caberem embaixo dela (`Seat::Board`).
 
 ## Orbe da voz (31/12/2026)
 

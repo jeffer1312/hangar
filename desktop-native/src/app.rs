@@ -166,6 +166,7 @@ pub(crate) use org_photo::person_photo;
 pub(crate) use costs::{limit_news, renewal_button, renewal_strip, week_news, week_overview};
 pub(crate) use assistant::{and_list, card_view as assistant_card_view, engine_chip as assistant_engine_chip, engine_row as assistant_engine_row,
     topbar_button as assistant_topbar_button};
+pub(crate) use assistant::{BoardWeight, CharacterFace, board_item, mix_colors as mix_board_colors, page_button as board_button, piece_card as board_piece, speech as board_speech};
 pub(crate) use quotes::ref_chip;
 pub(crate) use desktop_look::{call_button as desktop_call_button, desktop_summary, group_block as desktop_group_block, summary_button as desktop_summary_button};
 pub(crate) use session_tabs::{PlateMark, PlateSegment, plate, tab_frame, tab_title, with_context_ring};
@@ -360,10 +361,10 @@ pub(crate) fn composer_card(focused: bool) -> Div {
 /// Botão na cor do Enviar, e a cor do conteúdo dele. Colado: botão claro com a tinta na cor do fundo; caixa solta:
 /// destaque, como nos mocks.
 fn send_colored(id: &'static str, enabled: bool, cx: &App) -> (Button, Hsla) {
-    let (fill, ink) = match (enabled, theme::is_floating()) {
-        (false, _) => theme::send_idle(),
-        (true, true) => (theme::accent(), theme::on_accent()),
-        (true, false) => (theme::text(), theme::background()),
+    let (fill, ink) = match enabled {
+        false => theme::send_idle(),
+        true if theme::is_floating() || theme::in_page() => (theme::accent(), theme::on_accent()),
+        true => (theme::text(), theme::background()),
     };
     let button = Button::new(id)
         .custom(ButtonCustomVariant::new(cx).color(fill).foreground(ink).hover(fill.opacity(0.88)).active(fill.opacity(0.8)))
@@ -2559,6 +2560,8 @@ impl Hangar {
             self.open_settings_from_env(cx);
             #[cfg(debug_assertions)]
             self.open_session_from_env(window, cx);
+            #[cfg(debug_assertions)]
+            self.open_assistant_from_env(window, cx);
             #[cfg(debug_assertions)]
             self.dictation_from_env(window, cx);
             self.refresh_default_account(cx);
@@ -13672,7 +13675,7 @@ impl Render for Hangar {
                 if this.assistant.open {
                     // O Peek de menção e o menu da frase de um cartão fecham antes da página.
                     if this.mention_peek.take().is_some() { cx.notify(); }
-                    else if !this.close_suggestion_menu(window, cx) { this.close_assistant(window, cx); }
+                    else if !this.close_suggestion_menu(window, cx) && !this.board_escape(cx) { this.close_assistant(window, cx); }
                     cx.stop_propagation();
                     return;
                 }
