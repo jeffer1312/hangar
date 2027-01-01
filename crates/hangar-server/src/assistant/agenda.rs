@@ -414,7 +414,9 @@ mod tests {
     impl Reads {
         async fn read(&self, events: Result<Vec<Found>, String>) -> Result<Vec<Found>, String> {
             self.0.fetch_add(1, Ordering::SeqCst);
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            // Os pedidos juntos entram antes de o relógio andar.
+            tokio::task::yield_now().await;
+            tokio::time::advance(Duration::from_secs(1)).await;
             events
         }
 
