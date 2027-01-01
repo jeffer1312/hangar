@@ -3,7 +3,7 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { TextInputProps, TextProps, ViewProps } from 'react-native';
-import { ComposerDock, ComposerInput, ComposerViewport } from './ComposerField';
+import { ComposerDock, ComposerInput, ComposerViewport, dockRoom } from './ComposerField';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const native = vi.hoisted(() => ({
@@ -171,4 +171,21 @@ it.each([0, 24])('dock e campo preservam altura visível durante medida transit�
   expect(style.maxHeight).toBe(96);
   const inputStyle = Object.assign({}, ...([native.input!.style] as unknown[]).flat(Infinity).filter(Boolean));
   expect(inputStyle.height).toBe(40);
+});
+
+it('o aviso acima da caixa sai da conta dela: com o teclado aberto os dois cabem na doca', () => {
+  const alone = dockRoom(297, 0);
+  expect(alone.box).toBe(alone.cap);
+  const withNotice = dockRoom(297, 68);
+  expect(withNotice.noticesMax).toBeGreaterThanOrEqual(68);
+  expect(withNotice.box + 68).toBeLessThanOrEqual(withNotice.cap);
+  // A conversa ainda fica com um alvo de toque.
+  expect(withNotice.cap).toBeLessThanOrEqual(297 - 44);
+});
+
+it.each([297, 590])('avisos altos demais rolam e deixam o espaço da caixa, com %s pontos de área', (available) => {
+  const room = dockRoom(available, 900);
+  expect(room.noticesMax).toBeLessThan(900);
+  expect(room.box).toBe(room.cap - room.noticesMax);
+  expect(room.box).toBeGreaterThanOrEqual(176);
 });

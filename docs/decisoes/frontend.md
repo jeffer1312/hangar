@@ -317,6 +317,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Menu de ações da sessão no Expo é a `ActionTray` (`mobile/src/features/tray/`), nunca `ActionSheetIOS` nem o `MenuView` nativo.** Quem monta é a
   lista ou a tela, não a linha; o que troca de conteúdo (Parear, Fechar) troca na mesma folha; ação que abre outra tela espera a folha sair;
   mover e ligar não fecham. [Motivo](#menus-da-sessão-no-celular-em-folha-própria-24122026).
+- **Aviso ou pedido novo acima da caixa de mensagem da conversa no Expo entra em `notices` do `ComposerDock`**, nunca solto na doca: a altura dele
+  sai da conta da caixa. [Motivo](#aviso-acima-da-caixa-empurrava-o-campo-no-celular-31122026).
 - **Na linha embaixo da caixa de mensagem do Expo, cada item abre o que ele mostra:** pasta → Arquivos, branch → Git em Branches, linhas
   alteradas → Git em Alterações, modo e conta → Sessão, o resto → Uso. Convidado, que não tem o Git, vai ao Uso.
 - **`LayoutAnimation` não entra no app Expo.** Ele anima a próxima mudança do app inteiro e fecha o app no iPhone; o
@@ -829,6 +831,16 @@ Medido no Linux, numa tela virtual com servidor de demonstração, 3 vezes cada,
   causa do redesenho constante: o cartão da máquina, a idade dos cartões, a releitura do uso a cada 60 s, o nome das etiquetas e a nova
   tentativa depois de uma falha. Uma vez por segundo é o que a Central já fazia com a animação pausada.
 - **O menu do campo não recorta os logos** (`mark_cover`): na Central ele é adiado e já sai por cima de tudo.
+
+## Aviso acima da caixa empurrava o campo no celular (31/12/2026)
+
+Print do dono: teclado aberto, "Recarregar agora" e uma resposta sugerida, e a caixa saía da doca por cima da linha de status, sem os botões.
+A `ComposerBox` calculava o piso e o teto do campo com a doca inteira, sem descontar o aviso. No Yoga, com as medidas do print (297 pt de área,
+aviso de 68, sugestão de 90 e texto de 136), a caixa passava 34 pt da doca e os botões ficavam 49 pt fora dela; descontado o aviso, zero nos dois.
+
+- A doca cresce até 72 pt pelo aviso, e a conversa fica com ao menos 44 pt; aviso mais alto que a sobra rola.
+- No aperto, o campo guarda duas linhas antes de o trecho de cima passar de um alvo de toque.
+- A faixa dos mods fica fora de `notices`: ela já encolhe sozinha.
 
 ## Teclado do celular fecha ao arrastar (26/12/2026)
 
