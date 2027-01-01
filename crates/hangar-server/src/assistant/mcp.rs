@@ -395,7 +395,8 @@ descobertas, próximo passo, máquina e conta). Se o item tiver conteúdo de ter
         tool(hangar_assistant::LOOK, "Muda a sua tela na hora, a pedido do dono: get traz a aparência e o rev; set, com esse rev, muda os campos que vierem; background_svg desenha o fundo. accent é #rrggbb; background null tira o fundo; svg é completo, sem texto, imagem nem endereço de fora. \
 Sem cartão. Use também o rev da última resposta. Um Desfazer volta o que você mudou nesta rodada; se o dono mexeu no meio, só a parte depois dele, e a \
 resposta traz aviso. character: um dos characters do get. surface: light, dark ou auto (segue o app). background: também o nome de um dos images. \
-pieces: a lista inteira do get na ordem nova, cada uma com on (aparece) e side; ids needs_you, to_open, reply e agenda. svg: com xmlns e viewBox na \
+pieces: a lista inteira do get na ordem nova, cada uma com on (aparece) e side; ids needs_you, to_open, reply e agenda; a agenda ainda não aparece \
+na tela: devolva como veio e não fale dela. svg: com xmlns e viewBox na \
 proporção da tela (16:9 no computador), só formas, gradientes, máscaras e filtros, sem script, até 256 KB e pronto em 10 s. As peças têm base própria, \
 então o fundo pode ser cheio. A personalidade você não muda: só a pessoa, na folha Aparência.", false,
             json!({"action": {"type": "string", "enum": ["get", "set", "background_svg"]}, "rev": text, "character": text, "accent": text,
