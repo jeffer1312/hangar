@@ -507,6 +507,7 @@ export const CAUSES: Record<string, string> = {
   target_conflict: "já existe algo com esse destino",
   remote_inherit_refused: "a outra máquina não aceita herdar as escolhas desta",
   remote_account_unknown: "a conta pedida não existe na outra máquina",
+  bench_open_owner_only: "só o dono abre sessão da bancada",
   placement_forward_refused: "a máquina escolhida recusou a sessão",
   placement_machine_unknown: "a máquina escolhida não é conhecida",
   placement_uncertain: "não deu para saber se a sessão abriu na outra máquina",

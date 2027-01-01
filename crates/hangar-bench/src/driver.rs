@@ -218,6 +218,15 @@ fn closed_from(result: Result<Value, DriverError>) -> Closed {
     }
 }
 
+/// Com que a bancada se identifica no `POST /api/sessions`: sem ela o servidor recusa o `bench_env`.
+pub const OPEN_KEY_HEADER: &str = "x-hangar-bench-key";
+
+/// A chave da bancada, derivada da senha do dono para o servidor e o `hangar-bench` do terminal chegarem à mesma.
+#[must_use]
+pub fn open_key(token: &str) -> String {
+    hangar_core::ids::sha256_hex(format!("hangar-bench-open\n{token}").as_bytes())
+}
+
 /// O servidor desta máquina por HTTP, com a senha do dono.
 pub(crate) struct HttpDriver {
     client: reqwest::Client,
@@ -252,6 +261,12 @@ impl HttpDriver {
         Ok(url)
     }
 
+    fn open_request(&self, body: &Value) -> Result<reqwest::RequestBuilder, DriverError> {
+        let url = self.url(&["api", "sessions"])?;
+        let bytes = serde_json::to_vec(body).unwrap_or_default();
+        Ok(self.client.post(url).header(reqwest::header::CONTENT_TYPE, "application/json").header(OPEN_KEY_HEADER, open_key(&self.token)).body(bytes))
+    }
+
     async fn call(&self, request: reqwest::RequestBuilder, timeout: Duration) -> Result<Value, DriverError> {
         let unknown = |detail: String| DriverError::Unknown(detail);
         let exchange = async {
@@ -281,10 +296,7 @@ impl HttpDriver {
 
 impl Driver for HttpDriver {
     async fn open(&self, body: Value) -> Result<Opened, DriverError> {
-        let url = self.url(&["api", "sessions"])?;
-        let bytes = serde_json::to_vec(&body).unwrap_or_default();
-        let request = self.client.post(url).header(reqwest::header::CONTENT_TYPE, "application/json").body(bytes);
-        let answer = self.call(request, OPEN_TIMEOUT).await?;
+        let answer = self.call(self.open_request(&body)?, OPEN_TIMEOUT).await?;
         parse_opened(&answer).map_err(|message| DriverError::Refused { status: 200, code: None, message })
     }
 
@@ -347,6 +359,17 @@ mod tests {
             engine_account: None,
             service_tier: hangar_session_open_policy::ServiceTier::Default,
         }
+    }
+
+    #[test]
+    fn the_bench_identifies_itself_when_it_opens_a_session() {
+        let driver = HttpDriver::new("http://127.0.0.1:8765", "senha".into()).unwrap();
+        let competitor = competitor(Harness::Claude);
+        let body = open_body(&OpenSpec { name: "b", cwd: "/w", competitor: &competitor, env: BenchEnv::User, prompt: "p", isolation: None });
+        let request = driver.open_request(&body).unwrap().build().unwrap();
+        assert_eq!(request.url().path(), "/api/sessions");
+        assert_eq!(request.headers().get(OPEN_KEY_HEADER).unwrap().to_str().unwrap(), open_key("senha"));
+        assert_ne!(open_key("senha"), open_key("outra"));
     }
 
     #[test]

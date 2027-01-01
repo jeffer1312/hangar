@@ -337,6 +337,9 @@ de teste já existia nela; o arquivo de teste que a tarefa cria entra vazio. O t
 
 ## Rodada pelo servidor (`/api/bench`)
 
+Só o dono começa: toda sessão que a bancada abre leva o cabeçalho `x-hangar-bench-key`, e sem ele o `bench_env` no
+`POST /api/sessions` é 403 `bench_open_owner_only`.
+
 O servidor roda uma rodada por vez, numa tarefa própria: a tela só começa, acompanha e pede para parar. O
 `service.json` da rodada guarda `state` (`running`, `stopping`, `interrupted`, `stopped`, `done`), `error`,
 `request_id` (o mesmo pedido devolve a mesma rodada), `auto_resumes` e `recorded_at_resume`, `lost` (o gasto de

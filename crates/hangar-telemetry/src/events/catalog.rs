@@ -227,7 +227,7 @@ pub const SERVER_CODES: &[&str] = &[
     "bench_duel_not_revealed", "bench_duel_revealed", "bench_duel_stale", "bench_duel_vote_conflict", "bench_duel_votes_missing",
     "bench_env_conflict", "bench_estimate_refused", "bench_holdout_hidden", "bench_invalid_request", "bench_io_error",
     "bench_isolation_invalid", "bench_isolation_io", "bench_isolation_unavailable", "bench_not_found",
-    "bench_owner_only", "bench_request_conflict", "bench_run_active", "bench_run_finished", "bench_run_not_active", "bench_run_not_found",
+    "bench_open_owner_only", "bench_owner_only", "bench_request_conflict", "bench_run_active", "bench_run_finished", "bench_run_not_active", "bench_run_not_found",
     "bench_unavailable",
 ];
 

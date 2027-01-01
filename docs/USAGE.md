@@ -1499,7 +1499,8 @@ esforço, salvos com um nome) em cada **caso** de uma **suíte**, dá a nota pel
 mostra o placar. A tela fica em Configurações › Bancada de agentes, no desktop nativo (montar, acompanhar e ver o
 resultado) e no celular (acompanhar, parar e ver o resultado); ela só aparece no servidor que já usou a bancada. Tudo
 também sai pelo comando `hangar-bench` (o mesmo que `hangar-server bench`), instalado em `~/.local/bin` junto com o
-`hangar-send`. `hangar-bench --help` lista os subcomandos.
+`hangar-send`. `hangar-bench --help` lista os subcomandos. Só você começa uma comparação: de dentro de uma sessão de
+agente, `hangar-bench run` e `gen interface` são recusados, e o `new_session` e o `hangar-send` também recusam sessão da bancada.
 
 Na tela, competidor é **agente**, caso é **tarefa**, suíte é **conjunto de tarefas** e rodada é **comparação**. O agente
 que não consegue iniciar fica pausado, com o motivo: **Tentar de novo** ou **Seguir sem ele**. Os outros continuam, e a

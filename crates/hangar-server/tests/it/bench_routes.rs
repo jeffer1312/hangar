@@ -79,6 +79,47 @@ async fn only_the_owner_reaches_the_bench() {
     assert_eq!(f.call(Method::GET, "/api/bench/nada", true, None).await.0, 404);
 }
 
+/// A senha é a mesma do dono e do agente: sessão da bancada só abre com a chave que a própria bancada manda, e a rodada
+/// pedida por quem se identifica como sessão é recusada.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_bench_opens_a_bench_session() {
+    let f = Fixture::start().await;
+    let send = |path: &str, headers: &[(&str, &str)], body: &Value| {
+        let mut request = reqwest::Client::new().post(format!("{}{path}", f.base)).bearer_auth(OWNER).json(body);
+        for (name, value) in headers { request = request.header(*name, *value); }
+        async move {
+            let response = request.send().await.unwrap();
+            (response.status().as_u16(), serde_json::from_slice::<Value>(&response.bytes().await.unwrap()).unwrap_or(Value::Null))
+        }
+    };
+    let refused = json!("bench_open_owner_only");
+    let wrong = hangar_bench::open_key("outra-senha");
+    // O vínculo com outra máquina é a primeira recusa depois da bancada: chegar nela prova que o pedido passou.
+    let open = json!({"name": "b", "cwd": "/w", "provider": "claude", "headless": true, "bench_env": "user_no_memory", "creator": "lab::pai", "link": true});
+    for headers in [&[][..], &[("x-hangar-key", "k1"), ("x-hangar-session", "pm")], &[(hangar_bench::OPEN_KEY_HEADER, wrong.as_str())]] {
+        let (status, body) = send("/api/sessions", headers, &open).await;
+        assert_eq!((status, code(&body)), (403, &refused), "{headers:?}: {body}");
+    }
+    let mut elsewhere = open.clone();
+    elsewhere["machine"] = json!("lab");
+    assert_eq!(code(&send("/api/sessions", &[], &elsewhere).await.1), &refused, "nem para outra máquina");
+    let key = hangar_bench::open_key(OWNER);
+    let (status, body) = send("/api/sessions", &[(hangar_bench::OPEN_KEY_HEADER, key.as_str())], &open).await;
+    assert_eq!((status, code(&body)), (400, &json!("erro_link_remoto")), "{body}");
+
+    for path in ["/api/bench/runs", "/api/bench/duels", "/api/bench/requests"] {
+        let (status, body) = send(path, &[("x-hangar-session", "pm")], &f.body).await;
+        assert_eq!((status, code(&body)), (403, &refused), "{path}: {body}");
+    }
+    let (_, overview) = f.call(reqwest::Method::GET, "/api/bench/overview", true, None).await;
+    assert_eq!((&overview["active"], &overview["runs"]), (&Value::Null, &json!([])), "nenhuma rodada começou");
+    let (status, started) = send("/api/bench/runs", &[], &f.body).await;
+    assert_eq!(status, 202, "a tela do dono segue começando: {started}");
+    let run_id = started["run_id"].as_str().unwrap();
+    f.call(reqwest::Method::POST, &format!("/api/bench/runs/{run_id}/stop"), true, None).await;
+    f.stopped(run_id).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn one_run_at_a_time_and_the_same_request_is_the_same_run() {
     let f = Fixture::start().await;
