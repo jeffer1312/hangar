@@ -188,10 +188,9 @@ impl Work<'_> {
         self.enter(RunState::Preparing)?;
         // Dos ignorados, só o compilado: um arquivo que um teste gerou aqui faria passar o que na origem falha.
         if let Err(error) = git_copy::apply(folder, &self.run.bundle(), &package.manifest, &["target"]) {
-            if error.code == FILTER { return Err(git_stop(FailReason::NoTool)(error)); }
-            // O pacote chegou conferido: o defeito é da cópia, e a próxima vez cria outra.
+            // O pacote chegou conferido: o defeito é da cópia, e a próxima vez cria outra. Um filtro desta máquina já trocou os arquivos dela.
             hangar_core::fs::remove_tree(folder)?;
-            return Err(git_stop(FailReason::Transfer)(error));
+            return Err(git_stop(if error.code == FILTER { FailReason::NoTool } else { FailReason::Transfer })(error));
         }
         Ok(())
     }
