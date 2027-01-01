@@ -25,4 +25,4 @@ pub const INPUT_REFUSED_BEFORE_WRITE: &[&str] = &["runtime_unhealthy", "runtime_
     "antigravity_sidecar_invalid", "opencode_sidecar_unreadable", "erro_lista_indisponivel", "erro_mux_indisponivel"];
 
 /// Versão da API que o servidor fala; o app nativo compilado exige essa mesma. Suba ao mudar o que o app consome.
-pub const CLIENT_API: u32 = 86;
+pub const CLIENT_API: u32 = 87;

@@ -5,6 +5,7 @@ pub mod enable;
 mod help;
 mod host;
 pub mod http;
+pub(crate) mod look;
 pub mod mcp;
 mod media;
 mod memory;

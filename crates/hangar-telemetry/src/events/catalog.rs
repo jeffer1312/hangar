@@ -229,6 +229,8 @@ pub const SERVER_CODES: &[&str] = &[
     "bench_isolation_invalid", "bench_isolation_io", "bench_isolation_unavailable", "bench_not_found",
     "bench_open_owner_only", "bench_owner_only", "bench_request_conflict", "bench_run_active", "bench_run_finished", "bench_run_not_active", "bench_run_not_found",
     "bench_unavailable",
+    "look_changed", "look_character_missing", "look_image_dimensions", "look_image_missing", "look_image_name", "look_image_too_large", "look_image_unsupported",
+    "look_invalid", "look_personality_too_long", "look_unavailable", "look_undo_missing",
 ];
 
 /// Os `code = "…"` dos `tracing::warn!`/`error!` dos crates: só eles saem em `server_warn`, nunca a mensagem.
@@ -463,6 +465,7 @@ pub const WARN_CODES: &[&str] = &[
     "assistant_owner_request_already_used", "assistant_owner_request_consume_failed", "assistant_owner_request_no_message", "assistant_owner_request_unmatched", "assistant_owner_request_unread", "assistant_send_uncertain", "assistant_slack_channel_unreadable", "assistant_watched_rename_failed",
     "assistant_round_failed", "assistant_round_panicked", "assistant_snooze_wake_failed", "assistant_card_expiry_wake_failed", "assistant_supersede_failed", "assistant_journal_write_failed", "assistant_pending_notify_twice", "assistant_snooze_unreadable", "assistant_send_failed", "assistant_tools_unreadable",
     "assistant_unavailable", "assistant_answer_failed", "assistant_answer_unsaved",
+    "look_last_good_unsaved", "look_read_failed", "look_storage_failed", "look_watch_failed",
     "coordination_beta_unavailable", "coordination_beta_join_failed", "coord_parent_rows_unavailable", "coord_turn_read_failed", "coord_parent_sidecar_read_failed",
     "idle_parent_links_unread",
     "assistant_call_transcript_missing", "assistant_call_voice_unsaved", "assistant_call_replaced", "assistant_call_fallback_unsent",
@@ -510,7 +513,7 @@ pub const WARN_MODULES: &[&str] = &[
     "worktree_routes", "telemetry_log", "telemetry_names", "telemetry_scrub", "orgs", "org", "webhooks",
     "assistant", "agent_call", "agy_mic", "webrtc", "zap", "zap_update",
     // Recursos em crate próprio e a ligação deles com o servidor.
-    "accounts_service", "assistant_service", "integrations_host", "integrations_service", "memory_host", "memory_service", "runtime_host", "search_host", "session_base", "telemetry_marks", "vault_host",
+    "accounts_service", "assistant_look", "assistant_service", "integrations_host", "integrations_service", "memory_host", "memory_service", "runtime_host", "search_host", "session_base", "telemetry_marks", "vault_host",
 ];
 
 /// Rotas que os apps chamam e que não têm nome próprio em `FEATURE_ROUTES`/`CLIENT_READS`: o modelo (`{}` é um
@@ -755,6 +758,9 @@ pub const API_ROUTES: &[(&str, &str)] = &[
     ("/api/assistant/uploads", "assistant.uploads"), ("/api/assistant/uploads/{}", "assistant.uploads.item"), ("/api/assistant/overview", "assistant.overview"),
     ("/api/assistant/whatsapp", "assistant.whatsapp"), ("/api/assistant/whatsapp/watched", "assistant.whatsapp.watched"),
     ("/api/assistant/whatsapp/unignore", "assistant.whatsapp.unignore"),
+    ("/api/assistant/look", "assistant.look"), ("/api/assistant/look/undo", "assistant.look.undo"), ("/api/assistant/look/restore", "assistant.look.restore"),
+    ("/api/assistant/look/personality", "assistant.look.personality"), ("/api/assistant/look/images", "assistant.look.images"),
+    ("/api/assistant/look/images/{}", "assistant.look.images.item"), ("/api/assistant/look/characters/{}", "assistant.look.characters.item"),
     ("/api/zap", "zap"), ("/api/zap/install", "zap.install"), ("/api/zap/account", "zap.account"), ("/api/zap/update", "zap.update"),
     ("/api/zap/pair", "zap.pair"), ("/api/zap/disconnect", "zap.disconnect"), ("/api/zap/pause", "zap.pause"),
     ("/api/zap/resume", "zap.resume"), ("/api/zap/uninstall", "zap.uninstall"), ("/api/zap/allowed", "zap.allowed"),
