@@ -1316,6 +1316,8 @@ impl Hangar {
             Some("look_invalid") => crate::i18n::tr_shared("assistant_look_err_invalid", &[]),
             Some("look_undo_missing") => crate::i18n::tr_shared("assistant_look_err_undo_missing", &[]),
             Some("look_unavailable") => crate::i18n::tr_shared("assistant_look_err_unavailable", &[]),
+            // A falha é do serviço da agenda: só o motivo que ele deu diz o que houve.
+            Some("assistant_agenda_unreadable") => format!("{} — {}", crate::i18n::tr_shared("assistant_agenda_err_unreadable", &[]), error.detail),
             Some("assistant_pending_closed") => crate::i18n::tr_shared("assistant_inbox_err_closed", &[]),
             _ if error.uncertain => tr("assistant_err_uncertain"),
             _ => Self::failure(error),

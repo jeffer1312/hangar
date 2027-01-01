@@ -1776,6 +1776,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   - **A personalidade entra só onde o Assistente fala com o dono:** a rodada da conversa, a voz ao vivo (Codex e Google) e a ligação com ele
     pelo número de agente. Vai depois das regras e diz que não as libera. Nunca na agendada, em `personal_prompt`, no acompanhamento nem no
     que sai a outra pessoa. O Direto não acrescenta texto. [Motivo](#a-aparência-do-assistente-por-texto-01012027).
+- **A agenda de hoje do Assistente é lida pelo servidor, sem rodada de IA e sem cartão** (`assistant/agenda.rs`, `GET /api/assistant/agenda`,
+  `CLIENT_API` e `AGENDA_API` 89): `list_events` de cada Google Agenda ligada, em uso e sem restrição de projeto, por `integration_page::read_page`
+  (`execute_checked_call` com `Origin::Assistant`, que só lê; os canais do Slack usam o mesmo). O log da falha leva só o código: o texto de fora fica na resposta. O dia é o do fuso da máquina. Cancelado e recusado pela pessoa ficam fora. A falha, inclusive numa só de várias agendas, é 503 com o
+  motivo, nunca "sem compromissos". A leitura boa vale 5 min por integração e dia, com a configuração inteira na chave, e pedidos juntos dividem a
+  mesma; a falha não fica guardada. [Motivo](#a-agenda-do-assistente-01012027).
 - **Computer Use e transferência de atalhos são do Rust.** `/api/computer-control*` mora no crate
   `hangar-computer-control-setup` e `/api/shortcuts/*` no `hangar-shortcut-transfer`, sem reserva
   Python. O hcu se instala sozinho da release e se atualiza só por tag
@@ -2052,6 +2057,21 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   A barra de progresso, a escrita no plano, a orquestrar e o bastão leem as duas pastas. Nome
   repetido vale o de `docs/planos/`, e o plano arquivado vai para `feitos/` da pasta onde estava.
   [Motivo](#pasta-de-planos-sem-o-nome-do-superpowers-18122026).
+
+## A agenda do Assistente (01/01/2027)
+
+A peça Agenda estava na tela aprovada e escondida, à espera de prova de que o servidor lê o dia sozinho. Em 01/01/2027, `list_events` da integração
+`google-calendar-app` respondeu em 1 s com `read_only_hint: true` e acesso `read`, sem IA e sem cartão. Plano em
+`docs/planos/2026-12-31-assistente-do-seu-jeito.md`, Task 9.
+
+- **Dia vazio não traz `events`.** A resposta só tem `summary`, `timeZone` e `accessRole`. Sem nenhum deles, é falha: um erro em outro formato viraria
+  "Nada na agenda hoje".
+- **Páginas de 10, e menores quando não cabem.** A integração corta a resposta em 64 KiB, e convidados e descrição pesam: a página cortada recomeça a
+  leitura com 5, 2 e 1, e só um compromisso que não cabe sozinho é falha. Passar de 100 vai para o log (`assistant_agenda_cut`).
+- **Agenda restrita a projetos fica fora.** Ela recusa toda chamada sem sessão, e uma só derrubaria as outras em toda leitura.
+- **Todas as agendas em uso, e não a primeira.** Quem liga a pessoal e a do trabalho veria metade do dia sem aviso. O compromisso que está nas duas
+  sai uma vez, pelo id.
+- **A configuração inteira na chave do guardado.** Entrar com outra conta na mesma integração troca o rótulo da conta, e o guardado era da conta anterior.
 
 ## A aparência do Assistente por texto (01/01/2027)
 

@@ -406,7 +406,7 @@ ASSISTANT = {"orbe": {}, "aparencia": {"character": "robot"}, "capivara": {"char
              "fundo": {"character": "capybara", "accent": "#2ec4b6", "surface": "light", "background": "cidade.png"}, "claro": {"character": "owl", "accent": "#ff7a59"},
              "vazio": {}, "erro": {}, "fora-do-ar": {"character": "own:mascote.webp", "accent": "#f0b429", "background": "cidade.png"},
              "personalidade": {"character": "robot", "personality": "own"},
-             "mudou": {"character": "capybara", "accent": "#2ec4b6", "surface": "light", "background": "cidade.png"}}
+             "mudou": {"character": "capybara", "accent": "#2ec4b6", "surface": "light", "background": "cidade.png"}, "agenda": {}}
 # Com algo esperando a pessoa, o balão é o resumo e não a resposta que mudou a aparência.
 ASSISTANT_QUIET = ("vazio", "mudou")
 LOOK_UNDO = "fixture-undo"
@@ -444,6 +444,16 @@ def assistant_card(key, text):
             "arguments": {"channel": "D1", "text": text}, "preview": text, "config_fingerprint": "fixture"}}
 
 
+def assistant_agenda(state):
+    """Os compromissos de hoje, no fuso desta máquina; na cena `agenda`, sem nenhuma conectada."""
+    now = datetime.now().astimezone()
+    # Terminam no fim do dia: a foto sai igual a qualquer hora.
+    end = now.replace(hour=23, minute=59, second=59, microsecond=0).isoformat()
+    events = [{"id": f"e{hour}", "title": title, "start": now.replace(hour=hour, minute=minute, second=0, microsecond=0).isoformat(), "end": end, "all_day": False}
+              for hour, minute, title in ((10, 0, "Reunião do site"), (14, 30, "Conversa com a Bruna"))]
+    return {"state": "missing" if state == "agenda" else "ready", "day": now.date().isoformat(), "time_zone": "America/Sao_Paulo", "events": [] if state in ("vazio", "agenda") else events}
+
+
 def assistant_bodies(state):
     """As rotas da dona. `None` é a que responde 500 na cena de erro."""
     empty, quiet, broken = state == "vazio", state in ASSISTANT_QUIET, state == "erro"
@@ -463,6 +473,7 @@ def assistant_bodies(state):
         "/api/assistant/messages": {"messages": messages, "pendings": []},
         "/api/assistant/cards": {"cards": [] if quiet else cards, "open_cards": 0 if quiet else 2, "unseen_cards": 0},
         "/api/assistant/pendings": None if broken else {"pendings": [] if quiet else pendings, "held_cards": []},
+        "/api/assistant/agenda": None if broken else assistant_agenda(state),
         "/api/presentations": None if broken else [] if empty else [{"id": "a1", "title": "Vídeo do cadastro novo", "session": "portal-web"}, {"id": "a2", "title": "Aviso que chega duas vezes", "session": "avisos"}],
         "/api/reviews/detail": {**FOOTER_REVIEW, "open_threads": 0, "merge": {"can_merge": True, "blockers": []}},
     }
@@ -696,7 +707,7 @@ def write_known_look(config, away):
     """A aparência que o app guardou quando a dona ainda respondia, com as cópias do personagem e do fundo da pessoa."""
     folder, view = config / "assistant-look", assistant_view("fora-do-ar")
     folder.mkdir(exist_ok=True)
-    (folder / "view.json").write_text(json.dumps({"key": away, "view": view}))
+    (folder / "view.json").write_text(json.dumps({"key": away, "view": view, "api": 10_000}))
     # O nome da cópia leva a dona, como o `copy_name` do app.
     owner = re.sub(r"[^A-Za-z0-9.]", "_", away)
     shutil.copyfile(CHARACTERS / "pilot.webp", folder / f"images-{owner}-mascote.webp")

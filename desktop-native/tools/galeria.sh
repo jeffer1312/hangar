@@ -19,7 +19,7 @@ Uso: desktop-native/tools/galeria.sh <tela> [opções]
 Telas disponíveis:
   instalador       Assistente de instalação (todos os estados + comparação com o mock)
   assistant-cards  Painel "Esperando você" do Assistente (grupos, cartões, seleção, Desfazer e vazio)
-  assistant-board  Quadro do Assistente: orbe, robô com a folha Aparência, teal com capivara, imagem de fundo, claro, vazio, erro, dona fora do ar, a personalidade própria, a mudança com Desfazer e a novidade (sidebar_fixture.py)
+  assistant-board  Quadro do Assistente: orbe, robô com a folha Aparência, teal com capivara, imagem de fundo, claro, vazio, erro, dona fora do ar, a personalidade própria, a mudança com Desfazer, a Agenda sem conta e a novidade (sidebar_fixture.py)
   computer-steps   Cartão do Computer Use na conversa: rodando, muitas etapas, acabou, parou e a novidade
   costs            Custos com o limite semanal e a página desde a renovação de uma conta (costs_fixture.py)
   new-chat         Caixa de nova conversa da Central: pronta, branch já aberta e os menus de pasta, branch e conta (new_chat_fixture.py)
@@ -521,7 +521,7 @@ run_assistant_board() {
     # A prévia da novidade só abre um tempo depois de o app subir.
     local PREVIEW_WAIT=3
     local fixture_args=() specs=() st open height
-    for st in orbe aparencia capivara fundo claro vazio erro fora-do-ar personalidade mudou; do
+    for st in orbe aparencia capivara fundo claro vazio erro fora-do-ar personalidade mudou agenda; do
         open=assistant height=""
         [[ $st != aparencia && $st != personalidade ]] || open=assistant#look
         # A personalidade é o fim da folha, que na altura de fábrica só aparece rolando.

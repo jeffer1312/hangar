@@ -1,6 +1,6 @@
 //! A aparência do Assistente neste aparelho: a leitura da máquina dona, a gravação de cada toque, os desenhos e a última
 //! conhecida, guardada em disco para quando a dona está fora do ar.
-use super::model::Change;
+use super::model::{Change, Known, known_at};
 use super::super::*;
 use super::{Board, Talk, Undo};
 use crate::media::MediaState;
@@ -12,9 +12,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const CHARACTER_SIZE: (u32, u32) = (860, 860);
 const BACKGROUND_SIZE: (u32, u32) = (2560, 1600);
 
-/// A última aparência lida, com a máquina de onde veio.
+/// A última aparência lida, com a máquina de onde veio e o nível de API dela, que diz as peças que ela serve.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, Deserialize)]
-pub(super) struct Remembered { pub key: String, pub view: LookView }
+pub(super) struct Remembered { pub key: String, pub view: LookView, #[serde(default)] pub api: Option<u32> }
 
 fn folder() -> Option<PathBuf> { Some(appearance::dir()?.join("assistant-look")) }
 
@@ -119,6 +119,7 @@ impl Board {
         self.undo.clear();
         self.read_seq += 1;
         self.kept.reset();
+        self.agenda.reset();
         // Os personagens prontos são os mesmos em toda máquina; o que não abriu na anterior é pedido à nova.
         self.keep_pictures(|key, picture| key.starts_with("characters/") && !matches!(picture, MediaState::Failed(_)), cx);
     }
@@ -138,6 +139,11 @@ impl Hangar {
         look
     }
 
+    /// As peças que aparecem com a dona de agora ou, sem resposta dela, com a da última aparência guardada.
+    pub(super) fn board_known(&self) -> Known {
+        known_at(self.assistant_owner().and_then(|m| m.api_level).or_else(|| self.assistant.board.remembered.as_ref()?.api))
+    }
+
     /// Ao abrir a página e ao achar a dona: tudo o que o quadro mostra, com a gaveta aberta ou não.
     pub(in crate::app) fn load_board(&mut self, cx: &mut Context<Self>) {
         self.recall_look(cx);
@@ -145,6 +151,7 @@ impl Hangar {
         if !self.assistant_supports_look() { return; }
         self.reload_look(cx);
         self.load_kept_presentations(cx);
+        self.assistant.board.agenda.ask_again();
         self.reload_inbox(true, cx);
     }
 
@@ -202,7 +209,7 @@ impl Hangar {
         run_no_window(&self.runtime, async move { api.server_read(&["assistant", "look"], &[], TIMEOUT).await }, cx, move |this: &mut Self, result, cx| {
             if this.assistant.owner.as_deref() != Some(owner.as_str()) || this.assistant.board.read_seq != seq { return; }
             this.assistant.board.reading = false;
-            match result.and_then(read_body) {
+            match result.and_then(|value| read_body("look", value)) {
                 Ok(view) => {
                     this.assistant.board.asked = false;
                     this.take_look(view, cx);
@@ -250,7 +257,7 @@ impl Hangar {
             move |this: &mut Self, result, cx| {
                 // A dona pode ter trocado e voltado: a fila já é outra.
                 if this.assistant.owner.as_deref() != Some(owner.as_str()) || this.assistant.board.read_seq != seq { return; }
-                match result.and_then(read_body) {
+                match result.and_then(|value| read_body("look", value)) {
                     Ok(view) => {
                         this.assistant.board.queue.saved(&view);
                         this.take_look(view, cx);
@@ -296,7 +303,7 @@ impl Hangar {
         run_no_window(&self.runtime, send, cx, move |this: &mut Self, result, cx| {
             this.assistant.board.restoring = false;
             if this.assistant.owner.as_deref() != Some(owner.as_str()) { return; }
-            match result.and_then(read_body) {
+            match result.and_then(|value| read_body("look", value)) {
                 Ok(view) => this.take_look(view, cx),
                 Err(error) => {
                     let changed = error.code.as_deref() == Some("look_changed");
@@ -327,7 +334,7 @@ impl Hangar {
         let send = async move { api.server_send(reqwest::Method::POST, &["assistant", "look", "undo"], Some(body), TIMEOUT).await };
         run_no_window(&self.runtime, send, cx, move |this: &mut Self, result, cx| {
             if this.assistant.owner.as_deref() != Some(owner.as_str()) { return; }
-            match result.and_then(read_body) {
+            match result.and_then(|value| read_body("look", value)) {
                 Ok(view) => {
                     this.assistant.board.undo.insert(id, Undo::Done);
                     this.take_look(view, cx);
@@ -353,7 +360,7 @@ impl Hangar {
         let Some(key) = self.assistant.owner.clone() else { return };
         let (Some(folder), Some(view)) = (folder(), self.assistant.board.view.clone()) else { return };
         let used: HashSet<String> = [character_picture(&view.look), background_picture(&view.look)].into_iter().flatten().map(|picture| copy_name(&picture, &key)).collect();
-        let kept = Remembered { key, view };
+        let kept = Remembered { key, view, api: self.assistant_owner().and_then(|m| m.api_level) };
         if self.assistant.board.remembered.as_ref() == Some(&kept) { return; }
         self.assistant.board.remembered = Some(kept.clone());
         let generation = GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
@@ -399,9 +406,9 @@ impl Hangar {
     }
 }
 
-pub(super) fn read_body<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, Failure> {
+pub(super) fn read_body<T: serde::de::DeserializeOwned>(what: &str, value: Value) -> Result<T, Failure> {
     serde_json::from_value(value).map_err(|error| {
-        crate::log_line(&format!("assistant: look unreadable: {error}"));
+        crate::log_line(&format!("assistant: {what} unreadable: {error}"));
         Failure::local("invalid_response")
     })
 }
@@ -435,7 +442,7 @@ mod tests {
 
     #[test]
     fn a_tap_over_an_old_copy_of_the_look_does_not_start_from_it() {
-        let mut board = Board { remembered: Some(Remembered { key: "casa".into(), view: view("r0") }), ..Board::default() };
+        let mut board = Board { remembered: Some(Remembered { key: "casa".into(), view: view("r0"), api: None }), ..Board::default() };
         assert!(board.read_look().is_none(), "só a cópia guardada em disco");
         board.view = Some(view("r1"));
         assert!(board.read_look().is_some());
@@ -479,7 +486,7 @@ mod tests {
     fn the_sheet_waits_only_while_there_is_no_look_to_show() {
         let mut board = Board::default();
         assert!(board.look_loading(Some("casa")));
-        board.remembered = Some(Remembered { key: "casa".into(), view: view("r0") });
+        board.remembered = Some(Remembered { key: "casa".into(), view: view("r0"), api: None });
         assert!(!board.look_loading(Some("casa")), "a guardada já aparece");
         assert!(board.look_loading(Some("vps")), "a de outra máquina não serve");
         board.read_error = Some("sem resposta".into());

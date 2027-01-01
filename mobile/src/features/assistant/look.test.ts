@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { configureApi, moveLookPiece, toggleLookPiece, type AssistantLookView, type Server } from '@hangar/core';
+import { ASSISTANT_AGENDA_API, configureApi, moveLookPiece, toggleLookPiece, type AssistantLookView, type Server } from '@hangar/core';
 import { _resetApiEnvForTests } from '../../../../packages/core/src/apiEnv';
 
 const phone = vi.hoisted(() => new Map<string, string>());
@@ -8,10 +8,11 @@ vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({
 }) }));
 
 import {
-  changeAssistantLook, forgetAssistantLooks, keepAssistantLooks, readAssistantLook, resetAssistantLook, retryAssistantLook, undoLookReset, useAssistantLook,
+  changeAssistantLook, forgetAssistantLooks, keepAssistantLooks, keepLookApi, readAssistantLook, resetAssistantLook, retryAssistantLook, undoLookReset, useAssistantLook,
 } from './look';
 
 const casa = { id: 'casa', label: 'Casa', baseUrl: 'https://casa.test', token: 'owner' } as Server;
+const API = ASSISTANT_AGENDA_API;
 const piece = (id: string) => ({ id, on: true, side: 'left' as const });
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
 const changed = () => json({ detail: { code: 'look_changed', msg: 'mudou' } }, 409);
@@ -65,7 +66,7 @@ it('com outra mudança no meio, relê e repete a mesma sobre a ordem nova', asyn
     file = { ...file, rev: 'outro', look: { ...file.look, accent: '#e86aa6', pieces: [piece('to_open'), piece('needs_you'), piece('reply')] } };
     return changed();
   };
-  changeAssistantLook(casa, 'place:reply', (look) => ({ pieces: moveLookPiece(look.pieces, 'reply', 0) }));
+  changeAssistantLook(casa, 'place:reply', (look) => ({ pieces: moveLookPiece(look.pieces, 'reply', 0, API) }));
   await vi.waitFor(() => expect(entry().jobs).toEqual([]));
   expect(sent[1].rev).toBe('outro');
   expect(entry().view?.look.pieces.map((p) => p.id)).toEqual(['reply', 'to_open', 'needs_you']);
@@ -75,7 +76,7 @@ it('com outra mudança no meio, relê e repete a mesma sobre a ordem nova', asyn
 const switchedOff = () => {
   file = { ...file, rev: 'outro', look: { ...file.look, pieces: file.look.pieces.map((p) => (p.id === 'to_open' ? { ...p, on: false } : p)) } };
 };
-const moveReplyUp = () => changeAssistantLook(casa, 'place:reply', (look) => ({ pieces: moveLookPiece(look.pieces, 'reply', 0) }));
+const moveReplyUp = () => changeAssistantLook(casa, 'place:reply', (look) => ({ pieces: moveLookPiece(look.pieces, 'reply', 0, API) }));
 const shownPieces = () => entry().view?.look.pieces.map((p) => [p.id, p.on]);
 
 it('a peça que outro aparelho desliga com a mudança daqui na fila continua desligada', async () => {
@@ -170,7 +171,7 @@ it('o Voltar ao padrão repetido mantém o que se escolheu depois dele', async (
 it('a peça movida que falhou se refaz por baixo da que foi movida depois', async () => {
   patch = (body) => (sent.length === 1 ? down() : save(body));
   moveReplyUp();
-  changeAssistantLook(casa, 'place:to_open', (look) => ({ pieces: moveLookPiece(look.pieces, 'to_open', 0) }));
+  changeAssistantLook(casa, 'place:to_open', (look) => ({ pieces: moveLookPiece(look.pieces, 'to_open', 0, API) }));
   await vi.waitFor(() => expect(entry().jobs).toEqual([]));
   retryAssistantLook(casa);
   await vi.waitFor(() => expect(entry().jobs).toEqual([]));
@@ -264,7 +265,7 @@ it('outra peça movida em outro aparelho não derruba a mudança de lugar daqui'
 it('a repetição não leva junto a peça que outro aparelho moveu depois de gravada', async () => {
   patch = (body) => (sent.length === 1 ? down() : save(body));
   moveReplyUp();
-  changeAssistantLook(casa, 'place:to_open', (look) => ({ pieces: moveLookPiece(look.pieces, 'to_open', 0) }));
+  changeAssistantLook(casa, 'place:to_open', (look) => ({ pieces: moveLookPiece(look.pieces, 'to_open', 0, API) }));
   await vi.waitFor(() => expect(entry().jobs).toEqual([]));
   chosenThere({ pieces: [piece('needs_you'), piece('reply'), piece('to_open')] });
   readAssistantLook(casa);
@@ -334,13 +335,27 @@ it('sem aparência nenhuma na tela, a leitura que falha avisa', async () => {
   await vi.waitFor(() => expect(entry()?.failed?.text).toBeTruthy());
 });
 
-it('o app reaberto traz a última aparência e de quem ela é; a máquina removida some', async () => {
+it('o Voltar ao padrão só mexe na Agenda da máquina que a lê', async () => {
+  file = { ...file, look: { ...file.look, pieces: [{ ...piece('agenda'), on: false }, piece('reply')] } };
+  const agenda = () => entry().view?.look.pieces.find((p) => p.id === 'agenda')?.on;
+  readAssistantLook(casa);
+  await vi.waitFor(() => expect(agenda()).toBe(false));
+  for (const [api, on] of [[API - 1, false], [API, true]] as const) {
+    keepLookApi('casa', api);
+    resetAssistantLook(casa);
+    await vi.waitFor(() => expect(entry().jobs).toEqual([]));
+    expect(agenda()).toBe(on);
+  }
+});
+
+it('o app reaberto traz a última aparência, a versão da máquina e de quem ela é; a máquina removida some', async () => {
+  keepLookApi('casa', API);
   vi.resetModules();
   const reopened = await import('./look');
-  expect(reopened.useAssistantLook.getState()).toMatchObject({ owner: 'casa', byServer: { casa: { view: { rev: 'r' }, jobs: [] } } });
+  expect(reopened.useAssistantLook.getState()).toMatchObject({ owner: 'casa', byServer: { casa: { view: { rev: 'r' }, jobs: [], api: API } } });
   forgetAssistantLooks(['casa']);
   expect(useAssistantLook.getState()).toEqual({ owner: null, byServer: {} });
-  expect(onDisk()).toEqual({ owner: null, views: {} });
+  expect(onDisk()).toEqual({ owner: null, views: {}, apis: {} });
 });
 
 it('a resposta que chega depois de a máquina sair não a traz de volta, na memória nem no disco', async () => {
@@ -369,7 +384,7 @@ it('o que estava no disco de uma máquina que não existe mais é descartado', (
   keepAssistantLooks(['casa']);
   expect(onDisk().owner).toBe('casa');
   keepAssistantLooks(['outra']);
-  expect(onDisk()).toEqual({ owner: null, views: {} });
+  expect(onDisk()).toEqual({ owner: null, views: {}, apis: {} });
 });
 
 it('o Voltar ao padrão se desfaz pelo id que o servidor devolveu, até algo mudar depois', async () => {

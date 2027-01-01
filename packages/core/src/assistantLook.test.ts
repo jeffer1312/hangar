@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import fixtures from './assistantLook.fixtures.json';
+import { ASSISTANT_AGENDA_API } from './assistant';
 import {
-  assistantLookColors, assistantLookLink, defaultLookChange, moveLookPiece, parseAssistantLookView, personalityLength, shownLookPieces, toggleLookPiece,
+  assistantLookColors, assistantLookLink, defaultLookChange, knownLookPieces, moveLookPiece, parseAssistantLookView, personalityLength, shownLookPieces, toggleLookPiece,
   type AssistantLook, type AssistantLookPiece, type AssistantLookTone,
 } from './assistantLook';
 
+const OLD = ASSISTANT_AGENDA_API - 1;
 const piece = (id: string, on = true): AssistantLookPiece => ({ id, on, side: 'left' });
 const ids = (pieces: readonly AssistantLookPiece[]) => pieces.map((p) => p.id);
 const look: AssistantLook = { version: 1, character: 'owl', accent: '#2ec4b6', surface: 'dark', background: 'noite.webp', personality: 'calm',
@@ -31,27 +33,38 @@ describe('cores da aparência', () => {
 describe('peças', () => {
   it('a movida troca de lugar só entre as que estão na tela', () => {
     const pieces = [piece('needs_you'), piece('agenda'), piece('to_open', false), piece('reply')];
-    expect(ids(moveLookPiece(pieces, 'reply', 0))).toEqual(['reply', 'agenda', 'to_open', 'needs_you']);
+    expect(ids(moveLookPiece(pieces, 'reply', 0, OLD))).toEqual(['reply', 'agenda', 'to_open', 'needs_you']);
+    expect(ids(moveLookPiece(pieces, 'reply', 0, ASSISTANT_AGENDA_API))).toEqual(['reply', 'needs_you', 'to_open', 'agenda']);
   });
 
   it('passada da ponta, para na ponta; no mesmo lugar ou fora da tela, nada muda', () => {
     const pieces = [piece('needs_you'), piece('to_open'), piece('reply', false)];
-    expect(ids(moveLookPiece(pieces, 'needs_you', 9))).toEqual(['to_open', 'needs_you', 'reply']);
-    expect(moveLookPiece(pieces, 'needs_you', -1)).toBe(pieces);
-    expect(moveLookPiece(pieces, 'reply', 0)).toBe(pieces);
+    expect(ids(moveLookPiece(pieces, 'needs_you', 9, OLD))).toEqual(['to_open', 'needs_you', 'reply']);
+    expect(moveLookPiece(pieces, 'needs_you', -1, OLD)).toBe(pieces);
+    expect(moveLookPiece(pieces, 'reply', 0, OLD)).toBe(pieces);
   });
 
   it('desligar tira da tela e guarda o lugar', () => {
     const pieces = toggleLookPiece([piece('reply'), piece('to_open')], 'reply', false);
-    expect(ids(shownLookPieces(pieces))).toEqual(['to_open']);
+    expect(ids(shownLookPieces(pieces, OLD))).toEqual(['to_open']);
     expect(ids(pieces)).toEqual(['reply', 'to_open']);
   });
 
-  it('o padrão religa as peças na ordem de fábrica e não mexe na que este app não desenha', () => {
-    const change = defaultLookChange(look);
+  it('a Agenda só aparece com a máquina que a lê', () => {
+    expect(ids(knownLookPieces(look.pieces, OLD))).toEqual(['reply', 'needs_you', 'to_open']);
+    expect(ids(knownLookPieces(look.pieces, ASSISTANT_AGENDA_API))).toEqual(['agenda', 'reply', 'needs_you', 'to_open']);
+  });
+
+  it('o padrão religa a Agenda, à esquerda, com a máquina que a lê', () => {
+    const change = defaultLookChange({ ...look, pieces: [{ ...piece('agenda', false), side: 'right' }, piece('reply')] }, ASSISTANT_AGENDA_API);
+    expect(change.pieces).toEqual([{ id: 'reply', on: true, side: 'right' }, { id: 'agenda', on: true, side: 'left' }]);
+  });
+
+  it('o padrão religa as peças na ordem de fábrica e não mexe na que não aparece', () => {
+    const change = defaultLookChange(look, OLD);
     expect(change).toMatchObject({ character: 'orb', accent: '#7c87e8', surface: 'auto', background: null, personality: 'direct' });
     expect(ids(change.pieces!)).toEqual(['needs_you', 'to_open', 'reply', 'agenda']);
-    expect(shownLookPieces(change.pieces!)).toHaveLength(3);
+    expect(shownLookPieces(change.pieces!, OLD)).toHaveLength(3);
     expect(change.pieces![3]).toBe(look.pieces[0]);
   });
 });
