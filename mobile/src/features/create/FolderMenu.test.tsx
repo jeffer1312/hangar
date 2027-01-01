@@ -9,6 +9,7 @@ import { CwdPicker } from './CwdPicker';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const calls = vi.hoisted(() => ({ roots: vi.fn(), scan: vi.fn(), keyboard: false }));
+vi.mock('expo-secure-store', () => ({ getItemAsync: async () => null, setItemAsync: async () => {} }));
 vi.mock('expo-router', () => ({ useFocusEffect: (effect: () => void | (() => void)) => useEffect(() => effect(), [effect]) }));
 vi.mock('react-native-keyboard-controller', () => ({ useKeyboardState: (select: (state: { isVisible: boolean }) => unknown) => select({ isVisible: calls.keyboard }) }));
 vi.mock('@hangar/core', async (original) => ({ ...await original<object>(), getRootsForServer: calls.roots, scanDirForServer: calls.scan }));
