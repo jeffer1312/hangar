@@ -3,7 +3,7 @@
 use crate::voice::{log, audio::{Audio, AudioError, FRAME, SpeechPause}};
 use std::sync::{Arc, atomic::AtomicBool};
 
-pub use hangar_webrtc::{Offer, RtcError, RtcEvent, offer};
+pub use hangar_webrtc::{Offer, RtcError, RtcEvent, offer, offer_anywhere};
 
 fn audio_error(error: AudioError) -> RtcError {
     match error { AudioError::Microphone => RtcError::Microphone, AudioError::Speaker => RtcError::Speaker }

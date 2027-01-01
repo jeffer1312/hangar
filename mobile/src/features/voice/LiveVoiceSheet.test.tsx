@@ -191,6 +191,16 @@ describe('Codex ou Google na folha', () => {
     expect(container.textContent).toContain(text());
   });
 
+  it.each([['account_without_voice', m.live_voice_error_account_without_voice], ['failed', m.live_voice_error_failed]] as const)('falha %s aparece uma vez só', async (code, text) => {
+    offer('codex', null);
+    view.phase = 'closed';
+    view.error = { code, detail: 'server-reason' };
+    view.state = { ...liveState(), error: { code, text: 'server-reason' } };
+    await render();
+    expect(container.textContent).toContain(text());
+    expect(container.textContent!.split('server-reason')).toHaveLength(code === 'failed' ? 2 : 1);
+  });
+
   it('a Memória do Hangar vira resumo com atalho, sem apagar por linha', async () => {
     view.memory = { ...view.memory, hangar: [{ place: 'pessoal', title: 'Respostas curtas' }, { place: 'projeto', project: 'loja', title: 'Só com o CI verde' }] };
     await openDetails();

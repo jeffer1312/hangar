@@ -4,6 +4,7 @@ const ERRORS: Record<string, () => string> = {
   disabled: m.live_voice_error_disabled,
   codex_missing: m.live_voice_error_codex_missing,
   account_missing: m.live_voice_error_account_missing,
+  account_without_voice: m.live_voice_error_account_without_voice,
   unknown_account: m.live_voice_error_account_missing,
   connection_lost: m.live_voice_error_connection_lost,
   microphone: m.native_live_voice_error_microphone,
@@ -35,3 +36,7 @@ export const liveVoiceReasonText = (reason: string): string | undefined => ERROR
 /** A falha de rede pesa mais na voz do Google, que passa pelo servidor: o texto diz o que conferir. */
 export const liveVoiceErrorText = (code: string, google: boolean): string =>
   (code === 'network' && google ? m.live_voice_error_google_network : ERRORS[code] ?? m.live_voice_error_failed)();
+
+/** O detalhe do servidor; some onde ele só repete o texto do código. */
+export const liveVoiceErrorDetail = ({ code, detail }: { code: string; detail?: string }, google: boolean): string | undefined =>
+  code === 'account_without_voice' || code === 'network' && google ? undefined : detail;

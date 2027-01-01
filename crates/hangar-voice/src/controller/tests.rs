@@ -10,7 +10,7 @@ use std::net::SocketAddr;
 #[test]
 fn telemetry_every_failure_that_ends_a_call_has_a_voice_end_name() {
     use hangar_telemetry::events::VOICE_ENDS;
-    let ending = [VoiceFailure::AppServer, VoiceFailure::Realtime("x".into()),
+    let ending = [VoiceFailure::AppServer, VoiceFailure::Realtime("x".into()), VoiceFailure::AccountWithoutVoice,
         VoiceFailure::Network, VoiceFailure::Timeout, VoiceFailure::Closed, VoiceFailure::AudioLostEnded];
     for failure in &ending {
         assert!(VOICE_ENDS.contains(&failure_text(failure).0), "{failure:?}");

@@ -13,4 +13,4 @@ A Voz ao vivo agora também conversa pela sua conta do Google, além da do Codex
 
 O painel ganhou a lista "O que foi feito", com cada pedido que ela cumpriu. Se ela disser que fez algo e não tiver feito, o aviso aparece ali com um botão para fazer na hora.
 
-A voz do Google precisa do aparelho e do servidor na mesma rede ou VPN.
+A voz do Google liga o aparelho direto ao servidor. Algumas redes bloqueiam essa ligação: nelas, use o Wi-Fi do servidor ou uma VPN.

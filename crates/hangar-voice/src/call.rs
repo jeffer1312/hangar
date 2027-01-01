@@ -21,7 +21,9 @@ impl CallId {
 
 pub enum Phase { Connecting, Live, Closed }
 #[derive(Debug, Clone)]
-pub enum VoiceFailure { AppServer, Realtime(String), Network, Timeout, Organizer, ModelSwitch, OwnFolder, Closed,
+pub enum VoiceFailure { AppServer, Realtime(String),
+    /// A conta do ChatGPT não tem a voz ao vivo.
+    AccountWithoutVoice, Network, Timeout, Organizer, ModelSwitch, OwnFolder, Closed,
     /// A conversa falada caiu sem a chamada acabar: espera uma oferta nova.
     AudioLost,
     /// Nenhuma oferta nova veio no prazo depois da queda do áudio: a chamada acabou.
@@ -370,7 +372,7 @@ pub(crate) async fn sdp_answer(incoming: &async_channel::Receiver<Incoming>, thr
             match item {
                 Incoming::Notification { method, params } if method == "thread/realtime/sdp" => return Ok(params["sdp"].as_str().unwrap_or_default().to_owned()),
                 Incoming::Notification { method, params } if method == "thread/realtime/error" =>
-                    return Err(VoiceFailure::Realtime(params["message"].as_str().unwrap_or_default().to_owned())),
+                    return Err(refused_start(params["message"].as_str().unwrap_or_default())),
                 Incoming::Notification { method, params } => {
                     let ours = params["threadId"].as_str() == Some(thread);
                     log_notification(&method, &params, ours, last_delta);
@@ -381,6 +383,12 @@ pub(crate) async fn sdp_answer(incoming: &async_channel::Receiver<Incoming>, thr
         }
         Err(VoiceFailure::AppServer)
     }).await.map_err(|_| VoiceFailure::Timeout).and_then(|answer| answer)
+}
+
+/// A recusa da voz na abertura. Para a conta sem voz no plano, a OpenAI responde como se o endereço não existisse.
+fn refused_start(message: &str) -> VoiceFailure {
+    if message.contains("404 Not Found") && message.contains("/realtime/calls") { VoiceFailure::AccountWithoutVoice }
+    else { VoiceFailure::Realtime(message.to_owned()) }
 }
 
 pub(crate) fn rpc_failure(error: RpcError) -> VoiceFailure {
@@ -1859,6 +1867,15 @@ mod tests {
         assert!(start["params"]["prompt"].as_str().unwrap().contains("O que o organizador consegue nesta conversa"));
     }
 
+    #[test]
+    fn only_the_missing_voice_address_means_the_account_has_no_voice() {
+        let missing = r#"unexpected status 404 Not Found: {"detail":"Not Found"}, url: https://chatgpt.com/backend-api/codex/realtime/calls?intent=quicksilver"#;
+        assert!(matches!(refused_start(missing), VoiceFailure::AccountWithoutVoice));
+        for other in ["ice failed", "unexpected status 500, url: https://chatgpt.com/backend-api/codex/realtime/calls", "unexpected status 404 Not Found, url: https://chatgpt.com/x"] {
+            assert!(matches!(refused_start(other), VoiceFailure::Realtime(text) if text == other), "{other}");
+        }
+    }
+
     #[tokio::test]
     async fn second_offer_restarts_realtime_on_the_same_thread() {
         let (voice, mut seen, push, events) = live_call(options(json!([]))).await;
@@ -2517,7 +2534,6 @@ mod tests {
     #[tokio::test]
     async fn the_voice_starts_with_what_it_remembers_now_up_to_the_limit() {
         use crate::memory::{Kind, remember};
-        let day = |m: u32, d: u32| chrono::NaiveDate::from_ymd_opt(2026, m, d).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let file = crate::memory::memory_path(dir.path());
         assert_eq!(voice_memory(&file, None, day(10, 11)).await, None);
@@ -2549,19 +2565,20 @@ mod tests {
     #[tokio::test]
     async fn stored_memory_connects_without_invite() {
         let (developer, prompt, first) = connect_with_memory(|file| {
-            crate::memory::remember(file, crate::memory::Kind::Pessoa, "Desenvolvedor", None,
-                chrono::Local::now().date_naive()).unwrap();
+            crate::memory::remember(file, crate::memory::Kind::Pessoa, "Desenvolvedor", None, day(10, 11)).unwrap();
         }).await;
         assert_eq!(first, "Modo planejar.", "a chamada normal não pede fala ao modelo ao conectar");
         assert!(!prompt.contains("Primeira conversa") && !developer.contains("Passo 1"));
         assert!(developer.contains("Desenvolvedor"), "{developer}");
     }
 
+    fn day(month: u32, day: u32) -> chrono::NaiveDate { chrono::NaiveDate::from_ymd_opt(2026, month, day).unwrap() }
+
     /// As preferências iam só ao organizador; quem fala (e parafraseia) nunca as via.
     #[tokio::test]
     async fn stored_preferences_reach_the_voice_that_speaks() {
         let (_, prompt, _) = connect_with_memory(|file| {
-            let today = chrono::Local::now().date_naive();
+            let today = day(10, 11);
             crate::memory::remember(file, crate::memory::Kind::Preferencia,
                 "Preservar as opções A e B com consequências e recomendação.", None, today).unwrap();
             crate::memory::remember(file, crate::memory::Kind::Projeto, "Prazo da TK-1 sexta.", None, today).unwrap();

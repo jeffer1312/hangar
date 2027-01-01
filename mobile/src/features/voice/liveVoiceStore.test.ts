@@ -29,6 +29,8 @@ const native = vi.hoisted(() => {
   class Peer {
     static all: Peer[] = [];
     connectionState = 'new';
+    iceGatheringState = 'complete';
+    localDescription = null;
     onconnectionstatechange: (() => void) | null = null;
     addTrack = vi.fn();
     createDataChannel = () => ({ close: vi.fn() });
@@ -158,6 +160,14 @@ describe('Codex ou Google', () => {
     expect(api.models).not.toHaveBeenCalled();
   });
 
+  test.each([['codex', false], ['google', true]] as const)('com %s a oferta leva os endereços do aparelho: %s', async (provider, toServer) => {
+    api.settings.mockResolvedValue(both(provider, null));
+    openA(); await settle();
+    await useLiveVoice.getState().start();
+    expect(calls[0].start).toHaveBeenCalledWith(a, expect.anything(), expect.any(Number), toServer);
+    await useLiveVoice.getState().stop();
+  });
+
   test('login do Google em conferência é relido com a folha fechada até a resposta chegar', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
@@ -231,7 +241,7 @@ describe('Codex ou Google', () => {
 describe('uma chamada capturada, sem depender do servidor ativo', () => {
   test('captura A com B ativo; abrir pela conversa B e fechar folha conserva a chamada A', async () => {
     const instance = await startA();
-    expect(instance.start).toHaveBeenCalledWith(a, { server: '', name: 'session-a' }, expect.any(Number));
+    expect(instance.start).toHaveBeenCalledWith(a, { server: '', name: 'session-a' }, expect.any(Number), expect.any(Boolean));
     expect(api.settings).toHaveBeenCalledWith(a);
     expect(api.peers).toHaveBeenCalledWith(a, '/api/peers');
     useLiveVoice.getState().dismiss();
@@ -361,7 +371,7 @@ describe('seleção explícita do servidor da voz', () => {
       memory: { loading: false, entries: [], error: null, forgetError: null } });
     expect(api.settings).toHaveBeenLastCalledWith(b);
     await useLiveVoice.getState().start();
-    expect(calls[1].start).toHaveBeenCalledWith(b, null, expect.any(Number));
+    expect(calls[1].start).toHaveBeenCalledWith(b, null, expect.any(Number), false);
     expect(servers.getState().activeId).toBe(a.id);
   });
 
@@ -395,7 +405,7 @@ describe('seleção explícita do servidor da voz', () => {
     expect(useLiveVoice.getState().view).toMatchObject({ phase: 'idle', error: null, state: null, memory: { entries: [] } });
     expect(api.settings).toHaveBeenLastCalledWith(b);
     await useLiveVoice.getState().start();
-    expect(calls[1].start).toHaveBeenCalledWith(b, null, expect.any(Number));
+    expect(calls[1].start).toHaveBeenCalledWith(b, null, expect.any(Number), false);
     await useLiveVoice.getState().stop();
   });
 
