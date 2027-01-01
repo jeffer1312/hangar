@@ -17,6 +17,7 @@ import { haptic } from '../../ui/haptics';
 import { SPACE } from '../../theme/scale';
 import { LightboxActions, LightboxCaption, StripThumbFrame, THUMB_W, type LightboxAction } from './LightboxParts';
 import { VideoPage } from './VideoPage';
+import { clampPan, panLimits, ZOOM_MAX, ZOOM_MIN } from './zoom';
 
 export interface LightboxStripItem {
   key: string;
@@ -60,22 +61,6 @@ const ZOOM_DUPLO = 2.5;
 const EIXO = 8;
 // Acima disto o segundo toque já não é toque duplo: o toque simples fecha sem esperar o padrão do sistema.
 const DUPLO_MS = 250;
-
-/** Quanto a imagem ampliada pode andar para cada lado sem mostrar a borda: metade do que ela, no
- *  tamanho em que aparece (`contain`), passa da caixa. Caixa ainda sem medida não limita. */
-export function panLimits(boxW: number, boxH: number, natW: number, natH: number, scale: number): { x: number; y: number } {
-  'worklet';
-  if (!(boxW > 0 && boxH > 0)) return { x: Infinity, y: Infinity };
-  const fit = natW > 0 && natH > 0 ? Math.min(boxW / natW, boxH / natH) : 0;
-  const w = fit ? natW * fit : boxW;
-  const h = fit ? natH * fit : boxH;
-  return { x: Math.max(0, (w * scale - boxW) / 2), y: Math.max(0, (h * scale - boxH) / 2) };
-}
-
-export function clampPan(v: number, limit: number): number {
-  'worklet';
-  return Math.min(limit, Math.max(-limit, v));
-}
 
 export function Lightbox({
   visible, uri, headers, filename, onClose, kind = 'image', counter, onStep, imageBackground, details, onShowInChat, strip, hideActions, link,
@@ -162,11 +147,11 @@ export function Lightbox({
     .onStart(() => { panUsedZoom.value = true; })
     .onUpdate((e) => {
       const next = savedScale.value * e.scale;
-      scale.value = Math.min(6, Math.max(1, next));
+      scale.value = Math.min(ZOOM_MAX, Math.max(1, next));
     })
     .onEnd(() => {
       savedScale.value = scale.value;
-      if (scale.value <= 1.05) {
+      if (scale.value <= ZOOM_MIN) {
         scale.value = 1;
         savedScale.value = 1;
         translateX.value = 0;

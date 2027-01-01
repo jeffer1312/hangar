@@ -169,6 +169,15 @@ describe('tela cheia da página', () => {
     expect(parseHostMessage({ method: 'ui/copy' })).toBeNull();
   });
 
+  it('antes e depois: cortinas com medidas finitas e modo conhecido', () => {
+    const stages = (value: unknown) => parseHostMessage({ method: 'ui/compare-stages', params: { stages: value } });
+    expect(stages([[0, 10, 300, 200, 50]])).toEqual({ kind: 'stages', stages: [[0, 10, 300, 200, 50]] });
+    expect(stages([])).toEqual({ kind: 'stages', stages: [] });
+    for (const bad of [[[0, 10, 300, 200]], [[0, 10, 300, null, 50]], ['x'], Array(13).fill([0, 0, 1, 1, 0]), null]) expect(stages(bad)).toBeNull();
+    expect(parseHostMessage({ method: 'ui/compare-mode', params: { mode: 'side' } })).toEqual({ kind: 'compare', mode: 'side' });
+    expect(parseHostMessage({ method: 'ui/compare-mode', params: { mode: 'x");alert(1)//' } })).toBeNull();
+  });
+
   it('pedido da apresentação: só com número, chave e operação conhecida', () => {
     const ask = (params: unknown) => parseHostMessage({ jsonrpc: '2.0', method: 'ui/presentation', params });
     expect(ask({ key: 'k', id: 1, op: 'state', state: { a: 1 } })).toMatchObject({ kind: 'presentation', ask: { id: 1, key: 'k', op: 'state' } });

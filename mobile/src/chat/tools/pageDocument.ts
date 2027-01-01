@@ -3,17 +3,26 @@ import * as Clipboard from 'expo-clipboard';
 import type { WebView } from 'react-native-webview';
 import { useUnistyles } from 'react-native-unistyles';
 import {
-  baseOf, fetchPageSource, fileAuthHeader, pageFetchState, pageUrls, themedPageDocument, themeVariables, type HtmlPageRef, type PageFetchState,
+  baseOf, fetchPageSource, fileAuthHeader, pageFetchState, pageUrls, themedPageDocument, themeVariables, type CompareMode, type HtmlPageRef, type PageFetchState,
 } from '@hangar/core';
 import { useServers } from '../../stores/servers';
+import { useCompareMode } from '../../stores/compareMode';
 import { registerMemoryTrimmer } from '../../net/memoryTrim';
 import { openPageLink, showError, takeGesture } from './pageGesture';
 import { tokenVars } from './pageTheme';
-import { withDeviceViewport } from './pageViewport';
+import { insertInHead, withDeviceViewport } from './pageViewport';
 
 export type ThemeParams = { theme: 'dark' | 'light'; styles: { variables: Record<string, string> } };
 
 const applyScript = (p: ThemeParams) => `window.__hangarApply&&window.__hangarApply(${JSON.stringify(p)});true`;
+
+const compareScript = (mode: CompareMode) => `window.__hangarCompare&&window.__hangarCompare(${JSON.stringify(mode)});true`;
+
+// A escolha vai no documento: aplicada depois de carregar, o cartão nasceria com a altura do outro modo e a conversa pularia.
+function withCompareMode(doc: string): string {
+  const { mode } = useCompareMode.getState();
+  return mode && doc.includes('__hangarCompareMode') ? insertInHead(doc, `<script>window.__hangarCompareMode=${JSON.stringify(mode)}</script>`) : doc;
+}
 
 // Só o documento inicial carrega; qualquer navegação da página (link, location, window.open) para.
 // ponytail: no Android a lib libera a navegação se o JS não responder em 250 ms (JS travado deixa
@@ -57,10 +66,20 @@ export function usePageWebView(params: ThemeParams, own: boolean) {
   const touchedAt = useRef(0);
   const applyTheme = useCallback(() => { if (!own) web.current?.injectJavaScript(applyScript(params)); }, [params, own]);
   useEffect(applyTheme, [applyTheme]);
+  // Escolha feita com a página já aberta: o antes e depois sai igual em toda a conversa e na tela cheia.
+  const compare = useCompareMode((s) => s.mode);
+  const applyCompare = useCallback(() => { if (compare) web.current?.injectJavaScript(compareScript(compare)); }, [compare]);
+  useEffect(applyCompare, [applyCompare]);
+  const applyHost = useCallback(() => { applyTheme(); applyCompare(); }, [applyTheme, applyCompare]);
   const touched = useCallback(() => { touchedAt.current = Date.now(); }, []);
   const openLink = useCallback((url: string) => openPageLink(url, touchedAt), []);
   const copy = useCallback((text: string) => copyPageText(text, touchedAt), []);
-  return { web, applyTheme, touched, touchedAt, openLink, copy };
+  // Só com toque do leitor: a página não troca sozinha a preferência dele.
+  const chooseCompare = useCallback((mode: CompareMode) => {
+    const store = useCompareMode.getState();
+    if (mode !== store.mode && takeGesture(touchedAt)) store.choose(mode);
+  }, []);
+  return { web, applyHost, chooseCompare, touched, touchedAt, openLink, copy };
 }
 
 // Documento da página com o tema do app: a mesma busca e o mesmo cache para o cartão e a tela cheia.
@@ -116,7 +135,7 @@ export function usePageDocument(page: HtmlPageRef, sessionName: string, serverId
   }, [key, load]);
 
   // Tema próprio: a página fica como foi desenhada, sem as cores do app.
-  const doc = useMemo(() => withDeviceViewport(raw && !page.ownTheme ? themedPageDocument(raw, paramsRef.current.theme, paramsRef.current.styles.variables) : raw), [raw, page.ownTheme]);
+  const doc = useMemo(() => withCompareMode(withDeviceViewport(raw && !page.ownTheme ? themedPageDocument(raw, paramsRef.current.theme, paramsRef.current.styles.variables) : raw)), [raw, page.ownTheme]);
   // Fonte: a página como o agente escreveu (o servidor tira o tema e a ponte). Erro sobe para a tela mostrar.
   const loadSource = useCallback(async () => {
     if (!base) throw new Error('no-server');
