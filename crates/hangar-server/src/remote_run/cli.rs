@@ -113,7 +113,8 @@ fn shells_above() -> Vec<Vec<(String, String)>> {
         if shell {
             inside_shell = true;
             let command = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
-            from_script = command.split(|byte| *byte == 0).nth(1).is_some_and(|arg| !arg.is_empty() && !arg.starts_with(b"-"));
+            let mut args = command.split(|byte| *byte == 0).skip(1).filter(|arg| !arg.is_empty());
+            from_script = args.find(|arg| !arg.starts_with(b"-") || (!arg.starts_with(b"--") && arg.contains(&b'c'))).is_some_and(|arg| !arg.starts_with(b"-"));
         }
         pid = rest.split_whitespace().nth(1).and_then(|pid| pid.parse().ok()).unwrap_or(0);
     }
@@ -186,6 +187,7 @@ enum End {
 
 /// Quem lia a saída fechou: o que o shell daria a um comando daqui.
 const SIGPIPE: i32 = 13;
+const SIGINT: i32 = 2;
 
 async fn run(outgoing: &Outgoing, server: &Server) -> ExitCode {
     let request = &outgoing.request;
@@ -220,6 +222,8 @@ async fn run(outgoing: &Outgoing, server: &Server) -> ExitCode {
             repeat(&request.argv, &mut signals, &mut entry).await
         }
         End::Home(reason, text) => {
+            // A resposta pode ter se perdido com o pedido chegando: lá o contato se renova e o comando seguiria junto com o daqui.
+            if reason == Some(FailReason::LostContact) { server.cancel(outgoing).await; }
             entry.reason = reason;
             eprintln!("hangar: {text}; rodando aqui");
             repeat(&request.argv, &mut signals, &mut entry).await
@@ -285,6 +289,7 @@ fn explain(machine: &str, reason: FailReason, detail: &str) -> String {
         FailReason::Memory => "ficou sem memória",
         FailReason::LostContact => "perdeu o comando no meio",
         FailReason::Cancelled => "recebeu um cancelamento",
+        FailReason::Busy => "está ocupada",
         FailReason::NoScope => "não conseguiu abrir o comando",
     };
     if detail.is_empty() { format!("{machine} {what}") } else { format!("{machine} {what} ({detail})") }
@@ -343,7 +348,8 @@ async fn repeat(argv: &[String], signals: &mut Signals, entry: &mut Entry) -> i3
     let status = loop {
         tokio::select! {
             status = child.wait() => break status,
-            signal = signals.next() => forward(&child, signal),
+            // O Ctrl+C do terminal já chega ao filho, que está no mesmo grupo.
+            signal = signals.next() => if signal != SIGINT { forward(&child, signal) },
         }
     };
     let code = match status { Ok(status) => hangar_remote_run::exit_code(status), Err(error) => { eprintln!("hangar: {error}"); 1 } };

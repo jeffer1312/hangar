@@ -19,6 +19,8 @@ pub struct Copy {
     pub folder: PathBuf,
     /// Quem a usou por último.
     owner: PathBuf,
+    /// O escopo do último comando: ele pode durar uns segundos a mais que o supervisor que caiu.
+    unit: PathBuf,
     _lock: File,
 }
 
@@ -38,7 +40,7 @@ fn take_named(base: &Path, name: &str) -> io::Result<Option<Copy>> {
     let notes = base.join(".notes");
     fs::create_dir_all(&notes)?;
     let lock = crate::try_lock(&notes.join(format!("{name}.lock")))?;
-    Ok(lock.map(|lock| Copy { folder: base.join(name), owner: notes.join(format!("{name}.owner")), _lock: lock }))
+    Ok(lock.map(|lock| Copy { folder: base.join(name), owner: notes.join(format!("{name}.owner")), unit: notes.join(format!("{name}.unit")), _lock: lock }))
 }
 
 impl Copy {
@@ -49,6 +51,13 @@ impl Copy {
             Ok(last) if last == owner => Leftovers::Ignored,
             _ => BUILD,
         }
+    }
+
+    /// Anota o escopo do comando de agora e devolve o do anterior.
+    pub fn swap_unit(&self, unit: &str) -> io::Result<Option<String>> {
+        let last = fs::read_to_string(&self.unit).ok();
+        fs::write(&self.unit, unit)?;
+        Ok(last)
     }
 
     /// Antes de mexer nos arquivos: se cair no meio, a próxima troca limpa os ignorados.
@@ -88,6 +97,8 @@ mod tests {
         first.belongs_to("/h/app").unwrap();
         assert_eq!(first.leftovers("/h/app"), Leftovers::Ignored);
         assert_eq!(first.leftovers("/h/app-2"), BUILD);
+        assert_eq!(first.swap_unit("um").unwrap(), None);
+        assert_eq!(first.swap_unit("dois").unwrap().as_deref(), Some("um"));
         first.hand_over().unwrap();
         assert_eq!(first.leftovers("/h/app"), BUILD);
         drop(first);

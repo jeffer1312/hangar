@@ -22,6 +22,8 @@ use crate::{role, verdict};
 
 const TICK: Duration = Duration::from_millis(100);
 const DISK_EVERY: Duration = Duration::from_secs(10);
+/// Depois disto sem a vez, a origem roda em casa: ela pode já estar livre.
+const WAIT_LIMIT: Duration = Duration::from_secs(5 * 60);
 /// O supervisor assume em milissegundos; passou disto, o systemd não o abriu.
 const START_LIMIT: Duration = Duration::from_secs(15);
 
@@ -108,12 +110,23 @@ impl Work<'_> {
         }
     }
 
+    /// A vez de usar algo que outro comando segura.
+    fn turn_for<T>(&mut self, mut ready: impl FnMut() -> io::Result<Option<T>>) -> Result<T, Stop> {
+        self.enter(RunState::Waiting)?;
+        let since = Instant::now();
+        self.wait_for(|| Ok(match ready()? {
+            Some(value) => Some(Ok(value)),
+            None => (since.elapsed() > WAIT_LIMIT).then(|| Err(Stop(FailReason::Busy, "outro comando não terminou a tempo".into()))),
+        }))?
+    }
+
     fn go(&mut self) -> Result<i32, Stop> {
         let request = self.order.request.clone();
         let tool = eligible::portable(&request.argv).map_err(|stay| Stop(FailReason::Prepare, stay.to_string()))?;
-        self.enter(RunState::Waiting)?;
-        let copy = self.wait_for(|| copies::take(self.home, &request.origin))?;
+        let home = self.home;
+        let copy = self.turn_for(|| copies::take(home, &request.origin))?;
         self.enter(RunState::Preparing)?;
+        if let Some(last) = copy.swap_unit(&command_unit(&request.id))? { systemctl(&["stop", &last]); }
         self.make_room(&copy)?;
         self.fill(&copy, &request)?;
 
@@ -127,12 +140,10 @@ impl Work<'_> {
         let here = eligible::cargo_version(&request.argv, &tool.folder(&folder, &cwd), &path).map_err(|error| Stop(FailReason::NoTool, error.to_string()))?;
         if here != request.toolchain { return Err(Stop(FailReason::NoTool, format!("esta máquina tem {here}; a origem, {}", request.toolchain))); }
 
-        let _turn = if tool == Tool::Cargo {
-            self.enter(RunState::Waiting)?;
-            Some(self.wait_for(build_turn)?)
-        } else { None };
+        // O `cargo-pinned` pega a vez sozinho.
+        let turn = if tool == Tool::Cargo { Some(self.turn_for(build_turn)?) } else { None };
         self.enter(RunState::Running)?;
-        self.attempts(&copy, &request, &cwd, &path)
+        self.attempts(&copy, &request, &cwd, &path, turn)
     }
 
     /// Falta de disco apaga primeiro as cópias livres e, se não bastar, a própria.
@@ -170,7 +181,8 @@ impl Work<'_> {
         Ok(())
     }
 
-    fn attempts(&mut self, copy: &Copy, request: &RunRequest, cwd: &Path, path: &std::ffi::OsStr) -> Result<i32, Stop> {
+    fn attempts(&mut self, copy: &Copy, request: &RunRequest, cwd: &Path, path: &std::ffi::OsStr, turn: Option<File>) -> Result<i32, Stop> {
+        let turn = Mutex::new(turn);
         let log = Log::create(&self.run.output())?;
         let folder = self.status.copy.clone();
         let here = std::env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)));
@@ -180,7 +192,7 @@ impl Work<'_> {
         loop {
             let mut command = scoped(&request.id, &argv);
             command.current_dir(cwd).env_clear().envs(env.iter().map(|(name, value)| (name, value))).env("PATH", path);
-            let (code, seen) = self.execute(command, &log)?;
+            let (code, seen) = self.execute(command, &log, &turn)?;
             if code == 0 { return Ok(code); }
             if !repeated && role::load(self.home)?.role.installs() {
                 repeated = true;
@@ -201,12 +213,16 @@ impl Work<'_> {
         }
     }
 
-    fn execute(&self, mut command: Command, log: &Log) -> Result<(i32, Seen), Stop> {
+    /// `turn` sai quando o cargo diz que compilou: os testes não seguram quem quer compilar.
+    fn execute(&self, mut command: Command, log: &Log, turn: &Mutex<Option<File>>) -> Result<(i32, Seen), Stop> {
         let unit = command_unit(&self.order.request.id);
         let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
         let (out, err) = (child.stdout.take(), child.stderr.take());
         let seen = Mutex::new(Seen::default());
-        let note = |line: &str| seen.lock().unwrap_or_else(PoisonError::into_inner).note(line);
+        let note = |line: &str| {
+            if line.trim_start().starts_with("Finished `") { turn.lock().unwrap_or_else(PoisonError::into_inner).take(); }
+            seen.lock().unwrap_or_else(PoisonError::into_inner).note(line);
+        };
         let (ended, copied) = thread::scope(|scope| {
             let readers = [
                 scope.spawn(|| copy_all(log, Channel::Out, out, note)),

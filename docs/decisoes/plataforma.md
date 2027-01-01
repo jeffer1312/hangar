@@ -2084,6 +2084,8 @@ conversa ocupa pouco, quem pesa é o comando. Aqui só o comando viaja.
 - **90 s lá e 150 s aqui, no relógio que conta a suspensão.** Com prazos iguais, o mesmo teste rodaria nas duas ao voltar a rede.
 - **O token do dono não diz quem pede.** Ele também está nos aparelhos; por isso a executora confere o nome contra as máquinas cadastradas.
   O nome vem no pedido, então isso evita engano, e não ataque de quem já tem o token.
+- **A escolha de cada máquina muda à distância.** O celular mostra todas as máquinas e fala com cada uma pelo token do dono, então a rota não
+  exige conexão local. Por isso marcar "só para executar" não basta para instalar pacote: o `sudo` é liberado na própria máquina.
 - **Instalar pacote passa por um programa do root que só instala.** Liberar o `apt-get` no sudo seria liberar tudo, porque ele aceita opção
   que roda comando. O nome do pacote vem da busca pelo arquivo que faltou, nunca da mensagem do compilador.
 

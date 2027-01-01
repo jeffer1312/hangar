@@ -50,6 +50,8 @@ pub enum FailReason {
     Memory,
     LostContact,
     Cancelled,
+    /// A vez de usar a cópia ou de compilar não chegou.
+    Busy,
     /// Sem o systemd do usuário, reiniciar o servidor mataria o comando.
     NoScope,
 }
