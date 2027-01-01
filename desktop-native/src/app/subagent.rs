@@ -691,19 +691,27 @@ mod tests {
             text: Some("x".into()), ..Default::default() }
     }
 
+    fn in_classic<T>(build: impl FnOnce() -> T) -> T {
+        use crate::appearance::{Appearance, ToolLook, with_test_appearance};
+        with_test_appearance(Appearance { tool_look: ToolLook::Classic, ..Appearance::default() }, build)
+    }
+
     #[test]
     fn open_calls_run_only_after_the_last_message_and_until_the_agent_finishes() {
         let events = vec![event("tool_use", "a", Some("Read"), Some("u1")), event("assistant_msg", "m", None, None),
             event("tool_use", "b", Some("Grep"), Some("u2"))];
         let tone = |rows: &[Row], id: &str| rows.iter().find_map(|r| match r { Row::Tool(t) if t.key == id => Some(t.tone), _ => None });
-        let rows = prepare(&events, false, None);
+        // No Etapas, a chamada sozinha também vira grupo.
+        let (rows, finished) = in_classic(|| (prepare(&events, false, None), prepare(&events, true, None)));
         assert_eq!((tone(&rows, "a"), tone(&rows, "b")), (Some(Tone::Muted), Some(Tone::Accent)));
-        assert_eq!(tone(&prepare(&events, true, None), "b"), Some(Tone::Muted));
+        assert_eq!(tone(&finished, "b"), Some(Tone::Muted));
     }
 
-    /// O código de saída aparece acima da saída aberta em toda pele (os testes rodam no Clássico).
+    /// O código de saída aparece acima da saída aberta em toda pele.
     #[gpui::test]
-    fn classic_open_call_shows_the_exit_code(cx: &mut gpui::TestAppContext) {
+    fn classic_open_call_shows_the_exit_code(cx: &mut gpui::TestAppContext) { in_classic(|| open_call_shows_the_exit_code(cx)) }
+
+    fn open_call_shows_the_exit_code(cx: &mut gpui::TestAppContext) {
         crate::i18n::english_in_this_thread(false);
         cx.update(gpui_kit::init);
         let (view, cx) = cx.add_window_view(|window, _| { window.retain_a11y_tree(true); super::SubConversation::new() });
