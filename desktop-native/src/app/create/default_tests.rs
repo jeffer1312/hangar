@@ -468,6 +468,8 @@ fn the_main_branch_is_fresh_only_after_a_read_that_worked_in_this_opening(cx: &m
         assert!(!dialog.fetched_now());
         dialog.receive(CreateReply::GitDone(folder_git::GitAction::Fetch, String::new(), Err(Failure::local("fixture-error"))), window, cx);
         assert!(!dialog.fetched_now(), "o fetch falhou");
+        dialog.receive(CreateReply::GitDone(folder_git::GitAction::Refresh, String::new(), Err(Failure::local("fixture-error"))), window, cx);
+        assert!(!dialog.fetched_now(), "o fetch automático falhou");
         dialog.receive(CreateReply::GitDone(folder_git::GitAction::Fetch, String::new(), Ok(status())), window, cx);
         assert!(dialog.fetched_now());
         dialog.git_opened(cx);
@@ -486,7 +488,8 @@ impl Render for PlaceMenu {
     }
 }
 
-/// A leitura do Git e o fetch automático que falham aparecem no começo do menu, sem entrar em "Git desta pasta", e saem quando dão certo.
+/// A leitura do Git e o fetch pedido que falham aparecem no começo do menu, sem entrar em "Git desta pasta", e saem quando dão certo; o
+/// fetch que o menu faz sozinho falha calado.
 #[::gpui::test]
 fn a_failed_git_read_shows_where_the_place_menu_opens(cx: &mut TestAppContext) {
     let (view, cx) = dialog(cx);
@@ -509,6 +512,7 @@ fn a_failed_git_read_shows_where_the_place_menu_opens(cx: &mut TestAppContext) {
     let (shown, text) = warned(CreateReply::Git(0, Err(failure())));
     assert!(shown && text.is_some_and(|text| text.contains("fixture-error")));
     assert_eq!(warned(CreateReply::Git(0, Ok(status()))), (false, None));
+    assert_eq!(warned(CreateReply::GitDone(folder_git::GitAction::Refresh, String::new(), Err(failure()))), (false, None));
     let (shown, text) = warned(CreateReply::GitDone(folder_git::GitAction::Fetch, String::new(), Err(failure())));
     assert!(shown && text.is_some_and(|text| text.contains("fixture-error")));
     assert_eq!(warned(CreateReply::GitDone(folder_git::GitAction::Fetch, String::new(), Ok(status()))), (false, None));

@@ -3,7 +3,7 @@ import { act, createElement, useEffect, useRef, type ReactNode } from 'react';
 import { expect, it, vi } from 'vitest';
 import { createRoot } from 'react-dom/client';
 import { Keyboard, type View, type ViewProps } from 'react-native';
-import { AnchoredPanel } from './AnchoredPanel';
+import { AnchoredPanel, panelRoom } from './AnchoredPanel';
 
 const keyboard = vi.hoisted(() => ({ value: 0 }));
 vi.mock('react-native-keyboard-controller', () => ({ useReanimatedKeyboardAnimation: () => ({ height: keyboard }) }));
@@ -44,7 +44,7 @@ it('abre abaixo do gatilho no topo e limita a altura pelo teclado', () => {
 
     const panel = el.querySelector('[role="dialog"]')?.parentElement;
     expect(panel?.style.top).toBe('128px');
-    expect(panel?.style.bottom).toBe('');
+    expect(panel?.style.bottom).toBe('auto');
     expect(panel?.style.maxHeight).toBe('148px');
   } finally {
     act(() => root.unmount());
@@ -75,4 +75,35 @@ it('mede o gatilho de novo quando o teclado fecha, e para de ouvir ao fechar o p
   act(() => root.render(panel(false)));
   expect(removed).toEqual(expect.arrayContaining(['keyboardDidHide', 'keyboardDidShow']));
   act(() => root.unmount());
+});
+
+it('o espaço de cada lado desconta as áreas seguras e o teclado', () => {
+  const at = { y: 300, height: 48, screen: 844, top: 59, bottom: 34 };
+  expect(panelRoom({ ...at, keyboard: 0 })).toEqual({ above: 225, below: 446 });
+  // O teclado toma o lugar da área segura de baixo, não soma com ela.
+  expect(panelRoom({ ...at, keyboard: 336 })).toEqual({ above: 225, below: 144 });
+  // Gatilho coberto pelo teclado: o painel sobe até a borda dele.
+  expect(panelRoom({ ...at, y: 700, keyboard: 336 })).toEqual({ above: 433, below: -256 });
+});
+
+it('o painel do lado mais folgado troca de lado quando o teclado toma o espaço dele', () => {
+  const anchor = { measureInWindow: (cb: (x: number, y: number, width: number, height: number) => void) => cb(10, 300, 370, 48) } as unknown as View;
+  const el = document.createElement('div');
+  const root = createRoot(el);
+  const draw = (height: number) => {
+    keyboard.value = -height;
+    act(() => root.render(createElement(AnchoredPanel, {
+      open: true, anchor, placement: 'roomier' as const, onClose: () => {}, label: 'pasta', closeLabel: 'fechar', maxHeightRatio: 1, children: 'conteúdo',
+    })));
+    const { top, bottom, maxHeight } = el.querySelector<HTMLElement>('[role="dialog"]')!.parentElement!.style;
+    return { top, bottom, maxHeight };
+  };
+  try {
+    expect(draw(0)).toEqual({ top: '356px', bottom: 'auto', maxHeight: '480px' });
+    expect(draw(336)).toEqual({ top: 'auto', bottom: '552px', maxHeight: '284px' });
+    expect(draw(0)).toEqual({ top: '356px', bottom: 'auto', maxHeight: '480px' });
+  } finally {
+    act(() => root.unmount());
+    keyboard.value = 0;
+  }
 });

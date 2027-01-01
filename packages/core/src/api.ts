@@ -1634,6 +1634,7 @@ export interface FolderBranches {
   elsewhere?: Record<string, { path: string; main?: boolean }>;   // branch aberta em outra pasta do mesmo repositório
   upstreams?: Record<string, { upstream: string; ahead: number; behind: number }>;   // só as atrás da própria remota; servidor antigo não manda
   unpushed?: Record<string, { upstream: string; ahead: number }>;   // as que não estão atrás, mas têm commits que o remoto não tem
+  ambiguous_remotes?: Record<string, string[]>;   // nomes de `remotes` que mais de um remoto tem, com o completo de cada um
   main_base?: string | null;   // de onde um trabalho novo parte, com o remoto ("origin/main"); sem remoto ou servidor antigo, vazio
 }
 
@@ -1681,15 +1682,18 @@ export interface BranchChoice {
 // A tela de escolher de onde a cópia começa: a principal e a aberta em cima, todas as outras embaixo, inclusive as que só o remoto tem.
 export function branchChoices(info: FolderBranches, search = ''): { suggested: BranchChoice[]; rest: BranchChoice[] } {
   const main = info.main_base || null;
+  const mainName = main?.slice(main.indexOf('/') + 1);
   const choice = (name: string, kind: BranchChoice['kind'], behind = 0): BranchChoice => {
     const elsewhere = own(info.elsewhere, name)?.path;
-    return { name, label: kind === 'main' ? name.slice(name.indexOf('/') + 1) : name, kind, behind, ...(elsewhere ? { elsewhere } : {}) };
+    return { name, label: kind === 'main' ? mainName ?? name : name, kind, behind, ...(elsewhere ? { elsewhere } : {}) };
   };
+  const bases = baseChoices(info).filter(({ name }) => name !== main);
   const all = [
     ...(main ? [choice(main, 'main')] : []),
-    ...baseChoices(info).filter(({ name }) => name !== main).map(({ name, behind }) => choice(name, name === info.current ? 'current' : 'local', behind)),
+    ...bases.map(({ name, behind }) => choice(name, name === info.current ? 'current' : 'local', behind)),
     // A principal que só existe no remoto já está em cima.
-    ...info.remotes.filter((name) => !main?.endsWith(`/${name}`)).map((name) => choice(name, 'remote')),
+    ...info.remotes.flatMap((name) => own(info.ambiguous_remotes, name) ?? [name])
+      .filter((name) => name !== main && name !== mainName && !bases.some((base) => base.name === name)).map((name) => choice(name, 'remote')),
   ];
   const wanted = search.trim().toLowerCase();
   const found = wanted ? all.filter(({ label }) => label.toLowerCase().includes(wanted)) : all;

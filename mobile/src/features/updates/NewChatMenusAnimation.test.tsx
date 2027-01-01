@@ -46,12 +46,12 @@ it('em movimento, mostra a cópia, abre as duas pastas e recomeça, sem nada que
   expect(text()).toContain(m.new_chat_where_copy_body());
   await pass(3_000);
   expect(text()).toContain(m.new_chat_folder_title());
-  expect(text()).not.toContain('clientes');
+  expect(text()).not.toContain(m.new_chat_news_sample_clients());
   await pass(1_000);
-  expect(text()).toContain('clientes');
-  expect(text()).not.toContain('loja');
+  expect(text()).toContain(m.new_chat_news_sample_clients());
+  expect(text()).not.toContain(m.new_chat_news_sample_store());
   await pass(1_200);
-  expect(text()).toContain('loja');
+  expect(text()).toContain(m.new_chat_news_sample_store());
   expect(container.querySelectorAll('button')).toHaveLength(0);
   await pass(1_600);
   expect(text()).toContain(m.new_chat_where_here_body());

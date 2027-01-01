@@ -20,11 +20,13 @@ impl FolderGit {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::app) enum GitAction { Fetch, Pull, Switch, Create }
+pub(in crate::app) enum GitAction { Fetch, Pull, Switch, Create,
+    /// O fetch que o menu faz sozinho ao abrir: a falha dele não vira aviso.
+    Refresh }
 
 impl GitAction {
     fn route(self) -> &'static str {
-        match self { GitAction::Fetch => "fetch", GitAction::Pull => "pull", GitAction::Switch => "switch", GitAction::Create => "branch" }
+        match self { GitAction::Fetch | GitAction::Refresh => "fetch", GitAction::Pull => "pull", GitAction::Switch => "switch", GitAction::Create => "branch" }
     }
 }
 
@@ -49,7 +51,7 @@ pub(super) struct GitPanel {
     fetched: Option<String>,
     /// As remotas foram lidas nesta abertura do menu. A data do último fetch não serve: ela muda mesmo quando ele falha.
     updated: bool,
-    /// Por que o último fetch não trouxe as remotas.
+    /// Por que o último fetch pedido pela pessoa não trouxe as remotas.
     fetch_error: Option<String>,
 }
 
@@ -126,7 +128,7 @@ impl NewSession {
         self.git.updated = false;
         if self.picked.is_some() && self.git.fetched != self.picked && self.git.status.ok().is_some_and(|g| g.repo) {
             self.git.fetched = self.picked.clone();
-            self.git_act(GitAction::Fetch, String::new(), false, cx);
+            self.git_act(GitAction::Refresh, String::new(), false, cx);
         }
     }
 
@@ -142,7 +144,7 @@ impl NewSession {
                 body["confirm_sessions"] = json!(confirm);
                 if !self.git.base.is_empty() { body["base"] = json!(self.git.base); }
             }
-            GitAction::Fetch | GitAction::Pull => {}
+            GitAction::Fetch | GitAction::Pull | GitAction::Refresh => {}
         }
         (self.git.busy, self.git.note, self.git.confirm) = (Some(action), None, None);
         if action == GitAction::Fetch { self.git.fetch_error = None; }
@@ -206,12 +208,12 @@ impl NewSession {
                         let current = status.current.clone().unwrap_or_default();
                         self.git.status.finish(seq, Ok(status));
                         let done = match action {
-                            GitAction::Fetch => tr("folder_git_fetch_done"),
+                            GitAction::Fetch | GitAction::Refresh => tr("folder_git_fetch_done"),
                             GitAction::Pull => tr("folder_git_pull_done").replace("{upstream}", &upstream),
                             GitAction::Switch => tr("folder_git_switched").replace("{branch}", &current),
                             GitAction::Create => tr("folder_git_created").replace("{branch}", &branch),
                         };
-                        if matches!(action, GitAction::Fetch | GitAction::Pull) { (self.git.updated, self.git.fetch_error) = (true, None); }
+                        if matches!(action, GitAction::Fetch | GitAction::Pull | GitAction::Refresh) { (self.git.updated, self.git.fetch_error) = (true, None); }
                         if action == GitAction::Create {
                             self.git_name.update(cx, |input, cx| input.set_value("", window, cx));
                             self.git.base = String::new();
@@ -222,6 +224,9 @@ impl NewSession {
                         if action == GitAction::Switch { self.load_folder_worktrees(cx); }
                         self.git.note = Some(GitNote::Done(done));
                     }
+                    // No diário ela já entrou pelo próprio pedido (`api/diary.rs`).
+                    failed if action == GitAction::Refresh =>
+                        eprintln!("[nova-conversa] fetch automático da pasta falhou: {}", failed.map_or_else(|failure| failure.detail, |_| "invalid_response".to_owned())),
                     Ok(Err(_)) => self.git.note = Some(GitNote::Failed(tr("invalid_response"))),
                     Err(failure) => {
                         self.git.note = match failure.detail.strip_prefix("erro_git_folder_") {
@@ -297,7 +302,7 @@ impl NewSession {
         let actions = div().flex_shrink_0().flex().gap(px(4.))
             .child(Button::new("new-chat-git-fetch").outline().small().icon(IconName::RefreshCw)
                 .tooltip(tr("folder_git_fetch")).accessibility_label(tr("folder_git_fetch"))
-                .loading(busy == Some(GitAction::Fetch)).disabled(locked)
+                .loading(matches!(busy, Some(GitAction::Fetch | GitAction::Refresh))).disabled(locked)
                 .on_click(cx.listener(|this, _, _, cx| this.git_act(GitAction::Fetch, String::new(), false, cx))))
             .child(Button::new("new-chat-git-pull").small().icon(IconName::ArrowDown)
                 .tooltip(tr("folder_git_pull")).accessibility_label(tr("folder_git_pull"))

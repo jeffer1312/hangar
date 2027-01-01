@@ -1619,6 +1619,21 @@ describe('base da worktree nova com a branch local atrás da remota', () => {
     expect(branchChoices({ ...list, branches: ['dev'], remotes: ['main', 'feat/voz'], upstreams: {} }).rest.map(({ name }) => name)).toEqual(['feat/voz']);
   });
 
+  it('branchChoices mostra de qual remoto é o nome que dois têm', () => {
+    const list = { ...info, branches: ['dev'], current: 'dev', upstreams: {}, main_base: 'origin/main', remotes: ['main', 'shared'],
+      ambiguous_remotes: { main: ['origin/main', 'upstream/main'], shared: ['origin/shared', 'upstream/shared'] } };
+    expect(branchChoices(list).rest.map(({ name, label }) => [name, label])).toEqual(
+      ['upstream/main', 'origin/shared', 'upstream/shared'].map((name) => [name, name]));
+    // A local atrasada já pôs a remota dela na lista.
+    const late = { ...list, branches: ['dev', 'outra'], upstreams: { outra: { upstream: 'origin/shared', ahead: 0, behind: 1 } } };
+    expect(branchChoices(late).rest.map(({ name }) => name)).toEqual(['origin/shared', 'outra', 'upstream/main', 'upstream/shared']);
+  });
+
+  it('branchChoices só tira da lista a própria principal, não outra que termina igual', () => {
+    const list = { ...info, branches: ['dev'], current: 'dev', upstreams: {}, main_base: 'origin/release/main', remotes: ['release/main', 'main'] };
+    expect(branchChoices(list).rest.map(({ name }) => name)).toEqual(['main']);
+  });
+
   it('branchChoices com busca junta tudo que casa, sem diferenciar maiúsculas', () => {
     const list = { ...info, current: 'dev', main_base: 'origin/main', remotes: ['feat/voz'] };
     expect(branchChoices(list, ' VOZ ')).toEqual({ suggested: [], rest: [{ name: 'feat/voz', label: 'feat/voz', kind: 'remote', behind: 0 }] });

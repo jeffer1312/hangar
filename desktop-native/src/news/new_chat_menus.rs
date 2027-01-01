@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 use gpui_kit::{assets::IconName, prelude::FluentBuilder, *};
-use crate::{app::StageSample, theme};
+use crate::{app::StageSample, i18n::tr_shared, theme};
 
 /// Quanto cada palco fica, em segundos, e a passagem de um para o outro.
 const COPY: f32 = 4.4;
@@ -13,9 +13,10 @@ const FADE: f32 = 0.3;
 const CHOSEN: f32 = 1.2;
 const OPENS: [f32; 2] = [1.1, 2.2];
 const FRAME: f32 = 1. / 30.;
-/// Nomes de exemplo.
+/// A branch de exemplo e o caminho, pelos textos do nome de cada parada.
 const BASE: &str = "main";
-const PATH: [(&str, IconName); 4] = [("notebook", IconName::Laptop), ("Projetos", IconName::Folder), ("clientes", IconName::Folder), ("loja", IconName::GitBranch)];
+const PATH: [(&str, IconName); 4] = [("news_rows_sample_machine", IconName::Laptop), ("mobile_memory_projects", IconName::Folder),
+    ("new_chat_news_sample_clients", IconName::Folder), ("new_chat_news_sample_store", IconName::GitBranch)];
 /// Abaixo desta largura (o cartão deitado do "Atualizar?") fica só o desenho da cópia, sem texto nem branch.
 const COMPACT_BELOW: f32 = 300.;
 
@@ -41,7 +42,10 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
     let sample = StageSample { now, still, width: inner.min(StageSample::FULL) };
     let stage = match scene {
         Scene::Copy => sample.copy(CHOSEN, if compact { "" } else { BASE }, !compact),
-        Scene::Folder => sample.folder(&PATH, &OPENS),
+        Scene::Folder => {
+            let names = PATH.map(|(key, icon)| (tr_shared(key, &[]), icon));
+            sample.folder(&names.each_ref().map(|(name, icon)| (name.as_str(), *icon)), &OPENS)
+        }
     };
     div().id("news-new-chat-menus").w(width).when(!compact, |el| el.py(px(6.))).rounded(px(9.)).border_1().border_color(theme::border().alpha(0.06)).overflow_hidden()
         .bg(linear_gradient(180., linear_color_stop(theme::chrome(), 0.), linear_color_stop(theme::background(), 1.)))

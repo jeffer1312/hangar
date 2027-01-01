@@ -347,8 +347,9 @@ conexão do celular ficam acima dos guias. A busca inclui os vídeos e os guias 
     mostra no chat por que não conseguiu subir.
 - **Numa worktree:** na conversa nova, toque na branch e escolha **Numa cópia nova**. Ela começa da
   branch principal do remoto (`main` ou, onde é ela que anda na frente, `develop`), sem Pull na sua
-  pasta. **Começa da branch** abre a lista com busca, inclusive das que só existem no remoto; os
-  commits que só a local tem ficam de fora, com aviso. O agente trabalha numa cópia da pasta, numa branch
+  pasta. **Começa da branch** abre a lista com busca, inclusive das que só existem no remoto.
+  Partindo da versão do remoto, os commits que só a sua tem ficam de fora, com aviso; para levá-los,
+  escolha a sua branch local na lista. O agente trabalha numa cópia da pasta, numa branch
   própria, e a sua pasta principal só muda quando você mesclar. A tela **Worktrees** lista cada
   uma (mesclada ou quantos commits à frente, o que não foi commitado) e apaga as mescladas e
   limpas; as conversas dela continuam e podem ser retomadas na pasta principal.

@@ -36,8 +36,8 @@ export function frameAt(t: number): { scene: 'copy' | 'folder'; copied: boolean;
 const samplePath = (): PathStop[] => [
   { key: 'machine', name: m.news_rows_sample_machine(), icon: 'Laptop' },
   { key: 'root', name: m.mobile_memory_projects(), icon: 'Folder' },
-  { key: 'clients', name: 'clientes', icon: 'Folder' },
-  { key: 'store', name: 'loja', icon: 'GitBranch' },
+  { key: 'clients', name: m.new_chat_news_sample_clients(), icon: 'Folder' },
+  { key: 'store', name: m.new_chat_news_sample_store(), icon: 'GitBranch' },
 ];
 
 export function NewChatMenusAnimation({ width }: { width: number }) {

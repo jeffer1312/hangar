@@ -1152,6 +1152,31 @@ fn a_branch_with_only_unpublished_commits_is_listed_apart() {
     assert_eq!((&info["upstreams"], &info["unpushed"]), (&json!({}), &json!({"main": {"upstream": "origin/main", "ahead": 1}})));
 }
 
+/// Nome igual em dois remotos, ou numa branch local chamada `origin/main`: a base escolhida continua sendo a do remoto dito.
+#[test]
+fn a_base_whose_name_is_shared_starts_from_the_remote_it_names() {
+    use hangar_workspace::git::create_branch_worktree;
+    let (_base, root, repo, worktrees) = failing_add_repo();
+    for remote in ["origin", "upstream"] {
+        git(&repo, &["remote", "add", remote, root.join(remote).to_str().unwrap()]);
+        git(&repo, &["update-ref", &format!("refs/remotes/{remote}/shared"), "HEAD"]);
+    }
+    git(&repo, &["update-ref", "refs/remotes/origin/only", "HEAD"]);
+    git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(&repo, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+    git(&repo, &["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "local"]);
+    git(&repo, &["update-ref", "refs/heads/origin/main", "HEAD"]);
+
+    let info = op(&repo, "list_branches", json!({}));
+    assert_eq!(info["main_base"], "origin/main");
+    assert_eq!(info["ambiguous_remotes"], json!({"shared": ["origin/shared", "upstream/shared"]}));
+    for (branch, base) in [("da-principal", "origin/main"), ("do-segundo", "upstream/shared")] {
+        let made = create_branch_worktree(&repo, branch, branch, &root, true, Some(base), &worktrees).unwrap();
+        let subject = git_command(std::path::Path::new(&made.path), &["log", "-1", "--format=%s"]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&subject.stdout).trim(), "a", "{base}");
+    }
+}
+
 /// Branch local atrás da remota: a lista diz quanto, e a worktree nova parte da remota sem herdar o upstream dela.
 #[test]
 fn new_worktree_starts_from_the_upstream_of_a_stale_branch() {

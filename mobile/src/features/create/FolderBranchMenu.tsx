@@ -20,6 +20,8 @@ type Props = {
   /** O que vem antes das abas (o cartão de Git da pasta); `dirtyTold`: ele já diz que há alteração não commitada. */
   head?: ReactNode;
   dirtyTold?: boolean;
+  /** A troca começou, ou falhou; a que dá certo termina em `onDone`. */
+  onSwitching?: (switching: boolean) => void;
   onBack: () => void;
   // O estado relido e o aviso do que mudou.
   onDone: (status: FolderGit, note: string) => void;
@@ -44,7 +46,7 @@ function closeRefusal(e: unknown, folder: string): string {
   return m.native_git_elsewhere_failed({ pasta: folder, motivo: text });
 }
 
-export function FolderBranchMenu({ server, cwd, info, git, locked, title, head, dirtyTold = false, onBack, onDone, onRefused, onOpenFolder, onFolderClosed }: Props) {
+export function FolderBranchMenu({ server, cwd, info, git, locked, title, head, dirtyTold = false, onSwitching, onBack, onDone, onRefused, onOpenFolder, onFolderClosed }: Props) {
   const { theme } = useUnistyles();
   const [tab, setTab] = useState<Tab>('switch');
   const [query, setQuery] = useState('');
@@ -62,8 +64,10 @@ export function FolderBranchMenu({ server, cwd, info, git, locked, title, head, 
   const typed = name.trim();
   const clear = () => { setFailure(''); setPending(null); setElsewhere(null); };
 
+  const mark = (switching: boolean) => { setBusy(switching); onSwitching?.(switching); };
+
   const run = async (action: Pending, confirm: boolean, closed?: string) => {
-    setBusy(true);
+    mark(true);
     clear();
     try {
       const status = action.kind === 'switch'
@@ -75,7 +79,7 @@ export function FolderBranchMenu({ server, cwd, info, git, locked, title, head, 
       if ((e as { code?: string } | null)?.code === SESSIONS_REFUSAL) setPending(action);
       else { setFailure(closed ? m.native_git_elsewhere_closed_failed({ pasta: closed, motivo: reason(e) }) : reason(e)); haptic.error(); }
       onRefused();
-      setBusy(false);
+      mark(false);
     }
   };
 
@@ -96,14 +100,14 @@ export function FolderBranchMenu({ server, cwd, info, git, locked, title, head, 
   const closeElsewhere = async (held: Elsewhere, confirm = false) => {
     const { branch, path } = held;
     if (!confirm && sessions.length) { clear(); setPending({ kind: 'switch', branch, close: held }); return; }
-    setBusy(true);
+    mark(true);
     setFailure('');
     try {
       await deleteWorktreeForServer(server, { repo: path, path, confirm: false, delete_branch: false, keep_branch: true });
     } catch (e) {
       setFailure(closeRefusal(e, basename(path)));
       haptic.error();
-      setBusy(false);
+      mark(false);
       return;
     }
     onFolderClosed(path);

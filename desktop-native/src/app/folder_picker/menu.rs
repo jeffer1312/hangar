@@ -35,6 +35,13 @@ impl FolderPicker {
         }).collect()
     }
 
+    /// A pasta acima da aberta; na raiz e fora dela, nenhuma.
+    fn parent(&self) -> Option<Level> {
+        let mut levels = self.levels(None);
+        levels.pop()?;
+        levels.pop()
+    }
+
     /// O menu abriu de novo: os campos que ficaram abertos da outra vez fecham, menos o que espera resposta.
     pub(in crate::app) fn menu_opened(&mut self) {
         self.manual_open = false;
@@ -50,8 +57,8 @@ impl FolderPicker {
         self.focus_search(window, cx);
     }
 
-    /// `height`: a altura da lista, que é quem cede na janela baixa.
-    pub(in crate::app) fn render_menu(&self, motion: ListMotion, height: f32, cx: &mut Context<Self>) -> Div {
+    /// `height`: a altura da lista, que é quem cede na janela baixa. `back`: sem o caminho do alto, a volta à pasta de cima fica aqui.
+    pub(in crate::app) fn render_menu(&self, motion: ListMotion, height: f32, back: bool, cx: &mut Context<Self>) -> Div {
         let searching = !self.query.read(cx).value().trim().is_empty();
         let input = Input::new(&self.query).h(px(38.)).rounded(px(10.)).text_size(px(14.)).cleanable(true)
             .prefix(chrome::small_icon(IconName::Search, 16., theme::muted()));
@@ -59,7 +66,7 @@ impl FolderPicker {
         let (field, everywhere, feedback) = (search.next(), search.next(), search.next());
         div().w_full().flex().flex_col()
             .child(div().flex_shrink_0().children(field))
-            .child(self.menu_roots(motion.dimmed, cx))
+            .child(self.menu_roots(motion.dimmed, back, cx))
             .when(self.new_root.open, |el| el.child(div().flex_shrink_0().pb(px(10.)).child(self.render_add_root(None, cx).w_full())))
             // Com a busca vazia a opção não muda nada na lista.
             .children(everywhere.filter(|_| searching).map(|everywhere| div().flex_shrink_0().pb(px(10.)).child(everywhere)))
@@ -73,11 +80,14 @@ impl FolderPicker {
     }
 
     /// As raízes em pílulas, com adicionar e gerenciar no fim. Muitas: duas linhas à vista, e o resto rola.
-    fn menu_roots(&self, dimmed: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn menu_roots(&self, dimmed: f32, back: bool, cx: &mut Context<Self>) -> AnyElement {
         let listed = self.roots.ok().filter(|list| !self.roots.loading && !list.is_empty());
         let notice = listed.is_none().then(|| self.render_roots(None, cx));
         let round = |id: &'static str, icon: IconName, name: String, cx: &App| choice(id, false, cx).size(px(28.)).p_0().rounded_full().disabled(self.locked)
             .tooltip(name.clone()).accessibility_label(name).icon(chrome::small_icon(icon, 14., theme::body_text()));
+        let back = self.parent().filter(|_| back).map(|up| div().flex_shrink_0().debug_selector(|| "new-chat-folder-up".into())
+            .child(round("new-chat-folder-up", IconName::ChevronLeft, tr("create_open").replace("{nome}", &up.name), cx)
+                .on_click(cx.listener(move |this, _, window, cx| this.go_to(up.path.clone(), window, cx)))));
         let add = self.add_row.then(|| round("new-chat-add-folder", IconName::Plus, tr("create_add_root"), cx).loading(self.choosing || self.new_root.busy)
             .on_click(cx.listener(|this, _, window, cx| this.add_from_menu(window, cx))));
         let manage = (self.add_row && self.manage_row).then(|| round("new-chat-manage-folders", IconName::Settings, tr("project_folders_manage"), cx)
@@ -95,7 +105,7 @@ impl FolderPicker {
         }).collect();
         div().id("create-roots").role(Role::Group).aria_label(tr("create_roots")).flex_shrink_0().my(px(10.)).max_h(px(63.)).overflow_y_scroll()
             .flex().flex_wrap().items_center().gap(px(7.)).opacity(1. - 0.55 * dimmed)
-            .children(notice).children(pills).children(add).children(manage).into_any_element()
+            .children(back).children(notice).children(pills).children(add).children(manage).into_any_element()
     }
 
     fn menu_list(&self, motion: ListMotion, height: f32, cx: &mut Context<Self>) -> Div {
@@ -255,7 +265,48 @@ impl FolderPicker {
 
 #[cfg(test)]
 mod tests {
-    use super::{Root, levels_of, parent_name};
+    use super::*;
+    // O glob pode trazer o `test` da gpui, que colide com o atributo padrão; o nome explícito vence o glob.
+    use core::prelude::v1::test;
+    use ::gpui::{Modifiers, TestAppContext};
+
+    /// O seletor do menu sozinho na janela; `back`: sem o caminho do alto.
+    struct Shown { picker: Entity<FolderPicker>, back: bool }
+
+    impl Render for Shown {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let (motion, back) = (ListMotion { shift: 0., rise: 0., shown: 1., dimmed: 0., landed: 1. }, self.back);
+            div().w(px(430.)).child(self.picker.update(cx, |picker, cx| picker.render_menu(motion, 206., back, cx)))
+        }
+    }
+
+    #[::gpui::test]
+    fn without_the_path_on_top_a_button_goes_up_and_keeps_the_choice(cx: &mut TestAppContext) {
+        cx.update(|cx| { gpui_kit::init(cx); cx.set_reduce_motion(true); });
+        let cx = cx.add_empty_window();
+        let (picker, host) = cx.update(|window, cx| {
+            let picker = cx.new(|cx| FolderPicker::new(Api::new("http://127.0.0.1:1", "fixture-owner").unwrap(), Arc::new(Runtime::new().unwrap()), Rc::new(|_| {}), window, cx));
+            picker.update(cx, |picker, _| {
+                picker.roots.set(Ok(vec![home()]));
+                (picker.root, picker.dir, picker.picked) = (Some(home()), "/home/x/projetos/app".into(), Some("/home/x/projetos/app".into()));
+            });
+            let host = cx.new(|_| Shown { picker: picker.clone(), back: false });
+            let root = host.clone();
+            window.replace_root(cx, |window, cx| gpui_kit::component::Root::new(root, window, cx));
+            (picker, host)
+        });
+        cx.update(|window, cx| { let _ = window.draw(cx); });
+        assert!(cx.debug_bounds("new-chat-folder-up").is_none(), "com o caminho no alto a volta é por ele");
+        cx.update(|_, cx| host.update(cx, |host, cx| { host.back = true; cx.notify(); }));
+        for dir in ["/home/x/projetos", "/home/x"] {
+            cx.update(|window, cx| { let _ = window.draw(cx); });
+            let at = cx.debug_bounds("new-chat-folder-up").unwrap().center();
+            cx.simulate_click(at, Modifiers::default());
+            assert_eq!(cx.update(|_, cx| (picker.read(cx).dir.clone(), picker.read(cx).picked.clone())), (dir.to_owned(), Some("/home/x/projetos/app".to_owned())));
+        }
+        cx.update(|window, cx| { let _ = window.draw(cx); });
+        assert!(cx.debug_bounds("new-chat-folder-up").is_none(), "na raiz não há para onde subir");
+    }
 
     fn home() -> Root { Root { name: "Casa".into(), path: "/home/x".into() } }
 

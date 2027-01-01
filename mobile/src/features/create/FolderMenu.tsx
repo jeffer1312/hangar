@@ -67,6 +67,8 @@ export function FolderMenu({ machine, crumbs, repos, roots, addRoot, query, onQu
   const [room, setRoom] = useState(Infinity);
   const tight = room < STAGE_ROOM;
   const slim = room < FOOT_ROOM;
+  // Sem o palco, os quadrados do caminho somem: a volta à pasta de cima vai para a linha das raízes, que já está na tela.
+  const parent = typing || tight ? crumbs[crumbs.length - 2] : undefined;
   const dim = useTo(searching ? 1 : 0, 350);
   const dimmed = useAnimatedStyle(() => ({ opacity: 1 - 0.55 * dim.value }));
   // O caminho não diz quais pastas têm Git: vale o que a lista já mostrou.
@@ -131,10 +133,13 @@ export function FolderMenu({ machine, crumbs, repos, roots, addRoot, query, onQu
       : roots.error ? failure(`${m.native_create_roots_failed()} ${roots.error}`, roots.onRetry)
       : <Animated.View style={dimmed}>
           {roots.list.length ? null : <Text style={[styles.none, styles.state]}>{m.arquivo_sem_raizes()}</Text>}
+          <View style={styles.pillLine}>
+          {parent ? <View style={styles.parent}><Pill label={m.native_create_open({ nome: parent.label })} icon="ChevronLeft" onPress={() => back(parent.path)} /></View> : null}
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.pillRow} contentContainerStyle={styles.pills} accessibilityLabel={m.native_create_roots()} keyboardShouldPersistTaps="handled">
             {roots.list.map((root) => <Pill key={root.path} label={root.name} on={roots.active?.path === root.path} onPress={() => pickRoot(root)} />)}
             <Pill label={m.native_create_add_root()} icon="Plus" expanded={addRoot.open} onPress={addRoot.onToggle} />
           </ScrollView>
+          </View>
         </Animated.View>}
     {addRoot.form ? <View style={styles.form}>{addRoot.form}</View> : null}
 
@@ -212,7 +217,9 @@ const styles = StyleSheet.create((theme) => ({
   menuSlim: { paddingBottom: theme.base.space[2] },
   hidden: { display: 'none' },
   pressed: { opacity: 0.6 },
-  pillRow: { flexGrow: 0, flexShrink: 0 },
+  pillLine: { flexDirection: 'row', alignItems: 'center' },
+  parent: { marginLeft: theme.base.space[4] },
+  pillRow: { flex: 1, minWidth: 0 },
   pills: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingHorizontal: theme.base.space[4], paddingVertical: theme.base.space[3] },
   pillSkeletons: { flexGrow: 0 },
   pill: { height: 34, maxWidth: 220, paddingHorizontal: theme.base.space[3], borderRadius: theme.base.radius.full, borderWidth: 1, borderColor: 'transparent', alignItems: 'center', justifyContent: 'center' },

@@ -112,7 +112,10 @@ impl MenuMotion {
         self.frame_at = now;
     }
 
-    fn active(&self, clock: Clock) -> bool { !clock.still && clock.now < self.touched + if self.staged { LIVELY } else { SETTLE } }
+    /// Ainda há o que andar: o palco, as trocas ou a última barra de conta enchendo, que existe também sem palco.
+    fn active(&self, clock: Clock) -> bool {
+        !clock.still && (clock.now < self.touched + (if self.staged { LIVELY } else { SETTLE }) || self.filled(SEATS, clock) < 0.999)
+    }
 
     fn chosen(&self, key: &str) -> bool { self.to.as_deref() == Some(key) }
 
@@ -737,6 +740,14 @@ mod tests {
         assert!(motion.active(at(5.)) && !motion.active(at(60.)) && !motion.active(Clock { now: 5., still: true }));
         motion.follow("b", String::new(), Page::Menu, at(60.));
         assert!(motion.active(at(61.)));
+    }
+
+    #[test]
+    fn without_the_stage_frames_last_until_every_account_bar_is_full() {
+        let motion = MenuMotion::open(Menu::Account);
+        assert!(!motion.staged);
+        let last = (0..400).map(|step| at(step as f32 * 0.05)).find(|clock| !motion.active(*clock)).expect("os quadros nunca param");
+        for order in 0..SEATS * 2 { assert!(motion.filled(order, last) > 0.99, "{order}: os quadros param antes de a barra encher"); }
     }
 
     #[test]

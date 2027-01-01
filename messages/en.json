@@ -9721,6 +9721,8 @@
   "new_chat_pill_copy": "copy of {branch}",
   "new_chat_folder_title": "Which folder?",
   "new_chat_folder_body": "Pick the folder, or open it to look inside.",
+  "new_chat_news_sample_clients": "clients",
+  "new_chat_news_sample_store": "store",
   "new_chat_folder_open": "Open",
   "new_chat_folder_type": "Type a path",
   "new_chat_folder_git": "Git project",

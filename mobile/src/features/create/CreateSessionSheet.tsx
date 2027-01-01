@@ -1146,7 +1146,7 @@ function CreateSessionForm({ active, machines, onPickMachine, onOpenMachines, pi
     if (branchOpen || !newWorktree || !gitFolder || basePicked.current) return;
     let live = true;
     const reread = () => getFolderBranchesForServer(active, gitFolder);
-    folderGitActionForServer(active, gitFolder, 'fetch').then(reread, reread)
+    folderGitActionForServer(active, gitFolder, 'fetch').catch((cause: unknown) => console.warn('new_chat_folder_fetch_failed', cause)).then(reread)
       .then((r) => {
         if (live) setMainBase(r.main_base ?? null);
         const base = freshBase(r);
@@ -1481,7 +1481,7 @@ function CreateSessionForm({ active, machines, onPickMachine, onOpenMachines, pi
   // Mesmo seletor de branch/worktree nas duas apresentações: linha no formulário, pílula acima da caixa na conversa nova.
   const branchPicker = picked && !noProject ? <BranchPicker server={active} cwd={pickedRepo ?? picked} worktreePath={pickedRepo && pickedRepo !== picked ? picked : undefined}
                               provider={provider} sessionName={layout === 'pair' ? pairBranch : name.trim() || basename(picked)}
-                              value={worktree} onChange={onWorktree} basePicked={basePicked}
+                              value={worktree} onChange={onWorktree} basePicked={basePicked} onTouched={onTouched}
                               onPickFolder={(path, repo) => {
                                 // A pasta muda dentro do mesmo repositório: a base que a pessoa escolheu continua.
                                 const base = basePicked.current;

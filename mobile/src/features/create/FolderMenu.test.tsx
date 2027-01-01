@@ -38,6 +38,17 @@ const type = (label: string, text: string) => act(async () => {
   field.value = text;
   field.dispatchEvent(new Event('input', { bubbles: true }));
 });
+const resize = (height: number) => act(async () => {
+  const menu = el.querySelector('[testid="folder-menu"]')!;
+  const props = Object.entries(menu).find(([key]) => key.startsWith('__reactProps'))![1] as { onLayout: (event: unknown) => void };
+  props.onLayout({ nativeEvent: { layout: { width: 340, height } } });
+});
+const hiddenNode = (node: HTMLElement) => {
+  for (let at: HTMLElement | null = node; at; at = at.parentElement) if (at.style.display === 'none') return true;
+  return false;
+};
+/** Os botões com este nome que estão à vista. */
+const inSight = (label: string) => [...el.querySelectorAll('button')].filter((button) => button.getAttribute('aria-label') === label && !hiddenNode(button));
 const openLabel = (nome: string) => m.native_create_open({ nome });
 const useLabel = (nome: string) => m.native_create_use_named({ nome });
 const render = (selected: string | null = null) => act(async () => root.render(createElement(CwdPicker, {
@@ -138,6 +149,26 @@ it('com o teclado aberto o palco cede o lugar e a busca fica', async () => {
   await render();
   expect(hidden(openLabel('casa'))).toBe(true);
   expect(hidden(m.native_create_search())).toBe(false);
+  expect(inSight(openLabel('casa'))).toHaveLength(1);
+});
+
+it('sem o palco, um botão volta à pasta de cima sem trocar a escolhida', async () => {
+  await render();
+  await resize(450);
+  expect(inSight(openLabel('casa'))).toHaveLength(0);
+  await tap(openLabel('projetos'));
+  expect(find('hangar')).toBeTruthy();
+  onStay.mockClear();
+  const [up, ...others] = inSight(openLabel('casa'));
+  expect(others).toHaveLength(0);
+  await act(async () => up.click());
+  expect(find('fotos')).toBeTruthy();
+  expect(onStay).toHaveBeenCalled();
+  expect(onPick).not.toHaveBeenCalled();
+  expect(inSight(openLabel('casa'))).toHaveLength(0);
+  await tap(openLabel('projetos'));
+  await resize(700);
+  expect(inSight(openLabel('casa'))).toHaveLength(1);
 });
 
 it.each([
@@ -160,24 +191,15 @@ it('o destaque da busca não liga para acento', () => {
 });
 
 it('com pouca altura livre saem o palco e o título, e a lista, "Usar" e os atalhos continuam', async () => {
-  const resize = (height: number) => act(async () => {
-    const menu = el.querySelector('[testid="folder-menu"]')!;
-    const props = Object.entries(menu).find(([key]) => key.startsWith('__reactProps'))![1] as { onLayout: (event: unknown) => void };
-    props.onLayout({ nativeEvent: { layout: { width: 340, height } } });
-  });
-  const hidden = (node: HTMLElement) => {
-    for (let at: HTMLElement | null = node; at; at = at.parentElement) if (at.style.display === 'none') return true;
-    return false;
-  };
   const title = () => [...el.querySelectorAll<HTMLElement>('[role="header"]')].find((one) => one.textContent === m.new_chat_folder_title())!;
   await render();
   await resize(700);
-  expect(hidden(title())).toBe(false);
+  expect(hiddenNode(title())).toBe(false);
   for (const height of [450, 300]) {
     await resize(height);
-    expect(hidden(title())).toBe(true);
-    for (const label of ['projetos', useLabel('casa'), m.arquivo_nova_pasta(), m.new_chat_folder_type()]) expect(hidden(find(label)!), label).toBe(false);
+    expect(hiddenNode(title())).toBe(true);
+    for (const label of ['projetos', useLabel('casa'), m.arquivo_nova_pasta(), m.new_chat_folder_type()]) expect(hiddenNode(find(label)!), label).toBe(false);
   }
   await resize(700);
-  expect(hidden(title())).toBe(false);
+  expect(hiddenNode(title())).toBe(false);
 });

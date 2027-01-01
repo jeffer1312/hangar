@@ -107,6 +107,8 @@ pub(super) struct Checkout { current: Option<String>, branches: Vec<String>, rem
     #[serde(default)] upstreams: HashMap<String, Upstream>,
     /// Em dia com a própria remota, mas com commits por publicar; servidor antigo não manda.
     #[serde(default)] unpushed: HashMap<String, Upstream>,
+    /// Nomes de `remotes` que mais de um remoto tem, com o completo de cada um; servidor antigo não manda.
+    #[serde(default)] ambiguous_remotes: HashMap<String, Vec<String>>,
     /// De onde um trabalho novo parte, com o remoto ("origin/main"); sem remoto ou em servidor antigo, nada.
     #[serde(default)] main_base: Option<String> }
 
@@ -180,10 +182,13 @@ fn branch_choices(c: &Checkout, search: &str) -> (Vec<BranchChoice>, Vec<BranchC
         elsewhere: c.elsewhere.get(name).map(|at| at.path.clone()) };
     let kind = |name: &str| if c.current.as_deref() == Some(name) { BranchKind::Current } else { BranchKind::Local };
     let wanted = search.trim().to_lowercase();
+    let bases = base_choices(c);
     let found = main.map(|main| choice(main, BranchKind::Main, 0)).into_iter()
-        .chain(base_choices(c).into_iter().filter(|(name, _)| Some(name.as_str()) != main).map(|(name, behind)| choice(&name, kind(&name), behind)))
+        .chain(bases.iter().filter(|(name, _)| Some(name.as_str()) != main).map(|(name, behind)| choice(name, kind(name), *behind)))
         // A principal que só existe no remoto já está em cima.
-        .chain(c.remotes.iter().filter(|name| main.is_none_or(|main| !main.ends_with(&format!("/{name}")))).map(|name| choice(name, BranchKind::Remote, 0)))
+        .chain(c.remotes.iter().flat_map(|name| c.ambiguous_remotes.get(name).map_or(std::slice::from_ref(name), Vec::as_slice))
+            .filter(|name| main.is_none_or(|main| *name != main && *name != base_label(c, main)) && !bases.iter().any(|(base, _)| base == *name))
+            .map(|name| choice(name, BranchKind::Remote, 0)))
         .filter(|choice| wanted.is_empty() || choice.label.to_lowercase().contains(&wanted));
     if !wanted.is_empty() { return (Vec::new(), found.collect()); }
     found.partition(|choice| matches!(choice.kind, BranchKind::Main | BranchKind::Current))
@@ -4533,6 +4538,30 @@ mod tests {
         assert_eq!(rest, [choice("feat/voz", BranchKind::Remote, 0, None)]);
         let found = branch_choices(&checkout_with_main(json!({})), " VOZ ");
         assert_eq!(found, (Vec::new(), vec![choice("feat/voz", BranchKind::Remote, 0, None)]));
+    }
+
+    #[test]
+    fn a_remote_branch_is_hidden_only_when_it_is_the_main_one() {
+        use super::branch_choices;
+        let names = |extra: serde_json::Value| branch_choices(&checkout_with_main(extra), "").1.into_iter().map(|choice| choice.name).collect::<Vec<_>>();
+        assert_eq!(names(json!({"branches": ["dev"], "remotes": ["main", "release/main"], "upstreams": {}, "main_base": "origin/release/main"})), ["main"]);
+    }
+
+    #[test]
+    fn a_name_in_two_remotes_becomes_one_choice_for_each() {
+        use super::{BranchKind, branch_choices};
+        let checkout = checkout_with_main(json!({"branches": ["dev"], "remotes": ["main", "shared", "feat/voz"], "upstreams": {},
+            "ambiguous_remotes": {"main": ["origin/main", "upstream/main"], "shared": ["origin/shared", "upstream/shared"]}}));
+        let (suggested, rest) = branch_choices(&checkout, "");
+        assert_eq!(suggested.iter().map(|choice| choice.name.as_str()).collect::<Vec<_>>(), ["origin/main", "dev"]);
+        assert!(rest.iter().all(|choice| choice.kind == BranchKind::Remote && choice.label == choice.name));
+        assert_eq!(rest.iter().map(|choice| choice.name.as_str()).collect::<Vec<_>>(), ["upstream/main", "origin/shared", "upstream/shared", "feat/voz"]);
+        // A local atrasada já pôs a remota dela na lista.
+        let late = checkout_with_main(json!({"branches": ["dev", "outra"], "remotes": ["shared"], "upstreams": {"outra": {"upstream": "origin/shared", "ahead": 0, "behind": 1}},
+            "ambiguous_remotes": {"shared": ["origin/shared", "upstream/shared"]}}));
+        assert_eq!(branch_choices(&late, "").1.iter().map(|choice| choice.name.as_str()).collect::<Vec<_>>(), ["origin/shared", "outra", "upstream/shared"]);
+        let (_, found) = branch_choices(&checkout, "upstream/sh");
+        assert_eq!(found.iter().map(|choice| choice.name.as_str()).collect::<Vec<_>>(), ["upstream/shared"]);
     }
 
     #[test]

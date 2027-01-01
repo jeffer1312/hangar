@@ -652,6 +652,24 @@ describe('CreateSessionSheet Codex', () => {
     expect(button(container, 'native_new_chat_machine: Servidor B')).toBeTruthy();
   });
 
+  it.each([
+    ['cópia nova escolhida fica', true, 'Servidor B'],
+    ['só olhar não conta, e a sugestão entra', false, 'Servidor C'],
+  ])('sugestão de máquina que chega com a folha de onde trabalhar aberta: %s', async (_name, pickCopy, machine) => {
+    calls.target = { id: 'server-c', label: 'Servidor C', baseUrl: 'https://c.local', token: 'token-c' };
+    const pending = Promise.withResolvers<{ serverId: string; text: string } | null>();
+    calls.placement.mockReturnValue(pending.promise);
+    const { container } = await renderSheet(false, false);
+    const pill = [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.getAttribute('aria-label')?.startsWith('native_create_checkout_branch'))!;
+    await act(async () => pill.click());
+    await settle();
+    await act(async () => pending.resolve({ serverId: 'server-c', text: 'motivo-fixture' }));
+    if (pickCopy) await act(async () => button(container, 'native_where_new')!.click());
+    await act(async () => button(container, 'new_chat_sheet_done')!.click());
+    await settle();
+    expect(button(container, `native_new_chat_machine: ${machine}`)).toBeTruthy();
+  });
+
   it('com a folha de pasta aberta, a rota nova da mesma máquina só entra depois que ela desce', async () => {
     calls.target = { id: 'server-c', label: 'Servidor C', baseUrl: 'https://c.local', token: 'token-c' };
     const container = document.createElement('div');

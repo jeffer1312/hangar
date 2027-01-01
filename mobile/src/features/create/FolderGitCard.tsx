@@ -6,7 +6,10 @@ import { superficie } from '../../theme/superficie';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 export type GitAction = 'fetch' | 'pull';
-type Props = { folder: string; git: FolderGit; busy: GitAction | null; note: { ok: boolean; text: string } | null; onAction: (action: GitAction) => void };
+type Props = { folder: string; git: FolderGit; busy: GitAction | null;
+  /** Troca de branch em curso na mesma pasta. */
+  locked?: boolean;
+  note: { ok: boolean; text: string } | null; onAction: (action: GitAction) => void };
 
 // A pasta vem junto: com uma worktree escolhida, o Fetch e o Pull agem no repositório principal.
 function gitDetail(folder: string, git: FolderGit): string {
@@ -22,7 +25,7 @@ function pullBlock(git: FolderGit): string {
   return '';
 }
 
-export function FolderGitCard({ folder, git, busy, note, onAction }: Props) {
+export function FolderGitCard({ folder, git, busy, locked = false, note, onAction }: Props) {
   const { theme } = useUnistyles();
   const blocked = pullBlock(git);
   const behind = git.behind ?? 0;
@@ -62,8 +65,8 @@ export function FolderGitCard({ folder, git, busy, note, onAction }: Props) {
           </View>
           <Text style={styles.detail} numberOfLines={1} ellipsizeMode="middle" accessibilityLiveRegion="polite">{gitDetail(folder, git)}</Text>
         </View>
-        {button('fetch', m.native_folder_git_fetch(), 'RefreshCw', !!busy)}
-        {button('pull', m.native_folder_git_pull(), 'ArrowDown', !!busy || !!blocked, behind > 0 && !blocked)}
+        {button('fetch', m.native_folder_git_fetch(), 'RefreshCw', !!busy || locked)}
+        {button('pull', m.native_folder_git_pull(), 'ArrowDown', !!busy || locked || !!blocked, behind > 0 && !blocked)}
       </View>
       {note && !note.ok ? <Text selectable style={styles.error} accessibilityRole="alert">{note.text}</Text>
         : blocked ? <Text style={styles.warn}>{blocked}</Text>

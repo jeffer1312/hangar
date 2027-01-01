@@ -140,8 +140,13 @@ comment, failure or head. Nitpicks are not tracked.
    `python3 SKILL_DIR/scripts/board_done.py <N>` (failure → report it; never say the card moved).
 7. In `<main tree>` (if on `main` and clean): `git fetch origin && git merge --ff-only origin/main`
    (if dirty or non-FF, just report it).
-8. Delete the local PR branch: after `git fetch --prune origin`, run
-   `git merge-base --is-ancestor <headRefName> origin/main && git branch -D <headRefName>`. Git refuses while a worktree
+8. Delete the local PR branch. The PR author chose its name: let the shell read it into a quoted variable, never paste it
+   into a command:
+   ```bash
+   git fetch --prune origin && branch="$(gh pr view <N> --json headRefName -q .headRefName)" &&
+     git merge-base --is-ancestor "refs/heads/$branch" origin/main && git branch -D -- "$branch"
+   ```
+   Git refuses while a worktree
    has it checked out: leave it, never remove the worktree or force it; not an ancestor (local commits outside the PR) →
    leave it and say so in the report.
 9. Report: PR, merge commit, changed rules, fixed vs answered summary, board lines, local branch deleted or kept, and `gh run list --branch main -L 1`.

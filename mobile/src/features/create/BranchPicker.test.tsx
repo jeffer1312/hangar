@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement, type ReactNode } from 'react';
+import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -32,9 +32,10 @@ vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...a
   worktree_menu_buscar: () => 'buscar', native_create_checkout_dirty: () => 'fica-na-pasta', worktree_menu_no_match: () => 'sem-resultado',
   worktree_menu_commits_left_out: ({ branch, n }: { branch: string; n: number }) => `fora:${branch}:${n}` }));
 vi.mock('../../ui/haptics', () => ({ haptic: { success: vi.fn(), error: vi.fn(), selection: vi.fn() } }));
-vi.mock('./FolderBranchMenu', () => ({ FolderBranchMenu: ({ head }: { head?: ReactNode }) => createElement('div', { 'data-menu': 'branches' }, head) }));
+vi.mock('../usage/HomeUsageCard', () => ({ TextTabs: () => createElement('div', { 'data-menu': 'branches' }) }));
 const MAIN = { main_base: null as string | null, current: 'main' as string | null, branches: ['main', 'x'], remotes: [] as string[], dirty: false, worktree_parent: null as string | null };
-const folder = vi.hoisted(() => ({ value: null as unknown, held: null as Promise<unknown> | null, worktrees: [] as unknown[], git: null as unknown, gitFails: false, action: null as unknown as (action: string) => Promise<unknown> }));
+const folder = vi.hoisted(() => ({ value: null as unknown, held: null as Promise<unknown> | null, worktrees: [] as unknown[], git: null as unknown, gitFails: false, action: null as unknown as (action: string) => Promise<unknown>,
+  switchTo: null as unknown as (branch: string) => Promise<unknown> }));
 folder.value = { ...MAIN };
 const GIT = { repo: true, current: 'main', upstream: 'origin/main', dirty: 0, ahead: 0, behind: 2, last_fetch: null };
 folder.git = GIT;
@@ -43,8 +44,10 @@ vi.mock('@hangar/core', async (original) => ({ ...await original<typeof import('
   getFolderBranchesForServer: () => folder.held ?? Promise.resolve(folder.value),
   getFolderGitForServer: () => folder.gitFails ? Promise.reject(new Error('sem rede')) : Promise.resolve(folder.git),
   folderGitActionForServer: (_server: unknown, _cwd: string, action: string) => folder.action(action),
+  folderGitSwitchForServer: (_server: unknown, _cwd: string, branch: string) => folder.switchTo(branch),
   getWorktreesForServer: () => Promise.resolve([{ repo: '/r', worktrees: folder.worktrees }]) }));
 import { useUnistyles } from 'react-native-unistyles';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { BranchPicker } from './BranchPicker';
 import { setFieldValue } from '../../tests/dom';
 
@@ -54,10 +57,11 @@ async function mount(props: Partial<{ cwd: string; worktreePath: string; value: 
   const onChange = vi.fn();
   const onPickFolder = vi.fn();
   const onDone = vi.fn();
+  const onTouched = vi.fn();
   const el = document.createElement('div');
   await act(async () => { createRoot(el).render(createElement(BranchPicker, {
-    server: { id: 's' } as never, cwd: props.cwd ?? '/r', worktreePath: props.worktreePath, provider: 'claude', sessionName: 'rust-parte3', value: (props.value ?? null) as never, onChange, basePicked: { current: props.basePicked ?? null }, onPickFolder, onDone })); });
-  return { el, onChange, onPickFolder, onDone };
+    server: { id: 's' } as never, cwd: props.cwd ?? '/r', worktreePath: props.worktreePath, provider: 'claude', sessionName: 'rust-parte3', value: (props.value ?? null) as never, onChange, basePicked: { current: props.basePicked ?? null }, onTouched, onPickFolder, onDone })); });
+  return { el, onChange, onTouched, onPickFolder, onDone };
 }
 const press = (el: HTMLElement, label: string) => act(async () => { (el.querySelector(`[aria-label="${label}"]`) as HTMLElement).click(); });
 const type = (el: HTMLElement, text: string, label = 'branch') => act(async () =>
@@ -317,12 +321,73 @@ describe('BranchPicker', () => {
     } finally { folder.action = () => Promise.resolve(folder.git); }
   });
 
-  it('fetch da abertura que falha avisa: sem ele o cartão diria que está atualizada', async () => {
+  it('fetch da abertura que falha vai só ao log; o que a pessoa pede avisa', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     folder.action = () => Promise.reject(new Error('502: remoto fora'));
     try {
       const { el } = await mount();
+      expect(warn).toHaveBeenCalledWith('new_chat_folder_fetch_failed', expect.any(Error));
+      expect(el.textContent).not.toContain('remoto fora');
+      await press(el, 'git-da-pasta');
+      expect(el.textContent).not.toContain('remoto fora');
+      await press(el, 'fetch');
       expect(el.textContent).toContain('remoto fora');
-    } finally { folder.action = () => Promise.resolve(folder.git); }
+    } finally { warn.mockRestore(); folder.action = () => Promise.resolve(folder.git); }
+  });
+
+  const gitLocked = (el: HTMLElement) => ['fetch', 'pull'].map((label) => el.querySelector(`[aria-label="${label}"]`)!.getAttribute('data-disabled') === 'true');
+
+  it('com a troca de branch em curso, Fetch e Pull esperam a branch nova, mesmo saindo da página e voltando', async () => {
+    const answer = Promise.withResolvers<unknown>();
+    folder.switchTo = () => answer.promise;
+    const { el } = await mount();
+    await press(el, 'git-da-pasta');
+    expect(gitLocked(el)).toEqual([false, false]);
+    await press(el, 'x');
+    expect(gitLocked(el)).toEqual([true, true]);
+    await press(el, 'voltar');
+    await press(el, 'git-da-pasta');
+    expect(gitLocked(el)).toEqual([true, true]);
+    await act(async () => { answer.resolve({ ...GIT, current: 'x' }); });
+    expect(gitLocked(el)).toEqual([false, false]);
+    expect(el.textContent).toContain(m.native_folder_git_switched({ branch: 'x' }));
+  });
+
+  it('troca de branch recusada solta o Fetch e o Pull', async () => {
+    const answer = Promise.withResolvers<unknown>();
+    folder.switchTo = () => answer.promise;
+    const { el } = await mount();
+    await press(el, 'git-da-pasta');
+    await press(el, 'x');
+    expect(gitLocked(el)).toEqual([true, true]);
+    await act(async () => { answer.reject(new Error('409: troca recusada')); });
+    expect(el.textContent).toContain('troca recusada');
+    expect(gitLocked(el)).toEqual([false, false]);
+  });
+
+  it('com o Fetch recusado no cartão, o aviso de alteração passa para o menu de branches', async () => {
+    folder.git = { ...GIT, dirty: 2 };
+    try {
+      const { el } = await mount();
+      await press(el, 'git-da-pasta');
+      expect(el.textContent!.split('suja:2')).toHaveLength(2);
+      folder.action = () => Promise.reject(new Error('409: fetch recusado'));
+      await press(el, 'fetch');
+      expect(el.textContent).toContain('fetch recusado');
+      expect(el.textContent!.split('suja:2')).toHaveLength(2);
+    } finally { folder.git = GIT; folder.action = () => Promise.resolve(folder.git); }
+  });
+
+  it('só o que a pessoa escolhe conta como escolha, não o que a tela publica ao carregar', async () => {
+    const { el, onChange, onTouched } = await mount();
+    expect(onChange).toHaveBeenCalled();
+    expect(onTouched).not.toHaveBeenCalled();
+    const touches = async (choose: () => Promise<unknown>) => { onTouched.mockClear(); await choose(); expect(onTouched).toHaveBeenCalledOnce(); };
+    await touches(() => press(el, 'nova'));
+    await touches(() => type(el, 'feat-nova'));
+    await press(el, 'parte main');
+    await touches(() => press(el, 'x'));
+    await touches(() => press(el, 'pasta'));
   });
 
   it('leitura do Git que falha na abertura, e impede o fetch, avisa já na página do desenho', async () => {

@@ -28,6 +28,8 @@ type Props = { server: Server;
                onChange: (v: WorktreeChoice | null) => void;
                /** A base que a pessoa escolheu: o fetch só leva à remota a base que ninguém escolheu. */
                basePicked: { current: string | null };
+               /** A pessoa escolheu algo aqui; o que a tela publica sozinha ao carregar não conta. */
+               onTouched?: () => void;
                /** Abrir a sessão noutra pasta: uma worktree que já existe, ou de volta à principal. */
                onPickFolder: (path: string, repo?: string) => void;
                /** Branch nova com o nome de uma já aberta: o servidor recusaria, a criação fica travada. */
@@ -93,7 +95,7 @@ function FolderPage({ children, tall, back, first }: { children: ReactNode; tall
   return <Animated.View entering={enter} style={tall ? styles.pageTall : styles.page}>{children}</Animated.View>;
 }
 
-export function BranchPicker({ server, cwd, worktreePath, provider, sessionName, value, onChange, basePicked, onPickFolder, onTakenChange, onMainBase, onDone }: Props) {
+export function BranchPicker({ server, cwd, worktreePath, provider, sessionName, value, onChange, basePicked, onTouched, onPickFolder, onTakenChange, onMainBase, onDone }: Props) {
   const { theme } = useUnistyles();
   const c = useSettingsColors();
   const still = useReducedMotion();
@@ -120,6 +122,8 @@ export function BranchPicker({ server, cwd, worktreePath, provider, sessionName,
   const [gitFailed, setGitFailed] = useState('');
   const [gitTry, setGitTry] = useState(0);
   const [gitBusy, setGitBusy] = useState<'fetch' | 'pull' | null>(null);
+  // Mora aqui, e não no menu de branches, que desmonta ao sair da página com a troca ainda em curso.
+  const [switching, setSwitching] = useState(false);
   const [gitNote, setGitNote] = useState<{ ok: boolean; text: string } | null>(null);
   // A troca de branch recomeça a página do Git, com o aviso do que mudou.
   const [gitRound, setGitRound] = useState(0);
@@ -159,9 +163,9 @@ export function BranchPicker({ server, cwd, worktreePath, provider, sessionName,
       }
     } catch (e) {
       if (turn !== gitTurn.current) return;
-      // Mesmo no fetch da abertura: sem o aviso, o cartão diria "Atualizada" sem ter falado com o remoto.
-      setGitNote({ ok: false, text: reason(e) });
-      if (!quiet) haptic.error();
+      // Ninguém pediu o fetch da abertura: sem ele só falta dizer que está atualizada.
+      if (quiet) console.warn('new_chat_folder_fetch_failed', e);
+      else { setGitNote({ ok: false, text: reason(e) }); haptic.error(); }
       // A recusa pode vir de um estado mais novo que o da tela.
       setGitTry((n) => n + 1);
     } finally {
@@ -272,7 +276,7 @@ export function BranchPicker({ server, cwd, worktreePath, provider, sessionName,
 
   if (page === 'base' && info) {
     return <FolderPage key="base" tall back={false} first={false}>
-      <BranchPage info={info} base={base} updated={updated} onBack={() => open('main')} onPick={(next) => { basePicked.current = next; setBase(next); open('main'); }} />
+      <BranchPage info={info} base={base} updated={updated} onBack={() => open('main')} onPick={(next) => { onTouched?.(); basePicked.current = next; setBase(next); open('main'); }} />
     </FolderPage>;
   }
 
@@ -282,10 +286,13 @@ export function BranchPicker({ server, cwd, worktreePath, provider, sessionName,
       {retry(() => setGitTry((n) => n + 1))}
     </View> : !git ? <Text style={styles.help} accessibilityLiveRegion="polite">{m.native_create_checkout_loading()}</Text>
       : !git.repo ? (gitNote && !gitNote.ok ? <Text selectable style={choiceText.error} accessibilityRole="alert">{gitNote.text}</Text> : null)
-      : <FolderGitCard folder={basename(cwd)} git={git} busy={gitBusy} note={gitNote} onAction={(action) => { void runGit(action); }} />;
+      : <FolderGitCard folder={basename(cwd)} git={git} busy={gitBusy} locked={switching} note={gitNote} onAction={(action) => { void runGit(action); }} />;
     const dirtyNote = fresh && info.dirty ? <Text style={styles.help}>{m.native_create_checkout_dirty()}</Text> : null;
+    // Com uma ação recusada, o cartão troca o aviso de alteração pelo motivo da recusa.
+    const dirtyTold = !gitFailed && (!gitNote || gitNote.ok);
     return <FolderPage key="git" tall back={false} first={false}>
-      {git?.repo ? <FolderBranchMenu key={gitRound} server={server} cwd={cwd} info={info} git={git} locked={!!gitBusy} title={m.new_chat_where_git()} head={<>{head}{dirtyNote}</>} dirtyTold
+      {git?.repo ? <FolderBranchMenu key={gitRound} server={server} cwd={cwd} info={info} git={git} locked={!!gitBusy || switching} title={m.new_chat_where_git()} head={<>{head}{dirtyNote}</>} dirtyTold={dirtyTold}
+        onSwitching={setSwitching}
         onBack={() => open('main')}
         // Fechar a própria worktree escolhida: a sessão não tem mais onde abrir ali.
         onFolderClosed={(path) => { if (worktreePath && samePath(path, worktreePath)) onPickFolder(cwd); }}
@@ -293,6 +300,7 @@ export function BranchPicker({ server, cwd, worktreePath, provider, sessionName,
           // Um fetch ainda em voo traz a branch de antes da troca: a resposta dele não entra.
           gitTurn.current++;
           setGitBusy(null);
+          setSwitching(false);
           setGit(status);
           setGitNote({ ok: true, text: note });
           setGitRound((n) => n + 1);
@@ -378,7 +386,7 @@ export function BranchPicker({ server, cwd, worktreePath, provider, sessionName,
     <View style={[styles.fields, { backgroundColor: c.inset }]}>
       <BaseField info={info} base={base} disabled={known} onPress={() => open('base')} />
       <View style={[styles.fieldRule, { backgroundColor: c.border }]} />
-      <NameField value={name} onChange={setName} onFocus={() => setTyping(true)} onBlur={() => setTyping(false)} />
+      <NameField value={name} onChange={(next) => { onTouched?.(); setName(next); }} onFocus={() => setTyping(true)} onBlur={() => setTyping(false)} />
     </View>
     {leftOut || known || taken || (parent && typed) ? <View style={styles.fieldNotes}>
       {leftOut ? <Text style={choiceText.warn}>{m.worktree_menu_commits_left_out({ branch: leftOut.branch, n: leftOut.ahead })}</Text> : null}
@@ -410,13 +418,14 @@ export function BranchPicker({ server, cwd, worktreePath, provider, sessionName,
             <ChoiceCard on={place === 'here'} label={m.worktree_menu_pasta()} hint={[homeBranch, changedText].filter(Boolean).join(' · ')} tile={<ChoiceIcon icon="Folder" color={theme.tokens.accent.base} />}
               title={m.worktree_menu_pasta()} onPress={() => {
                 haptic.selection();
+                onTouched?.();
                 setFresh(false);
                 if (away) onPickFolder(wts?.repo ?? cwd);
               }}>
               <Text numberOfLines={1} ellipsizeMode="middle" style={choiceText.detail}>{homeBranch}{changedText ? <Text style={choiceText.warn}>{` · ${changedText}`}</Text> : null}</Text>
             </ChoiceCard>
             <ChoiceCard on={place === 'copy'} label={m.native_where_new()} hint={m.new_chat_where_copy_hint()} tile={<ChoiceIcon icon="Copy" color={theme.tokens.status.success} />}
-              title={m.native_where_new()} below={fields} onPress={() => { haptic.selection(); setFresh(true); }}>
+              title={m.native_where_new()} below={fields} onPress={() => { haptic.selection(); onTouched?.(); setFresh(true); }}>
               <Text style={choiceText.detail}>{m.new_chat_where_copy_hint()}</Text>
             </ChoiceCard>
             <ChoiceCard on={place === 'existing'} more label={m.native_where_existing()} hint={summary} tile={<ChoiceIcon icon="Layers" />} title={m.native_where_existing()} onPress={() => open('existing')}>
@@ -426,7 +435,7 @@ export function BranchPicker({ server, cwd, worktreePath, provider, sessionName,
           </> : null}
           <View style={styles.done}><MainButton look="accent" label={m.new_chat_sheet_done()} onPress={onDone} /></View>
           {info ? <LinkButton quiet icon="GitBranch" label={m.new_chat_where_git()} onPress={() => open('git')} /> : null}
-          {/* Mesmo o fetch calado da abertura, ou a leitura que o impede: sem o aviso, a base pareceria a de agora. */}
+          {/* O Fetch ou o Pull recusado, ou a leitura do Git que falhou: nesta página o cartão não aparece. */}
           {info && gitTrouble ? <Text selectable accessibilityRole="alert" style={[choiceText.warn, styles.center]}>{gitTrouble}</Text> : null}
         </ChoiceCards>
       </ChoiceScroll>

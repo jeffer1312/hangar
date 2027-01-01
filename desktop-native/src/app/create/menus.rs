@@ -285,7 +285,7 @@ impl NewSession {
         self.motion.follow("", String::new(), Page::Menu, clock);
         self.motion.walk(short_trail(stops), depth, searching, clock);
         let list = self.motion.list(clock);
-        let picker = self.picker.update(cx, |picker, cx| picker.render_menu(list, height, cx));
+        let picker = self.picker.update(cx, |picker, cx| picker.render_menu(list, height, !staged, cx));
         let body = pane().when(staged, |el| el.child(self.render_trail(clock, cx)))
             .when(titled, |el| el.child(heading(staged, tr_shared("new_chat_folder_title", &[]), tr_shared("new_chat_folder_body", &[]), None)))
             .when(!titled, |el| el.pt(px(12.))).child(picker);

@@ -599,6 +599,10 @@ acrescenta um quadrado ao caminho. O Git virou uma página, aberta por um botão
 - **A tela diz "main", e o pedido leva "origin/main".** O nome com remoto só importa para o git.
 - **Commit que só existe no computador fica de fora, com aviso.** Como a base é a do remoto, a `main` local com commits por publicar também
   precisa do aviso. Ela vem em `unpushed`, e não em `upstreams`, que os apps antigos leem como "a remota é mais nova".
+- **Branch que dois remotos têm aparece com o remoto no nome.** `remotes` traz só o nome curto, e com ele a criação recusava a base como
+  ambígua. O servidor manda os nomes completos em `ambiguous_remotes`, fora de `remotes`, que os apps antigos continuam lendo igual.
+- **Falha do Fetch automático não vira aviso.** O menu busca sozinho ao abrir; se falhar, só falta o "atualizada agora". Aviso é para o Fetch
+  ou Pull que a pessoa pediu.
 - **Folha não abre sobre folha no Expo.** Por isso a máquina mora fora do formulário, que remonta quando ela muda, e no formulário de Nova
   sessão e no aceite de par o menu abre preso à linha.
 - **A escolha vale na hora.** O menu só espera o desenho terminar para fechar (até 1 s); com movimento reduzido fecha no toque.

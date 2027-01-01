@@ -42,7 +42,7 @@ export function WorktreeFreshAnimation({ width }: { width: number }) {
 const styles = StyleSheet.create(theme => ({
   // Altura do quadro mais alto (a lista): o cartão não pula entre os passos.
   stage: {
-    minHeight: 140, gap: theme.base.space[2], padding: theme.base.space[2], borderRadius: theme.base.radius.md, borderCurve: 'continuous',
+    minHeight: 142, gap: theme.base.space[2], padding: theme.base.space[2], borderRadius: theme.base.radius.md, borderCurve: 'continuous',
     borderWidth: 1, borderColor: theme.tokens.border.default, backgroundColor: superficie(theme, 0.6), overflow: 'hidden',
   },
   note: { paddingHorizontal: theme.base.space[3] },

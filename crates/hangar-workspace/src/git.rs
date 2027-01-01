@@ -6,7 +6,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         Arc, LazyLock, Mutex,
@@ -431,7 +431,25 @@ pub fn branches_with_upstreams(cwd: &Path) -> Result<Value> {
     info["upstreams"] = Value::Object(behind);
     info["unpushed"] = Value::Object(unpushed);
     info["main_base"] = json!(main_base(cwd));
+    let twins = ambiguous_remotes(cwd, info["remotes"].as_array().map(Vec::as_slice).unwrap_or_default())?;
+    if !twins.is_empty() {
+        info["ambiguous_remotes"] = json!(twins);
+    }
     Ok(info)
+}
+/// Os nomes de `remotes` que mais de um remoto tem, com o nome completo de cada um: só o curto não diz de qual partir.
+fn ambiguous_remotes(cwd: &Path, names: &[Value]) -> Result<BTreeMap<String, Vec<String>>> {
+    let out = checked(cwd, &["for-each-ref", "--format=%(refname:lstrip=2)", "refs/remotes"], 409)?;
+    let mut found = BTreeMap::<String, Vec<String>>::new();
+    for full in out.stdout.lines() {
+        if let Some((_, name)) = full.split_once('/')
+            && names.iter().any(|listed| listed == name)
+        {
+            found.entry(name.to_owned()).or_default().push(full.to_owned());
+        }
+    }
+    found.retain(|_, fulls| fulls.len() > 1);
+    Ok(found)
 }
 /// Até quanto a `develop` pode estar parada em relação à principal e ainda ser onde o trabalho entra.
 const DEVELOP_ACTIVE_S: i64 = 30 * 24 * 60 * 60;
@@ -631,12 +649,12 @@ fn create_worktree_in(
     // O `local` não vê a branch que divide o nome com uma tag (sai `heads/x`): só a ref diz se ela já existia.
     let had_branch = local_branch(cwd, branch);
     let created = if new_branch {
-        let from = if local.iter().any(|b| b == start.as_str()) {
-            start.clone()
-        } else if let Some(full) = tracking_ref(cwd, &start)? {
-            full
-        } else {
-            remote_ref(cwd, &start)?
+        let from = match (local.iter().any(|b| b == start.as_str()), tracking_ref(cwd, &start)?) {
+            // Uma branch local também pode se chamar `origin/main`: a base sugerida é a do remoto.
+            (true, Some(full)) if main_base(cwd).as_deref() == Some(start.as_str()) => full,
+            (true, _) => start.clone(),
+            (false, Some(full)) => full,
+            (false, None) => remote_ref(cwd, &start)?,
         };
         // Sem --no-track a branch nova herdaria o upstream da base: o pull puxaria a base.
         add_worktree(cwd, &["--no-track", "-b", branch, &text, &from])
