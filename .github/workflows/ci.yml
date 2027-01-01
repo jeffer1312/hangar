@@ -111,11 +111,25 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
+      # Com retry: a API de releases já devolveu 500 aqui, e sem o arquivo a atualização automática para.
       - run: |
+          retry() {
+            local try
+            for try in 1 2 3 4 5; do
+              # Push mais novo publica o dele; regravar este sha faria a atualização voltar a esperar o CI.
+              if [ "$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...main" --jq .status)" = ahead ]; then
+                echo "::notice::a main já tem commit mais novo; este sha não é mais publicado"
+                exit 0
+              fi
+              "$@" && return
+              [ "$try" -eq 5 ] || sleep 5
+            done
+            return 1
+          }
           echo "$GITHUB_SHA" > frontend-dist.sha
-          gh release upload dist-latest frontend-dist.sha --repo "$GITHUB_REPOSITORY" --clobber
-          gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/dist-latest" \
-            -f sha="$GITHUB_SHA" -F force=true >/dev/null
+          retry gh release upload dist-latest frontend-dist.sha --repo "$GITHUB_REPOSITORY" --clobber
+          retry gh api --silent -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/dist-latest" \
+            -f sha="$GITHUB_SHA" -F force=true
 
   ci-gate:
     needs: [areas, omp, core]
