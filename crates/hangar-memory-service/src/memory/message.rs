@@ -122,6 +122,10 @@ pub(super) async fn recall(st: &Arc<MemoryState>, headers: &HeaderMap, query: &s
         return Ok(reply(true, ""));
     }
     let request = decision::request(&text, &before, found.iter().map(|note| note.excerpt.as_str()));
+    // Desligada durante a busca, nada sai daqui.
+    if !settings::read(&st.hangar_dir)?.each_message {
+        return Ok(reply(false, ""));
+    }
     let chances = match st.recall.message.ask(&secret, &request).await.and_then(|answer| decision::chances(&answer, found.len())) {
         Ok(chances) => chances,
         Err(failure) => {

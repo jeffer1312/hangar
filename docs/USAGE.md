@@ -975,8 +975,9 @@ suas máquinas. A opção começa desligada e precisa da chave do OpenRouter da 
 A procura é feita nesta máquina. Para escolher entre as notas achadas, o Hangar manda ao OpenRouter a sua
 mensagem, o fim da última resposta do agente e trechos dessas notas, só para provedores que não guardam o
 texto. Chaves e tokens de
-formato conhecido são escondidos antes; uma senha escrita no meio da frase, não. A espera tem limite: sem resposta em 4
-segundos, a mensagem segue sem nota. Recados de outras sessões, comandos e tarefas agendadas não são
+formato conhecido são escondidos antes; uma senha escrita no meio da frase, não. A espera
+tem limite: 4 segundos para a resposta do OpenRouter e 6 no total. Passou disso, o Claude e o Codex ainda tentam a
+busca do primeiro pedido, e o Antigravity segue sem nota. Recados de outras sessões, comandos e tarefas agendadas não são
 procurados. Com a opção ligada, ela substitui a busca do primeiro pedido. Sessões Codex já abertas precisam ser
 reabertas.
 

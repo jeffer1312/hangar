@@ -222,6 +222,8 @@ fn read_each_message(root: &Path) -> bool {
 /// Falha ao gravar.
 pub fn set_each_message(hangar_dir: &Path, on: bool) -> Result<Settings, Error> {
     let root = hangar_dir.join("memory");
+    // A escolha de outra máquina pode chegar antes de a memória ser ligada aqui.
+    std::fs::create_dir_all(&root)?;
     let _guard = lock_file(&root.join("access.lock"))?;
     if on {
         atomic_write(&root.join(EACH_MESSAGE_FILE), b"true")?;
@@ -1089,6 +1091,9 @@ mod tests {
     fn the_search_on_each_message_starts_off_and_stays_out_of_the_main_file() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
+        set_each_message(home, true).unwrap();
+        assert!(!read(home).unwrap().enabled);
+        set_each_message(home, false).unwrap();
         assert!(!set(home, true).unwrap().each_message);
         assert!(set_each_message(home, true).unwrap().each_message);
         assert!(!std::fs::read_to_string(home.join("memory/settings.json")).unwrap().contains("each_message"));

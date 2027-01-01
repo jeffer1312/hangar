@@ -180,16 +180,18 @@ fn handle(
         name @ ("UserPromptSubmit" | "PostToolUse" | "Stop") => name,
         _ => return None,
     };
+    let markers = marker_base(home).join(MARKERS);
     if each_message
         && name == "UserPromptSubmit"
         && let Some(prompt) = event.prompt.as_deref()
         && let Some(answer) = hangar_agent_hooks::memory_message(home, prompt, |body| request(sid, body))
     {
+        hangar_agent_hooks::drop_previous_recall(&markers, sid, |body| request(sid, body));
         return answer.map(|text| output(name, text));
     }
     // Mesma pasta dos marcadores já podados por identidade da conversa.
     let text = hangar_agent_hooks::recall(
-        &marker_base(home).join(MARKERS),
+        &markers,
         sid,
         name,
         Some(event.turn_id.as_deref()?),

@@ -10,7 +10,7 @@ use hangar_core::pycompat::pyjson;
 
 use crate::Context;
 
-pub use recall::recall;
+pub use recall::{drop_previous, recall};
 
 const RECALL_TIMEOUT: Duration = Duration::from_millis(150);
 const BRIEF_TIMEOUT: Duration = Duration::from_secs(3);
@@ -51,12 +51,14 @@ pub(super) fn output(
             // Só quem vai consultar paga a procura pelo servidor: a maioria das ferramentas não consulta.
             let server = std::cell::LazyCell::new(server);
             let ask = |body| request(session, || (*server).clone(), body);
+            let markers = context.config_base()?.join(".hangar-recall");
             let prompt = event["prompt"].as_str().filter(|_| name == "UserPromptSubmit");
             if let Some(answer) = prompt.zip(context.home.as_deref()).and_then(|(prompt, home)| message(home, prompt, ask)) {
+                drop_previous(&markers, sid, ask);
                 return hook_output(name, &answer?);
             }
             recall(
-                &context.config_base()?.join(".hangar-recall"),
+                &markers,
                 sid,
                 name,
                 event["prompt_id"].as_str(),

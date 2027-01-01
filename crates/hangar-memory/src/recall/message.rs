@@ -18,6 +18,8 @@ const PER_LAYER: usize = 3;
 const MIN_CHARS: usize = 12;
 const MAX_CHARS: usize = 1500;
 const QUERY_CHARS: usize = 300;
+/// A busca local recusa consulta acima de 1.024 bytes, e 300 caracteres podem passar disso.
+const QUERY_BYTES: usize = 1024;
 const OPENING_CHARS: usize = 450;
 const LINE_CHARS: usize = 380;
 const MIN_LINE_CHARS: usize = 25;
@@ -59,10 +61,21 @@ pub fn useful(text: &str) -> Option<String> {
 fn without_references(text: &str) -> String {
     let mut rest = text;
     let mut out = String::with_capacity(text.len());
-    while let Some(start) = rest.find("<hangar-ref").or_else(|| rest.find("</hangar-ref")) {
-        let Some(end) = rest[start..].find('>') else { break };
-        out.push_str(&rest[..start]);
-        rest = &rest[start + end + 1..];
+    while let Some(start) = rest.find('<') {
+        let (before, tag) = rest.split_at(start);
+        out.push_str(before);
+        let mark = tag.starts_with("<hangar-ref") || tag.starts_with("</hangar-ref");
+        match tag.find('>').filter(|_| mark) {
+            Some(end) => rest = &tag[end + 1..],
+            None if mark => {
+                rest = tag;
+                break;
+            }
+            None => {
+                out.push('<');
+                rest = &tag[1..];
+            }
+        }
     }
     out.push_str(rest);
     out
@@ -116,14 +129,16 @@ pub fn candidates(project: &Store, memory_root: &Path, text: &str, before: &str)
     let mixed = join(asked.iter().take(4).chain(said.iter().take(3)));
     let mut lists = Vec::new();
     for query in [cut(text, QUERY_CHARS).to_owned(), rare, mixed] {
+        let end = (0..=query.len().min(QUERY_BYTES)).rev().find(|end| query.is_char_boundary(*end)).unwrap_or(0);
+        let query = &query[..end];
         // A busca sem termos listaria as notas mais novas.
         if query.is_empty() {
             continue;
         }
         let mut list: Vec<(Layer, SearchHit)> =
-            project.search_local(&query, PER_PROJECT)?.hits.into_iter().map(|hit| (Layer::Project, hit)).collect();
+            project.search_local(query, PER_PROJECT)?.hits.into_iter().map(|hit| (Layer::Project, hit)).collect();
         for (layer, store) in &layers {
-            let found = crate::layer::or_left_out(*layer, store.path(), store.search_local(&query, PER_LAYER));
+            let found = crate::layer::or_left_out(*layer, store.path(), store.search_local(query, PER_LAYER));
             list.extend(found.into_iter().flat_map(|found| found.hits).map(|hit| (*layer, hit)));
         }
         lists.push(list);
@@ -206,6 +221,10 @@ mod tests {
         }
         for (text, kept) in [
             ("<hangar-ref kind=\"quote\" v=\"1\">o aplicativo\n foi publicado na loja?</hangar-ref>", "o aplicativo foi publicado na loja?"),
+            (
+                "<hangar-ref id=\"1\">a loja</hangar-ref><hangar-ref id=\"2\">o teste</hangar-ref> com 3 < 4",
+                "a lojao teste com 3 < 4",
+            ),
             ("[do dono, pela voz] criar o instalador", "[do dono, pela voz] criar o instalador"),
         ] {
             assert_eq!(useful(text).as_deref(), Some(kept));
@@ -230,6 +249,8 @@ mod tests {
         let root = dir.path().join("memory");
         let found = candidates(&store, &root, "o servidor ja terminou de mandar para a loja?", "").unwrap();
         assert!(found.iter().any(|c| c.id == target && c.excerpt.contains("saiu no dia 28")));
+        let wide = format!("{} a loja ja terminou?", "😀".repeat(270));
+        assert!(candidates(&store, &root, &wide, "").unwrap().iter().any(|c| c.id == target));
         let found = candidates(&store, &root, "e isso ja foi feito mesmo?", "Falta conferir a loja.").unwrap();
         assert_eq!(found.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), [target.as_str()]);
     }

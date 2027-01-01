@@ -1233,6 +1233,15 @@ async fn the_search_on_each_message_travels_and_survives_a_machine_that_does_not
     assert!(on(&b));
     crate::memory::shared::push(&a.st).await.unwrap();
     assert!(!on(&b));
+    // Uma máquina que nunca teve a memória recebe as escolhas mesmo sem a pasta dela.
+    fs::remove_dir_all(b.st.hangar_dir.join("memory")).unwrap();
+    let mut first = json!({"stamp":1,"origin":"antiga","choices":stamp["choices"],"each_message":{"on":true,"at":1}});
+    assert!(crate::memory::shared::receive(&b.st, serde_json::from_value(first.clone()).unwrap()).await.unwrap());
+    assert!(on(&b) && settings::read(&b.st.hangar_dir).unwrap().enabled);
+    // Duas escolhas no mesmo instante terminam desligadas dos dois lados.
+    first["each_message"]["on"] = json!(false);
+    assert!(crate::memory::shared::receive(&b.st, serde_json::from_value(first).unwrap()).await.unwrap());
+    assert!(!on(&b));
 }
 
 #[tokio::test]

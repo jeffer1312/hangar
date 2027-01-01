@@ -324,11 +324,13 @@ pub(super) async fn receive(st: &Arc<MemoryState>, shared: Shared) -> Result<boo
     let local = read(&st.hangar_dir)?;
     let version = (shared.stamp, shared.origin.as_str());
     let each_message = match (shared.each_message, local.extras.each_message) {
-        (Some(sent), Some(known)) if sent.at <= known.at => Some(known),
+        // No empate vence a desligada, igual em todas as máquinas.
+        (Some(sent), Some(known)) if (sent.at, !sent.on) <= (known.at, !known.on) => Some(known),
         (sent, known) => sent.or(known),
     };
     let each_changed = each_message != local.extras.each_message;
-    if let Some(each) = each_message.filter(|_| each_changed) {
+    let now_on = settings::read(&st.hangar_dir)?.each_message;
+    if let Some(each) = each_message.filter(|each| each_changed && each.on != now_on) {
         // Fica guardada mesmo sem a chave aqui ou com a memória desligada.
         settings::set_each_message(&st.hangar_dir, each.on)?;
     }
@@ -339,7 +341,8 @@ pub(super) async fn receive(st: &Arc<MemoryState>, shared: Shared) -> Result<boo
     if version <= local.version() && !completes {
         if each_changed {
             let extras = Extras { each_message, ..local.extras.clone() };
-            write(&st.hangar_dir, &Stamp { extras, ..local })?;
+            // Quem já confirmou esta versão ainda não tem a escolha nova.
+            write(&st.hangar_dir, &Stamp { extras, pushed: BTreeMap::new(), ..local })?;
         }
         return Ok(each_changed);
     }

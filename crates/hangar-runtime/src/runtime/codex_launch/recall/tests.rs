@@ -151,6 +151,16 @@ fn memory_recall_codex_returns_the_notes_together_with_the_message() {
     let output = say().unwrap();
     assert_eq!(output["hookSpecificOutput"], json!({"hookEventName":"UserPromptSubmit","additionalContext":"Saiu no dia 28"}));
     assert!(say().is_none());
+    // O turno interrompido deixou uma busca aberta: a mensagem nova a cancela.
+    let dir = marker_base(home.path()).join(MARKERS);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("codex-id.json"), "\"turno-0\"").unwrap();
+    let mut asked = Vec::new();
+    handle(home.path(), submit.to_string().as_bytes(), true, |_, body| {
+        asked.push(body["action"].as_str().unwrap().to_owned());
+        Some(json!({"active":true,"context":""}))
+    });
+    assert_eq!(asked, ["recall_message", "recall_stop"]);
 }
 
 #[test]

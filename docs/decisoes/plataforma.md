@@ -10776,8 +10776,8 @@ A busca do primeiro pedido não cobre a pergunta feita no meio da conversa. Com 
   Recado de outra sessão, comando, rotina agendada e pedido interno do Hangar não saem. Só o filtro comum
   (`secrets::scrub`) se aplica: mascarar por palavra ("senha", "chave") mutilou quase metade dos trechos e não protegia
   nada novo, porque as notas já vão inteiras à busca por significado.
-- **Falha:** prazo de 4 s na rede. Nela e no descanso seguinte (60 s, ou 10 min por chave ou saldo), o hook usa a do
-  primeiro pedido.
+- **Falha:** prazo de 4 s na rede. Nela e no descanso seguinte (60 s, ou 10 min por chave ou saldo), o hook do Claude
+  e do Codex usa a do primeiro pedido.
 - **Gravação:** a escolha fica em `memory/each-message.json`, que o hook confere antes de consultar o servidor, e viaja no `settings-sync-effort.json`, fora dos arquivos
   em que a versão anterior recusa campo novo.
 
