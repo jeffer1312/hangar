@@ -850,7 +850,7 @@ pub fn load() -> Result<Appearance, String> {
 
 fn before_themes_file() -> bool { true }
 
-fn tool_look_before_steps() -> ToolLook { ToolLook::Classic }
+pub(crate) fn tool_look_before_steps() -> ToolLook { ToolLook::Classic }
 
 /// Aparência de antes de experimentar o visual novo; enquanto houver, o arquivo guarda o visual anterior.
 static TRIAL: RwLock<Option<Appearance>> = RwLock::new(None);

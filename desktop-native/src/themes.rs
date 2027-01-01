@@ -154,7 +154,8 @@ pub fn applied(theme: &ThemeFile, current: Appearance) -> Appearance {
     a.sidebar_height = defaults.sidebar_height;
     a.sidebar_compact = defaults.sidebar_compact;
     a.tabs_full = defaults.tabs_full;
-    a.tool_look = defaults.tool_look;
+    // Tema do usuário sem o ajuste continua com o estilo que já ligava; só os padrão passam ao novo.
+    a.tool_look = if matches!(theme.id.as_str(), builtin::CLASSIC | builtin::NEUTRAL) { defaults.tool_look } else { appearance::tool_look_before_steps() };
     a.ask_highlight = defaults.ask_highlight;
     a.answer_buttons = defaults.answer_buttons;
     a.composer_pills = defaults.composer_pills;
@@ -195,8 +196,12 @@ pub(crate) fn customized_since(a: &Appearance, base: Option<&Appearance>) -> boo
         None => find(active_id(a)).is_some_and(|theme| {
             let mut next = applied(&theme, *a);
             // O que o tema ligava antes do Etapas: quem o escolheu naquela época não personalizou nada.
-            let before = if matches!(theme.id.as_str(), "claro" | "dark") { ToolLook::Terminal } else { ToolLook::Classic };
-            if next.tool_look == ToolLook::Steps && a.tool_look == before { next.tool_look = before; }
+            let before = match theme.id.as_str() {
+                "claro" | "dark" => Some(ToolLook::Terminal),
+                builtin::CLASSIC | builtin::NEUTRAL => Some(ToolLook::Classic),
+                _ => None,
+            };
+            if before == Some(a.tool_look) { next.tool_look = a.tool_look; }
             next != *a
         }),
     }
@@ -499,6 +504,10 @@ mod tests {
         for id in ["tokyo-night", "fiorde", "vidro", "dark-contraste"] {
             assert_eq!(applied(builtin::get(id).unwrap(), Appearance::default()).tool_look, ToolLook::Terminal, "{id}");
         }
+        let mut own = builtin::get("dark").unwrap().clone();
+        own.id = "meu-tema".into();
+        own.settings.remove("tool_look");
+        assert_eq!(applied(&own, Appearance::default()).tool_look, ToolLook::Classic, "tema do usuário sem o ajuste não muda");
     }
 
     #[test]
