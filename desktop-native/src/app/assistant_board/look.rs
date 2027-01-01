@@ -65,6 +65,9 @@ impl Board {
         self.view.as_ref().or_else(|| self.remembered.as_ref().filter(|kept| owner.is_none_or(|owner| owner == kept.key)).map(|kept| &kept.view))
     }
 
+    /// A aparência de que um toque parte. Com a leitura por chegar, nenhuma: a daqui pode ser de antes da última troca em outro aparelho.
+    fn read_look(&self) -> Option<Look> { self.view.as_ref().filter(|_| !self.reading).map(|view| view.look.clone()) }
+
     /// Ninguém pediu ainda a aparência da dona de agora.
     pub(in crate::app) fn unread(&self) -> bool { self.view.is_none() && !self.reading && self.read_error.is_none() }
 
@@ -195,7 +198,7 @@ impl Hangar {
     /// Cada toque já vale na tela e entra na fila de gravação.
     pub(super) fn change_look(&mut self, change: Change, cx: &mut Context<Self>) {
         let board = &mut self.assistant.board;
-        let seen = board.known_view(self.assistant.owner.as_deref()).map(|view| view.look.clone());
+        let seen = board.read_look();
         board.queue.push(change, seen);
         board.save_error = None;
         self.load_look_pictures(cx);
@@ -223,7 +226,8 @@ impl Hangar {
                         let board = &mut this.assistant.board;
                         let changed = error.code.as_deref() == Some("look_changed");
                         if !(changed && board.queue.overtaken()) {
-                            board.queue.refused();
+                            // Sem status não houve recusa: a resposta se perdeu ou não se leu.
+                            if error.uncertain || error.status.is_none() { board.queue.lost(); } else { board.queue.refused(); }
                             board.save_error = Some(Self::assistant_failure(&error));
                         }
                         // O arquivo quebrado ou trocado por outro: a releitura traz a linha do erro e o que vale agora. A que esperava a
@@ -335,7 +339,7 @@ fn read_view(value: Value) -> Result<LookView, Failure> {
 #[cfg(test)]
 mod tests {
     use super::super::model::Change;
-    use super::{Board, LookView, background_picture, character_picture, copy_name, ready_picture};
+    use super::{Board, LookView, Remembered, background_picture, character_picture, copy_name, ready_picture};
     use hangar_assistant_look::{Accent, Character, ImageName, Look};
 
     fn view(rev: &str) -> LookView {
@@ -357,6 +361,16 @@ mod tests {
         (board.reading, board.view) = (false, Some(view("r2")));
         let patch = board.next_patch().expect("as duas mudanças, sobre a leitura nova");
         assert_eq!((patch.rev.as_str(), patch.accent.is_some(), patch.character.is_some()), ("r2", true, true));
+    }
+
+    #[test]
+    fn a_tap_over_an_old_copy_of_the_look_does_not_start_from_it() {
+        let mut board = Board { remembered: Some(Remembered { key: "casa".into(), view: view("r0") }), ..Board::default() };
+        assert!(board.read_look().is_none(), "só a cópia guardada em disco");
+        board.view = Some(view("r1"));
+        assert!(board.read_look().is_some());
+        board.reading = true;
+        assert!(board.read_look().is_none(), "a leitura a caminho pode trazer outra");
     }
 
     #[test]

@@ -106,6 +106,9 @@ impl Inbox {
         *self = Self { items: std::mem::take(&mut self.items), batches: std::mem::take(&mut self.batches), last_batch: self.last_batch, quit: self.quit.take(), ..Self::default() };
     }
 
+    /// A lista de agora ainda não chegou; a primeira leitura que falhou não conta.
+    pub(super) fn reading(&self) -> bool { self.items.loading || self.items.value.is_none() }
+
     /// A pendência que mudou por fora da lista (mensagem, detalhe): atualiza ou sai.
     pub(super) fn absorb(&mut self, changed: &[Pending]) {
         let Some(Ok(list)) = self.items.value.as_mut() else { return };
@@ -292,7 +295,7 @@ impl Hangar {
         let (Some(owner), Some(api)) = (self.assistant.owner.clone(), self.assistant_api()) else { return };
         if rows.is_empty() { return; }
         for (id, _) in &rows {
-            if let Some(decided) = self.known_pending(|p| p.id == *id).and_then(|p| self.decision(p)) { self.assistant.inbox.decisions.add(decided); }
+            if let Some(decided) = self.decision_of(id) { self.assistant.inbox.decisions.add(decided); }
             self.assistant.card_errors.remove(&error_key(id));
             self.assistant.inbox.expanded.remove(id);
             if let Some((_, draft)) = self.assistant.inbox.writing.take_if(|(writing, _)| writing == id) { self.assistant.inbox.drafts.insert(id.clone(), draft); }
@@ -1008,6 +1011,16 @@ mod tests {
     fn assistant_inbox_counts_who_owes_and_not_the_deliveries() {
         let list = [pending(json!({"who": "Marina"})), pending(json!({"id": "b", "who": "marina "})), pending(json!({"id": "c", "who": "Rafael"}))];
         assert_eq!(owed_people(&list.iter().collect::<Vec<_>>()), 2);
+    }
+
+    #[test]
+    fn assistant_inbox_with_a_failed_first_reading_is_not_being_read() {
+        let mut inbox = Inbox::default();
+        assert!(inbox.reading());
+        let seq = inbox.items.start();
+        assert!(inbox.reading());
+        inbox.items.finish(seq, Err("sem resposta".into()));
+        assert!(!inbox.reading());
     }
 
     #[test]

@@ -10,7 +10,7 @@ use super::super::sidebar::{self, Target};
 use crate::media::MediaState;
 use gpui_kit::base::Button as Press;
 use gpui_kit::component::{color_picker::ColorPickerState, input::InputColors};
-use hangar_api::assistant::PendingAsk;
+use hangar_api::assistant::{PendingAsk, RoundTrigger};
 use hangar_assistant_look::{Colors, Look, Piece, Side, Surface, Tone, View as LookView};
 use std::cell::RefCell;
 
@@ -25,7 +25,7 @@ use kept::Kept;
 use look::{Remembered, background_picture, character_picture};
 pub(crate) use model::mix_colors;
 pub(in crate::app) use model::{Decided, Decisions};
-use model::{Change, Place, Queue, Step, asks_now, column, place_of, place_piece, step_place, waiting_keys};
+use model::{Change, Place, Queue, Step, asking_sessions, asks_now, column, place_of, place_piece, step_place, waiting_keys};
 
 /// Abaixo disto as três colunas não cabem e o quadro vira uma só.
 const THREE_COLUMNS: f32 = 940.;
@@ -68,9 +68,9 @@ pub(super) struct Seen { answer: String, waiting: HashSet<String>, settling: boo
 
 impl Talk {
     /// `false`: algo passou a esperar a pessoa depois da resposta, e o resumo volta. O que saiu da espera e volta a ela conta como novo.
-    fn holds(&mut self, messages: &[Message], waiting: HashSet<String>, reading: bool) -> bool {
+    fn holds(&mut self, messages: &[Message], rounds: &Rounds, waiting: HashSet<String>, reading: bool) -> bool {
         let Self::Sent { id, seen } = self else { return true };
-        let Some(answer) = answers(messages, id).last().map(|message| message.id.clone()) else { return true };
+        let Some(answer) = answers(messages, id, rounds).last().map(|message| message.id.clone()) else { return true };
         match seen {
             Some(seen) if seen.answer == answer && !seen.settling => {
                 let holds = waiting.is_subset(&seen.waiting);
@@ -82,10 +82,28 @@ impl Talk {
     }
 }
 
-/// O que veio depois da mensagem `id`. A falha, o limite e a ação feita chegam como `System`; a rodada sem novidade, como `Quiet`.
-fn answers<'a>(messages: &'a [Message], id: &str) -> Vec<&'a Message> {
+/// As rodadas lidas, pelo id.
+type Rounds = HashMap<String, Remote<Option<Round>>>;
+
+fn after<'a>(messages: &'a [Message], id: &str) -> &'a [Message] {
     let asked = messages.iter().position(|m| m.id == id).or_else(|| messages.iter().rposition(|m| m.kind == MessageKind::Owner)).map_or(0, |at| at + 1);
-    messages[asked..].iter().filter(|m| matches!(m.kind, MessageKind::Assistant | MessageKind::System | MessageKind::Quiet)).collect()
+    &messages[asked..]
+}
+
+/// As respostas à mensagem `id`. A falha, o limite e a ação feita chegam como `System`. A rodada sem novidade (`Quiet`) só conta sem
+/// nenhuma delas e se foi a que atendeu a mensagem: a agendada que acabou no meio não respondeu a ela.
+fn answers<'a>(messages: &'a [Message], id: &str, rounds: &Rounds) -> Vec<&'a Message> {
+    let after = after(messages, id);
+    let said: Vec<&Message> = after.iter().filter(|m| matches!(m.kind, MessageKind::Assistant | MessageKind::System)).collect();
+    if !said.is_empty() { return said; }
+    let round = |m: &Message| rounds.get(m.round.as_ref()?)?.ok()?.as_ref();
+    after.iter().filter(|m| m.kind == MessageKind::Quiet && round(m).is_some_and(|round| attended(round, messages, id))).collect()
+}
+
+/// A rodada do dono levou a mensagem `id` no pedido dela.
+fn attended(round: &Round, messages: &[Message], id: &str) -> bool {
+    let at = |wanted: &str| messages.iter().position(|m| m.id == wanted);
+    round.trigger == RoundTrigger::Owner && round.last_owner_message.as_deref().and_then(at).is_some_and(|last| Some(last) >= at(id))
 }
 
 #[derive(Default)]
@@ -162,6 +180,9 @@ pub(super) fn page_field(field: Textarea) -> Textarea {
     field.colors(InputColors { text, muted: theme::muted(), caret: text, selection: text.opacity(0.2) })
 }
 
+/// A sombra da peça e do balão.
+fn card_shadow() -> Vec<BoxShadow> { vec![halo(gpui_kit::black().opacity(0.2), 16., 0., 5.)] }
+
 /// A moldura de uma peça: fundo opaco, para o texto se ler sobre qualquer cor ou imagem do quadro.
 pub(crate) fn piece_card(title: String, count: usize, handle: impl FnOnce(Div) -> AnyElement, menu: Option<AnyElement>, body: Vec<AnyElement>) -> Div {
     let head = div().w_full().pl(px(16.)).pr(px(10.)).pt(px(11.)).pb(px(2.)).min_h(px(36.)).flex().items_center().gap(px(7.))
@@ -170,7 +191,7 @@ pub(crate) fn piece_card(title: String, count: usize, handle: impl FnOnce(Div) -
         .when(count > 0, |el| el.child(div().font_weight(FontWeight::MEDIUM).text_color(theme::muted()).font_features(chrome::tabular()).child(count.to_string())))
         .child(div().flex_1()).children(menu);
     div().w_full().flex_shrink_0().flex().flex_col().pb(px(14.)).rounded(px(16.)).border_1().border_color(theme::border()).bg(theme::surface())
-        .shadow(vec![halo(gpui_kit::black().opacity(0.2), 16., 0., 5.)]).child(handle(head))
+        .shadow(card_shadow()).child(handle(head))
         .children(body.into_iter().enumerate().map(|(at, row)| div().mx(px(16.))
             .map(|el| if at == 0 { el.mt(px(4.)) } else { el.mt(px(11.)).pt(px(11.)).border_t_1().border_color(theme::muted().opacity(0.26)) }).child(row)))
 }
@@ -178,7 +199,7 @@ pub(crate) fn piece_card(title: String, count: usize, handle: impl FnOnce(Div) -
 /// A fala do Assistente em cima do personagem.
 pub(crate) fn speech(text: impl IntoElement) -> Div {
     div().w_full().min_h(px(50.)).px(px(16.)).py(px(13.)).flex().items_center().rounded(px(16.)).border_1().border_color(theme::border()).bg(theme::surface())
-        .shadow(vec![halo(gpui_kit::black().opacity(0.2), 16., 0., 5.)]).text_size(px(15.5)).font_weight(FontWeight::MEDIUM).text_color(theme::text())
+        .shadow(card_shadow()).text_size(px(15.5)).font_weight(FontWeight::MEDIUM).text_color(theme::text())
         .child(div().flex_1().min_w_0().whitespace_normal().child(text))
 }
 
@@ -217,11 +238,11 @@ struct Waits { sessions: usize, others: usize }
 enum Bubble { Writing, Says(String), Card(Option<String>) }
 
 /// A resposta a quem falou pelo quadro, enquanto `Talk::holds`; senão, o que espera a pessoa; senão, a última fala.
-fn bubble(messages: &[Message], talk: Option<&Talk>, waits: Waits) -> Bubble {
+fn bubble(messages: &[Message], rounds: &Rounds, talk: Option<&Talk>, waits: Waits) -> Bubble {
     let said = |message: &Message| Some(plain_speech(&message.text)).filter(|text| !text.is_empty());
     if let Some(talk) = talk {
         let Talk::Sent { id, .. } = talk else { return Bubble::Writing };
-        let answers = answers(messages, id);
+        let answers = answers(messages, id, rounds);
         if answers.is_empty() { return Bubble::Writing; }
         let text = answers.iter().rev().find_map(|m| said(m));
         if answers.iter().any(|m| m.card.as_ref().is_some_and(card_open)) { return Bubble::Card(text); }
@@ -305,7 +326,7 @@ impl Hangar {
         let look = self.board_look();
         let colors = self.paint_board(&look, window, cx);
         self.assistant.board.sessions = self.board_sessions(cx);
-        self.settle_talk();
+        self.settle_talk(cx);
         let floating = theme::is_floating();
         let taken = if self.assistant.cards_inbox.open && away.is_none() { DRAWER } else { 0. } + if floating { 20. } else { 0. };
         let width = f32::from(window.viewport_size().width) - taken;
@@ -411,7 +432,7 @@ impl Hangar {
                 .into_any_element();
         }
         let line = |text: String| div().line_clamp(4).child(text);
-        let said = match messages.ok().map(|list| bubble(list, self.assistant.board.talk.as_ref(), self.board_waits())) {
+        let said = match messages.ok().map(|list| bubble(list, &self.assistant.rounds, self.assistant.board.talk.as_ref(), self.board_waits())) {
             None => line(tr("loading")).into_any_element(),
             Some(Bubble::Says(text)) => line(text).into_any_element(),
             Some(Bubble::Writing) => mark::TypingDots::new("assistant-board-typing").color(theme::text()).into_any_element(),
@@ -427,19 +448,30 @@ impl Hangar {
 
     /// Quantas sessões esperam a pessoa e quantas outras coisas, sem contar a mesma duas vezes.
     fn board_waits(&self) -> Waits {
-        let (rows, sessions) = (self.inbox_rows(), &self.assistant.board.sessions);
-        let asks = rows.iter().filter(|(_, pending)| pending.ask.is_some()).count();
-        Waits { sessions: asks + sessions.len(), others: rows.len() - asks }
+        let rows = self.inbox_rows();
+        let sessions = asking_sessions(rows.iter().map(|(_, pending)| *pending), &self.assistant.board.sessions, |session| self.assistant_session_home(session));
+        Waits { sessions, others: rows.iter().filter(|(_, pending)| pending.ask.is_none()).count() }
     }
 
     /// Depois da resposta a quem falou pelo quadro: chegou outra coisa esperando a pessoa, e o balão volta ao resumo.
-    fn settle_talk(&mut self) {
-        if self.assistant.board.talk.is_none() { return; }
+    fn settle_talk(&mut self, cx: &mut Context<Self>) {
+        let a = &self.assistant;
+        let (Some(Talk::Sent { id, .. }), Some(messages)) = (&a.board.talk, a.messages.ok()) else { return };
+        if answers(messages, id, &a.rounds).is_empty() {
+            let mut quiet: Vec<String> = after(messages, id).iter().filter(|m| m.kind == MessageKind::Quiet).filter_map(|m| m.round.clone()).collect();
+            // Sem ler a rodada não se sabe a quem ela respondeu, e o balão não fica escrevendo para sempre.
+            if quiet.iter().filter_map(|round| a.rounds.get(round)).any(|round| !round.loading && !matches!(round.ok(), Some(Some(_)))) {
+                self.assistant.board.talk = None;
+                return;
+            }
+            quiet.retain(|round| !a.rounds.contains_key(round));
+            for round in quiet { self.load_assistant_round(round, cx); }
+        }
         let waiting = waiting_keys(self.inbox_rows().into_iter().map(|(_, pending)| pending), &self.assistant.board.sessions, |session| self.assistant_session_home(session));
         let a = &mut self.assistant;
-        let reading = a.inbox.items.loading || a.inbox.items.ok().is_none();
+        let reading = a.inbox.reading();
         let (Some(messages), Some(talk)) = (a.messages.ok(), a.board.talk.as_mut()) else { return };
-        if !talk.holds(messages, waiting, reading) { a.board.talk = None; }
+        if !talk.holds(messages, &a.rounds, waiting, reading) { a.board.talk = None; }
     }
 
     /// A decisão da pessoa sobre a pergunta que a pendência traz; nenhuma quando a sessão já está noutra.
@@ -448,6 +480,8 @@ impl Hangar {
         let (server, name) = self.assistant_session_home(&ask.session)?;
         Decided::new(&pending.id, ask, &server, self.session_named(&server, &name)?)
     }
+
+    pub(super) fn decision_of(&self, pending: &str) -> Option<Decided> { self.known_pending(|p| p.id == pending).and_then(|p| self.decision(p)) }
 
     /// O lugar do personagem: quem o pinta é a raiz, para o balanço dele não refazer a página.
     fn render_board_character(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
@@ -713,11 +747,23 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::{Bubble, Message, MessageKind, Pending, SessionInfo, Talk, Waits, bubble, plain_speech, tr_shared, waiting_keys};
+    use super::{Bubble, Message, MessageKind, Pending, Remote, Rounds, SessionInfo, Talk, Waits, asking_sessions, bubble, plain_speech, tr_shared, waiting_keys};
     use serde_json::json;
 
     fn message(kind: MessageKind, text: &str) -> Message {
         serde_json::from_value(serde_json::json!({ "id": text, "at": "2026-12-31T12:00:00Z", "kind": kind, "text": text })).expect("mensagem válida")
+    }
+
+    fn quiet(round: &str) -> Message { Message { id: round.into(), round: Some(round.into()), ..message(MessageKind::Quiet, "Nada novo.") } }
+
+    /// Rodadas lidas: o id, o gatilho e a última mensagem do dono que ela levou.
+    fn rounds(list: &[(&str, &str, Option<&str>)]) -> Rounds {
+        list.iter().map(|(id, trigger, last)| {
+            let round = serde_json::from_value(json!({ "id": id, "trigger": trigger, "started_at": "2026-12-31T12:00:00Z", "status": "done", "last_owner_message": last })).expect("rodada válida");
+            let mut remote = Remote::default();
+            remote.set(Ok(Some(round)));
+            (id.to_string(), remote)
+        }).collect()
     }
 
     fn sent(id: &str) -> Talk { Talk::Sent { id: id.into(), seen: None } }
@@ -728,10 +774,10 @@ mod tests {
     fn the_bubble_says_what_waits_before_the_last_speech() {
         let talk = [message(MessageKind::Assistant, "Bom dia"), message(MessageKind::Owner, "põe uma cidade no fundo")];
         let waits = |sessions, others| Waits { sessions, others };
-        assert_eq!(bubble(&talk, None, waits(1, 3)), Bubble::Says(tr_shared("assistant_board_sessions_one", &[])), "sessão parada vem antes do resto");
-        assert_eq!(bubble(&talk, None, waits(0, 2)), Bubble::Says(tr_shared("assistant_board_waiting_many", &[("count", "2")])));
-        assert_eq!(bubble(&talk, None, waits(0, 0)), says("Bom dia"));
-        assert_eq!(bubble(&[], None, waits(0, 0)), Bubble::Says(tr_shared("assistant_board_quiet", &[])));
+        assert_eq!(bubble(&talk, &Rounds::new(), None, waits(1, 3)), Bubble::Says(tr_shared("assistant_board_sessions_one", &[])), "sessão parada vem antes do resto");
+        assert_eq!(bubble(&talk, &Rounds::new(), None, waits(0, 2)), Bubble::Says(tr_shared("assistant_board_waiting_many", &[("count", "2")])));
+        assert_eq!(bubble(&talk, &Rounds::new(), None, waits(0, 0)), says("Bom dia"));
+        assert_eq!(bubble(&[], &Rounds::new(), None, waits(0, 0)), Bubble::Says(tr_shared("assistant_board_quiet", &[])));
     }
 
     #[test]
@@ -739,28 +785,49 @@ mod tests {
         let asked = sent("põe uma cidade no fundo");
         let waits = Waits { sessions: 2, ..Waits::default() };
         let mut talk = vec![message(MessageKind::Owner, "oi"), message(MessageKind::Assistant, "Bom dia")];
-        assert_eq!(bubble(&talk, Some(&Talk::Sending), waits), Bubble::Writing, "saindo, a resposta a outra mensagem não é a desta");
+        assert_eq!(bubble(&talk, &Rounds::new(), Some(&Talk::Sending), waits), Bubble::Writing, "saindo, a resposta a outra mensagem não é a desta");
         talk.push(message(MessageKind::Owner, "põe uma cidade no fundo"));
-        assert_eq!(bubble(&talk, Some(&asked), waits), Bubble::Writing, "ainda escrevendo: a fala velha não é a resposta");
+        assert_eq!(bubble(&talk, &Rounds::new(), Some(&asked), waits), Bubble::Writing, "ainda escrevendo: a fala velha não é a resposta");
         talk.push(message(MessageKind::Assistant, "Pronto, **troquei** o fundo."));
-        assert_eq!(bubble(&talk, Some(&asked), waits), says("Pronto, **troquei** o fundo."));
+        assert_eq!(bubble(&talk, &Rounds::new(), Some(&asked), waits), says("Pronto, **troquei** o fundo."));
     }
 
     #[test]
     fn a_failure_or_a_card_also_ends_the_typing() {
         let asked = sent("responde a Marina");
         let talk = [message(MessageKind::Owner, "responde a Marina"), message(MessageKind::System, "A rodada falhou: sem cota.")];
-        assert_eq!(bubble(&talk, Some(&asked), Waits::default()), says("A rodada falhou: sem cota."));
+        assert_eq!(bubble(&talk, &Rounds::new(), Some(&asked), Waits::default()), says("A rodada falhou: sem cota."));
         let mut card = message(MessageKind::Assistant, "");
         card.card = Some(serde_json::from_value(serde_json::json!({ "id": "c1", "type": "action", "state": "open", "integration": "slack", "tool": "send_message",
             "arguments": {}, "preview": "Sobe na quinta.", "config_fingerprint": "x" })).expect("cartão válido"));
-        assert_eq!(bubble(&[talk[0].clone(), card], Some(&asked), Waits::default()), Bubble::Card(None));
+        assert_eq!(bubble(&[talk[0].clone(), card], &Rounds::new(), Some(&asked), Waits::default()), Bubble::Card(None));
     }
 
     #[test]
     fn a_round_with_nothing_new_also_ends_the_typing() {
-        let talk = [message(MessageKind::Owner, "oi"), message(MessageKind::Quiet, "Nada novo.")];
-        assert_eq!(bubble(&talk, Some(&sent("oi")), Waits::default()), says("Nada novo."));
+        let talk = [message(MessageKind::Owner, "oi"), quiet("r1")];
+        assert_eq!(bubble(&talk, &rounds(&[("r1", "owner", Some("oi"))]), Some(&sent("oi")), Waits::default()), says("Nada novo."));
+    }
+
+    #[test]
+    fn only_the_round_that_took_the_message_answers_it_with_nothing_new() {
+        let read = rounds(&[("agendada", "schedule", None), ("anterior", "owner", Some("oi")), ("desta", "owner", Some("e agora?"))]);
+        let asked = sent("e agora?");
+        let mut talk = vec![message(MessageKind::Owner, "oi"), message(MessageKind::Owner, "e agora?"), quiet("agendada"), quiet("anterior"), quiet("sem ler")];
+        assert_eq!(bubble(&talk, &read, Some(&asked), Waits::default()), Bubble::Writing, "acabou no meio, sem ter levado a mensagem");
+        talk.push(quiet("desta"));
+        assert_eq!(bubble(&talk, &read, Some(&asked), Waits::default()), says("Nada novo."));
+        talk.insert(2, message(MessageKind::Assistant, "Agora sim."));
+        assert_eq!(bubble(&talk, &read, Some(&asked), Waits::default()), says("Agora sim."), "a resposta dada fica");
+    }
+
+    #[test]
+    fn a_session_with_a_pr_waiting_counts_once() {
+        let session = ("http://casa:8765".to_owned(), serde_json::from_value::<SessionInfo>(json!({ "name": "portal-web", "state": "idle", "last_reply_at": 1_766_000_000.25 })).expect("sessão válida"));
+        let home = |name: &str| Some(("http://casa:8765/".to_owned(), name.to_owned()));
+        let asked = [pending("p1", Some("1766000000.250")), pending("p2", None)];
+        assert_eq!(asking_sessions(asked.iter(), std::slice::from_ref(&session), home), 1);
+        assert_eq!(asking_sessions(asked.iter(), &[session], |_| None), 2, "a de máquina desconhecida é outra");
     }
 
     fn pending(id: &str, reply: Option<&str>) -> Pending {
@@ -774,10 +841,11 @@ mod tests {
     /// O balão depois de cada leitura do que espera a pessoa, como o quadro o desenha.
     fn read(talk: &mut Option<Talk>, pendings: &[Pending], sessions: &[(String, SessionInfo)], reading: bool) -> Bubble {
         let messages = [message(MessageKind::Owner, "oi"), message(MessageKind::Assistant, "Bom dia")];
-        let keys = waiting_keys(pendings.iter(), sessions, |name| Some(("http://casa:8765".into(), name.into())));
-        if talk.as_mut().is_some_and(|talk| !talk.holds(&messages, keys, reading)) { *talk = None; }
-        let asks = pendings.iter().filter(|pending| pending.ask.is_some()).count();
-        bubble(&messages, talk.as_ref(), Waits { sessions: asks + sessions.len(), others: pendings.len() - asks })
+        let home = |name: &str| Some(("http://casa:8765".to_owned(), name.to_owned()));
+        let keys = waiting_keys(pendings.iter(), sessions, home);
+        if talk.as_mut().is_some_and(|talk| !talk.holds(&messages, &Rounds::new(), keys, reading)) { *talk = None; }
+        let waits = Waits { sessions: asking_sessions(pendings.iter(), sessions, home), others: pendings.iter().filter(|pending| pending.ask.is_none()).count() };
+        bubble(&messages, &Rounds::new(), talk.as_ref(), waits)
     }
 
     #[test]

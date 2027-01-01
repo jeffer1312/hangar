@@ -120,6 +120,13 @@ pub(super) fn waiting_keys<'a>(pendings: impl Iterator<Item = &'a Pending>, sess
     })).collect()
 }
 
+/// Quantas sessões esperam a pessoa, cada uma uma vez só: a de um PR aparece pela pendência e por ela mesma. `home`: como em `waiting_keys`.
+pub(super) fn asking_sessions<'a>(pendings: impl Iterator<Item = &'a Pending>, sessions: &[(String, SessionInfo)], home: impl Fn(&str) -> Option<(String, String)>) -> usize {
+    pendings.filter_map(|pending| pending.ask.as_ref())
+        .map(|ask| home(&ask.session).map_or_else(|| (String::new(), ask.session.clone()), |(server, name)| (norm(&server), name)))
+        .chain(sessions.iter().map(|(server, session)| (norm(server), session.name.clone()))).collect::<HashSet<_>>().len()
+}
+
 /// O que a pessoa pediu num toque. Vale sobre a aparência lida por último, que outro aparelho pode ter mudado.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Change { Character(Character), Accent(Accent), Show { id: String, on: bool }, Move { id: String, place: Place }, Default }
@@ -135,24 +142,26 @@ impl Change {
 struct Intent { change: Change, seen: Option<Look> }
 
 impl Intent {
-    /// `false`: depois do toque outro aparelho deu outro valor ao mesmo campo, e é o dele que fica.
-    fn stands(&self, now: &Look) -> bool {
+    /// `false`: depois do toque outro aparelho deu outro valor ao mesmo campo, e é o dele que fica. `own`: o que saiu daqui sem
+    /// resposta certa e pode ter entrado.
+    fn stands(&self, now: &Look, own: &[Look]) -> bool {
         let Some(seen) = &self.seen else { return true };
+        let mut known = std::iter::once(seen).chain(own);
         match &self.change {
-            Change::Character(to) => now.character == seen.character || now.character == *to,
-            Change::Accent(to) => now.accent == seen.accent || now.accent == *to,
+            Change::Character(to) => now.character == *to || known.any(|look| now.character == look.character),
+            Change::Accent(to) => now.accent == *to || known.any(|look| now.accent == look.accent),
             Change::Show { id, on } => {
                 let shown = |look: &Look| look.pieces.iter().find(|piece| piece.id == *id).map(|piece| piece.on);
-                shown(now) == shown(seen) || shown(now) == Some(*on)
+                shown(now) == Some(*on) || known.any(|look| shown(now) == shown(look))
             }
-            Change::Move { id, place } => !moved(&seen.pieces, &now.pieces, id, place.side.is_none()),
+            Change::Move { id, place } => known.any(|look| !moved(&look.pieces, &now.pieces, id, place.side.is_none())),
             // Cada campo responde por si, em `apply`.
             Change::Default => true,
         }
     }
 
-    /// `now`: a aparência lida, antes de qualquer pedido da fila.
-    fn apply(&self, now: &Look, look: &mut Look) {
+    /// `now`: a aparência lida, antes de qualquer pedido da fila. `own`: como em `stands`.
+    fn apply(&self, now: &Look, own: &[Look], look: &mut Look) {
         match &self.change {
             Change::Character(character) => look.character = character.clone(),
             Change::Accent(accent) => look.accent = accent.clone(),
@@ -162,12 +171,13 @@ impl Intent {
             Change::Default => {
                 let Look { character, accent, surface, background, pieces, .. } = Look::default();
                 let seen = self.seen.as_ref().unwrap_or(now);
+                let known = |same: fn(&Look, &Look) -> bool| same(now, seen) || own.iter().any(|look| same(now, look));
                 look.apply(Patch {
-                    character: (now.character == seen.character).then_some(character),
-                    accent: (now.accent == seen.accent).then_some(accent),
-                    surface: (now.surface == seen.surface).then_some(surface),
-                    background: (now.background == seen.background).then_some(background),
-                    pieces: (now.pieces == seen.pieces).then_some(pieces),
+                    character: known(|a, b| a.character == b.character).then_some(character),
+                    accent: known(|a, b| a.accent == b.accent).then_some(accent),
+                    surface: known(|a, b| a.surface == b.surface).then_some(surface),
+                    background: known(|a, b| a.background == b.background).then_some(background),
+                    pieces: known(|a, b| a.pieces == b.pieces).then_some(pieces),
                     ..Patch::default()
                 });
             }
@@ -176,9 +186,9 @@ impl Intent {
 }
 
 /// Os campos que `changes` muda em `view`; `None` quando ela já está assim.
-fn patch(changes: &[Intent], view: &View) -> Option<Patch> {
+fn patch(changes: &[Intent], own: &[Look], view: &View) -> Option<Patch> {
     let (mut look, before) = (view.look.clone(), &view.look);
-    for change in changes { change.apply(before, &mut look); }
+    for change in changes { change.apply(before, own, &mut look); }
     if look == *before { return None; }
     Some(Patch {
         rev: view.rev.clone(),
@@ -197,12 +207,16 @@ fn patch(changes: &[Intent], view: &View) -> Option<Patch> {
 pub(super) struct Queue {
     sending: Vec<Intent>,
     waiting: Vec<Intent>,
+    /// Como a aparência fica com a última gravação mandada.
+    sent: Option<Look>,
+    /// As gravações que ficaram sem resposta certa: o valor delas no servidor é desta fila, e não de outro aparelho.
+    unsure: Vec<Look>,
     /// A mudança em curso já foi recusada uma vez porque outro aparelho gravou antes.
     again: bool,
 }
 
 impl Queue {
-    /// `seen`: a aparência conhecida da dona, sem o que ainda está nesta fila.
+    /// `seen`: a aparência lida da dona, sem o que ainda está nesta fila; nenhuma com uma leitura por chegar, que é mais velha que o toque.
     pub(super) fn push(&mut self, change: Change, seen: Option<Look>) { self.enqueue(Intent { change, seen }); }
 
     fn enqueue(&mut self, intent: Intent) {
@@ -214,8 +228,9 @@ impl Queue {
     /// esperava.
     pub(super) fn settle(&mut self, view: &View) -> bool {
         if self.waiting.is_empty() { return false; }
-        self.waiting.retain(|intent| intent.stands(&view.look));
-        if patch(&self.waiting, view).is_none() { self.waiting.clear(); }
+        self.waiting.retain(|intent| intent.stands(&view.look, &self.unsure));
+        if patch(&self.waiting, &self.unsure, view).is_none() { (self.waiting, self.unsure) = (Vec::new(), Vec::new()); }
+        for intent in &mut self.waiting { intent.seen.get_or_insert_with(|| view.look.clone()); }
         self.waiting.is_empty()
     }
 
@@ -225,14 +240,15 @@ impl Queue {
     pub(super) fn next(&mut self, view: &View) -> Option<Patch> {
         if self.sending() { return None; }
         self.settle(view);
-        let Some(patch) = patch(&self.waiting, view) else { self.again = false; return None };
+        let Some(patch) = patch(&self.waiting, &self.unsure, view) else { self.again = false; return None };
         self.sending = std::mem::take(&mut self.waiting);
+        self.sent.insert(view.look.clone()).apply(patch.clone());
         Some(patch)
     }
 
     /// `view`: a resposta da gravação. O que se tocou no meio dela passa a valer sobre o que acabou de entrar daqui.
     pub(super) fn saved(&mut self, view: &View) {
-        (self.sending, self.again) = (Vec::new(), false);
+        (self.sending, self.unsure, self.again) = (Vec::new(), Vec::new(), false);
         for intent in &mut self.waiting { intent.seen = Some(view.look.clone()); }
     }
 
@@ -241,6 +257,12 @@ impl Queue {
         let later = std::mem::replace(&mut self.waiting, std::mem::take(&mut self.sending));
         for intent in later { self.enqueue(intent); }
         self.again = false;
+    }
+
+    /// A gravação ficou sem resposta certa: pode ter entrado.
+    pub(super) fn lost(&mut self) {
+        self.unsure.extend(self.sent.take());
+        self.refused();
     }
 
     /// Outro aparelho gravou antes. `true`: reler e tentar de novo, uma vez só.
@@ -256,7 +278,7 @@ impl Queue {
     /// A aparência lida com o que ainda não foi gravado por cima: é o que a tela mostra.
     pub(super) fn over(&self, look: &mut Look) {
         let now = look.clone();
-        for intent in self.sending.iter().chain(&self.waiting) { intent.apply(&now, look); }
+        for intent in self.sending.iter().chain(&self.waiting) { intent.apply(&now, &self.unsure, look); }
     }
 }
 
@@ -416,6 +438,57 @@ mod tests {
 
         let mut queue = failed();
         assert!(queue.settle(&view("r2", look("#ff7a59", "orb"))), "a gravação sem resposta tinha entrado");
+    }
+
+    #[test]
+    fn a_choice_after_a_save_without_answer_wins_over_that_save() {
+        let (seen, orange) = (Look::default(), Look { accent: Accent::parse("#ff7a59").expect("cor válida"), ..Look::default() });
+        let lost = || {
+            let mut queue = Queue::default();
+            queue.push(accent("#ff7a59"), Some(seen.clone()));
+            assert!(queue.next(&view("r1", seen.clone())).is_some());
+            queue.lost();
+            queue
+        };
+        let mut queue = lost();
+        queue.push(accent("#2ec4b6"), Some(seen.clone()));
+        assert!(queue.next(&view("r1", seen.clone())).is_some());
+        assert!(queue.overtaken(), "a laranja tinha entrado");
+        assert_eq!(body(&mut queue, &view("r2", orange.clone())), Some(json!({ "rev": "r2", "accent": "#2ec4b6" })));
+
+        let mut queue = lost();
+        queue.push(Change::Default, Some(seen.clone()));
+        assert_eq!(body(&mut queue, &view("r2", orange)), Some(json!({ "rev": "r2", "accent": "#7c87e8" })), "o padrão também desfaz a laranja");
+
+        let mut queue = lost();
+        queue.push(accent("#2ec4b6"), Some(seen.clone()));
+        let other = Look { accent: Accent::parse("#f0b429").expect("cor válida"), ..seen.clone() };
+        assert!(queue.settle(&view("r2", other)), "a cor que não saiu daqui é de outro aparelho");
+    }
+
+    #[test]
+    fn a_piece_switched_back_after_a_save_without_answer_stays_switched() {
+        let seen = Look { pieces: sample(), ..Look::default() };
+        let mut queue = Queue::default();
+        queue.push(Change::Show { id: "reply".into(), on: false }, Some(seen.clone()));
+        let sent = queue.next(&view("r1", seen.clone())).expect("a peça desligada");
+        queue.lost();
+        queue.push(Change::Show { id: "reply".into(), on: true }, Some(seen.clone()));
+        let mut now = seen;
+        now.apply(sent);
+        let again = queue.next(&view("r2", now)).and_then(|patch| patch.pieces).expect("a peça ligada de novo");
+        assert!(again.iter().any(|piece| piece.id == "reply" && piece.on));
+    }
+
+    #[test]
+    fn a_choice_made_before_the_look_was_read_starts_from_that_reading() {
+        let look = |hex: &str| Look { accent: Accent::parse(hex).expect("cor válida"), ..Look::default() };
+        let mut queue = Queue::default();
+        queue.push(accent("#2ec4b6"), None);
+        assert!(!queue.settle(&view("r2", look("#ff7a59"))), "a troca de ontem no celular não vence o toque de agora");
+        assert!(queue.next(&view("r2", look("#ff7a59"))).is_some());
+        queue.refused();
+        assert!(queue.settle(&view("r3", look("#f0b429"))), "a de depois do toque vence");
     }
 
     #[test]

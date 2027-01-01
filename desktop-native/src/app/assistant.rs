@@ -39,7 +39,7 @@ use std::time::Instant;
 use super::device::Remote;
 use chrono::{Local, NaiveTime};
 use gpui_kit::base::AccordionTrigger;
-use hangar_api::assistant::{CARDS_INBOX_API, Card, CardBody, CardState, ListEvent, MAX_ATTACHMENTS, MENTIONS_API, Message, MessageKind, Pending, Round, SessionMention, Settings, Status, owner_key};
+use hangar_api::assistant::{CARDS_INBOX_API, Card, CardBody, CardState, DismissReason, ListEvent, MAX_ATTACHMENTS, MENTIONS_API, Message, MessageKind, Pending, Round, SessionMention, Settings, Status, owner_key};
 use serde::Deserialize;
 use std::rc::Rc;
 
@@ -549,6 +549,17 @@ fn beta_body(on: bool) -> Value { json!({ "beta": on }) }
 
 /// Só o cartão aberto tem botões; `uncertain` nunca ganha um reenviar.
 fn card_open(card: &Card) -> bool { card.state == CardState::Open }
+
+/// `Some(true)`: o dono decidiu a pergunta da sessão pelo cartão ligado a ela; `Some(false)`: desfez. Só "Já resolvi" responde por ela:
+/// os outros descartes deixam a sessão esperando.
+fn card_decides(card: &Card) -> Option<bool> {
+    match card.state {
+        CardState::Hidden => (card.dismissed == Some(DismissReason::Done)).then_some(true),
+        CardState::Approved | CardState::Sent | CardState::Started => Some(true),
+        CardState::Open => Some(false),
+        CardState::Failed | CardState::Uncertain => None,
+    }
+}
 
 fn state_text(card: &Card) -> Option<String> {
     if card.is_expired() {
@@ -1342,13 +1353,12 @@ impl Hangar {
     }
 
     fn assistant_replace_card(&mut self, updated: Card) {
-        // O cartão ligado a uma pergunta de sessão decide por ela; restaurado, desfaz.
         if let Some(pending) = self.known_pending(|p| p.ask.is_some() && [&p.reply_card, &p.task_card].into_iter().flatten().any(|card| *card == updated.id)) {
             let (id, decided) = (pending.id.clone(), self.decision(pending));
-            match updated.state {
-                CardState::Hidden | CardState::Approved | CardState::Sent | CardState::Started => if let Some(decided) = decided { self.assistant.inbox.decisions.add(decided); },
-                CardState::Open => self.assistant.inbox.decisions.cancel(&id),
-                CardState::Failed | CardState::Uncertain => {}
+            match card_decides(&updated) {
+                Some(true) => if let Some(decided) = decided { self.assistant.inbox.decisions.add(decided); },
+                Some(false) => self.assistant.inbox.decisions.cancel(&id),
+                None => {}
             }
         }
         // O cartão da gaveta pode ser de uma mensagem que a conversa ainda não carregou.
@@ -2280,8 +2290,8 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::{Answer, Api, Card, CardBody, CardState, Entry, Failure, HashMap, HashSet, Machine, Message, MessageKind, Probe, SILENT_LIMIT, Settings, SettingsCapabilities, Status, Value, and_list,
-        append_after, beta_body, beta_machine, card_open, entries, hangar_preview_parts, known_provider, owner_open_cards, page_fallback, parse_quota, parse_times,
+    use super::{Answer, Api, Card, CardBody, CardState, DismissReason, Entry, Failure, HashMap, HashSet, Machine, Message, MessageKind, Probe, SILENT_LIMIT, Settings, SettingsCapabilities, Status, Value, and_list,
+        append_after, beta_body, beta_machine, card_decides, card_open, entries, hangar_preview_parts, known_provider, owner_open_cards, page_fallback, parse_quota, parse_times,
         resolve_owner, retry_wait, state_text, tr, unreachable_machines};
     use serde_json::json;
 
@@ -2567,6 +2577,16 @@ mod tests {
         assert_eq!(state_text(&card(CardState::Hidden, true, false)), Some(tr("assistant_card_expired")));
         assert_eq!(state_text(&card(CardState::Hidden, false, true)), Some(tr("assistant_card_superseded")));
         assert!(state_text(&card(CardState::Failed, false, false)).unwrap().ends_with("timeout"));
+    }
+
+    #[test]
+    fn only_a_card_marked_as_done_answers_for_the_session() {
+        let card = |state: CardState, dismissed: Option<DismissReason>| card_decides(&serde_json::from_value(json!({ "id": "c", "type": "task", "state": state,
+            "title": "t", "context": "c", "dismissed": dismissed })).expect("cartão válido"));
+        assert_eq!(card(CardState::Hidden, Some(DismissReason::Done)), Some(true));
+        for left in [None, Some(DismissReason::Later), Some(DismissReason::Never)] { assert_eq!(card(CardState::Hidden, left), None, "{left:?}"); }
+        assert_eq!(card(CardState::Started, None), Some(true));
+        assert_eq!(card(CardState::Open, None), Some(false), "Desfazer");
     }
 
     #[test]

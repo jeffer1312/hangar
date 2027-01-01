@@ -5,7 +5,7 @@ onde: desktop
 experimente: Abra o Assistente, clique em Aparência e escolha um personagem e uma cor.
 animacao: assistente-do-seu-jeito
 ancora: assistant-look
-app: 40
+app: 42
 ---
 
 O Assistente agora abre num quadro com o que espera você: as sessões paradas, o que há para abrir e as mensagens para responder. Você responde ali mesmo, sem entrar em cada sessão.

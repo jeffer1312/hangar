@@ -429,7 +429,7 @@ impl Hangar {
         let key = format!("pending:{id}");
         if !self.assistant.busy.insert(key.clone()) { return; }
         self.assistant.card_errors.remove(&key);
-        let decided = self.known_pending(|p| p.id == id).and_then(|p| self.decision(p));
+        let decided = self.decision_of(&id);
         run_no_window(&self.runtime, async move { api.server_send(reqwest::Method::POST, &["assistant", "pendings", &id, action], body, TIMEOUT).await }, cx,
             move |this: &mut Self, result, cx| {
                 this.assistant.busy.remove(&key);
