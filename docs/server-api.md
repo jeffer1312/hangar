@@ -68,12 +68,13 @@ aparência que funcionou. Toda mudança manda o `rev` que leu e recebe a aparên
 | `POST /api/assistant/look/restore` | `{rev}`: troca o arquivo quebrado pelo último que funcionou; o Desfazer devolve o quebrado |
 | `GET` e `PUT /api/assistant/look/personality` | `{text, rev}`, até 2.000 caracteres, com `rev` próprio |
 | `POST /api/assistant/look/images` | o arquivo cru no corpo (PNG, JPEG ou WebP, até 10 MB), reduzido a 2048 px de lado; responde `{file}`, que vale como `background` e, com `own:` na frente, como `character` |
-| `GET` e `DELETE /api/assistant/look/images/{file}` | a imagem, com `ETag`; apagar a que está em uso volta o personagem ao orbe ou tira o fundo |
+| `GET` e `DELETE /api/assistant/look/images/{file}` | a imagem, com `ETag` e o nome codificado na URL; apagar a que está em uso volta o personagem ao orbe ou tira o fundo |
 | `GET /api/assistant/look/characters/{id}` | o desenho do personagem pronto, com `ETag`; o `orb` é desenhado pelo app |
 
 Recusas: 409 `look_changed` (outro mudou antes), 409 `look_invalid` (arquivo quebrado), 404 `look_undo_missing`, `look_image_missing` e `look_character_missing`, 400
-`look_image_name` e `look_personality_too_long`, 413 `look_image_too_large`, 415 `look_image_unsupported`, 503 `look_unavailable`. O evento `assistant` da lista do dono traz
-`look_rev`, um valor que muda quando o `look.json` ou o `personality.md` mudam, também por um editor: a tela relê. Ele não é o `rev` dos pedidos.
+`look_image_name` e `look_personality_too_long`, 413 `look_image_too_large` (arquivo) e `look_image_dimensions` (lado ou total de pixels), 415 `look_image_unsupported`, 503 `look_unavailable`. O evento `assistant` da lista do dono traz
+`look_rev`, um valor que muda quando o `look.json`, o `personality.md`, a lista de arquivos de `images/` ou o `undo` mudam, também por um editor: a tela relê. Ele não é o `rev`
+dos pedidos, e falta até a primeira leitura da aparência e do banco do Assistente.
 
 **Sessões de todos os PCs (somente o dono):** `GET /api/fleet/sessions` devolve `{machines: [{id, name?, this_machine, online, error?, sessions}]}`, esta
 máquina primeiro e depois cada PC ativo do `peers.json`. `sessions` traz as linhas de `GET /api/sessions` como cada PC as deu, e `name` é o rótulo do

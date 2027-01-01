@@ -14,6 +14,8 @@ pub const PERSONALITY_MAX: usize = 2000;
 const FORMAT: u32 = 1;
 const PIECES: [(&str, Side); 4] = [("needs_you", Side::Left), ("to_open", Side::Right), ("reply", Side::Right), ("agenda", Side::Left)];
 const OWN: &str = "own:";
+/// Teto dos sistemas de arquivos, em bytes.
+const IMAGE_NAME_MAX: usize = 255;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -252,8 +254,8 @@ impl Accent {
 impl ImageName {
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
-        let plain = text.len() <= 80 && !text.starts_with('.') && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte));
-        let image = text.rsplit_once('.').is_some_and(|(_, extension)| ["png", "jpg", "jpeg", "webp"].contains(&extension));
+        let plain = text.len() <= IMAGE_NAME_MAX && !text.starts_with('.') && !text.contains(|c: char| c.is_control() || "/\\:".contains(c));
+        let image = text.rsplit_once('.').is_some_and(|(_, extension)| ["png", "jpg", "jpeg", "webp"].iter().any(|known| extension.eq_ignore_ascii_case(known)));
         (plain && image).then(|| Self(text.to_owned()))
     }
 

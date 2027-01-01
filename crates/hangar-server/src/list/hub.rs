@@ -1056,7 +1056,7 @@ enum AssistantChange {
     Messages,
     /// Só pendência ou o que a rodada lê.
     Counts,
-    /// Só o `look.json`: não depende do banco.
+    /// Só a aparência: não depende do banco.
     Look,
 }
 
@@ -1120,10 +1120,11 @@ async fn publish_assistant(tx: &watch::Sender<Arc<Published>>, last: &mut Last, 
     send_assistant(tx, last, event);
 }
 
-/// Com outro `look_rev`, repete o último evento com ele. Sai também com o banco ilegível: se ele nunca se leu, com as contagens zeradas.
+/// Com outro `look_rev`, repete o último evento com ele, também enquanto o banco não se lê. Antes da primeira leitura boa não sai: as
+/// contagens zeradas apagariam o selo das telas, e `publish_assistant` já leva o `look_rev`.
 fn publish_look(tx: &watch::Sender<Arc<Published>>, last: &mut Last, feed: Option<&AssistantFeed>) {
     let Some(rev) = feed.and_then(|feed| feed.look.borrow().clone()) else { return };
-    if last.assistant_event.look_rev.as_ref() == Some(&rev) { return }
+    if !last.assistant_published || last.assistant_event.look_rev.as_ref() == Some(&rev) { return }
     let event = hangar_api::assistant::ListEvent { look_rev: Some(rev), ..last.assistant_event.clone() };
     send_assistant(tx, last, event);
 }
@@ -2290,9 +2291,9 @@ mod tests {
         AssistantFeed { changed: assistant.changed(), pendings: assistant.pendings_changed(), reading: assistant.reading_changed(), look, assistant, dir: dir.into() }
     }
 
-    /// A aparência chega às telas mesmo com o banco que não abre, uma vez por `rev`.
+    /// A falha do banco não segura a aparência, que sai com as contagens de antes; antes da primeira leitura boa nada sai.
     #[tokio::test(start_paused = true)]
-    async fn a_look_change_goes_out_without_the_assistant_store() {
+    async fn a_look_change_goes_out_with_the_last_counts_and_never_before_them() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("hangar");
         // Uma pasta no lugar do arquivo do banco: ele existe e não abre.
@@ -2300,11 +2301,20 @@ mod tests {
         let (looks, look) = watch::channel(Some("r1".to_owned()));
         let feed = AssistantFeed { look, ..assistant_feed(&dir) };
         let (tx, _rx) = watch::channel(Arc::new(Published::default()));
+        let (diag, now) = (DiagClient::new(), tokio::time::Instant::now());
         let mut last = Last::default();
-        publish_assistant(&tx, &mut last, Some(&feed), false, tokio::time::Instant::now(), &DiagClient::new()).await;
-        assert!(tx.borrow().assistant.is_none(), "o banco não se leu");
+        publish_assistant(&tx, &mut last, Some(&feed), false, now, &diag).await;
         publish_look(&tx, &mut last, Some(&feed));
-        let sent = |rev: &str| tx.borrow().assistant.as_ref().is_some_and(|f| String::from_utf8_lossy(f).contains(&format!("\"look_rev\":\"{rev}\"")));
+        assert!(tx.borrow().assistant.is_none(), "o banco nunca se leu");
+
+        let counts = hangar_api::assistant::ListEvent { open_cards: 2, ..Default::default() };
+        let mut last = Last { assistant_published: true, assistant_event: counts, ..Last::default() };
+        publish_assistant(&tx, &mut last, Some(&feed), false, now, &diag).await;
+        publish_look(&tx, &mut last, Some(&feed));
+        let sent = |rev: &str| {
+            let frame = tx.borrow().assistant.as_ref().map(|f| String::from_utf8_lossy(f).into_owned()).unwrap_or_default();
+            frame.contains("\"open_cards\":2") && frame.contains(&format!("\"look_rev\":\"{rev}\""))
+        };
         assert!(sent("r1"));
         let seq = tx.borrow().assistant_seq;
         publish_look(&tx, &mut last, Some(&feed));

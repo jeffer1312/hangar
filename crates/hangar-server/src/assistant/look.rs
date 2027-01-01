@@ -8,13 +8,11 @@ use axum::body::Body;
 use axum::extract::Request;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use bytes::Bytes;
 use hangar_assistant::Error;
 use hangar_assistant_look::{CHARACTER_MEDIA, ImageName, LookError, LookStore, MAX_IMAGE_BYTES, Patch, ready_character};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Deserialize;
-use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio::sync::{Notify, watch};
 
 use super::http::{body, failure};
@@ -22,7 +20,7 @@ use crate::routes::AppState;
 
 /// O editor pode gravar em mais de um passo: espera o arquivo assentar antes de ler.
 const SETTLE: Duration = Duration::from_millis(100);
-/// Sem observador a pasta é relida neste ritmo, que ainda troca a tela do outro aparelho na hora.
+/// Sem observador, ou depois de uma leitura com falha, a pasta é relida neste ritmo, que ainda troca a tela do outro aparelho na hora.
 const UNWATCHED: Duration = Duration::from_secs(2);
 
 /// O `LookStore::stamp` a cada mudança na pasta; `None` até a primeira leitura. A tarefa vive enquanto ele viver.
@@ -53,7 +51,7 @@ async fn route(store: LookStore, rest: &str, req: Request) -> Result<Response, E
     let value = match (method.as_str(), parts.as_slice()) {
         ("GET", []) => json!(run(store, LookStore::view).await?),
         ("PATCH", []) => {
-            let patch: Patch = fields(req).await?;
+            let patch: Patch = body(req).await?;
             json!(run(store, move |store| store.patch(patch, None)).await?)
         }
         ("POST", ["undo"]) => {
@@ -62,7 +60,7 @@ async fn route(store: LookStore, rest: &str, req: Request) -> Result<Response, E
             struct Undo {
                 id: String,
             }
-            let Undo { id } = fields(req).await?;
+            let Undo { id } = body(req).await?;
             json!(run(store, move |store| store.undo(&id)).await?)
         }
         ("POST", ["restore"]) => {
@@ -71,7 +69,7 @@ async fn route(store: LookStore, rest: &str, req: Request) -> Result<Response, E
             struct Restore {
                 rev: String,
             }
-            let Restore { rev } = fields(req).await?;
+            let Restore { rev } = body(req).await?;
             json!(run(store, move |store| store.use_last_good(&rev)).await?)
         }
         ("GET", ["personality"]) => json!(run(store, LookStore::personality).await?),
@@ -82,7 +80,7 @@ async fn route(store: LookStore, rest: &str, req: Request) -> Result<Response, E
                 rev: String,
                 text: String,
             }
-            let Save { rev, text } = fields(req).await?;
+            let Save { rev, text } = body(req).await?;
             json!(run(store, move |store| store.save_personality(&text, &rev)).await?)
         }
         ("POST", ["images"]) => {
@@ -95,12 +93,12 @@ async fn route(store: LookStore, rest: &str, req: Request) -> Result<Response, E
         }
         ("GET" | "HEAD", ["images", name]) => {
             let name = image_name(name)?;
-            let image = run(store, move |store| store.image(&name)).await?;
-            return Ok(picture(&headers, image.bytes.into(), image.media, "private, max-age=60"));
+            let (file, path) = run(store, move |store| store.image(&name)).await?;
+            return Ok(crate::workspace_routes::serve_open_file(tokio::fs::File::from_std(file), &path, &headers, false, None).await);
         }
         ("GET" | "HEAD", ["characters", id]) => {
-            let drawing = ready_character(id).ok_or_else(|| Error::new(404, "look_character_missing", "Este personagem não tem desenho no servidor."))?;
-            return Ok(picture(&headers, Bytes::from_static(drawing), CHARACTER_MEDIA, "private, max-age=86400"));
+            let bytes = ready_character(id).ok_or_else(|| Error::new(404, "look_character_missing", "Este personagem não tem desenho no servidor."))?;
+            return Ok(drawing(&headers, bytes));
         }
         _ => return Err(Error::new(404, "not_found", "rota do Assistente desconhecida")),
     };
@@ -122,6 +120,7 @@ fn refusal(error: LookError) -> Error {
         LookError::ImageMissing => (404, "look_image_missing"),
         LookError::ImageUnsupported => (415, "look_image_unsupported"),
         LookError::ImageTooLarge => (413, "look_image_too_large"),
+        LookError::ImageDimensions => (413, "look_image_dimensions"),
         LookError::PersonalityTooLong => (400, "look_personality_too_long"),
         LookError::Io(cause) => {
             tracing::warn!(code = "look_storage_failed", error = %cause, "a pasta da aparência do Assistente não pôde ser lida ou gravada");
@@ -129,12 +128,6 @@ fn refusal(error: LookError) -> Error {
         }
     };
     Error::new(status, code, error.to_string())
-}
-
-/// O corpo JSON, com o campo que não serve dito na recusa.
-async fn fields<T: DeserializeOwned>(req: Request) -> Result<T, Error> {
-    let value: Value = body(req).await?;
-    serde_json::from_value(value).map_err(|error| Error::invalid(format!("corpo inválido: {error}")))
 }
 
 async fn image_body(req: Request) -> Result<Vec<u8>, Error> {
@@ -157,18 +150,18 @@ fn image_name(raw: &str) -> Result<ImageName, Error> {
         .ok_or_else(|| Error::new(400, "look_image_name", "Nome de imagem inválido."))
 }
 
-fn picture(headers: &HeaderMap, bytes: Bytes, media: &'static str, cache: &'static str) -> Response {
-    let etag = format!("\"{}\"", hangar_core::ids::sha256_hex(&bytes));
+fn drawing(headers: &HeaderMap, bytes: &'static [u8]) -> Response {
+    let etag = format!("\"{}\"", hangar_core::ids::sha256_hex(bytes));
     let mut response = if headers.get(header::IF_NONE_MATCH).is_some_and(|seen| seen == etag.as_str()) {
         StatusCode::NOT_MODIFIED.into_response()
     } else {
-        ([(header::CONTENT_TYPE, media)], Body::from(bytes)).into_response()
+        ([(header::CONTENT_TYPE, CHARACTER_MEDIA)], Body::from(bytes)).into_response()
     };
     let out = response.headers_mut();
     if let Ok(etag) = HeaderValue::from_str(&etag) {
         out.insert(header::ETAG, etag);
     }
-    out.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+    out.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=86400"));
     out.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     response
 }
@@ -179,19 +172,20 @@ async fn follow(store: LookStore, revs: watch::Sender<Option<String>>) {
     let wake = Arc::new(Notify::new());
     loop {
         let (at, waker) = (store.clone(), wake.clone());
-        let watcher = match tokio::task::spawn_blocking(move || (arm(at.dir(), waker), at.stamp())).await {
+        // O observador vive até a volta seguinte; `None` também quando a leitura falhou, que nenhum evento repetiria.
+        let watcher = match tokio::task::spawn_blocking(move || (arm(&at, waker), at.stamp())).await {
             Ok((watcher, stamp)) => {
+                let watcher = watcher.inspect_err(|error| warn("look_watch_failed", error)).ok();
                 match stamp {
                     Ok(stamp) => {
-                        revs.send_if_modified(|last| {
-                            let moved = last.as_ref() != Some(&stamp);
-                            *last = Some(stamp);
-                            moved
-                        });
+                        revs.send_replace(Some(stamp));
+                        watcher
                     }
-                    Err(error) => warn("look_read_failed", &error),
+                    Err(error) => {
+                        warn("look_read_failed", &error);
+                        None
+                    }
                 }
-                watcher.inspect_err(|error| warn("look_watch_failed", error)).ok()
             }
             Err(error) => {
                 warn("look_read_failed", &error);
@@ -207,17 +201,21 @@ async fn follow(store: LookStore, revs: watch::Sender<Option<String>>) {
     }
 }
 
-/// A pasta, e não o arquivo: o editor que grava por troca deixa outro arquivo no lugar. Ela é criada aqui porque a que
-/// não existe não se observa.
-fn arm(dir: &Path, wake: Arc<Notify>) -> notify::Result<RecommendedWatcher> {
-    std::fs::create_dir_all(dir)?;
+/// As pastas, e não os arquivos: o editor que grava por troca deixa outro arquivo no lugar.
+fn arm(store: &LookStore, wake: Arc<Notify>) -> notify::Result<RecommendedWatcher> {
+    let (folders, known) = (store.watched_folders()?, store.clone());
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        // O notify assina abrir e fechar: a própria releitura o acordaria sem fim.
-        if !event.is_ok_and(|event| event.kind.is_access()) {
+        // O notify assina abrir e fechar, e a leitura grava a cópia e a trava na mesma pasta: sem o filtro ela se acordaria sem fim.
+        let wakes = event.map_or(true, |event| {
+            !event.kind.is_access() && (event.need_rescan() || event.paths.iter().any(|path| known.affects_stamp(path)))
+        });
+        if wakes {
             wake.notify_one();
         }
     })?;
-    watcher.watch(dir, RecursiveMode::NonRecursive)?;
+    for folder in &folders {
+        watcher.watch(folder, RecursiveMode::NonRecursive)?;
+    }
     Ok(watcher)
 }
 

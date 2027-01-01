@@ -113,11 +113,14 @@ async fn images_take_only_pictures_and_are_served_by_name_inside_the_folder() {
     assert_eq!((first.status(), first.headers()["content-type"].to_str().unwrap()), (StatusCode::OK, "image/png"));
     let again = scene.request(Method::GET, &path).header("if-none-match", first.headers()["etag"].clone()).send().await.unwrap();
     assert_eq!(again.status(), StatusCode::NOT_MODIFIED);
+    std::fs::write(scene.file("images/Minha Foto é.PNG"), png()).unwrap();
+    let by_hand = scene.request(Method::GET, "/images/Minha%20Foto%20%C3%A9.PNG").send().await.unwrap();
+    assert_eq!((by_hand.status(), by_hand.headers()["content-type"].to_str().unwrap()), (StatusCode::OK, "image/png"));
     for outside in ["/images/..%2Flook.json", "/images/look.json"] {
         assert_eq!(code(&answer(scene.request(Method::GET, outside)).await), (400, "look_image_name"), "{outside}");
     }
     let (status, left) = answer(scene.request(Method::DELETE, &path)).await;
-    assert_eq!((status, &left["images"]), (200, &json!([])));
+    assert_eq!((status, &left["images"]), (200, &json!(["Minha Foto é.PNG"])));
     assert_eq!(code(&answer(scene.request(Method::GET, &path)).await), (404, "look_image_missing"));
 }
 
@@ -160,7 +163,7 @@ async fn an_edit_by_hand_reaches_the_open_list() {
     let mut events = crate::list_support::open(server.addr).await;
     let mut last = moved(&mut events, "").await;
     let look = dir.path().join("home/.hangar/assistant/look");
-    for (file, text) in [("look.json", r##"{"accent": "#111111"}"##), ("look.json", r##"{"accent": "#222222"}"##), ("personality.md", "Fale pouco.")] {
+    for (file, text) in [("look.json", r##"{"accent": "#111111"}"##), ("look.json", r##"{"accent": "#222222"}"##), ("personality.md", "Fale pouco."), ("images/mar.png", "")] {
         std::fs::write(look.join("edit.swp"), text).unwrap();
         std::fs::rename(look.join("edit.swp"), look.join(file)).unwrap();
         last = moved(&mut events, &last).await;
