@@ -111,7 +111,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      # Com retry: a API de releases já devolveu 500 aqui, e sem o arquivo a atualização automática para.
+      # Com retry: sem o arquivo na release, a atualização automática do motor git para.
       - run: |
           retry() {
             local try
