@@ -122,6 +122,7 @@ export function BranchPicker({ server, cwd, worktreePath, provider, sessionName,
   const [gitFailed, setGitFailed] = useState('');
   const [gitTry, setGitTry] = useState(0);
   const [gitBusy, setGitBusy] = useState<'fetch' | 'pull' | null>(null);
+  const [unread, setUnread] = useState(false);
   // Mora aqui, e não no menu de branches, que desmonta ao sair da página com a troca ainda em curso.
   const [switching, setSwitching] = useState(false);
   const [gitNote, setGitNote] = useState<{ ok: boolean; text: string } | null>(null);
@@ -155,6 +156,7 @@ export function BranchPicker({ server, cwd, worktreePath, provider, sessionName,
       if (turn !== gitTurn.current) return;
       setGit(status);
       setUpdated(true);
+      setUnread(false);
       // Fetch traz branches remotas novas; a lista de bases precisa delas.
       setBranchesTry((n) => n + 1);
       if (!quiet) {
@@ -163,6 +165,7 @@ export function BranchPicker({ server, cwd, worktreePath, provider, sessionName,
       }
     } catch (e) {
       if (turn !== gitTurn.current) return;
+      if (action === 'fetch') setUnread(true);
       // Ninguém pediu o fetch da abertura: sem ele só falta dizer que está atualizada.
       if (quiet) console.warn('new_chat_folder_fetch_failed', e);
       else { setGitNote({ ok: false, text: reason(e) }); haptic.error(); }
@@ -181,6 +184,7 @@ export function BranchPicker({ server, cwd, worktreePath, provider, sessionName,
     setGitBusy(null);
     setGitFailed('');
     setUpdated(false);
+    setUnread(false);
     getFolderGitForServer(serverNow.current, cwd)
       .then((status) => {
         if (turn !== gitTurn.current) return;
@@ -286,7 +290,7 @@ export function BranchPicker({ server, cwd, worktreePath, provider, sessionName,
       {retry(() => setGitTry((n) => n + 1))}
     </View> : !git ? <Text style={styles.help} accessibilityLiveRegion="polite">{m.native_create_checkout_loading()}</Text>
       : !git.repo ? (gitNote && !gitNote.ok ? <Text selectable style={choiceText.error} accessibilityRole="alert">{gitNote.text}</Text> : null)
-      : <FolderGitCard folder={basename(cwd)} git={git} busy={gitBusy} locked={switching} note={gitNote} onAction={(action) => { void runGit(action); }} />;
+      : <FolderGitCard folder={basename(cwd)} git={git} busy={gitBusy} locked={switching} unread={unread} note={gitNote} onAction={(action) => { void runGit(action); }} />;
     const dirtyNote = fresh && info.dirty ? <Text style={styles.help}>{m.native_create_checkout_dirty()}</Text> : null;
     // Com uma ação recusada, o cartão troca o aviso de alteração pelo motivo da recusa.
     const dirtyTold = !gitFailed && (!gitNote || gitNote.ok);

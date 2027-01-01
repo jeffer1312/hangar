@@ -51,27 +51,29 @@ pub(super) struct GitPanel {
     fetched: Option<String>,
     /// As remotas foram lidas nesta abertura do menu. A data do último fetch não serve: ela muda mesmo quando ele falha.
     updated: bool,
+    /// O último fetch falhou: "Atualizada" e a data dele não valem.
+    unread: bool,
     /// Por que o último fetch pedido pela pessoa não trouxe as remotas.
     fetch_error: Option<String>,
 }
 
 /// O resumo da pílula: atrás, à frente e alterações; sem nada disso, "Atualizada" (ou só "Git" sem remota).
-fn summary(git: &FolderGit) -> String {
+fn summary(git: &FolderGit, unread: bool) -> String {
     let parts: Vec<String> = [
         git.behind.filter(|n| *n > 0).map(|n| format!("↓{n}")),
         git.ahead.filter(|n| *n > 0).map(|n| format!("↑{n}")),
         (git.dirty > 0).then(|| tr("folder_git_changes").replace("{n}", &git.dirty.to_string())),
     ].into_iter().flatten().collect();
     if !parts.is_empty() { return parts.join(" · "); }
-    tr(if git.upstream.is_some() { "folder_git_up_to_date" } else { "folder_git_label" })
+    tr(if git.upstream.is_some() && !unread { "folder_git_up_to_date" } else { "folder_git_label" })
 }
 
 /// A linha de estado do painel: remota, atrás/à frente, alterações e quando foi o último fetch.
-fn status_line(git: &FolderGit, now: f64) -> String {
+fn status_line(git: &FolderGit, unread: bool, now: f64) -> String {
     let mut parts = vec![git.upstream.clone().unwrap_or_else(|| tr("folder_git_no_upstream"))];
     if git.upstream.is_some() {
         match (git.behind.unwrap_or(0), git.ahead.unwrap_or(0)) {
-            (0, 0) => parts.push(tr("folder_git_up_to_date")),
+            (0, 0) => if !unread { parts.push(tr("folder_git_up_to_date")) },
             (behind, ahead) => {
                 if behind > 0 { parts.push(tr("folder_git_behind").replace("{n}", &behind.to_string())); }
                 if ahead > 0 { parts.push(tr("folder_git_ahead").replace("{n}", &ahead.to_string())); }
@@ -79,10 +81,12 @@ fn status_line(git: &FolderGit, now: f64) -> String {
         }
     }
     if git.dirty > 0 { parts.push(tr("folder_git_changes").replace("{n}", &git.dirty.to_string())); }
-    parts.push(match git.last_fetch {
-        Some(at) => tr("folder_git_fetched").replace("{quando}", &crate::app::side::ago(now - at)),
-        None => tr("folder_git_never_fetched"),
-    });
+    if !unread {
+        parts.push(match git.last_fetch {
+            Some(at) => tr("folder_git_fetched").replace("{quando}", &crate::app::side::ago(now - at)),
+            None => tr("folder_git_never_fetched"),
+        });
+    }
     parts.join(" · ")
 }
 
@@ -213,7 +217,7 @@ impl NewSession {
                             GitAction::Switch => tr("folder_git_switched").replace("{branch}", &current),
                             GitAction::Create => tr("folder_git_created").replace("{branch}", &branch),
                         };
-                        if matches!(action, GitAction::Fetch | GitAction::Pull | GitAction::Refresh) { (self.git.updated, self.git.fetch_error) = (true, None); }
+                        if matches!(action, GitAction::Fetch | GitAction::Pull | GitAction::Refresh) { (self.git.updated, self.git.unread, self.git.fetch_error) = (true, false, None); }
                         if action == GitAction::Create {
                             self.git_name.update(cx, |input, cx| input.set_value("", window, cx));
                             self.git.base = String::new();
@@ -225,8 +229,12 @@ impl NewSession {
                         self.git.note = Some(GitNote::Done(done));
                     }
                     // No diário ela já entrou pelo próprio pedido (`api/diary.rs`).
-                    failed if action == GitAction::Refresh =>
-                        eprintln!("[nova-conversa] fetch automático da pasta falhou: {}", failed.map_or_else(|failure| failure.detail, |_| "invalid_response".to_owned())),
+                    failed if action == GitAction::Refresh => {
+                        eprintln!("[nova-conversa] fetch automático da pasta falhou: {}", failed.map_or_else(|failure| failure.detail, |_| "invalid_response".to_owned()));
+                        // A próxima abertura tenta de novo; e com dois remotos um pode ter respondido.
+                        (self.git.unread, self.git.fetched) = (true, None);
+                        self.load_git(cx);
+                    }
                     Ok(Err(_)) => self.git.note = Some(GitNote::Failed(tr("invalid_response"))),
                     Err(failure) => {
                         self.git.note = match failure.detail.strip_prefix("erro_git_folder_") {
@@ -242,6 +250,7 @@ impl NewSession {
                     }
                 }
                 if action == GitAction::Fetch {
+                    self.git.unread = self.git.note.as_ref().is_some_and(|note| matches!(note, GitNote::Failed(_)));
                     self.git.fetch_error = match &self.git.note {
                         Some(GitNote::Failed(text)) => Some(text.clone()),
                         Some(GitNote::Refused(code)) => Some(refusal_text(code, self.git.status.ok())),
@@ -261,7 +270,7 @@ impl NewSession {
     pub(super) fn git_label(&self) -> Option<(String, bool)> {
         let label = match (&self.git.status.value, self.git.status.ok()) {
             (_, Some(git)) if !git.repo => return None,
-            (_, Some(git)) => summary(git),
+            (_, Some(git)) => summary(git, self.git.unread),
             (Some(Err(_)), _) => tr("folder_git_label"),
             (None, _) if self.git.status.loading => tr("folder_git_label"),
             _ => return None,
@@ -317,7 +326,7 @@ impl NewSession {
                 .child(div().flex_1().min_w_0().truncate().text_color(theme::muted()).child(git.current.clone().unwrap_or_else(|| "HEAD".into())))
                 .child(actions))
             .child(div().id("new-chat-git-status").role(Role::Status).text_xs().text_color(theme::muted()).whitespace_normal()
-                .child(status_line(&git, now)));
+                .child(status_line(&git, self.git.unread, now)));
         Some(div().pb(px(4.)).flex().flex_col().gap(px(6.)).child(head).children(self.git_feedback(cx)).into_any_element())
     }
 
@@ -476,11 +485,13 @@ mod tests {
     fn the_pill_says_behind_ahead_and_changes_or_up_to_date() {
         let git = |behind, ahead, dirty, upstream: Option<&str>| FolderGit { repo: true, behind: Some(behind), ahead: Some(ahead), dirty,
             upstream: upstream.map(str::to_owned), ..Default::default() };
-        assert_eq!(summary(&git(0, 0, 0, Some("origin/main"))), tr("folder_git_up_to_date"));
-        assert_eq!(summary(&git(0, 0, 0, None)), tr("folder_git_label"));
-        assert_eq!(summary(&git(2, 1, 0, Some("origin/main"))), "↓2 · ↑1");
-        assert!(summary(&git(0, 0, 3, Some("origin/main"))).contains('3'));
-        let never = status_line(&git(0, 0, 0, Some("origin/main")), 100.);
+        assert_eq!(summary(&git(0, 0, 0, Some("origin/main")), false), tr("folder_git_up_to_date"));
+        assert_eq!(summary(&git(0, 0, 0, None), false), tr("folder_git_label"));
+        assert_eq!(summary(&git(2, 1, 0, Some("origin/main")), false), "↓2 · ↑1");
+        assert!(summary(&git(0, 0, 3, Some("origin/main")), false).contains('3'));
+        assert_eq!(summary(&git(0, 0, 0, Some("origin/main")), true), tr("folder_git_label"));
+        assert_eq!(status_line(&git(0, 0, 0, Some("origin/main")), true, 100.), "origin/main", "o fetch falhou: nada diz que está em dia");
+        let never = status_line(&git(0, 0, 0, Some("origin/main")), false, 100.);
         assert!(never.starts_with("origin/main") && never.ends_with(&tr("folder_git_never_fetched")));
         assert!(git(1, 1, 0, Some("o/m")).diverged() && !git(1, 0, 0, Some("o/m")).diverged());
     }

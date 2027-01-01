@@ -470,8 +470,10 @@ fn the_main_branch_is_fresh_only_after_a_read_that_worked_in_this_opening(cx: &m
         assert!(!dialog.fetched_now(), "o fetch falhou");
         dialog.receive(CreateReply::GitDone(folder_git::GitAction::Refresh, String::new(), Err(Failure::local("fixture-error"))), window, cx);
         assert!(!dialog.fetched_now(), "o fetch automático falhou");
+        assert_eq!(dialog.git_label(), Some((tr("folder_git_label"), false)), "sem ler as remotas, nada de dizer que está em dia");
         dialog.receive(CreateReply::GitDone(folder_git::GitAction::Fetch, String::new(), Ok(status())), window, cx);
         assert!(dialog.fetched_now());
+        assert_eq!(dialog.git_label(), Some((tr("folder_git_up_to_date"), false)));
         dialog.git_opened(cx);
         assert!(!dialog.fetched_now(), "outra abertura do menu");
         dialog.receive(CreateReply::GitDone(folder_git::GitAction::Pull, String::new(), Ok(status())), window, cx);

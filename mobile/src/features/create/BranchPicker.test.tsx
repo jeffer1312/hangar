@@ -323,16 +323,22 @@ describe('BranchPicker', () => {
 
   it('fetch da abertura que falha vai só ao log; o que a pessoa pede avisa', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    folder.git = { ...GIT, behind: 0, last_fetch: 1 };
     folder.action = () => Promise.reject(new Error('502: remoto fora'));
     try {
       const { el } = await mount();
       expect(warn).toHaveBeenCalledWith('new_chat_folder_fetch_failed', expect.any(Error));
       expect(el.textContent).not.toContain('remoto fora');
+      // O servidor atualiza a data mesmo no fetch que falha: nem ela nem "Atualizada" podem aparecer.
       await press(el, 'git-da-pasta');
       expect(el.textContent).not.toContain('remoto fora');
+      for (const claim of ['atualizada', 'fetch:', 'sem-fetch']) expect(el.textContent).not.toContain(claim);
       await press(el, 'fetch');
       expect(el.textContent).toContain('remoto fora');
-    } finally { warn.mockRestore(); folder.action = () => Promise.resolve(folder.git); }
+      folder.action = () => Promise.resolve(folder.git);
+      await press(el, 'fetch');
+      for (const claim of ['atualizada', 'fetch:']) expect(el.textContent).toContain(claim);
+    } finally { warn.mockRestore(); folder.git = GIT; folder.action = () => Promise.resolve(folder.git); }
   });
 
   const gitLocked = (el: HTMLElement) => ['fetch', 'pull'].map((label) => el.querySelector(`[aria-label="${label}"]`)!.getAttribute('data-disabled') === 'true');

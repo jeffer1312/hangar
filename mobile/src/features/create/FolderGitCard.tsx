@@ -9,12 +9,14 @@ export type GitAction = 'fetch' | 'pull';
 type Props = { folder: string; git: FolderGit; busy: GitAction | null;
   /** Troca de branch em curso na mesma pasta. */
   locked?: boolean;
+  /** O último fetch falhou: "Atualizada" e a data dele não valem. */
+  unread?: boolean;
   note: { ok: boolean; text: string } | null; onAction: (action: GitAction) => void };
 
 // A pasta vem junto: com uma worktree escolhida, o Fetch e o Pull agem no repositório principal.
-function gitDetail(folder: string, git: FolderGit): string {
-  const fetched = git.last_fetch ? m.native_folder_git_fetched({ quando: relativeTime(git.last_fetch) }) : m.native_folder_git_never_fetched();
-  return `${folder} · ${git.upstream ?? m.native_folder_git_no_upstream()} · ${fetched}`;
+function gitDetail(folder: string, git: FolderGit, unread: boolean): string {
+  const fetched = unread ? '' : git.last_fetch ? m.native_folder_git_fetched({ quando: relativeTime(git.last_fetch) }) : m.native_folder_git_never_fetched();
+  return [folder, git.upstream ?? m.native_folder_git_no_upstream(), fetched].filter(Boolean).join(' · ');
 }
 
 // Mesmas condições da recusa do servidor: o motivo aparece antes do toque.
@@ -25,7 +27,7 @@ function pullBlock(git: FolderGit): string {
   return '';
 }
 
-export function FolderGitCard({ folder, git, busy, locked = false, note, onAction }: Props) {
+export function FolderGitCard({ folder, git, busy, locked = false, unread = false, note, onAction }: Props) {
   const { theme } = useUnistyles();
   const blocked = pullBlock(git);
   const behind = git.behind ?? 0;
@@ -54,7 +56,7 @@ export function FolderGitCard({ folder, git, busy, locked = false, note, onActio
         <View style={styles.text}>
           <View style={styles.head}>
             <Text selectable style={styles.branch} numberOfLines={1} ellipsizeMode="middle">{git.current ?? 'HEAD'}</Text>
-            {git.upstream && !behind && !ahead ? (
+            {git.upstream && !behind && !ahead && !unread ? (
               <View style={styles.count}>
                 <Icon name="Check" size={12} color={theme.tokens.status.success} />
                 <Text style={styles.done} numberOfLines={1}>{m.native_folder_git_up_to_date()}</Text>
@@ -63,7 +65,7 @@ export function FolderGitCard({ folder, git, busy, locked = false, note, onActio
             {git.upstream && behind ? count('ArrowDown', behind, m.native_folder_git_behind({ n: behind })) : null}
             {git.upstream && ahead ? count('ArrowUp', ahead, m.native_folder_git_ahead({ n: ahead })) : null}
           </View>
-          <Text style={styles.detail} numberOfLines={1} ellipsizeMode="middle" accessibilityLiveRegion="polite">{gitDetail(folder, git)}</Text>
+          <Text style={styles.detail} numberOfLines={1} ellipsizeMode="middle" accessibilityLiveRegion="polite">{gitDetail(folder, git, unread)}</Text>
         </View>
         {button('fetch', m.native_folder_git_fetch(), 'RefreshCw', !!busy || locked)}
         {button('pull', m.native_folder_git_pull(), 'ArrowDown', !!busy || locked || !!blocked, behind > 0 && !blocked)}
