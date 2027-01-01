@@ -445,8 +445,8 @@ conexão do celular ficam acima dos guias. A busca inclui os vídeos e os guias 
   troca de sessão pela fala, manda pedidos a elas e, no modo **Planejar**, monta um plano antes de
   mandar. Aparece sozinha em todo servidor com o `codex` instalado ou com o `agy` (Antigravity) logado
   na conta do Google; não há nada para ativar. Em **Quem fala**, nos ajustes dela, você escolhe Codex ou
-  Google, e a conversa gasta a conta escolhida desse servidor. A do Google precisa do aparelho e do
-  servidor na mesma rede ou VPN. O microfone só abre quando você liga a conversa.
+  Google, e a conversa gasta a conta escolhida desse servidor. A do Google liga o aparelho
+  direto ao servidor, na mesma rede ou de outra; onde a rede bloqueia essa ligação, use o Wi-Fi do servidor ou VPN. O microfone só abre quando você liga a conversa.
   - **No PC (app nativo):** o botão da voz fica na barra de cima. Na conversa, a orbe da voz fica no pé do
     painel da direita ou da lista de sessões (arraste para trocar). A voz atende também os pedidos de
     tela (trocar de sessão, ler a tela, clicar, abrir telas do Hangar).
@@ -1502,7 +1502,8 @@ esforço, salvos com um nome) em cada **caso** de uma **suíte**, dá a nota pel
 mostra o placar. A tela fica em Configurações › Bancada de agentes, no desktop nativo (montar, acompanhar e ver o
 resultado) e no celular (acompanhar, parar e ver o resultado); ela só aparece no servidor que já usou a bancada. Tudo
 também sai pelo comando `hangar-bench` (o mesmo que `hangar-server bench`), instalado em `~/.local/bin` junto com o
-`hangar-send`. `hangar-bench --help` lista os subcomandos.
+`hangar-send`. `hangar-bench --help` lista os subcomandos. Só você começa uma comparação: de dentro de uma sessão de
+agente, `hangar-bench run` e `gen interface` são recusados, e o `new_session` e o `hangar-send` também recusam sessão da bancada.
 
 Na tela, competidor é **agente**, caso é **tarefa**, suíte é **conjunto de tarefas** e rodada é **comparação**. O agente
 que não consegue iniciar fica pausado, com o motivo: **Tentar de novo** ou **Seguir sem ele**. Os outros continuam, e a

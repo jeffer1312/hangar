@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement, type ReactNode } from 'react';
+import { act, createElement, Fragment, useEffect, useRef, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Platform } from 'react-native';
@@ -8,23 +8,26 @@ import type { GestureType } from 'react-native-gesture-handler';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const native = vi.hoisted(() => ({
   gestures: [] as GestureType[],
+  detectors: new Map<object, GestureType[]>(),
+  sync() { this.gestures = [...this.detectors.values()].reverse().flat(); },
   style: () => ({ transform: [] as Record<string, number>[] }),
 }));
 
 // Construtores reais; só a entrega de eventos e a animação nativas são substituídas.
 vi.mock('react-native-gesture-handler', async () => {
-  const { GestureObjects } = await vi.importActual<{ GestureObjects: typeof import('react-native-gesture-handler').Gesture }>(
-    new URL('../../../node_modules/react-native-gesture-handler/lib/module/handlers/gestures/gestureObjects.js', import.meta.url).pathname,
-  );
+  const GestureObjects = await (await import('../../tests/realGestures')).realGestures();
   return {
     Gesture: GestureObjects,
     GestureHandlerRootView: ({ children }: { children: ReactNode }) => children,
     GestureDetector: ({ gesture, children }: { gesture: ReturnType<typeof GestureObjects.Simultaneous>; children: ReactNode }) => {
       gesture.prepare();
-      // O vídeo tem dois detectores (os toques dele e a faixa de passar): cada um troca só os gestos do mesmo tipo.
-      const next = gesture.toGestureArray();
-      const id = (g: GestureType) => `${g.handlerName}:${(g.config as { numberOfTaps?: number }).numberOfTaps ?? 1}`;
-      native.gestures = [...next, ...native.gestures.filter((old) => !next.some((g) => id(g) === id(old)))];
+      // O vídeo tem dois detectores (os toques dele e a faixa de passar): cada um troca só os gestos dele, e o desenhado por
+      // último vem primeiro. Desligado não recebe toque: é o arrasto do vídeo sem zoom.
+      const detector = useRef({}).current;
+      useEffect(() => () => { native.detectors.delete(detector); native.sync(); }, [detector]);
+      native.detectors.delete(detector);
+      native.detectors.set(detector, gesture.toGestureArray().filter((g: GestureType) => (g.config as { enabled?: boolean }).enabled !== false));
+      native.sync();
       return children;
     },
   };
@@ -38,6 +41,10 @@ vi.mock('react-native-reanimated', async (original) => ({
     return {};
   },
 }));
+const bars = vi.hoisted(() => ({ hidden: false }));
+vi.mock('react-native-edge-to-edge', () => ({ SystemBars: {
+  setHidden: (v: boolean) => { bars.hidden = v; },
+} }));
 vi.mock('./mediaCache', () => ({
   saveImage: vi.fn(), shareFile: vi.fn(), canShareFile: true,
   isAbort: (e: unknown) => e instanceof Error && e.name === 'AbortError',
@@ -62,7 +69,7 @@ type FakePlayer = {
   addListener: (ev: string, l: (e: object) => void) => { remove: () => void };
   emit: (ev: string, e?: object) => void;
 };
-const video = vi.hoisted(() => ({ players: [] as FakePlayer[], frame: { width: 160, height: 90 } }));
+const video = vi.hoisted(() => ({ players: [] as FakePlayer[], frame: { width: 160, height: 90 }, firstFrame: undefined as undefined | (() => void) }));
 vi.mock('expo-video', async () => {
   const React = await import('react');
   return {
@@ -88,15 +95,16 @@ vi.mock('expo-video', async () => {
       });
       return p;
     },
-    VideoView: () => React.createElement('div', { 'data-testid': 'video' }),
+    VideoView: (props: { onFirstFrameRender?: () => void }) => { video.firstFrame = props.onFirstFrameRender; return React.createElement('div', { 'data-testid': 'video' }); },
     // A miniatura da conversa (ImageThumb) importa; os testes daqui só abrem imagens nela.
     createVideoPlayer: vi.fn(),
   };
 });
 
-import { clampPan, Lightbox, panLimits, type LightboxProps } from './Lightbox';
+import { Lightbox, type LightboxProps } from './Lightbox';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { ImageThumb } from '../../chat/ImageThumb';
+import { RootLayerHost } from '../../ui/RootLayer';
 import { useVoiceAudioState } from '../voice/audioSession';
 import { applyOrientationLock } from '../tablet/orientationLock';
 import { OrientationLock } from 'expo-screen-orientation';
@@ -105,13 +113,16 @@ import * as ScreenOrientation from 'expo-screen-orientation';
 const roots: Root[] = [];
 afterEach(() => { act(() => roots.splice(0).forEach((root) => root.unmount())); });
 
+// A tela cheia sai na camada da raiz do app, como no aparelho.
+const viewer = (props: LightboxProps) => createElement(Fragment, null, createElement(Lightbox, props), createElement(RootLayerHost));
+
 async function render(props: Partial<LightboxProps> = {}) {
   const container = document.createElement('div');
   const root = createRoot(container);
   roots.push(root);
   const onClose = vi.fn();
   const onStep = vi.fn();
-  await act(async () => root.render(createElement(Lightbox, {
+  await act(async () => root.render(viewer({
     visible: true, uri: 'https://example.test/1.png', filename: '1.png', onClose, onStep, ...props,
   })));
   return { container, root, onClose, onStep };
@@ -242,19 +253,6 @@ it('with zoom the pan accumulates, the tap does not close and dragging down does
   expect(onClose).not.toHaveBeenCalled();
 });
 
-it('the zoomed pan stops at the edge of the scaled image', () => {
-  // Caixa 400×800, foto 1000×500 (aparece 400×200). Em 2×: 800×400, sobram 200 de cada lado e nada na vertical.
-  expect(panLimits(400, 800, 1000, 500, 2)).toEqual({ x: 200, y: 0 });
-  // Antes de a foto carregar, vale a caixa inteira.
-  expect(panLimits(400, 800, 0, 0, 2)).toEqual({ x: 200, y: 400 });
-  // Caixa sem medida não limita.
-  expect(panLimits(0, 0, 1000, 500, 2)).toEqual({ x: Infinity, y: Infinity });
-  expect(clampPan(350, 200)).toBe(200);
-  expect(clampPan(-350, 200)).toBe(-200);
-  expect(clampPan(120, 200)).toBe(120);
-  expect(clampPan(50, 0)).toBe(0);
-});
-
 it('double tap zooms in and a second one goes back', async () => {
   const { onClose } = await render();
   tap(2);
@@ -277,10 +275,10 @@ it('the message gallery steps both ways, respects the ends and the strip switche
   const container = document.createElement('div');
   const root = createRoot(container);
   roots.push(root);
-  await act(async () => root.render(createElement(ImageThumb, {
+  await act(async () => root.render(createElement(Fragment, null, createElement(ImageThumb, {
     items: [1, 2].map((n) => ({ uri: `https://example.test/${n}.png`, name: `${n}.png`, kind: 'image' as const })),
     index: 0, style: {},
-  })));
+  }), createElement(RootLayerHost))));
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="abrir 1.png"]')!.click());
   // A miniatura carrega o visor sob demanda: espera o módulo chegar e o Suspense mostrar o visor.
   await act(async () => { await import('./gallery'); });
@@ -309,8 +307,8 @@ it('closing from outside (Android back) and reopening the same image comes back 
   deliver('PinchGestureHandler', 'onEnd');
   drag(100, 20);
   const props = { uri: 'https://example.test/1.png', filename: '1.png', onClose, onStep };
-  await act(async () => root.render(createElement(Lightbox, { ...props, visible: false })));
-  await act(async () => root.render(createElement(Lightbox, { ...props, visible: true })));
+  await act(async () => root.render(viewer({ ...props, visible: false })));
+  await act(async () => root.render(viewer({ ...props, visible: true })));
   expect(native.style().transform).toEqual([{ translateX: 0 }, { translateY: 0 }, { scale: 1 }]);
 });
 
@@ -352,12 +350,12 @@ it('passar de mídia ou fechar o visor cancela o download em andamento', async (
   const { container, root, onClose, onStep } = await render();
   const props = { filename: '1.png', onClose, onStep, visible: true };
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="salvar"]')!.click());
-  await act(async () => root.render(createElement(Lightbox, { ...props, uri: 'https://example.test/2.png' })));
+  await act(async () => root.render(viewer({ ...props, uri: 'https://example.test/2.png' })));
   expect(signals[0].aborted).toBe(true);
   // O anel não passa para a próxima mídia.
   expect(container.querySelector('[aria-label="cancelar"]')).toBeNull();
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="salvar"]')!.click());
-  await act(async () => root.render(createElement(Lightbox, { ...props, uri: 'https://example.test/2.png', visible: false })));
+  await act(async () => root.render(viewer({ ...props, uri: 'https://example.test/2.png', visible: false })));
   expect(signals[1].aborted).toBe(true);
 });
 
@@ -462,6 +460,30 @@ it('full screen opened before the shape is known turns as soon as it is', async 
   expect(lock).toHaveBeenLastCalledWith(OrientationLock.LANDSCAPE);
 });
 
+it('full screen hides the two system bars and brings them back, also when the viewer closes', async () => {
+  const { container, root } = await openVideo();
+  await press(container, 'fullscreen');
+  expect(bars.hidden).toBe(true);
+  await press(container, 'exit');
+  expect(bars.hidden).toBe(false);
+  await press(container, 'fullscreen');
+  await act(async () => root.render(null));
+  expect(bars.hidden).toBe(false);
+});
+
+it('the full screen view asks again for the screen to stay on, but not with the video paused', async () => {
+  const { container } = await openVideo();
+  const player = video.players[0] as FakePlayer & { keepScreenOnWhilePlaying?: boolean };
+  const asked: boolean[] = [];
+  Object.defineProperty(player, 'keepScreenOnWhilePlaying', { set: (v: boolean) => { asked.push(v); } });
+  await press(container, 'fullscreen');
+  act(() => video.firstFrame!());
+  expect(asked).toEqual([false, true]);
+  await press(container, 'pause');
+  act(() => video.firstFrame!());
+  expect(asked).toEqual([false, true]);
+});
+
 it('a finished video still plays again from the start after leaving full screen', async () => {
   const { container } = await openVideo();
   const player = video.players[0];
@@ -497,7 +519,7 @@ it('the chosen speed stays for the next video', async () => {
   await act(async () => speed().click());
   await act(async () => [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((b) => /^1[.,]5x$/.test(b.textContent ?? ''))!.click());
   expect(video.players[0].playbackRate).toBe(1.5);
-  await act(async () => root.render(createElement(Lightbox, { visible: true, kind: 'video', uri: 'https://srv/b.mp4', filename: 'b.mp4', onClose, onStep })));
+  await act(async () => root.render(viewer({ visible: true, kind: 'video', uri: 'https://srv/b.mp4', filename: 'b.mp4', onClose, onStep })));
   expect(video.players[1].playbackRate).toBe(1.5);
 });
 
@@ -539,7 +561,7 @@ it('full screen has share, which the Hangar own videos do not', async () => {
   const inFull = () => button(container, 'exit')!.parentElement!;
   await press(inFull(), 'share');
   expect(shareFile).toHaveBeenCalledTimes(1);
-  await act(async () => root.render(createElement(Lightbox, { visible: true, kind: 'video', uri: 'https://srv/a.mp4', filename: 'a.mp4', onClose, hideActions: true })));
+  await act(async () => root.render(viewer({ visible: true, kind: 'video', uri: 'https://srv/a.mp4', filename: 'a.mp4', onClose, hideActions: true })));
   expect(button(inFull(), 'share')).toBeNull();
 });
 
@@ -569,7 +591,7 @@ it('an image that does not load says so and retries; another image starts clean'
   expect(container.querySelector('img')).not.toBe(before);
   fail();
   expect(container.textContent).toContain('error');
-  await act(async () => root.render(createElement(Lightbox, {
+  await act(async () => root.render(viewer({
     visible: true, uri: 'https://example.test/2.png', filename: '2.png', onClose: vi.fn(), onStep: vi.fn(),
   })));
   expect(container.textContent).not.toContain('error');

@@ -502,24 +502,6 @@
      "title": "Forcar Conta",
      "type": "boolean"
     },
-    "bench_env": {
-     "anyOf": [
-      {
-       "enum": [
-        "clean",
-        "user",
-        "user_no_memory"
-       ],
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null,
-     "description": "Sessão da bancada (só sem terminal, nesta máquina): para no limite sem trocar de conta e não continua sozinha. clean (claude ou codex): sem MCP, plugins, skills, hooks e memória do usuário. user_no_memory (claude ou codex): o ambiente do usuário sem a memória de conversas antigas.",
-     "title": "Bench Env"
-    },
     "subagent": {
      "default": false,
      "description": "Filha que não entra na lista de sessões do dono: ele a vê e fala com ela de dentro desta conversa. Use quando a mensagem dele citar um modelo com `@` ou pedir um subagente de outro modelo ou agente. Só nesta máquina.",

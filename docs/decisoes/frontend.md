@@ -321,6 +321,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Menu de ações da sessão no Expo é a `ActionTray` (`mobile/src/features/tray/`), nunca `ActionSheetIOS` nem o `MenuView` nativo.** Quem monta é a
   lista ou a tela, não a linha; o que troca de conteúdo (Parear, Fechar) troca na mesma folha; ação que abre outra tela espera a folha sair;
   mover e ligar não fecham. [Motivo](#menus-da-sessão-no-celular-em-folha-própria-24122026).
+- **Aviso ou pedido novo acima da caixa de mensagem da conversa no Expo entra em `notices` do `ComposerDock`**, nunca solto na doca: a altura dele
+  sai da conta da caixa. [Motivo](#aviso-acima-da-caixa-empurrava-o-campo-no-celular-31122026).
 - **Na linha embaixo da caixa de mensagem do Expo, cada item abre o que ele mostra:** pasta → Arquivos, branch → Git em Branches, linhas
   alteradas → Git em Alterações, modo e conta → Sessão, o resto → Uso. Convidado, que não tem o Git, vai ao Uso.
 - **`LayoutAnimation` não entra no app Expo.** Ele anima a próxima mudança do app inteiro e fecha o app no iPhone; o
@@ -460,6 +462,12 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   app); tela nova com campo embaixo, ou folha nativa nova, entra em `voiceOrbPlace`. Só o `useVoiceOrbDirector` decide estado e
   viagens, e só ele chama o `useVoiceDeed` (`voiceDeed.ts`), que cuida da luz, da linha acesa e do "certo". Linha de sessão nova usa `useVoiceRow` e `VoiceRowMark`, senão a luz não a acha. Forma parada não pede quadro.
   [Motivo](#orbe-da-voz-31122026).
+- **Visor de imagem e vídeo, e a tela cheia do vídeo, abrem em `RootLayer` (`mobile/src/ui/RootLayer.tsx`), não em `Modal`.** No Android o Modal é outra janela e
+  não obedece às barras escondidas do app. Folha `Sheet` fica por cima dessa camada: visor aberto de dentro de uma não apareceria.
+  [Motivo](#vídeo-e-antes-e-depois-no-celular-01012027).
+- **Arrasto dentro do cartão de página da conversa é reconhecido pelo app, não pela página** (`curtainGesture.ts`): o aviso da página chega
+  depois de a rolagem da lista já ter tomado o dedo. Na tela cheia, sem lista em volta, a página cuida dele.
+  [Motivo](#vídeo-e-antes-e-depois-no-celular-01012027).
 
 ### Navegador embutido
 
@@ -521,6 +529,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   tela ficam negadas também na origem configurada. Essa opção nunca entra no Chromium do painel. A página fala por
   `window.hangarAssistant` e ouve o evento `hangar-assistant`; página do navegador embutido não abre `hangar://assistant/`.
   [Medição](#assistente-próprio-microfone-e-faixa-no-nativo-28122026).
+- **Assistente próprio no Linux: o quadro vem como textura da placa, de um Electron que o app baixa só para quem tem um
+  assistente próprio ligado (`fluid.rs`, `desktop-native/assistant-browser/main.cjs`).** O instalador não o leva. Sem ele, com
+  `HANGAR_CHROMIUM` definido, numa placa que não recebe textura de outro processo, ou se ele falhar ao abrir ou com a página à
+  vista, vale o Chromium de antes até o app reabrir, e a aba volta sozinha nele. A textura é copiada na chegada, confirmada
+  logo depois da cópia, não da pintura, e a página só a solta com a confirmação, mesmo parada no meio. O perfil é outro
+  (`assistant-browser`), e os logins do `chromium-assistant` vêm uma vez. Trocar a versão troca também o `SHA256`.
+  [Medição](#assistente-próprio-no-linux-quadro-pela-placa-de-vídeo-31122026).
 - **Assistente próprio: ele desliga o do Hangar, salvo com os dois juntos (`together`): marcado pela pessoa, ou ligado pelo cartão
   de uma sessão, que não desliga nada.** A página só pede ao
   app o que está em `window.hangarAssistant.features`; `session` abre uma sessão, e só com a página à vista.
@@ -722,6 +737,38 @@ No Windows a página é pintada como a da conversa, numa WebView2 com pasta pró
 janela filha, e o wry não diz qual origem pediu o microfone: vale a página à vista, com o `foreign_guard` nos quadros. O login
 fica num armazenamento próprio a partir do macOS 14; antes, é o mesmo do painel.
 
+## Assistente próprio no Linux: quadro pela placa de vídeo (31/12/2026)
+
+Página com animação constante (WebGL e CSS) ficava em 10 a 15 quadros por segundo: cada quadro saía da placa, virava PNG, ia pelo
+pipe em base64, era decodificado e voltava à placa.
+
+Medido dentro do app de desenvolvimento num KWin virtual de 1920x1080, a mesma página com o mouse em movimento, 20 s por
+motor, Intel UHD 630, processador contado em núcleos (app e página):
+
+| Motor | Quadros/s | Núcleos | Memória da página |
+|---|---|---|---|
+| `chrome-headless-shell`, PNG pelo pipe | 12,6 | 6,1 | não medida |
+| Electron 44, textura | 60 | 0,9 | 506 MB |
+| CEF 158, textura | 60 | 1,0 | 584 MB |
+
+- **Confirmar depois da pintura limitava a taxa.** Os mesmos motores davam 28 a 44 quadros por segundo assim. A cópia já libera a
+  textura; só espera a pintura o quadro que chega com o anterior ainda não desenhado, para a página parar com a janela parada.
+- **Por que não o CEF.** O build pronto vem sem H.264 (`canPlayType` vazio, `NotSupportedError` num MP4), e a página de
+  assistente toca vídeo. Ele também pedia `INTEL_DEBUG=noccs` ou `AMD_DEBUG=nodcc` para entregar quadro
+  (chromiumembedded/cef#4354) e um pacote montado por nós.
+- **Escala.** `deviceScaleFactor` do offscreen e `screen_info` do CEF são ignorados no Linux: o quadro saía em 1x numa tela a
+  125%. A janela nasce do tamanho em pixels, e o `Emulation.setDeviceMetricsOverride` dá a densidade à página.
+- **Logins.** O Electron abre o `Local Storage` do Chromium, mas descarta os cookies cifrados por ele, e o Chromium não os acha
+  mais depois. Por isso o perfil é outro e os cookies são regravados pelo CDP.
+- **Cor.** A textura vem multiplicada pela transparência, e a faixa é transparente: a passagem para a textura do app desfaz a
+  conta.
+- **Custo.** 118 MB de download e 273 MB no disco (Electron 45.8.3), só no Linux x86_64 e só com assistente próprio ligado.
+- **Página em branco.** O pedido de pintar feito com o endereço ainda carregando se perde: a página de outra origem vem numa
+  superfície nova. Em 63 aberturas forçadas nesse instante, 27 ficaram sem quadro; pedindo de novo no `did-navigate`, nenhuma.
+- **Lista de `<select>`.** Vem numa textura à parte, sem a posição dela, e é descartada. O Chromium sem janela também não a mostra.
+- **`prompt()`.** O Electron não o tem e lança erro; `alert` e `confirm` passam pela caixa do app.
+- **Windows.** Continua com a página pintada por imagem; não medido.
+
 ## Assistente próprio junto com o do Hangar (30/12/2026)
 
 - **Caso.** Uma página que só dá outra cara ao Assistente do Hangar, lendo as pendências e respondendo pela API dele, ficava
@@ -833,6 +880,18 @@ Medido no Linux, numa tela virtual com servidor de demonstração, 3 vezes cada,
   causa do redesenho constante: o cartão da máquina, a idade dos cartões, a releitura do uso a cada 60 s, o nome das etiquetas e a nova
   tentativa depois de uma falha. Uma vez por segundo é o que a Central já fazia com a animação pausada.
 - **O menu do campo não recorta os logos** (`mark_cover`): na Central ele é adiado e já sai por cima de tudo.
+
+## Aviso acima da caixa empurrava o campo no celular (31/12/2026)
+
+Print do dono: teclado aberto, "Recarregar agora" e uma resposta sugerida, e a caixa saía da doca por cima da linha de status, sem os botões.
+A `ComposerBox` calculava o piso e o teto do campo com a doca inteira, sem descontar o aviso. No Yoga, com as medidas do print (317 pt de área,
+aviso de 72, sugestão de 95 e texto de 136), a caixa passava 34 pt da doca e os botões ficavam 53 pt fora dela; descontado o aviso, zero nos dois.
+
+- A doca cresce até 72 pt pelo aviso, e a conversa fica com ao menos 44 pt; aviso mais alto que a sobra rola, com ao menos um alvo de
+  toque à vista. Abaixo de 200 pt de área (celular deitado com teclado) a caixa vem primeiro, e o aviso pode sumir até o teclado fechar.
+- **Limite.** No último minuto do ditado, com aviso e teclado aberto, a caixa ainda pode passar da doca.
+- No aperto, o campo guarda duas linhas antes de o trecho de cima passar de um alvo de toque.
+- A faixa dos mods fica fora de `notices`: ela já encolhe sozinha.
 
 ## Teclado do celular fecha ao arrastar (26/12/2026)
 
@@ -3866,6 +3925,18 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
   Pelos transcripts de três dias, só 39% dos instantes no meio de um trabalho têm algum texto nos últimos 40 eventos (60% em 80, 78% em 200).
 - **Sem prova ainda.** A abertura no 4G.
 
+## Conversa piscava ao abrir no Android (31/12/2026)
+
+- **Caso.** Vídeo do dono, 120 quadros por segundo: por 0,7 s depois de abrir, a conversa saltou 44 pt e voltou três vezes, e num quadro as
+  mensagens antigas apareceram sobrepostas. Noutra conversa, quatro quadros mostraram mensagens antigas ou espaço vazio.
+- **Salto.** 44 pt é a altura da linha "Carregando histórico", que entrava no topo a cada página e saía depois. O lugar dela agora fica
+  enquanto há histórico por carregar.
+- **Sobreposição.** As mensagens entram acima sem medida, com a lista no fim. O `@legendapp/list` corrigiu isso para listas presas ao fim na 3.9.2
+  (#597), e o cabeçalho que muda de altura na 3.10.0 (#607); o app estava na 3.7.3.
+- **Âncora explícita.** A 3.10.0 passou a segurar a última linha à vista nas listas presas ao fim. Lendo longe do fim, um grupo de ferramentas
+  aberto subiria e sairia do lugar; por isso a conversa passa `anchor: 'start'`.
+- **Sem prova ainda.** A causa da sobreposição vem do vídeo e das notas da biblioteca. O resultado não foi visto em aparelho.
+
 ## Conversa que abre com o servidor reiniciando (29/12/2026)
 
 - **Relato.** A conversa abriu com "fetch failed: UnexpectedException: Um erro de TLS…" e "Tentar novamente". O diário mostra o servidor
@@ -4104,3 +4175,25 @@ por estado. No computador, dois lugares com encaixe no mais perto.
   que não salvou): sem isso a orbe ficava no "!" até o fim.
 - **Prova.** No Linux, o app aberto numa chamada de verdade: estados, luz, mudo, arraste entre os dois lugares e encerrar. Sem prova no
   Windows, no macOS e num celular de verdade.
+
+## Vídeo e antes e depois no celular (01/01/2027)
+
+Relatos do dono no mesmo dia, com vídeo do aparelho (Android).
+
+- **A tela apagava com o vídeo tocando.** O `expo-video` 57.0.5 marca "tela acesa" só nas vistas que existem quando o vídeo começa a tocar
+  (`VideoManager.applyKeepAwake`). A da tela cheia nasce com ele tocando. `keepScreenOn` desliga e liga a propriedade no primeiro
+  quadro de cada vista, e a marca é refeita. Medido num emulador com a tela em 15 s: sem isso apagou antes de 12 s; com isso,
+  acesa aos 36 s.
+- **As barras do Android ficavam na tela cheia.** O Modal do React Native copia as barras da janela do app só ao abrir, e a ordem de esconder
+  vinha depois e só para a de cima. Com o visor já num Modal, nem a ordem antes resolveria: quem manda nas barras é a janela em foco. Visor e
+  tela cheia passaram para uma camada da janela do app, e o `react-native-edge-to-edge` esconde as duas. As margens também passam a
+  ser as da tela deitada.
+- **Zoom.** A pinça corre contra o toque (`Gesture.Race`): uma pinça rápida contava como toque e trazia os controles de volta. O arrasto
+  de um dedo só liga com zoom.
+- **Cortina do antes e depois.** A página diz onde está cada cortina (`ui/compare-stages`), e o app pega o dedo no primeiro toque na
+  linha. Segurar a rolagem por aviso da página foi testado e perdia nos arrastos rápidos e inclinados. Fora da linha, o dedo que desce rola a
+  conversa.
+- **Lado a lado é o padrão no toque** (`pointer: coarse`) e até 480 px de largura, para a altura que o servidor mede ser a do celular, com um botão por página. A escolha fica no aparelho (`compareMode.ts`) e vale para
+  todas as páginas e para a tela cheia; ela vai no documento, porque aplicada depois de carregar mudava a altura do cartão. Página publicada antes desta mudança continua como foi gravada.
+- **Prova.** Emulador Android 15 com botões de navegação: pinça, arrasto com zoom, barras, voltar, tela acesa, seis arrastos
+  inclinados na cortina e a escolha ao expandir. **Não visto no iPhone.**

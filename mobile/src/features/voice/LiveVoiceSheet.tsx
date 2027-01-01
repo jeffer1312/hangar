@@ -12,7 +12,7 @@ import { Segmented } from '../config/Segmented';
 import { QuietPill } from '../create/QuietPill';
 import { useHeldSpeaker, useOrbLevel, VoiceOrb } from './VoiceOrb';
 import { orbForm } from './voiceOrbModel';
-import { liveVoiceErrorText, liveVoiceReasonText } from './voiceErrors';
+import { liveVoiceErrorDetail, liveVoiceErrorText, liveVoiceReasonText } from './voiceErrors';
 import { VoiceProviders } from './VoiceProviders';
 import { VoiceDone, VoiceUnfulfilled } from './VoiceDone';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
@@ -277,11 +277,12 @@ export function LiveVoiceSheet({ open, view, levels, servers, serverId, onSelect
     setDetails(!details);
   };
 
+  const errorDetail = view.error && liveVoiceErrorDetail(view.error, google);
   const errors = <>
     {view.error ? (
       <View style={styles.notice}>
         <Text style={styles.danger} accessibilityRole="alert">{liveVoiceErrorText(view.error.code, google)}</Text>
-        {view.error.detail ? <Text selectable style={styles.detail}>{view.error.detail}</Text> : null}
+        {errorDetail ? <Text selectable style={styles.detail}>{errorDetail}</Text> : null}
         <Action title={m.sync_retry()} onPress={onRetry} />
       </View>
     ) : null}
@@ -291,7 +292,7 @@ export function LiveVoiceSheet({ open, view, levels, servers, serverId, onSelect
         <Action title={m.sync_retry()} onPress={onRetry} />
       </View>
     ) : null}
-    {state?.error ? <Text selectable style={styles.danger} accessibilityRole="alert">{state.error.text}</Text> : null}
+    {state?.error && state.error.text !== view.error?.detail ? <Text selectable style={styles.danger} accessibilityRole="alert">{state.error.text}</Text> : null}
   </>;
 
   // Antes de ligar, o centro diz se dá para ligar; a falha de carga ocupa o lugar do estado.

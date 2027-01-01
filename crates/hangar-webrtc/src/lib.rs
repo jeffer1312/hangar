@@ -4,9 +4,10 @@
 mod pcm;
 mod peer;
 mod resample;
+mod stun;
 
 pub use pcm::{PcmPort, PortClock};
-pub use peer::{Answer, Offer, Port, RtcError, RtcEvent, answer, local_ip_to, offer, offer_on, offered_ips, route_ip, run, run_answer};
+pub use peer::{Answer, Offer, Port, RtcError, RtcEvent, answer, has_public_address, local_ip_to, offer, offer_on, offer_to, offered_ips, route_ip, run, run_answer};
 pub use resample::Resampler;
 
 /// A taxa do Opus no realtime.

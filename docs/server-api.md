@@ -56,6 +56,26 @@ sai a lista inteira. Vale igual para convidado, sobre as linhas que ele vê.
 das sessões nascem, para ler) e `PUT` grava `name` e/ou `folder` (`""` volta à padrão). `POST /api/sessions` com
 `assistant_folder: true` e `name`, sem `cwd`, abre em `<base>/<name>`, criada se faltar.
 
+**Aparência do Assistente (somente o dono):** guardada em `~/.hangar/assistant/look/` da máquina em que o Assistente roda; o `look.json` também se edita à mão.
+`GET /api/assistant/look` devolve `{look, rev, error, characters, images, undo}`: `characters` traz os ids dos personagens prontos, `images` os arquivos
+da pessoa e `undo` o id da mudança que o Desfazer volta agora (`null` quando não há ou algo mudou depois). Com o arquivo quebrado, `error` é `{line, message}` e `look`, a última
+aparência que funcionou. Toda mudança manda o `rev` que leu e recebe a aparência nova no mesmo formato.
+
+| Rota | O que faz |
+| --- | --- |
+| `PATCH /api/assistant/look` | `{rev, character?, accent?, surface?, background?, personality?, pieces?}`; campo ausente fica como está |
+| `POST /api/assistant/look/undo` | `{id}`: volta a última mudança |
+| `POST /api/assistant/look/restore` | `{rev}`: troca o arquivo quebrado pelo último que funcionou; o Desfazer devolve o quebrado |
+| `GET` e `PUT /api/assistant/look/personality` | `{text, rev}`, até 2.000 caracteres, com `rev` próprio |
+| `POST /api/assistant/look/images` | o arquivo cru no corpo (PNG, JPEG ou WebP, até 10 MB), reduzido a 2048 px de lado; responde `{file}`, que vale como `background` e, com `own:` na frente, como `character` |
+| `GET` e `DELETE /api/assistant/look/images/{file}` | a imagem, com `ETag` e o nome codificado na URL; apagar a que está em uso volta o personagem ao orbe ou tira o fundo |
+| `GET /api/assistant/look/characters/{id}` | o desenho do personagem pronto, com `ETag`; o `orb` é desenhado pelo app |
+
+Recusas: 409 `look_changed` (outro mudou antes), 409 `look_invalid` (arquivo quebrado), 404 `look_undo_missing`, `look_image_missing` e `look_character_missing`, 400
+`look_image_name` e `look_personality_too_long`, 413 `look_image_too_large` (arquivo) e `look_image_dimensions` (lado ou total de pixels), 415 `look_image_unsupported`, 503 `look_unavailable`. O evento `assistant` da lista do dono traz
+`look_rev`, um valor que muda quando o `look.json`, o `personality.md`, a lista de arquivos de `images/` ou o `undo` mudam, também por um editor: a tela relê. Ele não é o `rev`
+dos pedidos, e falta até a primeira leitura da aparência e do banco do Assistente.
+
 **Sessões de todos os PCs (somente o dono):** `GET /api/fleet/sessions` devolve `{machines: [{id, name?, this_machine, online, error?, sessions}]}`, esta
 máquina primeiro e depois cada PC ativo do `peers.json`. `sessions` traz as linhas de `GET /api/sessions` como cada PC as deu, e `name` é o rótulo do
 perfil da máquina. O PC cuja lista não veio aparece com `online: false`, o motivo em `error` e `sessions` vazia; se a lista que falhou é a daqui, vem
@@ -117,7 +137,7 @@ Veja [os horários, destinos e a retomada](USAGE.md#tarefas-agendadas).
 do Google ao Codex, se a `codex_account` gravada já não existe, vale a `default` (ou a primeira visível) e a resposta traz a que ficou; nos
 outros casos, conta que não existe volta 400 `unknown_account`. Convidado não vê
 `provider` nem `providers` e usa sempre o Codex. No WebSocket `/api/voice`, a abertura recusa com `error{code}` `google_missing`,
-`google_signed_out` ou `google_terms`, e a chamada do Google acaba com `network` (sem caminho direto entre o aparelho e o servidor), `google_open` (a voz
+`google_signed_out` ou `google_terms`. A chamada do Codex acaba com `account_without_voice` quando a conta do ChatGPT não tem a voz (plano grátis). A do Google acaba com `network` (sem caminho direto entre o aparelho e o servidor), `google_open` (a voz
 não abriu) ou `google_closed` (o `agy` encerrou a conversa). A oferta e a resposta WebRTC têm o mesmo formato nos dois fornecedores.
 
 `error` do `state` (`{"code", "text"}` ou `null`) vem da chamada ou de uma ação. O de uma ação some na fala seguinte dele;

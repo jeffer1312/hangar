@@ -1322,8 +1322,11 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   (`hangar-voice/src/google/`, `Voice::start_google`) entrega os mesmos `VoiceEvent` e aceita os mesmos comandos: o
   `Controller`, as ferramentas e as telas não sabem quem fala. Fornecedor que não abre nunca cai no outro: a chamada
   acaba com o código do motivo.
-  - **Caminho do áudio.** O servidor responde a oferta do aparelho (`hangar_webrtc::answer`, só endereços diretos: LAN,
-    VPN ou loopback, sem servidor de repasse) e liga o som ao `hangar-agy-mic`. Sem caminho UDP entre os dois, `network`.
+  - **Caminho do áudio.** O servidor responde a oferta do aparelho (`hangar_webrtc::answer`) e liga o som ao `hangar-agy-mic`. A
+    oferta leva os endereços do aparelho, e é por eles que o servidor chama primeiro: sem isso o firewall dele recusa o áudio
+    que chega. Aparelho e servidor perguntam o endereço na internet a um servidor STUN público (Cloudflare e Google), só onde esta voz existe, e
+    se ligam de redes diferentes; não há servidor de repasse. Sem caminho UDP entre os dois, `network`.
+    [Medição](#voz-do-google-de-outra-rede-e-conta-sem-voz-01012027).
   - **O `agy` da chamada** roda com `--model gemini-4-neon-low` na pasta `~/.hangar/voice-call-<porta>`, sem ferramenta de comando,
     arquivo ou internet, só com o MCP `/mcp/voice/`. No Linux e no macOS, num tmux só dele (`hangar-voice-call-<porta>`); no
     Windows, num ConPTY aberto pelo servidor (`hangar_terminal_pty::console`), sem `env -i` nem tmux, e ele morre com o
@@ -1911,6 +1914,20 @@ alto-falante de verdade, que depende do cancelamento de eco do aparelho.
 
 **Fora:** escolher a voz do Gemini. O `agy` tem `userSettings.voiceName` (Kore, Charon, Puck, Aoede, Fenrir, Leda, Orus,
 Zephyr), mas não foi provado, e o Hangar não altera o `config.json` do dono; o `GET` não traz lista de vozes para o Google.
+
+## Voz do Google de outra rede e conta sem voz (01/01/2027)
+
+Duas falhas do dono no iPhone, com o notebook (Linux, UFW ligado) na mesma rede Wi-Fi.
+
+- **Google, `network` em 3 de 3 chamadas.** A oferta do celular saía do `createOffer`, sem endereço nenhum, e o servidor não tinha quem
+  chamar. O UFW descartou 6 de 6 pacotes UDP mandados da mesma rede a portas altas do notebook. Com o endereço na oferta, o servidor manda o primeiro
+  pacote, e a resposta volta pela conexão que ele abriu.
+- **Outra rede.** A rede do dono manteve a mesma porta de saída para três servidores STUN, em 3 de 3 sockets, que é o que a ligação direta
+  pede. Rede de celular ou de empresa que troca a porta a cada destino continua sem caminho.
+- **Codex, 404 em `/backend-api/codex/realtime/calls`.** No `codex-cli` 0.180.0, a conta `free` deu 404 em 2 de 2 aberturas, pela notificação `thread/realtime/error`, e a `pro`
+  devolveu o SDP na primeira. Vira `account_without_voice`.
+
+**Sem prova ainda:** chamada real num celular depois da correção, na mesma rede e pelo 4G/5G.
 
 ## Marca de recarga sem reler os arquivos (26/12/2026)
 

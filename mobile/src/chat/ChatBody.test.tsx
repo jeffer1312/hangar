@@ -150,9 +150,9 @@ vi.mock('./LoopChip', () => ({ LoopChip: () => null }));
 vi.mock('./MessageList', () => ({ MessageList: ({ maxReading, floating, optionsSlot }: { maxReading?: number; floating?: ReactNode; optionsSlot?: ReactNode }) =>
   createElement('section', { 'data-max-reading': maxReading }, floating, optionsSlot) }));
 vi.mock('./ComposerField', () => ({
-  ComposerDock: ({ children, onLayout }: { children: ReactNode; onLayout?: typeof h.dockLayout }) => {
+  ComposerDock: ({ notices, children, onLayout }: { notices?: ReactNode; children: ReactNode; onLayout?: typeof h.dockLayout }) => {
     h.dockLayout = onLayout;
-    return children;
+    return createElement(Fragment, null, notices, children);
   },
   ComposerViewport: ({ above, children }: { above?: ReactNode; children: ReactNode }) => createElement(Fragment, null, above, children),
 }));

@@ -60,8 +60,6 @@ pub const FIELDS: &[OpenField] = &[
     field("subagent", "subagent", &["--como-subagente"], false),
     // `auto` pede a escolha da máquina; omitido, abre nesta.
     field("machine", "machine", &["--machine", "nb"], false),
-    // Omitido = sessão normal: nenhum padrão salvo transforma uma sessão em sessão de bancada.
-    field("bench_env", "bench_env", &["--bench-env", "clean"], false),
 ];
 
 /// Como o `hangar-send --new` diz o `false` explícito de um campo `server_default` booleano: sem ele, o omitido
@@ -86,6 +84,7 @@ pub const SERVER_ONLY: &[(&str, &str)] = &[
     ("prewarm", "a reserva pré-aquecida existe só com a tela de criar aberta"),
     ("engine_binding", "confere o vínculo da conta do motor que a tela de criar mostrou; CLI e MCP não mostram vínculo"),
     ("placed", "marca o corpo que outra máquina encaminhou pela escolha de máquina; só o servidor o põe"),
+    ("bench_env", "a sessão da bancada só nasce da rodada que o dono começa na tela; o servidor recusa o pedido de agente"),
     ("bench_isolation", "o envelope de leitura da bancada sai das pastas da rodada, que só o hangar-bench conhece"),
 ];
 

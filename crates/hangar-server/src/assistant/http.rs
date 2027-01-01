@@ -88,6 +88,9 @@ async fn route(State(routes): State<Arc<Routes>>, ConnectInfo(peer): ConnectInfo
         if let Some(rest) = req.uri().path().strip_prefix("/api/assistant/uploads").map(str::to_owned) {
             break 'r uploads(&routes.st, &rest, req).await;
         }
+        if let Some(rest) = req.uri().path().strip_prefix("/api/assistant/look").filter(|rest| rest.is_empty() || rest.starts_with('/')).map(str::to_owned) {
+            break 'r super::look::handle(&routes.st, &rest, req).await;
+        }
         match handle(&routes, req).await {
             Ok(value) => hangar_core::http::json_response(StatusCode::OK, value),
             Err(error) => failure(&error),
@@ -1518,12 +1521,12 @@ async fn optional_body<T: DeserializeOwned + Default>(req: Request) -> Result<T,
     serde_json::from_slice(&raw).map_err(|_| Error::invalid("corpo inválido"))
 }
 
-async fn body<T: DeserializeOwned>(req: Request) -> Result<T, Error> {
+pub(super) async fn body<T: DeserializeOwned>(req: Request) -> Result<T, Error> {
     let raw = axum::body::to_bytes(req.into_body(), BODY_MAX).await.map_err(|_| Error::invalid("corpo grande demais ou ilegível"))?;
-    serde_json::from_slice(&raw).map_err(|_| Error::invalid("corpo inválido"))
+    serde_json::from_slice(&raw).map_err(|error| Error::invalid(format!("corpo inválido: {error}")))
 }
 
-fn failure(error: &Error) -> Response {
+pub(super) fn failure(error: &Error) -> Response {
     let status = StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     hangar_core::http::detail(status, error.code, &error.message, json!({}))
 }

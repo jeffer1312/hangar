@@ -619,6 +619,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
   // Só o stream da sessão diz `dead`: aí não há para quem escrever, o composer vira o aviso.
   const dead = stateEvent?.state === 'dead';
   const modsCanMount = !servidorSumiu && !codexPreThread && !dead && fetchedSession !== null;
+  const canWrite = modsCanMount && !orq && !soLeitura;
   // Com a orbe da voz acima do campo a conversa acaba antes dela, em vez de passar por baixo.
   const voiceShown = useVoiceOrbShown();
   const overlayH = voiceShown || modsH > 0 || modsShown && modsCanMount ? 0 : dockH;
@@ -925,7 +926,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
           setDockH(layout.height);
           // No tablet os painéis podem deixar a conversa mais estreita que a tela do celular.
           setRoomyComposer(layout.width >= 360);
-        }}>
+        }} hasBox={canWrite} notices={<>
         {!servidorSumiu && !dead && stateEvent?.codex_commands?.length
           ? <CodexCommandsChip commands={stateEvent.codex_commands} onPress={onAbrirAgentes} /> : null}
         {sseRecusado && !servidorSumiu && !codexPreThread ? (
@@ -941,6 +942,8 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
         {!servidorSumiu ? <SessionVaultRequests serverId={serverId} name={name} /> : null}
         {!servidorSumiu ? <SessionIntegrationRequests serverId={serverId} name={name} /> : null}
         {!servidorSumiu ? <SessionOutboxRequests serverId={serverId} name={name} /> : null}
+        {canWrite ? <PairAccessRequestBanner serverId={serverId} name={name} /> : null}
+        </>}>
         <View testID="mods-dock" style={styles.modsDock} onLayout={(e) => setModsH(e.nativeEvent.layout.height)}>
           {modsCanMount
             ? <PluginUi key={rota} serverId={serverId} name={name} readOnly={soLeitura} /> : null}
@@ -970,23 +973,20 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
             ? <PairGuestCard serverId={serverId} name={name}
                 fallback={<Text style={styles.notice} accessibilityRole="text">{m.native_par_so_leitura()}</Text>} />
             : (
-              <>
-                <PairAccessRequestBanner serverId={serverId} name={name} />
-                <MemoComposer key={rota} serverId={serverId} name={name} roomy={roomyComposer} draft={draft?.route === rota ? draft.text : undefined}
-                          returned={returned?.route === rota ? returned.value : undefined}
-                          onReturnedAdopted={onReturnedAdopted}
-                          settingsRequest={settingsRequest?.route === rota ? settingsRequest : null}
-                          onSettingsRequestConsumed={consumeSettingsRequest}
-                          firstInputId={firstInput?.id} firstInputSent={firstInput?.phase === 'sent'} sessionProvider={provider}
-                          headless={headless} onStop={handleStop} stopping={stopping} queuePanel={queuePanel} />
-              </>
+              <MemoComposer key={rota} serverId={serverId} name={name} roomy={roomyComposer} draft={draft?.route === rota ? draft.text : undefined}
+                        returned={returned?.route === rota ? returned.value : undefined}
+                        onReturnedAdopted={onReturnedAdopted}
+                        settingsRequest={settingsRequest?.route === rota ? settingsRequest : null}
+                        onSettingsRequestConsumed={consumeSettingsRequest}
+                        firstInputId={firstInput?.id} firstInputSent={firstInput?.phase === 'sent'} sessionProvider={provider}
+                        headless={headless} onStop={handleStop} stopping={stopping} queuePanel={queuePanel} />
             )
           : null}
         </ComposerDock>
         <SendFlightLayer route={flightRoute(serverId, name)} />
         </ComposerViewport>
         {/* Linha de status do app de PC, colada embaixo da caixa e fora da área que a conversa cobre. */}
-        {!servidorSumiu && !codexPreThread && fetchedSession !== null && !orq && !soLeitura && !dead
+        {canWrite
           ? <ComposerStatusLine key={`status:${rota}`} serverId={serverId} name={name} onOpenSettings={openSettings} onOpenRepo={owner ? openRepo : undefined} />
           : null}
       </KeyboardAvoidingView>

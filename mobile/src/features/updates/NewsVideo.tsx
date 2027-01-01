@@ -72,7 +72,8 @@ export function NewsVideo({ video, title }: { video: UpdateNewsVideo; title: str
         accessibilityRole="button" accessibilityLabel={m.update_news_video_watch_label({ title, length })}
         style={({ pressed }) => [styles.frame, pressed && !still && styles.pressed]}>
         <Image source={{ uri: video.poster }} style={StyleSheet.absoluteFill} contentFit="cover" accessible={false} />
-        {still ? null : <VideoView player={player} style={StyleSheet.absoluteFill} nativeControls={false} contentFit="cover"
+        {/* Com o visor aberto a prévia sai: duas superfícies de vídeo na mesma janela do Android se misturam. */}
+        {still || viewer ? null : <VideoView player={player} style={StyleSheet.absoluteFill} nativeControls={false} contentFit="cover"
           allowsPictureInPicture={false} pointerEvents="none" />}
         <Svg style={StyleSheet.absoluteFill} viewBox="0 0 100 100" preserveAspectRatio="none" pointerEvents="none">
           <Defs>

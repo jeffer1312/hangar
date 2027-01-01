@@ -5,7 +5,7 @@ pub mod rtc;
 
 use crate::{api::Api, ws::{self, TextEvent, TextSocket}};
 use serde_json::{Value, json};
-use std::{sync::{Arc, atomic::{AtomicBool, Ordering}}, time::{Duration, Instant}};
+use std::{net::SocketAddr, sync::{Arc, atomic::{AtomicBool, Ordering}}, time::{Duration, Instant}};
 use tokio::{runtime::Handle, sync::{Notify, mpsc}};
 
 pub enum Phase { Connecting, Live, Closed }
@@ -38,18 +38,20 @@ const STOP_WAIT: Duration = Duration::from_secs(2);
 /// Conexão que cai antes disso ao vivo encerra: evita laço de ofertas quando a sessão de áudio morre logo ao abrir.
 const STABLE_LIVE: Duration = Duration::from_secs(10);
 const RESUME_WITHIN: Duration = Duration::from_secs(30);
+/// Sem rede, a busca do nome do servidor pode passar do prazo da retomada.
+const NAME_WITHIN: Duration = Duration::from_secs(1);
 
 const CAPS: [&str; 5] = ["switch_session", "hangar_actions", "hangar_action", "read_screen", "click_screen"];
 
 impl Voice {
     /// `token`: credencial da conexão de `api`. `screen`: (chave da máquina, nome) da sessão na tela. `actions`: catálogo
-    /// das ações de tela que o Jev do servidor oferece.
-    pub fn start(runtime: &Handle, api: &Api, token: String, screen: Option<(String, String)>, actions: Value,
+    /// das ações de tela que o Jev do servidor oferece. `to_server`: o áudio vai ao servidor, e não à OpenAI.
+    pub fn start(runtime: &Handle, api: &Api, token: String, screen: Option<(String, String)>, actions: Value, to_server: bool,
         events: async_channel::Sender<VoiceEvent>) -> Voice {
         let (commands, inbox) = mpsc::unbounded_channel();
         let (muted, stop) = (Arc::new(AtomicBool::new(false)), Arc::new(Notify::new()));
         let pause = Arc::new(audio::SpeechPause::default());
-        let setup = Setup { api: api.clone(), token, screen, actions };
+        let setup = Setup { api: api.clone(), token, screen, actions, to_server };
         runtime.spawn(call(setup, events, inbox, muted.clone(), pause.clone(), stop.clone()));
         Voice { commands, muted, pause, stop }
     }
@@ -70,7 +72,7 @@ impl Drop for Voice { fn drop(&mut self) { self.stop(); } }
 /// Diário da voz. Nunca recebe fala, transcrição, texto de pedido nem argumentos de ferramenta.
 pub(crate) fn log(text: impl AsRef<str>) { crate::log_line(&format!("voice: {}", text.as_ref())); }
 
-struct Setup { api: Api, token: String, screen: Option<(String, String)>, actions: Value }
+struct Setup { api: Api, token: String, screen: Option<(String, String)>, actions: Value, to_server: bool }
 
 pub(crate) fn host_of(address: &str) -> Option<String> { url::Url::parse(address.trim()).ok()?.host_str().map(str::to_ascii_lowercase) }
 
@@ -143,11 +145,23 @@ async fn call(setup: Setup, events: async_channel::Sender<VoiceEvent>, mut inbox
     let _ = events.send(VoiceEvent::Phase(Phase::Closed)).await;
 }
 
+/// A oferta ao servidor leva também o endereço desta máquina até ele, que na VPN é outro.
+async fn offer_for(api: &Api, to_server: bool) -> Result<rtc::Offer, String> {
+    let url = api.endpoint(None, None);
+    let server = match (url.host_str(), url.port_or_known_default()) {
+        (Some(host), Some(port)) if to_server => tokio::time::timeout(NAME_WITHIN, tokio::net::lookup_host((host.trim_matches(['[', ']']), port))).await
+            .ok().and_then(Result::ok).and_then(|mut all| all.find(SocketAddr::is_ipv4)).map(|address| address.ip()),
+        _ => None,
+    };
+    tokio::task::spawn_blocking(move || if to_server { rtc::offer_to(server) } else { rtc::offer() }).await
+        .map_err(|_| "network".to_owned())?.map_err(|error| rtc_code(error).to_owned())
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_call(setup: Setup, events: &async_channel::Sender<VoiceEvent>, inbox: &mut mpsc::UnboundedReceiver<Command>, muted: &Arc<AtomicBool>,
     pause: &Arc<audio::SpeechPause>, stopped: &Arc<AtomicBool>, slot: &mut Option<TextSocket>, server_done: &mut bool, peer: &mut Option<std::thread::JoinHandle<()>>,
     detail: &mut Option<String>) -> Result<(), String> {
-    let Setup { api, token, screen, actions } = setup;
+    let Setup { api, token, screen, actions, to_server } = setup;
     let own = api.identity();
     let peers = read_peers(&api).await;
     let socket = slot.insert(TextSocket::open(&Handle::current(), &api, "/api/voice", token));
@@ -158,7 +172,7 @@ async fn run_call(setup: Setup, events: &async_channel::Sender<VoiceEvent>, inbo
         _ => return Err("connection_lost".to_owned()),
     }
     send(socket, json!({"type": "hello", "client": "native", "screen": screen_json(screen.as_ref(), &own, &peers), "caps": CAPS, "actions": actions}))?;
-    let offer = tokio::task::spawn_blocking(rtc::offer).await.map_err(|_| "network".to_owned())?.map_err(|error| rtc_code(error).to_owned())?;
+    let offer = offer_for(&api, to_server).await?;
     send(socket, json!({"type": "offer", "sdp": offer.sdp.clone()}))?;
     log(format!("offer sent bytes={}", offer.sdp.len()));
     let mut offer = Some(offer);
@@ -234,7 +248,7 @@ async fn run_call(setup: Setup, events: &async_channel::Sender<VoiceEvent>, inbo
                     resume_by = Some(tokio::time::Instant::now() + RESUME_WITHIN);
                     if let Some(old) = peer.take() && !matches!(tokio::task::spawn_blocking(move || old.join()).await, Ok(Ok(()))) { log("rtc thread join failed (panic)"); }
                     let _ = events.send(VoiceEvent::Phase(Phase::Connecting)).await;
-                    let fresh = tokio::task::spawn_blocking(rtc::offer).await.map_err(|_| "network".to_owned())?.map_err(|error| rtc_code(error).to_owned())?;
+                    let fresh = offer_for(&api, to_server).await?;
                     send(socket, json!({"type": "offer", "sdp": fresh.sdp.clone()}))?;
                     log(format!("offer sent bytes={}", fresh.sdp.len()));
                     offer = Some(fresh);

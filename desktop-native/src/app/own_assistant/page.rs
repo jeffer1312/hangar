@@ -338,6 +338,16 @@ impl Page {
     pub(super) fn hide(&self) { self.shown.set(false); if let Some(engine) = self.engine() { engine.hide(); } }
 
     fn heard(&mut self, event: Heard, cx: &mut Context<Self>) {
+        // A aba volta sozinha, no outro navegador. A faixa segue o caminho de toda falha dela, que abre a aba: as duas
+        // recomeçando juntas disputariam o login.
+        #[cfg(target_os = "linux")]
+        if !self.site.transparent && self.engine().is_some_and(|engine| engine.fell_back() && (matches!(event, Heard::Closed) || !engine.alive())) {
+            let window = self.window;
+            self.running = None;
+            return cx.spawn(async move |this, cx| {
+                let _ = cx.update_window(window, |_, window, cx| this.update(cx, |this, cx| this.start(window, cx)));
+            }).detach();
+        }
         match event {
             #[cfg(not(target_os = "macos"))]
             Heard::Frame => {

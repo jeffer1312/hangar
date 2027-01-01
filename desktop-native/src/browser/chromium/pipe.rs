@@ -185,6 +185,8 @@ pub struct Browser {
     ready: RefCell<Option<Ready>>,
     /// Sincronização inicial dos cookies do Ardia no perfil do painel (`None` quando desnecessária).
     ardia_sync: RefCell<Option<Shared<LocalBoxFuture<'static, ()>>>>,
+    /// O navegador do assistente que entrega textura da placa (`fluid`).
+    is_fluid: bool,
     /// Resposta de `Browser.getVersion` guardada no aperto de mão para configurar o User-Agent antes da 1ª navegação.
     version: RefCell<Value>,
     /// Sessões temporárias criadas pelo `Target.setAutoAttach` (targetId → sessionId) para aplicar o User-Agent antes
@@ -212,7 +214,7 @@ impl Kind {
         match self { Kind::Panel => 1.0, Kind::Pages | Kind::Assistant => launch::valid_scale(requested) }
     }
 
-    fn folder(self) -> &'static str { match self { Kind::Panel => "chromium", Kind::Pages => "chromium-pages", Kind::Assistant => "chromium-assistant" } }
+    pub(super) fn folder(self) -> &'static str { match self { Kind::Panel => "chromium", Kind::Pages => "chromium-pages", Kind::Assistant => "chromium-assistant" } }
 
     /// Só o painel baixa: as páginas da conversa e a do assistente recusam.
     fn downloads(self) -> bool { self == Kind::Panel }
@@ -470,12 +472,24 @@ impl Browser {
             }
         }
         // As páginas da conversa não fazem login: usam o shell leve quando instalado, mesmo com `full_chrome`/`ardia_browser` ligado.
-        let bin = if kind == Kind::Pages { launch::find_for(false)?.to_path_buf() } else { launch::find_panel()? };
-        let profile = Self::profile(kind)?;
+        let fluid = (kind == Kind::Assistant).then(super::fluid::find).flatten();
+        let folder = if fluid.is_some() { super::fluid::PROFILE } else { kind.folder() };
+        let profile = crate::appearance::dir().ok_or("sem pasta de configuracao do app")?.join(folder);
+        let bin = match fluid {
+            Some(bin) => bin,
+            None if kind == Kind::Pages => launch::find_for(false)?.to_path_buf(),
+            None => launch::find_panel()?,
+        };
         // Cookies trazidos do Chrome são do perfil do painel; o das páginas nem guarda login.
         let carry = (kind == Kind::Panel).then(|| super::carry::prepare(&profile)).flatten();
         let ardia = (kind == Kind::Panel).then(|| super::carry::prepare_ardia(&profile)).flatten();
-        let browser = Self::spawn(&bin, &profile, kind, scale, executor, background)?;
+        let browser = match Self::spawn(&bin, &profile, kind, scale, executor, background) {
+            Err(e) if super::fluid::is(&bin) => {
+                super::fluid::give_up(&e);
+                return Self::shared_async(executor, background, kind, requested_scale);
+            }
+            spawned => spawned?,
+        };
         let handshake = browser.handshake(&bin, background, kind).boxed_local().shared();
         if let Some(copy) = carry {
             let (ready, weak, profile, background) = (handshake.clone(), Rc::downgrade(&browser), profile.clone(), background.clone());
@@ -512,10 +526,11 @@ impl Browser {
         async move { if let Some(sync) = pending { sync.await; } }
     }
 
-    fn current(kind: Kind) -> Option<Rc<Browser>> { SHARED.with(|s| s.borrow()[kind as usize].upgrade()).filter(|b| b.alive()) }
+    /// Há um em uso, que o próximo pedido aproveita.
+    pub fn running(kind: Kind) -> bool { Self::current(kind).is_some() }
 
-    fn profile(kind: Kind) -> Result<std::path::PathBuf, String> {
-        crate::appearance::dir().map(|d| d.join(kind.folder())).ok_or_else(|| "sem pasta de configuracao do app".into())
+    fn current(kind: Kind) -> Option<Rc<Browser>> {
+        SHARED.with(|s| s.borrow()[kind as usize].upgrade()).filter(|b| b.alive() && !(b.is_fluid && super::fluid::failed()))
     }
 
     /// As chamadas saem já, nesta ordem: o `getTargets` chega antes de qualquer `createTarget` de quem vier depois, e
@@ -583,7 +598,7 @@ impl Browser {
             .spawn(move || read(launched.reader, &reading, &events))
             .map_err(|e| e.to_string())?;
         let browser = Rc::new(Browser {
-            wire, kind, scale, is_shell: launch::is_shell(bin), handlers: RefCell::default(), watchers: RefCell::default(),
+            wire, kind, scale, is_shell: launch::is_shell(bin), is_fluid: super::fluid::is(bin), handlers: RefCell::default(), watchers: RefCell::default(),
             initial: RefCell::default(), owned: RefCell::default(), crashed: RefCell::default(), ready: RefCell::new(None),
             ardia_sync: RefCell::new(None), version: RefCell::new(Value::Null), auto_sessions: RefCell::default(), proxied: RefCell::default(),
             downloads: RefCell::new(Downloads::new()), mic_origins: RefCell::default(), _drain: RefCell::new(None),
@@ -604,6 +619,8 @@ impl Browser {
     pub fn scale(&self) -> f32 { self.scale }
 
     pub fn is_shell(&self) -> bool { self.is_shell }
+
+    pub fn is_fluid(&self) -> bool { self.is_fluid }
 
     pub fn version(&self) -> Value { self.version.borrow().clone() }
 
@@ -871,6 +888,8 @@ impl Browser {
             download.state = model::DownloadState::Failed { reason: "o navegador fechou".into() };
             (owner.sink)(download);
         }
+        // Caiu sozinho: quem ouve o aviso já reabre no Chromium.
+        if self.is_fluid && !self.wire.asked.load(Ordering::SeqCst) { super::fluid::give_up(self.wire.gone.get().map_or("closed", String::as_str)); }
         self.notify(CLOSED, Value::Null);
     }
 
@@ -1208,7 +1227,7 @@ impl Session {
     pub(crate) fn contract_peer(id: &str) -> (Rc<Self>, std::io::PipeReader) {
         let (wire, reader) = tests::wire();
         let browser = Rc::new(Browser {
-            wire, kind: Kind::Panel, scale: 1.0, is_shell: true, handlers: RefCell::default(), watchers: RefCell::default(),
+            wire, kind: Kind::Panel, scale: 1.0, is_shell: true, is_fluid: false, handlers: RefCell::default(), watchers: RefCell::default(),
             initial: RefCell::default(), owned: RefCell::default(), crashed: RefCell::default(),
             ready: RefCell::default(), ardia_sync: RefCell::default(), version: RefCell::new(Value::Null), auto_sessions: RefCell::default(),
             proxied: RefCell::default(), downloads: RefCell::new(Downloads::new()), mic_origins: RefCell::default(), _drain: RefCell::default(),
@@ -1792,7 +1811,7 @@ mod tests {
     fn auto_attached_popup_gets_hangar_user_agent_before_resuming_and_detaches_on_release() {
         let (wire, reader) = wire();
         let browser = Browser {
-            wire: wire.clone(), kind: Kind::Panel, scale: 1.0, is_shell: true, handlers: RefCell::default(), watchers: RefCell::default(),
+            wire: wire.clone(), kind: Kind::Panel, scale: 1.0, is_shell: true, is_fluid: false, handlers: RefCell::default(), watchers: RefCell::default(),
             initial: RefCell::default(), owned: RefCell::default(), crashed: RefCell::default(),
             ready: RefCell::default(), ardia_sync: RefCell::default(),
             version: RefCell::new(json!({

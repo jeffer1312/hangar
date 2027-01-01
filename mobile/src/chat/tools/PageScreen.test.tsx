@@ -11,7 +11,7 @@ vi.mock('react-native-unistyles', async (original) => {
   const module = await original<typeof import('react-native-unistyles')>();
   return { ...module, useUnistyles: () => { const value = module.useUnistyles(); return { ...value, theme: new Proxy(value.theme, {}) }; } };
 });
-vi.mock('./pageDocument', () => ({ onlyInitial: () => true, usePageDocument: () => ({ state: 'ready', doc: '<html>page</html>', load: vi.fn(), params: {}, loadSource: route.loadSource }), usePageWebView: () => ({ web: null, applyTheme: vi.fn(), touched: vi.fn(), openLink: vi.fn() }) }));
+vi.mock('./pageDocument', () => ({ onlyInitial: () => true, usePageDocument: () => ({ state: 'ready', doc: '<html>page</html>', load: vi.fn(), params: {}, loadSource: route.loadSource }), usePageWebView: () => ({ web: null, applyHost: vi.fn(), touched: vi.fn(), openLink: vi.fn() }) }));
 vi.mock('../../stores/servers', () => ({ useServers: (select: (s: unknown) => unknown) => select({ servers: [] }) }));
 vi.mock('../../ui/Screen', () => ({ Screen: ({ children }: { children: ReactNode }) => children }));
 vi.mock('../../ui/Toast', () => ({ toast: { ok: vi.fn(), erro: vi.fn() } }));

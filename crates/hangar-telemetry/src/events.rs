@@ -273,7 +273,7 @@ pub fn mobile_screen(route: &str) -> Code {
 
 /// Como a chamada de voz acabou: sem falha (`stopped`), o aparelho ou o motor que sumiu, ou o código da falha que a encerrou.
 pub const VOICE_ENDS: &[&str] = &[
-    "stopped", "device_gone", "engine_gone", "microphone", "speaker", "app_server", "realtime", "network", "timeout",
+    "stopped", "device_gone", "engine_gone", "microphone", "speaker", "app_server", "realtime", "account_without_voice", "network", "timeout",
     "audio_stopped", "closed", "audio_lost", "google_open", "google_closed",
 ];
 
@@ -1128,6 +1128,7 @@ pub const MCP_CAUSES: &[&str] = &[
     "erro_corpo_invalido", "locate_timeout", "erro_aguarde_clear", "erro_sem_turno", "erro_par_endereco_ambiguo", "erro_par_encerrado", "session_transfer_busy",
     "server_id_missing", "peer_unknown", "peer_refused", "peer_transport", "peer_old_version", "peer_identity_mismatch",
     "headless_provider_unsupported", "invalid_target_name", "target_conflict", "remote_inherit_refused", "remote_account_unknown",
+    "bench_open_owner_only",
     "placement_forward_refused", "placement_machine_unknown", "placement_uncertain", "erro_nome_em_uso", "erro_cwd_inexistente",
     "erro_conta_sem_login", "erro_provedor_offline", "link_failed",
     "http_400", "http_403", "http_404", "http_409", "http_410", "http_422", "http_429", "http_500", "http_502", "http_503", "http_504",
