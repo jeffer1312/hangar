@@ -379,6 +379,10 @@ impl Repo {
         }
     }
 
+    pub(crate) fn into_remote_head(self) -> Option<String> {
+        self.remote_head
+    }
+
     fn published_base(&self, cwd: &str, base: &str, probe: &mut Probe) -> String {
         let Some(refs) = self.references.as_ref() else {
             return base.to_owned();

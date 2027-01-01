@@ -6,7 +6,7 @@ import { antigravityAccountLabel, antigravityLoginText } from '../accounts/antig
 import type { PillAction } from './QuietPill';
 import * as m from '@hangar/core/src/paraglide/messages';
 
-/** As linhas do menu "Conta do Google": as mesmas na criação de sessão e na animação da novidade. */
+/** As contas do Google como linhas de menu, para a animação da novidade. */
 export function antigravityAccountActions(accounts: readonly AntigravityAccount[], selected: string,
   leading?: (account: AntigravityAccount) => ReactNode): PillAction[] {
   return accounts.map((account) => ({

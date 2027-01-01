@@ -1633,11 +1633,12 @@ export interface FolderBranches {
   worktree_parent?: string | null;   // onde a worktree nova desta pasta nasce, sem o nome dela; servidor antigo não manda
   elsewhere?: Record<string, { path: string; main?: boolean }>;   // branch aberta em outra pasta do mesmo repositório
   upstreams?: Record<string, { upstream: string; ahead: number; behind: number }>;   // só as atrás da própria remota; servidor antigo não manda
+  main_base?: string | null;   // de onde um trabalho novo parte, com o remoto ("origin/main"); sem remoto ou servidor antigo, vazio
 }
 
-// Base padrão da branch nova: a atual, ou com HEAD solto a primeira branch local (o backend recusa base vazia).
+// Base padrão da branch nova: a principal do remoto. Sem ela, a atual, ou com HEAD solto a primeira local (o backend recusa base vazia).
 export function defaultBase(info: FolderBranches): string {
-  return info.current ?? info.branches[0] ?? '';
+  return info.main_base || (info.current ?? info.branches[0] ?? '');
 }
 
 // A mesma base, pela remota quando a local está atrás: a worktree nova nasce atualizada sem pull na pasta.
@@ -1664,6 +1665,33 @@ export function baseChoices(info: FolderBranches): { name: string; behind: numbe
     const up = upstreamOf(info, name);
     return [...(up ? [{ name: up.upstream, behind: 0 }] : []), { name, behind: up?.behind ?? 0 }];
   }).filter(({ name }) => !seen.has(name) && !!seen.add(name));
+}
+
+export interface BranchChoice {
+  name: string;   // o que vai no pedido
+  label: string;   // a principal aparece sem o remoto
+  kind: 'main' | 'current' | 'local' | 'remote';
+  behind: number;
+  elsewhere?: string;   // pasta onde ela também está aberta
+}
+
+// A tela de escolher de onde a cópia começa: a principal e a aberta em cima, todas as outras embaixo, inclusive as que só o remoto tem.
+export function branchChoices(info: FolderBranches, search = ''): { suggested: BranchChoice[]; rest: BranchChoice[] } {
+  const main = info.main_base || null;
+  const choice = (name: string, kind: BranchChoice['kind'], behind = 0): BranchChoice => {
+    const elsewhere = info.elsewhere && Object.prototype.hasOwnProperty.call(info.elsewhere, name) ? info.elsewhere[name].path : undefined;
+    return { name, label: kind === 'main' ? name.slice(name.indexOf('/') + 1) : name, kind, behind, ...(elsewhere ? { elsewhere } : {}) };
+  };
+  const all = [
+    ...(main ? [choice(main, 'main')] : []),
+    ...baseChoices(info).filter(({ name }) => name !== main).map(({ name, behind }) => choice(name, name === info.current ? 'current' : 'local', behind)),
+    // A principal que só existe no remoto já está em cima.
+    ...info.remotes.filter((name) => !main?.endsWith(`/${name}`)).map((name) => choice(name, 'remote')),
+  ];
+  const wanted = search.trim().toLowerCase();
+  const found = wanted ? all.filter(({ label }) => label.toLowerCase().includes(wanted)) : all;
+  const top = (one: BranchChoice) => one.kind === 'main' || one.kind === 'current';
+  return wanted ? { suggested: [], rest: found } : { suggested: found.filter(top), rest: found.filter((one) => !top(one)) };
 }
 
 // O que a worktree não leva ao partir da remota: os commits que só a branch local tem.
@@ -2730,7 +2758,7 @@ export async function getUpdateNotesEm(s: Server | null, fetcher?: typeof fetch)
 }
 
 /** Sobe junto com o `NEWS_APP_LEVEL` de `desktop-native/src/update/confirm.rs`. */
-export const NEWS_APP_LEVEL = 40;
+export const NEWS_APP_LEVEL = 41;
 
 /** Novidades das atualizações que este aparelho ainda não viu e este app sabe mostrar; `through` é o que marcar
  *  visto. Servidor sem a rota (404/405): `null`. */

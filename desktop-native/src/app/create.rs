@@ -3,16 +3,19 @@
 pub(super) mod choices;
 mod customizations;
 mod folder_git;
+mod menu_stage;
+mod menus;
 mod prewarm;
 pub(super) mod recents;
 mod resume;
 mod scheduled_launch;
 mod shortcuts;
-#[cfg(test)]
-mod default_tests;
 
 use super::*;
 use choices::{AccountDone, Catalog, Jev, Motor, QuotaLine};
+pub(in crate::app) use menu_stage::{ListMotion, RADIUS as MENU_RADIUS, WIDTH as MENU_WIDTH, pressable_over};
+pub(crate) use menu_stage::StageSample;
+pub(in crate::app) use menus::found_in;
 use resume::{ArchiveEntry, PreviewLine};
 use super::accounts::ModelChoice;
 use super::device::Remote;
@@ -101,7 +104,9 @@ pub(super) struct Checkout { current: Option<String>, branches: Vec<String>, rem
     /// Onde a worktree nova desta pasta nasce (sem o nome dela); servidor antigo não manda.
     #[serde(default)] worktree_parent: Option<String>,
     /// Só as branches atrás da própria remota; servidor antigo não manda.
-    #[serde(default)] upstreams: HashMap<String, Upstream> }
+    #[serde(default)] upstreams: HashMap<String, Upstream>,
+    /// De onde um trabalho novo parte, com o remoto ("origin/main"); sem remoto ou em servidor antigo, nada.
+    #[serde(default)] main_base: Option<String> }
 
 #[derive(Clone, Debug, Deserialize)]
 pub(super) struct Elsewhere { path: String, #[serde(default)] main: bool }
@@ -123,9 +128,10 @@ fn checkout_of(result: Result<Value, Failure>) -> Result<Option<Checkout>, Strin
     }
 }
 
-/// A base padrão da branch nova: a atual ou, com HEAD solto, a primeira local; atrás da remota de mesmo nome, parte dela.
-/// `feat` criada de `origin/main` tem nela o ponto de partida, não a própria versão publicada.
+/// A base padrão da branch nova: a principal do remoto. Sem ela, a atual ou, com HEAD solto, a primeira local; atrás da remota de
+/// mesmo nome, parte dela. `feat` criada de `origin/main` tem nela o ponto de partida, não a própria versão publicada.
 fn default_base(c: &Checkout) -> Option<String> {
+    if let Some(main) = c.main_base.as_ref().filter(|main| !main.is_empty()) { return Some(main.clone()); }
     let base = c.current.clone().or_else(|| c.branches.first().cloned())?;
     let same_name = c.upstreams.get(&base).filter(|up| up.upstream.ends_with(&format!("/{base}")));
     Some(same_name.map(|up| up.upstream.clone()).unwrap_or(base))
@@ -144,7 +150,37 @@ fn base_choices(c: &Checkout) -> Vec<(String, u64)> {
     }).filter(|(name, _)| seen.insert(name.clone())).collect()
 }
 
-/// O botão "Parte de": a tela e a novidade desenham o mesmo.
+/// A base como a pessoa a lê: a principal do remoto aparece sem o remoto.
+fn base_label<'a>(c: &Checkout, base: &'a str) -> &'a str {
+    if c.main_base.as_deref() == Some(base) { base.split_once('/').map_or(base, |(_, name)| name) } else { base }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BranchKind { Main, Current, Local, Remote }
+
+/// Uma branch da página de onde a cópia começa: `name` vai no pedido e `label` é o que se lê; `elsewhere` é a pasta onde ela também
+/// está aberta.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BranchChoice { name: String, label: String, kind: BranchKind, behind: u64, elsewhere: Option<String> }
+
+/// As sugeridas (a principal e a aberta na pasta) e todas as outras, inclusive as que só o remoto tem; com busca, uma lista só. É a
+/// `branchChoices` do `packages/core`.
+fn branch_choices(c: &Checkout, search: &str) -> (Vec<BranchChoice>, Vec<BranchChoice>) {
+    let main = c.main_base.as_deref().filter(|main| !main.is_empty());
+    let choice = |name: &str, kind: BranchKind, behind: u64| BranchChoice { name: name.to_owned(), label: base_label(c, name).to_owned(), kind, behind,
+        elsewhere: c.elsewhere.get(name).map(|at| at.path.clone()) };
+    let kind = |name: &str| if c.current.as_deref() == Some(name) { BranchKind::Current } else { BranchKind::Local };
+    let wanted = search.trim().to_lowercase();
+    let found = main.map(|main| choice(main, BranchKind::Main, 0)).into_iter()
+        .chain(base_choices(c).into_iter().filter(|(name, _)| Some(name.as_str()) != main).map(|(name, behind)| choice(&name, kind(&name), behind)))
+        // A principal que só existe no remoto já está em cima.
+        .chain(c.remotes.iter().filter(|name| main.is_none_or(|main| !main.ends_with(&format!("/{name}")))).map(|name| choice(name, BranchKind::Remote, 0)))
+        .filter(|choice| wanted.is_empty() || choice.label.to_lowercase().contains(&wanted));
+    if !wanted.is_empty() { return (Vec::new(), found.collect()); }
+    found.partition(|choice| matches!(choice.kind, BranchKind::Main | BranchKind::Current))
+}
+
+/// O botão "Parte de" da novidade `worktree-atualizada`, como a tela era quando ela saiu.
 pub(crate) fn base_button(id: &'static str, base: String) -> Button {
     Button::new(id).outline().small().w_full().label(base).dropdown_caret(true)
 }
@@ -183,7 +219,7 @@ fn mode_summary(headless: bool, codex: bool) -> &'static str {
     }
 }
 
-/// Uma base da lista, com quanto ela está atrás da remota.
+/// Uma base da lista daquela novidade, com quanto ela está atrás da remota.
 pub(crate) fn base_row(id: impl Into<ElementId>, on: bool, name: String, behind: u64) -> Button {
     let hint = if behind > 0 { tr("folder_git_behind").replace("{n}", &behind.to_string()) } else { String::new() };
     menu_row(id, on, name, hint)
@@ -561,6 +597,12 @@ pub(in crate::app) struct NewSession {
     access_open: bool,
     /// A busca dos menus de lista (máquina, modelo, conta, branch); a pasta usa a `query` da lista de pastas.
     menu_query: Entity<InputState>,
+    /// O foco do menu com palco aberto sem busca: o Tab segue para os cartões dele.
+    menu_focus: FocusHandle,
+    /// O palco do menu aberto: o relógio e a última escolha.
+    motion: menu_stage::MenuMotion,
+    /// A tela está na Central, onde a pasta e a branch têm a própria pílula: o menu de máquina traz só as máquinas.
+    central: bool,
     /// Os favoritos do seletor de modelos, relidos quando o menu do OpenCode abre.
     favorites: Option<Vec<String>>,
     offers: super::controls::offers::State,
@@ -587,10 +629,10 @@ pub(in crate::app) struct NewSession {
     worktrees: Remote<Vec<super::worktrees::WorktreeStatus>>,
     /// A worktree existente escolhida na pílula de branch: a sessão nasce nela.
     existing: Option<String>,
-    /// O menu de branch mostrando as worktrees que já existem, e nele as de subagente abertas.
+    /// O menu de branch na página das worktrees que já existem, e nela as de subagente abertas.
     picking: bool,
     agents_open: bool,
-    /// A lista de bases da worktree nova aberta no menu.
+    /// A página de qual branch a worktree nova parte aberta no menu.
     base_open: bool,
     /// Pasta e worktree pedidas de fora (página de worktrees) antes de as raízes chegarem.
     preset: Option<(String, Option<String>)>,
@@ -752,7 +794,7 @@ impl NewSession {
         let account_name = cx.new(|cx| InputState::new(window, cx).placeholder(tr("create_account_placeholder")));
         let menu_query = cx.new(|cx| InputState::new(window, cx).placeholder(tr("ctl_search")));
         let git_name = cx.new(|cx| InputState::new(window, cx).placeholder(tr("folder_git_name")));
-        let new_branch_name = cx.new(|cx| InputState::new(window, cx).placeholder(tr_shared("worktree_nome_branch", &[])));
+        let new_branch_name = cx.new(|cx| InputState::new(window, cx).placeholder(tr_shared("new_chat_where_name_auto", &[])));
         let customizations_search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("create_customizations_search")));
         // Com a pasta escolhida e o formulário à vista, o Enter na busca e no Nome começa a sessão, como o botão de baixo.
         let send: PickerSend = {
@@ -805,7 +847,7 @@ impl NewSession {
         ];
         let prewarm = prewarm::Reserve::new(link.runtime.clone());
         let mut dialog = Self {
-            link, purpose: SessionDialogPurpose::Create, transfer_blocked: false, compact: false, pair: false, pair_name: String::new(), scheduled: false, scheduled_template: None, scheduled_original: None, scheduled_changed: HashSet::new(), menu: Default::default(), access_open: false, menu_query, favorites: None, offers: Default::default(), servers: Remote::default(),
+            link, purpose: SessionDialogPurpose::Create, transfer_blocked: false, compact: false, pair: false, pair_name: String::new(), scheduled: false, scheduled_template: None, scheduled_original: None, scheduled_changed: HashSet::new(), menu: Default::default(), access_open: false, menu_query, menu_focus: cx.focus_handle().tab_stop(true), motion: Default::default(), central: false, favorites: None, offers: Default::default(), servers: Remote::default(),
             picker, picked: None, enter_repeat: false, create_when_ready: false, account_mode: Default::default(), send_after_agy: false, send_waiting: false, agy_send_ready: false,
             checkout: Remote::default(), branch: String::new(), worktrees: Remote::default(), existing: None, picking: false, agents_open: false, base_open: false,
             preset: None, new_branch: false, base: String::new(), new_branch_name,
@@ -1307,7 +1349,11 @@ impl NewSession {
 
     fn folder_event(&mut self, event: &FolderPickerEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            FolderPickerEvent::Picked(path) => self.picked_here(path.clone(), window, cx),
+            FolderPickerEvent::Picked(path) => {
+                let (open, changed) = (self.menu.get() == Some(Menu::Folder), self.picked.as_ref() != Some(path));
+                self.picked_here(path.clone(), window, cx);
+                if open && self.compact && !self.creating { self.land_folder(path, changed, cx); }
+            }
             // No menu compacto a raiz já é a pasta, com o menu ainda aberto.
             FolderPickerEvent::RootPicked(path) => {
                 if self.creating { return; }
@@ -2635,13 +2681,6 @@ fn machine_look(tag: Option<&super::tags::Tag>, id: &str) -> (IconName, Hsla) {
     (tag.map_or(IconName::Laptop, |t| super::tags::machine_icon(&t.icon)), color)
 }
 
-/// O quadrado da máquina no menu "Rodar em": o ícone na cor dela sobre um fundo da mesma cor, apagado.
-fn machine_tile(tag: Option<&super::tags::Tag>, id: &str) -> AnyElement {
-    let (icon, color) = machine_look(tag, id);
-    div().size(px(30.)).flex_shrink_0().rounded(px(8.)).bg(color.opacity(0.16)).flex().items_center().justify_center()
-        .child(chrome::small_icon(icon, 16., color)).into_any_element()
-}
-
 /// O grupo da conta pelo prefixo do id: as do CLIProxy entram no Codex, como na pílula de conta; prefixo fora dos agentes
 /// e das chaves de API (ou sem prefixo) cai num grupo só de outras contas, vazio.
 fn account_group(id: &str) -> &str {
@@ -2698,13 +2737,16 @@ impl NewSession {
         let leaving_account = self.menu.get() == Some(Menu::Account) && !(open && menu == Menu::Account);
         self.menu.set(open.then_some(menu));
         if leaving_account && self.leave_exhausted_account() { self.build_config_pick(window, cx); self.load_models(window, cx); }
-        if open && menu == Menu::Folder { self.picker.update(cx, |picker, cx| picker.focus_search(window, cx)); }
-        // No menu de branch a busca só aparece nas listas internas; quem as abre põe o foco nela.
+        if open { self.motion = menu_stage::MenuMotion::open(menu); }
+        if open && menu == Menu::Folder { self.picker.update(cx, |picker, cx| { picker.menu_opened(); picker.focus_search(window, cx); }); }
+        // No menu de branch a busca só aparece nas páginas internas; quem as abre põe o foco nela.
         else if open {
             self.prepare_menu_query(window, cx);
-            self.menu_query.update(cx, |input, cx| { input.set_value("", window, cx); if !matches!(menu, Menu::Branch | Menu::Mode) { input.focus(window, cx); } });
+            let searches = self.menu_searches(menu);
+            self.menu_query.update(cx, |input, cx| { input.set_value("", window, cx); if searches { input.focus(window, cx); } });
+            if !searches && menu != Menu::Mode { let focus = self.menu_focus.clone(); window.focus(&focus, cx); }
         }
-        // O menu da máquina traz também onde o agente trabalha: abre com o mesmo começo do de branch.
+        // O menu da máquina pode trazer também onde o agente trabalha: abre com o mesmo começo do de branch.
         if open && (menu == Menu::Branch || menu == Menu::Machine && !self.no_project()) { (self.picking, self.base_open) = (false, false); self.git_opened(cx); }
         cx.notify();
     }
@@ -2810,14 +2852,14 @@ impl NewSession {
     pub(super) fn render_branch_pill(&self, cx: &mut Context<Self>) -> Option<Div> {
         // Branches que não vieram: o Git da pasta, com o erro e o tentar de novo, continua a um clique.
         let failed = self.checkout.value.as_ref().is_some_and(Result::is_err);
-        let text = self.branch_label(cx).or_else(|| self.git_label().filter(|_| failed).map(|(git, _)| git)).filter(|_| !self.no_project())?;
+        let text = self.branch_label().or_else(|| self.git_label().filter(|_| failed).map(|(git, _)| git)).filter(|_| !self.no_project())?;
         let held = self.holds_branch(cx);
         let colors = if held { [theme::warning_text(), theme::warning_text(), theme::warning().opacity(0.14)] }
             else { [theme::muted(), theme::faint(), transparent_black()] };
         let label = format!("{}: {text}", tr("create_checkout_branch"));
         Some(popup::anchor(div(), Menu::Branch.anchor()).child(tinted_button(Menu::Branch.anchor(), IconName::GitBranch, text, true, colors, cx)
             .selected(self.menu.get() == Some(Menu::Branch)).disabled(self.creating || self.checkout.loading).accessibility_label(label)
-            .when_some(self.branch_pill_label(cx), |button, tip| button.tooltip(tip))
+            .when_some(self.branch_pill_label(), |button, tip| button.tooltip(tip))
             .on_click(cx.listener(|this, _, window, cx| this.toggle_menu(Menu::Branch, window, cx)))))
     }
 
@@ -2854,22 +2896,24 @@ impl NewSession {
 
     /// As contas da máquina `key` sob o nome dela no menu: o logo do agente (ou o ícone da etiqueta) e o nome, até cinco.
     fn machine_accounts(&self, key: &str) -> Option<AnyElement> {
-        // Um item por agente: o nome da conta quando é uma, "N contas" quando são mais. Nenhum agente some: sem espaço, os
+        // Um item por agente, com o selo dele: o nome da conta quando é uma, "N contas" quando são mais. Nenhum agente some: sem espaço, os
         // nomes encolhem com "…" e, se ainda não couber, a linha quebra. A lista inteira fica na dica da linha.
         let groups = account_groups(&self.tags.get(key)?.accounts);
         if groups.is_empty() { return None; }
-        Some(div().w_full().min_w_0().overflow_hidden().flex().flex_wrap().items_center().gap_x(px(10.)).gap_y(px(2.))
-            .text_xs().text_color(theme::muted())
+        Some(div().w_full().min_w_0().overflow_hidden().flex().flex_wrap().items_center().gap_x(px(12.)).gap_y(px(4.))
+            .text_size(px(12.5)).text_color(theme::muted())
             .children(groups.into_iter().map(|(provider, names)| {
+                let seal = |icon: IconName| div().size(px(16.)).rounded(px(4.)).bg(theme::text().opacity(0.14)).flex().items_center().justify_center()
+                    .child(chrome::small_icon(icon, 11., theme::muted()));
                 let mark = match provider.as_str() {
-                    "chave" => chrome::small_icon(IconName::KeyRound, 11., theme::muted()).into_any_element(),
-                    "" => chrome::small_icon(IconName::CreditCard, 11., theme::muted()).into_any_element(),
-                    p => super::tags::provider_mark(p, 11., theme::muted()),
+                    "chave" => seal(IconName::KeyRound),
+                    "" => seal(IconName::CreditCard),
+                    p => chrome::provider_glyph(p, 16.),
                 };
                 // "N contas" e os logos nunca encolhem; só o nome de uma conta cede, guardando umas três letras e o "…".
                 let single = names.len() == 1;
                 let text = if single { names[0].clone() } else { tr("new_chat_machine_accounts").replace("{n}", &names.len().to_string()) };
-                div().flex().items_center().gap(px(4.))
+                div().flex().items_center().gap(px(5.))
                     .map(|el| if single { el.min_w(px(46.)).flex_shrink_1() } else { el.flex_shrink_0() })
                     .child(div().flex_shrink_0().child(mark))
                     .child(if single { div().min_w(px(30.)).truncate().child(text) } else { div().whitespace_nowrap().child(text) })
@@ -2899,7 +2943,7 @@ impl NewSession {
     fn place_label(&self) -> Option<String> {
         match (self.checkout.loading, self.checkout.ok()) {
             (true, _) => Some(tr("create_checkout_loading")),
-            (false, Some(Some(_))) if self.new_branch || !self.branch.is_empty() => Some(tr("new_chat_place_new")),
+            (false, Some(Some(_))) if self.new_branch || !self.branch.is_empty() => Some(self.copy_label()),
             (false, Some(Some(_))) if self.existing.is_some() =>
                 Some(tr_shared("worktree_menu_pill_existente", &[("nome", self.existing.as_deref().map(basename).unwrap_or_default())])),
             (false, Some(Some(_))) => Some(tr("new_chat_place_here")),
@@ -2947,7 +2991,7 @@ impl NewSession {
         let text = place.map_or_else(|| machine.clone(), |place| format!("{machine} · {place}"));
         div().flex().items_center().gap(px(2.)).when(!central, |el| el.pt(px(2.)).pl(px(6.)))
             .child(mark_pill(Menu::Machine, open == Some(Menu::Machine), machine_mark(tag.as_ref(), &mark_id, 14.), text, None, tr("new_chat_where"),
-                self.machine_pill_tip(cx), self.pair && self.picked.is_none(), cx))
+                self.machine_pill_tip(), self.pair && self.picked.is_none(), cx))
             .children(self.render_rule_offer(cx))
             .children(account.map(|(label, aria)| {
                 let label = badge.as_ref().map(|b| b.name.trim()).filter(|n| !n.is_empty()).map_or(label, str::to_owned);
@@ -2965,10 +3009,10 @@ impl NewSession {
     }
 
     /// A dica da pílula de máquina: o motivo da sugestão, enquanto a máquina é a sugerida, e a branch.
-    fn machine_pill_tip(&self, cx: &App) -> Option<String> {
+    fn machine_pill_tip(&self) -> Option<String> {
         let reason = self.machine_reason(&self.here_key()).filter(|_| self.taken_offer().is_none());
         let rule = self.taken_offer().map(|offer| offer.notice(&self.machine_title(&offer.key)));
-        let lines = [reason, rule, self.branch_pill_label(cx).filter(|_| !self.no_project())].into_iter().flatten().collect::<Vec<_>>();
+        let lines = [reason, rule, self.branch_pill_label().filter(|_| !self.no_project())].into_iter().flatten().collect::<Vec<_>>();
         (!lines.is_empty()).then(|| lines.join("\n"))
     }
 
@@ -2990,11 +3034,11 @@ impl NewSession {
     }
 
     /// A pílula única de branch: onde o agente trabalha e, depois, a situação do Git da pasta.
-    fn branch_pill_label(&self, cx: &App) -> Option<String> {
+    fn branch_pill_label(&self) -> Option<String> {
         // O resumo do Git é da pasta: a worktree que parte da remota não está atrás dela.
         let from_upstream = self.new_branch && self.checkout.ok().and_then(Option::as_ref)
             .is_some_and(|c| !c.branches.contains(&self.chosen_base()));
-        match (self.branch_label(cx), self.git_label()) {
+        match (self.branch_label(), self.git_label()) {
             (Some(branch), Some((_, false))) if from_upstream => Some(branch),
             (Some(branch), Some((git, false))) => Some(format!("{branch} · {git}")),
             (Some(branch), _) => Some(branch),
@@ -3002,16 +3046,17 @@ impl NewSession {
         }
     }
 
+    /// A cópia nova na pílula, pela branch de onde ela parte; repositório sem nenhuma branch ainda só diz que é nova.
+    fn copy_label(&self) -> String {
+        let base = self.base_shown();
+        if base.is_empty() { tr("new_chat_place_new") } else { tr_shared("new_chat_pill_copy", &[("branch", &base)]) }
+    }
+
     /// O texto da pílula de branch (e do campo no formulário): a pasta principal, a worktree escolhida ou a nova.
-    fn branch_label(&self, cx: &App) -> Option<String> {
+    fn branch_label(&self) -> Option<String> {
         match (self.checkout.loading, self.checkout.ok()) {
             (true, _) => Some(tr("create_checkout_loading")),
-            (false, Some(Some(_))) if self.new_branch => {
-                let typed = self.new_branch_name.read(cx).value().trim().to_string();
-                let branch = if typed.is_empty() { tr_shared("worktree_menu_nome_sessao", &[]) } else { typed };
-                Some(tr_shared("worktree_menu_pill_nova", &[("branch", &branch)]))
-            }
-            (false, Some(Some(_))) if !self.branch.is_empty() => Some(tr_shared("worktree_menu_pill_nova", &[("branch", &self.branch)])),
+            (false, Some(Some(_))) if self.new_branch || !self.branch.is_empty() => Some(self.copy_label()),
             (false, Some(Some(_))) if self.existing.is_some() =>
                 Some(tr_shared("worktree_menu_pill_existente", &[("nome", self.existing.as_deref().map(basename).unwrap_or_default())])),
             (false, Some(Some(checkout))) => Some(checkout.current.clone().unwrap_or_else(|| tr("create_checkout_current"))),
@@ -3023,7 +3068,7 @@ impl NewSession {
     fn render_branch_field(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let failed = self.checkout.value.as_ref().filter(|_| !self.checkout.loading).and_then(|v| v.as_ref().err())
             .map(|e| alert("create-checkout-error", tr("create_checkout_failed").replace("{reason}", e)));
-        let branch = self.branch_pill_label(cx);
+        let branch = self.branch_pill_label();
         if branch.is_none() && failed.is_none() { return None; }
         let opened = self.menu.get();
         let trigger = |id: &'static str, icon: IconName, text: String, aria: String, disabled: bool| Button::new(id).outline()
@@ -3032,7 +3077,7 @@ impl NewSession {
                 .child(chrome::small_icon(icon, 14., theme::faint()))
                 .child(div().flex_1().min_w_0().truncate().text_sm().child(text))
                 .child(chrome::small_icon(IconName::ChevronDown, 12., theme::faint())));
-        let popover = |id: &'static str, menu: Menu, width: f32, button: Button, cx: &mut Context<Self>| {
+        let popover = |id: &'static str, menu: Menu, button: Button, cx: &mut Context<Self>| {
             let view = cx.entity();
             // A superfície do kit sai (fundo, sombra, margem) e entra a dos menus do compositor: vidro, não bloco opaco.
             Popover::new(id).anchor(Anchor::TopLeft).open(opened == Some(menu)).bg(transparent_black()).shadow(Vec::new()).p_0()
@@ -3041,9 +3086,9 @@ impl NewSession {
                 }) })
                 .trigger(button)
                 .content(move |_, _, cx| view.update(cx, |this, cx|
-                    chrome::popover(div().w(px(width)).child(this.render_menu(menu, px(480.), cx)).into_any_element(), false)))
+                    chrome::popover_rounded(div().w(px(MENU_WIDTH)).child(this.render_menu(menu, px(480.), cx)), MENU_RADIUS)))
         };
-        let branch = branch.map(|text| popover("create-branch-menu", Menu::Branch, 416.,
+        let branch = branch.map(|text| popover("create-branch-menu", Menu::Branch,
             trigger("create-branch", IconName::GitBranch, text, tr("create_checkout_branch"), self.checkout.loading).w_full(), cx));
         Some(div().flex().flex_col().gap(px(6.)).child(label(tr("create_checkout_branch")))
             .children(branch).children(failed).into_any_element())
@@ -3106,372 +3151,18 @@ impl NewSession {
 
     /// O menu aberto, preso à pílula dele; `room` é a altura livre para a lista de pastas.
     pub(super) fn render_menu(&mut self, menu: Menu, room: Pixels, cx: &mut Context<Self>) -> AnyElement {
-        let query = self.menu_filter(cx);
-        let body = match menu {
-            Menu::Folder => { let full = self.pair; return self.picker.update(cx, |picker, cx| picker.render_compact(full, cx)).p_3().max_h(room).into_any_element() }
-            Menu::Model => return self.render_model_menu(cx).into_any_element(),
+        match menu {
+            Menu::Folder => self.render_folder_menu(room, cx),
+            Menu::Model => self.render_model_menu(cx).into_any_element(),
             Menu::Mode => {
                 let (codex, current, inherited, extra) = (self.provider == "codex", self.headless_on(), self.headless_inherited(), self.agy_locks_headless());
                 let locked = self.headless_locked();
                 let row = |id: &'static str, headless: bool, cx: &mut Context<Self>| mode_row(id, current == headless && !inherited, headless, codex)
                     .disabled(locked || (extra && !headless)).on_click(cx.listener(move |this, _, window, cx| this.choose_mode(headless, window, cx)));
-                return mode_menu(row("new-chat-mode-tmux", false, cx), row("new-chat-mode-headless", true, cx), extra).into_any_element();
+                mode_menu(row("new-chat-mode-tmux", false, cx), row("new-chat-mode-headless", true, cx), extra).into_any_element()
             }
-            // O Git da pasta e as worktrees passam da altura livre em tela baixa: o menu rola dentro dela.
-            Menu::Branch => return div().id("new-chat-branch-menu").max_h(room).overflow_y_scroll().p(px(popup::INSET))
-                .flex().flex_col().gap(px(2.)).when(self.picking, |el| el.child(self.menu_search()))
-                .child(self.render_branch_menu(&query, cx)).into_any_element(),
-            // As listas internas de worktree e de branch tomam o menu inteiro, como no de branch.
-            Menu::Machine if self.picking || self.git_branching() => return div().id("new-chat-where-menu").max_h(room)
-                .overflow_y_scroll().p(px(popup::INSET)).flex().flex_col().gap(px(2.)).when(self.picking, |el| el.child(self.menu_search()))
-                .child(self.render_branch_menu(&query, cx)).into_any_element(),
-            // No aceite de par a máquina é a da caixa da Empresa: o menu traz só onde o agente trabalha.
-            Menu::Machine if self.pair => return div().id("new-chat-where-menu").max_h(room).overflow_y_scroll().p(px(popup::INSET))
-                .flex().flex_col().gap(px(2.)).child(self.render_branch_menu(&query, cx)).into_any_element(),
-            Menu::Machine => {
-                let machines = match (&self.servers.value, self.servers.ok()) {
-                    _ if self.servers.loading => popup::skeleton("new-chat-machines", 2).into_any_element(),
-                    (Some(Err(error)), _) => Self::menu_failure("new-chat-machines-error", error.clone(), |this, window, cx| this.load_servers(window, cx), cx),
-                    (_, Some(list)) => {
-                        let shown = self.shown_key();
-                        let rows = list.iter().filter(|c| wanted(&query, &c.label, &c.address)).map(|choice| {
-                            let current = choice.key == shown;
-                            let key = choice.key.clone();
-                            let tag = self.machine_tag(&choice.key);
-                            let name = super::tags::machine_name(tag, &choice.label, &choice.address);
-                            // Etiqueta com outro nome: o nome desta tela fica ao lado, menor, para reconhecer a máquina.
-                            // A atual fica só com o visto, como no celular: o "atual" escrito tirava a largura das contas. O leitor de
-                            // tela ainda ouve "atual".
-                            let hint = [(name != choice.label).then(|| choice.label.clone()), choice.offline.then(|| tr("new_chat_machine_offline"))]
-                                .into_iter().flatten().collect::<Vec<_>>().join(" · ");
-                            let aria = [Some(name.clone()), (!hint.is_empty()).then(|| hint.clone()), current.then(|| tr("create_current"))]
-                                .into_iter().flatten().collect::<Vec<_>>().join(", ");
-                            let tip = [self.machine_reason(&choice.key), self.accounts_tip(&choice.key)].into_iter().flatten().collect::<Vec<_>>();
-                            let tip = (!tip.is_empty()).then(|| tip.join("\n"));
-                            menu_row_marked(SharedString::from(format!("new-chat-machine-{}", choice.key)), current,
-                                Some(machine_tile(tag, &choice.id)), name, hint, self.machine_accounts(&choice.key))
-                                .accessibility_label(aria)
-                                .when_some(tip, |row, tip| row.tooltip(tip))
-                                .when(!current, |row| row.on_click(cx.listener(move |this, _, window, cx| this.pick_machine(key.clone(), window, cx))))
-                                .into_any_element()
-                        }).collect();
-                        Self::menu_list("new-chat-machine-list", rows)
-                    }
-                    _ => div().into_any_element(),
-                };
-                let place = (!self.no_project() && self.branch_pill_label(cx).is_some()).then(|| self.render_branch_menu(&query, cx));
-                return div().id("new-chat-where-menu").max_h(room).overflow_y_scroll().p(px(popup::INSET))
-                    .flex().flex_col().gap(px(2.))
-                    .child(popup::title(tr("new_chat_run_on"), None))
-                    .child(self.menu_search())
-                    .child(machines)
-                    .when_some(place, |el, place| el.child(popup::separator()).child(place))
-                    .into_any_element();
-            }
-            Menu::Account if self.reopen_config.is_some() => {
-                let chosen = self.reopen_config.clone().flatten();
-                // `config_dir` nulo no resume = a conta dona da conversa, que aqui é a do servidor.
-                let default = self.reopen_default.then(|| menu_row(SharedString::from("reopen-account-default"), chosen.is_none(),
-                    tr("create_default"), String::new())
-                    .on_click(cx.listener(|this, _, _, cx| { this.menu.set(None); this.reopen_config = Some(None); cx.notify(); }))
-                    .into_any_element()).filter(|_| wanted(&query, &tr("create_default"), ""));
-                let rows = default.into_iter().chain(self.accounts().filter(|c| wanted(&query, &c.label, "")).map(|c| {
-                    let path = c.path.clone();
-                    let quota = self.quota_line(format!("reopen-account-quota-{path}"), &format!("claude:{path}"));
-                    menu_row_with(SharedString::from(format!("reopen-account-{path}")), chosen.as_ref() == Some(&c.path), c.label.clone(),
-                        if c.active { tr("create_current") } else { String::new() }, quota)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.menu.set(None);
-                            this.reopen_config = Some(Some(path.clone()));
-                            cx.notify();
-                        }))
-                        .into_any_element()
-                })).collect();
-                Self::menu_list("reopen-account-list", rows)
-            }
-            Menu::Account if self.proxy_accounts().is_some() => {
-                let rows = self.proxy_accounts().unwrap_or_default().iter().filter(|a| wanted(&query, &a.label, &a.email)).map(|account| {
-                    let id = account.account.clone();
-                    let quota = self.quota_line(format!("new-chat-engine-quota-{id}"), &account.credential_id);
-                    let mark = account_mark(self.account_badge(&account.credential_id), "codex", 14.);
-                    menu_row_marked(SharedString::from(format!("new-chat-engine-account-{id}")), id == self.engine_account, Some(mark),
-                        if account.label.is_empty() { account.email.clone() } else { account.label.clone() }, account.email.clone(), quota)
-                        .disabled(self.creating || self.engines.loading)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            if this.creating { return; }
-                            this.menu.set(None);
-                            if this.engine_account != id {
-                                this.engine_account = id.clone();
-                                this.build_engine_account_pick(window, cx);
-                                this.load_models(window, cx);
-                            }
-                            cx.notify();
-                        })).into_any_element()
-                }).collect();
-                div().when_some(self.proxy_note(), |el, note| el.child(alert("new-chat-proxy-error", note)))
-                    .child(Self::menu_list("new-chat-engine-accounts", rows)).into_any_element()
-            }
-            Menu::Account if self.provider == "antigravity" => {
-                let rows = self.agy.ok().into_iter().flatten().filter(|a| wanted(&query, &a.label(), &a.hint())).map(|account| {
-                    let id = account.id.clone();
-                    let mark = account_mark(self.account_badge(&account.credential), "antigravity", 14.);
-                    menu_row_marked(SharedString::from(format!("new-chat-agy-{id}")), id == self.agy_route(), Some(mark), account.label(), account.hint(), None)
-                        .disabled(self.creating)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.menu.set(None);
-                            this.choose_agy_account(id.clone(), window, cx);
-                            cx.notify();
-                        }))
-                        .into_any_element()
-                }).collect();
-                Self::menu_list("new-chat-agy-list", rows)
-            }
-            Menu::Account if self.provider == "codex" => {
-                let rows = self.codex.ok().into_iter().flatten().filter(|a| wanted(&query, &a.name, &a.hint())).map(|account| {
-                    let id = account.id.clone();
-                    let quota = account.credential_id.as_deref().and_then(|c| self.quota_line(format!("new-chat-codex-quota-{id}"), c));
-                    let mark = account_mark(account.credential_id.as_deref().and_then(|c| self.account_badge(c)), "codex", 14.);
-                    menu_row_marked(SharedString::from(format!("new-chat-codex-{id}")), account.id == self.codex_account, Some(mark),
-                        account.name.clone(), account.hint(), quota)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.menu.set(None);
-                            this.wish = None;
-                            this.codex_touched = true;
-                            if this.codex_account != id { this.codex_account = id.clone(); this.load_models(window, cx); }
-                            cx.notify();
-                        }))
-                        .into_any_element()
-                }).collect();
-                Self::menu_list("new-chat-account-list", rows)
-            }
-            Menu::Account => {
-                let rows = self.accounts().filter(|c| wanted(&query, &c.label, "")).map(|c| {
-                        let path = c.path.clone();
-                        let quota = self.quota_line(format!("new-chat-account-quota-{path}"), &format!("claude:{path}"));
-                        let on = Some(&c.path) == self.config.as_ref();
-                        let mark = account_mark(self.account_badge(&format!("claude:{path}")), "claude", 14.);
-                        menu_row_marked(SharedString::from(format!("new-chat-account-{path}")), on, Some(mark), c.label.clone(),
-                            if c.active { tr("create_current") } else { String::new() }, quota)
-                            .disabled(!on && self.account_exhausted(&c.path))
-                            .accessibility_label(Some(self.config_hint(c)).filter(|h| !h.is_empty())
-                                .map_or_else(|| c.label.clone(), |hint| format!("{}, {hint}", c.label)))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.menu.set(None);
-                                (this.model_choice_touched, this.account_touched) = (true, true);
-                                // A mesma conta mantém o "abrir nela mesmo assim"; outra passa pela regra dos 95%.
-                                if this.config.as_ref() != Some(&path) { this.pick_account(path.clone(), window, cx); }
-                                cx.notify();
-                            }))
-                            .into_any_element()
-                    }).collect();
-                Self::menu_list("new-chat-account-list", rows)
-            }
-        };
-        // A troca de conta por cota cheia, com a volta, dita onde a conta se escolhe.
-        let note = (menu == Menu::Account && self.reopen_config.is_none()).then(|| self.render_account_note(cx)).flatten();
-        div().p(px(popup::INSET)).flex().flex_col().gap(px(2.)).children(note.map(|note| note.px(px(8.)).py(px(6.))))
-            .child(self.menu_search()).child(body).into_any_element()
-    }
-
-    /// O menu único da pílula de branch: no topo o Git da pasta (situação, Fetch, Pull), no meio onde o agente trabalha
-    /// (direto na pasta, numa worktree nova ou numa que já existe) e no fim a troca e criação da branch da pasta; a lista
-    /// das worktrees e a troca de branch abrem como telas internas.
-    fn render_branch_menu(&self, query: &str, cx: &mut Context<Self>) -> AnyElement {
-        // Sem a leitura das branches, o Git da pasta (com o erro dele) continua alcançável.
-        let Some(Some(checkout)) = self.checkout.ok() else { return div().children(self.render_git_head(cx)).into_any_element() };
-        if self.picking { return self.render_existing_menu(query, cx); }
-        if self.git_branching() { return self.render_git_branches(cx); }
-        let git_head = (!self.scheduled).then(|| self.render_git_head(cx)).flatten();
-        let git_entry = (!self.scheduled).then(|| self.render_git_branch_entry(cx)).flatten();
-        let current = checkout.current.clone().unwrap_or_else(|| tr("create_checkout_current"));
-        // Worktree nova: de uma branch nova (`new_branch`) ou de uma que já existe (`branch`).
-        let fresh = self.new_branch || !self.branch.is_empty();
-        let chosen = self.existing.as_deref().filter(|_| !self.new_branch);
-        let below = |text: String| Some(div().truncate().text_xs().text_color(theme::muted()).child(text).into_any_element());
-        let folder = self.picked.as_deref().map(basename).unwrap_or_default().to_owned();
-        let option_icon = |icon: IconName| Some(chrome::small_icon(icon, 15., theme::muted()).into_any_element());
-        let here = menu_row_marked("new-chat-branch-main", !fresh && chosen.is_none(), option_icon(IconName::Folder), tr_shared("worktree_menu_pasta", &[]), String::new(),
-                below(tr_shared("worktree_menu_pasta_dica", &[("pasta", &folder), ("branch", &current)])))
-            .disabled(self.creating)
-            .on_click(cx.listener(|this, _, _, cx| {
-                if this.creating { return; }
-                (this.new_branch, this.existing) = (false, None);
-                this.branch.clear();
-                this.menu.set(None);
-                cx.notify();
-            }));
-        // O menu fica aberto: de onde parte, o nome e a pasta da worktree nova aparecem logo abaixo.
-        let new = menu_row_marked("new-chat-branch-new", fresh, option_icon(IconName::Plus), tr_shared(if self.scheduled { "scheduled_worktree" } else { "worktree_menu_nova" }, &[]), String::new(),
-                below(tr_shared("worktree_menu_nova_dica", &[])))
-            .disabled(self.creating)
-            .on_click(cx.listener(|this, _, window, cx| {
-                if this.creating { return; }
-                if this.new_branch || !this.branch.is_empty() { return; }
-                this.existing = None;
-                // O campo guarda o que foi digitado antes de trocar de opção: vale de novo a mesma regra.
-                let typed = this.new_branch_name.read(cx).value().trim().to_owned();
-                this.apply_typed_branch(typed);
-                if !this.scheduled { this.new_branch_name.update(cx, |input, cx| input.focus(window, cx)); }
-                cx.notify();
-            }));
-        let summary = match self.worktrees.ok() {
-            _ if self.worktrees.loading => tr("create_checkout_loading"),
-            None => self.worktrees.value.as_ref().and_then(|v| v.as_ref().err()).cloned().unwrap_or_default(),
-            Some(_) if chosen.is_some() => chosen.map(basename).unwrap_or_default().to_owned(),
-            Some(list) if list.is_empty() => tr_shared("worktree_menu_nenhuma", &[]),
-            Some(list) => {
-                let total = if list.len() == 1 { tr_shared("worktree_menu_uma", &[]) }
-                    else { tr_shared("worktree_menu_n", &[("n", &list.len().to_string())]) };
-                match list.iter().filter(|w| !w.sessions.is_empty()).count() {
-                    0 => total,
-                    busy => format!("{total} · {}", tr_shared("worktree_menu_n_em_uso", &[("n", &busy.to_string())])),
-                }
-            }
-        };
-        let existing = popup::row("new-chat-branch-existing", chosen.is_some()).accessibility_label(tr_shared("worktree_menu_existente", &[]))
-            .disabled(self.creating)
-            .child(div().w_full().flex().items_center().gap_2()
-                .child(div().flex_shrink_0().child(chrome::small_icon(IconName::Copy, 15., theme::muted())))
-                .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
-                    .child(div().truncate().text_sm().font_weight(FontWeight::MEDIUM).child(tr_shared("worktree_menu_existente", &[])))
-                    .when(!summary.is_empty(), |el| el.child(div().truncate().text_xs().text_color(theme::muted()).child(summary))))
-                .when(chosen.is_some(), |el| el.child(chrome::small_icon(IconName::Check, 16., theme::accent())))
-                .child(chrome::small_icon(IconName::ChevronRight, 14., theme::faint())))
-            .on_click(cx.listener(|this, _, window, cx| {
-                if this.creating { return; }
-                this.picking = true;
-                this.menu_query.update(cx, |input, cx| input.focus(window, cx));
-                cx.notify();
-            }));
-        let has_git = git_head.is_some();
-        div().flex().flex_col().gap(px(2.))
-            .children(git_head).when(has_git, |el| el.child(popup::separator()))
-            .child(popup::title(tr_shared("worktree_menu_titulo", &[]), None))
-            .child(here)
-            .child(new)
-            .children(fresh.then(|| self.render_new_worktree_fields(checkout, cx)))
-            .child(existing)
-            .children(self.occupied_notice())
-            .when(git_entry.is_some(), |el| el.child(popup::separator()))
-            .children(git_entry)
-            .into_any_element()
-    }
-
-    /// De onde a worktree nova parte, a branch dela e a pasta onde vai nascer.
-    fn render_new_worktree_fields(&self, checkout: &Checkout, cx: &mut Context<Self>) -> AnyElement {
-        let label = worktree_field_label;
-        let line = || div().flex().items_center().gap_3();
-        let chosen = self.chosen_base();
-        let bases: Vec<AnyElement> = if !(self.new_branch && self.base_open) { Vec::new() } else {
-            base_choices(checkout).into_iter().map(|(b, behind)| {
-                let base = b.clone();
-                base_row(SharedString::from(format!("new-chat-base-{b}")), chosen == b, b, behind)
-                    .on_click(cx.listener(move |this, _, _, cx| { this.base = base.clone(); this.base_open = false; cx.notify(); }))
-                    .into_any_element()
-            }).collect()
-        };
-        let left_out = commits_left_out(checkout, &chosen).filter(|_| self.new_branch)
-            .map(|(branch, ahead)| tr_shared("worktree_menu_commits_left_out",&[("branch", branch), ("n", &ahead.to_string())]));
-        let typed = self.new_branch_name.read(cx).value().trim().to_string();
-        // Branch que já existe (escrita no nome): a worktree abre nela; a base não vale para ela.
-        let notice = if !self.branch.is_empty() {
-            let remote = checkout.remotes.contains(&self.branch).then(|| tr_shared("worktree_nova_so_remoto", &[]));
-            Some(tr_shared("worktree_menu_ja_existe", &[("branch", &self.branch)]) + &remote.map(|r| format!(" ({r})")).unwrap_or_default())
-        } else {
-            let wanted = self.wanted_branch(cx);
-            if wanted.is_empty() { None }
-            else if checkout.current.as_deref() == Some(wanted.as_str()) {
-                Some(tr_shared("worktree_menu_ja_aberta", &[("branch", &wanted), ("pasta", self.picked.as_deref().map(basename).unwrap_or_default())]))
-            } else {
-                checkout.elsewhere.get(&wanted).map(|at| tr_shared("worktree_menu_ja_aberta", &[("branch", &wanted), ("pasta", basename(&at.path))]))
-            }
-        };
-        let folder = checkout.worktree_parent.as_ref().map(|parent| {
-            let sep = if parent.contains('\\') && !parent.contains('/') { '\\' } else { '/' };
-            // O nome da pasta é o da branch passado pelo `sanitize`, como na abertura da sessão no servidor.
-            let stem = if typed.is_empty() { tr_shared("worktree_menu_nome_sessao", &[]) }
-                else { Some(sanitize(&typed)).filter(|s| !s.is_empty()).unwrap_or_else(|| "worktree".into()) };
-            format!("{}{sep}{stem}", parent.trim_end_matches(['/', '\\']))
-        });
-        // Recuo igual ao texto das opções (o da linha do popover), para o quadro ficar sob a opção que o abriu.
-        div().mx(px(8.)).mt(px(2.)).mb(px(6.)).p(px(12.)).rounded(px(8.)).border_1().border_color(theme::border())
-            .flex().flex_col().gap(px(10.))
-            .child(line().child(label("worktree_menu_parte_de")).child(div().flex_1().min_w_0().child(base_button("new-chat-branch-base", chosen)
-                .disabled(!self.new_branch || self.creating)
-                .on_click(cx.listener(|this, _, _, cx| { this.base_open = !this.base_open; cx.notify(); })))))
-            .when(!bases.is_empty(), |el| el.child(Self::menu_list("new-chat-base-list", bases)))
-            .children(left_out.map(worktree_warning))
-            .when(!self.scheduled, |el| el.child(line().child(label("worktree_menu_branch"))
-                .child(div().flex_1().min_w_0().child(Input::new(&self.new_branch_name).small().aria_label(tr_shared("worktree_nome_branch", &[]))))))
-            .children(notice.filter(|_| !self.scheduled).map(worktree_warning))
-            .children(folder.map(|path| line().child(label("worktree_menu_pasta_destino"))
-                .child(div().flex_1().min_w_0().text_xs().text_color(theme::muted()).whitespace_normal().child(path))))
-            .when(checkout.dirty, |el| el.child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(tr("create_checkout_dirty"))))
-            .into_any_element()
-    }
-
-    /// O submenu das worktrees que já existem: as em uso primeiro e as de subagente agrupadas no fim.
-    fn render_existing_menu(&self, query: &str, cx: &mut Context<Self>) -> AnyElement {
-        use super::worktrees::{age_days, is_agent, stale_days, title};
-        let now = super::side::now_seconds();
-        let row = |w: &super::worktrees::WorktreeStatus, cx: &mut Context<Self>| {
-            let on = !self.new_branch && self.existing.as_deref() == Some(w.path.as_str());
-            let stale = stale_days(w, now);
-            let hint = match (w.sessions.first(), stale, age_days(w, now)) {
-                (Some(name), _, _) => tr_shared("worktree_menu_em_uso", &[("nome", name)]),
-                (None, Some(d), _) => tr_shared("worktree_parada_dias", &[("n", &d.to_string())]),
-                (None, None, Some(d)) if d > 0 => tr_shared("worktree_dias_atras", &[("n", &d.to_string())]),
-                _ => String::new(),
-            };
-            let color = if !w.sessions.is_empty() { theme::accent() } else if stale.is_some() { theme::warning_text() } else { theme::faint() };
-            let (path, busy) = (w.path.clone(), !w.sessions.is_empty());
-            popup::row(SharedString::from(format!("new-chat-worktree-{}", w.path)), on).accessibility_label(title(w)).disabled(self.creating)
-                .child(div().w_full().flex().items_center().gap_2()
-                    .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(color))
-                    .child(div().flex_1().min_w_0().truncate().text_sm().font_weight(FontWeight::MEDIUM).child(title(w)))
-                    .when(!hint.is_empty(), |el| el.child(div().flex_shrink_0().max_w(px(170.)).truncate().text_xs().text_color(theme::muted()).child(hint)))
-                    .when(on, |el| el.child(chrome::small_icon(IconName::Check, 16., theme::accent()))))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if this.creating { return; }
-                    (this.new_branch, this.existing) = (false, Some(path.clone()));
-                    this.branch.clear();
-                    // Ocupada, o menu fica aberto para o aviso de que outra sessão já trabalha nela.
-                    if !busy { this.picking = false; this.menu.set(None); }
-                    cx.notify();
-                }))
-                .into_any_element()
-        };
-        let body = match (&self.worktrees.value, self.worktrees.ok()) {
-            _ if self.worktrees.loading => popup::skeleton("new-chat-worktrees", 2).into_any_element(),
-            (Some(Err(error)), _) => Self::menu_failure("new-chat-worktrees-error", error.clone(),
-                |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| this.load_folder_worktrees(cx), cx),
-            (_, Some(list)) => {
-                let found: Vec<_> = list.iter().filter(|w| wanted(query, &title(w), w.branch.as_deref().unwrap_or(""))).collect();
-                let (agents, mut mine): (Vec<_>, Vec<_>) = found.into_iter().partition(|w| is_agent(w));
-                mine.sort_by_key(|w| w.sessions.is_empty());
-                let mut rows: Vec<AnyElement> = mine.into_iter().map(|w| row(w, cx)).collect();
-                // Com busca, as de subagente que casam aparecem soltas: a busca acha qualquer uma.
-                if !query.is_empty() { rows.extend(agents.into_iter().map(|w| row(w, cx))); }
-                else if !agents.is_empty() {
-                    rows.push(popup::row("new-chat-worktree-agents", false).accessibility_label(tr_shared("worktree_subagentes", &[]))
-                        .child(div().w_full().flex().items_center().gap_2()
-                            .child(div().flex_1().min_w_0().truncate().text_sm().text_color(theme::muted()).child(tr_shared("worktree_subagentes", &[])))
-                            .child(div().text_xs().text_color(theme::muted()).child(agents.len().to_string()))
-                            .child(chrome::small_icon(if self.agents_open { IconName::ChevronDown } else { IconName::ChevronRight }, 14., theme::faint())))
-                        .on_click(cx.listener(|this, _, _, cx| { this.agents_open = !this.agents_open; cx.notify(); }))
-                        .into_any_element());
-                    if self.agents_open { rows.extend(agents.into_iter().map(|w| row(w, cx))); }
-                }
-                Self::menu_list("new-chat-worktree-list", rows)
-            }
-            _ => div().into_any_element(),
-        };
-        let back = popup::row("new-chat-existing-back", false).accessibility_label(tr("costs_back"))
-            .child(div().w_full().flex().items_center().gap_2()
-                .child(chrome::small_icon(IconName::ChevronLeft, 14., theme::faint()))
-                .child(div().flex_1().min_w_0().truncate().text_sm().font_weight(FontWeight::MEDIUM).child(tr_shared("worktree_menu_existentes", &[]))))
-            .on_click(cx.listener(|this, _, _, cx| { this.picking = false; cx.notify(); }));
-        div().child(back).child(body).children(self.occupied_notice()).into_any_element()
+            Menu::Machine | Menu::Account | Menu::Branch => self.render_stage_menu(menu, room, cx),
+        }
     }
 
     /// Na worktree nova, o nome de uma branch que já existe (e não está aberta em nenhuma pasta) abre a worktree nela;
@@ -4159,7 +3850,7 @@ impl Hangar {
         let Some(api) = self.api.clone() else { return div().into_any_element() };
         let view = self.ensure_new_chat(api, window, cx);
         let tags = &self.tags;
-        view.update(cx, |view, _| if view.tags != *tags { view.tags = tags.clone(); });
+        view.update(cx, |view, _| { view.central = true; if view.tags != *tags { view.tags = tags.clone(); } });
         #[cfg(debug_assertions)]
         self.new_chat_from_env(&view, window, cx);
         let composer = self.render_composer(false, false, false, false, window, cx);
@@ -4177,7 +3868,7 @@ impl Hangar {
         };
         self.home_usage_opened(cx);
         let view = self.ensure_new_chat(api, window, cx);
-        view.update(cx, |view, _| view.reopen_config = None);
+        view.update(cx, |view, _| (view.reopen_config, view.central) = (None, false));
         if self.opening.is_some() && view.read(cx).creating { return self.render_opening(view, window, cx); }
         let hint = gpui_kit::component::kbd::Kbd::global_binding_for_action(&super::NewChatNoProject, window)
             .map(|key| key.appearance(false).into_any_element());
@@ -4555,6 +4246,9 @@ impl Hangar {
 }
 
 #[cfg(test)]
+mod default_tests;
+
+#[cfg(test)]
 mod tests {
     use super::{Failure, HashSet, basename, json, sanitize, successor, tr, unique_name};
 
@@ -4798,6 +4492,34 @@ mod tests {
         assert_eq!(super::commits_left_out(&shared, "origin/main"), None);
         let old_server = super::checkout_of(Ok(json!({"current": "main", "branches": ["main"], "remotes": [], "dirty": false}))).unwrap().unwrap();
         assert_eq!(super::default_base(&old_server).as_deref(), Some("main"));
+    }
+
+    fn checkout_with_main(extra: serde_json::Value) -> super::Checkout {
+        let mut value = json!({"current": "dev", "branches": ["dev", "main", "copia"], "remotes": ["feat/voz"], "dirty": false, "main_base": "origin/main",
+            "upstreams": {"main": {"upstream": "origin/main", "ahead": 1, "behind": 112}, "copia": {"upstream": "origin/main", "ahead": 2, "behind": 5}}});
+        for (key, part) in extra.as_object().unwrap() { value[key] = part.clone(); }
+        super::checkout_of(Ok(value)).unwrap().unwrap()
+    }
+
+    #[test]
+    fn a_new_copy_starts_from_the_main_branch_whatever_is_open() {
+        let checkout = checkout_with_main(json!({}));
+        assert_eq!(super::default_base(&checkout).as_deref(), Some("origin/main"));
+        assert_eq!((super::base_label(&checkout, "origin/main"), super::base_label(&checkout, "feat/voz")), ("main", "feat/voz"));
+        assert_eq!(super::default_base(&checkout_with_main(json!({"main_base": null}))).as_deref(), Some("dev"));
+    }
+
+    #[test]
+    fn branch_choices_put_the_main_and_the_open_one_first_and_bring_remote_only_ones() {
+        use super::{BranchChoice, BranchKind, branch_choices};
+        let choice = |name: &str, kind, behind, elsewhere: Option<&str>| BranchChoice { name: name.into(), label: name.into(), kind, behind, elsewhere: elsewhere.map(str::to_owned) };
+        let (suggested, rest) = branch_choices(&checkout_with_main(json!({"elsewhere": {"copia": {"path": "/wt/copia"}}})), "");
+        assert_eq!(suggested, [BranchChoice { label: "main".into(), ..choice("origin/main", BranchKind::Main, 0, None) }, choice("dev", BranchKind::Current, 0, None)]);
+        assert_eq!(rest, [choice("main", BranchKind::Local, 112, None), choice("copia", BranchKind::Local, 5, Some("/wt/copia")), choice("feat/voz", BranchKind::Remote, 0, None)]);
+        let (_, rest) = branch_choices(&checkout_with_main(json!({"branches": ["dev"], "remotes": ["main", "feat/voz"], "upstreams": {}})), "");
+        assert_eq!(rest, [choice("feat/voz", BranchKind::Remote, 0, None)]);
+        let found = branch_choices(&checkout_with_main(json!({})), " VOZ ");
+        assert_eq!(found, (Vec::new(), vec![choice("feat/voz", BranchKind::Remote, 0, None)]));
     }
 
     #[test]

@@ -375,3 +375,67 @@ fn pair_new_worktree_branch_is_the_accept_name_normalized(cx: &mut TestAppContex
         assert_eq!(dialog.pair_body("***", cx)["branch"], json!("sessao"));
     }));
 }
+
+/// A cópia nova parte da principal do remoto, dita sem ele, e a base que a pessoa escolheu não é trocada.
+#[::gpui::test]
+fn a_new_copy_shows_where_it_starts_from_and_keeps_the_chosen_base(cx: &mut TestAppContext) {
+    let (view, cx) = dialog(cx);
+    cx.update(|_, cx| view.update(cx, |dialog, _| {
+        let checkout = |main: &str| serde_json::from_value::<Checkout>(json!({"current": "dev", "branches": ["dev", "main"], "remotes": [], "dirty": false, "main_base": main})).unwrap();
+        dialog.checkout.set(Ok(Some(checkout("origin/main"))));
+        assert_eq!(dialog.place_key(), menu_stage::HERE);
+        dialog.new_branch = true;
+        assert_eq!(dialog.place_key(), menu_stage::NEW);
+        assert_eq!((dialog.chosen_base().as_str(), dialog.base_shown().as_str()), ("origin/main", "main"));
+        assert_eq!(dialog.place_label(), Some(tr_shared("new_chat_pill_copy", &[("branch", "main")])));
+        dialog.base = "dev".into();
+        dialog.checkout.set(Ok(Some(checkout("origin/trunk"))));
+        assert_eq!((dialog.chosen_base().as_str(), dialog.base_shown().as_str()), ("dev", "dev"));
+        (dialog.new_branch, dialog.existing) = (false, Some("/wt/copia".into()));
+        assert_eq!(dialog.place_key(), "/wt/copia");
+    }));
+}
+
+/// A escolha fecha o menu depois do desenho dela; sem movimento, ou sem mudança, na hora. Voltar a mexer cancela o fechamento.
+#[::gpui::test]
+fn a_menu_closes_after_its_choice_and_at_once_without_motion(cx: &mut TestAppContext) {
+    let (view, cx) = dialog(cx);
+    let choose = |changed: bool, still: bool, cx: &mut VisualTestContext| cx.update(|_, cx| {
+        cx.set_reduce_motion(still);
+        view.update(cx, |dialog, cx| {
+            dialog.menu.set(Some(Menu::Account));
+            dialog.settle_menu(changed, menu_stage::ACCOUNT_HOLD, cx);
+            dialog.menu.get()
+        })
+    });
+    assert_eq!(choose(true, true, cx), None);
+    assert_eq!(choose(false, false, cx), None);
+    assert_eq!(choose(true, false, cx), Some(Menu::Account));
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    assert_eq!(cx.update(|_, cx| view.read(cx).menu.get()), None);
+    choose(true, false, cx);
+    cx.update(|_, cx| view.update(cx, |dialog, _| dialog.motion.stay()));
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    assert_eq!(cx.update(|_, cx| view.read(cx).menu.get()), Some(Menu::Account));
+}
+
+/// Escolher a pasta no menu o deixa à vista até o caminho chegar nela; escolher a que já valia fecha na hora.
+#[::gpui::test]
+fn a_folder_picked_in_the_menu_lands_before_the_menu_closes(cx: &mut TestAppContext) {
+    let (view, cx) = pair_dialog(cx);
+    let pick = |path: &str, cx: &mut VisualTestContext| cx.update(|window, cx| {
+        cx.set_reduce_motion(false);
+        view.update(cx, |dialog, cx| {
+            dialog.menu.set(Some(Menu::Folder));
+            dialog.folder_event(&FolderPickerEvent::Picked(path.to_owned()), window, cx);
+            (dialog.picked.clone(), dialog.menu.get(), dialog.motion.landing().map(str::to_owned))
+        })
+    });
+    assert_eq!(pick("/r/app", cx), (Some("/r/app".into()), Some(Menu::Folder), Some("/r/app".into())));
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    assert_eq!(cx.update(|_, cx| view.read(cx).menu.get()), None);
+    assert_eq!(pick("/r/app", cx).1, None);
+}

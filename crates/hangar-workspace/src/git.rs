@@ -428,7 +428,20 @@ pub fn branches(cwd: &Path) -> Result<Value> {
 pub fn branches_with_upstreams(cwd: &Path) -> Result<Value> {
     let mut info = branches(cwd)?;
     info["upstreams"] = Value::Object(behind_upstreams(cwd)?);
+    info["main_base"] = json!(main_base(cwd));
     Ok(info)
+}
+/// De onde um trabalho novo parte: a branch principal do remoto ou a `develop` dele, quando é nela que o trabalho entra.
+fn main_base(cwd: &Path) -> Option<String> {
+    let head = crate::worktrees::Repo::read(&cwd.to_string_lossy()).into_remote_head()?;
+    let committed = |name: &str| {
+        let reference = format!("refs/remotes/{name}");
+        let out = command(cwd, &["log", "-1", "--format=%ct", &reference, "--"]).ok().filter(|out| out.code == 0)?;
+        out.stdout.trim().parse::<i64>().ok()
+    };
+    let at = committed(&head)?;
+    let develop = format!("{}/develop", head.split_once('/')?.0);
+    Some(if committed(&develop).is_some_and(|other| other > at) { develop } else { head })
 }
 /// Branches locais atrás da própria remota: a worktree nova pode partir da remota sem pull na pasta.
 fn behind_upstreams(cwd: &Path) -> Result<serde_json::Map<String, Value>> {

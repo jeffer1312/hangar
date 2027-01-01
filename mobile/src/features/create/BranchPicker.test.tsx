@@ -1,11 +1,8 @@
 // @vitest-environment happy-dom
-import { act, createElement } from 'react';
+import { act, createElement, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-const theme = vi.hoisted(() => ({ tokens: { text: { muted: '#123456', primary: '#111111', secondary: '#222222' }, accent: { base: '#abcdef' }, status: { success: '#333333', warning: '#444444' } } }));
-vi.mock('react-native-unistyles', async (original) => ({ ...await original<typeof import('react-native-unistyles')>(),
-  useUnistyles: () => ({ theme }) }));
 vi.mock('react-native', async (original) => ({ ...await original<typeof import('react-native')>(),
   Pressable: (p: { accessibilityLabel?: string; onPress?: () => void; disabled?: boolean; children?: unknown }) =>
     createElement('button', { 'aria-label': p.accessibilityLabel, 'data-disabled': p.disabled ? 'true' : undefined, onClick: p.onPress }, p.children as never),
@@ -14,13 +11,13 @@ vi.mock('react-native', async (original) => ({ ...await original<typeof import('
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), native_create_checkout_current: () => 'atual', native_create_checkout_loading: () => 'lendo',
   native_create_checkout_failed: ({ reason }: { reason: string }) => `falha:${reason}`, native_retry: () => 'de-novo', comum_voltar: () => 'voltar',
-  worktree_menu_titulo: () => 'titulo', worktree_menu_pasta: () => 'pasta', worktree_menu_pasta_dica: ({ pasta, branch }: { pasta: string; branch: string }) => `${pasta}@${branch}`,
-  native_where_new: () => 'nova', worktree_menu_nova_dica: () => 'nova-dica', worktree_menu_parte_de: () => 'parte',
-  worktree_menu_branch: () => 'branch', worktree_menu_pasta_destino: () => 'destino', worktree_menu_nome_sessao: () => 'nome-sessao',
+  worktree_menu_titulo: () => 'titulo', worktree_menu_pasta: () => 'pasta', new_chat_where_changed_one: () => 'um-alterado', new_chat_where_changed: ({ n }: { n: number }) => `${n} alterados`,
+  native_where_new: () => 'nova', new_chat_where_base: () => 'parte', new_chat_sheet_done: () => 'pronto', new_chat_where_git: () => 'git-da-pasta',
+  new_chat_where_name: () => 'branch', new_chat_where_existing_body: () => 'corpo-existente', worktree_menu_pasta_destino: () => 'destino', native_folder_git_not_repo: () => 'sem-git',
   worktree_menu_ja_existe: ({ branch }: { branch: string }) => `existe:${branch}`, worktree_nova_so_remoto: () => 'remoto',
   worktree_menu_ja_aberta: ({ branch, pasta }: { branch: string; pasta: string }) => `aberta:${branch}@${pasta}`,
-  native_where_existing: () => 'existente', worktree_menu_nenhuma: () => 'nenhuma', worktree_menu_uma: () => 'uma',
-  worktree_menu_n: ({ n }: { n: number }) => `${n} wts`, worktree_menu_n_em_uso: ({ n }: { n: number }) => `${n} em-uso`,
+  native_where_existing: () => 'existente', worktree_menu_nenhuma: () => 'nenhuma', new_chat_where_copies_one: () => 'uma',
+  new_chat_where_copies: ({ n }: { n: number }) => `${n} wts`, worktree_menu_n_em_uso: ({ n }: { n: number }) => `${n} em-uso`,
   worktree_menu_existentes: () => 'existentes', worktree_menu_ocupada: ({ nome }: { nome: string }) => `ocupada:${nome}`,
   worktree_menu_em_uso: ({ nome }: { nome: string }) => `usa:${nome}`, worktree_parada_dias: ({ n }: { n: number }) => `parada:${n}`,
   worktree_dias_atras: ({ n }: { n: number }) => `ha:${n}`, worktree_subagentes: () => 'subagentes',
@@ -30,11 +27,13 @@ vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...a
   native_folder_git_fetch: () => 'fetch', native_folder_git_pull: () => 'pull', native_folder_git_fetch_done: () => 'fetch-ok',
   native_folder_git_pull_done: ({ upstream }: { upstream: string }) => `pull-ok:${upstream}`, native_folder_git_dirty: ({ n }: { n: number }) => `suja:${n}`,
   native_folder_git_no_upstream_pull: () => 'sem-de-onde', native_folder_git_diverged: ({ upstream }: { upstream: string }) => `divergiu:${upstream}`,
-  native_folder_git_branch_entry: () => 'trocar-ou-criar', worktree_menu_buscar: () => 'buscar', native_create_checkout_dirty: () => 'fica-na-pasta', worktree_menu_no_match: () => 'sem-resultado',
+  native_git_branch_search: () => 'buscar-branch', native_git_no_branch: () => 'sem-branch', new_chat_base_suggested: () => 'sugeridas', new_chat_base_all: () => 'todas',
+  new_chat_base_found_one: () => 'uma-encontrada', new_chat_base_found: ({ n }: { n: number }) => `${n} encontradas`, new_chat_base_main_fresh: () => 'principal-agora',
+  worktree_menu_buscar: () => 'buscar', native_create_checkout_dirty: () => 'fica-na-pasta', worktree_menu_no_match: () => 'sem-resultado',
   worktree_menu_commits_left_out: ({ branch, n }: { branch: string; n: number }) => `fora:${branch}:${n}` }));
 vi.mock('../../ui/haptics', () => ({ haptic: { success: vi.fn(), error: vi.fn(), selection: vi.fn() } }));
-vi.mock('./FolderBranchMenu', () => ({ FolderBranchMenu: () => createElement('div', { 'data-menu': 'branches' }) }));
-const MAIN = { current: 'main' as string | null, branches: ['main', 'x'], remotes: [] as string[], dirty: false, worktree_parent: null as string | null };
+vi.mock('./FolderBranchMenu', () => ({ FolderBranchMenu: ({ head }: { head?: ReactNode }) => createElement('div', { 'data-menu': 'branches' }, head) }));
+const MAIN = { main_base: null as string | null, current: 'main' as string | null, branches: ['main', 'x'], remotes: [] as string[], dirty: false, worktree_parent: null as string | null };
 const folder = vi.hoisted(() => ({ value: null as unknown, held: null as Promise<unknown> | null, worktrees: [] as unknown[], git: null as unknown, gitFails: false, action: null as unknown as (action: string) => Promise<unknown> }));
 folder.value = { ...MAIN };
 const GIT = { repo: true, current: 'main', upstream: 'origin/main', dirty: 0, ahead: 0, behind: 2, last_fetch: null };
@@ -45,6 +44,7 @@ vi.mock('@hangar/core', async (original) => ({ ...await original<typeof import('
   getFolderGitForServer: () => folder.gitFails ? Promise.reject(new Error('sem rede')) : Promise.resolve(folder.git),
   folderGitActionForServer: (_server: unknown, _cwd: string, action: string) => folder.action(action),
   getWorktreesForServer: () => Promise.resolve([{ repo: '/r', worktrees: folder.worktrees }]) }));
+import { useUnistyles } from 'react-native-unistyles';
 import { BranchPicker } from './BranchPicker';
 import { setFieldValue } from '../../tests/dom';
 
@@ -53,10 +53,11 @@ const wt = (name: string, sessions: string[] = []) => ({ path: `/r/.worktrees/${
 async function mount(props: Partial<{ cwd: string; worktreePath: string; value: unknown; basePicked: string }> = {}) {
   const onChange = vi.fn();
   const onPickFolder = vi.fn();
+  const onDone = vi.fn();
   const el = document.createElement('div');
   await act(async () => { createRoot(el).render(createElement(BranchPicker, {
-    server: { id: 's' } as never, cwd: props.cwd ?? '/r', worktreePath: props.worktreePath, sessionName: 'rust-parte3', value: (props.value ?? null) as never, onChange, basePicked: { current: props.basePicked ?? null }, onPickFolder })); });
-  return { el, onChange, onPickFolder };
+    server: { id: 's' } as never, cwd: props.cwd ?? '/r', worktreePath: props.worktreePath, provider: 'claude', sessionName: 'rust-parte3', value: (props.value ?? null) as never, onChange, basePicked: { current: props.basePicked ?? null }, onPickFolder, onDone })); });
+  return { el, onChange, onPickFolder, onDone };
 }
 const press = (el: HTMLElement, label: string) => act(async () => { (el.querySelector(`[aria-label="${label}"]`) as HTMLElement).click(); });
 const type = (el: HTMLElement, text: string, label = 'branch') => act(async () =>
@@ -116,15 +117,62 @@ describe('BranchPicker', () => {
     } finally { folder.held = null; folder.action = () => Promise.resolve(folder.git); }
   });
 
-  it('a única lista de branches é a das bases, escondida até tocar em "Parte de"', async () => {
+  it('a lista das bases mora em página própria: escolher volta para a cópia nova', async () => {
     const { el, onChange } = await mount();
     expect(el.querySelector('[aria-label="x"]')).toBeNull();
     await press(el, 'nova');
     expect(el.querySelector('[aria-label="x"]')).toBeNull();
     await press(el, 'parte main');
+    expect(el.querySelector('[aria-label="nova"]')).toBeNull();
     await press(el, 'x');
     expect(onChange).toHaveBeenLastCalledWith({ branch: '', new_branch: true, base: 'x' });
-    expect(el.querySelector('[aria-label="x"]')).toBeNull();
+    expect(el.querySelector('[aria-label="parte x"]')).toBeTruthy();
+  });
+
+  it('parte da principal do remoto, mostrada sem o remoto, e não da branch aberta', async () => {
+    folder.value = { ...MAIN, main_base: 'origin/main', current: 'x' };
+    try {
+      const { el, onChange } = await mount();
+      await press(el, 'nova');
+      expect(onChange).toHaveBeenLastCalledWith({ branch: '', new_branch: true, base: 'origin/main' });
+      await press(el, 'parte main');
+      expect(el.textContent).toContain('sugeridas');
+      expect(el.textContent).toContain('principal-agora');
+      await press(el, 'x');
+      expect(onChange).toHaveBeenLastCalledWith({ branch: '', new_branch: true, base: 'x' });
+    } finally { folder.value = { ...MAIN }; }
+  });
+
+  it('a busca da base conta as encontradas, acha as que só o remoto tem e diz quando não há', async () => {
+    folder.value = { ...MAIN, branches: ['main', 'feat/voz', 'beta'], remotes: ['fix/voz-ios'] };
+    try {
+      const { el } = await mount();
+      await press(el, 'nova');
+      await press(el, 'parte main');
+      await type(el, 'VOZ', 'buscar-branch');
+      expect(el.textContent).toContain('2 encontradas');
+      expect(el.querySelector('[aria-label="feat/voz"]')).toBeTruthy();
+      expect(el.querySelector('[aria-label="fix/voz-ios"]')).toBeTruthy();
+      expect(el.querySelector('[aria-label="beta"]')).toBeNull();
+      await type(el, 'bet', 'buscar-branch');
+      expect(el.textContent).toContain('uma-encontrada');
+      await type(el, 'zzz', 'buscar-branch');
+      expect(el.textContent).toContain('sem-branch');
+    } finally { folder.value = { ...MAIN }; }
+  });
+
+  it('"Direto na sua pasta" diz a branch e quantos alterados, e só o Pronto fecha', async () => {
+    folder.git = { ...GIT, dirty: 2 };
+    try {
+      const { el, onPickFolder, onDone } = await mount();
+      expect(el.textContent).toContain('main · 2 alterados');
+      await press(el, 'nova');
+      await press(el, 'pasta');
+      expect(onPickFolder).not.toHaveBeenCalled();
+      expect(onDone).not.toHaveBeenCalled();
+      await press(el, 'pronto');
+      expect(onDone).toHaveBeenCalledOnce();
+    } finally { folder.git = GIT; }
   });
 
   it('nome digitado de uma branch que já existe abre a worktree nela e trava a base', async () => {
@@ -151,20 +199,20 @@ describe('BranchPicker', () => {
     } finally { folder.value = { ...MAIN }; }
   });
 
-  it('mostra a pasta onde a worktree nasce, com o nome passado pela regra do servidor', async () => {
+  it('com nome digitado, mostra a pasta onde a worktree nasce, pela regra do servidor', async () => {
     folder.value = { ...MAIN, worktree_parent: '/home/u/wt/r/' };
     try {
       const { el } = await mount();
       await press(el, 'nova');
-      expect(el.textContent).toContain('/home/u/wt/r/nome-sessao');
+      expect(el.textContent).not.toContain('destino');
       await type(el, 'Área X');
-      expect(el.textContent).toContain('/home/u/wt/r/Area-X');
+      expect(el.textContent).toContain('destino: /home/u/wt/r/Area-X');
     } finally { folder.value = { ...MAIN }; }
   });
 
   it('remontar com uma worktree nova escolhida mantém o nome digitado e a base', async () => {
     const { el, onChange } = await mount({ value: { branch: 'novo', new_branch: true, base: 'main' } });
-    expect(el.querySelector('[aria-label="branch"]')!.getAttribute('data-placeholder-color')).toBe(theme.tokens.text.muted);
+    expect(el.querySelector('[aria-label="branch"]')!.getAttribute('data-placeholder-color')).toBe(useUnistyles().theme.tokens.text.secondary);
     expect(onChange).toHaveBeenLastCalledWith({ branch: 'novo', new_branch: true, base: 'main' });
     expect(onChange).not.toHaveBeenCalledWith(null);
   });
@@ -178,20 +226,21 @@ describe('BranchPicker', () => {
     } finally { folder.value = { ...MAIN }; }
   });
 
-  it('escolher uma worktree que já existe abre a sessão na pasta dela; ocupada avisa e mantém o painel', async () => {
+  it('escolher uma worktree que já existe abre a sessão na pasta dela e volta para a página do desenho', async () => {
     folder.worktrees = [wt('livre'), wt('cheia', ['outra']), wt('agent-0123abcd')];
     try {
       const { el, onPickFolder } = await mount();
-      expect(el.textContent).toContain('3 wts · 1 em-uso');
+      expect(el.textContent).toContain('3 wts, 1 em-uso');
       await press(el, 'existente');
       expect(el.querySelector('[aria-label="agent-0123abcd"]')).toBeNull();
       await press(el, 'subagentes');
       expect(el.querySelector('[aria-label="agent-0123abcd"]')).toBeTruthy();
       await press(el, 'cheia');
-      expect(onPickFolder).toHaveBeenLastCalledWith('/r/.worktrees/cheia', true, '/r');
-      expect(el.querySelector('[aria-label="voltar"]')).toBeTruthy();
+      expect(onPickFolder).toHaveBeenLastCalledWith('/r/.worktrees/cheia', '/r');
+      expect(el.querySelector('[aria-label="voltar"]')).toBeNull();
+      await press(el, 'existente');
       await press(el, 'livre');
-      expect(onPickFolder).toHaveBeenLastCalledWith('/r/.worktrees/livre', false, '/r');
+      expect(onPickFolder).toHaveBeenLastCalledWith('/r/.worktrees/livre', '/r');
     } finally { folder.worktrees = []; }
   });
 
@@ -201,7 +250,7 @@ describe('BranchPicker', () => {
       const { el, onPickFolder } = await mount({ cwd: '/r/.worktrees/cheia' });
       expect(el.textContent).toContain('ocupada:outra');
       await press(el, 'pasta');
-      expect(onPickFolder).toHaveBeenLastCalledWith('/r', false);
+      expect(onPickFolder).toHaveBeenLastCalledWith('/r');
     } finally { folder.worktrees = []; }
   });
 
@@ -210,8 +259,9 @@ describe('BranchPicker', () => {
     try {
       const { el, onPickFolder } = await mount({ cwd: '/r', worktreePath: '/r/.worktrees/livre' });
       expect(el.textContent).toContain('livre');
+      expect(el.textContent).toContain('corpo-existente');
       await press(el, 'pasta');
-      expect(onPickFolder).toHaveBeenLastCalledWith('/r', false);
+      expect(onPickFolder).toHaveBeenLastCalledWith('/r');
     } finally { folder.worktrees = []; }
   });
 
@@ -236,20 +286,22 @@ describe('BranchPicker', () => {
     } finally { folder.worktrees = []; }
   });
 
-  it('cópia nova com a pasta alterada avisa que as mudanças ficam nela', async () => {
+  it('cópia nova com a pasta alterada avisa, no Git da pasta, que as mudanças ficam nela', async () => {
     folder.value = { ...MAIN, dirty: true };
     try {
       const { el } = await mount();
-      expect(el.textContent).not.toContain('fica-na-pasta');
       await press(el, 'nova');
+      await press(el, 'git-da-pasta');
       expect(el.textContent).toContain('fica-na-pasta');
     } finally { folder.value = { ...MAIN }; }
   });
 
-  it('a linha de trocar ou criar branch abre o menu da pasta', async () => {
+  it('o Git da pasta abre em página própria com o menu de branches', async () => {
     const { el } = await mount();
-    await press(el, 'trocar-ou-criar');
+    expect(el.querySelector('[aria-label="pull"]')).toBeNull();
+    await press(el, 'git-da-pasta');
     expect(el.querySelector('[data-menu="branches"]')).toBeTruthy();
+    expect(el.querySelector('[aria-label="pull"]')).toBeTruthy();
   });
 
   it('abrir faz um fetch calado e mostra quantos commits a branch está atrás', async () => {
@@ -258,6 +310,7 @@ describe('BranchPicker', () => {
     try {
       const { el } = await mount();
       expect(calls).toEqual(['fetch']);
+      await press(el, 'git-da-pasta');
       expect(el.querySelector('[aria-label="2 atras"]')).toBeTruthy();
       expect(el.textContent).toContain('r · origin/main · sem-fetch');
       expect(el.textContent).not.toContain('fetch-ok');
@@ -277,6 +330,7 @@ describe('BranchPicker', () => {
     folder.action = (action) => { calls.push(action); return Promise.resolve(action === 'pull' ? { ...GIT, behind: 0 } : GIT); };
     try {
       const { el } = await mount();
+      await press(el, 'git-da-pasta');
       await press(el, 'pull');
       expect(calls).toEqual(['fetch', 'pull']);
       expect(el.textContent).toContain('atualizada');
@@ -288,6 +342,7 @@ describe('BranchPicker', () => {
     folder.git = { ...GIT, dirty: 3 };
     try {
       const { el } = await mount();
+      await press(el, 'git-da-pasta');
       expect(el.querySelector('[aria-label="pull"]')!.getAttribute('data-disabled')).toBe('true');
       expect(el.querySelector('[aria-label="fetch"]')!.getAttribute('data-disabled')).toBeNull();
       expect(el.textContent).toContain('suja:3');
@@ -298,6 +353,7 @@ describe('BranchPicker', () => {
     folder.action = (action) => action === 'pull' ? Promise.reject(new Error('409: divergiu agora')) : Promise.resolve(folder.git);
     try {
       const { el } = await mount();
+      await press(el, 'git-da-pasta');
       await press(el, 'pull');
       expect(el.textContent).toContain('divergiu agora');
       expect(el.textContent).not.toContain('409');
@@ -308,6 +364,7 @@ describe('BranchPicker', () => {
     folder.action = (action) => action === 'pull' ? Promise.reject(new Error('409: divergiu agora')) : Promise.resolve(folder.git);
     try {
       const { el } = await mount();
+      await press(el, 'git-da-pasta');
       folder.gitFails = true;
       await press(el, 'pull');
       expect(el.textContent).toContain('divergiu agora');

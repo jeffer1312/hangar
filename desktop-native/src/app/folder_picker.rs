@@ -1,6 +1,9 @@
 //! Seletor de pasta da máquina onde a sessão vai nascer: raízes, busca numa raiz ou em todas, navegação por migalhas,
 //! cópias (worktrees) sob o repositório, recentes, caminho digitado e "Pasta do computador". A nova sessão, o aceite de
-//! par e as pastas de projetos do Sonho usam o mesmo; quem o mostra decide o que fazer com a pasta pelos eventos.
+//! par e as pastas de projetos do Sonho usam o mesmo; quem o mostra decide o que fazer com a pasta pelos eventos. O desenho do
+//! menu da conversa nova fica em `menu`.
+mod menu;
+
 use super::*;
 use super::chrome::Skeleton;
 use super::create::{alert, choice, line_button, muted, recents, soft_choice};
@@ -306,7 +309,7 @@ pub(super) enum FolderPickerEvent {
     RootsLoaded { matched: bool, first: bool },
     /// Enter na busca com a escolha intacta: quem mostra o seletor segue adiante.
     Submit,
-    /// "Gerenciar pastas", no fim do menu compacto.
+    /// "Gerenciar pastas", ao lado das raízes no menu compacto.
     Manage,
 }
 
@@ -328,7 +331,7 @@ pub(super) struct FolderPicker {
     pub(super) remember_roots: bool,
     /// "Usar esta pasta" também na raiz: nas pastas de projetos do Sonho a raiz costuma ser a própria escolha.
     pub(super) use_root: bool,
-    /// "Adicionar pasta…" e "Gerenciar pastas" no fim do menu compacto.
+    /// Adicionar pasta à lista e "Gerenciar pastas", ao lado das raízes no menu compacto.
     pub(super) add_row: bool,
     pub(super) manage_row: bool,
     /// O Enter atual é repetição de tecla segurada: só a primeira pressão escolhe ou segue.
@@ -367,6 +370,8 @@ pub(super) struct FolderPicker {
     /// Repositórios com as cópias abertas, e com as já mescladas à mostra.
     copies_open: HashSet<String>,
     merged_open: HashSet<String>,
+    /// Pastas com Git já vistas nas leituras: a pasta aberta não está na própria lista.
+    git_seen: HashSet<String>,
     /// "Nova pasta": a linha do nome no topo da lista.
     new_folder: InlineForm,
     /// "+" das raízes: o popover com o caminho.
@@ -409,7 +414,7 @@ impl FolderPicker {
             roots: Remote::default(), root: None, dir: String::new(), scan: Remote::default(), folders: Vec::new(), folder_active: None,
             folder_scroll: UniformListScrollHandle::new(), root_scans: Vec::new(), search_all, search_error, query, picked: None, picked_root: None, roots_failure_logged: None,
             picked_query: String::new(), picked_dir: String::new(), choosing: false, choose_error: None, manual_open: false, manual,
-            repos: Remote::default(), copies_open: HashSet::new(), merged_open: HashSet::new(),
+            repos: Remote::default(), copies_open: HashSet::new(), merged_open: HashSet::new(), git_seen: HashSet::new(),
             new_folder, new_root, pending_root: None, api_epoch: 0, _subscriptions: subscriptions,
         }
     }
@@ -430,6 +435,7 @@ impl FolderPicker {
         self.folders.clear();
         self.repos.reset();
         (self.copies_open, self.merged_open) = (HashSet::new(), HashSet::new());
+        self.git_seen.clear();
         self.roots.reset();
         self.root_scans.clear();
         self.scan.reset();
@@ -531,12 +537,13 @@ impl FolderPicker {
     pub(super) fn receive(&mut self, reply: PickerReply, cx: &mut Context<Self>) {
         match reply {
             PickerReply::Roots(seq, roots, last) => self.roots_arrived(seq, roots, last, cx),
-            PickerReply::Scan(seq, scan) => if self.scan.finish(seq, scan) { self.refilter(cx); },
+            PickerReply::Scan(seq, scan) => if self.scan.finish(seq, scan) { self.note_git(); self.refilter(cx); },
             PickerReply::RootScan(epoch, path, seq, result) => {
                 if epoch != self.roots.seq { return; }
                 if let Some(cached) = self.root_scans.iter_mut().find(|s| s.root.path == path)
                     && cached.scan.finish(seq, result)
                 {
+                    self.note_git();
                     self.refilter(cx);
                 }
             }
@@ -573,6 +580,11 @@ impl FolderPicker {
             }
         }
         cx.notify();
+    }
+
+    fn note_git(&mut self) {
+        let scans = self.scan.ok().into_iter().chain(self.root_scans.iter().filter_map(|root| root.scan.ok()));
+        self.git_seen.extend(scans.flat_map(|scan| &scan.entries).filter(|entry| entry.is_git).map(|entry| entry.path.clone()));
     }
 
     pub(super) fn roots_failed(&self) -> bool { matches!(self.roots.value, Some(Err(_))) }
@@ -780,18 +792,6 @@ impl FolderPicker {
         if self.api.is_loopback() { self.add_from_system(window, cx) } else { self.open_add_root(!self.new_root.open, window, cx) }
     }
 
-    fn render_folder_rows(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let row = |id: &'static str, icon: IconName, label: String| Button::new(id).ghost().w_full().h(px(34.)).px(px(10.)).disabled(self.locked)
-            .accessibility_label(label.clone())
-            .child(div().w_full().flex().items_center().gap(px(10.)).child(chrome::small_icon(icon, 15., theme::text())).child(div().text_sm().child(label)));
-        self.add_row.then(|| div().flex_shrink_0().pt(px(6.)).border_t_1().border_color(theme::border()).flex().flex_col()
-            .child(row("new-chat-add-folder", IconName::Plus, tr("project_folders_add_menu"))
-                .on_click(cx.listener(|this, _, window, cx| this.add_from_menu(window, cx))))
-            .when(self.new_root.open, |el| el.child(div().px(px(10.)).py(px(8.)).child(self.render_add_root(None, cx).w_full())))
-            .when(self.manage_row, |el| el.child(row("new-chat-manage-folders", IconName::Settings, tr("project_folders_manage"))
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(FolderPickerEvent::Manage))))))
-    }
-
     /// Por que a última pasta não entrou.
     pub(super) fn refused(&self) -> Option<String> { self.choose_error.clone() }
 
@@ -867,7 +867,6 @@ impl FolderPicker {
                         .on_click(cx.listener(move |this, _, window, cx| this.drill(path.clone(), window, cx)))))))
             .child(div().child(line_button("create-use-here", cx).small().icon(IconName::FolderOpen).label(tr("create_use_folder")).disabled(self.locked)
                 .on_click(cx.listener(|this, _, _, cx| { let dir = this.dir.clone(); this.choose(dir, cx); })))));
-        let manual_ready = !self.manual.read(cx).value().trim().is_empty();
         // O respiro de baixo é do anel de foco do campo do caminho: sem ele, a borda do diálogo o cortava.
         let footer = div().flex_shrink_0().pt(px(12.)).pb(px(4.)).border_t_1().border_color(theme::border()).flex().flex_col().gap(px(8.))
             .child(div().flex().items_center().gap(px(8.))
@@ -884,10 +883,7 @@ impl FolderPicker {
                         .on_change(move |open, cx| { let _ = this.update(cx, |this, cx| { this.manual_open = open; cx.notify(); }); })
                 }))
             .when_some(self.choose_error.clone(), |el, error| el.child(alert("create-choose-error", error)))
-            .when(self.manual_open, |el| el.child(div().flex().items_center().gap(px(8.))
-                .child(div().flex_1().min_w_0().child(Input::new(&self.manual).small().font_family(theme::MONO).aria_label(tr("create_path_aria"))))
-                .child(line_button("create-use-typed", cx).small().label(tr("create_use")).disabled(!manual_ready || self.locked)
-                    .on_click(cx.listener(|this, _, _, cx| this.use_typed(cx))))));
+            .when(self.manual_open, |el| el.child(self.render_typed(cx)));
         div().flex_1().min_h_0().flex().flex_col().gap(px(14.))
             .child(self.render_roots(Some(machine), cx))
             .children(self.folder_search(Input::new(&self.query).rounded(px(10.)).cleanable(true)
@@ -900,33 +896,13 @@ impl FolderPicker {
             .child(footer)
     }
 
-    /// O menu compacto (pílula da tela sem sessão, aceite de par): raízes, busca, migalhas, a lista e o rodapé com a pasta
-    /// do computador e "Usar <pasta>".
-    /// `full`: ocupa a largura de quem o mostra, em vez da do menu suspenso.
-    pub(super) fn render_compact(&self, full: bool, cx: &mut Context<Self>) -> Div {
-        div().map(|el| if full { el.w_full() } else { el.w(rems(28.)).max_w_full() }).flex().flex_col().gap_3()
-            .child(self.render_roots(None, cx))
-            .children(self.folder_search(Input::new(&self.query).small().cleanable(true)
-                .prefix(chrome::small_icon(IconName::Search, 14., theme::faint())), cx))
-            // Buscando em todas as raízes, o caminho navegado não diz de onde vêm as linhas.
-            .children(self.root.as_ref().filter(|_| !self.global_search(cx)).map(|root| div().flex().flex_wrap().gap_1()
-                .children(crumbs(root, &self.dir).into_iter().map(|(text, path)|
-                    Button::new(SharedString::from(format!("new-chat-crumb-{path}"))).ghost().small().label(text)
-                        .on_click(cx.listener(move |this, _, window, cx| this.drill(path.clone(), window, cx)))))))
-            // A lista ocupa a altura livre do menu e encolhe até 6rem; janela menor exige seletor em página própria.
-            .child(div().flex_basis(rems(22.)).flex_shrink_1().min_h(rems(6.)).relative().flex().flex_col().child(self.render_rows(cx)))
-            .children(self.render_folder_rows(cx))
-            .child(div().pt(px(10.)).border_t_1().border_color(theme::border()).flex().items_center().gap_2()
-                .when(self.computer, |el| el.child(Button::new("new-chat-computer-folder").ghost().small().icon(IconName::FolderOpen)
-                    .label(tr("create_computer_folder")).loading(self.choosing)
-                    .on_click(cx.listener(|this, _, window, cx| this.choose_folder(window, cx)))))
-                .child(div().flex_1())
-                // O botão diz qual pasta vai usar: a navegada, que nem sempre é a do título.
-                .child(Button::new("new-chat-use-folder").primary().small().disabled(self.dir.is_empty() || self.locked)
-                    .label(Some(basename(&self.dir)).filter(|n| !n.is_empty())
-                        .map_or_else(|| tr("create_use_folder"), |name| tr("create_use_named").replace("{nome}", name)))
-                    .on_click(cx.listener(|this, _, _, cx| this.choose(this.dir.clone(), cx)))))
-            .when_some(self.choose_error.clone(), |el, error| el.child(alert("new-chat-choose-error", error)))
+    /// O campo do caminho digitado.
+    fn render_typed(&self, cx: &mut Context<Self>) -> Div {
+        let ready = !self.manual.read(cx).value().trim().is_empty();
+        div().flex().items_center().gap(px(8.))
+            .child(div().flex_1().min_w_0().child(Input::new(&self.manual).small().font_family(theme::MONO).aria_label(tr("create_path_aria"))))
+            .child(line_button("create-use-typed", cx).small().label(tr("create_use")).disabled(!ready || self.locked)
+                .on_click(cx.listener(|this, _, _, cx| this.use_typed(cx))))
     }
 
     /// A linha do nome da pasta nova, no topo da lista: onde ela vai nascer e a recusa, quando houver.
@@ -1001,28 +977,34 @@ impl FolderPicker {
         }
     }
 
-    fn render_rows(&self, cx: &mut Context<Self>) -> AnyElement {
-        if self.root.is_none() { return div().into_any_element(); }
+    /// O que aparece no lugar das linhas: lendo, a falha ou o vazio.
+    fn rows_notice(&self, cx: &App) -> Option<AnyElement> {
+        if self.root.is_none() { return Some(div().into_any_element()); }
         let global = self.global_search(cx);
         let loading = if global { self.root_scans.iter().any(|s| s.scan.loading) } else { self.scan.loading || self.scan.value.is_none() };
         if loading && (!global || self.folders.is_empty()) {
             // Esqueletos são marcadores de posição, sem item de domínio: a posição é a identidade deles.
-            return div().flex().flex_col().gap(px(6.)).children((0..5usize).map(|i| div().flex().flex_col().gap(px(6.)).px(px(10.)).py(px(8.))
+            return Some(div().flex().flex_col().gap(px(6.)).children((0..5usize).map(|i| div().flex().flex_col().gap(px(6.)).px(px(10.)).py(px(8.))
                 .child(Skeleton::new(("create-row-skeleton", i)).w(px(160.)).h(px(12.)))
-                .child(Skeleton::new(("create-row-skeleton-detail", i)).secondary().w(px(240.)).h(px(10.))))).into_any_element();
+                .child(Skeleton::new(("create-row-skeleton-detail", i)).secondary().w(px(240.)).h(px(10.))))).into_any_element());
         }
         if !global {
             let scan = match self.scan.value.as_ref() {
-                Some(Err(error)) => return alert("create-scan-error", error.clone()).into_any_element(),
+                Some(Err(error)) => return Some(alert("create-scan-error", error.clone()).into_any_element()),
                 Some(Ok(scan)) => scan,
-                None => return div().into_any_element(),
+                None => return Some(div().into_any_element()),
             };
-            if let Some(error) = scan.error.clone() { return muted(error).into_any_element(); }
+            if let Some(error) = scan.error.clone() { return Some(muted(error).into_any_element()); }
         }
         if self.folders.is_empty() {
             let searching = !self.query.read(cx).value().trim().is_empty();
-            return muted(tr(if searching { "create_no_results" } else { "create_no_subfolders" })).into_any_element();
+            return Some(muted(tr(if searching { "create_no_results" } else { "create_no_subfolders" })).into_any_element());
         }
+        None
+    }
+
+    fn render_rows(&self, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(notice) = self.rows_notice(cx) { return notice; }
         // Só as linhas visíveis são montadas; todas têm a mesma altura, e o espaço entre elas vai dentro de cada uma.
         uniform_list("create-folder-list", self.folders.len(), cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
             range.filter_map(|ix| this.folder_row(ix, cx)).collect::<Vec<_>>()
@@ -1127,7 +1109,7 @@ impl FolderPicker {
     }
 
     // A busca atravessa as raízes e sobrevive à troca de raiz, no diálogo e no menu da tela sem sessão.
-    fn global_search(&self, cx: &App) -> bool { self.search_all && !self.query.read(cx).value().trim().is_empty() }
+    pub(super) fn global_search(&self, cx: &App) -> bool { self.search_all && !self.query.read(cx).value().trim().is_empty() }
 
     fn refilter(&mut self, cx: &mut Context<Self>) {
         let query = self.query.read(cx).value().to_string();
@@ -1217,23 +1199,6 @@ impl FolderPicker {
     }
 
     fn folder_row(&self, ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
-        match self.folders.get(ix)? {
-            FolderIndex::Copy { path, .. } => return Some(self.copy_row(ix, path, cx)),
-            FolderIndex::Merged { count, .. } => {
-                let count = *count;
-                let key = self.row_key(ix);
-                let active = key.is_some() && self.folder_active == key;
-                return Some(div().w_full().pl(px(26.)).pb(px(2.))
-                    .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
-                        if this.folder_active != key { this.folder_active = key.clone(); cx.notify(); }
-                    }))
-                    .child(Button::new(SharedString::from(format!("new-chat-merged-{ix}")))
-                    .ghost().small().disabled(self.locked).when(active, |b| b.bg(theme::hover()))
-                    .label(tr("create_worktrees_merged").replace("{n}", &count.to_string()))
-                    .on_click(cx.listener(move |this, _, _, cx| this.pick_row(ix, cx)))).into_any_element());
-            }
-            _ => {}
-        }
         let (root, entry) = self.folder_at(ix)?;
         let pick_root = root.clone();
         let open_root = root.clone();
@@ -1243,10 +1208,8 @@ impl FolderPicker {
         let (pick, open) = (entry.path.clone(), entry.path.clone());
         let relative_path = rel_path(&root.path, &entry.path);
         let display_path = if self.global_search(cx) { format!("{} · {relative_path}", root.name) } else { relative_path };
-        // No diálogo, linha sem borda com o ícone da pasta à frente e etiquetas apagadas; o menu da tela sem sessão fica como estava.
-        let soft = !self.compact;
         let id = SharedString::from(format!("create-folder-{}", entry.path));
-        let row = folder_button(id, on, soft, cx);
+        let row = folder_button(id, on, true, cx);
         // A linha da lista virtual não estica sozinha como o filho da coluna esticava.
         // O ponteiro que passa leva o realce: teclado e mouse nunca acendem duas linhas.
         Some(div().w_full().flex().items_center().gap(px(4.)).pb(px(2.))
@@ -1255,9 +1218,8 @@ impl FolderPicker {
             }))
             .child(row.when(active, |el| el.bg(theme::hover())).disabled(self.locked).flex_1().min_w_0().h_auto().px(px(10.)).accessibility_label(entry.name.clone()).selected(on)
                 .child(folder_content(FolderLine { name: entry.name.clone(), path: display_path, git: entry.is_git,
-                    claude_md: entry.has_claude_md, time: entry.mtime.map(folder_time) }, on, soft))
+                    claude_md: entry.has_claude_md, time: entry.mtime.map(folder_time) }, on, true))
                 .on_click(cx.listener(move |this, _, _, cx| this.pick_folder(pick_root.clone(), pick.clone(), cx))))
-            .children(self.copies_badge(&entry.path, &entry.name, cx))
             .child(Button::new(SharedString::from(format!("create-open-{}", entry.path))).ghost().small().flex_shrink_0().disabled(self.locked)
                 .icon(IconName::ChevronRight).accessibility_label(tr("create_open").replace("{nome}", &entry.name))
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -1265,49 +1227,6 @@ impl FolderPicker {
                     this.drill(open.clone(), window, cx);
                 })))
             .into_any_element())
-    }
-
-    /// "N cópias" no repositório com worktrees (só no menu da tela sem sessão): abre e fecha as cópias logo abaixo.
-    fn copies_badge(&self, path: &str, name: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.compact { return None; }
-        let (visible, merged) = recents::copies_of(self.repos.ok()?, path);
-        let n = visible.len() + merged.len();
-        if n == 0 { return None; }
-        let open = self.copies_open.contains(path);
-        let repo = path.to_owned();
-        let text = if n == 1 { tr("create_copies_1") } else { tr("create_copies").replace("{n}", &n.to_string()) };
-        Some(Button::new(SharedString::from(format!("new-chat-copies-{path}")))
-            .custom(ButtonCustomVariant::new(cx).color(theme::accent_dim()).foreground(theme::accent()).hover(theme::accent_focus()).active(theme::accent_focus()))
-            .xsmall().rounded_full().flex_shrink_0().selected(open).disabled(self.locked)
-            .accessibility_label(format!("{name}: {text}"))
-            .child(div().flex().items_center().gap(px(4.)).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD)
-                .child(text).child(chrome::small_icon(if open { IconName::ChevronUp } else { IconName::ChevronDown }, 11., theme::accent())))
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_copies(repo.clone(), cx)))
-            .into_any_element())
-    }
-
-    /// Uma cópia aberta sob o repositório: o ponto aceso quando tem sessão, a branch e se está em uso.
-    fn copy_row(&self, ix: usize, path: &str, cx: &mut Context<Self>) -> AnyElement {
-        let status = self.repos.ok().and_then(|repos| repos.iter().flat_map(|r| &r.worktrees).find(|w| recents::same_path(&w.path, path)));
-        let used = status.is_some_and(|w| !w.sessions.is_empty());
-        let on = self.picked.as_deref() == Some(path);
-        let active = !on && self.folder_active.as_deref() == Some(path);
-        let detail = [status.and_then(|w| w.branch.clone()), used.then(|| tr("accounts_in_use"))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
-        let hover_path = path.to_owned();
-        let name = basename(path).to_owned();
-        div().w_full().pl(px(26.)).pb(px(2.))
-            .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
-                if this.folder_active.as_deref() != Some(hover_path.as_str()) { this.folder_active = Some(hover_path.clone()); cx.notify(); }
-            }))
-            .child(choice(SharedString::from(format!("new-chat-copy-{path}")), on, cx).py(px(6.)).rounded(px(8.)).w_full().h_auto().px(px(10.))
-                .when(active, |el| el.bg(theme::hover())).disabled(self.locked).selected(on).accessibility_label(name.clone())
-                .child(div().w_full().min_w_0().flex().items_center().gap(px(10.))
-                    .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(if used { theme::accent() } else { theme::faint() }))
-                    .child(div().flex_1().min_w_0().flex().flex_col().items_start().gap(px(2.))
-                        .child(div().w_full().truncate().text_sm().child(name))
-                        .child(div().w_full().truncate().font_family(theme::MONO).text_size(px(11.)).text_color(theme::muted()).child(detail))))
-                .on_click(cx.listener(move |this, _, _, cx| this.pick_row(ix, cx))))
-            .into_any_element()
     }
 }
 

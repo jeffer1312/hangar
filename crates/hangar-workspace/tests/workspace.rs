@@ -14,21 +14,27 @@ fn write_executable(path: &std::path::Path, content: impl AsRef<[u8]>) {
     fs::remove_file(&source).unwrap();
 }
 
+/// Sem a configuração global nem a do sistema: gpgsign ou hooks da máquina não mudam o repositório montado pelo teste.
+fn git_command(dir: &std::path::Path, args: &[&str]) -> Command {
+    let mut command = Command::new("git");
+    command.arg("-C").arg(dir).args(args)
+        .env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" });
+    command
+}
+
 fn git(dir: &std::path::Path, args: &[&str]) {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        // Config global ausente: gpgsign ou hooks da máquina não mudam o repositório montado pelo teste.
-        .env("GIT_CONFIG_GLOBAL", std::env::temp_dir().join("hangar-test-sem-gitconfig"))
-        .output()
-        .unwrap();
+    let out = git_command(dir, args).output().unwrap();
     assert!(
         out.status.success(),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+/// O commit do produto lê a configuração global de quem roda: assinatura e hooks ficam fixos no repositório.
+fn without_host_hooks(repo: &std::path::Path) {
+    git(repo, &["config", "commit.gpgSign", "false"]);
+    git(repo, &["config", "core.hooksPath", ".git/hooks"]);
 }
 
 fn op(cwd: &std::path::Path, name: &str, args: Value) -> Value {
@@ -47,6 +53,7 @@ fn selected_commit_keeps_other_staged_files_and_read_digest_guards_save() {
         dir.path(),
         &["config", "user.email", "teste@example.invalid"],
     );
+    without_host_hooks(dir.path());
     fs::write(dir.path().join("ação.txt"), "primeira\n").unwrap();
     fs::write(dir.path().join("outro.txt"), "outro\n").unwrap();
     git(dir.path(), &["add", "."]);
@@ -142,7 +149,7 @@ fn remote_branch_named_like_an_option_is_not_passed_to_switch() {
     )
     .unwrap();
     assert_eq!(execute(request).unwrap_err().status, 400);
-    let head = Command::new("git").arg("-C").arg(dir.path()).args(["symbolic-ref", "-q", "HEAD"]).output().unwrap();
+    let head = git_command(dir.path(), &["symbolic-ref", "-q", "HEAD"]).output().unwrap();
     assert!(head.status.success(), "HEAD ficou destacado");
 }
 
@@ -178,6 +185,7 @@ fn copy_entry_in_status_does_not_misread_its_source_as_an_entry() {
     git(dir.path(), &["config", "user.name", "T"]);
     git(dir.path(), &["config", "user.email", "t@t"]);
     git(dir.path(), &["config", "status.renames", "copies"]);
+    without_host_hooks(dir.path());
     let lines = (1..=200).map(|n| n.to_string()).collect::<Vec<_>>().join("\n");
     fs::write(dir.path().join("R日本.txt"), &lines).unwrap();
     git(dir.path(), &["add", "."]);
@@ -264,8 +272,7 @@ fn undoing_a_worktree_deletes_only_the_branch_it_created() {
     git(&root, &["clone", "-q", "origin", "repo"]);
     let repo = root.join("repo");
     let worktrees = root.join("worktrees");
-    let local = |name: &str| Command::new("git").arg("-C").arg(&repo).args(["rev-parse", "--verify", "--quiet", &format!("refs/heads/{name}")])
-        .status().unwrap().success();
+    let local = |name: &str| local_branch(&repo, name);
     let made = create_branch_worktree(&repo, "remota", "remota", &root, false, None, &worktrees).unwrap();
     assert!(made.created && made.branch_created && local("remota"), "{made:?}");
     undo_worktree(&repo, &made, "remota").unwrap();
@@ -305,17 +312,26 @@ fn failing_add_repo() -> (tempfile::TempDir, std::path::PathBuf, std::path::Path
 }
 
 fn local_branch(repo: &std::path::Path, name: &str) -> bool {
-    Command::new("git").arg("-C").arg(repo).args(["rev-parse", "--verify", "--quiet", &format!("refs/heads/{name}")])
+    git_command(repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{name}")])
         .status().unwrap().success()
 }
 
-/// A branch que divide o nome com uma tag continua do usuário: a nova nasce com sufixo e nada apaga a dele.
+/// A branch que divide o nome com uma tag continua do usuário: nem a criação que falha nem a que dá certo a apaga.
 #[test]
 fn a_failed_worktree_add_keeps_a_branch_that_already_existed() {
     use hangar_workspace::git::create_branch_worktree;
     let (_base, root, repo, worktrees) = failing_add_repo();
     git(&repo, &["branch", "v1"]);
     git(&repo, &["tag", "v1"]);
+    // Um arquivo no lugar da pasta de registros do git faz todo `worktree add` falhar.
+    let registry = repo.join(".git/worktrees");
+    fs::write(&registry, "").unwrap();
+    for new_branch in [true, false] {
+        let made = create_branch_worktree(&repo, "v1", "v1", &root, new_branch, None, &worktrees);
+        assert!(made.is_err(), "{made:?}");
+        assert!(local_branch(&repo, "v1"), "a falha não apaga a branch do usuário");
+    }
+    fs::remove_file(&registry).unwrap();
     let made = create_branch_worktree(&repo, "v1", "v1", &root, true, None, &worktrees).unwrap();
     assert_eq!(made.branch, "v1-2");
     assert!(local_branch(&repo, "v1"), "a branch do usuário fica");
@@ -327,15 +343,10 @@ fn a_failed_worktree_add_keeps_a_branch_that_already_existed() {
 #[test]
 fn a_failed_worktree_add_drops_the_branch_it_created() {
     use hangar_workspace::git::create_branch_worktree;
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let (_base, root, repo, worktrees) = failing_add_repo();
-    // Root escreve na pasta 0o555 e o add não falha: não há como provocar a falha por permissão.
-    if fs::metadata(&repo).unwrap().uid() == 0 { return; }
-    let parent = worktrees.join("repo");
-    fs::create_dir_all(&parent).unwrap();
-    fs::set_permissions(&parent, fs::Permissions::from_mode(0o555)).unwrap();
+    // Um arquivo no lugar da pasta de registros do git: o add cria a branch e falha em seguida, também como root.
+    fs::write(repo.join(".git/worktrees"), "").unwrap();
     let made = create_branch_worktree(&repo, "nova", "nova", &root, true, None, &worktrees);
-    fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).unwrap();
     assert!(made.is_err(), "{made:?}");
     assert!(!local_branch(&repo, "nova"), "a branch criada pela tentativa sai");
 }
@@ -383,7 +394,7 @@ mod task3_contract {
             let mut request=case["request"].clone(); request["args"]["cwd"]=json!(root);
             let mut expected=case["response"].clone();
             match id {
-                "G05-list-branches" => expected["result"]["upstreams"]=json!({}),
+                "G05-list-branches" => {expected["result"]["upstreams"]=json!({}); expected["result"]["main_base"]=json!(null);},
                 "G09-folder-status" => expected["result"]["toplevel"]=json!(root),
                 "F06-resolver" => for path in ["ação.txt","sub/ação.txt"] {expected["result"]["ok"][path]["real"]=json!(root.join("sub/ação.txt"));},
                 "G07-git-log" => expected["result"][0]["rel"]=json!(g(&root,&["log","-1","--format=%ar"]).trim()),
@@ -468,7 +479,7 @@ mod task3_contract {
         let short = g(root, &["rev-parse", "--short", "HEAD"]).trim().to_owned();
         // A API original com Rust publica HEAD; o assert isolado Python de null não rege esta rota.
         assert_eq!(op(root, "list_branches", json!({})), json!({"current":"HEAD",
-            "branches":[format!("(HEAD detached at {short})"),"main","feature"],"remotes":[],"dirty":true,"elsewhere":{},"upstreams":{}}));
+            "branches":[format!("(HEAD detached at {short})"),"main","feature"],"remotes":[],"dirty":true,"elsewhere":{},"upstreams":{},"main_base":null}));
     }
 
     #[test]
@@ -735,7 +746,7 @@ mod task3_contract {
         let dir=tempfile::tempdir().unwrap(); let base=dir.path(); let origin=base.join("origin"); repo(&origin);
         // O clone não herda o autocrlf da origem; sem isto o Git for Windows faz checkout em CRLF.
         g(&origin,&["config","receive.denyCurrentBranch","ignore"]); g(base,&["clone","-q","-c","core.autocrlf=false","origin","copy"]);
-        let root=base.join("copy"); g(&root,&["config","user.name","Teste"]); g(&root,&["config","user.email","teste@example.invalid"]); g(&root,&["config","commit.gpgSign","false"]);
+        let root=base.join("copy"); g(&root,&["config","user.name","Teste"]); g(&root,&["config","user.email","teste@example.invalid"]); without_host_hooks(&root);
         assert_eq!(op(&root,"list_branches",json!({}))["remotes"],json!(["feature"]));
         op(&root,"switch_branch",json!({"branch":"feature"})); assert_eq!(op(&root,"branch_of",json!({})),"feature");
         op(&root,"switch_branch",json!({"branch":"main"}));
@@ -933,7 +944,7 @@ mod task3_contract {
         let dir=tempfile::tempdir().unwrap(); let base=dir.path(); let origin=base.join("origin"); repo(&origin);
         g(&origin,&["switch","-c","develop"]); fs::write(origin.join("tracked.txt"),"um\ndois\n").unwrap(); g(&origin,&["commit","-qam","develop"]);
         g(base,&["clone","-q","-b","develop","origin","copy"]); let root=base.join("copy");
-        g(&root,&["config","user.name","Teste"]); g(&root,&["config","user.email","teste@example.invalid"]); g(&root,&["config","commit.gpgSign","false"]);
+        g(&root,&["config","user.name","Teste"]); g(&root,&["config","user.email","teste@example.invalid"]); without_host_hooks(&root);
         g(&root,&["remote","set-head","origin","main"]);
         fs::write(root.join("tracked.txt"),"um\ndois\ndisk\n").unwrap();
         let fall=op(&root,"path_diff",json!({"path":"tracked.txt","escopo":"branch"}));
@@ -1149,11 +1160,25 @@ fn new_worktree_starts_from_the_upstream_of_a_stale_branch() {
     let info = op(&repo, "list_branches", json!({}));
     assert_eq!(info["upstreams"], json!({"main": {"upstream": "origin/main", "ahead": 1, "behind": 1}}));
 
+    assert_eq!(info["main_base"], "origin/main");
+    // Com trabalho mais novo na `develop` do remoto, é dela que se parte; parada atrás da principal, não.
+    let dated = |date: &str| {
+        let out = git_command(&repo, &["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit-tree", "HEAD^{tree}", "-m", date])
+            .env("GIT_COMMITTER_DATE", date).env("GIT_AUTHOR_DATE", date).output().unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    for (date, wanted) in [("2100-01-01T00:00:00Z", "origin/develop"), ("2001-01-01T00:00:00Z", "origin/main")] {
+        git(&repo, &["update-ref", "refs/remotes/origin/develop", &dated(date)]);
+        assert_eq!(op(&repo, "list_branches", json!({}))["main_base"], wanted);
+    }
+    git(&repo, &["update-ref", "-d", "refs/remotes/origin/develop"]);
+
     // A outra remota termina no mesmo nome: a base escolhida continua sendo a de `origin`.
     git(&repo, &["update-ref", "refs/remotes/other/origin/main", "HEAD"]);
     let worktrees = root.join("worktrees");
     let made = create_branch_worktree(&repo, "nova", "nova", &root, true, Some("origin/main"), &worktrees).unwrap();
-    let read = |args: &[&str]| Command::new("git").arg("-C").arg(&made.path).args(args).output().unwrap();
+    let read = |args: &[&str]| git_command(std::path::Path::new(&made.path), args).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&read(&["log", "-1", "--format=%s"]).stdout).trim(), "remoto");
     assert!(!read(&["rev-parse", "--abbrev-ref", "@{upstream}"]).status.success(), "o pull não pode puxar a base");
 

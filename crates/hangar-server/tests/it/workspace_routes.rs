@@ -11,9 +11,12 @@ async fn fixture(root: &std::path::Path) -> (std::net::SocketAddr, workspace_fix
     (f.addr, f)
 }
 
-fn git(dir: &std::path::Path, args: &[&str]) {
-    let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+fn git(dir: &std::path::Path, args: &[&str]) -> Vec<u8> {
+    let out = std::process::Command::new("git").arg("-C").arg(dir).args(args)
+        .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
+        .env("GIT_CONFIG_NOSYSTEM", "1").output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    out.stdout
 }
 
 #[tokio::test]
@@ -261,7 +264,7 @@ async fn g02_public_mutation_rejects_private_context_fields_before_execution() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("arquivo.txt"), "original").unwrap();
     for args in [&["init", "-b", "main"][..], &["config", "user.name", "Teste"], &["config", "user.email", "teste@example.invalid"], &["add", "."], &["commit", "-m", "Inicial"]] {
-        assert!(std::process::Command::new("git").arg("-C").arg(dir.path()).args(args).output().unwrap().status.success());
+        git(dir.path(), args);
     }
     std::fs::write(dir.path().join("arquivo.txt"), "alteração preservada").unwrap();
     let (addr, _fixture) = fixture(dir.path()).await;
@@ -333,7 +336,7 @@ async fn workspace_uses_distinct_native_cwds_without_python_context_g01() {
     // O caminho vem do `git worktree list` como o git escreve: com `/` também no Windows, como no Python.
     let listed = if cfg!(windows) { repo.to_string_lossy().replace('\\', "/") } else { repo.to_string_lossy().into_owned() };
     assert_eq!(bodies[0], json!({"current":"feature","branches":["feature","main"],
-        "remotes":[],"dirty":false,"elsewhere":{"main":{"path":listed,"main":true}},"upstreams":{}}));
+        "remotes":[],"dirty":false,"elsewhere":{"main":{"path":listed,"main":true}},"upstreams":{},"main_base":null}));
     assert_eq!(bodies[1], json!({"path":"sub/ação.txt","text":"primeira\nlinha mudada\n",
         "size":22,"truncated":false,"digest":"0fe20587a6b919286e72d57b501eec339f1afdeeef022141171485dbac529e26"}));
 }
@@ -350,12 +353,12 @@ async fn workspace_reads_orq_cwd_outside_scan_roots_and_reloads_same_name_g01() 
     for path in [&scan, &first, &second, &run] { std::fs::create_dir_all(path).unwrap(); }
     std::fs::write(first.join("ação.txt"), "primeira\nlinha mudada\n").unwrap();
     std::fs::write(second.join("ação.txt"), "original").unwrap();
-    let stamp = chrono::Utc::now().to_rfc3339();
+    let stamp = HEARTBEAT_TS;
     std::fs::write(run.join("eventos.jsonl"), format!("{}\n", json!({
         "tipo":"execucao_inicio","gid":"context-group","ts":stamp}))).unwrap();
     std::fs::write(run.join("timeline-context-run.jsonl"), "").unwrap();
     std::fs::write(run.join("vigia.json"), json!({"pid":std::process::id(),
-        "interval_s":3600,"ts":stamp,"arbiter":"a"}).to_string()).unwrap();
+        "interval_s":HEARTBEAT_INTERVAL_S,"ts":stamp,"arbiter":"a"}).to_string()).unwrap();
     let f = workspace_fixture::fixture_with_home(&scan, Some(&home)).await;
     for (cwd, text, size, digest) in [
         (&first, "primeira\nlinha mudada\n", 22, "0fe20587a6b919286e72d57b501eec339f1afdeeef022141171485dbac529e26"),
@@ -373,14 +376,18 @@ async fn workspace_reads_orq_cwd_outside_scan_roots_and_reloads_same_name_g01() 
     }
 }
 
+// Intervalo enorme: o batimento de data fixa vale em qualquer dia em que o teste rode.
+const HEARTBEAT_TS: &str = "2026-01-01T00:00:00+00:00";
+const HEARTBEAT_INTERVAL_S: i64 = 1_000_000_000;
+
 fn active_orq(home: &std::path::Path, cwd: &std::path::Path) -> std::path::PathBuf {
     let run = home.join(".hangar/orq/review-run");
     std::fs::create_dir_all(&run).unwrap();
-    let stamp = chrono::Utc::now().to_rfc3339();
+    let stamp = HEARTBEAT_TS;
     std::fs::write(run.join("orq.json"), json!({"auto":true,"repo":cwd,"arbiter":"a"}).to_string()).unwrap();
     std::fs::write(run.join("eventos.jsonl"), format!("{}\n", json!({"tipo":"execucao_inicio","gid":"review-group","ts":stamp}))).unwrap();
     std::fs::write(run.join("timeline-review-run.jsonl"), "").unwrap();
-    std::fs::write(run.join("vigia.json"), json!({"pid":std::process::id(),"interval_s":3600,"ts":stamp,"arbiter":"a"}).to_string()).unwrap();
+    std::fs::write(run.join("vigia.json"), json!({"pid":std::process::id(),"interval_s":HEARTBEAT_INTERVAL_S,"ts":stamp,"arbiter":"a"}).to_string()).unwrap();
     run
 }
 
@@ -589,11 +596,14 @@ fn unavailable_native_context_answers_503_with_reason() {
         *at.lock().unwrap() = "encerramento";
     });
     let done = runtime.block_on(async { tokio::time::timeout(Duration::from_secs(60), body).await });
-    // O `shutdown_timeout` desiste calado: gastar o teto inteiro é a tarefa presa que o teste quer apontar.
-    let ceiling = Duration::from_secs(10);
-    let shutdown = std::time::Instant::now();
-    runtime.shutdown_timeout(ceiling);
-    let stuck = shutdown.elapsed() >= ceiling;
+    // Soltar o runtime espera as tarefas bloqueantes: sem o sinal de fim, uma delas ficou presa.
+    let (ended, end) = std::sync::mpsc::channel();
+    let shutdown = std::thread::spawn(move || {
+        drop(runtime);
+        let _ = ended.send(());
+    });
+    let stuck = end.recv_timeout(Duration::from_secs(60)).is_err();
+    if !stuck { shutdown.join().unwrap(); }
     match done {
         Err(_) => panic!("parou na etapa {}", stage.lock().unwrap()),
         Ok(Err(e)) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
@@ -606,43 +616,26 @@ fn unavailable_native_context_answers_503_with_reason() {
 #[tokio::test]
 async fn full_write_slots_answer_busy_without_python() {
     let dir = tempfile::tempdir().unwrap();
-    let remote = dir.path().join("remoto.git");
     let repo = dir.path().join("repo");
     std::fs::create_dir(&repo).unwrap();
-    git(dir.path(), &["init", "-q", "--bare", "remoto.git"]);
-    crate::write_executable(&remote.join("hooks/pre-receive"), "#!/bin/sh\nsleep 3\n");
-    // Um core.hooksPath global de quem roda faria o remoto ignorar este hook, e os pushes
-    // terminariam antes de o commit chegar.
-    git(&remote, &["config", "core.hooksPath", remote.join("hooks").to_str().unwrap()]);
     git(&repo, &["init", "-q", "-b", "main"]);
     git(&repo, &["-c", "user.name=T", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "c"]);
-    git(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
-    git(&repo, &["config", "branch.main.remote", "origin"]);
-    git(&repo, &["config", "branch.main.merge", "refs/heads/main"]);
     std::fs::write(repo.join("novo.txt"), "x").unwrap();
     let f = workspace_fixture::session_fixture(&repo).await;
-    let addr = f.addr;
-    let c = client();
-    let post = |route: &str, body: Value| {
-        c.post(format!("http://{addr}/api/sessions/fixture/{route}"))
-            .bearer_auth(OWNER)
-            .header("content-type", "application/json")
-            .body(body.to_string())
-            .send()
-    };
-    let pushes = (0..4).map(|_| tokio::spawn(post("git/push", json!({})))).collect::<Vec<_>>();
-    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
-    let started = std::time::Instant::now();
-    let commit = post("git/commit", json!({"message":"m","paths":["novo.txt"]})).await.unwrap();
-    assert!(started.elapsed() < std::time::Duration::from_secs(1), "esperou a vaga");
+    let held = f.workspace_slots.clone().try_acquire_many_owned(4).unwrap();
+    let request = client().post(format!("http://{}/api/sessions/fixture/git/commit", f.addr))
+        .bearer_auth(OWNER)
+        .header("content-type", "application/json")
+        .body(json!({"message":"m","paths":["novo.txt"]}).to_string())
+        .send();
+    // As vagas só voltam no fim: quem esperasse por uma nunca responderia.
+    let commit = tokio::time::timeout(std::time::Duration::from_secs(60), request).await.expect("esperou a vaga").unwrap();
     assert!(commit.headers().get("retry-after").is_some(), "sem Retry-After");
     refusal(commit, "workspace_busy").await;
     assert_eq!(f.diag("rust.workspace_busy").await["codigo"], "workspace_busy");
-    let log = std::process::Command::new("git").arg("-C").arg(&repo).args(["log", "--oneline"]).output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&log.stdout).lines().count(), 1, "o Rust não pode ter commitado");
-    for push in pushes {
-        push.await.unwrap().unwrap();
-    }
+    let log = git(&repo, &["log", "--oneline"]);
+    assert_eq!(String::from_utf8_lossy(&log).lines().count(), 1, "o Rust não pode ter commitado");
+    drop(held);
 }
 
 #[tokio::test]
@@ -1502,7 +1495,7 @@ async fn task3_g03_public_read_bodies_match_frozen_original_capture() {
     let (addr,_fixture)=fixture(&repo).await; let c=client();
     let revision=format!("git/commit/{HASH}");
     let cases=[
-        ("branches".to_owned(),json!({"current":"main","branches":["main"],"remotes":[],"dirty":true,"elsewhere":{},"upstreams":{}})),
+        ("branches".to_owned(),json!({"current":"main","branches":["main"],"remotes":[],"dirty":true,"elsewhere":{},"upstreams":{},"main_base":null})),
         ("git/files".to_owned(),json!({"files":[{"path":"sub/ação.txt","code":" M","staged":false,"added":1,"removed":1},
             {"path":"bin.dat","code":"??","staged":false,"added":null,"removed":null},{"path":"escaping-link","code":"??","staged":false,"added":null,"removed":null},
             {"path":"novo.txt","code":"??","staged":false,"added":null,"removed":null}],"sequencer":null})),
@@ -1571,9 +1564,7 @@ async fn task3_g05_cancelled_push_is_completed_once_without_python_retry() {
     assert!(slot_retained,"cancelar a rota liberou a vaga com o hook ainda bloqueado");
     assert!(ingress_pending,"fechar ingresso terminou com a escrita ainda bloqueada no hook");
     assert_eq!(std::fs::read_to_string(count).unwrap(),"once\n");
-    let head=std::process::Command::new("git").arg("-C").arg(&repo).args(["rev-parse","HEAD"]).output().unwrap();
-    let pushed=std::process::Command::new("git").arg("-C").arg(&remote).args(["rev-parse","refs/heads/main"]).output().unwrap();
-    assert!(head.status.success()&&pushed.status.success()); assert_eq!(pushed.stdout,head.stdout);
+    assert_eq!(git(&remote,&["rev-parse","refs/heads/main"]),git(&repo,&["rev-parse","HEAD"]));
     drop(all);
 }
 

@@ -75,10 +75,10 @@ export function useClock(running: boolean): SharedValue<number> {
   return clock;
 }
 
-/** Anda até `target`; o atraso vale só na ida. Com movimento reduzido, já nasce no fim. */
-export function useTo(target: number, duration: number, delay = 0, easing: Ease = OUT): SharedValue<number> {
+/** Anda de `start` até `target`; o atraso vale só na ida. Com movimento reduzido, já nasce no fim. */
+export function useTo(target: number, duration: number, delay = 0, easing: Ease = OUT, start = 0): SharedValue<number> {
   const still = useReducedMotion();
-  const value = useSharedValue(still ? target : 0);
+  const value = useSharedValue(still ? target : start);
   useEffect(() => {
     value.value = still ? target : withDelay(target ? delay : 0, withTiming(target, { duration, easing }));
     return () => cancelAnimation(value);
@@ -125,7 +125,7 @@ const RECEIVER_Y = 256;
 const MARK_SIZE = 92;
 const MARK_TOP = 18;
 const WIRE_TOP = 96;
-const TILE = 54;
+export const TILE = 54;
 const TILE_RADIUS = 16;
 // ponytail: mais que isto não cabe na largura do celular; as outras aparecem só na lista.
 const MAX_NODES = 8;
@@ -199,7 +199,7 @@ export const AnimatedPath = Animated.createAnimatedComponent(Path);
 // Traço maior que qualquer linha: só o deslocamento anda, porque a lista do tracejado não se anima no nativo.
 export const WHOLE = 4000;
 export const DASH = [2, 7];
-function flow(clock: number) { 'worklet'; return -((clock * 14) % 9); }
+export function flow(clock: number) { 'worklet'; return -((clock * 14) % 9); }
 
 /** Da marca até a máquina: pontilhada para as que esperam a escolha, cheia para a principal. */
 function MarkWire({ place, index, main, apart, moving, middle, move, clock }: {
@@ -264,9 +264,16 @@ function Ring({ ring, beats, at }: { ring: number; beats: number; at: Point }) {
   return <AnimatedPath stroke={theme.tokens.accent.base} strokeWidth={1.4} animatedProps={props} />;
 }
 
-function Packet({ icon, curve, delay, short, duration = 1000 }: { icon: IconName; curve: Curve; delay: number; short: boolean; duration?: number }) {
+/** O quadrado claro que viaja pelas linhas. */
+export function usePacketLook() {
   const { theme } = useUnistyles();
   const accent = theme.tokens.accent.base;
+  return { backgroundColor: misturar('#ffffff', accent, 0.15), boxShadow: `0px 0px 22px ${withAlpha(accent, 0.85)}` };
+}
+
+export function Packet({ icon, curve, delay, short, duration = 1000 }: { icon: IconName; curve: Curve; delay: number; short: boolean; duration?: number }) {
+  const { theme } = useUnistyles();
+  const look = usePacketLook();
   const time = useSharedValue(0);
   useEffect(() => {
     time.value = withDelay(delay, withTiming(1, { duration, easing: Easing.linear }));
@@ -280,8 +287,8 @@ function Packet({ icon, curve, delay, short, duration = 1000 }: { icon: IconName
       transform: [{ translateX: at.x }, { translateY: at.y }, { scale: mix(0.8, 1, OUT(clamp(s / 0.2))) }],
     };
   });
-  return <Animated.View style={[styles.packet, { backgroundColor: misturar('#ffffff', accent, 0.15), boxShadow: `0px 0px 22px ${withAlpha(accent, 0.85)}` }, anim]}>
-    <Icon name={icon} size={16} color={misturar(accent, '#000000', 0.35)} />
+  return <Animated.View style={[styles.packet, look, anim]}>
+    <Icon name={icon} size={16} color={misturar(theme.tokens.accent.base, '#000000', 0.35)} />
   </Animated.View>;
 }
 
@@ -329,7 +336,7 @@ function Node({ machine, place, index, main, picked, moving, beats, middle, move
   </Animated.View>;
 }
 
-function TileLight() {
+export function TileLight() {
   const { theme } = useUnistyles();
   const accent = theme.tokens.accent.base;
   return <View style={[StyleSheet.absoluteFill, styles.tile, { boxShadow: `0px 0px 0px 6px ${withAlpha(accent, 0.16)}, 0px 10px 34px ${withAlpha(accent, 0.5)}` }]}>
@@ -337,16 +344,22 @@ function TileLight() {
   </View>;
 }
 
+/** O fundo do quadrado apagado. */
+export function TileBack() {
+  const { theme } = useUnistyles();
+  const { elevated, surface } = theme.tokens.bg;
+  return <View style={[StyleSheet.absoluteFill, styles.tile, { boxShadow: `0px 8px 22px ${theme.tokens.glass.shadow}` }]}>
+    <LinearGradient colors={[misturar(elevated, theme.tokens.text.primary, 0.05), misturar(surface, elevated, 0.5)]}
+      style={[StyleSheet.absoluteFill, styles.tile, { borderWidth: 1, borderColor: theme.tokens.border.strong }]} />
+  </View>;
+}
+
 /** `steady`: já nasce acesa, sem a entrada. */
 function Tile({ icon, lit, steady = false, children }: { icon: IconName; lit: boolean; steady?: boolean; children?: ReactNode }) {
   const { theme } = useUnistyles();
   const c = useSettingsColors();
-  const { elevated, surface } = theme.tokens.bg;
   return <View style={[styles.tile, styles.center]}>
-    <View style={[StyleSheet.absoluteFill, styles.tile, { boxShadow: `0px 8px 22px ${theme.tokens.glass.shadow}` }]}>
-      <LinearGradient colors={[misturar(elevated, theme.tokens.text.primary, 0.05), misturar(surface, elevated, 0.5)]}
-        style={[StyleSheet.absoluteFill, styles.tile, { borderWidth: 1, borderColor: theme.tokens.border.strong }]} />
-    </View>
+    <TileBack />
     {steady ? <TileLight /> : <Reveal on={lit} from={1} duration={400} delay={80} style={StyleSheet.absoluteFill}><TileLight /></Reveal>}
     {children}
     <Icon name={icon} size={25} color={lit ? theme.ink.onAction : c.text} />
@@ -425,11 +438,11 @@ function useTrip(on: boolean): number {
   return on && !still && trip <= MAX_TRIPS ? trip : 0;
 }
 
-/** O arco entre a principal e uma máquina ao lado dela. */
-function arc(main: Point, to: Point): Curve {
+/** O arco entre a principal e uma máquina ao lado dela; `reach`: a distância do centro de cada quadrado até a ponta. */
+export function arc(main: Point, to: Point, reach = 31): Curve {
   'worklet';
   const side = to.x < main.x ? -1 : 1;
-  const p = { x: main.x + side * 31, y: main.y - 4 }, q = { x: to.x - side * 31, y: to.y - 4 };
+  const p = { x: main.x + side * reach, y: main.y - 4 }, q = { x: to.x - side * reach, y: to.y - 4 };
   return [p, { x: p.x + side * 16, y: p.y - 20 }, { x: q.x - side * 16, y: q.y - 20 }, q];
 }
 

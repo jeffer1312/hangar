@@ -12,7 +12,8 @@ type Rect = { x: number; y: number; width: number; height: number };
 type Props = {
   open: boolean;
   anchor: View | null;
-  placement?: 'above' | 'below';
+  /** `roomier`: do lado do gatilho com mais espaço, para conteúdo alto. */
+  placement?: 'above' | 'below' | 'roomier';
   onClose: () => void;
   // Fim da saída animada: devolver o foco ao gatilho.
   onDismissed?: () => void;
@@ -80,7 +81,7 @@ export function AnchoredPanel({
   const width = Math.max(0, Math.min(W - 2 * GAP, MAX_WIDTH));
   const anchored = rect && rect.width ? rect : { x: W - GAP, y: H * 0.7, width: 0, height: 0 };
   const right = Math.max(GAP, Math.min(W - anchored.x - anchored.width, W - width - GAP));
-  const opensBelow = placement === 'below';
+  const opensBelow = placement === 'below' || (placement === 'roomier' && H - anchored.y - anchored.height > anchored.y);
   const baseBottom = H - anchored.y + GAP;
   // A escala nasce na borda do painel mais próxima do gatilho.
   const originX = Math.max(0, Math.min(width, anchored.x + anchored.width / 2 - (W - right - width)));

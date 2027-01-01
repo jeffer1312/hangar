@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, useCallback, useRef, type ComponentProps } from 'react';
 import { Icon } from '../../ui/Icon';
 import { ProviderGlyph } from '../../ui/ProviderGlyph';
-import { AccessibilityInfo, ActivityIndicator, AppState, BackHandler, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { AccessibilityInfo, ActivityIndicator, AppState, BackHandler, Keyboard, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
 import { resetCreatedChat } from '../../stores/chat';
@@ -13,20 +13,19 @@ import { getArchivePorCwd, getCodexAccountsForServer, defaultCodexAccount, getAn
   isOwnMachine, ownUpdatableServers, placementSuggestionFor, placementRuleOfferFor, placementElsewhereBody,
   type PlacementRuleOffer, type PlacementSuggestion } from '@hangar/core';
 import { basename, ctxWindow, providerName, contaComFolga, cotaDaConta, cotaParada, janelaEsgotada, motivoCotaAntiga, resumoCota, CLAUDE_PERMISSION_MODES,
-  CREATE_SESSION_PROVIDERS, KIMI_OPEN_PERMISSION_MODES, canChooseSurface, permissionModes, contextRefsPlainText, machineLabel, serverColor, tagHex } from '@hangar/core';
+  CREATE_SESSION_PROVIDERS, KIMI_OPEN_PERMISSION_MODES, canChooseSurface, permissionModes, contextRefsPlainText, tagHex } from '@hangar/core';
 import type { AccountBadge } from '@hangar/core';
 import { useShallow } from 'zustand/react/shallow';
 import { useSessions } from '../../stores/sessions';
 import { listedRows } from '../bench/listedSessions';
-import { MACHINE_ICON_NAME } from '../tags/tagVisuals';
 import { AccountGlyph } from '../sessions/SessionPlate';
 import type { AgentAccount, AntigravityAccount, ArchiveEntry, CodexAccount, ConfigDirInfo, Provider, ModelOption, CotaContaResumo, PickerRow, Server, SessionDefaults, WorktreeChoice, WorktreeRepo } from '@hangar/core';
 import { SessionSettingsControl, type FastView } from '../../chat/SessionSettings';
 import type { ModeTile } from '../../chat/ModeTiles';
 import { permissionLabel, permissionTiles } from '../pills/permissionLabel';
 import { onAntigravitySignedIn } from '../accounts/antigravitySignal';
-import { antigravityAccountLabel } from '../accounts/antigravity';
-import { AgyExtraHint, antigravityAccountActions } from './AgyAccountChoice';
+import { antigravityAccountLabel, antigravityLoginText } from '../accounts/antigravity';
+import { AgyExtraHint } from './AgyAccountChoice';
 import { TourAnchor, useTourAnchor } from '../tour/TourAnchor';
 import { FirstChatTutorial } from '../tutorials/FirstChatTutorial';
 import { modelEfforts } from '../pills/pills';
@@ -38,7 +37,11 @@ import { readProject, rememberProject } from '../../stores/createPreferences';
 import { recordOpenCodeModel } from '../../stores/openCodePicker';
 import { autoSessionName, NO_PROJECT_CWD, type NewConversationInput } from '../../stores/newConversation';
 import { CwdPicker } from './CwdPicker';
-import { MachineMenu, MachineTile } from './MachineMenu';
+import { AccountMenu, accountQuota, type AccountEntry } from './AccountMenu';
+import { ChoiceSheet, useLeave } from './ChoiceSheet';
+import { ACCOUNT_LIGHT_MS } from './ChoiceStage';
+import { MachineTile } from './MachineMenu';
+import { MachineSheet, useMachineEntries } from './MachineSheet';
 import { isDemoUrl } from '../../net/demo';
 import { recentCwds, recentProjects, recentWorktreeCwds, samePath } from './folderGroups';
 import { loadErrorText } from './loadError';
@@ -46,7 +49,7 @@ import { useCanceledLoadRetry } from './useCanceledLoadRetry';
 import { ProviderTrack } from './ProviderChoice';
 import { CreateModelPanel, type PermissionChoice } from './CreateModelPanel';
 import { DefaultCheck, DefaultProblems, SpreadDefaults, useDefaultChecks } from './DefaultChecks';
-import { BranchPicker } from './BranchPicker';
+import { baseLabel, BranchPicker } from './BranchPicker';
 import { CodexContextControl, useCodexContextControl } from './CodexContextControl';
 import { AttachmentSlotContext, createAttachmentSlot, NewConversation, type AttachmentSlot, type HomePresentation } from './NewConversation';
 import { SPEED_TIERS, speedHint, speedLabel, type Tier } from '../pills/serviceTierControl';
@@ -62,6 +65,8 @@ const placementMachines = (list: readonly Server[]) => ownUpdatableServers(list)
 
 type ProviderProbe = Record<string, { disponivel: boolean; motivo: string | null; default?: boolean }>;
 type Choice = Omit<ComponentProps<typeof QuietPill>, 'ref'>;
+/** A pílula da conta e, quando há o que escolher, o menu que ela abre. */
+type AccountChoice = { pill: Choice; note?: string; accounts?: AccountEntry[]; pick?: (id: string) => void };
 type CreateLayout = 'conversation' | 'form' | 'pair';
 /** O pedido de abertura do aceite de par: o mesmo da criação, com a pasta só quando escolhida e sem o nome. */
 export type PairOpenBody = Omit<NewConversationInput['body'], 'cwd'> & { cwd?: string };
@@ -158,6 +163,11 @@ export function CreateSessionSheet({ onClose, keyboardOffset, home, layout = 'co
       if (!chosen.current) setMachine(found.serverId);
     }, (error: unknown) => console.warn('new_chat_placement_suggestion_unread', error));
   }, [servers, activeId, home?.mode]);
+  // A folha de máquinas mora aqui: escolher outra remonta o formulário, e a animação dela continua. O formulário diz qual
+  // máquina mostra e o que a escolha faz nele.
+  const [machineMenu, setMachineMenu] = useState<{ open: boolean; anchor?: View | null }>({ open: false });
+  const [shownMachine, setShownMachine] = useState('');
+  const pickShown = useRef<(id: string) => void>(pickMachine);
   // O motor é de uma máquina: trocar a pílula de máquina descarta o pedido.
   const initialEngine = initial?.engine && (!initial.server || initial.server === target?.id) ? initial.engine : undefined;
   // Pasta e agente sugeridos valem na máquina sugerida; o pedido vai junto para qualquer uma.
@@ -167,27 +177,31 @@ export function CreateSessionSheet({ onClose, keyboardOffset, home, layout = 'co
   // Sem a máquina da caixa na lista não há de onde ler as escolhas: o motivo aparece no lugar delas.
   if (layout === 'pair' && !target) return <Text style={styles.error} accessibilityRole="alert">{m.servidor_nao_existe()}</Text>;
   // No aceite a máquina é fixa: trocar só a rota (rede local, Connect) não pode apagar as escolhas.
-  return target ? <AttachmentSlotContext.Provider value={attachmentSlot.current}>
+  return target ? <><AttachmentSlotContext.Provider value={attachmentSlot.current}>
     <CreateSessionForm key={layout === 'pair' ? target.id : `${target.id}:${target.baseUrl}`} active={target} machines={servers} onPickMachine={pickMachine}
+    onOpenMachines={(anchor) => { Keyboard.dismiss(); setMachineMenu({ open: true, anchor }); }} pickShown={pickShown} onShownMachine={setShownMachine}
     machinePicked={machinePicked} suggestion={suggestion} onTouched={keepChoice} onClose={onClose} keyboardOffset={keyboardOffset} home={home} layout={layout} initialEngine={initialEngine}
     onPairBody={onPairBody} pairName={pairName} initialProvider={initialProvider} initialCwd={initialCwd} initialPrompt={initial?.prompt} promptLabel={initial?.promptLabel} onCreated={onCreated} />
   </AttachmentSlotContext.Provider>
+    <MachineSheet machines={servers} shown={shownMachine} suggested={suggestion} open={machineMenu.open} anchor={machineMenu.anchor}
+      onPick={(id) => pickShown.current(id)} onClose={() => setMachineMenu((menu) => ({ ...menu, open: false }))} />
+  </>
     : home?.mode === 'sessions' ? <View style={{ flex: 1 }}>{home.sessions}</View>
       : <Text accessibilityRole="alert">{m.servidor_nao_existe()}</Text>;
 }
 
-function CreateSessionForm({ active, machines, onPickMachine, machinePicked, suggestion, onTouched, onClose, keyboardOffset, home, layout, initialEngine, onPairBody, pairName,
+function CreateSessionForm({ active, machines, onPickMachine, onOpenMachines, pickShown, onShownMachine, machinePicked, suggestion, onTouched, onClose, keyboardOffset, home, layout, initialEngine, onPairBody, pairName,
   initialProvider, initialCwd, initialPrompt, promptLabel, onCreated }: {
-  active: Server; machines: Server[]; onPickMachine: (id: string) => void; machinePicked: { current: boolean }; suggestion: PlacementSuggestion | null; onTouched: () => void;
+  active: Server; machines: Server[]; onPickMachine: (id: string) => void;
+  /** `anchor`: a linha a que o menu se prende, onde a tela já é uma folha. */
+  onOpenMachines: (anchor?: View | null) => void; pickShown: { current: (id: string) => void }; onShownMachine: (id: string) => void; machinePicked: { current: boolean }; suggestion: PlacementSuggestion | null; onTouched: () => void;
   onClose?: () => void; keyboardOffset?: number; home?: HomePresentation;
   layout: CreateLayout; initialEngine?: string; onPairBody?: (body: PairOpenBody | null) => void; pairName?: string;
   initialProvider?: Provider; initialCwd?: string; initialPrompt?: string; promptLabel?: string; onCreated?: (serverId: string, session: string) => void;
 }) {
   const router = useRouter();
   const { theme } = useUnistyles();
-  // Etiquetas das máquinas (a mesma fonte da lista de sessões); valor estável, sem redesenhar a cada evento.
-  const machineTags = useSessions(useShallow((s) => machines.map((sv) => s.tags?.[sv.id] ?? null)));
-  const machineOffline = useSessions(useShallow((s) => machines.map((sv) => s.byServer.find((b) => b.server.id === sv.id)?.error === 'offline')));
+  const machineEntries = useMachineEntries(machines);
   const [initialized, setInitialized] = useState(home?.mode !== 'sessions');
   const enabled = initialized || home?.mode !== 'sessions';
   useEffect(() => {
@@ -210,9 +224,13 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   const basePicked = useRef<string | null>(null);
   const [branchTaken, setBranchTaken] = useState(false);
   const [branchOpen, setBranchOpen] = useState(false);
-  const [subscreen, setSubscreen] = useState<'folder' | 'model' | null>(null);
-  const folderOpen = subscreen === 'folder';
-  const setFolderOpen = (open: boolean) => setSubscreen(open ? 'folder' : null);
+  const [mainBase, setMainBase] = useState<string | null>(null);
+  const [accountOpen, setAccountOpen] = useState(false);
+  const leaveAccounts = useLeave(accountOpen, () => setAccountOpen(false));
+  const [subscreen, setSubscreen] = useState<'model' | null>(null);
+  // Só onde a tela já é uma folha; na conversa quem abre o menu de pasta é a NewConversation.
+  const [folderOpen, setFolderOpen] = useState(false);
+  const leaveFolder = useLeave(folderOpen, () => setFolderOpen(false));
   const [creating, setCreating] = useState(false);
   const [repos, setRepos] = useState<WorktreeRepo[]>([]);
   const [hasSameFolder, setHasSameFolder] = useState(false);
@@ -824,7 +842,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   const clearPick = useCallback(() => {
     resetPick();
     setPicked(null);
-    setSubscreen(null);
+    setFolderOpen(false);
   }, [resetPick]);
 
   // O formulário abre na última pasta usada nesta máquina, como a conversa nova. Uma vez por montagem:
@@ -848,7 +866,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     return () => controller.abort();
   }, [enabled, active.id]);
 
-  // Android: o voltar do aparelho sai da subtela de pasta ou de modelo antes de fechar o formulário.
+  // Android: o voltar do aparelho sai da subtela de modelo antes de fechar o formulário.
   useEffect(() => {
     if (!subscreen || Platform.OS !== 'android') return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => { setSubscreen(null); return true; });
@@ -1095,6 +1113,10 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     : !worktree ? m.native_create_checkout_current()
     : !worktree.new_branch ? m.worktree_menu_pill_nova({ branch: worktree.branch })
     : m.worktree_menu_pill_nova({ branch: worktree.branch || m.worktree_menu_nome_sessao() });
+  // Na pílula, a cópia nova diz de onde parte; antes de a base chegar, só que é uma cópia.
+  const placeBranch = worktree ? (worktree.new_branch ? baseLabel(worktree.base ?? '', mainBase) : worktree.branch) : '';
+  const placeLabel = worktree ? (placeBranch ? m.new_chat_pill_copy({ branch: placeBranch }) : m.native_new_chat_place_new())
+    : pickedWorktree ? branchLabel : m.native_new_chat_place_here();
   // O painel desmonta ao fechar e leva junto a releitura depois do fetch; a base padrão ainda precisa acompanhar a remota.
   const newWorktree = !!worktree?.new_branch;
   const gitFolder = pickedRepo ?? picked;
@@ -1104,6 +1126,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     const reread = () => getFolderBranchesForServer(active, gitFolder);
     folderGitActionForServer(active, gitFolder, 'fetch').then(reread, reread)
       .then((r) => {
+        if (live) setMainBase(r.main_base ?? null);
         const base = freshBase(r);
         // O aviso dos commits de fora mora no painel: fechado, a base só muda se nada ficar de fora.
         if (live && !basePicked.current && !commitsLeftOut(r, base)) setWorktree((v) => (v?.new_branch ? { ...v, base } : v));
@@ -1168,43 +1191,48 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     );
   })();
   // Etiqueta da conta pela mesma chave da conta da lista: claude:<pasta>, codex:<home>.
-  const activeTags = machineTags[machines.findIndex((sv) => sv.id === active.id)] ?? null;
+  const activeAccounts = machineEntries.find((entry) => entry.id === active.id)?.accounts;
   const tagGlyph = (key: string) => {
-    const tag: AccountBadge | undefined = activeTags?.accounts[key];
+    const tag: AccountBadge | undefined = activeAccounts?.[key];
     return tag ? <AccountGlyph icon={tag.icon} color={tagHex(tag.color) ?? theme.tokens.text.secondary} provider={provider} size={14} /> : undefined;
   };
-  const accountChoice = ((): Choice | null => {
+  const accountChoice = ((): AccountChoice | null => {
+    const now = Date.now() / 1000;
     if (provider === 'antigravity') {
       const aria = m.mobile_create_antigravity_account();
-      if (agyLoading && !agyAccounts.length) return { icon: 'CircleUser', label: m.comum_carregando(), aria, disabled: true };
+      if (agyLoading && !agyAccounts.length) return { pill: { icon: 'CircleUser', label: m.comum_carregando(), aria, disabled: true } };
       // Falha de carga já aparece nos avisos, e a criação segue na padrão.
       if (!agyAccounts.length) return null;
       return {
-        icon: 'CircleUser',
-        leading: contaAgy ? tagGlyph(contaAgy.credencial) : undefined,
-        label: contaAgy ? antigravityAccountLabel(contaAgy) : m.criar_padrao(),
-        aria,
-        menuTitle: aria,
-        actions: antigravityAccountActions(agyAccounts, agyAccount, (account) => tagGlyph(account.credencial)),
-        onAction: chooseAgyAccount,
+        pill: {
+          icon: 'CircleUser',
+          leading: contaAgy ? tagGlyph(contaAgy.credencial) : undefined,
+          label: contaAgy ? antigravityAccountLabel(contaAgy) : m.criar_padrao(),
+          aria,
+        },
+        accounts: agyAccounts.map((account) => ({
+          id: account.id, title: antigravityAccountLabel(account), on: account.id === agyAccount, leading: tagGlyph(account.credencial),
+          detail: antigravityLoginText(account.logado), ...accountQuota(cotas.find((quota) => quota.id === account.credencial), now),
+        })),
+        pick: chooseAgyAccount,
       };
     }
     if (provider !== 'claude' && provider !== 'codex') return null;
     if (proxyEngine) {
       const label = boundAccount ? [boundAccount.email || boundAccount.label, boundAccount.plan].filter(Boolean).join(' · ') : m.cliproxy_no_bound_account();
-      return { icon: 'CircleUser', label, aria: m.cliproxy_bound_account(), disabled: true };
+      return { pill: { icon: 'CircleUser', label, aria: m.cliproxy_bound_account(), disabled: true } };
     }
     const aria = provider === 'claude' ? m.comum_conta_claude() : m.native_create_codex_account();
     if (provider === 'claude' ? configsLoading : codexLoading) {
-      return { icon: 'CircleUser', label: m.comum_carregando(), aria, disabled: true };
+      return { pill: { icon: 'CircleUser', label: m.comum_carregando(), aria, disabled: true } };
     }
     // Falha de carga já aparece nos avisos; aqui fica só o vazio.
     if (provider === 'claude' ? !configs.length : !codexAccounts.length) {
       return (provider === 'claude' ? catalogError : codexError) ? null
-        : { icon: 'CircleUser', label: m.native_new_chat_no_accounts(), aria, disabled: true };
+        : { pill: { icon: 'CircleUser', label: m.native_new_chat_no_accounts(), aria, disabled: true } };
     }
     // O estado da cota mora na pílula da conta: esgotada mostra a janela cheia em cor de aviso, e o
-    // motivo (ou a troca automática) vem no título do menu, junto da cota de cada conta.
+    // motivo (ou a troca automática) vem no topo do menu, junto da cota de cada conta.
     const label = configs.find((c) => c.path === selectedConfig)?.label ?? m.criar_padrao();
     // A forçada mostra a janela que decidiu a troca; a cheia de antes pode já ter virado.
     const full = forcedWindow ?? (janelaCheia ? cotaSelecionada?.janelas.find((j) => j.rotulo === janelaCheia) : undefined);
@@ -1213,38 +1241,52 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
       : switchedFrom ? m.new_chat_account_switched({ conta: contaLabel(switchedFrom) }) : '';
     const alert = !!janelaCheia || !!forcedWindow;
     return provider === 'claude' ? {
-      icon: alert ? 'TriangleAlert' : switchedFrom ? 'ArrowLeftRight' : 'CircleUser',
-      tone: alert ? 'warning' : switchedFrom ? 'accent' : undefined,
-      // Aviso de cota ou troca vence a etiqueta: é estado que a pessoa precisa ver.
-      leading: alert || switchedFrom ? undefined : tagGlyph(`claude:${selectedConfig}`),
-      label: full ? `${label} · ${full.rotulo} ${Math.round(full.pct)}%` : label,
-      aria: detail ? `${aria} (${detail})` : aria,
-      menuTitle: detail || aria,
-      actions: configs.map((c) => ({
-        id: c.path, title: c.label, state: on(c.path === selectedConfig), leading: tagGlyph(`claude:${c.path}`),
-        subtitle: [c.active ? (m.switcher_atual() as string) : '', resumoCota(cotaDaConta(cotas, c.path), Date.now() / 1000)].filter(Boolean).join(' · ') || undefined,
+      pill: {
+        icon: alert ? 'TriangleAlert' : switchedFrom ? 'ArrowLeftRight' : 'CircleUser',
+        tone: alert ? 'warning' : switchedFrom ? 'accent' : undefined,
+        // Aviso de cota ou troca vence a etiqueta: é estado que a pessoa precisa ver.
+        leading: alert || switchedFrom ? undefined : tagGlyph(`claude:${selectedConfig}`),
+        label: full ? `${label} · ${full.rotulo} ${Math.round(full.pct)}%` : label,
+        aria: detail ? `${aria} (${detail})` : aria,
+      },
+      note: detail,
+      accounts: configs.map((c) => ({
+        id: c.path, title: c.label, on: c.path === selectedConfig, leading: tagGlyph(`claude:${c.path}`), current: c.active,
+        ...accountQuota(cotaDaConta(cotas, c.path), now),
       })),
-      onAction: chooseConfig,
+      pick: chooseConfig,
     } : {
-      icon: 'CircleUser',
-      leading: contaCodex ? tagGlyph(`codex:${contaCodex.home}`) : undefined,
-      label: contaCodex?.name ?? m.criar_padrao(),
-      aria,
-      menuTitle: aria,
-      actions: codexAccounts.map((account) => ({
-        id: account.id, title: account.name, state: on(account.id === codexAccount), leading: tagGlyph(`codex:${account.home}`),
-        subtitle: account.auth.status === 'connected'
+      pill: {
+        icon: 'CircleUser',
+        leading: contaCodex ? tagGlyph(`codex:${contaCodex.home}`) : undefined,
+        label: contaCodex?.name ?? m.criar_padrao(),
+        aria,
+      },
+      accounts: codexAccounts.map((account) => ({
+        id: account.id, title: account.name, on: account.id === codexAccount, leading: tagGlyph(`codex:${account.home}`),
+        detail: account.auth.status === 'connected'
           ? (account.auth.email ?? m.codex_ui_account())
           : account.auth.status === 'disconnected' ? m.contas_nao_conectada() : m.codex_ui_unknown(),
+        ...accountQuota(cotas.find((quota) => quota.id === account.credential_id), now),
       })),
-      onAction: chooseCodexAccount,
+      pick: chooseCodexAccount,
     };
   })();
   // A dica do tour aponta a escolha da conta do Google quando ela já pode ser tocada.
-  const agyAnchor = provider === 'antigravity' && agyAccounts.length > 1 && accountChoice && !accountChoice.disabled ? 'create-agy-account' : null;
+  const agyAnchor = provider === 'antigravity' && agyAccounts.length > 1 && accountChoice && !accountChoice.pill.disabled ? 'create-agy-account' : null;
+  const accountRef = useRef<View>(null);
+  const openAccounts = () => { Keyboard.dismiss(); setAccountOpen(true); };
   const accountPill = !accountChoice ? null : provider === 'antigravity'
-    ? <TourAnchor id={agyAnchor} style={styles.pillAnchor}><QuietPill {...accountChoice} /></TourAnchor>
-    : <QuietPill {...accountChoice} />;
+    ? <TourAnchor id={agyAnchor} style={styles.pillAnchor}><QuietPill ref={accountRef} {...accountChoice.pill} onPress={openAccounts} /></TourAnchor>
+    : <QuietPill ref={accountRef} {...accountChoice.pill} onPress={openAccounts} />;
+  const accountPanel = <ChoiceSheet open={accountOpen && !!accountChoice?.accounts} anchor={layout === 'conversation' ? undefined : accountRef.current}
+    label={accountChoice?.pill.aria ?? ''} onClose={() => setAccountOpen(false)}>
+    {accountChoice?.accounts ? <AccountMenu provider={provider} accounts={accountChoice.accounts} note={accountChoice.note} onPick={(id) => {
+      const same = accountChoice.accounts?.some((account) => account.on && account.id === id);
+      accountChoice.pick?.(id);
+      leaveAccounts(same ? 0 : ACCOUNT_LIGHT_MS);
+    }} /> : null}
+  </ChoiceSheet>;
   // Leitura nova falhou e ficaram os números da anterior: sem o motivo, eles pareceriam atuais.
   // No aceite de par só bloqueio real aparece; o motivo da leitura antiga fica de fora.
   const cotaAntiga = layout === 'pair' ? '' : motivoCotaAntiga(cotaSelecionada);
@@ -1416,35 +1458,28 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
 
   // Mesmo seletor de branch/worktree nas duas apresentações: linha no formulário, pílula acima da caixa na conversa nova.
   const branchPicker = picked && !noProject ? <BranchPicker server={active} cwd={pickedRepo ?? picked} worktreePath={pickedRepo && pickedRepo !== picked ? picked : undefined}
-                              sessionName={layout === 'pair' ? pairBranch : name.trim() || basename(picked)}
+                              provider={provider} sessionName={layout === 'pair' ? pairBranch : name.trim() || basename(picked)}
                               value={worktree} onChange={onWorktree} basePicked={basePicked}
-                              onPickFolder={(path, keepOpen, repo) => { setFolderRepo(repo ? { path, repo } : null); void pickByHand(path); if (!keepOpen) setBranchOpen(false); }}
-                              onTakenChange={setBranchTaken} /> : null;
+                              onPickFolder={(path, repo) => { setFolderRepo(repo ? { path, repo } : null); void pickByHand(path); }}
+                              onTakenChange={setBranchTaken} onMainBase={setMainBase} onDone={() => setBranchOpen(false)} /> : null;
   const focusBranchAnchor = () => { if (branchRef.current) AccessibilityInfo.sendAccessibilityEvent(branchRef.current, 'focus'); };
+  const openBranch = () => { Keyboard.dismiss(); setBranchOpen(true); };
   const branchPanel = (
-    <AnchoredPanel
-      open={branchOpen && !!branchPicker}
-      anchor={branchRef.current}
-      maxHeightRatio={0.75}
-      onClose={() => setBranchOpen(false)}
-      onDismissed={focusBranchAnchor}
-      label={m.native_create_checkout_branch()}
-      closeLabel={m.native_close()}
-    >
-      {branchPicker}
-    </AnchoredPanel>
+    <ChoiceSheet open={branchOpen && !!branchPicker} anchor={layout === 'conversation' ? undefined : branchRef.current} label={m.native_create_checkout_branch()}
+      onClose={() => setBranchOpen(false)} onDismissed={focusBranchAnchor}>{branchPicker}</ChoiceSheet>
   );
-  // Máquina com a etiqueta dela (ícone, nome e cor), como na lista de sessões.
-  const machineView = (sv: Server, i: number) => {
-    const tags = machineTags[i];
-    const label = machineLabel(sv, tags);
-    return { id: sv.id, label, server: sv.label.trim() && sv.label !== label ? sv.label : undefined, color: tagHex(tags?.machine?.color) ?? serverColor(sv.id),
-      icon: tags?.machine ? MACHINE_ICON_NAME[tags.machine.icon] : 'Laptop' as const,
-      accounts: tags?.accounts, demo: isDemoUrl(`${sv.baseUrl}/`), offline: machineOffline[i] ?? false };
-  };
+  const machineView = (sv: Server) => machineEntries[machines.indexOf(sv)];
+  // As pastas são lidas desta máquina, mesmo quando a sessão vai nascer em outra.
+  const folderMenu = (onDone: (afterMs: number) => void) => <CwdPicker server={active} onPick={pickByHand} selected={picked} autoSelect={false} onDone={onDone}
+    machine={{ name: machineView(active).label, icon: machineView(active).icon }} repos={repos} />;
+  const openFolderMenu = () => { Keyboard.dismiss(); setFolderOpen(true); };
+  const folderPanel = layout === 'conversation' ? null : (
+    <ChoiceSheet open={folderOpen} anchor={folderRef.current} label={m.native_new_chat_folder()} onClose={() => setFolderOpen(false)}
+      onDismissed={() => { if (folderRef.current) AccessibilityInfo.sendAccessibilityEvent(folderRef.current, 'focus'); }}>{folderMenu(leaveFolder)}</ChoiceSheet>
+  );
   // A oferta vale para a pasta escolhida agora e para uma máquina que segue na lista do app.
   const ruleServer = ruleOffer && ruleOffer.cwd === picked ? machines.find((sv) => sv.id === ruleOffer.serverId) ?? null : null;
-  const ruleLabel = ruleServer ? machineView(ruleServer, machines.indexOf(ruleServer)).label : '';
+  const ruleLabel = ruleServer ? machineView(ruleServer).label : '';
   // A carga marcada vale só sem conta ou motor escolhidos aqui, que não vão a outra máquina: escolhê-los volta para esta.
   const localChoice = accountTouched.current || !!engine;
   const elsewhere = ruleTaken && ruleOffer && ruleServer && (ruleOffer.project !== null || !localChoice) ? { server: ruleOffer.server, at: ruleServer } : null;
@@ -1465,16 +1500,16 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
       ) : null}
     </View>
   ) : null;
-  const shownMachine = elsewhere ? machineView(elsewhere.at, machines.indexOf(elsewhere.at)) : machineView(active, machines.findIndex((sv) => sv.id === active.id));
-  // A máquina fica sob o título da conversa nova ("em notebook"), com o menu das máquinas e as contas de cada uma.
+  pickShown.current = pickShownMachine;
+  const shownMachine = machineView(elsewhere?.at ?? active);
+  useEffect(() => { onShownMachine(shownMachine.id); }, [onShownMachine, shownMachine.id]);
+  // A máquina fica sob o título da conversa nova ("em notebook"), com a folha das máquinas e as contas de cada uma.
   const machinePill = (
     <QuietPill label={shownMachine.label} shown={m.native_new_chat_on_machine({ maquina: shownMachine.label })}
       leading={<MachineTile icon={shownMachine.icon} color={shownMachine.color} size={22} />}
-      aria={m.native_new_chat_machine()} menuTitle={m.native_new_chat_machine()}
-      menu={(close) => <MachineMenu machines={machines.map(machineView)} active={shownMachine.id} suggested={suggestion}
-        onPick={(id) => { close(); pickShownMachine(id); }} />}
-      size="lg" />
+      aria={m.native_new_chat_machine()} onPress={() => onOpenMachines()} size="lg" />
   );
+  const machineRef = useRef<View>(null);
 
   // Atalho, não essencial: sem lista ainda (carregando, falha) a linha só não aparece. Só as pastas
   // mudam o resultado, então a lista ao vivo não redesenha a tela a cada evento.
@@ -1641,8 +1676,8 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
       <View style={styles.pair}>
         <Text style={styles.label}>{m.company_inbox_new_folder()}</Text>
         {recentLine}
-        <View style={styles.pairFolder}>
-          <Pressable onPress={() => setFolderOpen(!folderOpen)} style={styles.pairFolderMain} accessibilityRole="button"
+        <View ref={folderRef} collapsable={false} style={styles.pairFolder}>
+          <Pressable onPress={openFolderMenu} style={styles.pairFolderMain} accessibilityRole="button"
             accessibilityLabel={`${m.native_new_chat_folder()}: ${picked ? folderLabel : m.company_inbox_new_no_folder()}`}
             accessibilityState={{ expanded: folderOpen }}>
             <Icon name="Folder" size={18} color={theme.tokens.accent.base} />
@@ -1653,28 +1688,25 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
               <Icon name="X" size={16} color={theme.tokens.text.muted} />
             </Pressable>
           ) : null}
-          <Pressable onPress={() => setFolderOpen(!folderOpen)} hitSlop={8} style={styles.pairFolderIcon} accessibilityRole="button"
+          <Pressable onPress={openFolderMenu} hitSlop={8} style={styles.pairFolderIcon} accessibilityRole="button"
             accessible={false} importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
             <Icon name={folderOpen ? 'ChevronUp' : 'ChevronDown'} size={16} color={theme.tokens.text.muted} />
           </Pressable>
         </View>
-        {folderOpen ? (
-          <CwdPicker server={active} onPick={pickByHand} selected={picked} autoSelect={false} onDone={() => setFolderOpen(false)} compact repos={repos} />
-        ) : null}
         {error ? <Text style={styles.error} accessibilityRole="alert">{error}</Text> : null}
         <Text style={styles.label}>{m.company_inbox_new_how()}</Text>
         {notices}
         <View style={styles.pairPills}>
-          {branchPicker ? <QuietPill ref={branchRef} icon="GitBranch" aria={m.native_create_checkout_branch()}
-            label={worktree ? m.native_new_chat_place_new() : pickedWorktree ? branchLabel : m.native_new_chat_place_here()}
-            onPress={() => setBranchOpen(true)} /> : null}
+          {branchPicker ? <QuietPill ref={branchRef} icon="GitBranch" aria={m.native_create_checkout_branch()} label={placeLabel} onPress={openBranch} /> : null}
           {accountPill}
           <QuietPill {...terminalChoice} iconOnly tone={sessionHeadless ? undefined : 'accent'} />
         </View>
         <View style={styles.pairPills}>{providerChip}</View>
         {accountNotice}
         {quotaNotice}
+        {folderPanel}
         {branchPanel}
+        {accountPanel}
       </View>
     );
   }
@@ -1693,7 +1725,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
             accessibilityRole="button" accessibilityLabel={subscreen ? m.comum_voltar() : m.comum_cancelar()}>
             {subscreen ? <Icon name="ChevronLeft" size={22} color={theme.tokens.accent.base} /> : <Text style={styles.navAction}>{m.comum_cancelar()}</Text>}
           </Pressable>
-          <Text style={styles.navTitle} accessibilityRole="header" numberOfLines={1}>{folderOpen ? m.native_new_chat_folder() : subscreen ? m.composer_modelo() : m.sessao_nova()}</Text>
+          <Text style={styles.navTitle} accessibilityRole="header" numberOfLines={1}>{subscreen ? m.composer_modelo() : m.sessao_nova()}</Text>
           {subscreen ? <View style={styles.navSide} /> : (
             <Pressable onPress={() => void createSession()} disabled={!canCreate} hitSlop={8} style={[styles.navSide, styles.navRight]}
               accessibilityRole="button" accessibilityLabel={m.criar_criar()} accessibilityState={{ disabled: !canCreate, busy: creating }}>
@@ -1701,12 +1733,8 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
             </Pressable>
           )}
         </View>
-        {folderOpen ? (
-          <View style={styles.folderScreen}>
-            <CwdPicker server={active} onPick={pickByHand} selected={picked} autoSelect={false} onDone={() => setFolderOpen(false)} repos={repos} />
-          </View>
-        ) : subscreen ? (
-          <View style={styles.folderScreen}>
+        {subscreen ? (
+          <View style={styles.subscreen}>
             <OpenCodeModelList style={styles.form} items={openCodeModels} onPick={(id, settled) => { chooseModel(id); if (settled) setSubscreen(null); }} />
           </View>
         ) : (
@@ -1714,15 +1742,12 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
             {/* No topo: o Criar fica no cabeçalho e a falha dele precisa aparecer sem rolar. */}
             {notices}
             <RowGroup>
-              <SettingRow icon="Monitor" label={m.native_new_chat_machine()} value={elsewhere ? elsewhere.at.label : active.label}
-                menuPlacement="below"
-                actions={machines.map((sv) => ({ id: sv.id, title: sv.label, state: on(sv.id === (elsewhere?.at.id ?? active.id)),
-                  subtitle: sv.id === suggestion?.serverId ? m.native_new_chat_machine_suggested({ motivo: suggestion.text }) : undefined }))}
-                onAction={pickShownMachine} />
+              <SettingRow ref={machineRef} icon="Monitor" label={m.native_new_chat_machine()} value={elsewhere ? elsewhere.at.label : active.label}
+                onPress={() => onOpenMachines(machineRef.current)} />
               <SettingRow ref={folderRef} icon="Folder" label={m.native_new_chat_folder()} detail={picked ?? undefined}
-                value={picked ? folderLabel : m.criar_escolher_pasta()} onPress={() => setFolderOpen(true)} />
+                value={picked ? folderLabel : m.criar_escolher_pasta()} onPress={openFolderMenu} />
               {picked && !noProject ? <SettingRow ref={branchRef} icon="GitBranch" label={m.native_create_checkout_branch()} value={branchLabel}
-                onPress={() => setBranchOpen(true)} /> : null}
+                onPress={openBranch} /> : null}
             </RowGroup>
             {ruleLine}
             {initialPrompt ? <View style={[styles.group, styles.prompt]}>
@@ -1733,9 +1758,8 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
             <ProviderTrack value={provider} onChange={chooseProvider} probe={providerProbe} disabled={creating} />
             <RowGroup>
               {accountChoice ? <TourAnchor id={agyAnchor}>
-                <SettingRow icon={accountChoice.icon ?? 'CircleUser'} label={accountLabel} value={accountChoice.label}
-                  tone={accountChoice.tone} disabled={accountChoice.disabled} actions={accountChoice.actions}
-                  menuTitle={accountChoice.menuTitle} onAction={accountChoice.onAction} />
+                <SettingRow ref={accountRef} icon={accountChoice.pill.icon ?? 'CircleUser'} label={accountLabel} value={accountChoice.pill.label}
+                  tone={accountChoice.pill.tone} disabled={accountChoice.pill.disabled} onPress={openAccounts} />
               </TourAnchor> : null}
               {!retomavel ? <SettingRow icon="Sparkles" label={m.composer_modelo()} disabled={modelsLoading}
                 value={modelsLoading ? m.comum_carregando() : chipLabel} actions={provider === 'opencode' ? undefined : modelActions} onAction={chooseModel}
@@ -1782,7 +1806,9 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
             ) : null}
           </ScrollView>
         )}
+        {folderPanel}
         {branchPanel}
+        {accountPanel}
       </View>
     );
   }
@@ -1795,7 +1821,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
       destination={destination}
       destinationPending={!picked}
       providerLabel={providerName(provider)}
-      folderPanel={(close) => <CwdPicker server={active} onPick={pickByHand} selected={picked} autoSelect={false} onDone={close} compact repos={repos} />}
+      folderPanel={folderMenu}
       topPills={(openFolder) => {
         // A pasta mora no título, no meio da tela: "O que vamos fazer em [pasta]?", e a máquina logo abaixo.
         return noProject ? (
@@ -1841,9 +1867,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
       optionPills={(
         <>
           {/* Onde o agente trabalha (com projeto), a conta e o terminal, este só com o ícone. */}
-          {branchPicker ? <QuietPill ref={branchRef} icon="GitBranch" aria={m.native_create_checkout_branch()}
-            label={worktree ? m.native_new_chat_place_new() : pickedWorktree ? branchLabel : m.native_new_chat_place_here()}
-            onPress={() => setBranchOpen(true)} /> : null}
+          {branchPicker ? <QuietPill ref={branchRef} icon="GitBranch" aria={m.native_create_checkout_branch()} label={placeLabel} onPress={openBranch} /> : null}
           {accountPill}
           {/* Sem o texto, a cor diz o modo: realçado quando a sessão nasce no terminal. */}
           <QuietPill {...terminalChoice} iconOnly tone={sessionHeadless ? undefined : 'accent'} />
@@ -1871,6 +1895,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
       keyboardOffset={keyboardOffset}
     />
     {branchPanel}
+    {accountPanel}
     </>
   );
 }
@@ -1894,7 +1919,7 @@ const styles = StyleSheet.create((theme) => ({
   navTitle: { flex: 1, textAlign: 'center', fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
   navAction: { fontSize: theme.base.text.base, color: theme.tokens.accent.base },
   navStrong: { fontWeight: theme.base.weight.semibold },
-  folderScreen: { flex: 1, paddingHorizontal: theme.base.space[3], paddingBottom: theme.base.space[3] },
+  subscreen: { flex: 1, paddingHorizontal: theme.base.space[3], paddingBottom: theme.base.space[3] },
   formScroll: { gap: theme.base.space[3], paddingHorizontal: theme.base.space[3], paddingBottom: theme.base.space[8] },
   group: { backgroundColor: superficie(theme), borderRadius: theme.base.radius.lg, overflow: 'hidden' },
   prompt: { padding: theme.base.space[3], gap: theme.base.space[1.5] },

@@ -15,6 +15,9 @@ pub(super) struct FolderGit {
     #[serde(default)] sessions: Vec<String>,
 }
 
+/// Até quantos segundos um fetch ainda é "agora".
+const JUST_FETCHED: f64 = 120.;
+
 impl FolderGit {
     fn diverged(&self) -> bool { self.ahead.unwrap_or(0) > 0 && self.behind.unwrap_or(0) > 0 }
 }
@@ -42,7 +45,7 @@ pub(super) struct GitPanel {
     /// A troca (ou criação que troca) parada esperando a confirmação por causa das sessões na pasta.
     confirm: Option<(GitAction, String)>,
     create_tab: bool,
-    /// O menu de branch mostrando trocar e criar a branch da própria pasta.
+    /// O menu de branch na página do Git da pasta.
     branching: bool,
     /// Base da branch nova; vazia é a atual.
     base: String,
@@ -252,10 +255,21 @@ impl NewSession {
         Some((label, self.git.status.loading && self.git.status.value.is_none()))
     }
 
-    /// O menu de branch está na tela interna de trocar e criar a branch da pasta.
+    /// O menu de branch está na página do Git da pasta.
     pub(super) fn git_branching(&self) -> bool { self.git.branching }
 
-    /// O topo do menu de branch: a pasta, a branch, a situação dela, Fetch, Pull e os avisos da última ação. Lendo, linhas
+    pub(super) fn open_git_page(&mut self) { self.git.branching = true; }
+
+    /// Quantos arquivos da pasta têm alteração não commitada, já lidos.
+    pub(super) fn git_changes(&self) -> Option<u64> { self.git.status.ok().map(|git| git.dirty) }
+
+    /// As remotas acabaram de ser buscadas, e o que se diz delas é de agora.
+    pub(super) fn fetched_now(&self) -> bool {
+        let now = chrono::Local::now().timestamp() as f64;
+        self.git.status.ok().and_then(|git| git.last_fetch).is_some_and(|at| now - at < JUST_FETCHED)
+    }
+
+    /// O alto da página do Git: a pasta, a branch, a situação dela, Fetch, Pull e os avisos da última ação. Lendo, linhas
     /// vazias; falhou, o erro com tentar de novo; fora de repositório, nada.
     pub(super) fn render_git_head(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let git = match (&self.git.status.value, self.git.status.ok()) {
@@ -292,29 +306,14 @@ impl NewSession {
         Some(div().pb(px(4.)).flex().flex_col().gap(px(6.)).child(head).children(self.git_feedback(cx)).into_any_element())
     }
 
-    /// A linha que leva à tela interna de trocar e criar a branch da própria pasta; some fora de repositório.
-    pub(super) fn render_git_branch_entry(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.git.status.ok().filter(|git| git.repo)?;
-        Some(popup::row("new-chat-git-branches", false).accessibility_label(tr("folder_git_branch_entry")).disabled(self.creating)
-            .child(div().w_full().flex().items_center().gap_2()
-                .child(div().flex_1().min_w_0().truncate().text_sm().child(tr("folder_git_branch_entry")))
-                .child(chrome::small_icon(IconName::ChevronRight, 14., theme::faint())))
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.git.branching = true;
-                this.menu_query.update(cx, |input, cx| { input.set_value("", window, cx); input.focus(window, cx); });
-                cx.notify();
-            }))
-            .into_any_element())
-    }
-
-    /// A tela interna de trocar e criar a branch da própria pasta, com o caminho de volta e os avisos da ação.
-    pub(super) fn render_git_branches(&self, cx: &mut Context<Self>) -> AnyElement {
-        let back = popup::row("new-chat-git-back", false).accessibility_label(tr("costs_back"))
-            .child(div().w_full().flex().items_center().gap_2()
-                .child(chrome::small_icon(IconName::ChevronLeft, 14., theme::faint()))
-                .child(div().flex_1().min_w_0().truncate().text_sm().font_weight(FontWeight::MEDIUM).child(tr("folder_git_branch_title"))))
-            .on_click(cx.listener(|this, _, _, cx| { this.git.branching = false; cx.notify(); }));
-        let Some(git) = self.git.status.ok().cloned() else { return div().child(back).into_any_element() };
+    /// A página do Git da pasta: a situação dela com Fetch e Pull, o aviso do que não foi commitado, e trocar e criar a branch.
+    pub(super) fn render_git_page(&self, cx: &mut Context<Self>) -> Div {
+        let dirty = self.checkout.ok().and_then(Option::as_ref).is_some_and(|checkout| checkout.dirty);
+        let page = menu_stage::pane().gap(px(6.))
+            .child(Self::page_head("new-chat-git-back", tr_shared("new_chat_where_git", &[]), |this| this.git.branching = false, cx))
+            .children(self.render_git_head(cx))
+            .when(dirty, |el| el.child(worktree_warning(tr("create_checkout_dirty")).px(px(8.))));
+        let Some(git) = self.git.status.ok().filter(|git| git.repo).cloned() else { return page };
         let locked = self.git_locked();
         let tabs = div().px(px(4.)).flex().gap_1()
             .child(Button::new("new-chat-git-tab-switch").ghost().xsmall().selected(!self.git.create_tab).label(tr("folder_git_switch_tab"))
@@ -322,13 +321,13 @@ impl NewSession {
             .child(Button::new("new-chat-git-tab-create").ghost().xsmall().selected(self.git.create_tab).label(tr("folder_git_create_tab"))
                 .on_click(cx.listener(|this, _, _, cx| { this.git.create_tab = true; cx.notify(); })));
         let body = if self.git.create_tab { self.render_git_create(&git, locked, cx) } else { self.render_git_switch(&git, locked, cx) };
-        div().flex().flex_col().gap(px(6.)).child(back).child(tabs).child(body).children(self.git_feedback(cx)).into_any_element()
+        page.child(div().my(px(2.)).h(px(1.)).flex_shrink_0().bg(theme::border())).child(tabs).child(body)
     }
 
     pub(super) fn git_locked(&self) -> bool { self.git.busy.is_some() || self.creating }
 
-    /// A recusa, falha ou aviso da última ação e a confirmação pendente; servem ao menu do Git e ao de branch.
-    pub(super) fn git_feedback(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// A recusa, falha ou aviso da última ação e a confirmação pendente.
+    fn git_feedback(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(git) = self.git.status.ok().cloned() else { return Vec::new() };
         let locked = self.git_locked();
         // A razão do bloqueio fica à vista, não só no botão apagado.

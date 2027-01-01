@@ -12,7 +12,7 @@ function overwriteGetLocale(fn: () => 'en' | 'pt') {
 import { configureApi } from './apiEnv';
 // `getHistoryDesde` veio da main junto com o histórico condicional (304 + ETag).
 import { getConfig, getConfigForServer, patchConfigForServer, getHistory, getHistoryDesde, getHistoryPage, getWorkDetail, isAbortError, transcribeDictationForServer, transcribeUploadedForServer, uploadFileForServer, uploadFromDiskForServer, uploadTimeoutMs, waitUploadMediaForServer, getModelOptions, setEngineModel, rotaGenerica, pairSession } from './api';
-import { createLoopForServer, createSessionForServer, getSessionDefaultsForServer, readSessionDefaultsForServer, getFolderGitForServer, folderGitActionForServer, defaultBase, freshBase, baseChoices, commitsLeftOut, resumeArchivedConversation } from './api';
+import { createLoopForServer, createSessionForServer, getSessionDefaultsForServer, readSessionDefaultsForServer, getFolderGitForServer, folderGitActionForServer, defaultBase, freshBase, baseChoices, branchChoices, commitsLeftOut, resumeArchivedConversation } from './api';
 import { logoutWhatsApp, uninstallWhatsApp, updateWhatsApp, wipeWhatsApp } from './api';
 import { createApiKey } from './apiKeys';
 import { fetchCostsForServer, fetchUsoForServer, motivoDoServidor } from './index';
@@ -1598,6 +1598,30 @@ describe('base da worktree nova com a branch local atrás da remota', () => {
     const named = { current: 'constructor', branches: ['constructor'], remotes: [], dirty: false, upstreams: {} };
     expect(freshBase(named)).toBe('constructor');
     expect(baseChoices(named)).toEqual([{ name: 'constructor', behind: 0 }]);
+  });
+
+  it('com a principal do remoto, a base padrão é ela mesmo com outra branch aberta', () => {
+    const feature = { ...info, current: 'dev', main_base: 'origin/main' };
+    expect(defaultBase(feature)).toBe('origin/main');
+    expect(freshBase(feature)).toBe('origin/main');
+    expect(freshBase({ ...info, current: 'dev', main_base: null })).toBe('dev');
+  });
+
+  it('branchChoices separa a principal e a aberta das outras e inclui as que só o remoto tem', () => {
+    const list = { ...info, current: 'dev', main_base: 'origin/main', remotes: ['feat/voz'], elsewhere: { copia: { path: '/wt/copia' } } };
+    const { suggested, rest } = branchChoices(list);
+    expect(suggested.map(({ name, label, kind }) => [name, label, kind])).toEqual([['origin/main', 'main', 'main'], ['dev', 'dev', 'current']]);
+    expect(rest).toEqual([
+      { name: 'main', label: 'main', kind: 'local', behind: 112 },
+      { name: 'copia', label: 'copia', kind: 'local', behind: 5, elsewhere: '/wt/copia' },
+      { name: 'feat/voz', label: 'feat/voz', kind: 'remote', behind: 0 },
+    ]);
+    expect(branchChoices({ ...list, branches: ['dev'], remotes: ['main', 'feat/voz'], upstreams: {} }).rest.map(({ name }) => name)).toEqual(['feat/voz']);
+  });
+
+  it('branchChoices com busca junta tudo que casa, sem diferenciar maiúsculas', () => {
+    const list = { ...info, current: 'dev', main_base: 'origin/main', remotes: ['feat/voz'] };
+    expect(branchChoices(list, ' VOZ ')).toEqual({ suggested: [], rest: [{ name: 'feat/voz', label: 'feat/voz', kind: 'remote', behind: 0 }] });
   });
 
   it('commitsLeftOut fala da branch atual e só quando a base é a remota dela', () => {
