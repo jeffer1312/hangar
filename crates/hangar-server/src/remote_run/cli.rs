@@ -62,15 +62,22 @@ fn prepare(machine: &str, argv: &[String]) -> Result<Outgoing, String> {
     if !cfg!(target_os = "linux") { return Err("por enquanto só o Linux manda comandos para outra máquina".into()); }
     let tool = eligible::portable(argv).map_err(|stay| stay.to_string())?;
     let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
-    let vars: Vec<(String, String)> = std::env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?))).collect();
+    let vars = std::env::vars_os().map(|(name, value)| match (name.into_string(), value.into_string()) {
+        (Ok(name), Ok(value)) => Ok((name, value)),
+        (name, _) => Err(format!("a variável {} não é texto", name.unwrap_or_else(|name| name.to_string_lossy().into_owned()))),
+    }).collect::<Result<Vec<_>, String>>()?;
     let root = git::root_of(&cwd).map_err(|error| error.detail)?;
     if let Some(stay) = eligible::outside_path(argv, &root) { return Err(stay.to_string()); }
     if let Some(name) = carried::left_behind(&vars, &shells_above(), |name| git::mentions(&root, name, &["*.rs", "*.toml"]).unwrap_or(true)) { return Err(format!("a variável {name} não vai para outra máquina")); }
-    let cargo_home = std::env::var_os("CARGO_HOME").map_or_else(|| std::env::home_dir().unwrap_or_default().join(".cargo"), PathBuf::from);
-    if let Some(stay) = eligible::outside_config(&cargo_home, &root) { return Err(stay.to_string()); }
-    git::check(&root).map_err(|error| error.detail)?;
     let folder = tool.folder(&root, &cwd);
-    if let Some(stay) = eligible::outside_package(&metadata(argv, &folder)?, &root) { return Err(stay.to_string()); }
+    let cargo_home = eligible::cargo_home(&std::env::home_dir().unwrap_or_default());
+    if let Some(stay) = eligible::outside_config(&cargo_home, &root, &folder, |path| git::ignored(&root, path).unwrap_or(true)) { return Err(stay.to_string()); }
+    git::check(&root).and_then(|()| git::check_filters(&root)).map_err(|error| error.detail)?;
+    let metadata = metadata(argv, &folder)?;
+    if let Some(stay) = eligible::outside_package(&metadata, &root) { return Err(stay.to_string()); }
+    // Sem o `Cargo.lock` daqui, lá o cargo escolheria outras versões das dependências.
+    let lock = Path::new(metadata["workspace_root"].as_str().unwrap_or_default()).join("Cargo.lock");
+    if lock.exists() && git::ignored(&root, &lock).unwrap_or(true) { return Err("o Cargo.lock é ignorado pelo git e não vai para outra máquina".into()); }
     let path = std::env::var_os("PATH").unwrap_or_default();
     let text = |path: &Path| path.to_str().map(str::to_owned).ok_or("o caminho do projeto não é texto");
     Ok(Outgoing {
@@ -145,8 +152,8 @@ struct Server {
     token: String,
 }
 
-/// `lost`: ninguém respondeu, e tentar de novo pode resolver.
-struct Refusal { lost: bool, text: String }
+/// `lost`: ninguém respondeu, e tentar de novo pode resolver. `unsure`: o pedido saiu daqui e a resposta não veio.
+struct Refusal { lost: bool, unsure: bool, text: String }
 
 impl Server {
     fn local() -> Result<Self, String> {
@@ -163,17 +170,26 @@ impl Server {
         let mut request = self.http.request(method, url).bearer_auth(&self.token).timeout(limit);
         for (name, value) in hangar_send::identity_headers_from(|name| std::env::var(name).ok()) { request = request.header(name, value); }
         if let Some(body) = body { request = request.header("content-type", "application/json").body(body); }
-        let lost = |error: reqwest::Error| Refusal { lost: true, text: format!("o Hangar desta máquina não respondeu: {}", error.without_url()) };
+        let lost = |error: reqwest::Error| Refusal { lost: true, unsure: !error.is_connect(), text: format!("o Hangar desta máquina não respondeu: {}", error.without_url()) };
         let response = request.send().await.map_err(lost)?;
         let status = response.status();
         let answer: Value = serde_json::from_slice(&response.bytes().await.map_err(lost)?).unwrap_or(Value::Null);
         if status.is_success() { return Ok(answer); }
         let text = answer["detail"]["msg"].as_str().map_or_else(|| format!("o Hangar desta máquina respondeu {status}"), str::to_owned);
-        Err(Refusal { lost: status.is_server_error(), text })
+        Err(Refusal { lost: status.is_server_error(), unsure: false, text })
     }
 
-    async fn cancel(&self, outgoing: &Outgoing) {
-        let _ = self.call(reqwest::Method::POST, &[&outgoing.machine, &outgoing.request.id, "cancel"], None, None, Duration::from_secs(10)).await;
+    async fn cancel(&self, outgoing: &Outgoing) -> Result<Value, Refusal> {
+        self.call(reqwest::Method::POST, &[&outgoing.machine, &outgoing.request.id, "cancel"], None, None, Duration::from_secs(10)).await
+    }
+
+    /// O Hangar daqui caiu no meio do pedido, e o comando pode ter começado lá: espera o cancelamento ou o prazo em que ele
+    /// morre sozinho, para não correr nas duas.
+    async fn settle(&self, outgoing: &Outgoing) {
+        let since = uptime();
+        while self.cancel(outgoing).await.is_err_and(|refusal| refusal.lost) && uptime() - since <= ORIGIN_PATIENCE {
+            tokio::time::sleep(RETRY).await;
+        }
     }
 }
 
@@ -205,7 +221,7 @@ async fn run(outgoing: &Outgoing, server: &Server) -> ExitCode {
     };
     let code = match ended {
         End::Stopped(signal) => {
-            server.cancel(outgoing).await;
+            let _ = server.cancel(outgoing).await;
             entry.reason = Some(FailReason::Cancelled);
             128 + signal
         }
@@ -224,7 +240,7 @@ async fn run(outgoing: &Outgoing, server: &Server) -> ExitCode {
             // A resposta pode ter se perdido com o pedido chegando: lá o contato se renova e o comando seguiria junto com o daqui.
             entry.reason = reason;
             let stopped = if reason == Some(FailReason::LostContact) {
-                tokio::select! { () = server.cancel(outgoing) => None, signal = signals.next() => Some(signal) }
+                tokio::select! { _ = server.cancel(outgoing) => None, signal = signals.next() => Some(signal) }
             } else { None };
             if let Some(signal) = stopped { 128 + signal } else {
                 eprintln!("hangar: {text}; rodando aqui");
@@ -246,7 +262,10 @@ async fn remote(outgoing: &Outgoing, server: &Server, entry: &mut Entry) -> End 
     let accepted = match server.call(reqwest::Method::POST, &[], None, Some(body), Duration::from_secs(24 * 3600)).await {
         Ok(accepted) => accepted,
         Err(refusal) => {
-            if refusal.lost { server.cancel(outgoing).await; }
+            if refusal.unsure {
+                eprintln!("hangar: {}; confirmando que o comando parou em {machine}", refusal.text);
+                server.settle(outgoing).await;
+            } else if refusal.lost { let _ = server.cancel(outgoing).await; }
             return End::Home(None, refusal.text);
         }
     };
@@ -257,7 +276,7 @@ async fn remote(outgoing: &Outgoing, server: &Server, entry: &mut Entry) -> End 
     let (mut from, mut heard) = (0, uptime());
     let end = loop {
         let answer = server.call(reqwest::Method::GET, &[machine, &request.id, "output"], Some(from), None, Duration::from_secs(30)).await
-            .and_then(|answer| serde_json::from_value::<Chunk>(answer).map_err(|error| Refusal { lost: false, text: error.to_string() }));
+            .and_then(|answer| serde_json::from_value::<Chunk>(answer).map_err(|error| Refusal { lost: false, unsure: false, text: error.to_string() }));
         let chunk = match answer {
             Ok(chunk) => chunk,
             Err(refusal) if !refusal.lost => break End::Home(Some(FailReason::LostContact), refusal.text),

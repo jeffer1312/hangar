@@ -156,6 +156,12 @@ extra=(--manifest-path "$repo/desktop-native/Cargo.toml"); roda_com 40 CARGO_HOM
 grep -q "^wrapper=$" "$tmp/args" 2>/dev/null || { echo "FALHOU outro manifesto usou o wrapper do crates/"; falhou=1; }
 extra=()
 
+# Com prazo para a vez, quem não a consegue sai com 75 sem chamar o cargo.
+exec 8>"$tmp/lock"; flock 8
+(export HANGAR_BUILD_WAIT=0 FAKE_RUNS="$tmp/vez" FAKE_CONTEUDO=v9; roda) >/dev/null 2>&1 8>&-; rc=$?
+exec 8>&-
+[[ "$rc" == 75 && ! -e "$tmp/vez" ]] || { echo "FALHOU a vez que não chega no prazo saiu com $rc"; falhou=1; }
+
 # O wrapper segura a trava dos dois maiores enquanto o rustc deles roda; os outros crates não esperam.
 printf '#!/usr/bin/env bash\nflock -n "$HANGAR_BUILD_LOCK.server" true && echo livre || echo presa\n' > "$tmp/bin/rustc-fake"
 chmod +x "$tmp/bin/rustc-fake"

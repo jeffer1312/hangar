@@ -241,11 +241,12 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `hangar-remote-run`, rotas em `remote_run/`. Só `check`, `clippy`, `test` e `nextest run`, Linux para Linux, com a mesma versão do
   cargo. Verde de lá vale; vermelho e falha de máquina repetem aqui, e nenhuma falha de máquina sai como teste reprovado. Quem roda é um
   supervisor fora do servidor, e o comando morre com ele. Sem contato, lá encerra em `EXECUTOR_PATIENCE` e aqui recomeça em
-  `ORIGIN_PATIENCE`, que é maior: mude as duas juntas. A máquina só ajuda depois que a pessoa escolhe (`role.rs`), e só `sandbox` instala
-  programa; nada é deduzido. Só aceita pedido de máquina cadastrada, sessão vista de fora não manda, e variável ou arquivo novo com cara
+  `ORIGIN_PATIENCE`, que é maior: mude as duas juntas. Pedido sem resposta só se repete aqui cancelado lá ou vencido o prazo. A máquina só
+  ajuda depois que a pessoa escolhe (`role.rs`), e só `sandbox` instala programa; nada é deduzido. Só aceita pedido de máquina cadastrada, sessão vista de fora não manda, e variável ou arquivo novo com cara
   de senha não viaja. Variável posta para o comando (diferente
   da que o shell acima recebeu) que não viaja e que o projeto lê o mantém aqui, como a configuração
-  do cargo de fora do checkout que muda o resultado: o teste que depende dela passaria lá sem testar. [Decisão](#comando-em-outra-máquina-01012027).
+  do cargo que muda o resultado e não vai com o código (de fora do checkout ou ignorada pelo git): o teste que depende dela passaria lá
+  sem testar. A executora recusa a dela pelo mesmo critério. [Decisão](#comando-em-outra-máquina-01012027).
 - **Balanceamento: a máquina da sessão nova é escolhida pelo servidor, só com `machine: "auto"`.**
   Passo antes do `decide()` no `POST /api/sessions` (`placement/`), com o `choose` puro no crate
   `hangar-placement`; nunca no `resolve_open()`. A tela pede `/api/placement/suggest` (sem efeito) e
@@ -2075,8 +2076,11 @@ conversa ocupa pouco, quem pesa é o comando. Aqui só o comando viaja.
   3,4 h de testes JS, 2,4 h de `dotnet` e 1,1 h de pytest. Por isso a primeira fase é só cargo.
 - **Uma cópia por projeto, com o índice igual aos arquivos.** Worktree nova recompilaria tudo. O git só regrava o que mudou de conteúdo, e o
   cargo decide pela data do arquivo. O pacote parte dos commits que a cópia tem, e não do que o origin publicou.
-- **Trocar de checkout apaga os ignorados, menos o `target`.** Um arquivo gerado que só existe no outro checkout faria passar lá o que
-  aqui falha.
+- **Cada comando apaga os ignorados da cópia, menos o `target`.** Um arquivo que um teste anterior gerou lá faria passar o que aqui falha.
+  Limite aceito: o `build.rs` que grava código ignorado fora do `OUT_DIR` não roda de novo, e o comando sai vermelho lá e se repete aqui.
+- **Repositório com filtro do git (`filter=`) fica aqui.** O programa do filtro é da configuração de cada máquina e troca o conteúdo no
+  disco, e o git desfaz a troca antes de comparar: os arquivos seriam outros sem ninguém acusar.
+- **Arquivo com cara de senha se confere no pacote pronto.** O stage pode mudar durante a montagem.
 - **Supervisor em escopo próprio do systemd.** No processo do servidor, uma atualização mataria o comando. Sem o systemd da pessoa a máquina
   recusa. O escopo do comando é outro, preso ao dele, para o teto de memória não derrubar quem dá a notícia.
 - **Vermelho se repete na origem.** Diferença de máquina (fuso, porta, memória, biblioteca) também sai vermelha, e um falso reprovado faria o

@@ -3,6 +3,7 @@
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::{ConnectInfo, Path as UrlPath, Request, State};
 use axum::http::StatusCode;
@@ -11,6 +12,7 @@ use hangar_machine_move::git;
 use hangar_machine_move::incoming::blocking;
 use hangar_machine_move::outgoing::Remote;
 use hangar_remote_run::protocol::{Chunk, MAX_PACKAGE_BYTES, Outgoing, Package, RunState};
+use hangar_remote_run::{EXECUTOR_PATIENCE, ORIGIN_PATIENCE, uptime};
 use serde_json::{Value, json};
 
 use super::{body, io};
@@ -19,6 +21,10 @@ use crate::machine_move::{outgoing::send_again, reply, ssh};
 use crate::mcp::{identity, shared_guard};
 use crate::routes::{AppState, owner_gate};
 use crate::session_open::OpenError;
+
+/// Sem contato por este tempo durante o envio, a origem desiste; com o prazo em que o comando morre lá, dá `ORIGIN_PATIENCE`.
+const SEND_PATIENCE: f64 = ORIGIN_PATIENCE - EXECUTOR_PATIENCE;
+const RETRY: Duration = Duration::from_secs(2);
 
 fn there(id: &str, what: &str) -> String { format!("/api/remote-runs/{id}/{what}") }
 
@@ -52,9 +58,7 @@ async fn begin(st: &Arc<AppState>, request: Request) -> Result<(StatusCode, Valu
     if !wanted.request.valid() { return Err(OpenError::new(422, "remote_run_invalid", "este comando não roda em outra máquina")); }
     st.peers.call_opening(&wanted.machine, reqwest::Method::POST, "/api/remote-runs", Some(&json!(wanted.request))).await
         .map_err(|error| refused(&wanted.machine, error))?;
-    let delivered = deliver(st, &wanted).await;
-    if delivered.is_err() { let _ = call(st, &wanted.machine, reqwest::Method::POST, &there(&wanted.request.id, "cancel")).await; }
-    delivered.map(|left| (StatusCode::CREATED, json!({ "left": left })))
+    deliver(st, &wanted).await.map(|left| (StatusCode::CREATED, json!({ "left": left })))
 }
 
 /// A sessão que chamou não é vista por gente de fora. A que não se descobre qual é conta como vista; sem identidade
@@ -74,18 +78,35 @@ async fn unseen(st: &Arc<AppState>, headers: &axum::http::HeaderMap) -> Result<(
 async fn deliver(st: &Arc<AppState>, wanted: &Outgoing) -> Result<Vec<String>, OpenError> {
     let (machine, id) = (wanted.machine.as_str(), wanted.request.id.clone());
     // O trabalho já acabou lá: quem pediu lê o motivo na saída, como o de qualquer outro.
-    let Some(have) = copy_ready(st, machine, &id).await? else { return Ok(Vec::new()) };
-    tokio::select! {
+    let have = match copy_ready(st, machine, &id).await {
+        Ok(Some(have)) => have,
+        Ok(None) => return Ok(Vec::new()),
+        Err(error) => { let _ = call(st, machine, reqwest::Method::POST, &there(&id, "cancel")).await; return Err(error); }
+    };
+    let sent = tokio::select! {
         sent = send(st, wanted, have) => sent,
-        () = keep_alive(st, machine, &id) => unreachable!("o sinal de vida não termina"),
+        () = keep_alive(st, machine, &id) => Err(OpenError::new(502, "remote_run_unreachable", format!("{machine} parou de responder durante o envio"))),
+    };
+    if sent.is_err() { stop_there(st, machine, &id).await; }
+    sent
+}
+
+/// O pacote pode ter chegado e o comando ter começado: só devolve com o cancelamento respondido ou com o prazo em que ele
+/// morre lá sozinho.
+async fn stop_there(st: &AppState, machine: &str, id: &str) {
+    let since = uptime();
+    while call(st, machine, reqwest::Method::POST, &there(id, "cancel")).await.is_err_and(|error| error.status >= 500) {
+        if uptime() - since > EXECUTOR_PATIENCE { return; }
+        tokio::time::sleep(RETRY).await;
     }
 }
 
-/// Montar o pacote numa máquina ocupada pode passar do prazo de contato de lá.
+/// Montar o pacote numa máquina ocupada pode passar do prazo de contato de lá. Termina quando ela para de responder.
 async fn keep_alive(st: &AppState, machine: &str, id: &str) {
-    loop {
-        tokio::time::sleep(std::time::Duration::from_secs(15)).await;
-        let _ = call(st, machine, reqwest::Method::GET, &there(id, "output?from=0")).await;
+    let mut heard = uptime();
+    while uptime() - heard <= SEND_PATIENCE {
+        tokio::time::sleep(Duration::from_secs(15)).await;
+        if call(st, machine, reqwest::Method::GET, &there(id, "output?from=0")).await.is_ok() { heard = uptime(); }
     }
 }
 
@@ -125,8 +146,8 @@ async fn copy_ready(st: &AppState, machine: &str, id: &str) -> Result<Option<Vec
                 }
             }
             // Falha de rede curta não desperdiça a cópia que já está sendo feita.
-            Err(error) if error.status == 502 && heard.elapsed().as_secs_f64() < hangar_remote_run::EXECUTOR_PATIENCE => {
-                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            Err(error) if error.status == 502 && heard.elapsed().as_secs_f64() < EXECUTOR_PATIENCE => {
+                tokio::time::sleep(RETRY).await;
             }
             Err(error) => return Err(error),
         }
@@ -138,14 +159,26 @@ fn secret_file(path: &str) -> bool {
     ![".rs", "example", "sample", "template"].iter().any(|end| path.ends_with(end)) && crate::remote_fs::sensitive_path(Path::new(path))
 }
 
+/// A leitura do git troca `\r` por quebra de linha e o que não é texto por `U+FFFD`: o nome lido não é o do arquivo, e a
+/// exclusão por ele não pegaria.
+fn readable(paths: &[String]) -> Result<(), OpenError> {
+    match paths.iter().find(|path| path.contains(['\n', '\u{FFFD}'])) {
+        Some(path) => Err(OpenError::new(409, "remote_run_name", format!("o nome de um arquivo novo não é texto comum: {path:?}"))),
+        None => Ok(()),
+    }
+}
+
 fn pack(root: &Path, id: &str, folder: &Path, have: &[String]) -> Result<(Vec<u8>, Package, Vec<String>), OpenError> {
     let failed = |error: git::GitError| OpenError::new(409, error.code, error.detail);
     hangar_remote_run::private_dir(folder).map_err(io)?;
-    if let Some(path) = git::added(root).map_err(failed)?.into_iter().find(|path| secret_file(path)) {
+    let mut leave = git::untracked(root).map_err(failed)?;
+    readable(&leave)?;
+    leave.retain(|path| secret_file(path));
+    let (export, added) = git::export_from(root, id, folder, MAX_PACKAGE_BYTES, &leave, have).map_err(failed)?;
+    readable(&added)?;
+    if let Some(path) = added.iter().find(|path| secret_file(path)) {
         return Err(OpenError::new(409, "remote_run_secret", format!("{path} é novo, parece ter senha e já está no stage")));
     }
-    let leave: Vec<String> = git::untracked(root).map_err(failed)?.into_iter().filter(|path| secret_file(path)).collect();
-    let export = git::export_from(root, id, folder, MAX_PACKAGE_BYTES, &leave, have).map_err(failed)?;
     let bundle = std::fs::read(&export.bundle).map_err(io)?;
     let sha256 = hangar_core::ids::sha256_hex(&bundle);
     Ok((bundle, Package { manifest: export.manifest, sha256 }, leave))
@@ -171,7 +204,13 @@ async fn relay(st: &AppState, machine: &str, id: &str, method: reqwest::Method, 
 
 #[cfg(test)]
 mod tests {
-    use super::secret_file;
+    use super::{readable, secret_file};
+
+    #[test]
+    fn a_new_file_whose_name_is_not_read_exactly_stops_the_package() {
+        assert!(readable(&["a b/ç.rs".into(), ".env".into()]).is_ok());
+        for name in ["cert\n.pem", "a\u{FFFD}.key"] { assert_eq!(readable(&[name.into()]).unwrap_err().code, Some("remote_run_name")); }
+    }
 
     #[test]
     fn a_new_file_with_credentials_stays() {

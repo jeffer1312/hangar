@@ -103,10 +103,17 @@ pub fn outside_package(metadata: &Value, root: &Path) -> Option<Stay> {
         .find(|manifest| !Path::new(manifest).starts_with(root)).map(|manifest| Stay::OutsidePath(manifest.to_owned()))
 }
 
-/// Configuração do cargo de fora do checkout que muda o resultado, e que a outra máquina não tem.
-pub fn outside_config(cargo_home: &Path, root: &Path) -> Option<Stay> {
+/// A pasta do cargo desta máquina.
+pub fn cargo_home(home: &Path) -> std::path::PathBuf { std::env::var_os("CARGO_HOME").map_or_else(|| home.join(".cargo"), Into::into) }
+
+/// Configuração do cargo que muda o resultado e não vai com o código: a de fora do checkout e a de dentro, da raiz até
+/// `folder`, que o git ignora.
+pub fn outside_config(cargo_home: &Path, root: &Path, folder: &Path, ignored: impl Fn(&Path) -> bool) -> Option<Stay> {
+    let files = |folder: std::path::PathBuf| [folder.join("config.toml"), folder.join("config")];
     let above = root.ancestors().skip(1).map(|folder| folder.join(".cargo"));
-    std::iter::once(cargo_home.to_owned()).chain(above).flat_map(|folder| [folder.join("config.toml"), folder.join("config")]).find(|path| {
+    let inside = folder.ancestors().take_while(|folder| folder.starts_with(root)).map(|folder| folder.join(".cargo"))
+        .flat_map(files).filter(|path| path.exists() && ignored(path));
+    std::iter::once(cargo_home.to_owned()).chain(above).flat_map(files).chain(inside).find(|path| {
         match std::fs::read_to_string(path) {
             Ok(text) => text.parse::<toml::Table>().map_or(true, |config| changes_result(&config)),
             Err(error) => !matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory),
@@ -114,20 +121,21 @@ pub fn outside_config(cargo_home: &Path, root: &Path) -> Option<Stay> {
     }).map(|path| Stay::OutsideConfig(path.to_string_lossy().into_owned()))
 }
 
-/// Só o que fala de rede, de tela, de pastas ou do programa que liga o executável não muda.
+/// Só o que fala de rede, de tela, de pastas ou de qual programa liga o executável não muda.
 fn changes_result(config: &toml::Table) -> bool {
     const HARMLESS: [&str; 9] = ["cache", "cargo-new", "credential-alias", "future-incompat-report", "http", "install", "net", "registry", "term"];
     const HARMLESS_BUILD: [&str; 6] = ["build-dir", "incremental", "jobs", "rustc-wrapper", "rustc-workspace-wrapper", "target-dir"];
-    let only_links = |flags: &toml::Value| {
+    let only_linker = |flags: &toml::Value| {
         let flags: Vec<&str> = match flags {
             toml::Value::String(text) => text.split_whitespace().collect(),
             toml::Value::Array(list) => list.iter().filter_map(toml::Value::as_str).collect(),
             _ => return false,
         };
-        flags.iter().all(|flag| *flag == "-C" || flag.trim_start_matches("-C").starts_with("link-arg") || flag.trim_start_matches("-C").starts_with("linker"))
+        flags.iter().map(|flag| flag.trim_start_matches("-C"))
+            .all(|flag| flag.is_empty() || ["link-arg=-fuse-ld=", "linker=", "linker-flavor="].iter().any(|known| flag.starts_with(known)))
     };
     let links = |table: &toml::Value, harmless: &[&str]| table.as_table().is_some_and(|table| {
-        table.iter().all(|(key, value)| harmless.contains(&key.as_str()) || (key == "rustflags" && only_links(value)))
+        table.iter().all(|(key, value)| harmless.contains(&key.as_str()) || (key == "rustflags" && only_linker(value)))
     });
     !config.iter().all(|(key, value)| match key.as_str() {
         "build" => links(value, &HARMLESS_BUILD),
@@ -164,23 +172,30 @@ mod tests {
         let (cargo, root) = (home.path().join(".cargo"), home.path().join("work/app"));
         std::fs::create_dir_all(&cargo).unwrap();
         std::fs::create_dir_all(&root).unwrap();
-        assert!(outside_config(&cargo, &root).is_none());
+        let found = || outside_config(&cargo, &root, &root.join("crates"), |path| path.ends_with("crates/.cargo/config.toml")).is_some();
+        assert!(!found());
         for (text, stays) in [
             ("[net]\ngit-fetch-with-cli = true\n[build]\njobs = 4\n", false),
             ("[target.x86_64-unknown-linux-gnu]\nlinker = \"clang\"\nrustflags = [\"-C\", \"link-arg=-fuse-ld=mold\"]\n", false),
             ("[build]\nrustflags = [\"-D\", \"warnings\"]\n", true),
+            ("[build]\nrustflags = [\"-C\", \"link-arg=-Wl,--require-defined=x\"]\n", true),
             ("[alias]\nb = \"build\"\n", false),
             ("[alias]\nt = \"test --all-features\"\n", true),
             ("[env]\nRUN_DB_TESTS = \"1\"\n", true),
             ("isto não é toml", true),
         ] {
             std::fs::write(cargo.join("config.toml"), text).unwrap();
-            assert_eq!(outside_config(&cargo, &root).is_some(), stays, "{text}");
+            assert_eq!(found(), stays, "{text}");
         }
         std::fs::remove_file(cargo.join("config.toml")).unwrap();
-        std::fs::create_dir_all(home.path().join("work/.cargo")).unwrap();
-        std::fs::write(home.path().join("work/.cargo/config.toml"), "[build]\ntarget = \"wasm32-wasip1\"\n").unwrap();
-        assert!(outside_config(&cargo, &root).is_some());
+        // A da raiz vai com o código; a de `crates`, ignorada pelo git, não.
+        for (folder, stays) in [("work/app", false), ("work/app/crates", true), ("work", true)] {
+            let folder = home.path().join(folder).join(".cargo");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("config.toml"), "[build]\ntarget = \"wasm32-wasip1\"\n").unwrap();
+            assert_eq!(found(), stays, "{folder:?}");
+            std::fs::remove_dir_all(folder).unwrap();
+        }
     }
 
     #[test]

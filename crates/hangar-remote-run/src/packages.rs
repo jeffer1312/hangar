@@ -10,6 +10,9 @@ use regex::Regex;
 
 const WRAPPER: &str = "/usr/local/sbin/hangar-install-package";
 const SUDOERS: &str = "/etc/sudoers.d/hangar-install-package";
+/// Em segundos, para o `timeout`.
+const DOWNLOAD_LIMIT: &str = "300";
+const SEARCH_LIMIT: &str = "120";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind { PkgConfig, Library, SharedObject, Header, Program, Target, Component }
@@ -49,15 +52,18 @@ pub fn wanted(line: &str, out: &mut BTreeSet<Want>) {
     if line.contains("Unable to find libclang") { out.insert(Want { kind: Kind::Library, name: "clang".into() }); }
 }
 
-/// Instala cada item e devolve o que entrou. `cwd` decide a toolchain do rustup, e `path` o encontra.
-pub fn install(items: &BTreeSet<Want>, cwd: &Path, path: &std::ffi::OsStr) -> Vec<String> {
+/// Instala cada item e devolve o que entrou, até `keep_going` dizer que ninguém espera mais. Instalação do sistema que
+/// começou vai até o fim: cortada, deixaria os pacotes pela metade. Sem `toolchain`, decide a pasta `cwd`.
+pub fn install(items: &BTreeSet<Want>, toolchain: Option<&str>, cwd: &Path, path: &std::ffi::OsStr, keep_going: impl Fn() -> bool) -> Vec<String> {
     let manager = Manager::here();
     let mut done = Vec::new();
     let mut refreshed = false;
     for want in items {
+        if !keep_going() { break; }
         let installed = if want.kind.from_rustup() {
             let what = if want.kind == Kind::Target { "target" } else { "component" };
-            succeeds(Command::new("rustup").args([what, "add", &want.name]).env("PATH", path).current_dir(cwd)).then(|| want.name.clone())
+            succeeds(Command::new("timeout").args([DOWNLOAD_LIMIT, "rustup", what, "add", &want.name])
+                .args(toolchain.into_iter().flat_map(|name| ["--toolchain", name])).env("PATH", path).current_dir(cwd)).then(|| want.name.clone())
         } else {
             manager.and_then(|manager| {
                 let attempt = || manager.find(want).filter(|package| privileged(&["install", package]));
@@ -104,8 +110,8 @@ impl Manager {
     fn find(self, want: &Want) -> Option<String> {
         let pattern = file_pattern(want);
         let out = match self {
-            Self::Apt => Command::new("apt-file").args(["-x", "search", &pattern]).env("LC_ALL", "C").output(),
-            Self::Pacman => Command::new("pacman").args(["-Fxq", "--", pattern.trim_start_matches("^/").trim_start_matches('^')]).env("LC_ALL", "C").output(),
+            Self::Apt => Command::new("timeout").args([SEARCH_LIMIT, "apt-file", "-x", "search", &pattern]).env("LC_ALL", "C").output(),
+            Self::Pacman => Command::new("timeout").args([SEARCH_LIMIT, "pacman", "-Fxq", "--", pattern.trim_start_matches("^/").trim_start_matches('^')]).env("LC_ALL", "C").output(),
         }.ok()?;
         pick(self, want.kind, &String::from_utf8_lossy(&out.stdout))
     }
