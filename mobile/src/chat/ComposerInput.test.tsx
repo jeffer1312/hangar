@@ -38,8 +38,8 @@ vi.mock('../ui/Glass', () => ({ Glass: () => null }));
 vi.mock('../ui/RecordingWave', () => ({ RecordingWave: () => null }));
 vi.mock('../ui/Icon', () => ({ Icon: () => null }));
 
-let root: Root;
-const render = (value: string, recording = false) => act(() => root.render(createElement(ComposerInput, {
+let root: Root | undefined;
+const render = (value: string, recording = false) => act(() => root!.render(createElement(ComposerInput, {
   value, recording, rms: { value: 0 } as never, onCancelRecording: () => {},
 })));
 function mount(value: string, viewport = false) {
@@ -47,7 +47,7 @@ function mount(value: string, viewport = false) {
   native.width = 390; native.height = 844;
   const container = document.createElement('div');
   root = createRoot(container);
-  if (viewport) act(() => root.render(createElement(ComposerViewport, null, createElement(ComposerInput, {
+  if (viewport) act(() => root!.render(createElement(ComposerViewport, null, createElement(ComposerInput, {
     value, recording: false, rms: { value: 0 } as never, onCancelRecording: () => {},
   }))));
   else render(value);
@@ -57,7 +57,7 @@ function measure(height: number) {
   expect(native.measure?.onLayout).toBeTypeOf('function');
   act(() => native.measure!.onLayout!({ nativeEvent: { layout: { x: 0, y: 0, width: 342, height } } } as never));
 }
-afterEach(() => act(() => root.unmount()));
+afterEach(() => { act(() => root?.unmount()); root = undefined; });
 
 it('texto programático cresce mesmo sem novo evento de tamanho do campo nativo', () => {
   const input = mount('curto');
@@ -79,7 +79,7 @@ it('texto programático cresce mesmo sem novo evento de tamanho do campo nativo'
 it('marca trechos dentro do mesmo campo, no lugar do valor, e volta ao valor sem remontar', () => {
   const input = mount('fala digitada');
   const marks = [{ text: 'fala ', style: { textDecorationLine: 'line-through' as const } }, { text: 'digitada' }];
-  act(() => root.render(createElement(ComposerInput, {
+  act(() => root!.render(createElement(ComposerInput, {
     value: 'fala digitada', marks, recording: false, rms: { value: 0 } as never, onCancelRecording: () => {},
   })));
   // No Android, valor e filhos juntos derrubam o campo.
@@ -134,7 +134,7 @@ it.each([0, 24])('medida transitória de %s mantém o campo com pelo menos 40 po
 
 it('espelho mede com a mesma fonte, tamanho e entrelinha personalizados do campo', () => {
   const input = mount('texto');
-  act(() => root.render(createElement(ComposerInput, {
+  act(() => root!.render(createElement(ComposerInput, {
     value: 'texto', mono: true, style: { fontFamily: 'custom-font', fontSize: 22, lineHeight: 30 },
     recording: false, rms: { value: 0 } as never, onCancelRecording: () => {},
   })));
@@ -146,7 +146,7 @@ it('espelho mede com a mesma fonte, tamanho e entrelinha personalizados do campo
 
 it('dock reserva 96 pontos da área útil para a conversa, mesmo com fila e anexos', () => {
   mount('texto');
-  act(() => root.render(createElement(ComposerViewport, null, createElement(ComposerDock, null, 'fila-anexos'))));
+  act(() => root!.render(createElement(ComposerViewport, null, createElement(ComposerDock, null, 'fila-anexos'))));
   act(() => native.viewport!.onLayout!({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 364 } } } as never));
   const style = Object.assign({}, ...([native.dock!.style] as unknown[]).flat(Infinity).filter(Boolean));
   expect(style.maxHeight).toBe(268);
@@ -154,7 +154,7 @@ it('dock reserva 96 pontos da área útil para a conversa, mesmo com fila e anex
 
 it('com pouco espaço, a doca cresce sobre a conversa e ainda deixa 44 pontos dela', () => {
   mount('texto');
-  act(() => root.render(createElement(ComposerViewport, null, createElement(ComposerDock, null, 'fila-anexos'))));
+  act(() => root!.render(createElement(ComposerViewport, null, createElement(ComposerDock, null, 'fila-anexos'))));
   act(() => native.viewport!.onLayout!({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 255 } } } as never));
   const style = Object.assign({}, ...([native.dock!.style] as unknown[]).flat(Infinity).filter(Boolean));
   expect(style.maxHeight).toBe(211);
@@ -162,7 +162,7 @@ it('com pouco espaço, a doca cresce sobre a conversa e ainda deixa 44 pontos de
 
 it.each([0, 24])('dock e campo preservam altura visível durante medida transitória de %s', (height) => {
   mount('texto');
-  act(() => root.render(createElement(ComposerViewport, null, createElement(ComposerDock, null,
+  act(() => root!.render(createElement(ComposerViewport, null, createElement(ComposerDock, null,
     createElement(ComposerInput, { value: 'linha\n'.repeat(30), recording: false,
       rms: { value: 0 } as never, onCancelRecording: () => {} })))));
   measure(736);
