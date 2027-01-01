@@ -115,6 +115,11 @@ fn edited_paths(call: &ChatEvent) -> Vec<String> {
     };
     paths.retain(|path| !path.is_empty());
     if paths.is_empty() { paths = editdiff::of(call).iter().flat_map(|edits| edits.iter()).map(|edit| edit.path.clone()).collect(); }
+    // O Codex que escreve o patch dentro de um script nem sempre o manda separado.
+    if paths.is_empty() && let Some(code) = call.tool_input.as_ref().and_then(|input| input.get("code")).and_then(Value::as_str) {
+        paths = code.lines().filter_map(|line| ["*** Update File: ", "*** Add File: ", "*** Delete File: "].iter().find_map(|mark| line.strip_prefix(mark)))
+            .map(|path| path.trim().to_owned()).collect();
+    }
     let mut seen = HashSet::new();
     paths.retain(|path| seen.insert(path.clone()));
     paths
@@ -169,6 +174,8 @@ pub(super) fn step_text(call: &ChatEvent) -> StepText {
             // A primeira linha do código não diz nada a quem não programa.
             None => StepText::new(IconName::Code, "steps_script_bare", String::new()),
         },
+        Family::Run if field("command").is_none() && field("description").is_none() && field("code").is_some() =>
+            StepText::new(IconName::Code, "steps_script_bare", String::new()),
         Family::Run => {
             let command = field("command").map(|command| command_text(after_cd(command))).unwrap_or_else(|| command_text(&summary()));
             match field("description") {
@@ -324,8 +331,8 @@ pub(super) fn header_button(id: String, events: &[ChatEvent], tools: &[Tool], su
         .child(div().w_full().min_w_0().flex().items_center().gap(px(10.)).text_size(px(12.5)).text_color(theme::muted())
             .child(div().size(px(22.)).flex_none().flex().items_center().justify_center().child(chrome::small_icon(icon, 16., theme::faint())))
             .child(div().flex_1().min_w_0().pl(px(4.)).flex().items_center().gap(px(14.)).overflow_hidden()
-                .child(div().min_w_0().truncate().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(title))
-                .child(div().flex_none().flex().items_center().gap(px(7.)).child(fact).children(totals_view(edits)))
+                .child(div().flex_none().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(title))
+                .child(div().min_w_0().flex().items_center().gap(px(7.)).child(div().min_w_0().truncate().child(fact)).children(totals_view(edits)))
                 .when_some(memory, |el, memory| el.child(div().flex_none().text_color(theme::accent_text()).child(memory)))
                 .when_some(failed, |el, failed| el.child(div().flex_none().flex().items_center().gap(px(5.)).text_color(theme::danger())
                     .child(chrome::small_icon(IconName::CircleX, 14., theme::danger())).child(failed))))
@@ -702,13 +709,19 @@ impl Hangar {
         }
         let Some(at) = tool.result else { return self.tool_body_inner(tool, row, shown_outside, cx) };
         let failed = self.chat.events[at].is_error == Some(true);
-        if conversation::family(name.as_deref()) == Family::Read && !failed {
-            // A miniatura da imagem é a do corpo de todos os estilos.
-            if files::is_image(editdiff::input_path(call.tool_input.as_ref())) { return self.tool_body_inner(tool, row, shown_outside, cx); }
-            if let Some(body) = self.render_read_body(tool, at, row, cx) { return body; }
-        }
         let script = name.as_deref() == Some("REPL");
         let mut body = div().w_full().flex().flex_col().gap(px(8.)).pt(px(6.));
+        let raw = quiet(format!("steps-raw-{key}"), IconName::Code, tr(if script { "steps_show_code" } else { "steps_show_raw" }), cx)
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle(raw_key.clone(), cx)));
+        let raw = div().flex().ml(px(-7.)).child(raw);
+        if conversation::family(name.as_deref()) == Family::Read && !failed {
+            let call = &self.chat.events[tool.call];
+            if files::is_image(editdiff::input_path(call.tool_input.as_ref())) {
+                let (refs, ts) = (tool_file_refs(call), self.chat.events[at].ts.or(call.ts));
+                return body.child(self.render_refs(&format!("{row}-{key}-read"), refs, ts, cx)).child(raw);
+            }
+            if let Some(body) = self.render_read_body(tool, at, row, cx) { return body; }
+        }
         body = body.children(asked(&key, &self.chat.events[tool.call]));
         if let Some(command) = command_of(&self.chat.events[tool.call]) {
             let view = self.text_view(&format!("{key}:command"), row, command, cx);
@@ -730,10 +743,7 @@ impl Hangar {
             body = body.children(desktop_look::exit_code_line(output))
                 .child(self.detail(row, &result_key, detail, tr("tool_output"), tr("copy_result"), failed, cx));
         }
-        let label = tr(if script { "steps_show_code" } else { "steps_show_raw" });
-        let raw = quiet(format!("steps-raw-{key}"), IconName::Code, label, cx)
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle(raw_key.clone(), cx)));
-        body.child(div().flex().ml(px(-7.)).child(raw))
+        body.child(raw)
     }
 
     /// O começo do arquivo lido, com o realce da linguagem (Markdown já formatado), e o botão que o abre inteiro no
@@ -846,6 +856,8 @@ mod tests {
         crate::i18n::english_in_this_thread(false);
         let script = step_text(&call("a", "REPL", json!({"code": "const out = await run()"})));
         assert!(!script.name().contains("const"), "{script:?}");
+        let codex = step_text(&call("x", "exec_command", json!({"code": "text((await tools.exec_command({cmd:'ls'})).output)"})));
+        assert_eq!((codex.verb.as_str(), codex.faint.as_str()), ("Rodou um script", ""));
         let command = step_text(&call("b", "Bash", json!({"command": "cd /repo && cargo check 2>&1 | tail -5"})));
         assert_eq!((command.strong.as_str(), command.faint.as_str(), command.mono), ("", "cargo check", true));
         let described = step_text(&call("c", "Bash", json!({"command": "cargo check", "description": "Confere os tipos"})));
@@ -876,6 +888,8 @@ mod tests {
             .map(|file| format!("*** Update File: {file}\n-a\n+b\n")).collect::<String>()}));
         assert_eq!(step_text(&patch("p1", &["src/a.rs"])), StepText { faint: "src".into(), ..step_text(&call("e", "Edit", json!({"file_path": "a.rs"}))) });
         assert_eq!(step_text(&patch("p2", &["src/a.rs", "src/b.rs"])).strong, "a.rs, b.rs");
+        let inside = "text(await tools.apply_patch(`*** Begin Patch\n*** Update File: src/c.rs\n@@\n-a\n+b\n*** End Patch`))";
+        assert_eq!(step_text(&call("p6", "apply_patch", json!({"patch": "Café", "code": inside}))).strong, "c.rs");
         let events = [patch("p3", &["src/a.rs"]), patch("p4", &["src/a.rs"]), patch("p5", &["src/a.rs", "src/b.rs"])];
         assert_eq!(step_runs(&events, &tools(&events)), vec![0..2, 2..3]);
     }

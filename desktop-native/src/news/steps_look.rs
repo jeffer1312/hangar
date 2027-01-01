@@ -14,7 +14,7 @@ const DETAIL: f32 = 3.8;
 /// Linha do comando no bloco: pensamento, arquivos lidos, edição e comando.
 const COMMAND_ROW: usize = 3;
 /// Altura do quadro com tudo aberto: o cartão da novidade não pula quando o bloco abre.
-const STAGE_HEIGHT: f32 = 322.;
+const STAGE_HEIGHT: f32 = 336.;
 
 fn frame(t: f32) -> (bool, Option<usize>) { (t >= OPEN, (t >= DETAIL).then_some(COMMAND_ROW)) }
 
