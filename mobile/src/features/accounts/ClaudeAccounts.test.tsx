@@ -161,6 +161,19 @@ describe('ClaudeAccountActions', () => {
     expect(calls.start).toHaveBeenCalledWith(server, 'Natural');
   });
 
+  it('login que vence em até 3 dias oferece renovar ao lado de sair, sem exigir logout', async () => {
+    const { root, container } = mount();
+    const render = (refreshExpiresAt: number) => act(async () => root.render(createElement(ClaudeAccountActions, { server,
+      credential: { ...credential, login: { estado: 'ok', loggedIn: true, refreshExpiresAt } }, onChanged: vi.fn() })));
+    const has = (label: string) => [...container.querySelectorAll('button')].some(b => b.textContent === label);
+    await render(FIXED_NOW_S + 3 * 86400 + 1);
+    expect(has(m.contas_renovar_login())).toBe(false);
+    await render(FIXED_NOW_S + 7 * 3600);
+    expect(has(m.contas_sair())).toBe(true);
+    await click(container, m.contas_renovar_login());
+    expect(calls.start).toHaveBeenCalledExactlyOnceWith(server, 'Natural'); expect(calls.logout).not.toHaveBeenCalled();
+  });
+
   it.each([undefined, FIXED_NOW_S + 86400])('cota expirada permite renovar com prazo de refresh %s sem exigir logout', async refreshExpiresAt => {
     const { root, container } = mount();
     await act(async () => root.render(createElement(ClaudeAccountActions, { server, credential: { ...credential,

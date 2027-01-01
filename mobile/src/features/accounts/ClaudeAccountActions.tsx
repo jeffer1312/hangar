@@ -6,6 +6,9 @@ import { Pill } from '../config/PageHeader';
 import { ClaudeAccountLogin, useClaudeLoginOpen, useClaudeLoginRunning } from './ClaudeAccountLogin';
 import * as m from '@hangar/core/src/paraglide/messages';
 
+// Mesmo prazo do nativo (`RENEW_DAYS`): o botão já está aqui quando a faixa da lista manda refazer o login.
+const RENEW_WITHIN_S = 3 * 86400;
+
 export type ClaudeAccountActionsProps = {
   server: Server;
   credential: Credencial;
@@ -46,6 +49,8 @@ export function ClaudeAccountActions({ server, credential, onChanged }: ClaudeAc
   const expired = credential.cota?.estado === 'expirada'
     || (credential.login?.refreshExpiresAt != null && credential.login.refreshExpiresAt <= Date.now() / 1000);
   const connected = credential.login?.loggedIn === true && !expired;
+  const expiring = connected && credential.login?.refreshExpiresAt != null
+    && credential.login.refreshExpiresAt - Date.now() / 1000 <= RENEW_WITHIN_S;
   const removable = credential.gerenciada !== false && !credential.ativa && !credential.usos?.length && !!folder && /^\.claude-[a-z0-9][a-z0-9_-]{0,31}$/.test(folder);
 
   function confirm(remove: boolean) {
@@ -96,8 +101,9 @@ export function ClaudeAccountActions({ server, credential, onChanged }: ClaudeAc
   if (credential.tipo !== 'claude' || credentialAuth(credential) !== 'oauth' || credential.gerenciada === false) return null;
   return <View style={styles.root}>
     <View style={styles.actions}>
-      {connected ? <Pill label={m.contas_sair()} disabled={busy} onPress={() => confirm(false)} />
-        : <Pill label={expired ? m.contas_renovar_login() : m.contas_entrar()} disabled={busy} onPress={() => setLogin(true)} />}
+      {!connected || expiring
+        ? <Pill label={expired || expiring ? m.contas_renovar_login() : m.contas_entrar()} disabled={busy} onPress={() => setLogin(true)} /> : null}
+      {connected ? <Pill label={m.contas_sair()} disabled={busy} onPress={() => confirm(false)} /> : null}
       {removable ? <Pill label={m.comum_apagar()} disabled={busy} onPress={() => confirm(true)} /> : null}
     </View>
     {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
