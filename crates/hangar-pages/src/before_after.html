@@ -33,8 +33,10 @@
   const tell = (method, params) => { if (window.ReactNativeWebView) window.ReactNativeWebView.postMessage(JSON.stringify({ jsonrpc: '2.0', method, params })); };
   const root = document.documentElement, modes = [...document.querySelectorAll('.ba-modes button')];
   const curtains = [];
+  // Na medida do que está à vista: com a pinça, o lugar na página já não é o lugar na tela.
   const report = () => tell('ui/compare-stages', { stages: root.dataset.compare === 'side' ? [] : curtains.map(c => {
-    const box = c.stage.getBoundingClientRect(); return [box.left, box.top, box.width, box.height, +c.range.value];
+    const box = c.stage.getBoundingClientRect(), view = window.visualViewport || { offsetLeft: 0, offsetTop: 0, scale: 1 };
+    return [(box.left - view.offsetLeft) * view.scale, (box.top - view.offsetTop) * view.scale, box.width * view.scale, box.height * view.scale, +c.range.value];
   }) });
   window.__hangarCurtain = (i, value) => { if (curtains[i]) curtains[i].at(value); };
   const compare = mode => { root.dataset.compare = mode; report(); modes.forEach(b => b.setAttribute('aria-pressed', b.dataset.mode === mode)); };
@@ -83,7 +85,9 @@
     const fit = () => { const wide = Math.max(...images.map(i => i.naturalWidth)); if (wide) stage.style.maxWidth = wide + 'px'; };
     images.forEach(i => i.addEventListener('load', fit)); fit();
   });
-  let settled; addEventListener('scroll', () => { clearTimeout(settled); settled = setTimeout(report, 100); });
+  let settled; const moved = () => { clearTimeout(settled); settled = setTimeout(report, 100); };
+  addEventListener('scroll', moved);
+  if (window.visualViewport) ['scroll', 'resize'].forEach(name => visualViewport.addEventListener(name, moved));
   const watch = new ResizeObserver(report); watch.observe(document.body); curtains.forEach(c => watch.observe(c.stage));
 })();
 </script>

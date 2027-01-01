@@ -224,7 +224,8 @@ export default function Layout() {
   // A máquina principal vem antes das novidades e das perguntas. Máquina que entra depois recebe a escolha, ou abre a pergunta.
   const ownMachines = ownUpdatableServers(servers).map((s) => s.id).join('|');
   const choosingMain = useMainMachine((s) => s.asking || s.deciding !== null);
-  const covered = useRootLayerOpen() || choosingMain;
+  const viewing = useRootLayerOpen();
+  const covered = viewing || choosingMain;
   const mainChecked = useMainMachine((s) => s.checked);
   const mainMachine = useRef<Promise<void>>(Promise.resolve());
   useEffect(() => {
@@ -370,7 +371,10 @@ export default function Layout() {
         </ThemeProvider>
         </TabletShell>
         </View>
-        <VoiceOrbRootSlot />
+        <View collapsable={false} pointerEvents="box-none" accessibilityElementsHidden={viewing}
+          importantForAccessibility={viewing ? 'no-hide-descendants' : 'auto'}>
+          <VoiceOrbRootSlot />
+        </View>
         {/* Depois da orbe da voz: ela cobriria os controles do vídeo. */}
         <RootLayerHost />
         {/* Fora dos overlays adiados: o primeiro envio pode sair antes deles montarem, e sem a folha ele é recusado. */}

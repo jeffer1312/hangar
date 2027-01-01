@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement, Fragment, type ReactNode } from 'react';
+import { act, createElement, Fragment, useEffect, useRef, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Platform } from 'react-native';
@@ -8,6 +8,8 @@ import type { GestureType } from 'react-native-gesture-handler';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const native = vi.hoisted(() => ({
   gestures: [] as GestureType[],
+  detectors: new Map<object, GestureType[]>(),
+  sync() { this.gestures = [...this.detectors.values()].reverse().flat(); },
   style: () => ({ transform: [] as Record<string, number>[] }),
 }));
 
@@ -19,11 +21,13 @@ vi.mock('react-native-gesture-handler', async () => {
     GestureHandlerRootView: ({ children }: { children: ReactNode }) => children,
     GestureDetector: ({ gesture, children }: { gesture: ReturnType<typeof GestureObjects.Simultaneous>; children: ReactNode }) => {
       gesture.prepare();
-      // O vídeo tem dois detectores (os toques dele e a faixa de passar): cada um troca só os gestos do mesmo tipo.
-      // Desligado não recebe toque: é o arrasto do vídeo sem zoom.
-      const next = gesture.toGestureArray().filter((g: GestureType) => (g.config as { enabled?: boolean }).enabled !== false);
-      const id = (g: GestureType) => `${g.handlerName}:${(g.config as { numberOfTaps?: number }).numberOfTaps ?? 1}`;
-      native.gestures = [...next, ...native.gestures.filter((old) => !next.some((g) => id(g) === id(old)))];
+      // O vídeo tem dois detectores (os toques dele e a faixa de passar): cada um troca só os gestos dele, e o desenhado por
+      // último vem primeiro. Desligado não recebe toque: é o arrasto do vídeo sem zoom.
+      const detector = useRef({}).current;
+      useEffect(() => () => { native.detectors.delete(detector); native.sync(); }, [detector]);
+      native.detectors.delete(detector);
+      native.detectors.set(detector, gesture.toGestureArray().filter((g: GestureType) => (g.config as { enabled?: boolean }).enabled !== false));
+      native.sync();
       return children;
     },
   };
