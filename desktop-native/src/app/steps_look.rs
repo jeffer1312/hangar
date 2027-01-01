@@ -216,8 +216,10 @@ fn after_cd(command: &str) -> &str {
     // Só quando os parênteses das pontas são um par: em "(a); (b)" eles são de grupos diferentes.
     let command = command.strip_prefix('(').and_then(|inner| inner.strip_suffix(')'))
         .filter(|inner| inner.find(')').is_none_or(|close| inner.find('(').is_some_and(|open| open < close))).unwrap_or(command);
-    let Some(path) = command.strip_prefix("cd ") else { return command };
-    let rest = path.find(['&', ';', '\n']).map_or("", |at| path[at..].trim_start_matches(['&', ';', '\n', ' ']));
+    let Some(path) = command.strip_prefix("cd ").map(str::trim_start) else { return command };
+    // O separador de dentro das aspas é parte do nome da pasta.
+    let quoted = path.chars().next().filter(|c| matches!(c, '"' | '\'')).and_then(|quote| path[1..].find(quote)).map_or(0, |at| at + 2);
+    let rest = path[quoted..].find(['&', ';', '\n']).map_or("", |at| path[quoted + at..].trim_start_matches(['&', ';', '\n', ' ']));
     if rest.is_empty() { command } else { rest }
 }
 
@@ -457,11 +459,12 @@ fn changed_files(events: &[ChatEvent], paired: &HashMap<usize, usize>, reply: us
         None => files.push(ChangedFile { path: path.to_owned(), added, removed, created }),
     };
     for (call, result) in turn_edits(events, paired, reply) {
-        match editdiff::shown(call, Some(result)) {
+        for edit in editdiff::shown(call, Some(result)).iter().flat_map(|edits| edits.iter()) {
             // O patch gravado no resultado compara com o que já havia: o arquivo não é novo.
-            Some(edits) => edits.iter().for_each(|edit| add(&edit.path, edit.added, edit.removed, !edit.patched && family_of(call) == Family::Create)),
-            None => edited_paths(call).iter().for_each(|path| add(path, 0, 0, false)),
+            add(&edit.path, edit.added, edit.removed, !edit.patched && family_of(call) == Family::Create);
         }
+        // O arquivo apagado e o caderno não têm diff.
+        edited_paths(call).iter().for_each(|path| add(path, 0, 0, false));
     }
     files
 }
@@ -728,7 +731,7 @@ impl Hangar {
                 if refs.is_empty() { return self.tool_body_inner(tool, row, shown_outside, cx); }
                 return body.child(self.render_refs(&format!("{row}-{key}-read"), refs, ts, cx)).child(raw);
             }
-            if let Some(body) = self.render_read_body(tool, at, row, cx) { return body; }
+            if let Some(read) = self.render_read_body(tool, at, row, cx) { return div().w_full().flex().flex_col().gap(px(8.)).child(read).child(raw); }
         }
         body = body.children(asked(&key, &self.chat.events[tool.call]));
         if let Some(command) = command_of(&self.chat.events[tool.call]) {
@@ -883,6 +886,7 @@ mod tests {
         ];
         assert!(!step_text(&events[1]).name().contains("b1or6oj16"));
         assert_eq!(step_text(&events[0]).faint, "cargo check");
+        assert_eq!(step_text(&call("6", "Bash", json!({"command": "cd '/tmp/a;b' && cargo check"}))).faint, "cargo check");
         assert_eq!(step_text(&call("5", "Bash", json!({"command": "(cd \"/a b\" && node teste.js)"}))).faint, "node teste.js");
         let tools = tools(&events);
         assert_eq!(step_runs(&events, &tools), vec![0..3, 3..4]);

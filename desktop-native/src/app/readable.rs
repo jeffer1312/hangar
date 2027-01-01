@@ -76,6 +76,8 @@ fn blank(value: &Value) -> bool {
 }
 
 fn clipped(text: &str) -> String {
+    // Endereço cortado abriria outra página; quem o desenha já o encurta na linha.
+    if is_link(text.trim()) { return text.trim().to_owned(); }
     let (shown, cut) = conversation::clip(text.trim(), TEXT_MAX);
     if cut { format!("{}…", shown.trim_end()) } else { shown.to_owned() }
 }
@@ -186,13 +188,14 @@ pub(super) fn read(text: &str) -> Option<Readable> {
             (clipped(&text[..at]), data_then_text(&text[at..])?)
         }
     };
-    if let Some(inner) = unwrapped(&value) { return read(&inner); }
     let code = desktop_look::exit_code(&lead);
     let lead = if code.is_some() { lead.split_once('\n').map_or("", |(_, rest)| rest).trim().to_owned() } else { lead };
-    let data = of_value(lead, value);
+    let data = match unwrapped(&value) { Some(inner) => read(&inner)?, None => of_value(String::new(), value) };
+    let joined = |parts: [&str; 2]| parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n");
+    let (lead, tail) = (joined([&lead, &data.lead]), joined([&data.tail, &clipped(tail)]));
     // O comando que saiu com erro falhou, diga o que disser o `ok` que ele escreveu.
     let outcome = if code.is_some_and(|code| code != 0) { Some(false) } else { data.outcome.or(code.map(|_| true)) };
-    Some(Readable { outcome, tail: clipped(tail), ..data })
+    Some(Readable { outcome, lead, tail, ..data })
 }
 
 fn of_value(lead: String, mut value: Value) -> Readable {
@@ -220,12 +223,22 @@ pub(super) fn web_results(text: &str) -> Option<Readable> {
         .then(|| Readable { outcome: None, lead: String::new(), body: shown("", &list, 0), tail: clipped(rest) })
 }
 
+/// O id da chamada se repete entre conversas do Antigravity. Só as pontas do texto entram: isto roda a cada quadro.
+fn fingerprint(text: &str, web: bool, failed: bool) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    const ENDS: usize = 4_096;
+    let bytes = text.as_bytes();
+    let mut hasher = DefaultHasher::new();
+    (bytes.len(), &bytes[..bytes.len().min(ENDS)], &bytes[bytes.len().saturating_sub(ENDS)..], web, failed).hash(&mut hasher);
+    hasher.finish()
+}
+
 /// `read` e `web_results` guardados por chamada: o desenho não relê o texto a cada quadro. A chamada que falhou nunca
 /// aparece como certa.
 pub(super) fn cached(call: &str, text: &str, web: bool, failed: bool) -> Option<Rc<Readable>> {
-    type Kept = HashMap<(String, usize), Option<Rc<Readable>>>;
+    type Kept = HashMap<(String, u64), Option<Rc<Readable>>>;
     thread_local! { static READ: RefCell<Kept> = RefCell::new(HashMap::new()); }
-    let key = (call.to_owned(), text.len());
+    let key = (call.to_owned(), fingerprint(text, web, failed));
     if let Some(found) = READ.with(|kept| kept.borrow().get(&key).cloned()) { return found; }
     let made = if web { web_results(text) } else { read(text) }
         .map(|data| Rc::new(if failed { Readable { outcome: Some(false), ..data } } else { data }));
@@ -343,6 +356,24 @@ mod tests {
         assert_eq!(body(r#"{"urls":["https://a.test","https://b.test"]}"#),
             vec![("urls".into(), Shown::Links(vec!["https://a.test".into(), "https://b.test".into()], 0))]);
         assert!(is_link("https://a.test/x") && !is_link("https://a.test fica fora do ar"));
+    }
+
+    #[test]
+    fn a_long_address_keeps_all_of_it() {
+        let url = format!("https://a.test/?q={}", "x".repeat(2_000));
+        assert_eq!(body(&serde_json::json!({"url": url}).to_string()), vec![("url".into(), Shown::Text(url))]);
+    }
+
+    #[test]
+    fn text_around_an_mcp_wrapper_stays() {
+        let shown = read("Exit code 1\nAviso\n[{\"type\":\"text\",\"text\":\"{\\\"total\\\":1}\"}]\nNota").unwrap();
+        assert_eq!((shown.outcome, shown.lead.as_str(), shown.tail.as_str()), (Some(false), "Aviso", "Nota"));
+    }
+
+    #[test]
+    fn the_same_call_id_with_another_result_is_read_again() {
+        let total = |n: u8| cached("agy:1:0", &format!("{{\"total\":{n}}}"), false, false).unwrap().body.clone();
+        assert_ne!(total(1), total(2));
     }
 
     #[test]

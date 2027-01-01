@@ -291,7 +291,8 @@ impl SubConversation {
         let calls = calls_of(tools);
         let summary = super::capsule_look::summarize_capsule(&self.events, &calls, |_| false,
             |t| super::memory_card::saved_revision(&self.events[t.call], t.result.map(|r| &self.events[r])).is_some());
-        let open = self.expanded.contains(id);
+        let toggled = self.expanded.contains(id);
+        let open = if summary.thoughts > 0 { super::capsule_look::capsule_is_open(toggled) } else { toggled };
         let toggle = id.to_owned();
         let header = steps::header_button(format!("sub-steps-{id}"), &self.events, &calls, &summary, if open { 1. } else { 0. }, cx)
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(toggle.clone(), cx)));

@@ -307,13 +307,11 @@ impl Hangar {
             .child(time)
             .when(!preview, |el| el.child(chevron(turn)));
         if preview { return div().w_full().h(px(ROW)).px(px(PAD)).child(head).into_any_element(); }
-        // No estilo Etapas a resposta fica embaixo do nome; a que espera alguém ganha a borda de aviso.
+        // No estilo Etapas a resposta fica embaixo do nome.
         let below = (steps && !open).then(|| div().w_full().min_w_0().pl(px(PAD + ORB + GAP)).pr(px(PAD + 22.)).pb(px(6.))
             .text_size(px(13.)).line_height(px(19.)).text_color(if line.phase == AgentPhase::Failed { color } else { theme::muted() }).line_clamp(2).text_ellipsis().child(summary));
-        let waiting = steps && line.phase == AgentPhase::Waiting;
         let toggle = closes.unwrap_or_else(|| key.clone());
         div().w_full().flex().flex_col().rounded(px(8.)).when(open, |el| el.bg(theme::text().alpha(0.035)))
-            .when(waiting, |el| el.border_1().border_color(theme::warning().alpha(0.45)))
             .child(line_button(key.clone(), ROW, cx).toggled(open).accessibility_label(name).child(head)
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle(toggle.clone(), cx))))
             .children(below)
