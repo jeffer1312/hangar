@@ -47,18 +47,23 @@ export function ComposerViewport({ above, children }: { above?: ReactNode; child
 export const popupBottom = ({ bottom, overlap }: Pick<Popup, 'bottom' | 'overlap'>, frameHeight: number) =>
   Math.max(bottom - overlap, Math.min(bottom, frameHeight - POPUP_GAP - POPUP_MIN_HEIGHT));
 
+const TOUCH_TARGET = 44;
 // Um anexo, três linhas e os botões: com pouco espaço, a faixa da conversa cede até sobrar um alvo de toque.
 const DOCK_COMFORT = 212;
 // Um aviso acima da caixa: até aqui quem cede é a conversa; daí em diante os avisos rolam.
 const NOTICES_COMFORT = 72;
 // Um alvo de toque na parte de cima da caixa, duas linhas de texto e os botões.
 const BOX_ROOM = 176;
+// Uma linha de texto e os botões: abaixo disso nem o aviso tira espaço da caixa.
+const BOX_MIN = 112;
 const dockCap = (available: number, notices = 0) =>
-  Math.max(96, available - 96, Math.min(available - 44, DOCK_COMFORT + Math.min(notices, NOTICES_COMFORT)));
+  Math.max(96, available - 96, Math.min(available - TOUCH_TARGET, DOCK_COMFORT + Math.min(notices, NOTICES_COMFORT)));
 
 /** O que os avisos podem ocupar e o que sobra da doca para a caixa. */
-export function dockRoom(available: number, noticesHeight: number) {
-  const noticesMax = Math.max(0, dockCap(available, NOTICES_COMFORT) - BOX_ROOM);
+export function dockRoom(available: number, noticesHeight: number, hasBox = true) {
+  const most = dockCap(available, NOTICES_COMFORT);
+  // Numa área baixa sobra ao menos um alvo de toque que rola: sem ele o aviso sumiria.
+  const noticesMax = hasBox ? Math.max(0, most - BOX_ROOM, Math.min(TOUCH_TARGET, most - BOX_MIN)) : most - TOUCH_TARGET;
   const cap = dockCap(available, noticesHeight);
   return { cap, noticesMax, box: cap - Math.min(noticesHeight, noticesMax) };
 }
@@ -66,12 +71,12 @@ export function dockRoom(available: number, noticesHeight: number) {
 const BoxRoom = createContext<number | null>(null);
 
 /** `notices`: avisos e pedidos acima da caixa. A altura deles sai da conta da caixa; sem isso ela transborda a doca. */
-export function ComposerDock({ style, notices, children, ...props }: ViewProps & { notices?: ReactNode }) {
+export function ComposerDock({ style, notices, hasBox, children, ...props }: ViewProps & { notices?: ReactNode; hasBox?: boolean }) {
   const availableHeight = useContext(ComposerSpace);
   const { height } = useWindowDimensions();
   const [noticesHeight, setNoticesHeight] = useState(0);
   // Fila e anexos também crescem: o teto do campo sozinho não preserva a conversa.
-  const room = dockRoom(availableHeight ?? height, notices ? noticesHeight : 0);
+  const room = dockRoom(availableHeight ?? height, notices ? noticesHeight : 0, hasBox);
   return <View {...props} testID="chat-dock" style={[style, { maxHeight: room.cap, flexShrink: 1 }]}>
     {notices ? <ScrollView testID="composer-notices" style={[styles.notices, { maxHeight: room.noticesMax }]} alwaysBounceVertical={false}
       keyboardShouldPersistTaps="handled" nestedScrollEnabled onContentSizeChange={(_w, h) => setNoticesHeight(h)}>{notices}</ScrollView> : null}
@@ -82,8 +87,6 @@ export function ComposerDock({ style, notices, children, ...props }: ViewProps &
 // Cabe um anexo inteiro: o trecho com conteúdo nunca encolhe abaixo disso; quem cede é o campo, que rola por dentro.
 const SECTION_MIN_HEIGHT = 96;
 const FIELD_MIN_HEIGHT = 40;
-const FIELD_LINE = 24;
-const TOUCH_TARGET = 44;
 // Cabeçalho, onda e linha do limite; no último minuto entra a linha do aviso.
 const RECORDING_MIN_HEIGHT = 104;
 const LAST_MINUTE_HEIGHT = 48;
@@ -110,7 +113,8 @@ export function ComposerBox({ focused, children, field, below, footer, popup, un
   // Numa tela baixa (deitado, com teclado) o mínimo cede, senão empurra os botões para fora da caixa.
   const availableHeight = useContext(ComposerSpace);
   const { height } = useWindowDimensions();
-  const boxRoom = useContext(BoxRoom) ?? dockCap(availableHeight ?? height);
+  const available = availableHeight ?? height;
+  const boxRoom = useContext(BoxRoom) ?? dockCap(available);
   const sectionMin = Math.min(SECTION_MIN_HEIGHT, (availableHeight ?? Infinity) / 4);
   const [belowHeight, setBelowHeight] = useState(0);
   const [footerHeight, setFooterHeight] = useState(0);
@@ -135,7 +139,7 @@ export function ComposerBox({ focused, children, field, below, footer, popup, un
     const wanted = Math.min(aboveHeight, sectionMin) + Math.min(belowHeight, sectionMin);
     const room = Math.max(0, boxRoom - fixed);
     // Apertada, a caixa guarda a segunda linha do texto antes de abrir os trechos além de um alvo de toque.
-    const sections = Math.max(Math.min(room, TOUCH_TARGET), room - (recording ? 0 : FIELD_LINE));
+    const sections = Math.max(Math.min(room, TOUCH_TARGET), room - (recording ? 0 : theme.type.body.lineHeight));
     const scale = wanted > sections ? sections / wanted : 1;
     const aboveMin = Math.min(aboveHeight, sectionMin) * scale;
     const belowMin = Math.min(belowHeight, sectionMin) * scale;
@@ -143,7 +147,6 @@ export function ComposerBox({ focused, children, field, below, footer, popup, un
     // O Yoga divide o aperto pelo tamanho de cada um: sem este peso o trecho de cima fica com a segunda linha do campo.
     const squeezed = scale < 1 && styles.squeezed;
     // O Yoga não encolhe o campo quando o trecho de cima já está no piso: sem este teto, texto longo com anexo cobre os botões.
-    const available = availableHeight ?? height;
     const boxMax = popup ? Math.min(boxRoom, available - POPUP_ROOM - 2 * POPUP_GAP - underBox) : boxRoom;
     const fieldMax = Math.max(fieldMin, boxMax - minHeight + fieldMin);
     return <>{inline}<Glass variant="chrome" onLayout={measureBox} style={[styles.box, styles.splitBox, roomy && styles.alignedBox, { minHeight }, border]}>

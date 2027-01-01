@@ -835,10 +835,12 @@ Medido no Linux, numa tela virtual com servidor de demonstração, 3 vezes cada,
 ## Aviso acima da caixa empurrava o campo no celular (31/12/2026)
 
 Print do dono: teclado aberto, "Recarregar agora" e uma resposta sugerida, e a caixa saía da doca por cima da linha de status, sem os botões.
-A `ComposerBox` calculava o piso e o teto do campo com a doca inteira, sem descontar o aviso. No Yoga, com as medidas do print (297 pt de área,
-aviso de 68, sugestão de 90 e texto de 136), a caixa passava 34 pt da doca e os botões ficavam 49 pt fora dela; descontado o aviso, zero nos dois.
+A `ComposerBox` calculava o piso e o teto do campo com a doca inteira, sem descontar o aviso. No Yoga, com as medidas do print (317 pt de área,
+aviso de 72, sugestão de 95 e texto de 136), a caixa passava 34 pt da doca e os botões ficavam 53 pt fora dela; descontado o aviso, zero nos dois.
 
-- A doca cresce até 72 pt pelo aviso, e a conversa fica com ao menos 44 pt; aviso mais alto que a sobra rola.
+- A doca cresce até 72 pt pelo aviso, e a conversa fica com ao menos 44 pt; aviso mais alto que a sobra rola, com ao menos um alvo de
+  toque à vista. Abaixo de 200 pt de área (celular deitado com teclado) a caixa vem primeiro, e o aviso pode sumir até o teclado fechar.
+- **Limite.** No último minuto do ditado, com aviso e teclado aberto, a caixa ainda pode passar da doca.
 - No aperto, o campo guarda duas linhas antes de o trecho de cima passar de um alvo de toque.
 - A faixa dos mods fica fora de `notices`: ela já encolhe sozinha.
 

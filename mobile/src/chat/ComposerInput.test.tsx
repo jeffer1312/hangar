@@ -183,6 +183,16 @@ it('o aviso acima da caixa sai da conta dela: com o teclado aberto os dois cabem
   expect(withNotice.cap).toBeLessThanOrEqual(297 - 44);
 });
 
+it.each([200, 220, 240])('em área baixa de %s pontos o aviso ainda tem onde ser tocado e a caixa guarda uma linha e os botões', (available) => {
+  const room = dockRoom(available, 68);
+  expect(room.noticesMax).toBeGreaterThanOrEqual(44);
+  expect(room.box).toBeGreaterThanOrEqual(112);
+});
+
+it('sem caixa de mensagem, o aviso inteiro cabe', () => {
+  expect(dockRoom(256, 68, false).noticesMax).toBeGreaterThanOrEqual(68);
+});
+
 it.each([297, 590])('avisos altos demais rolam e deixam o espaço da caixa, com %s pontos de área', (available) => {
   const room = dockRoom(available, 900);
   expect(room.noticesMax).toBeLessThan(900);
