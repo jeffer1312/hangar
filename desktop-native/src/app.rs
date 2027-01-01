@@ -741,7 +741,11 @@ const DETAIL_MAX: usize = 20_000;
 const LIVE_THINKING_TAIL: usize = 1_500;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum HistoryKind { Initial, Revalidate, Expand, Manual }
+enum HistoryKind {
+    Initial, Revalidate, Expand, Manual,
+    /// Só os eventos antes dos da tela, com o evento da emenda no fim.
+    Older,
+}
 
 enum Payload {
     Sessions(Result<Vec<SessionInfo>, Failure>),
@@ -3146,13 +3150,16 @@ impl Hangar {
         if self.history_limit == 0 || self.replace_on_history { return; }
         // O pedido em voo, o ETag e a reserva abaixo são da principal, mesmo com a prévia no lugar dela.
         if self.in_tab_preview { return self.fetch_older_preview(cx); }
+        // A leitura cortada ou retida trazia o que chegou de novo, e a página anterior não traz: aí a janela inteira é relida.
+        let interrupted = self.held_history.is_some() || self.history_task.is_some();
         // Ação explícita substitui eventual revalidação ou pedido em voo/retido do limite antigo (como `load_all`).
         if let Some(task) = self.history_task.take() { task.abort(); }
         self.held_history = None;
         self.history_fallback.get_or_insert((self.history_limit, self.has_older));
-        self.history_limit = self.history_limit.saturating_add(400);
+        self.history_limit = self.history_limit.saturating_add(HISTORY_PAGE);
         self.etag = None;
-        self.load_history_kind(HistoryKind::Manual, cx);
+        let page = !interrupted && self.history_installed && self.chat.page_seam().is_some();
+        self.load_history_kind(if page { HistoryKind::Older } else { HistoryKind::Manual }, cx);
     }
 
     /// O transcript inteiro (`limit=0`): a busca na conversa vale também para o que não foi carregado.
@@ -3173,12 +3180,12 @@ impl Hangar {
     fn load_history_kind(&mut self, kind: HistoryKind, cx: &mut Context<Self>) {
         let (Some(api), Some(name)) = (self.session_api(), self.selected.as_ref().map(|s| s.name.clone())) else { return; };
         if self.history_task.as_ref().is_some_and(|task| !task.is_finished()) { return; }
-        let show_loading = matches!(kind, HistoryKind::Initial | HistoryKind::Manual);
+        let show_loading = matches!(kind, HistoryKind::Initial | HistoryKind::Manual | HistoryKind::Older);
         self.history_started = true;
         self.held_history = None;
         self.history_req_id = self.history_req_id.wrapping_add(1);
         let req_id = self.history_req_id;
-        if self.stream_replayed() { self.revalidate_after_online = false; }
+        if kind != HistoryKind::Older && self.stream_replayed() { self.revalidate_after_online = false; }
         if show_loading { self.set_loading(true); }
         // Conversas já carregadas além de `HISTORY_PAGE` (ex.: `Ctrl+F` com `limit=0`) revalidam só a cauda
         // para não rebaixar dezenas de milhares de eventos quando chegou 1 mensagem nova.
@@ -3186,12 +3193,17 @@ impl Hangar {
             && (self.history_limit == 0 || self.history_limit > HISTORY_PAGE);
         let limit = if tail_revalidate { HISTORY_PAGE } else { self.history_limit };
         let etag = if tail_revalidate { self.tail_etag.clone() } else { self.etag.clone() };
-        api::open_trace(|| format!("history request limit={} silent={}", limit, !show_loading));
+        let seam = if kind == HistoryKind::Older { self.chat.page_seam().cloned() } else { None };
+        api::open_trace(|| format!("history request limit={} silent={} page={}", limit, !show_loading, seam.is_some()));
         let (connection, selection, revision) = (self.connection, self.selection, self.revision);
         let tx = self.tx.clone();
         self.history_task = Some(self.runtime.spawn(async move {
             api::route::ensure(&api).await;
-            let result = api.history(&name, limit, etag.as_deref()).await;
+            let page = match &seam { Some(seam) => api.history_before(&name, &seam.id, HISTORY_PAGE).await.transpose(), None => None };
+            let (kind, result) = match (page, seam) {
+                (Some(page), Some(seam)) => (kind, page.map(|mut events| { events.push(seam); api::History { events: Some(events), etag: None } })),
+                (_, seam) => (if seam.is_some() { HistoryKind::Manual } else { kind }, api.history(&name, limit, etag.as_deref()).await),
+            };
             let _ = tx.send(Envelope { connection, selection: Some(selection), payload: Payload::History(revision, req_id, limit, kind, result) }).await;
         }));
         if show_loading { cx.notify(); }
@@ -3969,6 +3981,13 @@ impl Hangar {
                 else { visible = false; true };
                 let _ = frame.applied.send(applied);
             }
+            // Página que a tela não sabe emendar (o evento saiu dela, ou a ordem diverge): só a janela inteira resolve.
+            Payload::History(revision, req_id, _, HistoryKind::Older, Ok(history)) if revision == self.revision && req_id == self.history_req_id
+                && (self.replace_on_history || !self.chat.older_page_fits(history.events.as_deref().unwrap_or_default())) => {
+                self.history_task = None;
+                self.load_history_kind(HistoryKind::Manual, cx);
+                visible = false;
+            }
             Payload::History(revision, req_id, limit, kind, result) if revision == self.revision
                 && req_id == self.history_req_id
                 && (limit == self.history_limit
@@ -4039,7 +4058,9 @@ impl Hangar {
                             ));
                             if let Some(events) = history.events {
                                 if !tail_revalidate {
-                                    self.has_older = limit > 0 && events.len() >= limit;
+                                    // A emenda conta a mais na página anterior.
+                                    let full = if kind == HistoryKind::Older { HISTORY_PAGE + 1 } else { limit };
+                                    self.has_older = limit > 0 && events.len() >= full;
                                 }
                                 if let Some(key) = self.selected_key() && let Some(arrived) = self.delivery.confirm_history(&key, &events) {
                                     self.uncertain_arrived(&key, arrived, window, cx);
@@ -4047,7 +4068,7 @@ impl Hangar {
                                 // Troca de harness em curso ainda pode devolver lista vazia por um instante: mantém o que está na tela.
                                 let mid_handoff = self.replace_on_history && events.is_empty()
                                     && self.selected.as_ref().is_some_and(in_active_handoff);
-                                if !mid_handoff { self.seed_input_history(&events, !tail_revalidate && !self.has_older); }
+                                if !mid_handoff && kind != HistoryKind::Older { self.seed_input_history(&events, !tail_revalidate && !self.has_older); }
                                 if self.replace_on_history {
                                     if mid_handoff {
                                         self.history_started = false;
@@ -4091,7 +4112,13 @@ impl Hangar {
                                         self.chat.replace_stale_history(events);
                                     }
                                 } else {
-                                    merge_result = self.chat.merge_history(events);
+                                    merge_result = if kind == HistoryKind::Older { self.chat.prepend_page(events) } else { self.chat.merge_history(events) };
+                                }
+                                // O histórico do campo se emenda pelas mensagens mais novas, que a página anterior sozinha não tem.
+                                if kind == HistoryKind::Older {
+                                    let events = std::mem::take(&mut self.chat.events);
+                                    self.seed_input_history(&events, !self.has_older);
+                                    self.chat.events = events;
                                 }
                                 api::open_trace(|| "history merged".into());
                                 if self.chat.preview.text.is_empty() {
@@ -4131,7 +4158,7 @@ impl Hangar {
                                 let conv_changed = live_changed
                                     || was_loading != self.loading
                                     || prev_has_older != self.has_older
-                                    || kind == HistoryKind::Manual;
+                                    || matches!(kind, HistoryKind::Manual | HistoryKind::Older);
                                 let mut areas = panes::AreaSet::NONE;
                                 if conv_changed { areas |= panes::AreaSet::CONVERSATION; }
                                 if cleared_error || delivery_changed { areas |= panes::AreaSet::BOTTOM; }
@@ -5626,8 +5653,10 @@ impl Hangar {
         let Some(session) = self.selected.as_ref().filter(|s| !s.orq() && !s.read_only()) else { return; };
         let Some(source) = session.jsonl.as_deref().filter(|jsonl| !jsonl.is_empty()) else { return; };
         let Some(target) = self.selected_target() else { return; };
+        let history = self.input_history.entry(target).or_default();
+        if history.seed_complete(source) { return; }
         let prior: Vec<String> = events.iter().filter_map(composer::history_entry_from_event).collect();
-        self.input_history.entry(target).or_default().seed(source, &prior, complete);
+        history.seed(source, &prior, complete);
     }
 
     /// O envio saiu: o histórico ganha o texto, e o rascunho, o campo, as citações e os anexos que ainda o guardam

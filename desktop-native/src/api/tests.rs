@@ -772,6 +772,25 @@ async fn send_through(reply: String) -> Failure {
     failure
 }
 
+async fn history_page(reply: String) -> Result<Option<Vec<String>>, Failure> {
+    let (address, server) = post_server(reply).await;
+    let page = super::Api::new(&address, "fixture-owner").unwrap().history_before("fixture", "ev:1", 400).await;
+    let (head, _) = server.await.unwrap();
+    assert!(head.starts_with("GET /api/sessions/fixture/history?before=ev%3A1&limit=400 "), "{head}");
+    page.map(|events| events.map(|events| events.into_iter().map(|event| event.id).collect()))
+}
+
+#[tokio::test]
+async fn history_before_reads_one_page_and_says_when_only_the_whole_history_works() {
+    let tail = input_reply("200 OK", r#"[{"kind":"assistant_msg","id":"a","text":"oi"}]"#);
+    let page = tail.replacen("\r\n", "\r\nX-Hangar-History-Page: before\r\n", 1);
+    assert_eq!(history_page(page).await.unwrap(), Some(vec!["a".to_owned()]));
+    assert_eq!(history_page(tail).await.unwrap(), None, "servidor antigo devolve a cauda");
+    let conflict = |code: &str| input_reply("409 Conflict", &format!(r#"{{"detail":{{"code":"{code}","params":{{}},"msg":"x"}}}}"#));
+    assert_eq!(history_page(conflict("history_cursor_missing")).await.unwrap(), None, "o evento saiu do transcript");
+    assert_eq!(history_page(conflict("outro")).await.unwrap_err().status, Some(409), "outro conflito é erro");
+}
+
 #[tokio::test]
 async fn send_to_a_refused_port_is_not_sent() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -847,6 +866,8 @@ fn expected_http_suppresses_only_intentional_not_applicable_replies() {
     assert!(super::is_expected_http("GET", "/api/orgs/invites", 409, Some("connect_not_linked")));
     assert!(super::is_expected_http("GET", "/api/orgs/invites", 409, Some("connect_unlinked")));
     assert!(super::is_expected_http("PUT", "/api/sessions/prewarm", 422, Some("erro_prewarm_nao_suportado")));
+    assert!(super::is_expected_http("GET", "/api/sessions/fixture/history", 409, Some("history_cursor_missing")));
+    assert!(!super::is_expected_http("GET", "/api/sessions/fixture/history", 409, Some("outro")));
 
     // Erros reais nas mesmas rotas continuam sendo registrados.
     assert!(!super::is_expected_http("GET", "/api/fs/branches", 500, None));

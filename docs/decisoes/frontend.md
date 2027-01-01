@@ -266,6 +266,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   lista). Antes dele, linha acima da tela ainda sem medida vale 0 px e o meio da conversa passa por topo. Quando a página
   anterior entra no grupo do topo, o lugar da leitura se conta do fim da linha (`ListState::scroll_to_grown_item`).
   [Medição](#subir-a-conversa-pedia-o-histórico-inteiro-no-nativo-27122026).
+- **A conversa do nativo sobe uma página por gesto, e a página é só o que falta** (`/history?before=<id>&limit=400`, `HistoryKind::Older`).
+  Ela vem com o evento da emenda no fim. Cai na janela inteira quando o servidor não conhece o cursor, o evento saiu do transcript, a página
+  não emenda com a tela ou o pedido cortou outra leitura, que traria o que chegou de novo. Página nova pela rolagem só depois de uma pausa
+  (`OlderGesture`); botão, Home e "minhas mensagens" pedem na hora. [Medição](#página-anterior-da-conversa-no-nativo-01012027).
 - **As peças de Custos (pílulas, painel, trilho, cores das fatias) moram em `costs/ui.rs`.** `chart`, `card`, `stack_bar` e afins de
   `costs.rs` servem Estatísticas, Status, Worktrees e as miniaturas de novidade: mudar o visual deles muda essas telas.
   [Motivo](#peças-próprias-da-tela-de-custos-no-nativo-22122026).
@@ -1515,7 +1519,26 @@ Medido no Linux, numa tela virtual com servidor de demonstração e conversa de 
   antigas e troca de id. A âncora antiga ia para o começo da página nova. Agora ela segue a linha que tem a chamada antiga e conta do
   fim dela, porque o grupo aberto cresce para cima. Com o grupo aberto, a tela ficou no mesmo pixel.
 - **Sobra um deslize de 28 px** quando a página corta entre uma chamada e o resultado dela com o grupo fechado: duas linhas viram uma.
-- **Ficou de fora:** pedir só o pedaço novo (`before=`), como o celular faz.
+- **Ficou de fora:** pedir só o pedaço novo (`before=`), como o celular faz. Entrou em 01/01/2027, na
+  [entrada seguinte](#página-anterior-da-conversa-no-nativo-01012027).
+
+## Página anterior da conversa no nativo (01/01/2027)
+
+O dono viu a conversa "carregando o tempo todo", com 5.200 eventos na tela. Cada página pedia de novo a janela inteira, e a mesma subida
+emendava a página seguinte, nos estilos Etapas e Clássico.
+
+Medido no Linux, build de desenvolvimento, app isolado e uma conversa real de 565 MB, uma vez cada: 17 s subindo pela roda quase sem parar,
+depois cinco subidas separadas por 3,5 s. Os tamanhos são os do corpo já descompactado, pelo `HANGAR_NATIVE_OPEN_TRACE`:
+
+| Cena | Pedidos | Baixado |
+|---|--:|--:|
+| 17 s subindo | 9 → 3 | 66,7 MB → 4,7 MB |
+| Mais cinco subidas | 16 → 8 | 160,0 MB → 10,2 MB |
+
+- **A página entra por `Chat::prepend_page`**, sem refazer os eventos que já estão na tela: o `merge_history` clona e reaplica a conversa toda.
+- **A pausa se conta entre pedidos de subir, não entre quadros.** O deslize de um giro dura mais que a pausa, e contando quadros quem sobe
+  devagar chegava ao topo sem receber mais nada.
+- **Fica de fora** a prévia da aba, que ainda pede a janela inteira (`fetch_older_preview`).
 
 ## Lista da conversa no nativo sem folga no fim (02/12/2026)
 
