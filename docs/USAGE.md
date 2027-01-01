@@ -585,7 +585,7 @@ conexão do celular ficam acima dos guias. A busca inclui os vídeos e os guias 
 - **Estilo Etapas** (só no computador, **Aparência → Chamadas de ferramenta → Etapas**): o trabalho do agente fica numa linha com
   quantas vezes ele pensou, o que mudou, o que falhou e o tempo. Aberta, mostra uma etapa por linha; resultado em JSON aparece em
   campos com nome, com **Ver dados originais** ao lado. No fim da resposta, um cartão lista os arquivos mudados.
-  É o estilo que o tema **Claro** liga ao ser escolhido.
+  É o padrão da instalação nova e o estilo que os temas **Claro**, **Dark**, **Clássico** e **Neutro** ligam ao serem escolhidos.
 - **Pele Terminal** (no nativo, **Aparência → Chamadas de ferramenta → Terminal**): fica parecida com o Claude Code. O texto do agente abre com uma bolinha e cada chamada
   com a bolinha do estado dela (cor de destaque rodando, verde concluída, vermelha com erro); edição
   aparece como **Update** e ferramenta de MCP como `servidor - ferramenta (MCP)`, e as chamadas dos
