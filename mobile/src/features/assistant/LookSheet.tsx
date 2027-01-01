@@ -62,8 +62,8 @@ function LookSheetBody({ server, look, view, error, undo }: Props) {
           const name = CHARACTER_NAMES[id]();
           return <View key={id} style={styles.characterSlot}>
             <Tap role="radio" checked={on} label={name} onPress={() => { if (on) return; haptic.selection(); changeAssistantLook(server, 'character', () => ({ character: id })); }}>
-              <View style={[styles.cell, { backgroundColor: p.s2, borderColor: p.line }]}>
-                {id === 'orb' ? <HangarMark size={34} color={look.accent} /> : <LookImage server={server} image={id} fit="contain" style={styles.cellImage} />}
+              <View style={[styles.cell, id === 'orb' ? styles.cellOrb : null, { backgroundColor: p.s2, borderColor: p.line }]}>
+                {id === 'orb' ? <HangarMark size={46} color={look.accent} /> : <LookImage server={server} image={id} fit="contain" style={styles.cellImage} />}
               </View>
               {on ? <View pointerEvents="none" style={[styles.cellRing, { borderColor: p.acc }]} /> : null}
               <Text style={[styles.cellName, { color: p.sub }]} numberOfLines={1}>{name}</Text>
@@ -121,6 +121,7 @@ const styles = StyleSheet.create((theme) => ({
   // Quatro por linha: o que sobra dos 100% são os três vãos.
   characterSlot: { width: '23%' },
   cell: { height: 70, borderRadius: 13, borderWidth: 1, alignItems: 'center', justifyContent: 'flex-end', overflow: 'hidden' },
+  cellOrb: { justifyContent: 'center' },
   cellImage: { width: '100%', height: 58 },
   cellRing: { position: 'absolute', top: -RING, left: -RING, right: -RING, height: 70 + 2 * RING, borderWidth: 2, borderRadius: 13 + RING },
   cellName: { fontSize: theme.base.text.xxs, textAlign: 'center', marginTop: theme.base.space[1.5] },

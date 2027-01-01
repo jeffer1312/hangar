@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, Pressable, Text, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
+import { ActivityIndicator, FlatList, Pressable, ScrollView, Text, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import Animated, { useReducedMotion } from 'react-native-reanimated';
 import { useIsFocused, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { usePreventRemove } from 'expo-router/react-navigation';
@@ -303,8 +303,10 @@ function Header({ phase, names, supportsInbox, pendingInbox, view, lookOpen, onB
   // Sem a conversa, o número do evento conta as ações também: vai com o texto de cartões abertos, não de sugestões.
   const counted = suggestions !== null ? suggestionCountText(suggestions) : openCards ? cardsCountText(openCards) : '';
   const when = nextRunText(on?.status.next_run_at);
-  const line = on ? [on.status.machine, on.status.running ? m.assistant_running() : when ? m.assistant_next_round({ time: when }) : '', names.join(', '),
-    counted].filter(Boolean).join(' · ') : '';
+  const facts = !on ? [] : [on.status.machine, on.status.running ? m.assistant_running() : when ? m.assistant_next_round({ time: when }) : '', names.join(', '),
+    counted];
+  // Nas peças as contas já estão no balão e nos títulos: a linha fica só com a máquina e a rodada.
+  const line = (view === 'board' ? facts.slice(0, 2) : facts).filter(Boolean).join(' · ');
   const run = async () => {
     if (!on || running) return;
     setRunning(true); setError('');
@@ -312,6 +314,11 @@ function Header({ phase, names, supportsInbox, pendingInbox, view, lookOpen, onB
     catch (e) { haptic.error(); setError(errorText(e)); }
     finally { setRunning(false); }
   };
+  const cardsPill = (inbox ?? openCards) > 0 && supportsInbox
+    ? <Pill label={inbox === undefined ? cardsCountText(openCards) : inboxCountText(inbox)} icon="Lightbulb" onPress={onOpenCards} /> : null;
+  const talkPill = view ? <Pill label={view === 'board' ? m.assistant_board_talk() : m.assistant_board_back()} icon={view === 'board' ? 'MessageCircle' : 'LayoutGrid'}
+    onPress={() => { haptic.selection(); onView(view === 'board' ? 'talk' : 'board'); }} /> : null;
+  const runPill = <Pill label={m.assistant_run_now()} icon="RotateCw" onPress={() => void run()} disabled={running || !!on?.status.running} />;
   return (
     <View style={styles.header}>
       <View style={styles.headerRow}>
@@ -325,8 +332,12 @@ function Header({ phase, names, supportsInbox, pendingInbox, view, lookOpen, onB
         </View>
         <View style={styles.headerTexts}>
           <Text style={styles.title} accessibilityRole="header" numberOfLines={1}>{m.assistant_title()}</Text>
-          {line ? <Text style={styles.subtitle} numberOfLines={2}>{line}</Text> : null}
+          {line ? <Text style={styles.subtitle} numberOfLines={view === 'board' ? 1 : 2}>{line}</Text> : null}
         </View>
+        {view === 'board' ? <Pressable onPress={onSettings} accessibilityRole="button" accessibilityLabel={m.assistant_settings()} hitSlop={4}
+          style={({ pressed }) => [styles.look, pressed ? { backgroundColor: c.hover } : null]}>
+          <Icon name="Settings" size={20} color={c.text} />
+        </Pressable> : null}
         {view === 'board' ? <TourAnchor id={focused && onLook ? 'assistant-look' : null}>
           <Pressable onPress={onLook} disabled={!onLook} accessibilityRole="button" accessibilityLabel={m.assistant_look_title()}
             accessibilityState={{ disabled: !onLook, expanded: lookOpen }} hitSlop={4}
@@ -335,11 +346,10 @@ function Header({ phase, names, supportsInbox, pendingInbox, view, lookOpen, onB
           </Pressable>
         </TourAnchor> : null}
       </View>
-      {on ? <View style={styles.headerActions}>
-        {(inbox ?? openCards) > 0 && supportsInbox ? <Pill label={inbox === undefined ? cardsCountText(openCards) : inboxCountText(inbox)} icon="Lightbulb" onPress={onOpenCards} /> : null}
-        {view ? <Pill label={view === 'board' ? m.assistant_board_talk() : m.assistant_board_back()} icon={view === 'board' ? 'MessageCircle' : 'LayoutGrid'}
-          onPress={() => { haptic.selection(); onView(view === 'board' ? 'talk' : 'board'); }} /> : null}
-        <Pill label={m.assistant_run_now()} icon="RotateCw" onPress={() => void run()} disabled={running || on.status.running} />
+      {on && view === 'board' ? <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.boardActions}>
+        {talkPill}{cardsPill}{runPill}
+      </ScrollView> : on ? <View style={styles.headerActions}>
+        {cardsPill}{talkPill}{runPill}
         <Pill label={m.assistant_settings()} icon="Settings" onPress={onSettings} />
       </View> : null}
       {error ? <Notice text={error} error /> : null}
@@ -1074,6 +1084,7 @@ const styles = StyleSheet.create((theme) => ({
   title: { fontSize: theme.base.text.lg, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
   subtitle: { fontSize: theme.base.text.xs, color: theme.tokens.text.secondary },
   headerActions: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.base.space[2] },
+  boardActions: { gap: theme.base.space[2] },
   centered: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: theme.base.space[3], padding: theme.base.space[6] },
   emptyWrap: { flex: 1, padding: theme.base.space[3], gap: theme.base.space[3] },
   muted: { fontSize: theme.base.text.sm, color: theme.tokens.text.secondary, textAlign: 'center' },

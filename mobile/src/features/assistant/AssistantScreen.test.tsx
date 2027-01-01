@@ -126,7 +126,7 @@ const calls = (path: string, method = 'GET') => fetchMock.mock.calls.filter(([ur
 beforeEach(() => {
   _resetApiEnvForTests(); _limparEsfriamentoParaTestes(); _resetDiagForTests();
   h.push.mockReset(); h.back.mockReset(); h.replace.mockReset(); h.dispatch.mockReset(); h.scrollToIndex.mockReset(); h.params = {}; h.held = null;
-  useSessions.getState().rows = []; copies.removed = []; ids.map = new Map(); ids.loading = new Set();
+  useSessions.getState().rows = []; useSessions.getState().byServer = []; copies.removed = []; ids.map = new Map(); ids.loading = new Set();
   useAssistantLive.setState({ byServer: {} });
   useAssistantLook.setState({ owner: null, byServer: {} });
   useAssistantSnapshot.setState({ place: null, chats: {}, drafts: {}, draftFiles: new Map(), pendings: {} });
@@ -1804,7 +1804,7 @@ it('com a aparência a tela abre pelas peças: pergunta com o botão da resposta
   routes['POST /api/assistant/pendings/a/answer'] = closes('a');
   await mount(); await boardShown();
   expect(host.textContent).toContain('Pergunta a?');
-  expect(host.textContent).toContain(m.assistant_board_waits_one());
+  expect(host.textContent).toContain(m.assistant_board_sessions_one());
   // A Agenda vem do servidor ligada, mas este app ainda não a desenha.
   expect(host.textContent).not.toMatch(/agenda/i);
   await tap(button(`${m.assistant_board_open()} Plano da tela`));
@@ -1927,16 +1927,24 @@ it('o resumo volta ao balão, com a fala embaixo, quando muda a conta do que esp
   await sendFromBoard();
   await arrives({ id: 'm10', text: 'O vídeo saiu ontem.' });
   await until(() => expect(balloon().textContent).toContain('O vídeo saiu ontem.'));
-  expect(balloon().textContent).not.toContain(m.assistant_board_waits_one());
+  expect(balloon().textContent).not.toContain(m.assistant_board_sessions_one());
   waiting = [asking('a')];
   await changed();
-  await until(() => expect(balloon().textContent).toContain(m.assistant_board_waits_one()));
+  await until(() => expect(balloon().textContent).toContain(m.assistant_board_sessions_one()));
   expect(balloon().textContent).toContain('O vídeo saiu ontem.');
 });
 
 const waitingSession = (question: string, last_activity: number) => {
   useSessions.getState().rows = [{ serverId: 'casa', serverLabel: 'Casa', name: 'sessao-a', state: 'awaiting_input', question, last_activity }] as never;
 };
+it('com uma máquina sem resposta, a peça vazia diz que não sabe em vez de dizer que nada espera', async () => {
+  withBoard();
+  useSessions.getState().byServer = [{ server: { id: 'longe' }, sessions: [], loaded: true, error: 'offline' }] as never;
+  await mount(); await boardShown();
+  expect(host.textContent).toContain(m.assistant_board_unknown());
+  expect(host.textContent).not.toContain(m.assistant_board_needs_you_empty());
+});
+
 const openSessionA = () => button(`${m.assistant_board_open()} sessao-a`);
 
 it('a sessão respondida volta quando faz outra pergunta, mesmo com a pendência fechada depois dela', async () => {

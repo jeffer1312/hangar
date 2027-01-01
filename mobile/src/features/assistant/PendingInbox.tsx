@@ -253,7 +253,11 @@ export function InboxLine({ title, tag, body, note, row, error, action, below, d
 }) {
   const { theme } = useUnistyles();
   const p = usePalette();
-  const muted = useMemo(() => mkMutedMarkdownStyle({ ...theme, tokens: p.tokens, accentText: p.accentText }), [theme, p.tokens, p.accentText]);
+  // No tamanho das outras linhas: o da conversa passava o do título.
+  const muted = useMemo(() => {
+    const base = mkMutedMarkdownStyle({ ...theme, tokens: p.tokens, accentText: p.accentText });
+    return { ...base, paragraph: { ...base.paragraph, fontSize: theme.base.text.xs, lineHeight: Math.round(theme.base.text.xs * 1.4) } };
+  }, [theme, p.tokens, p.accentText]);
   const [own, setOwn] = useState(false);
   const progress = progressOf(row);
   const open = control ? control.open && !progress : own;
@@ -264,14 +268,16 @@ export function InboxLine({ title, tag, body, note, row, error, action, below, d
   </View> : null;
   return <View style={[styles.line, first ? null : { borderTopWidth: 1, borderTopColor: p.line }]}>
     <View style={styles.lineHead}>
-      <Pressable onPress={() => { haptic.selection(); if (control) control.onToggle(); else setOwn((v) => !v); }} disabled={!!control && !!progress}
-        hitSlop={6} style={styles.texts} accessibilityRole="button" accessibilityState={{ expanded: open }}>
-        <Text style={[styles.lineTitle, { color: p.ink }]}>{title}{tag ? <Text style={[styles.lineTag, { color: p.sub }]}>{`  ${tag}`}</Text> : null}</Text>
-        {body ? <Text style={[styles.body, { color: p.sub }]}>{body}</Text> : null}
-      </Pressable>
+      <View style={styles.texts}>
+        <Pressable onPress={() => { haptic.selection(); if (control) control.onToggle(); else setOwn((v) => !v); }} disabled={!!control && !!progress}
+          hitSlop={6} style={styles.lineTexts} accessibilityRole="button" accessibilityState={{ expanded: open }}>
+          <Text style={[styles.lineTitle, { color: p.ink }]}>{title}{tag ? <Text style={[styles.lineTag, { color: p.sub }]}>{`  ${tag}`}</Text> : null}</Text>
+          {body ? <Text style={[styles.body, { color: p.sub }]}>{body}</Text> : null}
+        </Pressable>
+        {note ? <EnrichedMarkdownText markdown={note} markdownStyle={muted} flavor="github" onLinkPress={({ url }) => openTextLink(url)} /> : null}
+      </View>
       {control ? action : state ?? action}
     </View>
-    {note ? <EnrichedMarkdownText markdown={note} markdownStyle={muted} flavor="github" onLinkPress={({ url }) => openTextLink(url)} /> : null}
     {problem ? <Text selectable accessibilityRole="alert" style={[styles.error, { color: p.danger }]}>{problem}</Text> : null}
     {control ? state ?? below : state ? null : below}
     <Collapse open={open}>{detail}</Collapse>
@@ -548,6 +554,7 @@ const styles = StyleSheet.create((theme) => ({
   groupToggle: { flex: 1, minWidth: 0, minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3] },
   tile: { width: 32, height: 32, borderRadius: theme.base.radius.sm, alignItems: 'center', justifyContent: 'center' },
   texts: { flex: 1, minWidth: 0, gap: theme.base.space[0.5] },
+  lineTexts: { gap: theme.base.space[0.5] },
   groupTitle: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
   line: { paddingHorizontal: theme.base.space[3], paddingVertical: theme.base.space[3], gap: theme.base.space[2] },
   lineHead: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3] },

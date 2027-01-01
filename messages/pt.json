@@ -17352,6 +17352,8 @@
   "assistant_board_see": "Ver",
   "assistant_board_waits_one": "Uma coisa precisa de você.",
   "assistant_board_waits_many": "{count} coisas precisam de você.",
+  "assistant_board_sessions_one": "Uma sessão precisa de você.",
+  "assistant_board_sessions_many": "{count} sessões precisam de você.",
   "assistant_board_card_action": "Falta a sua aprovação: {text}",
   "assistant_board_card_task": "Uma tarefa espera o seu sim: {title}",
   "assistant_board_reading": "Estou lendo {names}…",

@@ -4207,7 +4207,11 @@ Assistente (`/api/assistant/look`) e vale em todos os aparelhos.
   notificação abre direto na conversa (`?talk=1`).
 - **Cor livre em três faixas horizontais.** Um quadro de cor pede arraste na vertical, que dentro da folha briga com rolar e fechar.
 - **Por OTA.** Tudo com o que o binário já tem (gesture-handler, Reanimated, SVG e expo-image): nenhuma dependência nova.
-- **Sem prova ainda.** Nada disto rodou num aparelho: o arraste, o teclado com um campo aberto dentro da peça e a leitura de tela.
+- **Cabeçalho de uma linha de botões.** Nas peças, as configurações viram ícone e a linha de baixo diz só a máquina e a rodada: em duas linhas de botões
+  o personagem descia para o meio da tela.
+- **Máquina sem resposta não é "nada precisa de você".** Com uma delas em erro, a peça vazia diz que não dá para saber.
+- **Prova.** Emulador Android, com servidor de teste: troca de personagem e de cor, arraste, menu de mover, imagem de fundo, arquivo quebrado e leitura que
+  falhou. **Não visto no iPhone**, nem o teclado com um campo aberto dentro da peça, nem a leitura de tela.
 
 ## Vídeo e antes e depois no celular (01/01/2027)
 

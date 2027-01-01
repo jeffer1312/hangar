@@ -87,6 +87,8 @@ export function AssistantBoard({ server, look, view, lookError, running, offline
   const presentations = usePresentations(server, active);
   const identities = useContext(SuggestionIdentities);
   const rows = useSessions(useShallow((s) => waiting(listedRows(s.rows))));
+  // Máquina sem resposta não prova que nada espera a pessoa.
+  const reached = useSessions((s) => (s.byServer.some((b) => b.error) ? 'missing' : s.byServer.some((b) => !b.loaded) ? 'loading' : 'all'));
   const decided = useInbox((s) => s.decided[server.id]) ?? NO_DECIDED;
   const sessions = useMemo(() => {
     const keyOf = (ref: string | null) => {
@@ -129,6 +131,9 @@ export function AssistantBoard({ server, look, view, lookError, running, offline
     reply: { ready, error, onRetry: retryInbox, rows: firstBare(replies.map((p) => (first: boolean) => <WrittenReplyRow key={p.id} {...of(p)} first={first} />)) },
   };
   const waits = content.needs_you.rows.length;
+  const known = ready && (waits > 0 || reached !== 'loading');
+  content.needs_you.ready = known;
+  const stopped = sessions.length + asks.length;
   const { last, answer, card } = useSpoken(server.id);
   const reading = useAssistantLive((s) => s.byServer[server.id]?.reading ?? null);
   const news = [card ? cardText(card) : '', answer ? spoken(answer) : ''].filter(Boolean).join('\n');
@@ -136,8 +141,9 @@ export function AssistantBoard({ server, look, view, lookError, running, offline
   const counting = useRef({ news, waits });
   if (counting.current.news !== news) counting.current = { news, waits };
   const moved = !!waits && counting.current.waits !== waits;
-  const summary = waits ? counted(waits, m.assistant_board_waits_one, m.assistant_board_waits_many)
-    : last ? spoken(last) : ready ? m.assistant_inbox_empty() : m.assistant_loading();
+  const summary = stopped ? counted(stopped, m.assistant_board_sessions_one, m.assistant_board_sessions_many)
+    : waits ? counted(waits, m.assistant_board_waits_one, m.assistant_board_waits_many)
+    : last ? spoken(last) : !known ? m.assistant_loading() : reached === 'missing' ? m.assistant_board_unknown() : m.assistant_inbox_empty();
   const balloon = offline ? m.assistant_board_offline({ machine: server.label })
     : running ? (reading ? m.assistant_board_reading({ names: reading }) : m.assistant_board_working())
     : !news ? summary : moved ? `${summary}\n${news}` : news;
@@ -152,7 +158,7 @@ export function AssistantBoard({ server, look, view, lookError, running, offline
   const move = (id: string, to: number) => changeAssistantLook(server, `place:${id}`, (l) => ({ pieces: moveLookPiece(l.pieces, id, to) }));
   return <BoardFrame server={server} look={look} active={active} balloon={balloon} onTalk={() => onTalk(card?.id)}
     notices={<LookNotices server={server} view={view} error={lookError} />}
-    pieces={shown.map((p): PieceContent => ({ id: p.id, title: PIECE_NAMES[p.id](), empty: PIECE_EMPTY[p.id](), ...content[p.id] }))} onMove={move} />;
+    pieces={shown.map((p): PieceContent => ({ id: p.id, title: PIECE_NAMES[p.id](), empty: p.id === 'needs_you' && reached === 'missing' ? m.assistant_board_unknown() : PIECE_EMPTY[p.id](), ...content[p.id] }))} onMove={move} />;
 }
 
 /** A última aparência conhecida com a máquina do Assistente fora do ar: nenhuma peça tem o que mostrar, e cada uma diz por quê. */

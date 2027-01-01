@@ -17352,6 +17352,8 @@
   "assistant_board_see": "View",
   "assistant_board_waits_one": "One thing needs you.",
   "assistant_board_waits_many": "{count} things need you.",
+  "assistant_board_sessions_one": "One session needs you.",
+  "assistant_board_sessions_many": "{count} sessions need you.",
   "assistant_board_card_action": "Waiting for your approval: {text}",
   "assistant_board_card_task": "A task is waiting for your OK: {title}",
   "assistant_board_reading": "Reading {names}…",
