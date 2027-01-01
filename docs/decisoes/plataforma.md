@@ -10777,7 +10777,7 @@ A busca do primeiro pedido não cobre a pergunta feita no meio da conversa. Com 
   (`secrets::scrub`) se aplica: mascarar por palavra ("senha", "chave") mutilou quase metade dos trechos e não protegia
   nada novo, porque as notas já vão inteiras à busca por significado.
 - **Falha:** prazo de 4 s na rede. Nela e no descanso seguinte (60 s, ou 10 min por chave ou saldo), o hook do Claude
-  e do Codex usa a do primeiro pedido.
+  e do Codex usa a do primeiro pedido; o Antigravity segue sem nota.
 - **Gravação:** a escolha fica em `memory/each-message.json`, que o hook confere antes de consultar o servidor, e viaja no `settings-sync-effort.json`, fora dos arquivos
   em que a versão anterior recusa campo novo.
 

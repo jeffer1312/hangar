@@ -65,7 +65,7 @@ fn without_references(text: &str) -> String {
         let (before, tag) = rest.split_at(start);
         out.push_str(before);
         let mark = tag.starts_with("<hangar-ref") || tag.starts_with("</hangar-ref");
-        match tag.find('>').filter(|_| mark) {
+        match mark.then(|| tag.find('>')).flatten() {
             Some(end) => rest = &tag[end + 1..],
             None if mark => {
                 rest = tag;
