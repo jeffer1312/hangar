@@ -209,6 +209,8 @@ export const ASSISTANT_CARDS_INBOX_API = 59;
 /** A API em que as pendências ganharam a lista das abertas, `ask`, `stale` e a resposta à sessão
  * (`hangar_api::assistant::PENDING_INBOX_API`). */
 export const ASSISTANT_PENDING_INBOX_API = 68;
+/** A API em que o Assistente ganhou a aparência, `/api/assistant/look` (`hangar_api::assistant::LOOK_API`). */
+export const ASSISTANT_LOOK_API = 87;
 /** Teto da resposta à sessão (`hangar_api::assistant::PENDING_ANSWER_MAX`). */
 export const ASSISTANT_ANSWER_MAX = 2000;
 /** A API em que `POST /api/assistant/messages` ganhou `mentions` (`hangar_api::assistant::MENTIONS_API`). */

@@ -10,6 +10,7 @@ members = [
     "hangar-api",
     "hangar-archive-resume",
     "hangar-assistant",
+    "hangar-assistant-look",
     "hangar-assistant-service",
     "hangar-auth",
     "hangar-auto-continue",
@@ -195,6 +196,7 @@ iana-time-zone = "=0.1.65"
 hangar-scheduled-tasks = { path = "hangar-scheduled-tasks" }
 hangar-task-cards = { path = "hangar-task-cards" }
 hangar-assistant = { path = "hangar-assistant" }
+hangar-assistant-look = { path = "hangar-assistant-look" }
 hangar-assistant-service = { path = "hangar-assistant-service" }
 hangar-projects = { path = "hangar-projects" }
 hangar-reviews = { path = "hangar-reviews" }
