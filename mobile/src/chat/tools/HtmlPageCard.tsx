@@ -2,16 +2,19 @@ import { memo, useCallback, useMemo, useState } from 'react';
 import { Linking, Pressable, Text, View, useWindowDimensions, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
+import { GestureDetector } from 'react-native-gesture-handler';
 import { useRouter } from 'expo-router';
 import { frameHeight, localSiteTarget, localSiteUrl, pageExpandable, parseHostMessage, reservedHeight, type HtmlPageRef } from '@hangar/core';
 import { useAparencia } from '../../stores/aparencia';
 import { useServers } from '../../stores/servers';
+import { useCompareMode } from '../../stores/compareMode';
 import { useListedPorts, useTunnelOpens } from '../portTunnelAccess';
 import { hasImageBackground } from '../../theme/aplicarMaterial';
 import { toast } from '../../ui/Toast';
 import { Icon } from '../../ui/Icon';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { onlyInitial, rememberReported, usePageDocument, usePageWebView } from './pageDocument';
+import { useCurtainGesture } from './curtainGesture';
 import { DeckCard } from './DeckCard';
 import { pageScreenHref, portTunnelHref } from './pageRoute';
 
@@ -74,9 +77,11 @@ function LivePageCard({ page, sessionName, serverId }: { page: HtmlPageRef; sess
   const { width: screen } = useWindowDimensions();
   const [width, setWidth] = useState(0);
   const { key, state, doc, reported, setReported, load, params } = usePageDocument(page, sessionName, serverId);
-  const { web, applyTheme, touched, openLink, copy } = usePageWebView(params, page.ownTheme);
+  const { web, applyHost, touched, openLink, copy } = usePageWebView(params, page.ownTheme);
   // Sobre a foto de fundo a página transparente perde a letra na imagem: ganha um fundo liso, como no nativo.
   const backed = useAparencia(hasImageBackground);
+
+  const { gesture, onStages } = useCurtainGesture(web);
 
   const onMessage = useCallback((e: WebViewMessageEvent) => {
     const msg = parseHostMessage(e.nativeEvent.data);
@@ -87,8 +92,12 @@ function LivePageCard({ page, sessionName, serverId }: { page: HtmlPageRef; sess
       openLink(msg.url);
     } else if (msg?.kind === 'copy') {
       copy(msg.text);
+    } else if (msg?.kind === 'stages') {
+      onStages(msg.stages);
+    } else if (msg?.kind === 'compare') {
+      useCompareMode.getState().choose(msg.mode);
     }
-  }, [key, setReported, openLink, copy]);
+  }, [key, setReported, openLink, copy, onStages]);
 
   const onLayout = useCallback((e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width), []);
   const w = width || screen - 2 * theme.base.space[4] - (backed ? 2 * theme.base.space[3] : 0);
@@ -111,6 +120,7 @@ function LivePageCard({ page, sessionName, serverId }: { page: HtmlPageRef; sess
   }
   return (
     <View style={backed ? styles.backdrop : undefined}>
+      <GestureDetector gesture={gesture}>
       <View style={[styles.page, { height }]} onLayout={onLayout} accessibilityLabel={page.title}
         onTouchStart={touched}>
         {state === 'loading' ? (
@@ -129,7 +139,7 @@ function LivePageCard({ page, sessionName, serverId }: { page: HtmlPageRef; sess
             // Sem janela nova: o window.open vira navegação no próprio quadro e o filtro barra.
             setSupportMultipleWindows={false}
             onMessage={onMessage}
-            onLoadEnd={applyTheme}
+            onLoadEnd={applyHost}
             scrollEnabled={inside}
             nestedScrollEnabled={inside}
             bounces={false}
@@ -146,6 +156,7 @@ function LivePageCard({ page, sessionName, serverId }: { page: HtmlPageRef; sess
           </Pressable>
         ) : null}
       </View>
+      </GestureDetector>
     </View>
   );
 }

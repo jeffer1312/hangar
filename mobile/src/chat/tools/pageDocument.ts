@@ -3,9 +3,10 @@ import * as Clipboard from 'expo-clipboard';
 import type { WebView } from 'react-native-webview';
 import { useUnistyles } from 'react-native-unistyles';
 import {
-  baseOf, fetchPageSource, fileAuthHeader, pageFetchState, pageUrls, themedPageDocument, themeVariables, type HtmlPageRef, type PageFetchState,
+  baseOf, fetchPageSource, fileAuthHeader, pageFetchState, pageUrls, themedPageDocument, themeVariables, type CompareMode, type HtmlPageRef, type PageFetchState,
 } from '@hangar/core';
 import { useServers } from '../../stores/servers';
+import { useCompareMode } from '../../stores/compareMode';
 import { registerMemoryTrimmer } from '../../net/memoryTrim';
 import { openPageLink, showError, takeGesture } from './pageGesture';
 import { tokenVars } from './pageTheme';
@@ -14,6 +15,8 @@ import { withDeviceViewport } from './pageViewport';
 export type ThemeParams = { theme: 'dark' | 'light'; styles: { variables: Record<string, string> } };
 
 const applyScript = (p: ThemeParams) => `window.__hangarApply&&window.__hangarApply(${JSON.stringify(p)});true`;
+
+const compareScript = (mode: CompareMode) => `window.__hangarCompare&&window.__hangarCompare(${JSON.stringify(mode)});true`;
 
 // Só o documento inicial carrega; qualquer navegação da página (link, location, window.open) para.
 // ponytail: no Android a lib libera a navegação se o JS não responder em 250 ms (JS travado deixa
@@ -55,12 +58,17 @@ function copyPageText(text: string, touchedAt: { current: number }): void {
 export function usePageWebView(params: ThemeParams, own: boolean) {
   const web = useRef<WebView>(null);
   const touchedAt = useRef(0);
-  const applyTheme = useCallback(() => { if (!own) web.current?.injectJavaScript(applyScript(params)); }, [params, own]);
-  useEffect(applyTheme, [applyTheme]);
+  // Ao carregar e a cada escolha: o antes e depois sai igual em toda a conversa e na tela cheia.
+  const compare = useCompareMode((s) => s.mode);
+  const applyHost = useCallback(() => {
+    if (!own) web.current?.injectJavaScript(applyScript(params));
+    if (compare) web.current?.injectJavaScript(compareScript(compare));
+  }, [params, own, compare]);
+  useEffect(applyHost, [applyHost]);
   const touched = useCallback(() => { touchedAt.current = Date.now(); }, []);
   const openLink = useCallback((url: string) => openPageLink(url, touchedAt), []);
   const copy = useCallback((text: string) => copyPageText(text, touchedAt), []);
-  return { web, applyTheme, touched, touchedAt, openLink, copy };
+  return { web, applyHost, touched, touchedAt, openLink, copy };
 }
 
 // Documento da página com o tema do app: a mesma busca e o mesmo cache para o cartão e a tela cheia.

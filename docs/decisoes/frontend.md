@@ -458,6 +458,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   app); tela nova com campo embaixo, ou folha nativa nova, entra em `voiceOrbPlace`. Só o `useVoiceOrbDirector` decide estado e
   viagens, e só ele chama o `useVoiceDeed` (`voiceDeed.ts`), que cuida da luz, da linha acesa e do "certo". Linha de sessão nova usa `useVoiceRow` e `VoiceRowMark`, senão a luz não a acha. Forma parada não pede quadro.
   [Motivo](#orbe-da-voz-31122026).
+- **Visor e tela cheia abrem em `RootLayer` (`mobile/src/ui/RootLayer.tsx`), nunca em `Modal` direto.** No Android o Modal é outra janela e
+  não obedece às barras escondidas do app. Folha `Sheet` fica por cima dessa camada: visor aberto de dentro de uma não apareceria.
+  Motivo em [Vídeo e antes e depois no celular](#vídeo-e-antes-e-depois-no-celular-01012027).
+- **Arrasto dentro de página da conversa é reconhecido pelo app, não pela página** (`curtainGesture.ts`): o aviso da página chega
+  depois de a rolagem da lista já ter tomado o dedo.
 
 ### Navegador embutido
 
@@ -4152,3 +4157,25 @@ por estado. No computador, dois lugares com encaixe no mais perto.
   que não salvou): sem isso a orbe ficava no "!" até o fim.
 - **Prova.** No Linux, o app aberto numa chamada de verdade: estados, luz, mudo, arraste entre os dois lugares e encerrar. Sem prova no
   Windows, no macOS e num celular de verdade.
+
+## Vídeo e antes e depois no celular (01/01/2027)
+
+Relatos do dono no mesmo dia, com vídeo do aparelho (Android).
+
+- **A tela apagava com o vídeo tocando.** O `expo-video` 57.0.5 marca "tela acesa" só nas vistas que existem quando o vídeo começa a tocar
+  (`VideoManager.applyKeepAwake`). A da tela cheia nasce com ele tocando. `keepScreenOn` desliga e liga a propriedade no primeiro
+  quadro de cada vista, e a marca é refeita. Medido num emulador com a tela em 15 s: sem isso apagou antes de 12 s; com isso,
+  acesa aos 36 s.
+- **As barras do Android ficavam na tela cheia.** O Modal do React Native copia as barras da janela do app só ao abrir, e a ordem de esconder
+  vinha depois e só para a de cima. Com o visor já num Modal, nem a ordem antes resolveria: quem manda nas barras é a janela em foco. Visor e
+  tela cheia passaram para uma camada da janela do app, e o `react-native-edge-to-edge` esconde as duas. As margens também passam a
+  ser as da tela deitada.
+- **Zoom.** A pinça corre contra o toque (`Gesture.Race`): uma pinça rápida contava como toque e trazia os controles de volta. O arrasto
+  de um dedo só liga com zoom.
+- **Cortina do antes e depois.** A página diz onde está cada cortina (`ui/compare-stages`), e o app pega o dedo no primeiro toque na
+  linha. Segurar a rolagem por aviso da página foi testado e perdia nos arrastos rápidos e inclinados. Fora da linha, o dedo que desce rola a
+  conversa.
+- **Lado a lado é o padrão no toque** (`pointer: coarse`), com um botão por página. A escolha fica no aparelho (`compareMode.ts`) e vale para
+  todas as páginas e para a tela cheia. Página publicada antes desta mudança continua como foi gravada.
+- **Prova.** Emulador Android 15 com botões de navegação: pinça, arrasto com zoom, barras, voltar, tela acesa, seis arrastos
+  inclinados na cortina e a escolha ao expandir. **Não visto no iPhone.**

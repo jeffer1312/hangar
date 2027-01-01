@@ -1,22 +1,26 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  AccessibilityInfo, ActivityIndicator, Modal, Platform, Pressable, StatusBar, Text, View, type AccessibilityActionEvent, type GestureResponderEvent,
+  AccessibilityInfo, ActivityIndicator, Platform, Pressable, Text, View, type AccessibilityActionEvent, type GestureResponderEvent,
 } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { VideoView, useVideoPlayer, type VideoPlayer, type VideoPlayerStatus } from 'expo-video';
-import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
+import { SystemBars } from 'react-native-edge-to-edge';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import Animated from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Path } from 'react-native-svg';
 import { registrarDiag } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon, type IconName } from '../../ui/Icon';
+import { RootLayer } from '../../ui/RootLayer';
 import { haptic } from '../../ui/haptics';
-import { ANY_ORIENTATION, lockLandscape, reportLockFailure, unlockLandscape } from '../tablet/orientationLock';
+import { lockLandscape, reportLockFailure, unlockLandscape } from '../tablet/orientationLock';
 import { useVoiceAudioState } from '../voice/audioSession';
 import type { LightboxAction } from './LightboxParts';
 import { barPosition, RATES, rateLabel, SKIP_S, videoClock } from './videoControls';
 import { readyThumb } from './videoThumb';
+import { useVideoZoom } from './zoom';
 
 // Tocando, os controles somem depois deste tempo sem toque.
 const HIDE_MS = 3000;
@@ -52,6 +56,14 @@ async function readAspect(player: VideoPlayer, alive: () => boolean): Promise<nu
     registrarDiag({ evento: 'anexos.video_aspect_failed', nivel: 'aviso', tela: 'anexos', codigo: 'video_aspect_failed', detalhe: message.slice(0, 300) });
     return null;
   }
+}
+
+// No Android o expo-video só marca "tela acesa" nas vistas que existem quando o vídeo começa: a da tela cheia nasce com
+// ele tocando e a tela apagava. Desligar e ligar refaz a marca em todas.
+function keepScreenOn(player: VideoPlayer) {
+  if (Platform.OS !== 'android' || !player.playing) return;
+  player.keepScreenOnWhilePlaying = false;
+  player.keepScreenOnWhilePlaying = true;
 }
 
 // O player nativo pede o arquivo aos pedaços (Range) com o header do token: toca enquanto chega, sem
@@ -108,11 +120,7 @@ function VideoStream({ uri, headers, title, rate, onRate, actions }: VideoPagePr
   if (!full) return stage;
   return (
     <View style={styles.page}>
-      <Modal visible transparent={false} animationType="fade" statusBarTranslucent navigationBarTranslucent
-        supportedOrientations={ANY_ORIENTATION} onRequestClose={toggle}
-        onShow={() => StatusBar.setHidden(true)}>
-        <GestureHandlerRootView style={styles.page}>{stage}</GestureHandlerRootView>
-      </Modal>
+      <RootLayer onClose={toggle}>{stage}</RootLayer>
     </View>
   );
 }
@@ -120,6 +128,12 @@ function VideoStream({ uri, headers, title, rate, onRate, actions }: VideoPagePr
 /** Tela cheia que deita o celular no vídeo largo. A tela só volta a mostrar o visor depois de ficar em pé de novo. */
 function useFullscreen(wide: boolean) {
   const [full, setFull] = useState(false);
+  useEffect(() => {
+    if (!full) return;
+    const bars = SystemBars.pushStackEntry({ hidden: true });
+    // Tirar a entrada sozinho não traz as barras de volta: nenhuma outra tela diz o estado delas.
+    return () => { SystemBars.popStackEntry(bars); SystemBars.setHidden(false); };
+  }, [full]);
   const alive = useRef(true);
   const busy = useRef(false);
   useEffect(() => {
@@ -127,7 +141,6 @@ function useFullscreen(wide: boolean) {
     // Fechar o visor com o vídeo deitado também devolve a tela.
     return () => {
       alive.current = false;
-      StatusBar.setHidden(false);
       unlockLandscape().catch(reportLockFailure);
     };
   }, []);
@@ -144,10 +157,7 @@ function useFullscreen(wide: boolean) {
       reportLockFailure(e);
     } finally {
       busy.current = false;
-      if (alive.current) {
-        if (!next) StatusBar.setHidden(false);
-        setFull(next);
-      }
+      if (alive.current) setFull(next);
     }
   };
   return { full, toggle: () => { void change(!full); } };
@@ -218,6 +228,8 @@ function VideoStage({ player, playback, status, title, rate, onRate, actions, as
   const touched = () => setTouches((n) => n + 1);
   const [skipped, setSkipped] = useState<{ side: 1 | -1; n: number } | null>(null);
   const width = useRef(0);
+  // Ampliar é para ver o vídeo: os controles saem da frente, e o toque os traz de volta.
+  const zoom = useVideoZoom(aspect, () => { setMenu(false); setShown(false); });
 
   const visible = shown || reader;
   const canHide = visible && playing && !menu && !dragging && !reader && !actions.some((a) => a.slot);
@@ -259,9 +271,12 @@ function VideoStage({ player, playback, status, title, rate, onRate, actions, as
 
   return (
     <View style={[styles.page, !full && styles.centered]}>
-      <View style={full || !aspect ? styles.page : [styles.frame, { aspectRatio: aspect }]} onLayout={(e) => { width.current = e.nativeEvent.layout.width; }}>
-        <VideoView player={player} style={StyleSheet.absoluteFill} nativeControls={false} contentFit="contain" />
-        <GestureDetector gesture={Gesture.Exclusive(double, single)}>
+      <View style={full || !aspect ? styles.page : [styles.frame, { aspectRatio: aspect }]} onLayout={(e) => { const { width: w, height: h } = e.nativeEvent.layout; width.current = w; zoom.layout(w, h); }}>
+        <Animated.View style={[StyleSheet.absoluteFill, zoom.style]}>
+          <VideoView player={player} style={StyleSheet.absoluteFill} nativeControls={false} contentFit="contain"
+            onFirstFrameRender={() => keepScreenOn(player)} />
+        </Animated.View>
+        <GestureDetector gesture={Gesture.Race(zoom.gesture, Gesture.Exclusive(double, single))}>
           <View style={StyleSheet.absoluteFill} testID="video-touch" />
         </GestureDetector>
         {skipped ? (
@@ -434,7 +449,7 @@ const styles = StyleSheet.create((theme) => ({
   page: { flex: 1, backgroundColor: '#000' },
   centered: { justifyContent: 'center' },
   // O mínimo cabe os controles num vídeo muito largo; o vídeo em pé para na altura da tela e fica com sobra dos lados.
-  frame: { alignSelf: 'center', width: '100%', maxHeight: '100%', minHeight: 180 },
+  frame: { overflow: 'hidden', alignSelf: 'center', width: '100%', maxHeight: '100%', minHeight: 180 },
   overlay: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center', padding: theme.base.space[4] },
   shade: { backgroundColor: 'rgba(0,0,0,0.35)' },
   message: { color: theme.ink.onAccent, textAlign: 'center', fontSize: theme.base.text.sm },

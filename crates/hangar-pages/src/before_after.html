@@ -1,12 +1,11 @@
 <style>
 .ba{margin:0 0 28px}.ba:last-child{margin-bottom:0}
-.ba-top{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin-bottom:10px}
-.ba-top h3{flex:1;min-width:0;margin:0;font-size:15px;font-weight:600;overflow-wrap:anywhere}
-.ba-modes{display:inline-flex;padding:3px;border-radius:var(--radius);background:var(--muted)}
+.ba h3{margin:0 0 10px;font-size:15px;font-weight:600;overflow-wrap:anywhere}.ba h3:empty{display:none}
+.ba-modes{display:inline-flex;margin-bottom:14px;padding:3px;border-radius:var(--radius);background:var(--muted)}
 .ba-modes button{border:0;padding:5px 12px;border-radius:calc(var(--radius) - 3px);background:none;color:var(--muted-foreground);font:inherit;font-size:13px;cursor:pointer}
 .ba-modes button[aria-pressed=true]{background:var(--background);color:var(--foreground)}
 .ba-modes button:focus-visible{outline:2px solid var(--ring)}
-.ba-stage{--at:50%;position:relative;display:grid;margin:0 auto;cursor:ew-resize;touch-action:pan-y;user-select:none;-webkit-user-select:none;border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}
+.ba-stage{--at:50%;position:relative;display:grid;margin:0 auto;cursor:ew-resize;touch-action:pan-y pinch-zoom;user-select:none;-webkit-user-select:none;border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}
 .ba-stage figure{grid-area:1/1;margin:0;background:var(--card)}
 .ba-stage img{-webkit-user-drag:none;display:block;width:100%;height:auto}
 .ba-stage figcaption{position:absolute;top:10px;padding:3px 10px;border-radius:999px;background:rgba(0,0,0,.72);color:#fff;font-size:12px;font-weight:600;pointer-events:none}
@@ -14,42 +13,73 @@
 .ba-stage .ba-before{z-index:1;clip-path:inset(0 calc(100% - var(--at)) 0 0)}
 .ba-line{position:absolute;z-index:2;top:0;bottom:0;left:var(--at);width:2px;margin-left:-1px;background:#fff;box-shadow:0 0 0 1px rgba(0,0,0,.45);pointer-events:none}
 .ba-line:after{content:"\2194";position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);display:grid;place-items:center;width:34px;height:34px;border-radius:50%;background:#fff;color:#111;font-size:18px;box-shadow:0 1px 6px rgba(0,0,0,.5)}
-.ba-stage input{position:absolute;z-index:3;inset:0;width:100%;height:100%;margin:0;opacity:0;pointer-events:none}
+.ba-grip{position:absolute;z-index:3;top:0;bottom:0;left:var(--at);width:64px;margin-left:-32px;touch-action:none}
+.ba-stage input{position:absolute;z-index:4;inset:0;width:100%;height:100%;margin:0;opacity:0;pointer-events:none}
 .ba-stage:has(input:focus-visible){outline:2px solid var(--ring)}
-.ba.side .ba-stage{grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:12px;border:0;border-radius:0;overflow:visible;max-width:none!important;cursor:auto;touch-action:auto}
-.ba.side .ba-stage figure{grid-area:auto;position:relative;clip-path:none;border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}
-.ba.side .ba-after figcaption{right:auto;left:10px}
-.ba.side .ba-line,.ba.side input{display:none}
+[data-compare=side] .ba-stage{grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:12px;border:0;border-radius:0;overflow:visible;max-width:none!important;cursor:auto;touch-action:auto}
+[data-compare=side] .ba-stage figure{grid-area:auto;position:relative;clip-path:none;border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}
+[data-compare=side] .ba-after figcaption{right:auto;left:10px}
+[data-compare=side] .ba-line,[data-compare=side] .ba-grip,[data-compare=side] input{display:none}
 </style>
+<div class="ba-modes"><button type="button" data-mode="curtain" data-word="2"></button><button type="button" data-mode="side" data-word="3"></button></div>
 {{SCREENS}}
 <script>
 (() => {
   const english = navigator.language.toLowerCase().startsWith('en');
   const words = english ? ['Before', 'After', 'Curtain', 'Side by side', 'Drag to compare'] : ['Antes', 'Depois', 'Cortina', 'Lado a lado', 'Arraste para comparar'];
   document.querySelectorAll('[data-word]').forEach(el => { el.textContent = words[el.dataset.word]; });
+  // Só o app de celular ouve: guarda a escolha para as outras comparações, e o lugar de cada cortina, que ele arrasta por
+  // `__hangarCurtain` para a rolagem da conversa não tomar o dedo.
+  const tell = (method, params) => { if (window.ReactNativeWebView) window.ReactNativeWebView.postMessage(JSON.stringify({ jsonrpc: '2.0', method, params })); };
+  const root = document.documentElement, modes = [...document.querySelectorAll('.ba-modes button')];
+  const curtains = [];
+  const report = () => tell('ui/compare-stages', { stages: root.dataset.compare === 'side' ? [] : curtains.map(c => {
+    const box = c.stage.getBoundingClientRect(); return [box.left, box.top, box.width, box.height, +c.range.value];
+  }) });
+  window.__hangarCurtain = (i, value) => { if (curtains[i]) curtains[i].at(value); };
+  const compare = mode => { root.dataset.compare = mode; report(); modes.forEach(b => b.setAttribute('aria-pressed', b.dataset.mode === mode)); };
+  // Na tela de toque a cortina disputa o dedo com a rolagem: lá começa no lado a lado.
+  compare(matchMedia('(pointer: coarse)').matches ? 'side' : 'curtain');
+  window.__hangarCompare = mode => { if (mode === 'side' || mode === 'curtain') compare(mode); };
+  modes.forEach(b => b.addEventListener('click', () => { compare(b.dataset.mode); tell('ui/compare-mode', { mode: b.dataset.mode }); }));
   document.querySelectorAll('.ba').forEach(screen => {
     const stage = screen.querySelector('.ba-stage'), range = screen.querySelector('input'), images = [...screen.querySelectorAll('img')];
     range.setAttribute('aria-label', words[4]);
     images[0].alt = words[0]; images[1].alt = words[1];
-    const show = () => stage.style.setProperty('--at', range.value + '%');
-    range.addEventListener('input', show);
-    // O iPhone só arrasta um range pela bolinha: o palco inteiro arrasta, e o range fica para o teclado.
-    let dragging = false;
-    const drag = e => { const box = stage.getBoundingClientRect(); range.value = (e.clientX - box.left) / box.width * 100; show(); };
+    const at = value => { range.value = value; stage.style.setProperty('--at', range.value + '%'); };
+    curtains.push({ stage, range, at });
+    range.addEventListener('input', () => { at(range.value); report(); });
+    // O iPhone só arrasta um range pela bolinha: o palco arrasta, e o range fica para o teclado. No toque, só a faixa da
+    // linha pega na hora; no resto da imagem, o dedo que desce rola a conversa, o que anda de lado arrasta e o toque simples leva a linha.
+    let held = null;
+    const point = e => { const box = stage.getBoundingClientRect(); return (e.clientX - box.left) / box.width * 100; };
+    const grab = (e, off) => { held = { id: e.pointerId, off, on: true }; stage.setPointerCapture(e.pointerId); at(point(e) - off); };
+    const drop = () => { held = null; report(); };
     stage.addEventListener('pointerdown', e => {
-      if (e.button || screen.classList.contains('side')) return;
-      dragging = true; stage.setPointerCapture(e.pointerId); drag(e); e.preventDefault();
+      if (e.button || root.dataset.compare === 'side') return;
+      // Segundo dedo é pinça, não arrasto.
+      if (held) { drop(); return; }
+      if (e.target.classList.contains('ba-grip')) { grab(e, point(e) - range.value); e.preventDefault(); }
+      else if (e.pointerType === 'mouse') { grab(e, 0); e.preventDefault(); }
+      else held = { id: e.pointerId, x: e.clientX, y: e.clientY };
     });
-    stage.addEventListener('pointermove', e => { if (dragging) drag(e); });
-    ['pointerup', 'pointercancel'].forEach(end => stage.addEventListener(end, () => { dragging = false; }));
+    stage.addEventListener('pointermove', e => {
+      if (!held || held.id !== e.pointerId) return;
+      if (held.on) { at(point(e) - held.off); return; }
+      const x = Math.abs(e.clientX - held.x);
+      if (x > 4 && x > Math.abs(e.clientY - held.y)) grab(e, 0);
+    });
+    stage.addEventListener('pointerup', e => {
+      if (!held || held.id !== e.pointerId) return;
+      if (!held.on && Math.hypot(e.clientX - held.x, e.clientY - held.y) < 10) at(point(e));
+      drop();
+    });
+    stage.addEventListener('pointercancel', e => { if (held && held.id === e.pointerId) drop(); });
     // Print pequeno não estica além do tamanho dele.
     const fit = () => { const wide = Math.max(...images.map(i => i.naturalWidth)); if (wide) stage.style.maxWidth = wide + 'px'; };
     images.forEach(i => i.addEventListener('load', fit)); fit();
-    const modes = [...screen.querySelectorAll('button')];
-    modes.forEach((mode, at) => mode.addEventListener('click', () => {
-      screen.classList.toggle('side', at === 1);
-      modes.forEach(other => other.setAttribute('aria-pressed', other === mode));
-    }));
   });
+  report(); addEventListener('scroll', report);
+  const watch = new ResizeObserver(report); watch.observe(document.body); curtains.forEach(c => watch.observe(c.stage));
 })();
 </script>
