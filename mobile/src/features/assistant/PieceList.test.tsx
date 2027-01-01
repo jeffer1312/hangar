@@ -6,8 +6,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 vi.mock('@react-native-menu/menu', async () => (await import('../../tests/nativeFakes')).menuModule);
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 type Handler = (event: { absoluteY: number; translationY: number }, success?: boolean) => void;
-const native = vi.hoisted(() => ({ gestures: [] as Record<string, Handler>[], scrolls: true, edge: { setActive: vi.fn() } }));
-// O gesto e a medida são do aparelho: aqui cada peça tem 100 de altura, e o teste chama o dedo.
+type Layout = (event: { nativeEvent: { layout: { height: number } } }) => void;
+const native = vi.hoisted(() => ({ gestures: [] as Record<string, Handler>[], layouts: [] as Layout[], scrolls: true, edge: { setActive: vi.fn() } }));
+// O gesto e a medida são do aparelho: o teste chama o dedo e dá as alturas.
 vi.mock('react-native-gesture-handler', () => ({
   Gesture: { Pan: () => {
     const handlers: Record<string, Handler> = {};
@@ -19,8 +20,8 @@ vi.mock('react-native-gesture-handler', () => ({
 }));
 vi.mock('react-native-reanimated', async (original) => {
   const actual = await original<Record<string, unknown>>();
-  const Box = ({ onLayout, children }: { onLayout?: (e: unknown) => void; children?: ReactNode }) => {
-    useEffect(() => { onLayout?.({ nativeEvent: { layout: { height: 100 } } }); }, []);
+  const Box = ({ onLayout, children }: { onLayout?: Layout; children?: ReactNode }) => {
+    useEffect(() => { if (onLayout) { native.layouts.push(onLayout); onLayout({ nativeEvent: { layout: { height: 100 } } }); } }, []);
     return createElement('div', null, children);
   };
   const ScrollView = ({ scrollEnabled, children }: { scrollEnabled: boolean; children: ReactNode }) => { native.scrolls = scrollEnabled; return createElement('div', null, children); };
@@ -38,7 +39,7 @@ const piece = (id: string): PieceContent => ({ id, title: `peca-${id}`, rows: []
 const onMove = vi.fn();
 let host: HTMLDivElement;
 let root: Root;
-beforeEach(() => { onMove.mockReset(); native.edge.setActive.mockReset(); native.gestures.length = 0; host = document.createElement('div'); root = createRoot(host); });
+beforeEach(() => { onMove.mockReset(); native.edge.setActive.mockReset(); native.gestures.length = 0; native.layouts.length = 0; host = document.createElement('div'); root = createRoot(host); });
 afterEach(async () => { await act(async () => root.unmount()); });
 const show = (ids: string[], move: typeof onMove | null = onMove) =>
   act(async () => root.render(createElement(PieceList, { pieces: ids.map(piece), header: () => null, onMove: move })));
@@ -71,6 +72,16 @@ it('pegar trava a rolagem, e soltar leva a peça ao lugar que se abriu', async (
   await act(async () => pan.onUpdate(finger(-200)));
   await act(async () => pan.onFinalize(finger(-200), true));
   expect(onMove.mock.calls).toEqual([['c', 0]]);
+  expect(native.scrolls).toBe(true);
+});
+
+it('a vizinha que cresce depois do último movimento conta ao soltar', async () => {
+  await show(['a', 'b', 'c']);
+  const pan = held(0);
+  await act(async () => { pan.onStart(finger(0)); pan.onUpdate(finger(100)); });
+  await act(async () => native.layouts[1]({ nativeEvent: { layout: { height: 400 } } }));
+  await act(async () => pan.onFinalize(finger(100), true));
+  expect(onMove).not.toHaveBeenCalled();
   expect(native.scrolls).toBe(true);
 });
 

@@ -260,6 +260,79 @@ it('outra peça movida em outro aparelho não derruba a mudança de lugar daqui'
   expect(entry().view?.look.pieces.map((p) => p.id)).toEqual(['reply', 'to_open', 'needs_you']);
 });
 
+it('a repetição não leva junto a peça que outro aparelho moveu depois de gravada', async () => {
+  patch = (body) => (sent.length === 1 ? down() : save(body));
+  moveReplyUp();
+  changeAssistantLook(casa, 'place:to_open', (look) => ({ pieces: moveLookPiece(look.pieces, 'to_open', 0) }));
+  await vi.waitFor(() => expect(entry().jobs).toEqual([]));
+  chosenThere({ pieces: [piece('needs_you'), piece('reply'), piece('to_open')] });
+  readAssistantLook(casa);
+  await vi.waitFor(() => expect(entry().view?.rev).toBe('outro'));
+  retryAssistantLook(casa);
+  await vi.waitFor(() => expect(entry().jobs).toEqual([]));
+  expect(entry().view?.look.pieces.map((p) => p.id)).toEqual(['reply', 'needs_you', 'to_open']);
+});
+
+it('o Desfazer que gravou sem resposta não derruba a cor escolhida depois dele', async () => {
+  const painted = file = { ...file, look: { ...file.look, accent: '#2ec4b6' } };
+  undo = () => { file = { ...painted, rev: 'r-volta' }; return down(); };
+  patch = (body) => { save(body); file = { ...file, undo: `u${sent.length}` }; return json(file); };
+  resetAssistantLook(casa);
+  await vi.waitFor(() => expect(entry().undo).toBe('u1'));
+  undoLookReset(casa, 'u1');
+  changeAssistantLook(casa, 'accent', () => ({ accent: '#ff7a59' }));
+  await vi.waitFor(() => expect(entry().jobs).toEqual([]));
+  expect(sent.at(-1)).toEqual({ rev: 'r-volta', accent: '#ff7a59' });
+  expect(entry().view?.look.accent).toBe('#ff7a59');
+});
+
+it.each([
+  ['gravou sem resposta oferece o Desfazer dele', 'u1', 'u1'],
+  ['já estava no padrão não oferece o de uma mudança anterior', 'velho', null],
+])('o Voltar ao padrão repetido que %s', async (_, left, offered) => {
+  file = { ...file, undo: 'velho' };
+  readAssistantLook(casa);
+  await vi.waitFor(() => expect(entry().view?.undo).toBe('velho'));
+  patch = () => { file = { ...file, undo: left }; return down(); };
+  resetAssistantLook(casa);
+  await vi.waitFor(() => expect(entry().failed?.text).toBeTruthy());
+  // Como o servidor: repetir o que já está lá não muda o arquivo.
+  patch = () => json(file);
+  retryAssistantLook(casa);
+  await vi.waitFor(() => expect(entry().jobs).toEqual([]));
+  expect(entry().failed).toBeNull();
+  expect(entry().undo).toBe(offered);
+});
+
+it('a releitura automática que falha não avisa nem apaga a falha de gravação; a pedida pela pessoa avisa', async () => {
+  const reread = async (asked?: boolean) => {
+    const reads = vi.fn(down);
+    read = reads;
+    readAssistantLook(casa, asked);
+    await vi.waitFor(() => expect(reads).toHaveBeenCalled());
+    await settle();
+  };
+  await reread();
+  expect(entry().failed).toBeNull();
+  patch = down;
+  changeAssistantLook(casa, 'accent', () => ({ accent: '#ff7a59' }));
+  read = () => json(file);
+  await vi.waitFor(() => expect(entry().failed?.jobs).toHaveLength(1));
+  const before = entry().failed;
+  await reread();
+  expect(entry().failed).toBe(before);
+  useAssistantLook.setState({ byServer: { casa: { view: entry().view, jobs: [], failed: null } } });
+  await reread(true);
+  await vi.waitFor(() => expect(entry().failed?.text).toBeTruthy());
+});
+
+it('sem aparência nenhuma na tela, a leitura que falha avisa', async () => {
+  forgetAssistantLooks(['casa']);
+  read = down;
+  readAssistantLook(casa);
+  await vi.waitFor(() => expect(entry()?.failed?.text).toBeTruthy());
+});
+
 it('o app reaberto traz a última aparência e de quem ela é; a máquina removida some', async () => {
   vi.resetModules();
   const reopened = await import('./look');

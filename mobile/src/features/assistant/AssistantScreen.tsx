@@ -57,6 +57,8 @@ import { turnOnAssistant, unreachableMachines } from './page';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const PAGE = 100;
+/** Cada tentativa espera a lista desenhar mais linhas. */
+const JUMP_TRIES = 20;
 /** O último estado do cartão `id` numa página da conversa. */
 const cardIn = (messages: AssistantMessage[], id: string) =>
   messages.map((x) => x.card).filter((c): c is AssistantCard => c?.id === id).at(-1) ?? null;
@@ -928,17 +930,23 @@ export function Chat({ server, status, focused, cardsInboxOpen, pendingInbox, ha
     || x.filtered?.length || (x.card && !cited.has(x.card.id) && !pendingCards.has(x.card.id) && !hiddenTask(x.card, dismissedHere.current)))
     .reverse(), [messages, cited, pendingCards]);
   // O cartão que o balão anunciou: a conversa abre na mensagem que o mostra.
-  const talkCard = useRef<string | undefined>(undefined);
-  const openTalk = useCallback((cardId?: string) => { talkCard.current = cardId; onTalk(); }, [onTalk]);
+  const jump = useRef<{ cardId: string; left: number; missed: boolean } | null>(null);
+  const openTalk = useCallback((cardId?: string) => { jump.current = cardId ? { cardId, left: JUMP_TRIES, missed: false } : null; onTalk(); }, [onTalk]);
+  const jumpToCard = () => {
+    const target = jump.current;
+    if (!target) return;
+    const { cardId: id } = target;
+    const index = shown.findIndex((x) => x.card?.id === id || cardLinkIds(x.text).includes(id) || pendingRows.get(x.id)?.cards.has(id));
+    target.missed = false;
+    // Com a linha ainda sem medida, `onScrollToIndexFailed` responde dentro desta chamada.
+    if (index > 0) listRef.current?.scrollToIndex({ index, viewPosition: 0.5, animated: false });
+    if (!target.missed || --target.left <= 0) jump.current = null;
+  };
   useEffect(() => {
     // A conversa monta no fim: o que se rolou antes não vale mais, nem o que se contou com as peças na tela.
     atEnd.current = true;
     setUnseen(0);
-    const id = talkCard.current;
-    if (onBoard || !id) return;
-    talkCard.current = undefined;
-    const index = shown.findIndex((x) => x.card?.id === id || cardLinkIds(x.text).includes(id) || pendingRows.get(x.id)?.cards.has(id));
-    if (index > 0) listRef.current?.scrollToIndex({ index, viewPosition: 0.5, animated: false });
+    if (onBoard) jump.current = null; else jumpToCard();
   }, [onBoard]);
   // A linha só recebe o mapa de cartões quando cita algum: as outras ficam iguais e a memória dela vale.
   const renderItem = useCallback(({ item }: { item: AssistantMessage }) => {
@@ -969,7 +977,11 @@ export function Chat({ server, status, focused, cardsInboxOpen, pendingInbox, ha
     // Invertida: a conversa abre no fim e cresce para baixo, como um chat.
     : <FlatList ref={listRef} inverted data={shown} keyExtractor={messageKey} contentContainerStyle={styles.feed} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
       onScroll={onScroll} scrollEventThrottle={100}
-      onScrollToIndexFailed={({ index, averageItemLength }) => listRef.current?.scrollToOffset({ offset: index * averageItemLength, animated: false })}
+      onScrollToIndexFailed={({ index, averageItemLength }) => {
+        if (jump.current) jump.current.missed = true;
+        listRef.current?.scrollToOffset({ offset: index * averageItemLength, animated: false });
+      }}
+      onContentSizeChange={jumpToCard} onScrollBeginDrag={() => { jump.current = null; }}
       ListHeaderComponent={reading}
       ListFooterComponent={hasMore || appsCard ? <View style={styles.top}>
         {hasMore ? <View style={styles.olderRow}><Pill label={m.assistant_older()} onPress={() => void older()} /></View> : null}
@@ -979,7 +991,8 @@ export function Chat({ server, status, focused, cardsInboxOpen, pendingInbox, ha
   return (
     <SuggestionIdentities.Provider value={identities}><SuggestionIdentitiesLoading.Provider value={identitiesLoading}>
       <ComposerViewport>
-        {(messages !== null || onBoard) && loadError ? <Notice text={loadError} error /> : null}
+        {/* Nas peças, só a primeira leitura da conversa avisa: a releitura que falha não tira nada da tela. */}
+        {loadError && (messages === null) === onBoard ? <Notice text={loadError} error /> : null}
         {messages === null && onBoard && loadError ? <View style={styles.olderRow}><Pill label={m.assistant_retry()} icon="RotateCw" onPress={() => void load()} /></View> : null}
         {stale ? <Notice text={m.assistant_status_stale()} /> : null}
         <View style={styles.fill}>

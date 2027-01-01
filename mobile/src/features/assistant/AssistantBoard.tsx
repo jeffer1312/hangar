@@ -3,7 +3,7 @@ import { AccessibilityInfo, Platform, View, useWindowDimensions } from 'react-na
 import { StyleSheet } from 'react-native-unistyles';
 import { useShallow } from 'zustand/react/shallow';
 import {
-  assistantDraftText, cutText, errorText, isAssistantCardExpired, isAssistantCardSuperseded, listKeptPresentations, moveLookPiece, plainMarkdown, shownLookPieces, waitsForUser,
+  assistantDraftText, cutText, isAssistantCardExpired, isAssistantCardSuperseded, listKeptPresentations, moveLookPiece, plainMarkdown, shownLookPieces, waitsForUser,
   type AggSession, type AssistantCard, type AssistantInboxGroup, type AssistantLook, type AssistantLookPieceId, type AssistantLookView, type AssistantMessage, type AssistantPending,
   type KeptPresentation, type Server,
 } from '@hangar/core';
@@ -24,7 +24,7 @@ import { useInbox, type Decided } from './inbox';
 import { changeAssistantLook, fixAssistantLook, retryAssistantLook } from './look';
 import { useLookPalette } from './lookPalette';
 import { counted, useAssistantLive, useAssistantSnapshot } from './model';
-import type { BatchDismissResult } from './OpenCardsList';
+import { useReadError, type BatchDismissResult } from './OpenCardsList';
 import { AskRow, inLine, InboxLine, OwedRow, PendingDetail, SingleRow, StaleRow, usePendingInbox, type InboxHandlers, type RowProps } from './PendingInbox';
 import { PieceList } from './PieceList';
 import { sessionTarget } from './suggestion';
@@ -48,7 +48,7 @@ const sessionKey = (serverId: string, name: string) => `${serverId}::${name}`;
 const PRESENTATIONS_SHOWN = 5;
 const SPOKEN_MAX = 220;
 const NOTE_MAX = 160;
-/** A partir daqui o balão ao lado do personagem só caberia uma ou duas palavras por linha. */
+/** Com a letra deste tamanho, o balão ao lado do personagem fica estreito demais para se ler. */
 const LARGE_FONT = 1.3;
 const brief = (markdown: string, max: number) => cutText(plainMarkdown(markdown), max);
 
@@ -57,17 +57,17 @@ const waiting = (rows: readonly AggSession[]) => rows.filter((s) => waitsForUser
 
 function usePresentations(server: Server, active: boolean) {
   const [list, setList] = useState<readonly KeptPresentation[] | null>(null);
-  const [error, setError] = useState('');
+  const { error, start, done, failed } = useReadError();
   const gen = useRef(0);
   useEffect(() => () => { gen.current++; }, []);
-  const load = useCallback(async () => {
+  const load = useCallback(async (byPerson = false) => {
     const mine = ++gen.current;
-    setError('');
+    start(byPerson);
     try {
       const kept = await listKeptPresentations(server);
-      if (mine === gen.current) setList(kept);
-    } catch (e) { if (mine === gen.current) setError(errorText(e)); }
-  }, [server]);
+      if (mine === gen.current) { setList(kept); done(); }
+    } catch (e) { if (mine === gen.current) failed(e); }
+  }, [server, start, done, failed]);
   useEffect(() => { if (active) void load(); }, [active, load]);
   return { list, error, load };
 }
@@ -107,7 +107,7 @@ export function AssistantBoard({ server, look, view, lookError, running, offline
   }, [rows, asks, singles, owed, stale, decided, server.id, identities]);
 
   const of = (p: AssistantPending) => ({ server, pending: p, row: rowOf(p), handlers, ...linked(p) });
-  const retryInbox = () => void load();
+  const retryInbox = () => void load(true);
   const needsYou = firstBare([
     ...sessions.map((s) => (first: boolean) => <PlainRow key={`session:${s.serverId}:${s.name}`} first={first} title={s.label || s.name} tag={s.serverLabel}
       body={brief(s.question || s.owner_ask?.reason || s.last_reply || '', NOTE_MAX) || m.assistant_board_session_waiting()} action={m.assistant_board_open()}
@@ -123,7 +123,7 @@ export function AssistantBoard({ server, look, view, lookError, running, offline
     needs_you: { ready: known, error, onRetry: retryInbox, rows: needsYou },
     to_open: {
       ready: ready && !!presentations.list, error: [...new Set([error, presentations.error])].filter(Boolean).join(' '),
-      onRetry: () => { retryInbox(); void presentations.load(); }, rows: firstBare([
+      onRetry: () => { retryInbox(); void presentations.load(true); }, rows: firstBare([
         ...prs.map((p) => (first: boolean) => <InboxLine key={p.id} first={first} title={p.title} note={p.why} row={rowOf(p)}
           action={<Button kind="primary" {...inLine(m.assistant_board_open(), p.title)} onPress={() => openTextLink(p.link!)} />}
           detail={<PendingDetail title={p.title} {...of(p)} />} />),
