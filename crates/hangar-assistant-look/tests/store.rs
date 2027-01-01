@@ -272,6 +272,56 @@ fn undo_never_brings_back_a_deleted_image_and_keeps_the_others() {
 }
 
 #[test]
+fn an_edit_of_the_person_in_the_middle_of_a_round_stays_and_makes_its_undo_partial() {
+    let scene = Scene::new();
+    scene.change(json!({"accent": "#111111"}), Some("round-1"));
+    let whole = scene.change(json!({"surface": "dark"}), Some("round-1")).undo.unwrap();
+    assert!(!scene.store.undo_is_partial("round-1", &whole).unwrap(), "sem edição no meio, volta tudo");
+
+    scene.change(json!({"accent": "#222222"}), None);
+    let last = scene.change(json!({"surface": "light"}), Some("round-1")).undo.unwrap();
+    assert!(scene.store.undo_is_partial("round-1", &last).unwrap());
+    assert!(!scene.store.undo_is_partial("round-2", &last).unwrap(), "a mudança de outra rodada não conta");
+    let back = scene.store.undo(&last).unwrap().look;
+    assert_eq!((json!(back.accent), json!(back.surface)), (json!("#222222"), json!("dark")));
+}
+
+#[test]
+fn a_generated_background_goes_away_only_when_nothing_needs_it() {
+    let scene = Scene::new();
+    let sent = scene.store.add_image(png(8, 8)).unwrap();
+    let first = scene.store.add_background(png(8, 8), Some("round-1")).unwrap();
+    let night = first.look.background.clone().unwrap();
+    assert!(first.images.contains(&night) && first.undo.is_some());
+
+    // Na mesma rodada o Desfazer volta ao começo dela: o primeiro desenho não tem mais quem o traga.
+    let second = scene.store.add_background(png(8, 8), Some("round-1")).unwrap();
+    let day = second.look.background.clone().unwrap();
+    assert!(second.images.contains(&day) && !second.images.contains(&night), "{:?}", second.images);
+
+    // O Desfazer desta mudança ainda o traz.
+    let removed = scene.change(json!({"background": null}), None);
+    assert!(removed.images.contains(&day));
+    let back = scene.store.undo(&removed.undo.unwrap()).unwrap();
+    assert_eq!(back.look.background.as_ref(), Some(&day));
+    scene.store.image(&day).expect("a imagem do fundo devolvido existe");
+
+    let undone = scene.store.undo(&back.undo.unwrap()).unwrap();
+    assert_eq!((undone.look.background, undone.images), (None, vec![sent]), "a imagem que a pessoa enviou fica");
+}
+
+#[test]
+fn a_generated_background_named_in_a_broken_file_stays() {
+    let scene = Scene::new();
+    let name = scene.store.add_background(png(8, 8), None).unwrap().look.background.unwrap();
+    scene.write_by_hand(format!("{{\"background\": \"{}\",}}", name.as_str()));
+    let broken = scene.store.view().unwrap();
+    assert!(matches!(scene.store.add_background(png(8, 8), None), Err(LookError::Invalid(_))));
+    scene.store.use_last_good(&broken.rev).unwrap();
+    scene.store.image(&name).expect("o arquivo quebrado e o último que funcionou ainda a citam");
+}
+
+#[test]
 fn an_image_name_takes_what_people_write_and_is_never_a_path() {
     for good in ["Férias na praia (2).JPG", "foto.WebP"] {
         assert!(ImageName::parse(good).is_some(), "{good}");

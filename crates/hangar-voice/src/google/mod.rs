@@ -46,7 +46,7 @@ const ANSWER_MIN: usize = RATE as usize / 2;
 /// Respostas da voz à espera do prazo da ferramenta; a mais velha se perde.
 const HELD_MAX: usize = 4;
 /// Tamanho da descrição de cada ferramenta na abertura.
-const DESCRIPTION_CHARS: usize = 260;
+pub const DESCRIPTION_CHARS: usize = 260;
 
 /// Uma ferramenta que o `agy` chamou; a resposta tem o formato de `organizer::tool_reply`.
 pub struct ToolRequest { pub tool: String, pub arguments: Value, pub reply: oneshot::Sender<Value> }

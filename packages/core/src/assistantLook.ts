@@ -31,10 +31,18 @@ export interface AssistantLookView {
   characters: string[]; images: string[]; undo: string | null;
 }
 /** O campo ausente fica como está; `pieces` vai inteira, na ordem nova. */
-export type AssistantLookChange = Partial<Pick<AssistantLook, 'character' | 'accent' | 'surface' | 'background' | 'pieces'>>;
+export type AssistantLookChange = Partial<Pick<AssistantLook, 'character' | 'accent' | 'surface' | 'background' | 'personality' | 'pieces'>>;
+/** O texto do `personality.md`, que vale com a personalidade `own`. `rev` é só dele. */
+export interface AssistantPersonalityText { text: string; rev: string }
 
 /** As cores prontas da folha Aparência. */
 export const ASSISTANT_LOOK_ACCENTS = ['#7c87e8', '#ff7a59', '#2ec4b6', '#f0b429', '#e86aa6'] as const;
+/** As personalidades da folha Aparência, com a de fábrica na frente. */
+export const ASSISTANT_PERSONALITIES = ['direct', 'cheerful', 'calm', 'own'] as const;
+/** O teto do servidor (`PERSONALITY_MAX`), em caracteres. */
+export const ASSISTANT_PERSONALITY_MAX = 2000;
+/** Conta como o servidor: emoji é um caractere, e não dois. */
+export const personalityLength = (text: string) => [...text].length;
 
 const root = '/api/assistant/look';
 const post = (method: string, body: unknown): RequestInit => ({ method, body: JSON.stringify(body) });
@@ -49,6 +57,11 @@ export const restoreAssistantLook = (server: Server, rev: string) =>
 /** Volta a mudança `id` (o `undo` da aparência), que precisa ser a última: depois de outra, 409 `look_changed`. */
 export const undoAssistantLook = (server: Server, id: string) =>
   apiFetchForServer<AssistantLookView>(server, `${root}/undo`, post('POST', { id }));
+
+export const getAssistantPersonality = (server: Server) => apiFetchForServer<AssistantPersonalityText>(server, `${root}/personality`);
+/** Com outro `rev` no arquivo, 409 `look_changed`. */
+export const putAssistantPersonality = (server: Server, rev: string, text: string) =>
+  apiFetchForServer<AssistantPersonalityText>(server, `${root}/personality`, post('PUT', { rev, text }));
 
 const imageUrl = (server: Server, file: string) => `${baseOf(server)}${root}/images/${encodeURIComponent(file)}`;
 /** O desenho de um personagem pronto ou `own:<arquivo>`, uma imagem da pessoa. O token vai no cabeçalho (`fileAuthHeader`), nunca na URL. */
@@ -88,7 +101,8 @@ export const toggleLookPiece = (pieces: readonly AssistantLookPiece[], id: strin
 export function defaultLookChange(look: AssistantLook): AssistantLookChange {
   const factory = ASSISTANT_LOOK_PIECES.flatMap((id) => look.pieces.filter((p) => p.id === id))
     .map((p): AssistantLookPiece => ({ ...p, on: true, side: p.id === 'needs_you' ? 'left' : 'right' }));
-  return { character: 'orb', accent: ASSISTANT_LOOK_ACCENTS[0], surface: 'auto', background: null, pieces: [...factory, ...look.pieces.filter((p) => !known(p))] };
+  return { character: 'orb', accent: ASSISTANT_LOOK_ACCENTS[0], surface: 'auto', background: null, personality: ASSISTANT_PERSONALITIES[0],
+    pieces: [...factory, ...look.pieces.filter((p) => !known(p))] };
 }
 
 /** Cores opacas `#rrggbb`: `text`, `muted` e `warning` sobre `background`, e `buttonText` sobre `button`, ficam em 4,5:1 ou mais com qualquer destaque. */

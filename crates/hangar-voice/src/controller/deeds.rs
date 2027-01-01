@@ -245,6 +245,7 @@ fn outside_deed(tool: &str, arguments: &Value) -> Option<(String, Option<Act>, O
         "assistant_pending_resolve" => plain("Deu baixa numa pendência".to_owned()),
         "assistant_suggest_task" => plain(titled("Deixou um cartão no Assistente", "title")),
         "assistant_propose_action" => plain("Deixou um cartão no Assistente".to_owned()),
+        "assistant_look" if arguments["action"] != "get" => plain("Mudou a aparência do Assistente".to_owned()),
         _ => None,
     }
 }
@@ -488,6 +489,8 @@ mod tests {
         assert!(told("scheduled_tasks", json!({"action": "create", "task": {"name": "backup diário"}})).unwrap().contains("backup diário"));
         assert_eq!(told("scheduled_tasks", json!({"action": "list"})), None);
         assert!(told("assistant_pending_resolve", json!({"key": "a"})).is_some());
+        assert!(told("assistant_look", json!({"action": "set", "look": {"color": "#112233"}})).is_some());
+        assert_eq!(told("assistant_look", json!({"action": "get"})), None);
         assert_eq!(told("integration_call", json!({"integration": "slack", "tool": "send_message"})), None, "leitura ou escrita, só o servidor sabe");
         assert!(!outside_reads("integration_call") && outside_reads("integrations_list") && outside_reads("assistant_journal_search"));
     }

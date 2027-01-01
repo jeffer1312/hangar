@@ -60,6 +60,10 @@ pub struct Message {
     /// cliente antigo segue mostrando `text`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub done: Option<DoneAction>,
+    /// A rodada mudou a aparência: o id que `POST /api/assistant/look/undo` volta, com tudo o que ela mudou. Só vale enquanto
+    /// for o `undo` de `GET /api/assistant/look`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look_undo: Option<String>,
 }
 
 /// O registro de uma ação direta do Assistente. Os clientes montam o título pelo `kind` no idioma deles; os outros
@@ -616,6 +620,9 @@ pub struct RoundStep {
     pub title: String,
     #[serde(default)]
     pub detail: Option<String>,
+    /// Na linha "Mudou a aparência": o mesmo id de `Message::look_undo`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look_undo: Option<String>,
 }
 
 /// O ícone da linha.
@@ -850,6 +857,8 @@ pub const PENDING_INBOX_API: u32 = 68;
 pub const OWED_API: u32 = 85;
 /// A API do servidor em que o Assistente ganhou a aparência (`/api/assistant/look`) e o evento, `look_rev`.
 pub const LOOK_API: u32 = 87;
+/// A API do servidor em que o Assistente muda a aparência a pedido (`look_undo`) e segue a personalidade escolhida.
+pub const PERSONALITY_API: u32 = 88;
 /// A API do servidor em que a configuração ganhou `effort` (esforço de raciocínio do Assistente).
 pub const EFFORT_API: u32 = 60;
 /// Níveis válidos para `Settings::effort` (`None` = padrão do motor).

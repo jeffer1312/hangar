@@ -28,6 +28,13 @@ impl<T> Remote<T> {
         (self.loading, self.value) = (false, Some(value));
         true
     }
+    /// Como `finish`, para a releitura automática: a que falhou deixa o que já se leu, e o erro dela volta para o diário.
+    pub(super) fn refresh(&mut self, seq: u64, value: Result<T, String>) -> Result<bool, String> {
+        match value {
+            Err(error) if seq == self.seq && self.ok().is_some() => { self.loading = false; Err(error) }
+            value => Ok(self.finish(seq, value)),
+        }
+    }
     pub(super) fn ok(&self) -> Option<&T> { self.value.as_ref()?.as_ref().ok() }
     /// O erro do último pedido; enquanto outro corre, nenhum.
     pub(super) fn failed(&self) -> Option<String> { self.value.as_ref()?.as_ref().err().filter(|_| !self.loading).cloned() }
@@ -1894,6 +1901,19 @@ mod tests {
         assert!(editor.is_dirty());
         editor.enabled = true;
         assert_eq!(editor.draft, "test/channel");
+    }
+
+    #[test]
+    fn a_failed_refresh_keeps_what_was_read() {
+        let mut list = super::Remote::<u8>::default();
+        let first = list.start();
+        assert_eq!(list.refresh(first, Err("sem rede".into())), Ok(true));
+        assert_eq!(list.failed().as_deref(), Some("sem rede"), "sem nada na tela, a falha aparece");
+        let read = list.start();
+        assert_eq!(list.refresh(read, Ok(1)), Ok(true));
+        let again = list.start();
+        assert_eq!(list.refresh(again, Err("sem rede".into())), Err("sem rede".into()));
+        assert_eq!((list.ok(), list.failed(), list.loading), (Some(&1), None, false));
     }
 
     #[test]

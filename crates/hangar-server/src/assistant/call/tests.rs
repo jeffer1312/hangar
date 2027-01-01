@@ -211,6 +211,29 @@ async fn call_from_someone_else_opens_the_voice_with_the_message_text_and_nothin
     assert!(message.round_token().is_none(), "o recado não abre rodada nem ferramenta");
 }
 
+/// A voz do Google só lê a abertura: o jeito de falar vai nela, numa linha e antes do cumprimento, que fica no fim.
+#[tokio::test]
+async fn call_with_the_owner_opens_in_the_manner_he_chose_and_a_message_never_does() {
+    let scene = scene();
+    let st = &scene.st;
+    let look = hangar_assistant_look::LookStore::new(&st.hangar_dir);
+    look.save_personality("Fale como\num capitão.", &look.personality().unwrap().rev).unwrap();
+    let own = hangar_assistant_look::Patch { rev: look.view().unwrap().rev, personality: Some(hangar_assistant_look::Personality::Own), ..Default::default() };
+    look.patch(own, None).unwrap();
+    let settings = store(st).settings().unwrap();
+
+    let asked = CallStart { direction: CallDirection::Outgoing, reason: Some("O PR ficou verde".into()), ..call_from(OWNER, CallMode::Owner) };
+    for (call, greeting) in [(call_from(OWNER, CallMode::Owner), "Em que posso ajudar?"), (asked, "O PR ficou verde")] {
+        let owner = context::prepare(st, &call, &settings, now()).await;
+        let manner = owner.opening.find("Fale como um capitão.").unwrap_or_else(|| panic!("{}", owner.opening));
+        assert!(manner < owner.opening.find(greeting).unwrap(), "{}", owner.opening);
+        assert!(owner.instructions.contains("um capitão."), "a voz do Codex lê as instruções: {}", owner.instructions);
+        owner.close(st);
+    }
+    let message = context::prepare(st, &call_from(OTHER, CallMode::Message), &settings, now()).await;
+    assert!(!message.opening.contains("capitão") && !message.instructions.contains("capitão"), "{}", message.opening);
+}
+
 /// O app-server que não sobe, contando quantas vezes alguém tentou, na máquina com a conta Codex `default`.
 fn counted_voice(st: &mut AppState, opened: Arc<AtomicUsize>) {
     let factory: crate::voice::hub::SpawnFactory = Arc::new(move || {

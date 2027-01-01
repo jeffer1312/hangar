@@ -129,6 +129,8 @@ pub struct AppState {
     pub artifacts: Arc<crate::artifacts::Catalogs>,
     /// Onde está o Chromium do servidor, perguntado a cada medição; o teste força "ausente".
     pub chromium: fn() -> Option<std::path::PathBuf>,
+    /// O programa que pinta o fundo do Assistente (`assistant::background`): este; o teste aponta o `hangar-server` compilado.
+    pub background_program: fn() -> std::io::Result<std::path::PathBuf>,
     /// Units do CLIProxy que o sistema pode ter, a partir da HOME; o teste troca por uma lista sem as do sistema.
     pub cliproxy_units: fn(&std::path::Path) -> Vec<std::path::PathBuf>,
     /// Quanto uma escrita espera a porta de entrada da sessão reabrir (os testes encurtam).
@@ -457,6 +459,7 @@ impl AppState {
             mermaid: Arc::new(crate::mermaid::cache::Cache::new(crate::mermaid::cache::Cache::default_root())),
             artifacts: Arc::default(),
             chromium: crate::pages::chrome::find,
+            background_program: std::env::current_exe,
             cliproxy_units: hangar_cliproxy_setup::detect::system_units,
             write_gate_wait: WRITE_GATE_WAIT,
             btw_programs: Default::default(),

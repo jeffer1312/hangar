@@ -1,5 +1,6 @@
 //! O Assistente neste servidor: as rotas, o MCP das rodadas, os motores e o que o serviço
 //! (`hangar-assistant-service`) usa daqui.
+pub mod background;
 mod call;
 pub mod enable;
 mod help;

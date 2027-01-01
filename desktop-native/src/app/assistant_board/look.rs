@@ -2,7 +2,7 @@
 //! conhecida, guardada em disco para quando a dona está fora do ar.
 use super::model::Change;
 use super::super::*;
-use super::{Board, Talk};
+use super::{Board, Talk, Undo};
 use crate::media::MediaState;
 use hangar_api::assistant::LOOK_API;
 use hangar_assistant_look::{Look, Patch, READY_CHARACTERS, View as LookView};
@@ -29,10 +29,10 @@ pub(super) fn character_picture(look: &Look) -> Option<String> {
 pub(super) fn background_picture(look: &Look) -> Option<String> { look.background.as_ref().map(|name| format!("images/{}", name.as_str())) }
 
 /// O arquivo da cópia de um desenho. A chave só tem nome de personagem pronto, igual em toda máquina, ou de imagem já validado, que
-/// duas donas podem repetir.
+/// duas donas podem repetir. O `-` só separa a dona da imagem: dentro dela, duas donas dariam o mesmo arquivo.
 fn copy_name(key: &str, owner: &str) -> String {
     let Some(image) = key.strip_prefix("images/") else { return key.replace('/', "-") };
-    let owner: String = owner.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-') { c } else { '_' }).collect();
+    let owner: String = owner.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '_' }).collect();
     format!("images-{owner}-{image}")
 }
 
@@ -87,6 +87,15 @@ impl Board {
     /// Ninguém pediu ainda a aparência da dona de agora.
     pub(in crate::app) fn unread(&self) -> bool { self.view.is_none() && !self.reading && self.read_error.is_none() }
 
+    /// A leitura falhou. Com a aparência na tela, a que ninguém pediu não avisa: o motivo volta, para o diário.
+    fn read_failed(&mut self, owner: &str, reason: String) -> Option<String> {
+        // O toque que esperava a leitura também é pedido; o que já falhou ao gravar tem o aviso dele.
+        let asked = std::mem::take(&mut self.asked) || (self.save_error.is_none() && self.queue.waiting());
+        if !asked && self.known_view(Some(owner)).is_some() { return Some(reason); }
+        self.read_error = Some(reason);
+        None
+    }
+
     /// A próxima gravação. Sem a aparência lida, ou com uma leitura a caminho, nenhuma: é sobre a que chegar que a mudança vale.
     fn next_patch(&mut self) -> Option<Patch> {
         if self.reading { return None; }
@@ -105,8 +114,9 @@ impl Board {
     /// Outra dona: a aparência, a conversa pelo balão e o que se ia gravar eram da anterior.
     pub(in crate::app) fn reset(&mut self, cx: &mut App) {
         (self.view, self.read_error, self.save_error, self.seen_rev, self.talk) = (None, None, None, None, None);
-        (self.reread, self.reading, self.sheet) = (false, false, false);
+        (self.reread, self.reading, self.asked, self.sheet) = (false, false, false, false);
         self.queue.clear();
+        self.undo.clear();
         self.read_seq += 1;
         self.kept.reset();
         // Os personagens prontos são os mesmos em toda máquina; o que não abriu na anterior é pedido à nova.
@@ -192,9 +202,14 @@ impl Hangar {
         run_no_window(&self.runtime, async move { api.server_read(&["assistant", "look"], &[], TIMEOUT).await }, cx, move |this: &mut Self, result, cx| {
             if this.assistant.owner.as_deref() != Some(owner.as_str()) || this.assistant.board.read_seq != seq { return; }
             this.assistant.board.reading = false;
-            match result.and_then(read_view) {
-                Ok(view) => this.take_look(view, cx),
-                Err(error) => this.assistant.board.read_error = Some(Self::assistant_failure(&error)),
+            match result.and_then(read_body) {
+                Ok(view) => {
+                    this.assistant.board.asked = false;
+                    this.take_look(view, cx);
+                }
+                Err(error) => if let Some(reason) = this.assistant.board.read_failed(&owner, Self::assistant_failure(&error)) {
+                    crate::log_line(&format!("assistant: look not refreshed: {reason}"));
+                },
             }
         });
     }
@@ -204,9 +219,11 @@ impl Hangar {
         // O que falhou já não vale: o aviso da falha sai junto.
         if board.queue.settle(&view) { board.save_error = None; }
         (board.view, board.read_error) = (Some(view), None);
+        board.settle_undo();
         self.remember_look(cx);
         self.drop_unused_images(cx);
         self.load_look_pictures(cx);
+        self.refresh_personality(cx);
         // A mudança recusada espera o "Tentar de novo"; a que esperava a leitura vai agora.
         if self.assistant.board.save_error.is_none() { self.send_look(cx); }
     }
@@ -233,7 +250,7 @@ impl Hangar {
             move |this: &mut Self, result, cx| {
                 // A dona pode ter trocado e voltado: a fila já é outra.
                 if this.assistant.owner.as_deref() != Some(owner.as_str()) || this.assistant.board.read_seq != seq { return; }
-                match result.and_then(read_view) {
+                match result.and_then(read_body) {
                     Ok(view) => {
                         this.assistant.board.queue.saved(&view);
                         this.take_look(view, cx);
@@ -259,7 +276,7 @@ impl Hangar {
     /// "Tentar de novo" da leitura ou da gravação: relê, e o que ficou por gravar vai em seguida.
     pub(super) fn retry_look(&mut self, cx: &mut Context<Self>) {
         let board = &mut self.assistant.board;
-        (board.save_error, board.read_error) = (None, None);
+        (board.save_error, board.read_error, board.asked) = (None, None, true);
         board.pictures.retain(|_, picture| !matches!(picture, MediaState::Failed(_)));
         self.load_look_pictures(cx);
         self.reload_look(cx);
@@ -279,7 +296,7 @@ impl Hangar {
         run_no_window(&self.runtime, send, cx, move |this: &mut Self, result, cx| {
             this.assistant.board.restoring = false;
             if this.assistant.owner.as_deref() != Some(owner.as_str()) { return; }
-            match result.and_then(read_view) {
+            match result.and_then(read_body) {
                 Ok(view) => this.take_look(view, cx),
                 Err(error) => {
                     let changed = error.code.as_deref() == Some("look_changed");
@@ -291,7 +308,42 @@ impl Hangar {
         cx.notify();
     }
 
-    /// "Voltar ao padrão": personagem, cor, fundo e peças; a personalidade não é da tela.
+    /// "Desfazer" da resposta que mudou a aparência. A dona recusa quando algo mudou depois dela.
+    pub(in crate::app) fn undo_look(&mut self, id: String, cx: &mut Context<Self>) {
+        let (Some(owner), Some(api)) = (self.assistant.owner.clone(), self.assistant_api()) else { return };
+        let undo = &mut self.assistant.board.undo;
+        match undo.get(&id) {
+            Some(Undo::Sending | Undo::Done) => return,
+            // Ainda não se sabe se o primeiro entrou: pedir de novo o recusaria à toa.
+            Some(Undo::Lost(_)) => {
+                self.assistant.board.asked = true;
+                self.reload_look(cx);
+                return cx.notify();
+            }
+            _ => {}
+        }
+        undo.insert(id.clone(), Undo::Sending);
+        let body = json!({ "id": id });
+        let send = async move { api.server_send(reqwest::Method::POST, &["assistant", "look", "undo"], Some(body), TIMEOUT).await };
+        run_no_window(&self.runtime, send, cx, move |this: &mut Self, result, cx| {
+            if this.assistant.owner.as_deref() != Some(owner.as_str()) { return; }
+            match result.and_then(read_body) {
+                Ok(view) => {
+                    this.assistant.board.undo.insert(id, Undo::Done);
+                    this.take_look(view, cx);
+                }
+                Err(error) => {
+                    let uncertain = error.uncertain || error.status.is_none();
+                    let reason = if error.code.as_deref() == Some("look_changed") { tr_shared("assistant_look_err_undo_missing", &[]) } else { Self::assistant_failure(&error) };
+                    this.assistant.board.undo.insert(id, if uncertain { Undo::Lost(reason) } else { Undo::Refused(reason) });
+                    this.reload_look(cx);
+                }
+            }
+        });
+        cx.notify();
+    }
+
+    /// "Voltar ao padrão": personagem, cor, fundo, peças e a personalidade direta; o texto próprio continua guardado.
     pub(super) fn reset_look(&mut self, cx: &mut Context<Self>) { self.change_look(Change::Default, cx); }
 
     /// Guarda a aparência lida, para a tela sem a dona. Sai do disco o desenho que ninguém usa mais.
@@ -347,7 +399,7 @@ impl Hangar {
     }
 }
 
-fn read_view(value: Value) -> Result<LookView, Failure> {
+pub(super) fn read_body<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, Failure> {
     serde_json::from_value(value).map_err(|error| {
         crate::log_line(&format!("assistant: look unreadable: {error}"));
         Failure::local("invalid_response")
@@ -407,6 +459,7 @@ mod tests {
         let (casa, vps) = (copy_name("images/foto.png", "http://casa:8765"), copy_name("images/foto.png", "http://vps:8765"));
         assert_eq!(casa, "images-http___casa_8765-foto.png");
         assert_ne!(casa, vps);
+        assert_ne!(copy_name("images/b-foto.png", "http://a"), copy_name("images/foto.png", "http://a-b"), "o traço da dona não se confunde com o da imagem");
         assert_eq!(copy_name("characters/owl", "http://casa:8765"), copy_name("characters/owl", "http://vps:8765"), "o pronto é o mesmo em todas");
     }
 
@@ -431,5 +484,25 @@ mod tests {
         assert!(board.look_loading(Some("vps")), "a de outra máquina não serve");
         board.read_error = Some("sem resposta".into());
         assert!(!board.look_loading(Some("vps")), "a falha tem o aviso dela");
+    }
+
+    #[test]
+    fn a_failed_reading_is_told_only_when_asked_or_with_nothing_to_show() {
+        let failed = || "sem resposta".to_owned();
+        let mut board = Board::default();
+        assert_eq!(board.read_failed("casa", failed()), None);
+        assert_eq!(board.read_error.take(), Some(failed()), "a primeira, sem nada na tela");
+        (board.view, board.save_error) = (Some(view("r1")), Some("não gravou".into()));
+        board.queue.push(Change::Accent(Accent::parse("#ff7a59").expect("cor válida")), None);
+        assert_eq!(board.read_failed("casa", failed()), Some(failed()), "a automática vai ao diário");
+        assert_eq!((board.read_error.as_deref(), board.save_error.as_deref()), (None, Some("não gravou")));
+        board.save_error = None;
+        assert_eq!(board.read_failed("casa", failed()), None);
+        assert_eq!(board.read_error.take(), Some(failed()), "um toque esperava por ela");
+        board.queue.clear();
+        board.asked = true;
+        assert_eq!(board.read_failed("casa", failed()), None);
+        assert_eq!(board.read_error.take(), Some(failed()), "a pessoa pediu");
+        assert_eq!(board.read_failed("casa", failed()), Some(failed()), "o pedido valeu por uma leitura");
     }
 }

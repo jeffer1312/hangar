@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import fixtures from './assistantLook.fixtures.json';
 import {
-  assistantLookColors, assistantLookLink, defaultLookChange, moveLookPiece, parseAssistantLookView, shownLookPieces, toggleLookPiece,
+  assistantLookColors, assistantLookLink, defaultLookChange, moveLookPiece, parseAssistantLookView, personalityLength, shownLookPieces, toggleLookPiece,
   type AssistantLook, type AssistantLookPiece, type AssistantLookTone,
 } from './assistantLook';
 
@@ -49,11 +49,15 @@ describe('peças', () => {
 
   it('o padrão religa as peças na ordem de fábrica e não mexe na que este app não desenha', () => {
     const change = defaultLookChange(look);
-    expect(change).toMatchObject({ character: 'orb', accent: '#7c87e8', surface: 'auto', background: null });
+    expect(change).toMatchObject({ character: 'orb', accent: '#7c87e8', surface: 'auto', background: null, personality: 'direct' });
     expect(ids(change.pieces!)).toEqual(['needs_you', 'to_open', 'reply', 'agenda']);
     expect(shownLookPieces(change.pieces!)).toHaveLength(3);
     expect(change.pieces![3]).toBe(look.pieces[0]);
   });
+});
+
+it('o texto da personalidade conta caracteres como o servidor', () => {
+  expect(personalityLength('olá 🎉')).toBe(5);
 });
 
 describe('aparência guardada no aparelho', () => {

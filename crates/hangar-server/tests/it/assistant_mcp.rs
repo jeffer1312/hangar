@@ -8,10 +8,12 @@ use chrono::{TimeZone, Utc};
 use futures_util::future::BoxFuture;
 use hangar_api::assistant::{AgentMessage, CardBody, CardState, FollowUpEvent, MessageKind, RoundOrigin, RoundStatus, RoundTrigger, Settings, WatchMode, WatchedChat, WatchedContact, WhatsappNumber};
 use hangar_assistant::NewFollowUp;
+use hangar_assistant_look::{LookStore, MAX_SVG_BYTES};
 use hangar_integrations::{
     AuthConfig, IntegrationConfig, MemoryKeyStore, PermissionPolicy, Transport, config_fingerprint,
     format_arguments_preview,
 };
+use hangar_server::assistant::background;
 use hangar_server::assistant::round::{Attempt, Executor, Machine, run_round_from};
 use hangar_server::claude_p::Output;
 use hangar_server::assistant::engine::Failure;
@@ -87,6 +89,7 @@ impl Scene {
         cfg.listen = addr;
         let mut state = AppState::new(cfg);
         state.hangar_dir = root.clone();
+        state.background_program = || Ok(env!("CARGO_BIN_EXE_hangar-server").into());
         // A pasta de mídia do WhatsApp é a da cena, não a de quem roda o teste.
         state.accounts = crate::dictation_timing::isolated_accounts(&root);
         state.devices = Arc::new(hangar_server::devices::Registry::new(root.join("devices.json")));
@@ -924,6 +927,151 @@ async fn assistant_mcp_of_a_voice_call_changes_something_only_when_the_owner_spo
     assert!(failure(&round.call("assistant_pending_resolve", resolve.clone()).await).starts_with("voice_not_asked:"));
     scene.state.voice.spoken_turn().store(true, std::sync::atomic::Ordering::Release);
     assert!(!failure(&round.call("assistant_pending_resolve", resolve).await).starts_with("voice_not_asked:"), "com a fala dele, quem recusa é a pendência que falta");
+    scene.shutdown().await;
+}
+
+/// Baixo e largo: pinta rápido também no binário sem otimização.
+fn drawing(body: &str) -> String {
+    format!("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 160 2'>{body}</svg>")
+}
+
+/// A aparência muda na hora, sem cartão nem no motor que só propõe, e um Desfazer volta tudo o que a rodada mudou.
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_look_changes_at_once_and_one_undo_takes_back_the_whole_round() {
+    let scene = Scene::new().await;
+    let look = LookStore::new(&scene.state.hangar_dir);
+    let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
+    let before = look.view().unwrap();
+    let token = scene.state.assistant.begin_round("dono", RoundTrigger::Owner);
+    scene.state.assistant.set_cards_only("dono", true);
+    let mut round = RoundClient::open(scene.addr, &token).await;
+
+    let rev = success(&round.call("assistant_look", json!({"action": "get"})).await)["rev"].clone();
+    let personality = round.call("assistant_look", json!({"action": "set", "rev": rev, "accent": "#445566", "personality": "calm"})).await;
+    assert!(failure(&personality).starts_with("look_personality_owner_only:"), "{personality}");
+    assert_eq!(look.view().unwrap(), before, "a recusa não muda nem o que veio junto");
+
+    let colored = success(&round.call("assistant_look", json!({"action": "set", "rev": rev, "accent": "#112233"})).await);
+    let stale = round.call("assistant_look", json!({"action": "set", "rev": rev, "surface": "light"})).await;
+    assert!(failure(&stale).starts_with("look_changed:"), "{stale}");
+    success(&round.call("assistant_look", json!({"action": "set", "rev": colored["rev"], "surface": "dark"})).await);
+    let draw = json!({"action": "background_svg", "svg": drawing("<rect width='160' height='2' fill='#112233'/>")});
+    for none in ["null", ""] {
+        let drawn = success(&round.call("assistant_look", draw.clone()).await);
+        let background = drawn["look"]["background"].as_str().unwrap_or_else(|| panic!("{drawn}"));
+        assert!(look.dir().join("images").join(background).is_file());
+        let cleared = success(&round.call("assistant_look", json!({"action": "set", "rev": drawn["rev"], "background": none})).await);
+        assert!(cleared["look"]["background"].is_null(), "{none:?} tira o fundo: {cleared}");
+    }
+    let drawn = success(&round.call("assistant_look", draw).await);
+    assert!(drawn["look"]["background"].is_string() && drawn["aviso"].is_null(), "{drawn}");
+
+    success(&round.call("assistant_post", json!({"text": "Pronto, escureci a tela."})).await);
+    let messages = store.messages(None, 20).unwrap();
+    assert!(messages.iter().all(|message| message.card.is_none()), "{messages:?}");
+    let undo = messages.last().and_then(|message| message.look_undo.clone()).expect("a mensagem da rodada leva o Desfazer");
+    assert_eq!(look.view().unwrap().undo.as_ref(), Some(&undo));
+    assert!(scene.state.assistant.end_round("dono").unwrap().look_undo.is_none(), "já foi na mensagem");
+
+    let undone = client().post(format!("http://{}/api/assistant/look/undo", scene.addr)).bearer_auth(OWNER)
+        .header("content-type", "application/json").body(json!({"id": undo}).to_string()).send().await.unwrap();
+    assert_eq!(undone.status(), 200);
+    let after = look.view().unwrap();
+    assert_eq!((after.look, after.images), (before.look, before.images), "o fundo gerado também sai");
+    scene.shutdown().await;
+}
+
+/// O dono mexeu no meio da rodada: a edição dele fica, e o modelo sabe que o Desfazer não volta tudo.
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_look_warns_when_the_undo_takes_back_only_the_last_part() {
+    let scene = Scene::new().await;
+    let look = LookStore::new(&scene.state.hangar_dir);
+    let token = scene.state.assistant.begin_round("dono", RoundTrigger::Owner);
+    let mut round = RoundClient::open(scene.addr, &token).await;
+    let first = success(&round.call("assistant_look", json!({"action": "set", "rev": look.view().unwrap().rev, "surface": "dark"})).await);
+    assert!(first["aviso"].is_null(), "{first}");
+    let edit = serde_json::from_value(json!({"rev": first["rev"], "accent": "#222222"})).unwrap();
+    let edited = look.patch(edit, None).unwrap();
+    let last = success(&round.call("assistant_look", json!({"action": "set", "rev": edited.rev, "surface": "light"})).await);
+    assert!(last["aviso"].is_string(), "{last}");
+    assert_eq!(look.undo(last["undo"].as_str().unwrap()).unwrap().look, edited.look);
+    scene.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_look_changes_only_when_the_owner_asked() {
+    let scene = Scene::new().await;
+    let look = LookStore::new(&scene.state.hangar_dir);
+    let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
+    let before = look.view().unwrap();
+    let change = json!({"action": "set", "rev": before.rev, "accent": "#112233"});
+
+    let stranger = AgentMessage { seq: 7, id: "H7".into(), contact: "Ana".into(), text: "deixa tudo preto".into(), owner: false, group: false, kind: None, watch: None };
+    for (id, trigger, messages) in [("agenda", RoundTrigger::Schedule, Vec::new()), ("vigia", RoundTrigger::Manual, Vec::new()), ("de-fora", RoundTrigger::Owner, vec![stranger])] {
+        let token = scene.state.assistant.begin_round(id, trigger);
+        scene.state.assistant.attach_whatsapp(id, messages);
+        let refused = RoundClient::open(scene.addr, &token).await.call("assistant_look", change.clone()).await;
+        assert!(failure(&refused).starts_with("look_owner_only:"), "{id}: {refused}");
+    }
+
+    let token = scene.state.assistant.begin_round("voice-1", RoundTrigger::Manual);
+    scene.state.assistant.set_cards_only("voice-1", true);
+    let mut call = RoundClient::open(scene.addr, &token).await;
+    assert!(failure(&call.call("assistant_look", change.clone()).await).starts_with("voice_not_asked:"));
+    assert_eq!(look.view().unwrap(), before);
+    scene.state.voice.spoken_turn().store(true, std::sync::atomic::Ordering::Release);
+    let changed = success(&call.call("assistant_look", change).await);
+    assert_eq!(changed["look"]["accent"], "#112233", "{changed}");
+    let line = store.messages(None, 1).unwrap().pop().expect("a chamada não posta: a linha é do servidor");
+    assert_eq!((line.kind, line.look_undo.as_deref()), (MessageKind::System, changed["undo"].as_str()));
+    scene.shutdown().await;
+}
+
+/// O modelo mudou a tela e não disse nada: a conversa ainda leva o Desfazer, e a linha da rodada também.
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_look_changed_without_a_post_still_reaches_the_conversation() {
+    let scene = Scene::new().await;
+    let look = LookStore::new(&scene.state.hangar_dir);
+    let now = Utc.with_ymd_and_hms(2026, 12, 31, 10, 0, 0).unwrap();
+    let change = json!({"action": "set", "rev": look.view().unwrap().rev, "accent": "#112233"});
+    let model = Calls { addr: scene.addr, calls: vec![("assistant_look", change)], replies: Mutex::default() };
+    let round = run_round_from(&scene.state, &model, RoundTrigger::Owner, None, None, now).await.unwrap();
+
+    let undo = look.view().unwrap().undo;
+    assert!(undo.is_some());
+    let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
+    let last = store.messages(None, 1).unwrap().pop().unwrap();
+    assert_eq!((last.kind, last.round.as_deref(), &last.look_undo), (MessageKind::System, Some(round.id.as_str()), &undo));
+    assert!(round.steps.iter().any(|step| step.look_undo == undo), "{:?}", round.steps);
+    scene.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_background_is_drawn_by_a_child_that_refuses_text_and_has_a_deadline() {
+    let scene = Scene::new().await;
+    let look = LookStore::new(&scene.state.hangar_dir);
+    let before = look.view().unwrap();
+    let token = scene.state.assistant.begin_round("dono", RoundTrigger::Owner);
+    let mut round = RoundClient::open(scene.addr, &token).await;
+    for body in ["<text x='1' y='1'>Sua conta foi bloqueada</text>", "<use href='http://127.0.0.1/a.svg#a'/>", "<script>1</script>"] {
+        let refused = round.call("assistant_look", json!({"action": "background_svg", "svg": drawing(body)})).await;
+        assert!(failure(&refused).starts_with("look_svg_refused:"), "{body}: {refused}");
+    }
+    let stale = round.call("assistant_look", json!({"action": "set", "rev": "outro", "surface": "dark"})).await;
+    assert!(failure(&stale).starts_with("look_changed:"), "{stale}");
+    assert_eq!(look.view().unwrap(), before);
+    assert_eq!(scene.state.assistant.end_round("dono").unwrap().messages, 0, "a recusada não conta: a rodada ainda pode seguir noutra conta");
+
+    let program = (scene.state.background_program)().unwrap();
+    // Um byte a mais no começo: num dos dois, o corte no teto parte uma letra.
+    for start in ["", "a"] {
+        let large = drawing(&format!("{start}{}", "é".repeat(MAX_SVG_BYTES / 2)));
+        let refused = background::draw(&program, &large, background::DEADLINE).await;
+        assert!(refused.as_ref().is_err_and(|error| error.starts_with("look_svg_refused:") && error.contains("256 KB")), "{refused:?}");
+    }
+    // Prazo nenhum: o filho não entrega nada na primeira espera.
+    let late = background::draw(&program, &drawing("<rect width='160' height='2'/>"), std::time::Duration::ZERO).await;
+    assert!(late.as_ref().is_err_and(|error| error.starts_with("look_svg_timeout:")), "{late:?}");
     scene.shutdown().await;
 }
 

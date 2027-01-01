@@ -32,7 +32,7 @@ import {
   Button, Collapse, Disclosure, HoldButton, Marquee, PageCard, PingRing, Reveal, SavedIndicator, Shimmer, Spark, Tap, Toggle, useCountUp, usePalette,
   type Palette, type SaveState,
 } from './AssistantPageParts';
-import { errorCode, errorStatus, formatBudget, markAssistantRunning, refreshAssistantBeta, useAssistantLive } from './model';
+import { DEBOUNCE_MS, errorCode, errorStatus, formatBudget, markAssistantRunning, refreshAssistantBeta, useAssistantLive } from './model';
 import {
   WEEK_ORDER, activityLine, activityTime, daysText, machineIcon, moveAssistant, nextRunPhrase, turnOffAssistant, turnOnAssistant,
   unreachableMachines, weekStat, weekdayName,
@@ -66,7 +66,6 @@ const FEATURED: Record<AssistantIntegrationLogo, () => string> = {
 const HANGAR = 'Hangar';
 const HANGAR_GLYPH = '⌘';
 const SAVED_MS = 1600;
-const DEBOUNCE_MS = 700;
 
 const pick = (from: AssistantSettings, patch: AssistantSettingsInput) =>
   Object.fromEntries(Object.keys(patch).map((k) => [k, from[k as keyof AssistantSettings]])) as Partial<AssistantSettings>;

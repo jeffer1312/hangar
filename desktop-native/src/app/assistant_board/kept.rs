@@ -17,7 +17,7 @@ impl Hangar {
                 crate::log_line(&format!("assistant: kept presentations unreadable: {error}"));
                 tr("invalid_response")
             }));
-            this.assistant.board.kept.finish(seq, list);
+            if let Err(error) = this.assistant.board.kept.refresh(seq, list) { crate::log_line(&format!("assistant: kept presentations not refreshed: {error}")); }
         });
     }
 

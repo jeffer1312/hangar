@@ -482,7 +482,10 @@ function PrGroup({ server, prs, rowOf, linked, handlers, onClear, open, onToggle
       put({ detail });
       // Se o PR segue pronto, a recusa que acabou de chegar é a única a dizer por que não mesclou: ela sai na leitura seguinte.
       if (how !== 'merged' || !canMergeReview(detail)) forgetMergeError(server.id, p.id);
-    } catch (e) { put({ error: errorText(e) }); }
+    } catch (e) {
+      // A releitura automática que falha não tira da tela o que já foi lido; a falha fica no diário do `apiFetch`.
+      setReads((r) => how === 'quiet' && detailOf(r[p.link!]) ? r : { ...r, [p.link!]: { error: errorText(e) } });
+    }
   }, [server]);
   useEffect(() => { for (const p of prs) if (!reads[p.link!]) void read(p); }, [prs, reads, read]);
   // O botão de mesclar aparece sozinho quando o PR se resolve, também depois de um CI refeito. A leitura que falhou entra junto.

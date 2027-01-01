@@ -695,6 +695,7 @@ impl Hangar {
                 filtered: Vec::new(),
                 open_pendings: None,
                 done: None,
+                look_undo: None,
             },
             hangar_api::assistant::Message {
                 id: "m-sup".into(),
@@ -710,6 +711,7 @@ impl Hangar {
                 filtered: Vec::new(),
                 open_pendings: None,
                 done: None,
+                look_undo: None,
             },
             hangar_api::assistant::Message {
                 id: "m-open".into(),
@@ -725,6 +727,7 @@ impl Hangar {
                 filtered: Vec::new(),
                 open_pendings: None,
                 done: None,
+                look_undo: None,
             },
         ];
 
