@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { acceptPair, isReachRefusal, parsePairLink, type AggSession, type PairAccepted, type PairLevel, type Server } from '@hangar/core';
 import { Sheet } from '../../ui/Sheet';
@@ -131,12 +131,12 @@ export function PairAcceptSheet({ target, onClose }: { target: PairAcceptTarget 
 
   return (
     <Sheet open={!!target} sizes={['auto', 'large']} onDismiss={onClose} scrollable>
-      <View style={styles.inner}>
+      <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={styles.inner}>
         <Text style={[styles.titulo, { color: theme.tokens.text.primary }]} accessibilityRole="header">
           {target?.name ? m.native_par_titulo_sessao({ sessao: target.name }) : m.native_par_titulo()}
         </Text>
         {corpo}
-      </View>
+      </ScrollView>
     </Sheet>
   );
 }

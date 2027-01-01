@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Platform, Pressable, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
@@ -450,7 +450,7 @@ export function CompanyInvitesSheet() {
       }}
       scrollable
     >
-      <View style={styles.sheetInner}>
+      <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={styles.sheetInner}>
         <Text style={[styles.sheetTitle, { color: theme.tokens.text.primary }]} accessibilityRole="header">
           {responding ? m.company_inbox_accept_title() : m.company_inbox_title()}
         </Text>
@@ -653,7 +653,7 @@ export function CompanyInvitesSheet() {
             ) : null}
           </>
         )}
-      </View>
+      </ScrollView>
     </Sheet>
   );
 }
