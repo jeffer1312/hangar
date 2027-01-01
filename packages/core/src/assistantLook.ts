@@ -91,8 +91,8 @@ export function defaultLookChange(look: AssistantLook): AssistantLookChange {
   return { character: 'orb', accent: ASSISTANT_LOOK_ACCENTS[0], surface: 'auto', background: null, pieces: [...factory, ...look.pieces.filter((p) => !known(p))] };
 }
 
-/** Cores opacas `#rrggbb`: `text` e `muted` sobre `background`, e `buttonText` sobre `button`, ficam em 4,5:1 ou mais com qualquer destaque. */
-export interface AssistantLookColors { background: string; border: string; text: string; muted: string; button: string; buttonText: string }
+/** Cores opacas `#rrggbb`: `text`, `muted` e `warning` sobre `background`, e `buttonText` sobre `button`, ficam em 4,5:1 ou mais com qualquer destaque. */
+export interface AssistantLookColors { background: string; border: string; text: string; muted: string; button: string; buttonText: string; warning: string }
 
 const WHITE = 0xffffff;
 const BLACK = 0x000000;
@@ -135,6 +135,7 @@ export function assistantLookColors(accentHex: string, tone: AssistantLookTone):
   return {
     background: hex(background), border: hex(mix(text, 12, mix(accent, 30, base))), text: hex(text), muted: hex(mix(text, 62, background)),
     button: hex(button), buttonText: hex(contrast(WHITE, button) >= 4.5 ? WHITE : BLACK),
+    warning: hex(toward(dark ? 0xff9f0a : 0xb25e00, dark ? WHITE : BLACK, (color) => contrast(color, background) >= 4.5)),
   };
 }
 /** O destaque como texto sobre a peça (link, ação sem fundo), também em 4,5:1 ou mais. */

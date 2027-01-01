@@ -17,7 +17,7 @@ export function useLookPalette({ accent, surface }: Pick<AssistantLook, 'accent'
     const link = assistantLookLink(accent, tone);
     return {
       s1: c.background, s2: over(0.06), s3: over(0.1), canvas: over(0.05), line: withAlpha(c.muted, 0.26), line2: c.border, ink: c.text, sub: c.muted, ter: c.muted,
-      acc: c.button, acc2: link, onAcc: c.buttonText, ok: base.status.success, warn: base.status.warning, danger: base.status.error,
+      acc: c.button, acc2: link, onAcc: c.buttonText, ok: base.status.success, warn: c.warning, danger: base.status.error,
       accA: (a) => withAlpha(c.button, a), accentText: link,
       tokens: { ...base, text: { ...base.text, primary: c.text, secondary: c.muted, muted: c.muted }, accent: { ...base.accent, base: c.button } },
     };
