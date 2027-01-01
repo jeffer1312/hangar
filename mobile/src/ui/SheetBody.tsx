@@ -14,11 +14,10 @@ export function SheetBody({ tall = false, footer, children }: { tall?: boolean; 
   const { height } = useWindowDimensions();
   const max = tallSheetHeight(height);
   const bottom = Math.max(insets.bottom, theme.base.space[4]);
-  // Deslocamento calculado, e não medido: a folha encosta no fim da tela, e a medida sairia errada com ela ainda subindo.
   return (
     <View>
       {/* `key`: desligado com o teclado aberto, ele deixaria o espaço do teclado na folha. */}
-      <KeyboardAvoidingView key={tall ? 'tall' : 'auto'} behavior="padding" keyboardVerticalOffset={height - max} enabled={tall} style={tall ? { height: max } : { maxHeight: max }}>
+      <KeyboardAvoidingView key={tall ? 'tall' : 'auto'} behavior="padding" automaticOffset enabled={tall} style={tall ? { height: max } : { maxHeight: max }}>
         <ScrollView style={!tall && styles.fit} contentContainerStyle={[styles.content, !footer && { paddingBottom: bottom }]}
           nestedScrollEnabled alwaysBounceVertical={false} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
           {children}

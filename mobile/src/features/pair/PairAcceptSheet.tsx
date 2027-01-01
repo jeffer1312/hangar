@@ -28,6 +28,10 @@ export function PairAcceptSheet({ target, onClose }: { target: PairAcceptTarget 
   const [feito, setFeito] = useState<PairAccepted | null>(null);
   // Cada abertura (e a desmontagem) vira a época: resposta de tentativa de outra época não mexe no formulário e chega como aviso.
   const epoca = useRef(0);
+  // O que a folha mostra enquanto desce, já sem `target`.
+  const last = useRef(target);
+  if (target) last.current = target;
+  const shown = last.current;
 
   useEffect(() => {
     // Fechar não limpa: a folha desce com o que mostrava, e a próxima abertura zera.
@@ -44,7 +48,7 @@ export function PairAcceptSheet({ target, onClose }: { target: PairAcceptTarget 
     // A lista de sessões muda a cada atualização: só abrir (ou trocar de sessão/máquina) zera o formulário.
   }, [!!target, target?.server.id, target?.name]);
 
-  const vivas = (target?.sessions ?? []).filter((s) => s.state !== 'dead' && !s.outside);
+  const vivas = (shown?.sessions ?? []).filter((s) => s.state !== 'dead' && !s.outside);
   const sessao = escolhida ? vivas.find((s) => s.name === escolhida) ?? null : null;
   const valido = parsePairLink(link) !== null;
   const torto = link.trim() !== '' && !valido;
@@ -101,7 +105,7 @@ export function PairAcceptSheet({ target, onClose }: { target: PairAcceptTarget 
           style={[styles.campo, { color: theme.tokens.text.primary, backgroundColor: superficie(theme, 0.8), borderColor: theme.tokens.border.subtle }]}
         />
         {torto ? texto(m.erro_par_link_invalido(), theme.tokens.status.error, true) : null}
-        {target?.name ? null : (
+        {shown?.name ? null : (
           <>
             <Text style={[styles.secao, { color: theme.tokens.text.secondary }]}>{m.native_par_qual_sessao()}</Text>
             {vivas.length === 0 ? texto(m.native_par_sem_sessao(), theme.tokens.text.muted) : (
@@ -142,7 +146,7 @@ export function PairAcceptSheet({ target, onClose }: { target: PairAcceptTarget 
     <Sheet open={!!target} onDismiss={onClose}>
       <SheetBody key={feito ? 'done' : 'form'} tall={!feito} footer={footer}>
         <Text style={[styles.titulo, { color: theme.tokens.text.primary }]} accessibilityRole="header">
-          {target?.name ? m.native_par_titulo_sessao({ sessao: target.name }) : m.native_par_titulo()}
+          {shown?.name ? m.native_par_titulo_sessao({ sessao: shown.name }) : m.native_par_titulo()}
         </Text>
         {corpo}
       </SheetBody>
