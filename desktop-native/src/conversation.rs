@@ -31,7 +31,7 @@ impl View {
         Self {
             tasks,
             merge_thinking: look == ToolLook::Tree,
-            every_run_groups: matches!(look, ToolLook::Terminal | ToolLook::ClaudeDesktop),
+            every_run_groups: matches!(look, ToolLook::Terminal | ToolLook::ClaudeDesktop | ToolLook::Steps),
             filter_child_chatter: false,
             show_internal: false,
         }
@@ -1218,7 +1218,7 @@ mod tests {
         let running = vec![ev("thinking", "t1"), call("a", "1", "Bash"), call("b", "2", "Read"), call("c", "3", "Grep"), call("run", "toolu_4", GOAL),
             call("d", "5", "Bash"), ev("thinking", "t2"), call("e", "6", "Read")];
         let done = running.iter().cloned().chain([answered("r", "toolu_4", "concluído: ok")]).collect::<Vec<_>>();
-        for look in [ToolLook::Terminal, ToolLook::Classic, ToolLook::Chips, ToolLook::Tree, ToolLook::ClaudeDesktop] {
+        for look in [ToolLook::Terminal, ToolLook::Classic, ToolLook::Chips, ToolLook::Tree, ToolLook::ClaudeDesktop, ToolLook::Steps] {
             let view = View::for_look(look, false);
             for (events, result) in [(&running, None), (&done, Some(8))] {
                 let items = super::build(events, view, &HashSet::new());
@@ -1778,7 +1778,7 @@ mod tests {
     fn blank_thinking_does_not_become_phantom_tool() {
         let blank = ChatEvent { kind: "thinking".into(), id: "t0".into(), text: Some("   \n ".into()), ..Default::default() };
         let events = vec![blank.clone(), call("c1", "k1", "Read"), answered("r1", "k1", "ok")];
-        for look in [ToolLook::Classic, ToolLook::Chips, ToolLook::Tree, ToolLook::Terminal, ToolLook::ClaudeDesktop] {
+        for look in [ToolLook::Classic, ToolLook::Chips, ToolLook::Tree, ToolLook::Terminal, ToolLook::ClaudeDesktop, ToolLook::Steps] {
             let view = View::for_look(look, false);
             let only_blank = super::build(std::slice::from_ref(&blank), view, &HashSet::new());
             assert!(only_blank.is_empty(), "pensamento vazio não pode virar item em {look:?}");

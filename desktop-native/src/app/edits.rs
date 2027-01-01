@@ -82,7 +82,7 @@ pub(super) fn painted(call: &ChatEvent, edits: &[Edit], cx: &App) -> Painted {
 }
 
 /// O caminho com o nome do arquivo em destaque; quem encolhe é a pasta.
-fn path_label(path: &str) -> Div {
+pub(super) fn path_label(path: &str) -> Div {
     let (dir, base) = path.rsplit_once('/').map_or(("", path), |(dir, base)| (dir, base));
     div().flex_1().min_w_0().flex().items_center().gap(px(6.)).font_family(theme::MONO).text_size(px(12.))
         .child(crate::fileicons::citation_icon(base))

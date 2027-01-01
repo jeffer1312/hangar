@@ -264,6 +264,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   altura da linha não pode depender das vizinhas: a lista é virtual e não mede de novo quando elas mudam; só o arredondamento das pontas
   depende. A faixa acima da caixa de mensagem usa o mesmo tom e encaixa atrás dela (`bar_tucked`). Nada disso vale para quem ficou no
   visual anterior (`before_themes`). [Motivo](#trabalho-do-agente-num-tom-só-na-conversa-31122026).
+- **No estilo Etapas (`ToolLook::Steps`, `app/steps_look.rs`), cada etapa diz em palavras o que foi feito, e nunca mostra código como nome.**
+  Bloco com pensamento mantém "Pensou N×", as abas e o "Copiar raciocínio", iguais aos do Claude e da Árvore. Resultado que é dado vira campos
+  (`app/readable.rs`), sempre com o original a um clique. Edição, memória, arquivo, pergunta e permissão abrem nos visualizadores de todos os
+  estilos. [Motivo](#estilo-etapas-na-conversa-do-computador-01012027).
 - **O rodapé da conversa é uma linha só: branch, revisão, contexto e conta** (`lean_composer`). Item novo entra no "+" da caixa (o que vai na
   mensagem), no "⋯" (o que abre um painel) ou no cartão do anel de contexto (medida da sessão); na linha, só enquanto pede atenção. Nota, grupo,
   mods, tarefas e agentes dividem a bandeja acima da caixa. Central, conversa nova, prévias e o visual anterior ficam fora.
@@ -4048,6 +4052,19 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
   filhas agrupados na pílula, eles também não abrem o painel; aparecem com a entrega parada, com um comando recusado por haver fila e na
   prévia da aba, que não tem a pílula.
 - **Sem prova ainda.** Clique e ponteiro, fundo com imagem e os visuais Chips, Claude Desktop e Árvore não foram vistos no app.
+
+## Estilo Etapas na conversa do computador (01/01/2027)
+
+- **Pedido.** O dono quer menos estilos de conversa e um padrão mais bonito e legível para quem não programa. O Etapas entrou ao lado dos
+  outros, sem mudar quem já escolheu um; a retirada dos demais fica para depois do uso dele. O Terminal não muda.
+- **Como se escolheu.** Ele montou a conversa peça por peça num protótipo e aprovou o resultado no app, com vídeo sobre conversas reais.
+- **A estrutura é a do Claude e da Árvore.** A primeira versão trocou "Pensou N×" por "Trabalhou por X" e tirou as abas e o "Copiar
+  raciocínio". Ele reprovou: a contagem diz quanto o agente pensou. Bloco sem pensamento é que mostra a duração no título.
+- **Resultado em campos.** JSON vira campos com nome, também quando o comando escreve texto antes ou depois dele (`exit=0`). O original
+  fica em "Ver dados originais", porque a conversão omite campo vazio e corta lista longa.
+- **Descartado.** Mostrar a primeira linha do script como nome da etapa: não diz nada a quem não programa.
+- **Só no computador.** O celular ficou de fora a pedido dele.
+- **Sem prova ainda.** Cartão da lista de tarefas, tema Claude, pensamento aberto por padrão, o texto copiado e Windows.
 
 ## Folha única como opção, e paleta nova do Claro (30/12/2026)
 

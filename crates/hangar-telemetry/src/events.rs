@@ -555,7 +555,7 @@ pub const SETTINGS: &[(&str, &[&str])] = &[
     ("code_font", &["jetbrains_mono", "system", "custom"]),
     // Comparado ao tamanho de fábrica do cliente: menor, igual ou maior.
     ("text_size", &["small", "normal", "large"]),
-    ("tool_look", &["classic", "chips", "tree", "terminal", "claude_desktop"]),
+    ("tool_look", &["classic", "chips", "tree", "terminal", "claude_desktop", "steps"]),
     ("thinking_tools", &["none", "search", "all"]),
     ("thinking_collapsed", ON_OFF),
     ("task_list", ON_OFF),

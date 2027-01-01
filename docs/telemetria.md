@@ -243,7 +243,7 @@ o aviso. Se um celular ou PC alternar entre três máquinas no mesmo dia, pode a
 | `code_font` | `jetbrains_mono`, `system`, `custom` | PC |
 | `text_size` | `small`, `normal`, `large`: menor, igual ou maior que o tamanho de fábrica do app | PC, celular |
 | `compact_style` | `on`, `off`: a aparência é a do atalho "Estilo compacto" | PC |
-| `tool_look` | `classic`, `chips`, `tree`, `terminal`, `claude_desktop` | PC, celular |
+| `tool_look` | `classic`, `chips`, `tree`, `terminal`, `claude_desktop`, `steps` (só PC) | PC, celular |
 | `thinking_tools` | `none`, `search`, `all` | PC, celular |
 | `thinking_collapsed`, `task_list`, `table_chart` | `on`, `off` | PC (`task_list` e `table_chart` também no celular) |
 | `ask_highlight` | `accent`, `amber` | PC, celular |

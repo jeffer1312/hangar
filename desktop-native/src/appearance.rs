@@ -175,7 +175,7 @@ pub enum Reading { Auto, None, Text, Sheet }
 /// raciocínio dentro do grupo, o desenho do terminal do Claude Code ou a linha de resumo do Claude Desktop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ToolLook { Classic, Chips, Tree, Terminal, ClaudeDesktop }
+pub enum ToolLook { Classic, Chips, Tree, Terminal, ClaudeDesktop, Steps }
 
 /// Preferência gravada que não muda mais nada: as chamadas entram sempre no grupo do pensamento.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
