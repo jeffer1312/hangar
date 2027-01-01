@@ -5,7 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Path } from 'react-native-svg';
 import { StyleSheet } from 'react-native-unistyles';
 import {
-  ASSISTANT_LOOK_ACCENTS, knownLookPieces, toggleLookPiece, type AssistantLook, type AssistantLookChange, type AssistantLookView, type Server,
+  ASSISTANT_LOOK_ACCENTS, knownLookPieces, toggleLookPiece, type AssistantLook, type AssistantLookView, type Server,
 } from '@hangar/core';
 import { Sheet } from '../../ui/Sheet';
 import { HangarMark } from '../../ui/HangarMark';
@@ -50,7 +50,6 @@ function LookSheetBody({ server, look, view, error, undo }: Props) {
   const insets = useSafeAreaInsets();
   const ready = (ASSISTANT_LOOK_ACCENTS as readonly string[]).includes(look.accent);
   const [free, setFree] = useState(!ready);
-  const change = (next: (look: AssistantLook) => AssistantLookChange) => changeAssistantLook(server, next);
   return <GestureHandlerRootView style={styles.fill}>
     <ScrollView contentContainerStyle={[styles.body, { paddingBottom: insets.bottom + 24 }]}>
       <Text style={[styles.heading, { color: p.ink }]} accessibilityRole="header">{m.assistant_look_title()}</Text>
@@ -62,7 +61,7 @@ function LookSheetBody({ server, look, view, error, undo }: Props) {
           const on = look.character === id;
           const name = CHARACTER_NAMES[id]();
           return <View key={id} style={styles.characterSlot}>
-            <Tap role="radio" checked={on} label={name} onPress={() => { if (on) return; haptic.selection(); change(() => ({ character: id })); }}>
+            <Tap role="radio" checked={on} label={name} onPress={() => { if (on) return; haptic.selection(); changeAssistantLook(server, 'character', () => ({ character: id })); }}>
               <View style={[styles.cell, { backgroundColor: p.s2, borderColor: p.line }]}>
                 {id === 'orb' ? <HangarMark size={34} color={look.accent} /> : <LookImage server={server} image={id} fit="contain" style={styles.cellImage} />}
               </View>
@@ -76,19 +75,19 @@ function LookSheetBody({ server, look, view, error, undo }: Props) {
       <Section title={m.assistant_look_color()} />
       <View style={styles.swatches} accessibilityRole="radiogroup" accessibilityLabel={m.assistant_look_color()}>
         {ASSISTANT_LOOK_ACCENTS.map((accent) => <Swatch key={accent} label={ACCENT_NAMES[accent]()} on={look.accent === accent}
-          onPress={() => { haptic.selection(); setFree(false); if (look.accent !== accent) change(() => ({ accent })); }}>
+          onPress={() => { haptic.selection(); setFree(false); if (look.accent !== accent) changeAssistantLook(server, 'accent', () => ({ accent })); }}>
           <View style={[styles.swatch, { backgroundColor: accent }]} />
         </Swatch>)}
         <Swatch label={m.assistant_look_color_free()} on={!ready} onPress={() => { haptic.selection(); setFree((v) => !v); }}>
           <Svg width={SWATCH} height={SWATCH} viewBox="0 0 36 36">{WHEEL.map((w) => <Path key={w.color} d={w.d} fill={w.color} />)}</Svg>
         </Swatch>
       </View>
-      <Collapse open={free}><ColorPicker value={look.accent} onChange={(accent) => change(() => ({ accent }))} /></Collapse>
+      <Collapse open={free}><ColorPicker value={look.accent} onChange={(accent) => changeAssistantLook(server, 'accent', () => ({ accent }))} /></Collapse>
 
       <Section title={m.assistant_look_pieces()} />
       {knownLookPieces(look.pieces).map((piece) => <View key={piece.id} style={styles.piece}>
         <Text style={[styles.pieceName, { color: p.ink }]}>{PIECE_NAMES[piece.id]()}</Text>
-        <Toggle large value={piece.on} label={PIECE_NAMES[piece.id]()} onChange={(on) => change((l) => ({ pieces: toggleLookPiece(l.pieces, piece.id, on) }))} />
+        <Toggle large value={piece.on} label={PIECE_NAMES[piece.id]()} onChange={(on) => changeAssistantLook(server, `on:${piece.id}`, (l) => ({ pieces: toggleLookPiece(l.pieces, piece.id, on) }))} />
       </View>)}
 
       <View style={styles.reset}>

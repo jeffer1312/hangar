@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { useUnistyles } from 'react-native-unistyles';
-import { assistantLookColors, themeDark, themeLight, type AssistantLook } from '@hangar/core';
-import { accentText, withAlpha } from '../config/colors';
+import { assistantLookColors, assistantLookLink, themeDark, themeLight, type AssistantLook } from '@hangar/core';
+import { withAlpha } from '../config/colors';
 import type { Palette } from './AssistantPageParts';
 
 /** As cores das peças pela Aparência. */
@@ -14,7 +14,7 @@ export function useLookPalette({ accent, surface }: Pick<AssistantLook, 'accent'
     // Peça clara no app escuro, ou o contrário: o verde e o vermelho também precisam ser os do fundo dela.
     const base = tone === appTone ? theme.tokens : tone === 'dark' ? themeDark : themeLight;
     const over = (a: number) => withAlpha(c.text, a);
-    const link = accentText(accent, tone === 'dark');
+    const link = assistantLookLink(accent, tone);
     return {
       s1: c.background, s2: over(0.06), s3: over(0.1), canvas: over(0.05), line: withAlpha(c.muted, 0.26), line2: c.border, ink: c.text, sub: c.muted, ter: c.muted,
       acc: c.button, acc2: link, onAcc: c.buttonText, ok: base.status.success, warn: base.status.warning, danger: base.status.error,

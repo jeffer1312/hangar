@@ -4,7 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { useShallow } from 'zustand/react/shallow';
 import {
   assistantDraftText, cutText, errorText, isAssistantCardExpired, isAssistantCardSuperseded, listKeptPresentations, moveLookPiece, plainMarkdown, shownLookPieces, waitsForUser,
-  type AggSession, type AssistantCard, type AssistantLook, type AssistantLookPieceId, type AssistantLookView, type AssistantMessage, type AssistantPending,
+  type AggSession, type AssistantCard, type AssistantInboxGroup, type AssistantLook, type AssistantLookPieceId, type AssistantLookView, type AssistantMessage, type AssistantPending,
   type KeptPresentation, type Server,
 } from '@hangar/core';
 import { router } from 'expo-router';
@@ -20,9 +20,10 @@ import { AssistantCharacter, LookImage } from './AssistantCharacter';
 import { Button, PiecePalette } from './AssistantPageParts';
 import { Balloon, LookNotice, PlainRow, type PieceContent } from './BoardParts';
 import { doneTitle } from './DoneCard';
+import { useInbox, type Decided } from './inbox';
 import { changeAssistantLook, fixAssistantLook, retryAssistantLook } from './look';
 import { useLookPalette } from './lookPalette';
-import { counted, useAssistantLive, useAssistantPendings, useAssistantSnapshot } from './model';
+import { counted, useAssistantLive, useAssistantSnapshot } from './model';
 import type { BatchDismissResult } from './OpenCardsList';
 import { AskRow, inLine, InboxLine, OwedRow, PendingDetail, SingleRow, StaleRow, usePendingInbox, type InboxHandlers, type RowProps } from './PendingInbox';
 import { PieceList } from './PieceList';
@@ -37,6 +38,12 @@ export const PIECE_NAMES: Record<AssistantLookPieceId, () => string> = {
 const PIECE_EMPTY: Record<AssistantLookPieceId, () => string> = {
   needs_you: m.assistant_board_needs_you_empty, to_open: m.assistant_board_to_open_empty, reply: m.assistant_board_reply_empty,
 };
+/** A peça que mostra cada grupo de "Esperando você". */
+const PIECE_OF: Record<AssistantInboxGroup, AssistantLookPieceId> = {
+  asks: 'needs_you', singles: 'needs_you', owed: 'needs_you', stale: 'needs_you', prs: 'to_open', replies: 'reply',
+};
+const NO_DECIDED: Record<string, Decided> = {};
+const sessionKey = (serverId: string, name: string) => `${serverId}::${name}`;
 /** Guardada não some depois de vista: ficam as mais novas, e as outras se abrem de dentro de qualquer uma. */
 const PRESENTATIONS_SHOWN = 5;
 const SPOKEN_MAX = 220;
@@ -74,30 +81,25 @@ export function AssistantBoard({ server, look, view, lookError, running, offline
   /** Abre a conversa; com um cartão, nele. */
   onTalk: (cardId?: string) => void;
 }) {
-  const inbox = usePendingInbox(server, onBatchDismissed, active);
-  const { asks, singles, owed, stale, replies, prs, leaving, rowOf, linked, clear, ready, error, load } = inbox;
+  const shown = shownLookPieces(look.pieces);
+  const inbox = usePendingInbox(server, onBatchDismissed, active, (group) => shown.some((p) => p.id === PIECE_OF[group]));
+  const { asks, singles, owed, stale, replies, prs, rowOf, linked, clear, ready, error, load } = inbox;
   const presentations = usePresentations(server, active);
   const identities = useContext(SuggestionIdentities);
   const rows = useSessions(useShallow((s) => waiting(listedRows(s.rows))));
-  const known = useAssistantPendings(server.id);
+  const decided = useInbox((s) => s.decided[server.id]) ?? NO_DECIDED;
   const sessions = useMemo(() => {
-    const keyOf = (p: AssistantPending) => {
-      const ref = p.ask?.session ?? p.session;
+    const keyOf = (ref: string | null) => {
       const to = ref ? sessionTarget(ref, server.id, server.id, identities) : null;
-      return to ? `${to.serverId}::${to.name}` : '';
+      return to ? sessionKey(to.serverId, to.name) : '';
     };
     // A que uma pendência já pergunta aparece uma vez só, com os botões de resposta.
-    const asked = new Set([...asks, ...singles, ...owed, ...stale, ...leaving].map(keyOf));
-    // Respondida, resolvida ou adiada: a sessão parada no mesmo ponto só volta quando andar de novo.
-    const decided = new Map<string, number>();
-    for (const p of Object.values(known)) {
-      if (p.state !== 'open' && p.state !== 'working') decided.set(keyOf(p), Math.max(decided.get(keyOf(p)) ?? 0, Date.parse(p.updated_at) / 1000));
-    }
-    return rows.filter((s) => {
-      const key = `${s.serverId}::${s.name}`;
-      return !asked.has(key) && !(s.last_activity && s.last_activity <= (decided.get(key) ?? 0));
-    });
-  }, [rows, asks, singles, owed, stale, leaving, known, server.id, identities]);
+    const asked = new Set([...asks, ...singles, ...owed, ...stale].map((p) => keyOf(p.ask?.session ?? p.session)));
+    // A que a pessoa já decidiu aqui some só enquanto está parada no ponto que ela viu.
+    const seen = Object.values(decided).flatMap((d) => d.seen.filter((s) => sessionKey(s.serverId, s.name) === keyOf(d.session)));
+    return rows.filter((s) => !asked.has(sessionKey(s.serverId, s.name))
+      && !seen.some((x) => x.serverId === s.serverId && x.name === s.name && x.question === s.question && x.last_activity === s.last_activity));
+  }, [rows, asks, singles, owed, stale, decided, server.id, identities]);
 
   const of = (p: AssistantPending) => ({ server, pending: p, row: rowOf(p), handlers, ...linked(p) });
   const retryInbox = () => void load();
@@ -139,11 +141,15 @@ export function AssistantBoard({ server, look, view, lookError, running, offline
   const balloon = offline ? m.assistant_board_offline({ machine: server.label })
     : running ? (reading ? m.assistant_board_reading({ names: reading }) : m.assistant_board_working())
     : !news ? summary : moved ? `${summary}\n${news}` : news;
-  // No Android quem fala é a região viva do próprio balão.
-  useEffect(() => { if (news && Platform.OS === 'ios') AccessibilityInfo.announceForAccessibility(news); }, [news]);
+  // No Android quem fala é a região viva do próprio balão. Com a tela coberta, a fala espera ela voltar.
+  const announced = useRef('');
+  useEffect(() => {
+    if (Platform.OS !== 'ios' || !active || news === announced.current) return;
+    announced.current = news;
+    if (news) AccessibilityInfo.announceForAccessibility(news);
+  }, [active, news]);
 
-  const move = (id: string, to: number) => changeAssistantLook(server, (l) => ({ pieces: moveLookPiece(l.pieces, id, to) }));
-  const shown = shownLookPieces(look.pieces);
+  const move = (id: string, to: number) => changeAssistantLook(server, `place:${id}`, (l) => ({ pieces: moveLookPiece(l.pieces, id, to) }));
   return <BoardFrame server={server} look={look} active={active} balloon={balloon} onTalk={() => onTalk(card?.id)}
     notices={<LookNotices server={server} view={view} error={lookError} />}
     pieces={shown.map((p): PieceContent => ({ id: p.id, title: PIECE_NAMES[p.id](), empty: PIECE_EMPTY[p.id](), ...content[p.id] }))} onMove={move} />;

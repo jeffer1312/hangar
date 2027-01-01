@@ -26,6 +26,8 @@ const entry = () => useAssistantLook.getState().byServer.casa;
 const onDisk = () => JSON.parse(phone.get('assistant.look.v1') ?? '{}');
 let undo: (body: Record<string, unknown>) => Response;
 let read: () => Response;
+/** Uma volta inteira da fila: o que a resposta já lida ainda ia gravar, gravou. */
+const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
 const down = () => json({ detail: { code: 'look_unavailable', msg: 'x' } }, 500);
 
 beforeEach(async () => {
@@ -51,7 +53,7 @@ beforeEach(async () => {
 afterEach(() => { vi.restoreAllMocks(); _resetApiEnvForTests(); });
 
 it('toques seguidos gravam na ordem, cada um sobre o anterior', async () => {
-  for (const accent of ['#ff7a59', '#2ec4b6', '#f0b429']) changeAssistantLook(casa, () => ({ accent }));
+  for (const accent of ['#ff7a59', '#2ec4b6', '#f0b429']) changeAssistantLook(casa, 'accent', () => ({ accent }));
   await vi.waitFor(() => expect(entry().jobs).toEqual([]));
   expect(sent).toEqual([{ rev: 'r', accent: '#ff7a59' }, { rev: 'r+', accent: '#2ec4b6' }, { rev: 'r++', accent: '#f0b429' }]);
   expect(entry().view?.look.accent).toBe('#f0b429');
@@ -63,7 +65,7 @@ it('com outra mudança no meio, relê e repete a mesma sobre a ordem nova', asyn
     file = { ...file, rev: 'outro', look: { ...file.look, accent: '#e86aa6', pieces: [piece('to_open'), piece('needs_you'), piece('reply')] } };
     return changed();
   };
-  changeAssistantLook(casa, (look) => ({ pieces: moveLookPiece(look.pieces, 'reply', 0) }));
+  changeAssistantLook(casa, 'place:reply', (look) => ({ pieces: moveLookPiece(look.pieces, 'reply', 0) }));
   await vi.waitFor(() => expect(entry().jobs).toEqual([]));
   expect(sent[1].rev).toBe('outro');
   expect(entry().view?.look.pieces.map((p) => p.id)).toEqual(['reply', 'to_open', 'needs_you']);
@@ -73,7 +75,7 @@ it('com outra mudança no meio, relê e repete a mesma sobre a ordem nova', asyn
 const switchedOff = () => {
   file = { ...file, rev: 'outro', look: { ...file.look, pieces: file.look.pieces.map((p) => (p.id === 'to_open' ? { ...p, on: false } : p)) } };
 };
-const moveReplyUp = () => changeAssistantLook(casa, (look) => ({ pieces: moveLookPiece(look.pieces, 'reply', 0) }));
+const moveReplyUp = () => changeAssistantLook(casa, 'place:reply', (look) => ({ pieces: moveLookPiece(look.pieces, 'reply', 0) }));
 const shownPieces = () => entry().view?.look.pieces.map((p) => [p.id, p.on]);
 
 it('a peça que outro aparelho desliga com a mudança daqui na fila continua desligada', async () => {
@@ -81,7 +83,7 @@ it('a peça que outro aparelho desliga com a mudança daqui na fila continua des
   const gate = new Promise<void>((resolve) => { open = resolve; });
   // Como o servidor: só grava com o rev do que está no arquivo.
   patch = async (body) => { await gate; return body.rev === file.rev ? save(body) : changed(); };
-  changeAssistantLook(casa, () => ({ accent: '#ff7a59' }));
+  changeAssistantLook(casa, 'accent', () => ({ accent: '#ff7a59' }));
   moveReplyUp();
   await vi.waitFor(() => expect(sent).toHaveLength(1));
   switchedOff();
@@ -118,7 +120,7 @@ it('com a aparência só do disco nada é gravado antes de a máquina responder 
 
 it('mudou de novo na repetição: diz o motivo, e o Tentar de novo refaz', async () => {
   patch = changed;
-  changeAssistantLook(casa, () => ({ character: 'owl' }));
+  changeAssistantLook(casa, 'character', () => ({ character: 'owl' }));
   await vi.waitFor(() => expect(entry().failed?.text).toBeTruthy());
   expect(sent).toHaveLength(2);
   expect(entry().view?.look.character).toBe('orb');
@@ -126,6 +128,53 @@ it('mudou de novo na repetição: diz o motivo, e o Tentar de novo refaz', async
   retryAssistantLook(casa);
   await vi.waitFor(() => expect(entry().view?.look.character).toBe('owl'));
   expect(entry().failed).toBeNull();
+});
+
+it('a cor que outra da fila já trocou não volta no Tentar de novo', async () => {
+  patch = (body) => (body.accent === '#2ec4b6' ? save(body) : down());
+  changeAssistantLook(casa, 'accent', () => ({ accent: '#ff7a59' }));
+  changeAssistantLook(casa, 'character', () => ({ character: 'owl' }));
+  changeAssistantLook(casa, 'accent', () => ({ accent: '#2ec4b6' }));
+  await vi.waitFor(() => expect(entry().jobs).toEqual([]));
+  expect(entry().failed?.text).toBeTruthy();
+  sent = [];
+  patch = save;
+  retryAssistantLook(casa);
+  await vi.waitFor(() => expect(entry().jobs).toEqual([]));
+  expect(sent.map(({ rev: _, ...change }) => change)).toEqual([{ character: 'owl' }]);
+  expect(entry().view?.look).toMatchObject({ character: 'owl', accent: '#2ec4b6' });
+});
+
+it('a falha da escolha que outra já trocou não fica na tela', async () => {
+  patch = (body) => (body.accent === '#2ec4b6' ? save(body) : down());
+  for (const accent of ['#ff7a59', '#2ec4b6']) changeAssistantLook(casa, 'accent', () => ({ accent }));
+  await vi.waitFor(() => expect(entry().jobs).toEqual([]));
+  expect(entry().view?.look.accent).toBe('#2ec4b6');
+  expect(entry().failed).toBeNull();
+});
+
+it('o Voltar ao padrão repetido mantém o que se escolheu depois dele', async () => {
+  file = { ...file, rev: 'pintada', look: { ...file.look, character: 'owl' } };
+  readAssistantLook(casa);
+  await vi.waitFor(() => expect(entry().view?.rev).toBe('pintada'));
+  patch = (body) => (body.character ? down() : save(body));
+  resetAssistantLook(casa);
+  changeAssistantLook(casa, 'accent', () => ({ accent: '#2ec4b6' }));
+  await vi.waitFor(() => expect(entry().jobs).toEqual([]));
+  patch = save;
+  retryAssistantLook(casa);
+  await vi.waitFor(() => expect(entry().view?.look.character).toBe('orb'));
+  expect(entry().view?.look.accent).toBe('#2ec4b6');
+});
+
+it('a peça movida que falhou se refaz por baixo da que foi movida depois', async () => {
+  patch = (body) => (sent.length === 1 ? down() : save(body));
+  moveReplyUp();
+  changeAssistantLook(casa, 'place:to_open', (look) => ({ pieces: moveLookPiece(look.pieces, 'to_open', 0) }));
+  await vi.waitFor(() => expect(entry().jobs).toEqual([]));
+  retryAssistantLook(casa);
+  await vi.waitFor(() => expect(entry().jobs).toEqual([]));
+  expect(entry().view?.look.pieces.map((p) => p.id)).toEqual(['to_open', 'reply', 'needs_you']);
 });
 
 it('o app reaberto traz a última aparência e de quem ela é; a máquina removida some', async () => {
@@ -141,14 +190,20 @@ it('a resposta que chega depois de a máquina sair não a traz de volta, na mem�
   let answer!: (r: Response) => void;
   const gate = new Promise<Response>((resolve) => { answer = resolve; });
   patch = () => gate;
-  changeAssistantLook(casa, () => ({ accent: '#ff7a59' }));
+  changeAssistantLook(casa, 'accent', () => ({ accent: '#ff7a59' }));
   await vi.waitFor(() => expect(sent).toHaveLength(1));
   forgetAssistantLooks(['casa']);
-  answer(json({ ...file, rev: 'tarde' }));
-  // A máquina que volta com o mesmo id lê a dela, depois da resposta velha.
+  const late = json({ ...file, rev: 'tarde' });
+  const parsed = vi.spyOn(late, 'json');
+  answer(late);
+  await vi.waitFor(() => expect(parsed).toHaveBeenCalled());
+  await parsed.mock.results[0].value;
+  await settle();
+  expect(entry()).toBeUndefined();
+  expect(onDisk().views.casa).toBeUndefined();
+  // A máquina que volta com o mesmo id lê a dela.
   file = { ...file, rev: 'nova' };
   readAssistantLook(casa);
-  expect(entry()).toBeUndefined();
   await vi.waitFor(() => expect(entry()?.view?.rev).toBe('nova'));
   expect(onDisk().views.casa.rev).toBe('nova');
 });
@@ -175,7 +230,7 @@ it('o Voltar ao padrão se desfaz pelo id que o servidor devolveu, até algo mud
   expect(undone).toEqual([{ id: 'u1' }]);
   expect(entry().undo).toBeNull();
   resetAssistantLook(casa);
-  changeAssistantLook(casa, () => ({ accent: '#e86aa6' }));
+  changeAssistantLook(casa, 'accent', () => ({ accent: '#e86aa6' }));
   await vi.waitFor(() => expect(entry().jobs).toEqual([]));
   expect(entry().undo).toBeNull();
 });

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import fixtures from './assistantLook.fixtures.json';
 import {
-  assistantLookColors, defaultLookChange, moveLookPiece, parseAssistantLookView, shownLookPieces, toggleLookPiece,
+  assistantLookColors, assistantLookLink, defaultLookChange, moveLookPiece, parseAssistantLookView, shownLookPieces, toggleLookPiece,
   type AssistantLook, type AssistantLookPiece, type AssistantLookTone,
 } from './assistantLook';
 
@@ -13,6 +13,18 @@ const look: AssistantLook = { version: 1, character: 'owl', accent: '#2ec4b6', s
 describe('cores da aparência', () => {
   it.each(fixtures.colors)('$accent no $tone dá as mesmas cores do Rust', ({ accent, tone, button_text, ...colors }) => {
     expect(assistantLookColors(accent, tone as AssistantLookTone)).toEqual({ ...colors, buttonText: button_text });
+  });
+
+  const light = (color: string) => [1, 3, 5].map((at) => parseInt(color.slice(at, at + 2), 16) / 255)
+    .map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+  const contrast = (a: string, b: string) => (Math.max(light(a), light(b)) + 0.05) / (Math.min(light(a), light(b)) + 0.05);
+  it.each(fixtures.colors)('o link em $accent no $tone se lê sobre a peça', ({ accent, tone, background }) => {
+    expect(contrast(assistantLookLink(accent, tone as AssistantLookTone), background)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it('o destaque que já se lê fica como a pessoa escolheu', () => {
+    expect(assistantLookLink('#f0b429', 'dark')).toBe('#f0b429');
+    expect(assistantLookLink('#f0b429', 'light')).not.toBe('#f0b429');
   });
 });
 

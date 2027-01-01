@@ -50,6 +50,7 @@ import { SuggestionIdentities, SuggestionIdentitiesLoading, type SuggestionHandl
 import { SuggestionSheets } from './SuggestionSheet';
 import type { BatchDismissResult, DismissUndo } from './OpenCardsList';
 import { OpenCardsSheet } from './OpenCardsSheet';
+import { decide } from './inbox';
 import { InboxToasts, useWaitingBatches, type InboxHandlers } from './PendingInbox';
 import { UndoToast } from './UndoToast';
 import { turnOnAssistant, unreachableMachines } from './page';
@@ -625,13 +626,14 @@ export function Chat({ server, status, focused, cardsInboxOpen, pendingInbox, ha
     const key = pendingBusyKey(pending.id);
     if (inFlight.current.has(key)) return;
     markBusy(key, true); setNotice('');
+    decide(server.id, [pending], true);
     try {
       const next = action === 'resolve' ? await resolveAssistantPending(server, pending.id)
         : action === 'mute' ? await muteAssistantPending(server, pending.id)
         : await snoozeAssistantPending(server, pending.id, action === 'week' ? 'week' : 'tomorrow');
       mergeAssistantPendings(server.id, [next]);
       haptic.success();
-    } catch (e) { haptic.error(); setNotice(m.assistant_pending_action_failed({ erro: errorText(e) })); }
+    } catch (e) { decide(server.id, [pending], false); haptic.error(); setNotice(m.assistant_pending_action_failed({ erro: errorText(e) })); }
     finally { markBusy(key, false); }
   }, [server, markBusy]);
   const editCard = useCallback(async (card: AssistantCard, text: string, title?: string): Promise<boolean> => {

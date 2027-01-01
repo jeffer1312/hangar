@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement, type ReactNode } from 'react';
+import { act, createElement, useImperativeHandle, type ComponentType, type ReactNode, type Ref } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi, type MockInstance } from 'vitest';
 import { configureApi, definirSemPrazo, _limparEsfriamentoParaTestes } from '@hangar/core';
@@ -8,7 +8,15 @@ import { _resetDiagForTests } from '../../../../packages/core/src/diag';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 type Leave = (event: { data: { action: { type: string } } }) => void;
-const h = vi.hoisted(() => ({ push: vi.fn(), back: vi.fn(), replace: vi.fn(), dispatch: vi.fn(), params: {} as Record<string, string>, held: null as Leave | null }));
+const h = vi.hoisted(() => ({ push: vi.fn(), back: vi.fn(), replace: vi.fn(), dispatch: vi.fn(), params: {} as Record<string, string>, held: null as Leave | null,
+  scrollToIndex: vi.fn() }));
+vi.mock('react-native', async (original) => {
+  const native = await original<typeof import('react-native')>();
+  return { ...native, FlatList: ({ ref, ...props }: { ref?: Ref<unknown> }) => {
+    useImperativeHandle(ref, () => ({ scrollToIndex: h.scrollToIndex, scrollToOffset: () => {} }));
+    return createElement(native.FlatList as unknown as ComponentType<object>, props);
+  } };
+});
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: h.push, back: h.back, replace: h.replace, canGoBack: () => true }), useLocalSearchParams: () => h.params, useIsFocused: () => true,
   useNavigation: () => ({ dispatch: h.dispatch }), router: { push: h.push } }));
 // O gesto do iOS e o voltar do Android: `held` é quem os segura.
@@ -117,13 +125,13 @@ const calls = (path: string, method = 'GET') => fetchMock.mock.calls.filter(([ur
 
 beforeEach(() => {
   _resetApiEnvForTests(); _limparEsfriamentoParaTestes(); _resetDiagForTests();
-  h.push.mockReset(); h.back.mockReset(); h.replace.mockReset(); h.dispatch.mockReset(); h.params = {}; h.held = null;
+  h.push.mockReset(); h.back.mockReset(); h.replace.mockReset(); h.dispatch.mockReset(); h.scrollToIndex.mockReset(); h.params = {}; h.held = null;
   useSessions.getState().rows = []; copies.removed = []; ids.map = new Map(); ids.loading = new Set();
   useAssistantLive.setState({ byServer: {} });
   useAssistantLook.setState({ owner: null, byServer: {} });
   useAssistantSnapshot.setState({ place: null, chats: {}, drafts: {}, draftFiles: new Map(), pendings: {} });
   useSuggestionState.setState({ edits: {}, targets: {}, newSession: {}, launch: {}, created: {}, sheet: null });
-  useInbox.setState({ rows: {}, batches: [], settled: {}, sending: {}, written: {}, shown: null });
+  useInbox.setState({ rows: {}, batches: [], settled: {}, sending: {}, written: {}, decided: {}, shown: [] });
   useServers.setState({ servers: [casa], activeId: 'casa' });
   configureApi({ getBaseUrl: () => casa.baseUrl, getToken: () => casa.token, onUnauthorized() {}, origin: null, createEventSource: vi.fn() });
   // O Assistente lê o Slack; o Gmail está conectado mas sem ferramenta de leitura.
@@ -1885,10 +1893,88 @@ it('a resposta que é só um cartão pede a aprovação no balão, e o toque abr
   await mount(); await boardShown();
   await sendFromBoard();
   await arrives({ id: 'm10', card: { ...action, id: 'k9', preview: 'O vídeo segue amanhã.' } });
-  await until(() => expect(balloon().textContent).toContain(m.assistant_board_card_action({ text: 'O vídeo segue amanhã.' })));
+  await arrives({ id: 'm11', text: 'Mais uma coisa.' });
+  await until(() => expect(balloon().textContent).toContain('Mais uma coisa.'));
+  expect(balloon().textContent).toContain(m.assistant_board_card_action({ text: 'O vídeo segue amanhã.' }));
   await tap(balloon());
   await opened();
   expect(host.textContent).toContain('O vídeo segue amanhã.');
+  // A lista é invertida: a última mensagem é a 0, e a do cartão vem logo acima.
+  expect(h.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({ index: 1 }));
+});
+
+it('o resumo volta ao balão, com a fala embaixo, quando muda a conta do que espera', async () => {
+  withBoard();
+  await mount(); await boardShown();
+  await sendFromBoard();
+  await arrives({ id: 'm10', text: 'O vídeo saiu ontem.' });
+  await until(() => expect(balloon().textContent).toContain('O vídeo saiu ontem.'));
+  expect(balloon().textContent).not.toContain(m.assistant_board_waits_one());
+  waiting = [asking('a')];
+  await changed();
+  await until(() => expect(balloon().textContent).toContain(m.assistant_board_waits_one()));
+  expect(balloon().textContent).toContain('O vídeo saiu ontem.');
+});
+
+const waitingSession = (question: string, last_activity: number) => {
+  useSessions.getState().rows = [{ serverId: 'casa', serverLabel: 'Casa', name: 'sessao-a', state: 'awaiting_input', question, last_activity }] as never;
+};
+const openSessionA = () => button(`${m.assistant_board_open()} sessao-a`);
+
+it('a sessão respondida volta quando faz outra pergunta, mesmo com a pendência fechada depois dela', async () => {
+  withBoard([asking('a')]);
+  routes['POST /api/assistant/pendings/a/answer'] = closes('a');
+  waitingSession('Pergunta a?', 1);
+  await mount(); await boardShown();
+  vi.useFakeTimers();
+  await tap(button('Pode seguir a sessao-a'));
+  await pass(5000);
+  await pass(100);
+  expect(posts()).toEqual(['/api/assistant/pendings/a/answer']);
+  expect(openSessionA()).toBeUndefined();
+  waitingSession('E o teste?', 2);
+  await changed();
+  await pass(100);
+  expect(openSessionA()).toBeTruthy();
+  expect(host.textContent).toContain('E o teste?');
+});
+
+it('fechar o PR de uma sessão não esconde a pergunta que ela faz', async () => {
+  withBoard([plain('pr1', { link: 'https://github.com/dono/repo/pull/1', session: 'sessao-a' })]);
+  routes['POST /api/assistant/pendings/pr1/resolve'] = closes('pr1');
+  waitingSession('Pergunta a?', 1);
+  await mount(); await boardShown();
+  expect(openSessionA()).toBeTruthy();
+  await tap(toggle('Título pr1'));
+  vi.useFakeTimers();
+  await tap(button(`${m.assistant_pending_done()} Título pr1`));
+  await pass(5000);
+  await pass(100);
+  expect(posts()).toEqual(['/api/assistant/pendings/pr1/resolve']);
+  expect(host.textContent).not.toContain('Título pr1');
+  expect(openSessionA()).toBeTruthy();
+});
+
+it.each([['desligada vira aviso do app', 'x', false], ['ligada fica só na linha', 'y', true]])('com a folha fechada, a falha da peça %s', async (_, id, on) => {
+  withBoard([asking(id), asking('b')]);
+  routes['GET /api/assistant/look'] = () => json(lookView({ look: { ...lookView().look, pieces: [{ ...pieceOf('needs_you', 'left'), on }, pieceOf('to_open'), pieceOf('reply')] } }));
+  routes[`POST /api/assistant/pendings/${id}/answer`] = () => json({ detail: { code: 'assistant_ask_moved', msg: 'x' } }, 409);
+  await mount(); await boardShown();
+  await changed();
+  await until(() => expect(button(m.assistant_inbox_chip_many({ count: 24 }))).toBeTruthy());
+  await tap(button(m.assistant_inbox_chip_many({ count: 24 })));
+  await until(() => expect(inSheet(`Pode seguir ${id} sessao-${id}`)).toBeTruthy());
+  vi.useFakeTimers();
+  await tap(inSheet(`Pode seguir ${id} sessao-${id}`));
+  await tap([...host.querySelectorAll<HTMLButtonElement>('section button[aria-expanded]')].find((b) => b.textContent?.startsWith('sessao-b')));
+  await tap(inSheet(`${m.assistant_inbox_open_session()} sessao-b`));
+  expect(host.querySelector('section')).toBeNull();
+  await pass(5000);
+  await until(() => expect(posts()).toEqual([`/api/assistant/pendings/${id}/answer`]));
+  await pass(100);
+  const notice = `Título ${id}: ${m.assistant_inbox_err_moved()}`;
+  expect(vi.mocked(toast.erro).mock.calls.flat().includes(notice)).toBe(!on);
+  expect(host.textContent!.includes(m.assistant_inbox_err_moved())).toBe(on);
 });
 
 it('a sessão que uma pendência já pergunta aparece uma vez, com a máquina, e não volta depois de respondida', async () => {

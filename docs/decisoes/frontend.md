@@ -4165,7 +4165,11 @@ Assistente (`/api/assistant/look`) e vale em todos os aparelhos.
   (`usePendingInbox`). Na folha elas seguem o tema do app; na peça, a cor escolhida. Por isso a cor passa pela paleta, e não por token.
 - **Toques em fila.** Cada mudança aparece na hora e grava uma por vez. Com 409 `look_changed`, o app relê e repete a mesma mudança sobre a
   aparência nova, uma vez; a mudança é uma função da aparência, e não a lista pronta, para não desfazer a do outro aparelho. Depois de uma falha, ou com a
-  aparência só do disco, a máquina é lida antes de qualquer gravação.
+  aparência só do disco, a máquina é lida antes de qualquer gravação. O "Tentar de novo" não refaz a escolha que outra do mesmo campo já trocou, e o
+  "Voltar ao padrão" ou a peça movida se refazem por baixo do que veio depois.
+- **Sessão que espera só some pelo que a pessoa fez.** "Precisa de você" esconde a sessão quando a pergunta dela foi respondida, adiada ou tirada
+  neste aparelho, e só enquanto a pergunta e a atividade são as do toque. A hora da pendência fechada não serve: a rodada a fecha bem depois.
+- **Falha sem linha à vista vira aviso do app.** Peça desligada, grupo fechado e folha fechada contam como fora da vista.
 - **Arrastar sem altura guardada.** As peças ficam no fluxo normal da tela, e o arraste só as desloca: o tamanho medido serve para saber onde a
   peça cai, não para desenhar. Medida que não chega não esconde conteúdo. Só o título pega a peça, para dar para segurar e selecionar texto nas
   linhas, e a ordem que muda no meio encerra o arraste inteiro: sem isso a rolagem ficava travada.

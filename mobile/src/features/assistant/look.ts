@@ -8,10 +8,14 @@ import { haptic } from '../../ui/haptics';
 import { prefs } from '../../stores/prefs';
 import { errorCode } from './model';
 
+/** O que a mudança escolhe; `all`: a aparência inteira. Duas do mesmo campo: vale a mais nova. */
+type LookField = 'character' | 'accent' | 'all' | 'file' | `on:${string}` | `place:${string}`;
+type Change = (look: AssistantLook) => AssistantLookChange;
 /** Uma mudança na fila, guardada como intenção ("desligar X", "X no lugar 2"), nunca como a lista de peças pronta: a lista desfaria o que outro
  * aparelho mudou. `apply` já a mostra, `send` a calcula e grava sobre a aparência que está no servidor. `undoable`: a tela oferece o Desfazer dela.
  * `once`: não se repete sobre outra aparência, nem no "Tentar de novo". */
 interface LookJob {
+  field: LookField; change?: Change;
   apply: (look: AssistantLook) => AssistantLook; send: (server: Server, view: AssistantLookView) => Promise<AssistantLookView>; undoable?: boolean; once?: boolean;
 }
 /** `jobs`: o que ainda não gravou, na ordem dos toques. `failed`: o motivo e o que não gravou; sem nada, foi a leitura. `undo`: a mudança que o
@@ -50,6 +54,30 @@ const put = (serverId: string, next: (entry: LookEntry) => Partial<LookEntry>) =
 });
 const without = (jobs: readonly LookJob[], job: LookJob) => jobs.filter((x) => x !== job);
 
+const changeJob = (field: LookField, change: Change, undoable?: boolean): LookJob => ({
+  field, change, undoable, apply: (look) => ({ ...look, ...change(look) }), send: (to, view) => patchAssistantLook(to, view.rev, change(view.look)),
+});
+/** O que o "Tentar de novo" ainda deve de `job` depois de `later`: nada, se ela escolheu o mesmo. O "Voltar ao padrão" e a mudança de lugar se
+ * refazem com ela por cima, para não desfazer o que a pessoa escolheu depois. */
+function owedAfter(job: LookJob, later: LookJob): LookJob | null {
+  if (later.field === 'all' || later.field === job.field) return null;
+  const { change } = job;
+  const { change: next } = later;
+  const under = job.field === 'all' || (job.field.startsWith('place:') && later.field.startsWith('place:'));
+  return under && change && next ? changeJob(job.field, (look) => {
+    const first = change(look);
+    return { ...first, ...next({ ...look, ...first }) };
+  }, job.undoable) : job;
+}
+const owedJobs = (jobs: readonly LookJob[], later: readonly LookJob[]): readonly LookJob[] =>
+  jobs.flatMap((job) => later.reduce<LookJob | null>((left, next) => left && owedAfter(left, next), job) ?? []);
+/** A falha depois de outra mudança; sem nada a refazer, ela acabou. */
+function failedAfter(failed: LookEntry['failed'], later: LookJob): LookEntry['failed'] {
+  if (!failed?.jobs.length) return failed;
+  const jobs = owedJobs(failed.jobs, [later]);
+  return jobs.length ? { ...failed, jobs } : null;
+}
+
 // Um pedido por vez em cada servidor: toques seguidos gravam na ordem, e a leitura não traz o arquivo de antes de um deles.
 const lines = new Map<string, Promise<void>>();
 // Sobe na remoção da máquina: a resposta que chega depois não a traz de volta, nem para outra que entrou com o mesmo id.
@@ -78,7 +106,7 @@ export function readAssistantLook(server: Server): void {
 
 function enqueue(server: Server, job: LookJob): void {
   // Mexer de novo depois de uma falha já é a resposta a ela; na mesma leva, o que falhou continua à vista.
-  put(server.id, (e) => ({ jobs: [...e.jobs, job], failed: e.jobs.length ? e.failed : null }));
+  put(server.id, (e) => ({ jobs: [...e.jobs, job], failed: e.jobs.length ? failedAfter(e.failed, job) : null }));
   inLine(server.id, async (live) => {
     try {
       const entry = entryOf(server.id);
@@ -103,25 +131,25 @@ function enqueue(server: Server, job: LookJob): void {
       put(server.id, (e) => ({ view: saved, jobs: without(e.jobs, job), undo }));
     } catch (e) {
       if (!live()) return;
+      const rest = without(entryOf(server.id).jobs, job);
+      const owed = owedJobs([job], rest);
+      put(server.id, () => ({ current: false, jobs: rest }));
+      // A que já foi trocada por outra na fila não falhou para a pessoa.
+      if (!owed.length) return;
       haptic.error();
-      put(server.id, (entry) => ({ current: false, jobs: without(entry.jobs, job), failed: { text: errorText(e), jobs: [...(entry.failed?.jobs ?? []), ...(job.once ? [] : [job])] } }));
+      put(server.id, (entry) => ({ failed: { text: errorText(e), jobs: [...(entry.failed?.jobs ?? []), ...(job.once ? [] : owed)] } }));
     }
   });
 }
 
 /** Muda a aparência: vale na tela no toque e grava na ordem. `change` parte da aparência da hora de gravar. */
-export const changeAssistantLook = (server: Server, change: (look: AssistantLook) => AssistantLookChange) => enqueue(server, {
-  apply: (look) => ({ ...look, ...change(look) }),
-  send: (to, view) => patchAssistantLook(to, view.rev, change(view.look)),
-});
+export const changeAssistantLook = (server: Server, field: LookField, change: Change) => enqueue(server, changeJob(field, change));
 /** "Usar o último que funcionou". */
-export const fixAssistantLook = (server: Server) => enqueue(server, { apply: (look) => look, send: (to, view) => restoreAssistantLook(to, view.rev) });
+export const fixAssistantLook = (server: Server) => enqueue(server, { field: 'file', apply: (look) => look, send: (to, view) => restoreAssistantLook(to, view.rev) });
 /** "Voltar ao padrão". */
-export const resetAssistantLook = (server: Server) => enqueue(server, {
-  undoable: true, apply: (look) => ({ ...look, ...defaultLookChange(look) }), send: (to, view) => patchAssistantLook(to, view.rev, defaultLookChange(view.look)),
-});
+export const resetAssistantLook = (server: Server) => enqueue(server, changeJob('all', defaultLookChange, true));
 /** O Desfazer dele. */
-export const undoLookReset = (server: Server, id: string) => enqueue(server, { once: true, apply: (look) => look, send: (to) => undoAssistantLook(to, id) });
+export const undoLookReset = (server: Server, id: string) => enqueue(server, { field: 'all', once: true, apply: (look) => look, send: (to) => undoAssistantLook(to, id) });
 /** "Tentar de novo": relê ou refaz, na ordem, o que não gravou. */
 export function retryAssistantLook(server: Server): void {
   const jobs = entryOf(server.id).failed?.jobs ?? [];

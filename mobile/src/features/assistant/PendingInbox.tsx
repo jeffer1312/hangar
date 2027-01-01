@@ -65,9 +65,11 @@ export function InboxToasts({ serverId }: { serverId: string }) {
     <UndoToast key={b.id} level={i} text={SENDING[b.kind](b.items.length)} restartAt={b.at} onUndo={() => undoInbox(b.id)} onDone={() => {}} />);
 }
 
+const GROUPS: readonly AssistantInboxGroup[] = ['asks', 'replies', 'owed', 'prs', 'stale', 'singles'];
+
 /** As pendências abertas e os cartões da máquina, pelo que o dono precisa fazer. Com `active` falso (coberta por outra tela ou pela folha) não lê nem
- * conta como a lista à vista, e relê ao voltar. */
-export function usePendingInbox(server: Server, onBatchDismissed: (result: BatchDismissResult) => void, active = true) {
+ * conta como a lista à vista, e relê ao voltar. `inSight`: o grupo está com as linhas na tela. */
+export function usePendingInbox(server: Server, onBatchDismissed: (result: BatchDismissResult) => void, active: boolean, inSight: (group: AssistantInboxGroup) => boolean) {
   const [pendings, setPendings] = useState<OpenAssistantPendings | null>(null);
   const read = useCallback(async (from: Server) => {
     const gone = goneRows(from.id);
@@ -89,14 +91,15 @@ export function usePendingInbox(server: Server, onBatchDismissed: (result: Batch
     void load();
   }, [active, load, serverId, changes, pendingsRev, settled]);
 
-  useEffect(() => {
-    if (!active) return;
-    useInbox.setState({ shown: serverId });
-    return () => useInbox.setState({ shown: null });
-  }, [active, serverId]);
-
   const rows = useInbox((s) => s.rows[serverId]) ?? NO_ROWS;
   const inbox = useMemo(() => (pendings && items ? assistantInbox(pendings.pendings, items, pendings.held_cards) : null), [pendings, items]);
+  const sight = active && inbox ? GROUPS.filter(inSight).flatMap((group) => inbox[group].map((p) => p.id)).join('\n') : '';
+  useEffect(() => {
+    if (!sight) return;
+    const mine = { serverId, ids: new Set(sight.split('\n')) };
+    useInbox.setState((s) => ({ shown: [...s.shown, mine] }));
+    return () => useInbox.setState((s) => ({ shown: s.shown.filter((x) => x !== mine) }));
+  }, [serverId, sight]);
   const byId = useMemo(() => new Map((items ?? []).map((x) => [x.card.id, x.card])), [items]);
   const linked = (p: AssistantPending): LinkedCards => ({
     reply: p.reply_card ? byId.get(p.reply_card) : undefined, task: p.task_card ? byId.get(p.task_card) : undefined,
@@ -110,10 +113,8 @@ export function usePendingInbox(server: Server, onBatchDismissed: (result: Batch
     const listed = (group: AssistantInboxGroup) => inbox?.[group].filter((p) => !hidden(rowOf(p))) ?? [];
     return { asks: listed('asks'), replies: listed('replies'), owed: listed('owed'), prs: listed('prs'), stale: listed('stale'), singles: listed('singles') };
   }, [inbox, rowOf]);
-  // As que o dono já tirou da tela e a lista lida ainda traz.
-  const leaving = useMemo(() => pendings?.pendings.filter((p) => hidden(rowOf(p))) ?? [], [pendings, rowOf]);
   const clear = (list: readonly AssistantPending[]) => queueInbox(serverId, 'clear', list.map((p) => clearItem(server, p)));
-  return { cards, error, load, ready: !!inbox, ...groups, leaving, loose: inbox?.loose ?? [], rowOf, linked, clear };
+  return { cards, error, load, ready: !!inbox, ...groups, loose: inbox?.loose ?? [], rowOf, linked, clear };
 }
 
 /** "Esperando você": todas as pendências abertas, pela ação que o dono precisa fazer, e os cartões que nenhuma cita. */
@@ -123,12 +124,13 @@ export const PendingInbox = memo(function PendingInbox({ server, handlers, dismi
   const { theme } = useUnistyles();
   const insets = useSafeAreaInsets();
   const serverId = server.id;
-  const { cards, error, load, ready, asks, replies, owed, prs, stale, singles, loose, rowOf, linked, clear } = usePendingInbox(server, onBatchDismissed);
+  const [open, setOpen] = useState<Partial<Record<AssistantInboxGroup, boolean>>>({ asks: true });
+  const { cards, error, load, ready, asks, replies, owed, prs, stale, singles, loose, rowOf, linked, clear } = usePendingInbox(server, onBatchDismissed, true,
+    (id) => id === 'singles' || !!open[id]);
   const waiting = useWaitingBatches(serverId).length;
   // Só quais têm texto: a folha não redesenha a cada letra.
   const written = useInbox(useShallow((s) => Object.keys(s.written).filter((key) => s.written[key].text.trim())));
   const [undoError, setUndoError] = useState('');
-  const [open, setOpen] = useState<Partial<Record<AssistantInboxGroup, boolean>>>({ asks: true });
   const total = asks.length + replies.length + owed.length + prs.length + stale.length + singles.length + loose.length;
   // A que falhou não volta no lote: pode ter chegado, ou a sessão já andou.
   const idle = (list: readonly AssistantPending[]) => list.filter((p) => !rowOf(p));

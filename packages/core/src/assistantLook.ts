@@ -137,3 +137,8 @@ export function assistantLookColors(accentHex: string, tone: AssistantLookTone):
     button: hex(button), buttonText: hex(contrast(WHITE, button) >= 4.5 ? WHITE : BLACK),
   };
 }
+/** O destaque como texto sobre a peça (link, ação sem fundo), também em 4,5:1 ou mais. */
+export function assistantLookLink(accentHex: string, tone: AssistantLookTone): string {
+  const background = parseInt(assistantLookColors(accentHex, tone).background.slice(1), 16);
+  return hex(toward(parseInt(accentHex.slice(1), 16), tone === 'dark' ? WHITE : BLACK, (color) => contrast(color, background) >= 4.5));
+}
