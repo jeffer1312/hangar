@@ -585,7 +585,10 @@ struct NewSession {
     codex_account: Option<String>, subagent_model: Option<String>, initial_prompt: Option<String>, engine_account: Option<String>,
     omp_profile: Option<String>, claude_customizations: Option<Value>, inherit: Option<bool>, #[serde(default)] remember_provider: bool,
     resume: Option<String>, link: Option<bool>, #[serde(default)] forcar_conta: bool, machine: Option<String>,
-    bench_env: Option<String>, #[serde(default)] subagent: bool, #[serde(default)] assistant_folder: bool,
+    #[serde(default)] subagent: bool, #[serde(default)] assistant_folder: bool,
+    /// Fora do catálogo, só para recusar: sessão viva ainda o tem na lista de tools que carregou, e ignorado ele
+    /// abriria uma sessão normal sem ninguém saber.
+    bench_env: Option<Value>,
 }
 
 impl NewSession {
@@ -597,7 +600,7 @@ impl NewSession {
             ("new_branch", self.new_branch), ("subagent_model", self.subagent_model.is_some()), ("initial_prompt", self.initial_prompt.is_some()),
             ("omp_profile", self.omp_profile.is_some()), ("claude_customizations", self.claude_customizations.is_some()),
             ("inherit", self.inherit.is_some()), ("remember_provider", self.remember_provider), ("link", self.link.is_some()), ("forcar_conta", self.forcar_conta),
-            ("machine", self.machine.is_some()), ("bench_env", self.bench_env.is_some())];
+            ("machine", self.machine.is_some())];
         if let Some((key, _)) = unsupported.iter().find(|(_, set)| *set) { return Err(format!("{key} não combina com resume")); }
         let mut body = json!({"name": self.nome});
         for (key, value) in [("provider", &self.provider), ("engine", &self.engine), ("model", &self.model), ("config_dir", &self.conta),
@@ -622,7 +625,7 @@ impl NewSession {
             ("omp_profile", self.omp_profile.map(Value::from)), ("claude_customizations", self.claude_customizations),
             ("read_only", self.read_only.then_some(Value::Bool(true))), ("new_branch", self.new_branch.then_some(Value::Bool(true))),
             ("remember_provider", self.remember_provider.then_some(Value::Bool(true))), ("force_account", self.forcar_conta.then_some(Value::Bool(true))),
-            ("machine", self.machine.filter(|m| !m.is_empty()).map(Value::from)), ("bench_env", self.bench_env.map(Value::from)),
+            ("machine", self.machine.filter(|m| !m.is_empty()).map(Value::from)),
             ("subagent", self.subagent.then_some(Value::Bool(true)))];
         for (key, value) in optional {
             if let Some(value) = value { body[key] = value; }
@@ -2004,6 +2007,11 @@ impl Tools {
     }
 
     async fn new_session(&self, headers: &HeaderMap, mut a: NewSession) -> Outcome {
+        if a.bench_env.is_some() {
+            use hangar_session_open_policy::{BENCH_OPEN_REFUSED, BENCH_OWNER_ONLY};
+            fail(BENCH_OPEN_REFUSED);
+            return Err(format!("{BENCH_OPEN_REFUSED}: {BENCH_OWNER_ONLY}"));
+        }
         if a.headless == Some(true) && let Some(provider) = a.provider.as_deref().filter(|p| !matches!(*p, "claude" | "codex" | "antigravity" | "opencode")) {
             fail("headless_provider_unsupported");
             return Err(format!("headless só vale com provider claude, codex, antigravity ou opencode (veio: {provider})"));
@@ -2097,9 +2105,8 @@ impl Tools {
         let cwd = a.cwd.clone().filter(|c| !c.is_empty()).unwrap_or_else(|| self.home().display().to_string());
         let asked = a.link == Some(true);
         let mut body = a.create_body(cwd);
-        // Sem máquina pedida o servidor escolhe; o modo do agente gravado lá diz se balanceia. A bancada roda na
-        // cópia desta máquina e fica aqui.
-        if body.get("machine").is_none() && body.get("bench_env").is_none() { body["machine"] = json!(crate::placement::suggest::AUTO); }
+        // Sem máquina pedida o servidor escolhe; o modo do agente gravado lá diz se balanceia.
+        if body.get("machine").is_none() { body["machine"] = json!(crate::placement::suggest::AUTO); }
         // A voz não tem conta nem modo para herdar: o omitido fica com o padrão do servidor.
         if !voice { body["creator"] = Value::from(me); }
         // Com o código na frente: `placement_ask` é o sinal de perguntar à pessoa.
@@ -3320,6 +3327,9 @@ mod tests {
             ("child_answer", json!({"alvo": "filha", "interaction_id": "i", "answers": []}), voice.clone(), "voice_has_no_child"),
             ("new_session", json!({"nome": "a::b::c"}), voice.clone(), "invalid_target_name"),
             ("new_session", json!({"nome": "n", "headless": true, "provider": "pi"}), voice.clone(), "headless_provider_unsupported"),
+            ("new_session", json!({"nome": "n", "bench_env": "user_no_memory"}), voice.clone(), "bench_open_owner_only"),
+            ("new_session", json!({"nome": "lab::n", "bench_env": "clean"}), HeaderMap::new(), "bench_open_owner_only"),
+            ("new_session", json!({"nome": "n", "resume": "abc", "bench_env": "user"}), HeaderMap::new(), "bench_open_owner_only"),
             ("group", json!({"texto": "oi", "sessao": "x"}), voice.clone(), "erro_sessao_inexistente"),
             ("pair", json!({"alvo": "y", "sessao": "x"}), voice.clone(), "erro_par_encerrado"),
             ("contract", json!({"sessao": "x"}), voice.clone(), "http_502"),
@@ -3440,6 +3450,9 @@ mod tests {
         let catalog: Value = serde_json::from_str(include_str!("catalog.json")).unwrap();
         let tool = catalog.as_array().unwrap().iter().find(|t| t["name"] == "new_session").unwrap();
         let properties = tool["inputSchema"]["properties"].as_object().unwrap();
+        for (body, _) in hangar_session_open_fields::SERVER_ONLY {
+            assert!(!properties.contains_key(*body), "`{body}` é só do servidor e está no catálogo do new_session");
+        }
         for field in hangar_session_open_fields::FIELDS {
             assert!(properties.contains_key(field.mcp), "o catálogo do new_session não tem `{}` ({})", field.mcp, field.body);
             if matches!(field.body, "name" | "cwd") { continue; }

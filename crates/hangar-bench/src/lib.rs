@@ -60,6 +60,7 @@ pub(crate) mod on_loop {
 }
 
 pub use cli::cli;
+pub use driver::{OPEN_KEY_HEADER, open_key};
 pub use record::Kind;
 pub use service::{Feed, Finished, Phase, Service, ServiceError, StartRequest};
 pub use suite::Harness;

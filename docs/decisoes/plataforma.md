@@ -35,10 +35,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   apagar inclusive, marca `description_auto_done` e o preenchimento não volta.
   [Decisão](#descrição-da-sessão-no-cabeçalho-01122026).
 - **Sessão da bancada (`bench_env`) só sem terminal, para no limite e não continua sozinha.** `bench_env: "clean" | "user" | "user_no_memory"`
-  no `POST /api/sessions` (`--bench-env` no `hangar-send`, `bench_env` no `new_session`) fica no `SessionSpec` e no
+  no `POST /api/sessions`, que só a bancada manda (regra seguinte), fica no `SessionSpec` e no
   sidecar e vale em toda subida; omitido = sessão normal, e nenhum padrão salvo a liga. Nos três valores:
   `auto_continue_off`, o `Switcher` não troca conta nem agente no limite nem no login recusado
-  (`limit_switch_bench`), o provedor lembrado não muda, `hangar-send` e MCP não pedem a escolha de máquina e a
+  (`limit_switch_bench`), o provedor lembrado não muda e a
   subida de novo do Codex limpo ou sem memória nunca cai no app-server compartilhado. Com terminal (na abertura ou na troca para o
   terminal), ou `clean` com `read_only`, `claude_customizations`, `code_mode: true`, `jev: true` ou `link`: 400
   `bench_env_conflict`; `clean` fora do Claude e do Codex: 400 `bench_clean_unsupported`; `user_no_memory` fora deles:
@@ -47,6 +47,14 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   também a `user` (`memory_disabled`), e nenhuma delas sobe com os hooks da memória do Hangar: a cópia do agente é um repositório novo a cada rodada e viraria um projeto novo
   na memória e no Sonho ([motivo](harnesses.md#bancada-fora-da-memória-do-hangar-17122026)). O que o limpo e o sem memória desligam em cada harness:
   [harnesses.md](harnesses.md#ambiente-limpo-da-bancada-14122026).
+- **Só o dono abre a bancada, pela tela dela ou pelo `hangar-bench` no terminal dele; agente não abre, e o servidor recusa.** O `POST /api/sessions` com
+  `bench_env` exige a chave da bancada (`x-hangar-bench-key`, `hangar_bench::open_key`), que só o driver dela manda; sem
+  ela é 403 `bench_open_owner_only`, mesmo com a senha do dono e antes da escolha de máquina. A marca `from_bench` fica fora
+  do fio e a `resolve_open` a confere, então tarefa agendada, reserva e Arquivo também são recusados. `bench_env` não
+  aparece no catálogo do MCP nem na ajuda do `hangar-send`; quem ainda o manda recebe a recusa, nunca uma sessão normal
+  calada. O `POST` em `/api/bench/{runs,duels,requests}` com cabeçalho de identidade de sessão é o mesmo 403, e o
+  `hangar-bench` não abre sessão de dentro de uma sessão de agente. Campo novo que abra a bancada passa por aqui.
+  [Motivo e o que não dá para distinguir](#só-o-dono-abre-a-bancada-31122026).
 - **Sessão da bancada com `bench_isolation` só sobe dentro do envelope de leitura.** `bench_isolation: {copy, scratch,
   history, hide}` só vale com `bench_env` (senão 400 `bench_isolation_without_bench_env`); caminho relativo ou `hide`
   que cobre a pasta do usuário: 400 `bench_isolation_invalid`; máquina sem envelope: 409 `bench_isolation_unavailable`.
@@ -2026,6 +2034,23 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   A barra de progresso, a escrita no plano, a orquestrar e o bastão leem as duas pastas. Nome
   repetido vale o de `docs/planos/`, e o plano arquivado vai para `feitos/` da pasta onde estava.
   [Motivo](#pasta-de-planos-sem-o-nome-do-superpowers-18122026).
+
+## Só o dono abre a bancada (31/12/2026)
+
+Um agente abriu o trabalho real de um ticket com `bench_env: "user_no_memory"`, por conta própria: o `new_session` oferecia o
+campo. A sessão não apareceu na lista do dono, depois apareceu só para leitura, e trabalhou sem as memórias. Ordem dele: a
+bancada não é uma opção que o agente possa abrir sozinho.
+
+O servidor não separa o dono do agente pela senha: app, `hangar-send`, MCP, `curl` e outra máquina usam o mesmo
+`CP_AUTH_TOKEN`, e os cabeçalhos de identidade (`x-hangar-key`, `x-hangar-pane`, `x-hangar-session`) só vêm de quem quer se
+identificar. Por isso a prova é ao contrário: quem abre sessão da bancada é a própria bancada, que manda uma chave
+derivada da senha, e qualquer outro pedido é recusado. Derivada, e não sorteada na subida, porque o `hangar-bench run`
+do terminal do dono é outro processo e atravessa a reinicialização do servidor.
+
+**O que não dá para distinguir:** o pedido cru, com a senha do dono e sem cabeçalho de sessão, às rotas que a tela usa
+(`POST /api/bench/runs`, `duels`, `requests`), daqui ou de outra máquina, é idêntico ao do app. Um agente que tire da
+própria sessão as variáveis que o denunciam (`CP_SESSION_*`, `CLAUDECODE`, `CODEX_THREAD_ID`) e rode o `hangar-bench`, ou que calcule a chave, também passa. Fechar isso pede
+uma credencial do app separada da do agente, que o Hangar não tem.
 
 ## Lista ao vivo manda só o que mudou (29/12/2026)
 
