@@ -1536,7 +1536,7 @@ depois cinco subidas separadas por 3,5 s. Os tamanhos são os do corpo já desco
 | Cena | Pedidos | Baixado |
 |---|--:|--:|
 | 17 s subindo | 9 → 3 | 66,7 MB → 4,7 MB |
-| Mais cinco subidas | 16 → 8 | 160,0 MB → 10,2 MB |
+| Total, com as cinco subidas | 16 → 8 | 160,0 MB → 10,2 MB |
 
 - **A página entra por `Chat::prepend_page`**, sem refazer os eventos que já estão na tela: o `merge_history` clona e reaplica a conversa toda.
 - **A pausa se conta entre pedidos de subir, não entre quadros.** O deslize de um giro dura mais que a pausa, e contando quadros quem sobe
