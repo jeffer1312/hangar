@@ -79,14 +79,15 @@ dos pedidos, e falta até a primeira leitura da aparência e do banco do Assiste
 
 **Personagem desenhado pela IA (somente o dono, desde a API 90):** um por vez na máquina, pelo `codex` e pela conta que a rodada do Assistente escolheria.
 `GET /api/assistant/look/drawing` devolve `{state, id, source, description, error, available}`. `state` é `idle`, `drawing`, `ready` ou `failed`; `source` é `photo` ou
-`description`; `available` diz se há o programa `codex` e uma conta Codex com login, também quando ela está no limite. O estado vive na memória do servidor.
+`description`; em `idle`, `id`, `source`, `description` e `error` vêm `null`. `available` diz se há o programa `codex` e uma conta Codex com login da OpenAI (a de outro
+`model_provider` não conta), também quando ela está no limite. O estado vive na memória do servidor.
 
 | Rota | O que faz |
 | --- | --- |
 | `POST /api/assistant/look/drawing` | `{description}` (1 a 500 caracteres) ou a foto crua no corpo, com `Content-Type: image/*` e os limites de `POST /look/images`; responde o estado, já em `drawing`. O desenho pronto e não usado é descartado |
 | `GET /api/assistant/look/drawing/image?id=…` | o PNG pronto, sem cache |
-| `POST /api/assistant/look/drawing/use` | `{id, rev}`: guarda o pronto como personagem, o põe em uso com Desfazer e devolve a aparência |
-| `DELETE /api/assistant/look/drawing` | cancela o que desenha, depois de matar o processo, ou descarta o que terminou; responde o estado |
+| `POST /api/assistant/look/drawing/use` | `{id, rev}`: guarda o pronto como personagem, o põe em uso com Desfazer e devolve a aparência. Repetível: o mesmo `id`, com a aparência ainda como essa troca a deixou, devolve a aparência atual sem criar nada, com qualquer `rev`; se ela mudou depois, 404 `look_drawing_gone` |
+| `DELETE /api/assistant/look/drawing?id=…` | cancela o desenho `id`, depois de matar o processo, ou o descarta se já terminou; responde o estado. Sem `id`, ou com o de outro desenho, nada muda |
 
 Recusas: 409 `look_drawing_busy` (há um em andamento), 409 `look_drawing_no_codex`, 404 `look_drawing_gone` (o `id` não é o do pronto) e, em `use`, 409 `look_changed` e
 `look_invalid`, que deixam o desenho pronto. Em `failed`, `error` é `{code, msg}`: `look_drawing_limit`, `look_drawing_refused` (terminou sem imagem), `look_drawing_timeout` (5 min),

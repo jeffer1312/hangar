@@ -125,6 +125,13 @@ impl Board {
         self.keep_pictures(|key, _| !key.starts_with("images/") || used.contains(key), cx);
     }
 
+    /// Guarda o desenho que chegou. O que a limpeza tirou da lista no meio da busca não volta, a menos que esteja em uso de novo.
+    fn picture_arrived(&mut self, key: String, picture: MediaState, look: &Look, cx: &mut App) {
+        let wanted = self.pictures.contains_key(&key) || own_pictures(look, None).contains(&key);
+        let gone = if wanted { self.pictures.insert(key, picture) } else { Some(picture) };
+        if let Some(MediaState::Image(image)) = gone { release(vec![image], cx); }
+    }
+
     /// Outra dona: a aparência, a conversa pelo balão e o que se ia gravar eram da anterior.
     pub(in crate::app) fn reset(&mut self, cx: &mut App) {
         (self.view, self.read_error, self.save_error, self.seen_rev, self.talk) = (None, None, None, None, None);
@@ -432,7 +439,8 @@ impl Hangar {
                     crate::log_line(&format!("assistant: look picture {key} not loaded: {}", error.detail));
                     MediaState::Failed(Self::assistant_failure(&error))
                 }, MediaState::Image);
-                if let Some(MediaState::Image(old)) = this.assistant.board.pictures.insert(key, picture) { release(vec![old], cx); }
+                let look = this.board_look();
+                this.assistant.board.picture_arrived(key, picture, &look, cx);
             });
         }
     }
@@ -516,6 +524,18 @@ mod tests {
         board.sheet = false;
         cx.update(|cx| board.drop_unused(&look, cx));
         assert_eq!(left(&board), ["characters/owl", "images/gato.png"]);
+    }
+
+    #[::gpui::test]
+    fn a_picture_that_arrives_after_the_cleanup_stays_out(cx: &mut gpui::TestAppContext) {
+        let look = Look { character: Character::own(&ImageName::parse("gato.png").expect("nome válido")), ..Look::default() };
+        let mut board = Board::default();
+        board.pictures.insert("characters/owl".into(), MediaState::Loading);
+        for key in ["images/cachorro.png", "images/gato.png", "characters/owl"] {
+            cx.update(|cx| board.picture_arrived(key.into(), MediaState::Failed("não abriu".into()), &look, cx));
+        }
+        assert!(!board.pictures.contains_key("images/cachorro.png"), "a folha fechou antes de ele chegar");
+        for key in ["images/gato.png", "characters/owl"] { assert!(matches!(board.pictures.get(key), Some(MediaState::Failed(_))), "{key}"); }
     }
 
     #[test]

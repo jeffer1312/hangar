@@ -102,6 +102,12 @@ impl Scene {
         answer(self.request(Method::POST, "/drawing").json(&json!({"description": text}))).await
     }
 
+    async fn discard(&self, id: &str) -> Value {
+        let (status, state) = answer(self.request(Method::DELETE, &format!("/drawing?id={id}"))).await;
+        assert_eq!(status, 200, "{state}");
+        state
+    }
+
     /// O estado depois do `drawing`.
     async fn finished(&self) -> Value {
         wait_for("o fim do desenho", async || Some(self.drawing().await).filter(|drawing| drawing["state"] != "drawing")).await
@@ -199,6 +205,22 @@ async fn only_an_account_with_login_draws() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_account_of_another_provider_never_draws() {
+    let other = "model_provider = \"local\"\n[model_providers.local]\nname = \"local\"\nbase_url = \"http://127.0.0.1:9\"\n";
+    let scene = Scene::new(&["draw"]).await;
+    std::fs::write(scene.file(".codex/config.toml"), other).unwrap();
+    assert_eq!(scene.drawing().await["available"], false);
+    assert_eq!(code(&scene.describe("um gato").await), (409, "look_drawing_no_codex"));
+
+    let scene = Scene::new(&["draw", "draw"]).await;
+    std::fs::write(scene.file(".codex/config.toml"), other).unwrap();
+    std::fs::write(scene.file(".codex-work/config.toml"), "model_provider = \"openai\"\n").unwrap();
+    assert_eq!(scene.describe("um gato").await.0, 200);
+    assert_eq!(scene.finished().await["state"], "ready");
+    assert!(!scene.file(".codex/prompt").exists() && scene.file(".codex-work/prompt").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_account_at_the_limit_passes_the_drawing_on_and_using_it_has_undo() {
     let scene = Scene::new(&["limit", "draw"]).await;
     let idle = scene.drawing().await;
@@ -220,6 +242,9 @@ async fn the_account_at_the_limit_passes_the_drawing_on_and_using_it_has_undo() 
     let shown = image::load_from_memory(&shown.bytes().await.unwrap()).unwrap();
     assert_eq!((shown.width(), shown.height()), (10, 30), "sem as margens vazias");
 
+    assert_eq!(scene.discard("outro").await["id"], ready["id"], "o `id` de outro desenho não descarta este");
+    assert_eq!(answer(scene.request(Method::DELETE, "/drawing")).await.1["state"], "ready", "nem o pedido sem `id`");
+
     let used = |id: &str, rev: &Value| answer(scene.request(Method::POST, "/drawing/use").json(&json!({"id": id, "rev": rev})));
     let rev = answer(scene.request(Method::GET, "")).await.1["rev"].clone();
     assert_eq!(code(&used(id, &json!("outro")).await), (409, "look_changed"));
@@ -229,8 +254,13 @@ async fn the_account_at_the_limit_passes_the_drawing_on_and_using_it_has_undo() 
     assert!(view["undo"].is_string());
     assert_eq!(scene.drawing().await["state"], "idle");
     scene.assert_nothing_left(0);
-    assert_eq!(code(&used(id, &view["rev"]).await), (404, "look_drawing_gone"));
     assert_eq!(code(&answer(scene.request(Method::GET, &format!("/drawing/image?id={id}"))).await), (404, "look_drawing_gone"));
+
+    assert_eq!(used(id, &rev).await, (200, view.clone()), "o pedido repetido devolve a mesma troca");
+    let (status, undone) = answer(scene.request(Method::POST, "/undo").json(&json!({"id": view["undo"]}))).await;
+    assert_eq!((status, &undone["look"]["character"], &undone["undo"]), (200, &json!("orb"), &Value::Null), "a troca deixou um Desfazer só");
+    assert_eq!(code(&used(id, &rev).await), (404, "look_drawing_gone"), "a aparência mudou depois");
+    assert_eq!(code(&used("outro", &rev).await), (404, "look_drawing_gone"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -249,8 +279,11 @@ async fn cancelling_kills_the_process_and_takes_the_photo_away() {
     });
     assert_eq!(PathBuf::from(recorded.await), scene.file(".codex").canonicalize().unwrap());
 
-    let (status, cancelled) = answer(scene.request(Method::DELETE, "/drawing")).await;
-    assert_eq!((status, &cancelled["state"]), (200, &json!("idle")));
+    assert_eq!(answer(scene.request(Method::DELETE, "/drawing")).await.1["state"], "drawing");
+    let current = scene.discard("outro").await;
+    assert_eq!(current["state"], "drawing", "o `id` de outro desenho não cancela este");
+    assert!(hangar_core::terminal_process::pid_alive(child).unwrap());
+    assert_eq!(scene.discard(current["id"].as_str().unwrap()).await["state"], "idle");
     scene.assert_nothing_left(0);
     wait_for("a morte do filho do codex", async || (!hangar_core::terminal_process::pid_alive(child).unwrap()).then_some(())).await;
 }
@@ -271,7 +304,6 @@ async fn a_drawing_that_does_not_come_says_why_and_leaves_nothing() {
         let reason = failed["error"]["msg"].as_str().unwrap();
         assert!(if plans == ["broken"] { reason == "the pencil broke" } else { !reason.is_empty() }, "{reason}");
         scene.assert_nothing_left(0);
-        let (_, idle) = answer(scene.request(Method::DELETE, "/drawing")).await;
-        assert_eq!(idle["state"], "idle");
+        assert_eq!(scene.discard(failed["id"].as_str().unwrap()).await["state"], "idle");
     }
 }

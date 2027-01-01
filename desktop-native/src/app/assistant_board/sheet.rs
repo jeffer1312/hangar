@@ -128,7 +128,7 @@ impl Hangar {
         let worn = look.character.image().filter(|image| own.contains(image)).map(|image| div().mt(px(8.)).flex().child(Button::new("assistant-look-delete-character").ghost().small()
             .label(tr_shared("assistant_create_delete", &[])).loading(board.erase.loading).disabled(locked || board.erase.loading)
             .on_click(cx.listener(move |this, _, window, cx| this.ask_delete_character(image.clone(), window, cx)))));
-        let erase_failed = board.erase.failed().map(|reason| div().id("assistant-look-delete-failed").role(Role::Alert).mt(px(6.)).text_size(px(13.)).text_color(theme::warning_text())
+        let erase_failed = board.erase_failure(&look.character).map(|reason| div().id("assistant-look-delete-failed").role(Role::Alert).mt(px(6.)).text_size(px(13.)).text_color(theme::warning_text())
             .whitespace_normal().child(reason));
         let made = board.made_undo().map(|undo| div().mt(px(8.)).child(self.render_look_change(undo, cx)));
 

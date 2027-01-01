@@ -11,7 +11,7 @@ use hangar_assistant::Error;
 use hangar_assistant_look::{Picture, cut_character};
 use hangar_core::clock::wall_now;
 use serde_json::{Value, json};
-use tempfile::{TempDir, TempPath};
+use tempfile::TempPath;
 use tokio::sync::watch;
 use tokio::time::Instant;
 
@@ -91,10 +91,16 @@ pub(super) async fn find_accounts(st: &Arc<AppState>) -> Result<Accounts, Error>
         Vec::new()
     });
     let state = st.clone();
+    // A tela promete que a foto vai para a OpenAI: a conta de outro provedor fica fora. A configuração que não se lê é recusada por
+    // `codex_exec`, com o motivo.
+    let openai = |home: &Path| match crate::dictation::catalog::codex_configuration(home) {
+        Ok(config) => config.get("model_provider").and_then(|provider| provider.as_str()).is_none_or(|provider| provider == "openai"),
+        Err(_) => true,
+    };
     // A falha da lista de contas já saiu no log pela leitura das cotas.
     let visible = tokio::task::spawn_blocking(move || {
         state.accounts.codex_command()?;
-        let accounts = state.accounts.visible_codex_accounts().ok()?.into_iter().filter(|account| account.home.is_dir());
+        let accounts = state.accounts.visible_codex_accounts().ok()?.into_iter().filter(|account| account.home.is_dir() && openai(&account.home));
         Some(accounts.map(|account| ((!account.is_default).then(|| account.id.clone()), account)).collect::<Vec<_>>())
     });
     let Some(visible) = visible.await.ok().flatten() else { return Ok(Accounts { order: Vec::new(), over_ceiling: false }) };
@@ -143,21 +149,30 @@ pub(super) async fn draw(st: &Arc<AppState>, order: Order, stop: watch::Receiver
         Ok(prepared) => prepared,
         Err(error) => return End::failed(&format!("a pasta do desenho não pôde ser criada ({})", error.kind())),
     };
-    let drawn = attempts(st, &accounts, &Job { prompt: &prompt, photo: photo.as_deref(), dir: dir.path(), until, stop }).await;
-    super::remove(dir.path());
+    let drawn = attempts(st, &accounts, &Job { prompt: &prompt, photo: photo.as_deref(), dir: &dir.0, until, stop }).await;
+    drop(dir);
     match drawn {
         Ok(image) => off_thread(move || keep(&folder, &image)).await.map_or_else(|error| End::failed(&error.to_string()), End::Ready),
         Err(end) => end,
     }
 }
 
-fn prepare(folder: &Path, photo: Option<Picture>) -> io::Result<(TempDir, Option<PathBuf>)> {
+/// A pasta de um pedido, que sai por `clear` em qualquer fim: o `TempDir` levaria junto a anotação da imagem que não saiu.
+struct RequestFolder(PathBuf);
+
+impl Drop for RequestFolder {
+    fn drop(&mut self) {
+        clear(&self.0);
+    }
+}
+
+fn prepare(folder: &Path, photo: Option<Picture>) -> io::Result<(RequestFolder, Option<PathBuf>)> {
     fs::create_dir_all(folder)?;
     hangar_core::fs::chmod(folder, 0o700)?;
-    let dir = tempfile::Builder::new().prefix("request-").tempdir_in(folder)?;
+    let dir = RequestFolder(tempfile::Builder::new().prefix("request-").tempdir_in(folder)?.keep());
     let photo = match photo {
         Some(Picture { bytes, extension }) => {
-            let path = dir.path().join("photo").with_extension(extension);
+            let path = dir.0.join("photo").with_extension(extension);
             private_write(&path, &bytes)?;
             Some(path)
         }
@@ -246,21 +261,25 @@ fn record(request: &Path, home: &Path, thread: &str) {
     }
 }
 
-/// As pastas de imagem anotadas nos pedidos que ficaram em `folder`.
-pub(super) fn recorded(folder: &Path) -> Vec<PathBuf> {
-    let files = |dir: &Path| fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path()).collect::<Vec<_>>();
-    let mut images = Vec::new();
-    for file in files(folder).iter().flat_map(|request| files(request)) {
-        let thread = file.file_name().and_then(|name| name.to_str()?.strip_prefix(RECORD)).filter(|thread| codex::is_thread_id(thread));
-        let Some(thread) = thread else { continue };
-        match fs::read_to_string(&file) {
-            Ok(home) if Path::new(&home).is_absolute() => images.push(image_folder(Path::new(&home), thread)),
-            // A queda no meio da anotação a deixa vazia.
-            Ok(_) => {}
-            Err(error) => tracing::warn!(code = "look_drawing_left", kind = ?error.kind(), "não se sabe de onde apagar a imagem de um desenho interrompido"),
+/// Apaga a pasta `request` e as imagens que ela anotou, e diz se saiu tudo. A anotação da imagem que não saiu fica para a próxima subida.
+pub(super) fn clear(request: &Path) -> bool {
+    let (left, mut gone) = super::entries(request);
+    for path in left {
+        let thread = path.file_name().and_then(|name| name.to_str()?.strip_prefix(RECORD)).filter(|thread| codex::is_thread_id(thread));
+        gone &= thread.is_none_or(|thread| remove_recorded(&path, thread)) && super::remove(&path);
+    }
+    gone && super::remove(request)
+}
+
+fn remove_recorded(record: &Path, thread: &str) -> bool {
+    match fs::read_to_string(record) {
+        // A queda no meio da anotação a deixa vazia, e não há o que procurar.
+        Ok(home) => !Path::new(&home).is_absolute() || super::remove(&image_folder(Path::new(&home), thread)),
+        Err(error) => {
+            tracing::warn!(code = "look_drawing_left", kind = ?error.kind(), "não se sabe de onde apagar a imagem de um desenho interrompido");
+            false
         }
     }
-    images
 }
 
 /// A imagem mais nova da pasta; `None` sem nenhuma.
@@ -329,6 +348,27 @@ mod tests {
         assert!(accounts.any());
         assert!(!choose(with(Vec::new()), &[row(None, "sem_credencial", 0)], 0.0).any());
         assert!(!choose(with(Vec::new()), &[], 0.0).any());
+    }
+
+    /// Com um arquivo no lugar de `generated_images`, nem o root apaga a imagem.
+    #[cfg(unix)]
+    #[test]
+    fn the_photo_leaves_even_when_the_image_does_not() {
+        let home = tempfile::tempdir().unwrap();
+        fs::write(home.path().join("generated_images"), "").unwrap();
+        let folder = home.path().join("drawing");
+        let (dir, photo) = prepare(&folder, Some(Picture { bytes: b"foto".to_vec(), extension: "jpg" })).unwrap();
+        let (photo, kept) = (photo.unwrap(), dir.0.join("thread-t-1"));
+        assert!(photo.exists());
+        record(&dir.0, home.path(), "t-1");
+        drop(dir);
+        assert!(!photo.exists() && kept.exists());
+
+        let (dir, _) = prepare(&folder, None).unwrap();
+        let path = dir.0.clone();
+        record(&path, &home.path().join("outra"), "t-1");
+        drop(dir);
+        assert!(!path.exists(), "sem imagem por apagar, a pasta sai inteira");
     }
 
     #[test]

@@ -26,8 +26,8 @@ const drawing = `${look}/drawing`;
 // Pelo `apiFetchForServer`, e não pelo `postUpload`: a tela decide pelo `code` da recusa.
 const upload = <T>(server: Server, path: string, { type, size, send }: AssistantImageUpload) =>
   apiFetchForServer<T>(server, path, { method: 'POST', headers: { 'Content-Type': type } }, uploadTimeoutMs(size), false, send, 'network');
-const post = <T>(server: Server, path: string, body: unknown) =>
-  apiFetchForServer<T>(server, path, { method: 'POST', body: JSON.stringify(body) }, START_MS, false, undefined, 'network');
+const post = <T>(server: Server, path: string, body: unknown, probe = false) =>
+  apiFetchForServer<T>(server, path, { method: 'POST', body: JSON.stringify(body) }, START_MS, probe, undefined, 'network');
 
 /** Guarda a imagem entre os personagens da pessoa, sem a pôr em uso. */
 export const addAssistantCharacter = (server: Server, image: AssistantImageUpload) => upload<{ file: string }>(server, `${look}/characters`, image);
@@ -36,9 +36,12 @@ export const getAssistantDrawing = (server: Server) => apiFetchForServer<Assista
 /** Com outro em andamento, 409 `look_drawing_busy`; sem conta do Codex, 409 `look_drawing_no_codex`. O pronto que não foi usado se perde. */
 export const drawAssistantPhoto = (server: Server, photo: AssistantImageUpload) => upload<AssistantDrawing>(server, drawing, photo);
 export const drawAssistantDescription = (server: Server, description: string) => post<AssistantDrawing>(server, drawing, { description });
-/** Cancela o que está desenhando ou descarta o que terminou. */
-export const dropAssistantDrawing = (server: Server) => apiFetchForServer<AssistantDrawing>(server, drawing, { method: 'DELETE' }, START_MS, false, undefined, 'network');
-/** Põe o desenho pronto em uso. Com outro `rev` na aparência, 409 `look_changed`, e ele continua pronto. */
-export const applyAssistantDrawing = (server: Server, id: string, rev: string) => post<AssistantLookView>(server, `${drawing}/use`, { id, rev });
+/** Cancela ou descarta o desenho `id`. Se o da máquina já é outro, nada muda e volta o estado dele. */
+export const dropAssistantDrawing = (server: Server, id: string) =>
+  apiFetchForServer<AssistantDrawing>(server, `${drawing}?id=${encodeURIComponent(id)}`, { method: 'DELETE' }, START_MS, false, undefined, 'network');
+/** Põe o desenho pronto em uso. Com outro `rev` na aparência, 409 `look_changed`, e ele continua pronto. Repetir o mesmo pedido não o usa duas
+ * vezes. `again`: a repetição do que ficou sem resposta, que sai mesmo com a máquina em espera pela falha de rede. */
+export const applyAssistantDrawing = (server: Server, id: string, rev: string, again = false) =>
+  post<AssistantLookView>(server, `${drawing}/use`, { id, rev }, again);
 /** O token vai no cabeçalho (`fileAuthHeader`), nunca na URL. */
 export const assistantDrawingUrl = (server: Server, id: string): string => `${baseOf(server)}${drawing}/image?id=${encodeURIComponent(id)}`;

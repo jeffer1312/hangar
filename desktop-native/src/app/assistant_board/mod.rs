@@ -11,7 +11,7 @@ use crate::media::MediaState;
 use gpui_kit::base::Button as Press;
 use gpui_kit::component::{color_picker::ColorPickerState, input::InputColors};
 use hangar_api::assistant::{PendingAsk, RoundTrigger};
-use hangar_assistant_look::{Colors, Look, Piece, Side, Surface, Tone, View as LookView};
+use hangar_assistant_look::{Colors, ImageName, Look, Piece, Side, Surface, Tone, View as LookView};
 use std::cell::RefCell;
 
 mod agenda;
@@ -147,8 +147,9 @@ pub(in crate::app) struct Board {
     creator: Option<(Entity<own::Creator>, Subscription)>,
     /// O personagem que o "Criar o meu" pôs em uso com a folha aberta.
     made: Option<own::Made>,
-    /// O personagem da pessoa que se está apagando.
+    /// O apagar de um personagem da pessoa, e qual foi o último pedido.
     erase: Remote<()>,
+    erasing: Option<ImageName>,
     /// O "Desfazer" das respostas que mudaram a aparência, pelo id da mudança.
     undo: HashMap<String, Undo>,
     paint: Option<Paint>,

@@ -12,7 +12,7 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use hangar_api::assistant::{DRAWING_DESCRIPTION_MAX, DrawingState};
 use hangar_assistant::Error;
-use hangar_assistant_look::{LookError, LookStore, clean_photo};
+use hangar_assistant_look::{LookError, LookStore, View, clean_photo};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -20,6 +20,7 @@ pub use desk::Desk;
 use desk::{Ask, End};
 
 use super::http::body;
+use super::lock;
 use super::look::{image_body, refusal};
 use crate::routes::AppState;
 
@@ -32,10 +33,11 @@ pub(super) async fn route(st: &Arc<AppState>, rest: &str, req: Request) -> Resul
         ("GET", []) => seen(st).await?,
         ("POST", []) => start(st, req).await?,
         ("DELETE", []) => {
-            match desk.stop() {
+            // Sem o `id`, um cancelamento atrasado levaria o desenho seguinte.
+            let stop = crate::auth::query_param(req.uri().query(), "id").and_then(|id| desk.discard(&id));
+            if let Some(stop) = stop {
                 // Espera o processo morrer e a foto sair do disco.
-                Some(stop) => stop.closed().await,
-                None => desk.clear(None),
+                stop.closed().await;
             }
             seen(st).await?
         }
@@ -54,15 +56,8 @@ pub(super) async fn route(st: &Arc<AppState>, rest: &str, req: Request) -> Resul
                 rev: String,
             }
             let Use { id, rev } = body(req).await?;
-            let file = desk.ready(&id).ok_or_else(gone)?;
             let st = st.clone();
-            let view = super::blocking(move || {
-                let view = LookStore::new(&st.hangar_dir).use_character(std::fs::read(file).map_err(unread)?, &rev).map_err(refusal)?;
-                // Na mesma tarefa: com a tela desistindo do pedido no meio, o desenho já usado não volta como pronto.
-                st.assistant_drawing.clear(Some(&id));
-                Ok(view)
-            });
-            json!(view.await?)
+            json!(super::blocking(move || put_in_use(&st, &id, &rev)).await?)
         }
         _ => return Err(Error::new(404, "not_found", "rota do Assistente desconhecida")),
     };
@@ -122,6 +117,23 @@ async fn start(st: &Arc<AppState>, req: Request) -> Result<Value, Error> {
     Ok(started)
 }
 
+/// Repetível: a tela que ficou sem a resposta manda o mesmo pedido de novo.
+fn put_in_use(st: &AppState, id: &str, rev: &str) -> Result<View, Error> {
+    let desk = &st.assistant_drawing;
+    let store = LookStore::new(&st.hangar_dir);
+    // Presa até o fim: o pedido repetido com o primeiro ainda gravando espera por ele.
+    let mut used = lock(&desk.used);
+    if let Some((_, left)) = used.as_ref().filter(|(last, _)| last == id) {
+        let view = store.view().map_err(refusal)?;
+        return if view.rev == *left { Ok(view) } else { Err(gone()) };
+    }
+    let file = desk.ready(id).ok_or_else(gone)?;
+    let view = store.use_character(std::fs::read(file).map_err(unread)?, rev).map_err(refusal)?;
+    *used = Some((id.to_owned(), view.rev.clone()));
+    desk.discard(id);
+    Ok(view)
+}
+
 fn gone() -> Error {
     Error::new(404, "look_drawing_gone", "Este desenho não existe mais.")
 }
@@ -138,18 +150,45 @@ fn folder(hangar_dir: &Path) -> PathBuf {
 /// Na subida: a foto e a imagem de quem o servidor anterior deixou no meio, e o desenho que ninguém usou.
 pub(crate) fn sweep(hangar_dir: &Path) {
     let folder = folder(hangar_dir);
-    for image in run::recorded(&folder) {
-        remove(&image);
+    let (left, mut gone) = entries(&folder);
+    for path in left {
+        gone &= if path.is_dir() { run::clear(&path) } else { remove(&path) };
     }
-    remove(&folder);
+    if gone {
+        remove(&folder);
+    }
 }
 
-fn remove(folder: &Path) {
-    match std::fs::remove_dir_all(folder) {
-        Err(error) if error.kind() != ErrorKind::NotFound => {
-            tracing::warn!(code = "look_drawing_left", kind = ?error.kind(), "a pasta de um desenho do personagem não pôde ser apagada");
+/// O que há em `folder`, e se ela foi lida inteira. A que não existe está vazia.
+fn entries(folder: &Path) -> (Vec<PathBuf>, bool) {
+    let (mut paths, mut unread) = (Vec::new(), None);
+    match std::fs::read_dir(folder) {
+        Ok(entries) => {
+            for entry in entries {
+                match entry {
+                    Ok(entry) => paths.push(entry.path()),
+                    Err(error) => unread = Some(error),
+                }
+            }
         }
-        _ => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => unread = Some(error),
+    }
+    if let Some(error) = &unread {
+        tracing::warn!(code = "look_drawing_left", kind = ?error.kind(), "a pasta de um desenho do personagem não pôde ser lida; ela fica para a próxima subida");
+    }
+    (paths, unread.is_none())
+}
+
+/// Apaga o arquivo ou a pasta e diz se não sobrou nada.
+fn remove(path: &Path) -> bool {
+    let removed = std::fs::symlink_metadata(path).and_then(|found| if found.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) });
+    match removed {
+        Err(error) if error.kind() != ErrorKind::NotFound => {
+            tracing::warn!(code = "look_drawing_left", kind = ?error.kind(), "o que um desenho do personagem deixou no disco não pôde ser apagado");
+            false
+        }
+        _ => true,
     }
 }
 
@@ -178,5 +217,31 @@ mod tests {
         assert!(!folder(home.path()).exists() && home.path().join("assistant").exists());
         assert!(!images.join("t-1").exists(), "a imagem do pedido interrompido sai");
         assert!(images.join("t-2").exists(), "a de outra execução fica, e um nome que não é de pasta não apaga a conta");
+    }
+
+    /// Com um arquivo no lugar de `generated_images`, nem o root apaga a imagem.
+    #[cfg(unix)]
+    #[test]
+    fn the_record_of_an_image_that_could_not_leave_waits_for_the_next_startup() {
+        let home = tempfile::tempdir().unwrap();
+        let request = folder(home.path()).join("request-1");
+        std::fs::create_dir_all(&request).unwrap();
+        std::fs::write(request.join("photo.jpg"), "foto").unwrap();
+        let account = home.path().join(".codex");
+        let images = account.join("generated_images");
+        std::fs::create_dir(&account).unwrap();
+        std::fs::write(&images, "").unwrap();
+        std::fs::write(request.join("thread-t-1"), account.to_str().unwrap()).unwrap();
+        // Uma pasta no lugar da anotação: ela não se lê.
+        std::fs::create_dir(request.join("thread-t-2")).unwrap();
+        sweep(home.path());
+        assert!(!request.join("photo.jpg").exists(), "a foto sai sempre");
+        assert!(request.join("thread-t-1").exists() && request.join("thread-t-2").exists());
+
+        std::fs::remove_file(&images).unwrap();
+        std::fs::create_dir_all(images.join("t-1")).unwrap();
+        sweep(home.path());
+        assert!(!images.join("t-1").exists() && !request.join("thread-t-1").exists());
+        assert!(request.join("thread-t-2").exists(), "a que não foi lida continua");
     }
 }

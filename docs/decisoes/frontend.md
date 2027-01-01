@@ -225,7 +225,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [Motivo](#quadro-do-assistente-31122026).
 - **O "Criar o meu" do nativo é uma entidade própria (`own::Creator`), uma por máquina dona.** O desenho é dela: o diálogo abre no passo que ela
   responder, menos quando a pessoa já está noutro, e só se pergunta de novo, a cada 2 s, com um desenho em andamento e o diálogo ou a folha
-  Aparência abertos. O diálogo fecha quando a página do Assistente sai. O
+  Aparência abertos. O diálogo e a folha fecham quando a página do Assistente sai. O
   aviso de que a foto vai para a OpenAI vem antes de todo seletor de foto, também no "Escolher outra foto". Os personagens da pessoa
   (`own_characters`) ficam na memória só com a folha aberta. Servidor anterior a `CHARACTER_API` não mostra nada disso. [Motivo](#quadro-do-assistente-31122026).
 - **Mods no nativo começam minimizados e têm altura estável entre abas; Minimizar é local.**

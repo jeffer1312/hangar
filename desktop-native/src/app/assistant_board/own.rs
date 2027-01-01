@@ -62,13 +62,23 @@ fn read_picture(path: &std::path::Path) -> Result<(&'static str, Vec<u8>), Failu
     }
 }
 
+/// A falha é de quem não teve resposta: o pedido pode ter entrado. A recusa feita aqui, antes do envio, tem código.
+fn unanswered(error: &Failure) -> bool { error.status.is_none() && error.code.is_none() }
+
+/// Manda com `rev` e, sem resposta, manda igual mais uma vez: a dona reconhece o repetido.
+async fn send_surely<S>(rev: String, send: &impl Fn(String) -> S) -> Result<Value, Failure>
+where S: Future<Output = Result<Value, Failure>> {
+    let sent = send(rev.clone()).await;
+    if sent.as_ref().is_err_and(unanswered) { send(rev).await } else { sent }
+}
+
 /// Manda com `rev`; se a aparência mudou em outro lugar nesse meio-tempo, lê a de agora e manda mais uma vez.
 async fn with_fresh_rev<S, R>(rev: String, send: impl Fn(String) -> S, read: impl FnOnce() -> R) -> Result<Value, Failure>
 where S: Future<Output = Result<Value, Failure>>, R: Future<Output = Result<String, Failure>> {
-    let sent = send(rev).await;
+    let sent = send_surely(rev, &send).await;
     if !sent.as_ref().is_err_and(|error| error.code.as_deref() == Some("look_changed")) { return sent; }
     let rev = read().await?;
-    send(rev).await
+    send_surely(rev, &send).await
 }
 
 /// O passo que a pessoa abriu e o aviso embaixo dele, que o desenho da dona também muda.
@@ -98,8 +108,7 @@ impl Stage {
             Some("look_drawing_busy") => self.chosen = Step::Pick,
             _ => {}
         }
-        // A recusa feita aqui, antes do envio, tem código.
-        self.lost = error.status.is_none() && error.code.is_none();
+        self.lost = unanswered(error);
         (self.error, self.last) = (Some(Hangar::assistant_failure(error)), None);
     }
 
@@ -267,10 +276,11 @@ impl Creator {
         self.ask(Busy::Sending, async move { api.server_send(reqwest::Method::POST, &DRAWING, Some(json!({ "description": text })), START_TIMEOUT).await }, cx, Self::put);
     }
 
-    /// Cancela o que desenha ou descarta o que terminou.
+    /// Cancela o que desenha ou descarta o que terminou. Vai com o id: outro aparelho pode já ter começado um novo.
     fn discard(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.read.ok().and_then(|drawing| drawing.id.clone()) else { return };
         let api = self.api.clone();
-        self.ask(Busy::Other, async move { api.server_send(reqwest::Method::DELETE, &DRAWING, None, TIMEOUT).await }, cx, Self::put);
+        self.ask(Busy::Other, async move { api.server_send_query(reqwest::Method::DELETE, &DRAWING, &[("id", id.as_str())], None, TIMEOUT).await }, cx, Self::put);
     }
 
     fn use_drawing(&mut self, cx: &mut Context<Self>) {
@@ -497,6 +507,9 @@ impl Board {
 
     /// O aviso de que um personagem não foi apagado só vale enquanto é ele que está na tela.
     pub(super) fn forget_erase_failure(&mut self) { if !self.erase.loading { self.erase.reset(); } }
+
+    /// Por que o personagem em uso não foi apagado. A falha que chega depois da troca é de outro, e não aparece.
+    pub(super) fn erase_failure(&self, worn: &Character) -> Option<String> { self.erase.failed().filter(|_| self.erasing == worn.image()) }
 }
 
 impl Hangar {
@@ -562,6 +575,7 @@ impl Hangar {
 
     fn delete_character(&mut self, image: &ImageName, cx: &mut Context<Self>) {
         let (Some(owner), Some(api)) = (self.assistant.owner.clone(), self.assistant_api()) else { return };
+        self.assistant.board.erasing = Some(image.clone());
         let (seq, name) = (self.assistant.board.erase.start(), image.as_str().to_owned());
         let request = async move { api.server_send(reqwest::Method::DELETE, &["assistant", "look", "images", &name], None, TIMEOUT).await };
         run_no_window(&self.runtime, request, cx, move |this: &mut Self, result, cx| {
@@ -706,6 +720,41 @@ mod tests {
         assert_eq!((refused.code.as_deref(), sent.take().len()), (Some("look_changed"), 2), "uma repetição só");
         let unread = with_fresh_rev("r1".into(), send("r2"), || async { Err(Failure::local("network_error")) }).await.expect_err("sem a versão nova");
         assert_eq!((unread.detail.as_str(), sent.take().len()), ("network_error", 1));
+    }
+
+    #[tokio::test]
+    async fn using_a_drawing_without_an_answer_is_sent_again_once() {
+        let sent = RefCell::new(Vec::new());
+        let send = |answers: Vec<Result<Value, Failure>>| {
+            let (sent, answers) = (&sent, RefCell::new(answers.into_iter()));
+            move |rev: String| {
+                sent.borrow_mut().push(rev);
+                let answer = answers.borrow_mut().next().expect("pedido a mais");
+                async move { answer }
+            }
+        };
+        let lost = || Err(Failure::local("network_error"));
+        let changed = || Err(Failure { status: Some(409), code: Some("look_changed".into()), ..Failure::local("mudou") });
+        let read = || async { Ok("r2".to_owned()) };
+        assert!(with_fresh_rev("r1".into(), send(vec![lost(), Ok(json!({}))]), read).await.is_ok());
+        assert_eq!(sent.take(), ["r1", "r1"], "o mesmo pedido");
+        let error = with_fresh_rev("r1".into(), send(vec![lost(), lost()]), read).await.expect_err("sem resposta de novo");
+        assert_eq!((error.detail.as_str(), sent.take().len()), ("network_error", 2));
+        assert!(with_fresh_rev("r1".into(), send(vec![lost(), changed(), Ok(json!({}))]), read).await.is_ok());
+        assert_eq!(sent.take(), ["r1", "r1", "r2"]);
+        let gone = Err(Failure { status: Some(404), code: Some("look_drawing_gone".into()), ..Failure::local("sumiu") });
+        assert!(with_fresh_rev("r1".into(), send(vec![gone]), read).await.is_err(), "a recusa com resposta não se repete");
+    }
+
+    #[test]
+    fn a_failed_delete_is_told_only_with_that_character_on() {
+        let image = |name: &str| ImageName::parse(name).expect("nome válido");
+        let mut board = Board { erasing: Some(image("gato.png")), ..Board::default() };
+        let seq = board.erase.start();
+        assert!(board.erase.finish(seq, Err("sem resposta".into())));
+        assert_eq!(board.erase_failure(&Character::own(&image("gato.png"))).as_deref(), Some("sem resposta"));
+        assert_eq!(board.erase_failure(&Character::own(&image("cachorro.png"))), None);
+        assert_eq!(board.erase_failure(&Character::default()), None, "o pronto não é da pessoa");
     }
 
     #[test]

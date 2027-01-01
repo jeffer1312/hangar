@@ -7,7 +7,8 @@ const POLL_MS = 2000;
 /** O que a pessoa abriu no diálogo. `null`: vale o do desenho, que é as três opções, desenhando, pronto ou falhou. */
 export type CreatorStep = 'photo' | 'describe' | 'codex' | null;
 
-/** O desenho do personagem na máquina do Assistente: lido ao abrir a folha e o diálogo e, enquanto desenha, a cada 2 s. `on`: a máquina sabe desenhar. */
+/** O desenho do personagem na máquina do Assistente: lido ao abrir a folha e o diálogo e a cada 2 s, enquanto desenha ou
+ * enquanto não se sabe se um pedido entrou. Sai com a folha, e as leituras param. `on`: a máquina sabe desenhar. */
 export function useDrawing(server: Server, on: boolean) {
   const [drawing, setDrawing] = useState<AssistantDrawing | null>(null);
   const [step, setStep] = useState<CreatorStep>(null);
@@ -16,41 +17,45 @@ export function useDrawing(server: Server, on: boolean) {
   const [busy, setBusy] = useState(false);
   const [reads, setReads] = useState(0);
   const latest = useRef<AssistantDrawing | null>(null);
+  // Um pedido de desenho que ficou sem resposta, com o id que havia antes: só uma leitura diz se ele entrou.
+  const unanswered = useRef<{ before?: string | null } | null>(null);
   // Só a resposta mais nova vale, e a de quem já saiu não muda nada.
   const gen = useRef(0);
   useEffect(() => () => { gen.current++; }, []);
 
   const take = useCallback((next: AssistantDrawing) => { latest.current = next; setDrawing(next); }, []);
-  /** Devolve o que leu; `null` se falhou ou se algo mais novo passou na frente. */
-  const fetchNow = useCallback(async () => {
+  /** `keepError`: a leitura que segue a recusa não a tira da tela; nas outras, o desenho que mudou a deixa velha. */
+  const read = useCallback(async (keepError = false) => {
     const mine = ++gen.current;
     setReadError('');
-    let next: AssistantDrawing | null = null;
-    try { next = await getAssistantDrawing(server); }
-    catch (e) { if (mine === gen.current) setReadError(errorText(e)); }
-    if (mine !== gen.current) return null;
-    if (next) take(next);
+    try {
+      const next = await getAssistantDrawing(server);
+      if (mine !== gen.current) return;
+      const before = latest.current;
+      const asked = unanswered.current;
+      unanswered.current = null;
+      take(next);
+      // A resposta se perdeu, mas o pedido entrou.
+      if (asked && next.id && next.id !== asked.before) { setError(null); setStep(null); }
+      else if (!asked && !keepError && before && (next.id !== before.id || next.state !== before.state)) setError(null);
+    } catch (e) {
+      if (mine !== gen.current) return;
+      setReadError(errorText(e));
+    }
     setReads((n) => n + 1);
-    return next;
   }, [server, take]);
-  const read = useCallback(async () => {
-    const before = latest.current;
-    const next = await fetchNow();
-    // O erro era do desenho de antes.
-    if (next && before && (next.id !== before.id || next.state !== before.state)) setError(null);
-  }, [fetchNow]);
   useEffect(() => { if (on) void read(); }, [on, read]);
 
-  const waiting = drawing?.state === 'drawing' && !busy;
+  const working = drawing?.state === 'drawing';
   useEffect(() => {
-    if (!waiting) return;
+    if (busy || !(working || unanswered.current)) return;
     const t = setTimeout(() => void read(), POLL_MS);
     return () => clearTimeout(t);
-  }, [waiting, reads, read]);
+  }, [working, busy, reads, read]);
 
   /** Um pedido da pessoa; a leitura espera por ele, para não trazer de volta o estado de antes. `starts`: ele começa um desenho. */
   const ask = useCallback(async (request: () => Promise<AssistantDrawing | null>, starts = false) => {
-    const before = latest.current?.id;
+    unanswered.current = null;
     gen.current++;
     setBusy(true);
     setError(null);
@@ -62,14 +67,11 @@ export function useDrawing(server: Server, on: boolean) {
       const code = errorCode(e);
       haptic.error();
       setError({ text: errorText(e), code });
-      void fetchNow().then((now) => {
-        // Outro aparelho já pediu um: o que se mostra é ele.
-        if (code === 'look_drawing_busy') setStep(null);
-        // A resposta se perdeu, mas o pedido entrou.
-        else if (starts && !errorStatus(e) && now?.id && now.id !== before) { setError(null); setStep(null); }
-      });
+      if (starts && !errorStatus(e)) unanswered.current = { before: latest.current?.id };
+      // Outro aparelho já pediu um: o que se mostra é ele.
+      void read(true).then(() => { if (code === 'look_drawing_busy') setStep(null); });
     } finally { setBusy(false); }
-  }, [read, fetchNow, take]);
+  }, [read, take]);
   const go = (next: CreatorStep) => { setError(null); setStep(next); };
   /** O diálogo abriu: outro aparelho pode ter mexido no desenho. Com um pedido em curso, ele segue no que mostrava. */
   const opened = () => { if (busy) return; setStep(null); void read(); };

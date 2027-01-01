@@ -2453,6 +2453,7 @@ it('fechar não cancela: a casa da grade diz em que pé está, e tocar nela volt
   routes['DELETE /api/assistant/look/drawing'] = () => json(drawingState());
   await tap(inSheet(m.comum_cancelar()));
   await until(() => expect(inSheet(m.assistant_create_describe())).toBeTruthy());
+  expect(calls('/api/assistant/look/drawing', 'DELETE').map(([url]) => new URL(String(url)).searchParams.get('id'))).toEqual(['d1']);
   expect(inSheet(m.assistant_create_tile())).toBeTruthy();
 });
 
@@ -2521,6 +2522,37 @@ it.each([
   expect(host.textContent!.includes(m.assistant_create_drawing_hint())).toBe(entered);
   expect(host.querySelector('section [role="alert"]') === null).toBe(entered);
   expect(field()?.value).toBe(entered ? undefined : 'Um gato');
+});
+
+it.each([
+  ['até a máquina responder, sem pedir outro', false],
+  ['só enquanto a folha está aberta', true],
+])('sem resposta do pedido nem da releitura, segue relendo %s', async (_, leaves) => {
+  definirSemPrazo(() => true);
+  await openCreator();
+  await tap(inSheet(m.assistant_create_tile()));
+  await tap(inSheet(m.assistant_create_photo()));
+  const offline = () => { throw new TypeError('sem rede'); };
+  routes['POST /api/assistant/look/drawing'] = offline;
+  routes['GET /api/assistant/look/drawing'] = offline;
+  picker.launchImageLibraryAsync.mockResolvedValue(picked('file:///eu.jpg'));
+  const reads = () => calls('/api/assistant/look/drawing').length;
+  const before = reads();
+  vi.useFakeTimers();
+  await tap(inSheet(m.assistant_create_pick_photo()));
+  await until(() => expect(reads()).toBeGreaterThan(before));
+  const first = reads();
+  await pass(2000);
+  await until(() => expect(reads()).toBeGreaterThan(first));
+  expect(host.querySelector('section [role="alert"]')).toBeTruthy();
+  if (leaves) await act(async () => h.sheetClosed!());
+  routes['GET /api/assistant/look/drawing'] = () => json(drawingState({ state: 'drawing', id: 'd1', source: 'photo' }));
+  const last = reads();
+  await pass(4000);
+  await until(() => expect(reads() > last).toBe(!leaves));
+  expect(host.textContent!.includes(m.assistant_create_drawing_hint())).toBe(!leaves);
+  expect(host.querySelector('section [role="alert"]')).toBeNull();
+  expect(calls('/api/assistant/look/drawing', 'POST')).toHaveLength(1);
 });
 
 it('a imagem que falha com o diálogo fechado diz o motivo na próxima abertura', async () => {

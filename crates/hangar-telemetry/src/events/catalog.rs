@@ -466,7 +466,7 @@ pub const WARN_CODES: &[&str] = &[
     "assistant_agenda_unreadable", "assistant_agenda_event_unreadable", "assistant_agenda_cut",
     "assistant_round_failed", "assistant_round_panicked", "assistant_snooze_wake_failed", "assistant_card_expiry_wake_failed", "assistant_supersede_failed", "assistant_journal_write_failed", "assistant_pending_notify_twice", "assistant_snooze_unreadable", "assistant_send_failed", "assistant_tools_unreadable",
     "assistant_unavailable", "assistant_answer_failed", "assistant_answer_unsaved",
-    "look_background_kept", "look_drawing_failed", "look_drawing_left", "look_drawing_unrecorded", "look_last_good_unsaved", "look_read_failed", "look_storage_failed", "look_svg_failed", "look_watch_failed",
+    "look_background_kept", "look_drawing_failed", "look_drawing_left", "look_drawing_unrecorded", "look_last_good_unsaved", "look_read_failed", "look_storage_failed", "look_svg_failed", "look_undo_kept", "look_watch_failed",
     "coordination_beta_unavailable", "coordination_beta_join_failed", "coord_parent_rows_unavailable", "coord_turn_read_failed", "coord_parent_sidecar_read_failed",
     "idle_parent_links_unread",
     "assistant_call_transcript_missing", "assistant_call_voice_unsaved", "assistant_call_replaced", "assistant_call_fallback_unsent",

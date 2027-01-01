@@ -798,7 +798,10 @@ impl Hangar {
         let other = self.settings.is_some() && !self.settings_live() || self.work_page_open() || self.mission.open;
         if self.assistant.open && (other || self.assistant_selected() != self.assistant.selected) { self.assistant.open = false; }
         // Aqui, e não em cada lugar que fecha a página: todo desenho da raiz passa por esta conferência.
-        if !self.assistant.open { self.close_creator(cx); }
+        if !self.assistant.open {
+            self.close_creator(cx);
+            self.close_look_sheet(cx);
+        }
     }
 
     /// Pergunta a cada máquina própria; a dona é a ligada primeiro. A resposta anterior de cada uma segue valendo até a nova.

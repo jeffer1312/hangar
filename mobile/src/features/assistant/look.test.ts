@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { ASSISTANT_AGENDA_API, configureApi, moveLookPiece, toggleLookPiece, type AssistantLookView, type Server } from '@hangar/core';
+import { _limparEsfriamentoParaTestes, ASSISTANT_AGENDA_API, configureApi, moveLookPiece, toggleLookPiece, type AssistantLookView, type Server } from '@hangar/core';
 import { _resetApiEnvForTests } from '../../../../packages/core/src/apiEnv';
 
 const phone = vi.hoisted(() => new Map<string, string>());
@@ -35,7 +35,7 @@ const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
 const down = () => json({ detail: { code: 'look_unavailable', msg: 'x' } }, 500);
 
 beforeEach(async () => {
-  _resetApiEnvForTests();
+  _resetApiEnvForTests(); _limparEsfriamentoParaTestes();
   configureApi({ getBaseUrl: () => casa.baseUrl, getToken: () => casa.token, onUnauthorized() {}, origin: null, createEventSource: vi.fn() });
   phone.clear();
   sent = [];
@@ -56,7 +56,7 @@ beforeEach(async () => {
   readAssistantLook(casa);
   await vi.waitFor(() => expect(entry()?.view?.rev).toBe('r'));
 });
-afterEach(() => { vi.restoreAllMocks(); _resetApiEnvForTests(); });
+afterEach(() => { vi.restoreAllMocks(); _resetApiEnvForTests(); _limparEsfriamentoParaTestes(); });
 
 it('toques seguidos gravam na ordem, cada um sobre o anterior', async () => {
   for (const accent of ['#ff7a59', '#2ec4b6', '#f0b429']) changeAssistantLook(casa, 'accent', () => ({ accent }));
@@ -434,6 +434,22 @@ it('o desenho pronto entra em uso sobre a aparência de agora, com o Desfazer do
   await wearDrawing(casa, 'd1');
   expect(sent).toEqual([{ id: 'd1', rev: 'r' }, { id: 'd1', rev: 'outro' }]);
   expect(entry()).toMatchObject({ undo: 'u1', undoOf: 'character', failed: null, view: { look: { character: 'own:character-a.png', accent: '#e86aa6' } } });
+});
+
+const offline = () => { throw new TypeError('sem rede'); };
+
+it('o uso que entrou sem resposta se repete igual uma vez e traz o Desfazer', async () => {
+  draw = (body) => { if (sent.length > 1) return json(file); drawn(body); return offline(); };
+  await wearDrawing(casa, 'd1');
+  expect(sent).toEqual(Array(2).fill({ id: 'd1', rev: 'r' }));
+  expect(entry()).toMatchObject({ undo: 'u1', undoOf: 'character', failed: null, view: { look: { character: 'own:character-a.png' } } });
+});
+
+it('o uso sem resposta nas duas vezes volta o erro a quem pediu', async () => {
+  draw = offline;
+  await expect(wearDrawing(casa, 'd1')).rejects.toThrow();
+  expect(sent).toEqual(Array(2).fill({ id: 'd1', rev: 'r' }));
+  expect(entry()).toMatchObject({ jobs: [], view: { look: { character: 'orb' } } });
 });
 
 it('o desenho que não existe mais volta o motivo a quem pediu, e não fica mudança por gravar', async () => {

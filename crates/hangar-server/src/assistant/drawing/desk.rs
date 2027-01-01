@@ -15,6 +15,8 @@ const DEADLINE: Duration = Duration::from_secs(5 * 60);
 
 pub struct Desk {
     request: Mutex<Option<Request>>,
+    /// O último desenho posto em uso: o `id` e o `rev` em que a aparência ficou.
+    pub(super) used: Mutex<Option<(String, String)>>,
     pub(super) deadline: Duration,
 }
 
@@ -61,7 +63,7 @@ impl Default for Desk {
 
 impl Desk {
     pub fn with_deadline(deadline: Duration) -> Self {
-        Self { request: Mutex::default(), deadline }
+        Self { request: Mutex::default(), used: Mutex::default(), deadline }
     }
 
     /// Abre o pedido e devolve o sinal de parada dele; `None` com outro em andamento. O resultado anterior é descartado.
@@ -87,20 +89,16 @@ impl Desk {
         }
     }
 
-    /// Manda parar o desenho em andamento. `Sender::closed` é o fim dele.
-    pub(super) fn stop(&self) -> Option<watch::Sender<bool>> {
-        match lock(&self.request).as_ref() {
-            Some(Request { phase: Phase::Drawing(stop), .. }) => {
-                stop.send_replace(true);
-                Some(stop.clone())
-            }
-            _ => None,
+    /// Descarta o desenho `id`; o de outro `id` fica. O que está em andamento recebe a parada, e `Sender::closed` é o fim dele.
+    pub(super) fn discard(&self, id: &str) -> Option<watch::Sender<bool>> {
+        let mut request = lock(&self.request);
+        let current = request.as_ref().filter(|request| request.id == id)?;
+        if let Phase::Drawing(stop) = &current.phase {
+            stop.send_replace(true);
+            return Some(stop.clone());
         }
-    }
-
-    /// Descarta o que terminou, só se for o `id` pedido; o que está em andamento fica.
-    pub(super) fn clear(&self, id: Option<&str>) {
-        lock(&self.request).take_if(|request| !matches!(request.phase, Phase::Drawing(_)) && id.is_none_or(|id| request.id == id));
+        *request = None;
+        None
     }
 
     pub(super) fn ready(&self, id: &str) -> Option<PathBuf> {
@@ -148,7 +146,7 @@ mod tests {
         assert_eq!(desk.view(true).state, DrawingState::Idle);
         assert!(desk.begin(cat()).is_some());
         assert!(desk.begin(Ask::Photo).is_none(), "um em andamento");
-        desk.clear(None);
+        assert!(desk.discard("outro").is_none());
         let busy = desk.view(true);
         assert_eq!((busy.state, busy.source, busy.description.as_deref()), (DrawingState::Drawing, Some(DrawingSource::Description), Some("um gato")));
 
@@ -157,8 +155,7 @@ mod tests {
         let id = desk.view(true).id.unwrap();
         assert_eq!(desk.ready(&id), Some(path.clone()));
         assert_eq!(desk.ready("outro"), None);
-        desk.clear(Some("outro"));
-        assert!(desk.ready(&id).is_some(), "usar um desenho não descarta o que veio depois dele");
+        assert!(desk.discard("outro").is_none() && desk.ready(&id).is_some(), "só sai o desenho pedido");
         assert!(desk.begin(Ask::Photo).is_some());
         assert!(!path.exists() && desk.ready(&id).is_none(), "o pronto e não usado sai do disco");
     }
@@ -167,11 +164,12 @@ mod tests {
     fn a_cancelled_drawing_leaves_nothing_even_when_it_was_ready() {
         let desk = Desk::default();
         let stop = desk.begin(cat()).unwrap();
-        assert!(desk.stop().is_some() && *stop.borrow());
+        let id = desk.view(true).id.unwrap();
+        assert!(desk.discard(&id).is_some() && *stop.borrow());
         let (ready, path) = file();
         desk.finish(End::Ready(ready));
         assert_eq!(desk.view(true).state, DrawingState::Idle);
         assert!(!path.exists());
-        assert!(desk.stop().is_none());
+        assert!(desk.discard(&id).is_none());
     }
 }

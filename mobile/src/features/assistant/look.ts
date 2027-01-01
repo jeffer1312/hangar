@@ -6,7 +6,7 @@ import {
 } from '@hangar/core';
 import { haptic } from '../../ui/haptics';
 import { prefs } from '../../stores/prefs';
-import { errorCode } from './model';
+import { errorCode, errorStatus } from './model';
 
 /** O que a mudança escolhe; `all`: a aparência inteira. Duas do mesmo campo: vale a mais nova. */
 type LookField = 'character' | 'accent' | 'personality' | 'all' | 'file' | 'own' | `on:${string}` | `place:${string}`;
@@ -258,7 +258,12 @@ export const resetAssistantLook = (server: Server) => enqueue(server, changeJob(
 export const wearOwnCharacter = (server: Server, file: string) => enqueue(server, changeJob('character', () => ({ character: `own:${file}` }), { undoable: true }));
 /** Põe em uso o desenho pronto. Recusado, ele continua pronto, e o motivo volta a quem pediu. */
 export const wearDrawing = (server: Server, id: string) => new Promise<void>((saved, failed) => enqueue(server, {
-  field: 'character', undoable: true, apply: (look) => look, send: (to, view) => applyAssistantDrawing(to, id, view.rev), done: { saved: () => saved(), failed },
+  field: 'character', undoable: true, apply: (look) => look, done: { saved: () => saved(), failed },
+  send: (to, view) => applyAssistantDrawing(to, id, view.rev).catch((e: unknown) => {
+    // Sem resposta, ele pode já estar em uso: só a repetição traz o Desfazer dessa troca.
+    if (errorStatus(e)) throw e;
+    return applyAssistantDrawing(to, id, view.rev, true);
+  }),
 }));
 /** Apaga um personagem da pessoa; em uso, volta ao orbe. */
 export const deleteOwnCharacter = (server: Server, file: string) => enqueue(server, {

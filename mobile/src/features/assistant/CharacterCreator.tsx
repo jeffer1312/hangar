@@ -58,7 +58,7 @@ export function CharacterCreator({ server, look, open, state, text, onText, onCl
   });
   const drawPhoto = (pick: () => Promise<PickedAttachment | null>) => () => void withImage(pick, (image) => drawAssistantPhoto(server, image), true);
   const describe = (description: string) => { haptic.selection(); void ask(() => drawAssistantDescription(server, description), true); };
-  const drop = () => { haptic.selection(); void ask(() => dropAssistantDrawing(server)); };
+  const drop = (id: string | null) => () => { haptic.selection(); void ask(() => dropAssistantDrawing(server, id ?? '')); };
   const wear = (current: AssistantDrawing, id: string) => {
     haptic.selection();
     void ask(async () => { await wearDrawing(server, id); onClose(); return { ...current, state: 'idle', id: null }; });
@@ -115,7 +115,7 @@ export function CharacterCreator({ server, look, open, state, text, onText, onCl
       {working(m.assistant_create_drawing(), m.assistant_create_drawing_hint())}
       {failure}
       <View style={[styles.actions, styles.centered]}>
-        <Button kind="ghost" label={m.comum_cancelar()} busy={busy} onPress={drop} />
+        <Button kind="ghost" label={m.comum_cancelar()} busy={busy} onPress={drop(drawing.id)} />
         <Button label={m.native_close()} onPress={close} />
       </View>
     </> };
@@ -128,7 +128,7 @@ export function CharacterCreator({ server, look, open, state, text, onText, onCl
         <View style={styles.actions}>
           <Button kind="primary" label={m.assistant_create_use()} busy={busy} onPress={() => wear(drawing, id)} />
           {again(drawing)}
-          <Button kind="ghost" label={m.assistant_create_discard()} disabled={busy} onPress={drop} />
+          <Button kind="ghost" label={m.assistant_create_discard()} disabled={busy} onPress={drop(drawing.id)} />
         </View>
       </> };
     }
@@ -136,7 +136,7 @@ export function CharacterCreator({ server, look, open, state, text, onText, onCl
       {failure ?? problem(drawing.error ? errorText(drawing.error) : m.assistant_create_err_failed(), drawing.error?.code)}
       <View style={styles.actions}>
         {again(drawing)}
-        <Button kind="ghost" label={m.assistant_create_discard()} disabled={busy} onPress={drop} />
+        <Button kind="ghost" label={m.assistant_create_discard()} disabled={busy} onPress={drop(drawing.id)} />
       </View>
     </> };
     return { key: 'start', body: <>

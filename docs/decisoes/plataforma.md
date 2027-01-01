@@ -1786,12 +1786,14 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   com ela, perde as margens vazias (`hangar_assistant_look::cut_character`). O desenho da IA passa pelo mesmo recorte.
   - **Um desenho por vez na máquina, pelo `codex exec`** (`engine::codex::drawing_args`), nas contas Codex da lista do Assistente, na ordem e com o teto dela
     (`engine::candidates`); no limite, sem login ou ocupada, a seguinte. A conta sem cota que se leia só sai quando o login
-    (`read_codex_auth_fast`) diz desconectada ou a pasta dela não existe. Nunca com a configuração mínima do ditado inteira: ela desliga a ferramenta de imagem. O prazo é de 5 min, somadas as contas.
+    (`read_codex_auth_fast`) diz desconectada ou a pasta dela não existe. A conta com outro `model_provider` fica fora: a tela
+    diz que a foto vai para a OpenAI. Nunca com a configuração mínima do ditado inteira: ela desliga a ferramenta de imagem. O prazo é de 5 min, somadas as contas.
   - **A foto não fica.** É recodificada sem EXIF, com até 1536 px, na pasta do pedido em `~/.hangar/assistant/drawing/` (0700), que sai em qualquer fim e na
     subida do servidor (menos com `CP_RUST_NO_ORPHAN_SWEEP=1`). A imagem sai de `generated_images/<thread>` do `CODEX_HOME` com a pasta dela; a pasta do pedido anota
-    onde ela está (`thread-<id>`), para a subida a apagar quando o servidor cai no meio. A falha vai ao log só com o código: o motivo do
+    onde ela está (`thread-<id>`), para a subida a apagar quando o servidor cai no meio. A anotação só sai depois da imagem; a foto sai mesmo quando a imagem não sai. A falha vai ao log só com o código: o motivo do
     `codex` pode repetir o que a pessoa escreveu. A descrição entra no pedido entre aspas, em JSON, como dado.
-  - **O pronto espera fora de `images/`** até a pessoa usar, e some com o servidor. [Motivo](#o-personagem-da-pessoa-01012027).
+  - **O pronto espera fora de `images/`** até a pessoa usar, e some com o servidor. Cancelar e descartar levam o `id` do desenho. Usar é repetível: o servidor lembra o último `id` usado
+    e o `rev` em que a aparência ficou. [Motivo](#o-personagem-da-pessoa-01012027).
 - **Computer Use e transferência de atalhos são do Rust.** `/api/computer-control*` mora no crate
   `hangar-computer-control-setup` e `/api/shortcuts/*` no `hangar-shortcut-transfer`, sem reserva
   Python. O hcu se instala sozinho da release e se atualiza só por tag
@@ -2084,6 +2086,8 @@ O dono quis criar o próprio personagem de uma imagem, de uma foto ou de uma des
 - **Cancelar espera o processo morrer.** Com a resposta antes disso, um pedido novo desenharia junto com o antigo, e a foto ainda estaria no disco.
 - **A pasta da imagem é anotada assim que o `thread_id` chega.** Ela fica no `CODEX_HOME`, fora da pasta do pedido: sem a anotação, a queda do servidor no meio deixaria ali o
   desenho feito da foto. A subida só aceita o nome que passa em `is_thread_id`, porque ele vira caminho de algo que se apaga.
+- **O `id` no DELETE e o `use` repetível.** Um cancelamento atrasado levaria o desenho seguinte, e a tela que perde a resposta do `use` não sabe se o desenho já virou
+  personagem: repetir o pedido criaria outra imagem e outro Desfazer, ou diria que o desenho sumiu.
 - **Cotas já lidas, sem releitura ao trocar de conta.** A conta seguinte acima do teto se acusa no próprio pedido, e reler custaria segundos de rede com a pessoa esperando.
 - **A conta acima do teto conta como disponível.** O aviso certo é o de limite, que passa sozinho, e não o de entrar numa conta que já tem login.
 - **O texto do pedido é o da prova, com duas linhas a mais:** sem contorno em volta das formas e sem marcas de pele nem joias. Valem também para a descrição.

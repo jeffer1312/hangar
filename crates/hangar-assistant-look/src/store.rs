@@ -473,10 +473,17 @@ impl LookStore {
         }
         let stale = ids.split_off(ids.partition_point(|known| replaced.as_ref().is_none_or(|first| known < first)));
         let excess = (ids.len() + 1).saturating_sub(UNDO_MAX);
-        for old in ids[..excess].iter().chain(&stale) {
-            fs::remove_file(self.undo_path(old))?;
-        }
+        self.drop_undo(ids[..excess].iter().chain(&stale));
         Ok(())
+    }
+
+    /// Tira os retratos que a mudança dispensou. A falha só avisa: o `look.json` já foi gravado.
+    fn drop_undo<'a>(&self, ids: impl Iterator<Item = &'a String>) {
+        for id in ids {
+            if let Err(error) = fs::remove_file(self.undo_path(id)) && warn_limit::allow(None, "look_undo_kept") {
+                tracing::warn!(code = "look_undo_kept", error = %error, "um Desfazer antigo da aparência não pôde ser apagado");
+            }
+        }
     }
 
     /// O retrato que o Desfazer volta com este `rev` no arquivo. O do fim que parte dele sem tê-lo mudado é órfão de uma queda e não
@@ -598,6 +605,16 @@ fn file_names(dir: &Path) -> io::Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_old_undo_that_cannot_be_removed_does_not_stop_the_others() {
+        let home = tempfile::tempdir().unwrap();
+        let store = LookStore::new(home.path());
+        let rev = store.view().unwrap().rev;
+        let id = store.use_character(b"desenho".to_vec(), &rev).unwrap().undo.unwrap();
+        store.drop_undo(["0000000000-gone".to_owned(), id].iter());
+        assert_eq!(store.view().unwrap().undo, None);
+    }
 
     #[test]
     fn a_change_that_fails_after_the_file_was_written_keeps_the_image_in_use() {
