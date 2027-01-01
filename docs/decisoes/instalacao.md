@@ -20,8 +20,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   [Motivo](frontend.md#a-tela-web-foi-removida-25122026).
 - **O CI continua publicando o `frontend-dist.sha` e movendo a tag `dist-latest` a cada push na `main`, sem compilar tela.** A
   atualização automática do motor `git` só anda quando esse sha é o do topo da `main`, e a tag é a base do `git describe`
-  da versão: tirar um dos dois para a atualização de quem está no git. Os arquivos da tela que já estão nas releases
-  ficam, para servidor antigo. [Motivo](frontend.md#a-tela-web-foi-removida-25122026).
+  da versão: tirar um dos dois para a atualização de quem está no git. O job tenta de novo quando o GitHub falha e
+  desiste quando a `main` já tem commit mais novo ([500 ao publicar o sha](#500-ao-publicar-o-frontend-distsha-31122026)).
+  Os arquivos da tela que já estão nas releases ficam, para servidor antigo. [Motivo](frontend.md#a-tela-web-foi-removida-25122026).
 - **A porta do front (`CP_FRONT_PORT`) é do `hangar-server`, na máquina migrada e no checkout, só com a API.** Há celular pareado
   por ela. No checkout com o serviço antigo da tela no disco, ou com a cópia dele em `~/.hangar`, a porta é a 5173, seja qual for a
   chave: o `vite` só atendia essa. Chave vazia ou 0 desliga a porta. Só o servidor na `CP_PORT` do `.env` instalado (8765 sem a chave) atende a porta do front, e só quem a
@@ -2436,3 +2437,15 @@ Nos casos conferidos, a pasta de workflows do commit diferia da `main`. A difere
 31/12 (53008214545) e o da `main` de 28/12 (52288222550) terminaram verdes com a pasta diferente. A regra exata do GitHub
 não foi achada, por isso o job se guia pelo texto do erro, e não pela comparação das pastas. Falta de permissão de escrita não
 se confunde com isto: o mesmo token acabou de subir os arquivos na release.
+
+## 500 ao publicar o frontend-dist.sha (31/12/2026)
+
+O `publish-main-sha` do merge do #1538 (run 53071590531) falhou no `gh release upload --clobber` com `HTTP 500` da API de
+releases do GitHub, sem relação com o diff. Depois da falha a release `dist-latest` estava sem o `frontend-dist.sha`, e sem ele a
+atualização automática do motor `git` não anda. A reexecução do job publicou o arquivo. O pacote não depende desse job e saiu.
+
+O `--clobber` e o `force=true` tornam as duas chamadas repetíveis, então o passo tenta de novo antes de ficar vermelho. A repetição
+atrasada de um push antigo poderia regravar o sha de um mais novo, e a atualização ficaria esperando o CI até o push seguinte: por
+isso o job pergunta ao GitHub, antes de cada tentativa, se a `main` já está à frente. Leitura que falha ou diz outra coisa não
+impede a publicação. Cada chamada repete sozinha: refazer o envio por causa da tag apagaria um arquivo já publicado.
+Fila única (`concurrency`) ficou de fora: ela descarta o job que espera, e a reexecução de um push antigo tiraria o do topo.
