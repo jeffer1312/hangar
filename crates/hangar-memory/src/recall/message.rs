@@ -12,6 +12,9 @@ use crate::{Error, summary};
 
 /// Quantas candidatas vão para a escolha.
 const MAX_CANDIDATES: usize = 14;
+/// As vagas de cada camada, que somam o total: sem elas, as notas do projeto tomavam quase todas, e a melhor de Conhecimento
+/// nem era avaliada. A vaga que uma camada não usa passa às outras.
+const SEATS: [(Layer, usize); 3] = [(Layer::Project, 8), (Layer::Personal, 3), (Layer::Knowledge, 3)];
 const PER_PROJECT: usize = 6;
 const PER_LAYER: usize = 3;
 /// Mensagem menor que isto não diz o assunto.
@@ -116,7 +119,7 @@ fn excerpt(title: &str, text: &str, asked: &[(String, usize)]) -> String {
     if opening.contains(&line) { format!("{title}: {opening}") } else { format!("{title}: {opening} (…) {line}") }
 }
 
-/// As notas que podem servir à mensagem, com as do projeto na frente. `before` é o fim do que o agente tinha dito.
+/// As notas que podem servir à mensagem, com vagas para cada camada. `before` é o fim do que o agente tinha dito.
 /// A camada que falha fica de fora, com aviso no log.
 ///
 /// # Errors
@@ -143,26 +146,39 @@ pub fn candidates(project: &Store, memory_root: &Path, text: &str, before: &str)
         }
         lists.push(list);
     }
-    let mut chosen: Vec<Candidate> = Vec::new();
-    for position in 0..lists.iter().map(Vec::len).max().unwrap_or(0) {
-        for (layer, hit) in lists.iter().filter_map(|list| list.get(position)) {
-            let id = qualify(*layer, &hit.note.id);
-            if hit.note.validity != Validity::Current || chosen.iter().any(|c| c.id == id) {
-                continue;
-            }
-            let note = &hit.note;
-            chosen.push(Candidate {
-                id,
-                revision: note.revision,
-                excerpt: excerpt(&scrub(&note.title), &scrub(&note.body), &asked),
-                digest: digest(note),
-            });
-            if chosen.len() == MAX_CANDIDATES {
-                return Ok(chosen);
+    let mut chosen: Vec<(Layer, &SearchHit)> = Vec::new();
+    let mut spare = Vec::new();
+    for (layer, seats) in SEATS {
+        let mut ranked = ranked(&lists, layer);
+        spare.extend(ranked.split_off(seats.min(ranked.len())));
+        chosen.extend(ranked);
+    }
+    chosen.extend(spare);
+    chosen.truncate(MAX_CANDIDATES);
+    Ok(chosen
+        .into_iter()
+        .map(|(layer, hit)| Candidate {
+            id: qualify(layer, &hit.note.id),
+            revision: hit.note.revision,
+            excerpt: excerpt(&scrub(&hit.note.title), &scrub(&hit.note.body), &asked),
+            digest: digest(&hit.note),
+        })
+        .collect())
+}
+
+/// As notas vigentes de uma camada, sem repetir: a primeira de cada busca, depois a segunda de cada uma.
+fn ranked(lists: &[Vec<(Layer, SearchHit)>], layer: Layer) -> Vec<(Layer, &SearchHit)> {
+    let own: Vec<Vec<&SearchHit>> =
+        lists.iter().map(|list| list.iter().filter(|(of, _)| *of == layer).map(|(_, hit)| hit).collect()).collect();
+    let mut found: Vec<(Layer, &SearchHit)> = Vec::new();
+    for position in 0..own.iter().map(Vec::len).max().unwrap_or(0) {
+        for hit in own.iter().filter_map(|list| list.get(position)) {
+            if hit.note.validity == Validity::Current && !found.iter().any(|(_, seen)| seen.note.id == hit.note.id) {
+                found.push((layer, hit));
             }
         }
     }
-    Ok(chosen)
+    found
 }
 
 /// O texto entregue ao agente. A nota que mudou, saiu ou foi apagada durante a escolha fica de fora.
@@ -253,6 +269,34 @@ mod tests {
         assert!(candidates(&store, &root, &wide, "").unwrap().iter().any(|c| c.id == target));
         let found = candidates(&store, &root, "e isso ja foi feito mesmo?", "Falta conferir a loja.").unwrap();
         assert_eq!(found.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), [target.as_str()]);
+    }
+
+    #[test]
+    fn many_project_notes_leave_room_for_the_other_layers() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("memory");
+        let store = Store::new(&dir.path().join("project"));
+        // As três buscas trazem notas diferentes: a mensagem inteira, as palavras raras dela e o que o agente disse antes.
+        for n in 0..6 {
+            note(&store, &format!("Servidor relatório instalador {n}"), "O servidor gera o relatório do instalador.");
+        }
+        for word in ["abacate", "bigorna", "caderno", "dromedário", "escada", "ferradura", "girafa", "helicóptero", "igreja"] {
+            note(&store, &format!("Nota {word}"), &format!("Aqui se fala de {word}."));
+        }
+        let text = "servidor relatório instalador: abacate, bigorna, caderno, dromedário, escada e ferradura, de quem é a máquina?";
+        let before = "Falei de girafa, helicóptero e igreja.";
+        let alone = candidates(&store, &root, text, before).unwrap().len();
+        let mut expected = Vec::new();
+        for layer in [Layer::Personal, Layer::Knowledge] {
+            let shared = crate::layer::open(&root, layer).unwrap();
+            expected.push(qualify(layer, &note(&shared, "Dono da máquina", "A máquina do servidor é do Diogenes.")));
+        }
+        let found = candidates(&store, &root, text, before).unwrap();
+        for id in expected {
+            assert!(found.iter().any(|c| c.id == id), "{id}");
+        }
+        assert!(alone > SEATS[0].1, "a vaga sem uso fica com o projeto: {alone}");
+        assert!(found.len() <= MAX_CANDIDATES);
     }
 
     #[test]
