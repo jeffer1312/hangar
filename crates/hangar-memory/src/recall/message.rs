@@ -10,11 +10,11 @@ use crate::layer::{Layer, qualify};
 use crate::store::{SearchHit, Store, Validity, content_words};
 use crate::{Error, summary};
 
-/// Quantas candidatas vão para a escolha.
-const MAX_CANDIDATES: usize = 14;
-/// As vagas de cada camada, que somam o total: sem elas, as notas do projeto tomavam quase todas, e a melhor de Conhecimento
+/// As vagas de cada camada entre as candidatas: sem elas, as notas do projeto tomavam quase todas, e a melhor de Conhecimento
 /// nem era avaliada. A vaga que uma camada não usa passa às outras.
 const SEATS: [(Layer, usize); 3] = [(Layer::Project, 8), (Layer::Personal, 3), (Layer::Knowledge, 3)];
+/// Quantas candidatas vão para a escolha.
+const MAX_CANDIDATES: usize = SEATS[0].1 + SEATS[1].1 + SEATS[2].1;
 const PER_PROJECT: usize = 6;
 const PER_LAYER: usize = 3;
 /// Mensagem menor que isto não diz o assunto.
@@ -130,28 +130,30 @@ pub fn candidates(project: &Store, memory_root: &Path, text: &str, before: &str)
     let said = by_rarity(project, &layers, before)?;
     let rare = join(asked.iter().take(6));
     let mixed = join(asked.iter().take(4).chain(said.iter().take(3)));
-    let mut lists = Vec::new();
-    for query in [cut(text, QUERY_CHARS).to_owned(), rare, mixed] {
-        let end = (0..=query.len().min(QUERY_BYTES)).rev().find(|end| query.is_char_boundary(*end)).unwrap_or(0);
-        let query = &query[..end];
+    let queries: Vec<String> = [cut(text, QUERY_CHARS).to_owned(), rare, mixed]
+        .into_iter()
+        .map(|query| {
+            let end = (0..=query.len().min(QUERY_BYTES)).rev().find(|end| query.is_char_boundary(*end)).unwrap_or(0);
+            query[..end].to_owned()
+        })
         // A busca sem termos listaria as notas mais novas.
-        if query.is_empty() {
-            continue;
-        }
-        let mut list: Vec<(Layer, SearchHit)> =
-            project.search_local(query, PER_PROJECT)?.hits.into_iter().map(|hit| (Layer::Project, hit)).collect();
+        .filter(|query| !query.is_empty())
+        .collect();
+    let mut lists = BTreeMap::<Layer, Vec<Vec<SearchHit>>>::new();
+    for query in &queries {
+        lists.entry(Layer::Project).or_default().push(project.search_local(query, PER_PROJECT)?.hits);
         for (layer, store) in &layers {
             let found = crate::layer::or_left_out(*layer, store.path(), store.search_local(query, PER_LAYER));
-            list.extend(found.into_iter().flat_map(|found| found.hits).map(|hit| (*layer, hit)));
+            lists.entry(*layer).or_default().extend(found.map(|found| found.hits));
         }
-        lists.push(list);
     }
-    let mut chosen: Vec<(Layer, &SearchHit)> = Vec::new();
+    let mut chosen = Vec::new();
     let mut spare = Vec::new();
     for (layer, seats) in SEATS {
-        let mut ranked = ranked(&lists, layer);
-        spare.extend(ranked.split_off(seats.min(ranked.len())));
-        chosen.extend(ranked);
+        let hits = ranked(lists.get(&layer).map_or(&[], Vec::as_slice));
+        for (position, hit) in hits.into_iter().enumerate() {
+            if position < seats { &mut chosen } else { &mut spare }.push((layer, hit));
+        }
     }
     chosen.extend(spare);
     chosen.truncate(MAX_CANDIDATES);
@@ -167,14 +169,12 @@ pub fn candidates(project: &Store, memory_root: &Path, text: &str, before: &str)
 }
 
 /// As notas vigentes de uma camada, sem repetir: a primeira de cada busca, depois a segunda de cada uma.
-fn ranked(lists: &[Vec<(Layer, SearchHit)>], layer: Layer) -> Vec<(Layer, &SearchHit)> {
-    let own: Vec<Vec<&SearchHit>> =
-        lists.iter().map(|list| list.iter().filter(|(of, _)| *of == layer).map(|(_, hit)| hit).collect()).collect();
-    let mut found: Vec<(Layer, &SearchHit)> = Vec::new();
-    for position in 0..own.iter().map(Vec::len).max().unwrap_or(0) {
-        for hit in own.iter().filter_map(|list| list.get(position)) {
-            if hit.note.validity == Validity::Current && !found.iter().any(|(_, seen)| seen.note.id == hit.note.id) {
-                found.push((layer, hit));
+fn ranked(lists: &[Vec<SearchHit>]) -> Vec<&SearchHit> {
+    let mut found: Vec<&SearchHit> = Vec::new();
+    for position in 0..lists.iter().map(Vec::len).max().unwrap_or(0) {
+        for hit in lists.iter().filter_map(|list| list.get(position)) {
+            if hit.note.validity == Validity::Current && !found.iter().any(|seen| seen.note.id == hit.note.id) {
+                found.push(hit);
             }
         }
     }
