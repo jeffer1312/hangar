@@ -218,6 +218,9 @@ export function CompanyInvitesSheet() {
   // O endereço daqui não abriu de fora: fica na folha, junto do botão que tenta de novo com o mesmo convite.
   const [reachError, setReachError] = useState<string | null>(null);
   const lastPairInviteIdRef = useRef<string | null>(null);
+  const scroll = useRef<ScrollView>(null);
+  // Lista e resposta dividem a rolagem: cada uma começa do topo.
+  useEffect(() => { scroll.current?.scrollTo({ y: 0, animated: false }); }, [responding?.id]);
 
   // Limpa qualquer resposta em andamento quando o servidor de origem dos convites mudar.
   useEffect(() => {
@@ -450,7 +453,7 @@ export function CompanyInvitesSheet() {
       }}
       scrollable
     >
-      <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={styles.sheetInner}>
+      <ScrollView ref={scroll} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={styles.sheetInner}>
         <Text style={[styles.sheetTitle, { color: theme.tokens.text.primary }]} accessibilityRole="header">
           {responding ? m.company_inbox_accept_title() : m.company_inbox_title()}
         </Text>
