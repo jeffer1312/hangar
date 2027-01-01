@@ -72,13 +72,6 @@ pub fn portable(argv: &[String]) -> Result<Tool, Stay> {
     Ok(tool)
 }
 
-/// O `cargo test` sem alvo escolhido compila os doctests depois de rodar os outros testes.
-pub fn runs_doctests(argv: &[String]) -> bool {
-    const TARGETS: [&str; 10] = ["--lib", "--bins", "--bin", "--tests", "--test", "--examples", "--example", "--benches", "--bench", "--all-targets"];
-    let mut own = argv.iter().skip(1).take_while(|arg| *arg != "--").map(|arg| arg.split_once('=').map_or(arg.as_str(), |(name, _)| name));
-    own.clone().any(|arg| arg == "test" || arg == "t") && !own.any(|arg| TARGETS.contains(&arg))
-}
-
 /// A versão e a arquitetura do cargo que o comando usaria: o `rust-toolchain.toml` da pasta e o `+toolchain` decidem.
 pub fn cargo_version(argv: &[String], folder: &Path, path: &std::ffi::OsStr) -> std::io::Result<String> {
     let out = std::process::Command::new("cargo").args(toolchain_arg(argv)).arg("-vV")
@@ -163,13 +156,6 @@ mod tests {
             "cargo test --no-run", "cargo check --config=/x", "bash -c x", "/tmp/scripts/cargo-pinned test", "a/../../scripts/cargo-pinned test"] {
             assert!(of(text).is_err(), "{text}");
         }
-    }
-
-    #[test]
-    fn only_a_test_without_a_target_still_compiles_after_the_first_build() {
-        let of = |text: &str| runs_doctests(&text.split(' ').map(str::to_owned).collect::<Vec<_>>());
-        assert!(of("cargo test -p a") && of("cargo +nightly t") && of("cargo test --doc") && of("cargo test -- --test x"));
-        assert!(!of("cargo test --lib") && !of("cargo test --test=it") && !of("cargo check") && !of("cargo nextest run"));
     }
 
     #[test]

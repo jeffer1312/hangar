@@ -219,9 +219,15 @@ impl Work<'_> {
         let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
         let (out, err) = (child.stdout.take(), child.stderr.take());
         let seen = Mutex::new(Seen::default());
-        let compiles_later = eligible::runs_doctests(&self.order.request.argv);
+        let uses_turn = turn.lock().unwrap_or_else(PoisonError::into_inner).is_some();
         let note = |line: &str| {
-            if !compiles_later && line.trim_start().starts_with("Finished `") { turn.lock().unwrap_or_else(PoisonError::into_inner).take(); }
+            let line_start = line.trim_start();
+            if line_start.starts_with("Finished `") { turn.lock().unwrap_or_else(PoisonError::into_inner).take(); }
+            // Os doctests compilam no fim: a vez volta se estiver livre, sem esperar, porque o cargo já começou.
+            if uses_turn && line_start.starts_with("Doc-tests ") {
+                let mut turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
+                if turn.is_none() { *turn = build_turn().ok().flatten(); }
+            }
             seen.lock().unwrap_or_else(PoisonError::into_inner).note(line);
         };
         let (ended, copied) = thread::scope(|scope| {

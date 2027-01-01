@@ -362,8 +362,10 @@ async fn repeat(argv: &[String], signals: &mut Signals, entry: &mut Entry) -> i3
 #[cfg(unix)]
 fn forward(child: &tokio::process::Child, signal: i32) {
     // O Ctrl+C do terminal já chega ao filho, que está no mesmo grupo: dois encerram os testes à força.
+    let terminal = std::fs::File::open("/dev/tty").ok();
     // SAFETY: as duas só consultam o grupo de processos.
-    if signal == libc::SIGINT && (0..3).any(|fd| unsafe { libc::tcgetpgrp(fd) == libc::getpgrp() }) { return; }
+    let in_front = terminal.is_some_and(|tty| unsafe { libc::tcgetpgrp(std::os::fd::AsRawFd::as_raw_fd(&tty)) == libc::getpgrp() });
+    if signal == libc::SIGINT && in_front { return; }
     let Some(pid) = child.id().and_then(|pid| i32::try_from(pid).ok()) else { return };
     // SAFETY: só envia um sinal; o filho ainda não foi recolhido, e o pid é dele.
     unsafe { libc::kill(pid, signal) };
