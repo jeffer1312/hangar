@@ -507,6 +507,8 @@ impl Chat {
     /// toda a cada página trava a tela numa conversa longa.
     pub fn prepend_page(&mut self, mut page: Vec<ChatEvent>) -> MergeResult {
         let Some(at) = page.pop().and_then(|seam| self.index.get(&seam.id).copied()) else { return MergeResult::Unchanged };
+        // Os eventos do transcript logo antes da emenda, sem cursor próprio, também são mais novos que o resto da página.
+        let at = self.events[..at].iter().rposition(|e| e.queued() || e.id.starts_with("local-")).map_or(0, |local| local + 1);
         page.retain(|e| !self.removed.contains(&e.id) && !self.index.contains_key(&e.id));
         if page.is_empty() { return MergeResult::Unchanged; }
         self.events.splice(at..at, page);
@@ -894,15 +896,15 @@ mod tests {
     #[test]
     fn an_older_page_goes_in_before_its_seam_and_keeps_the_rest_of_the_screen() {
         let mut chat = Chat::default();
-        for id in ["queued-1", "c", "d"] { chat.apply(event("user_msg", id, id)); }
+        for id in ["queued-1", "held:x", "c", "d"] { chat.apply(event("user_msg", id, id)); }
         let seam = chat.page_seam().cloned().unwrap();
-        assert_eq!(seam.id, "c", "a bolha da fila não existe no transcript");
-        let page = vec![event("user_msg", "a", "1"), event("assistant_msg", "b", "2"), seam.clone()];
+        assert_eq!(seam.id, "c", "a bolha da fila não existe no transcript, e a retida se repete nele");
+        let page = vec![event("user_msg", "a", "1"), event("assistant_msg", "b", "2"), event("user_msg", "held:x", "held:x"), seam.clone()];
         assert!(chat.older_page_fits(&page));
         chat.take_unsynced();
         assert_eq!(chat.prepend_page(page.clone()), MergeResult::Events);
         let ids: Vec<&str> = chat.events.iter().map(|e| e.id.as_str()).collect();
-        assert_eq!(ids, ["queued-1", "a", "b", "c", "d"]);
+        assert_eq!(ids, ["queued-1", "a", "b", "held:x", "c", "d"]);
         assert_eq!(chat.peek_unsynced(), 1, "as linhas se refazem a partir da página");
         assert!(!chat.older_page_fits(&page), "só com o que a tela já tem");
         assert!(chat.older_page_fits(std::slice::from_ref(&seam)), "começo da conversa");
