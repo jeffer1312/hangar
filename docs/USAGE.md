@@ -445,8 +445,8 @@ conexão do celular ficam acima dos guias. A busca inclui os vídeos e os guias 
   troca de sessão pela fala, manda pedidos a elas e, no modo **Planejar**, monta um plano antes de
   mandar. Aparece sozinha em todo servidor com o `codex` instalado ou com o `agy` (Antigravity) logado
   na conta do Google; não há nada para ativar. Em **Quem fala**, nos ajustes dela, você escolhe Codex ou
-  Google, e a conversa gasta a conta escolhida desse servidor. A do Google precisa do aparelho e do
-  servidor na mesma rede ou VPN. O microfone só abre quando você liga a conversa.
+  Google, e a conversa gasta a conta escolhida desse servidor. A do Google liga o aparelho
+  direto ao servidor, na mesma rede ou de outra; onde a rede bloqueia essa ligação, use o Wi-Fi do servidor ou VPN. O microfone só abre quando você liga a conversa.
   - **No PC (app nativo):** o botão da voz fica na barra de cima. Na conversa, a orbe da voz fica no pé do
     painel da direita ou da lista de sessões (arraste para trocar). A voz atende também os pedidos de
     tela (trocar de sessão, ler a tela, clicar, abrir telas do Hangar).

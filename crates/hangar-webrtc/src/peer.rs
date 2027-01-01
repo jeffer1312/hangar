@@ -1,6 +1,6 @@
 //! O par WebRTC com o realtime da OpenAI: o app-server só troca o SDP; o áudio vai direto daqui para a OpenAI. Na voz do
 //! Google o servidor é o outro lado: responde a oferta do aparelho.
-use crate::{FRAME, RATE};
+use crate::{FRAME, RATE, stun::public_address};
 use std::{net::{IpAddr, SocketAddr, UdpSocket}, sync::{Arc, Once, atomic::{AtomicBool, Ordering}}, thread::JoinHandle, time::{Duration, Instant}};
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcConfig,
     change::{SdpAnswer, SdpOffer, SdpPendingOffer}, format::Codec, media::{Direction, Frequency, MediaKind, MediaTime, Mid}, net::{Protocol, Receive}};
@@ -13,7 +13,7 @@ pub enum RtcError { Network, Answer, Media, Microphone, Speaker, Reconnect }
 
 pub enum RtcEvent { Connected, Closed, Levels(f32, f32), Failed(RtcError) }
 
-pub struct Offer { pub sdp: String, rtc: Rtc, socket: UdpSocket, local: SocketAddr, mid: Mid, pending: SdpPendingOffer }
+pub struct Offer { pub sdp: String, rtc: Rtc, socket: UdpSocket, local: Local, mid: Mid, pending: SdpPendingOffer }
 
 /// A resposta à oferta de um aparelho, com o par pronto para [`run_answer`].
 pub struct Answer { pub sdp: String, link: Link }
@@ -91,23 +91,49 @@ pub fn offered_ips(sdp: &str) -> Vec<IpAddr> {
 
 pub fn offer() -> Result<Offer, RtcError> { offer_on(route_ip().ok_or(RtcError::Network)?) }
 
+/// A oferta para o servidor do Hangar em `server`, que pode estar na mesma rede, na VPN ou em outra: leva os endereços desta
+/// máquina até ele e na internet.
+pub fn offer_to(server: Option<IpAddr>) -> Result<Offer, RtcError> {
+    let route = route_ip().ok_or(RtcError::Network)?;
+    let near = server.and_then(local_ip_to).filter(|ip| *ip != route && !ip.is_loopback());
+    offer_with(route, near, public_address)
+}
+
 /// A oferta com o candidato em `ip`.
-pub fn offer_on(ip: IpAddr) -> Result<Offer, RtcError> {
+pub fn offer_on(ip: IpAddr) -> Result<Offer, RtcError> { offer_with(ip, None, |_| None) }
+
+fn offer_with(ip: IpAddr, near: Option<IpAddr>, public: impl FnOnce(&UdpSocket) -> Option<SocketAddr>) -> Result<Offer, RtcError> {
     CRYPTO.call_once(|| str0m::crypto::from_feature_flags().install_process_default());
     let mut rtc = RtcConfig::new().build(Instant::now());
     let socket = UdpSocket::bind("0.0.0.0:0").map_err(|_| RtcError::Network)?;
     let local = SocketAddr::new(ip, socket.local_addr().map_err(|_| RtcError::Network)?.port());
     rtc.add_local_candidate(Candidate::host(local, "udp").map_err(|_| RtcError::Network)?).ok_or(RtcError::Network)?;
+    let received = if near.is_some() { Local::Routed { port: local.port(), known: Vec::new() } } else { Local::One(local) };
+    if let Some(near) = near { rtc.add_local_candidate(Candidate::host(SocketAddr::new(near, local.port()), "udp").map_err(|_| RtcError::Network)?); }
+    add_public(&mut rtc, public(&socket), local);
     let mut api = rtc.sdp_api();
     let mid = api.add_media(MediaKind::Audio, Direction::SendRecv, None, None, None);
     // O nome é o que o Realtime espera; sem o canal a OpenAI não abre a sessão.
     api.add_channel("oai-events".into());
     let (offer, pending) = api.apply().ok_or(RtcError::Media)?;
-    Ok(Offer { sdp: offer.to_sdp_string(), rtc, socket, local, mid, pending })
+    Ok(Offer { sdp: offer.to_sdp_string(), rtc, socket, local: received, mid, pending })
 }
 
+/// O endereço de fora sai pelo mesmo socket de `base`.
+fn add_public(rtc: &mut Rtc, address: Option<SocketAddr>, base: SocketAddr) {
+    if let Some(candidate) = address.and_then(|address| Candidate::server_reflexive(address, base, "udp").ok()) { rtc.add_local_candidate(candidate); }
+}
+
+/// A oferta ou a resposta leva o endereço de quem a mandou na internet.
+pub fn has_public_address(sdp: &str) -> bool { sdp.lines().any(|line| line.starts_with("a=candidate:") && line.contains(" typ srflx")) }
+
 /// Responde a oferta de um aparelho com um candidato em cada um de `ips`, os endereços desta máquina que ele pode alcançar.
-pub fn answer(offer: &str, ips: &[IpAddr]) -> Result<Answer, RtcError> {
+/// O aparelho que mandou o endereço dele na internet recebe também o desta máquina.
+pub fn answer(offer: &str, ips: &[IpAddr]) -> Result<Answer, RtcError> { answer_with(offer, ips, route_ip(), public_address) }
+
+/// `route`: o endereço desta máquina na saída para a internet.
+fn answer_with(offer: &str, ips: &[IpAddr], route: Option<IpAddr>, public: impl FnOnce(&UdpSocket) -> Option<SocketAddr>) -> Result<Answer, RtcError> {
+    let anywhere = has_public_address(offer);
     CRYPTO.call_once(|| str0m::crypto::from_feature_flags().install_process_default());
     let offer = SdpOffer::from_sdp_string(offer).map_err(|_| RtcError::Answer)?;
     let mut rtc = RtcConfig::new().build(Instant::now());
@@ -119,6 +145,7 @@ pub fn answer(offer: &str, ips: &[IpAddr]) -> Result<Answer, RtcError> {
         if rtc.add_local_candidate(candidate).is_some() { added += 1; }
     }
     if added == 0 { return Err(RtcError::Network); }
+    if let Some(ip) = route.filter(|ip| anywhere && ips.contains(ip)) { add_public(&mut rtc, public(&socket), SocketAddr::new(ip, port)); }
     let answer = rtc.sdp_api().accept_offer(offer).map_err(|_| RtcError::Answer)?;
     Ok(Answer { sdp: answer.to_sdp_string(), link: Link { rtc, socket, local: Local::Routed { port, known: Vec::new() }, mid: None } })
 }
@@ -152,7 +179,7 @@ fn accepted(offer: Offer, answer: &str, log: fn(&str)) -> Result<Link, RtcError>
     let answer = SdpAnswer::from_sdp_string(answer).map_err(|_| RtcError::Answer)?;
     rtc.sdp_api().accept_answer(pending, answer).map_err(|_| RtcError::Answer)?;
     log("rtc answer accepted");
-    Ok(Link { rtc, socket, local: Local::One(local), mid: Some(mid) })
+    Ok(Link { rtc, socket, local, mid: Some(mid) })
 }
 
 /// Contadores da janela de 5 s do diário: dizem se o microfone sai e se o áudio da OpenAI chega.
@@ -466,6 +493,39 @@ mod tests {
         assert_eq!(offered_ips(&answer.sdp), [ips[1], ips[0]], "um candidato por endereço");
         let link = accepted(offer, &answer.sdp, |_| {}).expect("quem ofereceu aceita a resposta");
         assert!(link.mid.is_some());
+    }
+
+    #[test]
+    fn the_offer_to_our_server_carries_the_vpn_and_the_internet_address() {
+        let (route, vpn, outside) = (IpAddr::from([10, 1, 2, 3]), IpAddr::from([100, 64, 0, 9]), SocketAddr::from(([203, 0, 113, 5], 5000)));
+        let offer = offer_with(route, Some(vpn), |_| Some(outside)).expect("oferta ao servidor");
+        assert_eq!(offered_ips(&offer.sdp), [route, vpn, outside.ip()]);
+        assert!(has_public_address(&offer.sdp));
+    }
+
+    /// O firewall de quem responde só deixa entrar o áudio de quem ele chamou antes.
+    #[test]
+    fn whoever_answers_calls_the_address_of_the_phone_first() {
+        let offer = offer_on(IpAddr::from([127, 0, 0, 1])).expect("oferta no loopback");
+        // As linhas de um iPhone: IPv4, IPv6 e TCP, com os campos que a libwebrtc acrescenta.
+        let phone = "a=candidate:1 1 udp 2122194687 192.168.0.7 50001 typ host generation 0 network-id 1 network-cost 10\r\n\
+            a=candidate:2 1 udp 2122262783 fd00::7 50002 typ host generation 0 network-id 2 network-cost 10\r\n\
+            a=candidate:3 1 tcp 1518214911 192.168.0.7 9 typ host tcptype active generation 0 network-id 1 network-cost 10\r\n\
+            a=candidate:4 1 udp 1685987071 198.51.100.7 50003 typ srflx raddr 192.168.0.7 rport 50001 generation 0 network-id 1 network-cost 10\r\n";
+        let own = offer.sdp.lines().find(|line| line.starts_with("a=candidate:")).expect("candidato da oferta");
+        let sdp = offer.sdp.replacen(&format!("{own}\r\n"), phone, 1);
+        let (home, outside) = (IpAddr::from([192, 168, 0, 2]), SocketAddr::from(([203, 0, 113, 5], 5000)));
+        let answer = answer_with(&sdp, &[home], Some(home), |_| Some(outside)).expect("resposta à oferta");
+        assert_eq!(offered_ips(&answer.sdp), [home, outside.ip()], "o aparelho recebe os dois endereços desta máquina");
+        let mut rtc = answer.link.rtc;
+        let (start, mut called) = (Instant::now(), Vec::new());
+        for step in 0..100 {
+            rtc.handle_input(Input::Timeout(start + Duration::from_millis(step * 20))).expect("o relógio anda");
+            while let Ok(Output::Transmit(sent)) = rtc.poll_output() { called.push(sent.destination); }
+        }
+        for phone in [SocketAddr::from(([192, 168, 0, 7], 50001)), SocketAddr::from(([198, 51, 100, 7], 50003))] {
+            assert!(called.contains(&phone), "{phone} em {called:?}");
+        }
     }
 
     #[test]

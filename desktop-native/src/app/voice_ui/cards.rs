@@ -14,6 +14,9 @@ pub(super) fn voice_offered(body: &Value, rows: &[ProviderRow]) -> bool {
         || rows.iter().any(|p| p.id == GOOGLE && (p.available || matches!(p.reason.as_deref(), Some("google_signed_out" | "google_terms" | "google_checking"))))
 }
 
+/// A chamada pode cair na voz do Google, mesmo com o Codex escolhido aqui.
+pub(super) fn google_available(rows: &[ProviderRow]) -> bool { rows.iter().any(|p| p.id == GOOGLE && p.available) }
+
 /// O login do Google ainda não respondeu: vale ler de novo.
 pub(super) fn google_checking(rows: &[ProviderRow]) -> bool { rows.iter().any(|p| p.reason.as_deref() == Some("google_checking")) }
 
