@@ -60,6 +60,23 @@ export function useReadError() {
   return { error, start, done, failed };
 }
 
+/** O que enche uma peça: só a leitura mais nova vale, e a de quem já saiu não muda nada. `read` precisa ser estável; `asked`: a falha se mostra. */
+export function useLatestRead<T>(read: () => Promise<T>) {
+  const [value, setValue] = useState<T | null>(null);
+  const { error, start, done, failed } = useReadError();
+  const gen = useRef(0);
+  useEffect(() => () => { gen.current++; }, []);
+  const load = useCallback(async (asked = false) => {
+    const mine = ++gen.current;
+    start(asked);
+    try {
+      const next = await read();
+      if (mine === gen.current) { setValue(next); done(); }
+    } catch (e) { if (mine === gen.current) failed(e); }
+  }, [read, start, done, failed]);
+  return { value, error, load };
+}
+
 /** `apply`: o que mais a leitura trouxe, gravado só quando ela é a mais nova. */
 export type OpenCardsRead = Awaited<ReturnType<typeof listOpenAssistantCards>> & { apply?: () => void };
 

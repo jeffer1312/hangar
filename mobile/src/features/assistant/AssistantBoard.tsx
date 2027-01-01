@@ -3,9 +3,9 @@ import { AccessibilityInfo, Platform, View, useWindowDimensions } from 'react-na
 import { StyleSheet } from 'react-native-unistyles';
 import { useShallow } from 'zustand/react/shallow';
 import {
-  assistantDraftText, cutText, isAssistantCardExpired, isAssistantCardSuperseded, listKeptPresentations, moveLookPiece, plainMarkdown, shownLookPieces, waitsForUser,
-  type AggSession, type AssistantCard, type AssistantInboxGroup, type AssistantLook, type AssistantLookPieceId, type AssistantLookView, type AssistantMessage, type AssistantPending,
-  type KeptPresentation, type Server,
+  agendaLeft, agendaWhen, assistantDraftText, cutText, isAssistantCardExpired, isAssistantCardSuperseded, listKeptPresentations, moveLookPiece, plainMarkdown, shownLookPieces, waitsForUser,
+  type AggSession, type AssistantAgendaEvent, type AssistantCard, type AssistantInboxGroup, type AssistantLook, type AssistantLookPieceId, type AssistantLookView, type AssistantMessage, type AssistantPending,
+  type Server,
 } from '@hangar/core';
 import { router } from 'expo-router';
 import { pageFromParams, pageScreenHref } from '../../chat/tools/pageRoute';
@@ -16,16 +16,17 @@ import { listedRows } from '../bench/listedSessions';
 import { openSession } from '../worktrees/worktreeUi';
 import { withAlpha } from '../config/colors';
 import { useVoiceOrbShown, VoiceOrbSlot } from '../voice/VoiceOrbSlot';
+import { useAgenda, type AgendaRead } from './agenda';
 import { AssistantCharacter, LookImage } from './AssistantCharacter';
 import { Button, PiecePalette } from './AssistantPageParts';
-import { Balloon, LookNotice, PlainRow, type PieceContent } from './BoardParts';
+import { AgendaRow, Balloon, LookNotice, PlainRow, type PieceContent } from './BoardParts';
 import { doneTitle } from './DoneCard';
 import { useInbox, type Decided } from './inbox';
-import { changeAssistantLook, fixAssistantLook, retryAssistantLook } from './look';
+import { changeAssistantLook, fixAssistantLook, retryAssistantLook, useLookApi } from './look';
 import { LookChangeNote } from './LookChangeNote';
 import { useLookPalette } from './lookPalette';
-import { counted, useAssistantLive, useAssistantSnapshot } from './model';
-import { useReadError, type BatchDismissResult } from './OpenCardsList';
+import { counted, hhmm, useAssistantLive, useAssistantSnapshot } from './model';
+import { useLatestRead, type BatchDismissResult } from './OpenCardsList';
 import { AskRow, inLine, InboxLine, OwedRow, PendingDetail, SingleRow, StaleRow, usePendingInbox, type InboxHandlers, type RowProps } from './PendingInbox';
 import { PieceList } from './PieceList';
 import { sessionTarget } from './suggestion';
@@ -34,11 +35,13 @@ import * as m from '@hangar/core/src/paraglide/messages';
 
 /** O nome de cada peça, na tela e na folha Aparência. */
 export const PIECE_NAMES: Record<AssistantLookPieceId, () => string> = {
-  needs_you: m.assistant_board_needs_you, to_open: m.assistant_board_to_open, reply: m.assistant_board_reply,
+  needs_you: m.assistant_board_needs_you, to_open: m.assistant_board_to_open, reply: m.assistant_board_reply, agenda: m.assistant_board_agenda,
 };
 const PIECE_EMPTY: Record<AssistantLookPieceId, () => string> = {
-  needs_you: m.assistant_board_needs_you_empty, to_open: m.assistant_board_to_open_empty, reply: m.assistant_board_reply_empty,
+  needs_you: m.assistant_board_needs_you_empty, to_open: m.assistant_board_to_open_empty, reply: m.assistant_board_reply_empty, agenda: m.assistant_board_agenda_empty,
 };
+/** O que enche uma peça; sem `empty`, vale o dela em `PIECE_EMPTY`. */
+type PieceFill = Omit<PieceContent, 'id' | 'title' | 'empty'> & { empty?: string };
 /** A peça que mostra cada grupo de "Esperando você". */
 const PIECE_OF: Record<AssistantInboxGroup, AssistantLookPieceId> = {
   asks: 'needs_you', singles: 'needs_you', owed: 'needs_you', stale: 'needs_you', prs: 'to_open', replies: 'reply',
@@ -57,24 +60,13 @@ const brief = (markdown: string, max: number) => cutText(plainMarkdown(markdown)
 const waiting = (rows: readonly AggSession[]) => rows.filter((s) => waitsForUser(s) && !s.serverInvite && !s.outside && !s.hidden_from_list);
 
 function usePresentations(server: Server, active: boolean) {
-  const [list, setList] = useState<readonly KeptPresentation[] | null>(null);
-  const { error, start, done, failed } = useReadError();
-  const gen = useRef(0);
-  useEffect(() => () => { gen.current++; }, []);
-  const load = useCallback(async (byPerson = false) => {
-    const mine = ++gen.current;
-    start(byPerson);
-    try {
-      const kept = await listKeptPresentations(server);
-      if (mine === gen.current) { setList(kept); done(); }
-    } catch (e) { if (mine === gen.current) failed(e); }
-  }, [server, start, done, failed]);
+  const { value: list, error, load } = useLatestRead(useCallback(() => listKeptPresentations(server), [server]));
   useEffect(() => { if (active) void load(); }, [active, load]);
   return { list, error, load };
 }
 
 /** A tela do Assistente por peças: o personagem com o balão em cima e o que espera a pessoa embaixo. `active`: à vista, sem folha por cima. */
-export function AssistantBoard({ server, look, view, lookError, running, offline, lookUndos, active, handlers, onBatchDismissed, onTalk }: {
+export function AssistantBoard({ server, look, view, lookError, running, offline, lookUndos, active, handlers, onBatchDismissed, onTalk, onConnect }: {
   server: Server; look: AssistantLook; view: AssistantLookView; lookError: string; running: boolean;
   /** A máquina do Assistente não responde: o balão diz qual é. */
   offline: boolean;
@@ -83,11 +75,15 @@ export function AssistantBoard({ server, look, view, lookError, running, offline
   active: boolean; handlers: InboxHandlers; onBatchDismissed: (result: BatchDismissResult) => void;
   /** Abre a conversa; com um cartão, nele. */
   onTalk: (cardId?: string) => void;
+  /** Abre as integrações da máquina do Assistente. */
+  onConnect: () => void;
 }) {
-  const shown = shownLookPieces(look.pieces);
+  const api = useLookApi(server.id);
+  const shown = shownLookPieces(look.pieces, api);
   const inbox = usePendingInbox(server, onBatchDismissed, active, (group) => shown.some((p) => p.id === PIECE_OF[group]));
   const { asks, singles, owed, stale, replies, prs, rowOf, linked, clear, ready, error, load } = inbox;
   const presentations = usePresentations(server, active);
+  const agenda = useAgenda(server, active && shown.some((p) => p.id === 'agenda'));
   const identities = useContext(SuggestionIdentities);
   const rows = useSessions(useShallow((s) => waiting(listedRows(s.rows))));
   // Máquina sem resposta não prova que nada espera a pessoa. A de convite fica fora, como as sessões dela.
@@ -122,7 +118,7 @@ export function AssistantBoard({ server, look, view, lookError, running, offline
   ]);
   const waits = needsYou.length;
   const known = ready && (waits > 0 || reached !== 'loading');
-  const content: Record<AssistantLookPieceId, Omit<PieceContent, 'id' | 'title' | 'empty'>> = {
+  const content: Record<AssistantLookPieceId, PieceFill> = {
     needs_you: { ready: known, error, onRetry: retryInbox, rows: needsYou },
     to_open: {
       ready: ready && !!presentations.list, error: [...new Set([error, presentations.error])].filter(Boolean).join(' '),
@@ -136,6 +132,7 @@ export function AssistantBoard({ server, look, view, lookError, running, offline
       ]),
     },
     reply: { ready, error, onRetry: retryInbox, rows: firstBare(replies.map((p) => (first: boolean) => <WrittenReplyRow key={p.id} {...of(p)} first={first} />)) },
+    agenda: agendaFill(agenda, onConnect),
   };
   const stopped = sessions.length + asks.length + singles.filter((p) => p.ask).length;
   const { last, answer, card, undo, lastUndo } = useSpoken(server.id, lookUndos);
@@ -162,7 +159,7 @@ export function AssistantBoard({ server, look, view, lookError, running, offline
     if (news) AccessibilityInfo.announceForAccessibility(news);
   }, [active, news]);
 
-  const move = (id: string, to: number) => changeAssistantLook(server, `place:${id}`, (l) => ({ pieces: moveLookPiece(l.pieces, id, to) }));
+  const move = (id: string, to: number) => changeAssistantLook(server, `place:${id}`, (l) => ({ pieces: moveLookPiece(l.pieces, id, to, api) }));
   return <BoardFrame server={server} look={look} active={active} balloon={balloon} onTalk={() => onTalk(card?.id)}
     change={change ? <LookChangeNote server={server} undo={change} current={view.undo} /> : null}
     notices={<LookNotices server={server} view={view} error={lookError} />}
@@ -172,9 +169,10 @@ export function AssistantBoard({ server, look, view, lookError, running, offline
 /** A última aparência conhecida com a máquina do Assistente fora do ar: nenhuma peça tem o que mostrar, e cada uma diz por quê. */
 export function OfflineBoard({ server, look, onRetry }: { server: Server; look: AssistantLook; onRetry: () => void }) {
   const text = m.assistant_board_offline({ machine: server.label });
+  const api = useLookApi(server.id);
   return <BoardFrame server={server} look={look} active balloon={text} onMove={null}
     notices={<LookNotice action={m.assistant_retry()} onPress={onRetry} />}
-    pieces={shownLookPieces(look.pieces).map((p) => ({ id: p.id, title: PIECE_NAMES[p.id](), empty: m.assistant_board_unknown(), rows: [], ready: true, error: '', onRetry }))} />;
+    pieces={shownLookPieces(look.pieces, api).map((p) => ({ id: p.id, title: PIECE_NAMES[p.id](), empty: m.assistant_board_unknown(), rows: [], ready: true, error: '', onRetry }))} />;
 }
 
 /** O fundo, o personagem com o balão e as peças, tudo nas cores da Aparência. */
@@ -219,6 +217,26 @@ export function LookNotices({ server, view, error }: { server: Server; view: Ass
 
 /** Só a primeira linha da peça vem sem o fio em cima. */
 const firstBare = (rows: readonly ((first: boolean) => ReactNode)[]) => rows.map((row, i) => row(i === 0));
+
+function whenText(event: AssistantAgendaEvent): string {
+  const when = agendaWhen(event, Date.now());
+  return when === 'all_day' ? m.assistant_board_agenda_all_day()
+    : 'until' in when ? m.assistant_board_agenda_until({ time: hhmm(new Date(when.until)) }) : hhmm(new Date(when.from));
+}
+
+/** A Agenda: só se lê, e o que já terminou não aparece. */
+function agendaFill({ agenda, error, load, expectChange }: AgendaRead, onConnect: () => void): PieceFill {
+  const state = agenda?.state;
+  const leave = (go: () => void) => () => { haptic.selection(); expectChange(); go(); };
+  return {
+    ready: !!agenda, error, onRetry: () => void load(true), uncounted: true,
+    rows: !agenda ? [] : firstBare(agendaLeft(agenda.events, Date.now()).map((e) => (first: boolean) => <AgendaRow key={e.id} first={first}
+      time={whenText(e)} title={e.title ?? m.assistant_board_agenda_untitled()} />)),
+    ...(state === 'missing' ? { empty: m.assistant_board_agenda_missing(), action: { label: m.assistant_board_agenda_connect(), onPress: leave(onConnect) } }
+      : state === 'excluded' ? { empty: m.assistant_board_agenda_excluded(), action: { label: m.assistant_board_agenda_settings(), onPress: leave(() => router.push('/config/assistant' as never)) } }
+      : agenda?.events.length ? { empty: m.assistant_board_agenda_done() } : {}),
+  };
+}
 
 /** A mensagem sem resposta: "Ver" mostra o rascunho, e o Enviar fica ao lado dele. */
 function WrittenReplyRow({ first, ...props }: RowProps) {

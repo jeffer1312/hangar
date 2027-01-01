@@ -125,6 +125,7 @@ export * from './dreamProjects';
 export * from './assistant';
 export * from './zap';
 export * from './assistantLook';
+export * from './assistantAgenda';
 export * from './assistantPending';
 export * from './assistantSuggestion';
 export * from './sessionMentions';

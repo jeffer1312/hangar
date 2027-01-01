@@ -27,6 +27,8 @@ interface LookJob {
 interface LookEntry {
   view: AssistantLookView | null; jobs: readonly LookJob[]; failed: { text: string; jobs: readonly LookJob[] } | null; undo?: string | null; current?: boolean;
   unconfirmed?: Readonly<Record<string, string>>; unsure?: boolean;
+  /** A versão da máquina, que diz quais peças ela enche. */
+  api?: number;
 }
 const EMPTY: LookEntry = { view: null, jobs: [], failed: null };
 
@@ -34,12 +36,13 @@ const EMPTY: LookEntry = { view: null, jobs: [], failed: null };
 const KEY = 'assistant.look.v1';
 function stored(): { owner: string | null; byServer: Record<string, LookEntry> } {
   try {
-    const raw = JSON.parse(prefs.getString(KEY) ?? '{}') as { owner?: unknown; views?: Record<string, unknown> };
+    const raw = JSON.parse(prefs.getString(KEY) ?? '{}') as { owner?: unknown; views?: Record<string, unknown>; apis?: Record<string, unknown> };
     return {
       owner: typeof raw.owner === 'string' ? raw.owner : null,
       byServer: Object.fromEntries(Object.entries(raw.views ?? {}).flatMap(([id, value]) => {
         const view = parseAssistantLookView(value);
-        return view ? [[id, { ...EMPTY, view }] as const] : [];
+        const api = raw.apis?.[id];
+        return view ? [[id, { ...EMPTY, view, ...(typeof api === 'number' ? { api } : {}) }] as const] : [];
       })),
     };
   } catch { return { owner: null, byServer: {} }; }
@@ -49,9 +52,11 @@ function stored(): { owner: string | null; byServer: Record<string, LookEntry> }
 export const useAssistantLook = create<{ owner: string | null; byServer: Record<string, LookEntry> }>(() => stored());
 useAssistantLook.subscribe((s, before) => {
   const views = (state: typeof s) => Object.fromEntries(Object.entries(state.byServer).flatMap(([id, e]) => (e.view ? [[id, e.view] as const] : [])));
-  if (s.owner === before.owner && Object.keys({ ...s.byServer, ...before.byServer }).every((id) => s.byServer[id]?.view === before.byServer[id]?.view)) return;
+  const apis = (state: typeof s) => Object.fromEntries(Object.entries(state.byServer).flatMap(([id, e]) => (e.view && e.api !== undefined ? [[id, e.api] as const] : [])));
+  const same = (id: string) => s.byServer[id]?.view === before.byServer[id]?.view && s.byServer[id]?.api === before.byServer[id]?.api;
+  if (s.owner === before.owner && Object.keys({ ...s.byServer, ...before.byServer }).every(same)) return;
   // Sem ir ao disco a tela segue igual; só o app reaberto sem rede não teria o que mostrar.
-  try { prefs.set(KEY, JSON.stringify({ owner: s.owner, views: views(s) })); } catch { /* a próxima leitura tenta de novo */ }
+  try { prefs.set(KEY, JSON.stringify({ owner: s.owner, views: views(s), apis: apis(s) })); } catch { /* a próxima leitura tenta de novo */ }
 });
 
 const entryOf = (serverId: string) => useAssistantLook.getState().byServer[serverId] ?? EMPTY;
@@ -59,6 +64,12 @@ const put = (serverId: string, next: (entry: LookEntry) => Partial<LookEntry>) =
   const entry = s.byServer[serverId] ?? EMPTY;
   return { byServer: { ...s.byServer, [serverId]: { ...entry, ...next(entry) } } };
 });
+const apiOf = (serverId: string) => entryOf(serverId).api ?? 0;
+/** A última versão que a máquina disse; 0 enquanto não disse nenhuma. */
+export const useLookApi = (serverId: string) => useAssistantLook((s) => s.byServer[serverId]?.api ?? 0);
+export function keepLookApi(serverId: string, api: number): void {
+  if (entryOf(serverId).api !== api) put(serverId, () => ({ api }));
+}
 const without = (jobs: readonly LookJob[], job: LookJob) => jobs.filter((x) => x !== job);
 
 const pieceIn = (field: LookField) => field.slice(field.indexOf(':') + 1);
@@ -237,7 +248,7 @@ export const changeAssistantLook = (server: Server, field: LookField, change: Ch
 /** "Usar o último que funcionou". */
 export const fixAssistantLook = (server: Server) => enqueue(server, { field: 'file', apply: (look) => look, send: (to, view) => restoreAssistantLook(to, view.rev) });
 /** "Voltar ao padrão". */
-export const resetAssistantLook = (server: Server) => enqueue(server, changeJob('all', defaultLookChange, { undoable: true }));
+export const resetAssistantLook = (server: Server) => enqueue(server, changeJob('all', (look) => defaultLookChange(look, apiOf(server.id)), { undoable: true }));
 /** O Desfazer dele. */
 export const undoLookReset = (server: Server, id: string) => enqueue(server, { field: 'all', once: true, apply: (look) => look, send: (to) => undoAssistantLook(to, id) });
 /** O Desfazer da resposta que mudou a aparência. A recusa volta a quem pediu: não é uma mudança daqui que ficou por gravar. */

@@ -3,18 +3,24 @@
 use super::super::super::questions::question_id;
 use super::norm;
 use crate::{api::dto::SessionInfo, theme};
-use hangar_api::assistant::{Pending, PendingAsk};
+use hangar_api::assistant::{AGENDA_API, Pending, PendingAsk};
 use hangar_assistant_look::{Accent, Character, Colors, Look, Patch, Personality, Piece, Side, View};
 use std::collections::HashSet;
 
+/// A peça dos compromissos de hoje, que só a dona a partir de `AGENDA_API` lê.
+pub(super) const AGENDA: &str = "agenda";
 /// As peças que esta tela sabe desenhar; a desconhecida continua no arquivo e não aparece.
-pub(super) const KNOWN: [&str; 3] = ["needs_you", "to_open", "reply"];
+static KNOWN: [&str; 4] = ["needs_you", "to_open", "reply", AGENDA];
+pub(super) type Known = &'static [&'static str];
 
-fn shown(piece: &Piece) -> bool { piece.on && KNOWN.contains(&piece.id.as_str()) }
+/// As peças que aparecem com uma dona deste nível de API.
+pub(super) fn known_at(level: Option<u32>) -> Known { if level.is_some_and(|level| level >= AGENDA_API) { &KNOWN } else { &KNOWN[..3] } }
+
+fn shown(piece: &Piece, known: Known) -> bool { piece.on && known.contains(&piece.id.as_str()) }
 
 /// As peças à vista de um lado; sem `side`, a coluna única, em que o lado não conta.
-pub(super) fn column(pieces: &[Piece], side: Option<Side>) -> impl Iterator<Item = &Piece> {
-    pieces.iter().filter(move |piece| shown(piece) && side.is_none_or(|side| piece.side == side))
+pub(super) fn column(pieces: &[Piece], known: Known, side: Option<Side>) -> impl Iterator<Item = &Piece> {
+    pieces.iter().filter(move |piece| shown(piece, known) && side.is_none_or(|side| piece.side == side))
 }
 
 /// Onde a peça fica: o lado (nenhum na coluna única) e quantas das outras à vista vêm antes dela.
@@ -22,12 +28,12 @@ pub(super) fn column(pieces: &[Piece], side: Option<Side>) -> impl Iterator<Item
 pub(super) struct Place { pub side: Option<Side>, pub index: usize }
 
 /// A lista com a peça em `place`. As escondidas e as desconhecidas continuam entre as mesmas vizinhas.
-pub(super) fn place_piece(pieces: &[Piece], id: &str, place: Place) -> Vec<Piece> {
+pub(super) fn place_piece(pieces: &[Piece], known: Known, id: &str, place: Place) -> Vec<Piece> {
     let mut list = pieces.to_vec();
     let Some(at) = list.iter().position(|piece| piece.id == id) else { return list };
     let mut piece = list.remove(at);
     if let Some(side) = place.side { piece.side = side; }
-    let spots: Vec<usize> = (0..list.len()).filter(|&i| shown(&list[i]) && place.side.is_none_or(|side| list[i].side == side)).collect();
+    let spots: Vec<usize> = (0..list.len()).filter(|&i| shown(&list[i], known) && place.side.is_none_or(|side| list[i].side == side)).collect();
     let to = spots.get(place.index).copied().unwrap_or_else(|| spots.last().map_or(at, |last| last + 1));
     list.insert(to, piece);
     list
@@ -38,20 +44,20 @@ pub(super) fn place_piece(pieces: &[Piece], id: &str, place: Place) -> Vec<Piece
 pub(super) enum Step { Up, Down, Across }
 
 /// O lugar de agora da peça à vista.
-pub(super) fn place_of(pieces: &[Piece], id: &str, single: bool) -> Option<Place> {
+pub(super) fn place_of(pieces: &[Piece], known: Known, id: &str, single: bool) -> Option<Place> {
     let side = (!single).then_some(pieces.iter().find(|piece| piece.id == id)?.side);
-    Some(Place { side, index: column(pieces, side).position(|piece| piece.id == id)? })
+    Some(Place { side, index: column(pieces, known, side).position(|piece| piece.id == id)? })
 }
 
 /// O lugar depois do passo; `None` quando não há para onde ir.
-pub(super) fn step_place(pieces: &[Piece], id: &str, step: Step, single: bool) -> Option<Place> {
-    let Place { side, index } = place_of(pieces, id, single)?;
+pub(super) fn step_place(pieces: &[Piece], known: Known, id: &str, step: Step, single: bool) -> Option<Place> {
+    let Place { side, index } = place_of(pieces, known, id, single)?;
     match step {
         Step::Up => index.checked_sub(1).map(|index| Place { side, index }),
-        Step::Down => (index + 1 < column(pieces, side).count()).then_some(Place { side, index: index + 1 }),
+        Step::Down => (index + 1 < column(pieces, known, side).count()).then_some(Place { side, index: index + 1 }),
         Step::Across => {
             let side = Some(match side? { Side::Left => Side::Right, Side::Right => Side::Left });
-            Some(Place { side, index: index.min(column(pieces, side).count()) })
+            Some(Place { side, index: index.min(column(pieces, known, side).count()) })
         }
     }
 }
@@ -134,9 +140,10 @@ pub(super) fn asking_sessions<'a>(pendings: impl Iterator<Item = &'a Pending>, s
         .chain(sessions.iter().map(|(server, session)| (norm(server), session.name.clone()))).collect::<HashSet<_>>().len()
 }
 
-/// O que a pessoa pediu num toque. Vale sobre a aparência lida por último, que outro aparelho pode ter mudado.
+/// O que a pessoa pediu num toque. Vale sobre a aparência lida por último, que outro aparelho pode ter mudado. `known`: as peças à
+/// vista quando se contou `place`.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) enum Change { Character(Character), Accent(Accent), Personality(Personality), Show { id: String, on: bool }, Move { id: String, place: Place }, Default }
+pub(super) enum Change { Character(Character), Accent(Accent), Personality(Personality), Show { id: String, on: bool }, Move { id: String, place: Place, known: Known }, Default }
 
 impl Change {
     /// Com a de agora, a anterior não faz diferença.
@@ -163,7 +170,7 @@ impl Intent {
                 let shown = |look: &Look| look.pieces.iter().find(|piece| piece.id == *id).map(|piece| piece.on);
                 shown(now) == Some(*on) || known.any(|look| shown(now) == shown(look))
             }
-            Change::Move { id, place } => known.any(|look| !moved(&look.pieces, &now.pieces, id, place.side.is_none())),
+            Change::Move { id, place, .. } => known.any(|look| !moved(&look.pieces, &now.pieces, id, place.side.is_none())),
             // Cada campo responde por si, em `apply`.
             Change::Default => true,
         }
@@ -176,7 +183,7 @@ impl Intent {
             Change::Accent(accent) => look.accent = accent.clone(),
             Change::Personality(personality) => look.personality = *personality,
             Change::Show { id, on } => if let Some(piece) = look.pieces.iter_mut().find(|piece| piece.id == *id) { piece.on = *on; },
-            Change::Move { id, place } => look.pieces = place_piece(&look.pieces, id, *place),
+            Change::Move { id, place, known } => look.pieces = place_piece(&look.pieces, *known, id, *place),
             Change::Default => {
                 let Look { character, accent, surface, background, personality, pieces, .. } = Look::default();
                 let seen = self.seen.as_ref().unwrap_or(now);
@@ -310,7 +317,7 @@ pub(crate) fn mix_colors(from: Colors, to: Colors, t: f32) -> Colors {
 
 #[cfg(test)]
 mod tests {
-    use super::{Change, Decided, Decisions, PendingAsk, Place, Queue, SessionInfo, Step, View, asks_now, column, mix_colors, place_of, place_piece, step_place};
+    use super::{AGENDA_API, Change, Decided, Decisions, Known, PendingAsk, Place, Queue, SessionInfo, Step, View, asks_now, column, known_at, mix_colors};
     use hangar_assistant_look::{Accent, Character, Colors, Look, Personality, Piece, Side, Tone};
     use serde_json::json;
 
@@ -318,10 +325,33 @@ mod tests {
         list.iter().map(|(id, on, side)| serde_json::from_value(json!({ "id": id, "on": on, "side": side })).expect("peça válida")).collect()
     }
 
-    fn ids(pieces: &[Piece], side: Option<Side>) -> Vec<&str> { column(pieces, side).map(|piece| piece.id.as_str()).collect() }
+    fn ids_at(pieces: &[Piece], known: Known, side: Option<Side>) -> Vec<&str> { column(pieces, known, side).map(|piece| piece.id.as_str()).collect() }
+
+    // Sem outra menção, a dona é a de antes da Agenda.
+    fn ids(pieces: &[Piece], side: Option<Side>) -> Vec<&str> { ids_at(pieces, known_at(None), side) }
+
+    fn place_piece(pieces: &[Piece], id: &str, place: Place) -> Vec<Piece> { super::place_piece(pieces, known_at(None), id, place) }
+
+    fn place_of(pieces: &[Piece], id: &str, single: bool) -> Option<Place> { super::place_of(pieces, known_at(None), id, single) }
+
+    fn step_place(pieces: &[Piece], id: &str, step: Step, single: bool) -> Option<Place> { super::step_place(pieces, known_at(None), id, step, single) }
 
     fn sample() -> Vec<Piece> {
         pieces(&[("needs_you", true, Side::Left), ("agenda", true, Side::Left), ("to_open", true, Side::Right), ("nova", true, Side::Right), ("reply", true, Side::Right)])
+    }
+
+    #[test]
+    fn the_agenda_takes_a_place_only_where_the_machine_reads_it() {
+        let (before, now) = (known_at(Some(AGENDA_API - 1)), known_at(Some(AGENDA_API)));
+        assert_eq!(ids_at(&sample(), before, Some(Side::Left)), ["needs_you"]);
+        assert_eq!(ids_at(&sample(), now, Some(Side::Left)), ["needs_you", "agenda"]);
+        assert_eq!(super::step_place(&sample(), before, "needs_you", Step::Down, false), None, "não há vizinha à vista");
+        let down = super::step_place(&sample(), now, "needs_you", Step::Down, false).expect("a Agenda vem depois");
+        let mut queue = Queue::default();
+        queue.push(Change::Move { id: "needs_you".into(), place: down, known: now }, None);
+        let mut look = Look { pieces: sample(), ..Look::default() };
+        queue.over(&mut look);
+        assert_eq!(ids_at(&look.pieces, now, Some(Side::Left)), ["agenda", "needs_you"]);
     }
 
     #[test]
@@ -424,7 +454,7 @@ mod tests {
     fn a_change_lands_on_the_list_another_device_left() {
         let mut queue = Queue::default();
         queue.push(Change::Show { id: "needs_you".into(), on: false }, None);
-        queue.push(Change::Move { id: "reply".into(), place: Place { side: Some(Side::Left), index: 0 } }, None);
+        queue.push(Change::Move { id: "reply".into(), place: Place { side: Some(Side::Left), index: 0 }, known: known_at(None) }, None);
         assert!(queue.next(&view("r1", Look { pieces: sample(), ..Look::default() })).is_some());
         assert!(queue.overtaken());
         let other = pieces(&[("to_open", false, Side::Left), ("needs_you", true, Side::Right), ("nova", true, Side::Right), ("reply", true, Side::Right)]);
@@ -534,7 +564,7 @@ mod tests {
         let with = |pieces: Vec<Piece>| view("r2", Look { pieces, ..Look::default() });
         let seen = Look { pieces: sample(), ..Look::default() };
         let asked = |change| { let mut queue = Queue::default(); queue.push(change, Some(seen.clone())); queue };
-        let up = || Change::Move { id: "reply".into(), place: Place { side: Some(Side::Right), index: 0 } };
+        let up = || Change::Move { id: "reply".into(), place: Place { side: Some(Side::Right), index: 0 }, known: known_at(None) };
         assert!(asked(up()).settle(&with(place_piece(&sample(), "reply", Place { side: Some(Side::Left), index: 0 }))), "ela mudou de lado lá");
         assert!(!asked(up()).settle(&with(place_piece(&sample(), "needs_you", Place { side: Some(Side::Right), index: 0 }))), "só outra peça mudou de lugar");
         let on = Change::Show { id: "reply".into(), on: true };

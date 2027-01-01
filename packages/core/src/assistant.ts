@@ -215,6 +215,8 @@ export const ASSISTANT_PENDING_INBOX_API = 68;
 export const ASSISTANT_LOOK_API = 87;
 /** A API em que o Assistente segue a personalidade escolhida na aparência. */
 export const ASSISTANT_PERSONALITY_API = 88;
+/** A API em que o Assistente ganhou `/api/assistant/agenda` (`hangar_api::assistant::AGENDA_API`). */
+export const ASSISTANT_AGENDA_API = 89;
 /** Teto da resposta à sessão (`hangar_api::assistant::PENDING_ANSWER_MAX`). */
 export const ASSISTANT_ANSWER_MAX = 2000;
 /** A API em que `POST /api/assistant/messages` ganhou `mentions` (`hangar_api::assistant::MENTIONS_API`). */

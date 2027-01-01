@@ -12,15 +12,19 @@ export interface PieceContent {
   /** A leitura ainda não trouxe nada; com `error`, falhou. */
   ready: boolean; error: string; onRetry: () => void;
   empty: string;
+  /** A saída da peça vazia. */
+  action?: { label: string; onPress: () => void };
+  /** Sem a conta no título. */
+  uncounted?: boolean;
 }
 
 /** `gesture`: pega a peça, só pelo título: segurar no conteúdo continua selecionando texto. */
 export function PieceCard({ piece, menu, gesture }: { piece: PieceContent; menu?: ReactNode; gesture?: PanGesture }) {
   const p = usePalette();
-  const { title, rows, ready, error, onRetry, empty } = piece;
+  const { title, rows, ready, error, onRetry, empty, action, uncounted } = piece;
   const head = <View style={styles.grip} collapsable={false}>
     <Text style={[styles.title, { color: p.ink }]} accessibilityRole="header">
-      {title}{rows.length ? <Text style={[styles.count, { color: p.sub }]}>{`  ${rows.length}`}</Text> : null}
+      {title}{rows.length && !uncounted ? <Text style={[styles.count, { color: p.sub }]}>{`  ${rows.length}`}</Text> : null}
     </Text>
   </View>;
   return <Animated.View style={[styles.card, { backgroundColor: p.s1, borderColor: p.line2, transitionProperty: ['backgroundColor', 'borderColor'], transitionDuration: 300 }]}>
@@ -33,7 +37,10 @@ export function PieceCard({ piece, menu, gesture }: { piece: PieceContent; menu?
       <Text selectable accessibilityRole="alert" style={[styles.text, { color: p.danger }]}>{error}</Text>
       <View style={styles.retry}><Button label={m.assistant_retry()} a11yLabel={`${m.assistant_retry()} ${title}`} onPress={onRetry} /></View>
     </View> : !ready ? <View style={[styles.state, styles.loading]}><ActivityIndicator color={p.sub} /><Text style={[styles.text, { color: p.sub }]}>{m.assistant_loading()}</Text></View>
-      : rows.length ? null : <View style={styles.state}><Text style={[styles.text, { color: p.sub }]}>{empty}</Text></View>}
+      : rows.length ? null : <View style={styles.state}>
+        <Text style={[styles.text, { color: p.sub }]}>{empty}</Text>
+        {action ? <View style={styles.retry}><Button kind="primary" label={action.label} onPress={action.onPress} /></View> : null}
+      </View>}
   </Animated.View>;
 }
 
@@ -46,6 +53,17 @@ export function PlainRow({ first, title, tag, body, action, onPress }: { first: 
       {body ? <Text style={[styles.text, { color: p.sub }]} numberOfLines={3}>{body}</Text> : null}
     </Pressable>
     <Button kind="primary" label={action} a11yLabel={`${action} ${title}`} onPress={onPress} />
+  </View>;
+}
+
+/** Um compromisso: a hora em cima e o nome embaixo. Só se lê. */
+export function AgendaRow({ first, time, title }: { first: boolean; time: string; title: string }) {
+  const p = usePalette();
+  return <View accessible accessibilityLabel={`${time}, ${title}`} style={[styles.row, first ? null : { borderTopWidth: 1, borderTopColor: p.line }]}>
+    <View style={styles.rowTexts}>
+      <Text style={[styles.rowTitle, styles.rowTime, { color: p.ink }]}>{time}</Text>
+      <Text style={[styles.text, { color: p.sub }]} numberOfLines={3}>{title}</Text>
+    </View>
   </View>;
 }
 
@@ -81,6 +99,7 @@ const styles = StyleSheet.create((theme) => ({
   row: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3], padding: theme.base.space[3] },
   rowTexts: { flex: 1, minWidth: 0, minHeight: 32, justifyContent: 'center', gap: theme.base.space[0.5] },
   rowTitle: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
+  rowTime: { fontVariant: ['tabular-nums'] },
   rowTag: { fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.normal },
   balloon: { borderWidth: 1, borderRadius: theme.base.radius.lg, paddingVertical: theme.base.space[3], paddingHorizontal: theme.base.space[4], minHeight: 44,
     shadowColor: '#000', shadowOpacity: 0.2, shadowRadius: 15, shadowOffset: { width: 0, height: 10 } },

@@ -220,7 +220,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   uma pendência traz a pergunta atual dela, ou quando a pessoa acabou de decidir essa pergunta neste aparelho (`Decisions`), até a pergunta ou a atividade mudar. Cada toque da folha Aparência vale na tela na hora e entra numa fila que guarda a intenção
   ("ligar tal peça", "mover para tal lugar") e a aplica sobre a aparência recém-lida, nunca a lista inteira de antes. Se outro aparelho mudou o mesmo campo depois do toque, vale o dele; a gravação daqui que ficou sem resposta certa não conta como de outro aparelho, e o toque dado antes de a leitura chegar vale sobre ela; a gravação que falha
   continua na tela, com "Tentar de novo", e a releitura automática que falha [não avisa](#peças-do-assistente-no-celular-31122026). Com a dona fora do ar aparece a última aparência guardada no aparelho e o nome da máquina; servidor anterior a `LOOK_API`
-  fica na conversa. Peça que ainda não funciona não aparece (`KNOWN`, em `assistant_board/model.rs`).
+  fica na conversa. Peça que a tela ainda não desenha, ou que a dona não serve, não aparece na tela nem na folha (`known_at`, em `assistant_board/model.rs`): a
+  Agenda pede `AGENDA_API`. O lugar de uma peça se conta só entre as que aparecem. A Agenda lê quando o quadro é desenhado com ela à vista, ao abrir, ao voltar e a cada 5 min, e não conta no balão.
   [Motivo](#quadro-do-assistente-31122026).
 - **Mods no nativo começam minimizados e têm altura estável entre abas; Minimizar é local.**
   Perguntas ocupam o mesmo espaço do mod e só devolvem o painel quando a interação termina. Minimização manual, aba e
@@ -488,7 +489,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [Motivo](#orbe-da-voz-31122026).
 - **Dentro das peças do Assistente a cor vem do `usePalette`, nunca do tema direto.** O `PiecePalette` troca a paleta pela da Aparência
   (`assistantLookColors`), que pode ser clara com o app no escuro: linha nova de peça com `theme.tokens` some no fundo. Peça ou opção que o app
-  ainda não desenha não aparece, e volta ao servidor como veio. [Motivo](#peças-do-assistente-no-celular-31122026).
+  ainda não desenha, ou que a máquina ainda não enche (a Agenda antes de `ASSISTANT_AGENDA_API`), não aparece, e volta ao servidor como veio. [Motivo](#peças-do-assistente-no-celular-31122026).
 - **Visor de imagem e vídeo, e a tela cheia do vídeo, abrem em `RootLayer` (`mobile/src/ui/RootLayer.tsx`), não em `Modal`.** No Android o Modal é outra janela e
   não obedece às barras escondidas do app. Folha `Sheet` fica por cima dessa camada: visor aberto de dentro de uma não apareceria.
   [Motivo](#vídeo-e-antes-e-depois-no-celular-01012027).
@@ -4281,6 +4282,10 @@ Assistente (`/api/assistant/look`) e vale em todos os aparelhos.
 - **Releitura automática que falha não avisa, nos dois apps.** Com a aparência, os itens da peça ou a conversa já na tela, a falha vai só ao diário (o do
   `apiFetch` no celular, o `native.log` no computador), nada sai da tela e a falha de gravação à vista continua. O aviso com "Tentar de novo" é da primeira
   leitura, sem nada para mostrar, e do que a pessoa pediu, inclusive o toque que esperava a leitura. Máquina do Assistente fora do ar continua dita na tela.
+- **A Agenda de ontem não passa pela de hoje.** A releitura que falha mantém os compromissos sem aviso, como nas outras peças, mas só enquanto o dia lido
+  ainda é hoje na máquina do Assistente: depois a peça volta a "carregando" e, se a leitura falhar, diz o motivo. O `native.log` leva só o status e o
+  código da falha, porque o motivo pode trazer o nome dos compromissos. A versão da máquina fica guardada com a aparência, para a
+  Agenda não piscar na abertura nem aparecer, com a máquina fora do ar, em quem nunca a teve.
 - **Sessão que espera só some pelo que a pessoa fez.** "Precisa de você" esconde a sessão quando a pergunta dela foi respondida, adiada ou tirada
   neste aparelho, e só enquanto a pergunta e a atividade são as do toque. A hora da pendência fechada não serve: a rodada a fecha bem depois.
 - **Falha sem linha à vista vira aviso do app.** Peça desligada, grupo fechado e folha fechada contam como fora da vista.

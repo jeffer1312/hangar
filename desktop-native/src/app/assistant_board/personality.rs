@@ -173,7 +173,7 @@ impl Hangar {
         let (seq, owner) = (editor.seq, owner.to_owned());
         run_no_window(&self.runtime, async move { api.server_read(&["assistant", "look", "personality"], &[], TIMEOUT).await }, cx, move |this: &mut Self, result, cx| {
             let Some(editor) = this.assistant.board.editors.get_mut(&owner).filter(|editor| editor.seq == seq) else { return };
-            match result.and_then(read_body::<PersonalityText>) {
+            match result.and_then(|value| read_body::<PersonalityText>("personality", value)) {
                 Ok(text) => {
                     let typed = editor.input.read(cx).value();
                     if let Some(text) = editor.script.arrived(text, &typed) { editor.put(text, cx); }
@@ -208,7 +208,7 @@ impl Hangar {
         let send = async move { api.server_send(reqwest::Method::PUT, &["assistant", "look", "personality"], Some(body), TIMEOUT).await };
         run_no_window(&self.runtime, send, cx, move |this: &mut Self, result, cx| {
             let Some(editor) = this.assistant.board.editors.get_mut(&owner).filter(|editor| editor.seq == seq) else { return };
-            match result.and_then(read_body) {
+            match result.and_then(|value| read_body("personality", value)) {
                 Ok(text) => editor.script.kept(text),
                 Err(error) => {
                     editor.script.failed(Self::assistant_failure(&error), error.uncertain || error.status.is_none());

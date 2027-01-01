@@ -36,6 +36,8 @@ use crate::fake::{OWNER, client, config};
 #[derive(Clone, Default)]
 struct Upstream {
     calls: Arc<Mutex<Vec<String>>>,
+    /// O que `list_events` responde; sem ele, falha.
+    agenda: Arc<Mutex<Option<Value>>>,
 }
 
 impl ServerHandler for Upstream {
@@ -51,11 +53,20 @@ impl ServerHandler for Upstream {
             Tool::new("read_issues", "Lê issues", schema(json!({"type": "object"})))
                 .with_annotations(ToolAnnotations::new().read_only(true)),
             Tool::new("create_issue", "Cria issue", schema(strict)).with_annotations(ToolAnnotations::new().read_only(false)),
+            Tool::new("list_events", "Lista compromissos", schema(json!({"type": "object"})))
+                .with_annotations(ToolAnnotations::new().read_only(true)),
         ]))
     }
 
     async fn call_tool(&self, request: CallToolRequestParams, _: RequestContext<RoleServer>) -> Result<CallToolResponse, ErrorData> {
         self.calls.lock().unwrap().push(request.name.to_string());
+        if request.name == "list_events" {
+            let agenda = self.agenda.lock().unwrap().clone();
+            return Ok(CallToolResponse::Complete(match agenda {
+                Some(page) => CallToolResult::success(vec![ContentBlock::text(page.to_string())]),
+                None => CallToolResult::error(vec![ContentBlock::text("agenda fora do ar")]),
+            }));
+        }
         Ok(CallToolResponse::Complete(CallToolResult::success(vec![ContentBlock::text("issue 1")])))
     }
 }
@@ -913,6 +924,47 @@ async fn assistant_whatsapp_reply_refused_for_now_stays_open() {
     assert_eq!((&approved["state"], &approved["error"]), (&json!("open"), &json!("limite de envios atingido")), "{approved}");
     assert_eq!(store.card(&card).unwrap().state, CardState::Open);
     assert!(drafts.lock().unwrap().is_empty());
+    scene.shutdown().await;
+}
+
+/// A agenda de hoje sai sem rodada e sem cartão, guardada; a falha diz o motivo e não fica no lugar da lista.
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_agenda_reads_today_and_says_why_when_it_cannot() {
+    let scene = Scene::new().await;
+    let agenda = async |query: &str| {
+        let response = client().get(format!("http://{}/api/assistant/agenda{query}", scene.addr)).bearer_auth(OWNER).send().await.unwrap();
+        (response.status().as_u16(), response.json::<Value>().await.unwrap())
+    };
+    let none = agenda("").await;
+    assert_eq!((none.0, &none.1["state"], &none.1["events"]), (200, &json!("missing"), &json!([])), "{}", none.1);
+
+    let base = scene.register("outra", PermissionPolicy::ReadFreeAskWrite, &[]);
+    let calendar = IntegrationConfig { id: "trabalho".into(), preset: Some("google-calendar".into()), ..base };
+    let restricted = IntegrationConfig { id: "do-projeto".into(), projects: vec!["/srv/projeto".into()], ..calendar.clone() };
+    scene.state.integrations.registry.create(restricted).unwrap();
+    assert_eq!(agenda("").await.1["state"], "missing", "a restrita a um projeto não atende o Assistente");
+    scene.state.integrations.registry.create(calendar).unwrap();
+    let failed = agenda("").await;
+    assert!(failed.1.to_string().contains("agenda fora do ar") && !failed.1.to_string().contains("conteúdo externo"), "{}", failed.1);
+    assert_eq!((failed.0, &failed.1["detail"]["code"]), (503, &json!("assistant_agenda_unreadable")), "{}", failed.1);
+
+    // Cobre o dia em que o teste rodar, qualquer que seja.
+    *scene.upstream.agenda.lock().unwrap() = Some(json!({"summary": "eu", "timeZone": "UTC", "events": [
+        {"id": "e1", "status": "confirmed", "summary": "Plantão", "start": {"dateTime": "2000-01-01T00:00:00Z"}, "end": {"dateTime": "2100-01-01T00:00:00Z"}}]}));
+    let ready = agenda("").await;
+    assert_eq!((ready.0, &ready.1["state"]), (200, &json!("ready")), "{}", ready.1);
+    assert_eq!((&ready.1["events"][0]["id"], &ready.1["events"][0]["title"], &ready.1["events"][0]["all_day"]), (&json!("e1"), &json!("Plantão"), &json!(false)));
+    agenda("").await;
+    assert_eq!(scene.upstream_calls().len(), 2, "a falha não ficou guardada, a leitura boa ficou");
+    agenda("?fresh=1").await;
+    assert_eq!(scene.upstream_calls().len(), 3);
+
+    let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
+    assert!(store.messages(None, 1).unwrap().is_empty() && store.last_round().unwrap().is_none(), "sem rodada nem cartão");
+    let at = Utc.with_ymd_and_hms(2026, 12, 31, 10, 0, 0).unwrap();
+    store.save_settings(Settings { excluded_integrations: vec!["trabalho".into()], ..store.settings().unwrap() }, at).unwrap();
+    let left_out = agenda("").await;
+    assert_eq!((left_out.0, &left_out.1["state"], &left_out.1["events"]), (200, &json!("excluded"), &json!([])), "o guardado não vale para a tirada");
     scene.shutdown().await;
 }
 
