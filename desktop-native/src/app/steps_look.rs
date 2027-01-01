@@ -117,12 +117,20 @@ fn edited_paths(call: &ChatEvent) -> Vec<String> {
     if paths.is_empty() { paths = editdiff::of(call).iter().flat_map(|edits| edits.iter()).map(|edit| edit.path.clone()).collect(); }
     // O Codex que escreve o patch dentro de um script nem sempre o manda separado.
     if paths.is_empty() && let Some(code) = call.tool_input.as_ref().and_then(|input| input.get("code")).and_then(Value::as_str) {
-        paths = code.lines().filter_map(|line| ["*** Update File: ", "*** Add File: ", "*** Delete File: "].iter().find_map(|mark| line.strip_prefix(mark)))
+        // Dentro de aspas a quebra de linha vem escrita, e não quebrada.
+        paths = code.lines().flat_map(|line| line.split("\\n")).filter_map(|line| ["*** Update File: ", "*** Add File: ", "*** Delete File: "].iter().find_map(|mark| line.strip_prefix(mark)))
             .map(|path| path.trim().to_owned()).collect();
     }
     let mut seen = HashSet::new();
     paths.retain(|path| seen.insert(path.clone()));
     paths
+}
+
+/// Código no lugar de um comando: o REPL do Claude e o `exec` do Codex.
+fn is_script(call: &ChatEvent) -> bool {
+    let has = |key: &str| call.tool_input.as_ref().and_then(|input| input.get(key)).is_some_and(Value::is_string);
+    call.tool_name.as_deref() == Some("REPL")
+        || conversation::family(call.tool_name.as_deref()) == Family::Run && has("code") && !has("command") && !has("cmd")
 }
 
 pub(super) fn step_text(call: &ChatEvent) -> StepText {
@@ -169,13 +177,11 @@ pub(super) fn step_text(call: &ChatEvent) -> StepText {
             _ => StepText::new(IconName::Search, "chip_search", field("pattern").map(|p| conversation::one_line(p, 80)).unwrap_or_else(summary))
                 .faint(field("path").map(|path| place(path).0).unwrap_or_default()),
         },
-        Family::Run if name == Some("REPL") => match field("description") {
+        Family::Run if is_script(call) => match field("description") {
             Some(description) => StepText::new(IconName::Code, "steps_script", conversation::one_line(description, 120)),
             // A primeira linha do código não diz nada a quem não programa.
             None => StepText::new(IconName::Code, "steps_script_bare", String::new()),
         },
-        Family::Run if field("command").is_none() && field("description").is_none() && field("code").is_some() =>
-            StepText::new(IconName::Code, "steps_script_bare", String::new()),
         Family::Run => {
             let command = field("command").map(|command| command_text(after_cd(command))).unwrap_or_else(|| command_text(&summary()));
             match field("description") {
@@ -332,7 +338,7 @@ pub(super) fn header_button(id: String, events: &[ChatEvent], tools: &[Tool], su
             .child(div().size(px(22.)).flex_none().flex().items_center().justify_center().child(chrome::small_icon(icon, 16., theme::faint())))
             .child(div().flex_1().min_w_0().pl(px(4.)).flex().items_center().gap(px(14.)).overflow_hidden()
                 .child(div().flex_none().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(title))
-                .child(div().min_w_0().flex().items_center().gap(px(7.)).child(div().min_w_0().truncate().child(fact)).children(totals_view(edits)))
+                .child(div().min_w_0().overflow_hidden().flex().items_center().gap(px(7.)).child(div().min_w_0().truncate().child(fact)).children(totals_view(edits)))
                 .when_some(memory, |el, memory| el.child(div().flex_none().text_color(theme::accent_text()).child(memory)))
                 .when_some(failed, |el, failed| el.child(div().flex_none().flex().items_center().gap(px(5.)).text_color(theme::danger())
                     .child(chrome::small_icon(IconName::CircleX, 14., theme::danger())).child(failed))))
@@ -399,7 +405,7 @@ pub(super) fn run_ending(events: &[ChatEvent], tools: &[Tool], failed: usize, ru
 pub(super) fn command_of(call: &ChatEvent) -> Option<String> {
     if conversation::family(call.tool_name.as_deref()) != Family::Run || call.tool_name.as_deref() == Some("REPL") { return None; }
     let input = call.tool_input.as_ref()?;
-    let command = ["command", "cmd", "code"].into_iter().find_map(|key| input.get(key)?.as_str())?.trim();
+    let command = ["command", "cmd"].into_iter().find_map(|key| input.get(key)?.as_str())?.trim();
     (!command.is_empty()).then(|| conversation::fenced_as(conversation::clip(command, 2_000).0, "bash"))
 }
 
@@ -709,15 +715,17 @@ impl Hangar {
         }
         let Some(at) = tool.result else { return self.tool_body_inner(tool, row, shown_outside, cx) };
         let failed = self.chat.events[at].is_error == Some(true);
-        let script = name.as_deref() == Some("REPL");
+        let script = is_script(call);
         let mut body = div().w_full().flex().flex_col().gap(px(8.)).pt(px(6.));
         let raw = quiet(format!("steps-raw-{key}"), IconName::Code, tr(if script { "steps_show_code" } else { "steps_show_raw" }), cx)
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(raw_key.clone(), cx)));
         let raw = div().flex().ml(px(-7.)).child(raw);
         if conversation::family(name.as_deref()) == Family::Read && !failed {
             let call = &self.chat.events[tool.call];
+            let (refs, ts) = (tool_file_refs(call), self.chat.events[at].ts.or(call.ts));
             if files::is_image(editdiff::input_path(call.tool_input.as_ref())) {
-                let (refs, ts) = (tool_file_refs(call), self.chat.events[at].ts.or(call.ts));
+                // Nome solto, sem pasta, não vira miniatura.
+                if refs.is_empty() { return self.tool_body_inner(tool, row, shown_outside, cx); }
                 return body.child(self.render_refs(&format!("{row}-{key}-read"), refs, ts, cx)).child(raw);
             }
             if let Some(body) = self.render_read_body(tool, at, row, cx) { return body; }
@@ -890,6 +898,8 @@ mod tests {
         assert_eq!(step_text(&patch("p2", &["src/a.rs", "src/b.rs"])).strong, "a.rs, b.rs");
         let inside = "text(await tools.apply_patch(`*** Begin Patch\n*** Update File: src/c.rs\n@@\n-a\n+b\n*** End Patch`))";
         assert_eq!(step_text(&call("p6", "apply_patch", json!({"patch": "Café", "code": inside}))).strong, "c.rs");
+        let quoted = r#"const patch = "*** Begin Patch\n*** Update File: src/d.rs\n@@\n-a\n+b\n*** End Patch"; text(await tools.apply_patch(patch));"#;
+        assert_eq!(step_text(&call("p7", "apply_patch", json!({"code": quoted}))).strong, "d.rs");
         let events = [patch("p3", &["src/a.rs"]), patch("p4", &["src/a.rs"]), patch("p5", &["src/a.rs", "src/b.rs"])];
         assert_eq!(step_runs(&events, &tools(&events)), vec![0..2, 2..3]);
     }
