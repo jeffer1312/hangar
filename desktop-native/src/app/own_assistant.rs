@@ -204,6 +204,8 @@ impl Hangar {
             (self.own_assistant.icon, self.own_assistant.icon_png) = (crate::media::decode(&png, 64, 64, None), png);
         }
         self.redraw(panes::Area::Top, cx);
+        #[cfg(target_os = "linux")]
+        if active { self.runtime.spawn(crate::browser::install_fluid()); }
         self.own_assistant.warm = (active && self.own_assistant.strip_page.is_none() && self.own_assistant.config.strip().is_some()).then(|| cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(WARM_UP).await;
             let _ = this.update_in(cx, |this, window, cx| if !this.own_tab_signing_in(cx) { this.own_strip_page(window, cx); });

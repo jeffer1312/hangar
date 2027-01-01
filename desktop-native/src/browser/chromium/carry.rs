@@ -33,13 +33,30 @@ const SIDES: [&str; 2] = ["-wal", "-journal"];
 /// isto desiste, para não perguntar ao chaveiro a cada abertura para sempre.
 const TRIES: u32 = 3;
 
+/// O banco de cookies de um perfil, na pasta `Default` dele.
+pub(super) fn cookies_file(dir: &Path) -> Option<PathBuf> { [dir.join("Network").join("Cookies"), dir.join("Cookies")].into_iter().find(|f| f.is_file()) }
+
+/// Cookie de sessão o Chromium descarta ao fechar, vencido não vale mais, e sem a chave não há valor: os três ficam de fora.
+fn lasting(cookies: Vec<Value>) -> Vec<Value> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+    cookies.into_iter().filter(|c| c.get("__locked").is_none() && c["expires"].as_f64().is_some_and(|e| e > now)).collect()
+}
+
+/// Só os que o navegador ainda não tem: quem já logou de novo no motor novo tem o cookie mais recente, e o antigo não o sobrescreve.
+async fn missing(browser: &Browser, cookies: Vec<Value>) -> Result<Vec<Value>, String> {
+    let reply = browser.call(None, "Storage.getCookies", json!({})).await?;
+    let present: HashSet<(String, String, String)> = reply["cookies"].as_array().into_iter().flatten().filter_map(|c| Some((
+        c["name"].as_str()?.to_owned(), c["domain"].as_str()?.to_owned(), c["path"].as_str()?.to_owned()))).collect();
+    Ok(cookies.into_iter().filter(|c| key(c).is_none_or(|k| !present.contains(&k))).collect())
+}
+
 /// Antes do processo subir: a cópia a regravar, ou `None` se não há nada a fazer.
 pub fn prepare(profile: &Path) -> Option<PathBuf> {
     let dir = profile.join("Default");
     let copy = dir.join(COPY);
     if copy.is_file() { return Some(copy); }
     if profile.join(CARRIED).exists() { return None; }
-    let Some(file) = [dir.join("Network").join("Cookies"), dir.join("Cookies")].into_iter().find(|f| f.is_file()) else {
+    let Some(file) = cookies_file(&dir) else {
         mark(profile);
         return None;
     };
@@ -95,18 +112,12 @@ pub async fn run(browser: Rc<Browser>, profile: PathBuf, copy: PathBuf, backgrou
     };
     let cookies_len = cookies.len();
     let locked = cookies.iter().filter(|c| c.get("__locked").is_some()).count();
-    let present: HashSet<(String, String, String)> = match browser.call(None, "Storage.getCookies", json!({})).await {
-        Ok(reply) => reply["cookies"].as_array().into_iter().flatten().filter_map(|c| Some((
-            c["name"].as_str()?.to_owned(), c["domain"].as_str()?.to_owned(), c["path"].as_str()?.to_owned()))).collect(),
+    let lasting = lasting(cookies);
+    let fleeting = cookies_len - locked - lasting.len();
+    let missing = match missing(&browser, lasting).await {
+        Ok(missing) => missing,
         Err(e) => { eprintln!("[nav] cookies: o perfil novo nao respondeu ({e}), tenta na proxima abertura"); return; }
     };
-    // Cookie de sessão o Chromium descarta ao fechar e vencido não vale mais: os dois ficam de fora. Quem já logou de
-    // novo no motor novo tem o cookie mais recente: o antigo não o sobrescreve.
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
-    let lasting: Vec<Value> = cookies.into_iter()
-        .filter(|c| c.get("__locked").is_none() && c["expires"].as_f64().is_some_and(|e| e > now)).collect();
-    let fleeting = cookies_len - locked - lasting.len();
-    let missing: Vec<Value> = lasting.into_iter().filter(|c| key(c).is_none_or(|k| !present.contains(&k))).collect();
     let existing = cookies_len - locked - fleeting - missing.len();
     let (total, written) = (missing.len(), set(&browser, &missing).await);
     // Recusa e Chromium que morreu no meio dão o mesmo `written`: sem processo vivo nada é concluído.
@@ -167,9 +178,7 @@ pub async fn sync_ardia(browser: Rc<Browser>, profile: PathBuf, ardia_db: PathBu
     };
     let total_raw = cookies.len();
     let locked = cookies.iter().filter(|c| c.get("__locked").is_some()).count();
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
-    let lasting: Vec<Value> = cookies.into_iter()
-        .filter(|c| c.get("__locked").is_none() && c["expires"].as_f64().is_some_and(|e| e > now)).collect();
+    let lasting = lasting(cookies);
     let fleeting = total_raw - locked - lasting.len();
     let (total, written) = (lasting.len(), set(&browser, &lasting).await);
     if !browser.alive() {
@@ -188,6 +197,28 @@ pub async fn sync_ardia(browser: Rc<Browser>, profile: PathBuf, ardia_db: PathBu
             eprintln!("[nav] cookies do Ardia: carimbo nao gravado: {e}");
         }
     }
+}
+
+/// Os logins que o assistente próprio tinha no Chromium, no navegador que entrou no lugar dele. `false` quando vale tentar
+/// de novo na próxima abertura (chaveiro trancado, sem `sqlite3`, disco cheio).
+pub(super) async fn bring(browser: &Browser, cookies: PathBuf, background: &BackgroundExecutor) -> bool {
+    let read = background.spawn(async move { disk::read(&disk::chrome_file(cookies)) }).await;
+    let cookies = match read {
+        Ok(cookies) => cookies,
+        Err(e) => {
+            crate::log_line(&format!("assistant: logins not brought from Chromium: {} {}", e.status_key(), e.detail()));
+            return false;
+        }
+    };
+    let locked = cookies.iter().any(|c| c.get("__locked").is_some());
+    let missing = match missing(browser, lasting(cookies)).await {
+        Ok(missing) => missing,
+        Err(e) => { crate::log_line(&format!("assistant: logins not brought from Chromium: {e}")); return false; }
+    };
+    let written = set(browser, &missing).await;
+    crate::log_line(&format!("assistant: {written} of {} cookies brought from Chromium", missing.len()));
+    // Navegador que caiu no meio também recusa os que faltavam.
+    browser.alive() && !locked && (written > 0 || missing.is_empty())
 }
 
 /// Conta a tentativa que falhou; no limite, desiste.

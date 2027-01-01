@@ -519,6 +519,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   tela ficam negadas também na origem configurada. Essa opção nunca entra no Chromium do painel. A página fala por
   `window.hangarAssistant` e ouve o evento `hangar-assistant`; página do navegador embutido não abre `hangar://assistant/`.
   [Medição](#assistente-próprio-microfone-e-faixa-no-nativo-28122026).
+- **Assistente próprio no Linux: o quadro vem como textura da placa, de um Electron que o app baixa só para quem tem um
+  assistente próprio ligado (`fluid.rs`, `desktop-native/assistant-browser/main.cjs`).** O instalador não o leva. Sem ele, com
+  `HANGAR_CHROMIUM` definido, numa placa que não recebe textura de outro processo, ou se ele falhar ao abrir ou com a página à
+  vista, vale o Chromium de antes até o app reabrir, e a aba volta sozinha nele. A textura é copiada na chegada, confirmada
+  logo depois da cópia, não da pintura, e a página só a solta com a confirmação, mesmo parada no meio. O perfil é outro
+  (`assistant-browser`), e os logins do `chromium-assistant` vêm uma vez. Trocar a versão troca também o `SHA256`.
+  [Medição](#assistente-próprio-no-linux-quadro-pela-placa-de-vídeo-31122026).
 - **Assistente próprio: ele desliga o do Hangar, salvo com os dois juntos (`together`): marcado pela pessoa, ou ligado pelo cartão
   de uma sessão, que não desliga nada.** A página só pede ao
   app o que está em `window.hangarAssistant.features`; `session` abre uma sessão, e só com a página à vista.
@@ -719,6 +726,38 @@ porque a conversa começa pelo atalho, sem clique na página (`--autoplay-policy
 No Windows a página é pintada como a da conversa, numa WebView2 com pasta própria e `PermissionRequested` por origem. No macOS é
 janela filha, e o wry não diz qual origem pediu o microfone: vale a página à vista, com o `foreign_guard` nos quadros. O login
 fica num armazenamento próprio a partir do macOS 14; antes, é o mesmo do painel.
+
+## Assistente próprio no Linux: quadro pela placa de vídeo (31/12/2026)
+
+Página com animação constante (WebGL e CSS) ficava em 10 a 15 quadros por segundo: cada quadro saía da placa, virava PNG, ia pelo
+pipe em base64, era decodificado e voltava à placa.
+
+Medido dentro do app de desenvolvimento num KWin virtual de 1920x1080, a mesma página com o mouse em movimento, 20 s por
+motor, Intel UHD 630, processador contado em núcleos (app e página):
+
+| Motor | Quadros/s | Núcleos | Memória da página |
+|---|---|---|---|
+| `chrome-headless-shell`, PNG pelo pipe | 12,6 | 6,1 | não medida |
+| Electron 44, textura | 60 | 0,9 | 506 MB |
+| CEF 158, textura | 60 | 1,0 | 584 MB |
+
+- **Confirmar depois da pintura limitava a taxa.** Os mesmos motores davam 28 a 44 quadros por segundo assim. A cópia já libera a
+  textura; só espera a pintura o quadro que chega com o anterior ainda não desenhado, para a página parar com a janela parada.
+- **Por que não o CEF.** O build pronto vem sem H.264 (`canPlayType` vazio, `NotSupportedError` num MP4), e a página de
+  assistente toca vídeo. Ele também pedia `INTEL_DEBUG=noccs` ou `AMD_DEBUG=nodcc` para entregar quadro
+  (chromiumembedded/cef#4354) e um pacote montado por nós.
+- **Escala.** `deviceScaleFactor` do offscreen e `screen_info` do CEF são ignorados no Linux: o quadro saía em 1x numa tela a
+  125%. A janela nasce do tamanho em pixels, e o `Emulation.setDeviceMetricsOverride` dá a densidade à página.
+- **Logins.** O Electron abre o `Local Storage` do Chromium, mas descarta os cookies cifrados por ele, e o Chromium não os acha
+  mais depois. Por isso o perfil é outro e os cookies são regravados pelo CDP.
+- **Cor.** A textura vem multiplicada pela transparência, e a faixa é transparente: a passagem para a textura do app desfaz a
+  conta.
+- **Custo.** 118 MB de download e 273 MB no disco (Electron 45.8.3), só no Linux x86_64 e só com assistente próprio ligado.
+- **Página em branco.** O pedido de pintar feito com o endereço ainda carregando se perde: a página de outra origem vem numa
+  superfície nova. Em 63 aberturas forçadas nesse instante, 27 ficaram sem quadro; pedindo de novo no `did-navigate`, nenhuma.
+- **Lista de `<select>`.** Vem numa textura à parte, sem a posição dela, e é descartada. O Chromium sem janela também não a mostra.
+- **`prompt()`.** O Electron não o tem e lança erro; `alert` e `confirm` passam pela caixa do app.
+- **Windows.** Continua com a página pintada por imagem; não medido.
 
 ## Assistente próprio junto com o do Hangar (30/12/2026)
 
