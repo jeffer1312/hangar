@@ -75,7 +75,7 @@ fn first_with_origin<'a>(repos: &'a [String], origin: &str) -> Option<&'a String
 }
 
 /// O repositório daqui com o mesmo `origin`, ou a pasta onde clonar.
-fn find_repo(st: &AppState, origin: &str) -> Result<(Option<String>, Option<String>), OpenError> {
+pub(crate) fn find_repo(st: &AppState, origin: &str) -> Result<(Option<String>, Option<String>), OpenError> {
     let unreadable = |_| OpenError::new(500, "machine_move_scan_unavailable", "não consegui ler as pastas varridas desta máquina");
     let roots = crate::worktree_context::roots(st).map_err(unreadable)?;
     let repos = hangar_workspace::worktrees::discover_repositories(&roots).repos;
@@ -343,7 +343,7 @@ pub async fn seal(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInf
 }
 
 /// O corpo em `temp`, conferido pelo sha256; a recusa apaga o arquivo.
-async fn receive_checked(request: Request, dir: &Path, temp: &Path, expected: &str) -> Result<u64, Response> {
+pub(crate) async fn receive_checked(request: Request, dir: &Path, temp: &Path, expected: &str) -> Result<u64, Response> {
     let refused = match receive(request, dir, temp).await {
         Ok((sha256, bytes)) if sha256 == expected => return Ok(bytes),
         Ok(_) => reply(Err(OpenError::new(422, "machine_move_package_hash_mismatch", "o que chegou não confere com o sha256 enviado"))),

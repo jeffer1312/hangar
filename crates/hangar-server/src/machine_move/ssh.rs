@@ -20,6 +20,6 @@ pub(super) async fn likely(st: &AppState, machine: &str) -> bool {
 }
 
 /// O cliente de um envio; o SSH dele dura enquanto ele viver.
-pub(super) async fn sender(st: &AppState, machine: &str) -> PeerClient {
+pub(crate) async fn sender(st: &AppState, machine: &str) -> PeerClient {
     match login(st).await { Some(login) => st.peers.with_ssh(machine, login), None => st.peers.as_ref().clone() }
 }

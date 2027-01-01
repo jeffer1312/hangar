@@ -238,6 +238,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [Conversa grande](#conversa-grande-na-mudança-de-máquina-30122026) ·
   [Grupo e arquivos](#grupo-e-arquivos-escolhidos-na-mudança-de-máquina-30122026) ·
   [Envio por SSH](#envio-por-ssh-na-mudança-de-máquina-30122026).
+- **Comando em outra máquina: na dúvida, roda aqui.** `hangar-server remote-run --machine <id> -- cargo …`, regras no crate
+  `hangar-remote-run`, rotas em `remote_run/`. Só `check`, `clippy`, `test` e `nextest run`, Linux para Linux, com a mesma versão do
+  cargo. Verde de lá vale; vermelho e falha de máquina repetem aqui, e nenhuma falha de máquina sai como teste reprovado. Quem roda é um
+  supervisor fora do servidor, e o comando morre com ele. Sem contato, lá encerra em `EXECUTOR_PATIENCE` e aqui recomeça em
+  `ORIGIN_PATIENCE`, que é maior: mude as duas juntas. A máquina só ajuda depois que a pessoa escolhe (`role.rs`), e só `sandbox` instala
+  programa; nada é deduzido. Só aceita pedido de máquina cadastrada, sessão vista de fora não manda, e variável ou arquivo novo com cara
+  de senha não viaja. [Decisão](#comando-em-outra-máquina-01012027).
 - **Balanceamento: a máquina da sessão nova é escolhida pelo servidor, só com `machine: "auto"`.**
   Passo antes do `decide()` no `POST /api/sessions` (`placement/`), com o `choose` puro no crate
   `hangar-placement`; nunca no `resolve_open()`. A tela pede `/api/placement/suggest` (sem efeito) e
@@ -2052,6 +2059,27 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   A barra de progresso, a escrita no plano, a orquestrar e o bastão leem as duas pastas. Nome
   repetido vale o de `docs/planos/`, e o plano arquivado vai para `feitos/` da pasta onde estava.
   [Motivo](#pasta-de-planos-sem-o-nome-do-superpowers-18122026).
+
+## Comando em outra máquina (01/01/2027)
+
+O dono abre várias tarefas na mesma máquina, e elas esperam umas pelas outras para compilar. Mudar a sessão de máquina não resolve: a
+conversa ocupa pouco, quem pesa é o comando. Aqui só o comando viaja.
+
+- **Medição (notebook, 30 dias, comandos de 30 s ou mais esperados na hora).** 34 h de espera: 22,4 h de cargo, 3,5 h de checagem de tipos,
+  3,4 h de testes JS, 2,4 h de `dotnet` e 1,1 h de pytest. Por isso a primeira fase é só cargo.
+- **Uma cópia por projeto, com o índice igual aos arquivos.** Worktree nova recompilaria tudo. O git só regrava o que mudou de conteúdo, e o
+  cargo decide pela data do arquivo. O pacote parte dos commits que a cópia tem, e não do que o origin publicou.
+- **Trocar de checkout apaga os ignorados, menos o `target`.** Um arquivo gerado que só existe no outro checkout faria passar lá o que
+  aqui falha.
+- **Supervisor em escopo próprio do systemd.** No processo do servidor, uma atualização mataria o comando. Sem o systemd da pessoa a máquina
+  recusa. O escopo do comando é outro, preso ao dele, para o teto de memória não derrubar quem dá a notícia.
+- **Vermelho se repete na origem.** Diferença de máquina (fuso, porta, memória, biblioteca) também sai vermelha, e um falso reprovado faria o
+  agente corrigir o que está certo.
+- **90 s lá e 150 s aqui, no relógio que conta a suspensão.** Com prazos iguais, o mesmo teste rodaria nas duas ao voltar a rede.
+- **O token do dono não diz quem pede.** Ele também está nos aparelhos; por isso a executora confere o nome contra as máquinas cadastradas.
+  O nome vem no pedido, então isso evita engano, e não ataque de quem já tem o token.
+- **Instalar pacote passa por um programa do root que só instala.** Liberar o `apt-get` no sudo seria liberar tudo, porque ele aceita opção
+  que roda comando. O nome do pacote vem da busca pelo arquivo que faltou, nunca da mensagem do compilador.
 
 ## A aparência do Assistente por texto (01/01/2027)
 

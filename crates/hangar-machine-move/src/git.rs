@@ -96,13 +96,13 @@ impl GitError {
     }
 }
 
-fn fail(code: &'static str, detail: impl Into<String>) -> GitError {
+pub(crate) fn fail(code: &'static str, detail: impl Into<String>) -> GitError {
     GitError::new(code, detail)
 }
 
-type Result<T> = std::result::Result<T, GitError>;
+pub(crate) type Result<T> = std::result::Result<T, GitError>;
 
-fn git(cwd: &Path) -> Command {
+pub(crate) fn git(cwd: &Path) -> Command {
     let mut c = process::git_command(None);
     // GIT_DIR e afins herdados do processo trocariam o repositório de todos os comandos.
     for var in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"] {
@@ -115,11 +115,11 @@ fn git(cwd: &Path) -> Command {
     c
 }
 
-fn run(c: &mut Command) -> Result<Output> {
+pub(crate) fn run(c: &mut Command) -> Result<Output> {
     process::run_program(c, TIMEOUT).map_err(|e| fail(FAILED, e.detail.as_str().unwrap_or("git falhou").to_owned()))
 }
 
-fn ok(c: &mut Command) -> Result<String> {
+pub(crate) fn ok(c: &mut Command) -> Result<String> {
     let out = run(c)?;
     if out.code != 0 {
         return Err(fail(FAILED, hangar_workspace::git::scrub(&out.reason("git falhou"))));
@@ -127,12 +127,12 @@ fn ok(c: &mut Command) -> Result<String> {
     Ok(out.stdout.trim_end_matches('\n').to_owned())
 }
 
-fn git_ok(cwd: &Path, args: &[&str]) -> Result<String> {
+pub(crate) fn git_ok(cwd: &Path, args: &[&str]) -> Result<String> {
     ok(git(cwd).args(args))
 }
 
 /// Ref ou commit; None quando não existe.
-fn resolve(cwd: &Path, rev: &str) -> Result<Option<String>> {
+pub(crate) fn resolve(cwd: &Path, rev: &str) -> Result<Option<String>> {
     let out = run(git(cwd).args(["rev-parse", "-q", "--verify", "--end-of-options", rev]))?;
     Ok((out.code == 0).then(|| out.stdout.trim().to_owned()))
 }
@@ -211,6 +211,12 @@ fn check_lfs(cwd: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Os arquivos novos que o git não ignora, relativos à raiz.
+pub fn untracked(root: &Path) -> Result<Vec<String>> {
+    let list = git_ok(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+    Ok(list.split('\0').filter(|path| !path.is_empty()).map(str::to_owned).collect())
+}
+
 /// O `origin` sem usuário e senha: é o que vai na oferta, no manifesto e nos registros.
 pub fn origin_url(cwd: &Path) -> Result<String> {
     let out = run(git(cwd).args(["remote", "get-url", "origin"]))?;
@@ -248,10 +254,10 @@ fn valid_id(id: &str) -> bool {
         && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-fn out_ref(id: &str) -> String {
+pub(crate) fn out_ref(id: &str) -> String {
     format!("refs/hangar/machine-move/{id}")
 }
-fn in_ref(id: &str) -> String {
+pub(crate) fn in_ref(id: &str) -> String {
     format!("refs/hangar/machine-move-in/{id}")
 }
 
@@ -272,16 +278,30 @@ pub fn forget_export(git_cwd: &Path, id: &str) -> Result<()> {
 
 /// O `export` para quem acabou de passar pelo `check`.
 pub fn export_unchecked(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64, leave: &[String]) -> Result<Export> {
-    export_with(git_cwd, id, out_dir, max_bytes, leave, false, |_| Ok(())).map(|(export, ())| export)
+    export_with(git_cwd, id, out_dir, max_bytes, leave, &[], false, |_| Ok(())).map(|(export, ())| export)
+}
+
+/// O pacote para uma cópia que já existe lá: parte dos commits que ela tem (`have`), e não do que o origin publicou.
+/// Sem nenhum deles aqui, não há de onde partir.
+pub fn export_from(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64, leave: &[String], have: &[String]) -> Result<Export> {
+    check(git_cwd)?;
+    let asked: String = have.iter().filter(|sha| is_hex(sha)).map(|sha| format!("{sha}^{{commit}}\n")).collect();
+    let found = process::run_program_with_input(git(git_cwd).args(["cat-file", "--batch-check=%(objectname) %(objecttype)"]), asked.as_bytes(), TIMEOUT)
+        .map_err(|e| fail(FAILED, e.detail.as_str().unwrap_or("git falhou").to_owned()))?;
+    let here: Vec<String> = found.stdout.lines().filter_map(|line| line.strip_suffix(" commit")).map(str::to_owned).collect();
+    if here.is_empty() {
+        return Err(fail(BASE_MISSING, "a outra máquina não tem nenhum commit deste repositório em comum com esta"));
+    }
+    export_with(git_cwd, id, out_dir, max_bytes, leave, &here, false, |_| Ok(())).map(|(export, ())| export)
 }
 
 /// O pacote da prévia, sem teto, e o que cada um de `items` (arquivos e pastas novos) pesa nele, já comprimido.
 pub fn export_weighed(git_cwd: &Path, id: &str, out_dir: &Path, items: &[String]) -> Result<(Export, BTreeMap<String, u64>)> {
-    export_with(git_cwd, id, out_dir, u64::MAX, &[], true, |job| job.weights(items))
+    export_with(git_cwd, id, out_dir, u64::MAX, &[], &[], true, |job| job.weights(items))
 }
 
 /// `weighed`: os objetos soltos saem comprimidos como no pacote. `inspect` corre com os retratos ainda no disco.
-fn export_with<T>(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64, leave: &[String], weighed: bool, inspect: impl FnOnce(&ExportJob) -> Result<T>) -> Result<(Export, T)> {
+fn export_with<T>(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64, leave: &[String], have: &[String], weighed: bool, inspect: impl FnOnce(&ExportJob) -> Result<T>) -> Result<(Export, T)> {
     if !valid_id(id) {
         return Err(fail(INVALID, "id inválido"));
     }
@@ -298,6 +318,7 @@ fn export_with<T>(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64, leav
         id,
         max_bytes,
         leave,
+        have,
         weighed,
         temp_index: out_dir.join(format!("{id}.index")),
         bundle: out_dir.join(format!("{id}.bundle")),
@@ -320,6 +341,8 @@ struct ExportJob<'a> {
     id: &'a str,
     max_bytes: u64,
     leave: &'a [String],
+    /// Commits que o destino já tem; vazio = o que o origin publicou.
+    have: &'a [String],
     weighed: bool,
     temp_index: PathBuf,
     bundle: PathBuf,
@@ -439,8 +462,10 @@ impl ExportJob<'_> {
         let (worktree, worktree_tree) = snapshot_commit(&git, temp_index, &index, &format!("hangar machine move {id} worktree"))?;
         let reference = out_ref(id);
         ok(git().args(["update-ref", &reference, &worktree, ""]))?;
-        let created = ok(git().args(["bundle", "create", "-q"]).arg(bundle)
-            .args([reference.as_str(), "--not", "--remotes=origin"]));
+        let mut create = git();
+        create.args(["bundle", "create", "-q"]).arg(bundle).args([reference.as_str(), "--not"]);
+        if self.have.is_empty() { create.arg("--remotes=origin"); } else { create.args(self.have); }
+        let created = ok(&mut create);
         let dropped = ok(git().args(["update-ref", "-d", &reference, &worktree]));
         created?;
         dropped?;
@@ -478,11 +503,11 @@ fn largest_new(git: &dyn Fn() -> Command, worktree: &str) -> Result<Vec<LargeFil
     Ok(files)
 }
 
-fn is_hex(s: &str) -> bool {
+pub(crate) fn is_hex(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn validate(repo: &Path, m: &GitManifest) -> Result<()> {
+pub(crate) fn validate(repo: &Path, m: &GitManifest) -> Result<()> {
     if !valid_id(&m.id) || ![&m.tip, &m.index, &m.worktree].iter().all(|s| is_hex(s)) {
         return Err(fail(INVALID, "manifesto do git inválido"));
     }

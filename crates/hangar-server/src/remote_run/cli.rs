@@ -1,0 +1,374 @@
+//! `hangar-server remote-run --machine <id> -- cargo test …`: roda na outra máquina como se fosse aqui. Qualquer dúvida
+//! ou falha volta para cá, e todo resultado vermelho é repetido aqui antes de valer.
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::{Duration, Instant};
+
+use hangar_machine_move::git;
+use hangar_remote_run::eligible::{self, Tool};
+use hangar_remote_run::history::{self, Entry};
+use hangar_remote_run::output::{self, Channel};
+use hangar_remote_run::paths::replace_root;
+use hangar_remote_run::protocol::{Chunk, FailReason, Outgoing, RunRequest, RunState};
+use hangar_remote_run::{ORIGIN_PATIENCE, carried, packages, uptime};
+use serde_json::Value;
+
+const USAGE: &str = "uso: hangar-server remote-run --machine <máquina> -- <comando>";
+const RETRY: Duration = Duration::from_secs(2);
+
+pub fn cli(args: &[String]) -> ExitCode {
+    let (machine, argv) = match args {
+        [flag, machine, sep, argv @ ..] if flag == "--machine" && sep == "--" && !argv.is_empty() => (machine, argv),
+        _ => { eprintln!("{USAGE}"); return 2.into(); }
+    };
+    let ready = prepare(machine, argv).and_then(|outgoing| Ok((outgoing, Server::local()?)));
+    let (outgoing, server) = match ready {
+        Ok(ready) => ready,
+        Err(why) => { eprintln!("hangar: {why}; rodando aqui"); return here(argv); }
+    };
+    match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(runtime) => runtime.block_on(run(&outgoing, &server)),
+        Err(error) => { eprintln!("hangar: {error}; rodando aqui"); here(argv) }
+    }
+}
+
+/// Aberto pelo servidor, no próprio escopo do systemd: `remote-run-supervise <casa> <pasta do trabalho>`.
+pub fn supervise(args: &[String]) -> ExitCode {
+    #[cfg(target_os = "linux")]
+    if let [home, dir] = args {
+        return match hangar_remote_run::supervise::supervise(Path::new(home), &hangar_remote_run::runs::Run::at(dir.into())) {
+            Ok(()) => 0.into(),
+            Err(error) => { eprintln!("hangar-server remote-run-supervise: {error}"); 1.into() }
+        };
+    }
+    let _ = args;
+    eprintln!("hangar-server: remote-run-supervise é aberto pelo próprio servidor");
+    2.into()
+}
+
+/// `sudo hangar-server remote-run-allow-packages`.
+pub fn allow_packages() -> ExitCode {
+    match packages::allow(&std::env::var("SUDO_USER").unwrap_or_default()) {
+        Ok(()) => { println!("Pronto: o Hangar já pode instalar pacotes nesta máquina."); 0.into() }
+        Err(error) => { eprintln!("hangar-server: {error}"); 1.into() }
+    }
+}
+
+/// O pedido, ou por que o comando fica aqui.
+fn prepare(machine: &str, argv: &[String]) -> Result<Outgoing, String> {
+    if !cfg!(target_os = "linux") { return Err("por enquanto só o Linux manda comandos para outra máquina".into()); }
+    let tool = eligible::portable(argv).map_err(|stay| stay.to_string())?;
+    let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
+    let root = git::root_of(&cwd).map_err(|error| error.detail)?;
+    git::check(&root).map_err(|error| error.detail)?;
+    if let Some(stay) = eligible::outside_path(argv, &root) { return Err(stay.to_string()); }
+    let folder = if tool == Tool::Pinned { root.join("crates") } else { cwd.clone() };
+    if let Some(stay) = eligible::outside_package(&metadata(argv, &folder)?, &root) { return Err(stay.to_string()); }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let text = |path: &Path| path.to_str().map(str::to_owned).ok_or("o caminho do projeto não é texto");
+    let vars = std::env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)));
+    Ok(Outgoing {
+        machine: machine.to_owned(),
+        session: std::env::var("CP_SESSION_NAME").ok().filter(|name| !name.is_empty()),
+        request: RunRequest {
+            id: hangar_core::ids::random_hex(16),
+            from: String::new(),
+            origin: git::origin_url(&root).map_err(|error| error.detail)?,
+            checkout: text(&root)?,
+            cwd_rel: text(cwd.strip_prefix(&root).map_err(|error| error.to_string())?)?,
+            argv: argv.to_vec(),
+            env: carried::select(vars),
+            toolchain: eligible::cargo_version(argv, tool, &root, &cwd, &path).map_err(|error| error.to_string())?,
+        },
+    })
+}
+
+/// O `cargo metadata` do mesmo projeto que o comando compila.
+fn metadata(argv: &[String], folder: &Path) -> Result<Value, String> {
+    let own = || argv.iter().take_while(|arg| *arg != "--");
+    let manifest = own().skip_while(|arg| *arg != "--manifest-path").nth(1).map(String::as_str)
+        .or_else(|| own().find_map(|arg| arg.strip_prefix("--manifest-path=")));
+    let mut command = std::process::Command::new("cargo");
+    command.args(argv.get(1).filter(|arg| arg.starts_with('+'))).args(["metadata", "--format-version", "1"]).current_dir(folder);
+    if let Some(manifest) = manifest { command.args(["--manifest-path", manifest]); }
+    let out = command.stdin(std::process::Stdio::null()).output().map_err(|error| format!("cargo metadata: {error}"))?;
+    if !out.status.success() { return Err("o cargo metadata falhou".into()); }
+    serde_json::from_slice(&out.stdout).map_err(|error| format!("cargo metadata: {error}"))
+}
+
+struct Server {
+    http: reqwest::Client,
+    base: reqwest::Url,
+    token: String,
+}
+
+/// `lost`: ninguém respondeu, e tentar de novo pode resolver.
+struct Refusal { lost: bool, text: String }
+
+impl Server {
+    fn local() -> Result<Self, String> {
+        let (base, token) = crate::connectors_cli::local_server()?;
+        let http = hangar_core::net::http_client().no_proxy().redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(5)).build().map_err(|error| error.to_string())?;
+        Ok(Self { http, base: reqwest::Url::parse(&base).map_err(|error| error.to_string())?, token })
+    }
+
+    async fn call(&self, method: reqwest::Method, parts: &[&str], from: Option<u64>, body: Option<String>, limit: Duration) -> Result<Value, Refusal> {
+        let mut url = self.base.clone();
+        if let Ok(mut path) = url.path_segments_mut() { path.pop_if_empty().extend(["api", "remote-runs", "outgoing"]).extend(parts); }
+        if let Some(from) = from { url.query_pairs_mut().append_pair("from", &from.to_string()); }
+        let mut request = self.http.request(method, url).bearer_auth(&self.token).timeout(limit);
+        if let Some(body) = body { request = request.header("content-type", "application/json").body(body); }
+        let lost = |error: reqwest::Error| Refusal { lost: true, text: format!("o Hangar desta máquina não respondeu: {}", error.without_url()) };
+        let response = request.send().await.map_err(lost)?;
+        let status = response.status();
+        let answer: Value = serde_json::from_slice(&response.bytes().await.map_err(lost)?).unwrap_or(Value::Null);
+        if status.is_success() { return Ok(answer); }
+        let text = answer["detail"]["msg"].as_str().map_or_else(|| format!("o Hangar desta máquina respondeu {status}"), str::to_owned);
+        Err(Refusal { lost: status.is_server_error(), text })
+    }
+
+    async fn cancel(&self, outgoing: &Outgoing) {
+        let _ = self.call(reqwest::Method::POST, &[&outgoing.machine, &outgoing.request.id, "cancel"], None, None, Duration::from_secs(10)).await;
+    }
+}
+
+enum End {
+    Code(i32),
+    /// Precisa rodar aqui, e por quê.
+    Home(Option<FailReason>, String),
+    /// Quem lia a saída fechou.
+    Closed,
+}
+
+async fn run(outgoing: &Outgoing, server: &Server) -> ExitCode {
+    let request = &outgoing.request;
+    let mut signals = match Signals::new() { Ok(signals) => signals, Err(error) => { eprintln!("hangar: {error}; rodando aqui"); return here(&request.argv); } };
+    let mut entry = Entry {
+        at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|at| at.as_secs_f64()).unwrap_or_default(),
+        machine: outgoing.machine.clone(),
+        command: history::command_key(&request.origin, &request.cwd_rel, &request.argv),
+        ..Entry::default()
+    };
+    let root = PathBuf::from(&request.checkout);
+    let before = fingerprint(&root);
+    let ended = tokio::select! {
+        end = remote(outgoing, server, &mut entry) => Ok(end),
+        signal = signals.next() => Err(signal),
+    };
+    let code = match ended {
+        Err(signal) => {
+            server.cancel(outgoing).await;
+            entry.reason = Some(FailReason::Cancelled);
+            128 + signal
+        }
+        Ok(End::Closed) => {
+            server.cancel(outgoing).await;
+            entry.reason = Some(FailReason::Cancelled);
+            128 + 13
+        }
+        Ok(End::Code(0)) => {
+            entry.there = Some(0);
+            entry.changed = before != fingerprint(&root);
+            if entry.changed { eprintln!("hangar: o código mudou enquanto o comando rodava; o resultado vale para a versão enviada"); }
+            0
+        }
+        Ok(End::Code(code)) => {
+            entry.there = Some(code);
+            eprintln!("hangar: falhou em {} (código {code}); repetindo aqui para confirmar", outgoing.machine);
+            repeat(&request.argv, &mut signals, &mut entry).await
+        }
+        Ok(End::Home(reason, text)) => {
+            entry.reason = reason;
+            eprintln!("hangar: {text}; rodando aqui");
+            repeat(&request.argv, &mut signals, &mut entry).await
+        }
+    };
+    if let Err(error) = history::append(&std::env::home_dir().unwrap_or_default(), &entry) {
+        eprintln!("hangar: o histórico dos comandos não foi gravado: {error}");
+    }
+    exit(code)
+}
+
+async fn remote(outgoing: &Outgoing, server: &Server, entry: &mut Entry) -> End {
+    let (machine, request) = (outgoing.machine.as_str(), &outgoing.request);
+    let began = Instant::now();
+    let body = match serde_json::to_string(outgoing) { Ok(body) => body, Err(error) => return End::Home(None, error.to_string()) };
+    // A outra máquina pode esperar outro comando sair da cópia; quem desiste é a pessoa, com Ctrl+C.
+    if let Err(refusal) = server.call(reqwest::Method::POST, &[], None, Some(body), Duration::from_secs(24 * 3600)).await {
+        if refusal.lost { server.cancel(outgoing).await; }
+        return End::Home(Some(FailReason::Transfer), refusal.text);
+    }
+    entry.sent_secs = began.elapsed().as_secs_f64();
+    let sent = Instant::now();
+    let (mut from, mut heard) = (0, uptime().unwrap_or_default());
+    let end = loop {
+        let answer = server.call(reqwest::Method::GET, &[machine, &request.id, "output"], Some(from), None, Duration::from_secs(30)).await
+            .and_then(|answer| serde_json::from_value::<Chunk>(answer).map_err(|error| Refusal { lost: false, text: error.to_string() }));
+        let chunk = match answer {
+            Ok(chunk) => chunk,
+            Err(refusal) if !refusal.lost => break End::Home(Some(FailReason::LostContact), refusal.text),
+            Err(_) if uptime().unwrap_or_default() - heard > ORIGIN_PATIENCE => break End::Home(Some(FailReason::LostContact), format!("sem contato com {machine}")),
+            Err(_) => { tokio::time::sleep(RETRY).await; continue; }
+        };
+        heard = uptime().unwrap_or_default();
+        let Some(raw) = chunk.raw() else { break End::Home(Some(FailReason::LostContact), format!("a saída de {machine} veio ilegível")) };
+        if print(&raw, &chunk.status.copy, &request.checkout).is_err() { break End::Closed; }
+        from = chunk.next;
+        if !raw.is_empty() { continue; }
+        match chunk.status.state {
+            RunState::Exited { code } => break End::Code(code),
+            RunState::Failed { reason, detail } => break End::Home(Some(reason), explain(machine, reason, &detail)),
+            _ => {}
+        }
+    };
+    entry.ran_secs = sent.elapsed().as_secs_f64();
+    end
+}
+
+fn explain(machine: &str, reason: FailReason, detail: &str) -> String {
+    let what = match reason {
+        FailReason::Transfer => "não abriu o código enviado",
+        FailReason::Prepare => "não preparou a cópia do projeto",
+        FailReason::NoTool => "não tem o que o projeto pede",
+        FailReason::NoDisk => "ficou sem espaço em disco",
+        FailReason::Memory => "ficou sem memória",
+        FailReason::LostContact => "perdeu o comando no meio",
+        FailReason::Cancelled => "recebeu um cancelamento",
+        FailReason::NoScope => "não conseguiu abrir o comando",
+    };
+    if detail.is_empty() { format!("{machine} {what}") } else { format!("{machine} {what} ({detail})") }
+}
+
+/// A saída nos canais certos, com os caminhos daqui.
+fn print(raw: &[u8], copy: &str, checkout: &str) -> std::io::Result<()> {
+    let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr().lock());
+    for (channel, bytes) in output::decode(raw).0 {
+        let text = replace_root(bytes, copy, checkout);
+        match channel { Channel::Out => out.write_all(&text)?, Channel::Err => err.write_all(&text)? }
+    }
+    out.flush()
+}
+
+/// O commit e os arquivos mudados, com tamanho e data: diferente, o código mudou.
+fn fingerprint(root: &Path) -> Option<String> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").arg("--no-optional-locks").arg("-C").arg(root).args(args).output().ok()?;
+        out.status.success().then_some(out.stdout)
+    };
+    let status = git(&["status", "--porcelain=v1", "-z", "--untracked-files=all"])?;
+    let mut hash = DefaultHasher::new();
+    (git(&["rev-parse", "HEAD"])?, &status).hash(&mut hash);
+    for entry in String::from_utf8_lossy(&status).split('\0') {
+        let Some(meta) = entry.get(3..).and_then(|path| std::fs::metadata(root.join(path)).ok()) else { continue };
+        (meta.len(), meta.modified().ok()).hash(&mut hash);
+    }
+    Some(format!("{:016x}", hash.finish()))
+}
+
+fn exit(code: i32) -> ExitCode { u8::try_from(code).unwrap_or(1).into() }
+
+/// O comando aqui, no lugar deste processo: sinal, saída e código são os dele.
+#[cfg(unix)]
+fn here(argv: &[String]) -> ExitCode {
+    let error = std::os::unix::process::CommandExt::exec(std::process::Command::new(&argv[0]).args(&argv[1..]));
+    eprintln!("hangar: {}: {error}", argv[0]);
+    127.into()
+}
+#[cfg(not(unix))]
+fn here(argv: &[String]) -> ExitCode {
+    match std::process::Command::new(&argv[0]).args(&argv[1..]).status() {
+        Ok(status) => exit(status.code().unwrap_or(1)),
+        Err(error) => { eprintln!("hangar: {}: {error}", argv[0]); 127.into() }
+    }
+}
+
+/// O comando aqui depois de ter ido a outra máquina: este processo fica para anotar o resultado.
+async fn repeat(argv: &[String], signals: &mut Signals, entry: &mut Entry) -> i32 {
+    let mut child = match tokio::process::Command::new(&argv[0]).args(&argv[1..]).spawn() {
+        Ok(child) => child,
+        Err(error) => { eprintln!("hangar: {}: {error}", argv[0]); return 127; }
+    };
+    let status = loop {
+        tokio::select! {
+            status = child.wait() => break status,
+            signal = signals.next() => forward(&child, signal),
+        }
+    };
+    let code = match status { Ok(status) => code_of(status), Err(error) => { eprintln!("hangar: {error}"); 1 } };
+    entry.here = Some(code);
+    code
+}
+
+#[cfg(unix)]
+fn code_of(status: std::process::ExitStatus) -> i32 {
+    status.code().or_else(|| std::os::unix::process::ExitStatusExt::signal(&status).map(|signal| 128 + signal)).unwrap_or(1)
+}
+#[cfg(not(unix))]
+fn code_of(status: std::process::ExitStatus) -> i32 { status.code().unwrap_or(1) }
+
+#[cfg(unix)]
+fn forward(child: &tokio::process::Child, signal: i32) {
+    let Some(pid) = child.id().and_then(|pid| i32::try_from(pid).ok()) else { return };
+    // SAFETY: só envia um sinal; o filho ainda não foi recolhido, e o pid é dele.
+    unsafe { libc::kill(pid, signal) };
+}
+#[cfg(not(unix))]
+fn forward(_: &tokio::process::Child, _: i32) {}
+
+#[cfg(unix)]
+struct Signals { interrupt: tokio::signal::unix::Signal, terminate: tokio::signal::unix::Signal }
+#[cfg(unix)]
+impl Signals {
+    fn new() -> std::io::Result<Self> {
+        use tokio::signal::unix::{SignalKind, signal};
+        Ok(Self { interrupt: signal(SignalKind::interrupt())?, terminate: signal(SignalKind::terminate())? })
+    }
+    async fn next(&mut self) -> i32 {
+        tokio::select! { _ = self.interrupt.recv() => libc::SIGINT, _ = self.terminate.recv() => libc::SIGTERM }
+    }
+}
+#[cfg(not(unix))]
+struct Signals;
+#[cfg(not(unix))]
+impl Signals {
+    fn new() -> std::io::Result<Self> { Ok(Self) }
+    async fn next(&mut self) -> i32 { let _ = tokio::signal::ctrl_c().await; 2 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_failure_says_which_machine_and_why() {
+        assert_eq!(explain("nb", FailReason::Memory, ""), "nb ficou sem memória");
+        assert_eq!(explain("nb", FailReason::NoTool, "esta máquina tem cargo 1"), "nb não tem o que o projeto pede (esta máquina tem cargo 1)");
+    }
+
+    #[test]
+    fn an_edit_changes_the_fingerprint_and_reading_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git").arg("-C").arg(dir.path())
+                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"])
+                .args(args).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(&["init", "-q"]);
+        std::fs::write(dir.path().join("a.rs"), "um").unwrap();
+        git(&["add", "a.rs"]);
+        git(&["commit", "-qm", "um"]);
+        let first = fingerprint(dir.path());
+        assert!(first.is_some());
+        assert_eq!(fingerprint(dir.path()), first);
+        std::fs::write(dir.path().join("a.rs"), "dois!").unwrap();
+        let edited = fingerprint(dir.path());
+        assert_ne!(edited, first);
+        // Já estava mudado e mudou de novo: a lista do git é a mesma.
+        std::fs::write(dir.path().join("a.rs"), "dois e meio").unwrap();
+        assert_ne!(fingerprint(dir.path()), edited);
+    }
+}

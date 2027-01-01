@@ -165,6 +165,13 @@ fn main() -> std::process::ExitCode {
         Some("deploy-port") => return hangar_deploy::port_cli(&args[1..]),
         _ => {}
     }
+    // Comando em outra máquina: quem pede, quem roda fora do servidor e a liberação de pacotes.
+    match args.first().map(String::as_str) {
+        Some("remote-run") => return hangar_server::remote_run::cli::cli(&args[1..]),
+        Some("remote-run-supervise") => return hangar_server::remote_run::cli::supervise(&args[1..]),
+        Some("remote-run-allow-packages") => return hangar_server::remote_run::cli::allow_packages(),
+        _ => {}
+    }
     // Hook de SessionStart: só disco, nunca sobe o servidor.
     if args.first().map(String::as_str) == Some("pair-context") {
         return hangar_server::groups::context_cmd::run(&args);
