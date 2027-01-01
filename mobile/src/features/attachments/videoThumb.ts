@@ -59,8 +59,8 @@ function sourceReady(player: VideoPlayer, subs: { remove(): void }[]): Promise<v
   });
 }
 
-// No Android, o `expo-video` abre o endereço na fila nativa que todos os módulos do Expo dividem, inclusive a rede do app:
-// um vídeo apagado deixava tudo parado por uns 30 s, até a mensagem que a pessoa mandava. Um byte diz antes se ele existe.
+// No Android, o `expo-video` abre o endereço na fila nativa que os módulos do Expo dividem, e um vídeo que não existe prende
+// a rede do app junto: um byte pedido antes diz se ele está lá.
 async function available(uri: string, headers?: Record<string, string>): Promise<boolean> {
   if (Platform.OS !== 'android' || !/^https?:/i.test(uri)) return true;
   const ctl = new AbortController();

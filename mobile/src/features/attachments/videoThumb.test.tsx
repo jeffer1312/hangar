@@ -134,6 +134,30 @@ it('servidor que não responde à consulta também não abre player', async () =
   expect(v.created).toHaveLength(before);
 });
 
+it('consulta que não volta é cancelada no prazo e solta o próximo da fila', async () => {
+  vi.useFakeTimers();
+  try {
+    const before = v.created.length;
+    let signal: AbortSignal | null | undefined;
+    request.mockImplementationOnce((_uri, init) => new Promise((_, reject) => {
+      signal = init?.signal;
+      signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+    }));
+    await mount('https://srv/hung.mp4');
+    await mount('https://srv/after-hung.mp4');
+    expect(signal?.aborted).toBe(false);
+    expect(v.created).toHaveLength(before);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(signal?.aborted).toBe(true);
+    expect(seen['https://srv/hung.mp4']).toBeNull();
+    expect(v.created.slice(before).map((p) => p.source.uri)).toEqual(['https://srv/after-hung.mp4']);
+    v.created[before].finish([]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('arquivo do próprio aparelho não passa pela consulta', async () => {
   const before = v.created.length;
   request.mockClear();
