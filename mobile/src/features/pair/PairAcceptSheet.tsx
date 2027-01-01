@@ -30,6 +30,8 @@ export function PairAcceptSheet({ target, onClose }: { target: PairAcceptTarget 
   const epoca = useRef(0);
 
   useEffect(() => {
+    // Fechar não limpa: a folha desce com o que mostrava, e a próxima abertura zera.
+    if (!target) return;
     epoca.current += 1;
     setLink('');
     setEscolhida(target?.name ?? null);
@@ -138,7 +140,7 @@ export function PairAcceptSheet({ target, onClose }: { target: PairAcceptTarget 
 
   return (
     <Sheet open={!!target} onDismiss={onClose}>
-      <SheetBody tall={!feito && !target?.name} footer={footer}>
+      <SheetBody key={feito ? 'done' : 'form'} tall={!feito} footer={footer}>
         <Text style={[styles.titulo, { color: theme.tokens.text.primary }]} accessibilityRole="header">
           {target?.name ? m.native_par_titulo_sessao({ sessao: target.name }) : m.native_par_titulo()}
         </Text>

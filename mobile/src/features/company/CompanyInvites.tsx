@@ -334,16 +334,15 @@ export function CompanyInvitesSheet() {
         const res = await acceptOrgPairInvite(originServer, responding.id, { new_session: { ...pairBody, name }, level });
         completePending = Boolean(res.complete_pending);
       } else {
-        const picked = ownRows.find((r) => `${r.serverId}::${r.name}` === chosenKey);
-        if (!picked) throw new Error(m.native_par_escolha_sessao());
-        if (picked.serverId === originServer.id) {
-          const res = await acceptOrgPairInvite(originServer, responding.id, { session: picked.name, level });
+        if (!pickedRow) throw new Error(m.native_par_escolha_sessao());
+        if (pickedRow.serverId === originServer.id) {
+          const res = await acceptOrgPairInvite(originServer, responding.id, { session: pickedRow.name, level });
           completePending = Boolean(res.complete_pending);
         } else {
-          const targetServer = servers.find((s) => s.id === picked.serverId);
+          const targetServer = servers.find((s) => s.id === pickedRow.serverId);
           if (!targetServer) throw new Error(m.native_connection_failed());
           const fetched = await getOrgSessionInviteLink(originServer, responding.id);
-          await acceptPair(picked.name, fetched.link, level, targetServer);
+          await acceptPair(pickedRow.name, fetched.link, level, targetServer);
           try {
             await completeOrgSessionInvite(originServer, responding.id);
           } catch {
@@ -469,7 +468,7 @@ export function CompanyInvitesSheet() {
         setOpen(false);
       }}
     >
-      <SheetBody tall={responding !== null && mode === 'new'} footer={respondFooter}>
+      <SheetBody key={responding ? `${responding.id}:${mode}` : 'inbox'} tall={responding !== null && mode === 'new'} footer={respondFooter}>
         <Text style={[styles.sheetTitle, { color: theme.tokens.text.primary }]} accessibilityRole="header">
           {responding ? m.company_inbox_accept_title() : m.company_inbox_title()}
         </Text>

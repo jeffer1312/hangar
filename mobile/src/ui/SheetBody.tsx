@@ -6,17 +6,20 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { tallSheetHeight } from './sheetHeight';
 
 /** Conteúdo de `Sheet` que pode passar da tela: rola, com o rodapé sempre à vista embaixo. Vai numa folha `auto` sem `scrollable`.
- *  `tall`: ocupa a altura grande; use com campo de texto, para o teclado encolher a rolagem em vez de cobrir o rodapé. */
+ *  `tall`: ocupa a altura grande; use com campo de texto, para o teclado encolher a rolagem em vez de cobrir o rodapé.
+ *  Quem troca o conteúdo com a folha aberta troca a `key`, para a rolagem voltar ao topo. */
 export function SheetBody({ tall = false, footer, children }: { tall?: boolean; footer?: ReactNode; children: ReactNode }) {
   const { theme } = useUnistyles();
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
   const max = tallSheetHeight(height);
   const bottom = Math.max(insets.bottom, theme.base.space[4]);
+  // Deslocamento calculado, e não medido: a folha encosta no fim da tela, e a medida sairia errada com ela ainda subindo.
   return (
     <View>
-      <KeyboardAvoidingView behavior="padding" automaticOffset enabled={tall} style={tall ? { height: max } : { maxHeight: max }}>
-        <ScrollView style={[styles.scroll, tall && styles.fill]} contentContainerStyle={[styles.content, !footer && { paddingBottom: bottom }]}
+      {/* `key`: desligado com o teclado aberto, ele deixaria o espaço do teclado na folha. */}
+      <KeyboardAvoidingView key={tall ? 'tall' : 'auto'} behavior="padding" keyboardVerticalOffset={height - max} enabled={tall} style={tall ? { height: max } : { maxHeight: max }}>
+        <ScrollView style={!tall && styles.fit} contentContainerStyle={[styles.content, !footer && { paddingBottom: bottom }]}
           nestedScrollEnabled alwaysBounceVertical={false} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
           {children}
         </ScrollView>
@@ -27,8 +30,7 @@ export function SheetBody({ tall = false, footer, children }: { tall?: boolean; 
 }
 
 const styles = StyleSheet.create((theme) => ({
-  scroll: { flexGrow: 0, flexShrink: 1 },
-  fill: { flexGrow: 1 },
+  fit: { flexGrow: 0 },
   content: { padding: theme.base.space[4], gap: theme.base.space[3] },
   footer: { paddingTop: theme.base.space[3], paddingHorizontal: theme.base.space[4], gap: theme.base.space[2], borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.tokens.border.default },
 }));

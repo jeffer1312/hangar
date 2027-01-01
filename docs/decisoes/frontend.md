@@ -339,7 +339,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [Motivo](#folhas-de-custos-no-tamanho-do-conteúdo-22122026).
 - **Escolher modelo no Expo é uma peça só (`ModelPicker`), na conversa nova e na aberta:** agentes ao lado, lista em cartões por
   provedor, raciocínio no pé, favoritos e busca entre todos. Modelo de outro agente leva a conversa, sempre com confirmação. Folha
-  com rodapé fixo tem altura calculada (`tallSheetHeight`), nunca `scrollable`.
+  com rodapé fixo tem altura calculada (`tallSheetHeight`), nunca `scrollable`; conteúdo que pode passar da tela vai no `SheetBody`
+  (`mobile/src/ui/SheetBody.tsx`), que rola e prende o rodapé.
   [Motivo](#seletor-de-modelos-do-celular-igual-ao-do-computador-24122026).
 - **Modelo do OpenCode é uma linha só, por família, com os provedores em "Usar por".** Vale nos dois apps; as regras moram em
   `openCodeOffers.ts` (core) e `controls/offers.rs` (nativo) e mudam juntas.
