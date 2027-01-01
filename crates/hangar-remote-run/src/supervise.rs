@@ -27,7 +27,16 @@ const WAIT_LIMIT: Duration = Duration::from_secs(5 * 60);
 /// O supervisor assume em milissegundos; passou disto, o systemd não o abriu.
 const START_LIMIT: Duration = Duration::from_secs(15);
 
-static COLOR: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\x1b\[[0-9;]*m").expect("expressão fixa"));
+/// Cor, limpeza de linha e link do terminal.
+static CONTROLS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)").expect("expressão fixa")
+});
+
+/// A linha como se lê na tela: sem os controles, e só o que ficou depois da barra de progresso.
+fn plain(line: &str) -> String {
+    let line = CONTROLS.replace_all(line.trim_end(), "");
+    line.rsplit('\r').next().unwrap_or_default().trim_start().to_owned()
+}
 
 /// O que vem do ambiente desta máquina: o do servidor traz credencial, que o comando não pode ver.
 const INHERITED: [&str; 12] = ["HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "TZ", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
@@ -223,12 +232,10 @@ impl Work<'_> {
         let seen = Mutex::new(Seen::default());
         let uses_turn = turn.lock().unwrap_or_else(PoisonError::into_inner).is_some();
         let note = |line: &str| {
-            // Com `CARGO_TERM_COLOR=always`, as frases que se procuram vêm com cor no meio.
-            let line = &*COLOR.replace_all(line, "");
-            let line_start = line.trim_start();
-            if line_start.starts_with("Finished `") { turn.lock().unwrap_or_else(PoisonError::into_inner).take(); }
+            let line = &*plain(line);
+            if line.starts_with("Finished `") { turn.lock().unwrap_or_else(PoisonError::into_inner).take(); }
             // Os doctests compilam no fim: a vez volta se estiver livre, sem esperar, porque o cargo já começou.
-            if uses_turn && line_start.starts_with("Doc-tests ") {
+            if uses_turn && line.starts_with("Doc-tests ") {
                 let mut turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
                 if turn.is_none() { *turn = build_turn().ok().flatten(); }
             }
@@ -337,6 +344,14 @@ mod tests {
         let env: std::collections::HashMap<_, _> = environment(here.into_iter(), &carried, "/w/app", "/c/app").into_iter().collect();
         let want = [pair("HOME", "/h"), pair("LANG", "C.UTF-8"), pair("LC_MESSAGES", "C"), pair("RUSTFLAGS", "-L /c/app/lib")];
         assert_eq!(env, want.into_iter().collect());
+    }
+
+    #[test]
+    fn cargo_lines_are_read_through_colors_progress_and_links() {
+        for line in ["\x1b[1m\x1b[92m    Finished\x1b[0m `test` profile\n", "Building [==> ] 1/2\r\x1b[K    Finished `test` profile\r\n",
+            "    Finished \x1b]8;;https://example.com\x1b\\`test`\x1b]8;;\x1b\\ profile\n"] {
+            assert_eq!(plain(line), "Finished `test` profile", "{line:?}");
+        }
     }
 
     #[test]
