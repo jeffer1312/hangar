@@ -483,6 +483,15 @@ mod tests {
     }
 
     #[test]
+    fn claro_starts_on_steps_and_the_look_does_not_leak_to_the_next_theme() {
+        use crate::appearance::ToolLook;
+        let claro = applied(builtin::get("claro").unwrap(), Appearance::default());
+        assert_eq!(claro.tool_look, ToolLook::Steps);
+        assert_eq!(applied(builtin::get("dark").unwrap(), claro).tool_look, ToolLook::Terminal);
+        assert_eq!(applied(builtin::get(builtin::CLASSIC).unwrap(), claro).tool_look, ToolLook::Classic);
+    }
+
+    #[test]
     fn without_a_snapshot_only_a_theme_setting_marks_the_theme_as_customized() {
         let tokyo = applied(builtin::get("tokyo-night").unwrap(), Appearance::default());
         assert_eq!(active_id(&tokyo), "tokyo-night");
