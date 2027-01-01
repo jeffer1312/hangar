@@ -1,4 +1,4 @@
-import { useRef, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { FlatList, Pressable, ScrollView, Text, View } from 'react-native';
 import Animated, { Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming, type EntryAnimationsValues, type ExitAnimationsValues } from 'react-native-reanimated';
 import { useKeyboardState } from 'react-native-keyboard-controller';
@@ -11,7 +11,7 @@ import { Icon, type IconName } from '../../ui/Icon';
 import { useSettingsColors, withAlpha } from '../config/colors';
 import { MainButton } from '../mainMachine/Buttons';
 import { OUT, useTo } from '../mainMachine/Stage';
-import { ChoiceSearch, choiceText, ChoiceTitle, LinkButton, SearchMatch, useChoiceShape } from './ChoiceParts';
+import { ChoiceSearch, choiceText, ChoiceTitle, ChosenOutline, LinkButton, SearchMatch, useChoiceShape } from './ChoiceParts';
 import { FolderStage, pathStops, type PathCrumb } from './ChoiceStage';
 import { FormButton, FormInput } from './CwdPickerParts';
 import { folderCrumbs, itemKey, type FolderItem, type FolderRow } from './folderGroups';
@@ -22,6 +22,11 @@ import { folderCrumbs, itemKey, type FolderItem, type FolderRow } from './folder
 const SLIDE_MS = 450;
 const DRAW = Easing.bezierFn(0.32, 0.72, 0, 1);
 const FADE = 34;
+/** Abaixo destas alturas o palco e o título saem, e depois o rodapé cabe numa linha só: o que sobra é da lista. */
+const STAGE_ROOM = 560;
+const FOOT_ROOM = 350;
+/** Uma pasta e meia: dá para ver que a lista rola. */
+const LIST_MIN = 88;
 
 export interface FolderMenuMachine { name: string; icon: IconName }
 
@@ -58,6 +63,10 @@ export function FolderMenu({ machine, crumbs, repos, roots, addRoot, query, onQu
   const typing = useKeyboardState((state) => state.isVisible);
   const around = useTo(typing ? 0 : 1, 250, 0, OUT, 1);
   const shown = useAnimatedStyle(() => ({ opacity: around.value }));
+  // Preso a uma linha, o menu ganha só o que há acima ou abaixo dela: vale a altura que ele recebeu, não a da tela.
+  const [room, setRoom] = useState(Infinity);
+  const tight = room < STAGE_ROOM;
+  const slim = room < FOOT_ROOM;
   const dim = useTo(searching ? 1 : 0, 350);
   const dimmed = useAnimatedStyle(() => ({ opacity: 1 - 0.55 * dim.value }));
   // O caminho não diz quais pastas têm Git: vale o que a lista já mostrou.
@@ -112,8 +121,8 @@ export function FolderMenu({ machine, crumbs, repos, roots, addRoot, query, onQu
               onPress={() => choose(item.entry)} onOpen={() => open(item.entry)} />} />;
 
   const [red, green, blue] = theme.tokens.glass.panelRgb;
-  return <View style={styles.menu}>
-    <Animated.View style={[typing && styles.hidden, shown]}>
+  return <View testID="folder-menu" onLayout={(event) => setRoom(event.nativeEvent.layout.height)} style={[styles.menu, tight && styles.menuTight, slim && styles.menuSlim]}>
+    <Animated.View style={[(typing || tight) && styles.hidden, shown]}>
       <FolderStage stops={pathStops(machine, crumbs.map((crumb) => ({ ...crumb, git: hasGit(crumb.path) })))} onBack={back} />
       <ChoiceTitle title={m.new_chat_folder_title()} body={m.new_chat_folder_body()} />
     </Animated.View>
@@ -143,14 +152,23 @@ export function FolderMenu({ machine, crumbs, repos, roots, addRoot, query, onQu
           <FormButton label={m.comum_cancelar()} onPress={typed.onToggle} />
           <FormButton label={m.native_create_use()} primary disabled={!typed.value.trim()} onPress={typed.onUse} />
         </View>
-      : <Animated.View style={[styles.foot, typing && styles.hidden, shown]}>
-          {openName ? <View style={styles.use}><MainButton named label={m.native_create_use_named({ nome: openName })} look="accent" onPress={onUse} /></View> : null}
-          <View style={styles.links}>
-            {roots.active ? <LinkButton quiet icon="FolderPlus" label={m.arquivo_nova_pasta()} onPress={newFolder.onToggle} /> : null}
-            <LinkButton quiet icon="Type" label={m.new_chat_folder_type()} onPress={typed.onToggle} />
+      : <Animated.View style={[styles.foot, slim && styles.footSlim, typing && styles.hidden, shown]}>
+          {openName ? <View style={[styles.use, slim && styles.useSlim]}><MainButton named compact={slim} label={m.native_create_use_named({ nome: openName })} look="accent" onPress={onUse} /></View> : null}
+          <View style={[styles.links, slim && styles.linksSlim]}>
+            {roots.active ? <FootLink icon="FolderPlus" label={m.arquivo_nova_pasta()} slim={slim} onPress={newFolder.onToggle} /> : null}
+            <FootLink icon="Type" label={m.new_chat_folder_type()} slim={slim} onPress={typed.onToggle} />
           </View>
         </Animated.View>}
   </View>;
+}
+
+/** `slim`: só o ícone, com o nome para o leitor de tela. */
+function FootLink({ icon, label, slim, onPress }: { icon: IconName; label: string; slim: boolean; onPress: () => void }) {
+  const { theme } = useUnistyles();
+  if (!slim) return <LinkButton quiet icon={icon} label={label} onPress={onPress} />;
+  return <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={label} style={({ pressed }) => [styles.footIcon, { backgroundColor: theme.tokens.fillSubtle }, pressed && styles.pressed]}>
+    <Icon name={icon} size={18} color={theme.tokens.text.secondary} />
+  </Pressable>;
 }
 
 function Pill({ label, icon, on, expanded, onPress }: { label: string; icon?: IconName; on?: boolean; expanded?: boolean; onPress: () => void }) {
@@ -168,11 +186,9 @@ function FolderCard({ name, search, detail, git, on, badge, onPress, onOpen }: {
 }) {
   const { theme } = useUnistyles();
   const c = useSettingsColors();
-  const mark = useTo(on ? 1 : 0, 300, 0, OUT, on ? 1 : 0);
-  const marked = useAnimatedStyle(() => ({ opacity: mark.value }));
   const color = git ? theme.tokens.status.success : theme.tokens.accent.base;
   return <View style={[styles.card, { borderColor: c.border, backgroundColor: theme.tokens.fillSubtle }]}>
-    <Animated.View pointerEvents="none" style={[styles.cardOn, { borderColor: theme.tokens.accent.base, backgroundColor: c.accentDim }, marked]} />
+    <ChosenOutline on={on} radius="md" />
     <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={name} accessibilityHint={detail || undefined} accessibilityState={{ selected: on }}
       style={({ pressed }) => [styles.main, pressed && styles.pressed]}>
       <View style={[styles.tile, { backgroundColor: withAlpha(color, 0.14, theme.tokens.fillSubtle) }]}><Icon name={git ? 'GitBranch' : 'Folder'} size={17} color={color} /></View>
@@ -192,6 +208,8 @@ function FolderCard({ name, search, detail, git, on, badge, onPress, onOpen }: {
 
 const styles = StyleSheet.create((theme) => ({
   menu: { flex: 1, minHeight: 0, paddingBottom: theme.base.space[5] },
+  menuTight: { paddingTop: theme.base.space[3] },
+  menuSlim: { paddingBottom: theme.base.space[2] },
   hidden: { display: 'none' },
   pressed: { opacity: 0.6 },
   pillRow: { flexGrow: 0, flexShrink: 0 },
@@ -199,13 +217,12 @@ const styles = StyleSheet.create((theme) => ({
   pillSkeletons: { flexGrow: 0 },
   pill: { height: 34, maxWidth: 220, paddingHorizontal: theme.base.space[3], borderRadius: theme.base.radius.full, borderWidth: 1, borderColor: 'transparent', alignItems: 'center', justifyContent: 'center' },
   pillText: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.medium, color: theme.tokens.text.secondary },
-  box: { flex: 1, minHeight: 0, overflow: 'hidden' },
+  box: { flex: 1, minHeight: LIST_MIN, overflow: 'hidden' },
   list: { flex: 1 },
   content: { paddingHorizontal: theme.base.space[4], paddingBottom: theme.base.space[8] },
   fade: { position: 'absolute', left: 0, right: 0, bottom: 0, height: FADE },
   card: { height: 54, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5], marginBottom: theme.base.space[1.5], paddingRight: theme.base.space[2], borderWidth: 1, borderRadius: theme.base.radius.md, borderCurve: 'continuous' },
   skeleton: { borderColor: 'transparent' },
-  cardOn: { position: 'absolute', top: -1, right: -1, bottom: -1, left: -1, borderWidth: 1.5, borderRadius: theme.base.radius.md, borderCurve: 'continuous' },
   main: { flex: 1, minWidth: 0, height: '100%', flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3], paddingLeft: theme.base.space[2] },
   tile: { width: 34, height: 34, borderRadius: theme.base.radius.sm, borderCurve: 'continuous', alignItems: 'center', justifyContent: 'center' },
   texts: { flex: 1, minWidth: 0 },
@@ -222,4 +239,8 @@ const styles = StyleSheet.create((theme) => ({
   foot: { paddingHorizontal: theme.base.space[4], paddingTop: theme.base.space[3] },
   use: { flexDirection: 'row' },
   links: { flexDirection: 'row', justifyContent: 'center', gap: theme.base.space[6] },
+  footSlim: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingTop: theme.base.space[2] },
+  useSlim: { flex: 1, minWidth: 0 },
+  linksSlim: { gap: theme.base.space[2] },
+  footIcon: { width: 46, height: 46, borderRadius: theme.base.radius.md, borderCurve: 'continuous', alignItems: 'center', justifyContent: 'center' },
 }));

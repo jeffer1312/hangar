@@ -38,9 +38,9 @@ import { recordOpenCodeModel } from '../../stores/openCodePicker';
 import { autoSessionName, NO_PROJECT_CWD, type NewConversationInput } from '../../stores/newConversation';
 import { CwdPicker } from './CwdPicker';
 import { AccountMenu, accountQuota, type AccountEntry } from './AccountMenu';
-import { ChoiceSheet, useLeave } from './ChoiceSheet';
+import { ChoiceSheet, SheetHoldContext, useLeave, type Leave } from './ChoiceSheet';
 import { ACCOUNT_LIGHT_MS } from './ChoiceStage';
-import { MachineTile } from './MachineMenu';
+import { ChoiceIcon } from './ChoiceParts';
 import { MachineSheet, useMachineEntries } from './MachineSheet';
 import { isDemoUrl } from '../../net/demo';
 import { recentCwds, recentProjects, recentWorktreeCwds, samePath } from './folderGroups';
@@ -148,6 +148,23 @@ export function CreateSessionSheet({ onClose, keyboardOffset, home, layout = 'co
     setMachine(id);
   }, []);
   const keepChoice = useCallback(() => { chosen.current = true; }, []);
+  // Com uma folha do formulário aberta, ele segue na máquina e na rota de antes; a sugestão que chega nesse tempo só vale se
+  // nada foi escolhido na folha.
+  const [held, setHeld] = useState<Server | null>(null);
+  const sheetsUp = useRef(0);
+  const lateSuggestion = useRef<string | null>(null);
+  const shownServer = useRef<Server | undefined>(undefined);
+  const holdSwitch = useCallback(() => {
+    sheetsUp.current++;
+    setHeld((now) => now ?? shownServer.current ?? null);
+    return () => {
+      if (--sheetsUp.current) return;
+      setHeld(null);
+      const late = lateSuggestion.current;
+      lateSuggestion.current = null;
+      if (late && !chosen.current) setMachine(late);
+    };
+  }, []);
   // Uma pergunta por abertura ao servidor ativo; com a tela em "sugerir", a sugerida vence a última lembrada.
   const asked = useRef(false);
   const mounted = useRef(true);
@@ -160,7 +177,8 @@ export function CreateSessionSheet({ onClose, keyboardOffset, home, layout = 'co
     placementSuggestionFor(active, placementMachines(servers)).then((found) => {
       if (!mounted.current || !found) return;
       setSuggestion(found);
-      if (!chosen.current) setMachine(found.serverId);
+      if (sheetsUp.current) lateSuggestion.current = found.serverId;
+      else if (!chosen.current) setMachine(found.serverId);
     }, (error: unknown) => console.warn('new_chat_placement_suggestion_unread', error));
   }, [servers, activeId, home?.mode]);
   // A folha de máquinas mora aqui: escolher outra remonta o formulário, e a animação dela continua. O formulário diz qual
@@ -168,21 +186,25 @@ export function CreateSessionSheet({ onClose, keyboardOffset, home, layout = 'co
   const [machineMenu, setMachineMenu] = useState<{ open: boolean; anchor?: View | null }>({ open: false });
   const [shownMachine, setShownMachine] = useState('');
   const pickShown = useRef<(id: string) => void>(pickMachine);
+  // No aceite de par a rota nova não remonta nada: ela entra na hora.
+  const heldNow = held && layout !== 'pair' ? servers.find((s) => s.id === held.id) : undefined;
+  const shown = !heldNow ? target : held && heldNow.baseUrl !== held.baseUrl ? held : heldNow;
+  shownServer.current = shown;
   // O motor é de uma máquina: trocar a pílula de máquina descarta o pedido.
-  const initialEngine = initial?.engine && (!initial.server || initial.server === target?.id) ? initial.engine : undefined;
+  const initialEngine = initial?.engine && (!initial.server || initial.server === shown?.id) ? initial.engine : undefined;
   // Pasta e agente sugeridos valem na máquina sugerida; o pedido vai junto para qualquer uma.
-  const onSuggested = !initial?.server || initial.server === target?.id;
+  const onSuggested = !initial?.server || initial.server === shown?.id;
   const initialProvider = onSuggested ? CREATE_SESSION_PROVIDERS.find((p) => p === initial?.provider) : undefined;
   const initialCwd = onSuggested ? initial?.cwd : undefined;
   // Sem a máquina da caixa na lista não há de onde ler as escolhas: o motivo aparece no lugar delas.
   if (layout === 'pair' && !target) return <Text style={styles.error} accessibilityRole="alert">{m.servidor_nao_existe()}</Text>;
   // No aceite a máquina é fixa: trocar só a rota (rede local, Connect) não pode apagar as escolhas.
-  return target ? <><AttachmentSlotContext.Provider value={attachmentSlot.current}>
-    <CreateSessionForm key={layout === 'pair' ? target.id : `${target.id}:${target.baseUrl}`} active={target} machines={servers} onPickMachine={pickMachine}
+  return shown ? <><AttachmentSlotContext.Provider value={attachmentSlot.current}><SheetHoldContext.Provider value={holdSwitch}>
+    <CreateSessionForm key={layout === 'pair' ? shown.id : `${shown.id}:${shown.baseUrl}`} active={shown} machines={servers} onPickMachine={pickMachine}
     onOpenMachines={(anchor) => { Keyboard.dismiss(); setMachineMenu({ open: true, anchor }); }} pickShown={pickShown} onShownMachine={setShownMachine}
     machinePicked={machinePicked} suggestion={suggestion} onTouched={keepChoice} onClose={onClose} keyboardOffset={keyboardOffset} home={home} layout={layout} initialEngine={initialEngine}
     onPairBody={onPairBody} pairName={pairName} initialProvider={initialProvider} initialCwd={initialCwd} initialPrompt={initial?.prompt} promptLabel={initial?.promptLabel} onCreated={onCreated} />
-  </AttachmentSlotContext.Provider>
+  </SheetHoldContext.Provider></AttachmentSlotContext.Provider>
     <MachineSheet machines={servers} shown={shownMachine} suggested={suggestion} open={machineMenu.open} anchor={machineMenu.anchor}
       onPick={(id) => pickShown.current(id)} onClose={() => setMachineMenu((menu) => ({ ...menu, open: false }))} />
   </>
@@ -1460,7 +1482,13 @@ function CreateSessionForm({ active, machines, onPickMachine, onOpenMachines, pi
   const branchPicker = picked && !noProject ? <BranchPicker server={active} cwd={pickedRepo ?? picked} worktreePath={pickedRepo && pickedRepo !== picked ? picked : undefined}
                               provider={provider} sessionName={layout === 'pair' ? pairBranch : name.trim() || basename(picked)}
                               value={worktree} onChange={onWorktree} basePicked={basePicked}
-                              onPickFolder={(path, repo) => { setFolderRepo(repo ? { path, repo } : null); void pickByHand(path); }}
+                              onPickFolder={(path, repo) => {
+                                // A pasta muda dentro do mesmo repositório: a base que a pessoa escolheu continua.
+                                const base = basePicked.current;
+                                setFolderRepo(repo ? { path, repo } : null);
+                                void pickByHand(path);
+                                basePicked.current = base;
+                              }}
                               onTakenChange={setBranchTaken} onMainBase={setMainBase} onDone={() => setBranchOpen(false)} /> : null;
   const focusBranchAnchor = () => { if (branchRef.current) AccessibilityInfo.sendAccessibilityEvent(branchRef.current, 'focus'); };
   const openBranch = () => { Keyboard.dismiss(); setBranchOpen(true); };
@@ -1468,9 +1496,10 @@ function CreateSessionForm({ active, machines, onPickMachine, onOpenMachines, pi
     <ChoiceSheet open={branchOpen && !!branchPicker} anchor={layout === 'conversation' ? undefined : branchRef.current} label={m.native_create_checkout_branch()}
       onClose={() => setBranchOpen(false)} onDismissed={focusBranchAnchor}>{branchPicker}</ChoiceSheet>
   );
-  const machineView = (sv: Server) => machineEntries[machines.indexOf(sv)];
+  // Pelo id: com uma folha aberta, `active` pode ser o objeto de antes da troca de rota.
+  const machineView = (sv: Server) => machineEntries[machines.findIndex(({ id }) => id === sv.id)];
   // As pastas são lidas desta máquina, mesmo quando a sessão vai nascer em outra.
-  const folderMenu = (onDone: (afterMs: number) => void) => <CwdPicker server={active} onPick={pickByHand} selected={picked} autoSelect={false} onDone={onDone}
+  const folderMenu = (leave: Leave) => <CwdPicker server={active} onPick={pickByHand} selected={picked} autoSelect={false} onDone={leave} onStay={leave.cancel}
     machine={{ name: machineView(active).label, icon: machineView(active).icon }} repos={repos} />;
   const openFolderMenu = () => { Keyboard.dismiss(); setFolderOpen(true); };
   const folderPanel = layout === 'conversation' ? null : (
@@ -1506,7 +1535,7 @@ function CreateSessionForm({ active, machines, onPickMachine, onOpenMachines, pi
   // A máquina fica sob o título da conversa nova ("em notebook"), com a folha das máquinas e as contas de cada uma.
   const machinePill = (
     <QuietPill label={shownMachine.label} shown={m.native_new_chat_on_machine({ maquina: shownMachine.label })}
-      leading={<MachineTile icon={shownMachine.icon} color={shownMachine.color} size={22} />}
+      leading={<ChoiceIcon icon={shownMachine.icon} color={shownMachine.color} size={22} />}
       aria={m.native_new_chat_machine()} onPress={() => onOpenMachines()} size="lg" />
   );
   const machineRef = useRef<View>(null);

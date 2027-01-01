@@ -336,7 +336,7 @@ async fn workspace_uses_distinct_native_cwds_without_python_context_g01() {
     // O caminho vem do `git worktree list` como o git escreve: com `/` também no Windows, como no Python.
     let listed = if cfg!(windows) { repo.to_string_lossy().replace('\\', "/") } else { repo.to_string_lossy().into_owned() };
     assert_eq!(bodies[0], json!({"current":"feature","branches":["feature","main"],
-        "remotes":[],"dirty":false,"elsewhere":{"main":{"path":listed,"main":true}},"upstreams":{},"main_base":null}));
+        "remotes":[],"dirty":false,"elsewhere":{"main":{"path":listed,"main":true}},"upstreams":{},"unpushed":{},"main_base":null}));
     assert_eq!(bodies[1], json!({"path":"sub/ação.txt","text":"primeira\nlinha mudada\n",
         "size":22,"truncated":false,"digest":"0fe20587a6b919286e72d57b501eec339f1afdeeef022141171485dbac529e26"}));
 }
@@ -1495,7 +1495,7 @@ async fn task3_g03_public_read_bodies_match_frozen_original_capture() {
     let (addr,_fixture)=fixture(&repo).await; let c=client();
     let revision=format!("git/commit/{HASH}");
     let cases=[
-        ("branches".to_owned(),json!({"current":"main","branches":["main"],"remotes":[],"dirty":true,"elsewhere":{},"upstreams":{},"main_base":null})),
+        ("branches".to_owned(),json!({"current":"main","branches":["main"],"remotes":[],"dirty":true,"elsewhere":{},"upstreams":{},"unpushed":{},"main_base":null})),
         ("git/files".to_owned(),json!({"files":[{"path":"sub/ação.txt","code":" M","staged":false,"added":1,"removed":1},
             {"path":"bin.dat","code":"??","staged":false,"added":null,"removed":null},{"path":"escaping-link","code":"??","staged":false,"added":null,"removed":null},
             {"path":"novo.txt","code":"??","staged":false,"added":null,"removed":null}],"sequencer":null})),

@@ -1,4 +1,4 @@
-import { memo, useEffect, useState, type ReactNode } from 'react';
+import { memo, useEffect, useState, type ComponentProps, type ReactNode } from 'react';
 import { Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import Animated, {
   cancelAnimation, Easing, useAnimatedProps, useAnimatedStyle, useReducedMotion, useSharedValue, withDelay, withTiming, type SharedValue,
@@ -128,7 +128,13 @@ const WIRE_TOP = 96;
 export const TILE = 54;
 const TILE_RADIUS = 16;
 // ponytail: mais que isto não cabe na largura do celular; as outras aparecem só na lista.
-const MAX_NODES = 8;
+export const MAX_NODES = 8;
+/** As que cabem no palco, na ordem da lista e sem perder a escolhida. */
+export function fitNodes<T>(all: readonly T[], chosen: T | undefined): readonly T[] {
+  if (all.length <= MAX_NODES) return all;
+  const others = all.filter((one) => one !== chosen).slice(0, MAX_NODES - 1);
+  return all.filter((one) => one === chosen || others.includes(one));
+}
 
 export type StageBadge = 'ok' | 'later' | 'warn' | null;
 export interface StageMachine {
@@ -171,9 +177,7 @@ export const Stage = memo(function Stage({ machines: all, picked, phase, beats, 
 }) {
   const { theme } = useUnistyles();
   const still = useReducedMotion();
-  const main = all.find((machine) => machine.role === 'main');
-  const cut = all.length > MAX_NODES ? all.filter((machine) => machine !== main).slice(0, MAX_NODES - 1) : null;
-  const machines = cut ? all.filter((machine) => machine === main || cut.includes(machine)) : all;
+  const machines = fitNodes(all, all.find((machine) => machine.role === 'main'));
   const places = stagePlaces(machines, width);
   const moving = phase !== 'choose';
   const move = useTo(moving ? 1 : 0, 850, 350, IN_OUT);
@@ -196,18 +200,29 @@ export const Stage = memo(function Stage({ machines: all, picked, phase, beats, 
 });
 
 export const AnimatedPath = Animated.createAnimatedComponent(Path);
+type PathMotion = ComponentProps<typeof AnimatedPath>['animatedProps'];
 // Traço maior que qualquer linha: só o deslocamento anda, porque a lista do tracejado não se anima no nativo.
 export const WHOLE = 4000;
 export const DASH = [2, 7];
 export function flow(clock: number) { 'worklet'; return -((clock * 14) % 9); }
+/** Quanto da linha cheia já foi desenhado, da primeira ponta para a outra. */
+export function drawnPart(length: number, part: number) { 'worklet'; return { strokeDashoffset: WHOLE - length * part, strokeOpacity: part > 0.002 ? 1 : 0 }; }
+
+/** Uma linha do palco: a cheia por cima da pontilhada. Sem `d`, o caminho vem de `solid` e `dots`, que o animam. */
+export function Wire({ d, solid, width, dots, dotsWidth }: { d?: string; solid: PathMotion; width: number; dots?: PathMotion; dotsWidth?: number }) {
+  const { theme } = useUnistyles();
+  const c = useSettingsColors();
+  return <>
+    {dots ? <AnimatedPath d={d} stroke={c.accentText} strokeWidth={dotsWidth} strokeDasharray={DASH} animatedProps={dots} /> : null}
+    <AnimatedPath d={d} stroke={theme.tokens.accent.base} strokeWidth={width} strokeDasharray={[WHOLE, WHOLE]} animatedProps={solid} />
+  </>;
+}
 
 /** Da marca até a máquina: pontilhada para as que esperam a escolha, cheia para a principal. */
 function MarkWire({ place, index, main, apart, moving, middle, move, clock }: {
   place: StagePlace; index: number; main: boolean; apart: boolean; moving: boolean; middle: number;
   move: SharedValue<number>; clock: SharedValue<number>;
 }) {
-  const { theme } = useUnistyles();
-  const c = useSettingsColors();
   const intro = useTo(1, 500, 1400 + index * 80);
   const dim = useTo(apart ? 1 : 0, 200);
   const gone = useTo(moving && !main ? 1 : 0, 250, 100);
@@ -224,31 +239,23 @@ function MarkWire({ place, index, main, apart, moving, middle, move, clock }: {
   }));
   const solid = useAnimatedProps(() => {
     const line = curve(move.value);
-    return { d: pathOf(line), strokeDashoffset: WHOLE - lengthOf(line) * draw.value, strokeOpacity: draw.value > 0.002 ? 1 : 0 };
+    return { d: pathOf(line), ...drawnPart(lengthOf(line), draw.value) };
   });
-  return <>
-    <AnimatedPath stroke={c.accentText} strokeWidth={1.6} strokeDasharray={DASH} animatedProps={dotted} />
-    <AnimatedPath stroke={theme.tokens.accent.base} strokeWidth={2.4} strokeDasharray={[WHOLE, WHOLE]} animatedProps={solid} />
-  </>;
+  return <Wire dots={dotted} dotsWidth={1.6} solid={solid} width={2.4} />;
 }
 
 /** Da principal até quem recebe; a desligada fica pontilhada. */
 function JoinWire({ from, to, index, off, on, flowing, clock }: {
   from: Point; to: Point; index: number; off: boolean; on: boolean; flowing: boolean; clock: SharedValue<number>;
 }) {
-  const { theme } = useUnistyles();
-  const c = useSettingsColors();
   const line = drop({ x: from.x, y: from.y + 28 }, { x: to.x, y: to.y - 28 });
   const length = lengthOf(line);
   const d = pathOf(line);
   const draw = useTo(on && !off ? 1 : 0, 500, 950 + index * 120, IN_OUT);
   const wait = useTo(on && off ? 0.55 : 0, 400, 1000);
   const dotted = useAnimatedProps(() => ({ strokeDashoffset: flowing ? flow(clock.value) : 0, strokeOpacity: wait.value }));
-  const solid = useAnimatedProps(() => ({ strokeDashoffset: WHOLE - length * draw.value, strokeOpacity: draw.value > 0.002 ? 1 : 0 }));
-  return <>
-    <AnimatedPath d={d} stroke={c.accentText} strokeWidth={1.8} strokeDasharray={DASH} animatedProps={dotted} />
-    <AnimatedPath d={d} stroke={theme.tokens.accent.base} strokeWidth={2.6} strokeDasharray={[WHOLE, WHOLE]} animatedProps={solid} />
-  </>;
+  const solid = useAnimatedProps(() => drawnPart(length, draw.value));
+  return <Wire d={d} dots={dotted} dotsWidth={1.8} solid={solid} width={2.6} />;
 }
 
 /** Onda que sai da principal quando a etapa parte. */
@@ -446,6 +453,16 @@ export function arc(main: Point, to: Point, reach = 31): Curve {
   return [p, { x: p.x + side * 16, y: p.y - 20 }, { x: q.x - side * 16, y: q.y - 20 }, q];
 }
 
+/** Uma no meio e as outras aos lados; com uma só, uma de cada lado (`outward`: a do meio à esquerda). `gap`: a distância entre elas. */
+export function sidePlaces(others: number, width: number, y: number, outward = false): { hub: Point; spots: Point[]; gap: number } {
+  const alone = others < 2;
+  return {
+    hub: { x: width * (alone ? outward ? 0.3 : 0.7 : 0.5), y },
+    spots: Array.from({ length: others }, (_, index) => ({ x: width * (alone ? outward ? 0.7 : 0.3 : index ? 0.8 : 0.2), y })),
+    gap: width * (alone ? 0.4 : 0.3),
+  };
+}
+
 /** A principal no meio e as outras aos lados. `shrink`: 0 é o fim da escolha, 1 o palco compacto. `outward`: tudo sai dela para uma só, da esquerda para a direita. */
 export function DecideStage({ main, others, cargo, moving, width, shrink, outward = false }: {
   main: DecideStop; others: readonly DecideStop[]; cargo: readonly DecideCargo[]; moving: boolean; width: number; shrink: SharedValue<number>; outward?: boolean;
@@ -453,14 +470,11 @@ export function DecideStage({ main, others, cargo, moving, width, shrink, outwar
   const { theme } = useUnistyles();
   const trip = useTrip(moving && cargo.length > 0);
   const [before, ...after] = stagePlaces([{ role: 'main' }, ...others.map(() => ({ role: 'receives' as const }))], width).map((place) => place.to);
-  const alone = others.length < 2;
-  const hub = { x: width * (alone ? outward ? 0.3 : 0.7 : 0.5), y: DECIDE_Y };
-  const spots = others.map((_, index): Point => ({ x: width * (alone ? outward ? 0.7 : 0.3 : index ? 0.8 : 0.2), y: DECIDE_Y }));
+  const { hub, spots, gap } = sidePlaces(others.length, width, DECIDE_Y, outward);
   const load = trip ? cargo[(trip - 1) % cargo.length] : null;
   const source = load ? others.findIndex((stop) => stop.id === load.from) : -1;
   // O segundo trecho sai da principal quando o primeiro chega nela.
   const start = source < 0 ? 0 : SECOND_LEG_MS;
-  const gap = width * (alone ? 0.4 : 0.3);
   return <View style={{ width, height: DECIDE_HEIGHT }} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" pointerEvents="none">
     <FadingMark shrink={shrink} left={(width - MARK_SIZE) / 2} />
     <Svg width={width} height={STAGE_HEIGHT} style={styles.layer} fill="none" strokeLinecap="round">

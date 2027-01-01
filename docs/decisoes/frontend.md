@@ -593,9 +593,12 @@ principal: o agente vai da pasta até a cópia, a conversa vai até a máquina, 
 acrescenta um quadrado ao caminho. O Git virou uma página, aberta por um botão no pé.
 
 - **Base padrão.** A cópia nova partia da branch aberta na pasta, e um trabalho novo nascia em cima de outro não publicado. O dono escolheu a
-  principal. O servidor a informa em `main_base`: a `HEAD` do remoto ou, quando a `develop` do mesmo remoto tem commit mais novo, a
-  `develop`, que é de onde se parte nos repositórios que a usam. Sem remoto ou com servidor antigo, vale a regra anterior (a branch aberta).
+  principal. O servidor a informa em `main_base`: a `HEAD` do remoto ou, quando a `develop` do mesmo remoto tem commit que a principal não
+  tem, a `develop`, que é de onde se parte nos repositórios que a usam. Comparar só a data falhava com uma correção urgente na principal;
+  `develop` parada há mais de 30 dias em relação à principal é abandonada e não vale. Sem remoto ou com servidor antigo, vale a regra anterior (a branch aberta).
 - **A tela diz "main", e o pedido leva "origin/main".** O nome com remoto só importa para o git.
+- **Commit que só existe no computador fica de fora, com aviso.** Como a base é a do remoto, a `main` local com commits por publicar também
+  precisa do aviso. Ela vem em `unpushed`, e não em `upstreams`, que os apps antigos leem como "a remota é mais nova".
 - **Folha não abre sobre folha no Expo.** Por isso a máquina mora fora do formulário, que remonta quando ela muda, e no formulário de Nova
   sessão e no aceite de par o menu abre preso à linha.
 - **A escolha vale na hora.** O menu só espera o desenho terminar para fechar (até 1 s); com movimento reduzido fecha no toque.

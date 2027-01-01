@@ -5,7 +5,7 @@ import { Icon, type IconName } from '../../ui/Icon';
 import { ProviderGlyph } from '../../ui/ProviderGlyph';
 import { haptic } from '../../ui/haptics';
 import * as m from '@hangar/core/src/paraglide/messages';
-import { ChoiceCard, ChoiceCards, ChoiceScroll, ChoiceTitle, choiceText } from './ChoiceParts';
+import { ChoiceCard, ChoiceCards, ChoiceIcon, ChoiceScroll, ChoiceTitle, choiceText } from './ChoiceParts';
 import { MachineStage } from './ChoiceStage';
 
 export type MachineEntry = {
@@ -47,15 +47,6 @@ export function accountGroups(accounts: Record<string, AccountBadge> | undefined
     .sort((a, b) => rank(a.provider) - rank(b.provider));
 }
 
-/** O quadrado da máquina: o ícone da etiqueta na cor dela, igual na pílula e no menu. */
-export function MachineTile({ icon, color, size = 38 }: { icon: IconName; color: string; size?: number }) {
-  return (
-    <View style={[styles.tile, { width: size, height: size, backgroundColor: `${color}26` }]}>
-      <Icon name={icon} size={Math.round(size * 0.52)} color={color} />
-    </View>
-  );
-}
-
 function Accounts({ accounts }: { accounts: Record<string, AccountBadge> | undefined }) {
   const { theme } = useUnistyles();
   const groups = accountGroups(accounts);
@@ -88,7 +79,7 @@ export function MachineMenu({ machines, active, onPick, suggested }: {
     const reason = suggested?.serverId === sv.id ? m.native_new_chat_machine_suggested({ motivo: suggested.text }) : '';
     return (
       <ChoiceCard key={sv.id} on={sv.id === active} faded={sv.offline} label={[sv.label, sv.server, state, reason].filter(Boolean).join(', ')}
-        tile={<MachineTile icon={sv.icon} color={sv.color} size={40} />} onPress={() => { haptic.selection(); onPick(sv.id); }}
+        tile={<ChoiceIcon icon={sv.icon} color={sv.color} />} onPress={() => { haptic.selection(); onPick(sv.id); }}
         title={<>
           <Text style={{ color: sv.color }}>{sv.label}</Text>
           {sv.server ? <Text style={choiceText.note}>{` · ${sv.server}`}</Text> : null}
@@ -113,7 +104,6 @@ export function MachineMenu({ machines, active, onPick, suggested }: {
 }
 
 const styles = StyleSheet.create((theme) => ({
-  tile: { borderRadius: theme.base.radius.md, borderCurve: 'continuous', alignItems: 'center', justifyContent: 'center' },
   accounts: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.base.space[3], rowGap: theme.base.space[1], marginTop: theme.base.space[0.5] },
   account: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], maxWidth: '100%' },
   accountName: { flexShrink: 1, fontSize: theme.base.text.xs, color: theme.tokens.text.secondary },

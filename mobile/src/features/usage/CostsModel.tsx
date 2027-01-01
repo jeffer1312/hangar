@@ -8,7 +8,6 @@ import { DEMO_BASE_URL } from '../../net/demo';
 import { number, useReportSelection, useUsagePreferences } from './ReportUI';
 import { compactMoney, costView, dimensionBuckets, dimensions, dollars, filterCombos, groupCombos, monthForecast, rawTokens, setCostFilter, sumCombos, type CostFilter, type Dimension } from './costs-model';
 import { useReports } from './useReports';
-import { WEEK_ALERT_PCT } from './weekAlert';
 import { machineState, weekAccountName } from './WeekLimit';
 
 type WeekLoad = { status: 'loading' } | { status: 'warming' } | { status: 'error'; message: string } | { status: 'ok'; data: CostsWeek; server: string };
@@ -18,6 +17,8 @@ export const dimensionNames = () => ({ provider: m.custos_dim_provedor(), source
 export const typeNames = () => ({ input: m.custos_input_sem_cache(), output: m.custos_output_total(), cache_write: m.custos_tipo_cache_escrito(), cache_read: m.custos_tipo_cache_lido() });
 export const tokenTypes = ['input', 'output', 'cache_write', 'cache_read'] as const;
 export type TokenType = typeof tokenTypes[number];
+// Selo da aba Semana: a conta que passou disto já pede atenção.
+export const WEEK_ALERT_PCT = 90;
 
 /** Estado das cinco abas de Custos: período, recorte, moeda e os relatórios valem para todas. */
 function useCostsState() {

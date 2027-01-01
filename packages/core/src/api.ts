@@ -1633,6 +1633,7 @@ export interface FolderBranches {
   worktree_parent?: string | null;   // onde a worktree nova desta pasta nasce, sem o nome dela; servidor antigo não manda
   elsewhere?: Record<string, { path: string; main?: boolean }>;   // branch aberta em outra pasta do mesmo repositório
   upstreams?: Record<string, { upstream: string; ahead: number; behind: number }>;   // só as atrás da própria remota; servidor antigo não manda
+  unpushed?: Record<string, { upstream: string; ahead: number }>;   // as que não estão atrás, mas têm commits que o remoto não tem
   main_base?: string | null;   // de onde um trabalho novo parte, com o remoto ("origin/main"); sem remoto ou servidor antigo, vazio
 }
 
@@ -1650,9 +1651,11 @@ export function freshBase(info: FolderBranches): string {
 }
 
 // Só a entrada própria: uma branch pode se chamar `constructor`.
-function upstreamOf(info: FolderBranches, branch: string) {
-  return info.upstreams && Object.prototype.hasOwnProperty.call(info.upstreams, branch) ? info.upstreams[branch] : undefined;
+function own<T>(map: Record<string, T> | undefined, branch: string): T | undefined {
+  return map && Object.prototype.hasOwnProperty.call(map, branch) ? map[branch] : undefined;
 }
+
+const upstreamOf = (info: FolderBranches, branch: string) => own(info.upstreams, branch);
 
 function localBranches(info: FolderBranches): string[] {
   return info.current ? [info.current, ...info.branches.filter((b) => b !== info.current)] : info.branches;
@@ -1679,7 +1682,7 @@ export interface BranchChoice {
 export function branchChoices(info: FolderBranches, search = ''): { suggested: BranchChoice[]; rest: BranchChoice[] } {
   const main = info.main_base || null;
   const choice = (name: string, kind: BranchChoice['kind'], behind = 0): BranchChoice => {
-    const elsewhere = info.elsewhere && Object.prototype.hasOwnProperty.call(info.elsewhere, name) ? info.elsewhere[name].path : undefined;
+    const elsewhere = own(info.elsewhere, name)?.path;
     return { name, label: kind === 'main' ? name.slice(name.indexOf('/') + 1) : name, kind, behind, ...(elsewhere ? { elsewhere } : {}) };
   };
   const all = [
@@ -1697,8 +1700,9 @@ export function branchChoices(info: FolderBranches, search = ''): { suggested: B
 // O que a worktree não leva ao partir da remota: os commits que só a branch local tem.
 export function commitsLeftOut(info: FolderBranches, base: string): { branch: string; ahead: number } | null {
   // A primeira que segue essa remota responde: outra local com a mesma remota nunca entraria nessa base.
-  const branch = localBranches(info).find((b) => upstreamOf(info, b)?.upstream === base);
-  const ahead = branch ? upstreamOf(info, branch)?.ahead ?? 0 : 0;
+  const gap = (b: string) => upstreamOf(info, b) ?? own(info.unpushed, b);
+  const branch = localBranches(info).find((b) => gap(b)?.upstream === base);
+  const ahead = branch ? gap(branch)?.ahead ?? 0 : 0;
   return branch && ahead > 0 ? { branch, ahead } : null;
 }
 

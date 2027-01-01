@@ -39,7 +39,7 @@ import {
   useNewConversation, type NewConversationInput,
 } from '../../stores/newConversation';
 import { voiceLength, voiceToSend } from '../../stores/voiceRequest';
-import { ChoiceSheet, useLeave } from './ChoiceSheet';
+import { ChoiceSheet, useLeave, type Leave } from './ChoiceSheet';
 import { HomeIntroMark, HomeQuietMark } from './HomeAmbient';
 import { useDictatedField } from './useDictatedField';
 import { useHomeDictation } from './useHomeDictation';
@@ -65,8 +65,8 @@ type Props = {
   destination: ReactNode;
   destinationPending: boolean;
   providerLabel: string;
-  // Menu de pastas do título; `close` fecha a folha depois da escolha final, passada a animação dela.
-  folderPanel: (close: (afterMs: number) => void) => ReactNode;
+  // Menu de pastas do título; `leave` fecha a folha depois da escolha final, passada a animação dela.
+  folderPanel: (leave: Leave) => ReactNode;
   // Título acima da caixa, com a pasta tocável ("O que vamos fazer em [pasta]?").
   topPills: (openFolder: (opener: View | null) => void) => ReactNode;
   // Onde o agente trabalha, conta e terminal, numa linha acima da caixa.

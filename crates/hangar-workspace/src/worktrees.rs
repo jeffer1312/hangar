@@ -291,6 +291,23 @@ pub struct Repo {
     remote_head: Option<String>,
 }
 
+/// A branch principal do remoto ("origin/main"), pelas referências (nome, alvo) e os remotos. Com `origin`, só a HEAD dele vale;
+/// outro remoto só entra quando não há `origin`.
+pub(crate) fn main_head<'a>(refs: impl Iterator<Item = (&'a str, &'a str)>, remotes: &[String]) -> Option<String> {
+    let heads = refs
+        .filter_map(|(name, symref)| {
+            let remote = name.strip_prefix("refs/remotes/")?.strip_suffix("/HEAD")?;
+            Some((remote, symref.strip_prefix("refs/remotes/")?))
+        })
+        .collect::<Vec<_>>();
+    let (_, target) = if remotes.iter().any(|remote| remote == "origin") {
+        heads.iter().find(|(remote, _)| *remote == "origin")?
+    } else {
+        (heads.len() == 1).then(|| &heads[0])?
+    };
+    Some((*target).to_owned())
+}
+
 impl Repo {
     pub fn read(main: &str) -> Repo {
         let config = git::command(
@@ -347,22 +364,8 @@ impl Repo {
             .ok()
             .filter(|out| out.code == 0)
             .map(|out| out.stdout.lines().map(str::to_owned).collect::<Vec<_>>());
-        let remote_head = listed.as_ref().zip(remotes.as_ref()).and_then(|(refs, remotes)| {
-            let heads = refs
-                .iter()
-                .filter_map(|(name, _, symref)| {
-                    let remote = name.strip_prefix("refs/remotes/")?.strip_suffix("/HEAD")?;
-                    Some((remote, symref.strip_prefix("refs/remotes/")?))
-                })
-                .collect::<Vec<_>>();
-            // Com `origin`, só a HEAD dele vale; outro remoto só entra quando não há `origin`.
-            let (_, target) = if remotes.iter().any(|remote| remote == "origin") {
-                heads.iter().find(|(remote, _)| *remote == "origin")?
-            } else {
-                (heads.len() == 1).then(|| &heads[0])?
-            };
-            Some((*target).to_owned())
-        });
+        let remote_head = listed.as_ref().zip(remotes.as_ref())
+            .and_then(|(refs, remotes)| main_head(refs.iter().map(|(name, _, symref)| (name.as_str(), symref.as_str())), remotes));
         let references = listed.map(|refs| {
             refs.into_iter()
                 .map(|(name, upstream, _)| (name, upstream))
@@ -377,10 +380,6 @@ impl Repo {
             remotes,
             remote_head,
         }
-    }
-
-    pub(crate) fn into_remote_head(self) -> Option<String> {
-        self.remote_head
     }
 
     fn published_base(&self, cwd: &str, base: &str, probe: &mut Probe) -> String {

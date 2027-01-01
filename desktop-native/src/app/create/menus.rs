@@ -4,7 +4,7 @@ use super::*;
 use super::menu_stage::{ACCOUNT_HOLD, BARE_HOLD, FOLDER_HOLD, Gauge, HERE, MACHINE_HOLD, Mark, MenuMotion, NEW, PLACE_HOLD, Page, Spotted, Stop, accounts, card, card_head, card_title, fits, heading,
     machines, pane, places, pressable, radio, short_trail, stop_seat, tile, trail, usage_color};
 use crate::app::main_machine::stage::Clock;
-use gpui_kit::{HighlightStyle, StyledText, component::tooltip::Tooltip};
+use gpui_kit::{HighlightStyle, StyledText, component::{VirtualListScrollHandle, tooltip::Tooltip, v_virtual_list}};
 
 /// Com mais opções que isto o menu de máquina ou de conta ganha a busca.
 const SEARCH_FROM: usize = 6;
@@ -21,6 +21,12 @@ const FOLDER_LIST: f32 = 206.;
 const FOLDER_LIST_MIN: f32 = 112.;
 /// A chave da conta "Padrão" na conversa fechada, que não tem caminho.
 const REOPEN_DEFAULT: &str = "default";
+
+/// A altura do título de um trecho da lista de bases e a de uma branch: a lista só monta o que está à vista e precisa delas antes.
+const BASE_TITLE: f32 = 37.;
+const BASE_ROW: f32 = 48.;
+
+enum BaseRow { Title(String), Branch(BranchChoice) }
 
 type PickAccount = Rc<dyn Fn(&mut NewSession, &mut Window, &mut Context<NewSession>)>;
 
@@ -145,12 +151,9 @@ impl NewSession {
         self.checkout.ok().and_then(Option::as_ref).map(|checkout| base_label(checkout, &base).to_owned()).unwrap_or(base)
     }
 
+    /// A página a desenhar: sem as branches lidas só há o começo do menu, e de onde partir só existe na cópia nova.
     fn place_page(&self) -> Page {
-        if !matches!(self.checkout.ok(), Some(Some(_))) { Page::Menu }
-        else if self.picking { Page::Existing }
-        else if self.git_branching() { Page::Git }
-        else if self.new_branch && self.base_open { Page::Base }
-        else { Page::Menu }
+        if !matches!(self.checkout.ok(), Some(Some(_))) || self.page == Page::Base && !self.new_branch { Page::Menu } else { self.page }
     }
 
     /// Os menus de máquina, de conta e de onde o agente trabalha. Com `pair`, sem palco: o menu abre dentro do diálogo do aceite,
@@ -397,10 +400,12 @@ impl NewSession {
                 .text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme::muted())
                 .child(chrome::small_icon(IconName::GitBranch, 15., theme::muted())).child(tr_shared("new_chat_where_git", &[]))
                 .when(!self.creating, |el| el.on_click(cx.listener(|this, _, window, cx| {
-                    this.open_git_page();
+                    this.page = Page::Git;
                     this.open_page_search(tr("git_branch_search"), window, cx);
                 }))).into_any_element());
         }
+        parts.extend(self.git_warning().map(|text| worktree_warning(text).id("new-chat-git-warning").debug_selector(|| "new-chat-git-warning".into()).role(Role::Alert)
+            .flex_shrink_0().pt(px(8.)).px(px(8.)).text_center().into_any_element()));
         parts
     }
 
@@ -482,7 +487,7 @@ impl NewSession {
             .child(field(label, value, (!fixed).then_some(IconName::ChevronRight)));
         let base = if fixed { base } else {
             pressable(base.rounded(px(11.)), false).on_click(cx.listener(|this, _, window, cx| {
-                this.base_open = true;
+                (this.page, this.base_scroll) = (Page::Base, VirtualListScrollHandle::new());
                 this.open_page_search(tr("git_branch_search"), window, cx);
             }))
         };
@@ -522,7 +527,7 @@ impl NewSession {
             .child(chrome::small_icon(IconName::ChevronRight, 17., theme::muted()))
             .when(!self.creating, |el| el.on_click(cx.listener(|this, _, window, cx| {
                 if this.creating { return; }
-                this.picking = true;
+                this.page = Page::Existing;
                 this.open_page_search(tr("ctl_search"), window, cx);
             })))).into_any_element()
     }
@@ -542,6 +547,7 @@ impl NewSession {
 
     /// De volta ao começo do menu: o campo da busca some, e o foco fica no menu.
     fn leave_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.page = Page::Menu;
         self.menu_query.update(cx, |input, cx| input.set_value("", window, cx));
         let focus = self.menu_focus.clone();
         window.focus(&focus, cx);
@@ -549,15 +555,12 @@ impl NewSession {
     }
 
     /// O alto de uma página interna: a volta ao menu, com o título.
-    pub(super) fn page_head(id: &'static str, title: String, back: fn(&mut Self), cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn page_head(id: &'static str, title: String, cx: &mut Context<Self>) -> Stateful<Div> {
         pressable(div().id(id).role(Role::Button).aria_label(format!("{}: {title}", tr("costs_back"))), false)
             .flex_shrink_0().mt(px(8.)).mb(px(8.)).ml(px(-4.)).h(px(30.)).pr(px(8.)).rounded(px(8.)).flex().items_center().gap(px(4.))
             .child(chrome::small_icon(IconName::ChevronLeft, 20., theme::accent_text()))
             .child(div().flex_1().min_w_0().truncate().text_size(px(15.5)).font_weight(FontWeight::SEMIBOLD).child(title))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                back(this);
-                this.leave_page(window, cx);
-            }))
+            .on_click(cx.listener(|this, _, window, cx| this.leave_page(window, cx)))
     }
 
     fn page_search(&self, label: String) -> Div {
@@ -570,24 +573,32 @@ impl NewSession {
         let Some(Some(checkout)) = self.checkout.ok() else { return pane() };
         let query = self.menu_filter(cx);
         let (suggested, rest) = branch_choices(checkout, &query);
-        let section = |text: String| div().px(px(6.)).pt(px(12.)).pb(px(5.)).text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::muted()).child(text).into_any_element();
-        let mut rows: Vec<AnyElement> = Vec::new();
-        if !query.is_empty() && rest.is_empty() {
-            rows.push(div().id("new-chat-base-none").role(Role::Status).py(px(24.)).text_center().text_size(px(13.)).text_color(theme::muted()).child(tr("git_no_branch")).into_any_element());
-        }
-        if !suggested.is_empty() { rows.push(section(tr_shared("new_chat_base_suggested", &[]))); }
-        rows.extend(suggested.iter().map(|choice| self.render_base_row(choice, &query, cx)));
+        let mut rows: Vec<BaseRow> = Vec::new();
+        if !suggested.is_empty() { rows.push(BaseRow::Title(tr_shared("new_chat_base_suggested", &[]))); }
+        rows.extend(suggested.into_iter().map(BaseRow::Branch));
         if !rest.is_empty() {
-            rows.push(section(if query.is_empty() { tr_shared("new_chat_base_all", &[]) } else { counted(rest.len(), "new_chat_base_found_one", "new_chat_base_found") }));
+            rows.push(BaseRow::Title(if query.is_empty() { tr_shared("new_chat_base_all", &[]) } else { counted(rest.len(), "new_chat_base_found_one", "new_chat_base_found") }));
         }
-        rows.extend(rest.iter().map(|choice| self.render_base_row(choice, &query, cx)));
-        pane().child(Self::page_head("new-chat-base-back", tr_shared("new_chat_base_title", &[]), |this| this.base_open = false, cx))
-            .child(self.page_search(tr("git_branch_search")))
-            .child(div().id("new-chat-base-list").max_h((room - px(112.)).min(px(390.)).max(px(120.))).overflow_y_scroll().flex().flex_col().children(rows))
+        rows.extend(rest.into_iter().map(BaseRow::Branch));
+        let page = pane().child(Self::page_head("new-chat-base-back", tr_shared("new_chat_base_title", &[]), cx)).child(self.page_search(tr("git_branch_search")));
+        if rows.is_empty() {
+            return page.child(div().id("new-chat-base-none").role(Role::Status).py(px(24.)).text_center().text_size(px(13.)).text_color(theme::muted()).child(tr("git_no_branch")));
+        }
+        let heights: Vec<f32> = rows.iter().map(|row| if matches!(row, BaseRow::Title(_)) { BASE_TITLE } else { BASE_ROW }).collect();
+        let height = px(heights.iter().sum::<f32>()).min((room - px(112.)).min(px(390.)).max(px(120.)));
+        let sizes = Rc::new(heights.into_iter().map(|height| gpui_kit::size(px(0.), px(height))).collect::<Vec<_>>());
+        let chosen = self.chosen_base();
+        let list = v_virtual_list(cx.entity(), "new-chat-base-list", sizes, move |this: &mut Self, range, _, cx| {
+            rows[range].iter().map(|row| match row {
+                BaseRow::Title(text) => div().w_full().h(px(BASE_TITLE)).px(px(6.)).pb(px(5.)).flex().items_end().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme::muted()).child(text.clone()).into_any_element(),
+                BaseRow::Branch(choice) => this.render_base_row(choice, choice.name == chosen, &query, cx),
+            }).collect::<Vec<_>>()
+        }).track_scroll(&self.base_scroll);
+        page.child(div().w_full().h(height).flex_shrink_0().child(list))
     }
 
-    fn render_base_row(&self, choice: &BranchChoice, query: &str, cx: &mut Context<Self>) -> AnyElement {
-        let on = self.chosen_base() == choice.name;
+    fn render_base_row(&self, choice: &BranchChoice, on: bool, query: &str, cx: &mut Context<Self>) -> AnyElement {
         let about = match (choice.kind, &choice.elsewhere) {
             (BranchKind::Main, _) => Some(tr_shared(if self.fetched_now() { "new_chat_base_main_fresh" } else { "new_chat_base_main" }, &[])),
             (BranchKind::Current, _) => Some(tr_shared("new_chat_base_current", &[])),
@@ -602,7 +613,7 @@ impl NewSession {
         let name = choice.name.clone();
         pressable(div().id(SharedString::from(format!("new-chat-base-{}", choice.name))).role(Role::RadioButton).aria_label(aria)
                 .aria_toggled(if on { Toggled::True } else { Toggled::False }).when(on, |el| el.bg(theme::accent().opacity(0.15))), false)
-            .h(px(48.)).flex_shrink_0().px(px(10.)).rounded(px(13.)).flex().items_center().gap(px(12.))
+            .w_full().h(px(BASE_ROW)).px(px(10.)).rounded(px(13.)).flex().items_center().gap(px(12.))
             .child(div().size(px(30.)).flex_shrink_0().rounded(px(10.)).bg(theme::text().opacity(0.08)).flex().items_center().justify_center()
                 .child(chrome::small_icon(icon, 17., theme::body_text())))
             .child(div().flex_1().min_w_0().flex().flex_col()
@@ -611,7 +622,7 @@ impl NewSession {
             .children(behind.map(|behind| div().flex_shrink_0().text_size(px(12.)).text_color(theme::muted()).child(behind)))
             .when(on, |el| el.child(chrome::small_icon(IconName::Check, 18., theme::accent_text())))
             .on_click(cx.listener(move |this, _, window, cx| {
-                (this.base, this.base_open) = (name.clone(), false);
+                this.base = name.clone();
                 this.leave_page(window, cx);
             }))
             .into_any_element()
@@ -642,7 +653,7 @@ impl NewSession {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if this.creating { return; }
                     let before = this.place_key();
-                    (this.new_branch, this.existing, this.picking) = (false, Some(path.clone()), false);
+                    (this.new_branch, this.existing, this.page) = (false, Some(path.clone()), Page::Menu);
                     this.branch.clear();
                     // Ocupada, o menu fica aberto para o aviso de que outra sessão já trabalha nela.
                     if busy { this.leave_page(window, cx); } else { this.settle_menu(this.place_key() != before, PLACE_HOLD, cx); }
@@ -674,7 +685,7 @@ impl NewSession {
             }
             _ => div().into_any_element(),
         };
-        pane().child(Self::page_head("new-chat-existing-back", tr_shared("worktree_menu_existentes", &[]), |this| this.picking = false, cx))
+        pane().child(Self::page_head("new-chat-existing-back", tr_shared("worktree_menu_existentes", &[]), cx))
             .child(self.page_search(tr("ctl_search"))).child(div().pt(px(8.)).child(body))
     }
 }

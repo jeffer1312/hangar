@@ -41,8 +41,8 @@ fn schedule_repaint(t: f32, window: &mut Window, cx: &mut App) { super::repaint_
 
 fn folder(id: &'static str, name: String, on: bool, cx: &App) -> AnyElement {
     let line = app::FolderLine { path: name.clone(), name, git: false, claude_md: false, time: None };
-    app::folder_button(id, on, true, cx).w_full().h_auto().px(px(10.)).tab_stop(false).selected(on)
-        .child(app::folder_content(line, on, true)).into_any_element()
+    app::folder_button(id, on, cx).w_full().h_auto().px(px(10.)).tab_stop(false).selected(on)
+        .child(app::folder_content(line, on)).into_any_element()
 }
 
 pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -53,9 +53,9 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
         frame(t)
     };
     let (first, added, name) = (tr("news_new_folder_first"), tr("news_new_folder_root"), tr("news_new_folder_name"));
-    let tabs = app::roots_track(false)
-        .child(app::root_tab("news-new-folder-first", first.clone(), !f.root, false, cx).tab_stop(false))
-        .when(f.root, |el| el.child(app::root_tab("news-new-folder-added", added.clone(), true, false, cx).tab_stop(false)))
+    let tabs = app::roots_track()
+        .child(app::root_tab("news-new-folder-first", first.clone(), !f.root, cx).tab_stop(false))
+        .when(f.root, |el| el.child(app::root_tab("news-new-folder-added", added.clone(), true, cx).tab_stop(false)))
         .child(app::add_root_trigger("news-new-folder-plus").selected(f.plus).tab_stop(false));
     let list = div().flex().flex_col().gap(px(2.))
         .when(f.made, |el| el.child(folder("news-new-folder-made", name.clone(), true, cx)))

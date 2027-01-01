@@ -7,12 +7,13 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const motion = vi.hoisted(() => ({ reduced: false }));
 vi.mock('react-native-reanimated', async (original) => ({ ...await original<object>(), useReducedMotion: () => motion.reduced }));
 vi.mock('react-native-keyboard-controller', () => ({ KeyboardAvoidingView: () => null }));
-vi.mock('../../ui/Sheet', () => ({ Sheet: () => null }));
+const sheet = vi.hoisted(() => ({ dismissed: () => {} }));
+vi.mock('../../ui/Sheet', () => ({ Sheet: ({ onDismiss }: { onDismiss: () => void }) => { sheet.dismissed = onDismiss; return null; } }));
 vi.mock('../../ui/AnchoredPanel', () => ({ AnchoredPanel: () => null }));
-import { useLeave } from './ChoiceSheet';
+import { ChoiceSheet, SheetHoldContext, useLeave, type Leave } from './ChoiceSheet';
 
 let root: Root;
-let leave: (afterMs: number) => void;
+let leave: Leave;
 const close = vi.fn();
 function Host({ open }: { open: boolean }) {
   leave = useLeave(open, close);
@@ -55,4 +56,26 @@ it('tocar fora antes disso cancela: a folha reaberta não se fecha sozinha', () 
   render(true);
   vi.advanceTimersByTime(5_000);
   expect(close).not.toHaveBeenCalled();
+});
+
+it('quem continua na folha desiste do fechamento marcado', () => {
+  leave(700);
+  leave.cancel();
+  vi.advanceTimersByTime(5_000);
+  expect(close).not.toHaveBeenCalled();
+});
+
+it('a folha segura a troca de tela desde que abre até terminar de descer', () => {
+  const release = vi.fn();
+  const hold = vi.fn(() => release);
+  const show = (open: boolean) => act(() => root.render(createElement(SheetHoldContext.Provider, { value: hold },
+    createElement(ChoiceSheet, { open, onClose: close, label: 'pasta', children: null }))));
+  show(false);
+  expect(hold).not.toHaveBeenCalled();
+  show(true);
+  show(false);
+  expect(hold).toHaveBeenCalledOnce();
+  expect(release).not.toHaveBeenCalled();
+  act(() => sheet.dismissed());
+  expect(release).toHaveBeenCalledOnce();
 });

@@ -2,6 +2,7 @@ import { createContext, useContext, useLayoutEffect, useState, type ReactNode, t
 import { Pressable, ScrollView, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import Animated, { FadeIn, useAnimatedStyle, useReducedMotion } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { accountMatchRange } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon, type IconName } from '../../ui/Icon';
 import { tallSheetHeight } from '../../ui/sheetHeight';
@@ -39,10 +40,11 @@ export function ChoiceTitle({ title, body }: { title: string; body: string }) {
   </View>;
 }
 
-export function ChoiceIcon({ icon, color }: { icon: IconName; color?: string }) {
+/** O quadrado do ícone, na cor de quem ele representa. */
+export function ChoiceIcon({ icon, color, size = 40 }: { icon: IconName; color?: string; size?: number }) {
   const { theme } = useUnistyles();
-  return <View style={[styles.tile, { backgroundColor: color ? withAlpha(color, 0.14, theme.tokens.fillSubtle) : theme.tokens.fillSubtle }]}>
-    <Icon name={icon} size={20} color={color ?? theme.tokens.text.secondary} />
+  return <View style={[styles.tile, { width: size, height: size, backgroundColor: color ? withAlpha(color, 0.14, theme.tokens.fillSubtle) : theme.tokens.fillSubtle }]}>
+    <Icon name={icon} size={size / 2} color={color ?? theme.tokens.text.secondary} />
   </View>;
 }
 
@@ -51,18 +53,25 @@ export function ChoiceCards({ children }: { children: ReactNode }) {
   return <View style={styles.cards}>{children}</View>;
 }
 
-/** Um cartão de escolha. `more`: no lugar do rádio, a seta de quem abre outra página; `below`: o que o escolhido mostra embaixo. */
-export function ChoiceCard({ on, more = false, label, hint, title, leading, tile, disabled = false, faded = false, below, onPress, children }: {
-  on: boolean; more?: boolean; label: string; hint?: string; title: ReactNode; leading?: ReactNode; tile?: ReactNode; disabled?: boolean; faded?: boolean; below?: ReactNode; onPress: () => void; children?: ReactNode;
-}) {
+/** O contorno que acende em volta do escolhido. `radius`: o do cartão embaixo dele. */
+export function ChosenOutline({ on, radius }: { on: boolean; radius: 'md' | 'lg' }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
   const mark = useTo(on ? 1 : 0, 300, 0, OUT, on ? 1 : 0);
   const marked = useAnimatedStyle(() => ({ opacity: mark.value }));
-  return <View style={[styles.card, { borderColor: c.border, backgroundColor: theme.tokens.fillSubtle }, (disabled || faded) && styles.faded]}>
-    <Animated.View pointerEvents="none" style={[styles.cardOn, { borderColor: theme.tokens.accent.base, backgroundColor: c.accentDim }, marked]} />
-    <Pressable onPress={onPress} disabled={disabled} accessibilityRole={more ? 'button' : 'radio'} accessibilityLabel={label} accessibilityHint={hint || undefined}
-      accessibilityState={more ? { selected: on, disabled } : { selected: on, checked: on, disabled }} style={({ pressed }) => [styles.head, pressed && styles.pressed]}>
+  return <Animated.View pointerEvents="none" style={[styles.outline, { borderRadius: theme.base.radius[radius], borderColor: theme.tokens.accent.base, backgroundColor: c.accentDim }, marked]} />;
+}
+
+/** Um cartão de escolha. `more`: no lugar do rádio, a seta de quem abre outra página; `below`: o que o escolhido mostra embaixo. */
+export function ChoiceCard({ on, more = false, label, hint, title, leading, tile, faded = false, below, onPress, children }: {
+  on: boolean; more?: boolean; label: string; hint?: string; title: ReactNode; leading?: ReactNode; tile?: ReactNode; faded?: boolean; below?: ReactNode; onPress: () => void; children?: ReactNode;
+}) {
+  const c = useSettingsColors();
+  const { theme } = useUnistyles();
+  return <View style={[styles.card, { borderColor: c.border, backgroundColor: theme.tokens.fillSubtle }, faded && styles.faded]}>
+    <ChosenOutline on={on} radius="lg" />
+    <Pressable onPress={onPress} accessibilityRole={more ? 'button' : 'radio'} accessibilityLabel={label} accessibilityHint={hint || undefined}
+      accessibilityState={more ? { selected: on } : { selected: on, checked: on }} style={({ pressed }) => [styles.head, pressed && styles.pressed]}>
       {tile}
       <View style={styles.texts}>
         <View style={styles.nameLine}>{leading}<Text numberOfLines={1} style={styles.name}>{title}</Text></View>
@@ -110,12 +119,30 @@ export function ChoiceSearch({ label, value, onChange }: { label: string; value:
   </View>;
 }
 
-/** O trecho buscado fica destacado no nome. */
+/** Uma linha que se escolhe nas páginas internas. `dense`: a lista de cópias, mais baixa e com a dica em até duas linhas. */
+export function PickRow({ label, title, hint, leading, on, dense = false, onPress }: {
+  label: string; title: ReactNode; hint: string; leading: ReactNode; on: boolean; dense?: boolean; onPress: () => void;
+}) {
+  const { theme } = useUnistyles();
+  const c = useSettingsColors();
+  return <Pressable onPress={onPress} accessibilityRole="radio" accessibilityLabel={label} accessibilityHint={hint || undefined} accessibilityState={{ selected: on, checked: on }}
+    style={({ pressed }) => [styles.pick, dense && styles.pickDense, on ? { backgroundColor: c.accentDim } : pressed && { backgroundColor: theme.tokens.fillSubtle }]}>
+    {leading}
+    <View style={styles.pickTexts}>
+      <Text numberOfLines={1} ellipsizeMode={dense ? 'tail' : 'middle'} style={styles.pickTitle}>{title}</Text>
+      {hint ? <Text numberOfLines={dense ? 2 : 1} style={dense ? choiceText.detail : styles.pickHint}>{hint}</Text> : null}
+    </View>
+    {on ? <Icon name="Check" size={18} color={theme.tokens.accent.base} /> : null}
+  </Pressable>;
+}
+
+/** O trecho buscado fica destacado no nome, sem ligar para acento. */
 export function SearchMatch({ label, search }: { label: string; search: string }) {
   const { theme } = useUnistyles();
-  const at = search ? label.toLowerCase().indexOf(search.toLowerCase()) : -1;
-  if (at < 0) return label;
-  return <>{label.slice(0, at)}<Text style={{ backgroundColor: withAlpha(theme.tokens.accent.base, 0.3) }}>{label.slice(at, at + search.length)}</Text>{label.slice(at + search.length)}</>;
+  const range = accountMatchRange(label, search);
+  if (!range) return label;
+  const [from, to] = range;
+  return <>{label.slice(0, from)}<Text style={{ backgroundColor: withAlpha(theme.tokens.accent.base, 0.3) }}>{label.slice(from, to)}</Text>{label.slice(to)}</>;
 }
 
 /** Texto que se toca, com alvo inteiro: tentar de novo e o que abre outra página. */
@@ -133,10 +160,10 @@ const styles = StyleSheet.create((theme) => ({
   heading: { paddingHorizontal: theme.base.space[4], paddingBottom: theme.base.space[4] },
   title: { fontSize: theme.base.text.xl, fontWeight: theme.base.weight.semibold, letterSpacing: -0.4, textAlign: 'center', color: theme.tokens.text.primary },
   subtitle: { marginTop: theme.base.space[1], fontSize: theme.base.text.sm, textAlign: 'center', color: theme.tokens.text.muted },
-  tile: { width: 40, height: 40, borderRadius: theme.base.radius.md, borderCurve: 'continuous', alignItems: 'center', justifyContent: 'center' },
+  tile: { borderRadius: theme.base.radius.md, borderCurve: 'continuous', alignItems: 'center', justifyContent: 'center' },
   cards: { paddingHorizontal: theme.base.space[4], paddingBottom: theme.base.space[6] },
   card: { borderWidth: 1, borderRadius: theme.base.radius.lg, borderCurve: 'continuous', marginBottom: theme.base.space[2] },
-  cardOn: { position: 'absolute', top: -1, right: -1, bottom: -1, left: -1, borderWidth: 1.5, borderRadius: theme.base.radius.lg, borderCurve: 'continuous' },
+  outline: { position: 'absolute', top: -1, right: -1, bottom: -1, left: -1, borderWidth: 1.5, borderCurve: 'continuous' },
   faded: { opacity: 0.5 },
   head: { minHeight: 64, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3], padding: theme.base.space[3], borderRadius: theme.base.radius.lg, borderCurve: 'continuous' },
   pressed: { opacity: 0.6 },
@@ -145,6 +172,11 @@ const styles = StyleSheet.create((theme) => ({
   name: { flexShrink: 1, fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
   radio: { width: 22, height: 22, borderRadius: theme.base.radius.full, borderWidth: 1.5, borderColor: theme.tokens.border.strong },
   radioOn: { position: 'absolute', top: -1.5, left: -1.5, width: 22, height: 22, borderRadius: theme.base.radius.full, backgroundColor: theme.tokens.accent.base, alignItems: 'center', justifyContent: 'center' },
+  pick: { minHeight: 58, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3], paddingHorizontal: theme.base.space[2], paddingVertical: theme.base.space[1.5], borderRadius: theme.base.radius.md, borderCurve: 'continuous' },
+  pickDense: { minHeight: 52, paddingHorizontal: theme.base.space[3] },
+  pickTexts: { flex: 1, minWidth: 0 },
+  pickTitle: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium, color: theme.tokens.text.primary },
+  pickHint: { fontSize: theme.base.text.xs, color: theme.tokens.text.muted },
   pageHead: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5], paddingHorizontal: theme.base.space[3] },
   pageTitle: { flex: 1, minWidth: 0, fontSize: theme.base.text.lg, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
   search: {

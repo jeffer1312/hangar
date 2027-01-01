@@ -60,6 +60,7 @@ export function CwdPicker({
   selected,
   autoSelect = true,
   onDone,
+  onStay,
   compact = false,
   machine,
   repos = NO_REPOS,
@@ -71,6 +72,8 @@ export function CwdPicker({
   autoSelect?: boolean;
   // Escolha final (linha, "Usar esta pasta", caminho digitado): quem abriu o painel o fecha, depois da animação.
   onDone?: (afterMs: number) => void;
+  // A pessoa continuou no menu depois de escolher: o fechamento marcado não vale mais.
+  onStay?: () => void;
   // Menu enxuto que encolhe ao conteúdo, para abrir no meio de um formulário.
   compact?: boolean;
   // O menu da conversa nova: o palco com o caminho, a partir desta máquina.
@@ -243,18 +246,19 @@ export function CwdPicker({
     return () => controller.abort();
   }, [searching, rootsLoading, roots, server, searchTry]);
 
+  const stay = () => { setChosen(null); onStay?.(); };
   // Raiz escolhida já é a pasta, como no menu do PC; o painel continua aberto para descer nela.
   const selectRoot = (r: FsRoot) => {
+    stay();
     setActiveRoot(r);
     setPath(r.path);
-    setChosen(null);
     onPick(r.path, r.path);
   };
   const drill = (p: string, root = activeRoot) => {
+    stay();
     setActiveRoot(root);
     setPath(p);
     setQuery('');
-    setChosen(null);
   };
   const choose = (p: string, root?: string) => {
     onPick(p, root);
@@ -436,9 +440,9 @@ export function CwdPicker({
         crumbs={chosen ? folderCrumbs(chosen.root, chosen.path) : crumbs}
         repos={repos}
         roots={{ list: roots, active: activeRoot, loading: rootsLoading, error: rootsError, onRetry: () => setRootsTry((n) => n + 1), onPick: selectRoot }}
-        addRoot={{ open: rootOpen, onToggle: toggleAddRoot, form: addRootForm }}
+        addRoot={{ open: rootOpen, onToggle: () => { stay(); toggleAddRoot(); }, form: addRootForm }}
         query={query}
-        onQuery={setQuery}
+        onQuery={(text) => { stay(); setQuery(text); }}
         list={{
           key: listed, items, loading: listLoading || (!searching && !!activeRoot && scanned !== listed), error: listError,
           onRetry: scanFailed ? () => setScanTry((n) => n + 1) : undefined,
@@ -452,8 +456,8 @@ export function CwdPicker({
         onUse={() => { if (activeRoot) choose(listed, activeRoot.path); }}
         badge={copiesBadge}
         special={special}
-        newFolder={{ onToggle: toggleNewFolder, form: newFolderForm }}
-        typed={{ open: manualOpen, onToggle: () => setManualOpen((v) => !v), value: manualPath, onChange: setManualPath, onUse: useTyped }}
+        newFolder={{ onToggle: () => { stay(); toggleNewFolder(); }, form: newFolderForm }}
+        typed={{ open: manualOpen, onToggle: () => { stay(); setManualOpen((v) => !v); }, value: manualPath, onChange: setManualPath, onUse: useTyped }}
       />
     );
   }

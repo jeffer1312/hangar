@@ -12,7 +12,7 @@ import { haptic } from '../../ui/haptics';
 import { useSettingsColors } from '../config/colors';
 import { MainButton } from '../mainMachine/Buttons';
 import { BranchPage } from './BranchPage';
-import { ChoiceCard, ChoiceCards, ChoiceIcon, ChoiceScroll, ChoiceSearch, ChoiceTitle, choiceText, LinkButton, PageHead, useChoiceShape } from './ChoiceParts';
+import { ChoiceCard, ChoiceCards, ChoiceIcon, ChoiceScroll, ChoiceSearch, ChoiceTitle, choiceText, LinkButton, PageHead, PickRow, useChoiceShape } from './ChoiceParts';
 import { WhereStage, type WherePlace } from './ChoiceStage';
 import { FolderBranchMenu } from './FolderBranchMenu';
 import { FolderGitCard } from './FolderGitCard';
@@ -83,20 +83,6 @@ function NameField({ value, onChange, onFocus, onBlur }: { value: string; onChan
         autoCapitalize="none" autoCorrect={false} returnKeyType="done" style={styles.nameInput} placeholderTextColor={theme.tokens.text.secondary} />
     </View>
     <Icon name="PenLine" size={16} color={theme.tokens.text.muted} />
-  </Pressable>;
-}
-
-function WorktreeRow({ title, hint, on, dot, onPress }: { title: string; hint: string; on: boolean; dot: string; onPress: () => void }) {
-  const { theme } = useUnistyles();
-  const c = useSettingsColors();
-  return <Pressable onPress={onPress} accessibilityRole="radio" accessibilityLabel={title} accessibilityHint={hint || undefined} accessibilityState={{ selected: on, checked: on }}
-    style={({ pressed }) => [styles.row, on ? { backgroundColor: c.accentDim } : pressed && styles.pressed]}>
-    <View style={[styles.dot, { backgroundColor: dot }]} />
-    <View style={styles.grow}>
-      <Text style={styles.rowTitle} numberOfLines={1}>{title}</Text>
-      {hint ? <Text style={choiceText.detail} numberOfLines={2}>{hint}</Text> : null}
-    </View>
-    {on ? <Icon name="Check" size={18} color={theme.tokens.accent.base} /> : null}
   </Pressable>;
 }
 
@@ -322,8 +308,8 @@ export function BranchPicker({ server, cwd, worktreePath, provider, sessionName,
 
   if (page === 'existing') {
     const now = Date.now() / 1000;
-    const row = (w: WorktreeStatus) => <WorktreeRow key={w.path} title={worktreeTitle(w)} hint={worktreeHint(w, now)} on={!fresh && !!chosen && samePath(chosen.path, w.path)}
-      dot={w.sessions.length ? theme.tokens.accent.base : worktreeStaleDays(w, now) != null ? theme.tokens.status.warning : theme.tokens.text.muted}
+    const row = (w: WorktreeStatus) => <PickRow key={w.path} dense label={worktreeTitle(w)} title={worktreeTitle(w)} hint={worktreeHint(w, now)} on={!fresh && !!chosen && samePath(chosen.path, w.path)}
+      leading={<View style={[styles.dot, { backgroundColor: w.sessions.length ? theme.tokens.accent.base : worktreeStaleDays(w, now) != null ? theme.tokens.status.warning : theme.tokens.text.muted }]} />}
       onPress={() => {
         haptic.selection();
         setFresh(false);
@@ -383,6 +369,7 @@ export function BranchPicker({ server, cwd, worktreePath, provider, sessionName,
   const changed = git?.repo && samePath(home, cwd) ? git.dirty ?? 0 : 0;
   const changedText = changed === 1 ? m.new_chat_where_changed_one() : changed ? m.new_chat_where_changed({ n: changed }) : '';
   const busy = place === 'existing' && chosen?.sessions[0];
+  const gitTrouble = gitFailed || (gitNote && !gitNote.ok ? gitNote.text : '');
   const leftOut = info && !known ? commitsLeftOut(info, base) : null;
   const parent = info?.worktree_parent?.replace(/[\\/]+$/, '');
   const sep = parent && parent.includes('\\') && !parent.includes('/') ? '\\' : '/';
@@ -439,8 +426,8 @@ export function BranchPicker({ server, cwd, worktreePath, provider, sessionName,
           </> : null}
           <View style={styles.done}><MainButton look="accent" label={m.new_chat_sheet_done()} onPress={onDone} /></View>
           {info ? <LinkButton quiet icon="GitBranch" label={m.new_chat_where_git()} onPress={() => open('git')} /> : null}
-          {/* Mesmo o fetch calado da abertura: sem o aviso, a base pareceria a de agora. */}
-          {info && gitNote && !gitNote.ok ? <Text selectable accessibilityRole="alert" style={[choiceText.warn, styles.center]}>{gitNote.text}</Text> : null}
+          {/* Mesmo o fetch calado da abertura, ou a leitura que o impede: sem o aviso, a base pareceria a de agora. */}
+          {info && gitTrouble ? <Text selectable accessibilityRole="alert" style={[choiceText.warn, styles.center]}>{gitTrouble}</Text> : null}
         </ChoiceCards>
       </ChoiceScroll>
     </FolderPage>
@@ -456,7 +443,6 @@ const styles = StyleSheet.create((theme) => ({
     minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3], paddingHorizontal: theme.base.space[3], paddingVertical: theme.base.space[1.5],
     borderRadius: theme.base.radius.md, borderCurve: 'continuous',
   },
-  rowTitle: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium, color: theme.tokens.text.primary },
   pressed: { backgroundColor: theme.tokens.fillSubtle },
   dim: { opacity: 0.5 },
   dot: { width: 7, height: 7, borderRadius: theme.base.radius.full },

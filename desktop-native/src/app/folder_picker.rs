@@ -6,7 +6,7 @@ mod menu;
 
 use super::*;
 use super::chrome::Skeleton;
-use super::create::{alert, choice, line_button, muted, recents, soft_choice};
+use super::create::{alert, line_button, muted, recents, soft_choice};
 use gpui_kit::component::popover::Popover;
 use super::device::Remote;
 use super::settings::Disclosure;
@@ -190,17 +190,14 @@ pub(super) async fn send_root(api: &Api, path: &str) -> Result<Option<String>, F
     Ok(root["path"].as_str().map(str::to_owned))
 }
 
-/// A trilha das raízes: no diálogo, abas numa pílula afundada; no menu compacto, botões soltos.
-/// A trilha quebra em mais linhas quando as abas não cabem: raio fixo, que numa linha só dá a pílula.
-pub(crate) fn roots_track(compact: bool) -> Div {
-    div().flex().flex_wrap().items_center()
-        .map(|el| if compact { el.gap(px(8.)) } else { el.self_start().gap(px(2.)).p(px(3.)).rounded(px(18.)).bg(theme::inset()) })
+/// A trilha das abas de raiz. Quebra em mais linhas quando elas não cabem: raio fixo, que numa linha só dá a pílula.
+pub(crate) fn roots_track() -> Div {
+    div().flex().flex_wrap().items_center().self_start().gap(px(2.)).p(px(3.)).rounded(px(18.)).bg(theme::inset())
 }
 
 /// Uma aba de raiz; a animação da novidade usa a mesma.
-pub(crate) fn root_tab(id: impl Into<ElementId>, name: String, on: bool, compact: bool, cx: &App) -> Button {
-    if compact { choice(id, on, cx) } else { soft_choice(id, on, theme::muted(), cx).px(px(14.)) }
-        .small().rounded_full().label(name.clone()).accessibility_label(name)
+pub(crate) fn root_tab(id: impl Into<ElementId>, name: String, on: bool, cx: &App) -> Button {
+    soft_choice(id, on, theme::muted(), cx).px(px(14.)).small().rounded_full().label(name.clone()).accessibility_label(name)
 }
 
 /// O "+" no fim das abas, que abre o popover da raiz nova.
@@ -224,24 +221,22 @@ pub(crate) fn new_folder_row(id: impl Into<ElementId>, field: AnyElement, create
             .child(tr("create_new_folder_where").replace("{pasta}", &format!("{place}/"))))
 }
 
-/// O botão da linha de pasta, sem o miolo. `soft`: o do diálogo.
-pub(crate) fn folder_button(id: impl Into<ElementId>, on: bool, soft: bool, cx: &App) -> Button {
-    if soft { soft_choice(id, on, theme::text(), cx).py(px(8.)).rounded(px(10.)) } else { choice(id, on, cx).py(px(6.)).rounded(px(8.)) }
+/// O botão da linha de pasta, sem o miolo.
+pub(crate) fn folder_button(id: impl Into<ElementId>, on: bool, cx: &App) -> Button {
+    soft_choice(id, on, theme::text(), cx).py(px(8.)).rounded(px(10.))
 }
 
 /// O que a linha de pasta mostra.
 pub(crate) struct FolderLine { pub name: String, pub path: String, pub git: bool, pub claude_md: bool, pub time: Option<String> }
 
-/// O miolo da linha de pasta: ícone, nome, caminho, etiquetas e quando mudou. `soft`: o do diálogo, sem borda.
-pub(crate) fn folder_content(line: FolderLine, on: bool, soft: bool) -> Div {
-    let badge = |text: &str| div().px(px(6.)).rounded(px(if soft { 5. } else { 4. })).text_size(px(10.5)).font_family(theme::MONO)
-        .map(|el| if soft { el.py(px(1.)).bg(theme::hover()).text_color(theme::faint()) } else { el.border_1().border_color(theme::border()).text_color(theme::muted()) })
+/// O miolo da linha de pasta: ícone, nome, caminho, etiquetas e quando mudou.
+pub(crate) fn folder_content(line: FolderLine, on: bool) -> Div {
+    let badge = |text: &str| div().px(px(6.)).py(px(1.)).rounded(px(5.)).bg(theme::hover()).text_size(px(10.5)).font_family(theme::MONO).text_color(theme::faint())
         .child(text.to_owned());
     div().w_full().min_w_0().flex().items_center().gap(px(12.))
-        .when(soft, |el| el.child(div().size(px(32.)).flex_shrink_0().rounded(px(8.)).bg(if on { theme::accent_dim() } else { theme::hover() })
+        .child(div().size(px(32.)).flex_shrink_0().rounded(px(8.)).bg(if on { theme::accent_dim() } else { theme::hover() })
             .flex().items_center().justify_center()
-            .child(chrome::small_icon(if on { IconName::FolderOpen } else { IconName::Folder }, 16., if on { theme::accent() } else { theme::muted() }))))
-        .when(!soft, |el| el.child(chrome::small_icon(if on { IconName::FolderOpen } else { IconName::Folder }, 16., theme::accent())))
+            .child(chrome::small_icon(if on { IconName::FolderOpen } else { IconName::Folder }, 16., if on { theme::accent() } else { theme::muted() })))
         .child(div().flex_1().min_w_0().flex().flex_col().items_start().gap(px(2.))
             .child(div().w_full().truncate().text_sm().font_weight(FontWeight::MEDIUM).child(line.name))
             .child(div().w_full().flex().items_center().gap(px(6.))
@@ -372,6 +367,8 @@ pub(super) struct FolderPicker {
     merged_open: HashSet<String>,
     /// Pastas com Git já vistas nas leituras: a pasta aberta não está na própria lista.
     git_seen: HashSet<String>,
+    /// As cópias de `repos`, na grafia que se compara: o caminho do menu pergunta por elas a cada quadro.
+    copy_paths: HashSet<String>,
     /// "Nova pasta": a linha do nome no topo da lista.
     new_folder: InlineForm,
     /// "+" das raízes: o popover com o caminho.
@@ -414,7 +411,7 @@ impl FolderPicker {
             roots: Remote::default(), root: None, dir: String::new(), scan: Remote::default(), folders: Vec::new(), folder_active: None,
             folder_scroll: UniformListScrollHandle::new(), root_scans: Vec::new(), search_all, search_error, query, picked: None, picked_root: None, roots_failure_logged: None,
             picked_query: String::new(), picked_dir: String::new(), choosing: false, choose_error: None, manual_open: false, manual,
-            repos: Remote::default(), copies_open: HashSet::new(), merged_open: HashSet::new(), git_seen: HashSet::new(),
+            repos: Remote::default(), copies_open: HashSet::new(), merged_open: HashSet::new(), git_seen: HashSet::new(), copy_paths: HashSet::new(),
             new_folder, new_root, pending_root: None, api_epoch: 0, _subscriptions: subscriptions,
         }
     }
@@ -436,6 +433,7 @@ impl FolderPicker {
         self.repos.reset();
         (self.copies_open, self.merged_open) = (HashSet::new(), HashSet::new());
         self.git_seen.clear();
+        self.copy_paths.clear();
         self.roots.reset();
         self.root_scans.clear();
         self.scan.reset();
@@ -576,7 +574,10 @@ impl FolderPicker {
             PickerReply::Repos(seq, repos) => {
                 // Falha aqui só tira as cópias e a dobra das recentes: a escolha da pasta segue igual, e o motivo vai ao log.
                 if let Err(erro) = &repos { eprintln!("[pastas] worktrees da máquina não lidas: {erro}"); }
-                if self.repos.finish(seq, repos) { self.refilter(cx); }
+                if self.repos.finish(seq, repos) {
+                    self.copy_paths = self.repos.ok().into_iter().flatten().flat_map(|repo| &repo.worktrees).map(|copy| super::worktrees::cmp_path(&copy.path)).collect();
+                    self.refilter(cx);
+                }
             }
         }
         cx.notify();
@@ -956,18 +957,17 @@ impl FolderPicker {
         if self.roots.loading || self.roots.value.is_none() {
             return div().flex().gap(px(8.)).children((0..2usize).map(|i| Skeleton::new(("create-root-skeleton", i)).w(px(96.)).h(px(32.)).rounded_full())).into_any_element();
         }
-        let plus = machine.filter(|_| !self.compact).map(|machine| self.add_root_button(machine, cx));
+        let plus = machine.map(|machine| self.add_root_button(machine, cx));
         match self.roots.value.as_ref() {
             Some(Err(error)) => alert("create-roots-error", format!("{} {error}", tr("create_roots_failed"))).into_any_element(),
             // Sem raiz nenhuma, o "+" é o caminho para a primeira.
             Some(Ok(list)) if list.is_empty() => div().flex().items_center().gap(px(8.)).child(muted(tr("create_no_roots")))
                 .children(plus).into_any_element(),
-            // No diálogo, as raízes são abas numa trilha em pílula; no menu de pasta da tela sem sessão, ficam como estavam.
-            _ => roots_track(self.compact).id("create-roots").role(Role::Group).aria_label(tr("create_roots"))
+            _ => roots_track().id("create-roots").role(Role::Group).aria_label(tr("create_roots"))
                 .children(self.roots.ok().into_iter().flatten().enumerate().map(|(n, root)| {
                     let on = self.root.as_ref().is_some_and(|r| r.path == root.path);
                     let pick = root.clone();
-                    root_tab(SharedString::from(format!("create-root-{n}")), root.name.clone(), on, self.compact, cx).disabled(self.locked)
+                    root_tab(SharedString::from(format!("create-root-{n}")), root.name.clone(), on, cx).disabled(self.locked)
                         .tooltip(root.path.clone())
                         .on_click(cx.listener(move |this, _, _, cx| this.select_root(pick.clone(), cx)))
                         .into_any_element()
@@ -1209,7 +1209,7 @@ impl FolderPicker {
         let relative_path = rel_path(&root.path, &entry.path);
         let display_path = if self.global_search(cx) { format!("{} · {relative_path}", root.name) } else { relative_path };
         let id = SharedString::from(format!("create-folder-{}", entry.path));
-        let row = folder_button(id, on, true, cx);
+        let row = folder_button(id, on, cx);
         // A linha da lista virtual não estica sozinha como o filho da coluna esticava.
         // O ponteiro que passa leva o realce: teclado e mouse nunca acendem duas linhas.
         Some(div().w_full().flex().items_center().gap(px(4.)).pb(px(2.))
@@ -1218,7 +1218,7 @@ impl FolderPicker {
             }))
             .child(row.when(active, |el| el.bg(theme::hover())).disabled(self.locked).flex_1().min_w_0().h_auto().px(px(10.)).accessibility_label(entry.name.clone()).selected(on)
                 .child(folder_content(FolderLine { name: entry.name.clone(), path: display_path, git: entry.is_git,
-                    claude_md: entry.has_claude_md, time: entry.mtime.map(folder_time) }, on, true))
+                    claude_md: entry.has_claude_md, time: entry.mtime.map(folder_time) }, on))
                 .on_click(cx.listener(move |this, _, _, cx| this.pick_folder(pick_root.clone(), pick.clone(), cx))))
             .child(Button::new(SharedString::from(format!("create-open-{}", entry.path))).ghost().small().flex_shrink_0().disabled(self.locked)
                 .icon(IconName::ChevronRight).accessibility_label(tr("create_open").replace("{nome}", &entry.name))

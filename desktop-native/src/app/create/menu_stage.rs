@@ -662,8 +662,13 @@ pub(super) fn heading(staged: bool, title: String, body: String, leaving: Option
 /// O cartão de uma escolha; `on`: quanto do destaque dela. Quem recebe o clique é a `card_head` dentro dele.
 pub(super) fn card(on: f32) -> Div {
     div().relative().flex_shrink_0().mb(px(7.)).rounded(px(12.)).border_1().border_color(theme::border()).bg(theme::text().opacity(0.035))
-        .when(on > 0.01, |el| el.child(div().absolute().left(px(-1.)).top(px(-1.)).right(px(-1.)).bottom(px(-1.)).rounded(px(12.)).opacity(on)
-            .border(px(1.5)).border_color(theme::accent()).bg(theme::accent().opacity(0.15))))
+        .children(chosen_outline(on, 12.))
+}
+
+/// O contorno da escolhida, por cima da borda do cartão; `on`: quanto dele já entrou.
+pub(in crate::app) fn chosen_outline(on: f32, radius: f32) -> Option<Div> {
+    (on > 0.01).then(|| div().absolute().left(px(-1.)).top(px(-1.)).right(px(-1.)).bottom(px(-1.)).rounded(px(radius)).opacity(on)
+        .border(px(1.5)).border_color(theme::accent()).bg(theme::accent().opacity(0.15)))
 }
 
 pub(super) fn card_head(id: impl Into<ElementId>, aria: String, disabled: bool) -> Stateful<Div> {
@@ -675,8 +680,13 @@ pub(super) fn pressable(el: Stateful<Div>, disabled: bool) -> Stateful<Div> { pr
 
 /// O mesmo com outro realce sob o ponteiro, para o que já tem fundo.
 pub(in crate::app) fn pressable_over(el: Stateful<Div>, disabled: bool, shade: f32) -> Stateful<Div> {
+    reachable(el, disabled).when(!disabled, |el| el.hover(move |el| el.bg(theme::text().opacity(shade))))
+}
+
+/// Só o teclado, o ponteiro e o apagado, para quem tem o próprio realce.
+pub(in crate::app) fn reachable(el: Stateful<Div>, disabled: bool) -> Stateful<Div> {
     if disabled { return el.opacity(0.45); }
-    el.focusable().tab_stop(true).cursor_pointer().hover(move |el| el.bg(theme::text().opacity(shade))).focus_visible(|el| el.shadow(vec![stage::halo(theme::accent_focus(), 0., 2., 0.)]))
+    el.focusable().tab_stop(true).cursor_pointer().focus_visible(|el| el.shadow(vec![stage::halo(theme::accent_focus(), 0., 2., 0.)]))
 }
 
 /// O quadrado à esquerda do cartão.

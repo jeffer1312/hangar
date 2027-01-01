@@ -394,7 +394,7 @@ mod task3_contract {
             let mut request=case["request"].clone(); request["args"]["cwd"]=json!(root);
             let mut expected=case["response"].clone();
             match id {
-                "G05-list-branches" => {expected["result"]["upstreams"]=json!({}); expected["result"]["main_base"]=json!(null);},
+                "G05-list-branches" => {expected["result"]["upstreams"]=json!({}); expected["result"]["unpushed"]=json!({}); expected["result"]["main_base"]=json!(null);},
                 "G09-folder-status" => expected["result"]["toplevel"]=json!(root),
                 "F06-resolver" => for path in ["ação.txt","sub/ação.txt"] {expected["result"]["ok"][path]["real"]=json!(root.join("sub/ação.txt"));},
                 "G07-git-log" => expected["result"][0]["rel"]=json!(g(&root,&["log","-1","--format=%ar"]).trim()),
@@ -479,7 +479,7 @@ mod task3_contract {
         let short = g(root, &["rev-parse", "--short", "HEAD"]).trim().to_owned();
         // A API original com Rust publica HEAD; o assert isolado Python de null não rege esta rota.
         assert_eq!(op(root, "list_branches", json!({})), json!({"current":"HEAD",
-            "branches":[format!("(HEAD detached at {short})"),"main","feature"],"remotes":[],"dirty":true,"elsewhere":{},"upstreams":{},"main_base":null}));
+            "branches":[format!("(HEAD detached at {short})"),"main","feature"],"remotes":[],"dirty":true,"elsewhere":{},"upstreams":{},"unpushed":{},"main_base":null}));
     }
 
     #[test]
@@ -1139,6 +1139,19 @@ mod task3_contract {
     }
 }
 
+/// Commits só locais numa branch em dia com a remota vêm à parte: cliente antigo trata `upstreams` como remota mais nova.
+#[test]
+fn a_branch_with_only_unpublished_commits_is_listed_apart() {
+    let (_base, root, repo, _) = failing_add_repo();
+    git(&repo, &["remote", "add", "origin", root.join("origin").to_str().unwrap()]);
+    git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(&repo, &["config", "branch.main.remote", "origin"]);
+    git(&repo, &["config", "branch.main.merge", "refs/heads/main"]);
+    git(&repo, &["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "b"]);
+    let info = op(&repo, "list_branches", json!({}));
+    assert_eq!((&info["upstreams"], &info["unpushed"]), (&json!({}), &json!({"main": {"upstream": "origin/main", "ahead": 1}})));
+}
+
 /// Branch local atrás da remota: a lista diz quanto, e a worktree nova parte da remota sem herdar o upstream dela.
 #[test]
 fn new_worktree_starts_from_the_upstream_of_a_stale_branch() {
@@ -1161,16 +1174,19 @@ fn new_worktree_starts_from_the_upstream_of_a_stale_branch() {
     assert_eq!(info["upstreams"], json!({"main": {"upstream": "origin/main", "ahead": 1, "behind": 1}}));
 
     assert_eq!(info["main_base"], "origin/main");
-    // Com trabalho mais novo na `develop` do remoto, é dela que se parte; parada atrás da principal, não.
-    let dated = |date: &str| {
-        let out = git_command(&repo, &["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit-tree", "HEAD^{tree}", "-m", date])
-            .env("GIT_COMMITTER_DATE", date).env("GIT_AUTHOR_DATE", date).output().unwrap();
-        assert!(out.status.success());
+    // A `develop` do remoto com trabalho não lançado vale mesmo com uma correção mais nova na principal; abandonada ou já lançada, não.
+    let output = |args: &[&str], date: &str| {
+        let out = git_command(&repo, args).env("GIT_COMMITTER_DATE", date).env("GIT_AUTHOR_DATE", date).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8(out.stdout).unwrap().trim().to_owned()
     };
-    for (date, wanted) in [("2100-01-01T00:00:00Z", "origin/develop"), ("2001-01-01T00:00:00Z", "origin/main")] {
-        git(&repo, &["update-ref", "refs/remotes/origin/develop", &dated(date)]);
-        assert_eq!(op(&repo, "list_branches", json!({}))["main_base"], wanted);
+    let released: i64 = output(&["log", "-1", "--format=%ct", "origin/main"], "").parse().unwrap();
+    let day = 24 * 60 * 60;
+    let unreleased = |at: i64| output(&["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit-tree", "origin/main^{tree}", "-m", "develop"], &format!("@{at} +0000"));
+    for (develop, wanted) in [(unreleased(released + day), "origin/develop"), (unreleased(released - day), "origin/develop"),
+        (unreleased(released - 400 * day), "origin/main"), ("origin/main".to_owned(), "origin/main")] {
+        git(&repo, &["update-ref", "refs/remotes/origin/develop", &develop]);
+        assert_eq!(op(&repo, "list_branches", json!({}))["main_base"], wanted, "{develop}");
     }
     git(&repo, &["update-ref", "-d", "refs/remotes/origin/develop"]);
 

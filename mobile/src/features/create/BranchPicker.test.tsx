@@ -325,6 +325,15 @@ describe('BranchPicker', () => {
     } finally { folder.action = () => Promise.resolve(folder.git); }
   });
 
+  it('leitura do Git que falha na abertura, e impede o fetch, avisa já na página do desenho', async () => {
+    folder.gitFails = true;
+    try {
+      const { el } = await mount();
+      expect(el.querySelector('[aria-label="nova"]')).toBeTruthy();
+      expect(el.textContent).toContain('sem rede');
+    } finally { folder.gitFails = false; }
+  });
+
   it('Pull atualiza a situação e diz com qual remota ficou igual', async () => {
     const calls: string[] = [];
     folder.action = (action) => { calls.push(action); return Promise.resolve(action === 'pull' ? { ...GIT, behind: 0 } : GIT); };

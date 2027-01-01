@@ -1,7 +1,7 @@
 //! O seletor no menu de pasta da conversa nova e do aceite de par: a busca, as raízes em pílulas, as linhas em cartão (tocar escolhe,
 //! "Abrir" entra) e "Usar". O caminho no alto, com a máquina, é desenhado por quem abre o menu (`create/menu_stage.rs`).
 use super::*;
-use crate::app::create::{ListMotion, found_in, pressable_over};
+use crate::app::create::{ListMotion, choice, chosen_outline, found_in, pressable_over, reachable};
 use crate::app::main_machine::stage;
 use gpui_kit::{HighlightStyle, StyledText, component::tooltip::Tooltip};
 
@@ -31,8 +31,7 @@ impl FolderPicker {
     pub(in crate::app) fn levels(&self, to: Option<&str>) -> Vec<Level> {
         let Some(root) = &self.root else { return Vec::new() };
         levels_of(root, to.unwrap_or(&self.dir)).into_iter().map(|(name, path)| {
-            let copy = || self.repos.ok().is_some_and(|repos| repos.iter().flat_map(|repo| &repo.worktrees).any(|copy| recents::same_path(&copy.path, &path)));
-            Level { git: self.git_seen.contains(&path) || copy(), name, path }
+            Level { git: self.git_seen.contains(&path) || self.copy_paths.contains(&super::super::worktrees::cmp_path(&path)), name, path }
         }).collect()
     }
 
@@ -127,19 +126,15 @@ impl FolderPicker {
             }));
         let card = div().relative().size_full().rounded(px(11.)).border_1().border_color(theme::border()).bg(theme::text().opacity(if active { 0.09 } else { 0.035 }))
             .flex().items_center().gap(px(8.)).pr(px(6.))
-            .when(on > 0.01, |el| el.child(div().absolute().left(px(-1.)).top(px(-1.)).right(px(-1.)).bottom(px(-1.)).rounded(px(11.)).opacity(on)
-                .border(px(1.5)).border_color(theme::accent()).bg(theme::accent().opacity(0.15))));
+            .children(chosen_outline(on, 11.));
         (row, card)
     }
 
     /// A parte da linha que escolhe a pasta, com o caminho inteiro na dica.
     fn menu_pick(&self, id: String, aria: String, on: bool, path: &str) -> Stateful<Div> {
         let tip = path.to_owned();
-        div().id(SharedString::from(id)).relative().role(Role::RadioButton).aria_toggled(if on { Toggled::True } else { Toggled::False }).aria_label(aria)
+        reachable(div().id(SharedString::from(id)).relative().role(Role::RadioButton).aria_toggled(if on { Toggled::True } else { Toggled::False }).aria_label(aria), self.locked)
             .flex_1().min_w_0().h_full().pl(px(10.)).rounded(px(10.)).flex().items_center().gap(px(12.))
-            .map(|el| if self.locked { el.opacity(0.45) } else {
-                el.focusable().tab_stop(true).cursor_pointer().focus_visible(|el| el.shadow(vec![stage::halo(theme::accent_focus(), 0., 2., 0.)]))
-            })
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
     }
 
@@ -227,13 +222,10 @@ impl FolderPicker {
     fn menu_use(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let off = self.dir.is_empty() || self.locked;
         let label = Some(basename(&self.dir)).filter(|name| !name.is_empty()).map_or_else(|| tr("create_use_folder"), |name| tr("create_use_named").replace("{nome}", name));
-        div().id("new-chat-use-folder").role(Role::Button).aria_label(label.clone()).flex_shrink_0().mt(px(8.)).w_full().h(px(40.)).px(px(14.)).rounded(px(11.))
+        reachable(div().id("new-chat-use-folder").role(Role::Button).aria_label(label.clone()), off).flex_shrink_0().mt(px(8.)).w_full().h(px(40.)).px(px(14.)).rounded(px(11.))
             .bg(stage::accent_fill()).flex().items_center().justify_center().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::on_accent())
             .child(div().min_w_0().truncate().child(label))
-            .map(|el| if off { el.opacity(0.45) } else {
-                el.focusable().tab_stop(true).cursor_pointer().hover(|el| el.opacity(0.92)).focus_visible(|el| el.shadow(vec![stage::halo(theme::accent_focus(), 0., 2., 0.)]))
-                    .on_click(cx.listener(|this, _, _, cx| this.choose(this.dir.clone(), cx)))
-            })
+            .when(!off, |el| el.hover(|el| el.opacity(0.92)).on_click(cx.listener(|this, _, _, cx| this.choose(this.dir.clone(), cx))))
     }
 
     /// As outras entradas: criar uma pasta aqui, digitar o caminho e o seletor deste computador.

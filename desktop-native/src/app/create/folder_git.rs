@@ -15,9 +15,6 @@ pub(super) struct FolderGit {
     #[serde(default)] sessions: Vec<String>,
 }
 
-/// Até quantos segundos um fetch ainda é "agora".
-const JUST_FETCHED: f64 = 120.;
-
 impl FolderGit {
     fn diverged(&self) -> bool { self.ahead.unwrap_or(0) > 0 && self.behind.unwrap_or(0) > 0 }
 }
@@ -45,13 +42,15 @@ pub(super) struct GitPanel {
     /// A troca (ou criação que troca) parada esperando a confirmação por causa das sessões na pasta.
     confirm: Option<(GitAction, String)>,
     create_tab: bool,
-    /// O menu de branch na página do Git da pasta.
-    branching: bool,
     /// Base da branch nova; vazia é a atual.
     base: String,
     checkout: bool,
     /// Pasta que já ganhou o fetch automático desta abertura.
     fetched: Option<String>,
+    /// As remotas foram lidas nesta abertura do menu. A data do último fetch não serve: ela muda mesmo quando ele falha.
+    updated: bool,
+    /// Por que o último fetch não trouxe as remotas.
+    fetch_error: Option<String>,
 }
 
 /// O resumo da pílula: atrás, à frente e alterações; sem nada disso, "Atualizada" (ou só "Git" sem remota).
@@ -113,6 +112,7 @@ impl NewSession {
         let mut status = std::mem::take(&mut self.git.status);
         status.value = None;
         self.git = GitPanel { status, ..Default::default() };
+        self.page = menu_stage::Page::Menu;
     }
 
     /// "Sem projeto" não tem git: a resposta pendente da pasta anterior não pode entrar nele.
@@ -123,7 +123,7 @@ impl NewSession {
 
     /// Abrir o painel busca as remotas uma vez por pasta: é assim que se sabe se ela está atualizada.
     pub(super) fn git_opened(&mut self, cx: &mut Context<Self>) {
-        self.git.branching = false;
+        self.git.updated = false;
         if self.picked.is_some() && self.git.fetched != self.picked && self.git.status.ok().is_some_and(|g| g.repo) {
             self.git.fetched = self.picked.clone();
             self.git_act(GitAction::Fetch, String::new(), false, cx);
@@ -145,6 +145,7 @@ impl NewSession {
             GitAction::Fetch | GitAction::Pull => {}
         }
         (self.git.busy, self.git.note, self.git.confirm) = (Some(action), None, None);
+        if action == GitAction::Fetch { self.git.fetch_error = None; }
         self.request(cx, move |api, send| Box::pin(async move {
             let result = api.server_send(reqwest::Method::POST, &["fs", "git", action.route()], Some(body), 150).await;
             send(CreateReply::GitDone(action, branch, result)).await
@@ -210,6 +211,7 @@ impl NewSession {
                             GitAction::Switch => tr("folder_git_switched").replace("{branch}", &current),
                             GitAction::Create => tr("folder_git_created").replace("{branch}", &branch),
                         };
+                        if matches!(action, GitAction::Fetch | GitAction::Pull) { (self.git.updated, self.git.fetch_error) = (true, None); }
                         if action == GitAction::Create {
                             self.git_name.update(cx, |input, cx| input.set_value("", window, cx));
                             self.git.base = String::new();
@@ -234,6 +236,13 @@ impl NewSession {
                         self.load_git(cx);
                     }
                 }
+                if action == GitAction::Fetch {
+                    self.git.fetch_error = match &self.git.note {
+                        Some(GitNote::Failed(text)) => Some(text.clone()),
+                        Some(GitNote::Refused(code)) => Some(refusal_text(code, self.git.status.ok())),
+                        _ => None,
+                    };
+                }
             }
             CreateReply::GitElsewhere(text) => {
                 (self.git.busy, self.git.note) = (None, Some(GitNote::Failed(text)));
@@ -255,18 +264,19 @@ impl NewSession {
         Some((label, self.git.status.loading && self.git.status.value.is_none()))
     }
 
-    /// O menu de branch está na página do Git da pasta.
-    pub(super) fn git_branching(&self) -> bool { self.git.branching }
-
-    pub(super) fn open_git_page(&mut self) { self.git.branching = true; }
-
     /// Quantos arquivos da pasta têm alteração não commitada, já lidos.
     pub(super) fn git_changes(&self) -> Option<u64> { self.git.status.ok().map(|git| git.dirty) }
 
-    /// As remotas acabaram de ser buscadas, e o que se diz delas é de agora.
-    pub(super) fn fetched_now(&self) -> bool {
-        let now = chrono::Local::now().timestamp() as f64;
-        self.git.status.ok().and_then(|git| git.last_fetch).is_some_and(|at| now - at < JUST_FETCHED)
+    /// As remotas foram lidas nesta abertura, e o que se diz delas é de agora.
+    pub(super) fn fetched_now(&self) -> bool { self.git.updated }
+
+    /// O que não deu para ler do Git da pasta ou das remotas, para quem não entrou em "Git desta pasta".
+    pub(super) fn git_warning(&self) -> Option<String> {
+        let (source, error) = match (self.git.status.failed(), &self.git.fetch_error) {
+            (Some(error), _) => ("folder_git_label", error),
+            (None, error) => ("folder_git_fetch", error.clone()?),
+        };
+        Some(format!("{}: {error}", tr(source)))
     }
 
     /// O alto da página do Git: a pasta, a branch, a situação dela, Fetch, Pull e os avisos da última ação. Lendo, linhas
@@ -310,7 +320,7 @@ impl NewSession {
     pub(super) fn render_git_page(&self, cx: &mut Context<Self>) -> Div {
         let dirty = self.checkout.ok().and_then(Option::as_ref).is_some_and(|checkout| checkout.dirty);
         let page = menu_stage::pane().gap(px(6.))
-            .child(Self::page_head("new-chat-git-back", tr_shared("new_chat_where_git", &[]), |this| this.git.branching = false, cx))
+            .child(Self::page_head("new-chat-git-back", tr_shared("new_chat_where_git", &[]), cx))
             .children(self.render_git_head(cx))
             .when(dirty, |el| el.child(worktree_warning(tr("create_checkout_dirty")).px(px(8.))));
         let Some(git) = self.git.status.ok().filter(|git| git.repo).cloned() else { return page };

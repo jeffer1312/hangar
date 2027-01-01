@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement, forwardRef, StrictMode, useEffect, useImperativeHandle, useState, type ReactNode } from 'react';
+import { act, createElement, forwardRef, StrictMode, useEffect, useImperativeHandle, useRef, useState, type ReactNode } from 'react';
 import { createRoot as createReactRoot, type Root } from 'react-dom/client';
 import { Keyboard } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -121,8 +121,11 @@ vi.mock('../ditado/useDitado', () => ({ useDitado: ({ onFim }: { onFim: (file: F
   } };
 } }));
 vi.mock('../../ui/AnchoredPanel', () => ({
-  AnchoredPanel: ({ open, children, label, onClose }: { open: boolean; children: ReactNode; label: string; onClose: () => void }) => open
-    ? createElement('div', { 'data-testid': 'folder-panel', 'aria-label': label }, children, createElement('button', { onClick: onClose, 'aria-label': 'close-panel' })) : null,
+  AnchoredPanel: ({ open, children, label, onClose, onDismissed }: { open: boolean; children: ReactNode; label: string; onClose: () => void; onDismissed?: () => void }) => {
+    const was = useRef(open);
+    useEffect(() => { if (was.current && !open) onDismissed?.(); was.current = open; }, [open]);
+    return open ? createElement('div', { 'data-testid': 'folder-panel', 'aria-label': label }, children, createElement('button', { onClick: onClose, 'aria-label': 'close-panel' })) : null;
+  },
 }));
 vi.mock('./CwdPicker', async (original) => {
   const { CwdPicker } = await original<typeof import('./CwdPicker')>();
@@ -616,6 +619,61 @@ describe('CreateSessionSheet Codex', () => {
     expect(container.textContent).toContain('native_new_chat_machine_suggested');
   });
 
+  it('com a folha de pasta aberta, a sugestão de máquina espera a folha terminar de descer', async () => {
+    calls.target = { id: 'server-c', label: 'Servidor C', baseUrl: 'https://c.local', token: 'token-c' };
+    const pending = Promise.withResolvers<{ serverId: string; text: string } | null>();
+    calls.placement.mockReturnValue(pending.promise);
+    const { container } = await renderSheet(false, false);
+    await openFolder(container);
+    await settle();
+    const sheet = folderSheet(container);
+    expect(sheet).toBeTruthy();
+    await act(async () => pending.resolve({ serverId: 'server-c', text: 'motivo-fixture' }));
+    expect(folderSheet(container)).toBe(sheet);
+    calls.holdDismiss = true;
+    await act(async () => button(container, 'drag-sheet')!.click());
+    expect(button(container, 'native_new_chat_machine: Servidor B')).toBeTruthy();
+    await flushDismiss();
+    await settle();
+    expect(button(container, 'native_new_chat_machine: Servidor C')).toBeTruthy();
+  });
+
+  it('pasta escolhida na folha vence a sugestão de máquina que chegou com ela aberta', async () => {
+    calls.target = { id: 'server-c', label: 'Servidor C', baseUrl: 'https://c.local', token: 'token-c' };
+    const pending = Promise.withResolvers<{ serverId: string; text: string } | null>();
+    calls.placement.mockReturnValue(pending.promise);
+    const { container } = await renderSheet(false, false);
+    await openFolder(container);
+    await settle();
+    await act(async () => pending.resolve({ serverId: 'server-c', text: 'motivo-fixture' }));
+    await act(async () => useFolderButton(container)!.click());
+    await settle();
+    expect(folderSheet(container)).toBeNull();
+    expect(button(container, 'native_new_chat_machine: Servidor B')).toBeTruthy();
+  });
+
+  it('com a folha de pasta aberta, a rota nova da mesma máquina só entra depois que ela desce', async () => {
+    calls.target = { id: 'server-c', label: 'Servidor C', baseUrl: 'https://c.local', token: 'token-c' };
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    const draw = () => act(async () => root.render(createElement(CreateSessionSheet, { initial: { server: 'server-c' } })));
+    await draw();
+    await settle();
+    await openFolder(container);
+    await settle();
+    const sheet = folderSheet(container);
+    expect(sheet).toBeTruthy();
+    calls.providers.mockClear();
+    calls.target = { ...calls.target, baseUrl: 'https://c.connect' };
+    await draw();
+    await settle();
+    expect(folderSheet(container)).toBe(sheet);
+    expect(calls.providers).not.toHaveBeenCalled();
+    await act(async () => button(container, 'drag-sheet')!.click());
+    await settle();
+    expect(calls.providers.mock.calls[0]?.[0]).toMatchObject({ id: 'server-c', baseUrl: 'https://c.connect' });
+  });
+
   it('aberta pelo assistente com um motor, só cria depois de o motor chegar', async () => {
     let deliver: (value: { motores: Record<string, { label: string; model: string }> }) => void = () => {};
     calls.engines.mockReturnValue(new Promise((resolve) => { deliver = resolve; }));
@@ -747,6 +805,33 @@ describe('CreateSessionSheet Codex', () => {
     expect(container.querySelector('[testid="choice-sheet"]')).toBeNull();
     await send(container);
     expect(calls.create).toHaveBeenCalledWith(server, expect.objectContaining({ new_branch: true, base: 'origin/main' }));
+  });
+
+  it('a base escolhida para a cópia nova continua depois de passar por uma cópia que já existe', async () => {
+    calls.branches.mockResolvedValue({ main_base: 'origin/main', current: 'main', branches: ['main', 'develop'], remotes: [], dirty: false });
+    calls.worktrees.mockResolvedValue([{ repo: '/repo', worktrees: [{ path: '/repo-copia', repo: '/repo', exists: true, branch: 'copia', base: 'main',
+      main_branch: 'main', merged: false, ahead: 0, dirty: 0, ignored: [], sessions: [], closed: 0 }] }]);
+    const { container } = await renderSheet(false, false);
+    const pill = () => [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.getAttribute('aria-label')?.startsWith('native_create_checkout_branch'))!;
+    const tap = async (label: string) => {
+      const found = button(container.querySelector<HTMLElement>('[testid="choice-sheet"]')!, label);
+      expect(found, label).toBeTruthy();
+      await act(async () => found!.click());
+      await settle();
+    };
+    await act(async () => pill().click());
+    await settle();
+    await tap('native_where_new');
+    await tap(`${m.new_chat_where_base()} main`);
+    await tap('develop');
+    await tap('native_where_existing');
+    await tap('repo-copia');
+    await tap('native_where_new');
+    await tap('new_chat_sheet_done');
+    await settle();
+    expect(pill().getAttribute('aria-label')).toBe('native_create_checkout_branch: copy_of:develop');
+    await send(container);
+    expect(calls.create).toHaveBeenCalledWith(server, expect.objectContaining({ new_branch: true, base: 'develop' }));
   });
 
   it('a conta escolhida vale no toque e a folha se fecha sozinha', async () => {

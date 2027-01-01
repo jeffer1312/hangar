@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { FOLDER_PICK_MS } from './ChoiceStage';
+import { SearchMatch } from './ChoiceParts';
 import { CwdPicker } from './CwdPicker';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -25,6 +26,7 @@ let root: Root;
 let el: HTMLDivElement;
 const onPick = vi.fn();
 const onDone = vi.fn();
+const onStay = vi.fn();
 const find = (label: string) => [...el.querySelectorAll('button')].find((button) => button.getAttribute('aria-label') === label);
 const tap = async (label: string) => {
   expect(find(label), label).toBeTruthy();
@@ -38,7 +40,7 @@ const type = (label: string, text: string) => act(async () => {
 const openLabel = (nome: string) => m.native_create_open({ nome });
 const useLabel = (nome: string) => m.native_create_use_named({ nome });
 const render = (selected: string | null = null) => act(async () => root.render(createElement(CwdPicker, {
-  server, onPick, onDone, selected, autoSelect: false, machine: { name: 'gyn', icon: 'Laptop' },
+  server, onPick, onDone, onStay, selected, autoSelect: false, machine: { name: 'gyn', icon: 'Laptop' },
 })));
 
 beforeEach(() => {
@@ -47,6 +49,7 @@ beforeEach(() => {
   calls.scan.mockReset().mockImplementation(async (_server: unknown, _root: string, path: string) => ({ entries: folders[path] ?? [] }));
   onPick.mockReset();
   onDone.mockReset();
+  onStay.mockReset();
   el = document.createElement('div');
   root = createRoot(el);
 });
@@ -134,4 +137,46 @@ it('com o teclado aberto o palco cede o lugar e a busca fica', async () => {
   await render();
   expect(hidden(openLabel('casa'))).toBe(true);
   expect(hidden(m.native_create_search())).toBe(false);
+});
+
+it.each([
+  ['abrir uma pasta', () => tap(openLabel('fotos'))],
+  ['trocar de raiz', () => tap('docs')],
+  ['buscar', () => type(m.native_create_search(), 'fo')],
+] as const)('depois de escolher, %s desiste do fechamento marcado', async (_name, keepGoing) => {
+  await render();
+  await tap('projetos');
+  expect(onStay).not.toHaveBeenCalled();
+  await keepGoing();
+  expect(onStay).toHaveBeenCalled();
+  expect(onDone).toHaveBeenCalledOnce();
+});
+
+it('o destaque da busca não liga para acento', () => {
+  act(() => root.render(createElement(SearchMatch, { label: 'feat/João-voz', search: 'joao' })));
+  expect(el.textContent).toBe('feat/João-voz');
+  expect(el.querySelector('span')!.textContent).toBe('João');
+});
+
+it('com pouca altura livre saem o palco e o título, e a lista, "Usar" e os atalhos continuam', async () => {
+  const resize = (height: number) => act(async () => {
+    const menu = el.querySelector('[testid="folder-menu"]')!;
+    const props = Object.entries(menu).find(([key]) => key.startsWith('__reactProps'))![1] as { onLayout: (event: unknown) => void };
+    props.onLayout({ nativeEvent: { layout: { width: 340, height } } });
+  });
+  const hidden = (node: HTMLElement) => {
+    for (let at: HTMLElement | null = node; at; at = at.parentElement) if (at.style.display === 'none') return true;
+    return false;
+  };
+  const title = () => [...el.querySelectorAll<HTMLElement>('[role="header"]')].find((one) => one.textContent === m.new_chat_folder_title())!;
+  await render();
+  await resize(700);
+  expect(hidden(title())).toBe(false);
+  for (const height of [450, 300]) {
+    await resize(height);
+    expect(hidden(title())).toBe(true);
+    for (const label of ['projetos', useLabel('casa'), m.arquivo_nova_pasta(), m.new_chat_folder_type()]) expect(hidden(find(label)!), label).toBe(false);
+  }
+  await resize(700);
+  expect(hidden(title())).toBe(false);
 });

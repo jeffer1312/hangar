@@ -11,8 +11,8 @@ import { ProviderGlyph, providerColor } from '../../ui/ProviderGlyph';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { useSettingsColors } from '../config/colors';
 import {
-  AnimatedPath, arc, bump, clamp, DASH, flow, IN_OUT, lengthOf, mix, OUT, Packet, pathOf, pointAt, SETTLE, TILE, TileBack, TileLight, useClock, usePacketLook, usePulse, useTo, WHOLE,
-  type Curve, type Point,
+  AnimatedPath, arc, bump, clamp, drawnPart, fitNodes, flow, IN_OUT, lengthOf, MAX_NODES, mix, OUT, Packet, pathOf, pointAt, SETTLE, sidePlaces, TILE, TileBack, TileLight, useClock,
+  usePacketLook, usePulse, useTo, Wire, type Curve, type Point,
 } from '../mainMachine/Stage';
 
 // Os palcos de máquina, conta, pasta e onde trabalhar, com as peças do palco da sincronização. Medidas e curvas do mock aprovado; a viagem
@@ -76,18 +76,12 @@ function StageNode({ style, exiting, light, glyph, name, nameWidth, size = NODE_
 function StageWire({ curve, on, lead, drawMs, drawn = false, dotted = true, clock }: {
   curve: Curve; on: boolean; lead: number; drawMs: number; drawn?: boolean; dotted?: boolean; clock: SharedValue<number>;
 }) {
-  const { theme } = useUnistyles();
-  const c = useSettingsColors();
-  const d = pathOf(curve);
   const length = lengthOf(curve);
   const seen = useTo(1, 400, 400);
   const draw = useTo(on ? 1 : 0, on ? drawMs : 200, lead, IN_OUT, drawn ? 1 : 0);
   const dots = useAnimatedProps(() => ({ strokeDashoffset: flow(clock.value), strokeOpacity: 0.55 * seen.value * (1 - draw.value) }));
-  const solid = useAnimatedProps(() => ({ strokeDashoffset: WHOLE - length * draw.value, strokeOpacity: draw.value > 0.002 ? 1 : 0 }));
-  return <>
-    {dotted ? <AnimatedPath d={d} stroke={c.accentText} strokeWidth={1.7} strokeDasharray={DASH} animatedProps={dots} /> : null}
-    <AnimatedPath d={d} stroke={theme.tokens.accent.base} strokeWidth={2.7} strokeDasharray={[WHOLE, WHOLE]} animatedProps={solid} />
-  </>;
+  const solid = useAnimatedProps(() => drawnPart(length, draw.value));
+  return <Wire d={pathOf(curve)} dots={dotted ? dots : undefined} dotsWidth={1.7} solid={solid} width={2.7} />;
 }
 
 // ---- Máquina ----
@@ -123,12 +117,10 @@ export function MachineStage({ machines, active }: { machines: readonly StageSto
 function MachineScene({ sides, active, trip, width }: { sides: StageStop[]; active: string; trip: number; width: number }) {
   const still = useReducedMotion();
   const clock = useStageClock();
-  const alone = sides.length < 2;
-  const hub = { x: width * (alone ? 0.7 : 0.5), y: NODE_Y };
-  const spots = sides.map((_, index): Point => ({ x: width * (alone ? 0.3 : index ? 0.8 : 0.2), y: NODE_Y }));
+  const { hub, spots, gap: between } = sidePlaces(sides.length, width, NODE_Y);
   const curves = spots.map((spot) => arc(hub, spot, REACH));
   const picked = sides.findIndex(({ id }) => id === active);
-  const gap = width * (alone ? 0.4 : 0.3) - 6;
+  const gap = between - 6;
   return <>
     <Svg width={width} height={HEIGHT} style={styles.layer} fill="none" strokeLinecap="round">
       {sides.map((side, index) => <StageWire key={index} curve={curves[index]} on={index === picked} lead={trip ? 0 : 400} drawMs={trip ? WIRE_MS : 500} clock={clock} />)}
@@ -170,20 +162,16 @@ export interface StageAccount {
   color: string;
 }
 
-// ponytail: mais que isto não cabe na largura do celular; as outras aparecem só na lista.
-const MAX_ACCOUNTS = 8;
 const RING = 'M22 2H42A20 20 0 0 1 62 22V42A20 20 0 0 1 42 62H22A20 20 0 0 1 2 42V22A20 20 0 0 1 22 2';
 const RING_LENGTH = 80 + 40 * Math.PI;
 /** Até a conta acender; depois disto a folha fecha. */
 export const ACCOUNT_LIGHT_MS = 450;
 /** O uso enche ao abrir, no anel e na barrinha da linha. */
-export const fillDelay = (order: number) => 500 + Math.min(order, MAX_ACCOUNTS) * 100;
+export const fillDelay = (order: number) => 500 + Math.min(order, MAX_NODES) * 100;
 export const FILL_MS = 1100;
 
 export function AccountStage({ accounts: all, active }: { accounts: readonly StageAccount[]; active: string }) {
-  const chosen = all.find(({ id }) => id === active);
-  const kept = all.length > MAX_ACCOUNTS ? all.filter((one) => one !== chosen).slice(0, MAX_ACCOUNTS - (chosen ? 1 : 0)) : null;
-  const accounts = kept ? all.filter((one) => one === chosen || kept.includes(one)) : all;
+  const accounts = fitNodes(all, all.find(({ id }) => id === active));
   return <StageFrame>{(width) => {
     const gap = Math.min(0.23, 0.92 / accounts.length) * width;
     return accounts.map((account, index) => <AccountNode key={account.id} account={account} order={index} lit={account.id === active}
@@ -269,7 +257,6 @@ function FolderScene({ stops, width, onBack }: { stops: readonly PathStop[]; wid
 }
 
 function PathWire({ from, to, width, added }: { from: number; to: number; width: number; added: boolean }) {
-  const { theme } = useUnistyles();
   const still = useReducedMotion();
   const [late] = useState(added);
   const start = useTo(from, REFLOW_MS, 0, IN_OUT, from);
@@ -277,11 +264,11 @@ function PathWire({ from, to, width, added }: { from: number; to: number; width:
   const draw = useTo(1, late ? 450 : 500, late ? 350 : 400, IN_OUT);
   const props = useAnimatedProps(() => {
     const curve = arc({ x: start.value * width, y: NODE_Y }, { x: end.value * width, y: NODE_Y }, REACH);
-    return { d: pathOf(curve), strokeDashoffset: WHOLE - lengthOf(curve) * draw.value, strokeOpacity: draw.value > 0.002 ? 1 : 0 };
+    return { d: pathOf(curve), ...drawnPart(lengthOf(curve), draw.value) };
   });
   return <Animated.View exiting={still ? undefined : FadeOut.duration(200)} pointerEvents="none" style={styles.layer}>
     <Svg width={width} height={HEIGHT} fill="none" strokeLinecap="round">
-      <AnimatedPath stroke={theme.tokens.accent.base} strokeWidth={2.7} strokeDasharray={[WHOLE, WHOLE]} animatedProps={props} />
+      <Wire solid={props} width={2.7} />
     </Svg>
   </Animated.View>;
 }

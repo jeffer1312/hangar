@@ -13,7 +13,7 @@ mod shortcuts;
 
 use super::*;
 use choices::{AccountDone, Catalog, Jev, Motor, QuotaLine};
-pub(in crate::app) use menu_stage::{ListMotion, RADIUS as MENU_RADIUS, WIDTH as MENU_WIDTH, pressable_over};
+pub(in crate::app) use menu_stage::{ListMotion, RADIUS as MENU_RADIUS, WIDTH as MENU_WIDTH, chosen_outline, pressable_over, reachable};
 pub(crate) use menu_stage::StageSample;
 pub(in crate::app) use menus::found_in;
 use resume::{ArchiveEntry, PreviewLine};
@@ -105,6 +105,8 @@ pub(super) struct Checkout { current: Option<String>, branches: Vec<String>, rem
     #[serde(default)] worktree_parent: Option<String>,
     /// Só as branches atrás da própria remota; servidor antigo não manda.
     #[serde(default)] upstreams: HashMap<String, Upstream>,
+    /// Em dia com a própria remota, mas com commits por publicar; servidor antigo não manda.
+    #[serde(default)] unpushed: HashMap<String, Upstream>,
     /// De onde um trabalho novo parte, com o remoto ("origin/main"); sem remoto ou em servidor antigo, nada.
     #[serde(default)] main_base: Option<String> }
 
@@ -112,7 +114,7 @@ pub(super) struct Checkout { current: Option<String>, branches: Vec<String>, rem
 pub(super) struct Elsewhere { path: String, #[serde(default)] main: bool }
 
 #[derive(Clone, Debug, Deserialize)]
-pub(super) struct Upstream { upstream: String, ahead: u64, behind: u64 }
+pub(super) struct Upstream { upstream: String, ahead: u64, #[serde(default)] behind: u64 }
 
 /// "em <pasta>" ao lado da branch aberta em outra worktree.
 fn elsewhere_hint(checkout: &Checkout, branch: &str) -> Option<String> {
@@ -136,6 +138,13 @@ fn default_base(c: &Checkout) -> Option<String> {
     let same_name = c.upstreams.get(&base).filter(|up| up.upstream.ends_with(&format!("/{base}")));
     Some(same_name.map(|up| up.upstream.clone()).unwrap_or(base))
 }
+
+/// A branch aberta na pasta, como a pessoa a lê.
+fn open_branch(c: &Checkout) -> String { c.current.clone().unwrap_or_else(|| tr("create_checkout_current")) }
+
+/// O nome automático da branch no compacto e de que leituras ele saiu: o menu o pede a cada quadro, e achar um livre passa por
+/// todas as sessões e branches.
+struct AutoBranch { folder: Option<String>, read: [(u64, bool); 2], name: String }
 
 fn local_branches(c: &Checkout) -> impl Iterator<Item = &String> {
     c.current.iter().chain(c.branches.iter().filter(|b| c.current.as_ref() != Some(*b)))
@@ -236,7 +245,7 @@ pub(crate) fn worktree_warning(text: String) -> Div {
 /// A branch local e os commits só dela que a worktree não leva ao partir da remota.
 fn commits_left_out<'a>(c: &'a Checkout, base: &str) -> Option<(&'a str, u64)> {
     // A primeira que segue essa remota responde: outra local com a mesma remota nunca entraria nessa base.
-    local_branches(c).find_map(|b| c.upstreams.get(b).filter(|u| u.upstream == base).map(|u| (b.as_str(), u.ahead)))
+    local_branches(c).find_map(|b| c.upstreams.get(b).or_else(|| c.unpushed.get(b)).filter(|u| u.upstream == base).map(|u| (b.as_str(), u.ahead)))
         .filter(|(_, ahead)| *ahead > 0)
 }
 
@@ -629,11 +638,12 @@ pub(in crate::app) struct NewSession {
     worktrees: Remote<Vec<super::worktrees::WorktreeStatus>>,
     /// A worktree existente escolhida na pílula de branch: a sessão nasce nela.
     existing: Option<String>,
-    /// O menu de branch na página das worktrees que já existem, e nela as de subagente abertas.
-    picking: bool,
+    /// A página aberta no menu de onde o agente trabalha, e na das worktrees que já existem as de subagente abertas.
+    page: menu_stage::Page,
     agents_open: bool,
-    /// A página de qual branch a worktree nova parte aberta no menu.
-    base_open: bool,
+    /// Onde está a lista de bases, que só monta as linhas à vista.
+    base_scroll: gpui_kit::component::VirtualListScrollHandle,
+    auto_branch: std::cell::RefCell<Option<AutoBranch>>,
     /// Pasta e worktree pedidas de fora (página de worktrees) antes de as raízes chegarem.
     preset: Option<(String, Option<String>)>,
     /// A worktree nasce numa branch nova, criada a partir de `base`; o nome vazio vira o nome da sessão.
@@ -849,7 +859,7 @@ impl NewSession {
         let mut dialog = Self {
             link, purpose: SessionDialogPurpose::Create, transfer_blocked: false, compact: false, pair: false, pair_name: String::new(), scheduled: false, scheduled_template: None, scheduled_original: None, scheduled_changed: HashSet::new(), menu: Default::default(), access_open: false, menu_query, menu_focus: cx.focus_handle().tab_stop(true), motion: Default::default(), central: false, favorites: None, offers: Default::default(), servers: Remote::default(),
             picker, picked: None, enter_repeat: false, create_when_ready: false, account_mode: Default::default(), send_after_agy: false, send_waiting: false, agy_send_ready: false,
-            checkout: Remote::default(), branch: String::new(), worktrees: Remote::default(), existing: None, picking: false, agents_open: false, base_open: false,
+            checkout: Remote::default(), branch: String::new(), worktrees: Remote::default(), existing: None, page: menu_stage::Page::Menu, agents_open: false, base_scroll: gpui_kit::component::VirtualListScrollHandle::new(), auto_branch: Default::default(),
             preset: None, new_branch: false, base: String::new(), new_branch_name,
             git: Default::default(), git_name,
             sessions: Remote::default(), same_folder: false, name, provider: "claude", provider_touched: false, providers: Remote::default(), configs: Remote::default(),
@@ -1062,7 +1072,7 @@ impl NewSession {
         self.branch.clear();
         (self.new_branch, self.base) = (false, String::new());
         (self.existing, self.preset) = (None, None);
-        (self.picking, self.agents_open) = (false, false);
+        (self.page, self.agents_open) = (menu_stage::Page::Menu, false);
         self.worktrees.reset();
         self.new_branch_name.update(cx, |input, cx| input.set_value("", window, cx));
         self.checkout.reset();
@@ -1593,8 +1603,8 @@ impl NewSession {
             self.clear_git();
             let seq = self.worktrees.start();
             self.worktrees.finish(seq, Ok(Vec::new()));
-            (self.branch, self.new_branch, self.base, self.existing, self.base_open) = (String::new(), false, String::new(), None, false);
-            (self.picking, self.agents_open) = (false, false);
+            (self.branch, self.new_branch, self.base, self.existing) = (String::new(), false, String::new(), None);
+            (self.page, self.agents_open) = (menu_stage::Page::Menu, false);
             cx.notify();
             return;
         }
@@ -1602,8 +1612,7 @@ impl NewSession {
         let seq = self.checkout.start();
         if fresh {
             (self.checkout.value, self.branch, self.new_branch, self.base) = (None, String::new(), false, String::new());
-            (self.existing, self.base_open) = (None, false);
-            (self.picking, self.agents_open) = (false, false);
+            (self.existing, self.page, self.agents_open) = (None, menu_stage::Page::Menu, false);
             self.load_folder_worktrees(cx);
         }
         self.request(cx, move |api, send| Box::pin(async move {
@@ -2747,7 +2756,7 @@ impl NewSession {
             if !searches && menu != Menu::Mode { let focus = self.menu_focus.clone(); window.focus(&focus, cx); }
         }
         // O menu da máquina pode trazer também onde o agente trabalha: abre com o mesmo começo do de branch.
-        if open && (menu == Menu::Branch || menu == Menu::Machine && !self.no_project()) { (self.picking, self.base_open) = (false, false); self.git_opened(cx); }
+        if open && (menu == Menu::Branch || menu == Menu::Machine && !self.no_project()) { self.page = menu_stage::Page::Menu; self.git_opened(cx); }
         cx.notify();
     }
 
@@ -2852,7 +2861,7 @@ impl NewSession {
     pub(super) fn render_branch_pill(&self, cx: &mut Context<Self>) -> Option<Div> {
         // Branches que não vieram: o Git da pasta, com o erro e o tentar de novo, continua a um clique.
         let failed = self.checkout.value.as_ref().is_some_and(Result::is_err);
-        let text = self.branch_label().or_else(|| self.git_label().filter(|_| failed).map(|(git, _)| git)).filter(|_| !self.no_project())?;
+        let text = self.place_label(open_branch).or_else(|| self.git_label().filter(|_| failed).map(|(git, _)| git)).filter(|_| !self.no_project())?;
         let held = self.holds_branch(cx);
         let colors = if held { [theme::warning_text(), theme::warning_text(), theme::warning().opacity(0.14)] }
             else { [theme::muted(), theme::faint(), transparent_black()] };
@@ -2939,14 +2948,14 @@ impl NewSession {
         self.tags.get(&self.here_key())?.accounts.get(id)
     }
 
-    /// Onde o agente trabalha, curto, para a pílula de baixo; o texto completo da branch vai na dica. Sem Git, nada.
-    fn place_label(&self) -> Option<String> {
+    /// Onde o agente trabalha, curto: a cópia nova, a worktree escolhida ou, na própria pasta, o que `here` disser. Sem Git, nada.
+    fn place_label(&self, here: fn(&Checkout) -> String) -> Option<String> {
         match (self.checkout.loading, self.checkout.ok()) {
             (true, _) => Some(tr("create_checkout_loading")),
             (false, Some(Some(_))) if self.new_branch || !self.branch.is_empty() => Some(self.copy_label()),
             (false, Some(Some(_))) if self.existing.is_some() =>
                 Some(tr_shared("worktree_menu_pill_existente", &[("nome", self.existing.as_deref().map(basename).unwrap_or_default())])),
-            (false, Some(Some(_))) => Some(tr("new_chat_place_here")),
+            (false, Some(Some(checkout))) => Some(here(checkout)),
             _ => None,
         }
     }
@@ -2987,7 +2996,7 @@ impl NewSession {
             Some(choice) => (super::tags::machine_name(tag.as_ref(), &choice.label, &choice.address), choice.id.clone()),
             None => (super::tags::machine_name(tag.as_ref(), &self.server_label(), &self.link.api.identity()), self.machine_id()),
         };
-        let place = if central || self.no_project() { None } else { self.place_label() };
+        let place = if central || self.no_project() { None } else { self.place_label(|_| tr("new_chat_place_here")) };
         let text = place.map_or_else(|| machine.clone(), |place| format!("{machine} · {place}"));
         div().flex().items_center().gap(px(2.)).when(!central, |el| el.pt(px(2.)).pl(px(6.)))
             .child(mark_pill(Menu::Machine, open == Some(Menu::Machine), machine_mark(tag.as_ref(), &mark_id, 14.), text, None, tr("new_chat_where"),
@@ -3038,7 +3047,7 @@ impl NewSession {
         // O resumo do Git é da pasta: a worktree que parte da remota não está atrás dela.
         let from_upstream = self.new_branch && self.checkout.ok().and_then(Option::as_ref)
             .is_some_and(|c| !c.branches.contains(&self.chosen_base()));
-        match (self.branch_label(), self.git_label()) {
+        match (self.place_label(open_branch), self.git_label()) {
             (Some(branch), Some((_, false))) if from_upstream => Some(branch),
             (Some(branch), Some((git, false))) => Some(format!("{branch} · {git}")),
             (Some(branch), _) => Some(branch),
@@ -3050,18 +3059,6 @@ impl NewSession {
     fn copy_label(&self) -> String {
         let base = self.base_shown();
         if base.is_empty() { tr("new_chat_place_new") } else { tr_shared("new_chat_pill_copy", &[("branch", &base)]) }
-    }
-
-    /// O texto da pílula de branch (e do campo no formulário): a pasta principal, a worktree escolhida ou a nova.
-    fn branch_label(&self) -> Option<String> {
-        match (self.checkout.loading, self.checkout.ok()) {
-            (true, _) => Some(tr("create_checkout_loading")),
-            (false, Some(Some(_))) if self.new_branch || !self.branch.is_empty() => Some(self.copy_label()),
-            (false, Some(Some(_))) if self.existing.is_some() =>
-                Some(tr_shared("worktree_menu_pill_existente", &[("nome", self.existing.as_deref().map(basename).unwrap_or_default())])),
-            (false, Some(Some(checkout))) => Some(checkout.current.clone().unwrap_or_else(|| tr("create_checkout_current"))),
-            _ => None,
-        }
     }
 
     /// O mesmo menu da pílula de branch, no formulário: o Git da pasta, onde o agente trabalha e a troca de branch.
@@ -3190,9 +3187,14 @@ impl NewSession {
         if self.pair { return branch_from_name(&self.pair_name); }
         // No compacto a criação usa o nome único da sessão, que também pula as branches que já existem: a mesma regra aqui.
         if self.compact {
+            let read = [(self.sessions.seq, self.sessions.loading), (self.checkout.seq, self.checkout.loading)];
+            let known = self.auto_branch.borrow().as_ref().filter(|auto| auto.read == read && auto.folder == self.picked).map(|auto| auto.name.clone());
+            if let Some(name) = known { return name; }
             let mut taken: HashSet<String> = self.sessions.ok().into_iter().flatten().map(|s| s.name.clone()).collect();
             taken.extend(self.branch_names());
-            unique_name(self.picked.as_deref().map(basename).unwrap_or_default(), &taken)
+            let name = unique_name(self.picked.as_deref().map(basename).unwrap_or_default(), &taken);
+            self.auto_branch.replace(Some(AutoBranch { folder: self.picked.clone(), read, name: name.clone() }));
+            name
         } else { branch_from_name(self.name.read(cx).value().trim()) }
     }
 
@@ -4507,6 +4509,17 @@ mod tests {
         assert_eq!(super::default_base(&checkout).as_deref(), Some("origin/main"));
         assert_eq!((super::base_label(&checkout, "origin/main"), super::base_label(&checkout, "feat/voz")), ("main", "feat/voz"));
         assert_eq!(super::default_base(&checkout_with_main(json!({"main_base": null}))).as_deref(), Some("dev"));
+    }
+
+    #[test]
+    fn commits_waiting_for_a_push_are_said_when_the_copy_starts_from_the_remote() {
+        let checkout = checkout_with_main(json!({"current": "main", "upstreams": {}, "unpushed": {"main": {"upstream": "origin/main", "ahead": 3}}}));
+        assert_eq!(super::default_base(&checkout).as_deref(), Some("origin/main"));
+        assert_eq!(super::commits_left_out(&checkout, "origin/main"), Some(("main", 3)));
+        assert_eq!(super::commits_left_out(&checkout, "main"), None);
+        // A remota não está na frente: não vira base nem opção da lista.
+        assert_eq!(super::base_choices(&checkout), [("main".to_string(), 0), ("dev".to_string(), 0), ("copia".to_string(), 0)]);
+        assert_eq!(super::default_base(&checkout_with_main(json!({"current": "main", "main_base": null, "upstreams": {}, "unpushed": {"main": {"upstream": "origin/main", "ahead": 3}}}))).as_deref(), Some("main"));
     }
 
     #[test]

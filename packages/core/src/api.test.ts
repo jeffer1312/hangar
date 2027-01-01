@@ -1630,6 +1630,12 @@ describe('base da worktree nova com a branch local atrás da remota', () => {
     expect(commitsLeftOut({ ...info, upstreams: { main: { upstream: 'origin/main', ahead: 0, behind: 3 } } }, 'origin/main')).toBeNull();
     expect(commitsLeftOut({ ...info, upstreams: { main: { upstream: 'origin/main', ahead: 0, behind: 3 }, copia: info.upstreams.copia } }, 'origin/main')).toBeNull();
   });
+
+  it('commits só locais numa branch em dia avisam, sem oferecer a remota como mais nova', () => {
+    const ahead = { ...info, upstreams: {}, unpushed: { main: { upstream: 'origin/main', ahead: 3 } } };
+    expect(commitsLeftOut(ahead, 'origin/main')).toEqual({ branch: 'main', ahead: 3 });
+    expect(baseChoices(ahead).map(({ name }) => name)).not.toContain('origin/main');
+  });
 });
 
 it('custos da tela inicial pedem a visão resumida; a tela de Custos continua com o relatório inteiro', async () => {

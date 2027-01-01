@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { View, useWindowDimensions } from 'react-native';
 import { useReducedMotion } from 'react-native-reanimated';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
@@ -14,6 +14,9 @@ import { ChoiceShapeContext, type ChoiceShape } from './ChoiceParts';
 const GLOW_HEIGHT = 250;
 const PANEL_RADIUS = 18;
 
+/** Quem remonta a tela espera: desmontar a folha nativa apresentada deixa no iPhone a foto dela parada por cima. Devolve o que solta a espera. */
+export const SheetHoldContext = createContext<() => () => void>(() => () => {});
+
 /** A folha das escolhas da conversa nova. Nasce na primeira abertura e sai da árvore depois de descer, para nada animar com ela fechada.
  *  `anchor`: onde a tela já é uma folha, o mesmo conteúdo abre preso a quem o chamou, porque folha não abre sobre folha. */
 export function ChoiceSheet({ open, onClose, onDismissed, anchor, label, children }: {
@@ -24,6 +27,8 @@ export function ChoiceSheet({ open, onClose, onDismissed, anchor, label, childre
   const [mounted, setMounted] = useState(open);
   const [shape, setShape] = useState<ChoiceShape>({ tall: false, glow: true });
   if (open && !mounted) setMounted(true);
+  const hold = useContext(SheetHoldContext);
+  useLayoutEffect(() => mounted ? hold() : undefined, [mounted, hold]);
   if (!mounted) return null;
 
   const gone = () => { setMounted(false); onClose(); onDismissed?.(); };
@@ -46,18 +51,22 @@ export function ChoiceSheet({ open, onClose, onDismissed, anchor, label, childre
   </Sheet>;
 }
 
+/** Fecha depois de `afterMs`; `cancel` desiste do fechamento já marcado. */
+export interface Leave { (afterMs: number): void; cancel: () => void }
+
 /** Fecha sozinha depois da animação curta; com movimento reduzido, na hora. Abrir ou fechar antes disso cancela. */
-export function useLeave(open: boolean, close: () => void): (afterMs: number) => void {
+export function useLeave(open: boolean, close: () => void): Leave {
   const still = useReducedMotion();
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const latest = useRef(close);
   latest.current = close;
   useEffect(() => () => clearTimeout(timer.current), [open]);
-  return (afterMs) => {
-    clearTimeout(timer.current);
+  const cancel = () => clearTimeout(timer.current);
+  return Object.assign((afterMs: number) => {
+    cancel();
     if (still || !afterMs) latest.current();
     else timer.current = setTimeout(() => latest.current(), afterMs);
-  };
+  }, { cancel });
 }
 
 const styles = StyleSheet.create((theme) => ({

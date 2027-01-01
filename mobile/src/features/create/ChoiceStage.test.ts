@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { joinList } from '@hangar/core';
+import { fitNodes, MAX_NODES, sidePlaces } from '../mainMachine/Stage';
 import { pathStops, stageSides, stopPlace, type StageStop } from './ChoiceStage';
 
 const stop = (id: string): StageStop => ({ id, name: id, icon: 'Laptop' });
@@ -45,4 +46,21 @@ it('o nome do quadrado não passa da borda nem encosta no do vizinho', () => {
       if (index) expect(places[index - 1].at + places[index - 1].room / 2).toBeLessThanOrEqual(at - room / 2 + 1e-9);
     }
   }
+});
+
+it('o palco corta as que não cabem sem perder a escolhida nem a ordem', () => {
+  const many = Array.from({ length: MAX_NODES + 3 }, (_, index) => index);
+  const last = many[many.length - 1];
+  expect(fitNodes(many.slice(0, MAX_NODES), undefined)).toEqual(many.slice(0, MAX_NODES));
+  expect(fitNodes(many, last)).toEqual([...many.slice(0, MAX_NODES - 1), last]);
+  expect(fitNodes(many, 2)).toEqual(many.slice(0, MAX_NODES));
+});
+
+it('uma só fica de frente para a do meio; duas, uma de cada lado dela', () => {
+  const one = sidePlaces(1, 100, 10);
+  expect(one.spots[0].x).toBeLessThan(one.hub.x);
+  expect(sidePlaces(1, 100, 10, true).spots[0].x).toBeGreaterThan(sidePlaces(1, 100, 10, true).hub.x);
+  const two = sidePlaces(2, 100, 10);
+  expect(two.spots[0].x).toBeLessThan(two.hub.x);
+  expect(two.spots[1].x).toBeGreaterThan(two.hub.x);
 });

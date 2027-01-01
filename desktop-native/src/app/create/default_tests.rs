@@ -387,7 +387,7 @@ fn a_new_copy_shows_where_it_starts_from_and_keeps_the_chosen_base(cx: &mut Test
         dialog.new_branch = true;
         assert_eq!(dialog.place_key(), menu_stage::NEW);
         assert_eq!((dialog.chosen_base().as_str(), dialog.base_shown().as_str()), ("origin/main", "main"));
-        assert_eq!(dialog.place_label(), Some(tr_shared("new_chat_pill_copy", &[("branch", "main")])));
+        assert_eq!(dialog.place_label(open_branch), Some(tr_shared("new_chat_pill_copy", &[("branch", "main")])));
         dialog.base = "dev".into();
         dialog.checkout.set(Ok(Some(checkout("origin/trunk"))));
         assert_eq!((dialog.chosen_base().as_str(), dialog.base_shown().as_str()), ("dev", "dev"));
@@ -438,4 +438,78 @@ fn a_folder_picked_in_the_menu_lands_before_the_menu_closes(cx: &mut TestAppCont
     cx.run_until_parked();
     assert_eq!(cx.update(|_, cx| view.read(cx).menu.get()), None);
     assert_eq!(pick("/r/app", cx).1, None);
+}
+
+/// O nome automático da branch no compacto acompanha as sessões, as branches e a pasta: cada uma muda o que já está tomado.
+#[::gpui::test]
+fn the_automatic_branch_name_follows_what_it_is_made_of(cx: &mut TestAppContext) {
+    let (view, cx) = dialog(cx);
+    cx.update(|_, cx| view.update(cx, |dialog, cx| {
+        (dialog.compact, dialog.picked) = (true, Some("/r/app".into()));
+        assert_eq!(dialog.wanted_branch(cx), "app");
+        dialog.sessions.set(Ok(vec![SessionInfo { name: "app".into(), ..Default::default() }]));
+        assert_eq!(dialog.wanted_branch(cx), "app-2");
+        dialog.checkout.set(Ok(Some(serde_json::from_value(json!({"current": "main", "branches": ["main", "app-2"], "remotes": [], "dirty": false})).unwrap())));
+        assert_eq!(dialog.wanted_branch(cx), "app-3");
+        dialog.picked = Some("/r/web".into());
+        assert_eq!(dialog.wanted_branch(cx), "web");
+    }));
+}
+
+/// A principal só é "atualizada agora" depois de um fetch ou pull que deu certo nesta abertura: a data do último fetch, aqui sempre
+/// recente, muda também quando ele falha.
+#[::gpui::test]
+fn the_main_branch_is_fresh_only_after_a_read_that_worked_in_this_opening(cx: &mut TestAppContext) {
+    let (view, cx) = dialog(cx);
+    cx.update(|window, cx| view.update(cx, |dialog, cx| {
+        let status = || json!({"repo": true, "current": "main", "upstream": "origin/main", "last_fetch": 9e15});
+        dialog.picked = Some("/r/app".into());
+        dialog.receive(CreateReply::Git(0, Ok(status())), window, cx);
+        assert!(!dialog.fetched_now());
+        dialog.receive(CreateReply::GitDone(folder_git::GitAction::Fetch, String::new(), Err(Failure::local("fixture-error"))), window, cx);
+        assert!(!dialog.fetched_now(), "o fetch falhou");
+        dialog.receive(CreateReply::GitDone(folder_git::GitAction::Fetch, String::new(), Ok(status())), window, cx);
+        assert!(dialog.fetched_now());
+        dialog.git_opened(cx);
+        assert!(!dialog.fetched_now(), "outra abertura do menu");
+        dialog.receive(CreateReply::GitDone(folder_git::GitAction::Pull, String::new(), Ok(status())), window, cx);
+        assert!(dialog.fetched_now());
+    }));
+}
+
+/// O menu de onde o agente trabalha sozinho na janela.
+struct PlaceMenu(Entity<NewSession>);
+
+impl Render for PlaceMenu {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().w(px(430.)).child(self.0.update(cx, |dialog, cx| dialog.render_stage_menu(Menu::Branch, px(600.), cx)))
+    }
+}
+
+/// A leitura do Git e o fetch automático que falham aparecem no começo do menu, sem entrar em "Git desta pasta", e saem quando dão certo.
+#[::gpui::test]
+fn a_failed_git_read_shows_where_the_place_menu_opens(cx: &mut TestAppContext) {
+    let (view, cx) = dialog(cx);
+    cx.update(|window, cx| {
+        cx.set_reduce_motion(true);
+        view.update(cx, |dialog, _| {
+            dialog.picked = Some("/r/app".into());
+            dialog.checkout.set(Ok(Some(serde_json::from_value(json!({"current": "main", "branches": ["main"], "remotes": [], "dirty": false})).unwrap())));
+        });
+        let host = cx.new(|_| PlaceMenu(view.clone()));
+        window.replace_root(cx, |window, cx| gpui_kit::component::Root::new(host, window, cx));
+    });
+    let mut warned = |reply: CreateReply| {
+        cx.update(|window, cx| view.update(cx, |dialog, cx| { dialog.receive(reply, window, cx); }));
+        cx.update(|window, cx| { let _ = window.draw(cx); });
+        (cx.debug_bounds("new-chat-git-warning").is_some(), cx.update(|_, cx| view.read(cx).git_warning()))
+    };
+    let failure = || Failure::local("fixture-error");
+    let status = || json!({"repo": true, "current": "main"});
+    let (shown, text) = warned(CreateReply::Git(0, Err(failure())));
+    assert!(shown && text.is_some_and(|text| text.contains("fixture-error")));
+    assert_eq!(warned(CreateReply::Git(0, Ok(status()))), (false, None));
+    let (shown, text) = warned(CreateReply::GitDone(folder_git::GitAction::Fetch, String::new(), Err(failure())));
+    assert!(shown && text.is_some_and(|text| text.contains("fixture-error")));
+    assert_eq!(warned(CreateReply::GitDone(folder_git::GitAction::Fetch, String::new(), Ok(status()))), (false, None));
 }
