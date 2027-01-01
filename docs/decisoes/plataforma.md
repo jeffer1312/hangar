@@ -1787,7 +1787,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   - **Um desenho por vez na máquina, pelo `codex exec`** (`engine::codex::drawing_args`), nas contas Codex da lista do Assistente, na ordem e com o teto dela
     (`engine::candidates`); no limite, sem login ou ocupada, a seguinte. A conta sem cota que se leia só sai quando o login
     (`read_codex_auth_fast`) diz desconectada ou a pasta dela não existe. A conta com outro `model_provider` fica fora: a tela
-    diz que a foto vai para a OpenAI. Nunca com a configuração mínima do ditado inteira: ela desliga a ferramenta de imagem. O prazo é de 5 min, somadas as contas.
+    diz que a foto vai para a OpenAI, e o pedido fixa esse provedor por último (`openai_only`), para a conta que troca depois de escolhida. Nunca com a configuração mínima do ditado inteira: ela desliga a ferramenta de imagem. O prazo é de 5 min, somadas as contas.
   - **A foto não fica.** É recodificada sem EXIF, com até 1536 px, na pasta do pedido em `~/.hangar/assistant/drawing/` (0700), que sai em qualquer fim e na
     subida do servidor (menos com `CP_RUST_NO_ORPHAN_SWEEP=1`). A imagem sai de `generated_images/<thread>` do `CODEX_HOME` com a pasta dela; a pasta do pedido anota
     onde ela está (`thread-<id>`), para a subida a apagar quando o servidor cai no meio. A anotação só sai depois da imagem; a foto sai mesmo quando a imagem não sai. A falha vai ao log só com o código: o motivo do

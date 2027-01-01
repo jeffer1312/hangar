@@ -10,7 +10,7 @@ use reqwest::Method;
 use serde_json::{Value, json};
 
 /// Cada conta diz no arquivo `plan` o que o `codex` dela faz. `hang` espera por um filho, como as ferramentas do de verdade, e `stuck`
-/// nem começa. O `app-server` responde o login, que está no arquivo `login`.
+/// nem começa. `switch` chega ao limite e troca o provedor da conta `work`. O `app-server` responde o login, que está no arquivo `login`.
 const CODEX: &str = r#"#!/bin/sh
 PATH=/usr/bin:/bin
 case " $* " in *" app-server "*)
@@ -25,6 +25,7 @@ esac
 plan=$(cat "$CODEX_HOME/plan")
 [ "$plan" = stuck ] && sleep 1000
 cat > "$CODEX_HOME/prompt"
+printf '%s\n' "$@" > "$CODEX_HOME/args"
 for arg in "$@"; do case "$arg" in --image=*) cp "${arg#--image=}" "$CODEX_HOME/photo" ;; esac; done
 echo '{"type":"thread.started","thread_id":"t-1"}'
 mkdir -p "$CODEX_HOME/generated_images/t-1"
@@ -32,6 +33,8 @@ done='{"type":"turn.completed","usage":{}}'
 case "$plan" in
   draw) cp "$CODEX_HOME/drawing.png" "$CODEX_HOME/generated_images/t-1/ig_1.png"; echo "$done" ;;
   refuse) echo "$done" ;;
+  switch) printf 'model_provider = "local"\n[model_providers.local]\nname = "local"\n' > "$CODEX_HOME/../.codex-work/config.toml"
+    echo '{"type":"turn.failed","error":{"message":"You have hit your usage limit."}}'; exit 1 ;;
   limit) echo '{"type":"turn.failed","error":{"message":"You have hit your usage limit."}}'; exit 1 ;;
   broken) echo '{"type":"turn.failed","error":{"message":"the pencil broke"}}'; exit 1 ;;
   hang) sleep 1000 & echo $! > "$CODEX_HOME/child"; wait ;;
@@ -218,6 +221,16 @@ async fn an_account_of_another_provider_never_draws() {
     assert_eq!(scene.describe("um gato").await.0, 200);
     assert_eq!(scene.finished().await["state"], "ready");
     assert!(!scene.file(".codex/prompt").exists() && scene.file(".codex-work/prompt").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_account_that_changes_provider_after_being_chosen_still_draws_at_openai() {
+    let scene = Scene::new(&["switch", "draw"]).await;
+    assert_eq!(scene.describe("um gato").await.0, 200);
+    assert_eq!(scene.finished().await["state"], "ready");
+    let args = std::fs::read_to_string(scene.file(".codex-work/args")).unwrap();
+    let providers: Vec<_> = args.lines().filter(|arg| arg.starts_with("model_provider=")).collect();
+    assert_eq!(providers, [r#"model_provider="local""#, r#"model_provider="openai""#], "vale o último");
 }
 
 #[tokio::test(flavor = "multi_thread")]

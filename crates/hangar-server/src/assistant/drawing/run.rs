@@ -231,7 +231,7 @@ async fn attempt(st: &Arc<AppState>, account: Option<&str>, job: &Job<'_>) -> Re
         }
     };
     let timeout = job.until.saturating_duration_since(Instant::now());
-    let exec = CodexExec { dir: job.dir, env: &[], text: job.prompt, timeout, on_line: &on_line };
+    let exec = CodexExec { dir: job.dir, env: &[], text: job.prompt, timeout, openai_only: true, on_line: &on_line };
     let ran = round::codex_exec(st, &context, command, exec, stopped(job.stop.clone())).await;
     let thread = lock(&thread).take();
     let image = match thread {

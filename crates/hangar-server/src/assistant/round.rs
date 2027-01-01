@@ -149,6 +149,7 @@ impl Cli {
             env: &[(engine::codex::TOKEN_ENV, attempt.mcp.token)],
             text: attempt.prompt.text,
             timeout: ROUND_TIMEOUT,
+            openai_only: false,
             on_line: attempt.on_line,
         };
         codex_exec(st, &context, command, exec, stopped(attempt.stop)).await
@@ -215,6 +216,8 @@ pub(super) struct CodexExec<'a> {
     pub(super) env: &'a [(&'a str, &'a str)],
     pub(super) text: &'a str,
     pub(super) timeout: Duration,
+    /// Só a OpenAI, também se a conta trocar de provedor depois de escolhida.
+    pub(super) openai_only: bool,
     pub(super) on_line: &'a (dyn Fn(&str) + Sync),
 }
 
@@ -228,6 +231,10 @@ pub(super) async fn codex_exec(
 ) -> Result<Output, Failure> {
     let mut environment = context.env.clone();
     crate::dictation::harness::codex_account_overrides(&mut command, st, context, &mut environment).map_err(|code| Failure::Start(codex_reason(code)))?;
+    if exec.openai_only {
+        // Por último: no `-c` repetido, o `codex` fica com o fim.
+        command.args(["-c", r#"model_provider="openai""#]);
+    }
     command.arg("-");
     environment.extend(exec.env.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())));
     command.current_dir(exec.dir).env_clear().envs(environment);
