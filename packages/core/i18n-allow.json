@@ -12,6 +12,7 @@
       "Sentry": "Nome do app de integração na lista do Assistente (AssistantPage.tsx). É marca, não texto de tela.",
       "Shield": "Nome do ícone SF Symbol passado ao PageCard do Assistente (AssistantPage.tsx). É identificador, não texto de tela.",
       "Foundation": "Nome do framework da Apple: fatalErrors.ts o tira dos quadros da queda nativa que vão à telemetria. É nome de biblioteca, não texto de tela.",
+      "stun:stun.cloudflare.com:3478": "mobile/src/features/voice/liveVoice.ts — endereço de servidor STUN, não texto de tela. Vale para o do Google também.",
       "accounts.google.com": "Host do login do Google: accountLogin.ts só aceita o link do agy que aponta para ele. É endereço, não texto de tela.",
       "Ask for approval": "Nome nativo do modo Codex: o compositor compara o valor recebido e a criação envia permission_mode ao servidor. O seletor mantém o nome do picker nativo; o rótulo compacto usa m.*. Traduzir o valor muda o protocolo.",
       "Approve for me": "Nome nativo do modo Codex, usado nas comparações do Composer e no permission_mode da criação. O seletor mantém o nome nativo; o rótulo compacto usa m.*. Mesma razão de Ask for approval.",
@@ -236,5 +237,7 @@
   "decidido, sem agir",
   "leitura da tela, sem ações",
   "irm https://raw.githubusercontent.com/jeffer1312/hangar/main/bootstrap.ps1 | iex",
-  "curl -fsSL https://raw.githubusercontent.com/jeffer1312/hangar/main/bootstrap.sh | bash"
+  "curl -fsSL https://raw.githubusercontent.com/jeffer1312/hangar/main/bootstrap.sh | bash",
+  "stun:stun.cloudflare.com:3478",
+  "stun:stun.l.google.com:19302"
 ]
