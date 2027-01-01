@@ -218,6 +218,16 @@ pub fn untracked(root: &Path) -> Result<Vec<String>> {
     Ok(list.split('\0').filter(|path| !path.is_empty()).map(str::to_owned).collect())
 }
 
+/// Algum arquivo de `patterns` cita a palavra `word`, contando os novos.
+pub fn mentions(root: &Path, word: &str, patterns: &[&str]) -> Result<bool> {
+    let found = run(git(root).args(["-c", "submodule.recurse=false", "grep", "-qwF", "--untracked", "-e", word, "--"]).args(patterns))?;
+    match found.code {
+        0 => Ok(true),
+        1 => Ok(false),
+        _ => Err(fail(FAILED, hangar_workspace::git::scrub(&found.reason("git grep falhou")))),
+    }
+}
+
 /// Os arquivos novos que já estão no stage, inclusive só anunciados (`add -N`).
 pub fn added(root: &Path) -> Result<Vec<String>> {
     let mut all = Vec::new();

@@ -65,7 +65,7 @@ fn prepare(machine: &str, argv: &[String]) -> Result<Outgoing, String> {
     let vars: Vec<(String, String)> = std::env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?))).collect();
     let root = git::root_of(&cwd).map_err(|error| error.detail)?;
     if let Some(stay) = eligible::outside_path(argv, &root) { return Err(stay.to_string()); }
-    if let Some(name) = carried::left_behind(&vars, &session_vars(), |name| reads(&root, name)) { return Err(format!("a variável {name} não vai para outra máquina")); }
+    if let Some(name) = carried::left_behind(&vars, &shells_above(), |name| git::mentions(&root, name, &["*.rs", "*.toml"]).unwrap_or(true)) { return Err(format!("a variável {name} não vai para outra máquina")); }
     let cargo_home = std::env::var_os("CARGO_HOME").map_or_else(|| std::env::home_dir().unwrap_or_default().join(".cargo"), PathBuf::from);
     if let Some(stay) = eligible::outside_config(&cargo_home, &root) { return Err(stay.to_string()); }
     git::check(&root).map_err(|error| error.detail)?;
@@ -88,32 +88,28 @@ fn prepare(machine: &str, argv: &[String]) -> Result<Outgoing, String> {
     })
 }
 
-/// O ambiente com que a sessão do Hangar abriu ou, fora de uma, o do processo mais antigo acima deste. Não o do pai: um
-/// `timeout` ou um script no meio já nasce com a variável posta para o comando.
+/// Os ambientes com que nasceram os shells acima deste processo, até o primeiro programa que não é shell nem só passa o
+/// comando adiante (o agente ou o terminal). Sem shell no meio, vale o desse programa.
 #[cfg(target_os = "linux")]
-fn session_vars() -> Vec<(String, String)> {
-    let key = std::env::var("CP_SESSION_KEY").ok();
-    let (mut pid, mut base) = (std::os::unix::process::parent_id(), Vec::new());
+fn shells_above() -> Vec<Vec<(String, String)>> {
+    const SHELLS: [&str; 7] = ["bash", "dash", "fish", "ksh", "nu", "sh", "zsh"];
+    const PASSES: [&str; 14] = ["env", "ionice", "just", "make", "nice", "nohup", "rtk", "script", "setsid", "stdbuf", "strace", "time", "timeout", "xargs"];
+    let (mut pid, mut found) = (std::os::unix::process::parent_id(), Vec::new());
     while pid > 1 {
         let (Ok(raw), Ok(stat)) = (std::fs::read(format!("/proc/{pid}/environ")), std::fs::read_to_string(format!("/proc/{pid}/stat"))) else { break };
-        let vars: Vec<(String, String)> = String::from_utf8_lossy(&raw).split('\0').filter_map(|pair| pair.split_once('='))
-            .map(|(name, value)| (name.to_owned(), value.to_owned())).collect();
-        if key.as_ref().is_some_and(|key| !vars.iter().any(|(name, value)| name == "CP_SESSION_KEY" && value == key)) { break; }
-        base = vars;
-        // O nome do programa vem entre parênteses e pode ter espaço; o pai é o segundo campo depois dele.
-        pid = stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().nth(1)?.parse().ok()).unwrap_or(0);
+        // `pid (nome) estado pai …`, e o nome pode ter espaço e parêntese.
+        let Some((name, rest)) = stat.split_once('(').and_then(|(_, rest)| rest.rsplit_once(')')) else { break };
+        let (shell, passes) = (SHELLS.contains(&name), PASSES.contains(&name));
+        if shell || (!passes && found.is_empty()) {
+            found.push(String::from_utf8_lossy(&raw).split('\0').filter_map(|pair| pair.split_once('=')).map(|(name, value)| (name.to_owned(), value.to_owned())).collect());
+        }
+        if !shell && !passes { break; }
+        pid = rest.split_whitespace().nth(1).and_then(|pid| pid.parse().ok()).unwrap_or(0);
     }
-    base
+    found
 }
 #[cfg(not(target_os = "linux"))]
-fn session_vars() -> Vec<(String, String)> { Vec::new() }
-
-/// O projeto cita a variável. Procura que falhou conta como citada.
-fn reads(root: &Path, name: &str) -> bool {
-    let found = std::process::Command::new("git").arg("-C").arg(root).args(["grep", "-qwF", "--untracked", "-e", name, "--", "*.rs", "*.toml"])
-        .stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
-    !found.is_ok_and(|status| status.code() == Some(1))
-}
+fn shells_above() -> Vec<Vec<(String, String)>> { Vec::new() }
 
 /// O `cargo metadata` do mesmo projeto que o comando compila.
 fn metadata(argv: &[String], folder: &Path) -> Result<Value, String> {
@@ -228,10 +224,15 @@ async fn remote(outgoing: &Outgoing, server: &Server, entry: &mut Entry) -> End 
     let began = Instant::now();
     let body = match serde_json::to_string(outgoing) { Ok(body) => body, Err(error) => return End::Home(None, error.to_string()) };
     // A outra máquina pode esperar outro comando sair da cópia; quem desiste é a pessoa, com Ctrl+C.
-    if let Err(refusal) = server.call(reqwest::Method::POST, &[], None, Some(body), Duration::from_secs(24 * 3600)).await {
-        if refusal.lost { server.cancel(outgoing).await; }
-        return End::Home(None, refusal.text);
-    }
+    let accepted = match server.call(reqwest::Method::POST, &[], None, Some(body), Duration::from_secs(24 * 3600)).await {
+        Ok(accepted) => accepted,
+        Err(refusal) => {
+            if refusal.lost { server.cancel(outgoing).await; }
+            return End::Home(None, refusal.text);
+        }
+    };
+    let left: Vec<&str> = accepted["left"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    if !left.is_empty() { eprintln!("hangar: não foram para {machine}, por parecerem ter senha: {}", left.join(", ")); }
     entry.sent_secs = began.elapsed().as_secs_f64();
     let sent = Instant::now();
     let (mut from, mut heard) = (0, uptime());

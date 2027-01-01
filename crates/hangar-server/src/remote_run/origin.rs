@@ -54,7 +54,7 @@ async fn begin(st: &Arc<AppState>, request: Request) -> Result<(StatusCode, Valu
         .map_err(|error| refused(&wanted.machine, error))?;
     let delivered = deliver(st, &wanted).await;
     if delivered.is_err() { let _ = call(st, &wanted.machine, reqwest::Method::POST, &there(&wanted.request.id, "cancel")).await; }
-    delivered.map(|()| (StatusCode::CREATED, json!({})))
+    delivered.map(|left| (StatusCode::CREATED, json!({ "left": left })))
 }
 
 /// A sessão que chamou não é vista por gente de fora. A que não se descobre qual é conta como vista; sem identidade
@@ -70,10 +70,11 @@ async fn unseen(st: &Arc<AppState>, headers: &axum::http::HeaderMap) -> Result<(
     Err(OpenError::new(403, "remote_run_shared", "a sessão pode ser vista por gente de fora, e o código dela não vai a outra máquina"))
 }
 
-async fn deliver(st: &Arc<AppState>, wanted: &Outgoing) -> Result<(), OpenError> {
+/// Os arquivos novos que ficaram por parecer segredo.
+async fn deliver(st: &Arc<AppState>, wanted: &Outgoing) -> Result<Vec<String>, OpenError> {
     let (machine, id) = (wanted.machine.as_str(), wanted.request.id.clone());
     // O trabalho já acabou lá: quem pediu lê o motivo na saída, como o de qualquer outro.
-    let Some(have) = copy_ready(st, machine, &id).await? else { return Ok(()) };
+    let Some(have) = copy_ready(st, machine, &id).await? else { return Ok(Vec::new()) };
     tokio::select! {
         sent = send(st, wanted, have) => sent,
         () = keep_alive(st, machine, &id) => unreachable!("o sinal de vida não termina"),
@@ -88,7 +89,7 @@ async fn keep_alive(st: &AppState, machine: &str, id: &str) {
     }
 }
 
-async fn send(st: &Arc<AppState>, wanted: &Outgoing, have: Vec<String>) -> Result<(), OpenError> {
+async fn send(st: &Arc<AppState>, wanted: &Outgoing, have: Vec<String>) -> Result<Vec<String>, OpenError> {
     let (machine, id) = (wanted.machine.as_str(), wanted.request.id.clone());
     let (home, root) = (st.accounts.env.home.clone(), wanted.request.checkout.clone());
     let packed = blocking({
@@ -101,9 +102,9 @@ async fn send(st: &Arc<AppState>, wanted: &Outgoing, have: Vec<String>) -> Resul
             packed
         }
     }).await;
-    let (bundle, package) = packed?;
+    let (bundle, package, left) = packed?;
     let path = format!("{}?package={}", there(&id, "package"), package.to_param().map_err(|error| io(error.into()))?);
-    send_again(&ssh::sender(st, machine).await, machine, reqwest::Method::PUT, &path, &bundle, "application/octet-stream").await.map_err(|error| match error {
+    send_again(&ssh::sender(st, machine).await, machine, reqwest::Method::PUT, &path, &bundle, "application/octet-stream").await.map(|()| left).map_err(|error| match error {
         Remote::Refused { status, detail, .. } => OpenError::new(status, "remote_run_refused", format!("{machine}: {detail}")),
         Remote::Unreachable(text) => OpenError::new(502, "remote_run_unreachable", text),
     })
@@ -132,15 +133,12 @@ async fn copy_ready(st: &AppState, machine: &str, id: &str) -> Result<Option<Vec
     }
 }
 
-/// Arquivo novo que não sai desta máquina, mesmo fora do `.gitignore`.
+/// Arquivo novo que não sai desta máquina, mesmo fora do `.gitignore`. Código não é segredo por causa da pasta.
 fn secret_file(path: &str) -> bool {
-    let path = path.to_ascii_lowercase();
-    let (folders, name) = path.rsplit_once('/').unwrap_or(("", &path));
-    folders.split('/').any(crate::remote_fs::is_sensitive_dir_name)
-        || (!["example", "sample", "template"].iter().any(|end| name.ends_with(end)) && crate::remote_fs::is_sensitive_filename(name))
+    ![".rs", "example", "sample", "template"].iter().any(|end| path.ends_with(end)) && crate::remote_fs::sensitive_path(Path::new(path))
 }
 
-fn pack(root: &Path, id: &str, folder: &Path, have: &[String]) -> Result<(Vec<u8>, Package), OpenError> {
+fn pack(root: &Path, id: &str, folder: &Path, have: &[String]) -> Result<(Vec<u8>, Package, Vec<String>), OpenError> {
     let failed = |error: git::GitError| OpenError::new(409, error.code, error.detail);
     hangar_remote_run::private_dir(folder).map_err(io)?;
     if let Some(path) = git::added(root).map_err(failed)?.into_iter().find(|path| secret_file(path)) {
@@ -150,7 +148,7 @@ fn pack(root: &Path, id: &str, folder: &Path, have: &[String]) -> Result<(Vec<u8
     let export = git::export_from(root, id, folder, MAX_PACKAGE_BYTES, &leave, have).map_err(failed)?;
     let bundle = std::fs::read(&export.bundle).map_err(io)?;
     let sha256 = hangar_core::ids::sha256_hex(&bundle);
-    Ok((bundle, Package { manifest: export.manifest, sha256 }))
+    Ok((bundle, Package { manifest: export.manifest, sha256 }, leave))
 }
 
 /// `GET /api/remote-runs/outgoing/{machine}/{id}/output?from=`.
@@ -177,7 +175,7 @@ mod tests {
 
     #[test]
     fn a_new_file_with_credentials_stays() {
-        for path in [".env", "api/.env.local", "certs/Site.PEM", "a.key", ".npmrc", "x/.kube/config"] { assert!(secret_file(path), "{path}"); }
-        for path in [".env.example", "src/env.rs", "src/token.rs", "Cargo.toml"] { assert!(!secret_file(path), "{path}"); }
+        for path in [".env", "api/.env.local", "certs/Site.PEM", "a.key", ".npmrc", "x/.kube/config", ".config/gh/hosts.yml"] { assert!(secret_file(path), "{path}"); }
+        for path in [".env.example", "src/env.rs", "src/token.rs", "tests/keyrings/main.rs", "Cargo.toml"] { assert!(!secret_file(path), "{path}"); }
     }
 }

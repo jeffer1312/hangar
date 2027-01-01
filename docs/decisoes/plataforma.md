@@ -244,7 +244,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   supervisor fora do servidor, e o comando morre com ele. Sem contato, lá encerra em `EXECUTOR_PATIENCE` e aqui recomeça em
   `ORIGIN_PATIENCE`, que é maior: mude as duas juntas. A máquina só ajuda depois que a pessoa escolhe (`role.rs`), e só `sandbox` instala
   programa; nada é deduzido. Só aceita pedido de máquina cadastrada, sessão vista de fora não manda, e variável ou arquivo novo com cara
-  de senha não viaja. Variável posta para o comando que não viaja e que o projeto lê o mantém aqui, como a configuração
+  de senha não viaja. Variável posta para o comando (diferente
+  da que o shell acima recebeu) que não viaja e que o projeto lê o mantém aqui, como a configuração
   do cargo de fora do checkout que muda o resultado: o teste que depende dela passaria lá sem testar. [Decisão](#comando-em-outra-máquina-01012027).
 - **Balanceamento: a máquina da sessão nova é escolhida pelo servidor, só com `machine: "auto"`.**
   Passo antes do `decide()` no `POST /api/sessions` (`placement/`), com o `choose` puro no crate

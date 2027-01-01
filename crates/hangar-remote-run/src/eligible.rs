@@ -44,6 +44,7 @@ impl std::fmt::Display for Stay {
 }
 
 const PINNED: &str = "scripts/cargo-pinned";
+const SUBCOMMANDS: [&str; 6] = ["check", "c", "clippy", "test", "t", "nextest"];
 
 /// Opções que imprimem, corrigem ou deixam arquivo que só serve aqui.
 const LOCAL_FLAGS: [&str; 13] = ["-h", "--help", "-V", "--version", "--fix", "--no-run", "--target-dir", "--artifact-dir", "--out-dir",
@@ -60,8 +61,8 @@ pub fn portable(argv: &[String]) -> Result<Tool, Stay> {
     let rest = if rest.first().is_some_and(|arg| arg.starts_with('+')) { &rest[1..] } else { rest };
     let sub = rest.first().map(String::as_str).unwrap_or_default();
     match sub {
-        "check" | "c" | "clippy" | "test" | "t" => {}
-        "nextest" if rest.get(1).is_some_and(|arg| arg == "run" || arg == "r") => {}
+        "nextest" if !rest.get(1).is_some_and(|arg| arg == "run" || arg == "r") => return Err(Stay::Subcommand(sub.to_owned())),
+        known if SUBCOMMANDS.contains(&known) => {}
         other => return Err(Stay::Subcommand(other.to_owned())),
     }
     for arg in rest.iter().take_while(|arg| *arg != "--") {
@@ -115,7 +116,7 @@ pub fn outside_config(cargo_home: &Path, root: &Path) -> Option<Stay> {
 
 /// Só o que fala de rede, de tela, de pastas ou do programa que liga o executável não muda.
 fn changes_result(config: &toml::Table) -> bool {
-    const HARMLESS: [&str; 10] = ["alias", "cache", "cargo-new", "credential-alias", "future-incompat-report", "http", "install", "net", "registry", "term"];
+    const HARMLESS: [&str; 9] = ["cache", "cargo-new", "credential-alias", "future-incompat-report", "http", "install", "net", "registry", "term"];
     const HARMLESS_BUILD: [&str; 6] = ["build-dir", "incremental", "jobs", "rustc-wrapper", "rustc-workspace-wrapper", "target-dir"];
     let only_links = |flags: &toml::Value| {
         let flags: Vec<&str> = match flags {
@@ -130,6 +131,8 @@ fn changes_result(config: &toml::Table) -> bool {
     });
     !config.iter().all(|(key, value)| match key.as_str() {
         "build" => links(value, &HARMLESS_BUILD),
+        // Atalho que troca um dos subcomandos que saem daqui.
+        "alias" => value.as_table().is_some_and(|names| !SUBCOMMANDS.iter().any(|name| names.contains_key(*name))),
         "target" => value.as_table().is_some_and(|targets| targets.values().all(|target| links(target, &["linker"]))),
         key => HARMLESS.contains(&key),
     })
@@ -166,6 +169,8 @@ mod tests {
             ("[net]\ngit-fetch-with-cli = true\n[build]\njobs = 4\n", false),
             ("[target.x86_64-unknown-linux-gnu]\nlinker = \"clang\"\nrustflags = [\"-C\", \"link-arg=-fuse-ld=mold\"]\n", false),
             ("[build]\nrustflags = [\"-D\", \"warnings\"]\n", true),
+            ("[alias]\nb = \"build\"\n", false),
+            ("[alias]\nt = \"test --all-features\"\n", true),
             ("[env]\nRUN_DB_TESTS = \"1\"\n", true),
             ("isto não é toml", true),
         ] {

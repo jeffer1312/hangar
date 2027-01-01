@@ -246,64 +246,65 @@ impl SensitiveGuard {
 
     /// Retorna `true` se o caminho (ou qualquer componente dele) é sensível e nunca deve ser exposto.
     pub(crate) fn is_sensitive(&self, path: &Path) -> bool {
-        if self.protected_dirs.iter().any(|protected| path.starts_with(protected)) {
+        self.protected_dirs.iter().any(|protected| path.starts_with(protected)) || sensitive_path(path)
+    }
+}
+
+/// A parte da regra que vale em qualquer máquina: só os nomes das pastas e do arquivo.
+pub(crate) fn sensitive_path(path: &Path) -> bool {
+    let components: Vec<String> = path
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(os) => Some(normalize_component(os)),
+            _ => None,
+        })
+        .collect();
+
+    let Some(last) = components.last() else {
+        return false;
+    };
+
+    for (idx, comp) in components.iter().enumerate() {
+        if comp == ".git" {
             return true;
         }
-
-        let components: Vec<String> = path
-            .components()
-            .filter_map(|c| match c {
-                Component::Normal(os) => Some(normalize_component(os)),
-                _ => None,
-            })
-            .collect();
-
-        let Some(last) = components.last() else {
-            return false;
-        };
-
-        for (idx, comp) in components.iter().enumerate() {
-            if comp == ".git" {
-                return true;
+        if comp == ".hangar" {
+            if components.get(idx + 1).is_some_and(|next| HANGAR_READABLE_DIRS.contains(&next.as_str())) {
+                continue;
             }
-            if comp == ".hangar" {
-                if components.get(idx + 1).is_some_and(|next| HANGAR_READABLE_DIRS.contains(&next.as_str())) {
-                    continue;
-                }
-                return true;
-            }
-            if is_agent_dir_name(comp) {
-                // Conversas ficam logo abaixo da pasta (`.claude/projects`) ou de `agent/` (`.pi/agent/sessions`).
-                let below = match components.get(idx + 1).map(String::as_str) {
-                    Some("agent") => components.get(idx + 2),
-                    _ => components.get(idx + 1),
-                };
-                if below.is_some_and(|c| AGENT_CONVERSATION_DIRS.contains(&c.as_str())) {
-                    continue;
-                }
-                return true;
-            }
-            if comp == ".config"
-                && components
-                    .get(idx + 1)
-                    .is_some_and(|next| is_sensitive_config_subdir(next))
-            {
-                return true;
-            }
-            // `service.json` traz a senha do serviço; `auth.json`, os logins dos provedores.
-            if comp == ".local"
-                && matches!(components.get(idx + 1).map(String::as_str), Some("state" | "share"))
-                && components.get(idx + 2).is_some_and(|next| next == "opencode")
-            {
-                return true;
-            }
-            if is_sensitive_dir_name(comp) {
-                return true;
-            }
+            return true;
         }
-
-        is_sensitive_filename(last)
+        if is_agent_dir_name(comp) {
+            // Conversas ficam logo abaixo da pasta (`.claude/projects`) ou de `agent/` (`.pi/agent/sessions`).
+            let below = match components.get(idx + 1).map(String::as_str) {
+                Some("agent") => components.get(idx + 2),
+                _ => components.get(idx + 1),
+            };
+            if below.is_some_and(|c| AGENT_CONVERSATION_DIRS.contains(&c.as_str())) {
+                continue;
+            }
+            return true;
+        }
+        if comp == ".config"
+            && components
+                .get(idx + 1)
+                .is_some_and(|next| is_sensitive_config_subdir(next))
+        {
+            return true;
+        }
+        // `service.json` traz a senha do serviço; `auth.json`, os logins dos provedores.
+        if comp == ".local"
+            && matches!(components.get(idx + 1).map(String::as_str), Some("state" | "share"))
+            && components.get(idx + 2).is_some_and(|next| next == "opencode")
+        {
+            return true;
+        }
+        if is_sensitive_dir_name(comp) {
+            return true;
+        }
     }
+
+    is_sensitive_filename(last)
 }
 
 struct ResolvedTarget {
@@ -1435,7 +1436,7 @@ fn has_git_component(path: &Path) -> bool {
     })
 }
 
-pub(crate) fn is_sensitive_dir_name(normalized: &str) -> bool {
+fn is_sensitive_dir_name(normalized: &str) -> bool {
     SENSITIVE_DIRS.contains(&normalized)
         || SENSITIVE_DIR_PREFIXES.iter().any(|prefix| normalized.starts_with(prefix))
 }

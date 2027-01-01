@@ -1,6 +1,6 @@
 //! As variáveis que acompanham o comando: só as que mudam compilação ou teste, e nunca uma com cara de senha.
-const PREFIXES: [&str; 4] = ["CARGO_", "RUST_", "NEXTEST_", "LC_"];
-const NAMES: [&str; 8] = ["RUSTFLAGS", "RUSTDOCFLAGS", "CI", "LANG", "CLAUDECODE", "CP_SESSION_NAME", "HANGAR_TEST_TIMEOUT", "HANGAR_CHECK_AUTORIZADO"];
+const PREFIXES: [&str; 6] = ["CARGO_", "RUST_", "NEXTEST_", "PROPTEST_", "INSTA_", "LC_"];
+const NAMES: [&str; 9] = ["TZ", "RUSTFLAGS", "RUSTDOCFLAGS", "CI", "LANG", "CLAUDECODE", "CP_SESSION_NAME", "HANGAR_TEST_TIMEOUT", "HANGAR_CHECK_AUTORIZADO"];
 /// Falam das pastas, dos programas ou do tamanho desta máquina.
 const HERE: [&str; 8] = ["CARGO_BUILD_JOBS", "CARGO_HOME", "CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", "CARGO_BUILD_BUILD_DIR", "CARGO_BUILD_RUSTC_WRAPPER",
     "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER", "CARGO_MANIFEST_DIR"];
@@ -21,19 +21,20 @@ pub fn select(vars: impl Iterator<Item = (String, String)>) -> Vec<(String, Stri
     chosen
 }
 
-/// O que o shell, o desktop e os agentes põem sozinhos.
-const AMBIENT: [&str; 20] = ["PATH", "PWD", "OLDPWD", "SHLVL", "_", "TERM", "COLORTERM", "COLUMNS", "LINES", "HOME", "USER", "LOGNAME", "SHELL",
-    "EDITOR", "VISUAL", "PAGER", "GIT_EDITOR", "DISPLAY", "WAYLAND_DISPLAY", "COREPACK_ENABLE_AUTO_PIN"];
-const AMBIENT_PREFIXES: [&str; 8] = ["CLAUDE_CODE_", "CODEX_", "OTEL_", "TMUX", "XDG_", "SSH_", "KITTY_", "DBUS_"];
+/// O próprio shell muda.
+const SHELL: [&str; 8] = ["PATH", "PWD", "OLDPWD", "SHLVL", "_", "TERM", "COLUMNS", "LINES"];
+/// Mudam o resultado mesmo que o projeto não as cite: quem as lê é o compilador ou uma dependência.
+const ALWAYS_READ: [&str; 8] = ["HOME", "CC", "CXX", "AR", "CFLAGS", "CXXFLAGS", "LDFLAGS", "DATABASE_URL"];
+const ALWAYS_READ_PREFIXES: [&str; 6] = ["XDG_", "RUSTC", "SQLX_", "LD_", "PKG_CONFIG", "OPENSSL_"];
 
-/// A variável posta depois que a sessão abriu (`base`), que o projeto lê (`read`) e que não iria: o teste que depende
-/// dela passaria lá sem testar nada.
-pub fn left_behind(mine: &[(String, String)], base: &[(String, String)], read: impl Fn(&str) -> bool) -> Option<String> {
-    mine.iter().filter(|pair| !base.contains(pair)).find(|(name, value)| {
+/// A variável posta para este comando (diferente em algum ambiente de `bases`) que não iria: o teste que depende dela
+/// passaria lá sem testar nada. `read`: o projeto a cita.
+pub fn left_behind(mine: &[(String, String)], bases: &[Vec<(String, String)>], read: impl Fn(&str) -> bool) -> Option<String> {
+    mine.iter().filter(|pair| bases.iter().any(|base| !base.contains(pair))).find(|(name, value)| {
         let name = name.as_str();
         let sent = travels(name) && !with_password(value);
-        let ambient = HERE.contains(&name) || AMBIENT.contains(&name) || AMBIENT_PREFIXES.iter().any(|prefix| name.starts_with(prefix));
-        !sent && !ambient && read(name)
+        let known = ALWAYS_READ.contains(&name) || ALWAYS_READ_PREFIXES.iter().any(|prefix| name.starts_with(prefix));
+        !sent && !HERE.contains(&name) && !SHELL.contains(&name) && (known || read(name))
     }).map(|(name, _)| name.clone())
 }
 
@@ -50,15 +51,20 @@ mod tests {
     #[test]
     fn a_variable_set_for_the_command_that_would_not_travel_keeps_it_here() {
         let vars = |list: &[(&str, &str)]| list.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect::<Vec<_>>();
-        let base = vars(&[("CP_SESSION_KEY", "k"), ("DB", "a")]);
+        let base = vars(&[("CP_SESSION_KEY", "k"), ("DB", "a"), ("HOME", "/h")]);
+        let bases = [base.clone()];
         let with = |name: &str, value: &str| [base.clone(), vars(&[(name, value)])].concat();
         let read = |name: &str| name != "FNM_DIR";
-        for (name, value) in [("RUST_LOG", "debug"), ("PWD", "/h/app"), ("CLAUDECODE", "1"), ("CARGO_BUILD_JOBS", "2"), ("FNM_DIR", "/h/fnm")] {
-            assert_eq!(left_behind(&with(name, value), &base, read), None, "{name}");
+        for (name, value) in [("RUST_LOG", "debug"), ("PWD", "/h/app"), ("TZ", "UTC"), ("CARGO_BUILD_JOBS", "2"), ("FNM_DIR", "/h/fnm")] {
+            assert_eq!(left_behind(&with(name, value), &bases, read), None, "{name}");
         }
-        for (name, value) in [("RUN_DB_TESTS", "1"), ("HANGAR_CANO_BIN", "/x"), ("DB", "b"), ("CARGO_REGISTRY_TOKEN", "x"), ("CARGO_HTTP_PROXY", "http://a:b@p")] {
-            assert_eq!(left_behind(&with(name, value), &base, read).as_deref(), Some(name));
+        for (name, value) in [("RUN_DB_TESTS", "1"), ("HANGAR_CANO_BIN", "/x"), ("DB", "b"), ("HOME", "/vazia"), ("CARGO_REGISTRY_TOKEN", "x"), ("CARGO_HTTP_PROXY", "http://a:b@p")] {
+            assert_eq!(left_behind(&with(name, value), &bases, read).as_deref(), Some(name));
         }
+        // Um script no meio já nasceu com ela; o shell de antes, não.
+        let mine = with("RUN_DB_TESTS", "1");
+        assert!(left_behind(&mine, &[mine.clone(), base.clone()], read).is_some());
+        assert!(left_behind(&mine, &[mine.clone()], read).is_none());
     }
 
     #[test]
