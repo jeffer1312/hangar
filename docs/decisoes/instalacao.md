@@ -500,6 +500,10 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   `package-*` e `mobile-latest`: os arquivos já subiram, ninguém lê o commit dessas tags, e ela anda na próxima publicação.
   Qualquer outra falha ao mover a tag deixa o job vermelho. A `dist-latest` fica de fora e segue vermelha: o `git describe`
   do servidor lê o commit dela. [Motivo](#403-ao-mover-a-tag-de-uma-release-fixa-31122026).
+- **Envio à release fixa se repete quando o GitHub falha.** O `--clobber` apaga o arquivo antes de subir o novo, e uma falha no
+  meio deixa a release sem ele. Server, Native e Package tentam cada arquivo até 5 vezes antes de ficar vermelhos, um por
+  chamada: repetir o lote apagaria os que já subiram. O Native macOS, o iOS e o psmux ainda enviam uma vez só.
+  [Motivo](#500-no-meio-do-envio-do-servidor-01012027).
 - **Extração conferida.** O extrator (`crates/hangar-package`) extrai em `versions/<versao>.tmp/`,
   confere o sha256 de cada arquivo e só então renomeia para o nome final, com novas tentativas
   enquanto o sistema diz "em uso"; pasta incompleta nunca tem o nome de versão. No Windows, acesso
@@ -2441,6 +2445,16 @@ Nos casos conferidos, a pasta de workflows do commit diferia da `main`. A difere
 31/12 (53008214545) e o da `main` de 28/12 (52288222550) terminaram verdes com a pasta diferente. A regra exata do GitHub
 não foi achada, por isso o job se guia pelo texto do erro, e não pela comparação das pastas. Falta de permissão de escrita não
 se confunde com isto: o mesmo token acabou de subir os arquivos na release.
+
+## 500 no meio do envio do servidor (01/01/2027)
+
+O Server do merge do #1556 (run 53177439015) passou nos testes do Linux e falhou no primeiro `gh release upload --clobber` com
+`HTTP 500` da API de releases, sem relação com o diff. Na `server-latest` faltavam depois o `hangar-server`, o `hangar-cano` e o
+`hangar-auth` do Linux, com o manifesto ainda apontando para eles. É a mesma falha do `frontend-dist.sha`, logo abaixo.
+
+O `gh` envia o lote em paralelo e o primeiro erro cancela os outros, por isso sumiram os três juntos. Cada arquivo agora vai numa
+chamada própria, repetida com espera de 10, 20, 30 e 40 s. Os laços que regravam o manifesto e o índice releem e tentam de novo;
+no Package, a listagem da release passou a contar como leitura que falhou, em vez de derrubar o job.
 
 ## 500 ao publicar o frontend-dist.sha (31/12/2026)
 
