@@ -15,7 +15,7 @@ pub struct RunRequest {
     pub from: String,
     /// O `origin` sem usuário e senha.
     pub origin: String,
-    /// A pasta do checkout na origem: identifica de quem é a cópia e troca os caminhos.
+    /// A pasta do checkout na origem, para trocar os caminhos.
     pub checkout: String,
     pub argv: Vec<String>,
     /// Pasta do comando dentro do checkout.

@@ -2,7 +2,7 @@
 //! dela fica igual aos arquivos, e o git só regrava o que mudou de conteúdo.
 use std::{fs, path::Path};
 
-use crate::git::{FAILED, GitManifest, Result, VERIFY_FAILED, check_chain, fail, git, git_ok, in_ref, ok, out_ref, run, validate};
+use crate::git::{FAILED, GitManifest, Result, VERIFY_FAILED, check_chain, fail, git, git_ok, in_ref, ok, out_ref, refuse_filters, run, validate};
 
 /// O commit da origem no último pacote, que ela ainda tem: o próximo não leva de novo os que não foram publicados.
 const LAST: &str = "refs/hangar/copy/last";
@@ -39,17 +39,9 @@ pub fn tips(copy: &Path) -> Result<Vec<String>> {
     Ok(list.lines().chain(recent.lines()).filter(|sha| seen.insert(*sha)).map(str::to_owned).collect())
 }
 
-/// O que sobra na cópia além do retrato.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Leftovers {
-    /// Todos os ignorados pelo git.
-    Ignored,
-    /// Dos ignorados, só os com estes nomes.
-    Only(&'static [&'static str]),
-}
-
-/// Leva a cópia ao retrato `manifest`: HEAD no commit da origem, pasta e índice nos arquivos dela.
-pub fn apply(copy: &Path, bundle: &Path, manifest: &GitManifest, leftovers: Leftovers) -> Result<()> {
+/// Leva a cópia ao retrato `manifest`: HEAD no commit da origem, pasta e índice nos arquivos dela. Do que o git ignora, só
+/// fica o que tem um destes nomes (`keep`).
+pub fn apply(copy: &Path, bundle: &Path, manifest: &GitManifest, keep: &[&str]) -> Result<()> {
     validate(copy, manifest)?;
     let reference = in_ref(&manifest.id);
     ok(git(copy).args(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--"]).arg(bundle)
@@ -63,12 +55,10 @@ pub fn apply(copy: &Path, bundle: &Path, manifest: &GitManifest, leftovers: Left
         return Err(fail(FAILED, hangar_workspace::git::scrub(&reset.reason("git reset falhou"))));
     }
     let mut clean = git(copy);
-    clean.args(["clean", "-ffdq"]);
-    if let Leftovers::Only(names) = leftovers {
-        clean.arg("-x");
-        for name in names { clean.args(["-e", name]); }
-    }
+    clean.args(["clean", "-ffdqx"]);
+    for name in keep { clean.args(["-e", name]); }
     ok(&mut clean)?;
+    refuse_filters(&mut git(copy))?;
     // Só o HEAD muda: o índice fica nos arquivos, com as datas que evitam regravar tudo na próxima vez.
     git_ok(copy, &["update-ref", "--no-deref", "HEAD", &manifest.tip])?;
     git_ok(copy, &["update-ref", LAST, &manifest.tip])?;
@@ -87,9 +77,9 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     use super::*;
-    use crate::git::{BASE_MISSING, export_from};
+    use crate::git::{BASE_MISSING, FILTER, export_from};
 
-    const BUILD: Leftovers = Leftovers::Only(&["target"]);
+    const BUILD: &[&str] = &["target"];
     const LIMIT: u64 = 100 * 1024 * 1024;
 
     fn sh(cwd: &Path, args: &[&str]) -> String {
@@ -124,10 +114,12 @@ mod tests {
 
         fn at(&self, name: &str) -> PathBuf { self.dir.path().join(name) }
 
-        fn send(&self, id: &str, leftovers: Leftovers) {
+        /// Os arquivos novos que foram.
+        fn send(&self, id: &str, keep: &[&str]) -> Vec<String> {
             let copy = self.at("copies/app");
-            let export = export_from(&self.at("work"), id, &self.at("out"), LIMIT, &[], &tips(&copy).unwrap()).unwrap();
-            apply(&copy, &export.bundle, &export.manifest, leftovers).unwrap();
+            let (export, added) = export_from(&self.at("work"), id, &self.at("out"), LIMIT, &[], &tips(&copy).unwrap()).unwrap();
+            apply(&copy, &export.bundle, &export.manifest, keep).unwrap();
+            added
         }
     }
 
@@ -152,19 +144,42 @@ mod tests {
         fs::write(work.join("new.rs"), "novo").unwrap();
         fs::write(work.join(".env"), "segredo").unwrap();
         let status = sh(&work, &["status", "--porcelain"]);
-        case.send("dois", Leftovers::Ignored);
+        assert_eq!(case.send("dois", BUILD), ["new.rs"]);
         assert_eq!(modified(&copy.join("same.rs")), old);
         assert_ne!(modified(&copy.join("edited.rs")), old);
         assert_eq!(fs::read_to_string(copy.join("edited.rs")).unwrap(), "depois");
         assert!(copy.join("new.rs").exists() && !copy.join("gone.rs").exists() && !copy.join(".env").exists());
-        assert!(copy.join("target/x").exists() && copy.join("cache/x").exists());
+        assert!(copy.join("target/x").exists() && !copy.join("cache/x").exists());
         assert_eq!(sh(&copy, &["rev-parse", "HEAD"]), sh(&work, &["rev-parse", "HEAD"]));
         assert_eq!(sh(&work, &["status", "--porcelain"]), status, "a origem não muda");
+    }
 
-        case.send("tres", BUILD);
-        assert!(copy.join("target/x").exists() && !copy.join("cache/x").exists());
-        case.send("quatro", Leftovers::Only(&[]));
-        assert!(!copy.join("target").exists());
+    #[test]
+    fn a_file_staged_and_then_removed_still_counts_as_new() {
+        let case = Case::new();
+        let work = case.at("work");
+        fs::write(work.join("a.key"), "segredo").unwrap();
+        sh(&work, &["add", "a.key"]);
+        fs::remove_file(work.join("a.key")).unwrap();
+        assert_eq!(case.send("um", BUILD), ["a.key"]);
+    }
+
+    #[test]
+    fn a_filter_of_either_machine_is_refused() {
+        let case = Case::new();
+        let (work, copy) = (case.at("work"), case.at("copies/app"));
+        let export = || export_from(&work, "um", &case.at("out"), LIMIT, &[], &tips(&copy).unwrap());
+        let (sent, _) = export().unwrap();
+        let rule = |folder: &Path, text: &str| {
+            fs::create_dir_all(folder.join(".git/info")).unwrap();
+            fs::write(folder.join(".git/info/attributes"), text).unwrap();
+        };
+        rule(&copy, "*.rs filter=x\n");
+        assert_eq!(apply(&copy, &sent.bundle, &sent.manifest, BUILD).unwrap_err().code, FILTER);
+        rule(&copy, "*.rs -filter\n");
+        apply(&copy, &sent.bundle, &sent.manifest, BUILD).unwrap();
+        fs::write(work.join(".gitattributes"), "same.rs filter=x\n").unwrap();
+        assert_eq!(export().unwrap_err().code, FILTER);
     }
 
     #[test]

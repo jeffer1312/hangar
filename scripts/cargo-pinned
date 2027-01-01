@@ -7,7 +7,8 @@
 # Uso:  scripts/cargo-pinned build -p hangar-server [--release]
 #       scripts/cargo-pinned test -p hangar-server --test it <filtro>
 # Pega a trava da máquina (HANGAR_BUILD_LOCK, padrão /tmp/hangar-build.lock) sozinho: não envolva
-# com outro flock nela, ou espera para sempre. Um build por vez na máquina, com prioridade baixa e teto
+# com outro flock nela, ou espera para sempre. HANGAR_BUILD_WAIT limita a espera em segundos e, vencido, sai
+# com 75. Um build por vez na máquina, com prioridade baixa e teto
 # de memória pela memória livre ao pegar a vez. Com o wrapper das worktrees, que põe em fila o
 # rustc do hangar_server e do hangar_runtime, usa todos os núcleos; sem ele, um job por HANGAR_BUILD_GB_POR_JOB (padrão 9,
 # ou 2 no check do desktop-native) livres. CARGO_BUILD_JOBS explícito vence.
@@ -85,7 +86,12 @@ fi
 cd "$raiz/crates"
 if command -v flock >/dev/null; then
     exec 9>"$trava"
-    flock 9
+    if [[ -z "${HANGAR_BUILD_WAIT:-}" ]]; then
+        flock 9
+    elif ! flock -w "$HANGAR_BUILD_WAIT" 9; then
+        echo "cargo-pinned: a vez de compilar não chegou em ${HANGAR_BUILD_WAIT}s (HANGAR_BUILD_WAIT)" >&2
+        exit 75
+    fi
 fi
 # Outro check desta worktree pode ter passado enquanto este esperava na fila.
 confere_check "$@"

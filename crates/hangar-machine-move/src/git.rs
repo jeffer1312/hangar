@@ -79,6 +79,7 @@ pub struct GitError {
 pub const IN_PROGRESS: &str = "machine_move_git_in_progress";
 pub const SUBMODULE: &str = "machine_move_git_submodule";
 pub const LFS: &str = "machine_move_git_lfs";
+pub const FILTER: &str = "machine_move_git_filter";
 pub const SPARSE: &str = "machine_move_git_sparse";
 pub const NO_ORIGIN: &str = "machine_move_git_no_origin";
 pub const EMPTY: &str = "machine_move_git_empty";
@@ -228,14 +229,27 @@ pub fn mentions(root: &Path, word: &str, patterns: &[&str]) -> Result<bool> {
     }
 }
 
-/// Os arquivos novos que já estão no stage, inclusive só anunciados (`add -N`).
-pub fn added(root: &Path) -> Result<Vec<String>> {
-    let mut all = Vec::new();
-    for scope in [&["--cached"][..], &[]] {
-        let list = ok(git(root).args(["diff", "--no-ext-diff", "--no-renames", "--name-only", "--diff-filter=A", "-z"]).args(scope).arg("HEAD"))?;
-        all.extend(list.split('\0').filter(|path| !path.is_empty()).map(str::to_owned));
+/// O git ignora o arquivo. O que já está no índice não conta como ignorado.
+pub fn ignored(root: &Path, path: &Path) -> Result<bool> {
+    let out = run(git(root).args(["check-ignore", "-q", "--"]).arg(path))?;
+    match out.code {
+        0 => Ok(true),
+        1 => Ok(false),
+        _ => Err(fail(FAILED, hangar_workspace::git::scrub(&out.reason("git check-ignore falhou")))),
     }
-    Ok(all)
+}
+
+/// A recusa de filtro com o índice de agora, para não montar nada à toa.
+pub fn check_filters(root: &Path) -> Result<()> { refuse_filters(&mut git(root)) }
+
+/// Recusa arquivo com `filter`: o programa é da configuração de cada máquina, troca o conteúdo no disco, e o git não vê a
+/// diferença. `git`: com o índice a olhar.
+pub(crate) fn refuse_filters(git: &mut Command) -> Result<()> {
+    let found = ok(git.args(["ls-files", "--cached", "-z", "--", ":/", ":(top,exclude,attr:!filter)", ":(top,exclude,attr:-filter)"]))?;
+    match found.split('\0').find(|path| !path.is_empty()) {
+        Some(path) => Err(fail(FILTER, format!("{path} passa por um filtro do git, que pode ser outro em cada máquina"))),
+        None => Ok(()),
+    }
 }
 
 /// O `origin` sem usuário e senha: é o que vai na oferta, no manifesto e nos registros.
@@ -299,12 +313,12 @@ pub fn forget_export(git_cwd: &Path, id: &str) -> Result<()> {
 
 /// O `export` para quem acabou de passar pelo `check`.
 pub fn export_unchecked(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64, leave: &[String]) -> Result<Export> {
-    export_with(git_cwd, id, out_dir, max_bytes, leave, &[PUBLISHED.to_owned()], false, |_| Ok(())).map(|(export, ())| export)
+    export_with(git_cwd, id, out_dir, max_bytes, leave, &[PUBLISHED.to_owned()], false, |_, _| Ok(())).map(|(export, ())| export)
 }
 
 /// O pacote para uma cópia que já existe lá: parte dos commits que ela tem (`have`), e não do que o origin publicou.
-/// Sem nenhum deles aqui, não há de onde partir.
-pub fn export_from(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64, leave: &[String], have: &[String]) -> Result<Export> {
+/// Sem nenhum deles aqui, não há de onde partir. Devolve também os arquivos que o pacote leva e o commit de agora não tem.
+pub fn export_from(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64, leave: &[String], have: &[String]) -> Result<(Export, Vec<String>)> {
     check(git_cwd)?;
     let asked: String = have.iter().filter(|sha| is_hex(sha)).map(|sha| format!("{sha}^{{commit}}\n")).collect();
     let found = process::run_program_with_input(git(git_cwd).args(["cat-file", "--batch-check=%(objectname) %(objecttype)"]), asked.as_bytes(), TIMEOUT)
@@ -313,16 +327,19 @@ pub fn export_from(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64, lea
     if here.is_empty() {
         return Err(fail(BASE_MISSING, "a outra máquina não tem nenhum commit deste repositório em comum com esta"));
     }
-    export_with(git_cwd, id, out_dir, max_bytes, leave, &here, false, |_| Ok(())).map(|(export, ())| export)
+    export_with(git_cwd, id, out_dir, max_bytes, leave, &here, false, |job, export| {
+        refuse_filters(job.git().env("GIT_INDEX_FILE", &job.temp_index))?;
+        job.added(&export.manifest)
+    })
 }
 
 /// O pacote da prévia, sem teto, e o que cada um de `items` (arquivos e pastas novos) pesa nele, já comprimido.
 pub fn export_weighed(git_cwd: &Path, id: &str, out_dir: &Path, items: &[String]) -> Result<(Export, BTreeMap<String, u64>)> {
-    export_with(git_cwd, id, out_dir, u64::MAX, &[], &[PUBLISHED.to_owned()], true, |job| job.weights(items))
+    export_with(git_cwd, id, out_dir, u64::MAX, &[], &[PUBLISHED.to_owned()], true, |job, _| job.weights(items))
 }
 
 /// `weighed`: os objetos soltos saem comprimidos como no pacote. `inspect` corre com os retratos ainda no disco.
-fn export_with<T>(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64, leave: &[String], base: &[String], weighed: bool, inspect: impl FnOnce(&ExportJob) -> Result<T>) -> Result<(Export, T)> {
+fn export_with<T>(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64, leave: &[String], base: &[String], weighed: bool, inspect: impl FnOnce(&ExportJob, &Export) -> Result<T>) -> Result<(Export, T)> {
     if !valid_id(id) {
         return Err(fail(INVALID, "id inválido"));
     }
@@ -348,7 +365,7 @@ fn export_with<T>(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64, leav
     };
     fs::create_dir_all(&job.objects).map_err(|e| fail(FAILED, format!("criar a pasta dos objetos: {e}")))?;
     fs::copy(&index, &job.temp_index).map_err(|e| fail(FAILED, format!("copiar o índice: {e}")))?;
-    let result = job.run().and_then(|export| Ok((export, inspect(&job)?)));
+    let result = job.run().and_then(|export| { let seen = inspect(&job, &export)?; Ok((export, seen)) });
     let _ = fs::remove_file(&job.temp_index);
     let _ = fs::remove_dir_all(&job.objects);
     if result.is_err() {
@@ -433,6 +450,17 @@ fn exclude_rule(path: &str) -> String {
 }
 
 impl ExportJob<'_> {
+    /// Lido dos retratos, e não do stage, que pode mudar durante a montagem. O do índice conta: o arquivo que saiu da pasta
+    /// depois de ir ao stage viaja nele.
+    fn added(&self, manifest: &GitManifest) -> Result<Vec<String>> {
+        let mut all = Vec::new();
+        for shot in [&manifest.index, &manifest.worktree] {
+            let list = ok(self.git().args(["diff-tree", "-r", "--no-renames", "--name-only", "--diff-filter=A", "-z", &manifest.tip, shot]))?;
+            all.extend(list.split('\0').filter(|path| !path.is_empty()).map(str::to_owned));
+        }
+        Ok(all)
+    }
+
     fn weights(&self, items: &[String]) -> Result<BTreeMap<String, u64>> {
         let items = crate::extra::sorted(items);
         let staged = ok(self.git().env("GIT_INDEX_FILE", &self.temp_index).args(["ls-files", "-s", "-z"]))?;

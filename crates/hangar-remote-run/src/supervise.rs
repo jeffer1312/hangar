@@ -8,11 +8,11 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use hangar_machine_move::git::GitError;
+use hangar_machine_move::git::{FILTER, GitError};
 use hangar_machine_move::git_copy;
 
 use crate::copies::{self, Copy, DISK_TO_GO_ON, DISK_TO_START};
-use crate::eligible::{self, Tool};
+use crate::eligible::{self, Stay, Tool};
 use crate::output::{Channel, Log};
 use crate::packages::{self, Want};
 use crate::paths::replace_root;
@@ -24,6 +24,9 @@ const TICK: Duration = Duration::from_millis(100);
 const DISK_EVERY: Duration = Duration::from_secs(10);
 /// Depois disto sem a vez, a origem roda em casa: ela pode já estar livre.
 const WAIT_LIMIT: Duration = Duration::from_secs(5 * 60);
+const BUSY: &str = "outro comando não terminou a tempo";
+/// A saída do `cargo-pinned` quando a vez não chega no prazo.
+const PINNED_BUSY: i32 = 75;
 /// O supervisor assume em milissegundos; passou disto, o systemd não o abriu.
 const START_LIMIT: Duration = Duration::from_secs(15);
 
@@ -127,7 +130,7 @@ impl Work<'_> {
         let since = Instant::now();
         self.wait_for(|| Ok(match ready()? {
             Some(value) => Some(Ok(value)),
-            None => (since.elapsed() > WAIT_LIMIT).then(|| Err(Stop(FailReason::Busy, "outro comando não terminou a tempo".into()))),
+            None => (since.elapsed() > WAIT_LIMIT).then(|| Err(Stop(FailReason::Busy, BUSY.into()))),
         }))?
     }
 
@@ -139,7 +142,7 @@ impl Work<'_> {
         self.enter(RunState::Preparing)?;
         if let Some(last) = copy.swap_unit(&command_unit(&request.id))? { systemctl(&["stop", &last]); }
         self.make_room(&copy)?;
-        self.fill(&copy, &request)?;
+        self.fill(&copy)?;
 
         let folder = fs::canonicalize(&copy.folder)?;
         self.status.copy = folder.to_string_lossy().into_owned();
@@ -150,11 +153,15 @@ impl Work<'_> {
         let path = eligible::cargo_path(self.home);
         let here = eligible::cargo_version(&request.argv, &tool.folder(&folder, &cwd), &path).map_err(|error| Stop(FailReason::NoTool, error.to_string()))?;
         if here != request.toolchain { return Err(Stop(FailReason::NoTool, format!("esta máquina tem {here}; a origem, {}", request.toolchain))); }
+        // A cópia chega limpa: dentro dela só há a configuração que veio com o código.
+        if let Some(Stay::OutsideConfig(path)) = eligible::outside_config(&eligible::cargo_home(self.home), &folder, &cwd, |_| false) {
+            return Err(Stop(FailReason::NoTool, format!("{path}, desta máquina, muda o resultado")));
+        }
 
-        // O `cargo-pinned` pega a vez sozinho.
+        // O `cargo-pinned` pega a vez sozinho, com o prazo de `HANGAR_BUILD_WAIT`.
         let turn = if tool == Tool::Cargo { Some(self.turn_for(build_turn)?) } else { None };
         self.enter(RunState::Running)?;
-        self.attempts(&copy, &request, &cwd, &path, turn)
+        self.attempts(&copy, &request, tool, &cwd, &path, turn)
     }
 
     /// Falta de disco apaga primeiro as cópias livres e, se não bastar, a própria.
@@ -169,7 +176,7 @@ impl Work<'_> {
     }
 
     /// Deixa a cópia igual ao checkout da origem.
-    fn fill(&mut self, copy: &Copy, request: &RunRequest) -> Result<(), Stop> {
+    fn fill(&mut self, copy: &Copy) -> Result<(), Stop> {
         let (source, folder) = (self.order.source.clone(), copy.folder.as_path());
         if !folder.join(".git").exists() || git_copy::refresh(&source, folder).is_err() {
             if folder.exists() { hangar_core::fs::remove_tree(folder)?; }
@@ -179,20 +186,17 @@ impl Work<'_> {
         self.enter(RunState::AwaitingPackage { have })?;
         let package = self.wait_for(|| self.run.package())?;
         self.enter(RunState::Preparing)?;
-        // Duas máquinas costumam ter o projeto no mesmo caminho.
-        let owner = format!("{} {}", request.from, request.checkout);
-        let leftovers = copy.leftovers(&owner);
-        copy.hand_over()?;
-        if let Err(error) = git_copy::apply(folder, &self.run.bundle(), &package.manifest, leftovers) {
+        // Dos ignorados, só o compilado: um arquivo que um teste gerou aqui faria passar o que na origem falha.
+        if let Err(error) = git_copy::apply(folder, &self.run.bundle(), &package.manifest, &["target"]) {
+            if error.code == FILTER { return Err(git_stop(FailReason::NoTool)(error)); }
             // O pacote chegou conferido: o defeito é da cópia, e a próxima vez cria outra.
             hangar_core::fs::remove_tree(folder)?;
             return Err(git_stop(FailReason::Transfer)(error));
         }
-        copy.belongs_to(&owner)?;
         Ok(())
     }
 
-    fn attempts(&mut self, copy: &Copy, request: &RunRequest, cwd: &Path, path: &std::ffi::OsStr, turn: Option<File>) -> Result<i32, Stop> {
+    fn attempts(&mut self, copy: &Copy, request: &RunRequest, tool: Tool, cwd: &Path, path: &std::ffi::OsStr, turn: Option<File>) -> Result<i32, Stop> {
         let turn = Mutex::new(turn);
         let log = Log::create(&self.run.output())?;
         let folder = self.status.copy.clone();
@@ -202,12 +206,16 @@ impl Work<'_> {
         let mut repeated = false;
         loop {
             let mut command = scoped(&request.id, &argv);
-            command.current_dir(cwd).env_clear().envs(env.iter().map(|(name, value)| (name, value))).env("PATH", path);
+            command.current_dir(cwd).env_clear().envs(env.iter().map(|(name, value)| (name, value))).env("PATH", path)
+                .env("HANGAR_BUILD_WAIT", WAIT_LIMIT.as_secs().to_string());
             let (code, seen) = self.execute(command, &log, &turn)?;
             if code == 0 { return Ok(code); }
+            if tool == Tool::Pinned && code == PINNED_BUSY { return Err(Stop(FailReason::Busy, BUSY.into())); }
             if !repeated && role::load(self.home)?.role.installs() {
                 repeated = true;
-                let installed = packages::install(&seen.wants, cwd, path);
+                let toolchain = eligible::toolchain_arg(&argv).map(|arg| &arg[1..]);
+                let installed = packages::install(&seen.wants, toolchain, &tool.folder(Path::new(&folder), cwd), path, || self.keep_going().is_ok());
+                self.keep_going()?;
                 if !installed.is_empty() {
                     log.write(Channel::Err, format!("hangar: faltava {} nesta máquina; instalado, rodando de novo\n", installed.join(", ")).as_bytes())?;
                     self.status.installed.extend(installed);
@@ -229,17 +237,21 @@ impl Work<'_> {
         let unit = command_unit(&self.order.request.id);
         let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
         let (out, err) = (child.stdout.take(), child.stderr.take());
-        let seen = Mutex::new(Seen::default());
+        let docs_only = self.order.request.argv.iter().take_while(|arg| *arg != "--").any(|arg| arg == "--doc");
+        let seen = Mutex::new(Seen { doctests: docs_only, ..Seen::default() });
         let uses_turn = turn.lock().unwrap_or_else(PoisonError::into_inner).is_some();
         let note = |line: &str| {
             let line = &*plain(line);
-            if line.starts_with("Finished `") { turn.lock().unwrap_or_else(PoisonError::into_inner).take(); }
+            let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
+            // Com `-q` o cargo não diz que terminou: o começo dos testes conta, menos o dos doctests, que vem antes de compilar.
+            if line.starts_with("Finished `") || (!seen.doctests && tests_begin(line)) { turn.lock().unwrap_or_else(PoisonError::into_inner).take(); }
             // Os doctests compilam no fim: a vez volta se estiver livre, sem esperar, porque o cargo já começou.
             if uses_turn && line.starts_with("Doc-tests ") {
+                seen.doctests = true;
                 let mut turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
                 if turn.is_none() { *turn = build_turn().ok().flatten(); }
             }
-            seen.lock().unwrap_or_else(PoisonError::into_inner).note(line);
+            seen.note(line);
         };
         let (ended, copied) = thread::scope(|scope| {
             let readers = [
@@ -283,6 +295,7 @@ struct Seen {
     wants: BTreeSet<Want>,
     lacks: Option<String>,
     stale: bool,
+    doctests: bool,
 }
 
 impl Seen {
@@ -291,6 +304,13 @@ impl Seen {
         self.stale |= verdict::stale_build(line);
         if self.lacks.is_none() && verdict::lacks_something(line) { self.lacks = Some(line.trim().chars().take(300).collect()); }
     }
+}
+
+/// `running 3 tests` do cargo test e `Starting 3 tests across…` do nextest.
+fn tests_begin(line: &str) -> bool {
+    let mut words = line.split(' ');
+    matches!(words.next(), Some("running" | "Starting")) && words.next().is_some_and(|count| count.parse::<u32>().is_ok())
+        && matches!(words.next(), Some("test" | "tests"))
 }
 
 fn copy_all(log: &Log, channel: Channel, from: Option<impl Read>, seen: impl FnMut(&str)) -> io::Result<()> {
@@ -352,6 +372,12 @@ mod tests {
             "    Finished \x1b]8;;https://example.com\x1b\\`test`\x1b]8;;\x1b\\ profile\n"] {
             assert_eq!(plain(line), "Finished `test` profile", "{line:?}");
         }
+    }
+
+    #[test]
+    fn the_build_is_over_when_the_tests_begin() {
+        for line in ["running 1 test", "running 12 tests", "Starting 3 tests across 2 binaries"] { assert!(tests_begin(line), "{line}"); }
+        for line in ["running the server", "Starting server", "running x tests", "test a ... ok", ""] { assert!(!tests_begin(line), "{line}"); }
     }
 
     #[test]

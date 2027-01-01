@@ -8,15 +8,17 @@ const SECRET: [&str; 5] = ["TOKEN", "SECRET", "PASS", "KEY", "CREDENTIAL"];
 /// O cargo roda o programa que o valor diz, e ele é desta máquina.
 const PROGRAMS: [&str; 4] = ["_RUNNER", "_LINKER", "_WRAPPER", "_PROVIDER"];
 
+fn changes_build(name: &str) -> bool { NAMES.contains(&name) || PREFIXES.iter().any(|prefix| name.starts_with(prefix)) }
+
 pub fn travels(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
-    (NAMES.contains(&name) || PREFIXES.iter().any(|prefix| name.starts_with(prefix)))
+    changes_build(name)
         && !HERE.contains(&name) && !SECRET.iter().any(|word| upper.contains(word)) && !PROGRAMS.iter().any(|end| upper.ends_with(end))
 }
 
 /// As que vão. Valor que cita o checkout é trocado lá, como os argumentos.
 pub fn select(vars: impl Iterator<Item = (String, String)>) -> Vec<(String, String)> {
-    let mut chosen: Vec<_> = vars.filter(|(name, value)| travels(name) && !with_password(value)).collect();
+    let mut chosen: Vec<_> = vars.filter(|(name, value)| travels(name) && !with_userinfo(value)).collect();
     chosen.sort();
     chosen
 }
@@ -30,20 +32,20 @@ const ALWAYS_READ_PREFIXES: [&str; 6] = ["XDG_", "RUSTC", "SQLX_", "LD_", "PKG_C
 /// A variável posta para este comando (diferente em algum ambiente de `bases`) que não iria: o teste que depende dela
 /// passaria lá sem testar nada. `read`: o projeto a cita.
 pub fn left_behind(mine: &[(String, String)], bases: &[Vec<(String, String)>], read: impl Fn(&str) -> bool) -> Option<String> {
-    // O `insta` grava arquivos do projeto, que não voltam de lá: com opção dele, mesmo herdada, o comando fica.
-    if let Some((name, _)) = mine.iter().find(|(name, _)| name.starts_with("INSTA_")) { return Some(name.clone()); }
+    // Mesmo herdadas: o `insta` grava arquivos do projeto, que não voltam de lá, e o runner decide como cada teste roda.
+    let always = |name: &str| name.starts_with("INSTA_") || (name.starts_with("CARGO_TARGET_") && name.ends_with("_RUNNER"));
+    if let Some((name, _)) = mine.iter().find(|(name, _)| always(name)) { return Some(name.clone()); }
     mine.iter().filter(|pair| bases.iter().any(|base| !base.contains(pair))).find(|(name, value)| {
         let name = name.as_str();
-        let sent = travels(name) && !with_password(value);
-        let known = ALWAYS_READ.contains(&name) || ALWAYS_READ_PREFIXES.iter().any(|prefix| name.starts_with(prefix));
+        let sent = travels(name) && !with_userinfo(value);
+        let known = changes_build(name) || ALWAYS_READ.contains(&name) || ALWAYS_READ_PREFIXES.iter().any(|prefix| name.starts_with(prefix));
         !sent && !HERE.contains(&name) && !SHELL.contains(&name) && (known || read(name))
     }).map(|(name, _)| name.clone())
 }
 
-/// `esquema://usuario:senha@host`.
-fn with_password(value: &str) -> bool {
-    value.split_once("://").and_then(|(_, rest)| rest.split('/').next()).and_then(|host| host.rsplit_once('@'))
-        .is_some_and(|(user, _)| user.contains(':'))
+/// `esquema://usuario:senha@host`, ou só o token antes do `@`.
+fn with_userinfo(value: &str) -> bool {
+    value.split("://").skip(1).any(|rest| rest.split(['/', '?', '#', ' ']).next().is_some_and(|host| host.contains('@')))
 }
 
 #[cfg(test)]
@@ -63,8 +65,14 @@ mod tests {
         for (name, value) in [("RUN_DB_TESTS", "1"), ("HANGAR_CANO_BIN", "/x"), ("DB", "b"), ("HOME", "/vazia"), ("CARGO_REGISTRY_TOKEN", "x"), ("CARGO_HTTP_PROXY", "http://a:b@p")] {
             assert_eq!(left_behind(&with(name, value), &bases, read).as_deref(), Some(name));
         }
-        let inherited = vars(&[("INSTA_UPDATE", "always")]);
-        assert!(left_behind(&inherited, &[inherited.clone()], read).is_some());
+        for name in ["INSTA_UPDATE", "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER"] {
+            let inherited = vars(&[(name, "x")]);
+            assert!(left_behind(&inherited, &[inherited.clone()], read).is_some(), "{name}");
+        }
+        // O cargo lê as dele mesmo que o projeto não as cite.
+        for (name, value) in [("RUSTFLAGS", "--cfg x=\"https://a:b@c\""), ("CARGO_REGISTRIES_X_INDEX", "https://tok@host/index")] {
+            assert_eq!(left_behind(&with(name, value), &bases, |_| false).as_deref(), Some(name));
+        }
         // Um script no meio já nasceu com ela; o shell de antes, não.
         let mine = with("RUN_DB_TESTS", "1");
         assert!(left_behind(&mine, &[mine.clone(), base.clone()], read).is_some());
@@ -74,7 +82,7 @@ mod tests {
     #[test]
     fn secrets_and_local_folders_stay() {
         let vars = [("RUSTFLAGS", "-Dwarnings"), ("RUST_LOG", "debug"), ("CARGO_REGISTRY_TOKEN", "x"), ("CARGO_HOME", "/h/.cargo"),
-            ("DATABASE_URL", "postgres://a:b@c/d"), ("CARGO_HTTP_PROXY", "http://a:b@proxy"), ("PATH", "/bin"), ("HOME", "/h"),
+            ("DATABASE_URL", "postgres://a:b@c/d"), ("CARGO_HTTP_PROXY", "http://a:b@proxy"), ("CARGO_REGISTRIES_X_INDEX", "https://tok@host/index"), ("PATH", "/bin"), ("HOME", "/h"),
             ("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER", "/h/run.sh")];
         let chosen = select(vars.into_iter().map(|(name, value)| (name.to_owned(), value.to_owned())));
         assert_eq!(chosen.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["RUSTFLAGS", "RUST_LOG"]);
