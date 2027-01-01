@@ -6,10 +6,10 @@ import { StyleSheet } from 'react-native-unistyles';
 import { create } from 'zustand';
 import { ANY_ORIENTATION } from '../features/tablet/orientationLock';
 
-const useLayers = create<{ layers: readonly { id: string; node: ReactNode }[] }>(() => ({ layers: [] }));
+const useLayers = create<{ layers: ReadonlyMap<string, ReactNode> }>(() => ({ layers: new Map() }));
 
 /** Alguma camada aberta: o leitor de tela não entra no que ela cobre. */
-export const useRootLayerOpen = () => useLayers((s) => s.layers.length > 0);
+export const useRootLayerOpen = () => useLayers((s) => s.layers.size > 0);
 
 interface RootLayerProps {
   children: ReactNode;
@@ -37,9 +37,7 @@ function WindowLayer({ children, onClose }: RootLayerProps) {
   const close = useRef(onClose);
   useLayoutEffect(() => {
     close.current = onClose;
-    useLayers.setState(({ layers }) => ({
-      layers: layers.some((l) => l.id === id) ? layers.map((l) => (l.id === id ? { id, node: children } : l)) : [...layers, { id, node: children }],
-    }));
+    useLayers.setState(({ layers }) => ({ layers: new Map(layers).set(id, children) }));
   }, [id, children, onClose]);
   useEffect(() => {
     // O Modal tirava o foco da caixa sozinho.
@@ -47,7 +45,11 @@ function WindowLayer({ children, onClose }: RootLayerProps) {
     const back = BackHandler.addEventListener('hardwareBackPress', () => { close.current(); return true; });
     return () => {
       back.remove();
-      useLayers.setState(({ layers }) => ({ layers: layers.filter((l) => l.id !== id) }));
+      useLayers.setState(({ layers }) => {
+        const rest = new Map(layers);
+        rest.delete(id);
+        return { layers: rest };
+      });
     };
   }, [id]);
   return null;
@@ -56,8 +58,10 @@ function WindowLayer({ children, onClose }: RootLayerProps) {
 /** Uma vez, na raiz do app, depois das telas. */
 export function RootLayerHost() {
   const layers = useLayers((s) => s.layers);
-  return layers.map(({ id, node }) => (
-    <Animated.View key={id} entering={FadeIn.duration(150)} style={styles.layer} accessibilityViewIsModal>{node}</Animated.View>
+  return [...layers].map(([id, node], i) => (
+    // O leitor de tela só entra na camada de cima.
+    <Animated.View key={id} entering={FadeIn.duration(150)} style={styles.layer}
+      importantForAccessibility={i < layers.size - 1 ? 'no-hide-descendants' : 'auto'}>{node}</Animated.View>
   ));
 }
 

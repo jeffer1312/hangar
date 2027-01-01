@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useState } from 'react';
+import { useState } from 'react';
 import { Gesture } from 'react-native-gesture-handler';
 import { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
@@ -19,7 +19,9 @@ export function clampPan(v: number, limit: number): number {
   return Math.min(limit, Math.max(-limit, v));
 }
 
-const ZOOM_MAX = 6;
+export const ZOOM_MAX = 6;
+/** Abaixo disto a pinça solta volta ao tamanho original. */
+export const ZOOM_MIN = 1.05;
 
 /** Zoom do vídeo: a pinça amplia no ponto entre os dedos e anda com eles; ampliado, um dedo arrasta. O arrasto só existe
  *  com zoom, para não disputar os gestos da tela. `aspect`: largura sobre altura do vídeo, nula enquanto não se sabe. */
@@ -30,8 +32,10 @@ export function useVideoZoom(aspect: number | null, onPinch: () => void) {
   const y = useSharedValue(0);
   const from = useSharedValue({ scale: 1, x: 0, y: 0, px: 0, py: 0 });
   const box = useSharedValue({ w: 0, h: 0 });
-  const nat = useSharedValue(aspect ?? 0);
-  useLayoutEffect(() => { nat.value = aspect ?? 0; }, [nat, aspect]);
+  const limits = (at: number) => {
+    'worklet';
+    return panLimits(box.value.w, box.value.h, aspect ?? 0, 1, at);
+  };
 
   const pinch = Gesture.Pinch()
     .onStart((e) => {
@@ -45,13 +49,13 @@ export function useVideoZoom(aspect: number | null, onPinch: () => void) {
       // Ao soltar um dedo, o centro pula para o outro.
       if (e.numberOfPointers < 2) return;
       const next = Math.min(ZOOM_MAX, Math.max(1, from.value.scale * e.scale));
-      const lim = panLimits(box.value.w, box.value.h, nat.value, nat.value ? 1 : 0, next);
+      const lim = limits(next);
       scale.value = next;
       x.value = clampPan(e.focalX - box.value.w / 2 - from.value.px * next, lim.x);
       y.value = clampPan(e.focalY - box.value.h / 2 - from.value.py * next, lim.y);
     })
     .onEnd(() => {
-      const on = scale.value > 1.05;
+      const on = scale.value > ZOOM_MIN;
       if (!on) {
         scale.value = withTiming(1);
         x.value = withTiming(0);
@@ -62,17 +66,17 @@ export function useVideoZoom(aspect: number | null, onPinch: () => void) {
   const pan = Gesture.Pan().enabled(zoomed).maxPointers(1)
     .onStart(() => { from.value = { ...from.value, x: x.value, y: y.value }; })
     .onUpdate((e) => {
-      const lim = panLimits(box.value.w, box.value.h, nat.value, nat.value ? 1 : 0, scale.value);
+      const lim = limits(scale.value);
       x.value = clampPan(from.value.x + e.translationX, lim.x);
       y.value = clampPan(from.value.y + e.translationY, lim.y);
     });
 
   const style = useAnimatedStyle(() => ({ transform: [{ translateX: x.value }, { translateY: y.value }, { scale: scale.value }] }));
-  const layout = useMemo(() => (w: number, h: number) => {
+  const layout = (w: number, h: number) => {
     const before = box.value;
     box.value = { w, h };
     // Virar a tela muda a caixa: o deslocamento antigo mostraria a borda.
     if (before.w && (before.w !== w || before.h !== h)) { scale.value = 1; x.value = 0; y.value = 0; setZoomed(false); }
-  }, [box, scale, x, y]);
+  };
   return { gesture: Gesture.Simultaneous(pinch, pan), style, layout };
 }

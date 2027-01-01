@@ -6,11 +6,7 @@ import type { GestureType } from 'react-native-gesture-handler';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.mock('react-native-gesture-handler', async () => {
-  // A biblioteca fica na raiz ou em mobile/, conforme a instalação.
-  const { createRequire } = await import('node:module');
-  const { GestureObjects } = await vi.importActual<{ GestureObjects: unknown }>(
-    createRequire(import.meta.url).resolve('react-native-gesture-handler/lib/module/handlers/gestures/gestureObjects.js'),
-  );
+  const GestureObjects = await (await import('../../tests/realGestures')).realGestures();
   return { Gesture: GestureObjects };
 });
 const style = vi.hoisted(() => ({ read: () => ({ transform: [] as Record<string, number>[] }) }));
@@ -18,7 +14,7 @@ vi.mock('react-native-reanimated', async (original) => ({
   ...await original<object>(), useAnimatedStyle: (fn: typeof style.read) => { style.read = fn; return {}; },
 }));
 
-import { useVideoZoom } from './zoom';
+import { clampPan, panLimits, useVideoZoom } from './zoom';
 
 async function mount() {
   const onPinch = vi.fn();
@@ -72,4 +68,17 @@ it('turning the phone drops the zoom, and a finger lifted mid-pinch does not mov
   act(() => v.zoom().layout(700, 320));
   expect(v.shown()).toMatchObject({ scale: 1, translateX: 0, translateY: 0 });
   await v.done();
+});
+
+it('the zoomed pan stops at the edge of the scaled image', () => {
+  // Caixa 400×800, foto 1000×500 (aparece 400×200). Em 2×: 800×400, sobram 200 de cada lado e nada na vertical.
+  expect(panLimits(400, 800, 1000, 500, 2)).toEqual({ x: 200, y: 0 });
+  // Antes de a foto carregar, vale a caixa inteira.
+  expect(panLimits(400, 800, 0, 0, 2)).toEqual({ x: 200, y: 400 });
+  // Caixa sem medida não limita.
+  expect(panLimits(0, 0, 1000, 500, 2)).toEqual({ x: Infinity, y: Infinity });
+  expect(clampPan(350, 200)).toBe(200);
+  expect(clampPan(-350, 200)).toBe(-200);
+  expect(clampPan(120, 200)).toBe(120);
+  expect(clampPan(50, 0)).toBe(0);
 });

@@ -201,6 +201,7 @@ export type HostMessage = { kind: 'height'; height: number; viewport: boolean } 
 export type CompareMode = 'side' | 'curtain';
 /** Uma cortina na página: esquerda, topo, largura e altura dela, e onde a linha está, de 0 a 100. */
 export type CompareStage = [left: number, top: number, width: number, height: number, at: number];
+// O `SCREENS_MAX` de `crates/hangar-pages/src/before_after.rs`.
 const STAGES_MAX = 12;
 const isCompareStage = (v: unknown): v is CompareStage => Array.isArray(v) && v.length === 5 && v.every((n) => Number.isFinite(n));
 export const isCompareMode = (v: unknown): v is CompareMode => v === 'side' || v === 'curtain';

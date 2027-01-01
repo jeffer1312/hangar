@@ -38,10 +38,14 @@
   }) });
   window.__hangarCurtain = (i, value) => { if (curtains[i]) curtains[i].at(value); };
   const compare = mode => { root.dataset.compare = mode; report(); modes.forEach(b => b.setAttribute('aria-pressed', b.dataset.mode === mode)); };
-  // Na tela de toque a cortina disputa o dedo com a rolagem: lá começa no lado a lado.
-  compare(matchMedia('(pointer: coarse)').matches ? 'side' : 'curtain');
-  window.__hangarCompare = mode => { if (mode === 'side' || mode === 'curtain') compare(mode); };
-  modes.forEach(b => b.addEventListener('click', () => { compare(b.dataset.mode); tell('ui/compare-mode', { mode: b.dataset.mode }); }));
+  // Na tela de toque a cortina disputa o dedo com a rolagem: lá começa no lado a lado. A largura entra porque o servidor mede
+  // a altura do celular num navegador sem toque. O app já traz a escolha da pessoa em `__hangarCompareMode`.
+  const narrow = matchMedia('(pointer: coarse), (max-width: 480px)');
+  let chosen = window.__hangarCompareMode;
+  const initial = () => compare(chosen || (narrow.matches ? 'side' : 'curtain'));
+  initial(); narrow.addEventListener('change', initial);
+  window.__hangarCompare = mode => { chosen = mode; compare(mode); };
+  modes.forEach(b => b.addEventListener('click', () => { window.__hangarCompare(b.dataset.mode); tell('ui/compare-mode', { mode: b.dataset.mode }); }));
   document.querySelectorAll('.ba').forEach(screen => {
     const stage = screen.querySelector('.ba-stage'), range = screen.querySelector('input'), images = [...screen.querySelectorAll('img')];
     range.setAttribute('aria-label', words[4]);
@@ -79,7 +83,7 @@
     const fit = () => { const wide = Math.max(...images.map(i => i.naturalWidth)); if (wide) stage.style.maxWidth = wide + 'px'; };
     images.forEach(i => i.addEventListener('load', fit)); fit();
   });
-  report(); addEventListener('scroll', report);
+  let settled; addEventListener('scroll', () => { clearTimeout(settled); settled = setTimeout(report, 100); });
   const watch = new ResizeObserver(report); watch.observe(document.body); curtains.forEach(c => watch.observe(c.stage));
 })();
 </script>

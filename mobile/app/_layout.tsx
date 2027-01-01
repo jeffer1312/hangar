@@ -370,8 +370,9 @@ export default function Layout() {
         </ThemeProvider>
         </TabletShell>
         </View>
-        <RootLayerHost />
         <VoiceOrbRootSlot />
+        {/* Depois da orbe da voz: ela cobriria os controles do vídeo. */}
+        <RootLayerHost />
         {/* Fora dos overlays adiados: o primeiro envio pode sair antes deles montarem, e sem a folha ele é recusado. */}
         <OverlayBoundary>
           <AiConsentHost />

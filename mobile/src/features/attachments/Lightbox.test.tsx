@@ -13,11 +13,7 @@ const native = vi.hoisted(() => ({
 
 // Construtores reais; só a entrega de eventos e a animação nativas são substituídas.
 vi.mock('react-native-gesture-handler', async () => {
-  // A biblioteca fica na raiz ou em mobile/, conforme a instalação.
-  const { createRequire } = await import('node:module');
-  const { GestureObjects } = await vi.importActual<{ GestureObjects: typeof import('react-native-gesture-handler').Gesture }>(
-    createRequire(import.meta.url).resolve('react-native-gesture-handler/lib/module/handlers/gestures/gestureObjects.js'),
-  );
+  const GestureObjects = await (await import('../../tests/realGestures')).realGestures();
   return {
     Gesture: GestureObjects,
     GestureHandlerRootView: ({ children }: { children: ReactNode }) => children,
@@ -43,7 +39,7 @@ vi.mock('react-native-reanimated', async (original) => ({
 }));
 const bars = vi.hoisted(() => ({ hidden: false }));
 vi.mock('react-native-edge-to-edge', () => ({ SystemBars: {
-  pushStackEntry: () => { bars.hidden = true; return {}; }, popStackEntry: () => {}, setHidden: (v: boolean) => { bars.hidden = v; },
+  setHidden: (v: boolean) => { bars.hidden = v; },
 } }));
 vi.mock('./mediaCache', () => ({
   saveImage: vi.fn(), shareFile: vi.fn(), canShareFile: true,
@@ -102,7 +98,6 @@ vi.mock('expo-video', async () => {
 });
 
 import { Lightbox, type LightboxProps } from './Lightbox';
-import { clampPan, panLimits } from './zoom';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { ImageThumb } from '../../chat/ImageThumb';
 import { RootLayerHost } from '../../ui/RootLayer';
@@ -252,19 +247,6 @@ it('with zoom the pan accumulates, the tap does not close and dragging down does
   drag(0, 300);
   expect(onStep).not.toHaveBeenCalled();
   expect(onClose).not.toHaveBeenCalled();
-});
-
-it('the zoomed pan stops at the edge of the scaled image', () => {
-  // Caixa 400×800, foto 1000×500 (aparece 400×200). Em 2×: 800×400, sobram 200 de cada lado e nada na vertical.
-  expect(panLimits(400, 800, 1000, 500, 2)).toEqual({ x: 200, y: 0 });
-  // Antes de a foto carregar, vale a caixa inteira.
-  expect(panLimits(400, 800, 0, 0, 2)).toEqual({ x: 200, y: 400 });
-  // Caixa sem medida não limita.
-  expect(panLimits(0, 0, 1000, 500, 2)).toEqual({ x: Infinity, y: Infinity });
-  expect(clampPan(350, 200)).toBe(200);
-  expect(clampPan(-350, 200)).toBe(-200);
-  expect(clampPan(120, 200)).toBe(120);
-  expect(clampPan(50, 0)).toBe(0);
 });
 
 it('double tap zooms in and a second one goes back', async () => {

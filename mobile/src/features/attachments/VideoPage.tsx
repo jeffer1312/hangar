@@ -130,9 +130,8 @@ function useFullscreen(wide: boolean) {
   const [full, setFull] = useState(false);
   useEffect(() => {
     if (!full) return;
-    const bars = SystemBars.pushStackEntry({ hidden: true });
-    // Tirar a entrada sozinho não traz as barras de volta: nenhuma outra tela diz o estado delas.
-    return () => { SystemBars.popStackEntry(bars); SystemBars.setHidden(false); };
+    SystemBars.setHidden(true);
+    return () => SystemBars.setHidden(false);
   }, [full]);
   const alive = useRef(true);
   const busy = useRef(false);

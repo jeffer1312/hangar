@@ -458,11 +458,12 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   app); tela nova com campo embaixo, ou folha nativa nova, entra em `voiceOrbPlace`. Só o `useVoiceOrbDirector` decide estado e
   viagens, e só ele chama o `useVoiceDeed` (`voiceDeed.ts`), que cuida da luz, da linha acesa e do "certo". Linha de sessão nova usa `useVoiceRow` e `VoiceRowMark`, senão a luz não a acha. Forma parada não pede quadro.
   [Motivo](#orbe-da-voz-31122026).
-- **Visor e tela cheia abrem em `RootLayer` (`mobile/src/ui/RootLayer.tsx`), nunca em `Modal` direto.** No Android o Modal é outra janela e
+- **Visor de imagem e vídeo, e a tela cheia do vídeo, abrem em `RootLayer` (`mobile/src/ui/RootLayer.tsx`), não em `Modal`.** No Android o Modal é outra janela e
   não obedece às barras escondidas do app. Folha `Sheet` fica por cima dessa camada: visor aberto de dentro de uma não apareceria.
-  Motivo em [Vídeo e antes e depois no celular](#vídeo-e-antes-e-depois-no-celular-01012027).
-- **Arrasto dentro de página da conversa é reconhecido pelo app, não pela página** (`curtainGesture.ts`): o aviso da página chega
-  depois de a rolagem da lista já ter tomado o dedo.
+  [Motivo](#vídeo-e-antes-e-depois-no-celular-01012027).
+- **Arrasto dentro do cartão de página da conversa é reconhecido pelo app, não pela página** (`curtainGesture.ts`): o aviso da página chega
+  depois de a rolagem da lista já ter tomado o dedo. Na tela cheia, sem lista em volta, a página cuida dele.
+  [Motivo](#vídeo-e-antes-e-depois-no-celular-01012027).
 
 ### Navegador embutido
 
@@ -4175,7 +4176,7 @@ Relatos do dono no mesmo dia, com vídeo do aparelho (Android).
 - **Cortina do antes e depois.** A página diz onde está cada cortina (`ui/compare-stages`), e o app pega o dedo no primeiro toque na
   linha. Segurar a rolagem por aviso da página foi testado e perdia nos arrastos rápidos e inclinados. Fora da linha, o dedo que desce rola a
   conversa.
-- **Lado a lado é o padrão no toque** (`pointer: coarse`), com um botão por página. A escolha fica no aparelho (`compareMode.ts`) e vale para
-  todas as páginas e para a tela cheia. Página publicada antes desta mudança continua como foi gravada.
+- **Lado a lado é o padrão no toque** (`pointer: coarse`) e até 480 px de largura, para a altura que o servidor mede ser a do celular, com um botão por página. A escolha fica no aparelho (`compareMode.ts`) e vale para
+  todas as páginas e para a tela cheia; ela vai no documento, porque aplicada depois de carregar mudava a altura do cartão. Página publicada antes desta mudança continua como foi gravada.
 - **Prova.** Emulador Android 15 com botões de navegação: pinça, arrasto com zoom, barras, voltar, tela acesa, seis arrastos
   inclinados na cortina e a escolha ao expandir. **Não visto no iPhone.**

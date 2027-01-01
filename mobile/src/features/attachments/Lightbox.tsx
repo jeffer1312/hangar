@@ -17,7 +17,7 @@ import { haptic } from '../../ui/haptics';
 import { SPACE } from '../../theme/scale';
 import { LightboxActions, LightboxCaption, StripThumbFrame, THUMB_W, type LightboxAction } from './LightboxParts';
 import { VideoPage } from './VideoPage';
-import { clampPan, panLimits } from './zoom';
+import { clampPan, panLimits, ZOOM_MAX, ZOOM_MIN } from './zoom';
 
 export interface LightboxStripItem {
   key: string;
@@ -147,11 +147,11 @@ export function Lightbox({
     .onStart(() => { panUsedZoom.value = true; })
     .onUpdate((e) => {
       const next = savedScale.value * e.scale;
-      scale.value = Math.min(6, Math.max(1, next));
+      scale.value = Math.min(ZOOM_MAX, Math.max(1, next));
     })
     .onEnd(() => {
       savedScale.value = scale.value;
-      if (scale.value <= 1.05) {
+      if (scale.value <= ZOOM_MIN) {
         scale.value = 1;
         savedScale.value = 1;
         translateX.value = 0;

@@ -7,7 +7,6 @@ import { useRouter } from 'expo-router';
 import { frameHeight, localSiteTarget, localSiteUrl, pageExpandable, parseHostMessage, reservedHeight, type HtmlPageRef } from '@hangar/core';
 import { useAparencia } from '../../stores/aparencia';
 import { useServers } from '../../stores/servers';
-import { useCompareMode } from '../../stores/compareMode';
 import { useListedPorts, useTunnelOpens } from '../portTunnelAccess';
 import { hasImageBackground } from '../../theme/aplicarMaterial';
 import { toast } from '../../ui/Toast';
@@ -77,7 +76,7 @@ function LivePageCard({ page, sessionName, serverId }: { page: HtmlPageRef; sess
   const { width: screen } = useWindowDimensions();
   const [width, setWidth] = useState(0);
   const { key, state, doc, reported, setReported, load, params } = usePageDocument(page, sessionName, serverId);
-  const { web, applyHost, touched, openLink, copy } = usePageWebView(params, page.ownTheme);
+  const { web, applyHost, chooseCompare, touched, openLink, copy } = usePageWebView(params, page.ownTheme);
   // Sobre a foto de fundo a página transparente perde a letra na imagem: ganha um fundo liso, como no nativo.
   const backed = useAparencia(hasImageBackground);
 
@@ -95,9 +94,9 @@ function LivePageCard({ page, sessionName, serverId }: { page: HtmlPageRef; sess
     } else if (msg?.kind === 'stages') {
       onStages(msg.stages);
     } else if (msg?.kind === 'compare') {
-      useCompareMode.getState().choose(msg.mode);
+      chooseCompare(msg.mode);
     }
-  }, [key, setReported, openLink, copy, onStages]);
+  }, [key, setReported, openLink, copy, onStages, chooseCompare]);
 
   const onLayout = useCallback((e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width), []);
   const w = width || screen - 2 * theme.base.space[4] - (backed ? 2 * theme.base.space[3] : 0);

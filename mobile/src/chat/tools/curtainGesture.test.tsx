@@ -7,10 +7,7 @@ import type { WebView } from 'react-native-webview';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.mock('react-native-gesture-handler', async () => {
-  const { createRequire } = await import('node:module');
-  const { GestureObjects } = await vi.importActual<{ GestureObjects: unknown }>(
-    createRequire(import.meta.url).resolve('react-native-gesture-handler/lib/module/handlers/gestures/gestureObjects.js'),
-  );
+  const GestureObjects = await (await import('../../tests/realGestures')).realGestures();
   return { Gesture: GestureObjects };
 });
 
