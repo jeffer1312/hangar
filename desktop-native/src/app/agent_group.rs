@@ -290,6 +290,7 @@ impl Hangar {
                 .into_any_element()
         };
         let (summary, color) = line.summary();
+        let steps = steps_look::on();
         let since = line.elapsed.filter(|_| live).and_then(|elapsed| Instant::now().checked_sub(elapsed));
         let time = div().w(px(TIME_W)).h(px(16.)).flex_shrink_0().flex().items_center().justify_end().text_size(px(11.5)).text_color(theme::muted())
             .map(|el| match (since, line.elapsed) {
@@ -300,14 +301,20 @@ impl Hangar {
         let name = format!("{}. {summary}", line.task);
         let head = div().w_full().h_full().min_w_0().flex().items_center().gap(px(GAP))
             .child(div().w(px(ORB + GAP + task_w)).min_w_0().flex_shrink(1.).flex().child(lead))
-            .child(div().flex_1().min_w_0().pl(px(7.)).truncate().text_size(px(12.5)).text_color(color).when(!open, |el| el.child(summary)))
+            .child(div().flex_1().min_w_0().pl(px(7.)).truncate().text_size(px(12.5)).map(|el| if steps && !preview {
+                el.text_color(theme::faint()).child([Some(line.kind.clone()), line.model.clone()].into_iter().flatten().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · "))
+            } else { el.text_color(color).when(!open, |el| el.child(summary.clone())) }))
             .child(time)
             .when(!preview, |el| el.child(chevron(turn)));
         if preview { return div().w_full().h(px(ROW)).px(px(PAD)).child(head).into_any_element(); }
+        // No estilo Etapas a resposta fica embaixo do nome.
+        let below = (steps && !open).then(|| div().w_full().min_w_0().pl(px(PAD + ORB + GAP)).pr(px(PAD + 22.)).pb(px(6.))
+            .text_size(px(13.)).line_height(px(19.)).text_color(if line.phase == AgentPhase::Failed { color } else { theme::muted() }).line_clamp(2).text_ellipsis().child(summary));
         let toggle = closes.unwrap_or_else(|| key.clone());
         div().w_full().flex().flex_col().rounded(px(8.)).when(open, |el| el.bg(theme::text().alpha(0.035)))
             .child(line_button(key.clone(), ROW, cx).toggled(open).accessibility_label(name).child(head)
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle(toggle.clone(), cx))))
+            .children(below)
             .when(turn > 0., |el| el.child(folding(self.render_agent_body(line, &key, window, cx), turn, BODY_MAX)))
             .into_any_element()
     }
@@ -381,7 +388,7 @@ impl Hangar {
                 .child(chevron(turn)))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(key.clone(), cx)));
         let body = (turn > 0.).then(|| {
-            let max = lines.len() as f32 * (ROW + 1.) + BODY_MAX;
+            let max = lines.len() as f32 * (ROW + 1. + if steps_look::on() { 44. } else { 0. }) + BODY_MAX;
             folding(self.render_agent_lines(Area::Conversation, &lines, window, cx).pt(px(2.)), turn, max)
         });
         div().w_full().flex().flex_col()

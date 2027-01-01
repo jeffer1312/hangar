@@ -131,6 +131,8 @@ fn prepended_anchor<'a>(old: &'a [ChatEvent], new: &[ChatEvent]) -> Option<&'a s
     new.iter().skip(1).any(|e| e.id == first.id).then_some(first.id.as_str())
 }
 
+fn calls_of(tools: &[ToolRow]) -> Vec<Tool> { tools.iter().map(|t| Tool { call: t.call, result: t.result }).collect() }
+
 impl SubConversation {
     pub fn new() -> Self {
         Self { events: Vec::new(), finished: false, started: None, rows: Vec::new(), expanded: HashSet::new(), rich: HashMap::new(),
@@ -186,7 +188,7 @@ impl SubConversation {
         let ids: HashSet<&str> = self.rows.iter().map(Row::id).collect();
         self.rich.retain(|key, _| ids.iter().any(|id| key.starts_with(id)));
         self.expanded.retain(|key| {
-            let base = key.strip_suffix(":more").or_else(|| key.strip_suffix(":fold")).unwrap_or(key);
+            let base = [":more", ":fold", ":run", ":raw"].iter().find_map(|part| key.strip_suffix(part)).unwrap_or(key);
             self.events.iter().any(|e| &e.id == key || e.id == base) || ids.contains(base)
         });
         cx.notify();
@@ -244,6 +246,7 @@ impl SubConversation {
                 appearance::ToolLook::Chips => return super::rows::chip_box().child(self.render_chip(tool, cx)).into_any_element(),
                 appearance::ToolLook::Terminal => return self.render_terminal_tool(tool, cx),
                 appearance::ToolLook::ClaudeDesktop => return super::rows::chip_box().child(self.render_desktop_call(tool, cx)).into_any_element(),
+                appearance::ToolLook::Steps => return self.render_steps_group(&tool.key, std::slice::from_ref(tool), cx),
                 appearance::ToolLook::Classic | appearance::ToolLook::Tree => {}
             }
         }
@@ -279,6 +282,87 @@ impl SubConversation {
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(toggle.clone(), cx)));
         let rows: Vec<AnyElement> = if open { tools.iter().map(|t| self.render_desktop_call(t, cx)).collect() } else { Vec::new() };
         super::desktop_look::group_block(header, open, rows)
+    }
+
+    /// O bloco do estilo Etapas, como `Hangar::render_steps_group`; esta conversa é lida depois, então abre sem animar.
+    fn render_steps_group(&mut self, id: &str, tools: &[ToolRow], cx: &mut Context<Self>) -> AnyElement {
+        use super::steps_look as steps;
+        if let [only] = tools { return div().w_full().px(px(5.)).child(self.render_step(only, true, cx)).into_any_element(); }
+        let calls = calls_of(tools);
+        let summary = super::capsule_look::summarize_capsule(&self.events, &calls, |_| false,
+            |t| super::memory_card::saved_revision(&self.events[t.call], t.result.map(|r| &self.events[r])).is_some());
+        let toggled = self.expanded.contains(id);
+        let open = if summary.thoughts > 0 { super::capsule_look::capsule_is_open(toggled) } else { toggled };
+        let toggle = id.to_owned();
+        let header = steps::header_button(format!("sub-steps-{id}"), &self.events, &calls, &summary, if open { 1. } else { 0. }, cx)
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle(toggle.clone(), cx)));
+        let body = open.then(|| {
+            let runs = steps::step_runs(&self.events, &calls);
+            steps::track(runs.iter().enumerate().map(|(n, run)| self.render_steps_run(&tools[run.clone()], n + 1 == runs.len(), cx).into_any_element()).collect())
+        });
+        div().w_full().px(px(6.)).py(px(4.)).rounded(px(12.)).bg(theme::work_fill()).flex().flex_col().child(header).children(body).into_any_element()
+    }
+
+    /// Chamadas parecidas seguidas numa linha só, como em `Hangar::render_steps_run`.
+    fn render_steps_run(&mut self, tools: &[ToolRow], last: bool, cx: &mut Context<Self>) -> Div {
+        use super::{capsule_look, steps_look as steps};
+        let [first, .., end] = tools else { return self.render_step(&tools[0], last, cx) };
+        let calls = calls_of(tools);
+        let text = steps::run_text(&self.events, &calls);
+        let failed = tools.iter().filter(|t| t.tone == Tone::Warning).count();
+        let running = end.result.is_none() && end.tone == Tone::Accent;
+        let key = format!("{}:run", first.key);
+        let open = self.expanded.contains(&key);
+        let node = steps::step_node(&self.events[end.call], text.icon, false, failed == tools.len(), running, 1.);
+        let ending = steps::run_ending(&self.events, &calls, failed, running);
+        let button = steps::step_button(format!("sub-step-{key}"), &text, ending, if open { 1. } else { 0. }, cx)
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle(key.clone(), cx)));
+        let body = open.then(|| div().w_full().pl(px(4.)).pt(px(6.)).flex().flex_col().gap(px(8.))
+            .children(tools.iter().enumerate().map(|(n, t)| self.render_step(t, n + 1 == tools.len(), cx)).collect::<Vec<_>>()));
+        capsule_look::timeline_step(last, node, div().flex_1().min_w_0().flex().flex_col().child(button).children(body))
+    }
+
+    fn render_step(&mut self, tool: &ToolRow, last: bool, cx: &mut Context<Self>) -> Div {
+        use super::{capsule_look, readable, steps_look as steps};
+        let event = &self.events[tool.call];
+        let open = self.expanded.contains(&tool.key);
+        let turn = if open { 1. } else { 0. };
+        let key = tool.key.clone();
+        let toggle = cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle(key.clone(), cx));
+        let id = format!("sub-step-{}", tool.key);
+        if event.kind == "thinking" {
+            let text = event.text.clone().unwrap_or_default();
+            let line = steps::StepText::thought(&text);
+            let button = steps::step_button(id, &line, None, turn, cx).on_click(toggle);
+            let body = open.then(|| {
+                let view = self.text(format!("{}:thought", tool.key), safe_markdown(&text), cx);
+                div().pl(px(4.)).pt(px(4.)).child(chat_text(&view, cx).text_color(theme::muted()))
+            });
+            return capsule_look::timeline_step(last, capsule_look::thought_node(), div().flex_1().min_w_0().flex().flex_col().child(button).children(body));
+        }
+        let result = tool.result.map(|i| &self.events[i]);
+        let (failed, running) = (tool.tone == Tone::Warning, tool.result.is_none() && tool.tone == Tone::Accent);
+        let line = steps::step_text(event);
+        let updated = super::memory_card::updated_note(event, result);
+        let node = steps::step_node(event, line.icon, updated, failed, running, 1.);
+        let button = steps::step_button(id, &line, steps::step_ending(event, result, failed, running), turn, cx).on_click(toggle);
+        let data = result.filter(|_| open).and_then(|r| readable::cached(&tool.key, r.result.as_deref().unwrap_or_default(), event.tool_name.as_deref() == Some("WebSearch"), failed));
+        let (command, asked) = if open { (steps::command_of(event), steps::asked(&format!("sub-{}", tool.key), event)) } else { (None, None) };
+        let raw_key = format!("{}:raw", tool.key);
+        let raw = self.expanded.contains(&raw_key);
+        let body = open.then(|| {
+            let Some(data) = data else { return self.tool_body(tool, cx).pl(px(4.)).pr(px(20.)) };
+            let (icon, label) = if raw { (IconName::ListChecks, "steps_show_neat") } else { (IconName::Code, "steps_show_raw") };
+            let switch = steps::quiet(format!("sub-{raw_key}"), icon, tr(label), cx)
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle(raw_key.clone(), cx)));
+            let shown = if raw { self.tool_body(tool, cx) } else {
+                let command = command.map(|command| { let view = self.text(format!("{}:command", tool.key), command, cx); chat_text(&view, cx) });
+                div().pt(px(6.)).flex().flex_col().gap(px(8.)).children(asked).children(command)
+                    .child(steps::data_box(&format!("sub-{}", tool.key), &data))
+            };
+            shown.child(div().flex().ml(px(-7.)).child(switch)).pl(px(4.)).pr(px(20.))
+        });
+        capsule_look::timeline_step(last, node, div().flex_1().min_w_0().flex().flex_col().child(button).children(body))
     }
 
     /// Uma chamada nos Chips: a linha da tabela e, aberta, a entrada e o resultado.
@@ -456,7 +540,9 @@ impl SubConversation {
             Row::Tool(tool) => self.render_tool(&tool, cx),
             Row::Group { id, label, summary, status, tone, tools } => {
                 let calls: Vec<Tool> = tools.iter().map(|t| Tool { call: t.call, result: t.result }).collect();
-                if conversation::has_visible_thinking(&self.events, &calls) {
+                if super::steps_look::on() && calls.iter().any(|t| self.events[t.call].kind != "thinking") {
+                    self.render_steps_group(&id, &tools, cx)
+                } else if conversation::has_visible_thinking(&self.events, &calls) {
                     let cap_summary = super::capsule_look::summarize_capsule(&self.events, &calls, |_| false,
                         |t| super::memory_card::saved_revision(&self.events[t.call], t.result.map(|r| &self.events[r])).is_some());
                     let open = super::capsule_look::capsule_is_open(self.expanded.contains(&id));
@@ -553,7 +639,7 @@ impl SubConversation {
                     let rows: Vec<AnyElement> = if open { tools.iter().map(|t| self.render_chip(t, cx)).collect() } else { Vec::new() };
                     div().flex().flex_col().gap_1().child(header).when(open, |el| el.child(super::rows::chip_table(rows))).into_any_element()
                 }
-                appearance::ToolLook::Classic => {
+                appearance::ToolLook::Classic | appearance::ToolLook::Steps => {
                     let open = self.expanded.contains(&id);
                     let header = self.header(&id, cx).accessibility_label(format!("{label}: {summary}. {status}"))
                         .child(div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(label))

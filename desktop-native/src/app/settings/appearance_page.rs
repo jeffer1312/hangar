@@ -111,6 +111,8 @@ fn art_tools(look: ToolLook) -> Div {
         ToolLook::ClaudeDesktop => base.flex().flex_col().gap(px(5.)).child(bar(0.5))
             .child(div().rounded(px(4.)).border_1().border_color(tone).flex().flex_col()
                 .children([0.6, 0.45].map(|w| div().px(px(4.)).py(px(3.)).child(bar(w))))),
+        ToolLook::Steps => base.child(div().size_full().rounded(px(5.)).bg(theme::faint().alpha(0.16)).p(px(5.)).flex().flex_col().gap(px(5.)).child(bar(0.7))
+            .children([0.6, 0.45].map(|w| div().flex().items_center().gap(px(5.)).child(div().size(px(5.)).flex_shrink_0().rounded_full().bg(theme::accent())).child(div().flex_1().child(bar(w)))))),
     }
 }
 
@@ -409,6 +411,10 @@ impl Hangar {
                 .font_family(theme::MONO).text_size(px(12.5)).text_color(theme::muted())
                 .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(theme::success())).child(label))),
             ToolLook::ClaudeDesktop => desktop_sample(cx),
+            ToolLook::Steps => div().px(px(10.)).py(px(8.)).rounded(px(12.)).bg(theme::work_fill()).flex().flex_col().gap(px(7.))
+                .child(div().flex().items_center().gap(px(8.)).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD)
+                    .child(chrome::small_icon(IconName::Layers2, 14., theme::faint())).child(tr("steps_worked_for").replace("{time}", "2m 14s")))
+                .children(calls.map(row)),
         };
         let table = div().flex().gap(px(10.)).items_end()
             .child(div().flex_1().flex().flex_col().gap(px(5.)).children((0..3).map(|_| div().flex().gap(px(5.))
@@ -784,8 +790,8 @@ impl Hangar {
                 self.slider_line("settings_column", None, Knob::Column, true, &a, false, cx),
             ));
 
-        const LOOKS: [ToolLook; 5] = [ToolLook::Classic, ToolLook::Chips, ToolLook::Tree, ToolLook::Terminal, ToolLook::ClaudeDesktop];
-        let tool_calls = tiles("tool-calls", &[tr("settings_tool_calls_classic"), tr("settings_tool_calls_chips"), tr("settings_tool_calls_tree"), tr("settings_tool_calls_terminal"),
+        const LOOKS: [ToolLook; 6] = [ToolLook::Steps, ToolLook::Classic, ToolLook::Chips, ToolLook::Tree, ToolLook::Terminal, ToolLook::ClaudeDesktop];
+        let tool_calls = tiles("tool-calls", &[tr("settings_tool_calls_steps"), tr("settings_tool_calls_classic"), tr("settings_tool_calls_chips"), tr("settings_tool_calls_tree"), tr("settings_tool_calls_terminal"),
             tr("settings_tool_calls_claude_desktop")],
             Vec::from(LOOKS.map(art_tools)), LOOKS.iter().position(|l| *l == a.tool_look).unwrap_or(0), LOOKS.len(), false, tr("settings_next_version"), live,
             |this: &mut Hangar, index, _: &mut Window, cx| { let mut next = appearance::get(); next.tool_look = LOOKS[index]; this.apply_appearance(next, true, cx); }, cx);

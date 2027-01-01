@@ -12,7 +12,7 @@ pub const CHOICES: &[(&str, &[&str])] = &[
     ("surface_material", &["glass", "opaque"]),
     ("reading", &["auto", "none", "text", "sheet"]),
     ("sidebar_height", &["full", "content"]),
-    ("tool_look", &["classic", "chips", "tree", "terminal", "claude_desktop"]),
+    ("tool_look", &["classic", "chips", "tree", "terminal", "claude_desktop", "steps"]),
     ("ask_highlight", &["accent", "amber"]),
     ("answer_buttons", &["subtle", "prominent"]),
     ("composer_pills", &["bordered", "ghost"]),

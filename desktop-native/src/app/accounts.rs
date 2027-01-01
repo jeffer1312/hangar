@@ -378,7 +378,7 @@ fn window_label(label: &str) -> String {
 
 fn window_order(label: &str) -> u8 { match label { "5h" => 0, "7d" => 1, _ => 2 } }
 
-fn host(url: &str) -> &str {
+pub(super) fn host(url: &str) -> &str {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
     rest.split('/').next().unwrap_or("")
 }
