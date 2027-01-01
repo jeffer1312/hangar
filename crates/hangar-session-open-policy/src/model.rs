@@ -342,8 +342,7 @@ pub struct SessionOpenRequest {
     /// Fora do fio: a tarefa agendada que abre a sessão; vai ao spec.
     #[serde(skip)]
     pub scheduled_task: Option<String>,
-    /// Fora do fio: quem pede é a própria bancada. Só o `POST /api/sessions` liga, pela chave dela; todo outro
-    /// caminho fica sem, e o `bench_env` dele é recusado.
+    /// Fora do fio: só o `POST /api/sessions` com a chave da bancada liga.
     #[serde(skip)]
     pub from_bench: bool,
 }

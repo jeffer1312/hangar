@@ -586,8 +586,7 @@ struct NewSession {
     omp_profile: Option<String>, claude_customizations: Option<Value>, inherit: Option<bool>, #[serde(default)] remember_provider: bool,
     resume: Option<String>, link: Option<bool>, #[serde(default)] forcar_conta: bool, machine: Option<String>,
     #[serde(default)] subagent: bool, #[serde(default)] assistant_folder: bool,
-    /// Fora do catálogo, só para recusar: sessão viva ainda o tem na lista de tools que carregou, e ignorado ele
-    /// abriria uma sessão normal sem ninguém saber.
+    /// Fora do catálogo: só para recusar o que sessão viva ainda manda.
     bench_env: Option<Value>,
 }
 
