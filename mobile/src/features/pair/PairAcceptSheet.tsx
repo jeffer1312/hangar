@@ -3,6 +3,7 @@ import { ActivityIndicator, Pressable, Text, TextInput, View } from 'react-nativ
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { acceptPair, isReachRefusal, parsePairLink, type AggSession, type PairAccepted, type PairLevel, type Server } from '@hangar/core';
 import { Sheet } from '../../ui/Sheet';
+import { SheetBody } from '../../ui/SheetBody';
 import { Icon } from '../../ui/Icon';
 import { toast } from '../../ui/Toast';
 import { superficie } from '../../theme/superficie';
@@ -70,6 +71,7 @@ export function PairAcceptSheet({ target, onClose }: { target: PairAcceptTarget 
   );
 
   let corpo;
+  let footer;
   if (feito) {
     corpo = (
       <>
@@ -118,6 +120,11 @@ export function PairAcceptSheet({ target, onClose }: { target: PairAcceptTarget 
         )}
         <Text style={[styles.secao, { color: theme.tokens.text.secondary }]}>{m.pair_level_title()}</Text>
         <LevelChoice level={level} onChange={setLevel} opens={escolhida ? [escolhida, ...(sessao?.pair_peers ?? []).filter((p) => !p.includes('::'))] : []} />
+      </>
+    );
+    // Preso embaixo: com muitas sessões abertas, o botão no fim da lista ficava fora da tela.
+    footer = (
+      <>
         {busy ? texto(m.pair_accept_checking()) : null}
         {erro ? texto(erro, theme.tokens.status.error, true) : null}
         <Pressable onPress={() => void aceitar()} disabled={!pode} accessibilityRole="button" accessibilityLabel={m.native_par_aceitar()}
@@ -130,19 +137,18 @@ export function PairAcceptSheet({ target, onClose }: { target: PairAcceptTarget 
   }
 
   return (
-    <Sheet open={!!target} sizes={['auto', 'large']} onDismiss={onClose} scrollable>
-      <View style={styles.inner}>
+    <Sheet open={!!target} onDismiss={onClose}>
+      <SheetBody tall={!feito && !target?.name} footer={footer}>
         <Text style={[styles.titulo, { color: theme.tokens.text.primary }]} accessibilityRole="header">
           {target?.name ? m.native_par_titulo_sessao({ sessao: target.name }) : m.native_par_titulo()}
         </Text>
         {corpo}
-      </View>
+      </SheetBody>
     </Sheet>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
-  inner: { padding: theme.base.space[4], gap: theme.base.space[3] },
   titulo: { fontSize: theme.base.text.lg, fontWeight: theme.base.weight.semibold },
   secao: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
   dica: { fontSize: theme.base.text.sm, lineHeight: 20 },
