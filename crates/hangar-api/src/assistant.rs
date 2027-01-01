@@ -1076,7 +1076,7 @@ pub struct ListEvent {
     /// diz o genérico.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reading: Option<String>,
-    /// Muda com o `look.json` e com o `personality.md`: a tela relê a aparência. `None` antes da primeira leitura e em servidor anterior a `LOOK_API`.
+    /// Muda com o `look.json`, o `personality.md`, a lista de imagens e o Desfazer: a tela relê a aparência. `None` antes da primeira leitura e em servidor anterior a `LOOK_API`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look_rev: Option<String>,
 }

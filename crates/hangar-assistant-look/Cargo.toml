@@ -7,7 +7,7 @@ publish = false
 [features]
 default = ["store"]
 # Disco e imagens, só do servidor. Sem ela ficam os tipos e as cores, que o desktop usa sem o hangar-core.
-store = ["dep:hangar-core", "dep:image", "dep:thiserror"]
+store = ["dep:hangar-core", "dep:image", "dep:thiserror", "dep:tracing"]
 
 # Mesmas features do hangar-server: sem elas, compilar este crate sozinho guarda outra cópia de cada
 # dependência no target (ver o comentário do serde_json em hangar-server/Cargo.toml).
@@ -17,6 +17,7 @@ image = { version = "=0.25.10", default-features = false, features = ["png", "jp
 serde = { workspace = true, features = ["alloc"] }
 serde_json = { workspace = true, features = ["float_roundtrip", "alloc", "unbounded_depth", "arbitrary_precision", "raw_value"] }
 thiserror = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true
