@@ -2,7 +2,7 @@
 //! parte, o Iniciar que cria a sessão direto, o Mandar e o descarte com Desfazer. A lógica pura repete a do
 //! `assistantSuggestion.ts` do core, que o celular usa.
 use super::*;
-use super::board::{Weight, page_button};
+use super::board::{Weight, page_button, page_off};
 use super::feed::logo_image;
 use super::pending::since;
 use super::super::controls::effort_label;
@@ -1028,7 +1028,7 @@ impl Hangar {
             page_button(Button::new(SharedString::from(format!("{place}-go"))).small().primary().icon(IconName::Check).label(label), Weight::Full, cx)
         } else {
             let card = id.clone();
-            page_button(Button::new(SharedString::from(format!("{place}-go"))).small().primary().icon(icon).label(label), Weight::Full, cx).loading(busy).disabled(busy)
+            page_off(page_button(Button::new(SharedString::from(format!("{place}-go"))).small().primary().icon(icon).label(label), Weight::Full, cx), busy).loading(busy)
                 .when(focused, |el| el.child(div().ml(px(2.)).px(px(5.)).rounded(px(5.)).bg(theme::on_accent().opacity(0.12)).font_family(theme::MONO).text_size(px(11.)).child("↵")))
                 .on_click(cx.listener(move |this, _, window, cx| this.suggestion_go(&card, window, cx)))
         };
@@ -1040,7 +1040,8 @@ impl Hangar {
         let undo = self.assistant.suggest.undo.as_ref()?;
         let button = Button::new("assistant-undo-button").on_click(cx.listener(|this, _, _, cx| this.restore_suggestion(cx)));
         let toast = undo_toast(&format!("assistant-undo-{}", undo.seq), undo_text(&undo.cards), button, cx);
-        Some(div().absolute().bottom(px(14.)).left_0().right_0().flex().justify_center().child(toast).into_any_element())
+        Some(div().absolute().bottom(px(14.)).left_0().right_0().flex().justify_center()
+            .child(div().relative().child(self.mark_cover(panes::Area::Assistant)).child(toast)).into_any_element())
     }
 
     // ------------------------------------------------------------------------------------------------- menu

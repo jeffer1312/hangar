@@ -252,7 +252,7 @@ fn page_look(page: &hangar_assistant_look::Colors) -> Look {
         accent_soft: None, accent_text: Some(text), link: Some(text), glow: None, tab_text: None, logo_middle: None, logo_inner: None,
         tab_active_background: None, tab_active_border: None, tab_background: None, tab_border: None,
         composer_background: None, composer_border: None, input_background: None, code_background: None, code_text: None,
-        semantic: [None; 4], ..(*look()).clone() }
+        semantic: std::array::from_fn(|at| (at == State::Warning as usize).then_some(Semantic { color: page.warning, text: None, fill: None })), ..(*look()).clone() }
 }
 
 /// O fundo atrás das peças: um degrau mais escuro que elas.
@@ -544,7 +544,7 @@ fn tinted(base: u32, alpha: f32) -> Hsla {
     hex(tint_color().map_or(base, |(t, strength)| mix(base, t, strength)), alpha)
 }
 
-fn mix(a: u32, b: u32, t: f32) -> u32 {
+pub(crate) fn mix(a: u32, b: u32, t: f32) -> u32 {
     let channel = |shift: u32| {
         let (x, y) = (((a >> shift) & 0xff) as f32, ((b >> shift) & 0xff) as f32);
         ((x + (y - x) * t).round() as u32) << shift

@@ -1,8 +1,9 @@
 //! A aparência do Assistente neste aparelho: a leitura da máquina dona, a gravação de cada toque, os desenhos e a última
 //! conhecida, guardada em disco para quando a dona está fora do ar.
-use super::model::{Queue, no_change};
+use super::model::Change;
 use super::super::*;
-use super::Board;
+use super::{Board, Talk};
+use crate::media::MediaState;
 use hangar_api::assistant::LOOK_API;
 use hangar_assistant_look::{Look, Patch, READY_CHARACTERS, View as LookView};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -13,9 +14,7 @@ const BACKGROUND_SIZE: (u32, u32) = (2560, 1600);
 
 /// A última aparência lida, com a máquina de onde veio.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, Deserialize)]
-pub(super) struct Remembered { pub key: String, pub label: String, pub view: LookView }
-
-pub(super) enum Picture { Loading, Ready(Arc<RenderImage>), Failed(String) }
+pub(super) struct Remembered { pub key: String, pub view: LookView }
 
 fn folder() -> Option<PathBuf> { Some(appearance::dir()?.join("assistant-look")) }
 
@@ -51,6 +50,15 @@ async fn fetch(api: Option<Api>, key: String, (w, h): (u32, u32)) -> Result<Arc<
     }).await.unwrap_or_else(|_| Err(Failure::local("invalid_response")))
 }
 
+/// Devolve a memória de vídeo depois da troca: até lá o personagem de antes ainda é pintado, sumindo.
+fn release(images: Vec<Arc<RenderImage>>, cx: &mut App) {
+    if images.is_empty() { return; }
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(motion::CHARACTER_GROW.total()).await;
+        cx.update(|cx| for image in images { cx.drop_image(image, None); });
+    }).detach();
+}
+
 impl Board {
     /// A aparência lida nesta execução; antes dela, ou sem a dona, a última conhecida.
     pub(super) fn known_view(&self, owner: Option<&str>) -> Option<&LookView> {
@@ -60,14 +68,29 @@ impl Board {
     /// Ninguém pediu ainda a aparência da dona de agora.
     pub(in crate::app) fn unread(&self) -> bool { self.view.is_none() && !self.reading && self.read_error.is_none() }
 
-    /// Outra dona: a aparência e o que se ia gravar eram da anterior.
-    pub(in crate::app) fn reset(&mut self) {
-        (self.view, self.read_error, self.save_error, self.seen_rev, self.reread, self.reading) = (None, None, None, None, false, false);
+    /// A próxima gravação. Sem a aparência lida, ou com uma leitura a caminho, nenhuma: é sobre a que chegar que a mudança vale.
+    fn next_patch(&mut self) -> Option<Patch> {
+        if self.reading { return None; }
+        self.queue.next(self.view.as_ref()?)
+    }
+
+    /// O envio do quadro chegou: o balão passa a mostrar o que vier depois de `message`.
+    pub(in crate::app) fn follow(&mut self, message: Option<String>) { self.talk = self.talk.take().and(message).map(Talk::Sent); }
+
+    /// Tira os desenhos que `keep` não quer, e a memória de vídeo deles.
+    fn keep_pictures(&mut self, keep: impl Fn(&str, &MediaState) -> bool, cx: &mut App) {
+        let gone: Vec<MediaState> = self.pictures.extract_if(|key, picture| !keep(key, picture)).map(|(_, picture)| picture).collect();
+        release(gone.into_iter().filter_map(|picture| match picture { MediaState::Image(image) => Some(image), _ => None }).collect(), cx);
+    }
+
+    /// Outra dona: a aparência, a conversa pelo balão e o que se ia gravar eram da anterior.
+    pub(in crate::app) fn reset(&mut self, cx: &mut App) {
+        (self.view, self.read_error, self.save_error, self.seen_rev, self.reread, self.reading, self.talk) = (None, None, None, None, false, false, None);
         self.queue.clear();
         self.read_seq += 1;
         self.kept.reset();
         // Os personagens prontos são os mesmos em toda máquina; o que não abriu na anterior é pedido à nova.
-        self.pictures.retain(|key, picture| key.starts_with("characters/") && !matches!(picture, Picture::Failed(_)));
+        self.keep_pictures(|key, picture| key.starts_with("characters/") && !matches!(picture, MediaState::Failed(_)), cx);
     }
 }
 
@@ -160,16 +183,16 @@ impl Hangar {
         let board = &mut self.assistant.board;
         (board.view, board.read_error) = (Some(view), None);
         self.remember_look(cx);
-        self.drop_unused_backgrounds(cx);
+        self.drop_unused_images(cx);
         self.load_look_pictures(cx);
         // A mudança recusada espera o "Tentar de novo"; a que esperava a leitura vai agora.
         if self.assistant.board.save_error.is_none() { self.send_look(cx); }
     }
 
     /// Cada toque já vale na tela e entra na fila de gravação.
-    pub(super) fn change_look(&mut self, patch: Patch, cx: &mut Context<Self>) {
+    pub(super) fn change_look(&mut self, change: Change, cx: &mut Context<Self>) {
         let board = &mut self.assistant.board;
-        board.queue.push(patch);
+        board.queue.push(change);
         board.save_error = None;
         self.load_look_pictures(cx);
         self.send_look(cx);
@@ -179,16 +202,10 @@ impl Hangar {
     fn send_look(&mut self, cx: &mut Context<Self>) {
         let (Some(owner), Some(api)) = (self.assistant.owner.clone(), self.assistant_api()) else { return };
         let board = &mut self.assistant.board;
-        // Sem a aparência lida não há `rev`: a leitura que chegar manda o que esperava.
-        let Some(rev) = board.view.as_ref().map(|view| view.rev.clone()) else {
-            if !board.reading { self.reload_look(cx); }
-            return;
-        };
-        let Some(body) = board.queue.next(&rev) else { return };
-        // A leitura em curso saiu antes desta mudança e a desfaria.
-        board.read_seq += 1;
-        board.reread |= std::mem::take(&mut board.reading);
-        run_no_window(&self.runtime, async move { api.server_send(reqwest::Method::PATCH, &["assistant", "look"], Some(body), TIMEOUT).await }, cx,
+        // A leitura que chegar manda o que esperava.
+        if board.view.is_none() && !board.reading { return self.reload_look(cx); }
+        let Some(patch) = board.next_patch() else { return };
+        run_no_window(&self.runtime, async move { api.server_send(reqwest::Method::PATCH, &["assistant", "look"], Some(json!(patch)), TIMEOUT).await }, cx,
             move |this: &mut Self, result, cx| {
                 if this.assistant.owner.as_deref() != Some(owner.as_str()) { return; }
                 match result.and_then(read_view) {
@@ -214,7 +231,8 @@ impl Hangar {
     pub(super) fn retry_look(&mut self, cx: &mut Context<Self>) {
         let board = &mut self.assistant.board;
         (board.save_error, board.read_error) = (None, None);
-        board.pictures.retain(|_, picture| !matches!(picture, Picture::Failed(_)));
+        board.pictures.retain(|_, picture| !matches!(picture, MediaState::Failed(_)));
+        self.load_look_pictures(cx);
         self.reload_look(cx);
         cx.notify();
     }
@@ -245,19 +263,16 @@ impl Hangar {
     }
 
     /// "Voltar ao padrão": personagem, cor, fundo e peças; a personalidade não é da tela.
-    pub(super) fn reset_look(&mut self, cx: &mut Context<Self>) {
-        let Look { character, accent, surface, background, pieces, .. } = Look::default();
-        self.change_look(Patch { character: Some(character), accent: Some(accent), surface: Some(surface), background: Some(background), pieces: Some(pieces), ..no_change() }, cx);
-    }
+    pub(super) fn reset_look(&mut self, cx: &mut Context<Self>) { self.change_look(Change::Default, cx); }
 
     /// Guarda a aparência lida, para a tela sem a dona. Sai do disco o desenho que ninguém usa mais.
     fn remember_look(&mut self, cx: &mut Context<Self>) {
         static WRITTEN: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
         static GENERATION: AtomicU64 = AtomicU64::new(0);
-        let Some((key, label)) = self.assistant_owner().map(|m| (m.key.clone(), m.label.clone())) else { return };
+        let Some(key) = self.assistant.owner.clone() else { return };
         let (Some(folder), Some(view)) = (folder(), self.assistant.board.view.clone()) else { return };
         let used: HashSet<String> = [character_picture(&view.look), background_picture(&view.look)].into_iter().flatten().map(|key| copy_name(&key)).collect();
-        let kept = Remembered { key, label, view };
+        let kept = Remembered { key, view };
         if self.assistant.board.remembered.as_ref() == Some(&kept) { return; }
         self.assistant.board.remembered = Some(kept.clone());
         let generation = GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
@@ -272,32 +287,32 @@ impl Hangar {
         }).detach();
     }
 
-    /// O fundo que saiu de uso devolve a memória de vídeo; os personagens ficam, para a folha Aparência.
-    fn drop_unused_backgrounds(&mut self, cx: &mut Context<Self>) {
+    /// A imagem da pessoa que saiu de uso não fica na memória; os personagens prontos ficam, para a folha Aparência.
+    fn drop_unused_images(&mut self, cx: &mut Context<Self>) {
         let look = self.board_look();
         let used = [character_picture(&look), background_picture(&look)];
-        let old: Vec<String> = self.assistant.board.pictures.keys().filter(|key| key.starts_with("images/") && !used.iter().flatten().any(|u| u == *key)).cloned().collect();
-        for key in old {
-            if let Some(Picture::Ready(image)) = self.assistant.board.pictures.remove(&key) { cx.drop_image(image, None); }
-        }
+        self.assistant.board.keep_pictures(|key, _| !key.starts_with("images/") || used.iter().flatten().any(|used| used == key), cx);
     }
 
     /// Busca o que a tela usa e ainda não tem; com a folha aberta, todos os personagens.
-    pub(super) fn load_look_pictures(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::app) fn load_look_pictures(&mut self, cx: &mut Context<Self>) {
         let look = self.board_look();
         let background = background_picture(&look);
         let mut wanted: Vec<String> = [character_picture(&look), background.clone()].into_iter().flatten().collect();
         if self.assistant.board.sheet { wanted.extend(READY_CHARACTERS.into_iter().filter_map(ready_picture)); }
         for key in wanted {
             if self.assistant.board.pictures.contains_key(&key) { continue; }
-            self.assistant.board.pictures.insert(key.clone(), Picture::Loading);
+            self.assistant.board.pictures.insert(key.clone(), MediaState::Loading);
+            let owner = self.assistant.owner.clone();
             let (api, size) = (self.assistant_api(), if background.as_ref() == Some(&key) { BACKGROUND_SIZE } else { CHARACTER_SIZE });
-            run_no_window(&self.runtime, fetch(api, key.clone(), size), cx, move |this: &mut Self, result, _| {
+            run_no_window(&self.runtime, fetch(api, key.clone(), size), cx, move |this: &mut Self, result, cx| {
+                // A imagem é da dona de quando se pediu: a de mesmo nome na de agora já foi pedida a ela.
+                if key.starts_with("images/") && this.assistant.owner != owner { return; }
                 let picture = result.map_or_else(|error| {
                     crate::log_line(&format!("assistant: look picture {key} not loaded: {}", error.detail));
-                    Picture::Failed(Self::assistant_failure(&error))
-                }, Picture::Ready);
-                this.assistant.board.pictures.insert(key, picture);
+                    MediaState::Failed(Self::assistant_failure(&error))
+                }, MediaState::Image);
+                if let Some(MediaState::Image(old)) = this.assistant.board.pictures.insert(key, picture) { release(vec![old], cx); }
             });
         }
     }
@@ -312,8 +327,30 @@ fn read_view(value: Value) -> Result<LookView, Failure> {
 
 #[cfg(test)]
 mod tests {
-    use super::{background_picture, character_picture, copy_name, ready_picture};
-    use hangar_assistant_look::{Character, ImageName, Look};
+    use super::super::model::Change;
+    use super::{Board, LookView, background_picture, character_picture, copy_name, ready_picture};
+    use hangar_assistant_look::{Accent, Character, ImageName, Look};
+
+    fn view(rev: &str) -> LookView {
+        LookView { look: Look::default(), rev: rev.into(), error: None, characters: Vec::new(), images: Vec::new(), undo: None }
+    }
+
+    #[test]
+    fn a_tap_while_the_look_is_read_again_waits_for_it() {
+        let mut board = Board::default();
+        board.queue.push(Change::Accent(Accent::parse("#ff7a59").expect("cor válida")));
+        assert!(board.next_patch().is_none(), "antes da primeira leitura nada sai");
+        board.view = Some(view("r1"));
+        assert_eq!(board.next_patch().map(|patch| patch.rev).as_deref(), Some("r1"));
+        // Outro aparelho gravou antes: relê, e o toque no meio só entra na fila.
+        assert!(board.queue.overtaken());
+        board.reading = true;
+        board.queue.push(Change::Character(Character::parse("owl").expect("pronto")));
+        assert!(board.next_patch().is_none());
+        (board.reading, board.view) = (false, Some(view("r2")));
+        let patch = board.next_patch().expect("as duas mudanças, sobre a leitura nova");
+        assert_eq!((patch.rev.as_str(), patch.accent.is_some(), patch.character.is_some()), ("r2", true, true));
+    }
 
     #[test]
     fn each_character_points_to_its_own_drawing() {

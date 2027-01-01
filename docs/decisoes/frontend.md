@@ -205,11 +205,14 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `theme::with_page` lê os mesmos tokens (`theme::text()`, `theme::surface()`) já nas cores da página; cabeçalho, folha
   Aparência, compositor (menos o Enviar) e avisos ficam nas do app. Botão do kit lê o tema ao desenhar, depois do
   `with_page`: peça que entra no quadro passa os dela por `page_button`. Cor nova entra em `Colors`, no crate, para os dois
-  apps terem a mesma. [Motivo](#quadro-do-assistente-31122026).
+  apps terem a mesma. Botão desligado passa por `page_off`, e campo de texto, por `page_field`. [Motivo](#quadro-do-assistente-31122026).
+- **A página do Assistente é uma área guardada (`Area::Assistant`), e o personagem é pintado pela raiz** (`Floating::Character`), no lugar
+  que a página deixa. O que abre por cima dele põe `mark_cover` como primeiro filho. [Motivo](#quadro-do-assistente-31122026).
 - **O quadro e a gaveta "Esperando você" mostram as mesmas pendências pelo mesmo código** (`inbox_words`, `render_inbox_ends`,
-  `render_inbox_under`): ação nova entra lá e vale nos dois. Sessão parada que já tem pendência não se repete na peça. Cada toque
-  da folha Aparência vale na tela na hora e entra numa fila que grava um por vez; o que falha continua na tela, com "Tentar de
-  novo". Com a dona fora do ar aparece a última aparência guardada no aparelho e o nome da máquina; servidor anterior a `LOOK_API`
+  `render_inbox_under`): ação nova entra lá e vale nos dois. Sessão parada só sai da peça quando
+  uma pendência traz a pergunta atual dela. Cada toque da folha Aparência vale na tela na hora e entra numa fila que guarda a intenção
+  ("ligar tal peça", "mover para tal lugar") e a aplica sobre a aparência recém-lida, nunca a lista inteira de antes; o que falha
+  continua na tela, com "Tentar de novo". Com a dona fora do ar aparece a última aparência guardada no aparelho e o nome da máquina; servidor anterior a `LOOK_API`
   fica na conversa. Peça que ainda não funciona não aparece (`KNOWN`, em `assistant_board/model.rs`).
   [Motivo](#quadro-do-assistente-31122026).
 - **Mods no nativo começam minimizados e têm altura estável entre abas; Minimizar é local.**
@@ -281,7 +284,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   mods, tarefas e agentes dividem a bandeja acima da caixa. Central, conversa nova, prévias e o visual anterior ficam fora.
   [Motivo](#rodapé-de-uma-linha-e-o--na-caixa-de-mensagem-31122026).
 - **A orbe da voz tem dois lugares que a pessoa escolhe, o pé da lista e o do painel da direita (`voice_orb`), e a área cede a altura;
-  no quadro do Assistente ela fica no lugar do personagem enquanto a chamada dura.** As áreas só deixam
+  no quadro do Assistente ela fica no lugar do personagem enquanto a chamada dura, recortada pelo quadro; rolado para fora ou coberto
+  pela folha Aparência, vale a pílula.** As áreas só deixam
   o lugar vazio (`orb_room`); quem pinta é a `OrbStage`, na raiz, para a animação não redesenhar área nenhuma. O estado sai de
   `orb_state`, função pura do retrato da chamada; ao vivo só com o áudio daqui e a voz do servidor (`phase`) prontos, e a falha de uma
   ação é o último estado. Sem lugar com altura (trilho, abas, outra página, janela baixa, faixa do assistente próprio de pé) vale a pílula da barra de cima.
@@ -4149,10 +4153,14 @@ balão no meio, peças dos lados, cor, fundo e ordem escolhidos por ele. A apar�
 **Cor.** O quadro pode ser claro num app escuro, e o contraste do texto é garantido por `Colors::of`, não pelo tema. Copiar linhas,
 detalhe e rascunho da gaveta com cores por parâmetro daria duas versões de cada uma; por isso a troca fica nos tokens, presa ao
 desenho do quadro (`with_page` desfaz ao sair, também em erro). O limite é o kit: `Button` resolve a cor no desenho, quando a troca
-já acabou, e aí entra `page_button`.
+já acabou, e aí entram `page_button` e `page_off`; o campo de texto ganhou `colors` na cópia do kit, usado por `page_field`.
 
-**Gravação.** O `PATCH` exige o `rev` lido. Dois toques seguidos com o mesmo `rev` dariam 409 no segundo; a fila manda um, junta
-os que chegam no caminho e usa o `rev` da resposta. Em `look_changed` ela relê e tenta a mesma mudança uma vez; na segunda recusa,
+**Personagem.** A respiração, a 15 quadros por segundo, redesenhava a página inteira e, com ela, a janela. A página virou área
+guardada e a raiz pinta só o personagem. Fora da vista ele não pede quadro.
+
+**Gravação.** O `PATCH` exige o `rev` lido e leva a lista inteira de peças. Dois toques seguidos com o mesmo `rev` dariam 409 no
+segundo; a fila manda um e usa o `rev` da resposta. Ela guarda a intenção, e não a lista: reenviar a lista de antes do 409 apagava o
+que outro aparelho tinha acabado de mudar. Em `look_changed` ela relê e tenta a mesma mudança uma vez; na segunda recusa,
 avisa.
 
 **Dona fora do ar.** Na abertura do app, a máquina que não responde nunca chega a ser escolhida como dona, e o botão do Assistente

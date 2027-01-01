@@ -3,7 +3,7 @@
 use super::*;
 use super::pending::{card_draft, draft_box, error_line, owed_when, parse_pendings};
 use super::suggestion::{UNDO_FOR, session_place, undo_toast};
-use super::board::{Weight, page_button};
+use super::board::{Weight, page_button, page_field, page_off};
 use super::super::agent_group::{chevron, fold_turn, folding};
 use super::super::links::{change_request, change_request_parts};
 use super::super::reviews::{self, MergeState};
@@ -140,9 +140,9 @@ impl Inbox {
     }
 }
 
-/// "1 …" ou "{count} …", do par `assistant_inbox_<key>_one|many`.
-fn counted(key: &str, n: usize) -> String {
-    if n == 1 { tr_shared(&format!("assistant_inbox_{key}_one"), &[]) } else { tr_shared(&format!("assistant_inbox_{key}_many"), &[("count", &n.to_string())]) }
+/// "1 …" ou "{count} …", do par `<key>_one|many`.
+pub(super) fn counted(key: &str, n: usize) -> String {
+    if n == 1 { tr_shared(&format!("{key}_one"), &[]) } else { tr_shared(&format!("{key}_many"), &[("count", &n.to_string())]) }
 }
 
 fn error_key(pending: &str) -> String { format!("pending:{pending}") }
@@ -210,7 +210,7 @@ impl Hangar {
     pub(super) fn assistant_waiting_text(&self) -> Option<String> {
         match self.assistant_waiting().unwrap_or_else(|| self.assistant_open_cards()) {
             0 => None,
-            n if self.assistant_supports_inbox() => Some(counted("chip", n)),
+            n if self.assistant_supports_inbox() => Some(counted("assistant_inbox_chip", n)),
             1 => Some(tr("assistant_open_cards_1")),
             n => Some(tr("assistant_open_cards").replace("{n}", &n.to_string())),
         }
@@ -543,7 +543,7 @@ impl Hangar {
     pub(super) fn render_inbox_toasts(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         self.assistant.inbox.batches.iter().filter(|b| !b.sending).map(|batch| {
             let id = batch.id;
-            let text = counted(match batch.kind { BatchKind::Answers => "sending_answers", BatchKind::Messages => "sending_messages", BatchKind::Clear => "clearing" }, batch.rows.len());
+            let text = counted(match batch.kind { BatchKind::Answers => "assistant_inbox_sending_answers", BatchKind::Messages => "assistant_inbox_sending_messages", BatchKind::Clear => "assistant_inbox_clearing" }, batch.rows.len());
             let button = Button::new(SharedString::from(format!("assistant-inbox-undo-{id}"))).on_click(cx.listener(move |this, _, _, cx| this.undo_inbox(id, cx)));
             div().pb(px(8.)).flex().justify_center().child(undo_toast(&format!("assistant-inbox-toast-{id}"), text, button, cx)).into_any_element()
         }).collect()
@@ -645,7 +645,7 @@ impl Hangar {
             Slot::Prs => ("prs", IconName::GitPullRequest, theme::accent()),
             Slot::Stale | Slot::Singles => ("stale", IconName::Check, theme::success()),
         };
-        let title = counted(name, if slot == Slot::Owed { owed_people(group) } else { group.len() });
+        let title = counted(&format!("assistant_inbox_{name}"), if slot == Slot::Owed { owed_people(group) } else { group.len() });
         let hint = match slot {
             Slot::Prs => self.inbox_prs_hint(group),
             Slot::Owed if group.iter().any(|p| self.inbox_card(p.reply_card.as_deref()).is_none()) => tr_shared("assistant_inbox_owed_late", &[]),
@@ -657,7 +657,7 @@ impl Hangar {
         });
         let turn = fold_turn(format!("assistant-inbox-{name}-turn"), open, window, cx);
         let action = self.inbox_group_batch(slot, group, cx).map(|(kind, label, rows)| Button::new(SharedString::from(format!("assistant-inbox-{name}-all"))).small().primary()
-            .label(counted(label, rows.len())).on_click(cx.listener(move |this, _, _, cx| this.queue_inbox(kind, rows.clone(), cx))));
+            .label(counted(&format!("assistant_inbox_{label}"), rows.len())).on_click(cx.listener(move |this, _, _, cx| this.queue_inbox(kind, rows.clone(), cx))));
         let head = div().flex().items_center().gap(px(8.)).px(px(12.)).py(px(11.))
             .child(Press::new(SharedString::from(format!("assistant-inbox-{name}"))).flex_1().min_w_0().flex().items_center().gap(px(11.)).text_left().rounded(px(8.)).cursor_pointer()
                 .focus_visible(|s| s.bg(theme::hover())).accessibility_label(title.clone()).aria_expanded(open)
@@ -681,7 +681,7 @@ impl Hangar {
         if states.iter().any(Option::is_none) { return tr_shared("assistant_inbox_prs_checking", &[]); }
         match states.iter().flatten().filter(|s| s.as_ref().is_ok_and(|s| s.ready)).count() {
             0 => tr_shared("assistant_inbox_prs_none", &[]),
-            n => counted("prs_ready", n),
+            n => counted("assistant_inbox_prs_ready", n),
         }
     }
 
@@ -772,7 +772,9 @@ impl Hangar {
                 .child(page_button(Button::new(id("merge-yes")).small().primary().label(tr_shared("assistant_inbox_merge", &[])), Weight::Full, cx).on_click(cx.listener(move |this, _, _, cx| this.merge_inbox_pr(merge.clone(), cx))))
                 .child(page_button(Button::new(id("merge-no")).small().ghost().label(tr("cancel")), Weight::Quiet, cx).on_click(cx.listener(|this, _, _, cx| { this.assistant.inbox.confirm = None; cx.notify(); })))
         });
-        let error = self.assistant.card_errors.get(&error_key(&pending.id)).cloned().map(|text| error_line(format!("assistant-inbox-error-{}", pending.id), text).mt(px(6.)));
+        // O erro do "Iniciar" é do cartão da tarefa, que só o mostra com o detalhe aberto.
+        let start = pending.task_card.as_ref().filter(|_| !expanded).and_then(|card| self.assistant.card_errors.get(card));
+        let error = self.assistant.card_errors.get(&error_key(&pending.id)).or(start).cloned().map(|text| error_line(format!("assistant-inbox-error-{}", pending.id), text).mt(px(6.)));
         let turn = fold_turn(format!("assistant-inbox-{}-turn", pending.id), expanded, window, cx);
         let detail = (turn > 0.).then(|| folding(self.render_inbox_detail(slot, pending, cx), turn, DETAIL_MAX_HEIGHT));
         [sure.map(IntoElement::into_any_element), error.map(IntoElement::into_any_element), detail.map(IntoElement::into_any_element)].into_iter().flatten().collect()
@@ -837,7 +839,7 @@ impl Hangar {
                 if let Some(card) = self.inbox_card(pending.task_card.as_deref()) {
                     let (go, busy) = (card.id.clone(), self.assistant.busy.contains(&card.id));
                     let label = if self.suggestion_sends(card) { tr_shared("assistant_suggest_send", &[]) } else { tr("assistant_start") };
-                    return vec![page_button(Button::new(id("start")).small().outline().label(label), Weight::Full, cx).loading(busy).disabled(busy)
+                    return vec![page_off(page_button(Button::new(id("start")).small().outline().label(label), Weight::Full, cx), busy).loading(busy)
                         .on_click(cx.listener(move |this, _, window, cx| this.suggestion_go(&go, window, cx))).into_any_element()];
                 }
                 match inbox_session(pending) {
@@ -862,37 +864,37 @@ impl Hangar {
         let send = draft.filter(|card| (slot != Slot::Replies || theme::in_page()) && self.assistant.reply_edit.as_ref().is_none_or(|(editing, _)| *editing != card.id)).map(|card| card.id.clone());
         let task = self.inbox_card(pending.task_card.as_deref()).map(|card| self.render_pending_task("assistant-inbox-task", card, cx));
         let writing = self.assistant.inbox.writing.as_ref().filter(|(writing, _)| *writing == pending.id).map(|(_, input)| input.clone());
-        let ghost = |what: &str, label: String, weight: Weight, cx: &Context<Self>| page_button(Button::new(id(what)).small().ghost().label(label), weight, cx).disabled(held);
+        let ghost = |what: &str, label: String, weight: Weight, off: bool, cx: &Context<Self>| page_off(page_button(Button::new(id(what)).small().ghost().label(label), weight, cx), off);
         let mut actions = div().flex().flex_wrap().items_center().gap(px(4.));
         if let Some(link) = pending.link.clone().filter(|_| slot == Slot::Prs && !theme::in_page()) {
-            actions = actions.child(ghost("open-pr", tr_shared("assistant_inbox_open_pr", &[]), Weight::Quiet, cx).on_click(cx.listener(move |_, _, window, cx| {
+            actions = actions.child(ghost("open-pr", tr_shared("assistant_inbox_open_pr", &[]), Weight::Quiet, held, cx).on_click(cx.listener(move |_, _, window, cx| {
                 let (link, handle) = (link.clone(), window.window_handle());
                 super::super::links::open_link_later(handle, link, false, false, cx);
             })));
         }
         if let Some(session) = inbox_session(pending) {
-            actions = actions.child(ghost("open-session", tr_shared("assistant_inbox_open_session", &[]), Weight::Quiet, cx)
+            actions = actions.child(ghost("open-session", tr_shared("assistant_inbox_open_session", &[]), Weight::Quiet, held, cx)
                 .on_click(cx.listener(move |this, _, window, cx| this.open_pending_session(&session, window, cx))));
         }
         if pending.ask.is_some() && writing.is_none() {
             let target = pending.id.clone();
-            actions = actions.child(ghost("other", tr_shared("assistant_inbox_other_answer", &[]), Weight::Quiet, cx)
+            actions = actions.child(ghost("other", tr_shared("assistant_inbox_other_answer", &[]), Weight::Quiet, held, cx)
                 .on_click(cx.listener(move |this, _, window, cx| this.write_answer(target.clone(), window, cx))));
         }
         if let Some(card) = send {
             let target = pending.id.clone();
-            actions = actions.child(ghost("send-draft", tr_shared("assistant_inbox_send_one", &[]), Weight::Full, cx).disabled(held || self.assistant.busy.contains(&card)).on_click(cx.listener(move |this, _, _, cx|
+            actions = actions.child(ghost("send-draft", tr_shared("assistant_inbox_send_one", &[]), Weight::Full, held || self.assistant.busy.contains(&card), cx).on_click(cx.listener(move |this, _, _, cx|
                 this.queue_inbox(BatchKind::Messages, vec![(target.clone(), Outgoing::Approve { card: card.clone(), text: None })], cx))));
         }
         let (snooze, done) = (pending.id.clone(), pending.id.clone());
         let busy = self.assistant.busy.contains(&error_key(&pending.id));
-        actions = actions.child(ghost("remind", tr("assistant_pending_remind"), Weight::Quiet, cx).loading(busy)
+        actions = actions.child(ghost("remind", tr("assistant_pending_remind"), Weight::Quiet, held, cx).loading(busy)
                 .on_click(cx.listener(move |this, _, _, cx| this.assistant_pending_action(snooze.clone(), "snooze", Some(json!({ "until": "tomorrow" })), cx))))
-            .child(ghost("resolve", tr("assistant_pending_done"), Weight::Quiet, cx)
+            .child(ghost("resolve", tr("assistant_pending_done"), Weight::Quiet, held, cx)
                 .on_click(cx.listener(move |this, _, _, cx| this.queue_inbox(BatchKind::Clear, vec![(done.clone(), Outgoing::Resolve)], cx))));
         let writing = writing.map(|input| div().flex().flex_col().gap(px(6.))
             .child(div().p(px(8.)).rounded(px(8.)).bg(theme::elevated()).border_1().border_color(theme::border_strong()).text_size(px(13.)).text_color(theme::text())
-                .child(Textarea::new(&input).appearance(false).aria_label(tr_shared("assistant_inbox_other_answer", &[]))))
+                .child(page_field(Textarea::new(&input).appearance(false).aria_label(tr_shared("assistant_inbox_other_answer", &[])))))
             .child(div().flex().justify_end().gap(px(6.))
                 .child(page_button(Button::new(id("other-cancel")).small().ghost().label(tr("cancel")), Weight::Quiet, cx).on_click(cx.listener(|this, _, _, cx| { this.assistant.inbox.writing = None; cx.notify(); })))
                 .child(page_button(Button::new(id("other-send")).small().primary().label(tr_shared("assistant_inbox_other_send", &[])), Weight::Full, cx).on_click(cx.listener(|this, _, _, cx| this.send_written_answer(cx))))));
@@ -916,11 +918,11 @@ impl Hangar {
         });
         let send = card.map(|card| {
             let (target, card) = (pending.id.clone(), card.id.clone());
-            page_button(Button::new(id("charge-send")).small().primary().label(tr_shared("assistant_inbox_send_one", &[])), Weight::Full, cx).disabled(held || blank)
+            page_off(page_button(Button::new(id("charge-send")).small().primary().label(tr_shared("assistant_inbox_send_one", &[])), Weight::Full, cx), held || blank)
                 .on_click(cx.listener(move |this, _, window, cx| this.send_charge(target.clone(), card.clone(), window, cx)))
         });
         let snooze = pending.id.clone();
-        let remind = page_button(Button::new(id("remind")).small().ghost().label(tr("assistant_pending_remind")), Weight::Quiet, cx).disabled(held).loading(self.assistant.busy.contains(&error_key(&pending.id)))
+        let remind = page_off(page_button(Button::new(id("remind")).small().ghost().label(tr("assistant_pending_remind")), Weight::Quiet, cx), held).loading(self.assistant.busy.contains(&error_key(&pending.id)))
             .on_click(cx.listener(move |this, _, _, cx| this.assistant_pending_action(snooze.clone(), "snooze", Some(json!({ "until": "tomorrow" })), cx)));
         div().pt(px(9.)).flex().flex_col().gap(px(8.)).children(quote).children(message).child(div().flex().flex_wrap().items_center().gap(px(6.)).children(send).child(remind))
     }

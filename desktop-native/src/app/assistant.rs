@@ -47,6 +47,8 @@ const TIMEOUT: u64 = 15;
 /// O Aprovar da resposta pelo WhatsApp só volta com o desfecho do envio, em até 90 s no servidor.
 const APPROVE_TIMEOUT: u64 = 100;
 const PAGE: &str = "200";
+/// Abaixo desta largura o cabeçalho não cabe com o nome dos botões.
+const HEADER_LABELS: f32 = 900.;
 /// As esperas (em segundos) até perguntar de novo à máquina que não respondeu; depois delas, `RETRY_STEADY`.
 const RETRY_WAITS: [u64; 3] = [3, 10, 30];
 const RETRY_STEADY: u64 = 60;
@@ -733,7 +735,7 @@ impl Hangar {
         self.command_panel = false;
         (self.assistant.open, self.assistant.selected, self.assistant.notice) = (true, self.assistant_selected(), None);
         let board = &mut self.assistant.board;
-        (board.conversation, board.talking, board.sheet) = (false, false, false);
+        (board.conversation, board.talk, board.sheet) = (false, None, false);
         if self.assistant.input.is_none() {
             // O mesmo campo do compositor das sessões: cresce até 10 linhas, Enter envia e Shift+Enter quebra a linha.
             let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 10).submit_on_enter(true).placeholder(tr("assistant_placeholder")));
@@ -761,6 +763,13 @@ impl Hangar {
         self.load_board(cx);
         self.sync_assistant_pendings(cx);
         cx.notify();
+    }
+
+    /// "Abrir conversa" e "Ver tudo" das Configurações: a conversa, não o quadro.
+    fn open_assistant_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_assistant(window, cx);
+        self.assistant.board.conversation = self.assistant.open;
+        self.assistant.scroll.scroll_to_bottom();
     }
 
     pub(super) fn close_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -868,7 +877,7 @@ impl Hangar {
             a.rounds.clear();
             a.cards_inbox.reset();
             a.inbox.reset();
-            a.board.reset();
+            a.board.reset(cx);
             a.mention.retarget_for_owner(old_owner.as_deref(), new_owner.as_deref(), &ids);
             (a.pendings, a.pendings_rev, a.pendings_read_rev, a.pending_menu, a.reply_edit) = (HashMap::new(), None, None, None, None);
         }
@@ -896,6 +905,9 @@ impl Hangar {
             // Sem troca, a versão dela pode ter chegado só agora.
             if (changed || self.assistant.board.unread()) && self.assistant.open { self.load_board(cx); }
             self.mark_assistant_seen(cx);
+        } else if self.assistant.open && self.board_away().is_some() {
+            // A troca soltou os desenhos da dona que caiu: os dela voltam pela cópia em disco.
+            self.load_look_pictures(cx);
         }
         cx.notify();
     }
@@ -1071,7 +1083,7 @@ impl Hangar {
             }
         }
         self.assistant.busy.insert("send".into());
-        self.assistant.board.talking = self.assistant_board_shown();
+        self.assistant.board.talk = self.assistant_board_shown().then_some(board::Talk::Sending);
         self.assistant.notice = None;
         self.action_feedback.remove(&key);
         let chosen = super::mention::reconcile_mentions(&text, std::mem::take(&mut self.assistant.mention.chosen));
@@ -1092,7 +1104,11 @@ impl Hangar {
     /// nada sai pela metade e o texto volta ao campo.
     pub(super) fn finish_assistant_uploads(&mut self, api: Api, text: String, mentions: Vec<(SessionMention, Option<String>)>, supports_mentions: bool, origin_owner: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let key = assistant_key();
-        let Some(batch) = self.uploading.get(&key) else { self.assistant.busy.remove("send"); return };
+        let Some(batch) = self.uploading.get(&key) else {
+            self.assistant.busy.remove("send");
+            self.assistant.board.talk = None;
+            return;
+        };
         let files: Option<Vec<String>> = self.attachments.get(&key).and_then(|list| list.iter().filter(|a| batch.contains(&a.id))
             .map(|a| match &a.state { AttachState::Uploaded(up) => Some(up.path.clone()), _ => None }).collect());
         match files {
@@ -1128,8 +1144,10 @@ impl Hangar {
                 match result {
                     Ok(value) => {
                         this.drop_assistant_attachments(&ids, window, cx);
+                        let message = serde_json::from_value::<Message>(value).ok();
+                        this.assistant.board.follow(message.as_ref().map(|m| m.id.clone()));
                         if this.assistant.owner == owner
-                            && let Ok(message) = serde_json::from_value::<Message>(value)
+                            && let Some(message) = message
                             && let Some(Ok(list)) = this.assistant.messages.value.as_mut()
                             && !list.iter().any(|m| m.id == message.id)
                         {
@@ -1167,9 +1185,10 @@ impl Hangar {
         run(&self.runtime, async move { api.server_read(&["assistant", "messages"], &[("limit", PAGE)], TIMEOUT).await }, window, cx,
             move |this: &mut Self, result, window, cx| {
                 this.assistant.busy.remove("send");
-                let arrived = result.as_ref().ok().and_then(|v| parse_messages(v).ok()).is_some_and(|list| list.iter().any(|m| sent.matches(m)));
+                let arrived = result.as_ref().ok().and_then(|v| parse_messages(v).ok()).and_then(|list| list.into_iter().rev().find(|m| sent.matches(m))).map(|m| m.id);
                 if let Some(seq) = seq { this.finish_assistant_messages(seq, rev, result, cx); }
-                if arrived {
+                if arrived.is_some() {
+                    this.assistant.board.follow(arrived);
                     this.assistant.notice = None;
                     this.drop_assistant_attachments(&sent.ids, window, cx);
                 } else { this.restore_assistant_text(sent.draft_text, sent.mentions, sent.owner, window, cx); }
@@ -1201,6 +1220,7 @@ impl Hangar {
     /// O texto (e as menções) que não saíram voltam ao campo, se nada foi escrito nele desde o Enter.
     /// Se a máquina dona mudou enquanto o envio estava em curso, recalcula os alvos (ou marca `unresolved`).
     fn restore_assistant_text(&mut self, text: String, mentions: Vec<(SessionMention, Option<String>)>, origin_owner: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.assistant.board.talk = None;
         let Some(input) = self.assistant.input.clone() else { return };
         if input.read(cx).value().is_empty() {
             input.update(cx, |input, cx| input.set_value(text, window, cx));
@@ -1348,10 +1368,17 @@ impl Hangar {
     /// "Abrir sessão": a sessão na máquina `server`, como o clique na lista; a página sai com a troca.
     pub(super) fn open_assistant_session_on(&mut self, server: String, name: String, window: &mut Window, cx: &mut Context<Self>) {
         let target = super::sidebar::Target::new(&server, &name);
-        if self.target_session(&target).is_some() { self.open_target(&target, window, cx); }
-        else if self.is_active_key(&server) { window.push_notification(Notification::warning(tr("search_session_gone").replace("{name}", &name)), cx); }
+        // A página fecha antes: com a sessão já aberta por trás não há troca que a tire, e o foco iria para um campo coberto.
+        if self.target_session(&target).is_some() {
+            self.assistant.open = false;
+            self.open_target(&target, window, cx);
+            cx.notify();
+        } else if self.is_active_key(&server) { window.push_notification(Notification::warning(tr("search_session_gone").replace("{name}", &name)), cx); }
         // Lista de outra máquina ainda não lida: abre quando ela chegar.
-        else { self.open_remote(&server, name, window, cx); }
+        else {
+            self.assistant.open = false;
+            self.open_remote(&server, name, window, cx);
+        }
     }
 
     /// Abre ou fecha a faixa de rodadas sem novidade; aberta, pede as chamadas das rodadas que ainda não vieram.
@@ -1463,7 +1490,8 @@ impl Hangar {
             cx.defer_in(window, |this, window, cx| this.open_assistant_onboarding(false, window, cx));
         }
         let view = self.assistant_view();
-        let header = self.render_assistant_header(&view, cx);
+        let drawer = if self.assistant.cards_inbox.open { board::DRAWER } else { 0. };
+        let header = self.render_assistant_header(&view, f32::from(window.viewport_size().width) - drawer < HEADER_LABELS, cx);
         let retry = cx.listener(|this, _, _, cx| this.discover_assistant(cx));
         let away = self.board_away();
         let (body, ready) = match &view {
@@ -1495,8 +1523,9 @@ impl Hangar {
     }
 
     /// O cabeçalho da sessão: avatar ✦, nome, máquina, a descrição embaixo e, à direita, o selo de estado, Rodar agora
-    /// e as configurações.
-    fn render_assistant_header(&self, view: &View, cx: &mut Context<Self>) -> Div {
+    /// e as configurações. `narrow`: os botões ficam só com o ícone, e o nome deles na dica.
+    fn render_assistant_header(&self, view: &View, narrow: bool, cx: &mut Context<Self>) -> Div {
+        let named = |button: Button, label: String| if narrow { button.accessibility_label(label.clone()).tooltip(label).w(px(28.)).h(px(28.)).px_0() } else { button.label(label) };
         let beta = appearance::conversation_beta();
         let ready = match view { View::Ready(machine, status) => Some((*machine, *status)), _ => None };
         let running = ready.is_some_and(|(_, s)| s.running) || self.assistant.busy.contains("run");
@@ -1524,23 +1553,22 @@ impl Hangar {
         let inbox_open = self.assistant.cards_inbox.open;
         let inbox_btn = (ready.is_some() && self.assistant_supports_cards_inbox() && (waiting.is_some() || inbox_open)).then(|| {
             let label = waiting.unwrap_or_else(|| crate::i18n::tr_shared(if self.assistant_supports_inbox() { "assistant_inbox_title" } else { "assistant_cards_inbox_title" }, &[]));
-            Button::new("assistant-open-cards-btn").ghost().small().selected(inbox_open)
-                .icon(IconName::Lightbulb).label(label)
+            named(Button::new("assistant-open-cards-btn").ghost().small().selected(inbox_open).icon(IconName::Lightbulb), label)
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_assistant_cards_inbox(cx)))
                 .into_any_element()
         });
         let actions = ready.map(|_| [
-            Button::new("assistant-run").ghost().small().icon(IconName::RefreshCw).label(tr("assistant_run_now")).loading(running).disabled(running)
+            named(Button::new("assistant-run").ghost().small().icon(IconName::RefreshCw), tr("assistant_run_now")).loading(running).disabled(running)
                 .on_click(cx.listener(|this, _, _, cx| this.run_assistant(cx))).into_any_element(),
             chrome::icon_button("assistant-settings", IconName::Settings, tr("assistant_settings_title"), cx)
                 .on_click(cx.listener(|this, _, window, cx| this.open_settings(super::settings::Page::Assistant, window, cx))).into_any_element(),
         ]);
         let look = (ready.is_some() && self.assistant_supports_look()).then(|| {
             let (conversation, sheet) = (self.assistant.board.conversation, self.assistant.board.sheet);
-            let open = Button::new("assistant-look").outline().h(px(34.)).px(px(13.)).rounded(px(10.)).selected(sheet)
-                .icon(Icon::new(IconName::Palette).size(px(18.))).label(tr_shared("assistant_look_open", &[]))
+            let open = Button::new("assistant-look").outline().h(px(34.)).px(px(13.)).rounded(px(10.)).selected(sheet).icon(Icon::new(IconName::Palette).size(px(18.)));
+            let open = named(open, tr_shared("assistant_look_open", &[]))
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_look_sheet(window, cx)));
-            [Button::new("assistant-conversation").ghost().small().icon(IconName::MessageSquare).label(tr_shared("assistant_board_conversation", &[])).selected(conversation)
+            [named(Button::new("assistant-conversation").ghost().small().icon(IconName::MessageSquare), tr_shared("assistant_board_conversation", &[])).selected(conversation)
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_board_conversation(cx))).into_any_element(),
                 popup::anchor(div().flex_shrink_0(), crate::tour::anchors::ASSISTANT_LOOK).child(open).into_any_element()]
         });
@@ -1549,7 +1577,7 @@ impl Hangar {
             .child(avatar)
             .child(div().flex_1().min_w_0().flex().flex_col().justify_center()
                 .child(div().min_w_0().flex().items_center().gap(px(10.))
-                    .child(div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).when(beta, |el| el.text_size(px(17.))).child(tr("assistant_title")))
+                    .child(div().map(|el| if narrow { el.min_w_0().truncate() } else { el.flex_shrink_0() }).font_weight(FontWeight::SEMIBOLD).when(beta, |el| el.text_size(px(17.))).child(tr("assistant_title")))
                     .children(place))
                 .child(description))
             .children(chip)
@@ -1908,7 +1936,7 @@ impl Hangar {
             // A pílula da gravação se põe acima desta âncora, como sobre o compositor da sessão.
             .child(popup::anchor(column.relative().flex().flex_col(), crate::tour::anchors::COMPOSER)
                 .when_some(mention_popup, |el, popup| {
-                    el.child(div().absolute().left_0().bottom(relative(1.)).pb_2().occlude().child(popup))
+                    el.child(div().absolute().left_0().bottom(relative(1.)).pb_2().occlude().child(self.mark_cover(panes::Area::Assistant)).child(popup))
                 })
                 .children(notices)
                 .child(panel)

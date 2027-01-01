@@ -1,8 +1,8 @@
-//! O que o quadro do Assistente decide sem desenhar: a ordem das peças, as sessões que nenhuma pendência já mostra, a fila de
+//! O que o quadro do Assistente decide sem desenhar: a ordem das peças, a pergunta que uma pendência já mostra, a fila de
 //! gravação da aparência e a mistura das cores.
-use hangar_assistant_look::{Colors, Look, Patch, Piece, Side};
-use serde_json::{Value, json};
-use std::collections::HashSet;
+use crate::{api::dto::SessionInfo, theme};
+use hangar_api::assistant::PendingAsk;
+use hangar_assistant_look::{Accent, Character, Colors, Look, Patch, Piece, Side, View};
 
 /// As peças que esta tela sabe desenhar; a desconhecida continua no arquivo e não aparece.
 pub(super) const KNOWN: [&str; 3] = ["needs_you", "to_open", "reply"];
@@ -53,78 +53,87 @@ pub(super) fn step_place(pieces: &[Piece], id: &str, step: Step, single: bool) -
     }
 }
 
-/// As sessões esperando que nenhuma pendência à vista já cita: a linha da pendência traz a resposta pronta, e a mesma sessão
-/// não aparece duas vezes. `home` é a máquina e o nome.
-pub(super) fn sessions_left<T>(waiting: Vec<T>, home: impl Fn(&T) -> (String, String), cited: &HashSet<(String, String)>) -> Vec<T> {
-    waiting.into_iter().filter(|session| !cited.contains(&home(session))).collect()
+/// A pendência traz a pergunta em que a sessão está parada agora: `PendingAsk::reply` é a hora da última resposta dela. Num menu ou
+/// formulário a resposta pronta não vale, e a sessão aparece por ela mesma.
+pub(super) fn asks_now(ask: &PendingAsk, session: &SessionInfo) -> bool {
+    session.state != "awaiting_input" && session.pending_questions == 0 && session.ask_form.is_none()
+        && session.last_reply_at.is_some_and(|at| format!("{at:.3}") == ask.reply)
 }
 
-/// Mudança nenhuma, para quem diz só o campo que trocou. O `rev` é posto no envio.
-pub(super) fn no_change() -> Patch {
-    Patch { rev: String::new(), character: None, accent: None, surface: None, background: None, personality: None, pieces: None }
-}
+/// O que a pessoa pediu num toque. Vale sobre a aparência lida por último, que outro aparelho pode ter mudado.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Change { Character(Character), Accent(Accent), Show { id: String, on: bool }, Move { id: String, place: Place }, Default }
 
-/// As duas mudanças numa só; no mesmo campo vale a de depois.
-fn join(first: Patch, later: Patch) -> Patch {
-    Patch {
-        rev: String::new(),
-        character: later.character.or(first.character),
-        accent: later.accent.or(first.accent),
-        surface: later.surface.or(first.surface),
-        background: later.background.or(first.background),
-        personality: later.personality.or(first.personality),
-        pieces: later.pieces.or(first.pieces),
+impl Change {
+    /// Com a de agora, a anterior não faz diferença.
+    fn replaces(&self, old: &Self) -> bool {
+        matches!((self, old), (Self::Default, _) | (Self::Character(_), Self::Character(_)) | (Self::Accent(_), Self::Accent(_)))
+    }
+
+    fn apply(&self, look: &mut Look) {
+        match self {
+            Self::Character(character) => look.character = character.clone(),
+            Self::Accent(accent) => look.accent = accent.clone(),
+            Self::Show { id, on } => if let Some(piece) = look.pieces.iter_mut().find(|piece| piece.id == *id) { piece.on = *on; },
+            Self::Move { id, place } => look.pieces = place_piece(&look.pieces, id, *place),
+            // A personalidade não é da tela.
+            Self::Default => {
+                let Look { character, accent, surface, background, pieces, .. } = Look::default();
+                look.apply(Patch { character: Some(character), accent: Some(accent), surface: Some(surface), background: Some(background), pieces: Some(pieces), ..Patch::default() });
+            }
+        }
     }
 }
 
-fn body(patch: &Patch, rev: &str) -> Value {
-    let mut body = json!({ "rev": rev });
-    let fields = [
-        ("character", patch.character.as_ref().map(|v| json!(v))),
-        ("accent", patch.accent.as_ref().map(|v| json!(v))),
-        ("surface", patch.surface.map(|v| json!(v))),
-        ("background", patch.background.as_ref().map(|v| json!(v))),
-        ("personality", patch.personality.map(|v| json!(v))),
-        ("pieces", patch.pieces.as_ref().map(|v| json!(v))),
-    ];
-    for (name, value) in fields {
-        if let Some(value) = value { body[name] = value; }
-    }
-    body
+/// Os campos que `changes` muda em `view`; `None` quando ela já está assim.
+fn patch(changes: &[Change], view: &View) -> Option<Patch> {
+    let (mut look, before) = (view.look.clone(), &view.look);
+    for change in changes { change.apply(&mut look); }
+    if look == *before { return None; }
+    Some(Patch {
+        rev: view.rev.clone(),
+        character: (look.character != before.character).then_some(look.character),
+        accent: (look.accent != before.accent).then_some(look.accent),
+        surface: (look.surface != before.surface).then_some(look.surface),
+        background: (look.background != before.background).then_some(look.background),
+        personality: None,
+        pieces: (look.pieces != before.pieces).then_some(look.pieces),
+    })
 }
 
-/// As mudanças que ainda não estão no servidor. Uma gravação por vez: o que se toca no meio dela se junta e vai na seguinte,
-/// então a última escolha nunca se perde nem chega antes de outra mais velha.
+/// As mudanças que ainda não estão no servidor, na ordem dos toques. Uma gravação por vez: o que se toca no meio dela vai na
+/// seguinte, então a última escolha nunca se perde nem chega antes de outra mais velha.
 #[derive(Default)]
 pub(super) struct Queue {
-    sending: Option<Patch>,
-    waiting: Option<Patch>,
+    sending: Vec<Change>,
+    waiting: Vec<Change>,
     /// A mudança em curso já foi recusada uma vez porque outro aparelho gravou antes.
     again: bool,
 }
 
 impl Queue {
-    pub(super) fn push(&mut self, patch: Patch) {
-        self.waiting = Some(match self.waiting.take() { Some(first) => join(first, patch), None => patch });
+    pub(super) fn push(&mut self, change: Change) {
+        self.waiting.retain(|old| !change.replaces(old));
+        self.waiting.push(change);
     }
 
-    pub(super) fn sending(&self) -> bool { self.sending.is_some() }
+    pub(super) fn sending(&self) -> bool { !self.sending.is_empty() }
 
-    /// O corpo da próxima gravação; nenhum com uma em curso ou sem mudança.
-    pub(super) fn next(&mut self, rev: &str) -> Option<Value> {
-        if self.sending.is_some() { return None; }
-        let patch = self.waiting.take()?;
-        let body = body(&patch, rev);
-        self.sending = Some(patch);
-        Some(body)
+    /// A próxima gravação, sobre a aparência lida agora; nenhuma com uma em curso ou sem nada a mudar.
+    pub(super) fn next(&mut self, view: &View) -> Option<Patch> {
+        if self.sending() { return None; }
+        let changes = std::mem::take(&mut self.waiting);
+        let Some(patch) = patch(&changes, view) else { self.again = false; return None };
+        self.sending = changes;
+        Some(patch)
     }
 
-    pub(super) fn saved(&mut self) { (self.sending, self.again) = (None, false); }
+    pub(super) fn saved(&mut self) { (self.sending, self.again) = (Vec::new(), false); }
 
     /// A gravação não entrou: a mudança volta para a frente do que se tocou depois e espera ser mandada de novo.
     pub(super) fn refused(&mut self) {
-        let Some(first) = self.sending.take() else { return };
-        self.waiting = Some(match self.waiting.take() { Some(later) => join(first, later), None => first });
+        let later = std::mem::replace(&mut self.waiting, std::mem::take(&mut self.sending));
+        for change in later { self.push(change); }
         self.again = false;
     }
 
@@ -140,26 +149,22 @@ impl Queue {
 
     /// A aparência lida com o que ainda não foi gravado por cima: é o que a tela mostra.
     pub(super) fn over(&self, look: &mut Look) {
-        for patch in [&self.sending, &self.waiting].into_iter().flatten() { look.apply(patch.clone()); }
+        for change in self.sending.iter().chain(&self.waiting) { change.apply(look); }
     }
 }
 
-/// De `from` a `to`, canal por canal.
+/// De `from` a `to`, cor por cor.
 pub(crate) fn mix_colors(from: Colors, to: Colors, t: f32) -> Colors {
-    let mix = |a: u32, b: u32| [16, 8, 0].into_iter().fold(0, |out, shift| {
-        let (a, b) = (((a >> shift) & 0xff) as f32, ((b >> shift) & 0xff) as f32);
-        out | (((a + (b - a) * t).round() as u32) << shift)
-    });
-    Colors { background: mix(from.background, to.background), border: mix(from.border, to.border), text: mix(from.text, to.text),
-        muted: mix(from.muted, to.muted), button: mix(from.button, to.button), button_text: mix(from.button_text, to.button_text) }
+    let mix = |a, b| theme::mix(a, b, t);
+    Colors { background: mix(from.background, to.background), border: mix(from.border, to.border), text: mix(from.text, to.text), muted: mix(from.muted, to.muted),
+        button: mix(from.button, to.button), button_text: mix(from.button_text, to.button_text), warning: mix(from.warning, to.warning) }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Place, Queue, Step, column, mix_colors, no_change, place_of, place_piece, sessions_left, step_place};
-    use hangar_assistant_look::{Accent, Colors, Look, Patch, Piece, Side, Tone};
+    use super::{Change, Place, Queue, SessionInfo, Step, View, asks_now, column, mix_colors, place_of, place_piece, step_place};
+    use hangar_assistant_look::{Accent, Character, Colors, Look, Piece, Side, Tone};
     use serde_json::json;
-    use std::collections::HashSet;
 
     fn pieces(list: &[(&str, bool, Side)]) -> Vec<Piece> {
         list.iter().map(|(id, on, side)| serde_json::from_value(json!({ "id": id, "on": on, "side": side })).expect("peça válida")).collect()
@@ -197,7 +202,8 @@ mod tests {
     fn the_same_place_changes_nothing() {
         for id in ["needs_you", "to_open", "reply"] {
             let place = place_of(&sample(), id, false).expect("à vista");
-            assert_eq!(ids(&place_piece(&sample(), id, place), Some(Side::Right)), ids(&sample(), Some(Side::Right)));
+            let same = place_piece(&sample(), id, place);
+            for side in [Side::Left, Side::Right] { assert_eq!(ids(&same, Some(side)), ids(&sample(), Some(side)), "{id}"); }
         }
     }
 
@@ -223,55 +229,105 @@ mod tests {
         assert_eq!(up.iter().find(|piece| piece.id == "to_open").map(|piece| piece.side), Some(Side::Right), "o lado do computador largo fica");
     }
 
-    #[test]
-    fn a_session_named_by_a_pending_shows_once() {
-        let home = |name: &&str| ("casa".to_owned(), (*name).to_owned());
-        let cited = HashSet::from([("casa".to_owned(), "portal-web".to_owned()), ("notebook".to_owned(), "loja-app".to_owned())]);
-        assert_eq!(sessions_left(vec!["portal-web", "loja-app"], home, &cited), ["loja-app"], "a de mesmo nome em outra máquina é outra sessão");
+    fn session(fields: serde_json::Value) -> SessionInfo {
+        let mut body = json!({ "name": "portal-web", "state": "idle", "last_reply_at": 1_766_000_000.25 });
+        body.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+        serde_json::from_value(body).expect("sessão válida")
     }
 
-    fn accent(hex: &str) -> Patch { Patch { accent: Accent::parse(hex), ..no_change() } }
+    #[test]
+    fn a_pending_stands_for_a_session_only_with_its_question_of_now() {
+        let ask = serde_json::from_value(json!({ "session": "portal-web", "question": "Aprova?", "answers": ["Aprovo"], "reply": "1766000000.250" })).expect("pergunta válida");
+        assert!(asks_now(&ask, &session(json!({}))));
+        assert!(!asks_now(&ask, &session(json!({ "last_reply_at": 1_766_000_060.0 }))), "a sessão já respondeu outra coisa");
+        assert!(!asks_now(&ask, &session(json!({ "state": "awaiting_input" }))), "parada num menu, a resposta pronta não vale");
+        assert!(!asks_now(&ask, &session(json!({ "pending_questions": 1 }))));
+    }
+
+    fn view(rev: &str, look: Look) -> View {
+        View { look, rev: rev.into(), error: None, characters: Vec::new(), images: Vec::new(), undo: None }
+    }
+
+    fn accent(hex: &str) -> Change { Change::Accent(Accent::parse(hex).expect("cor válida")) }
+
+    fn body(queue: &mut Queue, view: &View) -> Option<serde_json::Value> { queue.next(view).map(|patch| json!(patch)) }
 
     #[test]
     fn a_burst_of_taps_is_saved_in_order_and_keeps_the_last() {
         let mut queue = Queue::default();
         queue.push(accent("#ff7a59"));
-        assert_eq!(queue.next("r1"), Some(json!({ "rev": "r1", "accent": "#ff7a59" })));
+        assert_eq!(body(&mut queue, &view("r1", Look::default())), Some(json!({ "rev": "r1", "accent": "#ff7a59" })));
         queue.push(accent("#2ec4b6"));
         queue.push(accent("#f0b429"));
-        queue.push(Patch { pieces: Some(pieces(&[("reply", false, Side::Right)])), ..no_change() });
-        assert_eq!(queue.next("r1"), None, "uma gravação por vez");
+        queue.push(Change::Show { id: "reply".into(), on: false });
+        assert_eq!(body(&mut queue, &view("r1", Look::default())), None, "uma gravação por vez");
         let mut look = Look::default();
         queue.over(&mut look);
         assert_eq!(look.accent.as_str(), "#f0b429", "a tela mostra a última antes de gravar");
         queue.saved();
-        let body = queue.next("r2").expect("o que se tocou no meio");
-        assert_eq!((&body["rev"], &body["accent"], &body["pieces"][0]["on"]), (&json!("r2"), &json!("#f0b429"), &json!(false)));
+        let sent = queue.next(&view("r2", Look::default())).expect("o que se tocou no meio");
+        assert_eq!((sent.rev.as_str(), sent.accent.as_ref().map(Accent::as_str)), ("r2", Some("#f0b429")));
+        assert!(sent.pieces.is_some_and(|pieces| pieces.iter().any(|piece| piece.id == "reply" && !piece.on)));
         queue.saved();
-        assert_eq!(queue.next("r3"), None);
+        assert_eq!(body(&mut queue, &view("r3", Look::default())), None);
+    }
+
+    #[test]
+    fn a_change_lands_on_the_list_another_device_left() {
+        let mut queue = Queue::default();
+        queue.push(Change::Show { id: "needs_you".into(), on: false });
+        queue.push(Change::Move { id: "reply".into(), place: Place { side: Some(Side::Left), index: 0 } });
+        assert!(queue.next(&view("r1", Look { pieces: sample(), ..Look::default() })).is_some());
+        assert!(queue.overtaken());
+        let other = pieces(&[("to_open", false, Side::Left), ("needs_you", true, Side::Right), ("nova", true, Side::Right), ("reply", true, Side::Right)]);
+        let sent = queue.next(&view("r2", Look { pieces: other, ..Look::default() })).and_then(|patch| patch.pieces).expect("a lista com os dois pedidos");
+        let of = |id: &str| sent.iter().find(|piece| piece.id == id).map(|piece| (piece.on, piece.side));
+        assert_eq!((of("needs_you"), of("reply")), (Some((false, Side::Right)), Some((true, Side::Left))), "o que se pediu aqui");
+        assert_eq!((of("to_open"), of("nova")), (Some((false, Side::Left)), Some((true, Side::Right))), "o que o outro aparelho deixou");
+    }
+
+    #[test]
+    fn what_the_other_device_already_did_is_not_sent_again() {
+        let mut queue = Queue::default();
+        queue.push(accent("#2ec4b6"));
+        let done = Look { accent: Accent::parse("#2ec4b6").expect("cor válida"), ..Look::default() };
+        assert_eq!(body(&mut queue, &view("r1", done)), None);
+        assert!(!queue.sending());
+    }
+
+    #[test]
+    fn the_default_takes_the_background_out_and_keeps_the_pieces_of_a_newer_hangar() {
+        let mut queue = Queue::default();
+        queue.push(accent("#2ec4b6"));
+        queue.push(Change::Default);
+        let image = hangar_assistant_look::ImageName::parse("cidade.png").expect("nome válido");
+        let mine = Look { background: Some(image), pieces: sample(), character: Character::parse("owl").expect("pronto"), ..Look::default() };
+        let sent = body(&mut queue, &view("r1", mine)).expect("volta ao padrão");
+        assert_eq!((&sent["character"], sent.get("background"), sent.get("accent")), (&json!("orb"), Some(&json!(null)), None));
+        assert!(sent["pieces"].as_array().is_some_and(|pieces| pieces.iter().any(|piece| piece["id"] == "nova")));
     }
 
     #[test]
     fn another_device_first_means_one_more_try_and_then_the_error() {
         let mut queue = Queue::default();
         queue.push(accent("#ff7a59"));
-        assert!(queue.next("r1").is_some());
-        queue.push(Patch { background: Some(None), ..no_change() });
+        assert!(queue.next(&view("r1", Look::default())).is_some());
+        queue.push(Change::Character(Character::parse("owl").expect("pronto")));
         assert!(queue.overtaken());
-        assert_eq!(queue.next("r2"), Some(json!({ "rev": "r2", "accent": "#ff7a59", "background": null })), "a mudança volta junto da que veio depois");
+        assert_eq!(body(&mut queue, &view("r2", Look::default())), Some(json!({ "rev": "r2", "character": "owl", "accent": "#ff7a59" })), "a mudança volta junto da que veio depois");
         assert!(!queue.overtaken(), "na segunda a tela diz o erro");
-        assert!(queue.next("r3").is_some(), "e Tentar de novo ainda tem o que mandar");
+        assert!(queue.next(&view("r3", Look::default())).is_some(), "e Tentar de novo ainda tem o que mandar");
     }
 
     #[test]
     fn a_refused_change_does_not_undo_a_newer_one() {
         let mut queue = Queue::default();
         queue.push(accent("#ff7a59"));
-        assert!(queue.next("r1").is_some());
+        assert!(queue.next(&view("r1", Look::default())).is_some());
         queue.push(accent("#2ec4b6"));
         queue.refused();
         assert!(!queue.sending());
-        assert_eq!(queue.next("r1").map(|body| body["accent"].clone()), Some(json!("#2ec4b6")));
+        assert_eq!(body(&mut queue, &view("r1", Look::default())), Some(json!({ "rev": "r1", "accent": "#2ec4b6" })));
     }
 
     #[test]

@@ -2,14 +2,15 @@
 //! gravação; a folha usa as cores do app, não as do quadro.
 use super::super::super::settings::{page_kit, to_hex};
 use super::super::*;
-use super::look::{Picture, ready_picture};
-use super::model::{KNOWN, no_change};
+use super::look::ready_picture;
+use super::model::{Change, KNOWN};
 use super::piece_title;
+use crate::media::MediaState;
 use gpui_kit::base::Button as Press;
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
-use hangar_assistant_look::{Accent, Character, Patch, READY_CHARACTERS};
+use hangar_assistant_look::{Accent, Character, READY_CHARACTERS};
 
-const WIDTH: f32 = 372.;
+pub(super) const WIDTH: f32 = 372.;
 const PAD: f32 = 18.;
 /// As cinco cores prontas e o nome de cada uma para o leitor de tela.
 const ACCENTS: [(&str, &str); 5] = [("#7c87e8", "assistant_look_color_violet"), ("#ff7a59", "assistant_look_color_orange"), ("#2ec4b6", "assistant_look_color_teal"),
@@ -44,7 +45,7 @@ impl Hangar {
         let open = !self.assistant.board.sheet;
         self.assistant.board.sheet = open;
         if open {
-            self.assistant.board.conversation = false;
+            self.leave_board_conversation(cx);
             self.assistant.cards_inbox.open = false;
             let accent = self.board_look().accent.rgb();
             let state = cx.new(|cx| {
@@ -64,19 +65,12 @@ impl Hangar {
 
     fn choose_accent(&mut self, hex: &str, cx: &mut Context<Self>) {
         let Some(accent) = Accent::parse(hex).filter(|accent| *accent != self.board_look().accent) else { return };
-        self.change_look(Patch { accent: Some(accent), ..no_change() }, cx);
+        self.change_look(Change::Accent(accent), cx);
     }
 
     fn choose_character(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(character) = Character::parse(id).filter(|character| *character != self.board_look().character) else { return };
-        self.change_look(Patch { character: Some(character), ..no_change() }, cx);
-    }
-
-    fn show_piece(&mut self, id: &str, on: bool, cx: &mut Context<Self>) {
-        let mut pieces = self.board_look().pieces;
-        let Some(piece) = pieces.iter_mut().find(|piece| piece.id == id) else { return };
-        piece.on = on;
-        self.change_look(Patch { pieces: Some(pieces), ..no_change() }, cx);
+        self.change_look(Change::Character(character), cx);
     }
 
     pub(in crate::app) fn render_look_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -85,25 +79,18 @@ impl Hangar {
         if shown <= 0. { return None; }
         let look = self.board_look();
         let board = &self.assistant.board;
-        let broken = board.view.as_ref().and_then(|view| view.error.as_ref());
         // Com o arquivo quebrado o servidor recusa tudo até ele ser consertado ou trocado.
-        let locked = broken.is_some();
-        let alert = |id: &'static str, text: String, button: Button| div().id(id).role(Role::Alert).mt(px(12.)).p(px(12.)).flex().flex_col().items_start().gap(px(8.)).rounded(px(12.))
-            .border_1().border_color(theme::warning().opacity(0.5)).text_size(px(13.)).whitespace_normal().child(text).child(button);
-        let broken = broken.map(|error| alert("assistant-sheet-broken", tr_shared("assistant_look_broken", &[("line", &error.line.to_string()), ("reason", &error.message)]),
-            Button::new("assistant-sheet-restore").small().primary().label(tr_shared("assistant_look_restore", &[])).loading(board.restoring).disabled(board.restoring)
-                .on_click(cx.listener(|this, _, _, cx| this.restore_look(cx)))));
-        let unsaved = board.save_error.as_ref().map(|reason| alert("assistant-sheet-unsaved", tr_shared("assistant_look_unsaved", &[("reason", reason)]),
-            Button::new("assistant-sheet-retry").small().outline().label(tr("retry")).on_click(cx.listener(|this, _, _, cx| this.retry_look(cx)))));
-
+        let locked = board.view.as_ref().is_some_and(|view| view.error.is_some());
+        // Saindo, a folha já devolveu o aviso ao quadro.
+        let notices = if open { self.render_board_notices(cx) } else { None };
         let accent: Hsla = rgb(look.accent.rgb()).into();
         let characters = div().flex().flex_wrap().gap_y(px(8.)).children(READY_CHARACTERS.into_iter().map(|id| {
             let name = tr_shared(&format!("assistant_character_{id}"), &[]);
             let selected = look.character.as_str() == id;
             let drawing = match ready_picture(id).map(|key| board.pictures.get(&key)) {
                 None => AssistantMark::new("assistant-look-orb", 38., MarkMode::Still).colors(accent, accent).into_any_element(),
-                Some(Some(Picture::Ready(image))) => img(image.clone()).h(px(58.)).w(px(70.)).object_fit(ObjectFit::Contain).into_any_element(),
-                Some(Some(Picture::Failed(_))) => chrome::small_icon(IconName::ImageOff, 18., theme::faint()).into_any_element(),
+                Some(Some(MediaState::Image(image))) => img(image.clone()).h(px(58.)).w(px(70.)).object_fit(ObjectFit::Contain).into_any_element(),
+                Some(Some(MediaState::Failed(_))) => chrome::small_icon(IconName::ImageOff, 18., theme::faint()).into_any_element(),
                 Some(_) => div().into_any_element(),
             };
             Press::new(SharedString::from(format!("assistant-look-character-{id}"))).w(px((WIDTH - 2. * PAD) / 4. - 1.)).flex().flex_col().items_center().gap(px(3.)).cursor_pointer()
@@ -133,7 +120,7 @@ impl Hangar {
         for piece in look.pieces.iter().filter(|piece| KNOWN.contains(&piece.id.as_str())) {
             let (weak, id, title) = (cx.entity().downgrade(), piece.id.clone(), piece_title(&piece.id));
             let toggle = page_kit::toggle(SharedString::from(format!("assistant-look-piece-{id}")), piece.on, locked, title.clone(), window, cx,
-                move |on, _, cx| { let _ = weak.update(cx, |this, cx| this.show_piece(&id, on, cx)); });
+                move |on, _, cx| { let _ = weak.update(cx, |this, cx| this.change_look(Change::Show { id: id.clone(), on }, cx)); });
             pieces = pieces.child(div().h(px(36.)).flex().items_center().justify_between().gap(px(12.)).text_size(px(14.5)).font_weight(FontWeight::MEDIUM).child(title).child(toggle));
         }
         let reset = Button::new("assistant-look-reset").outline().label(tr_shared("assistant_look_reset", &[])).disabled(locked)
@@ -145,8 +132,9 @@ impl Hangar {
             .absolute().top_0().bottom_0().right(px(-60. * (1. - shown))).w(px(WIDTH)).opacity(shown)
             .bg(theme::surface()).border_l_1().border_color(theme::border()).text_color(theme::text())
             .shadow(vec![BoxShadow { color: gpui_kit::black().opacity(0.45), offset: point(px(-30.), px(0.)), blur_radius: px(80.), spread_radius: px(0.), inset: false }])
+            .child(self.mark_cover(panes::Area::Assistant))
             .child(div().id("assistant-look-scroll").size_full().overflow_y_scroll().p(px(PAD)).flex().flex_col()
-                .child(title).children(broken).children(unsaved)
+                .child(title).children(notices.map(|notices| div().mt(px(12.)).child(notices)))
                 .child(heading(tr_shared("assistant_look_character", &[]))).child(characters)
                 .child(heading(tr_shared("assistant_look_color", &[]))).child(swatches)
                 .child(heading(tr_shared("assistant_look_pieces", &[]))).child(pieces)

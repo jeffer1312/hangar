@@ -403,7 +403,7 @@ def config_fields(scene):
 # A página do Assistente: a aparência de cada cena. `offline`: a dona é a máquina Casa, que não responde por ele.
 ASSISTANT = {"orbe": {}, "aparencia": {"character": "robot"}, "capivara": {"character": "capybara", "accent": "#2ec4b6"},
              "fundo": {"character": "capybara", "accent": "#2ec4b6", "surface": "light", "background": "cidade.png"}, "claro": {"character": "owl", "accent": "#ff7a59"},
-             "vazio": {}, "erro": {}, "fora-do-ar": {"character": "robot", "accent": "#f0b429"}}
+             "vazio": {}, "erro": {}, "fora-do-ar": {"character": "own:mascote.webp", "accent": "#f0b429", "background": "cidade.png"}}
 CHARACTERS = REPO / "crates/hangar-assistant-look/assets/characters"
 UTC_NOW = datetime.now(timezone.utc).isoformat()
 
@@ -414,7 +414,7 @@ def assistant_view(state):
     look = {"version": 1, "character": "orb", "accent": "#7c87e8", "surface": "auto", "background": None, "personality": "direct", "pieces": pieces, **ASSISTANT[state]}
     error = {"line": 4, "message": "expected `,` or `}`"} if state == "erro" else None
     return {"look": look, "rev": "fixture", "error": error, "characters": ["orb", "robot", "owl", "capybara", "pilot", "domo", "mechanic"],
-            "images": ["cidade.png"] if look["background"] else [], "undo": None}
+            "images": [name for name in (look["background"], look["character"].removeprefix("own:") if look["character"].startswith("own:") else None) if name], "undo": None}
 
 
 def assistant_rows(state, away):
@@ -671,11 +671,12 @@ def assistant_look(name):
 
 
 def write_known_look(config, away):
-    """A aparência que o app guardou quando a dona ainda respondia, com a cópia do desenho."""
+    """A aparência que o app guardou quando a dona ainda respondia, com as cópias do personagem e do fundo da pessoa."""
     folder, view = config / "assistant-look", assistant_view("fora-do-ar")
     folder.mkdir(exist_ok=True)
-    (folder / "view.json").write_text(json.dumps({"key": away, "label": "Casa", "view": view}))
-    shutil.copyfile(CHARACTERS / f"{view['look']['character']}.webp", folder / f"characters-{view['look']['character']}")
+    (folder / "view.json").write_text(json.dumps({"key": away, "view": view}))
+    shutil.copyfile(CHARACTERS / "pilot.webp", folder / "images-mascote.webp")
+    (folder / "images-cidade.png").write_bytes(city())
 
 
 def sheet_look(name):

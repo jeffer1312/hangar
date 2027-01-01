@@ -79,6 +79,10 @@ impl Spot {
         Self { x: at.center().x.into(), y: at.center().y.into(), r: (f32::from(at.size.width).min(f32::from(at.size.height)) / 2.).clamp(8., 120.) }
     }
     fn center(self) -> Point<Pixels> { point(px(self.x), px(self.y)) }
+    fn inside(self, area: Bounds<Pixels>) -> bool {
+        let r = px(self.r);
+        area.contains(&(self.center() - point(r, r))) && area.contains(&(self.center() + point(r, r)))
+    }
 }
 
 /// Uma ida até onde a orbe fica; `bow` é o arco da subida, em px.
@@ -140,6 +144,8 @@ pub(super) struct OrbStage {
     level: f32,
     place: Option<Seat>,
     width: f32,
+    /// A área do quadro do Assistente: pousada nele, a orbe rola e some com ele.
+    clip: Option<Bounds<Pixels>>,
     to: Spot,
     trip: Option<Trip>,
     /// Chegou ao lugar: o texto e os botões entram a partir daqui.
@@ -159,12 +165,16 @@ impl OrbStage {
         cx.new(|cx| {
             chrome::pulse_every(chrome::SMOOTH_TICK, |stage: &OrbStage| stage.look.state.moves(), true, cx);
             let now = Instant::now();
-            Self { hangar, focus: cx.focus_handle().tab_index(0).tab_stop(true), born: now, look, before: None, changed: now, level: 0., place: None, width: 0.,
+            Self { hangar, focus: cx.focus_handle().tab_index(0).tab_stop(true), born: now, look, before: None, changed: now, level: 0., place: None, width: 0., clip: None,
                 to: from, trip: None, landed: now, home, settled: false, leaving: false, press: None, light: None, touched: true }
         })
     }
 
     fn touch(&mut self, cx: &mut Context<Self>) { self.touched = true; cx.notify(); }
+
+    fn fit(&mut self, clip: Option<Bounds<Pixels>>, cx: &mut Context<Self>) {
+        if self.clip != clip { self.clip = clip; self.touch(cx); }
+    }
 
     fn dragged(&self) -> bool { self.press.as_ref().is_some_and(|press| press.moved) }
 
@@ -406,7 +416,12 @@ impl Render for OrbStage {
         let catcher = pressed.then(|| div().id("voice-orb-drag").absolute().inset_0().occlude().cursor_grabbing()
             .on_mouse_move(cx.listener(|stage, event: &MouseMoveEvent, window, cx| stage.drag_to(event, window, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|stage, event: &MouseUpEvent, window, cx| stage.release(event.position, window, cx))));
-        div().size_full().relative().child(drawing).children(words).children(handle).children(catcher)
+        let clip = self.clip.filter(|_| self.place == Some(Seat::Board) && self.trip.is_none() && !pressed);
+        let layer = div().size_full().relative().child(drawing).children(words).children(handle).children(catcher);
+        let Some(area) = clip else { return layer };
+        let whole = window.viewport_size();
+        div().size_full().relative().child(div().absolute().left(area.left()).top(area.top()).w(area.size.width).h(area.size.height).overflow_hidden()
+            .child(layer.absolute().left(-area.left()).top(-area.top()).w(whole.width).h(whole.height)))
     }
 }
 
@@ -506,9 +521,11 @@ impl Hangar {
         Some(if here { popup::anchor(room, crate::tour::anchors::VOICE_ORB) } else { room }.into_any_element())
     }
 
-    /// O lugar vazio do personagem do Assistente, enquanto a orbe da chamada o ocupa.
-    pub(in crate::app) fn orb_board_room(&self) -> Option<AnyElement> {
-        (self.voice.orb.place == Some(Seat::Board)).then(|| popup::anchor(popup::anchor(div().relative().size_full(), room_id(Seat::Board)), crate::tour::anchors::VOICE_ORB).into_any_element())
+    /// O lugar do personagem do Assistente, vazio enquanto a orbe da chamada o ocupa. Medido com um ou com outro: é por ele que a orbe
+    /// sabe se cabe ali.
+    pub(in crate::app) fn orb_board_room(&self, character: AnyElement) -> AnyElement {
+        let room = popup::anchor(div().relative().size_full(), room_id(Seat::Board));
+        if self.voice.orb.place == Some(Seat::Board) { popup::anchor(room, crate::tour::anchors::VOICE_ORB).into_any_element() } else { room.child(character).into_any_element() }
     }
 
     /// Uma vez por quadro da raiz, antes das áreas: decide quem mostra a orbe e a leva até lá. `rows` diz se há lista de sessões
@@ -522,7 +539,10 @@ impl Hangar {
         let tall = f32::from(window.viewport_size().height) >= MIN_WINDOW && !self.own_strip_up();
         let list = rows && !appearance::get().navigation.tabs() && !self.rail() && self.rail_progress().is_none();
         let rooms = (side && tall, list && tall);
-        let place = (alive && page.is_none()).then(|| if tall && self.assistant_board_shown() { Some(Seat::Board) }
+        // No quadro, só com o lugar inteiro à vista: rolado para fora ou embaixo da folha Aparência, vale a pílula.
+        let board = (alive && tall && self.assistant_board_shown()).then(|| self.board_area()).flatten();
+        let seated = board.zip(popup::anchor_bounds(room_id(Seat::Board))).is_none_or(|(area, room)| Spot::seat(Seat::Board, room).inside(area));
+        let place = (alive && page.is_none()).then(|| if tall && self.assistant_board_shown() && seated { Some(Seat::Board) }
             else { orb_place(appearance::get().voice_orb, rooms.0, rooms.1).map(Seat::Area) }).flatten();
         let drag = self.voice.orb.drag.filter(|_| place.is_some());
         let width = match place {
@@ -555,6 +575,7 @@ impl Hangar {
                 let level = self.orb_level(look.state);
                 stage.update(cx, |stage, cx| {
                     stage.go(place, at, cx);
+                    stage.fit(board, cx);
                     stage.wear(look, cx);
                     stage.level = level;
                 });
@@ -796,6 +817,9 @@ mod tests {
         let low = at(330.);
         assert!(low.r < BOARD_RADIUS && low.y + low.r + BOARD_WORDS <= 212. + 330., "a fala e os botões continuam dentro do lugar");
         assert_eq!(at(120.).r, RADIUS, "nunca menor que nas áreas");
+        let board = Bounds::new(point(px(0.), px(100.)), size(px(1280.), px(600.)));
+        assert!(at(430.).inside(board));
+        assert!(!at(430.).inside(Bounds::new(board.origin, size(px(640.), px(600.)))), "a folha Aparência cobre metade: fica a pílula");
     }
 
     #[test]

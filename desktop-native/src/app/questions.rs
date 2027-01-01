@@ -265,6 +265,12 @@ pub(super) enum FormRef { Selected, Member(String) }
 #[derive(Clone, PartialEq)]
 pub(super) enum AnswerTarget { Selected, Member { server: String, name: String, interaction_id: String } }
 
+/// O que distingue a pergunta atual da sessão da anterior e da próxima.
+fn question_id(session: &SessionInfo) -> String {
+    list_form(session).and_then(|ask| ask.payload.interaction_id).or_else(|| session.interaction_id.clone())
+        .unwrap_or_else(|| json!([session.state, session.question, session.options, session.pending_questions]).to_string())
+}
+
 /// A pergunta de outro membro do grupo na aba. `seen` é a identidade da pergunta: trocou, o item recomeça do zero.
 #[derive(Default)]
 pub(super) struct MemberAsk {
@@ -524,7 +530,7 @@ impl Hangar {
         let key = target.id();
         let ask = list_form(session);
         let interaction = ask.as_ref().and_then(|ask| ask.payload.interaction_id.clone()).or_else(|| session.interaction_id.clone());
-        let seen = interaction.clone().unwrap_or_else(|| json!([session.state, session.question, session.options, session.pending_questions]).to_string());
+        let seen = question_id(session);
         if self.member_asks.get(&key).is_none_or(|item| item.seen != seen) {
             self.member_asks.insert(key.clone(), MemberAsk { seen: seen.clone(), ..Default::default() });
         }
@@ -538,7 +544,7 @@ impl Hangar {
                 .on_click(cx.listener(move |this, _, window, cx| this.open_target(&open, window, cx))));
         let item = &self.member_asks[&key];
         let context = item.context.clone().map(context_block);
-        let (busy, sending, sent, error) = (item.busy(), item.sending, item.sent(), item.error.clone());
+        let (status, busy) = self.member_status(&key, session);
         // Menu de várias marcas (checkbox) pede marcar e confirmar no terminal: fica para a conversa.
         let menu = session.question.clone().zip(session.options.clone().filter(|o| !o.is_empty()))
             .filter(|(_, options)| !options.iter().any(|o| interaction::checkbox(o).is_some()));
@@ -548,30 +554,21 @@ impl Hangar {
                 let target = AnswerTarget::Member { server: target.server.clone(), name: target.name.clone(), interaction_id: id };
                 Some(self.ask_form_view(&ask, FormRef::Member(key.clone()), target, column, window, cx))
             }
-            (None, Some(id), Some((question, options))) => Some(div().flex().flex_col().gap_2()
+            (None, Some(_), Some((question, options))) => Some(div().flex().flex_col().gap_2()
                 .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(question_text(&question, "member-question")))
                 .children(options.iter().enumerate().map(|(i, option)| {
-                    let (key, server, name, id) = (key.clone(), target.server.clone(), target.name.clone(), id.clone());
+                    let (target, session) = (target.clone(), session.clone());
                     let press = OptionPress::new(&format!("member-{key}-{i}"), window, cx);
                     let button = menu_option(SharedString::from(format!("member-question-option-{i}")), format!("{}. {option}", i + 1), busy);
-                    press.track(button).on_click(press.guard(cx.listener(move |this, _, _, cx| {
-                        // `/select` conta as opções a partir de 1, como o menu do terminal.
-                        let body = json!({"option": i + 1, "interaction_id": id});
-                        this.send_member(&key, &server, &name, "select", body, Action::Select(i + 1).seconds(), cx);
-                    })))
+                    press.track(button).on_click(press.guard(cx.listener(move |this, _, _, cx| this.answer_session_menu(&target, &session, i, cx))))
                 }))
                 .into_any_element()),
             _ => None,
         };
-        let has_answer = answer.is_some();
-        let status = if let Some(error) = error { Some((error, theme::danger())) }
-            else if sending { Some((tr("sending"), theme::muted())) }
-            else if sent { Some((tr(if session.ask_form.is_some() { "ask_sent" } else { "option_sent" }), theme::muted())) }
-            else if !has_answer { Some((tr("questions_member_reply_there"), theme::muted())) }
-            else { None };
+        let status = status.or_else(|| answer.is_none().then(|| (tr("questions_member_reply_there"), false)));
         div().id(SharedString::from(format!("member-question-{key}"))).flex_shrink_0().flex().flex_col().gap_2().pt_3().border_t_1().border_color(theme::border())
             .child(header).children(context).children(answer)
-            .children(status.map(|(text, color)| div().text_xs().text_color(color).child(text)))
+            .children(status.map(|(text, failed)| div().text_xs().text_color(if failed { theme::danger() } else { theme::muted() }).child(text)))
             .into_any_element()
     }
 
@@ -657,12 +654,13 @@ impl Hangar {
         self.send_member(key, server, name, "answer", body, Action::Answer.seconds(), cx);
     }
 
-    /// O andamento da resposta dada a uma sessão fora da conversa dela, se é falha, e se ela ainda segura os botões.
-    pub(super) fn member_status(&self, key: &str) -> (Option<(String, bool)>, bool) {
-        let Some(item) = self.member_asks.get(key) else { return (None, false) };
+    /// O andamento da resposta dada a uma sessão fora da conversa dela, se é falha, e se ela ainda segura os botões. O de uma
+    /// pergunta que ela já trocou não conta.
+    pub(super) fn member_status(&self, key: &str, session: &SessionInfo) -> (Option<(String, bool)>, bool) {
+        let Some(item) = self.member_asks.get(key).filter(|item| item.seen == question_id(session)) else { return (None, false) };
         let status = if let Some(error) = &item.error { Some((error.clone(), true)) }
             else if item.sending { Some((tr("sending"), false)) }
-            else if item.sent() { Some((tr("option_sent"), false)) }
+            else if item.sent() { Some((tr(if session.ask_form.is_some() { "ask_sent" } else { "option_sent" }), false)) }
             else { None };
         (status, item.busy())
     }
@@ -670,8 +668,9 @@ impl Hangar {
     /// Responde o menu do terminal de uma sessão que não está aberta. `index` conta a partir de 0.
     pub(super) fn answer_session_menu(&mut self, target: &Target, session: &SessionInfo, index: usize, cx: &mut Context<Self>) {
         let (key, Some(id)) = (target.id(), session.interaction_id.clone()) else { return };
-        if self.member_asks.get(&key).is_none_or(|item| item.seen != id) {
-            self.member_asks.insert(key.clone(), MemberAsk { seen: id.clone(), ..Default::default() });
+        let seen = question_id(session);
+        if self.member_asks.get(&key).is_none_or(|item| item.seen != seen) {
+            self.member_asks.insert(key.clone(), MemberAsk { seen, ..Default::default() });
         }
         // `/select` conta as opções a partir de 1, como o menu do terminal.
         let body = json!({"option": index + 1, "interaction_id": id});

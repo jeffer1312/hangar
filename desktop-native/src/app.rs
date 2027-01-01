@@ -13675,7 +13675,7 @@ impl Render for Hangar {
                 if this.assistant.open {
                     // O Peek de menção e o menu da frase de um cartão fecham antes da página.
                     if this.mention_peek.take().is_some() { cx.notify(); }
-                    else if !this.close_suggestion_menu(window, cx) && !this.board_escape(cx) { this.close_assistant(window, cx); }
+                    else if !this.close_suggestion_menu(window, cx) && !this.board_escape(window, cx) { this.close_assistant(window, cx); }
                     cx.stop_propagation();
                     return;
                 }
@@ -13759,7 +13759,9 @@ impl Render for Hangar {
                 _ if self.worktrees.view.is_some() => el.child(self.render_worktrees(window, cx)),
                 _ if costs_page => el.child(self.render_costs(window, cx)),
                 _ if self.mission.open => el.child(self.render_mission(window, cx)),
-                _ if self.assistant.open => el.child(self.render_assistant(window, cx)),
+                // O personagem do quadro é pintado depois da página guardada, no lugar que ela deixa.
+                _ if self.assistant.open => el.child(self.pane_element(panes::Area::Assistant, StyleRefinement::default().w_full().h_full()))
+                    .child(self.working_mark_float(panes::Area::Assistant, WORKING_FADE, cx.reduce_motion())),
                 _ if self.night_page_open() => el.child(self.render_night(window, cx)),
                 _ if self.memory_map.open => el.child(self.render_memory_map(cx)),
                 (Some(page), _) => el.child(self.render_settings(page, window, cx)),

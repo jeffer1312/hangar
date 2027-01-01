@@ -1,5 +1,5 @@
-//! O personagem no meio do quadro: a orbe do Hangar na cor da pessoa ou um desenho. Balança e respira numa view própria, e
-//! na troca o de antes some enquanto o novo cresce com mola.
+//! O personagem no meio do quadro: a orbe do Hangar na cor da pessoa ou um desenho. Balança e respira numa view própria, pintada
+//! pela raiz no lugar que o quadro deixa (`character_slot`), e na troca o de antes some enquanto o novo cresce com mola.
 use super::super::super::chrome::{keyed_view, motion_allowed, pulse, pulse_phase};
 use super::super::super::voice_ui::paint_rest_orb;
 use super::super::*;
@@ -59,10 +59,12 @@ fn stand(area: Bounds<Pixels>, (w, h): (f32, f32), grow: f32, rise: f32) -> Boun
 struct CharacterView { now: Drawing, before: Option<Drawing>, changed: Instant, visible: Rc<Cell<bool>> }
 
 impl Render for CharacterView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let moving = motion_allowed(cx);
         let swapping = moving && self.before.is_some();
         if !swapping || motion::CHARACTER_GROW.raw(self.changed) >= 1. { self.before = None; }
+        // O balanço cabe na batida comum; a troca, com mola, pede todo quadro enquanto dura.
+        if self.before.is_some() { motion::request_frame(window, cx); }
         let layer = |drawing: Drawing, alpha: f32, grow: f32, visible: Option<Rc<Cell<bool>>>| div().absolute().inset_0().opacity(alpha)
             .child(canvas(move |bounds, window, _| if let Some(visible) = visible { visible.set(window.content_mask().bounds.intersects(&bounds)) },
                 move |bounds, _, window, _| drawing.paint(bounds, grow, moving, window)).size_full());

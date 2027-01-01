@@ -4,10 +4,14 @@ use super::*;
 use super::inbox::Slot;
 use super::suggestion::session_place;
 use super::super::links::open_link_later;
+use super::super::main_machine::stage::halo;
+use super::super::servers::norm;
 use super::super::sidebar::{self, Target};
+use crate::media::MediaState;
 use gpui_kit::base::Button as Press;
-use gpui_kit::component::color_picker::ColorPickerState;
-use hangar_assistant_look::{Colors, Look, Patch, Piece, Side, Surface, Tone, View as LookView};
+use gpui_kit::component::{color_picker::ColorPickerState, input::InputColors};
+use hangar_api::assistant::PendingAsk;
+use hangar_assistant_look::{Colors, Look, Piece, Side, Surface, Tone, View as LookView};
 use std::cell::RefCell;
 
 mod character;
@@ -18,9 +22,9 @@ mod sheet;
 
 pub(crate) use character::CharacterFace;
 use kept::Kept;
-use look::{Picture, Remembered, background_picture, character_picture};
+use look::{Remembered, background_picture, character_picture};
 pub(crate) use model::mix_colors;
-use model::{Place, Queue, Step, column, no_change, place_of, place_piece, sessions_left, step_place};
+use model::{Change, Place, Queue, Step, asks_now, column, place_of, place_piece, step_place};
 
 /// Abaixo disto as três colunas não cabem e o quadro vira uma só.
 const THREE_COLUMNS: f32 = 940.;
@@ -31,7 +35,7 @@ const PIECE_MIN: f32 = 260.;
 const PIECE_MAX: f32 = 390.;
 const SINGLE_MAX: f32 = 620.;
 const GAP: f32 = 16.;
-const DRAWER: f32 = 440.;
+pub(super) const DRAWER: f32 = 440.;
 /// A fala do Assistente que cabe no balão; a conversa tem o resto.
 const SPEECH_MAX: usize = 180;
 
@@ -53,12 +57,15 @@ impl Paint {
     }
 }
 
+/// A mensagem mandada pelo quadro: saindo ou, aceita, o id dela. O balão mostra o que vier depois dela.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Talk { Sending, Sent(String) }
+
 #[derive(Default)]
 pub(in crate::app) struct Board {
     /// A conversa está no lugar do quadro.
     pub(in crate::app) conversation: bool,
-    /// A pessoa falou pelo quadro: o balão mostra a resposta no lugar do resumo.
-    pub(super) talking: bool,
+    pub(super) talk: Option<Talk>,
     view: Option<LookView>,
     read_error: Option<String>,
     save_error: Option<String>,
@@ -72,8 +79,10 @@ pub(in crate::app) struct Board {
     seen_rev: Option<String>,
     recalled: bool,
     remembered: Option<Remembered>,
-    pictures: HashMap<String, Picture>,
+    pictures: HashMap<String, MediaState>,
     kept: Remote<Vec<Kept>>,
+    /// As sessões esperando a pessoa que nenhuma pendência mostra, lidas uma vez por desenho do quadro.
+    sessions: Vec<(String, SessionInfo)>,
     pub(super) sheet: bool,
     picker: Option<(Entity<ColorPickerState>, Subscription)>,
     paint: Option<Paint>,
@@ -112,6 +121,20 @@ pub(crate) fn page_button(button: Button, weight: Weight, cx: &App) -> Button {
         .border_color(if weight == Weight::Line { theme::border_strong() } else { back }).bg(back).h(px(31.)).px(px(13.)).rounded(px(9.)).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD)
 }
 
+/// Desliga um `page_button`: o apagado do kit é o do tema do app, e some numa peça da outra cor.
+pub(super) fn page_off(button: Button, off: bool) -> Button {
+    let button = button.disabled(off);
+    if !off || !theme::in_page() { return button; }
+    button.bg(transparent_black()).border_color(theme::border()).text_color(theme::muted())
+}
+
+/// O campo de texto com as cores da página, que o kit também leria do tema do app.
+pub(super) fn page_field(field: Textarea) -> Textarea {
+    if !theme::in_page() { return field; }
+    let text = theme::text();
+    field.colors(InputColors { text, muted: theme::muted(), caret: text, selection: text.opacity(0.2) })
+}
+
 /// A moldura de uma peça: fundo opaco, para o texto se ler sobre qualquer cor ou imagem do quadro.
 pub(crate) fn piece_card(title: String, count: usize, handle: impl FnOnce(Div) -> AnyElement, menu: Option<AnyElement>, body: Vec<AnyElement>) -> Div {
     let head = div().w_full().pl(px(16.)).pr(px(10.)).pt(px(11.)).pb(px(2.)).min_h(px(36.)).flex().items_center().gap(px(7.))
@@ -120,30 +143,30 @@ pub(crate) fn piece_card(title: String, count: usize, handle: impl FnOnce(Div) -
         .when(count > 0, |el| el.child(div().font_weight(FontWeight::MEDIUM).text_color(theme::muted()).font_features(chrome::tabular()).child(count.to_string())))
         .child(div().flex_1()).children(menu);
     div().w_full().flex_shrink_0().flex().flex_col().pb(px(14.)).rounded(px(16.)).border_1().border_color(theme::border()).bg(theme::surface())
-        .shadow(vec![chrome_shadow(0.2, 30., 10.)]).child(handle(head))
+        .shadow(vec![halo(gpui_kit::black().opacity(0.2), 30., 0., 10.)]).child(handle(head))
         .children(body.into_iter().enumerate().map(|(at, row)| div().mx(px(16.))
             .map(|el| if at == 0 { el.mt(px(4.)) } else { el.mt(px(11.)).pt(px(11.)).border_t_1().border_color(theme::muted().opacity(0.26)) }).child(row)))
-}
-
-fn chrome_shadow(alpha: f32, blur: f32, down: f32) -> BoxShadow {
-    BoxShadow { color: gpui_kit::black().opacity(alpha), offset: point(px(0.), px(down)), blur_radius: px(blur), spread_radius: px(0.), inset: false }
 }
 
 /// A fala do Assistente em cima do personagem.
 pub(crate) fn speech(text: impl IntoElement) -> Div {
     div().w_full().min_h(px(50.)).px(px(16.)).py(px(13.)).flex().items_center().rounded(px(16.)).border_1().border_color(theme::border()).bg(theme::surface())
-        .shadow(vec![chrome_shadow(0.2, 30., 10.)]).text_size(px(15.5)).font_weight(FontWeight::MEDIUM).text_color(theme::text())
+        .shadow(vec![halo(gpui_kit::black().opacity(0.2), 30., 0., 10.)]).text_size(px(15.5)).font_weight(FontWeight::MEDIUM).text_color(theme::text())
         .child(div().flex_1().min_w_0().whitespace_normal().child(text))
 }
 
-/// O nome de um item com a máquina ao lado e, embaixo, o que ele diz; as ações ficam à direita, ou embaixo quando são várias.
+/// O nome de um item com a máquina ao lado e, embaixo, o que ele diz, com as ações dele.
 pub(crate) fn board_item(title: String, place: Option<String>, line: Option<AnyElement>, ends: Vec<AnyElement>) -> Div {
-    let words = board_words(title, place, line);
-    if ends.len() > 1 { return div().flex().flex_col().gap(px(8.)).child(words).child(div().flex().flex_wrap().gap(px(8.)).children(ends)); }
-    div().flex().items_center().gap(px(12.)).child(words.flex_1()).children(ends.into_iter().map(|end| div().flex_shrink_0().child(end)))
+    board_line(board_words(title, place, line).flex_1(), ends)
 }
 
-pub(super) fn board_words(title: String, place: Option<String>, line: Option<AnyElement>) -> Div {
+/// As ações ficam à direita das palavras, ou embaixo quando são várias.
+fn board_line(words: impl IntoElement, ends: Vec<AnyElement>) -> Div {
+    if ends.len() > 1 { return div().flex().flex_col().gap(px(8.)).child(div().flex().child(words)).child(div().flex().flex_wrap().gap(px(8.)).children(ends)); }
+    div().flex().items_center().gap(px(12.)).child(words).children(ends.into_iter().map(|end| div().flex_shrink_0().child(end)))
+}
+
+fn board_words(title: String, place: Option<String>, line: Option<AnyElement>) -> Div {
     div().min_w_0().flex().flex_col().gap(px(1.))
         .child(div().min_w_0().flex().flex_wrap().items_baseline().gap_x(px(7.))
             .child(div().min_w_0().whitespace_normal().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(title))
@@ -158,22 +181,33 @@ fn plain_speech(text: &str) -> String {
     crate::conversation::one_line(&super::super::capsule_look::strip_markdown_inline(text), SPEECH_MAX)
 }
 
-/// "3 …" ou "1 …", do par `<key>_one|many`.
-fn counted(key: &str, n: usize) -> String {
-    if n == 1 { tr_shared(&format!("{key}_one"), &[]) } else { tr_shared(&format!("{key}_many"), &[("count", &n.to_string())]) }
-}
+/// O que espera a pessoa: as sessões, as outras coisas e a hora da mais nova (segundos).
+#[derive(Clone, Copy, Debug, Default)]
+struct Waits { sessions: usize, others: usize, newest: Option<f64> }
 
-/// O que o balão diz: a resposta a quem falou por ele; senão, o que espera a pessoa; senão, a última fala. `None` é o
-/// Assistente ainda escrevendo.
-fn speech_text(messages: &[Message], talking: bool, sessions: usize, others: usize) -> Option<String> {
-    let last = |list: &[Message]| list.iter().rev().find(|m| m.kind == MessageKind::Assistant && !m.text.trim().is_empty()).map(|m| plain_speech(&m.text));
-    if talking {
-        let asked = messages.iter().rposition(|m| m.kind == MessageKind::Owner).map_or(0, |at| at + 1);
-        return last(&messages[asked..]);
+/// O que o balão diz. `Writing`: o Assistente ainda não respondeu; `Card`: a resposta pede uma aprovação, que é na conversa.
+#[derive(Debug, PartialEq)]
+enum Bubble { Writing, Says(String), Card(Option<String>) }
+
+fn seconds(at: &str) -> Option<f64> { chrono::DateTime::parse_from_rfc3339(at).ok().map(|at| at.timestamp_millis() as f64 / 1000.) }
+
+/// A resposta a quem falou pelo quadro, até chegar uma espera mais nova que ela; senão, o que espera a pessoa; senão, a última fala.
+fn bubble(messages: &[Message], talk: Option<&Talk>, waits: Waits) -> Bubble {
+    let said = |message: &Message| Some(plain_speech(&message.text)).filter(|text| !text.is_empty());
+    if let Some(talk) = talk {
+        let Talk::Sent(id) = talk else { return Bubble::Writing };
+        let asked = messages.iter().position(|m| m.id == *id).or_else(|| messages.iter().rposition(|m| m.kind == MessageKind::Owner)).map_or(0, |at| at + 1);
+        // A falha, o limite e a ação feita chegam como `System`.
+        let answers: Vec<&Message> = messages[asked..].iter().filter(|m| matches!(m.kind, MessageKind::Assistant | MessageKind::System)).collect();
+        let Some(last) = answers.last() else { return Bubble::Writing };
+        let newer = waits.newest.zip(seconds(&last.at)).is_some_and(|(wait, answer)| wait > answer);
+        let text = answers.iter().rev().find_map(|m| said(m));
+        if !newer && answers.iter().any(|m| m.card.as_ref().is_some_and(card_open)) { return Bubble::Card(text); }
+        if let Some(text) = text.filter(|_| !newer) { return Bubble::Says(text); }
     }
-    Some(if sessions > 0 { counted("assistant_board_sessions", sessions) }
-        else if others > 0 { counted("assistant_board_waiting", others) }
-        else { last(messages).unwrap_or_else(|| tr_shared("assistant_board_quiet", &[])) })
+    Bubble::Says(if waits.sessions > 0 { inbox::counted("assistant_board_sessions", waits.sessions) }
+        else if waits.others > 0 { inbox::counted("assistant_board_waiting", waits.others) }
+        else { messages.iter().rev().filter(|m| m.kind == MessageKind::Assistant).find_map(said).unwrap_or_else(|| tr_shared("assistant_board_quiet", &[])) })
 }
 
 /// O que uma peça mostra no lugar dos itens, ou depois deles.
@@ -194,15 +228,25 @@ impl Hangar {
     }
 
     pub(super) fn toggle_board_conversation(&mut self, cx: &mut Context<Self>) {
-        let board = &mut self.assistant.board;
-        board.conversation = !board.conversation;
-        board.sheet = false;
-        if board.conversation { self.assistant.scroll.scroll_to_bottom(); } else { self.reload_inbox(true, cx); }
+        self.assistant.board.sheet = false;
+        if self.assistant.board.conversation { self.leave_board_conversation(cx); } else {
+            self.assistant.board.conversation = true;
+            self.assistant.scroll.scroll_to_bottom();
+        }
         cx.notify();
     }
 
-    /// Esc na página: fecha a folha Aparência e volta da conversa ao quadro antes de fechar a página.
-    pub(in crate::app) fn board_escape(&mut self, cx: &mut Context<Self>) -> bool {
+    /// De volta ao quadro: com a conversa na frente ninguém relia as peças.
+    fn leave_board_conversation(&mut self, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.assistant.board.conversation) { return; }
+        self.reload_inbox(true, cx);
+        self.load_kept_presentations(cx);
+    }
+
+    /// Esc na página: solta a peça no lugar de antes, fecha a folha Aparência e volta da conversa ao quadro, um de cada vez, antes
+    /// de fechar a página.
+    pub(in crate::app) fn board_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.assistant.board.lifted.take().is_some() && cx.stop_active_drag(window) { cx.notify(); return true; }
         if std::mem::take(&mut self.assistant.board.sheet) { cx.notify(); return true; }
         if self.assistant.board.conversation && self.assistant_supports_look() { self.toggle_board_conversation(cx); return true; }
         false
@@ -210,6 +254,13 @@ impl Hangar {
 
     /// As cores do quadro agora, para o que fica fora dele e acompanha a cor escolhida (o Enviar do compositor).
     pub(super) fn board_paint(&self) -> Option<Colors> { self.assistant.board.paint.as_ref().filter(|_| self.assistant_board_shown()).map(Paint::now) }
+
+    /// Onde a raiz pode pintar por cima do quadro: a área dele, sem o que a folha Aparência cobre.
+    pub(in crate::app) fn board_area(&self) -> Option<Bounds<Pixels>> {
+        let mut area = popup::anchor_bounds(BOARD)?;
+        if self.assistant.board.sheet { area.size.width -= px(sheet::WIDTH); }
+        Some(area)
+    }
 
     fn paint_board(&mut self, look: &Look, window: &Window, cx: &App) -> Colors {
         let tone = match look.surface {
@@ -231,13 +282,13 @@ impl Hangar {
         if !cx.has_active_drag() { self.assistant.board.lifted = None; }
         let look = self.board_look();
         let colors = self.paint_board(&look, window, cx);
+        self.assistant.board.sessions = self.board_sessions(cx);
         let floating = theme::is_floating();
         let taken = if self.assistant.cards_inbox.open && away.is_none() { DRAWER } else { 0. } + if floating { 20. } else { 0. };
         let width = f32::from(window.viewport_size().width) - taken;
         let corner = px(if floating { theme::panel_radius() } else { 0. });
-        let floor = theme::with_page(&colors, theme::page_floor);
         let background = self.board_background(&look, corner, window, cx);
-        let content = theme::with_page(&colors, || self.render_board_content(&look, away.as_deref(), width, window, cx));
+        let (floor, content) = theme::with_page(&colors, || (theme::page_floor(), self.render_board_content(&look, away.as_deref(), width, window, cx)));
         // Os avisos com Desfazer são do app, nas cores dele; com a gaveta aberta, ela os mostra.
         let drawer_closed = !self.assistant.cards_inbox.open;
         let undo = self.render_suggestion_undo(cx);
@@ -251,7 +302,7 @@ impl Hangar {
     /// A imagem de fundo, atrás de tudo, entrando de leve quando troca.
     fn board_background(&self, look: &Look, corner: Pixels, window: &mut Window, cx: &App) -> Option<AnyElement> {
         let key = background_picture(look)?;
-        let Some(Picture::Ready(image)) = self.assistant.board.pictures.get(&key) else { return None };
+        let Some(MediaState::Image(image)) = self.assistant.board.pictures.get(&key) else { return None };
         let shown = motion::enter(SharedString::from(format!("assistant-board-{key}")), motion::BOARD_BACKGROUND, window, cx);
         Some(div().absolute().inset_0().overflow_hidden().opacity(shown)
             .child(img(image.clone()).size_full().object_fit(ObjectFit::Cover).rounded_b(corner)).into_any_element())
@@ -259,7 +310,8 @@ impl Hangar {
 
     fn render_board_content(&mut self, look: &Look, away: Option<&str>, width: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let single = width < THREE_COLUMNS;
-        let notices = self.render_board_notices(away.is_some(), cx);
+        // Com a folha Aparência aberta, o aviso é dela.
+        let notices = if away.is_some() || self.assistant.board.sheet { None } else { self.render_board_notices(cx) };
         let pieces = match &self.assistant.board.lifted { Some(lifted) => place_piece(&look.pieces, &lifted.id, lifted.place), None => look.pieces.clone() };
         let bubble = self.render_board_speech(away, cx);
         let middle = |this: &mut Self, height: Option<f32>, cx: &mut Context<Self>| {
@@ -280,14 +332,13 @@ impl Hangar {
             let side = ((width - 2. * MARGIN - MIDDLE - 2. * GAP) / 2.).clamp(PIECE_MIN, PIECE_MAX);
             let middle = middle(self, None, cx);
             // A coluna rola sozinha; a folga dos lados deixa a sombra da peça inteira dentro do recorte da rolagem.
-            let mut columns = [Side::Left, Side::Right].map(|at| {
+            let mut column = |id: &'static str, at: Side| {
                 let list = self.render_board_column(&pieces, Some(at), single, side, away.is_some(), window, cx);
-                Some(div().id(if at == Side::Left { "assistant-board-left" } else { "assistant-board-right" }).w(px(side + MARGIN)).h_full().flex_shrink_0()
-                    .overflow_y_scroll().px(px(MARGIN / 2.)).pt(px(20.)).pb(px(24.)).child(list))
-            });
+                div().id(id).w(px(side + MARGIN)).h_full().flex_shrink_0().overflow_y_scroll().px(px(MARGIN / 2.)).pt(px(20.)).pb(px(24.)).child(list)
+            };
+            let (left, right) = (column("assistant-board-left", Side::Left), column("assistant-board-right", Side::Right));
             div().size_full().flex().flex_col().children(notices.map(|notices| div().px(px(MARGIN)).pt(px(14.)).child(notices)))
-                .child(div().flex_1().min_h_0().px(px(MARGIN / 2.)).flex()
-                    .children(columns[0].take()).child(middle.pt(px(20.))).children(columns[1].take())).into_any_element()
+                .child(div().flex_1().min_h_0().px(px(MARGIN / 2.)).flex().child(left).child(middle.pt(px(20.))).child(right)).into_any_element()
         };
         popup::anchor(div().id(BOARD).relative().flex_1().min_h_0().w_full(), BOARD)
             .on_drag_move::<PieceDrag>(cx.listener(move |this, event: &DragMoveEvent<PieceDrag>, _, cx| this.drag_piece(event.event.position, single, cx)))
@@ -297,18 +348,17 @@ impl Hangar {
 
     /// O que deu errado com a aparência: o arquivo quebrado, com a linha e a volta ao último bom; a leitura ou a gravação que
     /// falhou, com o motivo.
-    fn render_board_notices(&self, away: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_board_notices(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let board = &self.assistant.board;
-        if away { return None; }
         let line = |id: &'static str, text: String, button: Button| div().id(id).role(Role::Alert).w_full().px(px(14.)).py(px(9.)).flex().flex_wrap().items_center().gap(px(10.))
             .rounded(px(12.)).border_1().border_color(theme::warning().opacity(0.5)).bg(theme::surface()).text_size(px(13.5)).text_color(theme::text())
             .child(chrome::small_icon(IconName::TriangleAlert, 15., theme::warning()))
             .child(div().flex_1().min_w(px(180.)).whitespace_normal().child(text)).child(button);
         let broken = board.view.as_ref().and_then(|view| view.error.as_ref()).map(|error| line("assistant-look-broken",
             tr_shared("assistant_look_broken", &[("line", &error.line.to_string()), ("reason", &error.message)]),
-            page_button(Button::new("assistant-look-restore").small().label(tr_shared("assistant_look_restore", &[])), Weight::Full, cx)
-                .loading(board.restoring).disabled(board.restoring).on_click(cx.listener(|this, _, _, cx| this.restore_look(cx)))));
-        let retry = |id: &'static str, cx: &mut Context<Self>| page_button(Button::new(id).small().label(tr("retry")), Weight::Line, cx)
+            page_off(page_button(Button::new("assistant-look-restore").small().primary().label(tr_shared("assistant_look_restore", &[])), Weight::Full, cx), board.restoring)
+                .loading(board.restoring).on_click(cx.listener(|this, _, _, cx| this.restore_look(cx)))));
+        let retry = |id: &'static str, cx: &mut Context<Self>| page_button(Button::new(id).small().outline().label(tr("retry")), Weight::Line, cx)
             .on_click(cx.listener(|this, _, _, cx| this.retry_look(cx)));
         let unread = board.read_error.as_ref().map(|error| line("assistant-look-unread", tr_shared("assistant_look_unread", &[("reason", error)]), retry("assistant-look-reread", cx)));
         let unsaved = board.save_error.as_ref().map(|error| line("assistant-look-unsaved", tr_shared("assistant_look_unsaved", &[("reason", error)]), retry("assistant-look-resend", cx)));
@@ -316,52 +366,63 @@ impl Hangar {
         (!lines.is_empty()).then(|| div().w_full().flex().flex_col().gap(px(8.)).children(lines).into_any_element())
     }
 
-    /// O balão: clicar abre a conversa. Com a dona fora do ar, diz qual é e oferece perguntar de novo.
+    /// O balão: clicar abre a conversa. Com a dona fora do ar, diz qual é e oferece perguntar de novo; sem ler as mensagens, diz por quê.
     fn render_board_speech(&self, away: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
         if let Some(machine) = away {
             let text = tr_shared("assistant_board_away", &[("machine", machine)]);
             let asking = !self.assistant.pending.is_empty();
             return speech(div().flex().flex_col().items_start().gap(px(10.)).child(text)
                 .child(div().flex().flex_wrap().gap(px(8.))
-                    .child(page_button(Button::new("assistant-board-ask-again").small().label(tr("retry")), Weight::Full, cx).loading(asking).disabled(asking)
+                    .child(page_off(page_button(Button::new("assistant-board-ask-again").small().label(tr("retry")), Weight::Full, cx), asking).loading(asking)
                         .on_click(cx.listener(|this, _, _, cx| this.discover_assistant(cx))))
                     // Outra máquina respondeu: com a dona desligada de vez, o Assistente pode passar para ela.
-                    .when(matches!(self.assistant_view(), View::Off), |el| el.child(page_button(Button::new("assistant-board-enable").small().label(tr("assistant_enable")), Weight::Line, cx)
-                        .disabled(asking).on_click(cx.listener(|this, _, window, cx| this.enable_assistant(window, cx)))))
+                    .when(matches!(self.assistant_view(), View::Off), |el| el.child(page_off(page_button(Button::new("assistant-board-enable").small().label(tr("assistant_enable")), Weight::Line, cx), asking)
+                        .on_click(cx.listener(|this, _, window, cx| this.enable_assistant(window, cx)))))
                     .children(self.render_assistant_notice()))).into_any_element();
         }
-        let (sessions, others) = self.board_waiting(cx);
-        let messages = self.assistant.messages.ok().map(|list| list.as_slice()).unwrap_or_default();
-        let text = match speech_text(messages, self.assistant.board.talking, sessions, others) {
-            Some(text) => div().line_clamp(4).child(text).into_any_element(),
-            None => mark::TypingDots::new("assistant-board-typing").into_any_element(),
+        let messages = &self.assistant.messages;
+        if let Some(reason) = messages.failed() {
+            return speech(div().id("assistant-board-unread").role(Role::Alert).flex().flex_col().items_start().gap(px(10.))
+                .child(tr_shared("assistant_board_unread", &[("reason", &reason)]))
+                .child(page_button(Button::new("assistant-board-reread").small().label(tr("retry")), Weight::Line, cx).on_click(cx.listener(|this, _, _, cx| this.load_assistant_messages(cx)))))
+                .into_any_element();
+        }
+        let line = |text: String| div().line_clamp(4).child(text);
+        let said = match messages.ok().map(|list| bubble(list, self.assistant.board.talk.as_ref(), self.board_waits())) {
+            None => line(tr("loading")).into_any_element(),
+            Some(Bubble::Says(text)) => line(text).into_any_element(),
+            Some(Bubble::Writing) => mark::TypingDots::new("assistant-board-typing").color(theme::text()).into_any_element(),
+            Some(Bubble::Card(text)) => return speech(div().flex().flex_col().items_start().gap(px(10.)).children(text.map(line)).child(tr_shared("assistant_board_card", &[]))
+                .child(page_button(Button::new("assistant-board-see-conversation").small().label(tr_shared("assistant_board_see_conversation", &[])), Weight::Full, cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_board_conversation(cx))))).into_any_element(),
         };
         Press::new("assistant-board-speech").w_full().rounded(px(16.)).cursor_pointer().text_left()
             .hover(|s| s.opacity(0.92)).focus_visible(|s| s.border_2().border_color(theme::accent()))
             .accessibility_label(tr_shared("assistant_board_open_conversation", &[]))
-            .child(speech(text)).on_click(cx.listener(|this, _, _, cx| this.toggle_board_conversation(cx))).into_any_element()
+            .child(speech(said)).on_click(cx.listener(|this, _, _, cx| this.toggle_board_conversation(cx))).into_any_element()
     }
 
     /// Quantas sessões esperam a pessoa e quantas outras coisas, sem contar a mesma duas vezes.
-    fn board_waiting(&self, cx: &App) -> (usize, usize) {
-        let rows = self.inbox_rows();
+    fn board_waits(&self) -> Waits {
+        let (rows, sessions) = (self.inbox_rows(), &self.assistant.board.sessions);
         let asks = rows.iter().filter(|(_, pending)| pending.ask.is_some()).count();
-        (asks + self.board_sessions(cx).len(), rows.len() - asks)
+        let newest = rows.iter().filter_map(|(_, pending)| seconds(&pending.created_at)).chain(sessions.iter().filter_map(|(_, session)| session.last_activity)).max_by(f64::total_cmp);
+        Waits { sessions: asks + sessions.len(), others: rows.len() - asks, newest }
     }
 
+    /// O lugar do personagem: quem o pinta é a raiz, para o balanço dele não refazer a página.
     fn render_board_character(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
-        if let Some(room) = self.orb_board_room() { return room; }
-        let accent = look.accent.rgb();
-        let face = |picture: Option<Arc<RenderImage>>| CharacterFace::new("assistant-board-character", picture, accent, theme::is_dark()).into_any_element();
-        let Some(key) = character_picture(look) else { return face(None) };
-        match self.assistant.board.pictures.get(&key) {
-            Some(Picture::Ready(image)) => face(Some(image.clone())),
-            Some(Picture::Failed(reason)) => div().size_full().flex().flex_col().justify_center().child(speech(div().flex().flex_col().items_start().gap(px(10.))
+        let slot = |picture| self.character_slot(picture, look.accent.rgb(), theme::is_dark());
+        let drawing = match character_picture(look).map(|key| self.assistant.board.pictures.get(&key)) {
+            None => slot(None),
+            Some(Some(MediaState::Image(image))) => slot(Some(image.clone())),
+            Some(Some(MediaState::Failed(reason))) => div().size_full().flex().flex_col().justify_center().child(speech(div().flex().flex_col().items_start().gap(px(10.))
                 .child(tr_shared("assistant_look_picture_failed", &[("reason", reason)]))
                 .child(page_button(Button::new("assistant-look-picture-retry").small().label(tr("retry")), Weight::Line, cx).on_click(cx.listener(|this, _, _, cx| this.retry_look(cx)))))).into_any_element(),
             // O desenho chega em instantes: o lugar fica vazio, sem piscar outro personagem.
-            _ => div().size_full().into_any_element(),
-        }
+            Some(_) => div().size_full().into_any_element(),
+        };
+        self.orb_board_room(drawing)
     }
 
     // ------------------------------------------------------------------------------------------------- peças
@@ -422,7 +483,7 @@ impl Hangar {
         let Some(colors) = self.assistant.board.paint.as_ref().map(Paint::now) else { return div().into_any_element() };
         let away = self.board_away().is_some();
         theme::with_page(&colors, || self.render_piece(id, None, away, window, cx).w(px(width * 1.03)).border_color(theme::accent().opacity(0.7))
-            .shadow(vec![chrome_shadow(0.45, 50., 22.)]).cursor_grabbing().into_any_element())
+            .shadow(vec![halo(gpui_kit::black().opacity(0.45), 50., 0., 22.)]).cursor_grabbing().into_any_element())
     }
 
     /// "Mover", para quem não arrasta: só os passos que existem.
@@ -443,8 +504,7 @@ impl Hangar {
 
     fn move_piece(&mut self, id: &str, place: Place, cx: &mut Context<Self>) {
         let pieces = self.board_look().pieces;
-        let moved = place_piece(&pieces, id, place);
-        if moved != pieces { self.change_look(Patch { pieces: Some(moved), ..no_change() }, cx); }
+        if place_piece(&pieces, id, place) != pieces { self.change_look(Change::Move { id: id.to_owned(), place }, cx); }
     }
 
     /// O ponteiro andou com uma peça: as outras abrem espaço onde ela cairia.
@@ -495,7 +555,7 @@ impl Hangar {
         }
         if id == "needs_you" {
             // As sessões são das outras máquinas também: valem com a do Assistente fora do ar.
-            for (server, session) in self.board_sessions(cx) { rows.push(self.render_board_session(&server, &session, cx)); }
+            for (server, session) in &self.assistant.board.sessions { rows.push(self.render_board_session(server, session, cx)); }
         }
         if away { return (rows, Some(Note::Empty("assistant_piece_away"))); }
         // O cartão diz quais rascunhos ainda valem: sem ele, a lista de mensagens sairia errada.
@@ -517,29 +577,33 @@ impl Hangar {
         (rows, note)
     }
 
-    /// As sessões esperando a pessoa que nenhuma pendência de "Precisa de você" já mostra.
+    /// As sessões esperando a pessoa cuja pergunta de agora nenhuma pendência de "Precisa de você" já mostra.
     fn board_sessions(&self, cx: &App) -> Vec<(String, SessionInfo)> {
         let rows = self.inbox_rows();
-        let cited: HashSet<(String, String)> = rows.iter().filter(|(slot, _)| !matches!(slot, Slot::Prs | Slot::Replies))
-            .filter_map(|(_, pending)| self.assistant_session_home(&inbox::inbox_session(pending)?))
-            .map(|(server, name)| (super::super::servers::norm(&server), name)).collect();
-        sessions_left(self.waiting_sessions(cx), |(server, session): &(String, SessionInfo)| (super::super::servers::norm(server), session.name.clone()), &cited)
+        let asks: Vec<(String, String, &PendingAsk)> = rows.iter().filter(|(slot, _)| !matches!(slot, Slot::Prs | Slot::Replies)).filter_map(|(_, pending)| {
+            let ask = pending.ask.as_ref()?;
+            let (server, name) = self.assistant_session_home(&ask.session)?;
+            Some((norm(&server), name, ask))
+        }).collect();
+        let mut waiting = self.waiting_sessions(cx);
+        waiting.retain(|(server, session)| !asks.iter().any(|(home, name, ask)| *home == norm(server) && *name == session.name && asks_now(ask, session)));
+        waiting
     }
 
     /// Uma sessão parada: a pergunta e, no menu de opções do terminal, as respostas; no resto, a resposta é na conversa dela.
     fn render_board_session(&self, server: &str, session: &SessionInfo, cx: &mut Context<Self>) -> AnyElement {
         let target = Target::new(server, &session.name);
         let key = target.id();
-        let question = session.question.as_deref().map(str::trim).filter(|q| !q.is_empty()).map(str::to_owned).unwrap_or_else(|| tr("central_attention_question_default"));
-        let (status, busy) = self.member_status(&key);
+        let question = super::super::central::asked_text(session);
+        let (status, busy) = self.member_status(&key, session);
         let answers: Vec<AnyElement> = super::super::questions::menu_answers(session).into_iter().enumerate().map(|(at, option)| {
             let (target, session) = (target.clone(), session.clone());
-            page_button(Button::new(SharedString::from(format!("assistant-session-{key}-{at}"))).small().label(inbox::answer_label(&option)), if at == 0 { Weight::Full } else { Weight::Line }, cx)
-                .accessibility_label(option).disabled(busy).on_click(cx.listener(move |this, _, _, cx| this.answer_session_menu(&target, &session, at, cx))).into_any_element()
+            page_off(page_button(Button::new(SharedString::from(format!("assistant-session-{key}-{at}"))).small().label(inbox::answer_label(&option)), if at == 0 { Weight::Full } else { Weight::Line }, cx), busy)
+                .accessibility_label(option).on_click(cx.listener(move |this, _, _, cx| this.answer_session_menu(&target, &session, at, cx))).into_any_element()
         }).collect();
         let weight = if answers.is_empty() { Weight::Full } else { Weight::Quiet };
         let open = page_button(Button::new(SharedString::from(format!("assistant-session-open-{key}"))).small().label(tr_shared("assistant_inbox_open_session", &[])), weight, cx)
-            .on_click(cx.listener(move |this, _, window, cx| this.open_target(&target, window, cx))).into_any_element();
+            .on_click(cx.listener(move |this, _, window, cx| this.open_assistant_session_on(target.server.clone(), target.name.clone(), window, cx))).into_any_element();
         let machine = self.machine_tag_of(server).name;
         let line = div().whitespace_normal().line_clamp(4).child(question).into_any_element();
         let item = board_item(session.name.clone(), Some(machine).filter(|name| !name.is_empty()), Some(line), answers.into_iter().chain([open]).collect());
@@ -572,9 +636,7 @@ impl Hangar {
         let text = Press::new(id("row")).flex_1().min_w_0().flex().text_left().rounded(px(6.)).cursor_pointer().hover(|s| s.opacity(0.85)).focus_visible(|s| s.bg(theme::hover()))
             .accessibility_label(title.clone()).aria_expanded(self.inbox_expanded(pending)).child(board_words(title, place, words.line))
             .on_click(cx.listener(move |this, _, window, cx| this.toggle_inbox_row(slot, &toggle, window, cx)));
-        let row = if ends.len() > 1 { div().flex().flex_col().gap(px(8.)).child(div().flex().child(text)).child(div().flex().flex_wrap().gap(px(8.)).children(ends)) }
-            else { div().flex().items_center().gap(px(12.)).child(text).children(ends.into_iter().map(|end| div().flex_shrink_0().child(end))) };
-        div().flex().flex_col().child(row).children(self.render_inbox_under(slot, pending, window, cx))
+        div().flex().flex_col().child(board_line(text, ends)).children(self.render_inbox_under(slot, pending, window, cx))
     }
 }
 
@@ -598,26 +660,54 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::{Message, MessageKind, plain_speech, speech_text, tr_shared};
+    use super::{Bubble, Message, MessageKind, Talk, Waits, bubble, plain_speech, seconds, tr_shared};
 
     fn message(kind: MessageKind, text: &str) -> Message {
         serde_json::from_value(serde_json::json!({ "id": text, "at": "2026-12-31T12:00:00Z", "kind": kind, "text": text })).expect("mensagem válida")
     }
 
+    fn says(text: &str) -> Bubble { Bubble::Says(plain_speech(text)) }
+
     #[test]
     fn the_bubble_says_what_waits_before_the_last_speech() {
         let talk = [message(MessageKind::Assistant, "Bom dia"), message(MessageKind::Owner, "põe uma cidade no fundo")];
-        assert_eq!(speech_text(&talk, false, 1, 3), Some(tr_shared("assistant_board_sessions_one", &[])), "sessão parada vem antes do resto");
-        assert_eq!(speech_text(&talk, false, 0, 2), Some(tr_shared("assistant_board_waiting_many", &[("count", "2")])));
-        assert_eq!(speech_text(&talk, false, 0, 0).as_deref(), Some("Bom dia"));
-        assert_eq!(speech_text(&[], false, 0, 0), Some(tr_shared("assistant_board_quiet", &[])));
+        let waits = |sessions, others| Waits { sessions, others, newest: None };
+        assert_eq!(bubble(&talk, None, waits(1, 3)), Bubble::Says(tr_shared("assistant_board_sessions_one", &[])), "sessão parada vem antes do resto");
+        assert_eq!(bubble(&talk, None, waits(0, 2)), Bubble::Says(tr_shared("assistant_board_waiting_many", &[("count", "2")])));
+        assert_eq!(bubble(&talk, None, waits(0, 0)), says("Bom dia"));
+        assert_eq!(bubble(&[], None, waits(0, 0)), Bubble::Says(tr_shared("assistant_board_quiet", &[])));
     }
 
     #[test]
     fn who_spoke_from_the_board_sees_the_answer_in_the_bubble() {
-        let mut talk = vec![message(MessageKind::Assistant, "Bom dia"), message(MessageKind::Owner, "põe uma cidade no fundo")];
-        assert_eq!(speech_text(&talk, true, 2, 0), None, "ainda escrevendo: a fala velha não é a resposta");
+        let asked = Talk::Sent("põe uma cidade no fundo".into());
+        let waits = Waits { sessions: 2, ..Waits::default() };
+        let mut talk = vec![message(MessageKind::Owner, "oi"), message(MessageKind::Assistant, "Bom dia")];
+        assert_eq!(bubble(&talk, Some(&Talk::Sending), waits), Bubble::Writing, "saindo, a resposta a outra mensagem não é a desta");
+        talk.push(message(MessageKind::Owner, "põe uma cidade no fundo"));
+        assert_eq!(bubble(&talk, Some(&asked), waits), Bubble::Writing, "ainda escrevendo: a fala velha não é a resposta");
         talk.push(message(MessageKind::Assistant, "Pronto, **troquei** o fundo."));
-        assert_eq!(speech_text(&talk, true, 2, 0), Some(plain_speech("Pronto, **troquei** o fundo.")));
+        assert_eq!(bubble(&talk, Some(&asked), waits), says("Pronto, **troquei** o fundo."));
+    }
+
+    #[test]
+    fn a_failure_or_a_card_also_ends_the_typing() {
+        let asked = Talk::Sent("responde a Marina".into());
+        let talk = [message(MessageKind::Owner, "responde a Marina"), message(MessageKind::System, "A rodada falhou: sem cota.")];
+        assert_eq!(bubble(&talk, Some(&asked), Waits::default()), says("A rodada falhou: sem cota."));
+        let mut card = message(MessageKind::Assistant, "");
+        card.card = Some(serde_json::from_value(serde_json::json!({ "id": "c1", "type": "action", "state": "open", "integration": "slack", "tool": "send_message",
+            "arguments": {}, "preview": "Sobe na quinta.", "config_fingerprint": "x" })).expect("cartão válido"));
+        assert_eq!(bubble(&[talk[0].clone(), card], Some(&asked), Waits::default()), Bubble::Card(None));
+    }
+
+    #[test]
+    fn the_summary_comes_back_when_something_new_waits_after_the_answer() {
+        let asked = Talk::Sent("oi".into());
+        let talk = [message(MessageKind::Owner, "oi"), message(MessageKind::Assistant, "Bom dia")];
+        let answered = seconds(&talk[1].at).expect("hora válida");
+        let waits = |at| Waits { sessions: 1, others: 0, newest: Some(at) };
+        assert_eq!(bubble(&talk, Some(&asked), waits(answered - 60.)), says("Bom dia"));
+        assert_eq!(bubble(&talk, Some(&asked), waits(answered + 60.)), Bubble::Says(tr_shared("assistant_board_sessions_one", &[])));
     }
 }
