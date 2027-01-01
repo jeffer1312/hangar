@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, Text, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import Animated, { useReducedMotion } from 'react-native-reanimated';
-import { useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
+import { useIsFocused, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
+import { usePreventRemove } from 'expo-router/react-navigation';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   approveAssistantCard, approveTimeout, assistantActive, assistantBetaMachine, assistantSourceName, cardLinkIds, citedAssistantPendings, countOpenSuggestions,
   createSessionForServer, discoverAssistant, dismissAssistantCard, editAssistantCard, errorText, expandMentionsForLegacyServer, getAssistant,
   isAssistantCardExpired, isAssistantCardSuperseded, markAssistantSeen, openCountKind, ownUpdatableServers,
-  restoreAssistantCard, restoreAssistantCardsBatch, sendAssistantCard, startAssistantCard, ASSISTANT_CARDS_INBOX_API, ASSISTANT_MENTIONS_API, ASSISTANT_PENDING_INBOX_API,
+  restoreAssistantCard, restoreAssistantCardsBatch, sendAssistantCard, startAssistantCard, ASSISTANT_CARDS_INBOX_API, ASSISTANT_LOOK_API, ASSISTANT_MENTIONS_API, ASSISTANT_PENDING_INBOX_API,
   type AssistantDismissReason, type AssistantSessionMention, type AssistantTaskSuggestion,
   assistantTakesOpened, getClientApiForServer,
   getAssistantMessages, getAssistantPendings, getAssistantRound, hasCardLinks, hideAssistantCard, muteAssistantPending, postAssistantMessage,
@@ -26,7 +27,10 @@ import { Notice } from '../machines/parts';
 import { taskWeekdays } from '../scheduledTasks/TaskRow';
 import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
+import { useSettingsColors } from '../config/colors';
+import { TourAnchor } from '../tour/TourAnchor';
 import { AppsCard } from './AssistantApps';
+import { AssistantBoard, OfflineBoard } from './AssistantBoard';
 import { AssistantComposer, assistantDraftFiles, releaseAssistantDraftFiles } from './AssistantComposer';
 import { VoiceOrbSlot } from '../voice/VoiceOrbSlot';
 import { AssistantIntro, introSeen } from './AssistantIntro';
@@ -37,6 +41,8 @@ import {
   useAssistantDraft, useAssistantLive, useAssistantPendings, useAssistantSnapshot,
   forgetAssistantServers,
 } from './model';
+import { forgetAssistantLooks, keepAssistantLooks, readAssistantLook, retryAssistantLook, useAssistantLook, useShownLook, type ShownLook } from './look';
+import { LookSheet } from './LookSheet';
 import { openSession } from '../worktrees/worktreeUi';
 import { useIdentities } from '../pair/identities';
 import { dismissalReread, launchSuggestion, serverForMachine, sessionTarget } from './suggestion';
@@ -59,8 +65,12 @@ const UPLOADS_AT_ONCE = 2;
 const FIRST_STAGGER = 8;
 type Phase =
   | { kind: 'loading' }
-  | { kind: 'error'; text: string }
+  /** `unknown`: as máquinas que não responderam. */
+  | { kind: 'error'; text: string; unknown: readonly Server[] }
   | { kind: 'off' | 'on'; server: Server; status: AssistantStatus };
+
+/** O voltar: o do cabeçalho, o do Android e o gesto do iOS. */
+const BACK = new Set(['GO_BACK', 'POP']);
 
 // Só a volta das integrações relê as máquinas: a de uma sessão aberta pelo cartão não muda o Assistente.
 let integrationsOpened = false;
@@ -87,20 +97,26 @@ let watching = false;
 export function watchAssistantServers(): void {
   if (watching) return;
   watching = true;
+  const keepLooks = () => { const { ready, servers } = useServers.getState(); if (ready) keepAssistantLooks(servers.map((server) => server.id)); };
+  keepLooks();
   useServers.subscribe((state, prev) => {
     if (state.servers === prev.servers) return;
+    keepLooks();
     const kept = new Set(state.servers.map((server) => server.id));
     const gone = prev.servers.filter((server) => !kept.has(server.id)).map((server) => server.id);
     if (!gone.length) return;
     releaseAssistantDraftFiles(gone);
     forgetAssistantServers(gone);
+    forgetAssistantLooks(gone);
   });
 }
 
-/** O Assistente da máquina dona: conversa, cartões, campo e configurações. `?server=` (push) tenta essa máquina primeiro. */
+/** O Assistente da máquina dona: conversa, cartões, campo e configurações. `?server=` (push) tenta essa máquina primeiro, e `?talk=1` abre na
+ * conversa. */
 export function AssistantScreen() {
   const router = useRouter();
-  const { server: wanted } = useLocalSearchParams<{ server?: string }>();
+  const navigation = useNavigation();
+  const { server: wanted, talk } = useLocalSearchParams<{ server?: string; talk?: string }>();
   const servers = useServers((s) => s.servers);
   useEffect(() => { watchAssistantServers(); }, []);
   // A última dona vista abre na hora; a descoberta confirma em segundo plano.
@@ -115,6 +131,9 @@ export function AssistantScreen() {
     setPhaseState(next);
     if (next.kind === 'on') useAssistantSnapshot.setState({ place: { server: next.server, status: next.status } });
     else if (next.kind === 'off') useAssistantSnapshot.setState({ place: null });
+    // O Assistente saiu da máquina cuja aparência está guardada: a falta dela não é mais notícia.
+    const { owner } = useAssistantLook.getState();
+    if (owner && (next.kind === 'off' || (next.kind === 'on' && next.server.id !== owner))) useAssistantLook.setState({ owner: null });
   }, []);
   const serversRef = useRef(servers);
   serversRef.current = servers;
@@ -127,6 +146,7 @@ export function AssistantScreen() {
 
   // Só a busca mais nova muda a tela: uma em segundo plano que volta depois de ligar não traz o desligado de volta.
   const discoverGen = useRef(0);
+  const leaving = useRef(false);
   // `quiet`: a tela já mostra a conversa ou o desligado; relê sem voltar ao carregando, e máquina que não respondeu
   // não troca o que está na tela por erro.
   const discover = useCallback(async (quiet = false) => {
@@ -139,6 +159,7 @@ export function AssistantScreen() {
       useAssistantBeta.setState({ beta: false });
       useAssistantSnapshot.setState({ place: null });
       const nav = routerRef.current;
+      leaving.current = true;
       if (nav.canGoBack()) nav.back(); else nav.replace('/');
     };
     const list = serversRef.current;
@@ -153,9 +174,10 @@ export function AssistantScreen() {
     useAssistantBeta.setState({ owner: found.owner?.server.id ?? null });
     if (found.owner) { apply({ kind: 'on', ...found.owner }); return; }
     // Com outra máquina respondendo, a que não respondeu não trava a tela: se ela tiver o Assistente ligado, a conferência
-    // entre máquinas desliga um dos dois.
-    if (found.unknown.length && !found.answers.some((a) => a.status)) {
-      if (!quiet) apply({ kind: 'error', text: m.assistant_error_unreachable({ machines: unreachableMachines(found) }) });
+    // entre máquinas desliga um dos dois. Menos a que se sabe ser a dele: a tela diz que é ela que falta.
+    const { owner } = useAssistantLook.getState();
+    if (found.unknown.some((s) => s.id === owner) || (found.unknown.length && !found.answers.some((a) => a.status))) {
+      if (!quiet) apply({ kind: 'error', text: m.assistant_error_unreachable({ machines: unreachableMachines(found) }), unknown: found.unknown });
       return;
     }
     // Nenhuma ativa: liga na ativa (ou na primeira própria), pela resposta que a descoberta já tem.
@@ -184,7 +206,6 @@ export function AssistantScreen() {
   const canIntro = phase.kind === 'on' || phase.kind === 'off';
   useEffect(() => { if (canIntro && !introSeen()) setIntro(true); }, [canIntro]);
 
-  const close = () => (router.canGoBack() ? router.back() : router.replace('/'));
   const on = phase.kind === 'on' ? phase : null;
   const off = phase.kind === 'off' ? phase : null;
   const ownerId = on?.server.id ?? null;
@@ -208,6 +229,23 @@ export function AssistantScreen() {
   const supportsInbox = inboxLevel >= ASSISTANT_CARDS_INBOX_API;
   const pendingInbox = inboxLevel >= ASSISTANT_PENDING_INBOX_API;
   const cardsInboxOpen = supportsInbox && inboxServer === ownerId;
+  // A dona fora do ar, com a aparência dela guardada no aparelho.
+  const lastOwner = useAssistantLook((s) => s.owner);
+  const lost = phase.kind === 'error' ? phase.unknown.find((s) => s.id === lastOwner) : undefined;
+  const shownLook = useShownLook(ownerId ?? lost?.id ?? null);
+  const lostLook = lost && shownLook.look ? { server: lost, look: shownLook.look } : null;
+  // Até a máquina dizer a versão, vale o que se sabe dela: quem já abriu as peças não vê a conversa piscar antes.
+  const hasBoard = !!ownerId && (inboxApi?.server === ownerId ? inboxLevel >= ASSISTANT_LOOK_API : !!shownLook.view);
+  const [talking, setTalking] = useState(talk === '1');
+  const [lookOpen, setLookOpen] = useState(false);
+  const closeLook = useCallback(() => setLookOpen(false), []);
+  // A conversa é a mesma rota das peças: o voltar, com o gesto do iOS, leva a elas.
+  const overBoard = hasBoard && talking;
+  usePreventRemove(focused && overBoard, ({ data }) => {
+    setTalking(false);
+    if (leaving.current || !BACK.has(data.action.type)) navigation.dispatch(data.action);
+  });
+  const close = () => { if (overBoard) setTalking(false); else if (router.canGoBack()) router.back(); else router.replace('/'); };
   const place = on ?? off;
   const onStatus = on?.status;
   const names = useMemo(() => (onStatus ? readingNames(onStatus) : []), [onStatus]);
@@ -215,16 +253,20 @@ export function AssistantScreen() {
     <Screen>
       <KeyboardAvoidingView behavior="padding" automaticOffset style={styles.fill}>
         <Header phase={phase} names={names} supportsInbox={supportsInbox} pendingInbox={pendingInbox} onBack={close}
+          view={hasBoard ? (talking ? 'talk' : 'board') : null} onView={(next) => setTalking(next === 'talk')}
+          lookOpen={lookOpen} onLook={shownLook.look ? () => setLookOpen(true) : undefined}
           onOpenCards={() => { if (supportsInbox && ownerId) setInboxServer(ownerId); }}
           onSettings={() => router.push('/config/assistant' as never)} onStatus={(status) => on && setPhase({ ...on, status })} />
         {phase.kind === 'loading' ? <Centered><ActivityIndicator /><Muted>{m.assistant_loading()}</Muted></Centered>
+          : lostLook ? <OfflineBoard {...lostLook} onRetry={() => void discover()} />
           : phase.kind === 'error' ? <Centered><Notice text={phase.text} error /><Pill label={m.assistant_retry()} icon="RotateCw" onPress={() => void discover()} /></Centered>
           : phase.kind === 'off' ? <Off server={phase.server} status={phase.status} onDone={() => void discover()} />
           : <Chat key={phase.server.id} server={phase.server} status={phase.status}
             focused={focused} cardsInboxOpen={cardsInboxOpen} pendingInbox={pendingInbox} onCloseCardsInbox={closeCardsInbox}
+            hasBoard={hasBoard} shownLook={shownLook} talking={talking} onTalk={() => setTalking(true)} lookOpen={lookOpen} onCloseLook={closeLook}
             onDisabled={() => void discover()} onStatus={(status) => setPhase({ ...phase, status })} />}
-        {/* Com a conversa aberta ela fica acima do campo. */}
-        {phase.kind === 'on' ? null : <VoiceOrbSlot />}
+        {/* Com a conversa aberta ela fica acima do campo; nas peças, no lugar do personagem. */}
+        {phase.kind === 'on' || lostLook ? null : <VoiceOrbSlot />}
       </KeyboardAvoidingView>
       {intro && place ? <AssistantIntro enabled={!!on} apps={place.status.integrations}
         onTurnOn={async () => { if (off) await turnOnAssistant({ server: off.server, status: off.status }); }}
@@ -234,10 +276,13 @@ export function AssistantScreen() {
   );
 }
 
-function Header({ phase, names, supportsInbox, pendingInbox, onBack, onOpenCards, onSettings, onStatus }: {
+/** `view`: o que está na tela quando a máquina tem as peças; sem elas, só a conversa. */
+function Header({ phase, names, supportsInbox, pendingInbox, view, lookOpen, onBack, onView, onLook, onOpenCards, onSettings, onStatus }: {
+  view: 'board' | 'talk' | null; lookOpen: boolean; onView: (view: 'board' | 'talk') => void; onLook?: () => void;
   phase: Phase; names: readonly string[]; supportsInbox: boolean; pendingInbox: boolean; onBack: () => void; onOpenCards: () => void; onSettings: () => void; onStatus: (status: AssistantStatus) => void;
 }) {
   const { theme } = useUnistyles();
+  const c = useSettingsColors();
   const focused = useIsFocused();
   const on = phase.kind === 'on' ? phase : null;
   const [running, setRunning] = useState(false);
@@ -281,9 +326,18 @@ function Header({ phase, names, supportsInbox, pendingInbox, onBack, onOpenCards
           <Text style={styles.title} accessibilityRole="header" numberOfLines={1}>{m.assistant_title()}</Text>
           {line ? <Text style={styles.subtitle} numberOfLines={2}>{line}</Text> : null}
         </View>
+        {view === 'board' ? <TourAnchor id={focused && onLook ? 'assistant-look' : null}>
+          <Pressable onPress={onLook} disabled={!onLook} accessibilityRole="button" accessibilityLabel={m.assistant_look_title()}
+            accessibilityState={{ disabled: !onLook, expanded: lookOpen }} hitSlop={4}
+            style={({ pressed }) => [styles.look, { backgroundColor: lookOpen ? c.accentDim : pressed ? c.hover : c.inset }]}>
+            <Icon name="Palette" size={20} color={lookOpen ? c.accentText : c.text} />
+          </Pressable>
+        </TourAnchor> : null}
       </View>
       {on ? <View style={styles.headerActions}>
         {(inbox ?? openCards) > 0 && supportsInbox ? <Pill label={inbox === undefined ? cardsCountText(openCards) : inboxCountText(inbox)} icon="Lightbulb" onPress={onOpenCards} /> : null}
+        {view ? <Pill label={view === 'board' ? m.assistant_board_talk() : m.assistant_board_back()} icon={view === 'board' ? 'MessageCircle' : 'LayoutGrid'}
+          onPress={() => { haptic.selection(); onView(view === 'board' ? 'talk' : 'board'); }} /> : null}
         <Pill label={m.assistant_run_now()} icon="RotateCw" onPress={() => void run()} disabled={running || on.status.running} />
         <Pill label={m.assistant_settings()} icon="Settings" onPress={onSettings} />
       </View> : null}
@@ -320,7 +374,9 @@ function Off({ server, status, onDone }: { server: Server; status: AssistantStat
   );
 }
 
-export function Chat({ server, status, focused, cardsInboxOpen, pendingInbox, onCloseCardsInbox, onDisabled, onStatus }: {
+/** `hasBoard`: a máquina tem a aparência, e a tela abre pelas peças; `talking` mostra a conversa no lugar delas. */
+export function Chat({ server, status, focused, cardsInboxOpen, pendingInbox, hasBoard, shownLook, talking, lookOpen, onTalk, onCloseLook, onCloseCardsInbox, onDisabled, onStatus }: {
+  hasBoard: boolean; shownLook: ShownLook; talking: boolean; lookOpen: boolean; onTalk: () => void; onCloseLook: () => void;
   server: Server; status: AssistantStatus; focused: boolean; cardsInboxOpen: boolean; pendingInbox: boolean; onCloseCardsInbox: () => void; onDisabled: () => void; onStatus: (status: AssistantStatus) => void;
 }) {
   const router = useRouter();
@@ -703,6 +759,12 @@ export function Chat({ server, status, focused, cardsInboxOpen, pendingInbox, on
     const to = sessionTarget(ref, server.id, server.id, identitiesRef.current);
     if (to) openSession(to.serverId, to.name);
   }, [server.id]);
+  const { look, view: lookView, error: lookError, undo: lookUndo } = shownLook;
+  const lookRev = useAssistantLive((s) => s.byServer[server.id]?.lookRev);
+  useEffect(() => { if (hasBoard && focused) readAssistantLook(server); }, [hasBoard, focused, lookRev, server]);
+  const offline = useSessions((s) => s.byServer.some((b) => b.server.id === server.id && b.error === 'offline'));
+  const onBoard = hasBoard && !talking;
+  const boardHandlers = useMemo<InboxHandlers>(() => ({ suggestion, onOpenSession: openRef, onLeave: (then) => then() }), [suggestion, openRef]);
   const waitingBatches = useWaitingBatches(server.id).length;
   // O que espera a folha sair da tela para rodar.
   const afterInbox = useRef<(() => void) | null>(null);
@@ -853,6 +915,19 @@ export function Chat({ server, status, focused, cardsInboxOpen, pendingInbox, on
   const shown = useMemo(() => (messages ?? []).filter((x) => x.kind === 'quiet' || x.text || x.attachments?.length || x.pendings?.length
     || x.filtered?.length || (x.card && !cited.has(x.card.id) && !pendingCards.has(x.card.id) && !hiddenTask(x.card, dismissedHere.current)))
     .reverse(), [messages, cited, pendingCards]);
+  // O cartão que o balão anunciou: a conversa abre na mensagem que o mostra.
+  const talkCard = useRef<string | undefined>(undefined);
+  const openTalk = useCallback((cardId?: string) => { talkCard.current = cardId; onTalk(); }, [onTalk]);
+  useEffect(() => {
+    // A conversa monta no fim: o que se rolou antes não vale mais, nem o que se contou com as peças na tela.
+    atEnd.current = true;
+    setUnseen(0);
+    const id = talkCard.current;
+    if (onBoard || !id) return;
+    talkCard.current = undefined;
+    const index = shown.findIndex((x) => x.card?.id === id || cardLinkIds(x.text).includes(id) || pendingRows.get(x.id)?.cards.has(id));
+    if (index > 0) listRef.current?.scrollToIndex({ index, viewPosition: 0.5, animated: false });
+  }, [onBoard]);
   // A linha só recebe o mapa de cartões quando cita algum: as outras ficam iguais e a memória dela vale.
   const renderItem = useCallback(({ item }: { item: AssistantMessage }) => {
     const row = pendingRows.get(item.id);
@@ -866,7 +941,12 @@ export function Chat({ server, status, focused, cardsInboxOpen, pendingInbox, on
   const appsCard = apps.length ? <AppsCard apps={apps} onConnect={connect} /> : null;
   const reading = status.running ? <ReadingRow what={liveReading} /> : null;
 
-  const body = messages === null
+  const body = onBoard
+    ? look && lookView ? <AssistantBoard server={server} look={look} view={lookView} lookError={lookError} running={status.running} offline={offline}
+      active={focused && !cardsInboxOpen} handlers={boardHandlers} onBatchDismissed={onBatchDismissed} onTalk={openTalk} />
+      : lookError ? <Centered><Notice text={m.assistant_look_failed({ error: lookError })} error /><Pill label={m.assistant_retry()} icon="RotateCw" onPress={() => retryAssistantLook(server)} /></Centered>
+      : <Centered><ActivityIndicator /><Muted>{m.assistant_loading()}</Muted></Centered>
+    : messages === null
     ? loadError ? <Centered><Notice text={loadError} error /><Pill label={m.assistant_retry()} icon="RotateCw" onPress={() => void load()} /></Centered>
       : <Centered><ActivityIndicator /><Muted>{m.assistant_loading()}</Muted></Centered>
     : !shown.length ? <View style={styles.emptyWrap}>
@@ -877,6 +957,7 @@ export function Chat({ server, status, focused, cardsInboxOpen, pendingInbox, on
     // Invertida: a conversa abre no fim e cresce para baixo, como um chat.
     : <FlatList ref={listRef} inverted data={shown} keyExtractor={messageKey} contentContainerStyle={styles.feed} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
       onScroll={onScroll} scrollEventThrottle={100}
+      onScrollToIndexFailed={({ index, averageItemLength }) => listRef.current?.scrollToOffset({ offset: index * averageItemLength, animated: false })}
       ListHeaderComponent={reading}
       ListFooterComponent={hasMore || appsCard ? <View style={styles.top}>
         {hasMore ? <View style={styles.olderRow}><Pill label={m.assistant_older()} onPress={() => void older()} /></View> : null}
@@ -886,11 +967,12 @@ export function Chat({ server, status, focused, cardsInboxOpen, pendingInbox, on
   return (
     <SuggestionIdentities.Provider value={identities}><SuggestionIdentitiesLoading.Provider value={identitiesLoading}>
       <ComposerViewport>
-        {messages !== null && loadError ? <Notice text={loadError} error /> : null}
+        {(messages !== null || onBoard) && loadError ? <Notice text={loadError} error /> : null}
+        {messages === null && onBoard && loadError ? <View style={styles.olderRow}><Pill label={m.assistant_retry()} icon="RotateCw" onPress={() => void load()} /></View> : null}
         {stale ? <Notice text={m.assistant_status_stale()} /> : null}
         <View style={styles.fill}>
           {body}
-          {unseen ? <Pressable onPress={toEnd} accessibilityRole="button" hitSlop={8}
+          {unseen && !onBoard ? <Pressable onPress={toEnd} accessibilityRole="button" hitSlop={8}
             style={[styles.newer, { backgroundColor: theme.tokens.text.primary }]}>
             <Icon name="ArrowDown" size={14} color={theme.tokens.bg.base} />
             <Text style={[styles.newerText, { color: theme.tokens.bg.base }]}>{unseen === 1 ? m.assistant_new_one() : m.assistant_new_many({ count: unseen })}</Text>
@@ -904,8 +986,9 @@ export function Chat({ server, status, focused, cardsInboxOpen, pendingInbox, on
           {dismissUndos.map((u, i) => <UndoToast key={u.dismissal} restartAt={u.at} text={u.text} level={waitingBatches + (undo ? 1 : 0) + i}
             onUndo={() => void u.onUndo()} onDone={u.onDone} />)}
         </>}
-        <AssistantComposer server={server} sending={sending} onSend={send} />
+        <AssistantComposer server={server} sending={sending} orb={!onBoard || !look} onSend={send} />
         <SuggestionSheets handlers={suggestion} onDismiss={dismiss} />
+        {look && lookView ? <LookSheet open={lookOpen} server={server} look={look} view={lookView} error={lookError} undo={lookUndo} onDismiss={onCloseLook} /> : null}
         <OpenCardsSheet
           open={cardsInboxOpen}
           server={server}
@@ -985,6 +1068,7 @@ const styles = StyleSheet.create((theme) => ({
   // Cabe o anel do radar sem cortar.
   avatar: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center', marginRight: theme.base.space[1] },
   headerTexts: { flex: 1 },
+  look: { width: 40, height: 40, borderRadius: theme.base.radius.md, alignItems: 'center', justifyContent: 'center' },
   title: { fontSize: theme.base.text.lg, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
   subtitle: { fontSize: theme.base.text.xs, color: theme.tokens.text.secondary },
   headerActions: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.base.space[2] },

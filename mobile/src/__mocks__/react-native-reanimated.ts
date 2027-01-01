@@ -3,13 +3,17 @@ import { ScrollView, Text, View } from 'react-native';
 
 // Animação não roda no teste: o valor final entra direto e o estilo animado vira estilo comum.
 const passa = (v: any) => v;
-export const useSharedValue = (v: any) => useRef({ value: v }).current;
+export const useSharedValue = (v: any) => useRef({ value: v, modify(change: (value: any) => any) { this.value = change(this.value); } }).current;
 export const useDerivedValue = (fn: () => any) => ({ value: fn() });
 export const useAnimatedStyle = (fn: () => any) => fn();
 export const useAnimatedProps = (fn: () => any) => fn();
 export const useReducedMotion = () => true;
 export const useAnimatedReaction = () => {};
 export const useFrameCallback = () => ({ setActive: () => {} });
+export const useAnimatedRef = () => useRef(null);
+export const useAnimatedScrollHandler = () => () => {};
+export const measure = () => null;
+export const scrollTo = () => {};
 export const withTiming = passa;
 export const ReduceMotion = { System: 'system', Always: 'always', Never: 'never' } as const;
 export const withRepeat = passa;

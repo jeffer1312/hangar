@@ -1,9 +1,11 @@
 // Página publicada pelo agente (tool html_render do MCP hangar), desenhada no lugar da chamada.
 // `ownTheme`: a página leva as próprias cores e o app não lhe passa o tema.
 // `url`: site de verdade (modo URL); não há HTML para buscar, o app abre o endereço.
+import { apiFetchForServer } from './api';
 import { isLocalMachineUrl } from './machineImport';
 import { reachedAgent } from './reachedAgent';
 import { hangarToolName, parseToolJson } from './toolSheet';
+import type { Server } from './servers';
 import type { ChatEvent } from './types';
 
 export type HtmlPageRef = { id: string; title: string; height: number | null; heights: Record<string, number>; ownTheme: boolean; url?: string; presentation?: PageDeck };
@@ -160,6 +162,11 @@ export async function fetchPageSource(url: string, headers: Record<string, strin
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return r.text();
 }
+
+/** Uma apresentação guardada: não some com a sessão que a publicou. `created` em segundos. */
+export interface KeptPresentation { id: string; title: string; created: number; session: string }
+/** Da mais nova para a mais antiga. */
+export const listKeptPresentations = (server: Server) => apiFetchForServer<KeptPresentation[]>(server, '/api/presentations');
 
 // Nome do arquivo salvo: o título sem o que os sistemas de arquivo recusam, até 120 caracteres. Mesma regra no nativo.
 export function pageFileName(title: string): string {

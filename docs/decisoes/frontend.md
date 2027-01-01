@@ -454,10 +454,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **O idioma do aparelho no Expo sai de `resolveLocale` (`net/bootstrapLocale.ts`), nunca de `getLocales()` direto.** A consulta é
   nativa e síncrona; o valor fica guardado e é relido quando o app volta ao primeiro plano. Escolha manual vence na hora.
   [Motivo](#idioma-do-aparelho-consultado-uma-vez-no-expo-29122026).
-- **A orbe da voz ocupa lugar no layout e nunca cobre nada.** Ela mora no `VoiceOrbSlot` (acima do campo) ou no `VoiceOrbRootSlot` (pé do
-  app); tela nova com campo embaixo, ou folha nativa nova, entra em `voiceOrbPlace`. Só o `useVoiceOrbDirector` decide estado e
+- **A orbe da voz ocupa lugar no layout e nunca cobre nada.** Ela mora no `VoiceOrbSlot` (acima do campo ou, nas peças do Assistente, no lugar
+  do personagem, com o balão embaixo dela) ou no `VoiceOrbRootSlot` (pé do app); tela nova com campo embaixo, ou folha nativa nova, entra em `voiceOrbPlace`. Só o `useVoiceOrbDirector` decide estado e
   viagens, e só ele chama o `useVoiceDeed` (`voiceDeed.ts`), que cuida da luz, da linha acesa e do "certo". Linha de sessão nova usa `useVoiceRow` e `VoiceRowMark`, senão a luz não a acha. Forma parada não pede quadro.
   [Motivo](#orbe-da-voz-31122026).
+- **Dentro das peças do Assistente a cor vem do `usePalette`, nunca do tema direto.** O `PiecePalette` troca a paleta pela da Aparência
+  (`assistantLookColors`), que pode ser clara com o app no escuro: linha nova de peça com `theme.tokens` some no fundo. Peça ou opção que o app
+  ainda não desenha não aparece, e volta ao servidor como veio. [Motivo](#peças-do-assistente-no-celular-31122026).
 
 ### Navegador embutido
 
@@ -4152,3 +4155,26 @@ por estado. No computador, dois lugares com encaixe no mais perto.
   que não salvou): sem isso a orbe ficava no "!" até o fim.
 - **Prova.** No Linux, o app aberto numa chamada de verdade: estados, luz, mudo, arraste entre os dois lugares e encerrar. Sem prova no
   Windows, no macOS e num celular de verdade.
+
+## Peças do Assistente no celular (31/12/2026)
+
+O dono aprovou em vídeo a tela do Assistente montada por peças, com personagem, cor e ordem de cada pessoa. A aparência mora na máquina do
+Assistente (`/api/assistant/look`) e vale em todos os aparelhos.
+
+- **A mesma linha em dois lugares.** A folha "Esperando você" e a peça "Precisa de você" usam as mesmas linhas e a mesma leitura
+  (`usePendingInbox`). Na folha elas seguem o tema do app; na peça, a cor escolhida. Por isso a cor passa pela paleta, e não por token.
+- **Toques em fila.** Cada mudança aparece na hora e grava uma por vez. Com 409 `look_changed`, o app relê e repete a mesma mudança sobre a
+  aparência nova, uma vez; a mudança é uma função da aparência, e não a lista pronta, para não desfazer a do outro aparelho. Depois de uma falha, ou com a
+  aparência só do disco, a máquina é lida antes de qualquer gravação.
+- **Arrastar sem altura guardada.** As peças ficam no fluxo normal da tela, e o arraste só as desloca: o tamanho medido serve para saber onde a
+  peça cai, não para desenhar. Medida que não chega não esconde conteúdo. Só o título pega a peça, para dar para segurar e selecionar texto nas
+  linhas, e a ordem que muda no meio encerra o arraste inteiro: sem isso a rolagem ficava travada.
+- **O balão responde o envio.** Rodada que falhou, ação feita e resposta que é só cartão aparecem nele, e o cartão abre a conversa na mensagem dele.
+  A fala não esconde o resumo depois que a conta do que espera muda.
+- **Máquina do Assistente fora do ar.** Com outra máquina respondendo, a tela diz que falta a dona e mostra a última aparência, em vez de
+  oferecer ligar o Assistente na outra.
+- **Voltar é das peças.** A conversa aberta por elas é a mesma rota: o `usePreventRemove` segura o gesto do iOS e o voltar do Android. O toque na
+  notificação abre direto na conversa (`?talk=1`).
+- **Cor livre em três faixas horizontais.** Um quadro de cor pede arraste na vertical, que dentro da folha briga com rolar e fechar.
+- **Por OTA.** Tudo com o que o binário já tem (gesture-handler, Reanimated, SVG e expo-image): nenhuma dependência nova.
+- **Sem prova ainda.** Nada disto rodou num aparelho: o arraste, o teclado com um campo aberto dentro da peça e a leitura de tela.

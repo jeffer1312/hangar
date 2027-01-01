@@ -12,7 +12,7 @@ export const withAlpha = (hex: string, a: number, fallback = hex) => {
 };
 
 // accent_text do Rust: o matiz do destaque com luminosidade fixa, legível sobre o accent_dim.
-function accentText(hex: string, dark: boolean): string {
+export function accentText(hex: string, dark: boolean): string {
   const rgb = hexParaRgb(hex);
   if (!rgb) return hex;
   const [r, g, b] = rgb.map((c) => c / 255);

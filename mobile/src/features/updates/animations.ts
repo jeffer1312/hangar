@@ -110,6 +110,7 @@ import { VoiceOrbAnimation } from './VoiceOrbAnimation';
 import { VoiceProvidersAnimation } from './VoiceProvidersAnimation';
 import { ShareIntoAnimation } from './ShareIntoAnimation';
 import { MainMachineAnimation } from './MainMachineAnimation';
+import { AssistantLookAnimation } from './AssistantLookAnimation';
 
 // Miniaturas feitas dos componentes reais (ex.: src/chat/ComposerField.tsx) entram aqui pelo nome da novidade.
 const animations: Record<string, ComponentType<{ width: number }>> = {
@@ -232,6 +233,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'orbe-da-voz': VoiceOrbAnimation,
   'compartilhar-para-o-hangar': ShareIntoAnimation,
   'maquina-principal': MainMachineAnimation,
+  'assistente-do-seu-jeito-celular': AssistantLookAnimation,
 };
 
 export const animationFor = (name: string | null): ComponentType<{ width: number }> | null =>

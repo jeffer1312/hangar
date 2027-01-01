@@ -1,0 +1,154 @@
+import { useMemo } from 'react';
+import { create } from 'zustand';
+import {
+  defaultLookChange, errorText, getAssistantLook, parseAssistantLookView, patchAssistantLook, restoreAssistantLook, undoAssistantLook,
+  type AssistantLook, type AssistantLookChange, type AssistantLookView, type Server,
+} from '@hangar/core';
+import { haptic } from '../../ui/haptics';
+import { prefs } from '../../stores/prefs';
+import { errorCode } from './model';
+
+/** Uma mudança na fila, guardada como intenção ("desligar X", "X no lugar 2"), nunca como a lista de peças pronta: a lista desfaria o que outro
+ * aparelho mudou. `apply` já a mostra, `send` a calcula e grava sobre a aparência que está no servidor. `undoable`: a tela oferece o Desfazer dela.
+ * `once`: não se repete sobre outra aparência, nem no "Tentar de novo". */
+interface LookJob {
+  apply: (look: AssistantLook) => AssistantLook; send: (server: Server, view: AssistantLookView) => Promise<AssistantLookView>; undoable?: boolean; once?: boolean;
+}
+/** `jobs`: o que ainda não gravou, na ordem dos toques. `failed`: o motivo e o que não gravou; sem nada, foi a leitura. `undo`: a mudança que o
+ * Desfazer da tela volta. `current`: `view` veio da máquina; do disco, ou de antes de uma falha, ela se mostra mas não serve de base para gravar. */
+interface LookEntry { view: AssistantLookView | null; jobs: readonly LookJob[]; failed: { text: string; jobs: readonly LookJob[] } | null; undo?: string | null; current?: boolean }
+const EMPTY: LookEntry = { view: null, jobs: [], failed: null };
+
+// Em disco: com a máquina do Assistente fora do ar, o app reaberto ainda mostra a última aparência conhecida.
+const KEY = 'assistant.look.v1';
+function stored(): { owner: string | null; byServer: Record<string, LookEntry> } {
+  try {
+    const raw = JSON.parse(prefs.getString(KEY) ?? '{}') as { owner?: unknown; views?: Record<string, unknown> };
+    return {
+      owner: typeof raw.owner === 'string' ? raw.owner : null,
+      byServer: Object.fromEntries(Object.entries(raw.views ?? {}).flatMap(([id, value]) => {
+        const view = parseAssistantLookView(value);
+        return view ? [[id, { ...EMPTY, view }] as const] : [];
+      })),
+    };
+  } catch { return { owner: null, byServer: {} }; }
+}
+
+/** A aparência lida de cada servidor e o que falta gravar. `owner`: a última máquina em que o Assistente respondeu. */
+export const useAssistantLook = create<{ owner: string | null; byServer: Record<string, LookEntry> }>(() => stored());
+useAssistantLook.subscribe((s, before) => {
+  const views = (state: typeof s) => Object.fromEntries(Object.entries(state.byServer).flatMap(([id, e]) => (e.view ? [[id, e.view] as const] : [])));
+  if (s.owner === before.owner && Object.keys({ ...s.byServer, ...before.byServer }).every((id) => s.byServer[id]?.view === before.byServer[id]?.view)) return;
+  // Sem ir ao disco a tela segue igual; só o app reaberto sem rede não teria o que mostrar.
+  try { prefs.set(KEY, JSON.stringify({ owner: s.owner, views: views(s) })); } catch { /* a próxima leitura tenta de novo */ }
+});
+
+const entryOf = (serverId: string) => useAssistantLook.getState().byServer[serverId] ?? EMPTY;
+const put = (serverId: string, next: (entry: LookEntry) => Partial<LookEntry>) => useAssistantLook.setState((s) => {
+  const entry = s.byServer[serverId] ?? EMPTY;
+  return { byServer: { ...s.byServer, [serverId]: { ...entry, ...next(entry) } } };
+});
+const without = (jobs: readonly LookJob[], job: LookJob) => jobs.filter((x) => x !== job);
+
+// Um pedido por vez em cada servidor: toques seguidos gravam na ordem, e a leitura não traz o arquivo de antes de um deles.
+const lines = new Map<string, Promise<void>>();
+// Sobe na remoção da máquina: a resposta que chega depois não a traz de volta, nem para outra que entrou com o mesmo id.
+const removals = new Map<string, number>();
+function inLine(serverId: string, run: (live: () => boolean) => Promise<void>): void {
+  const before = removals.get(serverId);
+  const live = () => removals.get(serverId) === before;
+  lines.set(serverId, (lines.get(serverId) ?? Promise.resolve()).then(() => (live() ? run(live) : undefined)));
+}
+
+const reading = new Set<string>();
+/** Relê a aparência; a que já espera a vez serve para todos os pedidos. */
+export function readAssistantLook(server: Server): void {
+  if (reading.has(server.id)) return;
+  reading.add(server.id);
+  inLine(server.id, async (live) => {
+    reading.delete(server.id);
+    try {
+      const view = await getAssistantLook(server);
+      if (!live()) return;
+      put(server.id, (e) => ({ view, current: true, failed: e.failed?.jobs.length ? e.failed : null }));
+      useAssistantLook.setState({ owner: server.id });
+    } catch (e) { if (live()) put(server.id, (entry) => ({ failed: { text: errorText(e), jobs: entry.failed?.jobs ?? [] } })); }
+  });
+}
+
+function enqueue(server: Server, job: LookJob): void {
+  // Mexer de novo depois de uma falha já é a resposta a ela; na mesma leva, o que falhou continua à vista.
+  put(server.id, (e) => ({ jobs: [...e.jobs, job], failed: e.jobs.length ? e.failed : null }));
+  inLine(server.id, async (live) => {
+    try {
+      const entry = entryOf(server.id);
+      let view = entry.current && entry.view ? entry.view : await getAssistantLook(server);
+      if (!live()) return;
+      const base = view;
+      put(server.id, () => ({ view: base, current: true }));
+      let saved: AssistantLookView;
+      try { saved = await job.send(server, view); }
+      catch (e) {
+        // Outro aparelho, ou um editor, mudou antes: a mesma mudança vai sobre o que está lá agora.
+        if (errorCode(e) !== 'look_changed') throw e;
+        const fresh = view = await getAssistantLook(server);
+        if (!live()) return;
+        put(server.id, () => ({ view: fresh }));
+        if (job.once) throw e;
+        saved = await job.send(server, fresh);
+      }
+      if (!live()) return;
+      // Sem mudar nada o servidor não guarda retrato: o `undo` dele seria o de uma mudança anterior.
+      const undo = job.undoable && saved.rev !== view.rev ? saved.undo : null;
+      put(server.id, (e) => ({ view: saved, jobs: without(e.jobs, job), undo }));
+    } catch (e) {
+      if (!live()) return;
+      haptic.error();
+      put(server.id, (entry) => ({ current: false, jobs: without(entry.jobs, job), failed: { text: errorText(e), jobs: [...(entry.failed?.jobs ?? []), ...(job.once ? [] : [job])] } }));
+    }
+  });
+}
+
+/** Muda a aparência: vale na tela no toque e grava na ordem. `change` parte da aparência da hora de gravar. */
+export const changeAssistantLook = (server: Server, change: (look: AssistantLook) => AssistantLookChange) => enqueue(server, {
+  apply: (look) => ({ ...look, ...change(look) }),
+  send: (to, view) => patchAssistantLook(to, view.rev, change(view.look)),
+});
+/** "Usar o último que funcionou". */
+export const fixAssistantLook = (server: Server) => enqueue(server, { apply: (look) => look, send: (to, view) => restoreAssistantLook(to, view.rev) });
+/** "Voltar ao padrão". */
+export const resetAssistantLook = (server: Server) => enqueue(server, {
+  undoable: true, apply: (look) => ({ ...look, ...defaultLookChange(look) }), send: (to, view) => patchAssistantLook(to, view.rev, defaultLookChange(view.look)),
+});
+/** O Desfazer dele. */
+export const undoLookReset = (server: Server, id: string) => enqueue(server, { once: true, apply: (look) => look, send: (to) => undoAssistantLook(to, id) });
+/** "Tentar de novo": relê ou refaz, na ordem, o que não gravou. */
+export function retryAssistantLook(server: Server): void {
+  const jobs = entryOf(server.id).failed?.jobs ?? [];
+  put(server.id, () => ({ failed: null }));
+  if (jobs.length) jobs.forEach((job) => enqueue(server, job)); else readAssistantLook(server);
+}
+
+/** `undo`: o que o Desfazer volta; `null` quando não há, ou algo mudou depois. */
+export interface ShownLook { look: AssistantLook | null; view: AssistantLookView | null; error: string; undo: string | null }
+/** A aparência na tela: a lida com as mudanças que ainda estão gravando. */
+export function useShownLook(serverId: string | null): ShownLook {
+  const entry = useAssistantLook((s) => (serverId ? s.byServer[serverId] : undefined)) ?? EMPTY;
+  const look = useMemo(() => entry.view && entry.jobs.reduce((l, job) => job.apply(l), entry.view.look), [entry.view, entry.jobs]);
+  const undo = !entry.jobs.length && entry.undo && entry.undo === entry.view?.undo ? entry.undo : null;
+  return { look, view: entry.view, error: entry.failed?.text ?? '', undo };
+}
+
+/** Esquece a aparência das máquinas removidas, na memória e no disco. */
+export function forgetAssistantLooks(ids: readonly string[]): void {
+  for (const id of ids) { removals.set(id, (removals.get(id) ?? 0) + 1); reading.delete(id); lines.delete(id); }
+  useAssistantLook.setState((s) => ({
+    owner: s.owner && ids.includes(s.owner) ? null : s.owner,
+    byServer: Object.fromEntries(Object.entries(s.byServer).filter(([id]) => !ids.includes(id))),
+  }));
+}
+/** O que veio do disco pode ser de máquina removida com o Assistente fechado: só ficam as de `ids`. */
+export function keepAssistantLooks(ids: readonly string[]): void {
+  const gone = Object.keys(useAssistantLook.getState().byServer).filter((id) => !ids.includes(id));
+  if (gone.length) forgetAssistantLooks(gone);
+}
