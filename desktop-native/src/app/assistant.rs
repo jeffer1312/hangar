@@ -614,7 +614,7 @@ impl Hangar {
 
     /// A janela voltou ao uso: o que chegou enquanto isso passa a estar à vista, se a página ainda é a da tela.
     pub(super) fn assistant_back_in_sight(&mut self, cx: &mut Context<Self>) {
-        self.assistant_yield();
+        self.assistant_yield(cx);
         self.own_assistant_yield(cx);
         if self.assistant_unseen_cards() > 0 { self.mark_assistant_seen(cx); }
     }
@@ -746,7 +746,8 @@ impl Hangar {
         self.command_panel = false;
         (self.assistant.open, self.assistant.selected, self.assistant.notice) = (true, self.assistant_selected(), None);
         let board = &mut self.assistant.board;
-        (board.conversation, board.talk, board.sheet) = (false, None, false);
+        (board.conversation, board.talk) = (false, None);
+        self.close_look_sheet(cx);
         if self.assistant.input.is_none() {
             // O mesmo campo do compositor das sessões: cresce até 10 linhas, Enter envia e Shift+Enter quebra a linha.
             let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 10).submit_on_enter(true).placeholder(tr("assistant_placeholder")));
@@ -793,9 +794,14 @@ impl Hangar {
     fn assistant_selected(&self) -> Option<(String, String)> { self.selected.as_ref().map(|s| (self.open_server(), s.name.clone())) }
 
     /// Outra página ou outra conversa tomou o lugar: a página sai sem voltar quando a outra fechar.
-    pub(super) fn assistant_yield(&mut self) {
+    pub(super) fn assistant_yield(&mut self, cx: &mut Context<Self>) {
         let other = self.settings.is_some() && !self.settings_live() || self.work_page_open() || self.mission.open;
         if self.assistant.open && (other || self.assistant_selected() != self.assistant.selected) { self.assistant.open = false; }
+        // Aqui, e não em cada lugar que fecha a página: todo desenho da raiz passa por esta conferência.
+        if !self.assistant.open {
+            self.close_creator(cx);
+            self.close_look_sheet(cx);
+        }
     }
 
     /// Pergunta a cada máquina própria; a dona é a ligada primeiro. A resposta anterior de cada uma segue valendo até a nova.
@@ -1316,8 +1322,18 @@ impl Hangar {
             Some("look_invalid") => crate::i18n::tr_shared("assistant_look_err_invalid", &[]),
             Some("look_undo_missing") => crate::i18n::tr_shared("assistant_look_err_undo_missing", &[]),
             Some("look_unavailable") => crate::i18n::tr_shared("assistant_look_err_unavailable", &[]),
-            // A falha é do serviço da agenda: só o motivo que ele deu diz o que houve.
+            Some("look_image_unsupported") => crate::i18n::tr_shared("assistant_look_image_unsupported", &[]),
+            Some("look_image_too_large") => crate::i18n::tr_shared("assistant_look_image_too_large", &[]),
+            Some("look_image_dimensions") => crate::i18n::tr_shared("assistant_look_image_dimensions", &[]),
+            // A falha é de um serviço de fora: só o motivo que ele deu diz o que houve.
             Some("assistant_agenda_unreadable") => format!("{} — {}", crate::i18n::tr_shared("assistant_agenda_err_unreadable", &[]), error.detail),
+            Some("look_drawing_busy") => crate::i18n::tr_shared("assistant_create_err_busy", &[]),
+            Some("look_drawing_no_codex") => crate::i18n::tr_shared("assistant_create_err_no_codex", &[]),
+            Some("look_drawing_limit") => crate::i18n::tr_shared("assistant_create_err_limit", &[]),
+            Some("look_drawing_refused") => crate::i18n::tr_shared("assistant_create_err_refused", &[]),
+            Some("look_drawing_timeout") => crate::i18n::tr_shared("assistant_create_err_timeout", &[]),
+            Some("look_drawing_gone") => crate::i18n::tr_shared("assistant_create_err_gone", &[]),
+            Some("look_drawing_failed") => format!("{} — {}", crate::i18n::tr_shared("assistant_create_err_failed", &[]), error.detail),
             Some("assistant_pending_closed") => crate::i18n::tr_shared("assistant_inbox_err_closed", &[]),
             _ if error.uncertain => tr("assistant_err_uncertain"),
             _ => Self::failure(error),

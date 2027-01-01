@@ -11,7 +11,7 @@ use crate::media::MediaState;
 use gpui_kit::base::Button as Press;
 use gpui_kit::component::{color_picker::ColorPickerState, input::InputColors};
 use hangar_api::assistant::{PendingAsk, RoundTrigger};
-use hangar_assistant_look::{Colors, Look, Piece, Side, Surface, Tone, View as LookView};
+use hangar_assistant_look::{Colors, ImageName, Look, Piece, Side, Surface, Tone, View as LookView};
 use std::cell::RefCell;
 
 mod agenda;
@@ -19,6 +19,7 @@ mod character;
 mod kept;
 mod look;
 mod model;
+mod own;
 mod personality;
 mod sheet;
 
@@ -137,9 +138,18 @@ pub(in crate::app) struct Board {
     /// As sessões esperando a pessoa que nenhuma pendência mostra, lidas uma vez por desenho do quadro.
     sessions: Vec<(String, SessionInfo)>,
     pub(super) sheet: bool,
+    /// Solta as imagens que só a folha mostrava, quando ela acabar de sair.
+    leaving: Option<Task<()>>,
     picker: Option<(Entity<ColorPickerState>, [Subscription; 2])>,
     /// O campo da personalidade própria de cada máquina dona.
     editors: HashMap<String, personality::Editor>,
+    /// O "Criar o meu" da dona, com quem redesenha a folha quando ele muda.
+    creator: Option<(Entity<own::Creator>, Subscription)>,
+    /// O personagem que o "Criar o meu" pôs em uso com a folha aberta.
+    made: Option<own::Made>,
+    /// O apagar de um personagem da pessoa, e qual foi o último pedido.
+    erase: Remote<()>,
+    erasing: Option<ImageName>,
     /// O "Desfazer" das respostas que mudaram a aparência, pelo id da mudança.
     undo: HashMap<String, Undo>,
     paint: Option<Paint>,
@@ -155,12 +165,17 @@ enum Undo { Sending, Lost(String), Done, Refused(String) }
 impl Board {
     fn current_undo(&self) -> Option<&str> { self.view.as_ref()?.undo.as_deref() }
 
+    /// O Desfazer `id` ainda aparece: é o da aparência de agora, ou já foi pedido aqui.
+    fn undo_shown(&self, id: &str) -> bool { self.current_undo() == Some(id) || self.undo.contains_key(id) }
+
     /// O Desfazer que `message` mostra: o da aparência de agora, ou um já pedido aqui, na última mensagem com ele.
     pub(super) fn undo_of<'a>(&self, messages: &[Message], message: &'a Message) -> Option<&'a str> {
         let id = message.look_undo.as_deref()?;
-        let shown = self.current_undo() == Some(id) || self.undo.contains_key(id);
-        (shown && messages.iter().rfind(|m| m.look_undo.as_deref() == Some(id)).is_some_and(|last| last.id == message.id)).then_some(id)
+        (self.undo_shown(id) && messages.iter().rfind(|m| m.look_undo.as_deref() == Some(id)).is_some_and(|last| last.id == message.id)).then_some(id)
     }
+
+    /// O Desfazer do personagem que acabou de ser criado, enquanto é ele que a dona volta ou se já foi pedido.
+    fn made_undo(&self) -> Option<&str> { self.made.as_ref()?.undo().filter(|id| self.undo_shown(id)) }
 
     /// Chegou uma aparência: o Desfazer sem resposta entrou se ela não espera mais por ele.
     fn settle_undo(&mut self) {
@@ -339,7 +354,7 @@ impl Hangar {
     pub(super) fn board_shows(&self, slot: Slot) -> bool { self.assistant_board_shown() && slot_shown(&self.board_look().pieces, slot) }
 
     pub(super) fn toggle_board_conversation(&mut self, cx: &mut Context<Self>) {
-        self.assistant.board.sheet = false;
+        self.close_look_sheet(cx);
         if self.assistant.board.conversation { self.leave_board_conversation(cx); } else {
             self.assistant.board.conversation = true;
             self.assistant.scroll.scroll_to_bottom();
@@ -359,7 +374,7 @@ impl Hangar {
     /// de fechar a página.
     pub(in crate::app) fn board_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.assistant.board.lifted.take().is_some() && cx.stop_active_drag(window) { cx.notify(); return true; }
-        if std::mem::take(&mut self.assistant.board.sheet) { cx.notify(); return true; }
+        if self.close_look_sheet(cx) { cx.notify(); return true; }
         if self.assistant.board.conversation && self.assistant_supports_look() { self.toggle_board_conversation(cx); return true; }
         false
     }
@@ -820,8 +835,9 @@ impl Hangar {
     }
 }
 
-/// Só para fotografar no build de debug: `HANGAR_NATIVE_OPEN=assistant` abre a página assim que as máquinas respondem, e
-/// `assistant#look`, com a folha Aparência aberta.
+/// Só para fotografar no build de debug: `HANGAR_NATIVE_OPEN=assistant` abre a página assim que as máquinas respondem;
+/// `assistant#look`, com a folha Aparência aberta; e `assistant#create`, com o "Criar o meu" por cima dela, em `:photo` ou `:describe`.
+/// Os outros passos dele são os do desenho que a máquina responder.
 #[cfg(debug_assertions)]
 impl Hangar {
     pub(in crate::app) fn open_assistant_from_env(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -830,7 +846,8 @@ impl Hangar {
         static OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if OPENED.swap(true, std::sync::atomic::Ordering::Relaxed) { return; }
         self.assistant.onboarding_shown = true;
-        let sheet = extra == "#look";
+        let create = match extra { "#create" => Some(own::Step::Pick), "#create:photo" => Some(own::Step::Photo), "#create:describe" => Some(own::Step::Describe), _ => None };
+        let sheet = extra == "#look" || create.is_some();
         cx.defer_in(window, move |this, window, cx| {
             this.open_assistant(window, cx);
             if !sheet { return; }
@@ -841,6 +858,7 @@ impl Hangar {
                     let opened = this.update_in(cx, |this, window, cx| {
                         let read = this.assistant.board.view.is_some();
                         if read { this.toggle_look_sheet(window, cx); }
+                        if read && let Some(step) = create { this.open_creator(step, window, cx); }
                         read
                     });
                     if !matches!(opened, Ok(false)) { return; }

@@ -223,6 +223,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   fica na conversa. Peça que a tela ainda não desenha, ou que a dona não serve, não aparece na tela nem na folha (`known_at`, em `assistant_board/model.rs`): a
   Agenda pede `AGENDA_API`. O lugar de uma peça se conta só entre as que aparecem. A Agenda lê quando o quadro é desenhado com ela à vista, ao abrir, ao voltar e a cada 5 min, e não conta no balão.
   [Motivo](#quadro-do-assistente-31122026).
+- **O "Criar o meu" do nativo é uma entidade própria (`own::Creator`), uma por máquina dona.** O desenho é dela: o diálogo abre no passo que ela
+  responder, menos quando a pessoa já está noutro, e só se pergunta de novo, a cada 2 s, com um desenho em andamento e o diálogo ou a folha
+  Aparência abertos. O diálogo e a folha fecham quando a página do Assistente sai. O
+  aviso de que a foto vai para a OpenAI vem antes de todo seletor de foto, também no "Escolher outra foto". Os personagens da pessoa
+  (`own_characters`) ficam na memória só com a folha aberta. Servidor anterior a `CHARACTER_API` não mostra nada disso. [Motivo](#quadro-do-assistente-31122026).
 - **Mods no nativo começam minimizados e têm altura estável entre abas; Minimizar é local.**
   Perguntas ocupam o mesmo espaço do mod e só devolvem o painel quando a interação termina. Minimização manual, aba e
   rolagem pertencem à sessão. Evidência em [frontend.md](#mods-altura-estável-e-pergunta-no-mesmo-espaço-16102026).
@@ -4269,6 +4274,11 @@ sumia. A última aparência guardada diz qual era ela. Quando essa máquina resp
 
 **Arraste.** A GPUI não gira nem escala uma `div`: a peça no ar fica 3% mais larga, com sombra e borda na cor escolhida, no lugar da
 inclinação do mock.
+
+**Personagem da pessoa.** O desenho leva cerca de um minuto e continua com o diálogo fechado, então o passo não pode morar no diálogo: ele sai do
+que a dona responde, e a casa "+" da grade mostra o andamento. O texto da descrição fica na entidade, para não se perder ao fechar. O Desfazer do
+personagem recém-criado aparece na folha porque, feito à mão, ele não tem mensagem na conversa que o mostre; vale só o da troca, e uma
+mudança mais nova o esconde.
 
 **Orbe da chamada.** A regra anterior mandava usar a pílula em qualquer página. No quadro o personagem dá o lugar, e a orbe encolhe
 para as palavras caberem embaixo dela (`Seat::Board`).

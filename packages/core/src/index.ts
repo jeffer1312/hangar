@@ -126,6 +126,7 @@ export * from './assistant';
 export * from './zap';
 export * from './assistantLook';
 export * from './assistantAgenda';
+export * from './assistantDrawing';
 export * from './assistantPending';
 export * from './assistantSuggestion';
 export * from './sessionMentions';
