@@ -188,7 +188,7 @@ impl SubConversation {
         let ids: HashSet<&str> = self.rows.iter().map(Row::id).collect();
         self.rich.retain(|key, _| ids.iter().any(|id| key.starts_with(id)));
         self.expanded.retain(|key| {
-            let base = key.strip_suffix(":more").or_else(|| key.strip_suffix(":fold")).unwrap_or(key);
+            let base = [":more", ":fold", ":run", ":raw"].iter().find_map(|part| key.strip_suffix(part)).unwrap_or(key);
             self.events.iter().any(|e| &e.id == key || e.id == base) || ids.contains(base)
         });
         cx.notify();
@@ -346,7 +346,7 @@ impl SubConversation {
         let node = steps::step_node(event, line.icon, updated, failed, running, 1.);
         let button = steps::step_button(id, &line, steps::step_ending(event, result, failed, running), turn, cx).on_click(toggle);
         let data = result.filter(|_| open).and_then(|r| readable::cached(&tool.key, r.result.as_deref().unwrap_or_default(), event.tool_name.as_deref() == Some("WebSearch"), failed));
-        let (command, asked) = (steps::command_of(event).filter(|_| open), steps::asked(&format!("sub-{}", tool.key), event).filter(|_| open));
+        let (command, asked) = if open { (steps::command_of(event), steps::asked(&format!("sub-{}", tool.key), event)) } else { (None, None) };
         let raw_key = format!("{}:raw", tool.key);
         let raw = self.expanded.contains(&raw_key);
         let body = open.then(|| {

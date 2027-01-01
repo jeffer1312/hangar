@@ -5189,6 +5189,8 @@ impl Hangar {
                 let had_ask = self.chat.ask.is_some();
                 // Página pendente só aparece num turno: entrar ou sair dele refaz as linhas.
                 let pages_turned = !self.chat.pending_pages.is_empty() && self.chat.in_turn() != matches!(state.state.as_str(), "working" | "awaiting_input");
+                // O bloco das Etapas fica aberto até o turno acabar, e da pergunta ele pode acabar sem passar por "working".
+                let steps_turned = steps_look::on() && self.chat.in_turn() != matches!(state.state.as_str(), "working" | "awaiting_input");
                 let tasks_on_bar = self.trailing_active_tasks().is_some();
                 self.chat.update_state(state);
                 let tasks_moved = tasks_on_bar != self.trailing_active_tasks().is_some();
@@ -5218,7 +5220,7 @@ impl Hangar {
                     self.redraw(panes::Area::Conversation, cx);
                     self.redraw(panes::Area::Bottom, cx);
                 }
-                if turned || (tasks_moved && !rebuilt_rows) {
+                if turned || steps_turned || (tasks_moved && !rebuilt_rows) {
                     self.sync_tail_rows(cx);
                     self.redraw(panes::Area::Conversation, cx);
                     if turned { self.restart_subagent_count(cx); }
@@ -6858,6 +6860,7 @@ impl Hangar {
     fn sync_row_ids(&mut self, rebuilt: Option<conversation::incremental::Delta>, cx: &mut Context<Self>) {
         let items = self.prefix_items().len();
         let cap_live = self.live_group_at();
+        let waiting = self.steps_group_in_turn().filter(|at| cap_live != Some(*at));
         let has_live_thinking = !self.chat.live_thinking.trim().is_empty();
         let absorbs_live = cap_live.is_some() && has_live_thinking;
         // Depois dele só cabe a lista de tarefas.
@@ -6870,7 +6873,7 @@ impl Hangar {
             self.row_assets.len(),
         );
         let turned = self.turn_end_moved(items);
-        let from = [cap_live, had_cap_live, turned].into_iter().flatten().fold(base_from, usize::min);
+        let from = [cap_live, had_cap_live, waiting, turned].into_iter().flatten().fold(base_from, usize::min);
         let stable = rebuilt.map_or(self.chat.events.len(), |delta| delta.stable_events);
         let opening = self.opening_row_shown();
         self.idle_tick(cx);
@@ -6886,7 +6889,7 @@ impl Hangar {
             let signature = if cap_live == Some(from + n) {
                 if absorbs_live { format!("{signature}|cap-live:{}", self.chat.live_thinking.len()) }
                 else { format!("{signature}|cap-live") }
-            } else { signature };
+            } else if waiting == Some(from + n) { format!("{signature}|cap-live:waiting") } else { signature };
             let signature = match self.turn_end_size(from + n) { Some(files) => format!("{signature}{}:{files}", steps_look::TURN_END), None => signature };
             // Entrar ou sair do painel muda a altura da linha sem mudar o evento. A enviada com a sessão parada e a que é
             // destino de uma viagem ficam na conversa mesmo listadas na fila.

@@ -109,12 +109,14 @@ fn family_of(call: &ChatEvent) -> Family {
 
 /// Os arquivos de uma edição; o `apply_patch` muda vários numa chamada só.
 fn edited_paths(call: &ChatEvent) -> Vec<String> {
-    let path = editdiff::input_path(call.tool_input.as_ref());
-    if !path.is_empty() { return vec![path.to_owned()]; }
-    let mut paths: Vec<String> = Vec::new();
-    for edit in editdiff::of(call).iter().flat_map(|edits| edits.iter()) {
-        if !paths.contains(&edit.path) { paths.push(edit.path.clone()); }
-    }
+    let mut paths: Vec<String> = match call.tool_input.as_ref().and_then(|input| input.get("file_path")) {
+        Some(Value::Array(list)) => list.iter().filter_map(Value::as_str).map(str::to_owned).collect(),
+        _ => vec![editdiff::input_path(call.tool_input.as_ref()).to_owned()],
+    };
+    paths.retain(|path| !path.is_empty());
+    if paths.is_empty() { paths = editdiff::of(call).iter().flat_map(|edits| edits.iter()).map(|edit| edit.path.clone()).collect(); }
+    let mut seen = HashSet::new();
+    paths.retain(|path| seen.insert(path.clone()));
     paths
 }
 
@@ -529,7 +531,7 @@ impl Hangar {
         if summary.actions == 0 && summary.thoughts > 0 { return self.render_capsule_group(row, parts, cx); }
         self.deactivate_capsule_scrolls(row);
         let hosts = self.work_line_host() == Some(row);
-        let live = hosts || self.steps_in_turn(row);
+        let live = hosts || self.steps_group_in_turn().is_some_and(|at| self.prefix_items()[at].id(&self.chat.events) == row);
         let absorbed = live && self.live_group_at().is_some() && !self.chat.live_thinking.trim().is_empty();
         let mut visible: Vec<Tool> = parts.iter().copied().filter(|&tool| {
             let event = &self.chat.events[tool.call];
@@ -623,11 +625,12 @@ impl Hangar {
         div().w_full().flex().flex_col().child(header).children(body.map(|body| fold_state.wrap(body))).children(sent).into_any_element()
     }
 
-    /// Se esta linha é o bloco do turno em curso. Segue sendo à espera de uma permissão, ou com uma página mostrada abaixo dele.
-    fn steps_in_turn(&self, row: &str) -> bool {
-        let last = self.prefix_items().iter().rev().find(|item| !matches!(item, Item::Tasks { .. }));
-        self.chat.in_turn() && matches!(last, Some(item @ Item::Group { tools, .. }) if item.id(&self.chat.events) == row
-            && tools.last().is_some_and(|tool| self.conversation.nothing_said_after(tool.call)))
+    /// O bloco do turno em curso. Segue sendo à espera de uma permissão, ou com uma página mostrada abaixo dele.
+    pub(super) fn steps_group_in_turn(&self) -> Option<usize> {
+        if !on() || !self.chat.in_turn() { return None; }
+        let items = self.prefix_items();
+        let at = items.iter().rposition(|item| !matches!(item, Item::Tasks { .. }))?;
+        matches!(&items[at], Item::Group { tools, .. } if tools.last().is_some_and(|tool| self.conversation.nothing_said_after(tool.call))).then_some(at)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -869,7 +872,7 @@ mod tests {
     #[test]
     fn a_codex_patch_is_an_edit_with_the_names_of_its_files() {
         crate::i18n::english_in_this_thread(false);
-        let patch = |id: &str, files: &[&str]| call(id, "apply_patch", json!({"patch": files.iter()
+        let patch = |id: &str, files: &[&str]| call(id, "apply_patch", json!({"file_path": files, "patch": files.iter()
             .map(|file| format!("*** Update File: {file}\n-a\n+b\n")).collect::<String>()}));
         assert_eq!(step_text(&patch("p1", &["src/a.rs"])), StepText { faint: "src".into(), ..step_text(&call("e", "Edit", json!({"file_path": "a.rs"}))) });
         assert_eq!(step_text(&patch("p2", &["src/a.rs", "src/b.rs"])).strong, "a.rs, b.rs");
