@@ -266,7 +266,7 @@ pub(super) enum FormRef { Selected, Member(String) }
 pub(super) enum AnswerTarget { Selected, Member { server: String, name: String, interaction_id: String } }
 
 /// O que distingue a pergunta atual da sessão da anterior e da próxima.
-fn question_id(session: &SessionInfo) -> String {
+pub(super) fn question_id(session: &SessionInfo) -> String {
     list_form(session).and_then(|ask| ask.payload.interaction_id).or_else(|| session.interaction_id.clone())
         .unwrap_or_else(|| json!([session.state, session.question, session.options, session.pending_questions]).to_string())
 }

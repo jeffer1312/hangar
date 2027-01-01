@@ -3,7 +3,7 @@
 use super::*;
 use super::pending::{card_draft, draft_box, error_line, owed_when, parse_pendings};
 use super::suggestion::{UNDO_FOR, session_place, undo_toast};
-use super::board::{Weight, page_button, page_field, page_off};
+use super::board::{Decisions, Weight, page_button, page_field, page_off};
 use super::super::agent_group::{chevron, fold_turn, folding};
 use super::super::links::{change_request, change_request_parts};
 use super::super::reviews::{self, MergeState};
@@ -93,6 +93,8 @@ pub(in crate::app) struct Inbox {
     charges: HashMap<String, Charge>,
     /// Cartões abertos de pendência adiada ou fechada: não contam como soltos.
     held_cards: HashSet<String>,
+    /// As perguntas de sessão já decididas neste aparelho, na lista, na gaveta ou na conversa.
+    pub(super) decisions: Decisions,
     /// Sair do app no meio do prazo envia o que esperava.
     quit: Option<Subscription>,
 }
@@ -290,6 +292,7 @@ impl Hangar {
         let (Some(owner), Some(api)) = (self.assistant.owner.clone(), self.assistant_api()) else { return };
         if rows.is_empty() { return; }
         for (id, _) in &rows {
+            if let Some(decided) = self.known_pending(|p| p.id == *id).and_then(|p| self.decision(p)) { self.assistant.inbox.decisions.add(decided); }
             self.assistant.card_errors.remove(&error_key(id));
             self.assistant.inbox.expanded.remove(id);
             if let Some((_, draft)) = self.assistant.inbox.writing.take_if(|(writing, _)| writing == id) { self.assistant.inbox.drafts.insert(id.clone(), draft); }
@@ -309,7 +312,10 @@ impl Hangar {
     fn undo_inbox(&mut self, id: u64, cx: &mut Context<Self>) {
         let inbox = &mut self.assistant.inbox;
         let Some(at) = inbox.batches.iter().position(|b| b.id == id && !b.sending) else { return };
-        for (pending, _) in inbox.batches.remove(at).rows { inbox.restore_draft(&pending); }
+        for (pending, _) in inbox.batches.remove(at).rows {
+            inbox.decisions.cancel(&pending);
+            inbox.restore_draft(&pending);
+        }
         cx.notify();
     }
 
@@ -377,7 +383,13 @@ impl Hangar {
             let notice = format!("{}: {text}", title.unwrap_or_else(|| tr_shared("assistant_inbox_title", &[])));
             cx.defer(move |cx| { let _ = cx.update_window(window, |_, window, cx| window.push_notification(Notification::error(notice), cx)); });
         }
+        self.assistant.inbox.decisions.cancel(pending);
         self.assistant.card_errors.insert(error_key(pending), text);
+    }
+
+    /// A pendência na lista ou, fora dela, na conversa.
+    pub(super) fn known_pending(&self, wanted: impl Fn(&Pending) -> bool) -> Option<&Pending> {
+        self.assistant.inbox.items.ok().into_iter().flatten().chain(self.assistant.pendings.values()).find(|p| wanted(p))
     }
 
     fn write_answer(&mut self, pending: String, window: &mut Window, cx: &mut Context<Self>) {

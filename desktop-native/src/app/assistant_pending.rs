@@ -429,6 +429,7 @@ impl Hangar {
         let key = format!("pending:{id}");
         if !self.assistant.busy.insert(key.clone()) { return; }
         self.assistant.card_errors.remove(&key);
+        let decided = self.known_pending(|p| p.id == id).and_then(|p| self.decision(p));
         run_no_window(&self.runtime, async move { api.server_send(reqwest::Method::POST, &["assistant", "pendings", &id, action], body, TIMEOUT).await }, cx,
             move |this: &mut Self, result, cx| {
                 this.assistant.busy.remove(&key);
@@ -438,7 +439,10 @@ impl Hangar {
                         // A releitura em voo é anterior a esta resposta.
                         this.assistant.pendings_seq += 1;
                         match serde_json::from_value::<Pending>(value) {
-                            Ok(pending) => this.absorb_pendings(vec![pending]),
+                            Ok(pending) => {
+                                if let Some(decided) = decided.filter(|_| pending.state != PendingState::Open) { this.assistant.inbox.decisions.add(decided); }
+                                this.absorb_pendings(vec![pending]);
+                            }
                             Err(_) => { this.assistant.card_errors.insert(key, tr("assistant_pending_action_failed").replace("{erro}", &tr("invalid_response"))); }
                         }
                     }

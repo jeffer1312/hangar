@@ -1342,6 +1342,15 @@ impl Hangar {
     }
 
     fn assistant_replace_card(&mut self, updated: Card) {
+        // O cartão ligado a uma pergunta de sessão decide por ela; restaurado, desfaz.
+        if let Some(pending) = self.known_pending(|p| p.ask.is_some() && [&p.reply_card, &p.task_card].into_iter().flatten().any(|card| *card == updated.id)) {
+            let (id, decided) = (pending.id.clone(), self.decision(pending));
+            match updated.state {
+                CardState::Hidden | CardState::Approved | CardState::Sent | CardState::Started => if let Some(decided) = decided { self.assistant.inbox.decisions.add(decided); },
+                CardState::Open => self.assistant.inbox.decisions.cancel(&id),
+                CardState::Failed | CardState::Uncertain => {}
+            }
+        }
         // O cartão da gaveta pode ser de uma mensagem que a conversa ainda não carregou.
         if let Some(Ok(items)) = self.assistant.cards_inbox.items.value.as_mut() {
             for item in items.iter_mut().filter(|item| item.card.id == updated.id) { item.card = updated.clone(); }

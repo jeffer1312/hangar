@@ -75,7 +75,7 @@ impl Board {
     }
 
     /// O envio do quadro chegou: o balão passa a mostrar o que vier depois de `message`.
-    pub(in crate::app) fn follow(&mut self, message: Option<String>) { self.talk = self.talk.take().and(message).map(Talk::Sent); }
+    pub(in crate::app) fn follow(&mut self, message: Option<String>) { self.talk = self.talk.take().and(message).map(|id| Talk::Sent { id, seen: None }); }
 
     /// Tira os desenhos que `keep` não quer, e a memória de vídeo deles.
     fn keep_pictures(&mut self, keep: impl Fn(&str, &MediaState) -> bool, cx: &mut App) {
@@ -85,7 +85,8 @@ impl Board {
 
     /// Outra dona: a aparência, a conversa pelo balão e o que se ia gravar eram da anterior.
     pub(in crate::app) fn reset(&mut self, cx: &mut App) {
-        (self.view, self.read_error, self.save_error, self.seen_rev, self.reread, self.reading, self.talk) = (None, None, None, None, false, false, None);
+        (self.view, self.read_error, self.save_error, self.seen_rev, self.talk) = (None, None, None, None, None);
+        (self.reread, self.reading, self.sheet) = (false, false, false);
         self.queue.clear();
         self.read_seq += 1;
         self.kept.reset();
@@ -181,6 +182,8 @@ impl Hangar {
 
     fn take_look(&mut self, view: LookView, cx: &mut Context<Self>) {
         let board = &mut self.assistant.board;
+        // O que falhou já não vale: o aviso da falha sai junto.
+        if board.queue.settle(&view) { board.save_error = None; }
         (board.view, board.read_error) = (Some(view), None);
         self.remember_look(cx);
         self.drop_unused_images(cx);
@@ -192,7 +195,8 @@ impl Hangar {
     /// Cada toque já vale na tela e entra na fila de gravação.
     pub(super) fn change_look(&mut self, change: Change, cx: &mut Context<Self>) {
         let board = &mut self.assistant.board;
-        board.queue.push(change);
+        let seen = board.known_view(self.assistant.owner.as_deref()).map(|view| view.look.clone());
+        board.queue.push(change, seen);
         board.save_error = None;
         self.load_look_pictures(cx);
         self.send_look(cx);
@@ -210,18 +214,21 @@ impl Hangar {
                 if this.assistant.owner.as_deref() != Some(owner.as_str()) { return; }
                 match result.and_then(read_view) {
                     Ok(view) => {
-                        this.assistant.board.queue.saved();
+                        this.assistant.board.queue.saved(&view);
                         this.take_look(view, cx);
                         let board = &mut this.assistant.board;
                         if !board.queue.sending() && std::mem::take(&mut board.reread) { this.reload_look(cx); }
                     }
-                    Err(error) if error.code.as_deref() == Some("look_changed") && this.assistant.board.queue.overtaken() => this.reload_look(cx),
                     Err(error) => {
                         let board = &mut this.assistant.board;
-                        board.queue.refused();
-                        board.save_error = Some(Self::assistant_failure(&error));
-                        // O arquivo quebrado ou trocado por outro: a releitura traz a linha do erro e o que vale agora.
-                        if matches!(error.code.as_deref(), Some("look_changed" | "look_invalid")) { this.reload_look(cx); }
+                        let changed = error.code.as_deref() == Some("look_changed");
+                        if !(changed && board.queue.overtaken()) {
+                            board.queue.refused();
+                            board.save_error = Some(Self::assistant_failure(&error));
+                        }
+                        // O arquivo quebrado ou trocado por outro: a releitura traz a linha do erro e o que vale agora. A que esperava a
+                        // gravação acabar também sai.
+                        if std::mem::take(&mut board.reread) || changed || error.code.as_deref() == Some("look_invalid") { this.reload_look(cx); }
                     }
                 }
             });
@@ -338,14 +345,14 @@ mod tests {
     #[test]
     fn a_tap_while_the_look_is_read_again_waits_for_it() {
         let mut board = Board::default();
-        board.queue.push(Change::Accent(Accent::parse("#ff7a59").expect("cor válida")));
+        board.queue.push(Change::Accent(Accent::parse("#ff7a59").expect("cor válida")), None);
         assert!(board.next_patch().is_none(), "antes da primeira leitura nada sai");
         board.view = Some(view("r1"));
         assert_eq!(board.next_patch().map(|patch| patch.rev).as_deref(), Some("r1"));
         // Outro aparelho gravou antes: relê, e o toque no meio só entra na fila.
         assert!(board.queue.overtaken());
         board.reading = true;
-        board.queue.push(Change::Character(Character::parse("owl").expect("pronto")));
+        board.queue.push(Change::Character(Character::parse("owl").expect("pronto")), None);
         assert!(board.next_patch().is_none());
         (board.reading, board.view) = (false, Some(view("r2")));
         let patch = board.next_patch().expect("as duas mudanças, sobre a leitura nova");

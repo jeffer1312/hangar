@@ -57,7 +57,9 @@ impl Hangar {
                 let ColorPickerEvent::Change(Some(color)) = event else { return };
                 this.choose_accent(&format!("#{:06x}", to_hex(*color)), cx);
             });
-            self.assistant.board.picker = Some((state, changes));
+            // A página é guardada: o foco do teclado e a aba do seletor só aparecem se ela for redesenhada.
+            let moves = cx.observe(&state, |this, _, cx| this.redraw(panes::Area::Assistant, cx));
+            self.assistant.board.picker = Some((state, [changes, moves]));
             self.load_look_pictures(cx);
         }
         cx.notify();

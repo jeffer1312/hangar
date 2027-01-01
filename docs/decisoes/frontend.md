@@ -210,8 +210,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   que a página deixa. O que abre por cima dele põe `mark_cover` como primeiro filho. [Motivo](#quadro-do-assistente-31122026).
 - **O quadro e a gaveta "Esperando você" mostram as mesmas pendências pelo mesmo código** (`inbox_words`, `render_inbox_ends`,
   `render_inbox_under`): ação nova entra lá e vale nos dois. Sessão parada só sai da peça quando
-  uma pendência traz a pergunta atual dela. Cada toque da folha Aparência vale na tela na hora e entra numa fila que guarda a intenção
-  ("ligar tal peça", "mover para tal lugar") e a aplica sobre a aparência recém-lida, nunca a lista inteira de antes; o que falha
+  uma pendência traz a pergunta atual dela, ou quando a pessoa acabou de decidir essa pergunta neste aparelho (`Decisions`), até a pergunta ou a atividade mudar. Cada toque da folha Aparência vale na tela na hora e entra numa fila que guarda a intenção
+  ("ligar tal peça", "mover para tal lugar") e a aplica sobre a aparência recém-lida, nunca a lista inteira de antes. Se outro aparelho mudou o mesmo campo depois do toque, vale o dele; o que falha
   continua na tela, com "Tentar de novo". Com a dona fora do ar aparece a última aparência guardada no aparelho e o nome da máquina; servidor anterior a `LOOK_API`
   fica na conversa. Peça que ainda não funciona não aparece (`KNOWN`, em `assistant_board/model.rs`).
   [Motivo](#quadro-do-assistente-31122026).
