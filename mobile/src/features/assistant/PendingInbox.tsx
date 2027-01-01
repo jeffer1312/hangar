@@ -146,10 +146,10 @@ export const PendingInbox = memo(function PendingInbox({ server, handlers, dismi
     <View style={styles.header}>
       <InboxTitle title={m.assistant_inbox_title()} count={total} />
       {error || undoError ? <Notice text={error || undoError} error /> : null}
-      {error && ready ? <View style={styles.actions}><Pill label={m.assistant_retry()} icon="RotateCw" onPress={() => void load()} /></View> : null}
+      {error && ready ? <View style={styles.actions}><Pill label={m.assistant_retry()} icon="RotateCw" onPress={() => void load(true)} /></View> : null}
     </View>
     {!ready ? <View style={styles.centered}>
-      {error ? <Pill label={m.assistant_retry()} icon="RotateCw" onPress={() => void load()} />
+      {error ? <Pill label={m.assistant_retry()} icon="RotateCw" onPress={() => void load(true)} />
         : <><ActivityIndicator /><Text style={styles.muted}>{m.assistant_loading()}</Text></>}
     </View> : !total ? <View style={styles.centered}>
       <Icon name="Check" size={22} color={theme.tokens.text.muted} />
@@ -245,8 +245,8 @@ function progressOf(row: InboxRow | undefined): { text: string; done: boolean } 
   }
 }
 
-/** Os blocos de texto da nota. */
 const NOTE_BLOCKS = ['paragraph', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'list', 'blockquote'] as const;
+
 /** Uma linha: tocar nela abre o detalhe. `note` é texto do modelo em Markdown; `below` fica embaixo do texto, como as ações largas.
  * `tag`: o que vai pequeno ao lado do título. `control`: quem chama abre e fecha o detalhe; nela o andamento toma o lugar das ações de baixo e do detalhe, que volta com o Desfazer. */
 export function InboxLine({ title, tag, body, note, row, error, action, below, detail, first, control }: {

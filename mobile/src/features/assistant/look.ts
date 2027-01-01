@@ -11,20 +11,22 @@ import { errorCode } from './model';
 /** O que a mudança escolhe; `all`: a aparência inteira. Duas do mesmo campo: vale a mais nova. */
 type LookField = 'character' | 'accent' | 'personality' | 'all' | 'file' | `on:${string}` | `place:${string}`;
 type Change = (look: AssistantLook) => AssistantLookChange;
-/** Uma mudança na fila, guardada como intenção ("desligar X", "X no lugar 2"), nunca como a lista de peças pronta: a lista desfaria o que outro
- * aparelho mudou. `apply` já a mostra, `send` a calcula e grava sobre a aparência que está no servidor. `undoable`: a tela oferece o Desfazer dela.
- * `once`: não se repete sobre outra aparência, nem no "Tentar de novo". `known`: o que a pessoa viu naquele campo, ou mandou daqui; outro valor ali é
- * escolha de outro aparelho. */
+/** Uma mudança na fila, guardada como intenção: a lista de peças pronta desfaria o que outro aparelho mudou.
+ * `known`: o que a pessoa viu ou mandou naquele campo; outro valor ali é escolha de outro aparelho. */
 interface LookJob {
   field: LookField; change?: Change; known?: Set<string>;
+  /** As que vieram depois e se refazem por cima desta. */
+  later?: readonly LookJob[];
+  /** O `undo` da máquina antes do envio sem resposta: outro no lugar diz que ele gravou. */
+  undoBefore?: string | null;
   apply: (look: AssistantLook) => AssistantLook; send: (server: Server, view: AssistantLookView) => Promise<AssistantLookView>; undoable?: boolean; once?: boolean;
 }
 /** `jobs`: o que ainda não gravou, na ordem dos toques. `failed`: o motivo e o que não gravou; sem nada, foi a leitura. `undo`: a mudança que o
  * Desfazer da tela volta. `current`: `view` veio da máquina; do disco, ou de antes de uma falha, ela se mostra mas não serve de base para gravar.
- * `unconfirmed`: por campo, o que foi enviado sem resposta e pode estar na máquina, até ela ser lida. */
+ * `unconfirmed`: por campo, o que foi enviado sem resposta e pode estar na máquina, até ela ser lida. `unsure`: idem, sem saber o que ficou lá. */
 interface LookEntry {
   view: AssistantLookView | null; jobs: readonly LookJob[]; failed: { text: string; jobs: readonly LookJob[] } | null; undo?: string | null; current?: boolean;
-  unconfirmed?: Readonly<Record<string, string>>;
+  unconfirmed?: Readonly<Record<string, string>>; unsure?: boolean;
 }
 const EMPTY: LookEntry = { view: null, jobs: [], failed: null };
 
@@ -91,17 +93,22 @@ function fell({ field, known, apply }: LookJob, look: AssistantLook): boolean {
   const order = look.pieces.map((p) => p.id);
   return [...known].every((seen) => pieceMoved(pieceIn(field), JSON.parse(seen) as string[], order));
 }
+const withLater = (jobs: readonly LookJob[]) => jobs.flatMap((job) => [job, ...(job.later ?? [])]);
 /** A aparência lida da máquina, sem as mudanças que ela derrubou; o aviso sai com a última que não gravou. */
 function taken(entry: LookEntry, view: AssistantLookView) {
+  const all = withLater([...entry.jobs, ...(entry.failed?.jobs ?? [])]);
+  // O que está lá pode ser nosso: na dúvida, fica a escolha mais nova da pessoa.
+  if (entry.unsure) for (const job of all) job.known?.add(valueOf(job.field, view.look));
+  for (const job of all) if (job.later) job.later = job.later.filter((x) => !fell(x, view.look));
   const stands = (jobs: readonly LookJob[]) => jobs.filter((job) => !fell(job, view.look));
   const left = stands(entry.failed?.jobs ?? []);
-  return { view, current: true, unconfirmed: undefined, jobs: stands(entry.jobs), failed: entry.failed?.jobs.length ? (left.length ? { ...entry.failed, jobs: left } : null) : entry.failed };
+  return { view, current: true, unconfirmed: undefined, unsure: false, jobs: stands(entry.jobs), failed: entry.failed?.jobs.length ? (left.length ? { ...entry.failed, jobs: left } : null) : entry.failed };
 }
 
 /** `look` saiu daqui: nas mudanças que ainda não gravaram, não conta como escolha de outro aparelho. */
 function learn(serverId: string, look: AssistantLook): void {
   const { jobs, failed } = entryOf(serverId);
-  for (const job of [...jobs, ...(failed?.jobs ?? [])]) job.known?.add(valueOf(job.field, look));
+  for (const job of withLater([...jobs, ...(failed?.jobs ?? [])])) job.known?.add(valueOf(job.field, look));
 }
 /** O envio que falhou pode ter gravado. As mudanças que ainda vêm também precisam saber, mesmo depois de ele sair de `failed`. */
 function keepUnconfirmed(serverId: string, look: AssistantLook): void {
@@ -109,20 +116,20 @@ function keepUnconfirmed(serverId: string, look: AssistantLook): void {
   put(serverId, () => ({ unconfirmed: Object.fromEntries(fieldsOf(look).map((field) => [field, valueOf(field, look)])) }));
 }
 
-const changeJob = (field: LookField, change: Change, undoable?: boolean, known = new Set<string>()): LookJob => ({
-  field, change, undoable, known, apply: (look) => ({ ...look, ...change(look) }), send: (to, view) => patchAssistantLook(to, view.rev, change(view.look)),
-});
+function changeJob(field: LookField, change: Change, from: Pick<LookJob, 'undoable' | 'known' | 'later'> = {}): LookJob {
+  const whole: Change = (look) => (job.later ?? []).reduce<AssistantLookChange>((sum, x) => ({ ...sum, ...x.change?.({ ...look, ...sum }) }), change(look));
+  const job: LookJob = {
+    known: new Set(), ...from, field, change, apply: (look) => ({ ...look, ...whole(look) }), send: (to, view) => patchAssistantLook(to, view.rev, whole(view.look)),
+  };
+  return job;
+}
 /** O que o "Tentar de novo" ainda deve de `job` depois de `later`: nada, se ela escolheu o mesmo. O "Voltar ao padrão" e a mudança de lugar se
  * refazem com ela por cima, para não desfazer o que a pessoa escolheu depois. */
 function owedAfter(job: LookJob, later: LookJob): LookJob | null {
   if (later.field === 'all' || later.field === job.field) return null;
-  const { change } = job;
-  const { change: next } = later;
   const under = job.field === 'all' || (job.field.startsWith('place:') && later.field.startsWith('place:'));
-  return under && change && next ? changeJob(job.field, (look) => {
-    const first = change(look);
-    return { ...first, ...next({ ...look, ...first }) };
-  }, job.undoable, job.known) : job;
+  return under && job.change && later.change
+    ? changeJob(job.field, job.change, { undoable: job.undoable, known: job.known, later: [...(job.later ?? []), later, ...(later.later ?? [])] }) : job;
 }
 const owedJobs = (jobs: readonly LookJob[], later: readonly LookJob[]): readonly LookJob[] =>
   jobs.flatMap((job) => later.reduce<LookJob | null>((left, next) => left && owedAfter(left, next), job) ?? []);
@@ -143,19 +150,22 @@ export function inLine(serverId: string, run: (live: () => boolean) => Promise<v
   lines.set(serverId, (lines.get(serverId) ?? Promise.resolve()).then(() => (live() ? run(live) : undefined)));
 }
 
-const reading = new Set<string>();
-/** Relê a aparência; a que já espera a vez serve para todos os pedidos. */
-export function readAssistantLook(server: Server): void {
-  if (reading.has(server.id)) return;
-  reading.add(server.id);
+const reading = new Map<string, boolean>();
+/** Relê a aparência; a que já espera a vez serve para todos os pedidos. A falha só se mostra com `asked`, pela pessoa, ou sem nada na tela: a da
+ * releitura automática já fica no diário do `apiFetch`. */
+export function readAssistantLook(server: Server, asked = false): void {
+  const queued = reading.get(server.id);
+  reading.set(server.id, asked || !!queued);
+  if (queued !== undefined) return;
   inLine(server.id, async (live) => {
+    const tell = reading.get(server.id);
     reading.delete(server.id);
     try {
       const view = await getAssistantLook(server);
       if (!live()) return;
       put(server.id, (e) => { const next = taken(e, view); return { ...next, failed: next.failed?.jobs.length ? next.failed : null }; });
       useAssistantLook.setState({ owner: server.id });
-    } catch (e) { if (live()) put(server.id, (entry) => ({ failed: { text: errorText(e), jobs: entry.failed?.jobs ?? [] } })); }
+    } catch (e) { if (live() && (tell || !entryOf(server.id).view)) put(server.id, (entry) => ({ failed: { text: errorText(e), jobs: entry.failed?.jobs ?? [] } })); }
   });
 }
 
@@ -173,7 +183,11 @@ function enqueue(server: Server, job: LookJob): void {
     const send = async (on: AssistantLookView) => {
       try { return await job.send(server, on); }
       catch (e) {
-        if (live() && errorCode(e) !== 'look_changed') keepUnconfirmed(server.id, job.apply(on.look));
+        if (live() && errorCode(e) !== 'look_changed') {
+          if (job.undoBefore === undefined) job.undoBefore = on.undo;
+          // O Desfazer não diz daqui o que deixou lá.
+          if (job.change) keepUnconfirmed(server.id, job.apply(on.look)); else put(server.id, () => ({ unsure: true }));
+        }
         throw e;
       }
     };
@@ -199,8 +213,11 @@ function enqueue(server: Server, job: LookJob): void {
       }
       if (!live()) return;
       // Sem mudar nada o servidor não guarda retrato: o `undo` dele seria o de uma mudança anterior.
-      const undo = job.undoable && saved.rev !== view.rev ? saved.undo : null;
+      const savedBefore = job.undoBefore !== undefined && saved.undo !== job.undoBefore;
+      const undo = job.undoable && (saved.rev !== view.rev || savedBefore) ? saved.undo : null;
       put(server.id, (e) => ({ view: saved, jobs: without(e.jobs, job), undo }));
+      // Gravada, vale só o que ela deixou: uma ordem que nunca chegou lá esconderia a escolha de outro aparelho.
+      job.known?.clear();
       learn(server.id, saved.look);
     } catch (e) {
       if (!live()) return;
@@ -220,7 +237,7 @@ export const changeAssistantLook = (server: Server, field: LookField, change: Ch
 /** "Usar o último que funcionou". */
 export const fixAssistantLook = (server: Server) => enqueue(server, { field: 'file', apply: (look) => look, send: (to, view) => restoreAssistantLook(to, view.rev) });
 /** "Voltar ao padrão". */
-export const resetAssistantLook = (server: Server) => enqueue(server, changeJob('all', defaultLookChange, true));
+export const resetAssistantLook = (server: Server) => enqueue(server, changeJob('all', defaultLookChange, { undoable: true }));
 /** O Desfazer dele. */
 export const undoLookReset = (server: Server, id: string) => enqueue(server, { field: 'all', once: true, apply: (look) => look, send: (to) => undoAssistantLook(to, id) });
 /** O Desfazer da resposta que mudou a aparência. A recusa volta a quem pediu: não é uma mudança daqui que ficou por gravar. */
@@ -239,7 +256,7 @@ export const undoLookChange = (server: Server, id: string) => new Promise<void>(
 export function retryAssistantLook(server: Server): void {
   const jobs = entryOf(server.id).failed?.jobs ?? [];
   put(server.id, () => ({ failed: null }));
-  if (jobs.length) jobs.forEach((job) => enqueue(server, job)); else readAssistantLook(server);
+  if (jobs.length) jobs.forEach((job) => enqueue(server, job)); else readAssistantLook(server, true);
 }
 
 /** `undo`: o que o Desfazer volta; `null` quando não há, ou algo mudou depois. */

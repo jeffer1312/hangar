@@ -139,7 +139,7 @@ const styles = StyleSheet.create((theme) => ({
   section: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold, marginTop: theme.base.space[5], marginBottom: theme.base.space[2] },
   notices: { paddingTop: theme.base.space[3] },
   characters: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.base.space[2], rowGap: theme.base.space[3] },
-  // Quatro por linha: o que sobra dos 100% são os três vãos.
+  // A sobra da linha são os vãos.
   characterSlot: { width: '23%' },
   cell: { height: 70, borderRadius: theme.base.radius.md, borderWidth: 1, alignItems: 'center', justifyContent: 'flex-end', overflow: 'hidden' },
   cellOrb: { justifyContent: 'center' },

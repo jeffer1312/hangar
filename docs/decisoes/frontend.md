@@ -4276,6 +4276,10 @@ Assistente (`/api/assistant/look`) e vale em todos os aparelhos.
   "Voltar ao padrão" ou a peça movida se refazem por baixo do que veio depois. Cada mudança guarda o que a pessoa via no campo: se a máquina traz
   outro valor ali, foi outro aparelho, e a mudança daqui sai da fila com o aviso dela. O que foi enviado sem resposta fica guardado por campo até a
   máquina ser lida, e não conta como de outro aparelho. O lugar se compara pela ordem entre as peças, nunca pelo índice: outra peça movida lá não derruba a mudança desta.
+  O que veio depois e se refaz junto passa pela mesma conferência, e a escolha de outro aparelho não volta atrás. O Desfazer sem resposta não diz o que
+  deixou: na leitura seguinte vale a escolha mais nova da pessoa. O "Voltar ao padrão" que gravou sem resposta oferece o Desfazer ao ser repetido.
+- **Releitura automática que falha não avisa.** Com algo na tela, a falha fica no diário do `apiFetch`, e a falha de gravação à vista continua. O aviso com
+  "Tentar de novo" é da primeira leitura, sem nada para mostrar, e do que a pessoa pediu. Máquina do Assistente fora do ar continua dita na tela.
 - **Sessão que espera só some pelo que a pessoa fez.** "Precisa de você" esconde a sessão quando a pergunta dela foi respondida, adiada ou tirada
   neste aparelho, e só enquanto a pergunta e a atividade são as do toque. A hora da pendência fechada não serve: a rodada a fecha bem depois.
 - **Falha sem linha à vista vira aviso do app.** Peça desligada, grupo fechado e folha fechada contam como fora da vista.

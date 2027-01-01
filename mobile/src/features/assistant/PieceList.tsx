@@ -115,6 +115,8 @@ export function PieceList({ pieces, header, onMove }: { pieces: readonly PieceCo
     .onFinalize((_e, success) => {
       'worklet';
       if (!held.value || from.value !== index) return;
+      // As alturas podem ter mudado desde o último movimento do dedo.
+      if (success) follow();
       held.value = false;
       const place = success ? to.value : index;
       const list = ids.map((x) => heights.value[x] ?? 0);

@@ -58,7 +58,7 @@ function OpenCardsBody({
       {items === null ? (
         error ? (
           <View style={styles.centered}>
-            <Pill label={m.assistant_retry()} icon="RotateCw" onPress={() => void load()} />
+            <Pill label={m.assistant_retry()} icon="RotateCw" onPress={() => void load(true)} />
           </View>
         ) : (
           <View style={styles.centered}>
