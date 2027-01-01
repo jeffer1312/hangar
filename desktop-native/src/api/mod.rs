@@ -597,26 +597,40 @@ impl Api {
         self.history_inner(name, limit, etag, true).await
     }
 
-    async fn history_inner(&self, name: &str, limit: usize, etag: Option<&str>, no_reopen: bool) -> Result<History, Failure> {
+    async fn history_response(&self, name: &str, query: &[(&str, &str)], etag: Option<&str>) -> Result<Response, Failure> {
         let mut url = self.endpoint(Some(name), Some("history"));
-        {
-            let mut pairs = url.query_pairs_mut();
-            pairs.append_pair("limit", &limit.to_string());
-            if no_reopen { pairs.append_pair("no_reopen", "1"); }
-        }
+        url.query_pairs_mut().extend_pairs(query);
         let mut req = self.client.get(url).timeout(Duration::from_secs(30));
         if let Some(tag) = etag { req = req.header(header::IF_NONE_MATCH, tag); }
-        let r = self.checked(req.send_by(self).await.map_err(|_| Failure::transport(false))?, false).await?;
+        self.checked(req.send_by(self).await.map_err(|_| Failure::transport(false))?, false).await
+    }
+
+    async fn history_inner(&self, name: &str, limit: usize, etag: Option<&str>, no_reopen: bool) -> Result<History, Failure> {
+        let limit = limit.to_string();
+        let mut query = vec![("limit", limit.as_str())];
+        if no_reopen { query.push(("no_reopen", "1")); }
+        let r = self.history_response(name, &query, etag).await?;
         if !no_reopen { open_trace(|| format!("history headers {}", r.status().as_u16())); }
         if r.status() == StatusCode::NOT_MODIFIED { return Ok(History { events: None, etag: etag.map(str::to_owned) }); }
         let etag = r.headers().get(header::ETAG).and_then(|h| h.to_str().ok()).map(str::to_owned);
         let body = r.bytes().await.map_err(|_| Failure::local("invalid_response"))?;
         if !no_reopen { open_trace(|| format!("history body {} bytes", body.len())); }
-        // Item a item só depois da falha: o histórico inteiro lido direto não monta a árvore de valores.
-        let events: Vec<ChatEvent> = serde_json::from_slice(&body)
-            .or_else(|_| serde_json::from_slice::<Value>(&body).ok().and_then(|list| dto::read_events(&list)).ok_or_else(|| Failure::local("invalid_response")))?;
+        let events = history_events(&body)?;
         if !no_reopen { open_trace(|| format!("history parsed {} events", events.len())); }
         Ok(History { events: Some(events), etag })
+    }
+
+    /// Os `limit` eventos logo antes do evento `before`. `None` quando só o histórico inteiro resolve: servidor antigo, que
+    /// ignora o cursor e devolveria a cauda, ou evento que saiu do transcript.
+    pub async fn history_before(&self, name: &str, before: &str, limit: usize) -> Result<Option<Vec<ChatEvent>>, Failure> {
+        let r = match self.history_response(name, &[("before", before), ("limit", &limit.to_string())], None).await {
+            Err(failure) if failure.status == Some(409) && failure.code.as_deref() == Some(HISTORY_CURSOR_MISSING) => return Ok(None),
+            r => r?,
+        };
+        if r.headers().get("x-hangar-history-page").is_none_or(|page| page != "before") { return Ok(None); }
+        let body = r.bytes().await.map_err(|_| Failure::local("invalid_response"))?;
+        open_trace(|| format!("history page body {} bytes", body.len()));
+        history_events(&body).map(Some)
     }
 
     pub async fn send(&self, name: &str, text: &str) -> Result<Delivery, Failure> {
@@ -1530,6 +1544,14 @@ impl Api {
 
 pub struct History { pub events: Option<Vec<ChatEvent>>, pub etag: Option<String> }
 
+const HISTORY_CURSOR_MISSING: &str = "history_cursor_missing";
+
+/// Item a item só depois da falha: o histórico inteiro lido direto não monta a árvore de valores.
+fn history_events(body: &[u8]) -> Result<Vec<ChatEvent>, Failure> {
+    serde_json::from_slice(body)
+        .or_else(|_| serde_json::from_slice::<Value>(body).ok().and_then(|list| dto::read_events(&list)).ok_or_else(|| Failure::local("invalid_response")))
+}
+
 /// Resultado de retomar do arquivo: a sessão nova, ou o nome da viva que já tem a conversa aberta.
 pub enum Resumed { New(SessionInfo), Live(String) }
 
@@ -1667,6 +1689,7 @@ async fn checked_response(response: Response, post: bool, method: &str, identity
 /// - `GET /api/orgs/invites` 409 `connect_not_linked`/`connect_unlinked`: máquina sem Connect ligado;
 /// - `GET /api/transcription/models` 404 ou 405: servidor anterior à lista, que fica com o campo de texto;
 /// - `GET /api/memory/graph` 404 ou 405: servidor anterior ao mapa da memória, que não aparece;
+/// - `GET /api/sessions/<nome>/history` 409 `history_cursor_missing`: o evento saiu do transcript, e o app lê o inteiro;
 /// - `PUT /api/sessions/prewarm` 422 `erro_prewarm_nao_suportado`: máquina/pedido fora do escopo (ex.: Memória ligada).
 fn is_expected_http(method: &str, path: &str, status: u16, code: Option<&str>) -> bool {
     let path = path.rfind("/api/").map_or(path, |at| &path[at..]);
@@ -1678,7 +1701,7 @@ fn is_expected_http(method: &str, path: &str, status: u16, code: Option<&str>) -
             | ("GET", "/api/memory/graph", 404 | 405, _)
             | ("GET", "/api/orgs/invites", 409, Some("connect_not_linked" | "connect_unlinked"))
             | ("PUT", "/api/sessions/prewarm", 422, Some("erro_prewarm_nao_suportado"))
-    )
+    ) || (method, status, code) == ("GET", 409, Some(HISTORY_CURSOR_MISSING)) && path.starts_with("/api/sessions/") && path.ends_with("/history")
 }
 
 /// A falha de uma resposta sem sucesso, com o corpo lido para quem precisa decidir por ele.
