@@ -55,6 +55,7 @@ mod pair_access_level;
 mod webhooks_connect;
 mod conversation_gallery;
 mod desktop_tool_look;
+mod steps_look;
 mod dictation_pill;
 mod login_browser;
 mod login_expiring;
@@ -215,6 +216,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "atualizacoes-e-manual" => Some(updates_manual::render),
         "tutorial-gallery" => Some(tutorial_gallery::render),
         "estilo-claude-desktop" => Some(desktop_tool_look::render),
+        "estilo-etapas" => Some(steps_look::render),
         "sonho-da-memoria" => Some(memory_dream::render),
         "memory-habits" => Some(private_memory::habits),
         "memory-team" => Some(private_memory::team),

@@ -273,7 +273,7 @@ pub fn mobile_screen(route: &str) -> Code {
 
 /// Como a chamada de voz acabou: sem falha (`stopped`), o aparelho ou o motor que sumiu, ou o código da falha que a encerrou.
 pub const VOICE_ENDS: &[&str] = &[
-    "stopped", "device_gone", "engine_gone", "microphone", "speaker", "app_server", "realtime", "network", "timeout",
+    "stopped", "device_gone", "engine_gone", "microphone", "speaker", "app_server", "realtime", "account_without_voice", "network", "timeout",
     "audio_stopped", "closed", "audio_lost", "google_open", "google_closed",
 ];
 
@@ -555,7 +555,7 @@ pub const SETTINGS: &[(&str, &[&str])] = &[
     ("code_font", &["jetbrains_mono", "system", "custom"]),
     // Comparado ao tamanho de fábrica do cliente: menor, igual ou maior.
     ("text_size", &["small", "normal", "large"]),
-    ("tool_look", &["classic", "chips", "tree", "terminal", "claude_desktop"]),
+    ("tool_look", &["classic", "chips", "tree", "terminal", "claude_desktop", "steps"]),
     ("thinking_tools", &["none", "search", "all"]),
     ("thinking_collapsed", ON_OFF),
     ("task_list", ON_OFF),

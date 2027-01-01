@@ -49,6 +49,8 @@ mod landing;
 mod edits;
 mod terminal_look;
 mod desktop_look;
+mod steps_look;
+mod readable;
 mod capsule_look;
 mod nested_scroll;
 mod memory_card;
@@ -168,6 +170,7 @@ pub(crate) use assistant::{and_list, card_view as assistant_card_view, engine_ch
     topbar_button as assistant_topbar_button};
 pub(crate) use assistant::{BoardWeight, CharacterFace, board_item, mix_colors as mix_board_colors, page_button as board_button, piece_card as board_piece, speech as board_speech};
 pub(crate) use quotes::ref_chip;
+pub(crate) use steps_look::sample_block as steps_sample_block;
 pub(crate) use desktop_look::{call_button as desktop_call_button, desktop_summary, group_block as desktop_group_block, summary_button as desktop_summary_button};
 pub(crate) use session_tabs::{PlateMark, PlateSegment, plate, tab_frame, tab_title, with_context_ring};
 pub(crate) use tags::{account_icon, machine_icon};
@@ -5189,6 +5192,8 @@ impl Hangar {
                 let had_ask = self.chat.ask.is_some();
                 // Página pendente só aparece num turno: entrar ou sair dele refaz as linhas.
                 let pages_turned = !self.chat.pending_pages.is_empty() && self.chat.in_turn() != matches!(state.state.as_str(), "working" | "awaiting_input");
+                // O bloco das Etapas fica aberto até o turno acabar, e da pergunta ele pode acabar sem passar por "working".
+                let steps_turned = steps_look::on() && self.chat.in_turn() != matches!(state.state.as_str(), "working" | "awaiting_input");
                 let tasks_on_bar = self.trailing_active_tasks().is_some();
                 self.chat.update_state(state);
                 let tasks_moved = tasks_on_bar != self.trailing_active_tasks().is_some();
@@ -5218,7 +5223,7 @@ impl Hangar {
                     self.redraw(panes::Area::Conversation, cx);
                     self.redraw(panes::Area::Bottom, cx);
                 }
-                if turned || (tasks_moved && !rebuilt_rows) {
+                if turned || steps_turned || (tasks_moved && !rebuilt_rows) {
                     self.sync_tail_rows(cx);
                     self.redraw(panes::Area::Conversation, cx);
                     if turned { self.restart_subagent_count(cx); }
@@ -6858,6 +6863,7 @@ impl Hangar {
     fn sync_row_ids(&mut self, rebuilt: Option<conversation::incremental::Delta>, cx: &mut Context<Self>) {
         let items = self.prefix_items().len();
         let cap_live = self.live_group_at();
+        let waiting = self.steps_group_in_turn().filter(|at| cap_live != Some(*at));
         let has_live_thinking = !self.chat.live_thinking.trim().is_empty();
         let absorbs_live = cap_live.is_some() && has_live_thinking;
         // Depois dele só cabe a lista de tarefas.
@@ -6869,7 +6875,8 @@ impl Hangar {
             self.row_signatures.len(),
             self.row_assets.len(),
         );
-        let from = [cap_live, had_cap_live].into_iter().flatten().fold(base_from, usize::min);
+        let turned = self.turn_end_moved(items);
+        let from = [cap_live, had_cap_live, waiting, turned].into_iter().flatten().fold(base_from, usize::min);
         let stable = rebuilt.map_or(self.chat.events.len(), |delta| delta.stable_events);
         let opening = self.opening_row_shown();
         self.idle_tick(cx);
@@ -6885,7 +6892,8 @@ impl Hangar {
             let signature = if cap_live == Some(from + n) {
                 if absorbs_live { format!("{signature}|cap-live:{}", self.chat.live_thinking.len()) }
                 else { format!("{signature}|cap-live") }
-            } else { signature };
+            } else if waiting == Some(from + n) { format!("{signature}|cap-live:waiting") } else { signature };
+            let signature = match self.turn_end_size(from + n) { Some(files) => format!("{signature}{}:{files}", steps_look::TURN_END), None => signature };
             // Entrar ou sair do painel muda a altura da linha sem mudar o evento. A enviada com a sessão parada e a que é
             // destino de uma viagem ficam na conversa mesmo listadas na fila.
             let signature = match self.queue_hidden(&id, &queue) {
@@ -7376,6 +7384,8 @@ impl Hangar {
                 (None, Some(tokens)) => self.render_compacted_line(&id, tokens, cx),
                 (None, None) => {
                     let message = self.render_message(index, &id, cx);
+                    let files = (steps_look::on() && self.ends_turn(index)).then(|| self.render_changed_files(&id, at, window, cx)).flatten();
+                    let message = match files { Some(files) => div().w_full().flex().flex_col().child(message).child(files).into_any_element(), None => message };
                     // Último recado do agente num turno com prints: o cartão de antes e depois logo abaixo.
                     match self.render_visual_card(at, window, cx) {
                         Some(card) => div().w_full().flex().flex_col().child(message).child(card).into_any_element(),
@@ -7385,10 +7395,11 @@ impl Hangar {
             },
             // Um lugar só para o cartão do Computer Use: em toda pele a chamada é uma linha própria (`conversation::opens_card`).
             (_, Some(Item::Tool(tool))) => self.render_linked_group(&id, &[tool], cx).or_else(|| self.render_computer_run(tool, window, cx))
-                .unwrap_or_else(|| self.render_tool(tool, &id, cx)),
+                .unwrap_or_else(|| self.render_tool(tool, &id, window, cx)),
             (_, Some(Item::Orphan(result))) => self.render_orphan(result, &id, cx),
-            (_, Some(Item::Group { tools, .. })) => self.render_group(&id, &tools, cx),
+            (_, Some(Item::Group { tools, .. })) => self.render_group(&id, &tools, window, cx),
             (_, Some(Item::Agents { tools, .. })) => self.render_linked_group(&id, &tools, cx).unwrap_or_else(|| self.render_agent_group(&id, &tools, window, cx)),
+            (_, Some(Item::Tasks { tasks, .. })) if steps_look::on() => self.render_steps_tasks(&id, &tasks, window, cx),
             (_, Some(Item::Tasks { tasks, .. })) => self.render_tasks(&id, &tasks, window, cx),
             (_, None) => div().into_any_element(),
         };
@@ -7654,7 +7665,7 @@ impl Hangar {
         let items = self.prefix_items();
         let at = items.iter().rposition(|item| !matches!(item, Item::Tasks { .. }))?;
         matches!(&items[at], Item::Group { tools, .. } if tools.last().is_some_and(|t| self.running(t.call))
-            && conversation::has_visible_thinking(&self.chat.events, tools)).then_some(at)
+            && (steps_look::on() || conversation::has_visible_thinking(&self.chat.events, tools))).then_some(at)
     }
 
     /// Se a linha ao vivo mora nesta linha, a última da conversa: o bloco do turno em curso ou o pensamento chegando. Uma
@@ -7713,12 +7724,16 @@ impl Hangar {
         Some(jump_fade(wrap, "jump-latest-in", cx))
     }
 
-    fn render_tool(&mut self, tool: Tool, row: &str, cx: &mut Context<Self>) -> AnyElement {
+    fn render_tool(&mut self, tool: Tool, row: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if steps_look::on() && let Some(line) = self.agent_line(row, tool.call) {
+            return self.render_agent_lines(panes::Area::Conversation, &[line], window, cx).into_any_element();
+        }
         if let Some(card) = self.render_agent_card(tool, cx) { return card; }
         match appearance::get().tool_look {
             appearance::ToolLook::Chips => return self.render_single_chip(tool, row, cx),
             appearance::ToolLook::Terminal => return self.render_terminal_tool(tool, row, cx),
             appearance::ToolLook::ClaudeDesktop => return self.render_desktop_tool(tool, row, cx),
+            appearance::ToolLook::Steps => return self.render_steps_group(row, &[tool], window, cx),
             appearance::ToolLook::Classic | appearance::ToolLook::Tree => {}
         }
         let call = &self.chat.events[tool.call];
@@ -7890,7 +7905,8 @@ impl Hangar {
             .into_any_element()
     }
 
-    fn render_group(&mut self, row: &str, tools: &[Tool], cx: &mut Context<Self>) -> AnyElement {
+    fn render_group(&mut self, row: &str, tools: &[Tool], window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if steps_look::on() { return self.render_steps_group(row, tools, window, cx); }
         if conversation::has_visible_thinking(&self.chat.events, tools) {
             return self.render_capsule_group(row, tools, cx);
         }
@@ -7899,7 +7915,7 @@ impl Hangar {
             appearance::ToolLook::Tree => return self.render_tree_group(row, tools, cx),
             appearance::ToolLook::Terminal => return self.render_terminal_group(row, tools, cx),
             appearance::ToolLook::ClaudeDesktop => return self.render_desktop_group(row, tools, cx),
-            appearance::ToolLook::Classic => {}
+            appearance::ToolLook::Classic | appearance::ToolLook::Steps => {}
         }
         let events = &self.chat.events;
         let names: Vec<String> = tools.iter().map(|t| events[t.call].tool_name.clone().unwrap_or_else(|| tr("tool"))).collect();
@@ -7923,7 +7939,7 @@ impl Hangar {
             .child(div().flex_1().min_w_0().truncate().text_color(theme::muted()).child(summary))
             .child(div().flex_shrink_0().text_color(color).child(status))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(toggle_key.clone(), cx)));
-        let children: Vec<AnyElement> = if open { tools.iter().map(|&tool| self.render_tool(tool, row, cx)).collect() } else { Vec::new() };
+        let children: Vec<AnyElement> = if open { tools.iter().map(|&tool| self.render_tool(tool, row, window, cx)).collect() } else { Vec::new() };
         div().flex().flex_col().child(header)
             .when(open, |el| el.child(div().flex().flex_col().pl_5().children(children)))
             .into_any_element()
@@ -9458,17 +9474,21 @@ impl Hangar {
         let lettered = lettered_text.filter(|_| !inline_letters).and_then(|text| self.render_lettered(&id, &text, cx));
         let more = long.then(|| more_button(format!("more-{id}"), open)
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(more_key.clone(), cx))));
+        // No estilo Etapas, a resposta que fechou o turno deixa a hora e o copiar à vista.
+        let closing = plain && id != PREVIEW && steps_look::on() && self.ends_turn(index);
         // Hora e copiar sob a mensagem, só ao passar o mouse; a faixa é reservada para a lista não remedir.
         let actions = (id != PREVIEW && (user || plain)).then(|| {
             let ts = match self.conversation.items.get(index) { Some(Item::Event(i)) => self.chat.events.get(*i).and_then(|e| e.ts), _ => None };
             let (view, copy_id) = (cx.weak_entity(), id.clone());
             // Com o ponto da pele Terminal, a hora alinha com o texto, como na PWA.
-            div().h(px(24.)).flex().items_center().gap_1().when(dotted, |el| el.pl(px(7. + dot_gap))).opacity(0.).group_hover(ROW_GROUP, |s| s.opacity(1.))
+            div().h(px(24.)).flex().items_center().gap_1().when(dotted, |el| el.pl(px(7. + dot_gap)))
+                .map(|el| if closing { el.justify_between() } else { el.opacity(0.).group_hover(ROW_GROUP, |s| s.opacity(1.)) })
                 .when(cite_anchor, |el| popup::anchor(el, crate::tour::anchors::CITE))
                 .when_some(stamp(ts), |el, at| el.child(div().text_xs().text_color(theme::faint()).child(at)))
                 .child(CopyButton {
                     id: SharedString::from(format!("copy-{id}")).into(),
                     value: std::rc::Rc::new(move |cx| view.upgrade().and_then(|view| view.read(cx).copy_text(&copy_id)).unwrap_or_default()),
+                    labeled: closing,
                 })
         });
         let content = conversation_text(div().flex().flex_col().gap_2(), user)
@@ -9735,7 +9755,7 @@ fn more_button(id: impl Into<ElementId>, open: bool) -> Button {
 /// Copiar da faixa de hover: o comportamento do `Clipboard` do kit (✓ por 2 s), mas fora da ordem do Tab, porque a faixa só aparece com o mouse (pelo
 /// teclado, copiar segue no menu de contexto e no Ctrl+Shift+C). O texto é lido no clique.
 #[derive(IntoElement)]
-struct CopyButton { id: ElementId, value: std::rc::Rc<dyn Fn(&App) -> String> }
+struct CopyButton { id: ElementId, value: std::rc::Rc<dyn Fn(&App) -> String>, labeled: bool }
 
 impl RenderOnce for CopyButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -9744,6 +9764,7 @@ impl RenderOnce for CopyButton {
         let value = self.value;
         Button::new(self.id).ghost().xsmall().tab_stop(false).tooltip(tr("copy_message"))
             .icon(if done { IconName::Check } else { IconName::Copy })
+            .when(self.labeled, |el| el.label(tr(if done { "capsule_copied" } else { "copy" })))
             .when(!done, |el| el.on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 cx.write_to_clipboard(ClipboardItem::new_string(value(cx)));
@@ -13593,7 +13614,7 @@ impl Render for Hangar {
             .on_action(cx.listener(|this, _: &CycleToolLook, _, cx| {
                 use appearance::ToolLook::*;
                 let mut next = appearance::get();
-                next.tool_look = match next.tool_look { Classic => Chips, Chips => Tree, Tree => Terminal, Terminal => ClaudeDesktop, ClaudeDesktop => Classic };
+                next.tool_look = match next.tool_look { Classic => Chips, Chips => Tree, Tree => Terminal, Terminal => ClaudeDesktop, ClaudeDesktop => Steps, Steps => Classic };
                 this.apply_appearance(next, true, cx);
             }))
             .on_action(cx.listener(|this, _: &CycleNavigation, _, cx| {

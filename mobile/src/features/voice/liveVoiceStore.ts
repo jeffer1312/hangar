@@ -421,7 +421,10 @@ export const useLiveVoice = create<LiveVoiceStore>((set, get) => {
             clearTimeout(opening.timer);
             opening.deadline = undefined;
           }
-          await instance.start(server, screen(), deadline);
+          // Quem decide a voz é o servidor, e o ajuste guardado aqui pode estar velho; a oferta com os endereços serve às duas.
+          const { reply } = settingsFor(server);
+          const toServer = !reply || liveVoiceByGoogle(reply) || !!reply.providers?.some(p => p.id === 'google' && p.available);
+          await instance.start(server, screen(), deadline, toServer);
           if (generation !== token) return;
           instance.setMuted(userMuted || useVoiceAudioState.getState().dictations > 0);
         } catch (error) {

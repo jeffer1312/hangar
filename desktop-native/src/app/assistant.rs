@@ -1729,7 +1729,7 @@ impl Hangar {
             let copy = m.text.clone();
             let actions = div().h(px(24.)).flex().items_center().gap_1().when(dotted, |el| el.pl(px(15.))).opacity(0.).group_hover(ROW_GROUP, |s| s.opacity(1.))
                 .child(div().text_xs().text_color(theme::faint()).child(when(&m.at)))
-                .child(CopyButton { id: SharedString::from(format!("assistant-copy-{}", m.id)).into(), value: std::rc::Rc::new(move |_: &App| copy.clone()) });
+                .child(CopyButton { id: SharedString::from(format!("assistant-copy-{}", m.id)).into(), value: std::rc::Rc::new(move |_: &App| copy.clone()), labeled: false });
             let row = div().id(SharedString::from(format!("assistant-message-{}", m.id))).group(ROW_GROUP).w_full().flex().flex_col().gap_2()
                 .map(|el| if user { el.items_end().child(user_bubble(content)) }
                     else if dotted { el.child(terminal_look::assistant_text_row(content, conversation_line(false))) }

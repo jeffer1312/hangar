@@ -34,8 +34,8 @@ pub fn page(screens: &[Screen], spare: &Path) -> Result<String, String> {
     let mut body = String::new();
     for (i, screen) in screens.iter().enumerate() {
         let (before, after) = (cited(&screen.before, spare, i * 2)?, cited(&screen.after, spare, i * 2 + 1)?);
-        body.push_str(&format!(r#"<section class="ba"><div class="ba-top"><h3>{}</h3><div class="ba-modes"><button type="button" aria-pressed="true" data-word="2"></button><button type="button" aria-pressed="false" data-word="3"></button></div></div>
-<div class="ba-stage"><figure class="ba-before"><img src="{before}"><figcaption data-word="0"></figcaption></figure><figure class="ba-after"><img src="{after}"><figcaption data-word="1"></figcaption></figure><div class="ba-line"></div><input type="range" min="0" max="100" step="0.1" value="50"></div></section>
+        body.push_str(&format!(r#"<section class="ba"><h3>{}</h3>
+<div class="ba-stage"><figure class="ba-before"><img src="{before}"><figcaption data-word="0"></figcaption></figure><figure class="ba-after"><img src="{after}"><figcaption data-word="1"></figcaption></figure><div class="ba-line"></div><div class="ba-grip"></div><input type="range" min="0" max="100" step="0.1" value="50"></div></section>
 "#, escape(&screen.title)));
     }
     Ok(SHELL.replacen("{{SCREENS}}", &body, 1))

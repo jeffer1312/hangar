@@ -4,7 +4,7 @@ use super::*;
 mod cards;
 mod orb;
 mod orb_stage;
-use cards::{Doing, DoneItem, ProviderRow, Unfulfilled, VoiceSession, google_checking, parse_doing, parse_done, parse_unfulfilled, provider_rows, read_voice_memory, voice_offered};
+use cards::{Doing, DoneItem, ProviderRow, Unfulfilled, VoiceSession, google_available, google_checking, parse_doing, parse_done, parse_unfulfilled, provider_rows, read_voice_memory, voice_offered};
 pub(super) use cards::VoiceMemory;
 pub(crate) use orb::{OrbPose, OrbState, orb_face, paint_rest as paint_rest_orb};
 pub(crate) use cards::{DoneItem as VoiceDoneItem, done_card, done_rows, provider_card, provider_track};
@@ -607,6 +607,7 @@ fn failure_text(code: &str) -> Option<String> {
         "disabled" => tr("voice_gate_off"),
         "codex_missing" => tr("voice_codex_missing"),
         "account_missing" => tr("voice_account_missing"),
+        "account_without_voice" => tr_shared("live_voice_error_account_without_voice", &[]),
         "connection_lost" => tr("voice_connection_lost"),
         "taken" => tr("voice_taken"),
         "busy" => tr("voice_busy"),
@@ -765,7 +766,9 @@ impl Hangar {
         let screen = self.selected.as_ref().map(|s| (self.open_server(), s.name.clone()));
         let actions = Value::Array(HANGAR_ACTIONS.iter().map(|a| json!({"id": a.id, "label": a.label, "description": a.description})).collect());
         self.voice.generation += 1;
-        self.voice.call = Some(Voice::start(self.runtime.handle(), &api, self.active_token.clone(), screen.clone(), actions, events_tx));
+        // Quem decide a voz é o servidor, e o ajuste guardado aqui pode estar velho; a oferta com os endereços serve às duas.
+        let to_server = self.voice.settings.as_ref().is_none_or(VoiceSettings::google) || google_available(&self.voice.providers);
+        self.voice.call = Some(Voice::start(self.runtime.handle(), &api, self.active_token.clone(), screen.clone(), actions, to_server, events_tx));
         (self.voice.server, self.voice.target) = (Some(self.active_key()), screen);
         self.voice.activity = CallActivity::Idle;
         (self.voice.thought, self.voice.action, self.voice.progress) = (String::new(), None, None);
@@ -1901,7 +1904,7 @@ mod tests {
     #[test]
     fn every_call_failure_code_has_a_voice_text() {
         for code in ["microphone", "speaker", "app_server", "realtime", "network", "timeout", "organizer", "closed", "audio_stopped", "disabled",
-            "codex_missing", "account_missing", "connection_lost", "taken", "busy", "owner_took_call", "refused", "bad_hello", "failed",
+            "codex_missing", "account_missing", "account_without_voice", "connection_lost", "taken", "busy", "owner_took_call", "refused", "bad_hello", "failed",
             "google_missing", "google_signed_out", "google_terms", "google_open", "google_closed"] {
             let text = failure_text(code).unwrap_or_default();
             assert!(!text.is_empty() && !text.starts_with("voice_") && !text.contains("terminal"), "{code}: {text}");

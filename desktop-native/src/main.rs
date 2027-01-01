@@ -69,7 +69,7 @@ gpui_kit::assets::icon_assets!(ExtraIcons, [ArrowUp, MicOff, Dices, Flag, X, Mai
     Recycle, ChartLine, ChartBar, PiggyBank, Gauge, Database, Coins, Boxes, TrendingUp, TrendingDown, Package, Puzzle, FlaskConical, UserPlus, Lock, MapPin,
     CircleQuestionMark, Pin, MessagesSquare, CircleArrowDown, NotebookPen, RadioTower, Webhook, Share2, Repeat, CalendarClock, LockKeyhole,
     FolderPlus, AppWindow, PanelsTopLeft, SquareX, BookMarked, Ticket, ArrowLeftRight, Terminal, Blocks, Music, SkipBack, SkipForward,
-    FileDiff, FolderGit2, Clock3, LayoutGrid, GitMerge, GitPullRequestClosed, GitPullRequestDraft, GitCommitHorizontal, CircleUserRound, CornerDownLeft, CircleMinus, UsersRound, Tag, Box, CodeXml]);
+    FileDiff, FolderGit2, Clock3, LayoutGrid, GitMerge, GitPullRequestClosed, GitPullRequestDraft, GitCommitHorizontal, CircleUserRound, CornerDownLeft, CircleMinus, UsersRound, Tag, Box, CodeXml, FilePen, Send, FolderSearch, Layers2, ListStart]);
 
 pub const HANGAR_MARK: &str = "brand/hangar-mark.svg";
 /// O ícone colorido do app (`assets/brand/icon.svg` da raiz), desenhado por `img`.

@@ -25,6 +25,9 @@ const rtc = vi.hoisted(() => {
   class Peer {
     static all: Peer[] = [];
     connectionState = 'new';
+    iceGatheringState = 'complete';
+    localDescription: { type: string; sdp: string } | null = null;
+    onicegatheringstatechange: (() => void) | null = null;
     onconnectionstatechange: (() => void) | null = null;
     channel = { close: vi.fn(), onclose: null as (() => void) | null };
     addTrack = vi.fn();
@@ -523,6 +526,28 @@ describe('LiveVoiceCall público', () => {
     expect(media.track.stop).toHaveBeenCalledOnce();
     expect(rtc.nativeStart).not.toHaveBeenCalled();
     expect(Socket.all).toHaveLength(0);
+  });
+
+  it.each([
+    ['com os endereços do aparelho', 'with-address', true, async (pc: InstanceType<typeof rtc.Peer>) => {
+      pc.onicegatheringstatechange?.();
+      expect(Socket.all).toHaveLength(0);
+      pc.localDescription = { type: 'offer', sdp: 'with-address' };
+      pc.iceGatheringState = 'complete'; pc.onicegatheringstatechange?.();
+    }],
+    ['sem eles quando a coleta não termina', 'bare', true, async () => { await vi.advanceTimersByTimeAsync(2_000); }],
+    ['na hora quando o áudio vai à OpenAI', 'bare', false, async () => {}],
+  ] as const)('a oferta sai %s', async (_name, sdp, toServer, finish) => {
+    rtc.offer.mockImplementationOnce(async () => { rtc.Peer.all[0].iceGatheringState = 'gathering'; return { type: 'offer', sdp: 'bare' }; });
+    const starting = makeCall().call.start(server, null, undefined, toServer);
+    await vi.advanceTimersByTimeAsync(0);
+    const pc = rtc.Peer.all[0];
+    expect(pc.setLocalDescription).toHaveBeenCalledOnce();
+    await finish(pc);
+    await starting;
+    const socket = Socket.all[0];
+    socket.open();
+    expect(socket.messages).toContainEqual(expect.objectContaining({ sdp }));
   });
 
   it('oferta pendente conta no prazo absoluto e é liberada sem abrir socket tardio', async () => {

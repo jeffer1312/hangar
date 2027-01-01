@@ -150,7 +150,7 @@ pub(super) fn summarize_capsule(
 }
 
 /// O que o grupo já fez, para a linha ao vivo: a chamada em curso já aparece nela como a ação de agora.
-fn done_so_far(events: &[ChatEvent], parts: &[Tool], failed_call: impl Fn(usize) -> bool, saved_memory: impl Fn(Tool) -> bool) -> Vec<String> {
+pub(super) fn done_so_far(events: &[ChatEvent], parts: &[Tool], failed_call: impl Fn(usize) -> bool, saved_memory: impl Fn(Tool) -> bool) -> Vec<String> {
     let answered: Vec<Tool> = parts.iter().copied().filter(|tool| tool.result.is_some()).collect();
     let summary = summarize_capsule(events, &answered, failed_call, saved_memory);
     capsule_meta_items(&summary).into_iter().chain(capsule_memory_item(&summary)).collect()
@@ -412,14 +412,14 @@ pub(super) fn run_label(family: Family, tool: Option<&str>, n: usize) -> String 
 }
 
 /// Linha de ferramenta ou pensamento na timeline contínua (sem caixas aninhadas).
-fn timeline_step(last: bool, node: Div, content: Div) -> Div {
+pub(super) fn timeline_step(last: bool, node: Div, content: Div) -> Div {
     div().relative().flex().items_start().gap(px(10.))
         .when(!last, |el| el.child(div().absolute().left(px(10.5)).top(px(24.)).bottom(px(-8.)).w(px(1.)).bg(theme::border_strong())))
         .child(node)
         .child(content)
 }
 
-fn thought_node() -> Div {
+pub(super) fn thought_node() -> Div {
     if theme::before_themes() {
         return div().flex_none().size(px(22.)).mt(px(1.)).rounded_full().bg(theme::accent().alpha(0.15))
             .flex().items_center().justify_center()
@@ -443,7 +443,7 @@ fn tool_node(name: Option<&str>, updated: bool, failed: bool) -> Div {
 impl Hangar {
     /// Marca todas as entradas de `row` como inativas antes de renderizar a cápsula; cada container efetivamente
     /// montado neste quadro volta a ficar ativo em `capsule_scroll_handle`.
-    fn deactivate_capsule_scrolls(&mut self, row: &str) {
+    pub(super) fn deactivate_capsule_scrolls(&mut self, row: &str) {
         for entry in self.capsule_scrolls.values_mut() {
             if entry.row == row {
                 entry.active = false;
@@ -533,8 +533,7 @@ impl Hangar {
 
     /// A linha ao vivo como cabeçalho do trecho em curso: o clique abre os passos. Quando o agente fala ou termina, o
     /// mesmo lugar volta a ser o resumo.
-    fn work_line_header(&self, row: &str, open: bool, done: &[String], cx: &mut Context<Self>) -> Button {
-        let toggle_key = row.to_owned();
+    pub(super) fn work_line_header(&self, row: &str, toggle_key: String, open: bool, done: &[String], cx: &mut Context<Self>) -> Button {
         // O tempo ao vivo é pintado fora da linha e precisa de uma largura reservada.
         let (line, action, clock_slot) = self.work_line(done);
         Button::new(SharedString::from(format!("work-line-{row}")))
@@ -554,7 +553,7 @@ impl Hangar {
         self.deactivate_capsule_scrolls(LIVE_THINKING);
         let open = capsule_is_open(self.expanded.contains(LIVE_THINKING));
         let header = if self.work_line_host() == Some(LIVE_THINKING) {
-            self.work_line_header(LIVE_THINKING, open, &[], cx)
+            self.work_line_header(LIVE_THINKING, LIVE_THINKING.to_owned(), open, &[], cx)
         } else {
             let working = self.chat.state.state == "working";
             let pulse_slot = (working && !self.in_tab_preview)
@@ -642,7 +641,7 @@ impl Hangar {
             .children(clock));
 
         let spread = block || !appearance::conversation_beta();
-        let header = if hosts_work_line { self.work_line_header(row, open, &done, cx) } else { Button::new(SharedString::from(format!("capsule-{row}")))
+        let header = if hosts_work_line { self.work_line_header(row, row.to_owned(), open, &done, cx) } else { Button::new(SharedString::from(format!("capsule-{row}")))
             .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::text())
                 .hover(theme::hover()).active(theme::hover()))
             .w_full().h_auto().px(px(4.)).py(px(if block { 2. } else { 5. })).rounded(px(8.)).toggled(open)
@@ -683,7 +682,6 @@ impl Hangar {
             if summary.actions == 0 {
                 return self.render_thoughts_only_body(row, parts, absorbed_live, cx);
             }
-            let has_both = summary.thoughts > 0 && summary.actions > 0;
             let visible: Vec<Tool> = parts.iter().copied().filter(|&t| {
                 let ev = &self.chat.events[t.call];
                 if ev.kind == "thinking" {
@@ -696,43 +694,7 @@ impl Hangar {
             }).collect();
 
             let thought_count = summary.thoughts + usize::from(absorbed_live);
-            let mut toolbar = div().pl(px(34.)).pr(px(4.)).flex().items_center().justify_between().gap(px(8.)).flex_wrap();
-            if has_both {
-                let total = thought_count + summary.actions;
-                let tabs = [
-                    (CapsuleFilter::All, tr("capsule_tab_all"), total),
-                    (CapsuleFilter::Actions, tr("capsule_tab_actions"), summary.actions),
-                    (CapsuleFilter::Thoughts, tr("capsule_tab_thoughts"), thought_count),
-                ];
-                let mut tab_bar = div().flex().items_center().gap(px(4.));
-                for (tab_filter, label, count) in tabs {
-                    let active = filter == tab_filter;
-                    let row_key = row.to_owned();
-                    tab_bar = tab_bar.child(Button::new(SharedString::from(format!("capsule-tab-{row}-{tab_filter:?}")))
-                        .custom(ButtonCustomVariant::new(cx)
-                            .color(if active { theme::hover() } else { transparent_black() })
-                            .foreground(if active { theme::text() } else { theme::muted() })
-                            .hover(theme::hover()).active(theme::hover()))
-                        .h(px(24.)).px(px(9.)).rounded(px(6.)).toggled(active)
-                        .child(div().flex().items_center().gap(px(5.)).text_size(px(12.))
-                            .font_weight(if active { FontWeight::MEDIUM } else { FontWeight::NORMAL })
-                            .child(label)
-                            .child(div().font_family(theme::CODE_MONO).text_size(px(11.)).text_color(theme::faint())
-                                .child(count.to_string())))
-                        .on_click(cx.listener(move |this, _, _, cx| this.set_capsule_filter(row_key.clone(), tab_filter, cx))));
-                }
-                toolbar = toolbar.child(tab_bar);
-            } else {
-                toolbar = toolbar.child(div());
-            }
-
-            if thought_count > 0 {
-                toolbar = toolbar.child(CopyReasoningButton {
-                    id: SharedString::from(format!("capsule-copy-{row}")),
-                    hangar: cx.entity(),
-                    row: row.to_owned(),
-                });
-            }
+            let toolbar = self.capsule_toolbar(row, filter, &summary, thought_count, cx).pl(px(34.)).pr(px(4.));
 
             let show_live_step = absorbed_live && matches!(filter, CapsuleFilter::All | CapsuleFilter::Thoughts);
             // Ações seguidas do mesmo tipo numa linha só: a que chega depois só muda a contagem e o alvo da linha.
@@ -792,32 +754,11 @@ impl Hangar {
                 steps = steps.child(step);
             }
             if show_live_step {
-                let live_slice = {
-                    let text = &self.chat.live_thinking;
-                    let start = text.char_indices().rev().nth(LIVE_THINKING_TAIL).map(|(i, _)| i).unwrap_or(0);
-                    text[start..].to_owned()
-                };
-                let view = self.text_view(&format!("{row}:live-thought"), row, safe_markdown(&live_slice), cx);
-                let live_len = self.chat.live_thinking.len() as u64;
-                let live_handle = self.capsule_scroll_handle(&format!("live-step:{row}"), row, live_len, true);
-                let live_title = div().min_w_0().truncate().text_size(px(12.8)).font_weight(FontWeight::MEDIUM).text_color(theme::muted())
-                    .child(tr("beta_thinking_label"));
-                let content = div().flex_1().min_w_0().flex().flex_col().gap(px(4.))
-                    .child(live_title)
-                    .child(div().relative()
-                        .child(stop_wheel_when_scrollable(
-                            div().id(SharedString::from(format!("capsule-live-step-{row}")))
-                                .pr(scroll_gutter()).max_h(px(thought_max_height(BEFORE_THEMES_LIVE_THOUGHT_MAX_H))).overflow_y_scroll().track_scroll(&live_handle)
-                                .child(chat_text(&view, cx).text_size(thought_text_size(12.8)).text_color(theme::text())),
-                            live_handle.clone(),
-                        ))
-                        .child(div().absolute().inset_0().child(Scrollbar::vertical(&live_handle)
-                            .id(SharedString::from(format!("capsule-live-step-sb-{row}"))).mode(ScrollbarMode::Scrolling))));
-                steps = steps.child(timeline_step(true, thought_node(), content));
+                steps = steps.child(self.render_live_step(row, cx));
             }
 
             div().pt(px(4.)).pb(px(4.)).flex().flex_col().gap(px(8.))
-                .when(has_both || thought_count > 0, |el| el.child(toolbar))
+                .when(thought_count > 0, |el| el.child(toolbar))
                 .child(steps)
         });
 
@@ -841,6 +782,74 @@ impl Hangar {
             .children(body)
             .children(sent_outside)
             .into_any_element()
+    }
+
+    /// As abas (com pensamento e ação no mesmo bloco) e o "Copiar raciocínio" do bloco aberto.
+    pub(super) fn capsule_toolbar(&self, row: &str, filter: CapsuleFilter, summary: &CapsuleSummary, thought_count: usize, cx: &mut Context<Self>) -> Div {
+        let mut toolbar = div().flex().items_center().justify_between().gap(px(8.)).flex_wrap();
+        if summary.thoughts > 0 && summary.actions > 0 {
+            let total = thought_count + summary.actions;
+            let tabs = [
+                (CapsuleFilter::All, tr("capsule_tab_all"), total),
+                (CapsuleFilter::Actions, tr("capsule_tab_actions"), summary.actions),
+                (CapsuleFilter::Thoughts, tr("capsule_tab_thoughts"), thought_count),
+            ];
+            let mut tab_bar = div().flex().items_center().gap(px(4.));
+            for (tab_filter, label, count) in tabs {
+                let active = filter == tab_filter;
+                let row_key = row.to_owned();
+                tab_bar = tab_bar.child(Button::new(SharedString::from(format!("capsule-tab-{row}-{tab_filter:?}")))
+                    .custom(ButtonCustomVariant::new(cx)
+                        .color(if active { theme::hover() } else { transparent_black() })
+                        .foreground(if active { theme::text() } else { theme::muted() })
+                        .hover(theme::hover()).active(theme::hover()))
+                    .h(px(24.)).px(px(9.)).rounded(px(6.)).toggled(active)
+                    .child(div().flex().items_center().gap(px(5.)).text_size(px(12.))
+                        .font_weight(if active { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                        .child(label)
+                        .child(div().font_family(theme::CODE_MONO).text_size(px(11.)).text_color(theme::faint())
+                            .child(count.to_string())))
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_capsule_filter(row_key.clone(), tab_filter, cx))));
+            }
+            toolbar = toolbar.child(tab_bar);
+        } else {
+            toolbar = toolbar.child(div());
+        }
+
+        if thought_count > 0 {
+            toolbar = toolbar.child(CopyReasoningButton {
+                id: SharedString::from(format!("capsule-copy-{row}")),
+                hangar: cx.entity(),
+                row: row.to_owned(),
+            });
+        }
+        toolbar
+    }
+
+    /// O pensamento que chega agora, como o último passo do trecho.
+    pub(super) fn render_live_step(&mut self, row: &str, cx: &mut Context<Self>) -> Div {
+        let live_slice = {
+            let text = &self.chat.live_thinking;
+            let start = text.char_indices().rev().nth(LIVE_THINKING_TAIL).map(|(i, _)| i).unwrap_or(0);
+            text[start..].to_owned()
+        };
+        let view = self.text_view(&format!("{row}:live-thought"), row, safe_markdown(&live_slice), cx);
+        let live_len = self.chat.live_thinking.len() as u64;
+        let live_handle = self.capsule_scroll_handle(&format!("live-step:{row}"), row, live_len, true);
+        let live_title = div().min_w_0().truncate().text_size(px(12.8)).font_weight(FontWeight::MEDIUM).text_color(theme::muted())
+            .child(tr("beta_thinking_label"));
+        let content = div().flex_1().min_w_0().flex().flex_col().gap(px(4.))
+            .child(live_title)
+            .child(div().relative()
+                .child(stop_wheel_when_scrollable(
+                    div().id(SharedString::from(format!("capsule-live-step-{row}")))
+                        .pr(scroll_gutter()).max_h(px(thought_max_height(BEFORE_THEMES_LIVE_THOUGHT_MAX_H))).overflow_y_scroll().track_scroll(&live_handle)
+                        .child(chat_text(&view, cx).text_size(thought_text_size(12.8)).text_color(theme::text())),
+                    live_handle.clone(),
+                ))
+                .child(div().absolute().inset_0().child(Scrollbar::vertical(&live_handle)
+                    .id(SharedString::from(format!("capsule-live-step-sb-{row}"))).mode(ScrollbarMode::Scrolling))));
+        timeline_step(true, thought_node(), content)
     }
 
     /// Grupo só de pensamentos (sem ferramentas): abre direto em `theme::text()` rolável (~10 últimas linhas).
@@ -939,7 +948,7 @@ impl Hangar {
         timeline_step(last, tool_node(first_name.as_deref(), first_updated, failed), content)
     }
 
-    fn render_capsule_step(&mut self, tool: Tool, row: &str, start_ts: Option<f64>, last: bool, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_capsule_step(&mut self, tool: Tool, row: &str, start_ts: Option<f64>, last: bool, cx: &mut Context<Self>) -> Div {
         let ev = &self.chat.events[tool.call];
         let step_ts = format_step_offset(start_ts, ev.ts);
         if ev.kind == "thinking" {

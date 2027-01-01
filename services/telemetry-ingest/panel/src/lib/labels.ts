@@ -85,7 +85,7 @@ export const SETTING_VALUES: Record<string, string> = { on: "ligado", off: "desl
   attached: "colados", floating: "soltos", classic: "clássico", neutral: "neutra", plain: "liso", texture: "textura", aurora: "luz no canto",
   image: "imagem", none: "nenhum", dither: "pontilhado", ascii: "ASCII", halftone: "retícula", scanlines: "linhas de TV", window: "janela",
   glass: "vidro", opaque: "opaco", text: "texto", sheet: "folha", system: "do sistema", mono: "monoespaçada", custom: "outra instalada",
-  jetbrains_mono: "JetBrains Mono", small: "menor", normal: "de fábrica", large: "maior", chips: "chips", tree: "árvore", terminal: "terminal",
+  jetbrains_mono: "JetBrains Mono", small: "menor", normal: "de fábrica", large: "maior", chips: "chips", tree: "árvore", terminal: "terminal", steps: "etapas",
   claude_desktop: "Claude Desktop", search: "só buscas", all: "todas", accent: "cor de destaque", amber: "âmbar", queue: "fila",
   direct: "direto", jev: "Jev escolhe", conversation: "na conversa", tabs: "abas em cima", bottom_tabs: "abas embaixo",
   conversations: "conversas", sidebar: "barra lateral", full: "inteira", content: "do conteúdo", project: "projeto", machine: "máquina",

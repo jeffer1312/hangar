@@ -279,6 +279,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   altura da linha não pode depender das vizinhas: a lista é virtual e não mede de novo quando elas mudam; só o arredondamento das pontas
   depende. A faixa acima da caixa de mensagem usa o mesmo tom e encaixa atrás dela (`bar_tucked`). Nada disso vale para quem ficou no
   visual anterior (`before_themes`). [Motivo](#trabalho-do-agente-num-tom-só-na-conversa-31122026).
+- **No estilo Etapas (`ToolLook::Steps`, `app/steps_look.rs`), cada etapa diz em palavras o que foi feito, e nunca mostra código como nome.**
+  Bloco com pensamento mantém "Pensou N×", as abas e o "Copiar raciocínio", iguais aos do Claude e da Árvore. Resultado que é dado vira campos
+  (`app/readable.rs`), sempre com o original a um clique. Edição, memória, arquivo, pergunta e permissão abrem nos visualizadores de todos os
+  estilos. [Motivo](#estilo-etapas-na-conversa-do-computador-01012027).
 - **O rodapé da conversa é uma linha só: branch, revisão, contexto e conta** (`lean_composer`). Item novo entra no "+" da caixa (o que vai na
   mensagem), no "⋯" (o que abre um painel) ou no cartão do anel de contexto (medida da sessão); na linha, só enquanto pede atenção. Nota, grupo,
   mods, tarefas e agentes dividem a bandeja acima da caixa. Central, conversa nova, prévias e o visual anterior ficam fora.
@@ -475,6 +479,12 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   app); tela nova com campo embaixo, ou folha nativa nova, entra em `voiceOrbPlace`. Só o `useVoiceOrbDirector` decide estado e
   viagens, e só ele chama o `useVoiceDeed` (`voiceDeed.ts`), que cuida da luz, da linha acesa e do "certo". Linha de sessão nova usa `useVoiceRow` e `VoiceRowMark`, senão a luz não a acha. Forma parada não pede quadro.
   [Motivo](#orbe-da-voz-31122026).
+- **Visor de imagem e vídeo, e a tela cheia do vídeo, abrem em `RootLayer` (`mobile/src/ui/RootLayer.tsx`), não em `Modal`.** No Android o Modal é outra janela e
+  não obedece às barras escondidas do app. Folha `Sheet` fica por cima dessa camada: visor aberto de dentro de uma não apareceria.
+  [Motivo](#vídeo-e-antes-e-depois-no-celular-01012027).
+- **Arrasto dentro do cartão de página da conversa é reconhecido pelo app, não pela página** (`curtainGesture.ts`): o aviso da página chega
+  depois de a rolagem da lista já ter tomado o dedo. Na tela cheia, sem lista em volta, a página cuida dele.
+  [Motivo](#vídeo-e-antes-e-depois-no-celular-01012027).
 
 ### Navegador embutido
 
@@ -4131,6 +4141,21 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
   prévia da aba, que não tem a pílula.
 - **Sem prova ainda.** Clique e ponteiro, fundo com imagem e os visuais Chips, Claude Desktop e Árvore não foram vistos no app.
 
+## Estilo Etapas na conversa do computador (01/01/2027)
+
+- **Pedido.** O dono quer menos estilos de conversa e um padrão mais bonito e legível para quem não programa. O Etapas entrou ao lado dos
+  outros, sem mudar quem já escolheu um; a retirada dos demais fica para depois do uso dele. O Terminal não muda.
+- **Como se escolheu.** Ele montou a conversa peça por peça num protótipo e aprovou o resultado no app, com vídeo sobre conversas reais.
+- **A estrutura é a do Claude e da Árvore.** A primeira versão trocou "Pensou N×" por "Trabalhou por X" e tirou as abas e o "Copiar
+  raciocínio". Ele reprovou: a contagem diz quanto o agente pensou. Bloco sem pensamento é que mostra a duração no título.
+- **Resultado em campos.** JSON vira campos com nome, também quando o comando escreve texto antes ou depois dele (`exit=0`). O original
+  fica em "Ver dados originais", porque a conversão omite campo vazio e corta lista longa.
+- **Descartado.** Mostrar a primeira linha do script como nome da etapa: não diz nada a quem não programa.
+- **Só no computador.** O celular ficou de fora a pedido dele.
+- **Codex.** O servidor só reconhece o comando e o patch escritos entre aspas duplas dentro da chamada. Nos outros formatos chega só o código: o
+  Etapas mostra "Rodou um script" e tira dele o nome dos arquivos, mas a contagem de linhas pode faltar.
+- **Sem prova ainda.** Cartão da lista de tarefas, pensamento aberto por padrão, o texto copiado e Windows.
+
 ## Folha única como opção, e paleta nova do Claro (30/12/2026)
 
 - **Pedido.** O dono achou o tema Claro sem contraste e amador, e a animação da marca sem cor nele. Trocar só as cores não bastou: ele
@@ -4196,3 +4221,25 @@ por estado. No computador, dois lugares com encaixe no mais perto.
   que não salvou): sem isso a orbe ficava no "!" até o fim.
 - **Prova.** No Linux, o app aberto numa chamada de verdade: estados, luz, mudo, arraste entre os dois lugares e encerrar. Sem prova no
   Windows, no macOS e num celular de verdade.
+
+## Vídeo e antes e depois no celular (01/01/2027)
+
+Relatos do dono no mesmo dia, com vídeo do aparelho (Android).
+
+- **A tela apagava com o vídeo tocando.** O `expo-video` 57.0.5 marca "tela acesa" só nas vistas que existem quando o vídeo começa a tocar
+  (`VideoManager.applyKeepAwake`). A da tela cheia nasce com ele tocando. `keepScreenOn` desliga e liga a propriedade no primeiro
+  quadro de cada vista, e a marca é refeita. Medido num emulador com a tela em 15 s: sem isso apagou antes de 12 s; com isso,
+  acesa aos 36 s.
+- **As barras do Android ficavam na tela cheia.** O Modal do React Native copia as barras da janela do app só ao abrir, e a ordem de esconder
+  vinha depois e só para a de cima. Com o visor já num Modal, nem a ordem antes resolveria: quem manda nas barras é a janela em foco. Visor e
+  tela cheia passaram para uma camada da janela do app, e o `react-native-edge-to-edge` esconde as duas. As margens também passam a
+  ser as da tela deitada.
+- **Zoom.** A pinça corre contra o toque (`Gesture.Race`): uma pinça rápida contava como toque e trazia os controles de volta. O arrasto
+  de um dedo só liga com zoom.
+- **Cortina do antes e depois.** A página diz onde está cada cortina (`ui/compare-stages`), e o app pega o dedo no primeiro toque na
+  linha. Segurar a rolagem por aviso da página foi testado e perdia nos arrastos rápidos e inclinados. Fora da linha, o dedo que desce rola a
+  conversa.
+- **Lado a lado é o padrão no toque** (`pointer: coarse`) e até 480 px de largura, para a altura que o servidor mede ser a do celular, com um botão por página. A escolha fica no aparelho (`compareMode.ts`) e vale para
+  todas as páginas e para a tela cheia; ela vai no documento, porque aplicada depois de carregar mudava a altura do cartão. Página publicada antes desta mudança continua como foi gravada.
+- **Prova.** Emulador Android 15 com botões de navegação: pinça, arrasto com zoom, barras, voltar, tela acesa, seis arrastos
+  inclinados na cortina e a escolha ao expandir. **Não visto no iPhone.**
