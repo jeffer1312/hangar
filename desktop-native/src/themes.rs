@@ -192,7 +192,12 @@ pub fn customized(a: &Appearance) -> bool {
 pub(crate) fn customized_since(a: &Appearance, base: Option<&Appearance>) -> bool {
     match base.filter(|base| active_id(base) == active_id(a)) {
         Some(base) => base != a,
-        None => find(active_id(a)).is_some_and(|theme| applied(&theme, *a) != *a),
+        None => find(active_id(a)).is_some_and(|theme| {
+            let mut next = applied(&theme, *a);
+            // O Claro já ligou o Terminal: quem o escolheu naquela época não personalizou nada.
+            if theme.id == "claro" && a.tool_look == appearance::ToolLook::Terminal { next.tool_look = a.tool_look; }
+            next != *a
+        }),
     }
 }
 
@@ -489,6 +494,8 @@ mod tests {
         assert_eq!(claro.tool_look, ToolLook::Steps);
         assert_eq!(applied(builtin::get("dark").unwrap(), claro).tool_look, ToolLook::Terminal);
         assert_eq!(applied(builtin::get(builtin::CLASSIC).unwrap(), claro).tool_look, ToolLook::Classic);
+        assert!(!customized_since(&Appearance { tool_look: ToolLook::Terminal, ..claro }, None), "estilo que o Claro ligava antes");
+        assert!(customized_since(&Appearance { tool_look: ToolLook::Chips, ..claro }, None));
     }
 
     #[test]
