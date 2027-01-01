@@ -219,8 +219,9 @@ impl Work<'_> {
         let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
         let (out, err) = (child.stdout.take(), child.stderr.take());
         let seen = Mutex::new(Seen::default());
+        let compiles_later = eligible::runs_doctests(&self.order.request.argv);
         let note = |line: &str| {
-            if line.trim_start().starts_with("Finished `") { turn.lock().unwrap_or_else(PoisonError::into_inner).take(); }
+            if !compiles_later && line.trim_start().starts_with("Finished `") { turn.lock().unwrap_or_else(PoisonError::into_inner).take(); }
             seen.lock().unwrap_or_else(PoisonError::into_inner).note(line);
         };
         let (ended, copied) = thread::scope(|scope| {

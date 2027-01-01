@@ -187,7 +187,6 @@ enum End {
 
 /// Quem lia a saída fechou: o que o shell daria a um comando daqui.
 const SIGPIPE: i32 = 13;
-const SIGINT: i32 = 2;
 
 async fn run(outgoing: &Outgoing, server: &Server) -> ExitCode {
     let request = &outgoing.request;
@@ -223,10 +222,14 @@ async fn run(outgoing: &Outgoing, server: &Server) -> ExitCode {
         }
         End::Home(reason, text) => {
             // A resposta pode ter se perdido com o pedido chegando: lá o contato se renova e o comando seguiria junto com o daqui.
-            if reason == Some(FailReason::LostContact) { server.cancel(outgoing).await; }
             entry.reason = reason;
-            eprintln!("hangar: {text}; rodando aqui");
-            repeat(&request.argv, &mut signals, &mut entry).await
+            let stopped = if reason == Some(FailReason::LostContact) {
+                tokio::select! { () = server.cancel(outgoing) => None, signal = signals.next() => Some(signal) }
+            } else { None };
+            if let Some(signal) = stopped { 128 + signal } else {
+                eprintln!("hangar: {text}; rodando aqui");
+                repeat(&request.argv, &mut signals, &mut entry).await
+            }
         }
     };
     if let Err(error) = history::append(&std::env::home_dir().unwrap_or_default(), &entry) {
@@ -348,8 +351,7 @@ async fn repeat(argv: &[String], signals: &mut Signals, entry: &mut Entry) -> i3
     let status = loop {
         tokio::select! {
             status = child.wait() => break status,
-            // O Ctrl+C do terminal já chega ao filho, que está no mesmo grupo.
-            signal = signals.next() => if signal != SIGINT { forward(&child, signal) },
+            signal = signals.next() => forward(&child, signal),
         }
     };
     let code = match status { Ok(status) => hangar_remote_run::exit_code(status), Err(error) => { eprintln!("hangar: {error}"); 1 } };
@@ -359,6 +361,9 @@ async fn repeat(argv: &[String], signals: &mut Signals, entry: &mut Entry) -> i3
 
 #[cfg(unix)]
 fn forward(child: &tokio::process::Child, signal: i32) {
+    // O Ctrl+C do terminal já chega ao filho, que está no mesmo grupo: dois encerram os testes à força.
+    // SAFETY: as duas só consultam o grupo de processos.
+    if signal == libc::SIGINT && (0..3).any(|fd| unsafe { libc::tcgetpgrp(fd) == libc::getpgrp() }) { return; }
     let Some(pid) = child.id().and_then(|pid| i32::try_from(pid).ok()) else { return };
     // SAFETY: só envia um sinal; o filho ainda não foi recolhido, e o pid é dele.
     unsafe { libc::kill(pid, signal) };
