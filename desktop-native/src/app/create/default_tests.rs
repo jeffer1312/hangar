@@ -375,3 +375,147 @@ fn pair_new_worktree_branch_is_the_accept_name_normalized(cx: &mut TestAppContex
         assert_eq!(dialog.pair_body("***", cx)["branch"], json!("sessao"));
     }));
 }
+
+/// A cópia nova parte da principal do remoto, dita sem ele, e a base que a pessoa escolheu não é trocada.
+#[::gpui::test]
+fn a_new_copy_shows_where_it_starts_from_and_keeps_the_chosen_base(cx: &mut TestAppContext) {
+    let (view, cx) = dialog(cx);
+    cx.update(|_, cx| view.update(cx, |dialog, _| {
+        let checkout = |main: &str| serde_json::from_value::<Checkout>(json!({"current": "dev", "branches": ["dev", "main"], "remotes": [], "dirty": false, "main_base": main})).unwrap();
+        dialog.checkout.set(Ok(Some(checkout("origin/main"))));
+        assert_eq!(dialog.place_key(), menu_stage::HERE);
+        dialog.new_branch = true;
+        assert_eq!(dialog.place_key(), menu_stage::NEW);
+        assert_eq!((dialog.chosen_base().as_str(), dialog.base_shown().as_str()), ("origin/main", "main"));
+        assert_eq!(dialog.place_label(open_branch), Some(tr_shared("new_chat_pill_copy", &[("branch", "main")])));
+        dialog.base = "dev".into();
+        dialog.checkout.set(Ok(Some(checkout("origin/trunk"))));
+        assert_eq!((dialog.chosen_base().as_str(), dialog.base_shown().as_str()), ("dev", "dev"));
+        (dialog.new_branch, dialog.existing) = (false, Some("/wt/copia".into()));
+        assert_eq!(dialog.place_key(), "/wt/copia");
+    }));
+}
+
+/// A escolha fecha o menu depois do desenho dela; sem movimento, ou sem mudança, na hora. Voltar a mexer cancela o fechamento.
+#[::gpui::test]
+fn a_menu_closes_after_its_choice_and_at_once_without_motion(cx: &mut TestAppContext) {
+    let (view, cx) = dialog(cx);
+    let choose = |changed: bool, still: bool, cx: &mut VisualTestContext| cx.update(|_, cx| {
+        cx.set_reduce_motion(still);
+        view.update(cx, |dialog, cx| {
+            dialog.menu.set(Some(Menu::Account));
+            dialog.settle_menu(changed, menu_stage::ACCOUNT_HOLD, cx);
+            dialog.menu.get()
+        })
+    });
+    assert_eq!(choose(true, true, cx), None);
+    assert_eq!(choose(false, false, cx), None);
+    assert_eq!(choose(true, false, cx), Some(Menu::Account));
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    assert_eq!(cx.update(|_, cx| view.read(cx).menu.get()), None);
+    choose(true, false, cx);
+    cx.update(|_, cx| view.update(cx, |dialog, _| dialog.motion.stay()));
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    assert_eq!(cx.update(|_, cx| view.read(cx).menu.get()), Some(Menu::Account));
+}
+
+/// Escolher a pasta no menu o deixa à vista até o caminho chegar nela; escolher a que já valia fecha na hora.
+#[::gpui::test]
+fn a_folder_picked_in_the_menu_lands_before_the_menu_closes(cx: &mut TestAppContext) {
+    let (view, cx) = pair_dialog(cx);
+    let pick = |path: &str, cx: &mut VisualTestContext| cx.update(|window, cx| {
+        cx.set_reduce_motion(false);
+        view.update(cx, |dialog, cx| {
+            dialog.menu.set(Some(Menu::Folder));
+            dialog.folder_event(&FolderPickerEvent::Picked(path.to_owned()), window, cx);
+            (dialog.picked.clone(), dialog.menu.get(), dialog.motion.landing().map(str::to_owned))
+        })
+    });
+    assert_eq!(pick("/r/app", cx), (Some("/r/app".into()), Some(Menu::Folder), Some("/r/app".into())));
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    assert_eq!(cx.update(|_, cx| view.read(cx).menu.get()), None);
+    assert_eq!(pick("/r/app", cx).1, None);
+}
+
+/// O nome automático da branch no compacto acompanha as sessões, as branches e a pasta: cada uma muda o que já está tomado.
+#[::gpui::test]
+fn the_automatic_branch_name_follows_what_it_is_made_of(cx: &mut TestAppContext) {
+    let (view, cx) = dialog(cx);
+    cx.update(|_, cx| view.update(cx, |dialog, cx| {
+        (dialog.compact, dialog.picked) = (true, Some("/r/app".into()));
+        assert_eq!(dialog.wanted_branch(cx), "app");
+        dialog.sessions.set(Ok(vec![SessionInfo { name: "app".into(), ..Default::default() }]));
+        assert_eq!(dialog.wanted_branch(cx), "app-2");
+        dialog.checkout.set(Ok(Some(serde_json::from_value(json!({"current": "main", "branches": ["main", "app-2"], "remotes": [], "dirty": false})).unwrap())));
+        assert_eq!(dialog.wanted_branch(cx), "app-3");
+        dialog.picked = Some("/r/web".into());
+        assert_eq!(dialog.wanted_branch(cx), "web");
+    }));
+}
+
+/// A principal só é "atualizada agora" depois de um fetch ou pull que deu certo nesta abertura: a data do último fetch, aqui sempre
+/// recente, muda também quando ele falha.
+#[::gpui::test]
+fn the_main_branch_is_fresh_only_after_a_read_that_worked_in_this_opening(cx: &mut TestAppContext) {
+    let (view, cx) = dialog(cx);
+    cx.update(|window, cx| view.update(cx, |dialog, cx| {
+        let status = || json!({"repo": true, "current": "main", "upstream": "origin/main", "last_fetch": 9e15});
+        dialog.picked = Some("/r/app".into());
+        dialog.receive(CreateReply::Git(0, Ok(status())), window, cx);
+        assert!(!dialog.fetched_now());
+        dialog.receive(CreateReply::GitDone(folder_git::GitAction::Fetch, String::new(), Err(Failure::local("fixture-error"))), window, cx);
+        assert!(!dialog.fetched_now(), "o fetch falhou");
+        dialog.receive(CreateReply::GitDone(folder_git::GitAction::Refresh, String::new(), Err(Failure::local("fixture-error"))), window, cx);
+        assert!(!dialog.fetched_now(), "o fetch automático falhou");
+        assert_eq!(dialog.git_label(), Some((tr("folder_git_label"), false)), "sem ler as remotas, nada de dizer que está em dia");
+        dialog.receive(CreateReply::GitDone(folder_git::GitAction::Fetch, String::new(), Ok(status())), window, cx);
+        assert!(dialog.fetched_now());
+        assert_eq!(dialog.git_label(), Some((tr("folder_git_up_to_date"), false)));
+        dialog.git_opened(cx);
+        assert!(!dialog.fetched_now(), "outra abertura do menu");
+        dialog.receive(CreateReply::GitDone(folder_git::GitAction::Pull, String::new(), Ok(status())), window, cx);
+        assert!(dialog.fetched_now());
+    }));
+}
+
+/// O menu de onde o agente trabalha sozinho na janela.
+struct PlaceMenu(Entity<NewSession>);
+
+impl Render for PlaceMenu {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().w(px(430.)).child(self.0.update(cx, |dialog, cx| dialog.render_stage_menu(Menu::Branch, px(600.), cx)))
+    }
+}
+
+/// A leitura do Git e o fetch pedido que falham aparecem no começo do menu, sem entrar em "Git desta pasta", e saem quando dão certo; o
+/// fetch que o menu faz sozinho falha calado.
+#[::gpui::test]
+fn a_failed_git_read_shows_where_the_place_menu_opens(cx: &mut TestAppContext) {
+    let (view, cx) = dialog(cx);
+    cx.update(|window, cx| {
+        cx.set_reduce_motion(true);
+        view.update(cx, |dialog, _| {
+            dialog.picked = Some("/r/app".into());
+            dialog.checkout.set(Ok(Some(serde_json::from_value(json!({"current": "main", "branches": ["main"], "remotes": [], "dirty": false})).unwrap())));
+        });
+        let host = cx.new(|_| PlaceMenu(view.clone()));
+        window.replace_root(cx, |window, cx| gpui_kit::component::Root::new(host, window, cx));
+    });
+    let mut warned = |reply: CreateReply| {
+        cx.update(|window, cx| view.update(cx, |dialog, cx| { dialog.receive(reply, window, cx); }));
+        cx.update(|window, cx| { let _ = window.draw(cx); });
+        (cx.debug_bounds("new-chat-git-warning").is_some(), cx.update(|_, cx| view.read(cx).git_warning()))
+    };
+    let failure = || Failure::local("fixture-error");
+    let status = || json!({"repo": true, "current": "main"});
+    let (shown, text) = warned(CreateReply::Git(0, Err(failure())));
+    assert!(shown && text.is_some_and(|text| text.contains("fixture-error")));
+    assert_eq!(warned(CreateReply::Git(0, Ok(status()))), (false, None));
+    assert_eq!(warned(CreateReply::GitDone(folder_git::GitAction::Refresh, String::new(), Err(failure()))), (false, None));
+    let (shown, text) = warned(CreateReply::GitDone(folder_git::GitAction::Fetch, String::new(), Err(failure())));
+    assert!(shown && text.is_some_and(|text| text.contains("fixture-error")));
+    assert_eq!(warned(CreateReply::GitDone(folder_git::GitAction::Fetch, String::new(), Ok(status()))), (false, None));
+}

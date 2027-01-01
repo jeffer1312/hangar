@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { AccessibilityInfo, ActivityIndicator, AppState, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { AccessibilityInfo, ActivityIndicator, AppState, Keyboard, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import Animated, {
   Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withDelay, withSpring, withTiming,
 } from 'react-native-reanimated';
@@ -39,6 +39,7 @@ import {
   useNewConversation, type NewConversationInput,
 } from '../../stores/newConversation';
 import { voiceLength, voiceToSend } from '../../stores/voiceRequest';
+import { ChoiceSheet, useLeave, type Leave } from './ChoiceSheet';
 import { HomeIntroMark, HomeQuietMark } from './HomeAmbient';
 import { useDictatedField } from './useDictatedField';
 import { useHomeDictation } from './useHomeDictation';
@@ -64,8 +65,8 @@ type Props = {
   destination: ReactNode;
   destinationPending: boolean;
   providerLabel: string;
-  // Painel de pastas da pílula; `close` fecha o painel depois da escolha final.
-  folderPanel: (close: () => void) => ReactNode;
+  // Menu de pastas do título; `leave` fecha a folha depois da escolha final, passada a animação dela.
+  folderPanel: (leave: Leave) => ReactNode;
   // Título acima da caixa, com a pasta tocável ("O que vamos fazer em [pasta]?").
   topPills: (openFolder: (opener: View | null) => void) => ReactNode;
   // Onde o agente trabalha, conta e terminal, numa linha acima da caixa.
@@ -156,8 +157,8 @@ export function NewConversation({
   const [sheet, setSheet] = useState<'folder' | 'resume' | null>(null);
   const resumeAnchor = useRef<View>(null);
   const sheetOpener = useRef<View | null>(null);
-  // O painel de pasta sobe da linha acima da caixa, não do título no meio da tela: dali cabem várias pastas.
-  const folderAnchor = useRef<View>(null);
+  // A folha de pasta fica com o seletor dela até terminar de descer; só então o do meio da tela volta, e nunca há dois.
+  const [folderUp, setFolderUp] = useState(false);
   // Enviar só depois de ler a tentativa gravada: antes disso um toque poderia seguir a antiga.
   const [restored, setRestored] = useState(false);
   const mounted = useRef(true);
@@ -393,9 +394,11 @@ export function NewConversation({
 
   const openSheet = (kind: 'folder' | 'resume', opener: View | null) => {
     sheetOpener.current = opener;
+    if (kind === 'folder') { Keyboard.dismiss(); setFolderUp(true); }
     setSheet(kind);
   };
   const closeSheet = useCallback(() => setSheet(null), []);
+  const leaveFolder = useLeave(sheet === 'folder', closeSheet);
   const onSheetDismiss = () => {
     closeSheet();
     if (mounted.current && sheetOpener.current) AccessibilityInfo.sendAccessibilityEvent(sheetOpener.current, 'focus');
@@ -407,9 +410,9 @@ export function NewConversation({
   const canSend = !!body && !blocked && !busy && restored && !pending && !recording && copying === 0 && hasContent;
 
   // Sem pasta escolhida o seletor ocupa o meio; escolhida, o meio fica com o título, como no PC.
-  const showPicker = destinationPending && sheet === null;
+  const showPicker = destinationPending && sheet === null && !folderUp;
   // Sem pasta o título fica colado à caixa, com o seletor no meio; pela pasta pendente, e não pelo
-  // seletor à vista, para a pílula não mudar de lugar com o painel de pasta aberto preso a ela.
+  // seletor à vista, para o título não mudar de lugar atrás da folha de pasta.
   const heroInMiddle = !destinationPending;
   // O teclado abre junto com a tela: o título fica à vista com ele, e o meio rola quando não cabe.
   const hero = (
@@ -538,7 +541,7 @@ export function NewConversation({
       <Animated.View style={[styles.shrink, !home && riseStyle]}>
 
       {optionNotice}
-      <View ref={folderAnchor} collapsable={false} style={styles.optionPills}>{optionPills}</View>
+      <View style={styles.optionPills}>{optionPills}</View>
       {/* Campo em cima, na largura toda; anexo, microfone, chip do provider e Enviar na linha de baixo. */}
       <ComposerBox focused={focused} underBox={theme.base.space[2]} above={fieldTop} popup={!suggesting ? null : <>
         <SessionMentionSuggest {...mentions.list} />
@@ -595,18 +598,9 @@ export function NewConversation({
         <SettingsList items={resume?.entries ?? []} onPick={(id) => { closeSheet(); resume?.onPick(id); }} />
       </AnchoredPanel>
 
-      {/* O menu de pasta do PC (render_compact_folders): painel preso à pílula, como os menus das outras pílulas. */}
-      <AnchoredPanel
-        open={sheet === 'folder'}
-        anchor={folderAnchor.current ?? sheetOpener.current}
-        maxHeightRatio={0.75}
-        onClose={closeSheet}
-        onDismissed={onSheetDismiss}
-        label={m.native_new_chat_folder()}
-        closeLabel={m.native_close()}
-      >
-        {sheet === 'folder' ? folderPanel(closeSheet) : null}
-      </AnchoredPanel>
+      <ChoiceSheet open={sheet === 'folder'} onClose={closeSheet} onDismissed={() => { setFolderUp(false); onSheetDismiss(); }} label={m.native_new_chat_folder()}>
+        {folderPanel(leaveFolder)}
+      </ChoiceSheet>
 
       <DictationStyleMenu open={styleMenuOpen} onClose={() => setStyleMenuOpen(false)} server={server} />
       <AttachSheet

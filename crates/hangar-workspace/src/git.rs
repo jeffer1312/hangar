@@ -6,7 +6,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         Arc, LazyLock, Mutex,
@@ -427,11 +427,57 @@ pub fn branches(cwd: &Path) -> Result<Value> {
 /// A lista da tela: contar atrás e à frente de cada branch pesa em repositório grande, e só a tela usa.
 pub fn branches_with_upstreams(cwd: &Path) -> Result<Value> {
     let mut info = branches(cwd)?;
-    info["upstreams"] = Value::Object(behind_upstreams(cwd)?);
+    let (behind, unpushed) = upstream_gaps(cwd)?;
+    info["upstreams"] = Value::Object(behind);
+    info["unpushed"] = Value::Object(unpushed);
+    info["main_base"] = json!(main_base(cwd));
+    let twins = ambiguous_remotes(cwd, info["remotes"].as_array().map(Vec::as_slice).unwrap_or_default())?;
+    if !twins.is_empty() {
+        info["ambiguous_remotes"] = json!(twins);
+    }
     Ok(info)
 }
-/// Branches locais atrás da própria remota: a worktree nova pode partir da remota sem pull na pasta.
-fn behind_upstreams(cwd: &Path) -> Result<serde_json::Map<String, Value>> {
+/// Os nomes de `remotes` que mais de um remoto tem, com o nome completo de cada um: só o curto não diz de qual partir.
+fn ambiguous_remotes(cwd: &Path, names: &[Value]) -> Result<BTreeMap<String, Vec<String>>> {
+    let out = checked(cwd, &["for-each-ref", "--format=%(refname:lstrip=2)", "refs/remotes"], 409)?;
+    let mut found = BTreeMap::<String, Vec<String>>::new();
+    for full in out.stdout.lines() {
+        if let Some((_, name)) = full.split_once('/')
+            && names.iter().any(|listed| listed == name)
+        {
+            found.entry(name.to_owned()).or_default().push(full.to_owned());
+        }
+    }
+    found.retain(|_, fulls| fulls.len() > 1);
+    Ok(found)
+}
+/// Até quanto a `develop` pode estar parada em relação à principal e ainda ser onde o trabalho entra.
+const DEVELOP_ACTIVE_S: i64 = 30 * 24 * 60 * 60;
+/// De onde um trabalho novo parte: a branch principal do remoto ou a `develop` dele, quando é nela que o trabalho entra.
+/// Não basta comparar a data: uma correção urgente na principal a deixaria na frente da `develop` com trabalho não lançado.
+fn main_base(cwd: &Path) -> Option<String> {
+    let read = |args: &[&str]| command(cwd, args).ok().filter(|out| out.code == 0);
+    let listed = read(&["for-each-ref", "--format=%(refname)%00%(symref)%00%(committerdate:unix)", "refs/remotes/*/HEAD", "refs/remotes/*/develop"])?;
+    let refs: Vec<(&str, &str, i64)> = listed.stdout.lines().filter_map(|line| {
+        let mut fields = line.split('\0');
+        Some((fields.next()?, fields.next()?, fields.next()?.parse().ok()?))
+    }).collect();
+    let remotes = read(&["remote"])?;
+    let remotes: Vec<String> = remotes.stdout.lines().map(str::to_owned).collect();
+    let head = crate::worktrees::main_head(refs.iter().map(|(name, symref, _)| (*name, *symref)), &remotes)?;
+    let remote = head.split_once('/')?.0;
+    let committed = |name: String| refs.iter().find(|(full, ..)| *full == name).map(|(.., at)| *at);
+    let develop = format!("{remote}/develop");
+    let active = committed(format!("refs/remotes/{develop}")).zip(committed(format!("refs/remotes/{remote}/HEAD")))
+        .is_some_and(|(develop, head)| develop + DEVELOP_ACTIVE_S >= head);
+    let unreleased = || read(&["rev-list", "-n", "1", &format!("refs/remotes/{develop}"), &format!("^refs/remotes/{head}"), "--"])
+        .is_some_and(|out| !out.stdout.trim().is_empty());
+    Some(if active && unreleased() { develop } else { head })
+}
+type Gaps = serde_json::Map<String, Value>;
+/// As branches locais atrás da própria remota, de onde a worktree nova pode partir sem pull na pasta, e as que só têm commits
+/// por publicar. Separadas: cliente antigo trata toda entrada de `upstreams` como remota mais nova.
+fn upstream_gaps(cwd: &Path) -> Result<(Gaps, Gaps)> {
     let out = checked(
         cwd,
         &["for-each-ref", "--format=%(refname:short)%00%(upstream)%00%(upstream:track,nobracket)", "refs/heads"],
@@ -440,13 +486,18 @@ fn behind_upstreams(cwd: &Path) -> Result<serde_json::Map<String, Value>> {
     let count = |track: &str, label: &str| {
         track.split(", ").find_map(|part| part.strip_prefix(label)?.parse::<u64>().ok()).unwrap_or(0)
     };
-    Ok(out.stdout.lines().filter_map(|line| {
+    let (mut late, mut unpushed) = (Gaps::new(), Gaps::new());
+    for line in out.stdout.lines() {
         let mut fields = line.split('\0');
-        let (branch, upstream, track) = (fields.next()?, fields.next()?, fields.next()?);
-        let upstream = upstream.strip_prefix("refs/remotes/")?;
-        let behind = count(track, "behind ");
-        (behind > 0).then(|| (branch.to_owned(), json!({"upstream":upstream,"ahead":count(track, "ahead "),"behind":behind})))
-    }).collect())
+        let (Some(branch), Some(upstream), Some(track)) = (fields.next(), fields.next(), fields.next()) else { continue };
+        let Some(upstream) = upstream.strip_prefix("refs/remotes/") else { continue };
+        match (count(track, "ahead "), count(track, "behind ")) {
+            (0, 0) => {}
+            (ahead, 0) => { unpushed.insert(branch.to_owned(), json!({"upstream":upstream,"ahead":ahead})); }
+            (ahead, behind) => { late.insert(branch.to_owned(), json!({"upstream":upstream,"ahead":ahead,"behind":behind})); }
+        }
+    }
+    Ok((late, unpushed))
 }
 /// Branches abertas em outra worktree do repositório (`main`: a pasta principal): o `switch` para elas é recusado pelo git.
 fn elsewhere(cwd: &Path) -> Result<serde_json::Map<String, Value>> {
@@ -598,12 +649,12 @@ fn create_worktree_in(
     // O `local` não vê a branch que divide o nome com uma tag (sai `heads/x`): só a ref diz se ela já existia.
     let had_branch = local_branch(cwd, branch);
     let created = if new_branch {
-        let from = if local.iter().any(|b| b == start.as_str()) {
-            start.clone()
-        } else if let Some(full) = tracking_ref(cwd, &start)? {
-            full
-        } else {
-            remote_ref(cwd, &start)?
+        let from = match (local.iter().any(|b| b == start.as_str()), tracking_ref(cwd, &start)?) {
+            // Uma branch local também pode se chamar `origin/main`: a base sugerida é a do remoto.
+            (true, Some(full)) if main_base(cwd).as_deref() == Some(start.as_str()) => full,
+            (true, _) => start.clone(),
+            (false, Some(full)) => full,
+            (false, None) => remote_ref(cwd, &start)?,
         };
         // Sem --no-track a branch nova herdaria o upstream da base: o pull puxaria a base.
         add_worktree(cwd, &["--no-track", "-b", branch, &text, &from])

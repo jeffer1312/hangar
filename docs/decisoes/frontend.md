@@ -150,6 +150,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Pastas da nova conversa ficam em Configurações › Pastas de projetos**, a primeira página de "Sessões e projetos" nos dois
   apps, e o menu de pastas do nativo leva até ela. Adicionar e tirar valem na hora, por `/api/fs/roots`, sem rascunho nem Salvar;
   a pasta que sumiu do disco aparece avisada, nunca some calada. [Motivo](#pastas-de-projetos-têm-página-própria-27122026).
+- **Pasta, máquina, conta e onde o agente trabalha, na conversa nova, abrem um menu com palco:** o desenho de cima mostra a escolha e se
+  mexe com ela, com as peças da tela da máquina principal (`mainMachine/Stage.tsx` no Expo, `main_machine/stage.rs` no nativo). No celular é
+  folha; onde a tela já é folha, o mesmo conteúdo abre preso à linha. Lista longa (branch de partida, cópias, Git da pasta) é página do
+  mesmo menu, com busca. [Motivo](#menus-da-conversa-nova-com-palco-01012027).
+- **A cópia nova parte da branch principal do remoto (`main_base`), não da branch aberta na pasta**, e a escolha da pessoa nunca é trocada.
+  Sugestões, busca e branches só do remoto saem de `branchChoices` (`packages/core/src/api.ts`), repetida no nativo em `branch_choices`
+  (`create.rs`): as duas mudam juntas. [Motivo](#menus-da-conversa-nova-com-palco-01012027).
 
 ### Desktop nativo
 
@@ -571,6 +578,34 @@ O que os clientes ouvem em `/events`:
   também refaz parser, monitor e prévia via `__reprovider__`, sem esperar os polls de troca de
   arquivo. O drain resolve o adapter na hora. Ao mexer nesse fluxo, leia a
   [evidência de troca de provider](harnesses.md#troca-de-provider-durante-o-sse).
+
+## Menus da conversa nova com palco (01/01/2027)
+
+O dono mostrou o menu "Onde o agente vai trabalhar?" do celular e disse que ele confundia quem é novo. Três causas apareceram na tela:
+
+- **A branch de partida não se achava nem se buscava.** "Parte de" era uma lista aberta dentro do painel, sem busca, só com as branches locais
+  e cortada pela altura do painel.
+- **Cada opção era um texto sem consequência visível.** Nada mostrava que a cópia é outra pasta e que a original fica como está.
+- **O Git da pasta vinha antes da escolha**, com Fetch e Pull no topo de um menu que pergunta outra coisa.
+
+O desenho aprovado, em vídeo do celular e do computador, leva para os menus de onde trabalhar, máquina, conta e pasta o palco da tela da máquina
+principal: o agente vai da pasta até a cópia, a conversa vai até a máquina, cada conta mostra o uso da semana em volta dela, e abrir uma pasta
+acrescenta um quadrado ao caminho. O Git virou uma página, aberta por um botão no pé.
+
+- **Base padrão.** A cópia nova partia da branch aberta na pasta, e um trabalho novo nascia em cima de outro não publicado. O dono escolheu a
+  principal. O servidor a informa em `main_base`: a `HEAD` do remoto ou, quando a `develop` do mesmo remoto tem commit que a principal não
+  tem, a `develop`, que é de onde se parte nos repositórios que a usam. Comparar só a data falhava com uma correção urgente na principal;
+  `develop` parada há mais de 30 dias em relação à principal é abandonada e não vale. Sem remoto ou com servidor antigo, vale a regra anterior (a branch aberta).
+- **A tela diz "main", e o pedido leva "origin/main".** O nome com remoto só importa para o git.
+- **Commit que só existe no computador fica de fora, com aviso.** Como a base é a do remoto, a `main` local com commits por publicar também
+  precisa do aviso. Ela vem em `unpushed`, e não em `upstreams`, que os apps antigos leem como "a remota é mais nova".
+- **Branch que dois remotos têm aparece com o remoto no nome.** `remotes` traz só o nome curto, e com ele a criação recusava a base como
+  ambígua. O servidor manda os nomes completos em `ambiguous_remotes`, fora de `remotes`, que os apps antigos continuam lendo igual.
+- **Falha do Fetch automático não vira aviso.** O menu busca sozinho ao abrir; se falhar, só falta o "atualizada agora". Aviso é para o Fetch
+  ou Pull que a pessoa pediu.
+- **Folha não abre sobre folha no Expo.** Por isso a máquina mora fora do formulário, que remonta quando ela muda, e no formulário de Nova
+  sessão e no aceite de par o menu abre preso à linha.
+- **A escolha vale na hora.** O menu só espera o desenho terminar para fechar (até 1 s); com movimento reduzido fecha no toque.
 
 ## Base do texto da conversa no nativo (30/12/2026)
 

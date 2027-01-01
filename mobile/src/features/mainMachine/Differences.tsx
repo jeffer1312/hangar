@@ -14,7 +14,7 @@ import { useSettingsColors, withAlpha } from '../config/colors';
 import { MachineGroup, MachineRow, type MachineView } from '../machines/MachineRows';
 import { Notice } from '../machines/parts';
 import { doneBody, ProgressCard, undoFailureText, undoneBody, useDecisionRun } from './Decide';
-import { GhostButton, MainButton } from './MainMachineGate';
+import { GhostButton, MainButton } from './Buttons';
 import { openDecision, saveChoice, seenConflicts, tapStates, undoDecision, useMainMachine } from './store';
 
 /** O andamento de todas, do jeito que as telas de Máquinas mostram. */
