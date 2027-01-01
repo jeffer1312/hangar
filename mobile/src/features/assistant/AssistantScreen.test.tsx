@@ -1888,6 +1888,24 @@ it('a rodada que falha depois do envio diz o motivo no balão; o aviso que chega
   await until(() => expect(balloon().textContent).toContain('A rodada falhou: conta sem cota'));
 });
 
+it('a rodada sem novidade tira o balão do trabalho e diz isso, até chegar uma resposta', async () => {
+  withBoard();
+  await mount(); await boardShown();
+  await sendFromBoard();
+  status = { ...status, running: true };
+  await act(async () => applyAssistantEvent('casa', JSON.stringify({ messages_changed: false, open_cards: 0, running: true })));
+  await until(() => expect(balloon().textContent).toContain(m.assistant_board_working()));
+  status = { ...status, running: false };
+  await arrives({ id: 'm10', kind: 'quiet', text: 'Nada novo.' });
+  await until(() => expect(balloon().textContent).toContain('Nada novo.'));
+  expect(balloon().textContent).not.toContain(m.assistant_board_working());
+  await arrives({ id: 'm11', text: 'O vídeo saiu.' });
+  await arrives({ id: 'm12', kind: 'quiet', text: 'Nada novo.' });
+  await until(() => expect(useAssistantSnapshot.getState().chats.casa.messages.at(-1)?.id).toBe('m12'));
+  expect(balloon().textContent).toContain('O vídeo saiu.');
+  expect(balloon().textContent).not.toContain('Nada novo.');
+});
+
 it('a resposta que é só um cartão pede a aprovação no balão, e o toque abre a conversa com ele', async () => {
   withBoard();
   await mount(); await boardShown();

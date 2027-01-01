@@ -4166,7 +4166,8 @@ Assistente (`/api/assistant/look`) e vale em todos os aparelhos.
 - **Toques em fila.** Cada mudança aparece na hora e grava uma por vez. Com 409 `look_changed`, o app relê e repete a mesma mudança sobre a
   aparência nova, uma vez; a mudança é uma função da aparência, e não a lista pronta, para não desfazer a do outro aparelho. Depois de uma falha, ou com a
   aparência só do disco, a máquina é lida antes de qualquer gravação. O "Tentar de novo" não refaz a escolha que outra do mesmo campo já trocou, e o
-  "Voltar ao padrão" ou a peça movida se refazem por baixo do que veio depois.
+  "Voltar ao padrão" ou a peça movida se refazem por baixo do que veio depois. Cada mudança guarda o que a pessoa via no campo: se a máquina traz
+  outro valor ali, foi outro aparelho, e a mudança daqui sai da fila com o aviso dela.
 - **Sessão que espera só some pelo que a pessoa fez.** "Precisa de você" esconde a sessão quando a pergunta dela foi respondida, adiada ou tirada
   neste aparelho, e só enquanto a pergunta e a atividade são as do toque. A hora da pendência fechada não serve: a rodada a fecha bem depois.
 - **Falha sem linha à vista vira aviso do app.** Peça desligada, grupo fechado e folha fechada contam como fora da vista.

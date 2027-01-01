@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { configureApi, moveLookPiece, type AssistantLookView, type Server } from '@hangar/core';
+import { configureApi, moveLookPiece, toggleLookPiece, type AssistantLookView, type Server } from '@hangar/core';
 import { _resetApiEnvForTests } from '../../../../packages/core/src/apiEnv';
 
 const phone = vi.hoisted(() => new Map<string, string>());
@@ -175,6 +175,54 @@ it('a peça movida que falhou se refaz por baixo da que foi movida depois', asyn
   retryAssistantLook(casa);
   await vi.waitFor(() => expect(entry().jobs).toEqual([]));
   expect(entry().view?.look.pieces.map((p) => p.id)).toEqual(['to_open', 'reply', 'needs_you']);
+});
+
+const elsewhere: [string, () => void, Partial<AssistantLookView['look']>][] = [
+  ['a cor', () => changeAssistantLook(casa, 'accent', () => ({ accent: '#ff7a59' })), { accent: '#e86aa6' }],
+  ['o personagem', () => changeAssistantLook(casa, 'character', () => ({ character: 'owl' })), { character: 'robot' }],
+  ['o lugar da peça', moveReplyUp, { pieces: [piece('needs_you'), piece('reply'), piece('to_open')] }],
+  ['uma cor antes do Voltar ao padrão', () => resetAssistantLook(casa), { accent: '#e86aa6' }],
+];
+const chosenThere = (look: Partial<AssistantLookView['look']>) => { file = { ...file, rev: 'outro', look: { ...file.look, ...look } }; };
+
+it.each(elsewhere)('outro aparelho escolheu %s depois da falha: a leitura tira o aviso e a mudança daqui', async (_, change, there) => {
+  patch = down;
+  change();
+  await vi.waitFor(() => expect(entry().failed?.text).toBeTruthy());
+  chosenThere(there);
+  readAssistantLook(casa);
+  await vi.waitFor(() => expect(entry().view?.rev).toBe('outro'));
+  expect(entry().failed).toBeNull();
+  expect(entry().view?.look).toMatchObject(there);
+});
+
+it.each(elsewhere)('outro aparelho escolheu %s: o Tentar de novo não cobre', async (_, change, there) => {
+  patch = down;
+  change();
+  await vi.waitFor(() => expect(entry().failed?.text).toBeTruthy());
+  chosenThere(there);
+  sent = [];
+  patch = save;
+  retryAssistantLook(casa);
+  await vi.waitFor(() => expect(entry().view?.rev).toBe('outro'));
+  expect(entry()).toMatchObject({ jobs: [], failed: null, view: { look: there } });
+  // A próxima mudança grava só o que ela pede.
+  changeAssistantLook(casa, 'on:to_open', (look) => ({ pieces: toggleLookPiece(look.pieces, 'to_open', false) }));
+  await vi.waitFor(() => expect(entry().jobs).toEqual([]));
+  expect(sent.map((x) => Object.keys(x).sort())).toEqual([['pieces', 'rev']]);
+});
+
+it('a cor que outro aparelho gravou no meio do envio fica; a mudança seguinte da fila segue', async () => {
+  patch = (body) => {
+    if (sent.length > 1) return save(body);
+    chosenThere({ accent: '#e86aa6' });
+    return changed();
+  };
+  changeAssistantLook(casa, 'accent', () => ({ accent: '#ff7a59' }));
+  changeAssistantLook(casa, 'character', () => ({ character: 'owl' }));
+  await vi.waitFor(() => expect(entry().view?.look.character).toBe('owl'));
+  expect(entry()).toMatchObject({ jobs: [], failed: null, view: { look: { accent: '#e86aa6' } } });
+  expect(sent).toHaveLength(2);
 });
 
 it('o app reaberto traz a última aparência e de quem ela é; a máquina removida some', async () => {

@@ -225,7 +225,7 @@ const cardText = (card: AssistantCard) => (card.type === 'task' ? m.assistant_bo
 const isWaiting = (card: AssistantCard | null): card is AssistantCard => card?.state === 'open' && !isAssistantCardExpired(card) && !isAssistantCardSuperseded(card);
 
 /** `last`: a última fala do Assistente. `answer` e `card`: o que chegou com a tela aberta, depois do último envio. O aviso do sistema (rodada que
- * falhou, ação feita) só conta depois de um envio: é a resposta dele. */
+ * falhou, ação feita) só conta depois de um envio: é a resposta dele, e o "Nada novo." só quando nada mais respondeu. */
 function useSpoken(serverId: string): { last?: AssistantMessage; answer?: AssistantMessage; card?: AssistantCard } {
   const messages = useAssistantSnapshot((s) => s.chats[serverId]?.messages);
   const opened = useRef<string | null | undefined>(undefined);
@@ -235,9 +235,11 @@ function useSpoken(serverId: string): { last?: AssistantMessage; answer?: Assist
     const from = messages.findIndex((x) => x.id === opened.current);
     const sent = messages.findLastIndex((x) => x.kind === 'owner');
     const heard = messages.slice(Math.max(from, sent) + 1);
+    const asked = sent >= 0 && sent >= from;
     return {
       last: messages.findLast((x) => x.kind === 'assistant' && !!x.text),
-      answer: heard.findLast((x) => !!x.text && (x.kind === 'assistant' || (x.kind === 'system' && sent >= 0 && sent >= from))),
+      answer: heard.findLast((x) => !!x.text && (x.kind === 'assistant' || (asked && x.kind === 'system')))
+        ?? (asked ? heard.findLast((x) => !!x.text && x.kind === 'quiet') : undefined),
       card: heard.map((x) => x.card).findLast(isWaiting),
     };
   }, [messages]);
