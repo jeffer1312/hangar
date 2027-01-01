@@ -616,7 +616,7 @@ fn watch_disk(window: &mut Window, cx: &mut Context<Hangar>) -> Task<()> {
 #[derive(Clone, Copy)]
 enum Custom { Accent, Tint }
 
-fn to_hex(color: Hsla) -> u32 {
+pub(in crate::app) fn to_hex(color: Hsla) -> u32 {
     let c = color.to_rgb();
     let channel = |v: f32| (v.clamp(0., 1.) * 255.).round() as u32;
     (channel(c.r) << 16) | (channel(c.g) << 8) | channel(c.b)

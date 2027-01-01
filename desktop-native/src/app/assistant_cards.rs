@@ -107,6 +107,7 @@ impl Hangar {
             return;
         }
         self.assistant.cards_inbox.open = true;
+        self.assistant.board.sheet = false;
         self.assistant.cards_inbox.error = None;
         self.reload_inbox(false, cx);
         cx.notify();

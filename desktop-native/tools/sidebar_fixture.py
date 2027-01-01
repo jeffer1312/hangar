@@ -11,8 +11,10 @@ import json
 import os
 import secrets
 import shutil
+import struct
 import threading
 import time
+import zlib
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -398,16 +400,83 @@ def config_fields(scene):
     return {**CONFIG, **VOICE} if scene.startswith("models") else CONFIG
 
 
+# A página do Assistente: a aparência de cada cena. `offline`: a dona é a máquina Casa, que não responde por ele.
+ASSISTANT = {"orbe": {}, "aparencia": {"character": "robot"}, "capivara": {"character": "capybara", "accent": "#2ec4b6"},
+             "fundo": {"character": "capybara", "accent": "#2ec4b6", "surface": "light", "background": "cidade.png"}, "claro": {"character": "owl", "accent": "#ff7a59"},
+             "vazio": {}, "erro": {}, "fora-do-ar": {"character": "own:mascote.webp", "accent": "#f0b429", "background": "cidade.png"}}
+CHARACTERS = REPO / "crates/hangar-assistant-look/assets/characters"
+UTC_NOW = datetime.now(timezone.utc).isoformat()
+
+
+def assistant_view(state):
+    """A resposta de `GET /api/assistant/look`; na cena `erro`, com o arquivo quebrado."""
+    pieces = [{"id": name, "on": True, "side": side} for name, side in (("needs_you", "left"), ("to_open", "right"), ("reply", "right"), ("agenda", "left"))]
+    look = {"version": 1, "character": "orb", "accent": "#7c87e8", "surface": "auto", "background": None, "personality": "direct", "pieces": pieces, **ASSISTANT[state]}
+    error = {"line": 4, "message": "expected `,` or `}`"} if state == "erro" else None
+    return {"look": look, "rev": "fixture", "error": error, "characters": ["orb", "robot", "owl", "capybara", "pilot", "domo", "mechanic"],
+            "images": [name for name in (look["background"], look["character"].removeprefix("own:") if look["character"].startswith("own:") else None) if name], "undo": None}
+
+
+def assistant_rows(state, away):
+    """Duas sessões paradas, uma em cada máquina; na cena vazia, nenhuma."""
+    ask = {"state": "idle", "last_reply": "Tudo certo por aqui"} if state == "vazio" else {"state": "awaiting_input", "pending_questions": 1, "interaction_id": "q1"}
+    if away:
+        return [session("loja-app", minutes=6, **ask, **({} if state == "vazio" else {"question": "Renovo a conta de teste ou uso a outra?", "options": ["Renova", "Usa a outra"]}))]
+    return [session("portal-web", minutes=3, folder="portal", **ask, **({} if state == "vazio" else {"question": "Posso apagar a coluna antiga dos avisos?", "options": ["Pode apagar", "Deixa"]})),
+            session("site", "working", 1, folder="site-loja", **tool("edit", "Edit", "textos.md"))]
+
+
+def assistant_pending(key, title, why, **extra):
+    return {"id": key, "key": key, "kind": "waiting", "source": "slack", "title": title, "why": why, "at": UTC_NOW, "state": "open", "created_at": UTC_NOW, "updated_at": UTC_NOW, **extra}
+
+
+def assistant_card(key, text):
+    return {"message_id": f"m-{key}", "at": UTC_NOW, "card": {"id": key, "type": "action", "state": "open", "integration": "slack", "tool": "send_message",
+            "arguments": {"channel": "D1", "text": text}, "preview": text, "config_fingerprint": "fixture"}}
+
+
+def assistant_bodies(state):
+    """As rotas da dona. `None` é a que responde 500 na cena de erro."""
+    empty, broken = state == "vazio", state == "erro"
+    pendings = [assistant_pending("p1", "A tela sobe ainda esta semana?", "DM no Slack", who="Marina", reply_card="c1", quote="A tela sobe ainda esta semana?"),
+                assistant_pending("p2", "Pediu para revisar o texto de preços", "No canal do site", who="Rafael", reply_card="c2"),
+                assistant_pending("p3", "Assinar o pacote do Windows", "PR #88 com o CI verde", kind="hangar", source="hangar", link=FOOTER_REVIEW["url"])]
+    cards = [assistant_card("c1", "Sobe na quinta, só falta a revisão."), assistant_card("c2", "Reviso hoje à tarde e te mando.")]
+    return {
+        "/api/assistant": {"settings": {"enabled": True, "beta": True, "configured": True, "enabled_at": UTC_NOW}, "machine": "Notebook", "running": False, "next_run_at": None,
+                           "integrations": [{"id": "slack", "name": "Slack", "logo": "slack", "status": "connected", "readable": True, "used": True}]},
+        "/api/assistant/look": assistant_view(state),
+        "/api/assistant/messages": {"messages": [{"id": "m1", "at": UTC_NOW, "round": "r1", "kind": "assistant", "text": "Tudo em dia por aqui."}], "pendings": []},
+        "/api/assistant/cards": {"cards": [] if empty else cards, "open_cards": 0 if empty else 2, "unseen_cards": 0},
+        "/api/assistant/pendings": None if broken else {"pendings": [] if empty else pendings, "held_cards": []},
+        "/api/presentations": None if broken else [] if empty else [{"id": "a1", "title": "Vídeo do cadastro novo", "session": "portal-web"}, {"id": "a2", "title": "Aviso que chega duas vezes", "session": "avisos"}],
+        "/api/reviews/detail": {**FOOTER_REVIEW, "open_threads": 0, "merge": {"can_merge": True, "blockers": []}},
+    }
+
+
+def city(width=1280, height=760):
+    """Uma cidade à noite em PNG, para a cena com imagem de fundo."""
+    def pixel(x, y):
+        tower = x // 96
+        top = height - 130 - (tower * 7 % 5) * 62
+        if y < top or x % 96 > 88:
+            return (28 + y // 12, 26 + y // 40, 84 + y // 14)
+        return (196, 170, 110) if (x % 96) % 22 < 8 and (y - top) % 30 in range(10, 20) and (tower + x // 22 + y // 30) % 3 else (18, 19, 56)
+    rows = b"".join(b"\0" + bytes(channel for x in range(width) for channel in pixel(x, y)) for y in range(height))
+    chunk = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
-    def respond(self, body, status=200):
+    def respond(self, body, status=200, kind="application/json"):
         with self.server.log.open("a") as out:
             out.write(json.dumps({"method": self.command, "path": self.path, "status": status}) + "\n")
-        raw = json.dumps(body, ensure_ascii=False).encode()
+        raw = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode()
         self.send_response(status)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
         try:
@@ -416,6 +485,8 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
     def rows(self, scene):
+        if scene.startswith("assistant-"):
+            return assistant_rows(scene.removeprefix("assistant-"), self.server.away)
         if self.server.away:
             return AWAY
         if scene in FOOTER_SCENES:
@@ -460,6 +531,18 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/status/events" and scene.startswith("sheet"):
             return self.stream("status", self.server.machine)
         parts = [unquote(p) for p in path.strip("/").split("/")]
+        if scene.startswith("assistant-"):
+            state = scene.removeprefix("assistant-")
+            if self.server.away and state == "fora-do-ar" and parts[:2] == ["api", "assistant"]:
+                return self.respond({"detail": "connection_failed"}, 503)
+            if not self.server.away and state != "fora-do-ar":
+                if parts[:4] == ["api", "assistant", "look", "characters"] and (drawing := CHARACTERS / f"{parts[-1]}.webp").is_file():
+                    return self.respond(drawing.read_bytes(), kind="image/webp")
+                if path == "/api/assistant/look/images/cidade.png":
+                    return self.respond(city(), kind="image/png")
+                bodies = assistant_bodies(state)
+                if path in bodies:
+                    return self.respond(bodies[path]) if bodies[path] is not None else self.respond({"detail": "o disco do servidor não respondeu"}, 500)
         if scene.startswith("panel") and not self.server.away and parts[:3] == ["api", "sessions", TALK_SESSION]:
             calls, subs = panel_agents()
             busy = scene != "panel-idle"
@@ -564,6 +647,7 @@ CONFIGS = [
     *[(f"trabalho-{name}", {"rodando": "talk-work", "grupo": "talk-group"}.get(name, "talk"), "sidebar", False, {"options": MIX}) for name in TALK],
     *[(f"rodape-{name}", scene, "sidebar", False, {"options": MIX}) for name, (scene, *_) in FOOTER.items()],
     *[(f"painel-{name}", scene, "sidebar", False, {"options": MIX}) for name, (scene, *_) in PANEL.items()],
+    *[(f"assistente-{state}", f"assistant-{state}", "tabs", False, None) for state in ASSISTANT],
     *[(f"musica-{look}", "music", "conversations", False, {"options": MIX}) for look in ("card", "strip", "hidden")],
 ]
 
@@ -579,6 +663,20 @@ def orb_look(name):
         return {}
     place = name.removeprefix("voice-orb-")
     return {"voice_orb": place, "conversation_beta": place == "side"}
+
+
+def assistant_look(name):
+    """Claro só na cena que mostra o quadro seguindo o app."""
+    return {"theme": "light"} if name == "assistente-claro" else {}
+
+
+def write_known_look(config, away):
+    """A aparência que o app guardou quando a dona ainda respondia, com as cópias do personagem e do fundo da pessoa."""
+    folder, view = config / "assistant-look", assistant_view("fora-do-ar")
+    folder.mkdir(exist_ok=True)
+    (folder / "view.json").write_text(json.dumps({"key": away, "view": view}))
+    shutil.copyfile(CHARACTERS / "pilot.webp", folder / "images-mascote.webp")
+    (folder / "images-cidade.png").write_bytes(city())
 
 
 def sheet_look(name):
@@ -619,7 +717,9 @@ def write_config(root, look, name, navigation, compact, rows, token, notebook, a
         if (look / "themes").is_dir():
             shutil.copytree(look / "themes", config / "themes", dirs_exist_ok=True)
     (config / "appearance.json").write_text(json.dumps({**chosen, "language": "pt", "new_look_asked": True, "navigation": navigation,
-        "sidebar_compact": compact, "sidebar_width": 400, "manual_order": False, **music_look(name), **orb_look(name), **sheet_look(name)}))
+        "sidebar_compact": compact, "sidebar_width": 400, "manual_order": False, **music_look(name), **orb_look(name), **assistant_look(name), **sheet_look(name)}))
+    if name == "assistente-fora-do-ar":
+        write_known_look(config, away)
     # O tour e as dicas cobririam a tela fotografada.
     (config / "tour.json").write_text(json.dumps({"tour": "done", "tips": ["tour-version:99"], "tips_off": {"on": True, "at": "2026-01-01T00:00:00+00:00"}}))
     if rows:

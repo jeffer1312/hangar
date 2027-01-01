@@ -4105,6 +4105,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-assistant-look"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "hangar-connect-client"
 version = "0.1.0"
 dependencies = [
@@ -4151,6 +4159,7 @@ dependencies = [
  "gpui_renderer_d3d11",
  "gpui_renderer_wgpu",
  "hangar-api",
+ "hangar-assistant-look",
  "hangar-connect-client",
  "hangar-local-server",
  "hangar-quota-priority",

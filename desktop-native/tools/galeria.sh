@@ -19,6 +19,7 @@ Uso: desktop-native/tools/galeria.sh <tela> [opções]
 Telas disponíveis:
   instalador       Assistente de instalação (todos os estados + comparação com o mock)
   assistant-cards  Painel "Esperando você" do Assistente (grupos, cartões, seleção, Desfazer e vazio)
+  assistant-board  Quadro do Assistente: orbe, robô com a folha Aparência, teal com capivara, imagem de fundo, claro, vazio, erro, dona fora do ar e a novidade (sidebar_fixture.py)
   computer-steps   Cartão do Computer Use na conversa: rodando, muitas etapas, acabou, parou e a novidade
   costs            Custos com o limite semanal e a página desde a renovação de uma conta (costs_fixture.py)
   new-chat         Caixa de nova conversa da Central: pronta, branch já aberta e os menus de pasta, branch e conta (new_chat_fixture.py)
@@ -516,6 +517,19 @@ run_assistant_cards() {
         "empty:assistant-cards-empty:3600"
 }
 
+run_assistant_board() {
+    # A prévia da novidade só abre um tempo depois de o app subir.
+    local PREVIEW_WAIT=3
+    local fixture_args=() specs=() st open
+    for st in orbe aparencia capivara fundo claro vazio erro fora-do-ar; do
+        open=assistant
+        [[ $st != aparencia ]] || open=assistant#look
+        specs+=("$st|XDG_CONFIG_HOME='$TMP_ROOT/$SCREEN-fixture/config-assistente-$st' HANGAR_NATIVE_KEEP_MOTION=1 HANGAR_NATIVE_OPEN=$open|5000")
+    done
+    specs+=("novidade|XDG_CONFIG_HOME='$TMP_ROOT/$SCREEN-fixture/config-assistente-orbe' HANGAR_NATIVE_KEEP_MOTION=1 HANGAR_NATIVE_PREVIEW=assistente-do-seu-jeito|3500")
+    run_fixture_screen sidebar_fixture.py "${specs[@]}"
+}
+
 run_computer_steps() {
     run_preview_screen \
         "run:computer-run-live:3600" \
@@ -909,6 +923,7 @@ PY
 case "$SCREEN" in
     instalador) run_instalador ;;
     assistant-cards) run_assistant_cards ;;
+    assistant-board) run_assistant_board ;;
     computer-steps) run_computer_steps ;;
     costs) run_costs ;;
     new-chat) run_new_chat ;;
@@ -923,6 +938,6 @@ case "$SCREEN" in
     transcription-models) run_transcription_models ;;
     voice) run_voice ;;
     *)
-        echo "galeria: tela desconhecida '$SCREEN' (disponíveis: instalador, assistant-cards, computer-steps, costs, new-chat, sidebar, sheet, work-blocks, composer-footer, side-panel, main-machine, music-player, dictation, transcription-models, voice)" >&2
+        echo "galeria: tela desconhecida '$SCREEN' (disponíveis: instalador, assistant-cards, assistant-board, computer-steps, costs, new-chat, sidebar, sheet, work-blocks, composer-footer, side-panel, main-machine, music-player, dictation, transcription-models, voice)" >&2
         exit 2 ;;
 esac

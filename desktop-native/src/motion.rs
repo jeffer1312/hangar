@@ -151,6 +151,20 @@ pub const ORB_TRAVEL: Spec = Spec::new(850, [0.5, 0., 0.1, 1.]);
 pub const ORB_SLIDE: Spec = Spec::new(950, EASE_IN_OUT);
 pub const ORB_TEXT: Spec = Spec::new(250, EASE_OUT_WEB);
 pub const ORB_WORDS: Spec = Spec::new(300, EASE_OUT_WEB);
+/// O quadro do Assistente: as peças entrando uma depois da outra, a cor trocando, as vizinhas abrindo espaço no arraste e a
+/// folha Aparência.
+pub const BOARD_IN: Spec = Spec::new(600, EASE_OUT_EXPO);
+pub const BOARD_STEP: u64 = 80;
+pub const BOARD_COLOR: Spec = Spec::new(550, [0.77, 0., 0.175, 1.]);
+pub const BOARD_SLIDE: Spec = Spec::new(750, [0.77, 0., 0.175, 1.]);
+pub const BOARD_BACKGROUND: Spec = Spec::new(1000, [0.77, 0., 0.175, 1.]);
+pub const BOARD_SHEET: Spec = Spec::new(400, EASE_OUT_EXPO);
+/// O personagem: uma volta do balanço do desenho e da respiração da orbe, e a troca (o de antes some, o novo cresce com mola).
+pub const CHARACTER_BOB: Duration = Duration::from_millis(3142);
+pub const CHARACTER_BREATHE: Duration = Duration::from_millis(2417);
+pub const CHARACTER_OUT: Spec = Spec::new(140, EASE);
+pub const CHARACTER_IN: Spec = Spec::new(180, EASE).after(140);
+pub const CHARACTER_GROW: Spec = Spec::new(750, EASE).after(140);
 /// O aviso no pé da janela subindo.
 pub const PAGE_TOAST: Spec = Spec::new(250, [0.2, 0.8, 0.2, 1.]);
 /// Quanto tempo segurar "Segure para apagar".
@@ -337,7 +351,7 @@ pub fn request_frame(window: &Window, cx: &App) {
 /// seção de cada uma; cada linha, ao ganhar lugar (`place`), compara com onde foi pintada na passada anterior. Só uma
 /// ordem nova anima: rolar ou redimensionar muda a posição sem mexer na ordem e não desliza nada.
 #[derive(Default)]
-pub struct FlipBook { pass: u64, epoch: u64, order: Vec<String>, rows: std::collections::HashMap<String, FlipRow>, quiet: bool }
+pub struct FlipBook { pass: u64, epoch: u64, order: Vec<String>, rows: std::collections::HashMap<String, FlipRow>, quiet: bool, pace: Option<Spec> }
 
 struct FlipRow { section: String, y: f32, placed: Option<u64>, epoch: u64, fade: Option<Instant>, slide: Option<Slide> }
 
@@ -353,6 +367,11 @@ struct Slide { start: Instant, from: f32, lift: bool }
 pub struct Placement { pub dy: f32, pub lift: bool, pub moving: bool }
 
 impl FlipBook {
+    /// O tempo e a curva desta lista, no lugar de `REORDER`.
+    pub fn paced(pace: Spec) -> Self { Self { pace: Some(pace), ..Self::default() } }
+
+    fn spec(&self) -> Spec { self.pace.unwrap_or(REORDER) }
+
     /// Abre a passada, antes de desenhar as linhas, com a seção de cada uma que pode mudar de seção: quem mudou acende e
     /// passa por cima (`lifting`), o que o desenho dela precisa saber já. Com `reduce`, nada desta passada anima.
     pub fn sections(&mut self, entries: &[(String, String)], now: Instant, reduce: bool) {
@@ -387,16 +406,16 @@ impl FlipBook {
 
     /// Esquece o que foi pintado: a lista saiu da tela.
     pub fn clear(&mut self) {
-        if !self.rows.is_empty() || !self.order.is_empty() { *self = Self::default(); }
+        if !self.rows.is_empty() || !self.order.is_empty() { *self = Self { pace: self.pace, ..Self::default() }; }
     }
 
     /// A linha está trocando de seção agora.
     pub fn lifting(&self, key: &str, now: Instant) -> bool {
-        self.rows.get(key).and_then(|row| row.fade).is_some_and(|start| start + REORDER.total() > now)
+        self.rows.get(key).and_then(|row| row.fade).is_some_and(|start| start + self.spec().total() > now)
     }
 
     pub fn place(&mut self, key: &str, y: f32, now: Instant, reduce: bool) -> Placement {
-        let (pass, epoch, reduce) = (self.pass, self.epoch, reduce || self.quiet);
+        let (pass, epoch, reduce, spec) = (self.pass, self.epoch, reduce || self.quiet, self.spec());
         let still = Placement { dy: 0., lift: false, moving: false };
         let Some(row) = self.rows.get_mut(key) else { return still };
         if reduce || !row.placed.is_some_and(|p| p + 1 == pass) { row.slide = None; }
@@ -407,8 +426,8 @@ impl FlipBook {
         row.epoch = epoch;
         row.placed = Some(pass);
         let placement = match row.slide {
-            Some(slide) if slide.start + REORDER.total() > now => {
-                let t = REORDER.ease(REORDER.raw_at(slide.start, now));
+            Some(slide) if slide.start + spec.total() > now => {
+                let t = spec.ease(spec.raw_at(slide.start, now));
                 Placement { dy: slide.from * (1. - t), lift: slide.lift, moving: true }
             }
             _ => { row.slide = None; still }
@@ -419,10 +438,11 @@ impl FlipBook {
 
     /// Quanto a linha que trocou de seção já chegou, de 0 a 1 com curva, contado da troca; `None` parada.
     pub fn arrival(&mut self, key: &str, now: Instant) -> Option<f32> {
+        let spec = self.spec();
         let row = self.rows.get_mut(key)?;
         let start = row.fade?;
-        if start + REORDER.total() <= now { row.fade = None; return None; }
-        Some(REORDER.ease(REORDER.raw_at(start, now)))
+        if start + spec.total() <= now { row.fade = None; return None; }
+        Some(spec.ease(spec.raw_at(start, now)))
     }
 }
 

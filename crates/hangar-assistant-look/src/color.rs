@@ -13,7 +13,7 @@ pub enum Tone {
     Light,
 }
 
-/// Cores opacas `0xrrggbb`. `text` e `muted` sobre `background`, e `button_text` sobre `button`, ficam em 4,5:1 ou mais
+/// Cores opacas `0xrrggbb`. `text`, `muted` e `warning` sobre `background`, e `button_text` sobre `button`, se leem
 /// com qualquer destaque, e o botão nunca some no fundo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Colors {
@@ -23,15 +23,16 @@ pub struct Colors {
     pub muted: u32,
     pub button: u32,
     pub button_text: u32,
+    pub warning: u32,
 }
 
 impl Colors {
     #[must_use]
     pub fn of(accent: &Accent, tone: Tone) -> Self {
         let accent = accent.rgb();
-        let (base, tint, text) = match tone {
-            Tone::Dark => (0x0f1117, 8, 0xf4f5f9),
-            Tone::Light => (0xffffff, 6, 0x15171d),
+        let (base, tint, text, warning) = match tone {
+            Tone::Dark => (0x0f1117, 8, 0xf4f5f9, 0xff9f0a),
+            Tone::Light => (0xffffff, 6, 0x15171d, 0xb25e00),
         };
         let background = mix(accent, tint, base);
         let away = if tone == Tone::Dark { 0xffffff } else { 0x000000 };
@@ -48,6 +49,7 @@ impl Colors {
             button,
             // Preto puro: com um quase preto, há destaque em que nenhum dos dois chega a 4,5:1.
             button_text: if contrast(0xffffff, button) >= 4.5 { 0xffffff } else { 0x000000 },
+            warning: toward(warning, away, |color| contrast(color, background) >= 4.5),
         }
     }
 }
@@ -91,7 +93,7 @@ mod tests {
         for case in cases {
             let colors = Colors::of(&serde_json::from_value(case["accent"].clone()).unwrap(), serde_json::from_value(case["tone"].clone()).unwrap());
             let named = [("background", colors.background), ("border", colors.border), ("text", colors.text), ("muted", colors.muted),
-                ("button", colors.button), ("button_text", colors.button_text)];
+                ("button", colors.button), ("button_text", colors.button_text), ("warning", colors.warning)];
             for (name, color) in named {
                 assert_eq!(case[name], format!("#{color:06x}"), "{name} de {case}");
             }
@@ -108,7 +110,7 @@ mod tests {
             for tone in [Tone::Dark, Tone::Light] {
                 let c = Colors::of(&parsed, tone);
                 assert!(contrast(c.button, c.background) >= 1.5, "botão de #{accent:06x} em {tone:?}");
-                for (name, text, under) in [("text", c.text, c.background), ("muted", c.muted, c.background), ("button", c.button_text, c.button)] {
+                for (name, text, under) in [("text", c.text, c.background), ("muted", c.muted, c.background), ("warning", c.warning, c.background), ("button", c.button_text, c.button)] {
                     assert!(contrast(text, under) >= 4.5, "{name} de #{accent:06x} em {tone:?}");
                 }
             }

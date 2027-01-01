@@ -79,3 +79,7 @@ dentro e a dica fica como descrição.
 - `menu/popup_menu.rs`: `PopupMenuAppearance::fit_window`. Na 1.0 o kit rola sozinho todo menu com mais de 20 itens, com
   teto de metade da janela; com a opção, o teto padrão vira a altura da janela menos as margens do posicionador, e o
   menu que cabe abre inteiro (e sobe para caber) como na 0.9.1.
+
+- `src/input/input.rs` e `src/input/textarea.rs`: `InputColors` com `Input::colors` e `Textarea::colors` dizem texto, texto apagado, cursor e
+  seleção. Sem opt-in, valem as do tema. Motivo: o quadro do Assistente pode ser claro num app escuro, e o campo saía com letra clara em
+  fundo claro.

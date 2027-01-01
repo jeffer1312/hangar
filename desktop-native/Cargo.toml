@@ -28,6 +28,8 @@ hangar-video = { path = "../crates/hangar-video" }
 # Os campos de abertura que a tarefa agendada guarda: a mesma lista que o servidor confere.
 hangar-session-open-fields = { path = "../crates/hangar-session-open-fields" }
 hangar-themes = { path = "../crates/hangar-themes" }
+# A aparência do Assistente: os tipos e a conta das cores do servidor, sem a parte de disco e imagens dele.
+hangar-assistant-look = { path = "../crates/hangar-assistant-look", default-features = false }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.151"
 futures = "=0.3.34"

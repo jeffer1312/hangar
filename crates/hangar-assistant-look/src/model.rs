@@ -89,19 +89,24 @@ pub struct Accent(String);
 pub struct ImageName(String);
 
 /// O que mudar no `look.json`; campo ausente fica como está.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Patch {
     /// O `View::rev` que a tela mostrava.
     pub rev: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub character: Option<Character>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub accent: Option<Accent>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub surface: Option<Surface>,
-    /// `Some(None)` tira o fundo.
-    #[serde(default, deserialize_with = "present")]
+    /// `Some(None)` tira o fundo, e vai como `null`.
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub background: Option<Option<ImageName>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub personality: Option<Personality>,
     /// A lista na ordem nova; a peça que não veio fica no fim, como estava.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pieces: Option<Vec<Piece>>,
 }
 

@@ -1262,7 +1262,7 @@ impl Hangar {
             .on_click(cx.listener(|this, _, _, cx| { this.assistant.page.touch(Field::Run); this.run_assistant(cx); }));
         let beta = self.assistant.beta;
         let open = press("assistant-page-open", Look::Plain).disabled(!beta).when(!beta, |el| el.opacity(0.5)).child(tr("assistant_page_open_chat"))
-            .on_click(cx.listener(|this, _, window, cx| this.open_assistant(window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.open_assistant_conversation(window, cx)));
         let weak = cx.entity().downgrade();
         let master = toggle("assistant-page-master".into(), on, busy_master, tr("assistant_page_master_label"), window, cx, move |next, window, cx| {
             let _ = weak.update(cx, |this, cx| {
@@ -1786,7 +1786,7 @@ impl Hangar {
                 })),
         };
         let all = press("assistant-page-activity-all", Look::Ghost).child(tr("assistant_page_see_all"))
-            .on_click(cx.listener(|this, _, window, cx| this.open_assistant(window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.open_assistant_conversation(window, cx)));
         card(ICON_ACTIVITY, tr("assistant_page_activity_title"), None, Some(all.into_any_element()), body)
     }
 
