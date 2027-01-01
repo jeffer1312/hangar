@@ -4170,6 +4170,8 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
   fica em "Ver dados originais", porque a conversão omite campo vazio e corta lista longa.
 - **Descartado.** Mostrar a primeira linha do script como nome da etapa: não diz nada a quem não programa.
 - **Só no computador.** O celular ficou de fora a pedido dele.
+- **Padrão do tema Claro.** O dono pediu logo depois do merge. O estilo vem do `settings` de `builtin/claro.json`, no lugar do Terminal: vale ao
+  escolher o tema. Quem já está no Claro mantém o estilo gravado, e os outros temas não mudam.
 - **Codex.** O servidor só reconhece o comando e o patch escritos entre aspas duplas dentro da chamada. Nos outros formatos chega só o código: o
   Etapas mostra "Rodou um script" e tira dele o nome dos arquivos, mas a contagem de linhas pode faltar.
 - **Sem prova ainda.** Cartão da lista de tarefas, pensamento aberto por padrão, o texto copiado e Windows.
