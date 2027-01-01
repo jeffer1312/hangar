@@ -87,7 +87,7 @@ node scripts/test-pi-hangar-state.mjs          # hangar-state.ts: fork de subage
 
 - **Testes: uma vez, antes do push, num comando só, os dos arquivos que a entrega mexeu.** Falhou → corrija e
   repita só o que falhou. Antes disso, teste só para reproduzir defeito relatado ou a pedido.
-- **Só com pedido dele na mensagem do turno:** suíte inteira, de crate ou de pacote, `scripts/verificar-local`,
+- **Só com autorização dele na conversa** (pedido, opção escolhida ou "pode"; vale 12 h ou até ele recusar): suíte inteira, de crate ou de pacote, `scripts/verificar-local`,
   build e subir servidor ou app. Etapa de outra regra ou skill que compile ou abra o app (novidade, galeria,
   atualização real) continua devida, mas espera o pedido. Pedido ver funcionando: a prova é o uso real (abrir a
   tela, clicar, rodar o fluxo). Pedido o completo: `npm run check` na raiz e `vitest` inteiro.

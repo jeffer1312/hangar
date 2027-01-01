@@ -31,6 +31,11 @@ vi.mock('expo-video', () => ({
 
 import { clearVideoThumbCache, useVideoThumb } from './videoThumb';
 
+// O servidor do teste: responde a tudo, menos aos endereços apagados.
+const deleted = new Set<string>();
+const request = vi.fn(async (uri: string, _init?: RequestInit) => new Response(null, { status: deleted.has(uri) ? 404 : 206 }));
+vi.stubGlobal('fetch', request);
+
 const seen: Record<string, unknown> = {};
 function Probe({ uri }: { uri: string }) {
   seen[uri] = useVideoThumb(uri, { Authorization: 'Bearer t' });
@@ -96,6 +101,71 @@ it('vídeo sem quadro (prazo, rede) tenta de novo na próxima montagem; o quadro
   expect(seen['https://srv/e.mp4']).toBe(frame);
   await mount('https://srv/e.mp4');
   expect(v.created).toHaveLength(before + 2);
+});
+
+it('vídeo apagado não abre player, não segura o próximo da fila e volta a ser pedido na próxima montagem', async () => {
+  const before = v.created.length;
+  const gone = 'https://srv/gone.mp4';
+  deleted.add(gone);
+  const first = await mount(gone);
+  await mount('https://srv/after-gone.mp4');
+  await settle();
+  expect(request).toHaveBeenCalledWith(gone, expect.objectContaining({ headers: { Authorization: 'Bearer t', Range: 'bytes=0-0' } }));
+  expect(seen[gone]).toBeNull();
+  expect(v.created.slice(before).map((p) => p.source.uri)).toEqual(['https://srv/after-gone.mp4']);
+  v.created[before].finish([]);
+  await settle();
+  roots.splice(roots.indexOf(first), 1);
+  act(() => first.unmount());
+  deleted.delete(gone);
+  await mount(gone);
+  await settle();
+  expect(v.created[before + 1].source.uri).toBe(gone);
+  v.created[before + 1].finish([]);
+  await settle();
+});
+
+it('servidor que não responde à consulta também não abre player', async () => {
+  const before = v.created.length;
+  request.mockRejectedValueOnce(new DOMException('timed out', 'TimeoutError'));
+  await mount('https://srv/silent.mp4');
+  await settle();
+  expect(seen['https://srv/silent.mp4']).toBeNull();
+  expect(v.created).toHaveLength(before);
+});
+
+it('consulta que não volta é cancelada no prazo e solta o próximo da fila', async () => {
+  vi.useFakeTimers();
+  try {
+    const before = v.created.length;
+    let signal: AbortSignal | null | undefined;
+    request.mockImplementationOnce((_uri, init) => new Promise((_, reject) => {
+      signal = init?.signal;
+      signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+    }));
+    await mount('https://srv/hung.mp4');
+    await mount('https://srv/after-hung.mp4');
+    expect(signal?.aborted).toBe(false);
+    expect(v.created).toHaveLength(before);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(signal?.aborted).toBe(true);
+    expect(seen['https://srv/hung.mp4']).toBeNull();
+    expect(v.created.slice(before).map((p) => p.source.uri)).toEqual(['https://srv/after-hung.mp4']);
+    v.created[before].finish([]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('arquivo do próprio aparelho não passa pela consulta', async () => {
+  const before = v.created.length;
+  request.mockClear();
+  await mount('file:///cache/local.mp4');
+  expect(request).not.toHaveBeenCalled();
+  expect(v.created).toHaveLength(before + 1);
+  v.created[before].finish([]);
+  await settle();
 });
 
 it('no iOS espera a fonte ficar pronta antes de pedir o quadro', async () => {

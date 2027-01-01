@@ -18,6 +18,7 @@ import { isTabletLandscape, useTabletLandscape } from '../src/features/tablet/la
 import { TabletShell } from '../src/features/tablet/TabletShell';
 import { aplicarMaterial } from '../src/theme/aplicarMaterial';
 import { Toaster, toast } from '../src/ui/Toast';
+import { RootLayerHost, useRootLayerOpen } from '../src/ui/RootLayer';
 import { applyOrientationLock, reportLockFailure } from '../src/features/tablet/orientationLock';
 import { onFatalErrorStored, setFatalErrorRoute, takeFatalErrorNotice } from '../src/net/fatalErrors';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -223,6 +224,8 @@ export default function Layout() {
   // A máquina principal vem antes das novidades e das perguntas. Máquina que entra depois recebe a escolha, ou abre a pergunta.
   const ownMachines = ownUpdatableServers(servers).map((s) => s.id).join('|');
   const choosingMain = useMainMachine((s) => s.asking || s.deciding !== null);
+  const viewing = useRootLayerOpen();
+  const covered = viewing || choosingMain;
   const mainChecked = useMainMachine((s) => s.checked);
   const mainMachine = useRef<Promise<void>>(Promise.resolve());
   useEffect(() => {
@@ -319,8 +322,8 @@ export default function Layout() {
       <TabletTextScaleSync />
       {/* Entre uma tela sair e a outra ser desenhada aparece o que está atrás: sem cor, era o cinza do sistema. */}
       <GestureHandlerRootView style={{ flex: 1, backgroundColor: windowColor }}>
-        {/* Com a pergunta por cima, o leitor de tela não entra no que ela cobre. `collapsable`: sem view própria sempre, as telas trocariam de pai ao abrir a pergunta. */}
-        <View collapsable={false} style={{ flex: 1 }} accessibilityElementsHidden={choosingMain} importantForAccessibility={choosingMain ? 'no-hide-descendants' : 'auto'}>
+        {/* Com a pergunta ou o visor por cima, o leitor de tela não entra no que ela cobre. `collapsable`: sem view própria sempre, as telas trocariam de pai ao abrir a pergunta. */}
+        <View collapsable={false} style={{ flex: 1 }} accessibilityElementsHidden={covered} importantForAccessibility={covered ? 'no-hide-descendants' : 'auto'}>
         <TabletShell active={tablet && !withoutServer} selected={selected}>
         <ThemeProvider value={windowTheme}>
         <Stack screenOptions={{ headerShown: false }} screenListeners={{ beforeRemove: screenRemoved }}>
@@ -368,7 +371,12 @@ export default function Layout() {
         </ThemeProvider>
         </TabletShell>
         </View>
-        <VoiceOrbRootSlot />
+        <View collapsable={false} pointerEvents="box-none" accessibilityElementsHidden={viewing}
+          importantForAccessibility={viewing ? 'no-hide-descendants' : 'auto'}>
+          <VoiceOrbRootSlot />
+        </View>
+        {/* Depois da orbe da voz: ela cobriria os controles do vídeo. */}
+        <RootLayerHost />
         {/* Fora dos overlays adiados: o primeiro envio pode sair antes deles montarem, e sem a folha ele é recusado. */}
         <OverlayBoundary>
           <AiConsentHost />

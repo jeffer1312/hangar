@@ -18,10 +18,16 @@ const DISCONNECT_GRACE_MS = 5_000;
 /** Conexão que cai antes disso ao vivo encerra: evita laço de ofertas quando a sessão de áudio morre logo ao abrir. */
 const STABLE_LIVE_MS = 10_000;
 const RESUME_WITHIN_MS = 30_000;
+/** Dizem ao aparelho o endereço dele na internet, para o servidor de outra rede chegar até ele. */
+const ADDRESS_SERVERS = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }];
+/** Rede que não responde não segura a chamada. */
+const ADDRESSES_MS = 2_000;
 
 type Attempt = {
   closed: boolean;
   attached: boolean;
+  /** O áudio vai ao servidor do Hangar, não à OpenAI: a oferta leva os endereços do aparelho. */
+  toServer: boolean;
   live: boolean;
   /** A conexão WebRTC atual chegou a conectar; `live` é da chamada, que sobrevive à troca dela. */
   pcLive: boolean;
@@ -72,6 +78,16 @@ function releaseMedia(media: MediaStream): void {
   media.release();
 }
 
+/** Espera os endereços do aparelho entrarem na oferta: sem eles o servidor não abre o caminho no firewall dele. */
+function addressesReady(pc: RTCPeerConnection): Promise<void> {
+  if (pc.iceGatheringState === 'complete') return Promise.resolve();
+  return new Promise(resolve => {
+    const done = () => { clearTimeout(timer); pc.onicegatheringstatechange = null; resolve(); };
+    const timer = setTimeout(done, ADDRESSES_MS);
+    pc.onicegatheringstatechange = () => { if (pc.iceGatheringState === 'complete') done(); };
+  });
+}
+
 /** Transporte da chamada; não conhece stores, rotas de tela nem o envio de mensagens às sessões. */
 export class LiveVoiceCall {
   private attempt: Attempt | null = null;
@@ -90,13 +106,13 @@ export class LiveVoiceCall {
     return true;
   }
 
-  async start(server: Server, screen: LiveVoiceScreen, openingDeadline = Date.now() + OPENING_MS): Promise<void> {
+  async start(server: Server, screen: LiveVoiceScreen, openingDeadline = Date.now() + OPENING_MS, toServer = false): Promise<void> {
     const previous = this.attempt;
     const cleanup = previous ? this.cleanup(previous) : Promise.resolve();
     let cancelStart!: () => void;
     const cancelled = new Promise<void>(resolve => { cancelStart = resolve; });
     const call: Attempt = {
-      closed: false, attached: false, live: false, pcLive: false, answered: false, reading: false, restoring: false,
+      closed: false, attached: false, toServer, live: false, pcLive: false, answered: false, reading: false, restoring: false,
       createdAt: 0, lastPong: 0, lastPing: 0, lastMeter: 0, lastInput: 0, audioRevision: 0, samples: new Map(),
       openingDeadline, cancelStart,
     };
@@ -197,7 +213,7 @@ export class LiveVoiceCall {
 
   /** Conexão WebRTC com o microfone e o áudio nativo já abertos; `null` = a tentativa mudou no meio. */
   private async connect(call: Attempt, media: MediaStream): Promise<string | null> {
-    const pc = call.pc = new RTCPeerConnection();
+    const pc = call.pc = new RTCPeerConnection(call.toServer ? { iceServers: ADDRESS_SERVERS } : undefined);
     const mine = () => this.current(call) && call.pc === pc;
     call.pcLive = call.answered = false;
     call.disconnectedAt = undefined;
@@ -230,7 +246,9 @@ export class LiveVoiceCall {
     if (!mine()) return null;
     if (!offer.sdp?.trim()) throw new Error('empty_offer');
     await pc.setLocalDescription(offer);
-    return mine() ? offer.sdp : null;
+    if (!call.toServer) return mine() ? offer.sdp : null;
+    await addressesReady(pc);
+    return mine() ? pc.localDescription?.sdp || offer.sdp : null;
   }
 
   /** A OpenAI encerra a sessão de áudio por tempo; o servidor guarda a conversa e espera outra oferta pelo mesmo socket. */

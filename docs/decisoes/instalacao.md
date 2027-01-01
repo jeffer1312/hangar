@@ -752,6 +752,10 @@ celular pareado apontando para ele. Continua no ar com o último build, que nada
   cada mudança, e isso continua fora: antes do push, teste só para reproduzir defeito relatado ou a pedido. Suíte
   inteira, de crate ou de pacote, `scripts/verificar-local`, build e subir servidor ou app seguem no CI ou com pedido,
   que vale para aquele turno; o agente não oferece compilar.
+- **Autorização vale na conversa (01/01/2027, pedido do dono).** A trava exigia a palavra "compila" em cada mensagem e
+  recusava até o "A" numa opção que dizia "compilo o app". Agora contam o pedido, a opção escolhida que fala em
+  compilar e o "pode" à pergunta, por 12 h naquela conversa ou até ele recusar. Substitui o "vale para aquele turno"
+  acima; subagente continua sem compilar.
 - **O check do servidor ganhou trava (22/12/2026).** A regra "uma vez, no fim" só estava escrita: uma sessão fez 14
   checks numa manhã, 8 com o `hangar-server`, e com `--tests`, que compila o servidor duas vezes. A trava fica no
   `cargo-pinned`, e não no hook de um agente, para valer em qualquer agente e na máquina de quem mais trabalha no

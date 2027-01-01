@@ -445,8 +445,8 @@ conexão do celular ficam acima dos guias. A busca inclui os vídeos e os guias 
   troca de sessão pela fala, manda pedidos a elas e, no modo **Planejar**, monta um plano antes de
   mandar. Aparece sozinha em todo servidor com o `codex` instalado ou com o `agy` (Antigravity) logado
   na conta do Google; não há nada para ativar. Em **Quem fala**, nos ajustes dela, você escolhe Codex ou
-  Google, e a conversa gasta a conta escolhida desse servidor. A do Google precisa do aparelho e do
-  servidor na mesma rede ou VPN. O microfone só abre quando você liga a conversa.
+  Google, e a conversa gasta a conta escolhida desse servidor. A do Google liga o aparelho
+  direto ao servidor, na mesma rede ou de outra; onde a rede bloqueia essa ligação, use o Wi-Fi do servidor ou VPN. O microfone só abre quando você liga a conversa.
   - **No PC (app nativo):** o botão da voz fica na barra de cima. Na conversa, a orbe da voz fica no pé do
     painel da direita ou da lista de sessões (arraste para trocar). A voz atende também os pedidos de
     tela (trocar de sessão, ler a tela, clicar, abrir telas do Hangar).
@@ -581,6 +581,9 @@ conexão do celular ficam acima dos guias. A busca inclui os vídeos e os guias 
   **Terminados** com o começo da resposta. Tocar abre a resposta, o pedido e as etapas numa linha do tempo, com filtro
   por ferramenta; arrastar da borda esquerda volta para a lista.
 - **Interromper:** botão **⏹ stop** (manda `Esc`).
+- **Estilo Etapas** (só no computador, **Aparência → Chamadas de ferramenta → Etapas**): o trabalho do agente fica numa linha com
+  quantas vezes ele pensou, o que mudou, o que falhou e o tempo. Aberta, mostra uma etapa por linha; resultado em JSON aparece em
+  campos com nome, com **Ver dados originais** ao lado. No fim da resposta, um cartão lista os arquivos mudados.
 - **Pele Terminal** (no nativo, **Aparência → Chamadas de ferramenta → Terminal**): fica parecida com o Claude Code. O texto do agente abre com uma bolinha e cada chamada
   com a bolinha do estado dela (cor de destaque rodando, verde concluída, vermelha com erro); edição
   aparece como **Update** e ferramenta de MCP como `servidor - ferramenta (MCP)`, e as chamadas dos

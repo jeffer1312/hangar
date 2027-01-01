@@ -779,6 +779,8 @@ fn failure_text(failure: &VoiceFailure) -> (&'static str, String) {
     match failure {
         VoiceFailure::AppServer => ("app_server", "O Codex local parou de responder.".into()),
         VoiceFailure::Realtime(detail) => ("realtime", format!("Não foi possível manter a chamada. Confira a conexão e tente conectar novamente. {detail}").trim_end().to_owned()),
+        VoiceFailure::AccountWithoutVoice => ("account_without_voice", "Esta conta do ChatGPT não tem a voz ao vivo; o plano grátis fica sem ela. \
+            Troque a conta Codex nos ajustes da voz; num servidor de outra pessoa, quem troca é o dono.".into()),
         VoiceFailure::Network => ("network", "Sem conexão de áudio com a OpenAI; a rede ou o firewall pode estar bloqueando UDP.".into()),
         VoiceFailure::Timeout => ("timeout", "A chamada parou de responder e foi encerrada. Tente conectar novamente.".into()),
         VoiceFailure::Organizer => ("organizer", "O organizador da voz falhou nesta fala; a conversa continua.".into()),
@@ -787,8 +789,8 @@ fn failure_text(failure: &VoiceFailure) -> (&'static str, String) {
         VoiceFailure::Closed => ("closed", "A OpenAI encerrou a chamada.".into()),
         VoiceFailure::AudioLost => ("audio_lost", "O áudio da chamada caiu; conecte de novo para continuar a mesma conversa.".into()),
         VoiceFailure::AudioLostEnded => ("audio_lost", "O áudio da chamada caiu e nenhum aparelho reconectou a tempo; a chamada foi encerrada.".into()),
-        VoiceFailure::DeviceNetwork => ("network", "O aparelho não ligou o áudio a este servidor: na voz do Google os dois precisam se alcançar direto, na mesma \
-            rede ou pela VPN, com UDP liberado.".into()),
+        VoiceFailure::DeviceNetwork => ("network", "O áudio não conseguiu ligar o aparelho a este servidor: uma das redes bloqueia a ligação direta. Tente pelo Wi-Fi do \
+            servidor, por outra rede ou por VPN.".into()),
         VoiceFailure::GoogleOpen(why) => ("google_open", format!("A voz do Google não abriu: {why}")),
         VoiceFailure::GoogleClosed => ("google_closed", "O Google encerrou a conversa falada. Tente conectar novamente.".into()),
     }

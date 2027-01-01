@@ -300,7 +300,7 @@ fn commits(value: &Value) -> Vec<Commit> {
     }).collect()).unwrap_or_default()
 }
 
-fn date(ts: i64) -> String {
+pub(super) fn date(ts: i64) -> String {
     chrono::DateTime::from_timestamp(ts, 0).map(|d| d.with_timezone(&chrono::Local)
         .format(if crate::i18n::english() { "%b %-d, %Y %H:%M" } else { "%d/%m/%Y %H:%M" }).to_string()).unwrap_or_default()
 }
