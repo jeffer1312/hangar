@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, AppState, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
@@ -27,8 +27,9 @@ import {
 } from './inbox';
 import { counted, useAssistantLive } from './model';
 import { InboxTitle, OpenCardRows, OpenCardsToolbar, useOpenCards, type BatchDismissResult, type DismissUndo } from './OpenCardsList';
-import { splitSessionRef } from './suggestion';
-import { launchCard, type SuggestionHandlers } from './SuggestionCard';
+import { useServers } from '../../stores/servers';
+import { sessionTarget, splitSessionRef } from './suggestion';
+import { launchCard, SuggestionIdentities, type SuggestionHandlers } from './SuggestionCard';
 import { cardSends, currentLaunch, useSuggestionState } from './suggestionState';
 import { TOAST_STEP, UndoToast } from './UndoToast';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -64,12 +65,11 @@ export function InboxToasts({ serverId }: { serverId: string }) {
     <UndoToast key={b.id} level={i} text={SENDING[b.kind](b.items.length)} restartAt={b.at} onUndo={() => undoInbox(b.id)} onDone={() => {}} />);
 }
 
-/** "Esperando você": todas as pendências abertas, pela ação que o dono precisa fazer, e os cartões que nenhuma cita. */
-export const PendingInbox = memo(function PendingInbox({ server, handlers, dismissUndos, onBatchDismissed }: {
-  server: Server; handlers: InboxHandlers; dismissUndos: readonly DismissUndo[]; onBatchDismissed: (result: BatchDismissResult) => void;
-}) {
-  const { theme } = useUnistyles();
-  const insets = useSafeAreaInsets();
+const GROUPS: readonly AssistantInboxGroup[] = ['asks', 'replies', 'owed', 'prs', 'stale', 'singles'];
+
+/** As pendências abertas e os cartões da máquina, pelo que o dono precisa fazer. Com `active` falso (coberta por outra tela ou pela folha) não lê nem
+ * conta como a lista à vista, e relê ao voltar. `inSight`: o grupo está com as linhas na tela. */
+export function usePendingInbox(server: Server, onBatchDismissed: (result: BatchDismissResult) => void, active: boolean, inSight: (group: AssistantInboxGroup) => boolean) {
   const [pendings, setPendings] = useState<OpenAssistantPendings | null>(null);
   const read = useCallback(async (from: Server) => {
     const gone = goneRows(from.id);
@@ -84,24 +84,22 @@ export const PendingInbox = memo(function PendingInbox({ server, handlers, dismi
   const serverId = server.id;
   const asked = useRef(false);
   useEffect(() => {
+    if (!active) return;
     // Cada resposta que sai muda a lista: a releitura é uma só, no fim da leva.
     if (asked.current && useInbox.getState().sending[serverId]) return;
     asked.current = true;
     void load();
-  }, [load, serverId, changes, pendingsRev, settled]);
-
-  useEffect(() => {
-    useInbox.setState({ shown: serverId });
-    return () => useInbox.setState({ shown: null });
-  }, [serverId]);
+  }, [active, load, serverId, changes, pendingsRev, settled]);
 
   const rows = useInbox((s) => s.rows[serverId]) ?? NO_ROWS;
-  const waiting = useWaitingBatches(serverId).length;
-  // Só quais têm texto: a folha não redesenha a cada letra.
-  const written = useInbox(useShallow((s) => Object.keys(s.written).filter((key) => s.written[key].text.trim())));
-  const [undoError, setUndoError] = useState('');
-  const [open, setOpen] = useState<Partial<Record<AssistantInboxGroup, boolean>>>({ asks: true });
   const inbox = useMemo(() => (pendings && items ? assistantInbox(pendings.pendings, items, pendings.held_cards) : null), [pendings, items]);
+  const sight = active && inbox ? GROUPS.filter(inSight).flatMap((group) => inbox[group].map((p) => p.id)).join('\n') : '';
+  useEffect(() => {
+    if (!sight) return;
+    const mine = { serverId, ids: new Set(sight.split('\n')) };
+    useInbox.setState((s) => ({ shown: [...s.shown, mine] }));
+    return () => useInbox.setState((s) => ({ shown: s.shown.filter((x) => x !== mine) }));
+  }, [serverId, sight]);
   const byId = useMemo(() => new Map((items ?? []).map((x) => [x.card.id, x.card])), [items]);
   const linked = (p: AssistantPending): LinkedCards => ({
     reply: p.reply_card ? byId.get(p.reply_card) : undefined, task: p.task_card ? byId.get(p.task_card) : undefined,
@@ -111,19 +109,34 @@ export const PendingInbox = memo(function PendingInbox({ server, handlers, dismi
     const row = rows[p.id];
     return row?.phase === 'error' && row.updatedAt !== p.updated_at ? undefined : row;
   }, [rows]);
-  const { asks, replies, owed, prs, stale, singles } = useMemo(() => {
+  const groups = useMemo(() => {
     const listed = (group: AssistantInboxGroup) => inbox?.[group].filter((p) => !hidden(rowOf(p))) ?? [];
     return { asks: listed('asks'), replies: listed('replies'), owed: listed('owed'), prs: listed('prs'), stale: listed('stale'), singles: listed('singles') };
   }, [inbox, rowOf]);
-  const loose = inbox?.loose ?? [];
+  const clear = (list: readonly AssistantPending[]) => queueInbox(serverId, 'clear', list.map((p) => clearItem(server, p)));
+  return { cards, error, load, ready: !!inbox, ...groups, loose: inbox?.loose ?? [], rowOf, linked, clear };
+}
+
+/** "Esperando você": todas as pendências abertas, pela ação que o dono precisa fazer, e os cartões que nenhuma cita. */
+export const PendingInbox = memo(function PendingInbox({ server, handlers, dismissUndos, onBatchDismissed }: {
+  server: Server; handlers: InboxHandlers; dismissUndos: readonly DismissUndo[]; onBatchDismissed: (result: BatchDismissResult) => void;
+}) {
+  const { theme } = useUnistyles();
+  const insets = useSafeAreaInsets();
+  const serverId = server.id;
+  const [open, setOpen] = useState<Partial<Record<AssistantInboxGroup, boolean>>>({ asks: true });
+  const { cards, error, load, ready, asks, replies, owed, prs, stale, singles, loose, rowOf, linked, clear } = usePendingInbox(server, onBatchDismissed, true,
+    (id) => id === 'singles' || !!open[id]);
+  const waiting = useWaitingBatches(serverId).length;
+  // Só quais têm texto: a folha não redesenha a cada letra.
+  const written = useInbox(useShallow((s) => Object.keys(s.written).filter((key) => s.written[key].text.trim())));
+  const [undoError, setUndoError] = useState('');
   const total = asks.length + replies.length + owed.length + prs.length + stale.length + singles.length + loose.length;
   // A que falhou não volta no lote: pode ter chegado, ou a sessão já andou.
   const idle = (list: readonly AssistantPending[]) => list.filter((p) => !rowOf(p));
   const group = (id: AssistantInboxGroup) => ({
     open: !!open[id], onToggle: () => { haptic.selection(); setOpen((o) => ({ ...o, [id]: !o[id] })); },
   });
-  const reply = (p: AssistantPending) => replyItem(server, p, p.reply_card!);
-  const clear = (list: readonly AssistantPending[]) => queueInbox(serverId, 'clear', list.map((p) => clearItem(server, p)));
   // Com outra resposta escrita, a sugerida não é a do dono: ela não vai no lote.
   const asksIdle = idle(asks).filter((p) => !written.includes(writtenKey(serverId, p.id)));
   const repliesIdle = idle(replies);
@@ -133,10 +146,10 @@ export const PendingInbox = memo(function PendingInbox({ server, handlers, dismi
     <View style={styles.header}>
       <InboxTitle title={m.assistant_inbox_title()} count={total} />
       {error || undoError ? <Notice text={error || undoError} error /> : null}
-      {error && inbox ? <View style={styles.actions}><Pill label={m.assistant_retry()} icon="RotateCw" onPress={() => void load()} /></View> : null}
+      {error && ready ? <View style={styles.actions}><Pill label={m.assistant_retry()} icon="RotateCw" onPress={() => void load(true)} /></View> : null}
     </View>
-    {!inbox ? <View style={styles.centered}>
-      {error ? <Pill label={m.assistant_retry()} icon="RotateCw" onPress={() => void load()} />
+    {!ready ? <View style={styles.centered}>
+      {error ? <Pill label={m.assistant_retry()} icon="RotateCw" onPress={() => void load(true)} />
         : <><ActivityIndicator /><Text style={styles.muted}>{m.assistant_loading()}</Text></>}
     </View> : !total ? <View style={styles.centered}>
       <Icon name="Check" size={22} color={theme.tokens.text.muted} />
@@ -154,13 +167,8 @@ export const PendingInbox = memo(function PendingInbox({ server, handlers, dismi
         title={counted(replies.length, m.assistant_inbox_replies_one, m.assistant_inbox_replies_many)}
         action={repliesIdle.length ? <Button kind="primary"
           label={counted(repliesIdle.length, m.assistant_inbox_send_one, m.assistant_inbox_send_many)}
-          onPress={() => queueInbox(serverId, 'messages', repliesIdle.map(reply))} /> : null}>
-        {replies.map((p) => {
-          const title = p.who ?? p.title;
-          return <InboxLine key={p.id} title={title} body={p.who ? p.title : undefined} row={rowOf(p)}
-            action={<Button {...inLine(m.assistant_inbox_send_one(), title)} onPress={() => queueInbox(serverId, 'messages', [reply(p)])} />}
-            detail={<PendingDetail server={server} pending={p} title={title} row={rowOf(p)} handlers={handlers} {...linked(p)} inRow={['send']} />} />;
-        })}
+          onPress={() => queueInbox(serverId, 'messages', repliesIdle.map((p) => replyItem(server, p, p.reply_card!)))} /> : null}>
+        {replies.map((p) => <ReplyRow key={p.id} server={server} pending={p} row={rowOf(p)} handlers={handlers} {...linked(p)} />)}
       </Group> : null}
       {/* Sem botão de grupo: cada cobrança é lida antes de sair. */}
       {owed.length ? <Group {...group('owed')} icon="Hourglass" tint={theme.tokens.status.warning}
@@ -174,9 +182,7 @@ export const PendingInbox = memo(function PendingInbox({ server, handlers, dismi
         action={staleIdle.length ? <Button kind="primary"
           label={counted(staleIdle.length, m.assistant_inbox_clear_one, m.assistant_inbox_clear_many)}
           onPress={() => clear(staleIdle)} /> : null}>
-        {stale.map((p) => <InboxLine key={p.id} title={p.title} body={p.stale} row={rowOf(p)}
-          action={<Button {...inLine(m.assistant_inbox_clear_one(), p.title)} onPress={() => clear([p])} />}
-          detail={<PendingDetail server={server} pending={p} title={p.title} row={rowOf(p)} handlers={handlers} {...linked(p)} />} />)}
+        {stale.map((p) => <StaleRow key={p.id} server={server} pending={p} row={rowOf(p)} handlers={handlers} {...linked(p)} onClear={() => clear([p])} />)}
       </Group> : null}
       {singles.length ? <Text style={styles.section} accessibilityRole="header">{m.assistant_inbox_singles()}</Text> : null}
       {singles.map((p) => <SingleCard key={p.id} server={server} pending={p} row={rowOf(p)} handlers={handlers}
@@ -227,7 +233,7 @@ function Group({ icon, tint, title, hint, action, open, onToggle, children }: {
 }
 
 /** O botão da linha mostra o rótulo inteiro, porque na resposta ele é o texto enviado, e o nome falado diz de qual linha é. */
-const inLine = (label: string, title: string) => ({ label, a11yLabel: `${label} ${title}`, wrap: true });
+export const inLine = (label: string, title: string) => ({ label, a11yLabel: `${label} ${title}`, wrap: true });
 
 /** O andamento no lugar do botão; `null` quando a linha está livre. */
 function progressOf(row: InboxRow | undefined): { text: string; done: boolean } | null {
@@ -239,33 +245,42 @@ function progressOf(row: InboxRow | undefined): { text: string; done: boolean } 
   }
 }
 
+const NOTE_BLOCKS = ['paragraph', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'list', 'blockquote'] as const;
+
 /** Uma linha: tocar nela abre o detalhe. `note` é texto do modelo em Markdown; `below` fica embaixo do texto, como as ações largas.
- * `control`: quem chama abre e fecha o detalhe; nela o andamento toma o lugar das ações de baixo e do detalhe, que volta com o Desfazer. */
-function InboxLine({ title, body, note, row, error, action, below, detail, first, control }: {
-  title: string; body?: ReactNode; note?: string; row?: InboxRow; error?: string; action?: ReactNode; below?: ReactNode; detail: ReactNode; first?: boolean;
+ * `tag`: o que vai pequeno ao lado do título. `control`: quem chama abre e fecha o detalhe; nela o andamento toma o lugar das ações de baixo e do detalhe, que volta com o Desfazer. */
+export function InboxLine({ title, tag, body, note, row, error, action, below, detail, first, control }: {
+  title: string; tag?: string; body?: ReactNode; note?: string; row?: InboxRow; error?: string; action?: ReactNode; below?: ReactNode; detail: ReactNode; first?: boolean;
   control?: { open: boolean; onToggle: () => void };
 }) {
   const { theme } = useUnistyles();
   const p = usePalette();
-  const muted = useMemo(() => mkMutedMarkdownStyle(theme), [theme]);
+  // No tamanho das outras linhas: o da conversa passava o do título.
+  const muted = useMemo(() => {
+    const base = mkMutedMarkdownStyle({ ...theme, tokens: p.tokens, accentText: p.accentText });
+    const size = { fontSize: theme.base.text.xs, lineHeight: Math.round(theme.base.text.xs * 1.4) };
+    return { ...base, ...Object.fromEntries(NOTE_BLOCKS.map((block) => [block, { ...base[block], ...size }])) };
+  }, [theme, p.tokens, p.accentText]);
   const [own, setOwn] = useState(false);
   const progress = progressOf(row);
   const open = control ? control.open && !progress : own;
   const problem = row?.phase === 'error' ? row.text : error;
   const state = progress ? <View style={styles.progress} accessibilityLiveRegion="polite">
     {progress.done ? <Icon name="Check" size={14} color={p.ok} /> : <Spinner size={12} />}
-    <Text style={[styles.body, progress.done ? { color: p.ok } : null]}>{progress.text}</Text>
+    <Text style={[styles.body, { color: progress.done ? p.ok : p.sub }]}>{progress.text}</Text>
   </View> : null;
   return <View style={[styles.line, first ? null : { borderTopWidth: 1, borderTopColor: p.line }]}>
     <View style={styles.lineHead}>
-      <Pressable onPress={() => { haptic.selection(); if (control) control.onToggle(); else setOwn((v) => !v); }} disabled={!!control && !!progress}
-        hitSlop={6} style={styles.texts} accessibilityRole="button" accessibilityState={{ expanded: open }}>
-        <Text style={styles.lineTitle}>{title}</Text>
-        {body ? <Text style={styles.body}>{body}</Text> : null}
-      </Pressable>
+      <View style={styles.texts}>
+        <Pressable onPress={() => { haptic.selection(); if (control) control.onToggle(); else setOwn((v) => !v); }} disabled={!!control && !!progress}
+          hitSlop={6} style={styles.lineTexts} accessibilityRole="button" accessibilityState={{ expanded: open }}>
+          <Text style={[styles.lineTitle, { color: p.ink }]}>{title}{tag ? <Text style={[styles.lineTag, { color: p.sub }]}>{`  ${tag}`}</Text> : null}</Text>
+          {body ? <Text style={[styles.body, { color: p.sub }]}>{body}</Text> : null}
+        </Pressable>
+        {note ? <EnrichedMarkdownText markdown={note} markdownStyle={muted} flavor="github" onLinkPress={({ url }) => openTextLink(url)} /> : null}
+      </View>
       {control ? action : state ?? action}
     </View>
-    {note ? <EnrichedMarkdownText markdown={note} markdownStyle={muted} flavor="github" onLinkPress={({ url }) => openTextLink(url)} /> : null}
     {problem ? <Text selectable accessibilityRole="alert" style={[styles.error, { color: p.danger }]}>{problem}</Text> : null}
     {control ? state ?? below : state ? null : below}
     <Collapse open={open}>{detail}</Collapse>
@@ -290,7 +305,7 @@ function StartButton({ server, task, title, handlers }: { server: Server; task: 
 
 /** A tarefa, de onde veio, a citação, o rascunho e o que dá para fazer com a pendência em qualquer grupo. `inRow`: o que a
  * linha já oferece fora do detalhe; `answers`: a linha mostra a pergunta da sessão, e dá para escrever outra resposta. */
-function PendingDetail({ server, pending: p, title, row, handlers, reply, task: card, inRow = [], answers = false }: LinkedCards & {
+export function PendingDetail({ server, pending: p, title, row, handlers, reply, task: card, inRow = [], answers = false }: LinkedCards & {
   server: Server; pending: AssistantPending; title: string; row?: InboxRow; handlers: InboxHandlers; inRow?: readonly ('send' | 'start' | 'done')[]; answers?: boolean;
 }) {
   const c = usePalette();
@@ -305,14 +320,14 @@ function PendingDetail({ server, pending: p, title, row, handlers, reply, task: 
   const offers = (action: 'send' | 'start' | 'done') => free && !inRow.includes(action);
   return <View style={styles.detail}>
     {task ? <>
-      <Text selectable style={styles.quoteText}>{task.context}</Text>
-      {task.cwd || task.provider ? <Text selectable style={styles.tag}>
+      <Text selectable style={[styles.quoteText, { color: c.ink }]}>{task.context}</Text>
+      {task.cwd || task.provider ? <Text selectable style={[styles.tag, { color: c.ter }]}>
         {[task.cwd, task.provider ? providerName(task.provider as Provider) : null].filter(Boolean).join(' · ')}
       </Text> : null}
       {launchError && !inRow.includes('start') ? <Text selectable accessibilityRole="alert" style={[styles.error, { color: c.danger }]}>{launchError}</Text> : null}
     </> : null}
     <PendingOrigin pending={p} sourceName={handlers.suggestion.sourceName} />
-    {reply?.type === 'action' ? <Text selectable style={[styles.draft, { backgroundColor: c.canvas }]}>{reply.preview}</Text> : null}
+    {reply?.type === 'action' ? <Text selectable style={[styles.draft, { backgroundColor: c.canvas, color: c.ink }]}>{reply.preview}</Text> : null}
     <View style={styles.actions}>
       {reply?.type === 'action' && offers('send') ? <Button {...inLine(m.assistant_inbox_send_one(), title)}
         onPress={() => queueInbox(server.id, 'messages', [replyItem(server, p, reply.id)])} /> : null}
@@ -327,7 +342,7 @@ function PendingDetail({ server, pending: p, title, row, handlers, reply, task: 
     </View>
     {answers && free && other ? <View style={styles.other}>
       <TextInput multiline autoFocus value={other.text} onChangeText={(text) => writeAnswer(server.id, p.id, { ...other, text })} maxLength={ASSISTANT_ANSWER_MAX}
-        accessibilityLabel={m.assistant_inbox_other_answer()} style={[styles.draft, styles.input, { backgroundColor: c.canvas, borderColor: c.line2 }]} />
+        accessibilityLabel={m.assistant_inbox_other_answer()} style={[styles.draft, styles.input, { backgroundColor: c.canvas, borderColor: c.line2, color: c.ink }]} />
       <View style={[styles.actions, styles.end]}>
         <Button kind="ghost" label={m.comum_cancelar()} onPress={() => writeAnswer(server.id, p.id, null)} />
         <Button kind="primary" label={m.assistant_inbox_other_send()} disabled={!other.text.trim()} onPress={() => sendWritten(server, p)} />
@@ -336,29 +351,53 @@ function PendingDetail({ server, pending: p, title, row, handlers, reply, task: 
   </View>;
 }
 
-/** A sessão que espera um sim: o botão é a própria resposta, e o detalhe deixa escrever outra. */
-function AskRow({ server, pending, row, handlers, reply, task }: LinkedCards & { server: Server; pending: AssistantPending; row?: InboxRow; handlers: InboxHandlers }) {
+export type RowProps = LinkedCards & { server: Server; pending: AssistantPending; row?: InboxRow; handlers: InboxHandlers; first?: boolean };
+
+/** A mensagem sem resposta: o rascunho já está pronto para sair. */
+function ReplyRow({ server, pending: p, row, handlers, reply, task }: RowProps) {
+  const title = p.who ?? p.title;
+  return <InboxLine title={title} body={p.who ? p.title : undefined} row={row}
+    action={<Button {...inLine(m.assistant_inbox_send_one(), title)} onPress={() => queueInbox(server.id, 'messages', [replyItem(server, p, p.reply_card!)])} />}
+    detail={<PendingDetail server={server} pending={p} title={title} row={row} handlers={handlers} reply={reply} task={task} inRow={['send']} />} />;
+}
+
+/** A que parece já não precisar do dono, com o porquê. */
+export function StaleRow({ server, pending: p, row, handlers, reply, task, first, onClear }: RowProps & { onClear: () => void }) {
+  return <InboxLine first={first} title={p.title} body={p.stale} row={row}
+    action={<Button {...inLine(m.assistant_inbox_clear_one(), p.title)} onPress={onClear} />}
+    detail={<PendingDetail server={server} pending={p} title={p.title} row={row} handlers={handlers} reply={reply} task={task} />} />;
+}
+
+/** O nome da máquina da sessão citada: a de mesmo nome noutra máquina é outra conversa. */
+function useSessionMachine(ref: string | undefined, serverId: string): string | undefined {
+  const identities = useContext(SuggestionIdentities);
+  const target = ref ? sessionTarget(ref, serverId, serverId, identities) : null;
+  const label = useServers((s) => s.servers.find((x) => x.id === target?.serverId)?.label);
+  return label ?? (ref ? splitSessionRef(ref).machine ?? undefined : undefined);
+}
+
+/** A sessão que espera um sim: o botão é a própria resposta, e o detalhe deixa escrever outra. `lead`: a resposta sugerida no destaque. */
+export function AskRow({ server, pending, row, handlers, reply, task, first, lead }: RowProps & { lead?: boolean }) {
   const ask = pending.ask!;
   const answer = ask.answers[0];
   const title = splitSessionRef(ask.session).name;
-  const button = <Button {...inLine(answer, title)} onPress={() => queueInbox(server.id, 'answers', [answerItem(server, pending, answer)])} />;
+  const machine = useSessionMachine(ask.session, server.id);
+  const button = <Button {...inLine(answer, title)} kind={lead ? 'primary' : 'plain'} onPress={() => queueInbox(server.id, 'answers', [answerItem(server, pending, answer)])} />;
   const short = answer.length <= SHORT_ANSWER;
-  return <InboxLine title={title} body={ask.question} row={row} action={short ? button : null}
+  return <InboxLine first={first} title={title} tag={machine} body={ask.question} row={row} action={short ? button : null}
     below={short ? null : <View style={styles.actions}>{button}</View>}
     detail={<PendingDetail server={server} pending={pending} title={title} row={row} handlers={handlers} reply={reply} task={task} answers />} />;
 }
 
 /** O que alguém ficou de entregar: Cobrar abre a mensagem pronta para ler e mudar, e só o Enviar de lá a manda. */
-function OwedRow({ server, pending: p, row, handlers, reply, onClear }: {
-  server: Server; pending: AssistantPending; row?: InboxRow; handlers: InboxHandlers; reply?: AssistantCard; onClear: () => void;
-}) {
-  const { theme } = useUnistyles();
+export function OwedRow({ server, pending: p, row, handlers, reply, first, onClear }: Omit<RowProps, 'task'> & { onClear: () => void }) {
+  const c = usePalette();
   const [open, setOpen] = useState(false);
   const onToggle = () => setOpen((v) => !v);
   const when = assistantOwedWhen(p);
   const card = reply?.type === 'action' ? reply : undefined;
-  return <InboxLine title={p.who ?? p.title} row={row} control={{ open, onToggle }}
-    body={<>{p.title}{when ? <>{' · '}<Text style={[styles.when, { color: theme.tokens.status.warning }]}>{when}</Text></> : null}</>}
+  return <InboxLine first={first} title={p.who ?? p.title} row={row} control={{ open, onToggle }}
+    body={<>{p.title}{when ? <>{' · '}<Text style={[styles.when, { color: c.warn }]}>{when}</Text></> : null}</>}
     below={<View style={styles.actions}>
       {card ? <Button {...inLine(m.assistant_owed_charge(), p.title)} selected={open} onPress={() => { haptic.selection(); onToggle(); }} /> : null}
       <Button {...inLine(m.assistant_owed_arrived(), p.title)} onPress={onClear} />
@@ -380,11 +419,11 @@ function OwedDetail({ server, pending: p, card, handlers }: {
   return <View style={styles.detail}>
     <PendingOrigin pending={p} sourceName={handlers.suggestion.sourceName} />
     {card ? <>
-      <Text style={styles.body}>{label}</Text>
-      {draft === null ? <Text selectable style={[styles.draft, { backgroundColor: c.canvas }]}>{card.preview}</Text>
+      <Text style={[styles.body, { color: c.sub }]}>{label}</Text>
+      {draft === null ? <Text selectable style={[styles.draft, { backgroundColor: c.canvas, color: c.ink }]}>{card.preview}</Text>
         : <TextInput multiline value={text} onChangeText={(next) => writeAnswer(server.id, p.id, { text: next, reply: card.id })}
           onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} accessibilityLabel={label}
-          style={[styles.draft, styles.input, { backgroundColor: c.canvas, borderColor: focused ? c.acc : c.line2 }]} />}
+          style={[styles.draft, styles.input, { backgroundColor: c.canvas, borderColor: focused ? c.acc : c.line2, color: c.ink }]} />}
     </> : null}
     <View style={styles.actions}>
       {card ? <Button kind="primary" {...inLine(m.assistant_inbox_send_one(), p.title)} disabled={draft !== null && !text.trim()}
@@ -394,27 +433,30 @@ function OwedDetail({ server, pending: p, card, handlers }: {
   </View>;
 }
 
-/** "Decidir um por um": as respostas possíveis, a tarefa ou a conversa, e sempre o "Já resolvi". */
-function SingleCard({ server, pending: p, row, reply, task: card, handlers, onClear }: LinkedCards & {
-  server: Server; pending: AssistantPending; row?: InboxRow; handlers: InboxHandlers; onClear: () => void;
-}) {
+function SingleCard(props: RowProps & { onClear: () => void }) {
   const c = usePalette();
+  return <View style={[styles.card, { backgroundColor: c.s1, borderColor: c.line }]}><SingleRow {...props} first /></View>;
+}
+
+/** "Decidir um por um": as respostas possíveis, a tarefa ou a conversa, e sempre o "Já resolvi". `lead`: na peça, a pergunta aparece pela sessão
+ * que a fez, com a primeira resposta no destaque. */
+export function SingleRow({ server, pending: p, row, reply, task: card, handlers, first, lead, onClear }: RowProps & { lead?: boolean; onClear: () => void }) {
   const task = taskOf(card);
   const launchError = useLaunchError(task);
   const answers = p.ask?.answers ?? [];
   const session = p.ask?.session ?? p.session;
-  return <View style={[styles.card, { backgroundColor: c.s1, borderColor: c.line }]}>
-    <InboxLine first title={p.title} body={p.ask?.question} note={p.ask ? undefined : p.why} row={row}
-      error={launchError}
-      below={<View style={styles.actions}>
-        {answers.map((answer, i) => <Button key={`${i}:${answer}`} {...inLine(answer, p.title)}
-          onPress={() => queueInbox(server.id, 'answers', [answerItem(server, p, answer)])} />)}
-        {task ? <StartButton server={server} task={task} title={p.title} handlers={handlers} />
-          : session && !answers.length ? <Button {...inLine(m.assistant_inbox_open_session(), p.title)} onPress={() => handlers.onOpenSession(session)} /> : null}
-        <Button {...inLine(m.assistant_pending_done(), p.title)} onPress={onClear} />
-      </View>}
-      detail={<PendingDetail server={server} pending={p} title={p.title} row={row} handlers={handlers} reply={reply} task={card} inRow={['start', 'done']} answers={!!p.ask} />} />
-  </View>;
+  const machine = useSessionMachine(lead ? p.ask?.session : undefined, server.id);
+  const title = lead && p.ask ? splitSessionRef(p.ask.session).name : p.title;
+  return <InboxLine first={first} title={title} tag={machine} body={p.ask?.question} note={p.ask ? undefined : p.why} row={row}
+    error={launchError}
+    below={<View style={styles.actions}>
+      {answers.map((answer, i) => <Button key={`${i}:${answer}`} {...inLine(answer, title)} kind={lead && !i ? 'primary' : 'plain'}
+        onPress={() => queueInbox(server.id, 'answers', [answerItem(server, p, answer)])} />)}
+      {task ? <StartButton server={server} task={task} title={title} handlers={handlers} />
+        : session && !answers.length ? <Button {...inLine(m.assistant_inbox_open_session(), title)} onPress={() => handlers.onOpenSession(session)} /> : null}
+      <Button {...inLine(m.assistant_pending_done(), title)} onPress={onClear} />
+    </View>}
+    detail={<PendingDetail server={server} pending={p} title={title} row={row} handlers={handlers} reply={reply} task={card} inRow={['start', 'done']} answers={!!p.ask} />} />;
 }
 
 type PrRead = 'loading' | { detail: ReviewDetail } | { error: string };
@@ -515,9 +557,11 @@ const styles = StyleSheet.create((theme) => ({
   groupToggle: { flex: 1, minWidth: 0, minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3] },
   tile: { width: 32, height: 32, borderRadius: theme.base.radius.sm, alignItems: 'center', justifyContent: 'center' },
   texts: { flex: 1, minWidth: 0, gap: theme.base.space[0.5] },
+  lineTexts: { gap: theme.base.space[0.5] },
   groupTitle: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
   line: { paddingHorizontal: theme.base.space[3], paddingVertical: theme.base.space[3], gap: theme.base.space[2] },
   lineHead: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3] },
+  lineTag: { fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.normal },
   lineTitle: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
   body: { fontSize: theme.base.text.xs, color: theme.tokens.text.secondary },
   when: { fontWeight: theme.base.weight.medium },

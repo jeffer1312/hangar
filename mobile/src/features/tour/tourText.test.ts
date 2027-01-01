@@ -13,6 +13,11 @@ describe('texto da visão geral do celular', () => {
 });
 
 describe('texto das dicas do celular', () => {
+  it('a da aparência do Assistente aponta a paleta e fala de segurar a peça', () => {
+    expect(MOBILE_TIPS).toContainEqual({ id: 'assistant-look', anchor: 'assistant-look', need: 'none', screen: 'settings' });
+    expect(tourText('assistant-look')).toEqual({ title: m.mobile_tour_tip_assistant_look_title(), body: m.mobile_tour_tip_assistant_look_body() });
+  });
+
   it('a do toque longo no cabeçalho do grupo aponta o cabeçalho e fala da etiqueta', () => {
     expect(MOBILE_TIPS).toContainEqual({ id: 'group-tag', anchor: 'group-header', need: 'none', screen: 'home' });
     expect(tourText('group-tag')).toEqual({ title: m.mobile_tour_tip_group_tag_title(), body: m.mobile_tour_tip_group_tag_body() });

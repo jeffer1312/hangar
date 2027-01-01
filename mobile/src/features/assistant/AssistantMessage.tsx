@@ -29,7 +29,7 @@ import { ASSISTANT_GLOW } from './AssistantMark';
 import { AppLogo } from './AssistantApps';
 import { DoneCard } from './DoneCard';
 import { HelpCard, isHelpCreate } from './HelpCard';
-import { Button, Disclosure } from './AssistantPageParts';
+import { Button, Disclosure, usePalette } from './AssistantPageParts';
 import { hhmm } from './model';
 import { pendingWhen } from './page';
 import { LaunchBlock, SuggestionCard, launchCard, type SuggestionHandlers } from './SuggestionCard';
@@ -445,15 +445,15 @@ function RowPill({ pill, pending, handlers, onOpen }: { pill: AssistantPendingPi
 
 /** De onde a pendência veio e o que foi dito. */
 export function PendingOrigin({ pending: p, sourceName }: { pending: AssistantPending; sourceName: (source: string) => string }) {
-  const c = useSettingsColors();
+  const c = usePalette();
   const when = pendingWhen(p.at);
   const source = sourceName(p.source);
   return <>
-    <Text style={styles.tag}>{p.who ? m.assistant_pending_tag_who({ source, who: p.who, when }) : m.assistant_pending_tag({ source, when })}</Text>
-    {p.quote ? <View style={[styles.quote, { borderLeftColor: c.borderStrong }]}>
-      <Text selectable style={styles.quoteText}>{p.quote}</Text>
+    <Text style={[styles.tag, { color: c.sub }]}>{p.who ? m.assistant_pending_tag_who({ source, who: p.who, when }) : m.assistant_pending_tag({ source, when })}</Text>
+    {p.quote ? <View style={[styles.quote, { borderLeftColor: c.line2 }]}>
+      <Text selectable style={[styles.quoteText, { color: c.ink }]}>{p.quote}</Text>
       {/* Só quem espera resposta tem a última mensagem de outra pessoa; a promessa é do próprio dono, e a entrega não pede resposta. */}
-      {p.kind === 'waiting' && !p.owed ? <Text style={styles.quoteNote}>{m.assistant_pending_last_not_yours()}</Text> : null}
+      {p.kind === 'waiting' && !p.owed ? <Text style={[styles.quoteNote, { color: c.ter }]}>{m.assistant_pending_last_not_yours()}</Text> : null}
     </View> : null}
   </>;
 }

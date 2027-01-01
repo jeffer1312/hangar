@@ -70,6 +70,7 @@ export function tourText(id: string): { title: string; body: string } {
     case 'company-photo': return { title: m.mobile_tour_tip_company_photo_title(), body: m.mobile_tour_tip_company_photo_body() };
     case 'new-folder': return { title: m.native_tour_tip_new_folder_title(), body: m.mobile_tour_tip_new_folder_body() };
     case 'assistant': return { title: m.mobile_tour_tip_assistant_title(), body: m.mobile_tour_tip_assistant_body() };
+    case 'assistant-look': return { title: m.mobile_tour_tip_assistant_look_title(), body: m.mobile_tour_tip_assistant_look_body() };
     case 'whatsapp-numbers': return { title: m.mobile_tour_tip_whatsapp_numbers_title(), body: m.mobile_tour_tip_whatsapp_numbers_body() };
     case 'night': return { title: m.mobile_tour_tip_night_title(), body: m.mobile_tour_tip_night_body() };
     case 'bench': return { title: m.native_tour_tip_bench_title(), body: m.mobile_tour_tip_bench_body() };
