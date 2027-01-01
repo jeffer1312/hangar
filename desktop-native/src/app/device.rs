@@ -1689,7 +1689,7 @@ mod telemetry_tests {
         assert_eq!((get("theme"), get("background"), get("font"), get("code_font"), get("text_size")),
             ("dark".into(), "aurora".into(), "custom".into(), "jetbrains_mono".into(), "large".into()));
         assert_eq!((get("navigation"), get("delivery"), get("tool_look"), get("tips"), get("tour"), get("compact_style")),
-            ("sidebar".into(), "queue".into(), "classic".into(), "on".into(), "skipped".into(), "off".into()));
+            ("sidebar".into(), "queue".into(), "steps".into(), "on".into(), "skipped".into(), "off".into()));
         assert!(!values.to_string().contains("Fira"), "{values}");
         assert_eq!((get("answer_buttons"), get("window_layout")), ("prominent".into(), "sheet".into()));
         assert_eq!((get("row_layout"), get("row_sidebar_summary"), get("row_tabs_machine"), get("row_sidebar_cost")),
