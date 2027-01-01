@@ -491,7 +491,14 @@ impl Hangar {
                 let state = result.map_err(|error| reviews::failure_text(&error)).and_then(|value| MergeState::read(value).ok_or_else(|| tr("invalid_response")));
                 // A leitura que falhou e o bloqueio também voltam: o CI refeito fica verde sem nada mudar na lista.
                 let blocked = state.as_ref().map_or(true, |s| s.open && !s.ready);
-                this.assistant.inbox.prs.insert(link, (Instant::now(), state));
+                match state {
+                    // O estado lido continua: o Mesclar confere de novo na hora.
+                    Err(error) if this.assistant.inbox.prs.get(&link).is_some_and(|(_, known)| known.is_ok()) => {
+                        crate::log_line(&format!("assistant: review not refreshed: {error}"));
+                        if let Some((at, _)) = this.assistant.inbox.prs.get_mut(&link) { *at = Instant::now(); }
+                    }
+                    state => { this.assistant.inbox.prs.insert(link, (Instant::now(), state)); }
+                }
                 if blocked { this.recheck_inbox_prs(cx); }
             });
         }

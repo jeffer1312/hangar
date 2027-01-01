@@ -87,6 +87,15 @@ impl Board {
     /// Ninguém pediu ainda a aparência da dona de agora.
     pub(in crate::app) fn unread(&self) -> bool { self.view.is_none() && !self.reading && self.read_error.is_none() }
 
+    /// A leitura falhou. Com a aparência na tela, a que ninguém pediu não avisa: o motivo volta, para o diário.
+    fn read_failed(&mut self, owner: &str, reason: String) -> Option<String> {
+        // O toque que esperava a leitura também é pedido; o que já falhou ao gravar tem o aviso dele.
+        let asked = std::mem::take(&mut self.asked) || (self.save_error.is_none() && self.queue.waiting());
+        if !asked && self.known_view(Some(owner)).is_some() { return Some(reason); }
+        self.read_error = Some(reason);
+        None
+    }
+
     /// A próxima gravação. Sem a aparência lida, ou com uma leitura a caminho, nenhuma: é sobre a que chegar que a mudança vale.
     fn next_patch(&mut self) -> Option<Patch> {
         if self.reading { return None; }
@@ -105,7 +114,7 @@ impl Board {
     /// Outra dona: a aparência, a conversa pelo balão e o que se ia gravar eram da anterior.
     pub(in crate::app) fn reset(&mut self, cx: &mut App) {
         (self.view, self.read_error, self.save_error, self.seen_rev, self.talk) = (None, None, None, None, None);
-        (self.reread, self.reading, self.sheet) = (false, false, false);
+        (self.reread, self.reading, self.asked, self.sheet) = (false, false, false, false);
         self.queue.clear();
         self.undo.clear();
         self.read_seq += 1;
@@ -194,8 +203,13 @@ impl Hangar {
             if this.assistant.owner.as_deref() != Some(owner.as_str()) || this.assistant.board.read_seq != seq { return; }
             this.assistant.board.reading = false;
             match result.and_then(read_body) {
-                Ok(view) => this.take_look(view, cx),
-                Err(error) => this.assistant.board.read_error = Some(Self::assistant_failure(&error)),
+                Ok(view) => {
+                    this.assistant.board.asked = false;
+                    this.take_look(view, cx);
+                }
+                Err(error) => if let Some(reason) = this.assistant.board.read_failed(&owner, Self::assistant_failure(&error)) {
+                    crate::log_line(&format!("assistant: look not refreshed: {reason}"));
+                },
             }
         });
     }
@@ -262,7 +276,7 @@ impl Hangar {
     /// "Tentar de novo" da leitura ou da gravação: relê, e o que ficou por gravar vai em seguida.
     pub(super) fn retry_look(&mut self, cx: &mut Context<Self>) {
         let board = &mut self.assistant.board;
-        (board.save_error, board.read_error) = (None, None);
+        (board.save_error, board.read_error, board.asked) = (None, None, true);
         board.pictures.retain(|_, picture| !matches!(picture, MediaState::Failed(_)));
         self.load_look_pictures(cx);
         self.reload_look(cx);
@@ -301,7 +315,11 @@ impl Hangar {
         match undo.get(&id) {
             Some(Undo::Sending | Undo::Done) => return,
             // Ainda não se sabe se o primeiro entrou: pedir de novo o recusaria à toa.
-            Some(Undo::Lost(_)) => { self.reload_look(cx); return cx.notify(); }
+            Some(Undo::Lost(_)) => {
+                self.assistant.board.asked = true;
+                self.reload_look(cx);
+                return cx.notify();
+            }
             _ => {}
         }
         undo.insert(id.clone(), Undo::Sending);
@@ -466,5 +484,25 @@ mod tests {
         assert!(board.look_loading(Some("vps")), "a de outra máquina não serve");
         board.read_error = Some("sem resposta".into());
         assert!(!board.look_loading(Some("vps")), "a falha tem o aviso dela");
+    }
+
+    #[test]
+    fn a_failed_reading_is_told_only_when_asked_or_with_nothing_to_show() {
+        let failed = || "sem resposta".to_owned();
+        let mut board = Board::default();
+        assert_eq!(board.read_failed("casa", failed()), None);
+        assert_eq!(board.read_error.take(), Some(failed()), "a primeira, sem nada na tela");
+        (board.view, board.save_error) = (Some(view("r1")), Some("não gravou".into()));
+        board.queue.push(Change::Accent(Accent::parse("#ff7a59").expect("cor válida")), None);
+        assert_eq!(board.read_failed("casa", failed()), Some(failed()), "a automática vai ao diário");
+        assert_eq!((board.read_error.as_deref(), board.save_error.as_deref()), (None, Some("não gravou")));
+        board.save_error = None;
+        assert_eq!(board.read_failed("casa", failed()), None);
+        assert_eq!(board.read_error.take(), Some(failed()), "um toque esperava por ela");
+        board.queue.clear();
+        board.asked = true;
+        assert_eq!(board.read_failed("casa", failed()), None);
+        assert_eq!(board.read_error.take(), Some(failed()), "a pessoa pediu");
+        assert_eq!(board.read_failed("casa", failed()), Some(failed()), "o pedido valeu por uma leitura");
     }
 }

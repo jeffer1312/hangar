@@ -912,7 +912,7 @@ impl Hangar {
             self.assistant.beta = true;
         }
         if self.assistant.owner.is_some() {
-            if read && self.assistant.open { self.load_assistant_messages(cx); }
+            if read && self.assistant.open { self.load_assistant_messages(false, cx); }
             // Sem troca, a versão dela pode ter chegado só agora.
             if (changed || self.assistant.board.unread()) && self.assistant.open { self.load_board(cx); }
             self.mark_assistant_seen(cx);
@@ -985,20 +985,30 @@ impl Hangar {
         });
     }
 
-    fn load_assistant_messages(&mut self, cx: &mut Context<Self>) {
+    /// `auto_refresh`: ninguém pediu, e a falha deixa a conversa na tela.
+    fn load_assistant_messages(&mut self, auto_refresh: bool, cx: &mut Context<Self>) {
         let Some(api) = self.assistant_owner().map(|m| m.api.clone()) else { return };
         let seq = self.assistant.messages.start();
         let rev = self.assistant.pendings_rev;
         run_no_window(&self.runtime, async move { api.server_read(&["assistant", "messages"], &[("limit", PAGE)], TIMEOUT).await }, cx,
-            move |this: &mut Self, result, cx| this.finish_assistant_messages(seq, rev, result, cx));
+            move |this: &mut Self, result, cx| this.finish_assistant_messages(seq, rev, auto_refresh, result, cx));
     }
 
     /// `rev`: a versão das pendências no pedido; as que vieram valem até ela, e uma mais nova chegada no caminho relê.
-    fn finish_assistant_messages(&mut self, seq: u64, rev: Option<u64>, result: Result<Value, Failure>, cx: &mut Context<Self>) {
+    fn finish_assistant_messages(&mut self, seq: u64, rev: Option<u64>, auto_refresh: bool, result: Result<Value, Failure>, cx: &mut Context<Self>) {
         let pendings = result.as_ref().ok().map(pending::parse_pendings);
         let value = result.map_err(|e| Self::failure(&e)).and_then(|v| parse_messages(&v)).map(Rc::new);
         let before = self.assistant_ids();
-        if !self.assistant.messages.finish(seq, value) { return; }
+        let messages = &mut self.assistant.messages;
+        match if auto_refresh { messages.refresh(seq, value) } else { Ok(messages.finish(seq, value)) } {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => {
+                // O próximo evento relê tudo: o que mudou no lugar não vem com as novidades.
+                self.assistant.cursor = None;
+                return crate::log_line(&format!("assistant: messages not refreshed: {error}"));
+            }
+        }
         let read = pendings.as_ref().is_some_and(Result::is_ok);
         self.take_message_pendings(pendings);
         if read {
@@ -1009,11 +1019,17 @@ impl Hangar {
         self.assistant_arrived(before);
     }
 
+    /// Quem espera no balão a resposta ao que mandou precisa saber que ela não foi lida.
+    fn reread_assistant_messages(&mut self, cx: &mut Context<Self>) {
+        let waited = self.assistant.board.talk.as_ref().is_some_and(board::Talk::unanswered);
+        self.load_assistant_messages(!waited, cx);
+    }
+
     /// O evento da dona: pede só o que veio depois da última mensagem lida. Volta sem nada é mudança no lugar (estado
     /// de cartão), e aí a conversa é relida inteira.
     fn load_assistant_news(&mut self, cx: &mut Context<Self>) {
         let (Some(api), Some(after)) = (self.assistant_owner().map(|m| m.api.clone()), self.assistant.cursor.clone()) else {
-            return self.load_assistant_messages(cx);
+            return self.reread_assistant_messages(cx);
         };
         let query = after.clone();
         let limit = NEWS_PAGE.to_string();
@@ -1029,7 +1045,7 @@ impl Hangar {
                 Some(Ok(list)) if list.iter().any(|m| m.id == after) => append_after(Rc::make_mut(list), &after, fresh),
                 _ => false,
             });
-            if !merged { return this.load_assistant_messages(cx); }
+            if !merged { return this.reread_assistant_messages(cx); }
             this.take_message_pendings(pendings);
             this.assistant.cursor = this.assistant.messages.ok().and_then(|list| list.last()).map(|m| m.id.clone());
             this.assistant_arrived(before);
@@ -1198,7 +1214,7 @@ impl Hangar {
             move |this: &mut Self, result, window, cx| {
                 this.assistant.busy.remove("send");
                 let arrived = result.as_ref().ok().and_then(|v| parse_messages(v).ok()).and_then(|list| list.into_iter().rev().find(|m| sent.matches(m))).map(|m| m.id);
-                if let Some(seq) = seq { this.finish_assistant_messages(seq, rev, result, cx); }
+                if let Some(seq) = seq { this.finish_assistant_messages(seq, rev, false, result, cx); }
                 if arrived.is_some() {
                     this.assistant.board.follow(arrived);
                     this.assistant.notice = None;
@@ -1342,16 +1358,16 @@ impl Hangar {
                 match result {
                     Ok(value) => match serde_json::from_value::<Card>(value) {
                         Ok(updated) => this.assistant_replace_card(updated),
-                        Err(_) => this.load_assistant_messages(cx),
+                        Err(_) => this.load_assistant_messages(false, cx),
                     },
                     Err(error) if matches!(
                         error.code.as_deref(),
                         Some("assistant_card_not_open" | "assistant_card_expired" | "assistant_card_superseded")
-                    ) => this.load_assistant_messages(cx),
+                    ) => this.load_assistant_messages(false, cx),
                     Err(error) => {
                         this.assistant.card_errors.insert(card, Self::assistant_failure(&error));
                         // O Aprovar sem resposta pode ter saído, e o recusado por configuração mudou o cartão: o servidor diz.
-                        this.load_assistant_messages(cx);
+                        this.load_assistant_messages(false, cx);
                     }
                 }
             });
@@ -1652,7 +1668,7 @@ impl Hangar {
         let list = match &self.assistant.messages.value {
             None => { rows.push(in_column(div().py_2().text_sm().text_color(theme::muted()).child(tr("loading"))).into_any_element()); None }
             Some(Err(error)) => {
-                rows.push(assistant_error(error.clone(), cx.listener(|this, _, _, cx| this.load_assistant_messages(cx))).into_any_element());
+                rows.push(assistant_error(error.clone(), cx.listener(|this, _, _, cx| this.load_assistant_messages(false, cx))).into_any_element());
                 None
             }
             Some(Ok(list)) if list.is_empty() => {

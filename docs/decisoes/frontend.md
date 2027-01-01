@@ -218,8 +218,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **O quadro e a gaveta "Esperando você" mostram as mesmas pendências pelo mesmo código** (`inbox_words`, `render_inbox_ends`,
   `render_inbox_under`): ação nova entra lá e vale nos dois. Sessão parada só sai da peça quando
   uma pendência traz a pergunta atual dela, ou quando a pessoa acabou de decidir essa pergunta neste aparelho (`Decisions`), até a pergunta ou a atividade mudar. Cada toque da folha Aparência vale na tela na hora e entra numa fila que guarda a intenção
-  ("ligar tal peça", "mover para tal lugar") e a aplica sobre a aparência recém-lida, nunca a lista inteira de antes. Se outro aparelho mudou o mesmo campo depois do toque, vale o dele; a gravação daqui que ficou sem resposta certa não conta como de outro aparelho, e o toque dado antes de a leitura chegar vale sobre ela; o que falha
-  continua na tela, com "Tentar de novo". Com a dona fora do ar aparece a última aparência guardada no aparelho e o nome da máquina; servidor anterior a `LOOK_API`
+  ("ligar tal peça", "mover para tal lugar") e a aplica sobre a aparência recém-lida, nunca a lista inteira de antes. Se outro aparelho mudou o mesmo campo depois do toque, vale o dele; a gravação daqui que ficou sem resposta certa não conta como de outro aparelho, e o toque dado antes de a leitura chegar vale sobre ela; a gravação que falha
+  continua na tela, com "Tentar de novo", e a releitura automática que falha [não avisa](#peças-do-assistente-no-celular-31122026). Com a dona fora do ar aparece a última aparência guardada no aparelho e o nome da máquina; servidor anterior a `LOOK_API`
   fica na conversa. Peça que ainda não funciona não aparece (`KNOWN`, em `assistant_board/model.rs`).
   [Motivo](#quadro-do-assistente-31122026).
 - **Mods no nativo começam minimizados e têm altura estável entre abas; Minimizar é local.**
@@ -4278,8 +4278,9 @@ Assistente (`/api/assistant/look`) e vale em todos os aparelhos.
   máquina ser lida, e não conta como de outro aparelho. O lugar se compara pela ordem entre as peças, nunca pelo índice: outra peça movida lá não derruba a mudança desta.
   O que veio depois e se refaz junto passa pela mesma conferência, e a escolha de outro aparelho não volta atrás. O Desfazer sem resposta não diz o que
   deixou: na leitura seguinte vale a escolha mais nova da pessoa. O "Voltar ao padrão" que gravou sem resposta oferece o Desfazer ao ser repetido.
-- **Releitura automática que falha não avisa.** Com algo na tela, a falha fica no diário do `apiFetch`, e a falha de gravação à vista continua. O aviso com
-  "Tentar de novo" é da primeira leitura, sem nada para mostrar, e do que a pessoa pediu. Máquina do Assistente fora do ar continua dita na tela.
+- **Releitura automática que falha não avisa, nos dois apps.** Com a aparência, os itens da peça ou a conversa já na tela, a falha vai só ao diário (o do
+  `apiFetch` no celular, o `native.log` no computador), nada sai da tela e a falha de gravação à vista continua. O aviso com "Tentar de novo" é da primeira
+  leitura, sem nada para mostrar, e do que a pessoa pediu, inclusive o toque que esperava a leitura. Máquina do Assistente fora do ar continua dita na tela.
 - **Sessão que espera só some pelo que a pessoa fez.** "Precisa de você" esconde a sessão quando a pergunta dela foi respondida, adiada ou tirada
   neste aparelho, e só enquanto a pergunta e a atividade são as do toque. A hora da pendência fechada não serve: a rodada a fecha bem depois.
 - **Falha sem linha à vista vira aviso do app.** Peça desligada, grupo fechado e folha fechada contam como fora da vista.

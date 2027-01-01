@@ -17,6 +17,7 @@ const down = () => json({ detail: { code: 'look_unavailable', msg: 'x' } }, 500)
 let file: AssistantPersonalityText;
 let sent: AssistantPersonalityText[];
 let put: (body: AssistantPersonalityText) => Response | Promise<Response>;
+let get: () => Response;
 /** Como o servidor: só grava com o rev do que está no arquivo, e o rev sai do conteúdo. */
 const save = ({ text, rev }: AssistantPersonalityText) => {
   if (rev !== file.rev) return json({ detail: { code: 'look_changed', msg: 'mudou' } }, 409);
@@ -39,8 +40,9 @@ beforeEach(async () => {
   file = { text: 'Fale pouco.', rev: 'r' };
   sent = [];
   put = save;
+  get = () => json(file);
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
-    if (init?.method !== 'PUT') return json(file);
+    if (init?.method !== 'PUT') return get();
     const body = JSON.parse(String(init.body)) as AssistantPersonalityText;
     sent.push(body);
     return put(body);
@@ -74,6 +76,40 @@ it('a falha mantém o texto digitado, e o Tentar de novo o grava', async () => {
   await pause();
   expect(file.text).toBe('Com humor.');
   expect(entry()).toMatchObject({ draft: null, error: '' });
+});
+
+it('a releitura automática que falha não avisa nem tira o texto da tela', async () => {
+  get = down;
+  readPersonality(casa);
+  await pause();
+  expect(entry()).toMatchObject({ saved: { text: 'Fale pouco.' }, error: '' });
+});
+
+it('a releitura que falha não troca a falha de gravação à vista', async () => {
+  put = () => json({ detail: 'disco cheio' }, 500);
+  writePersonality(casa, 'Com humor.');
+  await pause();
+  const { error } = entry();
+  expect(error).toBeTruthy();
+  get = down;
+  readPersonality(casa);
+  await pause();
+  expect(entry()).toMatchObject({ error, draft: { text: 'Com humor.' } });
+});
+
+it('a primeira leitura que falha avisa, e o Tentar de novo também, até o texto chegar', async () => {
+  usePersonality.setState({}, true);
+  get = down;
+  readPersonality(casa);
+  await pause();
+  expect(entry().error).toBeTruthy();
+  retryPersonality(casa);
+  await pause();
+  expect(entry().error).toBeTruthy();
+  get = () => json(file);
+  retryPersonality(casa);
+  await pause();
+  expect(entry()).toMatchObject({ saved: file, error: '' });
 });
 
 it('o que foi digitado durante o envio grava depois, sobre o que acabou de entrar', async () => {

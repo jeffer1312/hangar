@@ -249,6 +249,8 @@ impl Queue {
 
     pub(super) fn sending(&self) -> bool { !self.sending.is_empty() }
 
+    pub(super) fn waiting(&self) -> bool { !self.waiting.is_empty() }
+
     /// Só grava depois de ler de novo.
     pub(super) fn stale(&self) -> bool { self.stale }
 

@@ -68,6 +68,9 @@ pub(super) enum Talk { Sending, Sent { id: String, seen: Option<Seen> } }
 pub(super) struct Seen { answer: String, waiting: HashSet<String>, settling: bool }
 
 impl Talk {
+    /// A resposta ainda não apareceu no balão.
+    pub(super) fn unanswered(&self) -> bool { matches!(self, Self::Sent { seen: None, .. }) }
+
     /// `false`: algo passou a esperar a pessoa depois da resposta, e o resumo volta. O que saiu da espera e volta a ela conta como novo.
     fn holds(&mut self, messages: &[Message], rounds: &Rounds, waiting: HashSet<String>, reading: bool) -> bool {
         let Self::Sent { id, seen } = self else { return true };
@@ -118,6 +121,8 @@ pub(in crate::app) struct Board {
     queue: Queue,
     reading: bool,
     read_seq: u64,
+    /// A pessoa pediu a leitura que está por chegar: se falhar, ela precisa saber.
+    asked: bool,
     /// A aparência mudou durante uma gravação: lê de novo quando ela acabar.
     reread: bool,
     restoring: bool,
@@ -489,7 +494,7 @@ impl Hangar {
         if let Some(reason) = messages.failed() {
             return speech(div().id("assistant-board-unread").role(Role::Alert).flex().flex_col().items_start().gap(px(10.))
                 .child(tr_shared("assistant_board_unread", &[("reason", &reason)]))
-                .child(page_button(Button::new("assistant-board-reread").small().label(tr("retry")), Weight::Line, cx).on_click(cx.listener(|this, _, _, cx| this.load_assistant_messages(cx)))))
+                .child(page_button(Button::new("assistant-board-reread").small().label(tr("retry")), Weight::Line, cx).on_click(cx.listener(|this, _, _, cx| this.load_assistant_messages(false, cx)))))
                 .into_any_element();
         }
         let line = |text: String| div().line_clamp(4).child(text);

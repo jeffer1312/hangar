@@ -1832,7 +1832,7 @@ impl Hangar {
             Settle::Unmarked(created, error) => {
                 self.assistant.suggest.created.insert(id.to_owned(), created);
                 self.assistant.card_errors.insert(id.to_owned(), error);
-                self.load_assistant_messages(cx);
+                self.load_assistant_messages(false, cx);
             }
             Settle::Failed(error) => { self.assistant.card_errors.insert(id.to_owned(), error); }
         }
@@ -1886,7 +1886,7 @@ impl Hangar {
                         // Volta para o lugar: nada mudou no servidor.
                         this.assistant.suggest.leaving.remove(&id);
                         this.assistant.card_errors.insert(id.clone(), Self::assistant_failure(&error));
-                        if error.code.as_deref() == Some("assistant_card_not_open") { this.load_assistant_messages(cx); }
+                        if error.code.as_deref() == Some("assistant_card_not_open") { this.load_assistant_messages(false, cx); }
                         return;
                     }
                     Ok(Err(error)) => eprintln!("[assistente] resposta ilegível ao descartar o cartão {id}: {error}"),
@@ -1924,7 +1924,7 @@ impl Hangar {
                     Reread::Missing => {
                         this.assistant.suggest.leaving.remove(&id);
                         this.assistant.card_errors.insert(id.clone(), tr("assistant_err_uncertain"));
-                        this.load_assistant_messages(cx);
+                        this.load_assistant_messages(false, cx);
                     }
                 }
                 cx.notify();
@@ -2014,13 +2014,13 @@ impl Hangar {
                         eprintln!("[assistente] resposta ilegível ao restaurar o cartão {card}: {error}");
                         this.assistant.suggest.undo = drop_restored(this.assistant.suggest.undo.take(), card, dismissal);
                         this.settle_restore_notice(card);
-                        this.load_assistant_messages(cx);
+                        this.load_assistant_messages(false, cx);
                     }
                     // Este descarte já não é o atual do cartão: não há o que desfazer, e a conversa relida mostra como ficou.
                     Err(error) if error.code.as_deref() == Some(NOT_DISMISSED) => {
                         this.assistant.suggest.undo = drop_restored(this.assistant.suggest.undo.take(), card, dismissal);
                         this.settle_restore_notice(card);
-                        this.load_assistant_messages(cx);
+                        this.load_assistant_messages(false, cx);
                     }
                     // O que falhou fica no aviso, com a janela reaberta para tentar de novo.
                     Err(error) => {

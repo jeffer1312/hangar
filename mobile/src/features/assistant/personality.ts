@@ -30,14 +30,15 @@ export function showPersonality(serverId: string): () => void {
   return () => { onScreen.delete(serverId); };
 }
 
-export function readPersonality(server: Server): void {
+/** `asked`: a pessoa pediu. A releitura automática que falha com o texto na tela fica só no diário do `apiFetch`. */
+export function readPersonality(server: Server, asked = false): void {
   inLine(server.id, async (live) => {
     try {
       const saved = await getAssistantPersonality(server);
       if (!live()) return;
       const { draft, theirs } = entryOf(server.id);
       put(server.id, { saved, ...(draft ? {} : { error: '' }), ...(theirs ? { theirs: saved } : {}) });
-    } catch (e) { if (live()) put(server.id, { error: errorText(e) }); }
+    } catch (e) { if (live() && (asked || !entryOf(server.id).saved)) put(server.id, { error: errorText(e) }); }
   });
 }
 
@@ -95,7 +96,7 @@ function save(server: Server): void {
 /** "Tentar de novo": grava o que ficou; sem nada digitado, relê. */
 export function retryPersonality(server: Server): void {
   put(server.id, { error: '' });
-  if (entryOf(server.id).draft) { stopTimer(server.id); save(server); } else readPersonality(server);
+  if (entryOf(server.id).draft) { stopTimer(server.id); save(server); } else readPersonality(server, true);
 }
 /** O texto daqui por cima do que outro lugar gravou. */
 export function keepMyPersonality(server: Server): void {

@@ -58,10 +58,10 @@ impl Script {
         None
     }
 
-    /// A gravação que falhou diz mais do que a leitura depois dela.
+    /// A gravação que falhou diz mais do que a leitura depois dela, e com o texto na tela a releitura não avisa.
     fn unread(&mut self, reason: String) {
         self.reading = false;
-        self.trouble.get_or_insert(Trouble::Unread(reason));
+        if self.saved.is_none() { self.trouble.get_or_insert(Trouble::Unread(reason)); }
     }
 
     fn can_save(&self, typed: &str) -> bool {
@@ -178,7 +178,10 @@ impl Hangar {
                     let typed = editor.input.read(cx).value();
                     if let Some(text) = editor.script.arrived(text, &typed) { editor.put(text, cx); }
                 }
-                Err(error) => editor.script.unread(Self::assistant_failure(&error)),
+                Err(error) => {
+                    crate::log_line(&format!("assistant: personality not read: {}", error.detail));
+                    editor.script.unread(Self::assistant_failure(&error));
+                }
             }
             // O que se digitou durante a gravação, ou com a dona fora do ar, ainda não foi.
             if editor.script.trouble.is_none() && editor.script.can_save(&editor.input.read(cx).value()) { this.save_personality(&owner, cx); }
@@ -410,5 +413,7 @@ mod tests {
         assert_eq!(script.trouble, Some(Trouble::Unread("sem rede".into())));
         script.arrived(text("r1", ""), "");
         assert_eq!(script.trouble, None);
+        script.unread("sem rede".into());
+        assert_eq!(script.trouble, None, "com o texto na tela, a releitura não avisa");
     }
 }

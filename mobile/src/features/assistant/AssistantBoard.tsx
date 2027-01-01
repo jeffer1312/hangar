@@ -138,7 +138,7 @@ export function AssistantBoard({ server, look, view, lookError, running, offline
     reply: { ready, error, onRetry: retryInbox, rows: firstBare(replies.map((p) => (first: boolean) => <WrittenReplyRow key={p.id} {...of(p)} first={first} />)) },
   };
   const stopped = sessions.length + asks.length + singles.filter((p) => p.ask).length;
-  const { last, answer, card, undo } = useSpoken(server.id, lookUndos);
+  const { last, answer, card, undo, lastUndo } = useSpoken(server.id, lookUndos);
   const reading = useAssistantLive((s) => s.byServer[server.id]?.reading ?? null);
   const news = [card ? cardText(card) : '', answer ? spoken(answer) : ''].filter(Boolean).join('\n');
   // A fala que chegou fica à frente do resumo até a conta do que espera mudar.
@@ -148,7 +148,9 @@ export function AssistantBoard({ server, look, view, lookError, running, offline
   const summary = stopped ? counted(stopped, m.assistant_board_sessions_one, m.assistant_board_sessions_many)
     : waits ? counted(waits, m.assistant_board_waits_one, m.assistant_board_waits_many)
     : last ? spoken(last) : !known ? m.assistant_loading() : reached === 'missing' ? m.assistant_board_unknown() : m.assistant_inbox_empty();
-  const speaks = !offline && !running && !!news;
+  const resting = !offline && !running;
+  // O Desfazer acompanha a fala mostrada, também a última de antes de a tela abrir.
+  const change = !resting ? undefined : news ? undo : stopped || waits ? undefined : lastUndo;
   const balloon = offline ? m.assistant_board_offline({ machine: server.label })
     : running ? (reading ? m.assistant_board_reading({ names: reading }) : m.assistant_board_working())
     : !news ? summary : moved ? `${summary}\n${news}` : news;
@@ -162,7 +164,7 @@ export function AssistantBoard({ server, look, view, lookError, running, offline
 
   const move = (id: string, to: number) => changeAssistantLook(server, `place:${id}`, (l) => ({ pieces: moveLookPiece(l.pieces, id, to) }));
   return <BoardFrame server={server} look={look} active={active} balloon={balloon} onTalk={() => onTalk(card?.id)}
-    change={speaks && undo ? <LookChangeNote server={server} undo={undo} current={view.undo} /> : null}
+    change={change ? <LookChangeNote server={server} undo={change} current={view.undo} /> : null}
     notices={<LookNotices server={server} view={view} error={lookError} />}
     pieces={shown.map((p): PieceContent => ({ id: p.id, title: PIECE_NAMES[p.id](), empty: p.id === 'needs_you' && reached === 'missing' ? m.assistant_board_unknown() : PIECE_EMPTY[p.id](), ...content[p.id] }))} onMove={move} />;
 }
@@ -238,8 +240,8 @@ const isWaiting = (card: AssistantCard | null): card is AssistantCard => card?.s
 
 /** `last`: a última fala do Assistente. `answer` e `card`: o que chegou com a tela aberta, depois do último envio. O aviso do sistema (rodada que
  * falhou, ação feita) só conta depois de um envio: é a resposta dele, e o "Nada novo." só quando nada mais respondeu. O da aparência
- * que mudou conta sempre: a mudança pela voz não tem envio. `undo`: o Desfazer dela. */
-function useSpoken(serverId: string, lookUndos: ReadonlyMap<string, string>): { last?: AssistantMessage; answer?: AssistantMessage; card?: AssistantCard; undo?: string } {
+ * que mudou conta sempre: a mudança pela voz não tem envio. `undo` e `lastUndo`: o Desfazer do que chegou e o da última fala. */
+function useSpoken(serverId: string, lookUndos: ReadonlyMap<string, string>): { last?: AssistantMessage; answer?: AssistantMessage; card?: AssistantCard; undo?: string; lastUndo?: string } {
   const messages = useAssistantSnapshot((s) => s.chats[serverId]?.messages);
   const opened = useRef<string | null | undefined>(undefined);
   if (messages && opened.current === undefined) opened.current = messages.at(-1)?.id ?? null;
@@ -249,12 +251,14 @@ function useSpoken(serverId: string, lookUndos: ReadonlyMap<string, string>): { 
     const sent = messages.findLastIndex((x) => x.kind === 'owner');
     const heard = messages.slice(Math.max(from, sent) + 1);
     const asked = sent >= 0 && sent >= from;
+    const last = messages.findLast((x) => x.kind === 'assistant' && !!x.text);
     return {
-      last: messages.findLast((x) => x.kind === 'assistant' && !!x.text),
+      last,
       answer: heard.findLast((x) => !!x.text && (x.kind === 'assistant' || ((asked || x.look_undo) && x.kind === 'system')))
         ?? (asked ? heard.findLast((x) => !!x.text && x.kind === 'quiet') : undefined),
       card: heard.map((x) => x.card).findLast(isWaiting),
       undo: heard.map((x) => lookUndos.get(x.id)).findLast((x) => !!x),
+      lastUndo: last && lookUndos.get(last.id),
     };
   }, [messages, lookUndos]);
 }

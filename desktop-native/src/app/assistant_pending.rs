@@ -490,9 +490,9 @@ impl Hangar {
             match result {
                 Ok(value) => match serde_json::from_value::<Card>(value) {
                     Ok(updated) => { this.assistant_replace_card(updated); done(this); }
-                    Err(_) => { done(this); this.load_assistant_messages(cx); }
+                    Err(_) => { done(this); this.load_assistant_messages(false, cx); }
                 },
-                Err(error) if error.code.as_deref() == Some("assistant_card_not_open") => { done(this); this.load_assistant_messages(cx); }
+                Err(error) if error.code.as_deref() == Some("assistant_card_not_open") => { done(this); this.load_assistant_messages(false, cx); }
                 Err(error) => { this.assistant.card_errors.insert(card.clone(), Self::assistant_failure(&error)); }
             }
             cx.notify();

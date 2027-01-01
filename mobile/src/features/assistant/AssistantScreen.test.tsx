@@ -1396,6 +1396,27 @@ it('o PR com o CI rodando é lido de novo a cada minuto, e o Mesclar aparece soz
   expect(calls('/api/reviews/detail')).toHaveLength(2);
 });
 
+it('a primeira leitura do PR que falha oferece Tentar de novo; a releitura que falha mantém o que foi lido', async () => {
+  routes['GET /api/reviews/detail'] = unavailable;
+  vi.useFakeTimers();
+  await openInbox([plain('pr1', { link: 'https://github.com/dono/repo/pull/1' })]);
+  await tap(toggle(m.assistant_inbox_prs_one()));
+  const retry = () => inSheet(`${m.assistant_retry()} Título pr1`);
+  await until(() => expect(retry()).toBeTruthy());
+  routes['GET /api/reviews/detail'] = () => json(review(1, runningCi));
+  await tap(retry());
+  const blocked = m.native_review_blocked({ motivos: m.native_review_block_pipeline_running() });
+  await until(() => expect(host.textContent).toContain(blocked));
+  routes['GET /api/reviews/detail'] = unavailable;
+  const before = calls('/api/reviews/detail').length;
+  for (const more of [1, 2]) {
+    await pass(60_000);
+    await until(() => expect(calls('/api/reviews/detail')).toHaveLength(before + more));
+  }
+  expect(host.textContent).toContain(blocked);
+  expect(retry()).toBeUndefined();
+});
+
 // Abre um PR pronto e confirma o merge, com o relógio falso já ligado.
 async function refuseMerge(after: Record<string, unknown>) {
   let state: Record<string, unknown> = {};
@@ -2287,6 +2308,14 @@ it('a mudança pela voz traz o Desfazer no balão, que sai com a fala no próxim
   await sendFromBoard();
   await until(() => expect(button(m.assistant_look_undo_label())).toBeUndefined());
   expect(balloon().textContent).not.toContain('Mudei a aparência da tela.');
+});
+
+it('aberta depois da mudança, a última fala no balão ainda traz o Desfazer', async () => {
+  withChangedLook();
+  messages = [...base, { id: 'm10', at, round: 'r9', kind: 'assistant', text: 'Pronto, a cidade está no fundo.', card: null, look_undo: 'u7' }];
+  await mount(); await boardShown();
+  await until(() => expect(balloon().textContent).toContain('Pronto, a cidade está no fundo.'));
+  expect(button(m.assistant_look_undo_label())).toBeTruthy();
 });
 
 async function openChangedTalk() {
