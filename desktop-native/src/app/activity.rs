@@ -2422,7 +2422,7 @@ mod tests {
         assert!(!panel.read_with(cx, |panel, _| panel.older_open));
     }
 
-    /// Fora do Claude Desktop o ■ e o "Parando…" ficam nas linhas de sempre (os testes rodam no Clássico).
+    /// Fora do Claude Desktop o ■ e o "Parando…" ficam nas linhas de sempre (os testes rodam no Etapas).
     #[gpui::test]
     fn classic_rows_offer_the_stop_control(cx: &mut gpui::TestAppContext) {
         crate::i18n::english_in_this_thread(false);

@@ -27,7 +27,7 @@ export function LookChangeNote({ server, undo, current }: { server: Server; undo
 
 const styles = StyleSheet.create((theme) => ({
   note: { alignSelf: 'flex-start', maxWidth: '100%', gap: theme.base.space[1.5], marginTop: theme.base.space[2], paddingVertical: theme.base.space[1.5], paddingLeft: theme.base.space[3],
-    paddingRight: theme.base.space[2], borderWidth: 1, borderRadius: 16 },
+    paddingRight: theme.base.space[2], borderWidth: 1, borderRadius: theme.base.radius.lg },
   // Ao lado do personagem falta largura: o botão desce em vez de cortar o texto.
   row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.base.space[2] },
   title: { flexShrink: 1, fontSize: theme.base.text.xs },

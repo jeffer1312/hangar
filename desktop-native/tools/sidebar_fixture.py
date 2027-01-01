@@ -9,6 +9,7 @@ sozinha a partir da primeira conexão: uma sessão pergunta, é respondida, outr
 import argparse
 import json
 import os
+import re
 import secrets
 import shutil
 import struct
@@ -403,7 +404,13 @@ def config_fields(scene):
 # A página do Assistente: a aparência de cada cena. `offline`: a dona é a máquina Casa, que não responde por ele.
 ASSISTANT = {"orbe": {}, "aparencia": {"character": "robot"}, "capivara": {"character": "capybara", "accent": "#2ec4b6"},
              "fundo": {"character": "capybara", "accent": "#2ec4b6", "surface": "light", "background": "cidade.png"}, "claro": {"character": "owl", "accent": "#ff7a59"},
-             "vazio": {}, "erro": {}, "fora-do-ar": {"character": "own:mascote.webp", "accent": "#f0b429", "background": "cidade.png"}}
+             "vazio": {}, "erro": {}, "fora-do-ar": {"character": "own:mascote.webp", "accent": "#f0b429", "background": "cidade.png"},
+             "personalidade": {"character": "robot", "personality": "own"},
+             "mudou": {"character": "capybara", "accent": "#2ec4b6", "surface": "light", "background": "cidade.png"}}
+# Com algo esperando a pessoa, o balão é o resumo e não a resposta que mudou a aparência.
+ASSISTANT_QUIET = ("vazio", "mudou")
+LOOK_UNDO = "fixture-undo"
+PERSONALITY = {"rev": "fixture", "text": "Fale comigo como um colega de trabalho: direto, sem enrolar.\nSe algo der errado, diga primeiro o que quebrou.\nPode brincar de vez em quando, menos com prazo."}
 CHARACTERS = REPO / "crates/hangar-assistant-look/assets/characters"
 UTC_NOW = datetime.now(timezone.utc).isoformat()
 
@@ -414,15 +421,17 @@ def assistant_view(state):
     look = {"version": 1, "character": "orb", "accent": "#7c87e8", "surface": "auto", "background": None, "personality": "direct", "pieces": pieces, **ASSISTANT[state]}
     error = {"line": 4, "message": "expected `,` or `}`"} if state == "erro" else None
     return {"look": look, "rev": "fixture", "error": error, "characters": ["orb", "robot", "owl", "capybara", "pilot", "domo", "mechanic"],
-            "images": [name for name in (look["background"], look["character"].removeprefix("own:") if look["character"].startswith("own:") else None) if name], "undo": None}
+            "images": [name for name in (look["background"], look["character"].removeprefix("own:") if look["character"].startswith("own:") else None) if name],
+            "undo": LOOK_UNDO if state == "mudou" else None}
 
 
 def assistant_rows(state, away):
-    """Duas sessões paradas, uma em cada máquina; na cena vazia, nenhuma."""
-    ask = {"state": "idle", "last_reply": "Tudo certo por aqui"} if state == "vazio" else {"state": "awaiting_input", "pending_questions": 1, "interaction_id": "q1"}
+    """Duas sessões paradas, uma em cada máquina; nas cenas sem nada esperando, nenhuma."""
+    quiet = state in ASSISTANT_QUIET
+    ask = {"state": "idle", "last_reply": "Tudo certo por aqui"} if quiet else {"state": "awaiting_input", "pending_questions": 1, "interaction_id": "q1"}
     if away:
-        return [session("loja-app", minutes=6, **ask, **({} if state == "vazio" else {"question": "Renovo a conta de teste ou uso a outra?", "options": ["Renova", "Usa a outra"]}))]
-    return [session("portal-web", minutes=3, folder="portal", **ask, **({} if state == "vazio" else {"question": "Posso apagar a coluna antiga dos avisos?", "options": ["Pode apagar", "Deixa"]})),
+        return [session("loja-app", minutes=6, **ask, **({} if quiet else {"question": "Renovo a conta de teste ou uso a outra?", "options": ["Renova", "Usa a outra"]}))]
+    return [session("portal-web", minutes=3, folder="portal", **ask, **({} if quiet else {"question": "Posso apagar a coluna antiga dos avisos?", "options": ["Pode apagar", "Deixa"]})),
             session("site", "working", 1, folder="site-loja", **tool("edit", "Edit", "textos.md"))]
 
 
@@ -437,7 +446,11 @@ def assistant_card(key, text):
 
 def assistant_bodies(state):
     """As rotas da dona. `None` é a que responde 500 na cena de erro."""
-    empty, broken = state == "vazio", state == "erro"
+    empty, quiet, broken = state == "vazio", state in ASSISTANT_QUIET, state == "erro"
+    messages = [{"id": "m1", "at": UTC_NOW, "round": "r1", "kind": "assistant", "text": "Tudo em dia por aqui."}]
+    if state == "mudou":
+        messages += [{"id": "m2", "at": UTC_NOW, "kind": "owner", "text": "põe uma cidade à noite no fundo e deixa as peças mais claras"},
+                     {"id": "m3", "at": UTC_NOW, "round": "r2", "kind": "assistant", "text": "Pronto: cidade à noite no fundo e peças claras.", "look_undo": LOOK_UNDO}]
     pendings = [assistant_pending("p1", "A tela sobe ainda esta semana?", "DM no Slack", who="Marina", reply_card="c1", quote="A tela sobe ainda esta semana?"),
                 assistant_pending("p2", "Pediu para revisar o texto de preços", "No canal do site", who="Rafael", reply_card="c2"),
                 assistant_pending("p3", "Assinar o pacote do Windows", "PR #88 com o CI verde", kind="hangar", source="hangar", link=FOOTER_REVIEW["url"])]
@@ -446,9 +459,10 @@ def assistant_bodies(state):
         "/api/assistant": {"settings": {"enabled": True, "beta": True, "configured": True, "enabled_at": UTC_NOW}, "machine": "Notebook", "running": False, "next_run_at": None,
                            "integrations": [{"id": "slack", "name": "Slack", "logo": "slack", "status": "connected", "readable": True, "used": True}]},
         "/api/assistant/look": assistant_view(state),
-        "/api/assistant/messages": {"messages": [{"id": "m1", "at": UTC_NOW, "round": "r1", "kind": "assistant", "text": "Tudo em dia por aqui."}], "pendings": []},
-        "/api/assistant/cards": {"cards": [] if empty else cards, "open_cards": 0 if empty else 2, "unseen_cards": 0},
-        "/api/assistant/pendings": None if broken else {"pendings": [] if empty else pendings, "held_cards": []},
+        "/api/assistant/look/personality": PERSONALITY,
+        "/api/assistant/messages": {"messages": messages, "pendings": []},
+        "/api/assistant/cards": {"cards": [] if quiet else cards, "open_cards": 0 if quiet else 2, "unseen_cards": 0},
+        "/api/assistant/pendings": None if broken else {"pendings": [] if quiet else pendings, "held_cards": []},
         "/api/presentations": None if broken else [] if empty else [{"id": "a1", "title": "Vídeo do cadastro novo", "session": "portal-web"}, {"id": "a2", "title": "Aviso que chega duas vezes", "session": "avisos"}],
         "/api/reviews/detail": {**FOOTER_REVIEW, "open_threads": 0, "merge": {"can_merge": True, "blockers": []}},
     }
@@ -623,7 +637,15 @@ class Handler(BaseHTTPRequestHandler):
     def no_write(self):
         self.respond({"detail": "Method Not Allowed"}, 405)
 
-    do_PUT = do_PATCH = do_DELETE = no_write
+    def do_PUT(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        scene = self.server.scenes.get(self.headers.get("Authorization", "").removeprefix("Bearer "))
+        if scene == "assistant-personalidade" and not self.server.away and self.path == "/api/assistant/look/personality":
+            PERSONALITY.update(text=body.get("text", ""), rev=secrets.token_hex(4))
+            return self.respond(PERSONALITY)
+        self.no_write()
+
+    do_PATCH = do_DELETE = no_write
 
 
 # (pasta, cena, navegação, compacta, faixas da vista): sem as faixas vale o desenho de fábrica.
@@ -675,8 +697,10 @@ def write_known_look(config, away):
     folder, view = config / "assistant-look", assistant_view("fora-do-ar")
     folder.mkdir(exist_ok=True)
     (folder / "view.json").write_text(json.dumps({"key": away, "view": view}))
-    shutil.copyfile(CHARACTERS / "pilot.webp", folder / "images-mascote.webp")
-    (folder / "images-cidade.png").write_bytes(city())
+    # O nome da cópia leva a dona, como o `copy_name` do app.
+    owner = re.sub(r"[^A-Za-z0-9.]", "_", away)
+    shutil.copyfile(CHARACTERS / "pilot.webp", folder / f"images-{owner}-mascote.webp")
+    (folder / f"images-{owner}-cidade.png").write_bytes(city())
 
 
 def sheet_look(name):

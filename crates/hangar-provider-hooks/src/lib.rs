@@ -13,6 +13,8 @@ use std::{
 /// Ponte mínima com o `hangar-server` (diretório de logs e texto de protocolo do grupo).
 pub trait Host {
     fn memory_brief(&self, _context: &hangar_agent_hooks::Context, _conversation: &str) -> Option<String> { None }
+    /// As notas que servem à mensagem que a pessoa acabou de mandar.
+    fn memory_message(&self, _context: &hangar_agent_hooks::Context, _conversation: &str, _prompt: &str) -> Option<String> { None }
     fn log_base(&self) -> Option<PathBuf>;
     fn group_protocol(&self, pair_dir: &Path) -> Option<String>;
     /// O agente que um argv roda (`antigravity`, `claude`…), com a mesma leitura da lista de sessões.
@@ -245,8 +247,12 @@ fn agy_output(steps: Vec<String>) -> Value {
     json!({"injectSteps": steps})
 }
 
-fn agy_brief(host: &dyn Host, event: &Value, context: &hangar_agent_hooks::Context, ticket: &Path) -> Option<String> {
-    if event["hookEventName"] != "SessionStart" || context.var("CP_PROVIDER") != Some("antigravity")
+/// A memória na abertura e, com a busca a cada mensagem ligada, em cada mensagem da pessoa.
+fn agy_memory(host: &dyn Host, event: &Value, context: &hangar_agent_hooks::Context, ticket: &Path) -> Option<String> {
+    let opening = event["hookEventName"] == "SessionStart";
+    // O número volta a 0 a cada mensagem da pessoa.
+    let prompt = event["lastUserInput"].as_str().filter(|_| event["hookEventName"] == "PreInvocation" && event["invocationNum"] == 0);
+    if !opening && prompt.is_none() || context.var("CP_PROVIDER") != Some("antigravity")
         || context.var("HANGAR_MEMORY_BETA") != Some("1") {
         return None;
     }
@@ -256,7 +262,10 @@ fn agy_brief(host: &dyn Host, event: &Value, context: &hangar_agent_hooks::Conte
     if current["session_id"] != conversation || current["cleared"] == true {
         return None;
     }
-    host.memory_brief(context, conversation)
+    match prompt {
+        Some(prompt) => host.memory_message(context, conversation, prompt),
+        None => host.memory_brief(context, conversation),
+    }
 }
 
 fn agy_argv_is_non_interactive(argv: &[String]) -> bool {
@@ -362,13 +371,13 @@ fn agy_state(host: &dyn Host, input: Result<&[u8], &'static str>) -> ExitCode {
         _ => Vec::new(),
     };
     if !skip_ticket && written.is_ok() && let (Ok(event), Some(home)) = (&value, &home)
-        && event["hookEventName"] == "SessionStart"
+        && matches!(event["hookEventName"].as_str(), Some("SessionStart" | "PreInvocation"))
     {
         let context = hangar_agent_hooks::Context::from_process();
         let pane = pane_key(context.var("TMUX_PANE"), std::env::var("PSMUX_SESSION").ok().as_deref());
         let ticket = marker_base(home).join(".hangar-agy").join(format!("{pane}.json"));
-        if !pane.is_empty() && let Some(brief) = agy_brief(host, event, &context, &ticket) {
-            steps.push(brief);
+        if !pane.is_empty() && let Some(notes) = agy_memory(host, event, &context, &ticket) {
+            steps.push(notes);
         }
     }
     let _ = writeln!(std::io::stdout().lock(), "{}", agy_output(steps));
@@ -1968,6 +1977,9 @@ mod tests {
         fn memory_brief(&self, _: &hangar_agent_hooks::Context, conversation: &str) -> Option<String> {
             Some(format!("Decisão de {conversation}"))
         }
+        fn memory_message(&self, _: &hangar_agent_hooks::Context, conversation: &str, prompt: &str) -> Option<String> {
+            Some(format!("Nota de {conversation} para {prompt}"))
+        }
         fn log_base(&self) -> Option<std::path::PathBuf> { None }
         fn group_protocol(&self, _: &std::path::Path) -> Option<String> { None }
         fn provider_from_argv(&self, argv: &[String]) -> Option<&'static str> {
@@ -1976,7 +1988,7 @@ mod tests {
     }
 
     #[test]
-    fn agy_memory_brief_only_reaches_the_main_opening() {
+    fn agy_memory_only_reaches_the_main_conversation() {
         let dir = tempfile::tempdir().unwrap();
         let ticket = dir.path().join("7.json");
         std::fs::write(&ticket, br#"{"session_id":"principal"}"#).unwrap();
@@ -1986,16 +1998,22 @@ mod tests {
             context.vars.insert(key.into(), value.into());
         }
         let mut event = serde_json::json!({"hookEventName":"SessionStart","conversationId":"principal"});
-        let opening = super::agy_brief(&Fake, &event, &context, &ticket);
+        let opening = super::agy_memory(&Fake, &event, &context, &ticket);
         assert_eq!(opening.as_deref(), Some("Decisão de principal"));
         event["conversationId"] = "filha".into();
-        assert!(super::agy_brief(&Fake, &event, &context, &ticket).is_none());
+        assert!(super::agy_memory(&Fake, &event, &context, &ticket).is_none());
         event["conversationId"] = "principal".into();
         event["hookEventName"] = "PreInvocation".into();
-        assert!(super::agy_brief(&Fake, &event, &context, &ticket).is_none());
+        assert!(super::agy_memory(&Fake, &event, &context, &ticket).is_none());
+        event["invocationNum"] = 0.into();
+        event["lastUserInput"] = "e a loja?".into();
+        let message = super::agy_memory(&Fake, &event, &context, &ticket);
+        assert_eq!(message.as_deref(), Some("Nota de principal para e a loja?"));
+        event["invocationNum"] = 1.into();
+        assert!(super::agy_memory(&Fake, &event, &context, &ticket).is_none());
         event["hookEventName"] = "SessionStart".into();
         context.vars.remove("HANGAR_MEMORY_BETA");
-        assert!(super::agy_brief(&Fake, &event, &context, &ticket).is_none());
+        assert!(super::agy_memory(&Fake, &event, &context, &ticket).is_none());
     }
 
     #[test]

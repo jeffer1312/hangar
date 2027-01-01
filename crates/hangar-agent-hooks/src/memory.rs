@@ -1,6 +1,7 @@
 //! Contexto da conversa principal autorizado pelo servidor na abertura ou durante o turno.
 mod recall;
 
+use std::path::Path;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -9,10 +10,16 @@ use hangar_core::pycompat::pyjson;
 
 use crate::Context;
 
-pub use recall::recall;
+pub use recall::{drop_previous, recall};
 
 const RECALL_TIMEOUT: Duration = Duration::from_millis(150);
 const BRIEF_TIMEOUT: Duration = Duration::from_secs(3);
+/// Cabe a escolha das notas no servidor, que tem 4 s para a rede.
+const MESSAGE_TIMEOUT: Duration = Duration::from_secs(6);
+/// Existe só com a busca a cada mensagem ligada (`hangar_memory::settings::EACH_MESSAGE_FILE`).
+const EACH_MESSAGE_FILE: &str = "each-message.json";
+/// Mensagem maior que isto vai sem busca: um pedaço esconderia do servidor o que ficou de fora.
+const PROMPT_BYTES: usize = 64 * 1024;
 
 pub(super) fn output(
     stdin: &[u8],
@@ -41,19 +48,57 @@ pub(super) fn output(
         }
         "UserPromptSubmit" | "PostToolUse" | "Stop" => {
             let session = Session::managed(context, sid)?;
+            // Só quem vai consultar paga a procura pelo servidor: a maioria das ferramentas não consulta.
+            let server = std::cell::LazyCell::new(server);
+            let ask = |body| request(session, || (*server).clone(), body);
+            let markers = context.config_base()?.join(".hangar-recall");
+            let prompt = event["prompt"].as_str().filter(|_| name == "UserPromptSubmit");
+            if let Some(answer) = prompt.zip(context.home.as_deref()).and_then(|(prompt, home)| message(home, prompt, ask)) {
+                drop_previous(&markers, sid, ask);
+                return hook_output(name, &answer?);
+            }
             recall(
-                &context.config_base()?.join(".hangar-recall"),
+                &markers,
                 sid,
                 name,
                 event["prompt_id"].as_str(),
                 event["prompt"].as_str(),
-                |body| request(session, server, body, RECALL_TIMEOUT),
+                ask,
             )?
         }
         _ => return None,
     };
-    let output = json!({"hookSpecificOutput":{"hookEventName":name,"additionalContext":text}});
+    hook_output(name, &text)
+}
+
+fn hook_output(event: &str, text: &str) -> Option<Vec<u8>> {
+    let output = json!({"hookSpecificOutput":{"hookEventName":event,"additionalContext":text}});
     Some(format!("{}\n", pyjson::dumps(&output, false)).into_bytes())
+}
+
+/// As notas que servem à mensagem que o dono acabou de mandar. `None` quando a busca a cada mensagem não vale aqui
+/// (desligada, sem chave ou num servidor anterior a ela): segue a do primeiro pedido. Desligada, nem consulta o servidor.
+pub fn message(home: &Path, prompt: &str, request: impl FnOnce(Value) -> Option<Value>) -> Option<Option<String>> {
+    let on = home.join(".hangar/memory").join(EACH_MESSAGE_FILE).exists();
+    if !on || prompt.len() > PROMPT_BYTES || prompt.trim().is_empty() {
+        return None;
+    }
+    let reply = request(json!({"action":"recall_message", "query":prompt}))?;
+    (reply["active"] == true).then(|| context_text(&reply))
+}
+
+/// O mesmo, para o agente cujo hook só tem o ambiente do pane.
+pub fn message_for(
+    context: &Context,
+    sid: &str,
+    prompt: &str,
+    server: impl FnOnce() -> Result<(String, String), String>,
+) -> Option<String> {
+    if context.var("HANGAR_MEMORY_BETA") != Some("1") || sid.is_empty() {
+        return None;
+    }
+    let session = Session::managed(context, sid)?;
+    message(context.home.as_deref()?, prompt, |body| request(session, server, body))?
 }
 
 /// A consulta só sai pelo loopback e depende da autorização do servidor para esta conversa.
@@ -79,7 +124,6 @@ fn opening(
         Session { cleared, ..Session::managed(context, sid)? },
         server,
         json!({"action":"brief"}),
-        BRIEF_TIMEOUT,
     )?;
     context_text(&response)
 }
@@ -93,7 +137,6 @@ pub fn context_text(result: &Value) -> Option<String> {
 }
 
 /// O pool do Codex fornece a chave por conversa e não herda a identidade do pane.
-/// A abertura (`brief`) tem o prazo dela; as etapas do recall, o prazo curto do turno.
 pub fn recall_request(
     key: &str,
     sid: &str,
@@ -101,11 +144,6 @@ pub fn recall_request(
     server: impl FnOnce() -> Result<(String, String), String>,
     body: Value,
 ) -> Option<Value> {
-    let timeout = if body["action"] == "brief" {
-        BRIEF_TIMEOUT
-    } else {
-        RECALL_TIMEOUT
-    };
     request(
         Session {
             key,
@@ -116,10 +154,10 @@ pub fn recall_request(
         },
         server,
         body,
-        timeout,
     )
 }
 
+#[derive(Clone, Copy)]
 struct Session<'a> {
     key: &'a str,
     sid: &'a str,
@@ -144,8 +182,12 @@ fn request(
     session: Session<'_>,
     server: impl FnOnce() -> Result<(String, String), String>,
     body: Value,
-    timeout: Duration,
 ) -> Option<Value> {
+    let timeout = match body["action"].as_str() {
+        Some("brief") => BRIEF_TIMEOUT,
+        Some("recall_message") => MESSAGE_TIMEOUT,
+        _ => RECALL_TIMEOUT,
+    };
     if session.key.is_empty() || session.sid.is_empty() {
         return None;
     }

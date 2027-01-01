@@ -22,6 +22,10 @@ export function FirstPromptAnimation({ width }: { width: number }) {
   return <MemoryPreview width={width} semantic firstPrompt />;
 }
 
+export function EachMessageAnimation({ width }: { width: number }) {
+  return <MemoryPreview width={width} semantic={false} eachMessage />;
+}
+
 export function MemorySyncAnimation({ width }: { width: number }) {
   return <MemoryPreview width={width} semantic={false} sync />;
 }
@@ -34,7 +38,7 @@ export function MemoryHabitsAnimation({ width }: { width: number }) {
   return <MemoryPreview width={width} semantic={false} habits />;
 }
 
-function MemoryPreview({ width, semantic, firstPrompt, sync, team, habits }: { width: number; semantic: boolean; habits?: boolean; firstPrompt?: boolean; sync?: boolean; team?: boolean }) {
+function MemoryPreview({ width, semantic, firstPrompt, eachMessage, sync, team, habits }: { width: number; semantic: boolean; habits?: boolean; firstPrompt?: boolean; eachMessage?: boolean; sync?: boolean; team?: boolean }) {
   const stage = useRef<View>(null);
   const { height } = useWindowDimensions();
   const paused = useContext(WorkingMarkPaused);
@@ -67,6 +71,12 @@ function MemoryPreview({ width, semantic, firstPrompt, sync, team, habits }: { w
           <PlainRow title={enabled ? m.memory_team_review() : m.memory_team_draft()} description={m.memory_team_example()} />
           <MachineRow title={enabled ? m.memory_team_publish() : m.memory_team_preview()} action />
         </Animated.View>
+      </MachineGroup> : eachMessage ? <MachineGroup>
+        <SwitchRow title={m.native_memory_page_each_message()} description={m.native_memory_page_each_message_sub()}
+          value={enabled} onChange={() => {}} />
+        {enabled ? <Animated.View entering={still ? undefined : FadeIn.duration(220)}>
+          <PlainRow title={m.memory_each_message_example()} description={m.memory_each_message_example_note()} />
+        </Animated.View> : null}
       </MachineGroup> : firstPrompt ? <MachineGroup>
         <SwitchRow title={m.memory_first_prompt_title()} description={m.memory_first_prompt_hint()}
           value={!still && enabled} onChange={() => {}} />

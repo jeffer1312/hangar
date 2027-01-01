@@ -149,8 +149,9 @@ const fn sighted(step: Step) -> Tip { Tip { step, on_sight: true } }
 
 const fn called(step: Step) -> Tip { Tip { step, on_sight: false } }
 
-/// As dicas próprias, fora do tour: cada uma aparece uma vez, presa à peça dela.
-pub const TIPS: [Tip; 98] = [
+/// As dicas próprias, fora do tour: cada uma aparece uma vez, presa à peça dela. Sem tamanho fixo no tipo: dois PRs que
+/// somam uma dica cada juntam sem conflito e deixariam o número errado.
+pub const TIPS: &[Tip] = &[
     sighted(step("presentation", anchors::PRESENTATION_OPEN, "tour_tip_presentation_title", "tour_tip_presentation_body")),
     sighted(step("tutorials", anchors::TUTORIAL_FIRST_CHAT, "tour_tip_tutorials_title", "tour_tip_tutorials_body")),
     sighted(step("tutorial-gallery", anchors::TUTORIAL_GALLERY, "tour_tip_gallery_title", "tour_tip_gallery_body")),
@@ -161,6 +162,7 @@ pub const TIPS: [Tip; 98] = [
     sighted(step("memory-habits", anchors::MEMORY_HABITS, "tour_tip_memory_habits_title", "tour_tip_memory_habits_body")),
     sighted(step("memory-team", anchors::MEMORY_TEAM, "tour_tip_memory_team_title", "tour_tip_memory_team_body")),
     sighted(step("memory-first-prompt", anchors::MEMORY_FIRST_PROMPT, "tour_tip_first_prompt_title", "tour_tip_first_prompt_body")),
+    sighted(step("memory-each-message", anchors::MEMORY_EACH_MESSAGE, "tour_tip_each_message_title", "tour_tip_each_message_body")),
     sighted(step("memory-sync", anchors::MEMORY_SYNC, "tour_tip_memory_sync_title", "tour_tip_memory_sync_body")),
     sighted(step("memory-semantic", anchors::MEMORY_SEMANTIC, "tour_tip_memory_semantic_title", "tour_tip_memory_semantic_body")),
     sighted(step("private-memory", anchors::PRIVATE_MEMORY, "tour_tip_private_memory_title", "tour_tip_private_memory_body")),
@@ -251,7 +253,7 @@ pub const TIPS: [Tip; 98] = [
     sighted(step("subagent-group", anchors::SUBAGENT_GROUP, "tour_tip_subagent_title", "tour_tip_subagent_body")),
 ];
 
-pub fn tip(id: &str) -> Option<Step> { TIPS.into_iter().find(|tip| tip.step.id == id).map(|tip| tip.step) }
+pub fn tip(id: &str) -> Option<Step> { TIPS.iter().find(|tip| tip.step.id == id).map(|tip| tip.step) }
 
 /// Id da dica nascida de um passo, para não se confundir com as dicas próprias no visto.
 pub fn tip_id(step: &Step) -> String { format!("tour-{}", step.id) }

@@ -57,6 +57,6 @@ const styles = StyleSheet.create((theme) => ({
   status: { flex: 1, minWidth: 0 },
   hint: { fontSize: theme.base.text.xs },
   count: { fontSize: theme.base.text.xxs, fontVariant: ['tabular-nums'] },
-  moved: { gap: theme.base.space[2], padding: theme.base.space[3], borderWidth: 1, borderRadius: 16 },
+  moved: { gap: theme.base.space[2], padding: theme.base.space[3], borderWidth: 1, borderRadius: theme.base.radius.lg },
   choices: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.base.space[2] },
 }));

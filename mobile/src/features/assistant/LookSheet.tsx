@@ -141,10 +141,10 @@ const styles = StyleSheet.create((theme) => ({
   characters: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.base.space[2], rowGap: theme.base.space[3] },
   // Quatro por linha: o que sobra dos 100% são os três vãos.
   characterSlot: { width: '23%' },
-  cell: { height: 70, borderRadius: 13, borderWidth: 1, alignItems: 'center', justifyContent: 'flex-end', overflow: 'hidden' },
+  cell: { height: 70, borderRadius: theme.base.radius.md, borderWidth: 1, alignItems: 'center', justifyContent: 'flex-end', overflow: 'hidden' },
   cellOrb: { justifyContent: 'center' },
   cellImage: { width: '100%', height: 58 },
-  cellRing: { position: 'absolute', top: -RING, left: -RING, right: -RING, height: 70 + 2 * RING, borderWidth: 2, borderRadius: 13 + RING },
+  cellRing: { position: 'absolute', top: -RING, left: -RING, right: -RING, height: 70 + 2 * RING, borderWidth: 2, borderRadius: theme.base.radius.md + RING },
   cellName: { fontSize: theme.base.text.xxs, textAlign: 'center', marginTop: theme.base.space[1.5] },
   swatches: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.base.space[3] },
   swatch: { width: SWATCH, height: SWATCH, borderRadius: SWATCH / 2 },

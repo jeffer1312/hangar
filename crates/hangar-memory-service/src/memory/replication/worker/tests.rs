@@ -1210,6 +1210,41 @@ async fn the_effort_travels_and_a_machine_that_does_not_know_it_does_not_erase_i
 }
 
 #[tokio::test]
+async fn the_search_on_each_message_travels_and_survives_a_machine_that_does_not_know_it() {
+    let (a, b) = fleet().await;
+    let on = |m: &Machine| settings::read(&m.st.hangar_dir).unwrap().each_message;
+    configure(&a, json!({"enabled":true,"summary":"manual"})).await;
+    settings::set_each_message(&a.st.hangar_dir, true).unwrap();
+    let touched = crate::memory::shared::Touched { each_message: true, ..Default::default() };
+    crate::memory::shared::changed(&a.st.hangar_dir, "desktop", touched).unwrap();
+    crate::memory::shared::push(&a.st).await.unwrap();
+    assert!(on(&b));
+    let read = fs::read(b.st.hangar_dir.join("memory/settings-sync.json")).unwrap();
+    let stamp: serde_json::Value = serde_json::from_slice(&read).unwrap();
+    assert!(!stamp.to_string().contains("each_message"));
+    // Desligada em A sem B saber; uma versão mais nova, de quem não conhece a opção, chega às duas.
+    settings::set_each_message(&a.st.hangar_dir, false).unwrap();
+    crate::memory::shared::changed(&a.st.hangar_dir, "desktop", touched).unwrap();
+    let newer = json!({"stamp":i64::MAX - 1,"origin":"antiga","choices":stamp["choices"]});
+    for machine in [&a, &b] {
+        let sent = serde_json::from_value(newer.clone()).unwrap();
+        assert!(crate::memory::shared::receive(&machine.st, sent).await.unwrap());
+    }
+    assert!(on(&b));
+    crate::memory::shared::push(&a.st).await.unwrap();
+    assert!(!on(&b));
+    // Uma máquina que nunca teve a memória recebe as escolhas mesmo sem a pasta dela.
+    fs::remove_dir_all(b.st.hangar_dir.join("memory")).unwrap();
+    let mut first = json!({"stamp":1,"origin":"antiga","choices":stamp["choices"],"each_message":{"on":true,"at":1}});
+    assert!(crate::memory::shared::receive(&b.st, serde_json::from_value(first.clone()).unwrap()).await.unwrap());
+    assert!(on(&b) && settings::read(&b.st.hangar_dir).unwrap().enabled);
+    // Duas escolhas no mesmo instante terminam desligadas dos dois lados.
+    first["each_message"]["on"] = json!(false);
+    assert!(crate::memory::shared::receive(&b.st, serde_json::from_value(first).unwrap()).await.unwrap());
+    assert!(!on(&b));
+}
+
+#[tokio::test]
 async fn a_machine_updated_later_still_receives_the_effort() {
     let a = Machine::new("desktop").await;
     let b = Machine::new("notebook").await;
@@ -1219,7 +1254,7 @@ async fn a_machine_updated_later_still_receives_the_effort() {
         let st = st.clone();
         async move {
             let sent: Value = serde_json::from_slice(&body).unwrap();
-            if sent.get("summary_effort").is_some() {
+            if sent.get("summary_effort").is_some() || sent.get("each_message").is_some() {
                 return hangar_core::http::json_response(StatusCode::BAD_REQUEST, json!({"code":"memory_invalid"}));
             }
             let sent = serde_json::from_value(sent).unwrap();

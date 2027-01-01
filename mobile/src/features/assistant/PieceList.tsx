@@ -204,8 +204,8 @@ function MoveMenu({ title, index, last, onMove }: { title: string; index: number
 
 const styles = StyleSheet.create((theme) => ({
   fill: { flex: 1 },
-  content: { paddingHorizontal: 14, paddingBottom: theme.base.space[4] },
+  content: { paddingHorizontal: theme.base.space[4], paddingBottom: theme.base.space[4] },
   list: { gap: PIECE_GAP },
-  zone: { position: 'absolute', top: 0, left: 0, right: 0, borderWidth: 2, borderStyle: 'dashed', borderRadius: 16 },
+  zone: { position: 'absolute', top: 0, left: 0, right: 0, borderWidth: 2, borderStyle: 'dashed', borderRadius: theme.base.radius.lg },
   menu: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
 }));

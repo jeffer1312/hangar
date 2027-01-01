@@ -79,13 +79,17 @@ pub(super) fn asks_now(ask: &PendingAsk, session: &SessionInfo) -> bool {
 /// Uma pendência com pergunta que a pessoa respondeu, adiou ou resolveu neste aparelho. A lista de sessões ainda mostra a sessão
 /// parada, que não volta ao quadro enquanto a pergunta e a atividade dela forem estas.
 #[derive(Clone, Debug)]
-pub(in crate::app) struct Decided { pending: String, server: String, session: String, ask: PendingAsk, activity: Option<f64> }
+pub(in crate::app) struct Decided { pending: String, server: String, session: String, ask: PendingAsk, activity: Option<f64>,
+    /// O envio com Desfazer que a decidiu.
+    batch: Option<u64> }
 
 impl Decided {
     /// Nenhuma quando a sessão já está noutra pergunta: a decisão não foi sobre ela.
     pub(super) fn new(pending: &str, ask: &PendingAsk, server: &str, session: &SessionInfo) -> Option<Self> {
-        asks_now(ask, session).then(|| Self { pending: pending.to_owned(), server: norm(server), session: session.name.clone(), ask: ask.clone(), activity: session.last_activity })
+        asks_now(ask, session).then(|| Self { pending: pending.to_owned(), server: norm(server), session: session.name.clone(), ask: ask.clone(), activity: session.last_activity, batch: None })
     }
+
+    pub(in crate::app) fn in_batch(self, batch: u64) -> Self { Self { batch: Some(batch), ..self } }
 
     fn hides(&self, server: &str, session: &SessionInfo) -> bool {
         self.session == session.name && self.server == norm(server) && self.activity == session.last_activity && asks_now(&self.ask, session)
@@ -101,8 +105,11 @@ impl Decisions {
         self.0.push(decided);
     }
 
-    /// Desfeita, ou não entrou.
+    /// O cartão que a decidiu voltou a aberto.
     pub(in crate::app) fn cancel(&mut self, pending: &str) { self.0.retain(|decided| decided.pending != pending); }
+
+    /// O envio `batch` foi desfeito ou não entrou. A decisão que outra ação tomou depois dele fica.
+    pub(in crate::app) fn undo(&mut self, pending: &str, batch: u64) { self.0.retain(|decided| decided.pending != pending || decided.batch != Some(batch)); }
 
     pub(super) fn hides(&self, server: &str, session: &SessionInfo) -> bool { self.0.iter().any(|decided| decided.hides(server, session)) }
 }
@@ -214,6 +221,8 @@ pub(super) struct Queue {
     sent: Option<Look>,
     /// As gravações que ficaram sem resposta certa: o valor delas no servidor é desta fila, e não de outro aparelho.
     unsure: Vec<Look>,
+    /// Nenhuma leitura chegou depois da última gravação sem resposta certa: a aparência daqui não diz se ela entrou.
+    stale: bool,
     /// A mudança em curso já foi recusada uma vez porque outro aparelho gravou antes.
     again: bool,
 }
@@ -230,6 +239,7 @@ impl Queue {
     /// Chegou uma aparência: sai da fila o que outro aparelho já decidiu de outro jeito e o que ela já traz. `true`: saiu tudo o que
     /// esperava.
     pub(super) fn settle(&mut self, view: &View) -> bool {
+        self.stale = false;
         if self.waiting.is_empty() { return false; }
         self.waiting.retain(|intent| intent.stands(&view.look, &self.unsure));
         if patch(&self.waiting, &self.unsure, view).is_none() { (self.waiting, self.unsure) = (Vec::new(), Vec::new()); }
@@ -239,9 +249,12 @@ impl Queue {
 
     pub(super) fn sending(&self) -> bool { !self.sending.is_empty() }
 
-    /// A próxima gravação, sobre a aparência lida agora; nenhuma com uma em curso ou sem nada a mudar.
+    /// Só grava depois de ler de novo.
+    pub(super) fn stale(&self) -> bool { self.stale }
+
+    /// A próxima gravação, sobre a aparência lida agora; nenhuma com uma em curso, sem nada a mudar ou antes de reler.
     pub(super) fn next(&mut self, view: &View) -> Option<Patch> {
-        if self.sending() { return None; }
+        if self.sending() || self.stale { return None; }
         self.settle(view);
         let Some(patch) = patch(&self.waiting, &self.unsure, view) else { self.again = false; return None };
         self.sending = std::mem::take(&mut self.waiting);
@@ -265,6 +278,7 @@ impl Queue {
     /// A gravação ficou sem resposta certa: pode ter entrado.
     pub(super) fn lost(&mut self) {
         self.unsure.extend(self.sent.take());
+        self.stale = true;
         self.refused();
     }
 
@@ -453,14 +467,20 @@ mod tests {
             queue.lost();
             queue
         };
+        for (hex, why) in [("#2ec4b6", "outra cor"), ("#7c87e8", "de volta à de antes")] {
+            let mut queue = lost();
+            queue.push(accent(hex), Some(seen.clone()));
+            assert_eq!(body(&mut queue, &view("r1", seen.clone())), None, "{why}: sem reler não se sabe se a laranja entrou");
+            assert!(!queue.settle(&view("r2", orange.clone())), "{why}");
+            assert_eq!(body(&mut queue, &view("r2", orange.clone())), Some(json!({ "rev": "r2", "accent": hex })), "{why}");
+        }
         let mut queue = lost();
-        queue.push(accent("#2ec4b6"), Some(seen.clone()));
-        assert!(queue.next(&view("r1", seen.clone())).is_some());
-        assert!(queue.overtaken(), "a laranja tinha entrado");
-        assert_eq!(body(&mut queue, &view("r2", orange.clone())), Some(json!({ "rev": "r2", "accent": "#2ec4b6" })));
+        queue.push(accent("#7c87e8"), Some(seen.clone()));
+        assert!(queue.settle(&view("r1", seen.clone())), "a laranja não tinha entrado: nada a gravar");
 
         let mut queue = lost();
         queue.push(Change::Default, Some(seen.clone()));
+        assert!(!queue.settle(&view("r2", orange.clone())));
         assert_eq!(body(&mut queue, &view("r2", orange)), Some(json!({ "rev": "r2", "accent": "#7c87e8" })), "o padrão também desfaz a laranja");
 
         let mut queue = lost();
@@ -479,6 +499,7 @@ mod tests {
         queue.push(Change::Show { id: "reply".into(), on: true }, Some(seen.clone()));
         let mut now = seen;
         now.apply(sent);
+        assert!(!queue.settle(&view("r2", now.clone())));
         let again = queue.next(&view("r2", now)).and_then(|patch| patch.pieces).expect("a peça ligada de novo");
         assert!(again.iter().any(|piece| piece.id == "reply" && piece.on));
     }
@@ -566,6 +587,22 @@ mod tests {
         decisions.cancel("p1");
         assert!(!decisions.hides("http://casa:8765", &stopped), "Desfazer ou falha");
         assert!(Decided::new("p1", &ask("1765000000.000"), "http://casa:8765", &stopped).is_none(), "a decisão era sobre uma pergunta que já passou");
+    }
+
+    #[test]
+    fn undoing_a_send_keeps_what_was_decided_after_it() {
+        let stopped = session(json!({ "last_activity": 10.0 }));
+        let decided = || Decided::new("p1", &ask("1766000000.250"), "http://casa:8765", &stopped).expect("é a pergunta de agora");
+        let mut decisions = Decisions::default();
+        decisions.add(decided().in_batch(7));
+        decisions.undo("p1", 8);
+        assert!(decisions.hides("http://casa:8765", &stopped), "o desfeito foi outro envio");
+        decisions.undo("p1", 7);
+        assert!(!decisions.hides("http://casa:8765", &stopped));
+        decisions.add(decided().in_batch(7));
+        decisions.add(decided());
+        decisions.undo("p1", 7);
+        assert!(decisions.hides("http://casa:8765", &stopped), "\"Já resolvi\" pelo cartão, com o envio ainda no prazo do Desfazer");
     }
 
     #[test]

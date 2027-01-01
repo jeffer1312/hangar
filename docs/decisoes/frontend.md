@@ -4190,6 +4190,9 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
   fica em "Ver dados originais", porque a conversão omite campo vazio e corta lista longa.
 - **Descartado.** Mostrar a primeira linha do script como nome da etapa: não diz nada a quem não programa.
 - **Só no computador.** O celular ficou de fora a pedido dele.
+- **Padrão da instalação nova e dos temas Claro, Dark, Clássico e Neutro.** O dono pediu logo depois do merge, sem mexer em quem já tem tema.
+  Claro e Dark ligam pelo `settings` do tema; Clássico e Neutro, pelo padrão da Aparência. Vale ao escolher o tema. O estilo gravado fica, e
+  arquivo sem o campo ou instalação antiga sem arquivo continua no Clássico (`tool_look_before_steps`). Os outros temas seguem com o deles.
 - **Codex.** O servidor só reconhece o comando e o patch escritos entre aspas duplas dentro da chamada. Nos outros formatos chega só o código: o
   Etapas mostra "Rodou um script" e tira dele o nome dos arquivos, mas a contagem de linhas pode faltar.
 - **Sem prova ainda.** Cartão da lista de tarefas, pensamento aberto por padrão, o texto copiado e Windows.

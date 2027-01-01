@@ -68,7 +68,7 @@ export function LookNotice({ text, failed, action, a11yLabel, onPress }: { text?
 }
 
 const styles = StyleSheet.create((theme) => ({
-  card: { borderWidth: 1, borderRadius: 16, paddingBottom: theme.base.space[1],
+  card: { borderWidth: 1, borderRadius: theme.base.radius.lg, paddingBottom: theme.base.space[1],
     shadowColor: '#000', shadowOpacity: 0.2, shadowRadius: 15, shadowOffset: { width: 0, height: 10 } },
   head: { flexDirection: 'row', alignItems: 'center', minHeight: 44 },
   grip: { flex: 1, alignSelf: 'stretch', justifyContent: 'center', paddingLeft: theme.base.space[3] },
@@ -82,8 +82,8 @@ const styles = StyleSheet.create((theme) => ({
   rowTexts: { flex: 1, minWidth: 0, minHeight: 32, justifyContent: 'center', gap: theme.base.space[0.5] },
   rowTitle: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
   rowTag: { fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.normal },
-  balloon: { borderWidth: 1, borderRadius: 16, paddingVertical: theme.base.space[3], paddingHorizontal: theme.base.space[4], minHeight: 44,
+  balloon: { borderWidth: 1, borderRadius: theme.base.radius.lg, paddingVertical: theme.base.space[3], paddingHorizontal: theme.base.space[4], minHeight: 44,
     shadowColor: '#000', shadowOpacity: 0.2, shadowRadius: 15, shadowOffset: { width: 0, height: 10 } },
   balloonText: { ...theme.type.label },
-  notice: { alignItems: 'flex-start', gap: theme.base.space[2], padding: theme.base.space[3], marginBottom: theme.base.space[3], borderWidth: 1, borderRadius: 16 },
+  notice: { alignItems: 'flex-start', gap: theme.base.space[2], padding: theme.base.space[3], marginBottom: theme.base.space[3], borderWidth: 1, borderRadius: theme.base.radius.lg },
 }));

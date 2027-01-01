@@ -82,6 +82,8 @@ impl Hangar {
         if shown <= 0. { return None; }
         let look = self.board_look();
         let board = &self.assistant.board;
+        let owner = self.assistant.owner.as_deref();
+        let (loading, known) = (board.look_loading(owner), board.known_view(owner).is_some());
         // Com o arquivo quebrado o servidor recusa tudo até ele ser consertado ou trocado.
         let locked = board.view.as_ref().is_some_and(|view| view.error.is_some());
         // Saindo, a folha já devolveu o aviso ao quadro.
@@ -139,11 +141,13 @@ impl Hangar {
             .child(self.mark_cover(panes::Area::Assistant))
             .child(div().id("assistant-look-scroll").size_full().overflow_y_scroll().p(px(PAD)).flex().flex_col()
                 .child(title).children(notices.map(|notices| div().mt(px(12.)).child(notices)))
-                .child(heading(tr_shared("assistant_look_character", &[]))).child(characters)
-                .child(heading(tr_shared("assistant_look_color", &[]))).child(swatches)
-                .child(heading(tr_shared("assistant_look_pieces", &[]))).child(pieces)
-                .children(personality.map(|personality| div().child(heading(tr_shared("assistant_personality_title", &[]))).child(personality)))
-                .child(div().mt(px(22.)).flex().child(reset)))
+                .when(loading, |el| el.child(heading(tr("loading"))))
+                // Sem a aparência da dona, o padrão marcado passaria pela escolha dela.
+                .when(known, |el| el.child(heading(tr_shared("assistant_look_character", &[]))).child(characters)
+                    .child(heading(tr_shared("assistant_look_color", &[]))).child(swatches)
+                    .child(heading(tr_shared("assistant_look_pieces", &[]))).child(pieces)
+                    .children(personality.map(|personality| div().child(heading(tr_shared("assistant_personality_title", &[]))).child(personality)))
+                    .child(div().mt(px(22.)).flex().child(reset))))
             .into_any_element())
     }
 }

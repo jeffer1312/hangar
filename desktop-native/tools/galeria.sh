@@ -19,7 +19,7 @@ Uso: desktop-native/tools/galeria.sh <tela> [opções]
 Telas disponíveis:
   instalador       Assistente de instalação (todos os estados + comparação com o mock)
   assistant-cards  Painel "Esperando você" do Assistente (grupos, cartões, seleção, Desfazer e vazio)
-  assistant-board  Quadro do Assistente: orbe, robô com a folha Aparência, teal com capivara, imagem de fundo, claro, vazio, erro, dona fora do ar e a novidade (sidebar_fixture.py)
+  assistant-board  Quadro do Assistente: orbe, robô com a folha Aparência, teal com capivara, imagem de fundo, claro, vazio, erro, dona fora do ar, a personalidade própria, a mudança com Desfazer e a novidade (sidebar_fixture.py)
   computer-steps   Cartão do Computer Use na conversa: rodando, muitas etapas, acabou, parou e a novidade
   costs            Custos com o limite semanal e a página desde a renovação de uma conta (costs_fixture.py)
   new-chat         Caixa de nova conversa da Central: pronta, branch já aberta e os menus de pasta, branch e conta (new_chat_fixture.py)
@@ -518,13 +518,15 @@ run_assistant_cards() {
 }
 
 run_assistant_board() {
-    # A prévia da novidade abre 3 s depois de o app subir.
+    # A prévia da novidade só abre um tempo depois de o app subir.
     local PREVIEW_WAIT=3
-    local fixture_args=() specs=() st open
-    for st in orbe aparencia capivara fundo claro vazio erro fora-do-ar; do
-        open=assistant
-        [[ $st != aparencia ]] || open=assistant#look
-        specs+=("$st|XDG_CONFIG_HOME='$TMP_ROOT/$SCREEN-fixture/config-assistente-$st' HANGAR_NATIVE_KEEP_MOTION=1 HANGAR_NATIVE_OPEN=$open|5000")
+    local fixture_args=() specs=() st open height
+    for st in orbe aparencia capivara fundo claro vazio erro fora-do-ar personalidade mudou; do
+        open=assistant height=""
+        [[ $st != aparencia && $st != personalidade ]] || open=assistant#look
+        # A personalidade é o fim da folha, que na altura de fábrica só aparece rolando.
+        [[ $st != personalidade || -n ${GALERIA_HEIGHT:-} ]] || height=1000
+        specs+=("$st|XDG_CONFIG_HOME='$TMP_ROOT/$SCREEN-fixture/config-assistente-$st' HANGAR_NATIVE_KEEP_MOTION=1 HANGAR_NATIVE_OPEN=$open|5000||$height")
     done
     specs+=("novidade|XDG_CONFIG_HOME='$TMP_ROOT/$SCREEN-fixture/config-assistente-orbe' HANGAR_NATIVE_KEEP_MOTION=1 HANGAR_NATIVE_PREVIEW=assistente-do-seu-jeito|3500")
     run_fixture_screen sidebar_fixture.py "${specs[@]}"
@@ -805,7 +807,7 @@ run_voice() {
 }
 
 # Captura uma tela servida por dados falsos: o script da fixture (com os `fixture_args` de quem chama) e os estados
-# ("estado|variáveis do app|settle_ms|id a esperar", o último opcional).
+# ("estado|variáveis do app|settle_ms|id a esperar|altura da janela", os dois últimos opcionais).
 run_fixture_screen() {
     local fixture=$1
     shift
@@ -833,11 +835,11 @@ run_fixture_screen() {
     setup_hypr_stage
     local all_app=() selected_states=() paired=()
     for spec in "${specs[@]}"; do
-        IFS='|' read -r st app_env settle wait_id <<<"$spec"
+        IFS='|' read -r st app_env settle wait_id height <<<"$spec"
         state_selected "$st" || continue
         selected_states+=("$st")
         echo "galeria: capturando estado '$st'..."
-        capture_app_state "$st" "XDG_CONFIG_HOME='$fixture_dir/config' $app_env" "$settle" "$wait_id"
+        WIN_H=${height:-$WIN_H} capture_app_state "$st" "XDG_CONFIG_HOME='$fixture_dir/config' $app_env" "$settle" "$wait_id"
         all_app+=("$OUT_DIR/$st.png")
         if [[ -n $mock_dir && -f "$mock_dir/$st.png" ]]; then
             cp "$mock_dir/$st.png" "$OUT_DIR/mock-$st.png"

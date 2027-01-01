@@ -12986,7 +12986,8 @@ impl Hangar {
         // Fecha o modal antes de navegar: `open_central` e focos recusam rodar com diálogo ativo.
         window.close_dialog(cx);
         if [crate::tour::anchors::MEMORY_SEMANTIC, crate::tour::anchors::MEMORY_SYNC, crate::tour::anchors::MEMORY_TEAM,
-            crate::tour::anchors::MEMORY_FIRST_PROMPT, crate::tour::anchors::PRIVATE_MEMORY].contains(&note.anchor.as_str()) {
+            crate::tour::anchors::MEMORY_FIRST_PROMPT, crate::tour::anchors::MEMORY_EACH_MESSAGE, crate::tour::anchors::MEMORY_HABITS,
+            crate::tour::anchors::PRIVATE_MEMORY].contains(&note.anchor.as_str()) {
             self.open_settings(settings::Page::Memory, window, cx);
             // A página rola até a peça quando ela aparece e então mostra o balão.
             self.settings_ui.memory_news = Some(note);
@@ -12998,6 +12999,14 @@ impl Hangar {
             self.open_settings(settings::Page::Assistant, window, cx);
             self.settings_ui.engines_news = Some(note);
             return;
+        }
+        // O botão Aparência mora na página do Assistente; desligado ou num servidor sem a aparência, abre onde ele se liga.
+        if note.anchor == crate::tour::anchors::ASSISTANT_LOOK {
+            if !self.assistant_supports_look() {
+                self.open_settings(settings::Page::Assistant, window, cx);
+                return;
+            }
+            self.open_assistant(window, cx);
         }
         if note.anchor == crate::tour::anchors::OWN_ASSISTANT { self.open_settings(settings::Page::Assistant, window, cx); }
         if note.anchor == crate::tour::anchors::PROJECT_FOLDERS { self.open_settings(settings::Page::ProjectFolders, window, cx); }
