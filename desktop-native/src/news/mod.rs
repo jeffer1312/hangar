@@ -67,6 +67,7 @@ mod model_mention;
 mod my_messages;
 mod music_player;
 mod claude_providers;
+mod new_chat_menus;
 mod new_chat_mode;
 mod new_conversation;
 mod no_project;
@@ -195,6 +196,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "adormecer-ocultas" => Some(sleep_hidden::render),
         "sem-projeto" => Some(no_project::render),
         "nova-pasta-raiz" => Some(new_folder_root::render),
+        "menus-da-conversa-nova" => Some(new_chat_menus::render),
         "modo-da-conversa" => Some(new_chat_mode::render),
         "pilula-do-ditado" => Some(dictation_pill::render),
         "pausar-fala" => Some(speech_pause::render),

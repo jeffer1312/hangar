@@ -40,11 +40,11 @@ const INFO = { current: 'main', branches: ['main', 'dev', 'presa'], remotes: ['s
   elsewhere: { presa: { path: '/wt/presa', main: false } } };
 const GIT = { repo: true, current: 'main', upstream: 'origin/main', dirty: 0, sessions: [] as string[] };
 
-async function mount(git: Partial<typeof GIT> = {}, locked = false) {
+async function mount(git: Partial<typeof GIT> = {}, locked = false, page: { title?: string; head?: string; dirtyTold?: boolean } = {}) {
   const props = { onBack: vi.fn(), onDone: vi.fn(), onRefused: vi.fn(), onOpenFolder: vi.fn(), onFolderClosed: vi.fn() };
   const el = document.createElement('div');
   await act(async () => { createRoot(el).render(createElement(FolderBranchMenu, {
-    server: { id: 's' } as never, cwd: '/r', info: INFO, git: { ...GIT, ...git }, locked, ...props })); });
+    server: { id: 's' } as never, cwd: '/r', info: INFO, git: { ...GIT, ...git }, locked, ...page, ...props })); });
   return { el, ...props };
 }
 const press = (el: HTMLElement, label: string) => act(async () => { (el.querySelector(`[aria-label="${label}"]`) as HTMLElement).click(); });
@@ -75,6 +75,16 @@ describe('FolderBranchMenu', () => {
     const { el } = await mount({ dirty: 2 });
     expect(el.textContent).toContain('suja:2');
     expect(el.querySelector('[aria-label="dev"]')!.getAttribute('data-disabled')).toBe('true');
+  });
+
+  it('dentro do Git da pasta leva o título e o cartão dele, sem repetir o aviso de alteração', async () => {
+    const { el, onBack } = await mount({ dirty: 2 }, false, { title: 'git-da-pasta', head: 'cartao', dirtyTold: true });
+    expect(el.textContent).toContain('git-da-pasta');
+    expect(el.textContent).toContain('cartao');
+    expect(el.textContent).not.toContain('suja:2');
+    expect(el.querySelector('[aria-label="dev"]')!.getAttribute('data-disabled')).toBe('true');
+    await press(el, 'voltar');
+    expect(onBack).toHaveBeenCalledOnce();
   });
 
   it('com sessões na pasta pede confirmação antes de trocar', async () => {

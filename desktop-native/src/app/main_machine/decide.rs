@@ -1012,7 +1012,7 @@ fn tiles(progress: &Progress, icon: impl Fn(&str) -> IconName) -> Vec<Tile> {
 }
 
 /// Onde as máquinas ficam na faixa de cima, de 0 a 1.
-fn slots(count: usize) -> Vec<f32> {
+pub(in crate::app) fn slots(count: usize) -> Vec<f32> {
     match count {
         0 => Vec::new(),
         1 => vec![0.5],
@@ -1023,7 +1023,7 @@ fn slots(count: usize) -> Vec<f32> {
 }
 
 /// Um arco por cima, do lado de uma máquina ao da outra; o que passa por cima de outra máquina sobe mais.
-fn arch(from: Spot, to: Spot, edge: f32, room: f32) -> Curve {
+pub(in crate::app) fn arch(from: Spot, to: Spot, edge: f32, room: f32) -> Curve {
     let way = if to.0 >= from.0 { 1. } else { -1. };
     let lift = if (to.0 - from.0).abs() > room * 1.5 { 50. } else { 20. };
     let (start, end) = ((from.0 + (edge + 8.) * way, from.1 - 4.), (to.0 - (edge + 8.) * way, to.1 - 4.));
