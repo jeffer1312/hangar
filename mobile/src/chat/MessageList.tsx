@@ -873,18 +873,21 @@ export function MessageList({
       onStartReachedThreshold={1}
       contentContainerStyle={[styles.content, recuo > 0 && { paddingHorizontal: theme.base.space[4] + recuo }]}
       // O histórico antigo carrega pelo topo: o aviso da falha fica lá, não perto do composer.
+      // O lugar do aviso fica enquanto há o que carregar: entrando e saindo a cada página, ele empurrava a conversa.
       ListHeaderComponent={
-        olderLoading ? (
-          <View style={styles.olderLoading}>
-            <ActivityIndicator size="small" />
-            <Text style={styles.notice}>{m.chat_carregando_historico()}</Text>
-          </View>
-        ) : olderFailed === 'failed' ? (
+        olderFailed === 'failed' && !olderLoading ? (
           <Text style={styles.gap} onPress={onLoadOlder} accessibilityRole="button">
             {m.chat_historico_antigo()}
           </Text>
-        ) : olderFailed === 'unjoinable' ? (
+        ) : olderFailed === 'unjoinable' && !olderLoading ? (
           <Text style={styles.gap}>{m.chat_sem_historico_anterior()}</Text>
+        ) : olderLoading || hasOlder ? (
+          <View style={styles.olderLoading}>
+            {olderLoading ? <>
+              <ActivityIndicator size="small" />
+              <Text style={styles.notice}>{m.chat_carregando_historico()}</Text>
+            </> : null}
+          </View>
         ) : null
       }
       ListFooterComponent={

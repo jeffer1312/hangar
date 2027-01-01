@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement, memo, useContext, useImperativeHandle, type ComponentProps, type ReactNode, type Ref } from 'react';
+import { act, createElement, memo, useContext, useImperativeHandle, type ComponentProps, type ReactElement, type ReactNode, type Ref } from 'react';
 import type { NativeScrollEvent, NativeSyntheticEvent } from 'react-native';
 import type { LegendListRef } from '@legendapp/list/react-native';
 import { createRoot, type Root } from 'react-dom/client';
@@ -82,6 +82,7 @@ type ListProps = {
   data: { id: string }[];
   renderItem: (row: { item: unknown }) => ReactNode;
   ListFooterComponent?: ReactNode;
+  ListHeaderComponent?: ReactElement | null;
   alignItemsAtEnd?: boolean;
   maintainScrollAtEnd?: boolean;
   initialScrollAtEnd?: boolean;
@@ -957,6 +958,23 @@ it('página antiga só com ferramentas escondidas pede a seguinte até chegar co
   draw([...tools, ...talk], true);
   draw([event({ id: 'u1' }), ...tools, ...talk], false);
   expect(onLoadOlder).toHaveBeenCalledTimes(1);
+});
+
+it('o lugar do aviso de histórico não aparece nem some a cada página antiga', () => {
+  const talk = [event({ id: 'u2' })];
+  const { root } = mount(createElement(MessageList, props(talk, { olderLoading: true })));
+  const draw = (extra: Partial<Props>) => act(() => root.render(createElement(MessageList, props(talk, extra))));
+  const header = () => latestList().ListHeaderComponent;
+  const loading = header();
+  expect(loading).toBeTruthy();
+  draw({ hasOlder: true, olderLoading: false });
+  // O mesmo bloco, com a mesma altura: só o conteúdo muda.
+  expect(header()?.type).toBe(loading?.type);
+  expect((header()?.props as { style?: unknown }).style).toEqual((loading?.props as { style?: unknown }).style);
+  draw({ hasOlder: true, olderLoading: true });
+  expect(header()?.type).toBe(loading?.type);
+  draw({ hasOlder: false, olderLoading: false });
+  expect(header()).toBeNull();
 });
 
 it('o pulo para uma mensagem que ainda não chegou acontece quando ela chega', () => {

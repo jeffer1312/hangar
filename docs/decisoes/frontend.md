@@ -3862,6 +3862,16 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
   Pelos transcripts de três dias, só 39% dos instantes no meio de um trabalho têm algum texto nos últimos 40 eventos (60% em 80, 78% em 200).
 - **Sem prova ainda.** A abertura no 4G.
 
+## Conversa piscava ao abrir no Android (31/12/2026)
+
+- **Caso.** Vídeo do dono, 120 quadros por segundo: por 0,7 s depois de abrir, a conversa saltou 44 pt e voltou três vezes, e num quadro as
+  mensagens antigas apareceram sobrepostas. Noutra conversa, quatro quadros mostraram mensagens antigas ou espaço vazio.
+- **Salto.** 44 pt é a altura da linha "Carregando histórico", que entrava no topo a cada página e saía depois. O lugar dela agora fica
+  enquanto há histórico por carregar.
+- **Sobreposição.** As mensagens entram acima sem medida, com a lista no fim. O `@legendapp/list` corrigiu isso para listas presas ao fim na 3.9.2
+  (#597), e o cabeçalho que muda de altura na 3.10.0 (#607); o app estava na 3.7.3.
+- **Sem prova ainda.** A causa da sobreposição vem do vídeo e das notas da biblioteca. O resultado não foi visto em aparelho.
+
 ## Conversa que abre com o servidor reiniciando (29/12/2026)
 
 - **Relato.** A conversa abriu com "fetch failed: UnexpectedException: Um erro de TLS…" e "Tentar novamente". O diário mostra o servidor
