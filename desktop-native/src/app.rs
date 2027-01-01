@@ -12999,6 +12999,14 @@ impl Hangar {
             self.settings_ui.engines_news = Some(note);
             return;
         }
+        // O botão Aparência mora na página do Assistente; desligado ou num servidor sem a aparência, abre onde ele se liga.
+        if note.anchor == crate::tour::anchors::ASSISTANT_LOOK {
+            if !self.assistant_supports_look() {
+                self.open_settings(settings::Page::Assistant, window, cx);
+                return;
+            }
+            self.open_assistant(window, cx);
+        }
         if note.anchor == crate::tour::anchors::OWN_ASSISTANT { self.open_settings(settings::Page::Assistant, window, cx); }
         if note.anchor == crate::tour::anchors::PROJECT_FOLDERS { self.open_settings(settings::Page::ProjectFolders, window, cx); }
         if note.anchor == crate::tour::anchors::SCHEDULED_TASKS { self.open_settings(settings::Page::Scheduled, window, cx); }

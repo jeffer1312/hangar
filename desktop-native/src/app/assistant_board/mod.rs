@@ -253,6 +253,14 @@ fn bubble(messages: &[Message], rounds: &Rounds, talk: Option<&Talk>, waits: Wai
         else { messages.iter().rev().filter(|m| m.kind == MessageKind::Assistant).find_map(said).unwrap_or_else(|| tr_shared("assistant_board_quiet", &[])) })
 }
 
+/// As pendências de cada peça, na ordem da tela.
+fn piece_slots(id: &str) -> &'static [Slot] {
+    match id { "needs_you" => &[Slot::Asks, Slot::Singles, Slot::Owed, Slot::Stale], "to_open" => &[Slot::Prs], "reply" => &[Slot::Replies], _ => &[] }
+}
+
+/// A peça que mostra `slot` está ligada.
+fn slot_shown(pieces: &[Piece], slot: Slot) -> bool { column(pieces, None).any(|piece| piece_slots(&piece.id).contains(&slot)) }
+
 /// O que uma peça mostra no lugar dos itens, ou depois deles.
 enum Note { Loading, Empty(&'static str), Failed(String) }
 
@@ -269,6 +277,9 @@ impl Hangar {
         let machine = self.assistant.machines.iter().find(|m| m.key == kept.key)?;
         match &machine.status { Probe::Failed(reason) => Some(with_reason(&machine.label, reason)), _ => None }
     }
+
+    /// O quadro na tela mostra as pendências de `slot`.
+    pub(super) fn board_shows(&self, slot: Slot) -> bool { self.assistant_board_shown() && slot_shown(&self.board_look().pieces, slot) }
 
     pub(super) fn toggle_board_conversation(&mut self, cx: &mut Context<Self>) {
         self.assistant.board.sheet = false;
@@ -618,11 +629,10 @@ impl Hangar {
 
     /// Os itens de uma peça e o que dizer quando não há, quando ainda não chegaram ou quando a leitura falhou.
     fn piece_rows(&self, id: &str, away: bool, window: &mut Window, cx: &mut Context<Self>) -> (Vec<AnyElement>, Option<Note>) {
-        let slots: &[Slot] = match id { "needs_you" => &[Slot::Asks, Slot::Singles, Slot::Owed, Slot::Stale], "to_open" => &[Slot::Prs], _ => &[Slot::Replies] };
         let mut rows: Vec<AnyElement> = Vec::new();
         if !away {
             let waiting = self.inbox_rows();
-            for slot in slots {
+            for slot in piece_slots(id) {
                 for (_, pending) in waiting.iter().filter(|(at, _)| at == slot) { rows.push(self.render_board_row(*slot, pending, window, cx).into_any_element()); }
             }
         }
@@ -747,7 +757,7 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::{Bubble, Message, MessageKind, Pending, Remote, Rounds, SessionInfo, Talk, Waits, asking_sessions, bubble, plain_speech, tr_shared, waiting_keys};
+    use super::{Bubble, Look, Message, MessageKind, Pending, Remote, Rounds, SessionInfo, Slot, Talk, Waits, asking_sessions, bubble, plain_speech, slot_shown, tr_shared, waiting_keys};
     use serde_json::json;
 
     fn message(kind: MessageKind, text: &str) -> Message {
@@ -828,6 +838,15 @@ mod tests {
         let asked = [pending("p1", Some("1766000000.250")), pending("p2", None)];
         assert_eq!(asking_sessions(asked.iter(), std::slice::from_ref(&session), home), 1);
         assert_eq!(asking_sessions(asked.iter(), &[session], |_| None), 2, "a de máquina desconhecida é outra");
+    }
+
+    #[test]
+    fn a_pending_of_a_piece_turned_off_is_not_in_sight() {
+        let mut pieces = Look::default().pieces;
+        assert!([Slot::Asks, Slot::Singles, Slot::Owed, Slot::Stale, Slot::Prs, Slot::Replies].into_iter().all(|slot| slot_shown(&pieces, slot)));
+        for piece in &mut pieces { if piece.id == "needs_you" { piece.on = false; } }
+        assert!(!slot_shown(&pieces, Slot::Asks) && !slot_shown(&pieces, Slot::Owed));
+        assert!(slot_shown(&pieces, Slot::Replies), "a de outra peça continua");
     }
 
     fn pending(id: &str, reply: Option<&str>) -> Pending {
