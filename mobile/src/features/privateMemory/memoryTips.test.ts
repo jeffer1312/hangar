@@ -11,6 +11,9 @@ it('começa por Notas, passa pela tela empilhada e só cita peça que existe nes
   expect(all).toEqual(['memory-team', 'memory-semantic', 'memory-first-prompt', 'memory-habits', 'memory-sync']);
   expect(all.every((id) => MOBILE_TIPS.some((tip) => tip.id === id))).toBe(true);
   expect(memoryTipIds({ config: config(false), places: places(false), canSync: false })).toEqual(['memory-semantic', 'memory-habits']);
+  const each = (each_message: boolean) => memoryTipIds({ config: { ...config(true), each_message }, places: null, canSync: false });
+  expect(each(false)).toEqual(['memory-semantic', 'memory-each-message', 'memory-first-prompt', 'memory-habits']);
+  expect(each(true)).toEqual(['memory-semantic', 'memory-each-message', 'memory-habits']);
   expect(memoryTipIds({ config: null, places: null, canSync: false })).toEqual([]);
 });
 

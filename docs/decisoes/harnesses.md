@@ -822,6 +822,10 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   ferramenta do turno original pode recolher o resultado. Encerrar ou trocar de turno
   cancela a entrega. Nunca usar a orientação do agente ou um novo envio como reserva.
   [Prova dos canais](#memória-no-primeiro-pedido-útil-13122026).
+- **A busca a cada mensagem entrega no próprio `UserPromptSubmit`, e só com a escolha ligada.** O hook pede
+  `recall_message` e espera até 6 s; `active: false`, erro ou servidor anterior seguem para a busca do primeiro
+  pedido no Claude e no Codex; o Antigravity não a tem e segue sem nota. Vale no Claude, no Codex e no Antigravity (`PreInvocation` com `invocationNum` 0).
+  [Critérios e medição](plataforma.md#busca-da-memória-a-cada-mensagem-01012027).
 - **A beta de memória desliga a memória automática do Claude só nos processos gerenciados.**
   A escolha vale na partida, sem reaproveitar reserva pré-aquecida. O índice entra no
   `SessionStart` da conversa principal. A reconciliação de memória do Claude no Codex fica

@@ -24,6 +24,7 @@ pub mod claude_models;
 mod forget;
 mod graph;
 pub mod habits;
+pub mod message;
 mod place;
 mod places;
 mod shared;
@@ -64,6 +65,9 @@ struct Change {
     /// Inclui termos do primeiro pedido de cada conversa na busca por significado.
     #[serde(default)]
     first_prompt: Option<bool>,
+    /// Procura notas a cada mensagem do dono; a escolha delas vai à OpenRouter.
+    #[serde(default)]
+    each_message: Option<bool>,
 }
 
 /// Conversa que a Memória nunca lê: a de convidado e as da orquestração.
@@ -139,7 +143,7 @@ async fn apply_change(
     let value = tokio::task::spawn_blocking(move || {
         // Uma tela aberta antes de a memória ser desligada (aqui ou noutra máquina) não a
         // religa ao trocar a busca; ligar continua sendo um pedido só de ligar.
-        if (semantic_change || change.summary_effort.is_some())
+        if (semantic_change || change.summary_effort.is_some() || change.each_message.is_some())
             && settings::read(&hangar_dir)?.enabled != change.enabled
         {
             return Err(Error::Conflict);
@@ -192,6 +196,9 @@ async fn apply_change(
         if let Some(effort) = summary_effort {
             updated = settings::set_summary_effort(&hangar_dir, Some(effort).filter(|e| !e.is_empty()))?;
         }
+        if let Some(on) = change.each_message {
+            updated = settings::set_each_message(&hangar_dir, on)?;
+        }
         if !updated.enabled || !semantic_change {
             return Ok(updated);
         }
@@ -239,14 +246,12 @@ async fn config(State(st): State<Arc<MemoryState>>, req: Request) -> Response {
                     || change.summary_effort.is_some(),
                 fallback: change.summary_fallback.is_some(),
                 semantic: change.semantic.is_some() || change.first_prompt.is_some(),
+                each_message: change.each_message.is_some(),
             };
             // A pasta é de cada máquina: só ela não vai às outras.
-            let shared = change.storage_dir.is_none()
-                || touched.summary
-                || touched.fallback
-                || touched.semantic;
+            let shared = change.storage_dir.is_none() || touched != shared::Touched::default();
             // Sem a chave do OpenRouter nesta máquina, a escolha feita aqui não tem como valer.
-            let result = if change.semantic == Some(true) && !semantic_available {
+            let result = if (change.semantic == Some(true) || change.each_message == Some(true)) && !semantic_available {
                 Err(Error::Conflict)
             } else {
                 apply_change(&st, &apis, change).await
@@ -302,6 +307,7 @@ async fn config(State(st): State<Arc<MemoryState>>, req: Request) -> Response {
                     "api_label": api_label,
                     "semantic": value.semantic_choice().0,
                     "first_prompt": value.semantic_choice().1,
+                    "each_message": value.each_message,
                     "semantic_available": semantic_available,
                     "storage_dir": value.storage_dir,
                     "effective_storage_dir": effective_storage.to_string_lossy(),
@@ -496,6 +502,10 @@ pub(crate) enum Action {
     },
     RecallStop {
         turn_id: String,
+    },
+    /// A mensagem que o dono acabou de mandar; responde na hora com as notas que servem a ela.
+    RecallMessage {
+        query: String,
     },
     Team {
         command: Value,
@@ -702,6 +712,7 @@ async fn request(State(st): State<Arc<MemoryState>>, req: Request) -> Response {
             }
             Action::RecallTake { turn_id } => recall::take(st, &parts.headers, &turn_id).await,
             Action::RecallStop { turn_id } => recall::stop(&st, &parts.headers, &turn_id),
+            Action::RecallMessage { query } => message::recall(&st, &parts.headers, &query).await,
             action => for_agent(st, &parts.headers, action).await,
         }
     } else {
@@ -899,6 +910,7 @@ async fn execute(
         }
     };
     // O uso por nota é dos agentes: a voz não é a sessão em nome de quem ela lê.
+    let opening = matches!(action, Action::Brief);
     let plan = if discloses { usage::Plan::of(&action) } else { None };
     // O esquecer do agente apaga o uso pelo registro dele; o do dono não passa por lá.
     let owner_forgot = match &action {
@@ -1100,6 +1112,9 @@ async fn execute(
         return Err(Error::ScopeChanged);
     }
     let used = plan.and_then(|plan| usage::executed(&current, plan, &result, &shown));
+    if opening {
+        st.recall.message.reopened(&recall::opening_key(&current));
+    }
     recall::record_opening(&st, &current, shown)?;
     if let Some(event) = used {
         usage::spawn(&st, event);

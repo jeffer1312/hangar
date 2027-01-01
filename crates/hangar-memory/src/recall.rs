@@ -7,6 +7,8 @@ use crate::layer::{Layer, qualify, split};
 use crate::store::{Note, Store, Validity};
 use crate::{Error, fingerprint, semantic, summary};
 
+pub mod message;
+
 const MAX_TERMS: usize = 8;
 const MAX_HITS: usize = 2;
 const MAX_LINKED: usize = 2;

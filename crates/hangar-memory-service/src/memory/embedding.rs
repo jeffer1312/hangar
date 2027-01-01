@@ -18,11 +18,13 @@ use serde_json::{Value, json};
 use tokio::sync::{Notify, Semaphore};
 
 use super::MemoryState;
-use openrouter::Failure;
+pub(super) use openrouter::Failure;
+#[cfg(not(test))]
+pub(super) use openrouter::post;
 pub(super) use search::{automatic, drafts, local_results, query, results_with_local};
 
 type Answer = Result<Vec<Vec<f32>>, Failure>;
-type Version = (String, u64);
+pub(super) type Version = (String, u64);
 
 struct Sending {
     response: BoxFuture<'static, Answer>,
@@ -156,10 +158,10 @@ impl Service {
 
 const CREDENTIAL: &str = "OpenRouter Memória";
 
-struct ResolvedCredential {
+pub(super) struct ResolvedCredential {
     id: String,
     updated_at: f64,
-    secret: zeroize::Zeroizing<String>,
+    pub(super) secret: zeroize::Zeroizing<String>,
     _vault_lease: Option<Box<dyn std::any::Any + Send + Sync>>,
 }
 
@@ -176,7 +178,7 @@ impl From<crate::api_keys::ResolvedSemanticKey> for ResolvedCredential {
 
 // Prioriza a chave OpenRouter vinculada no cadastro central (`Chaves de API`) e mantém leitura
 // do Cofre legado como reserva sem copiar segredos do Cofre para texto puro.
-async fn key(st: &MemoryState) -> Option<ResolvedCredential> {
+pub(super) async fn key(st: &MemoryState) -> Option<ResolvedCredential> {
     let central = crate::api_keys::with_semantic_key_lock(st, |opt| {
         opt.map(|bound| {
             let cred = ResolvedCredential::from(bound);
@@ -206,7 +208,7 @@ async fn key(st: &MemoryState) -> Option<ResolvedCredential> {
     Some(cred)
 }
 
-fn version(cred: &ResolvedCredential) -> Version {
+pub(super) fn version(cred: &ResolvedCredential) -> Version {
     (cred.id.clone(), cred.updated_at.to_bits())
 }
 

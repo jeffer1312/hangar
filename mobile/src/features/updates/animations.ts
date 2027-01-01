@@ -1,4 +1,4 @@
-import { FirstPromptAnimation, MemoryHabitsAnimation, MemorySyncAnimation, PrivateMemoryAnimation, SemanticSearchAnimation, TeamDecisionAnimation } from './PrivateMemoryAnimation';
+import { EachMessageAnimation, FirstPromptAnimation, MemoryHabitsAnimation, MemorySyncAnimation, PrivateMemoryAnimation, SemanticSearchAnimation, TeamDecisionAnimation } from './PrivateMemoryAnimation';
 import { KimiPermissionsAnimation } from './kimi-permissions-animation';
 import { AssistantEnginesAnimation } from './AssistantEnginesAnimation';
 import { PresentationAnimation } from './PresentationAnimation';
@@ -174,6 +174,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'sonho-da-memoria': DreamAnimation,
   'private-memory': PrivateMemoryAnimation,
   'memory-team': TeamDecisionAnimation,
+  'memory-each-message': EachMessageAnimation,
   'memory-first-prompt': FirstPromptAnimation,
   'memory-habits': MemoryHabitsAnimation,
   'memory-sync': MemorySyncAnimation,

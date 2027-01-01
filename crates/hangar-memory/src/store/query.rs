@@ -102,6 +102,15 @@ pub(super) fn tokenize_alnum(text: &str) -> Vec<String> {
     tokens
 }
 
+/// As palavras de quatro letras ou mais que não são de ligação, sem repetir e na ordem do texto.
+pub(crate) fn content_words(text: &str) -> Vec<String> {
+    let mut seen = HashSet::new();
+    tokenize_alnum(text)
+        .into_iter()
+        .filter(|word| word.chars().count() >= 4 && !is_stopword(word) && seen.insert(word.clone()))
+        .collect()
+}
+
 /// Detecta identificadores técnicos (snake_case, camelCase, códigos com dígito, caminhos ou chaves).
 pub(super) fn is_identifier_word(word: &str) -> bool {
     !word.is_empty()

@@ -150,7 +150,7 @@ const fn sighted(step: Step) -> Tip { Tip { step, on_sight: true } }
 const fn called(step: Step) -> Tip { Tip { step, on_sight: false } }
 
 /// As dicas próprias, fora do tour: cada uma aparece uma vez, presa à peça dela.
-pub const TIPS: [Tip; 97] = [
+pub const TIPS: [Tip; 98] = [
     sighted(step("presentation", anchors::PRESENTATION_OPEN, "tour_tip_presentation_title", "tour_tip_presentation_body")),
     sighted(step("tutorials", anchors::TUTORIAL_FIRST_CHAT, "tour_tip_tutorials_title", "tour_tip_tutorials_body")),
     sighted(step("tutorial-gallery", anchors::TUTORIAL_GALLERY, "tour_tip_gallery_title", "tour_tip_gallery_body")),
@@ -161,6 +161,7 @@ pub const TIPS: [Tip; 97] = [
     sighted(step("memory-habits", anchors::MEMORY_HABITS, "tour_tip_memory_habits_title", "tour_tip_memory_habits_body")),
     sighted(step("memory-team", anchors::MEMORY_TEAM, "tour_tip_memory_team_title", "tour_tip_memory_team_body")),
     sighted(step("memory-first-prompt", anchors::MEMORY_FIRST_PROMPT, "tour_tip_first_prompt_title", "tour_tip_first_prompt_body")),
+    sighted(step("memory-each-message", anchors::MEMORY_EACH_MESSAGE, "tour_tip_each_message_title", "tour_tip_each_message_body")),
     sighted(step("memory-sync", anchors::MEMORY_SYNC, "tour_tip_memory_sync_title", "tour_tip_memory_sync_body")),
     sighted(step("memory-semantic", anchors::MEMORY_SEMANTIC, "tour_tip_memory_semantic_title", "tour_tip_memory_semantic_body")),
     sighted(step("private-memory", anchors::PRIVATE_MEMORY, "tour_tip_private_memory_title", "tour_tip_private_memory_body")),
