@@ -17,6 +17,7 @@ fn main() -> std::process::ExitCode {
     if hook_args.first().and_then(|arg| arg.to_str()) == Some(hangar_server::runtime::codex_launch::recall::MODE) {
         return hangar_server::runtime::codex_launch::recall::run(
             hook_args.get(1).and_then(|arg| arg.to_str()),
+            hook_args.get(2).and_then(|arg| arg.to_str()),
             hangar_server::connectors_cli::local_server,
         );
     }

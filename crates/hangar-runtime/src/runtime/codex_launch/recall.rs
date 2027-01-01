@@ -7,6 +7,9 @@ use serde_json::{Value, json};
 use toml::Table;
 
 pub const MODE: &str = "codex-recall-hook";
+/// No comando do `UserPromptSubmit` com prazo para a busca a cada mensagem. A sessão aberta por uma versão anterior não o
+/// traz, e os 2 s dela não cabem a espera.
+const EACH_MESSAGE: &str = "each-message";
 pub const MARKERS: &str = ".hangar-recall";
 const FAILURE: &str = "Hangar: falha no hook de contexto";
 const EVENTS: [(&str, &str); 5] = [
@@ -31,6 +34,7 @@ struct Event {
 /// `server`: o endereço e a senha do servidor desta máquina, que quem chama sabe achar.
 pub fn run(
     fingerprint: Option<&str>,
+    extra: Option<&str>,
     server: impl Fn() -> Result<(String, String), String>,
 ) -> std::process::ExitCode {
     let mut input = Vec::new();
@@ -42,7 +46,7 @@ pub fn run(
             .take(8 << 20)
             .read_to_end(&mut input)
             .is_ok()
-        && let Some(output) = handle(&home, &input, |sid, body| {
+        && let Some(output) = handle(&home, &input, extra == Some(EACH_MESSAGE), |sid, body| {
             let key = session_key(&home, sid, fingerprint)?;
             hangar_agent_hooks::recall_request(
                 &key,
@@ -123,13 +127,18 @@ fn overrides(program: &str, key: &str, windows: bool) -> Table {
     for (event, label) in EVENTS {
         let command = match (event, windows) {
             ("UserPromptSubmit", true) => {
-                format!("& {base} ; if (-not $?) {{ Write-Output '{FAILURE}' }} ; exit 0")
+                format!("& {base} {EACH_MESSAGE} ; if (-not $?) {{ Write-Output '{FAILURE}' }} ; exit 0")
             }
-            ("UserPromptSubmit", false) => format!("{base} || echo \"{FAILURE}\""),
+            ("UserPromptSubmit", false) => format!("{base} {EACH_MESSAGE} || echo \"{FAILURE}\""),
             _ => hangar_harness_hooks::never_blocks(&base, windows),
         };
-        // A abertura monta as três camadas; o recall só lê o que o servidor já separou.
-        let timeout = if event == "SessionStart" { 5 } else { 2 };
+        // A abertura monta as três camadas e a mensagem do dono espera a escolha das notas; o resto só lê o que o
+        // servidor já separou.
+        let timeout = match event {
+            "SessionStart" => 5,
+            "UserPromptSubmit" => 8,
+            _ => 2,
+        };
         // O Codex confere o JSON canônico do grupo, incluindo o padrão de async.
         let declaration = json!({"event_name":label,"hooks":[
             {"async":false,"command":command,"timeout":timeout,"type":"command"}
@@ -151,26 +160,33 @@ fn overrides(program: &str, key: &str, windows: bool) -> Table {
 fn handle(
     home: &Path,
     input: &[u8],
-    request: impl FnOnce(&str, Value) -> Option<Value>,
+    each_message: bool,
+    mut request: impl FnMut(&str, Value) -> Option<Value>,
 ) -> Option<Value> {
     let event: Event = serde_json::from_slice(input).ok()?;
     if event.agent_id.is_some() || event.parent_thread_id.is_some() {
         return None;
     }
     let sid = &event.session_id;
+    let output = |event: &str, text: String| json!({"hookSpecificOutput":{"hookEventName":event,"additionalContext":text}});
     if event.hook_event_name == "SessionStart" {
         // Toda origem abre uma conversa nova para o modelo, inclusive o fork.
         let response = request(sid, json!({"action":"brief"}))?;
         let text = hangar_agent_hooks::context_text(&response)?;
-        return Some(json!({"hookSpecificOutput":{
-            "hookEventName":"SessionStart","additionalContext":text
-        }}));
+        return Some(output("SessionStart", text));
     }
     let name = match event.hook_event_name.as_str() {
         "Interrupt" => "Stop",
         name @ ("UserPromptSubmit" | "PostToolUse" | "Stop") => name,
         _ => return None,
     };
+    if each_message
+        && name == "UserPromptSubmit"
+        && let Some(prompt) = event.prompt.as_deref()
+        && let Some(answer) = hangar_agent_hooks::memory_message(home, prompt, |body| request(sid, body))
+    {
+        return answer.map(|text| output(name, text));
+    }
     // Mesma pasta dos marcadores já podados por identidade da conversa.
     let text = hangar_agent_hooks::recall(
         &marker_base(home).join(MARKERS),
@@ -180,7 +196,7 @@ fn handle(
         event.prompt.as_deref(),
         |body| request(sid, body),
     )?;
-    Some(json!({"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":text}}))
+    Some(output("PostToolUse", text))
 }
 
 #[cfg(test)]

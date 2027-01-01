@@ -6,6 +6,7 @@ mod index;
 pub(crate) mod okf;
 mod query;
 
+pub(crate) use query::content_words;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, ErrorKind};
@@ -773,6 +774,15 @@ impl Store {
     /// Retorna os mesmos erros de [Self::search].
     pub fn search_hits(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>, Error> {
         Ok(self.search_local(query, limit)?.hits)
+    }
+
+    /// Em quantas notas cada palavra do texto aparece, para escolher as mais raras.
+    ///
+    /// # Errors
+    /// Retorna [Error::Unavailable] se não conseguir ler o índice.
+    pub fn word_counts(&self, text: &str) -> Result<Vec<(String, usize)>, Error> {
+        let _lock = self.lock()?;
+        index::with_connection(self, |db| index::word_counts(db, text))
     }
 
     /// Busca local com pontuação (IDF, título, BM25, proximidade) e indicação de confiança

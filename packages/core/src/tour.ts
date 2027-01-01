@@ -151,6 +151,7 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'memory-habits', anchor: 'settings-memory-habits', need: 'none', screen: 'settings' },
   { id: 'memory-team', anchor: 'settings-memory-team', need: 'none', screen: 'settings' },
   { id: 'memory-first-prompt', anchor: 'settings-memory-first-prompt', need: 'none', screen: 'settings' },
+  { id: 'memory-each-message', anchor: 'settings-memory-each-message', need: 'none', screen: 'settings' },
   { id: 'memory-sync', anchor: 'settings-memory-sync', need: 'none', screen: 'settings' },
   { id: 'memory-semantic', anchor: 'settings-memory-semantic', need: 'none', screen: 'settings' },
   { id: 'private-memory', anchor: 'settings-private-memory', need: 'none', screen: 'settings' },

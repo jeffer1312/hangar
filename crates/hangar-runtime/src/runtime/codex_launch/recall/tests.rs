@@ -44,7 +44,7 @@ fn memory_recall_codex_trusts_only_its_session_commands_in_both_transports() {
             let name = format!("hooks.{event}");
             let via_thread = json!(&flags[&name]);
             assert!(!via_thread.to_string().contains(&key), "{name}");
-            let timeout = if event == "SessionStart" { 5 } else { 2 };
+            let timeout = match event { "SessionStart" => 5, "UserPromptSubmit" => 8, _ => 2 };
             assert_eq!(via_thread[0]["hooks"][0]["timeout"], timeout, "{name}");
             assert_eq!(via_thread[0]["hooks"][0]["type"], "command");
         }
@@ -73,7 +73,7 @@ fn memory_recall_codex_windows_commands_are_powershell_5_1() {
     let call = format!(r"& 'C:\Zé $x\hangar.exe' codex-recall-hook {}", session_fingerprint(&key));
     for (event, _) in EVENTS {
         let expected = if event == "UserPromptSubmit" {
-            format!("{call} ; if (-not $?) {{ Write-Output '{FAILURE}' }} ; exit 0")
+            format!("{call} each-message ; if (-not $?) {{ Write-Output '{FAILURE}' }} ; exit 0")
         } else {
             format!("{call} ; exit 0")
         };
@@ -111,7 +111,7 @@ fn memory_recall_codex_only_returns_context_after_a_tool_in_the_original_turn() 
     let other = input("PostToolUse", "turno-2");
     let reject = |_: &str, _: Value| panic!("consulta fora do turno");
     assert!(
-        handle(home.path(), submit.as_bytes(), |sid, body| {
+        handle(home.path(), submit.as_bytes(), true, |sid, body| {
             assert_eq!(sid, "codex-id");
             assert_eq!(
                 body,
@@ -121,8 +121,8 @@ fn memory_recall_codex_only_returns_context_after_a_tool_in_the_original_turn() 
         })
         .is_none()
     );
-    assert!(handle(home.path(), other.as_bytes(), reject).is_none());
-    let output = handle(home.path(), take.as_bytes(), |_, body| {
+    assert!(handle(home.path(), other.as_bytes(), true, reject).is_none());
+    let output = handle(home.path(), take.as_bytes(), true, |_, body| {
         assert_eq!(body, json!({"action":"recall_take","turn_id":"turno-1"}));
         Some(json!({"context":"Histórico disponível","pending":false}))
     });
@@ -132,7 +132,25 @@ fn memory_recall_codex_only_returns_context_after_a_tool_in_the_original_turn() 
             "hookEventName":"PostToolUse","additionalContext":"Histórico disponível"
         }}))
     );
-    assert!(handle(home.path(), take.as_bytes(), reject).is_none());
+    assert!(handle(home.path(), take.as_bytes(), true, reject).is_none());
+}
+
+#[test]
+fn memory_recall_codex_returns_the_notes_together_with_the_message() {
+    let home = tempfile::tempdir().unwrap();
+    hangar_memory::settings::set(&home.path().join(".hangar"), true).unwrap();
+    hangar_memory::settings::set_each_message(&home.path().join(".hangar"), true).unwrap();
+    let submit = json!({"session_id":"codex-id","turn_id":"turno-1","hook_event_name":"UserPromptSubmit","prompt":"E a loja?"});
+    let mut answers = vec![json!({"active":true,"context":""}), json!({"active":true,"context":"Saiu no dia 28"})];
+    let mut say = || {
+        handle(home.path(), submit.to_string().as_bytes(), true, |_, body| {
+            assert_eq!(body, json!({"action":"recall_message","query":"E a loja?"}));
+            answers.pop()
+        })
+    };
+    let output = say().unwrap();
+    assert_eq!(output["hookSpecificOutput"], json!({"hookEventName":"UserPromptSubmit","additionalContext":"Saiu no dia 28"}));
+    assert!(say().is_none());
 }
 
 #[test]
@@ -143,22 +161,22 @@ fn memory_recall_codex_ignores_subagents_and_cancels_on_interrupt() {
     for field in ["agent_id", "parent_thread_id"] {
         let mut child = event.clone();
         child[field] = json!("filha");
-        assert!(handle(home.path(), child.to_string().as_bytes(), reject).is_none());
+        assert!(handle(home.path(), child.to_string().as_bytes(), true, reject).is_none());
     }
     assert!(!home.path().join(".claude").exists());
-    handle(home.path(), event.to_string().as_bytes(), |_, _| {
+    handle(home.path(), event.to_string().as_bytes(), true, |_, _| {
         Some(json!({"accepted":true}))
     });
     event["hook_event_name"] = json!("Interrupt");
     let mut stopped = false;
-    let output = handle(home.path(), event.to_string().as_bytes(), |_, body| {
+    let output = handle(home.path(), event.to_string().as_bytes(), true, |_, body| {
         assert_eq!(body, json!({"action":"recall_stop","turn_id":"turno"}));
         stopped = true;
         Some(json!({"accepted":true}))
     });
     assert!(stopped && output.is_none());
     event["hook_event_name"] = json!("PostToolUse");
-    assert!(handle(home.path(), event.to_string().as_bytes(), reject).is_none());
+    assert!(handle(home.path(), event.to_string().as_bytes(), true, reject).is_none());
 }
 
 #[test]
@@ -173,7 +191,7 @@ fn memory_brief_codex_opens_every_source_with_the_brief() {
         .to_string()
     };
     for source in ["startup", "resume", "clear", "compact", "fork"] {
-        let output = handle(home.path(), input(source).as_bytes(), |sid, body| {
+        let output = handle(home.path(), input(source).as_bytes(), true, |sid, body| {
             assert_eq!(sid, "codex-id");
             assert_eq!(body, json!({"action":"brief"}));
             Some(json!({"context":"Memória do Hangar"}))
@@ -186,7 +204,7 @@ fn memory_brief_codex_opens_every_source_with_the_brief() {
             "{source}"
         );
     }
-    let empty = handle(home.path(), input("startup").as_bytes(), |_, _| {
+    let empty = handle(home.path(), input("startup").as_bytes(), true, |_, _| {
         Some(json!({"context":"  "}))
     });
     assert!(empty.is_none());

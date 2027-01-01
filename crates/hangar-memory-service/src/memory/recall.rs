@@ -10,10 +10,12 @@ use hangar_memory::settings::{self, SemanticGrant};
 use hangar_memory::{Error, access, privacy};
 use serde_json::{Value, json};
 
-use super::{MemoryState, Scope, embedding, scope, usage};
+use super::{MemoryState, Scope, embedding, message, scope, usage};
 
 const WINDOW: Duration = Duration::from_secs(45);
 const MAX_ACTIVE: usize = 256;
+/// Os agentes que recebem a busca do primeiro pedido.
+const PROVIDERS: &[&str] = &["claude", "codex", "pi", "omp"];
 
 #[derive(Default)]
 pub struct Service {
@@ -21,6 +23,7 @@ pub struct Service {
     pub(in crate::memory) completed: tokio::sync::Notify,
     active: Mutex<HashMap<String, Arc<Attempt>>>,
     opened: Mutex<HashMap<String, Vec<(String, u64)>>>,
+    pub(super) message: message::Service,
 }
 
 pub(super) struct Attempt {
@@ -84,7 +87,7 @@ impl Attempt {
     }
 }
 
-fn opening_key(scope: &Scope) -> String {
+pub(super) fn opening_key(scope: &Scope) -> String {
     sha256_hex(
         format!(
             "{}\0{}\0{}\0{}",
@@ -176,7 +179,7 @@ pub(super) async fn start(
         value
     };
     // A busca é assíncrona, mas o aceite deve identificar o projeto antes de liberar o hook.
-    let current = match authorize(&st, headers).await {
+    let current = match authorize(&st, headers, PROVIDERS).await {
         Ok(current) => current,
         Err(e) => {
             attempt.close();
@@ -222,7 +225,7 @@ pub(super) fn stop(st: &MemoryState, headers: &HeaderMap, turn: &str) -> Result<
     Ok(json!({"accepted":true}))
 }
 
-async fn authorize(st: &MemoryState, headers: &HeaderMap) -> Result<Scope, Error> {
+pub(super) async fn authorize(st: &MemoryState, headers: &HeaderMap, providers: &[&str]) -> Result<Scope, Error> {
     let agent = st
         .host
         .agent_session(headers)
@@ -233,14 +236,14 @@ async fn authorize(st: &MemoryState, headers: &HeaderMap) -> Result<Scope, Error
     let sid = privacy::conversation_id(header(headers, "x-hangar-conversation")?);
     if current.key.as_deref() != Some(header(headers, "x-hangar-key")?)
         || current.sid.as_deref().map(privacy::conversation_id) != Some(sid)
-        || !matches!(current.provider.as_str(), "claude" | "codex" | "pi" | "omp")
+        || !providers.contains(&current.provider.as_str())
     {
         return Err(Error::UnknownProject);
     }
     Ok(current)
 }
 
-fn checked<T>(
+pub(super) fn checked<T>(
     st: &MemoryState,
     current: &Scope,
     action: impl FnOnce(&hangar_memory::store::Store, u64) -> Result<T, Error>,
@@ -366,7 +369,7 @@ pub(super) async fn take(
         ready
     };
     let _finish = Collection(attempt.clone());
-    let current = match authorize(&st, headers).await {
+    let current = match authorize(&st, headers, PROVIDERS).await {
         Ok(scope) => scope,
         Err(error) => {
             *attempt.phase.lock().map_err(|_| Error::Unavailable)? = Phase::NoMatch;

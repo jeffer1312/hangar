@@ -12983,7 +12983,8 @@ impl Hangar {
         // Fecha o modal antes de navegar: `open_central` e focos recusam rodar com diálogo ativo.
         window.close_dialog(cx);
         if [crate::tour::anchors::MEMORY_SEMANTIC, crate::tour::anchors::MEMORY_SYNC, crate::tour::anchors::MEMORY_TEAM,
-            crate::tour::anchors::MEMORY_FIRST_PROMPT, crate::tour::anchors::PRIVATE_MEMORY].contains(&note.anchor.as_str()) {
+            crate::tour::anchors::MEMORY_FIRST_PROMPT, crate::tour::anchors::MEMORY_EACH_MESSAGE, crate::tour::anchors::MEMORY_HABITS,
+            crate::tour::anchors::PRIVATE_MEMORY].contains(&note.anchor.as_str()) {
             self.open_settings(settings::Page::Memory, window, cx);
             // A página rola até a peça quando ela aparece e então mostra o balão.
             self.settings_ui.memory_news = Some(note);
